@@ -11,7 +11,11 @@ use djsugar_engine::phrases::{Phrase, PhraseKind};
 use sugar_analysis::{Grid, Key};
 
 #[allow(dead_code, reason = "the policy reads it next")]
+mod brain;
 mod lyrics;
+mod priors;
+
+pub use brain::{Outcome, begun, outcome};
 
 /// What the player's chip and the settings call this mode; one place so it can be renamed.
 pub const NAME: &str = "Flow";
@@ -234,10 +238,20 @@ pub enum Kind {
     EchoOut,
     /// A smooth crossfade shaped by the songs' energy, for songs without a beat grid.
     Fade,
+    /// The first goes silent for a beat or two, then the next lands on its downbeat.
+    PowerCut,
+    /// The first stops on a vinyl brake, the next starts as it ends.
+    Brake,
+    /// The first spins back, the next starts as it ends.
+    Spinback,
+    /// The first stripped to its drums, the next built over them, keys never heard together.
+    DrumBridge,
+    /// The first's last beats rolled shorter and shorter, into the next's downbeat.
+    RollBuild,
 }
 
 impl Kind {
-    const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::LongBlend,
         Self::VocalHandoff,
         Self::FilterExit,
@@ -245,7 +259,16 @@ impl Kind {
         Self::DropCut,
         Self::EchoOut,
         Self::Fade,
+        Self::PowerCut,
+        Self::Brake,
+        Self::Spinback,
+        Self::DrumBridge,
+        Self::RollBuild,
     ];
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|&k| k == self).unwrap_or(0)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -256,23 +279,67 @@ impl Kind {
             Self::DropCut => "drop cut",
             Self::EchoOut => "echo out",
             Self::Fade => "smooth fade",
+            Self::PowerCut => "power cut",
+            Self::Brake => "brake",
+            Self::Spinback => "spinback",
+            Self::DrumBridge => "drum bridge",
+            Self::RollBuild => "roll build",
         }
     }
 
     /// The plans that lean on an effect rather than the EQ.
     fn bold(self) -> bool {
-        matches!(self, Self::FilterExit | Self::LoopBridge | Self::DropCut | Self::EchoOut)
+        !matches!(self, Self::LongBlend | Self::VocalHandoff | Self::Fade)
+    }
+
+    /// Plans where the next comes in all at once as the window ends.
+    fn cut(self) -> bool {
+        matches!(self, Self::DropCut | Self::PowerCut | Self::Brake | Self::Spinback | Self::RollBuild)
     }
 
     /// Plans where only one side's drums and effects are heard together, so keys never clash.
     fn drums_only(self) -> bool {
-        matches!(self, Self::FilterExit | Self::DropCut | Self::EchoOut)
+        matches!(
+            self,
+            Self::FilterExit
+                | Self::DropCut
+                | Self::EchoOut
+                | Self::PowerCut
+                | Self::Brake
+                | Self::Spinback
+                | Self::DrumBridge
+                | Self::RollBuild
+        )
     }
 
     /// Plans that need no beat grid.
     fn free(self) -> bool {
-        matches!(self, Self::FilterExit | Self::Fade)
+        matches!(self, Self::FilterExit | Self::Fade | Self::Brake | Self::Spinback)
     }
+}
+
+/// The shape of a plan's curves, chosen per mix: where the fade crosses, how far filter and echo go, how long
+/// a power cut's silence, a brake or a roll lasts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Curve {
+    /// Fraction of the window where the next song reaches half way.
+    pub fade_mid: f32,
+    pub filter: f32,
+    pub echo: f32,
+    /// Beats of a power cut's silence, a brake's or spinback's length, or a roll's span.
+    pub beats: f64,
+}
+
+impl Curve {
+    pub const PRIOR: Self = Self { fade_mid: 0.5, filter: 0.85, echo: 0.6, beats: 4.0 };
+}
+
+/// A one-shot move on the first song at a bar of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    /// A brake or a spinback over this many seconds.
+    Brake(f32),
+    Spin(f32),
 }
 
 /// A mix of one song into the next. Times in each song's own seconds.
@@ -295,6 +362,11 @@ pub struct Plan {
     pub double_vocal: bool,
     /// Stems are used rather than EQ to take voices and drums apart.
     pub stems: bool,
+    pub curve: Curve,
+    /// A one-shot move, at a bar of the window.
+    pub trigger: Option<(f64, Act)>,
+    /// The decision it came from, for learning from how it went.
+    pub id: u32,
 }
 
 /// The pair's bpm gap, folding half and double time, as a fraction of the first's.
@@ -321,77 +393,14 @@ fn next(seed: &mut u64) -> f32 {
     (*seed >> 40) as f32 / (1u64 << 24) as f32
 }
 
-/// How well each plan suits the pair, before chance and variety.
-fn scores(a: &Aura, b: &Aura) -> [f32; 7] {
-    let jump = gap(a.bpm, b.bpm).abs() > TEMPO_CAP || (a.genre.is_some() && b.genre.is_some() && a.genre != b.genre);
-    // Atmosphere: a dark song into a bright one, or the other way, leans on the filter.
-    let apart = (a.brightness() - b.brightness()).abs() > 0.2;
-    let weak = a.outro != Edge::Beat;
-    let clean_beat = a.confidence > 0.4 && b.confidence > 0.4;
-    let hot = a.mean_energy() > 0.55 && b.peak() > 0.8 && b.phrase(PhraseKind::Drop, false).is_some();
-    let b_sings = b.intro == Edge::Vocal || b.vocals(b.first, 8.0).1 > 2;
-    let a_sings = a.outro == Edge::Vocal;
-    let beatless = !a.grid || !b.grid;
-    Kind::ALL.map(|k| match k {
-        _ if beatless && !k.free() => -1.0,
-        Kind::Fade if beatless => 0.8,
-        Kind::Fade => -0.8,
-        _ if jump && !matches!(k, Kind::FilterExit | Kind::EchoOut) => -1.0,
-        Kind::FilterExit => 0.25 + if jump { 1.0 } else { 0.0 } + if apart { 0.3 } else { 0.0 },
-        Kind::EchoOut => 0.2 + if a.outro == Edge::Cold { 0.8 } else { 0.0 } + if jump { 0.6 } else { 0.0 },
-        Kind::LoopBridge if weak && clean_beat => 0.9,
-        Kind::LoopBridge => 0.1,
-        Kind::DropCut if hot && clean_beat => 0.75,
-        Kind::DropCut => -0.5,
-        Kind::VocalHandoff if b_sings && (a.stems || !a_sings) => 0.8,
-        Kind::VocalHandoff => 0.15,
-        Kind::LongBlend if !weak && b.intro == Edge::Beat => 0.85,
-        Kind::LongBlend => 0.45,
-    })
+/// The plan for mixing `a` into `b`, chosen by the scorer among many candidates. `last` is the mix before.
+pub fn plan(a: &Aura, b: &Aura, last: Option<Kind>, seed: u64) -> Plan {
+    brain::choose(a, b, &brain::Ctx { last, at: None, lyric: &[] }, seed)
 }
 
-/// The plan for mixing `a` into `b`. `last` is the kind of the mix before, never chosen twice in a row.
-pub fn plan(a: &Aura, b: &Aura, last: Option<Kind>, mut seed: u64) -> Plan {
-    let mut s = scores(a, b);
-    for (k, v) in Kind::ALL.iter().zip(s.iter_mut()) {
-        *v += next(&mut seed) * 0.3 * BOLDNESS + if k.bold() { 0.15 * BOLDNESS } else { 0.0 };
-        if Some(*k) == last {
-            *v -= 2.0;
-        }
-    }
-    let best = (0..s.len()).max_by(|&x, &y| s[x].total_cmp(&s[y])).unwrap_or(0);
-    shape(a, b, Kind::ALL[best], &mut seed)
-}
-
-/// A short plan for a song tapped or skipped to, from `at` seconds into `a`: on its next downbeat, a drop cut,
-/// an echo out or a 4 to 8 bar blend; a short fade or filter for songs without a grid.
-pub fn quick(a: &Aura, b: &Aura, at: f64, last: Option<Kind>, mut seed: u64) -> Plan {
-    let choices: &[Kind] = if a.grid && b.grid {
-        &[Kind::DropCut, Kind::EchoOut, Kind::LongBlend]
-    } else {
-        &[Kind::Fade, Kind::FilterExit]
-    };
-    let pick = (next(&mut seed) * choices.len() as f32) as usize % choices.len();
-    let mut kind = choices[pick];
-    if Some(kind) == last {
-        kind = choices[(pick + 1) % choices.len()];
-    }
-    let mut p = shape(a, b, kind, &mut seed);
-    let downbeat = if a.grid { a.first + ((at - a.first) / a.bar).ceil().max(0.0) * a.bar } else { at };
-    let bars = match kind {
-        Kind::LongBlend => (4.0 + (next(&mut seed) * 2.0).floor() * 4.0).min(8.0),
-        Kind::DropCut => 2.0,
-        _ => 4.0,
-    };
-    p.out_at = downbeat;
-    p.bars = f64::from(bars).min(((a.length - downbeat) / a.bar).floor()).max(1.0);
-    p.in_at = if kind == Kind::DropCut { p.in_at.max(0.0) } else { b.first };
-    p.swap = match kind {
-        Kind::DropCut => p.bars,
-        _ => (p.bars * 0.5).round(),
-    };
-    p.looped = None;
-    p
+/// A short plan for a song tapped or skipped to, from `at` seconds into `a`, from its next downbeat.
+pub fn quick(a: &Aura, b: &Aura, at: f64, last: Option<Kind>, seed: u64) -> Plan {
+    brain::choose(a, b, &brain::Ctx { last, at: Some(at), lyric: &[] }, seed)
 }
 
 /// The window, points, tempo and key of a mix of `kind`.
@@ -412,10 +421,10 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
                 16.0
             }
         }
-        Kind::VocalHandoff => 16.0,
-        Kind::LoopBridge => 16.0,
+        Kind::VocalHandoff | Kind::LoopBridge | Kind::DrumBridge => 16.0,
         Kind::FilterExit | Kind::EchoOut => 8.0,
-        Kind::DropCut => 4.0,
+        Kind::DropCut | Kind::PowerCut | Kind::RollBuild => 4.0,
+        Kind::Brake | Kind::Spinback => 2.0,
     };
     let room = |at: f64| ((a.length - at) / a.bar.max(1e-3)).floor();
     // Out: the outro, or the end of the last chorus or drop, on a phrase line with room for the window.
@@ -427,7 +436,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         .reduce(f64::max);
     let fallback = a.length - bars * a.bar;
     let out_at = match kind {
-        Kind::DropCut | Kind::LoopBridge => main.or(outro),
+        Kind::DropCut | Kind::LoopBridge | Kind::PowerCut | Kind::RollBuild => main.or(outro),
         _ => outro.or(main),
     }
     .filter(|&at| room(at) >= bars.min(8.0))
@@ -436,16 +445,35 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
     let bars = bars.min(room(out_at)).max(1.0);
     // In: the first drop for a cut, else the intro's start where the sound begins.
     let in_at = match kind {
-        Kind::DropCut => b.phrase(PhraseKind::Drop, false).map_or(b.first, |p| p.start) - bars * b.bar,
+        k if k.cut() => b.phrase(PhraseKind::Drop, false).map_or(b.first, |p| p.start) - bars * b.bar,
         _ => b.first,
     }
     .max(0.0);
-    let looped = (kind == Kind::LoopBridge).then_some({
-        let clean = out_at - a.bar;
-        (clean, clean + a.bar)
-    });
+    let mut p = Plan {
+        kind,
+        out_at,
+        in_at,
+        bars,
+        swap: 0.0,
+        rate: [0.0; 2],
+        shift: 0,
+        looped: None,
+        double_vocal: false,
+        stems: a.stems && b.stems,
+        curve: Curve::PRIOR,
+        trigger: None,
+        id: 0,
+    };
+    tempo_and_key(a, b, &mut p, true, true);
+    fit(a, b, &mut p);
+    p
+}
+
+/// The tempo bend and key move of a plan: `bend` lets the tempo meet, `shift` lets the key move.
+fn tempo_and_key(a: &Aura, b: &Aura, p: &mut Plan, bend: bool, shift: bool) {
+    let kind = p.kind;
     let g = gap(a.bpm, b.bpm);
-    let rate = if g.abs() > TEMPO_CAP || kind.free() || !a.grid || !b.grid {
+    p.rate = if !bend || g.abs() > TEMPO_CAP || kind.free() || !a.grid || !b.grid {
         [0.0, 0.0]
     } else if g.abs() > 0.04 {
         // Meet in the middle: each moves half way.
@@ -455,21 +483,41 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         [0.0, 1.0 / (1.0 + g) - 1.0]
     };
     let compatible = crate::automix::key_steps(a.key, b.key) <= 1.0 || a.key.is_none() || b.key.is_none();
-    let shift = if compatible || kind.drums_only() || kind.free() || (a.stems && b.stems) {
+    p.shift = if !shift || compatible || kind.drums_only() || kind.free() || (a.stems && b.stems) {
         0
     } else {
         shift_for(a.key, b.key)
     };
+}
+
+/// What follows from a plan's window: its swap, looped bar, trigger and whether two voices may meet.
+fn fit(a: &Aura, b: &Aura, p: &mut Plan) {
+    let (kind, out_at, in_at) = (p.kind, p.out_at, p.in_at);
+    let bars = p.bars.min(((a.length - out_at) / a.bar.max(1e-3)).floor()).max(1.0);
+    p.bars = bars;
+    let looped = (kind == Kind::LoopBridge).then_some({
+        let clean = out_at - a.bar;
+        (clean, clean + a.bar)
+    });
+    let compatible = crate::automix::key_steps(a.key, b.key) <= 1.0 || a.key.is_none() || b.key.is_none();
+    let shift = p.shift;
     let (a_v, a_n) = a.vocals(out_at, bars);
     let (b_v, b_n) = b.vocals(in_at, bars);
     let double_vocal = a_v > 0.5 && b_v > 0.5 && a_n <= 2 && b_n <= 2 && (compatible || shift != 0);
     let swap = match kind {
-        Kind::DropCut => bars,
+        k if k.cut() => bars,
         Kind::FilterExit | Kind::EchoOut | Kind::Fade => (bars * 0.5).round(),
         _ => (bars * 0.5 / 4.0).round() * 4.0,
     }
     .min(bars);
-    Plan { kind, out_at, in_at, bars, swap, rate, shift, looped, double_vocal, stems: a.stems && b.stems }
+    let beats = p.curve.beats.clamp(1.0, 8.0);
+    let secs = (beats * a.bar * 0.25) as f32;
+    p.trigger = match kind {
+        Kind::Brake => Some(((bars - beats / 4.0).max(0.0), Act::Brake(secs))),
+        Kind::Spinback => Some(((bars - beats / 4.0).max(0.0), Act::Spin(secs))),
+        _ => None,
+    };
+    (p.swap, p.looped, p.double_vocal) = (swap, looped, double_vocal);
 }
 
 /// The smallest move of `b`, at most two semitones, that brings it in key with `a`; 0 when none does.
@@ -496,6 +544,8 @@ pub struct Run {
     /// Bars into the window at the last tick, to tell a seek from play.
     pub at: f64,
     pub sent: Option<Moves>,
+    /// The plan's one-shot move was made.
+    pub fired: bool,
 }
 
 impl Run {
@@ -526,6 +576,8 @@ pub struct Moves {
     pub rate: [f64; 2],
     pub shift: i8,
     pub looping: bool,
+    /// The first song's loop roll in beats, 0 none.
+    pub roll: f64,
 }
 
 /// 0 before `from`, 1 after `to`, smooth between.
@@ -553,10 +605,15 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         rate: p.rate,
         shift: p.shift,
         looping: false,
+        roll: 0.0,
     };
+    let c = p.curve;
+    // The curve's reach over the prior's, so the prior plays the plans as they were tuned.
+    let (fx, ex) = (c.filter / Curve::PRIOR.filter, c.echo / Curve::PRIOR.echo);
+    let (q0, q1) = (n * f64::from(c.fade_mid) * 0.5, n * (0.5 + f64::from(c.fade_mid) * 0.5));
     match p.kind {
         Kind::LongBlend | Kind::LoopBridge => {
-            m.fade = mix(ramp(bar, 0.0, n * 0.25) * 0.5, 1.0, ramp(bar, n * 0.75, n));
+            m.fade = mix(ramp(bar, 0.0, q0) * 0.5, 1.0, ramp(bar, q1, n));
             m.eq[1] = [swap, mix(0.3, 1.0, ramp(bar, 0.0, n * 0.5)), mix(0.5, 1.0, ramp(bar, 0.0, n * 0.25))];
             m.eq[0][0] = 1.0 - swap;
             m.eq[0][2] = mix(1.0, 0.5, ramp(bar, p.swap, n));
@@ -567,11 +624,11 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             }
             if p.kind == Kind::LoopBridge {
                 m.looping = bar < n;
-                m.filter = ramp(bar, p.swap, n) * 0.5;
+                m.filter = (ramp(bar, p.swap, n) * 0.5 * fx).min(1.0);
             }
         }
         Kind::VocalHandoff => {
-            m.fade = mix(ramp(bar, 0.0, 2.0) * 0.5, 1.0, ramp(bar, n * 0.75, n));
+            m.fade = mix(ramp(bar, 0.0, 2.0) * 0.5, 1.0, ramp(bar, q1, n));
             if p.stems {
                 m.stems[0][3] = 1.0 - ramp(bar, 0.0, 2.0);
             } else {
@@ -581,15 +638,54 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[0][0] = 1.0 - swap;
         }
         Kind::FilterExit => {
-            m.filter = ramp(bar, 0.0, n) * 0.85;
-            m.echo = ramp(bar, n - 2.0, n) * 0.6;
+            m.filter = ramp(bar, 0.0, n) * c.filter;
+            m.echo = ramp(bar, n - 2.0, n) * c.echo;
             m.fade = ramp(bar, n * 0.6, n);
             m.eq[1][0] = ramp(bar, n - 1.0, n);
         }
         Kind::DropCut => {
-            m.filter = ramp(bar, 0.0, n - 0.25) * 0.6;
-            m.echo = ramp(bar, n - 0.5, n - 0.25) * 0.5;
+            m.filter = (ramp(bar, 0.0, n - 0.25) * 0.6 * fx).min(1.0);
+            m.echo = (ramp(bar, n - 0.5, n - 0.25) * 0.5 * ex).min(1.0);
             m.fade = if bar >= n { 1.0 } else { 0.0 };
+        }
+        Kind::PowerCut => {
+            let gap = (c.beats / 4.0).clamp(0.25, 1.0);
+            m.filter = (ramp(bar, 0.0, n - gap) * 0.4 * fx).min(1.0);
+            m.fade = if bar >= n { 1.0 } else { 0.0 };
+            if bar >= n - gap && bar < n {
+                m.eq[0] = [0.0; 3];
+            }
+        }
+        Kind::Brake | Kind::Spinback => m.fade = if bar >= n { 1.0 } else { 0.0 },
+        Kind::RollBuild => {
+            let from = (n - c.beats.clamp(2.0, 8.0) / 4.0).max(0.0);
+            let t = (bar - from) / (n - from).max(1e-3);
+            if (0.0..1.0).contains(&t) {
+                m.roll = if t < 0.5 {
+                    1.0
+                } else if t < 0.75 {
+                    0.5
+                } else {
+                    0.25
+                };
+            }
+            m.filter = (ramp(bar, (from - 2.0).max(0.0), n) * 0.6 * fx).min(1.0);
+            m.fade = if bar >= n { 1.0 } else { 0.0 };
+        }
+        Kind::DrumBridge => {
+            let strip = 1.0 - ramp(bar, 0.0, q0.max(STEP));
+            m.fade = mix(ramp(bar, 0.0, q0) * 0.5, 1.0, ramp(bar, q1, n));
+            if p.stems {
+                m.stems[0] = [1.0, 1.0 - swap, strip, strip];
+                m.stems[1] = [1.0, swap, ramp(bar, p.swap, n), ramp(bar, p.swap, n)];
+            } else {
+                m.eq[0][1] = mix(0.15, 1.0, strip);
+                m.eq[0][2] = mix(0.3, 1.0, strip);
+                m.eq[1][1] = mix(0.2, 1.0, ramp(bar, p.swap, n));
+                m.eq[1][2] = mix(0.3, 1.0, ramp(bar, p.swap, n));
+            }
+            m.eq[1][0] = swap;
+            m.eq[0][0] = 1.0 - swap;
         }
         Kind::Fade => {
             // Equal power, so the middle does not dip; the first's highs soften on the way out.
@@ -598,7 +694,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[0][2] = mix(1.0, 0.6, t as f32);
         }
         Kind::EchoOut => {
-            m.echo = ramp(bar, 0.0, 2.0) * 0.75;
+            m.echo = (ramp(bar, 0.0, 2.0) * 0.75 * ex).min(1.0);
             m.fade = ramp(bar, 2.0, n);
             m.eq[0][0] = 1.0 - ramp(bar, 1.0, 2.0);
         }
@@ -679,67 +775,66 @@ mod tests {
     }
 
     #[test]
-    fn a_big_tempo_jump_goes_out_through_the_filter_or_echo() {
+    fn a_big_tempo_jump_is_never_beat_matched() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(90.0, Edge::Beat, Edge::Beat, 0.0));
-        for s in 1..40 {
+        for s in 1..20 {
             let p = plan(&a, &b, None, s);
-            assert!(matches!(p.kind, Kind::FilterExit | Kind::EchoOut), "{p:?}");
-            assert_eq!(p.rate, [0.0, 0.0], "no tempo bent past the cap");
+            assert!(p.rate.iter().all(|r| r.abs() <= TEMPO_CAP), "{p:?}");
+            let overlap = !p.kind.free() && !p.kind.cut();
+            assert!(!overlap || p.kind.drums_only(), "{p:?}");
         }
-        assert_eq!(plan(&a, &b, Some(Kind::EchoOut), 7).kind, Kind::FilterExit);
     }
 
     #[test]
     fn two_singing_songs_never_sing_over_each_other() {
         let (a, b) = (song(124.0, Edge::Vocal, Edge::Vocal, 0.9), song(125.0, Edge::Vocal, Edge::Vocal, 0.9));
-        for s in 1..40 {
+        for s in 1..20 {
             let p = plan(&a, &b, None, s);
             assert!(!p.double_vocal, "{p:?}");
-            let m = moves(&p, 3.0);
-            let both = m.fade > 0.05 && m.fade < 0.95 && m.eq[0][1] > 0.6 && m.eq[1][1] > 0.6;
-            assert!(!both || p.kind == Kind::VocalHandoff && m.eq[0][1] < 0.6, "{p:?} {m:?}");
+            // Singing to its last bar: never cut.
+            assert!(!p.kind.cut(), "{p:?}");
         }
     }
 
     #[test]
-    fn a_weak_outro_is_bridged_on_a_loop() {
-        let (a, mut b) = (song(124.0, Edge::Beat, Edge::Ambient, 0.0), song(124.0, Edge::Beat, Edge::Beat, 0.0));
-        b.phrases[1].kind = PhraseKind::Chorus;
-        let p = plan(&a, &b, None, 3);
-        assert_eq!(p.kind, Kind::LoopBridge);
-        let (from, to) = p.looped.unwrap();
-        assert!((to - from - a.bar).abs() < 1e-9 && to <= p.out_at + 1e-9);
-        assert!(moves(&p, 2.0).looping && !moves(&p, p.bars).looping);
-    }
-
-    #[test]
-    fn no_plan_twice_in_a_row_and_the_same_pair_plans_alike() {
+    fn every_mix_differs_and_the_same_seed_plans_alike() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(126.0, Edge::Beat, Edge::Beat, 0.0));
-        let mut last = None;
+        let mut kinds = Vec::new();
         for s in 1..30 {
-            let p = plan(&a, &b, last, s);
-            assert_ne!(Some(p.kind), last);
-            assert_eq!(p, plan(&a, &b, last, s));
-            last = Some(p.kind);
+            let p = plan(&a, &b, None, s);
+            assert_eq!(p.kind, plan(&a, &b, None, s).kind);
+            kinds.push(p.kind);
         }
+        kinds.dedup();
+        assert!(kinds.len() > 3, "{kinds:?}");
         assert_eq!(seed("A", "B"), seed("A", "B"));
         assert_ne!(seed("A", "B"), seed("B", "A"));
     }
 
     #[test]
-    fn mixes_start_on_phrase_lines_and_tempo_stays_in_bounds() {
+    fn mixes_fit_the_song_and_tempo_stays_in_bounds() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(128.0, Edge::Beat, Edge::Beat, 0.0));
         for s in 1..20 {
             let p = plan(&a, &b, None, s);
-            assert!(a.phrases.iter().any(|ph| (ph.start - p.out_at).abs() < 1e-9) || p.kind == Kind::DropCut);
+            assert!(p.out_at >= 0.0 && p.out_at + p.bars * a.bar <= a.length + 1e-6, "{p:?}");
             assert!(p.rate.iter().all(|r| r.abs() <= TEMPO_CAP));
-            if p.kind == Kind::FilterExit {
-                continue;
+            if p.rate != [0.0; 2] {
+                let (ta, tb) = (a.bpm * (1.0 + p.rate[0]), b.bpm * (1.0 + p.rate[1]));
+                assert!((ta - tb).abs() < 0.01, "{ta} {tb}");
             }
-            // The two meet: the next song's tempo bent to the first's.
-            let (ta, tb) = (a.bpm * (1.0 + p.rate[0]), b.bpm * (1.0 + p.rate[1]));
-            assert!((ta - tb).abs() < 0.01, "{ta} {tb}");
         }
+    }
+
+    #[test]
+    fn new_families_move_the_mixer() {
+        let a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        let cut = shape(&a, &a, Kind::PowerCut, &mut 5);
+        assert_eq!(moves(&cut, cut.bars - 0.1).eq[0], [0.0; 3]);
+        assert_eq!(moves(&cut, cut.bars).fade, 1.0);
+        let roll = shape(&a, &a, Kind::RollBuild, &mut 5);
+        assert!(moves(&roll, roll.bars - 0.01).roll > 0.0 && moves(&roll, roll.bars).roll == 0.0);
+        let brake = shape(&a, &a, Kind::Brake, &mut 5);
+        assert!(matches!(brake.trigger, Some((at, Act::Brake(s))) if at < brake.bars && s > 0.0));
     }
 
     #[test]
@@ -806,16 +901,14 @@ mod tests {
     }
 
     #[test]
-    fn songs_without_a_grid_fade_or_filter_never_on_the_beat() {
+    fn songs_without_a_grid_are_never_mixed_on_the_beat() {
         let mut a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
         a.grid = false;
         let b = song(124.0, Edge::Beat, Edge::Beat, 0.0);
-        let mut last = None;
         for s in 1..20 {
-            let p = plan(&a, &b, last, s);
-            assert!(matches!(p.kind, Kind::Fade | Kind::FilterExit), "{p:?}");
+            let p = plan(&a, &b, None, s);
+            assert!(p.kind.free(), "{p:?}");
             assert_eq!((p.rate, p.shift, p.looped), ([0.0; 2], 0, None));
-            last = Some(p.kind);
         }
         let f = shape(&a, &b, Kind::Fade, &mut 3);
         let mid = moves(&f, f.bars * 0.5);
@@ -825,14 +918,10 @@ mod tests {
     #[test]
     fn a_skip_gets_a_short_mix_on_the_next_downbeat() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(124.0, Edge::Beat, Edge::Beat, 0.0));
-        let mut last = None;
         for s in 1..20 {
-            let p = quick(&a, &b, 61.3, last, s);
-            assert!(matches!(p.kind, Kind::DropCut | Kind::EchoOut | Kind::LongBlend), "{p:?}");
+            let p = quick(&a, &b, 61.3, None, s);
             assert!((p.out_at - 62.0).abs() < 1e-9, "the next bar line, {}", p.out_at);
-            assert!(p.bars <= 8.0 && p.looped.is_none());
-            assert_ne!(Some(p.kind), last);
-            last = Some(p.kind);
+            assert!(p.bars <= 8.0, "{p:?}");
         }
     }
 

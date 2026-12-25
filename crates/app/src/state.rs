@@ -3743,6 +3743,8 @@ impl State {
         let title = |d: usize| self.decks[d].loaded.as_ref().map_or_else(String::new, |l| l.entry.title.to_string());
         let (ta, tb) = (title(live), title(1 - live));
         let at = self.telemetry.decks[live].position / rate;
+        // A skip or tap soon after a mix tells the scorer it went wrong.
+        crate::flow::outcome(crate::flow::Outcome::Skip);
         let p = crate::flow::quick(&a, &b, at, self.flow_last, crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
@@ -3764,8 +3766,10 @@ impl State {
         self.send(Command::Seek(to, at));
         self.telemetry.decks[to].position = at;
         self.send(Command::KeyLock(to, true));
-        self.flow = Some(crate::flow::Run { plan: p, from: live, to, start, bar: ob, at: into, sent: None });
+        self.flow =
+            Some(crate::flow::Run { plan: p, from: live, to, start, bar: ob, at: into, sent: None, fired: false });
         self.flow_last = Some(p.kind);
+        crate::flow::begun(p.id);
         self.flow_plan = None;
         p.bars * ob
     }
@@ -3845,6 +3849,9 @@ impl State {
         if run.plan.looped.is_some() {
             self.send(Command::Loop(from, self.decks[from].loop_range));
         }
+        if run.sent.is_some_and(|m| m.roll > 0.0) {
+            self.send(Command::LoopRoll(from, None));
+        }
         let bends = run.sent.map_or([0.0; 2], |m| m.rate);
         let ease = |s: &mut Self, d: usize, bend: f64| {
             if bend.abs() > 1e-4 {
@@ -3891,13 +3898,17 @@ impl State {
         let bar = run.bars_at(self.telemetry.decks[to].position);
         let window = bar < run.plan.bars;
         let jumped = bar < -0.5 || (bar - run.at).abs() > 2.0;
-        if !self.telemetry.decks[to].playing || (window && !self.telemetry.decks[from].playing) || jumped {
+        // A brake or spinback stops the first song on purpose.
+        let stopped = window && !self.telemetry.decks[from].playing && !run.fired;
+        if !self.telemetry.decks[to].playing || stopped || jumped {
             crate::log::note("flow: the mix is called off, the decks handed back");
+            crate::flow::outcome(crate::flow::Outcome::TakeOver);
             self.flow_restore(&run, true);
             self.flow = None;
             return;
         }
         if run.over(self.telemetry.decks[to].position) {
+            crate::flow::outcome(crate::flow::Outcome::Through);
             self.flow_restore(&run, true);
             self.flow = None;
             return;
@@ -3934,6 +3945,17 @@ impl State {
             if first || (out.echo - m.echo).abs() > 0.02 {
                 self.send(Command::Echo(from, m.echo, self.out_beat(from)));
                 out.echo = m.echo;
+            }
+            if let Some((_, act)) = run.plan.trigger.filter(|&(at, _)| !run.fired && bar >= at) {
+                self.send(match act {
+                    crate::flow::Act::Brake(s) => Command::Brake(from, s),
+                    crate::flow::Act::Spin(s) => Command::Spin(from, s),
+                });
+                run.fired = true;
+            }
+            if (out.roll - m.roll).abs() > 1e-6 {
+                self.send(Command::LoopRoll(from, (m.roll > 0.0).then_some(m.roll)));
+                out.roll = m.roll;
             }
             if first || out.looping != m.looping {
                 let rate = self.decks[from].loaded.as_ref().map_or(0.0, |l| f64::from(l.rate));
