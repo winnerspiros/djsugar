@@ -11802,8 +11802,8 @@ pub(crate) mod tests {
         assert_eq!(Pace { touch: true, ..woken }.gap(), (ms(0), "touch"));
         // At 60 a second, bubbles at 60 are no oftener: the pictures wake the page themselves.
         assert_eq!(Pace { smooth: true, ambient: true, ..woken }.gap(), (ms(100), "the video's own pictures"));
-        // Other views: every frame while a deck plays, as the DJ's waveforms scroll.
-        assert_eq!(Pace { playing: true, ..Pace::default() }.gap().0, ms(0));
+        // Other views: sixty a second while a deck plays, as the DJ's waveforms scroll.
+        assert_eq!(Pace { playing: true, ..Pace::default() }.gap().0, ms(16));
         assert_eq!(Pace::default().gap().0, ms(100));
     }
 
