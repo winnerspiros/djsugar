@@ -637,6 +637,7 @@ const VSYNCS: [&str; sugar_ui::SYNCS.len()] = {
 };
 
 /// The renderer picked, read before the window is: a menu's place past the choices is Auto.
+#[cfg(not(target_os = "linux"))]
 pub fn renderer() -> sugar_ui::Backend {
     let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("settings.txt")).ok());
     let i = text.as_deref().unwrap_or("").lines().find_map(|l| l.strip_prefix("renderer=")?.trim().parse().ok());
