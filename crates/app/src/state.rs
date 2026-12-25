@@ -3691,7 +3691,9 @@ impl State {
                     artist: e.artist.to_lowercase(),
                     genre: genre.get(key.as_str()).map_or_else(String::new, |g| (*g).to_string()),
                     bpm: t.as_ref().map_or(m.bpm, |t| t.bpm),
-                    tone: t.as_ref().map_or(m.key, |t| t.key),
+                    tone: t
+                        .as_ref()
+                        .map_or(m.key.map(|k| djsugar_engine::key::Key { tonic: k.tonic, minor: k.minor }), |t| t.key),
                     energy: g(|t| t.energy),
                     bright: g(|t| t.bright),
                     dense: g(|t| t.dense),
@@ -12204,7 +12206,7 @@ impl State {
     pub fn video_step_look(&mut self, share: Option<f32>, clips: [crate::video::vj::Clip; 2]) -> bool {
         let (h, hold) = self.video_hear(share);
         let style = crate::video::vj::Style::of(self.settings.get(crate::settings::Opt::VideoBlend));
-        let key = |d: usize| self.decks[d].loaded.as_ref().map_or(String::new(), |l| l.entry.title.clone());
+        let key = |d: usize| self.decks[d].loaded.as_ref().map_or(String::new(), |l| l.entry.title.to_string());
         let seed = crate::flow::seed(&key(0), &key(1));
         let calm = self.settings.on(crate::settings::Opt::Calm);
         let at = crate::clock::elapsed(*VIDEO_EPOCH.get_or_init(crate::clock::now)).as_secs_f64();

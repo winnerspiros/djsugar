@@ -511,7 +511,7 @@ fn pad_fit(a: &Aura, b: &Aura, p: &Plan, parts: &[pads::Candidate]) -> f32 {
     let Some((u, _)) = p.pad else { return 0.0 };
     let Some(c) = parts.iter().find(|c| c.kind == u) else { return -1.0 };
     let keys = if a.key.is_some() && b.key.is_some() { crate::automix::key_steps(a.key, b.key) / 6.0 } else { 0.3 };
-    let hard = (gap(a.bpm, b.bpm).abs() * 10.0 + keys).min(1.0) as f32;
+    let hard = (gap(a.bpm, b.bpm).abs() as f32 * 10.0 + keys).min(1.0);
     let suits = match u {
         pads::Use::Riser => p.kind.cut(),
         pads::Use::BridgeLoop => p.kind.free() || p.rate == [0.0; 2],
