@@ -347,7 +347,7 @@ mod tests {
         let mut a = Alike::default();
         a.playing("Ana", "Nana", false);
         a.asked("Ana\nNana".into());
-        let many: Vec<Hit> = (0..MOST + 50).map(|n| hit("Bo", &format!("Song {n}"))).collect();
+        let many: Vec<Hit> = (0..MOST + 50).map(|n| hit(&format!("Artist {n}"), "One")).collect();
         a.take(&many);
         assert_eq!(a.songs.len(), MOST);
         assert_eq!(a.want(true), None);
