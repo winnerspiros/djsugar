@@ -788,7 +788,9 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         s.listen.film_lost = Some(now);
     }
     let lost = s.listen.film_lost.is_some_and(|t| now.saturating_duration_since(t) >= FILM_GONE);
-    let showing = s.listen_film && (video || (s.listen.film_whole && !lost));
+    // Picked from the related songs beside it, a song with no video keeps the screen, its cover standing in.
+    let held = s.listen.film_whole && s.listen.online.alike.open;
+    let showing = s.listen_film && (video || held || (s.listen.film_whole && !lost));
     s.listen.film_spot = None;
     // Under two fingers the video goes where they pull it, kept short of the whole window until they let go.
     let film = match s.listen.pinch.filter(|g| g.video && (video || showing)) {
@@ -980,12 +982,8 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
 
 /// The lines of the menu held open over a song, each with its mark and words.
 pub fn menu_lines(s: &State, m: &SongMenu) -> Vec<(MenuLine, Mark, String)> {
-    let library = match m.what {
-        Target::ListenSong(i) | Target::ListenPick(i) => Some(i),
-        _ => None,
-    };
-    let key = library.and_then(|i| s.entries.get(i as usize)).map(crate::state::entry_key);
-    let on = |l: &(String, Vec<String>)| key.as_ref().is_some_and(|k| l.1.contains(k));
+    let key = s.song_key_of(m.what);
+    let on = |l: &(String, Vec<String>)| key.as_ref().is_some_and(|k| crate::state::on_list(&l.1, k));
     if m.lists {
         // The lists it is on have a tick; touched, it comes off them.
         let mut v: Vec<_> = s
@@ -1003,8 +1001,8 @@ pub fn menu_lines(s: &State, m: &SongMenu) -> Vec<(MenuLine, Mark, String)> {
         (MenuLine::PlayNext, Mark::Next, "Play next".into()),
         (MenuLine::Queue, Mark::Queue, "Add to queue".into()),
     ];
-    if let Some(i) = library {
-        let liked = s.song_liked(i);
+    if let Some(k) = &key {
+        let liked = s.playlists.iter().any(|l| l.0 == LIKED && crate::state::on_list(&l.1, k));
         v.push((
             MenuLine::Like,
             if liked { Mark::HeartFull } else { Mark::Heart },

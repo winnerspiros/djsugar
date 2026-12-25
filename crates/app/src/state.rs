@@ -749,6 +749,43 @@ pub(crate) fn nearest_colour(rgb: i64) -> u8 {
     best as u8 + 1
 }
 
+/// A song's key on lists, and an online song's own ID.
+pub type SongKey = (String, Option<String>);
+
+/// The key an online song is kept by on a list until its file is had.
+pub fn net_key(sv: crate::hub::Service, id: &str) -> String {
+    format!("net:{}:{id}", sv.name())
+}
+
+/// Whether the list key `k` is the online song `id`: kept by its ID, or by its file, named by it.
+pub fn kept_as(k: &str, id: &str) -> bool {
+    match k.strip_prefix("net:") {
+        Some(rest) => rest.split_once(':').is_some_and(|(_, own)| own == id),
+        None => std::path::Path::new(k).file_stem().is_some_and(|s| s == id),
+    }
+}
+
+/// Whether the song keyed `key` is on `list`.
+pub fn on_list(list: &[String], key: &SongKey) -> bool {
+    list.iter().any(|k| *k == key.0 || key.1.as_deref().is_some_and(|id| kept_as(k, id)))
+}
+
+#[cfg(test)]
+mod net_key_tests {
+    use super::*;
+
+    #[test]
+    fn an_online_song_is_on_a_list_by_its_id_or_by_its_file() {
+        let key = (net_key(crate::hub::Service::YouTube, "abc"), Some("abc".to_string()));
+        assert_eq!(key.0, "net:YOUTUBE:abc");
+        assert!(on_list(&[key.0.clone()], &key));
+        assert!(on_list(&["/cache/abc.webm".into()], &key), "played since, its file stands for it");
+        assert!(!on_list(&["/cache/abcd.webm".into(), "net:YOUTUBE:ab".into()], &key));
+        let file = ("/music/a.mp3".to_string(), None);
+        assert!(on_list(&["/music/a.mp3".into()], &file) && !on_list(&["/music/a".into()], &file));
+    }
+}
+
 pub fn entry_key(e: &Entry) -> String {
     key_of(e).into_owned()
 }
@@ -2562,6 +2599,7 @@ impl State {
         }
         for (path, title, artist, deck, service) in ready {
             let key = path.to_string_lossy().into_owned();
+            self.net_songs_had(&key);
             if !self.streamed.iter().any(|t| t.0 == key) {
                 self.streamed.push((key, vec![title.clone(), artist.clone(), service.to_string()]));
                 crate::store::save_streamed(&self.streamed);
@@ -10951,12 +10989,6 @@ impl State {
         }
     }
 
-    /// Whether song `i` of the library has its heart.
-    pub fn song_liked(&self, i: u32) -> bool {
-        let Some(key) = self.entries.get(i as usize).map(entry_key) else { return false };
-        self.playlists.iter().any(|l| l.0 == crate::listen::LIKED && l.1.contains(&key))
-    }
-
     /// Does line `n` of the menu held open over a song.
     fn listen_menu(&mut self, n: usize) {
         use crate::listen::{MenuLine, Up};
@@ -10970,10 +11002,7 @@ impl State {
             }
             _ => None,
         };
-        let song = match m.what {
-            Target::ListenSong(i) | Target::ListenPick(i) => Some(i),
-            _ => None,
-        };
+        let song = self.song_key_of(m.what);
         let now = crate::clock::now();
         match line {
             MenuLine::Lists => {
@@ -10998,22 +11027,22 @@ impl State {
             }
             MenuLine::Queue => self.listen_enqueue(m.what),
             MenuLine::Like => {
-                if let Some(key) = song.and_then(|i| self.entries.get(i as usize)).map(entry_key) {
-                    let liked = self.toggle_in_list(crate::listen::LIKED, key);
+                if let Some(key) = song {
+                    let liked = self.toggle_song(crate::listen::LIKED, key);
                     self.toast = Some((if liked { "Added to Liked" } else { "Removed from Liked" }.into(), now));
                 }
             }
             MenuLine::List(at) | MenuLine::Unlist(at) => {
-                if let Some(key) = song.and_then(|i| self.entries.get(i as usize)).map(entry_key)
+                if let Some(key) = song
                     && let Some(name) = self.playlists.get(at).map(|l| l.0.clone())
                 {
-                    let on = self.toggle_in_list(&name, key);
+                    let on = self.toggle_song(&name, key);
                     let said = if on { format!("Added to {name}") } else { format!("Removed from {name}") };
                     self.toast = Some((said, now));
                 }
             }
             MenuLine::NewList => {
-                if let Some(key) = song.and_then(|i| self.entries.get(i as usize)).map(entry_key) {
+                if let Some((key, _)) = song {
                     // Made with the song on it, then named in the player's window for it.
                     let name = format!("Playlist {}", self.playlists.len() + 1);
                     self.playlists.push((name, vec![key]));
@@ -11028,6 +11057,46 @@ impl State {
             }
         }
         self.listen.menu = None;
+    }
+
+    /// A song from the net came as the file `key`: lists that kept it by its ID keep it by the file now, so it
+    /// shows on them as the library's songs do.
+    fn net_songs_had(&mut self, key: &str) {
+        let Some(id) = std::path::Path::new(key).file_stem().map(|s| s.to_string_lossy().into_owned()) else { return };
+        let mut changed = false;
+        for l in &mut self.playlists {
+            for k in l.1.iter_mut().filter(|k| k.starts_with("net:") && kept_as(k, &id)) {
+                key.clone_into(k);
+                changed = true;
+            }
+        }
+        if changed {
+            crate::store::save_playlists(&self.playlists);
+        }
+    }
+
+    /// The key the song `what` stands for is kept on lists by, and for an online song its own ID: a song of the
+    /// library by its file, an online one by its service and ID until its file is had.
+    pub fn song_key_of(&self, what: Target) -> Option<SongKey> {
+        match what {
+            Target::ListenSong(i) | Target::ListenPick(i) => self.entries.get(i as usize).map(|e| (entry_key(e), None)),
+            Target::ListenOnline(shelf, n) => {
+                let n = usize::from(n);
+                let h = self.listen.online.songs(shelf).get(n)?;
+                Some((net_key(self.listen.online.from(shelf, n), &h.id), Some(h.id.clone())))
+            }
+            _ => None,
+        }
+    }
+
+    /// Puts a song on the list `name` or takes it off, an online song's file there standing for it: whether it
+    /// is on it now.
+    fn toggle_song(&mut self, name: &str, key: SongKey) -> bool {
+        let had = self.playlists.iter().find(|l| l.0 == name).and_then(|l| {
+            let id = key.1.as_deref()?;
+            l.1.iter().find(|k| **k != key.0 && kept_as(k, id)).cloned()
+        });
+        self.toggle_in_list(name, had.unwrap_or(key.0))
     }
 
     /// Puts `key` on the list `name`, made if it is not there, or takes it off: whether it is on it now.
@@ -11056,14 +11125,22 @@ impl State {
 
     /// Whether the song playing has its heart: it is on the list of liked songs.
     pub fn listen_liked(&self) -> bool {
-        let Some(key) = self.listen_live().and_then(|d| self.loaded_key(d)) else { return false };
-        self.playlists.iter().any(|l| l.0 == crate::listen::LIKED && l.1.contains(&key))
+        let Some(key) = self.listen_live().and_then(|d| self.playing_key(d)) else { return false };
+        self.playlists.iter().any(|l| l.0 == crate::listen::LIKED && on_list(&l.1, &key))
+    }
+
+    /// The song on deck `d` as lists keep it: its file, and the ID a song from the net is named by.
+    fn playing_key(&self, d: usize) -> Option<SongKey> {
+        let key = self.loaded_key(d)?;
+        let id = self.streamed.iter().any(|t| t.0 == key).then(|| std::path::Path::new(&key).file_stem()).flatten();
+        let id = id.map(|s| s.to_string_lossy().into_owned());
+        Some((key, id))
     }
 
     /// Gives the song playing its heart, or takes it back.
     fn listen_like(&mut self) {
-        let Some(key) = self.listen_live().and_then(|d| self.loaded_key(d)) else { return };
-        self.toggle_in_list(crate::listen::LIKED, key);
+        let Some(key) = self.listen_live().and_then(|d| self.playing_key(d)) else { return };
+        self.toggle_song(crate::listen::LIKED, key);
     }
 
     /// The timer that stops the music: each press a longer one, then none.
