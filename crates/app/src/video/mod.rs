@@ -901,14 +901,6 @@ impl Videos {
         v
     }
 
-    /// Both videos during a mix, for the compositor: the decoder coming in, the one going out while it still has a
-    /// frame, and how much the mixer lets the incoming through (0 to 1). Allocates nothing.
-    pub fn pair(&self, painter: &Painter) -> (Option<usize>, Option<usize>, f32) {
-        let has = |i: usize| self.shown[i].is_some() && painter.videos[i].is_some();
-        let back = 1 - self.front;
-        (has(self.front).then_some(self.front), has(back).then_some(back), self.blend())
-    }
-
     /// The decoders of the last video and the next, as a mix lays them, and how each clip looks.
     pub fn mix_pair(&self) -> ([usize; 2], [vj::Clip; 2]) {
         let back = 1 - self.front;

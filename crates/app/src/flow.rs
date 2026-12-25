@@ -16,6 +16,7 @@ use sugar_analysis::{Grid, Key};
 
 #[allow(dead_code, reason = "the policy reads it next")]
 mod brain;
+#[allow(dead_code, reason = "beats, roles and link details are kept for the lyric moves still to come")]
 pub mod lyrics;
 mod priors;
 
@@ -202,15 +203,6 @@ impl Aura {
         let span = self.bars.iter().skip(from).take(bars.max(1.0) as usize);
         let sung = span.clone().filter(|b| b.vocal > 0.5).count();
         (span.map(|b| b.vocal).fold(0.0, f32::max), sung)
-    }
-
-    /// The song's peak energy over its phrases, 0 to 1.
-    fn peak(&self) -> f32 {
-        self.bars.iter().map(|b| b.energy).fold(0.0, f32::max)
-    }
-
-    fn mean_energy(&self) -> f32 {
-        self.bars.iter().map(|b| b.energy).sum::<f32>() / self.bars.len().max(1) as f32
     }
 
     /// A start of a phrase of `kind`, the first or the last.

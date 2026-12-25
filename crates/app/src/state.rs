@@ -3751,11 +3751,6 @@ impl State {
         self.entry_by_key(&picks.first()?.key)
     }
 
-    /// The song structure of what a deck holds: sections, loops, sung bars and suggested cues.
-    pub fn structure(&self, d: usize) -> Option<&crate::flow::structure::Structure> {
-        self.decks.get(d)?.loaded.as_ref()?.structure.as_ref()
-    }
-
     /// Bars of a deck's structure, as `pick` finds them, in the deck's frames.
     fn section_frames(
         &self,

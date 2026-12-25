@@ -221,9 +221,11 @@ fn start() -> (Sender<Job>, Receiver<Came>) {
     (jobs, came)
 }
 
+type Opened = (Model, Arc<dyn djsugar_infer::Session>);
+
 /// The embedding model opened, once: the downloaded EffNet slot first, else CLAP; None where neither is on hand.
-fn session() -> Option<&'static (Model, Arc<dyn djsugar_infer::Session>)> {
-    static OPENED: Mutex<Option<Option<&'static (Model, Arc<dyn djsugar_infer::Session>)>>> = Mutex::new(None);
+fn session() -> Option<&'static Opened> {
+    static OPENED: Mutex<Option<Option<&'static Opened>>> = Mutex::new(None);
     let mut opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
     *opened.get_or_insert_with(|| {
         let models = djsugar_engine::cache::models_dir()?;

@@ -109,7 +109,9 @@ fn lowpass(x: &[f32], hz: f64, q: f64) -> Vec<f32> {
 
 /// Log-RMS per fine frame, dB.
 fn envelope(x: &[f32]) -> Vec<f32> {
-    x.chunks_exact(FINE)
+    x.as_chunks::<FINE>()
+        .0
+        .iter()
         .map(|c| (10.0 * (c.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / FINE as f64 + 1e-10).log10()) as f32)
         .collect()
 }

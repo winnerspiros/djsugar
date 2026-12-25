@@ -685,7 +685,7 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
             tonic: (i16::from(k.tonic) + i16::from(shift)).rem_euclid(12) as u8,
             minor: k.minor,
         });
-        if a.key.is_none() || b.key.is_none() { 0.0 } else { crate::automix::key_steps(a.key, bk) as f32 / 6.0 }
+        if a.key.is_none() || b.key.is_none() { 0.0 } else { crate::automix::key_steps(a.key, bk) / 6.0 }
     };
     let end = p.out_at + p.bars * a.bar;
     let b_full = p.in_at + p.bars * b.bar;
