@@ -141,6 +141,9 @@ jobs:
           choco install llvm -y --no-progress
           echo "CPAL_ASIO_DIR=$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+          # SDK 2.3.5 includes "host/pc/asiolist.h" from its root, which asio-sys does not put on the path.
+          echo "CXXFLAGS_x86_64_pc_windows_msvc=-I$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
       - run: cargo build --release -p djsugar -p djsugar-signin --features djsugar/asio --locked
       - name: Installer
         shell: bash
