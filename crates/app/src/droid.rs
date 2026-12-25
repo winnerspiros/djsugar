@@ -129,6 +129,9 @@ struct Shell {
     /// The GPU, asked for as the app starts and taken by its first window.
     early: Option<std::thread::JoinHandle<Option<sugar_ui::Early>>>,
     size: (u32, u32),
+    /// The size first drawn at, kept through a change of resolution only, and the surface's pixels to it.
+    kept: (u32, u32),
+    touch_scale: f32,
     /// The window's size, density and scale as last fitted, and when they changed if the log has not said so yet.
     fitted: (u32, u32, u32, f32),
     unsaid: Option<std::time::Instant>,
@@ -228,17 +231,6 @@ struct Placed {
     px: (u32, u32),
     display: i32,
     shared: bool,
-}
-
-/// Asks for the window's own pixels when the buffer starts at a lower resolution, so the swapchain is not built
-/// again at the full size seconds later.
-fn native_size(native: &NativeWindow) {
-    let Ok(placed) = placed() else { return };
-    let surface = (native.width().max(0) as u32, native.height().max(0) as u32);
-    if let Some((w, h)) = crate::native_buffers(surface, placed.px, placed.shared) {
-        crate::log::note(&format!("the window's buffer is {}x{}: asked for {w}x{h}", surface.0, surface.1));
-        let _ = native.set_buffers_geometry(w as i32, h as i32, None);
-    }
 }
 
 /// Asks the activity for its density, display and window mode as they are now.
@@ -469,7 +461,6 @@ impl Shell {
         self.started = true;
         // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.
         let _ = native.set_buffers_geometry(0, 0, None);
-        native_size(&native);
         self.top = top_hz();
         crate::log::note(&format!("{}, its top rate", rate(&native, self.top)));
         self.asked = self.top;
@@ -478,7 +469,7 @@ impl Shell {
             self.beat.period = (1e9 / f64::from(top_hz())) as i64;
         }
         let window = Window(native);
-        let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
+        let size = self.steady((window.0.width().max(1) as u32, window.0.height().max(1) as u32));
         crate::stage("window");
         let kept = crate::store::dir().map(|d| d.join("cache"));
         let held = self.held.take().and_then(|mut r| match r.take_window(window.clone(), size.0, size.1) {
@@ -507,11 +498,27 @@ impl Shell {
         self.fit();
     }
 
+    /// The size drawn at for `surface`: the first one's through a later change of resolution only, so the picture
+    /// keeps its sharpness and size; touches are scaled from the surface's pixels to the drawing's.
+    fn steady(&mut self, surface: (u32, u32)) -> (u32, u32) {
+        let size = crate::held_size(self.kept, surface);
+        if size != surface && (self.touch_scale - 1.0).abs() < f32::EPSILON {
+            crate::log::note(&format!(
+                "the surface became {}x{}: still drawn at {}x{}",
+                surface.0, surface.1, size.0, size.1
+            ));
+        }
+        self.kept = size;
+        self.touch_scale = size.0 as f32 / surface.0.max(1) as f32;
+        size
+    }
+
     /// Matches the drawing to the window's size and density.
     fn fit(&mut self) {
-        let Some((window, renderer)) = &mut self.gpu else { return };
-        native_size(&window.0);
-        let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
+        let Some((window, _)) = &self.gpu else { return };
+        let surface = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
+        let size = self.steady(surface);
+        let Some((_, renderer)) = &mut self.gpu else { return };
         if size != self.size {
             self.size = size;
             renderer.resize(size.0, size.1);
@@ -537,7 +544,8 @@ impl Shell {
         let floor = short / (PHONE_SHORT_DP / crate::UI_SCALE).max(DESK_SHORT);
         let scale = (dpi / 160.0 * crate::UI_SCALE).max(floor);
         // Asked only here, as the window opens, turns or changes: each frame lays out within what was read.
-        crate::set_insets(crate::android::safe(&self.app));
+        let k = self.touch_scale;
+        crate::set_insets(crate::android::safe(&self.app).map(|n| (n as f32 * k).round() as u32));
         self.ui.resize(size.0, size.1, scale);
         let fitted = (size.0, size.1, dpi as u32, scale);
         if fitted != self.fitted || placed != self.placed {
@@ -632,7 +640,8 @@ impl Shell {
             _ => Tool::Other,
         };
         let mouse = crate::pointer::precise(tool);
-        let (x, y) = (p.x(), p.y());
+        let k = self.touch_scale;
+        let (x, y) = (p.x() * k, p.y() * k);
         let b = e.button_state();
         let buttons = crate::pointer::Buttons {
             primary: b.primary(),
@@ -697,7 +706,7 @@ impl Shell {
             MotionAction::Up | MotionAction::PointerUp => self.ui.pointer_up(p.pointer_id() as u64, y),
             MotionAction::Move => {
                 for p in e.pointers() {
-                    self.ui.pointer_move(p.pointer_id() as u64, p.x(), p.y());
+                    self.ui.pointer_move(p.pointer_id() as u64, p.x() * k, p.y() * k);
                 }
             }
             MotionAction::Cancel => self.ui.release_all(),
@@ -841,6 +850,8 @@ pub fn run(app: AndroidApp, read: Reader) {
         held: None,
         early,
         size: (0, 0),
+        kept: (0, 0),
+        touch_scale: 1.0,
         fitted: (0, 0, 0, 0.0),
         unsaid: None,
         placed: Placed { dpi: 0, px: (0, 0), display: -1, shared: false },

@@ -1738,28 +1738,36 @@ pub fn surface_dpi(dpi: u32, surface: (u32, u32), window: (u32, u32)) -> f32 {
     if long == 0 || of == 0 { dpi as f32 } else { dpi as f32 * long as f32 / of as f32 }
 }
 
-/// The buffer size to ask for when a full-screen `surface` is a uniform downscale of its `window` (a game mode's
-/// lower resolution at start): the window's own pixels, turned as the surface is, so one size holds from the start.
+/// The size to draw at for a `surface` once `kept` was drawn: a later surface that is only the same picture at
+/// another resolution (Samsung's FHD+/QHD+ or game scaling lifted mid-use) keeps the first size, turned as the
+/// surface is, so the picture never jumps; any other change (a split, a fold, a new aspect) is followed.
 #[cfg(any(target_os = "android", test))]
-pub fn native_buffers(surface: (u32, u32), window: (u32, u32), shared: bool) -> Option<(u32, u32)> {
-    let (sl, ss, wl, ws) =
-        (surface.0.max(surface.1), surface.0.min(surface.1), window.0.max(window.1), window.0.min(window.1));
-    let even = ss > 0 && ws > 0 && (sl as f32 / ss as f32 - wl as f32 / ws as f32).abs() < 0.01;
-    (!shared && even && sl < wl).then_some(if surface.0 < surface.1 { (ws, wl) } else { (wl, ws) })
+pub fn held_size(kept: (u32, u32), surface: (u32, u32)) -> (u32, u32) {
+    let (kl, ks, sl, ss) = (kept.0.max(kept.1), kept.0.min(kept.1), surface.0.max(surface.1), surface.0.min(surface.1));
+    let even = ks > 0 && ss > 0 && (kl as f32 / ks as f32 - sl as f32 / ss as f32).abs() < 0.01;
+    if !even {
+        surface
+    } else if surface.0 < surface.1 {
+        (ks, kl)
+    } else {
+        (kl, ks)
+    }
 }
-
 #[cfg(test)]
 mod surface_dpi_tests {
-    use super::{native_buffers, surface_dpi};
+    use super::{held_size, surface_dpi};
 
     #[test]
-    fn native_size_only_for_a_downscaled_full_screen() {
-        assert_eq!(native_buffers((1080, 2316), (1440, 3088), false), Some((1440, 3088)));
-        assert_eq!(native_buffers((2316, 1080), (1440, 3088), false), Some((3088, 1440)));
-        assert_eq!(native_buffers((1440, 3088), (1440, 3088), false), None);
-        assert_eq!(native_buffers((1080, 2316), (1440, 3088), true), None);
-        assert_eq!(native_buffers((1080, 2000), (1440, 3088), false), None);
-        assert_eq!(native_buffers((0, 0), (0, 0), false), None);
+    fn first_size_holds_through_a_resolution_change() {
+        // The S23 Ultra's log: 1080x2316 at start, the surface 1440x3088 two minutes in; drawn at 1080 throughout.
+        assert_eq!(held_size((1080, 2316), (1440, 3088)), (1080, 2316));
+        assert_eq!(held_size((1080, 2316), (3088, 1440)), (2316, 1080));
+        assert_eq!(held_size((1440, 3088), (1080, 2316)), (1440, 3088));
+        assert_eq!(held_size((1080, 2316), (1080, 2316)), (1080, 2316));
+        // A first frame, a split screen or an unfolded phone follows the surface.
+        assert_eq!(held_size((0, 0), (1080, 2316)), (1080, 2316));
+        assert_eq!(held_size((1080, 2316), (1080, 1150)), (1080, 1150));
+        assert_eq!(held_size((1080, 2316), (1812, 2176)), (1812, 2176));
     }
 
     #[test]
