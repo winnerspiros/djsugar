@@ -3591,7 +3591,8 @@ impl State {
     /// Looks again on coming back to the app, unless a look ended a short while ago: switching away to answer a
     /// message adds no music, and each look is seconds of a core.
     pub fn scan_on_return(&mut self) {
-        if self.scanned.is_none_or(|t| t.elapsed() >= RESCAN_AFTER) {
+        // The launch's own look is still walking at the first resume: a second walk after it found the same list.
+        if self.scans == 0 && self.scanned.is_none_or(|t| t.elapsed() >= RESCAN_AFTER) {
             self.scan();
         }
     }
