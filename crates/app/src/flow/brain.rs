@@ -22,7 +22,7 @@ pub struct Ctx<'a> {
     pub known: &'a Known<'a>,
 }
 
-const NF: usize = 26;
+const NF: usize = 28;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
     "bias",
@@ -51,11 +51,13 @@ const NAMES: [&str; NF] = [
     "picked_long",
     "lyric_theme",
     "scratch",
+    "form",
+    "pad",
 ];
 /// Starting weights: the research's priors (cookbook, genres, heard sets), not rules; learning moves them.
 const PRIOR: [f32; NF] = [
     0.0, 0.6, -3.0, -1.2, -1.5, -0.6, 0.6, 0.5, 0.6, 1.5, -1.2, 0.5, 0.2, 0.2, -0.4, -0.2, 1.2, -0.8, 1.0, -0.8, -1.0,
-    0.6, 0.5, 0.3, 0.4, 0.1,
+    0.6, 0.5, 0.3, 0.4, 0.1, 0.6, 0.5,
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
@@ -353,7 +355,7 @@ pub fn choose(a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> Plan {
 fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> Plan {
     thumbs(br);
     let w = br.sample(&mut seed);
-    let pair = Pair::of(ctx.known);
+    let pair = Pair::of(ctx);
     let mut scored: Vec<(f32, Plan, Features)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
         .filter(|(p, _)| safe(a, b, p))
@@ -364,9 +366,8 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         .collect();
     let plans: Vec<&Plan> = scored.iter().map(|s| &s.1).collect();
     let net = net_scores(a, b, &plans, ctx.known);
-    let parts = pad_parts(ctx);
     for (s, n) in scored.iter_mut().zip(net) {
-        s.0 += NET_SHARE * n + FORM_SHARE * form(a, b, &s.1, ctx) + PAD_SHARE * pad_fit(a, b, &s.1, &parts);
+        s.0 += NET_SHARE * n;
     }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     let Some(&(_, mut best, x)) = scored.first() else { return shape(a, b, Kind::Fade, &mut seed) };
@@ -495,9 +496,6 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     out
 }
 
-/// Weights of the song-form and pad terms beside the learned score.
-const FORM_SHARE: f32 = 0.6;
-const PAD_SHARE: f32 = 0.5;
 /// The pad parts' seed and how far they stray: the same parts are made again when the mix starts.
 pub const PAD_SEED: u64 = 0x5eed;
 pub const PAD_WILD: f32 = 0.25;
@@ -606,10 +604,13 @@ struct Pair {
     alike: Option<f32>,
     theme: f32,
     pick: f32,
+    /// The pad parts the plans may play over.
+    parts: Vec<pads::Candidate>,
 }
 
 impl Pair {
-    fn of(k: &Known) -> Self {
+    fn of(ctx: &Ctx) -> Self {
+        let k = ctx.known;
         let [ta, tb] = k.tags;
         let tags = (!ta.is_empty() && !tb.is_empty()).then(|| {
             let shared: f32 = ta
@@ -637,7 +638,7 @@ impl Pair {
             }
             _ => 0.0,
         };
-        Self { alike, theme, pick: k.pick.map_or(0.0, |p| p.tanh().max(0.0)) }
+        Self { alike, theme, pick: k.pick.map_or(0.0, |p| p.tanh().max(0.0)), parts: pad_parts(ctx) }
     }
 }
 
@@ -749,6 +750,8 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
         if matched { pair.pick * (p.bars as f32 / 32.0).min(1.0) } else { 0.0 },
         pair.theme * f32::from(u8::from(k == Kind::VocalHandoff || p.double_vocal)),
         if matches!(p.trigger, Some((_, Act::Scratch(_)))) { super::BOLDNESS } else { 0.0 },
+        form(a, b, p, ctx),
+        pad_fit(a, b, p, &pair.parts),
     ]
 }
 
