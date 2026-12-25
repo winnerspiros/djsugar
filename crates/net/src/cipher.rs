@@ -113,11 +113,21 @@ pub fn load() -> Result<Player> {
 /// Loads the current player of the `tcl` variant when `tcl`, whose stamp has eight digits, else the plain one.
 pub fn load_as(tcl: bool) -> Result<Player> {
     static KNOWN: Mutex<[Option<(std::time::Instant, Player)>; 2]> = Mutex::new([None, None]);
+    static LOADING: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
     let i = usize::from(tcl);
-    if let Some((_, p)) =
-        KNOWN.lock().unwrap_or_else(PoisonError::into_inner)[i].as_ref().filter(|(at, _)| at.elapsed() < FRESH)
-    {
-        return Ok(p.clone());
+    let fresh = || {
+        KNOWN.lock().unwrap_or_else(PoisonError::into_inner)[i]
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < FRESH)
+            .map(|(_, p)| p.clone())
+    };
+    if let Some(p) = fresh() {
+        return Ok(p);
+    }
+    // Clients asking at once wait for one load instead of each preparing the same player again.
+    let _one = LOADING[i].lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(p) = fresh() {
+        return Ok(p);
     }
     let id = current_id()?;
     let at = std::time::Instant::now();

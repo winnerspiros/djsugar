@@ -35,6 +35,22 @@ const RETRIES: u32 = 2;
 const UNLIT: u32 = 50;
 /// Videos whose bands are kept, across launches too.
 const KEEP: usize = 512;
+/// Samples of a line that may be lit and it still counts as a bar's: a logo or a caption over part of it.
+const SPECKS: usize = ACROSS / 8;
+/// Lines of picture into a band, at least, that are its edge's noise and the codec's, not picture.
+const TOL: u32 = 4;
+/// Looks in a row with picture a little into a band before it is shown again; a big intrusion is at once.
+const INTRUDED: u32 = 3;
+
+/// Lines of picture into a band of `cut` lines that still count as its edge.
+pub(super) fn tolerance(cut: u32) -> u32 {
+    TOL.max(cut / 25)
+}
+
+/// Bars at the two sides `a` and `b` as one pair: within a few lines of each other, both the lesser.
+pub(super) fn paired(a: u32, b: u32) -> Option<u32> {
+    (a > 0 && b > 0 && a.abs_diff(b) <= tolerance(a.max(b))).then_some(a.min(b))
+}
 
 /// Lines cut at the top and foot and columns at the left and right of a frame so large.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,34 +184,44 @@ pub(super) struct Side {
 }
 
 /// What the lit frames looked at have shown of one side.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Clone, Debug, Default)]
 struct Seen {
-    least_run: u32,
-    least_clean: Option<u32>,
-    clean: u32,
-}
-
-impl Default for Seen {
-    fn default() -> Self {
-        Self { least_run: u32::MAX, least_clean: None, clean: 0 }
-    }
+    runs: Vec<u32>,
+    cuts: Vec<u32>,
 }
 
 impl Seen {
     fn add(&mut self, s: Side) {
-        self.least_run = self.least_run.min(s.run);
+        self.runs.push(s.run);
         if s.clean {
-            self.clean += 1;
-            self.least_clean = Some(self.least_clean.map_or(s.cut, |c| c.min(s.cut)));
+            self.cuts.push(s.cut);
         }
     }
 
-    /// Cut only when the picture plainly began past the band on most frames and nothing ever lay inside it.
+    /// The band most frames had, once the picture plainly began past it on most of them; a frame or so with
+    /// picture inside it (a flash, the codec's noise at its edge) is outvoted, more are not.
     fn cut(&self) -> u32 {
-        match self.least_clean {
-            Some(c) if self.clean * 2 >= EVIDENCE && self.least_run + SOFT >= c => c,
-            _ => 0,
+        let n = self.runs.len();
+        if self.cuts.len() * 2 < n.max(1) {
+            return 0;
         }
+        let mut cuts = self.cuts.clone();
+        cuts.sort_unstable();
+        let c = cuts[(cuts.len() - 1) / 2];
+        let into = self.runs.iter().filter(|&&r| r + SOFT + tolerance(c) < c).count();
+        if into * 4 > n { 0 } else { c }
+    }
+
+    /// How far it was dark on most frames, a band or not.
+    fn dark(&self) -> u32 {
+        let mut runs = self.runs.clone();
+        runs.sort_unstable();
+        runs.get(runs.len().saturating_sub(1) / 2).copied().unwrap_or(0)
+    }
+
+    /// Every frame had the same band, plainly.
+    fn sure(&self, c: u32) -> bool {
+        c > 0 && self.cuts.len() == self.runs.len() && self.cuts.iter().all(|&k| k.abs_diff(c) <= tolerance(c))
     }
 }
 
@@ -272,6 +298,21 @@ impl Luma for Probed<'_> {
 #[cfg(any(target_os = "android", test))]
 const UNREAD: u8 = 200;
 
+/// Whether a line is a bar's: all but a few of its samples black and those flat.
+fn barred(p: &impl Luma, n: usize, across: bool, black: u8) -> bool {
+    let blackish = black.saturating_add(DARK);
+    let (mut hi, mut lo, mut lit) = (0u8, u8::MAX, 0usize);
+    for i in 0..ACROSS {
+        let v = p.along(n, across, i);
+        if v > blackish {
+            lit += 1;
+        } else {
+            (hi, lo) = (hi.max(v), lo.min(v));
+        }
+    }
+    lit <= SPECKS && hi.saturating_sub(lo) <= FLAT
+}
+
 /// Brightest and darkest of a line's samples, their mean, and how many are above black.
 fn line(p: &impl Luma, n: usize, across: bool, black: u8) -> (u8, u8, u32, usize) {
     let (mut hi, mut lo, mut sum, mut lit) = (0u8, u8::MAX, 0u32, 0usize);
@@ -300,13 +341,8 @@ pub(super) fn side(p: &impl Luma, across: bool, from_end: bool, black: u8) -> Si
     let len = if across { h } else { w };
     let most = (len as f32 * MOST) as u32;
     let at = |k: u32| (if from_end { len - 1 - k } else { k }) as usize;
-    let blackish = black.saturating_add(DARK);
     let mut run = 0;
-    while run < most {
-        let (hi, lo, _, _) = line(p, at(run), across, black);
-        if hi > blackish || hi - lo > FLAT {
-            break;
-        }
+    while run < most && barred(p, at(run), across, black) {
         run += 1;
     }
     if run == 0 || run >= most {
