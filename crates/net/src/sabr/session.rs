@@ -116,6 +116,8 @@ impl MediaHeader {
 /// When and how to ask next, from `NEXT_REQUEST_POLICY`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NextRequestPolicy {
+    /// How far ahead of the player the server would have the audio buffered (field 1).
+    pub readahead_ms: u64,
     pub backoff_ms: u64,
     pub cookie: Option<Vec<u8>>,
 }
@@ -125,6 +127,7 @@ impl NextRequestPolicy {
         let mut p = Self::default();
         for (n, v) in fields(b) {
             match n {
+                1 => p.readahead_ms = v.uint(),
                 4 => p.backoff_ms = v.uint(),
                 7 => p.cookie = Some(v.bytes().to_vec()),
                 _ => {}
@@ -210,6 +213,11 @@ const AUDIO_ONLY: u64 = 1;
 const ALL_OF_IT_MS: i64 = (1 << 53) - 1;
 /// Replies in a row with nothing new before the session gives up.
 pub const STALLS_MOST: u32 = 6;
+/// Replies in a row with no media, while a token is in play, taken as the token turned down: the server sends
+/// the first minute or so on a bad token and then only backoffs, and never so on a good one.
+pub const TOKEN_STALLS: u32 = 5;
+/// The bounds the server's readahead target is held to: for clients not its own it keeps raising it.
+pub const READAHEAD_MS: (u64, u64) = (10_000, 120_000);
 
 /// One playback of one format; seeks restart it at another time.
 #[derive(Debug, Clone)]
@@ -239,6 +247,8 @@ pub struct Session {
     /// Replies in a row that brought no new segment.
     pub stalls: u32,
     pub protection: i64,
+    /// The server's readahead target, held to [`READAHEAD_MS`]; 0 until it gives one.
+    pub readahead_ms: u64,
     pub error: Option<String>,
     pub snackbar: bool,
 }
@@ -267,6 +277,7 @@ impl Session {
             headers: BTreeMap::new(),
             stalls: 0,
             protection: 0,
+            readahead_ms: 0,
             error: None,
             snackbar: false,
         }
@@ -390,6 +401,9 @@ impl Session {
                     self.cookie = p.cookie;
                 }
                 out.backoff_ms = p.backoff_ms;
+                if p.readahead_ms > 0 {
+                    self.readahead_ms = p.readahead_ms.clamp(READAHEAD_MS.0, READAHEAD_MS.1);
+                }
             }
             ump::FORMAT_INITIALIZATION_METADATA => {
                 let f = FormatInit::read(b);
@@ -475,6 +489,11 @@ impl Session {
         }
         if let Some((_, _, _, end)) = self.run() {
             self.player_ms = end;
+        }
+        let guarded = !self.po_token.is_empty() || self.protection != 0;
+        if guarded && self.stalls >= TOKEN_STALLS {
+            self.stalls = 0;
+            return Turn::Attest;
         }
         Turn::Again { wait_ms: backoff_ms }
     }
@@ -675,6 +694,27 @@ mod tests {
         }
         assert_eq!(&j.out.get_ref()[20..], b"one-1111two");
         assert_eq!(s.reply_over(0, true), Turn::Done);
+    }
+
+    #[test]
+    fn empty_replies_on_a_token_ask_for_a_fresh_one_and_the_readahead_is_held() {
+        let (mut s, mut j) = (session(), Joiner::new(Cursor::new(Vec::new()), true));
+        for _ in 0..TOKEN_STALLS + 1 {
+            assert_eq!(s.reply_over(500, false), Turn::Again { wait_ms: 500 }, "no token, no attesting");
+        }
+        let mut s = session();
+        s.po_token = b"pot".to_vec();
+        for _ in 1..TOKEN_STALLS {
+            assert_eq!(s.reply_over(500, false), Turn::Again { wait_ms: 500 });
+        }
+        assert_eq!(s.reply_over(500, false), Turn::Attest);
+        assert_eq!(s.stalls, 0);
+        for (ahead, held) in [(900_000, READAHEAD_MS.1), (2_000, READAHEAD_MS.0), (30_000, 30_000)] {
+            let mut policy = Writer::new();
+            policy.uint(1, ahead).uint(4, 100);
+            s.part(ump::NEXT_REQUEST_POLICY, &policy.buf, &mut j).unwrap();
+            assert_eq!(s.readahead_ms, held);
+        }
     }
 
     #[test]

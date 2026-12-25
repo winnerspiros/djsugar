@@ -257,10 +257,12 @@ pub fn fetch(p: &Plan, a: &Ask<'_>) -> Result<(u64, u128)> {
             std::fs::rename(&part, to).map_err(net)?;
             growing.0.finished(true);
             crate::note(&format!(
-                "youtube {}: SABR gave {n} bytes in {} segments, {} asks, first byte at {first} ms, all in {} ms",
+                "youtube {}: SABR gave {n} bytes in {} segments, {} asks, {attests} fresh tokens, readahead {} ms, \
+                 first byte at {first} ms, all in {} ms",
                 p.video,
                 s.segments(),
                 s.requests,
+                s.readahead_ms,
                 began.elapsed().as_millis()
             ));
             Ok((n, first))
