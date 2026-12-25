@@ -3,6 +3,8 @@
 
 use std::ffi::c_void;
 
+use cpal::traits::HostTrait;
+
 #[repr(C)]
 struct Address {
     selector: u32,

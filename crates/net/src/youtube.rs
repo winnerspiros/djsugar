@@ -4377,12 +4377,12 @@ mod tests {
     fn a_tap_asks_two_with_no_advert_at_once() {
         let mut l = Learned::default();
         l.adverts[0] = 3;
-        let vr = 4;
+        let ios = 5;
         // The Samsung first, the others given up on and at the back.
-        let mut slots = vec![0, 2, 3, 1, vr];
+        let mut slots = vec![0, 2, 3, 1, ios];
         let first = tap_asks(&l, &mut slots, 1, 0);
         assert_eq!(first, 3);
-        assert_eq!(&slots[..3], &[0, 1, vr]);
+        assert_eq!(&slots[..3], &[0, 1, ios]);
     }
 
     #[test]
@@ -4411,7 +4411,7 @@ mod tests {
         let free = advert_free(&l, 0);
         assert!(!free.contains(&"TVHTML5"), "one of the televisions had an advert: all go by its name");
         assert!(free.contains(&"VISIONOS") && free.contains(&"IOS"));
-        l.useless[4] = 10;
+        l.useless[5] = 10;
         assert!(!advert_free(&l, 20).contains(&"IOS"));
         assert!(!free.contains(&"ANDROID_VR"), "the headset is not asked for songs");
     }
