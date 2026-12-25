@@ -1,7 +1,6 @@
-//! A polyphase windowed-sinc resampler, so an output can stay on the phone's native-rate low-latency path when
-//! the engine renders at another rate. Our own after Oboe's MultiChannelResampler: the same five qualities (2, 4,
-//! 8, 16 and 32 taps), the ratio kept exact in whole numbers so the pull is known frame for frame, and a table of
-//! phases interpolated between. Everything is allocated as it is made; `process` only reads and writes.
+//! A polyphase windowed-sinc resampler keeping an output on the phone's native-rate path, after Oboe's
+//! MultiChannelResampler: its five qualities (2 to 32 taps), the ratio exact in whole numbers so the pull is
+//! known frame for frame, phases interpolated from a table. Allocates when made; `process` only reads and writes.
 
 /// How many input frames each output frame is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

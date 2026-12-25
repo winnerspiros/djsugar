@@ -1,7 +1,6 @@
-//! What an output stream does off its callback, decided here apart from any platform: how late its sound is
-//! heard from a timestamp, when a lost stream is reopened and when its path is given up, and when an idle
-//! low-latency stream is paused to save power. Our own after Oboe's AudioStream::calculateLatencyMillis and its
-//! disconnect handling; the idle pause is ours.
+//! What an output stream decides off its callback, apart from any platform: how late its sound is heard, when a
+//! lost stream reopens or its path is given up, and when an idle stream pauses to save power. Ours, after Oboe's
+//! calculateLatencyMillis and disconnect handling.
 
 use std::time::{Duration, Instant};
 

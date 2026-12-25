@@ -210,6 +210,8 @@ impl Convert {
     }
 }
 
+const START_FAILED: &str = "would not start";
+
 /// Opens `path`, or the next one the phone takes, playing what `fill` renders in f32, each callback `frames` long
 /// if asked, else a burst. Paths that kept failing this session are passed over.
 pub(crate) fn open<F>(
@@ -230,12 +232,18 @@ where
             crate::note(&format!("audio output: {} keeps dying; not opened again this session", Path::ALL[was].says()));
         }
     }
+    let mut retried = false;
     loop {
         let refused = if DISTRUSTED[path.index()].load(Ordering::Relaxed) {
             "it failed earlier".to_string()
         } else {
             match open_path(path, config, frames, health, lost.clone(), fill, &quirks) {
                 Ok(stream) => return Ok((stream, path)),
+                // Samsung's One UI 9 sometimes opens a stream that will not start; a new one does (Oboe #2463).
+                Err(e) if e.starts_with(START_FAILED) && !std::mem::replace(&mut retried, true) => {
+                    crate::note(&format!("audio output: {} {e}; opened again", path.says()));
+                    continue;
+                }
                 Err(e) => e,
             }
         };
@@ -376,7 +384,7 @@ where
     let start = Tuner::new(burst, capacity, bottom, top, shrinks, fps).start();
     let start = quirks.clip(start, burst, capacity, mapped, mapped);
     let held = stream.set_buffer_size_in_frames(start).unwrap_or_else(|_| stream.buffer_size_in_frames());
-    stream.request_start().map_err(|e| e.to_string())?;
+    stream.request_start().map_err(|e| format!("{START_FAILED}: {e}"))?;
     let converting =
         convert_note(engine_rate, channels, rate, out_channels).map(|n| format!(", {n}")).unwrap_or_default();
     crate::note(&format!(
