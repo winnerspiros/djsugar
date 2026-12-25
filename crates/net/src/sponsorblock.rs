@@ -22,8 +22,14 @@ pub fn segments(video: &str) -> Result<Vec<(f64, f64)>> {
     }
     let hash = sha2::Sha256::digest(video.as_bytes());
     let url = format!("{API}/{:02x}{:02x}?categories={PARTS}", hash[0], hash[1]);
-    let call = agent().get(&url).config().timeout_global(Some(Duration::from_secs(8))).build().call();
-    match read(call)? {
+    let ask = || read(agent().get(&url).config().timeout_global(Some(Duration::from_secs(8))).build().call());
+    // The server is often briefly overloaded: an ask it fails at once is made once more; a timeout is not.
+    let answer = match ask() {
+        Ok((s, _)) if s >= 500 => ask(),
+        Err(Error::Status(s)) if s >= 500 => ask(),
+        first => first,
+    };
+    match answer? {
         (200, body) => Ok(of(video, &serde_json::from_str(&body).map_err(|_| Error::Parse("not JSON"))?)),
         (404, _) => Ok(Vec::new()),
         (s, _) => Err(Error::Status(s)),
@@ -36,9 +42,28 @@ fn of(video: &str, v: &Value) -> Vec<(f64, f64)> {
     about.map(|about| parse(&about["segments"])).unwrap_or_default()
 }
 
-/// The parts to skip in a reply, joined where they touch or overlap.
+/// Segments made against an upload longer or shorter than this by more are of another cut of the video.
+const OTHER_CUT: f64 = 2.0;
+
+/// The length of the video the segments trusted most were made against: locked ones first, then by votes.
+fn length(v: &Value) -> Option<f64> {
+    let rank = |s: &Value| (s["locked"].as_i64().unwrap_or(0), s["votes"].as_i64().unwrap_or(0));
+    let stated = |s: &&Value| s["videoDuration"].as_f64().is_some_and(|d| d > 0.0);
+    v.as_array()?.iter().filter(stated).max_by_key(|s| rank(s))?["videoDuration"].as_f64()
+}
+
+/// The parts to skip in a reply, joined where they touch or overlap; those made for another length of the
+/// video than the most trusted one are left out, as their times would be off.
 pub fn parse(v: &Value) -> Vec<(f64, f64)> {
+    let length = length(v);
+    let same_cut = |s: &Value| match (length, s["videoDuration"].as_f64().filter(|d| *d > 0.0)) {
+        (Some(l), Some(d)) => (l - d).abs() <= OTHER_CUT,
+        _ => true,
+    };
     let part = |s: &Value| {
+        if !same_cut(s) {
+            return None;
+        }
         let (a, b) = (s["segment"][0].as_f64()?, s["segment"][1].as_f64()?);
         (s["actionType"].as_str().unwrap_or("skip") == "skip" && b > a && a >= 0.0).then_some((a, b))
     };
@@ -69,6 +94,13 @@ mod tests {
         ]);
         assert_eq!(parse(&v), vec![(0.0, 14.0), (200.0, 215.5)]);
         assert!(parse(&serde_json::json!({"error": "none"})).is_empty());
+        let cuts = serde_json::json!([
+            {"segment": [0.0, 10.0], "videoDuration": 240.0, "locked": 1, "votes": 0},
+            {"segment": [30.0, 40.0], "videoDuration": 300.0, "votes": 9},
+            {"segment": [50.0, 60.0], "videoDuration": 241.5},
+            {"segment": [70.0, 80.0], "videoDuration": 0},
+        ]);
+        assert_eq!(parse(&cuts), vec![(0.0, 10.0), (50.0, 60.0), (70.0, 80.0)]);
         let shared =
             serde_json::json!([{"videoID": "aaaaaaaaaaa", "segments": []}, {"videoID": "bbbbbbbbbbb", "segments": v}]);
         assert_eq!(of("bbbbbbbbbbb", &shared).len(), 2);
