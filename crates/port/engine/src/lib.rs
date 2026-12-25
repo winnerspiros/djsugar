@@ -27,6 +27,8 @@ mod aaudio_ffi;
 #[cfg(any(target_os = "android", test))]
 mod convert;
 pub mod dsp;
+#[cfg(target_os = "macos")]
+mod hog;
 #[cfg(target_os = "android")]
 mod phone_aac;
 #[cfg(any(target_os = "android", test))]
@@ -37,6 +39,8 @@ mod resample;
 mod stream_policy;
 #[cfg(any(target_os = "android", test))]
 mod tuner;
+#[cfg(windows)]
+mod wasapi;
 pub use deck_eq::{set_deck_eq, DECK_EQS};
 pub use dsp::set_air;
 mod effects;

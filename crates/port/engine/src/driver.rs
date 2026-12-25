@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub enum Driver {
     /// The system's best that opens: on Android as the Low latency switch says, elsewhere the system's own.
     Auto,
-    /// Android: AAudio's exclusive memory-mapped path, the app writing straight into the hardware's buffer.
+    /// The device to ourselves: AAudio exclusive (MMAP) on Android, WASAPI exclusive on Windows, Core Audio
+    /// hog mode on macOS.
     Exclusive,
-    /// Android: AAudio's low-latency path, shared with other apps, past the sound effects.
+    /// Shared but at the system's least period: AAudio low latency on Android, IAudioClient3 on Windows.
     LowLatency,
     /// Android: AAudio's ordinary path, through the phone's sound effects and equaliser.
     PhoneEffects,
@@ -33,8 +34,19 @@ pub const DRIVERS: &[(Driver, &str)] = &[
     (Driver::Host(cpal::HostId::PulseAudio), "PulseAudio"),
 ];
 #[cfg(windows)]
-pub const DRIVERS: &[(Driver, &str)] = &[(Driver::Auto, "Auto"), (Driver::Host(cpal::HostId::Wasapi), "WASAPI")];
-#[cfg(target_vendor = "apple")]
+pub const DRIVERS: &[(Driver, &str)] = &[
+    (Driver::Auto, "Auto"),
+    (Driver::Exclusive, "WASAPI exclusive (event-driven)"),
+    (Driver::LowLatency, "WASAPI low latency (IAudioClient3)"),
+    (Driver::Host(cpal::HostId::Wasapi), "WASAPI"),
+];
+#[cfg(target_os = "macos")]
+pub const DRIVERS: &[(Driver, &str)] = &[
+    (Driver::Auto, "Auto"),
+    (Driver::Exclusive, "Core Audio hog mode (exclusive)"),
+    (Driver::Host(cpal::HostId::CoreAudio), "Core Audio"),
+];
+#[cfg(all(target_vendor = "apple", not(target_os = "macos")))]
 pub const DRIVERS: &[(Driver, &str)] = &[(Driver::Auto, "Auto"), (Driver::Host(cpal::HostId::CoreAudio), "Core Audio")];
 #[cfg(not(any(target_os = "android", target_os = "linux", windows, target_vendor = "apple")))]
 pub const DRIVERS: &[(Driver, &str)] = &[(Driver::Auto, "Auto")];

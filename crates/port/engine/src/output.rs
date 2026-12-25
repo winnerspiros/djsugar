@@ -825,7 +825,7 @@ pub(crate) fn no_audio() -> bool {
     std::env::var_os("DJSUGAR_NO_AUDIO").is_some()
 }
 
-fn device_name(d: &cpal::Device) -> String {
+pub(crate) fn device_name(d: &cpal::Device) -> String {
     d.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "audio device".into())
 }
 
@@ -1904,6 +1904,9 @@ impl Outputs {
 fn buffer_frames(config: &cpal::SupportedStreamConfig, frames: Option<u32>) -> BufferSize {
     // Android's low-latency path calls back every 2 ms by default, a fixed cost each time; 10 ms costs a fifth.
     let frames = frames.or(cfg!(target_os = "android").then_some(480));
+    // iOS plays 1024-frame buffers unless asked; cpal turns a fixed size into AVAudioSession's
+    // preferredIOBufferDuration, so 256 frames (5.3 ms at 48 kHz) are asked for.
+    let frames = frames.or(cfg!(target_os = "ios").then_some(256));
     match (frames, config.buffer_size()) {
         (None, _) => BufferSize::Default,
         (Some(n), &SupportedBufferSize::Range { min, max }) => BufferSize::Fixed(n.clamp(min, max)),
@@ -2120,6 +2123,15 @@ pub(crate) enum Playing {
     Cpal(#[allow(dead_code)] cpal::Stream),
     #[cfg(target_os = "android")]
     Shared(#[allow(dead_code)] crate::aaudio::Stream),
+    #[cfg(windows)]
+    Wasapi {
+        _stream: crate::wasapi::Stream,
+    },
+    #[cfg(target_os = "macos")]
+    Hogged {
+        _stream: cpal::Stream,
+        _hog: crate::hog::Hog,
+    },
 }
 
 /// Android plays through the phone's own path, its sound effects and equaliser applied, rather than the
@@ -2187,6 +2199,29 @@ fn stream(
         let mut f = handed.lock().ok().and_then(|mut f| f.take()).ok_or("the output's renderer was lost")?;
         move |data: &mut [f32]| f(data)
     };
+    #[cfg(windows)]
+    let fill = {
+        use crate::driver::Driver;
+        use crate::wasapi::Mode;
+        // Auto takes the engine's least shared period; exclusive only when picked, as it takes the device from
+        // every other app. cpal's WASAPI, which played without a dropout before, is what a refusal falls to.
+        let mode = match crate::driver::driver() {
+            Driver::Exclusive => Some(Mode::Exclusive),
+            Driver::Auto | Driver::LowLatency => Some(Mode::LowLatency),
+            _ => None,
+        };
+        let handed = Arc::new(Mutex::new(Some(fill)));
+        if let Some(mode) = mode {
+            match crate::wasapi::open(mode, device, config, frames, health, lost.clone(), &handed) {
+                Ok(s) => return Ok(Playing::Wasapi { _stream: s }),
+                Err(e) => crate::note(&format!("audio output: our WASAPI {mode:?} refused ({e}); cpal's instead")),
+            }
+        }
+        let mut f = handed.lock().ok().and_then(|mut f| f.take()).ok_or("the output's renderer was lost")?;
+        move |data: &mut [f32]| f(data)
+    };
+    #[cfg(target_os = "macos")]
+    let hog = (crate::driver::driver() == crate::driver::Driver::Exclusive).then(|| crate::hog::Hog::take(device));
     let fill = Arc::new(Mutex::new(fill));
     let open = |size: BufferSize| {
         let fill = fill.clone();
@@ -2237,6 +2272,10 @@ fn stream(
         other => other,
     }?;
     stream.play().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    if let Some(Some(h)) = hog {
+        return Ok(Playing::Hogged { _stream: stream, _hog: h });
+    }
     Ok(Playing::Cpal(stream))
 }
 

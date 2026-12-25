@@ -103,16 +103,9 @@ fn join_workgroup() {
     const fn code(c: &[u8; 4]) -> u32 {
         u32::from_be_bytes(*c)
     }
-    let (global, main) = (code(b"glob"), 0);
-    let default_output = Address { selector: code(b"dOut"), scope: global, element: main };
-    let workgroup = Address { selector: code(b"oswg"), scope: global, element: main };
-    let mut device = 0u32;
-    let mut size = 4u32;
-    // SAFETY: the system object (1) is asked for its default output device, a u32, into a u32.
-    let found = unsafe {
-        AudioObjectGetPropertyData(1, &default_output, 0, std::ptr::null(), &mut size, (&raw mut device).cast())
-    };
-    if found != 0 || device == 0 {
+    let workgroup = Address { selector: code(b"oswg"), scope: code(b"glob"), element: 0 };
+    let device = crate::hog::default_output();
+    if device == 0 {
         return;
     }
     let mut group: *mut c_void = std::ptr::null_mut();

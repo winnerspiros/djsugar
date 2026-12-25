@@ -1339,6 +1339,7 @@ dependencies = [
  "serde_json",
  "symphonia",
  "symphonia-opus",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
