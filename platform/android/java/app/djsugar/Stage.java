@@ -57,6 +57,9 @@ public class Stage extends NativeActivity {
                 android.util.Log.w("djsugar", "the test loop's mark could not be made", e);
             }
         }
+        // The turn the app last asked for, before its window is shown: the first frame is already upright or on its side.
+        int way = getSharedPreferences(WAY, MODE_PRIVATE).getInt(WAY, -1);
+        if (way >= 0) super.setRequestedOrientation(way);
         super.onCreate(saved);
         current = this;
         if (loop && saved == null) {
@@ -67,6 +70,16 @@ public class Stage extends NativeActivity {
         fastest();
         field = new Field(this);
         addContentView(field, new ViewGroup.LayoutParams(1, 1));
+    }
+
+    /** Where the turn the app asks for is kept for the next start. */
+    private static final String WAY = "orientation";
+
+    /** Asked by the app as the player or the decks are shown; kept so the next start opens the same way. */
+    @Override
+    public void setRequestedOrientation(int way) {
+        super.setRequestedOrientation(way);
+        getSharedPreferences(WAY, MODE_PRIVATE).edit().putInt(WAY, way).apply();
     }
 
     /** Ends a test loop: the log is written where the loop asked for its results, and the app closes. */
