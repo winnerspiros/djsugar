@@ -28,6 +28,10 @@ const K_SWITCH: u32 = 4;
 const K_PICK: u32 = 5;
 const K_MENU: u32 = 6;
 const K_DROP: u32 = 7;
+/// Points over which a row fades and rises in as it nears an edge of the page with more beyond it.
+const REVEAL: f32 = 40.0;
+/// How far a row at an edge sits off its place, in points.
+const RISE: f32 = 12.0;
 
 /// A page is picked: the card rises in when it was shut, else the new page slides in from the side it lies on.
 pub fn turn(s: &mut State, to: usize) {
@@ -258,10 +262,21 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     hit(s, Rect::new(body.x, top, body.w, bottom - top), Target::PrefsScroll);
     // Only rows wholly inside the card are drawn, so none spills over its edge.
     let mut y = top - scrolled;
-    for row in &rows {
+    let (calm, left) = (s.settings.on(Opt::Calm), s.prefs_max - scrolled);
+    for (i, row) in rows.iter().enumerate() {
         let rh = row_h(p, row, narrow, body.w);
         if y >= top - 0.5 && y + rh <= bottom + 0.5 {
+            let at = p.mark();
             row_at(p, s, Rect::new(body.x, y, body.w, 0.0), row, narrow);
+            // Near an edge with more of the page past it a row fades and sinks, the next ones a little later.
+            if !calm {
+                let reach = REVEAL + (i % 3) as f32 * 6.0;
+                let over = (y - top + (reach - scrolled).max(0.0)) / reach;
+                let under = (bottom - y - rh + (reach - left).max(0.0)) / reach;
+                let k = over.min(under).clamp(0.0, 1.0);
+                let k = k * k * (3.0 - 2.0 * k);
+                p.fade_since(at, (0.0, (1.0 - k) * RISE), k);
+            }
         }
         y += rh;
     }
