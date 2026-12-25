@@ -143,6 +143,10 @@ fn pick_streamed(s: &mut State) {
     let of = (s.entries.len(), s.history.first().copied().unwrap_or(u32::MAX), s.listen.online.follows.len());
     // Asked again for the same only when nothing came, as with no network, and a while has passed.
     let came = !s.listen.online.songs(browse::PICKS).is_empty();
+    // Before the library is shown the picks would be asked twice: for no songs, then for the songs kept.
+    if s.entries.is_empty() && s.scanning() {
+        return;
+    }
     if s.listen.picked_for.is_some_and(|(was, at)| was == of && (came || at.elapsed().as_secs() < 120)) {
         return;
     }
