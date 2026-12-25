@@ -14,6 +14,7 @@ roxmltree = "0.21"
 djsugar-js = { path = "../js" }
 serde_json = "1"
 djsugar-hid = { path = "../hid" }
+djsugar-engine = { path = "../engine" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
@@ -22,4 +23,3 @@ jni-min-helper = "0.3"
 [lints]
 
 [dev-dependencies]
-djsugar-engine = { path = "../engine" }

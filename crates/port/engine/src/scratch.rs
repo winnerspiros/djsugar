@@ -410,7 +410,8 @@ pub mod techniques {
     /// The fader opened briefly `rate` times a beat while the record runs strokes of `stroke_beats`.
     pub fn transformer(stroke_beats: f32, travel: f32, n: u8, rate: f32, duty: f32) -> ScratchGesture {
         let mut g = baby(stroke_beats, travel, n);
-        pulses(&mut g, 0.0, g.beats(), rate, duty);
+        let beats = g.beats();
+        pulses(&mut g, 0.0, beats, rate, duty);
         g
     }
 
