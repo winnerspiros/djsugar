@@ -778,7 +778,7 @@ mod net_key_tests {
     fn an_online_song_is_on_a_list_by_its_id_or_by_its_file() {
         let key = (net_key(crate::hub::Service::YouTube, "abc"), Some("abc".to_string()));
         assert_eq!(key.0, "net:YOUTUBE:abc");
-        assert!(on_list(&[key.0.clone()], &key));
+        assert!(on_list(std::slice::from_ref(&key.0), &key));
         assert!(on_list(&["/cache/abc.webm".into()], &key), "played since, its file stands for it");
         assert!(!on_list(&["/cache/abcd.webm".into(), "net:YOUTUBE:ab".into()], &key));
         let file = ("/music/a.mp3".to_string(), None);
