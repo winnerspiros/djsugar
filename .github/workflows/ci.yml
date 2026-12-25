@@ -137,7 +137,7 @@ jobs:
         run: |
           curl -fsSL -o asiosdk.zip https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.5_2026-12-10.zip
           echo "ef5c3d2d6ce0ee83adfd90dad9fc1c77a7e0e82e46218312ff610919503d8da6  asiosdk.zip" | sha256sum -c -
-          unzip -q asiosdk.zip -d "$RUNNER_TEMP"
+          python -m zipfile -e asiosdk.zip "$RUNNER_TEMP"  # the image no longer ships unzip
           choco install llvm -y --no-progress
           echo "CPAL_ASIO_DIR=$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
