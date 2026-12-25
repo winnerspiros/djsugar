@@ -11265,8 +11265,10 @@ impl State {
             self.studio_ready = true;
             self.studio_load();
         } else if self.studio_ready && self.studio_put_at < djsugar_engine::pad_seq::PADS {
-            self.studio_put(self.studio_put_at);
-            self.studio_put_at += 1;
+            if self.studio_sample_ready(self.studio_put_at) {
+                self.studio_put(self.studio_put_at);
+                self.studio_put_at += 1;
+            }
         }
         if self.float_dirty.is_some_and(|t| t.elapsed().as_secs_f32() > 1.0) {
             self.float_dirty = None;
@@ -11336,6 +11338,34 @@ impl State {
     }
 
     /// Puts studio pad `pad`'s sound on its sampler slot, ready for its steps.
+    /// Whether pad `pad`'s built-in sound is out on disk; if not, it is written out off the screen's thread, as
+    /// read from the app's package it held a start-up frame for tens of ms.
+    fn studio_sample_ready(&self, pad: usize) -> bool {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static WRITING: AtomicBool = AtomicBool::new(false);
+        static FAILED: AtomicBool = AtomicBool::new(false);
+        let Some(name) = SAMPLES.get(self.studio.sounds[pad]).copied() else { return true };
+        let path = std::env::temp_dir().join("djsugar-samples").join(name);
+        if cfg!(test) || FAILED.load(Ordering::Acquire) || path.is_file() {
+            return true;
+        }
+        if !WRITING.swap(true, Ordering::AcqRel) {
+            let read = self.read;
+            std::thread::spawn(move || {
+                let part = path.with_extension("part");
+                let wrote = path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+                    && read(name).is_some_and(|b| std::fs::write(&part, b).is_ok())
+                    && std::fs::rename(&part, &path).is_ok();
+                // Not to be had off the thread: the pads' sounds are put as before.
+                if !wrote {
+                    FAILED.store(true, Ordering::Release);
+                }
+                WRITING.store(false, Ordering::Release);
+            });
+        }
+        false
+    }
+
     fn studio_put(&mut self, pad: usize) {
         let slot = djsugar_engine::pad_seq::FIRST_SLOT + pad;
         let i = self.studio.sounds[pad];
