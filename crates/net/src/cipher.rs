@@ -147,7 +147,7 @@ fn current_id() -> Result<String> {
     {
         return Ok(id.clone());
     }
-    let (_, page) = read(get("https://www.youtube.com/iframe_api"))?;
+    let page = from_hosts("iframe_api", &HOSTS[..2])?;
     let id = player_id(&page).ok_or(Error::Parse("no player version"))?;
     *ID.lock().unwrap_or_else(PoisonError::into_inner) = Some((std::time::Instant::now(), id.clone()));
     Ok(id)
@@ -188,15 +188,25 @@ fn fetch(id: &str, tcl: bool) -> Result<String> {
 }
 
 fn fetch_anew(id: &str, tcl: bool) -> Result<String> {
-    let url = if tcl {
-        format!("https://www.youtube.com/s/player/{id}/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js")
-    } else {
-        format!("https://www.youtube.com/s/player/{id}/tv-player-ias.vflset/tv-player-ias.js")
-    };
-    match read(get(&url))? {
-        (200, code) => Ok(code),
-        (s, _) => Err(Error::Status(s)),
+    let name = if tcl { "tv-player-ias-tcl" } else { "tv-player-ias" };
+    from_hosts(&format!("s/player/{id}/{name}.vflset/{name}.js"), &HOSTS)
+}
+
+/// Hosts serving the same player files: some networks block www but not the API host the app also uses.
+/// The mobile site has the player scripts but no iframe API.
+const HOSTS: [&str; 3] = ["www.youtube.com", "youtube.googleapis.com", "m.youtube.com"];
+
+/// `path` from the first host that gives it, the last failure otherwise.
+fn from_hosts(path: &str, hosts: &[&str]) -> Result<String> {
+    let mut last = Error::Parse("no host");
+    for h in hosts {
+        match read(get(&format!("https://{h}/{path}"))) {
+            Ok((200, body)) if !body.is_empty() => return Ok(body),
+            Ok((s, _)) => last = Error::Status(s),
+            Err(e) => last = e,
+        }
     }
+    Err(last)
 }
 
 /// The eight hex digit player version in the iframe API's script.
