@@ -39,6 +39,8 @@ pub struct Alike {
     /// A newer song, held while the user browses down the last one's list.
     pending: Option<String>,
     pub songs: Vec<Hit>,
+    /// Each song's length as shown, written once as its page comes.
+    times: Vec<String>,
     seen: HashSet<String>,
     /// How many seeds have been asked: the song itself, then each song shown in order.
     seeded: usize,
@@ -89,6 +91,7 @@ impl Alike {
 
     fn start(&mut self, song: String) {
         self.songs.clear();
+        self.times.clear();
         self.seen.clear();
         let (artist, title) = song.split_once('\n').unwrap_or(("", &song));
         self.seen.insert(said(artist, title));
@@ -140,6 +143,7 @@ impl Alike {
                 break;
             }
             if self.seen.insert(said(&h.artist, &h.title)) {
+                self.times.push(if h.seconds > 0 { mmss(h.seconds as f32) } else { String::new() });
                 self.songs.push(h.clone());
             }
         }
@@ -149,6 +153,11 @@ impl Alike {
     /// The awaited seed gave nothing: the next one is asked on the next look.
     pub fn failed(&mut self) {
         self.waiting = None;
+    }
+
+    /// Song `n`'s length as shown; empty when unknown.
+    pub fn time(&self, n: usize) -> &str {
+        self.times.get(n).map_or("", String::as_str)
     }
 
     /// Whether more is on its way, or can still be asked.
@@ -198,7 +207,7 @@ pub fn panel(p: &mut Painter, s: &mut State, area: Rect, pal: Palette, k: f32, e
         s.listen.springs.set(key(K_ROW, 60_000), 0.0);
     }
     let fresh = if calm { 1.0 } else { s.listen.springs.unit(key(K_ROW, 60_000), 1.0, SNAP) };
-    let first = ((at / ROW).floor().max(0.0)) as usize;
+    let first = (at / ROW).floor().max(0.0) as usize;
     let last = (((at + list.h) / ROW).ceil().max(0.0) as usize).min(n);
     for i in first..last {
         let y = list.y + 4.0 + i as f32 * ROW - at;
@@ -212,17 +221,18 @@ pub fn panel(p: &mut Painter, s: &mut State, area: Rect, pal: Palette, k: f32, e
         let art = Rect::new(row.x + 6.0, row.y + 6.0, row.h - 12.0, row.h - 12.0);
         // Lent out while drawn, so its picture is asked for with no copy of its words.
         let h = std::mem::take(&mut s.listen.online.alike.songs[i]);
-        let (title, artist, secs) = (&h.title, &h.artist, h.seconds);
+        let (title, artist) = (&h.title, &h.artist);
         super::browse::picture(p, s, &h.art, art, 9.0, title);
         let tx = art.x + art.w + 12.0;
-        let time = if secs > 0 { mmss(secs as f32) } else { String::new() };
-        let tw = (row.x + row.w - tx - 14.0 - if time.is_empty() { 0.0 } else { 44.0 }).max(0.0);
+        let tw =
+            (row.x + row.w - tx - 14.0 - if s.listen.online.alike.time(i).is_empty() { 0.0 } else { 44.0 }).max(0.0);
         p.text_in(tx, row.y + 25.0, tw, Style::new(14.5, Weight::Semibold, TEXT), title);
         p.text_in(tx, row.y + 43.0, tw, Style::new(12.0, Weight::Regular, SOFT), artist);
+        let time = s.listen.online.alike.time(i);
         if !time.is_empty() {
             let st = Style::new(11.5, Weight::Regular, FAINT);
-            let w = p.text_width(st, &time);
-            p.text(row.x + row.w - 12.0 - w, row.y + 35.0, st, &time);
+            let w = p.text_width(st, time);
+            p.text(row.x + row.w - 12.0 - w, row.y + 35.0, st, time);
         }
         s.listen.online.alike.songs[i] = h;
         touch(s, Rect::new(row.x, y.max(list.y), row.w, (y + ROW - 4.0).min(list.y + list.h) - y.max(list.y)), t);
@@ -310,6 +320,7 @@ mod tests {
         a.asked("Bo\nOne".into());
         assert_eq!(a.take(&[hit("Bo", "One"), hit("Dee", "Three")]), 1);
         assert_eq!(a.songs.len(), 2);
+        assert_eq!((a.time(0), a.time(1), a.time(9)), ("3:20", "3:20", ""), "lengths are written as pages come");
     }
 
     #[test]
