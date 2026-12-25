@@ -223,6 +223,8 @@ fn top_hz() -> f32 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Placed {
     dpi: u32,
+    /// The window's own size in pixels as the activity's resources have it, 0 by 0 when unread.
+    px: (u32, u32),
     display: i32,
     shared: bool,
 }
@@ -244,10 +246,14 @@ fn placed() -> Result<Placed, String> {
         let sig = jni_sig!("()Landroid/content/res/Configuration;");
         let config = env.call_method(&res, jni_str!("getConfiguration"), sig, &[])?.l()?;
         let dpi = env.get_field(&config, jni_str!("densityDpi"), jni_sig!("I"))?.i()?;
+        let sig = jni_sig!("()Landroid/util/DisplayMetrics;");
+        let metrics = env.call_method(&res, jni_str!("getDisplayMetrics"), sig, &[])?.l()?;
+        let w = env.get_field(&metrics, jni_str!("widthPixels"), jni_sig!("I"))?.i()?;
+        let h = env.get_field(&metrics, jni_str!("heightPixels"), jni_sig!("I"))?.i()?;
         let display = env.call_method(&activity, jni_str!("getDisplay"), jni_sig!("()Landroid/view/Display;"), &[])?;
         let display = env.call_method(&display.l()?, jni_str!("getDisplayId"), jni_sig!("()I"), &[])?.i()?;
         let shared = env.call_method(&activity, jni_str!("isInMultiWindowMode"), jni_sig!("()Z"), &[])?.z()?;
-        Ok(Placed { dpi: dpi.max(1) as u32, display, shared })
+        Ok(Placed { dpi: dpi.max(1) as u32, px: (w.max(0) as u32, h.max(0) as u32), display, shared })
     })
     .map_err(|e| e.to_string())
 }
@@ -505,9 +511,11 @@ impl Shell {
                     "the window's density could not be read ({e}): the app's configuration is used"
                 ));
             }
-            Placed { dpi: self.app.config().density().unwrap_or(160), display: -1, shared: false }
+            Placed { dpi: self.app.config().density().unwrap_or(160), px: (0, 0), display: -1, shared: false }
         });
-        let dpi = placed.dpi as f32;
+        // The surface may be smaller than the window (Samsung's FHD+ setting, a buffer not yet resized at start):
+        // its density is the window's in proportion, so the controls keep their size on any of them.
+        let dpi = crate::surface_dpi(placed.dpi, size, placed.px);
         // On a big window (Samsung DeX, up to 4K) the density can be low or stale: the controls are then drawn so the
         // short side holds what a 1080p desktop's does, never smaller than on a phone. Sharp at any size, as the
         // drawing is at the window's own pixels.
@@ -821,7 +829,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         size: (0, 0),
         fitted: (0, 0, 0, 0.0),
         unsaid: None,
-        placed: Placed { dpi: 0, display: -1, shared: false },
+        placed: Placed { dpi: 0, px: (0, 0), display: -1, shared: false },
         density_unread: false,
         redrawn: (None, None),
         cursor: (0.0, 0.0),

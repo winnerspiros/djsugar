@@ -1729,6 +1729,38 @@ pub(crate) mod android {
 /// DJ Sugar draws its phone UI at 0.45 of Android's density; the same factor here
 /// gives the same density of controls. Desktops draw at the system scale.
 pub const UI_SCALE: f32 = if cfg!(target_os = "android") { 0.45 } else { 1.0 };
+
+/// The density of a `surface` drawn into a window of `window` pixels at `dpi`: in proportion to their long sides,
+/// so either turn of a stale size matches. An unread window (0 by 0) leaves `dpi` as it is.
+#[cfg(any(target_os = "android", test))]
+pub fn surface_dpi(dpi: u32, surface: (u32, u32), window: (u32, u32)) -> f32 {
+    let (long, of) = (surface.0.max(surface.1), window.0.max(window.1));
+    if long == 0 || of == 0 { dpi as f32 } else { dpi as f32 * long as f32 / of as f32 }
+}
+
+#[cfg(test)]
+mod surface_dpi_tests {
+    use super::surface_dpi;
+
+    #[test]
+    fn same_room_at_any_resolution() {
+        // An S23 Ultra at QHD+ (560 dpi) drawing a surface still at FHD+ size: 420 dpi, as FHD+ itself is.
+        assert_eq!(surface_dpi(560, (1080, 2316), (1440, 3088)), 420.0);
+        assert_eq!(surface_dpi(560, (1440, 3088), (1440, 3088)), 560.0);
+        assert_eq!(surface_dpi(420, (1080, 2316), (1080, 2316)), 420.0);
+        let room = |dpi: f32, w: u32| w as f32 / (dpi / 160.0);
+        assert_eq!(room(surface_dpi(560, (1080, 2316), (1440, 3088)), 1080), room(560.0, 1440));
+    }
+
+    #[test]
+    fn turned_or_unread() {
+        assert_eq!(surface_dpi(420, (2316, 1080), (1080, 2316)), 420.0);
+        assert_eq!(surface_dpi(320, (2560, 1600), (0, 0)), 320.0);
+        assert_eq!(surface_dpi(320, (0, 0), (2560, 1600)), 320.0);
+        // A foldable's inner screen or a tablet split in half keeps its density: the long side is the same.
+        assert_eq!(surface_dpi(420, (1812, 2176), (1812, 2176)), 420.0);
+    }
+}
 /// How much a desktop window larger than a 1080p screen's room grows the interface, in eighths so a drag-resize
 /// only now and then rasterises the glyphs at a new size: never below the system's scale, at most 1.75.
 pub fn room(pixels: (u32, u32), system: f32) -> f32 {
