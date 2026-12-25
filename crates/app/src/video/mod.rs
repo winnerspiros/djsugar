@@ -7,6 +7,7 @@ pub mod canvas;
 pub(crate) mod codecs;
 pub(crate) mod hunt;
 #[cfg(not(target_os = "android"))]
+#[allow(unsafe_code, reason = "the hardware probes are C APIs (D3D11, libva, VideoToolbox); each handle is freed once")]
 mod hw;
 #[cfg(any(target_os = "android", test))]
 mod inplace;

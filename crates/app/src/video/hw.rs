@@ -194,7 +194,7 @@ mod va {
         unsafe fn sym<T: Copy>(&self, name: &CStr) -> Option<T> {
             // SAFETY: the handle is open; the caller vouches for the type.
             let p = unsafe { libc::dlsym(self.0, name.as_ptr()) };
-            (!p.is_null()).then(|| unsafe { std::mem::transmute_copy(&p) })
+            if p.is_null() { None } else { Some(unsafe { std::mem::transmute_copy(&p) }) }
         }
     }
 
