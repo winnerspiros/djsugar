@@ -81,6 +81,21 @@ impl Label {
         }
     }
 
+    /// What the deck writes on its band.
+    pub fn short(self) -> &'static str {
+        match self {
+            Label::Intro => "Intro",
+            Label::Verse => "Verse",
+            Label::PreChorus => "Pre",
+            Label::Chorus => "Chorus",
+            Label::Build => "Build",
+            Label::Drop => "Drop",
+            Label::Break => "Break",
+            Label::Bridge => "Bridge",
+            Label::Outro => "Outro",
+        }
+    }
+
     fn parse(s: &str) -> Option<Label> {
         Label::ALL.into_iter().find(|l| l.name() == s)
     }
@@ -600,6 +615,11 @@ pub fn from_json(v: &Value) -> Option<Structure> {
 
 fn load(path: &Path) -> Option<Structure> {
     from_json(&serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?)
+}
+
+/// A song's form from its aura alone, as the decks read it on load.
+pub fn of_aura(a: &super::Aura) -> Structure {
+    read(&Input { bar: a.bar, first: a.first, bars: bars_from_aura(a), ..Default::default() }, None)
 }
 
 /// Bars from Flow's aura, where nothing richer is at hand.

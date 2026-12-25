@@ -73,6 +73,7 @@ pub enum Opt {
     FrameRate,
     Silent,
     Calm,
+    Sections,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -677,6 +678,14 @@ pub const OPTIONS: [Spec; 67] = [
         kind: Kind::Switch,
         default: 0,
     },
+    Spec {
+        opt: Opt::Sections,
+        key: "deck_sections",
+        title: "Song sections",
+        detail: "The waveforms show each song's parts (intro, verse, chorus, build, drop, break, outro) in colour, where it is sung, loops that close cleanly, suggested cues in and out, and the bars to the next part.",
+        kind: Kind::Switch,
+        default: 1,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -929,6 +938,7 @@ pub fn page(
             Row::Opt(Opt::SyncOnPlay),
             Row::Opt(Opt::EndWarning),
             Row::Opt(Opt::SkipNonMusic),
+            Row::Opt(Opt::Sections),
             Row::Opt(Opt::Stems),
             Row::Heading("LAYOUT"),
             Row::Opt(Opt::FourDecks),

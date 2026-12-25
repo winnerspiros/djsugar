@@ -10,6 +10,7 @@ use crate::theme::{self, Line, Mark};
 
 pub(crate) mod panes;
 pub(crate) mod prepare;
+mod sections;
 
 const INK: u32 = rgb(0x000000);
 /// Behind the library and its side lists.
@@ -1812,6 +1813,9 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                     skipped(p, Rect::new(r.x + x0, r.y, x1 - x0, r.h));
                 }
             }
+        }
+        if let Some(st) = l.structure.as_ref().filter(|_| s.settings.on(crate::settings::Opt::Sections)) {
+            sections::scrolling(p, st, r, left, per_px, f64::from(l.rate.max(1)), pos);
         }
         for (n, cue) in deck.cues.iter().enumerate() {
             let Some(c) = cue else { continue };
@@ -4085,6 +4089,9 @@ fn overview(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             let (x0, x1) = ((a / secs).min(1.0) as f32 * r.w, (b / secs).min(1.0) as f32 * r.w);
             skipped(p, Rect::new(r.x + x0, r.y, (x1 - x0).max(1.0), r.h));
         }
+    }
+    if let Some(st) = l.structure.as_ref().filter(|_| s.settings.on(crate::settings::Opt::Sections)) {
+        sections::overview(p, st, r, deck.seconds(len).max(0.001));
     }
     for (cue, &c) in deck.cues.iter().zip(&deck.cue_colours) {
         if let Some(cue) = cue {

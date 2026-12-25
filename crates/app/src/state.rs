@@ -1181,6 +1181,8 @@ pub struct Loaded {
     pub skips: Vec<(f64, f64)>,
     /// Its phrases, for Automix's Phrases length; empty when none were found.
     pub phrases: Vec<djsugar_engine::phrases::Phrase>,
+    /// Its sections, loops, sung bars and suggested cues; none without a beat grid.
+    pub structure: Option<crate::flow::structure::Structure>,
 }
 
 #[cfg(test)]
@@ -1204,6 +1206,7 @@ impl Loaded {
             big: None,
             skips: Vec::new(),
             phrases: Vec::new(),
+            structure: None,
         }
     }
 }
@@ -3677,6 +3680,11 @@ impl State {
     }
 
     /// A deck's song as Flow hears it, from its analysis; None without a beat grid.
+    /// The song structure of what a deck holds: sections, loops, sung bars and suggested cues.
+    pub fn structure(&self, d: usize) -> Option<&crate::flow::structure::Structure> {
+        self.decks.get(d)?.loaded.as_ref()?.structure.as_ref()
+    }
+
     fn aura_of(&self, d: usize) -> Option<crate::flow::Aura> {
         let l = self.decks[d].loaded.as_ref()?;
         // The vocal stem's levels, kept beside the song once its vocals were separated.
@@ -9650,6 +9658,7 @@ fn coming(d: usize, n: u64, entry: Entry, g: &Arc<sugar_net::growing::Growing>, 
         big: None,
         skips: Vec::new(),
         phrases: Vec::new(),
+        structure: None,
     };
     let _ = tx.send((Job::Deck(d, n), Some(first)));
     // What needs the whole song waits for it, and for the file to be where it is kept.
@@ -9752,6 +9761,7 @@ fn from_front(
         big: None,
         skips: Vec::new(),
         phrases: Vec::new(),
+        structure: None,
     };
     let _ = tx.send((Job::Deck(d, n), Some(first)));
     // What was kept from the last load makes the deck whole at once: only the art, lyrics and marks are read.
@@ -10038,6 +10048,23 @@ fn analyse(
         _ => Vec::new(),
     };
     let phrases = grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
+    let structure = grid.filter(|_| !detail.is_empty()).map(|g| {
+        let vocals = entry.path().and_then(djsugar_engine::vocals::cached);
+        crate::flow::structure::of_aura(&crate::flow::aura(&crate::flow::Facts {
+            detail: &detail,
+            per: DETAIL_FRAMES,
+            grid: Some(g),
+            rate: t.rate,
+            frames: length,
+            key,
+            phrases: &phrases,
+            lufs: None,
+            genre: None,
+            stems: false,
+            vocals: vocals.as_deref(),
+            vocal_rate: djsugar_engine::vocals::RATE,
+        }))
+    });
     // A deck's sound goes on to the engine as decoded here, so the file is decoded once.
     let sound = (sound && !detail.is_empty()).then(|| Arc::new(djsugar_engine::Audio::from_slice(t.rate, &t.frames)));
     if let (Source::File(p), Some(sound)) = (&entry.source, &sound) {
@@ -10073,6 +10100,7 @@ fn analyse(
         big,
         skips,
         phrases,
+        structure,
     }
 }
 
@@ -13241,6 +13269,7 @@ pub(crate) mod tests {
             big: None,
             skips: Vec::new(),
             phrases: Vec::new(),
+            structure: None,
         }
     }
 
@@ -14617,6 +14646,7 @@ pub(crate) mod tests {
                 big: None,
                 skips: Vec::new(),
                 phrases: Vec::new(),
+                structure: None,
             });
             s.telemetry.decks[0].position = f64::from(rate) * 12.0;
             let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
@@ -15501,6 +15531,7 @@ pub(crate) mod tests {
                 big: None,
                 skips: Vec::new(),
                 phrases: Vec::new(),
+                structure: None,
             });
         }
         s.telemetry.decks[0].playing = true;
