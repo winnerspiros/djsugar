@@ -4339,7 +4339,9 @@ impl State {
         let bends = run.sent.map_or([0.0; 2], |m| m.rate);
         let ease = |s: &mut Self, d: usize, bend: f64| {
             if bend.abs() > 1e-4 {
-                s.flow_ease[d] = Some((bend, s.own_rate(d), crate::clock::now()));
+                // The ease runs as an engine lane; the step then only watches for the DJ's hand.
+                let laned = s.flow_rate_lane(d, bend);
+                s.flow_ease[d] = Some((if laned { 0.0 } else { bend }, s.own_rate(d), crate::clock::now()));
             } else {
                 s.send(Command::Rate(d, s.own_rate(d)));
             }
@@ -4355,6 +4357,21 @@ impl State {
         }
     }
 
+    /// Sends deck `d`'s ease from its bend back to its own tempo as a rate lane; false where lanes cannot run.
+    fn flow_rate_lane(&self, d: usize, bend: f64) -> bool {
+        use djsugar_engine::automation::{LaneClock, Points, Shape};
+        let (beat, range) = (self.out_beat(d), self.settings.rate_range().max(0.01));
+        if self.control.is_none() || beat <= 0.0 {
+            return false;
+        }
+        let beats = FLOW_EASE_SECS * f64::from(self.out_rate) / beat;
+        let own = self.own_rate(d);
+        let mut points = Points::new();
+        points.push(0.0, ((own + bend) / range).clamp(-1.0, 1.0), Shape::Linear);
+        points.push(beats, (own / range).clamp(-1.0, 1.0), Shape::SCurve);
+        send_lane(&djsugar_engine::deck_group(d), "rate", LaneClock::DeckNow(d), points)
+    }
+
     /// Eases a bend left by a mix called off back to the deck's own tempo; the DJ moving the tempo takes over.
     fn flow_ease_step(&mut self) {
         for d in 0..2 {
@@ -4364,8 +4381,10 @@ impl State {
                 self.flow_ease[d] = None;
                 continue;
             }
-            let left = 1.0 - t * t * (3.0 - 2.0 * t);
-            self.send(Command::Rate(d, own + bend * left));
+            if bend != 0.0 {
+                let left = 1.0 - t * t * (3.0 - 2.0 * t);
+                self.send(Command::Rate(d, own + bend * left));
+            }
             if t >= 1.0 {
                 self.flow_ease[d] = None;
                 self.send(Command::KeyLock(d, self.decks[d].key_lock));
