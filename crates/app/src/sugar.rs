@@ -1775,8 +1775,9 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                 if f >= 0.0 && (bar || beats) {
                     p.rect(r.x + x, r.y, 1.0, r.h, 0.0, if bar { rgb(0x34343a) } else { rgb(0x1e1e22) });
                     if bar && numbered && x > 0.0 {
-                        let label = ((n / 4.0) as i64 + 1).to_string();
-                        p.text(r.x + x + 4.0, r.y + 11.0, Style { colour: rgb(0xb4b4bc), ..SMALL }, &label);
+                        let mut digits = [0; 20];
+                        let label = number(&mut digits, (n / 4.0) as u64 + 1);
+                        p.text(r.x + x + 4.0, r.y + 11.0, Style { colour: rgb(0xb4b4bc), ..SMALL }, label);
                     }
                 }
                 n += 1.0;
@@ -1819,7 +1820,9 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                 let colour = CUES[usize::from(deck.cue_colours[n]) % 8];
                 p.rect(r.x + x, r.y, 1.5, r.h, 0.0, colour);
                 p.rect(r.x + x, r.y, 12.0, 11.0, 2.0, colour);
-                p.text(r.x + x + 3.0, r.y + 9.0, Style { colour: rgb(0x000000), ..SMALL }, &(n + 1).to_string());
+                let mut digits = [0; 20];
+                let label = number(&mut digits, n as u64 + 1);
+                p.text(r.x + x + 3.0, r.y + 9.0, Style { colour: rgb(0x000000), ..SMALL }, label);
             }
         }
     } else {
@@ -1828,6 +1831,20 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     }
     p.rect(r.x, r.y + r.h, r.w, 1.0, 0.0, rgb(0x2a2a30));
     p.rect(r.x + r.w * 0.5 - 1.0, r.y, 2.0, r.h, 1.0, TEXT);
+}
+
+/// `n` written in `digits`, without a string made each frame for each bar and cue a waveform numbers.
+fn number(digits: &mut [u8; 20], mut n: u64) -> &str {
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&digits[at..]).unwrap_or_default()
 }
 
 pub fn cue_colour(s: &State, d: usize, i: usize) -> u32 {
