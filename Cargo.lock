@@ -1333,6 +1333,7 @@ dependencies = [
  "log",
  "ndk",
  "ndk-sys",
+ "num-bigint",
  "objc2 0.6.5",
  "objc2-core-motion",
  "objc2-foundation 0.3.2",

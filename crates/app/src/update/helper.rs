@@ -22,12 +22,17 @@ pub fn token(dir: &Path) -> Option<String> {
     Some(t)
 }
 
-/// The one line run from a PC, once per phone restart, that starts the helper.
-pub fn command(token: &str) -> String {
+/// The shell line that starts the helper, detached so it outlives the adb connection that ran it.
+pub fn start_line(token: &str) -> String {
     format!(
-        "adb shell 'P=$(pm path app.djsugar | head -1 | cut -d: -f2); setsid app_process -Djava.class.path=$P \
-         /system/bin --nice-name=djsugar_helper app.djsugar.Helper {token} </dev/null >/dev/null 2>&1 &'"
+        "P=$(pm path app.djsugar | head -1 | cut -d: -f2); setsid app_process -Djava.class.path=$P /system/bin \
+         --nice-name=djsugar_helper app.djsugar.Helper {token} </dev/null >/dev/null 2>&1 &"
     )
+}
+
+/// The same, run from a PC: the "more ways" line.
+pub fn command(token: &str) -> String {
+    format!("adb shell '{}'", start_line(token))
 }
 
 #[cfg(any(target_os = "android", target_os = "linux"))]

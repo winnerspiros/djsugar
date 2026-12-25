@@ -2,6 +2,7 @@
 //! runtimes and an AppImage on the next start, a build by installing it). Looks at launch and at most every six
 //! hours, asking only whether anything changed; downloads resume, are sha256-checked and land by a rename.
 
+mod adb;
 mod helper;
 pub mod keep;
 pub mod pick;
@@ -780,7 +781,11 @@ fn helper_up() -> bool {
     if t >= AT.load(Ordering::Relaxed) + 30 {
         AT.store(t, Ordering::Relaxed);
         ADB.store(android::adb_on(), Ordering::Relaxed);
-        let up = helper_token().is_some_and(|k| helper::alive(&k));
+        let mut up = helper_token().is_some_and(|k| helper::alive(&k));
+        if !up && revive() {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            up = helper_token().is_some_and(|k| helper::alive(&k));
+        }
         if up && !UP.load(Ordering::Relaxed) {
             crate::log::note("update: the install helper answers; installs go through it");
             let said = helper_token().map(|k| helper::chores(&k, false)).unwrap_or_default();
@@ -789,6 +794,18 @@ fn helper_up() -> bool {
         UP.store(up, Ordering::Relaxed);
     }
     UP.load(Ordering::Relaxed)
+}
+
+/// The phone's own adbd on 127.0.0.1:5555, open since setup until the phone restarts: the helper started again
+/// through it, with the app's adb key, no Wi-Fi needed.
+fn revive() -> bool {
+    let (Some(d), Some(token)) = (folder(), helper_token()) else { return false };
+    if !d.join("adbkey").exists() {
+        return false;
+    }
+    let said = adb::Key::load(&d).and_then(|k| adb::shell("127.0.0.1:5555", &k, &helper::start_line(&token)));
+    crate::log::note(&format!("update: starting the install helper on the phone's own port: {said:?}"));
+    said.is_ok()
 }
 
 /// The card's line for starting the helper, while it does not run: or why adb cannot.
