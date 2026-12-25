@@ -18,9 +18,15 @@ pub mod cover;
 pub mod deck_eq;
 pub mod decode;
 mod drift;
+mod driver;
+pub use driver::{set_driver, Driver, DRIVERS};
+#[cfg(target_os = "android")]
+mod aaudio;
 pub mod dsp;
 #[cfg(target_os = "android")]
 mod phone_aac;
+#[cfg(any(target_os = "android", test))]
+mod tuner;
 pub use deck_eq::{set_deck_eq, DECK_EQS};
 pub use dsp::set_air;
 mod effects;

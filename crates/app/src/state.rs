@@ -5757,7 +5757,7 @@ impl State {
         use crate::settings::Opt;
         self.settings.set(o, v);
         match o {
-            Opt::SampleRate | Opt::Buffer | Opt::LowLatency => self.restart_note(),
+            Opt::SampleRate | Opt::Buffer | Opt::LowLatency | Opt::Driver => self.restart_note(),
             Opt::Air => djsugar_engine::set_air(v != 0),
             Opt::DeckEq => djsugar_engine::set_deck_eq(usize::from(v)),
             Opt::BleAuto => {

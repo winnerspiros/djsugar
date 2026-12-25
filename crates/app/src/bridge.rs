@@ -290,6 +290,7 @@ impl Bridge {
         let audio = Audio { base: setup.clone(), mic: crate::settings::mic_device(), vinyl: Vec::new() };
         setup.inputs = audio.inputs();
         djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
+        djsugar_engine::set_driver(usize::from(s.get(Opt::Driver)));
         djsugar_engine::set_air(s.on(Opt::Air));
         djsugar_engine::set_deck_eq(usize::from(s.get(Opt::DeckEq)));
         let engine = AudioEngine::start(reg.clone(), &setup);

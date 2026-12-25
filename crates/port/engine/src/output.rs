@@ -266,7 +266,7 @@ pub(crate) struct Health {
     slowest: ControlHandle,
     slowest_core: ControlHandle,
     /// An output stream reported its device gone or its stream invalid.
-    lost: AtomicBool,
+    pub(crate) lost: AtomicBool,
     /// The system refused the audio thread real-time priority.
     realtime_denied: AtomicBool,
     /// The slowest callback longer than its buffer since the log last told of one.
@@ -560,7 +560,7 @@ impl Health {
     }
 
     /// An output stream's error callback; `lost` is set when its device went away.
-    fn stream_error(&self, err: &cpal::Error, lost: &AtomicBool) {
+    pub(crate) fn stream_error(&self, err: &cpal::Error, lost: &AtomicBool) {
         match err.kind() {
             // Counted, not logged: this can come from the audio thread.
             ErrorKind::Xrun => self.count_overload(Some(&self.device)),
@@ -670,10 +670,7 @@ impl Meter {
             h.slowest_core.set(h.core.get());
         }
         // The phone's own path calls back in bursts, its larger buffer covering the gaps: a gap there is no near miss.
-        #[cfg(target_os = "android")]
-        let bursts = PHONE_EFFECTS.load(Ordering::Relaxed);
-        #[cfg(not(target_os = "android"))]
-        let bursts = false;
+        let bursts = BURSTY.load(Ordering::Relaxed);
         let late = !bursts
             && self.last.is_some_and(|(at, before)| {
                 start.duration_since(at).as_secs_f64() > LATE_CALLBACK * before.max(period)
@@ -768,7 +765,7 @@ pub fn output_devices() -> Vec<OutputDevice> {
     if no_audio() {
         return Vec::new();
     }
-    let mut list: Vec<OutputDevice> = cpal::default_host()
+    let mut list: Vec<OutputDevice> = crate::driver::host()
         .output_devices()
         .into_iter()
         .flatten()
@@ -786,7 +783,7 @@ pub fn input_devices() -> Vec<OutputDevice> {
     if no_audio() {
         return Vec::new();
     }
-    let mut list: Vec<OutputDevice> = cpal::default_host()
+    let mut list: Vec<OutputDevice> = crate::driver::host()
         .input_devices()
         .into_iter()
         .flatten()
@@ -802,9 +799,9 @@ pub fn input_devices() -> Vec<OutputDevice> {
 /// The input device called `name`, or the default one for an empty name.
 pub(crate) fn find_input(name: &str) -> Option<cpal::Device> {
     if name.is_empty() {
-        return cpal::default_host().default_input_device();
+        return crate::driver::host().default_input_device();
     }
-    cpal::default_host().input_devices().ok()?.find(|d| device_name(d) == name)
+    crate::driver::host().input_devices().ok()?.find(|d| device_name(d) == name)
 }
 
 /// The system's default output device, by name.
@@ -826,9 +823,9 @@ fn device_name(d: &cpal::Device) -> String {
 /// The device called `name`, or the default device for an empty name.
 fn find(name: &str) -> Option<cpal::Device> {
     if name.is_empty() {
-        return cpal::default_host().default_output_device();
+        return crate::driver::host().default_output_device();
     }
-    cpal::default_host().output_devices().ok()?.find(|d| device_name(d) == name)
+    crate::driver::host().output_devices().ok()?.find(|d| device_name(d) == name)
 }
 
 /// The device whose callback runs the engine and whose crystal the others follow: the one picked if a route
@@ -1575,7 +1572,14 @@ impl Outputs {
         self.lost_reported = false;
         self.retry_at = None;
         self.route_status = vec![String::new(); setup.routes.len()];
-        if let Err(e) = self.open(setup) {
+        let mut opened = self.open(setup);
+        if matches!(&opened, Err(e) if crate::driver::fall_back(e)) {
+            self.others.clear();
+            self.streams.clear();
+            self.route_status = vec![String::new(); setup.routes.len()];
+            opened = self.open(setup);
+        }
+        if let Err(e) = opened {
             crate::note(&format!("audio output unavailable ({e}); running without sound"));
             self.streams.clear();
             self.timer = Some(self.start_timer());
@@ -1600,6 +1604,8 @@ impl Outputs {
         }
         let khz = self.rate / 1000.0;
         let buffer = setup.buffer_frames;
+        let driver = crate::driver::name(crate::driver::driver());
+        crate::note(&format!("audio output: driver {driver}, of {} running here", crate::driver::present()));
         let clock = find(clock_device(setup)).or_else(|| find("")).ok_or("no output device")?;
         let clock_name = device_name(&clock);
 
@@ -2078,7 +2084,7 @@ where
 pub(crate) enum Playing {
     Cpal(#[allow(dead_code)] cpal::Stream),
     #[cfg(target_os = "android")]
-    Shared(#[allow(dead_code)] shared::Stream),
+    Shared(#[allow(dead_code)] crate::aaudio::Stream),
 }
 
 /// Android plays through the phone's own path, its sound effects and equaliser applied, rather than the
@@ -2086,7 +2092,7 @@ pub(crate) enum Playing {
 static PHONE_EFFECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How long what is handed to the output waits before it is heard, in microseconds; nought where it is not known.
-static OUTPUT_DELAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static OUTPUT_DELAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// How long what the engine plays takes to be heard, in seconds, as the output last told; nought where it does
 /// not tell. What is shown in time with the music is shown this much after the engine plays it.
@@ -2094,10 +2100,8 @@ pub fn output_delay() -> f64 {
     f64::from(OUTPUT_DELAY.load(Ordering::Relaxed)) / 1e6
 }
 
-/// Seconds Android's shared output stays queued deep after the first song has settled: the phone's stalls trail
-/// the loading that caused them.
-#[cfg(target_os = "android")]
-const DEEP_TAIL: f64 = 2.0;
+/// The clock device plays through a path that calls back in bursts (Android's sound effects path).
+static BURSTY: AtomicBool = AtomicBool::new(false);
 
 /// Whether Android's outputs open on the phone's own path, its sound effects on; elsewhere it does nothing.
 pub fn set_phone_effects(on: bool) {
@@ -2115,10 +2119,31 @@ fn stream(
     routes: Vec<usize>,
     fill: impl FnMut(&mut [f32]) + Send + 'static,
 ) -> Result<Playing, String> {
+    BURSTY.store(false, Ordering::Relaxed);
     #[cfg(target_os = "android")]
-    if PHONE_EFFECTS.load(Ordering::Relaxed) {
-        return shared::open(config, health.clone(), lost, fill).map(Playing::Shared);
-    }
+    let fill = {
+        use crate::aaudio::Path;
+        use crate::driver::Driver;
+        let path = match crate::driver::driver() {
+            Driver::Exclusive => Some(Path::Exclusive),
+            Driver::LowLatency => Some(Path::LowLatency),
+            Driver::PhoneEffects => Some(Path::Effects),
+            _ if PHONE_EFFECTS.load(Ordering::Relaxed) => Some(Path::Effects),
+            _ => None,
+        };
+        let handed = Arc::new(Mutex::new(Some(fill)));
+        if let Some(path) = path {
+            match crate::aaudio::open(path, config, health, lost.clone(), &handed) {
+                Ok((s, took)) => {
+                    BURSTY.store(took == Path::Effects, Ordering::Relaxed);
+                    return Ok(Playing::Shared(s));
+                }
+                Err(e) => crate::note(&format!("audio output: AAudio refused every path ({e}); cpal's instead")),
+            }
+        }
+        let mut f = handed.lock().ok().and_then(|mut f| f.take()).ok_or("the output's renderer was lost")?;
+        move |data: &mut [f32]| f(data)
+    };
     let fill = Arc::new(Mutex::new(fill));
     let open = |size: BufferSize| {
         let fill = fill.clone();
@@ -2658,118 +2683,5 @@ mod tests {
         assert!(health.lost.load(Ordering::Acquire));
         health.stream_error(&ErrorKind::RealtimeDenied.into(), &health.lost);
         assert!(health.realtime_denied.load(Ordering::Relaxed));
-    }
-}
-
-/// Android's shared output path, through the phone's sound effects; the low-latency path (cpal's) passes them by.
-#[cfg(target_os = "android")]
-mod shared {
-    use std::sync::Arc;
-
-    use ndk::audio::{
-        AudioCallbackResult, AudioDirection, AudioError, AudioFormat, AudioPerformanceMode, AudioSharingMode,
-        AudioStream, AudioStreamBuilder,
-    };
-
-    use super::Health;
-
-    pub(crate) struct Stream(#[allow(dead_code)] AudioStream);
-
-    // SAFETY: AAudio streams may be closed from any thread; this one is only kept and dropped.
-    unsafe impl Send for Stream {}
-
-    pub(super) fn open(
-        config: &cpal::SupportedStreamConfig,
-        health: Arc<Health>,
-        lost: Option<Arc<std::sync::atomic::AtomicBool>>,
-        mut fill: impl FnMut(&mut [f32]) + Send + 'static,
-    ) -> Result<Stream, String> {
-        let channels = config.channels() as usize;
-        let rate = f64::from(config.sample_rate());
-        let mut xruns = 0;
-        let mut calls = 0u32;
-        // The queue's length as the stream's dry runs have set it, whether it is at its deepest for now, and the
-        // frames it stays so after the first song has settled.
-        let (mut short, mut deep, mut linger) = (None::<i32>, false, 0i64);
-        let told = health.clone();
-        super::OUTPUT_DELAY.store(0, std::sync::atomic::Ordering::Relaxed);
-        let stream = AudioStreamBuilder::new()
-            .map_err(|e| e.to_string())?
-            .direction(AudioDirection::Output)
-            .format(AudioFormat::PCM_Float)
-            .channel_count(channels as i32)
-            .sample_rate(config.sample_rate() as i32)
-            .sharing_mode(AudioSharingMode::Shared)
-            .performance_mode(AudioPerformanceMode::None)
-            .data_callback(Box::new(move |stream, data, frames| {
-                // SAFETY: AAudio hands `frames` frames of f32 of the stream's channel count to fill.
-                let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * channels) };
-                fill(out);
-                // Now and then the stream is asked which frame is at the speaker: those written beyond it are
-                // still on their way, and that is how late the music is heard.
-                calls = calls.wrapping_add(1);
-                let asked = if calls % 16 == 1 { stream.timestamp(ndk::audio::Clockid::Monotonic).ok() } else { None };
-                if let Some(at) = asked {
-                    let nanos = super::monotonic_ns();
-                    let heard = at.frame_position as f64 + (nanos - at.time_nanoseconds) as f64 / 1e9 * rate;
-                    let ahead = (stream.frames_written() + i64::from(frames)) as f64 - heard;
-                    let micros = (ahead / rate * 1e6).clamp(0.0, 2e6);
-                    super::OUTPUT_DELAY.store(micros as u32, std::sync::atomic::Ordering::Relaxed);
-                }
-                let now = stream.x_run_count();
-                if now > xruns {
-                    xruns = now;
-                    health.stream_error(&cpal::Error::new(cpal::ErrorKind::Xrun), &health.lost);
-                    // Run dry, the queue is too short for what the phone is busy with: a burst more each time.
-                    let more = short.unwrap_or(stream.frames_per_burst() * 2) + stream.frames_per_burst();
-                    if more <= stream.buffer_capacity_in_frames() {
-                        short = Some(more);
-                        if !deep {
-                            let _ = stream.set_buffer_size_in_frames(more);
-                        }
-                    }
-                }
-                // Until the first song has settled the queue is as deep as it goes; short again a while after, as the
-                // phone still stalls for a moment once the loading is done.
-                let heavy = !crate::background::first_song_settled();
-                if heavy {
-                    linger = (super::DEEP_TAIL * rate) as i64;
-                } else if deep {
-                    linger -= i64::from(frames);
-                }
-                let want = heavy || linger > 0;
-                if want != deep {
-                    deep = want;
-                    let frames = match (deep, short) {
-                        (true, _) => stream.buffer_capacity_in_frames(),
-                        (false, Some(frames)) => frames,
-                        (false, None) => stream.frames_per_burst() * 2,
-                    };
-                    let _ = stream.set_buffer_size_in_frames(frames);
-                }
-                AudioCallbackResult::Continue
-            }))
-            .error_callback(Box::new(move |_, e| {
-                let kind = match e {
-                    AudioError::Disconnected => cpal::ErrorKind::DeviceNotAvailable,
-                    _ => cpal::ErrorKind::Other,
-                };
-                told.stream_error(&cpal::Error::new(kind), lost.as_deref().unwrap_or(&told.lost));
-            }))
-            .open_stream()
-            .map_err(|e| e.to_string())?;
-        // The shared path queues a deep buffer by default, so a pause is heard late; two bursts keep it close.
-        let burst = stream.frames_per_burst();
-        let held = stream.set_buffer_size_in_frames(burst * 2).unwrap_or_else(|_| stream.buffer_size_in_frames());
-        stream.request_start().map_err(|e| e.to_string())?;
-        crate::note(&format!("audio output: the phone's own path, its sound effects on, {held} frames queued"));
-        if !crate::background::first_song_settled() {
-            // The models and the first song load in the first seconds: only then did the phone run the queue dry.
-            crate::note(&format!(
-                "audio output: queued deep ({} frames) until the first song has played a few seconds steadily",
-                stream.buffer_capacity_in_frames()
-            ));
-        }
-        Ok(Stream(stream))
     }
 }

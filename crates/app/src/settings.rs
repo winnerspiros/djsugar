@@ -65,6 +65,7 @@ pub enum Opt {
     ListenVis,
     Renderer,
     Vsync,
+    Driver,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -114,7 +115,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 59] = [
+pub const OPTIONS: [Spec; 60] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -593,7 +594,27 @@ pub const OPTIONS: [Spec; 59] = [
         kind: Kind::Menu(&VSYNCS),
         default: 0,
     },
+    Spec {
+        opt: Opt::Driver,
+        key: "audio_driver",
+        title: "Output driver",
+        detail: "How the sound reaches the card, from the next start. Auto takes the system's best and, on Android, \
+                 follows Low latency; a driver that will not open falls back to Auto.",
+        kind: Kind::Menu(&DRIVERS),
+        default: 0,
+    },
 ];
+
+/// The audio drivers this build offers, by name.
+const DRIVERS: [&str; djsugar_engine::DRIVERS.len()] = {
+    let mut names = [""; djsugar_engine::DRIVERS.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = djsugar_engine::DRIVERS[i].1;
+        i += 1;
+    }
+    names
+};
 
 /// The renderers and V-Sync choices this device's build offers, by name.
 const RENDERERS: [&str; sugar_ui::BACKENDS.len()] = {
@@ -785,6 +806,7 @@ pub fn page(
             Row::Info("Device", if device.is_empty() { "System default".into() } else { device.into() }),
             Row::Info("Running at", if rate > 0 { format!("{rate} Hz") } else { "No sound".into() }),
             Row::Opt(Opt::SampleRate),
+            Row::Opt(Opt::Driver),
             Row::Opt(Opt::Buffer),
             Row::Opt(Opt::LowLatency),
             Row::Opt(Opt::Air),
