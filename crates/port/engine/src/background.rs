@@ -798,9 +798,27 @@ pub fn heat() -> u8 {
     let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
     let was = ASKED.load(Ordering::Relaxed);
     if now >= was + 5 && ASKED.compare_exchange(was, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        LEVEL.store(with_headroom(ask_heat(), ask_headroom()), Ordering::Relaxed);
+        let (status, headroom) = (ask_heat(), ask_headroom());
+        STATUS.store(status, Ordering::Relaxed);
+        HEADROOM.store(headroom.to_bits(), Ordering::Relaxed);
+        LEVEL.store(with_headroom(status, headroom), Ordering::Relaxed);
     }
     LEVEL.load(Ordering::Relaxed)
+}
+
+static STATUS: AtomicU8 = AtomicU8::new(0);
+static HEADROOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7fc0_0000);
+
+/// The level the system itself last gave, without the forecast that [`heat`] adds: what the phone feels now.
+pub fn heat_felt() -> u8 {
+    heat();
+    STATUS.load(Ordering::Relaxed)
+}
+
+/// Why [`heat`] gives what it does, for the log: the system's own level and the forecast headroom.
+pub fn heat_told() -> String {
+    let headroom = f32::from_bits(HEADROOM.load(Ordering::Relaxed));
+    format!("the system says {}, headroom {headroom:.2} ten seconds on", STATUS.load(Ordering::Relaxed))
 }
 
 /// The headroom forecast from which background work backs off as at [`HOT`], before the status rises: 1.0 is where
@@ -1075,7 +1093,7 @@ pub fn held_for_heat() -> bool {
     let heat = heat();
     let mut g = GOVERNOR.lock().unwrap_or_else(PoisonError::into_inner);
     match g.step(heat, std::time::Instant::now()) {
-        Some(true) => crate::note(&format!("background work paused: heat level {heat}")),
+        Some(true) => crate::note(&format!("background work paused: heat level {heat}, {}", heat_told())),
         Some(false) => crate::note(&format!("background work goes on: heat {heat} for {} s", COOL_FOR.as_secs())),
         None => {}
     }

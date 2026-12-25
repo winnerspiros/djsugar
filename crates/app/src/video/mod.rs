@@ -195,7 +195,7 @@ pub struct Videos {
     smoothed: bool,
     /// Why the playing song's video is not asked sharper though wanted so, as last told.
     held: Option<&'static str>,
-    /// The phone is hot (heat level 2 or more): no more than the small picture's lines, and less again on leaving
+    /// The phone is hot (the system says 2 or more, not only a forecast): no more than the small picture's lines, and less again on leaving
     /// full screen.
     hot: fn() -> bool,
 }
@@ -228,7 +228,7 @@ impl Videos {
             smooth: (false, "the small picture"),
             smoothed: false,
             held: None,
-            hot: || djsugar_engine::background::heat() >= 2,
+            hot: || djsugar_engine::background::heat_felt() >= 2,
         }
     }
 
