@@ -358,6 +358,23 @@ impl Clients {
             }
             let _ = std::fs::remove_file(&found);
         }
+        // A song kept on the phone plays at once; TIDAL's lossless is fetched behind it, for the next play.
+        if sv == Service::YouTube
+            && self.tidal_plays(sv)
+            && let Some(file) = kept(dir, &hit.id)
+            && right(&file, hit)
+        {
+            crate::log::note(&format!("{}: playing the kept file; TIDAL's lossless is fetched behind it", hit.id));
+            let (me, hit, dir) = (self.clone(), hit.clone(), dir.to_path_buf());
+            std::thread::spawn(move || {
+                sugar_net::youtube::ahead(|| {
+                    if let Some(file) = me.tidal_sound(sv, &hit, &dir, &|_, _| true) {
+                        let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
+                    }
+                });
+            });
+            return Ok(file);
+        }
         if let Some(file) = self.tidal_sound(sv, hit, dir, progress) {
             let _ = std::fs::write(&found, file.to_string_lossy().as_bytes());
             return Ok(file);
