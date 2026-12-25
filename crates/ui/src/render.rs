@@ -138,7 +138,8 @@ impl<'w> Renderer<'w> {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         config.present_mode = present_mode(&caps.present_modes, present);
-        config.desired_maximum_frame_latency = 1;
+        // Two in flight, as Blade: the CPU's next frame overlaps the GPU's, so their sum may pass the refresh.
+        config.desired_maximum_frame_latency = 2;
         let format = format.1;
         surface.configure(&device, &config);
         let modes = caps.present_modes;
