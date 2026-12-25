@@ -156,9 +156,10 @@ fn probe() -> Vec<Can> {
 
 /// libva is opened at run time (no link to it), on the first render node; each codec's profile is asked for a
 /// decoding entry point and its biggest picture.
+/// Tests never touch the host's GPU driver: loading one into the test process crashed CI's Linux runners.
 #[cfg(target_os = "linux")]
 fn probe() -> Vec<Can> {
-    va::probe().unwrap_or_default()
+    if cfg!(test) { Vec::new() } else { va::probe().unwrap_or_default() }
 }
 
 #[cfg(target_os = "linux")]
@@ -180,13 +181,13 @@ mod va {
         value: u32,
     }
 
-    /// A library opened for the probe, closed after it.
+    /// A library opened for the probe and kept loaded: GPU drivers libva loads are not safe to unload.
     struct Lib(*mut c_void);
 
     impl Lib {
         fn open(name: &CStr) -> Option<Lib> {
             // SAFETY: a NUL-ended name; a null back is handled.
-            let h = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+            let h = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL | libc::RTLD_NODELETE) };
             (!h.is_null()).then_some(Lib(h))
         }
 
@@ -195,13 +196,6 @@ mod va {
             // SAFETY: the handle is open; the caller vouches for the type.
             let p = unsafe { libc::dlsym(self.0, name.as_ptr()) };
             if p.is_null() { None } else { Some(unsafe { std::mem::transmute_copy(&p) }) }
-        }
-    }
-
-    impl Drop for Lib {
-        fn drop(&mut self) {
-            // SAFETY: opened by dlopen, closed once.
-            unsafe { libc::dlclose(self.0) };
         }
     }
 
@@ -225,7 +219,11 @@ mod va {
                 va.sym(c"vaGetConfigAttributes")?;
             let dpy = get(node.as_raw_fd());
             let (mut major, mut minor) = (0, 0);
-            if dpy.is_null() || init(dpy, &mut major, &mut minor) != 0 {
+            if dpy.is_null() {
+                return None;
+            }
+            if init(dpy, &mut major, &mut minor) != 0 {
+                end(dpy);
                 return None;
             }
             let mut list = vec![0i32; most_profiles(dpy).max(0) as usize];
