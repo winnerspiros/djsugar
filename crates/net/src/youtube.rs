@@ -2207,6 +2207,12 @@ impl YouTube {
         {
             return Ok(f.clone());
         }
+        // No opus can be had this launch: the kept file plays at once rather than after half a minute of asking.
+        if let Some(f) = &kept
+            && UPGRADES_NEED_PO.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(f.clone());
+        }
         // Kept opus from before: played at once, fetched again a while later for next time. Kept AAC is not
         // played while opus may be had: the fetch below asks for opus first, the AAC staying for when none comes.
         if let Some(f) = &kept
@@ -2268,6 +2274,7 @@ impl YouTube {
             }
         }
         let tokens = minted.as_ref().ok().cloned();
+        let po_refused = std::cell::Cell::new(false);
         let out = self.each_source(video, tokens.as_ref(), |mut formats, ua| {
             crate::note(&format!("youtube {video}: answer at {} ms", began.elapsed().as_millis()));
             let mut last = Error::Refused("No usable audio stream URL".into());
@@ -2316,6 +2323,7 @@ impl YouTube {
                         Err(e) => {
                             crate::note(&format!("youtube {video}: SABR as {} failed: {e}", agent_named(ua)));
                             no_po |= e.to_string().contains("PO token");
+                            po_refused.set(po_refused.get() || no_po);
                             last = e;
                             continue;
                         }
@@ -2456,6 +2464,11 @@ impl YouTube {
             (Ok(to), Some(f), Some(m)) => replaced(f, m, to),
             (Err(e), Some(f), Some(m)) if std::fs::rename(m, f).is_ok() && !matches!(e, Error::Stopped) => {
                 crate::note(&format!("youtube {video}: {e}; kept the earlier file"));
+                if upgrade && po_refused.get() && !UPGRADES_NEED_PO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::note(
+                        "youtube: SABR wants a PO token this device cannot mint, so no kept song is fetched again this launch",
+                    );
+                }
                 if upgrade {
                     // No opus offered now: asked again only once the mark has aged.
                     let _ = std::fs::write(&mark, b"");
@@ -2499,7 +2512,7 @@ impl YouTube {
     /// Fetches a song kept from before the best stream was taken again at the best quality, as when it is lined up
     /// next: one at a time, never while a song is being got, and the kept file stays should it fail.
     pub fn better(&self, video: &str, dir: &Path) {
-        if lossless_elsewhere(video) {
+        if lossless_elsewhere(video) || UPGRADES_NEED_PO.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let kept = ["webm", "m4a", "aac"].iter().any(|ext| dir.join(format!("{video}.{ext}")).is_file());
@@ -2968,6 +2981,9 @@ fn link_ahead(formats: &[Format], tokens: Option<&PoTokens>, ua: &'static str) -
     let url = with_token(f, tokens, ua);
     Some(Link { until: expires(&url)?, ext: f.ext(), size: f.size, ready: f.ready, ua, url })
 }
+
+/// An upgrade failed as SABR wanted a PO token none could mint: the others this launch would spend as long alike.
+static UPGRADES_NEED_PO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How long a kept AAC file marked best is left before opus is asked for again: YouTube often lists opus for a
 /// video later, and once to a client it did not before.
