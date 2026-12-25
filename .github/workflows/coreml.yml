@@ -5,13 +5,17 @@ on:
     branches: [rust]
     paths: [scripts/coreml/m8w.py, .github/workflows/coreml.yml]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Mac image to ask for
+        default: macos-15-intel
 concurrency:
   group: coreml
 permissions:
   contents: write
 jobs:
   m8w:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7

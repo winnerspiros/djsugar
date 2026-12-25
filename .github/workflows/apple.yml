@@ -11,6 +11,10 @@ on:
   pull_request:
     branches: [rust]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Mac image to ask for
+        default: macos-latest
 
 concurrency:
   group: apple-${{ github.ref }}
@@ -29,7 +33,7 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
