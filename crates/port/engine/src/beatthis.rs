@@ -15,6 +15,9 @@ use crate::gridfit;
 use crate::separation::model_or_fetch;
 use crate::track::Audio;
 
+#[cfg(not(target_os = "android"))]
+mod accel;
+
 /// The log-mel front end Beat This! runs on.
 pub const MEL: &str = "beat-this-mel.onnx";
 /// The small beat model (2M parameters).
@@ -577,10 +580,16 @@ impl Chunks for Part {
     }
 }
 
-/// Only phones have the NPU part.
+/// Off a phone the chunks go to Core ML or ONNX Runtime where their part is on hand.
 #[cfg(not(target_os = "android"))]
 fn npu() -> Option<Arc<dyn Chunks>> {
-    None
+    accel::part()
+}
+
+/// Runs the beat model's chunks through Core ML (Apple) or ONNX Runtime (a desktop) with the part in `dir`.
+#[cfg(not(target_os = "android"))]
+pub fn set_accel(dir: std::path::PathBuf) {
+    accel::set_dir(dir);
 }
 
 /// Loads Beat This! ahead where it is not yet (see [`crate::preload`]): true once loaded.
@@ -589,9 +598,11 @@ pub(crate) fn load_ahead() -> bool {
     npu_from(true).is_some()
 }
 
+/// Off a phone: loaded once its accelerator took it, or once none would and the CPU's models are on hand.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn load_ahead() -> bool {
-    false
+    accel::part().is_some()
+        || (accel::refused() && MODELS.iter().all(|&(name, _)| model_or_fetch(name, &MODELS).is_ok()))
 }
 
 /// Gives `analysis` the grid Beat This!'s beats and downbeats fit, at the tempo of those beats folded into the BPM range (the

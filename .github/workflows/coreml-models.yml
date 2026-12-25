@@ -1,0 +1,25 @@
+name: Core ML models
+# Beat This! and the CTC aligner converted for Core ML on a Mac, checked against ONNX Runtime and published to the
+# release `apple` with the CPU parts Apple's devices fall back on (scripts/coreml/models.py).
+on:
+  push:
+    branches: [rust]
+    paths: [scripts/coreml/models.py, .github/workflows/coreml-models.yml]
+  workflow_dispatch:
+concurrency:
+  group: coreml-models
+permissions:
+  contents: write
+jobs:
+  models:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q torch==2.7.0 coremltools onnx onnxruntime onnx2torch numpy
+      - run: python scripts/coreml/models.py --publish
+        env:
+          GH_TOKEN: ${{ github.token }}

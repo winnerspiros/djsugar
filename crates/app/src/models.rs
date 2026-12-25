@@ -152,7 +152,6 @@ fn restorer_on_hand(listed: &str, size: impl Fn(&str) -> Option<u64>, hash: impl
 }
 
 /// Hands Better sound the restoring model in `dir`, once.
-#[cfg(target_os = "android")]
 fn set_restorer(dir: &std::path::Path) {
     static SET: std::sync::Once = std::sync::Once::new();
     SET.call_once(|| match djsugar_engine::restore::net::open_when_needed(dir) {
@@ -331,13 +330,31 @@ fn desktop_parts<'a>(listed: &'a str, own: &str) -> Vec<(&'a str, &'a str, &'a s
         .collect()
 }
 
-/// Which of m8w and the CTC aligner can run from the parts whole on disk: the runtime with m8w's file,
-/// and the aligner's letters with its CPU part.
+/// Which of m8w, the CTC aligner, Beat This!'s GPU part and the restorer can run from the parts whole on disk:
+/// the runtime with m8w's file or Beat This!'s, the aligner's letters with its CPU part, the restorer's CPU part.
 #[cfg(any(windows, target_os = "linux", test))]
-fn desktop_on_hand(parts: &[(&str, &str, &str, &str)], whole: impl Fn(&str, &str, &str) -> bool) -> [bool; 2] {
+fn desktop_on_hand(parts: &[(&str, &str, &str, &str)], whole: impl Fn(&str, &str, &str) -> bool) -> [bool; 4] {
     let has = |n: &str| parts.iter().any(|&(_, local, size, hash)| local == n && whole(local, size, hash));
     let runtime = ["onnxruntime.dll", "libonnxruntime.so"].iter().any(|n| has(n));
-    [runtime && has(djsugar_engine::separation::DESKTOP_PART), has("ctc.json") && has("ctc.rten")]
+    [
+        runtime && has(djsugar_engine::separation::DESKTOP_PART),
+        has("ctc.json") && has("ctc.rten"),
+        runtime && has(BEATS_GPU),
+        has("restorer.rten"),
+    ]
+}
+
+/// Beat This! for ONNX Runtime's GPU providers on a desktop.
+#[cfg(any(windows, target_os = "linux", test))]
+const BEATS_GPU: &str = "beatthis.gpu.onnx";
+
+/// Whether this desktop's GPU parts are worth fetching: DirectML comes with the runtime on Windows x64, CUDA and
+/// TensorRT only where their owner put them in `dir`.
+#[cfg(any(windows, target_os = "linux", test))]
+fn takes_gpu_parts(parts: &[(&str, &str, &str, &str)], dir: &std::path::Path) -> bool {
+    let gpu = ["DirectML.dll", "onnxruntime_providers_cuda.dll", "onnxruntime_providers_tensorrt.dll"];
+    let gpu_so = ["libonnxruntime_providers_cuda.so", "libonnxruntime_providers_tensorrt.so"];
+    parts.iter().any(|p| p.1 == gpu[0]) || gpu.iter().chain(&gpu_so).any(|n| dir.join(n).is_file())
 }
 
 /// Has m8w, ONNX Runtime and the CTC aligner on hand for this desktop, quietly, and hands them to the engine:
@@ -357,18 +374,27 @@ pub fn desktop() {
                     && std::fs::read_to_string(stamp(n)).is_ok_and(|h| h == hash)
             };
             let hand = |listed: &str| {
-                let [stems, words] = desktop_on_hand(&desktop_parts(listed, &own), whole);
+                let [stems, words, beats, restorer] = desktop_on_hand(&desktop_parts(listed, &own), whole);
                 if stems {
                     djsugar_engine::separation::set_desktop(dir.clone());
                 }
                 if words {
                     djsugar_engine::aligner::set_ctc(dir.clone());
                 }
-                [stems, words]
+                if beats {
+                    djsugar_engine::beatthis::set_accel(dir.clone());
+                }
+                if restorer {
+                    set_restorer(&dir);
+                }
+                [stems, words, beats, restorer]
             };
             if let Ok(kept) = std::fs::read_to_string(&list) {
-                let [stems, words] = hand(&kept);
-                crate::log::note(&format!("desktop parts on hand before the network: stems {stems}, aligner {words}"));
+                let [stems, words, beats, restorer] = hand(&kept);
+                crate::log::note(&format!(
+                    "desktop parts on hand before the network: stems {stems}, aligner {words}, beats on the GPU \
+                     {beats}, restorer {restorer}"
+                ));
             }
             let fresh = list.with_extension("part");
             if let Err(e) = sugar_net::http::download(&format!("{XPLAT}/xplat.txt"), &[], &fresh, None, 1, &|_, _| true)
@@ -378,9 +404,12 @@ pub fn desktop() {
             }
             std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
-            // The runtime and m8w first, so stems run before the aligner's hundreds of megabytes come.
+            // The runtime and Beat This! first, then m8w, so beats and stems run before the aligner's hundreds of
+            // megabytes come. A GPU's parts only where there is a GPU runtime to take them.
             let mut parts = desktop_parts(&listed, &own);
-            parts.sort_by_key(|p| p.1.starts_with("ctc"));
+            let gpu = takes_gpu_parts(&parts, &dir);
+            parts.retain(|p| gpu || !p.1.ends_with(".gpu.onnx"));
+            parts.sort_by_key(|p| (p.1 != BEATS_GPU, p.1.starts_with("ctc")));
             for (name, local, size, hash) in parts {
                 if whole(local, size, hash) {
                     continue;
@@ -417,6 +446,10 @@ pub fn desktop() {
 #[cfg(target_vendor = "apple")]
 const APPLE: &str = "https://github.com/winnerspiros/djsugar/releases/download/apple";
 
+/// The release's lists: m8w's, and the other models'.
+#[cfg(target_vendor = "apple")]
+const APPLE_LISTS: [&str; 2] = ["apple.txt", "apple-models.txt"];
+
 /// The release's file for a listed path.
 #[cfg(any(target_vendor = "apple", test))]
 fn apple_asset(path: &str) -> String {
@@ -435,7 +468,26 @@ fn apple_parts(listed: &str) -> Vec<(&str, &str, &str)> {
         .collect()
 }
 
-/// Has m8w compiled for Core ML on hand, quietly, and hands it to the engine once every file of it is whole.
+/// Which of m8w, Beat This!, the CTC aligner and the restorer can run from the listed parts whole on disk: each
+/// compiled model's folder whole, the aligner's letters and CPU part, the restorer's CPU part.
+#[cfg(any(target_vendor = "apple", test))]
+fn apple_on_hand(parts: &[(&str, &str, &str)], whole: impl Fn(&str, &str, &str) -> bool) -> [bool; 4] {
+    let all = |of: &str| {
+        let mut mine = parts.iter().filter(|p| p.0 == of || p.0.starts_with(&format!("{of}/"))).peekable();
+        mine.peek().is_some() && mine.all(|&(n, size, hash)| whole(n, size, hash))
+    };
+    [all("m8w.mlmodelc"), all("beatthis.mlmodelc"), all("ctc.json") && all("ctc.rten"), all("restorer.rten")]
+}
+
+/// The order Apple's parts come in: Beat This! first, as every song wants beats, then m8w, the restorer and the
+/// aligner's hundreds of megabytes.
+#[cfg(any(target_vendor = "apple", test))]
+fn apple_order(path: &str) -> u8 {
+    ["beatthis.", "m8w.", "restorer."].iter().position(|p| path.starts_with(p)).map_or(3, |at| at as u8)
+}
+
+/// Has the models compiled for Core ML (m8w, Beat This!, the CTC aligner) and the restorer on hand, quietly, and
+/// hands each to the engine once every file of it is whole.
 #[cfg(target_vendor = "apple")]
 pub fn apple() {
     std::thread::spawn(|| {
@@ -449,25 +501,52 @@ pub fn apple() {
                     && std::fs::read_to_string(stamp(n)).is_ok_and(|h| h == hash)
             };
             let hand = |listed: &str| {
-                let parts = apple_parts(listed);
-                let stems = !parts.is_empty() && parts.iter().all(|&(n, size, hash)| whole(n, size, hash));
+                let got = apple_on_hand(&apple_parts(listed), whole);
+                let [stems, beats, words, restorer] = got;
                 if stems {
                     djsugar_engine::separation::set_apple(dir.clone());
                 }
-                stems
+                if beats {
+                    djsugar_engine::beatthis::set_accel(dir.clone());
+                }
+                if words {
+                    djsugar_engine::aligner::set_ctc(dir.clone());
+                }
+                if restorer {
+                    set_restorer(&dir);
+                }
+                got
             };
             if let Ok(kept) = std::fs::read_to_string(&list) {
-                crate::log::note(&format!("Apple parts on hand before the network: stems {}", hand(&kept)));
+                let [stems, beats, words, restorer] = hand(&kept);
+                crate::log::note(&format!(
+                    "Apple parts on hand before the network: stems {stems}, beats {beats}, aligner {words}, \
+                     restorer {restorer}"
+                ));
             }
+            // m8w's list, then the other models' (Beat This!, the aligner, the restorer): one list on disk.
             let fresh = list.with_extension("part");
-            if let Err(e) = sugar_net::http::download(&format!("{APPLE}/apple.txt"), &[], &fresh, None, 1, &|_, _| true)
-            {
+            let mut listed = String::new();
+            for (at, name) in APPLE_LISTS.iter().enumerate() {
                 let _ = std::fs::remove_file(&fresh);
-                return Err(format!("network: {e}; the parts on hand stay in use"));
+                let got = sugar_net::http::download(&format!("{APPLE}/{name}"), &[], &fresh, None, 1, &|_, _| true)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| std::fs::read_to_string(&fresh).map_err(|e| e.to_string()));
+                match got {
+                    Ok(text) => listed += &text,
+                    // A list not published yet leaves the others' models to come.
+                    Err(e) if at > 0 => crate::log::note(&format!("the Apple parts: no {name} yet: {e}")),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&fresh);
+                        return Err(format!("network: {e}; the parts on hand stay in use"));
+                    }
+                }
             }
-            std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
-            let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
-            for (name, size, hash) in apple_parts(&listed) {
+            let _ = std::fs::remove_file(&fresh);
+            std::fs::write(&list, &listed).map_err(|e| e.to_string())?;
+            let mut parts = apple_parts(&listed);
+            parts.sort_by_key(|p| apple_order(p.0));
+            for (name, size, hash) in parts {
                 if whole(name, size, hash) {
                     continue;
                 }
@@ -475,10 +554,10 @@ pub fn apple() {
                 if let Some(up) = to.parent() {
                     std::fs::create_dir_all(up).map_err(|e| e.to_string())?;
                 }
-                set_getting(Some(("the stems model", 0, 0)));
+                set_getting(Some(("the models", 0, 0)));
                 let url = format!("{APPLE}/{}", apple_asset(name));
                 let got = sugar_net::http::download(&url, &[], &part, None, 4, &|d, a| {
-                    set_getting(Some(("the stems model", d, a)));
+                    set_getting(Some(("the models", d, a)));
                     true
                 });
                 set_getting(None);
@@ -489,8 +568,14 @@ pub fn apple() {
                 }
                 std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
                 std::fs::write(stamp(name), hash).map_err(|e| e.to_string())?;
+                hand(&listed);
             }
-            if hand(&listed) { Ok(()) } else { Err("m8w is not whole after its download".into()) }
+            match hand(&listed) {
+                [true, true, true, true] => Ok(()),
+                got => Err(format!(
+                    "not every model is whole after its download (stems, beats, aligner, restorer: {got:?})"
+                )),
+            }
         })();
         match got {
             Ok(()) => crate::log::note("the Apple parts are on hand"),
@@ -530,6 +615,20 @@ mod tests {
         assert_eq!(super::apple_asset(parts[1].0), "apple-m8w.mlmodelc.weights.weight.bin");
     }
 
+    /// Each of Apple's models is handed over once its own files are whole, Beat This! fetched first.
+    #[test]
+    fn apples_models_are_whole_each_on_its_own() {
+        let listed = "m8w.mlmodelc/model.mil 3 a\nbeatthis.mlmodelc/model.mil 2 b\nctc.json 1 c\nctc.rten 4 d\n\
+                      ctc.mlmodelc/model.mil 5 e\nrestorer.rten 6 f\n";
+        let parts = super::apple_parts(listed);
+        assert_eq!(super::apple_on_hand(&parts, |_, _, _| true), [true, true, true, true]);
+        assert_eq!(super::apple_on_hand(&parts, |n, _, _| !n.starts_with("m8w")), [false, true, true, true]);
+        assert_eq!(super::apple_on_hand(&parts[..1], |_, _, _| true), [true, false, false, false]);
+        let mut order: Vec<&str> = parts.iter().map(|p| p.0).collect();
+        order.sort_by_key(|p| super::apple_order(p));
+        assert_eq!(order[..3], ["beatthis.mlmodelc/model.mil", "m8w.mlmodelc/model.mil", "restorer.rten"]);
+    }
+
     /// A desktop takes its own platform's runtime, named as ONNX Runtime looks for it, and every shared part;
     /// stems wait for the runtime and m8w, the aligner for its letters and CPU part.
     #[test]
@@ -541,9 +640,16 @@ mod tests {
         let names: Vec<&str> = parts.iter().map(|p| p.1).collect();
         assert_eq!(names, ["libonnxruntime.so", "m8w.onnx", "ctc.json", "ctc.rten"]);
         assert_eq!(parts[0].0, "linux-x86_64-libonnxruntime.so");
-        assert_eq!(super::desktop_on_hand(&parts, |_, _, _| true), [true, true]);
-        assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "libonnxruntime.so"), [false, true]);
-        assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "ctc.rten"), [true, false]);
+        assert_eq!(super::desktop_on_hand(&parts, |_, _, _| true), [true, true, false, false]);
+        assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "libonnxruntime.so"), [false, true, false, false]);
+        assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "ctc.rten"), [true, false, false, false]);
+        let more = format!("{listed}beatthis.gpu.onnx 3 g\nrestorer.rten 7 h\n");
+        let parts = super::desktop_parts(&more, &own);
+        assert_eq!(super::desktop_on_hand(&parts, |_, _, _| true), [true, true, true, true]);
+        let none = std::path::Path::new("/nonexistent");
+        assert!(!super::takes_gpu_parts(&parts, none));
+        let windows = super::desktop_parts("windows-x86_64-DirectML.dll 1 a\n", &super::platform(true, "x86_64"));
+        assert!(super::takes_gpu_parts(&windows, none));
     }
 
     /// The hashes the parts on the phone were checked against: those of the list itself.

@@ -138,25 +138,24 @@ pub trait Backend: fmt::Debug {
 
 /// The backends built for this platform, in [`Os::order`].
 pub fn backends() -> Vec<Box<dyn Backend>> {
-    Os::HERE.order().iter().filter_map(|&k| backend(k)).collect()
-}
-
-fn backend(kind: Kind) -> Option<Box<dyn Backend>> {
-    match kind {
+    let mut built: Vec<Box<dyn Backend>> = vec![
         #[cfg(target_os = "android")]
-        Kind::Qnn => Some(Box::new(qnn::Qnn)),
+        Box::new(qnn::Qnn),
         #[cfg(unix)]
-        Kind::LiteRtNpu => Some(Box::new(litert_npu::LiteRtNpu)),
+        Box::new(litert_npu::LiteRtNpu),
         #[cfg(unix)]
-        Kind::LiteRtGpu => Some(Box::new(litert::LiteRtGpu)),
+        Box::new(litert::LiteRtGpu),
         #[cfg(target_vendor = "apple")]
-        Kind::CoreMl => Some(Box::new(coreml::CoreMl)),
+        Box::new(coreml::CoreMl),
         #[cfg(any(windows, target_os = "linux"))]
-        Kind::OrtGpu => Some(Box::new(ortgpu::OrtGpu)),
-        Kind::Rten => Some(Box::new(rten::Rten)),
-        #[allow(unreachable_patterns)]
-        _ => None,
-    }
+        Box::new(ortgpu::OrtGpu),
+        Box::new(rten::Rten),
+    ];
+    Os::HERE
+        .order()
+        .iter()
+        .filter_map(|&k| built.iter().position(|b| b.kind() == k).map(|at| built.swap_remove(at)))
+        .collect()
 }
 
 /// The backend each model was last kept on, in a small file beside the models: `model=backend` a line, under a

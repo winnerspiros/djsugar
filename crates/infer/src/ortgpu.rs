@@ -32,6 +32,11 @@ impl Provider {
         }
     }
 
+    /// Whether it runs on a GPU: what a model's `.gpu.onnx` is opened with, and fetched for.
+    pub fn gpu(self) -> bool {
+        matches!(self, Provider::TensorRt | Provider::Cuda | Provider::DirectMl)
+    }
+
     /// The library the provider needs in the folder, None for the CPU, which ONNX Runtime always has.
     pub fn library(self, windows: bool) -> Option<&'static str> {
         let (dll, so) = match self {
@@ -236,9 +241,9 @@ impl crate::Backend for OrtGpu {
     }
 
     fn open(&self, spec: &crate::Spec, dir: &Path) -> Result<Box<dyn crate::Session>, String> {
-        // Those measured faster than rten and giving what it gives; rten itself follows as the CPU.
-        let measured: Vec<Provider> =
-            providers(dir).into_iter().filter(|p| matches!(p, Provider::TensorRt | Provider::Cuda)).collect();
+        // The GPUs (NVIDIA's measured faster than rten, DirectML on any other Windows GPU), each checked by the
+        // caller; rten itself follows as the CPU.
+        let measured: Vec<Provider> = providers(dir).into_iter().filter(|p| p.gpu()).collect();
         Ok(Box::new(Part::open(dir, &crate::Kind::OrtGpu.file(&spec.name), &measured)?))
     }
 }

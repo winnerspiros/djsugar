@@ -319,15 +319,13 @@ impl Ui {
     fn start(&mut self) {
         let state = &mut self.state;
         models::ready();
-        #[cfg(any(target_os = "android", windows, target_os = "linux"))]
+        // Every system fetches its accelerated parts (Beat This!, the stems, the aligner, the restorer) alike.
         if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
             #[cfg(target_os = "android")]
             models::npu();
             #[cfg(any(windows, target_os = "linux"))]
             models::desktop();
-        }
-        #[cfg(target_vendor = "apple")]
-        if state.settings.on(settings::Opt::Stems) {
+            #[cfg(target_vendor = "apple")]
             models::apple();
         }
         // The models this device and view use load behind the first frame, so the first song and button wait on none.

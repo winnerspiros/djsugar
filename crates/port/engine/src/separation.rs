@@ -151,10 +151,8 @@ pub(crate) enum Route {
 }
 
 impl Route {
-    #[cfg_attr(
-        not(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple")),
-        allow(dead_code)
-    )]
+    /// Only systems with an m8w route name one.
+    #[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Route::Gpu => "the GPU",
