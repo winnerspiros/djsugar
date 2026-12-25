@@ -726,6 +726,8 @@ fn core() -> f64 {
 pub struct OutputDevice {
     pub name: String,
     pub channels: u16,
+    /// The callback lengths the device takes, in frames, where it says.
+    pub buffer: Option<(u32, u32)>,
 }
 
 /// Words in the sound card names of DJ controllers with audio built in.
@@ -774,6 +776,10 @@ pub fn output_devices() -> Vec<OutputDevice> {
         .map(|d| OutputDevice {
             name: device_name(&d),
             channels: d.supported_output_configs().map(|c| c.map(|r| r.channels()).max().unwrap_or(2)).unwrap_or(2),
+            buffer: d.default_output_config().ok().and_then(|c| match *c.buffer_size() {
+                SupportedBufferSize::Range { min, max } => Some((min, max)),
+                SupportedBufferSize::Unknown => None,
+            }),
         })
         .collect();
     list.dedup_by(|a, b| a.name == b.name);
@@ -792,6 +798,7 @@ pub fn input_devices() -> Vec<OutputDevice> {
         .map(|d| OutputDevice {
             name: device_name(&d),
             channels: d.supported_input_configs().map(|c| c.map(|r| r.channels()).max().unwrap_or(1)).unwrap_or(1),
+            buffer: None,
         })
         .collect();
     list.dedup_by(|a, b| a.name == b.name);
@@ -2657,7 +2664,7 @@ mod tests {
 
     #[test]
     fn a_controllers_sound_card_takes_master_and_headphones() {
-        let dev = |name: &str, channels| OutputDevice { name: name.into(), channels };
+        let dev = |name: &str, channels| OutputDevice { name: name.into(), channels, buffer: None };
         let devices = [dev("Speakers (Realtek)", 2), dev("DDJ-FLX4", 4)];
         let routes = controller_routes(&devices).unwrap();
         assert_eq!(routes, [route(Role::Master, "DDJ-FLX4", 0), route(Role::Headphones, "DDJ-FLX4", 1)]);

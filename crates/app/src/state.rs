@@ -1832,6 +1832,8 @@ pub struct State {
     pub ctl_pick: Option<String>,
     /// The output devices to pick from, listed once the settings show them.
     pub outputs: Option<Vec<String>>,
+    /// The callback lengths the main output takes, read as the buffer size menu opens; None where it does not say.
+    pub buffer_range: Option<(u32, u32)>,
     /// The outputs as kept, and how each stands.
     pub outs: Vec<crate::settings::Out>,
     pub route_status: Vec<String>,
@@ -2182,6 +2184,7 @@ impl State {
             prefs_scroll: 0.0,
             ctl_pick: None,
             outputs: None,
+            buffer_range: None,
             outs: crate::settings::outputs(),
             route_status: Vec::new(),
             route_levels: Vec::new(),
@@ -5710,6 +5713,18 @@ impl State {
                     self.set_pref(o, v);
                 }
                 _ => {
+                    if o == crate::settings::Opt::Buffer {
+                        let main = self.outs.first().map(|o| o.device.clone()).unwrap_or_default();
+                        let main = if main.is_empty() {
+                            djsugar_engine::default_output_device().unwrap_or_default()
+                        } else {
+                            main
+                        };
+                        self.buffer_range = djsugar_engine::output_devices()
+                            .into_iter()
+                            .find(|d| d.name == main)
+                            .and_then(|d| d.buffer);
+                    }
                     let at = self.rect_of(Target::Pref(o)).map_or((0.0, 0.0), |r| (r.x, r.y + r.h + 2.0));
                     self.pref_menu = Some((o, at.0, at.1));
                 }

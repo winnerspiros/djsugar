@@ -688,9 +688,19 @@ fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     p.layer();
     hit(s, Rect::new(0.0, 0.0, w, h), Target::PrefsClose);
     let now = usize::from(s.settings.get(o));
+    // Only the buffer sizes the main output takes are offered (the one picked stays, to be seen).
+    let takes = |i: usize| {
+        o != settings::Opt::Buffer
+            || i == now
+            || match (settings::BUFFERS.get(i).copied().flatten(), s.buffer_range) {
+                (Some(n), Some((lo, hi))) => (lo..=hi).contains(&n),
+                _ => true,
+            }
+    };
     let lines: Vec<Line> = names
         .iter()
         .enumerate()
+        .filter(|&(i, _)| takes(i))
         .map(|(i, n)| Line::item(*n, Target::PrefPick(o, i as u8)).mark(Mark::Check(i == now)))
         .collect();
     theme::menu(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines);
