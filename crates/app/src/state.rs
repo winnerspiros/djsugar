@@ -3597,7 +3597,7 @@ impl State {
             self.flow_plan = None;
             return;
         };
-        let title = |d: usize| self.decks[d].loaded.as_ref().map_or(String::new(), |l| l.entry.title.clone());
+        let title = |d: usize| self.decks[d].loaded.as_ref().map_or(String::new(), |l| l.entry.title.to_string());
         let (ta, tb) = (title(live), title(1 - live));
         let p = crate::flow::plan(&a, &b, self.flow_last, crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
