@@ -11264,11 +11264,12 @@ impl State {
         if !self.studio_ready && self.control.is_some() {
             self.studio_ready = true;
             self.studio_load();
-        } else if self.studio_ready && self.studio_put_at < djsugar_engine::pad_seq::PADS {
-            if self.studio_sample_ready(self.studio_put_at) {
-                self.studio_put(self.studio_put_at);
-                self.studio_put_at += 1;
-            }
+        } else if self.studio_ready
+            && self.studio_put_at < djsugar_engine::pad_seq::PADS
+            && self.studio_sample_ready(self.studio_put_at)
+        {
+            self.studio_put(self.studio_put_at);
+            self.studio_put_at += 1;
         }
         if self.float_dirty.is_some_and(|t| t.elapsed().as_secs_f32() > 1.0) {
             self.float_dirty = None;

@@ -326,7 +326,7 @@ pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
                 continue;
             };
             running[at].2 -= 1;
-            let found = running[at].1.clone().unwrap_or_else(|| Found { id: None, sure: false, ms: 0, asks: 0 });
+            let found = running[at].1.clone().unwrap_or(Found { id: None, sure: false, ms: 0, asks: 0 });
             if running[at].2 == 0 {
                 running.remove(at);
             }
