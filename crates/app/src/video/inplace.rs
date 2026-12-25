@@ -39,13 +39,14 @@ impl InPlace {
     }
 
     /// For a frame whose picture is `whole` in its buffer, handed `now`: what came back is looked at, and the
-    /// rectangle to draw, its bars, and the lines to read of it (none for a frame left unread) are given.
+    /// rectangle to draw, its bars, and the lines to read of it (none for a frame left unread, or `unseen`) are
+    /// given.
     pub fn frame(
         &mut self,
         (trim, mask): (&mut Trim, &mut Mask),
         whole: Rect,
         full: bool,
-        now: Instant,
+        (now, unseen): (Instant, bool),
     ) -> (Rect, [f32; 4], Option<Look>) {
         if self.looks.take(&mut self.looked) {
             let l = &self.looked;
@@ -67,7 +68,7 @@ impl InPlace {
             (self.rect, self.whole) = (rect, whole);
         }
         self.frames += 1;
-        let ask = !trim.settled() || mask.calm() < CALM || self.frames.is_multiple_of(SPARSE);
+        let ask = !unseen && (!trim.settled() || mask.calm() < CALM || self.frames.is_multiple_of(SPARSE));
         let look = ask.then(|| Look { whole, cut: (rect != whole).then_some(rect), to: self.looks.clone() });
         (rect, self.bars, look)
     }
@@ -133,7 +134,7 @@ mod tests {
                 gpu(&look, &|x, y| at(sent, x, y));
             }
             let now = start + MS * t;
-            let (rect, bars, look) = p.frame((&mut trim, &mut mask), [0, 0, 640, 360], false, now);
+            let (rect, bars, look) = p.frame((&mut trim, &mut mask), [0, 0, 640, 360], false, (now, false));
             flight.extend(look.map(|l| (t, l)));
             shown.push((rect, bars));
         }
@@ -177,7 +178,7 @@ mod tests {
         let at = |x: u32, y: u32| picture(0, x, y);
         let mut asked = 0;
         for t in 0..300 {
-            let (_, _, look) = p.frame((&mut trim, &mut mask), [0, 0, 640, 360], false, start + MS * t);
+            let (_, _, look) = p.frame((&mut trim, &mut mask), [0, 0, 640, 360], false, (start + MS * t, false));
             if let Some(l) = look {
                 gpu(&l, &|x, y| at(x + t % 3, y));
                 asked += 1;

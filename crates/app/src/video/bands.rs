@@ -33,8 +33,8 @@ const WAIT: u32 = 240;
 const RETRIES: u32 = 2;
 /// Frames looked at without a lit one before it is said, once, that nothing is decided yet.
 const UNLIT: u32 = 50;
-/// Videos whose bands are kept for the session.
-const KEEP: usize = 64;
+/// Videos whose bands are kept, across launches too.
+const KEEP: usize = 512;
 
 /// Lines cut at the top and foot and columns at the left and right of a frame so large.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,23 +96,65 @@ impl Bands {
     }
 }
 
-static KEPT: Mutex<Vec<(String, Bands)>> = Mutex::new(Vec::new());
+static KEPT: Mutex<Option<Vec<(String, Bands)>>> = Mutex::new(None);
 
-fn kept() -> std::sync::MutexGuard<'static, Vec<(String, Bands)>> {
-    KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+/// The file the bands found are kept in across launches, a video's key and its bands to a line.
+fn kept_file() -> Option<std::path::PathBuf> {
+    crate::store::dir().map(|d| d.join("bands.tsv"))
+}
+
+/// Reads kept bands, one `key top foot left right width height` to a line, tab-separated.
+fn read_kept(text: &str) -> Vec<(String, Bands)> {
+    let line = |l: &str| {
+        let (key, rest) = l.split_once('\t')?;
+        let v: Vec<u32> = rest.split('\t').map(str::parse).collect::<Result<_, _>>().ok()?;
+        let &[top, foot, left, right, width, height] = v.as_slice() else { return None };
+        (!key.is_empty()).then(|| (key.to_owned(), Bands { top, foot, left, right, width, height }))
+    };
+    text.lines().filter_map(line).collect()
+}
+
+fn write_kept(k: &[(String, Bands)]) -> String {
+    k.iter()
+        .map(|(id, b)| format!("{id}\t{}\t{}\t{}\t{}\t{}\t{}\n", b.top, b.foot, b.left, b.right, b.width, b.height))
+        .collect()
+}
+
+fn kept() -> std::sync::MutexGuard<'static, Option<Vec<(String, Bands)>>> {
+    let mut k = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if k.is_none() {
+        let text = if cfg!(test) { None } else { kept_file().and_then(|f| std::fs::read_to_string(f).ok()) };
+        *k = Some(text.as_deref().map(read_kept).unwrap_or_default());
+    }
+    k
+}
+
+/// The bands kept for `key`, found this launch or an earlier one.
+fn kept_for(key: &str) -> Option<Bands> {
+    kept().iter().flatten().find(|(id, _)| !key.is_empty() && id == key).map(|(_, b)| *b)
 }
 
 fn keep(key: &str, b: Option<Bands>) {
     if key.is_empty() {
         return;
     }
-    let mut k = kept();
+    let mut guard = kept();
+    let k = guard.get_or_insert_default();
+    let was = k.iter().find(|(id, _)| id == key).map(|(_, b)| *b);
+    if was == b {
+        return;
+    }
     k.retain(|(id, _)| id != key);
     if let Some(b) = b {
         if k.len() >= KEEP {
             k.remove(0);
         }
         k.push((key.to_owned(), b));
+    }
+    if !cfg!(test)
+        && let Some(f) = kept_file()
+    {
+        let _ = std::fs::write(f, write_kept(k));
     }
 }
 
@@ -306,9 +348,9 @@ impl Trim {
             shown: Bands::default(),
             recheck: RECHECK,
         };
-        if let Some(b) = kept().iter().find(|(id, _)| !key.is_empty() && id == key).map(|(_, b)| *b) {
+        if let Some(b) = kept_for(key) {
             let told = if b.none() { "no black bands".to_owned() } else { b.told() };
-            crate::log::note(&format!("video {name}: black bands as found earlier this session: {told}"));
+            crate::log::note(&format!("video {name}: black bands as found before, still looked at: {told}"));
             (t.decided, t.shown) = (true, b);
         }
         t
@@ -651,7 +693,17 @@ mod tests {
         assert!(near(again.laid(l, &raw, false).height, 268));
         let l = run(&mut again, RECHECK + 2, |t, x, y| if y >= H - 46 { 200 } else { letterbox(46, None)(t, x, y) });
         assert!(near((l.luma.at / l.luma.row) as u32, 46) && l.height + (l.luma.at / l.luma.row) as u32 == H, "{l:?}");
-        assert!(kept().iter().all(|(id, _)| id != "kept-and-widened"));
+        assert!(kept_for("kept-and-widened").is_none());
+    }
+
+    #[test]
+    fn kept_bands_are_read_back_as_written_and_broken_lines_are_left_out() {
+        let b = Bands { top: 46, foot: 46, left: 0, right: 0, width: 640, height: 360 };
+        let k =
+            vec![("abc".to_owned(), b), ("whole".to_owned(), Bands { width: 1280, height: 720, ..Bands::default() })];
+        let text = write_kept(&k);
+        assert_eq!(read_kept(&text), k);
+        assert_eq!(read_kept("x\t1\t2\n\t1\t1\t1\t1\t1\t1\ny\ta\t1\t1\t1\t1\t1\n"), []);
     }
 
     #[test]
