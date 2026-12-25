@@ -223,11 +223,21 @@ pub fn android_said(status: i32) -> Option<String> {
         -102 => Some("This build is not newer than the one installed; not installed".into()),
         -103 => Some("Android wants a tap for this install; tap Install".into()),
         -104 => Some("The downloaded build could not be read; tap to try again".into()),
+        -106 => Some("The install helper did not put it in (see the log); tap to try again".into()),
+        2 => Some("Android blocked the install (Samsung Auto Blocker?): start the install helper below".into()),
         6 => Some("Not enough room for the install".into()),
         4 | 5 | 7 => Some(format!("Android refused the install ({status}); tap to try again")),
         _ => Some(format!("The install did not finish ({status}); tap to try again")),
     }
 }
+
+/// The card's line before the helper's start command: tapping Install also copies the command.
+pub const HELPER: &str = "Installs with no tap where the phone blocks them: run once per restart from a PC (USB, or \
+                          any Wi-Fi, even with no internet), copied when you tap Install:";
+
+/// The card's line when adb is off, as Samsung Auto Blocker's maximum restrictions leave it.
+pub const NO_ADB: &str = "USB debugging is off (Samsung Auto Blocker on Maximum restrictions turns it off), so the \
+                          install helper cannot start; installs ask Android instead";
 
 /// Seconds with nothing playing or recording before auto update installs while the app is in front.
 pub const QUIET: u64 = 180;

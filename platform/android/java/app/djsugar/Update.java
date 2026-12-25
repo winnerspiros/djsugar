@@ -36,6 +36,12 @@ public class Update extends Activity {
         if (saved != null) {
             return;
         }
+        String copy = getIntent().getStringExtra("copy");
+        if (copy != null) {
+            android.content.ClipboardManager clip = getSystemService(android.content.ClipboardManager.class);
+            clip.setPrimaryClip(android.content.ClipData.newPlainText("DJ Sugar install helper", copy));
+            android.widget.Toast.makeText(this, "The helper's adb command is copied", android.widget.Toast.LENGTH_LONG).show();
+        }
         String apk = getIntent().getStringExtra("apk");
         if (apk != null) {
             install(apk);
