@@ -25,6 +25,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The build's commit time: the updater takes only a later nightly.
+  DJSUGAR_COMMIT_DATE: ${{ github.event.head_commit.timestamp }}
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUSTFLAGS: -D warnings
@@ -49,6 +51,8 @@ jobs:
           cargo test -p sugar-ui --no-default-features --features wgpu --profile ci --locked
       - run: cargo test --workspace --profile ci --locked
       - run: cargo build --release -p djsugar -p djsugar-signin --locked
+      # Intel Macs get the same app: one universal disk image, put together by lipo.
+      - run: cargo build --release --target x86_64-apple-darwin -p djsugar -p djsugar-signin --locked
       - name: Installer
         run: bash platform/package.sh macos dist
       - uses: actions/upload-artifact@v7
@@ -58,7 +62,7 @@ jobs:
       - run: cargo clippy --target aarch64-apple-ios -p djsugar --locked -- -D clippy::all
       - name: wgpu renderer on iOS
         run: cargo clippy --target aarch64-apple-ios -p djsugar --no-default-features --features wgpu --locked -- -D clippy::all
-      # The simulator and Intel Macs, checked from the same Mac: no installer is made for either.
+      # The simulator, checked from the same Mac; Intel Macs are in the universal build above.
       - run: cargo clippy --target aarch64-apple-ios-sim -p djsugar --locked -- -D clippy::all
       - run: cargo clippy --target x86_64-apple-darwin -p djsugar --locked -- -D clippy::all
       - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked

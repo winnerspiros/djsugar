@@ -34,43 +34,83 @@ pub enum How {
     Image,
     /// The release page opens: this system lets no app install itself, or no build is made for it.
     Page,
-    /// A package manager put it there, and updates it.
-    Manager(&'static str),
+    /// A package manager put it there, and updates it: its name and the command.
+    Manager(&'static str, &'static str),
 }
 
-/// The release file of this system's build among `names`: `os` and `arch` as Rust names them. A Windows on Arm
-/// runs the x86_64 build where none is made for it; a Mac only its own chip's.
-pub fn asset(os: &str, arch: &str, names: &[&str]) -> Option<usize> {
+/// The release file of this system's build among `names`: `os` and `arch` as Rust names them, `abis` the ABIs an
+/// Android device runs, its own first. The native build wins; an emulated one only where none is made: x86_64 on
+/// Windows on Arm, an arm64 APK on an x86_64 Android that translates it, a universal disk image on either Mac.
+pub fn asset(os: &str, arch: &str, abis: &[&str], names: &[&str]) -> Option<usize> {
     let find = |f: &dyn Fn(&str) -> bool| names.iter().position(|n| f(n));
     match os {
         "android" => {
-            let abi = match arch {
+            let own = match arch {
                 "aarch64" => "arm64-v8a",
                 "arm" => "armeabi-v7a",
                 "x86" => "x86",
                 _ => "x86_64",
             };
+            let list: Vec<&str> = if abis.is_empty() { vec![own] } else { abis.to_vec() };
             // The one APK without an ABI in its name is the arm64 build.
-            find(&|n| n.ends_with(".apk") && n.contains(abi))
-                .or_else(|| find(&|n| n == "djsugar-android.apk").filter(|_| arch == "aarch64"))
+            list.iter().find_map(|abi| {
+                find(&|n| n.ends_with(&format!("android-{abi}.apk")))
+                    .or_else(|| find(&|n| n == "djsugar-android.apk").filter(|_| *abi == "arm64-v8a"))
+            })
         }
-        "windows" => find(&|n| n.ends_with("-setup.exe") && n.contains(&format!("windows-{arch}"))).or_else(|| {
-            find(&|n| n.ends_with("-setup.exe") && n.contains("windows-x86_64")).filter(|_| arch == "aarch64")
-        }),
-        "linux" => find(&|n| n.ends_with(".AppImage") && n.contains(&format!("linux-{arch}"))),
+        "windows" => find(&|n| n.ends_with(&format!("windows-{arch}-setup.exe")))
+            .or_else(|| find(&|n| n.ends_with("windows-x86_64-setup.exe")).filter(|_| arch == "aarch64")),
+        "linux" => find(&|n| n.ends_with(&format!("linux-{arch}.AppImage"))),
         "macos" => {
             let chip = if arch == "aarch64" { "arm64" } else { arch };
-            find(&|n| n.ends_with(".dmg") && n.contains(&format!("macos-{chip}")))
+            find(&|n| n.ends_with(&format!("macos-{chip}.dmg")))
+                .or_else(|| find(&|n| n.ends_with("macos-universal.dmg")))
         }
+        _ => None,
+    }
+}
+
+/// The package manager that owns this copy, and the command that updates it: from `os`, the running file's path
+/// `exe`, whether it runs in a Flatpak or a Snap, and `has`, whether a file exists (the managers' own records).
+pub fn manager(
+    os: &str,
+    exe: &str,
+    flatpak: bool,
+    snap: bool,
+    has: &dyn Fn(&str) -> bool,
+) -> Option<(&'static str, &'static str)> {
+    let exe = exe.replace('\\', "/").to_lowercase();
+    match os {
+        _ if flatpak => Some(("Flatpak", "flatpak update io.github.winnerspiros.djsugar")),
+        _ if snap => Some(("Snap", "snap refresh djsugar")),
+        "linux" if exe.starts_with("/nix/") => Some(("Nix", "nix profile upgrade djsugar")),
+        "linux" if ["/usr/", "/opt/"].iter().any(|p| exe.starts_with(p)) => {
+            Some(if has("/var/lib/dpkg/info/djsugar.list") {
+                ("apt", "sudo apt update && sudo apt upgrade djsugar")
+            } else if has("/usr/bin/dnf") {
+                ("dnf", "sudo dnf upgrade djsugar")
+            } else if has("/usr/bin/zypper") {
+                ("zypper", "sudo zypper update djsugar")
+            } else if has("/usr/bin/pacman") {
+                ("pacman", "sudo pacman -Syu djsugar")
+            } else {
+                ("your package manager", "")
+            })
+        }
+        "macos" if ["/cellar/", "/caskroom/", "/homebrew/"].iter().any(|p| exe.contains(p)) => {
+            Some(("Homebrew", "brew upgrade --cask djsugar"))
+        }
+        "windows" if exe.contains("/winget/") => Some(("winget", "winget upgrade djsugar")),
+        "windows" if exe.contains("/scoop/apps/") => Some(("Scoop", "scoop update djsugar")),
         _ => None,
     }
 }
 
 /// How a build is put in here: `appimage` when run from one, `managed` when a package manager owns the files,
 /// `found` whether the release has a build for this system.
-pub fn how(os: &str, appimage: bool, managed: Option<&'static str>, found: bool) -> How {
+pub fn how(os: &str, appimage: bool, managed: Option<(&'static str, &'static str)>, found: bool) -> How {
     match (os, managed) {
-        (_, Some(by)) => How::Manager(by),
+        (_, Some((by, command))) => How::Manager(by, command),
         _ if !found => How::Page,
         ("windows", _) => How::Run,
         ("android", _) => How::Apk,
@@ -106,6 +146,83 @@ pub fn due(now: u64, last: Option<u64>, asked: bool) -> bool {
 /// commit and is never replaced.
 pub fn newer(own: Option<&str>, theirs: &str) -> bool {
     own.is_some_and(|o| !o.is_empty() && !theirs.is_empty() && !theirs.starts_with(o) && !o.starts_with(theirs))
+}
+
+/// Seconds since 1970 of an ISO 8601 time (`2026-12-25T15:18:51Z` or with a `+01:00` offset).
+pub fn iso_secs(t: &str) -> Option<i64> {
+    let num = |a: usize, b: usize| t.get(a..b)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, s) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let rest = t.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let off = match rest.as_bytes().first() {
+        None | Some(b'Z') => 0,
+        Some(&sign) => {
+            let k = if sign == b'-' { -1 } else { 1 };
+            k * (rest.get(1..3)?.parse::<i64>().ok()? * 3600 + rest.get(4..6)?.parse::<i64>().ok()? * 60)
+        }
+    };
+    // Days from the civil date, after Howard Hinnant's days_from_civil.
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(days * 86_400 + h * 3600 + mi * 60 + s - off)
+}
+
+/// Whether the release is worth taking: another commit than this build's, and, where both dates are known, a
+/// later one, so a nightly put back to an older commit is never installed over a newer build.
+pub fn worth(own: Option<&str>, own_date: Option<&str>, theirs: &str, their_date: Option<&str>) -> bool {
+    let later = match (own_date.and_then(iso_secs), their_date.and_then(iso_secs)) {
+        (Some(o), Some(t)) => t > o,
+        _ => true,
+    };
+    newer(own, theirs) && later
+}
+
+/// Whether a download of `size` bytes fits in `free`: twice its size, room for the file and what it is put in as.
+pub fn room(free: Option<u64>, size: u64) -> bool {
+    free.is_none_or(|f| f >= size.saturating_mul(2))
+}
+
+/// The free bytes `df -Pk` reports for its one folder.
+pub fn df_free(out: &str) -> Option<u64> {
+    let line = out.lines().nth(1)?;
+    line.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024)
+}
+
+/// When GitHub may be asked again after a limit at `now`: its `retry-after` seconds, else its reset time, kept
+/// within a minute and an hour of now so a clock set wrong on either side cannot stop the looks for long.
+pub fn wait_until(now: u64, retry_after: Option<u64>, reset: Option<u64>) -> u64 {
+    let wait = retry_after.or_else(|| reset.map(|r| r.saturating_sub(now))).unwrap_or(3600);
+    now + wait.clamp(60, 3600)
+}
+
+/// Whether a file in the updates folder is a stage no longer wanted: a build's file or a download of one, other
+/// than `keep`'s (the one this release brings; None when it brings none).
+pub fn stale(file: &str, keep: Option<&str>) -> bool {
+    let staged = [".apk", ".exe", ".dmg", ".AppImage", ".part"].iter().any(|e| file.ends_with(e));
+    staged && keep.is_none_or(|k| file != k && file != format!("{k}.part"))
+}
+
+/// What a Windows installer's exit code says, by Inno Setup's codes; None when it went in.
+pub fn installer_said(code: i32) -> Option<String> {
+    match code {
+        0 => None,
+        2 | 5 => Some("The install was cancelled; tap to try again".into()),
+        _ => Some(format!("The installer stopped (code {code}); this build is unchanged")),
+    }
+}
+
+/// What Android's package installer status says, by PackageInstaller's codes; None when it went in.
+pub fn android_said(status: i32) -> Option<String> {
+    match status {
+        0 => None,
+        3 => Some("The install was cancelled; tap to try again".into()),
+        -100 => Some("Allow DJ Sugar to install apps, then tap again".into()),
+        6 => Some("Not enough room for the install".into()),
+        4 | 5 | 7 => Some(format!("Android refused the install ({status}); tap to try again")),
+        _ => Some(format!("The install did not finish ({status}); tap to try again")),
+    }
 }
 
 /// Above this many bytes a download waits while the device is hot or low on battery.
@@ -163,18 +280,76 @@ mod tests {
 
     #[test]
     fn each_system_takes_its_own_build() {
-        assert_eq!(asset("android", "aarch64", &NIGHTLY), Some(0));
-        assert_eq!(asset("android", "x86_64", &NIGHTLY), None, "the APK is arm64 only");
-        assert_eq!(asset("linux", "x86_64", &NIGHTLY), Some(2));
-        assert_eq!(asset("linux", "aarch64", &NIGHTLY), None);
-        assert_eq!(asset("macos", "aarch64", &NIGHTLY), Some(3));
-        assert_eq!(asset("macos", "x86_64", &NIGHTLY), None, "an Intel Mac cannot run the arm64 build");
-        assert_eq!(asset("windows", "x86_64", &NIGHTLY), Some(4));
-        assert_eq!(asset("windows", "aarch64", &NIGHTLY), Some(4), "Windows on Arm runs x86_64");
-        assert_eq!(asset("ios", "aarch64", &NIGHTLY), None);
-        let more = ["djsugar-android-x86_64.apk", "djsugar-windows-aarch64-setup.exe", "djsugar-android.apk"];
-        assert_eq!(asset("android", "x86_64", &more), Some(0));
-        assert_eq!(asset("windows", "aarch64", &more), Some(1));
+        let none: [&str; 0] = [];
+        assert_eq!(asset("android", "aarch64", &none, &NIGHTLY), Some(0));
+        assert_eq!(asset("android", "x86_64", &none, &NIGHTLY), None, "the APK is arm64 only");
+        assert_eq!(asset("android", "x86_64", &["x86_64", "arm64-v8a"], &NIGHTLY), Some(0), "translated arm64");
+        assert_eq!(asset("linux", "x86_64", &none, &NIGHTLY), Some(2));
+        assert_eq!(asset("linux", "aarch64", &none, &NIGHTLY), None);
+        assert_eq!(asset("macos", "aarch64", &none, &NIGHTLY), Some(3));
+        assert_eq!(asset("macos", "x86_64", &none, &NIGHTLY), None, "an Intel Mac cannot run the arm64 build");
+        assert_eq!(asset("windows", "x86_64", &none, &NIGHTLY), Some(4));
+        assert_eq!(asset("windows", "aarch64", &none, &NIGHTLY), Some(4), "Windows on Arm runs x86_64");
+        assert_eq!(asset("ios", "aarch64", &none, &NIGHTLY), None);
+        let all = [
+            "djsugar-android-x86_64.apk",
+            "djsugar-windows-aarch64-setup.exe",
+            "djsugar-android.apk",
+            "djsugar-android-armeabi-v7a.apk",
+            "djsugar-macos-universal.dmg",
+            "djsugar-linux-aarch64.AppImage",
+            "djsugar-windows-x86_64-setup.exe",
+        ];
+        assert_eq!(asset("android", "x86_64", &["x86_64", "arm64-v8a"], &all), Some(0), "native first");
+        assert_eq!(asset("android", "arm", &["armeabi-v7a"], &all), Some(3));
+        assert_eq!(asset("android", "aarch64", &["arm64-v8a", "armeabi-v7a"], &all), Some(2));
+        assert_eq!(asset("windows", "aarch64", &none, &all), Some(1));
+        assert_eq!(asset("windows", "x86_64", &none, &all), Some(6));
+        assert_eq!(asset("macos", "x86_64", &none, &all), Some(4));
+        assert_eq!(asset("macos", "aarch64", &none, &all), Some(4));
+        assert_eq!(asset("linux", "aarch64", &none, &all), Some(5));
+    }
+
+    #[test]
+    fn a_package_manager_is_named_with_its_command() {
+        let no = |_: &str| false;
+        assert_eq!(manager("linux", "/app/bin/djsugar", true, false, &no).map(|m| m.0), Some("Flatpak"));
+        assert_eq!(manager("linux", "/home/a/DJ.AppImage", false, false, &no), None);
+        let deb = |p: &str| p == "/var/lib/dpkg/info/djsugar.list";
+        assert_eq!(manager("linux", "/usr/bin/djsugar", false, false, &deb).map(|m| m.0), Some("apt"));
+        assert_eq!(manager("linux", "/usr/bin/djsugar", false, false, &no).map(|m| m.1), Some(""));
+        let brew = "/opt/homebrew/Caskroom/djsugar/1/DJ Sugar.app/Contents/MacOS/djsugar";
+        assert_eq!(manager("macos", brew, false, false, &no).map(|m| m.1), Some("brew upgrade --cask djsugar"));
+        let scoop = r"C:\Users\a\scoop\apps\djsugar\current\djsugar.exe";
+        assert_eq!(manager("windows", scoop, false, false, &no).map(|m| m.0), Some("Scoop"));
+        assert_eq!(manager("windows", r"C:\Program Files\DJ Sugar\djsugar.exe", false, false, &no), None);
+    }
+
+    #[test]
+    fn only_a_later_build_is_taken() {
+        assert_eq!(iso_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso_secs("2026-12-25T15:18:51Z"), iso_secs("2026-12-25T16:18:51+01:00"));
+        assert_eq!(iso_secs("2000-03-01T00:00:00Z"), Some(951_868_800));
+        let (a, b) = (Some("2026-12-25T10:00:00Z"), Some("2026-12-24T10:00:00Z"));
+        assert!(worth(Some("aaaaaaa"), b, "bbbbbbb", a));
+        assert!(!worth(Some("aaaaaaa"), a, "bbbbbbb", b), "an older nightly is not put over a newer build");
+        assert!(worth(Some("aaaaaaa"), None, "bbbbbbb", a), "no date: another commit is enough");
+    }
+
+    #[test]
+    fn room_limits_and_stale_stages() {
+        assert!(room(Some(200), 100) && !room(Some(199), 100) && room(None, 100));
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 42 55% /\n";
+        assert_eq!(df_free(df), Some(42 * 1024));
+        assert_eq!(wait_until(1000, Some(30), None), 1060, "at least a minute");
+        assert_eq!(wait_until(1000, None, Some(1600)), 1600);
+        assert_eq!(wait_until(1000, None, Some(999_999)), 4600, "a far clock waits an hour at most");
+        assert!(stale("ab-djsugar.apk.part", Some("cd-djsugar.apk")));
+        assert!(!stale("cd-djsugar.apk.part", Some("cd-djsugar.apk")));
+        assert!(stale("cd-djsugar.apk", None) && !stale("release.json", None));
+        assert_eq!(installer_said(0), None);
+        assert!(installer_said(2).is_some_and(|m| m.contains("cancelled")));
+        assert!(android_said(3).is_some() && android_said(0).is_none());
     }
 
     #[test]
@@ -183,7 +358,7 @@ mod tests {
         assert_eq!(how("android", false, None, true), How::Apk);
         assert_eq!(how("linux", true, None, true), How::Swap);
         assert_eq!(how("linux", false, None, true), How::Page);
-        assert_eq!(how("linux", false, Some("Flatpak"), true), How::Manager("Flatpak"));
+        assert_eq!(how("linux", false, Some(("Flatpak", "f")), true), How::Manager("Flatpak", "f"));
         assert_eq!(how("macos", false, None, true), How::Image);
         assert_eq!(how("ios", false, None, false), How::Page);
         assert_eq!(build_tier(How::Swap), Tier::Restart);

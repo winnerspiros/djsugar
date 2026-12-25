@@ -70,6 +70,14 @@ fn status() -> std::sync::MutexGuard<'static, Status> {
 
 /// What the About page shows.
 pub fn now() -> Status {
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let t = secs();
+    if t > SEEN.swap(t, Ordering::Relaxed) + 1
+        && let Some(said) = install_said()
+    {
+        let mut s = status();
+        s.items.iter_mut().filter(|i| i.file.is_some()).for_each(|i| i.stage = Stage::Failed(said.clone()));
+    }
     status().clone()
 }
 
@@ -119,8 +127,13 @@ pub fn start() {
         std::thread::sleep(std::time::Duration::from_secs(40 - STARTED));
         loop {
             let last = status().checked;
-            if AUTO.load(Ordering::Relaxed) && pick::due(secs(), last, false) {
-                look(false);
+            // A look that panics leaves the looks after it going, the app open for days or not.
+            if AUTO.load(Ordering::Relaxed)
+                && pick::due(secs(), last, false)
+                && std::panic::catch_unwind(|| look(false)).is_err()
+            {
+                BUSY.store(false, Ordering::Release);
+                status().looking = false;
             }
             std::thread::sleep(std::time::Duration::from_secs(20 * 60));
         }
@@ -245,10 +258,9 @@ fn look(asked: bool) {
     status().looking = true;
     let mut items = Vec::new();
     let mut error = None;
-    match build_item() {
-        Ok(Some(i)) => items.push(i),
-        Ok(None) => {}
-        Err(e) => error = Some(format!("Could not reach GitHub ({e})")),
+    match release() {
+        Ok(r) => items.extend(build_item(&r)),
+        Err(e) => error = Some(e),
     }
     if MODELS.load(Ordering::Relaxed) {
         items.extend(model_items());
@@ -257,7 +269,7 @@ fn look(asked: bool) {
     {
         let mut s = status();
         // A build being fetched or fetched stays so; one installed is gone from the release's answer.
-        for i in items.iter_mut().filter(|i| i.file.is_some()) {
+        for i in items.iter_mut().filter(|i| i.file.is_some() && matches!(i.stage, Stage::Found)) {
             if let Some(old) = s.items.iter().find(|o| o.name == i.name && o.tier == i.tier) {
                 i.stage = old.stage.clone();
             }
@@ -277,58 +289,188 @@ fn look(asked: bool) {
     BUSY.store(false, Ordering::Release);
 }
 
-/// The nightly build, when it is another than this one; its release's answer is kept with its ETag so an
-/// unchanged release costs a 304.
-fn build_item() -> Result<Option<Item>, String> {
-    let dir = folder();
-    let kept = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("release.json")).ok());
-    let tag = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("release.etag")).ok());
-    let headers = [("Accept", "application/vnd.github+json"), ("User-Agent", "djsugar")];
-    let tag = tag.filter(|_| kept.is_some());
-    let body = match sugar_net::http::get_if(RELEASE, tag.as_deref(), &headers).map_err(|e| e.to_string())? {
-        None => kept.unwrap_or_default(),
-        Some((body, tag)) => {
-            if let Some(d) = &dir {
-                let _ = std::fs::write(d.join("release.json"), &body);
-                let _ = std::fs::write(d.join("release.etag"), tag.unwrap_or_default());
-            }
-            body
-        }
-    };
-    let v: serde_json::Value = serde_json::from_str(&body).map_err(|_| "an odd answer")?;
-    let theirs = v["target_commitish"].as_str().unwrap_or("");
-    if !pick::newer(COMMIT, theirs) {
-        return Ok(None);
+/// The nightly as the app needs it, from its `djsugar-update.json` or GitHub's API.
+#[derive(Clone, Debug, Default)]
+struct Release {
+    commit: String,
+    /// The commit's time, ISO 8601, where known.
+    date: Option<String>,
+    notes: Vec<String>,
+    /// Each file: name, link, size, sha256.
+    assets: Vec<(String, String, u64, String)>,
+}
+
+const JSON: &str = "https://github.com/winnerspiros/djsugar/releases/download/nightly/djsugar-update.json";
+const DOWNLOAD: &str = "https://github.com/winnerspiros/djsugar/releases/download/nightly";
+/// This build's commit time, set by CI, so an older nightly is never put over it.
+const COMMIT_DATE: Option<&str> = option_env!("DJSUGAR_COMMIT_DATE");
+
+/// The release's `djsugar-update.json`, from the download servers that count no limit; GitHub's API when it is
+/// missing or not what it should be (a sign-in page on a hotel network), and that only once GitHub allows.
+fn release() -> Result<Release, String> {
+    match cached(JSON, "update.json", &[("User-Agent", "djsugar")], from_json) {
+        Ok(r) => return Ok(r),
+        Err(e) => crate::log::note(&format!("update: the update list: {e}; asking GitHub's API")),
     }
-    let assets = v["assets"].as_array().cloned().unwrap_or_default();
-    let names: Vec<&str> = assets.iter().map(|a| a["name"].as_str().unwrap_or("")).collect();
-    let found = pick::asset(std::env::consts::OS, std::env::consts::ARCH, &names);
+    let dir = folder().ok_or("no folder")?;
+    let wait: u64 = std::fs::read_to_string(dir.join("api.wait")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    if secs() < wait {
+        return Err("GitHub asked to wait; looks again later".into());
+    }
+    let headers = [("Accept", "application/vnd.github+json"), ("User-Agent", "djsugar")];
+    let got = cached(RELEASE, "release.json", &headers, from_api);
+    if let Some((after, reset)) = sugar_net::http::limited() {
+        let _ = std::fs::write(dir.join("api.wait"), pick::wait_until(secs(), after, reset).to_string());
+    }
+    got.map_err(|e| format!("Could not reach GitHub ({e})"))
+}
+
+/// `url`'s answer, kept in `file` with its ETag so an unchanged one costs a 304; an answer `parse` cannot read is
+/// never kept, so a page a network puts in its place does not stay.
+fn cached(
+    url: &str,
+    file: &str,
+    headers: &[(&str, &str)],
+    parse: fn(&str) -> Option<Release>,
+) -> Result<Release, String> {
+    let dir = folder().ok_or("no folder")?;
+    let (body_at, tag_at) = (dir.join(file), dir.join(format!("{file}.etag")));
+    let kept = std::fs::read_to_string(&body_at).ok().filter(|b| parse(b).is_some());
+    let tag = std::fs::read_to_string(&tag_at).ok().filter(|_| kept.is_some());
+    match sugar_net::http::get_if(url, tag.as_deref(), headers).map_err(|e| e.to_string())? {
+        None => kept.as_deref().and_then(parse).ok_or_else(|| "nothing kept".to_owned()),
+        Some((body, tag)) => {
+            let r = parse(&body).ok_or("an odd answer")?;
+            let _ = std::fs::write(&body_at, &body);
+            let _ = std::fs::write(&tag_at, tag.unwrap_or_default());
+            Ok(r)
+        }
+    }
+}
+
+/// Forgets the answers kept, so the next look reads the release anew.
+fn forget_release() {
+    if let Some(d) = folder() {
+        for f in ["update.json", "update.json.etag", "release.json", "release.json.etag"] {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+    }
+}
+
+fn sha_ok(sha: &str) -> bool {
+    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn from_json(body: &str) -> Option<Release> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let commit = v["commit"].as_str().filter(|c| c.len() >= 7)?.to_owned();
+    let mut assets = Vec::new();
+    for f in v["files"].as_array()? {
+        let (name, sha) = (f["name"].as_str()?, f["sha256"].as_str()?);
+        if name.contains('/') || !sha_ok(sha) {
+            return None;
+        }
+        assets.push((name.to_owned(), format!("{DOWNLOAD}/{name}"), f["size"].as_u64()?, sha.to_owned()));
+    }
+    let date = v["date"].as_str().map(str::to_owned);
+    Some(Release { commit, date, notes: pick::changes(v["notes"].as_str().unwrap_or(""), 4), assets })
+}
+
+fn from_api(body: &str) -> Option<Release> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let commit = v["target_commitish"].as_str().filter(|c| c.len() >= 7)?.to_owned();
+    let assets = v["assets"].as_array()?.iter().filter_map(|a| {
+        let sha = a["digest"].as_str()?.trim_start_matches("sha256:");
+        let url = a["browser_download_url"].as_str()?;
+        Some((a["name"].as_str()?.to_owned(), url.to_owned(), a["size"].as_u64()?, sha.to_owned()))
+    });
+    // The API gives no commit time: a release's own would let an older commit published later through.
+    Some(Release {
+        commit,
+        date: None,
+        notes: pick::changes(v["body"].as_str().unwrap_or(""), 4),
+        assets: assets.collect(),
+    })
+}
+
+/// The ABIs this Android device runs, its own first (Build.SUPPORTED_ABIS, as the system property lists them).
+fn abis() -> Vec<String> {
+    if !cfg!(target_os = "android") {
+        return Vec::new();
+    }
+    let out = std::process::Command::new("getprop").arg("ro.product.cpu.abilist").output();
+    let list = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    list.trim().split(',').filter(|a| !a.is_empty()).map(str::to_owned).collect()
+}
+
+/// The nightly build as an item, when it is a later one than this; stages left of other builds are cleared.
+fn build_item(r: &Release) -> Option<Item> {
+    let worth = pick::worth(COMMIT, COMMIT_DATE, &r.commit, r.date.as_deref());
+    let names: Vec<&str> = r.assets.iter().map(|a| a.0.as_str()).collect();
+    let abis = abis();
+    let abis: Vec<&str> = abis.iter().map(String::as_str).collect();
+    let found = pick::asset(std::env::consts::OS, std::env::consts::ARCH, &abis, &names);
     let how = way(found.is_some());
-    let notes = pick::changes(v["body"].as_str().unwrap_or(""), 4);
-    let short = &theirs[..theirs.len().min(7)];
+    let takes = matches!(how, How::Run | How::Apk | How::Swap | How::Image);
+    let mine = found.filter(|_| worth && takes).map(|i| &r.assets[i]);
+    clean(mine.map(|a| stage_name(&a.0, &a.3)).as_deref());
+    if !worth {
+        return None;
+    }
+    let short = &r.commit[..r.commit.len().min(7)];
     let mut item = Item {
         name: format!("DJ Sugar {short}"),
         tier: pick::build_tier(how),
         size: 0,
-        notes,
+        notes: r.notes.clone(),
         stage: Stage::Found,
         file: None,
     };
-    if let (Some(i), true) = (found, matches!(how, How::Run | How::Apk | How::Swap | How::Image)) {
-        let a = &assets[i];
-        let sha = a["digest"].as_str().unwrap_or("").trim_start_matches("sha256:").to_owned();
-        let url = a["browser_download_url"].as_str().unwrap_or("").to_owned();
-        item.size = a["size"].as_u64().unwrap_or(0);
-        if dir.as_ref().is_some_and(|d| keep::rejected(d, &sha)) {
-            item.stage = Stage::Back("it did not start here; the next build is waited for".into());
-            return Ok(Some(item));
+    let Some((name, url, size, sha)) = mine else { return Some(item) };
+    item.size = *size;
+    if folder().is_some_and(|d| keep::rejected(&d, sha)) {
+        item.stage = Stage::Back("it did not start here; the next build is waited for".into());
+        return Some(item);
+    }
+    item.file = Some((url.clone(), sha.clone(), name.clone()));
+    if staged(name, sha).is_some_and(|p| p.exists()) {
+        item.stage = install_said().map_or(Stage::Ready, Stage::Failed);
+    }
+    let swapped = std::env::var_os("APPIMAGE").map(|a| PathBuf::from(a).with_extension("sha256"));
+    if swapped.and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|h| h.trim() == sha) {
+        item.stage = Stage::Ready;
+    }
+    Some(item)
+}
+
+/// What the last install said when it did not go in: Android's package installer, or a Windows installer's exit.
+fn install_said() -> Option<String> {
+    let d = folder()?;
+    for (file, said) in
+        [("install.result", pick::android_said as fn(i32) -> Option<String>), ("installer.exit", pick::installer_said)]
+    {
+        let Ok(text) = std::fs::read_to_string(d.join(file)) else { continue };
+        let _ = std::fs::remove_file(d.join(file));
+        let code = text.trim().parse().unwrap_or(1);
+        let msg = said(code);
+        if let Some(m) = &msg {
+            crate::log::note(&format!("update: the install did not go in ({code}): {m}"));
         }
-        item.file = Some((url, sha, names[i].to_owned()));
-        if staged(names[i]).is_some_and(|p| p.exists()) {
-            item.stage = Stage::Ready;
+        return msg;
+    }
+    None
+}
+
+/// Removes every staged build and download but `keep`'s: those of older nightlies, of a build since installed by
+/// hand, of a release replaced while it came.
+fn clean(keep: Option<&str>) {
+    let Some(d) = folder() else { return };
+    let Ok(read) = std::fs::read_dir(&d) else { return };
+    for e in read.flatten() {
+        if pick::stale(&e.file_name().to_string_lossy(), keep) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
-    Ok(Some(item))
 }
 
 /// How this copy takes a new build.
@@ -337,21 +479,12 @@ pub fn way(found: bool) -> How {
     pick::how(std::env::consts::OS, appimage, manager(), found)
 }
 
-/// The package manager this copy came from, if one did: it, not the app, updates it.
-fn manager() -> Option<&'static str> {
-    if std::env::var_os("FLATPAK_ID").is_some() {
-        return Some("Flatpak");
-    }
-    if std::env::var_os("SNAP").is_some() {
-        return Some("Snap");
-    }
-    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() {
-        let exe = std::env::current_exe().ok()?;
-        if exe.starts_with("/usr") || exe.starts_with("/nix") || exe.starts_with("/opt") {
-            return Some("your package manager");
-        }
-    }
-    None
+/// The package manager this copy came from, if one did, and its command: it, not the app, updates it.
+fn manager() -> Option<(&'static str, &'static str)> {
+    let exe = std::env::current_exe().ok()?;
+    let (flatpak, snap) = (std::env::var_os("FLATPAK_ID").is_some(), std::env::var_os("SNAP").is_some());
+    let has = |p: &str| std::path::Path::new(p).exists();
+    pick::manager(std::env::consts::OS, &exe.to_string_lossy(), flatpak, snap, &has)
 }
 
 /// The model parts listed anew for this device, as one item for the weights and one for the runtimes.
@@ -396,7 +529,12 @@ fn fetch_all(asked: bool) {
     if FETCHING.swap(true, Ordering::AcqRel) {
         return;
     }
-    fetch_each(asked);
+    if hold() {
+        fetch_each(asked);
+        let_go();
+    } else {
+        crate::log::note("update: another copy of the app is fetching; this one only shows");
+    }
     FETCHING.store(false, Ordering::Release);
 }
 
@@ -429,32 +567,86 @@ fn set(k: usize, stage: Stage) {
     }
 }
 
-/// Where a build's file is kept once fetched.
-fn staged(name: &str) -> Option<PathBuf> {
-    folder().map(|d| d.join(name))
+/// A build's file as staged: its sha256 leads its name, so a nightly replaced under the same name never resumes
+/// into the old one's bytes.
+fn stage_name(name: &str, sha: &str) -> String {
+    format!("{}-{name}", &sha[..sha.len().min(12)])
 }
 
-/// Downloads a build's file, resuming one broken off, checks its sha256 and puts it in place by a rename; an
-/// AppImage then goes over the running one's file, which the next start runs.
+/// Where a build's file is kept once fetched.
+fn staged(name: &str, sha: &str) -> Option<PathBuf> {
+    folder().map(|d| d.join(stage_name(name, sha)))
+}
+
+/// The free bytes where `dir` lies, as the system's own tool reports them; None where it cannot tell.
+fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    if cfg!(windows) {
+        let line = format!("(Get-Item -LiteralPath '{}').PSDrive.Free", dir.display().to_string().replace('\'', "''"));
+        let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &line]).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    } else {
+        let out = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
+        pick::df_free(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+/// Whether this copy of the app holds the updates folder: one of several open at once downloads, the others show.
+/// A hold left by a copy that died lapses after two hours.
+fn hold() -> bool {
+    let Some(at) = folder().map(|d| d.join("lock")) else { return true };
+    let me = std::process::id().to_string();
+    let fresh = std::fs::metadata(&at).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if fresh.is_some_and(|e| e.as_secs() < 2 * 3600) && std::fs::read_to_string(&at).is_ok_and(|p| p.trim() != me) {
+        return false;
+    }
+    std::fs::write(&at, me).is_ok()
+}
+
+fn let_go() {
+    if let Some(at) = folder().map(|d| d.join("lock"))
+        && std::fs::read_to_string(&at).is_ok_and(|p| p.trim() == std::process::id().to_string())
+    {
+        let _ = std::fs::remove_file(at);
+    }
+}
+
+/// Downloads a build's file, resuming one broken off (in this run or an earlier), checks its sha256 and puts it in
+/// place by a rename; an AppImage then goes over the running one's file, which the next start runs.
 fn fetch_build(k: usize, item: &Item) -> Stage {
     let Some((url, sha, name)) = &item.file else { return Stage::Found };
-    let Some(to) = staged(name) else { return Stage::Failed("no folder".into()) };
+    let Some(to) = staged(name, sha) else { return Stage::Failed("no folder".into()) };
     if to.exists() {
-        return Stage::Ready;
+        return if let Stage::Failed(_) = item.stage { item.stage.clone() } else { Stage::Ready };
     }
-    let part = to.with_extension("part");
+    let part = PathBuf::from(format!("{}.part", to.display()));
+    let had = std::fs::metadata(&part).map_or(0, |m| m.len());
+    let dir = to.parent().map(std::path::Path::to_owned).unwrap_or_default();
+    if !pick::room(free_bytes(&dir).map(|f| f + had), item.size) {
+        let _ = std::fs::remove_file(&part);
+        return Stage::Failed(format!("Needs {} free to come", pick::size(item.size * 2)));
+    }
     let got = sugar_net::http::resume(url, &part, &|d, a| {
         set(k, Stage::Getting(d, a));
         true
     });
-    if let Err(e) = got {
-        return Stage::Failed(e.to_string());
+    match got {
+        Err(sugar_net::Error::Status(404 | 410)) => {
+            // The nightly was published anew while this came: its list is read again at the next look.
+            let _ = std::fs::remove_file(&part);
+            forget_release();
+            status().checked = None;
+            return Stage::Failed("The nightly changed while it came; looks again soon".into());
+        }
+        Err(e) => return Stage::Failed(format!("{e}; goes on from here next time")),
+        Ok(_) => {}
     }
-    if !sha.is_empty() && sugar_net::http::sha256(&part).ok().as_deref() != Some(sha.as_str()) {
+    if sugar_net::http::sha256(&part).ok().as_deref() != Some(sha.as_str()) {
+        // A sign-in page or a cut answer in its place: thrown away, fetched again at the next look, not now.
         let _ = std::fs::remove_file(&part);
-        return Stage::Failed("came damaged".into());
+        return Stage::Failed("came damaged (a network's sign-in page?); tries again later".into());
     }
     if std::fs::rename(&part, &to).is_err() {
+        let _ = std::fs::remove_file(&part);
         return Stage::Failed("could not be kept".into());
     }
     if way(true) == How::Swap {
@@ -537,16 +729,35 @@ pub fn install() -> bool {
         crate::open::open(PAGE);
         return false;
     };
-    let Some(path) = item.file.as_ref().and_then(|f| staged(&f.2)).filter(|p| p.exists()) else {
+    let Some(path) = item.file.as_ref().and_then(|f| staged(&f.2, &f.1)).filter(|p| p.exists()) else {
         std::thread::spawn(|| fetch_all(true));
         return false;
     };
     let file = path.to_string_lossy().into_owned();
     match how {
         How::Apk => android::activity(&[("apk", file.as_str())]),
-        How::Run => std::process::Command::new(&path).spawn().is_ok(),
+        How::Run => run_installer(&path),
         _ => crate::open::open(&file),
     }
+}
+
+/// Runs a Windows installer through the shell, which writes its exit code where the next start reads it; Err
+/// (the app stays open) when it cannot be run.
+#[cfg(windows)]
+fn run_installer(path: &std::path::Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let Some(exit) = folder().map(|d| d.join("installer.exit")) else { return false };
+    let line = format!("/v:on /c \"\"{}\" & echo !errorlevel!> \"{}\"\"", path.display(), exit.display());
+    let ran = std::process::Command::new("cmd").raw_arg(line).spawn();
+    if let Err(e) = &ran {
+        crate::log::note(&format!("update: the installer would not run: {e}"));
+    }
+    ran.is_ok()
+}
+
+#[cfg(not(windows))]
+fn run_installer(path: &std::path::Path) -> bool {
+    std::process::Command::new(path).spawn().is_ok()
 }
 
 /// Whether the app closes for its new build to go in: a Windows installer and a Mac's disk image want it gone;

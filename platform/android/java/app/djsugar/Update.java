@@ -11,7 +11,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.provider.Settings;
+import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 
@@ -48,6 +50,7 @@ public class Update extends Activity {
                 return;
             }
         }
+        said(status);
         finish();
     }
 
@@ -60,6 +63,7 @@ public class Update extends Activity {
             } catch (Exception e) {
                 // No such settings page: nothing more to do here.
             }
+            said(-100);
             finish();
             return;
         }
@@ -82,7 +86,21 @@ public class Update extends Activity {
                 session.commit(pending.getIntentSender());
             }
         } catch (Exception e) {
+            said(PackageInstaller.STATUS_FAILURE);
             finish();
+        }
+    }
+
+    /// The installer's status beside the APK, for the app's About page to show (a cancel or a refusal, with Retry).
+    private void said(int status) {
+        String apk = getIntent().getStringExtra("apk");
+        if (apk == null || status == PackageInstaller.STATUS_SUCCESS) {
+            return;
+        }
+        try (FileOutputStream out = new FileOutputStream(new File(new File(apk).getParentFile(), "install.result"))) {
+            out.write(Integer.toString(status).getBytes("UTF-8"));
+        } catch (Exception e) {
+            // The About page then shows Install again, as before.
         }
     }
 

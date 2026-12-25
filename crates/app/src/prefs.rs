@@ -462,6 +462,7 @@ fn updates_row(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
             let (cap, act): (String, Option<Target>) = match (&item.stage, tier) {
                 (Stage::Done, _) => ("Updated".into(), None),
                 (Stage::Back(_), _) => ("Kept the last".into(), None),
+                (Stage::Failed(_), Tier::Reinstall) => ("Try again".into(), Some(Target::Update(2))),
                 (Stage::Getting(d, a), _) if *a > 0 => (format!("{}%", d * 100 / a), None),
                 (Stage::Getting(..), _) => ("Getting…".into(), None),
                 (Stage::Waiting(why), _) => {
@@ -472,7 +473,7 @@ fn updates_row(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
                 (Stage::Ready, Tier::Restart) => ("Restart to finish".into(), Some(Target::Update(1))),
                 (Stage::Found, Tier::Restart) => ("Get".into(), Some(Target::Update(0))),
                 (_, Tier::Reinstall) => match crate::update::way(item.file.is_some()) {
-                    pick::How::Manager(by) => (format!("Update in {by}"), None),
+                    pick::How::Manager(by, _) => (format!("Update in {by}"), None),
                     pick::How::Page => ("Open the release".into(), Some(Target::Update(2))),
                     _ if playing && item.stage == Stage::Ready => ("Install when no deck plays".into(), None),
                     _ if item.stage == Stage::Ready => ("Install update".into(), Some(Target::Update(2))),
@@ -494,8 +495,9 @@ fn updates_row(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
             theme::centred(p, c, label, &cap);
             let tw = r.w - cw - 40.0;
             p.text_in(r.x + 14.0, y + 26.0, tw, Style::new(14.0, Weight::Semibold, theme::TEXT), &item.name);
-            let why = match &item.stage {
-                Stage::Failed(e) | Stage::Back(e) => format!("{size} · {e}"),
+            let why = match (&item.stage, crate::update::way(item.file.is_some())) {
+                (Stage::Failed(e) | Stage::Back(e), _) => format!("{size} · {e}"),
+                (_, pick::How::Manager(_, command)) if tier == Tier::Reinstall && !command.is_empty() => command.into(),
                 _ => size,
             };
             p.text_in(r.x + 14.0, y + 44.0, tw, small, &why);

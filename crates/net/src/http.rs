@@ -88,6 +88,14 @@ pub(crate) fn read(resp: std::result::Result<ureq::http::Response<ureq::Body>, u
     Ok((status, body))
 }
 
+static LIMIT: std::sync::Mutex<Option<(Option<u64>, Option<u64>)>> = std::sync::Mutex::new(None);
+
+/// The limit the last [`get_if`] was turned down by (403 or 429), once: its `retry-after` seconds and its
+/// `x-ratelimit-reset` time, either as the server sent them.
+pub fn limited() -> Option<(Option<u64>, Option<u64>)> {
+    LIMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
 /// Asks for `url` unless it is still what `etag` named: None when the server says so (304), else the body and its
 /// new ETag. GitHub's API counts a 304 against no limit.
 pub fn get_if(url: &str, etag: Option<&str>, headers: &[(&str, &str)]) -> Result<Option<(String, Option<String>)>> {
@@ -102,6 +110,11 @@ pub fn get_if(url: &str, etag: Option<&str>, headers: &[(&str, &str)]) -> Result
     let status = resp.status().as_u16();
     if status == 304 {
         return Ok(None);
+    }
+    if status == 403 || status == 429 {
+        let num = |k: &str| resp.headers().get(k).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+        let limit = (num("retry-after"), num("x-ratelimit-reset"));
+        *LIMIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(limit);
     }
     if status >= 400 {
         return Err(Error::Status(status));

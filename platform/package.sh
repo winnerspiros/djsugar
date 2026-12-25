@@ -23,14 +23,23 @@ linux)
   printf '[Desktop Entry]\nType=Application\nName=DJ Sugar\nExec=djsugar\nIcon=djsugar\nCategories=AudioVideo;Audio;\n' > "$app/usr/share/applications/io.github.winnerspiros.djsugar.desktop"
   ln -s usr/share/applications/io.github.winnerspiros.djsugar.desktop "$app/io.github.winnerspiros.djsugar.desktop"
   cp platform/linux/io.github.winnerspiros.djsugar.appdata.xml "$app/usr/share/metainfo/"
-  curl -fsSL -o "$work/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+  arch=$(uname -m)
+  curl -fsSL -o "$work/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
   chmod +x "$work/appimagetool"
-  ARCH=x86_64 "$work/appimagetool" --appimage-extract-and-run "$app" "$out/djsugar-linux-x86_64.AppImage"
+  ARCH=$arch "$work/appimagetool" --appimage-extract-and-run "$app" "$out/djsugar-linux-$arch.AppImage"
   ;;
 macos)
   app="$work/DJ Sugar.app/Contents"
   mkdir -p "$app/MacOS" "$app/Resources"
   cp target/release/djsugar target/release/djsugar-signin "$app/MacOS/"
+  # With an Intel build beside it, one universal app runs on both chips.
+  chip=$(uname -m)
+  if [ -x target/x86_64-apple-darwin/release/djsugar ]; then
+    for b in djsugar djsugar-signin; do
+      lipo -create target/release/$b target/x86_64-apple-darwin/release/$b -output "$app/MacOS/$b"
+    done
+    chip=universal
+  fi
   cp -r "${res[@]}" "$app/Resources/"
   cat > "$app/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,7 +58,7 @@ macos)
 </dict></plist>
 EOF
   ln -s /Applications "$work/Applications"
-  hdiutil create -volname "DJ Sugar" -srcfolder "$work" -fs HFS+ -format UDZO -ov "$out/djsugar-macos-$(uname -m).dmg"
+  hdiutil create -volname "DJ Sugar" -srcfolder "$work" -fs HFS+ -format UDZO -ov "$out/djsugar-macos-$chip.dmg"
   ;;
 ios)
   app=$work/Payload/DJSugar.app
@@ -88,6 +97,7 @@ EOF
   ;;
 windows)
   w=$(cygpath -w "$PWD")
+  case ${PROCESSOR_ARCHITECTURE:-AMD64} in ARM64) arch=aarch64 iss=arm64 ;; *) arch=x86_64 iss=x64compatible ;; esac
   cat > "$work/djsugar.iss" <<EOF
 [Setup]
 AppName=DJ Sugar
@@ -95,10 +105,11 @@ AppVersion=${VERSION:-0}
 DefaultDirName={autopf}\\DJ Sugar
 DefaultGroupName=DJ Sugar
 OutputDir=$(cygpath -w "$out")
-OutputBaseFilename=djsugar-windows-x86_64-setup
+OutputBaseFilename=djsugar-windows-$arch-setup
 Compression=lzma2
 SolidCompression=yes
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=$iss
+ArchitecturesInstallIn64BitMode=$iss
 PrivilegesRequiredOverridesAllowed=dialog
 [Files]
 Source: "$w\\target\\release\\djsugar.exe"; DestDir: "{app}"
