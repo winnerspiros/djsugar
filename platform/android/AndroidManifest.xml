@@ -35,6 +35,7 @@
         android:hasCode="true"
         android:enableOnBackInvokedCallback="false"
         android:resizeableActivity="true"
+        android:appCategory="audio"
         android:extractNativeLibs="true">
         <!-- The Snapdragon NPU's driver, which the NPU runtime the app downloads talks through; absent elsewhere. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />

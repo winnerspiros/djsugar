@@ -129,9 +129,6 @@ struct Shell {
     /// The GPU, asked for as the app starts and taken by its first window.
     early: Option<std::thread::JoinHandle<Option<sugar_ui::Early>>>,
     size: (u32, u32),
-    /// The size first drawn at, kept through a change of resolution only, and the surface's pixels to it.
-    kept: (u32, u32),
-    touch_scale: f32,
     /// The window's size, density and scale as last fitted, and when they changed if the log has not said so yet.
     fitted: (u32, u32, u32, f32),
     unsaid: Option<std::time::Instant>,
@@ -469,7 +466,7 @@ impl Shell {
             self.beat.period = (1e9 / f64::from(top_hz())) as i64;
         }
         let window = Window(native);
-        let size = self.steady((window.0.width().max(1) as u32, window.0.height().max(1) as u32));
+        let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
         let kept = crate::store::dir().map(|d| d.join("cache"));
         let held = self.held.take().and_then(|mut r| match r.take_window(window.clone(), size.0, size.1) {
@@ -498,19 +495,13 @@ impl Shell {
         self.fit();
     }
 
-    /// The size drawn at for `surface`: the first one's through a later change of resolution only, so the picture
-    /// keeps its sharpness and size; touches are scaled from the surface's pixels to the drawing's.
+    /// The surface's own size, followed whenever it really changes; the log says the window's and the buffers'.
     fn steady(&mut self, surface: (u32, u32)) -> (u32, u32) {
-        let size = crate::held_size(self.kept, surface);
-        if size != surface && (self.touch_scale - 1.0).abs() < f32::EPSILON {
-            crate::log::note(&format!(
-                "the surface became {}x{}: still drawn at {}x{}",
-                surface.0, surface.1, size.0, size.1
-            ));
+        if surface != self.size {
+            let px = placed().map(|p| p.px).unwrap_or((0, 0));
+            crate::log::note(&format!("the window is {}x{}; buffers {}x{}", px.0, px.1, surface.0, surface.1));
         }
-        self.kept = size;
-        self.touch_scale = size.0 as f32 / surface.0.max(1) as f32;
-        size
+        surface
     }
 
     /// Matches the drawing to the window's size and density.
@@ -544,8 +535,7 @@ impl Shell {
         let floor = short / (PHONE_SHORT_DP / crate::UI_SCALE).max(DESK_SHORT);
         let scale = (dpi / 160.0 * crate::UI_SCALE).max(floor);
         // Asked only here, as the window opens, turns or changes: each frame lays out within what was read.
-        let k = self.touch_scale;
-        crate::set_insets(crate::android::safe(&self.app).map(|n| (n as f32 * k).round() as u32));
+        crate::set_insets(crate::android::safe(&self.app));
         self.ui.resize(size.0, size.1, scale);
         let fitted = (size.0, size.1, dpi as u32, scale);
         if fitted != self.fitted || placed != self.placed {
@@ -640,8 +630,7 @@ impl Shell {
             _ => Tool::Other,
         };
         let mouse = crate::pointer::precise(tool);
-        let k = self.touch_scale;
-        let (x, y) = (p.x() * k, p.y() * k);
+        let (x, y) = (p.x(), p.y());
         let b = e.button_state();
         let buttons = crate::pointer::Buttons {
             primary: b.primary(),
@@ -706,7 +695,7 @@ impl Shell {
             MotionAction::Up | MotionAction::PointerUp => self.ui.pointer_up(p.pointer_id() as u64, y),
             MotionAction::Move => {
                 for p in e.pointers() {
-                    self.ui.pointer_move(p.pointer_id() as u64, p.x() * k, p.y() * k);
+                    self.ui.pointer_move(p.pointer_id() as u64, p.x(), p.y());
                 }
             }
             MotionAction::Cancel => self.ui.release_all(),
@@ -850,8 +839,6 @@ pub fn run(app: AndroidApp, read: Reader) {
         held: None,
         early,
         size: (0, 0),
-        kept: (0, 0),
-        touch_scale: 1.0,
         fitted: (0, 0, 0, 0.0),
         unsaid: None,
         placed: Placed { dpi: 0, px: (0, 0), display: -1, shared: false },
@@ -942,9 +929,6 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::GainedFocus => {
                     crate::android::immersive(&app);
                     shell.fit();
-                    // A window come back has lost what it was told: the screen's keeping is asked again, after
-                    // this event, which holds the lock that asking takes.
-                    shell.ui.state.relight();
                     shell.ui.rescan_if_empty();
                     shell.dirty = true;
                 }

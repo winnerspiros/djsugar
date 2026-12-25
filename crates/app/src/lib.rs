@@ -1425,14 +1425,6 @@ pub(crate) mod android {
         APP.get().is_some_and(|app| permit(&app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
     }
 
-    /// Keeps the screen on while `on` (a deck plays), lets it sleep again after.
-    pub(crate) fn keep_awake(on: bool) {
-        use android_activity::WindowManagerFlags as F;
-        let Some(app) = APP.get() else { return };
-        let (add, remove) = if on { (F::KEEP_SCREEN_ON, F::empty()) } else { (F::empty(), F::KEEP_SCREEN_ON) };
-        app.set_window_flags(add, remove);
-    }
-
     /// Hides the status and navigation bars; a swipe from the edge shows them for a moment.
     #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
     pub(crate) fn immersive(app: &AndroidApp) {
@@ -1739,36 +1731,18 @@ pub fn surface_dpi(dpi: u32, surface: (u32, u32), window: (u32, u32)) -> f32 {
     if long == 0 || of == 0 { dpi as f32 } else { dpi as f32 * long as f32 / of as f32 }
 }
 
-/// The size to draw at for a `surface` once `kept` was drawn: a later surface that is only the same picture at
-/// another resolution (Samsung's FHD+/QHD+ or game scaling lifted mid-use) keeps the first size, turned as the
-/// surface is, so the picture never jumps; any other change (a split, a fold, a new aspect) is followed.
-#[cfg(any(target_os = "android", test))]
-pub fn held_size(kept: (u32, u32), surface: (u32, u32)) -> (u32, u32) {
-    let (kl, ks, sl, ss) = (kept.0.max(kept.1), kept.0.min(kept.1), surface.0.max(surface.1), surface.0.min(surface.1));
-    let even = ks > 0 && ss > 0 && (kl as f32 / ks as f32 - sl as f32 / ss as f32).abs() < 0.01;
-    if !even {
-        surface
-    } else if surface.0 < surface.1 {
-        (ks, kl)
-    } else {
-        (kl, ks)
-    }
-}
 #[cfg(test)]
 mod surface_dpi_tests {
-    use super::{held_size, surface_dpi};
+    use super::surface_dpi;
 
     #[test]
-    fn first_size_holds_through_a_resolution_change() {
-        // The S23 Ultra's log: 1080x2316 at start, the surface 1440x3088 two minutes in; drawn at 1080 throughout.
-        assert_eq!(held_size((1080, 2316), (1440, 3088)), (1080, 2316));
-        assert_eq!(held_size((1080, 2316), (3088, 1440)), (2316, 1080));
-        assert_eq!(held_size((1440, 3088), (1080, 2316)), (1440, 3088));
-        assert_eq!(held_size((1080, 2316), (1080, 2316)), (1080, 2316));
-        // A first frame, a split screen or an unfolded phone follows the surface.
-        assert_eq!(held_size((0, 0), (1080, 2316)), (1080, 2316));
-        assert_eq!(held_size((1080, 2316), (1080, 1150)), (1080, 1150));
-        assert_eq!(held_size((1080, 2316), (1812, 2176)), (1812, 2176));
+    fn a_resolution_change_keeps_the_design_room() {
+        // The S23 Ultra: 1080x2316 at 420 dpi, then the window's 1440x3088 at 560; the same room, only sharper.
+        let room = |px: u32, dpi: f32| (px as f32 / dpi * 160.0).round();
+        assert_eq!(
+            room(1080, surface_dpi(560, (1080, 2316), (1440, 3088))),
+            room(1440, surface_dpi(560, (1440, 3088), (1440, 3088)))
+        );
     }
 
     #[test]

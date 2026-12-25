@@ -153,7 +153,7 @@ public class Stage extends NativeActivity {
         return out;
     }
 
-    /** Asks for the screen's quickest refresh at its own size; frames are drawn only while something moves. */
+    /** Asks for the screen's quickest refresh at its own size, kept on; frames are drawn only while something moves. */
     private void fastest() {
         android.view.Display d = getDisplay();
         android.view.Display.Mode now = d.getMode(), best = now;
@@ -163,6 +163,8 @@ public class Stage extends NativeActivity {
         }
         android.view.WindowManager.LayoutParams p = getWindow().getAttributes();
         p.preferredDisplayModeId = best.getModeId();
+        // Set once before the first frame: a flag changed later lays the window out again, at another resolution.
+        p.flags |= android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
         getWindow().setAttributes(p);
     }
 

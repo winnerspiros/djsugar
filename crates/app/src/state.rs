@@ -1635,9 +1635,6 @@ struct Tallies {
 
 pub struct State {
     control: Option<Control>,
-    /// Whether the screen is held on, as it is while a deck plays.
-    #[cfg(target_os = "android")]
-    awake: bool,
     /// The controllers plugged in.
     pub desk: Option<crate::controllers::Desk>,
     pub telemetry: Telemetry,
@@ -2194,8 +2191,6 @@ impl State {
             toast: None,
             hearing: None,
             tour: None,
-            #[cfg(target_os = "android")]
-            awake: false,
             mini: false,
             last_msgs: Default::default(),
             pausing: None,
@@ -2984,11 +2979,6 @@ impl State {
             let playing: u8 = decks.fold(0, |m, (i, _)| m | 1 << i);
             djsugar_engine::background::set_playing(playing);
             djsugar_engine::background::set_scratched(self.telemetry.decks.iter().any(|d| d.scratched));
-            #[cfg(target_os = "android")]
-            if (playing != 0) != self.awake {
-                self.awake = playing != 0;
-                crate::android::keep_awake(self.awake);
-            }
             if let Some((d, slot)) = self.fx_edit {
                 self.fx_params = c.fx_params(d, slot);
             }
@@ -6334,12 +6324,6 @@ impl State {
     }
 
     /// Says that a change takes effect once the app starts again, as the audio output only opens at the start.
-    /// The window is back and has lost what it was told: the screen's keeping is asked again on the next frame.
-    #[cfg(target_os = "android")]
-    pub(crate) fn relight(&mut self) {
-        self.awake = false;
-    }
-
     fn restart_note(&mut self) {
         self.toast = Some(("Restart DJ Sugar for this to take effect".into(), crate::clock::now()));
     }
