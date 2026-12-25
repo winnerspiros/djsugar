@@ -311,6 +311,30 @@ impl Painter {
         }
     }
 
+    /// How far this frame's painting has got, for [`Self::fade_since`] to touch only what comes after.
+    pub fn mark(&self) -> (usize, usize) {
+        (self.quads.len(), self.glyphs.len())
+    }
+
+    /// Moves the shapes and words painted since `mark` by `(dx, dy)` and keeps a share `k` of their strength.
+    pub fn fade_since(&mut self, mark: (usize, usize), (dx, dy): (f32, f32), k: f32) {
+        if k >= 1.0 && dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        let k = k.clamp(0.0, 1.0);
+        let dim = |c: u32| c & 0x00ff_ffff | (((c >> 24) as f32 * k) as u32) << 24;
+        let from = mark.0.min(self.quads.len());
+        for q in &mut self.quads[from..] {
+            (q.rect[0], q.rect[1]) = (q.rect[0] + dx, q.rect[1] + dy);
+            (q.fill, q.stroke, q.fill2) = (dim(q.fill), dim(q.stroke), dim(q.fill2));
+        }
+        let from = mark.1.min(self.glyphs.len());
+        for g in &mut self.glyphs[from..] {
+            g.pos = [g.pos[0] + dx, g.pos[1] + dy];
+            g.colour = dim(g.colour);
+        }
+    }
+
     pub fn ground(&self) -> u32 {
         self.ground
     }
