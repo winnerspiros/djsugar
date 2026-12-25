@@ -13,6 +13,8 @@ crate-type = ["lib", "cdylib"]
 default = ["blade", "wgpu"]
 blade = ["sugar-ui/blade"]
 wgpu = ["sugar-ui/wgpu"]
+# Steinberg ASIO as an output driver on Windows (`cargo build --features asio`; see the engine crate).
+asio = ["djsugar-engine/asio"]
 
 [dependencies]
 log = "0.4"

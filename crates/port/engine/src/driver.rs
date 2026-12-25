@@ -33,12 +33,20 @@ pub const DRIVERS: &[(Driver, &str)] = &[
     (Driver::Host(cpal::HostId::Jack), "JACK"),
     (Driver::Host(cpal::HostId::PulseAudio), "PulseAudio"),
 ];
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "asio")))]
 pub const DRIVERS: &[(Driver, &str)] = &[
     (Driver::Auto, "Auto"),
     (Driver::Exclusive, "WASAPI exclusive (event-driven)"),
     (Driver::LowLatency, "WASAPI low latency (IAudioClient3)"),
     (Driver::Host(cpal::HostId::Wasapi), "WASAPI"),
+];
+#[cfg(all(windows, feature = "asio"))]
+pub const DRIVERS: &[(Driver, &str)] = &[
+    (Driver::Auto, "Auto"),
+    (Driver::Exclusive, "WASAPI exclusive (event-driven)"),
+    (Driver::LowLatency, "WASAPI low latency (IAudioClient3)"),
+    (Driver::Host(cpal::HostId::Wasapi), "WASAPI"),
+    (Driver::Host(cpal::HostId::Asio), "ASIO"),
 ];
 #[cfg(target_os = "macos")]
 pub const DRIVERS: &[(Driver, &str)] = &[

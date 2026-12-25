@@ -10,6 +10,8 @@ license.workspace = true
 [features]
 # The song synthesiser of the map's tests, for other crates' tests.
 test-songs = []
+# Steinberg ASIO through cpal (Windows): needs the ASIO SDK (GPLv3 option) and LLVM at build time.
+asio = ["cpal/asio"]
 
 [dependencies]
 djsugar-control = { path = "../control" }
