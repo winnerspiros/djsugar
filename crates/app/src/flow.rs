@@ -6,6 +6,8 @@ pub mod meta;
 pub mod pads;
 pub mod perceive;
 pub mod sequence;
+#[allow(dead_code, reason = "transitions, lyrics and pads read it next")]
+pub mod structure;
 
 use djsugar_engine::phrases::{Phrase, PhraseKind};
 use sugar_analysis::{Grid, Key};
