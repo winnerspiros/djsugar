@@ -46,6 +46,16 @@ fn strips(rect: Rect, bar: [u32; 4], inside: u32) -> Part {
     Part { rect, spans }
 }
 
+/// The band cut at each side, top, foot, left and right, of `whole` to leave `rect`.
+fn rect_band(rect: Rect, whole: Rect) -> [u32; 4] {
+    [
+        rect[1].saturating_sub(whole[1]),
+        (whole[1] + whole[3]).saturating_sub(rect[1] + rect[3]),
+        rect[0].saturating_sub(whole[0]),
+        (whole[0] + whole[2]).saturating_sub(rect[0] + rect[2]),
+    ]
+}
+
 impl InPlace {
     pub fn new(trim: &mut Trim, now: Instant) -> Self {
         trim.watch();
@@ -75,7 +85,20 @@ impl InPlace {
         if self.looks.take(&mut self.looked) {
             let l = &self.looked;
             if l.whole.lines() > 0 {
-                trim.bands(&Probed(l, 0, black), full);
+                let probe = Probed(l, 0, black);
+                trim.bands(&probe, full);
+                // Picture from the first line read in a band cut: how far it goes is only seen with every line read.
+                let ends = [(true, false), (true, true), (false, false), (false, true)];
+                let unsure = (0..4).any(|i| {
+                    let [start, count] = l.whole.spans[i];
+                    start > 0
+                        && count > 0
+                        && count < OUT + PAST + 1
+                        && side(&probe, ends[i].0, ends[i].1, black).run == start
+                });
+                if unsure {
+                    self.strips = BACKSTOP;
+                }
             }
             let which = usize::from(l.cut.is_some());
             if l.part(which).is_some_and(|p| p.rect == self.rect && p.lines() > 0) {
@@ -120,12 +143,7 @@ impl InPlace {
             if rect == whole {
                 (masked, None)
             } else {
-                let band = [
-                    rect[1] - whole[1],
-                    whole[1] + whole[3] - rect[1] - rect[3],
-                    rect[0] - whole[0],
-                    whole[0] + whole[2] - rect[0] - rect[2],
-                ];
+                let band = rect_band(rect, whole);
                 let cut = strips(whole, band, PAST);
                 // A side with no band cut has nothing to see in the whole picture.
                 let spans = std::array::from_fn(|i| if band[i] == 0 { [0, 0] } else { cut.spans[i] });
@@ -239,8 +257,9 @@ mod tests {
     #[test]
     fn side_bars_are_masked_from_the_lines_read_back() {
         let got = play(10, |t, x, y| if !(80..560).contains(&x) { 16 } else { picture(t, x, y) });
-        let bars = got[9].1;
-        assert!((bars[2] - 0.125).abs() < 0.01 && (bars[3] - 0.125).abs() < 0.01, "{bars:?}");
+        let (rect, bars) = (got[9].0, got[9].1);
+        let masked = (bars[2] - 0.125).abs() < 0.01 && (bars[3] - 0.125).abs() < 0.01;
+        assert!(masked || (rect[0].abs_diff(80) <= 2 && rect[2].abs_diff(480) <= 4), "{rect:?} {bars:?}");
     }
 
     #[test]

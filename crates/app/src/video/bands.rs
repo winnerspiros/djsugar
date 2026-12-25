@@ -36,7 +36,7 @@ const UNLIT: u32 = 50;
 /// Videos whose bands are kept, across launches too.
 const KEEP: usize = 512;
 /// Samples of a line that may be lit and it still counts as a bar's: a logo or a caption over part of it.
-const SPECKS: usize = ACROSS / 8;
+const SPECKS: usize = ACROSS / 16;
 /// Lines of picture into a band, at least, that are its edge's noise and the codec's, not picture.
 const TOL: u32 = 4;
 /// Looks in a row with picture a little into a band before it is shown again; a big intrusion is at once.
@@ -184,7 +184,7 @@ pub(super) struct Side {
 }
 
 /// What the lit frames looked at have shown of one side.
-#[derive(Clone, Copy, Debug, Clone, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Seen {
     runs: Vec<u32>,
     cuts: Vec<u32>,
@@ -209,7 +209,8 @@ impl Seen {
         cuts.sort_unstable();
         let c = cuts[(cuts.len() - 1) / 2];
         let into = self.runs.iter().filter(|&&r| r + SOFT + tolerance(c) < c).count();
-        if into * 4 > n { 0 } else { c }
+        let deep = self.runs.iter().any(|&r| (r + SOFT) * 2 < c);
+        if deep || into * 4 > n { 0 } else { c }
     }
 
     /// How far it was dark on most frames, a band or not.
@@ -374,6 +375,10 @@ pub struct Trim {
     shown: Bands,
     /// Frames between two looks for picture in a band cut: every one when the looking costs nothing.
     recheck: u32,
+    /// Frames between two looks while undecided: every one when the looking costs nothing.
+    every: u32,
+    /// Looks in a row with picture a little into each band cut.
+    into: [u32; 4],
 }
 
 impl Trim {
@@ -387,7 +392,7 @@ impl Trim {
             looked: 0,
             unlit: 0,
             size: (0, 0),
-            seen: [Seen::default(); 4],
+            seen: Default::default(),
             decided: false,
             pending: None,
             waited: 0,
@@ -395,10 +400,12 @@ impl Trim {
             mid: None,
             shown: Bands::default(),
             recheck: RECHECK,
+            every: EVERY,
+            into: [0; 4],
         };
-        if let Some(b) = kept_for(key) {
-            let told = if b.none() { "no black bands".to_owned() } else { b.told() };
-            crate::log::note(&format!("video {name}: black bands as found before, still looked at: {told}"));
+        // None found before is looked for again: a small stream's noise may have hidden them.
+        if let Some(b) = kept_for(key).filter(|b| !b.none()) {
+            crate::log::note(&format!("video {name}: black bands as found before, still looked at: {}", b.told()));
             (t.decided, t.shown) = (true, b);
         }
         t
@@ -413,7 +420,7 @@ impl Trim {
     /// Looks for picture in a band cut at every frame: when the GPU reads the lines, nothing is spent on it.
     #[cfg(any(target_os = "android", test))]
     pub fn watch(&mut self) {
-        self.recheck = 1;
+        (self.recheck, self.every) = (1, 1);
     }
 
     /// Whether the bands are decided and shown, so frames need not be looked at for them but now and then.
@@ -454,8 +461,11 @@ impl Trim {
             if (jump || self.waited >= WAIT) && mid >= u32::from(black) + LIT {
                 self.confirm(b, p, black);
             }
-        } else if !self.decided && n.is_multiple_of(EVERY) {
-            self.look(p, black);
+        } else if !self.decided && n.is_multiple_of(self.every) {
+            self.adopt(p);
+            if !self.decided {
+                self.look(p, black);
+            }
         } else if self.decided && !self.shown.none() && n.is_multiple_of(self.recheck) {
             self.recheck(p, black);
         }
@@ -466,10 +476,23 @@ impl Trim {
         [(true, false), (true, true), (false, false), (false, true)].map(|(across, end)| side(p, across, end, black))
     }
 
+    /// Bands another stream of the same video found meanwhile (a sharper one fading in, or the one beneath it),
+    /// in this one's size: taken as they are, and still looked at.
+    fn adopt(&mut self, p: &impl Luma) {
+        let Some(b) = kept_for(&self.key).filter(|b| !b.none()) else { return };
+        let (w, h) = p.size();
+        (self.decided, self.shown) = (true, b.at(w, h));
+        crate::log::note(&format!(
+            "video {}: black bands as another stream of it found: {}",
+            self.name,
+            self.shown.told()
+        ));
+    }
+
     fn look(&mut self, p: &impl Luma, black: u8) {
         let (w, h) = p.size();
         if self.size != (w, h) {
-            (self.size, self.seen, self.looked) = ((w, h), [Seen::default(); 4], 0);
+            (self.size, self.seen, self.looked) = ((w, h), Default::default(), 0);
         }
         if middle(p) < u32::from(black) + LIT {
             self.unlit += 1;
@@ -486,8 +509,24 @@ impl Trim {
         if self.looked < EVIDENCE {
             return;
         }
-        let [top, foot, left, right] = self.seen.map(|s| s.cut());
+        let [top, foot, mut left, mut right] = std::array::from_fn(|i| self.seen[i].cut());
+        // Bars at the sides go in pairs: two near alike are one size, one alone is the other's twin when that
+        // side was as dark (a logo over it), else no bar, lest the picture be pushed off its middle.
+        let (dl, dr) = (self.seen[2].dark(), self.seen[3].dark());
+        (left, right) = match (left, right) {
+            (0, 0) => (0, 0),
+            (l, r) if paired(l, r).is_some() => (l.min(r), l.min(r)),
+            (l, 0) if dr + SOFT + tolerance(l) >= l => (l, l),
+            (0, r) if dl + SOFT + tolerance(r) >= r => (r, r),
+            _ => (0, 0),
+        };
         let b = Bands { top, foot, left, right, width: w, height: h };
+        // Plain bars at both sides on every frame, read by the GPU at each, need no next scene to be believed.
+        let sure = self.every == 1
+            && top + foot == 0
+            && paired(self.seen[2].cut(), self.seen[3].cut()).is_some()
+            && self.seen[2].sure(left)
+            && self.seen[3].sure(right);
         self.decided = true;
         keep(&self.key, Some(b));
         let ms = self.begun.map_or(0, |t| t.elapsed().as_millis());
@@ -495,6 +534,15 @@ impl Trim {
         if b.none() {
             self.shown = b;
             crate::log::note(&format!("video {name}: no black bands, decided after {f} frames in {ms} ms"));
+            return;
+        }
+        if sure {
+            self.shown = b;
+            crate::log::note(&format!(
+                "video {name}: black bands left out at once, plain on every frame, {}, decided after {f} frames \
+                 in {ms} ms",
+                b.told()
+            ));
             return;
         }
         crate::log::note(&format!(
@@ -519,7 +567,7 @@ impl Trim {
         }
         self.retried += 1;
         let over = self.retried >= RETRIES;
-        (self.decided, self.seen, self.looked) = (over, [Seen::default(); 4], 0);
+        (self.decided, self.seen, self.looked) = (over, Default::default(), 0);
         keep(&self.key, over.then(|| Bands { width: w, height: h, ..Bands::default() }));
         let then = if over { "the video is shown whole" } else { "looking again" };
         crate::log::note(&format!(
@@ -537,7 +585,11 @@ impl Trim {
         let mut wider = self.shown;
         let mut why = Vec::new();
         for (i, (s, cut)) in now.iter().zip(was).enumerate() {
-            if cut > 0 && s.run + SOFT + 1 < cut {
+            // A few lines in are the edge's noise; a little more must be seen a few times; much more at once.
+            let into = if cut > 0 { cut.saturating_sub(s.run + SOFT) } else { 0 };
+            self.into[i] = if into > tolerance(cut) { self.into[i] + 1 } else { 0 };
+            if into > tolerance(cut) && (self.into[i] >= INTRUDED || into * 2 > cut) {
+                self.into[i] = 0;
                 let (lines, at) =
                     if i < 2 { ("lines", ["top", "foot"][i]) } else { ("columns", ["left", "right"][i - 2]) };
                 why.push(format!("picture {} {lines} into the {cut} at the {at}", cut - s.run));
@@ -843,5 +895,53 @@ mod tests {
         assert!(t.decision().is_some_and(|b| b.left > 0 && b.right > 0));
         let l = run(&mut t, RECHECK + 2, |t, x, y| if x >= W - 80 { 200 } else { sides(t, x, y) });
         assert_eq!(l.width, W, "{l:?}");
+    }
+
+    /// Side bars as a phone log showed (117 of 1280), in 640: 58 columns each side, the picture's edge soft.
+    fn pillar(t: u32, x: u32, y: u32) -> u8 {
+        match x {
+            x if !(58..W - 58).contains(&x) => 16 + noise(t, x, y),
+            _ => picture(t, x, y),
+        }
+    }
+
+    #[test]
+    fn side_bars_with_a_logo_in_one_are_cut_alike() {
+        let mut t = trim();
+        let logo = |t: u32, x: u32, y: u32| {
+            if (10..40).contains(&x) && (300..320).contains(&y) { 230 } else { pillar(t, x, y) }
+        };
+        let l = run(&mut t, 80, logo);
+        let b = t.decision().expect("decided");
+        assert!(near(b.left, 58) && b.left == b.right, "{b:?}");
+        assert!(near(l.width, W - 116), "{l:?}");
+    }
+
+    #[test]
+    fn read_by_the_gpu_plain_side_bars_are_cut_within_five_frames() {
+        let mut t = trim();
+        t.watch();
+        let l = run(&mut t, EVIDENCE, pillar);
+        assert!(near(l.width, W - 116), "{l:?} {:?}", t.decision());
+    }
+
+    #[test]
+    fn a_few_columns_of_picture_into_a_cut_bar_keep_it_cut() {
+        let mut t = trim();
+        t.watch();
+        run(&mut t, 20, pillar);
+        let edgy = |t: u32, x: u32, y: u32| if (54..58).contains(&x) { 60 } else { pillar(t, x, y) };
+        let l = run(&mut t, 100, edgy);
+        assert!(near(l.width, W - 116), "{l:?}");
+        let l = run(&mut t, 2, |t, x, y| picture(t, x, y));
+        assert_eq!(l.width, W, "picture all through a bar shows at once");
+    }
+
+    #[test]
+    fn a_dark_scene_with_a_dark_side_is_not_cut() {
+        let mut t = trim();
+        let dark = |t: u32, x: u32, y: u32| if x < 120 { 16 + noise(t, x, y) } else { picture(t, x, y) };
+        let l = run(&mut t, 80, dark);
+        assert_eq!(l.width, W, "{:?}", t.decision());
     }
 }

@@ -1,7 +1,7 @@
 //! A mask over a video's black bars that follows them frame by frame, beside the slow cut of bands.rs: the
 //! picture inside them is zoomed to fill its box, gliding as they come and go.
 
-use super::bands::{Luma, Planes, SCENE, middle, side};
+use super::bands::{Luma, Planes, SCENE, middle, paired, side, tolerance};
 use super::planes::Layout;
 
 /// Frames in a row that must show the same bars before the mask goes after them.
@@ -121,11 +121,21 @@ impl Mask {
             }
             _ => 0.0,
         });
-        // Bars at the sides come in pairs about the picture: one at one side only is a dark edge of the picture
-        // with a logo or picture at the other, and zooming past it would push the picture off its middle. (A foot
-        // bar may well have a caption over it, so the top and foot are each taken alone.)
-        if (now[2] == 0.0) != (now[3] == 0.0) {
-            (now[2], now[3]) = (0.0, 0.0);
+        // Side bars go in pairs: two near alike are one, the lesser; one alone keeps what was seen, so a logo over
+        // one bar lets go of neither. Within a few lines of the goal is its edge's noise: the goal holds.
+        let px: [u32; 4] = std::array::from_fn(|i| (now[i] * lens[i] as f32).round() as u32);
+        if let Some(both) = paired(px[2], px[3]) {
+            let s = both as f32 / w.max(1) as f32;
+            (now[2], now[3]) = (s, s);
+        } else if (px[2] == 0) != (px[3] == 0) {
+            (now[2], now[3]) = (self.seen[2], self.seen[3]);
+        }
+        for i in 0..4 {
+            let goal = (self.goal[i] * lens[i] as f32).round() as u32;
+            let at = (now[i] * lens[i] as f32).round() as u32;
+            if goal > 0 && at < goal && goal - at <= tolerance(goal) {
+                now[i] = self.goal[i];
+            }
         }
         let mid = middle(p);
         // The first frame has no mask on screen to ease from: a stream started anew (a sharper picture fading in
@@ -139,7 +149,8 @@ impl Mask {
         self.agreed = if now == self.seen { self.agreed + 1 } else { 1 };
         self.seen = now;
         // Picture where the mask is goes free at once; a new bar must be seen twice, so a dark frame is not one.
-        let freed = (0..4).any(|i| now[i] < self.goal[i]);
+        // Picture well into a bar goes free at once; a little into it must be seen twice.
+        let freed = (0..4).any(|i| now[i] * 2.0 < self.goal[i]);
         if (self.agreed >= AGREE || cut || freed) && now != self.goal {
             self.goal = now;
             self.span = std::array::from_fn(|i| (now[i] - self.shown[i]).abs());
