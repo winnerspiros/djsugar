@@ -11,7 +11,7 @@ permissions:
   contents: write
 jobs:
   m8w:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
