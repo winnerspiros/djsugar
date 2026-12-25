@@ -90,7 +90,9 @@ pub fn set_ctc(dir: std::path::PathBuf) {
 pub fn preload() {
     static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering::Relaxed;
-    let Some(dir) = CTC.get() else { return };
+    if CTC.get().is_none() {
+        return;
+    }
     let kept = CTC_LOADED.try_lock().map_or(true, |slot| slot.is_some());
     if kept || LOADING.swap(true, Relaxed) {
         return;
