@@ -17,31 +17,45 @@ pub fn traits_of(path: &std::path::Path, artist: &str) -> Option<(Traits, std::s
 }
 
 /// Where the automix leaves `out` for `inn` when both are mapped: the start and length in seconds of `out`.
-/// Said in the log once for each pair, as this is asked every frame.
+/// Asked every frame, so worked out and said in the log once for each pair of songs and maps.
 pub fn planned_mix(out: (&std::path::Path, &str), inn: (&std::path::Path, &str)) -> Option<(f64, f64)> {
-    let ((ta, ma), (tb, mb)) = (traits_of(out.0, out.1)?, traits_of(inn.0, inn.1)?);
-    let c = chem::chem(&ta, &tb, Some(&ma), Some(&mb), None, Curve::Hold);
+    let (ma, mb) = (map::get(out.0)?, map::get(inn.0)?);
+    let maps = (std::sync::Arc::as_ptr(&ma) as usize, std::sync::Arc::as_ptr(&mb) as usize);
+    let mut kept = lock(&PLANNED);
+    if let Some(p) = kept.as_ref().filter(|p| p.maps == maps && p.out == out.0 && p.inn == inn.0) {
+        return p.plan;
+    }
+    let plan = plan_mix(out.1, inn.1, &ma, &mb);
+    *kept = Some(Planned { out: out.0.to_path_buf(), inn: inn.0.to_path_buf(), maps, plan });
+    plan
+}
+
+fn plan_mix(out: &str, inn: &str, ma: &std::sync::Arc<SongMap>, mb: &std::sync::Arc<SongMap>) -> Option<(f64, f64)> {
+    let (ta, tb) = (Traits::of(ma, out, None), Traits::of(mb, inn, None));
+    let c = chem::chem(&ta, &tb, Some(ma), Some(mb), None, Curve::Hold);
     if c.join.style != Style::Blend {
         return None;
     }
-    let bar = ma.bar_seconds();
     let start = ma.bars.get(c.join.out_bar as usize)?.start;
-    let told = format!("{}>{}", out.0.display(), inn.0.display());
-    let mut last = lock(&TOLD);
-    if *last != told {
-        crate::log::note(&format!(
-            "automix plans a {}-bar blend from {:.1} s by the songs' maps, chemistry {:.2}: {}",
-            c.join.bars,
-            start,
-            c.score,
-            c.reasons.join("; ")
-        ));
-        *last = told;
-    }
-    Some((start, f64::from(c.join.bars) * bar))
+    crate::log::note(&format!(
+        "automix plans a {}-bar blend from {:.1} s by the songs' maps, chemistry {:.2}: {}",
+        c.join.bars,
+        start,
+        c.score,
+        c.reasons.join("; ")
+    ));
+    Some((start, f64::from(c.join.bars) * ma.bar_seconds()))
 }
 
-static TOLD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The last pair `planned_mix` worked out, by its files and the maps it read.
+struct Planned {
+    out: std::path::PathBuf,
+    inn: std::path::PathBuf,
+    maps: (usize, usize),
+    plan: Option<(f64, f64)>,
+}
+
+static PLANNED: std::sync::Mutex<Option<Planned>> = std::sync::Mutex::new(None);
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
