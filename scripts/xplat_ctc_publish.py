@@ -39,7 +39,8 @@ with open(f"{tmp}/xplat.txt", "w") as f:
 up = [*parts.items(), ("ctc.fp32.onnx", FP32)]
 for n, p in up:
     os.link(os.path.abspath(p), f"{tmp}/xplat-{n}")
-subprocess.run(["gh", "release", "upload", "xplat", "--clobber", *[f"{tmp}/xplat-{n}" for n, _ in up]], check=True)
+for n, _ in up:  # one at a time: several big uploads at once time out
+    subprocess.run(["gh", "release", "upload", "xplat", "--clobber", f"{tmp}/xplat-{n}"], check=True)
 subprocess.run(["gh", "release", "upload", "xplat", "--clobber", f"{tmp}/xplat.txt"], check=True)
 back = tempfile.mkdtemp(dir=tmp)
 subprocess.run(["gh", "release", "download", "xplat", "-D", back, "-p", "xplat.txt",

@@ -28,7 +28,7 @@ pub fn spell(word: &str) -> String {
 pub fn spell_as(word: &str, han: Han) -> String {
     let said: String;
     let word = if word.chars().any(greek) {
-        said = romanize(&word.chars().map(greek_base).collect::<String>());
+        said = romanize(word);
         &said
     } else {
         word
@@ -60,12 +60,21 @@ fn romanize(word: &str) -> String {
     if !plain.iter().any(|&c| greek(c)) {
         return word.to_owned();
     }
+    let raw: Vec<char> = word.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
     let at = |i: usize| plain.get(i).copied().unwrap_or(' ');
+    // Two vowels said apart, not as one sound: a diaeresis on the second (Ταϊλάνδη), or the accent on the first
+    // and none on the second (τσάι, ρολόι).
+    let apart = |i: usize| {
+        let second = raw.get(i + 1).copied().unwrap_or(' ');
+        matches!(at(i + 1), 'ι' | 'υ')
+            && (DIAERESIS.contains(&second) || (raw[i] != plain[i] && second == plain[i + 1]))
+    };
     let mut out = String::with_capacity(word.len() * 2);
     let mut i = 0;
     while i < plain.len() {
         let (c, next, first) = (plain[i], at(i + 1), i == 0);
         let pair = match (c, next) {
+            ('α' | 'ε' | 'ο' | 'υ', 'ι' | 'υ') if apart(i) => None,
             ('ο', 'υ') => Some("u"),
             ('α', 'ι') => Some("e"),
             ('ε' | 'ο' | 'υ', 'ι') => Some("i"),
@@ -116,6 +125,11 @@ fn romanize(word: &str) -> String {
     }
     out
 }
+
+/// Greek vowels with a diaeresis, monotonic and polytonic.
+const DIAERESIS: [char; 10] = [
+    '\u{3ca}', '\u{390}', '\u{3cb}', '\u{3b0}', '\u{1fd2}', '\u{1fd3}', '\u{1fd7}', '\u{1fe2}', '\u{1fe3}', '\u{1fe7}',
+];
 
 /// Whether `c` is a Greek letter.
 fn greek(c: char) -> bool {
@@ -521,6 +535,17 @@ mod tests {
         assert_eq!(romanize("ντουλάπα"), "dulapa");
         assert_eq!(romanize("αυγή"), "avyi");
         assert_eq!(romanize("Hello"), "Hello");
+    }
+
+    #[test]
+    fn greek_vowels_said_apart_stay_apart() {
+        assert_eq!(spell("Ταϊλάνδη"), "tailandi");
+        assert_eq!(spell("τσάι"), "tsai");
+        assert_eq!(spell("ρολόι"), "roloi");
+        assert_eq!(spell("κοροϊδεύω"), "koroidevo");
+        assert_eq!(spell("ΠΑΪΔΑΚΙΑ"), "paidakia");
+        assert_eq!(spell("παιδί"), "pedi");
+        assert_eq!(spell("ούτε"), "ute");
     }
 
     #[test]
