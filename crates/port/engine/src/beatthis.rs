@@ -574,9 +574,9 @@ fn npu() -> Option<Arc<dyn Chunks>> {
     None
 }
 
-/// Loads Beat This! ahead where it is not yet, for the DJ view (see [`crate::preload`]).
-pub(crate) fn load_ahead() {
-    let _ = npu();
+/// Loads Beat This! ahead where it is not yet (see [`crate::preload`]): true once loaded.
+pub(crate) fn load_ahead() -> bool {
+    npu().is_some()
 }
 
 /// Gives `analysis` the grid Beat This!'s beats and downbeats fit, at the tempo of those beats folded into the BPM range (the

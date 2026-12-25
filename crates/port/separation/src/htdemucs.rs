@@ -127,6 +127,12 @@ impl Transform {
 /// (`[2][n]`) and its [`Transform::spectrum`] to the stems' spectra and waveforms, as [`Transform::stems`] takes them.
 pub trait Network {
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)>;
+
+    /// Whether the network makes its stems as waveforms alone (m8w): no spectrum is made for it, its spectra are
+    /// empty and its waveforms are the stems.
+    fn waveform_only(&self) -> bool {
+        false
+    }
 }
 
 /// Pieces start this far apart: a quarter of each overlaps the next, as Demucs splits a track.
@@ -152,19 +158,28 @@ struct Prepared {
     spectrum: Vec<f32>,
 }
 
-fn prepare(tf: &Transform, p: usize, skip: usize, channels: [Vec<f32>; 2]) -> Prepared {
+fn prepare(tf: Option<&Transform>, p: usize, skip: usize, channels: [Vec<f32>; 2]) -> Prepared {
     let n = channels[0].len();
     let mut mix = vec![0.0; 2 * SEGMENT];
     mix[..n].copy_from_slice(&channels[0]);
     mix[SEGMENT..SEGMENT + n].copy_from_slice(&channels[1]);
-    let spectrum = tf.spectrum([&mix[..SEGMENT], &mix[SEGMENT..]]);
+    let spectrum = tf.map_or_else(Vec::new, |tf| tf.spectrum([&mix[..SEGMENT], &mix[SEGMENT..]]));
     Prepared { p, skip, channels, mix, spectrum }
 }
 
 /// A piece's stems from the network's two outputs, in [`SOURCES`] order, its silence before frame 0 dropped.
-fn finish(tf: &Transform, channels: &[Vec<f32>; 2], skip: usize, spec: &[f32], wave: &[f32]) -> Vec<[Vec<f32>; 2]> {
+fn finish(
+    tf: Option<&Transform>,
+    channels: &[Vec<f32>; 2],
+    skip: usize,
+    spec: &[f32],
+    wave: &[f32],
+) -> Vec<[Vec<f32>; 2]> {
     let n = channels[0].len();
-    let mut stems = tf.stems(spec, wave, SEGMENT);
+    let mut stems = match tf {
+        Some(tf) => tf.stems(spec, wave, SEGMENT),
+        None => std::array::from_fn(|s| std::array::from_fn(|c| wave[(2 * s + c) * SEGMENT..][..SEGMENT].to_vec())),
+    };
     // "Other" is what the rest leave: the stems add up to the mix exactly, its highs above the model's included.
     for c in 0..2 {
         for i in 0..n {
@@ -197,7 +212,8 @@ pub fn separate_in_chunks(
     if len == 0 {
         return true;
     }
-    let tf = Transform::new();
+    // A waveform-only network has no spectra to make or bring back to sound.
+    let tf = (!net.waveform_only()).then(Transform::new);
     let from = from.min(len - 1);
     // Pieces start at `from` plus whole strides, the first reaching back to frame 0.
     let before = from.div_ceil(STRIDE);
@@ -276,7 +292,7 @@ pub fn separate_in_chunks(
         let (to_net, prepared) = std::sync::mpsc::sync_channel::<Prepared>(1);
         let (to_back, ran) = std::sync::mpsc::sync_channel::<(Prepared, Vec<f32>, Vec<f32>)>(1);
         let (to_take, back) = std::sync::mpsc::sync_channel::<(usize, Vec<[Vec<f32>; 2]>)>(pieces);
-        let (tf, read) = (&tf, &read);
+        let (tf, read) = (tf.as_ref(), &read);
         scope.spawn(move || {
             for p in order {
                 let (s, e) = span(p);
@@ -299,9 +315,9 @@ pub fn separate_in_chunks(
         });
         scope.spawn(move || {
             for x in prepared {
-                let ok = net
-                    .run(&x.mix, &x.spectrum)
-                    .filter(|(spec, wave)| spec.len() == 16 * BINS * steps && wave.len() == 8 * SEGMENT);
+                let ok = net.run(&x.mix, &x.spectrum).filter(|(spec, wave)| {
+                    spec.len() == if tf.is_some() { 16 * BINS * steps } else { 0 } && wave.len() == 8 * SEGMENT
+                });
                 let Some((spec, wave)) = ok else {
                     failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     return;

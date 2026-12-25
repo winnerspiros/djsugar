@@ -326,6 +326,8 @@ impl Ui {
             #[cfg(any(windows, target_os = "linux"))]
             models::desktop();
         }
+        // The models this device and view use load behind the first frame, so the first song and button wait on none.
+        djsugar_engine::preload::ahead();
         state.scan_at_launch();
         // The YouTube player script takes seconds to load; have it ready before the first download.
         std::thread::spawn(|| sugar_net::cipher::load().ok());

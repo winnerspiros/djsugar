@@ -31,9 +31,10 @@ pub fn deferred(heat: u8) -> bool {
     heat >= HOT
 }
 
-/// Loads what the DJ view wants ahead, on a low-priority thread: HTDemucs first, as the view's stems start on it.
-/// Called the moment the view opens; once at a time.
-pub fn dj_view() {
+/// Loads what the open view wants ahead, from the launch on, on one low-priority thread: one model at a time, each
+/// once its parts are on hand (so a download that ends later is followed), waiting while the phone is hot. The
+/// stems are whichever this device runs, m8w or HTDemucs, never both. Called at launch and as the DJ view opens.
+pub fn ahead() {
     static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering::Relaxed;
     if LOADING.swap(true, Relaxed) {
@@ -41,27 +42,43 @@ pub fn dj_view() {
     }
     std::thread::spawn(|| {
         crate::background::lower_priority();
-        let mut said = false;
-        while deferred(crate::background::heat()) || crate::background::held_for_heat() {
-            if !said {
-                crate::note("models: the DJ view's wait for the phone to cool before loading");
-                said = true;
-            }
+        let began = std::time::Instant::now();
+        let mut done: Vec<Model> = Vec::new();
+        // Ten minutes are enough for any download; a model refused on this device is not asked for for ever.
+        while began.elapsed() < std::time::Duration::from_secs(600) {
             std::thread::sleep(std::time::Duration::from_secs(2));
-        }
-        // Left for the player meanwhile: its own needs load there.
-        if !crate::background::player() {
-            for m in wanted(true, false) {
-                match m {
-                    Model::Stems => crate::separation::load_ahead(),
-                    Model::Beats => crate::beatthis::load_ahead(),
-                    Model::Aligner => crate::aligner::preload(),
-                    Model::Restorer => {}
+            if deferred(crate::background::heat()) || crate::background::held_for_heat() {
+                continue;
+            }
+            let dj = !crate::background::player();
+            let left: Vec<Model> = wanted(dj, false).into_iter().filter(|m| !done.contains(m)).collect();
+            if left.is_empty() {
+                break;
+            }
+            for m in left {
+                crate::background::pause_while_away("models");
+                if load(m) {
+                    done.push(m);
+                    // The next waits a while, so loads do not heat the phone or pile up in memory at once.
+                    std::thread::sleep(std::time::Duration::from_secs(8));
                 }
             }
         }
         LOADING.store(false, Relaxed);
     });
+}
+
+/// Loads `m` if its parts are on hand: true once it is loaded or left to its own loader.
+fn load(m: Model) -> bool {
+    match m {
+        Model::Stems => crate::separation::load_ahead(),
+        Model::Beats => crate::beatthis::load_ahead(),
+        Model::Aligner => {
+            crate::aligner::preload();
+            crate::aligner::ctc_ready()
+        }
+        Model::Restorer => true,
+    }
 }
 
 #[cfg(test)]

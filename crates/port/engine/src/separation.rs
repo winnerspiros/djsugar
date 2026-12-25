@@ -443,7 +443,7 @@ impl Core {
             #[cfg(target_os = "android")]
             Core::M8w(p) => {
                 let wave = djsugar_separation::m8w::separate(&M8wNpu(p), [&mix[..n], &mix[n..]])?;
-                Ok(vec![vec![0.0; 16 * htdemucs::BINS * steps], wave])
+                Ok(vec![Vec::new(), wave])
             }
             #[cfg(any(windows, target_os = "linux"))]
             Core::Ort(p) => p.run_named(&[("mix", &mix_shape, mix), ("mag", &mag_shape, spectrum)]),
@@ -508,6 +508,12 @@ impl Demucs {
 }
 
 impl htdemucs::Network for Demucs {
+    /// m8w gives its stems as waveforms: HTDemucs's spectrum and its inverse are not made around it.
+    #[cfg(target_os = "android")]
+    fn waveform_only(&self) -> bool {
+        matches!(self.core, Core::M8w(_))
+    }
+
     #[cfg(any(target_os = "android", windows, target_os = "linux"))]
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
         use htdemucs::{Transform, SEGMENT};
@@ -574,11 +580,12 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
     None
 }
 
-/// Loads HTDemucs ahead of the DJ view's first stems job (see [`crate::preload`]); it goes again unused as before.
-pub(crate) fn load_ahead() {
-    if demucs().is_some() {
-        crate::note("stems: HTDemucs loaded ahead, the DJ view open");
-    }
+/// Loads this device's stems model (m8w or HTDemucs) ahead of the first stems job (see [`crate::preload`]): true
+/// once loaded. It goes again unused as before.
+pub(crate) fn load_ahead() -> bool {
+    let Some(net) = demucs() else { return false };
+    crate::note(&format!("stems: their model loaded ahead on {}", net.chip()));
+    true
 }
 
 /// HTDemucs once it is ready, looked for every few seconds while `keep_going`; the wait is told once.

@@ -2771,7 +2771,7 @@ impl State {
         // The DJ view's models load the moment it opens, its stems first; the player loads only its own.
         let dj = self.view == View::Dj;
         if dj && !self.dj_loaded {
-            djsugar_engine::preload::dj_view();
+            djsugar_engine::preload::ahead();
         }
         self.dj_loaded = dj;
         if let Some(c) = &mut self.control {
