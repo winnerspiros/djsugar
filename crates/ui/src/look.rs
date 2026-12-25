@@ -180,8 +180,8 @@ mod tests {
         if k >= p.lines() {
             return None;
         }
-        for side in 0..4 {
-            let [s, c] = p.spans[side].map(|v| v as usize);
+        for (side, span) in p.spans.iter().enumerate() {
+            let [s, c] = span.map(|v| v as usize);
             if k < c {
                 return Some((which, side, s + k, x % ACROSS));
             }
@@ -213,8 +213,8 @@ mod tests {
                 continue;
             }
             let [_, _, w, h] = p.rect.map(|v| v as usize);
-            for side in 0..4 {
-                let [s, c] = p.spans[side].map(|v| v as usize);
+            for (side, span) in p.spans.iter().enumerate() {
+                let [s, c] = span.map(|v| v as usize);
                 let len = if side < 2 { h } else { w };
                 for e in s..s + c {
                     let n = if side % 2 == 0 { e } else { len - 1 - e };
