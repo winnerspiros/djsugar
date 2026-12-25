@@ -12,14 +12,14 @@ permissions:
   contents: write
 jobs:
   models:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -q torch==2.7.0 coremltools onnx onnxruntime onnx2torch numpy
+      - run: pip install -q torch==2.2.2 "numpy<2" coremltools onnx onnxruntime onnx2torch
       - run: python scripts/coreml/models.py --publish
         env:
           GH_TOKEN: ${{ github.token }}
