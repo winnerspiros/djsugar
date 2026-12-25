@@ -1,0 +1,156 @@
+file	kind	key	bpm	length_s
+bass/pluck/pluck-As1.ogg	oneshot-pitched	A#1		0.9
+bass/pluck/pluck-As2.ogg	oneshot-pitched	A#2		0.9
+bass/pluck/pluck-Cs2.ogg	oneshot-pitched	C#2		0.9
+bass/pluck/pluck-Cs3.ogg	oneshot-pitched	C#3		0.9
+bass/pluck/pluck-E1.ogg	oneshot-pitched	E1		0.9
+bass/pluck/pluck-E2.ogg	oneshot-pitched	E2		0.9
+bass/pluck/pluck-G1.ogg	oneshot-pitched	G1		0.9
+bass/pluck/pluck-G2.ogg	oneshot-pitched	G2		0.9
+bass/sub/sub-As1.ogg	oneshot-pitched	A#1		1.6
+bass/sub/sub-As2.ogg	oneshot-pitched	A#2		1.6
+bass/sub/sub-Cs2.ogg	oneshot-pitched	C#2		1.6
+bass/sub/sub-Cs3.ogg	oneshot-pitched	C#3		1.6
+bass/sub/sub-E1.ogg	oneshot-pitched	E1		1.6
+bass/sub/sub-E2.ogg	oneshot-pitched	E2		1.6
+bass/sub/sub-G1.ogg	oneshot-pitched	G1		1.6
+bass/sub/sub-G2.ogg	oneshot-pitched	G2		1.6
+drums/acoustic/clap/clap-rr1.ogg	oneshot-drum			0.29
+drums/acoustic/clap/clap-rr2.ogg	oneshot-drum			0.286
+drums/acoustic/clap/clap-rr3.ogg	oneshot-drum			0.285
+drums/acoustic/clap/soloclap-vl1.ogg	oneshot-drum			0.044
+drums/acoustic/clap/soloclap-vl2.ogg	oneshot-drum			0.065
+drums/acoustic/hat/hihat-close-rr1-mid.ogg	oneshot-drum			0.158
+drums/acoustic/hat/hihat-close-rr2-mid.ogg	oneshot-drum			0.145
+drums/acoustic/hat/hihat-hitc-v2-rr1-mid.ogg	oneshot-drum			0.101
+drums/acoustic/hat/hihat-hitc-v2-rr2-mid.ogg	oneshot-drum			0.105
+drums/acoustic/kick/bdrumnew-hit-v2-rr1-sum.ogg	oneshot-drum			0.604
+drums/acoustic/kick/bdrumnew-hit-v2-rr2-sum.ogg	oneshot-drum			0.645
+drums/acoustic/kick/bdrumnew-hit-v3-rr1-sum.ogg	oneshot-drum			0.844
+drums/acoustic/kick/bdrumnew-hit-v3-rr2-sum.ogg	oneshot-drum			0.799
+drums/acoustic/snare/snare2-hitns-v2-rr1-mid.ogg	oneshot-drum			0.318
+drums/acoustic/snare/snare2-hitns-v4-rr1-mid.ogg	oneshot-drum			0.588
+drums/acoustic/snare/snare2-hitns-v6-rr1-mid.ogg	oneshot-drum			0.625
+drums/acoustic/tom/tomh-hitm-v3-rr1-mid.ogg	oneshot-drum			0.721
+drums/perc/bongo/bongoh-hit1-v2-rr1-mid.ogg	oneshot-drum			0.252
+drums/perc/bongo/bongoh-hitmuted1-v2-rr1-mid.ogg	oneshot-drum			0.4
+drums/perc/claves/claves1-hit-v1-rr1-mid.ogg	oneshot-drum			0.066
+drums/perc/conga/conga-hitfm-v2-rr1-sum.ogg	oneshot-drum			0.635
+drums/perc/conga/conga-hitn-v2-rr1-sum.ogg	oneshot-drum			0.49
+drums/perc/cowbell/cowbell1-hit-v3-rr1-mid.ogg	oneshot-drum			0.223
+drums/perc/cowbell/cowbell1-muted-v3-rr1-mid.ogg	oneshot-drum			0.335
+drums/perc/shaker/mid-shakerdouble-down-rr1.ogg	oneshot-drum			0.241
+drums/perc/shaker/mid-shakerdouble-up-rr1.ogg	oneshot-drum			0.111
+drums/perc/tambourine/tamb1-hit-v2-rr1-mid.ogg	oneshot-drum			0.338
+drums/perc/tambourine/tamb1-shake-rr1-mid.ogg	oneshot-drum			0.179
+drums/perc/woodblock/wood-click-f-rr1.ogg	oneshot-drum			0.273
+drums/tr808/808-bd-bd0050.ogg	oneshot-drum			0.827
+drums/tr808/808-bd-bd2550.ogg	oneshot-drum			1.067
+drums/tr808/808-bd-bd5050.ogg	oneshot-drum			1.407
+drums/tr808/808-bd-bd7575.ogg	oneshot-drum			1.779
+drums/tr808/808-cb-cb.ogg	oneshot-drum			0.458
+drums/tr808/808-ch-ch.ogg	oneshot-drum			0.076
+drums/tr808/808-cl-cl.ogg	oneshot-drum			0.034
+drums/tr808/808-cp-cp.ogg	oneshot-drum			0.725
+drums/tr808/808-cy-cy5050.ogg	oneshot-drum			2.047
+drums/tr808/808-hc-hc50.ogg	oneshot-drum			0.207
+drums/tr808/808-ht-ht50.ogg	oneshot-drum			0.286
+drums/tr808/808-lc-lc50.ogg	oneshot-drum			0.469
+drums/tr808/808-lt-lt50.ogg	oneshot-drum			0.53
+drums/tr808/808-ma-ma.ogg	oneshot-drum			0.029
+drums/tr808/808-mt-mt50.ogg	oneshot-drum			0.355
+drums/tr808/808-oh-oh10.ogg	oneshot-drum			0.587
+drums/tr808/808-oh-oh50.ogg	oneshot-drum			0.36
+drums/tr808/808-rs-rs.ogg	oneshot-drum			0.013
+drums/tr808/808-sd-sd0075.ogg	oneshot-drum			0.188
+drums/tr808/808-sd-sd2525.ogg	oneshot-drum			0.15
+drums/tr808/808-sd-sd5050.ogg	oneshot-drum			0.156
+fx/downlifters/noise-down-2s.ogg	downlifter			2.0
+fx/downlifters/noise-down-4s.ogg	downlifter			4.0
+fx/downlifters/noise-down-8s.ogg	downlifter			8.0
+fx/impacts/boom-1.5s.ogg	impact			1.5
+fx/impacts/boom-3.0s.ogg	impact			3.0
+fx/impacts/cymbal-crash1-ff2.ogg	impact			5.0
+fx/impacts/cymbal-crash1-ff3.ogg	impact			5.0
+fx/risers/noise-up-2s.ogg	riser			2.0
+fx/risers/noise-up-4s.ogg	riser			4.0
+fx/risers/noise-up-8s.ogg	riser			8.0
+fx/risers/suscymb1-cresc-2s.ogg	riser			8.0
+fx/risers/suscymb1-cresc-4s.ogg	riser			8.0
+fx/risers/suscymb1-cresc-7-5s.ogg	riser			8.0
+keys/clavisynth/clavisynth-c0-vl2.ogg	oneshot-pitched	C0		4.0
+keys/clavisynth/clavisynth-c1-vl2.ogg	oneshot-pitched	C1		4.0
+keys/clavisynth/clavisynth-c2-vl2.ogg	oneshot-pitched	C2		3.713
+keys/clavisynth/clavisynth-c3-vl2.ogg	oneshot-pitched	C3		1.853
+keys/clavisynth/clavisynth-c4-vl2.ogg	oneshot-pitched	C4		0.892
+keys/clavisynth/clavisynth-c5-vl2.ogg	oneshot-pitched	C5		0.404
+keys/clavisynth/clavisynth-c6-vl2.ogg	oneshot-pitched	C6		0.168
+keys/clavisynth/clavisynth-e0-vl2.ogg	oneshot-pitched	E0		4.0
+keys/clavisynth/clavisynth-e1-vl2.ogg	oneshot-pitched	E1		4.0
+keys/clavisynth/clavisynth-e2-vl2.ogg	oneshot-pitched	E2		2.658
+keys/clavisynth/clavisynth-e3-vl2.ogg	oneshot-pitched	E3		1.314
+keys/clavisynth/clavisynth-e4-vl2.ogg	oneshot-pitched	E4		0.618
+keys/clavisynth/clavisynth-e5-vl2.ogg	oneshot-pitched	E5		0.275
+keys/clavisynth/clavisynth-g#0-vl2.ogg	oneshot-pitched	G#0		4.0
+keys/clavisynth/clavisynth-g#1-vl2.ogg	oneshot-pitched	G#1		4.0
+keys/clavisynth/clavisynth-g#2-vl2.ogg	oneshot-pitched	G#2		2.321
+keys/clavisynth/clavisynth-g#3-vl2.ogg	oneshot-pitched	G#3		1.121
+keys/clavisynth/clavisynth-g#4-vl2.ogg	oneshot-pitched	G#4		0.538
+keys/clavisynth/clavisynth-g#5-vl2.ogg	oneshot-pitched	G#5		0.231
+keys/fm-piano/fmpiano-c0-vl2.ogg	oneshot-pitched	C0		4.0
+keys/fm-piano/fmpiano-c1-vl2.ogg	oneshot-pitched	C1		4.0
+keys/fm-piano/fmpiano-c2-vl2.ogg	oneshot-pitched	C2		4.0
+keys/fm-piano/fmpiano-c3-vl2.ogg	oneshot-pitched	C3		4.0
+keys/fm-piano/fmpiano-c4-vl2.ogg	oneshot-pitched	C4		4.0
+keys/fm-piano/fmpiano-c5-vl2.ogg	oneshot-pitched	C5		3.791
+keys/fm-piano/fmpiano-c6-vl2.ogg	oneshot-pitched	C6		2.696
+keys/fm-piano/fmpiano-c7-vl2.ogg	oneshot-pitched	C7		1.883
+keys/fm-piano/fmpiano-e0-vl2.ogg	oneshot-pitched	E0		4.0
+keys/fm-piano/fmpiano-e1-vl2.ogg	oneshot-pitched	E1		4.0
+keys/fm-piano/fmpiano-e2-vl2.ogg	oneshot-pitched	E2		4.0
+keys/fm-piano/fmpiano-e3-vl2.ogg	oneshot-pitched	E3		4.0
+keys/fm-piano/fmpiano-e4-vl2.ogg	oneshot-pitched	E4		4.0
+keys/fm-piano/fmpiano-e5-vl2.ogg	oneshot-pitched	E5		3.175
+keys/fm-piano/fmpiano-e6-vl2.ogg	oneshot-pitched	E6		2.343
+keys/fm-piano/fmpiano-g#0-vl2.ogg	oneshot-pitched	G#0		4.0
+keys/fm-piano/fmpiano-g#1-vl2.ogg	oneshot-pitched	G#1		4.0
+keys/fm-piano/fmpiano-g#2-vl2.ogg	oneshot-pitched	G#2		4.0
+keys/fm-piano/fmpiano-g#3-vl2.ogg	oneshot-pitched	G#3		4.0
+keys/fm-piano/fmpiano-g#4-vl2.ogg	oneshot-pitched	G#4		3.805
+keys/fm-piano/fmpiano-g#5-vl2.ogg	oneshot-pitched	G#5		2.699
+keys/fm-piano/fmpiano-g#6-vl2.ogg	oneshot-pitched	G#6		1.883
+keys/marimba/marimba-hit-outrigger-b2-loud-01.ogg	oneshot-pitched	B2		1.985
+keys/marimba/marimba-hit-outrigger-b2-med-01.ogg	oneshot-pitched	B2		1.362
+keys/marimba/marimba-hit-outrigger-b2-soft-01.ogg	oneshot-pitched	B2		0.503
+keys/marimba/marimba-hit-outrigger-b4-loud-01.ogg	oneshot-pitched	B4		0.657
+keys/marimba/marimba-hit-outrigger-b4-med-01.ogg	oneshot-pitched	B4		0.444
+keys/marimba/marimba-hit-outrigger-b4-soft-01.ogg	oneshot-pitched	B4		0.164
+keys/marimba/marimba-hit-outrigger-c2-loud-01.ogg	oneshot-pitched	C2		3.294
+keys/marimba/marimba-hit-outrigger-c2-med-01.ogg	oneshot-pitched	C2		2.056
+keys/marimba/marimba-hit-outrigger-c2-soft-01.ogg	oneshot-pitched	C2		0.62
+keys/marimba/marimba-hit-outrigger-c4-loud-01.ogg	oneshot-pitched	C4		1.231
+keys/marimba/marimba-hit-outrigger-c4-med-01.ogg	oneshot-pitched	C4		0.911
+keys/marimba/marimba-hit-outrigger-c4-soft-01.ogg	oneshot-pitched	C4		0.459
+keys/vibes/vibes-hard-a2-v2-rr1-main.ogg	oneshot-pitched	A2		3.524
+keys/vibes/vibes-hard-a4-v2-rr1-main.ogg	oneshot-pitched	A4		4.0
+keys/vibes/vibes-hard-b3-v2-rr1-main.ogg	oneshot-pitched	B3		4.0
+keys/vibes/vibes-hard-c3-v2-rr1-main.ogg	oneshot-pitched	C3		4.0
+keys/vibes/vibes-hard-c5-v2-rr1-main.ogg	oneshot-pitched	C5		3.168
+keys/vibes/vibes-hard-d4-v2-rr1-main.ogg	oneshot-pitched	D4		4.0
+keys/vibes/vibes-hard-e3-v2-rr1-main.ogg	oneshot-pitched	E3		4.0
+keys/vibes/vibes-hard-e5-v2-rr1-main.ogg	oneshot-pitched	E5		3.666
+keys/vibes/vibes-hard-f2-v2-rr1-main.ogg	oneshot-pitched	F2		0.678
+keys/vibes/vibes-hard-f4-v2-rr1-main.ogg	oneshot-pitched	F4		4.0
+keys/vibes/vibes-hard-g3-v2-rr1-main.ogg	oneshot-pitched	G3		4.0
+loops/drums/breakbeat-100bpm.ogg	loop-drum		100	9.6
+loops/drums/breakbeat-124bpm.ogg	loop-drum		124	7.742
+loops/drums/dembow-100bpm.ogg	loop-drum		100	9.6
+loops/drums/dembow-124bpm.ogg	loop-drum		124	7.742
+loops/drums/four-floor-100bpm.ogg	loop-drum		100	9.6
+loops/drums/four-floor-124bpm.ogg	loop-drum		124	7.742
+loops/drums/hiphop-100bpm.ogg	loop-drum		100	9.6
+loops/drums/hiphop-124bpm.ogg	loop-drum		124	7.742
+loops/drums/house-offbeat-100bpm.ogg	loop-drum		100	9.6
+loops/drums/house-offbeat-124bpm.ogg	loop-drum		124	7.742
+loops/drums/trap-half-100bpm.ogg	loop-drum		100	9.6
+loops/drums/trap-half-124bpm.ogg	loop-drum		124	7.742

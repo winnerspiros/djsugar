@@ -218,6 +218,9 @@ struct Player {
     /// The frequency factor of its key (1 as recorded), and the stretcher it plays through for it, if any.
     transpose: f64,
     shift: Option<usize>,
+    /// A sequenced hit's speed for its pitch and its gain (1 when played by hand).
+    note: f64,
+    velocity: f32,
     position: ControlHandle,
     /// The position last written, so one a mapping sets is seen as a seek.
     shown: f64,
@@ -399,6 +402,13 @@ impl Player {
     fn start(&mut self) {
         self.cut();
         self.playing = self.sample.is_some();
+        (self.note, self.velocity) = (1.0, 1.0);
+    }
+
+    /// Starts as a sequenced step: faster or slower for its pitch, at its velocity.
+    fn strike(&mut self, speed: f32, gain: f32) {
+        self.start();
+        (self.note, self.velocity) = (f64::from(speed), gain);
     }
 
     /// Plays from `at`, or moves there and stops.
@@ -636,6 +646,8 @@ impl Samplers {
                     speed: 1.0,
                     transpose: 1.0,
                     shift: None,
+                    note: 1.0,
+                    velocity: 1.0,
                     position: reg.create(g, "playposition", 0.0, 0.0, 1.0, Behavior::Linear),
                     shown: 0.0,
                     samples,
@@ -816,8 +828,8 @@ impl Samplers {
         let mut sum = [0.0f32; 2];
         let mut send = [0.0f32; 2];
         let mut cue = [0.0f32; 2];
-        while let Some(&(_, k)) = self.seq.hits().get(self.hit).filter(|h| h.0 <= self.frame) {
-            self.players[crate::pad_seq::FIRST_SLOT + k].start();
+        while let Some(&h) = self.seq.hits().get(self.hit).filter(|h| h.frame <= self.frame) {
+            self.players[crate::pad_seq::FIRST_SLOT + h.pad].strike(h.speed, h.gain);
             self.hit += 1;
         }
         self.frame += 1;
@@ -830,7 +842,8 @@ impl Samplers {
                 continue;
             }
             p.gain += (p.target - p.gain) * self.glide;
-            let gain = p.gain;
+            let gain = p.gain * p.velocity;
+            let speed = p.speed * p.note;
             let pfl = p.pfl.get_bool();
             let mut out = [0.0f32; 2];
             if let Some((s, pos, left)) = &mut p.tail {
@@ -858,7 +871,7 @@ impl Samplers {
                 if let Some(sh) = p.shift.filter(|_| p.playing).and_then(|k| self.shifts.get_mut(k)) {
                     if sh.at == SHIFT_CHUNK {
                         let looping = p.moves.region().or(p.looping().then_some((0.0, len)));
-                        sh.stretch.render(&**s, p.pos, p.speed, 1.0, p.transpose, looping, &mut sh.out);
+                        sh.stretch.render(&**s, p.pos, speed, 1.0, p.transpose, looping, &mut sh.out);
                         sh.at = 0;
                     }
                     let v = sh.out[sh.at];
@@ -872,10 +885,10 @@ impl Samplers {
                     out[1] += (a[1] + (b[1] - a[1]) * t) * gain;
                 }
                 if p.playing {
-                    p.pos += p.speed;
+                    p.pos += speed;
                     if let Some((a, b)) = p.moves.region() {
                         let span = b.min(len) - a;
-                        if span > 0.0 && (p.pos >= a + span || (p.speed < 0.0 && p.pos < a)) {
+                        if span > 0.0 && (p.pos >= a + span || (speed < 0.0 && p.pos < a)) {
                             p.pos = a + (p.pos - a).rem_euclid(span);
                         }
                     }

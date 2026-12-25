@@ -1,6 +1,6 @@
-//! The pad studio's sequencer `[PadSeq]`: 16 pads (`[Sampler17]`-`[Sampler32]`), 16 steps each, `padK_steps` a 16-bit
-//! mask. Timed as [`crate::groove::Clock`] (leader, Link, else `bpm`); `play`, `swing` 0-0.75, `position` (-1 stopped),
-//! `padK_tap` (written to the nearest step while `record` runs), `padK_mute`, `clear`.
+//! The pad studio's sequencer `[PadSeq]`: 16 pads (`[Sampler17]`-`[Sampler32]`), lanes of `padK_length` 16ths (1-64);
+//! `padK_steps` masks the first 16, `padK_cellN` holds a step's velocity, pitch and lateness ([`cell`]). Clocked as
+//! [`crate::groove::Clock`]: `play`, `stop_at_bar`, `swing`, `position`, `padK_tap` (recorded), `padK_mute`, `clear`.
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 
@@ -11,11 +11,119 @@ pub const PADS: usize = 16;
 /// The sampler slot pad 0 plays; the decks' pads have the ones before it.
 pub const FIRST_SLOT: usize = 16;
 pub const GROUP: &str = "[PadSeq]";
+/// The longest lane: four bars of 16ths.
+pub const MAX_LEN: usize = 64;
 /// The most steps one buffer may start (every pad on every step of a long buffer).
 const MAX_HITS: usize = PADS * 8;
+/// Lateness is counted in 256ths of a 16th, up to half of one.
+const LATE_UNITS: f64 = 256.0;
+pub const MAX_LATE: u8 = 127;
+/// Velocity of a step set only in the mask.
+const MASK_VELOCITY: u8 = 100;
+
+/// One step as a control value: velocity 1-127 (0 is no hit), pitch -24..=24 semitones, lateness 0-127.
+pub fn cell(velocity: u8, pitch: i8, late: u8) -> f64 {
+    let v = f64::from(velocity.min(127));
+    let p = f64::from((pitch.clamp(-24, 24) + 24) as u8);
+    v + 128.0 * p + 128.0 * 64.0 * f64::from(late.min(MAX_LATE))
+}
+
+/// A step read back: (velocity, pitch, late).
+pub fn uncell(value: f64) -> (u8, i8, u8) {
+    let n = value.max(0.0) as u32;
+    ((n & 127) as u8, ((n >> 7 & 63) as i8 - 24).clamp(-24, 24), (n >> 13 & 127) as u8)
+}
+
+/// One hit the sampler starts: at `frame`, `pad`, gain 0-1 and speed for its pitch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub frame: usize,
+    pub pad: usize,
+    pub gain: f32,
+    pub speed: f32,
+}
+
+/// One step of a lane as Flow writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub at: u8,
+    pub velocity: u8,
+    pub pitch: i8,
+    pub late: u8,
+}
+
+/// What Flow (or any caller off the audio thread) asks of the pad studio; see [`apply`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum PadCommand {
+    /// Pad `pad` (0-15) gets a lane of `length` steps, replacing what it had.
+    Lane {
+        pad: usize,
+        length: usize,
+        steps: Vec<Step>,
+    },
+    /// Empties one pad's lane.
+    Clear {
+        pad: usize,
+    },
+    /// Starts on the next bar line of the beat it follows.
+    Start,
+    /// Stops at the next bar line; `now` stops at once.
+    Stop {
+        now: bool,
+    },
+    Swing(f64),
+    Mute {
+        pad: usize,
+        on: bool,
+    },
+    /// The pad's slot volume, 0-1 (the mixer's lanes may ramp it instead).
+    Volume {
+        pad: usize,
+        level: f64,
+    },
+}
+
+/// Carries out `cmd` through the named controls. Not for the audio thread: it formats names.
+pub fn apply(reg: &ControlRegistry, cmd: &PadCommand) {
+    let put = |item: &str, v: f64| {
+        if let Some(c) = reg.get(GROUP, item) {
+            c.set(v);
+        }
+    };
+    match cmd {
+        PadCommand::Lane { pad, length, steps } if *pad < PADS => {
+            let k = pad + 1;
+            put(&format!("pad{k}_steps"), 0.0);
+            put(&format!("pad{k}_length"), (*length).clamp(1, MAX_LEN) as f64);
+            let mut cells = [0.0; MAX_LEN];
+            for s in steps.iter().filter(|s| usize::from(s.at) < MAX_LEN) {
+                cells[usize::from(s.at)] = cell(s.velocity, s.pitch, s.late);
+            }
+            for (n, v) in cells.iter().enumerate() {
+                put(&format!("pad{k}_cell{}", n + 1), *v);
+            }
+        }
+        PadCommand::Clear { pad } if *pad < PADS => {
+            apply(reg, &PadCommand::Lane { pad: *pad, length: STEPS, steps: Vec::new() });
+        }
+        PadCommand::Start => put("play", 1.0),
+        PadCommand::Stop { now: true } => put("play", 0.0),
+        PadCommand::Stop { now: false } => put("stop_at_bar", 1.0),
+        PadCommand::Swing(v) => put("swing", v.clamp(0.0, 0.75)),
+        PadCommand::Mute { pad, on } if *pad < PADS => put(&format!("pad{}_mute", pad + 1), f64::from(u8::from(*on))),
+        PadCommand::Volume { pad, level } if *pad < PADS => {
+            if let Some(c) = reg.get(&crate::sampler::sampler_group(FIRST_SLOT + pad), "volume") {
+                c.set(level.clamp(0.0, 1.0));
+            }
+        }
+        _ => {}
+    }
+}
 
 struct Pad {
     steps: ControlHandle,
+    length: ControlHandle,
+    cells: Vec<ControlHandle>,
     mute: ControlHandle,
     tap: ControlHandle,
     tap_edge: Edge,
@@ -32,9 +140,15 @@ pub(crate) struct PadSeq {
     position: ControlHandle,
     clear: ControlHandle,
     clear_edge: Edge,
+    stop_bar: ControlHandle,
+    /// The beat at which an armed stop takes effect.
+    end_at: Option<f64>,
     clock: Clock,
-    /// This buffer's hits: (frame, pad), in order; never grown past what it was made with.
-    hits: Vec<(usize, usize)>,
+    /// This buffer's hits, in order of frame; never grown past what it was made with.
+    hits: Vec<Hit>,
+    /// Late hits that fall past this buffer, frames counted from its start.
+    later: Vec<Hit>,
+    frames: usize,
     /// The pads tapped this buffer, played at its first frame.
     taps: u16,
 }
@@ -45,6 +159,12 @@ impl PadSeq {
         let pads = (1..=PADS)
             .map(|k| Pad {
                 steps: reg.create(g, &format!("pad{k}_steps"), 0.0, 0.0, 65_535.0, Behavior::Free),
+                length: reg.create(g, &format!("pad{k}_length"), STEPS as f64, 1.0, MAX_LEN as f64, Behavior::Free),
+                cells: (1..=MAX_LEN)
+                    .map(|n| {
+                        reg.create(g, &format!("pad{k}_cell{n}"), 0.0, 0.0, cell(127, 24, MAX_LATE), Behavior::Free)
+                    })
+                    .collect(),
                 mute: reg.toggle(g, &format!("pad{k}_mute")),
                 tap: reg.push(g, &format!("pad{k}_tap")),
                 tap_edge: Edge::default(),
@@ -57,11 +177,15 @@ impl PadSeq {
             record: reg.toggle(g, "record"),
             bpm: reg.create(g, "bpm", crate::groove::DEFAULT_BPM, 40.0, 240.0, Behavior::Free),
             swing: reg.create(g, "swing", 0.0, 0.0, 0.75, Behavior::Linear),
-            position: reg.create(g, "position", -1.0, -1.0, (STEPS - 1) as f64, Behavior::Indicator),
+            position: reg.create(g, "position", -1.0, -1.0, (MAX_LEN - 1) as f64, Behavior::Indicator),
             clear: reg.push(g, "clear"),
             clear_edge: Edge::default(),
+            stop_bar: reg.push(g, "stop_at_bar"),
+            end_at: None,
             clock: Clock::default(),
             hits: Vec::with_capacity(MAX_HITS),
+            later: Vec::with_capacity(MAX_HITS),
+            frames: 0,
             taps: 0,
         }
     }
@@ -74,18 +198,42 @@ impl PadSeq {
     /// Works out the buffer of `frames` at `rate`: the pads to start and on which frame, read back with [`Self::hits`].
     pub(crate) fn plan(&mut self, frames: usize, rate: f64, source: Source) {
         self.hits.clear();
+        let gone = self.frames;
+        self.frames = frames;
+        let mut i = 0;
+        while i < self.later.len() {
+            let h = &mut self.later[i];
+            h.frame = h.frame.saturating_sub(gone);
+            if h.frame < frames {
+                self.hits.push(*h);
+                self.later.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
         self.taps = 0;
         if self.clear_edge.pressed(&self.clear) {
             for p in &self.pads {
                 p.steps.set(0.0);
+                for c in &p.cells {
+                    c.set(0.0);
+                }
             }
         }
         let on = self.play.get_bool();
         if on && !self.clock.running {
             self.clock.start(source);
+            self.end_at = None;
         } else if !on && self.clock.running {
-            self.clock.stop();
-            self.position.set(-1.0);
+            self.halt();
+        }
+        let stop = self.stop_bar.get_bool();
+        if stop {
+            // Taken here, so the next ask is seen too.
+            self.stop_bar.set(0.0);
+        }
+        if stop && self.clock.running {
+            self.end_at = Some((self.clock.beat / 4.0).floor() * 4.0 + 4.0);
         }
         let running = self.clock.running;
         let span = running.then(|| self.clock.advance(frames, rate, source));
@@ -106,27 +254,55 @@ impl PadSeq {
         }
         let Some(span) = span else { return };
         let swing = self.swing.get();
-        let (pads, hits) = (&mut self.pads, &mut self.hits);
+        let sixteenth = 0.25 / span.per_frame.max(1e-12);
+        let (pads, hits, later) = (&mut self.pads, &mut self.hits, &mut self.later);
         let mut last = None;
-        let start = &self.clock;
+        let (start, end_at) = (&self.clock, self.end_at);
         span.steps(frames, swing, |frame, step, beat| {
-            if !start.plays(beat) {
+            if !start.plays(beat) || end_at.is_some_and(|e| beat >= e - 1e-9) {
                 return;
             }
-            last = Some(step);
+            let abs = (beat * 4.0 + 1e-6).floor() as i64;
+            last = Some(abs);
             for (k, p) in pads.iter_mut().enumerate() {
-                if p.skip.take_if(|s| *s == step).is_some() {
+                if p.skip.take_if(|s| *s == step).is_some() || p.mute.get_bool() {
                     continue;
                 }
-                if p.mute.get_bool() || (p.steps.get() as u32) >> step & 1 == 0 || hits.len() == MAX_HITS {
+                let len = (p.length.get() as i64).clamp(1, MAX_LEN as i64);
+                let at = abs.rem_euclid(len) as usize;
+                let (mut v, pitch, late) = uncell(p.cells[at].get());
+                if v == 0 && at < STEPS && (p.steps.get() as u32) >> at & 1 == 1 {
+                    v = MASK_VELOCITY;
+                }
+                if v == 0 || hits.len() + later.len() >= MAX_HITS {
                     continue;
                 }
-                hits.push((frame, k));
+                let delay = (f64::from(late) / LATE_UNITS * sixteenth).round() as usize;
+                let speed = 2f32.powf(f32::from(pitch) / 12.0);
+                let hit = Hit { frame: frame + delay, pad: k, gain: f32::from(v) / 127.0, speed };
+                if hit.frame < frames {
+                    hits.push(hit);
+                } else {
+                    later.push(hit);
+                }
             }
         });
-        if let Some(step) = last {
-            self.position.set(step as f64);
+        hits.sort_unstable_by_key(|h| h.frame);
+        if let Some(abs) = last {
+            let longest = self.pads.iter().map(|p| (p.length.get() as i64).clamp(1, MAX_LEN as i64)).max().unwrap_or(1);
+            self.position.set(abs.rem_euclid(longest) as f64);
         }
+        if self.end_at.is_some_and(|e| self.clock.beat >= e - 1e-9) {
+            self.play.set(0.0);
+            self.halt();
+        }
+    }
+
+    fn halt(&mut self) {
+        self.clock.stop();
+        self.later.clear();
+        self.end_at = None;
+        self.position.set(-1.0);
     }
 
     /// The pads tapped this buffer, as a bit each.
@@ -134,8 +310,8 @@ impl PadSeq {
         self.taps
     }
 
-    /// This buffer's steps: (frame, pad), in order of frame.
-    pub(crate) fn hits(&self) -> &[(usize, usize)] {
+    /// This buffer's steps, in order of frame.
+    pub(crate) fn hits(&self) -> &[Hit] {
         &self.hits
     }
 }
@@ -162,7 +338,7 @@ mod tests {
         let mut heard = Vec::new();
         for b in 0..(2 * 48_000 / 512) {
             s.plan(512, RATE, own(120.0));
-            heard.extend(s.hits().iter().map(|&(f, p)| (b * 512 + f, p)));
+            heard.extend(s.hits().iter().map(|h| (b * 512 + h.frame, h.pad)));
         }
         assert_eq!(heard, vec![(0, 0), (6000, 1), (24_000, 0), (48_000, 0), (72_000, 0)]);
         assert_eq!(reg.get(GROUP, "position").unwrap().get(), 15.0);
@@ -208,5 +384,42 @@ mod tests {
         reg.get(GROUP, "clear").unwrap().set(1.0);
         s.plan(512, RATE, own(120.0));
         assert_eq!(reg.get(GROUP, "pad3_steps").unwrap().get(), 0.0);
+    }
+
+    #[test]
+    fn cells_carry_velocity_pitch_and_lateness() {
+        assert_eq!(uncell(cell(90, -7, 40)), (90, -7, 40));
+        assert_eq!(uncell(cell(127, 24, MAX_LATE)), (127, 24, MAX_LATE));
+        assert_eq!(uncell(0.0).0, 0);
+    }
+
+    #[test]
+    fn a_long_lane_plays_pitched_late_steps_and_stops_on_the_bar() {
+        let reg = ControlRegistry::new();
+        let mut s = PadSeq::new(&reg);
+        let steps =
+            vec![Step { at: 0, velocity: 127, pitch: 12, late: 0 }, Step { at: 20, velocity: 64, pitch: 0, late: 64 }];
+        apply(&reg, &PadCommand::Lane { pad: 2, length: 24, steps });
+        apply(&reg, &PadCommand::Start);
+        let mut heard = Vec::new();
+        // 120 BPM, two bars: steps 0 and 20 of the first pass, then 0 again at step 24 (frame 144000).
+        for b in 0..(4 * 48_000 / 512) {
+            s.plan(512, RATE, own(120.0));
+            heard.extend(s.hits().iter().map(|h| (b * 512 + h.frame, h.pad, h.gain, h.speed)));
+        }
+        assert_eq!(heard.len(), 3, "{heard:?}");
+        assert_eq!((heard[0].0, heard[0].1, heard[0].3), (0, 2, 2.0));
+        // Step 20 is frame 120000, a quarter of a 16th (1500 frames) late.
+        assert_eq!(heard[1].0, 121_500);
+        assert!((heard[1].2 - 64.0 / 127.0).abs() < 1e-6);
+        assert_eq!(heard[2].0, 144_000);
+        apply(&reg, &PadCommand::Stop { now: false });
+        let mut more = 0;
+        for _ in 0..(4 * 48_000 / 512) {
+            s.plan(512, RATE, own(120.0));
+            more += s.hits().len();
+        }
+        assert_eq!(reg.get(GROUP, "play").unwrap().get(), 0.0);
+        assert!(more <= 1, "stopped at the next bar line");
     }
 }

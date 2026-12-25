@@ -18,6 +18,10 @@ One-shots for the sampler pads. Every clip starts on the hit, with no dead air b
 | **Greek** (`gr/`) | fahhhhhhhhhhhhhh, faaah, applepay, m-e-o-w, greek, greece, re, malaka, opa, ti, oxi, ela, bravo, file, ne |
 | **Misc** | applause, crowd-cheer, crowd-cheer-applause, chime, heartbeat, thunder, rain-thunder, fire, phone-ring, ringtone, glass-shatter, scream, sneeze, suspense, notification, ping, tada, coin, connect, button-click, error, correct-answer, wrong-answer, wrong-buzzer, countdown, door-knock, knock, xylophone, whistle, chicken, jungle, jbl-connect-soundfishing |
 
+## Pad pack (`pack/`)
+
+A CC0 / public-domain kit for the pad studio and Flow's own parts: TR-808 and acoustic drums, percussion, sub and pluck bass every minor third (E1-C#3), FM piano, clavisynth, vibes and marimba multisamples, noise risers and downlifters (2, 4, 8 s), impacts and 4-bar drum loops at 100 and 124 BPM. `pack/index.tsv` gives each file's kind, key and tempo; `pack/LICENSES.md` the source and license of every file.
+
 ## Where the gun sounds come from
 
 | File | Source | License |
