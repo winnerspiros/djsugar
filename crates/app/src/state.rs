@@ -1635,6 +1635,9 @@ struct Tallies {
 
 pub struct State {
     control: Option<Control>,
+    /// Whether the screen is held on, as it is while a deck plays.
+    #[cfg(target_os = "android")]
+    awake: bool,
     /// The controllers plugged in.
     pub desk: Option<crate::controllers::Desk>,
     pub telemetry: Telemetry,
@@ -2193,6 +2196,8 @@ impl State {
             toast: None,
             hearing: None,
             tour: None,
+            #[cfg(target_os = "android")]
+            awake: false,
             mini: false,
             last_msgs: Default::default(),
             pausing: None,
@@ -2981,6 +2986,11 @@ impl State {
             let decks = self.telemetry.decks.iter().enumerate().filter(|(_, d)| d.playing);
             let playing: u8 = decks.fold(0, |m, (i, _)| m | 1 << i);
             djsugar_engine::background::set_playing(playing);
+            #[cfg(target_os = "android")]
+            if (playing != 0) != self.awake {
+                self.awake = playing != 0;
+                crate::android::keep_awake(self.awake);
+            }
             djsugar_engine::background::set_scratched(self.telemetry.decks.iter().any(|d| d.scratched));
             if let Some((d, slot)) = self.fx_edit {
                 self.fx_params = c.fx_params(d, slot);

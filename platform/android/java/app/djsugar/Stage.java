@@ -153,7 +153,7 @@ public class Stage extends NativeActivity {
         return out;
     }
 
-    /** Asks for the screen's quickest refresh at its own size, kept on; frames are drawn only while something moves. */
+    /** Asks for the screen's quickest refresh at its own size; frames are drawn only while something moves. */
     private void fastest() {
         android.view.Display d = getDisplay();
         android.view.Display.Mode now = d.getMode(), best = now;
@@ -163,9 +163,56 @@ public class Stage extends NativeActivity {
         }
         android.view.WindowManager.LayoutParams p = getWindow().getAttributes();
         p.preferredDisplayModeId = best.getModeId();
-        // Set once before the first frame: a flag changed later lays the window out again, at another resolution.
-        p.flags |= android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
         getWindow().setAttributes(p);
+    }
+
+    /** Holds the screen on while a deck plays, through a wake lock: a window flag would lay the window out again. */
+    private android.os.PowerManager.WakeLock awake;
+    private boolean playing, held;
+    private final android.os.Handler later = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable letGo = () -> hold(false);
+
+    /** Called by the app as decks start and stop; the screen is let go 30 s after the last stops. */
+    public void playing(boolean on) {
+        runOnUiThread(() -> {
+            playing = on;
+            later.removeCallbacks(letGo);
+            if (on) hold(true); else later.postDelayed(letGo, 30_000);
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void hold(boolean on) {
+        if (awake == null) {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+            int kind = android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK | android.os.PowerManager.ON_AFTER_RELEASE;
+            awake = pm.newWakeLock(kind, "djsugar:playing");
+            awake.setReferenceCounted(false);
+        }
+        // Four hours at most, so a missed stop never holds it for good.
+        if (on) awake.acquire(4 * 3600_000L); else if (awake.isHeld()) awake.release();
+        if (on != held) android.util.Log.i("djsugar", on ? "screen kept on while playing" : "screen let go");
+        held = on;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (playing) hold(true);
+    }
+
+    @Override
+    protected void onPause() {
+        later.removeCallbacks(letGo);
+        hold(false);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        later.removeCallbacks(letGo);
+        hold(false);
+        super.onDestroy();
     }
 
     private InputMethodManager keyboard() {

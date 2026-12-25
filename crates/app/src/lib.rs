@@ -1508,6 +1508,17 @@ pub(crate) mod android {
         });
     }
 
+    /// Tells the screen whether a deck plays: it holds the screen on through a wake lock while one does.
+    pub(crate) fn keep_awake(on: bool) {
+        use jni::objects::JValue;
+        use jni::{jni_sig, jni_str};
+        let Some(app) = APP.get() else { return };
+        stage(&app, |env, activity| {
+            env.call_method(activity, jni_str!("playing"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
+            Ok(())
+        });
+    }
+
     pub(crate) fn keyboard_off(app: &AndroidApp) {
         use jni::{jni_sig, jni_str};
         stage(app, |env, activity| {
