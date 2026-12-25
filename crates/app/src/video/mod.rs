@@ -6,6 +6,8 @@ mod bands;
 pub mod canvas;
 pub(crate) mod codecs;
 pub(crate) mod hunt;
+#[cfg(not(target_os = "android"))]
+mod hw;
 #[cfg(any(target_os = "android", test))]
 mod inplace;
 mod mask;
@@ -35,13 +37,17 @@ const START: f64 = 5.0;
 /// Lines of picture fetched first, to start at once, and then to keep.
 pub const QUICK: u32 = 360;
 pub const SHARP: u32 = 720;
-/// The most lines asked for: what the desktop's software decoder plays smoothly; a phone's hardware plays its
-/// screen's 1080 and more.
+/// The most lines asked for on Auto: a phone's hardware plays its screen's 1080 and more; a desktop 2160 when its
+/// video hardware decodes 4K in the codec asked first, else 1080, what its software decoder plays smoothly.
 #[cfg(not(target_os = "android"))]
-const MOST: u32 = 1080;
+fn auto_most() -> u32 {
+    if codecs::four_k() { 2160 } else { 1080 }
+}
 #[cfg(target_os = "android")]
-const MOST: u32 = 2160;
-/// The most lines the DJ lets be fetched (0: [`MOST`]) and whether 60 frames a second may be, from the settings.
+fn auto_most() -> u32 {
+    2160
+}
+/// The most lines the DJ lets be fetched (0: [`auto_most`]) and whether 60 frames a second may be, from the settings.
 static CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static ALLOW_60: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
@@ -51,10 +57,10 @@ pub fn limit(lines: u32, smooth: bool) {
     ALLOW_60.store(smooth, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The most lines asked for now: [`MOST`] on Auto, else the DJ's own pick, 144p to 2160p, whatever the device.
+/// The most lines asked for now: [`auto_most`] on Auto, else the DJ's own pick, 144p to 2160p, whatever the device.
 fn most() -> u32 {
     match CAP.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => MOST,
+        0 => auto_most(),
         cap => cap,
     }
 }
@@ -1313,10 +1319,17 @@ mod desk {
         })
     }
 
-    /// A video's width, height, frames a second and length, as FFprobe reads them.
-    fn probe(file: &Path) -> Option<(u32, u32, f64, Option<f64>)> {
+    /// A video's width, height, frames a second, length and codec, as FFprobe reads them.
+    fn probe(file: &Path) -> Option<(u32, u32, f64, Option<f64>, String)> {
         let out = Command::new("ffprobe")
-            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate"])
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height,avg_frame_rate,codec_name",
+            ])
             .args(["-show_entries", "format=duration", "-of", "default=noprint_wrappers=1"])
             .arg(file)
             .stderr(Stdio::null())
@@ -1333,6 +1346,7 @@ mod desk {
             get("height")?.parse().ok()?,
             rate.unwrap_or(30.0),
             get("duration")?.parse().ok(),
+            get("codec_name").unwrap_or("").to_owned(),
         ))
     }
 
@@ -1371,8 +1385,13 @@ mod desk {
         // A canvas fills its picture: nothing in it is a bar to zoom past.
         let plain = lock(link).lap.is_some();
         let mut was = std::time::Instant::now();
-        let (w, h, fps, _) = probe(file).ok_or("not a video FFprobe reads")?;
+        let (w, h, fps, _, codec) = probe(file).ok_or("not a video FFprobe reads")?;
         let (w, h) = (w & !1, h & !1);
+        // The hardware's path only for a codec and size it decodes; else FFmpeg decodes in software.
+        let hw = super::hw::hw();
+        let on = super::hw::codec_of(&codec).and_then(|c| hw.get(c)).filter(|c| c.fits(w, h)).map(|_| hw.path);
+        let accel = on.unwrap_or("none");
+        crate::log::note(&format!("decoding video/{codec}, {w}x{h} at {fps:.0} fps, {}", on.unwrap_or("in software")));
         if w < 2 || h < 2 {
             return Err("no picture".into());
         }
@@ -1394,7 +1413,7 @@ mod desk {
             trim.sought();
             mask.sought();
             let mut child = Command::new("ffmpeg")
-                .args(["-v", "error", "-hwaccel", "auto", "-ss", &format!("{start:.3}"), "-i"])
+                .args(["-v", "error", "-hwaccel", accel, "-ss", &format!("{start:.3}"), "-i"])
                 .arg(file)
                 .args(["-an", "-sn", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", pix, "-f", "rawvideo", "-"])
                 .stdin(Stdio::null())
@@ -2409,7 +2428,7 @@ mod tests {
         run(&mut videos, 3);
         assert_eq!(*asked.lock().expect("asked"), [QUICK, SHARP, SHARP], "asked again once the wait is over");
         videos.want(4320, "full screen", (false, "a test"));
-        assert_eq!(videos.want.0, MOST, "no more than the decoder here plays smoothly");
+        assert_eq!(videos.want.0, auto_most(), "no more than the decoder here plays smoothly");
         videos.clear();
         let _ = std::fs::remove_dir_all(&root);
     }

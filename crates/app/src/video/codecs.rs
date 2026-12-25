@@ -111,6 +111,15 @@ pub fn ranked() -> Vec<VideoCodec> {
         .clone()
 }
 
+/// Whether the decoder asked first is the hardware's and takes 4K, so Auto may ask for 2160 lines.
+#[cfg(not(target_os = "android"))]
+pub fn four_k() -> bool {
+    let first = ranked().first().copied();
+    first.is_some_and(|c| {
+        found().iter().any(|f| f.codec == c && f.hardware) && super::hw::hw().get(c).is_some_and(|h| h.fits(3840, 2160))
+    })
+}
+
 pub fn install() {
     sugar_net::youtube::set_video_codec_source(ranked);
 }
@@ -157,12 +166,28 @@ fn probe() -> Vec<Found> {
 fn signature() -> String {
     let v = std::process::Command::new("ffmpeg").arg("-version").output();
     let first = v.map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_owned());
-    format!("1 {}", first.unwrap_or_default())
+    format!("2 {} {:?}", first.unwrap_or_default(), super::hw::hw())
 }
 
-/// FFmpeg's own decoders, all in software: its plain AV1 one needs the graphics card, so only dav1d or aom.
+/// FFmpeg's decoders: the video hardware's where FFmpeg has its path ([`super::hw`]), else software ones (its
+/// plain AV1 one needs the graphics card, so only dav1d or aom).
 #[cfg(not(target_os = "android"))]
 fn probe() -> Vec<Found> {
+    let hw = super::hw::hw();
+    let soft = software();
+    let accels = std::process::Command::new("ffmpeg").args(["-hide_banner", "-hwaccels"]).output();
+    let accels = accels.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let reached = accels.lines().any(|l| l.trim() == hw.path);
+    ALL.into_iter()
+        .filter_map(|codec| match hw.get(codec).filter(|_| reached) {
+            Some(c) => Some(Found { codec, hardware: true, name: format!("{} {}x{}", hw.path, c.w, c.h) }),
+            None => soft.iter().find(|f| f.codec == codec).cloned(),
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "android"))]
+fn software() -> Vec<Found> {
     let out = std::process::Command::new("ffmpeg").args(["-hide_banner", "-decoders"]).output();
     let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let names: Vec<&str> = text.lines().filter_map(|l| l.split_whitespace().nth(1)).collect();
