@@ -3,7 +3,7 @@ name: Core ML
 on:
   push:
     branches: [rust]
-    paths: [scripts/coreml/**, .github/workflows/coreml.yml]
+    paths: [scripts/coreml/m8w.py, .github/workflows/coreml.yml]
   workflow_dispatch:
 concurrency:
   group: coreml
