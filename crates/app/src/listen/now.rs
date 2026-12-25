@@ -328,8 +328,14 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     if s.pressed(Target::Cycle(Opt::ListenMix)) {
         glass::film(p, chip, 13.0, 0x24, 1.0);
     }
-    mark(p, Mark::Wave, (chip.x + 15.0, chip.y + 13.0), 6.0, st.colour);
-    p.text(chip.x + 28.0, chip.y + 17.0, st, label);
+    if way == usize::from(crate::settings::LISTEN_FLOW) {
+        let t = flow_clock(s);
+        mark(p, Mark::Wave, (chip.x + 15.0, chip.y + 13.0), 6.0, flow_hue(t, -1.0));
+        flow_label(p, (chip.x + 28.0, chip.y + 17.0), st, label, t);
+    } else {
+        mark(p, Mark::Wave, (chip.x + 15.0, chip.y + 13.0), 6.0, st.colour);
+        p.text(chip.x + 28.0, chip.y + 17.0, st, label);
+    }
     touch(s, chip, Target::Cycle(Opt::ListenMix));
     // The transport, play large and white in the middle.
     let rad = if compact { 28.0 } else { 36.0 };
@@ -1665,6 +1671,58 @@ fn film_layers(p: &mut Painter, layers: &[(usize, f32)], r: Rect, radius: f32) -
         }
     }
     drawn
+}
+
+/// Seconds the Flow label has moved: still at 0 while nothing plays (the player idle, no frames asked for)
+/// and with Reduce motion on, where it shows a still rainbow.
+fn flow_clock(s: &State) -> f32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(crate::clock::now);
+    let moving = !s.settings.on(Opt::Calm) && s.telemetry.decks.iter().any(|d| d.playing);
+    if moving { crate::clock::elapsed(start).as_secs_f32() } else { 0.0 }
+}
+
+/// A soft colour of the rainbow for letter `n` at `t` seconds, light enough for the dark glass.
+fn flow_hue(t: f32, n: f32) -> u32 {
+    let h = (n * 0.09 - t * 0.12).rem_euclid(1.0) * 6.0;
+    let (s, l) = (0.55f32, 0.74f32);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let byte = |v: f32| (((v + l - c * 0.5) * 255.0).round() as u32).min(255);
+    rgb(byte(r) << 16 | byte(g) << 8 | byte(b))
+}
+
+/// The Flow label drawn a letter at a time, each riding a small wave and its own colour. Where each letter
+/// starts is measured once per size; drawing takes no allocation.
+fn flow_label(p: &mut Painter, (x, y): (f32, f32), st: Style, label: &str, t: f32) {
+    const MOST: usize = 12;
+    thread_local! {
+        static AT: std::cell::Cell<(u32, [f32; MOST])> = const { std::cell::Cell::new((0, [0.0; MOST])) };
+    }
+    let (px, mut at) = AT.get();
+    if px != st.px.to_bits() {
+        let mut ends = label.char_indices().map(|(i, _)| i);
+        for slot in &mut at {
+            *slot = ends.next().map_or(0.0, |i| p.text_width(st, &label[..i]));
+        }
+        AT.set((st.px.to_bits(), at));
+    }
+    for (n, (i, c)) in label.char_indices().enumerate() {
+        let glyph = &label[i..i + c.len_utf8()];
+        let Some(&dx) = at.get(n) else {
+            break;
+        };
+        let rise = (std::f32::consts::TAU * (t / 1.2) - n as f32 * 0.7).sin() * 1.75;
+        p.text(x + dx, y - rise, Style { colour: flow_hue(t, n as f32), ..st }, glyph);
+    }
 }
 
 #[cfg(test)]
