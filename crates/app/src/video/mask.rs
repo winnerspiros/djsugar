@@ -1,13 +1,18 @@
 //! A mask over a video's black bars that follows them frame by frame, beside the slow cut of bands.rs: the
 //! picture inside them is zoomed to fill its box, gliding as they come and go.
 
-use super::bands::{SCENE, middle, side};
+use super::bands::{Luma, Planes, SCENE, middle, side};
 use super::planes::Layout;
 
 /// Frames in a row that must show the same bars before the mask goes after them.
 const AGREE: u32 = 2;
-/// Time the mask takes to open or close all the way, in ms: the picture zooms over it, so a glide, not a pop.
+/// Time the mask takes to open over bars all the way, in ms: the picture zooms over it, so a glide, not a pop.
 const EASE: f32 = 400.0;
+/// Time it takes to let go of them, in ms: picture growing into a bar is shown almost at once, still gliding.
+const LET_GO: f32 = 150.0;
+/// Time the bars must hold still before they are looked for less often, in ms.
+#[cfg(any(target_os = "android", test))]
+pub const CALM: f32 = 1000.0;
 /// The least time between two lines in the log about the mask, in ms.
 const QUIET: f32 = 3000.0;
 /// A side darker than the rest over less than this share is the edge of the picture, not a bar: zooming past a
@@ -27,6 +32,10 @@ pub struct Mask {
     size: (u32, u32),
     told: [u32; 4],
     since: f32,
+    /// How long the bars have held still, in ms: no new goal, no glide, no cut of scene.
+    calm: f32,
+    /// Moved to another cut: its middle is of other places, so no cut of scene is read in it once.
+    rebased: bool,
 }
 
 impl Mask {
@@ -42,14 +51,54 @@ impl Mask {
             size: (0, 0),
             told: [0; 4],
             since: QUIET,
+            calm: 0.0,
+            rebased: false,
         }
     }
 
     /// Looks at one frame handed to the screen `ms` after the one before; gives top, foot, left, right.
     pub fn look(&mut self, raw: &[u8], l: &Layout, black: u8, ms: f32) -> [f32; 4] {
+        self.follow(&Planes(raw, l), black, ms)
+    }
+
+    /// How long the bars have held still, in ms.
+    #[cfg(any(target_os = "android", test))]
+    pub fn calm(&self) -> f32 {
+        self.calm
+    }
+
+    /// A jump of the picture: the bars are looked at closely again.
+    pub fn sought(&mut self) {
+        self.calm = 0.0;
+    }
+
+    /// The picture is cut anew from `from` to `to` (corner and size, in the frame): the mask is kept over the same
+    /// rows and columns of the frame, so the picture does not jump.
+    #[cfg(any(target_os = "android", test))]
+    pub fn moved(&mut self, from: [u32; 4], to: [u32; 4]) -> [f32; 4] {
+        let [x0, y0, w0, h0] = from.map(|v| v as f32);
+        let [x1, y1, w1, h1] = to.map(|v| v as f32);
+        let move_by = |m: [f32; 4]| {
+            let share = |v: f32, len: f32| (v / len.max(1.0)).clamp(0.0, 0.49);
+            [
+                share(y0 + m[0] * h0 - y1, h1),
+                share(y1 + h1 - (y0 + h0 - m[1] * h0), h1),
+                share(x0 + m[2] * w0 - x1, w1),
+                share(x1 + w1 - (x0 + w0 - m[3] * w0), w1),
+            ]
+        };
+        (self.shown, self.goal, self.seen) = (move_by(self.shown), move_by(self.goal), move_by(self.seen));
+        self.span = std::array::from_fn(|i| (self.goal[i] - self.shown[i]).abs());
+        (self.size, self.calm, self.rebased) = ((to[2], to[3]), 0.0, true);
+        self.shown
+    }
+
+    /// As `look`, of any picture's brightness: from its planes, or read by the GPU.
+    pub(super) fn follow(&mut self, p: &impl Luma, black: u8, ms: f32) -> [f32; 4] {
         let sides = [(true, false), (true, true), (false, false), (false, true)]
-            .map(|(across, end)| side(raw, l, across, end, black));
-        let lens = [l.height, l.height, l.width, l.width];
+            .map(|(across, end)| side(p, across, end, black));
+        let (w, h) = p.size();
+        let lens = [h, h, w, w];
         // Picture at the very edge is no bar for sure, and so is a bar the picture plainly begins after; a side
         // dark further in (a dark scene, a fade) says nothing, and keeps what was seen before, so the mask does
         // not let go of the bars at every dark moment and take them again after it.
@@ -67,22 +116,28 @@ impl Mask {
         if (now[2] == 0.0) != (now[3] == 0.0) {
             (now[2], now[3]) = (0.0, 0.0);
         }
-        let mid = middle(raw, l);
+        let mid = middle(p);
         // The first frame has no mask on screen to ease from: a stream started anew (a sharper picture fading in
         // over the one playing) is zoomed past its bars at once, as the one beneath does. So is a frame cut
         // anew by the bands found (bands.rs): the picture jumps with it anyway.
-        let resized = self.size != (l.width, l.height);
-        self.size = (l.width, l.height);
-        let cut = resized || self.mid.is_none_or(|m| m.abs_diff(mid) >= SCENE);
+        let resized = self.size != (w, h);
+        self.size = (w, h);
+        let rebased = std::mem::take(&mut self.rebased);
+        let cut = resized || (!rebased && self.mid.is_none_or(|m| m.abs_diff(mid) >= SCENE));
         self.mid = Some(mid);
         self.agreed = if now == self.seen { self.agreed + 1 } else { 1 };
         self.seen = now;
-        if (self.agreed >= AGREE || cut) && now != self.goal {
+        // Picture where the mask is goes free at once; a new bar must be seen twice, so a dark frame is not one.
+        let freed = (0..4).any(|i| now[i] < self.goal[i]);
+        if (self.agreed >= AGREE || cut || freed) && now != self.goal {
             self.goal = now;
             self.span = std::array::from_fn(|i| (now[i] - self.shown[i]).abs());
         }
+        let still = !cut && self.goal == self.shown;
+        self.calm = if still { self.calm + ms } else { 0.0 };
         for i in 0..4 {
-            let step = if cut { 1.0 } else { self.span[i] * ms / EASE };
+            let ease = if self.goal[i] < self.shown[i] { LET_GO } else { EASE };
+            let step = if cut { 1.0 } else { self.span[i] * ms / ease };
             let d = self.goal[i] - self.shown[i];
             self.shown[i] += d.clamp(-step, step);
         }

@@ -170,6 +170,8 @@ pub struct HardwareFrame {
     pub size: (u32, u32),
     pub origin: (u32, u32),
     pub hold: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    /// The lines its black bars are looked for on, read by the GPU when asked.
+    pub look: Option<crate::look::Look>,
 }
 
 #[allow(unsafe_code, reason = "a hardware buffer is reference counted and may be used from any thread")]

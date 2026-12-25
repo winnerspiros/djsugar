@@ -6,6 +6,8 @@ mod bands;
 pub mod canvas;
 pub(crate) mod codecs;
 pub(crate) mod hunt;
+#[cfg(any(target_os = "android", test))]
+mod inplace;
 mod mask;
 mod planes;
 pub mod stream;
@@ -1322,6 +1324,7 @@ mod desk {
             }
             let start = target.max(0.0);
             trim.sought();
+            mask.sought();
             let mut child = Command::new("ffmpeg")
                 .args(["-v", "error", "-hwaccel", "auto", "-ss", &format!("{start:.3}"), "-i"])
                 .arg(file)
@@ -1451,8 +1454,13 @@ mod droid {
             (f.width, f.height, f.sample, f.low) = ((c.right - c.left) as u32, (c.bottom - c.top) as u32, 1, false);
             f.luma.clear();
             f.chroma.clear();
-            f.hardware =
-                Some(sugar_ui::HardwareFrame { buffer: ptr, size: (d.width, d.height), origin, hold: self.clone() });
+            f.hardware = Some(sugar_ui::HardwareFrame {
+                buffer: ptr,
+                size: (d.width, d.height),
+                origin,
+                hold: self.clone(),
+                look: None,
+            });
             Ok(())
         }
     }
@@ -1742,6 +1750,8 @@ mod droid {
         // A canvas fills its picture: nothing in it is a bar to zoom past.
         let plain = lock(link).lap.is_some();
         let mut was = std::time::Instant::now();
+        // Pictures read in place are looked at for bars by the GPU; a canvas's are not looked at.
+        let mut inplace = (reader.is_some() && !plain).then(|| super::inplace::InPlace::new(trim, Instant::now()));
         let mut ended = false;
         let mut n = Counts::default();
         let begun = std::time::Instant::now();
@@ -1792,6 +1802,7 @@ mod droid {
             if chase.seek(target, begun.elapsed().as_secs_f64()) {
                 x.seek(target);
                 trim.sought();
+                mask.sought();
                 if n.queued > 0 {
                     codec.flush().map_err(|e| e.to_string())?;
                 }
@@ -1855,6 +1866,12 @@ mod droid {
                                 f.bars = [0.0; 4];
                                 image.fill(f)?;
                                 f.colours = colours;
+                                if let (Some(h), Some(p)) = (f.hardware.as_mut(), inplace.as_mut()) {
+                                    let whole = [h.origin.0, h.origin.1, f.width, f.height];
+                                    let (r, bars, look) = p.frame((&mut *trim, &mut mask), whole, full, Instant::now());
+                                    (h.origin, f.width, f.height, f.bars, h.look) =
+                                        ((r[0], r[1]), r[2], r[3], bars, look);
+                                }
                                 Ok(())
                             })
                         }),

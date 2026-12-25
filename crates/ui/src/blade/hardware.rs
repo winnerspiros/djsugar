@@ -4,8 +4,9 @@
 
 use blade_graphics as gpu;
 
-use super::{Gone, open, shader};
+use super::{FRAMES, Gone, Image, open, shader};
 use crate::HardwareFrame;
+use crate::look::{self, Look, WIDE};
 
 /// Imports kept, most recently used first: each of the two video layers's ImageReader cycles 5 buffers, and each held
 /// import pins a whole decoded picture, so a recycled buffer's stale import is let go at once.
@@ -43,11 +44,55 @@ impl gpu::ShaderData for Framed {
     }
 }
 
-/// A kind of buffer, its sampler and the pipeline made with it.
+/// What `look_frame` reads.
+#[derive(Clone, Copy)]
+struct Looking {
+    frame: gpu::TextureView,
+    place: [f32; 4],
+    look: [[f32; 4]; 3],
+}
+
+fn looking_layout(sampler: gpu::Sampler) -> gpu::ShaderDataLayout {
+    gpu::ShaderDataLayout {
+        bindings: vec![
+            ("frame", gpu::ShaderBinding::YcbcrTexture { sampler }),
+            ("place", gpu::ShaderBinding::Plain { size: 16 }),
+            ("look", gpu::ShaderBinding::Plain { size: 48 }),
+        ],
+    }
+}
+
+impl gpu::ShaderData for Looking {
+    fn layout() -> gpu::ShaderDataLayout {
+        unreachable!("the layout holds the pipeline's own sampler: see `looking_layout`")
+    }
+
+    fn fill(&self, mut ctx: gpu::PipelineContext) {
+        use gpu::ShaderBindable as _;
+        self.frame.bind_to(&mut ctx, 0);
+        self.place.bind_to(&mut ctx, 1);
+        self.look.bind_to(&mut ctx, 2);
+    }
+}
+
+/// A kind of buffer, its sampler and the pipelines made with it: to colours, and to the lines bars are found on.
 struct Kind {
     format: gpu::HardwareBufferFormat,
     sampler: gpu::YcbcrSampler,
     pipeline: gpu::RenderPipeline,
+    looking: gpu::RenderPipeline,
+}
+
+/// A layer's lines as the GPU writes them, and a buffer for each frame in flight that they are copied into, read
+/// once that frame's fence has passed anyway: nothing waits on them.
+#[derive(Default)]
+struct Lines {
+    target: Option<Image>,
+    fresh: bool,
+    /// Asked for with the picture last taken, and not yet drawn.
+    due: bool,
+    ring: [Option<(gpu::Buffer, usize)>; FRAMES],
+    sent: [Option<(Look, usize)>; FRAMES],
 }
 
 /// A buffer of the decoder's, by its address, imported.
@@ -65,6 +110,9 @@ pub(super) struct Hardware {
     /// Each layer's picture, kept while shown: the room for it may be made anew, and it turned to colours again.
     held: [Option<HardwareFrame>; 2],
     uploads: u64,
+    lines: [Lines; 2],
+    /// The frame in flight drawn now.
+    slot: usize,
 }
 
 impl Hardware {
@@ -80,6 +128,10 @@ impl Hardware {
         let buffer = f.buffer.as_ptr() as usize;
         let known = self.imports.iter().any(|i| i.buffer == buffer);
         let read = known || self.import(context, &f, colours);
+        if read && let Some(l) = &f.look {
+            self.room(context, gone, layer, look::rows(l.whole, l.cut));
+        }
+        self.lines[layer].due = read && f.look.is_some();
         let old = std::mem::replace(&mut self.held[layer], read.then_some(f));
         gone.frames.extend(old);
         let (uploads, held) = (self.uploads, self.held.clone());
@@ -97,6 +149,70 @@ impl Hardware {
         self.imports = keep.collect();
         gone.imports.extend(unused.map(|i| i.image));
         read
+    }
+
+    /// Makes `layer`'s target and buffers hold `rows` rows at least, letting the smaller go once unread.
+    fn room(&mut self, context: &gpu::Context, gone: &mut Gone, layer: usize, rows: usize) {
+        let l = &mut self.lines[layer];
+        if l.target.as_ref().is_none_or(|t| (t.height as usize) < rows) {
+            let usage = gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY;
+            let size = (WIDE as u32, rows as u32, 1);
+            let image = Image::new(context, gpu::TextureFormat::R8Unorm, size, gpu::ViewDimension::D2, usage);
+            gone.extend(l.target.replace(image));
+            l.fresh = true;
+        }
+        for b in &mut l.ring {
+            if b.as_ref().is_none_or(|(_, r)| *r < rows) {
+                let size = (rows * WIDE) as u64;
+                let made =
+                    context.create_buffer(gpu::BufferDesc { name: "lines", size, memory: gpu::Memory::Download });
+                gone.buffers.extend(b.replace((made, rows)).map(|(b, _)| b));
+                // Lines on their way into the buffer let go are not read from the new one.
+                l.sent = Default::default();
+            }
+        }
+    }
+
+    /// Hands back the lines read in frame `slot` when it was last drawn, now that its fence has passed.
+    pub(super) fn harvest(&mut self, slot: usize) {
+        self.slot = slot;
+        for l in &mut self.lines {
+            let (Some((look, rows)), Some((buffer, _))) = (l.sent[slot].take(), &l.ring[slot]) else { continue };
+            #[allow(unsafe_code, reason = "reading memory the GPU copied a picture's lines into")]
+            // SAFETY: the buffer holds `rows` rows, written by a copy the wait for this slot's fence saw finished.
+            let bytes = unsafe { std::slice::from_raw_parts(buffer.data(), rows * WIDE) };
+            look.to.put(look.whole, look.cut, bytes);
+        }
+    }
+
+    /// Reads the lines `layer`'s picture asked for into the slot's buffer, if it asked: one pass of a few texels
+    /// for each line, then a copy of them.
+    fn look(&mut self, encoder: &mut gpu::CommandEncoder, layer: usize, import: usize, place: [f32; 4]) {
+        let (slot, l) = (self.slot, &mut self.lines[layer]);
+        if !std::mem::take(&mut l.due) {
+            return;
+        }
+        let fresh = std::mem::take(&mut l.fresh);
+        let (Some(f), Some(target), Some((buffer, _))) = (&self.held[layer], &l.target, &l.ring[slot]) else { return };
+        let Some(look) = &f.look else { return };
+        if fresh {
+            encoder.init_texture(target.texture);
+        }
+        let rows = look::rows(look.whole, look.cut);
+        let rect = |r: look::Rect| r.map(|v| v as f32);
+        let mut at = [rect(look.whole), look.cut.map_or([0.0; 4], rect), [0.0; 4]];
+        at[2][0] = rows as f32;
+        let import = &self.imports[import];
+        {
+            let clear = gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack);
+            let mut pass = open(encoder, "looking", target.view, clear);
+            let mut pc = pass.with(&self.kinds[import.kind].looking);
+            pc.bind(0, &Looking { frame: import.image.view, place, look: at });
+            pc.draw(0, 3, 0, 1);
+        }
+        let extent = gpu::Extent { width: WIDE as u32, height: rows as u32, depth: 1 };
+        encoder.transfer("lines").copy_texture_to_buffer(target.texture.into(), (*buffer).into(), WIDE as u32, extent);
+        l.sent[slot] = Some((look.clone(), rows));
     }
 
     fn import(&mut self, context: &gpu::Context, f: &HardwareFrame, colours: gpu::TextureFormat) -> bool {
@@ -123,7 +239,19 @@ impl Hardware {
                     color_targets: &[colours.into()],
                     multisample_state: Default::default(),
                 });
-                self.kinds.push(Kind { format, sampler, pipeline });
+                let fs = gpu::ShaderFunction { shader: &film, entry_point: "look_frame", constants: &none };
+                let looking = context.create_render_pipeline(gpu::RenderPipelineDesc {
+                    name: "look_frame",
+                    data_layouts: &[&looking_layout(sampler.sampler)],
+                    vertex: gpu::ShaderFunction { shader: &film, entry_point: "vs", constants: &none },
+                    vertex_fetches: &[],
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    fragment: Some(fs),
+                    color_targets: &[gpu::TextureFormat::R8Unorm.into()],
+                    multisample_state: Default::default(),
+                });
+                self.kinds.push(Kind { format, sampler, pipeline, looking });
                 self.kinds.len() - 1
             }
         };
@@ -147,7 +275,7 @@ impl Hardware {
 
     /// Turns `layer`'s picture to colours, into `to`.
     pub(super) fn convert(
-        &self,
+        &mut self,
         encoder: &mut gpu::CommandEncoder,
         layer: u32,
         sizes: [[f32; 4]; 4],
@@ -155,14 +283,19 @@ impl Hardware {
     ) {
         let Some(f) = &self.held[layer as usize] else { return };
         let buffer = f.buffer.as_ptr() as usize;
-        let Some(import) = self.imports.iter().find(|i| i.buffer == buffer) else { return };
+        let Some(n) = self.imports.iter().position(|i| i.buffer == buffer) else { return };
+        let import = &self.imports[n];
         encoder.acquire_hardware_buffer(&import.image);
         let place = [f.origin.0 as f32, f.origin.1 as f32, f.size.0 as f32, f.size.1 as f32];
-        let mut pass = open(encoder, "drawing", to, gpu::InitOp::Clear(gpu::TextureColor::OpaqueBlack));
-        let mut pc = pass.with(&self.kinds[import.kind].pipeline);
-        pc.bind(0, &Framed { frame: import.image.view, sizes, place });
-        pc.draw(0, 3, layer, 1);
+        {
+            let mut pass = open(encoder, "drawing", to, gpu::InitOp::Clear(gpu::TextureColor::OpaqueBlack));
+            let mut pc = pass.with(&self.kinds[import.kind].pipeline);
+            pc.bind(0, &Framed { frame: import.image.view, sizes, place });
+            pc.draw(0, 3, layer, 1);
+        }
         mark_in_place(false);
+        // The lines read in the whole buffer: `look`'s rectangles are of the buffer, not of the cut drawn.
+        self.look(encoder, layer as usize, n, [0.0, 0.0, place[2], place[3]]);
     }
 
     pub(super) fn destroy(&mut self, context: &gpu::Context) {
@@ -170,8 +303,14 @@ impl Hardware {
         for i in self.imports.drain(..) {
             context.destroy_hardware_buffer_image(i.image);
         }
+        for l in &mut self.lines {
+            l.sent = Default::default();
+            l.target.take().into_iter().for_each(|t| t.destroy(context));
+            l.ring.iter_mut().filter_map(Option::take).for_each(|(b, _)| context.destroy_buffer(b));
+        }
         for mut k in self.kinds.drain(..) {
             context.destroy_render_pipeline(&mut k.pipeline);
+            context.destroy_render_pipeline(&mut k.looking);
             context.destroy_ycbcr_sampler(k.sampler);
         }
     }

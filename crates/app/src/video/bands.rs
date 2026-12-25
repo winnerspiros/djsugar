@@ -19,8 +19,8 @@ const EVIDENCE: u32 = 5;
 const EVERY: u32 = 3;
 /// Once bands are cut, one frame in so many is looked at again for picture where a band was thought to be.
 const RECHECK: u32 = 90;
-/// Samples along each line looked at.
-const ACROSS: usize = 32;
+/// Samples along each line looked at, as many as the GPU reads of a picture drawn in place.
+const ACROSS: usize = sugar_ui::look::ACROSS;
 /// The largest share of a frame's height or width that may be cut from any one side.
 const MOST: f32 = 0.4;
 /// Half-dark lines at a band's inner edge, cut with it so no dark hairline is left.
@@ -67,17 +67,23 @@ impl Bands {
 
     /// The frame's layout less its bands, on even lines and columns as the half-size colour planes need.
     pub fn cut(&self, l: Layout) -> Layout {
+        match self.inside(l.width, l.height) {
+            Some([left, top, w, h]) => l.cut(left, top, w, h),
+            None => l,
+        }
+    }
+
+    /// The picture left of a frame `width` by `height` as its corner and size, on even lines and columns; none
+    /// when nothing is cut.
+    pub fn inside(&self, width: u32, height: u32) -> Option<[u32; 4]> {
         if self.none() {
-            return l;
+            return None;
         }
-        let b = self.at(l.width, l.height);
+        let b = self.at(width, height);
         let (top, left) = (b.top.next_multiple_of(2), b.left.next_multiple_of(2));
-        let h = l.height.saturating_sub(top + b.foot) & !1;
-        let w = l.width.saturating_sub(left + b.right) & !1;
-        if h < 2 || w < 2 {
-            return l;
-        }
-        l.cut(left, top, w, h)
+        let h = height.saturating_sub(top + b.foot) & !1;
+        let w = width.saturating_sub(left + b.right) & !1;
+        (h >= 2 && w >= 2).then_some([left, top, w, h])
     }
 
     fn told(&self) -> String {
@@ -162,13 +168,61 @@ fn px(raw: &[u8], l: &Layout, x: usize, y: usize) -> u8 {
     }
 }
 
+/// A picture's brightness where bands are looked for: `ACROSS` samples along each of its lines, and the middle's
+/// grid; read from its planes, or by the GPU from a picture drawn in place (look.rs in the ui).
+pub(super) trait Luma {
+    fn size(&self) -> (u32, u32);
+    /// Sample `i` along row `n` when `across`, else along column `n`.
+    fn along(&self, n: usize, across: bool, i: usize) -> u8;
+    /// Sample `i` of row `j` of the middle's grid.
+    fn middle(&self, i: usize, j: usize) -> u8;
+}
+
+/// A frame's planes, `raw` as laid out by `Layout`.
+pub(super) struct Planes<'a>(pub &'a [u8], pub &'a Layout);
+
+impl Luma for Planes<'_> {
+    fn size(&self) -> (u32, u32) {
+        (self.1.width, self.1.height)
+    }
+
+    fn along(&self, n: usize, across: bool, i: usize) -> u8 {
+        let (raw, l) = (self.0, self.1);
+        let len = if across { l.width } else { l.height } as usize;
+        let at = (2 * i + 1) * len / (2 * ACROSS);
+        if across { px(raw, l, at, n) } else { px(raw, l, n, at) }
+    }
+
+    fn middle(&self, i: usize, j: usize) -> u8 {
+        let (w, h) = (self.1.width as usize, self.1.height as usize);
+        px(self.0, self.1, w / 4 + (2 * i + 1) * w / (4 * ACROSS), h / 4 + (2 * j + 1) * h / 32)
+    }
+}
+
+/// The lines the GPU read of a picture drawn in place: in its whole rectangle (0), or the part shown (1).
+#[cfg(any(target_os = "android", test))]
+pub(super) struct Probed<'a>(pub &'a sugar_ui::look::Looked, pub usize);
+
+#[cfg(any(target_os = "android", test))]
+impl Luma for Probed<'_> {
+    fn size(&self) -> (u32, u32) {
+        self.0.rect(self.1).map_or((0, 0), |r| (r[2], r[3]))
+    }
+
+    fn along(&self, n: usize, across: bool, i: usize) -> u8 {
+        self.0.along(self.1, n, across, i)
+    }
+
+    fn middle(&self, i: usize, j: usize) -> u8 {
+        self.0.middle(self.1, i, j)
+    }
+}
+
 /// Brightest and darkest of a line's samples, their mean, and how many are above black.
-fn line(raw: &[u8], l: &Layout, n: usize, across: bool, black: u8) -> (u8, u8, u32, usize) {
-    let len = if across { l.width } else { l.height } as usize;
+fn line(p: &impl Luma, n: usize, across: bool, black: u8) -> (u8, u8, u32, usize) {
     let (mut hi, mut lo, mut sum, mut lit) = (0u8, u8::MAX, 0u32, 0usize);
     for i in 0..ACROSS {
-        let at = (2 * i + 1) * len / (2 * ACROSS);
-        let v = if across { px(raw, l, at, n) } else { px(raw, l, n, at) };
+        let v = p.along(n, across, i);
         (hi, lo, sum) = (hi.max(v), lo.min(v), sum + u32::from(v));
         lit += usize::from(v > black.saturating_add(DARK));
     }
@@ -176,27 +230,26 @@ fn line(raw: &[u8], l: &Layout, n: usize, across: bool, black: u8) -> (u8, u8, u
 }
 
 /// The middle half's mean brightness, from a grid of 8 by `ACROSS` samples.
-pub(super) fn middle(raw: &[u8], l: &Layout) -> u32 {
-    let (w, h) = (l.width as usize, l.height as usize);
+pub(super) fn middle(p: &impl Luma) -> u32 {
     let mut sum = 0u32;
     for j in 0..8 {
-        let y = h / 4 + (2 * j + 1) * h / 32;
         for i in 0..ACROSS {
-            sum += u32::from(px(raw, l, w / 4 + (2 * i + 1) * w / (4 * ACROSS), y));
+            sum += u32::from(p.middle(i, j));
         }
     }
     sum / (8 * ACROSS as u32)
 }
 
 /// Looks in from one edge: `from_end` for the foot or the right, `across` for lines that run across (top, foot).
-pub(super) fn side(raw: &[u8], l: &Layout, across: bool, from_end: bool, black: u8) -> Side {
-    let len = if across { l.height } else { l.width };
+pub(super) fn side(p: &impl Luma, across: bool, from_end: bool, black: u8) -> Side {
+    let (w, h) = p.size();
+    let len = if across { h } else { w };
     let most = (len as f32 * MOST) as u32;
     let at = |k: u32| (if from_end { len - 1 - k } else { k }) as usize;
     let blackish = black.saturating_add(DARK);
     let mut run = 0;
     while run < most {
-        let (hi, lo, _, _) = line(raw, l, at(run), across, black);
+        let (hi, lo, _, _) = line(p, at(run), across, black);
         if hi > blackish || hi - lo > FLAT {
             break;
         }
@@ -206,10 +259,10 @@ pub(super) fn side(raw: &[u8], l: &Layout, across: bool, from_end: bool, black: 
         return Side { run, cut: 0, clean: false };
     }
     let mut cut = run;
-    while cut < run + SOFT && line(raw, l, at(cut), across, black).2 < u32::from(black) + 2 * u32::from(DARK) {
+    while cut < run + SOFT && line(p, at(cut), across, black).2 < u32::from(black) + 2 * u32::from(DARK) {
         cut += 1;
     }
-    let clean = line(raw, l, at(cut), across, black).3 >= ACROSS / 4;
+    let clean = line(p, at(cut), across, black).3 >= ACROSS / 4;
     Side { run, cut, clean }
 }
 
@@ -229,6 +282,8 @@ pub struct Trim {
     retried: u32,
     mid: Option<u32>,
     shown: Bands,
+    /// Frames between two looks for picture in a band cut: every one when the looking costs nothing.
+    recheck: u32,
 }
 
 impl Trim {
@@ -249,6 +304,7 @@ impl Trim {
             retried: 0,
             mid: None,
             shown: Bands::default(),
+            recheck: RECHECK,
         };
         if let Some(b) = kept().iter().find(|(id, _)| !key.is_empty() && id == key).map(|(_, b)| *b) {
             let told = if b.none() { "no black bands".to_owned() } else { b.told() };
@@ -264,6 +320,24 @@ impl Trim {
         self.decided.then(|| self.pending.unwrap_or(self.shown))
     }
 
+    /// Looks for picture in a band cut at every frame: when the GPU reads the lines, nothing is spent on it.
+    #[cfg(any(target_os = "android", test))]
+    pub fn watch(&mut self) {
+        self.recheck = 1;
+    }
+
+    /// Whether the bands are decided and shown, so frames need not be looked at for them but now and then.
+    #[cfg(any(target_os = "android", test))]
+    pub fn settled(&self) -> bool {
+        self.decided && self.pending.is_none()
+    }
+
+    /// The bands left out now.
+    #[cfg(any(target_os = "android", test))]
+    pub fn shown(&self) -> Bands {
+        self.shown
+    }
+
     /// A seek is a jump of the picture anyway: a decision waiting for a cut of scene is shown with it.
     pub fn sought(&mut self) {
         if let Some(b) = self.pending.take() {
@@ -273,36 +347,41 @@ impl Trim {
 
     /// The layout of a frame whose bytes are `raw`, less its bands; `full` when black is 0, not 16.
     pub fn laid(&mut self, l: Layout, raw: &[u8], full: bool) -> Layout {
+        self.bands(&Planes(raw, &l), full).cut(l)
+    }
+
+    /// The bands to leave out of the frame `p` is of, cut or not, in its size; `full` when black is 0, not 16.
+    pub(super) fn bands(&mut self, p: &impl Luma, full: bool) -> Bands {
         let black = if full { 0 } else { 16 };
         let n = self.frames;
         self.frames += 1;
         self.begun.get_or_insert_with(Instant::now);
         if let Some(b) = self.pending {
-            let mid = middle(raw, &l);
+            let mid = middle(p);
             let jump = self.mid.is_some_and(|m| m.abs_diff(mid) >= SCENE);
             self.mid = Some(mid);
             self.waited += 1;
             if (jump || self.waited >= WAIT) && mid >= u32::from(black) + LIT {
-                self.confirm(b, raw, &l, black);
+                self.confirm(b, p, black);
             }
         } else if !self.decided && n.is_multiple_of(EVERY) {
-            self.look(raw, &l, black);
-        } else if self.decided && !self.shown.none() && n.is_multiple_of(RECHECK) {
-            self.recheck(raw, &l, black);
+            self.look(p, black);
+        } else if self.decided && !self.shown.none() && n.is_multiple_of(self.recheck) {
+            self.recheck(p, black);
         }
-        self.shown.cut(l)
+        self.shown
     }
 
-    fn sides(raw: &[u8], l: &Layout, black: u8) -> [Side; 4] {
-        [(true, false), (true, true), (false, false), (false, true)]
-            .map(|(across, end)| side(raw, l, across, end, black))
+    fn sides(p: &impl Luma, black: u8) -> [Side; 4] {
+        [(true, false), (true, true), (false, false), (false, true)].map(|(across, end)| side(p, across, end, black))
     }
 
-    fn look(&mut self, raw: &[u8], l: &Layout, black: u8) {
-        if self.size != (l.width, l.height) {
-            (self.size, self.seen, self.looked) = ((l.width, l.height), [Seen::default(); 4], 0);
+    fn look(&mut self, p: &impl Luma, black: u8) {
+        let (w, h) = p.size();
+        if self.size != (w, h) {
+            (self.size, self.seen, self.looked) = ((w, h), [Seen::default(); 4], 0);
         }
-        if middle(raw, l) < u32::from(black) + LIT {
+        if middle(p) < u32::from(black) + LIT {
             self.unlit += 1;
             if self.unlit == UNLIT && self.looked == 0 {
                 let f = self.frames;
@@ -310,7 +389,7 @@ impl Trim {
             }
             return;
         }
-        for (s, now) in self.seen.iter_mut().zip(Self::sides(raw, l, black)) {
+        for (s, now) in self.seen.iter_mut().zip(Self::sides(p, black)) {
             s.add(now);
         }
         self.looked += 1;
@@ -318,7 +397,7 @@ impl Trim {
             return;
         }
         let [top, foot, left, right] = self.seen.map(|s| s.cut());
-        let b = Bands { top, foot, left, right, width: l.width, height: l.height };
+        let b = Bands { top, foot, left, right, width: w, height: h };
         self.decided = true;
         keep(&self.key, Some(b));
         let ms = self.begun.map_or(0, |t| t.elapsed().as_millis());
@@ -338,11 +417,12 @@ impl Trim {
 
     /// The scene after the one the bands were found in: black there too, they are left out from this frame on.
     /// Picture there, they were that scene's own dark, and the looking starts over, `RETRIES` times at most.
-    fn confirm(&mut self, b: Bands, raw: &[u8], l: &Layout, black: u8) {
+    fn confirm(&mut self, b: Bands, p: &impl Luma, black: u8) {
         self.pending = None;
-        let at = b.at(l.width, l.height);
+        let (w, h) = p.size();
+        let at = b.at(w, h);
         let cuts = [at.top, at.foot, at.left, at.right];
-        if Self::sides(raw, l, black).iter().zip(cuts).all(|(s, cut)| cut == 0 || s.run + SOFT + 1 >= cut) {
+        if Self::sides(p, black).iter().zip(cuts).all(|(s, cut)| cut == 0 || s.run + SOFT + 1 >= cut) {
             self.shown = b;
             crate::log::note(&format!("video {}: black bands in the next scene too, left out from here", self.name));
             return;
@@ -350,7 +430,7 @@ impl Trim {
         self.retried += 1;
         let over = self.retried >= RETRIES;
         (self.decided, self.seen, self.looked) = (over, [Seen::default(); 4], 0);
-        keep(&self.key, over.then(|| Bands { width: l.width, height: l.height, ..Bands::default() }));
+        keep(&self.key, over.then(|| Bands { width: w, height: h, ..Bands::default() }));
         let then = if over { "the video is shown whole" } else { "looking again" };
         crate::log::note(&format!(
             "video {}: the next scene has picture where black bands were found, they were that scene's dark; {then}",
@@ -359,9 +439,10 @@ impl Trim {
     }
 
     /// Picture where a band was thought to be: that side is shown whole again at once, and nothing kept.
-    fn recheck(&mut self, raw: &[u8], l: &Layout, black: u8) {
-        let b = self.shown.at(l.width, l.height);
-        let now = Self::sides(raw, l, black);
+    fn recheck(&mut self, p: &impl Luma, black: u8) {
+        let (w, h) = p.size();
+        let b = self.shown.at(w, h);
+        let now = Self::sides(p, black);
         let was = [b.top, b.foot, b.left, b.right];
         let mut wider = self.shown;
         let mut why = Vec::new();

@@ -439,6 +439,8 @@ struct Gone {
     frames: Vec<crate::HardwareFrame>,
     #[cfg(target_os = "android")]
     imports: Vec<gpu::HardwareBufferImage>,
+    #[cfg(target_os = "android")]
+    buffers: Vec<gpu::Buffer>,
 }
 
 impl Gone {
@@ -455,6 +457,9 @@ impl Gone {
             self.frames.clear();
             for i in self.imports.drain(..) {
                 context.destroy_hardware_buffer_image(i);
+            }
+            for b in self.buffers.drain(..) {
+                context.destroy_buffer(b);
             }
         }
     }
@@ -1133,6 +1138,8 @@ impl<'w> Renderer<'w> {
             waves: self.waves.image.view,
             places: self.waves.places,
         };
+        #[cfg(target_os = "android")]
+        self.film.harvest(slot);
         let encoder = &mut self.encoders[slot];
         let developed = self.film.develop(encoder, self.sampler);
         self.work.passes += developed;

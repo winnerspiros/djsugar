@@ -17,6 +17,9 @@
 @group(0) @binding(7) var frame: texture_2d<f32>;
 @group(0) @binding(8) var frame_sampler: sampler;
 @group(0) @binding(9) var<uniform> place: vec4<f32>;
+// The rectangles of the buffer whose lines black bars are looked for on (look.rs): the picture as decoded, then
+// the part shown (none when of no size); in x of the third, the rows of the target the lines take.
+@group(0) @binding(10) var<uniform> look: array<vec4<f32>, 3>;
 
 // How many times smaller each way the haze is than the colours, as `HAZE` in film.rs.
 const HAZE: f32 = 8.0;
@@ -64,6 +67,39 @@ fn convert_frame(i: Out) -> @location(0) vec4<f32> {
     let t = min(floor(i.pos.xy), sizes[i.layer].xy - 1.0);
     let c = textureSampleLevel(frame, frame_sampler, (t + place.xy + 0.5) / place.zw, 0.0).rgb;
     return sdr(c.g, c.br + (128.0 / 255.0 - 0.5), seen(i));
+}
+
+// One sample of a line black bars are looked for on, its brightness's code as stored: each texel holds sample
+// `x % 32` of line `x / 32 * rows + y`, at the places `line` and `middle` in bands.rs read on the CPU.
+@fragment
+fn look_frame(i: Out) -> @location(0) vec4<f32> {
+    let t = vec2<u32>(floor(i.pos.xy));
+    let rows = u32(look[2].x);
+    let n = t.x % 32u;
+    var k = t.x / 32u * rows + t.y;
+    var r = look[0];
+    let first = u32(r.z + r.w) + 8u;
+    if k >= first {
+        k -= first;
+        r = look[1];
+    }
+    let w = u32(r.z);
+    let h = u32(r.w);
+    var p: vec2<u32>;
+    if t.y >= rows || w == 0u || h == 0u {
+        return vec4(0.0);
+    } else if k < h {
+        p = vec2((2u * n + 1u) * w / 64u, k);
+    } else if k < h + w {
+        p = vec2(k - h, (2u * n + 1u) * h / 64u);
+    } else if k < h + w + 8u {
+        let j = k - h - w;
+        p = vec2(w / 4u + (2u * n + 1u) * w / 128u, h / 4u + (2u * j + 1u) * h / 32u);
+    } else {
+        return vec4(0.0);
+    }
+    let at = (vec2<f32>(p) + r.xy + 0.5) / place.zw;
+    return vec4(textureSampleLevel(frame, frame_sampler, at, 0.0).g, 0.0, 0.0, 1.0);
 }
 
 // The rectangle inside the black bars, in texels: least corner, then greatest.

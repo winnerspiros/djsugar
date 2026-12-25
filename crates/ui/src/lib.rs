@@ -12,6 +12,7 @@ mod glass;
 pub mod hdr;
 #[cfg(not(feature = "blade"))]
 mod kept;
+pub mod look;
 mod paint;
 mod pictures;
 mod raster;

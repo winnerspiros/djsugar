@@ -273,6 +273,12 @@ impl Film {
         self.sheets.size
     }
 
+    /// Hands back the lines of pictures drawn in place that frame `slot` read when last drawn.
+    #[cfg(target_os = "android")]
+    pub(super) fn harvest(&mut self, slot: usize) {
+        self.hardware.harvest(slot);
+    }
+
     /// Turns the new pictures to colours and makes their hazes: two passes for each, none when no picture is new.
     pub(super) fn develop(&mut self, encoder: &mut gpu::CommandEncoder, sampler: gpu::Sampler) -> u32 {
         let s = self.sheets;
