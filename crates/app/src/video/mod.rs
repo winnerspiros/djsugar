@@ -1023,12 +1023,14 @@ struct Chase {
     last: f64,
     sought: Option<f64>,
     shown: Option<f64>,
+    /// Whether any frame got to the screen since the decoder opened.
+    ever: bool,
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "the phones' decoder goes by it"))]
 impl Chase {
     fn new() -> Self {
-        Self { last: f64::NEG_INFINITY, sought: None, shown: None }
+        Self { last: f64::NEG_INFINITY, sought: None, shown: None, ever: false }
     }
 
     /// Whether to seek to `target` now; if so it is taken as done.
@@ -1048,7 +1050,8 @@ impl Chase {
         }
         if self.sought.is_some_and(|t| now - t < PREROLL) {
             self.last = self.last.max(pts);
-            return Take::Preroll;
+            // Nothing shown yet: the key frame stands in at once, not a blank for the second it takes to catch up.
+            return if self.ever { Take::Preroll } else { Take::Late };
         }
         if show_late(self.shown.map(|t| now - t)) {
             return Take::Late;
@@ -1066,6 +1069,7 @@ impl Chase {
         }
         if handed {
             self.shown = Some(now);
+            self.ever = true;
         }
     }
 }
@@ -2192,7 +2196,8 @@ mod tests {
     fn a_decoder_opened_mid_song_seeks_once_and_catches_up() {
         let (seeks, shown) = chased(true);
         assert_eq!(seeks, 1, "sought {seeks} times");
-        assert!((shown[0].0 - shown[0].1).abs() < 0.05, "the first shown is the song's own: {:?}", shown[0]);
+        assert_eq!(shown[0].0, 5.0, "the key frame is shown at once: {:?}", shown[0]);
+        assert!((shown[1].0 - shown[1].1).abs() < 0.05, "the next shown is the song's own: {:?}", shown[1]);
         let on_time = shown.iter().filter(|(pts, song)| (pts - song).abs() < 0.05).count();
         assert!(on_time > 500, "only {on_time} of {} frames shown with the song", shown.len());
         let (pts, song) = shown[shown.len() - 1];
