@@ -69,7 +69,6 @@ pub enum Opt {
     VideoLines,
     VideoSmooth,
     AutoUpdate,
-    UpdateData,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -119,7 +118,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 64] = [
+pub const OPTIONS: [Spec; 63] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -633,14 +632,6 @@ pub const OPTIONS: [Spec; 64] = [
         kind: Kind::Switch,
         default: 1,
     },
-    Spec {
-        opt: Opt::UpdateData,
-        key: "update_data",
-        title: "Big downloads on mobile data",
-        detail: "Off, models and new builds wait for Wi-Fi; small lists come over any network.",
-        kind: Kind::Switch,
-        default: 0,
-    },
 ];
 
 /// The video quality choices, and the most lines of picture each lets be fetched (0: the device's own most).
@@ -960,7 +951,6 @@ pub fn page(
             Row::Heading("DJ SUGAR"),
             Row::Updates,
             Row::Opt(Opt::AutoUpdate),
-            Row::Opt(Opt::UpdateData),
             Row::Heading("THIS DEVICE"),
             Row::Opt(Opt::Log),
             Row::Info("Audio output", if rate > 0 { format!("{rate} Hz") } else { "Unavailable".into() }),
@@ -1171,10 +1161,10 @@ impl Settings {
         crate::lyrics::ears(self.on(Opt::LyricsOnline), self.on(Opt::LyricsByEar));
     }
 
-    /// The updater reads these: by itself, big downloads on mobile data, and whether models are used.
+    /// The updater reads these: auto update, and whether models are used.
     pub fn updates(&self) {
         let models = self.on(Opt::Stems) || self.on(Opt::LyricsByEar);
-        crate::update::prefs(self.on(Opt::AutoUpdate), self.on(Opt::UpdateData), models);
+        crate::update::prefs(self.on(Opt::AutoUpdate), models);
     }
 
     /// The video fetcher reads its limits from these.
@@ -1209,7 +1199,7 @@ impl Settings {
         if matches!(o, Opt::VideoLines | Opt::VideoSmooth) {
             self.video();
         }
-        if matches!(o, Opt::AutoUpdate | Opt::UpdateData | Opt::Stems | Opt::LyricsByEar) {
+        if matches!(o, Opt::AutoUpdate | Opt::Stems | Opt::LyricsByEar) {
             self.updates();
         }
         self.save();

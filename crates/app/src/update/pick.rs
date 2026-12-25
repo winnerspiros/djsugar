@@ -108,16 +108,13 @@ pub fn newer(own: Option<&str>, theirs: &str) -> bool {
     own.is_some_and(|o| !o.is_empty() && !theirs.is_empty() && !theirs.starts_with(o) && !o.starts_with(theirs))
 }
 
-/// Above this many bytes a download waits for Wi-Fi when mobile data is kept for small ones.
+/// Above this many bytes a download waits while the device is hot or low on battery.
 pub const SMALL: u64 = 8 << 20;
 
-/// Whether a download of `size` may go now: `metered` on mobile data, `data` whether big ones may use it, `hot` or
-/// `low` on battery leave the big ones for later.
-pub fn may_fetch(size: u64, metered: bool, data: bool, hot: bool, low: bool) -> Result<(), &'static str> {
+/// Whether a download of `size` may go now, on any network: `hot`, or `low` on battery, leave big ones for later.
+pub fn may_fetch(size: u64, hot: bool, low: bool) -> Result<(), &'static str> {
     let big = size > SMALL;
-    if big && metered && !data {
-        Err("Waits for Wi-Fi")
-    } else if big && hot {
+    if big && hot {
         Err("Waits for the device to cool")
     } else if big && low {
         Err("Waits for the charger")
@@ -219,10 +216,10 @@ mod tests {
 
     #[test]
     fn big_downloads_wait_for_wifi_cool_and_charge() {
-        assert!(may_fetch(1000, true, false, true, true).is_ok(), "small lists come anyway");
-        assert_eq!(may_fetch(SMALL + 1, true, false, false, false), Err("Waits for Wi-Fi"));
-        assert!(may_fetch(SMALL + 1, true, true, false, false).is_ok());
-        assert!(may_fetch(SMALL + 1, false, false, true, false).is_err());
+        assert!(may_fetch(1000, true, true).is_ok(), "small lists come anyway");
+        assert!(may_fetch(SMALL + 1, false, false).is_ok(), "mobile data holds nothing back");
+        assert!(may_fetch(SMALL + 1, true, false).is_err());
+        assert!(may_fetch(SMALL + 1, false, true).is_err());
     }
 
     #[test]
