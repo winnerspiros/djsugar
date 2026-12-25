@@ -765,6 +765,8 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let side = s.listen.side();
     if s.listen_video && (side || sheet > 0.001) {
         now::step_videos(p, s);
+    } else if s.listen_video {
+        now::ask_videos(s);
     }
     // Upright, only from the song's own page: the library's pages are never covered by surprise.
     let video = s.listen_video && (side || s.listen.open) && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty());

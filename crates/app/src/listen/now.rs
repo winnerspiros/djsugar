@@ -1347,6 +1347,14 @@ pub fn fitted((fw, fh): (f32, f32), win: Rect) -> (Rect, bool) {
     (Rect::new(win.x + (win.w - w) * 0.5, win.y + (win.h - h) * 0.5, w, h), true)
 }
 
+/// The videos are asked for while none shows, from the tap on.
+pub fn ask_videos(s: &mut State) {
+    let songs = s.video_songs();
+    if let Some(v) = s.videos.as_mut() {
+        v.ahead(&songs);
+    }
+}
+
 /// The videos move on, before the page or full screen asks what they show.
 pub fn step_videos(p: &mut Painter, s: &mut State) {
     let songs = s.video_songs();

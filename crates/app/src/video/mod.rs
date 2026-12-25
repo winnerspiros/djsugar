@@ -195,8 +195,8 @@ pub struct Videos {
     smoothed: bool,
     /// Why the playing song's video is not asked sharper though wanted so, as last told.
     held: Option<&'static str>,
-    /// The phone is hot (the system says 2 or more, not only a forecast): no more than the small picture's lines, and less again on leaving
-    /// full screen.
+    /// The phone is hot (the system says 3 or more, not only a forecast): no more than the small picture's lines,
+    /// and less again on leaving full screen. At 2 the hardware decoder still has full screen sharp.
     hot: fn() -> bool,
 }
 
@@ -228,7 +228,7 @@ impl Videos {
             smooth: (false, "the small picture"),
             smoothed: false,
             held: None,
-            hot: || djsugar_engine::background::heat_felt() >= 2,
+            hot: || djsugar_engine::background::heat_felt() >= 3,
         }
     }
 
@@ -355,6 +355,15 @@ impl Videos {
     }
 
     /// Lets go of the videos unseen longest once more than `KEEP` are kept: never one shown, coming or wanted.
+    /// With no picture on the screen: the songs' videos are still asked for, from the tap and ahead of the next,
+    /// so one is there when the song's page opens; nothing is opened or decoded.
+    pub fn ahead(&mut self, songs: &[Song]) {
+        if !songs.is_empty() {
+            self.let_go(songs);
+            self.ask(songs);
+        }
+    }
+
     fn let_go(&mut self, songs: &[Song]) {
         while self.kept.len() > KEEP {
             let idle = |k: &Kept| {

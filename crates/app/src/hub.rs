@@ -1880,7 +1880,11 @@ impl Hub {
         // Streamed as it plays, not downloaded first: only its start is fetched until it is shown.
         use crate::video::stream::{Listed, PIECE, Renewing, Stream};
         use sugar_net::youtube::Picture;
-        let picture = match yt.stream_video(&id, ask.lines, ask.smooth, true) {
+        // A playlist kept needs no client asked: the sharper picture is had as fast as the quick one, so it starts
+        // there.
+        const SHARP_FIRST: u32 = 720;
+        let lines = if yt.has_kept_list(&id) { ask.lines.max(SHARP_FIRST) } else { ask.lines };
+        let picture = match yt.stream_video(&id, lines, ask.smooth, true) {
             Ok(p) => p,
             Err(e) => {
                 crate::log::note(&format!("video {id}: {e}"));

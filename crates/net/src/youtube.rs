@@ -2411,9 +2411,12 @@ impl YouTube {
         if kept && let Some(p) = self.by_kept_list(video, lines, smooth) {
             return Ok(Picture::Pieces(p));
         }
-        let tokens = self.mint(video).ok();
-        // A video's formats kept from an earlier ask, its links still open: nobody is asked.
-        if let Some((formats, ua)) = kept_picture(video) {
+        // A video's formats kept from an earlier ask, its links still open: nobody is asked, nor a token minted
+        // for a playlist of pieces, whose links carry their own.
+        let kept = kept_picture(video);
+        let pieces = kept.as_ref().is_some_and(|(f, _)| f.iter().any(|f| f.pieces));
+        let mut tokens = if pieces { None } else { self.mint(video).ok() };
+        if let Some((formats, ua)) = kept {
             match self.picture_of(video, (lines, smooth), &formats, ua, tokens.as_ref(), false) {
                 Ok(p) => {
                     crate::note(&format!("youtube {video}: its picture from links kept earlier, nobody asked"));
@@ -2424,6 +2427,9 @@ impl YouTube {
                     forget_picture(video);
                 }
             }
+        }
+        if tokens.is_none() {
+            tokens = self.mint(video).ok();
         }
         // The first sight of a client's answer held for an advert is tried once and let go: the picture plays
         // no advert, and another client may answer meanwhile. Handed back at the end, it is waited on.
@@ -2543,6 +2549,18 @@ impl YouTube {
         let headers: &[(&str, &str)] = if link.ua.is_empty() { &[] } else { &[("User-Agent", link.ua)] };
         std::fs::create_dir_all(dir).map_err(net)?;
         crate::hls::fetch(&link.url, headers, &dir.join(video), progress)
+    }
+
+    /// Whether a playlist of `video`'s pieces is kept, this launch or an earlier one, so no client need be asked.
+    pub fn has_kept_list(&self, video: &str) -> bool {
+        let now = Instant::now();
+        let listed = self
+            .masters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(video)
+            .is_some_and(|l| l.until > now);
+        listed || kept_picture(video).is_some_and(|(f, _)| f.iter().any(|f| f.pieces))
     }
 
     /// A video's picture `lines` tall, `smooth` or not, from the playlist kept from an earlier call, while it
@@ -3583,7 +3601,8 @@ fn kept_picture(video: &str) -> Option<(Vec<Format>, &'static str)> {
 fn keep_picture(video: &str, formats: &[Format], ua: &'static str) {
     let pictures: Vec<Format> = formats
         .iter()
-        .filter(|f| f.height > 0 && f.sig.is_none())
+        // The playlist of pieces has no height of its own, yet is what a picture is first streamed from.
+        .filter(|f| (f.height > 0 || f.pieces) && f.sig.is_none())
         .cloned()
         .map(|f| Format { ready: None, ..f })
         .collect();
