@@ -414,7 +414,7 @@ mod tests {
     fn greek_is_asked_as_the_site_writes_it() {
         let asked =
             |greek: &str| greek.split_whitespace().filter_map(|w| sure(&latin(w))).collect::<Vec<_>>().join(" ");
-        assert_eq!(asked("Μόνο μια Νύχτα"), "mono mia ta");
+        assert_eq!(asked("Μόνο μια Νύχτα"), "mono mia", "a 2-letter scrap is left out");
         assert_eq!(asked("Χριστούγεννα"), "ristougenna");
         let same = |greek: &str, theirs: &str| {
             let whole: String = latin(greek).iter().map(|(piece, _)| piece.as_str()).collect();
