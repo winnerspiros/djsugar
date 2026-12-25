@@ -1,4 +1,4 @@
-//! Where a track has vocals: a level along the track, from HTDemucs's vocal stem's share of the stems, worked out
+//! Where a track has vocals: a level along the track, from m8w's vocal stem's share of the stems, worked out
 //! once and kept in the cache beside the analysis.
 //! The deck waveforms tint the sung parts with it (Settings › Appearance › Show vocals).
 
@@ -32,7 +32,7 @@ pub type Levels = Vec<u8>;
 /// The vocal shares of decoded `audio` (0 to 255, see [`to_levels`]). Stops early, with an error, when
 /// `keep_going` turns false.
 fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>, String> {
-    let net = crate::separation::demucs().ok_or("HTDemucs is not on hand yet")?;
+    let net = crate::separation::net().ok_or("m8w is not on hand yet")?;
     // Read a stretch at a time from the song's chunks, at the model's rate, rather than copied whole.
     let read = |s: usize, e: usize| audio.channels(s, e - s);
     let at = AtModel::new(&read, audio.decoded(), audio.sample_rate);

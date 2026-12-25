@@ -1,6 +1,6 @@
 //! The stems student m8w (distilled from Mini-BS-RoFormer-18M, MIT) around its network: the network takes a 4 s
 //! piece's spectrogram and gives a complex mask for bass, drums and vocals; the rest of the mix is the other stem.
-//! Pieces overlap by a quarter of a second, cross-faded; no HTDemucs transform runs around it.
+//! Pieces overlap by a quarter of a second, cross-faded.
 
 use realfft::num_complex::Complex32;
 
@@ -25,6 +25,12 @@ const INTO: [usize; MASKS] = [1, 0, 3];
 /// The network: `[FRAMES][WIDTH]` spectrogram in, `[MASKS][FRAMES][WIDTH]` masks (bass, drums, vocals) out.
 pub trait Masks {
     fn masks(&self, x: &[f32]) -> Result<Vec<f32>, String>;
+}
+
+impl<N: Masks + ?Sized> Masks for &N {
+    fn masks(&self, x: &[f32]) -> Result<Vec<f32>, String> {
+        (**self).masks(x)
+    }
 }
 
 /// m8w's network with its transform, in pieces for [`crate::pieces::in_chunks`]: one transform's plans and

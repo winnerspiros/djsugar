@@ -22,7 +22,7 @@ pub fn deferred(heat: u8) -> bool {
 }
 
 /// Loads [`ORDER`] on one low-priority thread, one model at a time, each once its parts are on hand (so a download
-/// that ends later is followed). The stems are this device's, m8w or HTDemucs, never both; the aligner is our CTC
+/// that ends later is followed). The stems are m8w on this device's chip; the aligner is our CTC
 /// (MMS8) on the phone's chip. Called at launch and as the DJ view opens.
 pub fn ahead() {
     static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

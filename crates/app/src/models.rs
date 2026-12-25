@@ -8,20 +8,27 @@ pub fn ready() {
     std::thread::spawn(forget_retired);
 }
 
-/// Removes models the app no longer runs ([`retired`]): gigabytes otherwise left behind.
+/// Removes models the app no longer runs ([`retired`]), in the models folder and the NPU's and desktop's folders in
+/// it: gigabytes otherwise left behind.
 fn forget_retired() {
     let Some(dir) = djsugar_engine::separation::models_dir() else { return };
     let Ok(read) = std::fs::read_dir(&dir) else { return };
     for e in read.flatten() {
-        if retired(&e.file_name().to_string_lossy()) {
-            let _ = std::fs::remove_file(e.path());
+        let path = e.path();
+        if path.is_dir() {
+            let inner = std::fs::read_dir(&path).into_iter().flatten().flatten();
+            inner.filter(|f| retired(&f.file_name().to_string_lossy())).for_each(|f| {
+                let _ = std::fs::remove_file(f.path());
+            });
+        } else if retired(&e.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
 
 /// Whether a file among the models is one the app no longer runs: SCNet, the Qwen3-ASR recognizers,
-/// Qwen3-ForcedAligner (737 MB for the CPU, with the mark kept while it loaded), every Whisper part and Spleeter's
-/// weights (HTDemucs and the CTC aligner do their work everywhere).
+/// Qwen3-ForcedAligner (737 MB for the CPU, with the mark kept while it loaded), every Whisper part, Spleeter's
+/// weights and HTDemucs's (m8w and the CTC aligner do their work everywhere).
 fn retired(name: &str) -> bool {
     name.starts_with("scnet")
         || name.starts_with("stems.")
@@ -29,6 +36,7 @@ fn retired(name: &str) -> bool {
         || name.starts_with("qwen3-forced-aligner")
         || name.starts_with("whisper-base-")
         || name.starts_with("spleeter-")
+        || name.starts_with("htdemucs")
         || name == "aligner.loading"
 }
 
@@ -72,30 +80,13 @@ fn soc() -> String {
 #[cfg(any(target_os = "android", test))]
 fn fetch_order(listed: &str) -> (Vec<&str>, usize, usize) {
     let ctc = |l: &&str| l.starts_with(djsugar_engine::aligner::CTC_PARTS);
-    let mut lines: Vec<&str> = listed.lines().filter(|l| !qwen(l) && !ctc(l) && !superseded(listed, l)).collect();
+    let mut lines: Vec<&str> = listed.lines().filter(|l| !qwen(l) && !ctc(l) && !retired(l)).collect();
     let beats = |l: &&str| l.starts_with("lib") || l.starts_with("beatthis");
     lines.sort_by_key(|l| !beats(l));
     let first = lines.iter().filter(|l| beats(l)).count();
     let small = lines.len();
     lines.extend(listed.lines().filter(ctc));
     (lines, first, small)
-}
-
-/// Whether a listed part is HTDemucs's where the list has m8w, which makes the stems in its place: never fetched.
-#[cfg(any(target_os = "android", test))]
-fn superseded(listed: &str, name: &str) -> bool {
-    name.starts_with("htdemucs") && listed.lines().any(|l| l.starts_with(djsugar_engine::separation::M8W_PART))
-}
-
-/// Removes HTDemucs's parts, and the hashes kept beside them, where m8w has taken their place.
-#[cfg(target_os = "android")]
-fn forget_htdemucs(dir: &std::path::Path, listed: &str) {
-    let Ok(read) = std::fs::read_dir(dir) else { return };
-    for e in read.flatten() {
-        if superseded(listed, &e.file_name().to_string_lossy()) {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
 }
 
 /// Whether a listed part, or the hash kept beside it, is one of Qwen3-ForcedAligner's NPU parts, no longer fetched.
@@ -227,10 +218,9 @@ pub fn npu() {
                 return Err(format!("network: {e}; the parts on hand stay in use"));
             }
             std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
-            // The runtime and HTDemucs for stems (tens of megabytes) come before the aligner's hundreds, and run as
+            // The runtime and m8w for stems (tens of megabytes) come before the aligner's hundreds, and run as
             // soon as they are here.
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
-            forget_htdemucs(&dir, &listed);
             let (lines, first, small) = fetch_order(&listed);
             let own = lines.len() > small;
             for (k, line) in lines.into_iter().enumerate() {
@@ -329,6 +319,9 @@ fn desktop_parts<'a>(listed: &'a str, own: &str) -> Vec<(&'a str, &'a str, &'a s
         .lines()
         .filter_map(|l| {
             let [name, size, hash] = l.split(' ').collect::<Vec<_>>()[..] else { return None };
+            if retired(name) {
+                return None;
+            }
             match name.strip_prefix(own) {
                 Some(local) => Some((name, local, size, hash)),
                 None if platforms.iter().any(|p| name.starts_with(p)) => None,
@@ -338,7 +331,7 @@ fn desktop_parts<'a>(listed: &'a str, own: &str) -> Vec<(&'a str, &'a str, &'a s
         .collect()
 }
 
-/// Which of HTDemucs and the CTC aligner can run from the parts whole on disk: the runtime with a HTDemucs file,
+/// Which of m8w and the CTC aligner can run from the parts whole on disk: the runtime with m8w's file,
 /// and the aligner's letters with its CPU part.
 #[cfg(any(windows, target_os = "linux", test))]
 fn desktop_on_hand(parts: &[(&str, &str, &str, &str)], whole: impl Fn(&str, &str, &str) -> bool) -> [bool; 2] {
@@ -347,7 +340,7 @@ fn desktop_on_hand(parts: &[(&str, &str, &str, &str)], whole: impl Fn(&str, &str
     [runtime && has(djsugar_engine::separation::DESKTOP_PART), has("ctc.json") && has("ctc.rten")]
 }
 
-/// Has HTDemucs, ONNX Runtime and the CTC aligner on hand for this desktop, quietly, and hands them to the engine:
+/// Has m8w, ONNX Runtime and the CTC aligner on hand for this desktop, quietly, and hands them to the engine:
 /// those whole from an earlier run at once, the rest as they come. A GPU's own runtime libraries (CUDA, TensorRT)
 /// are never fetched; ONNX Runtime uses them where their owner put them in the folder.
 #[cfg(any(windows, target_os = "linux"))]
@@ -385,7 +378,7 @@ pub fn desktop() {
             }
             std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
-            // The runtime and HTDemucs first, so stems run before the aligner's hundreds of megabytes come.
+            // The runtime and m8w first, so stems run before the aligner's hundreds of megabytes come.
             let mut parts = desktop_parts(&listed, &own);
             parts.sort_by_key(|p| p.1.starts_with("ctc"));
             for (name, local, size, hash) in parts {
@@ -439,15 +432,15 @@ pub fn install() {
 #[cfg(test)]
 mod tests {
     /// A desktop takes its own platform's runtime, named as ONNX Runtime looks for it, and every shared part;
-    /// stems wait for the runtime and HTDemucs, the aligner for its letters and CPU part.
+    /// stems wait for the runtime and m8w, the aligner for its letters and CPU part.
     #[test]
     fn a_desktop_takes_its_own_runtime_and_the_shared_parts() {
-        let listed = "windows-x86_64-onnxruntime.dll 4 a\nlinux-x86_64-libonnxruntime.so 4 b\nhtdemucs.onnx 5 c\n\
+        let listed = "windows-x86_64-onnxruntime.dll 4 a\nlinux-x86_64-libonnxruntime.so 4 b\nm8w.onnx 5 c\n\
                       ctc.json 2 e\nctc.rten 6 f\n";
         let own = super::platform(false, "x86_64");
         let parts = super::desktop_parts(listed, &own);
         let names: Vec<&str> = parts.iter().map(|p| p.1).collect();
-        assert_eq!(names, ["libonnxruntime.so", "htdemucs.onnx", "ctc.json", "ctc.rten"]);
+        assert_eq!(names, ["libonnxruntime.so", "m8w.onnx", "ctc.json", "ctc.rten"]);
         assert_eq!(parts[0].0, "linux-x86_64-libonnxruntime.so");
         assert_eq!(super::desktop_on_hand(&parts, |_, _, _| true), [true, true]);
         assert_eq!(super::desktop_on_hand(&parts, |n, _, _| n != "libonnxruntime.so"), [false, true]);
@@ -479,6 +472,7 @@ mod tests {
         assert!(super::retired("qwen3-asr-0.6b.bin"));
         assert!(super::retired("whisper-base-encoder-int8.onnx"));
         assert!(super::retired("spleeter-4stems.safetensors"));
+        assert!(super::retired("htdemucs.onnx"));
         assert!(!super::retired("npu-v75"));
         assert!(!super::retired("xplat"));
     }
@@ -498,40 +492,39 @@ mod tests {
     /// and the engine told of the folder once they are in.
     #[test]
     fn beat_part_comes_first() {
-        let listed = "htdemucs.onnx 5 b\nlibQnnHtp.so 3 c\nbeatthis.bin 2 d\nbeatthis.onnx 1 e\nctc.bin 7 g\n";
+        let listed = "m8w.onnx 5 b\nlibQnnHtp.so 3 c\nbeatthis.bin 2 d\nbeatthis.onnx 1 e\nctc.bin 7 g\n";
         let (lines, first, small) = super::fetch_order(listed);
         let names: Vec<&str> = lines.iter().map(|l| l.split(' ').next().unwrap()).collect();
-        assert_eq!(names, ["libQnnHtp.so", "beatthis.bin", "beatthis.onnx", "htdemucs.onnx", "ctc.bin"]);
+        assert_eq!(names, ["libQnnHtp.so", "beatthis.bin", "beatthis.onnx", "m8w.onnx", "ctc.bin"]);
         assert_eq!((first, small), (3, 4));
         assert!(names[..first].contains(&djsugar_engine::beatthis::PART));
     }
 
-    /// Where the list has m8w, HTDemucs's parts are never fetched: m8w makes the stems with no fallback.
+    /// HTDemucs's parts, retired for m8w, are never fetched.
     #[test]
-    fn m8w_takes_htdemucss_place() {
+    fn htdemucs_is_never_fetched() {
         let listed = "htdemucs.onnx 5 b\nhtdemucs.bin 5 c\nm8w.onnx 4 d\nm8w.bin 4 e\nbeatthis.bin 2 f\n";
         let (lines, _, _) = super::fetch_order(listed);
         assert!(lines.iter().all(|l| !l.starts_with("htdemucs")));
         assert_eq!(lines.len(), 3);
-        assert!(!super::superseded("htdemucs.onnx 5 b\n", "htdemucs.onnx"));
     }
 
     /// Parts kept whole on the phone are put to work from the kept list alone; a part of the wrong size (a cut
     /// download) or missing holds back only the stages that need it.
     #[test]
     fn kept_parts_work_without_the_network() {
-        let listed = "libQnnHtp.so 3 c\nbeatthis.bin 2 d\nhtdemucs.onnx 5 b\nctc.json 2 h\nctc.rten 6 i\n";
+        let listed = "libQnnHtp.so 3 c\nbeatthis.bin 2 d\nm8w.onnx 5 b\nctc.json 2 h\nctc.rten 6 i\n";
         let all = |n: &str| listed.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
         assert_eq!(super::on_hand(listed, all, sums(listed)), [true, true, true]);
         let no_ctc = |n: &str| if n == "ctc.rten" { Some(4) } else { all(n) };
         assert_eq!(super::on_hand(listed, no_ctc, sums(listed)), [true, true, false]);
-        let no_stems = |n: &str| if n == "htdemucs.onnx" { None } else { all(n) };
+        let no_stems = |n: &str| if n == "m8w.onnx" { None } else { all(n) };
         assert_eq!(super::on_hand(listed, no_stems, sums(listed)), [true, false, false]);
         let cut = |n: &str| if n == "beatthis.bin" { Some(1) } else { all(n) };
         assert_eq!(super::on_hand(listed, cut, sums(listed)), [false, false, false]);
         assert_eq!(super::on_hand("", all, sums("")), [false, false, false]);
         // A list for phones without an NPU: the GPU's parts and the aligner's CPU part.
-        let gpu = "htdemucs.tflite 5 b\nctc.json 2 h\nctc.rten 6 i\n";
+        let gpu = "m8w.tflite 5 b\nctc.json 2 h\nctc.rten 6 i\n";
         let size = |n: &str| gpu.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
         assert_eq!(super::on_hand(gpu, size, sums(gpu)), [false, true, true]);
     }
@@ -540,11 +533,11 @@ mod tests {
     /// aligner runs once its own parts are in.
     #[test]
     fn qwens_parts_are_not_fetched() {
-        let listed = "audio.onnx 9 a\nctc.bin 7 g\nhtdemucs.onnx 5 b\nlibQnnHtp.so 3 c\nctc.json 2 h\naudio.bin 8 j\n\
+        let listed = "audio.onnx 9 a\nctc.bin 7 g\nm8w.onnx 5 b\nlibQnnHtp.so 3 c\nctc.json 2 h\naudio.bin 8 j\n\
                       text.onnx 9 f\ntext.bin 9 k\n";
         let (lines, first, small) = super::fetch_order(listed);
         let names: Vec<&str> = lines.iter().map(|l| l.split(' ').next().unwrap()).collect();
-        assert_eq!(names, ["libQnnHtp.so", "htdemucs.onnx", "ctc.bin", "ctc.json"]);
+        assert_eq!(names, ["libQnnHtp.so", "m8w.onnx", "ctc.bin", "ctc.json"]);
         assert_eq!((first, small), (1, 2));
         let no_qwen = |n: &str| {
             if super::qwen(&n) {
@@ -563,7 +556,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("djsugar-forget-qwen-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let qwens = ["audio.onnx", "audio.bin", "text.onnx", "text.bin", "audio.onnx.sha256", "text.bin.sha256"];
-        let kept = ["list.txt", "libQnnHtp.so", "htdemucs.onnx", "ctc.rten", "ctc.rten.sha256"];
+        let kept = ["list.txt", "libQnnHtp.so", "m8w.onnx", "ctc.rten", "ctc.rten.sha256"];
         for n in qwens.iter().chain(&kept) {
             std::fs::write(dir.join(n), n).unwrap();
         }
@@ -581,8 +574,8 @@ mod tests {
     /// after) is fetched again when its list names a new hash, and is not taken as on hand meanwhile.
     #[test]
     fn a_part_of_the_same_size_with_a_new_hash_is_fetched_again() {
-        let was = "libQnnHtp.so 3 c\nhtdemucs.onnx 5 b\nctc.json 2 h\nctc.rten 6 old\n";
-        let now = "libQnnHtp.so 3 c\nhtdemucs.onnx 5 b\nctc.json 2 h\nctc.rten 6 new\n";
+        let was = "libQnnHtp.so 3 c\nm8w.onnx 5 b\nctc.json 2 h\nctc.rten 6 old\n";
+        let now = "libQnnHtp.so 3 c\nm8w.onnx 5 b\nctc.json 2 h\nctc.rten 6 new\n";
         let size = |n: &str| was.lines().find(|l| l.starts_with(n))?.split(' ').nth(1)?.parse().ok();
         assert!(super::current("ctc.rten 6 old", size, sums(was)));
         assert!(!super::current("ctc.rten 6 new", size, sums(was)));

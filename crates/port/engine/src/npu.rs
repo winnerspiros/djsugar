@@ -1,4 +1,4 @@
-//! The NPU holds only so many compiled contexts at once: an S23 Ultra's took Beat This! and HTDemucs, but HTDemucs
+//! The NPU holds only so many compiled contexts at once: an S23 Ultra's took Beat This! and the stems, but the stems
 //! failed to load (QNN 1002, then 1011) beside the restorer too. So models on it let go of their context once idle
 //! for [`GRACE`], and idle ones are let go before a big one loads; each opens again from its cached context in <1 s.
 
@@ -13,12 +13,12 @@ const RESTORER: &str = "the restorer";
 /// A model that may let its NPU context go: true if it held one, unused for at least the given time, and let it go.
 type LetGo = fn(Duration) -> bool;
 
-/// Every model that can hold an NPU context, and whether [`reap`] lets it go after [`GRACE`] (HTDemucs keeps its
+/// Every model that can hold an NPU context, and whether [`reap`] lets it go after [`GRACE`] (m8w keeps its
 /// own longer wait between stems jobs).
 const HOLDERS: [(&str, LetGo, bool); 3] = [
     (RESTORER, crate::restore::net::let_go_npu, true),
     ("Beat This!", crate::beatthis::let_go_npu, true),
-    ("HTDemucs", crate::separation::let_go_npu, false),
+    ("m8w", crate::separation::let_go_npu, false),
 ];
 
 /// Lets go of the contexts no job uses now, but `who`'s own, with a line naming them; their names.
@@ -56,7 +56,7 @@ fn start_reaping() {
                 // The restorer and Beat This! stay while a deck plays, and the restorer while the player page is up:
                 // reloading them every song warmed the phone. Room for a bigger model is still made with them.
                 let player = *name == RESTORER && crate::background::in_player();
-                if (*name != "HTDemucs" && crate::background::playing()) || player {
+                if (*name != "m8w" && crate::background::playing()) || player {
                     continue;
                 }
                 if go(GRACE) {

@@ -45,13 +45,13 @@ pub(crate) type StemFrame = [[i16; 2]; MAX_STEMS];
 type Kept = Box<[[i16; 2]]>;
 
 /// The stem separations make as what is left of the track once the others are taken out: Instru, in
-/// [`default_info`]'s order. HTDemucs makes it so outright.
+/// [`default_info`]'s order. m8w makes it so outright.
 const REST: usize = 2;
 
 /// How a track's stems were made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
-    /// HTDemucs as the track loaded, from where it plays first.
+    /// m8w as the track loaded, from where it plays first.
     Fast,
     /// An NI STEM file or a separation kept in the cache.
     High,

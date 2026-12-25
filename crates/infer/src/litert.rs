@@ -49,7 +49,7 @@ const AUTO: i32 = 0;
 /// `TFLITE_GPU_EXPERIMENTAL_FLAGS_ENABLE_SERIALIZATION`: keep the compiled programs under the token.
 const SERIALIZE: i64 = 1 << 3;
 /// `TFLITE_GPU_EXPERIMENTAL_FLAGS_CL_ONLY`: OpenCL or nothing. LiteRT's OpenGL fallback takes only batch 1, so refuses
-/// Beat This!, HTDemucs and the CTC aligner, after compiling on the GPU the screen is drawn with (0.8 s frame on a
+/// Beat This!, m8w and the CTC aligner, after compiling on the GPU the screen is drawn with (0.8 s frame on a
 /// Dimensity 6100+).
 const CL_ONLY: i64 = 1 << 1;
 /// `kTfLiteFloat32`.
@@ -145,7 +145,7 @@ pub fn given_up(dir: &Path, file: &str) -> Option<String> {
 }
 
 /// Whether `file`'s GPU programs are compiled and kept under `cache`, so that loading it reads them back in a moment
-/// instead of compiling them for seconds (minutes for HTDemucs) on the GPU the screen is drawn with.
+/// instead of compiling them for seconds (minutes for the stems) on the GPU the screen is drawn with.
 fn compiled_in(cache: &Path, dir: &Path, file: &str) -> bool {
     let Ok(size) = std::fs::metadata(dir.join(file)).map(|m| m.len()) else { return false };
     let kept = format!("{}_", token(file, size));
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn the_gpu_runs_in_half_floats_and_keeps_its_programs_where_there_is_a_cache() {
-        let (dir, token) = (c"/cache/gpu", c"htdemucs.tflite-9");
+        let (dir, token) = (c"/cache/gpu", c"m8w.tflite-9");
         let o = options(defaults(), Some(dir), token);
         assert_eq!(o.is_precision_loss_allowed, 1);
         assert_eq!((o.inference_priority1, o.inference_preference), (MIN_LATENCY, SUSTAINED_SPEED));
@@ -499,8 +499,8 @@ mod tests {
 
     #[test]
     fn another_export_of_a_model_gets_another_token() {
-        assert_eq!(token("htdemucs.tflite", 176798896), "htdemucs_tflite-176798896");
-        assert_ne!(token("htdemucs.tflite", 1), token("htdemucs.tflite", 2));
+        assert_eq!(token("m8w.tflite", 176798896), "m8w_tflite-176798896");
+        assert_ne!(token("m8w.tflite", 1), token("m8w.tflite", 2));
     }
 
     #[test]

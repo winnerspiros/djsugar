@@ -415,7 +415,7 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
     Some(t)
 }
 
-/// Separates `audio` into stems with HTDemucs in the background (see [`separation::separate_fast`]), one track at a
+/// Separates `audio` into stems with m8w in the background (see [`separation::separate_fast`]), one track at a
 /// time, stopping if the deck loads another.
 fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: Arc<Audio>, from: usize) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

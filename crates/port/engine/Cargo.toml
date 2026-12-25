@@ -44,7 +44,7 @@ rten = { version = "0.24", default-features = false }
 rayon = "1"
 # DJ Sugar's own CTC aligner for the lyrics' word times.
 djsugar-asr = { path = "../../asr" }
-# HTDemucs and Beat This! on LiteRT's GPU delegate.
+# m8w and Beat This! on LiteRT's GPU delegate.
 djsugar-infer = { path = "../../infer" }
 # The Groove Box's Analog and Synthetic kits: Mutable Instruments Plaits'
 # drum models (MIT). Not on crates.io, so pinned to a commit.

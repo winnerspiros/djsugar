@@ -1,6 +1,6 @@
 [package]
 name = "djsugar-separation"
-description = "Stem separation in-process: HTDemucs's transforms and chunking around its network"
+description = "Stem separation in-process: m8w's transform and chunking around its network"
 version.workspace = true
 edition = "2021"
 publish = false
