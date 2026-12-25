@@ -17,9 +17,9 @@
 @group(0) @binding(7) var frame: texture_2d<f32>;
 @group(0) @binding(8) var frame_sampler: sampler;
 @group(0) @binding(9) var<uniform> place: vec4<f32>;
-// The rectangles of the buffer whose lines black bars are looked for on (look.rs): the picture as decoded, then
-// the part shown (none when of no size); in x of the third, the rows of the target the lines take.
-@group(0) @binding(10) var<uniform> look: array<vec4<f32>, 3>;
+// The lines black bars are looked for on (look.rs), for the picture as decoded and the part shown: each one's
+// rectangle in the buffer, its spans' starts and counts from the top, foot, left and right; then the rows they take.
+@group(0) @binding(10) var<uniform> look: array<vec4<f32>, 7>;
 
 // How many times smaller each way the haze is than the colours, as `HAZE` in film.rs.
 const HAZE: f32 = 8.0;
@@ -69,37 +69,51 @@ fn convert_frame(i: Out) -> @location(0) vec4<f32> {
     return sdr(c.g, c.br + (128.0 / 255.0 - 0.5), seen(i));
 }
 
+// Lines a part of `look` reads: its spans, then the middle's grid; none in a rectangle of no size.
+fn part_lines(r: vec4<f32>, counts: vec4<f32>) -> u32 {
+    if r.z < 1.0 || r.w < 1.0 {
+        return 0u;
+    }
+    return u32(counts.x + counts.y + counts.z + counts.w) + 8u;
+}
+
 // One sample of a line black bars are looked for on, its brightness's code as stored: each texel holds sample
 // `x % 32` of line `x / 32 * rows + y`, at the places `line` and `middle` in bands.rs read on the CPU.
 @fragment
 fn look_frame(i: Out) -> @location(0) vec4<f32> {
     let t = vec2<u32>(floor(i.pos.xy));
-    let rows = u32(look[2].x);
+    let rows = u32(look[6].x);
     let n = t.x % 32u;
     var k = t.x / 32u * rows + t.y;
-    var r = look[0];
-    let first = u32(r.z + r.w) + 8u;
+    var at = 0u;
+    let first = part_lines(look[0], look[2]);
     if k >= first {
         k -= first;
-        r = look[1];
+        at = 3u;
     }
+    let r = look[at];
+    let starts = vec4<u32>(look[at + 1u]);
+    let counts = vec4<u32>(look[at + 2u]);
     let w = u32(r.z);
     let h = u32(r.w);
-    var p: vec2<u32>;
-    if t.y >= rows || w == 0u || h == 0u {
-        return vec4(0.0);
-    } else if k < h {
-        p = vec2((2u * n + 1u) * w / 64u, k);
-    } else if k < h + w {
-        p = vec2(k - h, (2u * n + 1u) * h / 64u);
-    } else if k < h + w + 8u {
-        let j = k - h - w;
-        p = vec2(w / 4u + (2u * n + 1u) * w / 128u, h / 4u + (2u * j + 1u) * h / 32u);
-    } else {
+    if t.y >= rows || k >= part_lines(r, look[at + 2u]) {
         return vec4(0.0);
     }
-    let at = (vec2<f32>(p) + r.xy + 0.5) / place.zw;
-    return vec4(textureSampleLevel(frame, frame_sampler, at, 0.0).g, 0.0, 0.0, 1.0);
+    var p: vec2<u32>;
+    if k < counts.x {
+        p = vec2((2u * n + 1u) * w / 64u, starts.x + k);
+    } else if k < counts.x + counts.y {
+        p = vec2((2u * n + 1u) * w / 64u, h - 1u - (starts.y + k - counts.x));
+    } else if k < counts.x + counts.y + counts.z {
+        p = vec2(starts.z + k - counts.x - counts.y, (2u * n + 1u) * h / 64u);
+    } else if k < counts.x + counts.y + counts.z + counts.w {
+        p = vec2(w - 1u - (starts.w + k - counts.x - counts.y - counts.z), (2u * n + 1u) * h / 64u);
+    } else {
+        let j = k - counts.x - counts.y - counts.z - counts.w;
+        p = vec2(w / 4u + (2u * n + 1u) * w / 128u, h / 4u + (2u * j + 1u) * h / 32u);
+    }
+    let uv = (vec2<f32>(p) + r.xy + 0.5) / place.zw;
+    return vec4(textureSampleLevel(frame, frame_sampler, uv, 0.0).g, 0.0, 0.0, 1.0);
 }
 
 // The rectangle inside the black bars, in texels: least corner, then greatest.

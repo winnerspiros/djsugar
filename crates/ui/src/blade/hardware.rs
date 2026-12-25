@@ -6,7 +6,7 @@ use blade_graphics as gpu;
 
 use super::{FRAMES, Gone, Image, open, shader};
 use crate::HardwareFrame;
-use crate::look::{self, Look, WIDE};
+use crate::look::{Look, WIDE};
 
 /// Imports kept, most recently used first: each of the two video layers's ImageReader cycles 5 buffers, and each held
 /// import pins a whole decoded picture, so a recycled buffer's stale import is let go at once.
@@ -49,7 +49,7 @@ impl gpu::ShaderData for Framed {
 struct Looking {
     frame: gpu::TextureView,
     place: [f32; 4],
-    look: [[f32; 4]; 3],
+    look: [[f32; 4]; 7],
 }
 
 fn looking_layout(sampler: gpu::Sampler) -> gpu::ShaderDataLayout {
@@ -57,7 +57,7 @@ fn looking_layout(sampler: gpu::Sampler) -> gpu::ShaderDataLayout {
         bindings: vec![
             ("frame", gpu::ShaderBinding::YcbcrTexture { sampler }),
             ("place", gpu::ShaderBinding::Plain { size: 16 }),
-            ("look", gpu::ShaderBinding::Plain { size: 48 }),
+            ("look", gpu::ShaderBinding::Plain { size: 112 }),
         ],
     }
 }
@@ -128,10 +128,11 @@ impl Hardware {
         let buffer = f.buffer.as_ptr() as usize;
         let known = self.imports.iter().any(|i| i.buffer == buffer);
         let read = known || self.import(context, &f, colours);
-        if read && let Some(l) = &f.look {
-            self.room(context, gone, layer, look::rows(l.whole, l.cut));
+        let rows = f.look.as_ref().map_or(0, Look::rows);
+        if read && rows > 0 {
+            self.room(context, gone, layer, rows);
         }
-        self.lines[layer].due = read && f.look.is_some();
+        self.lines[layer].due = read && rows > 0;
         let old = std::mem::replace(&mut self.held[layer], read.then_some(f));
         gone.frames.extend(old);
         let (uploads, held) = (self.uploads, self.held.clone());
@@ -198,14 +199,16 @@ impl Hardware {
         if fresh {
             encoder.init_texture(target.texture);
         }
-        let rows = look::rows(look.whole, look.cut);
-        let rect = |r: look::Rect| r.map(|v| v as f32);
-        let mut at = [rect(look.whole), look.cut.map_or([0.0; 4], rect), [0.0; 4]];
-        at[2][0] = rows as f32;
+        let rows = look.rows();
+        let [w0, w1, w2] = look.whole.uniform();
+        let [c0, c1, c2] = look.cut.unwrap_or_default().uniform();
+        let at = [w0, w1, w2, c0, c1, c2, [rows as f32, 0.0, 0.0, 0.0]];
         let import = &self.imports[import];
         {
             let clear = gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack);
             let mut pass = open(encoder, "looking", target.view, clear);
+            // Only the rows the lines take are drawn: a few once the bars hold still.
+            pass.set_scissor_rect(&gpu::ScissorRect { x: 0, y: 0, w: WIDE as u32, h: rows as u32 });
             let mut pc = pass.with(&self.kinds[import.kind].looking);
             pc.bind(0, &Looking { frame: import.image.view, place, look: at });
             pc.draw(0, 3, 0, 1);

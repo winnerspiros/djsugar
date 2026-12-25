@@ -67,6 +67,12 @@ impl Mask {
         self.calm
     }
 
+    /// The bars the mask goes after: top, foot, left and right as fractions of the picture.
+    #[cfg(any(target_os = "android", test))]
+    pub fn goal(&self) -> [f32; 4] {
+        self.goal
+    }
+
     /// A jump of the picture: the bars are looked at closely again.
     pub fn sought(&mut self) {
         self.calm = 0.0;
@@ -88,6 +94,11 @@ impl Mask {
             ]
         };
         (self.shown, self.goal, self.seen) = (move_by(self.shown), move_by(self.goal), move_by(self.seen));
+        // A band let go of had picture in it: the mask glides off it at once rather than wait to see it again.
+        let grew = [y1 < y0, y1 + h1 > y0 + h0, x1 < x0, x1 + w1 > x0 + w0];
+        for i in (0..4).filter(|&i| grew[i]) {
+            (self.goal[i], self.seen[i]) = (0.0, 0.0);
+        }
         self.span = std::array::from_fn(|i| (self.goal[i] - self.shown[i]).abs());
         (self.size, self.calm, self.rebased) = ((to[2], to[3]), 0.0, true);
         self.shown

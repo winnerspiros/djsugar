@@ -1871,7 +1871,7 @@ mod droid {
                                     let whole = [h.origin.0, h.origin.1, f.width, f.height];
                                     let (r, bars, look) = p.frame((&mut *trim, &mut mask), whole, full, at);
                                     (h.origin, f.width, f.height, f.bars, h.look) =
-                                        ((r[0], r[1]), r[2], r[3], bars, look);
+                                        ((r[0], r[1]), r[2], r[3], bars, Some(look));
                                 }
                                 Ok(())
                             })

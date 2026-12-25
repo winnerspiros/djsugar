@@ -554,6 +554,10 @@ impl Painter {
             ch as u16,
         ];
         let s = self.scale;
+        // How tall it is on the screen: a picture too small to see its bars in has none looked for.
+        if let Some(l) = f.hardware.as_ref().and_then(|h| h.look.as_ref()) {
+            l.to.drawn(h * s);
+        }
         self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint });
         true
     }

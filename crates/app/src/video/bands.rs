@@ -241,24 +241,36 @@ impl Luma for Planes<'_> {
     }
 }
 
-/// The lines the GPU read of a picture drawn in place: in its whole rectangle (0), or the part shown (1).
+/// The lines the GPU read of a picture drawn in place: in its whole rectangle (0), or the part shown (1). A line
+/// not read is taken as black before the first line read from its edge, as the bar it is in, else as picture.
 #[cfg(any(target_os = "android", test))]
-pub(super) struct Probed<'a>(pub &'a sugar_ui::look::Looked, pub usize);
+pub(super) struct Probed<'a>(pub &'a sugar_ui::look::Looked, pub usize, pub u8);
 
 #[cfg(any(target_os = "android", test))]
 impl Luma for Probed<'_> {
     fn size(&self) -> (u32, u32) {
-        self.0.rect(self.1).map_or((0, 0), |r| (r[2], r[3]))
+        self.0.part(self.1).map_or((0, 0), |p| (p.rect[2], p.rect[3]))
     }
 
     fn along(&self, n: usize, across: bool, i: usize) -> u8 {
-        self.0.along(self.1, n, across, i)
+        if let Some(v) = self.0.along(self.1, n, across, i) {
+            return v;
+        }
+        let Some(p) = self.0.part(self.1) else { return 0 };
+        let (len, first) = if across { (p.rect[3], 0) } else { (p.rect[2], 2) };
+        let e = (len as usize).saturating_sub(n + 1);
+        let barred = n < p.spans[first][0] as usize || e < p.spans[first + 1][0] as usize;
+        if barred { self.2 } else { UNREAD }
     }
 
     fn middle(&self, i: usize, j: usize) -> u8 {
         self.0.middle(self.1, i, j)
     }
 }
+
+/// What a line not read beyond a bar's edge is taken as: plainly picture, so the bar is found to end there.
+#[cfg(any(target_os = "android", test))]
+const UNREAD: u8 = 200;
 
 /// Brightest and darkest of a line's samples, their mean, and how many are above black.
 fn line(p: &impl Luma, n: usize, across: bool, black: u8) -> (u8, u8, u32, usize) {
