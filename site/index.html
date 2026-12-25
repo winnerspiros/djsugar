@@ -350,7 +350,16 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
     ["macOS", /(\.dmg$|macos.*\.tar\.gz$)/i],
     ["Linux", /(\.AppImage$|\.deb$|linux.*\.tar\.gz$)/i],
   ];
-  const detail = n => (n.match(/(arm64|aarch64|x86_64|amd64)/i) || [""])[0].replace(/amd64/i, "x86_64").replace(/aarch64/i, "arm64");
+  const tok = n => /android\.apk$/i.test(n) ? "arm64-v8a" : (n.match(/(armeabi-v7a|arm64-v8a|x86_64|aarch64|arm64|universal|amd64)/i) || [""])[0].toLowerCase();
+  const detail = n => ({ "arm64-v8a": "arm64", aarch64: "arm64", amd64: "x86_64", "armeabi-v7a": "32-bit ARM", universal: "Apple silicon & Intel" })[tok(n)] || tok(n);
+  // The builds each system takes, best first: its own chip's, then one it runs emulated.
+  const WANT = {
+    Android: { arm64: ["arm64-v8a"], arm32: ["armeabi-v7a"], x86_64: ["x86_64", "arm64-v8a"], "": ["arm64-v8a"] },
+    Windows: { arm64: ["aarch64", "x86_64"], "": ["x86_64"] },
+    macOS: { arm64: ["arm64", "universal"], x86_64: ["x86_64", "universal"], "": ["universal", "arm64"] },
+    Linux: { arm64: ["aarch64"], "": ["x86_64"] },
+    iPhone: { "": [""] },
+  };
   const kind = n => (n.match(/\.(AppImage|deb|dmg|msi|zip|exe|apk|ipa|tar\.gz)$/i) || ["", ""])[1];
   const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0) + " MB";
   const date = s => new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
@@ -377,6 +386,30 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
     return rows;
   }
 
+  async function guessArch() {
+    const d = navigator.userAgentData;
+    if (d && d.getHighEntropyValues) {
+      try {
+        const v = await d.getHighEntropyValues(["architecture", "bitness"]);
+        if (v.architecture === "arm") return v.bitness === "32" ? "arm32" : "arm64";
+        if (v.architecture === "x86" && v.bitness !== "32") return "x86_64";
+      } catch (e) { /* not told: guessed from the user agent below */ }
+    }
+    const u = navigator.userAgent;
+    if (/aarch64|arm64/i.test(u)) return "arm64";
+    if (/armv7|armv8l/i.test(u)) return "arm32";
+    if (/x86_64|Win64|WOW64|amd64/i.test(u)) return "x86_64";
+    return "";
+  }
+
+  function best(rows, os, arch) {
+    const want = (WANT[os] || {})[arch] || (WANT[os] || {})[""] || [];
+    for (const w of want) {
+      const hit = rows.find(r => r[1] === os && (w === "" || tok(r[2].name) === w));
+      if (hit) return hit;
+    }
+  }
+
   function guessOs() {
     const u = navigator.userAgent;
     if (/Android/i.test(u)) return "Android";
@@ -388,12 +421,12 @@ body.go h1 .w { animation: word .9s var(--ease) both; }
 
   fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { headers: { Accept: "application/vnd.github+json" } })
     .then(r => r.ok ? r.json() : Promise.reject(r.status))
-    .then(rels => {
+    .then(async rels => {
       const next = rels.find(r => r.tag_name === "nightly");
       const classic = rels.find(r => /^v\d/.test(r.tag_name) && !r.draft);
       const rows = fill(document.getElementById("files-next"), document.getElementById("foot-next"), next, next ? `Build ${next.target_commitish.slice(0, 7)}` : "");
       fill(document.getElementById("files-classic"), document.getElementById("foot-classic"), classic, classic ? classic.tag_name.replace(/^v/, "Version ") : "");
-      const os = guessOs(), hit = rows && rows.find(r => r[1] === os);
+      const os = guessOs(), hit = rows && best(rows, os, await guessArch());
       if (hit) {
         const b = document.getElementById("hero-dl");
         b.href = hit[2].browser_download_url;
