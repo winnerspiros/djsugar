@@ -11,6 +11,7 @@ use ndk::audio::{
 };
 
 use crate::output::Health;
+use crate::quirks::Quirks;
 use crate::tuner::Tuner;
 
 /// Which of AAudio's paths a stream takes.
@@ -43,14 +44,6 @@ impl Path {
     }
 }
 
-/// The phone's known quirks, read from its system properties as Oboe's quirks table reads them.
-struct Quirks {
-    /// Bursts kept queued at least on an exclusive stream, away from where the DSP reads.
-    bottom: i32,
-    /// Bursts left free at the top of an exclusive stream's capacity.
-    top: i32,
-}
-
 /// A system property, empty when it is not set.
 fn property(name: &str) -> String {
     let Ok(name) = std::ffi::CString::new(name) else { return String::new() };
@@ -61,16 +54,10 @@ fn property(name: &str) -> String {
     String::from_utf8_lossy(&value[..usize::try_from(len).unwrap_or(0).min(value.len())]).into_owned()
 }
 
-impl Quirks {
-    fn read() -> Self {
-        let exynos = property("ro.product.manufacturer") == "samsung" && property("ro.arch").starts_with("exynos");
-        // Samsung's Exynos phones glitch when the queue runs close to the DSP's read position.
-        if exynos {
-            Quirks { bottom: 3, top: 1 }
-        } else {
-            Quirks { bottom: 1, top: 0 }
-        }
-    }
+/// The phone's quirks, from its system properties.
+fn quirks() -> Quirks {
+    let sdk = property("ro.build.version.sdk").parse().unwrap_or(0);
+    Quirks::read(property, sdk)
 }
 
 /// An open AAudio stream, kept until the outputs let it go.
@@ -92,7 +79,7 @@ pub(crate) fn open<F>(
 where
     F: FnMut(&mut [f32]) + Send + 'static,
 {
-    let quirks = Quirks::read();
+    let quirks = quirks();
     loop {
         let refused = match open_path(path, config, health, lost.clone(), fill, &quirks) {
             Ok(stream) => return Ok((Stream { _stream: stream }, path)),
@@ -117,9 +104,10 @@ where
 {
     let channels = config.channels() as usize;
     let rate = f64::from(config.sample_rate());
-    // As in Oboe, the memory-mapped path only runs at the hardware's 48 kHz in stereo or mono.
-    if path == Path::Exclusive && (config.sample_rate() != 48_000 || channels > 2) {
-        return Err(format!("it plays 48 kHz stereo only, not {rate} Hz in {channels} channels"));
+    // As in Oboe, the memory-mapped path only runs at the hardware's 48 kHz in stereo or mono, on a chip whose
+    // mapping works.
+    if path == Path::Exclusive && !quirks.mmap_possible(config.sample_rate(), channels) {
+        return Err(format!("this phone does not map {rate} Hz in {channels} channels"));
     }
     let (performance, sharing) = match path {
         Path::Exclusive => (AudioPerformanceMode::LowLatency, AudioSharingMode::Exclusive),
@@ -202,6 +190,7 @@ where
     // The shared path queues a deep buffer by default, so a pause is heard late; two bursts keep it close.
     let burst = stream.frames_per_burst();
     let start = Tuner::new(burst, stream.buffer_capacity_in_frames(), bottom, top, shrinks, rate).start();
+    let start = quirks.clip(start, burst, stream.buffer_capacity_in_frames(), mapped, mapped);
     let held = stream.set_buffer_size_in_frames(start).unwrap_or_else(|_| stream.buffer_size_in_frames());
     stream.request_start().map_err(|e| e.to_string())?;
     crate::note(&format!(
