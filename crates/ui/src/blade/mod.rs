@@ -7,6 +7,7 @@ mod glass;
 #[cfg(target_os = "android")]
 mod hardware;
 mod shader;
+mod turn;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use crate::text::ATLAS;
 use crate::wave::{Place, ROW, SLOTS, extent};
 use crate::{Glyph, Painter, Pic, Quad};
 use damage::{Damage, glyph_bounds, pane_bounds, pic_bounds, quad_bounds};
+use turn::Turn;
 
 /// Frames the CPU may write while the GPU draws the one before.
 const FRAMES: usize = 2;
@@ -88,7 +90,7 @@ fn context(pipeline_cache: Vec<u8>) -> Result<gpu::Context, RendererError> {
 /// The shapes' bindings, by the names the shaders give them.
 #[derive(Clone, Copy, Debug)]
 struct Globals {
-    viewport: [f32; 2],
+    viewport: [f32; 4],
     atlas: gpu::TextureView,
     pictures: gpu::TextureView,
     colours: gpu::TextureView,
@@ -104,7 +106,7 @@ impl gpu::ShaderData for Globals {
         let plain = |size: usize| gpu::ShaderBinding::Plain { size: size as u32 };
         gpu::ShaderDataLayout {
             bindings: vec![
-                ("viewport", plain(size_of::<[f32; 2]>())),
+                ("viewport", plain(size_of::<[f32; 4]>())),
                 ("atlas", gpu::ShaderBinding::Texture),
                 ("pictures", gpu::ShaderBinding::Texture),
                 ("colours", gpu::ShaderBinding::Texture),
@@ -535,6 +537,10 @@ pub struct Renderer<'w> {
     /// screen as only the shapes that differ.
     laid: Option<u64>,
     damaged: Vec<gpu::ScissorRect>,
+    /// How far the screen's pictures are turned from the window, drawn here instead of by the compositor.
+    turn: Turn,
+    /// Acquires in a row that said the swapchain no longer fits, each followed by building it again.
+    unfit: u8,
 }
 
 impl fmt::Debug for Renderer<'_> {
@@ -562,15 +568,19 @@ impl<'w> Renderer<'w> {
             }
         };
         let context = early.context;
-        // Phones show what is drawn at the screen's pace, a frame queued; desktops take the newest picture.
         let mobile = cfg!(any(target_os = "android", target_os = "ios"));
+        let (display_sync, why) = display_sync(mobile, std::env::var("DJSUGAR_PRESENT").ok().as_deref());
+        log::info!("Presenting {display_sync:?}: {why}");
         let config = gpu::SurfaceConfig {
             size: gpu::Extent { width: width.max(1), height: height.max(1), depth: 1 },
             usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY,
-            display_sync: if mobile { gpu::DisplaySync::Block } else { gpu::DisplaySync::Recent },
+            display_sync,
             color_space: gpu::ColorSpace::Linear,
             // Phones draw once the last frame is on screen, a refresh sooner seen; desktops keep one more queued.
             max_frame_latency: if mobile { 1 } else { 2 },
+            // A display that is turned (a phone held sideways) is drawn turned, so the compositor needn't turn
+            // each frame with its own GPU pass; desktops report no turn.
+            pre_rotate: true,
             ..Default::default()
         };
         let surface = context.create_surface_configured(&window, config).map_err(|_| RendererError::Unsupported)?;
@@ -579,7 +589,9 @@ impl<'w> Renderer<'w> {
         let mut r = Self::build(Arc::new(context), info.format, cache.or(early.cache), target);
         r.seen = info.usage.contains(gpu::TextureUsage::COPY);
         r.window = Some(Box::new(window));
-        r.paced_by_app = !mobile;
+        r.paced_by_app = paced_by_app(display_sync);
+        r.turn = Turn(info.transform);
+        log::info!("Screen turn drawn by the app: {:?}", info.transform);
         Ok(r)
     }
 
@@ -620,6 +632,7 @@ impl<'w> Renderer<'w> {
         }
         *surface = Some(Box::new(made));
         self.laid = None;
+        self.turn = Turn(info.transform);
         self.seen = info.usage.contains(gpu::TextureUsage::COPY);
         self.window = Some(Box::new(window));
         Ok(())
@@ -628,6 +641,23 @@ impl<'w> Renderer<'w> {
     /// Whether presenting does not wait for the screen, so the app must space its frames itself.
     pub fn paced_by_app(&self) -> bool {
         self.paced_by_app
+    }
+
+    /// Presents as `sync` from the next frame on, for a setting or a measurement to pick per device.
+    pub fn set_display_sync(&mut self, sync: gpu::DisplaySync) {
+        self.idle();
+        let Target::Surface { surface, config } = &mut self.target else { return };
+        if config.display_sync == sync {
+            return;
+        }
+        config.display_sync = sync;
+        if let Some(surface) = surface {
+            self.context.reconfigure_surface(surface, *config);
+        }
+        self.paced_by_app = paced_by_app(sync);
+        self.shown = None;
+        self.laid = None;
+        log::info!("Presenting {sync:?}, as asked");
     }
 
     pub fn offscreen(width: u32, height: u32) -> Result<Renderer<'static>, RendererError> {
@@ -734,6 +764,8 @@ impl<'w> Renderer<'w> {
             work: Work::default(),
             laid: None,
             damaged: Vec::new(),
+            turn: Turn::default(),
+            unfit: 0,
         }
     }
 
@@ -799,9 +831,21 @@ impl<'w> Renderer<'w> {
 
     /// The next picture of the screen: set up again once when out of date, made anew when lost.
     fn acquire(&mut self) -> Option<gpu::Frame> {
+        if self.unfit > 0 && self.unfit < 3 {
+            // The display turned, or the window changed under the swapchain: it is built again to fit.
+            self.idle();
+            if let Target::Surface { surface: Some(surface), config } = &mut self.target {
+                self.context.reconfigure_surface(surface, *config);
+            }
+            self.laid = None;
+        }
         let Target::Surface { surface: Some(surface), config } = &mut self.target else { return None };
         match surface.try_acquire_frame(ACQUIRE_NS) {
-            Ok(a) => return Some(a.frame),
+            // Built again twice and still unfit, it is kept as it is.
+            Ok(a) => {
+                self.unfit = if a.suboptimal { self.unfit.saturating_add(1) } else { 0 };
+                return Some(a.frame);
+            }
             Err(gpu::SurfaceError::Timeout) => return None,
             Err(gpu::SurfaceError::OutOfDate | gpu::SurfaceError::Other) => {}
             Err(gpu::SurfaceError::Lost) => {
@@ -851,6 +895,13 @@ impl<'w> Renderer<'w> {
         let began = std::time::Instant::now();
         self.shown = None;
         let frame = self.acquire();
+        if let Target::Surface { surface: Some(s), .. } = &self.target {
+            let turn = Turn(s.info().transform);
+            if turn != self.turn {
+                log::info!("Screen turn drawn by the app: {:?}", turn.0);
+                self.turn = turn;
+            }
+        }
         spent.acquired = began.elapsed();
         if onscreen && frame.is_none() {
             return spent;
@@ -890,7 +941,8 @@ impl<'w> Renderer<'w> {
             match damage.pixels(self.size()) {
                 Some(rects) => {
                     self.damaged.clear();
-                    self.damaged.extend(rects.map(|[x, y, w, h]| gpu::ScissorRect { x: x as i32, y: y as i32, w, h }));
+                    let (turn, size) = (self.turn, self.size());
+                    self.damaged.extend(rects.map(|r| turn.scissor(r, size)));
                     self.encoders[self.slot].present_with_damage(f, &self.damaged);
                 }
                 None => self.encoders[self.slot].present(f),
@@ -1092,7 +1144,9 @@ impl<'w> Renderer<'w> {
         &mut self,
         painter: &Painter,
     ) -> (Option<gpu::TextureView>, Option<(gpu::TextureView, std::ops::Range<u32>)>) {
-        let size = self.size();
+        // The glass's pictures are the screen's, turned as it is.
+        self.glass.turn = self.turn;
+        let size = self.turn.size(self.size());
         let gone = &mut self.gone[(self.slot + 1) % FRAMES];
         let hands = (&*self.context, &mut self.new, &mut *gone);
         let scene = if painter.panes().is_empty() {
@@ -1138,7 +1192,7 @@ impl<'w> Renderer<'w> {
         let size = self.size();
         let [colours, hazes] = self.film.views();
         let globals = Globals {
-            viewport: [size.0 as f32, size.1 as f32],
+            viewport: self.turn.uniform(size),
             atlas: self.atlas.view,
             pictures: self.pictures.view,
             colours,
@@ -1332,4 +1386,22 @@ fn destroy_target(context: &gpu::Context, target: &mut Target) {
         context.destroy_texture(*texture);
         context.destroy_buffer(*readback);
     }
+}
+
+/// How frames reach the screen, and why: `asked` (`DJSUGAR_PRESENT`) is fifo, latest, mailbox or immediate. Android
+/// has no IMMEDIATE and its MAILBOX draws frames never shown, so phones wait for the newest ready frame each refresh.
+fn display_sync(mobile: bool, asked: Option<&str>) -> (gpu::DisplaySync, &'static str) {
+    match asked.map(str::to_ascii_lowercase).as_deref() {
+        Some("fifo") => (gpu::DisplaySync::Block, "asked for FIFO"),
+        Some("latest") => (gpu::DisplaySync::Latest, "asked for FIFO_LATEST_READY, else FIFO"),
+        Some("mailbox" | "recent") => (gpu::DisplaySync::Recent, "asked for MAILBOX, else FIFO_RELAXED or IMMEDIATE"),
+        Some("immediate" | "tear") => (gpu::DisplaySync::Tear, "asked for IMMEDIATE, else MAILBOX"),
+        _ if mobile => (gpu::DisplaySync::Latest, "a phone: the newest frame at each refresh, never torn"),
+        _ => (gpu::DisplaySync::Recent, "a desktop: the newest frame, unpaced"),
+    }
+}
+
+/// Whether presenting as `sync` leaves the app to space its frames.
+fn paced_by_app(sync: gpu::DisplaySync) -> bool {
+    matches!(sync, gpu::DisplaySync::Recent | gpu::DisplaySync::Tear)
 }

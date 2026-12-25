@@ -21,7 +21,15 @@ struct Out {
     @location(9) @interpolate(flat) last: vec4<f32>,
 }
 
-@group(0) @binding(0) var<uniform> viewport: vec2<f32>;
+// The window's size, then the screen's turn as 1 - cos and sin: all zeros draw it as it is.
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
+
+// A pixel of the window, in clip space turned as the screen is.
+fn to_clip(px: vec2<f32>) -> vec4<f32> {
+    let p = px / viewport.xy * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+    let c = 1.0 - viewport.z;
+    return vec4(c * p.x - viewport.w * p.y, viewport.w * p.x + c * p.y, 0.0, 1.0);
+}
 // The decks' waveforms, a layer each, and where each is seen this frame: see wave.rs.
 @group(0) @binding(7) var waves: texture_2d_array<f32>;
 @group(0) @binding(8) var<uniform> places: array<vec4<f32>, 8>;
@@ -45,7 +53,7 @@ fn vs(@builtin(vertex_index) v: u32, q: Quad) -> Out {
     let local = (corner * 2.0 - 1.0) * (half + pad);
     let px = q.rect.xy + half + local;
     var o: Out;
-    o.pos = vec4(px / viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
+    o.pos = to_clip(px);
     o.local = local;
     o.half = half;
     o.shape = vec4(min(q.shape.x, min(half.x, half.y)), q.shape.y, q.shape.z, q.shape.w);

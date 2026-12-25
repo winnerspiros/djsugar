@@ -2,7 +2,7 @@
 
 use blade_graphics as gpu;
 
-use super::{Gone, Image, Instances, attribute, open, shader};
+use super::{Gone, Image, Instances, Turn, attribute, open, shader};
 use crate::Pane;
 use crate::behind::{HALVES, Keeping, SEEN, copied, fit, frost, halved_size, looked_at};
 
@@ -36,7 +36,7 @@ impl gpu::ShaderData for Seen {
 /// What glass.wgsl reads besides its panes: the window's size and the picture behind them.
 #[derive(Clone, Copy)]
 struct Looked {
-    viewport: [f32; 2],
+    viewport: [f32; 4],
     behind: gpu::TextureView,
     samp: gpu::Sampler,
     fit: [f32; 4],
@@ -46,7 +46,7 @@ impl gpu::ShaderData for Looked {
     fn layout() -> gpu::ShaderDataLayout {
         gpu::ShaderDataLayout {
             bindings: vec![
-                ("viewport", gpu::ShaderBinding::Plain { size: 8 }),
+                ("viewport", gpu::ShaderBinding::Plain { size: 16 }),
                 ("behind", gpu::ShaderBinding::Texture),
                 ("samp", gpu::ShaderBinding::Sampler),
                 ("fit", gpu::ShaderBinding::Plain { size: 16 }),
@@ -127,6 +127,8 @@ pub(super) struct Glass {
     sent: Option<gpu::Buffer>,
     behind: Option<Behind>,
     pub(super) keeping: Keeping,
+    /// The screen's turn: the pictures are the screen's size and orientation, the panes laid out in the window's.
+    pub(super) turn: Turn,
 }
 
 impl Glass {
@@ -172,6 +174,7 @@ impl Glass {
             sent: None,
             behind: None,
             keeping: Keeping::default(),
+            turn: Turn::default(),
         }
     }
 
@@ -247,14 +250,15 @@ impl Glass {
         if w == 0 || h == 0 {
             return;
         }
-        pass.set_scissor_rect(&gpu::ScissorRect { x: x as i32, y: y as i32, w, h });
+        pass.set_scissor_rect(&self.turn.scissor([x, y, w, h], size));
         {
             // Metal's encoder ends with its drop, so it must be gone before the pass is touched again.
             let mut pc = pass.with(&self.stretch);
             pc.bind(0, &Seen { source: small.image.view, samp: self.sampler, fit: small.fit });
             pc.draw(0, 3, 0, 1);
         }
-        pass.set_scissor_rect(&gpu::ScissorRect { x: 0, y: 0, w: size.0, h: size.1 });
+        let (w, h) = self.turn.size(size);
+        pass.set_scissor_rect(&gpu::ScissorRect { x: 0, y: 0, w, h });
     }
 
     /// Keeps a pass over the scene to the part of its picture in use.
@@ -316,7 +320,8 @@ impl Glass {
         }
         *made_of = print;
         let Some(b) = &self.behind else { return false };
-        let seen = looked_at(panes, b.size);
+        let window = self.turn.size(b.size);
+        let seen = self.turn.rect(looked_at(panes, window), window);
         if let Some((screen, [x, y, w, h])) = screen.zip(copied(seen, b.size)) {
             let piece = |texture| gpu::TexturePiece { texture, mip_level: 0, array_layer: 0, origin: [x, y, 0] };
             let extent = gpu::Extent { width: w, height: h, depth: 1 };
@@ -350,12 +355,7 @@ impl Glass {
         let mut pc = pass.with(&self.panes);
         pc.bind(
             0,
-            &Looked {
-                viewport: [size.0 as f32, size.1 as f32],
-                behind: seen.image.view,
-                samp: self.sampler,
-                fit: seen.fit,
-            },
+            &Looked { viewport: self.turn.uniform(size), behind: seen.image.view, samp: self.sampler, fit: seen.fit },
         );
         pc.bind_vertex(0, sent.into());
         pc.draw(0, 4, panes.start, panes.end - panes.start);

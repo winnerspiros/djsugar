@@ -20,13 +20,21 @@ struct Out {
     @location(1) @interpolate(flat) half: vec2<f32>,
     @location(2) @interpolate(flat) shape: vec4<f32>,
     @location(3) @interpolate(flat) tint: vec4<f32>,
-    @location(4) @interpolate(flat) view: vec2<f32>,
+    @location(4) @interpolate(flat) view: vec4<f32>,
     @location(5) @interpolate(flat) shade: f32,
     @location(6) @interpolate(flat) one: vec4<f32>,
     @location(7) @interpolate(flat) two: vec4<f32>,
 }
 
-@group(0) @binding(0) var<uniform> viewport: vec2<f32>;
+// The window's size, then the screen's turn as 1 - cos and sin: all zeros draw it as it is.
+@group(0) @binding(0) var<uniform> viewport: vec4<f32>;
+
+// A pixel of the window, in clip space turned as the screen is.
+fn to_clip(px: vec2<f32>) -> vec4<f32> {
+    let p = px / viewport.xy * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+    let c = 1.0 - viewport.z;
+    return vec4(c * p.x - viewport.w * p.y, viewport.w * p.x + c * p.y, 0.0, 1.0);
+}
 @group(1) @binding(0) var behind: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
 // The share of the picture behind in use, and the farthest place in it to sample.
@@ -54,13 +62,15 @@ fn vs(@builtin(vertex_index) v: u32, p: Pane) -> Out {
     let pad = 2.0 + p.shape.w * REACH * 2.0;
     let local = mix(low - pad, high + pad, corner);
     var o: Out;
-    o.pos = vec4((middle + local) / viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
+    o.pos = to_clip(middle + local);
     o.local = local;
     o.half = half;
     o.shape = vec4(min(p.shape.x, min(half.x, half.y)), p.shape.yzw);
     let t = unpack4x8unorm(p.tint);
     o.tint = vec4(pow(t.rgb, vec3(2.2)), t.a);
-    o.view = viewport;
+    // The picture behind is the screen's: its size and turn.
+    let c = 1.0 - viewport.z;
+    o.view = vec4(select(viewport.xy, viewport.yx, abs(viewport.w) > 0.5), c, viewport.w);
     o.shade = unpack4x8unorm(p.shade).a;
     o.one = vec4(p.one.xy - middle, p.one.zw);
     o.two = vec4(p.two.xy - middle, p.two.zw);
@@ -105,8 +115,10 @@ fn glint(p: vec2<f32>, half: vec2<f32>, r: f32, light: vec2<f32>) -> f32 {
     return exp(-dot(spot, spot) / 0.05) * 0.2 + exp(-ring * ring / 0.012) * far * far * far * 0.16;
 }
 
-fn seen(px: vec2<f32>, view: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(behind, samp, min(clamp(px / view, vec2(0.0), vec2(1.0)) * fit.xy, fit.zw), 0.0).rgb;
+// What lies behind the screen's pixel `here`, `off` window pixels away.
+fn seen(here: vec2<f32>, off: vec2<f32>, view: vec4<f32>) -> vec3<f32> {
+    let px = here + vec2(view.z * off.x + view.w * off.y, view.z * off.y - view.w * off.x);
+    return textureSampleLevel(behind, samp, min(clamp(px / view.xy, vec2(0.0), vec2(1.0)) * fit.xy, fit.zw), 0.0).rgb;
 }
 
 @fragment
@@ -136,10 +148,10 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let bend = -n * i.shape.z * bevel;
     var c: vec3<f32>;
     if bevel > 0.0 {
-        c = vec3(seen(here + bend * 0.86, i.view).r, seen(here + bend, i.view).g, seen(here + bend * 1.14, i.view).b);
+        c = vec3(seen(here, bend * 0.86, i.view).r, seen(here, bend, i.view).g, seen(here, bend * 1.14, i.view).b);
     } else {
         // The flat middle bends nothing: one look serves all three colours.
-        c = seen(here, i.view);
+        c = seen(here, vec2(0.0), i.view);
     }
     // Glass deepens the colours it lets through, then takes its own.
     let grey = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -153,7 +165,7 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     c = c * 1.04 + 0.012;
     // Where the glass turns away at its edge, light from just outside spills in, its colours deepened.
     let spill = exp(-depth * 3.0) * 0.22;
-    let out_there = seen(here + n * curve * 0.9, i.view);
+    let out_there = seen(here, n * curve * 0.9, i.view);
     let og = dot(out_there, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, max(mix(vec3(og), out_there, 1.5), vec3(0.0)), spill);
     // The light: full along the rim that faces it, half where it leaves the glass on the far side. The rim is a
