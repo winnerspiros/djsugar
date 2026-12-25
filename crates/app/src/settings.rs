@@ -62,6 +62,7 @@ pub enum Opt {
     VinylSwap,
     DeckEq,
     WaveLook,
+    ListenVis,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -561,6 +562,14 @@ pub const OPTIONS: [Spec; 56] = [
         title: "Waveforms",
         detail: "How the large waveforms are coloured: warm layers by band, cool layers by band, or each deck's own colour.",
         kind: Kind::Menu(&WAVE_LOOKS),
+        default: 0,
+    },
+    Spec {
+        opt: Opt::ListenVis,
+        key: "listen_vis",
+        title: "Player's visualizer",
+        detail: "The player's visualizer as last left: off, with the line sung, bare, or the song's music video.",
+        kind: Kind::Switch,
         default: 0,
     },
 ];

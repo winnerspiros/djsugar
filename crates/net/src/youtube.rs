@@ -897,10 +897,13 @@ pub fn ahead<T>(f: impl FnOnce() -> T) -> T {
 /// How long an ask waits after `sent` from `now`: a song's waits on no later kind's ask; a picture's clients race at
 /// once, spaced only behind a song's ask still to go out. None goes past the burst in a [`WINDOW`].
 fn wait_for(sent: &VecDeque<(Instant, Ask)>, mine: Ask, now: Instant, jitter: Duration) -> Duration {
-    let mut counted: Vec<Instant> = sent.iter().filter(|(_, ask)| *ask <= mine).map(|(t, _)| *t).collect();
+    // A picture's ask, the video of the song playing or next, waits for no song got ahead: only for the one a
+    // deck waits for, and for the window's burst less the asks of songs got ahead.
+    let counts = |ask: Ask| if mine == Ask::Picture { ask != Ask::Ahead } else { ask <= mine };
+    let mut counted: Vec<Instant> = sent.iter().filter(|(_, ask)| counts(*ask)).map(|(t, _)| *t).collect();
     counted.sort();
     let after_last = if mine == Ask::Picture {
-        let pending = sent.iter().filter(|(t, ask)| *ask < Ask::Picture && *t > now).map(|(t, _)| *t).max();
+        let pending = sent.iter().filter(|(t, ask)| *ask == Ask::Wanted && *t > now).map(|(t, _)| *t).max();
         pending.map_or(Duration::ZERO, |t| (t + jitter).saturating_duration_since(now))
     } else if mine == Ask::Wanted {
         // A song a deck waits for is never spaced: queued behind its own race, a tap waited seconds on the pacing
@@ -3977,8 +3980,10 @@ mod tests {
         let sent: VecDeque<(Instant, Ask)> = (1..=3).map(|i| (now + gap * i, Ask::Ahead)).collect();
         assert_eq!(wait_for(&sent, Ask::Wanted, now, gap), Duration::ZERO);
         assert_eq!(wait_for(&sent, Ask::Ahead, now, gap), gap * 4);
-        // A song's ask still waiting for its turn goes before a picture's.
-        assert_eq!(wait_for(&sent, Ask::Picture, now, gap), gap * 4);
+        // A picture's ask, for the song playing or next, waits for no song got ahead.
+        assert_eq!(wait_for(&sent, Ask::Picture, now, gap), Duration::ZERO);
+        let full: VecDeque<(Instant, Ask)> = (0..BURST).map(|_| (now, Ask::Ahead)).collect();
+        assert_eq!(wait_for(&full, Ask::Picture, now, gap), Duration::ZERO);
         assert!(ahead(|| AHEAD.with(std::cell::Cell::get)));
         assert!(!AHEAD.with(std::cell::Cell::get));
     }

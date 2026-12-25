@@ -2216,6 +2216,11 @@ impl State {
         let panel = s.settings.get(crate::settings::Opt::SidePanel);
         s.side_panel = panel > 0;
         s.side_tab = panel.saturating_sub(1).min(crate::sugar::SIDE_TABS.len() as u8 - 1);
+        // The visualizer as last left: with videos on, a song tapped asks for its video in the tap's frame.
+        if let Some(n) = s.settings.get(crate::settings::Opt::ListenVis).checked_sub(1).filter(|&n| n <= 2) {
+            s.listen_vis_mode(n);
+            crate::log::note(&format!("the player's visualizer is as last left, way {n} of 0 to 2"));
+        }
         s.send_curve();
         s.send(Command::RateRange(s.settings.rate_range()));
         if let Some(d) = &s.desk {
@@ -6917,6 +6922,8 @@ impl State {
                     self.listen_video(false);
                     self.listen_film = false;
                 }
+                let mode = if self.listen_video { 3 } else { 1 + u8::from(self.listen_vis_bare) };
+                self.settings.set(crate::settings::Opt::ListenVis, if self.listen_vis { mode } else { 0 });
             }
             Target::ListenFull => self.listen_full = !self.listen_full,
             Target::ListenFilm => {
@@ -10712,6 +10719,7 @@ impl State {
         self.listen_vis_bare = n == 1;
         self.listen.vis_pick = None;
         self.listen_video(n == 2);
+        self.settings.set(crate::settings::Opt::ListenVis, n + 1);
     }
 
     /// Over the full-screen video: no words (`0`), the lines being sung at its foot (`1`) or the words in full
@@ -10732,6 +10740,7 @@ impl State {
         }
         self.listen_video = on;
         self.hub.videos_shown(on);
+        crate::log::note(if on { "music videos turned on" } else { "music videos turned off" });
         if on {
             #[cfg(target_os = "android")]
             crate::android::permit_videos();
