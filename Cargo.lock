@@ -5561,6 +5561,7 @@ version = "0.1.0"
 dependencies = [
  "blade-graphics",
  "bytemuck",
+ "log",
  "raw-window-handle",
  "skrifa",
  "wgpu",

@@ -1391,7 +1391,7 @@ fn destroy_target(context: &gpu::Context, target: &mut Target) {
 
 /// How frames reach the screen, and why: `asked` (`DJSUGAR_PRESENT`) is fifo, latest, mailbox or immediate. Android
 /// has no IMMEDIATE and its MAILBOX draws frames never shown, so phones wait for the newest ready frame each refresh.
-fn display_sync(mobile: bool, asked: Option<&str>) -> (gpu::DisplaySync, &'static str) {
+pub(crate) fn display_sync(mobile: bool, asked: Option<&str>) -> (gpu::DisplaySync, &'static str) {
     match asked.map(str::to_ascii_lowercase).as_deref() {
         Some("fifo") => (gpu::DisplaySync::Block, "asked for FIFO"),
         Some("latest") => (gpu::DisplaySync::Latest, "asked for FIFO_LATEST_READY, else FIFO"),

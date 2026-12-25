@@ -7,26 +7,27 @@ version.workspace = true
 publish = false
 
 [features]
-# Draws with Blade; built with no default features and `wgpu`, with wgpu instead.
-default = ["blade"]
-blade = ["dep:blade-graphics", "dep:raw-window-handle"]
+# Blade draws first; wgpu brings DirectX 12 and OpenGL, picked by the renderer setting or when Blade cannot start.
+default = ["blade", "wgpu"]
+blade = ["dep:blade-graphics"]
 wgpu = ["dep:wgpu"]
 
 [dependencies]
+log = "0.4"
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"], optional = true }
 blade-graphics = { git = "https://github.com/winnerspiros/blade", rev = "63aa454d30658c96cb087cf4c8149fc57d8e0944", default-features = false, optional = true }
-raw-window-handle = { version = "0.6", optional = true }
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-wgpu = { version = "31", default-features = false, features = ["vulkan"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["vulkan", "gles"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["vulkan", "gles"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-wgpu = { version = "31", default-features = false, features = ["dx12", "vulkan"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["dx12", "vulkan", "gles"], optional = true }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["metal"], optional = true }

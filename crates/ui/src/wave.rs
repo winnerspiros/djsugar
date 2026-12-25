@@ -112,7 +112,7 @@ pub(crate) fn extent(part: &[[u8; 4]]) -> (u32, u32) {
 }
 
 /// The waveforms on the GPU: a layer of entries per slot, and the slots' places.
-#[cfg(not(feature = "blade"))]
+#[cfg(feature = "wgpu")]
 #[derive(Debug)]
 pub(crate) struct Gpu {
     texture: wgpu::Texture,
@@ -123,7 +123,7 @@ pub(crate) struct Gpu {
     has: [Option<(usize, usize)>; SLOTS],
 }
 
-#[cfg(not(feature = "blade"))]
+#[cfg(feature = "wgpu")]
 impl Gpu {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let texture = texture(device, 1);
@@ -182,7 +182,7 @@ impl Gpu {
     }
 }
 
-#[cfg(not(feature = "blade"))]
+#[cfg(feature = "wgpu")]
 fn texture(device: &wgpu::Device, rows: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,

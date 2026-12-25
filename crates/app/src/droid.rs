@@ -125,7 +125,6 @@ struct Shell {
     ui: Ui,
     gpu: Option<(Window, Renderer<'static>)>,
     /// The renderer kept while the window is away, with all it made on the GPU.
-    #[cfg(feature = "blade")]
     held: Option<Renderer<'static>>,
     /// The GPU, asked for as the app starts and taken by its first window.
     early: Option<std::thread::JoinHandle<Option<sugar_ui::Early>>>,
@@ -157,8 +156,9 @@ struct Shell {
     /// The count of changes to the field made here that the phone's keyboard was last told of.
     /// The words and caret the phone's keyboard has: what it last gave, or was last given.
     told: (String, usize, usize),
-    /// When the last frame was begun.
+    /// When the last frame was begun, and how long frames take to draw, smoothed.
     last: std::time::Instant,
+    drawing: std::time::Duration,
     /// When the loop last came back from looking for input.
     looked: std::time::Instant,
     beat: Beat,
@@ -358,6 +358,18 @@ impl Beat {
         crate::state::Pace::due_refresh(at, self.drawn, n, self.period)
     }
 
+    /// For low latency: waits until the frame, taking `drawing` and a margin, just meets the next refresh, so the
+    /// input it draws is read as late as can be. Says whether it waited.
+    fn just_in_time(&self, drawing: std::time::Duration) -> bool {
+        let budget = i64::try_from((drawing * 3 / 2).as_nanos()).unwrap_or(i64::MAX).saturating_add(3_000_000);
+        let wait = (self.seen + self.period - budget - beat::now()).min(self.period);
+        if wait <= 0 {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_nanos(wait as u64));
+        true
+    }
+
     /// Whether a press is drawn now rather than at the next refresh: no frame begun within the last refresh, so
     /// the screen has none queued, and this one may still be taken at the coming refresh, a refresh sooner seen.
     fn press_now(&self) -> bool {
@@ -448,7 +460,6 @@ impl Shell {
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         crate::stage("window");
         let kept = crate::store::dir().map(|d| d.join("cache"));
-        #[cfg(feature = "blade")]
         let held = self.held.take().and_then(|mut r| match r.take_window(window.clone(), size.0, size.1) {
             Ok(()) => Some(r),
             Err(e) => {
@@ -456,13 +467,12 @@ impl Shell {
                 None
             }
         });
-        #[cfg(not(feature = "blade"))]
-        let held: Option<Renderer<'static>> = None;
         let renderer = match held {
             Some(held) => held,
             None => {
                 let early = self.early.take().and_then(|made| made.join().ok()).flatten();
-                let made = Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early);
+                let (backend, vsync) = (crate::settings::renderer(), self.ui.state.settings.vsync());
+                let made = Renderer::new(window.clone(), size.0, size.1, kept.as_deref(), early, backend, vsync);
                 let made = made.unwrap_or_else(|e| fail(&e));
                 crate::log::drawn_by(&made.about);
                 made
@@ -773,16 +783,30 @@ impl Shell {
     }
 }
 
+/// Hands the input come in to the app.
+fn read_input(app: &AndroidApp, shell: &mut Shell) {
+    if let Ok(mut events) = app.input_events_iter() {
+        while events.next(|e| match e {
+            InputEvent::MotionEvent(m) => shell.motion(m),
+            InputEvent::KeyEvent(k) => shell.key(k),
+            InputEvent::TextEvent(_) => InputStatus::Handled,
+            _ => InputStatus::Unhandled,
+        }) {}
+    }
+}
+
 pub fn run(app: AndroidApp, read: Reader) {
     beat::forget();
-    let early = std::thread::Builder::new().name("gpu".into()).spawn(|| sugar_ui::Early::new().ok()).ok();
+    let early = std::thread::Builder::new()
+        .name("gpu".into())
+        .spawn(|| sugar_ui::Early::new(crate::settings::renderer()).ok())
+        .ok();
     let ui = Ui::new(read);
     crate::stage("painter ready");
     let mut shell = Shell {
         app: app.clone(),
         ui,
         gpu: None,
-        #[cfg(feature = "blade")]
         held: None,
         early,
         size: (0, 0),
@@ -803,6 +827,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         locked: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
+        drawing: std::time::Duration::ZERO,
         looked: std::time::Instant::now(),
         beat: Beat {
             on: true,
@@ -859,13 +884,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::TerminateWindow { .. } => {
                     crate::stage("suspended");
                     shell.ui.release_all();
-                    #[cfg(feature = "blade")]
-                    {
-                        shell.held = shell.gpu.take().map(|(_, mut r)| {
-                            r.lose_window();
-                            r
-                        });
-                    }
+                    shell.held = shell.gpu.take().and_then(|(_, r)| r.lose_window());
                     shell.gpu = None;
                     shell.drawn = false;
                     // Nobody sees the bubbles lean: the sensor that tells of it is let sleep.
@@ -933,14 +952,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             }
             return;
         }
-        if let Ok(mut events) = app.input_events_iter() {
-            while events.next(|e| match e {
-                InputEvent::MotionEvent(m) => shell.motion(m),
-                InputEvent::KeyEvent(k) => shell.key(k),
-                InputEvent::TextEvent(_) => InputStatus::Handled,
-                _ => InputStatus::Unhandled,
-            }) {}
-        }
+        read_input(&app, &mut shell);
         // A finger landing or lifting is drawn at once, before layout waits on a refresh to come: the batch of
         // events above is all in, and with no frame begun in the last refresh this one is still taken at the next.
         let early = shell.touched != 0 && shell.gpu.is_some() && shell.dirty && shell.beat.press_now();
@@ -952,12 +964,17 @@ pub fn run(app: AndroidApp, read: Reader) {
             shell.gpu.is_some() && (shell.dirty || (shell.ui.animating() && shell.last.elapsed() >= gap))
         };
         if draw {
+            let late = shell.gpu.as_ref().is_some_and(|(_, r)| r.just_in_time());
+            if late && !picture && !early && shell.beat.just_in_time(shell.drawing) {
+                read_input(&app, &mut shell);
+            }
             // The gap runs from a frame's start: run from its end, each frame came its own drawing time late.
             let began = std::time::Instant::now();
             if let Some((_, renderer)) = &mut shell.gpu {
                 renderer.refresh(1e9 / shell.beat.period as f32);
             }
             shell.draw();
+            shell.drawing = (shell.drawing * 7 + began.elapsed()) / 8;
             shell.last = began;
             shell.beat.tell(shell.ui.frame_gap(), picture, early, std::mem::take(&mut shell.touched));
         } else if shell.last.elapsed() >= UNDRAWN {

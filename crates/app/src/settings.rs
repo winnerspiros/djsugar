@@ -63,6 +63,8 @@ pub enum Opt {
     DeckEq,
     WaveLook,
     ListenVis,
+    Renderer,
+    Vsync,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -112,7 +114,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 57] = [
+pub const OPTIONS: [Spec; 59] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -572,7 +574,60 @@ pub const OPTIONS: [Spec; 57] = [
         kind: Kind::Switch,
         default: 0,
     },
+    Spec {
+        opt: Opt::Renderer,
+        key: "renderer",
+        title: "Renderer",
+        detail: "What draws the app, from the next start. Auto takes the device's own and falls to the next that starts \
+                 when a driver fails; the others are for a GPU that draws wrongly or slowly with it.",
+        kind: Kind::Menu(&RENDERERS),
+        default: 0,
+    },
+    Spec {
+        opt: Opt::Vsync,
+        key: "vsync",
+        title: "V-Sync",
+        detail: "How frames meet the screen. On waits each refresh; Adaptive tears a late frame rather than wait; Fast \
+                 shows the newest frame at each refresh; Off shows each at once, torn; Low latency starts each frame \
+                 as late as the refresh allows, so touches are drawn sooner.",
+        kind: Kind::Menu(&VSYNCS),
+        default: 0,
+    },
 ];
+
+/// The renderers and V-Sync choices this device's build offers, by name.
+const RENDERERS: [&str; sugar_ui::BACKENDS.len()] = {
+    let mut names = [""; sugar_ui::BACKENDS.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = sugar_ui::BACKENDS[i].1;
+        i += 1;
+    }
+    names
+};
+const VSYNCS: [&str; sugar_ui::SYNCS.len()] = {
+    let mut names = [""; sugar_ui::SYNCS.len()];
+    let mut i = 0;
+    while i < names.len() {
+        names[i] = sugar_ui::SYNCS[i].1;
+        i += 1;
+    }
+    names
+};
+
+/// The renderer picked, read before the window is: a menu's place past the choices is Auto.
+pub fn renderer() -> sugar_ui::Backend {
+    let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("settings.txt")).ok());
+    let i = text.as_deref().unwrap_or("").lines().find_map(|l| l.strip_prefix("renderer=")?.trim().parse().ok());
+    sugar_ui::BACKENDS.get(i.unwrap_or(0)).map_or(sugar_ui::Backend::Auto, |b| b.0)
+}
+
+impl Settings {
+    /// The V-Sync picked.
+    pub fn vsync(&self) -> sugar_ui::Vsync {
+        sugar_ui::SYNCS.get(usize::from(self.get(Opt::Vsync))).map_or(sugar_ui::Vsync::Auto, |v| v.0)
+    }
+}
 
 /// The large waveforms' looks, as `Opt::WaveLook` picks them.
 pub const WAVE_LOOKS: [&str; 3] = ["Warm", "Cool", "Deck colour"];
@@ -802,6 +857,9 @@ pub fn page(
             Row::Opt(Opt::LockRotation),
             Row::Opt(Opt::Oled),
             Row::Opt(Opt::WaveLook),
+            Row::Heading("DRAWING"),
+            Row::Opt(Opt::Renderer),
+            Row::Opt(Opt::Vsync),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),
             Row::Heading("LYRICS"),

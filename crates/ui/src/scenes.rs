@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::mpsc;
 
-#[cfg(not(feature = "blade"))]
+#[cfg(feature = "wgpu")]
 use crate::kept::Kept;
 
 /// Looks past this are drawn by the pipeline for any look.
@@ -20,7 +20,7 @@ pub(crate) trait Make: Send + 'static {
 }
 
 /// What makes the quads' pipelines, on whichever thread.
-#[cfg(not(feature = "blade"))]
+#[cfg(feature = "wgpu")]
 pub(crate) struct Maker {
     pub(crate) device: wgpu::Device,
     pub(crate) layout: wgpu::PipelineLayout,
@@ -31,7 +31,7 @@ pub(crate) struct Maker {
     pub(crate) kept: Kept,
 }
 
-#[cfg(not(feature = "blade"))]
+#[cfg(feature = "wgpu")]
 impl Make for Maker {
     type Pipeline = wgpu::RenderPipeline;
 
@@ -44,7 +44,7 @@ impl Make for Maker {
     }
 }
 
-#[cfg(not(feature = "blade"))]
+#[cfg(feature = "wgpu")]
 impl Maker {
     /// A pipeline drawing quads with the fragment shader `fs`, for the one `look` given or any.
     pub(crate) fn make(&self, fs: &str, look: Option<u32>) -> wgpu::RenderPipeline {
@@ -213,7 +213,7 @@ impl<P: Send + 'static> Scenes<P> {
     }
 
     /// Waits until every look asked for has its own pipeline.
-    #[cfg(all(test, not(feature = "blade")))]
+    #[cfg(all(test, feature = "wgpu"))]
     pub(crate) fn settle(&mut self) {
         while self.any.is_none() || self.own.values().any(Option::is_none) {
             let Ok(m) = self.made.recv() else { return };

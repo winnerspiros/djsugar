@@ -81,6 +81,8 @@ pub struct Renderer<'w> {
     /// The graphics card and the way it is driven, for a log.
     pub about: String,
     paced_by_app: bool,
+    /// The ways the screen can be presented to.
+    modes: Vec<wgpu::PresentMode>,
     /// The fingerprint of the frame on screen.
     shown: Option<u64>,
     /// Frames kept as shown, then drawn because the screen was new, pictures waited, something changed, or a
@@ -106,10 +108,12 @@ impl<'w> Renderer<'w> {
         height: u32,
         kept: Option<&std::path::Path>,
         early: Option<Early>,
+        backends: wgpu::Backends,
+        present: Option<wgpu::PresentMode>,
     ) -> Result<Self, RendererError> {
         let (instance, early) = match early {
             Some(e) => (e.instance, Some((e.adapter, e.device, e.queue))),
-            None => (wgpu::Instance::default(), None),
+            None => (instance(backends), None),
         };
         let surface = instance.create_surface(target).map_err(RendererError::Surface)?;
         let (adapter, device, queue) = match early.filter(|(a, ..)| a.is_surface_supported(&surface)) {
@@ -133,17 +137,30 @@ impl<'w> Renderer<'w> {
         if seen {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
-        // Desktops take the newest frame at each refresh without tearing (mailbox): lowest delay a vsynced picture has,
-        // paced by the app to the screen's rate. Phones and drivers without it wait their turn (fifo), one frame queued.
-        let mailbox = !cfg!(any(target_os = "android", target_os = "ios"))
-            && caps.present_modes.contains(&wgpu::PresentMode::Mailbox);
-        config.present_mode = if mailbox { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::AutoVsync };
+        config.present_mode = present_mode(&caps.present_modes, present);
         config.desired_maximum_frame_latency = 1;
         let format = format.1;
         surface.configure(&device, &config);
+        let modes = caps.present_modes;
         let mut r = Self::build(&adapter, device, queue, format, seen, kept, Target::Surface { surface, config })?;
-        r.paced_by_app = mailbox;
+        r.modes = modes;
+        r.paced_by_app = paces(config.present_mode);
+        log::info!("Presenting {:?}", config.present_mode);
         Ok(r)
+    }
+
+    /// Presents as `mode` from the next frame on, or as near as the screen allows: FIFO where it has nothing nearer.
+    pub fn set_present(&mut self, mode: Option<wgpu::PresentMode>) {
+        let Target::Surface { surface, config } = &mut self.target else { return };
+        let mode = present_mode(&self.modes, mode);
+        if config.present_mode == mode {
+            return;
+        }
+        config.present_mode = mode;
+        surface.configure(&self.device, config);
+        self.paced_by_app = paces(mode);
+        self.shown = None;
+        log::info!("Presenting {mode:?}, as asked");
     }
 
     /// Whether presenting does not wait for the screen, so the app must space its frames itself.
@@ -359,6 +376,7 @@ impl<'w> Renderer<'w> {
             timing: None,
             can_time,
             paced_by_app: false,
+            modes: Vec::new(),
             shown: None,
             kept: [0; 5],
             last_shown: std::time::Instant::now(),
@@ -820,12 +838,44 @@ pub struct Early {
 }
 
 impl Early {
-    pub fn new() -> Result<Self, RendererError> {
-        let instance = wgpu::Instance::default();
+    pub fn new(backends: wgpu::Backends) -> Result<Self, RendererError> {
+        let instance = instance(backends);
         let adapter = adapter(&instance, None)?;
         let (device, queue) = device(&adapter)?;
         Ok(Self { instance, adapter, device, queue })
     }
+}
+
+/// The GPU's driver for `backends`, without the debug layers' and GL debug callbacks' cost in a release.
+fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backends;
+    desc.flags = wgpu::InstanceFlags::from_build_config();
+    if !cfg!(debug_assertions) {
+        desc.backend_options.gl.debug_fns = wgpu::GlDebugFns::Disabled;
+    }
+    wgpu::Instance::new(desc)
+}
+
+/// `want` if the screen has it; else the nearest it has that never tears, then FIFO, which every screen has.
+/// Unasked, desktops take the newest frame at each refresh (mailbox) and phones wait their turn.
+fn present_mode(modes: &[wgpu::PresentMode], want: Option<wgpu::PresentMode>) -> wgpu::PresentMode {
+    use wgpu::PresentMode as P;
+    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+    let want = want.unwrap_or(if phone || !modes.contains(&P::Mailbox) { P::AutoVsync } else { P::Mailbox });
+    let near: &[P] = match want {
+        P::Mailbox => &[P::Mailbox],
+        P::Immediate | P::AutoNoVsync => &[P::Immediate, P::Mailbox],
+        P::FifoRelaxed => &[P::FifoRelaxed],
+        P::AutoVsync => return P::AutoVsync,
+        _ => &[],
+    };
+    near.iter().copied().find(|m| modes.contains(m)).unwrap_or(P::Fifo)
+}
+
+/// Whether presenting as `mode` leaves the app to space its frames.
+fn paces(mode: wgpu::PresentMode) -> bool {
+    matches!(mode, wgpu::PresentMode::Mailbox | wgpu::PresentMode::Immediate | wgpu::PresentMode::AutoNoVsync)
 }
 
 fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RendererError> {
