@@ -22,7 +22,7 @@ DEVICES = [hub.Device(d) for d in sys.argv[3:]] or [d for d in every_npu() if "o
 if os.environ.get("ONLY"):
     DEVICES = [d for d in DEVICES if f"hexagon:{os.environ['ONLY']}" in d.attributes]
 RATE, WINDOW = 16000, 160000
-OPTIONS = "--target_runtime precompiled_qnn_onnx --quantize_full_type float16"
+OPTIONS = "--target_runtime precompiled_qnn_onnx --quantize_full_type float16 --qairt_version 2.53"
 
 
 def windows():

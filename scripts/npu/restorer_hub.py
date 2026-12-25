@@ -22,7 +22,7 @@ DEVICES = [hub.Device(d) for d in sys.argv[3:]] or every_npu()
 if os.environ.get("ONLY"):
     DEVICES = [d for d in DEVICES if f"hexagon:{os.environ['ONLY']}" in d.attributes]
 RATE, FFT, HOP, FRAMES, BINS = 48000, 1024, 256, 512, 512
-OPTIONS = "--target_runtime precompiled_qnn_onnx --quantize_full_type float16"
+OPTIONS = "--target_runtime precompiled_qnn_onnx --quantize_full_type float16 --qairt_version 2.53"
 
 
 def pieces():

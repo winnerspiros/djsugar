@@ -41,7 +41,7 @@ jobs = []
 for d in DEVICES:
     try:
         c = hub.submit_compile_job(MODEL, device=d, input_specs={"spec": x.shape},
-                                   options="--target_runtime precompiled_qnn_onnx", name="stems student")
+                                   options="--target_runtime precompiled_qnn_onnx --qairt_version 2.53", name="stems student")
         jobs.append((d, c))
     except Exception as e:  # noqa: BLE001 - reported and the next device tried
         print(f"{d.name}: compile submit failed: {e}")
