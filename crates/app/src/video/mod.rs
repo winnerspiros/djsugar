@@ -2,6 +2,12 @@
 //! a small picture first to start at once, a sharper one after, decoded by the device's video hardware where it
 //! has it, held to the song heard through a map from its seconds to the video's (see [`sync`]), else not shown.
 
+#[cfg(target_os = "macos")]
+#[allow(
+    unsafe_code,
+    reason = "AVFoundation, CoreMedia and CoreVideo are C and Objective-C APIs; each sample is released once"
+)]
+mod avf;
 mod bands;
 pub mod canvas;
 pub(crate) mod codecs;
@@ -1409,6 +1415,13 @@ mod desk {
         #[cfg(windows)]
         if on.is_some() && !deep && sugar_ui::takes_hardware_frames() {
             match super::mf::play(link, (file, round, &codec), (w, h), described, deep) {
+                Ok(()) => return Ok(()),
+                Err(why) => crate::log::note(&format!("video: not zero-copy, FFmpeg decodes it: {why}")),
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if on.is_some() && sugar_ui::takes_hardware_frames() {
+            match super::avf::play(link, (file, round, &codec), (w, h), described, deep) {
                 Ok(()) => return Ok(()),
                 Err(why) => crate::log::note(&format!("video: not zero-copy, FFmpeg decodes it: {why}")),
             }

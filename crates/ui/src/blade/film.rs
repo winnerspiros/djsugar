@@ -161,6 +161,17 @@ pub(super) struct Film {
     due: [bool; 2],
     #[cfg(any(target_os = "android", target_os = "windows"))]
     hardware: super::hardware::Hardware,
+    /// Each layer's new picture from a Mac decoder: its planes read from the IOSurface, to be copied in on the GPU.
+    #[cfg(target_os = "macos")]
+    surfaces: [Option<Surface>; 2],
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct Surface {
+    planes: [gpu::Texture; 2],
+    deep: bool,
+    size: (u32, u32),
 }
 
 impl Film {
@@ -188,6 +199,8 @@ impl Film {
             due: [false; 2],
             #[cfg(any(target_os = "android", target_os = "windows"))]
             hardware: Default::default(),
+            #[cfg(target_os = "macos")]
+            surfaces: [None; 2],
         }
     }
 
@@ -221,10 +234,11 @@ impl Film {
         &mut self,
         staging: &mut Staging,
         videos: &mut [Option<VideoFrame>; 2],
-        #[cfg_attr(not(any(target_os = "android", target_os = "windows")), allow(unused_variables))] (context, gone): (
-            &gpu::Context,
-            &mut Gone,
-        ),
+        #[cfg_attr(
+            not(any(target_os = "android", target_os = "windows", target_os = "macos")),
+            allow(unused_variables)
+        )]
+        (context, gone): (&gpu::Context, &mut Gone),
     ) -> u64 {
         let mut bytes = 0;
         for (layer, f) in videos.iter_mut().enumerate() {
@@ -246,6 +260,11 @@ impl Film {
                 }
                 continue;
             }
+            #[cfg(target_os = "macos")]
+            if let Some(h) = f.hardware.take() {
+                self.surface(context, gone, layer, (f.width, f.height, f.sample == 2), h);
+                continue;
+            }
             let s = &self.sheets;
             let (luma, chroma) = if f.sample == 2 { (s.luma16, s.chroma16) } else { (s.luma, s.chroma) };
             let half = (f.width.div_ceil(2), f.height.div_ceil(2));
@@ -263,6 +282,37 @@ impl Film {
             }
         }
         bytes
+    }
+
+    /// Reads the planes of the IOSurface `h` holds, to be copied into `layer`'s by `develop`; the frame and the
+    /// planes are let go once no frame reads them. A surface Metal will not read turns the decoders to planes.
+    #[cfg(target_os = "macos")]
+    fn surface(
+        &mut self,
+        context: &gpu::Context,
+        gone: &mut Gone,
+        layer: usize,
+        (w, h, deep): (u32, u32, bool),
+        frame: crate::HardwareFrame,
+    ) {
+        use gpu::TextureFormat as F;
+        let (lf, cf) = if deep { (F::Rg8Unorm, F::Rgba8Unorm) } else { (F::R8Unorm, F::Rg8Unorm) };
+        let ptr = frame.buffer.as_ptr();
+        let half = (w.div_ceil(2), h.div_ceil(2));
+        #[allow(unsafe_code, reason = "the decoder's IOSurface, alive while the frame holds it")]
+        // SAFETY: `ptr` is a live IOSurfaceRef kept by `frame`; each texture takes a reference of its own.
+        let planes = unsafe {
+            [context.import_iosurface_plane(ptr, 0, lf, (w, h)), context.import_iosurface_plane(ptr, 1, cf, half)]
+        };
+        gone.frames.push(frame);
+        if let [Some(a), Some(b)] = planes {
+            gone.surfaces.extend([a, b]);
+            self.surfaces[layer] = Some(Surface { planes: [a, b], deep, size: (w, h) });
+        } else {
+            gone.surfaces.extend(planes.into_iter().flatten());
+            self.due[layer] = false;
+            crate::paint::TAKES_HARDWARE_FRAMES.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// The videos' colours and their hazes, as the shapes read them.
@@ -303,6 +353,21 @@ impl Film {
                 continue;
             }
             let black = gpu::InitOp::Clear(gpu::TextureColor::OpaqueBlack);
+            #[cfg(target_os = "macos")]
+            if let Some(m) = self.surfaces[l as usize].take() {
+                let (luma, chroma) = if m.deep { (s.luma16, s.chroma16) } else { (s.luma, s.chroma) };
+                let half = (m.size.0.div_ceil(2), m.size.1.div_ceil(2));
+                let mut t = encoder.transfer("surface");
+                for (from, to, (width, height)) in [(m.planes[0], luma, m.size), (m.planes[1], chroma, half)] {
+                    let piece =
+                        |texture, array_layer| gpu::TexturePiece { texture, mip_level: 0, array_layer, origin: [0; 3] };
+                    t.copy_texture_to_texture(
+                        piece(from, 0),
+                        piece(to.texture, l),
+                        gpu::Extent { width, height, depth: 1 },
+                    );
+                }
+            }
             #[cfg(any(target_os = "android", target_os = "windows"))]
             let decoded = self.hardware.holds(l as usize);
             #[cfg(not(any(target_os = "android", target_os = "windows")))]

@@ -444,8 +444,11 @@ impl Image {
 #[derive(Debug, Default)]
 struct Gone {
     images: Vec<Image>,
-    #[cfg(any(target_os = "android", target_os = "windows"))]
+    #[cfg(any(target_os = "android", target_os = "windows", target_os = "macos"))]
     frames: Vec<crate::HardwareFrame>,
+    /// A Mac decoder's planes imported from their IOSurfaces, copied out of by a frame still drawn.
+    #[cfg(target_os = "macos")]
+    surfaces: Vec<gpu::Texture>,
     #[cfg(any(target_os = "android", target_os = "windows"))]
     imports: Vec<gpu::HardwareBufferImage>,
     #[cfg(any(target_os = "android", target_os = "windows"))]
@@ -469,6 +472,13 @@ impl Gone {
             }
             for b in self.buffers.drain(..) {
                 context.destroy_buffer(b);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.frames.clear();
+            for t in self.surfaces.drain(..) {
+                context.destroy_texture(t);
             }
         }
     }
@@ -691,6 +701,8 @@ impl<'w> Renderer<'w> {
         #[cfg(target_os = "android")]
         crate::paint::TAKES_HARDWARE_FRAMES
             .store(context.imports_hardware_buffers(), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_os = "macos")]
+        crate::paint::TAKES_HARDWARE_FRAMES.store(true, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_os = "windows")]
         if let Some(luid) = context.adapter_luid().filter(|_| context.d3d11_texture_format(false).is_some()) {
             let _ = crate::paint::ADAPTER_LUID.set(luid);
