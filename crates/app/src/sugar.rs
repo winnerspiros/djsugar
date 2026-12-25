@@ -1759,7 +1759,11 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             p.rect(r.x + x0, r.y, 1.5, r.h, 0.0, GREEN);
             p.rect(r.x + x1 - 1.5, r.y, 1.5, r.h, 0.0, GREEN);
         }
-        if let Some((g, beat)) = deck.beat() {
+        // Zoomed far out, beats closer than a few pixels blur into a grey wash and their numbers overlap: only
+        // the bars are drawn then, and numbered only with room for one, so a wide view costs no more shapes.
+        if let Some((g, beat)) = deck.beat().filter(|(_, beat)| beat * 4.0 / per_px >= 3.0) {
+            let beat_px = beat / per_px;
+            let (beats, numbered) = (beat_px >= 3.0, beat_px * 4.0 >= 24.0);
             let mut n = ((left - g.first_beat) / beat).ceil();
             loop {
                 let f = g.first_beat + n * beat;
@@ -1767,10 +1771,10 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                 if x > r.w {
                     break;
                 }
-                if f >= 0.0 {
-                    let bar = n.rem_euclid(4.0) == 0.0;
+                let bar = n.rem_euclid(4.0) == 0.0;
+                if f >= 0.0 && (bar || beats) {
                     p.rect(r.x + x, r.y, 1.0, r.h, 0.0, if bar { rgb(0x34343a) } else { rgb(0x1e1e22) });
-                    if bar && x > 0.0 {
+                    if bar && numbered && x > 0.0 {
                         let label = ((n / 4.0) as i64 + 1).to_string();
                         p.text(r.x + x + 4.0, r.y + 11.0, Style { colour: rgb(0xb4b4bc), ..SMALL }, &label);
                     }

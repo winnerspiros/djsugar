@@ -11541,12 +11541,12 @@ impl Pace {
     pub fn gap(self) -> (std::time::Duration, &'static str) {
         let ms = std::time::Duration::from_millis;
         if !self.lib {
-            // A playing deck's waveform scrolls at the screen's full rate for smoothness; a phone the system calls
-            // warm gets sixty frames a second (battery saver caps the screen itself there).
+            // A playing deck's waveform scrolls at sixty frames a second, which lets a 120 Hz screen drop to 60 and
+            // halves the frames laid out; a phone the system calls warm gets forty. Only a finger gets every refresh.
             return match (self.touch, self.playing) {
                 (true, _) => (ms(0), "touch"),
-                (_, true) if self.heat >= djsugar_engine::background::HOT => (ms(16), "the waveform, warm"),
-                (_, true) => (ms(0), "the waveform"),
+                (_, true) if self.heat >= djsugar_engine::background::HOT => (ms(25), "the waveform, warm"),
+                (_, true) => (ms(16), "the waveform"),
                 _ => (ms(100), "nothing moving"),
             };
         }
@@ -11785,10 +11785,10 @@ pub(crate) mod tests {
         // Only the bar creeping: twenty a second; nothing at all: ten.
         assert_eq!(Pace { lib: true, playing: true, ..Pace::default() }.gap(), (ms(50), "the song's bar"));
         assert_eq!(Pace { lib: true, ..Pace::default() }.gap(), (ms(100), "nothing moving"));
-        // The DJ view's waveform scrolls at every refresh, sixty a second once the phone is warm.
+        // The DJ view's waveform scrolls at sixty frames a second, forty once the phone is warm.
         let deck = Pace { playing: true, ..Pace::default() };
-        assert_eq!(deck.gap(), (ms(0), "the waveform"));
-        assert_eq!(Pace { heat: 2, ..deck }.gap(), (ms(16), "the waveform, warm"));
+        assert_eq!(deck.gap(), (ms(16), "the waveform"));
+        assert_eq!(Pace { heat: 2, ..deck }.gap(), (ms(25), "the waveform, warm"));
         assert_eq!(Pace { heat: 4, touch: true, ..deck }.gap(), (ms(0), "touch"));
         // Bubbles adrift with nothing playing move as smoothly as with a song, and slow with the phone's heat.
         assert_eq!(Pace { lib: true, ambient: true, ..Pace::default() }.gap().0, ms(16));

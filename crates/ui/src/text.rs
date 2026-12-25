@@ -75,6 +75,9 @@ pub struct Fonts {
     /// Rows the atlas has now, and the most it may have (the GPU's largest texture side).
     pub(crate) height: usize,
     pub(crate) most: usize,
+    /// Glyphs drawn into the atlas and times it was emptied, since last taken: letters drawn again each frame
+    /// (a size that keeps changing, an atlas too small for the page) show here as layout time.
+    pub(crate) made: (u32, u32),
 }
 
 impl std::fmt::Debug for Fonts {
@@ -159,6 +162,7 @@ impl Fonts {
             grow: false,
             height: ATLAS,
             most: 2 * ATLAS,
+            made: (0, 0),
         };
         for (w, weight) in [Weight::Regular, Weight::Semibold, Weight::Bold].into_iter().enumerate() {
             for c in 0..128u8 {
@@ -348,6 +352,7 @@ impl Fonts {
         if w >= ATLAS || h >= ATLAS {
             return None;
         }
+        self.made.0 += 1;
         let (mut sx, mut sy, mut sh) = self.shelf;
         if usize::from(sx) + w + 1 > ATLAS {
             sx = 1;
@@ -364,6 +369,7 @@ impl Fonts {
             (sx, sy, sh) = (1, 1, 0);
             self.dirty = Some((0, self.height));
             self.wiped = true;
+            self.made.1 += 1;
         }
         self.raster.reset(w, h);
         let outline = f.outline(g)?;

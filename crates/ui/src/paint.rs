@@ -342,6 +342,11 @@ impl Painter {
         });
     }
 
+    /// Glyphs drawn into the atlas and times it was emptied since this was last asked.
+    pub fn glyphs_made(&mut self) -> (u32, u32) {
+        std::mem::take(&mut self.fonts.made)
+    }
+
     pub fn text_width(&self, style: Style, text: &str) -> f32 {
         self.fonts.width(text, style.px, style.weight)
     }

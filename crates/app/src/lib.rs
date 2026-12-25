@@ -121,8 +121,8 @@ pub struct Ui {
     frames: (std::time::Instant, u32),
     /// The audio callbacks' count, sound made and time taken at the last log line.
     audio_was: [f64; 3],
-    /// Time spent laying out, drawing up, sending, showing, kept to pace and waiting for a picture, since the note.
-    frame_work: [std::time::Duration; 6],
+    /// Time spent ticking, laying out, drawing up, sending, showing, kept to pace and waiting for a picture, since the note.
+    frame_work: [std::time::Duration; 7],
     /// What the frames' drawing up went on, summed as `frame_work` is (see [`sugar_ui::Spent::drawn`]).
     drawn_work: [std::time::Duration; 5],
     /// Frames drawn, draws, passes and bytes sent to the GPU, since the note.
@@ -406,7 +406,15 @@ impl Ui {
                 *sum += ns;
             }
         }
-        let parts = [painted - began, spent.drawn_up, spent.sent, spent.presented, spent.paced, spent.acquired];
+        let parts = [
+            ticked - began,
+            painted - ticked,
+            spent.drawn_up,
+            spent.sent,
+            spent.presented,
+            spent.paced,
+            spent.acquired,
+        ];
         for (sum, part) in self.frame_work.iter_mut().zip(parts) {
             *sum += part;
         }
@@ -502,14 +510,16 @@ impl Ui {
             let [calls, made, busy] = [0, 1, 2].map(|i| work[i] - self.audio_was[i]);
             self.audio_was = work;
             let frames = self.frames.1.max(1);
-            let [laid, drawn_up, sent, shown, paced, acquired] =
+            let [ticking, laid, drawn_up, sent, shown, paced, acquired] =
                 std::mem::take(&mut self.frame_work).map(|d| d.as_secs_f64() * 1e3 / f64::from(frames));
+            let (glyphs, wipes) = self.painter.glyphs_made();
             let [compared, copied, glass, written, polled] =
                 std::mem::take(&mut self.drawn_work).map(|d| d.as_secs_f64() * 1e3 / f64::from(frames));
             let [drawn, draws, passes, bytes] = std::mem::take(&mut self.gpu_sent);
             let drawn = drawn.max(1) as f64;
             let laid = format!(
-                "each frame {laid:.2} ms laid out, {:.2} ms handed to the GPU ({drawn_up:.2} drawn up as {compared:.2} \
+                "each frame {ticking:.2} ms ticking, {laid:.2} ms laid out ({glyphs} glyphs drawn into the atlas, \
+                 emptied {wipes} times), {:.2} ms handed to the GPU ({drawn_up:.2} drawn up as {compared:.2} \
                  comparing, {copied:.2} copying to the GPU, {glass:.2} readying glass, {written:.2} writing commands \
                  and {polled:.2} taking in the GPU's times, {sent:.2} sent, {shown:.2} shown) after {:.2} ms waiting \
                  for the screen ({paced:.2} paced, {acquired:.2} for a picture); each drawn frame {:.0} draws in \

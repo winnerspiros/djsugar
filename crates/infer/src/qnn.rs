@@ -58,8 +58,9 @@ fn note(line: &str) {
     NOTE.get().map_or_else(|| lock(&LOADS).push(line.to_owned()), |n| n(line));
 }
 
-/// Whether parts opened from now on run in the NPU's sustained mode rather than in bursts: a hot phone slows
-/// every core, so the app asks for it once the system says the phone is warm.
+/// Whether parts opened from now on run balanced rather than sustained: a warm phone slows every core, so the app
+/// asks for it once the system says so. Burst is never asked: it holds the NPU's and the bus's clocks at their top
+/// for work a song waits on for minutes, not milliseconds, and heats the phone a deck plays on.
 pub fn set_cool(on: bool) {
     COOL.store(on, Ordering::Relaxed);
 }
@@ -294,9 +295,9 @@ fn session(dir: &Path, name: &str) -> Result<Session, String> {
     static RUNTIME: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
     let env = RUNTIME.get_or_init(|| runtime(dir)).as_ref().map_err(Clone::clone)?;
     let (mode, said) = if COOL.load(Ordering::Relaxed) {
-        (ort::ep::qnn::PerformanceMode::SustainedHighPerformance, "sustained")
+        (ort::ep::qnn::PerformanceMode::Balanced, "balanced")
     } else {
-        (ort::ep::qnn::PerformanceMode::Burst, "burst")
+        (ort::ep::qnn::PerformanceMode::SustainedHighPerformance, "sustained")
     };
     let began = Instant::now();
     // No EP context sharing: it is for contexts compiled together, and each part here was compiled on its own.
