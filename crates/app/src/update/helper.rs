@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// The helper's socket, in the abstract namespace.
+#[cfg(any(target_os = "android", target_os = "linux"))]
 pub const SOCKET: &str = "djsugar_helper";
 
 /// The random token the helper must be started with, made once and kept in the app's own folder.
