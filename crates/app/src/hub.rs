@@ -629,6 +629,10 @@ impl Clients {
             streamed_as(sv, &hit.id, &format!("tidal{}", hit.id));
             match self.tidal_file(&hit.id, hit, dir, progress) {
                 Ok(file) => return Some(file),
+                Err(sugar_net::Error::Stopped) => {
+                    crate::log::note(&format!("TIDAL {}: its fetch was called off, a newer pick or a stop", hit.id));
+                    return None;
+                }
                 Err(e) => crate::log::note(&format!("TIDAL {}: its own track would not come ({e})", hit.id)),
             }
         }
@@ -749,6 +753,8 @@ impl Clients {
             }
             return Ok(file);
         }
+        // Two asks of one track share its download: only the first writes what TIDAL says into it.
+        let Some(_tagging) = Tagging::claim(id) else { return Ok(file) };
         match self.tidal.about(id) {
             Ok(a) => {
                 crate::log::note(&format!("TIDAL {id}: {a}"));
@@ -3422,6 +3428,29 @@ fn signed_out_note(sv: Service, why: &sugar_net::Error) {
 /// as right when either length is unknown.
 fn right(file: &std::path::Path, hit: &Hit) -> bool {
     hit.seconds == 0 || sugar_decode::seconds(file).is_none_or(|s| (s - f64::from(hit.seconds)).abs() <= 4.0)
+}
+
+/// The TIDAL tracks whose files are being given what TIDAL says of them, each held while it is.
+static TAGGING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct Tagging(String);
+
+impl Tagging {
+    /// Holds `id` for its tags, none when another ask already does.
+    fn claim(id: &str) -> Option<Self> {
+        let mut held = TAGGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.iter().any(|t| t == id) {
+            return None;
+        }
+        held.push(id.to_owned());
+        Some(Self(id.to_owned()))
+    }
+}
+
+impl Drop for Tagging {
+    fn drop(&mut self) {
+        TAGGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|t| *t != self.0);
+    }
 }
 
 /// Where the file a track was found as elsewhere is remembered.
