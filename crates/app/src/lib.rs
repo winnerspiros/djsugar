@@ -11,6 +11,7 @@ mod editor_ui;
 mod estimate;
 mod find;
 mod float;
+mod flow;
 mod google;
 mod hub;
 mod interop;

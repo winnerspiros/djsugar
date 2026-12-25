@@ -92,6 +92,11 @@ pub struct Spec {
     pub default: u8,
 }
 
+/// How Listen's songs pass into each other, as the player's chip names them. The old switch's saved 0 and 1
+/// read as the first two, so nothing is moved.
+pub const LISTEN_MIXES: [&str; 3] = ["Crossfade", "Automix", crate::flow::NAME];
+pub const LISTEN_FLOW: u8 = 2;
+
 /// Tempo fader ranges, either way, as fractions of the speed.
 pub const RATE_RANGES: [f64; 8] = [0.04, 0.06, 0.08, 0.10, 0.16, 0.25, 0.50, 0.90];
 const RATE_NAMES: [&str; 8] = ["4%", "6%", "8%", "10%", "16%", "25%", "50%", "90%"];
@@ -448,9 +453,9 @@ pub const OPTIONS: [Spec; 67] = [
     Spec {
         opt: Opt::ListenMix,
         key: "listen_automix",
-        title: "Listen mixes as Automix",
-        detail: "In Listen, songs pass into each other with Automix's length and style, their tempos matched. Off, they crossfade over a few seconds, each at its own tempo and brought to one loudness.",
-        kind: Kind::Switch,
+        title: "Listen mixes",
+        detail: "How songs pass into each other in Listen. Crossfade: a few seconds, each at its own tempo and brought to one loudness. Automix: Automix's length and style, their tempos matched. Flow: mixed as a DJ would, each pair its own way, with filters, echo, loops, stems, EQ and a little tempo and key, each song back at its own tempo after.",
+        kind: Kind::Segmented(&LISTEN_MIXES),
         default: 0,
     },
     Spec {

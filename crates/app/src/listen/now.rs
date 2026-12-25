@@ -319,8 +319,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let bar = Rect::new(x, y, w, 24.0);
     groove(p, s, bar, live, (gone, total), pal, 1.0);
     // Between the times: how songs pass into each other.
-    let mixes = s.settings.on(Opt::ListenMix);
-    let label = if mixes { "Automix" } else { "Crossfade" };
+    let way = usize::from(s.settings.get(Opt::ListenMix)).min(crate::settings::LISTEN_MIXES.len() - 1);
+    let mixes = way > 0;
+    let label = crate::settings::LISTEN_MIXES[way];
     let st = Style::new(11.5, Weight::Semibold, if mixes { pal.lit } else { SOFT });
     let cw = p.text_width(st, label) + 40.0;
     let chip = Rect::new(x + (w - cw) * 0.5, bar.y + 22.0, cw, 26.0);

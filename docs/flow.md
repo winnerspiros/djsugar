@@ -1,0 +1,76 @@
+# Flow
+
+Flow is the third way the player passes songs into each other, after Crossfade and Automix. It picks how each
+pair of songs is mixed and runs that on the decks with EQ, filter, echo, loops, stems, tempo and key. The name
+lives in one place, `flow::NAME`.
+
+Code: `crates/app/src/flow.rs` (aura, planner, moves; pure and tested) and the runner in `state.rs`
+(`flow_ready`, `flow_start`, `flow_step`, `flow_restore`).
+
+## Setting
+
+`listen_automix` is now three-way: 0 Crossfade, 1 Automix, 2 Flow. The old switch's saved 0 and 1 mean the same
+as before, so nothing is migrated on disk. The player's chip cycles the three.
+
+## Aura
+
+Read per song from what its analysis already holds, in one pass over the deck waveform:
+
+- bpm and grid confidence (low band on the beat against off the beat)
+- key
+- per bar: energy, bass weight, brightness, vocal presence (mid band share well above the song's usual share,
+  on loud bars; stems are not yet listened to separately)
+- phrases (intro, verse, chorus, build, drop, breakdown, outro) from `automix::phrases`
+- loudness (LUFS), genre when known (none is known yet), whether the deck plays from stems
+- intro and outro type: beat, ambient, vocal, cold
+
+It is built when a pair is planned, once per pair of loads.
+
+## Plans
+
+| Plan | When | What |
+| --- | --- | --- |
+| Long blend | clean beat outro and intro | next song's drums first (stems or low EQ cut), melody in, bass swap on the middle phrase line, 16 or 32 bars |
+| Vocal hand-off | next song sings early | first song's vocals muted (stems) or mids cut, next song's vocals over it, bass swap |
+| Filter exit | bpm gap over 8%, other genre, or very different brightness | first song high-passed with echo rising, next song in at its own tempo |
+| Loop bridge | weak outro (ambient, vocal, cold) on a steady grid | last bar of the last chorus looped under a blend |
+| Drop cut | both high energy, next has a drop | filter and echo build on the first, hard switch on the downbeat into the next song's drop |
+| Echo out | cold end | first song rings out on echo, next song comes in clean |
+
+Scores come from the auras; seeded chance (FNV hash of both titles) and `BOLDNESS` (0.65) weigh the bolder plans
+up. The same pair always plans the same way.
+
+## Rules
+
+- The user's queue is played in its order; Flow only decides how songs meet, never which song comes next.
+- Mix-out on a phrase line: the outro, or the end of the last chorus or drop. Mix-in on the song's first bar, or
+  the bars before its first drop for a drop cut.
+- Tempo: within 4% the next song rides the first's tempo; 4 to 8% both meet in the middle; over 8% neither is
+  bent. The next song eases back to its own tempo over 16 bars after the window. Keylock is on while bent.
+- Key: compatible keys (one step on the wheel) need nothing. A clash is left alone on drums-only plans or when both
+  play from stems; otherwise the next song moves at most two semitones during the window and back after.
+- Two vocals together only when both are at most two bars and the keys agree; otherwise the next song's mids are
+  held down until the swap.
+- No plan twice in a row.
+- Effects only inside the window. A seek, skip or pause calls the mix off and hands every deck control back as the
+  knobs and pads were.
+- Each plan is logged in one line, for example:
+  `flow: "A" -> "B": long blend over 32 bars at A 3:12 / B 0:00, bass swap at bar 17, tempo 124->124 eased back over 16 bars`
+
+## Runner
+
+`flow::moves(plan, bar)` gives the mixer at any bar of the window: crossfade, per-deck EQ gains, filter, echo send,
+stems heard, tempo bend, key shift and the loop. Steps are smoothstep ramps (a quarter bar for a swap). The runner
+evaluates it every UI tick from the next song's position and sends only what changed; the engine smooths EQ and
+filter changes per block. A Quick mix asked for by a tap or skip stays the short crossfade.
+
+## Next steps
+
+- Lyric links: with word-timed lyrics, mix on a line that echoes the next song's first words, and time vocal
+  hand-offs to line ends.
+- Related picking: when the queue is empty, choose from Related with an energy arc over the set (warm up, peak,
+  cool down), and plan the pair before it loads.
+- Vocal presence from the vocal stem when stems are separated, instead of the mid band.
+- Sample-accurate ramps in the engine for the swap and the cut.
+- Per-genre styles (house long blends, hip-hop cuts, ambient long fades).
+- A boldness slider for the user, in place of the constant.
