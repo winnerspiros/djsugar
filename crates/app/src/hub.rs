@@ -1779,6 +1779,13 @@ impl Hub {
         start.len()
     }
 
+    /// Asks the related songs of `key` for the related panel, kept wanted through the line's own asks.
+    pub fn ask_pinned(&mut self, key: String) -> usize {
+        self.asks.pin(key);
+        let waiting = self.asks.waiting();
+        self.ask_related(&waiting)
+    }
+
     /// An answer to [`Self::ask_related`], in whatever order they come.
     pub fn related_came(&mut self, key: String, hits: Vec<Hit>) {
         let took = self.asks.done(&key);

@@ -468,9 +468,21 @@ pub struct Asks {
     waiting: Vec<String>,
     /// Asks past STUCK whose answers may still come: never sent twice, their late answers taken.
     late: Vec<(String, std::time::Instant)>,
+    /// The related panel's ask: kept wanted through the line's own asks until it is answered.
+    pinned: Option<String>,
 }
 
 impl Asks {
+    /// Wants `key` first, through the line's asks that follow, until it is answered.
+    pub fn pin(&mut self, key: String) {
+        self.pinned = Some(key);
+    }
+
+    /// The asks wanted but not yet begun.
+    pub fn waiting(&self) -> Vec<String> {
+        self.waiting.clone()
+    }
+
     /// The songs now wanted, the newest first, those already answered left out: returns the asks to start now
     /// and how many waiting were overtaken and dropped.
     pub fn want(&mut self, wanted: &[String]) -> (Vec<String>, usize) {
@@ -487,6 +499,9 @@ impl Asks {
                 STUCK.as_secs()
             ));
         }
+        let pinned = self.pinned.clone();
+        let wanted: Vec<String> =
+            pinned.iter().chain(wanted.iter().filter(|k| pinned.as_ref() != Some(*k))).cloned().collect();
         let dropped = self.waiting.iter().filter(|k| !wanted.contains(k)).count();
         let asked = |k: &String| self.flying.iter().chain(&self.late).any(|f| f.0 == *k);
         self.waiting = wanted.iter().filter(|k| !asked(k)).cloned().collect();
@@ -504,6 +519,9 @@ impl Asks {
         let took = self.flying.iter().chain(&self.late).find(|f| f.0 == key).map_or(0, |f| f.1.elapsed().as_millis());
         self.flying.retain(|f| f.0 != key);
         self.late.retain(|f| f.0 != key);
+        if self.pinned.as_deref() == Some(key) {
+            self.pinned = None;
+        }
         took
     }
 
@@ -532,6 +550,19 @@ mod ask_tests {
         a.done("d");
         assert_eq!(a.want(&keys(&["e", "f"])), (keys(&["e", "f"]), 0));
         assert_eq!(a.flying(), ["e", "f"]);
+    }
+
+    #[test]
+    fn the_panels_ask_outlasts_the_lines_asks_until_answered() {
+        let mut a = Asks::default();
+        assert_eq!(a.want(&keys(&["a", "b"])), (keys(&["a", "b"]), 0));
+        a.pin("p".into());
+        assert_eq!(a.want(&keys(&["c"])), (keys(&[]), 0), "waits for a place, ahead of c");
+        assert_eq!(a.waiting(), keys(&["p", "c"]));
+        a.done("a");
+        assert_eq!(a.want(&keys(&["c", "p"])), (keys(&["p"]), 0), "asked once, not twice");
+        a.done("p");
+        assert_eq!(a.want(&keys(&["c"])), (keys(&["c"]), 0), "answered, it is wanted no more");
     }
 
     #[test]
