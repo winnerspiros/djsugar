@@ -1,7 +1,8 @@
 """Compiles Better sound's restoring model (the `restorer.rten` ONNX export: spec [1,4,512,512], keep [1,1,512,1])
 for each Snapdragon NPU generation on Qualcomm AI Hub in float16, checks its answer on a real phone against ONNX
 Runtime on this machine for pieces of a real song, and keeps the ones that agree in dist/npu-<hexagon>/ as
-`restorer.onnx` + `restorer.bin`.
+`restorer.onnx` + `restorer.bin`. With QDQ=<dir of a quantized QDQ export of it> that is compiled instead, as is
+(float16 ran 325 ms a piece on v73, over the live budget; see restorer_mix.py for the mixed int8/int16 one).
 
 Usage: restorer_hub.py <restorer.onnx> <song> [devices...]; needs ffmpeg and qai-hub.
 """
@@ -22,7 +23,10 @@ DEVICES = [hub.Device(d) for d in sys.argv[3:]] or every_npu()
 if os.environ.get("ONLY"):
     DEVICES = [d for d in DEVICES if f"hexagon:{os.environ['ONLY']}" in d.attributes]
 RATE, FFT, HOP, FRAMES, BINS = 48000, 1024, 256, 512, 512
-OPTIONS = "--target_runtime precompiled_qnn_onnx --quantize_full_type float16 --qairt_version 2.53"
+QDQ = os.environ.get("QDQ")
+OPTIONS = "--target_runtime precompiled_qnn_onnx --qairt_version 2.53" + ("" if QDQ else " --quantize_full_type float16")
+# The quantized one strays further from the float answer: its floor is the one it was scored at on real songs.
+FLOOR = float(os.environ.get("FLOOR", 30))
 
 
 def pieces():
@@ -51,7 +55,8 @@ wants = [cpu.run(None, {"spec": s, "keep": k})[0] for s, k in xs]
 jobs = []
 for d in DEVICES:
     try:
-        c = hub.submit_compile_job(MODEL, device=d, input_specs={"spec": (1, 4, BINS, FRAMES), "keep": (1, 1, BINS, 1)},
+        c = hub.submit_compile_job(QDQ or MODEL, device=d,
+                                   input_specs=None if QDQ else {"spec": (1, 4, BINS, FRAMES), "keep": (1, 1, BINS, 1)},
                                    options=OPTIONS, name="restorer")
         print(f"{d.name}: compile job {c.job_id}", flush=True)
         jobs.append((d, c))
@@ -82,7 +87,7 @@ for d, c in jobs:
         s = run.download_profile()["execution_summary"]
         print(f"RESULT {label}: {s['estimated_inference_time'] / 1000:.1f} ms a piece, {worst:.1f} dB over the error",
               flush=True)
-        if worst > 30 and system == "android":
+        if worst > FLOOR and system == "android":
             keep(target, "restorer", hexagon)
             print(f"kept dist/npu-{hexagon}/restorer.onnx", flush=True)
     except Exception as e:  # noqa: BLE001
