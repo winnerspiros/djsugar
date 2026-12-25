@@ -70,6 +70,7 @@ pub enum Opt {
     VideoSmooth,
     AutoUpdate,
     Edges,
+    FrameRate,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -119,7 +120,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 64] = [
+pub const OPTIONS: [Spec; 65] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -641,7 +642,20 @@ pub const OPTIONS: [Spec; 64] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::FrameRate,
+        key: "frame_rate",
+        title: "Frame rate",
+        detail: "The most frames drawn a second. Uncapped draws one each refresh of the screen; with V-Sync off a cap past \
+                 the screen's rate is drawn too. Lower saves battery, and the screen itself is slowed to match where it can be.",
+        kind: Kind::Menu(&FRAME_RATES),
+        default: 0,
+    },
 ];
+
+/// The frame rate caps offered, in frames a second (0: uncapped).
+pub const FRAME_CAPS: [u16; 8] = [0, 30, 60, 90, 120, 144, 165, 240];
+const FRAME_RATES: [&str; 8] = ["Uncapped", "30", "60", "90", "120", "144", "165", "240"];
 
 /// The video quality choices, and the most lines of picture each lets be fetched (0: the device's own most).
 pub const VIDEO_LINES: [&str; 5] = ["Auto", "360p", "480p", "720p", "1080p"];
@@ -690,6 +704,11 @@ impl Settings {
     /// The V-Sync picked.
     pub fn vsync(&self) -> sugar_ui::Vsync {
         sugar_ui::SYNCS.get(usize::from(self.get(Opt::Vsync))).map_or(sugar_ui::Vsync::Auto, |v| v.0)
+    }
+
+    /// The most frames a second the Frame rate setting lets be drawn; 0 for no cap.
+    pub fn frame_cap(&self) -> u16 {
+        FRAME_CAPS.get(usize::from(self.get(Opt::FrameRate))).copied().unwrap_or(0)
     }
 }
 
@@ -785,6 +804,7 @@ fn video() -> Vec<Row> {
         Row::Heading("DRAWING"),
         Row::Opt(Opt::Renderer),
         Row::Opt(Opt::Vsync),
+        Row::Opt(Opt::FrameRate),
     ]
 }
 
@@ -1486,6 +1506,7 @@ mod tests {
         // Only screens with bars, cutouts and rounded corners offer to keep clear of them.
         assert_eq!(look.contains(&Opt::Edges), cfg!(any(target_os = "android", target_os = "ios")));
         assert!(!opts(VIDEO).contains(&Opt::Edges));
+        assert!(opts(VIDEO).contains(&Opt::FrameRate) && FRAME_CAPS.len() == FRAME_RATES.len());
     }
 
     #[test]

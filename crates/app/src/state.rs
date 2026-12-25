@@ -2417,6 +2417,7 @@ impl State {
             playing: self.telemetry.decks.iter().any(|d| d.playing),
             moving: lib && self.listen.moving(),
             severe: djsugar_engine::background::severe(),
+            cap: self.settings.frame_cap(),
         }
     }
 
@@ -11556,6 +11557,8 @@ pub struct Pace {
     pub moving: bool,
     /// The system says the device is severely hot ([`djsugar_engine::background::severe`]).
     pub severe: bool,
+    /// The most frames a second the Frame rate setting allows; 0 for no cap.
+    pub cap: u16,
 }
 
 impl Pace {
@@ -11568,6 +11571,18 @@ impl Pace {
     /// How long to leave between frames, and what asked for it: anything moving gets every refresh the screen has;
     /// only a severely hot device draws what moves at sixty, and only a still page rests.
     pub fn gap(self) -> (std::time::Duration, &'static str) {
+        let (gap, why) = self.uncapped();
+        let least = self.least();
+        if gap < least { (least, "the frame rate limit") } else { (gap, why) }
+    }
+
+    /// The least gap the Frame rate setting leaves between frames: none uncapped.
+    pub fn least(self) -> std::time::Duration {
+        if self.cap == 0 { std::time::Duration::ZERO } else { std::time::Duration::from_secs(1) / u32::from(self.cap) }
+    }
+
+    /// The gap what moves asks for, before the Frame rate setting's cap.
+    pub fn uncapped(self) -> (std::time::Duration, &'static str) {
         let ms = std::time::Duration::from_millis;
         let still = (ms(100), "nothing moving");
         if self.touch {
@@ -11793,6 +11808,15 @@ pub(crate) mod tests {
         assert_eq!(woken.gap(), (ms(100), "the video's own pictures"));
         assert_eq!(Pace { ambient: true, ..woken }.gap(), (ms(0), "bubbles or words"));
         assert_eq!(Pace { lib: true, ..Pace::default() }.gap(), (ms(100), "nothing moving"));
+        let capped = Pace { cap: 30, ..page };
+        assert_eq!(capped.gap(), (Duration::from_secs(1) / 30, "the frame rate limit"));
+        assert_eq!(Pace { touch: true, ..capped }.gap().1, "the frame rate limit", "touch is capped too");
+        assert_eq!(
+            Pace { lib: true, cap: 240, ..Pace::default() }.gap(),
+            (ms(100), "nothing moving"),
+            "idle stays idle"
+        );
+        assert_eq!(Pace { severe: true, cap: 240, ..page }.gap().0, ms(16), "heat stays below the cap");
         // Other views: the DJ's waveforms scroll at every refresh while a deck plays.
         let deck = Pace { playing: true, ..Pace::default() };
         assert_eq!(deck.gap(), (ms(0), "the waveform"));

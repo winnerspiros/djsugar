@@ -164,8 +164,8 @@ struct Shell {
     beat: Beat,
     /// The phone's time on the first finger landing or lifting not yet drawn, in ns; 0 for none.
     touched: i64,
-    /// The screen was asked for sixty refreshes a second, as nothing shown moved faster.
-    slow: bool,
+    /// The refreshes a second last asked of the screen: sixty while nothing moves faster, at most the cap.
+    asked: f32,
     /// The display's top rate, read as the window opens.
     top: f32,
     /// The screen was last slowed because the system said the device is severely hot.
@@ -453,7 +453,7 @@ impl Shell {
         let _ = native.set_buffers_geometry(0, 0, None);
         self.top = top_hz();
         crate::log::note(&format!("{}, its top rate", rate(&native, self.top)));
-        self.slow = false;
+        self.asked = self.top;
         // Read once, before any refresh is seen; the rate stands for the screen's period until refreshes show it.
         if self.beat.seen == 0 && self.beat.period == Beat::PERIOD {
             self.beat.period = (1e9 / f64::from(top_hz())) as i64;
@@ -564,12 +564,15 @@ impl Shell {
             self.told = now;
         }
         // A still page needs no 120 refreshes a second, each costing the panel power; anything moving gets them all.
+        // The Frame rate setting slows the panel itself to its cap, which saves the most power.
         let (slow, why) = self.ui.slow_screen();
-        if slow != self.slow
+        let top = self.ui.frame_cap().map_or(self.top, |c| f32::from(c).min(self.top));
+        let hz = if slow { 60.0_f32.min(top) } else { top };
+        if hz != self.asked
             && let Some(native) = self.app.native_window()
         {
-            self.slow = slow;
-            let said = rate(&native, if slow { 60.0_f32.min(self.top) } else { self.top });
+            self.asked = hz;
+            let said = rate(&native, hz);
             let hot = why.contains("hot");
             if said.contains("refused") || hot || self.hot {
                 crate::log::note(&format!("{said} ({why})"));
@@ -850,7 +853,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             answered: Vec::new(),
         },
         touched: 0,
-        slow: false,
+        asked: 0.0,
         top: TOP_HZ,
         hot: false,
     };

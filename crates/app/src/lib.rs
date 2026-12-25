@@ -326,8 +326,13 @@ impl Ui {
     /// Whether the screen may refresh at sixty instead of its top rate, and why: only while nothing moves, or
     /// while the system says the device is severely hot. Anything moving takes the top rate back at once.
     pub fn slow_screen(&self) -> (bool, &'static str) {
-        let (gap, why) = self.state.pace().gap();
+        let (gap, why) = self.state.pace().uncapped();
         (gap >= std::time::Duration::from_millis(16), why)
+    }
+
+    /// The most frames a second the Frame rate setting lets be drawn, for the screen to be slowed to; None uncapped.
+    pub fn frame_cap(&self) -> Option<u16> {
+        Some(self.state.settings.frame_cap()).filter(|&c| c > 0)
     }
 
     /// Whether the screen is held the way it is, whichever way the phone turns.
@@ -904,6 +909,15 @@ pub mod native {
     }
 
     impl Native {
+        /// The screen's rate in millihertz, held to the Frame rate setting's cap, for the display link to ask.
+        fn capped_hz(&self) -> Option<u32> {
+            let cap = self.ui.frame_cap().map(|c| u32::from(c) * 1000);
+            match (self.hz, cap) {
+                (Some(hz), Some(cap)) => Some(hz.min(cap)),
+                (hz, cap) => hz.or(cap),
+            }
+        }
+
         fn resize(&mut self) {
             let Some(gpu) = &mut self.gpu else { return };
             let size = gpu.window.inner_size();
@@ -1068,11 +1082,18 @@ pub mod native {
                         let shown = gpu.window.inner_size();
                         let seen = shown.width > 0 && shown.height > 0;
                         // Where the screen's display link spaces frames, it asks for the next at the pace's rate.
-                        if seen && self.ui.animating() && !crate::promotion::want(self.ui.frame_gap(), self.hz) {
+                        if seen && self.ui.animating() && !crate::promotion::want(self.ui.frame_gap(), self.capped_hz())
+                        {
                             if gpu.renderer.paced_by_app() {
-                                // One frame per refresh: drawn as soon as the last one is shown, never queued.
-                                let gap = crate::refresh_gap(self.hz);
+                                // Uncapped, one frame per refresh, drawn as soon as the last one is shown, never queued;
+                                // a cap, even past the screen's rate with V-Sync off, is held by the clock instead.
+                                let refresh = crate::refresh_gap(self.hz);
+                                let gap =
+                                    if self.ui.frame_cap().is_some() { std::time::Duration::ZERO } else { refresh };
                                 self.next = Some(std::time::Instant::now() + gap.max(self.ui.frame_gap()));
+                            } else if self.ui.frame_gap() > std::time::Duration::ZERO {
+                                // V-Sync holds frames to the screen's rate; a cap or a rest below it is kept by the clock.
+                                self.next = Some(std::time::Instant::now() + self.ui.frame_gap());
                             } else {
                                 gpu.window.request_redraw();
                             }
