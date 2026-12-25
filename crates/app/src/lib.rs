@@ -1070,6 +1070,7 @@ pub mod native {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
                 WindowEvent::Moved(_) => self.rate(),
                 WindowEvent::RedrawRequested => {
+                    let capped = self.capped_hz();
                     if let Some(gpu) = &mut self.gpu {
                         gpu.window.pre_present_notify();
                         self.ui.render(&mut gpu.renderer);
@@ -1082,8 +1083,7 @@ pub mod native {
                         let shown = gpu.window.inner_size();
                         let seen = shown.width > 0 && shown.height > 0;
                         // Where the screen's display link spaces frames, it asks for the next at the pace's rate.
-                        if seen && self.ui.animating() && !crate::promotion::want(self.ui.frame_gap(), self.capped_hz())
-                        {
+                        if seen && self.ui.animating() && !crate::promotion::want(self.ui.frame_gap(), capped) {
                             if gpu.renderer.paced_by_app() {
                                 // Uncapped, one frame per refresh, drawn as soon as the last one is shown, never queued;
                                 // a cap, even past the screen's rate with V-Sync off, is held by the clock instead.
