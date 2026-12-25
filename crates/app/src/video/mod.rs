@@ -237,6 +237,8 @@ pub struct Videos {
     /// The phone is hot (the system says 3 or more, not only a forecast): no more than the small picture's lines,
     /// and less again on leaving full screen. At 2 the hardware decoder still has full screen sharp.
     hot: fn() -> bool,
+    /// The song coming in on a mix and how much of it the mixer lets through, and when told so.
+    mix: Option<(String, f32, Instant)>,
 }
 
 impl std::fmt::Debug for Videos {
@@ -268,6 +270,7 @@ impl Videos {
             smoothed: false,
             held: None,
             hot: || djsugar_engine::background::heat_felt() >= 3,
+            mix: None,
         }
     }
 
@@ -846,8 +849,24 @@ impl Videos {
         }
     }
 
-    /// How far the song playing's video has faded in over the last.
+    /// Tells how much of the song coming in on a mix, kept under `key`, the mixer lets through, 0 to 1; its
+    /// video then fades with the crossfader instead of on its own clock. Told each frame; stale after half a second.
+    pub fn follow(&mut self, mix: Option<(&str, f32)>) {
+        self.mix = mix.map(|(k, v)| (k.to_owned(), v.clamp(0.0, 1.0), Instant::now()));
+    }
+
+    /// The mixer's share of the playing song while a mix brings it in, if told lately.
+    fn mixed(&self) -> Option<f32> {
+        let (key, v, at) = self.mix.as_ref()?;
+        let fresh = at.elapsed().as_secs_f32() < 0.5 && self.shown[self.front].as_deref() == Some(key.as_str());
+        fresh.then_some(*v)
+    }
+
+    /// How far the song playing's video has faded in over the last: with the mixer during a mix, else on a clock.
     pub fn blend(&self) -> f32 {
+        if let Some(v) = self.mixed() {
+            return v;
+        }
         self.since.map_or(1.0, |t| (t.elapsed().as_secs_f32() / BLEND).min(1.0))
     }
 

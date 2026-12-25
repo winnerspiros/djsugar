@@ -519,6 +519,8 @@ pub enum Target {
     ListenShuffle,
     ListenRepeat,
     ListenLike,
+    /// A thumb up (true) or down on Flow's last transition.
+    FlowThumb(bool),
     ListenSleep,
     /// Plays the songs shown, shuffled.
     ListenShuffleAll,
@@ -3635,6 +3637,7 @@ impl State {
     /// Returns the window's length in the next song's frames.
     fn flow_start(&mut self, p: crate::flow::Plan, live: usize) -> f64 {
         let to = 1 - live;
+        self.flow_readiness(to);
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return 0.0 };
         let bar = |l: &Loaded| l.grid.map_or(0.5 * f64::from(l.rate), |g| g.beat_frames(l.rate)) * 4.0;
         let (ab, ob) = (bar(l), bar(o));
@@ -3648,6 +3651,46 @@ impl State {
         self.flow_last = Some(p.kind);
         self.flow_plan = None;
         p.bars * ob
+    }
+
+    /// Has the video of the song coming in on deck `d` fade with the mixer's `share` of it while `on`.
+    fn video_follow(&mut self, d: usize, share: f32, on: bool) {
+        let key = self.decks[d].loaded.as_ref().and_then(|l| match &l.entry.source {
+            Source::File(p) => Some(p.to_string_lossy().into_owned()),
+            Source::Sample(_) => None,
+        });
+        if let Some(v) = self.videos.as_mut() {
+            v.follow(key.as_deref().filter(|_| on).map(|k| (k, share)));
+        }
+    }
+
+    /// What deck `d` lacks of being fully ready to be mixed in, logged when a mix goes ahead without it.
+    fn flow_readiness(&self, d: usize) {
+        let Some(l) = self.decks[d].loaded.as_ref() else { return };
+        let r = crate::flow::feedback::Ready {
+            decoded: l.frames > 0,
+            grid: l.grid.is_some(),
+            key: l.key.is_some(),
+            stems: self.telemetry.decks[d].stems > 0,
+            lyrics: !l.lyrics.lines.is_empty() && !l.lyrics.untimed(),
+        };
+        let missing = r.missing();
+        if !missing.is_empty() {
+            crate::log::note(&format!("flow: mixing into {:?} without {}", l.entry.title, missing.join(", ")));
+        }
+    }
+
+    /// The Flow status line under the player's chip: the next song, its technique and when; None with no plan.
+    pub fn flow_status(&self) -> Option<String> {
+        let live = self.listen_live()?;
+        let (_, _, p) = self.flow_plan.as_ref()?;
+        let next = self.decks[1 - live].loaded.as_ref()?;
+        Some(crate::flow::feedback::status(&next.entry.title, p.kind.name(), p.out_at))
+    }
+
+    /// Whether a Flow transition has happened to be given a thumb.
+    pub fn flow_rated(&self) -> bool {
+        self.flow_last.is_some()
     }
 
     /// A deck's own tempo and the EQ its knobs ask for.
@@ -3915,6 +3958,7 @@ impl State {
             } else {
                 self.crossfade(-dir + 2.0 * dir * t);
             }
+            self.video_follow(1 - from, (self.crossfader * dir + 1.0) * 0.5, t < 1.0);
             let flowing = self.flow.is_some();
             let style = if a.plain || flowing { 0 } else { self.settings.get(crate::settings::Opt::MixStyle) };
             let moves = crate::automix::moves(style, t);
@@ -7644,6 +7688,13 @@ impl State {
                 self.toast = Some((how[usize::from(self.listen.repeat)].into(), crate::clock::now()));
             }
             Target::ListenLike => self.listen_like(),
+            Target::FlowThumb(up) => {
+                crate::flow::feedback::flow_feedback(if up { 1.0 } else { -1.0 });
+                self.toast = Some((
+                    if up { "Flow: more like that" } else { "Flow: noted, less like that" }.into(),
+                    crate::clock::now(),
+                ));
+            }
             Target::ListenSleep => self.listen_sleep(),
             Target::ListenMenuOff => self.listen.menu = None,
             Target::ListenVisOff => self.listen.vis_pick = None,
