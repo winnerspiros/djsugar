@@ -2206,6 +2206,17 @@ impl YouTube {
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
+                if f.height == 0 && crate::sabr::is_sabr(&f.url) {
+                    match self.by_sabr(video, &f, ua, tokens.as_ref(), dir, progress) {
+                        Ok(to) => return Ok(to),
+                        Err(Error::Stopped) => return Err(Error::Stopped),
+                        Err(e) => {
+                            crate::note(&format!("youtube {video}: SABR as {} failed: {e}", agent_named(ua)));
+                            last = e;
+                            continue;
+                        }
+                    }
+                }
                 if f.height > 0 || (refused_files && !f.pieces) {
                     continue;
                 }
@@ -2308,6 +2319,7 @@ impl YouTube {
                     Ok(n) => {
                         let took = asked.elapsed().as_millis().max(1);
                         crate::note(&format!("youtube: {n} bytes in {took} ms, {} kB/s", u128::from(n) / took));
+                        crate::note(&format!("youtube {video}: served by a plain file as {}", agent_named(ua)));
                         if let Some(until) = expires(links[0]) {
                             let link =
                                 Link { url: links[0].to_owned(), ua, ext: f.ext(), size: f.size, until, ready: None };
@@ -2774,6 +2786,57 @@ impl YouTube {
         });
     }
 
+    /// Gets a song's sound by SABR, as the client asking as `ua` offered format `f`; asked again on the same
+    /// client for a new streaming link when SABR wants one.
+    fn by_sabr(
+        &self,
+        video: &str,
+        f: &Format,
+        ua: &'static str,
+        tokens: Option<&PoTokens>,
+        dir: &Path,
+        progress: crate::Progress<'_>,
+    ) -> Result<PathBuf> {
+        let plan = crate::sabr::plan(&with_token(f, tokens, ua)).ok_or(Error::Parse("SABR link"))?;
+        let client = PLAYER_CLIENTS.iter().chain(SIGNED_CLIENTS.iter()).find(|c| c.agent == ua);
+        let client = client.map_or_else(crate::sabr::ClientInfo::default, |c| crate::sabr::ClientInfo {
+            name: c.id.parse().unwrap_or(0),
+            version: c.version.into(),
+            os: c.os.into(),
+            os_version: c.os_version.into(),
+            make: c.make.into(),
+            model: c.model.into(),
+        });
+        crate::note(&format!(
+            "youtube {video}: taking {} at {} kbit/s by SABR as {}",
+            if f.codec.is_empty() { f.ext() } else { &f.codec },
+            f.bitrate / 1000,
+            agent_named(ua)
+        ));
+        let mint = |fresh: bool| -> Option<String> {
+            let held = tokens.map(|t| t.streaming.clone()).filter(|t| !fresh && !t.is_empty());
+            held.or_else(|| self.mint(video).ok().map(|t| t.streaming).filter(|t| !t.is_empty()))
+        };
+        let itag = plan.format.itag;
+        let reload = |_token: &str| -> Option<(String, Vec<u8>)> {
+            drop_spare(video, ua);
+            let again = self.each_source(video, tokens, |formats, theirs| {
+                let p = formats.iter().filter_map(|g| crate::sabr::plan(&g.url)).find(|p| p.format.itag == itag);
+                match p {
+                    Some(p) if theirs == ua => Ok((p.url, p.ustreamer)),
+                    _ => Err(Error::Refused("no SABR link for this client here".into())),
+                }
+            });
+            again.ok()
+        };
+        let to = dir.join(format!("{video}.{}", f.ext()));
+        let ask = crate::sabr::Ask { client, ua, to: &to, size: f.size, mint: &mint, reload: &reload, progress };
+        let (_, first) = crate::sabr::fetch(&plan, &ask)?;
+        crate::note(&format!("youtube {video}: served by SABR as {}, first byte at {first} ms", agent_named(ua)));
+        Ok(to)
+    }
+
+    /// Searches music videos; `more` continues a previous page.
     fn mint(&self, video: &str) -> std::result::Result<PoTokens, String> {
         let source = PO_TOKEN_SOURCE.get().ok_or("no token source")?;
         // Minted with no visitor, the token was bound to the video and the player asked with no visitor ID:
@@ -2792,7 +2855,7 @@ impl YouTube {
 /// does not say when it runs out.
 fn link_ahead(formats: &[Format], tokens: Option<&PoTokens>, ua: &'static str) -> Option<Link> {
     let f = formats.iter().find(|f| f.height == 0)?;
-    if f.pieces || ua.is_empty() || files_refused(ua) {
+    if f.pieces || crate::sabr::is_sabr(&f.url) || ua.is_empty() || files_refused(ua) {
         return None;
     }
     let url = with_token(f, tokens, ua);
@@ -3199,6 +3262,11 @@ fn sts_v8(c: &Client) -> bool {
 }
 
 fn unlocked(f: Format, tcl: bool) -> Result<Format> {
+    if let Some(p) = crate::sabr::plan(&f.url) {
+        // The streaming link SABR asks on carries its own `n` value.
+        let inner = unlocked(Format { url: p.url, sig: None, ..f.clone() }, tcl)?;
+        return Ok(Format { url: crate::sabr::with_url(&f.url, &inner.url), ..f });
+    }
     if f.pieces {
         // A playlist link carries the value as a step of its path.
         let Some(n) = f.url.split_once("/n/").and_then(|(_, rest)| rest.split('/').next()) else { return Ok(f) };
@@ -3375,13 +3443,15 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
         .filter_map(|f| {
             let mime = f["mimeType"].as_str()?;
             mime.starts_with("audio/").then_some(())?;
-            let (url, sig) = match f["url"].as_str() {
-                Some(u) => (u.to_string(), None),
-                None => {
-                    let q = form(f["signatureCipher"].as_str()?);
+            let (url, sig) = match (f["url"].as_str(), f["signatureCipher"].as_str()) {
+                (Some(u), _) => (u.to_string(), None),
+                (None, Some(cipher)) => {
+                    let q = form(cipher);
                     let get = |k: &str| q.iter().find(|(a, _)| a == k).map(|(_, b)| b.clone());
                     (get("url")?, Some((get("s")?, get("sp").unwrap_or_else(|| "signature".into()))))
                 }
+                // No link of its own: the client is served by SABR, asked on the reply's one streaming link.
+                (None, None) => (crate::sabr::link(v, f)?, None),
             };
             let (hz, codec, low) = sound_of(f, mime);
             Some(Format {
@@ -3401,6 +3471,8 @@ pub fn player_formats(v: &Value) -> Result<Vec<Format>> {
         })
         .collect();
     f = rank(f);
+    // A plain file is the quicker start: SABR's formats are taken only where the client offers no file.
+    f.sort_by_key(|g| crate::sabr::is_sabr(&g.url));
     f.extend(videos(list, ready));
     // The stream of pieces comes last: it carries the picture too, so it is the larger download.
     if let Some(link) = pieces {

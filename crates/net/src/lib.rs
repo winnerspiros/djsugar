@@ -34,6 +34,7 @@ pub mod pages;
 pub mod panik;
 pub mod preview;
 pub mod qq;
+pub mod sabr;
 pub mod said;
 pub mod soundcloud;
 pub mod sponsorblock;
