@@ -95,6 +95,7 @@ mod tour;
 mod trial;
 mod update;
 mod video;
+mod wrong_tidal;
 
 use sugar_ui::{Fonts, Painter};
 

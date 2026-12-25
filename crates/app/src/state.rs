@@ -2122,7 +2122,11 @@ impl State {
             queue: crate::store::load_queue(),
             prepare: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
-            streamed: crate::store::load_streamed(),
+            streamed: {
+                let saved = crate::store::load_streamed();
+                crate::wrong_tidal::sweep(saved.clone());
+                saved
+            },
             found: 0,
             mixes: 0,
             health: library::Health::default(),
@@ -3565,6 +3569,12 @@ impl State {
     fn load_entry(&mut self, job: Job, entry: library::Entry) {
         if let Job::Deck(d, _) = &job {
             self.decks[*d].asked = Some(entry.clone());
+        }
+        if let (Job::Deck(d, _), Source::File(p)) = (&job, &entry.source)
+            && let Some(told) = crate::wrong_tidal::wrong(p, &entry.title, &entry.artist)
+        {
+            self.refetch_wrong(*d, p, &entry, &told);
+            return;
         }
         // A song still coming plays from its front; one kept whole is read whole.
         if let (Job::Deck(d, n), Source::File(p)) = (&job, &entry.source)
@@ -9574,6 +9584,42 @@ impl State {
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.toast = Some((format!("Getting \"{}\"", hit.title), crate::clock::now()));
+    }
+
+    /// A saved TIDAL file whose own tags name another song (`told`) is dropped, with its kept analysis and every
+    /// pointer to it, and the song is fetched again for deck `d` by the source it was asked from.
+    fn refetch_wrong(&mut self, d: usize, path: &std::path::Path, entry: &Entry, told: &str) {
+        let asked = crate::wrong_tidal::purge(path, KeptDeck::file(path));
+        let key = path.to_string_lossy();
+        self.streamed.retain(|t| t.0 != *key);
+        crate::store::save_streamed(&self.streamed);
+        self.lib_rev += 1;
+        self.decks[d].loading = false;
+        let Some((sv, id)) = asked else {
+            crate::log::note(&format!(
+                "\"{}\": its saved file {} is {told}, another song: dropped with its analysis; nothing to fetch it again by",
+                entry.title,
+                path.display()
+            ));
+            self.toast = Some((format!("\"{}\" was saved wrong; search it again", entry.title), crate::clock::now()));
+            return;
+        };
+        crate::log::note(&format!(
+            "\"{}\": its saved file {} is {told}, another song: dropped with its analysis, fetched again as {} {id}",
+            entry.title,
+            path.display(),
+            sv.name()
+        ));
+        let hit = sugar_net::Hit {
+            id,
+            title: entry.title.to_string(),
+            artist: entry.artist.to_string(),
+            ..Default::default()
+        };
+        self.hub.unfound.retain(|u| *u != hit.id);
+        self.hub.fetch_hit(&hit, sv, d);
+        self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
+        self.toast = Some((format!("Getting \"{}\" again", hit.title), crate::clock::now()));
     }
 
     pub fn listen_play(&mut self, index: usize) {

@@ -352,7 +352,8 @@ impl Clients {
         // A track no source of its own had was found elsewhere before: that find is taken again, not looked for.
         let found = elsewhere_note(sv, hit, dir);
         if let Some(file) = std::fs::read_to_string(&found).ok().map(PathBuf::from) {
-            if file.exists() && right(&file, hit) {
+            if file.exists() && right(&file, hit) && crate::wrong_tidal::wrong(&file, &hit.title, &hit.artist).is_none()
+            {
                 return Ok(file);
             }
             let _ = std::fs::remove_file(&found);
@@ -624,7 +625,7 @@ impl Clients {
         }
         let began = std::time::Instant::now();
         // A song TIDAL's radio lined up is its own track: fetched by its ID, not looked for again.
-        if tidal_own(sv, &hit.id) {
+        if tidal_own(sv, &hit.id) && !crate::wrong_tidal::blocked(dir, &hit.id) {
             streamed_as(sv, &hit.id, &format!("tidal{}", hit.id));
             match self.tidal_file(&hit.id, hit, dir, progress) {
                 Ok(file) => return Some(file),
@@ -691,6 +692,9 @@ impl Clients {
         };
         let why = match chosen {
             Err(why) => why,
+            Ok((t, _)) if crate::wrong_tidal::blocked(dir, &t.id) => {
+                format!("TIDAL {} was found by its own tags to be another song before", t.id)
+            }
             Ok((t, how)) => {
                 // Named for the deck's wait: it plays TIDAL's file from its front while the rest comes.
                 streamed_as(sv, &hit.id, &format!("tidal{}", t.id));
