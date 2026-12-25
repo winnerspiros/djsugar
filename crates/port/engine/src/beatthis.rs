@@ -66,21 +66,37 @@ type Rten = <RtenRuntime as Runtime>::Model;
 /// the NPU share the mel without waiting for each other's whole track.
 struct Cpu {
     mel: Mutex<Rten>,
-    beat: Mutex<Rten>,
+    /// The beat model, read only once a chunk runs on the CPU: where the NPU takes them all it never loads.
+    beat: std::sync::OnceLock<Result<(Mutex<Rten>, crate::held::Loaded), String>>,
+    beat_at: std::path::PathBuf,
     _loaded: crate::held::Loaded,
+}
+
+impl Cpu {
+    fn beat(&self) -> anyhow::Result<&Mutex<Rten>> {
+        let got = self.beat.get_or_init(|| {
+            let net = RtenRuntime.load_model(&self.beat_at).map_err(|e| e.to_string())?;
+            let held = crate::held::Loaded::new("Beat This!", "the CPU", crate::held::file_bytes([&self.beat_at]));
+            Ok((Mutex::new(net), held))
+        });
+        got.as_ref().map(|(net, _)| net).map_err(|e| anyhow::anyhow!("{e}"))
+    }
 }
 
 /// Beat This! on the CPU, loaded for each track and let go after it: a few megabytes read in milliseconds, where
 /// kept it would hold its weights and working memory through hours of play.
 fn cpu() -> Result<Cpu, String> {
     let loaded = (|| {
-        let paths = [model_or_fetch(MEL, &MODELS)?, model_or_fetch(SMALL, &MODELS)?];
-        let load = |path: &std::path::PathBuf| RtenRuntime.load_model(path).map(Mutex::new).map_err(|e| e.to_string());
-        let _loaded = crate::held::Loaded::new("Beat This!", "the CPU", crate::held::file_bytes(&paths));
-        Ok(Cpu { mel: load(&paths[0])?, beat: load(&paths[1])?, _loaded })
+        let (mel, beat_at) = (model_or_fetch(MEL, &MODELS)?, model_or_fetch(SMALL, &MODELS)?);
+        let _loaded = crate::held::Loaded::new("Beat This!'s mel", "the CPU", crate::held::file_bytes([&mel]));
+        let mel = RtenRuntime.load_model(&mel).map(Mutex::new).map_err(|e| e.to_string())?;
+        Ok(Cpu { mel, beat: std::sync::OnceLock::new(), beat_at, _loaded })
     })();
     loaded.inspect_err(|_| UNAVAILABLE.store(true, Ordering::Relaxed))
 }
+
+/// Where a run's CPU model comes from: the mel's at hand, the beat model's read when first wanted.
+type CpuModel<'a> = &'a dyn Fn() -> anyhow::Result<&'a Mutex<Rten>>;
 
 /// The beat model elsewhere than the CPU, one full chunk of mel frames at a time: beat and downbeat logits, or
 /// why not (the chunk then runs on the CPU).
@@ -114,7 +130,7 @@ fn compared(cpu: &[f32], got: &[f32]) -> Result<f32, String> {
 /// One of the models as the crate runs it: on the CPU, or the beat model's full chunks on `npu` until it fails one.
 /// Every run asks `stop` first, so a track let go costs at most the chunk under way.
 struct Net<'a> {
-    cpu: &'a Mutex<Rten>,
+    cpu: CpuModel<'a>,
     npu: Option<&'a dyn Chunks>,
     stop: &'a dyn Fn() -> bool,
     on_npu: usize,
@@ -144,7 +160,7 @@ impl Model for Net<'_> {
                     Ok((beat, downbeat)) => {
                         // Its first chunk is checked against the CPU's, which the track keeps either way.
                         self.on_cpu += 1;
-                        let cpu = self.cpu.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)?;
+                        let cpu = (self.cpu)()?.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)?;
                         let of = |n: &str| cpu.get(n).map_or(&[][..], |t| &t.data[..]);
                         let theirs = [of("beat"), of("downbeat")].concat();
                         match compared(&theirs, &[beat, downbeat].concat()) {
@@ -166,7 +182,7 @@ impl Model for Net<'_> {
             }
         }
         self.on_cpu += 1;
-        self.cpu.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)
+        (self.cpu)()?.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)
     }
 }
 
@@ -202,8 +218,9 @@ fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bo
     let pace = std::cell::RefCell::new(crate::background::Pace::new("beats"));
     let paced = || stop() || !pace.borrow_mut().between(!crate::background::player(), || !stop());
     // The mel's pieces are small and the beat model waits on them: paced too, its 10 s were mostly the pauses.
-    let mel = Net { cpu: &cpu.mel, npu: None, stop, on_npu: 0, on_cpu: 0 };
-    let beat = Net { cpu: &cpu.beat, npu, stop: &paced, on_npu: 0, on_cpu: 0 };
+    let (mel_of, beat_of) = (move || Ok::<_, anyhow::Error>(&cpu.mel), move || cpu.beat());
+    let mel = Net { cpu: &mel_of, npu: None, stop, on_npu: 0, on_cpu: 0 };
+    let beat = Net { cpu: &beat_of, npu, stop: &paced, on_npu: 0, on_cpu: 0 };
     let mut bt = BeatThis::from_models(mel, beat);
     let mut stream = bt.stream(audio.sample_rate).map_err(|e| e.to_string())?;
     let mut mono = Vec::new();
@@ -282,22 +299,8 @@ pub fn set_npu(dir: std::path::PathBuf) {
     if let Some(cache) = crate::cache::cache_dir() {
         djsugar_infer::litert::set_cache(cache.join("gpu"));
     }
-    if NPU.set(dir).is_ok() {
-        // In the DJ view it loads at once while nothing plays, so a song loaded by hand finds it ready. The player
-        // page wants beats only for a song with none kept, so there it loads when first asked.
-        std::thread::spawn(|| {
-            std::thread::sleep(crate::background::PAGE_KNOWN);
-            if crate::background::player() {
-                return;
-            }
-            if crate::background::playing() {
-                crate::background::wait_for_first_song("beats: loading Beat This! onto the NPU");
-            } else {
-                crate::note("beats: loading Beat This! onto the NPU now, the DJ view up and nothing playing");
-            }
-            npu();
-        });
-    }
+    // Loaded ahead from the launch on (see [`crate::preload`]).
+    let _ = NPU.set(dir);
 }
 
 /// The beat model on this phone's GPU or NPU, once its part is on hand and loaded; None while it loads, where there
@@ -353,6 +356,12 @@ fn npu_awaited(_stop: &dyn Fn() -> bool) -> Option<Arc<dyn Chunks>> {
 
 #[cfg(target_os = "android")]
 fn npu() -> Option<Arc<dyn Chunks>> {
+    npu_from(false)
+}
+
+/// [`npu`]; `ahead`, it loads before the first song has settled too while nothing plays.
+#[cfg(target_os = "android")]
+fn npu_from(ahead: bool) -> Option<Arc<dyn Chunks>> {
     use crate::separation::{gpu_held, routes, Route};
     let lock = || STATE.lock().unwrap_or_else(PoisonError::into_inner);
     {
@@ -369,7 +378,7 @@ fn npu() -> Option<Arc<dyn Chunks>> {
         }
         let dir = NPU.get()?;
         // Loaded beside the start, the NPU's context held the audio off its core: the CPU finds beats till then.
-        if !crate::background::first_song_settled() {
+        if !crate::background::first_song_settled() && !(ahead && !crate::background::playing()) {
             return None;
         }
         if !dir.join(PART).is_file() && !dir.join(GPU_PART).is_file() {
@@ -575,8 +584,14 @@ fn npu() -> Option<Arc<dyn Chunks>> {
 }
 
 /// Loads Beat This! ahead where it is not yet (see [`crate::preload`]): true once loaded.
+#[cfg(target_os = "android")]
 pub(crate) fn load_ahead() -> bool {
-    npu().is_some()
+    npu_from(true).is_some()
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn load_ahead() -> bool {
+    false
 }
 
 /// Gives `analysis` the grid Beat This!'s beats and downbeats fit, at the tempo of those beats folded into the BPM range (the
@@ -831,8 +846,10 @@ mod tests {
         let Some((cpu, _)) = models() else { return };
         let audio = synth::render_with(124.0, 0.3, 180.0, 7);
         let mono: Vec<f32> = audio.decoded_chunks().flatten().map(|f| (f[0] + f[1]) * 0.5).collect();
-        let mel = Net { cpu: &cpu.mel, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
-        let beat = Net { cpu: &cpu.beat, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
+        let c: &Cpu = &cpu;
+        let (mel_of, beat_of) = (move || Ok::<_, anyhow::Error>(&c.mel), move || c.beat());
+        let mel = Net { cpu: &mel_of, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
+        let beat = Net { cpu: &beat_of, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
         let mut bt = BeatThis::from_models(mel, beat);
         for _ in 0..3 {
             let t = bt.analyze_audio_timed(&mono, audio.sample_rate).unwrap().timing;

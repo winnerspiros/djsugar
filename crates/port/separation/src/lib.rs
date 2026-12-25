@@ -3,6 +3,7 @@
 
 pub mod htdemucs;
 pub mod m8w;
+pub mod pieces;
 pub mod resample;
 pub mod stft;
 

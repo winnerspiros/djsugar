@@ -12,7 +12,7 @@ pub const HOP: usize = NFFT / 4;
 pub const BINS: usize = NFFT / 2;
 /// Frames in a piece: 7.8 s, the length HTDemucs was trained on (shorter pieces lose up to 2 dB on bass).
 pub const SEGMENT: usize = 336 * HOP;
-pub const SOURCES: [&str; 4] = ["drums", "bass", "other", "vocals"];
+pub use crate::pieces::SOURCES;
 /// The padding HTDemucs puts around a piece, so it splits into whole hops.
 const PAD: usize = HOP / 2 * 3;
 
@@ -127,79 +127,61 @@ impl Transform {
 /// (`[2][n]`) and its [`Transform::spectrum`] to the stems' spectra and waveforms, as [`Transform::stems`] takes them.
 pub trait Network {
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)>;
-
-    /// Whether the network makes its stems as waveforms alone (m8w): no spectrum is made for it, its spectra are
-    /// empty and its waveforms are the stems.
-    fn waveform_only(&self) -> bool {
-        false
-    }
 }
 
 /// Pieces start this far apart: a quarter of each overlaps the next, as Demucs splits a track.
 const STRIDE: usize = SEGMENT * 3 / 4;
 
-/// How much frame `i` of a piece counts where pieces overlap: a triangle, its edges least.
-fn weight(i: usize) -> f32 {
-    let half = SEGMENT / 2;
-    if i < half {
-        (i + 1) as f32 / half as f32
-    } else {
-        (SEGMENT - i) as f32 / half as f32
+/// HTDemucs's network with its transforms around it, in pieces.
+pub struct Demucs<'a, N> {
+    net: &'a N,
+    tf: Transform,
+}
+
+/// `net` with its transforms, for [`crate::pieces::in_chunks`].
+pub fn pieces<N: Network + Sync>(net: &N) -> Demucs<'_, N> {
+    Demucs { net, tf: Transform::new() }
+}
+
+impl<N: Network + Sync> crate::pieces::Pieces for Demucs<'_, N> {
+    /// The mix, channel after channel, and its spectrum.
+    type Ready = (Vec<f32>, Vec<f32>);
+    /// The stems' spectra and waveforms.
+    type Ran = (Vec<f32>, Vec<f32>);
+
+    fn segment(&self) -> usize {
+        SEGMENT
     }
-}
 
-/// One piece ready for the network: its frames (silence before frame 0 counted in `skip`), the mix laid out
-/// channel after channel, zero-padded to [`SEGMENT`], and its spectrum.
-struct Prepared {
-    p: usize,
-    skip: usize,
-    channels: [Vec<f32>; 2],
-    mix: Vec<f32>,
-    spectrum: Vec<f32>,
-}
+    fn stride(&self) -> usize {
+        STRIDE
+    }
 
-fn prepare(tf: Option<&Transform>, p: usize, skip: usize, channels: [Vec<f32>; 2]) -> Prepared {
-    let n = channels[0].len();
-    let mut mix = vec![0.0; 2 * SEGMENT];
-    mix[..n].copy_from_slice(&channels[0]);
-    mix[SEGMENT..SEGMENT + n].copy_from_slice(&channels[1]);
-    let spectrum = tf.map_or_else(Vec::new, |tf| tf.spectrum([&mix[..SEGMENT], &mix[SEGMENT..]]));
-    Prepared { p, skip, channels, mix, spectrum }
-}
-
-/// A piece's stems from the network's two outputs, in [`SOURCES`] order, its silence before frame 0 dropped.
-fn finish(
-    tf: Option<&Transform>,
-    channels: &[Vec<f32>; 2],
-    skip: usize,
-    spec: &[f32],
-    wave: &[f32],
-) -> Vec<[Vec<f32>; 2]> {
-    let n = channels[0].len();
-    let mut stems = match tf {
-        Some(tf) => tf.stems(spec, wave, SEGMENT),
-        None => std::array::from_fn(|s| std::array::from_fn(|c| wave[(2 * s + c) * SEGMENT..][..SEGMENT].to_vec())),
-    };
-    // "Other" is what the rest leave: the stems add up to the mix exactly, its highs above the model's included.
-    for c in 0..2 {
-        for i in 0..n {
-            stems[2][c][i] = channels[c][i] - stems[0][c][i] - stems[1][c][i] - stems[3][c][i];
+    /// A triangle, its edges least.
+    fn weight(&self, i: usize) -> f32 {
+        let half = SEGMENT / 2;
+        if i < half {
+            (i + 1) as f32 / half as f32
+        } else {
+            (SEGMENT - i) as f32 / half as f32
         }
     }
-    stems
-        .map(|s| {
-            s.map(|mut c| {
-                c.truncate(n);
-                c.drain(..skip);
-                c
-            })
-        })
-        .into()
+
+    fn prepare(&self, mix: [&[f32]; 2]) -> Self::Ready {
+        (mix.concat(), self.tf.spectrum(mix))
+    }
+
+    fn run(&self, (mix, spectrum): &Self::Ready) -> Option<Self::Ran> {
+        let steps = Transform::steps(SEGMENT);
+        self.net.run(mix, spectrum).filter(|(spec, wave)| spec.len() == 16 * BINS * steps && wave.len() == 8 * SEGMENT)
+    }
+
+    fn finish(&self, _: Self::Ready, (spec, wave): Self::Ran) -> [[Vec<f32>; 2]; 4] {
+        self.tf.stems(&spec, &wave, SEGMENT)
+    }
 }
 
-/// Separates a 44.1 kHz stereo track (`len` frames, got by `read(start, end)`) in pieces from frame `from`: that one,
-/// the one before, then on and back. `ready` has each `chunk` of stems, `lead` frames before it, once its pieces are
-/// done. False if `ready` stopped it or the network failed.
+/// HTDemucs over a track, as [`crate::pieces::in_chunks`].
 pub fn separate_in_chunks(
     net: &(impl Network + Sync),
     len: usize,
@@ -207,136 +189,9 @@ pub fn separate_in_chunks(
     from: usize,
     chunk: usize,
     lead: usize,
-    mut ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
+    ready: impl FnMut(usize, Vec<[&[f32]; 2]>) -> bool,
 ) -> bool {
-    if len == 0 {
-        return true;
-    }
-    // A waveform-only network has no spectra to make or bring back to sound.
-    let tf = (!net.waveform_only()).then(Transform::new);
-    let from = from.min(len - 1);
-    // Pieces start at `from` plus whole strides, the first reaching back to frame 0.
-    let before = from.div_ceil(STRIDE);
-    let origin = from as isize - (before * STRIDE) as isize;
-    let pieces = (len as isize - origin).max(1) as usize;
-    let pieces = pieces.saturating_sub(SEGMENT - STRIDE).div_ceil(STRIDE).max(1);
-    let start = |p: usize| origin + (p * STRIDE) as isize;
-    let span = |p: usize| (start(p).max(0) as usize, ((start(p) + SEGMENT as isize).max(0) as usize).min(len));
-    let overlaps = |p: usize, (a, b): (usize, usize)| {
-        let (s, e) = span(p);
-        s < b && e > a
-    };
-    let chunks = len.div_ceil(chunk);
-    let range = |k: usize| (k * chunk, ((k + 1) * chunk).min(len));
-    let mut local: Vec<Option<Vec<[Vec<f32>; 2]>>> = (0..pieces).map(|_| None).collect();
-    let mut finished = vec![false; pieces];
-    let mut sent = vec![false; chunks];
-    let here = before.min(pieces - 1);
-    let order = std::iter::once(here)
-        .chain(here.checked_sub(1))
-        .chain(here + 1..pieces)
-        .chain((0..here.saturating_sub(1)).rev());
-    let steps = Transform::steps(SEGMENT);
-    // A piece's stems laid in, and every chunk they complete handed over.
-    let mut take = |p: usize, stems: Vec<[Vec<f32>; 2]>| -> bool {
-        local[p] = Some(stems);
-        finished[p] = true;
-        for (k, sent) in sent.iter_mut().enumerate() {
-            let (a, b) = range(k);
-            if *sent || !(0..pieces).filter(|&q| overlaps(q, (a, b))).all(|q| finished[q]) {
-                continue;
-            }
-            *sent = true;
-            let a = a.saturating_sub(lead);
-            let mut parts: Vec<[Vec<f32>; 2]> =
-                (0..SOURCES.len()).map(|_| [vec![0.0; b - a], vec![0.0; b - a]]).collect();
-            let mut weights = vec![0.0f32; b - a];
-            for (q, l) in local.iter().enumerate() {
-                let Some(l) = l else { continue };
-                let (qs, qe) = span(q);
-                let edge = (qs as isize - start(q)) as usize;
-                let (lo, hi) = (a.max(qs), b.min(qe));
-                for i in lo..hi.max(lo) {
-                    let w = weight(i - qs + edge);
-                    weights[i - a] += w;
-                    for (part, stem) in parts.iter_mut().zip(l) {
-                        for (dst, src) in part.iter_mut().zip(stem) {
-                            dst[i - a] += w * src[i - qs];
-                        }
-                    }
-                }
-            }
-            for part in &mut parts {
-                for ch in part.iter_mut() {
-                    for (d, w) in ch.iter_mut().zip(&weights) {
-                        *d /= w.max(1e-8);
-                    }
-                }
-            }
-            let view = parts.iter().map(|[l, r]| [&l[..], &r[..]]).collect();
-            if !ready(k, view) {
-                return false;
-            }
-        }
-        for (q, l) in local.iter_mut().enumerate() {
-            if l.is_some() && (0..chunks).all(|k| sent[k] || !overlaps(q, range(k))) {
-                *l = None;
-            }
-        }
-        true
-    };
-    let failed = std::sync::atomic::AtomicBool::new(false);
-    let failed = &failed;
-    // The NPU runs one piece while one thread readies the next and another brings the last back to sound.
-    std::thread::scope(|scope| {
-        let (to_net, prepared) = std::sync::mpsc::sync_channel::<Prepared>(1);
-        let (to_back, ran) = std::sync::mpsc::sync_channel::<(Prepared, Vec<f32>, Vec<f32>)>(1);
-        let (to_take, back) = std::sync::mpsc::sync_channel::<(usize, Vec<[Vec<f32>; 2]>)>(pieces);
-        let (tf, read) = (tf.as_ref(), &read);
-        scope.spawn(move || {
-            for p in order {
-                let (s, e) = span(p);
-                let [l, r] = read(s, e);
-                // A piece reaching before frame 0 has silence there.
-                let skip = (-start(p)).max(0) as usize;
-                let pad = |x: Vec<f32>| if skip == 0 { x } else { std::iter::repeat_n(0.0, skip).chain(x).collect() };
-                if to_net.send(prepare(tf, p, skip, [pad(l), pad(r)])).is_err() {
-                    return;
-                }
-            }
-        });
-        scope.spawn(move || {
-            for (x, spec, wave) in ran {
-                let stems = finish(tf, &x.channels, x.skip, &spec, &wave);
-                if to_take.send((x.p, stems)).is_err() {
-                    return;
-                }
-            }
-        });
-        scope.spawn(move || {
-            for x in prepared {
-                let ok = net.run(&x.mix, &x.spectrum).filter(|(spec, wave)| {
-                    spec.len() == if tf.is_some() { 16 * BINS * steps } else { 0 } && wave.len() == 8 * SEGMENT
-                });
-                let Some((spec, wave)) = ok else {
-                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                    return;
-                };
-                if to_back.send((x, spec, wave)).is_err() {
-                    return;
-                }
-            }
-        });
-        // Each piece's stems are laid in the moment they are back, so the playhead's chunk waits on nothing else.
-        let mut n = 0;
-        for (p, stems) in back {
-            if !take(p, stems) {
-                return false;
-            }
-            n += 1;
-        }
-        n == pieces && !failed.load(std::sync::atomic::Ordering::Relaxed)
-    })
+    crate::pieces::in_chunks(&pieces(net), len, read, from, chunk, lead, ready)
 }
 
 #[cfg(test)]

@@ -5,8 +5,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use djsugar_separation::htdemucs;
-
 use crate::decode::decode;
 use crate::separation::AtModel;
 use crate::track::Audio;
@@ -41,8 +39,8 @@ fn detect(audio: &Audio, mut keep_going: impl FnMut() -> bool) -> Result<Vec<u8>
     let len = at.len();
     let mut shares = vec![0u8; len.div_ceil(HOP)];
     let chunk = 256 * HOP;
-    let complete = htdemucs::separate_in_chunks(
-        &*net,
+    let complete = crate::separation::stems_in_chunks(
+        &net,
         len,
         |s, e| at.read(s, e),
         0,
