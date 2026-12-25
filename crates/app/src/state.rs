@@ -8480,8 +8480,15 @@ impl State {
                     d.search_bluetooth();
                 }
             }
-            Target::ClearStems => crate::small_cache::clear(true),
-            Target::ClearSmall => crate::small_cache::clear(false),
+            Target::ClearStems => {
+                let keep = self
+                    .decks
+                    .iter()
+                    .filter_map(|d| d.loaded.as_ref()?.entry.path().map(std::path::Path::to_path_buf))
+                    .collect();
+                crate::small_cache::clear(Some(keep));
+            }
+            Target::ClearSmall => crate::small_cache::clear(None),
             Target::MapImport => {
                 self.app_menu = false;
                 self.import_mapping();

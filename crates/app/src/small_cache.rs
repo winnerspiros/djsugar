@@ -55,12 +55,13 @@ fn recount(first: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Deletes all kept stems (with their levels) or all the small caches, off the UI thread.
-pub fn clear(stems: bool) {
+/// Deletes the stems (with their levels) but those of `keep`'s songs, or with `None` all the small caches,
+/// off the UI thread.
+pub fn clear(stems: Option<Vec<PathBuf>>) {
     COUNTING.store(false, Ordering::Relaxed);
     recount(move || {
-        if stems {
-            djsugar_engine::cache::trim_stems(0, &[]);
+        if let Some(keep) = stems {
+            djsugar_engine::cache::trim_stems(0, &keep);
         } else {
             trim_in(&dirs(), 0);
         }
