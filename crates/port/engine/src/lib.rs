@@ -19,7 +19,7 @@ pub mod deck_eq;
 pub mod decode;
 mod drift;
 mod driver;
-pub use driver::{set_driver, Driver, DRIVERS};
+pub use driver::{driver_present, set_driver, Driver, DRIVERS};
 #[cfg(target_os = "android")]
 mod aaudio;
 #[cfg(target_os = "android")]

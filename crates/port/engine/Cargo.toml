@@ -12,6 +12,8 @@ license.workspace = true
 test-songs = []
 # Steinberg ASIO through cpal (Windows): needs the ASIO SDK (GPLv3 option) and LLVM at build time.
 asio = ["cpal/asio"]
+# PipeWire's own client as a Linux driver (`--features pipewire`): it links libpipewire, so it stays opt-in.
+pipewire = ["cpal/pipewire"]
 
 [dependencies]
 djsugar-control = { path = "../control" }

@@ -2181,6 +2181,7 @@ fn stream(
             Driver::Exclusive => Some(Path::Exclusive),
             Driver::LowLatency => Some(Path::LowLatency),
             Driver::PhoneEffects => Some(Path::Effects),
+            Driver::Host(_) => None,
             _ if PHONE_EFFECTS.load(Ordering::Relaxed) => Some(Path::Effects),
             // Auto takes our own AAudio paths first; cpal's, which played without a dropout before them, is
             // what every refusal (or a path that keeps running dry) falls back to.

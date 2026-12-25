@@ -834,14 +834,15 @@ fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     p.layer();
     hit(s, Rect::new(0.0, 0.0, w, h), Target::PrefsClose);
     let now = usize::from(s.settings.get(o));
-    // Only the buffer sizes the main output takes are offered (the one picked stays, to be seen).
+    // Only the drivers running here and the buffer sizes the main output takes are offered (the one picked stays, to be seen).
     let takes = |i: usize| {
-        o != settings::Opt::Buffer
-            || i == now
-            || match (settings::BUFFERS.get(i).copied().flatten(), s.buffer_range) {
-                (Some(n), Some((lo, hi))) => (lo..=hi).contains(&n),
-                _ => true,
-            }
+        (o != settings::Opt::Driver || i == now || djsugar_engine::driver_present(i))
+            && (o != settings::Opt::Buffer
+                || i == now
+                || match (settings::BUFFERS.get(i).copied().flatten(), s.buffer_range) {
+                    (Some(n), Some((lo, hi))) => (lo..=hi).contains(&n),
+                    _ => true,
+                })
     };
     let lines: Vec<Line> = names
         .iter()

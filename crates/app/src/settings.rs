@@ -602,7 +602,7 @@ pub const OPTIONS: [Spec; 65] = [
     Spec {
         opt: Opt::Driver,
         key: "audio_driver",
-        title: "Output driver",
+        title: "Audio driver",
         detail: "How the sound reaches the card, from the next start. Auto takes the system's best and, on Android, \
                  follows Low latency; a driver that will not open falls back to Auto.",
         kind: Kind::Menu(&DRIVERS),

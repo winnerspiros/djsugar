@@ -25,11 +25,20 @@ pub const DRIVERS: &[(Driver, &str)] = &[
     (Driver::Exclusive, "AAudio exclusive (MMAP)"),
     (Driver::LowLatency, "AAudio low latency"),
     (Driver::PhoneEffects, "AAudio with sound effects"),
+    (Driver::Host(cpal::HostId::AAudio), "AAudio (cpal)"),
 ];
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "pipewire")))]
 pub const DRIVERS: &[(Driver, &str)] = &[
     (Driver::Auto, "Auto"),
     (Driver::Host(cpal::HostId::Alsa), "ALSA"),
+    (Driver::Host(cpal::HostId::Jack), "JACK"),
+    (Driver::Host(cpal::HostId::PulseAudio), "PulseAudio"),
+];
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub const DRIVERS: &[(Driver, &str)] = &[
+    (Driver::Auto, "Auto"),
+    (Driver::Host(cpal::HostId::Alsa), "ALSA"),
+    (Driver::Host(cpal::HostId::PipeWire), "PipeWire"),
     (Driver::Host(cpal::HostId::Jack), "JACK"),
     (Driver::Host(cpal::HostId::PulseAudio), "PulseAudio"),
 ];
@@ -92,6 +101,17 @@ pub(crate) fn fall_back(why: &str) -> bool {
     crate::note(&format!("audio output: {} would not open ({why}); Auto instead", name(d)));
     FELL_BACK.store(true, Ordering::Relaxed);
     true
+}
+
+/// Whether the driver at `place` in [`DRIVERS`] can run here: our own drivers always may (a refusal falls back
+/// to Auto), a cpal host only when its sound system is running (JACK's server, PulseAudio's socket).
+pub fn driver_present(place: usize) -> bool {
+    static RUNNING: std::sync::OnceLock<Vec<cpal::HostId>> = std::sync::OnceLock::new();
+    match DRIVERS.get(place).map(|d| d.0) {
+        Some(Driver::Host(id)) => RUNNING.get_or_init(cpal::available_hosts).contains(&id),
+        Some(_) => true,
+        None => false,
+    }
 }
 
 /// The sound systems running on this machine, by name, for the log.

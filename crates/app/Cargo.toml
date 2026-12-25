@@ -15,6 +15,8 @@ blade = ["sugar-ui/blade"]
 wgpu = ["sugar-ui/wgpu"]
 # Steinberg ASIO as an output driver on Windows (`cargo build --features asio`; see the engine crate).
 asio = ["djsugar-engine/asio"]
+# PipeWire as an output driver on Linux (`cargo build --features pipewire`; see the engine crate).
+pipewire = ["djsugar-engine/pipewire"]
 
 [dependencies]
 log = "0.4"

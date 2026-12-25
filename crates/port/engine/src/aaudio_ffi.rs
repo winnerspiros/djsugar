@@ -36,6 +36,16 @@ fn check(r: i32) -> Result<i32, Failed> {
 // AAudio's numbers, fixed by its stable ABI (bindgen types them differently on each architecture).
 pub(crate) const DISCONNECTED: i32 = -899;
 pub(crate) const STATE_DISCONNECTED: i32 = 13;
+const STATE_OPEN: i32 = 2;
+const STATE_PAUSED: i32 = 6;
+const STATE_FLUSHED: i32 = 8;
+const STATE_STOPPED: i32 = 10;
+
+/// How long a stopped stream is left before it is closed: one burst and a millisecond, from 10 to 100 ms.
+fn close_delay(burst: i32, rate: i32) -> std::time::Duration {
+    let ms = 1 + i64::from(burst.max(0)) * 1000 / i64::from(rate.max(1));
+    std::time::Duration::from_millis(u64::try_from(ms.clamp(10, 100)).unwrap_or(10))
+}
 pub(crate) const SHARING_EXCLUSIVE: i32 = 0;
 pub(crate) const SHARING_SHARED: i32 = 1;
 pub(crate) const PERFORMANCE_NONE: i32 = 10;
@@ -273,6 +283,13 @@ impl std::ops::Deref for Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
+        // Stopped first, and a running one given a burst (10 to 100 ms) to finish its last callback before it is
+        // closed, as Oboe does: closing under a callback in flight crashes some phones' legacy path.
+        let running = !matches!(self.state(), STATE_OPEN | STATE_PAUSED | STATE_FLUSHED | STATE_STOPPED);
+        let _ = self.request_stop();
+        if running {
+            std::thread::sleep(close_delay(self.frames_per_burst(), self.sample_rate()));
+        }
         // SAFETY: closed once; AAudio calls back no more after close returns, so the boxes go after it.
         unsafe { ffi::AAudioStream_close(self.inner.raw) };
     }
