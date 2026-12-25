@@ -22,7 +22,9 @@ cp -r res/controllers "$OUT/assets/controllers"
 cp "target/$TARGET/release/libdjsugar.so" "$OUT/lib/$ABI/"
 llvm-strip --strip-unneeded "$OUT/lib/$ABI/libdjsugar.so"
 "$BT/aapt2" compile --dir platform/android/res -o "$OUT/res.zip"
-"$BT/aapt2" link "$OUT/res.zip" -o "$OUT/base.apk" --manifest platform/android/AndroidManifest.xml -A "$OUT/assets" -I "$(ls -d "$SDK"/platforms/* | sort -V | tail -1)/android.jar"
+# Each build newer than the last by its commit's minute: Android's self-update checks it, and so does the app.
+VC=${VERSION_CODE:-$(( $(git log -1 --format=%ct 2>/dev/null || echo 60) / 60 ))}
+"$BT/aapt2" link "$OUT/res.zip" -o "$OUT/base.apk" --version-code "$VC" --replace-version --manifest platform/android/AndroidManifest.xml -A "$OUT/assets" -I "$(ls -d "$SDK"/platforms/* | sort -V | tail -1)/android.jar"
 # The one screen that is not drawn by the app itself: a service's sign-in page.
 JAR=$(ls -d "$SDK"/platforms/* | sort -V | tail -1)/android.jar
 mkdir -p "$OUT/classes"

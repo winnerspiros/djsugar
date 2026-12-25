@@ -3,8 +3,14 @@ package app.djsugar;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentSender;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,7 +24,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 /// Puts a new build in, or opens the app again, from a process of its own (":up") so the app's can end first.
-/// "apk": the downloaded APK is handed to the system's package installer, which asks the DJ to confirm.
+/// "apk": the downloaded APK goes in through the app's own install session: silently where Android allows a
+/// self-update, else the system asks the DJ to confirm.
 /// "restart": the app's own process is ended and the app opened anew.
 public class Update extends Activity {
     private static final String DONE = "app.djsugar.UPDATE_DONE";
@@ -50,7 +57,7 @@ public class Update extends Activity {
                 return;
             }
         }
-        said(status);
+        said(getIntent().getStringExtra("apk"), status);
         finish();
     }
 
@@ -63,14 +70,39 @@ public class Update extends Activity {
             } catch (Exception e) {
                 // No such settings page: nothing more to do here.
             }
-            said(-100);
+            said(path, -100);
             finish();
             return;
         }
+        Intent back = new Intent(this, Update.class).setAction(DONE);
+        int code = commit(this, path, pending -> PendingIntent.getActivity(this, pending, back, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT).getIntentSender());
+        if (code != 0) {
+            said(path, code);
+            finish();
+        }
+    }
+
+    interface Back {
+        IntentSender to(int session);
+    }
+
+    /// Checks the APK, writes it into a session asking for no confirmation, and commits it: 0, or why not.
+    static int commit(Context c, String path, Back back) {
+        int bad = check(c, path);
+        if (bad != 0) {
+            return bad;
+        }
         try {
-            PackageInstaller pi = getPackageManager().getPackageInstaller();
+            PackageInstaller pi = c.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            params.setAppPackageName(getPackageName());
+            params.setAppPackageName(c.getPackageName());
+            params.setInstallReason(PackageManager.INSTALL_REASON_USER);
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            params.setPackageSource(PackageInstaller.PACKAGE_SOURCE_OTHER);
+            if (Build.VERSION.SDK_INT >= 34) {
+                // The app owns its updates from then on: no other store updates it without asking.
+                params.setRequestUpdateOwnership(true);
+            }
             int id = pi.createSession(params);
             try (PackageInstaller.Session session = pi.openSession(id);
                  InputStream in = new FileInputStream(path);
@@ -81,19 +113,41 @@ public class Update extends Activity {
                 }
                 session.fsync(out);
                 out.close();
-                Intent back = new Intent(this, Update.class).setAction(DONE);
-                PendingIntent pending = PendingIntent.getActivity(this, id, back, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                session.commit(pending.getIntentSender());
+                session.commit(back.to(id));
             }
+            return 0;
         } catch (Exception e) {
-            said(PackageInstaller.STATUS_FAILURE);
-            finish();
+            android.util.Log.w("djsugar", "update: the install session failed: " + e);
+            return PackageInstaller.STATUS_FAILURE;
+        }
+    }
+
+    /// The APK must be this app, signed by its key, and newer: -101 another signer, -102 not newer, -104 unreadable.
+    static int check(Context c, String path) {
+        PackageManager pm = c.getPackageManager();
+        try {
+            PackageInfo apk = pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES);
+            PackageInfo me = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            if (apk == null || apk.signingInfo == null || !c.getPackageName().equals(apk.packageName)) {
+                return -104;
+            }
+            boolean same = false;
+            for (Signature a : apk.signingInfo.getApkContentsSigners()) {
+                for (Signature b : me.signingInfo.getSigningCertificateHistory()) {
+                    same |= a.equals(b);
+                }
+            }
+            if (!same) {
+                return -101;
+            }
+            return apk.getLongVersionCode() > me.getLongVersionCode() ? 0 : -102;
+        } catch (Exception e) {
+            return -104;
         }
     }
 
     /// The installer's status beside the APK, for the app's About page to show (a cancel or a refusal, with Retry).
-    private void said(int status) {
-        String apk = getIntent().getStringExtra("apk");
+    static void said(String apk, int status) {
         if (apk == null || status == PackageInstaller.STATUS_SUCCESS) {
             return;
         }

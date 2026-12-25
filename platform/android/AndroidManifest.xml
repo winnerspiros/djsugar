@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -53,6 +54,12 @@
             android:name="app.djsugar.Playing"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- Auto update's install without a tap, and the app opened again after it if it was in front. -->
+        <receiver android:name="app.djsugar.Installed" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- Puts a new build in or opens the app again, from its own process so the app's can end first. -->
         <activity
             android:name="app.djsugar.Update"

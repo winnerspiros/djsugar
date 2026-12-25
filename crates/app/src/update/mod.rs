@@ -721,6 +721,35 @@ pub fn fetch_now() {
     std::thread::spawn(|| fetch_all(true));
 }
 
+/// When music or a recording last went on, and whether one goes on now and the app is in front.
+static QUIET_FROM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TRIED: AtomicBool = AtomicBool::new(false);
+
+/// Told each turn of the Android loop: a fetched build goes in by itself once nothing would be cut off.
+pub fn idle(busy: bool, fore: bool) {
+    static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let t = secs();
+    if busy || QUIET_FROM.load(Ordering::Relaxed) == 0 {
+        QUIET_FROM.store(t, Ordering::Relaxed);
+    }
+    if !cfg!(target_os = "android") || t < LOOKED.load(Ordering::Relaxed) + 30 || TRIED.load(Ordering::Relaxed) {
+        return;
+    }
+    LOOKED.store(t, Ordering::Relaxed);
+    let quiet = t.saturating_sub(QUIET_FROM.load(Ordering::Relaxed));
+    if !pick::may_install(AUTO.load(Ordering::Relaxed), busy, fore, quiet) {
+        return;
+    }
+    let ready = status().items.iter().find(|i| i.file.is_some() && i.stage == Stage::Ready).cloned();
+    let Some(path) = ready.and_then(|i| i.file.and_then(|f| staged(&f.2, &f.1))).filter(|p| p.exists()) else {
+        return;
+    };
+    TRIED.store(true, Ordering::Relaxed);
+    crate::log::note(&format!("update: installing by itself (in front: {fore}, quiet {quiet}s)"));
+    let file = path.to_string_lossy().into_owned();
+    android::broadcast(&[("apk", file.as_str()), ("fore", if fore { "1" } else { "0" })]);
+}
+
 /// Puts in the build: false when it is not fetched yet (it is then fetched, and a second tap installs it).
 pub fn install() -> bool {
     let item = status().items.iter().find(|i| i.file.is_some()).cloned();
@@ -805,9 +834,28 @@ mod android {
 
     /// Starts the app's `Update` activity with `extras`.
     pub fn activity(extras: &[(&str, &str)]) -> bool {
+        send("app.djsugar.Update", None, extras)
+    }
+
+    /// Hands the APK to the app's `Installed` receiver, which installs it in the background too.
+    pub fn broadcast(extras: &[(&str, &str)]) -> bool {
+        send("app.djsugar.Installed", Some("app.djsugar.INSTALL"), extras)
+    }
+
+    /// An activity started, or a broadcast sent when it has an `action`, to `class` of this app.
+    fn send(class: &str, action: Option<&str>, extras: &[(&str, &str)]) -> bool {
         with(|env, activity| {
             let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
-            let class = env.new_string("app.djsugar.Update")?;
+            if let Some(action) = action {
+                let action = env.new_string(action)?;
+                env.call_method(
+                    &intent,
+                    jni_str!("setAction"),
+                    jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
+                    &[JValue::Object(&action)],
+                )?;
+            }
+            let class = env.new_string(class)?;
             env.call_method(
                 &intent,
                 jni_str!("setClassName"),
@@ -823,12 +871,8 @@ mod android {
                     &[JValue::Object(&key), JValue::Object(&value)],
                 )?;
             }
-            env.call_method(
-                activity,
-                jni_str!("startActivity"),
-                jni_sig!("(Landroid/content/Intent;)V"),
-                &[JValue::Object(&intent)],
-            )?;
+            let start = if action.is_some() { jni_str!("sendBroadcast") } else { jni_str!("startActivity") };
+            env.call_method(activity, start, jni_sig!("(Landroid/content/Intent;)V"), &[JValue::Object(&intent)])?;
             Ok(())
         })
         .is_some()
@@ -838,6 +882,10 @@ mod android {
 #[cfg(not(target_os = "android"))]
 mod android {
     pub fn activity(_: &[(&str, &str)]) -> bool {
+        false
+    }
+
+    pub fn broadcast(_: &[(&str, &str)]) -> bool {
         false
     }
 }

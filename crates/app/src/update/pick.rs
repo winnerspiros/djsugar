@@ -218,11 +218,24 @@ pub fn android_said(status: i32) -> Option<String> {
     match status {
         0 => None,
         3 => Some("The install was cancelled; tap to try again".into()),
-        -100 => Some("Allow DJ Sugar to install apps, then tap again".into()),
+        -100 => Some("Allow DJ Sugar to install apps (once) so its updates go in by themselves; tap to allow".into()),
+        -101 => Some("This build is signed by another key than the app; not installed".into()),
+        -102 => Some("This build is not newer than the one installed; not installed".into()),
+        -103 => Some("Android wants a tap for this install; tap Install".into()),
+        -104 => Some("The downloaded build could not be read; tap to try again".into()),
         6 => Some("Not enough room for the install".into()),
         4 | 5 | 7 => Some(format!("Android refused the install ({status}); tap to try again")),
         _ => Some(format!("The install did not finish ({status}); tap to try again")),
     }
+}
+
+/// Seconds with nothing playing or recording before auto update installs while the app is in front.
+pub const QUIET: u64 = 180;
+
+/// Whether auto update may install now: never over music or a recording (the install ends the app), at once in
+/// the background, and in front only after [`QUIET`] seconds of quiet.
+pub fn may_install(auto: bool, busy: bool, fore: bool, quiet: u64) -> bool {
+    auto && !busy && (!fore || quiet >= QUIET)
 }
 
 /// Above this many bytes a download waits while the device is hot or low on battery.
@@ -350,6 +363,16 @@ mod tests {
         assert_eq!(installer_said(0), None);
         assert!(installer_said(2).is_some_and(|m| m.contains("cancelled")));
         assert!(android_said(3).is_some() && android_said(0).is_none());
+        assert!(android_said(-101).is_some_and(|m| m.contains("key")));
+    }
+
+    #[test]
+    fn auto_install_waits_for_quiet() {
+        assert!(!may_install(false, false, false, 999));
+        assert!(!may_install(true, true, false, 999));
+        assert!(may_install(true, false, false, 0));
+        assert!(!may_install(true, false, true, QUIET - 1));
+        assert!(may_install(true, false, true, QUIET));
     }
 
     #[test]

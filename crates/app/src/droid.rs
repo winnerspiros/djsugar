@@ -927,6 +927,7 @@ pub fn run(app: AndroidApp, read: Reader) {
             }
         });
         shell.looked = std::time::Instant::now();
+        crate::update::idle(shell.ui.on_air(), shell.gpu.is_some());
         shell.say_fit();
         // A video's picture come due is drawn at once, unless the page is drawn oftener than they come anyway. It
         // does not wait for a refresh asked for: asked that late, one comes a refresh later every few pictures.

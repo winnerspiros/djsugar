@@ -681,6 +681,11 @@ impl Ui {
         self.state.telemetry.decks.iter().any(|d| d.playing)
     }
 
+    /// Whether a deck plays or the mix is recorded: what an install would cut off.
+    pub fn on_air(&self) -> bool {
+        self.playing() || self.state.recorded_secs().is_some()
+    }
+
     /// Quits, or asks first when music would stop (see `State::ask_quit`).
     pub fn ask_quit(&mut self) {
         self.state.ask_quit();
