@@ -933,7 +933,7 @@ mod tests {
         let edgy = |t: u32, x: u32, y: u32| if (54..58).contains(&x) { 60 } else { pillar(t, x, y) };
         let l = run(&mut t, 100, edgy);
         assert!(near(l.width, W - 116), "{l:?}");
-        let l = run(&mut t, 2, |t, x, y| picture(t, x, y));
+        let l = run(&mut t, 2, picture);
         assert_eq!(l.width, W, "picture all through a bar shows at once");
     }
 

@@ -295,7 +295,7 @@ pub fn set_npu(dir: std::path::PathBuf) {
             } else {
                 crate::note("beats: loading Beat This! onto the NPU now, the DJ view up and nothing playing");
             }
-            npu()
+            npu();
         });
     }
 }
