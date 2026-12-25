@@ -305,6 +305,50 @@ pub(crate) struct Found {
 /// Hunts the music video of `track`, whose own upload is `own`: the first rung alone, as it mostly finds it;
 /// the others side by side, as each costs one ask whichever order they run in.
 pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
+    // One hunt for a song at a time: a second asked while it runs waits for its answer, not the same searches.
+    static RUNNING: Mutex<Vec<(String, Option<Found>, usize)>> = Mutex::new(Vec::new());
+    static ENDED: std::sync::Condvar = std::sync::Condvar::new();
+    let key = format!("{}\u{1}{}\u{1}{own}", track.artist, track.title);
+    let lock = || RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut running = lock();
+    let joined = match running.iter_mut().find(|r| r.0 == key) {
+        Some(r) => {
+            r.2 += 1;
+            true
+        }
+        None => false,
+    };
+    if joined {
+        crate::log::note(&format!("video hunt for \"{} - {}\": joins the one under way", track.artist, track.title));
+        loop {
+            let Some(at) = running.iter().position(|r| r.0 == key && r.1.is_some()) else {
+                running = ENDED.wait(running).unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            };
+            running[at].2 -= 1;
+            let found = running[at].1.clone().unwrap_or_else(|| Found { id: None, sure: false, ms: 0, asks: 0 });
+            if running[at].2 == 0 {
+                running.remove(at);
+            }
+            return Found { ms: 0, asks: 0, ..found };
+        }
+    }
+    running.push((key.clone(), None, 0));
+    drop(running);
+    let found = hunt_alone(net, track, own);
+    let mut running = lock();
+    if let Some(at) = running.iter().position(|r| r.0 == key && r.1.is_none()) {
+        if running[at].2 == 0 {
+            running.remove(at);
+        } else {
+            running[at].1 = Some(found.clone());
+        }
+    }
+    ENDED.notify_all();
+    found
+}
+
+fn hunt_alone(net: &dyn Net, track: &Hit, own: &str) -> Found {
     let rungs = ladder(&track.artist, &track.title);
     let mut found = Found { id: None, sure: false, ms: 0, asks: 0 };
     // A song with no name has nothing to search by: the words alone would bring any video at all. With its own
