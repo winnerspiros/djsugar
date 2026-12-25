@@ -584,7 +584,7 @@ impl Layer {
             usize::try_from(u64::from_le_bytes(*v)).ok()
         };
         let (rate, frames, hop, fade) = (u32::try_from(word()?).ok()?, word()?, word()?, word()?);
-        if hop == 0 || fade > hop || fade % 2 == 1 || frames > 1 << 34 {
+        if hop == 0 || fade > hop || fade % 2 == 1 || frames as u64 > 1 << 34 {
             return None;
         }
         let layer = Layer::new(marker, rate, frames, hop, fade);
