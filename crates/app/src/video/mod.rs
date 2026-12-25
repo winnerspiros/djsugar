@@ -983,6 +983,9 @@ fn must_seek(target: f64, last: f64, catching: Option<f64>) -> bool {
 /// So long a decoder may catch up from a seek before it gives up and seeks again.
 const STALL: f64 = 6.0;
 
+/// So long after a seek the frames up from its key frame are let go unseen, the first shown being the song's own.
+const PREROLL: f64 = 0.8;
+
 /// Off the song by more than this, behind or ahead, a decoder seeks rather than drops or holds frames.
 const JUMP: f64 = 0.15;
 /// So far ahead of its picture the song may get before a decoder seeks instead of decoding up to it.
@@ -1004,6 +1007,8 @@ fn show_late(since: Option<f64>) -> bool {
 enum Take {
     /// Behind the song with one shown lately: let go unseen.
     Drop,
+    /// Decoded up from the key frame a seek landed on, short of the song: let go unseen, and not late.
+    Preroll,
     /// Behind the song, shown all the same.
     Late,
     /// At the song or ahead of it: shown when the song gets there.
@@ -1040,6 +1045,10 @@ impl Chase {
     fn frame(&mut self, pts: f64, target: f64, now: f64) -> Take {
         if pts >= target - LATE {
             return Take::Due;
+        }
+        if self.sought.is_some_and(|t| now - t < PREROLL) {
+            self.last = self.last.max(pts);
+            return Take::Preroll;
         }
         if show_late(self.shown.map(|t| now - t)) {
             return Take::Late;
@@ -1869,11 +1878,12 @@ mod droid {
                     n.decoded += 1;
                     let pts = b.info().presentation_time_us() as f64 / 1e6;
                     let take = chase.frame(pts, wanted(link, round).1, begun.elapsed().as_secs_f64());
-                    n.late += u32::from(take != Take::Due);
+                    n.late += u32::from(matches!(take, Take::Drop | Take::Late));
+                    n.preroll += u32::from(take == Take::Preroll);
                     // Ahead: held until the song gets there, while still listening for a new file or a jump.
                     let held = take == Take::Due && !wait_for(link, round, pts, chase.last);
                     n.unwaited += u32::from(held);
-                    if take == Take::Drop || held {
+                    if matches!(take, Take::Drop | Take::Preroll) || held {
                         codec.release_output_buffer(b, false).map_err(|e| e.to_string())?;
                         continue;
                     }
@@ -2040,6 +2050,8 @@ mod droid {
         queued: u32,
         decoded: u32,
         late: u32,
+        /// Frames decoded up from a seek's key frame and let go unseen.
+        preroll: u32,
         seeks: u32,
         handed: u32,
         /// Frames whose pixels could not be got at.
@@ -2058,10 +2070,10 @@ mod droid {
 
     impl std::fmt::Display for Counts {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let Self { queued, decoded, late, seeks, handed, unread, unwaited, untaken } = self;
+            let Self { queued, decoded, late, preroll, seeks, handed, unread, unwaited, untaken } = self;
             write!(
                 f,
-                "{queued} in, {decoded} out, {late} late, {seeks} seeks, {handed} handed, {unread} unreadable, \
+                "{queued} in, {decoded} out, {late} late, {preroll} up from a key frame unseen, {seeks} seeks, {handed} handed, {unread} unreadable, \
                  {unwaited} let go, {untaken} not taken by the screen"
             )
         }
@@ -2162,7 +2174,7 @@ mod tests {
             }
             now += 0.003;
             let take = chase.frame(pts, song(now), now);
-            if take != Take::Drop {
+            if !matches!(take, Take::Drop | Take::Preroll) {
                 // One ahead of the song is held until the song is there.
                 now = now.max(pts - 9.88);
                 chase.showed(pts, take, handed, now);
@@ -2173,14 +2185,14 @@ mod tests {
         (seeks, shown)
     }
 
-    /// The decoder seeks once to the key frame before the song, shows frames on its way up to it, and from
-    /// then on each frame as the song reaches it. Clearing the catch-up on a late frame shown had it seek back
+    /// The decoder seeks once to the key frame before the song, lets the frames on its way up to it go unseen,
+    /// and from then on shows each frame as the song reaches it. Clearing the catch-up on a late frame shown had it seek back
     /// to the same key frame with every frame, 104 times a second, the picture never moving.
     #[test]
     fn a_decoder_opened_mid_song_seeks_once_and_catches_up() {
         let (seeks, shown) = chased(true);
         assert_eq!(seeks, 1, "sought {seeks} times");
-        assert_eq!(shown[0].0, 5.0, "the key frame is shown at once");
+        assert!((shown[0].0 - shown[0].1).abs() < 0.05, "the first shown is the song's own: {:?}", shown[0]);
         let on_time = shown.iter().filter(|(pts, song)| (pts - song).abs() < 0.05).count();
         assert!(on_time > 500, "only {on_time} of {} frames shown with the song", shown.len());
         let (pts, song) = shown[shown.len() - 1];
