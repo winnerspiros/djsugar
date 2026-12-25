@@ -618,9 +618,12 @@ impl Meter {
 
     /// Raises the audio thread once, as its first callback begins: raised after it, that callback ran its work
     /// at normal priority on any core.
+    /// Once per thread: a stream paused and started again may call back on a new thread, which starts low.
     fn raise_once(&mut self) {
-        if !self.first {
+        thread_local!(static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !self.first || !RAISED.with(std::cell::Cell::get) {
             self.first = true;
+            RAISED.with(|r| r.set(true));
             crate::background::raise_priority();
         }
     }
