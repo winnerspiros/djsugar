@@ -22,6 +22,8 @@ mod driver;
 pub use driver::{set_driver, Driver, DRIVERS};
 #[cfg(target_os = "android")]
 mod aaudio;
+#[cfg(target_os = "android")]
+mod aaudio_ffi;
 #[cfg(any(target_os = "android", test))]
 mod convert;
 pub mod dsp;

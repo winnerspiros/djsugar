@@ -67,6 +67,7 @@ cpal = { version = "0.18", features = ["realtime-dbus", "jack", "pulseaudio"] }
 # The phone's own output path, with its sound effects (see `output.rs`).
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false, features = ["audio", "media", "api-level-33"] }
+ndk-sys = { version = "0.6", default-features = false, features = ["audio"] }
 
 # The system's heat level (see `background::heat`).
 [target.'cfg(target_vendor = "apple")'.dependencies]
