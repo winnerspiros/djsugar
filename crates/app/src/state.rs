@@ -146,6 +146,9 @@ const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(350);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Play(usize),
+    /// Settings › Analysis: deletes the kept stems, or the small per-song caches.
+    ClearStems,
+    ClearSmall,
     /// Something in Prepare.
     Prepare(crate::sugar::prepare::Prep),
     Cue(usize),
@@ -2456,6 +2459,7 @@ impl State {
         }
         s.send_phones();
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
+        djsugar_engine::separation::set_cache_limit(s.settings.stems_cache());
         crate::small_cache::trim_soon();
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
         s
@@ -7011,6 +7015,10 @@ impl State {
                 self.send_phones();
             }
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
+            Opt::StemsCache => {
+                djsugar_engine::separation::set_cache_limit(self.settings.stems_cache());
+                crate::small_cache::clear_over();
+            }
             Opt::SkipNonMusic => crate::skips::set_on(v != 0),
             Opt::AutoGain | Opt::GainTarget => {
                 for d in 0..self.decks.len() {
@@ -8467,6 +8475,8 @@ impl State {
                     d.search_bluetooth();
                 }
             }
+            Target::ClearStems => crate::small_cache::clear(true),
+            Target::ClearSmall => crate::small_cache::clear(false),
             Target::MapImport => {
                 self.app_menu = false;
                 self.import_mapping();

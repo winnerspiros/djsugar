@@ -18,6 +18,63 @@ fn dirs() -> Vec<PathBuf> {
     d
 }
 
+/// The stems' and the small caches' bytes, as last counted; [`u64::MAX`] before.
+static STEMS: AtomicU64 = AtomicU64::new(u64::MAX);
+static SMALL: AtomicU64 = AtomicU64::new(u64::MAX);
+static COUNTED: AtomicU64 = AtomicU64::new(0);
+static COUNTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The sizes last counted, counting them again off the UI thread.
+pub fn sizes() -> (u64, u64) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if COUNTED.swap(now, Ordering::Relaxed) + 5 <= now {
+        recount(|| {});
+    }
+    (STEMS.load(Ordering::Relaxed), SMALL.load(Ordering::Relaxed))
+}
+
+/// A size as Settings shows it.
+pub fn shown(bytes: u64) -> String {
+    match bytes {
+        u64::MAX => "Counting…".into(),
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / f64::from(1u32 << 30)),
+        b => format!("{:.1} MB", b as f64 / f64::from(1u32 << 20)),
+    }
+}
+
+/// Counts again on its own thread, after `first`; one count at a time.
+fn recount(first: impl FnOnce() + Send + 'static) {
+    if COUNTING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("cache-size".into()).spawn(move || {
+        first();
+        STEMS.store(djsugar_engine::cache::stems_size(), Ordering::Relaxed);
+        SMALL.store(files(&dirs()).iter().map(|f| f.1).sum(), Ordering::Relaxed);
+        COUNTING.store(false, Ordering::Relaxed);
+    });
+}
+
+/// Deletes all kept stems (with their levels) or all the small caches, off the UI thread.
+pub fn clear(stems: bool) {
+    COUNTING.store(false, Ordering::Relaxed);
+    recount(move || {
+        if stems {
+            djsugar_engine::cache::trim_stems(0, &[]);
+        } else {
+            trim_in(&dirs(), 0);
+        }
+    });
+}
+
+/// Trims the stems to a new limit off the UI thread.
+pub fn clear_over() {
+    COUNTING.store(false, Ordering::Relaxed);
+    recount(|| {
+        djsugar_engine::separation::trim_cache(&[]);
+    });
+}
+
 /// Marks `file` as just read, so the cap keeps it over ones not read for longer.
 pub fn touch(file: &Path) {
     let _ = std::fs::File::options().write(true).open(file).and_then(|f| f.set_modified(SystemTime::now()));

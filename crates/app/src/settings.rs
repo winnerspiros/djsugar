@@ -74,6 +74,7 @@ pub enum Opt {
     Silent,
     Calm,
     Sections,
+    StemsCache,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -128,7 +129,11 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 67] = [
+/// Stems cache limits offered, in GB; 0 keeps all.
+pub const STEMS_CACHES: [u64; 6] = [1, 3, 5, 10, 20, 0];
+const STEMS_CACHE_NAMES: [&str; 6] = ["1 GB", "3 GB", "5 GB", "10 GB", "20 GB", "Unlimited"];
+
+pub const OPTIONS: [Spec; 68] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -686,6 +691,14 @@ pub const OPTIONS: [Spec; 67] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::StemsCache,
+        key: "stems_cache_limit",
+        title: "Stems kept",
+        detail: "The most room the separated stems take; the ones played longest ago go first. Kept stems load at once.",
+        kind: Kind::Menu(&STEMS_CACHE_NAMES),
+        default: if cfg!(any(target_os = "android", target_os = "ios")) { 1 } else { 3 },
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -984,7 +997,25 @@ pub fn page(
             }
             v
         }
-        5 => vec![Row::Heading("TEMPO"), Row::Opt(Opt::BpmRange)],
+        5 => {
+            let (stems, small) = crate::small_cache::sizes();
+            vec![
+                Row::Heading("TEMPO"),
+                Row::Opt(Opt::BpmRange),
+                Row::Heading("STORAGE"),
+                Row::Opt(Opt::StemsCache),
+                Row::Info(
+                    "Stems",
+                    match djsugar_engine::separation::cache_limit() {
+                        0 => crate::small_cache::shown(stems),
+                        l => format!("{} of {}", crate::small_cache::shown(stems), crate::small_cache::shown(l)),
+                    },
+                ),
+                Row::Action(crate::state::Target::ClearStems, "Clear stems".into()),
+                Row::Info("Song forms, tags and levels", crate::small_cache::shown(small)),
+                Row::Action(crate::state::Target::ClearSmall, "Clear song data".into()),
+            ]
+        }
         6 => vec![
             Row::Heading("SIZE"),
             Row::Opt(Opt::UiScale),
@@ -1307,6 +1338,11 @@ impl Settings {
     /// Seconds before a track's end that its deck warns; 0 is off.
     pub fn end_warning(&self) -> u32 {
         END_WARNINGS[usize::from(self.get(Opt::EndWarning)).min(END_WARNINGS.len() - 1)]
+    }
+
+    /// The stems cache limit picked, in bytes; 0 keeps all.
+    pub fn stems_cache(&self) -> u64 {
+        STEMS_CACHES[usize::from(self.get(Opt::StemsCache)).min(STEMS_CACHES.len() - 1)] << 30
     }
 
     pub fn rate_range(&self) -> f64 {

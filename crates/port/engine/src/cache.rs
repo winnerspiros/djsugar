@@ -212,6 +212,11 @@ pub fn trim_stems(limit: u64, keep: &[PathBuf]) -> usize {
     trim_stems_in(&root, limit, &keep)
 }
 
+/// The bytes all kept stems take.
+pub fn stems_size() -> u64 {
+    stems_root().map_or(0, |r| stems_entries(&r).iter().map(|e| e.bytes).sum())
+}
+
 fn trim_stems_in(root: &Path, limit: u64, keep: &[PathBuf]) -> usize {
     let mut entries = stems_entries(root);
     let mut total: u64 = entries.iter().map(|e| e.bytes).sum();
