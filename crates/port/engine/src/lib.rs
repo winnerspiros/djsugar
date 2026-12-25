@@ -22,11 +22,17 @@ mod driver;
 pub use driver::{set_driver, Driver, DRIVERS};
 #[cfg(target_os = "android")]
 mod aaudio;
+#[cfg(any(target_os = "android", test))]
+mod convert;
 pub mod dsp;
 #[cfg(target_os = "android")]
 mod phone_aac;
 #[cfg(any(target_os = "android", test))]
 mod quirks;
+#[cfg(any(target_os = "android", test))]
+mod resample;
+#[cfg(any(target_os = "android", test))]
+mod stream_policy;
 #[cfg(any(target_os = "android", test))]
 mod tuner;
 pub use deck_eq::{set_deck_eq, DECK_EQS};

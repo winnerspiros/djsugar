@@ -132,6 +132,7 @@ pub struct EngineInput {
 
 impl EngineInput {
     pub fn send(&mut self, command: Command) -> Result<(), Command> {
+        crate::output::wake();
         self.commands.push(command).map_err(|rtrb::PushError::Full(c)| c)
     }
 

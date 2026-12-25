@@ -1,17 +1,20 @@
-//! Android's outputs on AAudio, opened the way Oboe opens them but in our own code: the exclusive memory-mapped
-//! path, the shared low-latency one, or the phone's own path through its sound effects, each falling to the next
-//! when the phone refuses it, with the queue tuned by its dry runs and the phone's known quirks kept clear of.
+//! Android's outputs on AAudio, opened the way Oboe opens them but in our own code: exclusive MMAP, shared low
+//! latency, or the phone's effects path, each falling to the next when refused, the queue tuned by its dry runs.
+//! The callback renders, converts and counts; a watcher thread does the rest (timestamps, disconnects, idling).
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ndk::audio::{
     AudioCallbackResult, AudioContentType, AudioDirection, AudioError, AudioFormat, AudioPerformanceMode,
-    AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage,
+    AudioSharingMode, AudioStream, AudioStreamBuilder, AudioStreamState, AudioUsage,
 };
 
 use crate::output::Health;
-use crate::quirks::Quirks;
+use crate::quirks::{Quirks, NATIVE_RATE};
+use crate::resample::{Quality, Resampler};
+use crate::stream_policy::{frames_ahead, Idle, Idler, Reopen, Restarts};
 use crate::tuner::Tuner;
 
 /// Which of AAudio's paths a stream takes.
@@ -26,6 +29,12 @@ pub(crate) enum Path {
 }
 
 impl Path {
+    const ALL: [Path; 3] = [Path::Exclusive, Path::LowLatency, Path::Effects];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
     /// The path to try when this one is refused.
     fn next(self) -> Option<Path> {
         match self {
@@ -60,30 +69,175 @@ fn quirks() -> Quirks {
     Quirks::read(property, sdk)
 }
 
-/// An open AAudio stream, kept until the outputs let it go.
-pub(crate) struct Stream {
-    _stream: AudioStream,
+/// Paths given up for this session: they kept dying, or kept running dry.
+static DISTRUSTED: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+/// The path whose stream was lost last, plus one; nought when none was.
+static LOST_PATH: AtomicU8 = AtomicU8::new(0);
+static RESTARTS: Mutex<[Restarts; 3]> = Mutex::new([Restarts::new(), Restarts::new(), Restarts::new()]);
+/// The stream is paused for silence: its callbacks have stopped on purpose.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+/// Something was asked of the sound since the watcher last looked.
+static WOKEN: AtomicBool = AtomicBool::new(false);
+static WATCHER: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
+
+/// Whether the output is paused for silence, so its stopped callbacks are not a stall.
+pub(crate) fn paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
 }
 
-// SAFETY: AAudio streams may be closed from any thread; this one is only kept and dropped.
-unsafe impl Send for Stream {}
+/// Something was asked of the sound: a paused stream starts again at once.
+pub(crate) fn wake() {
+    WOKEN.store(true, Ordering::Relaxed);
+    if PAUSED.load(Ordering::Relaxed) {
+        if let Ok(w) = WATCHER.lock() {
+            w.iter().for_each(std::thread::Thread::unpark);
+        }
+    }
+}
 
-/// Opens `path`, or the next one the phone takes, playing what `fill` renders in f32.
+fn lost_path(path: Path) {
+    LOST_PATH.store(path as u8 + 1, Ordering::Relaxed);
+}
+
+/// What the callback tells the watcher, in counters only.
+#[derive(Default)]
+struct Told {
+    /// The last callbacks played only silence.
+    silent: AtomicBool,
+    /// Who runs the renderer: [`RUN`], [`GIVE_BACK`] or [`GIVEN`].
+    hand: AtomicU8,
+    callbacks: AtomicU32,
+}
+
+/// The callback runs the renderer.
+const RUN: u8 = 0;
+/// The watcher asks for it back, to pause the stream.
+const GIVE_BACK: u8 = 1;
+/// The callback has handed it back and plays silence.
+const GIVEN: u8 = 2;
+
+/// An AAudio stream the watcher also reads.
+struct Held(AudioStream);
+
+// SAFETY: AAudio's getters, start and pause may be called from any thread; the stream is closed (dropped) only
+// after the watcher has stopped.
+unsafe impl Send for Held {}
+// SAFETY: as above, every call made through a shared reference is one AAudio allows from any thread.
+unsafe impl Sync for Held {}
+
+/// An open AAudio stream, kept until the outputs let it go.
+pub(crate) struct Stream {
+    held: Arc<Held>,
+    stop: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+    /// The watcher's thread, when this is the clock device's stream (the only one paused for silence).
+    clock: Option<std::thread::ThreadId>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = self.watcher.take() {
+            w.thread().unpark();
+            let _ = w.join();
+        }
+        if let Ok(mut w) = WATCHER.lock() {
+            if w.as_ref().is_some_and(|t| Some(t.id()) == self.clock) {
+                *w = None;
+                PAUSED.store(false, Ordering::Relaxed);
+            }
+        }
+        let _ = self.held.0.request_stop();
+    }
+}
+
+/// How the engine's sound is made into the stream's when they differ: the phone's native rate kept by resampling,
+/// a chip that only maps stereo given stereo.
+struct Convert {
+    from: usize,
+    to: usize,
+    resampler: Option<Resampler>,
+    quality: Quality,
+    rendered: Vec<f32>,
+    resampled: Vec<f32>,
+}
+
+/// The most frames one callback is made for; a longer one is played as silence and counted.
+const MOST_FRAMES: usize = 8192;
+
+impl Convert {
+    fn new(from: usize, to: usize, rate_from: u32, rate_to: u32) -> Self {
+        let quality = Quality::for_cores(std::thread::available_parallelism().map_or(1, usize::from));
+        let resampler = (rate_from != rate_to).then(|| Resampler::new(from, rate_from, rate_to, quality));
+        let most = MOST_FRAMES * (rate_from as usize).div_ceil(rate_to as usize).max(1) + 64;
+        Convert {
+            from,
+            to,
+            resampler,
+            quality,
+            rendered: vec![0.0; most * from],
+            resampled: vec![0.0; MOST_FRAMES * from],
+        }
+    }
+
+    /// Frames of delay the resampler adds.
+    fn delay(&self) -> f64 {
+        self.resampler.as_ref().map_or(0.0, |_| self.quality.taps() as f64 / 2.0)
+    }
+
+    fn run(&mut self, out: &mut [f32], fill: &mut impl FnMut(&mut [f32])) -> bool {
+        let frames = out.len() / self.to;
+        if frames > MOST_FRAMES {
+            out.fill(0.0);
+            return false;
+        }
+        match self.resampler.as_mut() {
+            Some(r) => {
+                let need = r.needed(frames);
+                let rendered = &mut self.rendered[..need * self.from];
+                fill(rendered);
+                let resampled = &mut self.resampled[..frames * self.from];
+                r.process(rendered, resampled);
+                crate::convert::remix(resampled, self.from, out, self.to);
+            }
+            None => {
+                let rendered = &mut self.rendered[..frames * self.from];
+                fill(rendered);
+                crate::convert::remix(rendered, self.from, out, self.to);
+            }
+        }
+        true
+    }
+}
+
+/// Opens `path`, or the next one the phone takes, playing what `fill` renders in f32, each callback `frames` long
+/// if asked, else a burst. Paths that kept failing this session are passed over.
 pub(crate) fn open<F>(
     mut path: Path,
     config: &cpal::SupportedStreamConfig,
+    frames: Option<u32>,
     health: &Arc<Health>,
-    lost: Option<Arc<std::sync::atomic::AtomicBool>>,
+    lost: Option<Arc<AtomicBool>>,
     fill: &Arc<Mutex<Option<F>>>,
 ) -> Result<(Stream, Path), String>
 where
     F: FnMut(&mut [f32]) + Send + 'static,
 {
     let quirks = quirks();
+    if let Some(was) = LOST_PATH.swap(0, Ordering::Relaxed).checked_sub(1).map(usize::from) {
+        let decided = RESTARTS.lock().map(|mut r| r[was].lost(Instant::now())).unwrap_or(Reopen::Now);
+        if decided == Reopen::GiveUp && !DISTRUSTED[was].swap(true, Ordering::Relaxed) {
+            crate::note(&format!("audio output: {} keeps dying; not opened again this session", Path::ALL[was].says()));
+        }
+    }
     loop {
-        let refused = match open_path(path, config, health, lost.clone(), fill, &quirks) {
-            Ok(stream) => return Ok((Stream { _stream: stream }, path)),
-            Err(e) => e,
+        let refused = if DISTRUSTED[path.index()].load(Ordering::Relaxed) {
+            "it failed earlier".to_string()
+        } else {
+            match open_path(path, config, frames, health, lost.clone(), fill, &quirks) {
+                Ok(stream) => return Ok((stream, path)),
+                Err(e) => e,
+            }
         };
         let Some(next) = path.next() else { return Err(refused) };
         crate::note(&format!("audio output: {} refused ({refused}); {} instead", path.says(), next.says()));
@@ -94,21 +248,30 @@ where
 fn open_path<F>(
     path: Path,
     config: &cpal::SupportedStreamConfig,
+    frames: Option<u32>,
     health: &Arc<Health>,
-    lost: Option<Arc<std::sync::atomic::AtomicBool>>,
+    lost: Option<Arc<AtomicBool>>,
     fill: &Arc<Mutex<Option<F>>>,
     quirks: &Quirks,
-) -> Result<AudioStream, String>
+) -> Result<Stream, String>
 where
     F: FnMut(&mut [f32]) + Send + 'static,
 {
     let channels = config.channels() as usize;
-    let rate = f64::from(config.sample_rate());
-    // As in Oboe, the memory-mapped path only runs at the hardware's 48 kHz in stereo or mono, on a chip whose
-    // mapping works.
-    if path == Path::Exclusive && !quirks.mmap_possible(config.sample_rate(), channels) {
-        return Err(format!("this phone does not map {rate} Hz in {channels} channels"));
-    }
+    let engine_rate = config.sample_rate();
+    // The memory-mapped path runs at the hardware's 48 kHz in stereo (or mono where the chip plays it so): the
+    // engine's sound is converted to that, as Oboe's flowgraph does, rather than the path given up.
+    let (rate, out_channels) = if path == Path::Exclusive && !quirks.mmap_possible(engine_rate, channels) {
+        if quirks.mmap_broken || channels > 2 {
+            return Err(format!("this phone does not map {engine_rate} Hz in {channels} channels"));
+        }
+        (NATIVE_RATE, 2)
+    } else {
+        (engine_rate, channels)
+    };
+    let mut convert = (rate != engine_rate || out_channels != channels)
+        .then(|| Convert::new(channels, out_channels, engine_rate, rate));
+    let delay = convert.as_ref().map_or(0.0, Convert::delay);
     let (performance, sharing) = match path {
         Path::Exclusive => (AudioPerformanceMode::LowLatency, AudioSharingMode::Exclusive),
         Path::LowLatency => (AudioPerformanceMode::LowLatency, AudioSharingMode::Shared),
@@ -116,48 +279,64 @@ where
     };
     let (bottom, top) = if path == Path::Exclusive { (quirks.bottom, quirks.top) } else { (1, 0) };
     let shrinks = path != Path::Effects;
+    let fps = f64::from(rate);
     let mut tuner = None::<Tuner>;
-    let mut calls = 0u32;
-    // The renderer is handed over on the first callback, so the callback never locks after it.
+    // The renderer is handed over on the first callback, so the callback never locks after it, and handed back
+    // the same way when the watcher pauses the stream.
     let handed = fill.clone();
+    let shared = fill.clone();
     let mut fill = None::<F>;
-    let told = health.clone();
+    let told = Arc::new(Told::default());
+    let heard = told.clone();
+    let errors = health.clone();
+    let watched = (health.clone(), lost.clone());
     let health = health.clone();
+    let mut quiet = 0u32;
     crate::output::OUTPUT_DELAY.store(0, Ordering::Relaxed);
-    let stream = AudioStreamBuilder::new()
+    let mut builder = AudioStreamBuilder::new()
         .map_err(|e| e.to_string())?
         .direction(AudioDirection::Output)
         .format(AudioFormat::PCM_Float)
-        .channel_count(channels as i32)
-        .sample_rate(config.sample_rate() as i32)
+        .channel_count(out_channels as i32)
+        .sample_rate(rate as i32)
         .sharing_mode(sharing)
         .performance_mode(performance)
         .usage(AudioUsage::Media)
-        .content_type(AudioContentType::Music)
+        .content_type(AudioContentType::Music);
+    if let Some(n) = frames {
+        builder = builder.frames_per_data_callback(n as i32);
+    }
+    let stream = builder
         .data_callback(Box::new(move |stream, data, frames| {
             // SAFETY: AAudio hands `frames` frames of f32 of the stream's channel count to fill.
-            let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * channels) };
-            if fill.is_none() {
-                fill = handed.try_lock().ok().and_then(|mut f| f.take());
+            let out = unsafe { std::slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * out_channels) };
+            match heard.hand.load(Ordering::Acquire) {
+                RUN if fill.is_none() => fill = handed.try_lock().ok().and_then(|mut f| f.take()),
+                GIVE_BACK => {
+                    if let Ok(mut h) = handed.try_lock() {
+                        *h = fill.take();
+                        heard.hand.store(GIVEN, Ordering::Release);
+                    }
+                }
+                _ => {}
             }
-            match fill.as_mut() {
-                Some(f) => f(out),
-                None => out.fill(0.0),
+            match (fill.as_mut(), convert.as_mut()) {
+                (Some(f), Some(c)) => {
+                    if !c.run(out, f) {
+                        health.stream_error(&cpal::Error::new(cpal::ErrorKind::Xrun), &health.lost);
+                    }
+                }
+                (Some(f), None) => f(out),
+                (None, _) => out.fill(0.0),
             }
-            // Now and then the stream is asked which frame is at the speaker: those written beyond it are
-            // still on their way, and that is how late the music is heard.
-            calls = calls.wrapping_add(1);
-            let asked = if calls % 16 == 1 { stream.timestamp(ndk::audio::Clockid::Monotonic).ok() } else { None };
-            if let Some(at) = asked {
-                let nanos = crate::output::monotonic_ns();
-                let heard = at.frame_position as f64 + (nanos - at.time_nanoseconds) as f64 / 1e9 * rate;
-                let ahead = (stream.frames_written() + i64::from(frames)) as f64 - heard;
-                let micros = (ahead / rate * 1e6).clamp(0.0, 2e6);
-                crate::output::OUTPUT_DELAY.store(micros as u32, Ordering::Relaxed);
-            }
+            // Silent is below -120 dB: an effect's tail decays through numbers no speaker plays.
+            let peak = out.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            quiet = if peak < 1e-6 { quiet.saturating_add(1) } else { 0 };
+            heard.silent.store(quiet > 16, Ordering::Relaxed);
+            heard.callbacks.fetch_add(1, Ordering::Relaxed);
             let t = tuner.get_or_insert_with(|| {
                 let (burst, capacity) = (stream.frames_per_burst(), stream.buffer_capacity_in_frames());
-                Tuner::new(burst, capacity, bottom, top, shrinks, rate)
+                Tuner::new(burst, capacity, bottom, top, shrinks, fps)
             });
             let (dry, set) = t.step(frames, stream.x_run_count(), !crate::background::first_song_settled());
             if dry {
@@ -170,12 +349,13 @@ where
         }))
         .error_callback(Box::new(move |_, e| {
             // A route change (headphones out, a USB card or Bluetooth in) disconnects the stream: the outputs
-            // reopen it on the new device, as Oboe restarts its stream.
+            // reopen it on the new device from their own thread, as Oboe restarts off the callback.
             let kind = match e {
                 AudioError::Disconnected => cpal::ErrorKind::DeviceNotAvailable,
                 _ => cpal::ErrorKind::Other,
             };
-            told.stream_error(&cpal::Error::new(kind), lost.as_deref().unwrap_or(&told.lost));
+            lost_path(path);
+            errors.stream_error(&cpal::Error::new(kind), lost.as_deref().unwrap_or(&errors.lost));
         }))
         .open_stream()
         .map_err(|e| e.to_string())?;
@@ -187,28 +367,184 @@ where
     if shrinks && stream.performance_mode() != AudioPerformanceMode::LowLatency {
         return Err("the phone gave its ordinary path".into());
     }
+    if stream.sample_rate() as u32 != rate || stream.channel_count() as usize != out_channels {
+        return Err(format!("the phone gave {} Hz in {} channels", stream.sample_rate(), stream.channel_count()));
+    }
     // The shared path queues a deep buffer by default, so a pause is heard late; two bursts keep it close.
     let burst = stream.frames_per_burst();
-    let start = Tuner::new(burst, stream.buffer_capacity_in_frames(), bottom, top, shrinks, rate).start();
-    let start = quirks.clip(start, burst, stream.buffer_capacity_in_frames(), mapped, mapped);
+    let capacity = stream.buffer_capacity_in_frames();
+    let start = Tuner::new(burst, capacity, bottom, top, shrinks, fps).start();
+    let start = quirks.clip(start, burst, capacity, mapped, mapped);
     let held = stream.set_buffer_size_in_frames(start).unwrap_or_else(|_| stream.buffer_size_in_frames());
     stream.request_start().map_err(|e| e.to_string())?;
+    let converting =
+        convert_note(engine_rate, channels, rate, out_channels).map(|n| format!(", {n}")).unwrap_or_default();
     crate::note(&format!(
-        "audio output: AAudio, {}: {:?} sharing, {:?} performance, {} Hz, bursts of {burst}, {held} frames \
-         queued of {}, device {}",
+        "audio output: AAudio, {}: {:?} sharing, {:?} performance, {rate} Hz, bursts of {burst}, buffer {held} of \
+         {capacity} frames, callbacks of {}, device {}{converting}",
         path.says(),
         stream.sharing_mode(),
         stream.performance_mode(),
-        stream.sample_rate(),
-        stream.buffer_capacity_in_frames(),
+        frames.map_or("a burst".to_string(), |n| format!("{n} frames")),
         stream.device_id()
     ));
     if !crate::background::first_song_settled() {
         // The models and the first song load in the first seconds: only then did the phone run the queue dry.
         crate::note(&format!(
-            "audio output: queued deep ({} frames) until the first song has played a few seconds steadily",
-            stream.buffer_capacity_in_frames()
+            "audio output: queued deep ({capacity} frames) until the first song has played a few seconds steadily"
         ));
     }
-    Ok(stream)
+    let watched_clock = watched.1.is_none();
+    let held = Arc::new(Held(stream));
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (held, stop) = (held.clone(), stop.clone());
+        let clock = watched.1.is_none();
+        let watch =
+            Watch { path, rate: fps, delay, channels, engine_rate, told, health: watched.0, lost: watched.1, clock };
+        std::thread::Builder::new()
+            .name("audio-watch".into())
+            .spawn(move || watch.run(&held, &stop, &shared))
+            .map_err(|e| e.to_string())?
+    };
+    let clock = watched_clock.then(|| watcher.thread().id());
+    if clock.is_some() {
+        if let Ok(mut w) = WATCHER.lock() {
+            *w = Some(watcher.thread().clone());
+        }
+    }
+    Ok(Stream { held, stop, watcher: Some(watcher), clock })
+}
+
+fn convert_note(engine_rate: u32, channels: usize, rate: u32, out_channels: usize) -> Option<String> {
+    (engine_rate != rate || channels != out_channels)
+        .then(|| format!("converted from {engine_rate} Hz in {channels} channels"))
+}
+
+/// Dry runs in [`DRY_WINDOW`] after which Auto leaves AAudio for the path that played without them.
+const DRY_LIMIT: i32 = 12;
+const DRY_WINDOW: Duration = Duration::from_secs(10);
+/// How often the watcher looks while the stream plays.
+const LOOK: Duration = Duration::from_millis(50);
+
+/// The watcher's view of one stream.
+struct Watch {
+    path: Path,
+    rate: f64,
+    delay: f64,
+    channels: usize,
+    engine_rate: u32,
+    told: Arc<Told>,
+    health: Arc<Health>,
+    lost: Option<Arc<AtomicBool>>,
+    /// The clock device's stream: only it pauses for silence, the others following from its rings.
+    clock: bool,
+}
+
+impl Watch {
+    /// Tells the outputs the stream is gone, as its error callback would, so they reopen it.
+    fn lose(&self) {
+        lost_path(self.path);
+        self.lost.as_deref().unwrap_or(&self.health.lost).store(true, Ordering::Release);
+    }
+
+    fn run<F: FnMut(&mut [f32])>(self, held: &Held, stop: &AtomicBool, fill: &Mutex<Option<F>>) {
+        let stream = &held.0;
+        let opened = Instant::now();
+        let mut idler = Idler::default();
+        let mut said = false;
+        let mut window = (opened, stream.x_run_count());
+        // While paused the watcher runs the engine itself, so a press of play is heard as it is made.
+        let block = (self.engine_rate as usize / 100).max(64);
+        let mut ticking = vec![0.0f32; block * self.channels];
+        let mut next = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            if stream.state() == AudioStreamState::Disconnected {
+                // Some phones disconnect without calling back: the watcher tells it the same way.
+                crate::note(&format!("audio output: {} disconnected", self.path.says()));
+                self.lose();
+                return;
+            }
+            if idler.paused() && !paused() && self.told.hand.load(Ordering::Acquire) == GIVEN {
+                // The callback has handed the renderer back: no callback runs it now.
+                PAUSED.store(true, Ordering::Relaxed);
+                let _ = stream.request_pause();
+                crate::note("audio output: only silence for a while; paused to save power until something plays");
+                next = now;
+            }
+            if idler.paused() {
+                let mut f = fill.try_lock().ok();
+                let silent = match f.as_mut().and_then(|f| f.as_mut()) {
+                    Some(render) => {
+                        render(&mut ticking);
+                        ticking.iter().all(|x| x.abs() < 1e-6)
+                    }
+                    None => true,
+                };
+                drop(f);
+                let wanted = crate::background::playing() || WOKEN.swap(false, Ordering::Relaxed) || !silent;
+                if idler.tick(now, wanted, silent) == Idle::Resume {
+                    self.told.hand.store(RUN, Ordering::Release);
+                    let _ = stream.request_start();
+                    PAUSED.store(false, Ordering::Relaxed);
+                    crate::note(&format!("audio output: woke in {} ms", now.elapsed().as_millis()));
+                    continue;
+                }
+                next += Duration::from_secs_f64(block as f64 / f64::from(self.engine_rate));
+                match next.checked_duration_since(Instant::now()) {
+                    Some(wait) => std::thread::park_timeout(wait),
+                    None => next = Instant::now(),
+                }
+                continue;
+            }
+            next = now;
+            let wanted = !self.clock || crate::background::playing() || WOKEN.swap(false, Ordering::Relaxed);
+            let silent = self.told.silent.load(Ordering::Relaxed);
+            if idler.tick(now, wanted, silent) == Idle::Pause {
+                self.told.hand.store(GIVE_BACK, Ordering::Release);
+            }
+            if let Ok(ts) = stream.timestamp(ndk::audio::Clockid::Monotonic) {
+                let ahead = frames_ahead(
+                    stream.frames_written(),
+                    ts.frame_position,
+                    ts.time_nanoseconds,
+                    crate::output::monotonic_ns(),
+                    self.rate,
+                );
+                if let Some(ahead) = ahead {
+                    let micros = ((ahead + self.delay) / self.rate * 1e6).clamp(0.0, 2e6);
+                    crate::output::OUTPUT_DELAY.store(micros as u32, Ordering::Relaxed);
+                    if !said && now.duration_since(opened) > Duration::from_secs(2) {
+                        said = true;
+                        crate::note(&format!(
+                            "audio output: {} measured {:.1} ms to the speaker, {} dry runs, {} callbacks",
+                            self.path.says(),
+                            micros / 1000.0,
+                            stream.x_run_count(),
+                            self.told.callbacks.load(Ordering::Relaxed)
+                        ));
+                    }
+                }
+            }
+            let xruns = stream.x_run_count();
+            if now.duration_since(window.0) > DRY_WINDOW {
+                window = (now, xruns);
+            } else if crate::background::first_song_settled()
+                && xruns - window.1 >= DRY_LIMIT
+                && crate::driver::driver() == crate::driver::Driver::Auto
+            {
+                // Auto keeps the sound that played without dropouts before: this phone's AAudio path runs dry
+                // where cpal's held, so it is left for the session.
+                crate::note(&format!(
+                    "audio output: {} ran dry {DRY_LIMIT} times in 10 s; leaving it",
+                    self.path.says()
+                ));
+                DISTRUSTED.iter().for_each(|d| d.store(true, Ordering::Relaxed));
+                self.lose();
+                return;
+            }
+            std::thread::park_timeout(LOOK);
+        }
+    }
 }

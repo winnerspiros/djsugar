@@ -1468,7 +1468,12 @@ impl Outputs {
     fn watch_stall(&mut self) {
         let made = MADE.load(Ordering::Relaxed);
         let now = Instant::now();
-        if self.streams.is_empty() || made != self.stalled.0 {
+        // A stream paused for silence stops calling back on purpose.
+        #[cfg(target_os = "android")]
+        let resting = crate::aaudio::paused();
+        #[cfg(not(target_os = "android"))]
+        let resting = false;
+        if self.streams.is_empty() || made != self.stalled.0 || resting {
             self.stalled = (made, Some(now));
             return;
         }
@@ -2117,6 +2122,12 @@ static PHONE_EFFECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// How long what is handed to the output waits before it is heard, in microseconds; nought where it is not known.
 pub(crate) static OUTPUT_DELAY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Something was asked of the sound: an output paused for silence starts again at once.
+pub(crate) fn wake() {
+    #[cfg(target_os = "android")]
+    crate::aaudio::wake();
+}
+
 /// How long what the engine plays takes to be heard, in seconds, as the output last told; nought where it does
 /// not tell. What is shown in time with the music is shown this much after the engine plays it.
 pub fn output_delay() -> f64 {
@@ -2152,11 +2163,13 @@ fn stream(
             Driver::LowLatency => Some(Path::LowLatency),
             Driver::PhoneEffects => Some(Path::Effects),
             _ if PHONE_EFFECTS.load(Ordering::Relaxed) => Some(Path::Effects),
-            _ => None,
+            // Auto takes our own AAudio paths first; cpal's, which played without a dropout before them, is
+            // what every refusal (or a path that keeps running dry) falls back to.
+            _ => Some(Path::Exclusive),
         };
         let handed = Arc::new(Mutex::new(Some(fill)));
         if let Some(path) = path {
-            match crate::aaudio::open(path, config, health, lost.clone(), &handed) {
+            match crate::aaudio::open(path, config, frames, health, lost.clone(), &handed) {
                 Ok((s, took)) => {
                     BURSTY.store(took == Path::Effects, Ordering::Relaxed);
                     return Ok(Playing::Shared(s));
