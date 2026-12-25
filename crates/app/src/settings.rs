@@ -896,8 +896,8 @@ pub fn page(
     };
     match n {
         0 => vec![
-            Row::Heading("OUTPUT"),
-            Row::Info("Device", if device.is_empty() { "System default".into() } else { device.into() }),
+            Row::Heading("SOUND"),
+            Row::Info("Playing on", if device.is_empty() { "System default".into() } else { device.into() }),
             Row::Info("Running at", if rate > 0 { format!("{rate} Hz") } else { "No sound".into() }),
             Row::Opt(Opt::SampleRate),
             Row::Opt(Opt::Driver),
@@ -946,12 +946,6 @@ pub fn page(
             Row::Heading("LOUDNESS"),
             Row::Opt(Opt::AutoGain),
             Row::Opt(Opt::GainTarget),
-            Row::Heading("HEADPHONES"),
-            Row::Opt(Opt::CueMix),
-            Row::Opt(Opt::SplitCue),
-            Row::Heading("MIC"),
-            Row::Opt(Opt::Ducking),
-            Row::Opt(Opt::DuckDepth),
         ],
         3 => {
             let mut v = Vec::with_capacity(64);

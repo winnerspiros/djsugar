@@ -229,8 +229,22 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 fn sound_rows(s: &mut State, rows: &mut Vec<Row>) {
     s.outputs.get_or_insert_with(|| djsugar_engine::output_devices().into_iter().map(|d| d.name).collect());
     s.take_route_states();
-    rows.push(Row::Heading("OUTPUTS"));
-    rows.extend((0..s.outs.len()).map(|i| Row::Route(i as u8)));
+    use djsugar_engine::Role;
+    let of = |s: &State, keep: &dyn Fn(Role) -> bool| -> Vec<Row> {
+        (0..s.outs.len()).filter(|&i| keep(s.outs[i].role)).map(|i| Row::Route(i as u8)).collect()
+    };
+    rows.push(Row::Heading("MAIN OUTPUT"));
+    rows.extend(of(s, &|r| r == Role::Master));
+    rows.push(Row::Heading("HEADPHONES"));
+    let phones = of(s, &|r| r == Role::Headphones);
+    if phones.is_empty() {
+        rows.push(Row::Info("Headphones", "Off".into()));
+        rows.push(Row::Action(Target::PhonesAdd, "Play headphones".into()));
+    }
+    rows.extend(phones);
+    rows.extend([Opt::CueMix, Opt::SplitCue].map(Row::Opt));
+    rows.push(Row::Heading("MORE OUTPUTS"));
+    rows.extend(of(s, &|r| r != Role::Master && r != Role::Headphones));
     if s.outs.len() < 8 {
         rows.push(Row::Action(Target::RouteAdd, "Add an output".into()));
     }
@@ -262,6 +276,7 @@ fn sound_rows(s: &mut State, rows: &mut Vec<Row>) {
         Some(d) => d,
     };
     rows.push(Row::Mic(mic));
+    rows.extend([Opt::Ducking, Opt::DuckDepth].map(Row::Opt));
 }
 
 /// A device's name as shown: the system's own output by what it is.

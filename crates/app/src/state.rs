@@ -250,8 +250,10 @@ pub enum Target {
     RouteHold(u8, bool),
     /// An output taken away.
     RouteDrop(u8),
-    /// Another output: the headphones if none plays them yet, else another main, on a device not yet used.
+    /// Another output: the headphones if none plays them yet, else the booth, on a device not yet used.
     RouteAdd,
+    /// Headphones where none play: the main device's next pair if it has one, else another device.
+    PhonesAdd,
     /// Lines every output up with the slowest, by the microphone or by what the devices report.
     Calibrate,
     /// The microphone's device tapped, for the menu: off, the system's, then each input.
@@ -7213,7 +7215,7 @@ impl State {
             Target::RouteAdd => {
                 use djsugar_engine::Role;
                 let role =
-                    if self.outs.iter().any(|o| o.role == Role::Headphones) { Role::Master } else { Role::Headphones };
+                    if self.outs.iter().any(|o| o.role == Role::Headphones) { Role::Booth } else { Role::Headphones };
                 let names: Vec<String> = djsugar_engine::output_devices().into_iter().map(|d| d.name).collect();
                 let device = match names.into_iter().find(|n| self.outs.iter().all(|o| &o.device != n)) {
                     Some(free) => free,
@@ -7222,6 +7224,22 @@ impl State {
                 let pair = self.outs.iter().filter(|o| o.device == device).map(|o| o.pair + 1).max().unwrap_or(0);
                 let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
                 self.outs.push(crate::settings::Out { role, device, pair, hold });
+                self.apply_outputs();
+            }
+            Target::PhonesAdd if self.outs.iter().all(|o| o.role != djsugar_engine::Role::Headphones) => {
+                let devices = djsugar_engine::output_devices();
+                let main = self.outs.first().map(|o| o.device.clone()).unwrap_or_default();
+                let used = |n: &str| self.outs.iter().filter(|o| o.device == n).map(|o| o.pair + 1).max().unwrap_or(0);
+                let room = |n: &str| devices.iter().find(|d| d.name == n).map_or(2, |d| d.channels) / 2;
+                let device = if used(&main) < room(&main) {
+                    main
+                } else {
+                    let free = devices.iter().find(|d| self.outs.iter().all(|o| o.device != d.name));
+                    free.map_or(main, |d| d.name.clone())
+                };
+                let pair = used(&device);
+                let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
+                self.outs.push(crate::settings::Out { role: djsugar_engine::Role::Headphones, device, pair, hold });
                 self.apply_outputs();
             }
             Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
