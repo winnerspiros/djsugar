@@ -2,6 +2,7 @@
 //! ProMotion screens go up to 120 Hz while something moves, slower when little does, and the link stops when idle.
 
 #[cfg(target_vendor = "apple")]
+#[allow(unsafe_code, reason = "Core Animation's display link is reached through Objective-C messages")]
 mod link {
     use std::cell::RefCell;
     use std::sync::Arc;
