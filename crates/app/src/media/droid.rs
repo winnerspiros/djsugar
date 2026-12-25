@@ -15,12 +15,6 @@ pub struct Sys {
 /// How long a press's words may take down the socket.
 const EVERY: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// How often the file of presses is looked for: often only when the socket could not be opened, since the
-/// service writes the file only when the socket fails it.
-fn looks(heard: bool) -> std::time::Duration {
-    if heard { std::time::Duration::from_secs(5) } else { EVERY }
-}
-
 /// A press as the service words it.
 fn press(word: &str) -> Option<Press> {
     match word.trim().split_once(' ') {
@@ -82,18 +76,19 @@ impl Sys {
     pub fn new(presses: Sender<Press>) -> Option<Self> {
         let said = crate::store::dir()?.join("playing.pressed");
         let _ = std::fs::remove_file(&said);
-        let every = looks(hear(&said.with_extension("heard"), presses.clone()));
-        crate::log::note(&format!("presses: the file of presses is looked at every {} ms", every.as_millis()));
-        let path = said.clone();
-        let look = move || {
-            loop {
-                std::thread::sleep(every);
-                if !read(&path, &presses) {
-                    return;
+        // The service writes the file only when the socket fails it, so with the socket open nothing looks at it.
+        if hear(&said.with_extension("heard"), presses.clone()) {
+            crate::log::note("presses: heard down the socket as made, the file is never looked at");
+        } else {
+            crate::log::note(&format!("presses: the file of presses is looked at every {} ms", EVERY.as_millis()));
+            let path = said.clone();
+            let look = move || {
+                while read(&path, &presses) {
+                    std::thread::sleep(EVERY);
                 }
-            }
-        };
-        std::thread::Builder::new().name("pressed".into()).spawn(look).ok()?;
+            };
+            std::thread::Builder::new().name("pressed".into()).spawn(look).ok()?;
+        }
         Some(Self { said, asked: false })
     }
 
