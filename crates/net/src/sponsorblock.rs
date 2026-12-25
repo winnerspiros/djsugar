@@ -21,7 +21,8 @@ pub fn segments(video: &str) -> Result<Vec<(f64, f64)>> {
         return Err(Error::Parse("not a video ID"));
     }
     let hash = sha2::Sha256::digest(video.as_bytes());
-    let url = format!("{API}/{:02x}{:02x}?categories={PARTS}", hash[0], hash[1]);
+    // Only skips are asked for, and segment IDs (never used here) come back cut short, to keep the reply small.
+    let url = format!("{API}/{:02x}{:02x}?categories={PARTS}&actionType=skip&trimUUIDs=8", hash[0], hash[1]);
     let ask = || read(agent().get(&url).config().timeout_global(Some(Duration::from_secs(8))).build().call());
     // The server is often briefly overloaded: an ask it fails at once is made once more; a timeout is not.
     let answer = match ask() {
