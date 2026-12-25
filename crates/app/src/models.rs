@@ -412,6 +412,93 @@ pub fn desktop() {
     });
 }
 
+/// The release Apple's parts come from: `apple.txt` lists `path size sha256`, a path inside a compiled model's
+/// folder each, and each file is `apple-<path with its slashes as dots>`.
+#[cfg(target_vendor = "apple")]
+const APPLE: &str = "https://github.com/winnerspiros/djsugar/releases/download/apple";
+
+/// The release's file for a listed path.
+#[cfg(any(target_vendor = "apple", test))]
+fn apple_asset(path: &str) -> String {
+    format!("apple-{}", path.replace('/', "."))
+}
+
+/// The listed parts, each as `(path, size, sha256)`, with any path that would leave the folder dropped.
+#[cfg(any(target_vendor = "apple", test))]
+fn apple_parts(listed: &str) -> Vec<(&str, &str, &str)> {
+    listed
+        .lines()
+        .filter_map(|l| match l.split(' ').collect::<Vec<_>>()[..] {
+            [path, size, hash] if !path.split('/').any(|c| c.is_empty() || c == "..") => Some((path, size, hash)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Has m8w compiled for Core ML on hand, quietly, and hands it to the engine once every file of it is whole.
+#[cfg(target_vendor = "apple")]
+pub fn apple() {
+    std::thread::spawn(|| {
+        let got = (|| -> Result<(), String> {
+            let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join("apple");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let list = dir.join("list.txt");
+            let stamp = |n: &str| dir.join(format!("{}.sha256", n.replace('/', ".")));
+            let whole = |n: &str, size: &str, hash: &str| {
+                std::fs::metadata(dir.join(n)).is_ok_and(|m| size.parse() == Ok(m.len()))
+                    && std::fs::read_to_string(stamp(n)).is_ok_and(|h| h == hash)
+            };
+            let hand = |listed: &str| {
+                let parts = apple_parts(listed);
+                let stems = !parts.is_empty() && parts.iter().all(|&(n, size, hash)| whole(n, size, hash));
+                if stems {
+                    djsugar_engine::separation::set_apple(dir.clone());
+                }
+                stems
+            };
+            if let Ok(kept) = std::fs::read_to_string(&list) {
+                crate::log::note(&format!("Apple parts on hand before the network: stems {}", hand(&kept)));
+            }
+            let fresh = list.with_extension("part");
+            if let Err(e) = sugar_net::http::download(&format!("{APPLE}/apple.txt"), &[], &fresh, None, 1, &|_, _| true)
+            {
+                let _ = std::fs::remove_file(&fresh);
+                return Err(format!("network: {e}; the parts on hand stay in use"));
+            }
+            std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
+            let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
+            for (name, size, hash) in apple_parts(&listed) {
+                if whole(name, size, hash) {
+                    continue;
+                }
+                let (to, part) = (dir.join(name), dir.join(format!("{name}.part")));
+                if let Some(up) = to.parent() {
+                    std::fs::create_dir_all(up).map_err(|e| e.to_string())?;
+                }
+                set_getting(Some(("the stems model", 0, 0)));
+                let url = format!("{APPLE}/{}", apple_asset(name));
+                let got = sugar_net::http::download(&url, &[], &part, None, 4, &|d, a| {
+                    set_getting(Some(("the stems model", d, a)));
+                    true
+                });
+                set_getting(None);
+                got.map_err(|e| e.to_string())?;
+                if sugar_net::http::sha256(&part).map_err(|e| e.to_string())? != hash {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(format!("{name} came damaged"));
+                }
+                std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+                std::fs::write(stamp(name), hash).map_err(|e| e.to_string())?;
+            }
+            if hand(&listed) { Ok(()) } else { Err("m8w is not whole after its download".into()) }
+        })();
+        match got {
+            Ok(()) => crate::log::note("the Apple parts are on hand"),
+            Err(why) => crate::log::note(&format!("the Apple parts: {why}")),
+        }
+    });
+}
+
 pub fn install() {
     djsugar_engine::separation::set_fetch(Box::new(|name, hash, to| {
         let what = "the beats model";
@@ -431,6 +518,18 @@ pub fn install() {
 
 #[cfg(test)]
 mod tests {
+    /// Apple's listed paths stay in the folder, and name their release files with dots for slashes.
+    #[test]
+    fn apple_parts_stay_in_their_folder() {
+        let listed = "m8w.mlmodelc/model.mil 3 a\nm8w.mlmodelc/weights/weight.bin 9 b\n../x 1 c\n/abs 1 d\nbad\n";
+        let parts = super::apple_parts(listed);
+        assert_eq!(
+            parts.iter().map(|p| p.0).collect::<Vec<_>>(),
+            ["m8w.mlmodelc/model.mil", "m8w.mlmodelc/weights/weight.bin"]
+        );
+        assert_eq!(super::apple_asset(parts[1].0), "apple-m8w.mlmodelc.weights.weight.bin");
+    }
+
     /// A desktop takes its own platform's runtime, named as ONNX Runtime looks for it, and every shared part;
     /// stems wait for the runtime and m8w, the aligner for its letters and CPU part.
     #[test]

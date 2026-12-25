@@ -1,0 +1,24 @@
+name: Core ML
+# m8w converted for Core ML on a Mac, checked against ONNX Runtime and published to the release `apple`.
+on:
+  push:
+    branches: [rust]
+    paths: [scripts/coreml/**, .github/workflows/coreml.yml]
+  workflow_dispatch:
+concurrency:
+  group: coreml
+permissions:
+  contents: write
+jobs:
+  m8w:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q torch coremltools onnx onnxruntime onnx2torch numpy
+      - run: python scripts/coreml/m8w.py --publish
+        env:
+          GH_TOKEN: ${{ github.token }}

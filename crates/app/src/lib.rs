@@ -326,6 +326,10 @@ impl Ui {
             #[cfg(any(windows, target_os = "linux"))]
             models::desktop();
         }
+        #[cfg(target_vendor = "apple")]
+        if state.settings.on(settings::Opt::Stems) {
+            models::apple();
+        }
         // The models this device and view use load behind the first frame, so the first song and button wait on none.
         djsugar_engine::preload::ahead();
         state.scan_at_launch();

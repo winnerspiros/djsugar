@@ -113,6 +113,8 @@ pub const GPU_PART: &str = "m8w.tflite";
 pub const NPU_PART: &str = "m8w.onnx";
 /// m8w for ONNX Runtime on a desktop, in full floats for every provider.
 pub const DESKTOP_PART: &str = "m8w.onnx";
+/// m8w for Core ML on Apple's devices: an fp16 ML program, compiled, for the Neural Engine where there is one.
+pub const APPLE_PART: &str = "m8w.mlmodelc";
 
 /// Where a model is tried, in turn: the NPU part first, its answers proven on the phone, then the GPU (whose Beat
 /// This! gave logits that were not numbers on a Snapdragon 8 Gen 2). The stems wait where neither is on hand.
@@ -144,16 +146,23 @@ pub(crate) enum Route {
     Npu,
     #[cfg(any(windows, target_os = "linux"))]
     Ort,
+    #[cfg(target_vendor = "apple")]
+    CoreMl,
 }
 
 impl Route {
-    #[cfg_attr(not(any(target_os = "android", windows, target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple")),
+        allow(dead_code)
+    )]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Route::Gpu => "the GPU",
             Route::Npu => "the NPU",
             #[cfg(any(windows, target_os = "linux"))]
             Route::Ort => "ONNX Runtime",
+            #[cfg(target_vendor = "apple")]
+            Route::CoreMl => "Core ML",
         }
     }
 }
@@ -175,6 +184,11 @@ pub fn set_desktop(dir: PathBuf) {
     set_parts(dir);
 }
 
+/// Runs m8w through Core ML with the [`APPLE_PART`] in `dir`, from the next track.
+pub fn set_apple(dir: PathBuf) {
+    set_parts(dir);
+}
+
 fn set_parts(dir: PathBuf) {
     let _ = PARTS.set(dir);
     // Loaded when a stems job first asks, not now: held from launch it kept 145 MB for a session that may make no
@@ -183,11 +197,11 @@ fn set_parts(dir: PathBuf) {
 }
 
 /// How long loaded m8w waits for the next stems job before letting its memory go.
-#[cfg_attr(not(any(target_os = "android", windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple")), allow(dead_code))]
 const KEPT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether m8w, last used `idle` ago and held elsewhere by `users` jobs, should let its memory go now.
-#[cfg_attr(not(any(target_os = "android", windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple")), allow(dead_code))]
 fn let_net_go(idle: std::time::Duration, users: usize) -> bool {
     users == 0 && idle >= KEPT
 }
@@ -207,6 +221,15 @@ fn found(dir: &Path) -> Vec<Route> {
     }
 }
 
+#[cfg(target_vendor = "apple")]
+fn found(dir: &Path) -> Vec<Route> {
+    if dir.join(APPLE_PART).is_dir() {
+        vec![Route::CoreMl]
+    } else {
+        Vec::new()
+    }
+}
+
 /// m8w through ONNX Runtime on the first provider of this desktop that takes it.
 #[cfg(any(windows, target_os = "linux"))]
 fn open_ort(dir: &Path) -> Result<(djsugar_infer::ortgpu::Part, &'static str), String> {
@@ -215,7 +238,7 @@ fn open_ort(dir: &Path) -> Result<(djsugar_infer::ortgpu::Part, &'static str), S
 }
 
 /// None until m8w is asked for with its parts on hand; then loading, loaded or refused.
-#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+#[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
 enum State {
     Loading,
     Ready(Arc<Net>),
@@ -224,9 +247,9 @@ enum State {
     #[cfg(target_os = "android")]
     Waiting,
 }
-#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+#[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
 static NET: Mutex<Option<State>> = Mutex::new(None);
-#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+#[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
 static USED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 /// Why m8w last waited for the GPU, so the wait is logged once rather than with every stems job.
@@ -257,7 +280,7 @@ pub(crate) fn let_go_npu(_idle: std::time::Duration) -> bool {
 
 /// m8w on this device's NPU, GPU or desktop runtime, once its parts are on hand and it loaded; None before,
 /// where every route refused it, or once it failed (the stems then wait for the app or the system to change).
-#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+#[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
 pub(crate) fn net() -> Option<Arc<Net>> {
     use std::sync::atomic::Ordering::Relaxed;
     let lock = || NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -341,6 +364,11 @@ pub(crate) fn net() -> Option<Arc<Net>> {
             }
             #[cfg(any(windows, target_os = "linux"))]
             Route::Ort => open_ort(&dir).map(|(p, file)| (Core::Ort(p), file)),
+            #[cfg(target_vendor = "apple")]
+            Route::CoreMl => {
+                djsugar_infer::coreml::Model::open(&dir.join(APPLE_PART), djsugar_infer::coreml::Units::All)
+                    .map(|m| (Core::CoreMl(m), APPLE_PART))
+            }
             #[allow(unreachable_patterns)]
             _ => Err("not on this device".to_owned()),
         };
@@ -385,7 +413,7 @@ pub(crate) fn net() -> Option<Arc<Net>> {
 }
 
 /// m8w loaded on one chip.
-#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+#[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
 enum Core {
     #[cfg(target_os = "android")]
     Gpu(djsugar_infer::litert::Gpu),
@@ -393,9 +421,11 @@ enum Core {
     Npu(djsugar_asr::npu::Part),
     #[cfg(any(windows, target_os = "linux"))]
     Ort(djsugar_infer::ortgpu::Part),
+    #[cfg(target_vendor = "apple")]
+    CoreMl(djsugar_infer::coreml::Model),
 }
 
-#[cfg(any(target_os = "android", windows, target_os = "linux"))]
+#[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
 impl Core {
     /// The masks for one piece's spectrogram.
     fn masks(&self, x: &[f32]) -> Result<Vec<f32>, String> {
@@ -407,6 +437,8 @@ impl Core {
             Core::Npu(p) => p.run_named(&[("x", &shape, x)])?,
             #[cfg(any(windows, target_os = "linux"))]
             Core::Ort(p) => p.run_named(&[("x", &shape, x)])?,
+            #[cfg(target_vendor = "apple")]
+            Core::CoreMl(m) => djsugar_infer::Session::run(m, &[(&shape, x)])?,
         };
         outs.into_iter().next().ok_or_else(|| "no output".to_owned())
     }
@@ -429,15 +461,17 @@ impl Core {
             Core::Npu(_) => Route::Npu.name(),
             #[cfg(any(windows, target_os = "linux"))]
             Core::Ort(p) => p.provider().name(),
+            #[cfg(target_vendor = "apple")]
+            Core::CoreMl(_) => Route::CoreMl.name(),
         }
     }
 }
 
 /// m8w loaded, for the stems of every track while it is kept.
 pub(crate) struct Net {
-    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
+    #[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
     core: Core,
-    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
+    #[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
     _loaded: crate::held::Loaded,
     /// Set once a piece failed: the track's stems stop there, and m8w is not loaded again this run.
     failed: std::sync::atomic::AtomicBool,
@@ -445,12 +479,12 @@ pub(crate) struct Net {
 
 impl Net {
     /// Where it runs, for the log.
-    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
+    #[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
     fn chip(&self) -> &'static str {
         self.core.chip()
     }
 
-    #[cfg(not(any(target_os = "android", windows, target_os = "linux")))]
+    #[cfg(not(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple")))]
     fn chip(&self) -> &'static str {
         "nothing"
     }
@@ -458,7 +492,7 @@ impl Net {
 
 /// A piece tried once more where it fails; masks that are not numbers give m8w up on this chip for good.
 impl Masks for Net {
-    #[cfg(any(target_os = "android", windows, target_os = "linux"))]
+    #[cfg(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple"))]
     fn masks(&self, x: &[f32]) -> Result<Vec<f32>, String> {
         let chip = self.chip();
         let mut tries = 0;
@@ -499,7 +533,7 @@ impl Masks for Net {
         }
     }
 
-    #[cfg(not(any(target_os = "android", windows, target_os = "linux")))]
+    #[cfg(not(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple")))]
     fn masks(&self, _: &[f32]) -> Result<Vec<f32>, String> {
         Err("no stems model on this device".to_owned())
     }
@@ -518,8 +552,8 @@ pub(crate) fn stems_in_chunks(
     djsugar_separation::pieces::in_chunks(&M8w::new(net), len, read, from, chunk, lead, ready)
 }
 
-/// Apple's devices have no m8w part yet: their stems wait.
-#[cfg(not(any(target_os = "android", windows, target_os = "linux")))]
+/// A system with no m8w part: its stems wait.
+#[cfg(not(any(target_os = "android", windows, target_os = "linux", target_vendor = "apple")))]
 pub(crate) fn net() -> Option<Arc<Net>> {
     None
 }
