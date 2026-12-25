@@ -284,11 +284,13 @@ pub fn set_npu(dir: std::path::PathBuf) {
     }
     if NPU.set(dir).is_ok() {
         // In the DJ view it loads at once while nothing plays, so a song loaded by hand finds it ready. The player
-        // page has its beats only for song maps, after a song has played: there it loads once the first song
-        // plays steadily, and costs the opening nothing.
+        // page wants beats only for a song with none kept, so there it loads when first asked.
         std::thread::spawn(|| {
             std::thread::sleep(crate::background::PAGE_KNOWN);
-            if crate::background::player() || crate::background::playing() {
+            if crate::background::player() {
+                return;
+            }
+            if crate::background::playing() {
                 crate::background::wait_for_first_song("beats: loading Beat This! onto the NPU");
             } else {
                 crate::note("beats: loading Beat This! onto the NPU now, the DJ view up and nothing playing");
