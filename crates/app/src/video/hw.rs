@@ -10,6 +10,18 @@ pub struct Can {
     pub codec: VideoCodec,
     pub w: u32,
     pub h: u32,
+    /// Frames a second it keeps up with at its biggest size (no system tells this; see [`pace`]).
+    pub fps: u32,
+}
+
+/// What a hardware decoder plays at 4K: AV1 and VP9 decoders came with 4K60 from the start; H.264 ones mostly
+/// stop at level 5.1, 4K at 30.
+#[cfg(any(windows, target_os = "linux"))]
+fn pace(codec: VideoCodec) -> u32 {
+    match codec {
+        VideoCodec::Av1 | VideoCodec::Vp9 => 60,
+        VideoCodec::H264 => 30,
+    }
 }
 
 impl Can {
@@ -31,11 +43,6 @@ impl Hw {
     pub fn get(&self, codec: VideoCodec) -> Option<Can> {
         self.can.iter().copied().find(|c| c.codec == codec)
     }
-
-    /// Whether the hardware decodes 4K: lines of 2160 for some codec FFmpeg asks it for.
-    pub fn four_k(&self) -> bool {
-        self.can.iter().any(|c| c.fits(3840, 2160))
-    }
 }
 
 /// The hardware's decoders, asked once a run.
@@ -43,7 +50,8 @@ pub fn hw() -> &'static Hw {
     static HW: std::sync::OnceLock<Hw> = std::sync::OnceLock::new();
     HW.get_or_init(|| {
         let hw = Hw { path: PATH, can: probe() };
-        let each: Vec<String> = hw.can.iter().map(|c| format!("{:?} up to {}x{}", c.codec, c.w, c.h)).collect();
+        let each: Vec<String> =
+            hw.can.iter().map(|c| format!("{:?} up to {}x{}@{}", c.codec, c.w, c.h, c.fps)).collect();
         crate::log::note(&format!(
             "video hardware ({}): {}",
             hw.path,
@@ -51,6 +59,20 @@ pub fn hw() -> &'static Hw {
         ));
         hw
     })
+}
+
+/// The most lines Auto asks for with this hardware decoder: 2160 when it plays 4K at the pace the stream may
+/// come at (60 when 60 frames a second are let be fetched), else 1440 when it takes that, else 1080.
+pub fn lines(can: Option<Can>, sixty: bool) -> u32 {
+    let Some(c) = can else { return 1080 };
+    let pace = if sixty { 60 } else { 30 };
+    if c.fits(3840, 2160) && c.fps >= pace {
+        2160
+    } else if c.fits(2560, 1440) {
+        1440
+    } else {
+        1080
+    }
 }
 
 /// The FFmpeg codec name a stream says it is, as one of ours.
@@ -125,8 +147,9 @@ fn probe() -> Vec<Can> {
                 // SAFETY: the description lives on the stack for the call.
                 unsafe { video.GetVideoDecoderConfigCount(&desc) }.is_ok_and(|n| n > 0)
             };
-            let (w, h) = [(3840, 2160), (1920, 1080), (1280, 720)].into_iter().find(|&(w, h)| takes(w, h))?;
-            Some(Can { codec, w, h })
+            let sizes = [(3840, 2160), (2560, 1440), (1920, 1080), (1280, 720)];
+            let (w, h) = sizes.into_iter().find(|&(w, h)| takes(w, h))?;
+            Some(Can { codec, w, h, fps: pace(codec) })
         })
         .collect()
 }
@@ -227,7 +250,7 @@ mod va {
                 let told = attribs(dpy, profile, VLD, a.as_mut_ptr(), 2) == 0;
                 // Drivers that do not tell sizes are of a time when 4K decoding was common already.
                 let size = |v: u32| if told && v != NOT_SUPPORTED && v > 0 { v } else { 4096 };
-                can.push(Can { codec, w: size(a[0].value), h: size(a[1].value) });
+                can.push(Can { codec, w: size(a[0].value), h: size(a[1].value), fps: super::pace(codec) });
             }
             end(dpy);
             Some(can)
@@ -235,7 +258,7 @@ mod va {
     }
 }
 
-/// VideoToolbox says which codecs its hardware decodes; Apple's decoders all take 4K.
+/// VideoToolbox says which codecs its hardware decodes; Apple's decoders all take 4K at 60.
 #[cfg(target_os = "macos")]
 fn probe() -> Vec<Can> {
     #[link(name = "VideoToolbox", kind = "framework")]
@@ -247,7 +270,7 @@ fn probe() -> Vec<Can> {
         .into_iter()
         // SAFETY: takes a four-character code and returns a Boolean; no pointers.
         .filter(|(_, t)| unsafe { VTIsHardwareDecodeSupported(four(t)) } != 0)
-        .map(|(codec, _)| Can { codec, w: 4096, h: 2304 })
+        .map(|(codec, _)| Can { codec, w: 4096, h: 2304, fps: 60 })
         .collect()
 }
 
@@ -262,10 +285,19 @@ mod tests {
 
     #[test]
     fn sizes_fit_either_way_round() {
-        let c = Can { codec: VideoCodec::Vp9, w: 3840, h: 2160 };
+        let c = Can { codec: VideoCodec::Vp9, w: 3840, h: 2160, fps: 60 };
         assert!(c.fits(3840, 2160) && c.fits(2160, 3840) && c.fits(1920, 1080));
         assert!(!c.fits(4096, 2160));
-        assert!(Hw { path: "x", can: vec![c] }.four_k());
-        assert!(!Hw { path: "x", can: vec![Can { w: 1920, h: 1080, ..c }] }.four_k());
+    }
+
+    #[test]
+    fn lines_follow_size_and_pace() {
+        let c = |w, h, fps| Can { codec: VideoCodec::H264, w, h, fps };
+        assert_eq!(lines(Some(c(3840, 2160, 60)), true), 2160);
+        assert_eq!(lines(Some(c(3840, 2160, 30)), false), 2160);
+        assert_eq!(lines(Some(c(3840, 2160, 30)), true), 1440);
+        assert_eq!(lines(Some(c(2560, 1440, 30)), false), 1440);
+        assert_eq!(lines(Some(c(1920, 1080, 60)), true), 1080);
+        assert_eq!(lines(None, true), 1080);
     }
 }

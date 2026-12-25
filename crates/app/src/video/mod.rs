@@ -37,11 +37,11 @@ const START: f64 = 5.0;
 /// Lines of picture fetched first, to start at once, and then to keep.
 pub const QUICK: u32 = 360;
 pub const SHARP: u32 = 720;
-/// The most lines asked for on Auto: a phone's hardware plays its screen's 1080 and more; a desktop 2160 when its
-/// video hardware decodes 4K in the codec asked first, else 1080, what its software decoder plays smoothly.
+/// The most lines asked for on Auto: a phone's hardware plays its screen's 1080 and more; a desktop what its
+/// video hardware plays in the codec asked first ([`hw::lines`]), else 1080, what software plays smoothly.
 #[cfg(not(target_os = "android"))]
 fn auto_most() -> u32 {
-    if codecs::four_k() { 2160 } else { 1080 }
+    hw::lines(codecs::first_hardware(), ALLOW_60.load(std::sync::atomic::Ordering::Relaxed))
 }
 #[cfg(target_os = "android")]
 fn auto_most() -> u32 {

@@ -111,13 +111,12 @@ pub fn ranked() -> Vec<VideoCodec> {
         .clone()
 }
 
-/// Whether the decoder asked first is the hardware's and takes 4K, so Auto may ask for 2160 lines.
+/// The hardware's decoder for the codec asked first, if that one is the hardware's.
 #[cfg(not(target_os = "android"))]
-pub fn four_k() -> bool {
-    let first = ranked().first().copied();
-    first.is_some_and(|c| {
-        found().iter().any(|f| f.codec == c && f.hardware) && super::hw::hw().get(c).is_some_and(|h| h.fits(3840, 2160))
-    })
+pub fn first_hardware() -> Option<super::hw::Can> {
+    let first = ranked().first().copied()?;
+    found().iter().find(|f| f.codec == first && f.hardware)?;
+    super::hw::hw().get(first)
 }
 
 pub fn install() {
