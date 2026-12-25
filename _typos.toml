@@ -1,4 +1,6 @@
 [default.extend-words]
+# adb's wire command names.
+WRTE = "WRTE"
 aas = "aas"
 clen = "clen"
 flate = "flate"
