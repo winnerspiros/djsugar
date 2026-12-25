@@ -590,9 +590,9 @@ impl Ui {
             // Woken by the video, the page is drawn for each picture it brings, and at the gap only without one.
             let woken = if pace.video && pace.woken { ", besides each picture the video wakes it for" } else { "" };
             let kept = format!(
-                "{kept}drawn at most every {} ms for {paced_by}{woken} at heat level {}; ",
+                "{kept}drawn at most every {} ms for {paced_by}{woken}{}; ",
                 gap.as_millis(),
-                pace.heat
+                if pace.severe { " held by severe heat" } else { "" }
             );
             let callbacks = if calls > 0.0 {
                 format!(

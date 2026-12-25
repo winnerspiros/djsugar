@@ -43,12 +43,12 @@ const MOST: u32 = 1080;
 const MOST: u32 = 2160;
 /// The most lines the DJ lets be fetched (0: [`MOST`]) and whether 60 frames a second may be, from the settings.
 static CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static SMOOTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static ALLOW_60: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Sets what [`Videos::want`] may ask for at most.
 pub fn limit(lines: u32, smooth: bool) {
     CAP.store(lines, std::sync::atomic::Ordering::Relaxed);
-    SMOOTH.store(smooth, std::sync::atomic::Ordering::Relaxed);
+    ALLOW_60.store(smooth, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The most lines asked for now: the DJ's limit under [`MOST`], never under [`QUICK`].
@@ -254,7 +254,7 @@ impl Videos {
     /// frames a second suit it there, and why: asked for only while the phone is not hot.
     pub fn want(&mut self, lines: u32, why: &'static str, smooth: (bool, &'static str)) {
         let lines = lines.clamp(QUICK, most());
-        let smooth = if SMOOTH.load(std::sync::atomic::Ordering::Relaxed) { smooth } else { (false, "60 off") };
+        let smooth = if ALLOW_60.load(std::sync::atomic::Ordering::Relaxed) { smooth } else { (false, "60 off") };
         if self.want.0 != lines {
             crate::log::note(&format!("videos: {lines} lines wanted now, for {why}"));
         }
