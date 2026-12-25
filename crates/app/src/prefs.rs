@@ -97,7 +97,14 @@ pub fn app_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             Line::item(if cfg!(target_os = "android") { "Send the Log" } else { "Show the Log" }, Target::Open(4)),
             Line::item("Show the App's Files", Target::Open(2)),
             Line::Rule,
-            Line::item("About DJ Sugar", Target::Prefs(settings::ABOUT as u8)),
+            Line::item(
+                if crate::update::restart_waits() {
+                    "About DJ Sugar · Restart to Finish Update"
+                } else {
+                    "About DJ Sugar"
+                },
+                Target::Prefs(settings::ABOUT as u8),
+            ),
         ],
     };
     theme::submenu(p, s, r, top, screen, &sub);
@@ -368,7 +375,141 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         Row::Pads(..) => 58.0,
         Row::Route(_) => 56.0,
         Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) => 52.0,
+        Row::Updates => updates_h(&crate::update::now()),
     }
+}
+
+/// The update card's parts: the build's head, a found update's card, and its notes' lines.
+const HEAD_H: f32 = 70.0;
+const CARD_H: f32 = 60.0;
+const NOTE_H: f32 = 16.0;
+const GROUP_H: f32 = 30.0;
+
+fn card_h(i: &crate::update::Item) -> f32 {
+    let bar = if matches!(i.stage, crate::update::Stage::Getting(..)) { 12.0 } else { 0.0 };
+    CARD_H + i.notes.len().min(3) as f32 * NOTE_H + bar
+}
+
+fn updates_h(st: &crate::update::Status) -> f32 {
+    let mut h = HEAD_H + 12.0;
+    for tier in crate::update::pick::Tier::ALL {
+        let mine: Vec<_> = st.items.iter().filter(|i| i.tier == tier).collect();
+        if !mine.is_empty() {
+            h += GROUP_H + mine.iter().map(|i| card_h(i) + 8.0).sum::<f32>();
+        }
+    }
+    h
+}
+
+/// The About page's updates: this build and the last look with a button to look now; then what was found, by
+/// what it needs, each a card with its size, its changes, a bar while it comes, and what to do next.
+fn updates_row(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+    use crate::update::{Stage, pick, pick::Tier};
+    let st = crate::update::now();
+    let playing = s.telemetry.decks.iter().any(|d| d.playing);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let big = Style::new(16.0, Weight::Bold, theme::TEXT);
+    let small = small_style();
+    let label = Style::new(12.0, Weight::Semibold, theme::TEXT);
+    // The head: a sugar-pink edge down its left, the version large, the build and the last look under it.
+    let head = Rect::new(r.x, r.y + 6.0, r.w, HEAD_H - 6.0);
+    p.outlined(head.x, head.y, head.w, head.h, 10.0, theme::RAISED, 1.0, theme::BORDER);
+    p.rect(head.x, head.y + 10.0, 3.0, head.h - 20.0, 1.5, theme::ACCENT);
+    let version = format!("DJ Sugar {}", env!("CARGO_PKG_VERSION"));
+    let bw = 150.0;
+    p.text_in(head.x + 16.0, head.y + 26.0, head.w - bw - 32.0, big, &version);
+    let checked = match (st.looking, st.checked) {
+        (true, _) => "Looking for updates…".to_owned(),
+        (false, Some(t)) if st.items.is_empty() && st.error.is_none() => format!("Up to date · {}", pick::ago(now, t)),
+        (false, Some(t)) => format!("Looked {}", pick::ago(now, t)),
+        (false, None) => "Not looked yet".to_owned(),
+    };
+    let line = format!("Build {} · {checked}", crate::update::build());
+    p.text_in(head.x + 16.0, head.y + 46.0, head.w - bw - 32.0, small, &line);
+    let b = Rect::new(head.x + head.w - bw - 12.0, head.y + (head.h - 30.0) * 0.5, bw, 30.0);
+    let t = Target::Update(0);
+    let fill = if st.looking {
+        theme::CONTROL
+    } else if s.lit(t) {
+        theme::PRESSED
+    } else {
+        theme::ACCENT
+    };
+    p.rect(b.x, b.y, b.w, b.h, 15.0, fill);
+    theme::centred(p, b, label, if st.looking { "Looking…" } else { "Check for updates" });
+    if !st.looking {
+        hit(s, b, t);
+    }
+    let mut y = r.y + HEAD_H + 12.0;
+    if let Some(e) = &st.error {
+        p.text_in(r.x + 4.0, y - 2.0, r.w, Style::new(11.5, Weight::Regular, rgb(0xff6b6b)), e);
+    }
+    for tier in Tier::ALL {
+        let mine: Vec<_> = st.items.iter().filter(|i| i.tier == tier).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let (name, means) = tier.label();
+        let hs = Style::new(11.0, Weight::Bold, theme::ACCENT);
+        p.text(r.x + 4.0, y + 20.0, hs, name);
+        let nw = p.text_width(hs, name);
+        p.text_in(r.x + nw + 14.0, y + 20.0, r.w - nw - 14.0, small, means);
+        y += GROUP_H;
+        for item in mine {
+            let h = card_h(item);
+            p.outlined(r.x, y, r.w, h, 10.0, theme::CONTROL, 1.0, theme::BORDER);
+            let size = if item.size > 0 { pick::size(item.size) } else { String::new() };
+            let (cap, act): (String, Option<Target>) = match (&item.stage, tier) {
+                (Stage::Done, _) => ("Updated".into(), None),
+                (Stage::Getting(d, a), _) if *a > 0 => (format!("{}%", d * 100 / a), None),
+                (Stage::Getting(..), _) => ("Getting…".into(), None),
+                (Stage::Waiting(why), _) => {
+                    ((*why).into(), Some(Target::Update(2)).filter(|_| tier == Tier::Reinstall))
+                }
+                (Stage::Failed(_), Tier::Live) => ("Try again".into(), Some(Target::Update(0))),
+                (Stage::Ready, Tier::Restart) if playing => ("Restart when no deck plays".into(), None),
+                (Stage::Ready, Tier::Restart) => ("Restart to finish".into(), Some(Target::Update(1))),
+                (Stage::Found, Tier::Restart) => ("Get".into(), Some(Target::Update(0))),
+                (_, Tier::Reinstall) => match crate::update::way(item.file.is_some()) {
+                    pick::How::Manager(by) => (format!("Update in {by}"), None),
+                    pick::How::Page => ("Open the release".into(), Some(Target::Update(2))),
+                    _ if playing && item.stage == Stage::Ready => ("Install when no deck plays".into(), None),
+                    _ if item.stage == Stage::Ready => ("Install update".into(), Some(Target::Update(2))),
+                    _ => ("Download".into(), Some(Target::Update(2))),
+                },
+                (Stage::Failed(_), _) => ("Try again".into(), Some(Target::Update(0))),
+                _ => ("Comes by itself".into(), Some(Target::Update(0))),
+            };
+            let cw = (p.text_width(label, &cap) + 28.0).max(96.0);
+            let c = Rect::new(r.x + r.w - cw - 12.0, y + 14.0, cw, 28.0);
+            match act {
+                Some(t) => {
+                    p.rect(c.x, c.y, c.w, c.h, 14.0, if s.lit(t) { theme::PRESSED } else { theme::ACCENT });
+                    hit(s, c, t);
+                }
+                None if item.stage == Stage::Done => p.rect(c.x, c.y, c.w, c.h, 14.0, fade(rgb(0x30d158), 0x40)),
+                None => p.outlined(c.x, c.y, c.w, c.h, 14.0, theme::RAISED, 1.0, theme::BORDER),
+            }
+            theme::centred(p, c, label, &cap);
+            let tw = r.w - cw - 40.0;
+            p.text_in(r.x + 14.0, y + 26.0, tw, Style::new(14.0, Weight::Semibold, theme::TEXT), &item.name);
+            let why = if let Stage::Failed(e) = &item.stage { format!("{size} · {e}") } else { size };
+            p.text_in(r.x + 14.0, y + 44.0, tw, small, &why);
+            let mut ny = y + CARD_H - 2.0;
+            for n in item.notes.iter().take(3) {
+                p.text_in(r.x + 14.0, ny, r.w - 28.0, small, &format!("· {n}"));
+                ny += NOTE_H;
+            }
+            if let Stage::Getting(d, a) = item.stage {
+                let bar = Rect::new(r.x + 14.0, y + h - 14.0, r.w - 28.0, 4.0);
+                p.rect(bar.x, bar.y, bar.w, bar.h, 2.0, theme::RAISED);
+                let k = if a > 0 { (d as f32 / a as f32).min(1.0) } else { 0.1 };
+                p.rect(bar.x, bar.y, bar.w * k, bar.h, 2.0, theme::ACCENT);
+            }
+            y += h + 8.0;
+        }
+    }
+    y - r.y
 }
 
 /// A button on a row of its own.
@@ -595,6 +736,7 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
             52.0
         }
         Row::Rescan => button(p, s, r, Target::Rescan, "Look for new tracks"),
+        Row::Updates => updates_row(p, s, r),
         Row::Opt(o) => opt_row(p, s, r, *o, (title, small), narrow),
     }
 }

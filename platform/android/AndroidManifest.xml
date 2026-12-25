@@ -6,6 +6,8 @@
 
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="37" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -51,6 +53,14 @@
             android:name="app.djsugar.Playing"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- Puts a new build in or opens the app again, from its own process so the app's can end first. -->
+        <activity
+            android:name="app.djsugar.Update"
+            android:exported="false"
+            android:process=":up"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
             android:name="app.djsugar.PickFile"
             android:exported="false"

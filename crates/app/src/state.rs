@@ -206,6 +206,8 @@ pub enum Target {
     AppMenu,
     /// Opens settings at a page.
     Prefs(u8),
+    /// Updates: look now (0), open again to finish (1), install the new build (2).
+    Update(u8),
     PrefsClose,
     HubService(crate::hub::Service),
     Quit,
@@ -7076,6 +7078,23 @@ impl State {
             Target::AppMenu => {
                 self.app_menu = !self.app_menu;
                 self.submenu = None;
+            }
+            Target::Update(0) => crate::update::check(),
+            Target::Update(n) => {
+                // Nothing closes while a deck plays: the button says so rather than stop the music.
+                let playing = self.telemetry.decks.iter().any(|d| d.playing);
+                if playing {
+                    crate::update::fetch_now();
+                } else {
+                    let closes = if n == 1 {
+                        crate::update::relaunch()
+                    } else {
+                        crate::update::install() && crate::update::closes_to_install()
+                    };
+                    if closes {
+                        self.quit = true;
+                    }
+                }
             }
             Target::Prefs(n) => {
                 self.check_health();

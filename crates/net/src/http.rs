@@ -88,6 +88,70 @@ pub(crate) fn read(resp: std::result::Result<ureq::http::Response<ureq::Body>, u
     Ok((status, body))
 }
 
+/// Asks for `url` unless it is still what `etag` named: None when the server says so (304), else the body and its
+/// new ETag. GitHub's API counts a 304 against no limit.
+pub fn get_if(url: &str, etag: Option<&str>, headers: &[(&str, &str)]) -> Result<Option<(String, Option<String>)>> {
+    let mut req = agent().get(url);
+    if let Some(tag) = etag.filter(|t| !t.is_empty()) {
+        req = req.header("If-None-Match", tag);
+    }
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let mut resp = req.config().timeout_global(Some(SENDING)).build().call().map_err(net)?;
+    let status = resp.status().as_u16();
+    if status == 304 {
+        return Ok(None);
+    }
+    if status >= 400 {
+        return Err(Error::Status(status));
+    }
+    let tag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let body = resp.body_mut().with_config().limit(8 << 20).read_to_string().map_err(net)?;
+    Ok(Some((body, tag)))
+}
+
+/// Downloads `url` into `part` on one connection, going on from the bytes already there (a download broken off,
+/// even in an earlier run); a server that ignores the range starts it over. Its whole length when done.
+pub fn resume(url: &str, part: &Path, progress: crate::Progress<'_>) -> Result<u64> {
+    let had = std::fs::metadata(part).map_or(0, |m| m.len());
+    let mut req = agent().get(url);
+    if had > 0 {
+        req = req.header("Range", &format!("bytes={had}-"));
+    }
+    let timed = req.config().timeout_recv_response(Some(ANSWER)).timeout_recv_body(Some(Duration::from_secs(3600)));
+    let mut resp = timed.build().call().map_err(net)?;
+    let status = resp.status().as_u16();
+    if status == 416 {
+        return Ok(had);
+    }
+    if status >= 400 {
+        return Err(Error::Status(status));
+    }
+    let from = if status == 206 { had } else { 0 };
+    let total = whole_length(status, resp.headers()).unwrap_or(0);
+    let mut file = std::fs::OpenOptions::new().create(true).write(true).truncate(from == 0).open(part).map_err(net)?;
+    file.seek(SeekFrom::Start(from)).map_err(net)?;
+    let mut body = resp.body_mut().with_config().limit(u64::MAX).reader();
+    let (mut done, mut buf) = (from, vec![0u8; 1 << 16]);
+    loop {
+        let n = body.read(&mut buf).map_err(net)?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(net)?;
+        done += n as u64;
+        if !progress(done, total) {
+            return Err(Error::Network("stopped".into()));
+        }
+    }
+    file.sync_all().map_err(net)?;
+    if total > 0 && done < total {
+        return Err(Error::Network(format!("short: {done} of {total}")));
+    }
+    Ok(done)
+}
+
 /// Size of a file at `url`, from a one byte ranged request.
 pub fn length(url: &str, headers: &[(&str, &str)]) -> Result<Option<u64>> {
     let mut req = agent().get(url).header("Range", "bytes=0-0");

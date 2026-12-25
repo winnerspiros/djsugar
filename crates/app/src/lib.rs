@@ -93,6 +93,7 @@ mod theme;
 mod tilt;
 mod tour;
 mod trial;
+mod update;
 mod video;
 
 use sugar_ui::{Fonts, Painter};
@@ -322,6 +323,8 @@ impl Ui {
     fn start(&mut self) {
         let state = &mut self.state;
         models::ready();
+        state.settings.updates();
+        update::start();
         // Every system fetches its accelerated parts (Beat This!, the stems, the aligner, the restorer) alike.
         if state.settings.on(settings::Opt::LyricsByEar) || state.settings.on(settings::Opt::Stems) {
             #[cfg(target_os = "android")]

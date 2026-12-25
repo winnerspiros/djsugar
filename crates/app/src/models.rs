@@ -3,6 +3,77 @@
 
 const URL: &str = "https://github.com/winnerspiros/djsugar/releases/download/stem-models";
 
+#[cfg(target_os = "android")]
+const NPU: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu";
+
+/// Whether this device's parts are being fetched: one fetch at a time, the one at launch or an update's.
+static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn fetching() -> bool {
+    FETCHING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Fetches this device's parts anew: those whose list changed come in, each checked, and swap in for the next job.
+pub fn refresh() {
+    #[cfg(target_os = "android")]
+    npu();
+    #[cfg(any(windows, target_os = "linux"))]
+    desktop();
+    #[cfg(target_vendor = "apple")]
+    apple();
+}
+
+/// The parts this device runs that its release lists anew, by name and size: None when the list cannot be had.
+#[cfg(target_os = "android")]
+pub fn pending() -> Option<Vec<(String, u64)>> {
+    let v = parts(&soc());
+    let dir = djsugar_engine::cache::models_dir()?.join(format!("npu-{v}"));
+    let (listed, _) = sugar_net::http::get_if(&format!("{NPU}/npu-{v}.txt"), None, &[]).ok()??;
+    let size = |name: &str| std::fs::metadata(dir.join(name)).ok().map(|m| m.len());
+    let hash = |name: &str| std::fs::read_to_string(stamp(&dir, name)).ok();
+    let lines = fetch_order(&listed).0.into_iter().filter(|l| !current(l, size, hash));
+    let parts = lines.filter_map(|l| {
+        let [name, bytes, _] = l.split(' ').collect::<Vec<_>>()[..] else { return None };
+        let old = name.starts_with("scnet") || name.starts_with("stems.");
+        (!old).then(|| (name.to_owned(), bytes.parse().unwrap_or(0)))
+    });
+    Some(parts.collect())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn pending() -> Option<Vec<(String, u64)>> {
+    let dir = djsugar_engine::cache::models_dir()?.join("xplat");
+    let (listed, _) = sugar_net::http::get_if(&format!("{XPLAT}/xplat.txt"), None, &[]).ok()??;
+    let own = platform(cfg!(windows), std::env::consts::ARCH);
+    let whole = |n: &str, size: &str, hash: &str| {
+        std::fs::metadata(dir.join(n)).is_ok_and(|m| size.parse() == Ok(m.len()))
+            && std::fs::read_to_string(dir.join(format!("{n}.sha256"))).is_ok_and(|h| h == hash)
+    };
+    let parts = desktop_parts(&listed, &own).into_iter().filter(|p| !whole(p.1, p.2, p.3));
+    Some(parts.map(|p| (p.1.to_owned(), p.2.parse().unwrap_or(0))).collect())
+}
+
+#[cfg(target_vendor = "apple")]
+pub fn pending() -> Option<Vec<(String, u64)>> {
+    let dir = djsugar_engine::cache::models_dir()?.join("apple");
+    let mut listed = String::new();
+    for name in APPLE_LISTS {
+        listed += &sugar_net::http::get_if(&format!("{APPLE}/{name}"), None, &[]).ok()??.0;
+        listed.push('\n');
+    }
+    let whole = |n: &str, size: &str, hash: &str| {
+        std::fs::metadata(dir.join(n)).is_ok_and(|m| size.parse() == Ok(m.len()))
+            && std::fs::read_to_string(dir.join(format!("{}.sha256", n.replace('/', ".")))).is_ok_and(|h| h == hash)
+    };
+    let parts = apple_parts(&listed).into_iter().filter(|p| !whole(p.0, p.1, p.2));
+    Some(parts.map(|p| (p.0.to_owned(), p.1.parse().unwrap_or(0))).collect())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android", target_vendor = "apple")))]
+pub fn pending() -> Option<Vec<(String, u64)>> {
+    None
+}
+
 /// Removes the models the app no longer runs, quietly.
 pub fn ready() {
     std::thread::spawn(forget_retired);
@@ -164,7 +235,9 @@ fn set_restorer(dir: &std::path::Path) {
 /// Each file comes once, checked against the list's hash; a phone without a supported NPU gets the GPU's parts.
 #[cfg(target_os = "android")]
 pub fn npu() {
-    const NPU: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu";
+    if FETCHING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
     std::thread::spawn(|| {
         let got = (|| -> Result<std::path::PathBuf, String> {
             let v = parts(&soc());
@@ -271,6 +344,7 @@ pub fn npu() {
             Ok(_) => crate::log::note("the NPU parts are on hand"),
             Err(why) => crate::log::note(&format!("the NPU: {why}")),
         }
+        FETCHING.store(false, std::sync::atomic::Ordering::Release);
     });
 }
 
@@ -362,6 +436,9 @@ fn takes_gpu_parts(parts: &[(&str, &str, &str, &str)], dir: &std::path::Path) ->
 /// are never fetched; ONNX Runtime uses them where their owner put them in the folder.
 #[cfg(any(windows, target_os = "linux"))]
 pub fn desktop() {
+    if FETCHING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
     std::thread::spawn(|| {
         let got = (|| -> Result<(), String> {
             let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join("xplat");
@@ -438,6 +515,7 @@ pub fn desktop() {
             Ok(()) => crate::log::note("the desktop parts are on hand"),
             Err(why) => crate::log::note(&format!("the desktop parts: {why}")),
         }
+        FETCHING.store(false, std::sync::atomic::Ordering::Release);
     });
 }
 
@@ -490,6 +568,9 @@ fn apple_order(path: &str) -> u8 {
 /// hands each to the engine once every file of it is whole.
 #[cfg(target_vendor = "apple")]
 pub fn apple() {
+    if FETCHING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
     std::thread::spawn(|| {
         let got = (|| -> Result<(), String> {
             let dir = djsugar_engine::cache::models_dir().ok_or("no folder")?.join("apple");
@@ -581,6 +662,7 @@ pub fn apple() {
             Ok(()) => crate::log::note("the Apple parts are on hand"),
             Err(why) => crate::log::note(&format!("the Apple parts: {why}")),
         }
+        FETCHING.store(false, std::sync::atomic::Ordering::Release);
     });
 }
 

@@ -752,6 +752,8 @@ pub enum Row {
     Bind(char, &'static str),
     /// Puts every key back where it shipped.
     Unbind,
+    /// This build, the last look for updates, and what was found, by what each needs.
+    Updates,
 }
 
 pub const PAGES: [&str; 11] = [
@@ -956,7 +958,10 @@ pub fn page(
         }
         _ => vec![
             Row::Heading("DJ SUGAR"),
-            Row::Info("Version", env!("CARGO_PKG_VERSION").into()),
+            Row::Updates,
+            Row::Opt(Opt::AutoUpdate),
+            Row::Opt(Opt::UpdateData),
+            Row::Heading("THIS DEVICE"),
             Row::Opt(Opt::Log),
             Row::Info("Audio output", if rate > 0 { format!("{rate} Hz") } else { "Unavailable".into() }),
         ],
@@ -1157,12 +1162,19 @@ impl Settings {
         BPM_RANGE.store(s.get(Opt::BpmRange), std::sync::atomic::Ordering::Relaxed);
         s.ears();
         s.video();
+        s.updates();
         s
     }
 
     /// The lyrics finder working ahead of the decks reads these from the first song on.
     fn ears(&self) {
         crate::lyrics::ears(self.on(Opt::LyricsOnline), self.on(Opt::LyricsByEar));
+    }
+
+    /// The updater reads these: by itself, big downloads on mobile data, and whether models are used.
+    pub fn updates(&self) {
+        let models = self.on(Opt::Stems) || self.on(Opt::LyricsByEar);
+        crate::update::prefs(self.on(Opt::AutoUpdate), self.on(Opt::UpdateData), models);
     }
 
     /// The video fetcher reads its limits from these.
@@ -1196,6 +1208,9 @@ impl Settings {
         }
         if matches!(o, Opt::VideoLines | Opt::VideoSmooth) {
             self.video();
+        }
+        if matches!(o, Opt::AutoUpdate | Opt::UpdateData | Opt::Stems | Opt::LyricsByEar) {
+            self.updates();
         }
         self.save();
     }

@@ -500,6 +500,28 @@ jobs:
           cp out/djsugar-android/djsugar.apk djsugar-android.apk
           find out old \( -name '*.AppImage' -o -name '*.dmg' -o -name '*.exe' -o -name '*.ipa' \) -exec mv {} . \;
           files=(djsugar-android.apk *.AppImage *.dmg *.exe *.ipa)
+          # The changes since the last nightly head the notes (the app's About shows the first few), and
+          # djsugar-update.json lists each file's size, sha256 and what installing it takes, for the app and the site.
+          old=$(gh release view nightly -R "$R" --json targetCommitish -q .targetCommitish || true)
+          changes=""
+          if [ -n "$old" ] && [ "$old" != "$GITHUB_SHA" ]; then
+            changes=$(gh api "repos/$R/compare/$old...$GITHUB_SHA" -q '.commits[].commit.message | split("\n")[0]' | tail -n 20 | tac | sed 's/^/- /' || true)
+          fi
+          [ -z "$changes" ] || notes="$changes"$'\n\n'"$notes"
+          python3 - "$GITHUB_SHA" "${files[@]}" > djsugar-update.json <<'PY'
+          import hashlib, json, os, sys
+          tiers = {".apk": "reinstall", ".exe": "reinstall", ".dmg": "reinstall", ".AppImage": "restart", ".ipa": "page"}
+          out = []
+          for f in sys.argv[2:]:
+              h = hashlib.sha256()
+              with open(f, "rb") as r:
+                  for b in iter(lambda: r.read(1 << 20), b""):
+                      h.update(b)
+              tier = next((t for e, t in tiers.items() if f.endswith(e)), "reinstall")
+              out.append({"name": f, "size": os.path.getsize(f), "sha256": h.hexdigest(), "tier": tier})
+          print(json.dumps({"commit": sys.argv[1], "files": out}, indent=1))
+          PY
+          files+=(djsugar-update.json)
           gh release delete nightly -R "$R" -y --cleanup-tag || true
           gh release create nightly -R "$R" --target "$GITHUB_SHA" --prerelease \
             -t "Nightly ${GITHUB_SHA::7}" -n "$notes" "${files[@]}"
