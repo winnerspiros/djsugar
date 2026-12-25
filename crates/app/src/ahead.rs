@@ -20,6 +20,17 @@ pub const BUDGET: u64 = 30_000_000;
 /// Walking a line of 49 for links asked YouTube some 15 clients a song and held every tap behind them.
 pub const LINE_FRONTS: usize = 3;
 
+/// The battery's charge, 0 to 1, where the system tells it (Android's power supply, as BatteryManager reads it).
+pub fn battery() -> Option<f32> {
+    #[cfg(target_os = "android")]
+    {
+        let s = std::fs::read_to_string("/sys/class/power_supply/battery/capacity").ok()?;
+        s.trim().parse::<f32>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
+    }
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
 /// Songs Flow gets fully ready ahead of the one playing: decoded, analysed, profiled.
 pub const FLOW_DEPTH: usize = 3;
 

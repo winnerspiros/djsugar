@@ -3779,11 +3779,16 @@ impl State {
     /// ahead of its turn on background cores, one at a time, while the phone is cool; on any network.
     fn flow_ahead_step(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
+        // Flow wants the next song's stems from the moment it loads on the idle deck, right after the last mix.
+        let stems = self.settings.on(crate::settings::Opt::Stems) || self.flow_on();
+        if djsugar_engine::separation::on_load() != stems {
+            djsugar_engine::separation::set_on_load(stems);
+        }
         if !self.flow_on() || self.ahead_busy.load(Relaxed) {
             return;
         }
         let hot = djsugar_engine::background::heat_felt() >= 3 || djsugar_engine::background::held_for_heat();
-        if !crate::ahead::may_analyse(hot, None, djsugar_engine::background::charging()) {
+        if !crate::ahead::may_analyse(hot, crate::ahead::battery(), djsugar_engine::background::charging()) {
             return;
         }
         let hints: Vec<usize> = self.flow_ahead.iter().filter_map(|k| self.entry_by_key(k)).collect();
@@ -3809,6 +3814,11 @@ impl State {
                 .path()
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(|b| sugar_decode::bytes(b, entry.extension()).ok());
+            // Its words timed online or by ear, by the hub's own path for the song lined up next.
+            if let Some(p) = entry.path() {
+                let secs = t.as_ref().map_or(0.0, |t| t.frames.len() as f64 / f64::from(t.rate.max(1)));
+                crate::lyrics::ahead(p, &entry.artist, &entry.title, secs);
+            }
             if let Some(t) = t {
                 let job = Job::Ahead(key.clone());
                 let l = analyse(&t, entry, true, &job, ears, &tx, false, None);
@@ -3911,6 +3921,9 @@ impl State {
         self.flow_lyric_index(1 - live);
         let p = self.flow_choose(live, &a, &b, None, crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
+        if self.telemetry.decks[1 - live].stems == 0 {
+            crate::log::note(&format!("flow: {tb:?} planned before its stems are in; they are being made on its deck"));
+        }
         self.flow_plan = Some((pair.0, pair.1, p));
     }
 
