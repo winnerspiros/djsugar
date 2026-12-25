@@ -79,20 +79,20 @@ static CTC: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 
 /// Runs the CTC aligner with the parts in `dir` (its letters, a part for the CPU, one for the NPU where the
 /// phone has one, one for LiteRT's GPU delegate): the NPU's first, then the GPU's, then the CPU's.
+/// Loaded ahead by the view that shows words (see [`crate::preload`]), not here.
 pub fn set_ctc(dir: std::path::PathBuf) {
     let _ = CTC.set(dir);
-    preload();
 }
 
 /// Loads the CTC aligner ahead of the next song's words, on a low-priority thread, where none is kept or loading:
-/// LiteRT compiles it for the NPU or GPU (seconds), which mid-song stalled the screen. A Snapdragon's NPU context
-/// loads in a moment and is left to load when needed, not to crowd the NPU HTDemucs and Beat This! run on.
+/// LiteRT compiles it for the NPU or GPU (seconds), which mid-song stalled the screen; a Snapdragon's NPU context
+/// (MMS8, ~227 MB) loads too, after the stems and beats ahead of it (see [`crate::preload`]).
 pub fn preload() {
     static LOADING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     use std::sync::atomic::Ordering::Relaxed;
     let Some(dir) = CTC.get() else { return };
     let kept = CTC_LOADED.try_lock().map_or(true, |slot| slot.is_some());
-    if kept || dir.join(djsugar_infer::Kind::Qnn.file(djsugar_asr::ctc::NAME)).exists() || LOADING.swap(true, Relaxed) {
+    if kept || LOADING.swap(true, Relaxed) {
         return;
     }
     std::thread::spawn(|| {
