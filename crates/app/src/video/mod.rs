@@ -885,6 +885,14 @@ impl Videos {
         v
     }
 
+    /// Both videos during a mix, for the compositor: the decoder coming in, the one going out while it still has a
+    /// frame, and how much the mixer lets the incoming through (0 to 1). Allocates nothing.
+    pub fn pair(&self, painter: &Painter) -> (Option<usize>, Option<usize>, f32) {
+        let has = |i: usize| self.shown[i].is_some() && painter.videos[i].is_some();
+        let back = 1 - self.front;
+        (has(self.front).then_some(self.front), has(back).then_some(back), self.blend())
+    }
+
     /// Whether one video is fading in over another, which wants every frame the screen has.
     pub fn fading(&self) -> bool {
         self.shown[self.front].is_some() && self.framed[self.front] && self.blend() < 1.0

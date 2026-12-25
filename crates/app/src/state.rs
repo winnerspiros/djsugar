@@ -4055,11 +4055,16 @@ impl State {
     }
 
     /// The Flow status line under the player's chip: the next song, its technique and when; None with no plan.
-    pub fn flow_status(&self) -> Option<String> {
+    pub fn flow_status(&self, short: bool) -> Option<String> {
+        let name = |d: usize| self.decks[d].loaded.as_ref().map(|l| l.entry.title.to_string());
+        if let Some(run) = &self.flow {
+            return Some(crate::flow::feedback::status(&name(run.to)?, run.plan.kind.name(), 0.0, short));
+        }
         let live = self.listen_live()?;
         let (_, _, p) = self.flow_plan.as_ref()?;
-        let next = self.decks[1 - live].loaded.as_ref()?;
-        Some(crate::flow::feedback::status(&next.entry.title, p.kind.name(), p.out_at))
+        let rate = f64::from(self.decks[live].loaded.as_ref()?.rate.max(1));
+        let left = p.out_at - self.telemetry.decks[live].position / rate;
+        Some(crate::flow::feedback::status(&name(1 - live)?, p.kind.name(), left.max(0.5), short))
     }
 
     /// Whether a Flow transition has happened to be given a thumb.
@@ -11993,7 +11998,9 @@ impl State {
         // A song tapped and still loading: its video is hunted from the tap, not once the song plays.
         let loading = self.listen_start.map(|s| s.0).filter(|&d| self.decks[d].loading);
         let tapped = loading.and_then(|d| self.decks[d].asked.as_ref()).and_then(|e| song(e, 0));
-        let live = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref());
+        // From a mix's start the song coming in is the one shown, so its video fades in over the whole mix.
+        let mixing = self.auto.and_then(|a| a.fade).map(|(from, _, _)| 1 - from);
+        let live = mixing.or_else(|| self.listen_live()).and_then(|d| self.decks[d].loaded.as_ref());
         let now = live.and_then(|l| song(&l.entry, (l.frames as u64 / u64::from(l.rate.max(1))) as u32));
         let Some(now) = now.or_else(|| tapped.clone()) else {
             return Vec::new();

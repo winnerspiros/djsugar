@@ -337,8 +337,10 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         p.text(chip.x + 28.0, chip.y + 17.0, st, label);
     }
     touch(s, chip, Target::Cycle(Opt::ListenMix));
-    if !compact && way == usize::from(crate::settings::LISTEN_FLOW) {
-        flow_status(p, s, (x, chip.y + chip.h + 12.0, w), pal);
+    if way == usize::from(crate::settings::LISTEN_FLOW) {
+        // Compact, beside the chip in short; else under it in full.
+        let (sx, sy) = if compact { (chip.x + chip.w + 6.0, chip.y + 17.0) } else { (x, chip.y + chip.h + 12.0) };
+        flow_status(p, s, (sx, sy, x + w - sx), pal, compact);
     }
     // The transport, play large and white in the middle.
     let rad = if compact { 28.0 } else { 36.0 };
@@ -1706,11 +1708,11 @@ fn flow_hue(t: f32, n: f32) -> u32 {
 /// The Flow label drawn a letter at a time, each riding a small wave and its own colour. Where each letter
 /// starts is measured once per size; drawing takes no allocation.
 /// Flow's plan in a line under its chip, with a thumb up and down for the last transition: still, no motion.
-fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: Palette) {
+fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: Palette, short: bool) {
     let st = Style::new(10.5, Weight::Regular, SOFT);
-    let line = s.flow_status();
+    let line = s.flow_status(short);
     let thumbs = s.flow_rated();
-    let tw = line.as_ref().map_or(0.0, |l| p.text_width(st, l).min(w - 60.0));
+    let tw = line.as_ref().map_or(0.0, |l| p.text_width(st, l).min((w - 50.0).max(0.0)));
     let all = tw + if thumbs { 48.0 } else { 0.0 };
     let mut at = x + (w - all) * 0.5;
     if let Some(l) = &line {
@@ -1718,7 +1720,7 @@ fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: 
         at += tw + 10.0;
     }
     if thumbs {
-        for (up, m) in [(true, Mark::Check), (false, Mark::Close)] {
+        for (up, m) in [(true, Mark::ThumbUp), (false, Mark::ThumbDown)] {
             let r = Rect::new(at, y - 11.0, 18.0, 16.0);
             if s.pressed(Target::FlowThumb(up)) {
                 glass::film(p, r, 8.0, 0x24, 1.0);

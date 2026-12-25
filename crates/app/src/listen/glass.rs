@@ -191,6 +191,9 @@ pub fn tri(p: &mut Painter, c: [(f32, f32); 3], colour: u32) {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mark {
+    /// A thumb up and down, for the listener's word on Flow's last transition.
+    ThumbUp,
+    ThumbDown,
     Play,
     Pause,
     Next,
@@ -426,6 +429,14 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         Mark::Close => {
             stroke(p, at(-0.6, -0.6), at(0.6, 0.6), w, c);
             stroke(p, at(0.6, -0.6), at(-0.6, 0.6), w, c);
+        }
+        Mark::ThumbUp | Mark::ThumbDown => {
+            // A cuff, the closed hand beside it, and the thumb raised (or lowered) from its top.
+            let s = if m == Mark::ThumbUp { 1.0 } else { -1.0 };
+            let top = |y0: f32, h: f32| if s > 0.0 { cy + y0 * u } else { cy - (y0 + h) * u };
+            p.rect(cx - 0.95 * u, top(-0.05, 0.95), 0.38 * u, 0.95 * u, 0.1 * u, c);
+            p.rect(cx - 0.45 * u, top(-0.1, 1.0), 1.25 * u, 1.0 * u, 0.28 * u, c);
+            stroke(p, at(-0.25, -0.1 * s), at(0.05, -0.95 * s), w * 1.6, c);
         }
         Mark::Check => {
             stroke(p, at(-0.75, 0.05), at(-0.25, 0.6), w, c);

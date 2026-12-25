@@ -24,10 +24,15 @@ pub fn take() -> Vec<f32> {
     std::mem::take(&mut *GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
-/// The status line under the chip: the next song, how it comes in, and when on the playing song's clock.
-pub fn status(next: &str, technique: &str, at_secs: f64) -> String {
-    let s = at_secs.max(0.0) as u64;
-    format!("next: {next} - {technique} at {}:{:02}", s / 60, s % 60)
+/// The status line under the chip: the next song, how it comes in, and how long until; `short` leaves the song
+/// out for a narrow screen. Once the mix is under way it says so.
+pub fn status(next: &str, technique: &str, left_secs: f64, short: bool) -> String {
+    if left_secs <= 0.0 {
+        return if short { format!("{technique} now") } else { format!("mixing into {next} - {technique}") };
+    }
+    let s = left_secs.ceil() as u64;
+    let when = format!("in {}:{:02}", s / 60, s % 60);
+    if short { format!("{technique} {when}") } else { format!("next: {next} - {technique} {when}") }
 }
 
 /// What a deck about to be mixed in still lacks of being fully ready.
@@ -65,7 +70,8 @@ mod tests {
 
     #[test]
     fn status_and_missing_read_well() {
-        assert_eq!(status("Song", "long blend", 161.4), "next: Song - long blend at 2:41");
+        assert_eq!(status("Song", "long blend", 41.2, false), "next: Song - long blend in 0:42");
+        assert_eq!(status("Song", "drop cut", 0.0, true), "drop cut now");
         let r = Ready { decoded: true, key: true, ..Ready::default() };
         assert_eq!(r.missing(), vec!["beat grid", "stems", "timed lyrics", "structure", "perception"]);
     }
