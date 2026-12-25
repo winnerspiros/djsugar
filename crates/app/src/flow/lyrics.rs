@@ -85,7 +85,7 @@ pub struct Line {
     pub last_rhyme: Box<str>,
     /// The rhyme key is only a short ending (a vowel), so a match is weak.
     pub last_rhyme_weak: bool,
-    /// Line vector: hashed bag of words, or a sentence model's embedding set by [`Index::set_embedding`].
+    /// Line vector: hashed bag of words, or a sentence model's embedding once one runs.
     pub emb: Vec<f32>,
     /// How much the vocal stem is heard over the line, 0 to 1; None without stems.
     pub vocal: Option<f32>,
@@ -583,13 +583,6 @@ impl Index {
             theme: theme.into_iter().take(5).map(|t| t.0).collect(),
             grid: song.grid,
             words_timed: timed,
-        }
-    }
-
-    /// Puts a sentence model's vector (multilingual-e5-small or any) in a line's slot, in place of the hashed one.
-    pub fn set_embedding(&mut self, line: usize, emb: Vec<f32>) {
-        if let Some(l) = self.lines.get_mut(line) {
-            l.emb = emb;
         }
     }
 

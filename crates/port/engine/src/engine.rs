@@ -2640,13 +2640,13 @@ impl Engine {
 
     /// Takes new lanes, placing their beats on the clock asked for, and writes each lane's value for this block.
     fn apply_lanes(&mut self, frames: usize) {
-        use crate::automation::{LaneClock, LaneCommand};
+        use crate::automation::LaneClock;
         while let Some(cmd) = self.lanes.pop() {
-            match cmd {
-                LaneCommand::Lane { control, clock, points } => {
+            match (cmd.control, cmd.lane) {
+                (Some(control), Some((clock, points))) => {
                     let leader = self.leading_beat().0;
                     let deck = match clock {
-                        LaneClock::Deck(k) => self.decks.get(k).and_then(|d| {
+                        LaneClock::Deck(k) | LaneClock::DeckNow(k) => self.decks.get(k).and_then(|d| {
                             let t = d.track.as_ref().filter(|t| t.bpm > 0.0)?;
                             Some((d.effective_bpm(), t.beat_at(d.seconds())))
                         }),
@@ -2657,9 +2657,10 @@ impl Engine {
                         Some((bpm, beat)) if bpm > 0.0 => (bpm, beat),
                         _ => (leader.map_or(crate::automation::FALLBACK_BPM, |l| l.0).max(1.0), 0.0),
                     };
+                    let beat = if matches!(clock, LaneClock::DeckNow(_)) { 0.0 } else { beat };
                     self.lanes.add(control, &points, beat, 60.0 / bpm * self.sample_rate);
                 }
-                LaneCommand::LaneClear { control } => self.lanes.clear(control.as_ref()),
+                (control, _) => self.lanes.clear(control.as_ref()),
             }
         }
         self.lanes.run(frames);

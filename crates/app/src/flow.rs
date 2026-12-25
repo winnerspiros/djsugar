@@ -14,7 +14,7 @@ use sugar_analysis::{Grid, Key};
 
 #[allow(dead_code, reason = "the policy reads it next")]
 mod brain;
-mod lyrics;
+pub mod lyrics;
 mod priors;
 
 pub use brain::{Outcome, begun, outcome};
@@ -342,6 +342,74 @@ pub enum Act {
     /// A brake or a spinback over this many seconds.
     Brake(f32),
     Spin(f32),
+    Scratch(Scratch),
+}
+
+/// A scratch the engine plays on the first song: a technique of `techniques::NAMES`, over `beats`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scratch {
+    pub tech: u8,
+    pub from: ScratchFrom,
+    pub beats: f32,
+}
+
+/// What a scratch is played on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScratchFrom {
+    /// Where the first song is.
+    Here,
+    /// The first song's hot cue.
+    HotCue(u8),
+    /// A confirmed sung word of the first song, its start and end in seconds; the voice is heard alone.
+    Word(f64, f64),
+}
+
+/// What is known of the pair besides their auras: lyric indexes, catalogue tags, sound embeddings, the set
+/// planner's score for the next song and the first song's hot cue (seconds).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Known<'a> {
+    pub lyrics: [Option<&'a lyrics::Index>; 2],
+    pub rarity: Option<&'a lyrics::Rarity>,
+    pub tags: [&'a [meta::Tag]; 2],
+    pub embedding: [Option<&'a [f32]>; 2],
+    pub pick: Option<f32>,
+    pub cue: Option<(u8, f64)>,
+}
+
+/// Up to `most` (bar, value) breakpoints of `f` from bar `from` to `to`, placed where a straight line between
+/// them strays most, so steps stay sharp and long ramps take few points.
+pub fn lane(f: impl Fn(f64) -> f64, from: f64, to: f64, most: usize) -> Vec<(f64, f64)> {
+    const N: usize = 128;
+    let xs: Vec<f64> = (0..=N).map(|i| from + (to - from) * i as f64 / N as f64).collect();
+    let ys: Vec<f64> = xs.iter().map(|&x| f(x)).collect();
+    let mut keep = vec![0, N];
+    while keep.len() < most.max(2) {
+        let mut worst = (1e-3, None);
+        for w in keep.windows(2) {
+            let (i, j) = (w[0], w[1]);
+            for (k, &y) in ys.iter().enumerate().take(j).skip(i + 1) {
+                let t = (k - i) as f64 / (j - i) as f64;
+                let e = (ys[i] + (ys[j] - ys[i]) * t - y).abs();
+                if e > worst.0 {
+                    worst = (e, Some(k));
+                }
+            }
+        }
+        let Some(k) = worst.1 else { break };
+        let at = keep.partition_point(|&x| x < k);
+        keep.insert(at, k);
+    }
+    keep.into_iter().map(|k| (xs[k], ys[k])).collect()
+}
+
+/// The lyric moves between the pair's lyric indexes, none without both.
+fn lyric_moves(k: &Known) -> Vec<lyrics::Action> {
+    let [Some(x), Some(y)] = k.lyrics else { return Vec::new() };
+    let found = match k.rarity {
+        Some(r) => lyrics::links_with(x, y, r),
+        None => lyrics::links(x, y),
+    };
+    lyrics::lyric_actions(x, y, &found)
 }
 
 /// A mix of one song into the next. Times in each song's own seconds.
@@ -396,13 +464,14 @@ fn next(seed: &mut u64) -> f32 {
 }
 
 /// The plan for mixing `a` into `b`, chosen by the scorer among many candidates. `last` is the mix before.
-pub fn plan(a: &Aura, b: &Aura, last: Option<Kind>, seed: u64) -> Plan {
-    brain::choose(a, b, &brain::Ctx { last, at: None, lyric: &[] }, seed)
+pub fn plan(a: &Aura, b: &Aura, last: Option<Kind>, seed: u64, known: &Known) -> Plan {
+    let lyric = lyric_moves(known);
+    brain::choose(a, b, &brain::Ctx { last, at: None, lyric: &lyric, known }, seed)
 }
 
 /// A short plan for a song tapped or skipped to, from `at` seconds into `a`, from its next downbeat.
-pub fn quick(a: &Aura, b: &Aura, at: f64, last: Option<Kind>, seed: u64) -> Plan {
-    brain::choose(a, b, &brain::Ctx { last, at: Some(at), lyric: &[] }, seed)
+pub fn quick(a: &Aura, b: &Aura, at: f64, last: Option<Kind>, seed: u64, known: &Known) -> Plan {
+    brain::choose(a, b, &brain::Ctx { last, at: Some(at), lyric: &[], known }, seed)
 }
 
 /// The window, points, tempo and key of a mix of `kind`.
@@ -548,6 +617,16 @@ pub struct Run {
     pub sent: Option<Moves>,
     /// The plan's one-shot move was made.
     pub fired: bool,
+    /// The moves played as engine lanes, by [`laned`] bit, so the ticks leave them alone.
+    pub lanes: u8,
+}
+
+/// Bits of [`Run::lanes`].
+pub mod laned {
+    pub const FADE: u8 = 1;
+    pub const EQ: u8 = 2;
+    pub const STEMS: u8 = 4;
+    pub const FILTER: u8 = 8;
 }
 
 impl Run {
@@ -780,7 +859,7 @@ mod tests {
     fn a_big_tempo_jump_is_never_beat_matched() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(90.0, Edge::Beat, Edge::Beat, 0.0));
         for s in 1..20 {
-            let p = plan(&a, &b, None, s);
+            let p = plan(&a, &b, None, s, &Known::default());
             assert!(p.rate.iter().all(|r| r.abs() <= TEMPO_CAP), "{p:?}");
             let overlap = !p.kind.free() && !p.kind.cut();
             assert!(!overlap || p.kind.drums_only(), "{p:?}");
@@ -791,7 +870,7 @@ mod tests {
     fn two_singing_songs_never_sing_over_each_other() {
         let (a, b) = (song(124.0, Edge::Vocal, Edge::Vocal, 0.9), song(125.0, Edge::Vocal, Edge::Vocal, 0.9));
         for s in 1..20 {
-            let p = plan(&a, &b, None, s);
+            let p = plan(&a, &b, None, s, &Known::default());
             assert!(!p.double_vocal, "{p:?}");
             // Singing to its last bar: never cut.
             assert!(!p.kind.cut(), "{p:?}");
@@ -803,8 +882,8 @@ mod tests {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(126.0, Edge::Beat, Edge::Beat, 0.0));
         let mut kinds = Vec::new();
         for s in 1..30 {
-            let p = plan(&a, &b, None, s);
-            assert_eq!(p.kind, plan(&a, &b, None, s).kind);
+            let p = plan(&a, &b, None, s, &Known::default());
+            assert_eq!(p.kind, plan(&a, &b, None, s, &Known::default()).kind);
             kinds.push(p.kind);
         }
         kinds.dedup();
@@ -817,7 +896,7 @@ mod tests {
     fn mixes_fit_the_song_and_tempo_stays_in_bounds() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(128.0, Edge::Beat, Edge::Beat, 0.0));
         for s in 1..20 {
-            let p = plan(&a, &b, None, s);
+            let p = plan(&a, &b, None, s, &Known::default());
             assert!(p.out_at >= 0.0 && p.out_at + p.bars * a.bar <= a.length + 1e-6, "{p:?}");
             assert!(p.rate.iter().all(|r| r.abs() <= TEMPO_CAP));
             if p.rate != [0.0; 2] {
@@ -908,7 +987,7 @@ mod tests {
         a.grid = false;
         let b = song(124.0, Edge::Beat, Edge::Beat, 0.0);
         for s in 1..20 {
-            let p = plan(&a, &b, None, s);
+            let p = plan(&a, &b, None, s, &Known::default());
             assert!(p.kind.free(), "{p:?}");
             assert_eq!((p.rate, p.shift, p.looped), ([0.0; 2], 0, None));
         }
@@ -921,7 +1000,7 @@ mod tests {
     fn a_skip_gets_a_short_mix_on_the_next_downbeat() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(124.0, Edge::Beat, Edge::Beat, 0.0));
         for s in 1..20 {
-            let p = quick(&a, &b, 61.3, None, s);
+            let p = quick(&a, &b, 61.3, None, s, &Known::default());
             assert!((p.out_at - 62.0).abs() < 1e-9, "the next bar line, {}", p.out_at);
             assert!(p.bars <= 8.0, "{p:?}");
         }

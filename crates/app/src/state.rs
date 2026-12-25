@@ -2071,6 +2071,11 @@ pub struct State {
     flow_last: Option<crate::flow::Kind>,
     /// Flow's set planner: the seed, the owner's taste and what it learnt from his skips.
     flow_seq: crate::flow::sequence::State,
+    /// Each deck's lyric index for Flow, by the load it was built for, and how rare words are over them.
+    flow_lyrics: [Option<(u64, crate::flow::lyrics::Index)>; 2],
+    flow_rarity: crate::flow::lyrics::Rarity,
+    /// The set planner's pick for the next song, by its key, with its score.
+    flow_pick: Option<(String, f32)>,
     /// A tempo bend left by a mix called off, easing home per deck: the bend, the deck's own tempo then, since.
     flow_ease: [Option<(f64, f64, std::time::Instant)>; 2],
 }
@@ -2409,6 +2414,9 @@ impl State {
             grid_menu: None,
             meta: Vec::new(),
             flow_seq: Default::default(),
+            flow_lyrics: [None, None],
+            flow_rarity: Default::default(),
+            flow_pick: None,
             sort: (library::Column::Index, true),
             selected: None,
             analysis: Arc::default(),
@@ -3692,10 +3700,10 @@ impl State {
         let ahead: Vec<String> =
             picks.iter().filter(|p| p.prefetch).map(|p| format!("{} ({:.2})", p.key, p.score)).collect();
         crate::log::note(&format!("flow set: next {:?}, ahead {ahead:?}", picks.first().map(|p| &p.key)));
+        self.flow_pick = picks.first().map(|p| (p.key.clone(), p.score));
         self.entry_by_key(&picks.first()?.key)
     }
 
-    /// A deck's song as Flow hears it, from its analysis; None without a beat grid.
     /// The song structure of what a deck holds: sections, loops, sung bars and suggested cues.
     pub fn structure(&self, d: usize) -> Option<&crate::flow::structure::Structure> {
         self.decks.get(d)?.loaded.as_ref()?.structure.as_ref()
@@ -3740,8 +3748,13 @@ impl State {
         }
     }
 
+    /// A deck's song as Flow hears it, from its analysis; None without a beat grid.
     fn aura_of(&self, d: usize) -> Option<crate::flow::Aura> {
         let l = self.decks[d].loaded.as_ref()?;
+        // The catalogues' surest genre, once one is sure enough, picks the genre's priors.
+        let key = entry_key(&l.entry);
+        let tag = crate::flow::perceive::profile(self, &key).and_then(|p| p.tags().first());
+        let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
         // The vocal stem's levels, kept beside the song once its vocals were separated.
         let vocals = l.entry.path().and_then(djsugar_engine::vocals::cached);
         Some(crate::flow::aura(&crate::flow::Facts {
@@ -3753,7 +3766,7 @@ impl State {
             key: l.key,
             phrases: &l.phrases,
             lufs: l.level.map(|v| v.lufs),
-            genre: None,
+            genre,
             stems: self.telemetry.decks[d].stems > 0,
             vocals: vocals.as_deref(),
             vocal_rate: djsugar_engine::vocals::RATE,
@@ -3791,9 +3804,81 @@ impl State {
         let (ta, tb) = (title(live), title(1 - live));
         self.perceive(live, &a);
         self.perceive(1 - live, &b);
-        let p = crate::flow::plan(&a, &b, self.flow_last, crate::flow::seed(&ta, &tb));
+        self.flow_lyric_index(live);
+        self.flow_lyric_index(1 - live);
+        let p = self.flow_choose(live, &a, &b, None, crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
         self.flow_plan = Some((pair.0, pair.1, p));
+    }
+
+    /// Builds the lyric index of deck `d`'s song once a load, from its timed lyrics; none while it has none.
+    fn flow_lyric_index(&mut self, d: usize) {
+        let n = self.decks[d].load_number;
+        if self.flow_lyrics[d].as_ref().is_some_and(|(k, _)| *k == n) {
+            return;
+        }
+        let Some(l) = self.decks[d].loaded.as_ref() else { return };
+        if l.lyrics.lines.iter().all(|x| x.start.is_none()) {
+            return;
+        }
+        let path = l.entry.path();
+        let checked = path.is_some_and(|p| {
+            let kept = std::fs::read_to_string(p.with_extension("lrc")).unwrap_or_default();
+            kept.lines().take(20).any(|x| x.trim() == djsugar_engine::word_timing::CHECKED)
+        });
+        let levels = path.and_then(djsugar_engine::vocals::cached);
+        let vocal: Option<Vec<f32>> = levels.as_deref().map(|v| v.iter().map(|&x| f32::from(x) / 255.0).collect());
+        let index = crate::flow::lyrics::Index::build(&crate::flow::lyrics::Song {
+            title: &l.entry.title,
+            artist: &l.entry.artist,
+            lines: &l.lyrics.lines,
+            checked,
+            grid: l.grid,
+            phrases: &l.phrases,
+            vocal: vocal.as_deref().map(|v| (v, djsugar_engine::vocals::RATE)),
+        });
+        self.flow_rarity.add(&index);
+        self.flow_lyrics[d] = Some((n, index));
+    }
+
+    /// Flow's choice of mix out of deck `live`, with what is known of both songs: lyrics, tags, sound, the set
+    /// planner's pick and a hot cue to scratch; `at` asks for a short one from there.
+    fn flow_choose(
+        &self,
+        live: usize,
+        a: &crate::flow::Aura,
+        b: &crate::flow::Aura,
+        at: Option<f64>,
+        seed: u64,
+    ) -> crate::flow::Plan {
+        let next = 1 - live;
+        let key_a = self.decks[live].loaded.as_ref().map(|l| entry_key(&l.entry)).unwrap_or_default();
+        let key_b = self.decks[next].loaded.as_ref().map(|l| entry_key(&l.entry)).unwrap_or_default();
+        let pa = crate::flow::perceive::profile(self, &key_a);
+        let pb = crate::flow::perceive::profile(self, &key_b);
+        let index = |d: usize| {
+            let n = self.decks[d].load_number;
+            self.flow_lyrics[d].as_ref().filter(|(k, _)| *k == n).map(|(_, i)| i)
+        };
+        let cue = self.decks[live].loaded.as_ref().and_then(|l| {
+            let (n, f) = self.decks[live].cues.iter().enumerate().find_map(|(n, c)| c.map(|f| (n, f)))?;
+            Some((n as u8, f / f64::from(l.rate.max(1))))
+        });
+        let known = crate::flow::Known {
+            lyrics: [index(live), index(next)],
+            rarity: Some(&self.flow_rarity),
+            tags: [pa.map_or(&[][..], |p| p.tags()), pb.map_or(&[][..], |p| p.tags())],
+            embedding: [
+                pa.and_then(|p| p.embedding.as_ref()).map(|e| &e.values[..]),
+                pb.and_then(|p| p.embedding.as_ref()).map(|e| &e.values[..]),
+            ],
+            pick: self.flow_pick.as_ref().filter(|(k, _)| *k == key_b).map(|(_, s)| *s),
+            cue,
+        };
+        match at {
+            Some(at) => crate::flow::quick(a, b, at, self.flow_last, seed, &known),
+            None => crate::flow::plan(a, b, self.flow_last, seed, &known),
+        }
     }
 
     /// Plans a short mix out of the playing deck from where it is; false when Flow is off or a deck is empty.
@@ -3808,7 +3893,7 @@ impl State {
         let at = self.telemetry.decks[live].position / rate;
         // A skip or tap soon after a mix tells the scorer it went wrong.
         crate::flow::outcome(crate::flow::Outcome::Skip);
-        let p = crate::flow::quick(&a, &b, at, self.flow_last, crate::flow::seed(&ta, &tb));
+        let p = self.flow_choose(live, &a, &b, Some(at), crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
         self.flow_plan = Some((pair.0, pair.1, p));
@@ -3829,8 +3914,17 @@ impl State {
         self.send(Command::Seek(to, at));
         self.telemetry.decks[to].position = at;
         self.send(Command::KeyLock(to, true));
-        self.flow =
-            Some(crate::flow::Run { plan: p, from: live, to, start, bar: ob, at: into, sent: None, fired: false });
+        self.flow = Some(crate::flow::Run {
+            plan: p,
+            from: live,
+            to,
+            start,
+            bar: ob,
+            at: into,
+            sent: None,
+            fired: false,
+            lanes: 0,
+        });
         self.flow_last = Some(p.kind);
         crate::flow::begun(p.id);
         self.flow_plan = None;
@@ -3893,9 +3987,93 @@ impl State {
         beat / (1.0 + self.own_rate(d)) * f64::from(self.out_rate) / f64::from(l.rate)
     }
 
+    /// Sends the window's continuous moves (fader, EQ, stems, filter) as engine lanes from `bar` to the window's
+    /// end, played sample by sample; returns the [`crate::flow::laned`] bits taken, 0 where lanes cannot run.
+    fn flow_lanes(&self, run: &crate::flow::Run, bar: f64) -> u8 {
+        use crate::flow::laned;
+        use djsugar_engine::automation::{LaneClock, MAX_POINTS, Points, Shape};
+        if self.control.is_none() || bar >= run.plan.bars {
+            return 0;
+        }
+        let (from, to, plan) = (run.from, run.to, run.plan);
+        // Beats of the next song from now, which is the clock the window's bars are counted on.
+        let send = |group: &str, item: &str, f: &dyn Fn(&crate::flow::Moves) -> f64| {
+            let mut points = Points::new();
+            for (x, v) in crate::flow::lane(|x| f(&crate::flow::moves(&plan, x)), bar, plan.bars, MAX_POINTS) {
+                points.push((x - bar) * 4.0, v, Shape::Linear);
+            }
+            send_lane(group, item, LaneClock::DeckNow(to), points)
+        };
+        let mut bits = 0;
+        let dir = if from == 0 { 1.0 } else { -1.0 };
+        if send("[Master]", "crossfader", &|m| f64::from(-dir + 2.0 * dir * m.fade)) {
+            bits |= laned::FADE;
+        }
+        let mut eq = true;
+        for (i, d) in [from, to].into_iter().enumerate() {
+            let own = self.own_eq(d);
+            for (k, g) in own.into_iter().enumerate() {
+                let item = format!("parameter{}", k + 1);
+                eq &= send(&djsugar_engine::eq_group(d), &item, &|m| f64::from(g * m.eq[i][k]));
+            }
+        }
+        if eq {
+            bits |= laned::EQ;
+        }
+        let mut stems = true;
+        for (i, d) in [from, to].into_iter().enumerate() {
+            if self.telemetry.decks[d].stems > 0 {
+                for k in 0..4 {
+                    stems &= send(&djsugar_engine::stem_group(d, k), "volume", &|m| f64::from(m.stems[i][k]));
+                }
+            }
+        }
+        if stems {
+            bits |= laned::STEMS;
+        }
+        let own = self.decks[from].knobs[3] * 2.0 - 1.0;
+        let filter = |m: &crate::flow::Moves| f64::from(if m.filter > 0.0 { m.filter } else { own }) * 0.5 + 0.5;
+        if send(&djsugar_engine::quick_effect_group(from), "super1", &filter) {
+            bits |= laned::FILTER;
+        }
+        bits
+    }
+
+    /// Plays a planned scratch on deck `d`; one on a sung word has the voice alone for its length.
+    fn flow_scratch(&mut self, d: usize, s: crate::flow::Scratch) {
+        use djsugar_engine::automation::{LaneClock, Points, Shape};
+        use djsugar_engine::scratch::{Source, techniques};
+        let Some(&name) = techniques::NAMES.get(usize::from(s.tech)) else { return };
+        let Some(g) = techniques::by_name(name, 0.5, 0.5, 2, 2) else { return };
+        let (g, word) = match s.from {
+            crate::flow::ScratchFrom::Here => (g, false),
+            crate::flow::ScratchFrom::HotCue(n) => (g.on(Source::HotCue(usize::from(n))), false),
+            crate::flow::ScratchFrom::Word(start, end) => (g.on(Source::Word { start, end }), true),
+        };
+        // The gesture waits for the next beat: the other stems step out then and back after it.
+        let beats = f64::from(g.beats()) + 1.0;
+        if word && self.telemetry.decks[d].stems > 0 {
+            for k in 0..3 {
+                let mut p = Points::new();
+                p.push(1.0, 0.0, Shape::Step);
+                p.push(beats, 1.0, Shape::Step);
+                send_lane(&djsugar_engine::stem_group(d, k), "volume", LaneClock::DeckNow(d), p);
+            }
+        }
+        crate::log::note(&format!("flow: a {name} scratch on deck {} ({:?})", d + 1, s.from));
+        if let Some(c) = &self.control {
+            c.scratch_gesture(d, g);
+        }
+    }
+
     /// Hands back what a Flow mix touched; `all` also gives both songs their own key, and their own tempo, eased
     /// over a few seconds from any bend the mix left (a mix called off) so no song jumps in speed.
     fn flow_restore(&mut self, run: &crate::flow::Run, all: bool) {
+        if run.lanes != 0 {
+            for (group, item) in flow_lane_keys(run) {
+                clear_lane(Some((&group, item)));
+            }
+        }
         for d in [run.from, run.to] {
             self.send(Command::Eq(d, self.own_eq(d)));
             if self.telemetry.decks[d].stems > 0 {
@@ -3982,14 +4160,21 @@ impl State {
         // Compared with what was last sent, not last tick, so slow ramps still arrive.
         let first = run.sent.is_none();
         let mut out = run.sent.unwrap_or(m);
+        if window && first {
+            run.lanes = self.flow_lanes(&run, bar);
+        }
+        let lanes = run.lanes;
+        let laned = |bit: u8| lanes & bit != 0;
         if window {
             for (i, d) in [from, to].into_iter().enumerate() {
-                if first || out.eq[i].iter().zip(m.eq[i]).any(|(x, y)| (x - y).abs() > 0.01) {
+                if laned(crate::flow::laned::EQ) {
+                    out.eq[i] = m.eq[i];
+                } else if first || out.eq[i].iter().zip(m.eq[i]).any(|(x, y)| (x - y).abs() > 0.01) {
                     let own = self.own_eq(d);
                     self.send(Command::Eq(d, [0, 1, 2].map(|k| own[k] * m.eq[i][k])));
                     out.eq[i] = m.eq[i];
                 }
-                if self.telemetry.decks[d].stems > 0 {
+                if self.telemetry.decks[d].stems > 0 && !laned(crate::flow::laned::STEMS) {
                     for k in 0..4 {
                         // Levels, not mutes: the engine glides each change over a block, so a stem fades.
                         let (x, y) = (out.stems[i][k], m.stems[i][k]);
@@ -4000,7 +4185,9 @@ impl State {
                     }
                 }
             }
-            if first || (out.filter - m.filter).abs() > 0.01 || (out.filter != m.filter && m.filter == 0.0) {
+            if laned(crate::flow::laned::FILTER) {
+                out.filter = m.filter;
+            } else if first || (out.filter - m.filter).abs() > 0.01 || (out.filter != m.filter && m.filter == 0.0) {
                 let own = self.decks[from].knobs[3] * 2.0 - 1.0;
                 self.send(Command::Filter(from, if m.filter > 0.0 { m.filter } else { own }));
                 out.filter = m.filter;
@@ -4010,10 +4197,11 @@ impl State {
                 out.echo = m.echo;
             }
             if let Some((_, act)) = run.plan.trigger.filter(|&(at, _)| !run.fired && bar >= at) {
-                self.send(match act {
-                    crate::flow::Act::Brake(s) => Command::Brake(from, s),
-                    crate::flow::Act::Spin(s) => Command::Spin(from, s),
-                });
+                match act {
+                    crate::flow::Act::Brake(s) => self.send(Command::Brake(from, s)),
+                    crate::flow::Act::Spin(s) => self.send(Command::Spin(from, s)),
+                    crate::flow::Act::Scratch(s) => self.flow_scratch(from, s),
+                }
                 run.fired = true;
             }
             if (out.roll - m.roll).abs() > 1e-6 {
@@ -4153,7 +4341,12 @@ impl State {
                 let bar = run.bars_at(pos);
                 t = (bar / run.plan.bars).clamp(0.0, 1.0) as f32;
                 let fade = crate::flow::moves(&run.plan, bar).fade;
-                self.crossfade(-dir + 2.0 * dir * fade);
+                if run.lanes & crate::flow::laned::FADE != 0 {
+                    // The engine moves the fader on its lane: only the picture follows.
+                    self.crossfader = (-dir + 2.0 * dir * fade).clamp(-1.0, 1.0);
+                } else {
+                    self.crossfade(-dir + 2.0 * dir * fade);
+                }
                 if t >= 1.0 {
                     self.crossfade(dir);
                 }
@@ -16111,6 +16304,17 @@ pub fn send_lane(
     points: djsugar_engine::automation::Points,
 ) -> bool {
     djsugar_engine::automation::send_lane(group, item, clock, points)
+}
+
+/// The controls a Flow mix may play as lanes, for calling them off.
+fn flow_lane_keys(run: &crate::flow::Run) -> Vec<(String, &'static str)> {
+    let mut keys = vec![("[Master]".to_owned(), "crossfader")];
+    for d in [run.from, run.to] {
+        keys.extend(["parameter1", "parameter2", "parameter3"].map(|p| (djsugar_engine::eq_group(d), p)));
+        keys.extend((0..4).map(|k| (djsugar_engine::stem_group(d, k), "volume")));
+    }
+    keys.push((djsugar_engine::quick_effect_group(run.from), "super1"));
+    keys
 }
 
 /// Stops Flow's lane on `[group],item`, or all of them with `None`.

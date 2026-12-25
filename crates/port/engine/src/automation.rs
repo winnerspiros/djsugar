@@ -88,13 +88,14 @@ pub enum LaneClock {
     Master,
     /// Beats from now, at the leading tempo.
     Now,
+    /// Beats from now, at the deck's own tempo.
+    DeckNow(usize),
 }
 
-pub enum LaneCommand {
-    /// Replaces the control's lane.
-    Lane { control: ControlHandle, clock: LaneClock, points: Points },
-    /// Stops one lane, or every lane with `None`.
-    LaneClear { control: Option<ControlHandle> },
+/// A lane for the control, replacing its own; without one, stops the control's lane (every lane with no control).
+pub struct LaneCommand {
+    pub control: Option<ControlHandle>,
+    pub lane: Option<(LaneClock, Points)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -242,7 +243,7 @@ pub fn send_lane(group: &str, item: &str, clock: LaneClock, mut points: Points) 
     let (lo, hi) = control.range();
     points.clamp(lo, ceiling(group, item, hi));
     crate::output::wake();
-    s.tx.push(LaneCommand::Lane { control, clock, points }).is_ok()
+    s.tx.push(LaneCommand { control: Some(control), lane: Some((clock, points)) }).is_ok()
 }
 
 /// Stops the lane on `[group],item`, or every lane when `None`.
@@ -256,7 +257,7 @@ pub fn clear_lane(key: Option<(&str, &str)>) -> bool {
         },
         None => None,
     };
-    s.tx.push(LaneCommand::LaneClear { control }).is_ok()
+    s.tx.push(LaneCommand { control, lane: None }).is_ok()
 }
 
 #[cfg(test)]

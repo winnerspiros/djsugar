@@ -88,7 +88,7 @@ const STEMS_MAGIC: &[u8; 8] = b"ODJSTL01";
 pub fn stems_cached(path: &Path) -> Option<Vec<[u8; 4]>> {
     let data = fs::read(stems_file(path)?).ok()?;
     let body = data.strip_prefix(STEMS_MAGIC)?;
-    let levels: Vec<[u8; 4]> = body.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    let levels: Vec<[u8; 4]> = body.as_chunks::<4>().0.to_vec();
     (!levels.is_empty()).then_some(levels)
 }
 

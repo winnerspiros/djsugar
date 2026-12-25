@@ -719,6 +719,11 @@ impl Bridge {
         }
     }
 
+    /// Plays a scratch on deck `d`, read by the engine sample by sample on the deck's beat grid.
+    pub fn scratch_gesture(&self, d: usize, gesture: djsugar_engine::scratch::ScratchGesture) {
+        self.engine.scratch(d, gesture);
+    }
+
     pub fn send(&mut self, c: Command) -> bool {
         match c {
             Command::Load(..) => {}

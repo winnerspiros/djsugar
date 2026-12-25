@@ -6,8 +6,11 @@ use std::sync::{Mutex, OnceLock};
 
 use djsugar_engine::phrases::PhraseKind;
 
+use djsugar_engine::scratch::techniques;
+
 use super::lyrics::{Action, ActionKind};
-use super::{Aura, Curve, Kind, Plan, TEMPO_CAP, fit, gap, next, priors, shape, tempo_and_key};
+use super::tempo_and_key;
+use super::{Act, Aura, Curve, Kind, Known, Plan, Scratch, ScratchFrom, TEMPO_CAP, fit, gap, next, priors, shape};
 
 /// What a choice is made with besides the pair: the mix before, a skip's moment, the lyric moves found.
 pub struct Ctx<'a> {
@@ -15,9 +18,10 @@ pub struct Ctx<'a> {
     /// Seconds into the first song a skip or tap asks for a mix from its next downbeat.
     pub at: Option<f64>,
     pub lyric: &'a [Action],
+    pub known: &'a Known<'a>,
 }
 
-const NF: usize = 21;
+const NF: usize = 26;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
     "bias",
@@ -41,10 +45,19 @@ const NAMES: [&str; NF] = [
     "cut_prior",
     "shaky_grid",
     "rare",
+    "alike_blend",
+    "apart_cut",
+    "picked_long",
+    "lyric_theme",
+    "scratch",
 ];
 /// Starting weights: the research's priors (cookbook, genres, heard sets), not rules; learning moves them.
-const PRIOR: [f32; NF] =
-    [0.0, 0.6, -3.0, -1.2, -1.5, -0.6, 0.6, 0.5, 0.6, 1.5, -1.2, 0.5, 0.2, 0.2, -0.4, -0.2, 1.2, -0.8, 1.0, -0.8, -1.0];
+const PRIOR: [f32; NF] = [
+    0.0, 0.6, -3.0, -1.2, -1.5, -0.6, 0.6, 0.5, 0.6, 1.5, -1.2, 0.5, 0.2, 0.2, -0.4, -0.2, 1.2, -0.8, 1.0, -0.8, -1.0,
+    0.6, 0.5, 0.3, 0.4, 0.1,
+];
+/// How much the offline network's score counts beside the linear one.
+const NET_SHARE: f32 = 0.5;
 /// How sure the priors are, as a variance per weight: wide enough that mixes differ.
 const PRIOR_VAR: f32 = 0.04;
 /// Seconds after a mix within which a skip counts against it.
@@ -91,9 +104,14 @@ impl Brain {
     fn load() -> Self {
         let mut b = Self::default();
         let Some(dir) = crate::store::dir() else { return b };
-        // Weights trained offline (T9) start the model; the learned file then refines it.
-        for (file, learned) in [("flow_scorer.weights", false), ("flow_bandit.tsv", true)] {
-            let Ok(text) = std::fs::read_to_string(dir.join(file)) else { continue };
+        fetch_scorer();
+        // Weights trained offline start the model (the fetched file, then one kept by hand); the learned file
+        // then refines it.
+        let fetched = scorer_dir().map(|d| (d.join("flow_scorer.weights"), false));
+        let files =
+            fetched.into_iter().chain([(dir.join("flow_scorer.weights"), false), (dir.join("flow_bandit.tsv"), true)]);
+        for (file, learned) in files {
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
             for line in text.lines() {
                 let mut f = line.split('\t');
                 let (Some(name), Some(m)) = (f.next(), f.next().and_then(|v| v.parse::<f32>().ok())) else { continue };
@@ -103,9 +121,6 @@ impl Brain {
                     b.prec[i] = p.max(1e-3);
                 }
             }
-        }
-        if dir.join("flow_scorer.onnx").exists() {
-            crate::log::note("flow: flow_scorer.onnx is there; scoring stays linear until its runner lands");
         }
         b
     }
@@ -165,6 +180,151 @@ impl Brain {
     }
 }
 
+/// Where the offline scorer's files are kept once fetched from the `npu` release.
+fn scorer_dir() -> Option<std::path::PathBuf> {
+    Some(djsugar_engine::cache::models_dir()?.join("flow"))
+}
+
+const SCORER_URL: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu";
+
+/// Fetches the offline scorer's network and weights once, on a thread of its own; a release without them is fine.
+fn fetch_scorer() {
+    let Some(dir) = scorer_dir() else { return };
+    // Asked at most once a day while the release has none.
+    let tried = dir.join("flow_scorer.tried");
+    let recent = std::fs::metadata(&tried).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if cfg!(test) || dir.join("flow_scorer.onnx").exists() || recent.is_some_and(|e| e.as_secs() < 86_400) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("flow-scorer".into()).spawn(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(&tried, b"");
+        for name in ["flow_scorer.onnx", "flow_scorer.weights"] {
+            let part = dir.join(format!("{name}.part"));
+            let got = sugar_net::http::download(&format!("{SCORER_URL}/{name}"), &[], &part, None, 1, &|_, _| true);
+            match got {
+                Ok(_) => {
+                    let _ = std::fs::rename(&part, dir.join(name));
+                    crate::log::note(&format!("flow: {name} fetched"));
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_file(&part);
+                }
+            }
+        }
+    });
+}
+
+/// Inputs of the offline scorer (its FEATURES.md contract), one row per candidate.
+const NET_IN: usize = 18;
+
+/// The offline scorer on the CPU (rten reads the ONNX file); None without it or where it does not open.
+fn net() -> Option<&'static dyn djsugar_infer::Session> {
+    static NET: OnceLock<Option<Box<dyn djsugar_infer::Session>>> = OnceLock::new();
+    NET.get_or_init(|| {
+        let dirs = [scorer_dir(), crate::store::dir()];
+        let dir = dirs.into_iter().flatten().find(|d| d.join("flow_scorer.onnx").exists())?;
+        // rten tells the format by the contents, under its own name.
+        let named = dir.join(djsugar_infer::Kind::Rten.file("flow_scorer"));
+        if !named.exists() {
+            std::fs::copy(dir.join("flow_scorer.onnx"), &named).ok()?;
+        }
+        let backends: Vec<_> =
+            djsugar_infer::backends().into_iter().filter(|b| b.kind() == djsugar_infer::Kind::Rten).collect();
+        let spec = djsugar_infer::Spec { name: "flow_scorer".into(), inputs: vec![vec![1, NET_IN]] };
+        let check = |s: &dyn djsugar_infer::Session| {
+            let out = s.run(&[(&[1, NET_IN][..], &[0.0; NET_IN][..])])?;
+            if out.last().is_some_and(|o| o.len() == 2 && o[1].is_finite()) { Ok(()) } else { Err("no score".into()) }
+        };
+        match djsugar_infer::open(&spec, &dir, &backends, None, &check) {
+            Ok(o) => {
+                crate::log::note(&format!("flow: the offline scorer runs on {}", o.session.kind()));
+                Some(o.session)
+            }
+            Err(e) => {
+                crate::log::note(&format!("flow: flow_scorer.onnx would not open: {e}"));
+                None
+            }
+        }
+    })
+    .as_deref()
+}
+
+/// The 20 s before a plan's overlap on A and after its entry on B, read from the bars.
+fn window(s: &Aura, from: f64, to: f64) -> Vec<super::Bar> {
+    s.bars
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let t = s.first + *i as f64 * s.bar;
+            t >= from && t < to
+        })
+        .map(|(_, b)| *b)
+        .collect()
+}
+
+/// The scorer's inputs for a plan, in its contract's order. The contract reads spectra; here they are read
+/// from the bars' level, bass and brightness, so the spectral ones are only near theirs.
+fn net_input(a: &Aura, b: &Aura, p: &Plan) -> [f32; NET_IN] {
+    let wa = window(a, p.out_at - 20.0, p.out_at);
+    let wb = window(b, p.in_at, p.in_at + 20.0);
+    let med = |w: &[super::Bar], f: fn(&super::Bar) -> f32| {
+        let mut v: Vec<f32> = w.iter().map(f).collect();
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied().unwrap_or(0.5)
+    };
+    let spread = |w: &[super::Bar]| {
+        let mut v: Vec<f32> = w.iter().map(|b| b.energy).collect();
+        v.sort_by(f32::total_cmp);
+        let at = |q: f32| v.get(((v.len() as f32 - 1.0) * q).round().max(0.0) as usize).copied().unwrap_or(0.0);
+        (at(0.9) - at(0.1)) * 20.0
+    };
+    let tempo = if a.bpm > 0.0 && b.bpm > 0.0 {
+        [1.0, 2.0, 0.5].iter().map(|k| (b.bpm * k / a.bpm).log2().abs()).fold(f64::MAX, f64::min) as f32
+    } else {
+        1.0
+    };
+    let chroma = match crate::automix::key_steps(a.key, b.key) {
+        _ if a.key.is_none() || b.key.is_none() => 0.6,
+        s => 1.0 - s / 12.0,
+    };
+    let (la, lb) = (med(&wa, |x| x.energy) * 40.0, med(&wb, |x| x.energy) * 40.0);
+    let (ba, bb) = (med(&wa, |x| x.bass) * 10.0 - 5.0, med(&wb, |x| x.bass) * 10.0 - 5.0);
+    let (ha, hb) = (med(&wa, |x| x.bright) * 10.0 - 5.0, med(&wb, |x| x.bright) * 10.0 - 5.0);
+    let (ca, cb) = (10.0 + med(&wa, |x| x.bright) * 2.0, 10.0 + med(&wb, |x| x.bright) * 2.0);
+    [
+        tempo,
+        a.confidence.min(b.confidence) * 0.5,
+        chroma,
+        1.0 - chroma,
+        lb - la,
+        bb - ba,
+        0.0,
+        hb - ha,
+        cb - ca,
+        ((bb - ba).powi(2) + (hb - ha).powi(2)).sqrt() * 0.5,
+        0.0,
+        spread(&wb) - spread(&wa),
+        ba,
+        ha,
+        ca,
+        bb,
+        hb,
+        cb,
+    ]
+}
+
+/// The offline scorer's P(a real DJ's transition) for each plan, 0 for all without it.
+fn net_scores(a: &Aura, b: &Aura, plans: &[&Plan]) -> Vec<f32> {
+    let Some(net) = net() else { return vec![0.0; plans.len()] };
+    let rows: Vec<f32> = plans.iter().flat_map(|p| net_input(a, b, p)).collect();
+    let probs = net.run(&[(&[plans.len(), NET_IN][..], &rows[..])]).ok().and_then(|o| o.into_iter().last());
+    match probs {
+        Some(v) if v.len() == plans.len() * 2 => v.as_chunks::<2>().0.iter().map(|c| c[1]).collect(),
+        _ => vec![0.0; plans.len()],
+    }
+}
+
 fn brain() -> &'static Mutex<Brain> {
     static B: OnceLock<Mutex<Brain>> = OnceLock::new();
     B.get_or_init(|| Mutex::new(Brain::load()))
@@ -189,7 +349,15 @@ pub fn begun(id: u32) {
 /// How the mix under way, or the one just over, went.
 pub fn outcome(o: Outcome) {
     if let Ok(mut b) = brain().lock() {
+        thumbs(&mut b);
         b.judge(o);
+    }
+}
+
+/// The listener's thumbs on the last transition, given since last asked.
+fn thumbs(b: &mut Brain) {
+    for r in super::feedback::take() {
+        b.judge(Outcome::Thumbs(r > 0.0));
     }
 }
 
@@ -200,15 +368,22 @@ pub fn choose(a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> Plan {
 }
 
 fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> Plan {
+    thumbs(br);
     let w = br.sample(&mut seed);
+    let pair = Pair::of(ctx.known);
     let mut scored: Vec<(f32, Plan, Features)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
         .filter(|(p, _)| safe(a, b, p))
         .map(|(p, lyric)| {
-            let x = features(a, b, &p, ctx, &br.recent, lyric);
+            let x = features(a, b, &p, ctx, &pair, &br.recent, lyric);
             (w.iter().zip(&x).map(|(w, v)| w * v).sum(), p, x)
         })
         .collect();
+    let plans: Vec<&Plan> = scored.iter().map(|s| &s.1).collect();
+    let net = net_scores(a, b, &plans);
+    for (s, n) in scored.iter_mut().zip(net) {
+        s.0 += NET_SHARE * n;
+    }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     let Some(&(_, mut best, x)) = scored.first() else { return shape(a, b, Kind::Fade, &mut seed) };
     br.ids = br.ids.wrapping_add(1);
@@ -303,6 +478,15 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     for l in ctx.lyric {
         out.extend(lyric_plan(a, b, l, seed).map(|p| (p, l.conf)));
     }
+    // A few cuts each tried with a scratch on the way out.
+    let cuts: Vec<Plan> = out
+        .iter()
+        .filter(|(p, _)| matches!(p.kind, Kind::DropCut | Kind::PowerCut | Kind::EchoOut) && p.trigger.is_none())
+        .step_by(7)
+        .take(6)
+        .map(|(p, _)| *p)
+        .collect();
+    out.extend(scratches(a, ctx, &cuts, seed).into_iter().map(|p| (p, 0.0)));
     out
 }
 
@@ -337,7 +521,82 @@ fn on_line(s: &Aura, secs: f64) -> bool {
         || s.phrases.iter().any(|p| (p.start - secs).abs() < 0.05 || (s.phrase_end(p.start) - secs).abs() < 0.05)
 }
 
-fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, recent: &[Kind], lyric: f32) -> Features {
+/// What the pair shares, worked out once per choice: how alike their catalogue tags or sound embeddings are (None
+/// when neither is known), how close their lyrics' themes, and the set planner's score for the next song.
+struct Pair {
+    alike: Option<f32>,
+    theme: f32,
+    pick: f32,
+}
+
+impl Pair {
+    fn of(k: &Known) -> Self {
+        let [ta, tb] = k.tags;
+        let tags = (!ta.is_empty() && !tb.is_empty()).then(|| {
+            let shared: f32 = ta
+                .iter()
+                .filter_map(|x| {
+                    tb.iter().find(|y| y.name.eq_ignore_ascii_case(&x.name)).map(|y| x.confidence.min(y.confidence))
+                })
+                .sum();
+            shared.clamp(0.0, 1.0)
+        });
+        let sound = match k.embedding {
+            [Some(x), Some(y)] if x.len() == y.len() => {
+                Some(x.iter().zip(y).map(|(p, q)| p * q).sum::<f32>().clamp(0.0, 1.0))
+            }
+            _ => None,
+        };
+        let alike = match (tags, sound) {
+            (Some(t), Some(s)) => Some(t.max(s)),
+            (t, s) => t.or(s),
+        };
+        let theme = match k.lyrics {
+            [Some(x), Some(y)] => {
+                let (u, v) = (x.song_emb(), y.song_emb());
+                if u.len() == v.len() { u.iter().zip(&v).map(|(p, q)| p * q).sum::<f32>().clamp(0.0, 1.0) } else { 0.0 }
+            }
+            _ => 0.0,
+        };
+        Self { alike, theme, pick: k.pick.map_or(0.0, |p| p.tanh().max(0.0)) }
+    }
+}
+
+/// The scratches worth a try at the end of a cut: each on where the first song is, its hot cue, and a confirmed
+/// sung word (a hook's first), techniques drawn from the engine's list.
+fn scratches(a: &Aura, ctx: &Ctx, base: &[Plan], seed: &mut u64) -> Vec<Plan> {
+    let mut from = vec![ScratchFrom::Here];
+    if let Some((n, _)) = ctx.known.cue {
+        from.push(ScratchFrom::HotCue(n));
+    }
+    let words = ctx.known.lyrics[0].into_iter().flat_map(|i| &i.lines).filter(|l| l.role == super::lyrics::Role::Hook);
+    let word = words.flat_map(|l| &l.words).find(|w| w.conf >= 0.5 && (0.15..0.9).contains(&(w.t1 - w.t0)));
+    if let Some(w) = word {
+        from.push(ScratchFrom::Word(w.t0, w.t1));
+    }
+    let mut out = Vec::new();
+    for p in base {
+        for &f in &from {
+            let tech = ((next(seed) * techniques::NAMES.len() as f32) as usize).min(techniques::NAMES.len() - 1);
+            let Some(g) = techniques::by_name(techniques::NAMES[tech], 0.5, 0.5, 2, 2) else { continue };
+            let beats = g.beats();
+            if !(0.5..=8.0).contains(&beats) {
+                continue;
+            }
+            let mut q = *p;
+            let at = (q.bars - f64::from(beats) / 4.0).max(0.0);
+            q.trigger = Some((at, Act::Scratch(Scratch { tech: tech as u8, from: f, beats })));
+            // Never over the first song's singing, unless the scratch is of its voice.
+            let sung = a.vocals(q.out_at + at * a.bar, f64::from(beats) / 4.0).0 > 0.5;
+            if !sung || matches!(f, ScratchFrom::Word(..)) {
+                out.push(q);
+            }
+        }
+    }
+    out
+}
+
+fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind], lyric: f32) -> Features {
     let k = p.kind;
     let matched = !k.free() && !k.cut();
     let g = gap(a.bpm, b.bpm);
@@ -400,6 +659,17 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, recent: &[Kind], lyric: f32
         if k.cut() { cut_prior * 3.0 } else { 0.0 },
         if matched { 1.0 - conf } else { 0.0 },
         f32::from(u8::from(matches!(k, Kind::Brake | Kind::Spinback | Kind::PowerCut))),
+        pair.alike.map_or(0.0, |s| {
+            s * f32::from(u8::from(matches!(
+                k,
+                Kind::LongBlend | Kind::VocalHandoff | Kind::LoopBridge | Kind::DrumBridge
+            )))
+        }),
+        pair.alike
+            .map_or(0.0, |s| (1.0 - s) * f32::from(u8::from(k.cut() || matches!(k, Kind::FilterExit | Kind::EchoOut)))),
+        if matched { pair.pick * (p.bars as f32 / 32.0).min(1.0) } else { 0.0 },
+        pair.theme * f32::from(u8::from(k == Kind::VocalHandoff || p.double_vocal)),
+        if matches!(p.trigger, Some((_, Act::Scratch(_)))) { super::BOLDNESS } else { 0.0 },
     ]
 }
 

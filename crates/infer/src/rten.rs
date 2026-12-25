@@ -49,9 +49,10 @@ impl Session for RtenSession {
             })
             .collect::<Result<Vec<_>, String>>()?;
         let out = self.0.run(values, self.0.output_ids(), None).map_err(|e| e.to_string())?;
-        out.into_iter()
-            .map(|v| v.into_tensor::<f32>().map(|t| t.into_data()).ok_or_else(|| "an output is not f32".to_owned()))
-            .collect()
+        // An output of another type (a classifier's int64 label) comes back empty; the float ones are read.
+        let floats: Vec<Vec<f32>> =
+            out.into_iter().map(|v| v.into_tensor::<f32>().map(|t| t.into_data()).unwrap_or_default()).collect();
+        if floats.iter().all(Vec::is_empty) { Err("no output is f32".to_owned()) } else { Ok(floats) }
     }
 
     fn kind(&self) -> Kind {
