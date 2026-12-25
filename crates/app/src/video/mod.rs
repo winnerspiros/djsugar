@@ -448,6 +448,24 @@ impl Videos {
                     ));
                     continue;
                 }
+                // The same picture again (as a turn to 60 frames a second where only 30 are offered gets) is
+                // kept as it plays: reopened, it would only start over.
+                let same = |new: &Got, old: &Got| match (&new.stream, &old.stream) {
+                    (Some(n), Some(o)) => n.size() == o.size() && n.lines() == o.lines(),
+                    (None, None) => new.file == old.file,
+                    _ => false,
+                };
+                if let (Some(new), Some(old)) = (&got, &k.got)
+                    && same(new, old)
+                {
+                    k.smaller = false;
+                    crate::log::note(&format!(
+                        "video for {}: the picture asked for is the one shown, {} bytes, not opened again",
+                        k.key,
+                        new.stream.as_deref().map_or(0, stream::Stream::size)
+                    ));
+                    continue;
+                }
                 if let (Some(new), Some(old)) = (&got, &k.got)
                     && !std::mem::take(&mut k.smaller)
                     && !sharper(new, old)
