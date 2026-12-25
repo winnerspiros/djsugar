@@ -30,7 +30,7 @@ pub enum Stage {
     Ready,
     /// In, nothing more to do.
     Done,
-    /// Held back, and why (Wi-Fi, heat, battery).
+    /// Held back, and why (heat, battery).
     Waiting(&'static str),
     Failed(String),
 }
@@ -56,7 +56,6 @@ pub struct Status {
 
 static STATUS: Mutex<Status> = Mutex::new(Status { checked: None, looking: false, error: None, items: Vec::new() });
 static AUTO: AtomicBool = AtomicBool::new(true);
-static DATA: AtomicBool = AtomicBool::new(false);
 static MODELS: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -84,10 +83,9 @@ fn folder() -> Option<PathBuf> {
     Some(d)
 }
 
-/// The settings that steer updates: by themselves, big ones on mobile data, and whether models are used at all.
-pub fn prefs(auto: bool, data: bool, models: bool) {
+/// The settings that steer updates: auto update, and whether models are used at all.
+pub fn prefs(auto: bool, models: bool) {
     AUTO.store(auto, Ordering::Relaxed);
-    DATA.store(data, Ordering::Relaxed);
     MODELS.store(models, Ordering::Relaxed);
 }
 
@@ -273,15 +271,13 @@ fn fetch_all(asked: bool) {
 
 fn fetch_each(asked: bool) {
     let (hot, low) = strained();
-    let metered = metered();
-    let data = DATA.load(Ordering::Relaxed) || asked;
     let items = status().items.clone();
     let mut models = false;
     for (k, item) in items.iter().enumerate() {
         if !matches!(item.stage, Stage::Found | Stage::Waiting(_) | Stage::Failed(_)) {
             continue;
         }
-        if let Err(why) = pick::may_fetch(item.size, metered, data, hot && !asked, low && !asked) {
+        if let Err(why) = pick::may_fetch(item.size, hot && !asked, low && !asked) {
             set(k, Stage::Waiting(why));
             continue;
         }
@@ -384,7 +380,7 @@ fn fetch_models() {
     }
 }
 
-/// Fetches what was found, Wi-Fi or not, as a tap asks.
+/// Fetches what was found, heat or battery aside, as a tap asks.
 pub fn fetch_now() {
     std::thread::spawn(|| fetch_all(true));
 }
@@ -431,11 +427,6 @@ pub fn relaunch() -> bool {
     }
 }
 
-/// Whether the network is paid for by the byte (mobile data); a desk is taken as not.
-fn metered() -> bool {
-    android::metered()
-}
-
 #[cfg(target_os = "android")]
 mod android {
     use jni::objects::{JObject, JValue};
@@ -455,22 +446,6 @@ mod android {
             r
         })
         .ok()
-    }
-
-    pub fn metered() -> bool {
-        with(|env, activity| {
-            let name = env.new_string("connectivity")?;
-            let cm = env
-                .call_method(
-                    activity,
-                    jni_str!("getSystemService"),
-                    jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-                    &[JValue::Object(&name)],
-                )?
-                .l()?;
-            env.call_method(&cm, jni_str!("isActiveNetworkMetered"), jni_sig!("()Z"), &[])?.z()
-        })
-        .unwrap_or(true)
     }
 
     /// Starts the app's `Update` activity with `extras`.
@@ -507,10 +482,6 @@ mod android {
 
 #[cfg(not(target_os = "android"))]
 mod android {
-    pub fn metered() -> bool {
-        false
-    }
-
     pub fn activity(_: &[(&str, &str)]) -> bool {
         false
     }
