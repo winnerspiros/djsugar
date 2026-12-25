@@ -434,9 +434,9 @@ impl Ui {
                 log::note(&format!("the picture came after {} ms, the app holding {held}", spent.acquired.as_millis()));
             }
         }
-        // What a frame takes on a core at speed (about 1.2 ms laid out): asked for a third of the gap instead, the
-        // phone let the clock sink to its slowest while a deck played, and each frame took three times as long.
-        self.hint.told(FRAME_TARGET.min(self.frame_gap() / 3), began.elapsed());
+        // A frame's work at speed (about 1.2 ms), not a third of the gap (the clock sank to its slowest), and only its
+        // work: told the sleep to the next refresh too, the system took each frame as late and kept the top clock.
+        self.hint.told(FRAME_TARGET.min(self.frame_gap() / 3), began.elapsed().saturating_sub(spent.waiting()));
     }
 
     pub fn pointer_down(&mut self, id: u64, x: f32, y: f32) {
