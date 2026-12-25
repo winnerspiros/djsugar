@@ -149,6 +149,9 @@ pub enum Target {
     /// Something in Prepare.
     Prepare(crate::sugar::prepare::Prep),
     Cue(usize),
+    /// A deck's suggested loop and cue, by their place in its structure.
+    SectionLoop(usize, usize),
+    SectionCue(usize, usize),
     KeyLock(usize),
     Rate(usize),
     Volume(usize),
@@ -3685,6 +3688,31 @@ impl State {
         self.decks.get(d)?.loaded.as_ref()?.structure.as_ref()
     }
 
+    /// Bars of a deck's structure, as `pick` finds them, in the deck's frames.
+    fn section_frames(
+        &self,
+        d: usize,
+        pick: impl Fn(&crate::flow::structure::Structure) -> Option<(usize, usize)>,
+    ) -> Option<(f64, f64)> {
+        let l = self.decks[d].loaded.as_ref()?;
+        let s = l.structure.as_ref()?;
+        let (a, b) = pick(s)?;
+        let rate = f64::from(l.rate);
+        Some((s.seconds(a) * rate, s.seconds(b) * rate))
+    }
+
+    /// A song's structure by its file: from a deck holding it, else as kept when it was last loaded.
+    pub fn structure_of(
+        &self,
+        song: &std::path::Path,
+    ) -> Option<std::borrow::Cow<'_, crate::flow::structure::Structure>> {
+        let on_deck = self.decks.iter().filter_map(|d| d.loaded.as_ref()).find(|l| l.entry.path() == Some(song));
+        match on_deck.and_then(|l| l.structure.as_ref()) {
+            Some(s) => Some(std::borrow::Cow::Borrowed(s)),
+            None => crate::flow::structure::cached(song).map(std::borrow::Cow::Owned),
+        }
+    }
+
     fn aura_of(&self, d: usize) -> Option<crate::flow::Aura> {
         let l = self.decks[d].loaded.as_ref()?;
         // The vocal stem's levels, kept beside the song once its vocals were separated.
@@ -5909,6 +5937,22 @@ impl State {
         {
             self.cue_menu = Some((d, p, g.start.0, g.start.1));
             self.submenu = None;
+        }
+        // A suggested cue held is kept as the first free hot cue.
+        let held = self.drags.iter_mut().find(|g| {
+            !g.moved
+                && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS
+                && matches!(g.target, Some(Target::SectionCue(..)))
+        });
+        if let Some(g) = held
+            && let Some(Target::SectionCue(d, i)) = g.target
+        {
+            g.moved = true;
+            let at = self.section_frames(d, |s| s.cues.get(i).map(|c| (c.bar, c.bar)));
+            if let (Some((at, _)), Some(p)) = (at, self.decks[d].cues.iter().position(Option::is_none)) {
+                self.decks[d].cues[p] = Some(at);
+                self.decks[d].cue_ends[p] = None;
+            }
         }
         if let Some(g) =
             self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
@@ -8628,6 +8672,20 @@ impl State {
                     self.beat_loop(d, LOOP_BEATS[self.decks[d].loop_size], None);
                 }
             }
+            Target::SectionLoop(d, i) => {
+                let span = self.section_frames(d, |s| s.loops.get(i).map(|l| (l.from, l.from + l.bars)));
+                if let Some((a, b)) = span {
+                    self.decks[d].looping = None;
+                    self.decks[d].loop_range = Some((a, b));
+                    self.send(Command::Loop(d, Some((a, b))));
+                }
+            }
+            Target::SectionCue(d, i) => {
+                if let Some((at, _)) = self.section_frames(d, |s| s.cues.get(i).map(|c| (c.bar, c.bar))) {
+                    self.send(Command::Seek(d, at));
+                    self.telemetry.decks[d].position = at;
+                }
+            }
             Target::LoopIn(d) => {
                 let at = self.decks[d].snap(self.telemetry.decks[d].position);
                 self.decks[d].loop_in = Some(at);
@@ -10050,7 +10108,8 @@ fn analyse(
     let phrases = grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
     let structure = grid.filter(|_| !detail.is_empty()).map(|g| {
         let vocals = entry.path().and_then(djsugar_engine::vocals::cached);
-        crate::flow::structure::of_aura(&crate::flow::aura(&crate::flow::Facts {
+        let lyric = crate::flow::structure::lyric_spans(&lyrics.lines, Some(g), &phrases);
+        let aura = crate::flow::aura(&crate::flow::Facts {
             detail: &detail,
             per: DETAIL_FRAMES,
             grid: Some(g),
@@ -10063,7 +10122,8 @@ fn analyse(
             stems: false,
             vocals: vocals.as_deref(),
             vocal_rate: djsugar_engine::vocals::RATE,
-        }))
+        });
+        crate::flow::structure::of_song(entry.path(), &aura, (&t.frames, t.rate), length, &lyric)
     });
     // A deck's sound goes on to the engine as decoded here, so the file is decoded once.
     let sound = (sound && !detail.is_empty()).then(|| Arc::new(djsugar_engine::Audio::from_slice(t.rate, &t.frames)));

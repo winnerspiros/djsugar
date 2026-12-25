@@ -10,7 +10,7 @@ use crate::theme::{self, Line, Mark};
 
 pub(crate) mod panes;
 pub(crate) mod prepare;
-mod sections;
+pub(crate) mod sections;
 
 const INK: u32 = rgb(0x000000);
 /// Behind the library and its side lists.
@@ -1815,7 +1815,7 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             }
         }
         if let Some(st) = l.structure.as_ref().filter(|_| s.settings.on(crate::settings::Opt::Sections)) {
-            sections::scrolling(p, st, r, left, per_px, f64::from(l.rate.max(1)), pos);
+            sections::scrolling(p, st, &mut s.hits, d, r, left, per_px, f64::from(l.rate.max(1)));
         }
         for (n, cue) in deck.cues.iter().enumerate() {
             let Some(c) = cue else { continue };
@@ -4026,7 +4026,11 @@ fn info(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             let remain = deck.seconds(deck.length() - t.position);
             let rx = r.x + r.w - right;
             let time = crate::short::clock("-", remain);
-            p.text(r.x + r.w - 4.0 - p.text_width(TIME, &time), r.y + r.h * 0.42, TIME, &time);
+            let time_x = r.x + r.w - 4.0 - p.text_width(TIME, &time);
+            p.text(time_x, r.y + r.h * 0.42, TIME, &time);
+            if let Some(st) = l.structure.as_ref().filter(|_| s.settings.on(crate::settings::Opt::Sections)) {
+                sections::countdown(p, st, time_x - 8.0, r.y + r.h * 0.42, t.position / f64::from(l.rate.max(1)));
+            }
             let mut line = crate::short::short(format_args!(""));
             if let Some(g) = l.grid {
                 let _ = write!(line, "{:.2} BPM  ", g.bpm * (1.0 + f64::from(deck.rate) * s.settings.rate_range()));

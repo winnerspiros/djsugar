@@ -3,9 +3,13 @@
 //! Pure and quick from the analysis already kept; cached on disk beside it.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 
+use djsugar_engine::lyrics as lrc;
+use djsugar_engine::phrases::Phrase;
 use serde_json::{Value, json};
+use sugar_analysis::Grid;
 
 /// Bars a phrase is cut on.
 const PHRASE: usize = 8;
@@ -504,34 +508,41 @@ fn cues(s: &Structure, bars: &[BarIn]) -> Vec<Cue> {
     out
 }
 
-/// Each read song by its key, off the audio thread.
-#[derive(Default)]
-pub struct Cache {
-    songs: HashMap<String, Structure>,
+/// Where a song's form is kept: the app's own data, named by the song's path, never beside the music.
+fn file(song: &Path) -> Option<PathBuf> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    song.hash(&mut h);
+    Some(crate::store::dir()?.join("structure").join(format!("{:016x}.json", h.finish())))
 }
 
-impl Cache {
-    pub fn get(&self, song: &str) -> Option<&Structure> {
-        self.songs.get(song)
-    }
-
-    /// The cached form, else read now and written beside the song's analysis at `path`.
-    pub fn ensure(&mut self, song: &str, path: &Path, input: impl FnOnce() -> Option<Structure>) -> Option<&Structure> {
-        if !self.songs.contains_key(song) {
-            let s = load(path).or_else(|| {
-                let s = input()?;
-                let _ = std::fs::write(path, to_json(&s).to_string());
-                Some(s)
-            })?;
-            self.songs.insert(song.to_owned(), s);
-        }
-        self.songs.get(song)
-    }
+/// What the kept form was read from; read again when it changes (new lyrics, a new analysis).
+fn sig(frames: usize, input: &Input) -> String {
+    format!("{frames}:{}:{}:{}", input.bars.len(), input.lines.len(), input.words.len())
 }
 
-/// The song's form, where read.
-pub fn structure<'a>(cache: &'a Cache, song: &str) -> Option<&'a Structure> {
-    cache.get(song)
+/// The song's kept form, as read when last loaded, for Flow's songs not on a deck.
+pub fn cached(song: &Path) -> Option<Structure> {
+    load(&file(song)?).map(|(s, _)| s)
+}
+
+/// The kept form when read from the same, else read now and kept.
+pub fn kept(song: Option<&Path>, frames: usize, input: &Input) -> Structure {
+    let at = song.and_then(file);
+    let sig = sig(frames, input);
+    if let Some((s, was)) = at.as_deref().and_then(load)
+        && was == sig
+    {
+        return s;
+    }
+    let s = read(input, None);
+    if let Some(at) = at
+        && at.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+    {
+        let mut v = to_json(&s);
+        v["sig"] = json!(sig);
+        let _ = std::fs::write(at, v.to_string());
+    }
+    s
 }
 
 fn take_name(t: Take) -> &'static str {
@@ -613,13 +624,82 @@ pub fn from_json(v: &Value) -> Option<Structure> {
     Some(s)
 }
 
-fn load(path: &Path) -> Option<Structure> {
-    from_json(&serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?)
+fn load(path: &Path) -> Option<(Structure, String)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some((from_json(&v)?, v["sig"].as_str().unwrap_or_default().to_owned()))
 }
 
-/// A song's form from its aura alone, as the decks read it on load.
-pub fn of_aura(a: &super::Aura) -> Structure {
-    read(&Input { bar: a.bar, first: a.first, bars: bars_from_aura(a), ..Default::default() }, None)
+/// The lyrics as the form reads them: each word's span, and each line's span and what it sings, lines alike
+/// named alike by the lyric index.
+pub fn lyric_spans(lines: &[lrc::Line], grid: Option<Grid>, phrases: &[Phrase]) -> Lyric {
+    let song = super::lyrics::Song { title: "", artist: "", lines, checked: false, grid, phrases, vocal: None };
+    let index = super::lyrics::Index::build(&song);
+    let words = index.lines.iter().flat_map(|l| l.words.iter().map(|w| (w.t0, w.t1))).collect();
+    let lines = index
+        .lines
+        .iter()
+        .map(|l| (l.t0, l.t1, l.group.map_or_else(|| l.text.clone(), |g| format!("#{g}").into())))
+        .collect();
+    Lyric { words, lines }
+}
+
+/// Word and line spans, owned, for [`Input`].
+#[derive(Clone, Debug, Default)]
+pub struct Lyric {
+    pub words: Vec<(f64, f64)>,
+    pub lines: Vec<(f64, f64, Box<str>)>,
+}
+
+/// Each bar's twelve pitch classes, C first, by Goertzel filters over C3 to B5 on the sound brought to 4 kHz.
+pub fn chroma(frames: &[[f32; 2]], rate: u32, first: f64, bar: f64, bars: usize) -> Vec<[f32; 12]> {
+    let step = (rate / 4000).max(1) as usize;
+    let sr = f64::from(rate) / step as f64;
+    let mono: Vec<f32> =
+        frames.chunks(step).map(|c| c.iter().map(|f| f[0] + f[1]).sum::<f32>() / (2 * c.len()) as f32).collect();
+    let tones: Vec<(usize, f32)> = (48..84)
+        .map(|m: i32| {
+            let hz = 440.0 * 2f64.powf(f64::from(m - 69) / 12.0);
+            (m as usize % 12, (2.0 * (std::f64::consts::TAU * hz / sr).cos()) as f32)
+        })
+        .collect();
+    (0..bars)
+        .map(|b| {
+            let a = ((first + b as f64 * bar) * sr) as usize;
+            let x = mono.get(a..(a + 4096).min(((first + (b + 1) as f64 * bar) * sr) as usize).min(mono.len()));
+            let mut c = [0f32; 12];
+            for &(pc, k) in &tones {
+                let (mut s1, mut s2) = (0f32, 0f32);
+                for &v in x.unwrap_or_default() {
+                    let s = v + k * s1 - s2;
+                    s2 = s1;
+                    s1 = s;
+                }
+                c[pc] += (s1 * s1 + s2 * s2 - k * s1 * s2).max(0.0).sqrt();
+            }
+            let top = c.iter().copied().fold(0.0, f32::max).max(1e-9);
+            c.map(|v| v / top)
+        })
+        .collect()
+}
+
+/// A loaded song's form: its aura's bars with chroma from its sound and its lyrics, kept in the app's data.
+/// `sound` is its frames and rate, when decoded; `length` its frames.
+pub fn of_song(
+    song: Option<&Path>,
+    a: &super::Aura,
+    sound: (&[[f32; 2]], u32),
+    length: usize,
+    lyric: &Lyric,
+) -> Structure {
+    let mut bars = bars_from_aura(a);
+    if !sound.0.is_empty() {
+        for (b, c) in bars.iter_mut().zip(chroma(sound.0, sound.1, a.first, a.bar, a.bars.len())) {
+            b.chroma = Some(c);
+        }
+    }
+    let lines: Vec<(f64, f64, &str)> = lyric.lines.iter().map(|l| (l.0, l.1, &*l.2)).collect();
+    let input = Input { bar: a.bar, first: a.first, bars, words: &lyric.words, lines: &lines };
+    kept(song, length, &input)
 }
 
 /// Bars from Flow's aura, where nothing richer is at hand.
