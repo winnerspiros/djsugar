@@ -133,7 +133,7 @@ pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 
-pub const OPTIONS: [Spec; 68] = [
+pub const OPTIONS: [Spec; 69] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",

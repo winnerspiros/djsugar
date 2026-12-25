@@ -3,7 +3,7 @@
 //! learn from what the owner lets play and what he skips.
 
 use crate::prepare::chem::{key_move, tempo};
-use sugar_analysis::Key;
+use djsugar_engine::key::Key;
 
 /// The features a song is placed by for taste: tempo, energy, brightness, density, singing, dynamics.
 const DIMS: usize = 6;

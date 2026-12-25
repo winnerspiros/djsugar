@@ -3882,7 +3882,7 @@ fn aura_from(l: &Loaded, stems: bool, genre: Option<String>) -> crate::flow::Aur
         key: l.key,
         phrases: &l.phrases,
         lufs: l.level.map(|v| v.lufs),
-        genre,
+        genre: genre.as_deref(),
         stems,
         vocals: vocals.as_deref(),
         vocal_rate: djsugar_engine::vocals::RATE,
