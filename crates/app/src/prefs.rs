@@ -5,12 +5,46 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use crate::interop::Tap;
+use crate::listen::glass::mix;
+use crate::listen::motion::{Feel, key};
 use crate::settings::{self, Kind, Opt, Row};
 use crate::state::{PageMenu, State, Target, View};
 use crate::sugar::{fade, hit};
 use crate::theme::{self, Line, Mark};
 
 const SIDE: u32 = rgb(0x141416);
+const OFF: u32 = rgb(0x3a3a3e);
+
+/// How the settings move: critically damped, settled in about a fifth of a second.
+const EASE: Feel = Feel(520.0, 1.0);
+/// Seconds a glide to the top of a page takes.
+pub const JUMP: f32 = 0.22;
+/// How far a page slides as it comes in, in points.
+const SLIDE: f32 = 28.0;
+const K_CARD: u32 = 1;
+const K_PAGE: u32 = 2;
+const K_TAB: u32 = 3;
+const K_SWITCH: u32 = 4;
+const K_PICK: u32 = 5;
+const K_MENU: u32 = 6;
+const K_DROP: u32 = 7;
+
+/// A page is picked: the card rises in when it was shut, else the new page slides in from the side it lies on.
+pub fn turn(s: &mut State, to: usize) {
+    match s.prefs {
+        None => s.prefs_motion.set(key(K_CARD, 0), 0.0),
+        Some(from) if from != to => s.prefs_motion.set(key(K_PAGE, 0), if to > from { 1.0 } else { -1.0 }),
+        Some(_) => {}
+    }
+}
+
+/// The spring `k` on its way to `to` from `from` when new; straight there with reduced motion.
+fn ease(s: &mut State, k: u64, from: f32, to: f32, near: f32) -> f32 {
+    if s.settings.on(Opt::Calm) {
+        return to;
+    }
+    s.prefs_motion.from(k, from, to, EASE, near)
+}
 const HOVER: u32 = rgb(0x3a3a3d);
 
 /// The app menu, under its button: File, Edit, View and Help, each a submenu.
@@ -112,10 +146,13 @@ pub fn app_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 
 /// The settings card over a dimmed screen.
 pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    s.prefs_motion.begin();
     let Some(page) = s.prefs else { return };
     p.layer();
-    p.rect(0.0, 0.0, w, h, 0.0, fade(rgb(0x000000), 0xa0));
+    let opened = ease(s, key(K_CARD, 0), 1.0, 1.0, 0.001);
+    p.rect(0.0, 0.0, w, h, 0.0, fade(rgb(0x000000), (opened * 160.0) as u32));
     hit(s, Rect::new(0.0, 0.0, w, h), Target::PrefsClose);
+    let card = p.mark();
     let margin = if w < 700.0 { 8.0 } else { 48.0 };
     let cw = (w - 2.0 * margin).min(1000.0);
     let ch = (h - 2.0 * margin).min(700.0);
@@ -130,26 +167,30 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     if narrow {
         p.text(r.x + 16.0, r.y + 36.0, Style::new(20.0, Weight::Bold, theme::TEXT), "Settings");
         let (mut x, mut y) = (r.x + 12.0, r.y + 54.0);
+        let mut pills = [Rect::new(0.0, 0.0, 0.0, 0.0); settings::PAGES.len()];
         for (n, name) in settings::PAGES.iter().enumerate() {
-            let on = n == page;
-            let st = Style::new(13.0, if on { Weight::Semibold } else { Weight::Regular }, theme::TEXT);
+            let st = Style::new(13.0, if n == page { Weight::Semibold } else { Weight::Regular }, theme::TEXT);
             let bw = p.text_width(st, name) + 22.0;
             if x + bw > r.x + r.w - 12.0 {
                 (x, y) = (r.x + 12.0, y + 36.0);
             }
-            let b = Rect::new(x, y, bw, 30.0);
-            let t = Target::Prefs(n as u8);
-            let fill = if on {
-                theme::ACCENT
-            } else if s.pressed(t) {
-                HOVER
-            } else {
-                theme::CONTROL
-            };
-            p.rect(b.x, b.y, b.w, b.h, 15.0, fill);
-            theme::centred(p, b, st, name);
-            hit(s, b, t);
+            pills[n] = Rect::new(x, y, bw, 30.0);
             x += bw + 6.0;
+        }
+        for (n, b) in pills.iter().enumerate() {
+            let t = Target::Prefs(n as u8);
+            p.rect(b.x, b.y, b.w, b.h, 15.0, if s.pressed(t) { HOVER } else { theme::CONTROL });
+        }
+        // The lit pill glides to the page picked, across rows too.
+        let on = pills[page.min(pills.len() - 1)];
+        let mx = ease(s, key(K_TAB, 1), on.x, on.x, 0.3);
+        let my = ease(s, key(K_TAB, 2), on.y, on.y, 0.3);
+        let mw = ease(s, key(K_TAB, 3), on.w, on.w, 0.3);
+        p.rect(mx, my, mw, 30.0, 15.0, theme::ACCENT);
+        for (n, (name, b)) in settings::PAGES.iter().zip(pills).enumerate() {
+            let st = Style::new(13.0, if n == page { Weight::Semibold } else { Weight::Regular }, theme::TEXT);
+            theme::centred(p, b, st, name);
+            hit(s, b, Target::Prefs(n as u8));
         }
         head = y + 30.0 - r.y;
         p.rect(r.x, r.y + head + 9.0, r.w, 1.0, 0.0, theme::SEPARATOR);
@@ -157,17 +198,21 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         p.rect(r.x + 1.0, r.y + 1.0, sw, r.h - 2.0, 11.0, SIDE);
         p.rect(r.x + sw, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
         p.text(r.x + 14.0, r.y + 38.0, Style::new(20.0, Weight::Bold, theme::TEXT), "Settings");
+        // The page's mark glides down the list to the page picked, its words taking the accent as it arrives.
+        let at = ease(s, key(K_TAB, 0), page as f32, page as f32, 0.002);
+        p.rect(r.x + 8.0, r.y + 60.0 + at * 40.0, sw - 16.0, 36.0, 8.0, HOVER);
         for (n, name) in settings::PAGES.iter().enumerate() {
             let b = Rect::new(r.x + 8.0, r.y + 60.0 + n as f32 * 40.0, sw - 16.0, 36.0);
             let on = n == page;
             let t = Target::Prefs(n as u8);
-            if on || s.lit(t) {
+            if !on && s.lit(t) {
                 p.rect(b.x, b.y, b.w, b.h, 8.0, HOVER);
             }
+            let near = (1.0 - (at - n as f32).abs()).clamp(0.0, 1.0);
             let st = Style::new(
                 14.0,
                 if on { Weight::Semibold } else { Weight::Regular },
-                if on { theme::ACCENT } else { theme::TEXT },
+                mix(theme::TEXT, theme::ACCENT, near),
             );
             p.text_in(b.x + 10.0, b.y + 23.0, b.w - 16.0, st, name);
             hit(s, b, t);
@@ -183,6 +228,8 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let side = if narrow { 16.0 } else { 28.0 };
     let body = Rect::new(r.x + sw + side, r.y + head, r.w - sw - side - side.min(20.0), r.h - head - 16.0);
     let named = Style::new(if narrow { 15.0 } else { 20.0 }, Weight::Bold, theme::TEXT);
+    let slide = ease(s, key(K_PAGE, 0), 0.0, 0.0, 0.002);
+    let content = p.mark();
     p.text(
         body.x,
         body.y + if narrow { 34.0 } else { 24.0 },
@@ -204,10 +251,13 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let bottom = body.y + body.h;
     let total: f32 = rows.iter().map(|row| row_h(p, row, narrow, body.w)).sum();
     s.prefs_max = (total - (bottom - top)).max(0.0);
-    s.prefs_scroll = s.prefs_scroll.min(s.prefs_max);
+    s.prefs_scroll.max = s.prefs_max;
+    let dt = s.prefs_motion.dt;
+    s.prefs_scroll.step(dt);
+    let scrolled = s.prefs_scroll.shown(p.scale());
     hit(s, Rect::new(body.x, top, body.w, bottom - top), Target::PrefsScroll);
     // Only rows wholly inside the card are drawn, so none spills over its edge.
-    let mut y = top - s.prefs_scroll;
+    let mut y = top - scrolled;
     for row in &rows {
         let rh = row_h(p, row, narrow, body.w);
         if y >= top - 0.5 && y + rh <= bottom + 0.5 {
@@ -219,9 +269,13 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         // Where the page is scrolled to.
         let track = bottom - top;
         let th = (track * track / total).max(24.0);
-        let ty = top + (track - th) * s.prefs_scroll / s.prefs_max;
+        let ty = top + (track - th) * scrolled.clamp(0.0, s.prefs_max) / s.prefs_max;
         p.rect(r.x + r.w - 6.0, ty, 3.0, th, 1.5, fade(theme::DIM, 0x80));
     }
+    // The page comes in from the side its tab lies on, fading up as it settles.
+    let shift = slide * SLIDE;
+    p.fade_since(content, if narrow { (shift, 0.0) } else { (0.0, shift) }, 1.0 - slide.abs());
+    p.fade_since(card, (0.0, (1.0 - opened) * 16.0), opened);
     choices(p, s, w, h);
 }
 
@@ -778,25 +832,39 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Sty
     match spec.kind {
         Kind::Switch => {
             let sw = Rect::new(c.x, c.y + 2.0, 38.0, 22.0);
-            let on = v != 0;
-            p.rect(sw.x, sw.y, sw.w, sw.h, 11.0, if on { theme::ACCENT } else { rgb(0x3a3a3e) });
-            let kx = if on { sw.x + sw.w - 20.0 } else { sw.x + 2.0 };
+            let on = f32::from(u8::from(v != 0));
+            let k = ease(s, key(K_SWITCH, o as u32), on, on, 0.001);
+            p.rect(sw.x, sw.y, sw.w, sw.h, 11.0, mix(OFF, theme::ACCENT, k));
+            let kx = sw.x + 2.0 + k * (sw.w - 22.0);
             p.rect(kx, sw.y + 2.0, 18.0, 18.0, 9.0, rgb(0xf2f2f7));
             // The whole row flips it, as a phone's settings do.
             hit(s, Rect::new(r.x, r.y, r.w, h), Target::Pref(o));
         }
         Kind::Segmented(names) => {
             p.outlined(c.x, c.y, c.w, c.h, 6.0, theme::CONTROL, 1.0, theme::BORDER);
+            // Stacked, the choices share the width evenly; beside the name, each is as wide as its word.
+            let even = c.w / names.len() as f32;
+            let width =
+                |p: &Painter, n: &str| if stacked { even } else { (p.text_width(small, n) + 24.0).min(even * 1.6) };
+            let (mut x, mut pick) = (c.x, (0.0, 0.0));
+            for (i, n) in names.iter().enumerate() {
+                let bw = width(&*p, n);
+                if usize::from(v) == i {
+                    pick = (x - c.x, bw);
+                }
+                x += bw;
+            }
+            // The picked choice's mark slides to it, as wide as it is.
+            let px = ease(s, key(K_PICK, o as u32 * 2), pick.0, pick.0, 0.3);
+            let pw = ease(s, key(K_PICK, o as u32 * 2 + 1), pick.1, pick.1, 0.3);
+            if pw > 4.0 {
+                p.rect(c.x + px + 2.0, c.y + 2.0, pw - 4.0, c.h - 4.0, 4.0, HOVER);
+            }
             let mut x = c.x;
             for (i, n) in names.iter().enumerate() {
-                // Stacked, the choices share the width evenly; beside the name, each is as wide as its word.
-                let even = c.w / names.len() as f32;
-                let bw = if stacked { even } else { (p.text_width(small, n) + 24.0).min(even * 1.6) };
+                let bw = width(&*p, n);
                 let b = Rect::new(x, c.y, bw, c.h);
                 let on = usize::from(v) == i;
-                if on {
-                    p.rect(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0, 4.0, HOVER);
-                }
                 let st = Style::new(
                     12.0,
                     if on { Weight::Semibold } else { Weight::Regular },
@@ -822,10 +890,12 @@ fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Sty
                 Style::new(12.5, Weight::Regular, theme::TEXT),
                 now,
             );
-            // A down chevron.
+            // A chevron, turning up while the menu is open.
+            let up = f32::from(u8::from(open));
+            let k = 2.0 - 4.0 * ease(s, key(K_MENU, o as u32), up, up, 0.001);
             let (ex, ey) = (c.x + c.w - 14.0, c.y + c.h * 0.5);
-            p.line((ex - 4.0, ey - 2.0), (ex, ey + 2.0), 1.5, theme::DIM);
-            p.line((ex, ey + 2.0), (ex + 4.0, ey - 2.0), 1.5, theme::DIM);
+            p.line((ex - 4.0, ey - k), (ex, ey + k), 1.5, theme::DIM);
+            p.line((ex, ey + k), (ex + 4.0, ey - k), 1.5, theme::DIM);
             hit(s, c, Target::Pref(o));
         }
     }
@@ -865,7 +935,11 @@ fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         .filter(|&(i, _)| takes(i))
         .map(|(i, n)| Line::item(*n, Target::PrefPick(o, i as u8)).mark(Mark::Check(i == now)))
         .collect();
+    // The choices drop open from their field, fading in.
+    let shown = ease(s, key(K_DROP, o as u32), 0.0, 1.0, 0.001);
+    let at = p.mark();
     theme::menu(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines);
+    p.fade_since(at, (0.0, (shown - 1.0) * 10.0), shown);
 }
 
 /// A bank of eight pads in a row, each with its sound's name; a tap picks the pad's sound.

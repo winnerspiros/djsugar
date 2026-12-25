@@ -1831,7 +1831,9 @@ pub struct State {
     pub editor: Option<Box<crate::editor_ui::Editor>>,
     pub app_menu: bool,
     /// How far the settings page is scrolled, and how far it can go.
-    pub prefs_scroll: f32,
+    pub prefs_scroll: crate::listen::motion::Scroll,
+    /// The settings' springs: the page sliding in, its tab's mark, switches and menus on their way.
+    pub prefs_motion: crate::listen::motion::Springs,
     /// The controller whose mapping is being picked on the controllers page.
     pub ctl_pick: Option<String>,
     /// The output devices to pick from, listed once the settings show them.
@@ -2189,7 +2191,8 @@ impl State {
             ctl_sure: None,
             editor: None,
             app_menu: false,
-            prefs_scroll: 0.0,
+            prefs_scroll: Default::default(),
+            prefs_motion: Default::default(),
             ctl_pick: None,
             outputs: None,
             buffer_range: None,
@@ -2350,6 +2353,8 @@ impl State {
             || self.settling()
             || (self.view == View::Lib && self.listen.moving())
             || (self.view == View::Prepare && self.prepare.moving())
+            || (self.prefs.is_some() && self.prefs_scroll.moving())
+            || self.prefs_motion.moving()
     }
 
     /// Whether something let go of is still on its way back: a pulled list, lyrics moved by hand.
@@ -5575,7 +5580,7 @@ impl State {
                     // Every mapping: the long list, as before.
                     None => {
                         self.ctl_pick = Some(port);
-                        self.prefs_scroll = 0.0;
+                        self.prefs_scroll.glide_up(crate::prefs::JUMP);
                     }
                 }
             }
@@ -5760,7 +5765,7 @@ impl State {
                         },
                     };
                     desk.pick(&port, choice);
-                    self.prefs_scroll = 0.0;
+                    self.prefs_scroll.glide_up(crate::prefs::JUMP);
                 }
             }
             _ => {}
@@ -5779,7 +5784,8 @@ impl State {
     }
 
     fn prefs_scroll_by(&mut self, dy: f32) {
-        self.prefs_scroll = (self.prefs_scroll + dy).clamp(0.0, self.prefs_max);
+        self.prefs_scroll.max = self.prefs_max;
+        self.prefs_scroll.nudge(dy);
     }
 
     /// Sets a setting and applies what changes at once.
@@ -6506,7 +6512,8 @@ impl State {
         let target = self.hit(x, y);
         // Touching a list that is gliding stops it; it is not a tap on the song that slid under the finger, so
         // the touch counts as moved and lifting it plays nothing.
-        let caught = self.view == View::Lib && self.listen.catch();
+        let caught =
+            (self.view == View::Lib && self.listen.catch()) || (self.prefs.is_some() && self.prefs_scroll.catch());
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: crate::clock::now() });
         self.hands_on(target);
@@ -7111,8 +7118,10 @@ impl State {
             }
             Target::Prefs(n) => {
                 self.check_health();
-                self.prefs = Some(usize::from(n));
-                self.prefs_scroll = 0.0;
+                let n = usize::from(n);
+                crate::prefs::turn(self, n);
+                self.prefs = Some(n);
+                self.prefs_scroll = Default::default();
                 self.app_menu = false;
                 self.pref_menu = None;
                 self.submenu = None;
@@ -7139,7 +7148,7 @@ impl State {
             Target::Pref(_) | Target::PrefPick(..) | Target::PrefsScroll | Target::CtlMapping(_) => {}
             Target::CtlPicked => {
                 self.ctl_pick = None;
-                self.prefs_scroll = 0.0;
+                self.prefs_scroll.glide_up(crate::prefs::JUMP);
             }
             Target::CtlLook => {
                 if let Some(d) = &self.desk {
@@ -7833,6 +7842,16 @@ impl State {
     fn release(&mut self, id: u64, y: f32) {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
+        if matches!(
+            d.target,
+            Some(Target::Pref(_) | Target::PrefPick(..) | Target::PrefsScroll | Target::CtlMapping(_))
+        ) {
+            self.prefs_scroll.release();
+            // Reduced motion: the page stops where the finger left it, with no glide on.
+            if self.settings.on(crate::settings::Opt::Calm) {
+                self.prefs_scroll.nudge(0.0);
+            }
+        }
         if let Some(Target::Prepare(t)) = d.target
             && self.prepare_release(t, d.last)
         {
@@ -8611,11 +8630,11 @@ impl State {
                 self.listen.scroll[crate::listen::SCROLL_LIBRARY].drag(delta.1);
             }
             Target::Library => self.scroll_by(-delta.1),
-            Target::Pref(_) | Target::PrefsScroll | Target::CtlMapping(_) => self.prefs_scroll_by(-delta.1),
+            Target::Pref(_) | Target::PrefsScroll | Target::CtlMapping(_) => self.prefs_scroll.drag(delta.1),
             Target::Interop(crate::interop::Tap::Row(_) | crate::interop::Tap::File | crate::interop::Tap::List) => {
                 self.interop_scroll(-delta.1);
             }
-            Target::PrefPick(..) if self.pref_menu.is_none() => self.prefs_scroll_by(-delta.1),
+            Target::PrefPick(..) if self.pref_menu.is_none() => self.prefs_scroll.drag(delta.1),
             Target::HubList if self.hub.scroll <= 0.0 && (delta.1 > 0.0 || self.pull > 0.0) => {
                 self.pull = (self.pull + delta.1).max(0.0);
             }
