@@ -38,6 +38,9 @@ pub struct Ready {
     pub key: bool,
     pub stems: bool,
     pub lyrics: bool,
+    /// Sections and sung bars read, and Flow's profile of the song (genre, mood) come.
+    pub structure: bool,
+    pub perception: bool,
 }
 
 impl Ready {
@@ -49,33 +52,11 @@ impl Ready {
             (self.key, "key"),
             (self.stems, "stems"),
             (self.lyrics, "timed lyrics"),
+            (self.structure, "structure"),
+            (self.perception, "perception"),
         ];
         parts.iter().filter(|(have, _)| !have).map(|(_, n)| *n).collect()
     }
-}
-
-/// Songs got fully ready ahead of the one playing.
-pub const DEPTH: usize = 3;
-
-/// The songs to get ready next, in order: the planner's hints first, then the line, each once, at most
-/// [`DEPTH`]. Mobile data is no reason to wait: the owner wants songs got on any network.
-pub fn queue(hints: &[usize], line: &[usize]) -> Vec<usize> {
-    let mut v: Vec<usize> = Vec::with_capacity(DEPTH);
-    for &i in hints.iter().chain(line) {
-        if v.len() == DEPTH {
-            break;
-        }
-        if !v.contains(&i) {
-            v.push(i);
-        }
-    }
-    v
-}
-
-/// Whether heavy analysis (stems, grid) may run now on the background cores: not while the phone is hot
-/// or its battery low and not charging.
-pub fn may_analyse(hot: bool, battery: Option<f32>, charging: bool) -> bool {
-    !hot && (charging || battery.is_none_or(|b| b > 0.15))
 }
 
 #[cfg(test)]
@@ -83,17 +64,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queue_takes_hints_first_without_repeats() {
-        assert_eq!(queue(&[7, 3], &[3, 4, 5]), vec![7, 3, 4]);
-        assert_eq!(queue(&[], &[1]), vec![1]);
-    }
-
-    #[test]
     fn status_and_missing_read_well() {
         assert_eq!(status("Song", "long blend", 161.4), "next: Song - long blend at 2:41");
         let r = Ready { decoded: true, key: true, ..Ready::default() };
-        assert_eq!(r.missing(), vec!["beat grid", "stems", "timed lyrics"]);
-        assert!(!may_analyse(true, None, true) && may_analyse(false, Some(0.1), true));
+        assert_eq!(r.missing(), vec!["beat grid", "stems", "timed lyrics", "structure", "perception"]);
     }
 
     #[test]

@@ -20,6 +20,30 @@ pub const BUDGET: u64 = 30_000_000;
 /// Walking a line of 49 for links asked YouTube some 15 clients a song and held every tap behind them.
 pub const LINE_FRONTS: usize = 3;
 
+/// Songs Flow gets fully ready ahead of the one playing: decoded, analysed, profiled.
+pub const FLOW_DEPTH: usize = 3;
+
+/// The songs to get ready next, in order: the planner's hints first, then the line, each once, at most
+/// [`FLOW_DEPTH`]. Mobile data is no reason to wait: the owner wants songs got on any network.
+pub fn flow_queue(hints: &[usize], line: &[usize]) -> Vec<usize> {
+    let mut v: Vec<usize> = Vec::with_capacity(FLOW_DEPTH);
+    for &i in hints.iter().chain(line) {
+        if v.len() == FLOW_DEPTH {
+            break;
+        }
+        if !v.contains(&i) {
+            v.push(i);
+        }
+    }
+    v
+}
+
+/// Whether heavy analysis (stems, grid) may run now on the background cores: not while the phone is hot
+/// or its battery low and not charging.
+pub fn may_analyse(hot: bool, battery: Option<f32>, charging: bool) -> bool {
+    !hot && (charging || battery.is_none_or(|b| b > 0.15))
+}
+
 /// A walk down the player's line in order, one song at a time, starting over from its top when the line changes.
 #[derive(Debug, Default)]
 pub struct Walk {
@@ -174,6 +198,12 @@ impl<T> Queue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flows_queue_takes_hints_first_without_repeats() {
+        assert_eq!(flow_queue(&[7, 3], &[3, 4, 5]), vec![7, 3, 4]);
+        assert!(!may_analyse(true, None, true) && may_analyse(false, Some(0.1), true));
+    }
 
     fn row(list: &'static str, version: u64, key: &str, settles: bool) -> Row {
         Row { list, version, key: key.into(), settles }

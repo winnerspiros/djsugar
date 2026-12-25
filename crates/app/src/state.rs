@@ -1625,6 +1625,8 @@ pub(crate) enum Job {
     Exported(Result<bool, String>),
     /// Word from a library being read from or written to another DJ app.
     Interop(crate::interop::Reply),
+    /// A song coming up decoded and analysed ahead of its turn (grid, key, structure, lyrics kept for its load).
+    Ahead(String),
 }
 
 struct Drag {
@@ -2076,6 +2078,11 @@ pub struct State {
     flow_rarity: crate::flow::lyrics::Rarity,
     /// The set planner's pick for the next song, by its key, with its score.
     flow_pick: Option<(String, f32)>,
+    /// The set planner's prefetch picks, by key, as last asked.
+    flow_ahead: Vec<String>,
+    /// What each song got ready ahead has, by key, and whether a song is being got ready now.
+    ahead_ready: HashMap<String, crate::flow::feedback::Ready>,
+    ahead_busy: Arc<std::sync::atomic::AtomicBool>,
     /// A tempo bend left by a mix called off, easing home per deck: the bend, the deck's own tempo then, since.
     flow_ease: [Option<(f64, f64, std::time::Instant)>; 2],
 }
@@ -2417,6 +2424,9 @@ impl State {
             flow_lyrics: [None, None],
             flow_rarity: Default::default(),
             flow_pick: None,
+            flow_ahead: Vec::new(),
+            ahead_ready: HashMap::new(),
+            ahead_busy: Arc::default(),
             sort: (library::Column::Index, true),
             selected: None,
             analysis: Arc::default(),
@@ -2973,6 +2983,8 @@ impl State {
                     }
                 }
 
+                (Job::Ahead(key), Some(l)) => self.ahead_done(key, &l),
+                (Job::Ahead(_), None) => {}
                 (Job::Meta(generation, i, m), _) => {
                     use std::sync::atomic::Ordering::Relaxed;
                     if generation == self.analysis.load(Relaxed)
@@ -3700,6 +3712,7 @@ impl State {
         let picks = crate::flow::sequence::next_songs(&mut self.flow_seq, 6, &skip);
         let ahead: Vec<String> =
             picks.iter().filter(|p| p.prefetch).map(|p| format!("{} ({:.2})", p.key, p.score)).collect();
+        self.flow_ahead = picks.iter().filter(|p| p.prefetch).map(|p| p.key.clone()).collect();
         crate::log::note(&format!("flow set: next {:?}, ahead {ahead:?}", picks.first().map(|p| &p.key)));
         self.flow_pick = picks.first().map(|p| (p.key.clone(), p.score));
         self.entry_by_key(&picks.first()?.key)
@@ -3753,27 +3766,112 @@ impl State {
     fn aura_of(&self, d: usize) -> Option<crate::flow::Aura> {
         let l = self.decks[d].loaded.as_ref()?;
         // The catalogues' surest genre, once one is sure enough, picks the genre's priors.
-        let key = entry_key(&l.entry);
-        let tag = crate::flow::perceive::profile(self, &key).and_then(|p| p.tags().first());
+        let tag = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.tags().first());
         let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
-        // The vocal stem's levels, kept beside the song once its vocals were separated.
-        let vocals = l.entry.path().and_then(djsugar_engine::vocals::cached);
-        Some(crate::flow::aura(&crate::flow::Facts {
-            detail: &l.detail,
-            per: DETAIL_FRAMES,
-            grid: l.grid,
-            rate: l.rate,
-            frames: l.frames,
-            key: l.key,
-            phrases: &l.phrases,
-            lufs: l.level.map(|v| v.lufs),
-            genre,
-            stems: self.telemetry.decks[d].stems > 0,
-            vocals: vocals.as_deref(),
-            vocal_rate: djsugar_engine::vocals::RATE,
-        }))
+        Some(aura_from(l, self.telemetry.decks[d].stems > 0, genre))
     }
 
+    /// The next 1 to 3 songs (the set planner's picks, then the player's line), each decoded and analysed once
+    /// ahead of its turn on background cores, one at a time, while the phone is cool; on any network.
+    fn flow_ahead_step(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.flow_on() || self.ahead_busy.load(Relaxed) {
+            return;
+        }
+        let hot = djsugar_engine::background::heat_felt() >= 3 || djsugar_engine::background::held_for_heat();
+        if !crate::ahead::may_analyse(hot, None, djsugar_engine::background::charging()) {
+            return;
+        }
+        let hints: Vec<usize> = self.flow_ahead.iter().filter_map(|k| self.entry_by_key(k)).collect();
+        let line: Vec<usize> = self.listen_upcoming(crate::ahead::FLOW_DEPTH).into_iter().map(|i| i as usize).collect();
+        let on_deck: Vec<String> =
+            self.decks.iter().filter_map(|d| d.loaded.as_ref()).map(|l| entry_key(&l.entry)).collect();
+        let next = crate::ahead::flow_queue(&hints, &line).into_iter().find_map(|i| {
+            let e = self.entries.get(i)?;
+            let key = entry_key(e);
+            let due = e.path().is_some_and(std::path::Path::is_file) && !self.ahead_ready.contains_key(&key);
+            (due && !on_deck.contains(&key)).then(|| (key, e.clone()))
+        });
+        let Some((key, entry)) = next else { return };
+        self.ahead_ready.insert(key.clone(), crate::flow::feedback::Ready::default());
+        let ears =
+            (self.settings.on(crate::settings::Opt::LyricsOnline), self.settings.on(crate::settings::Opt::LyricsByEar));
+        let (tx, busy) = (self.jobs.0.clone(), self.ahead_busy.clone());
+        busy.store(true, Relaxed);
+        let spawned = std::thread::Builder::new().name("flow ahead".into()).spawn(move || {
+            djsugar_engine::background::lower_priority();
+            let _turn = djsugar_engine::background::turn(djsugar_engine::background::Work::Beats);
+            let t = entry
+                .path()
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| sugar_decode::bytes(b, entry.extension()).ok());
+            if let Some(t) = t {
+                let job = Job::Ahead(key.clone());
+                let l = analyse(&t, entry, true, &job, ears, &tx, false, None);
+                let _ = tx.send((job, Some(l)));
+            }
+            busy.store(false, Relaxed);
+        });
+        if spawned.is_err() {
+            self.ahead_busy.store(false, Relaxed);
+        }
+    }
+
+    /// A song got ready ahead: what it has is kept and logged, and Flow's profile of it is asked for.
+    fn ahead_done(&mut self, key: String, l: &Loaded) {
+        let aura = aura_from(l, false, None);
+        let ask = crate::flow::meta::Ask {
+            artist: l.entry.artist.to_string(),
+            title: l.entry.title.to_string(),
+            seconds: l.frames as f64 / f64::from(l.rate.max(1)),
+            isrc: String::new(),
+        };
+        self.profiles.ask(&key, ask, l.entry.path(), &aura);
+        let r = self.readiness(l, false, &key);
+        let missing = r.missing();
+        crate::log::note(&format!("flow ahead: {:?} ready, still without {missing:?} until its deck", l.entry.title));
+        self.ahead_ready.insert(key, r);
+        // Only the songs still coming are remembered.
+        if self.ahead_ready.len() > 4 * crate::ahead::FLOW_DEPTH {
+            self.ahead_ready.clear();
+        }
+    }
+
+    /// What a song has of being fully ready to be mixed.
+    fn readiness(&self, l: &Loaded, stems: bool, key: &str) -> crate::flow::feedback::Ready {
+        crate::flow::feedback::Ready {
+            decoded: l.frames > 0,
+            grid: l.grid.is_some(),
+            key: l.key.is_some(),
+            stems,
+            lyrics: !l.lyrics.lines.is_empty() && !l.lyrics.untimed(),
+            structure: l.structure.is_some(),
+            perception: crate::flow::perceive::profile(self, key).is_some(),
+        }
+    }
+}
+
+/// A song as Flow hears it, from what its load worked out; `stems` when its deck has them.
+fn aura_from(l: &Loaded, stems: bool, genre: Option<String>) -> crate::flow::Aura {
+    // The vocal stem's levels, kept beside the song once its vocals were separated.
+    let vocals = l.entry.path().and_then(djsugar_engine::vocals::cached);
+    crate::flow::aura(&crate::flow::Facts {
+        detail: &l.detail,
+        per: DETAIL_FRAMES,
+        grid: l.grid,
+        rate: l.rate,
+        frames: l.frames,
+        key: l.key,
+        phrases: &l.phrases,
+        lufs: l.level.map(|v| v.lufs),
+        genre,
+        stems,
+        vocals: vocals.as_deref(),
+        vocal_rate: djsugar_engine::vocals::RATE,
+    })
+}
+
+impl State {
     /// Starts Flow's profile of a deck's song, and logs what is known of it so far.
     fn perceive(&mut self, d: usize, aura: &crate::flow::Aura) {
         let Some(l) = self.decks[d].loaded.as_ref() else { return };
@@ -3946,14 +4044,7 @@ impl State {
     /// What deck `d` lacks of being fully ready to be mixed in, logged when a mix goes ahead without it.
     fn flow_readiness(&self, d: usize) {
         let Some(l) = self.decks[d].loaded.as_ref() else { return };
-        let r = crate::flow::feedback::Ready {
-            decoded: l.frames > 0,
-            grid: l.grid.is_some(),
-            key: l.key.is_some(),
-            stems: self.telemetry.decks[d].stems > 0,
-            lyrics: !l.lyrics.lines.is_empty() && !l.lyrics.untimed(),
-        };
-        let missing = r.missing();
+        let missing = self.readiness(l, self.telemetry.decks[d].stems > 0, &entry_key(&l.entry)).missing();
         if !missing.is_empty() {
             crate::log::note(&format!("flow: mixing into {:?} without {}", l.entry.title, missing.join(", ")));
         }
@@ -4391,6 +4482,7 @@ impl State {
             self.auto = Some(a);
             return;
         }
+        self.flow_ahead_step();
         self.flow_ready(live);
         let (Some(l), Some(o), Some((from, mix))) =
             (&self.decks[live].loaded, &self.decks[other].loaded, self.mix_plan(live))
