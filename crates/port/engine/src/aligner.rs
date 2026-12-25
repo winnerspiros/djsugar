@@ -128,7 +128,11 @@ fn ctc_aligner() -> Result<std::sync::Arc<djsugar_asr::ctc::Aligner>, String> {
     }
     let dir = CTC.get().ok_or("no CTC parts")?;
     let began = std::time::Instant::now();
-    let al = std::sync::Arc::new(djsugar_asr::ctc::load(dir, &djsugar_infer::backends())?);
+    let (al, refused) = djsugar_asr::ctc::load_told(dir, &djsugar_infer::backends())?;
+    let al = std::sync::Arc::new(al);
+    if !refused.is_empty() {
+        crate::note(&format!("aligner: passed over before the one kept: {}", refused.join("; ")));
+    }
     // Which build of the NPU part it is, by the start of its hash as listed: a phone's log tells a new one apart.
     let hash = std::fs::read_to_string(dir.join(format!("{}.bin.sha256", djsugar_asr::ctc::NAME))).unwrap_or_default();
     let build = hash.get(..12).map(|h| format!(", NPU part {h}")).unwrap_or_default();

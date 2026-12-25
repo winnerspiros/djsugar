@@ -661,7 +661,7 @@ impl Clients {
             std::thread::spawn(move || {
                 let got = match tidal.search(words.trim(), None) {
                     Err(e) => Err(e.to_string()),
-                    Ok((hits, _)) => crate::spotify::closest(&hits, &named)
+                    Ok((hits, _)) => crate::pick::lossless_twin(&hits, &named)
                         .map(|t| (t.clone(), "by its name".to_owned()))
                         .ok_or_else(|| "no recording there that runs as long".to_owned()),
                 };
@@ -696,6 +696,9 @@ impl Clients {
                 streamed_as(sv, &hit.id, &format!("tidal{}", t.id));
                 match self.tidal_file(&t.id, &t, dir, progress) {
                     Ok(file) if right(&file, hit) => {
+                        if sv == Service::YouTube {
+                            sugar_net::youtube::lossless_from_elsewhere(&hit.id);
+                        }
                         crate::log::note(&format!(
                             "{} {}: got from TIDAL {} {how} as {} in {} ms",
                             sv.name(),
@@ -1676,6 +1679,12 @@ impl Hub {
             seed.map_or(Ok((String::new(), Vec::new())), |t| c.tidal.radio(&t.id).map(|r| (t.id, r)))
         });
         match asked {
+            Ok((id, _)) if id.is_empty() => {
+                crate::log::note(
+                    "TIDAL found no track by that name to take its radio of; related from YouTube Music's",
+                );
+                Vec::new()
+            }
             Ok((id, hits)) => {
                 crate::log::note(&format!("related from TIDAL's radio of {id}: {} songs", hits.len()));
                 hits
@@ -1789,7 +1798,14 @@ impl Hub {
             // A canvas had before the hunt ends is shown at once, past the choice below.
             let mut early = None;
             let decided = (|| {
-                let id = match known(if own.is_empty() { &key } else { own }).or_else(|| hunt::kept(&key)) {
+                // A video already picked for the song by its name (an official one) beats a later hunt from
+                // one of its uploads, which may settle on a fan's.
+                let named =
+                    (!own.is_empty()).then(|| hunt::kept(&hunt::key(&track, ""))).flatten().filter(Option::is_some);
+                let id = match named
+                    .or_else(|| known(if own.is_empty() { &key } else { own }))
+                    .or_else(|| hunt::kept(&key))
+                {
                     Some(video) => {
                         let shown = video.as_deref().unwrap_or("none, its pictures");
                         crate::log::note(&format!("video {key}: shown as decided earlier: {shown}"));
@@ -3406,7 +3422,10 @@ fn right(file: &std::path::Path, hit: &Hit) -> bool {
 
 /// Where the file a track was found as elsewhere is remembered.
 fn elsewhere_note(sv: Service, hit: &Hit, dir: &std::path::Path) -> PathBuf {
-    dir.join(format!("{}-{}.elsewhere.txt", sv.name().to_ascii_lowercase().replace(' ', ""), hit.id))
+    let stem = format!("{}-{}", sv.name().to_ascii_lowercase().replace(' ', ""), hit.id);
+    // Notes from before TIDAL's match checked title and artist may point at another song: dropped, asked again.
+    let _ = std::fs::remove_file(dir.join(format!("{stem}.elsewhere.txt")));
+    dir.join(format!("{stem}.elsewhere2.txt"))
 }
 
 /// Drops a wrong sound, and the match that led to it, so neither is played or chosen again.

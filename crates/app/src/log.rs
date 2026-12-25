@@ -51,7 +51,11 @@ pub fn set(on: bool) {
     }
     let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > LONGEST);
     let opened = std::fs::OpenOptions::new().create(true).append(!fresh).write(true).truncate(fresh).open(&path);
-    if let Ok(f) = opened {
+    if let Ok(mut f) = opened {
+        // The file is UTF-8; its mark up front lets viewers that guess a code page show Greek, not "?".
+        if f.metadata().is_ok_and(|m| m.len() == 0) {
+            let _ = f.write_all("\u{feff}".as_bytes());
+        }
         #[cfg(target_os = "android")]
         fatal::to(std::os::fd::AsRawFd::as_raw_fd(&f));
         *file = Some(f);

@@ -228,9 +228,13 @@ fn open_first(
     picks: Option<&Picks>,
     check: &dyn Fn(&dyn Session) -> Result<(), String>,
 ) -> Result<Opened, String> {
+    // A QNN part's context sits in its .bin: a new build there (a sha change in the list) counts as newer too.
     let newer = |kind: Kind| {
-        let file = std::fs::metadata(dir.join(kind.file(&spec.name))).and_then(|m| m.modified()).ok();
-        matches!((file, picks.and_then(Picks::written)), (Some(file), Some(picked)) if file > picked)
+        let file = dir.join(kind.file(&spec.name));
+        let bin = (kind == Kind::Qnn).then(|| file.with_extension("bin"));
+        let at = |f: &Path| std::fs::metadata(f).and_then(|m| m.modified()).ok();
+        let picked = picks.and_then(Picks::written);
+        std::iter::once(file.clone()).chain(bin).any(|f| matches!((at(&f), picked), (Some(f), Some(p)) if f > p))
     };
     let remembered = picks
         .and_then(|p| p.get(&spec.name))

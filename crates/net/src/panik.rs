@@ -294,7 +294,7 @@ fn latin(word: &str) -> Vec<(String, bool)> {
 /// The longest run of a word's letters the site surely writes so: what it is asked for.
 fn sure(word: &[(String, bool)]) -> Option<String> {
     let runs = word.split(|(_, sure)| !sure).map(|run| run.iter().map(|(piece, _)| piece.as_str()).collect::<String>());
-    runs.filter(|run| run.len() >= 2).max_by_key(String::len)
+    runs.filter(|run| run.len() >= 3).max_by_key(String::len)
 }
 
 /// A Latin query cut to the letters every common spelling of its Greek shares (y or i, ou or u, ch or h, ph or f,
@@ -315,7 +315,12 @@ pub fn loose(query: &str) -> Option<String> {
     if query.chars().any(is_greek) {
         return None;
     }
+    let all = query.split_whitespace().count();
     let asked: Vec<String> = query.split_whitespace().filter_map(word).collect();
+    // Two-letter stubs ("co co" of Rico y Pico) or one word left of three find any song, not this one.
+    if asked.len() * 2 < all {
+        return None;
+    }
     let asked = asked.join(" ");
     (!asked.is_empty() && asked != query.trim().to_lowercase()).then_some(asked)
 }
@@ -393,7 +398,9 @@ mod tests {
 
     #[test]
     fn a_latin_name_is_asked_again_in_the_letters_its_spellings_share() {
-        assert_eq!(loose("Argiros Dimitris").as_deref(), Some("ros tr"));
+        assert_eq!(loose("Argiros Dimitris").as_deref(), Some("ros"));
+        assert_eq!(loose("CHUWI Rico y Pico"), None, "never \"co co\"");
+        assert_eq!(loose("Stan Gia Dio"), None, "never \"stan\" alone");
         assert_eq!(loose("Argyros"), loose("Argiros"));
         assert_eq!(loose("ros"), None, "nothing is asked twice");
         assert_eq!(loose("Νύχτα"), None);

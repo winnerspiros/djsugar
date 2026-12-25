@@ -430,6 +430,14 @@ impl Emitter for Part {
 /// The aligner from `dir`: its letters from `ctc.json` and its network on the first of `backends` that opens it
 /// and reads a window of silence into frames of as many classes, all numbers (the backend kept is remembered in `dir`).
 pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>]) -> Result<Aligner, String> {
+    load_told(dir, backends).map(|(al, _)| al)
+}
+
+/// [`load`], with each backend that refused before the one kept and why, for the log.
+pub fn load_told(
+    dir: &std::path::Path,
+    backends: &[Box<dyn djsugar_infer::Backend>],
+) -> Result<(Aligner, Vec<String>), String> {
     let vocab = std::fs::read(dir.join(format!("{NAME}.json"))).map_err(|e| format!("{NAME}.json: {e}"))?;
     let vocab = Vocab::from_json(&vocab)?;
     let classes = vocab.classes;
@@ -445,8 +453,9 @@ pub fn load(dir: &std::path::Path, backends: &[Box<dyn djsugar_infer::Backend>])
     };
     let opened = djsugar_infer::open(&spec, dir, backends, Some(&picks), &check)?;
     let late = late(dir, &opened.session.kind().file(NAME));
+    let refused = opened.refused.iter().map(|(k, e)| format!("{k}: {e}")).collect();
     let part = Part { session: opened.session, classes };
-    Ok(Aligner { vocab, emitters: vec![Box::new(part)], hop: HOP, late })
+    Ok((Aligner { vocab, emitters: vec![Box::new(part)], hop: HOP, late }, refused))
 }
 
 #[cfg(test)]

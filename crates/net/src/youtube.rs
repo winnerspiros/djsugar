@@ -2174,6 +2174,12 @@ impl YouTube {
         }
         let moved =
             kept.as_ref().map(|f| f.with_extension(format!("{}.old", f.extension().unwrap_or_default().display())));
+        if let Some(f) = &kept
+            && upgrade
+            && lossless_elsewhere(video)
+        {
+            return Ok(f.clone());
+        }
         if let (Some(f), Some(m)) = (&kept, &moved) {
             crate::note(&format!("youtube {video}: fetching again at the best quality"));
             let _ = std::fs::rename(f, m);
@@ -2212,6 +2218,8 @@ impl YouTube {
             crate::note(&format!("youtube {video}: answer at {} ms", began.elapsed().as_millis()));
             let mut last = Error::Refused("No usable audio stream URL".into());
             let mut refused_files = false;
+            // SABR without a PO token is refused at every bitrate alike: once said, no lower one is asked.
+            let mut no_po = false;
             if files_refused(ua) && formats.iter().any(|f| f.pieces) {
                 crate::note(&format!("youtube {video}: its pieces first, this client's files were refused before"));
                 formats.sort_by_key(|f| !f.pieces);
@@ -2220,6 +2228,9 @@ impl YouTube {
                 // An upgrade is for opus at 48 kHz alone: YouTube's AAC, and its stream of pieces (AAC too), are
                 // what the kept file already is, so they are passed over rather than kept as "the best".
                 if upgrade && f.height == 0 && (f.pieces || f.m4a) {
+                    continue;
+                }
+                if no_po && crate::sabr::is_sabr(&f.url) {
                     continue;
                 }
                 let headers: &[(&str, &str)] = if ua.is_empty() { &[] } else { &[("User-Agent", ua)] };
@@ -2250,6 +2261,7 @@ impl YouTube {
                         Err(Error::Stopped) => return Err(Error::Stopped),
                         Err(e) => {
                             crate::note(&format!("youtube {video}: SABR as {} failed: {e}", agent_named(ua)));
+                            no_po |= e.to_string().contains("PO token");
                             last = e;
                             continue;
                         }
@@ -2433,6 +2445,9 @@ impl YouTube {
     /// Fetches a song kept from before the best stream was taken again at the best quality, as when it is lined up
     /// next: one at a time, never while a song is being got, and the kept file stays should it fail.
     pub fn better(&self, video: &str, dir: &Path) {
+        if lossless_elsewhere(video) {
+            return;
+        }
         let kept = ["webm", "m4a", "aac"].iter().any(|ext| dir.join(format!("{video}.{ext}")).is_file());
         if !kept || !valid_id(video) {
             return;
@@ -3767,6 +3782,20 @@ fn forget_picture(video: &str) {
             save_pictures(m);
         }
     });
+}
+
+static LOSSLESS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Marks a video whose song plays from a lossless copy elsewhere (TIDAL): its YouTube file is not fetched again.
+pub fn lossless_from_elsewhere(video: &str) {
+    let mut all = LOSSLESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !all.iter().any(|v| v == video) {
+        all.push(video.to_owned());
+    }
+}
+
+fn lossless_elsewhere(video: &str) -> bool {
+    LOSSLESS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|v| v == video)
 }
 
 #[cfg(test)]
