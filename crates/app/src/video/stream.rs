@@ -196,6 +196,8 @@ struct Held {
     asked: bool,
     /// The piece given up on, and why.
     failed: Option<(u64, String)>,
+    /// Pieces being fetched now, by the fetcher or by a reader that would not wait behind it.
+    inflight: Vec<u64>,
 }
 
 struct Inner {
@@ -233,6 +235,7 @@ impl Inner {
         let mut h = self.lock();
         h.at = n;
         h.asked = true;
+        let mut tried = false;
         loop {
             if self.quit.load(Relaxed) {
                 return Err("stopped".into());
@@ -252,6 +255,25 @@ impl Inner {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 return Err("timed out".into());
             }
+            // The fetcher busy with another (the file's start while its index is asked at its end, or the reach
+            // ahead), the piece is fetched here at once, beside it, once; given up, it is left to the fetcher.
+            if !tried && !h.inflight.is_empty() && !h.inflight.contains(&n) {
+                tried = true;
+                h.inflight.push(n);
+                drop(h);
+                let from = n * self.piece;
+                let end = (from + self.piece).min(self.src.size()).saturating_sub(1);
+                let cut = self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+                let got =
+                    self.src.read(from, end).ok().filter(|b| b.len() as u64 == end + 1 - from || cut && !b.is_empty());
+                h = self.lock();
+                h.inflight.retain(|&k| k != n);
+                if let Some(b) = got {
+                    self.fetched.fetch_add(b.len() as u64, Relaxed);
+                    h.pieces.insert(n, Arc::new(b));
+                }
+                continue;
+            }
             h.waited = Some(n);
             self.moved.notify_all();
             h = self.moved.wait_timeout(h, Duration::from_millis(200)).map_or_else(|e| e.into_inner().0, |r| r.0);
@@ -260,7 +282,7 @@ impl Inner {
 
     /// The next piece to fetch: one a reader waits for, else the first missing within reach ahead.
     fn next(&self, h: &Held) -> Option<u64> {
-        let failed = |n: &u64| h.failed.as_ref().is_some_and(|f| f.0 == *n);
+        let failed = |n: &u64| h.failed.as_ref().is_some_and(|f| f.0 == *n) || h.inflight.contains(n);
         if let Some(n) = h.waited.filter(|n| !h.pieces.contains_key(n) && !failed(n)) {
             return Some(n);
         }
@@ -286,7 +308,10 @@ impl Inner {
                 let at = h.at;
                 h.pieces.retain(|&k, _| k == 0 || (keep..=at + ahead).contains(&k));
                 match self.next(&h) {
-                    Some(n) => n,
+                    Some(n) => {
+                        h.inflight.push(n);
+                        n
+                    }
                     None => {
                         let _ = self.moved.wait_timeout(h, Duration::from_millis(200));
                         continue;
@@ -331,11 +356,15 @@ impl Inner {
                         ));
                     }
                     self.fetched.fetch_add(bytes.len() as u64, Relaxed);
-                    self.lock().pieces.insert(n, Arc::new(bytes));
+                    let mut h = self.lock();
+                    h.pieces.insert(n, Arc::new(bytes));
+                    h.inflight.retain(|&k| k != n);
                 }
                 Err(why) => {
                     let why = format!("{why}, given up after {tries} tries in {ms} ms");
-                    self.lock().failed = Some((n, why));
+                    let mut h = self.lock();
+                    h.failed = Some((n, why));
+                    h.inflight.retain(|&k| k != n);
                 }
             }
             self.moved.notify_all();
@@ -380,7 +409,14 @@ impl Stream {
             src,
             cut,
             piece: piece.max(1),
-            held: Mutex::new(Held { pieces: BTreeMap::new(), at: 0, waited: None, asked: false, failed: None }),
+            held: Mutex::new(Held {
+                pieces: BTreeMap::new(),
+                at: 0,
+                waited: None,
+                asked: false,
+                failed: None,
+                inflight: Vec::new(),
+            }),
             moved: Condvar::new(),
             ahead: AtomicU64::new(ahead),
             fetched: AtomicU64::new(0),
