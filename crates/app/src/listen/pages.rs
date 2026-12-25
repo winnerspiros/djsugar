@@ -739,8 +739,9 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     s.library = list;
     hit(s, list, Target::Library);
     // A fling carries the list on; at rest its place is whatever the library was last moved to.
+    let rows = s.listen_rows();
     let fling = &mut s.listen.scroll[SCROLL_LIBRARY];
-    fling.max = (s.shown.len() as f32 * ROW - (list.h - STRIP)).max(0.0);
+    fling.max = (rows as f32 * ROW - (list.h - STRIP)).max(0.0);
     if fling.busy() {
         s.scroll = fling.at.max(0.0);
     } else {
@@ -752,16 +753,24 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     // Pulled down past its top, the rows follow the finger and the gap shows the mark.
     let pulled = (-s.listen.scroll[SCROLL_LIBRARY].at).max(0.0);
     let first = (s.scroll / ROW).floor().max(0.0) as usize;
-    let what = super::what_of(s.shown.len(), s.shelf);
+    let what = super::what_of(rows, s.shelf);
     let clock = s.listen.springs.clock;
     s.genres_ready();
     s.scroll_drawn = super::motion::snap(s.scroll - pulled, p.scale());
-    for n in first..s.shown.len() {
+    for n in first..rows {
         let y = top + n as f32 * ROW - s.scroll_drawn;
         if y > r.y + r.h {
             break;
         }
-        let i = s.shown[n];
+        let i = match s.listen_row(n) {
+            Some(crate::state::ListRow::Song(i)) => i,
+            Some(crate::state::ListRow::Net(k)) => {
+                let x = r.x + super::arriving(s, p.scale(), 2, what, n);
+                net_row(p, s, Rect::new(x, y, r.w, ROW), pad, k as usize);
+                continue;
+            }
+            None => break,
+        };
         let dx = super::swiped(s, Target::ListenSong(i), p.scale());
         super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
         let r = Rect { x: r.x + dx + super::arriving(s, p.scale(), 2, what, n), ..r };
@@ -805,7 +814,7 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     let ask =
         Field { hint: "Find in your library", focus: Target::SearchFocus, wipe: Target::SearchClear, wipe_key: 58 };
     glass_field(p, s, search, &words, on, &ask, pal);
-    let count = match s.shown.len() {
+    let count = match rows {
         1 => "1 song".to_string(),
         n => format!("{n} songs"),
     };
@@ -829,6 +838,32 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
             hit(s, b, t);
             x -= 8.0;
         }
+    }
+}
+
+/// An online song on a playlist, drawn from what was kept of it when it was put there: its cover once had, its
+/// names and its length.
+fn net_row(p: &mut Painter, s: &mut State, r: Rect, pad: f32, n: usize) {
+    let dx = super::swiped(s, Target::ListenNet(n as u16), p.scale());
+    super::swiped_under(p, Rect::new(r.x + 8.0, r.y, r.w - 16.0, r.h), dx, WHITE);
+    let r = Rect { x: r.x + dx, ..r };
+    let Some(k) = s.net_songs.get_mut(n) else { return };
+    // Lent out while drawn, so nothing of it is copied.
+    let f = std::mem::take(&mut k.1);
+    let field = |n: usize| f.get(n).map_or("", String::as_str);
+    let art = Rect::new(r.x + pad, r.y + 8.0, r.h - 16.0, r.h - 16.0);
+    super::browse::picture(p, s, field(3), art, 11.0, field(0));
+    let x = r.x + pad + r.h - 4.0;
+    let time = field(4);
+    let tw = if time.is_empty() { 0.0 } else { p.text_width(Style::new(12.0, Weight::Regular, SOFT), time) + 12.0 };
+    let w = (r.x + r.w - x - pad - tw).max(0.0);
+    p.text_in(x, r.y + 30.0, w, Style::new(16.0, Weight::Semibold, TEXT), field(0));
+    p.text_in(x, r.y + 50.0, w, Style::new(13.5, Weight::Regular, SOFT), field(1));
+    if !time.is_empty() {
+        p.text(r.x + r.w - pad - tw + 12.0, r.y + 40.0, Style::new(12.0, Weight::Regular, SOFT), time);
+    }
+    if let Some(k) = s.net_songs.get_mut(n) {
+        k.1 = f;
     }
 }
 

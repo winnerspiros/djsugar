@@ -510,6 +510,8 @@ pub enum Target {
     ListenQueue,
     /// The player's button for the related songs' panel.
     ListenAlike,
+    /// An online song on a playlist shown, by its place in `net_songs`.
+    ListenNet(u16),
     /// Songs in a shuffled order or the list's own; whether they come round again; a heart for the song playing;
     /// the timer that stops the music.
     ListenShuffle,
@@ -749,6 +751,50 @@ pub(crate) fn nearest_colour(rgb: i64) -> u8 {
     best as u8 + 1
 }
 
+/// A row of a playlist the player shows: a song of the library, or an online one by its place in `net_songs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListRow {
+    Song(u32),
+    Net(u32),
+}
+
+/// A playlist's rows in its order: each key a library song shown in `shown` (in the same order) or an online
+/// song in `net` matching `query`; library songs left over go after.
+pub fn list_rows(
+    keys: &[String],
+    shown: &[u32],
+    key_at: impl Fn(u32) -> String,
+    net: &[(String, Vec<String>)],
+    query: &str,
+) -> Vec<ListRow> {
+    let q = query.trim().to_lowercase();
+    let mut rows = Vec::with_capacity(keys.len());
+    let mut at = 0;
+    for k in keys {
+        if k.starts_with("net:") {
+            let found = net.iter().position(|n| n.0 == *k);
+            let hits = |n: usize| net[n].1.iter().take(2).any(|f| f.to_lowercase().contains(&q));
+            if let Some(n) = found.filter(|&n| q.is_empty() || hits(n)) {
+                rows.push(ListRow::Net(n as u32));
+            }
+        } else if shown.get(at).is_some_and(|&i| key_at(i) == *k) {
+            rows.push(ListRow::Song(shown[at]));
+            at += 1;
+        }
+    }
+    rows.extend(shown[at..].iter().map(|&i| ListRow::Song(i)));
+    rows
+}
+
+/// The online song kept as `net` at a `net:` key: its service and what fetching it needs.
+pub fn net_hit(net: &(String, Vec<String>)) -> Option<(sugar_net::Hit, crate::hub::Service)> {
+    let (sv, id) = net.0.strip_prefix("net:")?.split_once(':')?;
+    let sv = crate::hub::Service::ALL.into_iter().find(|s| s.name() == sv)?;
+    let f = |n: usize| net.1.get(n).cloned().unwrap_or_default();
+    let seconds = f(2).parse().unwrap_or(0);
+    Some((sugar_net::Hit { id: id.to_owned(), title: f(0), artist: f(1), seconds, art: f(3) }, sv))
+}
+
 /// A song's key on lists, and an online song's own ID.
 pub type SongKey = (String, Option<String>);
 
@@ -783,6 +829,30 @@ mod net_key_tests {
         assert!(!on_list(&["/cache/abcd.webm".into(), "net:YOUTUBE:ab".into()], &key));
         let file = ("/music/a.mp3".to_string(), None);
         assert!(on_list(&["/music/a.mp3".into()], &file) && !on_list(&["/music/a".into()], &file));
+    }
+
+    #[test]
+    fn a_playlists_online_songs_stand_among_its_songs_in_its_order() {
+        let net = |id: &str, title: &str| {
+            let fields = [title, "Bo", "200", "", "3:20"].map(String::from).to_vec();
+            (format!("net:YOUTUBE:{id}"), fields)
+        };
+        let kept = vec![net("x", "Ex"), net("y", "Why")];
+        let keys: Vec<String> = ["/a.mp3", "net:YOUTUBE:y", "/gone.mp3", "/b.mp3", "net:YOUTUBE:x", "net:YOUTUBE:z"]
+            .map(String::from)
+            .to_vec();
+        let files = ["/a.mp3", "/b.mp3"];
+        let key_at = |i: u32| files[i as usize].to_string();
+        let rows = list_rows(&keys, &[0, 1], key_at, &kept, "");
+        assert_eq!(rows, [ListRow::Song(0), ListRow::Net(1), ListRow::Song(1), ListRow::Net(0)]);
+        let found = list_rows(&keys, &[1], key_at, &kept, "why");
+        assert_eq!(found, [ListRow::Net(1), ListRow::Song(1)], "a search keeps the online songs it names");
+        let (hit, sv) = net_hit(&kept[1]).expect("kept whole");
+        assert_eq!(
+            (hit.id.as_str(), hit.title.as_str(), hit.seconds, sv),
+            ("y", "Why", 200, crate::hub::Service::YouTube)
+        );
+        assert!(net_hit(&("net:NOWHERE:q".into(), Vec::new())).is_none());
     }
 }
 
@@ -1825,6 +1895,11 @@ pub struct State {
     queue_listed: Vec<String>,
     /// Tracks got from the streaming services: the file, then its title, artist and service.
     pub streamed: Vec<(String, Vec<String>)>,
+    /// Online songs on playlists, kept with what their rows show: see [`crate::store::save_net_songs`].
+    pub net_songs: Vec<(String, Vec<String>)>,
+    /// The rows of the playlist the player shows, its songs and online songs in the list's order; empty when the
+    /// page is the library's own rows.
+    pub list_rows: Vec<ListRow>,
     /// How many tracks the last look through the music folders found.
     pub found: usize,
     /// How many of the entries are mixes recorded here.
@@ -2167,6 +2242,8 @@ impl State {
             queue: crate::store::load_queue(),
             prepare: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
+            net_songs: crate::store::load_net_songs(),
+            list_rows: Vec::new(),
             streamed: {
                 let saved = crate::store::load_streamed();
                 crate::wrong_tidal::sweep(saved.clone());
@@ -2599,7 +2676,7 @@ impl State {
         }
         for (path, title, artist, deck, service) in ready {
             let key = path.to_string_lossy().into_owned();
-            self.net_songs_had(&key);
+            let file = key.clone();
             if !self.streamed.iter().any(|t| t.0 == key) {
                 self.streamed.push((key, vec![title.clone(), artist.clone(), service.to_string()]));
                 crate::store::save_streamed(&self.streamed);
@@ -2612,6 +2689,7 @@ impl State {
                         self.entries.len() - 1
                     },
                 );
+            self.net_songs_had(&file);
             match deck {
                 crate::hub::Hub::TO_MIX | crate::hub::Hub::TO_SIDE => {
                     self.list_add(deck == crate::hub::Hub::TO_SIDE, at, None)
@@ -4105,6 +4183,62 @@ impl State {
         if !matches!(self.shelf, Shelf::History | Shelf::Playlist(_)) || self.sort.0 != library::Column::Index {
             self.resort();
         }
+        self.list_rows_again();
+    }
+
+    /// The playlist's rows with its online songs among them, in its order; none for other pages or another order.
+    fn list_rows_again(&mut self) {
+        self.list_rows.clear();
+        let Shelf::Playlist(p) = self.shelf else { return };
+        let Some(keys) = self.playlists.get(p).map(|l| &l.1) else { return };
+        if self.sort.0 != library::Column::Index || !keys.iter().any(|k| k.starts_with("net:")) {
+            return;
+        }
+        let entries = &self.entries;
+        self.list_rows =
+            list_rows(keys, &self.shown, |i| entry_key(&entries[i as usize]), &self.net_songs, &self.query);
+    }
+
+    /// The song on row `n` of the player's library page.
+    pub fn listen_row(&self, n: usize) -> Option<ListRow> {
+        if self.list_rows.is_empty() {
+            self.shown.get(n).map(|&i| ListRow::Song(i))
+        } else {
+            self.list_rows.get(n).copied()
+        }
+    }
+
+    /// How many rows the player's library page has.
+    pub fn listen_rows(&self) -> usize {
+        if self.list_rows.is_empty() { self.shown.len() } else { self.list_rows.len() }
+    }
+
+    /// What touching the row `r` is.
+    fn row_target(r: ListRow) -> Target {
+        match r {
+            ListRow::Song(i) => Target::ListenSong(i),
+            ListRow::Net(n) => Target::ListenNet(n as u16),
+        }
+    }
+
+    /// Plays the online song kept on a playlist as `n` of `net_songs`, as one asked for next is played.
+    fn listen_net(&mut self, n: usize) {
+        let Some((h, sv)) = self.net_songs.get(n).and_then(net_hit) else { return };
+        crate::log::note(&format!("tap on \"{}\": played from a playlist, from {}", h.title, sv.title()));
+        self.listen_up(crate::listen::Up::Hit(h, sv), None);
+    }
+
+    /// Keeps what the online song `what` shows as, for its row on a playlist it is put on.
+    fn keep_net_song(&mut self, key: &str, what: Target) {
+        let Target::ListenOnline(shelf, n) = what else { return };
+        let Some(h) = self.listen.online.songs(shelf).get(usize::from(n)) else { return };
+        if self.net_songs.iter().any(|s| s.0 == key) {
+            return;
+        }
+        let time = if h.seconds > 0 { crate::sugar::mmss(h.seconds as f32) } else { String::new() };
+        let fields = vec![h.title.clone(), h.artist.clone(), h.seconds.to_string(), h.art.clone(), time];
+        self.net_songs.push((key.to_owned(), fields));
+        crate::store::save_net_songs(&self.net_songs);
     }
 
     /// The tempo and key the library's chips match against: the playing deck's, else the first loaded one's.
@@ -5139,7 +5273,7 @@ impl State {
         // The player's library is one list of rows, under the DJ's library's own hold when it is the decks'.
         let library_row = |s: &Self, y: f32| {
             let row = ((y - s.library.y - 30.0 + s.scroll_drawn) / s.row_h).floor();
-            (row >= 0.0 && y > s.library.y + 30.0).then(|| s.shown.get(row as usize).copied()).flatten()
+            (row >= 0.0 && y > s.library.y + 30.0).then(|| s.listen_row(row as usize)).flatten()
         };
         if self.listen.menu.is_none()
             && !self.listen.queue
@@ -5147,11 +5281,11 @@ impl State {
             && let Some(at) =
                 self.drags.iter().position(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
             && let Some(t) = match self.drags[at].target {
-                Some(Target::Library) => library_row(self, self.drags[at].start.1).map(Target::ListenSong),
+                Some(Target::Library) => library_row(self, self.drags[at].start.1).map(Self::row_target),
                 Some(Target::ListenOnline(shelf, n)) => {
                     self.listen.online.songs(shelf).get(usize::from(n)).map(|_| Target::ListenOnline(shelf, n))
                 }
-                Some(t @ (Target::ListenSong(_) | Target::ListenPick(_))) => Some(t),
+                Some(t @ (Target::ListenSong(_) | Target::ListenPick(_) | Target::ListenNet(_))) => Some(t),
                 _ => None,
             }
         {
@@ -8119,6 +8253,14 @@ impl State {
                     self.listen_tab = LISTEN_LIBRARY;
                 }
             }
+            Some(Target::Library) if !d.moved && self.view == View::Lib && !self.list_rows.is_empty() => {
+                let row = ((y - self.library.y - 30.0 + self.scroll) / self.row_h).floor();
+                match self.listen_row(row.max(0.0) as usize).filter(|_| row >= 0.0 && y > self.library.y + 30.0) {
+                    Some(ListRow::Song(i)) => self.listen_play(i as usize),
+                    Some(ListRow::Net(n)) => self.listen_net(n as usize),
+                    None => {}
+                }
+            }
             Some(Target::Library) if !d.moved => {
                 let row = ((y - self.library.y - 30.0 + self.scroll) / self.row_h).floor();
                 if let Some(&index) = self.shown.get(row.max(0.0) as usize)
@@ -10086,8 +10228,8 @@ impl State {
         let what = match t {
             Target::Library => {
                 let row = ((start.1 - self.library.y - 30.0 + self.scroll) / self.row_h).floor();
-                match self.shown.get(row.max(0.0) as usize) {
-                    Some(&i) if row >= 0.0 && start.1 > self.library.y + 30.0 => Target::ListenSong(i),
+                match self.listen_row(row.max(0.0) as usize) {
+                    Some(r) if row >= 0.0 && start.1 > self.library.y + 30.0 => Self::row_target(r),
                     _ => return false,
                 }
             }
@@ -10125,6 +10267,10 @@ impl State {
                 let n = usize::from(n);
                 let Some(h) = self.listen.online.songs(shelf).get(n).cloned() else { return };
                 Up::Hit(h, self.listen.online.from(shelf, n))
+            }
+            Target::ListenNet(n) => {
+                let Some((h, sv)) = self.net_songs.get(usize::from(n)).and_then(net_hit) else { return };
+                Up::Hit(h, sv)
             }
             _ => return,
         };
@@ -11000,6 +11146,7 @@ impl State {
                 let n = usize::from(n);
                 self.listen.online.songs(shelf).get(n).cloned().map(|h| Up::Hit(h, self.listen.online.from(shelf, n)))
             }
+            Target::ListenNet(n) => self.net_songs.get(usize::from(n)).and_then(net_hit).map(|(h, sv)| Up::Hit(h, sv)),
             _ => None,
         };
         let song = self.song_key_of(m.what);
@@ -11013,6 +11160,7 @@ impl State {
             MenuLine::Play => match m.what {
                 Target::ListenSong(i) | Target::ListenPick(i) => self.listen_play(i as usize),
                 Target::ListenOnline(shelf, n) => self.listen_online(shelf, usize::from(n)),
+                Target::ListenNet(n) => self.listen_net(usize::from(n)),
                 _ => {}
             },
             MenuLine::PlayNext => {
@@ -11028,6 +11176,7 @@ impl State {
             MenuLine::Queue => self.listen_enqueue(m.what),
             MenuLine::Like => {
                 if let Some(key) = song {
+                    self.keep_net_song(&key.0, m.what);
                     let liked = self.toggle_song(crate::listen::LIKED, key);
                     self.toast = Some((if liked { "Added to Liked" } else { "Removed from Liked" }.into(), now));
                 }
@@ -11036,6 +11185,7 @@ impl State {
                 if let Some(key) = song
                     && let Some(name) = self.playlists.get(at).map(|l| l.0.clone())
                 {
+                    self.keep_net_song(&key.0, m.what);
                     let on = self.toggle_song(&name, key);
                     let said = if on { format!("Added to {name}") } else { format!("Removed from {name}") };
                     self.toast = Some((said, now));
@@ -11043,6 +11193,7 @@ impl State {
             }
             MenuLine::NewList => {
                 if let Some((key, _)) = song {
+                    self.keep_net_song(&key, m.what);
                     // Made with the song on it, then named in the player's window for it.
                     let name = format!("Playlist {}", self.playlists.len() + 1);
                     self.playlists.push((name, vec![key]));
@@ -11072,6 +11223,8 @@ impl State {
         }
         if changed {
             crate::store::save_playlists(&self.playlists);
+            let q = std::mem::take(&mut self.query);
+            self.search(q);
         }
     }
 
@@ -11084,6 +11237,11 @@ impl State {
                 let n = usize::from(n);
                 let h = self.listen.online.songs(shelf).get(n)?;
                 Some((net_key(self.listen.online.from(shelf, n), &h.id), Some(h.id.clone())))
+            }
+            Target::ListenNet(n) => {
+                let net = self.net_songs.get(usize::from(n))?;
+                let id = net.0.strip_prefix("net:").and_then(|r| r.split_once(':')).map(|r| r.1.to_owned());
+                Some((net.0.clone(), id))
             }
             _ => None,
         }

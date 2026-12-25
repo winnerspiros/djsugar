@@ -401,6 +401,16 @@ pub fn load_streamed() -> Vec<(String, Vec<String>)> {
     load_lists("streamed.tsv")
 }
 
+/// Online songs put on playlists before their files came, a song per line: its `net:` key, then its title,
+/// artist, length in seconds, picture's address and length as shown.
+pub fn save_net_songs(songs: &[(String, Vec<String>)]) {
+    save_lists("netsongs.tsv", songs);
+}
+
+pub fn load_net_songs() -> Vec<(String, Vec<String>)> {
+    load_lists("netsongs.tsv")
+}
+
 /// A playlist as M3U text: each track's artist and title, then where its file is.
 fn m3u(tracks: &[(&str, &str, &Path)]) -> String {
     let mut text = String::from("#EXTM3U\n");

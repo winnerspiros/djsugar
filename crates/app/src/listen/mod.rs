@@ -1046,6 +1046,10 @@ fn song_menu(p: &mut Painter, s: &mut State, r: Rect) {
             .songs(shelf)
             .get(usize::from(n))
             .map_or_else(Default::default, |h| (h.title.clone(), h.artist.clone())),
+        Target::ListenNet(n) => s.net_songs.get(usize::from(n)).map_or_else(Default::default, |k| {
+            let f = |n: usize| k.1.get(n).cloned().unwrap_or_default();
+            (f(0), f(1))
+        }),
         _ => Default::default(),
     };
     let w = (r.w - 32.0).min(300.0);
