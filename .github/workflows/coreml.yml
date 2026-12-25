@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install -q torch coremltools onnx onnxruntime onnx2torch numpy
+      - run: pip install -q torch coremltools onnx onnxruntime onnx2torch "numpy<2"
       - run: python scripts/coreml/m8w.py --publish
         env:
           GH_TOKEN: ${{ github.token }}
