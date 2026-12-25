@@ -88,6 +88,7 @@ pub mod plugins;
 pub mod preload;
 pub mod preview;
 pub mod process;
+pub mod ramp;
 pub mod recorder;
 pub mod restore;
 #[cfg(test)]

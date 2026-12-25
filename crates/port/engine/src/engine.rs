@@ -2119,6 +2119,8 @@ pub struct Engine {
     timecode: [Option<djsugar_timecode::Decoder>; NUM_DECKS],
     /// Timecode formats whose tables have been asked for, one bit each.
     timecode_asked: u32,
+    /// Each deck's brake, backspin or soft start under way.
+    ramps: [crate::ramp::Ramp; NUM_DECKS],
     groove_seen: [bool; NUM_DECKS],
     /// Each deck's Looper (playing only while `[LooperN],enabled` and it
     /// has its memory), its sound for this buffer, whether it was on last
@@ -2465,6 +2467,7 @@ impl Engine {
                 through_seen: [None; NUM_DECKS],
                 timecode: Default::default(),
                 timecode_asked: 0,
+                ramps: [crate::ramp::Ramp::default(); NUM_DECKS],
                 groove_seen: [false; NUM_DECKS],
                 loopers,
                 looper_buf: vec![vec![[0.0; 2]; BLOCK]; NUM_DECKS],
@@ -2853,6 +2856,75 @@ impl Engine {
             }
         } else {
             self.measuring = Some((input, at));
+        }
+    }
+
+    /// Runs each deck's brake, backspin or soft start for this block, through its scratch speed.
+    fn ramps(&mut self, dt: f64) {
+        use crate::ramp::{Kind, BRAKE_RAMP_TO};
+        for (d, r) in self.decks.iter_mut().zip(&mut self.ramps) {
+            let ask = [(Kind::Brake, &d.c.brake), (Kind::Spinback, &d.c.spinback), (Kind::SoftStart, &d.c.softstart)]
+                .map(|(k, c)| (k, c.get()));
+            let playing = d.c.play.get_bool();
+            if r.kind.is_some_and(|kind| ask.iter().any(|&(k, v)| k == kind && v <= 0.0)) {
+                // Called off: the deck plays on as it was.
+                r.kind = None;
+                d.c.scratch2_enable.set_bool(false);
+            }
+            for (kind, factor) in ask {
+                if factor <= 0.0 || r.kind == Some(kind) || (kind == Kind::Brake && r.kind == Some(Kind::Spinback)) {
+                    continue;
+                }
+                let moving = if r.kind.is_some() {
+                    r.filter.v
+                } else if playing {
+                    d.forward_speed()
+                } else {
+                    0.0
+                };
+                let from = match kind {
+                    Kind::SoftStart => moving.max(0.0),
+                    Kind::Spinback => d.c.spinback_rate.get(),
+                    Kind::Brake => moving,
+                };
+                if kind == Kind::Brake && from <= BRAKE_RAMP_TO {
+                    d.c.brake.set(0.0);
+                    d.c.play.set_bool(false);
+                    continue;
+                }
+                let to = match kind {
+                    Kind::Brake => BRAKE_RAMP_TO,
+                    Kind::Spinback => -BRAKE_RAMP_TO,
+                    Kind::SoftStart => d.forward_speed(),
+                };
+                for (k, c) in
+                    [(Kind::Brake, &d.c.brake), (Kind::Spinback, &d.c.spinback), (Kind::SoftStart, &d.c.softstart)]
+                {
+                    if k != kind && c.get() != 0.0 {
+                        c.set(0.0);
+                    }
+                }
+                r.start(kind, from, to, factor);
+                if kind == Kind::SoftStart {
+                    d.c.play.set_bool(true);
+                }
+                d.c.scratch2_enable.set_bool(true);
+                d.c.scratch2.set(from);
+                break;
+            }
+            let Some(kind) = r.kind else { continue };
+            let playing = d.c.play.get_bool();
+            let (rate, done) = r.run(dt, playing);
+            let done = done || d.audio.is_none();
+            d.c.scratch2.set(if done && kind != Kind::SoftStart { 0.0 } else { rate });
+            if done {
+                r.kind = None;
+                [&d.c.brake, &d.c.spinback, &d.c.softstart][kind as usize].set(0.0);
+                d.c.scratch2_enable.set_bool(false);
+                if kind != Kind::SoftStart {
+                    d.c.play.set_bool(false);
+                }
+            }
         }
     }
 
@@ -3637,6 +3709,7 @@ impl Engine {
         self.eject();
         self.live_inputs();
         self.vinyl_control();
+        self.ramps(dt);
         let commands = Instant::now();
         self.split.commands_ns += commands.duration_since(start).as_nanos() as u64;
         for d in &mut self.decks {
@@ -6267,6 +6340,43 @@ mod tests {
         assert!(engine.decks[0].swell < 0.5);
         run(&mut engine, 0.4);
         assert_eq!(engine.decks[0].swell, 1.0);
+    }
+
+    /// `brake` slows a playing deck to a stop over its time; `spinback` plays it backwards, then stops it.
+    #[test]
+    fn brake_and_backspin_ramp_the_deck() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(124.0, 30.0));
+        run(&mut engine, 0.02);
+        let c = |k: &str| reg.get("[Channel1]", k).unwrap();
+        c("play").set_bool(true);
+        run(&mut engine, 0.5);
+        c("brake").set(crate::ramp::brake_factor(1.0));
+        run(&mut engine, 0.3);
+        let slowing = c("scratch2").get();
+        assert!(c("scratch2_enable").get_bool() && slowing > 0.05 && slowing < 0.95, "{slowing}");
+        run(&mut engine, 1.0);
+        assert!(!c("play").get_bool() && !c("scratch2_enable").get_bool());
+        assert_eq!(c("brake").get(), 0.0);
+        let stopped = engine.decks[0].seconds();
+        run(&mut engine, 0.2);
+        assert_eq!(engine.decks[0].seconds(), stopped);
+        // A backspin from playing.
+        c("play").set_bool(true);
+        run(&mut engine, 0.5);
+        let at = engine.decks[0].seconds();
+        c("spinback").set(crate::ramp::spinback_factor(0.8));
+        run(&mut engine, 0.1);
+        assert!(c("scratch2").get() < -1.0, "{}", c("scratch2").get());
+        run(&mut engine, 1.0);
+        assert!(engine.decks[0].seconds() < at, "went back from {at}");
+        assert!(!c("play").get_bool() && c("spinback").get() == 0.0);
+        // A soft start comes up to speed and plays on.
+        c("softstart").set(crate::ramp::brake_factor(0.5));
+        run(&mut engine, 0.05);
+        assert!(c("play").get_bool() && c("scratch2").get() < 0.9);
+        run(&mut engine, 1.5);
+        assert!(c("play").get_bool() && !c("scratch2_enable").get_bool());
     }
 
     #[test]

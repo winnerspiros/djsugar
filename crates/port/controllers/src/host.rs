@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use djsugar_control::{Behavior, ConfigKey, ControlHandle, ControlRegistry};
+use djsugar_engine::ramp::AlphaBeta;
 
 use crate::pickup::{self, Takeover};
 
@@ -271,15 +272,13 @@ fn apply_sub(h: &ControlHandle, sub: Sub) {
     }
 }
 
-/// the stock mappings' alpha-beta filter, which turns jog wheel ticks into a smooth
-/// playback speed.
-#[derive(Default)]
-struct AlphaBeta {
-    dt: f64,
-    x: f64,
-    v: f64,
-    alpha: f64,
-    beta: f64,
+/// The deck control running a script's ramp: `brake`, `spinback` or `softstart`.
+fn ramp_key(kind: &str) -> &'static str {
+    match kind {
+        "brake" => "brake",
+        "spinback" => "spinback",
+        _ => "softstart",
+    }
 }
 
 impl Scratch {
@@ -296,21 +295,7 @@ impl Scratch {
     }
 }
 
-impl AlphaBeta {
-    fn init(&mut self, dt: f64, v: f64, alpha: f64, beta: f64) {
-        *self = Self { dt, x: 0.0, v, alpha, beta };
-    }
-
-    fn observation(&mut self, dx: f64) {
-        let predicted_x = self.x + self.dt * self.v;
-        let residual = dx - predicted_x;
-        self.x = predicted_x + residual * self.alpha;
-        self.v += residual * self.beta / self.dt;
-        self.x -= dx;
-    }
-}
-
-const SCRATCH_DT: f64 = 0.001;
+const SCRATCH_DT: f64 = djsugar_engine::ramp::RAMP_DT;
 /// DJ Sugar: how much faster the scratch filter's quick twin follows the wheel than the mapping's own filter (alpha
 /// times this, beta times its square). With the stock mappings' usual 1/8 and 1/256 the deck heard a hand's change of speed about
 /// 26 ms late and a fast baby scratch at two thirds of its speed; the twin halves that lag.
@@ -323,7 +308,6 @@ const SCRATCH_QUICK_NOISE: f64 = 16.0;
 /// smooth filter is pulled to the quick one, so a steady hand still plays
 /// as smoothly as before.
 const SCRATCH_TRUST: f64 = 2.0;
-const BRAKE_RAMP_TO: f64 = 0.01;
 const MAX_DECKS: usize = 8;
 /// Deck controls a controller holds on while a button is down, let go of
 /// when the controller goes away (see [`Host::release_decks`]).
@@ -341,9 +325,6 @@ struct Scratch {
     accumulator: f64,
     ramp: bool,
     ramp_to: f64,
-    brake: bool,
-    spinback: bool,
-    soft_start: bool,
     last_movement: Option<Instant>,
     filter: AlphaBeta,
     /// DJ Sugar: a quicker filter on the same ticks. While the hand changes
@@ -933,7 +914,6 @@ impl Host {
         s.dx = 1.0 / per_second;
         s.accumulator = 0.0;
         s.ramp = false;
-        s.brake = false;
         let (alpha, beta) = if alpha != 0.0 && beta != 0.0 { (alpha, beta) } else { (1.0 / 8.0, (1.0 / 8.0) / 32.0) };
         s.filter.init(SCRATCH_DT, v0, alpha, beta);
         s.quick.init(SCRATCH_DT, v0, (alpha * SCRATCH_QUICK).min(1.0), (beta * SCRATCH_QUICK * SCRATCH_QUICK).min(0.5));
@@ -976,96 +956,19 @@ impl Host {
         Self::deck_ok(deck).is_some_and(|d| self.control(d, "scratch2_enable").get_bool())
     }
 
-    /// `engine.brake`, `engine.spinback` and `engine.softStart`, which the stock app
-    /// runs through the same filter as scratching.
+    /// `engine.brake`, `engine.spinback` and `engine.softStart`: the engine runs them (`djsugar_engine::ramp`), from
+    /// the deck's controls of the same names.
     pub(crate) fn ramp(&mut self, deck: f64, kind: &str, activate: bool, factor: f64, rate: f64) {
         let Some(d) = Self::deck_ok(deck) else { return };
-        let mut factor = factor;
-        if factor > 1.0 {
-            factor = (factor - 1.0) / 10.0 + 1.0;
+        let key = ramp_key(kind);
+        if activate && key == "spinback" {
+            self.control(d, "spinback_rate").set(rate);
         }
-        let (alpha, beta) = (1.0 / 512.0, (1.0 / 512.0) / 1024.0 * factor);
-        let enable = self.control(d, "scratch2_enable");
-        self.scratch[d].held = activate;
-        if kind == "softStart" {
-            enable.set_bool(activate);
-            let mut v0 = 0.0;
-            let ramp_to = self.deck_rate(d);
-            let s = &mut self.scratch[d];
-            s.soft_start = activate;
-            s.active = false;
-            if !activate {
-                return;
-            }
-            if s.brake || s.spinback {
-                s.brake = false;
-                s.spinback = false;
-                v0 = s.filter.v;
-            }
-            s.ramp_to = ramp_to;
-            s.filter.init(SCRATCH_DT, v0, alpha, beta);
-            s.trust = 0.0;
-            s.ramp = true;
-            self.control(d, "play").set_bool(true);
-            self.control(d, "scratch2").set(v0);
-            self.start_scratch_timer(d);
-            return;
-        }
-        enable.set_bool(activate);
-        if !activate {
-            let s = &mut self.scratch[d];
-            s.brake = false;
-            s.spinback = false;
-            s.active = false;
-            return;
-        }
-        let rate = if kind == "spinback" { rate } else { rate.abs() };
-        let v0 = if rate < -BRAKE_RAMP_TO {
-            let s = &mut self.scratch[d];
-            s.spinback = true;
-            s.brake = false;
-            s.ramp_to = -BRAKE_RAMP_TO;
-            rate
-        } else if rate > BRAKE_RAMP_TO {
-            let deck_rate = self.deck_rate(d);
-            let s = &mut self.scratch[d];
-            if s.spinback || s.brake {
-                return;
-            }
-            s.brake = true;
-            s.spinback = false;
-            s.ramp_to = BRAKE_RAMP_TO;
-            if s.soft_start {
-                s.soft_start = false;
-                s.filter.v
-            } else {
-                deck_rate
-            }
-        } else {
-            let s = &mut self.scratch[d];
-            s.brake = false;
-            s.spinback = false;
-            s.active = false;
-            self.control(d, "play").set_bool(false);
-            return;
-        };
-        self.control(d, "scratch2").set(v0);
-        let s = &mut self.scratch[d];
-        s.filter.init(SCRATCH_DT, v0, alpha, beta);
-        s.trust = 0.0;
-        s.ramp = true;
-        self.start_scratch_timer(d);
+        self.control(d, key).set(if activate { factor.max(1e-3) } else { 0.0 });
     }
 
     pub(crate) fn ramp_active(&self, deck: f64, kind: &str) -> bool {
-        Self::deck_ok(deck).is_some_and(|d| {
-            let s = &self.scratch[d];
-            match kind {
-                "brake" => s.brake,
-                "spinback" => s.spinback,
-                _ => s.soft_start,
-            }
-        })
+        Self::deck_ok(deck).is_some_and(|d| self.control(d, ramp_key(kind)).get() > 0.0)
     }
 
     /// Runs the 1 kHz scratch filters for the time that has passed.
@@ -1099,14 +1002,12 @@ impl Host {
     }
 
     fn scratch_step(&mut self, d: usize, now: Instant) {
-        let Some((_, [play, loaded, scratch2])) = self.scratch[d].controls.clone() else { return };
-        let playing = play.get_bool();
+        let Some((_, [_, loaded, scratch2])) = self.scratch[d].controls.clone() else { return };
         let loaded = loaded.get_bool();
         let s = &mut self.scratch[d];
         let idle = s.last_movement.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(1));
-        // Ramping after the wheel was let go, or a soft start: steer towards
-        // the target speed; otherwise follow the wheel.
-        if s.soft_start || (s.ramp && idle) {
+        // Ramping after the wheel was let go: steer towards the target speed; otherwise follow the wheel.
+        if s.ramp && idle {
             s.filter.observation(s.ramp_to * SCRATCH_DT);
             // The quick twin waits where the smooth filter is, for the hand.
             s.quick.x = s.filter.x;
@@ -1121,25 +1022,13 @@ impl Host {
         }
         let rate = s.filter.v;
         s.accumulator = 0.0;
-        let done = (s.ramp && (s.ramp_to - rate).abs() <= 0.00001)
-            || (s.brake && rate < s.ramp_to)
-            || ((s.spinback || s.soft_start) && rate > s.ramp_to)
-            || ((s.brake || s.soft_start) && !playing)
-            || !loaded;
-        let stop = done && (s.brake || s.spinback);
+        let done = (s.ramp && (s.ramp_to - rate).abs() <= 0.00001) || !loaded;
         if done {
             s.ramp = false;
             s.active = false;
             s.dx = 0.0;
-            s.brake = false;
-            s.spinback = false;
-            s.soft_start = false;
         }
         scratch2.set(rate);
-        if stop {
-            scratch2.set(0.0);
-            play.set_bool(false);
-        }
         if done {
             self.control(d, "scratch2_enable").set_bool(false);
             self.scratch[d].held = false;
@@ -1161,7 +1050,7 @@ impl Host {
                 }
             }
             let s = &mut self.scratch[d];
-            let busy = s.held || s.active || s.ramp || s.brake || s.spinback || s.soft_start;
+            let busy = s.held || s.active || s.ramp;
             if !busy {
                 continue;
             }

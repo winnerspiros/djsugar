@@ -285,6 +285,12 @@ pub(crate) struct DeckControls {
     pub(crate) slip_enabled: ControlHandle,
     /// A deck paused while playing slows to a stop as a record does, instead of stopping dead.
     pub(crate) vinyl_stop: ControlHandle,
+    /// Vinyl brake, backspin and soft start (`crate::ramp`): the factor while one runs, 0 when it ends.
+    pub(crate) brake: ControlHandle,
+    pub(crate) spinback: ControlHandle,
+    pub(crate) softstart: ControlHandle,
+    /// The speed a backspin starts at, times normal (backwards below 0).
+    pub(crate) spinback_rate: ControlHandle,
     /// A deck paused while playing plays on fading out, and fades in when played again (DJ Sugar's own).
     pub(crate) fade_stop: ControlHandle,
     /// Where the silent playhead is while slipping, in seconds; -1 when not
@@ -643,6 +649,10 @@ impl DeckControls {
             reverseroll: reg.push(g, "reverseroll"),
             slip_enabled: reg.toggle(g, "slip_enabled"),
             vinyl_stop: reg.toggle(g, "vinyl_stop"),
+            brake: reg.create(g, "brake", 0.0, 0.0, 1e6, Behavior::Free),
+            spinback: reg.create(g, "spinback", 0.0, 0.0, 1e6, Behavior::Free),
+            softstart: reg.create(g, "softstart", 0.0, 0.0, 1e6, Behavior::Free),
+            spinback_rate: reg.create(g, "spinback_rate", crate::ramp::SPINBACK_RATE, -100.0, 100.0, Behavior::Free),
             fade_stop: reg.toggle(g, "fade_stop"),
             slip_position: reg.create(g, "slip_position", -1.0, -1.0, f64::MAX, Behavior::Indicator),
             mute: reg.toggle(g, "mute"),
