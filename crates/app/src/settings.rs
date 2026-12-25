@@ -627,7 +627,7 @@ pub const OPTIONS: [Spec; 64] = [
     Spec {
         opt: Opt::AutoUpdate,
         key: "auto_update",
-        title: "Update by itself",
+        title: "Auto Update",
         detail: "Looks for updates at most every six hours. Small ones are put in at once; models and new builds \
                  come in the background and wait for a moment no deck is playing.",
         kind: Kind::Switch,
