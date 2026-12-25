@@ -16,13 +16,16 @@ const REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
 pub const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3";
 
-/// The page the web view loads. `report` and `fail` put results in the title,
-/// the only channel a native host can read without a host object.
-pub const PAGE: &str = r#"<!DOCTYPE html><html><head><title></title><script>
+/// The attestation script's helpers. `report` and `fail` put results in the title, the only channel a native
+/// host can read without a host object; a desktop web view's message channel gets them too.
+macro_rules! script {
+    () => {
+        r#"
 var R = '';
-function report(tag, v) { R = String(v); document.title = tag + ':' + R.length; }
-function fail(tag, e) { document.title = '!' + tag + ':' + e + ' ' + ((e && e.stack) || ''); }
-function chunk(tag, at, n) { document.title = tag + ':' + R.substr(at, n); }
+function say(t) { if (window.ipc) window.ipc.postMessage(t); document.title = t; }
+function report(tag, v) { R = String(v); say(tag + ':' + R.length); }
+function fail(tag, e) { say('!' + tag + ':' + e + ' ' + ((e && e.stack) || '')); }
+function chunk(tag, at, n) { say(tag + ':' + R.substr(at, n)); }
 function runBotGuard(c) {
   var code = c.interpreterJavascript.privateDoNotAccessOrElseSafeScriptWrappedValue;
   if (!code) throw new Error('no interpreter');
@@ -54,8 +57,17 @@ function mint(signals, integrity, id) {
   if (!(t instanceof Uint8Array)) throw new Error('mint returned no bytes');
   return t;
 }
-document.title = 'ready';
-</script></head><body></body></html>"#;
+say('ready');
+"#
+    };
+}
+
+/// The helpers alone, run at the start of a youtube.com page by a desktop web view.
+pub const SCRIPT: &str = script!();
+
+/// The page the phone's web view loads.
+pub const PAGE: &str =
+    concat!("<!DOCTYPE html><html><head><title></title><script>", script!(), "</script></head><body></body></html>");
 
 /// The challenge from the service, as the object `runBotGuard` takes.
 pub fn challenge() -> Result<String> {

@@ -1256,7 +1256,7 @@ pub mod native {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(not(target_os = "ios"))]
 mod potoken;
 
 #[cfg(any(target_os = "android", test))]

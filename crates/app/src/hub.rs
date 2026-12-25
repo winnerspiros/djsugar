@@ -1189,6 +1189,8 @@ impl Hub {
             rx,
         };
         crate::google::start(hub.cache.with_file_name("google_account"));
+        #[cfg(not(target_os = "ios"))]
+        crate::potoken::start();
         hub.clients.youtube.prewarm();
         hub.ask_channels();
         hub.better_kept();
