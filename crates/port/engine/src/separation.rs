@@ -587,12 +587,6 @@ impl Demucs {
 }
 
 impl htdemucs::Network for Demucs {
-    /// m8w gives its stems as waveforms: HTDemucs's spectrum and its inverse are not made around it.
-    #[cfg(target_os = "android")]
-    fn waveform_only(&self) -> bool {
-        matches!(self.core, Core::M8w(_))
-    }
-
     #[cfg(any(target_os = "android", windows, target_os = "linux"))]
     fn run(&self, mix: &[f32], spectrum: &[f32]) -> Option<(Vec<f32>, Vec<f32>)> {
         use htdemucs::{Transform, SEGMENT};
