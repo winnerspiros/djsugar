@@ -1339,7 +1339,10 @@ const CLOSE: f32 = 1.25;
 /// Where a `frame`-sized picture stands in full screen over `win`, and whether the ground shows around it.
 pub fn fitted((fw, fh): (f32, f32), win: Rect) -> (Rect, bool) {
     let (a, b) = (fw / fh.max(1.0), win.w / win.h.max(1.0));
-    if fw < 2.0 || fh < 2.0 || (a / b).max(b / a) <= CLOSE {
+    // A square picture (a cover or a still standing in while the video comes) fills a lying window as the
+    // video will: on its ground it showed as a box between broad dark bands.
+    let square = (a - 1.0).abs() < 0.05 && b > 1.0;
+    if fw < 2.0 || fh < 2.0 || square || (a / b).max(b / a) <= CLOSE {
         return (win, false);
     }
     let k = (win.w / fw).min(win.h / fh);
@@ -1698,6 +1701,11 @@ mod tests {
 
     fn on(frame: (f32, f32), w: f32, h: f32) -> (Rect, bool) {
         fitted(frame, Rect::new(0.0, 0.0, w, h))
+    }
+
+    #[test]
+    fn a_square_cover_fills_a_lying_screen() {
+        assert_eq!(on((1280.0, 1280.0), 2316.0, 1080.0), (Rect::new(0.0, 0.0, 2316.0, 1080.0), false));
     }
 
     #[test]
