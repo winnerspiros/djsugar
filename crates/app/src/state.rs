@@ -11564,6 +11564,7 @@ pub struct Pace {
 impl Pace {
     /// A page drawn this often, in milliseconds between frames, shows a video's pictures as they come by itself:
     /// at 30 a second, every 20 ms; at 60, only every refresh of a fast screen.
+    #[cfg(target_os = "android")]
     pub const fn sampled(smooth: bool) -> u64 {
         if smooth { 8 } else { 20 }
     }
