@@ -195,10 +195,14 @@ impl Account {
     /// in, and where that is turned away, as Instagram's own app.
     fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
         // A session an earlier launch found suspended is still: nothing asked until signed in anew.
-        if !SUSPENDED_READ.swap(true, Ordering::Relaxed)
-            && let Some(kept) = SUSPENDED_AT.get().and_then(|f| std::fs::read_to_string(f).ok())
+        // Read once both the folder and the session are known: an ask before either no longer spends the read.
+        let held = self.held();
+        if let Some(f) = SUSPENDED_AT.get()
+            && !session_of(&held).is_empty()
+            && !SUSPENDED_READ.swap(true, Ordering::Relaxed)
+            && let Ok(kept) = std::fs::read_to_string(f)
             && !kept.trim().is_empty()
-            && kept.trim() == session_of(&self.held())
+            && kept.trim() == session_of(&held).trim()
         {
             SUSPENDED.store(true, Ordering::Relaxed);
             crate::note(
