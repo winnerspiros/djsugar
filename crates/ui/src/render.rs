@@ -33,8 +33,8 @@ impl std::error::Error for RendererError {}
 
 const GLYPH_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
     wgpu::vertex_attr_array![0 => Float32x2, 1 => Uint16x4, 2 => Uint32, 3 => Snorm16x2];
-const PIC_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
-    wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint16x4, 2 => Float32, 3 => Uint32];
+const PIC_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint16x4, 2 => Float32, 3 => Uint32, 4 => Uint32x2];
 const QUAD_ATTRIBUTES: [wgpu::VertexAttribute; 6] =
     wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Uint32];
 const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8UnormSrgb;

@@ -2,7 +2,7 @@
 //! is, the transport, and how songs follow each other. Behind it, what plays next.
 
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, Style, Vj, Weight, rgb};
 
 use super::glass::{self, BLACK, FAINT, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, dim, mark, mix};
 use super::motion::{BOUNCE, GLIDE, SETTLE, SNAP, key};
@@ -1376,6 +1376,10 @@ pub fn step_videos(p: &mut Painter, s: &mut State) {
     let songs = s.video_songs();
     if let Some(mut v) = s.videos.take() {
         v.step(p, &songs, |k| s.video_clock(k), |k| s.video_onsets(k));
+        let layers = v.layers(p);
+        let share = (layers.len() == 2).then(|| layers[1].1);
+        let hold = s.video_step_look(share, v.mix_pair().1);
+        v.hold_last(hold);
         s.videos = Some(v);
     }
 }
@@ -1421,9 +1425,14 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     // The words over it cross-fade the picture to a softened one of itself, still moving under them.
     let open = s.listen.springs.from(key(K_FILM, 2), 0.0, if s.listen_words { 1.0 } else { 0.0 }, GLIDE, 0.002);
     let open = if k >= 0.999 && live.is_some() { open } else { 0.0 };
+    // Through a mix the sharp pictures are laid together in one pass, with the look the mix gives them.
+    let laid = (open < 0.999 || ground)
+        && s.video_look.is_some_and(|look| {
+            s.videos.as_ref().is_some_and(|v| film_vj(p, v, &layers, [at.x, at.y, at.w, at.h], edge, look))
+        });
     for &(layer, a) in &layers {
         // Under the softened picture laid whole over it, the sharp one would not be seen: it is not drawn.
-        if open < 0.999 || ground {
+        if (open < 0.999 || ground) && !laid {
             p.video(layer, at.x, at.y, at.w, at.h, edge, fade(WHITE, (a * 255.0) as u32));
         }
         if open > 0.001 {
@@ -1657,7 +1666,30 @@ fn subtitles(p: &mut Painter, s: &mut State, win: Rect, d: usize, k: f32, up: f3
 fn film(p: &mut Painter, s: &State, r: Rect, radius: f32) -> bool {
     let Some(v) = s.videos.as_ref() else { return false };
     let layers = v.layers(p);
+    let tall = layers.iter().any(|l| p.video_size(l.0).is_some_and(|(w, h)| h > w)) && r.w > r.h * 0.8;
+    if let Some(look) = s.video_look
+        && !tall
+        && film_vj(p, v, &layers, [r.x, r.y, r.w, r.h], radius, look)
+    {
+        return true;
+    }
     film_layers(p, &layers, r, radius)
+}
+
+/// The videos laid together in one pass with the mix's look; false when there are none to draw.
+fn film_vj(
+    p: &mut Painter,
+    v: &crate::video::Videos,
+    layers: &[(usize, f32)],
+    r: [f32; 4],
+    radius: f32,
+    look: Vj,
+) -> bool {
+    match layers {
+        [one] => p.video_vj([one.0; 2], r, radius, fade(WHITE, (one.1 * 255.0) as u32), look),
+        [_, _] => p.video_vj(v.mix_pair().0, r, radius, WHITE, look),
+        _ => false,
+    }
 }
 
 fn film_layers(p: &mut Painter, layers: &[(usize, f32)], r: Rect, radius: f32) -> bool {

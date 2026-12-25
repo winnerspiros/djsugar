@@ -26,6 +26,7 @@ pub mod stream;
 pub mod sync;
 #[cfg(any(target_os = "android", test))]
 mod ts;
+pub mod vj;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -239,6 +240,11 @@ pub struct Videos {
     hot: fn() -> bool,
     /// The song coming in on a mix and how much of it the mixer lets through, and when told so.
     mix: Option<(String, f32, Instant)>,
+    /// How each decoder's clip looks (light, motion), from a coarse grid of its frames, and its last grid.
+    clips: [vj::Clip; 2],
+    grids: [[u8; vj::GRID]; 2],
+    /// The outgoing video is held on its frame, as an echo out or a brake leaves its sound.
+    freeze: bool,
 }
 
 impl std::fmt::Debug for Videos {
@@ -271,6 +277,9 @@ impl Videos {
             held: None,
             hot: || djsugar_engine::background::heat_felt() >= 3,
             mix: None,
+            clips: [vj::Clip::default(); 2],
+            grids: [[0; vj::GRID]; 2],
+            freeze: false,
         }
     }
 
@@ -372,8 +381,15 @@ impl Videos {
                 self.pace[n] = (heard, Instant::now(), pace);
             }
             let rounded = (pace * 50.0).round() / 50.0;
+            let moving = moving && !(self.freeze && n != self.front);
             self.decoders[n].time((map.to_video(heard), moving, rounded * map.rate()));
             if let Some(f) = self.decoders[n].take() {
+                let mut grid = [0; vj::GRID];
+                let size = (f.width as usize, f.height as usize);
+                if vj::sample(&f.luma, f.luma_stride as usize, size, f.sample == 2, &mut grid) {
+                    self.clips[n].seen(&grid, &self.grids[n]);
+                    self.grids[n] = grid;
+                }
                 if !self.framed[n] {
                     self.framed[n] = true;
                     let ms = self.opened[n].elapsed().as_millis();
@@ -891,6 +907,17 @@ impl Videos {
         let has = |i: usize| self.shown[i].is_some() && painter.videos[i].is_some();
         let back = 1 - self.front;
         (has(self.front).then_some(self.front), has(back).then_some(back), self.blend())
+    }
+
+    /// The decoders of the last video and the next, as a mix lays them, and how each clip looks.
+    pub fn mix_pair(&self) -> ([usize; 2], [vj::Clip; 2]) {
+        let back = 1 - self.front;
+        ([back, self.front], [self.clips[back], self.clips[self.front]])
+    }
+
+    /// Holds the outgoing video on its frame while `on`, as an echo out or a brake leaves the sound.
+    pub fn hold_last(&mut self, on: bool) {
+        self.freeze = on;
     }
 
     /// Whether one video is fading in over another, which wants every frame the screen has.

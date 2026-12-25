@@ -1791,6 +1791,9 @@ pub struct State {
     /// The song played before the one playing, whose video is kept for going back.
     video_before: Option<crate::video::Song>,
     video_prev_now: Option<crate::video::Song>,
+    /// How the videos are laid together through a mix now, and what picks and paces it.
+    pub video_look: Option<sugar_ui::Vj>,
+    video_director: crate::video::vj::Director,
     /// On its side, the player given the whole screen.
     pub listen_full: bool,
     /// The music video asked to cover the whole window: kept from song to song for this run, shown while a
@@ -2092,6 +2095,9 @@ pub struct State {
     flow_ease: [Option<(f64, f64, std::time::Instant)>; 2],
 }
 
+/// Where the videos' clock for their hits starts.
+static VIDEO_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 #[derive(Debug, Clone, Copy)]
 pub struct Auto {
     pub next: usize,
@@ -2257,6 +2263,8 @@ impl State {
             videos: None,
             video_before: None,
             video_prev_now: None,
+            video_look: None,
+            video_director: crate::video::vj::Director::default(),
             listen_full: false,
             listen_film: false,
             listen: crate::listen::Player::default(),
@@ -12145,6 +12153,65 @@ impl State {
     }
 
     /// Where the deck playing the song kept under `key` is.
+    /// What the mix does to the sound now, for the videos to follow; `share` is how far the next video is in.
+    fn video_hear(&self, share: Option<f32>) -> (crate::video::vj::Hear, bool) {
+        let t = &self.telemetry;
+        let live = self.listen_live().unwrap_or(0).min(DECKS - 1);
+        let beat = self.decks[live].loaded.as_ref().and_then(|l| {
+            let g = l.grid.filter(|g| g.bpm > 0.0)?;
+            Some((t.decks[live].position - g.first_beat) / g.beat_frames(l.rate))
+        });
+        let playing = |d: &usize| t.decks[*d].playing;
+        let m = &self.seen_mixer;
+        let filter =
+            (0..DECKS).filter(playing).map(|d| (m.decks[d].filter as f32 - 0.5).abs() * 2.0).fold(0.0, f32::max);
+        let roll = (0..DECKS)
+            .filter(playing)
+            .find_map(|d| {
+                let (a, b) = m.decks[d].looping?;
+                let l = self.decks[d].loaded.as_ref()?;
+                let beat = l.grid?.beat_frames(l.rate);
+                let n = (b - a) / beat.max(1.0);
+                (n < 1.0).then_some(n)
+            })
+            .unwrap_or(0.0);
+        let mut h = crate::video::vj::Hear {
+            share,
+            beat,
+            filter,
+            roll,
+            scratch: (0..DECKS).filter(playing).any(|d| t.decks[d].scratched),
+            peak: t.main_peak[0].max(t.main_peak[1]),
+            ..Default::default()
+        };
+        let mut hold = false;
+        if let Some(run) = self.flow {
+            let mv = crate::flow::moves(&run.plan, run.at);
+            h.kind = Some(run.plan.kind);
+            h.bars = run.plan.bars;
+            h.filter = h.filter.max(mv.filter.abs());
+            h.echo = mv.echo;
+            h.roll = if mv.roll > 0.0 { mv.roll } else { h.roll };
+            let fired = run.plan.trigger.is_some_and(|(bar, _)| run.at >= bar);
+            h.brake = fired && matches!(run.plan.kind, crate::flow::Kind::Brake | crate::flow::Kind::Spinback);
+            // The last picture stops where its sound does: on a brake, or rung out on an echo.
+            hold = h.brake || (run.plan.kind == crate::flow::Kind::EchoOut && mv.echo > 0.5);
+        }
+        (h, hold)
+    }
+
+    /// The look of the videos this frame, from the mix heard and the Video blend style.
+    pub fn video_step_look(&mut self, share: Option<f32>, clips: [crate::video::vj::Clip; 2]) -> bool {
+        let (h, hold) = self.video_hear(share);
+        let style = crate::video::vj::Style::of(self.settings.get(crate::settings::Opt::VideoBlend));
+        let key = |d: usize| self.decks[d].loaded.as_ref().map_or(String::new(), |l| l.entry.title.clone());
+        let seed = crate::flow::seed(&key(0), &key(1));
+        let calm = self.settings.on(crate::settings::Opt::Calm);
+        let at = crate::clock::elapsed(*VIDEO_EPOCH.get_or_init(crate::clock::now)).as_secs_f64();
+        self.video_look = self.video_director.look(&h, style, calm, clips, seed, at).filter(|v| !v.plain());
+        hold && style != crate::video::vj::Style::Off
+    }
+
     pub fn video_clock(&self, key: &str) -> Option<crate::video::Clock> {
         (0..self.decks.len()).find_map(|d| {
             let l = self.decks[d].loaded.as_ref()?;

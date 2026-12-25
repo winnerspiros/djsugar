@@ -3,6 +3,7 @@ struct Pic {
     @location(1) uv: vec4<u32>,
     @location(2) radius: f32,
     @location(3) tint: u32,
+    @location(4) vj: vec2<u32>,
 }
 
 struct Out {
@@ -20,6 +21,8 @@ struct Out {
     @location(7) @interpolate(flat) soft: f32,
     // 1 for a video softened under words: its bright parts are held down more than its dark ones.
     @location(8) @interpolate(flat) words: f32,
+    // Two videos laid together and the look given them (vj.wgsl's words, from Vj::pack); 0 for one alone.
+    @location(9) @interpolate(flat) vj: vec2<u32>,
 }
 
 // How much harder the softened video under words is held down where it is bright, and harder still where it
@@ -74,6 +77,7 @@ fn vs(@builtin(vertex_index) v: u32, p: Pic) -> Out {
     o.half = p.rect.zw * 0.5;
     o.shape = vec2(min(p.radius, min(o.half.x, o.half.y)), unpack4x8unorm(p.tint).a);
     o.light = unpack4x8unorm(p.tint).rgb;
+    o.vj = p.vj;
     return o;
 }
 
@@ -102,6 +106,9 @@ fn seen_at(i: Out, at: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
+    if i.layer >= 0 && (i.vj.x & 127u) != 0u {
+        return mixed(i);
+    }
     if i.layer >= 0 {
         let at = i.corner * i.size;
         let p = (i.corner - 0.5) * 2.0 * i.half;
@@ -174,4 +181,166 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let q = abs(p) - i.half + i.shape.x;
     let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
     return vec4(c.rgb, 1.0) * clamp(0.5 - d, 0.0, 1.0) * i.shape.y;
+}
+
+// The part of video layer `l` that fills a box of half size `half` as a cover does, inside its bars: origin, size.
+fn cover(l: u32, half: vec2<f32>) -> vec4<f32> {
+    let full = sizes[l].xy;
+    let b = sizes[l + 2u];
+    let lo = vec2(b.z, b.x) * full;
+    let span = max(full - lo - vec2(b.w, b.y) * full, vec2(2.0));
+    let k = max(2.0 * half.x / span.x, 2.0 * half.y / span.y);
+    let cut = min(2.0 * half / k, span);
+    return vec4(lo + (span - cut) * 0.5, cut);
+}
+
+fn shot(l: u32, c: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+    let at = (c.xy + clamp(uv, vec2(0.0), vec2(1.0)) * c.zw) / vec2<f32>(textureDimensions(colours));
+    return textureSampleLevel(colours, linear_sampler, at, l, 0.0);
+}
+
+fn haze_at(l: u32, c: vec4<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let at = (c.xy + clamp(uv, vec2(0.0), vec2(1.0)) * c.zw) / vec2<f32>(textureDimensions(colours));
+    return textureSampleLevel(hazes, linear_sampler, at, l, 0.0).rgb;
+}
+
+fn hash(n: f32) -> f32 {
+    return fract(sin(n * 12.9898) * 43758.5453);
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// Turns the colours about the grey axis by `t` of a full turn, keeping their brightness.
+fn hue_turn(c: vec3<f32>, t: f32) -> vec3<f32> {
+    let a = t * 6.2831853;
+    let k = vec3(0.57735);
+    let cs = cos(a);
+    return c * cs + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - cs);
+}
+
+// Two videos in one pass: the first is this picture's layer, the second rides on the mode's top bit. Each is
+// cut to fill the box, moved by the look (zoom, shake, glitch), laid together by the mode, then coloured.
+fn mixed(i: Out) -> vec4<f32> {
+    let w0 = i.vj.x;
+    let w1 = i.vj.y;
+    let mode = w0 & 127u;
+    let la = u32(i.layer);
+    var lb = (w0 >> 7u) & 1u;
+    if mode == 1u {
+        lb = la;
+    }
+    let t = f32((w0 >> 8u) & 255u) / 255.0;
+    let hue = f32((w0 >> 16u) & 255u) / 255.0;
+    let ghost = f32(w0 >> 24u) / 255.0;
+    let zoom = f32(w1 & 255u) / 255.0;
+    let shake = f32((w1 >> 8u) & 255u) / 255.0;
+    let flash = f32((w1 >> 16u) & 255u) / 255.0;
+    let glitch = f32((w1 >> 24u) & 63u) / 63.0;
+    let seed = f32(w1 >> 30u) + 1.0;
+    var uv = i.corner;
+    // Kicks push in a few percent and shake a little, along a way the seed picks.
+    uv = (uv - 0.5) * (1.0 - zoom * 0.06) + 0.5;
+    uv += vec2(hash(seed) - 0.5, hash(seed + 7.0) - 0.5) * shake * 0.02;
+    // Glitched rows slide sideways, a few at a time.
+    let row = floor(i.corner.y * 28.0);
+    if hash(row + seed * 31.0) < glitch * 0.6 {
+        uv.x += (hash(row * 3.1 + seed) - 0.5) * 0.12 * glitch;
+    }
+    let ca = cover(la, i.half);
+    let cb = cover(lb, i.half);
+    var a = shot(la, ca, uv);
+    var b = shot(lb, cb, uv);
+    if ghost > 0.0 {
+        a = vec4(mix(a.rgb, max(a.rgb, haze_at(la, ca, uv)), ghost * 0.7), a.a);
+        b = vec4(mix(b.rgb, max(b.rgb, haze_at(lb, cb, uv)), ghost * 0.7), b.a);
+    }
+    var k = t;
+    var c = vec4(0.0);
+    let soft = 0.04;
+    switch mode {
+        case 1u: {
+            c = a;
+        }
+        case 3u: {
+            // The second's bright parts come through first, then the rest.
+            let key = smoothstep(1.0 - t * 1.3, 1.0 - t * 1.3 + 0.15, luma(b.rgb));
+            k = clamp(key + smoothstep(0.8, 1.0, t), 0.0, 1.0);
+            c = mix(a, b, k);
+        }
+        case 4u, 5u: {
+            let pa = a.rgb * min(1.0, 2.0 - 2.0 * t);
+            let pb = b.rgb * min(1.0, 2.0 * t);
+            var rgb = pa + pb;
+            if mode == 5u {
+                rgb = 1.0 - (1.0 - pa) * (1.0 - pb);
+            }
+            c = vec4(min(rgb, vec3(1.0)), max(a.a, b.a));
+        }
+        case 6u: {
+            let m = a * b;
+            c = select(mix(m, b, 2.0 * t - 1.0), mix(a, m, 2.0 * t), t < 0.5);
+        }
+        case 7u: {
+            k = smoothstep(i.corner.x - soft, i.corner.x + soft, t * (1.0 + 2.0 * soft) - soft);
+            c = mix(a, b, k);
+        }
+        case 8u: {
+            let d = length((i.corner - 0.5) * i.half / max(i.half.x, i.half.y)) * 1.42;
+            k = smoothstep(d - soft, d + soft, t * (1.0 + 2.0 * soft) - soft);
+            c = mix(a, b, k);
+        }
+        case 9u: {
+            let d = (i.corner.x + 1.0 - i.corner.y) * 0.5;
+            k = smoothstep(d - soft, d + soft, t * (1.0 + 2.0 * soft) - soft);
+            c = mix(a, b, k);
+        }
+        case 10u: {
+            // Eight bars, each turned over whole on its beat, in a shuffled order.
+            let j = floor(i.corner.x * 8.0);
+            let order = (floor(hash(j + 0.5) * 8.0) + 0.5) / 8.0;
+            k = step(order, t);
+            c = mix(a, b, k);
+        }
+        case 11u: {
+            // Side by side, each video's middle in its half, the line moving over as the second comes in.
+            let e = 1.0 - t;
+            let ua = vec2(uv.x - e * 0.5 + 0.5, uv.y);
+            let ub = vec2(uv.x - (1.0 + e) * 0.5 + 0.5, uv.y);
+            k = step(e, i.corner.x);
+            c = mix(shot(la, ca, ua), shot(lb, cb, ub), k);
+            let seam = 1.0 - smoothstep(0.0, 0.004, abs(i.corner.x - e)) * 0.85;
+            c = vec4(c.rgb * select(1.0, 0.15, seam > 0.9 && e > 0.02 && e < 0.98), c.a);
+        }
+        case 12u: {
+            // The second as a small picture in the corner, then grown over the whole.
+            let grow = smoothstep(0.7, 1.0, t);
+            let size = mix(0.34, 1.0, grow);
+            let o = mix(vec2(0.62, 0.62), vec2(0.0), grow) - vec2(0.04) * (1.0 - grow);
+            let q = (i.corner - o) / size;
+            let within = step(0.0, q.x) * step(q.x, 1.0) * step(0.0, q.y) * step(q.y, 1.0);
+            k = within * smoothstep(0.0, 0.1, t);
+            c = mix(a, shot(lb, cb, q), k);
+        }
+        default: {
+            c = mix(a, b, t);
+        }
+    }
+    var rgb = c.rgb;
+    if hue > 0.0 {
+        rgb = hue_turn(rgb, hue);
+    }
+    rgb = mix(rgb, vec3(1.0), flash * 0.75);
+    let p = (i.corner - 0.5) * 2.0 * i.half;
+    var edge = 1.0;
+    if i.shape.x < 0.0 {
+        let near = i.half - abs(p);
+        edge = smoothstep(0.0, -i.shape.x, near.x) * smoothstep(0.0, -i.shape.x, near.y);
+    } else {
+        let q = abs(p) - i.half + i.shape.x;
+        let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
+        edge = clamp(0.5 - d, 0.0, 1.0);
+    }
+    return vec4(rgb * i.light, 1.0) * max(c.a, flash) * edge * i.shape.y;
 }

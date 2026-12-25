@@ -68,6 +68,7 @@ pub enum Opt {
     Driver,
     VideoLines,
     VideoSmooth,
+    VideoBlend,
     AutoUpdate,
     Edges,
     FrameRate,
@@ -639,6 +640,17 @@ pub const OPTIONS: [Spec; 69] = [
         default: 1,
     },
     Spec {
+        opt: Opt::VideoBlend,
+        key: "video_blend",
+        title: "Video blend style",
+        detail: "How music videos are laid together through a mix. Auto picks a look for each transition and follows \
+                 the DJ's moves on the beat (wipes, keys, flashes, zooms, glitches); Clean fades only; Off leaves them \
+                 as they were. Reduce motion takes the flashes and shakes away, and flashes never come more than three \
+                 a second.",
+        kind: Kind::Menu(&VIDEO_BLENDS),
+        default: 0,
+    },
+    Spec {
         opt: Opt::AutoUpdate,
         key: "auto_update",
         title: "Auto Update",
@@ -706,6 +718,8 @@ pub const FRAME_CAPS: [u16; 8] = [0, 30, 60, 90, 120, 144, 165, 240];
 const FRAME_RATES: [&str; 8] = ["Uncapped", "30", "60", "90", "120", "144", "165", "240"];
 
 /// The video quality choices, and the most lines of picture each lets be fetched (0: the device's own most).
+const VIDEO_BLENDS: [&str; 3] = ["Auto", "Clean fades only", "Off"];
+
 pub const VIDEO_LINES: [&str; 9] = ["Auto", "144p", "240p", "360p", "480p", "720p", "1080p", "1440p", "2160p (4K)"];
 pub const VIDEO_CAPS: [u32; 9] = [0, 144, 240, 360, 480, 720, 1080, 1440, 2160];
 
@@ -849,6 +863,7 @@ fn video() -> Vec<Row> {
         Row::Opt(Opt::ListenVis),
         Row::Opt(Opt::VideoLines),
         Row::Opt(Opt::VideoSmooth),
+        Row::Opt(Opt::VideoBlend),
         Row::Heading("DRAWING"),
         Row::Opt(Opt::Renderer),
         Row::Opt(Opt::Vsync),

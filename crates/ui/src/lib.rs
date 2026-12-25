@@ -29,7 +29,8 @@ pub use frame::{GpuWork, Pixels, Spent, Work};
 #[cfg(target_os = "windows")]
 pub use paint::adapter_luid;
 pub use paint::{
-    Change, Glyph, HardwareFrame, Painter, Pane, Pic, Quad, Style, VideoFrame, mark_in_place_at, rgb, rgba,
+    Change, Glyph, HardwareFrame, Painter, Pane, Pic, Quad, Style, VJ_ADD, VJ_ALONE, VJ_BARS, VJ_DIAGONAL, VJ_FADE,
+    VJ_LUMA, VJ_MULTIPLY, VJ_PIP, VJ_RADIAL, VJ_SCREEN, VJ_SPLIT, VJ_WIPE, VideoFrame, Vj, mark_in_place_at, rgb, rgba,
     takes_hardware_frames,
 };
 pub use pick::{BACKENDS, Backend, Early, Renderer, RendererError, SYNCS, Vsync};

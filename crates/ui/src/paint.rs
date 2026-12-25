@@ -120,6 +120,55 @@ pub struct Pic {
     pub uv: [u16; 4],
     pub radius: f32,
     pub tint: u32,
+    /// For a video: the second layer it is mixed with and how, as [`Vj::pack`] makes it; zeros draw it alone.
+    pub vj: [u32; 2],
+}
+
+/// How two videos are laid together in one pass, and what is done to the picture, each 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vj {
+    /// One of the `VJ_*` mixes.
+    pub mode: u8,
+    /// How far the second video is in, 0 the first alone, 1 the second.
+    pub amount: f32,
+    pub hue: f32,
+    pub ghost: f32,
+    pub zoom: f32,
+    pub shake: f32,
+    pub flash: f32,
+    pub glitch: f32,
+    /// Picks the shake's way and the glitch's rows, changed on each hit.
+    pub seed: u8,
+}
+
+pub const VJ_ALONE: u8 = 1;
+pub const VJ_FADE: u8 = 2;
+pub const VJ_LUMA: u8 = 3;
+pub const VJ_ADD: u8 = 4;
+pub const VJ_SCREEN: u8 = 5;
+pub const VJ_MULTIPLY: u8 = 6;
+pub const VJ_WIPE: u8 = 7;
+pub const VJ_RADIAL: u8 = 8;
+pub const VJ_DIAGONAL: u8 = 9;
+pub const VJ_BARS: u8 = 10;
+pub const VJ_SPLIT: u8 = 11;
+pub const VJ_PIP: u8 = 12;
+
+impl Vj {
+    /// One video with nothing done to it: drawn the plain way.
+    pub fn plain(&self) -> bool {
+        let fx = [self.hue, self.ghost, self.zoom, self.shake, self.flash, self.glitch];
+        self.mode == VJ_ALONE && fx.iter().all(|&v| v <= 0.0)
+    }
+
+    /// Two words for the shader: mode, amount, hue, ghost; zoom, shake, flash, glitch with the seed in the top bits
+    /// of the shake's byte left to the glitch's.
+    pub fn pack(&self) -> [u32; 2] {
+        let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let first = u32::from(self.mode) | b(self.amount) << 8 | b(self.hue) << 16 | b(self.ghost) << 24;
+        let glitch = (b(self.glitch) >> 2) | u32::from(self.seed & 3) << 6;
+        [first, b(self.zoom) | b(self.shake) << 8 | b(self.flash) << 16 | glitch << 24]
+    }
 }
 
 /// A pane of glass over what was drawn before it: where, its corner radius, how much of it is there, how far
@@ -569,7 +618,7 @@ impl Painter {
     pub fn picture(&mut self, key: u64, x: f32, y: f32, w: f32, h: f32, radius: f32, tint: u32) -> bool {
         let Some(uv) = self.pictures.find(key) else { return false };
         let s = self.scale;
-        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint });
+        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint, vj: [0; 2] });
         true
     }
 
@@ -595,6 +644,27 @@ impl Painter {
     /// The size of the frame video `layer` shows, once it has one.
     pub fn video_size(&self, layer: usize) -> Option<(u32, u32)> {
         self.videos.get(layer).and_then(Option::as_ref).map(|f| (f.width, f.height))
+    }
+
+    /// Draws videos `layers` (first, then second) laid together as `vj` says in one pass, both cut to fill the
+    /// rectangle; with one of them lacking a frame, the other is drawn alone with the look kept.
+    pub fn video_vj(&mut self, layers: [usize; 2], [x, y, w, h]: [f32; 4], radius: f32, tint: u32, vj: Vj) -> bool {
+        let has = |l: usize| self.videos.get(l).is_some_and(Option::is_some);
+        let (first, vj) = match (has(layers[0]), has(layers[1])) {
+            (true, true) => (layers[0], vj),
+            (a, b) if a || b => (if a { layers[0] } else { layers[1] }, Vj { mode: VJ_ALONE, ..vj }),
+            _ => return false,
+        };
+        if !self.video_as(first, [x, y, w, h], radius, tint, (false, false)) {
+            return false;
+        }
+        if let Some(pic) = self.pics.last_mut() {
+            let mut packed = vj.pack();
+            // The second layer rides on the mode's top bit.
+            packed[0] |= u32::from(layers[1] != first && layers[1] & 1 == 1) << 7;
+            pic.vj = packed;
+        }
+        true
     }
 
     fn video_as(&mut self, layer: usize, [x, y, w, h]: [f32; 4], radius: f32, tint: u32, how: (bool, bool)) -> bool {
@@ -623,7 +693,7 @@ impl Painter {
         if let Some(l) = f.hardware.as_ref().and_then(|h| h.look.as_ref()) {
             l.to.drawn(h * s);
         }
-        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint });
+        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: radius * s, tint, vj: [0; 2] });
         true
     }
 
@@ -935,11 +1005,34 @@ mod tests {
                 rect: [10.0, 20.0, 300.0, 300.0],
                 uv: [0x8000 | 373, 1 << 14, 534, 534],
                 radius: 12.0,
-                tint: 0xffff_ffff
+                tint: 0xffff_ffff,
+                vj: [0; 2],
             }
         );
         // Blown up to an upright phone's height, the ground is the frame's middle 249 texels.
         assert_eq!(pics[1].uv, [0x8000 | 515, 1 << 15 | 1 << 14, 249, 534]);
+    }
+
+    #[test]
+    fn two_videos_are_laid_together_in_one_picture_and_one_alone_keeps_its_look() {
+        let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        p.videos[0] = Some(VideoFrame { width: 1280, height: 720, ..Default::default() });
+        p.videos[1] = Some(VideoFrame { width: 640, height: 360, ..Default::default() });
+        let look = Vj { mode: VJ_WIPE, amount: 0.5, flash: 1.0, ..Vj::default() };
+        assert!(p.video_vj([0, 1], [0.0, 0.0, 300.0, 200.0], 0.0, 0xffff_ffff, look));
+        assert_eq!(p.pics().len(), 1, "one pass, one picture");
+        let vj = p.pics()[0].vj;
+        assert_eq!(
+            (vj[0] & 127, (vj[0] >> 7) & 1, (vj[0] >> 8) & 255, (vj[1] >> 16) & 255),
+            (u32::from(VJ_WIPE), 1, 128, 255)
+        );
+        p.videos[1] = None;
+        assert!(p.video_vj([0, 1], [0.0, 0.0, 300.0, 200.0], 0.0, 0xffff_ffff, look));
+        assert_eq!(p.pics()[1].vj[0] & 127, u32::from(VJ_ALONE), "the second gone, the first alone");
+        assert!(
+            !Vj { mode: VJ_ALONE, zoom: 0.2, ..Vj::default() }.plain()
+                && Vj { mode: VJ_ALONE, ..Vj::default() }.plain()
+        );
     }
 
     #[test]
