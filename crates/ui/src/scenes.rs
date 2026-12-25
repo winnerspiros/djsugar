@@ -173,17 +173,11 @@ impl<P: Send + 'static> Scenes<P> {
         }
     }
 
-    /// Once nothing is being made, asks for the next look not yet made, so a song's look is ready before it is
-    /// shown: one at a time, as each is a compiler's work for the GPU.
+    /// Takes what the worker made. Looks are only made when first drawn, as twenty made ahead at launch took
+    /// 1.6 s of a core while one look is shown; the pipeline for any look stands in meanwhile.
     pub(crate) fn ahead(&mut self) {
         while let Ok(m) = self.made.try_recv() {
             self.take(m);
-        }
-        if self.any.is_none() || self.own.values().any(Option::is_none) {
-            return;
-        }
-        if let Some(look) = (0..LOOKS).find(|l| !self.own.contains_key(l)) {
-            self.want(look);
         }
     }
 
