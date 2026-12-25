@@ -356,7 +356,7 @@ pub(crate) fn net() -> Option<Arc<Net>> {
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
                 // Only a full NPU sends the stems to the GPU; a restart is recovered from as m8w opens.
                 if opened.as_ref().is_err_and(|e| crate::npu::full(e)) && !NPU_FULL.swap(true, Relaxed) {
-                    crate::note(&format!("stems: the NPU has no room for m8w, the GPU makes the stems from now on"));
+                    crate::note("stems: the NPU has no room for m8w, the GPU makes the stems from now on");
                 }
                 opened.map(|p| (Core::Npu(p), NPU_PART))
             }

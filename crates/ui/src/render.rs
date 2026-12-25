@@ -142,10 +142,11 @@ impl<'w> Renderer<'w> {
         let format = format.1;
         surface.configure(&device, &config);
         let modes = caps.present_modes;
+        let chosen = config.present_mode;
         let mut r = Self::build(&adapter, device, queue, format, seen, kept, Target::Surface { surface, config })?;
         r.modes = modes;
-        r.paced_by_app = paces(config.present_mode);
-        log::info!("Presenting {:?}", config.present_mode);
+        r.paced_by_app = paces(chosen);
+        log::info!("Presenting {chosen:?}");
         Ok(r)
     }
 
