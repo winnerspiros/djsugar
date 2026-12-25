@@ -129,9 +129,9 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-/// Stems cache limits offered, in GB; 0 keeps all.
-pub const STEMS_CACHES: [u64; 6] = [1, 3, 5, 10, 20, 0];
-const STEMS_CACHE_NAMES: [&str; 6] = ["1 GB", "3 GB", "5 GB", "10 GB", "20 GB", "Unlimited"];
+/// Stems cache limits offered, in MB; 0 keeps all.
+pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
+const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 
 pub const OPTIONS: [Spec; 68] = [
     Spec {
@@ -1342,7 +1342,7 @@ impl Settings {
 
     /// The stems cache limit picked, in bytes; 0 keeps all.
     pub fn stems_cache(&self) -> u64 {
-        STEMS_CACHES[usize::from(self.get(Opt::StemsCache)).min(STEMS_CACHES.len() - 1)] << 30
+        STEMS_CACHES[usize::from(self.get(Opt::StemsCache)).min(STEMS_CACHES.len() - 1)] << 20
     }
 
     pub fn rate_range(&self) -> f64 {

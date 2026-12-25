@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 64 MB: many thousands of songs.
-pub const LIMIT: u64 = 64 << 20;
+/// 32 MB: thousands of songs.
+pub const LIMIT: u64 = 32 << 20;
 
 /// When the caches were last trimmed, in seconds since the epoch.
 static LAST: AtomicU64 = AtomicU64::new(0);
@@ -38,7 +38,7 @@ pub fn shown(bytes: u64) -> String {
     match bytes {
         u64::MAX => "Counting…".into(),
         b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / f64::from(1u32 << 30)),
-        b => format!("{:.1} MB", b as f64 / f64::from(1u32 << 20)),
+        b => format!("{:.0} MB", b as f64 / f64::from(1u32 << 20)),
     }
 }
 
