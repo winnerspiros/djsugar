@@ -431,7 +431,11 @@ impl Videos {
             if let Some(got) = k.sharpening.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 k.sharpening = None;
                 let lines = |g: &Got| g.stream.as_ref().and_then(|s| s.lines());
-                let sharper = |new: &Got, old: &Got| lines(old).is_none_or(|o| lines(new).is_some_and(|n| n > o));
+                // Sharper only with more lines told, and not the same file: a whole file (a progressive mp4) tells
+                // none, and opened again in its own place it would only start over.
+                let sharper = |new: &Got, old: &Got| {
+                    new.file != old.file && lines(new).is_some_and(|n| lines(old).is_none_or(|o| n > o))
+                };
                 if got.is_none() {
                     // Not had (the network, the site): the lines shown are what it has, asked again in a while.
                     k.failed = k.sharp;
