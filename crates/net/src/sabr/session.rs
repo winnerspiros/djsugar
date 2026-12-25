@@ -665,7 +665,7 @@ mod tests {
         s.reply_over(0, true);
         let mut b = Vec::new();
         ump::put_part(&mut b, ump::MEDIA_HEADER, &header(3, 251, false, 1, Some(20), 0));
-        ump::put_part(&mut b, ump::MEDIA, &media(3, b"XXXXXXXX"));
+        ump::put_part(&mut b, ump::MEDIA, &media(3, b"ZZZZZZZZ"));
         ump::put_part(&mut b, ump::MEDIA_END, &[3]);
         ump::put_part(&mut b, ump::MEDIA_HEADER, &header(4, 251, false, 2, Some(28), 5000));
         ump::put_part(&mut b, ump::MEDIA, &media(4, b"two"));
