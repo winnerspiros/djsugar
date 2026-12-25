@@ -2059,6 +2059,8 @@ pub struct State {
     flow_plan: Option<(u64, u64, crate::flow::Plan)>,
     flow: Option<crate::flow::Run>,
     flow_last: Option<crate::flow::Kind>,
+    /// Flow's set planner: the seed, the owner's taste and what it learnt from his skips.
+    flow_seq: crate::flow::sequence::State,
     /// A tempo bend left by a mix called off, easing home per deck: the bend, the deck's own tempo then, since.
     flow_ease: [Option<(f64, f64, std::time::Instant)>; 2],
 }
@@ -2395,6 +2397,7 @@ impl State {
             cue_menu: None,
             grid_menu: None,
             meta: Vec::new(),
+            flow_seq: Default::default(),
             sort: (library::Column::Index, true),
             selected: None,
             analysis: Arc::default(),
@@ -3165,8 +3168,10 @@ impl State {
             return match self.listen.up_next.remove(0) {
                 crate::listen::Up::Track(key) => {
                     let at = self.entry_by_key(&key);
-                    if at.is_none() {
-                        crate::log::note("a song lined up is no longer in the collection: passed over");
+                    match at {
+                        None => crate::log::note("a song lined up is no longer in the collection: passed over"),
+                        Some(i) if self.flow_on() => self.flow_reseed(i),
+                        Some(_) => {}
                     }
                     at
                 }
@@ -3191,6 +3196,12 @@ impl State {
                     crate::log::note("the player's line waits for related songs: no song of the collection is taken");
                 }
                 return None;
+            }
+            // With nothing lined up, Flow's planner picks the next song.
+            if self.flow_on()
+                && let Some(i) = self.flow_fill()
+            {
+                return Some(i);
             }
             // Songs moved up into Next up have played from there.
             loop {
@@ -3576,6 +3587,90 @@ impl State {
         self.view == View::Lib
             && self.settings.get(crate::settings::Opt::ListenMix) == crate::settings::LISTEN_FLOW
             && !self.auto.is_some_and(|a| a.dj_tempo)
+    }
+
+    /// The collection as Flow's planner chooses from it: each song's sound, and how the owner used it.
+    fn flow_pool(&self) -> Vec<crate::flow::sequence::Song> {
+        use std::collections::HashMap;
+        let now = crate::plays::now();
+        let mut last: HashMap<&str, u64> = HashMap::new();
+        for p in &self.plays.all {
+            last.insert(p.key.as_str(), p.at);
+        }
+        // Liked is the list of that name; any other list is one of the owner's playlists.
+        let on = |liked: bool, k: &str| {
+            self.playlists.iter().any(|l| (l.0 == crate::listen::LIKED) == liked && l.1.iter().any(|x| x == k))
+        };
+        let genre: HashMap<&str, &str> =
+            self.genres.iter().flat_map(|(g, ks)| ks.iter().map(move |k| (k.as_str(), g.as_str()))).collect();
+        let by_title: HashMap<String, String> =
+            self.entries.iter().map(|e| (crate::related::song_key(&e.title), entry_key(e))).collect();
+        let online: HashMap<&str, Vec<String>> = self
+            .listen
+            .related
+            .iter()
+            .map(|(k, hits)| {
+                (
+                    k.as_str(),
+                    hits.iter().filter_map(|h| by_title.get(&crate::related::song_key(&h.title)).cloned()).collect(),
+                )
+            })
+            .collect();
+        let skipped = |a: &str| self.listen.taste.skipped.iter().any(|s| *s == crate::related::sound(a));
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let key = entry_key(e);
+                let m = self.meta.get(i).copied().flatten().unwrap_or_default();
+                let t = e.path().and_then(|p| crate::prepare::traits_of(p, &e.artist)).map(|t| t.0);
+                let mut related: Vec<String> = crate::related::partners(&self.links, &key).to_vec();
+                related.extend_from_slice(crate::related::partners(&self.played, &key));
+                related.extend(online.get(crate::related::song_key(&e.title).as_str()).into_iter().flatten().cloned());
+                let g = |f: fn(&crate::prepare::chem::Traits) -> f32| t.as_ref().map_or(0.5, f);
+                crate::flow::sequence::Song {
+                    artist: e.artist.to_lowercase(),
+                    genre: genre.get(key.as_str()).map_or_else(String::new, |g| (*g).to_string()),
+                    bpm: t.as_ref().map_or(m.bpm, |t| t.bpm),
+                    tone: t.as_ref().map_or(m.key, |t| t.key),
+                    energy: g(|t| t.energy),
+                    bright: g(|t| t.bright),
+                    dense: g(|t| t.dense),
+                    sung: g(|t| t.sung),
+                    dynamic: g(|t| t.dynamic),
+                    liked: on(true, &key),
+                    listed: on(false, &key),
+                    plays: self.plays.count(&key),
+                    skips: u32::from(skipped(&e.artist)),
+                    age: last.get(key.as_str()).map(|&at| now.saturating_sub(at) as f32 / 86_400.0),
+                    related,
+                    key,
+                }
+            })
+            .collect()
+    }
+
+    /// Starts Flow's set over from the collection's song at `index`: one picked, or playing as Flow comes on.
+    fn flow_reseed(&mut self, index: usize) {
+        let Some(e) = self.entries.get(index) else { return };
+        let key = entry_key(e);
+        self.flow_seq.pool = self.flow_pool();
+        crate::flow::sequence::reseed(&mut self.flow_seq, &key);
+    }
+
+    /// The song Flow plays next when nothing is lined up, planned a few songs ahead; the rest are logged as the
+    /// songs to fetch ahead.
+    fn flow_fill(&mut self) -> Option<usize> {
+        if self.flow_seq.pool.len() != self.entries.len() {
+            let playing = self.listen_live().and_then(|d| self.listen_index(d));
+            self.flow_reseed(playing? as usize);
+        }
+        let skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
+        let picks = crate::flow::sequence::next_songs(&mut self.flow_seq, 6, &skip);
+        let ahead: Vec<String> =
+            picks.iter().filter(|p| p.prefetch).map(|p| format!("{} ({:.2})", p.key, p.score)).collect();
+        crate::log::note(&format!("flow set: next {:?}, ahead {ahead:?}", picks.first().map(|p| &p.key)));
+        self.entry_by_key(&picks.first()?.key)
     }
 
     /// A deck's song as Flow hears it, from its analysis; None without a beat grid.
@@ -7725,6 +7820,12 @@ impl State {
                     crate::settings::Kind::Segmented(c) | crate::settings::Kind::Menu(c) => c.len() as u8,
                 };
                 self.settings.set(o, (self.settings.get(o) + 1) % choices);
+                if o == crate::settings::Opt::ListenMix
+                    && self.flow_on()
+                    && let Some(i) = self.listen_live().and_then(|d| self.listen_index(d))
+                {
+                    self.flow_reseed(i as usize);
+                }
             }
             Target::Quit => {
                 self.dismiss();
@@ -10381,6 +10482,9 @@ impl State {
             return;
         }
         crate::log::note(&format!("tap on \"{}\": played from the library", self.entries[index].title));
+        if self.flow_on() {
+            self.flow_reseed(index);
+        }
         self.listen_settle();
         self.listen.radio = false;
         self.listen.online.line = None;
@@ -11286,6 +11390,8 @@ impl State {
             let (at, len) = (self.telemetry.decks[live].position, l.frames as f64);
             let (at, len) = (self.decks[live].seconds(at), self.decks[live].seconds(len));
             self.listen.taste.heard(&l.entry.artist, at, len);
+            let heard = if len > 0.0 { (at / len) as f32 } else { 1.0 };
+            crate::flow::sequence::feedback(&mut self.flow_seq, &entry_key(&l.entry), heard);
         }
         let other = 1 - live;
         let a = self.auto.get_or_insert_with(|| Auto::new(false));
