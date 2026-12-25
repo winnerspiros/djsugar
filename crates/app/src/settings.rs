@@ -72,6 +72,7 @@ pub enum Opt {
     Edges,
     FrameRate,
     Silent,
+    Calm,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -121,7 +122,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 66] = [
+pub const OPTIONS: [Spec; 67] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -663,6 +664,14 @@ pub const OPTIONS: [Spec; 66] = [
         kind: Kind::Switch,
         default: 0,
     },
+    Spec {
+        opt: Opt::Calm,
+        key: "reduce_motion",
+        title: "Reduce motion",
+        detail: "Settings change at once instead of sliding and fading: pages, switches and menus.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -968,6 +977,7 @@ pub fn page(
             Row::Opt(Opt::Oled),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             Row::Opt(Opt::Edges),
+            Row::Opt(Opt::Calm),
             Row::Opt(Opt::WaveLook),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),
