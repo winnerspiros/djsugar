@@ -84,6 +84,19 @@ pub fn raise_priority() {
         nice(-19);
         keep_off_small_cores();
     }
+    // cpal joins the callback thread to MMCSS's "Audio" task; "Pro Audio" is the one scheduled first, as ASIO
+    // hosts and DAWs ask for.
+    #[cfg(windows)]
+    {
+        let mut index = 0u32;
+        // SAFETY: the task name is a terminated wide string and the index a valid place for the task's number.
+        unsafe {
+            windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW(
+                windows_sys::w!("Pro Audio"),
+                &mut index,
+            )
+        };
+    }
 }
 
 /// The cores [`raise_priority`] keeps the audio thread to, and those [`lower_priority`] keeps background work to,
