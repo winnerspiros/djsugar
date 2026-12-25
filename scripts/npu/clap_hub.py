@@ -6,7 +6,12 @@ CPU, kept as dist/npu-<hexagon>/clap_audio.onnx for publish.py; dist/embed/clap_
 """
 
 import os
+import subprocess
+import sys
 import urllib.request
+
+# CI's NPU job installs only what the other parts need.
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "laion_clap", "onnxruntime", "numpy"], check=False)
 
 import numpy as np
 import onnxruntime as ort
