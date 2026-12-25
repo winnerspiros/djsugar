@@ -30,22 +30,31 @@ FLOOR = float(os.environ.get("FLOOR", 30))
 
 
 def pieces():
-    """Three pieces of SONG cut at 16 kHz, as mid/side re/im spectra, with bins from 16 kHz up marked to be made."""
+    """Three pieces of SONG cut at 16 kHz, made as the app makes them (restore/net.rs): brought to 0.1 RMS, mid/side,
+    centred transform, magnitudes raised to 1/3; the keep mask falls over 600 Hz to 0 at the cut. A quantized part
+    is calibrated on that range, so raw spectra would clip it."""
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", SONG, "-af", "lowpass=f=16000", "-f", "f32le", "-ac", "2",
                           "-ar", str(RATE), "-"], capture_output=True, check=True).stdout
     x = np.frombuffer(raw, np.float32).reshape(-1, 2)
-    ms = np.stack([(x[:, 0] + x[:, 1]) / 2, (x[:, 0] - x[:, 1]) / 2])
-    win = np.hanning(FFT + 1)[:-1].astype(np.float32)
-    keep_ = (np.arange(BINS) * RATE / FFT >= 16000).astype(np.float32).reshape(1, 1, BINS, 1)
+    win = np.hanning(FFT + 1)[:-1]
+    f = np.arange(BINS) * RATE / FFT
+    keep_ = (0.5 - 0.5 * np.cos(np.pi * np.clip((16000 - f) / 600, 0, 1))).astype(np.float32).reshape(1, 1, BINS, 1)
+    n = (FRAMES - 1) * HOP
     out = []
     for s in (30, 90, 150):
         a = s * RATE
-        if ms.shape[1] < a + FRAMES * HOP + FFT:
+        if x.shape[0] < a + n:
             continue
-        fr = np.stack([ms[:, a + t * HOP:a + t * HOP + FFT] * win for t in range(FRAMES)], -1)  # [2, FFT, T]
-        z = np.fft.rfft(fr, axis=1)[:, :BINS]
-        spec = np.stack([z[0].real, z[0].imag, z[1].real, z[1].imag])[None].astype(np.float32)
-        out.append((spec, keep_))
+        p = x[a:a + n].astype(np.float64)
+        p = p * (0.1 / (np.sqrt(np.mean(p ** 2)) + 1e-5))
+        chans = []
+        for w in ((p[:, 0] + p[:, 1]) * 0.7071068, (p[:, 0] - p[:, 1]) * 0.7071068):
+            w = np.pad(w, FFT // 2, mode="reflect")
+            fr = np.stack([w[t * HOP:t * HOP + FFT] * win for t in range(FRAMES)], -1)
+            z = np.fft.rfft(fr, axis=0)[:BINS]
+            z = z * (np.abs(z) + 1e-7) ** (-2 / 3)
+            chans += [z.real, z.imag]
+        out.append((np.stack(chans)[None].astype(np.float32), keep_))
     return out
 
 
