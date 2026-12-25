@@ -1,4 +1,5 @@
 [default.extend-words]
+aas = "aas"
 clen = "clen"
 flate = "flate"
 ND = "ND"
