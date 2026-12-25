@@ -1596,6 +1596,8 @@ pub struct State {
     /// A deck Listen loads to play: it starts, or is mixed into, once a load asked for after this one has ended
     /// there, be it of the very song the deck held.
     pub listen_start: Option<(usize, u64, std::time::Instant)>,
+    /// The deck Listen last started or mixed into: while both play, it is the song coming on.
+    pub listen_newest: Option<usize>,
     /// The online song last asked for by a tap, and when: the same asked again before it sounds is one fetch.
     pub listen_asked: Option<(String, std::time::Instant)>,
     /// A test loop's timed run, on a test phone.
@@ -2033,6 +2035,7 @@ impl State {
             auto: None,
             listen_tab: 0,
             listen_start: None,
+            listen_newest: None,
             listen_asked: None,
             trial: None,
             listen_played: Vec::new(),
@@ -9328,6 +9331,9 @@ impl State {
         if let Some((from, ..)) = self.auto.and_then(|a| a.fade) {
             return Some(1 - from);
         }
+        if let Some(d) = self.listen_newest.filter(|_| playing(0) && playing(1)) {
+            return Some(d);
+        }
         let loaded = |d: usize| self.decks[d].loaded.is_some();
         (0..2).find(|&d| playing(d)).or_else(|| {
             [usize::from(self.crossfader > 0.0), usize::from(self.crossfader <= 0.0)].into_iter().find(|&d| loaded(d))
@@ -10299,6 +10305,7 @@ impl State {
         });
         a.held = false;
         a.plain = self.view != View::Lib || !self.settings.on(crate::settings::Opt::ListenMix);
+        self.listen_newest = Some(d);
         // A song asked for is wanted now, however long Automix would take over a mix of its own choosing.
         if self.telemetry.decks[1 - d].playing {
             a.now = true;
