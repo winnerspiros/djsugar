@@ -1375,6 +1375,7 @@ mod desk {
                     let l = if sample == 1 && !plain { trim.laid(layout, &raw, false) } else { layout };
                     let ms = was.elapsed().as_secs_f32() * 1000.0;
                     was = std::time::Instant::now();
+                    mask.doubt(trim.whole());
                     f.bars = if sample == 1 && !plain { mask.look(&raw, &l, 16, ms) } else { [0.0; 4] };
                     l.fill(&raw, f)?;
                     f.colours = described;
@@ -1902,6 +1903,7 @@ mod droid {
                                 let l = if plain { l } else { trim.laid(l, raw, full) };
                                 let ms = was.elapsed().as_secs_f32() * 1000.0;
                                 was = std::time::Instant::now();
+                                mask.doubt(trim.whole());
                                 f.bars =
                                     if plain { [0.0; 4] } else { mask.look(raw, &l, if full { 0 } else { 16 }, ms) };
                                 l.fill(raw, f)?;

@@ -42,6 +42,50 @@ const TOL: u32 = 4;
 /// Looks in a row with picture a little into a band before it is shown again; a big intrusion is at once.
 const INTRUDED: u32 = 3;
 
+/// The most of a frame's height a bar may take, and of its width (a tall clip's): more is a dark scene's.
+pub(super) const BAR_MOST: f32 = 0.25;
+pub(super) const SIDE_MOST: f32 = 0.4;
+/// A bar at the top or foot alone, a ticker's, may take at most this share of the height.
+pub(super) const ALONE: f32 = 0.08;
+/// Share of the middle's samples black past which a frame is too dark to say anything of its bars.
+const UNSEEN: f32 = 0.65;
+
+/// Whether a frame is too dark to be evidence of bars, there or gone: its middle dim on average or mostly black.
+pub(super) fn dim(p: &impl Luma, black: u8) -> bool {
+    let blackish = black.saturating_add(DARK);
+    let (mut sum, mut dark) = (0u32, 0usize);
+    for j in 0..8 {
+        for i in 0..ACROSS {
+            let v = p.middle(i, j);
+            sum += u32::from(v);
+            dark += usize::from(v <= blackish);
+        }
+    }
+    let n = 8 * ACROSS;
+    sum / (n as u32) < u32::from(black) + LIT || dark as f32 > n as f32 * UNSEEN
+}
+
+/// Whether line `n` is pure black, every sample within the codec's noise of `black`: as a bar's are.
+pub(super) fn pure(p: &impl Luma, n: usize, across: bool, black: u8) -> bool {
+    (0..ACROSS).all(|i| p.along(n, across, i) <= black.saturating_add(NOISE))
+}
+
+/// Above black by at most this, a sample is black past doubt.
+const NOISE: u8 = 6;
+
+/// Bars at the top and foot of `h` lines as a letterbox: two are one, the lesser; one alone is kept only as
+/// small as a ticker; none takes more than `BAR_MOST`. None when they are no letterbox.
+pub(super) fn rows(top: u32, foot: u32, h: u32) -> Option<(u32, u32)> {
+    let (most, alone) = ((h as f32 * BAR_MOST) as u32, (h as f32 * ALONE) as u32);
+    match (top, foot) {
+        (t, f) if t > most || f > most => None,
+        (0, 0) => Some((0, 0)),
+        (t, 0) => (t <= alone).then_some((t, 0)),
+        (0, f) => (f <= alone).then_some((0, f)),
+        (t, f) => Some((t.min(f), t.min(f))),
+    }
+}
+
 /// Lines of picture into a band of `cut` lines that still count as its edge.
 pub(super) fn tolerance(cut: u32) -> u32 {
     TOL.max(cut / 25)
@@ -494,7 +538,7 @@ impl Trim {
         if self.size != (w, h) {
             (self.size, self.seen, self.looked) = ((w, h), Default::default(), 0);
         }
-        if middle(p) < u32::from(black) + LIT {
+        if dim(p, black) {
             self.unlit += 1;
             if self.unlit == UNLIT && self.looked == 0 {
                 let f = self.frames;
@@ -510,6 +554,14 @@ impl Trim {
             return;
         }
         let [top, foot, mut left, mut right] = std::array::from_fn(|i| self.seen[i].cut());
+        // A top or foot band alone is kept when the other side was as dark (a caption over it), else as rows says.
+        let (dt, df) = (self.seen[0].dark(), self.seen[1].dark());
+        let twin = |c: u32, d: u32| d + SOFT + tolerance(c) >= c && c as f32 <= h as f32 * BAR_MOST;
+        let (top, foot) = match (top, foot) {
+            (t, 0) if twin(t, df) => (t, 0),
+            (0, f) if twin(f, dt) => (0, f),
+            (t, f) => rows(t, f, h).unwrap_or((0, 0)),
+        };
         // Bars at the sides go in pairs: two near alike are one size, one alone is the other's twin when that
         // side was as dark (a logo over it), else no bar, lest the picture be pushed off its middle.
         let (dl, dr) = (self.seen[2].dark(), self.seen[3].dark());
@@ -574,6 +626,11 @@ impl Trim {
             "video {}: the next scene has picture where black bands were found, they were that scene's dark; {then}",
             self.name
         ));
+    }
+
+    /// Decided the video has no bands: the mask needs stronger proof of any.
+    pub fn whole(&self) -> bool {
+        self.decided && self.pending.is_none() && self.shown.none()
     }
 
     /// Picture where a band was thought to be: that side is shown whole again at once, and nothing kept.

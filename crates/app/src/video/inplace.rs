@@ -105,6 +105,7 @@ impl InPlace {
                 let ms = now.saturating_duration_since(self.was).as_secs_f32() * 1000.0;
                 self.was = now;
                 let probe = Probed(l, which, black);
+                mask.doubt(trim.whole());
                 self.bars = mask.follow(&probe, black, ms);
                 // A side dark all through its strip may be a bar grown past it: every line is read next.
                 let ends = [(true, false), (true, true), (false, false), (false, true)];
@@ -251,7 +252,9 @@ mod tests {
         assert!(rect[1].abs_diff(46) <= 2 && rect[3].abs_diff(268) <= 4, "{rect:?}");
         assert!(bars.iter().all(|b| *b < 0.02), "{bars:?}");
         let tops: Vec<_> = got.iter().map(|g| (g.0, top((g.0, g.1)))).collect();
-        assert!(tops.windows(2).all(|w| w[0].0 == w[1].0 || (w[0].1 - w[1].1).abs() < 3.0), "no jump: {got:?}");
+        // The cut is shown from a cut of scene, before the mask is sure of the bars: one jump there at most.
+        let jumps = tops.windows(2).filter(|w| (w[0].1 - w[1].1).abs() >= 3.0).count();
+        assert!(jumps <= 1, "{jumps} jumps: {got:?}");
     }
 
     #[test]
@@ -285,10 +288,16 @@ mod tests {
     }
 
     #[test]
-    fn bars_appearing_in_a_still_picture_are_masked_after_a_full_read() {
-        let got = play(400, |t, x, y| if t >= 300 && !(80..560).contains(&x) { 16 } else { picture(t, x, y) });
+    fn bars_appearing_after_none_were_found_need_cuts_of_scene() {
+        // No bands decided: bars that come later are believed only pure black, past two cuts of scene.
+        let lit = |t: u32| if t >= 300 && (t / 40) % 2 == 1 { 40 } else { 0 };
+        let got = play(600, |t, x, y| match x {
+            x if t >= 300 && !(80..560).contains(&x) => 16,
+            _ => picture(t, x, y).saturating_add(lit(t)),
+        });
         assert!(got[250..300].iter().any(|g| g.2 <= 2048), "thin by then");
-        let bars = got[380].1;
+        assert_eq!(got[340].1, [0.0; 4], "not after a second alone");
+        let bars = got[590].1;
         assert!((bars[2] - 0.125).abs() < 0.01 && (bars[3] - 0.125).abs() < 0.01, "{bars:?}");
     }
 
