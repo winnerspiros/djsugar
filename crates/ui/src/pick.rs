@@ -164,7 +164,7 @@ impl std::error::Error for RendererError {}
 #[derive(Debug)]
 pub enum Early {
     #[cfg(feature = "blade")]
-    Blade(blade::Early),
+    Blade(Box<blade::Early>),
     #[cfg(feature = "wgpu")]
     Wgpu(render::Early, wgpu::Backends),
 }
@@ -174,7 +174,7 @@ impl Early {
     pub fn new(backend: Backend) -> Result<Self, RendererError> {
         match ways(backend)[0] {
             #[cfg(feature = "blade")]
-            Way::Blade => blade::Early::new().map(Self::Blade).map_err(RendererError::Blade),
+            Way::Blade => blade::Early::new().map(|e| Self::Blade(Box::new(e))).map_err(RendererError::Blade),
             #[cfg(feature = "wgpu")]
             Way::Wgpu(b) => render::Early::new(b).map(|e| Self::Wgpu(e, b)).map_err(RendererError::Wgpu),
         }
@@ -282,7 +282,7 @@ impl<'w> Renderer<'w> {
             #[cfg(feature = "blade")]
             Way::Blade => {
                 let early = early.and_then(|e| match e {
-                    Early::Blade(e) => Some(e),
+                    Early::Blade(e) => Some(*e),
                     #[cfg(feature = "wgpu")]
                     Early::Wgpu(..) => None,
                 });

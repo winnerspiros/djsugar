@@ -913,7 +913,7 @@ impl<'w> Renderer<'w> {
         self.gone[self.slot].destroy(&self.context);
         // While timed, one frame in `TIME_EVERY` writes timestamps: the summary takes their average all the same.
         self.drawn += 1;
-        self.encoders[self.slot].set_timing(self.timed && self.drawn % TIME_EVERY == 0);
+        self.encoders[self.slot].set_timing(self.timed && self.drawn.is_multiple_of(TIME_EVERY));
         self.encoders[self.slot].start();
         let polled = std::time::Instant::now();
         // Blade waits for timestamps not yet written: only a frame seen drawn has any.
