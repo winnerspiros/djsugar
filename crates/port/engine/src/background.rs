@@ -888,8 +888,8 @@ pub fn heat_told() -> String {
 }
 
 /// The headroom forecast from which background work backs off as at [`HOT`], before the status rises: 1.0 is where
-/// the system starts to slow the cores.
-const NEAR_THROTTLE: f32 = 0.85;
+/// the system starts to slow the cores. A start's burst reads 0.86 with the system at 1 (light): not yet hot.
+const NEAR_THROTTLE: f32 = 0.95;
 
 /// The heat level, raised to [`HOT`] when the forecast headroom says the phone is about to get there. A NaN
 /// headroom (the phone cannot say) leaves the level as the status gives it.
@@ -1228,6 +1228,7 @@ mod tests {
         assert_eq!(with_headroom(1, 0.5), 1);
         assert_eq!(with_headroom(0, NEAR_THROTTLE), HOT);
         assert_eq!(with_headroom(3, 0.9), 3);
+        assert_eq!(with_headroom(1, 0.86), 1);
     }
 
     #[test]
