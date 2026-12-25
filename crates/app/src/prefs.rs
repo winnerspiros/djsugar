@@ -465,9 +465,7 @@ fn updates_row(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
                 (Stage::Failed(_), Tier::Reinstall) => ("Try again".into(), Some(Target::Update(2))),
                 (Stage::Getting(d, a), _) if *a > 0 => (format!("{}%", d * 100 / a), None),
                 (Stage::Getting(..), _) => ("Getting…".into(), None),
-                (Stage::Waiting(why), _) => {
-                    ((*why).into(), Some(Target::Update(2)).filter(|_| tier == Tier::Reinstall))
-                }
+                (Stage::Waiting(why), _) => ((*why).into(), (tier == Tier::Reinstall).then_some(Target::Update(2))),
                 (Stage::Failed(_), Tier::Live) => ("Try again".into(), Some(Target::Update(0))),
                 (Stage::Ready, Tier::Restart) if playing => ("Restart when no deck plays".into(), None),
                 (Stage::Ready, Tier::Restart) => ("Restart to finish".into(), Some(Target::Update(1))),
