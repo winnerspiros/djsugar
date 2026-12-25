@@ -8,9 +8,13 @@ use sugar_analysis::Key;
 /// The features a song is placed by for taste: tempo, energy, brightness, density, singing, dynamics.
 const DIMS: usize = 6;
 /// The features of one song following another; see [`pair`].
-const F: usize = 12;
+const F: usize = 13;
 /// Starting weights, one per feature of [`pair`]: priors only, moved by feedback.
-const PRIOR: [f32; F] = [1.0, 0.8, 0.6, 0.9, 0.8, 0.7, 0.5, 0.3, -1.0, 0.4, -1.5, -0.2];
+const PRIOR: [f32; F] = [1.0, 0.8, 0.6, 0.9, 0.8, 0.7, 0.5, 0.3, -1.0, 0.4, -1.5, 0.3, -0.4];
+/// Priors from DJ craft, all moved by feedback: songs per block, set length in songs, where its deep dip is.
+const BLOCK: f32 = 5.0;
+const SET: f32 = 20.0;
+const DIP_AT: f32 = 0.6;
 /// How fast the weights follow feedback.
 const RATE: f32 = 0.05;
 /// Songs kept per step of the lookahead, and the candidates it chooses among.
@@ -77,6 +81,8 @@ pub struct State {
     weights: [f32; F],
     /// How far the energy rises over the lookahead; learnt like the weights.
     lift: f32,
+    block: f32,
+    dip_at: f32,
     /// The features each pick was chosen by, for its feedback.
     chosen: Vec<(String, [f32; F])>,
 }
@@ -91,6 +97,8 @@ impl Default for State {
             modes: Vec::new(),
             weights: PRIOR,
             lift: 0.15,
+            block: BLOCK,
+            dip_at: DIP_AT,
             chosen: Vec::new(),
         }
     }
@@ -152,8 +160,12 @@ pub fn modes(pool: &[Song]) -> Vec<([f32; DIMS], f32)> {
 /// same artist last played (None if not in the set) and `streak` songs in a row of its genre.
 fn pair(st: &State, a: &Song, b: &Song, depth: usize, gap: Option<usize>, streak: usize) -> [f32; F] {
     let (va, vb) = (a.vec(), b.vec());
-    let horizon = 8.0;
-    let target = st.start + st.lift * (std::f32::consts::PI * (st.set.len() + depth) as f32 / horizon).sin();
+    // Peaks and dips a block long, with a deeper dip some way in, rather than a steady climb.
+    let pos = (st.set.len() + depth) as f32;
+    let wave = (std::f32::consts::TAU * pos / (2.0 * st.block)).sin();
+    let dip = (-((pos / SET - st.dip_at) * 8.0).powi(2)).exp();
+    let target = (st.start + st.lift * wave - 1.5 * st.lift * dip).clamp(0.05, 1.0);
+    let big = (f32::from(b.liked) + (b.plays as f32).sqrt() / 4.0).min(1.0) * b.energy;
     let taste = st.modes.iter().map(|(c, w)| w.sqrt() * (-4.0 * dist(c, &vb)).exp()).fold(0.0, f32::max);
     // The seed's pull fades the further the set goes, so its genre and mood may drift.
     let seed = st.seed.map_or(0.0, |s| (-3.0 * dist(&s, &vb)).exp() * 0.85f32.powi((st.set.len() + depth) as i32));
@@ -170,7 +182,16 @@ fn pair(st: &State, a: &Song, b: &Song, depth: usize, gap: Option<usize>, streak
         b.skips as f32 / (b.plays + b.skips + 1) as f32,
         1.0 - (va[2] - vb[2]).abs() - (va[4] - vb[4]).abs(),
         gap.map_or(0.0, |g| (-(g as f32) / 3.0).exp()),
-        if b.genre.is_empty() { 0.0 } else { streak as f32 / 4.0 },
+        // Genres rotate in blocks: a run of one is kept up to about a block, then turned from.
+        if b.genre.is_empty() {
+            0.0
+        } else if (streak as f32) < st.block {
+            streak as f32 / st.block
+        } else {
+            -1.0
+        },
+        // The biggest songs held back early in the set.
+        big * (1.0 - pos / (SET * 0.4)).max(0.0),
     ]
 }
 
@@ -209,6 +230,9 @@ pub fn feedback(st: &mut State, song: &str, heard: f32) {
     }
     // An energy step kept to the end says the arc may rise more; one skipped, less.
     st.lift = (st.lift + RATE * (y - 0.5) * (f[2] - 0.5)).clamp(0.0, 0.4);
+    // A genre run skipped late says blocks run shorter; kept, longer.
+    st.block = (st.block + (y - 0.5) * f[11].signum() * 0.2).clamp(2.0, 10.0);
+    st.dip_at = (st.dip_at + RATE * (y - 0.5) * (f[2] - 0.5)).clamp(0.3, 0.85);
 }
 
 /// The next `n` songs, the first to play and the rest hints to fetch ahead, from a lookahead of 4 to 8 songs;
