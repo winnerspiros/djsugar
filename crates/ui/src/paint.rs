@@ -162,11 +162,15 @@ pub struct VideoFrame {
     pub hardware: Option<HardwareFrame>,
 }
 
-/// A decoded picture in an `AHardwareBuffer` of `size`, from `origin` on, `width` by `height` as its frame says.
-/// The buffer goes back to the decoder once the last clone of `hold` is dropped.
+/// A decoded picture in an `AHardwareBuffer` (on Windows, a D3D11 texture's shared NT handle) of `size`, from
+/// `origin` on. The buffer goes back to the decoder once the last clone of `hold` is dropped.
 #[derive(Clone)]
 pub struct HardwareFrame {
     pub buffer: std::ptr::NonNull<std::ffi::c_void>,
+    /// Names the buffer for as long as it lives, so its import is kept: a handle's value may come back.
+    pub key: u64,
+    /// 10-bit samples in 16-bit words (P010) rather than 8-bit NV12, where the buffer does not tell.
+    pub deep: bool,
     pub size: (u32, u32),
     pub origin: (u32, u32),
     pub hold: std::sync::Arc<dyn std::any::Any + Send + Sync>,
@@ -184,6 +188,16 @@ pub(crate) static TAKES_HARDWARE_FRAMES: std::sync::atomic::AtomicBool = std::sy
 /// Whether decoders may hand their pictures as [`HardwareFrame`]s rather than planes.
 pub fn takes_hardware_frames() -> bool {
     TAKES_HARDWARE_FRAMES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The LUID of the adapter the renderer draws on, which a decoder's D3D11 device must be made on.
+#[cfg(target_os = "windows")]
+pub(crate) static ADAPTER_LUID: std::sync::OnceLock<[u8; 8]> = std::sync::OnceLock::new();
+
+/// The renderer's adapter LUID, once a renderer that imports D3D11 textures has started.
+#[cfg(target_os = "windows")]
+pub fn adapter_luid() -> Option<[u8; 8]> {
+    ADAPTER_LUID.get().copied()
 }
 
 /// The file left while a picture is first drawn in place.

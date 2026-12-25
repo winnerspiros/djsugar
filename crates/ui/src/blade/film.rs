@@ -159,7 +159,7 @@ pub(super) struct Film {
     sheets: Sheets,
     /// The layers whose new picture is copied in but not yet turned to colours and haze.
     due: [bool; 2],
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "windows"))]
     hardware: super::hardware::Hardware,
 }
 
@@ -186,7 +186,7 @@ impl Film {
             sizes: [[0.0; 4]; 4],
             sheets: Sheets::new(context, new, (HAZE, HAZE), false, false),
             due: [false; 2],
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "windows"))]
             hardware: Default::default(),
         }
     }
@@ -197,9 +197,9 @@ impl Film {
         (context, new, gone): (&gpu::Context, &mut Vec<gpu::Texture>, &mut Gone),
         videos: &mut [Option<VideoFrame>; 2],
     ) -> bool {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "windows"))]
         let planes = videos.iter().flatten().any(|f| f.hardware.is_none());
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "windows")))]
         let planes = videos.iter().flatten().next().is_some();
         let s = self.sheets;
         let room = video_room(videos, s.size, s.deep).or((planes && !s.planes).then_some((s.size, s.deep)));
@@ -221,11 +221,14 @@ impl Film {
         &mut self,
         staging: &mut Staging,
         videos: &mut [Option<VideoFrame>; 2],
-        #[cfg_attr(not(target_os = "android"), allow(unused_variables))] (context, gone): (&gpu::Context, &mut Gone),
+        #[cfg_attr(not(any(target_os = "android", target_os = "windows")), allow(unused_variables))] (context, gone): (
+            &gpu::Context,
+            &mut Gone,
+        ),
     ) -> u64 {
         let mut bytes = 0;
         for (layer, f) in videos.iter_mut().enumerate() {
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "windows"))]
             if f.as_ref().is_none_or(|f| f.fresh && f.hardware.is_none()) {
                 self.hardware.let_go(layer, gone);
             }
@@ -234,9 +237,13 @@ impl Film {
             self.due[layer] = true;
             self.sizes[layer] = told(f);
             self.sizes[2 + layer] = f.bars;
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "windows"))]
             if let Some(h) = f.hardware.clone() {
-                self.hardware.take((context, gone), layer, h, COLOURS);
+                let read = self.hardware.take((context, gone), layer, h, COLOURS);
+                // A texture Windows' decoder shared that Vulkan will not import: its decoders go back to planes.
+                if !read && cfg!(target_os = "windows") {
+                    crate::paint::TAKES_HARDWARE_FRAMES.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
                 continue;
             }
             let s = &self.sheets;
@@ -274,7 +281,7 @@ impl Film {
     }
 
     /// Hands back the lines of pictures drawn in place that frame `slot` read when last drawn.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "windows"))]
     pub(super) fn harvest(&mut self, slot: usize) {
         self.hardware.harvest(slot);
     }
@@ -296,12 +303,12 @@ impl Film {
                 continue;
             }
             let black = gpu::InitOp::Clear(gpu::TextureColor::OpaqueBlack);
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "windows"))]
             let decoded = self.hardware.holds(l as usize);
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "windows")))]
             let decoded = false;
             if decoded {
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "android", target_os = "windows"))]
                 self.hardware.convert(encoder, l, self.sizes, s.colours.layers[l as usize]);
             } else {
                 let mut pass = open(encoder, "drawing", s.colours.layers[l as usize], black);
@@ -319,7 +326,7 @@ impl Film {
     }
 
     pub(super) fn destroy(&mut self, context: &gpu::Context) {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "windows"))]
         self.hardware.destroy(context);
         context.destroy_render_pipeline(&mut self.convert);
         context.destroy_render_pipeline(&mut self.haze);

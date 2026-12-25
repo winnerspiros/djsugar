@@ -26,6 +26,8 @@ mod timing;
 mod wave;
 
 pub use frame::{GpuWork, Pixels, Spent, Work};
+#[cfg(target_os = "windows")]
+pub use paint::adapter_luid;
 pub use paint::{
     Change, Glyph, HardwareFrame, Painter, Pane, Pic, Quad, Style, VideoFrame, mark_in_place_at, rgb, rgba,
     takes_hardware_frames,

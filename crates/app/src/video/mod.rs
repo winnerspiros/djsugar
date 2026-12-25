@@ -12,6 +12,9 @@ mod hw;
 #[cfg(any(target_os = "android", test))]
 mod inplace;
 mod mask;
+#[cfg(windows)]
+#[allow(unsafe_code, reason = "Media Foundation and D3D11 are COM APIs; each shared handle is closed once")]
+mod mf;
 mod planes;
 pub mod stream;
 pub mod sync;
@@ -1403,6 +1406,13 @@ mod desk {
         let mut raw = vec![0u8; size];
         let layout = Layout::guessed_in(w, h, w as usize * sample, h as usize, true, sample);
         crate::log::note(&format!("video {}: {}", file.display(), super::colours_told(described)));
+        #[cfg(windows)]
+        if on.is_some() && !deep && sugar_ui::takes_hardware_frames() {
+            match super::mf::play(link, (file, round, &codec), (w, h), described, deep) {
+                Ok(()) => return Ok(()),
+                Err(why) => crate::log::note(&format!("video: not zero-copy, FFmpeg decodes it: {why}")),
+            }
+        }
         lock(link).running = true;
         let mut last = f64::NEG_INFINITY;
         loop {
@@ -1545,6 +1555,8 @@ mod droid {
             f.chroma.clear();
             f.hardware = Some(sugar_ui::HardwareFrame {
                 buffer: ptr,
+                key: 0,
+                deep: false,
                 size: (d.width, d.height),
                 origin,
                 hold: self.clone(),

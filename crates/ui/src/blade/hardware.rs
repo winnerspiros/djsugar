@@ -1,4 +1,4 @@
-//! Videos' pictures read where the phone's decoder left them: each of its few buffers imported once, kept while
+//! Videos' pictures read where the decoder left them (a phone's hardware buffers, Windows' shared D3D11 textures): each of its few buffers imported once, kept while
 //! the decoder cycles them, and turned to colours by film.wgsl's `convert_frame` through a Y'CbCr sampler that
 //! hands it the codes as stored, with no copy of the planes on the CPU or the GPU.
 
@@ -95,9 +95,9 @@ struct Lines {
     sent: [Option<(Look, usize)>; FRAMES],
 }
 
-/// A buffer of the decoder's, by its address, imported.
+/// A buffer of the decoder's, by its address and key, imported.
 struct Import {
-    buffer: usize,
+    buffer: (usize, u64),
     image: gpu::HardwareBufferImage,
     kind: usize,
     used: u64,
@@ -125,7 +125,7 @@ impl Hardware {
         colours: gpu::TextureFormat,
     ) -> bool {
         self.uploads += 1;
-        let buffer = f.buffer.as_ptr() as usize;
+        let buffer = (f.buffer.as_ptr() as usize, f.key);
         let known = self.imports.iter().any(|i| i.buffer == buffer);
         let read = known || self.import(context, &f, colours);
         let rows = f.look.as_ref().map_or(0, Look::rows);
@@ -136,7 +136,7 @@ impl Hardware {
         let old = std::mem::replace(&mut self.held[layer], read.then_some(f));
         gone.frames.extend(old);
         let (uploads, held) = (self.uploads, self.held.clone());
-        let shown = |i: &Import| held.iter().flatten().any(|f| f.buffer.as_ptr() as usize == i.buffer);
+        let shown = |i: &Import| held.iter().flatten().any(|f| (f.buffer.as_ptr() as usize, f.key) == i.buffer);
         for i in &mut self.imports {
             if i.buffer == buffer {
                 i.used = uploads;
@@ -220,9 +220,12 @@ impl Hardware {
 
     fn import(&mut self, context: &gpu::Context, f: &HardwareFrame, colours: gpu::TextureFormat) -> bool {
         let ptr = f.buffer.as_ptr();
+        #[cfg(target_os = "android")]
         #[allow(unsafe_code, reason = "the decoder's buffer, alive while the frame holds it")]
         // SAFETY: `ptr` is a live AHardwareBuffer: `f` keeps it from being given back.
         let Some(format) = (unsafe { context.hardware_buffer_format(ptr) }) else { return false };
+        #[cfg(target_os = "windows")]
+        let Some(format) = context.d3d11_texture_format(f.deep) else { return false };
         let kind = match self.kinds.iter().position(|k| k.format == format) {
             Some(k) => k,
             None => {
@@ -258,11 +261,16 @@ impl Hardware {
                 self.kinds.len() - 1
             }
         };
+        #[cfg(target_os = "android")]
         #[allow(unsafe_code, reason = "the decoder's buffer, alive while the frame holds it")]
         // SAFETY: as above; the import takes a reference of its own.
         let image = unsafe { context.import_hardware_buffer(ptr, f.size, &self.kinds[kind].sampler) };
+        #[cfg(target_os = "windows")]
+        #[allow(unsafe_code, reason = "the decoder's shared texture, alive while the frame holds it")]
+        // SAFETY: `ptr` is the NT handle of a live NV12/P010 texture on the renderer's adapter, kept open by `f`.
+        let image = unsafe { context.import_d3d11_texture(ptr as isize, f.size, &self.kinds[kind].sampler) };
         let Some(image) = image else { return false };
-        self.imports.push(Import { buffer: ptr as usize, image, kind, used: 0 });
+        self.imports.push(Import { buffer: (ptr as usize, f.key), image, kind, used: 0 });
         true
     }
 
@@ -285,7 +293,7 @@ impl Hardware {
         to: gpu::TextureView,
     ) {
         let Some(f) = &self.held[layer as usize] else { return };
-        let buffer = f.buffer.as_ptr() as usize;
+        let buffer = (f.buffer.as_ptr() as usize, f.key);
         let Some(n) = self.imports.iter().position(|i| i.buffer == buffer) else { return };
         let import = &self.imports[n];
         encoder.acquire_hardware_buffer(&import.image);

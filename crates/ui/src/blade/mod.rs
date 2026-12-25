@@ -4,7 +4,7 @@
 mod damage;
 mod film;
 mod glass;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "windows"))]
 mod hardware;
 mod shader;
 mod turn;
@@ -444,11 +444,11 @@ impl Image {
 #[derive(Debug, Default)]
 struct Gone {
     images: Vec<Image>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "windows"))]
     frames: Vec<crate::HardwareFrame>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "windows"))]
     imports: Vec<gpu::HardwareBufferImage>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "windows"))]
     buffers: Vec<gpu::Buffer>,
 }
 
@@ -461,7 +461,7 @@ impl Gone {
         for i in self.images.drain(..) {
             i.destroy(context);
         }
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "windows"))]
         {
             self.frames.clear();
             for i in self.imports.drain(..) {
@@ -691,6 +691,11 @@ impl<'w> Renderer<'w> {
         #[cfg(target_os = "android")]
         crate::paint::TAKES_HARDWARE_FRAMES
             .store(context.imports_hardware_buffers(), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_os = "windows")]
+        if let Some(luid) = context.adapter_luid().filter(|_| context.d3d11_texture_format(false).is_some()) {
+            let _ = crate::paint::ADAPTER_LUID.set(luid);
+            crate::paint::TAKES_HARDWARE_FRAMES.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Target::Offscreen { texture, .. } = &target {
             new.push(*texture);
         }
@@ -1203,7 +1208,7 @@ impl<'w> Renderer<'w> {
             waves: self.waves.image.view,
             places: self.waves.places,
         };
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "windows"))]
         self.film.harvest(slot);
         let encoder = &mut self.encoders[slot];
         let developed = self.film.develop(encoder, self.sampler);
