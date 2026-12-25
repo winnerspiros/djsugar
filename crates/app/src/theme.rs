@@ -167,9 +167,22 @@ pub fn menu_height(lines: &[Line], tall: bool) -> f32 {
 
 /// Draws a menu with its top left at `(x, y)`, kept inside `bounds`; returns where the
 /// open submenu's line is, for the submenu to open beside it, and the menu's rectangle.
-pub fn menu(p: &mut Painter, s: &mut State, (x, y): (f32, f32), bounds: Rect, lines: &[Line]) -> (Option<f32>, Rect) {
+pub fn menu(p: &mut Painter, s: &mut State, at: (f32, f32), bounds: Rect, lines: &[Line]) -> (Option<f32>, Rect) {
     // In the player a menu is a pane of its glass, its lines as tall as a finger wants.
     let glassy = s.view == crate::state::View::Lib;
+    menu_in(p, s, at, bounds, lines, glassy, 1.0)
+}
+
+/// A menu as [`menu`], of glass or not as asked; `there` is how much of its glass is there, for one fading.
+pub fn menu_in(
+    p: &mut Painter,
+    s: &mut State,
+    (x, y): (f32, f32),
+    bounds: Rect,
+    lines: &[Line],
+    glassy: bool,
+    there: f32,
+) -> (Option<f32>, Rect) {
     let pad = if glassy { MENU_PAD * 1.5 } else { MENU_PAD };
     let h = menu_height(lines, glassy);
     let w = if glassy { 270.0 } else { MENU_W }.min(bounds.w - 8.0);
@@ -182,7 +195,7 @@ pub fn menu(p: &mut Painter, s: &mut State, (x, y): (f32, f32), bounds: Rect, li
     if glassy {
         use crate::listen::glass;
         p.glow(r.x, r.y + 10.0, r.w, r.h, 20.0, 28.0, fade(rgb(0x000000), 0x90));
-        glass::pane(p, r, 20.0, glass::WHITE, 1.0);
+        glass::pane(p, r, 20.0, glass::WHITE, there);
         p.rect(r.x, r.y, r.w, r.h, 20.0, fade(rgb(0x0c0c12), 0x9c));
         glass::film(p, r, 20.0, 0x10, 1.0);
     } else {

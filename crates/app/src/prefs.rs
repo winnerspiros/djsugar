@@ -914,9 +914,20 @@ pub fn bar_menus(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 /// A setting's choices, opened under its field.
 fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     page_menu(p, s, w, h);
-    let Some((o, x, y)) = s.pref_menu else { return };
+    // A menu just shut stays a moment, fading out, with nothing in it to tap.
+    if s.pref_menu.is_some() || s.prefs.is_none() {
+        s.pref_menu_was = s.pref_menu;
+    }
+    let Some((o, x, y)) = s.pref_menu_was else { return };
+    let open = s.pref_menu.is_some();
+    let shown = ease(s, key(K_DROP, o as u32), 0.0, if open { 1.0 } else { 0.0 }, 0.001);
+    if !open && shown <= 0.01 {
+        s.pref_menu_was = None;
+        return;
+    }
     let Kind::Menu(names) = settings::spec(o).kind else { return };
     p.layer();
+    let hits = s.hits.len();
     hit(s, Rect::new(0.0, 0.0, w, h), Target::PrefsClose);
     let now = usize::from(s.settings.get(o));
     // Only the drivers running here and the buffer sizes the main output takes are offered (the one picked stays, to be seen).
@@ -935,11 +946,13 @@ fn choices(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         .filter(|&(i, _)| takes(i))
         .map(|(i, n)| Line::item(*n, Target::PrefPick(o, i as u8)).mark(Mark::Check(i == now)))
         .collect();
-    // The choices drop open from their field, fading in.
-    let shown = ease(s, key(K_DROP, o as u32), 0.0, 1.0, 0.001);
+    // The choices drop open from their field on a pane of glass, fading in.
     let at = p.mark();
-    theme::menu(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines);
-    p.fade_since(at, (0.0, (shown - 1.0) * 10.0), shown);
+    theme::menu_in(p, s, (x, y + (shown - 1.0) * 10.0), Rect::new(0.0, 0.0, w, h), &lines, true, shown);
+    p.fade_since(at, (0.0, 0.0), shown);
+    if !open {
+        s.hits.truncate(hits);
+    }
 }
 
 /// A bank of eight pads in a row, each with its sound's name; a tap picks the pad's sound.
@@ -1071,7 +1084,7 @@ fn page_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     };
     p.layer();
     hit(s, Rect::new(0.0, 0.0, w, h), Target::PrefsClose);
-    theme::menu(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines);
+    theme::menu_in(p, s, (x, y), Rect::new(0.0, 0.0, w, h), &lines, true, 1.0);
 }
 
 #[cfg(test)]

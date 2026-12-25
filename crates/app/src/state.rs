@@ -1821,6 +1821,8 @@ pub struct State {
     pub prefs: Option<usize>,
     /// The setting whose choices are open, and where.
     pub pref_menu: Option<(crate::settings::Opt, f32, f32)>,
+    /// The setting's menu last open, kept while it fades out.
+    pub pref_menu_was: Option<(crate::settings::Opt, f32, f32)>,
     /// The Sound page's open menu, and where.
     pub page_menu: Option<(PageMenu, f32, f32)>,
     /// The lines of an open mapping menu: label, what it picks (None for every mapping), whether in use, a hint.
@@ -2186,6 +2188,7 @@ impl State {
             name_buf: String::new(),
             prefs: None,
             pref_menu: None,
+            pref_menu_was: None,
             page_menu: None,
             ctl_menu: Vec::new(),
             ctl_sure: None,
