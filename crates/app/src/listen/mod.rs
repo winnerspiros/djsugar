@@ -524,7 +524,6 @@ impl Player {
             || self.swipe != 0.0
             || self.typed.is_some()
             || self.arrivals.moving()
-            || self.pick_settling.is_some_and(|(_, since)| since.elapsed() < std::time::Duration::from_secs(1))
     }
 
     /// Whether what moves follows a finger or a fling, which wants every frame the screen has.
