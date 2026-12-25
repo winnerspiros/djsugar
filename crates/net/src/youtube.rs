@@ -1145,6 +1145,45 @@ pub struct YouTube {
     pub region: String,
 }
 
+/// The clients called a bot this launch even with a fresh token; `mark` adds `name`. Whether it is one of them.
+fn botted(name: &'static str, mark: bool) -> bool {
+    static BOTTED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut b = BOTTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if mark && !b.contains(&name) {
+        b.push(name);
+    }
+    b.contains(&name)
+}
+
+/// Whether a client answered `video` with a stream in the last minute; `mark` says one just did.
+fn answered(video: &str, mark: bool) -> bool {
+    static ANSWERED: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+    let mut a = ANSWERED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    a.retain(|(_, at)| at.elapsed() < Duration::from_secs(60));
+    if mark && !a.iter().any(|(v, _)| v == video) {
+        a.push((video.to_owned(), Instant::now()));
+    }
+    a.iter().any(|(v, _)| v == video)
+}
+
+/// A token minted for `video` in the last minute, else one minted now by `mint`: one a video, not one a client.
+fn fresh_token(
+    video: &str,
+    mint: impl FnOnce() -> std::result::Result<PoTokens, String>,
+) -> std::result::Result<PoTokens, String> {
+    static MINTED: std::sync::Mutex<Option<(String, Instant, PoTokens)>> = std::sync::Mutex::new(None);
+    let mut m = MINTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((v, at, t)) = m.as_ref()
+        && v == video
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return Ok(t.clone());
+    }
+    let t = mint()?;
+    *m = Some((video.to_owned(), Instant::now(), t.clone()));
+    Ok(t)
+}
+
 /// Tokens minted on the device that let token-gated clients play a video.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoTokens {
@@ -1386,15 +1425,29 @@ impl YouTube {
         tokens: Option<&PoTokens>,
         cookies: &str,
     ) -> std::result::Result<Vec<Format>, (Error, bool)> {
+        // A client called a bot even with a fresh token is not asked again this launch: it would only be again.
+        if !signed && botted(c.name, false) {
+            return Err((Error::Refused(format!("{} was called a bot this launch; not asked again", c.name)), true));
+        }
         let out = self.answer_with(video, c, signed, tokens, cookies);
+        if out.as_ref().is_ok_and(|f| !f.is_empty()) {
+            answered(video, true);
+        }
         // Called a bot unsigned: a token minted afresh for the session's visitor, and the same client asked once
-        // more, rather than falling through to a signed in client with an advert ahead.
-        if !signed && matches!(out, Err((_, true))) {
+        // more, rather than falling through to a signed in client with an advert ahead. Not where another
+        // client has answered the video already, and the token is minted once a video, not once a client.
+        if !signed && matches!(out, Err((_, true))) && !answered(video, false) {
             let at = Instant::now();
-            if let Ok(t) = self.mint(video) {
+            if let Ok(t) = fresh_token(video, || self.mint(video)) {
                 let ms = at.elapsed().as_millis();
                 crate::note(&format!("youtube {video} as {}: token minted afresh in {ms} ms, asked again", c.name));
-                return self.answer_with(video, c, signed, Some(&t), cookies);
+                let again = self.answer_with(video, c, signed, Some(&t), cookies);
+                if again.as_ref().is_ok_and(|f| !f.is_empty()) {
+                    answered(video, true);
+                } else if matches!(again, Err((_, true))) {
+                    botted(c.name, true);
+                }
+                return again;
             }
         }
         out
@@ -3980,6 +4033,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_token_is_minted_once_a_video_and_a_bot_called_client_stays_out() {
+        let mut mints = 0;
+        let mut mint = || {
+            mints += 1;
+            Ok(PoTokens::default())
+        };
+        assert!(fresh_token("tokenvideo1", &mut mint).is_ok());
+        assert!(fresh_token("tokenvideo1", &mut mint).is_ok());
+        assert_eq!(mints, 1, "the second client takes the first one's token");
+        assert!(!botted("TEST_CLIENT", false));
+        assert!(botted("TEST_CLIENT", true) && botted("TEST_CLIENT", false));
+        assert!(!answered("answeredvid", false));
+        assert!(answered("answeredvid", true) && answered("answeredvid", false));
+    }
 
     #[test]
     fn clients_given_up_on_are_not_asked_while_a_link_waits_out_its_advert() {
