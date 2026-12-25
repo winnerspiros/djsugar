@@ -114,10 +114,12 @@ mod link {
         true
     }
 
-    /// The rates to ask for frames `gap` apart on a screen of `hz` at most: never slower than half of it.
+    /// The rates to ask for frames `gap` apart on a screen of `hz` at most: the top rate held while things move,
+    /// else never slower than half of the rate asked.
     fn range(gap: std::time::Duration, hz: f32) -> FrameRateRange {
         let preferred = (1.0 / gap.as_secs_f32().max(1e-3)).clamp(1.0, hz).round();
-        FrameRateRange { minimum: (preferred / 2.0).max(1.0).round(), maximum: hz, preferred }
+        let minimum = if preferred >= hz { hz } else { (preferred / 2.0).max(1.0).round() };
+        FrameRateRange { minimum, maximum: hz, preferred }
     }
 
     /// Asks the link for the next frame, `gap` after the last at the least, on a screen of `mhz` millihertz; false
@@ -152,7 +154,9 @@ mod link {
         #[test]
         fn rates_follow_the_pace() {
             let r = super::range(std::time::Duration::from_micros(8_333), 120.0);
-            assert_eq!((r.minimum, r.preferred, r.maximum), (60.0, 120.0, 120.0));
+            assert_eq!((r.minimum, r.preferred, r.maximum), (120.0, 120.0, 120.0));
+            let r = super::range(std::time::Duration::ZERO, 120.0);
+            assert_eq!((r.minimum, r.preferred), (120.0, 120.0));
             let r = super::range(std::time::Duration::from_micros(16_667), 120.0);
             assert_eq!((r.minimum, r.preferred), (30.0, 60.0));
             let r = super::range(std::time::Duration::from_secs(2), 60.0);

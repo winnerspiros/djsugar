@@ -168,6 +168,8 @@ struct Shell {
     slow: bool,
     /// The display's top rate, read as the window opens.
     top: f32,
+    /// The screen was last slowed because the system said the device is severely hot.
+    hot: bool,
 }
 
 /// The highest refresh rate the phone's display offers, read from its modes, with what was found said once in the
@@ -559,16 +561,18 @@ impl Shell {
             crate::android::keyboard_on(&self.app, &now.0, anchor, at, false);
             self.told = now;
         }
-        // A page showing only a video or the song's bar needs no 120 refreshes a second: each costs the panel power.
-        let slow = self.ui.slow_screen();
+        // A still page needs no 120 refreshes a second, each costing the panel power; anything moving gets them all.
+        let (slow, why) = self.ui.slow_screen();
         if slow != self.slow
             && let Some(native) = self.app.native_window()
         {
             self.slow = slow;
             let said = rate(&native, if slow { 60.0_f32.min(self.top) } else { self.top });
-            if said.contains("refused") {
-                crate::log::note(&said);
+            let hot = why.contains("hot");
+            if said.contains("refused") || hot || self.hot {
+                crate::log::note(&format!("{said} ({why})"));
             }
+            self.hot = hot;
         }
         let Some((_, renderer)) = &mut self.gpu else { return };
         let drawing = std::time::Instant::now();
@@ -846,6 +850,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         touched: 0,
         slow: false,
         top: TOP_HZ,
+        hot: false,
     };
     crate::stage("waiting for window");
     loop {

@@ -875,6 +875,12 @@ pub fn heat_felt() -> u8 {
     STATUS.load(Ordering::Relaxed)
 }
 
+/// Whether the system itself says the device is too hot (Android severe or worse, Apple serious or worse): the
+/// only heat at which the screen may be drawn slower than its refresh while something moves.
+pub fn severe() -> bool {
+    heat_felt() >= if cfg!(target_vendor = "apple") { HOT } else { SEVERE }
+}
+
 /// Why [`heat`] gives what it does, for the log: the system's own level and the forecast headroom.
 pub fn heat_told() -> String {
     let headroom = f32::from_bits(HEADROOM.load(Ordering::Relaxed));
