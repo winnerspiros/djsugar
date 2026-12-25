@@ -992,9 +992,10 @@ fn holder(held: u32) -> Option<Work> {
 const ALL: [Work; KINDS] = [Work::Beats, Work::Stems, Work::Words, Work::Sound, Work::Maps, Work::SoundAhead];
 
 /// Whether a song's beats and a deck's stems share the turn now: in the DJ view, where the owner waits on both,
-/// below severe heat.
+/// and only while the phone is cool. Side by side they warmed it to level 2 within 40 s; one at a time, each
+/// finishes sooner and the clocks stay up.
 fn together() -> bool {
-    !player() && heat() < SEVERE
+    !player() && heat() == 0
 }
 
 static TURNS: Turns = Turns { state: Mutex::new((0, [0; KINDS])), freed: Condvar::new() };
