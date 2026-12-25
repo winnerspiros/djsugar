@@ -3,7 +3,7 @@
 //! and held; from then on they are found and read like any other port.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,12 +20,18 @@ const LOOK: Duration = Duration::from_secs(30);
 const PATIENCE: Duration = Duration::from_secs(40);
 /// How long one scan listens.
 const LISTEN_MS: i32 = 12_000;
+/// Scans in a row that may start by themselves and hear nothing new; after them only Refresh scans, since each
+/// keeps the radio listening 12 s of every 30.
+const QUIET_SCANS: usize = 3;
 const LISTENER: &str = "android/media/midi/MidiManager$OnDeviceOpenedListener";
 const OPEN: &str =
     "(Landroid/bluetooth/BluetoothDevice;Landroid/media/midi/MidiManager$OnDeviceOpenedListener;Landroid/os/Handler;)V";
 
 /// Scans start by themselves while no Bluetooth controller is open.
 static AUTO: AtomicBool = AtomicBool::new(true);
+/// Automatic scans in a row that heard no new device, and how many devices were heard before the last one.
+static QUIET: AtomicUsize = AtomicUsize::new(0);
+static HEARD: AtomicUsize = AtomicUsize::new(0);
 /// How the last scan went, as `Gear.scan` answers; -1 before any.
 static SCANNED: AtomicI32 = AtomicI32::new(-1);
 
@@ -74,9 +80,20 @@ pub(crate) fn wake(again: bool, busy: bool) {
         crate::say!("Bluetooth controllers: {e}");
     }
     let none_open = !held().lock().unwrap().values().any(|h| h.device.is_some());
-    if again || (due && AUTO.load(Ordering::Relaxed) && none_open && !busy) {
-        scan();
+    let wanted = again || (due && AUTO.load(Ordering::Relaxed) && none_open && !busy);
+    if !wanted {
+        return;
     }
+    let heard = names().lock().unwrap().len();
+    let quiet = if again || heard > HEARD.swap(heard, Ordering::Relaxed) { 0 } else { QUIET.load(Ordering::Relaxed) };
+    if quiet >= QUIET_SCANS {
+        return;
+    }
+    QUIET.store(quiet + 1, Ordering::Relaxed);
+    if quiet + 1 == QUIET_SCANS && !again {
+        crate::say!("Bluetooth scan: the last automatic one, {QUIET_SCANS} heard nothing new; Refresh looks again");
+    }
+    scan();
 }
 
 /// Listens for Bluetooth MIDI devices nearby for a while.
