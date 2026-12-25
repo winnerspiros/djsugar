@@ -23,4 +23,6 @@ allow-git = [
     "https://github.com/winnerspiros/wgpu",
     # rten-simd 0.24 with the generic narrowing fixed.
     "https://github.com/winnerspiros/rten",
+    # midir with an idle Android port polled less often.
+    "https://github.com/winnerspiros/midir",
 ]

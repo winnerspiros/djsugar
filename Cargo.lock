@@ -3236,8 +3236,7 @@ dependencies = [
 [[package]]
 name = "midir"
 version = "0.11.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1d7867621fb3e33315798ea01fd3bcffbc880635572b268ab43edca2899ad5e"
+source = "git+https://github.com/winnerspiros/midir?rev=dbc072dfeb4e2c7ab52ea93bd763ca9a767fb1a3#dbc072dfeb4e2c7ab52ea93bd763ca9a767fb1a3"
 dependencies = [
  "alsa",
  "cc",
