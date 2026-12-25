@@ -688,7 +688,7 @@ fn forget_visitor(c: &Client) {
 const VISITOR_MIN_AGE: u64 = 60;
 
 /// Who to ask for audio, in order.
-pub const PLAYER_CLIENTS: [Client; 10] = [
+pub const PLAYER_CLIENTS: [Client; 12] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
     Client {
         make: "Samsung",
@@ -729,6 +729,20 @@ pub const PLAYER_CLIENTS: [Client; 10] = [
         )
     },
     Client { js: true, ..client("TVHTML5", "5.20260707", "7", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version") },
+    // The Samsung at the 2015 version, after Morphe: still handed plain DASH files where the newer ones get SABR.
+    Client {
+        make: "Samsung",
+        model: "SmartTV",
+        os: "Tizen",
+        os_version: "2.4.0",
+        js: true,
+        ..client(
+            "TVHTML5",
+            "5.20150304",
+            "7",
+            "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+        )
+    },
     Client {
         make: "Apple",
         model: "iPhone16,2",
@@ -745,6 +759,20 @@ pub const PLAYER_CLIENTS: [Client; 10] = [
     PLAYSTATION,
     MOBILE,
     MUSIC,
+    // A Wii U at the current television version: SABR, but no token. "WiiU" has no space, or YouTube reads it as a
+    // Wii and asks for one.
+    Client {
+        make: "Nintendo",
+        model: "Wii U",
+        os: "Nintendo WiiU",
+        js: true,
+        ..client(
+            "TVHTML5",
+            "7.20261007.13.00",
+            "7",
+            "Mozilla/5.0 (Nintendo WiiU) AppleWebKit/534.52 (KHTML, like Gecko) NX/2.1.0.8.23 NintendoBrowser/1.1.0.7579.EU",
+        )
+    },
     // YouTube's producer app, after yt-dlp: no token nor player script, H.264 and AAC only, last of all.
     Client {
         make: "Apple",
@@ -2943,8 +2971,11 @@ fn jitter() -> f64 {
 fn who(c: &Client, signed: bool) -> String {
     let mut out = c.name.to_owned();
     if PLAYER_CLIENTS.iter().filter(|p| p.name == c.name).count() > 1 {
+        let twin = PLAYER_CLIENTS.iter().take_while(|&p| p != c).any(|p| p.name == c.name && p.make == c.make);
         if c.make.is_empty() {
             out = format!("{out} {}", c.version);
+        } else if twin {
+            out = format!("{out} ({} {})", c.make, c.version);
         } else {
             out = format!("{out} ({})", c.make);
         }
@@ -4389,7 +4420,7 @@ mod tests {
     fn only_the_browsers_files_take_the_streaming_token() {
         let t = PoTokens { player: "p".into(), streaming: "s".into(), visitor: "v".into() };
         assert!(!wants_pot(PLAYER_CLIENTS[1].agent, &t), "VISIONOS");
-        let ios = &PLAYER_CLIENTS[4];
+        let ios = &PLAYER_CLIENTS[5];
         assert!(!wants_pot(ios.agent, &t), "the phone, its player sent a token");
         assert!(wants_pot(ios.agent, &PoTokens { player: String::new(), ..t.clone() }));
         assert!(wants_pot(MOBILE.agent, &t));
@@ -4520,6 +4551,9 @@ mod tests {
         apart.dedup();
         assert_eq!(apart.len(), names.len(), "{names:?}");
         assert_eq!(who(&PLAYER_CLIENTS[1], false), "VISIONOS");
+        assert_eq!(who(&PLAYER_CLIENTS[4], false), "TVHTML5 (Samsung 5.20150304)");
+        assert_eq!(who(&PLAYER_CLIENTS[10], false), "TVHTML5 (Nintendo)");
+        assert!(!PLAYER_CLIENTS[10].agent.contains("Wii U"), "with a space it is a Wii, asked for a token");
         assert_eq!(who(&SIGNED_CLIENTS[0], true), "TVHTML5 (Samsung), signed in");
     }
 
