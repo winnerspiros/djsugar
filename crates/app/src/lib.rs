@@ -29,6 +29,8 @@ mod pool;
 mod prefs;
 /// Song maps, chemistry and sets, for the Prepare view.
 pub mod prepare;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+mod promotion;
 mod related;
 mod related_kept;
 mod settings;
@@ -955,6 +957,7 @@ pub mod native {
             crate::log::drawn_by(&renderer.about);
             #[cfg(target_os = "ios")]
             crate::signin::window(window.clone());
+            crate::promotion::start(window.clone());
             self.gpu = Some(Gpu { window, renderer });
             self.hz = None;
             self.ime = false;
@@ -1024,7 +1027,8 @@ pub mod native {
                         }
                         let shown = gpu.window.inner_size();
                         let seen = shown.width > 0 && shown.height > 0;
-                        if seen && self.ui.animating() {
+                        // Where the screen's display link spaces frames, it asks for the next at the pace's rate.
+                        if seen && self.ui.animating() && !crate::promotion::want(self.ui.frame_gap(), self.hz) {
                             if gpu.renderer.paced_by_app() {
                                 // One frame per refresh: drawn as soon as the last one is shown, never queued.
                                 let gap = crate::refresh_gap(self.hz);

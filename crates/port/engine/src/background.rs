@@ -865,7 +865,19 @@ mod thermal {
 #[cfg(target_os = "android")]
 use thermal::{headroom as ask_headroom, status as ask_heat};
 
-#[cfg(not(target_os = "android"))]
+/// The system's thermal state as the heat levels: nominal 0, fair 1, serious 2 ([`HOT`]), critical 3.
+#[cfg(target_vendor = "apple")]
+fn ask_heat() -> u8 {
+    use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState as T};
+    match NSProcessInfo::processInfo().thermalState() {
+        T::Fair => 1,
+        T::Serious => HOT,
+        T::Critical => 3,
+        _ => 0,
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_vendor = "apple")))]
 fn ask_heat() -> u8 {
     0
 }

@@ -1314,6 +1314,7 @@ dependencies = [
  "mi-plaits-dsp",
  "midir",
  "ndk",
+ "objc2-foundation 0.3.2",
  "rayon",
  "realfft",
  "rten",

@@ -573,7 +573,7 @@ impl<'w> Renderer<'w> {
         log::info!("Presenting {display_sync:?}: {why}");
         let config = gpu::SurfaceConfig {
             size: gpu::Extent { width: width.max(1), height: height.max(1), depth: 1 },
-            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY,
+            usage: screen_usage(cfg!(target_vendor = "apple")),
             display_sync,
             color_space: gpu::ColorSpace::Linear,
             // Phones draw once the last frame is on screen, a refresh sooner seen; desktops keep one more queued.
@@ -592,6 +592,7 @@ impl<'w> Renderer<'w> {
         r.paced_by_app = paced_by_app(display_sync);
         r.turn = Turn(info.transform);
         log::info!("Screen turn drawn by the app: {:?}", info.transform);
+        log::info!("Screen copyable: {} (else glass draws the scene apart while panes show)", r.seen);
         Ok(r)
     }
 
@@ -1399,6 +1400,12 @@ fn display_sync(mobile: bool, asked: Option<&str>) -> (gpu::DisplaySync, &'stati
         _ if mobile => (gpu::DisplaySync::Latest, "a phone: the newest frame at each refresh, never torn"),
         _ => (gpu::DisplaySync::Recent, "a desktop: the newest frame, unpaced"),
     }
+}
+
+/// What the screen's pictures are made for. Metal keeps a drawable only drawn to (framebuffer-only) in the layout
+/// the display reads fastest; there glass draws the scene apart only while panes show, and copies it on.
+fn screen_usage(apple: bool) -> gpu::TextureUsage {
+    if apple { gpu::TextureUsage::TARGET } else { gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY }
 }
 
 /// Whether presenting as `sync` leaves the app to space its frames.

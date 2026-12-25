@@ -43,6 +43,9 @@ macos)
 <key>CFBundleShortVersionString</key><string>${VERSION:-0}</string>
 <key>NSMicrophoneUsageDescription</key><string>For recording a mix and for audio inputs.</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+<key>LSSupportsGameMode</key><true/>
+<key>GCSupportsGameMode</key><true/>
 </dict></plist>
 EOF
   ln -s /Applications "$work/Applications"
@@ -69,6 +72,7 @@ ios)
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
 <key>UILaunchScreen</key><dict/>
+<key>CADisableMinimumFrameDuration</key><true/>
 <key>UIBackgroundModes</key><array><string>audio</string></array>
 <key>UIFileSharingEnabled</key><true/>
 <key>LSSupportsOpeningDocumentsInPlace</key><true/>

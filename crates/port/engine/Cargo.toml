@@ -63,6 +63,10 @@ cpal = { version = "0.18", features = ["realtime"] }
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false, features = ["audio", "media", "api-level-33"] }
 
+# The system's heat level (see `background::heat`).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
+
 [target.'cfg(windows)'.dependencies]
 
 
