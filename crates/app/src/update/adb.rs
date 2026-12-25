@@ -30,9 +30,14 @@ pub struct Key {
 pub trait Io: Read + Write + Send {}
 impl<T: Read + Write + Send> Io for T {}
 
+/// Fills `b` from the system's secure random source, on every OS (Windows has no /dev/urandom).
+pub(super) fn fill(b: &mut [u8]) -> std::io::Result<()> {
+    rustls_rustcrypto::provider().secure_random.fill(b).map_err(|_| std::io::Error::other("no secure random source"))
+}
+
 fn random(bytes: usize) -> std::io::Result<Vec<u8>> {
     let mut v = vec![0; bytes];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut v)?;
+    fill(&mut v)?;
     Ok(v)
 }
 

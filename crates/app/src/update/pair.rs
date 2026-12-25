@@ -215,7 +215,7 @@ fn pss(key: &Key, msg: &[u8]) -> Vec<u8> {
 
 fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    let _ = super::adb::fill(&mut b);
     b
 }
 
