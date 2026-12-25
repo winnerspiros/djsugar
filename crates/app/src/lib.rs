@@ -1745,7 +1745,7 @@ pub fn native_buffers(surface: (u32, u32), window: (u32, u32), shared: bool) -> 
     let (sl, ss, wl, ws) =
         (surface.0.max(surface.1), surface.0.min(surface.1), window.0.max(window.1), window.0.min(window.1));
     let even = ss > 0 && ws > 0 && (sl as f32 / ss as f32 - wl as f32 / ws as f32).abs() < 0.01;
-    (!shared && even && sl < wl).then(|| if surface.0 < surface.1 { (ws, wl) } else { (wl, ws) })
+    (!shared && even && sl < wl).then_some(if surface.0 < surface.1 { (ws, wl) } else { (wl, ws) })
 }
 
 #[cfg(test)]
