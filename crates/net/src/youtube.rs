@@ -713,7 +713,7 @@ pub const PLAYER_CLIENTS: [Client; 10] = [
         js: true,
         ..client(
             "TVHTML5",
-            "7.20260707.07.00",
+            "7.20261007.13.00",
             "7",
             "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
         )
@@ -756,7 +756,7 @@ const MOBILE: Client = Client {
     ad_free: true,
     ..client(
         "MWEB",
-        "2.20260708.05.00",
+        "2.20261110.07.00",
         "2",
         "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1,gzip(gfe)",
     )
@@ -1122,6 +1122,16 @@ static PO_TOKEN_SOURCE: OnceLock<PoTokenSource> = OnceLock::new();
 
 pub fn set_po_token_source(f: PoTokenSource) {
     let _ = PO_TOKEN_SOURCE.set(f);
+}
+
+/// Gives an access token of the account signed in as the Android app does, or none; the app layer installs it.
+pub type BearerSource = fn() -> Option<String>;
+
+static BEARER_SOURCE: OnceLock<BearerSource> = OnceLock::new();
+
+/// The Android client then asks signed in with the token, the others with the cookies as before.
+pub fn set_bearer_source(f: BearerSource) {
+    let _ = BEARER_SOURCE.set(f);
 }
 
 /// A codec a video's picture comes in.
@@ -1491,7 +1501,11 @@ impl YouTube {
             .header("X-YouTube-Client-Name", c.id)
             .header("X-YouTube-Client-Version", c.version)
             .header("Origin", site);
-        if !cookies.is_empty() {
+        let bearer = BEARER_SOURCE.get().filter(|_| !cookies.is_empty() && c.name == "ANDROID").and_then(|f| f());
+        if let Some(token) = bearer {
+            // The Android app's own sign-in: an access token from the lasting master token, not the cookies.
+            req = req.header("Authorization", format!("Bearer {token}")).header("X-Goog-AuthUser", "0");
+        } else if !cookies.is_empty() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             req = req
                 .header("Cookie", cookies)
