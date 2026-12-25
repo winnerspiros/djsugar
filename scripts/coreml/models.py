@@ -103,6 +103,9 @@ to_coreml("ctc", ctc, [(1, 160000)], {ort.InferenceSession(ctc).get_inputs()[0].
 
 fetch("xplat", "xplat-ctc.json", f"{W}/ctc.json")
 fetch("xplat", "xplat-ctc.rten", f"{W}/ctc.rten")
+# How late the aligner hears onsets, for its Core ML and CPU parts alike (both are xplat-ctc.fp32.onnx's model).
+for part in ("ctc.mlmodelc", "ctc.rten"):
+    fetch("xplat", "xplat-ctc.rten.onset.json", f"{W}/{part}.onset.json")
 fetch("npu", "npu-v73-restorer.rten", f"{W}/restorer.rten")
 
 
@@ -115,7 +118,8 @@ def sha(f):
 
 
 lines, files = [], []
-listed = [f"{W}/beatthis.mlmodelc", f"{W}/ctc.mlmodelc", f"{W}/ctc.json", f"{W}/ctc.rten", f"{W}/restorer.rten"]
+listed = [f"{W}/beatthis.mlmodelc", f"{W}/ctc.mlmodelc", f"{W}/ctc.json", f"{W}/ctc.rten",
+          f"{W}/ctc.mlmodelc.onset.json", f"{W}/ctc.rten.onset.json", f"{W}/restorer.rten"]
 for top in listed:
     walk = [(top, n) for n in [""]] if os.path.isfile(top) else [(r, n) for r, _, ns in os.walk(top) for n in ns]
     for root, n in sorted(walk):
