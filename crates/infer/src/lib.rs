@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod coreml;
+pub mod guard;
 #[cfg(unix)]
 pub mod litert;
 #[cfg(unix)]
@@ -209,8 +210,18 @@ pub struct Opened {
 
 /// `spec` from `dir` on the first of `backends` whose session opens and passes `check`, the remembered pick first
 /// unless a backend ahead of it got its file after the pick (a GPU part published after the phone settled on the
-/// CPU). The backend kept is remembered; Err with every refusal where none would.
+/// CPU). The backend kept is remembered, the load watched by [`guard`]; Err with every refusal where none would.
 pub fn open(
+    spec: &Spec,
+    dir: &Path,
+    backends: &[Box<dyn Backend>],
+    picks: Option<&Picks>,
+    check: &dyn Fn(&dyn Session) -> Result<(), String>,
+) -> Result<Opened, String> {
+    guard::watched(dir, &spec.name, || open_first(spec, dir, backends, picks, check))
+}
+
+fn open_first(
     spec: &Spec,
     dir: &Path,
     backends: &[Box<dyn Backend>],

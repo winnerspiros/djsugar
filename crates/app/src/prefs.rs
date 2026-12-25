@@ -461,6 +461,7 @@ fn updates_row(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
             let size = if item.size > 0 { pick::size(item.size) } else { String::new() };
             let (cap, act): (String, Option<Target>) = match (&item.stage, tier) {
                 (Stage::Done, _) => ("Updated".into(), None),
+                (Stage::Back(_), _) => ("Kept the last".into(), None),
                 (Stage::Getting(d, a), _) if *a > 0 => (format!("{}%", d * 100 / a), None),
                 (Stage::Getting(..), _) => ("Getting…".into(), None),
                 (Stage::Waiting(why), _) => {
@@ -493,7 +494,10 @@ fn updates_row(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
             theme::centred(p, c, label, &cap);
             let tw = r.w - cw - 40.0;
             p.text_in(r.x + 14.0, y + 26.0, tw, Style::new(14.0, Weight::Semibold, theme::TEXT), &item.name);
-            let why = if let Stage::Failed(e) = &item.stage { format!("{size} · {e}") } else { size };
+            let why = match &item.stage {
+                Stage::Failed(e) | Stage::Back(e) => format!("{size} · {e}"),
+                _ => size,
+            };
             p.text_in(r.x + 14.0, y + 44.0, tw, small, &why);
             let mut ny = y + CARD_H - 2.0;
             for n in item.notes.iter().take(3) {

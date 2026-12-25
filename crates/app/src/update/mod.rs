@@ -2,6 +2,7 @@
 //! runtimes and an AppImage on the next start, a build by installing it). Looks at launch and at most every six
 //! hours, asking only whether anything changed; downloads resume, are sha256-checked and land by a rename.
 
+pub mod keep;
 pub mod pick;
 
 use pick::{How, Tier};
@@ -33,6 +34,8 @@ pub enum Stage {
     /// Held back, and why (heat, battery).
     Waiting(&'static str),
     Failed(String),
+    /// Fetched but would not load: the one before it is back, and this one is never fetched again.
+    Back(String),
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +61,8 @@ static STATUS: Mutex<Status> = Mutex::new(Status { checked: None, looking: false
 static AUTO: AtomicBool = AtomicBool::new(true);
 static MODELS: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// The parts put back to their previous generation this run, each with why, for a card of their own.
+static BACK: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 fn status() -> std::sync::MutexGuard<'static, Status> {
     STATUS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -91,12 +96,27 @@ pub fn prefs(auto: bool, models: bool) {
 
 /// Starts the looks by themselves: the first a while after launch, so it takes nothing from it.
 pub fn start() {
+    djsugar_infer::guard::report_to(loaded);
+    for dir in model_dirs() {
+        for name in djsugar_infer::guard::left_behind(&dir) {
+            let mut back = keep::outcome(&dir, &name, false);
+            for lib in keep::fresh_runtimes(&dir) {
+                back.extend(keep::outcome(&dir, &lib.file_name().unwrap_or_default().to_string_lossy(), false));
+            }
+            put_back(&back, &format!("the app closed while {name} loaded"));
+        }
+    }
     if let Some(d) = folder() {
         let last = std::fs::read_to_string(d.join("checked")).ok().and_then(|t| t.trim().parse().ok());
         status().checked = last;
+        if keep::launch(&d.join("starts")) > 2 {
+            undo_restart_tier();
+        }
     }
     std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(40));
+        std::thread::sleep(std::time::Duration::from_secs(STARTED));
+        started();
+        std::thread::sleep(std::time::Duration::from_secs(40 - STARTED));
         loop {
             let last = status().checked;
             if AUTO.load(Ordering::Relaxed) && pick::due(secs(), last, false) {
@@ -105,6 +125,112 @@ pub fn start() {
             std::thread::sleep(std::time::Duration::from_secs(20 * 60));
         }
     });
+}
+
+/// Seconds after launch that count it as a start that worked.
+const STARTED: u64 = 15;
+
+/// The folders model parts are kept in.
+fn model_dirs() -> Vec<PathBuf> {
+    let Some(root) = djsugar_engine::cache::models_dir() else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = ["xplat", "apple"].iter().map(|d| root.join(d)).collect();
+    if let Ok(read) = std::fs::read_dir(&root) {
+        dirs.extend(
+            read.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("npu-"))),
+        );
+    }
+    dirs.retain(|d| d.is_dir());
+    dirs
+}
+
+/// Each model's load, told by the loader: a fresh part that fails twice, or once the app died in, is put back.
+fn loaded(dir: &std::path::Path, name: &str, got: Result<(), &str>) {
+    static FAILS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+    let mut fails = FAILS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (dir.to_owned(), name.to_owned());
+    match got {
+        Ok(()) => {
+            fails.retain(|k| *k != key);
+            keep::outcome(dir, name, true);
+        }
+        Err(why) if fails.contains(&key) => {
+            fails.retain(|k| *k != key);
+            put_back(&keep::outcome(dir, name, false), why);
+        }
+        Err(_) => fails.push(key),
+    }
+}
+
+/// Logs the parts put back and shows them on the About page.
+fn put_back(files: &[String], why: &str) {
+    if files.is_empty() {
+        return;
+    }
+    let what = files.join(", ");
+    crate::log::note(&format!(
+        "update: {what} did not load ({why}); the one before is back, this one never comes again"
+    ));
+    BACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((what, why.to_owned()));
+    let card = back_items();
+    let mut s = status();
+    s.items.retain(|i| !matches!(i.stage, Stage::Back(_)));
+    s.items.extend(card);
+}
+
+fn back_items() -> Vec<Item> {
+    let back = BACK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    back.iter()
+        .map(|(what, why)| Item {
+            name: "Kept the models before".into(),
+            tier: Tier::Live,
+            size: 0,
+            notes: vec![what.clone()],
+            stage: Stage::Back(why.clone()),
+            file: None,
+        })
+        .collect()
+}
+
+/// Two starts in a row died before [`STARTED`]: what came with the last restart goes back.
+fn undo_restart_tier() {
+    for dir in model_dirs() {
+        for lib in keep::fresh_runtimes(&dir) {
+            let back = keep::outcome(&dir, &lib.file_name().unwrap_or_default().to_string_lossy(), false);
+            put_back(&back, "the app did not start twice after it came");
+        }
+    }
+    if let Some(at) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        let old = at.with_extension("old");
+        if old.exists() && std::fs::rename(&old, &at).is_ok() {
+            if let (Some(d), Some(sha)) = (folder(), std::fs::read_to_string(at.with_extension("sha256")).ok()) {
+                let mut list = std::fs::read_to_string(d.join("rejected.txt")).unwrap_or_default();
+                list += &format!("{}\n", sha.trim());
+                let _ = std::fs::write(d.join("rejected.txt"), list);
+            }
+            put_back(&["the AppImage".to_owned()], "the new build did not start twice");
+        }
+    }
+    if let Some(d) = folder() {
+        let _ = std::fs::remove_file(d.join("starts"));
+    }
+}
+
+/// This start worked: the runtimes and AppImage that came with it are kept, the old AppImage goes.
+fn started() {
+    if let Some(d) = folder() {
+        let _ = std::fs::remove_file(d.join("starts"));
+    }
+    for dir in model_dirs() {
+        for lib in keep::fresh_runtimes(&dir) {
+            keep::outcome(&dir, &lib.file_name().unwrap_or_default().to_string_lossy(), true);
+        }
+    }
+    if let Some(at) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        let _ = std::fs::remove_file(at.with_extension("old"));
+        let _ = std::fs::remove_file(at.with_extension("sha256"));
+    }
 }
 
 /// Looks for updates now, on a thread of its own.
@@ -136,6 +262,7 @@ fn look(asked: bool) {
                 i.stage = old.stage.clone();
             }
         }
+        items.extend(back_items());
         s.items = items;
         s.error = error;
         s.checked = Some(now);
@@ -192,6 +319,10 @@ fn build_item() -> Result<Option<Item>, String> {
         let sha = a["digest"].as_str().unwrap_or("").trim_start_matches("sha256:").to_owned();
         let url = a["browser_download_url"].as_str().unwrap_or("").to_owned();
         item.size = a["size"].as_u64().unwrap_or(0);
+        if dir.as_ref().is_some_and(|d| keep::rejected(d, &sha)) {
+            item.stage = Stage::Back("it did not start here; the next build is waited for".into());
+            return Ok(Some(item));
+        }
         item.file = Some((url, sha, names[i].to_owned()));
         if staged(names[i]).is_some_and(|p| p.exists()) {
             item.stage = Stage::Ready;
@@ -327,14 +458,14 @@ fn fetch_build(k: usize, item: &Item) -> Stage {
         return Stage::Failed("could not be kept".into());
     }
     if way(true) == How::Swap {
-        return swap_appimage(&to);
+        return swap_appimage(&to, sha);
     }
     Stage::Ready
 }
 
 /// Writes the new AppImage beside the running one and renames it over: the running copy goes on from its open
 /// file, the next start runs the new.
-fn swap_appimage(new: &std::path::Path) -> Stage {
+fn swap_appimage(new: &std::path::Path, sha: &str) -> Stage {
     let Some(at) = std::env::var_os("APPIMAGE").map(PathBuf::from) else { return Stage::Failed("no AppImage".into()) };
     let beside = at.with_extension("new");
     let put = std::fs::copy(new, &beside).and_then(|_| {
@@ -343,6 +474,9 @@ fn swap_appimage(new: &std::path::Path) -> Stage {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o755))?;
         }
+        // The running one is kept until the new one has started once, to go back to if it does not.
+        std::fs::rename(&at, at.with_extension("old"))?;
+        std::fs::write(at.with_extension("sha256"), sha)?;
         std::fs::rename(&beside, &at)
     });
     match put {
@@ -352,6 +486,9 @@ fn swap_appimage(new: &std::path::Path) -> Stage {
         }
         Err(e) => {
             let _ = std::fs::remove_file(&beside);
+            if !at.exists() {
+                let _ = std::fs::rename(at.with_extension("old"), &at);
+            }
             Stage::Failed(format!("not written: {e}"))
         }
     }
@@ -364,13 +501,20 @@ fn fetch_models() {
     while crate::models::fetching() {
         if let Some((_, done, all)) = crate::models::getting() {
             let mut s = status();
-            s.items.iter_mut().filter(|i| i.file.is_none()).for_each(|i| i.stage = Stage::Getting(done, all));
+            s.items
+                .iter_mut()
+                .filter(|i| i.file.is_none() && i.tier != Tier::Reinstall && !matches!(i.stage, Stage::Back(_)))
+                .for_each(|i| i.stage = Stage::Getting(done, all));
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     let left = crate::models::pending().unwrap_or_default();
     let mut s = status();
-    for i in s.items.iter_mut().filter(|i| i.file.is_none()) {
+    for i in s
+        .items
+        .iter_mut()
+        .filter(|i| i.file.is_none() && i.tier != Tier::Reinstall && !matches!(i.stage, Stage::Back(_)))
+    {
         let still = left.iter().any(|p| pick::part_tier(&p.0) == i.tier);
         i.stage = match (still, i.tier) {
             (true, _) => Stage::Failed("not all parts came; tries again later".into()),

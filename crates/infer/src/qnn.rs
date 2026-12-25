@@ -167,6 +167,10 @@ impl Part {
     /// Each part is published already compiled for its Hexagon generation: the `.onnx` file is a stub naming the
     /// context binary beside it, so there is nothing left to compile or keep, only that binary to load.
     pub fn open(dir: &Path, name: &str) -> Result<Self, String> {
+        crate::guard::watched(dir, name, || Self::open_here(dir, name))
+    }
+
+    fn open_here(dir: &Path, name: &str) -> Result<Self, String> {
         let _turn = turn();
         let mut tries = 0;
         let (life, session) = loop {

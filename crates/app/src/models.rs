@@ -29,6 +29,7 @@ pub fn pending() -> Option<Vec<(String, u64)>> {
     let v = parts(&soc());
     let dir = djsugar_engine::cache::models_dir()?.join(format!("npu-{v}"));
     let (listed, _) = sugar_net::http::get_if(&format!("{NPU}/npu-{v}.txt"), None, &[]).ok()??;
+    let listed = crate::update::keep::settle(&listed, &dir, str::to_owned, |n| stamp(&dir, n));
     let size = |name: &str| std::fs::metadata(dir.join(name)).ok().map(|m| m.len());
     let hash = |name: &str| std::fs::read_to_string(stamp(&dir, name)).ok();
     let lines = fetch_order(&listed).0.into_iter().filter(|l| !current(l, size, hash));
@@ -45,6 +46,8 @@ pub fn pending() -> Option<Vec<(String, u64)>> {
     let dir = djsugar_engine::cache::models_dir()?.join("xplat");
     let (listed, _) = sugar_net::http::get_if(&format!("{XPLAT}/xplat.txt"), None, &[]).ok()??;
     let own = platform(cfg!(windows), std::env::consts::ARCH);
+    let local = |n: &str| n.strip_prefix(own.as_str()).unwrap_or(n).to_owned();
+    let listed = crate::update::keep::settle(&listed, &dir, local, |n| dir.join(format!("{n}.sha256")));
     let whole = |n: &str, size: &str, hash: &str| {
         std::fs::metadata(dir.join(n)).is_ok_and(|m| size.parse() == Ok(m.len()))
             && std::fs::read_to_string(dir.join(format!("{n}.sha256"))).is_ok_and(|h| h == hash)
@@ -61,6 +64,9 @@ pub fn pending() -> Option<Vec<(String, u64)>> {
         listed += &sugar_net::http::get_if(&format!("{APPLE}/{name}"), None, &[]).ok()??.0;
         listed.push('\n');
     }
+    let listed = crate::update::keep::settle(&listed, &dir, str::to_owned, |n| {
+        dir.join(format!("{}.sha256", n.replace('/', ".")))
+    });
     let whole = |n: &str, size: &str, hash: &str| {
         std::fs::metadata(dir.join(n)).is_ok_and(|m| size.parse() == Ok(m.len()))
             && std::fs::read_to_string(dir.join(format!("{}.sha256", n.replace('/', ".")))).is_ok_and(|h| h == hash)
@@ -290,6 +296,10 @@ pub fn npu() {
                 return Err(format!("network: {e}; the parts on hand stay in use"));
             }
             std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
+            if let Ok(listed) = std::fs::read_to_string(&list) {
+                let settled = crate::update::keep::settle(&listed, &dir, str::to_owned, |n| stamp(&dir, n));
+                std::fs::write(&list, settled).map_err(|e| e.to_string())?;
+            }
             // The runtime and m8w for stems (tens of megabytes) come before the aligner's hundreds, and run as
             // soon as they are here.
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
@@ -327,8 +337,7 @@ pub fn npu() {
                     let _ = std::fs::remove_file(&part);
                     return Err(format!("{name} came damaged"));
                 }
-                std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
-                std::fs::write(stamp(&dir, name), hash).map_err(|e| e.to_string())?;
+                crate::update::keep::land(&to, &part, &stamp(&dir, name), hash)?;
                 crate::log::note(&format!("the NPU: {name} downloaded in {} s", began.elapsed().as_secs()));
             }
             djsugar_engine::beatthis::set_npu(dir.clone());
@@ -480,7 +489,10 @@ pub fn desktop() {
                 return Err(format!("network: {e}; the parts on hand stay in use"));
             }
             std::fs::rename(&fresh, &list).map_err(|e| e.to_string())?;
+            let local = |n: &str| n.strip_prefix(own.as_str()).unwrap_or(n).to_owned();
             let listed = std::fs::read_to_string(&list).map_err(|e| e.to_string())?;
+            let listed = crate::update::keep::settle(&listed, &dir, local, stamp);
+            std::fs::write(&list, &listed).map_err(|e| e.to_string())?;
             // The runtime and Beat This! first, then m8w, so beats and stems run before the aligner's hundreds of
             // megabytes come. A GPU's parts only where there is a GPU runtime to take them.
             let mut parts = desktop_parts(&listed, &own);
@@ -504,8 +516,7 @@ pub fn desktop() {
                     let _ = std::fs::remove_file(&part);
                     return Err(format!("{name} came damaged"));
                 }
-                std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
-                std::fs::write(stamp(local), hash).map_err(|e| e.to_string())?;
+                crate::update::keep::land(&to, &part, &stamp(local), hash)?;
                 crate::log::note(&format!("desktop: {name} downloaded in {} s", began.elapsed().as_secs()));
                 hand(&listed);
             }
@@ -624,6 +635,7 @@ pub fn apple() {
                 }
             }
             let _ = std::fs::remove_file(&fresh);
+            let listed = crate::update::keep::settle(&listed, &dir, str::to_owned, stamp);
             std::fs::write(&list, &listed).map_err(|e| e.to_string())?;
             let mut parts = apple_parts(&listed);
             parts.sort_by_key(|p| apple_order(p.0));
@@ -647,8 +659,7 @@ pub fn apple() {
                     let _ = std::fs::remove_file(&part);
                     return Err(format!("{name} came damaged"));
                 }
-                std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
-                std::fs::write(stamp(name), hash).map_err(|e| e.to_string())?;
+                crate::update::keep::land(&to, &part, &stamp(name), hash)?;
                 hand(&listed);
             }
             match hand(&listed) {
