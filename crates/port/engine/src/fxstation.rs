@@ -212,7 +212,6 @@ pub struct FxStation {
     taps: [u64; 8],
     tap_count: usize,
     previous_tap: bool,
-    previous_release: bool,
     previous_clear: bool,
     previous_hits: [bool; K_INSTRUMENTS],
     previous_division: usize,
@@ -445,7 +444,6 @@ impl FxStation {
             taps: [0; 8],
             tap_count: 0,
             previous_tap: false,
-            previous_release: false,
             previous_clear: false,
             previous_hits: [false; K_INSTRUMENTS],
             previous_division: 0,
@@ -654,11 +652,11 @@ impl FxStation {
             self.previous_hits[i] = hit;
         }
 
-        let release = self.release_ctrl.get() > 0.0;
-        if release && !self.previous_release {
+        // Taken once, so a press and its release in one go still fire.
+        if self.release_ctrl.get() > 0.0 {
+            self.release_ctrl.set(0.0);
             self.start_release();
         }
-        self.previous_release = release;
     }
 
     fn start_release(&mut self) {

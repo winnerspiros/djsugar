@@ -54,9 +54,18 @@ pub enum Command {
     SyncLock(usize, bool),
     SyncLeader(usize, bool),
     Loop(usize, Option<(f64, f64)>),
+    /// A deck's echo send: how much (0 off) and the delay in output frames.
     Echo(usize, f32, f64),
+    /// A vinyl brake to a stop, a backspin, and a soft start up to speed, each over about this many seconds.
     Brake(usize, f32),
     Spin(usize, f32),
+    SoftStart(usize, f32),
+    /// Jumps this many beats, back when below 0.
+    BeatJump(usize, f64),
+    /// A loop roll of this many beats while held; `None` lets go.
+    LoopRoll(usize, Option<f64>),
+    /// Stores hot cue n (from 0) where the deck is, or (`false`) jumps to it.
+    HotCue(usize, usize, bool),
     Reverse(usize, bool),
     Slip(usize, bool),
     /// A hand on the platter turning the record at this many times normal speed; `None` lets go.
@@ -73,7 +82,6 @@ pub enum Command {
     Eq(usize, [f32; 3]),
     Kill(usize, [bool; 3]),
     Filter(usize, f32),
-    Sample(Arc<Track>, f32),
     StopSamples,
     Crossfader(f32),
     /// How the crossfader blends the two sides.

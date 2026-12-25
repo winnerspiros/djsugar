@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use djsugar_control::ControlRegistry;
 use djsugar_engine::{AudioEngine, AudioSetup, SampleSource, deck_group, eq_group, quick_effect_group, scan};
-use djsugar_engine::{effect_group, effect_unit_group};
+use djsugar_engine::{effect_group, effect_unit_group, ramp};
+use sugar_engine::station::{Release, Scene, Set};
 use sugar_engine::{Command, DECKS, DeckState, FxSet, Telemetry};
 
 /// Sampler slots the pads cycle through.
@@ -52,6 +53,76 @@ fn fx(reg: &ControlRegistry, d: usize, set: FxSet) {
             }
             put(&slot, "enabled", f64::from(u8::from(on)));
         }
+    }
+}
+
+/// The full engine's own FX station (`[FxStation]`), whose scenes are numbered otherwise than the app's.
+fn station(reg: &ControlRegistry, set: Set) {
+    let put = |item: &str, v: f64| {
+        if let Some(c) = reg.get("[FxStation]", item) {
+            c.set(v);
+        }
+    };
+    match set {
+        Set::Scene(s) => put("scene_type", f64::from(scene_number(s))),
+        Set::On(on) => put("scene_on", f64::from(u8::from(on))),
+        Set::Dial(v) => put("scene_dial", f64::from(v)),
+        Set::Params(a, b) => {
+            put("scene_param1", f64::from(a));
+            put("scene_param2", f64::from(b));
+        }
+        Set::Isolate(v) => {
+            for (k, v) in ["isolate_low", "isolate_mid", "isolate_high"].into_iter().zip(v) {
+                put(k, f64::from(v));
+            }
+        }
+        Set::Bpm(b) => {
+            put("bpm_auto", 0.0);
+            put("bpm", b);
+        }
+        Set::Release(r) => {
+            put(
+                "release_type",
+                f64::from(match r {
+                    Release::Brake => 0u8,
+                    Release::Echo => 1,
+                    Release::BackSpin => 2,
+                }),
+            );
+            put("release", 1.0);
+        }
+    }
+}
+
+/// Where the engine's FX station has a scene of the app's, matched by name.
+fn scene_number(s: Scene) -> u8 {
+    match s {
+        Scene::Echo => 1,
+        Scene::Noise => 2,
+        Scene::SpiralUp => 3,
+        Scene::ReverbUp => 4,
+        Scene::HpfEcho => 5,
+        Scene::LpfEcho => 6,
+        Scene::CrushEcho => 7,
+        Scene::SpiralDown => 8,
+        Scene::ReverbDown => 9,
+        Scene::Flanger => 10,
+        Scene::Phaser => 11,
+        Scene::Filter => 12,
+        Scene::Roll => 13,
+        Scene::Gater => 14,
+        Scene::Pitch => 15,
+        Scene::Drive => 16,
+    }
+}
+
+/// A deck's echo send, on the deck's own pad unit: an echo of `beats`, its send at `amount`, off at 0.
+fn echo(reg: &ControlRegistry, d: usize, amount: f32, beats: f64) {
+    const ECHO: u8 = 1;
+    let on = amount > 0.0;
+    fx(reg, d, FxSet::Pad(ECHO, beats as f32, on));
+    if on {
+        fx(reg, djsugar_engine::pad_fx_unit(d), FxSet::Param(0, 3, amount.clamp(0.0, 1.0)));
     }
 }
 
@@ -650,7 +721,13 @@ impl Bridge {
 
     pub fn send(&mut self, c: Command) -> bool {
         match c {
-            Command::Load(..) | Command::Sample(..) | Command::Station(_) | Command::Echo(..) => {}
+            Command::Load(..) => {}
+            Command::Station(set) => station(&self.reg, set),
+            Command::Echo(d, amount, frames) => {
+                let (bpm, rate) = (self.get(&deck_group(d), "bpm"), self.engine.sample_rate());
+                let beats = if bpm > 0.0 && rate > 0.0 { frames * bpm / (60.0 * rate) } else { 0.5 };
+                echo(&self.reg, d, amount, beats);
+            }
             Command::Unload(d) => {
                 self.deck(d, "eject", 1.0);
                 self.engine.ejecting();
@@ -699,10 +776,23 @@ impl Bridge {
                     None => {}
                 }
             }
-            Command::Brake(d, _) => self.deck(d, "play", 0.0),
-            Command::Spin(d, _) => {
-                self.deck(d, "reverseroll", 1.0);
-                self.deck(d, "reverseroll", 0.0);
+            Command::Brake(d, secs) => self.deck(d, "brake", ramp::brake_factor(f64::from(secs))),
+            Command::Spin(d, secs) => {
+                self.deck(d, "spinback_rate", ramp::SPINBACK_RATE);
+                self.deck(d, "spinback", ramp::spinback_factor(f64::from(secs)));
+            }
+            Command::SoftStart(d, secs) => self.deck(d, "softstart", ramp::softstart_factor(f64::from(secs))),
+            Command::BeatJump(d, beats) => self.deck(d, "beatjump", beats),
+            Command::LoopRoll(d, beats) => {
+                if let Some(b) = beats {
+                    self.deck(d, "beatloop_size", b);
+                }
+                self.deck(d, "beatlooproll_activate", f64::from(u8::from(beats.is_some())));
+            }
+            Command::HotCue(d, n, set) => {
+                let key = format!("hotcue_{}_{}", n + 1, if set { "set" } else { "goto" });
+                self.deck(d, &key, 1.0);
+                self.deck(d, &key, 0.0);
             }
             Command::Reverse(d, on) => self.deck(d, "reverse", f64::from(u8::from(on))),
             Command::Slip(d, on) => self.deck(d, "slip_enabled", f64::from(u8::from(on))),
@@ -876,6 +966,46 @@ mod tests {
         volume.set(0.25);
         assert_eq!(seen.get(&reg), 0.25);
         assert!(seen.on(&reg));
+    }
+
+    /// The XY pad's station changes reach the engine's own FX station, its scenes matched by name.
+    #[test]
+    fn station_changes_reach_the_engine() {
+        let reg = ControlRegistry::new();
+        let _engine = djsugar_engine::engine::Engine::new(&reg, 48_000.0);
+        let get = |i: &str| reg.get("[FxStation]", i).unwrap_or_else(|| panic!("{i}")).get();
+        for (n, s) in Scene::ALL.into_iter().enumerate() {
+            station(&reg, Set::Scene(s));
+            let name = format!("{s:?}");
+            assert_eq!(get("scene_type"), f64::from(scene_number(s)), "{name}");
+            assert!(Scene::ALL[..n].iter().all(|&o| scene_number(o) != scene_number(s)), "{name} twice");
+        }
+        station(&reg, Set::On(true));
+        station(&reg, Set::Dial(0.7));
+        station(&reg, Set::Params(0.2, 0.9));
+        station(&reg, Set::Isolate([-1.0, 0.0, 0.5]));
+        assert_eq!(get("scene_on"), 1.0);
+        assert!((get("scene_dial") - 0.7).abs() < 1e-6 && (get("scene_param2") - 0.9).abs() < 1e-6);
+        assert!((get("scene_param1") - 0.2).abs() < 1e-6 && get("isolate_low") == -1.0);
+        station(&reg, Set::Release(Release::BackSpin));
+        assert_eq!((get("release_type"), get("release")), (2.0, 1.0));
+    }
+
+    /// A deck's echo send loads an echo on its pad unit with the send turned up, and takes it off at 0.
+    #[test]
+    fn echo_send_reaches_the_engine() {
+        let reg = ControlRegistry::new();
+        let _engine = djsugar_engine::engine::Engine::new(&reg, 48_000.0);
+        let get = |g: &str, i: &str| reg.get(g, i).unwrap_or_else(|| panic!("{g} {i}")).get();
+        let u = djsugar_engine::pad_fx_unit(1);
+        let slot = effect_group(u, 0);
+        echo(&reg, 1, 0.6, 0.5);
+        assert_eq!(get(&slot, "loaded_effect"), 1.0);
+        assert_eq!(get(&slot, "enabled"), 1.0);
+        assert!(get(&slot, "parameter4") > 0.5);
+        assert_eq!(get(&effect_unit_group(u), "group_[Channel2]_enable"), 1.0);
+        echo(&reg, 1, 0.0, 0.5);
+        assert_eq!(get(&slot, "enabled"), 0.0);
     }
 
     /// Every control the screen's effect changes name exists in the engine, and takes the value.
