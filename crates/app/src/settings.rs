@@ -69,6 +69,7 @@ pub enum Opt {
     VideoLines,
     VideoSmooth,
     AutoUpdate,
+    Edges,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -118,7 +119,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 63] = [
+pub const OPTIONS: [Spec; 64] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -632,6 +633,14 @@ pub const OPTIONS: [Spec; 63] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::Edges,
+        key: "edges",
+        title: "Draw to the screen edges",
+        detail: "The app fills the whole screen, under the bars, the camera cutout and the rounded corners. Off, it keeps clear of them and the edges show the background.",
+        kind: Kind::Switch,
+        default: 1,
+    },
 ];
 
 /// The video quality choices, and the most lines of picture each lets be fetched (0: the device's own most).
@@ -931,6 +940,8 @@ pub fn page(
             Row::Opt(Opt::UiScale),
             Row::Opt(Opt::LockRotation),
             Row::Opt(Opt::Oled),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Row::Opt(Opt::Edges),
             Row::Opt(Opt::WaveLook),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),
@@ -1472,6 +1483,9 @@ mod tests {
         assert!(look.contains(&Opt::UiScale) && !look.contains(&Opt::Renderer) && !look.contains(&Opt::ListenVis));
         assert!(opts(VIDEO).contains(&Opt::Renderer) && opts(VIDEO).contains(&Opt::VideoLines));
         assert!(opts(ABOUT).contains(&Opt::Log));
+        // Only screens with bars, cutouts and rounded corners offer to keep clear of them.
+        assert_eq!(look.contains(&Opt::Edges), cfg!(any(target_os = "android", target_os = "ios")));
+        assert!(!opts(VIDEO).contains(&Opt::Edges));
     }
 
     #[test]

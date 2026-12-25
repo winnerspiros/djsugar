@@ -289,6 +289,28 @@ impl Painter {
         self.ground = if self.oled { blackened(fill) } else { fill };
     }
 
+    /// Moves all that was painted this frame `dx`, `dy` pixels: the page laid inside the screen's safe area.
+    pub fn shift(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for q in &mut self.quads {
+            (q.rect[0], q.rect[1]) = (q.rect[0] + dx, q.rect[1] + dy);
+        }
+        for g in &mut self.glyphs {
+            g.pos = [g.pos[0] + dx, g.pos[1] + dy];
+        }
+        for p in &mut self.pics {
+            (p.rect[0], p.rect[1]) = (p.rect[0] + dx, p.rect[1] + dy);
+        }
+        for p in &mut self.panes {
+            (p.rect[0], p.rect[1]) = (p.rect[0] + dx, p.rect[1] + dy);
+            for d in p.drops.iter_mut().filter(|d| d[2] > 0.0) {
+                (d[0], d[1]) = (d[0] + dx, d[1] + dy);
+            }
+        }
+    }
+
     pub fn ground(&self) -> u32 {
         self.ground
     }

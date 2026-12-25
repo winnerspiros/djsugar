@@ -119,6 +119,27 @@ public class Stage extends NativeActivity {
         fastest();
     }
 
+    /** What bars (hidden too), cutout and rounded corners take in from the left, top, right, bottom: 16 bits each. */
+    public long safe() {
+        android.view.View decor = getWindow().getDecorView();
+        android.view.WindowInsets w = decor.getRootWindowInsets();
+        if (w == null) return 0;
+        int types = android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout();
+        android.graphics.Insets i = w.getInsetsIgnoringVisibility(types);
+        int[] e = {i.left, i.top, i.right, i.bottom};
+        // A rounded corner's curve stays outside a box about three tenths of its radius in from both its sides.
+        int[][] sides = {{0, 1}, {2, 1}, {2, 3}, {0, 3}};
+        for (int p = 0; p < 4; p++) {
+            android.view.RoundedCorner c = w.getRoundedCorner(p);
+            if (c == null) continue;
+            int r = c.getRadius() * 3 / 10;
+            for (int s : sides[p]) e[s] = Math.max(e[s], r);
+        }
+        long out = 0;
+        for (int s = 3; s >= 0; s--) out = out << 16 | (Math.min(e[s], 0xffff) & 0xffff);
+        return out;
+    }
+
     /** Asks for the screen's quickest refresh at its own size; frames are drawn only while something moves. */
     private void fastest() {
         android.view.Display d = getDisplay();

@@ -514,6 +514,8 @@ impl Shell {
         let short = size.0.min(size.1) as f32;
         let floor = short / (PHONE_SHORT_DP / crate::UI_SCALE).max(DESK_SHORT);
         let scale = (dpi / 160.0 * crate::UI_SCALE).max(floor);
+        // Asked only here, as the window opens, turns or changes: each frame lays out within what was read.
+        crate::set_insets(crate::android::safe(&self.app));
         self.ui.resize(size.0, size.1, scale);
         let fitted = (size.0, size.1, dpi as u32, scale);
         if fitted != self.fitted || placed != self.placed {
@@ -903,6 +905,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::RedrawNeeded { .. } => shell.dirty = true,
                 MainEvent::GainedFocus => {
                     crate::android::immersive(&app);
+                    shell.fit();
                     // A window come back has lost what it was told: the screen's keeping is asked again, after
                     // this event, which holds the lock that asking takes.
                     shell.ui.state.relight();

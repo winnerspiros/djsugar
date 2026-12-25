@@ -101,6 +101,17 @@ use sugar_ui::{Fonts, Painter};
 use state::State;
 pub use state::{Key, Mods, Reader};
 
+/// What the system's bars, camera cutout and rounded corners take in from each edge, in pixels: left, top,
+/// right, bottom. Set by the platform as the window changes; kept clear of when the edges are not drawn to.
+static INSETS: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn set_insets(insets: [u32; 4]) {
+    for (to, n) in INSETS.iter().zip(insets) {
+        to.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 static FONT: &[u8] = include_bytes!("../../../res/fonts/Inter.ttf");
 
 #[derive(Debug)]
@@ -111,6 +122,8 @@ pub struct Ui {
     state: State,
     size: (f32, f32),
     scale: f32,
+    /// Where the page starts in the window, in pixels: past the left and top insets when kept clear of.
+    inset: (f32, f32),
     /// The window in pixels and the device's own scale, before the DJ's interface scale.
     pixels: (u32, u32),
     device: f32,
@@ -218,6 +231,7 @@ impl Ui {
             painter: Painter::new(Fonts::new(FONT).with_spare(spare_font)),
             state,
             size: (1.0, 1.0),
+            inset: (0.0, 0.0),
             scale: 1.0,
             pixels: (1, 1),
             device: 1.0,
@@ -274,17 +288,24 @@ impl Ui {
     /// The scale drawn at: the device's times the DJ's interface scale. The player is drawn as a phone's own apps
     /// are, at the density the system asks for, so long as its short side keeps room for a page.
     fn fit(&mut self) {
+        let [l, t, r, b] = if self.state.settings.on(settings::Opt::Edges) {
+            [0; 4]
+        } else {
+            INSETS.each_ref().map(|n| n.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let pixels = (self.pixels.0.saturating_sub(l + r).max(1), self.pixels.1.saturating_sub(t + b).max(1));
+        self.inset = (l.min(self.pixels.0) as f32, t.min(self.pixels.1) as f32);
         // Only a phone's player is drawn larger; a tablet or desktop window keeps the room for its bar.
-        let wide = self.pixels.0 as f32 / self.device >= 1100.0;
+        let wide = pixels.0 as f32 / self.device >= 1100.0;
         let device = if listen::shown(&self.state) && !wide {
-            let short = self.pixels.0.min(self.pixels.1) as f32;
+            let short = pixels.0.min(pixels.1) as f32;
             (self.device * self.listen_boost).min(short / 380.0).max(self.device)
         } else {
             self.device
         };
-        let room = if cfg!(target_os = "android") { 1.0 } else { room(self.pixels, self.device) };
+        let room = if cfg!(target_os = "android") { 1.0 } else { room(pixels, self.device) };
         self.scale = (device * room * self.state.settings.ui_scale()).max(0.25);
-        self.size = (self.pixels.0 as f32 / self.scale, self.pixels.1 as f32 / self.scale);
+        self.size = (pixels.0 as f32 / self.scale, pixels.1 as f32 / self.scale);
     }
 
     /// Pixels per point as drawn now: the device's scale grown for the room a big screen has, so pixels a test
@@ -360,6 +381,7 @@ impl Ui {
             self.state.settings.on(crate::settings::Opt::Oled) && self.state.view != crate::state::View::Lib;
         let (state, (w, h)) = (&mut self.state, self.size);
         self.painter.frame(self.scale, |p| sugar::paint(p, state, w, h));
+        self.painter.shift(self.inset.0, self.inset.1);
         let painted = std::time::Instant::now();
         renderer.timed(log::on());
         // The music's pictures cost the GPU most of a frame on a hot phone: drawn smaller there, a quarter or a ninth
@@ -466,15 +488,15 @@ impl Ui {
     }
 
     pub fn pointer_down(&mut self, id: u64, x: f32, y: f32) {
-        self.state.pointer_down(id, x / self.scale, y / self.scale);
+        self.state.pointer_down(id, (x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
     }
 
     pub fn pointer_move(&mut self, id: u64, x: f32, y: f32) {
-        self.state.pointer_move(id, x / self.scale, y / self.scale);
+        self.state.pointer_move(id, (x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
     }
 
     pub fn pointer_up(&mut self, id: u64, y: f32) {
-        self.state.pointer_up(id, y / self.scale);
+        self.state.pointer_up(id, (y - self.inset.1) / self.scale);
     }
 
     pub fn text(&mut self, text: &str) {
@@ -493,7 +515,7 @@ impl Ui {
 
     /// A right click at a point, in pixels.
     pub fn context(&mut self, x: f32, y: f32) {
-        self.state.context(x / self.scale, y / self.scale);
+        self.state.context((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
     }
 
     /// Closes the topmost menu or sheet, as Back does; false when none was open.
@@ -697,7 +719,7 @@ impl Ui {
         let mut text = String::new();
         for h in &self.state.hits {
             let r = h.rect;
-            let (cx, cy) = ((r.x + r.w * 0.5) * s, (r.y + r.h * 0.5) * s);
+            let (cx, cy) = ((r.x + r.w * 0.5) * s + self.inset.0, (r.y + r.h * 0.5) * s + self.inset.1);
             let name = format!("{:?}", h.target).replace(' ', "");
             text.push_str(&format!("{name} {cx:.0} {cy:.0} {:.0} {:.0}\n", r.w * s, r.h * s));
         }
@@ -791,7 +813,7 @@ impl Ui {
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
-        self.state.wheel(x / self.scale, y / self.scale, dy);
+        self.state.wheel((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale, dy);
     }
 
     /// The keys held as the wheel next turns.
@@ -800,7 +822,7 @@ impl Ui {
     }
 
     pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
-        self.state.pinch(x / self.scale, y / self.scale, by);
+        self.state.pinch((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale, by);
     }
 }
 
@@ -885,6 +907,16 @@ pub mod native {
         fn resize(&mut self) {
             let Some(gpu) = &mut self.gpu else { return };
             let size = gpu.window.inner_size();
+            // On iOS the inner size is the safe area within the whole screen the app draws on.
+            #[cfg(target_os = "ios")]
+            let size = {
+                let (safe, at) = (size, gpu.window.inner_position().unwrap_or_default());
+                let all = gpu.window.outer_size();
+                let (l, t) = (at.x.max(0) as u32, at.y.max(0) as u32);
+                let (r, b) = (all.width.saturating_sub(safe.width + l), all.height.saturating_sub(safe.height + t));
+                crate::set_insets([l, t, r, b]);
+                all
+            };
             gpu.renderer.resize(size.width, size.height);
             self.ui.resize(size.width, size.height, gpu.window.scale_factor() as f32 * crate::UI_SCALE);
             gpu.window.request_redraw();
@@ -1429,6 +1461,13 @@ pub(crate) mod android {
             Ok(out.unwrap_or_default())
         })
         .unwrap_or_default()
+    }
+
+    /// What the bars, cutout and rounded corners take in from each edge (left, top, right, bottom) in pixels.
+    pub(crate) fn safe(app: &AndroidApp) -> [u32; 4] {
+        use jni::{jni_sig, jni_str};
+        let packed = stage(app, |env, activity| env.call_method(activity, jni_str!("safe"), jni_sig!("()J"), &[])?.j());
+        [0, 16, 32, 48].map(|at| (packed >> at) as u32 & 0xffff)
     }
 
     /// Opens the phone's keyboard on `text`, its chosen stretch from `anchor` to `at` (in characters); `open`
