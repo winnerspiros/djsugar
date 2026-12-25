@@ -97,7 +97,7 @@ pub fn app_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             Line::item(if cfg!(target_os = "android") { "Send the Log" } else { "Show the Log" }, Target::Open(4)),
             Line::item("Show the App's Files", Target::Open(2)),
             Line::Rule,
-            Line::item("About DJ Sugar", Target::Prefs(9)),
+            Line::item("About DJ Sugar", Target::Prefs(settings::ABOUT as u8)),
         ],
     };
     theme::submenu(p, s, r, top, screen, &sub);

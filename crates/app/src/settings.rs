@@ -66,6 +66,10 @@ pub enum Opt {
     Renderer,
     Vsync,
     Driver,
+    VideoLines,
+    VideoSmooth,
+    AutoUpdate,
+    UpdateData,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -115,7 +119,7 @@ pub const DUCK_DEPTHS: [f32; 4] = [0.25, 0.5, 0.75, 0.9];
 /// Interface scales offered, on top of the device's own.
 pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 
-pub const OPTIONS: [Spec; 60] = [
+pub const OPTIONS: [Spec; 64] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -603,7 +607,45 @@ pub const OPTIONS: [Spec; 60] = [
         kind: Kind::Menu(&DRIVERS),
         default: 0,
     },
+    Spec {
+        opt: Opt::VideoLines,
+        key: "video_lines",
+        title: "Video quality",
+        detail: "The sharpest music video fetched. Auto follows the screen and what the decoder plays smoothly; a \
+                 lower one saves data and battery.",
+        kind: Kind::Menu(&VIDEO_LINES),
+        default: 0,
+    },
+    Spec {
+        opt: Opt::VideoSmooth,
+        key: "video_smooth",
+        title: "60 frames a second",
+        detail: "Videos made at 60 frames a second play so where it suits, while the device is cool. Off, 30.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::AutoUpdate,
+        key: "auto_update",
+        title: "Update by itself",
+        detail: "Looks for updates at most every six hours. Small ones are put in at once; models and new builds \
+                 come in the background and wait for a moment no deck is playing.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::UpdateData,
+        key: "update_data",
+        title: "Big downloads on mobile data",
+        detail: "Off, models and new builds wait for Wi-Fi; small lists come over any network.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
+
+/// The video quality choices, and the most lines of picture each lets be fetched (0: the device's own most).
+pub const VIDEO_LINES: [&str; 5] = ["Auto", "360p", "480p", "720p", "1080p"];
+pub const VIDEO_CAPS: [u32; 5] = [0, 360, 480, 720, 1080];
 
 /// The audio drivers this build offers, by name.
 const DRIVERS: [&str; djsugar_engine::DRIVERS.len()] = {
@@ -712,7 +754,7 @@ pub enum Row {
     Unbind,
 }
 
-pub const PAGES: [&str; 10] = [
+pub const PAGES: [&str; 11] = [
     "Audio",
     "Decks",
     "Mixer",
@@ -721,12 +763,28 @@ pub const PAGES: [&str; 10] = [
     "Collection",
     "Analysis",
     "Appearance",
+    "Video",
     "Pads & FX",
     "About",
 ];
 
-/// Where "Pads & FX" is in [`PAGES`].
-pub const PADS: usize = 8;
+/// Where "Video", "Pads & FX" and "About" are in [`PAGES`].
+pub const VIDEO: usize = 8;
+pub const PADS: usize = 9;
+pub const ABOUT: usize = 10;
+
+/// The "Video" page: the music videos, then how frames reach the screen.
+fn video() -> Vec<Row> {
+    vec![
+        Row::Heading("MUSIC VIDEOS"),
+        Row::Opt(Opt::ListenVis),
+        Row::Opt(Opt::VideoLines),
+        Row::Opt(Opt::VideoSmooth),
+        Row::Heading("DRAWING"),
+        Row::Opt(Opt::Renderer),
+        Row::Opt(Opt::Vsync),
+    ]
+}
 
 /// The "Pads & FX" page: each deck's sample banks and effect slots, picked as on the deck.
 fn pads() -> Vec<Row> {
@@ -796,8 +854,9 @@ pub fn page(
 ) -> Vec<Row> {
     let n = match n {
         4 => return controllers(desk.0, desk.1),
+        VIDEO => return video(),
         PADS => return pads(),
-        n if n > PADS => n - 2,
+        n if n > PADS => n - 3,
         n if n > 4 => n - 1,
         n => n,
     };
@@ -880,9 +939,6 @@ pub fn page(
             Row::Opt(Opt::LockRotation),
             Row::Opt(Opt::Oled),
             Row::Opt(Opt::WaveLook),
-            Row::Heading("DRAWING"),
-            Row::Opt(Opt::Renderer),
-            Row::Opt(Opt::Vsync),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),
             Row::Heading("LYRICS"),
@@ -1100,12 +1156,19 @@ impl Settings {
         }
         BPM_RANGE.store(s.get(Opt::BpmRange), std::sync::atomic::Ordering::Relaxed);
         s.ears();
+        s.video();
         s
     }
 
     /// The lyrics finder working ahead of the decks reads these from the first song on.
     fn ears(&self) {
         crate::lyrics::ears(self.on(Opt::LyricsOnline), self.on(Opt::LyricsByEar));
+    }
+
+    /// The video fetcher reads its limits from these.
+    fn video(&self) {
+        let cap = VIDEO_CAPS[usize::from(self.get(Opt::VideoLines)).min(VIDEO_CAPS.len() - 1)];
+        crate::video::limit(cap, self.on(Opt::VideoSmooth));
     }
 
     fn save(&self) {
@@ -1130,6 +1193,9 @@ impl Settings {
         }
         if matches!(o, Opt::LyricsOnline | Opt::LyricsByEar) {
             self.ears();
+        }
+        if matches!(o, Opt::VideoLines | Opt::VideoSmooth) {
+            self.video();
         }
         self.save();
     }
@@ -1385,6 +1451,22 @@ mod tests {
         for (i, o) in OPTIONS.iter().enumerate() {
             assert_eq!(o.opt as usize, i);
         }
+    }
+
+    #[test]
+    fn video_options_live_on_their_own_page() {
+        let opts = |n| {
+            page(n, &[], 0, "", (&[], 0))
+                .into_iter()
+                .filter_map(|r| if let Row::Opt(o) = r { Some(o) } else { None })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(PAGES[VIDEO], "Video");
+        assert_eq!((PAGES[PADS], PAGES[ABOUT]), ("Pads & FX", "About"));
+        let look = opts(7);
+        assert!(look.contains(&Opt::UiScale) && !look.contains(&Opt::Renderer) && !look.contains(&Opt::ListenVis));
+        assert!(opts(VIDEO).contains(&Opt::Renderer) && opts(VIDEO).contains(&Opt::VideoLines));
+        assert!(opts(ABOUT).contains(&Opt::Log));
     }
 
     #[test]
