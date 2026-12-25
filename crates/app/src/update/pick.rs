@@ -240,10 +240,12 @@ pub const NO_ADB: &str = "USB debugging is off (Samsung Auto Blocker on Maximum 
                           install helper cannot start; installs ask Android instead";
 
 /// Seconds with nothing playing or recording before auto update installs while the app is in front.
+#[cfg(any(target_os = "android", test))]
 pub const QUIET: u64 = 180;
 
 /// Whether auto update may install now: never over music or a recording (the install ends the app), at once in
 /// the background, and in front only after [`QUIET`] seconds of quiet.
+#[cfg(any(target_os = "android", test))]
 pub fn may_install(auto: bool, busy: bool, fore: bool, quiet: u64) -> bool {
     auto && !busy && (!fore || quiet >= QUIET)
 }

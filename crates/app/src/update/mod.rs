@@ -730,10 +730,13 @@ pub fn fetch_now() {
 }
 
 /// When music or a recording last went on, and whether one goes on now and the app is in front.
+#[cfg(target_os = "android")]
 static QUIET_FROM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(target_os = "android")]
 static TRIED: AtomicBool = AtomicBool::new(false);
 
 /// Told each turn of the Android loop: a fetched build goes in by itself once nothing would be cut off.
+#[cfg(target_os = "android")]
 pub fn idle(busy: bool, fore: bool) {
     static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let t = secs();
@@ -1040,10 +1043,6 @@ mod android {
     }
 
     pub fn activity(_: &[(&str, &str)]) -> bool {
-        false
-    }
-
-    pub fn broadcast(_: &[(&str, &str)]) -> bool {
         false
     }
 }
