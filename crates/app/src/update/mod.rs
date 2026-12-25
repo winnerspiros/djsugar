@@ -1,7 +1,6 @@
-//! Updates: the nightly build, and this device's model parts. Each is put in as it allows: models while the music
-//! plays (swapped at the next song), runtimes and an AppImage on the next start, a new build by installing it.
-//! Looks at launch (behind the first frame) and at most every six hours after, each time asking only whether
-//! anything changed; downloads resume, are checked against the release's sha256 and land by a rename.
+//! Updates: the nightly build and this device's model parts, each put in as it allows (models at the next song,
+//! runtimes and an AppImage on the next start, a build by installing it). Looks at launch and at most every six
+//! hours, asking only whether anything changed; downloads resume, are sha256-checked and land by a rename.
 
 pub mod pick;
 
