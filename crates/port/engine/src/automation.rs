@@ -1,0 +1,337 @@
+//! Automation lanes: Flow's curves for any registry control, played on the audio thread.
+//! The engine renders in sub-blocks of at most [`SUB_BLOCK`] frames while a lane runs, and each
+//! lane writes its value at every sub-block's end. A hand on the control cancels its lane.
+
+use std::sync::{Mutex, Weak};
+
+use djsugar_control::{ControlHandle, ControlRegistry};
+
+/// Lanes running at once; one more drops the oldest.
+pub const MAX_LANES: usize = 256;
+/// Breakpoints per lane.
+pub const MAX_POINTS: usize = 32;
+/// Frames per sub-block while a lane runs: about 0.7 ms at 48 kHz.
+pub const SUB_BLOCK: usize = 32;
+/// The shortest move between two values, so steps never click.
+const MIN_RAMP_SECONDS: f64 = 0.0015;
+const QUEUE: usize = 256;
+/// Tempo assumed for a lane whose clock has none.
+pub(crate) const FALLBACK_BPM: f64 = 120.0;
+
+/// How a lane arrives at a breakpoint from the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Linear,
+    /// Exponential: even steps in ratio (dB, octaves); quadratic when either end is 0.
+    Exp,
+    /// Smoothstep.
+    SCurve,
+    /// Stays on the earlier value, then moves at the breakpoint.
+    Hold,
+    /// Moves at once to the new value, then stays.
+    Step,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub beat: f64,
+    pub value: f64,
+    pub shape: Shape,
+}
+
+/// A lane's breakpoints, in a fixed array so nothing is freed on the audio thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Points {
+    p: [Point; MAX_POINTS],
+    len: usize,
+}
+
+impl Default for Points {
+    fn default() -> Self {
+        Self { p: [Point::default(); MAX_POINTS], len: 0 }
+    }
+}
+
+impl Points {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a breakpoint; false when full. Beats must not go backwards.
+    pub fn push(&mut self, beat: f64, value: f64, shape: Shape) -> bool {
+        if self.len == MAX_POINTS || !beat.is_finite() || !value.is_finite() {
+            return false;
+        }
+        self.p[self.len] = Point { beat, value, shape };
+        self.len += 1;
+        true
+    }
+
+    pub fn as_slice(&self) -> &[Point] {
+        &self.p[..self.len]
+    }
+
+    fn clamp(&mut self, lo: f64, hi: f64) {
+        for p in &mut self.p[..self.len] {
+            p.value = p.value.clamp(lo, hi);
+        }
+    }
+}
+
+/// Whose beats a lane's times count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneClock {
+    /// The deck's own grid, absolute beats.
+    Deck(usize),
+    /// The leading deck's grid, absolute beats.
+    Master,
+    /// Beats from now, at the leading tempo.
+    Now,
+}
+
+pub enum LaneCommand {
+    /// Replaces the control's lane.
+    Lane { control: ControlHandle, clock: LaneClock, points: Points },
+    /// Stops one lane, or every lane with `None`.
+    LaneClear { control: Option<ControlHandle> },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Timed {
+    frame: f64,
+    value: f64,
+    shape: Shape,
+}
+
+struct Lane {
+    control: ControlHandle,
+    pts: [Timed; MAX_POINTS + 1],
+    len: usize,
+    /// The control's version after the lane's last write; any other means a hand moved it.
+    written: u32,
+}
+
+/// The value at `frame`, and whether the lane is over.
+fn eval(pts: &[Timed], frame: f64, ramp: f64) -> (f64, bool) {
+    let i = pts.iter().rposition(|p| p.frame <= frame).unwrap_or(0);
+    if frame < pts[0].frame {
+        return (pts[0].value, false);
+    }
+    let Some(b) = pts.get(i + 1) else { return (pts[i].value, true) };
+    let a = pts[i];
+    let ramped = |from: f64| ((frame - from) / ramp).clamp(0.0, 1.0);
+    let t = ((frame - a.frame) / (b.frame - a.frame).max(1e-9)).clamp(0.0, 1.0);
+    let k = match b.shape {
+        Shape::Linear => t,
+        Shape::SCurve => t * t * (3.0 - 2.0 * t),
+        Shape::Hold => ramped(b.frame - ramp),
+        Shape::Step => ramped(a.frame),
+        Shape::Exp if a.value > 0.0 && b.value > 0.0 => return (a.value * (b.value / a.value).powf(t), false),
+        Shape::Exp => t * t,
+    };
+    (a.value + (b.value - a.value) * k, false)
+}
+
+/// The audio thread's lanes.
+pub(crate) struct Lanes {
+    rx: rtrb::Consumer<LaneCommand>,
+    lanes: Vec<Lane>,
+    /// Frames rendered since the engine started.
+    now: f64,
+    ramp: f64,
+    /// Frames of the whole buffer being rendered, for the latency shown.
+    pub(crate) buffer_frames: usize,
+}
+
+impl Lanes {
+    pub(crate) fn new(sample_rate: f64) -> (Self, rtrb::Producer<LaneCommand>) {
+        let (tx, rx) = rtrb::RingBuffer::new(QUEUE);
+        let lanes = Vec::with_capacity(MAX_LANES);
+        let ramp = (MIN_RAMP_SECONDS * sample_rate).max(1.0);
+        (Self { rx, lanes, now: 0.0, ramp, buffer_frames: 0 }, tx)
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        !self.lanes.is_empty() || !self.rx.is_empty()
+    }
+
+    pub(crate) fn pop(&mut self) -> Option<LaneCommand> {
+        self.rx.pop().ok()
+    }
+
+    /// Starts a lane from the control's current value. `beat_now` and `frames_per_beat` place the beats.
+    pub(crate) fn add(&mut self, control: ControlHandle, points: &Points, beat_now: f64, frames_per_beat: f64) {
+        self.clear(Some(&control));
+        if points.len == 0 {
+            return;
+        }
+        if self.lanes.len() == MAX_LANES {
+            self.lanes.remove(0);
+        }
+        let mut pts = [Timed::default(); MAX_POINTS + 1];
+        pts[0] = Timed { frame: self.now, value: control.get(), shape: Shape::Linear };
+        for (k, p) in points.as_slice().iter().enumerate() {
+            let at = self.now + (p.beat - beat_now) * frames_per_beat;
+            // Never sooner than the last point plus the shortest ramp.
+            let frame = at.max(pts[k].frame + self.ramp);
+            pts[k + 1] = Timed { frame, value: p.value, shape: p.shape };
+        }
+        let written = control.version();
+        self.lanes.push(Lane { control, pts, len: points.len + 1, written });
+    }
+
+    pub(crate) fn clear(&mut self, control: Option<&ControlHandle>) {
+        match control {
+            Some(c) => self.lanes.retain(|l| l.control.key() != c.key()),
+            None => self.lanes.clear(),
+        }
+    }
+
+    /// Writes every lane's value at the end of the next `frames`.
+    pub(crate) fn run(&mut self, frames: usize) {
+        let end = self.now + frames as f64;
+        let ramp = self.ramp;
+        let mut i = 0;
+        while i < self.lanes.len() {
+            let l = &mut self.lanes[i];
+            if l.control.version() != l.written {
+                self.lanes.swap_remove(i);
+                continue;
+            }
+            let (v, done) = eval(&l.pts[..l.len], end, ramp);
+            l.control.force(v);
+            l.written = l.control.version();
+            if done {
+                self.lanes.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        self.now = end;
+    }
+}
+
+/// Where lanes are sent from, off the audio thread.
+struct Sender {
+    tx: rtrb::Producer<LaneCommand>,
+    registry: Weak<ControlRegistry>,
+}
+
+static SENDER: Mutex<Option<Sender>> = Mutex::new(None);
+
+pub(crate) fn install(tx: rtrb::Producer<LaneCommand>, registry: Weak<ControlRegistry>) {
+    *SENDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Sender { tx, registry });
+}
+
+/// The highest value a lane may give a control, for headroom: trims and EQ boosts at +3 dB.
+fn ceiling(group: &str, item: &str, max: f64) -> f64 {
+    let boost = item == "pregain" || (group.starts_with("[EqualizerRack") && item.starts_with("parameter"));
+    if boost {
+        max.min(std::f64::consts::SQRT_2)
+    } else {
+        max
+    }
+}
+
+/// Sends a lane for `[group],item`, clamped to its range; false if there is no such control or the queue is full.
+pub fn send_lane(group: &str, item: &str, clock: LaneClock, mut points: Points) -> bool {
+    let mut s = SENDER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(s) = s.as_mut() else { return false };
+    let Some(control) = s.registry.upgrade().and_then(|r| r.get(group, item)) else { return false };
+    let (lo, hi) = control.range();
+    points.clamp(lo, ceiling(group, item, hi));
+    crate::output::wake();
+    s.tx.push(LaneCommand::Lane { control, clock, points }).is_ok()
+}
+
+/// Stops the lane on `[group],item`, or every lane when `None`.
+pub fn clear_lane(key: Option<(&str, &str)>) -> bool {
+    let mut s = SENDER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(s) = s.as_mut() else { return false };
+    let control = match key {
+        Some((g, i)) => match s.registry.upgrade().and_then(|r| r.get(g, i)) {
+            Some(c) => Some(c),
+            None => return false,
+        },
+        None => None,
+    };
+    s.tx.push(LaneCommand::LaneClear { control }).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use djsugar_control::Behavior;
+
+    fn lane(points: &[(f64, f64, Shape)]) -> (Lanes, ControlHandle) {
+        let reg = ControlRegistry::new();
+        let c = reg.create("[Channel1]", "volume", 0.0, 0.0, 1.0, Behavior::Linear);
+        let (mut l, _tx) = Lanes::new(48_000.0);
+        let mut p = Points::new();
+        for &(b, v, s) in points {
+            assert!(p.push(b, v, s));
+        }
+        l.add(c.clone(), &p, 0.0, 100.0);
+        (l, c)
+    }
+
+    #[test]
+    fn linear_reaches_each_point() {
+        let (mut l, c) = lane(&[(1.0, 1.0, Shape::Linear)]);
+        l.run(50);
+        assert!((c.get() - 0.5).abs() < 0.01);
+        l.run(50);
+        assert!((c.get() - 1.0).abs() < 1e-9);
+        l.run(32);
+        assert!(!l.active());
+    }
+
+    #[test]
+    fn step_still_ramps() {
+        let (mut l, c) = lane(&[(0.0, 1.0, Shape::Step)]);
+        l.run(1);
+        assert!(c.get() > 0.0 && c.get() < 0.1, "{}", c.get());
+        l.run(100);
+        assert_eq!(c.get(), 1.0);
+    }
+
+    #[test]
+    fn hold_waits_then_moves() {
+        let (mut l, c) = lane(&[(0.0, 0.5, Shape::Step), (4.0, 1.0, Shape::Hold)]);
+        l.run(150);
+        assert_eq!(c.get(), 0.5);
+        l.run(250);
+        assert_eq!(c.get(), 1.0);
+    }
+
+    #[test]
+    fn exp_and_scurve_shapes() {
+        let pts = [
+            Timed { frame: 0.0, value: 0.1, shape: Shape::Linear },
+            Timed { frame: 100.0, value: 1.0, shape: Shape::Exp },
+        ];
+        assert!((eval(&pts, 50.0, 1.0).0 - 0.1f64.sqrt()).abs() < 1e-9);
+        let pts = [
+            Timed { frame: 0.0, value: 0.0, shape: Shape::Linear },
+            Timed { frame: 100.0, value: 1.0, shape: Shape::SCurve },
+        ];
+        assert!(eval(&pts, 25.0, 1.0).0 < 0.25);
+    }
+
+    #[test]
+    fn a_hand_cancels_the_lane() {
+        let (mut l, c) = lane(&[(10.0, 1.0, Shape::Linear)]);
+        l.run(32);
+        c.set(0.3);
+        l.run(32);
+        assert_eq!(c.get(), 0.3);
+        assert!(!l.active());
+    }
+
+    #[test]
+    fn headroom_caps_boosts() {
+        assert_eq!(ceiling("[Channel1]", "pregain", 4.0), std::f64::consts::SQRT_2);
+        assert_eq!(ceiling("[Master]", "crossfader", 1.0), 1.0);
+    }
+}

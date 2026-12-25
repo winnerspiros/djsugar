@@ -101,7 +101,7 @@ mod wrong_tidal;
 use sugar_ui::{Fonts, Painter};
 
 use state::State;
-pub use state::{Key, Mods, Reader};
+pub use state::{Key, Mods, Reader, clear_lane, send_lane};
 
 /// What the system's bars, camera cutout and rounded corners take in from each edge, in pixels: left, top,
 /// right, bottom. Set by the platform as the window changes; kept clear of when the edges are not drawn to.

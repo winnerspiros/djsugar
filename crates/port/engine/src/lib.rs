@@ -7,6 +7,7 @@ pub mod aligner;
 pub mod analysis;
 pub mod arp;
 mod auto_trim;
+pub mod automation;
 pub mod background;
 pub mod beats;
 pub mod beatthis;
@@ -287,6 +288,9 @@ impl AudioEngine {
         });
         link::watch(engine.link_handle(), Arc::downgrade(&registry));
         looper::supply(engine.take_looper_supply().expect("looper supply"), Arc::downgrade(&registry), NUM_DECKS, rate);
+        if let Some(lanes) = engine.take_lane_input() {
+            automation::install(lanes, Arc::downgrade(&registry));
+        }
         let midi_clock = midi_clock::start(engine.beat_clock(), engine.clock_in(), engine.link_handle(), &registry);
         let output = keeper::Keeper::start(engine, setup.clone(), output::Health::new(&registry));
 

@@ -15808,3 +15808,19 @@ mod mix_tempo {
         assert!((bpm(&mut s, 5.0) - 120.0).abs() < 0.6, "back in the first");
     }
 }
+
+/// Flow's automation lane for `[group],item`: breakpoints in beats on `clock`, played sample by sample
+/// in the engine until done or until a hand moves the control. False if the control is unknown.
+pub fn send_lane(
+    group: &str,
+    item: &str,
+    clock: djsugar_engine::automation::LaneClock,
+    points: djsugar_engine::automation::Points,
+) -> bool {
+    djsugar_engine::automation::send_lane(group, item, clock, points)
+}
+
+/// Stops Flow's lane on `[group],item`, or all of them with `None`.
+pub fn clear_lane(key: Option<(&str, &str)>) -> bool {
+    djsugar_engine::automation::clear_lane(key)
+}

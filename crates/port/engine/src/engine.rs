@@ -2138,6 +2138,8 @@ pub struct Engine {
     measuring: Option<(usize, usize)>,
     looper_supply: Option<crate::looper::LooperSupply>,
     commands: rtrb::Consumer<Command>,
+    lanes: crate::automation::Lanes,
+    lane_input: Option<rtrb::Producer<crate::automation::LaneCommand>>,
     returned: Returns,
     /// Hands each deck's audio and play position to the helper that keeps what plays next in memory.
     ahead: crate::ahead::Feed,
@@ -2399,6 +2401,7 @@ impl Engine {
         let loopers = Loopers::new(registry, NUM_DECKS, sample_rate, looper_intake);
         let (preview, preview_input) = Preview::new(registry, sample_rate);
         let (commands_tx, commands) = rtrb::RingBuffer::new(QUEUE);
+        let (lanes, lane_input) = crate::automation::Lanes::new(sample_rate);
         let (returned, returned_rx) = rtrb::RingBuffer::new(QUEUE * 2);
         let (ahead, ahead_reader) = crate::ahead::pair();
         let (record, record_feed) = recorder::tap(sample_rate);
@@ -2479,6 +2482,8 @@ impl Engine {
                 measuring: None,
                 looper_supply: Some(looper_supply),
                 commands,
+                lanes,
+                lane_input: Some(lane_input),
                 returned: Returns { tx: returned, parked: Default::default(), freed: 0 },
                 ahead,
                 ahead_reader: Some(ahead_reader),
@@ -2564,6 +2569,38 @@ impl Engine {
     /// The other end of the sampler's queues; there is only one.
     pub(crate) fn take_sampler_input(&mut self) -> Option<SamplerInput> {
         self.sampler_input.take()
+    }
+
+    /// The lanes' queue, for [`crate::automation::install`].
+    pub(crate) fn take_lane_input(&mut self) -> Option<rtrb::Producer<crate::automation::LaneCommand>> {
+        self.lane_input.take()
+    }
+
+    /// Takes new lanes, placing their beats on the clock asked for, and writes each lane's value for this block.
+    fn apply_lanes(&mut self, frames: usize) {
+        use crate::automation::{LaneClock, LaneCommand};
+        while let Some(cmd) = self.lanes.pop() {
+            match cmd {
+                LaneCommand::Lane { control, clock, points } => {
+                    let leader = self.leading_beat().0;
+                    let deck = match clock {
+                        LaneClock::Deck(k) => self.decks.get(k).and_then(|d| {
+                            let t = d.track.as_ref().filter(|t| t.bpm > 0.0)?;
+                            Some((d.effective_bpm(), t.beat_at(d.seconds())))
+                        }),
+                        LaneClock::Master => leader,
+                        LaneClock::Now => None,
+                    };
+                    let (bpm, beat) = match deck {
+                        Some((bpm, beat)) if bpm > 0.0 => (bpm, beat),
+                        _ => (leader.map_or(crate::automation::FALLBACK_BPM, |l| l.0).max(1.0), 0.0),
+                    };
+                    self.lanes.add(control, &points, beat, 60.0 / bpm * self.sample_rate);
+                }
+                LaneCommand::LaneClear { control } => self.lanes.clear(control.as_ref()),
+            }
+        }
+        self.lanes.run(frames);
     }
 
     fn apply_commands(&mut self) {
@@ -3677,7 +3714,13 @@ impl Engine {
 
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
         let start = Instant::now();
-        self.render(out, channels);
+        let channels = channels.max(1);
+        self.lanes.buffer_frames = out.len() / channels;
+        // While a lane runs, short sub-blocks so its curve lands within a ms.
+        let step = if self.lanes.active() { crate::automation::SUB_BLOCK * channels } else { out.len().max(1) };
+        for part in out.chunks_mut(step) {
+            self.render(part, channels);
+        }
         self.split.total_ns += start.elapsed().as_nanos() as u64;
     }
 
@@ -3701,11 +3744,12 @@ impl Engine {
         // Positions published below are where the decks are at the end of
         // this buffer, which starts playing after the current one.
         let buffer_end = Instant::now() + Duration::from_secs_f64(dt);
-        let latency = dt * 1000.0;
+        let latency = self.lanes.buffer_frames.max(frames) as f64 / self.sample_rate * 1000.0;
         if self.master.output_latency.get() != latency {
             self.master.output_latency.set(latency);
         }
         self.apply_commands();
+        self.apply_lanes(frames);
         self.eject();
         self.live_inputs();
         self.vinyl_control();
