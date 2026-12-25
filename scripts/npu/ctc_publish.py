@@ -1,10 +1,12 @@
-"""Publishes DJ Sugar's own lyrics aligner to the `npu` release: into every list (`npu-<hexagon>.txt` and
-`npu-gpu.txt`) its letters `ctc.json` and its CPU part `ctc.rten` (the int8 ONNX export, which rten reads), and into
-each Hexagon generation's list the NPU part compiled by ctc_hub.py (dist/npu-<hexagon>/ctc.onnx + ctc.bin). Each file
-goes up as `npu-<list>-<name>` and is listed with its size and SHA-256; other lines of a list are kept. Every file is
-then fetched back and checked against its line.
+"""Publishes DJ Sugar's own lyrics aligner to the `npu` release: into every list (`npu-<hexagon>.txt`, `npu-gpu.txt`
+and `npu-tensor.txt`) its letters `ctc.json` and its CPU part `ctc.rten` (the int8 ONNX export, which rten reads), and
+into each Hexagon generation's list the NPU part compiled by ctc_hub.py (dist/npu-<hexagon>/ctc.onnx + ctc.bin). With
+ONSET=<seconds> each part also gets its `<part>.onset.json` (how late the model hears onsets). Each file goes up as
+`npu-<list>-<name>` and is listed with its size and SHA-256; other lines of a list, a Hexagon part not rebuilt here
+among them, are kept. Every file is then fetched back and checked against its line.
 
-Usage: ctc_publish.py <aligner_10s.int8.onnx> <export.json>; needs gh (GH_REPO set) and dist/ from ctc_hub.py.
+Usage: ctc_publish.py <aligner_10s.int8.onnx> <ctc.json or export.json>; needs gh (GH_REPO set) and dist/ from
+ctc_hub.py.
 """
 
 import hashlib
@@ -15,11 +17,11 @@ import subprocess
 import sys
 import tempfile
 
-INT8, EXPORT = sys.argv[1:3]
-LISTS = ["v69", "v73", "v75", "v79", "v81", "v85", "gpu"]
+INT8, VOCAB = sys.argv[1:3]
+LISTS = ["v69", "v73", "v75", "v79", "v81", "v85", "gpu", "tensor"]
 if os.environ.get("ONLY"):  # one list at a time, as ctc_hub.py builds one generation at a time
     LISTS = [v for v in LISTS if v == os.environ["ONLY"]]
-OWN = ("ctc.json", "ctc.rten", "ctc.onnx", "ctc.bin")
+ONSET = os.environ.get("ONSET")
 
 
 def sha(path):
@@ -31,8 +33,12 @@ def sha(path):
 
 
 os.makedirs("dist", exist_ok=True)
+vocab = json.load(open(VOCAB))
 with open("dist/ctc.json", "w") as f:
-    json.dump(json.load(open(EXPORT))["vocab"], f, separators=(",", ":"))
+    json.dump(vocab.get("vocab", vocab), f, separators=(",", ":"))
+if ONSET:
+    with open("dist/onset.json", "w") as f:
+        json.dump({"*": float(ONSET)}, f)
 for v in LISTS:
     listed = subprocess.run(["gh", "release", "download", "npu", "-p", f"npu-{v}.txt", "-O", "-"],
                             capture_output=True, text=True, check=True).stdout
@@ -40,7 +46,9 @@ for v in LISTS:
     compiled = f"dist/npu-{v}"
     if os.path.exists(f"{compiled}/ctc.onnx"):
         parts |= {"ctc.onnx": f"{compiled}/ctc.onnx", "ctc.bin": f"{compiled}/ctc.bin"}
-    lines = [line for line in listed.splitlines() if line and line.split(" ")[0] not in OWN]
+    if ONSET:
+        parts |= {f"{n}.onset.json": "dist/onset.json" for n in ("ctc.rten", "ctc.onnx") if n in parts}
+    lines = [line for line in listed.splitlines() if line and line.split(" ")[0] not in parts]
     lines += [f"{n} {os.path.getsize(p)} {sha(p)}" for n, p in parts.items()]
     with open(f"dist/npu-{v}.txt", "w") as f:
         f.write("\n".join(lines) + "\n")
