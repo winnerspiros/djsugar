@@ -196,6 +196,9 @@ fn with_grid(t: &mut Track, base: &Track, analysis: &Analysis) {
     t.info.grid_from = "analysis".into();
 }
 
+/// A scratch for a deck, on its way to the engine.
+pub(crate) type Scratch = (usize, Box<crate::scratch::ScratchGesture>);
+
 pub(crate) struct LoadRequest {
     pub deck: usize,
     pub track: Arc<Track>,
@@ -270,7 +273,7 @@ impl Shared {
                 Returned::Enhanced { deck, heard } => {
                     crate::note(&format!("sound on deck {}: {heard}.", deck + 1));
                 }
-                Returned::Done(_) => {}
+                Returned::Done(_) | Returned::Scratched(_) => {}
             }
         }
         came
@@ -540,10 +543,14 @@ pub(crate) fn run(
     input: EngineInput,
     loaded: LoadedTracks,
     alerts: crate::Alerts,
+    scratches: Receiver<Scratch>,
 ) {
     let shared = Arc::new(Shared { input: Mutex::new(input), loaded, generation: Default::default(), alerts });
     let mut moved = std::time::Instant::now();
     loop {
+        while let Ok((deck, gesture)) = scratches.try_recv() {
+            shared.send(Command::Scratch { deck, gesture });
+        }
         if shared.collect() > 0 {
             moved = std::time::Instant::now();
         }
@@ -1097,7 +1104,7 @@ mod tests {
         let (requests, rx) = mpsc::channel();
         {
             let loaded = loaded.clone();
-            std::thread::spawn(move || run(rx, input, loaded, Default::default()));
+            std::thread::spawn(move || run(rx, input, loaded, Default::default(), mpsc::channel().1));
         }
         let deck = |l: &LoadedTracks| l.read().unwrap()[0].clone();
         requests.send(Some(LoadRequest { deck: 0, track })).unwrap();
@@ -1161,7 +1168,7 @@ mod tests {
                 let (requests, rx) = mpsc::channel();
                 {
                     let loaded = loaded.clone();
-                    std::thread::spawn(move || run(rx, input, loaded, Default::default()));
+                    std::thread::spawn(move || run(rx, input, loaded, Default::default(), mpsc::channel().1));
                 }
                 let track = Arc::new(Track {
                     bpm: 0.0,
@@ -1250,7 +1257,7 @@ mod tests {
         let (requests, rx) = mpsc::channel();
         {
             let loaded = loaded.clone();
-            std::thread::spawn(move || run(rx, input, loaded, Default::default()));
+            std::thread::spawn(move || run(rx, input, loaded, Default::default(), mpsc::channel().1));
         }
         let deck = |l: &LoadedTracks| l.read().unwrap()[0].clone();
         let bpm = reg.get("[Channel1]", "bpm").unwrap();

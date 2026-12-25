@@ -97,6 +97,7 @@ mod rt_guard;
 pub mod sampler;
 pub mod scale;
 pub mod scan;
+pub mod scratch;
 pub mod separation;
 pub mod songmap;
 pub mod stems;
@@ -183,6 +184,7 @@ pub struct AudioEngine {
     registry: Arc<ControlRegistry>,
     alerts: Alerts,
     requests: Sender<Option<loader::LoadRequest>>,
+    scratches: Sender<loader::Scratch>,
     loaded: LoadedTracks,
     visual: Arc<VisualPositions>,
     /// The outputs, kept on a thread of their own so opening a device never holds the screen's thread.
@@ -297,18 +299,20 @@ impl AudioEngine {
         let loaded: LoadedTracks = Arc::new(RwLock::new(Default::default()));
         let recorder = Recorder::new(&registry, rate, feed, loaded.clone());
         let (requests, rx) = mpsc::channel();
+        let (scratches, scratch_rx) = mpsc::channel();
         let alerts = Alerts::default();
         {
             let (loaded, alerts) = (loaded.clone(), alerts.clone());
             std::thread::Builder::new()
                 .name("track-loader".into())
-                .spawn(move || loader::run(rx, input, loaded, alerts))
+                .spawn(move || loader::run(rx, input, loaded, alerts, scratch_rx))
                 .expect("spawn track loader");
         }
         Self {
             registry,
             alerts,
             requests,
+            scratches,
             loaded,
             visual,
             output,
@@ -647,6 +651,13 @@ impl AudioEngine {
         self.recorder.track_loaded(deck, &track);
         let _ = self.requests.send(Some(loader::LoadRequest { deck, track }));
         true
+    }
+
+    /// Plays a scratch on `deck`, built here off the audio thread (see [`scratch::techniques`]).
+    pub fn scratch(&self, deck: usize, gesture: scratch::ScratchGesture) {
+        if deck < NUM_DECKS && self.scratches.send((deck, Box::new(gesture))).is_ok() {
+            let _ = self.requests.send(None);
+        }
     }
 
     /// Tells the loader a deck is being ejected, so it looks for the track handed back at its quick pace and the

@@ -28,6 +28,7 @@ use crate::midi_clock::LeaderSource;
 use crate::preview::{Preview, PreviewInput};
 use crate::recorder::{self, Feed, RecordTap};
 use crate::sampler::{SamplerInput, Samplers};
+use crate::scratch::{ScratchGesture, Source as ScratchSource};
 use crate::stems::{Stems, MAX_STEMS};
 use crate::track::{Audio, Track};
 use crate::visual::VisualPositions;
@@ -50,6 +51,8 @@ pub enum Command {
     Analysed { deck: usize, track: Arc<Track> },
     /// The same track with an edited beat grid. Nothing else changes.
     Regrid { deck: usize, track: Arc<Track> },
+    /// A scratch for the engine to play on `deck` (see [`crate::scratch`]), replacing one playing.
+    Scratch { deck: usize, gesture: Box<ScratchGesture> },
 }
 
 /// What the engine hands back to the loader thread.
@@ -68,6 +71,8 @@ pub enum Returned {
     GridEdit { deck: usize, track: Arc<Track>, edit: GridEdit, seconds: f64 },
     /// What the sound enhancer heard in the song on `deck` and gives it, to be logged off the audio thread.
     Enhanced { deck: usize, heard: crate::dsp::Heard },
+    /// A scratch played or replaced, to be freed off the audio thread.
+    Scratched(Box<ScratchGesture>),
 }
 
 /// Room for commands and for tracks waiting to be freed.
@@ -443,6 +448,41 @@ struct Deck {
     /// The deck whose track this one carried on from, and that track's
     /// audio (by address), while reads before this one's start hear its end.
     join_before: Option<(usize, usize)>,
+    /// A scratch the engine plays, and where the deck would be by now without it.
+    scratch: Option<Box<ScratchGesture>>,
+    scratch_at: ScratchAt,
+}
+
+/// Where a deck's scratch plays: the source frames to jump to as it starts, a beat in the song's and in a clip's
+/// frames, and where the deck would be by now without it.
+#[derive(Clone, Copy, Debug, Default)]
+struct ScratchAt {
+    origin: Option<f64>,
+    beat_src: f64,
+    beat_clip: f64,
+    slip: f64,
+}
+
+/// The scratch's next frame on a deck at `pos`, playing on at `course` source frames a frame without it: jumps to
+/// its source as it starts (fading the jump), and keeps count of where the deck would be.
+fn scratch_frame(
+    g: &mut ScratchGesture,
+    pos: &mut f64,
+    declick: &mut Option<Declick>,
+    at: &mut ScratchAt,
+    course: f64,
+    rate: f64,
+) -> Option<crate::scratch::Frame> {
+    let f = g.tick()?;
+    if g.starting() {
+        at.slip = *pos;
+        if let Some(o) = at.origin.filter(|o| (o - *pos).abs() > 0.5) {
+            *declick = Some(Declick::new(*pos, rate));
+            *pos = o;
+        }
+    }
+    at.slip += course;
+    Some(f)
 }
 
 /// How long after a gapless start reads before the track's start still
@@ -1457,6 +1497,13 @@ pub(crate) trait Frames {
     }
 }
 
+/// A clip of frames, as a scratch's own sound.
+impl Frames for [[f32; 2]] {
+    fn frame(&self, i: usize) -> [f32; 2] {
+        self.get(i).copied().unwrap_or([0.0; 2])
+    }
+}
+
 /// The audio played gaplessly before and after a deck's own.
 type Joins = (Option<Arc<Audio>>, Option<Arc<Audio>>);
 
@@ -1794,7 +1841,9 @@ const FINE_PHASES: usize = 512;
 /// The steps (source frames per output frame) the sinc reader has a table for. A step reads with the first at
 /// or above it, whose low-pass sits at the track's Nyquist over that step: read faster than its rate, a track's top
 /// octave would otherwise fold back down as false highs.
-const SINC_BANDS: [f64; 6] = [1.0, 1.06, 1.12, 1.25, 1.5, 2.0];
+const SINC_BANDS: [f64; 9] = [1.0, 1.06, 1.12, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0];
+/// The bands for playing, to 2x; those past it are for scratches.
+const PLAYING_BANDS: usize = 6;
 /// The slowest step read through the sinc reader; slower, and faster than the last band, a deck is being
 /// scratched or wound, and is read as a record.
 const SINC_SLOWEST: f64 = 0.5;
@@ -1859,7 +1908,18 @@ impl Sinc {
         if step < SINC_SLOWEST {
             return None;
         }
-        let band = SINC_BANDS.iter().position(|&b| step <= b)?;
+        let band = SINC_BANDS[..PLAYING_BANDS].iter().position(|&b| step <= b)?;
+        Some(Self(&sinc_tables()[band]))
+    }
+
+    /// The reader for a scratch at `step` either way: past 2x too, up to the last band and held there; slower than
+    /// [`SINC_SLOWEST`], none, and the record is read by [`read`].
+    pub(crate) fn scratch(step: f64) -> Option<Self> {
+        let step = step.abs();
+        if step < SINC_SLOWEST {
+            return None;
+        }
+        let band = SINC_BANDS.iter().position(|&b| step <= b).unwrap_or(SINC_BANDS.len() - 1);
         Some(Self(&sinc_tables()[band]))
     }
 
@@ -2381,6 +2441,8 @@ impl Engine {
                 hand_over: None,
                 join_after: None,
                 join_before: None,
+                scratch: None,
+                scratch_at: ScratchAt::default(),
             })
             .collect();
         let fx = EffectRack::new(registry, sample_rate);
@@ -2796,6 +2858,42 @@ impl Engine {
                     }
                     if parked {
                         d.set_seconds(first_beat);
+                    }
+                }
+                Command::Scratch { deck, mut gesture } => {
+                    let rate = self.sample_rate;
+                    let d = &mut self.decks[deck];
+                    let ready = d.audio.is_some() || gesture.sample().is_some();
+                    let (bpm, first, src) = d.track.as_ref().map_or((120.0, 0.0, 44_100.0), |t| {
+                        (t.bpm_at(d.seconds()).max(1.0), t.first_beat, d.source_rate())
+                    });
+                    let speed = if d.c.play.get_bool() { d.forward_speed().abs().max(0.05) } else { 1.0 };
+                    let beat_frames = 60.0 / (bpm * speed) * rate;
+                    // Frames to the next grid line, the deck playing on meanwhile.
+                    let q = f64::from(gesture.quantize.max(0.0));
+                    let wait = if q > 0.0 && d.c.play.get_bool() {
+                        let beat = (d.seconds() - first) * bpm / 60.0;
+                        ((beat / q).ceil() * q - beat).max(0.0) * beat_frames
+                    } else {
+                        0.0
+                    };
+                    let word = match gesture.source {
+                        ScratchSource::Word { start, end } => Some((end - start).max(0.0) * bpm / 60.0),
+                        _ => None,
+                    };
+                    let origin = match gesture.source {
+                        ScratchSource::HotCue(n) => {
+                            d.c.hotcues.get(n).filter(|h| h.enabled.get_bool()).map(|h| h.position.get() * src)
+                        }
+                        ScratchSource::Word { start, .. } => Some(start * src),
+                        _ => None,
+                    };
+                    d.scratch_at =
+                        ScratchAt { origin, beat_src: 60.0 / bpm * src, beat_clip: 60.0 / bpm * rate, slip: d.pos };
+                    gesture.prepare(beat_frames, wait as u64, rate, word);
+                    let old = if ready { d.scratch.replace(gesture) } else { Some(gesture) };
+                    if let Some(old) = old {
+                        let _ = self.returned.push(Returned::Scratched(old));
                     }
                 }
                 Command::Regrid { deck, track } => {
@@ -4015,7 +4113,7 @@ impl Engine {
             };
             // Play and stop act at once; scratching, jog and
             // search speeds ramp across the buffer.
-            let held = d.c.scratch2_enable.get_bool() || d.c.scrub_enable.get_bool();
+            let held = d.c.scratch2_enable.get_bool() || d.c.scrub_enable.get_bool() || d.scratch.is_some();
             // Holding the overview cuts the sound at once instead of winding
             // down through what the deck was playing.
             let from = if starved || d.c.seek_hold.get_bool() || (playing != d.was_playing && !held && d.wind == 0.0) {
@@ -4237,8 +4335,8 @@ impl Engine {
                 shifted: shifting && d.audio.is_some(),
                 shift_fade,
                 scrub: d.c.scrub_enable.get_bool(),
-                scratch: d.c.scratch2_enable.get_bool(),
-                moving: d.audio.is_some() && (from != 0.0 || target != 0.0),
+                scratch: d.c.scratch2_enable.get_bool() || d.scratch.as_ref().is_some_and(|g| !g.waiting()),
+                moving: d.audio.is_some() && (from != 0.0 || target != 0.0 || d.scratch.is_some()),
                 velocity: (from, target),
                 ratio,
                 slip_step: if playing || d.slip_moving { d.forward_speed() * ratio * frames as f64 } else { 0.0 },
@@ -4393,6 +4491,7 @@ impl Engine {
         let still: [bool; NUM_DECKS] = std::array::from_fn(|i| {
             let (d, p) = (&self.decks[i], &plans[i]);
             d.quiet
+                && d.scratch.is_none()
                 && !p.moving
                 && !p.stem_fx
                 && p.metronome.is_none()
@@ -4430,13 +4529,34 @@ impl Engine {
                 }
                 let mut s = [0.0f32; 2];
                 let mut send = [0.0f32; 2];
-                if p.moving && !ended[i] {
+                // A scratch the engine plays: the record's speed and the fader's gain, this frame.
+                let (v0, v1) = p.velocity;
+                let course = v0 + (v1 - v0) * r as f64;
+                let gesture = match d.scratch.as_deref_mut() {
+                    Some(g) => {
+                        scratch_frame(g, &mut d.pos, &mut d.declick, &mut d.scratch_at, course * p.ratio, out_rate)
+                    }
+                    None => None,
+                };
+                let sample_source = d.scratch.as_deref().and_then(ScratchGesture::sample).is_some();
+                if let (Some(f), Some(g)) = (gesture, d.scratch.as_deref_mut().filter(|_| sample_source)) {
+                    let clip = g.sample().unwrap_or(&[]);
+                    s = read(clip, g.sample_pos());
+                    // A clip is at the output's rate and the song's tempo.
+                    g.advance_sample(f.step * d.scratch_at.beat_clip);
+                }
+                if p.moving && !ended[i] && !(sample_source && gesture.is_some()) {
                     let audio = d.audio.as_ref().unwrap();
-                    let (v0, v1) = p.velocity;
                     // Ramp the speed across the buffer so scratching does not zip.
-                    let v = v0 + (v1 - v0) * r as f64;
+                    let v = match gesture {
+                        Some(f) => f.step * d.scratch_at.beat_src / p.ratio.max(1e-9),
+                        None => course,
+                    };
                     let g = lerp(p.layer) * p.layer_gain;
-                    let fine = sinc[i];
+                    let fine = match gesture {
+                        Some(_) => Sinc::scratch(v.abs() * p.ratio),
+                        None => sinc[i],
+                    };
                     let source = |mixed: &mut Premix, pos: f64| match (p.stems, audio.stems()) {
                         (Some((from, to)), Some(stems)) => {
                             let gains = std::array::from_fn(|k| from[k] + (to[k] - from[k]) * r);
@@ -4527,6 +4647,9 @@ impl Engine {
                     } else if d.pos < 0.0 {
                         d.pos = 0.0;
                     }
+                }
+                if let Some(f) = gesture {
+                    s = [s[0] * f.gain, s[1] * f.gain];
                 }
                 if p.stem_fx {
                     let wet = d.stem_fx.process(send, p.stem_send.is_some() && p.moving);
@@ -4866,6 +4989,7 @@ impl Engine {
                 *ended |= self.hand_over(i, j);
             }
         }
+        let mut scratched: [Option<Box<ScratchGesture>>; NUM_DECKS] = Default::default();
         let blink = self.clock.rem_euclid(1.0) < 0.5;
         for (i, d) in self.decks.iter_mut().enumerate() {
             let p = &plans[i];
@@ -4877,6 +5001,16 @@ impl Engine {
             d.volume = p.vol.1;
             self.xfade[i] = p.xf.1;
             d.velocity = if ended[i] { 0.0 } else { p.velocity.1 };
+            if d.scratch.as_ref().is_some_and(|g| g.done()) {
+                // Played out: in slip, on where the deck would have been, the jump faded.
+                if let Some(g) = d.scratch.take() {
+                    if g.slip && d.audio.is_some() && (d.pos - d.scratch_at.slip).abs() > 0.5 {
+                        d.declick = Some(Declick::new(d.pos, out_rate));
+                        d.pos = d.scratch_at.slip.clamp(0.0, d.audio.as_ref().map_or(0.0, |a| a.len() as f64));
+                    }
+                    scratched[i] = Some(g);
+                }
+            }
             d.expected_pos = (p.moving && !ended[i]).then_some(d.pos);
             if d.expected_pos.is_none() {
                 d.declick = None;
@@ -4922,6 +5056,9 @@ impl Engine {
             let phase = track.beat_at(d.seconds()).rem_euclid(1.0);
             d.c.beat_active.set_bool(p.moving && phase < 0.15);
             d.c.beat_distance.set(phase);
+        }
+        for g in scratched.into_iter().flatten() {
+            let _ = self.returned.push(Returned::Scratched(g));
         }
         self.master_gain = master_target;
         self.balance = balance_target;
