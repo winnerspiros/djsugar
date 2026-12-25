@@ -1321,13 +1321,16 @@ dependencies = [
 name = "djsugar"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "android-activity",
  "block2 0.6.2",
+ "curve25519-dalek",
  "djsugar-control",
  "djsugar-controllers",
  "djsugar-engine",
  "djsugar-infer",
  "djsugar-spotify",
+ "hkdf",
  "jni 0.22.4",
  "libc",
  "log",
@@ -1341,7 +1344,10 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "png",
  "raw-window-handle",
+ "rustls",
+ "rustls-rustcrypto",
  "serde_json",
+ "sha2",
  "sugar-analysis",
  "sugar-decode",
  "sugar-engine",

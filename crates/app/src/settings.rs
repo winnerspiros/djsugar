@@ -71,6 +71,7 @@ pub enum Opt {
     AutoUpdate,
     Edges,
     FrameRate,
+    Silent,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -651,6 +652,17 @@ pub const OPTIONS: [Spec; 65] = [
         kind: Kind::Menu(&FRAME_RATES),
         default: 0,
     },
+    Spec {
+        opt: Opt::Silent,
+        key: "silent_updates",
+        title: "Silent updates",
+        detail: "Installs updates with no tap, even where the phone blocks app installs, with no computer. Once, it \
+                 opens Wireless debugging (on any Wi-Fi, no internet needed) for a pairing code typed into its \
+                 notification. Until the phone restarts it then keeps a local debug port open: other apps on the \
+                 phone could try it, but Android asks before it lets anything new in.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -982,6 +994,8 @@ pub fn page(
             Row::Heading("DJ SUGAR"),
             Row::Updates,
             Row::Opt(Opt::AutoUpdate),
+            #[cfg(target_os = "android")]
+            Row::Opt(Opt::Silent),
             Row::Heading("THIS DEVICE"),
             Row::Opt(Opt::Log),
             Row::Info("Audio output", if rate > 0 { format!("{rate} Hz") } else { "Unavailable".into() }),
@@ -1195,7 +1209,7 @@ impl Settings {
     /// The updater reads these: auto update, and whether models are used.
     pub fn updates(&self) {
         let models = self.on(Opt::Stems) || self.on(Opt::LyricsByEar);
-        crate::update::prefs(self.on(Opt::AutoUpdate), models);
+        crate::update::prefs(self.on(Opt::AutoUpdate), models, self.on(Opt::Silent));
     }
 
     /// The video fetcher reads its limits from these.
@@ -1230,7 +1244,7 @@ impl Settings {
         if matches!(o, Opt::VideoLines | Opt::VideoSmooth) {
             self.video();
         }
-        if matches!(o, Opt::AutoUpdate | Opt::Stems | Opt::LyricsByEar) {
+        if matches!(o, Opt::AutoUpdate | Opt::Stems | Opt::LyricsByEar | Opt::Silent) {
             self.updates();
         }
         self.save();

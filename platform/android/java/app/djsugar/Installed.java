@@ -17,7 +17,18 @@ public class Installed extends BroadcastReceiver {
     public void onReceive(Context c, Intent intent) {
         String action = intent.getAction();
         File mark = new File(c.getNoBackupFilesDir(), "relaunch");
-        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+        String dir = intent.getStringExtra("dir");
+        if (Pair.CODE.equals(action)) {
+            Pair.code(c, intent);
+        } else if (Pair.REVIVE.equals(action) && dir != null) {
+            Pair.write(dir, "wireless.said", Pair.wireless(c) ? "on" : "refused");
+            Pair.discover(c, dir);
+        } else if (Pair.HOTSPOT.equals(action) && dir != null) {
+            Pair.discover(c, dir);
+            Pair.hotspot(c, dir);
+        } else if ("app.djsugar.HOTSPOT_OFF".equals(action)) {
+            Pair.hotspotOff();
+        } else if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             if (mark.delete()) {
                 Intent open = c.getPackageManager().getLaunchIntentForPackage(c.getPackageName());
                 try {

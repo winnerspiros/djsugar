@@ -5,7 +5,9 @@
 mod adb;
 mod helper;
 pub mod keep;
+mod pair;
 pub mod pick;
+mod silent;
 
 use pick::{How, Tier};
 use std::path::PathBuf;
@@ -84,7 +86,13 @@ pub fn now() -> Status {
     if st.items.iter().any(|i| i.file.is_some())
         && let Some(note) = helper_note()
     {
-        st.items.iter_mut().filter(|i| i.file.is_some()).for_each(|i| i.notes.insert(0, note.clone()));
+        let more = silent::more_ways();
+        for i in st.items.iter_mut().filter(|i| i.file.is_some()) {
+            i.notes.insert(0, note.clone());
+            if let Some(m) = &more {
+                i.notes.insert(1, m.clone());
+            }
+        }
     }
     st
 }
@@ -105,9 +113,10 @@ fn folder() -> Option<PathBuf> {
 }
 
 /// The settings that steer updates: auto update, and whether models are used at all.
-pub fn prefs(auto: bool, models: bool) {
+pub fn prefs(auto: bool, models: bool, quiet: bool) {
     AUTO.store(auto, Ordering::Relaxed);
     MODELS.store(models, Ordering::Relaxed);
+    silent::wanted(quiet);
 }
 
 /// Starts the looks by themselves: the first a while after launch, so it takes nothing from it.
@@ -128,6 +137,9 @@ pub fn start() {
         if keep::launch(&d.join("starts")) > 2 {
             undo_restart_tier();
         }
+    }
+    if cfg!(target_os = "android") {
+        std::thread::spawn(silent::watch);
     }
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(STARTED));
@@ -770,56 +782,17 @@ fn helper_token() -> Option<String> {
     folder().and_then(|d| helper::token(&d))
 }
 
-/// Whether USB debugging was on at the last look.
-static ADB: AtomicBool = AtomicBool::new(true);
-
-/// Whether the install helper answers, looked at most every 30 s.
+/// Whether the install helper answered at the last look of [`silent::watch`].
 fn helper_up() -> bool {
-    static AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    static UP: AtomicBool = AtomicBool::new(false);
-    if !cfg!(target_os = "android") {
-        return false;
-    }
-    let t = secs();
-    if t >= AT.load(Ordering::Relaxed) + 30 {
-        AT.store(t, Ordering::Relaxed);
-        ADB.store(android::adb_on(), Ordering::Relaxed);
-        let mut up = helper_token().is_some_and(|k| helper::alive(&k));
-        if !up && revive() {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            up = helper_token().is_some_and(|k| helper::alive(&k));
-        }
-        if up && !UP.load(Ordering::Relaxed) {
-            crate::log::note("update: the install helper answers; installs go through it");
-            let said = helper_token().map(|k| helper::chores(&k, false)).unwrap_or_default();
-            crate::log::note(&format!("update: helper grant said {said:?}"));
-        }
-        UP.store(up, Ordering::Relaxed);
-    }
-    UP.load(Ordering::Relaxed)
+    silent::up()
 }
 
-/// The phone's own adbd on 127.0.0.1:5555, open since setup until the phone restarts: the helper started again
-/// through it, with the app's adb key, no Wi-Fi needed.
-fn revive() -> bool {
-    let (Some(d), Some(token)) = (folder(), helper_token()) else { return false };
-    if !d.join("adbkey").exists() {
-        return false;
-    }
-    let said = adb::Key::load(&d).and_then(|k| adb::shell("127.0.0.1:5555", &k, &helper::start_line(&token)));
-    crate::log::note(&format!("update: starting the install helper on the phone's own port: {said:?}"));
-    said.is_ok()
-}
-
-/// The card's line for starting the helper, while it does not run: or why adb cannot.
+/// The card's line about silent updates while they are not on: what is going on, or what is needed.
 fn helper_note() -> Option<String> {
-    if !cfg!(target_os = "android") || helper_up() {
+    if !cfg!(target_os = "android") {
         return None;
     }
-    if !ADB.load(Ordering::Relaxed) {
-        return Some(pick::NO_ADB.into());
-    }
-    Some(format!("{} {}", pick::HELPER, helper::command(&helper_token()?)))
+    silent::note()
 }
 
 /// Puts the APK in through the helper, on a thread: checked first to be DJ Sugar and newer than this one.
@@ -827,7 +800,8 @@ fn helper_install(path: PathBuf) {
     std::thread::spawn(move || {
         let file = path.to_string_lossy().into_owned();
         let said = match (android::archive(&file), helper_token()) {
-            (Some((name, code)), Some(token)) if name == "app.djsugar" => helper::install(&token, &path, code),
+            (Some((_, _, false)), _) => Err("signed by another key than the app; not installed".into()),
+            (Some((name, code, true)), Some(token)) if name == "app.djsugar" => helper::install(&token, &path, code),
             _ => Err("the downloaded build is not DJ Sugar or could not be read".into()),
         };
         if let Err(why) = said {
@@ -857,13 +831,7 @@ pub fn install() -> bool {
             helper_install(path);
             true
         }
-        How::Apk => match helper_note().filter(|_| ADB.load(Ordering::Relaxed)) {
-            Some(_) => {
-                let cmd = helper_token().map(|k| helper::command(&k)).unwrap_or_default();
-                android::activity(&[("apk", file.as_str()), ("copy", cmd.as_str())])
-            }
-            None => android::activity(&[("apk", file.as_str())]),
-        },
+        How::Apk => android::activity(&[("apk", file.as_str())]),
         How::Run => run_installer(&path),
         _ => crate::open::open(&file),
     }
@@ -931,8 +899,10 @@ mod android {
         .ok()
     }
 
-    /// The package name and versionCode of the APK at `path`, read by Android's package manager.
-    pub fn archive(path: &str) -> Option<(String, u64)> {
+    /// The package name and versionCode of the APK at `path`, read by Android's package manager, and whether
+    /// its signers are all among this app's own (its signing history, so a rotated key still counts).
+    pub fn archive(path: &str) -> Option<(String, u64, bool)> {
+        const SIGNING: i32 = 0x0800_0000;
         with(|env, activity| {
             let pm = env
                 .call_method(
@@ -948,7 +918,7 @@ mod android {
                     &pm,
                     jni_str!("getPackageArchiveInfo"),
                     jni_sig!("(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"),
-                    &[JValue::Object(&path), JValue::Int(0)],
+                    &[JValue::Object(&path), JValue::Int(SIGNING)],
                 )?
                 .l()?;
             if info.is_null() {
@@ -957,9 +927,44 @@ mod android {
             let code = env.call_method(&info, jni_str!("getLongVersionCode"), jni_sig!("()J"), &[])?.j()?;
             let name = env.get_field(&info, jni_str!("packageName"), jni_sig!("Ljava/lang/String;"))?.l()?;
             let name = env.cast_local::<jni::objects::JString>(name)?.try_to_string(env)?;
-            Ok(Some((name, code as u64)))
+            let me =
+                env.call_method(activity, jni_str!("getPackageName"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            let mine = env
+                .call_method(
+                    &pm,
+                    jni_str!("getPackageInfo"),
+                    jni_sig!("(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"),
+                    &[JValue::Object(&me), JValue::Int(SIGNING)],
+                )?
+                .l()?;
+            let theirs = signers(env, &info, true)?;
+            let ours = signers(env, &mine, false)?;
+            let empty = env.call_method(&theirs, jni_str!("isEmpty"), jni_sig!("()Z"), &[])?.z()?;
+            let within = env
+                .call_method(
+                    &ours,
+                    jni_str!("containsAll"),
+                    jni_sig!("(Ljava/util/Collection;)Z"),
+                    &[JValue::Object(&theirs)],
+                )?
+                .z()?;
+            Ok(Some((name, code as u64, within && !empty)))
         })
         .flatten()
+    }
+
+    /// The signers of a `PackageInfo` as a `List`: the APK's own, or the installed app's whole history.
+    fn signers<'l>(env: &mut jni::Env<'l>, of: &JObject<'_>, apk: bool) -> jni::errors::Result<JObject<'l>> {
+        let si = env.get_field(of, jni_str!("signingInfo"), jni_sig!("Landroid/content/pm/SigningInfo;"))?.l()?;
+        let get = if apk { jni_str!("getApkContentsSigners") } else { jni_str!("getSigningCertificateHistory") };
+        let arr = env.call_method(&si, get, jni_sig!("()[Landroid/content/pm/Signature;"), &[])?.l()?;
+        env.call_static_method(
+            jni_str!("java/util/Arrays"),
+            jni_str!("asList"),
+            jni_sig!("([Ljava/lang/Object;)Ljava/util/List;"),
+            &[JValue::Object(&arr)],
+        )?
+        .l()
     }
 
     /// Whether USB debugging is on: Samsung Auto Blocker's maximum setting turns it off, and with it adb.
@@ -988,6 +993,11 @@ mod android {
     /// Starts the app's `Update` activity with `extras`.
     pub fn activity(extras: &[(&str, &str)]) -> bool {
         send("app.djsugar.Update", None, extras)
+    }
+
+    /// Tells the app's `Installed` receiver to do `action` (the platform's part of silent updates).
+    pub fn tell(action: &str, extras: &[(&str, &str)]) -> bool {
+        send("app.djsugar.Installed", Some(action), extras)
     }
 
     /// Hands the APK to the app's `Installed` receiver, which installs it in the background too.
@@ -1034,7 +1044,7 @@ mod android {
 
 #[cfg(not(target_os = "android"))]
 mod android {
-    pub fn archive(_: &str) -> Option<(String, u64)> {
+    pub fn archive(_: &str) -> Option<(String, u64, bool)> {
         None
     }
 
@@ -1043,6 +1053,10 @@ mod android {
     }
 
     pub fn activity(_: &[(&str, &str)]) -> bool {
+        false
+    }
+
+    pub fn tell(_: &str, _: &[(&str, &str)]) -> bool {
         false
     }
 }

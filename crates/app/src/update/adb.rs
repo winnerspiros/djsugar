@@ -20,10 +20,15 @@ const MAX: u32 = 256 * 1024;
 const BITS: usize = 2048;
 
 /// An RSA key as adbd wants: the modulus and the private exponent (the public one is 65537).
+#[derive(Clone)]
 pub struct Key {
-    n: BigUint,
+    pub(super) n: BigUint,
     d: BigUint,
 }
+
+/// A byte stream adb messages go over: plain TCP, or TLS for wireless debugging.
+pub trait Io: Read + Write + Send {}
+impl<T: Read + Write + Send> Io for T {}
 
 fn random(bytes: usize) -> std::io::Result<Vec<u8>> {
     let mut v = vec![0; bytes];
@@ -93,15 +98,25 @@ impl Key {
     pub fn sign(&self, token: &[u8]) -> Vec<u8> {
         const SHA1: [u8; 15] =
             [0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14];
+        self.pkcs1(&SHA1, token)
+    }
+
+    /// A PKCS #1 v1.5 signature of `digest`, behind its algorithm's `prefix`.
+    pub(super) fn pkcs1(&self, prefix: &[u8], digest: &[u8]) -> Vec<u8> {
         let k = BITS / 8;
         let mut em = vec![0xff; k];
         em[0] = 0;
         em[1] = 1;
-        let tail = SHA1.len() + token.len();
+        let tail = prefix.len() + digest.len();
         em[k - tail - 1] = 0;
-        em[k - tail..k - token.len()].copy_from_slice(&SHA1);
-        em[k - token.len()..].copy_from_slice(token);
-        pad(BigUint::from_bytes_be(&em).modpow(&self.d, &self.n).to_bytes_be(), k)
+        em[k - tail..k - digest.len()].copy_from_slice(prefix);
+        em[k - digest.len()..].copy_from_slice(digest);
+        self.raw(&em)
+    }
+
+    /// The private operation on a whole encoded block.
+    pub(super) fn raw(&self, em: &[u8]) -> Vec<u8> {
+        pad(BigUint::from_bytes_be(em).modpow(&self.d, &self.n).to_bytes_be(), BITS / 8)
     }
 
     /// The public key in Android's own layout, base64, with a name: what the phone shows and keeps.
@@ -146,7 +161,7 @@ fn base64(b: &[u8]) -> String {
     s
 }
 
-fn send(s: &mut TcpStream, cmd: u32, a0: u32, a1: u32, data: &[u8]) -> std::io::Result<()> {
+fn send(s: &mut dyn Io, cmd: u32, a0: u32, a1: u32, data: &[u8]) -> std::io::Result<()> {
     let sum = data.iter().map(|&b| u32::from(b)).fold(0u32, u32::wrapping_add);
     let mut m = Vec::with_capacity(24 + data.len());
     for w in [cmd, a0, a1, data.len() as u32, sum, !cmd] {
@@ -156,7 +171,7 @@ fn send(s: &mut TcpStream, cmd: u32, a0: u32, a1: u32, data: &[u8]) -> std::io::
     s.write_all(&m)
 }
 
-fn take(s: &mut TcpStream) -> std::io::Result<(u32, u32, u32, Vec<u8>)> {
+fn take(s: &mut dyn Io) -> std::io::Result<(u32, u32, u32, Vec<u8>)> {
     let mut h = [0u8; 24];
     s.read_exact(&mut h)?;
     let w = |i: usize| u32::from_le_bytes([h[i * 4], h[i * 4 + 1], h[i * 4 + 2], h[i * 4 + 3]]);
@@ -168,25 +183,30 @@ fn take(s: &mut TcpStream) -> std::io::Result<(u32, u32, u32, Vec<u8>)> {
     Ok((w(0), w(1), w(2), data))
 }
 
-/// Connects and signs in: the first time the phone asks to allow this key, so up to a minute goes by.
-fn connect(addr: &str, key: &Key) -> std::io::Result<TcpStream> {
-    let mut s = TcpStream::connect_timeout(
+/// Connects and signs in: by key on a plain port, where the phone asks once to allow it, so up to a minute
+/// goes by; by TLS with the paired key on wireless debugging's port.
+fn connect(addr: &str, key: &Key) -> std::io::Result<Box<dyn Io>> {
+    let tcp = TcpStream::connect_timeout(
         &addr.parse().map_err(|_| std::io::ErrorKind::InvalidInput)?,
         Duration::from_secs(3),
     )?;
-    s.set_read_timeout(Some(Duration::from_secs(60)))?;
-    send(&mut s, CNXN, VERSION, MAX, b"host::\0")?;
+    tcp.set_read_timeout(Some(Duration::from_secs(60)))?;
+    let mut s: Box<dyn Io> = Box::new(tcp);
+    send(&mut *s, CNXN, VERSION, MAX, b"host::\0")?;
     let mut signed = false;
     loop {
-        let (cmd, a0, _, data) = take(&mut s)?;
+        let (cmd, a0, _, data) = take(&mut *s)?;
         match cmd {
             CNXN => return Ok(s),
             AUTH if a0 == 1 && !signed => {
                 signed = true;
-                send(&mut s, AUTH, 2, 0, &key.sign(&data))?;
+                send(&mut *s, AUTH, 2, 0, &key.sign(&data))?;
             }
-            AUTH if a0 == 1 => send(&mut s, AUTH, 3, 0, format!("{}\0", key.public()).as_bytes())?,
-            STLS => return Err(std::io::Error::other("this port wants TLS (wireless debugging), not plain adb")),
+            AUTH if a0 == 1 => send(&mut *s, AUTH, 3, 0, format!("{}\0", key.public()).as_bytes())?,
+            STLS => {
+                send(&mut *s, STLS, a0, 0, &[])?;
+                s = super::pair::tls(s, key)?;
+            }
             _ => return Err(std::io::Error::other(format!("adbd said {cmd:08x}"))),
         }
     }
@@ -194,15 +214,25 @@ fn connect(addr: &str, key: &Key) -> std::io::Result<TcpStream> {
 
 /// Runs `cmd` in a shell on the phone over adbd at `addr`: what it printed.
 pub fn shell(addr: &str, key: &Key, cmd: &str) -> std::io::Result<String> {
+    service(addr, key, &format!("shell:{cmd}"))
+}
+
+/// Opens one of adbd's services (`shell:…`, `tcpip:5555`) and reads it to its end.
+pub fn service(addr: &str, key: &Key, what: &str) -> std::io::Result<String> {
     let mut s = connect(addr, key)?;
-    send(&mut s, OPEN, 1, 0, format!("shell:{cmd}\0").as_bytes())?;
+    send(&mut *s, OPEN, 1, 0, format!("{what}\0").as_bytes())?;
     let mut out = Vec::new();
     loop {
-        let (c, a0, _, data) = take(&mut s)?;
+        let (c, a0, _, data) = match take(&mut *s) {
+            Ok(m) => m,
+            // tcpip restarts adbd, which ends the stream mid-way.
+            Err(_) if !out.is_empty() => break,
+            Err(e) => return Err(e),
+        };
         match c {
             WRTE => {
                 out.extend(data);
-                send(&mut s, OKAY, 1, a0, &[])?;
+                send(&mut *s, OKAY, 1, a0, &[])?;
             }
             CLSE => break,
             OKAY => {}

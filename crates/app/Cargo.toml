@@ -29,8 +29,14 @@ djsugar-control = { path = "../port/control" }
 djsugar-controllers = { path = "../port/controllers" }
 djsugar-spotify = { path = "../port/spotify" }
 serde_json = "1"
-# The adb key of the install helper's setup: RSA sums.
+# Silent updates' adb client and wireless debugging pairing: RSA sums, SPAKE2 on edwards25519, TLS 1.3.
 num-bigint = "0.4"
+curve25519-dalek = { version = "5.1", default-features = false, features = ["alloc"] }
+sha2 = "0.11"
+hkdf = "0.13"
+aes-gcm = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+rustls-rustcrypto = "=0.1.0-pre.0"
 sugar-decode = { path = "../decode" }
 sugar-analysis = { path = "../analysis" }
 sugar-net = { path = "../net" }
