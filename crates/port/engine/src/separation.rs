@@ -110,6 +110,8 @@ static PARTS: OnceLock<PathBuf> = OnceLock::new();
 pub const GPU_PART: &str = "htdemucs.tflite";
 /// HTDemucs compiled for the NPU.
 pub const NPU_PART: &str = "htdemucs.onnx";
+/// The m8w stems student compiled for the NPU: where its parts are on hand it makes the stems instead of HTDemucs.
+pub const M8W_PART: &str = "m8w.onnx";
 /// HTDemucs's core for ONNX Runtime on a desktop, the NPU export's fixed shapes (mix [1, 2, SEGMENT], mag
 /// [1, 4, 2048, 336]) in full floats for every provider: TensorRT and the QNN NPU halve it themselves.
 pub const DESKTOP_PART: &str = "htdemucs.onnx";
@@ -244,7 +246,7 @@ pub(crate) fn let_go_npu(idle: std::time::Duration) -> bool {
     let mut net = NET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(State::Ready(n)) = &*net else { return false };
     let since = USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).map(|t| t.elapsed());
-    if !matches!(n.core, Core::Npu(_)) || Arc::strong_count(n) > 1 || since.is_some_and(|s| s < idle) {
+    if !matches!(n.core, Core::Npu(_) | Core::M8w(_)) || Arc::strong_count(n) > 1 || since.is_some_and(|s| s < idle) {
         return false;
     }
     *net = None;
@@ -332,13 +334,15 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
                 djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
                 // Its 144 MB context does not fit beside the restorer's and Beat This!'s: idle ones go first.
                 crate::npu::make_room("HTDemucs");
-                let opened = crate::npu::open("HTDemucs", || djsugar_asr::npu::Part::open(&dir, NPU_PART));
+                let m8w = dir.join(M8W_PART).is_file();
+                let file = if m8w { M8W_PART } else { NPU_PART };
+                let opened = crate::npu::open("HTDemucs", || djsugar_asr::npu::Part::open(&dir, file));
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
                 // Only a full NPU sends the stems to the GPU; a restart is recovered from as HTDemucs opens.
                 if opened.as_ref().is_err_and(|e| crate::npu::full(e)) && !NPU_FULL.swap(true, Relaxed) {
                     crate::note("stems: the NPU has no room for HTDemucs, the GPU makes the stems from now on");
                 }
-                opened.map(|p| (Core::Npu(p), NPU_PART))
+                opened.map(|p| if m8w { (Core::M8w(p), M8W_PART) } else { (Core::Npu(p), NPU_PART) })
             }
             #[cfg(any(windows, target_os = "linux"))]
             Route::Ort => open_ort(&dir).map(|(p, file)| (Core::Ort(p), file)),
@@ -349,7 +353,7 @@ pub(crate) fn demucs() -> Option<Arc<Demucs>> {
             Ok((core, file)) => {
                 let ms = began.elapsed().as_millis();
                 let chip = core.chip();
-                crate::note(&format!("stems: HTDemucs on {chip}, loaded in {ms} ms"));
+                crate::note(&format!("stems: {file} on {chip}, loaded in {ms} ms"));
                 let on_disk = [dir.join(file), dir.join(file).with_extension("bin")];
                 let _loaded = crate::held::Loaded::new("HTDemucs", chip, crate::held::file_bytes(&on_disk));
                 state = State::Ready(Arc::new(Demucs { core, failed: false.into(), _loaded }));
@@ -392,6 +396,9 @@ enum Core {
     Gpu(djsugar_infer::litert::Gpu),
     #[cfg(target_os = "android")]
     Npu(djsugar_asr::npu::Part),
+    /// The m8w student on the NPU, its stems handed on as HTDemucs's waveform branch with a silent spectrum.
+    #[cfg(target_os = "android")]
+    M8w(djsugar_asr::npu::Part),
     #[cfg(any(windows, target_os = "linux"))]
     Ort(djsugar_infer::ortgpu::Part),
 }
@@ -433,6 +440,11 @@ impl Core {
             }
             #[cfg(target_os = "android")]
             Core::Npu(p) => p.run_named(&[("mix", &mix_shape, mix), ("mag", &mag_shape, spectrum)]),
+            #[cfg(target_os = "android")]
+            Core::M8w(p) => {
+                let wave = djsugar_separation::m8w::separate(&M8wNpu(p), [&mix[..n], &mix[n..]])?;
+                Ok(vec![vec![0.0; 16 * htdemucs::BINS * steps], wave])
+            }
             #[cfg(any(windows, target_os = "linux"))]
             Core::Ort(p) => p.run_named(&[("mix", &mix_shape, mix), ("mag", &mag_shape, spectrum)]),
         }
@@ -441,10 +453,10 @@ impl Core {
     /// The phone's part it was loaded from.
     #[cfg(target_os = "android")]
     fn part(&self) -> &'static str {
-        if matches!(self, Core::Gpu(_)) {
-            GPU_PART
-        } else {
-            NPU_PART
+        match self {
+            Core::Gpu(_) => GPU_PART,
+            Core::Npu(_) => NPU_PART,
+            Core::M8w(_) => M8W_PART,
         }
     }
 
@@ -454,10 +466,22 @@ impl Core {
             #[cfg(target_os = "android")]
             Core::Gpu(_) => Route::Gpu.name(),
             #[cfg(target_os = "android")]
-            Core::Npu(_) => Route::Npu.name(),
+            Core::Npu(_) | Core::M8w(_) => Route::Npu.name(),
             #[cfg(any(windows, target_os = "linux"))]
             Core::Ort(p) => p.provider().name(),
         }
+    }
+}
+
+/// The m8w student's network on the NPU.
+#[cfg(target_os = "android")]
+struct M8wNpu<'a>(&'a djsugar_asr::npu::Part);
+
+#[cfg(target_os = "android")]
+impl djsugar_separation::m8w::Masks for M8wNpu<'_> {
+    fn masks(&self, x: &[f32]) -> Result<Vec<f32>, String> {
+        use djsugar_separation::m8w::{FRAMES, WIDTH};
+        self.0.run_named(&[("x", &[1, FRAMES, WIDTH], x)])?.pop().ok_or_else(|| "no output".to_owned())
     }
 }
 

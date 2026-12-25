@@ -1,7 +1,8 @@
-//! Stem separation inside DJ Sugar, without Python: HTDemucs's transforms and chunking around its network, which
+//! Stem separation inside DJ Sugar, without Python: HTDemucs's and the m8w student's transforms and chunking around their networks, which
 //! runs on the device's NPU, GPU or CPU, and the resampling and transforms the engine's models share.
 
 pub mod htdemucs;
+pub mod m8w;
 pub mod resample;
 pub mod stft;
 
