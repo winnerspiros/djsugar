@@ -4,6 +4,9 @@
 use djsugar_engine::phrases::{Phrase, PhraseKind};
 use sugar_analysis::{Grid, Key};
 
+#[allow(dead_code, reason = "the policy reads it next")]
+mod lyrics;
+
 /// What the player's chip and the settings call this mode; one place so it can be renamed.
 pub const NAME: &str = "Flow";
 /// How much it shows off, 0 plain to 1 bold: weighs the bolder plans up and the chance taken on them.
