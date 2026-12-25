@@ -1,0 +1,348 @@
+//! Staying signed in to YouTube as an Android phone stays signed in to Google: the master token from Google's
+//! own page is kept sealed by the system, and the ANDROID client asks with access tokens renewed before they
+//! run out, off the UI thread. No token is ever written to the log.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sugar_net::gauth::{self, Access, Master};
+
+/// How long before an access token runs out a new one is asked for, in seconds.
+const EARLY: u64 = 300;
+
+static FILE: OnceLock<PathBuf> = OnceLock::new();
+static MASTER: Mutex<Option<Master>> = Mutex::new(None);
+static ACCESS: Mutex<Access> = Mutex::new(Access { token: String::new(), expires: 0 });
+static RENEWING: AtomicBool = AtomicBool::new(false);
+/// Set when Google stopped taking the master token; the hub tells the DJ once.
+static LOST: AtomicBool = AtomicBool::new(false);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Where the sealed sign-in is kept, read back off the UI thread; the YouTube client is told to ask for tokens.
+pub fn start(file: PathBuf) {
+    if FILE.set(file).is_err() {
+        return;
+    }
+    sugar_net::youtube::set_bearer_source(bearer);
+    std::thread::spawn(|| {
+        let Some(file) = FILE.get() else { return };
+        if let Some(m) = vault::open(file).as_deref().and_then(parse) {
+            crate::log::note("google: the lasting sign-in is kept");
+            *lock(&MASTER) = Some(m);
+        }
+    });
+}
+
+/// Whether a lasting sign-in is kept.
+pub fn kept() -> bool {
+    lock(&MASTER).is_some()
+}
+
+/// The sign-in page whose `oauth_token` cookie is traded for the master token.
+pub fn form() -> crate::signin::Form {
+    let (url, host, cookie) = gauth::SIGN_IN;
+    crate::signin::Form { url, host, cookie, wide: false }
+}
+
+/// Trades the page's cookies for the lasting sign-in and keeps it; the account's address, or why not.
+/// Blocks on the network: never called on the UI thread.
+pub fn sign_in(cookies: &str) -> Result<String, String> {
+    let token = gauth::oauth_token(cookies).ok_or("Google's page left no sign-in")?;
+    let id = gauth::android_id(seed());
+    let m = gauth::master(token, &id).map_err(|e| e.to_string())?;
+    let a = gauth::access(&m, gauth::YOUTUBE, now()).map_err(|e| e.to_string())?;
+    if let Some(file) = FILE.get()
+        && !vault::seal(file, &text(&m))
+    {
+        crate::log::note("google: the lasting sign-in could not be kept, it lasts until the app closes");
+    }
+    let email = m.email.clone();
+    *lock(&ACCESS) = a;
+    *lock(&MASTER) = Some(m);
+    LOST.store(false, Ordering::Release);
+    crate::log::note("google: signed in to stay");
+    Ok(email)
+}
+
+/// Forgets the lasting sign-in, here and in the system's keeping.
+pub fn sign_out() {
+    *lock(&MASTER) = None;
+    *lock(&ACCESS) = Access::default();
+    if let Some(file) = FILE.get() {
+        vault::forget(file);
+    }
+}
+
+/// Whether Google stopped taking the sign-in since last asked; true once.
+pub fn lost() -> bool {
+    LOST.swap(false, Ordering::AcqRel)
+}
+
+/// The access token the ANDROID client asks with: a fresh one is kept, one about to run out is renewed in the
+/// background, and only one gone stale is asked for here, on the network thread that wants it.
+fn bearer() -> Option<String> {
+    let t = now();
+    {
+        let a = lock(&ACCESS);
+        if a.fresh(t + EARLY) {
+            return Some(a.token.clone());
+        }
+        if a.fresh(t) {
+            if !RENEWING.swap(true, Ordering::AcqRel) {
+                std::thread::spawn(|| {
+                    renew();
+                    RENEWING.store(false, Ordering::Release);
+                });
+            }
+            return Some(a.token.clone());
+        }
+    }
+    renew();
+    let a = lock(&ACCESS);
+    a.fresh(t).then(|| a.token.clone())
+}
+
+fn renew() {
+    let Some(m) = lock(&MASTER).clone() else { return };
+    match gauth::access(&m, gauth::YOUTUBE, now()) {
+        Ok(a) => *lock(&ACCESS) = a,
+        Err(sugar_net::Error::Refused(why)) if revoked(&why) => {
+            crate::log::note("google: the lasting sign-in was turned down, the cookies serve again");
+            sign_out();
+            LOST.store(true, Ordering::Release);
+        }
+        Err(e) => crate::log::note(&format!("google: no access token this time ({e})")),
+    }
+}
+
+/// Whether Google's refusal means the master token is gone for good.
+fn revoked(why: &str) -> bool {
+    ["BadAuthentication", "NeedsBrowser", "DeviceManagementRequiredOrSyncDisabled"].iter().any(|w| why.contains(w))
+}
+
+fn seed() -> u64 {
+    let n = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    (n as u64) ^ u64::from(std::process::id()).rotate_left(32)
+}
+
+/// The kept text: address, device ID and token, a line each.
+fn text(m: &Master) -> String {
+    format!("{}\n{}\n{}", m.email, m.android_id, m.token)
+}
+
+fn parse(text: &str) -> Option<Master> {
+    let mut l = text.lines();
+    let (email, android_id, token) = (l.next()?, l.next()?, l.next()?);
+    (token.starts_with("aas_et/") && android_id.len() == 16).then(|| Master {
+        email: email.to_owned(),
+        token: token.to_owned(),
+        android_id: android_id.to_owned(),
+    })
+}
+
+/// A file only the user may read.
+fn write_private(file: &Path, bytes: &[u8]) -> bool {
+    let ok = std::fs::write(file, bytes).is_ok();
+    #[cfg(unix)]
+    if ok {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+    }
+    ok
+}
+
+/// The system's keeping: Windows seals the file with the user's DPAPI key.
+#[cfg(windows)]
+mod vault {
+    use std::path::Path;
+
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
+    use windows::core::PCWSTR;
+
+    #[allow(unsafe_code, reason = "DPAPI takes and hands back raw blobs; the one it allocates is freed here")]
+    fn run(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+        let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(data.len()).ok()?, pbData: data.as_ptr().cast_mut() };
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        let r = unsafe {
+            if seal {
+                CryptProtectData(&input, PCWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            } else {
+                CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+            }
+        };
+        r.ok()?;
+        let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
+        unsafe {
+            let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
+        }
+        Some(bytes)
+    }
+
+    pub fn seal(file: &Path, text: &str) -> bool {
+        run(text.as_bytes(), true).is_some_and(|b| super::write_private(file, &b))
+    }
+
+    pub fn open(file: &Path) -> Option<String> {
+        String::from_utf8(run(&std::fs::read(file).ok()?, false)?).ok()
+    }
+
+    pub fn forget(file: &Path) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The system's keeping: the Keychain on a Mac, the Secret Service on Linux, through their own command-line
+/// tools, the secret going in on standard input and never on the command line. A 0600 file where neither is.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod vault {
+    use std::io::Write;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    /// What the secret is kept under.
+    const NAME: &str = "app.djsugar.google";
+
+    fn put(text: &str) -> bool {
+        let (tool, args, input): (&str, Vec<&str>, String) = if cfg!(target_os = "macos") {
+            // `security -i` reads its commands from standard input; hex keeps the secret free of quoting.
+            let hex: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+            ("security", vec!["-i"], format!("add-generic-password -U -a google -s {NAME} -X {hex}\n"))
+        } else {
+            let args = vec!["store", "--label=DJ Sugar Google sign-in", "service", NAME, "account", "google"];
+            ("secret-tool", args, text.to_owned())
+        };
+        let Ok(mut child) = Command::new(tool).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).spawn() else {
+            return false;
+        };
+        let wrote = child.stdin.take().is_some_and(|mut s| s.write_all(input.as_bytes()).is_ok());
+        child.wait().is_ok_and(|s| s.success()) && wrote
+    }
+
+    fn get() -> Option<String> {
+        let out = if cfg!(target_os = "macos") {
+            Command::new("security").args(["find-generic-password", "-a", "google", "-s", NAME, "-w"]).output()
+        } else {
+            Command::new("secret-tool").args(["lookup", "service", NAME, "account", "google"]).output()
+        };
+        let out = out.ok().filter(|o| o.status.success())?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let text = text.trim_end_matches('\n');
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    /// The file only says the secret is in the system's keeping, or holds it where there is none.
+    pub fn seal(file: &Path, text: &str) -> bool {
+        if put(text) {
+            return super::write_private(file, b"kept");
+        }
+        super::write_private(file, text.as_bytes())
+    }
+
+    pub fn open(file: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(file).ok()?;
+        if text == "kept" { get() } else { Some(text) }
+    }
+
+    pub fn forget(file: &Path) {
+        if std::fs::read(file).is_ok_and(|t| t == b"kept") {
+            let _ = if cfg!(target_os = "macos") {
+                Command::new("security").args(["delete-generic-password", "-a", "google", "-s", NAME]).output()
+            } else {
+                Command::new("secret-tool").args(["clear", "service", NAME, "account", "google"]).output()
+            };
+        }
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The system's keeping: on Android the file is sealed with a key the Keystore holds and never lets out.
+#[cfg(target_os = "android")]
+mod vault {
+    use std::path::Path;
+
+    use jni::objects::{JObject, JString, JValue};
+    use jni::{JavaVM, jni_sig, jni_str};
+
+    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers, valid for the process's life")]
+    fn call(seal: bool, text: &str) -> Option<String> {
+        let app = crate::android::app()?;
+        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        vm.attach_current_thread(|env| -> jni::errors::Result<String> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            let arg = env.new_string(text)?;
+            let args = [JValue::Object(&arg)];
+            let r = if seal {
+                env.call_method(&activity, jni_str!("seal"), jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"), &args)
+            } else {
+                env.call_method(
+                    &activity,
+                    jni_str!("unseal"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                    &args,
+                )
+            };
+            let r = r.and_then(|t| t.l()).and_then(|t| env.cast_local::<JString>(t)?.try_to_string(env));
+            if r.is_err() {
+                env.exception_clear();
+            }
+            r
+        })
+        .ok()
+        .filter(|s| !s.is_empty())
+    }
+
+    pub fn seal(file: &Path, text: &str) -> bool {
+        call(true, text).is_some_and(|s| super::write_private(file, s.as_bytes()))
+    }
+
+    pub fn open(file: &Path) -> Option<String> {
+        call(false, &std::fs::read_to_string(file).ok()?)
+    }
+
+    pub fn forget(file: &Path) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// An iPhone keeps the app's files encrypted while locked and to the app alone.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "android")))]
+mod vault {
+    use std::path::Path;
+
+    pub fn seal(file: &Path, text: &str) -> bool {
+        super::write_private(file, text.as_bytes())
+    }
+
+    pub fn open(file: &Path) -> Option<String> {
+        std::fs::read_to_string(file).ok()
+    }
+
+    pub fn forget(file: &Path) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_kept_text_reads_back_and_refusals_are_told_apart() {
+        let m = Master { email: "a@b.c".into(), token: "aas_et/xyz".into(), android_id: gauth::android_id(7) };
+        assert_eq!(parse(&text(&m)), Some(m));
+        assert_eq!(parse("a\nb\nc"), None);
+        assert!(revoked("Google sign-in: BadAuthentication") && !revoked("Google sign-in: ServiceUnavailable"));
+    }
+}

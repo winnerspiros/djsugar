@@ -962,6 +962,8 @@ pub enum Reply {
     Page(Page, bool, u64),
     /// A sign-in ended: the account's name, or why not; then the count of sign-outs it was started in.
     Account(Service, std::result::Result<String, String>, u64),
+    /// The lasting Google sign-in: the account's address, or why not.
+    Stayed(std::result::Result<String, String>),
     /// The YouTube account's channels.
     Channels(Vec<Channel>, u64),
     Progress(String, f32),
@@ -1186,6 +1188,7 @@ impl Hub {
             tx,
             rx,
         };
+        crate::google::start(hub.cache.with_file_name("google_account"));
         hub.clients.youtube.prewarm();
         hub.ask_channels();
         hub.better_kept();
@@ -1363,6 +1366,27 @@ impl Hub {
         });
     }
 
+    /// Opens Google's own sign-in page once more, so YouTube stays signed in as on an Android phone; closing it
+    /// keeps the cookie sign-in alone.
+    fn stay_signed_in(&mut self) {
+        let c = self.clients.clone();
+        let _ = std::fs::remove_file(&c.answer);
+        if !crate::signin::open(crate::google::form(), &c.answer) {
+            return;
+        }
+        self.signing = Some(Service::YouTube);
+        self.status = "To stay signed in, sign in to Google once more, or close the page".into();
+        self.stop = Arc::default();
+        let (stop, tx) = (self.stop.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let r = match crate::signin::wait(&c.answer, &stop) {
+                Some(cookies) if !cookies.trim().is_empty() => crate::google::sign_in(&cookies),
+                _ => Err("cancelled".to_owned()),
+            };
+            let _ = tx.send(Reply::Stayed(r));
+        });
+    }
+
     pub fn sign_out(&mut self) {
         let sv = self.service;
         if self.signing == Some(sv) {
@@ -1372,6 +1396,7 @@ impl Hub {
             Service::Spotify => djsugar_spotify::logout(&self.clients.spotify),
             Service::YouTube => {
                 self.clients.ytmusic.sign_out();
+                crate::google::sign_out();
                 self.channels.clear();
             }
             Service::SoundCloud => {
@@ -2559,6 +2584,9 @@ impl Hub {
     /// Replies since the last frame; finished downloads come back as (file, title, artist, deck, service).
     pub fn poll(&mut self) -> Vec<(PathBuf, String, String, usize, &'static str)> {
         let mut ready = Vec::new();
+        if crate::google::lost() {
+            self.status = "Google ended the lasting sign-in; the YouTube sign-in serves. Sign in again to stay".into();
+        }
         while let Ok(r) = self.rx.try_recv() {
             match r {
                 Reply::Page(_, _, era) if era != self.era => {}
@@ -2592,6 +2620,9 @@ impl Hub {
                                 self.status = String::new();
                                 self.show(crate::spotify::LIKED);
                             }
+                            if fresh && sv == Service::YouTube && crate::signin::HERE && !crate::google::kept() {
+                                self.stay_signed_in();
+                            }
                         }
                         Err(why) if why == "cancelled" => {
                             crate::log::note(&format!("{}: sign-in given up", sv.name().to_lowercase()));
@@ -2602,6 +2633,19 @@ impl Hub {
                             self.status = "Sign-in did not finish. Try again".into();
                         }
                     }
+                }
+                Reply::Stayed(r) => {
+                    if self.signing == Some(Service::YouTube) {
+                        self.signing = None;
+                    }
+                    self.status = match r {
+                        Ok(_) => "Signed in to stay: YouTube keeps you signed in".into(),
+                        Err(why) if why == "cancelled" => String::new(),
+                        Err(why) => {
+                            crate::log::note(&format!("google: the lasting sign-in did not finish: {why}"));
+                            "Staying signed in did not work; the YouTube sign-in still serves".into()
+                        }
+                    };
                 }
                 Reply::Channels(all, signs) => {
                     if signs == self.signs {

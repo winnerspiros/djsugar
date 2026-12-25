@@ -1,7 +1,6 @@
-//! A Google account signed in the way an Android phone keeps it: the sign-in page leaves a one-time
-//! `oauth_token` cookie, which is traded once for a lasting master token, and that is traded for an hour's
-//! access token for one scope whenever one runs out. No password passes through here: the user signs in on
-//! Google's own page. The flow is the one microG implements (Apache-2.0); this is our own code of it.
+//! A Google account signed in as an Android phone keeps it: the sign-in page's one-time `oauth_token` cookie is
+//! traded once for a lasting master token, and that for an hour's access token per scope. No password passes
+//! through here; the user signs in on Google's own page. The flow is microG's (Apache-2.0), in our own code.
 
 use std::collections::HashMap;
 

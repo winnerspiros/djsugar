@@ -205,6 +205,15 @@ public class Stage extends NativeActivity {
     }
 
     /** One request to the token minting web view, which lives in a process of its own (see {@link Mint}). */
+    /** The lasting Google sign-in, sealed with a Keystore key that never leaves it; empty when it cannot be. */
+    public String seal(String text) {
+        return Vault.seal(text);
+    }
+
+    public String unseal(String text) {
+        return Vault.open(text);
+    }
+
     public String mint(int code, String a, String b, String c) throws Exception {
         return Mint.call(this, code, a, b, c);
     }
