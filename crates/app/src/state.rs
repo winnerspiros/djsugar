@@ -236,6 +236,10 @@ pub enum Target {
     /// Shows the menu's track's artist's tracks, or its folder's.
     MenuArtist,
     MenuFolder,
+    /// The track menu's lyrics fixes: 0 wrong lyrics, 1 retime, 2 earlier, 3 later.
+    MenuLyrics(u8),
+    /// The track menu's "Wrong song": a streamed song's file is dropped and fetched again by its ID.
+    MenuWrongSong,
     /// The settings page's body, dragged to scroll.
     PrefsScroll,
     /// A settings switch, or a choice's menu.
@@ -2499,6 +2503,25 @@ impl State {
         }
         self.decks[d].loaded = Some(l);
         self.set_auto_gain(d, true);
+    }
+
+    /// Looks again for the lyrics of the file at `p` on every deck that holds it, after a fix from the track menu.
+    fn relook_lyrics(&self, p: &std::sync::Arc<std::path::Path>) {
+        let ears =
+            (self.settings.on(crate::settings::Opt::LyricsOnline), self.settings.on(crate::settings::Opt::LyricsByEar));
+        for (d, deck) in self.decks.iter().enumerate() {
+            let Some(l) = deck.loaded.as_ref().filter(|l| matches!(&l.entry.source, Source::File(q) if q == p)) else {
+                continue;
+            };
+            let (entry, secs, tx, p) =
+                (l.entry.clone(), l.frames as f64 / f64::from(l.rate.max(1)), self.jobs.0.clone(), p.clone());
+            std::thread::spawn(move || {
+                let kept = crate::lyrics::find(&p, &entry.artist, &entry.title, secs, false);
+                let lines = kept.lines.clone();
+                let _ = tx.send((Job::Lyrics(d, p.clone(), kept), None));
+                words(d, &p, &entry, secs, lines, ears, &tx);
+            });
+        }
     }
 
     /// With Save songs to device off, a streamed song's file is deleted once another takes deck `d`, unless the
@@ -8871,6 +8894,27 @@ impl State {
                     self.shelf = Shelf::Tracks;
                     self.view = View::Lib;
                     self.search(q);
+                }
+            }
+            Target::MenuLyrics(n) => {
+                if let Some(i) = self.track_menu.take()
+                    && let Source::File(p) = self.entries[i as usize].source.clone()
+                {
+                    match n {
+                        0 => crate::lyrics::refuse(&p),
+                        1 => crate::lyrics::retime(&p),
+                        _ => crate::lyrics::nudge(&p, if n == 2 { -0.25 } else { 0.25 }),
+                    }
+                    self.relook_lyrics(&p);
+                }
+            }
+            Target::MenuWrongSong => {
+                if let Some(i) = self.track_menu.take()
+                    && let Source::File(p) = self.entries[i as usize].source.clone()
+                {
+                    let entry = self.entries[i as usize].clone();
+                    let d = self.listen_deck();
+                    self.refetch_wrong(d, &p, &entry, "marked wrong by the DJ");
                 }
             }
             Target::MenuAnalyze => {

@@ -882,8 +882,13 @@ pub fn find_named(
         let _ = std::fs::remove_file(&lrc);
         None
     });
+    if let Some(text) = kept.as_deref().filter(|t| marked(t, EDITED)) {
+        return (Lyrics::parse(text), None);
+    }
+    // Matched to a song of another length (more than 2 s off), they are looked for again.
+    let off = kept.as_deref().and_then(stamped_length).is_some_and(|l| seconds > 0.0 && (l - seconds).abs() > 2.0);
     // Words this app wrote down by ear give way to a person's, once those are found with times.
-    let ours = kept.as_deref().is_some_and(lrc::is_auto);
+    let ours = off || kept.as_deref().is_some_and(lrc::is_auto);
     if !online || (timed(kept.as_deref()) && !ours) {
         // Kept from a site, which may spell the song wrong: the video's own captions, written by a person, take
         // over once found. Asked once a video: the mark says it was.
@@ -921,7 +926,7 @@ pub fn find_named(
             (false, true) => format!("{EXACT}\n"),
             _ => String::new(),
         };
-        let _ = std::fs::write(&lrc, format!("{mark}{text}"));
+        write_whole(&lrc, &format!("{mark}{}\n{text}", song_stamp(artist, title, seconds)));
         return (Lyrics::parse(text), found.song);
     }
     // Untimed words kept from before that read as no song (a video's credits) are not shown, nor kept.
@@ -1036,11 +1041,87 @@ pub fn save_timed(on: bool) {
     SAVE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Writes timed lyrics, marked checked so they are not heard again, when they are to be saved.
-fn keep_timed(lrc: &std::path::Path, text: &str) {
-    if SAVE.load(std::sync::atomic::Ordering::Relaxed) {
-        let _ = std::fs::write(lrc, format!("{CHECKED}\n{text}"));
+/// The aligner's version stamped on what it timed: raised when it times better, so older files are timed again.
+const ALIGNER: &str = "[re:DJ Sugar aligner qwen3-forced v1]";
+const ALIGNER_TAG: &str = "[re:DJ Sugar aligner ";
+/// What the song was matched as when its lyrics were found: `[re:DJ Sugar song <seconds>|<artist>|<title>]`.
+const SONG_TAG: &str = "[re:DJ Sugar song ";
+/// Lyrics the DJ fixed by hand: nothing found or heard later writes over them.
+const EDITED: &str = "[re:DJ Sugar edited]";
+
+fn marked(text: &str, mark: &str) -> bool {
+    text.lines().take(20).any(|l| l.trim().starts_with(mark))
+}
+
+/// The song stamp's length, when the text has one.
+fn stamped_length(text: &str) -> Option<f64> {
+    let l = text.lines().take(20).find_map(|l| l.trim().strip_prefix(SONG_TAG))?;
+    l.split('|').next()?.trim().parse().ok()
+}
+
+fn song_stamp(artist: &str, title: &str, seconds: f64) -> String {
+    let clean = |s: &str| s.replace(['|', ']', '\n'], " ");
+    format!("{SONG_TAG}{seconds:.1}|{}|{}]", clean(artist), clean(title))
+}
+
+/// Written whole or not at all: to a file beside it, then put in its place.
+fn write_whole(lrc: &std::path::Path, text: &str) {
+    let tmp = lrc.with_extension("lrc.part");
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, lrc).is_err() {
+        let _ = std::fs::remove_file(tmp);
     }
+}
+
+/// Writes timed lyrics, marked checked by this aligner, when they are to be saved and the DJ has not fixed them.
+fn keep_timed(lrc: &std::path::Path, text: &str) {
+    let edited = std::fs::read_to_string(lrc).is_ok_and(|t| marked(&t, EDITED));
+    if SAVE.load(std::sync::atomic::Ordering::Relaxed) && !edited {
+        let body: String = text
+            .lines()
+            .filter(|l| l.trim() != CHECKED && !l.trim().starts_with(ALIGNER_TAG))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        write_whole(lrc, &format!("{CHECKED}\n{ALIGNER}\n{body}"));
+    }
+}
+
+/// The song menu's "Wrong lyrics": what is kept is refused, so another result is looked for.
+pub fn refuse(path: &std::path::Path) {
+    let lrc = path.with_extension("lrc");
+    if let Ok(kept) = std::fs::read_to_string(&lrc) {
+        let _ = std::fs::write(path.with_extension(REFUSED), kept);
+    }
+    let _ = std::fs::remove_file(lrc);
+}
+
+/// The song menu's "Retime lyrics": the marks that keep the times are dropped, so they are heard again.
+pub fn retime(path: &std::path::Path) {
+    let lrc = path.with_extension("lrc");
+    let Ok(kept) = std::fs::read_to_string(&lrc) else { return };
+    let keep = |l: &&str| ![CHECKED, EDITED].contains(&l.trim()) && !l.trim().starts_with(ALIGNER_TAG);
+    write_whole(&lrc, &kept.lines().filter(keep).map(|l| format!("{l}\n")).collect::<String>());
+}
+
+/// The song menu's lyrics nudge: every time moved by `by` seconds and the file marked as the DJ's own.
+pub fn nudge(path: &std::path::Path, by: f64) {
+    let lrc = path.with_extension("lrc");
+    let Ok(kept) = std::fs::read_to_string(&lrc) else { return };
+    let Some(mut lines) = lrc::parse(&kept).filter(|l| l.iter().any(|l| l.start.is_some())) else { return };
+    let moved = |t: f64| (t + by).max(0.0);
+    for l in &mut lines {
+        l.start = l.start.map(moved);
+        l.end = l.end.map(moved);
+        for w in &mut l.words {
+            w.start = moved(w.start);
+        }
+    }
+    let marks: String = kept
+        .lines()
+        .take(20)
+        .filter(|l| l.trim().starts_with("[re:") && l.trim() != EDITED)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    write_whole(&lrc, &format!("{EDITED}\n{marks}{}", lrc::to_lrc(&lines)));
 }
 
 /// Lets go of the song lined up next unless it is the one with YouTube `id`: the line changed. Its listening stops.
@@ -1182,7 +1263,8 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
 /// or put there by hand. What this app heard itself, it need not check.
 pub fn unchecked(path: &std::path::Path) -> bool {
     std::fs::read_to_string(path.with_extension("lrc")).is_ok_and(|kept| {
-        timed(Some(&kept)) && !lrc::is_auto(&kept) && !kept.lines().take(20).any(|l| l.trim() == CHECKED)
+        let stale = !marked(&kept, ALIGNER) && SAVE.load(std::sync::atomic::Ordering::Relaxed);
+        timed(Some(&kept)) && !marked(&kept, EDITED) && (stale || !lrc::is_auto(&kept) && !marked(&kept, CHECKED))
     })
 }
 
@@ -1291,6 +1373,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_nudged_file_is_the_djs_and_stays_timed_by_word() {
+        let dir = std::env::temp_dir().join(format!("djsugar-nudge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("song.m4a");
+        let lrc = song.with_extension("lrc");
+        std::fs::write(&lrc, format!("{CHECKED}\n[00:10.00]<00:10.00>one <00:11.00>two<00:12.00>\n")).unwrap();
+        nudge(&song, 0.5);
+        let kept = std::fs::read_to_string(&lrc).unwrap();
+        assert!(marked(&kept, EDITED) && kept.contains("[00:10.50]<00:10.50>one <00:11.50>two<00:12.50>"), "{kept}");
+        keep_timed(&lrc, "[00:01.00]other");
+        assert!(std::fs::read_to_string(&lrc).unwrap().contains("one"), "the aligner leaves the DJ's file alone");
+        assert!(!unchecked(&song));
+        retime(&song);
+        assert!(unchecked(&song), "retimed, it is heard again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn credits_kept_timed_are_dropped_and_asked_for_again() {

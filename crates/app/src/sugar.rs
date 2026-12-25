@@ -2578,6 +2578,17 @@ fn track_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         if !e.folder.is_empty() {
             lines.push(Line::item("Go to Folder", Target::MenuFolder));
         }
+        if let crate::library::Source::File(f) = &e.source {
+            let streamed = f.parent().is_some_and(|d| d.ends_with("youtube_cache"));
+            lines.extend([
+                Line::Rule,
+                Line::item("Wrong song", Target::MenuWrongSong).enabled(streamed),
+                Line::item("Wrong lyrics", Target::MenuLyrics(0)),
+                Line::item("Retime lyrics", Target::MenuLyrics(1)),
+                Line::item("Lyrics 0.25 s earlier", Target::MenuLyrics(2)),
+                Line::item("Lyrics 0.25 s later", Target::MenuLyrics(3)),
+            ]);
+        }
         if held > 0 {
             lines.push(Line::sub("Show in playlist", 2));
         }
