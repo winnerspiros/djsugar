@@ -170,6 +170,26 @@ pub enum Early {
 }
 
 impl Early {
+    /// Blade's GPU, when that is what was asked for early.
+    #[cfg(feature = "blade")]
+    fn blade(self) -> Option<blade::Early> {
+        match self {
+            Self::Blade(e) => Some(*e),
+            #[cfg(feature = "wgpu")]
+            Self::Wgpu(..) => None,
+        }
+    }
+
+    /// wgpu's GPU, when that is what was asked for early.
+    #[cfg(feature = "wgpu")]
+    fn wgpu(self) -> Option<render::Early> {
+        match self {
+            Self::Wgpu(e, _) => Some(e),
+            #[cfg(feature = "blade")]
+            Self::Blade(_) => None,
+        }
+    }
+
     /// The GPU of the first way `backend` is drawn.
     pub fn new(backend: Backend) -> Result<Self, RendererError> {
         match ways(backend)[0] {
@@ -281,11 +301,7 @@ impl<'w> Renderer<'w> {
         match way {
             #[cfg(feature = "blade")]
             Way::Blade => {
-                let early = early.and_then(|e| match e {
-                    Early::Blade(e) => Some(*e),
-                    #[cfg(feature = "wgpu")]
-                    Early::Wgpu(..) => None,
-                });
+                let early = early.and_then(Early::blade);
                 let mut r = blade::Renderer::new(window, width, height, kept, early).map_err(RendererError::Blade)?;
                 if vsync != Vsync::Auto {
                     r.set_display_sync(display_sync(vsync));
@@ -294,11 +310,7 @@ impl<'w> Renderer<'w> {
             }
             #[cfg(feature = "wgpu")]
             Way::Wgpu(b) => {
-                let early = early.and_then(|e| match e {
-                    Early::Wgpu(e, _) => Some(e),
-                    #[cfg(feature = "blade")]
-                    Early::Blade(_) => None,
-                });
+                let early = early.and_then(Early::wgpu);
                 let r = render::Renderer::new(window, width, height, kept, early, b, present_mode(vsync))
                     .map_err(RendererError::Wgpu)?;
                 Ok(Inner::Wgpu(Box::new(r)))
@@ -326,12 +338,11 @@ impl<'w> Renderer<'w> {
     /// Lets go of the window, which the system takes back while the app is hidden. Blade keeps the GPU and all
     /// made with it for the window given back; wgpu's surface cannot outlive its window, so it is let go.
     pub fn lose_window(self) -> Option<Self> {
-        let Self { inner, vsync, about } = self;
-        match inner {
+        match self.inner {
             #[cfg(feature = "blade")]
             Inner::Blade(mut r) => {
                 r.lose_window();
-                Some(Self { inner: Inner::Blade(r), vsync, about })
+                Some(Self { inner: Inner::Blade(r), vsync: self.vsync, about: self.about })
             }
             #[cfg(feature = "wgpu")]
             Inner::Wgpu(_) => None,
@@ -350,7 +361,7 @@ impl<'w> Renderer<'w> {
             Inner::Blade(r) => r.take_window(window, width, height).map_err(RendererError::Blade),
             #[cfg(feature = "wgpu")]
             Inner::Wgpu(_) => {
-                drop(window);
+                drop((window, width, height));
                 Err(RendererError::Window)
             }
         }

@@ -138,8 +138,10 @@ pub(crate) fn open<F: FnMut(&mut [f32]) + Send + 'static>(
     lost: Option<Arc<AtomicBool>>,
     handed: &Arc<Mutex<Option<F>>>,
 ) -> Result<Stream, String> {
-    let cpal::platform::DeviceInner::Wasapi(d) = device.as_inner() else {
-        return Err("not a WASAPI device".into());
+    let d = match device.as_inner() {
+        cpal::platform::DeviceInner::Wasapi(d) => d,
+        #[cfg(feature = "asio")]
+        _ => return Err("not a WASAPI device".into()),
     };
     let imm = d.immdevice().ok_or("the device is gone")?;
     let (channels, rate) = (config.channels(), config.sample_rate());
