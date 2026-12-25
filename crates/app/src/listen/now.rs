@@ -355,6 +355,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     if !sheet {
         seg.push((Mark::Queue, s.listen.queue, pal.lit, Target::ListenQueue));
     }
+    seg.push((Mark::Related, s.listen.online.alike.open, pal.lit, Target::ListenAlike));
     let sw = pill.w / seg.len() as f32;
     for (n, (m, lit, colour, t)) in seg.into_iter().enumerate() {
         let b = Rect::new(pill.x + n as f32 * sw, pill.y, sw, pill.h);
@@ -1424,7 +1425,10 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     }
     let on = s.telemetry.decks[d].playing;
     let held = s.pressed(Target::Overview(d));
-    let awake = !on || held || s.listen.film_woke.is_some_and(|t| t.elapsed() < super::FILM_AWAKE);
+    let awake = !on
+        || held
+        || s.listen.online.alike.open
+        || s.listen.film_woke.is_some_and(|t| t.elapsed() < super::FILM_AWAKE);
     let a = s.listen.springs.from(key(K_FILM, 1), 0.0, if awake { 1.0 } else { 0.0 }, GLIDE, 0.001);
     // Folded away, the words sung still lie over the picture's foot, rising above the controls while they show.
     // Lines at the foot only when chosen: by default the video plays bare.
@@ -1445,8 +1449,8 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let foot = win.y + win.h;
     p.gradient(win.x, foot - 240.0, win.w, 240.0, 0.0, fade(BLACK, 0), fade(BLACK, (0xb0 as f32 * a) as u32), 0.0, 0);
     let top = win.y + 28.0;
-    p.text_in(x, top + 22.0, w - 110.0, Style::new(19.0, Weight::Bold, dim(TEXT, a)), &title);
-    p.text_in(x, top + 44.0, w - 110.0, Style::new(14.0, Weight::Semibold, dim(SOFT, a)), &artist);
+    p.text_in(x, top + 22.0, w - 150.0, Style::new(19.0, Weight::Bold, dim(TEXT, a)), &title);
+    p.text_in(x, top + 44.0, w - 150.0, Style::new(14.0, Weight::Semibold, dim(SOFT, a)), &artist);
     let c = (x + w - 20.0, top + 16.0);
     // The words in full over the picture, or folded back to the lines at its foot.
     if !l.lyrics.lines.is_empty() {
@@ -1462,6 +1466,14 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
         if a > 0.5 {
             touch(s, Rect::new(m.0 - 24.0, m.1 - 24.0, 48.0, 48.0), Target::ListenWords);
         }
+    }
+    // The related songs, beside the picture as it makes room for them.
+    let m = (c.0 - if l.lyrics.lines.is_empty() { 48.0 } else { 96.0 }, c.1);
+    let lit = s.listen.online.alike.open;
+    glass::film(p, Rect::new(m.0 - 18.0, m.1 - 18.0, 36.0, 36.0), 18.0, if lit { 0x30 } else { 0x14 }, a);
+    mark(p, Mark::Related, m, 7.5, dim(if lit { pal.lit } else { WHITE }, a));
+    if a > 0.5 {
+        touch(s, Rect::new(m.0 - 24.0, m.1 - 24.0, 48.0, 48.0), Target::ListenAlike);
     }
     glass::film(p, Rect::new(c.0 - 18.0, c.1 - 18.0, 36.0, 36.0), 18.0, 0x14, a);
     mark(p, Mark::Shrink, c, 7.5, dim(WHITE, a));

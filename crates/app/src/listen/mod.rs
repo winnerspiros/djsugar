@@ -2,6 +2,7 @@
 //! the library, songs found online and the lists lie under a bar of glass; the song playing is a strip above it
 //! that opens into a page coloured by its cover. On its side, the song playing stays on the left.
 
+pub(crate) mod alike;
 pub(crate) mod browse;
 pub(crate) mod glass;
 mod history;
@@ -64,6 +65,7 @@ const K_WHO: u32 = 14;
 const K_WORDS: u32 = 15;
 const K_HISTORY: u32 = 16;
 const K_FILM: u32 = 17;
+const K_ALIKE: u32 = 18;
 /// How long the full-screen video's controls stay after a touch.
 pub const FILM_AWAKE: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long full screen waits for a video that stopped showing (a sharper one taking over, the song changing)
@@ -79,6 +81,8 @@ pub const SCROLL_LISTS: usize = 4;
 /// The library's place, which the DJ's library keeps: this only carries a fling of it.
 pub const SCROLL_LIBRARY: usize = 5;
 pub const SCROLL_HISTORY: usize = 6;
+/// The related songs beside the song playing.
+pub const SCROLL_ALIKE: usize = 7;
 /// How far a page of the player (Home, History) is pulled past its top to look again.
 pub const PULL_TO_REFRESH: f32 = 56.0;
 
@@ -86,9 +90,9 @@ pub const PULL_TO_REFRESH: f32 = 56.0;
 #[derive(Debug)]
 pub struct Player {
     springs: Springs,
-    pub scroll: [Scroll; 7],
+    pub scroll: [Scroll; 8],
     /// Where each of those lists was last drawn, for the wheel.
-    pub areas: [Rect; 7],
+    pub areas: [Rect; 8],
     /// The song playing has its page open over the rest.
     pub open: bool,
     /// What plays next is open.
@@ -257,8 +261,8 @@ impl Default for Player {
     fn default() -> Self {
         Self {
             springs: Springs::default(),
-            scroll: [Scroll::default(); 7],
-            areas: [Rect::default(); 7],
+            scroll: [Scroll::default(); 8],
+            areas: [Rect::default(); 8],
             open: false,
             queue: false,
             pull: 0.0,
@@ -843,9 +847,18 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         });
     }
     if whole {
-        s.listen.film_spot = Some(window);
+        // The related songs open beside the picture, which gives them room and goes on playing.
+        let k = s.listen.springs.unit(key(K_ALIKE, 0), if s.listen.online.alike.open { 1.0 } else { 0.0 }, GLIDE);
+        let (shown, panel) = film_split(window, k);
+        s.listen.film_spot = Some(shown);
         // Nothing under it is drawn or moved: only the video, its controls and the words.
-        now::screen(p, s, window, live, pal, 1.0);
+        p.rect(window.x, window.y, window.w, window.h, 0.0, fade(BLACK, 0xff));
+        now::screen(p, s, shown, live, pal, 1.0);
+        if k > 0.001 {
+            p.layer();
+            alike::panel(p, s, panel, pal, k, window.w > window.h);
+            song_menu(p, s, window);
+        }
         s.listen.smooth = live.is_some_and(|d| s.telemetry.decks[d].playing) && s.listen_words;
         return;
     }
@@ -853,6 +866,21 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     if film > 0.001 {
         p.layer();
         now::screen(p, s, window, live, pal, film);
+    }
+}
+
+/// The full-screen picture and the related songs' panel, `k` of the way open: on its side the panel takes a
+/// column at the right, upright the lower part, and the picture the rest.
+fn film_split(win: Rect, k: f32) -> (Rect, Rect) {
+    if win.w > win.h {
+        let w = alike::place(win, 1.0, true).w * k;
+        (
+            Rect::new(win.x, win.y, win.w - w, win.h),
+            Rect::new(win.x + win.w - w, win.y, alike::place(win, 1.0, true).w, win.h),
+        )
+    } else {
+        let h = win.h * 0.58 * k;
+        (Rect::new(win.x, win.y, win.w, win.h - h), Rect::new(win.x, win.y + win.h - h, win.w, win.h * 0.58))
     }
 }
 
@@ -886,28 +914,43 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         let half = s.listen.split.left(r);
         let left = half + (r.w - half) * full;
         let right = Rect::new(r.x + left, r.y, r.w - half, r.h);
+        let near = s.listen.springs.unit(key(K_ALIKE, 0), if s.listen.online.alike.open { 1.0 } else { 0.0 }, GLIDE);
         if under {
             pages(p, s, right, live, pal, false);
-            song_menu(p, s, r);
+            if near <= 0.001 {
+                song_menu(p, s, r);
+            }
         }
         let k = s.listen.springs.unit(key(K_QUEUE, 0), if s.listen.queue { 1.0 } else { 0.0 }, GLIDE);
         if k > 0.001 {
             p.layer();
             now::queue(p, s, right, live, pal, k);
         }
+        // The related songs slide in over the pages from the right, the player staying on the left.
+        if near > 0.001 {
+            p.layer();
+            let column = Rect::new(right.x + (1.0 - near) * right.w, right.y, right.w, right.h);
+            alike::panel(p, s, column, pal, near, true);
+        }
         p.layer();
         now::playing(p, s, Rect::new(r.x, r.y, left, r.h), live, pal, false);
         if under {
             split::seam(p, s, r, left, pal, 1.0 - full);
+        }
+        if near > 0.001 {
+            song_menu(p, s, r);
         }
         return;
     }
     if side || !song {
         s.listen.carried = (false, false);
     }
+    let near = s.listen.springs.unit(key(K_ALIKE, 0), if s.listen.online.alike.open { 1.0 } else { 0.0 }, GLIDE);
     if under {
         pages(p, s, r, live, pal, true);
-        song_menu(p, s, r);
+        if near <= 0.001 {
+            song_menu(p, s, r);
+        }
     }
     if song {
         let down = (1.0 - sheet) * r.h + s.listen.pull.max(0.0);
@@ -924,6 +967,14 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
             p.layer();
             now::queue(p, s, r, live, pal, q);
         }
+    }
+    // Upright the related songs rise as a sheet over the player, as what plays next does; a touch above closes it.
+    if near > 0.001 {
+        p.layer();
+        p.rect(r.x, r.y, r.w, r.h, 0.0, dim(fade(BLACK, 0x96), near));
+        touch(s, r, Target::ListenAlike);
+        alike::panel(p, s, alike::place(r, near, false), pal, near, false);
+        song_menu(p, s, r);
     }
 }
 

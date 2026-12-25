@@ -508,6 +508,8 @@ pub enum Target {
     ListenCover,
     /// Opens or closes what plays next.
     ListenQueue,
+    /// The player's button for the related songs' panel.
+    ListenAlike,
     /// Songs in a shuffled order or the list's own; whether they come round again; a heart for the song playing;
     /// the timer that stops the music.
     ListenShuffle,
@@ -4412,6 +4414,9 @@ impl State {
         self.submenu = None;
         // With nothing else open, Back closes what plays next, then the page of the song playing.
         if !open && self.view == View::Lib {
+            if std::mem::take(&mut self.listen.online.alike.open) {
+                return true;
+            }
             if self.listen.film_whole && std::mem::take(&mut self.listen_film) {
                 crate::log::note("full screen of the music video left by Back");
                 return true;
@@ -6967,7 +6972,21 @@ impl State {
                     (self.listen.open, self.listen.queue, self.listen_full) = (false, false, false);
                 }
             }
-            Target::ListenQueue => self.listen.queue = !self.listen.queue,
+            Target::ListenQueue => {
+                self.listen.queue = !self.listen.queue;
+                self.listen.online.alike.open &= !self.listen.queue;
+            }
+            Target::ListenAlike => {
+                // One panel at a time: the related songs take the place of what plays next.
+                let a = &mut self.listen.online.alike;
+                a.open = !a.open;
+                self.listen.queue &= !a.open;
+                self.listen.scroll[crate::listen::SCROLL_ALIKE] = Default::default();
+                if a.open {
+                    self.listen_full = false;
+                    self.listen.film_woke = Some(std::time::Instant::now());
+                }
+            }
             Target::ListenVis => {
                 self.listen_vis = !self.listen_vis;
                 if !self.listen_vis {
@@ -8598,7 +8617,7 @@ impl State {
             }
             Target::ListenField | Target::SearchFocus if self.typing() => self.caret_to(x, true),
             Target::ListenScroll(n) => {
-                self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_HISTORY)].drag(delta.1);
+                self.listen.scroll[usize::from(n).min(crate::listen::SCROLL_ALIKE)].drag(delta.1);
             }
             Target::ListenBar(n) => {
                 let n = match usize::from(n) {
@@ -9905,16 +9924,8 @@ impl State {
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
 
-    /// Songs like the radio's song playing: asked for once, as soon as it plays, and kept by song, so that going
-    /// back to it or on again asks nothing; the station is topped up from them as it runs low.
-    fn listen_related(&mut self) {
-        if !self.listen.radio || !self.listen_drives() {
-            return;
-        }
-        let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else { return };
-        let Some(l) = &self.decks[d].loaded else { return };
-        let (artist, title) = (l.entry.artist.to_string(), l.entry.title.to_string());
-        let asked = format!("{artist}\n{title}");
+    /// Takes in the related songs that came, keeping them by song.
+    fn related_in(&mut self) {
         for (of, hits, ms) in std::mem::take(&mut self.hub.related_got) {
             crate::log::note(&format!(
                 "related songs for \"{}\": {} in {ms} ms",
@@ -9933,6 +9944,58 @@ impl State {
                 self.listen.related.remove(0);
             }
         }
+    }
+
+    /// The related songs' panel: started over for a new song (held while the user browses down the last one's),
+    /// and the next page asked as its end comes near.
+    fn listen_alike(&mut self) {
+        use crate::listen::{SCROLL_ALIKE, alike};
+        if !self.listen.online.alike.open {
+            return;
+        }
+        self.related_in();
+        let Some(l) = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref()) else { return };
+        let scroll = self.listen.scroll[SCROLL_ALIKE];
+        let a = &mut self.listen.online.alike;
+        let fresh = a.playing(&l.entry.artist, &l.entry.title, scroll.at > alike::DEEP);
+        if fresh || (scroll.at <= 1.0 && a.at_top()) {
+            self.listen.scroll[SCROLL_ALIKE] = Default::default();
+        }
+        let a = &mut self.listen.online.alike;
+        let came = a.awaited().map(|w| {
+            let got = self.listen.related.iter().position(|r| r.0 == w);
+            (got, self.listen.related_failed.iter().any(|f| f.0 == w))
+        });
+        match came {
+            Some((Some(n), _)) => {
+                a.take(&self.listen.related[n].1);
+            }
+            Some((None, failed)) if failed || a.overdue() => a.failed(),
+            _ => {}
+        }
+        let shown = self.listen.areas[SCROLL_ALIKE].h;
+        let near = scroll.at + shown + alike::ROW * alike::AHEAD >= a.songs.len() as f32 * alike::ROW;
+        let Some(seed) = a.want(near) else { return };
+        a.asked(seed.clone());
+        match self.listen.related.iter().find(|r| r.0 == seed) {
+            Some(r) => {
+                a.take(&r.1);
+            }
+            None => self.listen.related_asks += self.hub.ask_pinned(seed) as u32,
+        }
+    }
+
+    /// Songs like the radio's song playing: asked for once, as soon as it plays, and kept by song, so that going
+    /// back to it or on again asks nothing; the station is topped up from them as it runs low.
+    fn listen_related(&mut self) {
+        if !self.listen.radio || !self.listen_drives() {
+            return;
+        }
+        let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else { return };
+        let Some(l) = &self.decks[d].loaded else { return };
+        let (artist, title) = (l.entry.artist.to_string(), l.entry.title.to_string());
+        let asked = format!("{artist}\n{title}");
+        self.related_in();
         // The song playing and the next two are asked for side by side, so a burst of presses finds them answered.
         let mut wanted = vec![asked.clone()];
         wanted.extend(self.listen.station.iter().take(2).map(|h| format!("{}\n{}", h.artist, h.title)));
@@ -10456,6 +10519,7 @@ impl State {
         self.listen_kept();
         self.listen_pressed(std::time::Instant::now());
         self.listen_related();
+        self.listen_alike();
         self.listen_radio();
         if self.listen.words_rest() && self.view == View::Lib && self.listen_tab == LISTEN_SEARCH {
             self.listen_find();
@@ -11141,6 +11205,9 @@ impl State {
     }
 
     fn listen_list(&self) -> usize {
+        if self.listen.online.alike.open {
+            return crate::listen::SCROLL_ALIKE;
+        }
         match (self.listen.queue, self.listen.online.page().is_some(), self.listen_tab) {
             (true, ..) => crate::listen::SCROLL_QUEUE,
             (_, true, _) => crate::listen::SCROLL_ARTIST,

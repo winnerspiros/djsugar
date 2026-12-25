@@ -22,6 +22,8 @@ pub const LOCAL: u8 = 4;
 pub const NEW: u8 = 5;
 /// Songs picked for the listener from what is streamed.
 pub const PICKS: u8 = 6;
+/// The songs like the one playing, beside it.
+pub const ALIKE: u8 = 7;
 
 /// A shelf to draw: which, how many of it at most, and between which heights it is seen and touched.
 #[derive(Clone, Copy)]
@@ -51,7 +53,7 @@ pub fn head(p: &mut Painter, x: f32, y: f32, name: &str) -> f32 {
     y + 34.0
 }
 
-fn picture(p: &mut Painter, s: &mut State, url: &str, r: Rect, radius: f32, name: &str) {
+pub(crate) fn picture(p: &mut Painter, s: &mut State, url: &str, r: Rect, radius: f32, name: &str) {
     match s.listen.online.art(url) {
         Some(a) => a.draw(p, r, radius),
         None => blank(p, r, radius, name),

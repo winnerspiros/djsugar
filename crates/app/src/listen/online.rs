@@ -472,6 +472,8 @@ pub struct Online {
     kept_read: bool,
     /// The services whose accounts signed out before the kept lists were read in: their lists are let go then.
     signed_out_early: Vec<Service>,
+    /// The related songs of the song playing, as its panel shows them.
+    pub alike: super::alike::Alike,
     /// The opened list the player goes on down, read in place when its next song is wanted.
     pub line: Option<Line>,
 }
@@ -657,6 +659,7 @@ impl Default for Online {
             kept: Vec::new(),
             kept_read: cfg!(test),
             signed_out_early: Vec::new(),
+            alike: super::alike::Alike::default(),
             line: None,
         }
     }
@@ -1242,6 +1245,7 @@ impl Online {
             super::browse::NEW => &self.local.2,
             super::browse::FOUND => &self.found.songs,
             super::browse::PAGE => self.page().map_or(&[], |p| &p.top),
+            super::browse::ALIKE => &self.alike.songs,
             _ => &[],
         }
     }
@@ -1260,6 +1264,7 @@ impl Online {
             super::browse::FOUND => self.found.from.get(n).copied().unwrap_or(Service::Deezer),
             super::browse::LOCAL | super::browse::NEW => Service::AppleMusic,
             super::browse::PAGE => self.page().and_then(|p| p.service).unwrap_or(Service::Deezer),
+            super::browse::ALIKE => crate::hub::SUGGESTER,
             _ => Service::Deezer,
         }
     }

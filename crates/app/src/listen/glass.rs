@@ -256,6 +256,8 @@ pub enum Mark {
     /// A play mark between two bars.
     Show,
     Folder,
+    /// A play mark with three paths fanning out of it to songs: related songs.
+    Related,
 }
 
 impl Mark {
@@ -433,6 +435,13 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
             for (n, h) in [0.35, 0.8, 0.5, 0.95, 0.4].into_iter().enumerate() {
                 let x = (n as f32 - 2.0) * 0.42;
                 stroke(p, at(x, -h), at(x, h), w * 0.9, c);
+            }
+        }
+        Mark::Related => {
+            soft_tri(p, [at(-0.95, -0.42), at(-0.95, 0.42), at(-0.3, 0.0)], r, c);
+            for (x, y) in [(0.7, -0.72), (0.88, 0.0), (0.7, 0.72)] {
+                stroke(p, at(-0.08, 0.0), at(x, y), w * 0.85, c);
+                p.rect(cx + u * x - w, cy + u * y - w, w * 2.0, w * 2.0, w, c);
             }
         }
         Mark::Plus => {
