@@ -292,7 +292,7 @@ pub(crate) fn judge(h: &Hit, track: &Hit) -> Result<i32, String> {
             || romanized(&track.artist, &h.artist)
         {
             sure += 20;
-        } else if !joined(&h.title).contains(&main) {
+        } else if !in_words(&h.title, &main) {
             return Err(format!("by another artist, \"{}\"", h.artist));
         }
     }
@@ -302,6 +302,31 @@ pub(crate) fn judge(h: &Hit, track: &Hit) -> Result<i32, String> {
         (ours, theirs) => return Err(format!("runs {theirs} s, not {ours} s")),
     }
     Ok(sure - 5 * extra(h, track).min(6) as i32)
+}
+
+/// Whether a name holds `artist` (as [`joined`]) as whole words, so "stanna" never stands for Stan.
+fn in_words(name: &str, artist: &str) -> bool {
+    let w = words(name);
+    (0..w.len()).any(|i| (i + 1..=w.len()).any(|j| w[i..j].concat() == artist))
+}
+
+/// The lossless catalogue's track that is the very song, by name: the judge's title and length, and its
+/// artist named by the catalogue itself (any credited one, feat. too), never only somewhere in its title.
+pub(crate) fn lossless_twin<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
+    let ours = artists(&track.artist);
+    let by_them = |h: &Hit| {
+        let theirs = artists(&h.artist);
+        ours.is_empty()
+            || ours.iter().any(|a| theirs.contains(a))
+            || sugar_net::latin::same_name(&track.artist, &h.artist)
+    };
+    let near = |h: &Hit| track.seconds == 0 || h.seconds.abs_diff(track.seconds) <= 3;
+    found
+        .iter()
+        .filter(|h| near(h) && by_them(h))
+        .filter_map(|h| Some((judge(h, track).ok()?, h)))
+        .max_by_key(|(sure, _)| *sure)
+        .map(|(_, h)| h)
 }
 
 /// The most [`score`] gives: by the artist's own channel, a song or topic upload, the very name and length.
@@ -440,6 +465,34 @@ mod tests {
         assert_eq!(super::core_by("Daft Punk", "Daft Punk - One More Time (Official Video)"), "One More Time");
         assert_eq!(super::core_by("Daft Punk", "One More Time - Radio Edit"), "One More Time");
         assert_eq!(super::core_by("Daft Punk", "Daft Punk"), "Daft Punk");
+    }
+
+    #[test]
+    fn a_lossless_twin_needs_the_title_and_artist_not_a_word_like_them() {
+        let want = hit("rBEqxHKLujg", "An Mou Ftanan Ta Lefta (feat. Nivo)", "Stan", 236);
+        let swede = hit("474360779", "T\u{e4}nker inte stanna", "Andr\u{e9} Hendberg", 234);
+        assert!(lossless_twin(std::slice::from_ref(&swede), &want).is_none(), "another song, 'stanna' is not Stan");
+        let swede_by = hit("474360779", "T\u{e4}nker inte stanna", "Stanna", 234);
+        assert!(lossless_twin(std::slice::from_ref(&swede_by), &want).is_none(), "another title");
+        let greek = hit(
+            "1",
+            "\u{391}\u{3bd} \u{39c}\u{3bf}\u{3c5} \u{3a6}\u{3c4}\u{3ac}\u{3bd}\u{3b1}\u{3bd} \u{3a4}\u{3b1} \u{39b}\u{3b5}\u{3c6}\u{3c4}\u{3ac}",
+            "Stan, Nivo",
+            235,
+        );
+        assert_eq!(
+            lossless_twin(&[swede, greek], &want).map(|h| h.id.as_str()),
+            Some("1"),
+            "Greek title, feat. artist"
+        );
+        let mialo = hit("P6PfuSuaXmM", "Sto Mialo Mou (feat. Stan)", "Josephine", 200);
+        let tidal = hit("8126388", "Sto Mialo Mou (Feat. Stan)", "Josephine, Stan", 201);
+        assert!(lossless_twin(std::slice::from_ref(&tidal), &mialo).is_some());
+        let fili = hit("gaWd_YvyB5U", "Fili", "Stan", 210);
+        assert!(lossless_twin(&[hit("110280841", "Fili", "Stan", 211)], &fili).is_some());
+        assert!(lossless_twin(&[hit("9", "Fili", "Stan", 230)], &fili).is_none(), "runs longer");
+        let giro = hit("j2Sc3tEmiZo", "Ola Giro Sou Girizoun", "Sakis Rouvas", 220);
+        assert!(lossless_twin(&[hit("11181370", "Ola Giro Sou Girizoun", "Sakis Rouvas", 221)], &giro).is_some());
     }
 
     fn hit(id: &str, title: &str, artist: &str, seconds: u32) -> Hit {
