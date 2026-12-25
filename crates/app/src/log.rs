@@ -469,12 +469,16 @@ pub fn power() -> String {
 }
 
 /// Blade's own lines (`blade_graphics` at info: image layouts, present waits, imported buffers), sent to the log so a
-/// test phone's logcat shows which of the GPU's paths ran.
+/// test phone's logcat shows which of the GPU's paths ran. Its line for each buffer and texture made or let go is not:
+/// dozens a second while pages change, each a formatted write for nothing the log reader needs.
 struct BladeLines;
 
 impl ::log::Log for BladeLines {
     fn enabled(&self, m: &::log::Metadata) -> bool {
-        m.target().starts_with("blade") && m.level() <= ::log::Level::Info
+        let t = m.target();
+        t.starts_with("blade")
+            && m.level() <= ::log::Level::Info
+            && (m.level() <= ::log::Level::Warn || !t.ends_with("::resource"))
     }
 
     fn log(&self, r: &::log::Record) {

@@ -28,6 +28,9 @@ use damage::{Damage, glyph_bounds, pane_bounds, pic_bounds, quad_bounds};
 
 /// Frames the CPU may write while the GPU draws the one before.
 const FRAMES: usize = 2;
+
+/// While timed, the GPU's clock is read on one frame in this many: a few a second, enough for the summary.
+const TIME_EVERY: u64 = 31;
 const OFFSCREEN_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Bgra8UnormSrgb;
 /// The tallest texture asked for: every Vulkan and Metal GPU the app runs on takes at least this.
 const MOST: u32 = 8192;
@@ -271,7 +274,7 @@ impl Instances {
     fn send(&mut self, context: &gpu::Context, slot: usize, data: &[u8]) -> (gpu::Buffer, u64) {
         let (buffer, mut sent) = match self.slots[slot].take() {
             Some((b, sent)) if b.size() >= data.len() as u64 && self.idle[slot] < SHRINK => {
-                let roomy = b.size() > (data.len() as u64 * 4).max(64);
+                let roomy = b.size() > (data.len() as u64 * 4).max(LEAST);
                 self.idle[slot] = if roomy { self.idle[slot] + 1 } else { 0 };
                 (b, sent)
             }
@@ -280,7 +283,7 @@ impl Instances {
                     context.destroy_buffer(b);
                 }
                 self.idle[slot] = 0;
-                let size = data.len().max(64).next_power_of_two() as u64;
+                let size = (data.len() as u64).max(LEAST).next_power_of_two();
                 (
                     context.create_buffer(gpu::BufferDesc { name: "instances", size, memory: gpu::Memory::Shared }),
                     Vec::new(),
@@ -327,8 +330,12 @@ struct Staging {
     idle: u32,
 }
 
-/// Frames a reused buffer may stay four times too big before it is made anew at the size needed.
-const SHRINK: u32 = 120;
+/// Frames a reused buffer may stay four times too big before it is made anew at the size needed: some ten seconds
+/// of drawing, so a page that comes and goes keeps its room rather than trading buffers back and forth.
+const SHRINK: u32 = 600;
+
+/// The smallest buffer of shapes made, a few hundred: a page that starts with few needs no run of doublings.
+const LEAST: u64 = 16 << 10;
 
 impl Staging {
     /// Grows to hold `bytes` this frame, before any is put.
@@ -511,6 +518,8 @@ pub struct Renderer<'w> {
     gone: [Gone; FRAMES],
     fresh: bool,
     timed: bool,
+    /// Frames drawn, which picks the ones timed.
+    drawn: u64,
     can_time: bool,
     work_gpu: GpuWork,
     pub about: String,
@@ -637,7 +646,7 @@ impl<'w> Renderer<'w> {
                 buffer_count: 1,
                 manual_barriers: false,
             });
-            // Timestamps cost a query per pass and a clock reading per frame: only while timed.
+            // Timestamps cost a query per pass and a clock reading per frame: only some frames, while timed.
             encoder.set_timing(false);
             encoder
         });
@@ -712,6 +721,7 @@ impl<'w> Renderer<'w> {
             gone: Default::default(),
             fresh: true,
             timed: false,
+            drawn: 0,
             can_time,
             work_gpu: GpuWork::default(),
             paced_by_app: false,
@@ -849,6 +859,9 @@ impl<'w> Renderer<'w> {
         self.slot = (self.slot + 1) % FRAMES;
         let drawn_before = self.syncs[self.slot].take().map(|sync| self.context.wait_for(&sync, !0));
         self.gone[self.slot].destroy(&self.context);
+        // While timed, one frame in `TIME_EVERY` writes timestamps: the summary takes their average all the same.
+        self.drawn += 1;
+        self.encoders[self.slot].set_timing(self.timed && self.drawn % TIME_EVERY == 0);
         self.encoders[self.slot].start();
         let polled = std::time::Instant::now();
         // Blade waits for timestamps not yet written: only a frame seen drawn has any.
@@ -917,9 +930,6 @@ impl<'w> Renderer<'w> {
     /// Has the GPU's own time over each frame measured, or not; nothing is measured on a GPU that cannot tell it.
     pub fn timed(&mut self, on: bool) {
         self.timed = on && self.can_time;
-        for encoder in &mut self.encoders {
-            encoder.set_timing(self.timed);
-        }
     }
 
     /// Sets the screen's refresh rate, which kept frames are paced to.
