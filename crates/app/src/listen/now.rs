@@ -1377,6 +1377,18 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let (fit, ground) = size.map_or((win, false), |(w, h)| fitted((w as f32, h as f32), win));
     // The page goes dark under the growing picture.
     p.rect(win.x, win.y, win.w, win.h, 0.0, fade(BLACK, (k.clamp(0.0, 1.0) * 255.0) as u32));
+    // A song with no video, kept full screen, shows its cover in the picture's place.
+    if layers.is_empty()
+        && let Some(l) = live.and_then(|d| s.decks[d].loaded.as_ref())
+    {
+        let side = (win.w.min(win.h) * 0.62).min(560.0);
+        let r = Rect::new(win.x + (win.w - side) * 0.5, win.y + (win.h - side) * 0.45, side, side);
+        p.glow(r.x + 8.0, r.y + 18.0, r.w - 16.0, r.h - 8.0, 20.0, 36.0, fade(BLACK, (k * 128.0) as u32));
+        match l.big.as_ref().or(l.art.as_ref()) {
+            Some(a) => a.draw(p, r, 20.0),
+            None => super::blank(p, r, 20.0, &l.entry.title),
+        }
+    }
     let (from, radius) = s.listen.film_from;
     let lerp = |a: f32, b: f32| a + (b - a) * k;
     let at = Rect::new(lerp(from.x, fit.x), lerp(from.y, fit.y), lerp(from.w, fit.w), lerp(from.h, fit.h));
@@ -1444,6 +1456,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let total = l.frames as f64 / f64::from(l.rate.max(1));
     let gone = s.decks[d].seconds(s.telemetry.decks[d].position).clamp(0.0, total);
     let (title, artist) = (l.entry.title.to_string(), l.entry.artist.to_string());
+    let words = !l.lyrics.lines.is_empty();
     // Shade at the top and the foot for the names and the transport to read on, whatever the picture.
     p.gradient(win.x, win.y, win.w, 150.0, 0.0, fade(BLACK, (0x90 as f32 * a) as u32), fade(BLACK, 0), 0.0, 0);
     let foot = win.y + win.h;
@@ -1453,7 +1466,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     p.text_in(x, top + 44.0, w - 150.0, Style::new(14.0, Weight::Semibold, dim(SOFT, a)), &artist);
     let c = (x + w - 20.0, top + 16.0);
     // The words in full over the picture, or folded back to the lines at its foot.
-    if !l.lyrics.lines.is_empty() {
+    if words {
         let m = (c.0 - 48.0, c.1);
         glass::film(
             p,
@@ -1468,7 +1481,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
         }
     }
     // The related songs, beside the picture as it makes room for them.
-    let m = (c.0 - if l.lyrics.lines.is_empty() { 48.0 } else { 96.0 }, c.1);
+    let m = (c.0 - if words { 96.0 } else { 48.0 }, c.1);
     let lit = s.listen.online.alike.open;
     glass::film(p, Rect::new(m.0 - 18.0, m.1 - 18.0, 36.0, 36.0), 18.0, if lit { 0x30 } else { 0x14 }, a);
     mark(p, Mark::Related, m, 7.5, dim(if lit { pal.lit } else { WHITE }, a));
