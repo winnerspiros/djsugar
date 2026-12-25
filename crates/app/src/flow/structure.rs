@@ -544,6 +544,7 @@ pub fn kept(song: Option<&Path>, frames: usize, stems: bool, input: &Input) -> S
         let mut v = to_json(&s);
         v["sig"] = json!(sig);
         let _ = std::fs::write(at, v.to_string());
+        crate::small_cache::trim_soon();
     }
     s
 }
@@ -637,6 +638,7 @@ pub fn from_json(v: &Value) -> Option<Structure> {
 
 fn load(path: &Path) -> Option<(Structure, String)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    crate::small_cache::touch(path);
     Some((from_json(&v)?, v["sig"].as_str().unwrap_or_default().to_owned()))
 }
 

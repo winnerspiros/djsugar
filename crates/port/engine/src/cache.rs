@@ -225,6 +225,10 @@ fn trim_stems_in(root: &Path, limit: u64, keep: &[PathBuf]) -> usize {
             continue;
         }
         if fs::remove_dir_all(&e.path).is_ok() {
+            // Its stem levels go with it: they only stand for stems still kept.
+            if let (Some(up), Some(name)) = (root.parent(), e.path.file_name()) {
+                let _ = fs::remove_file(up.join("stem_levels").join(name));
+            }
             total = total.saturating_sub(e.bytes);
             deleted += 1;
         }

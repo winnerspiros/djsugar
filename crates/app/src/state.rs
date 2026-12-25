@@ -2446,6 +2446,7 @@ impl State {
         }
         s.send_phones();
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
+        crate::small_cache::trim_soon();
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
         s
     }

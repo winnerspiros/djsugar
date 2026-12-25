@@ -343,6 +343,7 @@ fn tidal(ask: &Ask, kept: &str, f: &mut Found) {
 pub fn fetch(ask: &Ask, dir: &Path, tidal_kept: Option<&str>) -> Meta {
     let file = cached(dir, ask);
     if let Some(m) = std::fs::read_to_string(&file).ok().and_then(|s| from_json(&serde_json::from_str(&s).ok()?)) {
+        crate::small_cache::touch(&file);
         return m;
     }
     let mut f = Found::default();
@@ -357,6 +358,7 @@ pub fn fetch(ask: &Ask, dir: &Path, tidal_kept: Option<&str>) -> Meta {
     f.meta.tags = merge(&f.said);
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(&file, to_json(&f.meta).to_string());
+    crate::small_cache::trim_soon();
     f.meta
 }
 

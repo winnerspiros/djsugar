@@ -86,7 +86,9 @@ const STEMS_MAGIC: &[u8; 8] = b"ODJSTL01";
 /// Each stem's level of `path` (drums, bass, other, vocals; 0 to 255), [`RATE`] a second, when its stems
 /// were made since these were kept.
 pub fn stems_cached(path: &Path) -> Option<Vec<[u8; 4]>> {
-    let data = fs::read(stems_file(path)?).ok()?;
+    let file = stems_file(path)?;
+    let data = fs::read(&file).ok()?;
+    let _ = fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     let body = data.strip_prefix(STEMS_MAGIC)?;
     let levels: Vec<[u8; 4]> = body.as_chunks::<4>().0.to_vec();
     (!levels.is_empty()).then_some(levels)

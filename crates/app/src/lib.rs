@@ -39,6 +39,7 @@ mod settings;
 mod short;
 mod signin;
 mod skips;
+mod small_cache;
 mod sounds;
 mod spotify;
 mod state;

@@ -68,8 +68,9 @@ static ON_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The most bytes of high-quality stems kept in the cache; 0 keeps all.
 static CACHE_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(DEFAULT_CACHE_LIMIT);
 
-/// 10 GB: about 150 tracks of five minutes.
-pub const DEFAULT_CACHE_LIMIT: u64 = 10 << 30;
+/// 10 GB on desktop (about 150 tracks of five minutes), 3 GB on phones.
+pub const DEFAULT_CACHE_LIMIT: u64 =
+    if cfg!(any(target_os = "android", target_os = "ios")) { 3 << 30 } else { 10 << 30 };
 
 /// Sets whether tracks loaded from now on get stems at once.
 pub fn set_on_load(on: bool) {
