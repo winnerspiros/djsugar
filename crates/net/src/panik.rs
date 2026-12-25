@@ -315,14 +315,40 @@ pub fn loose(query: &str) -> Option<String> {
     if query.chars().any(is_greek) {
         return None;
     }
-    let all = query.split_whitespace().count();
-    let asked: Vec<String> = query.split_whitespace().filter_map(word).collect();
+    // A hyphen parts words (St-Cyr); a plain Latin word is asked whole, only a Greek-looking one is cut.
+    let words: Vec<&str> = query.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty()).collect();
+    let mut cut = 0;
+    let asked: Vec<String> = words
+        .iter()
+        .filter_map(|w| {
+            if !greekish(w) {
+                return Some(w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect());
+            }
+            let got = word(w);
+            cut += usize::from(got.is_some());
+            got
+        })
+        .collect();
     // Two-letter stubs ("co co" of Rico y Pico) or one word left of three find any song, not this one.
-    if asked.len() * 2 < all {
+    if cut == 0 || asked.len() * 2 < words.len() {
         return None;
     }
     let asked = asked.join(" ");
-    (!asked.is_empty() && asked != query.trim().to_lowercase()).then_some(asked)
+    (!asked.is_empty() && asked != words.join(" ").to_lowercase()).then_some(asked)
+}
+
+/// Whether a Latin word may be Greek spelled in Latin: no c but in ch, no q or j, and ending as Greek words do
+/// (a vowel, s, n or r), a y after a consonant aside (story, happy).
+fn greekish(w: &str) -> bool {
+    let l: Vec<char> = w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    let odd = l.iter().enumerate().any(|(n, &c)| matches!(c, 'q' | 'j') || (c == 'c' && l.get(n + 1) != Some(&'h')));
+    let vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
+    let end = match l.as_slice() {
+        [.., b, 'y'] => vowel(*b),
+        [.., e] => vowel(*e) || matches!(e, 's' | 'n' | 'r'),
+        [] => false,
+    };
+    !odd && end
 }
 
 /// The songs among `hits` whose artist and title hold every word of `query` however its Greek is spelled.
@@ -404,6 +430,8 @@ mod tests {
         assert_eq!(loose("Argyros"), loose("Argiros"));
         assert_eq!(loose("ros"), None, "nothing is asked twice");
         assert_eq!(loose("Νύχτα"), None);
+        assert_eq!(loose("Michel St-Cyr promenant Lilou"), None, "no Greek word to cut");
+        assert_eq!(loose("Katerina Lioliou Story").as_deref().map(|l| l.ends_with(" story")), Some(true));
         let hit = |a: &str| Hit { artist: a.into(), title: "Song".into(), ..Default::default() };
         let kept = alike("Konstantinos Argiros", vec![hit("Konstantinos Argyros"), hit("Kostas Rosis")]);
         assert_eq!(kept.len(), 1);
