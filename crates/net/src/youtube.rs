@@ -155,6 +155,7 @@ fn learned() -> Learned {
 /// Where what the clients taught is kept, `dir` being the songs': said before a link is got ahead too.
 pub fn keep_learned_in(dir: &Path) {
     crate::cipher::keep_in(dir);
+    crate::instagram::keep_in(dir);
     let _ = VISITORS_AT.set(dir.join("youtube-visitors.txt"));
     if LEARNED_AT.set(dir.join("youtube-clients.txt")).is_err() {
         return;

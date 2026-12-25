@@ -39,6 +39,21 @@ static CHECKPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Instagram's challenge named its page for a suspended or disabled account: nothing the app asks is answered
 /// until the owner settles that in Instagram's own app, so nothing is asked until signed in anew.
 static SUSPENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Where the session Instagram suspended is kept, so a later launch asks nothing of it either.
+static SUSPENDED_AT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// Whether this launch has read what an earlier one kept of a suspension.
+static SUSPENDED_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keeps a suspension of the account in `dir` for the launches after.
+pub fn keep_in(dir: &std::path::Path) {
+    let _ = SUSPENDED_AT.set(dir.join("instagram-suspended.txt"));
+}
+
+/// The part of `cookies` that names the session: a suspension holds for it until signed in anew.
+fn session_of(cookies: &str) -> &str {
+    cookies.split(';').find_map(|p| p.trim().strip_prefix("sessionid=")).unwrap_or("")
+}
+
 /// The one silent refresh of the session a launch makes when Instagram refuses it.
 static REFRESHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Whether the owner is to be asked to confirm the account: 0 not, 1 to be asked, 2 asked or signed in since.
@@ -161,6 +176,9 @@ impl Account {
         // Signed in anew, the account may have passed Instagram's check: asked the app's way again.
         CHALLENGED.store(false, Ordering::Relaxed);
         SUSPENDED.store(false, Ordering::Relaxed);
+        if let Some(f) = SUSPENDED_AT.get() {
+            let _ = std::fs::remove_file(f);
+        }
         if CONFIRM.swap(2, Ordering::Relaxed) == 1 {
             crate::note("instagram: signed in again, so it is no longer taken as refused");
         }
@@ -176,6 +194,17 @@ impl Account {
     /// Asks `path` as the account, with `form` posted when there is one: as the browser the session was made
     /// in, and where that is turned away, as Instagram's own app.
     fn ask(&self, path: &str, form: Option<&[(&str, &str)]>) -> Result<Value> {
+        // A session an earlier launch found suspended is still: nothing asked until signed in anew.
+        if !SUSPENDED_READ.swap(true, Ordering::Relaxed)
+            && let Some(kept) = SUSPENDED_AT.get().and_then(|f| std::fs::read_to_string(f).ok())
+            && !kept.trim().is_empty()
+            && kept.trim() == session_of(&self.held())
+        {
+            SUSPENDED.store(true, Ordering::Relaxed);
+            crate::note(
+                "instagram: the account was found suspended on an earlier launch; not asked until signed in anew",
+            );
+        }
         if SUSPENDED.load(Ordering::Relaxed) {
             return Err(Error::Refused(SUSPENDED_WHY.into()));
         }
@@ -261,6 +290,9 @@ impl Account {
                 }
                 Challenge::Checkpoint(url) if suspended(url) => {
                     if !SUSPENDED.swap(true, Ordering::Relaxed) {
+                        if let Some(f) = SUSPENDED_AT.get() {
+                            let _ = std::fs::write(f, session_of(&self.held()));
+                        }
                         crate::note(&format!(
                             "instagram: {SUSPENDED_WHY} ({url}), so it is not asked again until signed in anew"
                         ));
