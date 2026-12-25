@@ -13,11 +13,19 @@ struct Mint {
     /// After a failed setup, none is tried again before this, so a computer with no web engine is not asked twice.
     retry: Option<Instant>,
     seq: u32,
-    /// The streaming token of the last visitor: it belongs to the visitor, so it serves every video.
-    streaming: Option<(String, String)>,
+    /// Streaming tokens of the last few visitors (signed in and out ask as different ones): a token belongs to its
+    /// visitor, so it serves every video.
+    streaming: Vec<(String, String)>,
+    /// The attestation challenge and when it was had: it holds for hours, so a new page set up reuses it.
+    challenge: Option<(Instant, String)>,
 }
 
-static MINT: Mutex<Mint> = Mutex::new(Mint { expires: None, retry: None, seq: 0, streaming: None });
+static MINT: Mutex<Mint> =
+    Mutex::new(Mint { expires: None, retry: None, seq: 0, streaming: Vec::new(), challenge: None });
+/// Visitors whose streaming tokens are kept.
+const VISITORS: usize = 4;
+/// How long a challenge is used, a little under the six hours it holds.
+const CHALLENGE_LIFE: Duration = Duration::from_secs(6 * 3600 - 300);
 /// How long a failed setup holds off the next.
 const BACK_OFF: Duration = Duration::from_secs(120);
 const CHUNK: usize = 1000;
@@ -41,6 +49,7 @@ pub fn mint(video: &str, visitor: &str) -> Result<PoTokens, String> {
             // The page may have gone with its process: the next mint loads it again.
             if m.expires.is_none() {
                 m.retry = Some(Instant::now() + BACK_OFF);
+                m.challenge = None;
             }
             m.expires = None;
             crate::diag(&format!("token mint failed: {e}"));
@@ -62,6 +71,7 @@ pub fn start() {
                 let mut m = lock(&MINT);
                 if fresh(&mut m).is_err() {
                     m.retry = Some(Instant::now() + BACK_OFF);
+                    m.challenge = None;
                     return;
                 }
                 m.expires
@@ -82,7 +92,7 @@ fn fresh(m: &mut Mint) -> Result<(), String> {
         return Err("the token page failed a moment ago".into());
     }
     m.expires = None;
-    m.streaming = None;
+    m.streaming.clear();
     setup(m)?;
     m.retry = None;
     Ok(())
@@ -91,11 +101,15 @@ fn fresh(m: &mut Mint) -> Result<(), String> {
 fn mint_inner(m: &mut Mint, video: &str, visitor: &str) -> Result<PoTokens, String> {
     fresh(m)?;
     let visitor = if visitor.is_empty() { video } else { visitor };
-    let streaming = match m.streaming.clone().filter(|(v, _)| v == visitor) {
-        Some((_, t)) => t,
+    let kept = m.streaming.iter().find(|(v, _)| v == visitor).map(|(_, t)| t.clone());
+    let streaming = match kept {
+        Some(t) => t,
         None => {
             let t = token(m, visitor)?;
-            m.streaming = Some((visitor.to_owned(), t.clone()));
+            if m.streaming.len() >= VISITORS {
+                m.streaming.remove(0);
+            }
+            m.streaming.push((visitor.to_owned(), t.clone()));
             t
         }
     };
@@ -107,7 +121,15 @@ fn mint_inner(m: &mut Mint, video: &str, visitor: &str) -> Result<PoTokens, Stri
 fn setup(m: &mut Mint) -> Result<(), String> {
     page::call(LOAD, botguard::USER_AGENT, "https://www.youtube.com", botguard::PAGE)?;
     wait_title(|t| t == "ready", Duration::from_secs(20)).map_err(|e| format!("page: {e}"))?;
-    let challenge = botguard::challenge().map_err(|e| format!("challenge: {e}"))?;
+    let kept = m.challenge.as_ref().filter(|(at, _)| at.elapsed() < CHALLENGE_LIFE).map(|(_, c)| c.clone());
+    let challenge = match kept {
+        Some(c) => c,
+        None => {
+            let c = botguard::challenge().map_err(|e| format!("challenge: {e}"))?;
+            m.challenge = Some((Instant::now(), c.clone()));
+            c
+        }
+    };
     let response = run(
         m,
         &format!(
