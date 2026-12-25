@@ -672,10 +672,20 @@ fn keep_visitor(c: &Client, v: &str) {
     with_visitors(true, |m| m.insert(visitor_key(c), (v.to_owned(), now_s())));
 }
 
-/// Forgets a client's own visitor ID once it was called a bot, so its next ask gets a new one.
+/// Forgets a client's own visitor ID once it was called a bot, so its next ask gets a new one. A visitor under
+/// [`VISITOR_MIN_AGE`] old is kept: a new one called a bot means the network is suspected, not the visitor, and
+/// a new visitor per song only raises the score.
 fn forget_visitor(c: &Client) {
-    with_visitors(true, |m| m.remove(&visitor_key(c)));
+    let now = now_s();
+    with_visitors(true, |m| {
+        if m.get(&visitor_key(c)).is_some_and(|(_, at)| now.saturating_sub(*at) >= VISITOR_MIN_AGE) {
+            m.remove(&visitor_key(c));
+        }
+    });
 }
+
+/// The least age of a visitor ID before a bot check replaces it.
+const VISITOR_MIN_AGE: u64 = 60;
 
 /// Who to ask for audio, in order.
 pub const PLAYER_CLIENTS: [Client; 10] = [
