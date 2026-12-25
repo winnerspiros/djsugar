@@ -144,12 +144,12 @@ impl Spectra {
             im.fill(0.0);
             fft(&mut re, &mut im, &cos, &sin);
             let (mut band, mut ch, mut tot, mut moment) = ([0f64; BANDS], [0f64; 12], 0.0, 0.0);
-            for b in 0..=N / 2 {
-                let p = re[b] * re[b] + im[b] * im[b];
-                if let Some(k) = band_of[b] {
+            for (b, ((r, m), (k, c))) in re.iter().zip(&im).zip(band_of.iter().zip(&pc)).enumerate() {
+                let p = r * r + m * m;
+                if let Some(k) = *k {
                     band[k] += p;
                 }
-                if let Some(c) = pc[b] {
+                if let Some(c) = *c {
                     ch[c] += p;
                 }
                 if b > 0 {
@@ -204,7 +204,7 @@ impl Spectra {
         let median = |mut v: Vec<f32>| {
             v.sort_by(f32::total_cmp);
             let n = v.len();
-            if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) * 0.5 }
+            if n & 1 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) * 0.5 }
         };
         let tot: Vec<f32> = bb.iter().map(|b| power(b, |_| true)).collect();
         let loud = median(tot.clone());
