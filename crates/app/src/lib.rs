@@ -1738,9 +1738,29 @@ pub fn surface_dpi(dpi: u32, surface: (u32, u32), window: (u32, u32)) -> f32 {
     if long == 0 || of == 0 { dpi as f32 } else { dpi as f32 * long as f32 / of as f32 }
 }
 
+/// The buffer size to ask for when a full-screen `surface` is a uniform downscale of its `window` (a game mode's
+/// lower resolution at start): the window's own pixels, turned as the surface is, so one size holds from the start.
+#[cfg(any(target_os = "android", test))]
+pub fn native_buffers(surface: (u32, u32), window: (u32, u32), shared: bool) -> Option<(u32, u32)> {
+    let (sl, ss, wl, ws) =
+        (surface.0.max(surface.1), surface.0.min(surface.1), window.0.max(window.1), window.0.min(window.1));
+    let even = ss > 0 && ws > 0 && (sl as f32 / ss as f32 - wl as f32 / ws as f32).abs() < 0.01;
+    (!shared && even && sl < wl).then(|| if surface.0 < surface.1 { (ws, wl) } else { (wl, ws) })
+}
+
 #[cfg(test)]
 mod surface_dpi_tests {
-    use super::surface_dpi;
+    use super::{native_buffers, surface_dpi};
+
+    #[test]
+    fn native_size_only_for_a_downscaled_full_screen() {
+        assert_eq!(native_buffers((1080, 2316), (1440, 3088), false), Some((1440, 3088)));
+        assert_eq!(native_buffers((2316, 1080), (1440, 3088), false), Some((3088, 1440)));
+        assert_eq!(native_buffers((1440, 3088), (1440, 3088), false), None);
+        assert_eq!(native_buffers((1080, 2316), (1440, 3088), true), None);
+        assert_eq!(native_buffers((1080, 2000), (1440, 3088), false), None);
+        assert_eq!(native_buffers((0, 0), (0, 0), false), None);
+    }
 
     #[test]
     fn same_room_at_any_resolution() {

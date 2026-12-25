@@ -150,9 +150,10 @@ struct Shell {
     started: bool,
     drawn: bool,
     dirty: bool,
-    /// The phone may turn the app upright: the player is shown.
-    free: bool,
-    locked: bool,
+    /// The phone may turn the app upright (the player is shown) and the turn is held; unasked before the first.
+    way: Option<(bool, bool)>,
+    /// A window or configuration change came in this batch of events: fitted once after it.
+    refit: bool,
     /// The count of changes to the field made here that the phone's keyboard was last told of.
     /// The words and caret the phone's keyboard has: what it last gave, or was last given.
     told: (String, usize, usize),
@@ -227,6 +228,17 @@ struct Placed {
     px: (u32, u32),
     display: i32,
     shared: bool,
+}
+
+/// Asks for the window's own pixels when the buffer starts at a lower resolution, so the swapchain is not built
+/// again at the full size seconds later.
+fn native_size(native: &NativeWindow) {
+    let Ok(placed) = placed() else { return };
+    let surface = (native.width().max(0) as u32, native.height().max(0) as u32);
+    if let Some((w, h)) = crate::native_buffers(surface, placed.px, placed.shared) {
+        crate::log::note(&format!("the window's buffer is {}x{}: asked for {w}x{h}", surface.0, surface.1));
+        let _ = native.set_buffers_geometry(w as i32, h as i32, None);
+    }
 }
 
 /// Asks the activity for its density, display and window mode as they are now.
@@ -457,6 +469,7 @@ impl Shell {
         self.started = true;
         // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.
         let _ = native.set_buffers_geometry(0, 0, None);
+        native_size(&native);
         self.top = top_hz();
         crate::log::note(&format!("{}, its top rate", rate(&native, self.top)));
         self.asked = self.top;
@@ -497,6 +510,7 @@ impl Shell {
     /// Matches the drawing to the window's size and density.
     fn fit(&mut self) {
         let Some((window, renderer)) = &mut self.gpu else { return };
+        native_size(&window.0);
         let size = (window.0.width().max(1) as u32, window.0.height().max(1) as u32);
         if size != self.size {
             self.size = size;
@@ -840,8 +854,8 @@ pub fn run(app: AndroidApp, read: Reader) {
         started: false,
         drawn: false,
         dirty: true,
-        free: false,
-        locked: false,
+        way: None,
+        refit: false,
         told: (String::new(), 0, 0),
         last: std::time::Instant::now(),
         drawing: std::time::Duration::ZERO,
@@ -911,7 +925,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 MainEvent::WindowResized { .. }
                 | MainEvent::ConfigChanged { .. }
                 | MainEvent::ContentRectChanged { .. } => {
-                    shell.fit();
+                    shell.refit = true;
                 }
                 MainEvent::RedrawNeeded { .. } => shell.dirty = true,
                 MainEvent::GainedFocus => {
@@ -934,6 +948,10 @@ pub fn run(app: AndroidApp, read: Reader) {
                 _ => {}
             }
         });
+        // A turn sends a resize, a configuration and a content rectangle at once: the swapchain is built once for them.
+        if std::mem::take(&mut shell.refit) {
+            shell.fit();
+        }
         shell.looked = std::time::Instant::now();
         crate::update::idle(shell.ui.on_air(), shell.gpu.is_some());
         shell.say_fit();
@@ -960,8 +978,8 @@ pub fn run(app: AndroidApp, read: Reader) {
             shell.dirty = true;
         }
         let way = (shell.ui.upright_allowed(), shell.ui.rotation_locked());
-        if way != (shell.free, shell.locked) {
-            (shell.free, shell.locked) = way;
+        if shell.way != Some(way) {
+            shell.way = Some(way);
             crate::android::orient(&app, way.0, way.1);
         }
         if quit {
