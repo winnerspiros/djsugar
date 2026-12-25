@@ -3954,8 +3954,8 @@ impl State {
         else {
             return;
         };
-        let rate = f64::from(l.rate);
-        let left = l.frames as f64 - self.telemetry.decks[live].position;
+        let (rate, frames, o_rate, o_frames) = (f64::from(l.rate), l.frames as f64, f64::from(o.rate), o.frames as f64);
+        let left = frames - self.telemetry.decks[live].position;
         // A mix of no length still has to start the next deck before this one runs out.
         let wait = self.telemetry.decks[live].position < from && left > rate * 0.05;
         if !a.now && wait {
@@ -3976,7 +3976,7 @@ impl State {
         // A mix asked for now is the player's quick one; Flow plans the mixes it is left to choose.
         let asked = quick || a.now;
         a.now = false;
-        let mut other_mix = (mix * f64::from(o.rate) / rate).min(o.frames as f64 * 0.5);
+        let mut other_mix = (mix * o_rate / rate).min(o_frames * 0.5);
         let planned = self.flow_plan.filter(|_| self.flow_on() && !asked).map(|(.., p)| p);
         if let Some(p) = planned {
             other_mix = self.flow_start(p, live);

@@ -375,7 +375,7 @@ pub fn quick(a: &Aura, b: &Aura, at: f64, last: Option<Kind>, mut seed: u64) -> 
         _ => 4.0,
     };
     p.out_at = downbeat;
-    p.bars = bars.min(((a.length - downbeat) / a.bar).floor()).max(1.0);
+    p.bars = f64::from(bars).min(((a.length - downbeat) / a.bar).floor()).max(1.0);
     p.in_at = if kind == Kind::DropCut { p.in_at.max(0.0) } else { b.first };
     p.swap = match kind {
         Kind::DropCut => p.bars,
