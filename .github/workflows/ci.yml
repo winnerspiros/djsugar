@@ -128,7 +128,18 @@ jobs:
           cargo clippy -p sugar-ui -p djsugar --all-targets --no-default-features --features djsugar/wgpu --locked -- -D clippy::all
           cargo test -p sugar-ui --no-default-features --features wgpu --profile ci --locked
       - run: cargo test --workspace --profile ci --locked
-      - run: cargo build --release -p djsugar -p djsugar-signin --locked
+      # ASIO ships in the x64 release only: Steinberg's SDK (taken under its GPLv3 option) at a pinned sha256, and
+      # LLVM for asio-sys's bindgen; the ARM reach job builds without either.
+      - name: ASIO SDK and LLVM
+        shell: bash
+        run: |
+          curl -fsSL -o asiosdk.zip https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.5_2026-12-10.zip
+          echo "ef5c3d2d6ce0ee83adfd90dad9fc1c77a7e0e82e46218312ff610919503d8da6  asiosdk.zip" | sha256sum -c -
+          unzip -q asiosdk.zip -d "$RUNNER_TEMP"
+          choco install llvm -y --no-progress
+          echo "CPAL_ASIO_DIR=$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+      - run: cargo build --release -p djsugar -p djsugar-signin --features djsugar/asio --locked
       - name: Installer
         shell: bash
         run: bash platform/package.sh ${{ matrix.pkg }} dist
