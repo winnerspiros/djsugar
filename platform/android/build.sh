@@ -7,6 +7,10 @@ BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
 export PATH="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
 TARGET=${TARGET:-aarch64-linux-android}
 ABI=${ABI:-arm64-v8a}
+# cc-rs guesses arm-linux-androideabi-clang for armv7; name the NDK's own compilers.
+CLANG=$( [ "$TARGET" = armv7-linux-androideabi ] && echo armv7a-linux-androideabi || echo "$TARGET")33-clang
+T=${TARGET//-/_}
+export "CC_$T=$CLANG" "CXX_$T=$CLANG++" "AR_$T=llvm-ar"
 cargo build --release --target "$TARGET" -p djsugar --lib --no-default-features --features "${FEATURES:-blade,wgpu}"
 OUT=target/android
 rm -rf "$OUT" && mkdir -p "$OUT/lib/$ABI" "$OUT/assets"
