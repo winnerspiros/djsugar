@@ -2072,6 +2072,8 @@ pub struct State {
     pub recorder: Option<std::path::PathBuf>,
     /// Flow's plan for the pair on the decks, by their loads, and the plan under way.
     flow_plan: Option<(u64, u64, crate::flow::Plan)>,
+    /// Flow's pad part plays.
+    flow_pads_on: bool,
     flow: Option<crate::flow::Run>,
     flow_last: Option<crate::flow::Kind>,
     /// Flow's set planner: the seed, the owner's taste and what it learnt from his skips.
@@ -2436,6 +2438,7 @@ impl State {
             store: crate::store::Store::open(),
             recorder: None,
             flow_plan: None,
+            flow_pads_on: false,
             flow: None,
             flow_last: None,
             flow_ease: [None; 2],
@@ -3625,6 +3628,7 @@ impl State {
         let pos = |r: &crate::flow::Run| self.telemetry.decks[r.to].position;
         if let Some(run) = self.flow.filter(|r| r.from == from && r.bars_at(pos(r)) < r.plan.bars) {
             self.flow_restore(&run, true);
+            self.flow_pads_off();
             self.flow = None;
         }
     }
@@ -3980,6 +3984,21 @@ impl State {
             let (n, f) = self.decks[live].cues.iter().enumerate().find_map(|(n, c)| c.map(|f| (n, f)))?;
             Some((n as u8, f / f64::from(l.rate.max(1))))
         });
+        let forms =
+            [live, next].map(|d| self.decks[d].loaded.as_ref()?.entry.path().and_then(|p| self.structure_of(p)));
+        let chroma: Vec<[f32; 12]> = forms[0]
+            .as_ref()
+            .map(|f| f.chroma.iter().map(|c| c.map(|v| f32::from(v) / 255.0)).collect())
+            .unwrap_or_default();
+        let pads = Some(crate::flow::pads::Song {
+            bpm: a.bpm,
+            first: a.first,
+            key: a.key,
+            chroma: &chroma,
+            low: &[],
+            mid: &[],
+            high: &[],
+        });
         // Each song's spectra are read once on a thread of their own; until then the bars stand in.
         let spectra = [live, next].map(|d| {
             let l = self.decks[d].loaded.as_ref()?;
@@ -4003,6 +4022,8 @@ impl State {
             pick: self.flow_pick.as_ref().filter(|(k, _)| *k == key_b).map(|(_, s)| *s),
             cue,
             sound: [spectra[0].as_deref(), spectra[1].as_deref()],
+            structure: [forms[0].as_deref(), forms[1].as_deref()],
+            pads,
         };
         match at {
             Some(at) => crate::flow::quick(a, b, at, self.flow_last, seed, &known),
@@ -4055,9 +4076,61 @@ impl State {
             lanes: 0,
         });
         self.flow_last = Some(p.kind);
+        if let Some((u, seed)) = p.pad {
+            self.flow_pads(live, u, seed);
+        }
         crate::flow::begun(p.id);
         self.flow_plan = None;
         p.bars * ob
+    }
+
+    /// Plays Flow's pad part `u` (made again from the song on deck `d` and `seed`) on the studio's last pads,
+    /// their samples loaded from the bundled pack; it stops on the bar line when the mix ends.
+    fn flow_pads(&mut self, d: usize, u: crate::flow::pads::Use, seed: u64) {
+        use djsugar_engine::pad_seq::{FIRST_SLOT, PADS, PadCommand, writes};
+        let Some(a) = self.aura_of(d) else { return };
+        let form = self.decks[d].loaded.as_ref().and_then(|l| l.entry.path()).and_then(|p| self.structure_of(p));
+        let chroma: Vec<[f32; 12]> =
+            form.map(|f| f.chroma.iter().map(|c| c.map(|v| f32::from(v) / 255.0)).collect()).unwrap_or_default();
+        let song = crate::flow::pads::Song {
+            bpm: a.bpm,
+            first: a.first,
+            key: a.key,
+            chroma: &chroma,
+            low: &[],
+            mid: &[],
+            high: &[],
+        };
+        let parts = crate::flow::pads::candidates(&song, seed, crate::flow::PAD_WILD);
+        let Some(c) = parts.into_iter().find(|c| c.kind == u) else { return };
+        let (cmds, loads) = crate::flow::pads::commands(&c, PADS.saturating_sub(c.lanes.len()));
+        for (pad, sample) in loads {
+            if let Some(path) = self.on_disk(&Source::Sample(sample))
+                && let Some(ctl) = &mut self.control
+            {
+                ctl.hold_sample(FIRST_SLOT + pad, sample, path);
+            }
+        }
+        let mut puts = Vec::new();
+        for cmd in cmds.iter().chain([&PadCommand::Start]) {
+            writes(cmd, |g, i, v| puts.push((g.to_owned(), i.to_owned(), v)));
+        }
+        for (g, i, v) in puts {
+            self.ctl_set(&g, &i, v);
+        }
+        self.flow_pads_on = true;
+        crate::log::note(&format!("flow: pad part {u:?} on {} pads", c.lanes.len()));
+    }
+
+    /// Stops Flow's pad part, if one plays, on the next bar line.
+    fn flow_pads_off(&mut self) {
+        if std::mem::take(&mut self.flow_pads_on) {
+            djsugar_engine::pad_seq::writes(&djsugar_engine::pad_seq::PadCommand::Stop { now: false }, |g, i, v| {
+                if let Some(c) = &self.control {
+                    c.put(g, i, v);
+                }
+            });
+        }
     }
 
     /// Has the video of the song coming in on deck `d` fade with the mixer's `share` of it while `on`.
@@ -4272,12 +4345,14 @@ impl State {
             crate::log::note("flow: the mix is called off, the decks handed back");
             crate::flow::outcome(crate::flow::Outcome::TakeOver);
             self.flow_restore(&run, true);
+            self.flow_pads_off();
             self.flow = None;
             return;
         }
         if run.over(self.telemetry.decks[to].position) {
             crate::flow::outcome(crate::flow::Outcome::Through);
             self.flow_restore(&run, true);
+            self.flow_pads_off();
             self.flow = None;
             return;
         }

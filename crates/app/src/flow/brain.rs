@@ -9,6 +9,7 @@ use djsugar_engine::phrases::PhraseKind;
 use djsugar_engine::scratch::techniques;
 
 use super::lyrics::{Action, ActionKind};
+use super::pads;
 use super::tempo_and_key;
 use super::{Act, Aura, Curve, Kind, Known, Plan, Scratch, ScratchFrom, TEMPO_CAP, fit, gap, next, priors, shape};
 
@@ -363,8 +364,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         .collect();
     let plans: Vec<&Plan> = scored.iter().map(|s| &s.1).collect();
     let net = net_scores(a, b, &plans, ctx.known);
+    let parts = pad_parts(ctx);
     for (s, n) in scored.iter_mut().zip(net) {
-        s.0 += NET_SHARE * n;
+        s.0 += NET_SHARE * n + FORM_SHARE * form(a, b, &s.1, ctx) + PAD_SHARE * pad_fit(a, b, &s.1, &parts);
     }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     let Some(&(_, mut best, x)) = scored.first() else { return shape(a, b, Kind::Fade, &mut seed) };
@@ -409,7 +411,18 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             a.phrases.iter().map(|p| a.phrase_end(p.start)).filter(|&s| s > a.length * 0.5 && s < a.length).map(Some),
         );
     }
+    // The form's own mix cues, the surest few.
+    let cues = |st: Option<&super::structure::Structure>, mix_in: bool| {
+        let mut c: Vec<super::structure::Cue> =
+            st.map(|s| s.cues.iter().filter(|c| c.mix_in == mix_in).copied().collect()).unwrap_or_default();
+        c.sort_by(|x, y| y.score.total_cmp(&x.score));
+        c.into_iter().take(3).map(|c| c.at)
+    };
+    if downbeat.is_none() {
+        outs.extend(cues(ctx.known.structure[0], false).filter(|&t| t > a.length * 0.5).map(Some));
+    }
     let mut ins = vec![None, Some(b.first)];
+    ins.extend(cues(ctx.known.structure[1], true).filter(|&t| t < b.length * 0.5).map(Some));
     ins.extend(
         b.phrases.iter().filter(|p| p.kind != PhraseKind::Outro && p.start < b.length * 0.5).map(|p| Some(p.start)),
     );
@@ -469,7 +482,91 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
         .map(|(p, _)| *p)
         .collect();
     out.extend(scratches(a, ctx, &cuts, seed).into_iter().map(|p| (p, 0.0)));
+    with_loops(a, ctx, &mut out);
+    // Each family's own plan also tried over a pad part: a riser, a fill or a bridge loop.
+    let parts = pad_parts(ctx);
+    let firsts: Vec<Plan> =
+        Kind::ALL.iter().filter_map(|&k| out.iter().find(|(p, _)| p.kind == k).map(|(p, _)| *p)).collect();
+    for p in firsts {
+        for c in parts.iter().filter(|c| matches!(c.kind, pads::Use::Riser | pads::Use::Fill | pads::Use::BridgeLoop)) {
+            out.push((Plan { pad: Some((c.kind, PAD_SEED)), ..p }, 0.0));
+        }
+    }
     out
+}
+
+/// Weights of the song-form and pad terms beside the learned score.
+const FORM_SHARE: f32 = 0.6;
+const PAD_SHARE: f32 = 0.5;
+/// The pad parts' seed and how far they stray: the same parts are made again when the mix starts.
+pub const PAD_SEED: u64 = 0x5eed;
+pub const PAD_WILD: f32 = 0.25;
+
+fn pad_parts(ctx: &Ctx) -> Vec<pads::Candidate> {
+    ctx.known.pads.map(|s| pads::candidates(&s, PAD_SEED, PAD_WILD)).unwrap_or_default()
+}
+
+/// A pad part earns its place on a hard pair (tempo or keys apart), as well as it fits; it costs a little.
+fn pad_fit(a: &Aura, b: &Aura, p: &Plan, parts: &[pads::Candidate]) -> f32 {
+    let Some((u, _)) = p.pad else { return 0.0 };
+    let Some(c) = parts.iter().find(|c| c.kind == u) else { return -1.0 };
+    let keys = if a.key.is_some() && b.key.is_some() { crate::automix::key_steps(a.key, b.key) / 6.0 } else { 0.3 };
+    let hard = (gap(a.bpm, b.bpm).abs() * 10.0 + keys).min(1.0) as f32;
+    let suits = match u {
+        pads::Use::Riser => p.kind.cut(),
+        pads::Use::BridgeLoop => p.kind.free() || p.rate == [0.0; 2],
+        _ => !p.kind.free(),
+    };
+    c.features.fit * hard * if suits { 1.0 } else { 0.4 } - 0.2
+}
+
+/// The share of bars sung between two times.
+fn sung(st: &super::structure::Structure, from: f64, to: f64) -> f32 {
+    let bar = |t: f64| ((t - st.first) / st.bar.max(1e-3)).max(0.0) as usize;
+    let span = st.vocals.sung.get(bar(from)..bar(to).max(bar(from) + 1).min(st.vocals.sung.len()));
+    span.map_or(0.0, |s| s.iter().filter(|&&v| v).count() as f32 / s.len().max(1) as f32)
+}
+
+/// How well the plan sits on both songs' form: the section left and the one come into, mix cues, and two
+/// voices at once.
+fn form(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> f32 {
+    use super::structure::Label as L;
+    let [Some(sa), Some(sb)] = ctx.known.structure else { return 0.0 };
+    let (end, b_end) = (p.out_at + p.bars * a.bar, p.in_at + p.bars * b.bar);
+    let la = sa.at(p.out_at + a.bar * 0.5).map(|s| s.label);
+    let lb = sb.at(p.in_at + b.bar * 0.5).map(|s| s.label);
+    let pair = match (la, lb) {
+        (_, Some(L::Outro)) => -1.0,
+        (Some(L::Build), Some(L::Drop | L::Chorus)) => 0.9,
+        (Some(L::Break), Some(L::Build | L::Drop)) => 0.8,
+        (Some(L::Outro | L::Break | L::Bridge), Some(L::Intro | L::Build)) => 1.0,
+        (Some(L::Chorus | L::Drop), Some(L::Intro | L::Build | L::Break)) => 0.7,
+        (Some(L::Verse | L::PreChorus | L::Build), _) => -0.3,
+        _ => 0.0,
+    };
+    let near = |c: &super::structure::Cue, t: f64, bar: f64| (c.at - t).abs() < bar * 0.5;
+    let out_cue = sa.cues.iter().any(|c| !c.mix_in && near(c, p.out_at, a.bar));
+    let in_cue = sb.cues.iter().any(|c| c.mix_in && near(c, p.in_at, b.bar));
+    let clash = if p.double_vocal { 0.0 } else { sung(sa, p.out_at, end) * sung(sb, p.in_at, b_end) };
+    pair + 0.3 * f32::from(u8::from(out_cue)) + 0.3 * f32::from(u8::from(in_cue)) - 1.5 * clash
+}
+
+/// Loop bridges loop one of A's own loops read from its form (whole or without its voice), inside the window.
+fn with_loops(a: &Aura, ctx: &Ctx, out: &mut [(Plan, f32)]) {
+    use super::structure::Take;
+    let Some(sa) = ctx.known.structure[0] else { return };
+    for (p, _) in out.iter_mut().filter(|(p, _)| p.looped.is_some()) {
+        let end = p.out_at + p.bars * a.bar;
+        let best = sa
+            .loops
+            .iter()
+            .filter(|l| matches!(l.take, Take::Full | Take::Instrumental) && l.bars <= 4)
+            .filter(|l| sa.seconds(l.from) >= p.out_at - 8.0 * a.bar && sa.seconds(l.from + l.bars) <= end)
+            .max_by(|x, y| x.score.total_cmp(&y.score));
+        if let Some(l) = best {
+            p.looped = Some((sa.seconds(l.from), sa.seconds(l.from + l.bars)));
+        }
+    }
 }
 
 /// A lyric move as a plan: its window ends where A hands over, B landing on its cue.

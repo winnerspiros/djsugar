@@ -19,7 +19,7 @@ mod brain;
 pub mod lyrics;
 mod priors;
 
-pub use brain::{Outcome, begun, outcome};
+pub use brain::{Outcome, PAD_WILD, begun, outcome};
 
 /// What the player's chip and the settings call this mode; one place so it can be renamed.
 pub const NAME: &str = "Flow";
@@ -378,6 +378,10 @@ pub struct Known<'a> {
     pub cue: Option<(u8, f64)>,
     /// Both songs' spectra, once read from their decoded sound.
     pub sound: [Option<&'a sound::Spectra>; 2],
+    /// Both songs' form: sections, cues, loops and where they sing.
+    pub structure: [Option<&'a structure::Structure>; 2],
+    /// The first song as the pad studio's parts read it.
+    pub pads: Option<pads::Song<'a>>,
 }
 
 /// Up to `most` (bar, value) breakpoints of `f` from bar `from` to `to`, placed where a straight line between
@@ -439,6 +443,8 @@ pub struct Plan {
     pub curve: Curve,
     /// A one-shot move, at a bar of the window.
     pub trigger: Option<(f64, Act)>,
+    /// A pad studio part played under the window, and the seed it was made from.
+    pub pad: Option<(pads::Use, u64)>,
     /// The decision it came from, for learning from how it went.
     pub id: u32,
 }
@@ -537,6 +543,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         stems: a.stems && b.stems,
         curve: Curve::PRIOR,
         trigger: None,
+        pad: None,
         id: 0,
     };
     tempo_and_key(a, b, &mut p, true, true);

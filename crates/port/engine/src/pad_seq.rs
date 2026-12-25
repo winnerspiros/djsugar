@@ -85,36 +85,40 @@ pub enum PadCommand {
 
 /// Carries out `cmd` through the named controls. Not for the audio thread: it formats names.
 pub fn apply(reg: &ControlRegistry, cmd: &PadCommand) {
-    let put = |item: &str, v: f64| {
-        if let Some(c) = reg.get(GROUP, item) {
+    writes(cmd, |group, item, v| {
+        if let Some(c) = reg.get(group, item) {
             c.set(v);
         }
-    };
+    });
+}
+
+/// The (group, control, value) writes that carry out `cmd`, for callers that set controls by name.
+pub fn writes(cmd: &PadCommand, mut put: impl FnMut(&str, &str, f64)) {
     match cmd {
         PadCommand::Lane { pad, length, steps } if *pad < PADS => {
             let k = pad + 1;
-            put(&format!("pad{k}_steps"), 0.0);
-            put(&format!("pad{k}_length"), (*length).clamp(1, MAX_LEN) as f64);
+            put(GROUP, &format!("pad{k}_steps"), 0.0);
+            put(GROUP, &format!("pad{k}_length"), (*length).clamp(1, MAX_LEN) as f64);
             let mut cells = [0.0; MAX_LEN];
             for s in steps.iter().filter(|s| usize::from(s.at) < MAX_LEN) {
                 cells[usize::from(s.at)] = cell(s.velocity, s.pitch, s.late);
             }
             for (n, v) in cells.iter().enumerate() {
-                put(&format!("pad{k}_cell{}", n + 1), *v);
+                put(GROUP, &format!("pad{k}_cell{}", n + 1), *v);
             }
         }
         PadCommand::Clear { pad } if *pad < PADS => {
-            apply(reg, &PadCommand::Lane { pad: *pad, length: STEPS, steps: Vec::new() });
+            writes(&PadCommand::Lane { pad: *pad, length: STEPS, steps: Vec::new() }, put);
         }
-        PadCommand::Start => put("play", 1.0),
-        PadCommand::Stop { now: true } => put("play", 0.0),
-        PadCommand::Stop { now: false } => put("stop_at_bar", 1.0),
-        PadCommand::Swing(v) => put("swing", v.clamp(0.0, 0.75)),
-        PadCommand::Mute { pad, on } if *pad < PADS => put(&format!("pad{}_mute", pad + 1), f64::from(u8::from(*on))),
+        PadCommand::Start => put(GROUP, "play", 1.0),
+        PadCommand::Stop { now: true } => put(GROUP, "play", 0.0),
+        PadCommand::Stop { now: false } => put(GROUP, "stop_at_bar", 1.0),
+        PadCommand::Swing(v) => put(GROUP, "swing", v.clamp(0.0, 0.75)),
+        PadCommand::Mute { pad, on } if *pad < PADS => {
+            put(GROUP, &format!("pad{}_mute", pad + 1), f64::from(u8::from(*on)));
+        }
         PadCommand::Volume { pad, level } if *pad < PADS => {
-            if let Some(c) = reg.get(&crate::sampler::sampler_group(FIRST_SLOT + pad), "volume") {
-                c.set(level.clamp(0.0, 1.0));
-            }
+            put(&crate::sampler::sampler_group(FIRST_SLOT + pad), "volume", level.clamp(0.0, 1.0));
         }
         _ => {}
     }
