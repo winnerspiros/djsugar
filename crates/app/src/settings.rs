@@ -611,10 +611,10 @@ pub const OPTIONS: [Spec; 66] = [
     },
     Spec {
         opt: Opt::VideoLines,
-        key: "video_lines",
+        key: "video_quality",
         title: "Video quality",
-        detail: "The sharpest music video fetched. Auto follows the screen and what the decoder plays smoothly; a \
-                 lower one saves data and battery.",
+        detail: "The sharpest music video fetched, 144p to 4K. Auto follows the screen and what the decoder plays \
+                 smoothly; a lower one saves data and battery, a higher one is asked for even past the screen.",
         kind: Kind::Menu(&VIDEO_LINES),
         default: 0,
     },
@@ -670,8 +670,8 @@ pub const FRAME_CAPS: [u16; 8] = [0, 30, 60, 90, 120, 144, 165, 240];
 const FRAME_RATES: [&str; 8] = ["Uncapped", "30", "60", "90", "120", "144", "165", "240"];
 
 /// The video quality choices, and the most lines of picture each lets be fetched (0: the device's own most).
-pub const VIDEO_LINES: [&str; 5] = ["Auto", "360p", "480p", "720p", "1080p"];
-pub const VIDEO_CAPS: [u32; 5] = [0, 360, 480, 720, 1080];
+pub const VIDEO_LINES: [&str; 9] = ["Auto", "144p", "240p", "360p", "480p", "720p", "1080p", "1440p", "2160p (4K)"];
+pub const VIDEO_CAPS: [u32; 9] = [0, 144, 240, 360, 480, 720, 1080, 1440, 2160];
 
 /// The audio drivers this build offers, by name.
 const DRIVERS: [&str; djsugar_engine::DRIVERS.len()] = {
@@ -1186,6 +1186,11 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else { continue };
             if let (Some(i), Ok(v)) = (OPTIONS.iter().position(|o| o.key == k), v.trim().parse()) {
                 s.values[i] = v;
+            } else if k == "video_lines"
+                && let Ok(v) = v.trim().parse::<u8>()
+            {
+                // The old list was Auto, 360p to 1080p: the same picks sit two further on now.
+                s.values[Opt::VideoLines as usize] = if v == 0 { 0 } else { v.min(4) + 2 };
             }
         }
         BPM_RANGE.store(s.get(Opt::BpmRange), std::sync::atomic::Ordering::Relaxed);

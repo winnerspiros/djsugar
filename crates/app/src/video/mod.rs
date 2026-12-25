@@ -51,12 +51,17 @@ pub fn limit(lines: u32, smooth: bool) {
     ALLOW_60.store(smooth, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The most lines asked for now: the DJ's limit under [`MOST`], never under [`QUICK`].
+/// The most lines asked for now: [`MOST`] on Auto, else the DJ's own pick, 144p to 2160p, whatever the device.
 fn most() -> u32 {
     match CAP.load(std::sync::atomic::Ordering::Relaxed) {
         0 => MOST,
-        cap => cap.clamp(QUICK, MOST),
+        cap => cap,
     }
+}
+
+/// The lines fetched first to start at once: [`QUICK`], or fewer where the DJ picked a lower quality.
+fn quick() -> u32 {
+    QUICK.min(most())
 }
 
 /// Songs' videos kept for the session, those off the screen paused, before the longest unseen is let go.
@@ -253,7 +258,7 @@ impl Videos {
     /// Where the video is shown now needs pictures `lines` tall, at once when it has fewer; `smooth` says whether 60
     /// frames a second suit it there, and why: asked for only while the phone is not hot.
     pub fn want(&mut self, lines: u32, why: &'static str, smooth: (bool, &'static str)) {
-        let lines = lines.clamp(QUICK, most());
+        let lines = lines.clamp(quick(), most());
         let smooth = if ALLOW_60.load(std::sync::atomic::Ordering::Relaxed) { smooth } else { (false, "60 off") };
         if self.want.0 != lines {
             crate::log::note(&format!("videos: {lines} lines wanted now, for {why}"));
@@ -596,7 +601,7 @@ impl Videos {
                 title: s.title.clone(),
                 secs: s.secs,
                 dir: self.dir.clone(),
-                lines: QUICK,
+                lines: quick(),
                 smooth: false,
                 off: stop.0.clone(),
                 later: Some(btx),
@@ -605,7 +610,7 @@ impl Videos {
             let fetch = self.fetch.clone();
             let own = beside.is_some() || s.id.is_some();
             // A file beside the song is all there is of it: nothing sharper to ask for.
-            let sharp = if beside.is_some() { u32::MAX } else { QUICK };
+            let sharp = if beside.is_some() { u32::MAX } else { quick() };
             let how = match (&beside, &s.id) {
                 (Some(f), _) => format!("the file beside it, {}", f.display()),
                 (None, Some(id)) => format!("YouTube {id}, the song's own"),
