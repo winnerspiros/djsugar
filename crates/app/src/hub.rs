@@ -1121,6 +1121,7 @@ impl Hub {
         instagram.restore(&std::fs::read_to_string(&instagram_file).unwrap_or_default());
         crate::lyrics::instagram_kept_in(&instagram_file);
         crate::lyrics::tidal_kept_in(&tidal_file);
+        crate::flow::perceive::tidal_kept_in(&tidal_file);
         amazon.restore(&std::fs::read_to_string(&amazon_file).unwrap_or_default());
         let mut accounts = [const { None }; Service::ALL.len()];
         accounts[Service::Vk as usize] = vk.signed_in().then(String::new);

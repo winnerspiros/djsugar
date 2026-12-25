@@ -2,7 +2,9 @@
 //! mixer's moves through that plan bar by bar. Pure: the state runs the plan on the decks.
 
 pub mod feedback;
+pub mod meta;
 pub mod pads;
+pub mod perceive;
 pub mod sequence;
 
 use djsugar_engine::phrases::{Phrase, PhraseKind};

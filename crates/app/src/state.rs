@@ -1897,6 +1897,8 @@ pub struct State {
     /// The library's genres and styles, each with its tracks' keys, found online; the tracks no source knew
     /// are under the empty name, so they are not asked about again.
     pub genres: Vec<(String, Vec<String>)>,
+    /// Each song as Flow perceives it, by its key.
+    pub(crate) profiles: crate::flow::perceive::Profiles,
     /// Where the caret is in the field typed into, and the stretch chosen.
     pub caret: crate::edit::Caret,
     /// Counts the changes made here to the field's words or caret, for the phone's keyboard to follow.
@@ -2273,6 +2275,7 @@ impl State {
             playlists: crate::store::load_playlists(),
             tags: crate::store::load_tags(),
             genres: crate::store::load_genres(),
+            profiles: Default::default(),
             caret: crate::edit::Caret::default(),
             typed_rev: 0,
             field_xs: Vec::new(),
@@ -3694,6 +3697,23 @@ impl State {
         }))
     }
 
+    /// Starts Flow's profile of a deck's song, and logs what is known of it so far.
+    fn perceive(&mut self, d: usize, aura: &crate::flow::Aura) {
+        let Some(l) = self.decks[d].loaded.as_ref() else { return };
+        let key = entry_key(&l.entry);
+        let ask = crate::flow::meta::Ask {
+            artist: l.entry.artist.to_string(),
+            title: l.entry.title.to_string(),
+            seconds: l.frames as f64 / f64::from(l.rate.max(1)),
+            isrc: String::new(),
+        };
+        let path = l.entry.path().map(std::path::Path::to_path_buf);
+        self.profiles.ask(&key, ask, path.as_deref(), aura);
+        if let Some(p) = crate::flow::perceive::profile(self, &key) {
+            crate::log::note(&format!("flow: {}: {}", l.entry.title, p.describe()));
+        }
+    }
+
     /// Plans the mix out of the playing deck into the other once per pair of loads, and logs it.
     fn flow_ready(&mut self, live: usize) {
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
@@ -3706,6 +3726,8 @@ impl State {
         };
         let title = |d: usize| self.decks[d].loaded.as_ref().map_or(String::new(), |l| l.entry.title.to_string());
         let (ta, tb) = (title(live), title(1 - live));
+        self.perceive(live, &a);
+        self.perceive(1 - live, &b);
         let p = crate::flow::plan(&a, &b, self.flow_last, crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
         self.flow_plan = Some((pair.0, pair.1, p));
