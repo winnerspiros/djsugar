@@ -138,6 +138,9 @@ pub fn tastes(artists: &[&str], history: &[u32], followed: &[String], most: &[St
     out
 }
 
+/// How long what the picks are for must hold still before they are asked.
+const PICK_SETTLE: std::time::Duration = std::time::Duration::from_millis(700);
+
 /// Asks for songs picked for the listener from what is streamed, when whom they play has changed.
 fn pick_streamed(s: &mut State) {
     let of = (s.entries.len(), s.history.first().copied().unwrap_or(u32::MAX), s.listen.online.follows.len());
@@ -150,7 +153,20 @@ fn pick_streamed(s: &mut State) {
     if s.listen.picked_for.is_some_and(|(was, at)| was == of && (came || at.elapsed().as_secs() < 120)) {
         return;
     }
-    s.listen.picked_for = Some((of, std::time::Instant::now()));
+    // Asked once what they are for has held still a moment, not once for each of launch's steps.
+    let now = std::time::Instant::now();
+    match s.listen.pick_settling {
+        Some((was, since)) if was == of => {
+            if now.duration_since(since) < PICK_SETTLE {
+                return;
+            }
+        }
+        _ => {
+            s.listen.pick_settling = Some((of, now));
+            return;
+        }
+    }
+    s.listen.picked_for = Some((of, now));
     let most: Vec<String> = artists(s)
         .iter()
         .filter_map(|&(i, k, _)| {

@@ -138,6 +138,9 @@ pub struct Player {
     /// What songs were last asked to be picked from what is streamed for, and when: the library's size, the song
     /// last played and how many are followed.
     picked_for: Option<((usize, u32, usize), std::time::Instant)>,
+    /// What the picks would be asked for, and since when it has not changed: launch fills the library, the
+    /// history and the artists followed one after another, and the picks wait for them to settle.
+    pick_settling: Option<((usize, u32, usize), std::time::Instant)>,
     bounds: Rect,
     /// The bubbles adrift behind the pages.
     pub liquid: liquid::Liquid,
@@ -280,6 +283,7 @@ impl Default for Player {
             artists: (usize::MAX, Vec::new()),
             suggested: ((usize::MAX, 0, 0, 0), Vec::new()),
             picked_for: None,
+            pick_settling: None,
             bounds: Rect::default(),
             liquid: liquid::Liquid::default(),
             drift: false,
@@ -520,6 +524,7 @@ impl Player {
             || self.swipe != 0.0
             || self.typed.is_some()
             || self.arrivals.moving()
+            || self.pick_settling.is_some_and(|(_, since)| since.elapsed() < std::time::Duration::from_secs(1))
     }
 
     /// Whether what moves follows a finger or a fling, which wants every frame the screen has.

@@ -3593,6 +3593,15 @@ impl State {
         std::thread::spawn(move || whole(job, entry, read, (online, ear), &tx));
     }
 
+    /// The launch's look through the music folders: none when the window coming back started one already.
+    pub fn scan_at_launch(&mut self) {
+        if self.scans == 0 && self.scanned.is_none() {
+            self.scan();
+        } else {
+            crate::log::note("launch's look through the music folders: one already walks, none more");
+        }
+    }
+
     /// Looks again on coming back to the app, unless a look ended a short while ago: switching away to answer a
     /// message adds no music, and each look is seconds of a core.
     pub fn scan_on_return(&mut self) {

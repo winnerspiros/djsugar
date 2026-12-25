@@ -326,7 +326,7 @@ impl Ui {
             #[cfg(any(windows, target_os = "linux"))]
             models::desktop();
         }
-        state.scan();
+        state.scan_at_launch();
         // The YouTube player script takes seconds to load; have it ready before the first download.
         std::thread::spawn(|| sugar_net::cipher::load().ok());
     }
