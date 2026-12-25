@@ -6,8 +6,10 @@ pub mod meta;
 pub mod pads;
 pub mod perceive;
 pub mod sequence;
+pub mod sound;
 #[allow(dead_code, reason = "transitions, lyrics and pads read it next")]
 pub mod structure;
+mod trees;
 
 use djsugar_engine::phrases::{Phrase, PhraseKind};
 use sugar_analysis::{Grid, Key};
@@ -374,6 +376,8 @@ pub struct Known<'a> {
     pub embedding: [Option<&'a [f32]>; 2],
     pub pick: Option<f32>,
     pub cue: Option<(u8, f64)>,
+    /// Both songs' spectra, once read from their decoded sound.
+    pub sound: [Option<&'a sound::Spectra>; 2],
 }
 
 /// Up to `most` (bar, value) breakpoints of `f` from bar `from` to `to`, placed where a straight line between

@@ -193,13 +193,13 @@ fn fetch_scorer() {
     // Asked at most once a day while the release has none.
     let tried = dir.join("flow_scorer.tried");
     let recent = std::fs::metadata(&tried).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    if cfg!(test) || dir.join("flow_scorer.onnx").exists() || recent.is_some_and(|e| e.as_secs() < 86_400) {
+    if cfg!(test) || dir.join("flow_scorer.trees").exists() || recent.is_some_and(|e| e.as_secs() < 86_400) {
         return;
     }
     let _ = std::thread::Builder::new().name("flow-scorer".into()).spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&tried, b"");
-        for name in ["flow_scorer.onnx", "flow_scorer.weights"] {
+        for name in ["flow_scorer.trees", "flow_scorer.weights"] {
             let part = dir.join(format!("{name}.part"));
             let got = sugar_net::http::download(&format!("{SCORER_URL}/{name}"), &[], &part, None, 1, &|_, _| true);
             match got {
@@ -216,38 +216,19 @@ fn fetch_scorer() {
 }
 
 /// Inputs of the offline scorer (its FEATURES.md contract), one row per candidate.
-const NET_IN: usize = 18;
+pub const NET_IN: usize = 18;
 
-/// The offline scorer on the CPU (rten reads the ONNX file); None without it or where it does not open.
-fn net() -> Option<&'static dyn djsugar_infer::Session> {
-    static NET: OnceLock<Option<Box<dyn djsugar_infer::Session>>> = OnceLock::new();
+/// The offline scorer: the fetched tree table where it reads, else the built-in one.
+fn net() -> Option<&'static super::trees::Trees> {
+    static NET: OnceLock<Option<super::trees::Trees>> = OnceLock::new();
     NET.get_or_init(|| {
-        let dirs = [scorer_dir(), crate::store::dir()];
-        let dir = dirs.into_iter().flatten().find(|d| d.join("flow_scorer.onnx").exists())?;
-        // rten tells the format by the contents, under its own name.
-        let named = dir.join(djsugar_infer::Kind::Rten.file("flow_scorer"));
-        if !named.exists() {
-            std::fs::copy(dir.join("flow_scorer.onnx"), &named).ok()?;
-        }
-        let backends: Vec<_> =
-            djsugar_infer::backends().into_iter().filter(|b| b.kind() == djsugar_infer::Kind::Rten).collect();
-        let spec = djsugar_infer::Spec { name: "flow_scorer".into(), inputs: vec![vec![1, NET_IN]] };
-        let check = |s: &dyn djsugar_infer::Session| {
-            let out = s.run(&[(&[1, NET_IN][..], &[0.0; NET_IN][..])])?;
-            if out.last().is_some_and(|o| o.len() == 2 && o[1].is_finite()) { Ok(()) } else { Err("no score".into()) }
-        };
-        match djsugar_infer::open(&spec, &dir, &backends, None, &check) {
-            Ok(o) => {
-                crate::log::note(&format!("flow: the offline scorer runs on {}", o.session.kind()));
-                Some(o.session)
-            }
-            Err(e) => {
-                crate::log::note(&format!("flow: flow_scorer.onnx would not open: {e}"));
-                None
-            }
-        }
+        let fetched = scorer_dir().and_then(|d| std::fs::read(d.join("flow_scorer.trees")).ok());
+        let t = fetched
+            .and_then(|b| super::trees::Trees::parse(&b))
+            .or_else(|| super::trees::Trees::parse(super::trees::BUILT_IN));
+        t.filter(|t| t.features() == NET_IN)
     })
-    .as_deref()
+    .as_ref()
 }
 
 /// The 20 s before a plan's overlap on A and after its entry on B, read from the bars.
@@ -315,14 +296,15 @@ fn net_input(a: &Aura, b: &Aura, p: &Plan) -> [f32; NET_IN] {
 }
 
 /// The offline scorer's P(a real DJ's transition) for each plan, 0 for all without it.
-fn net_scores(a: &Aura, b: &Aura, plans: &[&Plan]) -> Vec<f32> {
+/// The scorer's inputs are heard from both songs' spectra where read, else from the bars.
+fn net_scores(a: &Aura, b: &Aura, plans: &[&Plan], known: &super::Known) -> Vec<f32> {
     let Some(net) = net() else { return vec![0.0; plans.len()] };
-    let rows: Vec<f32> = plans.iter().flat_map(|p| net_input(a, b, p)).collect();
-    let probs = net.run(&[(&[plans.len(), NET_IN][..], &rows[..])]).ok().and_then(|o| o.into_iter().last());
-    match probs {
-        Some(v) if v.len() == plans.len() * 2 => v.as_chunks::<2>().0.iter().map(|c| c[1]).collect(),
-        _ => vec![0.0; plans.len()],
-    }
+    let heard = |p: &Plan| {
+        let [Some(sa), Some(sb)] = known.sound else { return None };
+        let (wa, wb) = (sa.window(p.out_at - 20.0, p.out_at)?, sb.window(p.in_at, p.in_at + 20.0)?);
+        Some(super::sound::pair(&wa, &wb, (a.bpm, b.bpm), (a.confidence, b.confidence)))
+    };
+    plans.iter().map(|p| net.score(&heard(p).unwrap_or_else(|| net_input(a, b, p)))).collect()
 }
 
 fn brain() -> &'static Mutex<Brain> {
@@ -380,7 +362,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         })
         .collect();
     let plans: Vec<&Plan> = scored.iter().map(|s| &s.1).collect();
-    let net = net_scores(a, b, &plans);
+    let net = net_scores(a, b, &plans, ctx.known);
     for (s, n) in scored.iter_mut().zip(net) {
         s.0 += NET_SHARE * n;
     }

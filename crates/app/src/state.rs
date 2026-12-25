@@ -3980,6 +3980,18 @@ impl State {
             let (n, f) = self.decks[live].cues.iter().enumerate().find_map(|(n, c)| c.map(|f| (n, f)))?;
             Some((n as u8, f / f64::from(l.rate.max(1))))
         });
+        // Each song's spectra are read once on a thread of their own; until then the bars stand in.
+        let spectra = [live, next].map(|d| {
+            let l = self.decks[d].loaded.as_ref()?;
+            let path: std::sync::Arc<std::path::Path> = l.entry.path()?.into();
+            let got = crate::flow::sound::of(&path);
+            if got.is_none()
+                && let Some(sound) = &l.sound
+            {
+                crate::flow::sound::prepare(path, sound.clone());
+            }
+            got
+        });
         let known = crate::flow::Known {
             lyrics: [index(live), index(next)],
             rarity: Some(&self.flow_rarity),
@@ -3990,6 +4002,7 @@ impl State {
             ],
             pick: self.flow_pick.as_ref().filter(|(k, _)| *k == key_b).map(|(_, s)| *s),
             cue,
+            sound: [spectra[0].as_deref(), spectra[1].as_deref()],
         };
         match at {
             Some(at) => crate::flow::quick(a, b, at, self.flow_last, seed, &known),
