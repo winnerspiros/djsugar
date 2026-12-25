@@ -8,6 +8,8 @@ const DEEP_TAIL: f64 = 2.0;
 const SHRINK_AFTER: f64 = 120.0;
 /// Seconds after a shrink in which a dry run makes the size before it the floor.
 const PROBATION: f64 = 10.0;
+/// Callbacks at the start whose dry runs are the stream starting, not a short queue (as Oboe's tuner waits).
+const IDLE: u32 = 8;
 
 pub(crate) struct Tuner {
     burst: i32,
@@ -26,6 +28,7 @@ pub(crate) struct Tuner {
     deep: bool,
     linger: i64,
     xruns: i32,
+    idle: u32,
 }
 
 impl Tuner {
@@ -36,7 +39,7 @@ impl Tuner {
         let lowest = (burst * bottom).max(burst * 2).min(capacity);
         let highest = (capacity - burst * top).max(lowest);
         let (short, floor, clean, shrunk, deep, linger, xruns) = (None, 0, 0, false, false, 0, 0);
-        Self { burst, lowest, highest, shrinks, rate, short, floor, clean, shrunk, deep, linger, xruns }
+        Self { burst, lowest, highest, shrinks, rate, short, floor, clean, shrunk, deep, linger, xruns, idle: IDLE }
     }
 
     /// The size to open at: one to two bursts.
@@ -54,7 +57,10 @@ impl Tuner {
         let mut set = None;
         self.clean += i64::from(frames);
         let dry = xruns > self.xruns;
-        if dry {
+        if self.idle > 0 {
+            self.idle -= 1;
+            self.xruns = xruns;
+        } else if dry {
             self.xruns = xruns;
             // Dry soon after a shrink: back to the size before it, the shortest this device holds.
             let back = std::mem::take(&mut self.shrunk) && self.clean < (PROBATION * self.rate) as i64;
@@ -96,6 +102,22 @@ mod tests {
 
     const RATE: f64 = 48_000.0;
 
+    /// A tuner past its first callbacks.
+    fn started(burst: i32, capacity: i32, bottom: i32, top: i32, shrinks: bool) -> Tuner {
+        let mut t = Tuner::new(burst, capacity, bottom, top, shrinks, RATE);
+        for _ in 0..IDLE {
+            t.step(burst, 0, false);
+        }
+        t
+    }
+
+    #[test]
+    fn dry_runs_while_the_stream_starts_leave_the_queue_short() {
+        let mut t = Tuner::new(96, 3072, 1, 0, true, RATE);
+        assert_eq!(t.step(96, 3, false), (true, None));
+        assert_eq!(t.size(), 192);
+    }
+
     #[test]
     fn opens_at_two_bursts_and_keeps_clear_of_the_quirky_edges() {
         assert_eq!(Tuner::new(96, 3072, 1, 0, true, RATE).start(), 192);
@@ -106,7 +128,7 @@ mod tests {
 
     #[test]
     fn grows_a_burst_at_each_dry_run_and_stops_at_the_capacity() {
-        let mut t = Tuner::new(96, 480, 1, 0, true, RATE);
+        let mut t = started(96, 480, 1, 0, true);
         assert_eq!(t.step(96, 1, false), (true, Some(288)));
         assert_eq!(t.step(96, 1, false), (false, None));
         assert_eq!(t.step(96, 2, false).1, Some(384));
@@ -116,7 +138,7 @@ mod tests {
 
     #[test]
     fn shrinks_after_steady_play_but_not_below_a_size_that_ran_dry() {
-        let mut t = Tuner::new(96, 3072, 1, 0, true, RATE);
+        let mut t = started(96, 3072, 1, 0, true);
         t.step(96, 1, false);
         t.step(96, 2, false);
         assert_eq!(t.size(), 384);
@@ -130,14 +152,14 @@ mod tests {
 
     #[test]
     fn the_effects_path_only_grows() {
-        let mut t = Tuner::new(960, 9600, 1, 0, false, RATE);
+        let mut t = started(960, 9600, 1, 0, false);
         t.step(960, 1, false);
         assert_eq!(t.step((SHRINK_AFTER * RATE) as i32 + 1, 1, false).1, None);
     }
 
     #[test]
     fn deep_while_the_first_song_loads_and_a_while_after() {
-        let mut t = Tuner::new(96, 3072, 1, 0, true, RATE);
+        let mut t = started(96, 3072, 1, 0, true);
         assert_eq!(t.step(96, 0, true).1, Some(3072));
         // A dry run while deep is kept for later, not set over the deep queue.
         assert_eq!(t.step(96, 1, true), (true, None));

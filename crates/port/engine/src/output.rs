@@ -526,6 +526,8 @@ const DEVICE_COUNTS: bool = !cfg!(target_os = "ios");
 const SLOW_EVERY: Duration = Duration::from_secs(2);
 /// How often a lost device is looked for.
 const RETRY: Duration = Duration::from_secs(2);
+/// How long the clock device may go without a callback before it counts as lost.
+const STALL: Duration = Duration::from_millis(500);
 
 impl Health {
     pub(crate) fn new(reg: &ControlRegistry) -> Arc<Self> {
@@ -1190,6 +1192,8 @@ pub(crate) struct Outputs {
     lost_reported: bool,
     /// The outputs were let go while nothing is to be heard (see [`Outputs::rest`]).
     resting: bool,
+    /// The frames the clock device had played when last looked at, and when that count last moved.
+    stalled: (u64, Option<Instant>),
 }
 
 impl Outputs {
@@ -1223,6 +1227,7 @@ impl Outputs {
             input_retry_at: None,
             lost_reported: false,
             resting: true,
+            stalled: (0, None),
         };
         // The outputs wait to be woken (see `rest`): a phone takes a sixth of a second to open one, and the
         // app's first frame need not stand behind that.
@@ -1457,6 +1462,23 @@ impl Outputs {
         }
     }
 
+    /// Counts an output whose callbacks stopped without a word as lost, so it is reopened: Samsung's
+    /// memory-mapped streams can die on a route change or when another app takes the exclusive path, and say
+    /// nothing.
+    fn watch_stall(&mut self) {
+        let made = MADE.load(Ordering::Relaxed);
+        let now = Instant::now();
+        if self.streams.is_empty() || made != self.stalled.0 {
+            self.stalled = (made, Some(now));
+            return;
+        }
+        let since = *self.stalled.1.get_or_insert(now);
+        if now.duration_since(since) > STALL && !self.health.lost.swap(true, Ordering::AcqRel) {
+            crate::note(&format!("audio output: no callback for {} ms; reopening", STALL.as_millis()));
+            self.stalled = (made, Some(now));
+        }
+    }
+
     /// Reopens the outputs after a device went away or its stream stopped,
     /// once the clock device is there again. Call it every so often; it says
     /// what happened, for the person at the decks.
@@ -1465,6 +1487,7 @@ impl Outputs {
         if self.resting {
             return None;
         }
+        self.watch_stall();
         if !self.health.lost.load(Ordering::Acquire) {
             let others = self.recover_others();
             return self.recover_inputs().or(others);
