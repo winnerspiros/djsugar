@@ -448,10 +448,10 @@ impl Videos {
                     ));
                     continue;
                 }
-                // The same picture again (as a turn to 60 frames a second where only 30 are offered gets) is
-                // kept as it plays: reopened, it would only start over.
+                // The same whole file again, to the byte (as a turn to 60 frames a second gets where only 30 are
+                // offered), is kept as it plays: reopened, it would only start over.
                 let same = |new: &Got, old: &Got| match (&new.stream, &old.stream) {
-                    (Some(n), Some(o)) => n.size() == o.size() && n.lines() == o.lines(),
+                    (Some(n), Some(o)) => n.lines().is_none() && o.lines().is_none() && n.size() == o.size(),
                     (None, None) => new.file == old.file,
                     _ => false,
                 };
