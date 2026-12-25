@@ -65,6 +65,8 @@ pub enum Command {
     Pausing(Stop),
     /// One of a deck's stems (drums, bass, the rest, vocals) heard or not.
     Stem(usize, usize, bool),
+    /// A stem's level, 0 to 1 (up to 2 for +6 dB); the engine glides to it over a block.
+    StemLevel(usize, usize, f32),
     Key(usize, f32),
     Gain(usize, f32),
     Volume(usize, f32),

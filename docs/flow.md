@@ -18,8 +18,8 @@ Read per song from what its analysis already holds, in one pass over the deck wa
 
 - bpm and grid confidence (low band on the beat against off the beat)
 - key
-- per bar: energy, bass weight, brightness, vocal presence (mid band share well above the song's usual share,
-  on loud bars; stems are not yet listened to separately)
+- per bar: energy, bass weight, brightness, vocal presence: from the vocal stem's kept levels when the song's
+  vocals were separated, else the mid band's share well above the song's usual share on loud bars
 - phrases (intro, verse, chorus, build, drop, breakdown, outro) from `automix::phrases`
 - loudness (LUFS), genre when known (none is known yet), whether the deck plays from stems
 - intro and outro type: beat, ambient, vocal, cold
@@ -36,6 +36,10 @@ It is built when a pair is planned, once per pair of loads.
 | Loop bridge | weak outro (ambient, vocal, cold) on a steady grid | last bar of the last chorus looped under a blend |
 | Drop cut | both high energy, next has a drop | filter and echo build on the first, hard switch on the downbeat into the next song's drop |
 | Echo out | cold end | first song rings out on echo, next song comes in clean |
+| Smooth fade | either song has no beat grid | an even crossfade, 4 bars of two seconds when the first goes out loud, else 8, highs softened |
+
+A song tapped or skipped to gets a quick plan from where the first song is: on its next downbeat a drop cut, an
+echo out or a 4 to 8 bar blend (a smooth fade or filter exit without a grid), never the same as the last.
 
 Scores come from the auras; seeded chance (FNV hash of both titles) and `BOLDNESS` (0.65) weigh the bolder plans
 up. The same pair always plans the same way.
@@ -52,8 +56,10 @@ up. The same pair always plans the same way.
 - Two vocals together only when both are at most two bars and the keys agree; otherwise the next song's mids are
   held down until the swap.
 - No plan twice in a row.
-- Effects only inside the window. A seek, skip or pause calls the mix off and hands every deck control back as the
-  knobs and pads were.
+- Effects only inside the window. A seek, skip, pause, stop or a hand on the decks calls the mix off and hands every
+  deck control back as the knobs and pads were; a tempo bend left then eases home over six seconds.
+- Stems are faded by level (`Command::StemLevel`, the stem's volume control, which the engine glides per block),
+  never switched by mute.
 - Each plan is logged in one line, for example:
   `flow: "A" -> "B": long blend over 32 bars at A 3:12 / B 0:00, bass swap at bar 17, tempo 124->124 eased back over 16 bars`
 
@@ -64,13 +70,17 @@ stems heard, tempo bend, key shift and the loop. Steps are smoothstep ramps (a q
 evaluates it every UI tick from the next song's position and sends only what changed; the engine smooths EQ and
 filter changes per block. A Quick mix asked for by a tap or skip stays the short crossfade.
 
+## The chip
+
+While Flow is on, the chip's label waves a letter at a time (1.75 pt, 1.2 s) through a soft rainbow, the wave mark
+in the first colour. It moves only while a song plays; Reduce motion shows the rainbow still.
+
 ## Next steps
 
 - Lyric links: with word-timed lyrics, mix on a line that echoes the next song's first words, and time vocal
   hand-offs to line ends.
 - Related picking: when the queue is empty, choose from Related with an energy arc over the set (warm up, peak,
   cool down), and plan the pair before it loads.
-- Vocal presence from the vocal stem when stems are separated, instead of the mid band.
 - Sample-accurate ramps in the engine for the swap and the cut.
 - Per-genre styles (house long blends, hip-hop cuts, ambient long fades).
 - A boldness slider for the user, in place of the constant.

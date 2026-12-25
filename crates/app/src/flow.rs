@@ -42,6 +42,8 @@ pub struct Bar {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Aura {
     pub bpm: f64,
+    /// Has a beat grid: without one it is never mixed on the beat.
+    pub grid: bool,
     /// How steady the beat is on the grid, 0 to 1.
     pub confidence: f32,
     pub key: Option<Key>,
@@ -64,7 +66,8 @@ pub struct Aura {
 pub struct Facts<'a> {
     pub detail: &'a [[u8; 4]],
     pub per: usize,
-    pub grid: Grid,
+    /// None for a song without a beat grid: its bars are then two seconds long and not mixed on the beat.
+    pub grid: Option<Grid>,
     pub rate: u32,
     pub frames: usize,
     pub key: Option<Key>,
@@ -72,17 +75,24 @@ pub struct Facts<'a> {
     pub lufs: Option<f32>,
     pub genre: Option<&'a str>,
     pub stems: bool,
+    /// The vocal stem's share of the song (0 to 255), `vocal_rate` a second, when it was separated.
+    pub vocals: Option<&'a [u8]>,
+    pub vocal_rate: f64,
 }
+
+/// The nominal grid of a song without one.
+const NO_GRID: Grid = Grid { bpm: 120.0, first_beat: 0.0 };
 
 /// The song's aura. Cheap: one pass over the waveform.
 pub fn aura(f: &Facts) -> Aura {
-    let beat = f.grid.beat_frames(f.rate);
+    let grid = f.grid.unwrap_or(NO_GRID);
+    let beat = grid.beat_frames(f.rate);
     let bar = beat * 4.0;
     let per = f.per.max(1) as f64;
     let slice = |at: f64| f.detail.get((at / per) as usize).copied().unwrap_or_default();
     let mut bars = Vec::new();
     let (mut on, mut off) = (0f32, 0f32);
-    let mut at = f.grid.first_beat.rem_euclid(bar.max(1.0));
+    let mut at = grid.first_beat.rem_euclid(bar.max(1.0));
     while bar > per && at + bar <= f.detail.len() as f64 * per {
         let (i, j) = ((at / per) as usize, ((at + bar) / per) as usize);
         let mut sum = [0f32; 4];
@@ -111,14 +121,29 @@ pub fn aura(f: &Facts) -> Aura {
         b.vocal = if b.energy < loud * 0.25 { 0.0 } else { ((b.vocal - low_share) * 6.0).clamp(0.0, 1.0) };
         b.energy /= loud;
     }
-    let confidence = if on > 0.0 { ((on - off) / on * 2.0).clamp(0.0, 1.0) } else { 0.0 };
     let rate = f64::from(f.rate);
+    // Heard from the vocal stem when there is one: its loudest share over the bar.
+    if let Some(v) = f.vocals.filter(|v| !v.is_empty() && f.vocal_rate > 0.0) {
+        let first = grid.first_beat.rem_euclid(bar.max(1.0));
+        for (n, b) in bars.iter_mut().enumerate() {
+            let from = (first + n as f64 * bar) / rate * f.vocal_rate;
+            let to = from + bar / rate * f.vocal_rate;
+            let span = v.get(from as usize..(to as usize).min(v.len())).unwrap_or_default();
+            let sung = span.iter().filter(|&&x| x > 96).count() as f32 / span.len().max(1) as f32;
+            b.vocal = (sung * 2.0).min(1.0);
+        }
+    }
+    let confidence = match f.grid {
+        Some(_) if on > 0.0 => ((on - off) / on * 2.0).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
     Aura {
-        bpm: f.grid.bpm,
+        bpm: grid.bpm,
+        grid: f.grid.is_some(),
         confidence,
         key: f.key,
         bar: bar / rate,
-        first: f.grid.first_beat.rem_euclid(bar.max(1.0)) / rate,
+        first: grid.first_beat.rem_euclid(bar.max(1.0)) / rate,
         length: f.frames as f64 / rate,
         intro: edge(bars.iter().take(4), false),
         outro: edge(bars.iter().rev().take(4), true),
@@ -135,7 +160,7 @@ fn edge<'a>(bars: impl Iterator<Item = &'a Bar>, end: bool) -> Edge {
     let bars: Vec<&Bar> = bars.collect();
     let Some(outer) = bars.first() else { return Edge::Ambient };
     let n = bars.len() as f32;
-    let mean = |f: fn(&Bar) -> f32| bars.iter().map(|b| f(b)).sum::<f32>() / n;
+    let mean = |f: fn(&Bar) -> f32| bars.iter().copied().map(f).sum::<f32>() / n;
     if outer.energy > 0.7 && (end || outer.bass > 0.3) {
         return Edge::Cold;
     }
@@ -198,11 +223,20 @@ pub enum Kind {
     DropCut,
     /// The first's tail rings out on an echo, for a cold end.
     EchoOut,
+    /// A smooth crossfade shaped by the songs' energy, for songs without a beat grid.
+    Fade,
 }
 
 impl Kind {
-    const ALL: [Self; 6] =
-        [Self::LongBlend, Self::VocalHandoff, Self::FilterExit, Self::LoopBridge, Self::DropCut, Self::EchoOut];
+    const ALL: [Self; 7] = [
+        Self::LongBlend,
+        Self::VocalHandoff,
+        Self::FilterExit,
+        Self::LoopBridge,
+        Self::DropCut,
+        Self::EchoOut,
+        Self::Fade,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -212,6 +246,7 @@ impl Kind {
             Self::LoopBridge => "loop bridge",
             Self::DropCut => "drop cut",
             Self::EchoOut => "echo out",
+            Self::Fade => "smooth fade",
         }
     }
 
@@ -223,6 +258,11 @@ impl Kind {
     /// Plans where only one side's drums and effects are heard together, so keys never clash.
     fn drums_only(self) -> bool {
         matches!(self, Self::FilterExit | Self::DropCut | Self::EchoOut)
+    }
+
+    /// Plans that need no beat grid.
+    fn free(self) -> bool {
+        matches!(self, Self::FilterExit | Self::Fade)
     }
 }
 
@@ -273,7 +313,7 @@ fn next(seed: &mut u64) -> f32 {
 }
 
 /// How well each plan suits the pair, before chance and variety.
-fn scores(a: &Aura, b: &Aura) -> [f32; 6] {
+fn scores(a: &Aura, b: &Aura) -> [f32; 7] {
     let jump = gap(a.bpm, b.bpm).abs() > TEMPO_CAP || (a.genre.is_some() && b.genre.is_some() && a.genre != b.genre);
     // Atmosphere: a dark song into a bright one, or the other way, leans on the filter.
     let apart = (a.brightness() - b.brightness()).abs() > 0.2;
@@ -282,7 +322,11 @@ fn scores(a: &Aura, b: &Aura) -> [f32; 6] {
     let hot = a.mean_energy() > 0.55 && b.peak() > 0.8 && b.phrase(PhraseKind::Drop, false).is_some();
     let b_sings = b.intro == Edge::Vocal || b.vocals(b.first, 8.0).1 > 2;
     let a_sings = a.outro == Edge::Vocal;
+    let beatless = !a.grid || !b.grid;
     Kind::ALL.map(|k| match k {
+        _ if beatless && !k.free() => -1.0,
+        Kind::Fade if beatless => 0.8,
+        Kind::Fade => -0.8,
         _ if jump && !matches!(k, Kind::FilterExit | Kind::EchoOut) => -1.0,
         Kind::FilterExit => 0.25 + if jump { 1.0 } else { 0.0 } + if apart { 0.3 } else { 0.0 },
         Kind::EchoOut => 0.2 + if a.outro == Edge::Cold { 0.8 } else { 0.0 } + if jump { 0.6 } else { 0.0 },
@@ -310,9 +354,48 @@ pub fn plan(a: &Aura, b: &Aura, last: Option<Kind>, mut seed: u64) -> Plan {
     shape(a, b, Kind::ALL[best], &mut seed)
 }
 
+/// A short plan for a song tapped or skipped to, from `at` seconds into `a`: on its next downbeat, a drop cut,
+/// an echo out or a 4 to 8 bar blend; a short fade or filter for songs without a grid.
+pub fn quick(a: &Aura, b: &Aura, at: f64, last: Option<Kind>, mut seed: u64) -> Plan {
+    let choices: &[Kind] = if a.grid && b.grid {
+        &[Kind::DropCut, Kind::EchoOut, Kind::LongBlend]
+    } else {
+        &[Kind::Fade, Kind::FilterExit]
+    };
+    let pick = (next(&mut seed) * choices.len() as f32) as usize % choices.len();
+    let mut kind = choices[pick];
+    if Some(kind) == last {
+        kind = choices[(pick + 1) % choices.len()];
+    }
+    let mut p = shape(a, b, kind, &mut seed);
+    let downbeat = if a.grid { a.first + ((at - a.first) / a.bar).ceil().max(0.0) * a.bar } else { at };
+    let bars = match kind {
+        Kind::LongBlend => (4.0 + (next(&mut seed) * 2.0).floor() * 4.0).min(8.0),
+        Kind::DropCut => 2.0,
+        _ => 4.0,
+    };
+    p.out_at = downbeat;
+    p.bars = bars.min(((a.length - downbeat) / a.bar).floor()).max(1.0);
+    p.in_at = if kind == Kind::DropCut { p.in_at.max(0.0) } else { b.first };
+    p.swap = match kind {
+        Kind::DropCut => p.bars,
+        _ => (p.bars * 0.5).round(),
+    };
+    p.looped = None;
+    p
+}
+
 /// The window, points, tempo and key of a mix of `kind`.
 fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
     let bars = match kind {
+        // Long when both are calm, short when the first goes out loud.
+        Kind::Fade => {
+            if a.bars.iter().rev().take(4).any(|b| b.energy > 0.6) {
+                4.0
+            } else {
+                8.0
+            }
+        }
         Kind::LongBlend => {
             if next(seed) < BOLDNESS {
                 32.0
@@ -353,7 +436,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         (clean, clean + a.bar)
     });
     let g = gap(a.bpm, b.bpm);
-    let rate = if g.abs() > TEMPO_CAP || kind == Kind::FilterExit {
+    let rate = if g.abs() > TEMPO_CAP || kind.free() || !a.grid || !b.grid {
         [0.0, 0.0]
     } else if g.abs() > 0.04 {
         // Meet in the middle: each moves half way.
@@ -363,13 +446,17 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         [0.0, 1.0 / (1.0 + g) - 1.0]
     };
     let compatible = crate::automix::key_steps(a.key, b.key) <= 1.0 || a.key.is_none() || b.key.is_none();
-    let shift = if compatible || kind.drums_only() || a.stems && b.stems { 0 } else { shift_for(a.key, b.key) };
+    let shift = if compatible || kind.drums_only() || kind.free() || (a.stems && b.stems) {
+        0
+    } else {
+        shift_for(a.key, b.key)
+    };
     let (a_v, a_n) = a.vocals(out_at, bars);
     let (b_v, b_n) = b.vocals(in_at, bars);
     let double_vocal = a_v > 0.5 && b_v > 0.5 && a_n <= 2 && b_n <= 2 && (compatible || shift != 0);
     let swap = match kind {
         Kind::DropCut => bars,
-        Kind::FilterExit | Kind::EchoOut => (bars * 0.5).round(),
+        Kind::FilterExit | Kind::EchoOut | Kind::Fade => (bars * 0.5).round(),
         _ => (bars * 0.5 / 4.0).round() * 4.0,
     }
     .min(bars);
@@ -425,8 +512,8 @@ pub struct Moves {
     pub filter: f32,
     /// The first song's echo send, 0 to 1.
     pub echo: f32,
-    /// Stems heard per deck: drums, bass, the rest, vocals.
-    pub stems: [[bool; 4]; 2],
+    /// Stem levels per deck, 0 to 1: drums, bass, the rest, vocals.
+    pub stems: [[f32; 4]; 2],
     pub rate: [f64; 2],
     pub shift: i8,
     pub looping: bool,
@@ -453,7 +540,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         eq: [[1.0; 3]; 2],
         filter: 0.0,
         echo: 0.0,
-        stems: [[true; 4]; 2],
+        stems: [[1.0; 4]; 2],
         rate: p.rate,
         shift: p.shift,
         looping: false,
@@ -466,8 +553,8 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[0][2] = mix(1.0, 0.5, ramp(bar, p.swap, n));
             if p.stems {
                 // Drums first, then the rest, the bass on the swap, the voice once the first's is gone.
-                m.stems[1] = [true, swap >= 1.0, bar >= n * 0.25, bar >= p.swap];
-                m.stems[0][3] = bar < p.swap;
+                m.stems[1] = [1.0, swap, ramp(bar, n * 0.125, n * 0.375), ramp(bar, p.swap, p.swap + 2.0)];
+                m.stems[0][3] = 1.0 - ramp(bar, p.swap - 2.0, p.swap);
             }
             if p.kind == Kind::LoopBridge {
                 m.looping = bar < n;
@@ -477,7 +564,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         Kind::VocalHandoff => {
             m.fade = mix(ramp(bar, 0.0, 2.0) * 0.5, 1.0, ramp(bar, n * 0.75, n));
             if p.stems {
-                m.stems[0][3] = false;
+                m.stems[0][3] = 1.0 - ramp(bar, 0.0, 2.0);
             } else {
                 m.eq[0][1] = mix(1.0, 0.35, ramp(bar, 0.0, 2.0));
             }
@@ -494,6 +581,12 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.filter = ramp(bar, 0.0, n - 0.25) * 0.6;
             m.echo = ramp(bar, n - 0.5, n - 0.25) * 0.5;
             m.fade = if bar >= n { 1.0 } else { 0.0 };
+        }
+        Kind::Fade => {
+            // Equal power, so the middle does not dip; the first's highs soften on the way out.
+            let t = f64::from(ramp(bar, 0.0, n));
+            m.fade = (t * std::f64::consts::FRAC_PI_2).sin().powi(2) as f32;
+            m.eq[0][2] = mix(1.0, 0.6, t as f32);
         }
         Kind::EchoOut => {
             m.echo = ramp(bar, 0.0, 2.0) * 0.75;
@@ -572,6 +665,7 @@ mod tests {
             outro,
             genre: None,
             stems: false,
+            grid: true,
         }
     }
 
@@ -592,7 +686,7 @@ mod tests {
         for s in 1..40 {
             let p = plan(&a, &b, None, s);
             assert!(!p.double_vocal, "{p:?}");
-            let m = moves(&p, 1.0);
+            let m = moves(&p, 3.0);
             let both = m.fade > 0.05 && m.fade < 0.95 && m.eq[0][1] > 0.6 && m.eq[1][1] > 0.6;
             assert!(!both || p.kind == Kind::VocalHandoff && m.eq[0][1] < 0.6, "{p:?} {m:?}");
         }
@@ -666,7 +760,7 @@ mod tests {
         let grid = Grid { bpm: 120.0, first_beat: 0.0 };
         let detail: Vec<[u8; 4]> = (0..48 * 375)
             .map(|n| {
-                let (bar, in_beat) = (n / 375, (n as f64 % 93.75) < 20.0);
+                let (bar, in_beat) = (n / 375, ((n + 1) as f64 % 93.75) < 20.0);
                 match bar {
                     0..8 => [40, 2, 30, 30],
                     8..24 => [220, if in_beat { 250 } else { 40 }, 60, 60],
@@ -677,7 +771,7 @@ mod tests {
         let f = Facts {
             detail: &detail,
             per: 256,
-            grid,
+            grid: Some(grid),
             rate: 48_000,
             frames: detail.len() * 256,
             key: None,
@@ -685,6 +779,8 @@ mod tests {
             lufs: None,
             genre: Some("House"),
             stems: false,
+            vocals: None,
+            vocal_rate: 0.0,
         };
         let au = aura(&f);
         assert_eq!(au.bars.len(), 48);
@@ -692,5 +788,63 @@ mod tests {
         assert!(au.bars[10].vocal < 0.5 && au.bars[30].vocal > 0.5, "{:?}", &au.bars[10..31]);
         assert!(au.confidence > 0.5, "{}", au.confidence);
         assert_eq!(au.genre.as_deref(), Some("house"));
+        // With the vocal stem's levels, singing is heard only where the stem has it: here bars 40 on.
+        let sung: Vec<u8> = (0..96 * 10).map(|n| if n >= 80 * 10 { 200 } else { 0 }).collect();
+        let au = aura(&Facts { vocals: Some(&sung), vocal_rate: 10.0, ..f });
+        assert!(au.bars[30].vocal < 0.5 && au.bars[41].vocal > 0.5);
+        let beatless = aura(&Facts { grid: None, vocals: None, ..f });
+        assert!(!beatless.grid && beatless.confidence == 0.0 && (beatless.bar - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn songs_without_a_grid_fade_or_filter_never_on_the_beat() {
+        let mut a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        a.grid = false;
+        let b = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        let mut last = None;
+        for s in 1..20 {
+            let p = plan(&a, &b, last, s);
+            assert!(matches!(p.kind, Kind::Fade | Kind::FilterExit), "{p:?}");
+            assert_eq!((p.rate, p.shift, p.looped), ([0.0; 2], 0, None));
+            last = Some(p.kind);
+        }
+        let f = shape(&a, &b, Kind::Fade, &mut 3);
+        let mid = moves(&f, f.bars * 0.5);
+        assert!((mid.fade - 0.5).abs() < 0.01, "equal power at the middle");
+    }
+
+    #[test]
+    fn a_skip_gets_a_short_mix_on_the_next_downbeat() {
+        let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(124.0, Edge::Beat, Edge::Beat, 0.0));
+        let mut last = None;
+        for s in 1..20 {
+            let p = quick(&a, &b, 61.3, last, s);
+            assert!(matches!(p.kind, Kind::DropCut | Kind::EchoOut | Kind::LongBlend), "{p:?}");
+            assert!((p.out_at - 62.0).abs() < 1e-9, "the next bar line, {}", p.out_at);
+            assert!(p.bars <= 8.0 && p.looped.is_none());
+            assert_ne!(Some(p.kind), last);
+            last = Some(p.kind);
+        }
+    }
+
+    #[test]
+    fn stems_fade_rather_than_switch() {
+        let mut a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        a.stems = true;
+        let p = shape(&a, &a, Kind::LongBlend, &mut 5);
+        assert!(p.stems);
+        let mut was = moves(&p, 0.0).stems;
+        let mut bar = 0.0;
+        while bar < p.bars {
+            bar += 1.0 / 64.0;
+            let now = moves(&p, bar).stems;
+            for d in 0..2 {
+                for k in 0..4 {
+                    assert!((now[d][k] - was[d][k]).abs() < 0.1, "stem {k} of {d} at {bar}");
+                }
+            }
+            was = now;
+        }
+        assert_eq!(was, [[1.0, 1.0, 1.0, 0.0], [1.0; 4]]);
     }
 }

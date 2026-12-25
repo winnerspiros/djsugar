@@ -2052,6 +2052,8 @@ pub struct State {
     flow_plan: Option<(u64, u64, crate::flow::Plan)>,
     flow: Option<crate::flow::Run>,
     flow_last: Option<crate::flow::Kind>,
+    /// A tempo bend left by a mix called off, easing home per deck: the bend, the deck's own tempo then, since.
+    flow_ease: [Option<(f64, f64, std::time::Instant)>; 2],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2391,6 +2393,7 @@ impl State {
             flow_plan: None,
             flow: None,
             flow_last: None,
+            flow_ease: [None; 2],
         };
         s.hidden_cols = s.settings.get(crate::settings::Opt::HiddenColumns);
         let panel = s.settings.get(crate::settings::Opt::SidePanel);
@@ -3563,10 +3566,12 @@ impl State {
     /// A deck's song as Flow hears it, from its analysis; None without a beat grid.
     fn aura_of(&self, d: usize) -> Option<crate::flow::Aura> {
         let l = self.decks[d].loaded.as_ref()?;
+        // The vocal stem's levels, kept beside the song once its vocals were separated.
+        let vocals = l.entry.path().and_then(djsugar_engine::vocals::cached);
         Some(crate::flow::aura(&crate::flow::Facts {
             detail: &l.detail,
             per: DETAIL_FRAMES,
-            grid: l.grid?,
+            grid: l.grid,
             rate: l.rate,
             frames: l.frames,
             key: l.key,
@@ -3574,6 +3579,8 @@ impl State {
             lufs: l.level.map(|v| v.lufs),
             genre: None,
             stems: self.telemetry.decks[d].stems > 0,
+            vocals: vocals.as_deref(),
+            vocal_rate: djsugar_engine::vocals::RATE,
         }))
     }
 
@@ -3592,6 +3599,23 @@ impl State {
         let p = crate::flow::plan(&a, &b, self.flow_last, crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
         self.flow_plan = Some((pair.0, pair.1, p));
+    }
+
+    /// Plans a short mix out of the playing deck from where it is; false when Flow is off or a deck is empty.
+    fn flow_quick(&mut self, live: usize) -> bool {
+        if !self.flow_on() {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.aura_of(live), self.aura_of(1 - live)) else { return false };
+        let Some(rate) = self.decks[live].loaded.as_ref().map(|l| f64::from(l.rate)) else { return false };
+        let title = |d: usize| self.decks[d].loaded.as_ref().map_or_else(String::new, |l| l.entry.title.to_string());
+        let (ta, tb) = (title(live), title(1 - live));
+        let at = self.telemetry.decks[live].position / rate;
+        let p = crate::flow::quick(&a, &b, at, self.flow_last, crate::flow::seed(&ta, &tb));
+        crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
+        let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
+        self.flow_plan = Some((pair.0, pair.1, p));
+        true
     }
 
     /// Starts a planned mix: the next song from its point, on the bar the first is on, tempo held by keylock.
@@ -3629,13 +3653,14 @@ impl State {
         beat / (1.0 + self.own_rate(d)) * f64::from(self.out_rate) / f64::from(l.rate)
     }
 
-    /// Hands back what a Flow mix touched; `all` also gives the next song its own tempo and key at once.
+    /// Hands back what a Flow mix touched; `all` also gives both songs their own key, and their own tempo, eased
+    /// over a few seconds from any bend the mix left (a mix called off) so no song jumps in speed.
     fn flow_restore(&mut self, run: &crate::flow::Run, all: bool) {
         for d in [run.from, run.to] {
             self.send(Command::Eq(d, self.own_eq(d)));
             if self.telemetry.decks[d].stems > 0 {
                 for i in 0..4 {
-                    self.send(Command::Stem(d, i, !self.decks[d].muted[i]));
+                    self.send(Command::StemLevel(d, i, 1.0));
                 }
             }
         }
@@ -3647,18 +3672,47 @@ impl State {
         if run.plan.looped.is_some() {
             self.send(Command::Loop(from, self.decks[from].loop_range));
         }
-        self.send(Command::Rate(from, self.own_rate(from)));
+        let bends = run.sent.map_or([0.0; 2], |m| m.rate);
+        let ease = |s: &mut Self, d: usize, bend: f64| {
+            if bend.abs() > 1e-4 {
+                s.flow_ease[d] = Some((bend, s.own_rate(d), crate::clock::now()));
+            } else {
+                s.send(Command::Rate(d, s.own_rate(d)));
+            }
+        };
+        ease(self, from, bends[0]);
         if all {
             let to = run.to;
-            self.send(Command::Rate(to, self.own_rate(to)));
+            ease(self, to, bends[1]);
             self.send(Command::Key(to, f32::from(self.decks[to].semitones)));
-            self.send(Command::KeyLock(to, self.decks[to].key_lock));
+            if self.flow_ease[to].is_none() {
+                self.send(Command::KeyLock(to, self.decks[to].key_lock));
+            }
+        }
+    }
+
+    /// Eases a bend left by a mix called off back to the deck's own tempo; the DJ moving the tempo takes over.
+    fn flow_ease_step(&mut self) {
+        for d in 0..2 {
+            let Some((bend, own, since)) = self.flow_ease[d] else { continue };
+            let t = (crate::clock::elapsed(since).as_secs_f64() / FLOW_EASE_SECS).min(1.0);
+            if (self.own_rate(d) - own).abs() > 1e-6 {
+                self.flow_ease[d] = None;
+                continue;
+            }
+            let left = 1.0 - t * t * (3.0 - 2.0 * t);
+            self.send(Command::Rate(d, own + bend * left));
+            if t >= 1.0 {
+                self.flow_ease[d] = None;
+                self.send(Command::KeyLock(d, self.decks[d].key_lock));
+            }
         }
     }
 
     /// Runs the plan under way a tick: sends what changed, calls it off when the listener seeks, skips or
     /// pauses, and hands the decks back once the next song has eased home.
     fn flow_step(&mut self) {
+        self.flow_ease_step();
         let Some(mut run) = self.flow else { return };
         let (from, to) = (run.from, run.to);
         let bar = run.bars_at(self.telemetry.decks[to].position);
@@ -3678,30 +3732,37 @@ impl State {
         let was_window = run.at < run.plan.bars;
         run.at = bar;
         let m = crate::flow::moves(&run.plan, bar);
-        let was = run.sent;
-        let moved = |f: fn(&crate::flow::Moves) -> f32, tol: f32| was.is_none_or(|w| (f(&w) - f(&m)).abs() > tol);
+        // Compared with what was last sent, not last tick, so slow ramps still arrive.
+        let first = run.sent.is_none();
+        let mut out = run.sent.unwrap_or(m);
         if window {
             for (i, d) in [from, to].into_iter().enumerate() {
-                if was.is_none_or(|w| w.eq[i].iter().zip(m.eq[i]).any(|(x, y)| (x - y).abs() > 0.01)) {
+                if first || out.eq[i].iter().zip(m.eq[i]).any(|(x, y)| (x - y).abs() > 0.01) {
                     let own = self.own_eq(d);
                     self.send(Command::Eq(d, [0, 1, 2].map(|k| own[k] * m.eq[i][k])));
+                    out.eq[i] = m.eq[i];
                 }
                 if self.telemetry.decks[d].stems > 0 {
                     for k in 0..4 {
-                        if was.is_none_or(|w| w.stems[i][k] != m.stems[i][k]) {
-                            self.send(Command::Stem(d, k, m.stems[i][k] && !self.decks[d].muted[k]));
+                        // Levels, not mutes: the engine glides each change over a block, so a stem fades.
+                        let (x, y) = (out.stems[i][k], m.stems[i][k]);
+                        if first || (x - y).abs() > 0.02 || (x != y && (y == 0.0 || y == 1.0)) {
+                            self.send(Command::StemLevel(d, k, y));
+                            out.stems[i][k] = y;
                         }
                     }
                 }
             }
-            if moved(|m| m.filter, 0.01) {
+            if first || (out.filter - m.filter).abs() > 0.01 || (out.filter != m.filter && m.filter == 0.0) {
                 let own = self.decks[from].knobs[3] * 2.0 - 1.0;
                 self.send(Command::Filter(from, if m.filter > 0.0 { m.filter } else { own }));
+                out.filter = m.filter;
             }
-            if moved(|m| m.echo, 0.02) {
+            if first || (out.echo - m.echo).abs() > 0.02 {
                 self.send(Command::Echo(from, m.echo, self.out_beat(from)));
+                out.echo = m.echo;
             }
-            if was.is_none_or(|w| w.looping != m.looping) {
+            if first || out.looping != m.looping {
                 let rate = self.decks[from].loaded.as_ref().map_or(0.0, |l| f64::from(l.rate));
                 let range = run.plan.looped.filter(|_| m.looping).map(|(x, y)| (x * rate, y * rate));
                 self.send(Command::Loop(from, range.or(self.decks[from].loop_range)));
@@ -3710,21 +3771,27 @@ impl State {
                 if let Some((x, y)) = range.filter(|&(x, y)| pos >= y && y > x) {
                     self.send(Command::Seek(from, x + (pos - y) % (y - x)));
                 }
+                out.looping = m.looping;
             }
-            if was.is_none_or(|w| (w.rate[0] - m.rate[0]).abs() > 1e-4) {
+            if first || (out.rate[0] - m.rate[0]).abs() > 1e-4 {
                 self.send(Command::Rate(from, self.own_rate(from) + m.rate[0]));
+                out.rate[0] = m.rate[0];
             }
-        } else if was_window && was.is_some() {
+        } else if was_window && !first {
             // Out of the window: the mixer goes back as the DJ left it, only tempo and key still easing.
             self.flow_restore(&run, false);
+            out.rate[0] = 0.0;
         }
-        if was.is_none_or(|w| (w.rate[1] - m.rate[1]).abs() > 1e-4) {
+        if first || (out.rate[1] - m.rate[1]).abs() > 1e-4 || (out.rate[1] != m.rate[1] && m.rate[1] == 0.0) {
             self.send(Command::Rate(to, self.own_rate(to) + m.rate[1]));
+            out.rate[1] = m.rate[1];
         }
-        if was.is_none_or(|w| w.shift != m.shift) {
+        if first || out.shift != m.shift {
             self.send(Command::Key(to, f32::from(self.decks[to].semitones) + f32::from(m.shift)));
+            out.shift = m.shift;
         }
-        run.sent = Some(m);
+        out.fade = m.fade;
+        run.sent = Some(out);
         self.flow = Some(run);
     }
 
@@ -3882,6 +3949,13 @@ impl State {
         // A mix of no length still has to start the next deck before this one runs out.
         let wait = self.telemetry.decks[live].position < from && left > rate * 0.05;
         if !a.now && wait {
+            return;
+        }
+        // Tapped or skipped to: Flow plans a short mix on the next downbeat and starts it there.
+        if (a.quick || a.now) && self.flow_quick(live) {
+            a.quick = false;
+            a.now = false;
+            self.auto = Some(a);
             return;
         }
         let mut mix = mix.min(left);
@@ -9866,6 +9940,8 @@ fn quit_asks(phone: bool, playing: bool) -> bool {
 const PLAYER_FADE: f64 = 6.0;
 /// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
 const QUICK_FADE: f64 = 0.35;
+/// Seconds a tempo bend left by a Flow mix called off takes to ease home.
+const FLOW_EASE_SECS: f64 = 6.0;
 /// Listen's pages.
 /// The text fields that can be typed into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15416,6 +15492,25 @@ pub(crate) mod tests {
         assert!(s.auto.is_none());
         s.listen_enqueue(Target::ListenSong(line[3] as _));
         assert!(s.auto.is_some(), "a queue in the player plays on by itself");
+    }
+
+    #[test]
+    fn flow_plays_the_users_queue_in_its_order() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        for n in [5, 2, 6] {
+            s.listen_enqueue(Target::ListenSong(line[n] as _));
+        }
+        // The first queued is readied on the other deck at once; the rest follow in the order they were added.
+        assert_eq!(s.listen.up_next.len(), 2);
+        let mut a = s.auto.expect("a queue in the player plays on by itself");
+        let next: Vec<Option<usize>> = (0..2).map(|n| s.auto_next(&mut a, n % 2)).collect();
+        assert_eq!(next, [Some(line[2]), Some(line[6])]);
     }
 
     #[test]

@@ -719,6 +719,7 @@ impl Bridge {
             Command::Stem(d, stem, on) => {
                 self.set(&djsugar_engine::stem_group(d, stem), "mute", f64::from(u8::from(!on)));
             }
+            Command::StemLevel(d, stem, v) => self.set(&djsugar_engine::stem_group(d, stem), "volume", f64::from(v)),
             Command::Key(d, st) => self.deck(d, "pitch", f64::from(st)),
             Command::Gain(d, g) => self.deck(d, "pregain", f64::from(g)),
             Command::Volume(d, v) => self.deck(d, "volume", f64::from(v)),
