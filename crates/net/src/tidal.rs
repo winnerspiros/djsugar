@@ -547,10 +547,13 @@ mod tests {
         a.restore("refresh\nUS\n42");
         assert!(a.signed_in());
         assert_eq!(a.kept(), "refresh\nUS\n42");
-        assert_eq!((a.lock().3.as_str(), a.lock().4.as_str()), ("US", "42"));
+        let p = a.lock();
+        assert_eq!((p.3.as_str(), p.4.as_str()), ("US", "42"));
+        drop(p);
         // What was kept before the country and ID were, is still its refresh token.
         a.restore("plain");
-        assert_eq!((a.lock().0.as_str(), a.lock().3.as_str(), a.lock().4.as_str()), ("plain", "", ""));
+        let p = a.lock();
+        assert_eq!((p.0.as_str(), p.3.as_str(), p.4.as_str()), ("plain", "", ""));
     }
 
     #[test]
