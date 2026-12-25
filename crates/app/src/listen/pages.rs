@@ -728,8 +728,79 @@ fn shelf_name(s: &State) -> Option<String> {
     }
 }
 
+/// A library page row's height.
+const ROW: f32 = 68.0;
+
+/// What every row of the library page is drawn with.
+struct Look {
+    pad: f32,
+    pal: Palette,
+    playing: Option<u32>,
+    on: bool,
+    clock: f32,
+    what: u64,
+    /// Whether the rows have handles to be moved by.
+    grip: bool,
+}
+
+/// Row `n` of the library page at `y`; false when there is no such row.
+fn lib_row(p: &mut Painter, s: &mut State, r: Rect, n: usize, y: f32, look: &Look) -> bool {
+    let &Look { pad, pal, playing, on, clock, what, grip } = look;
+    let i = match s.listen_row(n) {
+        Some(crate::state::ListRow::Song(i)) => i,
+        Some(crate::state::ListRow::Net(k)) => {
+            let x = r.x + super::arriving(s, p.scale(), 2, what, n);
+            let right = if grip { 40.0 } else { 0.0 };
+            net_row(p, s, Rect::new(x, y, r.w - right, ROW), pad, k as usize);
+            if grip {
+                handle(p, s, r, y, n);
+            }
+            return true;
+        }
+        None => return false,
+    };
+    let dx = super::swiped(s, Target::ListenSong(i), p.scale());
+    super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
+    let full = r;
+    let r =
+        Rect { x: r.x + dx + super::arriving(s, p.scale(), 2, what, n), w: r.w - if grip { 40.0 } else { 0.0 }, ..r };
+    let lit = playing == Some(i);
+    if lit {
+        glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x1a, 1.0);
+    }
+    cover(p, s, i, Rect::new(r.x + pad, y + 8.0, ROW - 16.0, ROW - 16.0), 11.0);
+    if grip {
+        handle(p, s, full, y, n);
+    }
+    let Some(e) = s.entries.get(i as usize) else { return true };
+    let x = r.x + pad + ROW - 4.0;
+    let w = r.x + r.w - x - pad - if lit { 30.0 } else { 0.0 };
+    let ink = if lit { mix(pal.lit, WHITE, 0.3) } else { TEXT };
+    p.text_in(x, y + 30.0, w, Style::new(16.0, Weight::Semibold, ink), &e.title);
+    let by = if e.artist.is_empty() { &e.folder } else { &e.artist };
+    let by = match s.genre_of(&crate::state::key_of(e)) {
+        Some(g) => format!("{by} \u{b7} {g}"),
+        None => by.to_string(),
+    };
+    p.text_in(x, y + 50.0, w, Style::new(13.5, Weight::Regular, SOFT), &by);
+    if lit {
+        glass::bars(p, (r.x + r.w - pad - 12.0, y + ROW * 0.5), clock, on, pal.lit);
+    }
+    true
+}
+
+/// The handle at the right of a playlist's row `n`: three short lines, carried to move the row.
+fn handle(p: &mut Painter, s: &mut State, r: Rect, y: f32, n: usize) {
+    let t = Target::ListenGrip(n as u16);
+    let c = (r.x + r.w - 30.0, y + ROW * 0.5);
+    let ink = if s.pressed(t) || s.list_held.is_some_and(|h| h.0 == n) { WHITE } else { SOFT };
+    for d in [-5.0, 0.0, 5.0] {
+        p.rect(c.0 - 8.0, c.1 + d - 1.0, 16.0, 2.0, 1.0, ink);
+    }
+    hit(s, Rect::new(c.0 - 22.0, y + 4.0, 44.0, ROW - 8.0), t);
+}
+
 pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette) {
-    const ROW: f32 = 68.0;
     /// The strip the rows start under, as the DJ's library has its column heads: how many songs, and playing them.
     const STRIP: f32 = 30.0;
     let pad = (r.w * 0.045).clamp(16.0, 28.0);
@@ -757,42 +828,45 @@ pub fn library(p: &mut Painter, s: &mut State, r: Rect, foot: f32, pal: Palette)
     let clock = s.listen.springs.clock;
     s.genres_ready();
     s.scroll_drawn = super::motion::snap(s.scroll - pulled, p.scale());
+    // On a playlist in its own order each row has a handle: carried by it, a row follows the finger and the others
+    // part where it would land.
+    let movable = s.playlist_movable();
+    let held = s.list_held.filter(|h| movable && h.0 < rows);
+    let slot = held.map(|h| s.list_slot(h.1));
+    let look = Look { pad, pal, playing, on, clock, what, grip: movable };
     for n in first..rows {
         let y = top + n as f32 * ROW - s.scroll_drawn;
         if y > r.y + r.h {
             break;
         }
-        let i = match s.listen_row(n) {
-            Some(crate::state::ListRow::Song(i)) => i,
-            Some(crate::state::ListRow::Net(k)) => {
-                let x = r.x + super::arriving(s, p.scale(), 2, what, n);
-                net_row(p, s, Rect::new(x, y, r.w, ROW), pad, k as usize);
-                continue;
+        if held.is_some_and(|h| h.0 == n) {
+            continue;
+        }
+        let k = key(super::K_ROW, 70_000 + (n % 1024) as u32);
+        let shift = match (held, slot) {
+            (Some((from, _)), Some(to)) if from < n && n <= to => -ROW,
+            (Some((from, _)), Some(to)) if to <= n && n < from => ROW,
+            _ => 0.0,
+        };
+        let shift = if held.is_some() {
+            s.listen.springs.px(k, shift, SNAP)
+        } else {
+            if movable {
+                s.listen.springs.set(k, 0.0);
             }
-            None => break,
+            0.0
         };
-        let dx = super::swiped(s, Target::ListenSong(i), p.scale());
-        super::swiped_under(p, Rect::new(r.x + 8.0, y, r.w - 16.0, ROW), dx, pal.lit);
-        let r = Rect { x: r.x + dx + super::arriving(s, p.scale(), 2, what, n), ..r };
-        let lit = playing == Some(i);
-        if lit {
-            glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x1a, 1.0);
+        if !lib_row(p, s, r, n, y + shift, &look) {
+            break;
         }
-        cover(p, s, i, Rect::new(r.x + pad, y + 8.0, ROW - 16.0, ROW - 16.0), 11.0);
-        let Some(e) = s.entries.get(i as usize) else { continue };
-        let x = r.x + pad + ROW - 4.0;
-        let w = r.x + r.w - x - pad - if lit { 30.0 } else { 0.0 };
-        let ink = if lit { mix(pal.lit, WHITE, 0.3) } else { TEXT };
-        p.text_in(x, y + 30.0, w, Style::new(16.0, Weight::Semibold, ink), &e.title);
-        let by = if e.artist.is_empty() { &e.folder } else { &e.artist };
-        let by = match s.genre_of(&crate::state::key_of(e)) {
-            Some(g) => format!("{by} \u{b7} {g}"),
-            None => by.to_string(),
-        };
-        p.text_in(x, y + 50.0, w, Style::new(13.5, Weight::Regular, SOFT), &by);
-        if lit {
-            glass::bars(p, (r.x + r.w - pad - 12.0, y + ROW * 0.5), clock, on, pal.lit);
-        }
+    }
+    if let Some((n, at)) = held {
+        // The row carried, lifted over the others.
+        p.layer();
+        let y = at - ROW * 0.5;
+        p.glow(r.x + 14.0, y + 10.0, r.w - 28.0, ROW - 8.0, 14.0, 24.0, fade(BLACK, 0x80));
+        glass::film(p, Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, ROW - 4.0), 14.0, 0x2a, 1.0);
+        lib_row(p, s, r, n, y, &look);
     }
     super::refresher(p, s, (r.x + r.w * 0.5, top + 30.0), -pulled);
     // The head over the rows that go under it.

@@ -512,6 +512,8 @@ pub enum Target {
     ListenAlike,
     /// An online song on a playlist shown, by its place in `net_songs`.
     ListenNet(u16),
+    /// The handle a playlist's row `n` is carried by, to move it.
+    ListenGrip(u16),
     /// Songs in a shuffled order or the list's own; whether they come round again; a heart for the song playing;
     /// the timer that stops the music.
     ListenShuffle,
@@ -786,6 +788,31 @@ pub fn list_rows(
     rows
 }
 
+/// A list's `keys` with the one shown at row `from` (of those shown, `shown`, in order) moved to row `to`; the
+/// keys not shown keep their places. None when nothing moves.
+pub fn moved(keys: &[String], shown: &[String], from: usize, to: usize) -> Option<Vec<String>> {
+    if from >= shown.len() || from == to {
+        return None;
+    }
+    let mut order = shown.to_vec();
+    let row = order.remove(from);
+    order.insert(to.min(order.len()), row);
+    // The places the shown songs stood in, each taken in turn by the new order.
+    let mut taken = vec![false; shown.len()];
+    let mut next = order.into_iter();
+    let out = keys
+        .iter()
+        .map(|k| match (0..shown.len()).find(|&n| shown[n] == *k && !taken[n]) {
+            Some(n) => {
+                taken[n] = true;
+                next.next().unwrap_or_else(|| k.clone())
+            }
+            None => k.clone(),
+        })
+        .collect();
+    Some(out)
+}
+
 /// The online song kept as `net` at a `net:` key: its service and what fetching it needs.
 pub fn net_hit(net: &(String, Vec<String>)) -> Option<(sugar_net::Hit, crate::hub::Service)> {
     let (sv, id) = net.0.strip_prefix("net:")?.split_once(':')?;
@@ -853,6 +880,18 @@ mod net_key_tests {
             ("y", "Why", 200, crate::hub::Service::YouTube)
         );
         assert!(net_hit(&("net:NOWHERE:q".into(), Vec::new())).is_none());
+    }
+
+    #[test]
+    fn a_song_moved_on_a_playlist_takes_its_new_place_and_the_unshown_keep_theirs() {
+        let keys: Vec<String> = ["a", "gone", "b", "net:YOUTUBE:c", "d"].map(String::from).to_vec();
+        let shown: Vec<String> = ["a", "b", "net:YOUTUBE:c", "d"].map(String::from).to_vec();
+        let down = moved(&keys, &shown, 0, 2).expect("it moves");
+        assert_eq!(down, ["b", "gone", "net:YOUTUBE:c", "a", "d"]);
+        let up = moved(&keys, &shown, 3, 0).expect("it moves");
+        assert_eq!(up, ["d", "gone", "a", "b", "net:YOUTUBE:c"]);
+        assert_eq!(moved(&keys, &shown, 1, 1), None);
+        assert_eq!(moved(&keys, &shown, 9, 0), None);
     }
 }
 
@@ -1900,6 +1939,8 @@ pub struct State {
     /// The rows of the playlist the player shows, its songs and online songs in the list's order; empty when the
     /// page is the library's own rows.
     pub list_rows: Vec<ListRow>,
+    /// The playlist row carried by its handle, and where the finger is.
+    pub list_held: Option<(usize, f32)>,
     /// How many tracks the last look through the music folders found.
     pub found: usize,
     /// How many of the entries are mixes recorded here.
@@ -2244,6 +2285,7 @@ impl State {
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
             net_songs: crate::store::load_net_songs(),
             list_rows: Vec::new(),
+            list_held: None,
             streamed: {
                 let saved = crate::store::load_streamed();
                 crate::wrong_tidal::sweep(saved.clone());
@@ -2902,6 +2944,7 @@ impl State {
         }
         if resort {
             self.resort();
+            self.list_rows_again();
         }
         laps.lap("finished jobs");
         // Heavy work for a song waits a few seconds in the player page, where songs are skipped through.
@@ -4191,12 +4234,137 @@ impl State {
         self.list_rows.clear();
         let Shelf::Playlist(p) = self.shelf else { return };
         let Some(keys) = self.playlists.get(p).map(|l| &l.1) else { return };
-        if self.sort.0 != library::Column::Index || !keys.iter().any(|k| k.starts_with("net:")) {
+        if !keys.iter().any(|k| k.starts_with("net:")) {
             return;
         }
         let entries = &self.entries;
-        self.list_rows =
-            list_rows(keys, &self.shown, |i| entry_key(&entries[i as usize]), &self.net_songs, &self.query);
+        let in_order = list_rows(keys, &self.shown, |i| entry_key(&entries[i as usize]), &self.net_songs, &self.query);
+        if self.sort.0 == library::Column::Index {
+            self.list_rows = in_order;
+            return;
+        }
+        // Sorted, the online songs go among the others by what was kept of them; by what they lack, after.
+        let (meta, net) = (&self.meta, &self.net_songs);
+        let shown = self.shown.iter().map(|&i| ListRow::Song(i));
+        let mut rows: Vec<ListRow> =
+            shown.chain(in_order.into_iter().filter(|r| matches!(r, ListRow::Net(_)))).collect();
+        let sort = self.sort;
+        let field = |n: u32, f: usize| net.get(n as usize).and_then(|k| k.1.get(f)).map_or("", String::as_str);
+        let secs = |r: &ListRow| match *r {
+            ListRow::Song(i) => meta.get(i as usize).copied().flatten().map_or(f32::MAX, |m| m.secs),
+            ListRow::Net(n) => field(n, 2).parse::<f32>().ok().filter(|s| *s > 0.0).unwrap_or(f32::MAX),
+        };
+        let text = |r: &ListRow, artist: bool| match *r {
+            ListRow::Song(i) => {
+                let e = &entries[i as usize];
+                if artist { e.artist.to_lowercase() } else { e.title.to_lowercase() }
+            }
+            ListRow::Net(n) => field(n, usize::from(artist)).to_lowercase(),
+        };
+        rows.sort_by(|a, b| {
+            use library::Column as C;
+            let o = match sort.0 {
+                C::Title => text(a, false).cmp(&text(b, false)),
+                C::Artist => text(a, true).cmp(&text(b, true)),
+                C::Time => secs(a).total_cmp(&secs(b)),
+                // Ordered by what only the library's songs have, they keep their order, the online ones after.
+                _ => return matches!(a, ListRow::Net(_)).cmp(&matches!(b, ListRow::Net(_))),
+            };
+            if sort.1 { o } else { o.reverse() }
+        });
+        self.list_rows = rows;
+    }
+
+    /// Whether the playlist shown can have its songs moved by hand: in its own order, nothing searched.
+    pub fn playlist_movable(&self) -> bool {
+        self.view == View::Lib
+            && self.listen_list
+            && matches!(self.shelf, Shelf::Playlist(_))
+            && self.sort.0 == library::Column::Index
+            && self.query.trim().is_empty()
+    }
+
+    /// The key the playlist row `r` is kept by.
+    fn row_key(&self, r: ListRow) -> Option<String> {
+        match r {
+            ListRow::Song(i) => self.entries.get(i as usize).map(entry_key),
+            ListRow::Net(n) => self.net_songs.get(n as usize).map(|k| k.0.clone()),
+        }
+    }
+
+    /// Carries the playlist's row `n` by its handle to `y`; near the list's ends the list scrolls on under it.
+    fn carry_list_row(&mut self, n: usize, y: f32) {
+        if !self.playlist_movable() {
+            return;
+        }
+        self.list_held = Some((self.list_held.map_or(n, |h| h.0), y));
+        let a = self.library;
+        let by = if y < a.y + 30.0 + self.row_h * 0.5 {
+            -8.0
+        } else if y > a.y + a.h - self.row_h * 0.5 {
+            8.0
+        } else {
+            return;
+        };
+        let most = self.listen.scroll[crate::listen::SCROLL_LIBRARY].max;
+        self.scroll = (self.scroll + by).clamp(0.0, most.max(0.0));
+    }
+
+    /// The row a playlist's song carried with the finger at `y` would go to.
+    pub fn list_slot(&self, y: f32) -> usize {
+        let row = ((y - self.library.y - 30.0 + self.scroll) / self.row_h.max(1.0) - 0.5).round().max(0.0) as usize;
+        row.min(self.listen_rows().saturating_sub(1))
+    }
+
+    /// Moves the playlist shown's row `from` to `to`, saving its new order.
+    fn playlist_move(&mut self, from: usize, to: usize) {
+        let Shelf::Playlist(p) = self.shelf else { return };
+        let shown: Vec<String> =
+            (0..self.listen_rows()).filter_map(|n| self.listen_row(n)).filter_map(|r| self.row_key(r)).collect();
+        let Some(list) = self.playlists.get_mut(p) else { return };
+        let Some(order) = moved(&list.1, &shown, from, to) else { return };
+        list.1 = order;
+        crate::store::save_playlists(&self.playlists);
+        crate::log::note(&format!("a song of a playlist moved from row {from} to row {to}"));
+        let q = std::mem::take(&mut self.query);
+        self.search(q);
+    }
+
+    /// Plays the playlist shown from its first row, or shuffled, its online songs in their places: the rows after
+    /// the first are lined up next, as songs asked for next are.
+    fn list_play(&mut self, shuffled: bool) {
+        use crate::listen::Up;
+        let n = self.list_rows.len();
+        if n == 0 {
+            return;
+        }
+        let order: Vec<ListRow> = if shuffled {
+            let stride = crate::listen::Player::stride(n);
+            let start = stride * 7 % n;
+            (0..n).map(|k| self.list_rows[(start + k * stride) % n]).collect()
+        } else {
+            self.list_rows.clone()
+        };
+        self.listen.shuffle = None;
+        let ups: Vec<Up> = order[1..]
+            .iter()
+            .filter_map(|r| match *r {
+                ListRow::Song(i) => self.up_track(i),
+                ListRow::Net(k) => self.net_songs.get(k as usize).and_then(net_hit).map(|(h, sv)| Up::Hit(h, sv)),
+            })
+            .collect();
+        match order[0] {
+            ListRow::Song(i) => self.listen_play(i as usize),
+            ListRow::Net(k) => self.listen_net(k as usize),
+        }
+        crate::log::note(&format!(
+            "the playlist plays{}: {} songs lined up after the first",
+            if shuffled { " shuffled" } else { "" },
+            ups.len()
+        ));
+        let mut ups = ups;
+        ups.append(&mut self.listen.up_next);
+        self.listen.up_next = ups;
     }
 
     /// The song on row `n` of the player's library page.
@@ -7107,6 +7275,8 @@ impl State {
             Target::ListenPrev => self.listen_prev(false),
             Target::ListenToggle => self.listen_toggle(),
             Target::ListenNext => self.listen_next(),
+            Target::ListenAll if !self.list_rows.is_empty() => self.list_play(false),
+            Target::ListenShuffleAll if !self.list_rows.is_empty() => self.list_play(true),
             Target::ListenAll => {
                 self.listen.shuffle = None;
                 if let Some(&i) = self.shown.first() {
@@ -8093,6 +8263,11 @@ impl State {
             self.listen_queue_move(from, to);
             return;
         }
+        if let Some((from, at)) = self.list_held.take() {
+            let to = self.list_slot(at);
+            self.playlist_move(from, to);
+            return;
+        }
         if let Some(w) = self.listen.row_swipe.take()
             && w.across == Some(true)
         {
@@ -8675,6 +8850,9 @@ impl State {
         // A song lifted off Next up has no row of its own to touch while it is carried.
         if self.listen.held.is_some() {
             return self.carry_held(y);
+        }
+        if let Target::ListenGrip(n) = t {
+            return self.carry_list_row(usize::from(n), y);
         }
         if self.float_drag(t, x, delta) {
             return;
@@ -11528,6 +11706,7 @@ impl State {
         self.listen.queue_pull = 0.0;
         self.listen.row_swipe = None;
         self.listen.held = None;
+        self.list_held = None;
         true
     }
 
