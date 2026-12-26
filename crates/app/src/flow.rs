@@ -23,6 +23,7 @@ pub mod sequence;
 pub mod sound;
 pub mod station;
 pub mod structure;
+mod technique;
 pub mod timing;
 mod trees;
 

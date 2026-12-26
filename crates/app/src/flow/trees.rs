@@ -89,6 +89,53 @@ impl Trees {
         }
         sum
     }
+
+    /// The table's log odds for one row: its base rate plus the trees' sum.
+    pub fn logit(&self, x: &[f32]) -> f64 {
+        self.base + self.lift(x)
+    }
+}
+
+/// One-vs-rest tables, one per class (`DJGM`: a count, then each `DJGB` table after its length), read as a softmax
+/// over the classes' log odds: the technique and overlap priors that `technique_train.py` writes.
+#[derive(Debug)]
+pub struct Classes(Vec<Trees>);
+
+impl Classes {
+    pub fn parse(b: &[u8]) -> Option<Self> {
+        let u32_at = |o: usize| Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?) as usize);
+        if b.get(..4)? != b"DJGM" || u32_at(4)? != 1 {
+            return None;
+        }
+        let (mut at, mut out) = (12, Vec::new());
+        for _ in 0..u32_at(8)? {
+            let n = u32_at(at)?;
+            out.push(Trees::parse(b.get(at + 4..at + 4 + n)?)?);
+            at += 4 + n;
+        }
+        let one = out.first()?.features;
+        (at == b.len() && out.iter().all(|t| t.features == one)).then_some(Self(out))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn features(&self) -> usize {
+        self.0.first().map_or(0, Trees::features)
+    }
+
+    /// Each class's share for one row, summing to 1; empty for a row shorter than the tables' input.
+    pub fn softmax(&self, x: &[f32]) -> Vec<f32> {
+        if x.len() < self.features() {
+            return Vec::new();
+        }
+        let l: Vec<f64> = self.0.iter().map(|t| t.logit(x)).collect();
+        let top = l.iter().copied().fold(f64::MIN, f64::max);
+        let e: Vec<f64> = l.iter().map(|v| (v - top).exp()).collect();
+        let sum: f64 = e.iter().sum();
+        e.iter().map(|v| (v / sum) as f32).collect()
+    }
 }
 
 #[cfg(test)]

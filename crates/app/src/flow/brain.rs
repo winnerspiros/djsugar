@@ -149,6 +149,10 @@ const PRIOR: [f32; NF] = [
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
+/// How much the real-DJ technique prior (log P of family and length) counts on every candidate. 0 until the
+/// technique model beats the majority class on held-out mixes (odj `technique_train.py` `ship`; now 36% vs 45%),
+/// so meanwhile only the overlap model's lengths are used; 0.4 when it ships.
+const TECH_SHARE: f32 = 0.0;
 /// How sure the priors are, as a variance per weight: wide enough that mixes differ.
 const PRIOR_VAR: f32 = 0.04;
 /// Seconds after a mix within which a skip counts against it.
@@ -528,6 +532,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let net = net_scores(a, b, &plans, ctx.known);
     for (s, n) in scored.iter_mut().zip(net) {
         s.0 += NET_SHARE * n;
+        if TECH_SHARE > 0.0 {
+            s.0 += TECH_SHARE * super::technique::prior(a, b, &s.1);
+        }
     }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     if let [Some(sa), Some(sb)] = ctx.known.sound {
@@ -779,6 +786,10 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             let o = downbeat.or(o);
             // Lengths around the genre's median, sampled in octaves, and the family's own.
             let mut lens = vec![base.bars];
+            let x = super::technique::input(a, b, &base);
+            let learned = super::technique::median_bars(&x, super::technique::class(kind).0);
+            let median = learned.unwrap_or(median);
+            lens.extend(learned);
             for _ in 0..2 {
                 let z = (next(seed) + next(seed) - 1.0) * 1.5;
                 lens.push((median * 2f64.powf(f64::from(z))).round().clamp(1.0, 64.0));
