@@ -1780,7 +1780,7 @@ fn metronome(d: &mut Deck, source_rate: f64, moving: bool, rate: f64) -> f32 {
     let beat = at.floor();
     // Only a step to the next beat clicks: not a jump, a loop or reverse.
     if beat == d.metronome_beat + 1.0 {
-        let bar_one = beat.rem_euclid(4.0) == 0.0;
+        let bar_one = track.grid.bar_of(beat).0 == beat;
         d.click = Some((0, if bar_one { 1_760.0 } else { 1_320.0 }));
     }
     d.metronome_beat = beat;
@@ -2640,18 +2640,22 @@ impl Engine {
 
     /// Takes new lanes, placing their beats on the clock asked for, and writes each lane's value for this block.
     fn apply_lanes(&mut self, frames: usize) {
-        use crate::automation::LaneClock;
+        use crate::automation::{LaneClock, Points};
         while let Some(cmd) = self.lanes.pop() {
             match (cmd.control, cmd.lane) {
-                (Some(control), Some((LaneClock::DeckFrom(k, from), points))) => {
+                (Some(control), Some((LaneClock::DeckFrom(k, from, per_bar), points))) => {
                     // Each beat to the track second its grid puts it on, then to frames at the deck's speed.
                     let sr = self.sample_rate;
                     let (decks, lanes) = (&self.decks, &mut self.lanes);
                     match decks.get(k).and_then(|d| Some((d.track.as_ref()?, d.seconds(), d.speed()))) {
                         Some((t, now, speed)) => {
                             let speed = speed.abs().max(1e-3);
-                            let follow = Some((k, t.beat_at(from)));
-                            lanes.add(control, &points, follow, |b| (t.seconds_at(b) - now) / speed * sr);
+                            let (origin, per_bar) = (t.beat_at(from), per_bar.max(1.0));
+                            let mut real = Points::new();
+                            for p in points.as_slice() {
+                                real.push(t.grid.bar_beat(origin, p.beat / per_bar), p.value, p.shape);
+                            }
+                            lanes.add(control, &real, Some((k, 0.0)), |b| (t.seconds_at(b) - now) / speed * sr);
                         }
                         None => {
                             let fpb = 60.0 / crate::automation::FALLBACK_BPM * sr;
@@ -7741,6 +7745,31 @@ mod tests {
         ctl("beatlooproll_0.5_activate").set_bool(false);
         run(&mut engine, 0.01);
         assert!(!ctl("loop_enabled").get_bool());
+        assert!((seconds() - (start + 1.01)).abs() < 0.03, "{}", seconds());
+    }
+
+    #[test]
+    fn a_roll_let_go_as_the_next_is_pressed_keeps_rolling() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 20.0));
+        run(&mut engine, 0.01);
+        let ctl = |k: &str| reg.get("[Channel1]", k).unwrap();
+        let seconds = || ctl("playposition").get() * 20.0;
+        ctl("play").set_bool(true);
+        run(&mut engine, 1.0);
+        let start = seconds();
+        ctl("beatlooproll_0.5_activate").set_bool(true);
+        run(&mut engine, 0.5);
+        // Same block: the half-beat roll let go, the quarter pressed.
+        ctl("beatlooproll_0.5_activate").set_bool(false);
+        ctl("beatlooproll_0.25_activate").set_bool(true);
+        run(&mut engine, 0.01);
+        let (a, b) = (ctl("loop_start_position").get(), ctl("loop_end_position").get());
+        assert!(ctl("loop_enabled").get_bool() && (b - a - 0.125).abs() < 1e-6, "{a} {b}");
+        run(&mut engine, 0.5);
+        ctl("beatlooproll_0.25_activate").set_bool(false);
+        run(&mut engine, 0.01);
+        // The slip ran on through both: back where the track would be.
         assert!((seconds() - (start + 1.01)).abs() < 0.03, "{}", seconds());
     }
 

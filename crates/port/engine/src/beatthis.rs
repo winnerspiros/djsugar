@@ -628,6 +628,8 @@ pub fn refine_until(
         Some(bpm) => BeatGrid::constant(bpm, fitted.grid.markers()[0].seconds),
         None => fitted.grid,
     };
+    // Bars start where the model hears downbeats, so their lengths follow the song (9/8 as 2+2+2+3 too).
+    let grid = grid.with_downbeats(&downbeats);
     analysis.bpm = grid.main_bpm(audio.duration());
     analysis.first_beat = grid.first_beat();
     analysis.grid = grid;

@@ -383,6 +383,12 @@ fn encode(a: &Analysis) -> Vec<u8> {
     for s in &chroma.steps {
         out.extend_from_slice(s);
     }
+    // Then the heard bars' first beats, so entries from before them still load (with bars of four).
+    let bars = a.grid.bar_beats();
+    out.extend_from_slice(&(bars.len() as u64).to_le_bytes());
+    for b in bars {
+        out.extend_from_slice(&b.to_le_bytes());
+    }
     out
 }
 
@@ -421,12 +427,14 @@ fn decode_part(data: &[u8], waveform: bool) -> Option<(Analysis, f64)> {
     let flags = u64::from_le_bytes(num()?);
     let len = u64::from_le_bytes(num()?) as usize;
     let seconds = if bins_per_second > 0.0 { len as f64 / bins_per_second } else { 0.0 };
+    let mut bars = Vec::new();
     let waveform = if waveform {
         let bytes = len.checked_mul(8).filter(|&b| b > 0 && b <= rest.len())?;
         let (bins, after) = rest.split_at(bytes);
         let finest: Vec<WaveformBin> = bins.as_chunks::<8>().0.to_vec();
         let mut waveform = Waveform::from_finest(bins_per_second, finest);
         waveform.chroma = decode_chroma(after).unwrap_or_default();
+        bars = decode_bars(after);
         waveform
     } else {
         Waveform { bins_per_second, ..Waveform::default() }
@@ -437,7 +445,7 @@ fn decode_part(data: &[u8], waveform: bool) -> Option<(Analysis, f64)> {
         key_detector,
         bpm,
         first_beat,
-        grid: BeatGrid::new(grid),
+        grid: BeatGrid::new(grid).with_bars(bars),
         grid_unsure: flags & 1 != 0,
         neural_beats: flags & 2 != 0,
         loudness,
@@ -450,8 +458,22 @@ fn decode_chroma(data: &[u8]) -> Option<Chroma> {
     let (rate, rest) = data.split_first_chunk::<8>()?;
     let (len, rest) = rest.split_first_chunk::<8>()?;
     let len = u64::from_le_bytes(*len) as usize;
-    let (steps, _) = rest.as_chunks::<12>();
-    (steps.len() == len).then(|| Chroma { per_second: f64::from_le_bytes(*rate), steps: steps.to_vec() })
+    let (steps, _) = rest.get(..len.checked_mul(12)?)?.as_chunks::<12>();
+    Some(Chroma { per_second: f64::from_le_bytes(*rate), steps: steps.to_vec() })
+}
+
+/// The heard bars after the chroma, none in entries from before they were kept.
+fn decode_bars(data: &[u8]) -> Vec<f64> {
+    let after = || -> Option<Vec<f64>> {
+        let (_, rest) = data.split_first_chunk::<8>()?;
+        let (len, rest) = rest.split_first_chunk::<8>()?;
+        let rest = rest.get(u64::from_le_bytes(*len) as usize * 12..)?;
+        let (n, rest) = rest.split_first_chunk::<8>()?;
+        let n = u64::from_le_bytes(*n) as usize;
+        let (bars, _) = rest.get(..n.checked_mul(8)?)?.as_chunks::<8>();
+        Some(bars.iter().map(|b| f64::from_le_bytes(*b)).collect())
+    };
+    after().unwrap_or_default()
 }
 
 #[cfg(test)]

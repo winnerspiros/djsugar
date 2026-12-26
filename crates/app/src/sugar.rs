@@ -1772,12 +1772,20 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                 if x > r.w {
                     break;
                 }
-                let bar = n.rem_euclid(4.0) == 0.0;
+                // Bar lines on the heard downbeats where the track has them, else every fourth beat.
+                let (bar, count) = if deck.downs.len() >= 2 {
+                    let (t, half) = (f / f64::from(l.rate), beat * 0.5 / f64::from(l.rate));
+                    let k = deck.downs.partition_point(|&d| d < t - half);
+                    let on = deck.downs.get(k).is_some_and(|&d| (d - t).abs() < half);
+                    (on, k as u64 + 1)
+                } else {
+                    (n.rem_euclid(4.0) == 0.0, (n / 4.0) as u64 + 1)
+                };
                 if f >= 0.0 && (bar || beats) {
                     p.rect(r.x + x, r.y, 1.0, r.h, 0.0, if bar { rgb(0x34343a) } else { rgb(0x1e1e22) });
                     if bar && numbered && x > 0.0 {
                         let mut digits = [0; 20];
-                        let label = number(&mut digits, (n / 4.0) as u64 + 1);
+                        let label = number(&mut digits, count);
                         p.text(r.x + x + 4.0, r.y + 11.0, Style { colour: rgb(0xb4b4bc), ..SMALL }, label);
                     }
                 }

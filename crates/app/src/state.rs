@@ -1374,6 +1374,9 @@ pub struct DeckUi {
     pub semitones: i8,
     /// The song of a mix playing in this deck, followed by the tick so painters take no lock.
     pub mix: crate::mix::Playing,
+    /// Its track's downbeats in seconds, from the engine's grid (Beat This!'s where it ran), and which track.
+    pub downs: Vec<f64>,
+    downs_of: usize,
 }
 
 impl DeckUi {
@@ -3187,9 +3190,20 @@ impl State {
             djsugar_engine::preload::ahead();
         }
         self.dj_loaded = dj;
+        // Decks whose downbeats came in: their structure is read again on their own bars.
+        let mut heard = [false; DECKS];
         if let Some(c) = &mut self.control {
             let before = self.telemetry.decks.map(|d| d.playing);
             self.telemetry = c.poll();
+            for d in 0..DECKS {
+                let deck = &mut self.decks[d];
+                if deck.loaded.is_some()
+                    && let Some(downs) = c.downbeats(d, &mut deck.downs_of)
+                {
+                    deck.downs = downs;
+                    heard[d] = true;
+                }
+            }
             for (d, now) in self.telemetry.decks.iter().enumerate() {
                 if before[d] && !now.playing {
                     // Why a deck fell quiet, so a song that stops early is seen in the log.
@@ -3220,6 +3234,12 @@ impl State {
         }
         if let Some(mixer) = self.control.as_ref().map(Control::mixer) {
             self.follow_mixer(mixer);
+        }
+        for (d, _) in heard.iter().enumerate().filter(|h| *h.1 && self.decks[h.0].downs.len() >= 2) {
+            let path = self.decks[d].loaded.as_ref().and_then(|l| l.entry.path()).map(std::sync::Arc::from);
+            if let Some(p) = path {
+                self.structure_again(d, p);
+            }
         }
         laps.lap("the engine's news");
         if let Some(at) = self.tour {
@@ -3790,7 +3810,7 @@ impl State {
         self.send(Command::Filter(from, self.decks[from].knobs[3] * 2.0 - 1.0));
         // A Flow mix called off mid-way hands back everything it touched; one that ended eases on.
         let pos = |r: &crate::flow::Run| self.telemetry.decks[r.to].position;
-        if let Some(run) = self.flow.filter(|r| r.from == from && r.bars_at(pos(r)) < r.plan.bars) {
+        if let Some(run) = self.flow.filter(|r| r.from == from && self.flow_bar(r, pos(r)) < r.plan.bars) {
             self.flow_restore(&run, true);
             self.flow_pads_off();
             self.flow = None;
@@ -3953,8 +3973,18 @@ impl State {
         let (detail, phrases, lines) = (l.detail.clone(), l.phrases.clone(), l.lyrics.lines.clone());
         let chroma = l.structure.as_ref().map(|s| s.chroma.clone()).unwrap_or_default();
         let (rate, length, key, tx) = (l.rate, l.frames, l.key, self.job_sender());
+        let downs = self.decks[d].downs.clone();
         std::thread::spawn(move || {
-            let at = SongAt { path: Some(&*path), detail: &detail, grid, rate, length, key, phrases: &phrases };
+            let at = SongAt {
+                path: Some(&*path),
+                downs: &downs,
+                detail: &detail,
+                grid,
+                rate,
+                length,
+                key,
+                phrases: &phrases,
+            };
             let st = song_structure(&at, &lines, None, &chroma);
             let _ = tx.send((Job::Structure(d, path, Box::new(st)), None));
         });
@@ -3978,7 +4008,7 @@ impl State {
         // The catalogues' surest genre, once one is sure enough, picks the genre's priors.
         let tag = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.tags().first());
         let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
-        Some(aura_from(l, self.telemetry.decks[d].stems > 0, genre))
+        Some(aura_from(l, &self.decks[d].downs, self.telemetry.decks[d].stems > 0, genre))
     }
 
     /// The next 1 to 3 songs (the set planner's picks, then the player's line), each decoded and analysed once
@@ -4039,7 +4069,7 @@ impl State {
 
     /// A song got ready ahead: what it has is kept and logged, and Flow's profile of it is asked for.
     fn ahead_done(&mut self, key: String, l: &Loaded) {
-        let aura = aura_from(l, false, None);
+        let aura = aura_from(l, &[], false, None);
         let ask = crate::flow::meta::Ask {
             artist: l.entry.artist.to_string(),
             title: l.entry.title.to_string(),
@@ -4072,7 +4102,7 @@ impl State {
 }
 
 /// A song as Flow hears it, from what its load worked out; `stems` when its deck has them.
-fn aura_from(l: &Loaded, stems: bool, genre: Option<String>) -> crate::flow::Aura {
+fn aura_from(l: &Loaded, downs: &[f64], stems: bool, genre: Option<String>) -> crate::flow::Aura {
     // The vocal stem's levels, kept beside the song once its vocals were separated.
     let vocals = l.entry.path().and_then(djsugar_engine::vocals::cached);
     crate::flow::aura(&crate::flow::Facts {
@@ -4088,6 +4118,7 @@ fn aura_from(l: &Loaded, stems: bool, genre: Option<String>) -> crate::flow::Aur
         stems,
         vocals: vocals.as_deref(),
         vocal_rate: djsugar_engine::vocals::RATE,
+        downbeats: downs,
     })
 }
 
@@ -4281,8 +4312,13 @@ impl State {
         let bar = |l: &Loaded, m: f64| l.grid.map_or(0.5 * f64::from(l.rate), |g| g.beat_frames(l.rate)) * m;
         let (ab, ob) = (bar(l, p.meter[0]), bar(o, p.meter[1]));
         let start = p.in_at * f64::from(o.rate);
-        let into = ((self.telemetry.decks[live].position - p.out_at * f64::from(l.rate)) / ab).max(0.0);
-        let at = (start + into * ob).min(o.frames as f64);
+        // As many of the next song's own bars in as the first song has played of its own since its window began.
+        let (bar_index, bar_time) = (crate::flow::bar_index, crate::flow::bar_time);
+        let (ld, od) = (&self.decks[live].downs, &self.decks[to].downs);
+        let (lr, or) = (f64::from(l.rate), f64::from(o.rate));
+        let now = self.telemetry.decks[live].position / lr;
+        let into = (bar_index(ld, now, ab / lr) - bar_index(ld, p.out_at, ab / lr)).max(0.0);
+        let at = (bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64);
         self.send(Command::Seek(to, at));
         self.telemetry.decks[to].position = at;
         self.send(Command::KeyLock(to, true));
@@ -4490,6 +4526,12 @@ impl State {
             bits |= laned::ROLL;
         }
         bits
+    }
+
+    /// Bars into `run`'s window at the next song's position `pos`, through that song's heard bars.
+    fn flow_bar(&self, run: &crate::flow::Run, pos: f64) -> f64 {
+        let d = &self.decks[run.to];
+        run.bars_at(pos, &d.downs, d.loaded.as_ref().map_or(0.0, |l| f64::from(l.rate)))
     }
 
     /// The clock the first song's lanes count on, its own grid from its window's start, and the beat `bar` is on.
@@ -4820,7 +4862,7 @@ impl State {
         self.flow_ease_step();
         let Some(mut run) = self.flow else { return };
         let (from, to) = (run.from, run.to);
-        let bar = run.bars_at(self.telemetry.decks[to].position);
+        let bar = self.flow_bar(&run, self.telemetry.decks[to].position);
         let window = bar < run.plan.bars;
         let jumped = bar < -0.5 || (bar - run.at).abs() > 2.0;
         // A brake or spinback stops the first song on purpose.
@@ -4834,7 +4876,7 @@ impl State {
             self.flow = None;
             return;
         }
-        if run.over(self.telemetry.decks[to].position) {
+        if run.over(bar) {
             crate::flow::outcome(crate::flow::Outcome::Through);
             crate::flow::audience::answered(0.3);
             self.flow_restore(&run, true);
@@ -5045,7 +5087,7 @@ impl State {
             let mut t = if len > 0.0 { ((pos - start) / len).clamp(0.0, 1.0) as f32 } else { 1.0 };
             let dir = if from == 0 { 1.0 } else { -1.0 };
             if let Some(run) = self.flow.filter(|r| r.from == from) {
-                let bar = run.bars_at(pos);
+                let bar = self.flow_bar(&run, pos);
                 t = (bar / run.plan.bars).clamp(0.0, 1.0) as f32;
                 let fade = crate::flow::moves(&run.plan, bar).fade;
                 if run.lanes & crate::flow::laned::FADE != 0 {
@@ -11099,7 +11141,16 @@ fn analyse(
     };
     let phrases = grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
     let structure = grid.filter(|_| !detail.is_empty()).map(|g| {
-        let at = SongAt { path: entry.path(), detail: &detail, grid: g, rate: t.rate, length, key, phrases: &phrases };
+        let at = SongAt {
+            path: entry.path(),
+            downs: &[],
+            detail: &detail,
+            grid: g,
+            rate: t.rate,
+            length,
+            key,
+            phrases: &phrases,
+        };
         song_structure(&at, &lyrics.lines, Some((&t.frames, t.rate)), &[])
     });
     // A deck's sound goes on to the engine as decoded here, so the file is decoded once.
@@ -11144,6 +11195,8 @@ fn analyse(
 /// What a deck's song structure is read from, as loaded.
 struct SongAt<'a> {
     path: Option<&'a std::path::Path>,
+    /// Its downbeats in seconds, as heard; empty when not (yet) known.
+    downs: &'a [f64],
     detail: &'a [[u8; 4]],
     grid: sugar_analysis::Grid,
     rate: u32,
@@ -11176,6 +11229,7 @@ fn song_structure(
         stems: stems.is_some(),
         vocals: vocals.as_deref(),
         vocal_rate: djsugar_engine::vocals::RATE,
+        downbeats: at.downs,
     });
     let from = crate::flow::structure::Sources { sound, chroma, stems: stems.as_deref(), length: at.length };
     crate::flow::structure::of_song(at.path, &aura, from, &lyric)
@@ -17169,7 +17223,8 @@ fn flow_lane_keys(run: &crate::flow::Run) -> Vec<(String, &'static str)> {
 /// The clock of deck `d`'s moves in a plan out of deck `from`: its track's own beat grid, counted from the second
 /// its window starts at, so a bar of the window is a bar of its own meter whatever its tempo changes.
 fn window_clock(plan: &crate::flow::Plan, from: usize, d: usize) -> djsugar_engine::automation::LaneClock {
-    djsugar_engine::automation::LaneClock::DeckFrom(d, if d == from { plan.out_at } else { plan.in_at })
+    let (at, per_bar) = if d == from { (plan.out_at, plan.meter[0]) } else { (plan.in_at, plan.meter[1]) };
+    djsugar_engine::automation::LaneClock::DeckFrom(d, at, per_bar)
 }
 
 /// The pad effect slot Flow's echo plays in for deck `d`.

@@ -97,6 +97,42 @@ pub struct Facts<'a> {
     /// The vocal stem's share of the song (0 to 255), `vocal_rate` a second, when it was separated.
     pub vocals: Option<&'a [u8]>,
     pub vocal_rate: f64,
+    /// The downbeats Beat This! heard, in seconds; bars may differ in length. Empty: the meter is guessed.
+    pub downbeats: &'a [f64],
+}
+
+/// Bars from the first of `downs` (seconds) to `t`, a fraction within a bar; outside the list the bars run on at
+/// `nominal` seconds. Without two downbeats, bars of `nominal` from 0.
+pub fn bar_index(downs: &[f64], t: f64, nominal: f64) -> f64 {
+    let nominal = nominal.max(1e-3);
+    if downs.len() < 2 {
+        return t / nominal;
+    }
+    let k = downs.partition_point(|&d| d <= t);
+    if k == 0 {
+        (t - downs[0]) / nominal
+    } else if k == downs.len() {
+        (k - 1) as f64 + (t - downs[k - 1]) / nominal
+    } else {
+        (k - 1) as f64 + (t - downs[k - 1]) / (downs[k] - downs[k - 1]).max(1e-3)
+    }
+}
+
+/// The second bar `x` (as [`bar_index`] counts) falls on.
+pub fn bar_time(downs: &[f64], x: f64, nominal: f64) -> f64 {
+    let nominal = nominal.max(1e-3);
+    if downs.len() < 2 {
+        return x * nominal;
+    }
+    let last = (downs.len() - 1) as f64;
+    if x < 0.0 {
+        downs[0] + x * nominal
+    } else if x >= last {
+        downs[downs.len() - 1] + (x - last) * nominal
+    } else {
+        let k = x.floor() as usize;
+        downs[k] + (x - k as f64) * (downs[k + 1] - downs[k])
+    }
 }
 
 /// The nominal grid of a song without one.
@@ -108,9 +144,16 @@ pub fn aura(f: &Facts) -> Aura {
     let beat = grid.beat_frames(f.rate);
     let per = f.per.max(1) as f64;
     let slice = |at: f64| f.detail.get((at / per) as usize).copied().unwrap_or_default();
-    // The meter from each beat's accent, so a bar is the song's own (3, 5, 7 or 9 beats as well as 4).
+    // The meter from the downbeats heard (its usual bar, in beats), else from each beat's accent.
     let first_beat = grid.first_beat.rem_euclid(beat.max(1.0));
-    let meter = if f.grid.is_some() && beat > per {
+    let rate = f64::from(f.rate);
+    let heard = f.grid.is_some() && f.downbeats.len() >= 4 && beat > 0.0;
+    let meter = if heard {
+        let mut lens: Vec<f64> = f.downbeats.windows(2).map(|w| (w[1] - w[0]) * rate / beat).collect();
+        lens.sort_by(f64::total_cmp);
+        let beats = lens[lens.len() / 2].round().clamp(1.0, 16.0) as u8;
+        sugar_analysis::Meter { beats, downbeat: 0 }
+    } else if f.grid.is_some() && beat > per {
         let n = ((f.detail.len() as f64 * per - first_beat) / beat).max(0.0) as usize;
         let accents: Vec<f32> = (0..n)
             .map(|i| {
@@ -123,12 +166,31 @@ pub fn aura(f: &Facts) -> Aura {
         sugar_analysis::Meter::COMMON
     };
     let bar = beat * f64::from(meter.beats);
-    let downbeat = (first_beat + meter.downbeat as f64 * beat).rem_euclid(bar.max(1.0));
+    let downbeat = if heard {
+        f.downbeats[0] * rate
+    } else {
+        (first_beat + meter.downbeat as f64 * beat).rem_euclid(bar.max(1.0))
+    };
+    // Each bar's start, in frames: the heard ones (bars of their own lengths), else even bars.
+    let end = f.detail.len() as f64 * per;
+    let mut starts: Vec<f64> = Vec::new();
+    if heard {
+        starts.extend(f.downbeats.iter().map(|s| s * rate).filter(|s| (0.0..=end).contains(s)));
+    } else if bar > per {
+        let mut at = downbeat;
+        while at <= end {
+            starts.push(at);
+            at += bar;
+        }
+    }
     let mut bars = Vec::new();
     let (mut on, mut off) = (0f32, 0f32);
-    let mut at = downbeat;
-    while bar > per && at + bar <= f.detail.len() as f64 * per {
-        let (i, j) = ((at / per) as usize, ((at + bar) / per) as usize);
+    for w in starts.windows(2) {
+        let (at, next) = (w[0], w[1]);
+        if next - at <= per {
+            continue;
+        }
+        let (i, j) = ((at / per) as usize, ((next / per) as usize).min(f.detail.len()));
         let mut sum = [0f32; 4];
         for s in &f.detail[i..j] {
             for (k, v) in sum.iter_mut().enumerate() {
@@ -139,12 +201,12 @@ pub fn aura(f: &Facts) -> Aura {
         let [level, low, mid, high] = sum.map(|v| v / n);
         let all = (low + mid + high).max(1e-4);
         bars.push(Bar { energy: level, bass: low / all, bright: high / all, vocal: mid / all });
-        for b in 0..meter.beats {
-            let t = at + f64::from(b) * beat;
+        let mut t = at;
+        while t + beat * 0.5 < next {
             on += f32::from(slice(t)[1]);
             off += f32::from(slice(t + beat * 0.5)[1]);
+            t += beat;
         }
-        at += bar;
     }
     // Singing: the mid band's share well above its usual share in the song, where the song is not quiet.
     let mut shares: Vec<f32> = bars.iter().map(|b| b.vocal).collect();
@@ -155,13 +217,10 @@ pub fn aura(f: &Facts) -> Aura {
         b.vocal = if b.energy < loud * 0.25 { 0.0 } else { ((b.vocal - low_share) * 6.0).clamp(0.0, 1.0) };
         b.energy /= loud;
     }
-    let rate = f64::from(f.rate);
     // Heard from the vocal stem when there is one: its loudest share over the bar.
     if let Some(v) = f.vocals.filter(|v| !v.is_empty() && f.vocal_rate > 0.0) {
-        let first = downbeat;
-        for (n, b) in bars.iter_mut().enumerate() {
-            let from = (first + n as f64 * bar) / rate * f.vocal_rate;
-            let to = from + bar / rate * f.vocal_rate;
+        for (b, w) in bars.iter_mut().zip(starts.windows(2).filter(|w| w[1] - w[0] > per)) {
+            let (from, to) = (w[0] / rate * f.vocal_rate, w[1] / rate * f.vocal_rate);
             let span = v.get(from as usize..(to as usize).min(v.len())).unwrap_or_default();
             let sung = span.iter().filter(|&&x| x > 96).count() as f32 / span.len().max(1) as f32;
             b.vocal = (sung * 2.0).min(1.0);
@@ -743,14 +802,19 @@ pub fn loop_exit(p: &Plan, bar: f64, origin: f64) -> Option<f64> {
 }
 
 impl Run {
-    /// Bars into the window at the next song's position.
-    pub fn bars_at(&self, pos: f64) -> f64 {
-        (pos - self.start) / self.bar.max(1.0)
+    /// Bars into the window at the next song's position (frames at `rate`), counted through its heard `downs`
+    /// (seconds) when it has them, so bars of any length count one each.
+    pub fn bars_at(&self, pos: f64, downs: &[f64], rate: f64) -> f64 {
+        if downs.len() < 2 || rate <= 0.0 {
+            return (pos - self.start) / self.bar.max(1.0);
+        }
+        let nominal = self.bar.max(1.0) / rate;
+        bar_index(downs, pos / rate, nominal) - bar_index(downs, self.start / rate, nominal)
     }
 
-    /// Whether the mix and the easing back after it are over.
-    pub fn over(&self, pos: f64) -> bool {
-        self.bars_at(pos) >= self.plan.bars + EASE_BARS
+    /// Whether the mix and the easing back after it are over, `bar` bars into the window.
+    pub fn over(&self, bar: f64) -> bool {
+        bar >= self.plan.bars + EASE_BARS
     }
 }
 
@@ -1101,6 +1165,7 @@ mod tests {
             stems: false,
             vocals: None,
             vocal_rate: 0.0,
+            downbeats: &[],
         };
         let au = aura(&f);
         assert_eq!(au.bars.len(), 48);
@@ -1114,6 +1179,20 @@ mod tests {
         assert!(au.bars[30].vocal < 0.5 && au.bars[41].vocal > 0.5);
         let beatless = aura(&Facts { grid: None, vocals: None, ..f });
         assert!(!beatless.grid && beatless.confidence == 0.0 && (beatless.bar - 2.0).abs() < 1e-9);
+        // Heard bars of nine beats (2+2+2+3): the meter and the bars are theirs, the last part bar left out.
+        let downs: Vec<f64> = (0..22).map(|k| f64::from(k) * 4.5).collect();
+        let nine = aura(&Facts { downbeats: &downs, ..f });
+        assert_eq!((nine.meter, nine.bars.len()), (9, 21));
+    }
+
+    #[test]
+    fn bars_count_through_the_heard_downbeats() {
+        let downs = [0.0, 2.0, 3.5, 5.5];
+        assert_eq!(bar_index(&downs, 2.75, 2.0), 1.5);
+        assert_eq!(bar_index(&downs, 7.5, 2.0), 4.0);
+        assert_eq!(bar_time(&downs, 1.5, 2.0), 2.75);
+        assert_eq!(bar_time(&downs, -1.0, 2.0), -2.0);
+        assert_eq!(bar_index(&[], 6.0, 2.0), 3.0);
     }
 
     #[test]

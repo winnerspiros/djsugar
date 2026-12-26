@@ -37,6 +37,21 @@ impl BeatGrid {
     /// The grid after `edit` at `seconds` (`Undo`, `Lock` and `Reset` are the
     /// caller's to handle).
     pub fn edited(&self, edit: GridEdit, seconds: f64) -> Self {
+        // Heard bars stay on the same moments through a change of tempo or place; bar here starts bars of four.
+        let downs: Vec<f64> = self.bars.iter().map(|&b| self.seconds_at(b)).collect();
+        let edited = self.edited_beats(edit, seconds);
+        match edit {
+            GridEdit::BarHere => Self { bars: Vec::new(), ..edited },
+            // Moving the whole grid moves its bars with it.
+            GridEdit::BeatHere | GridEdit::Shift(_) | GridEdit::Drag(_) | GridEdit::Undo | GridEdit::Lock(_) => {
+                Self { bars: self.bars.clone(), ..edited }
+            }
+            _ if downs.is_empty() => edited,
+            _ => edited.with_downbeats(&downs),
+        }
+    }
+
+    fn edited_beats(&self, edit: GridEdit, seconds: f64) -> Self {
         match edit {
             GridEdit::BeatHere => self.with_beat_at(seconds),
             GridEdit::BarHere => self.with_beat_at(seconds).with_bar_at(seconds),
@@ -65,6 +80,9 @@ pub struct BeatGrid {
     markers: Vec<GridMarker>,
     /// The beat number of each marker.
     index: Vec<f64>,
+    /// The beat number of each bar's first beat, as the downbeats were heard; bars may differ in length (a 9/8 as
+    /// 2+2+2+3). Empty: bars of four from beat 0.
+    bars: Vec<f64>,
 }
 
 /// Shortest section the grid keeps, in beats; markers closer than this to the
@@ -97,7 +115,7 @@ impl BeatGrid {
             kept.push(m);
             index.push(at);
         }
-        BeatGrid { markers: kept, index }
+        BeatGrid { markers: kept, index, bars: Vec::new() }
     }
 
     /// A grid at one tempo, with a beat at `first_beat`.
@@ -190,6 +208,7 @@ impl BeatGrid {
         BeatGrid {
             markers: self.markers.iter().map(|m| GridMarker { seconds: m.seconds + seconds, bpm: m.bpm }).collect(),
             index: self.index.clone(),
+            bars: self.bars.clone(),
         }
     }
 
@@ -197,6 +216,86 @@ impl BeatGrid {
     pub fn with_beat_at(&self, seconds: f64) -> Self {
         let nearest = self.snap(seconds, false);
         self.shifted(seconds - nearest)
+    }
+
+    /// The grid with its bars starting on the beats nearest `downbeats` (seconds), as Beat This! hears them.
+    pub fn with_downbeats(&self, downbeats: &[f64]) -> Self {
+        let mut bars: Vec<f64> = downbeats.iter().map(|&s| self.beat_at(s).round()).collect();
+        bars.sort_by(f64::total_cmp);
+        bars.dedup();
+        Self { bars: if bars.len() >= 2 { bars } else { Vec::new() }, ..self.clone() }
+    }
+
+    /// The grid with these bars' first beats, as kept.
+    pub fn with_bars(self, bars: Vec<f64>) -> Self {
+        Self { bars: if bars.len() >= 2 { bars } else { Vec::new() }, ..self }
+    }
+
+    /// The first beats of the bars heard, empty for bars of four.
+    pub fn bar_beats(&self) -> &[f64] {
+        &self.bars
+    }
+
+    /// The bar `beat` falls in: its first beat and its length in beats. Before the first heard bar and after the
+    /// last the bars carry on at the length of the nearest one. Reads no more than the list: for the audio thread.
+    pub fn bar_of(&self, beat: f64) -> (f64, f64) {
+        let b = &self.bars;
+        if b.len() < 2 {
+            return ((beat / 4.0).floor() * 4.0, 4.0);
+        }
+        let k = b.partition_point(|&x| x <= beat + 1e-6);
+        let (start, len) = if k == 0 {
+            let len = (b[1] - b[0]).max(1.0);
+            (b[0] - ((b[0] - beat) / len).ceil() * len, len)
+        } else if k == b.len() {
+            let len = (b[k - 1] - b[k - 2]).max(1.0);
+            (b[k - 1] + ((beat - b[k - 1]) / len).floor() * len, len)
+        } else {
+            (b[k - 1], b[k] - b[k - 1])
+        };
+        (start, len)
+    }
+
+    /// The beat `bars` bars on from beat `origin`, through the heard bars whatever their lengths: whole bars from
+    /// the one `origin` is in, then the fraction of the bar reached. Allocates nothing, for the audio thread.
+    pub fn bar_beat(&self, origin: f64, bars: f64) -> f64 {
+        let (mut start, mut len) = self.bar_of(origin);
+        let mut left = (origin - start) / len.max(1.0) + bars;
+        let mut guard = 0;
+        while left >= 1.0 && guard < 4096 {
+            start += len;
+            len = self.bar_of(start + 1e-6).1;
+            left -= 1.0;
+            guard += 1;
+        }
+        while left < 0.0 && guard < 4096 {
+            len = self.bar_of(start - 1e-6).1;
+            start -= len;
+            left += 1.0;
+            guard += 1;
+        }
+        start + left * len
+    }
+
+    /// The downbeats' times in seconds between `from` and `to`, heard bars or bars of four.
+    pub fn bar_times(&self, from: f64, to: f64) -> Vec<f64> {
+        let mut out = Vec::new();
+        if self.markers.is_empty() {
+            return out;
+        }
+        let (mut start, _) = self.bar_of(self.beat_at(from));
+        loop {
+            let s = self.seconds_at(start);
+            if s > to {
+                break;
+            }
+            if s >= from {
+                out.push(s);
+            }
+            let (_, len) = self.bar_of(start + 1e-3);
+            start += len.max(1.0);
+        }
+        out
     }
 
     /// The grid renumbered so the beat nearest `seconds` starts a bar (bars
@@ -337,6 +436,23 @@ mod tests {
         for b in [-3.0, 0.0, 5.5, 15.9, 16.0, 40.25] {
             assert!(close(g.beat_at(g.seconds_at(b)), b));
         }
+    }
+
+    #[test]
+    fn heard_bars_of_nine_as_two_two_two_three() {
+        let g = BeatGrid::constant(120.0, 0.0);
+        // Bars of 9 beats at 120 BPM: 4.5 s each.
+        let g = g.with_downbeats(&[0.0, 4.5, 9.0, 13.5]);
+        assert_eq!(g.bar_of(10.0), (9.0, 9.0));
+        assert_eq!(g.bar_of(40.0), (36.0, 9.0));
+        assert_eq!(g.bar_of(-1.0), (-9.0, 9.0));
+        assert_eq!(g.bar_times(0.0, 10.0), [0.0, 4.5, 9.0]);
+        assert_eq!(BeatGrid::constant(120.0, 0.0).bar_of(5.0), (4.0, 4.0));
+        assert_eq!(g.bar_beat(4.5, 1.5), 18.0);
+        assert_eq!(g.bar_beat(9.0, -1.0), 0.0);
+        // A tempo change keeps the bars on the same moments.
+        let faster = g.edited(GridEdit::SetTempo(120.0), 1.0);
+        assert_eq!(faster.bar_beats(), g.bar_beats());
     }
 
     #[test]

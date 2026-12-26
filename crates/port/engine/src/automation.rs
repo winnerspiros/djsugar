@@ -92,8 +92,9 @@ pub enum LaneClock {
     Now,
     /// Beats from now, at the deck's own tempo.
     DeckNow(usize),
-    /// Beats on the deck's own grid, tempo changes and all, counted from the beat at this second of its track.
-    DeckFrom(usize, f64),
+    /// Beats on the deck's own grid, tempo changes and all, counted from the beat at this second of its track, at
+    /// this many to a bar: the engine counts them through the bars the track was heard to have, whatever their length.
+    DeckFrom(usize, f64, f64),
 }
 
 /// A lane for the control, replacing its own; without one, stops the control's lane (every lane with no control).

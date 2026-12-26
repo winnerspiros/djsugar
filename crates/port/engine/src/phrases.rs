@@ -163,16 +163,18 @@ pub fn detect(track: &Track) -> Vec<Phrase> {
     if track.bpm <= 0.0 || slices.is_empty() || wave.bins_per_second <= 0.0 {
         return Vec::new();
     }
-    // Bars start at the first bar line at or after the start (bar lines
-    // every fourth beat from beat 0, as the waveform draws them).
-    let first = (track.beat_at(0.0) / 4.0 - 1e-6).ceil() * 4.0;
+    // Bars start at the first bar line at or after the start: the grid's heard bars, else every fourth beat.
+    let bars = &track.grid;
+    let (b0, l0) = bars.bar_of(track.beat_at(0.0) - 1e-6);
+    let mut beat = if b0 + 1e-6 >= track.beat_at(0.0) { b0 } else { b0 + l0 };
     let mut starts = Vec::new();
     let mut ends = Vec::new();
     let mut levels = Vec::new();
     let slice = |s: f64| ((s * wave.bins_per_second) as usize).min(slices.len());
     loop {
-        let beat = first + 4.0 * starts.len() as f64;
-        let (a, b) = (track.seconds_at(beat), track.seconds_at(beat + 4.0));
+        let len = bars.bar_of(beat + 1e-6).1.max(1.0);
+        let (a, b) = (track.seconds_at(beat), track.seconds_at(beat + len));
+        beat += len;
         if b > track.duration {
             break;
         }
