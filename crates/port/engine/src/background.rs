@@ -434,7 +434,23 @@ pub fn set_mix_next(deck: Option<usize>) {
 }
 
 fn mix_next(deck: usize) -> bool {
-    deck < 8 && MIX_NEXT.load(Ordering::Relaxed) & (1 << deck) != 0
+    deck < 8
+        && (MIX_NEXT.load(Ordering::Relaxed) & (1 << deck) != 0
+            || flow_lined_up(STEMS_IN_PLAYER.load(Ordering::Relaxed), PLAYING_DECKS.load(Ordering::Relaxed), deck))
+}
+
+/// Whether `deck` holds the song Flow (`flow` on) mixes into next: another deck plays and this one does not. Its
+/// beats were left waiting until it played ("beats for deck 0 waits until the song plays") while Flow said it was
+/// next, and the mix went in without them.
+fn flow_lined_up(flow: bool, playing: u8, deck: usize) -> bool {
+    flow && deck < 8 && playing != 0 && playing & (1 << deck) == 0
+}
+
+/// Whether the beats being found are waited on: in the DJ view, or wherever Flow mixes (its next mix is planned on
+/// them). Waited on, they are slowed for the heat but never held until the phone cools: held at heat 3, Beat This!
+/// took 139 s for one song and the mix went in before it was done.
+pub fn beats_waited_for() -> bool {
+    !player() || STEMS_IN_PLAYER.load(Ordering::Relaxed)
 }
 
 /// Whether the player page is up.
@@ -1116,6 +1132,70 @@ fn together() -> bool {
 
 static TURNS: Turns = Turns { state: Mutex::new((0, [0; KINDS])), freed: Condvar::new() };
 
+/// Whether work of a kind ranked before `work` waits, by how many of each kind wait (`waiting`): only then does a
+/// long job holding the turn hand it on between its pieces. Handing it on after each piece anyway let the playing
+/// song's lyric check take it, give way a second later and start again, over and over (stems and words in turn).
+fn outranked(work: Work, waiting: &[u32; KINDS]) -> bool {
+    waiting[..work as usize].iter().any(|&n| n > 0)
+}
+
+/// [`outranked`] now: whether a job of kind `work` should hand its turn on between pieces.
+pub fn give_way(work: Work) -> bool {
+    outranked(work, &TURNS.state.lock().unwrap_or_else(PoisonError::into_inner).1)
+}
+
+/// Whether a check of lyrics already shown may start: the phone cool (below [`HOT`]), no mix coming up hot, and no
+/// song's beats, stems or other words holding the turn or waiting for it. It is the work least needed, so it goes
+/// last; started beside them it only gave way within seconds, its work thrown away.
+fn check_may_start(held: u32, waiting: &[u32; KINDS], heat: u8, mix_hot: bool) -> bool {
+    let before = (1u32 << Work::Words as u32) - 1;
+    heat < HOT && !mix_hot && held & (before | 1 << Work::Words as u32) == 0 && !outranked(Work::Words, waiting)
+        && waiting[Work::Words as usize] == 0
+}
+
+/// [`check_may_start`] now.
+pub fn words_check_may_start() -> bool {
+    let (held, waiting) = *TURNS.state.lock().unwrap_or_else(PoisonError::into_inner);
+    check_may_start(held, &waiting, heat(), yield_to_mix())
+}
+
+/// About how many watts each kind of heavy work draws from the phone while it holds the turn, on top of the
+/// audio and the screen: estimates for a Snapdragon 8 Gen 2, the NPU's models (beats, stems, words) about 2 W with
+/// the memory they stream, the restorer and song maps on the CPU's small cores about 1.5 W.
+const WATTS: [f32; KINDS] = [2.0, 2.0, 2.0, 1.5, 1.5, 1.5];
+
+/// Milliseconds each kind of work has held the turn since the app started.
+static HELD_MS: [std::sync::atomic::AtomicU64; KINDS] = [const { std::sync::atomic::AtomicU64::new(0) }; KINDS];
+
+/// The energy, in joules, of work that held the turn `ms` milliseconds of each kind.
+fn joules(ms: &[u64; KINDS]) -> f32 {
+    ms.iter().zip(WATTS).map(|(&m, w)| m as f32 / 1000.0 * w).sum()
+}
+
+/// What the log says as a turn ends: how long it was held, about how much energy that was, and the total since
+/// the start by kind, so a run shows each song's energy budget (beats, stems and words of one song together).
+fn energy_said(work: Work, held: std::time::Duration, totals: &[u64; KINDS]) -> String {
+    let mut one = [0; KINDS];
+    one[work as usize] = held.as_millis() as u64;
+    let kinds: Vec<String> = ALL
+        .into_iter()
+        .filter(|w| totals[*w as usize] > 0)
+        .map(|w| {
+            let mut t = [0; KINDS];
+            t[w as usize] = totals[w as usize];
+            format!("{} {:.0} J", w.name(), joules(&t))
+        })
+        .collect();
+    format!(
+        "heavy work: {} held the cores {:.1} s, about {:.0} J; since the start {:.0} J ({})",
+        work.name(),
+        held.as_secs_f32(),
+        joules(&one),
+        joules(totals),
+        kinds.join(", ")
+    )
+}
+
 /// The kind of work waiting for the turn that ranks with or before `work`, if any: what a long job of that kind
 /// holding the turn keeps waiting.
 pub fn waiting_before(work: Work) -> Option<Work> {
@@ -1132,7 +1212,7 @@ thread_local! {
 }
 
 /// A turn at the cores, given back when dropped (unless it was taken under one this thread already held).
-pub struct Turn(bool, Work);
+pub struct Turn(bool, Work, std::time::Instant);
 
 impl Drop for Turn {
     fn drop(&mut self) {
@@ -1140,6 +1220,13 @@ impl Drop for Turn {
             HOLDS.with(|h| h.set(false));
             TURNS.give(self.1);
             crate::held::give_back();
+            let held = self.2.elapsed();
+            HELD_MS[self.1 as usize].fetch_add(held.as_millis() as u64, Ordering::Relaxed);
+            // Turns of a second or two (a piece handed on) say nothing; a job's whole turn does.
+            if held >= std::time::Duration::from_secs(5) {
+                let totals = std::array::from_fn(|k| HELD_MS[k].load(Ordering::Relaxed));
+                crate::note(&energy_said(self.1, held, &totals));
+            }
         }
     }
 }
@@ -1155,7 +1242,7 @@ pub fn turn(work: Work) -> Option<Turn> {
 /// deck never takes its turn. A thread already holding a turn goes on under it.
 pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>> {
     if HOLDS.with(Cell::get) {
-        return Some(Some(Turn(false, work)));
+        return Some(Some(Turn(false, work, std::time::Instant::now())));
     }
     if work != Work::Words && !cfg!(target_os = "android") {
         return wanted().then_some(None);
@@ -1164,7 +1251,7 @@ pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>>
         return None;
     }
     HOLDS.with(|h| h.set(true));
-    Some(Some(Turn(true, work)))
+    Some(Some(Turn(true, work, std::time::Instant::now())))
 }
 
 /// How long the heat must stay at 1 or below before work paused for it goes on: a level flicking 2, 1, 2 kept
@@ -1227,6 +1314,55 @@ pub fn music_for() -> Option<std::time::Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_next_songs_beats_come_first_then_its_stems_and_lyrics_last_and_only_when_cool() {
+        use super::{check_may_start, outranked, Work, KINDS};
+        let waits = |w: &[Work]| {
+            let mut n = [0u32; KINDS];
+            w.iter().for_each(|k| n[*k as usize] += 1);
+            n
+        };
+        // Stems hand on their turn between pieces only to a song's beats, not to words: no ping-pong.
+        assert!(outranked(Work::Stems, &waits(&[Work::Beats])));
+        assert!(!outranked(Work::Stems, &waits(&[Work::Words])));
+        assert!(!outranked(Work::Stems, &waits(&[Work::Stems, Work::Maps])));
+        assert!(!outranked(Work::Beats, &waits(&[Work::Stems, Work::Words])), "beats give way to nothing");
+        assert!(outranked(Work::Words, &waits(&[Work::Stems])));
+        assert!(outranked(Work::Maps, &waits(&[Work::Words])));
+        // A lyric check starts only when nothing ranked with or before it holds or waits, cool, no hot mix coming.
+        let none = waits(&[]);
+        assert!(check_may_start(0, &none, 0, false));
+        assert!(check_may_start(0, &none, 1, false));
+        assert!(!check_may_start(0, &none, 2, false), "warm: the check waits");
+        assert!(!check_may_start(0, &none, 0, true), "a mix coming up hot");
+        assert!(!check_may_start(1 << Work::Stems as u32, &none, 0, false), "stems hold the cores");
+        assert!(!check_may_start(1 << Work::Beats as u32, &none, 0, false));
+        assert!(!check_may_start(0, &waits(&[Work::Beats]), 0, false));
+        assert!(!check_may_start(0, &waits(&[Work::Stems]), 0, false));
+        assert!(!check_may_start(0, &waits(&[Work::Words]), 0, false), "untimed words go first");
+        assert!(check_may_start(1 << Work::Maps as u32, &waits(&[Work::Maps]), 0, false), "maps rank after it");
+    }
+
+    #[test]
+    fn the_song_flow_mixes_into_next_is_lined_up_while_another_deck_plays() {
+        use super::flow_lined_up;
+        assert!(flow_lined_up(true, 0b10, 0), "deck 1 plays: deck 0's song is next");
+        assert!(!flow_lined_up(true, 0b01, 0), "it plays itself");
+        assert!(!flow_lined_up(true, 0, 0), "nothing plays");
+        assert!(!flow_lined_up(false, 0b10, 0), "Flow off: the player waits for it to play");
+    }
+
+    #[test]
+    fn each_turn_tells_its_energy_and_the_total_by_kind() {
+        use super::{energy_said, joules, Work, KINDS};
+        let mut totals = [0u64; KINDS];
+        totals[Work::Beats as usize] = 10_000;
+        totals[Work::Stems as usize] = 40_000;
+        assert!((joules(&totals) - 100.0).abs() < 1e-3, "50 s at 2 W");
+        let said = energy_said(Work::Stems, std::time::Duration::from_secs(40), &totals);
+        assert_eq!(said, "heavy work: stems held the cores 40.0 s, about 80 J; since the start 100 J (beats 20 J, stems 80 J)");
+    }
+
     #[test]
     fn the_governor_pauses_when_hot_and_goes_on_only_once_cool_a_while() {
         use super::{Governor, COOL_FOR};

@@ -61,9 +61,10 @@ pub fn times(
     match route(&words.concat()) {
         Route::Ctc => {
             let placed = by_ctc(samples, levels, level_rate, words, going, told);
-            // Songs are aligned once and cached: hundreds of megabytes aren't kept for the next.
-            let_go();
-            // Its gigabyte handed back to the system at once, not kept by the allocator.
+            // Kept for the next song: let go after every one (a check given way to as well), it was loaded ten times
+            // in three minutes, 217 MB of NPU context each, and warmed the phone. Let go once unused for
+            // [`CTC_IDLE`], or when memory runs short.
+            used();
             crate::held::give_back();
             placed
         }
@@ -115,6 +116,33 @@ pub fn ctc_ready() -> bool {
 /// The CTC aligner while a song is aligned: a few hundred megabytes.
 type Kept = (std::sync::Arc<djsugar_asr::ctc::Aligner>, crate::held::Loaded);
 static CTC_LOADED: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+/// How long the CTC aligner stays loaded unused: across a song and the next one's words, not for good.
+const CTC_IDLE: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// When the CTC aligner was last used; None before it ever was.
+static CTC_USED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Notes that the aligner was just used, and starts (once) what lets it go after [`CTC_IDLE`] unused.
+fn used() {
+    *CTC_USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
+    static REAPER: std::sync::Once = std::sync::Once::new();
+    REAPER.call_once(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            let last = *CTC_USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if idle_long(last, std::time::Instant::now()) && let_go() {
+                crate::note(&format!("aligner: let go of the CTC model after {} s unused", CTC_IDLE.as_secs()));
+                crate::held::give_back();
+            }
+        });
+    });
+}
+
+/// Whether an aligner last used at `last` has been idle long enough at `now` to be let go.
+fn idle_long(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    last.is_some_and(|l| now.saturating_duration_since(l) >= CTC_IDLE)
+}
 
 /// Lets go of the kept CTC aligner, made again when next asked for; a user holding it keeps it until done.
 pub(crate) fn let_go() -> bool {
@@ -297,5 +325,13 @@ mod tests {
         let r = RATE as usize;
         let sung = Sung { sound: vec![0.5; 7 * r], starts: vec![(0, 0), (3 * r, 10 * r)] };
         assert!((sung.track(4.0) - 11.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_ctc_aligner_stays_loaded_between_songs_and_goes_once_idle() {
+        let now = std::time::Instant::now();
+        assert!(!super::idle_long(None, now));
+        assert!(!super::idle_long(Some(now), now + std::time::Duration::from_secs(30)));
+        assert!(super::idle_long(Some(now), now + super::CTC_IDLE));
     }
 }

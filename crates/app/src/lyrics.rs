@@ -1259,6 +1259,19 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
         // the song next loads.
         let mut tries = 0;
         loop {
+            // The check goes last and only while the phone is cool: beside a song's beats or stems it gave way
+            // within seconds, its work thrown away, and warmed the phone for nothing.
+            let mut said_waits = false;
+            while !djsugar_engine::background::words_check_may_start() {
+                if !said_waits {
+                    crate::log::note(&format!("lyrics of {}: the check waits for beats, stems and a cool phone", shown(path)));
+                    said_waits = true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if called_off(path) || !held(path) {
+                    return None;
+                }
+            }
             let got = check(path, &lyrics, said.clone());
             let gave_way = got.as_ref().err().is_some_and(|why| why.starts_with("the check gave way to"));
             if !gave_way || tries >= 3 {
@@ -1267,14 +1280,6 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
             tries += 1;
             if let Err(why) = &got {
                 crate::log::note(&format!("lyrics of {}: {why}; checked again once that is done", shown(path)));
-            }
-            while djsugar_engine::background::waiting_before(djsugar_engine::background::Work::Words).is_some()
-                || djsugar_engine::background::yield_to_mix()
-            {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                if called_off(path) || !held(path) {
-                    return None;
-                }
             }
         }
     } else {

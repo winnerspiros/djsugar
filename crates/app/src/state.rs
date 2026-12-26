@@ -2209,6 +2209,9 @@ pub struct State {
     flow_perform: Option<crate::flow::perform::Run>,
     flow_perform_layer: Option<(crate::flow::perform::Family, [f32; crate::flow::perform::NX])>,
     flow_perform_wait: Option<crate::flow::perform::Wait>,
+    /// Moves found unplayable on a deck's song (its load number, the families): never drawn again for it, as each
+    /// draw composed a program to find out, every few seconds.
+    flow_perform_out: [(u64, Vec<crate::flow::perform::Family>); DECKS],
     /// The next song's load whose samples were asked for ahead, for a tease.
     flow_tease_asked: u64,
     /// The load an in-song edit was played on: one a song.
@@ -2611,6 +2614,7 @@ impl State {
             flow_perform: None,
             flow_perform_layer: None,
             flow_perform_wait: None,
+            flow_perform_out: Default::default(),
             flow_tease_asked: 0,
             flow_edited: 0,
             flow_home: None,
@@ -5823,6 +5827,7 @@ impl State {
         let offered: Vec<_> = perform::FAMILIES
             .into_iter()
             .filter(|f| *f != Family::Tease || next.is_some())
+            .filter(|f| self.flow_perform_out[d].0 != self.decks[d].load_number || !self.flow_perform_out[d].1.contains(f))
             .filter(|f| steady || !f.timed())
             .filter(|f| !f.to_drop() || perform::riser_bars(a, downs, at).is_some())
             .filter_map(|f| {
@@ -5976,6 +5981,16 @@ impl State {
     /// journaled as unavailable and forgotten, so it costs the move nothing.
     fn flow_perform_unavailable(&mut self, d: usize, want: Option<crate::flow::perform::Family>) {
         crate::flow::perform::forget();
+        if let Some(f) = want.filter(|_| self.decks[d].loaded.is_some()) {
+            let load = self.decks[d].load_number;
+            let out = &mut self.flow_perform_out[d];
+            if out.0 != load {
+                *out = (load, Vec::new());
+            }
+            if !out.1.contains(&f) {
+                out.1.push(f);
+            }
+        }
         if let (Some(f), Some((_, x))) = (want, self.flow_perform_layer.take()) {
             crate::log::note(&format!("flow: perform {} unavailable", f.name()));
             let song = self.decks[d].loaded.as_ref().map(|l| format!("{}\u{1f}{}", l.entry.artist, l.entry.title));

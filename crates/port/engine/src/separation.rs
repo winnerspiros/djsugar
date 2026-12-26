@@ -932,9 +932,9 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         if !pace.borrow_mut().between(urgent, &keep_going) {
             return false;
         }
-        if !urgent
-            || crate::background::waiting_before(crate::background::Work::Stems) == Some(crate::background::Work::Beats)
-        {
+        // The turn is handed on only to a song's beats waiting: handed on after every piece, the playing song's
+        // lyric check took it and gave it back a second later, over and over.
+        if crate::background::give_way(crate::background::Work::Stems) {
             drop(turn.take());
             turn.replace(take());
         }

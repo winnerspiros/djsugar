@@ -219,7 +219,7 @@ fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bo
     // Each run of a model is a piece the heat budget paces; nobody waits for the beats in the player page, where
     // the DSP grid stands in, so there a hot phone holds them (keeping the pieces done) until it cools.
     let pace = std::cell::RefCell::new(crate::background::Pace::new("beats"));
-    let paced = || stop() || !pace.borrow_mut().between(!crate::background::player(), || !stop());
+    let paced = || stop() || !pace.borrow_mut().between(crate::background::beats_waited_for(), || !stop());
     // The mel's pieces are small and the beat model waits on them: paced too, its 10 s were mostly the pauses.
     let (mel_of, beat_of) = (move || Ok::<_, anyhow::Error>(&cpu.mel), move || cpu.beat());
     let mel = Net { cpu: &mel_of, npu: None, stop, on_npu: 0, on_cpu: 0 };
