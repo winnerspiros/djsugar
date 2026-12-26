@@ -2223,6 +2223,11 @@ pub struct State {
     flow_last: Option<crate::flow::Kind>,
     /// Flow's set planner: the seed, the owner's taste and what it learnt from his skips.
     flow_seq: crate::flow::sequence::State,
+    /// Flow's pick from the songs offered online, learnt from skips, and the scenes the radios show.
+    flow_station: crate::flow::station::Learner,
+    flow_scenes: crate::flow::station::Scenes,
+    /// The artists Flow mixed from, newest last, as they sound.
+    flow_station_heard: Vec<String>,
     /// Each deck's lyric index for Flow, by the load it was built for, and how rare words are over them.
     flow_lyrics: [Option<(u64, crate::flow::lyrics::Index)>; 2],
     flow_rarity: crate::flow::lyrics::Rarity,
@@ -2577,6 +2582,9 @@ impl State {
             grid_menu: None,
             meta: Vec::new(),
             flow_seq: Default::default(),
+            flow_station: Default::default(),
+            flow_scenes: Default::default(),
+            flow_station_heard: Vec::new(),
             flow_lyrics: [None, None],
             flow_rarity: Default::default(),
             flow_pick: None,
@@ -6621,6 +6629,7 @@ impl State {
                 {
                     let len = self.decks[from].seconds(l.frames as f64);
                     self.listen.taste.heard(&l.entry.artist, len, len);
+                    self.flow_station.feedback(&crate::related::song_key(&l.entry.title), 1.0);
                 }
                 if let Some(i) = self.auto_next(&mut a, from) {
                     self.load_deck(from, i);
@@ -13444,7 +13453,8 @@ impl State {
         if self.listen.station.is_empty() {
             return;
         }
-        let next = self.listen.station.remove(0);
+        let at = if self.flow_on() { self.flow_station_pick(d) } else { 0 };
+        let next = self.listen.station.remove(at);
         crate::log::note(&format!(
             "the player goes on to \"{}\" ({} more lined up)",
             next.title,
@@ -13453,6 +13463,65 @@ impl State {
         self.listen.heard_one(crate::related::song_key(&next.title));
         self.hub.fetch_hit(&next, crate::hub::SUGGESTER, 1 - d);
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
+    }
+
+    /// Flow's choice of the station's song to play after the one on deck `d`: a learnt ranking of the scene it
+    /// is of after this song, the listener's taste and how it mixes (the catalogue's tempo and key before any
+    /// fetch), a few songs ahead; logged with why. The station's place of it.
+    fn flow_station_pick(&mut self, d: usize) -> usize {
+        use crate::flow::station;
+        self.flow_station.load();
+        let Some(l) = &self.decks[d].loaded else { return 0 };
+        let key = entry_key(&l.entry);
+        let prof = crate::flow::perceive::profile(self, &key);
+        let feat = prof.map(|p| &p.features);
+        let meta = prof.and_then(|p| p.meta.as_ref());
+        let bpm = feat.map(|f| f.bpm as f32).filter(|b| *b > 0.0).or(meta.map(|m| m.bpm as f32)).unwrap_or(0.0);
+        let tone = feat
+            .and_then(|f| f.key.as_ref())
+            .and_then(|k| djsugar_engine::key::Key::parse(&k.0))
+            .or_else(|| meta.and_then(|m| djsugar_engine::key::Key::parse(&m.key)));
+        let mut artists = self.flow_station_heard.clone();
+        artists.push(crate::related::sound(&l.entry.artist));
+        let played = artists.len();
+        let now = station::Now { bpm, key: tone, artists, played };
+        let heard = crate::flow::history::taste();
+        let taste = &self.listen.taste;
+        let of = self.listen.station.len();
+        let cands: Vec<station::Cand> = self
+            .listen
+            .station
+            .iter()
+            .enumerate()
+            .map(|(at, h)| {
+                let (b, k) = sugar_net::tidal::tempo_of(&h.id).unwrap_or_default();
+                let who = crate::related::sound(&h.artist);
+                let c = heard.credit(&h.artist, &h.title, "", h.seconds);
+                station::Cand {
+                    bpm: b,
+                    key: djsugar_engine::key::Key::parse(&k),
+                    liked: taste.liked.contains(&who),
+                    skipped: taste.skipped.contains(&who),
+                    artist: who,
+                    at,
+                    of,
+                    credit: c.liked,
+                    plays: c.plays,
+                }
+            })
+            .collect();
+        drop(heard);
+        let Some((at, why)) = station::pick(&self.flow_station, &self.flow_scenes, &now, &cands) else { return 0 };
+        let playing = now.artists.last().map_or("", String::as_str);
+        let c = &cands[at];
+        let f = station::features(self.flow_scenes.fit(playing, &c.artist), now.bpm, now.key, c, now.played, None);
+        crate::log::note(&format!("flow pick: \"{}\" by {}: {why}", self.listen.station[at].title, self.listen.station[at].artist));
+        self.flow_station.picked(crate::related::song_key(&self.listen.station[at].title), f);
+        self.flow_station_heard = now.artists;
+        if self.flow_station_heard.len() > 8 {
+            self.flow_station_heard.remove(0);
+        }
+        at
     }
 
     /// Takes in the related songs that came, keeping them by song.
@@ -13469,6 +13538,8 @@ impl State {
                 self.listen.related_failed.push((of, std::time::Instant::now()));
                 continue;
             }
+            let seed = crate::related::sound(of.split('\n').next().unwrap_or_default());
+            self.flow_scenes.add(&seed, hits.iter().map(|h| crate::related::sound(&h.artist)));
             self.listen.related.retain(|r| r.0 != of);
             self.listen.related.push((of, hits));
             if self.listen.related.len() > crate::related::KEEP_RELATED {
@@ -14125,6 +14196,9 @@ impl State {
             let heard = if len > 0.0 { (at / len) as f32 } else { 1.0 };
             crate::flow::sequence::feedback(&mut self.flow_seq, &entry_key(&l.entry), heard);
             crate::flow::history::feedback(&l.entry.artist, &l.entry.title, heard);
+            if self.flow_station.feedback(&crate::related::song_key(&l.entry.title), heard) {
+                crate::log::note(&format!("flow pick: learnt from \"{}\" heard {:.0}%", l.entry.title, heard * 100.0));
+            }
         }
         let other = 1 - live;
         let a = self.auto.get_or_insert_with(|| Auto::new(false));

@@ -407,7 +407,30 @@ fn hit(v: &Value) -> Option<Hit> {
         if names.is_empty() { v["artist"]["name"].as_str().unwrap_or_default().to_owned() } else { names.join(", ") };
     let seconds = v["duration"].as_u64().unwrap_or(0) as u32;
     let art = v["album"]["cover"].as_str().map_or_else(String::new, art_url);
+    note_tempo(&id, v);
     Some(Hit { id, title, artist, seconds, art })
+}
+
+/// The tempo and key TIDAL gave with each track row (its radio's, its search's), by the track's ID: known before
+/// a song is fetched, so the next song can be chosen by how it mixes. Few thousand rows at most a session.
+static TEMPOS: Mutex<Option<std::collections::HashMap<String, (f32, String)>>> = Mutex::new(None);
+
+fn note_tempo(id: &str, v: &Value) {
+    let bpm = v["bpm"].as_f64().filter(|b| (20.0..=400.0).contains(b)).unwrap_or(0.0) as f32;
+    let k = key(v["key"].as_str().unwrap_or_default().trim(), v["keyScale"].as_str().unwrap_or_default().trim());
+    if bpm == 0.0 && k.is_empty() {
+        return;
+    }
+    let mut t = TEMPOS.lock().unwrap_or_else(PoisonError::into_inner);
+    let t = t.get_or_insert_with(Default::default);
+    if t.len() < 20_000 {
+        t.insert(id.to_owned(), (bpm, k));
+    }
+}
+
+/// The tempo (0 where not said) and key ("F#m", empty where not said) TIDAL gave with track `id`'s row.
+pub fn tempo_of(id: &str) -> Option<(f32, String)> {
+    TEMPOS.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(id).cloned()
 }
 
 /// The picture address a cover's UUID names.
@@ -600,6 +623,9 @@ mod tests {
             "keyScale": "MINOR", "explicit": true, "replayGain": -9.5, "peak": 0.99, "duration": 200});
         let a = about(&v);
         assert_eq!((a.isrc.as_str(), a.album.as_str(), a.bpm, a.key.as_str()), ("USUM71703861", "Rec", 124.0, "F#m"));
+        let row = json!({"id": 991_001, "title": "T", "artist": {"name": "A"}, "bpm": 128, "key": "A", "keyScale": "MINOR"});
+        assert!(hit(&row).is_some());
+        assert_eq!(tempo_of("991001"), Some((128.0, "Am".to_owned())), "a row's tempo and key are kept by its ID");
         assert!(a.explicit && a.gain == -9.5 && a.peak == 0.99 && a.seconds == 200);
         assert_eq!(key("BFlat", "MAJOR"), "Bb");
         assert_eq!(key("UNKNOWN", ""), "");

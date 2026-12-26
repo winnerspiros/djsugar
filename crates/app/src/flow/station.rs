@@ -1,0 +1,375 @@
+//! Flow's pick of the next song from those offered online (a radio of the seed and of the songs since): not the
+//! radio's order, but a learnt ranking of how each fits the listener and how it mixes after the song playing,
+//! looking a few songs ahead so tempo and key move in small steps and the energy makes an arc. As automatic DJs
+//! do (djay's Automix, rekordbox's related tracks, Spotify's DJ): the candidates come from the recommender, the
+//! order from tempo, key and energy; the weights start from DJ craft and follow what the owner lets play and skips.
+//! Nothing here knows a country or a genre: the listener's fit is only his own history and the seed's radio.
+
+use crate::prepare::chem::{key_move, tempo};
+use djsugar_engine::key::Key;
+
+/// The features of a song following another; see [`features`].
+pub const F: usize = 10;
+/// What each feature is, for the log.
+const NAMES: [&str; F] = ["style", "tempo", "key", "radio", "liked", "skipped", "history", "artist again", "arc", "jump"];
+/// Starting weights from DJ craft: what fits after this song (its scene, as the radios say) above all, then
+/// tempo and key, the radio's own order a tie-breaker, the listener's
+/// likes and skips strong, an artist again or a jump in both tempo and key heavily against.
+const PRIOR: [f32; F] = [2.0, 1.2, 0.9, 0.6, 0.8, -1.2, 0.8, -1.5, 0.5, -1.0];
+/// How fast the weights follow feedback.
+const RATE: f32 = 0.08;
+/// Songs looked ahead, the paths kept a step, and the most candidates weighed.
+const DEPTH: usize = 3;
+const BEAM: usize = 6;
+const SHORTLIST: usize = 40;
+/// Songs a block of the set rises over before it eases off a step.
+const BLOCK: usize = 5;
+/// An artist heard within this many songs counts as again.
+const SPACING: usize = 3;
+/// The file the weights are kept in, under the store.
+const FILE: &str = "flow-station-weights";
+
+/// A song offered: its tempo and key where the catalogue gave them before it is fetched, its artist as it
+/// sounds, and what the owner's histories and his session say of it.
+#[derive(Clone, Debug, Default)]
+pub struct Cand {
+    pub bpm: f32,
+    pub key: Option<Key>,
+    pub artist: String,
+    /// Its place in the offer, 0 first, of `of`.
+    pub at: usize,
+    pub of: usize,
+    /// His artists let play or skipped this session.
+    pub liked: bool,
+    pub skipped: bool,
+    /// From his histories: how much it is liked, 0 to 1, and his plays of it.
+    pub credit: f32,
+    pub plays: f32,
+}
+
+/// Which artists' songs are offered together, learnt from the radios gathered this session: a radio is a
+/// listening scene, so two artists met in many of the same radios are of one scene, and one met in few of the
+/// seed's is of another (modern pop beside laiko, rap beside entechno) whatever their tempo. Data only.
+#[derive(Clone, Debug, Default)]
+pub struct Scenes {
+    /// Each artist as it sounds, with the radios (by number) that offered or were of a song of theirs.
+    by: std::collections::HashMap<String, Vec<u32>>,
+}
+
+impl Scenes {
+    /// Takes in one radio: the artist of the song it is of and those of the songs it offers.
+    pub fn add(&mut self, of: &str, offered: impl IntoIterator<Item = String>) {
+        let n = self.by.values().flatten().max().map_or(0, |m| m + 1);
+        for a in std::iter::once(of.to_owned()).chain(offered) {
+            if a.is_empty() {
+                continue;
+            }
+            let r = self.by.entry(a).or_default();
+            if r.last() != Some(&n) {
+                r.push(n);
+            }
+        }
+    }
+
+    /// How much `b` is of `a`'s scene, 0 to 1: the radios both are in, of those either is (one artist is 1).
+    /// 0.5 where `a` is in no radio known, nothing to judge by.
+    pub fn fit(&self, a: &str, b: &str) -> f32 {
+        if a == b && !a.is_empty() {
+            return 1.0;
+        }
+        let (Some(x), Some(y)) = (self.by.get(a), self.by.get(b)) else {
+            return if self.by.contains_key(a) { 0.0 } else { 0.5 };
+        };
+        let both = x.iter().filter(|r| y.contains(r)).count() as f32;
+        both / (x.len() + y.len()) as f32 * 2.0
+    }
+}
+
+/// The song playing and the set so far: its tempo and key, the artists heard newest last, songs into the set.
+#[derive(Clone, Debug, Default)]
+pub struct Now {
+    pub bpm: f32,
+    pub key: Option<Key>,
+    pub artists: Vec<String>,
+    pub played: usize,
+}
+
+/// The learnt weights and the features of the songs picked, waiting for how they went.
+#[derive(Clone, Debug)]
+pub struct Learner {
+    pub weights: [f32; F],
+    chosen: Vec<(String, [f32; F])>,
+    loaded: bool,
+}
+
+impl Default for Learner {
+    fn default() -> Self {
+        Self { weights: PRIOR, chosen: Vec::new(), loaded: false }
+    }
+}
+
+/// Tempo folded so half and double time sit together, as [`tempo`] mixes them.
+fn fold(b: f32) -> f32 {
+    let mut b = b;
+    while b > 0.0 && b < 80.0 {
+        b *= 2.0;
+    }
+    while b > 160.0 {
+        b /= 2.0;
+    }
+    b
+}
+
+/// How `c` follows a song of tempo `bpm` and key `key`, `step` songs into the set, `gap` songs after its
+/// artist was last heard.
+pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, gap: Option<usize>) -> [f32; F] {
+    let (t, _, _) = tempo(bpm, c.bpm);
+    let (_, k) = key_move(key, c.key);
+    // The arc: a block rises a little each song, then eases off a step; the step wanted, in folded bpm.
+    let want = if step % BLOCK == BLOCK - 1 { -4.0 } else { 1.5 };
+    let arc = if bpm > 0.0 && c.bpm > 0.0 {
+        let d = fold(c.bpm) - fold(bpm);
+        let d = if d.abs() > 40.0 { 0.0 } else { d };
+        (1.0 - (d - want).abs() / 8.0).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let jump = f32::from(u8::from(bpm > 0.0 && c.bpm > 0.0 && t == 0.0 && k < 0.3));
+    [
+        style,
+        t,
+        k,
+        1.0 - c.at as f32 / c.of.max(1) as f32,
+        f32::from(u8::from(c.liked)),
+        f32::from(u8::from(c.skipped)),
+        (c.credit + (1.0 + c.plays).ln() / 3.0).min(1.5),
+        gap.map_or(0.0, |g| if g < SPACING { 1.0 - g as f32 / SPACING as f32 } else { 0.0 }),
+        arc,
+        jump,
+    ]
+}
+
+fn dot(w: &[f32; F], f: &[f32; F]) -> f32 {
+    w.iter().zip(f).map(|(a, b)| a * b).sum()
+}
+
+/// The candidate to play next, by its index in `cands`, with why: a beam over `DEPTH` songs of the best
+/// `SHORTLIST` to follow the song playing. None for none.
+/// Each step is judged against the song before it in the plan, so a move to another scene goes by songs that
+/// bridge the two.
+pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(usize, String)> {
+    let playing = now.artists.last().map_or("", String::as_str);
+    if cands.is_empty() {
+        return None;
+    }
+    let gap = |artists: &[String], a: &str| artists.iter().rev().position(|x| !a.is_empty() && x == a);
+    let first = |i: usize| features(scenes.fit(playing, &cands[i].artist), now.bpm, now.key, &cands[i], now.played, gap(&now.artists, &cands[i].artist));
+    let mut short: Vec<(f32, usize)> = (0..cands.len()).map(|i| (dot(&l.weights, &first(i)), i)).collect();
+    short.sort_by(|a, b| b.0.total_cmp(&a.0));
+    short.truncate(SHORTLIST);
+    let mut beams: Vec<(f32, Vec<usize>)> = vec![(0.0, Vec::new())];
+    for step in 0..DEPTH.min(short.len()) {
+        let mut grown = Vec::new();
+        for (score, path) in &beams {
+            let (bpm, key) = path.last().map_or((now.bpm, now.key), |&p| (cands[p].bpm, cands[p].key));
+            let before = path.last().map_or(playing, |&p| cands[p].artist.as_str());
+            let mut artists = now.artists.clone();
+            artists.extend(path.iter().map(|&p| cands[p].artist.clone()));
+            for &(_, c) in &short {
+                if path.contains(&c) {
+                    continue;
+                }
+                let f = features(scenes.fit(before, &cands[c].artist), bpm, key, &cands[c], now.played + step, gap(&artists, &cands[c].artist));
+                // Songs further ahead count less: they are a plan, the first is played.
+                let s = score + dot(&l.weights, &f) * 0.7f32.powi(step as i32);
+                let mut p = path.clone();
+                p.push(c);
+                grown.push((s, p));
+            }
+        }
+        grown.sort_by(|a, b| b.0.total_cmp(&a.0));
+        grown.truncate(BEAM);
+        if grown.is_empty() {
+            break;
+        }
+        beams = grown;
+    }
+    let best = beams.into_iter().next()?.1;
+    let at = *best.first()?;
+    let f = first(at);
+    let mut parts: Vec<(f32, &str)> = l.weights.iter().zip(f).zip(NAMES).map(|((w, x), n)| (w * x, n)).collect();
+    parts.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
+    let why: Vec<String> = parts.iter().filter(|p| p.0.abs() >= 0.05).take(4).map(|p| format!("{} {:+.2}", p.1, p.0)).collect();
+    let c = &cands[at];
+    let said = |b: f32, k: Option<Key>| {
+        let b = if b > 0.0 { format!("{b:.0} bpm") } else { "bpm not known".into() };
+        format!("{b} {}", k.map_or_else(|| "key not known".to_string(), |k| k.camelot()))
+    };
+    let why = format!(
+        "{} of {}, offered {}, {} after {}; score {:.2} ({}), then {} more planned",
+        at + 1,
+        cands.len(),
+        c.at + 1,
+        said(c.bpm, c.key),
+        said(now.bpm, now.key),
+        dot(&l.weights, &f),
+        why.join(", "),
+        best.len() - 1
+    );
+    Some((at, why))
+}
+
+impl Learner {
+    /// The weights kept from before, once.
+    pub fn load(&mut self) {
+        if self.loaded {
+            return;
+        }
+        self.loaded = true;
+        let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join(FILE)).ok());
+        if let Some(w) = text.as_deref().and_then(parse) {
+            self.weights = w;
+        }
+    }
+
+    /// Notes the song picked, `song` its [`crate::related::song_key`], for how it goes.
+    pub fn picked(&mut self, song: String, f: [f32; F]) {
+        self.chosen.retain(|c| c.0 != song);
+        self.chosen.push((song, f));
+        if self.chosen.len() > 16 {
+            self.chosen.remove(0);
+        }
+    }
+
+    /// How a song picked went, `heard` the part played: let play, its features count more; skipped, less.
+    /// Says whether it was one picked.
+    pub fn feedback(&mut self, song: &str, heard: f32) -> bool {
+        let y = if heard >= 0.8 {
+            1.0
+        } else if heard < 0.25 {
+            0.0
+        } else {
+            return false;
+        };
+        let Some(i) = self.chosen.iter().position(|c| c.0 == song) else { return false };
+        let (_, f) = self.chosen.remove(i);
+        let p = 1.0 / (1.0 + (-dot(&self.weights, &f)).exp());
+        for (w, x) in self.weights.iter_mut().zip(f) {
+            *w = (*w + RATE * (y - p) * x).clamp(-3.0, 3.0);
+        }
+        if let Some(d) = crate::store::dir() {
+            let text: String = self.weights.iter().zip(NAMES).map(|(w, n)| format!("{n}\t{w}\n")).collect();
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join(FILE), text);
+        }
+        true
+    }
+}
+
+/// Weights as the file keeps them, a name and a weight a line; None unless every feature is there.
+fn parse(text: &str) -> Option<[f32; F]> {
+    let mut w = PRIOR;
+    let mut seen = 0;
+    for line in text.lines() {
+        let (n, v) = line.split_once('\t')?;
+        let i = NAMES.iter().position(|x| *x == n)?;
+        w[i] = v.trim().parse::<f32>().ok().filter(|v| v.is_finite())?.clamp(-3.0, 3.0);
+        seen += 1;
+    }
+    (seen == F).then_some(w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(at: usize, bpm: f32, key: &str, artist: &str) -> Cand {
+        Cand { bpm, key: Key::parse(key), artist: artist.into(), at, of: 6, ..Default::default() }
+    }
+
+    fn now() -> Now {
+        Now { bpm: 104.0, key: Key::parse("Dm"), artists: vec!["tamta".into()], played: 1 }
+    }
+
+    #[test]
+    fn a_song_that_mixes_goes_before_the_radios_first() {
+        // The radio's order: a jump to 131 in a clash first, a near tempo in a near key later.
+        let cands = [c(0, 131.0, "C#", "a"), c(1, 120.0, "F#", "b"), c(2, 105.0, "Am", "c"), c(3, 104.0, "Dm", "tamta")];
+        let (at, why) = pick(&Learner::default(), &Scenes::default(), &now(), &cands).unwrap();
+        assert_eq!(at, 2, "{why}");
+        assert!(why.contains("tempo"), "{why}");
+    }
+
+    #[test]
+    fn half_and_double_time_mix() {
+        let cands = [c(0, 140.0, "Dm", "a"), c(1, 208.0, "Dm", "b")];
+        assert_eq!(pick(&Learner::default(), &Scenes::default(), &now(), &cands).unwrap().0, 1);
+    }
+
+    #[test]
+    fn the_listeners_likes_and_skips_move_a_song() {
+        let mut liked = c(1, 104.0, "Dm", "x");
+        liked.credit = 1.0;
+        let mut skipped = c(0, 104.0, "Dm", "y");
+        skipped.skipped = true;
+        assert_eq!(pick(&Learner::default(), &Scenes::default(), &now(), &[skipped, liked]).unwrap().0, 1);
+    }
+
+    #[test]
+    fn the_lookahead_takes_a_step_that_keeps_the_next_ones_near() {
+        // 106 then 108 and 110 flow; 104 alone fits as well but leaves only a jump to 140 after it.
+        let cands = [c(0, 140.0, "Dm", "a"), c(1, 106.0, "Dm", "b"), c(2, 108.0, "Dm", "c"), c(3, 110.0, "Dm", "d")];
+        let (at, _) = pick(&Learner::default(), &Scenes::default(), &now(), &cands).unwrap();
+        assert_ne!(at, 0);
+        let order: Vec<usize> = {
+            let mut left = cands.to_vec();
+            let mut n = now();
+            let mut out = Vec::new();
+            while let Some((i, _)) = pick(&Learner::default(), &Scenes::default(), &n, &left) {
+                let s = left.remove(i);
+                out.push(s.bpm as usize);
+                n = Now { bpm: s.bpm, key: s.key, artists: vec![s.artist], played: n.played + 1 };
+            }
+            out
+        };
+        assert_eq!(order, [106, 108, 110, 140], "tempo climbs in steps, the jump last");
+    }
+
+    #[test]
+    fn skips_teach_the_weights_and_they_are_read_back() {
+        let mut l = Learner::default();
+        let f = features(1.0, 104.0, Key::parse("Dm"), &c(0, 104.0, "Dm", "a"), 1, None);
+        l.picked("song".into(), f);
+        let before = l.weights[0];
+        assert!(!l.feedback("other", 0.0), "only songs it picked teach it");
+        assert!(l.weights == PRIOR);
+        l.weights[0] = before;
+        assert!(Learner { chosen: vec![("song".into(), f)], ..Learner::default() }.feedback("song", 0.0));
+        let mut m = Learner { chosen: vec![("song".into(), f)], ..Learner::default() };
+        m.loaded = true;
+        let p = m.weights;
+        // Without a store the weights still move in memory.
+        let _ = m.feedback("song", 0.05);
+        assert!(m.weights[1] < p[1], "a skipped tempo match counts less after");
+        let text: String = m.weights.iter().zip(NAMES).map(|(w, n)| format!("{n}\t{w}\n")).collect();
+        assert_eq!(parse(&text), Some(m.weights));
+        assert_eq!(parse("tempo\t1.0\n"), None, "a file missing weights is not taken");
+    }
+
+    #[test]
+    fn what_fits_after_this_song_comes_before_a_tempo_match() {
+        // Radios gathered: tamta's scene meets x and y often; z (another scene) once, in tamta's own radio.
+        let mut sc = Scenes::default();
+        sc.add("tamta", ["x".into(), "y".into(), "z".into()]);
+        sc.add("x", ["tamta".into(), "y".into()]);
+        sc.add("y", ["tamta".into(), "x".into()]);
+        sc.add("z", ["w".into(), "v".into()]);
+        sc.add("w", ["z".into(), "v".into()]);
+        assert!(sc.fit("tamta", "x") > sc.fit("tamta", "z") + 0.3);
+        // z matches the tempo and key exactly and comes first on the radio; x is a few bpm off.
+        let cands = [c(0, 104.0, "Dm", "z"), c(1, 108.0, "Am", "x")];
+        let (at, why) = pick(&Learner::default(), &sc, &now(), &cands).unwrap();
+        assert_eq!(at, 1, "{why}");
+        assert!(why.contains("style"), "{why}");
+    }
+}
