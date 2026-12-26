@@ -5406,6 +5406,47 @@ mod tests {
         Arc::new(t)
     }
 
+    /// A deck's output lines up with its file to the frame: a click played from the start comes out as late as the
+    /// limiter makes every tap, no more, and as a click.
+    #[test]
+    fn a_click_comes_out_on_its_frame() {
+        for (rate, block) in [(44_100u32, 512), (48_000, 512), (44_100, 4_096), (44_100, 1_000)] {
+            let reg = ControlRegistry::new();
+            let (engine, mut input) = Engine::new(&reg, f64::from(rate));
+            let mut engine = Box::new(engine);
+            let mut t = (*short_track(120.0, 1.0)).clone();
+            t.first_beat = 0.0;
+            let mut frames = vec![[0.0f32; 2]; rate as usize];
+            frames[4_800] = [0.5; 2];
+            t.audio = Some(Arc::new(Audio::from_frames(rate, frames)));
+            load(&mut input, 0, Arc::new(t));
+            reg.get("[ReplayGain]", "ReplayGainEnabled").unwrap().set(0.0);
+            reg.get("[Master]", "deck_tap").unwrap().set(2.0);
+            let mut buf = vec![0.0f32; 512 * OUTPUT_CHANNELS];
+            for _ in 0..4 {
+                engine.process(&mut buf, OUTPUT_CHANNELS);
+            }
+            let c = |k: &str| reg.get("[Channel1]", k).unwrap();
+            c("quantize").set(0.0);
+            c("playposition").set(0.0);
+            c("play").set(1.0);
+            let mut out = Vec::new();
+            buf.resize(block * OUTPUT_CHANNELS, 0.0);
+            while out.len() < 10_240 {
+                engine.process(&mut buf, OUTPUT_CHANNELS);
+                out.extend(buf.chunks(OUTPUT_CHANNELS).map(|f| f[MIX_CHANNELS]));
+            }
+            let late = Limiter::new(f64::from(rate), LIMIT_CEILING).latency();
+            let peak = (0..out.len()).max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs())).unwrap();
+            assert_eq!(peak, 4_800 + late, "{rate}");
+            assert!(
+                (out[peak] - 0.5).abs() < 1e-3 && out[peak + 1].abs() < 1e-3,
+                "{rate}: {:?}",
+                &out[peak - 2..peak + 4]
+            );
+        }
+    }
+
     /// A song still decoding waits for its frames: it is heard from its first frame, and a seek past what is decoded
     /// holds there until the frames come, then plays on from it.
     #[test]
