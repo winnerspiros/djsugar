@@ -2221,6 +2221,9 @@ pub struct State {
     flow_perform_out: [(u64, Vec<crate::flow::perform::Family>); DECKS],
     /// In-song moves drawn on each deck's song (its load number, how many): capped at `perform::MOVES_PER_SONG`.
     flow_moves: [(u64, u32); DECKS],
+    /// How far the player's song has got (its load number, the furthest second, since when): a song that gets
+    /// no further for long is stuck in a loop and let out of it.
+    flow_progress: [(u64, f64, std::time::Instant); DECKS],
     /// The next song's load whose samples were asked for ahead, for a tease.
     flow_tease_asked: u64,
     /// The load an in-song edit was played on: one a song.
@@ -2626,6 +2629,7 @@ impl State {
             flow_perform_wait: None,
             flow_perform_out: Default::default(),
             flow_moves: [(0, 0); DECKS],
+            flow_progress: [(0, 0.0, crate::clock::now()); DECKS],
             flow_tease_asked: 0,
             flow_edited: 0,
             flow_home: None,
@@ -3560,6 +3564,11 @@ impl State {
             return match self.listen.up_next.remove(0) {
                 crate::listen::Up::Track(key) => {
                     let at = self.entry_by_key(&key);
+                    // The song playing is never put on a deck again as the next one: the line went round.
+                    if at.is_some_and(|i| self.song_sounding(i)) {
+                        crate::log::note("a song lined up is the one playing: passed over");
+                        return self.auto_next(a, deck);
+                    }
                     match at {
                         None => crate::log::note("a song lined up is no longer in the collection: passed over"),
                         Some(i) if self.flow_on() => self.flow_reseed(i),
@@ -3619,6 +3628,14 @@ impl State {
         let i = self.mix_pick(deck)?;
         self.mix_held[deck] = Some(entry_key(&self.entries[i]));
         Some(i)
+    }
+
+    /// Whether the library's song `i` is the one sounding on a deck now.
+    fn song_sounding(&self, i: usize) -> bool {
+        let Some(key) = self.entries.get(i).map(entry_key) else { return false };
+        (0..2).any(|d| {
+            self.telemetry.decks[d].playing && self.decks[d].loaded.as_ref().is_some_and(|l| entry_key(&l.entry) == key)
+        })
     }
 
     /// Auto pick: the list has run out, so a track of the collection that suits the other deck's is put on
@@ -3760,6 +3777,12 @@ impl State {
             && let Some((.., p)) = self.flow_plan.filter(|&(x, y, _)| (x, y) == pair)
         {
             return Some((p.out_at * rate, p.bars * beat * p.meter[0]));
+        }
+        if self.flow_on() {
+            // No plan for this pair as A nears its end: a short fade over A's last bars with B from its start,
+            // never a long one B would be hidden under.
+            let mix = (FLOW_FALLBACK_BARS * beat * 4.0).min(FLOW_FALLBACK_MOST * rate).min(len * 0.4);
+            return Some((len - mix, mix));
         }
         let (length, style) = (self.settings.get(Opt::MixLength), self.settings.get(Opt::MixStyle));
         if length == crate::automix::PHRASES && style != crate::automix::CUT && l.grid.is_some() {
@@ -4091,7 +4114,9 @@ impl State {
             let playing = self.listen_live().and_then(|d| self.listen_index(d));
             self.flow_reseed(playing? as usize);
         }
-        let skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
+        let mut skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
+        // Nor what the decks hold: the song playing was picked again for its own deck.
+        skip.extend(self.decks.iter().filter_map(|d| d.loaded.as_ref()).map(|l| entry_key(&l.entry)));
         crate::flow::audience::refresh_soon(|| self.hub.chart_sources());
         let on = self
             .hub
@@ -5552,12 +5577,17 @@ impl State {
             put(&g, "enabled", 0.0);
             put(&g, "loaded_effect", 0.0);
         }
-        // The layers' rolls and cue juggles on either deck stop with them.
+        let stop = |g: &str, i: &str, v: f64| {
+            clear_lane(Some((g, i)));
+            put(g, i, v);
+        };
+        // The layers' rolls and cue juggles on either deck stop with them, each pad let go: a lane cleared while
+        // its roll was held left the song in a quarter-beat roll for good.
         if run.plan.layers.iter().any(Option::is_some) {
             for d in [run.from, run.to] {
                 let deck = djsugar_engine::deck_group(d);
                 for n in 0..=4 {
-                    clear_lane(Some((&deck, &roll_pad(2f64.powi(-n)))));
+                    stop(&deck, &roll_pad(2f64.powi(-n)), 0.0);
                 }
                 for n in 1..=djsugar_engine::NUM_HOTCUES {
                     clear_lane(Some((&deck, &format!("hotcue_{n}_activate"))));
@@ -5565,10 +5595,6 @@ impl State {
             }
         }
         // And the rest it took, handed back at once: gains, samplers, the plan's own rolls and cues, loops.
-        let stop = |g: &str, i: &str, v: f64| {
-            clear_lane(Some((g, i)));
-            put(g, i, v);
-        };
         let u = run.undo;
         for (d, side) in [(run.from, 0), (run.to, 1)] {
             let deck = djsugar_engine::deck_group(d);
@@ -6608,6 +6634,41 @@ impl State {
         self.drags.iter().any(|g| matches!(g.target, Some(Target::Jog(n) | Target::Overview(n)) if n == d))
     }
 
+    /// How long a playing song may get no further before the player lets it out of whatever loop holds it.
+    const STUCK_SECS: f64 = 30.0;
+
+    /// A song left looping by a mix's roll or loop played its last bars for 50 minutes while the queue
+    /// waited: one that gets no further for [`Self::STUCK_SECS`], with no loop of the listener's, is let go.
+    fn flow_unstick(&mut self) {
+        for d in 0..2 {
+            let load = self.decks[d].load_number;
+            let at = self.telemetry.decks[d].position
+                / self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+            let (seen, far, since) = self.flow_progress[d];
+            if seen != load || at > far + 1.0 || !self.telemetry.decks[d].playing {
+                self.flow_progress[d] = (load, at.max(if seen == load { far } else { 0.0 }), crate::clock::now());
+                continue;
+            }
+            if self.decks[d].loop_range.is_some() || crate::clock::elapsed(since).as_secs_f64() < Self::STUCK_SECS {
+                continue;
+            }
+            crate::log::note(&format!(
+                "flow: deck {d} got no further than {far:.0} s for {:.0} s: its loop let go",
+                Self::STUCK_SECS
+            ));
+            self.send(Command::Loop(d, None));
+            self.send(Command::LoopRoll(d, None));
+            let deck = djsugar_engine::deck_group(d);
+            for n in 0..=4 {
+                clear_lane(Some((&deck, &roll_pad(2f64.powi(-n)))));
+                if let Some(c) = &self.control {
+                    c.put(&deck, &roll_pad(2f64.powi(-n)), 0.0);
+                }
+            }
+            self.flow_progress[d] = (load, at, crate::clock::now());
+        }
+    }
+
     fn auto_step(&mut self) {
         let Some(mut a) = self.auto else { return };
         // Between mixes the page shown says whose the line is; a mix under way stays whose it began as.
@@ -6618,6 +6679,9 @@ impl State {
         }
         if a.plain && !a.dj_tempo {
             (0..2).for_each(|d| self.own_tempo(d));
+        }
+        if self.view == View::Lib {
+            self.flow_unstick();
         }
         for d in 0..2 {
             let t = &self.telemetry.decks[d];
@@ -6674,6 +6738,22 @@ impl State {
                     self.crossfade(dir);
                 }
             } else {
+                // The fader keeps up with A running out too, so B is never left playing behind it unheard and
+                // then cut in when A ends.
+                if let Some(l) = &self.decks[from].loaded {
+                    let (rate, o_rate) = (
+                        f64::from(l.rate.max(1)),
+                        self.decks[1 - from].loaded.as_ref().map_or(1.0, |o| f64::from(o.rate.max(1))),
+                    );
+                    let span = len * rate / o_rate;
+                    let left = l.frames as f64 - self.telemetry.decks[from].position;
+                    if span > 0.0 {
+                        t = t.max((1.0 - left / span).clamp(0.0, 1.0) as f32);
+                    }
+                    if !self.telemetry.decks[from].playing {
+                        t = 1.0;
+                    }
+                }
                 self.crossfade(-dir + 2.0 * dir * t);
             }
             self.video_follow(1 - from, (self.crossfader * dir + 1.0) * 0.5, t < 1.0);
@@ -12936,6 +13016,9 @@ fn quit_asks(phone: bool, playing: bool) -> bool {
 
 /// How long Listen crossfades from one song into the next, in seconds, when it doesn't mix as Automix does.
 const PLAYER_FADE: f64 = 6.0;
+/// The fade Flow falls back to when no plan is ready for a pair: bars of A's end, and at most these seconds.
+const FLOW_FALLBACK_BARS: f64 = 4.0;
+const FLOW_FALLBACK_MOST: f64 = 8.0;
 /// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
 const QUICK_FADE: f64 = 0.35;
 /// Seconds a tempo bend left by a Flow mix called off takes to ease home.
@@ -13811,7 +13894,12 @@ impl State {
             Up::Hit(h, _) => h.title.clone(),
         };
         self.toast = Some((format!("\"{name}\" added to the queue"), crate::clock::now()));
-        let Some(live) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else {
+        // A song asked for and still coming counts as playing: songs queued meanwhile line up after it, not
+        // over it on its deck (the last queued played first).
+        let starting = self.listen_start.map(|s| s.0).filter(|&d| {
+            self.decks[d].loading || self.hub.fetching.iter().any(|f| f.1 == d) || self.play_on_load == Some(d)
+        });
+        let Some(live) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing).or(starting) else {
             // Nothing plays: it plays now.
             return self.listen_up(up, None);
         };
@@ -18692,6 +18780,110 @@ pub(crate) mod tests {
         let mut a = s.auto.expect("a queue in the player plays on by itself");
         let next: Vec<Option<usize>> = (0..2).map(|n| s.auto_next(&mut a, n % 2)).collect();
         assert_eq!(next, [Some(line[2]), Some(line[6])]);
+    }
+
+    /// Songs queued while the first was still loading went onto its deck one over another, so the last queued
+    /// played first: they line up after it instead.
+    #[test]
+    fn songs_queued_while_the_first_loads_line_up_after_it() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        s.decks[0].loading = true;
+        s.decks[0].asked = Some(s.entries[line[0]].clone());
+        s.listen_start = Some((0, 1, crate::clock::now()));
+        for n in [5, 2, 6] {
+            s.listen_enqueue(Target::ListenSong(line[n] as _));
+        }
+        let asked = s.decks[0].asked.as_ref().map(|e| e.title.to_string());
+        assert_eq!(asked, Some(s.entries[line[0]].title.to_string()), "the first song keeps its deck");
+        let mut a = s.auto.expect("a queue plays on by itself");
+        let left = s.listen.up_next.len();
+        let next: Vec<Option<usize>> = (0..left).map(|n| s.auto_next(&mut a, 1 - n % 2)).collect();
+        let want: Vec<Option<usize>> = [5, 2, 6][3 - left..].iter().map(|&n| Some(line[n])).collect();
+        assert_eq!(next, want, "in the order queued");
+    }
+
+    /// The song playing came round in the line and was loaded onto its own deck again.
+    #[test]
+    fn the_song_playing_is_never_lined_up_again() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[3] as _));
+        let mut a = s.auto.expect("a queue plays on by itself");
+        let key = |s: &State, i: usize| key_of(&s.entries[i]).into_owned();
+        s.listen.up_next = vec![crate::listen::Up::Track(key(&s, line[0])), crate::listen::Up::Track(key(&s, line[2]))];
+        assert_eq!(s.auto_next(&mut a, 1), Some(line[2]));
+    }
+
+    /// No plan as A neared its end: B played hidden behind the fader for 18 s, then cut in. Flow falls back
+    /// to a short fade over A's last bars, and the fader keeps up with A running out.
+    #[test]
+    fn with_no_plan_flow_fades_short_and_never_hides_the_next_song() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[3] as _));
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[3], Some(122.0));
+        s.flow_plan = None;
+        let l = s.decks[0].loaded.as_ref().unwrap();
+        let (rate, len) = (f64::from(l.rate), l.frames as f64);
+        let (from, mix) = s.mix_plan(0).expect("a fallback mix");
+        assert!(mix <= FLOW_FALLBACK_MOST * rate + 1.0 && mix > 0.0, "{} s", mix / rate);
+        assert!((from + mix - len).abs() < 1.0, "over A's last bars");
+        // A mix under way whose fade B's clock would stretch past A's end.
+        let mut a = s.auto.unwrap();
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = len - 0.2 * rate;
+        s.telemetry.decks[1].playing = true;
+        s.telemetry.decks[1].position = rate;
+        a.fade = Some((0, 0.0, 30.0 * rate));
+        s.auto = Some(a);
+        s.crossfader = -1.0;
+        s.auto_step();
+        assert!(s.crossfader > 0.9, "B is heard as A runs out: fader {}", s.crossfader);
+    }
+
+    /// A song left in a loop by a mix played its last bars for 50 minutes: one that gets no further for long,
+    /// with no loop of the listener's, is let go.
+    #[test]
+    fn a_song_stuck_in_a_loop_is_let_go() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        let rate = f64::from(s.decks[0].loaded.as_ref().unwrap().rate);
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 150.0 * rate;
+        s.flow_unstick();
+        let first = s.flow_progress[0].2;
+        crate::clock::pass(std::time::Duration::from_secs(10));
+        s.telemetry.decks[0].position = 149.0 * rate;
+        s.flow_unstick();
+        assert_eq!(s.flow_progress[0].2, first, "not stuck yet");
+        crate::clock::pass(std::time::Duration::from_secs(25));
+        s.flow_unstick();
+        assert_ne!(s.flow_progress[0].2, first, "let go after {} s", State::STUCK_SECS);
+        // A loop the listener set holds.
+        s.decks[0].loop_range = Some((140.0 * rate, 150.0 * rate));
+        let held = s.flow_progress[0].2;
+        crate::clock::pass(std::time::Duration::from_secs(60));
+        s.flow_unstick();
+        assert_eq!(s.flow_progress[0].2, held);
     }
 
     /// Puts library track `i` on deck `d` as a fresh load, `bpm` on its grid or none.

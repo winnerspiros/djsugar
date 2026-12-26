@@ -645,7 +645,80 @@ fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
     {
         return false;
     }
+    if p.layers.iter().flatten().count() > most_layers(p.kind) || hole(a, b, p) {
+        return false;
+    }
     !p.layers.iter().any(Option::is_some) || compose::fits(p)
+}
+
+/// Drops the layers past [`most_layers`] for the plan's kind, the later ones first; true when any went.
+pub fn trim_layers(p: &mut Plan) -> bool {
+    let most = most_layers(p.kind);
+    let mut kept = 0;
+    let mut cut = false;
+    for l in p.layers.iter_mut().filter(|l| l.is_some()) {
+        kept += 1;
+        if kept > most {
+            *l = None;
+            cut = true;
+        }
+    }
+    cut
+}
+
+/// How many layers a transition may carry on top of its own moves: a cut is heard as one stroke, so one; the
+/// others two. Five stacked on a cut (ladder, bend, gate, backspin, echo) were heard as a mess.
+pub fn most_layers(kind: Kind) -> usize {
+    if kind.cut() { 1 } else { 2 }
+}
+
+/// The deepest dip of the mix below the quieter of A as the window starts and B as it ends, in dB, held
+/// longer than a beat; a stop's own silence is let be for one beat.
+pub const HOLE_DB: f32 = 6.0;
+
+/// Whether the plan leaves a loudness hole: the two songs' levels through the window, by its fader, EQ,
+/// filter, stems and stop, fall more than [`HOLE_DB`] under both songs for over a beat. Songs whose bars
+/// are not heard yet are let through.
+pub fn hole(a: &Aura, b: &Aura, p: &Plan) -> bool {
+    let level = |s: &Aura, secs: f64| -> Option<f32> {
+        let i = ((secs - s.first) / s.bar.max(1e-3)).floor();
+        (i >= 0.0).then(|| s.bars.get(i as usize).map(|x| x.energy)).flatten()
+    };
+    let (Some(a0), Some(b1)) = (level(a, p.out_at), level(b, p.in_at + (p.bars - 0.5).max(0.0) * b.bar)) else {
+        return false;
+    };
+    let floor = a0.min(b1);
+    if floor < 0.05 {
+        return false;
+    }
+    // A stop layer leaves A silent from the end of its slowing down; the plan's own stop ends with the window.
+    let stop = p
+        .layers
+        .iter()
+        .flatten()
+        .find(|l| l.side == 0 && matches!(l.mv, Move::Act(_, Act::Brake(_) | Act::Spin(_))))
+        .map(|l| l.span().1 / p.meter[0]);
+    let step = 1.0 / (4.0 * p.meter[0]);
+    let beat = 1.0 / p.meter[0];
+    let limit = floor * 10f32.powf(-HOLE_DB / 20.0);
+    let gain = |eq: [f32; 3], stems: [f32; 4]| (eq.iter().sum::<f32>() / 3.0) * (stems.iter().sum::<f32>() / 4.0);
+    let mut low = 0.0;
+    let mut x = 0.0;
+    while x < p.bars {
+        let m = super::moves(p, x);
+        let stopped = stop.is_some_and(|at| x >= at);
+        let ea = level(a, p.out_at + x * a.bar).unwrap_or(a0) * if stopped { 0.0 } else { 1.0 };
+        let eb = level(b, p.in_at + x * b.bar).unwrap_or(b1);
+        let ga = gain(m.eq[0], m.stems[0]) * (1.0 - 0.5 * m.filter.abs()) * (1.0 - m.fade);
+        let gb = gain(m.eq[1], m.stems[1]) * m.fade;
+        let heard = ((ea * ga).powi(2) + (eb * gb).powi(2)).sqrt();
+        low = if heard < limit { low + step } else { 0.0 };
+        if low > beat + 1e-9 {
+            return true;
+        }
+        x += step;
+    }
+    false
 }
 
 /// What used to be ruled out, as learned penalties (starting well against): beat-counted moves without a grid
@@ -1333,7 +1406,9 @@ fn compose_top(
     }
     let menu = Menu::of((a, b), ctx, pair, (false, br.bend));
     let found = compose::search(&beams, &br.counts, |p, s| propose(&menu, p, s), linear, Budget::adaptive(), seed);
-    for (s, p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
+    for (s, mut p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
+        // Past the cap the last-drawn layers go, priced again without them.
+        let s = if trim_layers(&mut p) { linear(&p) } else { s };
         // Beat-timed layers on a grid never heard are out, not just priced.
         let unheard = unheard(a, b) && compose::beat_layers(&p) > 0;
         if safe(a, b, &p) && in_time(a, b, &p) && !unheard {
@@ -1574,6 +1649,34 @@ pub fn remix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layer(side: u8, mv: Move) -> Option<Layer> {
+        Some(Layer { side, mv, words: false })
+    }
+
+    /// The Kiamos into Parallili drop cut carried a ladder, a bend, a gate, a backspin and an echo.
+    #[test]
+    fn a_cut_carries_one_layer_and_the_others_two() {
+        use super::super::timing::tests::bare;
+        let a = bare(200.0);
+        let mut p = super::super::shape(&a, &a, Kind::DropCut, &mut 5);
+        let bend = Move::Bend { at: 0.0, bars: 1.0, rate: 0.01, shift: 0 };
+        for (k, l) in p.layers.iter_mut().enumerate() {
+            *l = layer(0, bend);
+            if k == 4 {
+                break;
+            }
+        }
+        assert!(p.layers.iter().flatten().count() >= 2);
+        assert!(!safe(&a, &a, &p), "a stacked cut is never played");
+        assert!(trim_layers(&mut p));
+        assert_eq!(p.layers.iter().flatten().count(), 1);
+        let mut q = super::super::shape(&a, &a, Kind::LongBlend, &mut 5);
+        q.layers.iter_mut().take(4).for_each(|l| *l = layer(0, bend));
+        trim_layers(&mut q);
+        assert_eq!(q.layers.iter().flatten().count(), most_layers(Kind::LongBlend).min(q.layers.len()));
+        assert_eq!((most_layers(Kind::DropCut), most_layers(Kind::LongBlend)), (1, 2));
+    }
 
     #[test]
     fn feedback_moves_the_weights_and_skips_count_against() {

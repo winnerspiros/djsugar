@@ -940,7 +940,8 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.fade = if bar >= n { 1.0 } else { 0.0 };
         }
         Kind::PowerCut => {
-            let gap = (c.beats / p.meter[0]).clamp(0.25, 1.0);
+            // The silence before B lands is at most a beat: a bar of it (2.5 s at 96 BPM) was heard as dead air.
+            let gap = c.beats.clamp(0.25, 1.0) / p.meter[0];
             m.filter = (ramp(bar, 0.0, n - gap) * 0.4 * fx).min(1.0);
             m.fade = if bar >= n { 1.0 } else { 0.0 };
             if bar >= n - gap && bar < n {
@@ -1132,6 +1133,37 @@ mod tests {
                 assert!((ta - tb).abs() < 0.01, "{ta} {tb}");
             }
         }
+    }
+
+    /// A power cut's silence is at most a beat: a bar of it was 2.5 s of dead air in the Greek set.
+    #[test]
+    fn a_power_cut_is_silent_for_at_most_a_beat() {
+        for bpm in [96.0, 124.0, 174.0] {
+            let a = song(bpm, Edge::Beat, Edge::Beat, 0.0);
+            for seed in 1..12 {
+                let p = shape(&a, &a, Kind::PowerCut, &mut { seed });
+                let step = 1.0 / 64.0;
+                let silent = (0..(p.bars / step) as usize)
+                    .map(|i| moves(&p, i as f64 * step))
+                    .filter(|m| m.eq[0] == [0.0; 3] && m.fade < 1.0)
+                    .count() as f64
+                    * step;
+                assert!(silent <= 1.0 / p.meter[0] + step, "{bpm} BPM: {silent} bars of silence");
+            }
+        }
+    }
+
+    /// A stop left A silent bars before B came in: such a plan is refused; one holding its level is not.
+    #[test]
+    fn a_plan_with_a_loudness_hole_is_refused() {
+        let a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        let p = shape(&a, &a, Kind::LongBlend, &mut 5);
+        assert!(!brain::hole(&a, &a, &p), "a blend holds its level: {p:?}");
+        let mut q = shape(&a, &a, Kind::FilterExit, &mut 5);
+        q.layers = Default::default();
+        q.layers[0] = Some(compose::Layer { side: 0, mv: compose::Move::Act(0.0, Act::Brake(0.3)), words: false });
+        let down = (0..(q.bars * 4.0) as usize).filter(|&i| moves(&q, i as f64 / 4.0).fade < 0.3).count();
+        assert!(down < 8 || brain::hole(&a, &a, &q), "A stopped at once with B still down: {q:?}");
     }
 
     #[test]
