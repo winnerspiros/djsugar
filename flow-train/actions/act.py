@@ -578,6 +578,24 @@ def decode(cfg):
         gl = (r * 10 ** (g / 10)).sum(0) / np.maximum(r.sum(0), 1e-12)
         return np.interp(np.arange(len(MENV[k])) * D2.FHOP / HOP, np.arange(len(gl)), gl)
 
+    def deck_cut_level(s, win):
+        """dB of deck s's share of the mix (others' fitted envelopes out) over its own running 80th percentile in
+        `win` fine frames: a crossfader cut is a dip there whatever the layer fit made of it (NaN where others mask)."""
+        num = oth = 0.0
+        for k in J[s][0]:
+            if (s, k) not in ENVS:
+                continue
+            o = sum(ENVS[(x, k)] * deck_gain(x, k) for x in J if x != s and (x, k) in ENVS and k in J[x][0])
+            num = num + np.maximum(MENV[k] - o, 0)
+            oth = oth + o
+        if np.isscalar(num):
+            return np.full(1, np.nan)
+        d = db(num + 1e-12)
+        h = win // 2
+        ref = np.array([np.percentile(d[max(0, i - h):i + h + 1], 80) for i in range(0, len(d), 8)])
+        ref = np.repeat(ref, 8)[:len(d)]
+        return np.where(10 ** (ref / 10) > 0.5 * oth, d - ref, np.nan)
+
     def deck_fine_level(s):
         """dB of the mix over the fitted model for deck s at fine frames (NaN where it is quiet or minor)."""
         num = den = oth = 0.0
@@ -760,8 +778,10 @@ def decode(cfg):
                  "depth_db": round(amp, 1), "until": round(t0 + e_ / D2.FFPS, 2)},
                  float(np.clip(amp / 20, 0.05, 0.95)), ("Length", "meta"), beats=round((e_ - a_) / bfr, 1))
             done_until = e_
-        for (ca, cb, ncut, periodic, depth) in D2.cuts(lvl, int(bfr), cfg.get("cut_depth_db", 12.0)):
-            if periodic or any(x["type"] == "gate" and x["deck"] == deck and
+        clv = deck_cut_level(s, int(2 * bfr))
+        DUMP[f"cut_{s}"] = clv
+        for (ca, cb, ncut, periodic, depth) in D2.cuts(clv, int(bfr), cfg.get("cut_depth_db", 12.0)):
+            if periodic or depth > 60 or any(x["type"] == "gate" and x["deck"] == deck and
                                t0 + ca / D2.FFPS < x["value"]["until"] + grid.per and
                                x["t_mix"] - grid.per < t0 + cb / D2.FFPS for x in acts):
                 continue
@@ -1012,7 +1032,8 @@ def decode(cfg):
                  {"name": h["name"], "file": os.path.relpath(h["path"], cfg.get("repo", "/")) if cfg.get("repo")
                   else os.path.basename(h["path"]), "gain_db": h["gain_db"], "seconds": h["seconds"],
                   "dj_one_shot": h["dj_one_shot"], "runner_up_score": h["second"], "explained": h["explained"]},
-                 float(np.clip((h["score"] - 0.5) * 2, 0.1, 0.95)), ("cue_gotoandplay",), score=h["score"])
+                 float(np.clip((h["score"] - 0.5) * 2 * (1.0 if h["dj_one_shot"] else 0.6), 0.05, 0.95)),
+                 ("cue_gotoandplay",), score=h["score"])
             for bu in bursts:
                 if bu["explained_by"] is None and bu["a"] < h["frame"] + h["seconds"] * FPS and h["frame"] < bu["b"]:
                     bu["explained_by"] = "sample"
@@ -1042,6 +1063,18 @@ def decode(cfg):
         return [sl for sl in smap if (sl, k) in LFP and any(x[1] <= t < x[1] + x[2] for x in smap[sl].get(k) or
                                                             smap[sl]["_any"])]
 
+    def emit_stop(sl, k, fa, rate, on, kind, gain):
+        if any(a_["type"] in ("brake", "backspin") and a_["deck"] == sl and abs(a_["t_mix"] - t0 - fa / FPS) < 3
+               for a_ in acts):
+            return
+        moving = np.flatnonzero((np.abs(rate) > 0.35) & on)
+        stop = (fa + (moving[-1] if len(moving) else len(rate) - 1)) / FPS
+        start_i = int(np.argmax(rate < 0.85)) if kind == "brake" else int(np.argmax(rate < 0))
+        emit(fa / FPS + start_i / FPS, sl, kind, f"control:[ChannelN],{'brake' if kind == 'brake' else 'spinback'}",
+             {"stem": k, "seconds": round(max(0.1, stop - (fa / FPS + start_i / FPS)), 2),
+              "sim_gain": round(gain, 3)}, float(np.clip(gain * 5, 0.1, 0.9)), (kind,),
+             curve=[(fa / FPS + i / FPS, float(rate[i])) for i in range(0, len(rate), 2)])
+
     # scratches: the bursts on a playing song's stem, rate-tracked
     n_rate = 0
     for bu in sorted(bursts, key=lambda x: x["a"]):
@@ -1057,6 +1090,16 @@ def decode(cfg):
                 continue
             rate, sim, nom, on = rr
             kind, gain = D2.classify_rate(rate, sim, nom, bfr, on)
+            if kind != "scratch":
+                fa2, fb2 = max(0, bu["a"] - int(1.0 * FPS)), min(nfr, bu["a"] + int(2.5 * FPS))
+                r2 = region_rate(sl, k, fa2, fb2, extend_map=True)
+                if r2 is not None:
+                    kind2, gain2 = D2.classify_rate(r2[0], r2[1], r2[2], bfr, r2[3])
+                    DUMP[f"rate_{sl}_{k}_{fa2}"] = np.stack([r2[0], r2[1], r2[2], r2[3].astype(float)])
+                    if kind2 in ("brake", "backspin"):
+                        emit_stop(sl, k, fa2, r2[0], r2[3], kind2, gain2)
+                        bu["explained_by"] = "scratch"
+                        break
             if kind == "scratch":
                 pts = [(fa / FPS + i / FPS, float(rate[i])) for i in range(0, len(rate), 2)]
                 emit(fa / FPS, sl, "scratch", "control:[ChannelN],scratch2",
@@ -1090,13 +1133,7 @@ def decode(cfg):
             kind, gain = D2.classify_rate(rate, sim, nom, bfr, on)
             DUMP[f"rate_{sl}_{k}_{fa}"] = np.stack([rate, sim, nom, on.astype(float)])
             if kind in ("brake", "backspin"):
-                moving = np.flatnonzero((np.abs(rate) > 0.35) & on)
-                stop = (fa + (moving[-1] if len(moving) else len(rate) - 1)) / FPS
-                start_i = int(np.argmax(rate < 0.85)) if kind == "brake" else int(np.argmax(rate < 0))
-                emit(fa / FPS + start_i / FPS, sl, kind, f"control:[ChannelN],{'brake' if kind == 'brake' else 'spinback'}",
-                     {"stem": k, "seconds": round(max(0.1, stop - (fa / FPS + start_i / FPS)), 2),
-                      "sim_gain": round(gain, 3)}, float(np.clip(gain * 5, 0.1, 0.9)), (kind,),
-                     curve=[(fa / FPS + i / FPS, float(rate[i])) for i in range(0, len(rate), 2)])
+                emit_stop(sl, k, fa, rate, on, kind, gain)
     diag["rate_tracks"] = n_rate
     # flanger / phaser: v3 moving-notch profiles over frequency (phase free) in a stem against its song; the
     # windows that stand out of the stem's own baseline are matched to engine renders of both (and dry)
@@ -1111,7 +1148,7 @@ def decode(cfg):
             for fa in range(0, nfr - W4, W4 // 4):
                 if P[:, fa:fa + W4].sum(0).min() <= 0 or LFE[k][:, fa:fa + W4].sum() <= 0:
                     continue
-                if P[:, fa:fa + W4].sum() / max(LFE[k][:, fa:fa + W4].sum(), 1e-12) < 0.7:
+                if P[:, fa:fa + W4].sum() / max(LFE[k][:, fa:fa + W4].sum(), 1e-12) < cfg.get("mod_share", 0.5):
                     continue
                 pr = D2.mod_profile(LFM[k], LFE[k], fa, fa + W4)
                 if pr is not None:
@@ -1119,16 +1156,20 @@ def decode(cfg):
             if len(vals) < 6:
                 continue
             base = np.median(np.array([v for _, v in vals]), 0)
-            ex = np.array([float(np.mean(v - base)) for _, v in vals])
-            med, mad = np.median(ex), np.median(np.abs(ex - np.median(ex))) + 1e-3
+            ex = np.nan_to_num(np.array([float(np.nanmean(v - base)) for _, v in vals]), nan=-9.0)
+            DUMP[f"ex_{sl}_{k}"] = np.array([[fa for fa, _ in vals], ex])
+            med = np.median(ex)
+            mad = min(np.median(np.abs(ex - med)), 0.2) + 1e-3
             for (fa, pr), x in zip(vals, ex):
-                if x > med + 3 * mad and x > cfg.get("mod_excess_db", 0.5):
+                if x > med + 2 * mad and x > cfg.get("mod_excess_db", 0.5):
                     flph.append((x, sl, k, fa, fa + W4, pr, base))
     flph.sort(key=lambda z: -z[0])
     n_fl = 0
     for x, sl, k, fa, fb, pr, base in flph[:cfg.get("max_flanger_renders", 60)]:
-        if any(a_["type"] in ("flanger", "phaser") and a_["deck"] == sl and abs(a_["t_mix"] - (t0 + fa / FPS)) < 4 * grid.per
-               for a_ in acts):
+        near = [a_ for a_ in acts if a_["type"] in ("flanger", "phaser") and a_["deck"] == sl and
+                a_["t_mix"] - 4 * grid.per < t0 + fa / FPS < a_["value"]["until"] + grid.per]
+        if near:  # the same sweep going on
+            near[0]["value"]["until"] = max(near[0]["value"]["until"], round(t0 + fb / FPS, 2))
             continue
         n_fl += 1
         y0 = stretch_render(fsim, cfg, smap[sl], sl, k, fa / FPS, fb / FPS, {}) if fsim else None
@@ -1136,6 +1177,7 @@ def decode(cfg):
             continue
         dry_lf = D2.lfspec(y0)
         dist = {"dry": float(np.mean(np.abs(pr - base)))}
+        shape = {}
         for typ in ("flanger", "phaser"):
             y = stretch_render(fsim, cfg, smap[sl], sl, k, fa / FPS, fb / FPS, {typ: 0.9})
             if y is None:
@@ -1145,12 +1187,16 @@ def decode(cfg):
             ren = D2.mod_profile(Lr[:, :m_], dry_lf[:, :m_], 0, m_)
             if ren is not None:
                 dist[typ] = float(np.mean(np.abs(pr - np.sqrt(base ** 2 + ren ** 2))))
+                shape[typ] = float(np.corrcoef(pr - base, ren)[0, 1]) if np.std(pr - base) > 0 and np.std(ren) > 0 else -1
         best = min(dist, key=dist.get)
-        DUMP[f"notch_{sl}_{k}_{fa}"] = np.concatenate([[x, dist["dry"], dist.get("flanger", -1), dist.get("phaser", -1)], pr, base])
+        if best != "dry" and len(shape) == 2:
+            best = max(shape, key=shape.get)
+        DUMP[f"notch_{sl}_{k}_{fa}"] = np.concatenate([[x, dist["dry"], dist.get("flanger", -1), dist.get("phaser", -1),
+                                                         shape.get("flanger", -2), shape.get("phaser", -2)], pr, base])
         if best == "dry":
             continue
-        other = min(v for kk, v in dist.items() if kk != best)
-        conf = float(np.clip((dist["dry"] - dist[best]) / max(dist["dry"], 1e-6) + (other - dist[best]) / 2, 0.05, 0.95))
+        margin = shape[best] - min(shape.values()) if len(shape) == 2 else 0.0
+        conf = float(np.clip((dist["dry"] - min(dist.values())) / max(dist["dry"], 1e-6) + margin, 0.05, 0.95))
         emit(fa / FPS, sl, best, f"effect:{best.capitalize()}/Depth", {"stem": k, "meta": 0.9,
              "excess_db": round(float(x), 2), "until": round(t0 + fb / FPS, 2)}, conf, ("meta",),
              candidates={kk: round(v, 2) for kk, v in dist.items()})

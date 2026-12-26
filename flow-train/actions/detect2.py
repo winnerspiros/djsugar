@@ -162,8 +162,11 @@ def _runs(m):
 def classify_rate(rate, sim, nom, beat_frames, on=None):
     """scratch / brake / backspin / None from a rate trace (frames at FPS), and the similarity gained over plain
     play at the nominal place; `on`: the frames where the deck sounds (the rest says nothing about its rate)."""
+    stopped = False
     if on is not None and on.sum() >= 6:
-        rate, sim, nom = rate[on], sim[on], nom[on]
+        stopped = bool(on[-max(2, len(on) // 6):].mean() < 0.2)  # the deck falls silent before the window ends
+        last = int(np.flatnonzero(on)[-1]) + 1
+        rate, sim, nom = rate[:last][on[:last]], sim[:last][on[:last]], nom[:last][on[:last]]
     gain = float(np.mean(sim - nom))
     if gain < 0.04 or len(rate) < 6:
         return None, gain
@@ -178,6 +181,9 @@ def classify_rate(rate, sim, nom, beat_frames, on=None):
     head, tail = sm[:max(2, T // 4)], sm[-max(2, T // 4):]
     if neg_frac < 0.15 and np.median(head) >= 0.85 and np.median(tail) <= 0.35:
         return "brake", gain
+    tail3 = sm[-max(2, T // 3):]
+    if stopped and neg_frac < 0.25 and np.median(head) >= 0.85 and np.median(tail3) <= 0.6:
+        return "brake", gain  # slowing down into silence
     return None, gain
 
 

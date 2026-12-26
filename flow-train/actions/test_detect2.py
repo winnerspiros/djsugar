@@ -16,6 +16,13 @@ class V3(unittest.TestCase):
         self.assertEqual(div, 4)
         self.assertGreater(amp, 15)
 
+    def test_a_slowdown_into_silence_is_a_brake(self):
+        n = 80
+        rate = np.concatenate([np.ones(40), np.linspace(0.9, 0.3, 24), np.full(16, -0.6)])
+        on = np.arange(n) < 64
+        kind, _ = D2.classify_rate(rate, np.full(n, 0.9), np.full(n, 0.5), 20, on)
+        self.assertEqual(kind, "brake")
+
     def test_irregular_cuts_are_cuts_and_not_periodic(self):
         x = np.zeros(int(8 * self.beat))
         for a, b in ((100, 120), (150, 160), (190, 230), (260, 270)):
