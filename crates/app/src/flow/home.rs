@@ -55,19 +55,6 @@ pub fn glides(now: &Controls, own: &Controls) -> Vec<(Which, f64, f64)> {
     g
 }
 
-/// The controls after the glides ran: every one at its target.
-pub fn after(now: &Controls, glides: &[(Which, f64, f64)]) -> Controls {
-    let mut c = *now;
-    for &(w, _, to) in glides {
-        match w {
-            Which::Filter => c.filter = to,
-            Which::Eq(k) => c.eq[k] = to,
-            Which::Stem(k) => c.stems[k] = to,
-        }
-    }
-    c
-}
-
 /// The engine group and item of a control on deck `d`.
 pub fn target(d: usize, w: Which) -> (String, String) {
     match w {
@@ -86,6 +73,19 @@ pub fn dirty(slots: &[((usize, usize), f64, f64)]) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The controls after the glides ran: every one at its target.
+    fn after(now: &Controls, glides: &[(Which, f64, f64)]) -> Controls {
+        let mut c = *now;
+        for &(w, _, to) in glides {
+            match w {
+                Which::Filter => c.filter = to,
+                Which::Eq(k) => c.eq[k] = to,
+                Which::Stem(k) => c.stems[k] = to,
+            }
+        }
+        c
+    }
 
     /// What each move family leaves behind at its end, before the glide.
     fn left_by(kind: &str) -> Controls {
