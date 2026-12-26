@@ -265,6 +265,34 @@ const CAUGHT: f32 = 150.0;
 /// How long a list's bar stays after it stops.
 const BAR_STAYS: f32 = 0.9;
 
+/// The farthest a list is pulled past an end, in points.
+const STRETCH: f32 = 200.0;
+
+/// Where a list at `at` is, past an end of `0..=max`, drawn as [`STRETCH`] bends a finger that went `f` past it:
+/// a third of the way at first, never all of [`STRETCH`].
+fn stretched(f: f32, max: f32) -> f32 {
+    let bend = |over: f32| STRETCH * (1.0 - (-over / (3.0 * STRETCH)).exp());
+    if f < 0.0 {
+        -bend(-f)
+    } else if f > max {
+        max + bend(f - max)
+    } else {
+        f
+    }
+}
+
+/// Where the finger is that put the list at `at`: [`stretched`] undone.
+fn finger(at: f32, max: f32) -> f32 {
+    let unbend = |over: f32| -3.0 * STRETCH * (1.0 - (over / STRETCH).min(0.999)).ln();
+    if at < 0.0 {
+        -unbend(-at)
+    } else if at > max {
+        max + unbend(at - max)
+    } else {
+        at
+    }
+}
+
 /// `at` points moved onto the nearest whole pixel at `scale` pixels a point.
 pub fn snap(at: f32, scale: f32) -> f32 {
     if scale > 0.0 { (at * scale).round() / scale } else { at }
@@ -277,7 +305,8 @@ impl Scroll {
         snap(self.at, scale)
     }
 
-    /// Moves with a finger that went `d` along the list. Past an end it follows at a third.
+    /// Moves with a finger that went `d` along the list. Past an end it follows at a third at first and less the
+    /// farther it goes, never more than [`STRETCH`] past: a long pull leaves the end of the list in sight.
     pub fn drag(&mut self, d: f32) {
         let now = crate::clock::now();
         if !self.held {
@@ -286,9 +315,10 @@ impl Scroll {
             self.vel = 0.0;
             self.from_top = self.at <= 0.0;
         }
-        let past = self.at < 0.0 || self.at > self.max;
-        let step = if past { d / 3.0 } else { d };
-        self.at -= step;
+        let max = self.max.max(0.0);
+        let to = stretched(finger(self.at, max) - d, max);
+        let step = self.at - to;
+        self.at = to;
         if let Some(t) = self.moved {
             let dt = now.duration_since(t).as_secs_f32().clamp(0.002, 0.1);
             self.vel += (-step / dt - self.vel) * 0.5;
@@ -584,6 +614,24 @@ mod tests {
         frame += 10;
         assert!(a.offset(2, 1, 0, frame, dt) > 0.0);
         assert!(a.offset(1, 8, 0, frame, dt) > 0.0, "a list left for a while is forgotten");
+    }
+
+    #[test]
+    fn a_long_pull_past_an_end_stretches_only_so_far_and_comes_straight_back() {
+        let mut l = Scroll { max: 1000.0, at: 900.0, ..Scroll::default() };
+        l.drag(-100.0);
+        assert_eq!(l.at, 1000.0, "inside the list it follows the finger");
+        l.drag(-3.0);
+        assert!((l.at - 1001.0).abs() < 0.01, "a third just past the end: {}", l.at);
+        l.drag(-300.0);
+        assert!(l.at > 1050.0 && l.at < 1100.0, "less than a third farther on: {}", l.at);
+        l.drag(303.0);
+        assert!((l.at - 1000.0).abs() < 0.5, "the same way back is where it was: {}", l.at);
+        l.drag(-5000.0);
+        assert!(l.at > 1190.0 && l.at < 1000.0 + STRETCH, "never more than the stretch: {}", l.at);
+        let mut top = Scroll { max: 1000.0, ..Scroll::default() };
+        top.drag(300.0);
+        assert!(top.at < -super::super::PULL_TO_REFRESH, "a pull still refreshes: {}", top.at);
     }
 
     #[test]

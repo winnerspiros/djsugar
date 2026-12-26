@@ -1337,7 +1337,8 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
         }
         if !ui.tap(tap) {
             faults.push(format!("{name}: no {tap}"));
-            return;
+            // Shut below, so the card left open does not cover what the next walk presses.
+            break;
         }
         if tap.starts_with("Bind") {
             // Play (action 'd') ships on Z since the keys were laid out where DJs' fingers know them.

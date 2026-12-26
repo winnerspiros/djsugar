@@ -783,15 +783,19 @@ impl Ui {
         true
     }
 
-    /// Drags the topmost control named `name` by (`dx`, `dy`) from its middle.
+    /// Drags the topmost control named `name` by (`dx`, `dy`) from its middle, as a finger that moves a frame at a
+    /// time and comes to rest before it lifts: a list goes exactly as far as it was dragged, with no fling that
+    /// glides on by however long the next frames take to draw.
     pub fn drag(&mut self, name: &str, dx: f32, dy: f32) -> bool {
         let Some(h) = self.state.hits.iter().rev().find(|h| format!("{:?}", h.target) == name) else { return false };
         let (x, y) = (h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5);
         self.state.pointer_down(0, x, y);
         for k in 1..=4 {
             let f = k as f32 / 4.0;
+            crate::clock::pass(std::time::Duration::from_millis(16));
             self.state.pointer_move(0, x + dx * f, y + dy * f);
         }
+        crate::clock::pass(std::time::Duration::from_millis(120));
         self.state.pointer_up(0, y + dy);
         true
     }
