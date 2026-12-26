@@ -10,8 +10,8 @@ use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 use djsugar_plugin_host::{Connection, Midi, Transport};
 
 use crate::controls::{
-    deck_group, effect_group, effect_unit_group, Edge, BEAT_FX_UNIT, EFFECTS_PER_UNIT, MIC_FX_UNIT, NUM_DECKS,
-    NUM_EFFECT_UNITS,
+    deck_group, effect_group, effect_unit_group, Edge, BEAT_FX_UNIT, EFFECTS_PER_UNIT, FX_DECKS, MIC_FX_UNIT,
+    NUM_DECKS, NUM_EFFECT_UNITS,
 };
 use crate::dsp::Svf;
 use crate::inputs::{input_group, MICROPHONE, NUM_INPUTS};
@@ -1376,10 +1376,10 @@ const FLANGER: f64 = 4.0;
 /// turns it on for a deck, and `[Flanger]`'s `lfoDepth`, `lfoDelay` (microseconds) and `lfoPeriod` (microseconds) set
 /// it for all of them. It plays through the deck's Pad FX unit, which is free while no pad is held.
 struct LegacyFlanger {
-    decks: [ControlHandle; NUM_DECKS],
-    on: [bool; NUM_DECKS],
+    decks: [ControlHandle; FX_DECKS],
+    on: [bool; FX_DECKS],
     /// Turned on last buffer: the knobs still to apply.
-    pending: [bool; NUM_DECKS],
+    pending: [bool; FX_DECKS],
     /// lfoDepth, lfoDelay, lfoPeriod, and the versions last applied.
     knobs: [ControlHandle; 3],
     seen: [u32; 3],
@@ -1395,8 +1395,8 @@ impl LegacyFlanger {
         ];
         Self {
             decks: std::array::from_fn(|d| reg.toggle(&deck_group(d), "flanger")),
-            on: [false; NUM_DECKS],
-            pending: [false; NUM_DECKS],
+            on: [false; FX_DECKS],
+            pending: [false; FX_DECKS],
             seen: knobs.each_ref().map(|k| k.version()),
             knobs,
         }
@@ -1422,7 +1422,7 @@ impl LegacyFlanger {
         let turned = versions != self.seen;
         self.seen = versions;
         let [speed, depth, manual] = self.parameters();
-        for d in 0..NUM_DECKS {
+        for d in 0..FX_DECKS {
             let u = crate::controls::pad_fx_unit(d);
             let slot = &slots[u][0];
             let on = self.decks[d].get_bool();
@@ -1931,6 +1931,9 @@ impl EffectRack {
     /// newly loaded track starts without them whatever auto reset says (a
     /// pad still on after a missed release would otherwise carry over).
     pub(crate) fn release_pad_fx(&mut self, deck: usize) {
+        if deck >= FX_DECKS {
+            return;
+        }
         for slot in &self.slots[crate::controls::pad_fx_unit(deck)] {
             slot.enabled.set_bool(false);
         }

@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use djsugar_control::ControlRegistry;
 use djsugar_engine::engine::{Command, Engine, EngineInput, MIX_CHANNELS, OUTPUT_CHANNELS};
-use djsugar_engine::{deck_group, effect_group, effect_unit_group, eq_group, quick_effect_group, Track, NUM_DECKS};
+use djsugar_engine::{
+    deck_group, effect_group, effect_unit_group, eq_group, quick_effect_group, Track, FX_DECKS, NUM_DECKS,
+};
 use serde_json::Value;
 
 /// What a layer plays of its song, in the order the per-stem renders are named.
@@ -194,15 +196,27 @@ const SENDS: [(usize, usize, &str); 2] = [(0, 5, "Echo"), (1, 6, "Reverb")];
 /// Loads every layer and sets the mixer flat: no auto gain, no crossfader, the taps after the faders.
 fn seat(score: &Score, tracks: &[Arc<Track>]) -> Result<(Vec<Rig>, Vec<Seat>), String> {
     let rate = f64::from(score.rate);
-    let mut rigs: Vec<Rig> = (0..score.layers.len().div_ceil(NUM_DECKS))
+    // A layer with an echo or reverb send needs a deck with an effect unit of its own; the others take the rest.
+    let mut free: Vec<[bool; NUM_DECKS]> = Vec::new();
+    let mut seats = Vec::with_capacity(score.layers.len());
+    for l in &score.layers {
+        let fx = SENDS.iter().any(|&(_, curve, _)| !l.curves[curve].0.is_empty());
+        let decks = if fx { 0..FX_DECKS } else { 0..NUM_DECKS };
+        let open = free.iter().enumerate().find_map(|(r, f)| decks.clone().rev().find(|&d| f[d]).map(|d| (r, d)));
+        let (rig, deck) = open.unwrap_or_else(|| {
+            free.push([true; NUM_DECKS]);
+            (free.len() - 1, decks.end - 1)
+        });
+        free[rig][deck] = false;
+        seats.push(Seat { rig, deck, playing: None, at: -1.0 });
+    }
+    let mut rigs: Vec<Rig> = free
+        .iter()
         .map(|_| {
             let reg = ControlRegistry::new();
             let (engine, input) = Engine::new(&reg, rate);
             Rig { reg, engine: Box::new(engine), input, buf: Vec::new() }
         })
-        .collect();
-    let seats: Vec<Seat> = (0..score.layers.len())
-        .map(|i| Seat { rig: i / NUM_DECKS, deck: i % NUM_DECKS, playing: None, at: -1.0 })
         .collect();
     for (s, t) in seats.iter().zip(tracks) {
         rigs[s.rig]

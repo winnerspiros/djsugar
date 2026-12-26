@@ -64,9 +64,12 @@ impl Role {
         self.source() * 2 >= MIX_CHANNELS
     }
 
-    /// Its pair in the engine's buffer.
+    /// Its pair in the engine's buffer: the sampler's comes after every deck's, not only the four routable here.
     fn source(self) -> usize {
-        self as usize
+        match self {
+            Role::Sampler => MIX_CHANNELS / 2 + crate::NUM_DECKS,
+            _ => self as usize,
+        }
     }
 }
 

@@ -5453,7 +5453,7 @@ mod tests {
         // Picking one on a deck leaves the others alone.
         c(2, "loaded_chain_preset").set(3.0);
         run(&mut engine, 0.01);
-        assert_eq!(presets(), vec![1.0, 1.0, 3.0, 1.0]);
+        assert_eq!(presets()[..4], [1.0, 1.0, 3.0, 1.0]);
         // Stepping on deck 3 wraps round past the last.
         for want in [4.0, 5.0, 1.0] {
             c(2, "next_chain_preset").set(1.0);
@@ -5464,7 +5464,7 @@ mod tests {
         c(1, "prev_chain_preset").set(1.0);
         c(1, "prev_chain_preset").set(0.0);
         run(&mut engine, 0.01);
-        assert_eq!(presets(), vec![1.0, 5.0, 1.0, 1.0]);
+        assert_eq!(presets()[..4], [1.0, 5.0, 1.0, 1.0]);
     }
 
     #[test]
@@ -6121,20 +6121,20 @@ mod tests {
         pfl(2).set_bool(true);
         load(&mut input, 1, short_track(124.0, 4.0));
         run(&mut engine, 0.02);
-        assert_eq!(cued(), [false, true, false, false]);
+        assert_eq!(cued()[..4], [false, true, false, false]);
 
         // Automix picks the decks itself, so the cue stays where it is.
         reg.get("[AutoDJ]", "enabled").unwrap().set_bool(true);
         load(&mut input, 0, short_track(124.0, 4.0));
         run(&mut engine, 0.02);
-        assert_eq!(cued(), [false, true, false, false]);
+        assert_eq!(cued()[..4], [false, true, false, false]);
         reg.get("[AutoDJ]", "enabled").unwrap().set_bool(false);
 
         // Switched off, loading leaves the cue alone.
         reg.get("[Controls]", "pfl_on_load").unwrap().set_bool(false);
         load(&mut input, 3, short_track(124.0, 4.0));
         run(&mut engine, 0.02);
-        assert_eq!(cued(), [false, true, false, false]);
+        assert_eq!(cued()[..4], [false, true, false, false]);
     }
 
     #[test]

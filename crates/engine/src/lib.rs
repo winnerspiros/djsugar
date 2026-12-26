@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 pub use deck::Track;
 
-pub const DECKS: usize = 4;
+/// Decks in the mixer: the first four are the ones on screen and with effect units of their own.
+pub const DECKS: usize = 8;
 
 /// The crossfader's curve.
 #[derive(Clone, Copy, Debug, PartialEq)]

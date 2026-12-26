@@ -4,7 +4,10 @@
 use crate::beats::GridEdit;
 use djsugar_control::{Behavior, ConfigKey, ControlHandle, ControlRegistry};
 
-pub const NUM_DECKS: usize = 4;
+/// Decks in the mixer. An idle deck (nothing loaded or paused) costs a check a block.
+pub const NUM_DECKS: usize = 8;
+/// The decks with an effect unit and Pad FX of their own (units 1 to 4); the others reach the Beat FX only.
+pub const FX_DECKS: usize = 4;
 pub const NUM_HOTCUES: usize = 36;
 /// A hot cue's colour until it is given one: 1 red, 2 green, 3 blue, 4 yellow, 5 celeste, 6 purple, 7 pink, 8 white,
 /// then round again.
@@ -21,6 +24,7 @@ pub const NUM_EFFECT_UNITS: usize = 10;
 /// effect in its first slot, sent to any of the decks.
 pub const BEAT_FX_UNIT: usize = 4;
 /// The unit a deck's Pad FX pads load their effect into.
+/// Only decks below [`FX_DECKS`] have one.
 pub const fn pad_fx_unit(deck: usize) -> usize {
     BEAT_FX_UNIT + 1 + deck
 }
