@@ -46,6 +46,7 @@ pub enum Opt {
     MixStyle,
     MixRepeat,
     MixPick,
+    MixFlow,
     ListenMix,
     SkipNonMusic,
     VinylStop,
@@ -111,6 +112,8 @@ pub struct Spec {
 
 /// How Listen's songs pass into each other, as the player's chip names them. The old switch's saved 0 and 1
 /// read as the first two, so nothing is moved.
+/// Automix's modes in the DJ view, as saved: Flow is 1.
+pub const AUTOMIX_MODES: [&str; 2] = ["Classic", crate::flow::NAME];
 pub const LISTEN_MIXES: [&str; 3] = ["Crossfade", "Automix", crate::flow::NAME];
 pub const LISTEN_FLOW: u8 = 2;
 
@@ -149,7 +152,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 84] = [
+pub const OPTIONS: [Spec; 85] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -470,6 +473,14 @@ pub const OPTIONS: [Spec; 84] = [
         title: "Automix auto pick",
         detail: "When the Automix list runs out, tracks of the collection that suit the last one are added, without end.",
         kind: Kind::Switch,
+        default: 0,
+    },
+    Spec {
+        opt: Opt::MixFlow,
+        key: "automix_mode",
+        title: "Automix mode",
+        detail: "Classic: Automix's length and style. Flow: the decks mixed as the player's Flow mixes them.",
+        kind: Kind::Segmented(&AUTOMIX_MODES),
         default: 0,
     },
     Spec {

@@ -922,35 +922,44 @@ fn side_related(p: &mut Painter, s: &mut State, r: Rect) {
     scroll_bar(p, area, s.related_scroll, s.related_reach + area.h);
 }
 
-/// Automix: its switch, how it mixes, and the tracks it has waiting.
+/// Automix: Flow or Classic on top with its switch, what the mode does next, and the tracks it has waiting.
 pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
     hit(s, r, Target::MixDrop);
     use crate::settings::Opt;
     let (x, w) = (r.x + 8.0, r.w - 16.0);
     let on = s.auto.is_some();
-    let tw = p.text(x + 4.0, r.y + 21.0, Style { px: 15.0, ..TITLE }, "Automix");
-    let count = if s.queue.is_empty() { "The list on screen".to_string() } else { tracks(s.queue.len()) };
-    p.text_in(x + 12.0 + tw, r.y + 21.0, w - tw - 198.0, ARTIST, &count);
-    // Auto pick, as the player goes on by itself when its songs run out: off until asked for.
-    let pick = s.settings.on(Opt::MixPick);
-    let b = Rect::new(x + w - 174.0, r.y + 3.0, 84.0, 26.0);
-    button(p, s, b, "AUTO PICK", pick, theme::AUTOMIX, Target::Cycle(Opt::MixPick));
+    let flow = s.settings.on(Opt::MixFlow);
+    let half = (w - 96.0) * 0.5;
+    for (n, name) in ["FLOW", "CLASSIC"].into_iter().enumerate() {
+        let b = Rect::new(x + n as f32 * half, r.y + 3.0, half, 26.0);
+        button(p, s, b, name, flow == (n == 0), theme::AUTOMIX, Target::MixPick(Opt::MixFlow, u8::from(n == 0)));
+    }
     let label = if on { "STOP" } else { "START" };
     button(p, s, Rect::new(x + w - 84.0, r.y + 3.0, 84.0, 26.0), label, on, theme::AUTOMIX, Target::AutoDj);
-    let half = (w - 6.0) * 0.5;
-    let picks =
-        [(Opt::MixLength, "LENGTH", &crate::automix::LENGTHS[..]), (Opt::MixStyle, "STYLE", &crate::automix::STYLES)];
-    for (n, (opt, name, choices)) in picks.into_iter().enumerate() {
-        let b = Rect::new(x + n as f32 * (half + 6.0), r.y + 36.0, half, 38.0);
-        let down = s.pressed(Target::MixMenu(opt)) || s.mix_menu == Some(opt);
-        p.outlined(b.x, b.y, b.w, b.h, 6.0, if down { theme::PRESSED } else { SURFACE }, 1.0, EDGE);
-        p.text(b.x + 9.0, b.y + 14.0, SMALL, name);
-        let choice = choices[usize::from(s.settings.get(opt)).min(choices.len() - 1)];
-        p.text_in(b.x + 9.0, b.y + 30.0, b.w - 34.0, Style { px: 13.0, ..TITLE }, choice);
-        let (cx, cy) = (b.x + b.w - 15.0, b.y + b.h * 0.5);
-        p.line((cx - 4.0, cy - 2.0), (cx, cy + 2.0), 1.5, theme::DIM);
-        p.line((cx, cy + 2.0), (cx + 4.0, cy - 2.0), 1.5, theme::DIM);
-        hit(s, b, Target::MixMenu(opt));
+    if flow {
+        flow_card(p, s, Rect::new(x, r.y + 36.0, w, 38.0), on);
+    } else {
+        let half = (w - 102.0) * 0.5;
+        let picks = [
+            (Opt::MixLength, "LENGTH", &crate::automix::LENGTHS[..]),
+            (Opt::MixStyle, "STYLE", &crate::automix::STYLES),
+        ];
+        for (n, (opt, name, choices)) in picks.into_iter().enumerate() {
+            let b = Rect::new(x + n as f32 * (half + 6.0), r.y + 36.0, half, 38.0);
+            let down = s.pressed(Target::MixMenu(opt)) || s.mix_menu == Some(opt);
+            p.outlined(b.x, b.y, b.w, b.h, 6.0, if down { theme::PRESSED } else { SURFACE }, 1.0, EDGE);
+            p.text(b.x + 9.0, b.y + 14.0, SMALL, name);
+            let choice = choices[usize::from(s.settings.get(opt)).min(choices.len() - 1)];
+            p.text_in(b.x + 9.0, b.y + 30.0, b.w - 34.0, Style { px: 13.0, ..TITLE }, choice);
+            let (cx, cy) = (b.x + b.w - 15.0, b.y + b.h * 0.5);
+            p.line((cx - 4.0, cy - 2.0), (cx, cy + 2.0), 1.5, theme::DIM);
+            p.line((cx, cy + 2.0), (cx + 4.0, cy - 2.0), 1.5, theme::DIM);
+            hit(s, b, Target::MixMenu(opt));
+        }
+        // Auto pick, as the player goes on by itself when its songs run out: off until asked for.
+        let pick = s.settings.on(Opt::MixPick);
+        let b = Rect::new(x + w - 84.0, r.y + 36.0, 84.0, 38.0);
+        button(p, s, b, "AUTO PICK", pick, theme::AUTOMIX, Target::Cycle(Opt::MixPick));
     }
     let quarter = (w - 18.0) * 0.25;
     let repeat = s.settings.on(Opt::MixRepeat);
@@ -964,7 +973,7 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
         let b = Rect::new(x + n as f32 * (quarter + 6.0), r.y + 80.0, quarter, 28.0);
         button(p, s, b, name, lit, theme::AUTOMIX, target);
     }
-    let status = s.mix_status();
+    let status = if flow { String::new() } else { s.mix_status() };
     let line = if status.is_empty() { 0.0 } else { 18.0 };
     p.text_in(x + 4.0, r.y + 126.0, w - 8.0, Style { colour: theme::AUTOMIX, ..ARTIST }, &status);
     p.rect(x, r.y + 115.0 + line, w, 1.0, 0.0, EDGE);
@@ -1016,6 +1025,31 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
     }
     y = top + rows as f32 * QUEUE_ROW;
     pager(p, s, Rect::new(x, y, w, PAGER), from, rows, s.queue.len());
+}
+
+/// Flow's next song and the mix it planned into it: shape, bars and when; or what Flow does once started.
+fn flow_card(p: &mut Painter, s: &State, b: Rect, on: bool) {
+    p.outlined(b.x, b.y, b.w, b.h, 6.0, SURFACE, 1.0, EDGE);
+    let ink = Style { colour: theme::AUTOMIX, ..SMALL };
+    let next = s.flow_next().filter(|_| on);
+    let Some((e, plan)) = next else {
+        let say = if on { "Flow picks the next song" } else { "Start: Flow mixes the decks" };
+        p.text(b.x + 9.0, b.y + 14.0, if on { ink } else { SMALL }, if on { "ON" } else { "OFF" });
+        p.text_in(b.x + 9.0, b.y + 30.0, b.w - 18.0, Style { px: 13.0, ..TITLE }, say);
+        return;
+    };
+    let mix = match plan {
+        Some((shape, bars, left)) if left > 0.0 => {
+            let s = left.ceil() as u32;
+            format!("{shape}, {bars:.0} bars, in {}:{:02}", s / 60, s % 60)
+        }
+        Some((shape, bars, _)) => format!("{shape}, {bars:.0} bars, mixing"),
+        None => "planning the mix".to_string(),
+    };
+    let tw = p.text(b.x + 9.0, b.y + 14.0, ink, "NEXT");
+    p.text_in(b.x + 15.0 + tw, b.y + 14.0, b.w - tw - 24.0, ARTIST, &mix);
+    let name = if e.artist.is_empty() { e.title.to_string() } else { format!("{} - {}", e.title, e.artist) };
+    p.text_in(b.x + 9.0, b.y + 30.0, b.w - 18.0, Style { px: 13.0, ..TITLE }, &name);
 }
 
 fn side_info(p: &mut Painter, s: &mut State, r: Rect) {

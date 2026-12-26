@@ -4085,10 +4085,30 @@ impl State {
 
     /// Flow mixes the player's songs: on the player's page with its chip on Flow, the DJ's hands off.
     /// A mix Flow began plays out as planned whatever page is shown: turning to the DJ view is no hand on it.
+    /// In the DJ view Flow mixes the decks while Automix runs in Flow mode, and plays out a mix it began.
     fn flow_on(&self) -> bool {
-        (self.view == View::Lib || self.flow.is_some())
-            && self.settings.get(crate::settings::Opt::ListenMix) == crate::settings::LISTEN_FLOW
-            && !self.auto.is_some_and(|a| a.dj_tempo)
+        let player = (self.view == View::Lib || self.flow.is_some())
+            && self.settings.get(crate::settings::Opt::ListenMix) == crate::settings::LISTEN_FLOW;
+        let dj = self.view != View::Lib
+            && self.auto.is_some()
+            && (self.settings.on(crate::settings::Opt::MixFlow) || self.flow.is_some());
+        (player || dj) && !self.auto.is_some_and(|a| a.dj_tempo)
+    }
+
+    /// The song Flow mixes into next and, once planned, the mix: its shape, bars and seconds to go (0 mixing).
+    pub fn flow_next(&self) -> Option<(&Entry, Option<FlowMix>)> {
+        if let Some(run) = &self.flow {
+            let e = &self.decks[run.to].loaded.as_ref()?.entry;
+            return Some((e, Some((crate::flow::compose::label(&run.plan), run.plan.bars, 0.0))));
+        }
+        let live = self.listen_live()?;
+        let e = &self.decks[1 - live].loaded.as_ref()?.entry;
+        let plan = self.flow_plan.as_ref().and_then(|(.., p)| {
+            let rate = f64::from(self.decks[live].loaded.as_ref()?.rate.max(1));
+            let left = (p.out_at - self.telemetry.decks[live].position / rate).max(0.5);
+            Some((crate::flow::compose::label(p), p.bars, left))
+        });
+        Some((e, plan))
     }
 
     /// The collection as Flow's planner chooses from it: each song's sound, and how the owner used it.
@@ -13875,6 +13895,9 @@ pub const LISTEN_LIBRARY: u8 = 1;
 pub const LISTEN_SEARCH: u8 = 2;
 pub const LISTEN_LISTS: u8 = 3;
 
+/// A planned mix as shown: its shape, bars and seconds to go, 0 once under way.
+pub type FlowMix = (String, f64, f64);
+
 impl Auto {
     fn new(listed: bool) -> Self {
         Self {
@@ -19962,6 +19985,20 @@ pub(crate) mod tests {
 
     /// The owner turned from the player to the DJ view mid-mix and the mix broke: the view made Flow look off, its
     /// cuts and bends were taken for the decks' own and the plan was lost. The mix now plays out as planned.
+    /// The DJ view's Automix in Flow mode hands its decks to Flow; Classic keeps them Automix's own.
+    #[test]
+    fn dj_automix_flow_mode_drives_flow_on_the_decks() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Dj;
+        s.toggle_auto();
+        assert!(!s.flow_on(), "Classic is Automix's own");
+        s.press(Target::MixPick(crate::settings::Opt::MixFlow, 1), 0.0, 0.0);
+        assert!(s.flow_on(), "Flow mode mixes the decks with Flow");
+        s.toggle_auto();
+        assert!(!s.flow_on(), "stopped, the decks are the DJ's");
+    }
+
     #[test]
     fn turning_to_the_dj_view_mid_mix_plays_the_mix_out_as_planned() {
         use super::*;

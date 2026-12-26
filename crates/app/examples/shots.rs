@@ -411,6 +411,23 @@ fn main() {
                 ui.render(&mut r);
                 ui.render(&mut r);
                 save(&r, &out.join(format!("{name}-dj-automix.png")));
+                // Flow mode: the section shows the song Flow mixes into next and the mix it planned.
+                let side = ui.tap("ToggleSide");
+                ui.render(&mut r);
+                ui.tap("SideTab(0)");
+                ui.render(&mut r);
+                save(&r, &out.join(format!("{name}-dj-automix-classic.png")));
+                if ui.tap("MixPick(MixFlow, 1)") {
+                    ui.render(&mut r);
+                    ui.render(&mut r);
+                    save(&r, &out.join(format!("{name}-dj-automix-flow.png")));
+                    ui.tap("MixPick(MixFlow, 0)");
+                } else {
+                    faults.push(format!("{name}: no Flow mode in Automix"));
+                }
+                if side {
+                    ui.tap("ToggleSide");
+                }
                 ui.tap("AutoDj");
                 ui.render(&mut r);
             }
