@@ -403,6 +403,14 @@ pub fn set_player(on: bool) {
     PLAYER.store(on, Ordering::Relaxed);
 }
 
+/// Whether Flow mixes in the player page: its mixes play stems there, so they are made there too.
+static STEMS_IN_PLAYER: AtomicBool = AtomicBool::new(false);
+
+/// Tells stem work that the player page plays stems (Flow is on), so it does not wait for the DJ view.
+pub fn set_stems_in_player(on: bool) {
+    STEMS_IN_PLAYER.store(on, Ordering::Relaxed);
+}
+
 /// Whether the player page is up.
 pub fn in_player() -> bool {
     PLAYER.load(Ordering::Relaxed)
@@ -520,10 +528,10 @@ fn hold(
     true
 }
 
-/// Waits until something can use `what` for the song on `deck`: in the player page nothing plays stems (only the
-/// DJ view's pads and effects do), so they are made once the DJ view is up. False if the song left meanwhile.
+/// Waits until something can use `what` for the song on `deck`: in the player page only Flow plays stems, so
+/// without it they are made once the DJ view is up. False if the song left meanwhile.
 pub fn wait_for_dj_view(deck: usize, what: &str, wanted: impl Fn() -> bool) -> bool {
-    let asked = || !PLAYER.load(Ordering::Relaxed);
+    let asked = || !PLAYER.load(Ordering::Relaxed) || STEMS_IN_PLAYER.load(Ordering::Relaxed);
     until_asked(deck, what, asked, wanted, || std::thread::sleep(POLL), crate::note)
 }
 

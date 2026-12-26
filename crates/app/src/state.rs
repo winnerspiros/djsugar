@@ -3209,6 +3209,7 @@ impl State {
         laps.lap("finished jobs");
         // Heavy work for a song waits a few seconds in the player page, where songs are skipped through.
         djsugar_engine::background::set_player(crate::listen::shown(self));
+        djsugar_engine::background::set_stems_in_player(self.flow_on());
         // The DJ view's models load the moment it opens, its stems first; the player loads only its own.
         let dj = self.view == View::Dj;
         if dj && !self.dj_loaded {
@@ -4257,6 +4258,13 @@ impl State {
         if !self.flow_on() || self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
             return;
         }
+        // A deck still loading holds the last song: a plan made now would mix into the song that just ended.
+        if let Some(why) = self.flow_coming(1 - live) {
+            if self.flow_plan.take().is_some() {
+                crate::log::note(&format!("flow: plan dropped, {why}"));
+            }
+            return;
+        }
         let (Some(a), Some(b)) = (self.aura_of(live), self.aura_of(1 - live)) else {
             self.flow_plan = None;
             return;
@@ -4275,6 +4283,20 @@ impl State {
             crate::log::note(&format!("flow: {tb:?} planned before its stems are in; they are being made on its deck"));
         }
         self.flow_plan = Some((pair.0, pair.1, p));
+    }
+
+    /// Why deck `d` holds no song Flow may plan into yet: one is being fetched or loaded over it.
+    fn flow_coming(&self, d: usize) -> Option<&'static str> {
+        let same = |a: &library::Entry, b: &library::Entry| a.title == b.title && a.artist == b.artist;
+        let stale =
+            self.decks[d].asked.as_ref().zip(self.decks[d].loaded.as_ref()).is_some_and(|(a, l)| !same(a, &l.entry));
+        if self.hub.fetching.iter().any(|f| f.1 == d) {
+            Some("the next song is still being fetched")
+        } else if self.decks[d].loading || stale {
+            Some("the next song is still loading on its deck")
+        } else {
+            None
+        }
     }
 
     /// Keeps how singable and how hype deck `d`'s song is, from its lyric index and form, for Flow's planner.
@@ -5475,7 +5497,14 @@ impl State {
         // A brake or spinback stops the first song on purpose.
         let stopped = window && !self.telemetry.decks[from].playing && !run.fired;
         if !self.telemetry.decks[to].playing || stopped || jumped {
-            crate::log::note("flow: the mix is called off, the decks handed back");
+            let why = if stopped {
+                "the first song stopped"
+            } else if jumped {
+                "the next song jumped"
+            } else {
+                "the next song stopped"
+            };
+            crate::log::note(&format!("flow: the mix is called off at bar {bar:.1} of {:.0}: {why}", run.plan.bars));
             crate::flow::outcome(crate::flow::Outcome::TakeOver);
             self.flow_sample_off(false);
             self.flow_restore(&run, true);
@@ -5485,6 +5514,7 @@ impl State {
             return;
         }
         if run.over(bar) {
+            crate::log::note(&format!("flow: mix done, deck {to} plays on"));
             self.flow_moved = Some(crate::clock::now());
             crate::flow::outcome(crate::flow::Outcome::Through);
             self.flow_sample_off(true);
@@ -5753,6 +5783,12 @@ impl State {
         }
         self.flow_ahead_step();
         self.flow_ready(live);
+        // Not into a song still loading, unless this one is about to run out.
+        let ending = self.decks[live].length() - self.telemetry.decks[live].position
+            < f64::from(self.decks[live].loaded.as_ref().map_or(0, |l| l.rate)) * 3.0;
+        if self.flow_on() && !ending && self.flow_coming(other).is_some() {
+            return;
+        }
         let (Some(l), Some(o), Some((from, mix))) =
             (&self.decks[live].loaded, &self.decks[other].loaded, self.mix_plan(live))
         else {
