@@ -3,6 +3,7 @@
 
 pub mod audience;
 pub mod capture;
+pub mod compose;
 pub mod feedback;
 pub mod fx;
 pub mod history;
@@ -550,6 +551,8 @@ pub struct Plan {
     pub fx: Option<fx::FxMove>,
     pub station: Option<fx::StationMove>,
     pub pattern: Option<fx::Pattern>,
+    /// More moves layered over the window, each on a deck's grid with its own start and length.
+    pub layers: compose::Layers,
     /// The decision it came from, for learning from how it went.
     pub id: u32,
     /// Beats to a bar of each song.
@@ -654,6 +657,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         fx: None,
         station: None,
         pattern: None,
+        layers: [None; compose::MAX_EXTRA],
         id: 0,
         meter: [a.meter, b.meter].map(|m| f64::from(m.max(1))),
     };
@@ -741,8 +745,10 @@ pub struct Run {
     pub fired: bool,
     /// The moves played as engine lanes, by [`laned`] bit, so the ticks leave them alone.
     pub lanes: u8,
-    /// The effect unit and slot Flow's effect move plays in, to take it out if the DJ takes over.
-    pub fx_slot: Option<(usize, usize)>,
+    /// Effect units and slots of Flow's effect moves (the plan's own, then its layers'), out on a takeover.
+    pub fx_slots: [Option<(usize, usize)>; 1 + compose::MAX_EXTRA],
+    /// The extra layers' one-shots made, by bit.
+    pub layers_fired: u8,
 }
 
 /// Bits of [`Run::lanes`].

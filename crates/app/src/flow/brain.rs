@@ -8,6 +8,7 @@ use djsugar_engine::phrases::PhraseKind;
 
 use djsugar_engine::scratch::techniques;
 
+use super::compose::{self, Budget, IX_NF, Layer, Move};
 use super::fx::{self, Family, Target};
 use super::lyrics::{Action, ActionKind};
 use super::pads;
@@ -25,7 +26,7 @@ pub struct Ctx<'a> {
 
 /// The features before the effect and pattern ones.
 const BASE: usize = 36;
-const NF: usize = BASE + FX_NF;
+const NF: usize = BASE + FX_NF + IX_NF;
 const FX_NF: usize = 26;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
@@ -91,6 +92,16 @@ const NAMES: [&str; NF] = [
     "pat_loop",
     "pat_chop",
     "pat_place",
+    "layers_over_two",
+    "layer_peak",
+    "layer_mask",
+    "layer_complement",
+    "layer_chain",
+    "layer_answer",
+    "layer_vocal",
+    "layer_section",
+    "busy_room",
+    "busy",
 ];
 /// Starting weights: the research's priors (cookbook, genres, heard sets), not rules; learning moves them.
 const PRIOR: [f32; NF] = [
@@ -99,6 +110,8 @@ const PRIOR: [f32; NF] = [
     // Effects and patterns: sparing (heard.md), washes and echo outs most, the rare ones a little against.
     -0.4, 0.3, 0.15, 0.2, -0.1, -0.1, -0.1, -0.2, -0.2, -0.3, -0.05, -0.3, 0.0, -0.5, 0.5, 0.5, -0.2, -0.4, -0.2, -0.2,
     -0.2, 0.1, 0.0, 0.0, -0.1, 0.4,
+    // Layers together: one or two moves the norm (heard.md), masking and singing against, pairs that suit for.
+    -0.35, -0.4, -0.8, 0.6, 0.3, 0.4, -0.6, 0.4, 0.5, -0.3,
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
@@ -426,6 +439,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         s.0 += NET_SHARE * n;
     }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
+    compose_top(br, (a, b, ctx), (&pair, &w), &mut scored, &mut seed);
     let Some(&(_, mut best, x)) = scored.first() else { return shape(a, b, Kind::Fade, &mut seed) };
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
         super::audience::hyped();
@@ -436,7 +450,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let n = br.made.len();
     br.made.drain(..n.saturating_sub(16));
     let top: Vec<String> =
-        scored.iter().take(3).map(|(s, p, _)| format!("{} {}b {:.2}", p.kind.name(), p.bars, s)).collect();
+        scored.iter().take(3).map(|(s, p, _)| format!("{} {:.2}", compose::describe(p), s)).collect();
     crate::log::note(&format!("flow: {} candidates, top: {}", scored.len(), top.join(" | ")));
     best
 }
@@ -461,6 +475,9 @@ fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
             || (matches!(q.target, Target::Loop { .. }) && rolls())
     }) || p.fx.is_some_and(|m| m.info().synced && !a.grid)
     {
+        return false;
+    }
+    if p.layers.iter().any(Option::is_some) && (!a.grid || !b.grid || !compose::fits(p)) {
         return false;
     }
     // A cut ends A at the window's end: not while it sings.
@@ -826,6 +843,8 @@ struct Pair {
     pick: f32,
     /// The pad parts the plans may play over.
     parts: Vec<pads::Candidate>,
+    /// The room's energy now, 0 to 1, for how busy a program may be.
+    room: f32,
 }
 
 impl Pair {
@@ -858,7 +877,13 @@ impl Pair {
             }
             _ => 0.0,
         };
-        Self { alike, theme, pick: k.pick.map_or(0.0, |p| p.tanh().max(0.0)), parts: pad_parts(ctx) }
+        Self {
+            alike,
+            theme,
+            pick: k.pick.map_or(0.0, |p| p.tanh().max(0.0)),
+            parts: pad_parts(ctx),
+            room: super::audience::state()[0],
+        }
     }
 }
 
@@ -983,7 +1008,7 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
             .map_or(0.0, |s| (1.0 - s) * f32::from(u8::from(k.cut() || matches!(k, Kind::FilterExit | Kind::EchoOut)))),
         if matched { pair.pick * (p.bars as f32 / 32.0).min(1.0) } else { 0.0 },
         pair.theme * f32::from(u8::from(k == Kind::VocalHandoff || p.double_vocal)),
-        if matches!(p.trigger, Some((_, Act::Scratch(_)))) { super::BOLDNESS } else { 0.0 },
+        f32::from(u8::from(matches!(p.trigger, Some((_, Act::Scratch(_))))) + scratch_layers(p)) * super::BOLDNESS,
         form(a, b, p, ctx),
         pad_fit(a, b, p, &pair.parts),
         echo[0],
@@ -997,8 +1022,79 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
     ];
     let mut x = [0.0; NF];
     x[..BASE].copy_from_slice(&base);
-    x[BASE..].copy_from_slice(&fx_features(a, b, p, drop_align));
+    // Each layer's effect or pattern counts as the plan's own would, then how they all sit together.
+    let mut own = fx_features(a, b, p, drop_align);
+    for v in p.layers.iter().flatten().filter_map(|l| compose::view(p, l)) {
+        for (o, y) in own.iter_mut().zip(fx_features(a, b, &v, drop_align)) {
+            *o += y;
+        }
+    }
+    x[BASE..BASE + FX_NF].copy_from_slice(&own);
+    x[BASE + FX_NF..].copy_from_slice(&compose::interaction(a, b, p, pair.room));
     x
+}
+
+fn scratch_layers(p: &Plan) -> u8 {
+    p.layers.iter().flatten().filter(|l| matches!(l.mv, Move::Act(_, Act::Scratch(_)))).count() as u8
+}
+
+/// Composes the best few plans into layered programs (beam, mutations, crossover; [`compose::search`]) and
+/// puts what scores better among the candidates. The scored plans' network share rides along as an offset.
+fn compose_top(
+    br: &Brain,
+    (a, b, ctx): (&Aura, &Aura, &Ctx),
+    (pair, w): (&Pair, &Features),
+    scored: &mut Vec<(f32, Plan, Features)>,
+    seed: &mut u64,
+) {
+    if !a.grid || !b.grid {
+        return;
+    }
+    let linear = |p: &Plan| -> f32 {
+        let x = features(a, b, p, ctx, pair, &br.recent, 0.0);
+        w.iter().zip(&x).map(|(w, v)| w * v).sum()
+    };
+    // Distinct families first, so the programs differ in their base mix too.
+    let mut beams: Vec<(f32, Plan)> = Vec::new();
+    for (s, p, _) in scored.iter() {
+        if beams.len() < 4 && !beams.iter().any(|(_, q)| q.kind == p.kind) {
+            beams.push((s - linear(p), *p));
+        }
+    }
+    let found = compose::search(&beams, |p, s| propose(a, p, s), linear, Budget::PHONE, seed);
+    for (s, p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
+        if safe(a, b, &p) {
+            scored.push((s, p, features(a, b, &p, ctx, pair, &br.recent, 0.0)));
+        }
+    }
+    scored.sort_by(|x, y| y.0.total_cmp(&x.0));
+}
+
+/// A layer drawn around the priors for a program: an effect (most often), a stab, roll or cue pattern, or a
+/// scratch on either deck, placed on the window's beats.
+fn propose(a: &Aura, p: &Plan, seed: &mut u64) -> Option<Layer> {
+    let r = next(seed);
+    if r < 0.45 {
+        let m = fx::sample_fx(p.kind, p.bars, seed);
+        return Some(Layer { side: u8::from(m.next), mv: Move::Fx(m) });
+    }
+    let side = u8::from(next(seed) < 0.3);
+    if r < 0.8 {
+        let q = fx::sample_pattern(p.bars, p.stems, seed);
+        return (!q.target.trades()).then_some(Layer { side, mv: Move::Pattern(q) });
+    }
+    let tech = ((next(seed) * techniques::NAMES.len() as f32) as usize).min(techniques::NAMES.len() - 1);
+    let beats = techniques::by_name(techniques::NAMES[tech], 0.5, 0.5, 2, 2)?.beats();
+    if !(0.5..=8.0).contains(&beats) {
+        return None;
+    }
+    let at = (f64::from(next(seed)) * p.bars).floor();
+    // Never over the first song's singing.
+    if side == 0 && a.vocals(p.out_at + at * a.bar, f64::from(beats) / 4.0).0 > 0.5 {
+        return None;
+    }
+    let s = Scratch { tech: tech as u8, from: ScratchFrom::Here, beats };
+    Some(Layer { side, mv: Move::Act(at, Act::Scratch(s)) })
 }
 
 #[cfg(test)]

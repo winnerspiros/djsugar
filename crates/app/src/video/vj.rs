@@ -133,8 +133,8 @@ pub struct Hear {
     pub scratch: bool,
     /// A brake or spinback stops the outgoing song.
     pub brake: bool,
-    /// The effect family Flow plays now and how much of it, 0 to 1.
-    pub look: Option<(Family, f32)>,
+    /// The effect families Flow plays now and how much of each, 0 to 1; layered moves combine their looks.
+    pub look: [Option<(Family, f32)>; crate::flow::compose::LOOKS],
     /// How loud the music hits now, 0 to 1.
     pub peak: f32,
 }
@@ -299,7 +299,7 @@ impl Director {
             vj.seed = ((beat * 4.0).floor() as i64 & 3) as u8;
         }
         // An effect's look: a wash or echo ghosts, a sweep turns the colour, a crush or stutter glitches.
-        if let Some((f, v)) = h.look {
+        for &(f, v) in h.look.iter().flatten() {
             let v = v.clamp(0.0, 1.0);
             match f {
                 Family::Wash | Family::Delay => vj.ghost = vj.ghost.max(v),

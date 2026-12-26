@@ -4359,7 +4359,8 @@ impl State {
             sent: None,
             fired: false,
             lanes: 0,
-            fx_slot: None,
+            fx_slots: [None; 1 + crate::flow::compose::MAX_EXTRA],
+            layers_fired: 0,
         });
         self.flow_last = Some(p.kind);
         if let Some((u, seed)) = p.pad {
@@ -4538,13 +4539,14 @@ impl State {
     pub fn flow_status(&self, short: bool) -> Option<String> {
         let name = |d: usize| self.decks[d].loaded.as_ref().map(|l| l.entry.title.to_string());
         if let Some(run) = &self.flow {
-            return Some(crate::flow::feedback::status(&name(run.to)?, run.plan.kind.name(), 0.0, short));
+            let technique = crate::flow::compose::label(&run.plan);
+            return Some(crate::flow::feedback::status(&name(run.to)?, &technique, 0.0, short));
         }
         let live = self.listen_live()?;
         let (_, _, p) = self.flow_plan.as_ref()?;
         let rate = f64::from(self.decks[live].loaded.as_ref()?.rate.max(1));
         let left = p.out_at - self.telemetry.decks[live].position / rate;
-        Some(crate::flow::feedback::status(&name(1 - live)?, p.kind.name(), left.max(0.5), short))
+        Some(crate::flow::feedback::status(&name(1 - live)?, &crate::flow::compose::label(p), left.max(0.5), short))
     }
 
     /// Whether a Flow transition has happened to be given a thumb.
@@ -4696,12 +4698,25 @@ impl State {
     /// effect goes into a free slot of its deck's pad unit, never one in use, and its own lane unloads it once
     /// its tail has rung out; the deck's gain makes room for it meanwhile.
     fn flow_fx(&mut self, run: &mut crate::flow::Run, bar: f64) {
-        use crate::flow::fx::{self, Target};
-        use djsugar_engine::automation::{Points, Shape};
         if self.control.is_none() {
             return;
         }
-        let (plan, from) = (run.plan, run.from);
+        let plan = run.plan;
+        self.flow_fx_move(run, &plan, run.from, 0, bar);
+        // Each layer plays as a plan of its one move, on its own deck, its effect in a slot of its own.
+        for (k, l) in plan.layers.iter().enumerate() {
+            if let Some((l, view)) = l.and_then(|l| Some((l, crate::flow::compose::view(&plan, &l)?))) {
+                let own = if l.side == 0 { run.from } else { run.to };
+                self.flow_fx_move(run, &view, own, k + 1, bar);
+            }
+        }
+    }
+
+    /// One plan's effect, scene and pattern; `own` is the deck its pattern plays on, `k` its effect's slot entry.
+    fn flow_fx_move(&mut self, run: &mut crate::flow::Run, plan: &crate::flow::Plan, own: usize, k: usize, bar: f64) {
+        use crate::flow::fx::{self, Target};
+        use djsugar_engine::automation::{Points, Shape};
+        let (plan, from) = (*plan, run.from);
         let lane = |group: &str, item: &str, d: usize, pts: &[(f64, f64, Shape)]| {
             let mut points = Points::new();
             // Moves count four beats a bar; the deck's own meter scales them onto its grid.
@@ -4719,10 +4734,12 @@ impl State {
         if let Some(m) = plan.fx.filter(|m| m.done() > bar * 4.0) {
             let d = if m.next { run.to } else { from };
             let unit = djsugar_engine::pad_fx_unit(d);
+            let taken = run.fx_slots;
             let slots: Vec<(u8, bool)> = (0..djsugar_engine::EFFECTS_PER_UNIT)
                 .map(|s| {
                     let g = djsugar_engine::effect_group(unit, s);
-                    (self.ctl(&g, "loaded_effect") as u8, self.ctl(&g, "enabled") != 0.0)
+                    let ours = taken.contains(&Some((unit, s)));
+                    (self.ctl(&g, "loaded_effect") as u8, ours || self.ctl(&g, "enabled") != 0.0)
                 })
                 .collect();
             if let Some(s) = fx::free_slot(&slots) {
@@ -4749,8 +4766,8 @@ impl State {
                     let pts = [(start, own, Shape::Hold), (start + 1.0, low, Shape::SCurve), (end, low, Shape::Hold)];
                     lane(&deck, "pregain", d, &[pts[0], pts[1], pts[2], (done - 1.0, own, Shape::SCurve)]);
                 }
-                if ok {
-                    run.fx_slot = Some((unit, s));
+                if ok && let Some(slot) = run.fx_slots.get_mut(k) {
+                    *slot = Some((unit, s));
                 }
                 let i = m.info();
                 crate::log::note(&format!("flow: {} on deck {} in slot {}, {}", i.name, d + 1, s + 1, i.meaning));
@@ -4776,7 +4793,7 @@ impl State {
         }
         let Some(q) = plan.pattern else { return };
         let start = q.at * 4.0;
-        let deck = djsugar_engine::deck_group(from);
+        let deck = djsugar_engine::deck_group(own);
         match q.target {
             Target::Pad => {
                 let n = (0..djsugar_engine::sampler::NUM_SAMPLERS)
@@ -4799,7 +4816,7 @@ impl State {
                     let presses = fx::presses(&q.rhythm, start);
                     for (k, n) in [a, b].into_iter().enumerate() {
                         let mine: Vec<_> = presses.chunks(2).skip(k).step_by(2).flatten().copied().collect();
-                        lane(&deck, &format!("hotcue_{n}_activate"), from, &mine);
+                        lane(&deck, &format!("hotcue_{n}_activate"), own, &mine);
                     }
                 }
             }
@@ -4814,10 +4831,29 @@ impl State {
                     }
                 }
                 for (size, pts) in sizes {
-                    lane(&deck, &roll_pad(size), from, &pts);
+                    lane(&deck, &roll_pad(size), own, &pts);
                 }
             }
             Target::Eq(_) | Target::Stem(_) | Target::Fader => {}
+        }
+    }
+
+    /// The program's layered one-shots, each on its own deck once its bar comes.
+    fn flow_layer_acts(&mut self, run: &mut crate::flow::Run, bar: f64) {
+        use crate::flow::compose::Move;
+        let layers = run.plan.layers;
+        for (k, l) in layers.iter().enumerate() {
+            let Some(crate::flow::compose::Layer { side, mv: Move::Act(at, act) }) = *l else { continue };
+            if run.layers_fired & (1 << k) != 0 || bar < at {
+                continue;
+            }
+            run.layers_fired |= 1 << k;
+            let d = if side == 0 { run.from } else { run.to };
+            match act {
+                crate::flow::Act::Brake(s) => self.send(Command::Brake(d, s)),
+                crate::flow::Act::Spin(s) => self.send(Command::Spin(d, s)),
+                crate::flow::Act::Scratch(s) => self.flow_scratch(d, s),
+            }
         }
     }
 
@@ -4828,7 +4864,7 @@ impl State {
                 c.put(g, i, v);
             }
         };
-        if let Some((unit, s)) = run.fx_slot {
+        for &(unit, s) in run.fx_slots.iter().flatten() {
             let g = djsugar_engine::effect_group(unit, s);
             for k in 1..=crate::flow::fx::PARAMS {
                 clear_lane(Some((&g, &format!("parameter{k}"))));
@@ -4837,6 +4873,18 @@ impl State {
             clear_lane(Some((&g, "loaded_effect")));
             put(&g, "enabled", 0.0);
             put(&g, "loaded_effect", 0.0);
+        }
+        // The layers' rolls and cue juggles on either deck stop with them.
+        if run.plan.layers.iter().any(Option::is_some) {
+            for d in [run.from, run.to] {
+                let deck = djsugar_engine::deck_group(d);
+                for n in 0..=4 {
+                    clear_lane(Some((&deck, &roll_pad(2f64.powi(-n)))));
+                }
+                for n in 1..=djsugar_engine::NUM_HOTCUES {
+                    clear_lane(Some((&deck, &format!("hotcue_{n}_activate"))));
+                }
+            }
         }
         if run.plan.station.is_some() {
             for item in ["scene_on", "scene_param1", "scene_param2", "scene_dial", "release"] {
@@ -5071,6 +5119,7 @@ impl State {
                 }
                 run.fired = true;
             }
+            self.flow_layer_acts(&mut run, bar);
             if laned(crate::flow::laned::ROLL) {
                 out.roll = m.roll;
             } else if (out.roll - m.roll).abs() > 1e-6 {
@@ -12933,8 +12982,8 @@ impl State {
             h.roll = if mv.roll > 0.0 { mv.roll } else { h.roll };
             let fired = run.plan.trigger.is_some_and(|(bar, _)| run.at >= bar);
             h.brake = fired && matches!(run.plan.kind, crate::flow::Kind::Brake | crate::flow::Kind::Spinback);
-            h.look = crate::flow::fx::heard(&run.plan, run.at);
-            let stops = h.look.is_some_and(|l| l.0 == crate::flow::fx::Family::Stop);
+            h.look = crate::flow::compose::heard(&run.plan, run.at);
+            let stops = h.look.iter().flatten().any(|l| l.0 == crate::flow::fx::Family::Stop);
             // The last picture stops where its sound does: on a brake or tape stop, or rung out on an echo.
             hold = h.brake || stops || (run.plan.kind == crate::flow::Kind::EchoOut && mv.echo > 0.5);
         }
