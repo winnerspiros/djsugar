@@ -86,3 +86,113 @@ Count: 43 entries.
   source is Mixcloud tracklists (#21-22), which must be collected by hand or through the API.
 - Synced LRC coverage for Greek songs on LRCLIB is sparse.
 - Holzapfel's odd-meter data is available on request only.
+
+
+## Modern genres: trap, drill, hip-hop, reggae/dancehall, pop, kapsoura (added 2026-12-26)
+
+Status: F = fetched, S = search-only. Licence "ToS" = public page, personal/research
+use only, no redistribution. Pri 1 = fetch first.
+
+### Charts and popularity (all modern genres)
+| # | Name | URL | Lang | Licence | Size / contents | Flow learns | St | Pri |
+|---|------|-----|------|---------|-----------------|-------------|----|-----|
+| 44 | Kworb Spotify Greece daily | https://kworb.net/spotify/country/gr_daily.html | en | ToS | top 200 daily, streams, days, peak (24 Dec 2026: Toquel "MASSARI" #1) | popularity, era, current peak-time pool | F | 1 |
+| 45 | Kworb Greece daily/weekly totals | https://kworb.net/spotify/country/gr_daily_totals.html , .../gr_weekly_totals.html | en | ToS | all-time GR chart totals per track | evergreen vs one-off hits; era tag | S | 1 |
+| 46 | IFPI Greece charts (Top 100 singles digital, albums) | https://www.ifpi.gr/charts_en.html , https://www.ifpi.gr/digital_ien.html | el/en | ToS | weekly official charts, archive by week | official popularity by week | S | 2 |
+| 47 | mdworks top songs Greece (Apple/Spotify/YouTube combined) | https://music.mdworks.dev/top-songs/greece/ | en | ToS | daily cross-platform top list | cross-check popularity | S | 3 |
+| 48 | Soundcharts GR artists by monthly listeners (hip-hop filter) | https://soundcharts.com/en/artists/spotify-monthly-listeners/country/greece/genre/hip-hop | en | ToS (partly paywalled) | artist ranking | artist weight per genre | S | 2 |
+| 49 | Chosic / Musicalyst "Greek drill" genre pages | https://www.chosic.com/genre-chart/greek-drill/ , https://musicalyst.com/genre/greek-drill | en | ToS | artist lists per Spotify micro-genre (greek drill, greek trap, greek hip hop, greek pop) | genre labels for artists | S | 2 |
+| 50 | Wikipedia record charts sourcing guide (Greece) | https://en.wikipedia.org/wiki/Wikipedia:Record_charts/Sourcing_guide | en | CC BY-SA | where GR chart archives live | pointers | S | 3 |
+
+### Greek trap / drill / hip-hop
+| # | Name | URL | Lang | Licence | Size / contents | Flow learns | St | Pri |
+|---|------|-----|------|---------|-----------------|-------------|----|-----|
+| 51 | Spotify "Greek Trap - Best of" + user trap playlists | https://open.spotify.com/playlist/3MEMvs0l9Nsy4xx5trcr1X , .../5FF4IAQ77Mi0IlocxC2UAi , .../2gx3FyC9AJRuuqjIvLFsWR | el | ToS | curated orders, 50-300 tracks (Trannos, Snik, Light, Mad Clip, Toquel, Saske, Hawk, FY, Sin Boy, 1ntro, Lex, Thug Slime) | track pool, rough song order | S | 1 |
+| 52 | Spotify "Greek Rap Hits" (GreekRapScene) | https://open.spotify.com/playlist/03KdKDaHpYLbwkQC4vT7Pg | el | ToS | hip-hop + trap hits | pool, era mix | S | 2 |
+| 53 | SoundCloud Greek rap/trap DJ mixes | https://soundcloud.com/panos-kyriakidis/greek-rap-trap-music-mix-2-mp3 , https://soundcloud.com/v13k8ehzrqet/greek-trap-mix | el | ToS | full mixes, tracklist often only in comments | song order, transitions (audio only, no big download) | S | 2 |
+| 54 | Greek drill remixes / type beats (SoundCloud) | https://soundcloud.com/romanuiberall/central-cee-doja-greek-drill-remix-prod-by-itb-beats | el | ToS | drill at 140-145 BPM | drill tempo band | S | 3 |
+| 55 | Wikipedia Greek hip-hop (en) / Elliniko hip hop (el) | https://en.wikipedia.org/wiki/Greek_hip-hop , https://el.wikipedia.org/wiki/Elliniko_chip_chop | en/el | CC BY-SA | history, artists, labels (Terror X Crew, Imiskoubria, Active Member, Ill Sound) | era tags, artist graph | S | 2 |
+| 56 | Crate Almanac Greece; Discogs (Terror X Crew, S.M.A.) | https://cratealmanac.com/countries/greece/ , https://www.discogs.com/artist/187152-Terror-X-Crew | en | ToS / Discogs data CC0 dumps | records, labels, years | old-school catalogue, years | S | 2 |
+| 57 | Genius Greek rap pages (+ English translations) | https://genius.com/Light-baba-yaga-lyrics | el/en | ToS | lyrics with sections [Hook]/[Verse] | song structure (hook positions) | S | 2 |
+| 58 | Athinorama hip-hop specials | https://www.athinorama.gr/specials/ellinikohiphop/article.aspx?id=2522749 | el | ToS | scene history | era context | S | 3 |
+| 59 | Ivan Greko (drill) artist pages | https://www.getgreece.com/singers/ivan-greko , https://www.deezer.com/en/artist/83163632 | en | ToS | drill catalogue | drill pool | S | 3 |
+
+### Greek reggae / dancehall
+| # | Name | URL | Lang | Licence | Size / contents | Flow learns | St | Pri |
+|---|------|-----|------|---------|-----------------|-------------|----|-----|
+| 60 | Locomondo (Wikipedia, MusicBrainz) | https://en.wikipedia.org/wiki/Locomondo , https://musicbrainz.org/artist/a91975d3-b17f-4509-b68b-1dbb30f62dd8 | en | CC BY-SA / CC0 | discography 2005-, ska/reggae, many laiko covers | catalogue, reggae<->laiko bridge songs | S | 1 |
+| 61 | Taf Lathos (Apple Music, Genius, Shazam) | https://music.apple.com/ca/artist/taf-lathos/1471124648 , https://genius.com/artists/Taf-lathos | el | ToS | dancehall/reggae-trap catalogue | dancehall pool 90-105 BPM | S | 2 |
+
+### Greek pop (modern mainstream)
+| # | Name | URL | Lang | Licence | Size / contents | Flow learns | St | Pri |
+|---|------|-----|------|---------|-----------------|-------------|----|-----|
+| 62 | Panik Records (Genius list, Discogs label) | https://genius.com/artists/Panik-records , https://www.discogs.com/label/991509-Panik-Entertainment-Group-Ltd | el/en | ToS / CC0 | roster: Foureira, Argiros, Marseaux, Josephine, Tamta etc. | pop catalogue, label = style cluster | S | 2 |
+| 63 | Athens DeeJay 95.2 / Rythmos 94.9 streams (radio.net, mytuner) | https://www.radio.net/s/athensdeejay , https://www.radio.net/s/rythmos949fm | el | ToS | now-playing metadata (poll ICY titles, no audio) | radio rotation order = song-order prior for pop/laiko-pop | S | 2 |
+| 64 | Athinorama nightlife "pistes" guide | https://en.athinorama.gr/nightlife/guide/pistes/ | en/el | ToS | club venues + who plays (Lohan etc.) | club context, set genres per venue | S | 3 |
+
+### Kapsoura (heartbreak/love songs, modern laiko/pop ballads, bouzoukia)
+| # | Name | URL | Lang | Licence | Size / contents | Flow learns | St | Pri |
+|---|------|-----|------|---------|-----------------|-------------|----|-----|
+| 65 | YouTube kapsoura mixes (DJ Rodoe, Stratos Asaridis "Love Hits Kapsoura Mix", DJ Ilias Wise) | https://www.youtube.com/watch?v=YrgntMzTtyA , https://www.youtube.com/watch?v=yBJJub_2LXY , https://www.youtube.com/watch?v=rzsdFQJx6P4 | el | ToS | 30-90 min mixes, tracklists in description | song order, cut-style transitions | S | 1 |
+| 66 | Neopolis "Top 15 kapsourotragouda"; Pillowfights "25 varia laika gia megales kapsoures" | https://www.neopolis.gr/ta-top-15-kapsourotragouda/ , https://www.pillowfights.gr/do-re-mi/28-varia-laika-tragoudia-gia-tis-megales-kapsoures/ | el | ToS | canon lists | kapsoura canon seed list | S | 2 |
+| 67 | Wiktionary "kapsourotragoudo" | https://el.wiktionary.org/wiki/kapsoyrotragoydo | el | CC BY-SA | definition | genre label | S | 3 |
+| 68 | Bouzoukia guides (pistes, line-ups, how a night runs) | https://kratisoula.gr/en/guides/bouzoukia-first-time-guide/ , https://greekconcierge.com/calendar/bouzoukia-stages-athens-2026-27/ | en | ToS | programme structure (opening act, main singer, late zeibekiko/kapsoura wave) | set arc for laiko nights | S | 2 |
+
+### BPM / key / lyrics / mixing-technique sources
+| # | Name | URL | Lang | Licence | Size / contents | Flow learns | St | Pri |
+|---|------|-----|------|---------|-----------------|-------------|----|-----|
+| 69 | LRCLIB API (/api/get, /api/search, v2 search beta) | https://lrclib.net/docs | en | open, no key; lyrics user-submitted | synced LRC; Greek coverage sparse but rising for trap/pop hits | lyric timing -> vocal-free cut points | F | 1 |
+| 70 | GetSongBPM API | https://getsongbpm.com/api | en | free key, backlink required | BPM, key, time sig per track | tempo/key for GR hits | S | 1 |
+| 71 | Tunebat / SongBPM pages | https://tunebat.com , https://songbpm.com | en | ToS | per-track BPM/key/energy (Spotify-derived) | spot checks | S | 2 |
+| 72 | Kaggle Spotify Tracks Dataset (114 genres, ~114k tracks, CC0-ish) | https://www.kaggle.com/datasets/maharshipandya/-spotify-tracks-dataset | en | per page (BSD/CC0 listed) | audio features; few Greek rows | genre tempo priors only | S | 3 |
+| 73 | stixoi.info | https://stixoi.info/ | el | ToS | largest Greek lyrics DB, credits (composer/lyricist), rhythm notes for laiko | structure, credits, kapsoura canon | S | 2 |
+| 74 | Ora DJ "Mixing different BPMs and genres" | https://www.ora-dj.com/dj-academy/transitions/different-bpms | en | ToS | gap rule: <6% beatmatch, 6-20% pitch bridge/echo/phrase cut, >20% echo/cut/break/halftime 2:1 | transition choice by tempo gap | F | 1 |
+| 75 | DJ Ale Vibes tempo guide (Latin/urban) | https://djalevibes.com/en/all-you-need-to-know-about-tempo-and-bpm/ | en | ToS | hip-hop/reggaeton 85-100, dancehall 90-110, afrobeats 100-115; analysers err by 2x | tempo bands, octave errors | F | 1 |
+| 76 | SCENE:ID interview PINGVI (Athens, 16-BPM shifts, private edits) | https://sceneid.net/greece/interviews/pingvi | en | ToS | how an Athens DJ handles tempo jumps and split nightlife | GR club habits | S | 2 |
+| 77 | Greenhitz open-format genre jumps; taptempo half/double time | https://greenhitz.com/blog/mix-open-format-set-genre-jumps , https://taptempo.app/half-time-vs-double-time/ | en | ToS | open-format jump techniques | bridges | S | 3 |
+
+## Mixing rules for Flow (modern Greek genres)
+Gap rule (#74): tempo gap <6% -> beatmatch blend; 6-20% -> pitch bridge, echo-out or
+phrase cut; >20% -> cut/echo/break or 2:1 half-time. Always test both 1x and 2x of the
+analysed BPM (#75: analysers are often off by 2x for trap, reggaeton, laiko).
+
+- Greek trap: 130-160 BPM grid, felt 65-80 half-time; treat 140 == 70. Blend 8 bars
+  max (vocal-dense); cut at end of hook into next intro/hook ("drop-swap"), or
+  echo-out on the last word. Mix in to 8/16-bar boundaries. Bridges: trap 140 ->
+  drill 140-145 (same grid, beatmatch); trap 70 -> hip-hop 85-95 via cut; trap ->
+  pop/laiko: cut or echo, never long blend.
+- Greek drill: 138-146 BPM (felt 69-73), sliding 808s; short blends 4-8 bars on
+  instrumental intros; cut on hook end. Bridge to UK/US drill freely (same band).
+- Greek hip-hop (boom-bap/old school): 85-98 BPM; 16-bar verses, 8-bar hooks;
+  blend 8-16 bars on drum intros; to trap = half-time (90 -> 140-ish needs cut,
+  as 70 vs 90 is a >20% gap).
+- Reggae/dancehall: reggae 60-80 (felt 120-160 double), dancehall 90-105,
+  reggaeton/moombahton 95-108. Riddim-style quick cuts (selector style, 1-2 min per
+  track, rewinds); dancehall <-> reggaeton beatmatch (gap <6%); moombahton 108 ->
+  house 125 via pitch ride or echo. Locomondo laiko-reggae covers bridge to laiko.
+- Greek pop (modern): 95-130; dance-pop 120-128 blends 16-32 bars like house;
+  ballads 65-80 by cut. To trap: drop to 70 half-time feel via cut on chorus end.
+  Peak-time pool = Kworb GR top 50 (#44).
+- Laiko-pop / club crossover (Greek clubs, Lohan/Romeo/Akanthus style): sets run in
+  waves: pop/trap/international -> laiko-pop -> (late) kapsoura/zeibekiko wave ->
+  back up with a known up-tempo hit. Moves between waves are cuts or vocal intros,
+  not beatmatched blends.
+- Kapsoura: slow 4/4 ballads 60-85 BPM, or 9/8 zeibekiko (~120-140 eighths; never
+  beatmatch to 4/4), some tsifteteli 4/4 ~ 100-130 for the come-up. Place late
+  night (after ~02:00) in waves of 3-6 songs; enter with a cut on the previous
+  song's end or a vocal/bouzouki intro (often a-cappella first line), exit with a
+  cut into a recognisable intro of an upbeat laiko/pop hit. Keep each song nearly
+  whole (singalong); no mid-song cuts. Chain within a wave by key/mood, not tempo.
+
+## Data to fetch next (value per effort)
+1. Kworb GR daily + totals HTML (#44-45): tiny, gives popularity and era for all genres.
+2. LRCLIB lookups for Kworb top 200 (#69): synced lyrics -> vocal-free cut points.
+3. GetSongBPM key + calls for same list (#70): BPM/key, resolve 2x errors.
+4. Tracklists from YouTube kapsoura mix descriptions (#65) and SoundCloud trap
+   mixes (#53): first real Greek song-order data.
+5. Spotify trap/rap playlist orders (#51-52) via API metadata only.
+6. Radio now-playing polling, Athens DeeJay/Rythmos (#63), one week.
+7. stixoi.info credits/rhythm for kapsoura canon (#66, #73).
+8. MusicBrainz/Discogs catalogues for labels (Panik, Minos EMI, Heaven) (#56, #62).
+Not found: 1001Tracklists entries for Greek clubs (Lohan, Bolivar, Galaxy) and a
+Boiler Room Athens Greek-trap set; MAD radio chart archive.
