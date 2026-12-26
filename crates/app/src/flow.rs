@@ -18,8 +18,8 @@ pub mod perceive;
 pub mod perform;
 pub mod remix;
 pub mod sequence;
-pub mod station;
 pub mod sound;
+pub mod station;
 pub mod structure;
 mod trees;
 
