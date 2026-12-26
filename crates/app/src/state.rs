@@ -8472,17 +8472,19 @@ impl State {
 
     /// What a finger held still, or a right click, opens.
     fn holds(&mut self) {
-        if let Some(g) =
-            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
+        // Each looks for a finger held on what it wants: another finger resting elsewhere does not hide it.
+        let long = |g: &Drag| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS;
+        if let Some(g) = self
+            .drags
+            .iter_mut()
+            .find(|g| long(g) && matches!(g.target, Some(Target::Prepare(crate::sugar::prepare::Prep::Mix(_)))))
             && let Some(Target::Prepare(t)) = g.target
-            && matches!(t, crate::sugar::prepare::Prep::Mix(_))
         {
             g.moved = true;
             let at = g.start;
             self.prepare_hold(t, at);
         }
-        if let Some(g) =
-            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
+        if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target.and_then(Self::hold_opens).is_some())
             && let Some(w) = g.target.and_then(Self::hold_opens)
         {
             g.moved = true;
@@ -8494,9 +8496,10 @@ impl State {
             self.wins.open(w, at);
         }
         // Held on a field, the word under the finger is chosen.
-        if let Some(g) =
-            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
-            && matches!(g.target, Some(Target::ListenField | Target::SearchFocus))
+        if let Some(g) = self
+            .drags
+            .iter_mut()
+            .find(|g| long(g) && matches!(g.target, Some(Target::ListenField | Target::SearchFocus)))
         {
             g.moved = true;
             let x = g.start.0;
@@ -8505,11 +8508,11 @@ impl State {
             self.caret = crate::edit::word_around(&text, self.caret.at);
         }
         if self.cue_menu.is_none()
-            && let Some(g) =
-                self.drags.iter().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
+            && let Some(g) = self.drags.iter().find(|g| {
+                long(g)
+                    && matches!(g.target, Some(Target::Pad(d, p)) if self.decks[d].mode == Mode::Cues && self.decks[d].cues[p].is_some())
+            })
             && let Some(Target::Pad(d, p)) = g.target
-            && self.decks[d].mode == Mode::Cues
-            && self.decks[d].cues[p].is_some()
         {
             self.cue_menu = Some((d, p, g.start.0, g.start.1));
             self.submenu = None;
@@ -8530,8 +8533,7 @@ impl State {
                 self.decks[d].cue_ends[p] = None;
             }
         }
-        if let Some(g) =
-            self.drags.iter_mut().find(|g| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS)
+        if let Some(g) = self.drags.iter_mut().find(|g| long(g) && matches!(g.target, Some(Target::Sync(_))))
             && let Some(Target::Sync(d)) = g.target
         {
             g.moved = true;
