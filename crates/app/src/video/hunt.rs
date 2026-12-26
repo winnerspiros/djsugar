@@ -394,6 +394,11 @@ fn hunt_alone(net: &dyn Net, track: &Hit, own: &str) -> Found {
         found.sure = true;
         return said(found, track);
     }
+    // Not answered twice: the network is not answering, and the rest of the ladder would only stall as well.
+    if first.failed {
+        steps.push(first);
+        return said(found, track);
+    }
     steps.push(first);
     let channel = channels.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).into_iter().next();
     let page = channel.map(|c| Rung { words: c, what: "the artist's page of videos" });
@@ -742,16 +747,20 @@ mod tests {
 
     #[test]
     fn the_rest_of_the_ladder_runs_side_by_side_and_a_failed_search_is_not_none() {
-        let net = slow(vec![
-            ("Μαρία Φως official music video".to_owned(), Err("timed out".into())),
-            ("Maria Fos official video".to_owned(), Ok(vec![hit("v2", "Maria - Fos (Official Video)", "Maria", 201)])),
-        ]);
+        let net = slow(vec![(
+            "Maria Fos official video".to_owned(),
+            Ok(vec![hit("v2", "Maria - Fos (Official Video)", "Maria", 201)]),
+        )]);
         let found = hunt(&net, &hit("", "Φως", "Μαρία", 200), "");
         assert_eq!(found.id.as_deref(), Some("v2"));
         assert!(found.sure);
-        // The failed first rung was asked twice; the other two side by side count once, the slower of them.
-        assert_eq!(found.ms, 2 * 800 + (800 + 200));
-        assert_eq!(net.asked.lock().unwrap().len(), 4);
+        // The first rung, then the other two side by side count once, the slower of them.
+        assert_eq!(found.ms, 800 + (800 + 200));
+        assert_eq!(net.asked.lock().unwrap().len(), 3);
+        // A first rung not answered twice ends the hunt: the rest would stall on the same network.
+        let dead = slow(vec![("Μαρία Φως official music video".to_owned(), Err("timed out".into()))]);
+        let found = hunt(&dead, &hit("", "Φως", "Μαρία", 200), "");
+        assert_eq!((found.id, found.sure, dead.asked.lock().unwrap().len()), (None, false, 2));
         let none = slow(vec![("Lia Sun official music video".to_owned(), Err("timed out".into()))]);
         let found = hunt(&none, &hit("", "Sun", "Lia", 200), "");
         assert_eq!((found.id, found.sure), (None, false), "a search not answered never says there is none");

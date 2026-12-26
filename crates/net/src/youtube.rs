@@ -967,10 +967,10 @@ fn list_expires(url: &str) -> Option<Instant> {
 /// How long a playlist whose link does not say when it runs out is read again without asking.
 const LIST_KEPT: Duration = Duration::from_secs(20 * 60);
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
-/// The longest a search goes on asking one client after another.
-const SEARCH_BUDGET: Duration = Duration::from_secs(12);
-/// The longest one search ask waits for its answer: a healthy one comes in under a second or two.
-const SEARCH_ASK: Duration = Duration::from_secs(4);
+/// The longest a search goes on asking one client after another: one whole ask and its ask again on a new
+/// connection. Each ask is given what a player ask is ([`SEARCH_TIMEOUT`]): on a slow network the phone's player
+/// asks answered in 5 to 6 s while every search, cut off at 4 s, stalled for good.
+const SEARCH_BUDGET: Duration = Duration::from_secs(2 * SEARCH_TIMEOUT.as_secs());
 const PIPED_TIMEOUT: Duration = Duration::from_secs(6);
 const MIN_GAP: Duration = Duration::from_millis(200);
 const MAX_GAP: Duration = Duration::from_millis(500);
@@ -1651,6 +1651,9 @@ impl YouTube {
         let began = Instant::now();
         // A client that refused the search outright (HTTP 403) refuses its second pass as well: not asked again.
         let mut refused: Vec<&str> = Vec::new();
+        // A stall is asked again once on a new connection; a second stall means the network is not answering,
+        // and every other client would stall the same way (the phone logged one stall line every 8 s for 140 s).
+        let mut stalled = false;
         // Music videos first; when none, anything by those words (a song only up as a lyric video or a short).
         let tries = SEARCH_CLIENTS.iter().map(|c| (c, true)).chain(SEARCH_CLIENTS.iter().map(|c| (c, false)));
         for (c, videos) in tries.take(if more.is_some() { SEARCH_CLIENTS.len() } else { usize::MAX }) {
@@ -1671,16 +1674,30 @@ impl YouTube {
                 None if videos => json!({ "query": query, "params": "EgIQAQ==", "videoCategoryId": 10 }),
                 None => json!({ "query": query }),
             };
-            // One ask never runs past the search's budget: a stalled ask held the hunt 14 s per search.
-            let left = SEARCH_BUDGET.saturating_sub(began.elapsed()).clamp(Duration::from_secs(2), SEARCH_ASK);
-            // An ask that stalls is mostly a kept connection gone dead: asked once more at once on a new one.
+            // One ask never runs past the search's budget.
+            let left = SEARCH_BUDGET.saturating_sub(began.elapsed()).min(SEARCH_TIMEOUT);
+            // An ask that stalls is mostly a kept connection gone dead: asked once more at once on a new one,
+            // once per search. Another stall ends the search, logged once.
+            let timed_out = |e: &Error| e.to_string().contains("timeout");
             let got = match self.post("search", c, body.clone(), left) {
-                Err(e) if e.to_string().contains("timeout") => {
-                    crate::note(&format!(
-                        "youtube: search by {} stalled ({e}): asked again on a new connection",
-                        c.name
-                    ));
-                    Self { fresh: true, ..self.clone() }.post("search", c, body, SEARCH_ASK)
+                Err(e) if timed_out(&e) && !stalled => {
+                    stalled = true;
+                    let left = SEARCH_BUDGET.saturating_sub(began.elapsed()).min(SEARCH_TIMEOUT);
+                    match (Self { fresh: true, ..self.clone() }).post("search", c, body, left) {
+                        Err(again) if timed_out(&again) => {
+                            crate::note(&format!(
+                                "youtube: search by {} stalled ({e}), and again on a new connection: given up",
+                                c.name
+                            ));
+                            last = again;
+                            break;
+                        }
+                        got => got,
+                    }
+                }
+                Err(e) if timed_out(&e) => {
+                    last = e;
+                    break;
                 }
                 got => got,
             };

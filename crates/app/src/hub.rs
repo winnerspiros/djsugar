@@ -2020,13 +2020,10 @@ impl Hub {
                         let hunting = std::thread::spawn({
                             let (tube, track, key) = (tube.clone(), track.clone(), key.clone());
                             move || {
-                                let mut found = hunt::hunt(&tube, &track, "");
-                                // A hunt some of whose searches went unanswered is run once more, on new
-                                // connections: a canvas shown meanwhile is only a stand-in for the real video.
-                                if found.id.is_none() && !found.sure {
-                                    crate::log::note(&format!("video {key}: some searches unanswered, hunted again"));
-                                    found = hunt::hunt(&tube, &track, "");
-                                }
+                                // Searches already ask again on a new connection and each rung once more: a hunt
+                                // left unsure is not kept, so the next play of the song hunts again, not this one
+                                // at once (on a dead network that doubled a minute of stalled searches).
+                                let found = hunt::hunt(&tube, &track, "");
                                 if found.sure {
                                     hunt::keep(&key, found.id.as_deref());
                                 }
