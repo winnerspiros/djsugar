@@ -94,6 +94,8 @@ pub struct Now {
     pub seed: String,
     /// The song playing came by a jump of scene: the next may not jump again.
     pub jumped: bool,
+    /// What the set's arc wants of the next songs, one per step ahead; see [`super::arc::ahead`].
+    pub arc: Vec<super::arc::Target>,
 }
 
 /// Songs into the set that keep to the seed's scene as much as to the song before.
@@ -156,6 +158,15 @@ pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, g
     ]
 }
 
+/// The features with the arc's own aim for the song `ahead` steps on, when there is one: its tempo range,
+/// the turn of style it allows and whether a known song is wanted there.
+pub fn shaped(now: &Now, ahead: usize, c: &Cand, mut f: [f32; F]) -> [f32; F] {
+    if let Some(t) = now.arc.get(ahead) {
+        f[8] = super::arc::fit(t, t.energy, c.bpm, 1.0 - f[0].clamp(0.0, 1.0), f[6].min(1.0));
+    }
+    f
+}
+
 /// How `b` fits after `before`; in the opening songs, as much how it keeps to the seed's scene.
 pub fn style_of(scenes: &Scenes, now: &Now, before: &str, b: &str, step: usize) -> f32 {
     let fit = scenes.fit(before, b);
@@ -175,14 +186,15 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
     }
     let gap = |artists: &[String], a: &str| artists.iter().rev().position(|x| !a.is_empty() && x == a);
     let first = |i: usize| {
-        features(
+        let f = features(
             style_of(scenes, now, playing, &cands[i].artist, now.played),
             now.bpm,
             now.key,
             &cands[i],
             now.played,
             gap(&now.artists, &cands[i].artist),
-        )
+        );
+        shaped(now, 0, &cands[i], f)
     };
     let mut short: Vec<(f32, usize)> = (0..cands.len()).map(|i| (dot(&l.weights, &first(i)), i)).collect();
     short.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -213,6 +225,7 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
                     continue;
                 }
                 let f = features(fit, bpm, key, &cands[c], now.played + step, gap(&artists, &cands[c].artist));
+                let f = shaped(now, step, &cands[c], f);
                 // Songs further ahead count less: they are a plan, the first is played.
                 let s = score + dot(&l.weights, &f) * 0.7f32.powi(step as i32);
                 let mut p = path.clone();
@@ -319,6 +332,19 @@ mod tests {
 
     fn c(at: usize, bpm: f32, key: &str, artist: &str) -> Cand {
         Cand { bpm, key: Key::parse(key), artist: artist.into(), at, of: 6, ..Default::default() }
+    }
+
+    #[test]
+    fn the_sets_arc_sets_the_tempo_it_wants() {
+        use super::super::arc::{Slot, Target};
+        let slow =
+            Target { slot: Slot::Slow, energy: 0.4, spread: 0.12, bpm: (60.0, 90.0), drift: 0.5, sing: 0.0, at: 0.7 };
+        let n = Now { arc: vec![slow], ..now() };
+        let arc =
+            |b: f32| shaped(&n, 0, &c(0, b, "Dm", "x"), features(1.0, n.bpm, n.key, &c(0, b, "Dm", "x"), 1, None))[8];
+        assert!(arc(76.0) > 0.9 && arc(104.0) < 0.5, "{} {}", arc(76.0), arc(104.0));
+        let plain = features(1.0, n.bpm, n.key, &c(0, 76.0, "Dm", "x"), 1, None);
+        assert_eq!(shaped(&now(), 0, &c(0, 76.0, "Dm", "x"), plain), plain, "no arc, no change");
     }
 
     fn now() -> Now {

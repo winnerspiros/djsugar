@@ -1,6 +1,7 @@
 //! Flow, the player's DJ: each song's aura read from its analysis, a plan for every pair of songs, and the
 //! mixer's moves through that plan bar by bar. Pure: the state runs the plan on the decks.
 
+pub mod arc;
 pub mod audience;
 pub mod capture;
 pub mod compose;

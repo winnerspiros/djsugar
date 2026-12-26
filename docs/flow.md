@@ -143,6 +143,47 @@ the journal for training.
 While Flow is on, the chip's label waves a letter at a time (1.75 pt, 1.2 s) through a soft rainbow, the wave mark
 in the first colour. It moves only while a song plays; Reduce motion shows the rainbow still.
 
+## The night's arc
+
+`flow/arc.rs` is the set-level brain the next-song ranker asks: given the session so far it says what the next
+one to three songs should aim for. A `Target` holds the slot (warm-up, build, peak, sing-along, release, slow,
+close), the energy and how far from it is fine, a tempo range (half and double time count), how far the style
+may turn, and how much a known, sung song is wanted. `arc::fit` scores a song against a target, 0 to 1.
+
+- Pure core: `next(songs, context, profile, n)`. A song is a `Played` (start time, energy, bpm, turn of style,
+  known, sung, the room's answer); the context is party or listening, the hour, the time in, a planned length
+  and party mode's room sensing.
+- Live: `arc::began` (from the planner and the online pick), `arc::answered` (every skip, keep, like, replay and
+  volume move, through `audience::answered`), `arc::party`, then `arc::ahead(3, audience::sensed())`. The online
+  pick (`station::shaped`) puts the target's fit into its `arc` feature, so the learnt weight on it still applies.
+- How it decides: set position is time in over the expected length (asked, else the owner's usual party or
+  listening length; past it the night stretches). The learnt energy shape is drawn between the room's low and
+  high (a party the full range, listening a narrow band at the owner's energy for that time of day), moved by the
+  owner's per-fifth bend, then by the room: answers to the last steps up and down lean it (skips on steps up aim
+  lower), the mood shifts it a little, and steps are capped (+0.15, -0.2). After `peak_run` songs near the top, or
+  when the room tires at the top, a release comes; held much longer late in a party, a slow song. A sing-along
+  comes due by the gap since the last known song and where known songs sit in real sets. Style may turn more
+  when the room turns away, at a release, and when this session's turns were liked.
+- Learning from the owner: when a gap of 40 minutes ends a session, `Profile::learn` moves the usual lengths,
+  the per-fifth bend (kept songs pull it, skipped ones push it), the energy kept per quarter of the day and the
+  peak run; kept as one line in `flow-arc-profile`. No country or genre rules: only real sets and his sessions.
+
+What the real sets say (Raveform, `odj/flow-research/arc/`, scripts and results there):
+
+- Tempo, 4,245 mix beat grids: a steady climb of about 2.5 BPM over the set (from -1.6 to +0.9 around the set's
+  median, the last tenth easing back in sets over 75 minutes); 43% end over 1 BPM faster than they start, 9%
+  slower; a step between twentieths is 0.1 BPM at the median and 1.27 at the 90th percentile.
+- Known songs, 78,344 plays in 4,911 mixes: widely played tracks are 9% rarer than average in the first tenth
+  and 8% commoner at 70-80%, rarer again in the next tenth, back at the close; median 2 songs between them;
+  15 tracks an hour.
+- Energy, 215 mixes measured from their audio (loudness and onset density in 10 s frames): a short warm-up (the
+  first 5-10%), then near the top with a dip at the middle, the highest stretch just after it (60-65%) and a
+  wind-down in the last 5%. 81% end 0.2 or more below their peak; single mixes peak anywhere. Held-out error of
+  the learnt shape 0.227, a flat line 0.230, a straight warm-up-to-peak ramp 0.263: mixes are loudness-even, so
+  most of the arc is the opening, the close, the mid dip and short peaks (median 1-2 songs at the top before a
+  step down of 0.15 or more).
+- Caveats: Raveform is mostly house and techno broadcasts; pop parties and listening are learnt on device.
+
 ## Next steps
 
 - Lyric links: with word-timed lyrics, mix on a line that echoes the next song's first words, and time vocal

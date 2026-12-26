@@ -4100,6 +4100,8 @@ impl State {
         let picks = crate::flow::sequence::next_songs(&mut self.flow_seq, 6, &skip);
         if let Some(s) = picks.first().and_then(|p| self.flow_seq.pool.iter().find(|s| s.key == p.key)) {
             crate::flow::audience::song_began(s.energy, &s.crowd);
+            use crate::flow::audience::{FAMOUS, SING};
+            crate::flow::arc::began(&s.key, s.energy, s.bpm, s.crowd[FAMOUS], s.crowd[SING]);
         }
         let ahead: Vec<String> =
             picks.iter().filter(|p| p.prefetch).map(|p| format!("{} ({:.2})", p.key, p.score)).collect();
@@ -13572,7 +13574,10 @@ impl State {
         let seed = self.flow_station_heard.first().cloned().unwrap_or_default();
         let n = artists.len();
         let jumped = n > 1 && self.flow_scenes.fit(&artists[n - 2], &artists[n - 1]) < 0.2;
-        let now = station::Now { bpm, key: tone, artists, played, seed, jumped };
+        let energy = feat.map_or(0.5, |f| f.energy_mean);
+        crate::flow::arc::began(&key, energy, bpm, 0.0, 0.0);
+        let arc = crate::flow::arc::ahead(3, crate::flow::audience::sensed());
+        let now = station::Now { bpm, key: tone, artists, played, seed, jumped, arc };
         let heard = crate::flow::history::taste();
         let taste = &self.listen.taste;
         let of = self.listen.station.len();
@@ -13610,6 +13615,8 @@ impl State {
             now.played,
             None,
         );
+        let f = station::shaped(&now, 0, c, f);
+        crate::flow::arc::turned(1.0 - f[0].clamp(0.0, 1.0));
         crate::log::note(&format!(
             "flow pick: \"{}\" by {}: {why}",
             self.listen.station[at].title, self.listen.station[at].artist

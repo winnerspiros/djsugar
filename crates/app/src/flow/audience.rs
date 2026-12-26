@@ -804,6 +804,7 @@ pub fn song_began(energy: f32, c: &Crowd) {
 
 /// The room answered: a skip -1, a song kept 0.3, a like 1, a replay 0.8, the volume up or down ±0.3.
 pub fn answered(how: f32) {
+    super::arc::answered(how);
     let mut r = room();
     r.response = (r.response * 0.8 + 0.2 * how).clamp(-1.0, 1.0);
 }
@@ -834,6 +835,7 @@ pub fn volume(v: f32) {
 /// loudness less the app's own sound (`out`, the main output's level), each read on the device and kept as one
 /// running number only.
 pub fn sense(party: bool, mic: bool, out: f32) {
+    super::arc::party(party);
     if !party {
         let mut r = room();
         (r.motion, r.loud) = (0.0, 0.0);
@@ -862,6 +864,12 @@ pub fn sense(party: bool, mic: bool, out: f32) {
         let room_only = (heard - r.leak * out).max(0.0);
         r.loud = r.loud * 0.97 + 0.03 * (room_only * 8.0).min(1.0);
     }
+}
+
+/// Party mode's sensing of the room alone, motion and loudness, 0 to 1.
+pub fn sensed() -> f32 {
+    let r = room();
+    (r.motion + r.loud).min(1.0)
 }
 
 /// The set's state as the scorers weigh it: energy, tension, how long since an anthem, the room's response (with
