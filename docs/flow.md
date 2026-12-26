@@ -114,9 +114,12 @@ drop's one, with the riser layers over it). A combo may stack one layer more tha
 stacking keeps the remix brain's cost per layer. On a grid under 0.6 confidence only time-based moves play:
 filter rides and echo or wash accents, no edits, stems or beat-timed layers.
 
-Every move hands back what it touched: a remix moment played out returns filter, EQ, stems, loop, tempo, key
-and lanes to the song's own on its next beat (at once when called off); a stem moment's stems come back on the
-phrase line; an edit's loop is let go.
+Every move hands back what it touched (`flow::home`): filter, EQ and stem gains glide as lanes to the song's own
+over a beat held to 0.3 to 0.6 s (0.45 s by time on an unsteady grid), never a step; tempo eases as before, loops
+and lanes are let go. Once a played-out moment's effect tails ring out, its slots are checked: one still on or
+loaded is logged and cleared. A combo's layer program is made before any of it plays; without one the combo is
+journaled unavailable and nothing starts. The critic hears a combo whole: its stem mix with the layer program's
+fader, EQ and filter curves (the effects' own sound is not rendered).
 
 A rewind spins the song back (the engine's spinback, 0.6 s) and plays the drop again from its start. The critic
 hears a drawn edit's seam (`critic::edit`), or the stem mix a stem moment makes, summed from the stems by their

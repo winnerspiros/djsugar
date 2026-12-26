@@ -360,6 +360,8 @@ pub struct Run {
     pub spun: Option<std::time::Instant>,
     /// The stem part of a combo, judged with its layers rather than on its own.
     pub part: bool,
+    /// A combo's layer program, made before any of it plays and started with its stem part.
+    pub combo: Option<super::Plan>,
 }
 
 /// Layers safe on an unsteady grid: filter, echo and wash, which play by time, not the beat.
@@ -593,6 +595,23 @@ mod tests {
         assert!(edit(Family::Rewind, &a, &downs, 96.0, None).is_some());
         assert!(edit(Family::Rewind, &a, &downs, 160.0, None).is_none());
         assert!(edit(Family::Repeat, &a, &downs, 98.0, None).is_none());
+    }
+
+    #[test]
+    fn combos_are_one_idea_and_bad_grids_play_only_by_time() {
+        use PhraseKind::*;
+        let (a, downs) = song(&[(0.0, Intro), (16.0, Chorus), (32.0, Build), (38.0, Drop)]);
+        for f in FAMILIES.into_iter().filter(|f| f.combo()) {
+            assert!(f.wants().is_some() && f.most(None) == super::super::remix::most_layers(None) + 1, "{}", f.name());
+        }
+        assert!(Family::BreakArc.stems() && Family::DropArc.stems() && !Family::BuildArc.stems());
+        assert!(fits(Family::BreakArc, &a, 32.0));
+        assert!(fits(Family::BuildArc, &a, 32.0 * 2.0) && riser_bars(&a, &downs, 64.0) == Some(6.0));
+        assert!(!fits(Family::BuildArc, &a, 0.0));
+        let calm: Vec<_> = FAMILIES.into_iter().filter(|f| !f.timed()).collect();
+        assert_eq!(calm, vec![Family::Ride, Family::Accent]);
+        let shaky = Aura { confidence: 0.4, ..a.clone() };
+        assert!(!steady(&shaky) && !steady(&Aura { grid: false, ..a }));
     }
 
     #[test]

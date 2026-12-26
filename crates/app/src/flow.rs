@@ -9,6 +9,7 @@ pub mod cue;
 pub mod feedback;
 pub mod fx;
 pub mod history;
+pub mod home;
 pub mod journal;
 pub mod lanes;
 pub mod meta;

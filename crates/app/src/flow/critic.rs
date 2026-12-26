@@ -314,7 +314,8 @@ pub fn edit(h: &Heard, a: &Aura, at: f64, to: f64) -> Option<f32> {
 }
 
 /// The critic's say on a stem moment of song `a` (only `kept` stems heard from `at` for `bars`), mixed from the
-/// stems by their gains over a clip around it, over the same clip played whole.
+/// stems by their gains over a clip around it, over the same clip played whole. A combo's `layers` program is
+/// heard with it by its fader, EQ and filter curves (its effects' own sound is not rendered).
 pub fn stem_moment(
     h: &Heard,
     audio: &djsugar_engine::Audio,
@@ -322,6 +323,7 @@ pub fn stem_moment(
     at: f64,
     bars: f64,
     kept: &[usize],
+    layers: Option<&Plan>,
 ) -> Option<f32> {
     let stems = audio.stems()?;
     let (rate, len) = (f64::from(audio.sample_rate), audio.len());
@@ -357,7 +359,8 @@ pub fn stem_moment(
     heard.mel.splice(0..0, std::iter::repeat_n([0.0; MELS], first));
     heard.fine.splice(0..0, std::iter::repeat_n([0.0; 4], first * HOP / FINE_HOP));
     let straight = super::edit_plan(a, mid - a.bar / 2.0, mid - a.bar / 2.0);
-    Some(score(&heard, &heard, a, a, &straight)? - score(h, h, a, a, &straight)?)
+    let played = layers.map_or(straight, |p| Plan { out_at: at, in_at: at, ..*p });
+    Some(score(&heard, &heard, a, a, &played)? - score(h, h, a, a, &straight)?)
 }
 
 /// Adds the critic's say to the best few of `scored` (sorted best first) while time allows, then sorts again.
