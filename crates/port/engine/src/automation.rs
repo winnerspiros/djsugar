@@ -17,6 +17,8 @@ const MIN_RAMP_SECONDS: f64 = 0.0015;
 /// How long a new lane takes writes as the setup sent with it (an effect loading, a loop set), not as a hand.
 const SETTLE_SECONDS: f64 = 0.05;
 const QUEUE: usize = 256;
+/// Presses a block can carry the frame of; more in one block play at its start.
+pub(crate) const MAX_PRESSES: usize = 32;
 /// Tempo assumed for a lane whose clock has none.
 pub(crate) const FALLBACK_BPM: f64 = 120.0;
 
@@ -218,6 +220,8 @@ struct Lane {
     follow: Option<usize>,
     beats: [f64; MAX_POINTS],
     pulse: Option<Playing>,
+    /// A momentary control: it moves on the frame, unramped, and its presses carry that frame.
+    push: bool,
 }
 
 /// A pulse as a lane plays it: where its step is, counted on the lane's beats.
@@ -292,7 +296,8 @@ fn eval(pts: &[Timed], frame: f64, ramp: f64) -> (f64, bool) {
     }
     let Some(b) = pts.get(i + 1) else { return (pts[i].value, true) };
     let a = pts[i];
-    let ramped = |from: f64| ((frame - from) / ramp).clamp(0.0, 1.0);
+    let ramped =
+        |from: f64| if ramp > 0.0 { ((frame - from) / ramp).clamp(0.0, 1.0) } else { f64::from(frame >= from) };
     let t = ((frame - a.frame) / (b.frame - a.frame).max(1e-9)).clamp(0.0, 1.0);
     let k = match b.shape {
         Shape::Linear => t,
@@ -315,6 +320,8 @@ pub(crate) struct Lanes {
     settle: f64,
     /// Frames of the whole buffer being rendered, for the latency shown.
     pub(crate) buffer_frames: usize,
+    /// Each momentary control pressed in the last block run, and the frame into it the press fell.
+    presses: Vec<(ControlHandle, usize)>,
 }
 
 impl Lanes {
@@ -323,7 +330,8 @@ impl Lanes {
         let lanes = Vec::with_capacity(MAX_LANES);
         let ramp = (MIN_RAMP_SECONDS * sample_rate).max(1.0);
         let settle = SETTLE_SECONDS * sample_rate;
-        (Self { rx, lanes, now: 0.0, ramp, settle, buffer_frames: 0 }, tx)
+        let presses = Vec::with_capacity(MAX_PRESSES);
+        (Self { rx, lanes, now: 0.0, ramp, settle, buffer_frames: 0, presses }, tx)
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -385,7 +393,13 @@ impl Lanes {
         let written = control.version();
         let settle = self.now + self.settle;
         let follow = follow.map(|f| f.0);
-        self.lanes.push(Lane { control, pts, len: points.len + 1, written, settle, follow, beats, pulse });
+        let push = control.behavior() == djsugar_control::Behavior::Push;
+        self.lanes.push(Lane { control, pts, len: points.len + 1, written, settle, follow, beats, pulse, push });
+    }
+
+    /// The frame into the last block run that `control` was pressed on, if a lane pressed it there.
+    pub(crate) fn pressed_at(&self, control: &ControlHandle) -> Option<usize> {
+        self.presses.iter().find(|(c, _)| c.key() == control.key()).map(|p| p.1)
     }
 
     pub(crate) fn clear(&mut self, control: Option<&ControlHandle>) {
@@ -399,10 +413,11 @@ impl Lanes {
     /// grid, the frames from now it falls at the deck's place and speed now, so bends keep points on the beat.
     pub(crate) fn run(&mut self, frames: usize, at: impl Fn(usize, f64) -> Option<f64>) {
         let end = self.now + frames as f64;
-        let ramp = self.ramp;
         let mut i = 0;
+        self.presses.clear();
         while i < self.lanes.len() {
             let l = &mut self.lanes[i];
+            let ramp = if l.push { 0.0 } else { self.ramp };
             if let Some(k) = l.follow {
                 for j in 0..l.len - 1 {
                     if let Some(f) = at(k, l.beats[j]) {
@@ -431,6 +446,13 @@ impl Lanes {
                     None if p.step.is_none() => done = false,
                     None => {}
                 }
+            }
+            if l.push && v > 0.0 && l.control.get() <= 0.0 && self.presses.len() < MAX_PRESSES {
+                // The rise: a hold moves at its own point, the other shapes from the point before.
+                let edge = |w: &[Timed]| if w[1].shape == Shape::Hold { w[1].frame } else { w[0].frame };
+                let rise = l.pts[..l.len].windows(2).filter(|w| w[1].value > 0.0 && w[0].value <= 0.0).map(edge);
+                let off = rise.filter(|&f| f >= self.now && f <= end).map_or(0.0, |f| f - self.now);
+                self.presses.push((l.control.clone(), off.min(frames.saturating_sub(1) as f64) as usize));
             }
             l.control.force_from_lane(v);
             l.written = l.control.version();
@@ -526,6 +548,22 @@ mod tests {
         assert!(c.get() > 0.0 && c.get() < 0.1, "{}", c.get());
         l.run(100, |_, _| None);
         assert_eq!(c.get(), 1.0);
+    }
+
+    #[test]
+    fn a_press_carries_its_frame() {
+        let reg = ControlRegistry::new();
+        let c = reg.push("[Sampler1]", "cue_gotoandplay");
+        let (mut l, _tx) = Lanes::new(48_000.0);
+        let mut p = Points::new();
+        p.push(1.1, 1.0, Shape::Hold);
+        p.push(2.0, 0.0, Shape::Hold);
+        l.add(c.clone(), &p, None, |b| b * 100.0);
+        l.run(96, |_, _| None);
+        assert!(!c.get_bool() && l.pressed_at(&c).is_none());
+        l.run(32, |_, _| None);
+        assert!(c.get_bool());
+        assert_eq!(l.pressed_at(&c), Some(110 - 96));
     }
 
     #[test]

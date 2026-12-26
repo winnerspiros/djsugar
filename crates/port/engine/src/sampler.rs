@@ -194,6 +194,8 @@ struct Player {
     down: bool,
     go: ControlHandle,
     go_edge: Edge,
+    /// Frames into the block a lane's press fell on: it starts silent until then.
+    wait: usize,
     stop: ControlHandle,
     stop_edge: Edge,
     play: ControlHandle,
@@ -401,6 +403,7 @@ impl Player {
 
     fn start(&mut self) {
         self.cut();
+        self.wait = 0;
         self.playing = self.sample.is_some();
         (self.note, self.velocity) = (1.0, 1.0);
     }
@@ -623,6 +626,7 @@ impl Samplers {
                         reg.push(g, "cue_gotoandplay")
                     },
                     go_edge: Edge::default(),
+                    wait: 0,
                     stop: reg.push(g, "cue_gotoandstop"),
                     stop_edge: Edge::default(),
                     play: reg.toggle(g, "play"),
@@ -688,7 +692,13 @@ impl Samplers {
     }
 
     /// Reads the controls and new samples before a buffer.
+    #[cfg(test)]
     pub(crate) fn update(&mut self) {
+        self.update_at(|_| None);
+    }
+
+    /// Reads the controls for a block; `pressed_at` gives the frame into it a lane pressed a control on.
+    pub(crate) fn update_at(&mut self, pressed_at: impl Fn(&ControlHandle) -> Option<usize>) {
         while let Ok((n, sample)) = self.incoming.pop() {
             let Some(p) = self.players.get_mut(n) else {
                 continue;
@@ -742,6 +752,7 @@ impl Samplers {
                     p.cut();
                 } else {
                     p.start();
+                    p.wait = pressed_at(&p.go).unwrap_or(0);
                 }
                 // A tap too quick to see still plays in hold mode.
                 p.down = true;
@@ -841,6 +852,8 @@ impl Samplers {
             if !p.playing && p.tail.is_none() {
                 continue;
             }
+            let waiting = p.wait > 0;
+            p.wait = p.wait.saturating_sub(1);
             p.gain += (p.target - p.gain) * self.glide;
             let gain = p.gain * p.velocity;
             let speed = p.speed * p.note;
@@ -859,7 +872,7 @@ impl Samplers {
                     }
                 }
             }
-            if let Some(s) = p.sample.as_ref().filter(|_| p.playing) {
+            if let Some(s) = p.sample.as_ref().filter(|_| p.playing && !waiting) {
                 let len = s.len() as f64;
                 if p.pos < 0.0 || p.pos >= len {
                     if p.looping() && len > 0.0 {

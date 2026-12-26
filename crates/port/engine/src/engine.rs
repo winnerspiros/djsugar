@@ -3963,7 +3963,8 @@ impl Engine {
             (before, d.join_after.and_then(|k| self.decks[k].audio.clone()))
         });
         self.update_color_fx();
-        self.samplers.update();
+        let lanes = &self.lanes;
+        self.samplers.update_at(|c| lanes.pressed_at(c));
         {
             let (leader, _) = self.leading_beat();
             let source = pick_source(leader, link.map(|m| (m.tempo, m.beat)), self.samplers.studio_bpm());

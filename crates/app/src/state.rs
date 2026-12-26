@@ -4524,8 +4524,8 @@ impl State {
         let pulse = |at: f64| {
             let mut p = Points::new();
             p.push(at - 0.5, 0.0, Shape::Step);
-            p.push(at, 1.0, Shape::Step);
-            p.push(at + 0.25, 0.0, Shape::Step);
+            p.push(at, 1.0, Shape::Hold);
+            p.push(at + 0.25, 0.0, Shape::Hold);
             p
         };
         let sent =
