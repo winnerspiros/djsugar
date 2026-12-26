@@ -680,11 +680,13 @@ pub fn played(song: &str) {
     }
 }
 
-/// Flow's pick of a sample to play over `deck` in a mix to `next` `window` bars long; it is marked as used.
-pub fn pick(deck: &Deck, next: Option<&str>, window: f64, seed: u64) -> Option<(Pick, PathBuf)> {
+/// Flow's pick of a sample to play over `deck` in a mix to `next` `window` bars long, of use `how` when
+/// one fits; it is marked as used.
+pub fn pick(deck: &Deck, next: Option<&str>, window: f64, how: Use, seed: u64) -> Option<(Pick, PathBuf)> {
     let mut k = kept().lock().ok()?;
     let picks = candidates(&k.bank, deck, next, &k.set, window);
-    let p = k.learner.choose(picks, seed)?;
+    let of_use: Vec<_> = picks.iter().filter(|c| c.how == how).cloned().collect();
+    let p = k.learner.choose(if of_use.is_empty() { picks } else { of_use }, seed)?;
     let path = k.bank.path(&p.meta)?;
     k.bank.used(&p.meta.id);
     Some((p, path))
@@ -740,11 +742,6 @@ pub fn layer(p: &Pick, source: PathBuf, deck: usize) -> Layer {
         how: p.how,
         features: p.features,
     }
-}
-
-/// Flow's layer over `deck`, by its learnt weights; None when no kept sample fits well enough.
-pub fn pick_layer(deck: &Deck, d: usize, next: Option<&str>, window: f64, seed: u64) -> Option<Layer> {
-    pick(deck, next, window, seed).map(|(p, file)| layer(&p, file, d))
 }
 
 /// Stretched takes, a few at a time: they are made again whenever they are wanted.

@@ -4565,14 +4565,7 @@ impl State {
         let bend = 1.0 + f64::from(self.decks[live].rate) * self.settings.rate_range();
         let bpm = l.grid.map_or(0.0, |g| g.bpm * bend);
         let deck = capture::Deck { song: &song, bpm, key: l.key };
-        let picked = capture::kept().lock().ok().and_then(|mut k| {
-            let picks = capture::candidates(&k.bank, &deck, Some(&next), &k.set, window);
-            let of_use: Vec<_> = picks.iter().filter(|c| c.how == how).cloned().collect();
-            let p = k.learner.choose(if of_use.is_empty() { picks } else { of_use }, seed)?;
-            let path = k.bank.path(&p.meta)?;
-            k.bank.used(&p.meta.id);
-            Some((p, path))
-        });
+        let picked = capture::pick(&deck, Some(&next), window, how, seed);
         self.flow_sample = picked.map(|(c, file)| {
             let mut y = capture::layer(&c, file, on);
             (y.start, y.len) = (at, bars);
@@ -5389,7 +5382,7 @@ impl State {
             }
             if bar >= 0.0 {
                 self.flow_layer_acts(&mut run, bar);
-                self.flow_sample_step(&run, bar);
+                self.flow_sample_step(&mut run, bar);
             }
             run.at = bar;
             self.flow_remix = Some(run);
@@ -5417,7 +5410,7 @@ impl State {
         let to_mix = self.flow_plan.as_ref().map(|(.., p)| p.out_at - secs);
         let room = crate::flow::audience::state()[0];
         let x = crate::flow::remix::features(&a, secs, room, ago(self.flow_moved), ago(self.flow_touch), to_mix);
-        let mut seed = (self.flow_remix_bar as u64) ^ u64::from(self.decks[d].load_number).rotate_left(17) ^ 0x7e1;
+        let mut seed = (self.flow_remix_bar as u64) ^ self.decks[d].load_number.rotate_left(17) ^ 0x7e1;
         if !crate::flow::remix::now(&x, &mut seed) {
             return;
         }
@@ -5458,6 +5451,7 @@ impl State {
             lanes: 0,
             fx_slots: [None; 1 + crate::flow::compose::MAX_EXTRA],
             layers_fired: 0,
+            undo: crate::flow::fx::Undo::default(),
         };
         self.flow_sample_pick(d, d, &run.plan);
         run.at = -1.0;

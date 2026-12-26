@@ -499,7 +499,7 @@ impl Budget {
     /// on a fast core and narrowed on a slow one.
     pub fn adaptive() -> Self {
         let ns = SCORE_NS.load(std::sync::atomic::Ordering::Relaxed);
-        let evals = if ns == 0 { 240 } else { (PLAN_TIME.as_nanos() as u64 / ns).clamp(24, 4000) as usize };
+        let evals = (PLAN_TIME.as_nanos() as u64).checked_div(ns).map_or(240, |n| n.clamp(24, 4000) as usize);
         Self { evals, time: PLAN_TIME, width: (evals / 60).clamp(2, 12) }
     }
 

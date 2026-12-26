@@ -19,7 +19,7 @@ pub fn stretch(frames: &[[f32; 2]], rate: u32, speed: f64, semitones: f64) -> Ve
     let mut out = vec![0.0f32; 2 * n_out];
     s.process(&input, &mut out);
     let want = (frames.len() as f64 / speed).round() as usize;
-    out.chunks_exact(2).skip(lat_out).take(want).map(|c| [c[0], c[1]]).collect()
+    out.as_chunks::<2>().0.iter().skip(lat_out).take(want).copied().collect()
 }
 
 #[cfg(test)]

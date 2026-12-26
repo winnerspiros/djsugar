@@ -151,10 +151,6 @@ impl Sweep {
     pub const fn hold(v: f32) -> Self {
         Self { from: v, to: v, shape: Shape::Linear }
     }
-
-    pub fn moves(&self) -> bool {
-        (self.to - self.from).abs() > 1e-3
-    }
 }
 
 /// An effect played on one deck of a mix: loaded into a free slot of that deck's pad unit, its send and

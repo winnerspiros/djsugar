@@ -1302,7 +1302,7 @@ fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
             let uses = super::capture::Use::ALL;
             let how = uses[((next(seed) * uses.len() as f32) as usize).min(uses.len() - 1)];
             let at = bar_in(p, seed);
-            let bars = [1.0, 2.0, 4.0][((next(seed) * 3.0) as usize).min(2)].min(p.bars - at).max(1.0);
+            let bars = [1.0_f64, 2.0, 4.0][((next(seed) * 3.0) as usize).min(2)].min(p.bars - at).max(1.0);
             layer(side, Move::Sample { at, bars, how })
         }
         r if r < 0.86 => {

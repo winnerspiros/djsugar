@@ -95,7 +95,6 @@ pub struct Line {
 /// One song's lyric index.
 #[derive(Clone, Debug)]
 pub struct Index {
-    pub title: Box<str>,
     pub title_stems: Vec<Box<str>>,
     pub lang: Lang,
     pub lines: Vec<Line>,
@@ -579,7 +578,6 @@ impl Index {
         let title_stems =
             song.title.split_whitespace().map(norm).filter(|n| !stop(n)).map(|n| stem(&n).into()).collect();
         Index {
-            title: song.title.into(),
             title_stems,
             lang,
             lines,
@@ -944,6 +942,9 @@ pub fn lyric_actions(a: &Index, b: &Index, links: &[Link]) -> Vec<Action> {
         }
         let a_line = &a.lines[l.a.line];
         let b_line = &b.lines[l.b.line];
+        // The move's beat: its first word's, else its line's, else the link's start.
+        let first_word = l.a.words.and_then(|(i, _)| a_line.words.get(i)).and_then(|w| w.beat);
+        let on_beat = first_word.or(if l.a.words.is_none() { a_line.beat0 } else { None }).or(l.a.beat0);
         let make = |kind, a_from: f64, a_switch: f64, b_cue: f64, overlap: f64, conf: f32| Action {
             kind,
             link: n,
@@ -956,9 +957,6 @@ pub fn lyric_actions(a: &Index, b: &Index, links: &[Link]) -> Vec<Action> {
             tempo_ratio,
             conf,
         };
-        // The move's beat: its first word's, else its line's, else the link's start.
-        let first_word = l.a.words.and_then(|(i, _)| a_line.words.get(i)).and_then(|w| w.beat);
-        let on_beat = first_word.or(if l.a.words.is_none() { a_line.beat0 } else { None }).or(l.a.beat0);
         // Rare shared words make a word move surer; a weak link alone makes every move less so.
         let evidence = (0.6 + 0.4 * l.score) * (0.85 + 0.15 * l.rarity);
         let b_bar = b.bar_start(l.b.t0);
