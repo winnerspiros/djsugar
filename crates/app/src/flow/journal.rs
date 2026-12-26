@@ -77,6 +77,16 @@ pub fn outcome(o: &super::Outcome) {
     }
 }
 
+/// An in-song move (see [`super::perform`]) on the song keyed `song`: its family, the bars an edit adds (less
+/// when negative), the moment's features and, when it ends, whether it played out.
+pub fn perform(family: &str, song: &str, bars: i64, x: &[f32], good: Option<bool>) {
+    let x: Vec<f32> = x.iter().map(|v| (v * 100.0).round() / 100.0).collect();
+    write(
+        serde_json::json!({"e": "perform", "t": now(), "f": family, "a": tag(song), "bars": bars, "x": x, "good": good})
+            .to_string(),
+    );
+}
+
 /// Appends a line to today's file off the caller's thread, then keeps the journal under [`LIMIT`].
 fn write(line: String) {
     if cfg!(test) {

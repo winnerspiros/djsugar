@@ -87,6 +87,29 @@ stems heard, tempo bend, key shift and the loop. Steps are smoothstep ramps (a q
 evaluates it every UI tick from the next song's position and sends only what changed; the engine smooths EQ and
 filter changes per block. A Quick mix asked for by a tap or skip stays the short crossfade.
 
+## Performing inside a song
+
+With one song playing alone and no mix under way, Flow weighs a move once a phrase: on a section's start or 8
+bars on from it (real downbeats from the grid), never more often. Doing nothing is the default and keeps whatever
+chance the moves leave. `flow::perform` offers only the moves the phrase allows:
+
+- **Edits** on the same deck, bar on bar: extend an intro, build or break by its last 8 bars; play a chorus or
+  drop again; skip a later verse to the next chorus or drop; rewind the first drop. Both ends sit on phrase lines
+  of the grid and 8 bars clear of the planned mix-out and the song's end, so the set's plan holds; a backward edit
+  is the engine's own loop from the landing to the line, a skip a phase-kept seek. The log notes the bars an edit
+  adds to the wait for the mix.
+- **Stem moments** (with stems): a 4-bar breakdown (drums and bass out, back on the one) in a full groove; a
+  4-bar sing-along (all but the voice out) on a sung chorus.
+- Otherwise a **remix moment** (`flow::remix`, `brain::remix`): one or two layers, one in Greek, pop and the
+  hypnotic styles.
+
+Each family's chance is a logistic score over the moment (section, bar energy and voice, room, minutes since
+Flow's last move and the listener's last touch, a mix near, stems, an edit's energy seam) plus genre log-odds
+from `odj/flow-research/in-song.md` (rewinds in dancehall, jungle, DnB, Greek; sing-alongs in Greek and pop;
+loops in techno and amapiano). The listener's hands, a pause, a seek, another song or a mix call a move off;
+played out or called off, it is judged, the weights saved to `flow_perform.tsv`, and a `perform` line goes to
+the journal for training.
+
 ## The chip
 
 While Flow is on, the chip's label waves a letter at a time (1.75 pt, 1.2 s) through a soft rainbow, the wave mark

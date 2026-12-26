@@ -13,6 +13,7 @@ pub mod lanes;
 pub mod meta;
 pub mod pads;
 pub mod perceive;
+pub mod perform;
 pub mod remix;
 pub mod sequence;
 pub mod sound;

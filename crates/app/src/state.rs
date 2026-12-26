@@ -2127,6 +2127,7 @@ pub struct State {
     flow_touch: Option<std::time::Instant>,
     flow_moved: Option<std::time::Instant>,
     flow_remix_bar: i64,
+    flow_perform: Option<crate::flow::perform::Run>,
     /// The stem the deck menu's capture cuts from.
     pub capture_stem: crate::flow::capture::Stem,
     flow: Option<crate::flow::Run>,
@@ -2505,6 +2506,7 @@ impl State {
             flow_touch: None,
             flow_moved: None,
             flow_remix_bar: i64::MIN,
+            flow_perform: None,
             capture_stem: crate::flow::capture::Stem::Mix,
             flow: None,
             flow_last: None,
@@ -5372,10 +5374,116 @@ impl State {
         }
     }
 
+    /// Weighs the in-song moves that fit the phrase line `at` on deck `d` against doing nothing and starts the one
+    /// drawn, if any: a backward edit is the engine's own loop from its landing to `at`, so it wraps bar on bar.
+    fn flow_perform_start(
+        &mut self,
+        d: usize,
+        a: &crate::flow::Aura,
+        at: f64,
+        base: &[f32; crate::flow::remix::NF],
+        out_at: Option<f64>,
+        seed: &mut u64,
+    ) -> bool {
+        use crate::flow::perform;
+        if self.decks[d].loop_range.is_some() {
+            return false;
+        }
+        let downs = &self.decks[d].downs;
+        let offered: Vec<_> = perform::FAMILIES
+            .into_iter()
+            .filter_map(|f| {
+                let edit = if f.edits() { perform::edit(f, a, downs, at, out_at) } else { None };
+                (edit.is_some() || perform::stem_fits(f, a, at))
+                    .then(|| (f, edit, perform::features(base, a, at, edit.map_or(0.0, |e| e.seam))))
+            })
+            .collect();
+        let drawn: Vec<_> = offered.iter().map(|o| (o.0, o.2)).collect();
+        let Some(f) = perform::choose(&drawn, a.genre.as_deref(), seed) else { return false };
+        let Some(&(_, edit, x)) = offered.iter().find(|o| o.0 == f) else { return false };
+        let Some(l) = &self.decks[d].loaded else { return false };
+        let rate = f64::from(l.rate.max(1));
+        let song = format!("{}\u{1f}{}", l.entry.artist, l.entry.title);
+        if let Some(e) = edit.filter(|e| e.bars > 0) {
+            self.send(Command::Loop(d, Some((e.to * rate, e.at * rate))));
+        }
+        // The plan's mix-out is a place in the song, kept clear of the edit: only the wait for it changes.
+        let bars = edit.map_or(0, |e| e.bars);
+        crate::log::note(&format!("flow: perform {} at {at:.1}s, {bars:+} bars to the mix-out", f.name()));
+        crate::flow::journal::perform(f.name(), &song, bars, &x, None);
+        let ends = if f.edits() { at } else { at + 4.0 * a.bar };
+        let secs = self.telemetry.decks[d].position / rate;
+        let load = self.decks[d].load_number;
+        self.flow_perform =
+            Some(perform::Run { deck: d, load, family: f, edit, at, ends, begun: false, last: secs, x });
+        self.flow_moved = Some(crate::clock::now());
+        true
+    }
+
+    /// Runs the in-song move under way a tick; the listener's hands, a pause, another song or a mix call it off.
+    /// True while one runs, so no remix moment starts over it.
+    fn flow_perform_step(&mut self) -> bool {
+        let Some(mut run) = self.flow_perform else { return false };
+        let d = run.deck;
+        let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+        let secs = self.telemetry.decks[d].position / rate;
+        let touched = self.flow_touch.is_some_and(|t| crate::clock::elapsed(t).as_secs_f64() < 0.5);
+        let gone = self.decks[d].load_number != run.load || !self.telemetry.decks[d].playing;
+        let wrapped = secs < run.last - 1.0;
+        let off = touched || gone || self.flow.is_some() || (wrapped && run.edit.is_none_or(|e| e.bars < 0));
+        let mut done = false;
+        match run.edit {
+            Some(e) if e.bars > 0 => done = wrapped,
+            Some(e) if secs >= e.at && !off => {
+                self.send(Command::Seek(d, (e.to + secs - e.at) * rate));
+                done = true;
+            }
+            Some(_) => {}
+            None if secs >= run.ends => done = true,
+            None if secs >= run.at && !run.begun => {
+                let keep: &[usize] = if run.family == crate::flow::perform::Family::Singalong { &[3] } else { &[2, 3] };
+                for i in (0..4).filter(|i| !keep.contains(i)) {
+                    self.send(Command::StemLevel(d, i, 0.0));
+                }
+                run.begun = true;
+            }
+            None => {}
+        }
+        if !(off || done) {
+            run.last = secs;
+            self.flow_perform = Some(run);
+            return true;
+        }
+        if run.edit.is_some_and(|e| e.bars > 0) {
+            self.send(Command::Loop(d, self.decks[d].loop_range));
+        }
+        if run.begun {
+            for i in 0..4 {
+                self.send(Command::StemLevel(d, i, 1.0));
+            }
+        }
+        let good = done && !off;
+        crate::log::note(&format!(
+            "flow: perform {} {}",
+            run.family.name(),
+            if good { "played" } else { "called off" }
+        ));
+        let song = self.decks[d].loaded.as_ref().map(|l| format!("{}\u{1f}{}", l.entry.artist, l.entry.title));
+        let bars = run.edit.map_or(0, |e| e.bars);
+        crate::flow::journal::perform(run.family.name(), &song.unwrap_or_default(), bars, &run.x, Some(good));
+        crate::flow::perform::judge(good);
+        self.flow_perform = None;
+        self.flow_moved = Some(crate::clock::now());
+        false
+    }
+
     /// A remix moment: with no mix under way and one song playing alone, asks once a bar whether to play a short
     /// program over it (a learned chance, no schedule), runs it on the song's own grid and calls it off when the
     /// listener touches the decks, seeks, pauses or a mix begins.
     fn flow_remix_step(&mut self) {
+        if self.flow_perform_step() {
+            return;
+        }
         if let Some(mut run) = self.flow_remix {
             let d = run.from;
             let bar = self.flow_bar(&run, self.telemetry.decks[d].position);
@@ -5437,6 +5545,9 @@ impl State {
         let room = crate::flow::audience::state()[0];
         let x = crate::flow::remix::features(&a, secs, room, ago(self.flow_moved), ago(self.flow_touch), to_mix);
         let mut seed = (self.flow_remix_bar as u64) ^ self.decks[d].load_number.rotate_left(17) ^ 0x7e1;
+        if self.flow_perform_start(d, &a, at, &x, to_mix.map(|t| t + secs), &mut seed) {
+            return;
+        }
         if !crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) {
             return;
         }
