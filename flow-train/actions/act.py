@@ -370,11 +370,12 @@ def reverb_param(T, rt60):
 
 def stretch_render(fsim, cfg, sm_, slug, k, ta, tb, curves):
     """The stem as the layer plays it over mix seconds ta..tb, through flow_sim with constant curves (an effect
-    on throughout). None where the layer is not on one segment."""
+    on throughout), over the one segment that covers most of it (None under a second)."""
     segs = sm_.get(k) or sm_["_any"]
-    seg = next((x for x in segs if x[1] <= ta + 0.02 and tb - 0.02 <= x[1] + x[2]), None)
-    if seg is None:
+    seg = max(segs, key=lambda x: min(tb, x[1] + x[2]) - max(ta, x[1]), default=None)
+    if seg is None or min(tb, seg[1] + seg[2]) - max(ta, seg[1]) < 1.0:
         return None
+    ta, tb = max(ta, seg[1]), min(tb, seg[1] + seg[2])
     pos = seg[0] + (ta - seg[1]) * seg[3]
     f = audio(os.path.join(cfg["orig_stems"], slug), k)
     if pos < 0 or not f:
@@ -747,9 +748,11 @@ def decode(cfg):
                     c += 1
         # gater vs crossfader cuts: the deck's level against its fitted model at 6 ms (an FFT frame is longer than
         # a 1/4-beat gate's half period), the other songs' placed envelopes taken out
-        lvl = deck_fine_level(s)
-        DECKLVL[s] = lvl
         bfr = grid.per * D2.FFPS
+        clv = deck_cut_level(s, int(2 * bfr))
+        lvl = deck_fine_level(s)
+        lvl = np.where(np.isnan(lvl), clv, lvl) if len(clv) == len(lvl) else lvl  # where the fit says little
+        DECKLVL[s] = lvl
         done_until = -1
         step = int(bfr)
         for a_ in range(0, len(lvl) - 2 * step, step // 2):
@@ -778,7 +781,6 @@ def decode(cfg):
                  "depth_db": round(amp, 1), "until": round(t0 + e_ / D2.FFPS, 2)},
                  float(np.clip(amp / 20, 0.05, 0.95)), ("Length", "meta"), beats=round((e_ - a_) / bfr, 1))
             done_until = e_
-        clv = deck_cut_level(s, int(2 * bfr))
         DUMP[f"cut_{s}"] = clv
         for (ca, cb, ncut, periodic, depth) in D2.cuts(clv, int(bfr), cfg.get("cut_depth_db", 12.0)):
             if periodic or depth > 60 or any(x["type"] == "gate" and x["deck"] == deck and
@@ -1064,8 +1066,9 @@ def decode(cfg):
                                                             smap[sl]["_any"])]
 
     def emit_stop(sl, k, fa, rate, on, kind, gain):
-        if any(a_["type"] in ("brake", "backspin") and a_["deck"] == sl and abs(a_["t_mix"] - t0 - fa / FPS) < 3
-               for a_ in acts):
+        if any(a_["deck"] == sl and ((a_["type"] in ("brake", "backspin") and abs(a_["t_mix"] - t0 - fa / FPS) < 3) or
+               (a_["type"] in ("hotcue_jump", "loop", "loop_roll") and abs(a_["t_mix"] - t0 - fa / FPS - 1.0) < 2 * grid.per))
+               for a_ in acts):  # a jump or loop seam is not a stop
             return
         moving = np.flatnonzero((np.abs(rate) > 0.35) & on)
         stop = (fa + (moving[-1] if len(moving) else len(rate) - 1)) / FPS
@@ -1090,16 +1093,15 @@ def decode(cfg):
                 continue
             rate, sim, nom, on = rr
             kind, gain = D2.classify_rate(rate, sim, nom, bfr, on)
-            if kind != "scratch":
-                fa2, fb2 = max(0, bu["a"] - int(1.0 * FPS)), min(nfr, bu["a"] + int(2.5 * FPS))
-                r2 = region_rate(sl, k, fa2, fb2, extend_map=True)
-                if r2 is not None:
-                    kind2, gain2 = D2.classify_rate(r2[0], r2[1], r2[2], bfr, r2[3])
-                    DUMP[f"rate_{sl}_{k}_{fa2}"] = np.stack([r2[0], r2[1], r2[2], r2[3].astype(float)])
-                    if kind2 in ("brake", "backspin"):
-                        emit_stop(sl, k, fa2, r2[0], r2[3], kind2, gain2)
-                        bu["explained_by"] = "scratch"
-                        break
+            fa2, fb2 = max(0, bu["a"] - int(1.0 * FPS)), min(nfr, bu["a"] + int(2.5 * FPS))
+            r2 = region_rate(sl, k, fa2, fb2, extend_map=True)  # a stop seen whole wins over a scratch
+            if r2 is not None:
+                kind2, gain2 = D2.classify_rate(r2[0], r2[1], r2[2], bfr, r2[3])
+                DUMP[f"rate_{sl}_{k}_{fa2}"] = np.stack([r2[0], r2[1], r2[2], r2[3].astype(float)])
+                if kind2 in ("brake", "backspin"):
+                    emit_stop(sl, k, fa2, r2[0], r2[3], kind2, gain2)
+                    bu["explained_by"] = "scratch"
+                    break
             if kind == "scratch":
                 pts = [(fa / FPS + i / FPS, float(rate[i])) for i in range(0, len(rate), 2)]
                 emit(fa / FPS, sl, "scratch", "control:[ChannelN],scratch2",
@@ -1115,10 +1117,10 @@ def decode(cfg):
         if sl in J:  # and where the deck falls silent inside its map (a stop the layer decoder kept playing)
             F = np.nan_to_num(J[sl][1], nan=-120.0)
             hi = np.nanpercentile(J[sl][1], 80) if np.isfinite(J[sl][1]).any() else 0.0
-            ends += [edges[c + 1] for c in range(2, ncell - 4) if F[c - 2:c + 1].min() > hi - 10 and
-                     F[c + 1:c + 5].max() < hi - 20]
+            ends += [edges[c + 1] for c in range(2, ncell - 2) if F[c - 2:c + 1].min() > hi - 10 and
+                     F[c + 1:c + 3].max() < hi - 20]
         for end in sorted(ends):
-            if end > n_sec - 1.0:
+            if end > n_sec - 0.3:
                 continue
             k = max((k for k in mix if (sl, k) in LFP), default=None,
                     key=lambda k: LFP[(sl, k)][:, max(0, int((end - 2) * FPS)):int(end * FPS)].sum())

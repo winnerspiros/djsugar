@@ -174,16 +174,16 @@ def classify_rate(rate, sim, nom, beat_frames, on=None):
     neg_runs = [n for n in _runs(rate < 0) if n >= 2]
     neg_frac = float(np.mean(sm < 0))
     T = len(rate)
+    head, tail3 = sm[:max(2, T // 4)], sm[-max(2, T // 3):]
+    if stopped and neg_frac < 0.25 and np.median(head) >= 0.85 and np.median(tail3) <= 0.6:
+        return "brake", gain  # slowing down into silence (before scratch: the blips of a stop are not flips)
     if len(neg_runs) >= 2 or (neg_runs and np.abs(np.diff(sm)).mean() > 0.25 and neg_frac < 0.6):
         return "scratch", gain
     if neg_frac > 0.4 and np.median(rate[sm < 0]) <= -0.9 and len(neg_runs) <= 1:
         return "backspin", gain
-    head, tail = sm[:max(2, T // 4)], sm[-max(2, T // 4):]
+    tail = sm[-max(2, T // 4):]
     if neg_frac < 0.15 and np.median(head) >= 0.85 and np.median(tail) <= 0.35:
         return "brake", gain
-    tail3 = sm[-max(2, T // 3):]
-    if stopped and neg_frac < 0.25 and np.median(head) >= 0.85 and np.median(tail3) <= 0.6:
-        return "brake", gain  # slowing down into silence
     return None, gain
 
 
