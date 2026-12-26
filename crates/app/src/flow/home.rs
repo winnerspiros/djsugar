@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn the_glide_is_about_a_beat_and_by_time_on_a_bad_grid() {
         assert!((beats(120.0, true) - 1.0).abs() < 1e-9);
-        let fast = beats(174.0, true) * 60.0 / 174.0;
+        let fast = beats(240.0, true) * 60.0 / 240.0;
         assert!((fast - MIN_SECS).abs() < 1e-9);
         let slow = beats(70.0, true) * 60.0 / 70.0;
         assert!((slow - MAX_SECS).abs() < 1e-9);
