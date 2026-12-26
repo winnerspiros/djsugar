@@ -239,6 +239,8 @@ struct Playing {
     hits: usize,
     side: bool,
     value: f64,
+    /// Whether the last run left `value` on its step's target.
+    settled: bool,
 }
 
 impl Playing {
@@ -284,7 +286,50 @@ impl Playing {
         // Moves at most a whole swing per shortest ramp, so steps never click.
         let most = (q.on - q.off).abs() * ((end - now) / ramp).min(1.0);
         self.value += (target - self.value).clamp(-most, most);
+        self.settled = self.value == target;
         Some(self.value)
+    }
+
+    /// The first frame after the last run at which its value may move: its next step, its step's let-go
+    /// or its end; `now` if it is still ramping to a step's value.
+    fn next_change(&self, now: f64, frame: &dyn Fn(f64) -> f64) -> f64 {
+        let q = self.pulse;
+        let (next, t, len) = match self.step {
+            None => (0, 0.0, q.first()),
+            Some(i) => (i + 1, self.t + self.len, q.after(self.len)),
+        };
+        let mut change = frame(self.origin + self.end);
+        if next < q.count() {
+            change = change.min(frame(self.origin + t + q.late(next, len)));
+        }
+        if let Some(i) = self.step {
+            if !self.settled {
+                return now;
+            }
+            if !q.toggle {
+                change = change.min(frame(self.origin + self.t + q.late(i, self.len) + q.held(self.len)));
+            }
+        }
+        change
+    }
+}
+
+/// The first frame from `now` at which a lane on `pts` may move: `now` while it ramps or glides.
+fn quiet_until(pts: &[Timed], now: f64, ramp: f64) -> f64 {
+    let i = pts.iter().rposition(|p| p.frame <= now).unwrap_or(0);
+    if now < pts[0].frame {
+        return pts[0].frame;
+    }
+    // Past its last point the next run ends it.
+    let Some(b) = pts.get(i + 1) else { return now };
+    let a = pts[i];
+    if a.value == b.value {
+        return b.frame;
+    }
+    match b.shape {
+        Shape::Hold => b.frame - ramp,
+        Shape::Step if now >= a.frame + ramp => b.frame,
+        _ => now,
     }
 }
 
@@ -388,6 +433,7 @@ impl Lanes {
                 hits,
                 side,
                 value: q.off,
+                settled: false,
             }
         });
         let written = control.version();
@@ -407,6 +453,48 @@ impl Lanes {
             Some(c) => self.lanes.retain(|l| l.control.key() != c.key()),
             None => self.lanes.clear(),
         }
+    }
+
+    /// Frames from now for which no lane's value moves, so the mix may render them in one block: every lane
+    /// written its value at the last run's end holds it until then. `at` is as for [`Lanes::run`].
+    pub(crate) fn quiet(&self, at: impl Fn(usize, f64) -> Option<f64>) -> f64 {
+        if !self.rx.is_empty() {
+            return 0.0;
+        }
+        let now = self.now;
+        let mut until = f64::INFINITY;
+        for l in &self.lanes {
+            let ramp = if l.push { 0.0 } else { self.ramp };
+            let mut pts = l.pts;
+            if let Some(k) = l.follow {
+                for j in 0..l.len - 1 {
+                    if let Some(f) = at(k, l.beats[j]) {
+                        pts[j + 1].frame = (now + f).max(pts[j].frame + ramp);
+                    }
+                }
+            }
+            // A hand on the control: the next run lets the lane go.
+            if l.control.version() != l.written {
+                return 0.0;
+            }
+            let mut change = match &l.pulse {
+                Some(p) if p.step.is_some() => f64::INFINITY,
+                _ => quiet_until(&pts[..l.len], now, ramp),
+            };
+            if let Some(p) = &l.pulse {
+                let (follow, lin) = (l.follow, p.lin);
+                let frame = |b: f64| match follow.and_then(|k| at(k, b)) {
+                    Some(f) => now + f,
+                    None => lin.0 + b * lin.1,
+                };
+                change = change.min(p.next_change(now, &frame));
+            }
+            until = until.min(change);
+            if until <= now {
+                return 0.0;
+            }
+        }
+        (until - now).max(0.0)
     }
 
     /// Writes every lane's value at the end of the next `frames`; `at` gives, for a followed deck and a beat on its

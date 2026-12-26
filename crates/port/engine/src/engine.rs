@@ -2749,6 +2749,15 @@ impl Engine {
         });
     }
 
+    /// Frames from now in which no lane moves its control.
+    fn lanes_quiet(&self) -> f64 {
+        let (decks, sr) = (&self.decks, self.sample_rate);
+        self.lanes.quiet(|k, b| {
+            let d = decks.get(k)?;
+            Some((d.track.as_ref()?.seconds_at(b) - d.lane_seconds()) / d.speed().abs().max(1e-3) * sr)
+        })
+    }
+
     fn apply_commands(&mut self) {
         while let Ok(cmd) = self.commands.pop() {
             match cmd {
@@ -3906,10 +3915,19 @@ impl Engine {
         let start = Instant::now();
         let channels = channels.max(1);
         self.lanes.buffer_frames = out.len() / channels;
-        // While a lane runs, short sub-blocks so its curve lands within a ms.
-        let step = if self.lanes.active() { crate::automation::SUB_BLOCK * channels } else { out.len().max(1) };
-        for part in out.chunks_mut(step) {
-            self.render(part, channels);
+        // While a lane moves, short sub-blocks so its curve lands within a ms; while every lane holds its value
+        // (a chop between its edges, a hold between points), the rest renders in one block as with no lanes.
+        let frames = out.len() / channels;
+        let mut done = 0;
+        while done < frames {
+            let mut n = frames - done;
+            if self.lanes.active() {
+                let quiet = self.lanes_quiet();
+                let sub = crate::automation::SUB_BLOCK;
+                n = n.min(if quiet >= sub as f64 { quiet as usize / sub * sub } else { sub });
+            }
+            self.render(&mut out[done * channels..(done + n) * channels], channels);
+            done += n;
         }
         self.split.total_ns += start.elapsed().as_nanos() as u64;
     }
