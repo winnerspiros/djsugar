@@ -35,9 +35,17 @@ pub enum Family {
     Lift,
     Scratch,
     VocalEcho,
+    /// Combos, one idea over one phrase: a riser, filter build and loop shrink ending on the drop; a breakdown
+    /// with an echo thrown on its last beat; a build with drums and bass out, back on the drop's one.
+    BuildArc,
+    BreakArc,
+    DropArc,
 }
 
-pub const FAMILIES: [Family; 14] = [
+pub const FAMILIES: [Family; 17] = [
+    Family::BuildArc,
+    Family::BreakArc,
+    Family::DropArc,
     Family::Extend,
     Family::Repeat,
     Family::Skip,
@@ -71,12 +79,30 @@ impl Family {
             Self::Lift => "lift",
             Self::Scratch => "scratch",
             Self::VocalEcho => "vocal_echo",
+            Self::BuildArc => "build_arc",
+            Self::BreakArc => "break_arc",
+            Self::DropArc => "drop_arc",
         }
     }
 
-    /// A stem moment: some stems out for 4 bars.
+    /// A stem moment, or a combo with one: some stems out for its bars.
     pub fn stems(self) -> bool {
-        matches!(self, Self::Breakdown | Self::Singalong | Self::Solo)
+        matches!(self, Self::Breakdown | Self::Singalong | Self::Solo | Self::BreakArc | Self::DropArc)
+    }
+
+    /// A combo: layers and maybe a stem moment serving one arc, chosen and judged as one move.
+    pub fn combo(self) -> bool {
+        matches!(self, Self::BuildArc | Self::BreakArc | Self::DropArc)
+    }
+
+    /// Needs a steady beat grid; a filter ride and an echo or wash accent play by time and stay safe without.
+    pub fn timed(self) -> bool {
+        !matches!(self, Self::Ride | Self::Accent)
+    }
+
+    /// Ends on the next drop's downbeat, its length the bars to it.
+    pub fn to_drop(self) -> bool {
+        matches!(self, Self::Riser | Self::BuildArc | Self::DropArc)
     }
 
     /// The stems kept in a stem moment (0 drums, 1 bass, 2 other, 3 vocals).
@@ -103,6 +129,11 @@ impl Family {
             Self::Lift => |l| matches!(l.mv, Move::Bend { .. }),
             Self::Scratch => |l| matches!(l.mv, Move::Act(_, super::Act::Scratch(_))),
             Self::VocalEcho => |l| fx(l, &[fx::Family::Delay, fx::Family::Stutter]) && l.words,
+            Self::BuildArc | Self::DropArc => |l| {
+                fx(l, &[fx::Family::Noise, fx::Family::Pitch, fx::Family::Stutter, fx::Family::Swirl])
+                    || matches!(l.mv, Move::Loop(_))
+            },
+            Self::BreakArc => |l| fx(l, &[fx::Family::Delay, fx::Family::Wash]) && !l.words,
             _ => return None,
         };
         Some(w)
@@ -110,6 +141,11 @@ impl Family {
 
     fn index(self) -> usize {
         FAMILIES.iter().position(|f| *f == self).unwrap_or(0)
+    }
+
+    /// Layers a moment of this family may stack: combos one more than a single move, since they are one idea.
+    pub fn most(self, genre: Option<&str>) -> usize {
+        super::remix::most_layers(genre) + usize::from(self.combo())
     }
 
     /// A jump on the song's own deck, rather than a stem moment.
@@ -185,6 +221,11 @@ pub fn genre_odds(genre: Option<&str>, f: Family) -> f32 {
         Family::VocalEcho if open || sound => 1.0,
         Family::VocalEcho if greek || pop => -0.5,
         Family::VocalEcho => 0.0,
+        Family::BuildArc | Family::DropArc | Family::BreakArc if greek || pop => -1.5,
+        Family::BuildArc | Family::DropArc if open || sound => 0.8,
+        Family::BreakArc if open || piano => 0.5,
+        Family::BuildArc if hypnotic => 0.0,
+        Family::BuildArc | Family::DropArc | Family::BreakArc => -0.7,
     }
 }
 
@@ -281,6 +322,9 @@ pub fn fits(f: Family, a: &Aura, at: f64) -> bool {
         Family::Lift => is(&[Chorus]) && vocal > 0.3,
         Family::Scratch => is(&[Breakdown, Intro, Build]) || energy < 0.4,
         Family::VocalEcho => vocal > 0.5,
+        Family::BuildArc => soon && drop_in.is_some(),
+        Family::DropArc => a.stems && soon && drop_in.is_some() && energy > 0.3,
+        Family::BreakArc => a.stems && is(&[Chorus, Drop, Verse]) && energy > 0.5,
         _ => false,
     }
 }
@@ -314,6 +358,13 @@ pub struct Run {
     pub x: [f32; NX],
     /// When a rewind's spinback began.
     pub spun: Option<std::time::Instant>,
+    /// The stem part of a combo, judged with its layers rather than on its own.
+    pub part: bool,
+}
+
+/// Layers safe on an unsteady grid: filter, echo and wash, which play by time, not the beat.
+pub fn calm(l: &Layer) -> bool {
+    matches!(l.mv, Move::Fx(m) if matches!(m.info().family, fx::Family::Swirl | fx::Family::Delay | fx::Family::Wash))
 }
 
 /// Seconds a rewind spins back before the drop plays again.
@@ -567,6 +618,8 @@ mod tests {
         let (s, downs) = song(&[(0.0, Intro), (16.0, Build), (22.0, Drop)]);
         assert_eq!(riser_bars(&s, &downs, 32.0), Some(6.0));
         assert_eq!(riser_bars(&s, &downs, 40.0), None);
+        assert!(FAMILIES.iter().filter(|f| f.combo()).all(|f| f.wants().is_some()));
+        assert!(!Family::Ride.timed() && Family::DropArc.timed() && Family::DropArc.to_drop());
         assert!(FAMILIES.iter().all(|f| f.edits() || f.stems() || f.wants().is_some()));
     }
 }

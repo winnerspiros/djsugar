@@ -107,6 +107,17 @@ chance the moves leave. `flow::perform` offers only the moves the phrase allows:
 - Otherwise a free **remix moment** (`flow::remix`, `brain::remix`): one or two layers, one in Greek, pop and the
   hypnotic styles.
 
+**Combos** are one idea over one phrase, drawn and judged as one move with one learned weight: a build arc
+(riser, filter build, loop shrink, all ending on the drop's downbeat), a break arc (drums and bass out for the
+phrase, an echo or wash thrown on its last beat), a drop arc (drums and bass out through the build, back on the
+drop's one, with the riser layers over it). A combo may stack one layer more than a single move; any other
+stacking keeps the remix brain's cost per layer. On a grid under 0.6 confidence only time-based moves play:
+filter rides and echo or wash accents, no edits, stems or beat-timed layers.
+
+Every move hands back what it touched: a remix moment played out returns filter, EQ, stems, loop, tempo, key
+and lanes to the song's own on its next beat (at once when called off); a stem moment's stems come back on the
+phrase line; an edit's loop is let go.
+
 A rewind spins the song back (the engine's spinback, 0.6 s) and plays the drop again from its start. The critic
 hears a drawn edit's seam (`critic::edit`), or the stem mix a stem moment makes, summed from the stems by their
 gains over a clip around it (`critic::stem_moment`), against the same clip played straight, on a worker of its

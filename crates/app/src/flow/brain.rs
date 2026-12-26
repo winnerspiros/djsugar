@@ -1403,9 +1403,9 @@ fn own_words(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
     words(Move::Fx(fx::FxMove { at, beats: 4.0, next: false, ..f }))
 }
 
-/// A short program over the song playing on its own, from `at` seconds (a downbeat): no base mix, only
-/// layers on its deck, composed and scored as a transition's are. None when nothing scores above playing on.
-/// `want` limits its layers to one kind (an in-song move's), `bars` sets its length (a riser's, to a drop).
+/// A short program over the song alone from `at` (a downbeat): layers only, scored as a transition's; None
+/// when nothing beats playing on. `want` limits its layers to one kind, `bars` sets its length (to a drop),
+/// `most` how many layers it may stack (a combo's).
 pub fn remix(
     a: &Aura,
     at: f64,
@@ -1413,6 +1413,7 @@ pub fn remix(
     seed: u64,
     want: Option<fn(&compose::Layer) -> bool>,
     bars: Option<f64>,
+    most: Option<usize>,
 ) -> Option<Plan> {
     let mut seed = seed;
     let ctx = Ctx { last: None, at: None, lyric: &[], known };
@@ -1462,7 +1463,7 @@ pub fn remix(
     let found =
         compose::search(&[(0.0, base)], &br.counts, |p, s| propose(&menu, p, s), score, Budget::adaptive(), &mut seed);
     let base_score = score(&base);
-    let most = super::remix::most_layers(a.genre.as_deref());
+    let most = most.unwrap_or_else(|| super::remix::most_layers(a.genre.as_deref()));
     found
         .into_iter()
         .find(|(s, p)| {
