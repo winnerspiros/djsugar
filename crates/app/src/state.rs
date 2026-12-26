@@ -4279,14 +4279,16 @@ impl State {
         let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
         let deck = &self.decks[d];
         let mut aura = aura_from(l, &deck.downs, deck.grid_fit, self.telemetry.decks[d].stems > 0, genre);
-        if self.decks[d].downs_guessed {
+        // The engine's measured share of beats on the grid already says how surely it is the beat: guessed bars
+        // or a doubled tempo still beat-match, so only an unmeasured grid is trusted less for them.
+        let measured = deck.grid_fit.is_finite() && deck.grid_fit > 0.0;
+        if self.decks[d].downs_guessed && !measured {
             aura.confidence *= 0.8;
         }
-        // A grid at double or half the catalogue's tempo (TIDAL, Deezer) puts its bars in the wrong places: it is
-        // trusted less, so the mix leans on what needs no beat.
         let catalogue = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.meta.as_ref());
         if let Some(k) = catalogue.and_then(|m| crate::flow::perceive::octave_against(aura.bpm, m.bpm))
             && aura.grid
+            && !measured
             && k != 1.0
         {
             aura.confidence *= 0.5;
