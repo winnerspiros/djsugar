@@ -30,6 +30,16 @@ pub enum Family {
 }
 
 impl Family {
+    /// The decoder's move types this family stands for (none: one the data has no rate for).
+    pub fn move_types(self) -> &'static [&'static str] {
+        match self {
+            Self::Wash => &["reverb"],
+            Self::Delay => &["echo"],
+            Self::Swirl => &["filter"],
+            _ => &[],
+        }
+    }
+
     pub const ALL: [Self; 10] = [
         Self::Wash,
         Self::Swirl,
@@ -542,6 +552,21 @@ fn placed(f: Family, kind: Kind, bars: f64, seed: &mut u64) -> (bool, f64, f64) 
 
 /// An effect move for a plan, any listed effect, its curves drawn around the manifest's defaults; sends
 /// mostly 25-40 % (cookbook.md), a synced time knob on 1/2 to 1 beat mostly, set as the engine's switch.
+/// An effect as [`sample_fx`] draws it, its family picked by the move prior's rates lifted by the types already
+/// `moving`.
+pub fn sample_fx_like(kind: Kind, bars: f64, moving: &[&str], seed: &mut u64) -> FxMove {
+    let families: Vec<&[&str]> = Family::ALL.iter().map(|f| f.move_types()).collect();
+    let want = Family::ALL[super::move_prior::get().pick(&families, moving, next(seed))];
+    let mut f = sample_fx(kind, bars, seed);
+    for _ in 0..TABLE.len() * 2 {
+        if f.info().family == want {
+            break;
+        }
+        f = sample_fx(kind, bars, seed);
+    }
+    f
+}
+
 pub fn sample_fx(kind: Kind, bars: f64, seed: &mut u64) -> FxMove {
     let effect = ((next(seed) * TABLE.len() as f32) as usize).min(TABLE.len() - 1);
     let i = &TABLE[effect];

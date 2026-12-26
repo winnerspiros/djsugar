@@ -1,0 +1,69 @@
+{
+ "version": 1,
+ "source": "DJ Norita TrR1cND 10 min decoded at confidence >= 0.5 (232 moves); 129 Greek seams; djmix 586 mixes",
+ "minutes": 10.0,
+ "actions_per_min": 41.1,
+ "per_min": {
+  "fader": 12.5,
+  "stem_mute": 5.4,
+  "reverb": 1.6,
+  "eq": 1.1,
+  "rate": 1.0,
+  "filter": 0.6,
+  "beatjump": 0.3,
+  "loop": 0.3,
+  "hotcue_jump": 0.2,
+  "eq_kill": 0.1,
+  "echo": 0.1
+ },
+ "stem_mute": {
+  "drums": 0.037,
+  "bass": 0.463,
+  "other": 0.037,
+  "vocals": 0.463
+ },
+ "at_once": {
+  "1": 263,
+  "2": 48,
+  "3": 10,
+  "4": 3,
+  "5": 2
+ },
+ "pair": {
+  "echo.fader": 1.69,
+  "eq.fader": 0.46,
+  "eq.stem_mute": 0.37,
+  "eq_kill.fader": 1.69,
+  "fader.filter": 0.84,
+  "fader.rate": 0.42,
+  "fader.reverb": 0.11,
+  "fader.stem_mute": 0.17
+ },
+ "vocal_tail": 0.31,
+ "sections": {
+  "set": {
+   "fader": 0.539,
+   "stem_mute": 0.233,
+   "reverb": 0.069,
+   "eq": 0.047,
+   "rate": 0.043,
+   "filter": 0.026,
+   "beatjump": 0.013,
+   "loop": 0.013,
+   "hotcue_jump": 0.009,
+   "eq_kill": 0.004,
+   "echo": 0.004
+  },
+  "seam": {
+   "stem_drop": 0.016,
+   "acapella": 0.0,
+   "filter": 0.907,
+   "loop": 0.078,
+   "teaser": 0.062,
+   "tail": 0.372,
+   "bass_swap_split": 0.008
+  }
+ },
+ "loops_per_min": 0.301,
+ "innovation": 0.1
+}

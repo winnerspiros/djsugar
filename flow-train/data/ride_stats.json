@@ -1,0 +1,24 @@
+{
+ "djmix": {
+  "mixes": 586,
+  "transitions": 8094,
+  "transitions_per_min_median": 0.16269940364804458,
+  "overlap_beats_median": 334.5,
+  "overlap_beats_p90": 1385.0,
+  "loop_or_edit_per_min_median": 0.300506537649702,
+  "loop_or_edit_per_min_p90": 0.5199126669790436,
+  "key_change_share": 0.5482467718114408
+ },
+ "raveform": {
+  "mixes": 4851,
+  "transitions_per_min_median": 0.19546868058640604,
+  "overlap_s_median": 32.01,
+  "share_of_time_two_decks": 0.10428254109284761
+ },
+ "farm": {
+  "transitions": 139,
+  "overlap_bars_median": 25.395038018123042,
+  "bass_swap_share": 0.7338129496402878,
+  "keylock_share": 0.460431654676259
+ }
+}

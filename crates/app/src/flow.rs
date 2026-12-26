@@ -16,6 +16,7 @@ mod imitate;
 pub mod journal;
 pub mod lanes;
 pub mod meta;
+pub mod move_prior;
 pub mod pads;
 pub mod perceive;
 pub mod perform;

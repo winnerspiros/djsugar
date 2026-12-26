@@ -130,6 +130,21 @@ impl Kind {
         KINDS.iter().position(|&k| k == self).unwrap_or(0)
     }
 
+    /// The decoder's move types this kind stands for (none: one the data has no rate for).
+    fn move_types(self) -> &'static [&'static str] {
+        match self {
+            Kind::EqRide => &["eq"],
+            Kind::BassKill => &["eq_kill"],
+            Kind::FilterRise => &["filter"],
+            Kind::DrumMute | Kind::VocalAlone => &["stem_mute"],
+            Kind::FaderCut => &["fader"],
+            Kind::Roll => &["loop"],
+            Kind::EchoThrow => &["echo"],
+            Kind::Wash => &["reverb"],
+            Kind::Chop | Kind::Scratch => &[],
+        }
+    }
+
     fn stems(self) -> bool {
         matches!(self, Kind::DrumMute | Kind::VocalAlone | Kind::Chop)
     }
@@ -206,10 +221,51 @@ impl Prior {
         p
     }
 
-    /// The owner's prior file in the app's folder if there is one, else the default.
+    /// The owner's prior file in the app's folder if there is one, else the default under the move prior.
     pub fn load() -> Prior {
         let own = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("flow_ride_prior.txt")).ok());
-        Prior::parse(own.as_deref().unwrap_or(DEFAULT_PRIOR))
+        match own {
+            Some(t) => Prior::parse(&t),
+            None => Prior::parse(DEFAULT_PRIOR).with_moves(super::move_prior::get()),
+        }
+    }
+
+    /// This prior with the move prior's numbers where it has them: how busy (actions a minute, controls at once),
+    /// each kind's weight by the rates of the decoder's types it stands for (shared out as [`MovePrior::odds`],
+    /// kinds it never shows splitting the innovation share) and the pairings it measures.
+    pub fn with_moves(mut self, m: &super::move_prior::MovePrior) -> Prior {
+        if m.actions_per_min > 0.0 {
+            self.moves_per_min = m.actions_per_min;
+        }
+        if let (Some(mean), Some(most)) = (m.at_once_mean(), m.at_once_most()) {
+            self.lanes_at_once = mean;
+            self.lanes_most = most;
+        }
+        let types: Vec<&[&str]> = KINDS.iter().map(|k| k.move_types()).collect();
+        if types.iter().any(|t| m.rate(t) > 0.0) {
+            let odds = m.odds(&types, &[]);
+            // A stem kind takes the share of her mutes on its stem.
+            let stem = |k: Kind| match k {
+                Kind::DrumMute => m.stem_mute[0],
+                Kind::VocalAlone => m.stem_mute[1] + m.stem_mute[2] + m.stem_mute[0],
+                _ => 1.0,
+            };
+            let has = m.stem_mute.iter().sum::<f64>() > 0.0;
+            for (k, w) in KINDS.iter().zip(odds) {
+                self.weight[k.index()] = if has { w * stem(*k) } else { w };
+            }
+        }
+        for (i, a) in KINDS.iter().enumerate() {
+            for (j, b) in KINDS.iter().enumerate() {
+                let pairs = a.move_types().iter().flat_map(|x| b.move_types().iter().map(move |y| (*x, *y)));
+                let lifts: Vec<f64> = pairs.filter(|(x, y)| m.paired(x, y)).map(|(x, y)| m.lift(x, y)).collect();
+                if !lifts.is_empty() {
+                    self.pair[i][j] = lifts.iter().sum::<f64>() / lifts.len() as f64;
+                }
+            }
+        }
+        self.source = format!("{} (rates under {})", self.source, m.source);
+        self
     }
 }
 
@@ -614,6 +670,20 @@ mod tests {
                 assert!(lanes.iter().filter(|l| l.from <= t && t < l.to).count() <= prior.lanes_most);
             }
         }
+    }
+
+    #[test]
+    fn the_move_prior_sets_how_busy_and_what_kinds() {
+        let m = super::super::move_prior::MovePrior::parse(super::super::move_prior::DEFAULT);
+        let p = Prior::parse(DEFAULT_PRIOR).with_moves(&m);
+        assert!((p.moves_per_min - m.actions_per_min).abs() < 1e-9);
+        assert_eq!(p.lanes_most, 5);
+        assert!(p.lanes_at_once > 1.0 && p.lanes_at_once < 1.5);
+        let w = |k: Kind| p.weight[k.index()];
+        assert!(w(Kind::FaderCut) > w(Kind::EqRide) && w(Kind::EqRide) > w(Kind::EchoThrow));
+        assert!(w(Kind::Scratch) > 0.0 && w(Kind::Chop) > 0.0);
+        let total: f64 = KINDS.iter().map(|&k| w(k)).sum();
+        assert!(total > 0.0 && total <= 1.0 + 1e-9);
     }
 
     #[test]

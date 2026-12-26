@@ -1589,25 +1589,64 @@ fn bar_in(p: &Plan, seed: &mut u64) -> f64 {
     (f64::from(next(seed)) * p.bars).floor()
 }
 
-/// A layer drawn around the priors for a program, any move there is: an effect (most often), a pattern (trades
-/// too), a scratch, a station scene, a pad part, a captured sample, a loop shrink or grow, a tempo or key bend,
-/// a brake or spinback, or a move placed on a lyric action's word.
+/// A layer drawn around the priors for a program, any move there is: an effect (on a vocal tail as often as
+/// the prior throws them there), a pattern (trades too), a scratch, a station scene, a pad part, a captured
+/// sample, a loop shrink or grow, a tempo or key bend, a brake or spinback, or a live hand. Which one by the move
+/// prior's rates, lifted by the moves already in the program; moves it has no rate for share its innovation.
 fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
+    #[derive(Clone, Copy)]
+    enum Pick {
+        Fx,
+        Pattern,
+        Scratch,
+        Station,
+        Pad,
+        Sample,
+        Loop,
+        Bend,
+        Stop,
+        Live,
+    }
     let a = m.a;
-    let r = next(seed);
+    let prior = super::move_prior::get();
+    let live = compose::live_types(p.stems);
+    let mut options: Vec<(Pick, &[&str])> = vec![
+        (Pick::Fx, &["reverb", "echo", "filter"][..]),
+        (Pick::Pattern, &["eq"][..]),
+        (Pick::Scratch, &[][..]),
+        (Pick::Station, &[][..]),
+        (Pick::Pad, &[][..]),
+        (Pick::Loop, &["loop"][..]),
+        (Pick::Live, live.as_slice()),
+    ];
+    if m.samples {
+        options.push((Pick::Sample, &[][..]));
+    }
+    if !m.remix {
+        options.push((Pick::Bend, &["rate"][..]));
+        options.push((Pick::Stop, &[][..]));
+    }
+    let moving: Vec<&str> = p.layers.iter().flatten().filter_map(compose::move_type).collect();
+    let types: Vec<&[&str]> = options.iter().map(|o| o.1).collect();
+    let pick = options[prior.pick(&types, &moving, next(seed))].0;
     let side = if m.remix { 0 } else { u8::from(next(seed) < 0.3) };
     let layer = |side: u8, mv: Move| Some(Layer { side, mv, words: false });
-    match r {
-        r if r < 0.3 => {
-            let mut f = fx::sample_fx(p.kind, p.bars, seed);
+    match pick {
+        Pick::Fx => {
+            if next(seed) < prior.vocal_tail as f32
+                && let Some(l) = lyric_layer(m, p, seed)
+            {
+                return Some(l);
+            }
+            let mut f = fx::sample_fx_like(p.kind, p.bars, &moving, seed);
             f.next &= !m.remix;
             layer(u8::from(f.next), Move::Fx(f))
         }
-        r if r < 0.5 => {
+        Pick::Pattern => {
             let q = fx::sample_pattern(p.bars, p.stems, &fx::stabs(a.key.map(|k| k.tonic)), seed);
             (!(m.remix && q.target.trades())).then_some(Layer { side, mv: Move::Pattern(q), words: false })
         }
-        r if r < 0.58 => {
+        Pick::Scratch => {
             let tech = ((next(seed) * techniques::NAMES.len() as f32) as usize).min(techniques::NAMES.len() - 1);
             let beats = techniques::by_name(techniques::NAMES[tech], 0.5, 0.5, 2, 2)?.beats();
             if !(0.5..=8.0).contains(&beats) {
@@ -1620,25 +1659,25 @@ fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
             }
             layer(side, Move::Act(at, Act::Scratch(Scratch { tech: tech as u8, from: ScratchFrom::Here, beats })))
         }
-        r if r < 0.65 => layer(0, Move::Station(fx::sample_station(p.kind, p.bars, seed))),
-        r if r < 0.72 => {
+        Pick::Station => layer(0, Move::Station(fx::sample_station(p.kind, p.bars, seed))),
+        Pick::Pad => {
             let c = m.parts.get(((next(seed) * m.parts.len() as f32) as usize).min(m.parts.len().max(1) - 1))?;
             let at = bar_in(p, seed);
             let bars = (c.bars as f64).min(p.bars - at).max(1.0);
             layer(0, Move::Pad { at, bars, part: c.kind, seed: u64::from(next(seed).to_bits()) })
         }
-        r if r < 0.79 && m.samples => {
+        Pick::Sample => {
             let uses = super::capture::Use::ALL;
             let how = uses[((next(seed) * uses.len() as f32) as usize).min(uses.len() - 1)];
             let at = bar_in(p, seed);
             let bars = [1.0_f64, 2.0, 4.0][((next(seed) * 3.0) as usize).min(2)].min(p.bars - at).max(1.0);
             layer(side, Move::Sample { at, bars, how })
         }
-        r if r < 0.86 => {
+        Pick::Loop => {
             let l = fx::LoopMove { next: side == 1, ..loop_layer(a, m.b, p, seed) };
             layer(side, Move::Loop(l))
         }
-        r if r < 0.91 && !m.remix => {
+        Pick::Bend => {
             let at = bar_in(p, seed);
             let bars = (2.0 + (next(seed) * 6.0).floor() as f64).min(p.bars - at).max(1.0);
             // Near normal around the learned scales, cut at the safety caps.
@@ -1648,13 +1687,12 @@ fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
             let shift = if side == 1 { (z(seed) * m.bend[1]).round().clamp(-cap, cap) as i8 } else { 0 };
             layer(side, Move::Bend { at, bars, rate, shift })
         }
-        r if r < 0.94 && !m.remix => {
+        Pick::Stop => {
             let secs = 0.5 + next(seed) * 1.5;
             let act = if next(seed) < 0.5 { Act::Brake(secs) } else { Act::Spin(secs) };
             layer(0, Move::Act((p.bars - 1.0).max(0.0), act))
         }
-        r if r < 0.97 => Some(compose::sample_live(p, side, seed)),
-        _ => lyric_layer(m, p, seed),
+        Pick::Live => Some(compose::sample_live(p, side, &moving, seed)),
     }
 }
 

@@ -346,17 +346,67 @@ pub fn bends(p: &Plan, bar: f64) -> ([f64; 2], i8) {
     (rate, shift)
 }
 
+/// The live hands [`sample_live`] draws, each with the decoder's move types it stands for (none: a move the data
+/// has no rate for); the last three need stems.
+const LIVE: [&[&str]; 12] =
+    [&["fader"], &["eq_kill"], &[], &[], &[], &[], &[], &["beatjump"], &["hotcue_jump"], &["stem_mute"], &[], &[]];
+
+fn live_hands(stems: bool) -> &'static [&'static [&'static str]] {
+    if stems { &LIVE } else { &LIVE[..9] }
+}
+
+/// The measured move types a live hand may be, with stems or without.
+pub fn live_types(stems: bool) -> Vec<&'static str> {
+    live_hands(stems).iter().flat_map(|t| t.iter().copied()).collect()
+}
+
+/// The decoder's move type a layer stands for, where it has one.
+pub fn move_type(l: &Layer) -> Option<&'static str> {
+    let first = |t: &'static [&'static str]| t.first().copied();
+    match l.mv {
+        Move::Fx(f) => first(f.info().family.move_types()),
+        Move::Pattern(q) => match q.target {
+            Target::Fader => Some("fader"),
+            Target::Eq(_) => Some("eq"),
+            Target::Stem(_) => Some("stem_mute"),
+            _ => None,
+        },
+        Move::Loop(_) => Some("loop"),
+        Move::Bend { .. } => Some("rate"),
+        Move::Fader { .. } => Some("fader"),
+        Move::Live { hand, .. } => first(LIVE[hand_index(hand)]),
+        _ => None,
+    }
+}
+
+fn hand_index(h: Hand) -> usize {
+    match h {
+        Hand::Kill(_) => 1,
+        Hand::Roll(_) => 2,
+        Hand::Censor => 3,
+        Hand::SlipJump(_) => 4,
+        Hand::Nudge(_) => 5,
+        Hand::Edit(_) => 6,
+        Hand::Jump(_) => 7,
+        Hand::Cue(_) => 8,
+        Hand::Mute(_) => 9,
+        Hand::Solo(_) => 10,
+        Hand::StemFx(_) => 11,
+    }
+}
+
 /// A live hand drawn for a program on `side`: the upfader ridden or cut, an EQ kill, a stem muted, soloed or
 /// sent (with stems), a roll of a straight, triplet or dotted size, a censor, a slip jump, a jog nudge, a loop
-/// edit, a beat jump or a hot cue.
-pub fn sample_live(p: &Plan, side: u8, seed: &mut u64) -> Layer {
+/// edit, a beat jump or a hot cue; which one by the move prior's rates lifted by the types already `moving`.
+pub fn sample_live(p: &Plan, side: u8, moving: &[&str], seed: &mut u64) -> Layer {
     let pick = |seed: &mut u64, n: usize| ((super::next(seed) * n as f32) as usize).min(n - 1);
     let at = (f64::from(super::next(seed)) * p.bars).floor();
     let left = (p.bars - at).max(0.25);
     let hand = |bars: f64, hand: Hand| Move::Live { at, bars: bars.min(left), hand };
     let beats = |seed: &mut u64| [0.25, 0.5, 1.0][pick(seed, 3)];
-    let stem = pick(seed, 4) as u8;
-    let mv = match pick(seed, if p.stems { 12 } else { 9 }) {
+    let prior = super::move_prior::get();
+    let stem = prior.mute_stem(super::next(seed));
+    let mv = match prior.pick(live_hands(p.stems), moving, super::next(seed)) {
         0 if side == 1 => {
             Move::Fader { at: 0.0, bars: [2.0_f64, 4.0, 8.0][pick(seed, 3)].min(p.bars), from: 0.0, to: 1.0 }
         }
@@ -1024,7 +1074,7 @@ mod tests {
         for stems in [false, true] {
             let p = Plan { stems, ..plan() };
             for n in 0..400 {
-                let l = sample_live(&p, (n % 2) as u8, &mut seed);
+                let l = sample_live(&p, (n % 2) as u8, &[], &mut seed);
                 assert!(fits(&with(&p, l).unwrap()), "{l:?}");
             }
         }
