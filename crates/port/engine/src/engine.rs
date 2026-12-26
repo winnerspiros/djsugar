@@ -2313,6 +2313,8 @@ struct Leader {
     /// Its beats count bars (beat 0 is bar 1), so followers land on the
     /// same beat of the bar.
     bars: bool,
+    /// Beats its bars repeat in: bars of ours start on their multiples.
+    quantum: f64,
 }
 
 /// How far `target` is ahead of `beat` within a bar of four: -2..2.
@@ -2327,12 +2329,12 @@ fn bar_error(target: f64, beat: f64) -> f64 {
 
 /// As [`bar_error`], with `beat` counted in the bars of `grid` (heard or guessed, any length): the leader's beat
 /// of its bar of four against this deck's beat of its own bar, wrapped to the nearer way round.
-fn bar_error_on(grid: &crate::beats::BeatGrid, target: f64, beat: f64) -> f64 {
+fn bar_error_on(grid: &crate::beats::BeatGrid, target: f64, beat: f64, quantum: f64) -> f64 {
     let (start, len) = grid.bar_of(beat);
     if grid.bar_beats().is_empty() || len <= 0.0 {
         return bar_error(target, beat);
     }
-    let e = (target.rem_euclid(4.0) - (beat - start)).rem_euclid(len);
+    let e = (target.rem_euclid(quantum.max(len)) - (beat - start)).rem_euclid(len);
     if e >= len * 0.5 {
         e - len
     } else {
@@ -3368,6 +3370,7 @@ impl Engine {
                         id: Arc::as_ptr(&theirs) as usize,
                         deck: Some(o),
                         bars: false,
+                        quantum: 4.0,
                     })
                 }),
             };
@@ -3441,7 +3444,7 @@ impl Engine {
                 // at the very start of the track). With a leader that counts bars (Link, a
                 // started clock), on the same beat of the bar: two beats at most away.
                 let behind = if leader.bars && d.sync_ratio == 1.0 {
-                    bar_error_on(&mine.grid, target + d.phase_offset, beat)
+                    bar_error_on(&mine.grid, target + d.phase_offset, beat, leader.quantum)
                 } else {
                     behind
                 };
@@ -3651,7 +3654,9 @@ impl Engine {
         let off_beat = phase_error(beat, m.beat).abs() > LINK_PHASE_TOLERANCE;
         let align = changed || m.just_enabled || off_beat;
         if align || (tempo - m.tempo).abs() > 1e-6 {
-            self.link.lead(tempo, align.then_some(beat));
+            // Counted from its bar's first beat, so the session's bars start on ours.
+            let in_bar = beat - track.grid.bar_of(beat).0;
+            self.link.lead(tempo, align.then_some(in_bar));
         }
     }
 
@@ -3690,6 +3695,7 @@ impl Engine {
                 id: usize::MAX,
                 deck: None,
                 bars: true,
+                quantum: m.quantum,
             }),
             LeaderSource::Clock => {
                 let r = self.clock_in.read()?;
@@ -3705,6 +3711,7 @@ impl Engine {
                     id: usize::MAX - 1,
                     deck: None,
                     bars: r.running,
+                    quantum: 4.0,
                 })
             }
         }
@@ -3935,6 +3942,12 @@ impl Engine {
         for d in &mut self.decks {
             d.change_rate_range();
         }
+        let own = self.link_master.and_then(|k| {
+            let d = &self.decks[k];
+            d.track.as_ref().map(|t| t.grid.bar_of(t.beat_at(d.seconds())).1)
+        });
+        let leading = LeaderSource::from_value(self.leader_source.get()) != LeaderSource::Link;
+        self.link.set_bar(own.unwrap_or(crate::link::QUANTUM), leading);
         let link = self.link.begin(frames, self.sample_rate);
         self.sync(link);
         let mut moved = [Move::None; NUM_DECKS];
@@ -6505,7 +6518,7 @@ mod tests {
         reg.get("[Master]", "sync_leader_source").unwrap().set(1.0);
         // Link off: nothing outside to follow, so the decks lead as usual.
         assert!(engine.external_leader(LeaderSource::Link, None).is_none());
-        let m = Moment { tempo: 140.0, beat: 9.5, just_enabled: false };
+        let m = Moment { tempo: 140.0, beat: 9.5, just_enabled: false, quantum: 4.0 };
         let l = engine.external_leader(LeaderSource::Link, Some(m)).unwrap();
         assert_eq!((l.bpm, l.beat, l.bars, l.deck), (140.0, 9.5, true, None));
         assert!(engine.external_leader(LeaderSource::Deck, Some(m)).is_none());

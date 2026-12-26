@@ -45,6 +45,31 @@ pub(crate) struct Moment {
     pub(crate) beat: f64,
     /// Link was turned on this buffer.
     pub(crate) just_enabled: bool,
+    /// Beats the session's phase is kept in: a common multiple of its bars and ours.
+    pub(crate) quantum: f64,
+}
+
+/// The longest common bar Link phase is kept in; past it, the session's own quantum alone.
+const MAX_COMMON: f64 = 64.0;
+
+/// The beats `session` bars and `own` bars both start on, `session` when they share none short enough.
+pub(crate) fn common_quantum(session: f64, own: f64) -> f64 {
+    let (a, b) = (session.round().max(1.0) as u64, own.round().max(1.0) as u64);
+    if (session - a as f64).abs() > 1e-6 || (own - b as f64).abs() > 1e-6 {
+        return session;
+    }
+    let gcd = |mut x: u64, mut y: u64| {
+        while y != 0 {
+            (x, y) = (y, x % y);
+        }
+        x
+    };
+    let lcm = (a / gcd(a, b) * b) as f64;
+    if lcm <= MAX_COMMON {
+        lcm
+    } else {
+        session
+    }
 }
 
 /// The audio thread's side of Link.
@@ -57,6 +82,9 @@ pub(crate) struct Link {
     /// Host time this buffer is heard, in microseconds.
     pub(crate) heard_at: i64,
     was_enabled: bool,
+    /// Beats in our leading deck's bar, and whether we lead the session.
+    own: f64,
+    leading: bool,
     pub(crate) c: LinkControls,
 }
 
@@ -69,6 +97,8 @@ impl Link {
             frames: 0,
             heard_at: 0,
             was_enabled: false,
+            own: QUANTUM,
+            leading: false,
             c: LinkControls::create(reg),
         }
     }
@@ -76,6 +106,15 @@ impl Link {
     /// The Link instance, for `watch`.
     pub(crate) fn handle(&self) -> Arc<LinkSession> {
         self.link.clone()
+    }
+
+    /// Our bars, `beats` long; leading, the session is kept in them (the quantum set to them).
+    pub(crate) fn set_bar(&mut self, beats: f64, leading: bool) {
+        self.own = if beats.is_finite() && beats >= 1.0 { beats } else { QUANTUM };
+        self.leading = leading;
+        if leading && (self.c.quantum.get() - self.own).abs() > 1e-9 {
+            self.c.quantum.set(self.own);
+        }
     }
 
     /// Reads the session at the start of a buffer of `frames` frames at
@@ -96,11 +135,17 @@ impl Link {
         self.link.capture_audio_session_state(&mut self.state);
         let tempo = self.state.tempo();
         self.c.bpm.set(tempo);
-        Some(Moment { tempo, beat: self.state.beat_at_time(self.heard_at, self.quantum()), just_enabled })
+        let quantum = self.quantum();
+        Some(Moment { tempo, beat: self.state.beat_at_time(self.heard_at, quantum), just_enabled, quantum })
     }
 
     fn quantum(&self) -> f64 {
-        self.c.quantum.get().max(1.0)
+        let session = self.c.quantum.get().max(1.0);
+        if self.leading {
+            self.own
+        } else {
+            common_quantum(session, self.own)
+        }
     }
 
     /// Sets the session's tempo to `bpm` as this buffer is heard and, with
@@ -159,6 +204,15 @@ pub(crate) fn phase_error(deck_beat: f64, link_beat: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bars_meet_on_common_multiples() {
+        assert_eq!(common_quantum(4.0, 4.0), 4.0);
+        assert_eq!(common_quantum(4.0, 3.0), 12.0);
+        assert_eq!(common_quantum(4.0, 7.0), 28.0);
+        assert_eq!(common_quantum(16.0, 9.0), 16.0);
+        assert_eq!(common_quantum(4.0, 2.5), 4.0);
+    }
+
     #[test]
     fn link_off_wakes_twice_a_second_not_ten() {
         let per_second = |on| 1000 / super::link_watch_after(on).as_millis();
