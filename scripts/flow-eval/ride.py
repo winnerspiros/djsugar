@@ -20,7 +20,9 @@ n = int(sys.argv[3]) if len(sys.argv) > 3 else 3
 prefix = sys.argv[4] if len(sys.argv) > 4 else "ride"
 allev = [json.loads(line) for line in open(os.path.join(out, "plans.jsonl"))]
 ev = [e for e in allev if e.get("event") == "ride"]
-notes = open(os.path.join(out, "notes.txt"), errors="replace").read() if os.path.exists(os.path.join(out, "notes.txt")) else ""
+# Flow's notes: notes.txt, else the set's own log.
+logs = [os.path.join(out, f) for f in ("notes.txt", "djsugar.log") if os.path.exists(os.path.join(out, f))]
+notes = open(logs[0], errors="replace").read() if logs else ""
 kinds = collections.Counter()
 for m in re.finditer(r"flow: ride bars \S+: \d+ lanes, \S+ moves a minute, \S+ at once \(([^)]*)\)", notes):
     kinds.update(m.group(1).split())
