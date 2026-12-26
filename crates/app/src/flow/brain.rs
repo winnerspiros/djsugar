@@ -665,9 +665,9 @@ fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
     if apart && !matches!(p.kind, Kind::Fade | Kind::EchoOut) && !p.kind.cut() {
         return false;
     }
-    // Apart, two beats heard together drift off each other within a bar: with both grids heard, a real cut on
-    // B's downbeat (or A's echo) takes over, never a fade that lets B creep in under A off its beat.
-    if apart && p.kind == Kind::Fade && !unheard(a, b) {
+    // Apart, two beats heard together drift off each other within a bar: with both grids, however unsure, a
+    // real cut on B's downbeat (or A's echo) takes over, never a fade that lets B creep in under A off its beat.
+    if apart && p.kind == Kind::Fade && a.grid && b.grid {
         return false;
     }
     if apart && p.rate != [0.0; 2] {

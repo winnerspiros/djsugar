@@ -1147,6 +1147,12 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.fade = (t * std::f64::consts::FRAC_PI_2).sin().powi(2) as f32;
             m.eq[0][0] = 1.0 - lows;
             m.eq[1][0] = lows;
+            if p.stems {
+                // Apart tempos too: A's voice goes out on the echo, B's drums lead and its rest follows the tail.
+                m.stems[0][3] = 1.0 - ramp(bar, 0.0, e);
+                let rest = ramp(bar, e, n);
+                m.stems[1] = [1.0, lows, rest, rest];
+            }
         }
     }
     // B's fader opens where it is heard, not on a tail of it too quiet to be (see [`heard_from`]).
