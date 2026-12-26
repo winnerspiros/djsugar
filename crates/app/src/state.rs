@@ -4082,11 +4082,16 @@ impl State {
                 .path()
                 .and_then(|p| std::fs::read(p).ok())
                 .and_then(|b| sugar_decode::bytes(b, entry.extension()).ok());
-            // Its words timed online or by ear, by the hub's own path for the song lined up next.
-            if let Some(p) = entry.path() {
+            // Its words timed online or by ear, by the hub's own path for the song lined up next, then read back
+            // (from the lyric store beside it) for the one-word chops.
+            let lyrics = entry.path().map(|p| {
                 let secs = t.as_ref().map_or(0.0, |t| t.frames.len() as f64 / f64::from(t.rate.max(1)));
                 crate::lyrics::ahead(p, &entry.artist, &entry.title, secs);
-            }
+                let kept = std::fs::read_to_string(p.with_extension("lrc")).unwrap_or_default();
+                let checked = kept.lines().take(20).any(|x| x.trim() == djsugar_engine::word_timing::CHECKED);
+                (crate::lyrics::find(p, &entry.artist, &entry.title, secs, ears.0), checked)
+            });
+            let lyrics = lyrics.filter(|(ly, _)| ly.lines.iter().any(|x| x.start.is_some()));
             if let Some(t) = t {
                 let job = Job::Ahead(key.clone());
                 let l = analyse(&t, entry, true, &job, ears, &tx, false, None);
@@ -4097,13 +4102,25 @@ impl State {
                         bpm: g.bpm,
                         tonic: l.key,
                     };
-                    (song, st)
+                    let words = lyrics.as_ref().map(|(ly, checked)| {
+                        crate::flow::lyrics::Index::build(&crate::flow::lyrics::Song {
+                            title: &l.entry.title,
+                            artist: &l.entry.artist,
+                            lines: &ly.lines,
+                            checked: *checked,
+                            grid: l.grid,
+                            bars: Some((st.bar, st.first)),
+                            phrases: &l.phrases,
+                            vocal: None,
+                        })
+                    });
+                    (song, st, words)
                 });
                 let _ = tx.send((job, Some(l)));
                 // Its samples are cut after, so a tease or a callback has them ready: stems from their own bars.
-                if let Some((song, st)) = cut {
+                if let Some((song, st, words)) = cut {
                     let frames = std::sync::Arc::from(t.frames);
-                    let made = crate::flow::capture::capture_frames(&song, &st, frames, t.rate, None);
+                    let made = crate::flow::capture::capture_frames(&song, &st, frames, t.rate, words.as_ref());
                     crate::log::note(&format!("flow capture: {} samples ahead from {:?}", made.len(), song.title));
                 }
             }
