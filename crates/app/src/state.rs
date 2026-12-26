@@ -4958,11 +4958,9 @@ impl State {
                 |i| bar_time(od, i, ob / or),
             );
             let line = crate::flow::timing::bar_line(bar_index(ld, now, ab / lr), |i| bar_time(ld, i, ab / lr));
-            // At their own tempos the two grids agree only at one instant: it is where B is first heard (the
-            // drop of a cut, B's rise under an echo), not where its silent window starts. B's bar there lands on
-            // A's bar that many bars on, and B starts as far before it as its own bars take.
-            // B's bars to there on its grid, in A's seconds at the window's rates: counted on its heard downbeats
-            // and its own seconds, B landed 100 to 210 ms off A's beat.
+            // The two grids agree only where B is first heard (a cut's drop, B's rise under an echo): B's bar there
+            // lands on A's bar that many bars on. B's bars are counted in A's seconds at the window's rates (counted
+            // on B's own seconds it landed 100 to 210 ms off A's beat).
             let k = crate::flow::heard_from(&p);
             let ahead = k * b_bar;
             let a_from = bar_index(ld, line, ab / lr);
