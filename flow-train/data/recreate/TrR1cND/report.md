@@ -4,11 +4,11 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 
 ## Coverage
 
-- Stem energy explained (sum over 4 stems, magnitude-domain fit, clipped to the mix): **69.7%**
-- Per stem: vocals 68.4%, drums 51.7%, bass 77.8%, other 54.1%
-- Seconds with ≥50% explained: 67.2%
-- Songs at once (aligned): max **2**, mean 0.88; song+stem layers at once: max 8, mean 3.01
-- Shazam polls: 146 clips (mix every 7.5 s; vocals/other every 10 s; bass/drums every 20 s), 48 IDs, 44 throttled/timeouts
+- Stem energy explained (sum over 4 stems, magnitude-domain fit, clipped to the mix): **70.4%**
+- Per stem: vocals 70.3%, drums 52.1%, bass 78.2%, other 54.5%
+- Seconds with ≥50% explained: 68.0%
+- Distinct songs at once (versions/edits of one song grouped): max **2**, mean 0.91; recordings at once (an edit and its original both fitted count twice): max 3, mean 1.24; song+stem layers at once: max 12, mean 4.11
+- Shazam polls: 218 clips (mix every 7.5 s; vocals/other every 10 s; bass/drums every 20 s), 71 IDs, 64 throttled/timeouts
 
 ## Songs found (aligned layers)
 
@@ -17,27 +17,36 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 | Akon – Right Now (Na Na Na) [Radio Edit] | 0.990 | drums: 44:15.0–44:21.0; vocals: 44:15.0–44:21.0 |
 | Kid Cudi – Pursuit of Happiness (Steve Aoki Remix) [Extended] [feat. MGMT & Ratatat] | 1.050 | drums: 44:19.2–44:53.1, 45:01.0–45:19.1; other: 44:19.2–45:10.3, 45:10.3–45:18.6, 45:18.6–45:19.1; vocals: 44:19.2–44:22.4, 44:22.4–44:51.7, 44:51.7–44:52.6, 44:52.6–44:53.1, 45:02.8–45:06.6, 45:06.6–45:07.0, 45:19.1–45:22.8; bass: 44:48.9–45:04.7, 45:04.7–45:08.9 |
 | Gunna – fukumean | 1.080 | drums: 45:28.8–45:31.2, 45:31.2–45:33.0, 45:33.0–45:36.7, 45:36.7–45:40.0, 45:40.0–45:42.8, 45:42.8–45:45.6, 45:45.6–45:48.3, 45:48.3–45:51.1, 45:51.1–45:54.4, 45:54.4–45:57.6, 45:57.6–46:00.4, 46:00.4–46:03.2, 46:03.2–46:06.5, 46:06.5–46:09.2, 46:09.2–46:12.0, 46:12.0–46:14.8, 46:14.8–46:17.6, 46:17.6–46:20.4, 46:20.4–46:23.6, 46:23.6–46:26.4, 46:26.4–46:29.2, 46:29.2–46:32.0, 46:32.0–46:34.8; bass: 45:30.7–45:31.2, 45:31.2–45:32.1, 45:32.1–45:32.6, 45:32.6–45:33.9, 45:33.9–45:36.7, 45:36.7–45:39.5, 45:39.5–45:42.3, 45:42.3–45:46.0, 45:46.0–45:48.8, 45:48.8–45:50.2, 45:50.2–45:50.7, 45:59.0–46:01.8, 46:01.8–46:04.6, 46:04.6–46:07.4, 46:07.4–46:11.1, 46:11.1–46:13.9, 46:13.9–46:17.1, 46:17.1–46:19.9, 46:19.9–46:23.2, 46:23.2–46:26.0, 46:26.0–46:29.2, 46:29.2–46:31.5, 46:31.5–46:32.9; vocals: 45:33.0–45:35.3, 45:35.3–45:38.1, 45:38.1–45:40.9, 45:40.9–45:43.7, 45:43.7–45:46.9, 45:46.9–45:49.3, 45:49.3–45:52.5, 45:52.5–45:55.3, 45:55.3–45:58.1, 45:58.1–46:01.3, 46:01.3–46:04.1, 46:04.1–46:06.9, 46:06.9–46:09.7, 46:09.7–46:12.5, 46:12.5–46:15.3, 46:15.3–46:18.1, 46:18.1–46:21.3, 46:21.3–46:24.1, 46:24.1–46:26.9, 46:26.9–46:29.7, 46:29.7–46:32.0, 46:32.0–46:34.8; other: 45:34.9–45:37.2, 45:37.2–45:40.4, 45:40.4–45:43.2, 45:43.2–45:46.0, 45:46.0–45:49.3, 45:49.3–45:52.5, 45:52.5–45:55.8, 45:55.8–45:58.1, 45:58.1–46:00.9, 46:00.9–46:03.7, 46:03.7–46:06.9, 46:06.9–46:09.7, 46:09.7–46:12.5, 46:12.5–46:15.3, 46:15.3–46:18.1, 46:18.1–46:21.3, 46:21.3–46:24.1, 46:24.1–46:26.9, 46:26.9–46:29.7, 46:29.7–46:32.9 |
+| Seener – Fukumean | 1.020 | bass: 45:30.7–45:31.2, 45:31.2–45:32.6, 45:32.6–45:35.3, 45:35.3–45:44.2, 45:44.2–45:48.8, 45:48.8–45:50.2, 45:50.2–45:50.7, 45:59.0–46:06.9, 46:06.9–46:15.3, 46:15.3–46:24.6, 46:24.6–46:30.6, 46:30.6–46:31.1, 46:31.1–46:32.9; drums: 45:30.7–45:40.0, 45:40.0–45:47.9, 45:47.9–45:50.7, 45:59.0–46:06.5, 46:06.5–46:15.3, 46:15.3–46:23.6, 46:23.6–46:32.9, 46:32.9–46:40.8, 46:40.8–46:46.9; other: 45:36.7–45:40.4, 45:40.4–45:50.7, 45:59.0–46:06.5, 46:06.5–46:15.7, 46:15.7–46:23.6, 46:23.6–46:32.5, 46:32.5–46:34.8; vocals: 45:59.0–46:06.5, 46:06.5–46:15.3, 46:15.3–46:23.6, 46:23.6–46:32.5, 46:32.5–46:41.3, 46:41.3–46:46.9 |
 | Lil Yachty & Tierra Whack – T.D (feat. A$AP Rocky & Tyler, The Creator) | 1.080 | bass: 46:30.6–46:36.2, 46:36.2–47:02.7; drums: 46:30.6–47:06.4, 47:06.4–47:12.4, 47:12.4–47:12.9; other: 46:30.6–46:32.5, 46:32.5–47:12.9; vocals: 46:32.9–47:14.7 |
-| Dj PARZIVAL – Tokyo Drift | 1.110 | bass: 47:22.6–47:23.6, 47:23.6–47:24.0, 47:24.0–47:24.9, 47:24.9–47:26.3, 47:26.3–47:26.8 |
 | DaBaby – POP DAT THANG | 1.030 | bass: 49:14.5–49:17.3, 49:17.3–49:19.7, 49:19.7–49:21.5, 49:21.5–49:26.6, 49:38.7–49:39.2, 49:39.2–49:41.0, 49:41.0–49:43.3, 49:43.3–49:45.7, 49:45.7–49:51.7, 49:51.7–49:53.6, 49:53.6–49:55.4, 49:55.4–49:57.3, 49:57.3–49:59.6, 49:59.6–50:01.4, 50:01.4–50:03.3, 50:03.3–50:05.6, 50:05.6–50:22.8, 50:22.8–50:23.3, 50:23.3–50:24.7, 50:24.7–50:44.2; drums: 49:14.5–49:17.3, 49:17.3–49:19.7, 49:19.7–49:21.5, 49:21.5–49:26.6, 49:40.5–49:43.3, 49:43.3–49:45.7, 49:45.7–49:51.7, 49:51.7–49:53.6, 49:53.6–49:55.4, 49:55.4–49:57.3, 49:57.3–49:59.6, 49:59.6–50:01.4, 50:01.4–50:03.3, 50:03.3–50:05.6, 50:05.6–50:22.3, 50:22.3–50:22.8, 50:22.8–50:24.2, 50:32.6–50:47.9, 50:47.9–50:48.3; other: 49:28.5–49:37.3, 49:37.3–49:40.5, 49:42.4–49:45.7, 49:45.7–49:51.7, 49:51.7–49:53.6, 49:53.6–49:55.4, 49:55.4–49:57.3, 49:57.3–49:59.6, 49:59.6–50:01.4, 50:01.4–50:03.3, 50:03.3–50:05.6, 50:05.6–50:27.4, 50:27.4–50:44.2, 50:44.2–50:46.0, 50:46.0–50:46.5; vocals: 49:28.5–49:43.3, 49:43.3–49:45.7, 49:45.7–49:51.7, 49:51.7–49:53.6, 49:53.6–49:55.4, 49:55.4–49:57.3, 49:57.3–49:59.6, 49:59.6–50:01.4, 50:01.4–50:03.3, 50:03.3–50:05.6, 50:05.6–50:29.8, 50:29.8–50:48.3, 50:48.3–50:50.2 |
+| RicoTheGayRapper – Pop That Thang | 1.020 | bass: 49:38.7–49:57.7, 49:57.7–50:07.0, 50:07.0–50:15.8, 50:15.8–50:22.8, 50:22.8–50:30.2, 50:30.2–50:30.7, 50:30.7–50:33.0, 50:33.0–50:41.4, 50:41.4–50:44.2; drums: 49:40.5–49:41.0, 49:41.0–50:02.8, 50:02.8–50:16.3, 50:16.3–50:22.3, 50:22.3–50:24.2, 50:32.6–50:33.0, 50:33.0–50:34.4, 50:34.4–50:46.5; other: 49:42.4–49:59.1, 49:59.1–50:08.9, 50:08.9–50:17.2, 50:17.2–50:26.5, 50:26.5–50:35.8, 50:35.8–50:43.7, 50:43.7–50:46.5 |
 | Drake – Rich Baby Daddy (feat. Sexyy Red & SZA) | 0.990 | vocals: 50:46.5–50:51.6, 50:51.6–50:59.5, 50:59.5–51:04.1, 51:12.5–51:28.8, 51:28.8–51:40.4, 51:40.4–51:51.5, 51:51.5–52:03.1, 52:03.1–52:14.7, 52:14.7–52:25.9, 52:25.9–52:34.7, 52:34.7–52:35.2, 52:35.2–52:35.6, 52:35.6–52:36.1; drums: 50:48.3–50:51.6, 50:51.6–51:00.4, 51:12.5–51:13.0, 51:13.0–51:13.4, 51:13.4–51:32.9, 51:32.9–51:44.5, 51:44.5–51:56.2, 51:56.2–52:07.8, 52:07.8–52:18.9, 52:18.9–52:30.5, 52:30.5–52:36.1; bass: 50:58.6–51:04.1, 51:12.5–51:21.8, 51:21.8–51:32.9, 51:32.9–51:42.2, 51:42.2–51:55.2, 51:55.2–52:09.6, 52:09.6–52:21.2, 52:21.2–52:30.1; other: 51:14.3–51:24.1, 51:24.1–51:35.7, 51:35.7–51:45.5, 51:45.5–51:58.5, 51:58.5–52:10.1, 52:10.1–52:22.2, 52:22.2–52:32.4 |
+| DJ Boomin – Rich Baby Daddy | 1.050 | bass: 51:12.5–51:14.3, 51:14.3–51:14.8, 51:14.8–51:17.1, 51:17.1–51:18.5, 51:22.2–51:25.0, 51:25.0–51:27.4, 51:27.4–51:28.3, 51:44.1–51:45.9, 51:45.9–51:48.2, 51:50.1–51:53.8, 51:53.8–51:56.2, 51:56.2–51:56.6, 51:56.6–51:59.4, 51:59.4–52:01.7, 52:01.7–52:05.0, 52:05.0–52:07.8, 52:07.8–52:10.1, 52:10.1–52:12.9, 52:12.9–52:13.8, 52:13.8–52:16.6, 52:16.6–52:20.8, 52:20.8–52:22.2; drums: 51:12.5–51:13.9, 51:13.9–51:14.3, 51:14.3–51:14.8, 51:14.8–51:16.2, 51:16.7–51:19.5, 51:19.5–51:21.8, 51:21.8–51:24.6, 51:24.6–51:26.9, 51:26.9–51:29.2, 51:29.7–51:32.0, 51:32.0–51:34.8, 51:34.8–51:37.1, 51:37.1–51:39.9, 51:39.9–51:42.2, 51:42.2–51:44.5, 51:44.5–51:47.3, 51:47.3–51:50.1, 51:50.1–51:52.4, 51:54.8–51:57.5, 51:57.5–51:58.5, 52:10.1–52:12.9, 52:12.9–52:15.2, 52:15.2–52:18.0, 52:18.0–52:18.4, 52:20.3–52:23.1, 52:23.1–52:25.4, 52:25.4–52:28.2; vocals: 51:14.3–51:16.7, 51:16.7–51:19.5, 51:19.5–51:21.8, 51:22.7–51:25.0, 51:25.0–51:27.4, 51:27.4–51:28.8, 51:29.7–51:32.0, 51:32.0–51:34.8, 51:34.8–51:37.1, 51:37.1–51:39.9, 51:39.9–51:42.2, 51:42.2–51:45.0, 51:45.0–51:47.8, 51:47.8–51:50.6, 51:50.6–51:52.9, 51:52.9–51:55.2, 51:55.2–51:58.0, 51:58.0–52:00.8, 52:00.8–52:03.1, 52:03.1–52:05.9, 52:05.9–52:08.7, 52:08.7–52:11.0, 52:11.5–52:13.8, 52:13.8–52:16.1, 52:16.1–52:18.9, 52:18.9–52:21.2, 52:21.2–52:24.0, 52:24.0–52:26.3, 52:26.3–52:28.7, 52:29.1–52:31.9, 52:32.4–52:34.2; other: 51:14.8–51:19.9, 51:19.9–51:22.7, 51:22.7–51:25.5, 51:25.5–51:27.8, 51:27.8–51:30.6, 51:30.6–51:32.9, 51:32.9–51:35.7, 51:35.7–51:38.0, 51:38.0–51:40.8, 51:40.8–51:43.2, 51:43.6–51:46.9, 51:46.9–51:49.2, 51:49.2–51:52.0, 51:52.0–51:54.3, 51:54.3–51:57.1, 51:57.1–51:59.4, 51:59.4–52:02.2, 52:02.2–52:05.0, 52:05.0–52:07.8, 52:07.8–52:10.5, 52:10.5–52:13.3, 52:13.3–52:15.7, 52:15.7–52:18.4, 52:18.4–52:20.8, 52:20.8–52:23.6, 52:23.6–52:25.9, 52:25.9–52:28.7, 52:28.7–52:31.0, 52:31.0–52:32.4 |
 | JaySeaRich – Rich Baby Daddy Without Red | 1.050 | bass: 51:12.5–51:13.0, 51:13.0–51:13.4, 51:13.4–51:13.9, 51:13.9–51:14.3, 51:14.3–51:15.3, 51:15.3–51:18.5, 51:18.5–51:20.8, 51:20.8–51:21.3, 51:21.3–51:23.2, 51:23.2–51:26.0, 51:26.0–51:28.3, 51:30.1–51:32.9, 51:32.9–51:34.3, 51:42.2–51:45.0, 51:45.0–51:46.4, 51:48.2–51:50.1, 51:50.1–51:54.8, 51:54.8–51:56.2, 51:56.2–51:56.6, 51:56.6–51:59.4, 51:59.4–52:00.3, 52:02.2–52:05.0, 52:05.0–52:07.3, 52:07.3–52:08.7, 52:08.7–52:09.2, 52:09.2–52:09.6, 52:09.6–52:10.1; drums: 51:12.5–51:13.4, 51:13.4–51:14.3, 51:14.3–51:14.8, 51:14.8–51:15.3, 51:15.3–51:17.6, 51:17.6–51:19.9, 51:19.9–51:21.3, 51:21.3–51:23.2, 51:23.2–51:26.0, 51:26.0–51:27.4, 51:27.4–51:29.7, 51:29.7–51:32.0, 51:32.0–51:35.2, 51:35.2–51:38.0, 51:38.0–51:39.4, 51:39.4–51:41.8, 51:41.8–51:42.2, 51:44.1–51:46.4, 51:46.4–51:49.2, 51:49.2–51:52.0, 51:52.0–51:52.4, 51:54.3–51:57.1, 51:57.1–51:59.4, 51:59.4–52:02.2, 52:04.0–52:06.8, 52:06.8–52:08.2; vocals: 51:12.5–51:15.3, 51:15.3–51:18.1, 51:18.1–51:20.4, 51:20.4–51:21.3, 51:21.3–51:23.6, 51:23.6–51:26.4, 51:26.4–51:27.4, 51:27.4–51:30.1, 51:30.1–51:32.9, 51:32.9–51:35.2, 51:35.2–51:37.6, 51:37.6–51:39.4, 51:39.4–51:41.8, 51:41.8–51:44.5, 51:44.5–51:46.9, 51:46.9–51:49.2, 51:49.2–51:52.0, 51:52.0–51:54.8, 51:54.8–51:57.1, 51:57.1–51:59.4, 51:59.4–52:02.2, 52:02.2–52:04.5, 52:04.5–52:07.3, 52:07.3–52:10.1; other: 51:14.3–51:15.3, 51:15.3–51:17.1, 51:17.1–51:19.9, 51:19.9–51:21.3, 51:21.3–51:24.1, 51:24.1–51:26.9, 51:26.9–51:27.4, 51:27.4–51:29.7, 51:29.7–51:32.5, 51:32.5–51:34.8, 51:34.8–51:35.2, 51:35.2–51:37.6, 51:37.6–51:39.4, 51:39.4–51:41.8, 51:41.8–51:43.6, 51:43.6–51:47.3, 51:47.3–51:50.1, 51:50.1–51:52.9, 51:52.9–51:55.7, 51:55.7–51:58.0, 51:58.0–52:00.8, 52:00.8–52:03.1, 52:03.1–52:05.9, 52:05.9–52:08.2, 52:08.2–52:10.1 |
 | Sexyy Red – Looking For the Hoes (Ain’t My Fault) | 1.010 | bass: 52:44.0–52:44.4, 52:44.4–52:47.2, 52:47.2–52:51.4, 52:51.4–52:53.3, 52:53.3–53:01.2, 53:01.2–53:03.0, 53:03.0–53:24.8, 53:24.8–53:26.2, 53:34.1–53:34.6, 53:34.6–53:55.5, 53:55.5–54:11.8, 54:11.8–54:14.1; drums: 52:44.0–52:47.2, 52:47.2–52:51.4, 52:51.4–52:53.3, 52:53.3–53:01.2, 53:01.2–53:03.0, 53:03.0–53:26.2, 53:30.0–53:30.4, 53:30.4–53:51.3, 53:51.3–54:14.1; vocals: 52:44.0–52:44.4, 52:44.4–52:44.9, 52:44.9–52:47.2, 52:47.2–52:51.4, 52:51.4–52:53.3, 52:53.3–53:01.2, 53:01.2–53:03.0, 53:03.0–53:28.1, 53:28.1–53:43.4, 53:43.4–53:56.0, 53:56.0–54:12.7, 54:12.7–54:14.1; other: 52:46.3–52:51.4, 52:51.4–52:53.3, 52:53.3–52:57.0, 52:57.0–52:59.3, 52:59.3–53:01.2, 53:01.2–53:03.0, 53:03.0–53:03.9, 53:03.9–53:16.5, 53:16.5–53:19.7, 53:19.7–53:30.9, 53:30.9–53:44.3, 53:44.3–53:49.0, 53:49.0–53:53.6, 53:53.6–53:54.1, 53:54.1–54:06.2, 54:06.2–54:14.1 |
 
 ## Shazam IDs in the window (candidates, incl. not yet aligned)
 
+- Gunna – fukumean (11 hits)
+- Kid Cudi – Pursuit of Happiness (Steve Aoki Remix) [Extended] [feat. MGMT & Ratatat] (9 hits)
 - Drake – Rich Baby Daddy (feat. Sexyy Red & SZA) (9 hits)
-- Sexyy Red – Looking For the Hoes (Ain’t My Fault) (8 hits)
-- Kid Cudi – Pursuit of Happiness (Steve Aoki Remix) [Extended] [feat. MGMT & Ratatat] (7 hits)
-- Gunna – fukumean (7 hits)
+- Sexyy Red – Looking For the Hoes (Ain’t My Fault) (9 hits)
 - DaBaby – POP DAT THANG (7 hits)
-- JaySeaRich – Rich Baby Daddy Without Red (3 hits)
+- DJ Boomin – Rich Baby Daddy (5 hits)
+- JaySeaRich – Rich Baby Daddy Without Red (4 hits)
+- Wicked turnt – Night Club (3 hits)
 - Lil Yachty & Tierra Whack – T.D (feat. A$AP Rocky & Tyler, The Creator) (2 hits)
+- Dj PARZIVAL – Tokyo Drift (2 hits)
+- Dr. View – Fukumean, 30 Days? (2 hits)
 - Akon – Right Now (Na Na Na) [Radio Edit] (1 hits)
 - DJ CRUNK – Fukumean Edit (1 hits)
-- Wicked turnt – Night Club (1 hits)
-- Dj PARZIVAL – Tokyo Drift (1 hits)
 - BEAV1S – Pau pra Todo Happiness (1 hits)
+- Seener – Fukumean (1 hits)
+- Dre Da Mc – FuckUMean Freestyle (1 hits)
+- RicoTheGayRapper – Pop That Thang (1 hits)
+- Akon – Right Now (Na Na Na) (1 hits)
+- Lusterstep – Royal Hesher (1 hits)
 
 ## Timeline (10 s bins)
 
@@ -50,19 +59,19 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 | 44:55.0 | 91% | 1 | Pursuit of Happiness (Steve Aoki Remix)  |
 | 45:05.0 | 93% | 1 | Pursuit of Happiness (Steve Aoki Remix)  |
 | 45:15.0 | 56% | 1 | Pursuit of Happiness (Steve Aoki Remix)  |
-| 45:25.0 | 19% **UNKNOWN** | 1 | fukumean |
-| 45:35.0 | 95% | 1 | fukumean |
-| 45:45.0 | 86% | 1 | fukumean |
-| 45:55.0 | 88% | 1 | fukumean |
-| 46:05.0 | 95% | 1 | fukumean |
-| 46:15.0 | 95% | 1 | fukumean |
-| 46:25.0 | 83% | 2 | fukumean, T.D (feat. A$AP Rocky & Tyler, The Creat |
-| 46:35.0 | 64% | 1 | T.D (feat. A$AP Rocky & Tyler, The Creat |
-| 46:45.0 | 87% | 1 | T.D (feat. A$AP Rocky & Tyler, The Creat |
+| 45:25.0 | 23% **UNKNOWN** | 2 | fukumean, Fukumean |
+| 45:35.0 | 96% | 2 | fukumean, Fukumean |
+| 45:45.0 | 87% | 2 | fukumean, Fukumean |
+| 45:55.0 | 89% | 2 | fukumean, Fukumean |
+| 46:05.0 | 96% | 2 | fukumean, Fukumean |
+| 46:15.0 | 96% | 2 | fukumean, Fukumean |
+| 46:25.0 | 92% | 3 | fukumean, T.D (feat. A$AP Rocky & Tyler, The Creat, Fukumean |
+| 46:35.0 | 89% | 2 | T.D (feat. A$AP Rocky & Tyler, The Creat, Fukumean |
+| 46:45.0 | 87% | 2 | T.D (feat. A$AP Rocky & Tyler, The Creat, Fukumean |
 | 46:55.0 | 61% | 1 | T.D (feat. A$AP Rocky & Tyler, The Creat |
 | 47:05.0 | 25% **UNKNOWN** | 1 | T.D (feat. A$AP Rocky & Tyler, The Creat |
-| 47:15.0 | 0% **UNKNOWN** | 1 | Tokyo Drift |
-| 47:25.0 | 0% **UNKNOWN** | 1 | Tokyo Drift |
+| 47:15.0 | 0% **UNKNOWN** | 0 |  |
+| 47:25.0 | 0% **UNKNOWN** | 0 |  |
 | 47:35.0 | 0% **UNKNOWN** | 0 |  |
 | 47:45.0 | 0% **UNKNOWN** | 0 |  |
 | 47:55.0 | 0% **UNKNOWN** | 0 |  |
@@ -75,24 +84,24 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 | 49:05.0 | 0% **UNKNOWN** | 0 |  |
 | 49:15.0 | 81% | 1 | POP DAT THANG |
 | 49:25.0 | 34% | 1 | POP DAT THANG |
-| 49:35.0 | 59% | 1 | POP DAT THANG |
-| 49:45.0 | 95% | 1 | POP DAT THANG |
-| 49:55.0 | 94% | 1 | POP DAT THANG |
-| 50:05.0 | 94% | 1 | POP DAT THANG |
-| 50:15.0 | 92% | 1 | POP DAT THANG |
-| 50:25.0 | 89% | 1 | POP DAT THANG |
-| 50:35.0 | 83% | 1 | POP DAT THANG |
-| 50:45.0 | 35% | 2 | POP DAT THANG, Rich Baby Daddy (feat. Sexyy Red & SZA) |
+| 49:35.0 | 60% | 2 | POP DAT THANG, Pop That Thang |
+| 49:45.0 | 96% | 2 | POP DAT THANG, Pop That Thang |
+| 49:55.0 | 95% | 2 | POP DAT THANG, Pop That Thang |
+| 50:05.0 | 95% | 2 | POP DAT THANG, Pop That Thang |
+| 50:15.0 | 93% | 2 | POP DAT THANG, Pop That Thang |
+| 50:25.0 | 89% | 2 | POP DAT THANG, Pop That Thang |
+| 50:35.0 | 85% | 2 | POP DAT THANG, Pop That Thang |
+| 50:45.0 | 36% | 2 | POP DAT THANG, Rich Baby Daddy (feat. Sexyy Red & SZA), Pop That Thang |
 | 50:55.0 | 48% | 1 | Rich Baby Daddy (feat. Sexyy Red & SZA) |
-| 51:05.0 | 11% **UNKNOWN** | 2 | Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
-| 51:15.0 | 94% | 2 | Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
-| 51:25.0 | 96% | 2 | Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
-| 51:35.0 | 96% | 2 | Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
-| 51:45.0 | 96% | 2 | Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
-| 51:55.0 | 96% | 2 | Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
-| 52:05.0 | 95% | 2 | Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
-| 52:15.0 | 94% | 1 | Rich Baby Daddy (feat. Sexyy Red & SZA) |
-| 52:25.0 | 77% | 1 | Rich Baby Daddy (feat. Sexyy Red & SZA) |
+| 51:05.0 | 11% **UNKNOWN** | 3 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
+| 51:15.0 | 95% | 3 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
+| 51:25.0 | 97% | 3 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
+| 51:35.0 | 96% | 3 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
+| 51:45.0 | 96% | 3 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
+| 51:55.0 | 96% | 3 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
+| 52:05.0 | 95% | 3 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA), Rich Baby Daddy Without Red |
+| 52:15.0 | 95% | 2 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA) |
+| 52:25.0 | 77% | 2 | Rich Baby Daddy, Rich Baby Daddy (feat. Sexyy Red & SZA) |
 | 52:35.0 | 4% **UNKNOWN** | 1 | Rich Baby Daddy (feat. Sexyy Red & SZA) |
 | 52:45.0 | 79% | 1 | Looking For the Hoes (Ain’t My Fault) |
 | 52:55.0 | 94% | 1 | Looking For the Hoes (Ain’t My Fault) |
@@ -106,7 +115,7 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 
 ## Unknown regions (<30% explained, ≥3 s)
 
-45:23.0–45:33.0, 47:01.0–47:07.0, 47:13.0–49:15.0, 49:26.0–49:29.0, 50:46.0–50:49.0, 51:05.0–51:13.0, 52:35.0–52:47.0
+45:23.0–45:32.0, 47:01.0–47:07.0, 47:13.0–49:15.0, 49:26.0–49:29.0, 50:46.0–50:49.0, 51:05.0–51:13.0, 52:35.0–52:47.0
 
 ## Residual events (per stem, >50% of a loud 0.46 s cell unexplained; likely fx/samples/scratches or unknown songs)
 
@@ -114,12 +123,6 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 - 45:18.2–45:19.1 vocals resid 1.0
 - 45:22.8–45:33.0 vocals resid 1.0
 - 45:50.2–45:51.1 vocals resid 0.7
-- 46:32.5–46:33.9 vocals resid 0.59
-- 46:34.3–46:35.7 vocals resid 0.63
-- 46:36.6–46:37.6 vocals resid 0.71
-- 46:38.0–46:39.0 vocals resid 0.76
-- 46:39.9–46:40.8 vocals resid 0.73
-- 46:41.8–46:42.7 vocals resid 0.69
 - 47:01.7–47:03.1 vocals resid 0.67
 - 47:05.4–47:06.8 vocals resid 0.72
 - 47:12.9–47:16.6 vocals resid 0.9
@@ -147,10 +150,6 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 - 45:19.1–45:21.9 drums resid 1.0
 - 45:22.8–45:23.7 drums resid 1.0
 - 45:25.6–45:28.8 drums resid 1.0
-- 45:33.0–45:33.9 drums resid 0.65
-- 46:35.2–46:36.2 drums resid 0.61
-- 46:37.1–46:38.5 drums resid 0.63
-- 46:40.8–46:41.8 drums resid 0.61
 - 46:58.5–46:59.9 drums resid 0.73
 - 47:00.3–47:01.7 drums resid 0.85
 - 47:02.2–47:06.8 drums resid 0.78
@@ -163,15 +162,15 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 - 48:14.2–48:18.3 drums resid 1.0
 - 48:18.8–49:13.1 drums resid 1.0
 - 49:21.0–49:22.0 drums resid 0.72
-- 49:28.5–49:42.4 drums resid 0.97
-- 50:34.4–50:35.8 drums resid 0.76
-- 50:41.8–50:43.2 drums resid 0.67
-- 50:43.7–50:45.1 drums resid 0.76
+- 49:28.5–49:41.9 drums resid 0.98
+- 50:34.4–50:35.3 drums resid 0.79
+- 50:41.8–50:43.2 drums resid 0.6
+- 50:43.7–50:45.1 drums resid 0.73
 - 50:45.6–50:48.8 drums resid 0.8
 - 50:49.3–50:50.7 drums resid 0.7
 - 50:51.1–50:53.4 drums resid 0.79
 - 50:53.9–51:12.5 drums resid 0.91
-- 51:13.4–51:15.3 drums resid 0.73
+- 51:13.4–51:15.3 drums resid 0.69
 - 52:19.8–52:20.8 drums resid 0.6
 - 52:31.0–52:31.9 drums resid 0.69
 - 52:32.4–52:33.3 drums resid 0.69
@@ -182,12 +181,12 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 - 44:16.4–44:17.3 bass resid 1.0
 - 45:07.0–45:07.9 bass resid 0.59
 - 45:27.0–45:28.8 bass resid 1.0
-- 45:30.7–45:33.5 bass resid 0.87
+- 45:32.6–45:33.5 bass resid 0.67
 - 47:02.7–47:04.0 bass resid 1.0
 - 47:05.0–47:07.8 bass resid 1.0
 - 47:08.7–47:09.6 bass resid 1.0
 - 47:20.8–47:21.7 bass resid 1.0
-- 47:24.0–47:25.4 bass resid 0.93
+- 47:24.0–47:25.4 bass resid 1.0
 - 47:26.8–47:29.6 bass resid 1.0
 - 47:31.4–47:32.4 bass resid 1.0
 - 47:35.2–47:36.1 bass resid 1.0
@@ -209,7 +208,6 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 - 45:19.1–45:20.9 other resid 1.0
 - 45:21.4–45:22.8 other resid 1.0
 - 45:24.7–45:34.9 other resid 1.0
-- 46:32.9–46:33.9 other resid 0.62
 - 46:45.0–46:45.9 other resid 0.7
 - 46:59.9–47:02.2 other resid 0.59
 - 47:03.1–47:04.5 other resid 0.68
@@ -229,15 +227,13 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 - 49:34.5–49:35.4 other resid 0.75
 - 49:36.8–49:38.7 other resid 0.69
 - 49:40.5–49:42.4 other resid 1.0
-- 49:43.3–49:44.3 other resid 0.67
-- 49:47.1–49:48.0 other resid 0.57
-- 49:51.7–49:52.6 other resid 0.55
-- 49:53.6–49:56.3 other resid 0.67
-- 49:56.8–49:58.2 other resid 0.57
-- 50:19.6–50:20.5 other resid 0.62
-- 50:26.5–50:27.4 other resid 0.7
-- 50:30.2–50:31.6 other resid 0.64
-- 50:40.0–51:14.8 other resid 0.95
+- 49:43.3–49:44.3 other resid 0.58
+- 49:47.1–49:48.0 other resid 0.54
+- 49:53.6–49:55.9 other resid 0.65
+- 50:26.5–50:27.4 other resid 0.68
+- 50:30.7–50:31.6 other resid 0.67
+- 50:40.0–50:43.7 other resid 0.72
+- 50:44.2–51:14.8 other resid 0.98
 - 52:32.4–52:36.1 other resid 1.0
 - 52:36.6–52:37.5 other resid 1.0
 - 52:39.8–52:41.2 other resid 1.0
@@ -253,8 +249,11 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 - 54:14.1–54:15.0 other resid 1.0
 
 ## Caveats
-- Coverage is magnitude-spectrogram energy explained per stem after per-block (4 s) per-band (3 bands) NNLS gain fit; phase/fx not modelled. Pitch shift, fx curves: not decoded yet (null in score).
-- Rate from a 0.80–1.25 grid (step 0.01) shared by all stems of a song; time maps are piecewise-constant offsets per 4 s block (loops/jumps show as new segments).
+- Coverage is magnitude-spectrogram energy explained per stem after per-0.46 s-cell per-band (3 bands) NNLS gain fit; phase/fx not modelled. Pitch shift, fx curves: not decoded yet (null in score).
+- Rate from a 0.80–1.25 grid (step 0.01) shared by all stems of a song; time maps are piecewise-constant offsets per 0.46 s cell (refined ±4 frames inside 4 s tracked blocks) (loops/jumps show as new segments).
+- Several versions of one song (original + DJ edits found by stem Shazam) can be fitted at once; they share the energy via NNLS. Grouped as `song.family`.
+- Lyrics: LRCLIB timing refers to the album version; for remixes/edits the mapped line times can be off.
+- Region 47:13–49:15 stays unexplained: Shazam returns nothing or only DJ edits (Night Club, Tokyo Drift) whose fetched audio does not align — the fetched files are probably other versions.
 - Originals fetched by YouTube search (first hit); a wrong version lowers coverage, it never adds fake layers.
 
 ## Song facts (originals) and what she changed
@@ -262,13 +261,15 @@ Status: PILOT / PARTIAL. Explain-and-subtract on htdemucs stems; matches are onl
 | song | orig bpm | orig key | rate | played bpm | key (no keylock / keylock) | lyrics |
 |---|---|---|---|---|---|---|
 | Akon – Right Now (Na Na Na) [Radio Edit] | 136.36 | G#m (0.58) | 0.99 | 135.0 | G#m / G#m | lrclib synced |
+| DJ Boomin – Rich Baby Daddy | 150.0 | F#m (0.61) | 1.05 | 157.5 | Gm / F#m | None |
 | DaBaby – POP DAT THANG | 136.36 | Fm (0.76) | 1.03 | 140.45 | F#m / Fm | lrclib synced |
-| Dj PARZIVAL – Tokyo Drift | 130.43 | Fm (0.57) | 1.11 | 144.78 | Gm / Fm | None |
 | Drake – Rich Baby Daddy (feat. Sexyy Red & SZA) | 150.0 | F#m (0.61) | 0.99 | 148.5 | F#m / F#m | lrclib synced |
 | Gunna – fukumean | 65.22 | C#m (0.86) | 1.08 | 70.44 | Dm / C#m | lrclib synced |
 | JaySeaRich – Rich Baby Daddy Without Red | 142.86 | F#m (0.67) | 1.05 | 150.0 | Gm / F#m | lrclib synced |
 | Kid Cudi – Pursuit of Happiness (Steve Aoki Remix)  | 130.43 | G#m (0.38) | 1.05 | 136.95 | Am / G#m | lrclib synced |
 | Lil Yachty & Tierra Whack – T.D (feat. A$AP Rocky & Tyler, The Creat | 62.5 | D# (0.64) | 1.08 | 67.5 | E / D# | lrclib synced |
+| RicoTheGayRapper – Pop That Thang | 136.36 | Fm (0.77) | 1.02 | 139.09 | Fm / Fm | None |
+| Seener – Fukumean | 65.22 | C#m (0.86) | 1.02 | 66.52 | C#m / C#m | None |
 | Sexyy Red – Looking For the Hoes (Ain’t My Fault) | 75.0 | D#m (0.46) | 1.01 | 75.75 | D#m / D#m | lrclib synced |
 
 ## Lyrics on the mix vocal layers (mix time, from LRCLIB synced through the time map)

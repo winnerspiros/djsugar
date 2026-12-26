@@ -12,6 +12,18 @@ for p in ps:
     t = p['t'] + 0.5
     act = [l for l in L if any(s['mix_start'] <= t < s['mix_end'] for s in l['segments'])]
     lay_at.append(len(act)); song_at.append(len({l['song']['slug'] for l in act}))
+import re as _re
+def fam(t):
+    w = _re.sub(r'[^a-z ]', '', _re.sub(r'[\(\[].*', '', t.lower()).replace('fuckumean', 'fukumean')).split()
+    w = [x for x in w if x not in ('edit', 'freestyle', 'remix', 'without', 'red')]
+    return ' '.join(w[:3])
+FAM = {l['song']['slug']: fam(l['song']['title']) for l in L}
+for l in L: l['song']['family'] = FAM[l['song']['slug']]
+fam_at = []
+for p in ps:
+    t = p['t'] + 0.5
+    fam_at.append(len({FAM[l['song']['slug']] for l in L if any(s['mix_start'] <= t < s['mix_end'] for s in l['segments'])}))
+fam_at = np.array(fam_at)
 lay_at = np.array(lay_at); song_at = np.array(song_at)
 exp = np.array([p['explained'] for p in ps])
 songs = collections.OrderedDict()
@@ -28,7 +40,7 @@ out.append("## Coverage\n")
 out.append(f"- Stem energy explained (sum over 4 stems, magnitude-domain fit, clipped to the mix): **{cov['energy_explained_total'] * 100:.1f}%**")
 out.append(f"- Per stem: " + ", ".join(f"{k} {v * 100:.1f}%" for k, v in cov['per_stem'].items()))
 out.append(f"- Seconds with ≥50% explained: {cov['seconds_ge50pct'] * 100:.1f}%")
-out.append(f"- Songs at once (aligned): max **{song_at.max()}**, mean {song_at.mean():.2f}; song+stem layers at once: max {lay_at.max()}, mean {lay_at.mean():.2f}")
+out.append(f"- Distinct songs at once (versions/edits of one song grouped): max **{fam_at.max()}**, mean {fam_at.mean():.2f}; recordings at once (an edit and its original both fitted count twice): max {song_at.max()}, mean {song_at.mean():.2f}; song+stem layers at once: max {lay_at.max()}, mean {lay_at.mean():.2f}")
 out.append(f"- Shazam polls: {len(shz)} clips (mix every 7.5 s; vocals/other every 10 s; bass/drums every 20 s), {sum(1 for r in shz if r.get('title'))} IDs, {sum(1 for r in shz if r.get('err'))} throttled/timeouts\n")
 out.append("## Songs found (aligned layers)\n")
 out.append("| song | rate | stems: mix time ranges |\n|---|---|---|")
@@ -56,10 +68,10 @@ out.append(", ".join(f"{mmss(a)}–{mmss(b)}" for a, b in unk) or "none")
 out.append("\n## Residual events (per stem, >50% of a loud 0.46 s cell unexplained; likely fx/samples/scratches or unknown songs)\n")
 for e in S.get('residual_events', []):
     if e['end'] - e['start'] >= 0.9: out.append(f"- {mmss(e['start'])}–{mmss(e['end'])} {e['stem']} resid {e['resid_frac']}")
-out.append("\n## Caveats\n- Coverage is magnitude-spectrogram energy explained per stem after per-block (4 s) per-band (3 bands) NNLS gain fit; phase/fx not modelled. Pitch shift, fx curves: not decoded yet (null in score).\n- Rate from a 0.80–1.25 grid (step 0.01) shared by all stems of a song; time maps are piecewise-constant offsets per 4 s block (loops/jumps show as new segments).\n- Originals fetched by YouTube search (first hit); a wrong version lowers coverage, it never adds fake layers.")
+out.append("\n## Caveats\n- Coverage is magnitude-spectrogram energy explained per stem after per-0.46 s-cell per-band (3 bands) NNLS gain fit; phase/fx not modelled. Pitch shift, fx curves: not decoded yet (null in score).\n- Rate from a 0.80–1.25 grid (step 0.01) shared by all stems of a song; time maps are piecewise-constant offsets per 0.46 s cell (refined ±4 frames inside 4 s tracked blocks) (loops/jumps show as new segments).\n- Several versions of one song (original + DJ edits found by stem Shazam) can be fitted at once; they share the energy via NNLS. Grouped as `song.family`.\n- Lyrics: LRCLIB timing refers to the album version; for remixes/edits the mapped line times can be off.\n- Region 47:13–49:15 stays unexplained: Shazam returns nothing or only DJ edits (Night Club, Tokyo Drift) whose fetched audio does not align — the fetched files are probably other versions.\n- Originals fetched by YouTube search (first hit); a wrong version lowers coverage, it never adds fake layers.")
 open(f'{od}/report.md', 'w').write("\n".join(out) + "\n")
 S['schema'] = 'djsugar.setscore.v0'
-S['summary'] = {'max_songs_at_once': int(song_at.max()), 'mean_songs_at_once': round(float(song_at.mean()), 2),
+S['summary'] = {'max_distinct_songs_at_once': int(fam_at.max()), 'mean_distinct_songs_at_once': round(float(fam_at.mean()), 2), 'max_recordings_at_once': int(song_at.max()), 'mean_recordings_at_once': round(float(song_at.mean()), 2),
                 'max_layers_at_once': int(lay_at.max()), 'mean_layers_at_once': round(float(lay_at.mean()), 2), 'unknown_regions': unk}
 json.dump(S, open(f'{od}/score.json', 'w'), indent=1)
 try:
