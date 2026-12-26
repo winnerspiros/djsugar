@@ -812,16 +812,19 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     let blend = together(a, b) && !unheard(a, b) && ctx.at.is_none();
     let mut p = shape(a, b, if blend { Kind::LongBlend } else { Kind::EchoOut }, seed);
     if ctx.at.is_none() {
-        let earliest = super::timing::earliest_out(a, ctx.known.played, p.bars);
-        // A's first section or phrase line from there, as the form counts it; the grid's next line without one.
-        // Kept on a line that leaves room for the mix before A's heard end, the latest such line if none is late enough.
-        let room = (a.heard_end() - p.bars * a.bar).max(0.0);
-        let mut form: Vec<f64> = a.phrases.iter().map(|x| x.start).chain(phrase_lines(a, 0.0, a.length)).collect();
-        form.extend(form_lines(ctx.known.structure[0]));
+        // A's first section line from there (its phrase lines without a form), the mix shortened to fit
+        // before A's heard end rather than moved off the line; the latest line with room if none is late enough.
+        let least = if blend { (super::timing::BLEND_LEAST / a.bar.max(1e-3)).ceil() } else { super::ECHO_LEAST };
+        let earliest = super::timing::earliest_out(a, ctx.known.played, least);
+        let room = (a.heard_end() - least * a.bar).max(0.0);
+        let mut form = form_lines(ctx.known.structure[0]);
+        if form.is_empty() {
+            form = a.phrases.iter().map(|x| x.start).chain(phrase_lines(a, 0.0, a.length)).collect();
+        }
         let fits = || form.iter().copied().filter(|&t| t <= room + 1e-3);
         let line = fits().filter(|&t| t >= earliest).reduce(f64::min).or_else(|| fits().reduce(f64::max));
-        let at = line.unwrap_or_else(|| super::timing::next_line(a, earliest).min(room));
-        p.out_at = p.out_at.max(at.min(room));
+        p.out_at = line.unwrap_or_else(|| super::timing::next_line(a, earliest).min(room));
+        p.bars = p.bars.min(((a.heard_end() - p.out_at) / a.bar.max(1e-3)).floor()).max(least);
     }
     if !super::timing::in_ok(b, p.in_at) {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);

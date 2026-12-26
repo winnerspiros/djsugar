@@ -5007,9 +5007,12 @@ impl State {
             // A's moves count from the window's start on both, B's from its heard downbeat.
             // B's lanes count its beats from where it starts: from its planned entry they ran a bar or two
             // ahead of B and of A's echo, a hole or bump under the tail.
+            // A's window stays on its line: B starts that much further in, so its heard downbeat still lands.
+            let early = (lead - line) / crate::flow::window_bar(1.0, p.rate).max(1e-3);
+            let (b_start, lead) = if b_start + early >= 0.0 { (b_start + early, line) } else { (b_start, lead) };
             p.out_at = lead;
             p.in_at = b_start.max(0.0);
-            start = place(b_start);
+            start = if lead == line { (b_start * or).min(o.frames as f64) } else { place(b_start) };
             into = 0.0;
             (start, lead)
         };
