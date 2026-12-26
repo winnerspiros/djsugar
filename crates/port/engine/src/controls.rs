@@ -305,6 +305,10 @@ pub(crate) struct DeckControls {
     pub(crate) beatjump: ControlHandle,
     /// Set to N to multiply the loop length by N; the engine zeroes it.
     pub(crate) loop_scale: ControlHandle,
+    /// A running loop's length in beats, any size, for lanes sweeping it (0 leaves the loop alone); with
+    /// `loop_follow` on, a rolling loop's start moves to each beat the song would be on.
+    pub(crate) loop_length: ControlHandle,
+    pub(crate) loop_follow: ControlHandle,
     /// Moves the loop by that many beats (loop_move), or by that many
     /// of its own lengths (as loop_move_loops).
     pub(crate) loop_move: [ControlHandle; 2],
@@ -662,6 +666,8 @@ impl DeckControls {
             beatjump_size: reg.create(g, "beatjump_size", 4.0, 1.0 / 32.0, 512.0, Behavior::Linear),
             beatjump: reg.create(g, "beatjump", 0.0, -512.0, 512.0, Behavior::Free),
             loop_scale: reg.create(g, "loop_scale", 0.0, 0.0, 64.0, Behavior::Free),
+            loop_length: reg.create(g, "loop_length", 0.0, 0.0, 64.0, Behavior::Free),
+            loop_follow: reg.create(g, "loop_follow", 0.0, 0.0, 1.0, Behavior::Linear),
             loop_move: ["loop_move", "loop_move_loops"].map(|k| reg.create(g, k, 0.0, -512.0, 512.0, Behavior::Free)),
             beatloop: reg.create(g, "beatloop", 0.0, 0.0, 512.0, Behavior::Free),
             cue_preview: reg.indicator(g, "cue_preview", 1.0),

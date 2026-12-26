@@ -122,6 +122,15 @@ pub fn effect_name(loaded_effect: f64) -> &'static str {
     Kind::from_loaded(loaded_effect).map_or("", |k| AVAILABLE_EFFECTS[k as usize])
 }
 
+/// The 0..1 value of the loaded effect's beat-synced time knob for `beats`, as the slot's beat switch sets it:
+/// the knob's index and value, at the nearest power of two it allows. None for an effect with no time knob.
+pub fn beats_value(loaded_effect: f64, beats: f64) -> Option<(usize, f64)> {
+    let (i, lo, hi, inverted) = Kind::from_loaded(loaded_effect).and_then(time_parameter)?;
+    let power = if beats > 0.0 { beats.log2().round() as i32 } else { 0 }.clamp(lo.max(BEATS_MIN), hi.min(BEATS_MAX));
+    let p = f64::from(power - lo) / f64::from(hi - lo);
+    Some((i, if inverted { 1.0 - p } else { p }))
+}
+
 /// Names of the loaded effect's parameters, in `parameterK` order.
 pub fn parameter_names(loaded_effect: f64) -> &'static [&'static str] {
     Kind::from_loaded(loaded_effect).map_or(&[], |k| MANIFESTS[k as usize].names)

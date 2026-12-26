@@ -44,6 +44,23 @@ echo out or a 4 to 8 bar blend (a smooth fade or filter exit without a grid), ne
 Scores come from the auras; seeded chance (FNV hash of both titles) and `BOLDNESS` (0.65) weigh the bolder plans
 up. The same pair always plans the same way.
 
+### Effects, patterns and loops
+On top of its family, a plan may add self-contained layers (`flow/fx.rs`). Each has its own deck, start, length and parameters, so they can be stacked.
+- **Effect**: any engine effect except the utilities, loaded into a free slot of the deck's pad unit. Lanes drive its send and the parameter it sweeps, and it unloads once its tail has rung out. Deck gain is lowered while it plays.
+- **Station scene**: a scene's X/Y pads and dial swept, released as an echo or a brake on a cut.
+- **Pattern**: a rhythm (division, steps, swing, acceleration, density, duty) on a target: sampler stabs (a built-in or pack sound picked for key and genre), roll ladders, EQ, stem or crossfader trades, or hot-cue juggling. The engine plays it as a pulse lane, any number of steps.
+- **Loop**: a roll sized by the `loop_length` lane, sweeping smoothly or in halvings in any direction. The length spans:
+  - 2-8 bars to hold a groove;
+  - a bar or 2 beats for a phrase again;
+  - 1 to 1/2 beat for stutter;
+  - 1/4 to 1/8 for rolls;
+  - 1/16 to 1/32 for glitch;
+  - below about 20 Hz of repeats, an audio-rate tone, tuned to a song's key, down to 2 ms.
+
+  It lets go as a cut, a drop into the next song, a grow back or a brake, and can loop a single stem.
+
+The scorer learns each layer from what it sounds like: family, send, length, rarity, placing, genre fit, a loop's rate, its tone against the keys, and what it holds (voice, kick). The priors come from the research; nothing is banned.
+
 ## Rules
 
 - The user's queue is played in its order; Flow only decides how songs meet, never which song comes next.

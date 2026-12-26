@@ -29,7 +29,7 @@ const BASE: usize = 36;
 const NF: usize = BASE + FX_NF + IX_NF + SOFT_NF;
 /// The penalties of [`soft`].
 const SOFT_NF: usize = 2;
-const FX_NF: usize = 26;
+const FX_NF: usize = 47;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
     "bias",
@@ -94,6 +94,27 @@ const NAMES: [&str; NF] = [
     "pat_loop",
     "pat_chop",
     "pat_place",
+    "loop",
+    "loop_tone",
+    "loop_glitch",
+    "loop_roll",
+    "loop_stutter",
+    "loop_phrase",
+    "loop_bars",
+    "loop_rate",
+    "loop_key",
+    "loop_vocal",
+    "loop_kick",
+    "loop_place",
+    "loop_stem",
+    "loop_sweep",
+    "loop_mixed",
+    "loop_drop",
+    "loop_grow",
+    "loop_brake",
+    "loop_stepped",
+    "loop_follow",
+    "stab_fit",
     "layers_over_two",
     "layer_peak",
     "layer_mask",
@@ -114,6 +135,8 @@ const PRIOR: [f32; NF] = [
     // Effects and patterns: sparing (heard.md), washes and echo outs most, the rare ones a little against.
     -0.4, 0.3, 0.15, 0.2, -0.1, -0.1, -0.1, -0.2, -0.2, -0.3, -0.05, -0.3, 0.0, -0.5, 0.5, 0.5, -0.2, -0.4, -0.2, -0.2,
     -0.2, 0.1, 0.0, 0.0, -0.1, 0.4,
+    // Loops by what they sound like: rolls and long loops are common tools, a buzz and a brake rare spice.
+    -0.3, -0.3, -0.2, 0.2, 0.0, 0.1, 0.2, 0.0, 0.4, -0.1, 0.0, 0.4, 0.1, 0.0, -0.1, 0.3, 0.0, -0.4, 0.1, 0.0, 0.5,
     // Layers together: one or two moves the norm (heard.md), masking and singing against, pairs that suit for.
     -0.35, -0.4, -0.8, 0.6, 0.3, 0.4, -0.6, 0.4, 0.5, -0.3,
     // Former hard rules, now penalties the bandit may soften where they turn out fine.
@@ -474,7 +497,8 @@ fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let rolls = || p.looped.is_some() || !super::roll_steps(p, 0.0, 0.0).is_empty();
     if p.pattern.is_some_and(|q| {
         (matches!(q.target, Target::Stem(_)) && !p.stems) || (matches!(q.target, Target::Loop { .. }) && rolls())
-    }) {
+    }) || p.loop_move.is_some_and(|_| rolls())
+    {
         return false;
     }
     !p.layers.iter().any(Option::is_some) || compose::fits(p)
@@ -487,7 +511,8 @@ fn soft(a: &Aura, b: &Aura, p: &Plan) -> [f32; SOFT_NF] {
     let needs = [
         !p.kind.free() && !grid,
         p.pattern.is_some() && !grid,
-        p.fx.is_some_and(|m| m.info().synced) && !a.grid,
+        p.fx.is_some_and(|m| fx::synced(m.info())) && !a.grid,
+        p.loop_move.is_some() && !a.grid,
         p.layers.iter().any(Option::is_some) && !grid,
     ];
     let end = p.out_at + p.bars * a.bar;
@@ -592,11 +617,13 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             out.push((Plan { pad: Some((c.kind, PAD_SEED)), ..p }, 0.0));
         }
     }
-    // And with an engine effect, a station scene or a pattern, drawn around the priors.
+    // And with an engine effect, a station scene, a pattern or a loop move, drawn around the priors.
+    let stabs = fx::stabs(a.key.map(|k| k.tonic));
     for &p in &firsts {
         for _ in 0..FX_TRIES {
             out.push((Plan { fx: Some(fx::sample_fx(p.kind, p.bars, seed)), ..p }, 0.0));
-            let mut q = Plan { pattern: Some(fx::sample_pattern(p.bars, p.stems, seed)), ..p };
+            out.push((Plan { loop_move: Some(loop_layer(a, b, &p, seed)), ..p }, 0.0));
+            let mut q = Plan { pattern: Some(fx::sample_pattern(p.bars, p.stems, &stabs, seed)), ..p };
             if next(seed) < 0.3 {
                 q.fx = Some(fx::sample_fx(p.kind, p.bars, seed));
             }
@@ -609,6 +636,45 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
 
 /// Effect and pattern moves tried on each family's plan.
 const FX_TRIES: usize = 3;
+
+/// A loop move layer for a plan: its tonal sizes tuned to the key it chose, when that song has one.
+fn loop_layer(a: &Aura, b: &Aura, p: &Plan, seed: &mut u64) -> fx::LoopMove {
+    let keys = [a.key, b.key];
+    let mut l = fx::sample_loop(p.kind, p.bars, p.stems, keys.map(|k| k.is_some()), seed);
+    if let Some(t) = l.tune.and_then(|s| keys[s]).map(|k| k.tonic) {
+        let tune = |v: f64| if fx::rate(v, a.bpm) >= fx::TONAL_HZ { fx::tuned(v, a.bpm, t) } else { v };
+        (l.from, l.via, l.to) = (tune(l.from), tune(l.via), tune(l.to));
+    }
+    l
+}
+
+/// A loop move's features: what its sizes sound like, the tone against both keys, what it loops (voice,
+/// kick) and where, which stem, how far and which ways it sweeps, and how it lets go.
+fn loop_features(a: &Aura, b: &Aura, p: &Plan, l: &fx::LoopMove, x: &mut [f32]) {
+    let least = l.least();
+    x[0] = 1.0;
+    x[1 + fx::LoopKind::of(least, a.bpm).index()] = 1.0;
+    x[1 + fx::LoopKind::of(l.from.max(l.to), a.bpm).index()] += 0.5;
+    let hz = fx::rate(least, a.bpm);
+    if hz >= fx::TONAL_HZ {
+        x[7] = ((hz / fx::TONAL_HZ).log2() as f32 / 5.0).min(1.0);
+        let off = [a.key, b.key].iter().flatten().map(|k| fx::off_key(hz, k.tonic).abs()).fold(6.0, f64::min);
+        x[8] = 1.0 - off as f32 / 3.0;
+    }
+    let secs = p.out_at + l.at * a.bar;
+    x[9] = a.vocals(secs, (l.beats / 4.0).max(1.0)).0;
+    let bar = ((secs - a.first) / a.bar).floor().max(0.0) as usize;
+    x[10] = a.bars.get(bar).map_or(0.0, |b| b.bass);
+    x[11] = if (l.at + l.beats / 4.0 - p.bars).abs() < 0.51 { 1.0 } else { -0.5 };
+    x[12] = f32::from(u8::from(l.stem.is_some()));
+    x[13] = ((l.from / l.via).log2().abs() + (l.via / l.to).log2().abs()) as f32 / 8.0;
+    x[14] = f32::from(u8::from((l.via - l.to).abs() > 1e-9));
+    x[15] = f32::from(u8::from(l.release == fx::LoopEnd::Drop));
+    x[16] = f32::from(u8::from(l.release == fx::LoopEnd::Grow));
+    x[17] = f32::from(u8::from(l.release == fx::LoopEnd::Brake));
+    x[18] = f32::from(u8::from(l.stepped));
+    x[19] = f32::from(u8::from(l.follow));
+}
 
 /// The effect, station and pattern features: family, send, length, rarity, where it sits and the genre's
 /// taste for it; a pattern's density, length, hits, target and placing.
@@ -645,12 +711,19 @@ fn fx_features(a: &Aura, b: &Aura, p: &Plan, drop_align: bool) -> [f32; FX_NF] {
         x[19] = span(r.beats());
         x[20] = r.played() as f32 / 16.0;
         x[21] = f32::from(u8::from(q.target.trades()));
-        x[22] = f32::from(u8::from(matches!(q.target, Target::Pad | Target::Cue)));
+        x[22] = f32::from(u8::from(matches!(q.target, Target::Pad(_) | Target::Cue)));
+        if let Target::Pad(stab) = q.target {
+            let off = fx::stabs(a.key.map(|k| k.tonic)).into_iter().find(|s| s.0 == stab).and_then(|s| s.1);
+            x[46] = stab.fit(genre, off);
+        }
         x[23] = f32::from(u8::from(matches!(q.target, Target::Loop { .. })));
         let fits = ends(q.at, r.beats()) && (drop_align || !p.kind.cut());
         x[25] = (if fits { 1.0 } else { -0.5 }) + fx::genre_fit(genre, Family::Stutter) * 0.5;
     }
     x[24] = f32::from(u8::from(p.fx.is_some_and(|m| m.chop.is_some())));
+    if let Some(l) = &p.loop_move {
+        loop_features(a, b, p, l, &mut x[26..46]);
+    }
     x
 }
 
@@ -1069,7 +1142,7 @@ fn compose_top(
             beams.push((s - linear(p), *p));
         }
     }
-    let found = compose::search(&beams, |p, s| propose(a, p, s), linear, Budget::PHONE, seed);
+    let found = compose::search(&beams, |p, s| propose(a, b, p, s), linear, Budget::PHONE, seed);
     for (s, p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
         if safe(a, b, &p) {
             scored.push((s, p, features(a, b, &p, ctx, pair, &br.recent, 0.0)));
@@ -1080,15 +1153,20 @@ fn compose_top(
 
 /// A layer drawn around the priors for a program: an effect (most often), a stab, roll or cue pattern, or a
 /// scratch on either deck, placed on the window's beats.
-fn propose(a: &Aura, p: &Plan, seed: &mut u64) -> Option<Layer> {
+fn propose(a: &Aura, b: &Aura, p: &Plan, seed: &mut u64) -> Option<Layer> {
     let r = next(seed);
-    if r < 0.45 {
+    if r < 0.4 {
         let m = fx::sample_fx(p.kind, p.bars, seed);
         return Some(Layer { side: u8::from(m.next), mv: Move::Fx(m) });
     }
+    if r < 0.55 {
+        let l = loop_layer(a, b, p, seed);
+        let l = fx::LoopMove { next: next(seed) < 0.3, ..l };
+        return Some(Layer { side: u8::from(l.next), mv: Move::Loop(l) });
+    }
     let side = u8::from(next(seed) < 0.3);
     if r < 0.8 {
-        let q = fx::sample_pattern(p.bars, p.stems, seed);
+        let q = fx::sample_pattern(p.bars, p.stems, &fx::stabs(a.key.map(|k| k.tonic)), seed);
         return (!q.target.trades()).then_some(Layer { side, mv: Move::Pattern(q) });
     }
     let tech = ((next(seed) * techniques::NAMES.len() as f32) as usize).min(techniques::NAMES.len() - 1);
@@ -1128,5 +1206,7 @@ mod tests {
         assert_eq!(NAMES.len(), PRIOR.len());
         assert_eq!(NAMES[BASE + 1 + Family::Noise.index()], "fx_noise");
         assert_eq!(NAMES[BASE + 25], "pat_place");
+        assert_eq!(NAMES[BASE + 26], "loop");
+        assert_eq!(NAMES[BASE + 46], "stab_fit");
     }
 }

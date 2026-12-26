@@ -271,6 +271,8 @@ struct Deck {
     last_written_position: f64,
     loop_start: f64,
     loop_end: f64,
+    /// `loop_length` as last applied, and the beat a following loop was last anchored on.
+    loop_length_seen: (f64, f64),
     /// loop_in was pressed and loop_out not yet.
     loop_in_pending: bool,
     /// A beat grid edit pressed this buffer, to hand to the loader.
@@ -931,6 +933,7 @@ impl Deck {
                 self.loop_end = self.loop_start + (self.loop_end - self.loop_start) * scale;
             }
         }
+        self.loop_length(&track);
         let by = take_value(&self.c.grid_move);
         if by != 0.0 {
             self.grid_edit = Some((GridEdit::Drag(by), self.seconds()));
@@ -1285,6 +1288,30 @@ impl Deck {
         let playing = (track.beat_at(self.seconds()) - start + 1e-6).floor();
         for (n, light) in self.c.slicer_status.iter().enumerate() {
             light.set_bool(playing == n as f64);
+        }
+    }
+
+    /// A running loop sized by `loop_length` in beats, any length down to [`MIN_LOOP_SECONDS`] so a lane can sweep
+    /// it smoothly into a buzz and back; with `loop_follow` its start moves to each beat the song would be on.
+    fn loop_length(&mut self, track: &Track) {
+        let len = self.c.loop_length.get();
+        if len <= 0.0 || !self.c.loop_enabled.get_bool() {
+            self.loop_length_seen = (0.0, f64::NAN);
+            return;
+        }
+        let mut moved = len != self.loop_length_seen.0;
+        if let Some(at) = self.slip.filter(|_| self.c.loop_follow.get_bool()) {
+            let beat = track.beat_at(at / self.source_rate()).floor();
+            if beat != self.loop_length_seen.1 {
+                self.loop_length_seen.1 = beat;
+                self.loop_start = track.seconds_at(beat);
+                moved = true;
+            }
+        }
+        if moved {
+            let end = track.beats_from(self.loop_start, len);
+            self.loop_end = end.max(self.loop_start + MIN_LOOP_SECONDS);
+            self.loop_length_seen.0 = len;
         }
     }
 
@@ -1720,6 +1747,8 @@ impl<F: Frames> Frames for Layered<'_, F> {
 /// How long a jump in the play position fades over: long enough to hide the
 /// step in the waveform, short enough not to be heard as a fade.
 pub(crate) const DECLICK_SECONDS: f64 = 0.006;
+/// The shortest loop `loop_length` makes: a buzz pitched about 500 Hz.
+pub(crate) const MIN_LOOP_SECONDS: f64 = 0.002;
 
 /// How long the stems made on load crossfade into high-quality ones once
 /// those are ready, so a muted stem doesn't click at the switch.
@@ -2371,6 +2400,7 @@ impl Engine {
                 last_written_position: 0.0,
                 loop_start: 0.0,
                 loop_end: 0.0,
+                loop_length_seen: (0.0, f64::NAN),
                 loop_in_pending: false,
                 grid_edit: None,
                 clock: 0.0,
@@ -4673,14 +4703,16 @@ impl Engine {
                     if let Some((a, b)) = p.loop_frames {
                         let unwrapped = d.pos;
                         if v > 0.0 && d.pos >= b {
-                            d.pos -= b - a;
+                            d.pos = a + (d.pos - b).rem_euclid(b - a);
                         } else if v < 0.0 && d.pos < a && before >= a {
-                            d.pos += b - a;
+                            d.pos = b - (a - d.pos).rem_euclid(b - a);
                         }
-                        // The loop wrapped: fade from the audio running on
-                        // past its end (or before its start, in reverse).
+                        // The loop wrapped: fade from the audio running on past its end (or before its start, in
+                        // reverse), over at most half a loop so a buzz of a few milliseconds keeps its seams soft.
                         if d.pos != unwrapped && !p.shifted {
-                            d.declick = Some(Declick::new(unwrapped, out_rate));
+                            let most = ((b - a) / step.abs().max(1e-9) * 0.5).floor().max(1.0);
+                            let n = (DECLICK_SECONDS * out_rate).round().clamp(1.0, most) as u32;
+                            d.declick = Some(Declick::frames(unwrapped, n));
                         }
                     }
                     let len = audio.len() as f64;

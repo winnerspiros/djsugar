@@ -2,11 +2,11 @@
 //! the deck's beats, and patterns: stabs, chops, stutters and trades between the songs, rendered to step lanes.
 //! All drawn around the research priors; the bandit learns when each is fun and when it is too much.
 
-use djsugar_engine::automation::{MAX_POINTS, Shape};
+use djsugar_engine::automation::{Pulse, SHORTEST_STEP, Shape};
+use djsugar_engine::{AVAILABLE_EFFECTS, beats_value, parameter_defaults, parameter_names};
 
 /// A lane's points: beat, value and the shape into it.
 pub type LanePoints = Vec<(f64, f64, Shape)>;
-use djsugar_engine::{AVAILABLE_EFFECTS, parameter_defaults, parameter_names};
 use sugar_engine::station::{Release, Scene};
 
 use super::{Kind, Plan, next};
@@ -48,8 +48,9 @@ impl Family {
     }
 }
 
-/// An engine effect as Flow plays it. Its parameter names and defaults are the engine's manifest; this adds
-/// the musical part: the knob that sends it, the one a move sweeps, safe ranges, tail and how rare it is heard.
+/// An engine effect as Flow plays it. Its parameter names, defaults and beat-synced time knob are the
+/// engine's manifest; this adds the musical part: the knob that sends it, the one a move sweeps, safe ranges,
+/// tail, how rarely it is heard and what it says.
 #[derive(Clone, Copy, Debug)]
 pub struct Info {
     pub name: &'static str,
@@ -61,9 +62,8 @@ pub struct Info {
     pub safe: [(f32, f32); PARAMS],
     /// Beats it rings on once off.
     pub tail: f64,
-    /// Its first parameter is a time in beats, on the engine's power-of-two switch.
-    pub synced: bool,
-    /// 0 heard often in sets, 1 rarely (heard.md: effects are used sparingly, reverb and echo outs most).
+    /// 0 heard often in sets, 1 rarely: heard.md and cookbook.md (filter, echo, reverb and roll are 95 % of
+    /// tasteful effects; flanger marks a beginner; brakes and spinbacks next to none in 22.9 hours).
     pub rare: f32,
     pub meaning: &'static str,
 }
@@ -73,7 +73,7 @@ const FB: (f32, f32) = (0.0, 0.9);
 const RES: (f32, f32) = (0.0, 0.8);
 
 const fn fx(name: &'static str, family: Family, wet: Option<usize>, sweep: usize, tail: f64) -> Info {
-    Info { name, family, wet, sweep, safe: [FULL; PARAMS], tail, synced: false, rare: 0.5, meaning: "" }
+    Info { name, family, wet, sweep, safe: [FULL; PARAMS], tail, rare: 0.5, meaning: "" }
 }
 
 const fn ranged(mut i: Info, k: usize, r: (f32, f32)) -> Info {
@@ -81,9 +81,8 @@ const fn ranged(mut i: Info, k: usize, r: (f32, f32)) -> Info {
     i
 }
 
-const fn told(mut i: Info, rare: f32, synced: bool, meaning: &'static str) -> Info {
+const fn told(mut i: Info, rare: f32, meaning: &'static str) -> Info {
     i.rare = rare;
-    i.synced = synced;
     i.meaning = meaning;
     i
 }
@@ -93,42 +92,42 @@ use Family::*;
 /// The effects Flow plays; the engine's utilities (metronome, loudness, balance, EQs, gains, autotune, key
 /// comparison) are not moves. The plain echo is Flow's own echo lanes.
 pub const TABLE: [Info; 30] = [
-    told(ranged(fx("Reverb", Wash, Some(3), 0, 16.0), 0, FB), 0.1, false, "a wash that carries the song out"),
-    told(ranged(fx("Hall", Wash, Some(3), 0, 16.0), 0, FB), 0.2, false, "a big room for a breakdown"),
-    told(ranged(fx("Shimmer", Wash, Some(0), 2, 24.0), 1, FB), 0.5, false, "an ambient wash, frozen for a breakdown"),
-    told(ranged(fx("Flanger", Swirl, Some(1), 2, 1.0), 3, (0.0, 0.85)), 0.4, true, "a jet sweep on the build"),
-    told(ranged(fx("Phaser", Swirl, Some(1), 0, 1.0), 2, (0.0, 0.85)), 0.4, true, "a phase swirl on the build"),
-    told(ranged(fx("Sweep", Swirl, None, 0, 0.5), 1, RES), 0.3, false, "a filter swept through the mix"),
-    told(
-        ranged(ranged(fx("Auto Filter", Swirl, Some(1), 2, 0.5), 3, RES), 5, (0.0, 0.5)),
-        0.4,
-        true,
-        "a filter that moves",
-    ),
-    told(ranged(ranged(fx("Ladder", Swirl, None, 0, 0.5), 1, RES), 2, (0.0, 0.5)), 0.4, false, "a warm ladder filter"),
-    told(ranged(fx("Filter", Swirl, None, 2, 0.25), 1, (0.0, 0.7)), 0.2, false, "a high-pass lift"),
-    told(ranged(fx("Spiral", Delay, Some(2), 0, 8.0), 1, FB), 0.5, true, "an echo that spirals up"),
-    told(ranged(fx("Filter Echo", Delay, Some(3), 2, 8.0), 1, FB), 0.3, true, "an echo thinning as it repeats"),
-    told(ranged(fx("Tape Echo", Delay, Some(3), 2, 8.0), 1, FB), 0.3, true, "a worn tape echo out"),
-    told(ranged(fx("Echo Out", Delay, None, 1, 8.0), 1, FB), 0.2, true, "the song cut, its echo left"),
-    told(ranged(fx("Bitcrusher", Crush, None, 0, 0.0), 0, (0.2, 1.0)), 0.6, false, "grit on a drop"),
-    told(ranged(fx("Drive", Crush, None, 0, 0.0), 0, (0.0, 0.7)), 0.5, false, "the song pushed hot"),
-    told(ranged(fx("Compressor", Crush, Some(3), 0, 0.0), 0, (0.0, 0.6)), 0.3, false, "a pump that glues"),
-    told(fx("Gate", Chop, Some(1), 0, 0.0), 0.5, true, "the beat chopped on the drop"),
-    told(fx("Pump", Chop, Some(1), 0, 0.0), 0.4, true, "a sidechain pump"),
-    told(fx("Glitch", Stutter, Some(1), 1, 0.0), 0.7, true, "stutters and skips on a roll"),
-    told(fx("Roll", Stutter, None, 0, 0.0), 0.5, true, "a roll of the last beat"),
-    told(fx("Rev Roll", Stutter, None, 0, 0.0), 0.7, true, "a reversed roll"),
-    told(fx("Tremolo", Motion, Some(1), 0, 0.0), 0.6, true, "a throb in time"),
-    told(fx("Autopan", Motion, Some(1), 0, 0.0), 0.6, true, "the song swung side to side"),
-    told(fx("Chorus", Motion, Some(1), 1, 0.5), 0.6, false, "a wide shimmer on the next song"),
-    told(fx("Tape Stop", Stop, Some(1), 0, 0.0), 0.5, false, "the tape slowing to a stop"),
-    told(fx("Brake", Stop, None, 0, 0.0), 0.4, false, "a vinyl brake"),
-    told(fx("Backspin", Stop, Some(1), 0, 0.0), 0.5, false, "a spin back to the drop"),
-    told(fx("Pitch Shift", Pitch, Some(1), 0, 0.5), 0.7, false, "a pitch riser"),
-    told(ranged(fx("Noise", Noise, Some(0), 1, 0.5), 2, RES), 0.4, false, "a noise sweep up the build"),
-    told(ranged(fx("White Noise", Noise, Some(0), 1, 0.5), 2, RES), 0.5, false, "a white noise riser"),
+    told(ranged(fx("Reverb", Wash, Some(3), 0, 16.0), 0, FB), 0.15, "a wash that carries the song out"),
+    told(ranged(fx("Hall", Wash, Some(3), 0, 16.0), 0, FB), 0.3, "a big room for a breakdown"),
+    told(ranged(fx("Shimmer", Wash, Some(0), 2, 24.0), 1, FB), 0.6, "an ambient wash, frozen for a breakdown"),
+    told(ranged(fx("Flanger", Swirl, Some(1), 2, 1.0), 3, (0.0, 0.85)), 0.75, "a jet sweep on the build"),
+    told(ranged(fx("Phaser", Swirl, Some(1), 0, 1.0), 2, (0.0, 0.85)), 0.55, "a phase swirl on a long blend"),
+    told(ranged(fx("Sweep", Swirl, None, 0, 0.5), 1, RES), 0.3, "a filter swept through the mix"),
+    told(ranged(ranged(fx("Auto Filter", Swirl, Some(1), 2, 0.5), 3, RES), 5, (0.0, 0.5)), 0.45, "a moving filter"),
+    told(ranged(ranged(fx("Ladder", Swirl, None, 0, 0.5), 1, RES), 2, (0.0, 0.5)), 0.4, "a warm ladder filter"),
+    told(ranged(fx("Filter", Swirl, None, 2, 0.25), 1, (0.0, 0.7)), 0.1, "a high-pass lift"),
+    told(ranged(fx("Spiral", Delay, Some(2), 0, 8.0), 1, FB), 0.5, "an echo that spirals up"),
+    told(ranged(fx("Filter Echo", Delay, Some(3), 2, 8.0), 1, FB), 0.2, "a high-passed echo out"),
+    told(ranged(fx("Tape Echo", Delay, Some(3), 2, 8.0), 1, FB), 0.3, "a worn tape echo out"),
+    told(ranged(fx("Echo Out", Delay, None, 1, 8.0), 1, FB), 0.2, "the song cut, its echo left"),
+    told(ranged(fx("Bitcrusher", Crush, None, 0, 0.0), 0, (0.2, 1.0)), 0.6, "grit on the bar before a cut"),
+    told(ranged(fx("Drive", Crush, None, 0, 0.0), 0, (0.0, 0.7)), 0.6, "the song pushed hot"),
+    told(ranged(fx("Compressor", Crush, Some(3), 0, 0.0), 0, (0.0, 0.6)), 0.5, "a pump that glues"),
+    told(fx("Gate", Chop, Some(1), 0, 0.0), 0.5, "the beat chopped before a switch"),
+    told(fx("Pump", Chop, Some(1), 0, 0.0), 0.6, "a sidechain pump"),
+    told(fx("Glitch", Stutter, Some(1), 1, 0.0), 0.7, "stutters and skips on a build"),
+    told(fx("Roll", Stutter, None, 0, 0.0), 0.2, "a roll of the last beat"),
+    told(fx("Rev Roll", Stutter, None, 0, 0.0), 0.6, "a reversed roll"),
+    told(fx("Tremolo", Motion, Some(1), 0, 0.0), 0.7, "a throb in time"),
+    told(fx("Autopan", Motion, Some(1), 0, 0.0), 0.7, "the song swung side to side"),
+    told(fx("Chorus", Motion, Some(1), 1, 0.5), 0.7, "width on a thin intro"),
+    told(fx("Tape Stop", Stop, Some(1), 0, 0.0), 0.8, "the tape slowing to a stop"),
+    told(fx("Brake", Stop, None, 0, 0.0), 0.9, "a vinyl brake"),
+    told(fx("Backspin", Stop, Some(1), 0, 0.0), 0.9, "a spin back to the drop"),
+    told(fx("Pitch Shift", Pitch, Some(1), 0, 0.5), 0.7, "a pitch riser"),
+    told(ranged(fx("Noise", Noise, Some(0), 1, 0.5), 2, RES), 0.35, "a noise riser up the build"),
+    told(ranged(fx("White Noise", Noise, Some(0), 1, 0.5), 2, RES), 0.45, "a white noise riser"),
 ];
+
+/// Whether the engine syncs the effect's time knob to the beat.
+pub fn synced(i: &Info) -> bool {
+    beats_value(f64::from(loaded(i)), 1.0).is_some()
+}
 
 /// The engine's `loaded_effect` value of an effect by name, 0 if the engine lacks it.
 pub fn loaded(i: &Info) -> u8 {
@@ -219,11 +218,12 @@ pub fn scene_family(s: Scene) -> Family {
 }
 
 /// A base rhythm: steps of `div` beats, swung, shrinking by `accel` each step (to ping-pong phrases or a
-/// roll), each played with a chance rising from `density[0]` to `density[1]`, held for `duty` of the step.
+/// roll), each played with a chance moving from `density[0]` to `density[1]`, held for `duty` of the step.
+/// The engine's pulse lanes play it on the audio thread, as many steps as it has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rhythm {
     pub div: f64,
-    pub steps: u8,
+    pub steps: u16,
     pub swing: f32,
     pub accel: f32,
     pub density: [f32; 2],
@@ -232,31 +232,35 @@ pub struct Rhythm {
 }
 
 /// The shortest step, a sixteenth of a beat.
-const SHORTEST: f64 = 1.0 / 16.0;
-/// Steps a lane holds beside the move around it.
-pub const MOST_STEPS: usize = MAX_POINTS - 8;
+const SHORTEST: f64 = SHORTEST_STEP;
 
 impl Rhythm {
-    /// Its steps from the start: (beat, length, played).
-    pub fn steps(&self) -> Vec<(f64, f64, bool)> {
-        let (mut t, mut len) = (0.0, self.div.max(SHORTEST));
-        let n = usize::from(self.steps).min(MOST_STEPS);
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let u = n.saturating_sub(1).max(1) as f32;
-            let chance = self.density[0] + (self.density[1] - self.density[0]) * i as f32 / u;
-            let h = (u64::from(self.seed) ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0xff51_afd7);
-            let roll = ((h >> 40) & 0xffff) as f32 / 65536.0;
-            let late = if i % 2 == 1 { f64::from(self.swing) * len * 0.5 } else { 0.0 };
-            out.push((t + late, len, i == 0 || roll < chance));
-            t += len;
-            len = (len * (1.0 - f64::from(self.accel))).max(SHORTEST);
+    /// The engine pulse playing it from beat `start`, pressing `on` over `off` (or flipping, to trade).
+    pub fn pulse(&self, start: f64, on: f64, off: f64, toggle: bool) -> Pulse {
+        Pulse {
+            start,
+            div: self.div,
+            steps: self.steps,
+            swing: f64::from(self.swing),
+            accel: f64::from(self.accel),
+            density: self.density.map(f64::from),
+            duty: f64::from(self.duty),
+            seed: self.seed,
+            on,
+            off,
+            toggle,
+            every: 1,
+            phase: 0,
         }
-        out
+    }
+
+    /// Its steps from the start: (beat, length, played), as the engine plays them.
+    pub fn steps(&self) -> Vec<(f64, f64, bool)> {
+        self.pulse(0.0, 1.0, 0.0, false).steps().collect()
     }
 
     pub fn beats(&self) -> f64 {
-        self.steps().last().map_or(0.0, |&(t, l, _)| t + l)
+        self.pulse(0.0, 1.0, 0.0, false).beats()
     }
 
     pub fn played(&self) -> usize {
@@ -269,11 +273,71 @@ impl Rhythm {
     }
 }
 
+/// A one-shot sound a pattern stabs: one of the sampler's own sounds, or one from the pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stab {
+    /// The sampler's built-in sounds in slots 1 to 8.
+    Builtin(u8),
+    Pack(&'static str),
+}
+
+/// The built-in sounds by slot, and how tonal each is (a clash risk off key).
+const BUILTINS: [(&str, f32); 8] = [
+    ("kick", 0.2),
+    ("snare", 0.0),
+    ("clap", 0.0),
+    ("hat", 0.0),
+    ("horn", 0.6),
+    ("siren", 0.8),
+    ("laser", 0.5),
+    ("crash", 0.0),
+];
+
+impl Stab {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Builtin(k) => BUILTINS[usize::from(k) % 8].0,
+            Self::Pack(p) => p,
+        }
+    }
+
+    /// How well it suits the pair, about -1 to 1: its key against the song's, the genre's taste for horns
+    /// (genres.md: dancehall, baile funk, hip-hop; heard.md: sample hits under 1.5 an hour elsewhere).
+    pub fn fit(self, genre: Option<&str>, key_off: Option<i32>) -> f32 {
+        let tonal = match self {
+            Self::Builtin(k) => BUILTINS[usize::from(k) % 8].1,
+            Self::Pack(p) if p.contains("/bass/") || p.contains("/keys/") => 1.0,
+            Self::Pack(_) => 0.0,
+        };
+        let clash = key_off.map_or(0.5, |k| (k.abs() as f32 / 6.0).min(1.0)) * tonal;
+        let horn = matches!(self, Self::Builtin(4..=6));
+        let words = ["dancehall", "reggae", "baile", "hip", "rap", "trap", "turntabl", "mashup"];
+        let likes = genre.map(str::to_lowercase).is_some_and(|g| words.iter().any(|w| g.contains(w)));
+        let taste = match (horn, likes) {
+            (true, true) => 0.5,
+            (true, false) => -0.5,
+            _ => 0.2,
+        };
+        taste - clash
+    }
+}
+
+/// The stabs a pattern may choose from for a song with tonic `key` (0 C to 11 B): the sampler's sounds and
+/// the pack's drums, sub and keys nearest the key, each with how far off key it is in semitones.
+pub fn stabs(key: Option<u8>) -> Vec<(Stab, Option<i32>)> {
+    let mut out: Vec<(Stab, Option<i32>)> = (0..8).map(|k| (Stab::Builtin(k), None)).collect();
+    out.extend(super::pads::DRUMS.iter().map(|&p| (Stab::Pack(p), None)));
+    if let Some(t) = key {
+        out.extend(super::pads::tonal(i32::from(t)).into_iter().map(|(p, off)| (Stab::Pack(p), Some(off))));
+    }
+    out
+}
+
 /// What a pattern plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// Stabs of a loaded sampler pad.
-    Pad,
+    /// Stabs of a sampler sound.
+    Pad(Stab),
     /// Re-triggered rolls, as a ladder of sizes back and forth when `ladder`.
     Loop {
         ladder: bool,
@@ -326,58 +390,12 @@ fn on(p: &Pattern, key: Key) -> bool {
     }
 }
 
-/// A traded control's lane, in beats from the window's start: the move around the pattern from `base` (by
-/// bar), and inside it the side heard flipping on each played step, at `heard` for this side, else `quiet`.
-pub fn traded(
-    plan: &Plan,
-    key: Key,
-    bar: f64,
-    base: &dyn Fn(f64) -> f64,
-    heard: f64,
-    quiet: f64,
-) -> Option<LanePoints> {
+/// The pulse a traded control plays from the window's start: the side heard flipping on each played step,
+/// `heard` on this side's turns, else `quiet`; the first song's turn first.
+pub fn traded(plan: &Plan, key: Key, heard: f64, quiet: f64) -> Option<Pulse> {
     let p = plan.pattern.filter(|p| on(p, key))?;
-    let steps = p.rhythm.steps();
-    let (start, end) = (p.at * 4.0, p.at * 4.0 + p.rhythm.beats());
-    if end <= bar * 4.0 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(MAX_POINTS);
-    if start > bar * 4.0 {
-        out.extend(super::lane(base, bar, start / 4.0, 3).into_iter().map(|(x, v)| (x * 4.0, v, Shape::Linear)));
-    }
-    let mut side = 1usize;
-    for (t, _, played) in steps {
-        if played {
-            side ^= 1;
-        }
-        let at = start + t;
-        if at >= bar * 4.0 {
-            out.push((at, if side == key.side() { heard } else { quiet }, Shape::Hold));
-        }
-    }
-    let after = (end / 4.0).max(bar);
-    let rest = MAX_POINTS.saturating_sub(out.len()).clamp(2, 4);
-    out.extend(
-        super::lane(base, after, plan.bars.max(after), rest).into_iter().map(|(x, v)| (x * 4.0, v, Shape::Hold)),
-    );
-    Some(out)
-}
-
-/// Hits of a rhythm as a button's lane from beat `start`: pressed on each played step, let go after `duty`.
-pub fn presses(r: &Rhythm, start: f64) -> Vec<(f64, f64, Shape)> {
-    let steps = r.steps();
-    let mut out = Vec::with_capacity(MAX_POINTS);
-    for (i, &(t, len, played)) in steps.iter().enumerate() {
-        // Let go before the next step, swung or not.
-        let room = steps.get(i + 1).map_or(len, |n| n.0 - t) - SHORTEST * 0.25;
-        if played && out.len() + 2 <= MAX_POINTS {
-            let held = (len * f64::from(r.duty)).min(room).max(SHORTEST * 0.25);
-            out.push((start + t, 1.0, Shape::Hold));
-            out.push((start + t + held, 0.0, Shape::Hold));
-        }
-    }
-    out
+    let (a, b) = if key.side() == 0 { (heard, quiet) } else { (quiet, heard) };
+    Some(p.rhythm.pulse(p.at * 4.0, a, b, true))
 }
 
 /// A roll ladder's sizes: each played step steps the size down, then back up, `base` beats at the top.
@@ -385,12 +403,12 @@ pub fn ladder(r: &Rhythm, base: f64, back: bool) -> Vec<(f64, f64, f64)> {
     let mut out = Vec::new();
     let mut k = 0i32;
     let mut down = true;
-    for (t, len, played) in r.steps() {
+    let q = r.pulse(0.0, 1.0, 0.0, false);
+    for (t, len, played) in q.steps() {
         if !played {
             continue;
         }
-        let size = base * 0.5f64.powi(k);
-        out.push((size, t, t + len * f64::from(r.duty)));
+        out.push((base * 0.5f64.powi(k), t, t + q.held(len)));
         if back {
             if down && k >= 3 {
                 down = false;
@@ -408,39 +426,32 @@ fn course(s: Sweep, start: f64, beats: f64) -> [(f64, f64, Shape); 2] {
     [(start, f64::from(s.from), Shape::Hold), (start + beats.max(SHORTEST), f64::from(s.to), s.shape)]
 }
 
-/// An effect move's lanes from the window's start: (parameter index or `None` for the switch, points).
-/// The send rises and, on the next song, falls after; a chop gates the send, or the switch with none.
-pub fn fx_lanes(m: &FxMove) -> Vec<(Option<usize>, LanePoints)> {
+/// A lane: breakpoints in beats from the window's start, and a rhythm the engine plays over them.
+pub type Steps = (Vec<(f64, f64, Shape)>, Option<Pulse>);
+
+/// An effect move's lanes: (parameter index or `None` for the switch, its lane). Every parameter is held
+/// from the start, as a load resets them; the send rises and, on the next song, falls after; a chop pulses
+/// the send, or the switch with none.
+pub fn fx_lanes(m: &FxMove) -> Vec<(Option<usize>, Steps)> {
     let i = m.info();
     let (start, end) = (m.at * 4.0, m.at * 4.0 + m.beats);
     let mut out = Vec::new();
     for (k, s) in m.params.iter().enumerate().take(count(i)) {
-        if s.moves() && Some(k) != i.wet {
-            out.push((Some(k), course(*s, start, m.beats).to_vec()));
+        if Some(k) != i.wet {
+            out.push((Some(k), (course(*s, start, m.beats).to_vec(), None)));
         }
     }
-    let gated = |r: &Rhythm, hi: f64| {
-        let mut pts = vec![(start, 0.0, Shape::Hold)];
-        pts.extend(presses(r, start).into_iter().filter(|p| p.0 < end).map(|(t, v, s)| (t, v * hi, s)));
-        pts.push((end, 0.0, Shape::Hold));
-        pts
-    };
+    let chop = |hi: f64| m.chop.map(|r| r.pulse(start, hi, 0.0, false));
     if let Some(w) = i.wet {
-        let mut pts = match &m.chop {
-            Some(r) => gated(r, f64::from(m.wet.to.max(m.wet.from))),
-            None => course(m.wet, start, m.beats).to_vec(),
-        };
+        let hi = f64::from(m.wet.to.max(m.wet.from));
+        let mut pts = course(m.wet, start, m.beats).to_vec();
         if m.next {
             pts.push((end + FALL, 0.0, Shape::SCurve));
         }
-        out.push((Some(w), pts));
+        out.push((Some(w), (pts, chop(hi))));
     }
-    let mut switch = match (&m.chop, i.wet) {
-        (Some(r), None) => gated(r, 1.0),
-        _ => vec![(start, 1.0, Shape::Hold)],
-    };
-    switch.push((m.done() - 1.0, 0.0, Shape::Hold));
-    out.push((None, switch));
+    let pulse = if i.wet.is_none() { chop(1.0) } else { None };
+    out.push((None, (vec![(start, 1.0, Shape::Hold), (m.done() - 1.0, 0.0, Shape::Hold)], pulse)));
     out
 }
 
@@ -454,19 +465,33 @@ pub fn headroom(m: &FxMove) -> f32 {
     }
 }
 
+/// What Flow's moves took over, to hand back at once if the DJ takes the decks: each song's deck gain and key
+/// lock (while looped) as they were, and the samplers stabbed with their levels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Undo {
+    pub gain: [Option<f64>; 2],
+    pub looped: [Option<f64>; 2],
+    pub samplers: [Option<(usize, f64)>; 4],
+}
+
 /// A free slot of a unit for Flow's move: never the first (the pads' and echo's), never one with an effect
 /// in or on, so a unit the DJ uses is not taken.
 pub fn free_slot(slots: &[(u8, bool)]) -> Option<usize> {
     (1..slots.len()).find(|&s| slots[s].0 == 0 && !slots[s].1)
 }
 
-/// The family heard now and how much, `bar` bars into the window, for the video.
+/// The family heard now and how much, `bar` bars into the window, for the video; a loop by its rate.
 pub fn heard(p: &Plan, bar: f64) -> Option<(Family, f32)> {
     let beat = bar * 4.0;
     let inside = |at: f64, beats: f64| beat >= at * 4.0 && beat < at * 4.0 + beats;
     if let Some(m) = p.fx.filter(|m| inside(m.at, m.beats)) {
         let t = ((beat - m.at * 4.0) / m.beats.max(SHORTEST)) as f32;
         return Some((m.info().family, m.wet.from + (m.wet.to - m.wet.from) * t.clamp(0.0, 1.0)));
+    }
+    if let Some(l) = p.loop_move.filter(|l| inside(l.at, l.beats)) {
+        // Glitch rising with the loop's rate: none at a bar, all of it at a buzz.
+        let size = l.size(beat - l.at * 4.0);
+        return Some((Stutter, ((-size.log2() as f32 + 2.0) / 8.0).clamp(0.05, 1.0)));
     }
     if let Some(s) = p.station.filter(|s| inside(s.at, s.beats)) {
         return Some((scene_family(s.scene), s.dial.to.max(s.dial.from)));
@@ -488,41 +513,51 @@ fn shape(seed: &mut u64) -> Shape {
     [Shape::Linear, Shape::SCurve, Shape::Exp][(next(seed) * 3.0) as usize % 3]
 }
 
-/// Where in the window a family is played, by bar and beats, and on which song: a wash or delay at the end
-/// of the first, a sweep, noise or riser over its build, a crush or chop on the next song's drop, a stop
-/// as the first ends, motion across.
+/// Bars drawn in `lo..hi`, whole.
+fn span(seed: &mut u64, lo: f64, hi: f64) -> f64 {
+    (lo + (hi - lo) * f64::from(next(seed))).round().max(1.0)
+}
+
+/// Where in the window a family is played, by bar and beats, and on which song (cookbook.md): a wash or
+/// echo out over the first's last 1-4 bars, a filter or swirl over 4-8, a riser over the build, a crush or
+/// chop on the bar before the cut, a stop over the last 1-2 beats, motion across.
 fn placed(f: Family, kind: Kind, bars: f64, seed: &mut u64) -> (bool, f64, f64) {
-    let span = |seed: &mut u64, lo: f64, hi: f64| (lo + (hi - lo) * f64::from(next(seed))).round().max(1.0);
     match f {
         Wash | Delay => {
-            let b = span(seed, 2.0, (bars * 0.5).max(2.0));
+            let b = span(seed, 1.0, bars.clamp(1.0, 4.0));
             (false, (bars - b).max(0.0), b * 4.0)
         }
-        Swirl | Noise | Pitch => {
-            let b = span(seed, 2.0, bars.clamp(2.0, 16.0));
+        Swirl => {
+            let b = span(seed, 4.0, bars.clamp(4.0, 8.0)).min(bars.max(1.0));
             (next(seed) < 0.2, (bars - b).max(0.0), b * 4.0)
         }
-        Crush | Chop => (true, bars, 4.0 * span(seed, 1.0, 2.0)),
+        Noise | Pitch => {
+            let b = span(seed, 2.0, bars.clamp(2.0, 8.0)).min(bars.max(1.0));
+            (false, (bars - b).max(0.0), b * 4.0)
+        }
+        Crush | Chop => {
+            let next_song = next(seed) < 0.3;
+            (next_song, if next_song { bars } else { (bars - 1.0).max(0.0) }, 4.0)
+        }
         Stop => {
-            let beats = f64::from(1u8 << (next(seed) * 3.0) as u8);
+            let beats = f64::from(1u8 + u8::from(next(seed) < 0.5));
             (false, (bars - beats / 4.0).max(0.0), beats)
         }
         Stutter => {
-            let beats = if kind == Kind::RollBuild { 4.0 } else { f64::from(1u8 << (next(seed) * 3.0) as u8) };
+            let beats = if kind == Kind::RollBuild { 4.0 } else { span(seed, 1.0, 4.0) * 4.0 };
             (false, (bars - beats / 4.0).max(0.0), beats)
         }
-        Motion => {
-            let next_song = next(seed) < 0.5;
-            (next_song, 0.0, (bars * 4.0).max(4.0))
-        }
+        Motion => (next(seed) < 0.5, 0.0, (bars * 4.0).max(4.0)),
     }
 }
 
-/// An effect move for a plan, any listed effect, its curves drawn around the manifest's defaults.
+/// An effect move for a plan, any listed effect, its curves drawn around the manifest's defaults; sends
+/// mostly 25-40 % (cookbook.md), a synced time knob on 1/2 to 1 beat mostly, set as the engine's switch.
 pub fn sample_fx(kind: Kind, bars: f64, seed: &mut u64) -> FxMove {
     let effect = ((next(seed) * TABLE.len() as f32) as usize).min(TABLE.len() - 1);
     let i = &TABLE[effect];
-    let defaults = parameter_defaults(f64::from(loaded(i)));
+    let id = f64::from(loaded(i));
+    let defaults = parameter_defaults(id);
     let (next_song, at, beats) = placed(i.family, kind, bars, seed);
     let mut params = [Sweep::hold(0.0); PARAMS];
     for (k, p) in params.iter_mut().enumerate().take(count(i)) {
@@ -534,18 +569,17 @@ pub fn sample_fx(kind: Kind, bars: f64, seed: &mut u64) -> FxMove {
     // Most moves open up as they go; a stop, crush or a fall the other way.
     let dir = if matches!(i.family, Stop | Crush) || next(seed) < 0.25 { -1.0 } else { 1.0 };
     params[i.sweep] = Sweep { from, to: (from + dir * within(seed, 0.15, 0.6)).clamp(r.0, r.1), shape: shape(seed) };
-    if i.synced {
-        // On the engine's beat switch: 1/16 to 4 beats as sixths.
-        let q = |v: f32| (v * 6.0).round() / 6.0;
-        params[0] = Sweep { from: q(params[0].from), to: q(params[0].to), ..params[0] };
+    let time = [0.5, 1.0, 0.5, 1.0, 0.25, 2.0, 4.0][(next(seed) * 7.0) as usize % 7];
+    if let Some((k, v)) = beats_value(id, time) {
+        params[k] = Sweep::hold(v as f32);
     }
     if i.name == "Shimmer" && next(seed) < 0.4 {
         params[5] = Sweep { from: 0.0, to: 1.0, shape: Shape::Hold };
     }
-    let peak = within(seed, 0.3, 0.85);
+    let peak = if next(seed) < 0.8 { within(seed, 0.25, 0.45) } else { within(seed, 0.45, 0.8) };
     let wet = match i.family {
         Crush | Chop | Stop | Stutter => Sweep::hold(peak.max(0.6)),
-        _ => Sweep { from: within(seed, 0.0, 0.2), to: peak, shape: shape(seed) },
+        _ => Sweep { from: within(seed, 0.0, 0.15), to: peak, shape: shape(seed) },
     };
     let chop = (matches!(i.family, Chop | Stutter | Crush | Motion) && next(seed) < 0.35).then(|| rhythm(seed));
     FxMove { effect: effect as u8, next: next_song, at, beats, params, wet, chop }
@@ -560,7 +594,7 @@ pub fn sample_station(kind: Kind, bars: f64, seed: &mut u64) -> StationMove {
         Sweep { from, to: (from + within(seed, 0.1, 0.5)).min(1.0), shape: shape(seed) }
     };
     let (x, y) = (sweep(seed), sweep(seed));
-    let dial = Sweep { from: within(seed, 0.0, 0.3), to: within(seed, 0.5, 0.9), shape: shape(seed) };
+    let dial = Sweep { from: within(seed, 0.0, 0.3), to: within(seed, 0.4, 0.8), shape: shape(seed) };
     let release =
         (kind.cut() && next(seed) < 0.4).then(|| if next(seed) < 0.7 { Release::Echo } else { Release::Brake });
     // A release takes the whole mix: it lets go a bar before the next song comes in.
@@ -568,15 +602,16 @@ pub fn sample_station(kind: Kind, bars: f64, seed: &mut u64) -> StationMove {
     StationMove { scene, at: (end - b).max(0.0), beats: b.min(end.max(1.0)) * 4.0, x, y, dial, release }
 }
 
-/// A rhythm drawn around the priors: eighths and sixteenths most, triplets, bars for ping-pong phrases.
+/// A rhythm drawn around the priors: eighths and sixteenths most, triplets, bars for ping-pong phrases;
+/// any number of steps, more of them rarer.
 pub fn rhythm(seed: &mut u64) -> Rhythm {
     const DIVS: [f64; 8] = [0.5, 0.25, 1.0, 1.0 / 3.0, 1.0 / 6.0, 2.0, 4.0, 8.0];
     let div = DIVS[((next(seed) * next(seed)) * DIVS.len() as f32) as usize % DIVS.len()];
-    let accel = if next(seed) < 0.35 { within(seed, 0.1, 0.5) } else { 0.0 };
+    let accel = if next(seed) < 0.35 { within(seed, 0.05, 0.4) } else { 0.0 };
     let lo = within(seed, 0.4, 1.0);
     Rhythm {
         div,
-        steps: (2.0 + next(seed) * 14.0) as u8,
+        steps: (2.0 + 62.0 * next(seed).powi(2)) as u16,
         swing: if next(seed) < 0.3 { within(seed, 0.0, 0.3) } else { 0.0 },
         accel,
         density: [lo, (lo + within(seed, -0.2, 0.4)).clamp(0.2, 1.0)],
@@ -585,40 +620,221 @@ pub fn rhythm(seed: &mut u64) -> Rhythm {
     }
 }
 
-/// A pattern for a plan, any target, ending on the window's end or on a bar inside it.
-pub fn sample_pattern(bars: f64, stems: bool, seed: &mut u64) -> Pattern {
+/// A pattern for a plan, any target (a stab from `stabs`), ending on the window's end or a bar inside it.
+pub fn sample_pattern(bars: f64, stems: bool, stabs: &[(Stab, Option<i32>)], seed: &mut u64) -> Pattern {
     let pick = (next(seed) * 9.0) as u8;
+    let stab = stabs.get((next(seed) * stabs.len() as f32) as usize).map_or(Stab::Builtin(0), |s| s.0);
     let target = match pick {
-        0 => Target::Pad,
+        0 => Target::Pad(stab),
         1 => Target::Loop { ladder: false },
         2 => Target::Loop { ladder: true },
         3 | 4 => Target::Eq((next(seed) * 3.0) as u8 % 3),
         5 if stems => Target::Stem((next(seed) * 4.0) as u8 % 4),
-        5 | 6 => Target::Fader,
         7 => Target::Cue,
         _ => Target::Fader,
     };
-    let rhythm = rhythm(seed);
+    let mut rhythm = rhythm(seed);
+    // A pattern fits its window.
+    while rhythm.beats() > bars * 4.0 && rhythm.steps > 2 {
+        rhythm.steps -= 1;
+    }
     let len = rhythm.beats() / 4.0;
     let end = if next(seed) < 0.6 { bars } else { (bars * f64::from(within(seed, 0.3, 1.0))).round() };
     Pattern { rhythm, target, at: (end - len).max(0.0) }
 }
 
-/// How well a family suits the pair's genre, -1 to 1, from the research's genre notes.
+/// How a loop move lets go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopEnd {
+    /// Back to the song where it would be.
+    Cut,
+    /// On the window's end, into the next song's drop.
+    Drop,
+    /// Grown back to where it began first.
+    Grow,
+    /// The deck braked to a stop as the window ends.
+    Brake,
+}
+
+/// A loop held and sized by a lane: any length from bars down to a few milliseconds (a pitched buzz) and
+/// back, smoothly or in halvings; shrinking, growing, or out and back (`via`, then `to`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoopMove {
+    pub next: bool,
+    pub at: f64,
+    pub beats: f64,
+    /// Sizes in beats: where it starts, turns and ends.
+    pub from: f64,
+    pub via: f64,
+    pub to: f64,
+    pub shape: Shape,
+    /// Halving or doubling in steps, else a smooth sweep.
+    pub stepped: bool,
+    /// Its start moves along with the song, a beat at a time, rather than staying put.
+    pub follow: bool,
+    pub release: LoopEnd,
+    /// A tonal loop is tuned to the key of this song (0 the first, 1 the next).
+    pub tune: Option<usize>,
+    /// The only stem left playing while it loops (0 drums, 1 bass, 2 other, 3 vocals).
+    pub stem: Option<u8>,
+}
+
+/// What a loop length sounds like, short to long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopKind {
+    /// Audio rate: a pitched tone whose pitch is one over the length.
+    Tone,
+    /// 1/16 to 1/32: fast stutter and glitch, riser-like.
+    Glitch,
+    /// 1/8 to 1/4: rolls and snare-roll builds.
+    Roll,
+    /// 1/2 to 1 beat: stutter and rhythmic repetition.
+    Stutter,
+    /// 2 beats to a bar: a phrase or vocal line again, a groove locked.
+    Phrase,
+    /// 2 to 8 bars: an intro or outro extended, a groove held for a blend.
+    Bars,
+}
+
+impl LoopKind {
+    pub const ALL: [Self; 6] = [Self::Tone, Self::Glitch, Self::Roll, Self::Stutter, Self::Phrase, Self::Bars];
+
+    pub fn of(beats: f64, bpm: f64) -> Self {
+        match beats {
+            _ if rate(beats, bpm) >= TONAL_HZ => Self::Tone,
+            b if b < 0.1 => Self::Glitch,
+            b if b < 0.4 => Self::Roll,
+            b if b < 1.5 => Self::Stutter,
+            b if b < 6.0 => Self::Phrase,
+            _ => Self::Bars,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&k| k == self).unwrap_or(0)
+    }
+}
+
+/// Repeats a second above which a loop is heard as a pitch, not a rhythm.
+pub const TONAL_HZ: f64 = 20.0;
+/// The engine's shortest loop, in seconds.
+const SHORTEST_LOOP: f64 = 0.002;
+
+/// How often a loop of `beats` repeats a second at `bpm`.
+pub fn rate(beats: f64, bpm: f64) -> f64 {
+    bpm / 60.0 / beats.max(1e-6)
+}
+
+/// The tone a loop's rate sounds as, against a key's tonic: semitones off the nearest tonic, -6 to 6.
+pub fn off_key(hz: f64, tonic: u8) -> f64 {
+    let note = 12.0 * (hz / 440.0).log2() + 9.0;
+    (note - f64::from(tonic) + 6.0).rem_euclid(12.0) - 6.0
+}
+
+/// The loop length nearest `beats` whose tone is the tonic, at most a semitone away.
+pub fn tuned(beats: f64, bpm: f64, tonic: u8) -> f64 {
+    let hz = rate(beats, bpm);
+    beats * 2f64.powf(off_key(hz, tonic) / 12.0)
+}
+
+impl LoopMove {
+    /// Its length `t` beats in: out to `via` over the first part, on to `to`, halving in steps when stepped.
+    pub fn size(&self, t: f64) -> f64 {
+        let x = (t / self.beats.max(SHORTEST)).clamp(0.0, 1.0);
+        let turn = if self.via == self.to { 1.0 } else { 0.6 };
+        let (a, b, k) =
+            if x < turn { (self.from, self.via, x / turn) } else { (self.via, self.to, (x - turn) / (1.0 - turn)) };
+        let k = match self.shape {
+            Shape::SCurve => k * k * (3.0 - 2.0 * k),
+            Shape::Exp => k * k,
+            _ => k,
+        };
+        let v = (a.ln() + (b.ln() - a.ln()) * k).exp();
+        if self.stepped { 2f64.powf(v.log2().round()) } else { v }
+    }
+
+    /// The smallest size it reaches, in beats.
+    pub fn least(&self) -> f64 {
+        self.from.min(self.via).min(self.to)
+    }
+
+    /// Its `loop_length` lane from the window's start: halvings as holds, a sweep as up to 24 breakpoints.
+    pub fn lane(&self, bpm: f64) -> Vec<(f64, f64, Shape)> {
+        let start = self.at * 4.0;
+        let floor = SHORTEST_LOOP * bpm / 60.0;
+        let n = 24;
+        let mut out = Vec::with_capacity(n + 2);
+        for k in 0..=n {
+            let t = self.beats * k as f64 / n as f64;
+            let v = self.size(t).max(floor);
+            if out.last().is_none_or(|l: &(f64, f64, Shape)| (l.1 - v).abs() > 1e-9) {
+                out.push((start + t, v, if self.stepped { Shape::Hold } else { Shape::Exp }));
+            }
+        }
+        out
+    }
+}
+
+/// A loop move drawn around the priors (cookbook.md R7: rolls over the last 2-4 bars, 1 to 1/8; heard.md:
+/// loops 5-20 % of transitions): any start, turn and end size, log-uniform from 8 bars to a 2 ms buzz.
+pub fn sample_loop(kind: Kind, bars: f64, stems: bool, keyed: [bool; 2], seed: &mut u64) -> LoopMove {
+    let size = |seed: &mut u64| 2f64.powf(f64::from(within(seed, -9.0, 5.0)).round_ties_even());
+    let (from, mut to) = (size(seed), size(seed));
+    let via = if next(seed) < 0.3 { size(seed) } else { to };
+    let release =
+        [LoopEnd::Cut, LoopEnd::Drop, LoopEnd::Drop, LoopEnd::Grow, LoopEnd::Brake][(next(seed) * 5.0) as usize % 5];
+    if release == LoopEnd::Grow {
+        to = from;
+    }
+    let b = span(seed, 1.0, bars.clamp(1.0, 4.0));
+    let ends = matches!(release, LoopEnd::Drop | LoopEnd::Brake) || kind.cut();
+    let end = if ends { bars } else { (bars - f64::from(within(seed, 0.0, 2.0)).round()).max(b) };
+    let tune = [0, 1].into_iter().filter(|&s| keyed[s]).find(|_| next(seed) < 0.6);
+    let stem = (stems && next(seed) < 0.3).then(|| [0u8, 3, 0, 1][(next(seed) * 4.0) as usize % 4]);
+    LoopMove {
+        next: false,
+        at: (end - b).max(0.0),
+        beats: b * 4.0,
+        from,
+        via,
+        to,
+        shape: shape(seed),
+        stepped: next(seed) < 0.5,
+        follow: next(seed) < 0.25,
+        release,
+        tune,
+        stem,
+    }
+}
+
+/// How well a family suits the pair's genre, about -1 to 1: the share of transitions heard with it in that
+/// genre (heard.md: echo and reverb 11-19 % in techno and disco, none in DnB or EDM; filters 37 % in pop and
+/// amapiano, 9-10 % in hip-hop and reggaeton; risers 35-53 % in pop, EDM, dubstep; trading 30 % dubstep).
 pub fn genre_fit(genre: Option<&str>, f: Family) -> f32 {
     let Some(g) = genre.map(str::to_lowercase) else { return 0.0 };
-    let has = |words: &[&str]| words.iter().any(|w| g.contains(w));
-    let four = has(&["techno", "house", "disco", "trance"]);
-    let bass = has(&["dubstep", "drum", "dnb", "trap", "edm", "electro", "bass"]);
-    let calm = has(&["ambient", "chill", "downtempo", "lofi", "lo-fi"]);
-    let hop = has(&["hip", "rap", "r&b"]);
+    // Shares in %: echo/reverb, filter, riser, loop/roll, trade, cut.
+    const SHARES: [(&[&str], [f32; 6]); 10] = [
+        (&["techno"], [12.0, 19.0, 15.0, 9.0, 9.0, 6.0]),
+        (&["house", "deep"], [5.0, 14.0, 15.0, 5.0, 14.0, 11.0]),
+        (&["disco", "funk"], [15.0, 25.0, 19.0, 0.0, 6.0, 6.0]),
+        (&["drum", "dnb", "jungle"], [3.0, 17.0, 25.0, 8.0, 6.0, 14.0]),
+        (&["dubstep", "bass", "trap"], [0.0, 10.0, 35.0, 0.0, 30.0, 10.0]),
+        (&["edm", "electro", "festival", "trance"], [0.0, 24.0, 43.0, 5.0, 14.0, 10.0]),
+        (&["hip", "rap", "r&b", "open"], [7.0, 10.0, 11.0, 7.0, 11.0, 13.0]),
+        (&["pop", "top", "megamix", "80s", "90s"], [5.0, 37.0, 53.0, 5.0, 16.0, 16.0]),
+        (&["afro", "amapiano"], [16.0, 37.0, 23.0, 8.0, 12.0, 15.0]),
+        (&["reggaeton", "latin", "greek"], [5.0, 13.0, 20.0, 10.0, 5.0, 13.0]),
+    ];
+    let Some(sh) = SHARES.iter().find(|(w, _)| w.iter().any(|w| g.contains(w))).map(|s| s.1) else { return 0.0 };
+    // Against the mean over genres of each, scaled so 20 points either way is one.
+    let rel = |k: usize, mean: f32| ((sh[k] - mean) / 20.0).clamp(-1.0, 1.0);
     match f {
-        Wash => f32::from(u8::from(four || calm)) * 0.8 - f32::from(u8::from(hop)) * 0.3,
-        Delay => f32::from(u8::from(four)) * 0.8 + f32::from(u8::from(calm)) * 0.3,
-        Swirl | Noise => f32::from(u8::from(four || bass)) * 0.5 - f32::from(u8::from(calm)) * 0.3,
-        Crush | Chop | Stutter | Pitch => f32::from(u8::from(bass)) * 0.7 - f32::from(u8::from(calm)) * 0.6,
-        Stop => f32::from(u8::from(hop || bass)) * 0.6,
-        Motion => f32::from(u8::from(calm || four)) * 0.4,
+        Wash | Delay => rel(0, 7.0),
+        Swirl | Motion => rel(1, 20.0),
+        Noise | Pitch => rel(2, 26.0),
+        Stutter => rel(3, 6.0),
+        Chop => rel(4, 12.0),
+        Crush | Stop => rel(5, 11.0),
     }
 }
 
@@ -633,6 +849,10 @@ mod tests {
             let n = count(i);
             assert!(i.sweep < n && i.wet.is_none_or(|w| w < n), "{}", i.name);
         }
+        // The time knobs Flow sets are the engine's: the echo's beat switch spans 1/16 to 4 beats.
+        let echo = TABLE.iter().find(|i| i.name == "Filter Echo").map(loaded).unwrap_or(0);
+        assert_eq!(beats_value(f64::from(echo), 1.0), Some((0, 4.0 / 6.0)));
+        assert!(TABLE.iter().filter(|i| synced(i)).count() > 10);
     }
 
     #[test]
@@ -644,11 +864,14 @@ mod tests {
                 let i = m.info();
                 for (k, p) in m.params.iter().enumerate().take(count(i)) {
                     let (lo, hi) = i.safe[k];
-                    assert!((lo..=hi).contains(&p.from) && (lo..=hi).contains(&p.to), "{} {k}", i.name);
+                    let timed = beats_value(f64::from(loaded(i)), 1.0).is_some_and(|t| t.0 == k);
+                    assert!(timed || (lo..=hi).contains(&p.from) && (lo..=hi).contains(&p.to), "{} {k}", i.name);
                 }
                 assert!((0.0..=1.0).contains(&m.wet.to) && m.done() > m.at * 4.0 + m.beats);
                 let s = sample_station(kind, 16.0, &mut seed);
                 assert!(s.at >= 0.0 && s.at * 4.0 + s.beats <= 64.0 + 1e-9);
+                let l = sample_loop(kind, 16.0, true, [true; 2], &mut seed);
+                assert!(l.at >= 0.0 && l.at * 4.0 + l.beats <= 64.0 + 1e-9 && l.least() > 0.0);
             }
         }
     }
@@ -658,19 +881,34 @@ mod tests {
         let mut seed = 3;
         for _ in 0..300 {
             let m = sample_fx(Kind::Fade, 16.0, &mut seed);
-            for (_, pts) in fx_lanes(&m) {
-                assert!(pts.len() <= MAX_POINTS && pts.windows(2).all(|w| w[1].0 >= w[0].0), "{}", m.info().name);
+            for (_, (pts, _)) in fx_lanes(&m) {
+                assert!(pts.len() <= 32 && pts.windows(2).all(|w| w[1].0 >= w[0].0), "{}", m.info().name);
                 assert!(pts[0].0 >= m.at * 4.0 - 1e-9);
             }
             let r = rhythm(&mut seed);
-            let p = presses(&r, 8.0);
-            assert!(p.len() <= MAX_POINTS && p.windows(2).all(|w| w[1].0 > w[0].0));
-            // Without swing or acceleration every press lands on its division.
+            // Without swing or acceleration every step lands on its division.
             let even = Rhythm { swing: 0.0, accel: 0.0, ..r };
             for (t, _, _) in even.steps() {
                 assert!((t / even.div - (t / even.div).round()).abs() < 1e-9);
             }
+            let l = sample_loop(Kind::RollBuild, 8.0, false, [false; 2], &mut seed);
+            let lane = l.lane(128.0);
+            assert!(lane.len() <= 32 && lane.windows(2).all(|w| w[1].0 > w[0].0));
+            assert!(lane.iter().all(|p| p.1 >= 0.002 * 128.0 / 60.0 - 1e-12));
         }
+    }
+
+    #[test]
+    fn loop_lengths_sound_as_they_should() {
+        assert_eq!(LoopKind::of(16.0, 128.0), LoopKind::Bars);
+        assert_eq!(LoopKind::of(4.0, 128.0), LoopKind::Phrase);
+        assert_eq!(LoopKind::of(0.5, 128.0), LoopKind::Stutter);
+        assert_eq!(LoopKind::of(0.125, 128.0), LoopKind::Roll);
+        assert_eq!(LoopKind::of(1.0 / 32.0, 128.0), LoopKind::Glitch);
+        assert_eq!(LoopKind::of(1.0 / 128.0, 128.0), LoopKind::Tone);
+        // Tuned to A (tonic 9): a 1/256 beat loop at 128 BPM (546 Hz) lands on 440 or 880 Hz.
+        let b = tuned(1.0 / 256.0, 128.0, 9);
+        assert!(off_key(rate(b, 128.0), 9).abs() < 1e-6, "{}", rate(b, 128.0));
     }
 
     #[test]
@@ -685,6 +923,16 @@ mod tests {
         let r = Rhythm { div: 0.5, steps: 12, swing: 0.0, accel: 0.0, density: [1.0; 2], duty: 0.5, seed: 1 };
         let sizes: Vec<f64> = ladder(&r, 1.0, true).iter().map(|s| s.0).collect();
         assert_eq!(&sizes[..6], &[1.0, 0.5, 0.25, 0.125, 0.25, 0.5]);
-        assert!(r.steps().len() <= MOST_STEPS);
+        // Far more steps than a lane has points.
+        let long = Rhythm { steps: 400, div: 0.25, ..r };
+        assert_eq!(long.steps().len(), 400);
+    }
+
+    #[test]
+    fn stabs_fit_the_key_and_genre() {
+        let s = stabs(Some(9));
+        assert!(s.len() > 10 && s.iter().filter_map(|x| x.1).all(|o| o.abs() <= 6));
+        let horn = Stab::Builtin(4);
+        assert!(horn.fit(Some("dancehall"), None) > horn.fit(Some("techno"), None));
     }
 }

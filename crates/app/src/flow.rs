@@ -554,6 +554,8 @@ pub struct Plan {
     pub pattern: Option<fx::Pattern>,
     /// More moves layered over the window, each on a deck's grid with its own start and length.
     pub layers: compose::Layers,
+    /// A loop held and sized by a lane, bars down to a buzz and back.
+    pub loop_move: Option<fx::LoopMove>,
     /// The decision it came from, for learning from how it went.
     pub id: u32,
     /// Beats to a bar of each song.
@@ -659,6 +661,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         station: None,
         pattern: None,
         layers: [None; compose::MAX_EXTRA],
+        loop_move: None,
         id: 0,
         meter: [a.meter, b.meter].map(|m| f64::from(m.max(1))),
     };
@@ -750,6 +753,8 @@ pub struct Run {
     pub fx_slots: [Option<(usize, usize)>; 1 + compose::MAX_EXTRA],
     /// The extra layers' one-shots made, by bit.
     pub layers_fired: u8,
+    /// What Flow's effect, pattern and loop moves took, to hand back at once if the DJ takes over.
+    pub undo: fx::Undo,
 }
 
 /// Bits of [`Run::lanes`].

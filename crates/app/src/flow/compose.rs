@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use djsugar_engine::scratch::techniques;
 
-use super::fx::{Family, FxMove, Pattern, Target};
+use super::fx::{Family, FxMove, LoopKind, LoopMove, Pattern, Target};
 use super::{Act, Aura, Kind, Plan};
 
 /// Layers a program carries beyond the plan's own moves, kept small for the engine's slots and a phone's CPU.
@@ -22,6 +22,8 @@ pub enum Move {
     Fx(FxMove),
     /// A stab, cue juggle or roll pattern; trades stay with the plan's own pattern.
     Pattern(Pattern),
+    /// A loop sized by a lane, bars down to a buzz and back.
+    Loop(LoopMove),
     /// A one-shot at a bar of the window.
     Act(f64, Act),
 }
@@ -39,6 +41,7 @@ impl Layer {
         match self.mv {
             Move::Fx(m) => (m.at * 4.0, m.at * 4.0 + m.beats),
             Move::Pattern(q) => (q.at * 4.0, q.at * 4.0 + q.rhythm.beats()),
+            Move::Loop(l) => (l.at * 4.0, l.at * 4.0 + l.beats),
             Move::Act(at, a) => (at * 4.0, at * 4.0 + act_beats(a)),
         }
     }
@@ -47,6 +50,7 @@ impl Layer {
         match self.mv {
             Move::Fx(m) => What::Fx(m.info().family),
             Move::Pattern(q) => pattern_what(q),
+            Move::Loop(_) => What::Loop,
             Move::Act(_, Act::Scratch(_)) => What::Scratch,
             Move::Act(..) => What::Stop,
         }
@@ -56,6 +60,7 @@ impl Layer {
         match self.mv {
             Move::Fx(m) => m.info().name.to_owned(),
             Move::Pattern(q) => target_name(q.target).to_owned(),
+            Move::Loop(l) => format!("{:?} loop", LoopKind::of(l.least(), 120.0)).to_lowercase(),
             Move::Act(_, Act::Scratch(s)) => {
                 techniques::NAMES.get(usize::from(s.tech)).copied().unwrap_or("scratch").to_owned()
             }
@@ -74,7 +79,7 @@ fn act_beats(a: Act) -> f64 {
 
 fn target_name(t: Target) -> &'static str {
     match t {
-        Target::Pad => "stabs",
+        Target::Pad(_) => "stabs",
         Target::Loop { ladder: true } => "roll ladder",
         Target::Loop { .. } => "roll",
         Target::Cue => "cue juggle",
@@ -127,7 +132,7 @@ impl What {
 
 fn pattern_what(q: Pattern) -> What {
     match q.target {
-        Target::Pad => What::Pad,
+        Target::Pad(_) => What::Pad,
         Target::Cue => What::Cue,
         Target::Loop { .. } => What::Roll,
         Target::Eq(_) | Target::Stem(_) | Target::Fader => What::Trade,
@@ -230,6 +235,7 @@ pub fn fits(p: &Plan) -> bool {
             Move::Pattern(q) if q.target.trades() => return false,
             Move::Act(_, Act::Brake(_) | Act::Spin(_)) => return false,
             Move::Fx(m) if m.next != (l.side == 1) => return false,
+            Move::Loop(m) if m.next != (l.side == 1) => return false,
             _ => {}
         }
     }
@@ -266,10 +272,19 @@ pub fn with(p: &Plan, l: Layer) -> Option<Plan> {
 
 /// The plan as only one extra layer's effect or pattern, for the executor and the per-move features.
 pub fn view(p: &Plan, l: &Layer) -> Option<Plan> {
-    let bare = Plan { fx: None, station: None, pattern: None, trigger: None, layers: [None; MAX_EXTRA], ..*p };
+    let bare = Plan {
+        fx: None,
+        station: None,
+        pattern: None,
+        trigger: None,
+        layers: [None; MAX_EXTRA],
+        loop_move: None,
+        ..*p
+    };
     match l.mv {
         Move::Fx(m) => Some(Plan { fx: Some(m), ..bare }),
         Move::Pattern(q) => Some(Plan { pattern: Some(q), ..bare }),
+        Move::Loop(l) => Some(Plan { loop_move: Some(l), ..bare }),
         Move::Act(..) => None,
     }
 }
@@ -461,6 +476,7 @@ fn mutate(p: &Plan, seed: &mut u64) -> Option<Plan> {
         0 => match &mut l.mv {
             Move::Fx(m) => m.at = place(m.at),
             Move::Pattern(r) => r.at = place(r.at),
+            Move::Loop(r) => r.at = place(r.at),
             Move::Act(at, _) => *at = place(*at),
         },
         1 => match &mut l.mv {
@@ -469,8 +485,10 @@ fn mutate(p: &Plan, seed: &mut u64) -> Option<Plan> {
         },
         2 => {
             l.side = 1 - l.side.min(1);
-            if let Move::Fx(m) = &mut l.mv {
-                m.next = l.side == 1;
+            match &mut l.mv {
+                Move::Fx(m) => m.next = l.side == 1,
+                Move::Loop(m) => m.next = l.side == 1,
+                _ => {}
             }
         }
         _ => {
@@ -551,6 +569,7 @@ mod tests {
             fx: None,
             station: None,
             pattern: None,
+            loop_move: None,
             layers: [None; MAX_EXTRA],
             id: 0,
             meter: [4.0; 2],
@@ -559,7 +578,7 @@ mod tests {
 
     fn roll(at: f64, seed: &mut u64) -> Pattern {
         loop {
-            let q = fx::sample_pattern(16.0, false, seed);
+            let q = fx::sample_pattern(16.0, false, &[], seed);
             if matches!(q.target, Target::Loop { .. }) {
                 return Pattern { at, ..q };
             }

@@ -42,16 +42,99 @@ pub struct Point {
     pub shape: Shape,
 }
 
-/// A lane's breakpoints, in a fixed array so nothing is freed on the audio thread.
+/// A lane's breakpoints, in a fixed array so nothing is freed on the audio thread, and a rhythm it may play.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Points {
     p: [Point; MAX_POINTS],
     len: usize,
+    pulse: Option<Pulse>,
 }
 
 impl Default for Points {
     fn default() -> Self {
-        Self { p: [Point::default(); MAX_POINTS], len: 0 }
+        Self { p: [Point::default(); MAX_POINTS], len: 0, pulse: None }
+    }
+}
+
+/// The shortest step a pulse plays, in beats.
+pub const SHORTEST_STEP: f64 = 1.0 / 16.0;
+/// Steps a pulse plays at most.
+pub const MAX_STEPS: u16 = 1024;
+
+/// A rhythm a lane plays as steps made on the audio thread, as many as it has, over its points while it runs:
+/// steps of `div` beats from `start`, swung, each `accel` shorter than the last, played with a chance moving
+/// from `density[0]` to `density[1]`; a played step presses `on` for `duty` of it, or with `toggle` flips.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pulse {
+    pub start: f64,
+    pub div: f64,
+    pub steps: u16,
+    pub swing: f64,
+    pub accel: f64,
+    pub density: [f64; 2],
+    pub duty: f64,
+    pub seed: u32,
+    pub on: f64,
+    pub off: f64,
+    pub toggle: bool,
+    /// Only every `every`th played step presses, from the `phase`th: two cues taking turns.
+    pub every: u8,
+    pub phase: u8,
+}
+
+impl Pulse {
+    fn first(&self) -> f64 {
+        self.div.max(SHORTEST_STEP)
+    }
+
+    fn after(&self, len: f64) -> f64 {
+        (len * (1.0 - self.accel.clamp(0.0, 0.9))).max(SHORTEST_STEP)
+    }
+
+    fn count(&self) -> usize {
+        usize::from(self.steps.min(MAX_STEPS))
+    }
+
+    /// Whether step `i` is played: the first always, the rest by the density's chance there.
+    pub fn played(&self, i: usize) -> bool {
+        let n = self.count().saturating_sub(1).max(1) as f64;
+        let chance = self.density[0] + (self.density[1] - self.density[0]) * i as f64 / n;
+        let h = (u64::from(self.seed) ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0xff51_afd7);
+        i == 0 || (((h >> 40) & 0xffff) as f64 / 65536.0) < chance
+    }
+
+    /// How late swing plays step `i` of `len` beats.
+    fn late(&self, i: usize, len: f64) -> f64 {
+        if i % 2 == 1 {
+            self.swing.clamp(0.0, 0.5) * len * 0.5
+        } else {
+            0.0
+        }
+    }
+
+    /// Beats a played step holds: `duty` of it, always let go before the next.
+    pub fn held(&self, len: f64) -> f64 {
+        let room = len * (1.0 - self.swing.clamp(0.0, 0.5) * 0.5) - SHORTEST_STEP * 0.25;
+        (len * self.duty).min(room).max(SHORTEST_STEP * 0.25)
+    }
+
+    /// Each step: its beat from `start`, swing and all, its length and whether it is played.
+    pub fn steps(&self) -> impl Iterator<Item = (f64, f64, bool)> + '_ {
+        (0..self.count()).scan((0.0, self.first()), move |s, i| {
+            let (t, len) = *s;
+            *s = (t + len, self.after(len));
+            Some((t + self.late(i, len), len, self.played(i)))
+        })
+    }
+
+    /// Its beats from the first step to the last's end.
+    pub fn beats(&self) -> f64 {
+        let (mut t, mut len) = (0.0, self.first());
+        for _ in 0..self.count() {
+            t += len;
+            len = self.after(len);
+        }
+        t
     }
 }
 
@@ -74,9 +157,22 @@ impl Points {
         &self.p[..self.len]
     }
 
+    /// Plays `pulse` over the points while it runs.
+    pub fn with_pulse(mut self, pulse: Pulse) -> Self {
+        self.pulse = Some(pulse);
+        self
+    }
+
+    pub fn pulse(&self) -> Option<&Pulse> {
+        self.pulse.as_ref()
+    }
+
     fn clamp(&mut self, lo: f64, hi: f64) {
         for p in &mut self.p[..self.len] {
             p.value = p.value.clamp(lo, hi);
+        }
+        if let Some(q) = &mut self.pulse {
+            (q.on, q.off) = (q.on.clamp(lo, hi), q.off.clamp(lo, hi));
         }
     }
 }
@@ -121,6 +217,71 @@ struct Lane {
     /// The deck whose grid it follows, every block, and each point's beat on that grid.
     follow: Option<usize>,
     beats: [f64; MAX_POINTS],
+    pulse: Option<Playing>,
+}
+
+/// A pulse as a lane plays it: where its step is, counted on the lane's beats.
+#[derive(Clone, Copy, Debug)]
+struct Playing {
+    pulse: Pulse,
+    /// Its first beat on the lane's clock, and frames per beat for a lane with no deck to follow.
+    origin: f64,
+    lin: (f64, f64),
+    end: f64,
+    /// The step under way (`None` before the first), its unswung beat and length, played ones so far.
+    step: Option<usize>,
+    t: f64,
+    len: f64,
+    hits: usize,
+    side: bool,
+    value: f64,
+}
+
+impl Playing {
+    /// The value at frame `end`, and whether it plays there; `frame` puts its beats on frames from `now`.
+    fn run(&mut self, now: f64, end: f64, ramp: f64, frame: &dyn Fn(f64) -> f64) -> Option<f64> {
+        let q = self.pulse;
+        let count = q.count();
+        let event = |i: usize, t: f64, len: f64| frame(self.origin + t + q.late(i, len));
+        loop {
+            let (next, t, len) = match self.step {
+                None => (0, 0.0, q.first()),
+                Some(i) => (i + 1, self.t + self.len, q.after(self.len)),
+            };
+            if next >= count || event(next, t, len) > end {
+                break;
+            }
+            (self.step, self.t, self.len) = (Some(next), t, len);
+            if q.played(next) {
+                self.hits += 1;
+                self.side = !self.side;
+            }
+        }
+        let i = self.step?;
+        if frame(self.origin + self.end) <= end {
+            return None;
+        }
+        let mine = (self.hits.saturating_sub(1) % usize::from(q.every.max(1))) == usize::from(q.phase);
+        let target = if q.toggle {
+            if self.side {
+                q.on
+            } else {
+                q.off
+            }
+        } else {
+            let up = event(i, self.t, self.len);
+            let held = frame(self.origin + self.t + q.late(i, self.len) + q.held(self.len));
+            if q.played(i) && mine && end >= up && end < held {
+                q.on
+            } else {
+                q.off
+            }
+        };
+        // Moves at most a whole swing per shortest ramp, so steps never click.
+        let most = (q.on - q.off).abs() * ((end - now) / ramp).min(1.0);
+        self.value += (target - self.value).clamp(-most, most);
+        Some(self.value)
+    }
 }
 
 /// The value at `frame`, and whether the lane is over.
@@ -183,7 +344,7 @@ impl Lanes {
         frames: impl Fn(f64) -> f64,
     ) {
         self.clear(Some(&control));
-        if points.len == 0 {
+        if points.len == 0 && points.pulse.is_none() {
             return;
         }
         if self.lanes.len() == MAX_LANES {
@@ -203,10 +364,28 @@ impl Lanes {
             let frame = at.max(pts[k].frame + self.ramp);
             pts[k + 1] = Timed { frame, value: p.value, shape: p.shape };
         }
+        let pulse = points.pulse.map(|q| {
+            let origin = follow.map_or(0.0, |f| f.1) + q.start;
+            let (f0, f1) = (self.now + frames(origin), self.now + frames(origin + 1.0));
+            let (t, len, hits, side) = (0.0, q.first(), 0, false);
+            let end = q.beats();
+            Playing {
+                pulse: q,
+                origin,
+                lin: (f0 - origin * (f1 - f0), f1 - f0),
+                end,
+                step: None,
+                t,
+                len,
+                hits,
+                side,
+                value: q.off,
+            }
+        });
         let written = control.version();
         let settle = self.now + self.settle;
         let follow = follow.map(|f| f.0);
-        self.lanes.push(Lane { control, pts, len: points.len + 1, written, settle, follow, beats });
+        self.lanes.push(Lane { control, pts, len: points.len + 1, written, settle, follow, beats, pulse });
     }
 
     pub(crate) fn clear(&mut self, control: Option<&ControlHandle>) {
@@ -239,7 +418,20 @@ impl Lanes {
                 // Its setup landed: the lane goes on from there.
                 l.pts[0].value = l.control.get();
             }
-            let (v, done) = eval(&l.pts[..l.len], end, ramp);
+            let (mut v, mut done) = eval(&l.pts[..l.len], end, ramp);
+            let now = self.now;
+            if let Some(p) = &mut l.pulse {
+                let (follow, lin) = (l.follow, p.lin);
+                let frame = |b: f64| match follow.and_then(|k| at(k, b)) {
+                    Some(f) => now + f,
+                    None => lin.0 + b * lin.1,
+                };
+                match p.run(now, end, ramp, &frame) {
+                    Some(x) => (v, done) = (x, false),
+                    None if p.step.is_none() => done = false,
+                    None => {}
+                }
+            }
             l.control.force_from_lane(v);
             l.written = l.control.version();
             if done {
@@ -391,6 +583,36 @@ mod tests {
         l.run(32, |_, _| None);
         assert_eq!(c.get(), 0.7);
         assert!(!l.active());
+    }
+
+    #[test]
+    fn a_pulse_plays_more_steps_than_points() {
+        let reg = ControlRegistry::new();
+        let c = reg.create("[Sampler1]", "cue_gotoandplay", 0.0, 0.0, 1.0, Behavior::Linear);
+        let (mut l, _tx) = Lanes::new(48_000.0);
+        let q = Pulse { div: 0.25, steps: 200, density: [1.0; 2], duty: 0.5, on: 1.0, every: 1, ..Pulse::default() };
+        l.add(c.clone(), &Points::new().with_pulse(q), None, |b| b * 3200.0);
+        let (mut presses, mut was) = (0, 0.0);
+        for _ in 0..(200 * 800 / 32 + 10) {
+            l.run(32, |_, _| None);
+            let v = c.get();
+            presses += usize::from(v > 0.5 && was <= 0.5);
+            // Never a jump: every move ramps.
+            assert!((v - was).abs() <= 32.0 / 72.0 + 1e-9, "{was} -> {v}");
+            was = v;
+        }
+        assert_eq!(presses, 200);
+        assert!(!l.active() && q.steps().count() == 200 && (q.beats() - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_toggle_pulse_trades_and_takes_turns() {
+        let q = Pulse { div: 1.0, steps: 8, density: [1.0; 2], toggle: true, on: 1.0, ..Pulse::default() };
+        assert!(q.steps().all(|s| s.2));
+        let swung = Pulse { swing: 0.3, accel: 0.4, duty: 0.9, ..q };
+        let steps: Vec<_> = swung.steps().collect();
+        assert!(steps.windows(2).all(|w| w[1].0 > w[0].0 + swung.held(w[0].1)));
+        assert!(steps.iter().all(|s| s.1 >= SHORTEST_STEP));
     }
 
     #[test]

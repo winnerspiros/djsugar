@@ -186,6 +186,22 @@ const RISERS: [(&str, f64); 3] = [
     ("pack/fx/risers/noise-up-8s.ogg", 8.0),
 ];
 
+/// The pack's drum one-shots, for Flow's stabs.
+pub const DRUMS: [&str; 3] = [KICK, SNARE, HAT];
+
+/// The pack's tonal one-shots nearest a key's tonic (0 C to 11 B): the sub and the piano, each with how many
+/// semitones its own note is off the tonic, -6 to 6.
+pub fn tonal(tonic: i32) -> Vec<(&'static str, i32)> {
+    [SUB.as_slice(), KEYS.as_slice()]
+        .into_iter()
+        .map(|set| {
+            let off = |r: i32| (r - tonic + 6).rem_euclid(12) - 6;
+            let (path, root) = set.iter().copied().min_by_key(|&(_, r)| off(r).abs()).unwrap_or(set[0]);
+            (path, off(root))
+        })
+        .collect()
+}
+
 /// The sample nearest `note` and the semitones to shift it by.
 fn nearest(set: &[(&'static str, i32)], note: i32) -> (&'static str, i32) {
     let (path, root) = set.iter().copied().min_by_key(|(_, r)| (r - note).abs()).unwrap_or(set[0]);
