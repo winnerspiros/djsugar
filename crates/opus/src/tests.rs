@@ -237,11 +237,9 @@ fn stems_like(n: usize) -> Vec<(&'static str, [Vec<f32>; 2])> {
     ]
 }
 
-/// The noise-to-mask ratio per band and frame under a simple masking model: each band's energy masks its own band
-/// 12 dB down and its neighbours 10 dB per band further. Gives the mean NMR in dB, the share of bands where the
-/// waveform error is above the mask, and the share audible by a fairer test: tonal bands by their NMR, noise-like
-/// bands (flat spectra, which the ear hears as their envelope) by their energy going off: over 1.5 dB in the
-/// frame, or 3 dB in a 5 ms block of a band wide enough to tell.
+/// Noise-to-mask per band and frame (masks 12 dB down, 10 dB per band to the sides): mean NMR, the share of
+/// bands with waveform error over the mask, and the audible share, noise-like bands judged by energy instead:
+/// over 1.5 dB off in the frame, or 3 dB in a 5 ms block of a wide band.
 fn nmr(x: &[f32], y: &[f32]) -> (f32, f32, f32) {
     use crate::tables::EBANDS;
     let long = crate::mdct::Mdct::new(960);
