@@ -6063,6 +6063,78 @@ mod tests {
         );
     }
 
+    /// What one deck playing costs a phone-sized buffer: a 44.1 kHz song on a 48 kHz engine, 2048 frames a
+    /// callback as the S23U asks, at rate 1.0 and keylocked. Run with
+    /// `cargo test --release -p djsugar-engine one_deck_buffer_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn one_deck_buffer_cost() {
+        const FRAMES: usize = 2048;
+        let (reg, mut engine, mut input) = setup();
+        let rate = 44_100u32;
+        let mut t = (*short_track(124.0, 120.0)).clone();
+        let mut seed = 1u32;
+        let frames = (0..rate as usize * 120)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let n = (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+                let v = 0.3 * (i as f32 * 0.02).sin() + 0.1 * n;
+                [v, v * 0.9]
+            })
+            .collect::<Vec<_>>();
+        let stems: Vec<_> = frames.iter().map(|&f: &[f32; 2]| [f.map(|v| v * 0.25); crate::stems::MAX_STEMS]).collect();
+        let audio = Audio::from_frames(rate, frames);
+        if std::env::var_os("NO_STEMS").is_none() {
+            assert!(audio.set_stems(crate::stems::Stems::from_frames(crate::stems::default_info(), rate, &stems)));
+        }
+        t.audio = Some(Arc::new(audio));
+        load(&mut input, 0, Arc::new(t));
+        run(&mut engine, 0.05);
+        reg.get("[Channel1]", "play").unwrap().set(1.0);
+        let mut buf = vec![0.0f32; FRAMES * OUTPUT_CHANNELS];
+        let mut time = |engine: &mut Engine| {
+            for _ in 0..4 {
+                engine.process(&mut buf, OUTPUT_CHANNELS);
+            }
+            let mut best = f64::MAX;
+            let mut sum = 0.0;
+            let runs = std::env::var("RUNS").ok().and_then(|r| r.parse().ok()).unwrap_or(40);
+            for _ in 0..runs {
+                let start = Instant::now();
+                engine.process(&mut buf, OUTPUT_CHANNELS);
+                let s = start.elapsed().as_secs_f64();
+                best = best.min(s);
+                sum += s;
+            }
+            (best * 1e3, sum / runs as f64 * 1e3)
+        };
+        let (best, mean) = time(&mut engine);
+        println!("one deck, {FRAMES} frames, rate 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        reg.get("[Channel1]", "keylock").unwrap().set(1.0);
+        let (best, mean) = time(&mut engine);
+        println!("one deck, {FRAMES} frames, keylock at 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        reg.get("[Channel1]", "rate").unwrap().set(0.02);
+        let (best, mean) = time(&mut engine);
+        println!("one deck, {FRAMES} frames, keylock off unity: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        reg.get("[Channel1]", "rate").unwrap().set(0.0);
+        reg.get("[Channel1]", "pitch").unwrap().set(1.0);
+        let (best, mean) = time(&mut engine);
+        println!("one deck, {FRAMES} frames, a semitone up at 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        // Flow's lanes: the fader and the low EQ moving over 64 bars, as in a mix.
+        use crate::automation::{LaneClock, LaneCommand, Points, Shape};
+        let mut tx = engine.take_lane_input().unwrap();
+        let start = reg.get("[Channel1]", "playposition").unwrap().get() * 120.0;
+        for (group, key) in [("[Channel1]", "volume"), ("[EqualizerRack1_[Channel1]_Effect1]", "parameter1")] {
+            let mut points = Points::new();
+            points.push(0.0, 1.0, Shape::Linear);
+            points.push(256.0, 0.2, Shape::Linear);
+            let lane = Some((LaneClock::DeckFrom(0, start, 4.0), points));
+            tx.push(LaneCommand { control: reg.get(group, key), lane }).ok().unwrap();
+        }
+        let (best, mean) = time(&mut engine);
+        println!("one deck, {FRAMES} frames, two Flow lanes moving: best {best:.3} ms, mean {mean:.3} ms per buffer");
+    }
+
     #[test]
     fn auto_gain_levels_tracks_and_glides_while_playing() {
         use crate::loudness::Loudness;

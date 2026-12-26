@@ -456,6 +456,70 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
     Some(t)
 }
 
+/// The one stems job at a time: the deck holding it, and the decks waiting, a bit each.
+static STEMS_SLOT: Mutex<(Option<usize>, u32)> = Mutex::new((None, 0));
+
+/// A deck's hold on the stems job, given back when dropped.
+struct StemsSlot(usize);
+
+impl StemsSlot {
+    /// Waits for the slot while `latest`; a deck waits for any the song Flow mixes into next waiting with it.
+    fn take(deck: usize, latest: &dyn Fn() -> bool) -> Option<StemsSlot> {
+        Self::wait(deck, latest, crate::background::mixes_into).then_some(StemsSlot(deck))
+    }
+
+    fn wait(deck: usize, latest: &dyn Fn() -> bool, next: impl Fn(usize) -> bool) -> bool {
+        let bit = 1u32 << deck.min(31);
+        loop {
+            {
+                let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+                let ahead = (0..32).any(|k| k != deck && slot.1 & (1 << k) != 0 && next(k));
+                let free = slot.0.is_none() || slot.0 == Some(deck);
+                if free && (next(deck) || !ahead) {
+                    *slot = (Some(deck), slot.1 & !bit);
+                    return true;
+                }
+                if !latest() {
+                    slot.1 &= !bit;
+                    return false;
+                }
+                slot.1 |= bit;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Lets the slot go to the song Flow mixes into next while it waits, and takes it back after.
+    fn give_way(deck: usize, latest: &dyn Fn() -> bool) {
+        Self::yield_to(deck, latest, crate::background::mixes_into);
+    }
+
+    fn yield_to(deck: usize, latest: &dyn Fn() -> bool, next: impl Fn(usize) -> bool) {
+        if next(deck) {
+            return;
+        }
+        {
+            let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+            if !(0..32).any(|k| k != deck && slot.1 & (1 << k) != 0 && next(k)) {
+                return;
+            }
+            slot.0 = None;
+        }
+        crate::note(&format!("stems on deck {} stand aside for the song Flow mixes into next", deck + 1));
+        // Not the latest any more: the slot stays free and the job stops at its next look.
+        Self::wait(deck, latest, next);
+    }
+}
+
+impl Drop for StemsSlot {
+    fn drop(&mut self) {
+        let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.0 == Some(self.0) {
+            slot.0 = None;
+        }
+    }
+}
+
 /// Separates `audio` into stems with m8w in the background (see [`separation::separate_fast`]), one track at a
 /// time, stopping if the deck loads another.
 fn separate_on_load(
@@ -466,7 +530,6 @@ fn separate_on_load(
     from: usize,
     path: Option<PathBuf>,
 ) {
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let shared = shared.clone();
     let spawned = std::thread::Builder::new().name(format!("stems-deck-{}", deck + 1)).spawn(move || {
         // Separating gives way to the sound and the screen; the threads it starts take the same priority.
@@ -477,19 +540,17 @@ fn separate_on_load(
         if !crate::background::wait_for_dj_view(deck, "stems", latest) {
             return;
         }
-        // One song at a time; one left while it waited never starts.
-        let _turn = loop {
-            match ONE_AT_A_TIME.try_lock() {
-                Ok(t) => break t,
-                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) if latest() => std::thread::sleep(Duration::from_millis(250)),
-                Err(std::sync::TryLockError::WouldBlock) => return,
-            }
-        };
+        // One song at a time, the song Flow mixes into first; one left while it waited never starts.
+        let Some(_turn) = StemsSlot::take(deck, &latest) else { return };
         if !latest() {
             return;
         }
-        if let Err(e) = separation::separate_deck(deck, &audio, from, latest) {
+        // The playing song's stems step aside while the next song's wait, and go on once those are made.
+        let go = || {
+            StemsSlot::give_way(deck, &latest);
+            latest()
+        };
+        if let Err(e) = separation::separate_deck(deck, &audio, from, go) {
             crate::note(&format!("no stems on load: {e}"));
         }
         // Kept for the next load, unless the DJ keeps none; a song that left stops the writing.
@@ -1034,6 +1095,34 @@ mod tests {
     use crate::key::Key;
     use djsugar_control::ControlRegistry;
     use std::sync::mpsc;
+
+    /// The playing song (deck 0) holds the stems job; the song Flow mixes into (deck 1) asks for it: the playing
+    /// song stands aside at its next look, the next song's are made, and the playing song's go on after.
+    #[test]
+    fn the_stems_job_serves_the_song_flow_mixes_into_first() {
+        let next = |k: usize| k == 1;
+        let yes = || true;
+        assert!(StemsSlot::wait(0, &yes, next));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let o = order.clone();
+        let waiter = std::thread::spawn(move || {
+            assert!(StemsSlot::wait(1, &|| true, |k| k == 1));
+            o.lock().unwrap().push("next song's stems");
+            std::thread::sleep(Duration::from_millis(300));
+            STEMS_SLOT.lock().unwrap().0 = None;
+        });
+        // Deck 1 marks itself waiting within a look.
+        while STEMS_SLOT.lock().unwrap().1 & 2 == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        StemsSlot::yield_to(0, &yes, next);
+        order.lock().unwrap().push("playing song's stems");
+        waiter.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), ["next song's stems", "playing song's stems"]);
+        assert_eq!(STEMS_SLOT.lock().unwrap().0, Some(0));
+        drop(StemsSlot(0));
+        assert_eq!(*STEMS_SLOT.lock().unwrap(), (None, 0));
+    }
 
     #[test]
     fn a_locked_grid_takes_no_edits_but_unlocking() {
