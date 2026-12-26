@@ -1,7 +1,5 @@
-//! Seams real DJs played, as a table to imitate: for a plan, the nearest real seams by where A is left and B
-//! entered give the overlap lengths to try and a prior over a plan's length and entry. Built offline by
-//! `odj/flow-research/imitate/seams.py` from djmix/transitions; the overlap is read from the cue points, not the
-//! warp's span, which runs about 15 bars long.
+//! Seams real DJs played, from djmix/transitions (built by `odj/flow-research/imitate/seams.py`): the nearest
+//! by where A is left and B entered give a plan its lengths and a prior; overlaps come from the cue points.
 
 use super::{Aura, Plan};
 use std::sync::OnceLock;
