@@ -29,7 +29,7 @@ const BASE: usize = 36;
 const NF: usize = BASE + FX_NF + IX_NF + SOFT_NF;
 /// The penalties of [`soft`].
 const SOFT_NF: usize = 2;
-const FX_NF: usize = 47;
+const FX_NF: usize = 48;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
     "bias",
@@ -115,6 +115,7 @@ const NAMES: [&str; NF] = [
     "loop_stepped",
     "loop_follow",
     "stab_fit",
+    "loop_sample",
     "layers_over_two",
     "layer_peak",
     "layer_mask",
@@ -137,6 +138,8 @@ const PRIOR: [f32; NF] = [
     -0.2, 0.1, 0.0, 0.0, -0.1, 0.4,
     // Loops by what they sound like: rolls and long loops are common tools, a buzz and a brake rare spice.
     -0.3, -0.3, -0.2, 0.2, 0.0, 0.1, 0.2, 0.0, 0.4, -0.1, 0.0, 0.4, 0.1, 0.0, -0.1, 0.3, 0.0, -0.4, 0.1, 0.0, 0.5,
+    // Looping the captured sample rather than a deck: newer, a little against until heard.
+    -0.2,
     // Layers together: one or two moves the norm (heard.md), masking and singing against, pairs that suit for.
     -0.35, -0.4, -0.8, 0.6, 0.3, 0.4, -0.6, 0.4, 0.5, -0.3,
     // Former hard rules, now penalties the bandit may soften where they turn out fine.
@@ -723,6 +726,7 @@ fn fx_features(a: &Aura, b: &Aura, p: &Plan, drop_align: bool) -> [f32; FX_NF] {
     x[24] = f32::from(u8::from(p.fx.is_some_and(|m| m.chop.is_some())));
     if let Some(l) = &p.loop_move {
         loop_features(a, b, p, l, &mut x[26..46]);
+        x[47] = f32::from(u8::from(l.sample));
     }
     x
 }
@@ -1208,5 +1212,6 @@ mod tests {
         assert_eq!(NAMES[BASE + 25], "pat_place");
         assert_eq!(NAMES[BASE + 26], "loop");
         assert_eq!(NAMES[BASE + 46], "stab_fit");
+        assert_eq!(NAMES[BASE + 47], "loop_sample");
     }
 }

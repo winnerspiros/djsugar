@@ -1164,6 +1164,10 @@ impl Deck {
             self.jog_pending += jog * JOG_SECONDS;
         }
 
+        // However small its size, a loop is never shorter than a buzz the seams can fade.
+        if self.c.loop_enabled.get_bool() && self.loop_end < self.loop_start + MIN_LOOP_SECONDS {
+            self.loop_end = self.loop_start + MIN_LOOP_SECONDS;
+        }
         let enabled = self.c.loop_enabled.get_bool();
         // Any loop starting ends marking one out.
         self.loop_in_pending &= !enabled;

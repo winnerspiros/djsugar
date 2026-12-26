@@ -677,6 +677,8 @@ pub struct LoopMove {
     pub tune: Option<usize>,
     /// The only stem left playing while it loops (0 drums, 1 bass, 2 other, 3 vocals).
     pub stem: Option<u8>,
+    /// It loops Flow's captured sample layer on its sampler, not a deck (a deck's loop when none plays).
+    pub sample: bool,
 }
 
 /// What a loop length sounds like, short to long.
@@ -804,6 +806,7 @@ pub fn sample_loop(kind: Kind, bars: f64, stems: bool, keyed: [bool; 2], seed: &
         release,
         tune,
         stem,
+        sample: next(seed) < 0.25,
     }
 }
 

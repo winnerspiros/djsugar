@@ -4532,8 +4532,41 @@ impl State {
         let sent =
             send_lane(&g, "cue_gotoandplay", clock, pulse(on)) && send_lane(&g, "cue_gotoandstop", clock, pulse(off));
         if sent {
+            self.flow_sample_loop(run, slot, &y);
             self.flow_sample = Some((y, true));
         }
+    }
+
+    /// The plan's loop move on the captured sample's slot, while that plays: a loop set at its start, sized by
+    /// the `loop_length` lane down to a buzz, let go at its end.
+    fn flow_sample_loop(&mut self, run: &crate::flow::Run, slot: usize, y: &crate::flow::capture::Layer) {
+        use djsugar_engine::automation::{Points, Shape, send_lane};
+        let Some(l) = run.plan.loop_move.filter(|l| l.sample) else { return };
+        let g = djsugar_engine::sampler::sampler_group(slot);
+        let (clock, _) = self.flow_origin(run, 0.0);
+        let per = run.plan.meter[0];
+        let start = (l.at * 4.0).max(y.start * 4.0);
+        let end = (l.at * 4.0 + l.beats).min((y.start + y.len) * 4.0);
+        if end <= start {
+            return;
+        }
+        let bpm = self.ctl(&djsugar_engine::deck_group(run.from), "bpm").max(1.0);
+        self.ctl_set(&g, "beatloop_size", l.from.clamp(djsugar_engine::SHORTEST_LOOP_BEATS, 512.0));
+        let press = |at: f64| {
+            let mut p = Points::new();
+            p.push(at * per / 4.0, 1.0, Shape::Hold);
+            p.push((at + 0.25) * per / 4.0, 0.0, Shape::Hold);
+            p
+        };
+        let mut sizes = Points::new();
+        for (x, v, s) in l.lane(bpm).into_iter().filter(|p| p.0 >= start && p.0 <= end) {
+            sizes.push(x * per / 4.0, v, s);
+        }
+        sizes.push((end + 1.0 / 16.0) * per / 4.0, 0.0, Shape::Hold);
+        send_lane(&g, "beatloop_activate", clock, press(start));
+        send_lane(&g, "loop_length", clock, sizes);
+        send_lane(&g, "loop_remove", clock, press(end));
+        crate::log::note(&format!("flow: loop of the sample {} to {} beats", y.name, l.least()));
     }
 
     /// The mix ended (`good` when it played through): the layer stops and its pick is judged.
@@ -4543,6 +4576,12 @@ impl State {
             let g = djsugar_engine::sampler::sampler_group(slot);
             djsugar_engine::automation::clear_lane(Some((&g, "cue_gotoandplay")));
             djsugar_engine::automation::clear_lane(Some((&g, "cue_gotoandstop")));
+            for item in ["beatloop_activate", "loop_length", "loop_remove"] {
+                djsugar_engine::automation::clear_lane(Some((&g, item)));
+            }
+            self.ctl_set(&g, "loop_length", 0.0);
+            self.ctl_set(&g, "loop_remove", 1.0);
+            self.ctl_set(&g, "loop_remove", 0.0);
             self.ctl_set(&g, "cue_gotoandstop", 1.0);
             self.ctl_set(&g, "cue_gotoandstop", 0.0);
             crate::flow::capture::outcome(&y, good);
@@ -4841,7 +4880,9 @@ impl State {
                 lane(G, "release", from, &[(end, 1.0, Shape::Hold), (end + 0.25, 0.0, Shape::Hold)]);
             }
         }
-        if let Some(l) = plan.loop_move.filter(|l| l.at * 4.0 + l.beats > bar * 4.0) {
+        // A loop of the captured sample plays on its sampler once that is armed; with none, on the deck.
+        let on_deck = |l: &crate::flow::fx::LoopMove| !l.sample || self.flow_sample.is_none();
+        if let Some(l) = plan.loop_move.filter(|l| l.at * 4.0 + l.beats > bar * 4.0 && on_deck(l)) {
             let d = if l.next { run.to } else { from };
             let g = djsugar_engine::deck_group(d);
             let (start, end) = (l.at * 4.0, l.at * 4.0 + l.beats);
@@ -4849,7 +4890,7 @@ impl State {
             // Unstretched, so a loop of milliseconds sounds as a clean tone; key lock comes back after.
             let side = usize::from(d != from);
             let keylock = *run.undo.looped[side].get_or_insert(self.ctl(&g, "keylock"));
-            put(self, &g, "beatloop_size", l.from.clamp(1.0 / 32.0, 512.0));
+            put(self, &g, "beatloop_size", l.from.clamp(djsugar_engine::SHORTEST_LOOP_BEATS, 512.0));
             put(self, &g, "loop_follow", f64::from(u8::from(l.follow)));
             lane(&g, "keylock", d, &[(start, 0.0, Shape::Hold), (end, keylock, Shape::Hold)]);
             lane(&g, "beatlooproll_activate", d, &[(start, 1.0, Shape::Hold), (end, 0.0, Shape::Hold)]);
@@ -4873,17 +4914,18 @@ impl State {
         let deck = djsugar_engine::deck_group(own);
         match q.target {
             Target::Pad(stab) => {
-                use djsugar_engine::sampler::{NUM_SAMPLERS, sampler_group};
+                use djsugar_engine::sampler::sampler_group;
                 let loaded = |s: &Self, n: usize| s.ctl(&sampler_group(n), "track_loaded") > 0.0;
                 let n = match stab {
                     fx::Stab::Builtin(k) => Some(usize::from(k)).filter(|&n| loaded(self, n)),
-                    // A pack sound goes on the last sampler, only while it is free.
+                    // A pack sound goes on a free sampler slot, never one of the DJ's pads nor the sample layer's.
                     fx::Stab::Pack(sample) => {
-                        let n = NUM_SAMPLERS - 1;
-                        let path = (!loaded(self, n)).then(|| self.on_disk(&Source::Sample(sample))).flatten();
-                        match (path, &mut self.control) {
-                            (Some(path), Some(ctl)) => {
-                                ctl.hold_sample(n, sample, path);
+                        let layer = self.flow_sample.as_ref().and_then(|(y, _)| y.slot);
+                        let n = self.control.as_ref().and_then(|c| c.free_slot()).filter(|&n| Some(n) != layer);
+                        let path = n.and_then(|_| self.on_disk(&Source::Sample(sample)));
+                        match (n, path, &mut self.control) {
+                            (Some(n), Some(path), Some(ctl)) => {
+                                ctl.hold_sample(n, &format!("flow:{sample}"), path);
                                 Some(n)
                             }
                             _ => None,

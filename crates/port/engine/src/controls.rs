@@ -562,7 +562,7 @@ impl DeckControls {
             loop_start: reg.indicator(g, "loop_start_position", 3600.0),
             loop_end: reg.indicator(g, "loop_end_position", 3600.0),
             loop_in_pending: reg.indicator(g, "loop_in_pending", 1.0),
-            beatloop_size: reg.create(g, "beatloop_size", 4.0, 1.0 / 32.0, 512.0, Behavior::Linear),
+            beatloop_size: reg.create(g, "beatloop_size", 4.0, SHORTEST_LOOP_BEATS, 512.0, Behavior::Linear),
             quantize: {
                 let q = reg.toggle(g, "quantize");
                 q.set_bool(true);
@@ -699,15 +699,20 @@ impl DeckControls {
 
 /// Loop sizes with their own pads (`beatloop_N_activate`), from the
 /// 1/16-beat loop rolls up.
-pub const BEATLOOP_SIZES: [f64; 15] =
-    [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
+pub const BEATLOOP_SIZES: [f64; 18] = [
+    0.00390625, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0,
+    256.0, 512.0,
+];
+/// The shortest loop or roll size in beats, 1/256: a few milliseconds, a pitched buzz (held to 2 ms at most tempos).
+pub const SHORTEST_LOOP_BEATS: f64 = BEATLOOP_SIZES[0];
 /// The KEYBOARD pads, `keyboard_N_activate`: the hot cue played this many semitones
 /// up or down. The top row climbs from the cue's key, the bottom row goes below it;
 /// pads 9-16 (a second page) reach on to the key range's ends.
 pub const KEYBOARD_SEMITONES: [f64; 16] =
     [0.0, 1.0, 2.0, 3.0, -4.0, -3.0, -2.0, -1.0, 4.0, 5.0, 6.0, 0.0, -6.0, -5.0, -4.0, 0.0];
 /// Beat jump sizes with their own buttons (`beatjump_N_forward` / `_backward`).
-pub const BEATJUMP_SIZES: [f64; 15] = BEATLOOP_SIZES;
+pub const BEATJUMP_SIZES: [f64; 15] =
+    [0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0];
 /// The intro and outro marks: `intro_start`, `intro_end`, `outro_start`, `outro_end`.
 pub const MARKS: [&str; 4] = ["intro_start", "intro_end", "outro_start", "outro_end"];
 

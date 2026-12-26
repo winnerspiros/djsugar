@@ -191,6 +191,8 @@ struct Player {
     /// The sound that was cut off, fading out: its position and the frames
     /// of fade left.
     tail: Option<(Arc<Sample>, usize, usize)>,
+    /// A loop just wrapped: where the sound would have run on, and the frames of crossfade left of all of them.
+    seam: Option<(f64, u32, u32)>,
     down: bool,
     go: ControlHandle,
     go_edge: Edge,
@@ -255,6 +257,8 @@ struct Moves {
     loop_end: ControlHandle,
     looping: ControlHandle,
     size: ControlHandle,
+    /// A playing loop's length in beats, any size down to 2 ms, for lanes sweeping it (0 leaves it alone).
+    length: ControlHandle,
     /// beatloop_activate, beatloop_toggle, loop_double, loop_halve, reloop_toggle, loop_remove,
     /// beatjump_forward, beatjump_backward, beatjump_size_double, beatjump_size_halve.
     pushes: [ControlHandle; 10],
@@ -312,7 +316,8 @@ impl Moves {
             loop_start: reg.create(g, "loop_start_position", -1.0, -1.0, f64::MAX, Behavior::Free),
             loop_end: reg.create(g, "loop_end_position", -1.0, -1.0, f64::MAX, Behavior::Free),
             looping: reg.toggle(g, "loop_enabled"),
-            size: reg.create(g, "beatloop_size", 4.0, 0.03125, 512.0, Behavior::Free),
+            length: reg.create(g, "loop_length", 0.0, 0.0, 64.0, Behavior::Free),
+            size: reg.create(g, "beatloop_size", 4.0, crate::controls::SHORTEST_LOOP_BEATS, 512.0, Behavior::Free),
             pushes: [
                 "beatloop_activate",
                 "beatloop_toggle",
@@ -496,7 +501,7 @@ impl Player {
         }
         if double || halve {
             let f = if double { 2.0 } else { 0.5 };
-            m.size.set((m.size.get() * f).clamp(0.03125, 512.0));
+            m.size.set((m.size.get() * f).clamp(crate::controls::SHORTEST_LOOP_BEATS, 512.0));
             if let Some((a, b)) = m.region() {
                 m.loop_end.set(a + (b - a) * f);
             }
@@ -513,6 +518,10 @@ impl Player {
         if jdouble || jhalve {
             let f = if jdouble { 2.0 } else { 0.5 };
             m.jump.set((m.jump.get() * f).clamp(0.03125, 512.0));
+        }
+        let length = m.length.get();
+        if let Some((a, _)) = m.region().filter(|_| length > 0.0) {
+            m.loop_end.set(a + (beat * length).max(rate * crate::engine::MIN_LOOP_SECONDS));
         }
         let size = m.region().map(|(a, b)| (b - a) / beat);
         for (n, (_, _, lit)) in m.sized.iter().enumerate() {
@@ -612,6 +621,7 @@ impl Samplers {
                     pos: 0.0,
                     playing: false,
                     tail: None,
+                    seam: None,
                     down: false,
                     go: {
                         // The deck names mappings use for a sampler's play and stop.
@@ -892,17 +902,39 @@ impl Samplers {
                     out[0] += v[0] * gain;
                     out[1] += v[1] * gain;
                 } else if p.playing {
-                    let (i, t) = (p.pos as usize, p.pos.fract() as f32);
-                    let (a, b) = (s.frame(i), s.frame(i + 1));
-                    out[0] += (a[0] + (b[0] - a[0]) * t) * gain;
-                    out[1] += (a[1] + (b[1] - a[1]) * t) * gain;
+                    let at = |x: f64| {
+                        let (i, t) = (x.max(0.0) as usize, x.fract().abs() as f32);
+                        let (a, b) = (s.frame(i), s.frame(i + 1));
+                        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+                    };
+                    let mut v = at(p.pos);
+                    // Across a loop's seam the run-on sound fades out as the loop's start fades in.
+                    if let Some((old, left, n)) = &mut p.seam {
+                        let w = *left as f32 / *n as f32;
+                        let o = at(*old);
+                        v = [v[0] * (1.0 - w) + o[0] * w, v[1] * (1.0 - w) + o[1] * w];
+                        *old += speed;
+                        *left -= 1;
+                        if *left == 0 {
+                            p.seam = None;
+                        }
+                    }
+                    out[0] += v[0] * gain;
+                    out[1] += v[1] * gain;
                 }
                 if p.playing {
                     p.pos += speed;
                     if let Some((a, b)) = p.moves.region() {
                         let span = b.min(len) - a;
                         if span > 0.0 && (p.pos >= a + span || (speed < 0.0 && p.pos < a)) {
+                            let run_on = p.pos;
                             p.pos = a + (p.pos - a).rem_euclid(span);
+                            // At most half the loop, so a loop of a few milliseconds keeps soft seams.
+                            let most = (span / speed.abs().max(1e-9) * 0.5).floor().max(1.0);
+                            let n = (FADE_FRAMES as f64).min(most) as u32;
+                            if run_on < len - 1.0 && run_on >= 0.0 {
+                                p.seam = Some((run_on, n, n));
+                            }
                         }
                     }
                 }
@@ -1125,6 +1157,24 @@ mod tests {
         let at = s.players[0].pos;
         tap(&mut s, "beatjump_backward");
         assert!(s.players[0].pos < at);
+    }
+
+    #[test]
+    fn a_sample_slot_loop_sweeps_down_to_a_buzz() {
+        let (reg, mut s, _) = samplers();
+        let c = |k: &str| reg.get(&sampler_group(0), k).unwrap();
+        c("beatloop_1_activate").set_bool(true);
+        s.update();
+        c("beatloop_1_activate").set_bool(false);
+        let beat = s.players[0].len() as f64 / 4.0;
+        c("loop_length").set(0.25);
+        s.update();
+        let len = || c("loop_end_position").get() - c("loop_start_position").get();
+        assert!((len() - beat * 0.25).abs() < 1e-6);
+        // Far below the smallest pad, held to 2 ms.
+        c("loop_length").set(1e-6);
+        s.update();
+        assert!(len() >= s.rate * 0.002 - 1e-6);
     }
 
     #[test]

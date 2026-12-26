@@ -57,7 +57,7 @@ On top of its family, a plan may add self-contained layers (`flow/fx.rs`). Each 
   - 1/16 to 1/32 for glitch;
   - below about 20 Hz of repeats, an audio-rate tone, tuned to a song's key, down to 2 ms.
 
-  It lets go as a cut, a drop into the next song, a grow back or a brake, and can loop a single stem.
+  It lets go as a cut, a drop into the next song, a grow back or a brake, and can loop a single stem. It can also loop the captured sample layer on its sampler slot. Loop and roll pads go down to 1/256 beat, and no loop is shorter than 2 ms.
 
 The scorer learns each layer from what it sounds like: family, send, length, rarity, placing, genre fit, a loop's rate, its tone against the keys, and what it holds (voice, kick). The priors come from the research; nothing is banned.
 
