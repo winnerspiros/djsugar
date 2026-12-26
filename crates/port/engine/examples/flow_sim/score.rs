@@ -95,6 +95,7 @@ impl Segment {
         self.mix_t0 + self.dur
     }
 
+    #[cfg(test)]
     fn rate_at(&self, t: f64) -> f64 {
         self.rate + (self.rate_end - self.rate) * ((t - self.mix_t0) / self.dur).clamp(0.0, 1.0)
     }
