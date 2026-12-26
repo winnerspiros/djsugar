@@ -280,6 +280,17 @@ pub(crate) fn asked() -> Option<(i32, u64)> {
     None
 }
 
+/// Put back on the audio cores where the system widened the thread's set (backgrounded, Android moves the app's
+/// threads to another cpuset and the callbacks ran on small cores); `cores` its set now.
+pub(crate) fn keep_audio_cores(cores: u64) {
+    #[cfg(target_os = "android")]
+    if cores & !AUDIO_CORES.load(Ordering::Relaxed) != 0 {
+        keep_off_small_cores();
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = cores;
+}
+
 /// Moved onto a small core as a deck starts, the audio thread ran out its buffer there: it stays off them.
 #[cfg(target_os = "android")]
 fn keep_off_small_cores() {

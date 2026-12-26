@@ -1498,6 +1498,8 @@ pub struct DeckUi {
     pub groups: Vec<f64>,
     /// Those bars were guessed from accents, not heard: Flow trusts its bars less.
     pub downs_guessed: bool,
+    /// Where its last stop was logged: a deck started and stopped again on one spot is logged once.
+    stop_said: Option<(f64, f64)>,
     /// The share of the beat tracker's beats on the song's grid (0 or NaN unknown): how surely the grid is its beat.
     pub grid_fit: f32,
     downs_of: usize,
@@ -3450,7 +3452,9 @@ impl State {
                     let rate = self.decks[d].loaded.as_ref().map_or(48_000, |l| l.rate).max(1);
                     let at = now.position / f64::from(rate);
                     let why = if secs > 0.0 && at >= secs - 0.5 { "at its end" } else { "stopped, not at its end" };
-                    crate::log::note(&format!("deck {}: {why}, at {at:.1} s of {secs:.1} s", d + 1));
+                    if self.decks[d].stop_said.replace((now.position, secs)) != Some((now.position, secs)) {
+                        crate::log::note(&format!("deck {}: {why}, at {at:.1} s of {secs:.1} s", d + 1));
+                    }
                 }
             }
             for (told, now) in self.told.iter_mut().zip(&self.telemetry.decks) {

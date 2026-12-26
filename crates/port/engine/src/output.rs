@@ -666,6 +666,7 @@ impl Meter {
         self.hint.told(Duration::from_secs_f64(period / 3.0), took);
         if self.recheck == 0 {
             self.recheck = RECHECK;
+            crate::background::keep_audio_cores(crate::background::standing().cores);
             let st = crate::background::standing();
             self.health.standing_cores.store(st.cores, Ordering::Relaxed);
             self.health.standing.store(pack_standing(st, self.hint.is_open()), Ordering::Release);
