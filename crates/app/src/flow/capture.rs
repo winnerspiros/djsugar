@@ -449,10 +449,27 @@ pub enum Use {
 
 impl Use {
     pub const ALL: [Use; 5] = [Use::Callback, Use::Tease, Use::Bridge, Use::Redrum, Use::Stab];
+
+    fn name(self) -> &'static str {
+        match self {
+            Use::Callback => "callback",
+            Use::Tease => "tease",
+            Use::Bridge => "bridge",
+            Use::Redrum => "redrum",
+            Use::Stab => "stab",
+        }
+    }
 }
 
 /// What a pick is weighed on: fit, set distance, use, length, its start and length in the mix, and its role.
 pub const FEATURES: usize = 10 + Role::ALL.len();
+/// Feature names, kept with the weights so a grown list maps by name on load.
+const BASE_NAMES: [&str; 10] =
+    ["bias", "key", "stretch", "callback", "fresh", "bars", "start", "start2", "len", "len2"];
+
+fn feature_name(i: usize) -> String {
+    BASE_NAMES.get(i).map_or_else(|| format!("role_{}", Role::ALL[i - BASE_NAMES.len()].name()), |n| (*n).to_owned())
+}
 /// Tempo ratios beyond this are left out: stretched further, a sample smears.
 const STRETCH_SPAN: f64 = 0.35;
 /// Where in the mix a layer may start, as a fraction of its window, and how many of its own lengths it may run.
@@ -573,12 +590,35 @@ impl Learner {
     }
 
     fn to_json(&self) -> Value {
-        Value::Array(self.w.iter().map(|r| json!(r.to_vec())).collect())
+        let names: Vec<String> = (0..FEATURES).map(feature_name).collect();
+        let uses: serde_json::Map<String, Value> = Use::ALL
+            .iter()
+            .zip(&self.w)
+            .map(|(u, r)| (u.name().to_owned(), names.iter().cloned().zip(r.iter().map(|w| json!(w))).collect()))
+            .collect();
+        json!({ "uses": uses })
     }
 
+    /// Named weights map by name (unknown ones dropped, new ones at priors); the old bare arrays are read
+    /// only when their length still matches.
     fn from_json(v: &Value) -> Option<Learner> {
         let mut l = Learner::default();
-        for (row, r) in l.w.iter_mut().zip(v.as_array()?) {
+        if let Some(uses) = v.get("uses").and_then(Value::as_object) {
+            for (u, row) in Use::ALL.iter().zip(l.w.iter_mut()) {
+                let Some(named) = uses.get(u.name()).and_then(Value::as_object) else { continue };
+                for (i, w) in row.iter_mut().enumerate() {
+                    if let Some(x) = named.get(&feature_name(i)).and_then(Value::as_f64) {
+                        *w = x as f32;
+                    }
+                }
+            }
+            return Some(l);
+        }
+        let rows = v.as_array()?;
+        if rows.iter().any(|r| r.as_array().is_none_or(|r| r.len() != FEATURES)) {
+            return Some(l);
+        }
+        for (row, r) in l.w.iter_mut().zip(rows) {
             for (w, x) in row.iter_mut().zip(r.as_array()?) {
                 *w = x.as_f64()? as f32;
             }
@@ -875,6 +915,19 @@ mod tests {
         assert!(fit(&Meta { bpm: 100.0, ..m.clone() }, &d).is_some());
         assert!(fit(&Meta { bpm: 85.0, ..m.clone() }, &d).is_none());
         assert!(fit(&Meta { bpm: 64.0, ..m }, &d).is_some());
+    }
+
+    #[test]
+    fn weights_map_by_name() {
+        let mut l = Learner::default();
+        l.w[1][3] = 0.5;
+        assert_eq!(Learner::from_json(&l.to_json()), Some(l.clone()));
+        let mut v = l.to_json();
+        v["uses"]["tease"]["gone"] = json!(9.0);
+        v["uses"]["tease"].as_object_mut().unwrap().remove("bias");
+        assert_eq!(Learner::from_json(&v), Some(l));
+        let short = json!([[1.0, 2.0]]);
+        assert_eq!(Learner::from_json(&short), Some(Learner::default()));
     }
 
     #[test]
