@@ -202,6 +202,7 @@ fn with_grid(t: &mut Track, base: &Track, analysis: &Analysis) {
         }
     }
     t.info.grid_unsure = analysis.grid_unsure;
+    t.info.grid_fit = analysis.grid_fit;
     t.info.grid_from = "analysis".into();
     shape_bars(t);
 }
@@ -406,6 +407,7 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
             t.info.grid_analysed = true;
             t.info.grid_from = "analysis".into();
             t.info.grid_unsure = analysed.grid_unsure;
+            t.info.grid_fit = analysed.grid_fit;
             let t = Arc::new(t);
             l[deck] = Some(t.clone());
             return Some(t);
@@ -447,6 +449,8 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
     t.info.fixed_grid = true;
     t.info.grid_from = "user".into();
     t.info.grid_unsure = false;
+    // The DJ's own grid: as sure as a grid gets.
+    t.info.grid_fit = 1.0;
     let t = Arc::new(t);
     l[deck] = Some(t.clone());
     Some(t)

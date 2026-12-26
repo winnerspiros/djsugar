@@ -389,6 +389,8 @@ fn encode(a: &Analysis) -> Vec<u8> {
     for b in bars {
         out.extend_from_slice(&b.to_le_bytes());
     }
+    // Then how well the beats fit the grid, so entries from before it still load (with it unknown).
+    out.extend_from_slice(&f64::from(a.grid_fit).to_le_bytes());
     out
 }
 
@@ -427,14 +429,14 @@ fn decode_part(data: &[u8], waveform: bool) -> Option<(Analysis, f64)> {
     let flags = u64::from_le_bytes(num()?);
     let len = u64::from_le_bytes(num()?) as usize;
     let seconds = if bins_per_second > 0.0 { len as f64 / bins_per_second } else { 0.0 };
-    let mut bars = Vec::new();
+    let (mut bars, mut grid_fit) = (Vec::new(), f32::NAN);
     let waveform = if waveform {
         let bytes = len.checked_mul(8).filter(|&b| b > 0 && b <= rest.len())?;
         let (bins, after) = rest.split_at(bytes);
         let finest: Vec<WaveformBin> = bins.as_chunks::<8>().0.to_vec();
         let mut waveform = Waveform::from_finest(bins_per_second, finest);
         waveform.chroma = decode_chroma(after).unwrap_or_default();
-        bars = decode_bars(after);
+        (bars, grid_fit) = decode_bars(after);
         waveform
     } else {
         Waveform { bins_per_second, ..Waveform::default() }
@@ -447,6 +449,7 @@ fn decode_part(data: &[u8], waveform: bool) -> Option<(Analysis, f64)> {
         first_beat,
         grid: BeatGrid::new(grid).with_bars(bars),
         grid_unsure: flags & 1 != 0,
+        grid_fit,
         neural_beats: flags & 2 != 0,
         loudness,
     };
@@ -462,18 +465,22 @@ fn decode_chroma(data: &[u8]) -> Option<Chroma> {
     Some(Chroma { per_second: f64::from_le_bytes(*rate), steps: steps.to_vec() })
 }
 
-/// The heard bars after the chroma, none in entries from before they were kept.
-fn decode_bars(data: &[u8]) -> Vec<f64> {
-    let after = || -> Option<Vec<f64>> {
+/// The heard bars after the chroma, none in entries from before they were kept; then how well the beats fit
+/// the grid, NaN in entries from before that was kept.
+fn decode_bars(data: &[u8]) -> (Vec<f64>, f32) {
+    let after = || -> Option<(Vec<f64>, &[u8])> {
         let (_, rest) = data.split_first_chunk::<8>()?;
         let (len, rest) = rest.split_first_chunk::<8>()?;
         let rest = rest.get(u64::from_le_bytes(*len) as usize * 12..)?;
         let (n, rest) = rest.split_first_chunk::<8>()?;
         let n = u64::from_le_bytes(*n) as usize;
-        let (bars, _) = rest.get(..n.checked_mul(8)?)?.as_chunks::<8>();
-        Some(bars.iter().map(|b| f64::from_le_bytes(*b)).collect())
+        let bytes = n.checked_mul(8)?;
+        let (bars, _) = rest.get(..bytes)?.as_chunks::<8>();
+        Some((bars.iter().map(|b| f64::from_le_bytes(*b)).collect(), rest.get(bytes..)?))
     };
-    after().unwrap_or_default()
+    let Some((bars, rest)) = after() else { return (Vec::new(), f32::NAN) };
+    let fit = rest.first_chunk::<8>().map_or(f32::NAN, |f| f64::from_le_bytes(*f) as f32);
+    (bars, fit)
 }
 
 #[cfg(test)]

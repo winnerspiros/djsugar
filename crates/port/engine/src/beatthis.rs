@@ -634,6 +634,8 @@ pub fn refine_until(
     analysis.first_beat = grid.first_beat();
     analysis.grid = grid;
     analysis.grid_unsure = fitted.unsure;
+    // Measured on the grid kept, bars and all: a tag's tempo the beats do not follow scores low.
+    analysis.grid_fit = gridfit::share_on(&beats, &analysis.grid) as f32;
     analysis.neural_beats = true;
     Ok(())
 }

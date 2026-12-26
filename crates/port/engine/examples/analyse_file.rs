@@ -19,22 +19,24 @@ fn main() {
         };
         let mut a = analysis::analyse(&audio, None);
         println!(
-            "{path}\n  {:.1} s at {} Hz\n  DSP: {:.2} BPM, first beat {:.3} s, dynamic {}, unsure {}",
+            "{path}\n  {:.1} s at {} Hz\n  DSP: {:.2} BPM, first beat {:.3} s, dynamic {}, unsure {}, beats on grid {:.2}",
             audio.duration(),
             audio.sample_rate,
             a.bpm,
             a.first_beat,
             a.grid.is_dynamic(),
-            a.grid_unsure
+            a.grid_unsure,
+            a.grid_fit
         );
         if neural {
             match beatthis::refine(&mut a, &audio, None) {
                 Ok(()) => println!(
-                    "  Beat This!: {:.2} BPM, first beat {:.3} s, dynamic {}, unsure {}",
+                    "  Beat This!: {:.2} BPM, first beat {:.3} s, dynamic {}, unsure {}, beats on grid {:.2}",
                     a.bpm,
                     a.first_beat,
                     a.grid.is_dynamic(),
-                    a.grid_unsure
+                    a.grid_unsure,
+                    a.grid_fit
                 ),
                 Err(e) => println!("  Beat This!: {e}"),
             }

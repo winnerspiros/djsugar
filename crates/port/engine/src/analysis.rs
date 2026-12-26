@@ -33,6 +33,9 @@ pub struct Analysis {
     pub grid: BeatGrid,
     /// The detected beats fit the grid poorly: worth checking by ear.
     pub grid_unsure: bool,
+    /// The share of the tracker's own beats that fall on the grid (within a tempo section's tolerance), 0 to 1:
+    /// how surely the grid is the song's beat. NaN where not known (entries cached before it was kept).
+    pub grid_fit: f32,
     /// The grid comes from Beat This!'s beats (see [`crate::beatthis`])
     /// rather than the DSP beat tracker's.
     pub neural_beats: bool,
@@ -354,7 +357,7 @@ impl Analyser {
                 }
             }
         }
-        let Pick { bpm, first_beat, fitted, .. } = pick;
+        let Pick { bpm, first_beat, fitted, share, beats } = pick;
         // The tracked beats say whether the tempo really moves; if it
         // doesn't, the folded tempo and phase are the more precise.
         let grid_unsure = fitted.as_ref().is_some_and(|f| f.unsure);
@@ -365,6 +368,12 @@ impl Analyser {
         };
         let (bpm, first_beat) =
             if grid.is_dynamic() { (grid.main_bpm(seconds), grid.first_beat()) } else { (bpm, first_beat) };
+        // How well the tracked beats sit on the grid kept: a fitted grid moves onto them, so it is measured again.
+        let grid_fit = match () {
+            _ if beats.is_empty() => f32::NAN,
+            _ if grid.is_dynamic() => gridfit::share_on(&beats, &grid) as f32,
+            _ => share as f32,
+        };
         let key_detector = match self.neural {
             Some(_) => Detector::Neural,
             None => Detector::Standard,
@@ -379,6 +388,7 @@ impl Analyser {
             first_beat,
             grid,
             grid_unsure,
+            grid_fit,
             neural_beats: false,
             loudness: self.loudness.finish(),
         }
@@ -723,6 +733,8 @@ struct Pick {
     /// The grid fitted to the beats, when the steady grid doesn't hold
     /// them.
     fitted: Option<Fitted>,
+    /// The clearly marked beats tracked at `bpm`, in seconds.
+    beats: Vec<f64>,
 }
 
 impl Pick {
@@ -735,7 +747,7 @@ impl Pick {
         } else {
             0.0
         };
-        Pick { bpm, first_beat, share: 1.0, fitted: None }
+        Pick { bpm, first_beat, share: 1.0, fitted: None, beats: Vec::new() }
     }
 
     /// At `bpm`, steady unless the beats [`track_beats`] finds keep off the
@@ -754,6 +766,7 @@ impl Pick {
         if pick.share < STEADY_SHARE {
             pick.fitted = gridfit::fit(&beats, None, bpm);
         }
+        pick.beats = beats;
         pick
     }
 }

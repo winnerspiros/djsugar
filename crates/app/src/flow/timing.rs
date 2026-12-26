@@ -100,7 +100,7 @@ pub fn on_section_end(a: &Aura, end: f64) -> bool {
 pub const MATCHED: f64 = 0.02;
 /// Bars past A's bar line (a quarter beat) a mix may start and still take it, B that far in; later, B waits for
 /// the next line: its downbeat is not skipped.
-const LINE_LATE: f64 = 0.0625;
+pub const LINE_LATE: f64 = 0.0625;
 /// Seconds before B's heard start a downbeat still counts as heard: an onset rises just before it is measured.
 const HEARD_EARLY: f64 = 0.05;
 /// Bars short of a downbeat a position still counts as on it (the grid's own rounding).

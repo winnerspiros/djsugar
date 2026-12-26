@@ -1496,6 +1496,8 @@ pub struct DeckUi {
     pub groups: Vec<f64>,
     /// Those bars were guessed from accents, not heard: Flow trusts its bars less.
     pub downs_guessed: bool,
+    /// The share of the beat tracker's beats on the song's grid (0 or NaN unknown): how surely the grid is its beat.
+    pub grid_fit: f32,
     downs_of: usize,
 }
 
@@ -3428,11 +3430,12 @@ impl State {
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
                 if deck.loaded.is_some()
-                    && let Some((downs, groups, guessed)) = c.downbeats(d, &mut deck.downs_of)
+                    && let Some((downs, groups, guessed, fit)) = c.downbeats(d, &mut deck.downs_of)
                 {
                     deck.downs = downs;
                     deck.groups = groups;
                     deck.downs_guessed = guessed;
+                    deck.grid_fit = fit;
                     heard[d] = true;
                 }
             }
@@ -4269,7 +4272,8 @@ impl State {
         // The catalogues' surest genre, once one is sure enough, picks the genre's priors.
         let tag = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.tags().first());
         let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
-        let mut aura = aura_from(l, &self.decks[d].downs, self.telemetry.decks[d].stems > 0, genre);
+        let deck = &self.decks[d];
+        let mut aura = aura_from(l, &deck.downs, deck.grid_fit, self.telemetry.decks[d].stems > 0, genre);
         if self.decks[d].downs_guessed {
             aura.confidence *= 0.8;
         }
@@ -4420,7 +4424,7 @@ impl State {
 
     /// A song got ready ahead: what it has is kept and logged, and Flow's profile of it is asked for.
     fn ahead_done(&mut self, key: String, l: &Loaded) {
-        let aura = aura_from(l, &[], false, None);
+        let aura = aura_from(l, &[], f32::NAN, false, None);
         let ask = crate::flow::meta::Ask {
             artist: l.entry.artist.to_string(),
             title: l.entry.title.to_string(),
@@ -4475,7 +4479,7 @@ fn heard_of(h: &HeardOf) -> u64 {
 }
 
 /// A song as Flow hears it, from what its load worked out; `stems` when its deck has them.
-fn aura_from(l: &Loaded, downs: &[f64], stems: bool, genre: Option<String>) -> crate::flow::Aura {
+fn aura_from(l: &Loaded, downs: &[f64], grid_fit: f32, stems: bool, genre: Option<String>) -> crate::flow::Aura {
     // The vocal stem's levels, kept beside the song once its vocals were separated.
     let vocals = l.entry.path().and_then(djsugar_engine::vocals::cached);
     crate::flow::aura(&crate::flow::Facts {
@@ -4492,6 +4496,7 @@ fn aura_from(l: &Loaded, downs: &[f64], stems: bool, genre: Option<String>) -> c
         vocals: vocals.as_deref(),
         vocal_rate: djsugar_engine::vocals::RATE,
         downbeats: downs,
+        grid_fit,
     })
 }
 
@@ -4934,8 +4939,27 @@ impl State {
                 |i| bar_time(od, i, ob / or),
             );
             let line = crate::flow::timing::bar_line(bar_index(ld, now, ab / lr), |i| bar_time(ld, i, ab / lr));
-            let lead = on_beat(line, ga);
-            // The window's first bar is that line on both: A's moves count from it, B's from its heard downbeat.
+            // At their own tempos the two grids agree only at one instant: it is where B is first heard (the
+            // drop of a cut, B's rise under an echo), not where its silent window starts. B's bar there lands on
+            // A's bar that many bars on, and B starts as far before it as its own bars take.
+            let k = crate::flow::heard_from(&p);
+            let b_from = bar_index(od, first, ob / or);
+            let ahead = bar_time(od, b_from + k, ob / or) - first;
+            let a_from = bar_index(ld, line, ab / lr);
+            let land = |extra: f64| on_beat(bar_time(ld, a_from + k + extra, ab / lr), ga);
+            let mut extra = 0.0;
+            // Never begun further back than a start on the line just passed may be.
+            while land(extra) - ahead < now - crate::flow::timing::LINE_LATE * ab / lr && extra < 4.0 {
+                extra += 1.0;
+            }
+            let lead = land(extra) - ahead;
+            if k > 0.0 {
+                crate::log::note(&format!(
+                    "flow: tempos apart, B first heard {k:.2} bars in: it lands on A's bar at {:.2} s, B starts {ahead:.2} s before",
+                    land(extra)
+                ));
+            }
+            // A's moves count from the window's start on both, B's from its heard downbeat.
             p.out_at = lead;
             start = place(first);
             into = 0.0;
@@ -13581,6 +13605,7 @@ fn song_structure(
         vocals: vocals.as_deref(),
         vocal_rate: djsugar_engine::vocals::RATE,
         downbeats: at.downs,
+        grid_fit: f32::NAN,
     });
     let from = crate::flow::structure::Sources { sound, chroma, stems: stems.as_deref(), length: at.length };
     crate::flow::structure::of_song(at.path, &aura, from, &lyric)

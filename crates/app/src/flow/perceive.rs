@@ -409,6 +409,7 @@ mod tests {
             vocals: None,
             vocal_rate: 0.0,
             downbeats: &[],
+            grid_fit: f32::NAN,
         })
     }
 

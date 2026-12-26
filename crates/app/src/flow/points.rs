@@ -385,6 +385,7 @@ mod tests {
             vocals: None,
             vocal_rate: 0.0,
             downbeats: &[],
+            grid_fit: f32::NAN,
         });
         let lyric = structure::lyric_spans(&lines, Some(grid), &phrases);
         let from =

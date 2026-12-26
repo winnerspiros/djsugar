@@ -121,6 +121,9 @@ pub struct Facts<'a> {
     pub vocal_rate: f64,
     /// The downbeats Beat This! heard, in seconds; bars may differ in length. Empty: the meter is guessed.
     pub downbeats: &'a [f64],
+    /// The share of the beat tracker's own beats on the grid (0 or NaN unknown), as the engine's analysis
+    /// measured it.
+    pub grid_fit: f32,
 }
 
 /// Bars from the first of `downs` (seconds) to `t`, a fraction within a bar; outside the list the bars run on at
@@ -248,7 +251,11 @@ pub fn aura(f: &Facts) -> Aura {
             b.vocal = (sung * 2.0).min(1.0);
         }
     }
+    // How surely the grid is the song's beat: the share of the tracker's own beats on it, as the engine
+    // measured them. Unknown (an analysis from before), the low band's lift on the beat over the off-beat, which
+    // reads a sustained bass or an off-beat bassline (laiko, hip-hop, house) as no beat at all.
     let confidence = match f.grid {
+        Some(_) if f.grid_fit.is_finite() && f.grid_fit > 0.0 => f.grid_fit.clamp(0.0, 1.0),
         Some(_) if on > 0.0 => ((on - off) / on * 2.0).clamp(0.0, 1.0),
         _ => 0.0,
     };
@@ -986,6 +993,18 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// The fader's share of the next song past which it is heard: about 27 dB under its own level.
+const HEARD_FADE: f32 = 0.02;
+
+/// Bars into `p`'s window where the next song is first heard (its fader opens), rounded up to its own beat:
+/// 0 for a blend, the window's length for a cut onto its downbeat.
+pub fn heard_from(p: &Plan) -> f64 {
+    let steps = (p.bars.max(0.0) * 64.0).ceil() as usize;
+    let at = (0..=steps).map(|i| i as f64 / 64.0).find(|&x| moves(p, x).fade > HEARD_FADE).unwrap_or(p.bars);
+    let beats = p.meter[1].max(1.0);
+    ((at * beats - 1e-6).ceil().max(0.0) / beats).min(p.bars.max(0.0))
+}
+
 pub fn moves(p: &Plan, bar: f64) -> Moves {
     let n = p.bars;
     let swap = ramp(bar, p.swap - STEP, p.swap);
@@ -1103,8 +1122,14 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             // heard before the echo rings out, however short the window.
             let e = (n * 0.5).min(2.0);
             m.echo = (ramp(bar, 0.0, e) * 0.75 * ex).min(1.0);
-            m.fade = ramp(bar, e, n);
-            m.eq[0][0] = 1.0 - ramp(bar, e * 0.5, e);
+            // The level stays whole: B rises on an equal-power curve from where A's lows start to go, its own
+            // lows taking their place, so the tail thinning out is filled as it goes (a linear rise from the
+            // echo's peak left 3 to 8 dB holes under the tail).
+            let lows = ramp(bar, e * 0.5, e);
+            let t = f64::from(ramp(bar, e * 0.5, n));
+            m.fade = (t * std::f64::consts::FRAC_PI_2).sin().powi(2) as f32;
+            m.eq[0][0] = 1.0 - lows;
+            m.eq[1][0] = lows;
         }
     }
     if !p.double_vocal && !p.stems && p.kind != Kind::VocalHandoff && bar < p.swap {
@@ -1424,6 +1449,7 @@ mod tests {
             vocals: None,
             vocal_rate: 0.0,
             downbeats: &[],
+            grid_fit: f32::NAN,
         };
         let au = aura(&f);
         assert_eq!(au.bars.len(), 48);

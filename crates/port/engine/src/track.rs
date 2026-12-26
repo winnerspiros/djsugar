@@ -577,6 +577,9 @@ pub struct LibraryInfo {
     pub grid_locked: bool,
     /// The analysed grid fits the beats poorly: worth checking by ear.
     pub grid_unsure: bool,
+    /// The share of the tracked beats on the analysed grid, 0 to 1; NaN where unknown (see
+    /// [`crate::analysis::Analysis::grid_fit`]), 0 for a grid not analysed.
+    pub grid_fit: f32,
     /// When the track joined the library, as a Unix time (0 if unknown).
     pub added: i64,
     /// The library has the track but its file is not on disk.
