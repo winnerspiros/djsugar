@@ -4080,8 +4080,9 @@ impl State {
     }
 
     /// Flow mixes the player's songs: on the player's page with its chip on Flow, the DJ's hands off.
+    /// A mix Flow began plays out as planned whatever page is shown: turning to the DJ view is no hand on it.
     fn flow_on(&self) -> bool {
-        self.view == View::Lib
+        (self.view == View::Lib || self.flow.is_some())
             && self.settings.get(crate::settings::Opt::ListenMix) == crate::settings::LISTEN_FLOW
             && !self.auto.is_some_and(|a| a.dj_tempo)
     }
@@ -9956,7 +9957,9 @@ impl State {
             if n.kills != w.kills && !flowing {
                 ui.kills = n.kills;
             }
-            if moved(n.rate, w.rate) && range > 0.0 {
+            // Flow's bends and its ease home, read back as the deck's own, cut the ease short and left the song
+            // bent; the player then glided it back again on every frame.
+            if moved(n.rate, w.rate) && range > 0.0 && !flowing {
                 ui.rate = (n.rate / range).clamp(-1.0, 1.0) as f32;
                 self.glide[d] = None;
             }
@@ -19799,6 +19802,69 @@ pub(crate) mod tests {
             s.telemetry.decks[live].playing = false;
             s.auto_step();
         }
+    }
+
+    /// The owner turned from the player to the DJ view mid-mix and the mix broke: the view made Flow look off, its
+    /// cuts and bends were taken for the decks' own and the plan was lost. The mix now plays out as planned.
+    #[test]
+    fn turning_to_the_dj_view_mid_mix_plays_the_mix_out_as_planned() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[5] as _));
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        s.telemetry.decks[0].playing = true;
+        s.crossfader = -1.0;
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        s.flow_plan = None;
+        let mut plan = None;
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if let Some((.., p)) = s.flow_plan {
+                plan = Some(p);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let p = plan.expect("a plan comes back");
+        let rate = 44_100.0;
+        s.telemetry.decks[0].position = p.out_at * rate + 1.0;
+        if let Some(a) = &mut s.auto {
+            a.now = false;
+            a.quick = false;
+        }
+        s.auto_step();
+        let began = s.flow.expect("the mix starts");
+        let own = (s.decks[1].volume, s.decks[1].knobs, s.decks[1].rate);
+        let mut ticks = 0;
+        while s.flow.is_some() && ticks < 4000 {
+            ticks += 1;
+            if s.flow.is_some_and(|r| r.at > r.plan.bars / 3.0) && s.view == View::Lib {
+                s.press(Target::View(View::Dj), 0.0, 0.0);
+            }
+            if s.view == View::Dj {
+                assert!(s.flow_on(), "the mix is still Flow's on the DJ view");
+                assert_eq!(s.flow.map(|r| (r.from, r.to, r.plan.id)), Some((began.from, began.to, began.plan.id)));
+            }
+            s.telemetry.decks[0].position += rate * 0.05;
+            s.telemetry.decks[1].position += rate * 0.05;
+            s.telemetry.decks[1].playing = true;
+            s.auto_step();
+            s.flow_step();
+            crate::clock::pass(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(s.view, View::Dj);
+        assert!(s.flow.is_none() && s.flow_moved.is_some(), "the mix went through in {ticks} ticks, not called off");
+        assert_eq!(
+            (s.decks[1].volume, s.decks[1].knobs, s.decks[1].rate),
+            own,
+            "the deck's own as the listener left it"
+        );
+        assert!(!s.flow_on(), "once it is done the DJ view is the DJ's");
     }
 
     /// Plans the mix out of `live` and plays it through; the plan and whether it went through to its end.
