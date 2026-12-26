@@ -222,6 +222,87 @@ fn was<'a>(built: &[&'a str]) -> Vec<&'a str> {
     all
 }
 
+/// The strengths kept between runs: each deck's stems, each deck's effect slots (level and delay) and each sound's
+/// strength, volume and delay. One `stems`, `fx` or `sound` line each, tab separated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Levels<const N: usize> {
+    pub stems: [[f32; 4]; N],
+    pub fx: [[(f32, f32); 3]; N],
+    /// Sounds by their place in the sample list, with their strength, volume and delay.
+    pub sounds: Vec<(usize, [f32; 3])>,
+}
+
+impl<const N: usize> Default for Levels<N> {
+    fn default() -> Self {
+        Self { stems: [[1.0; 4]; N], fx: [[(1.0, 0.0); 3]; N], sounds: Vec::new() }
+    }
+}
+
+pub fn save_levels<const N: usize>(l: &Levels<N>, built: &[&str], sounds: &[(String, PathBuf)]) {
+    let Some(d) = dir() else { return };
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("levels.txt"), write_levels(l, built, sounds));
+}
+
+pub fn load_levels<const N: usize>(built: &[&str], sounds: &[(String, PathBuf)]) -> Levels<N> {
+    let text = dir().and_then(|d| std::fs::read_to_string(d.join("levels.txt")).ok()).unwrap_or_default();
+    read_levels(&text, built, sounds)
+}
+
+fn write_levels<const N: usize>(l: &Levels<N>, built: &[&str], sounds: &[(String, PathBuf)]) -> String {
+    let mut text = String::new();
+    for (d, row) in l.stems.iter().enumerate() {
+        text += &format!("stems\t{d}\t{}\n", row.map(|v| format!("{v:.3}")).join("\t"));
+    }
+    for (d, row) in l.fx.iter().enumerate() {
+        for (s, (level, delay)) in row.iter().enumerate() {
+            text += &format!("fx\t{d}\t{s}\t{level:.3}\t{delay:.4}\n");
+        }
+    }
+    for (i, v) in &l.sounds {
+        text += &format!("sound\t{}\t{}\n", pad_word(*i, built, sounds), v.map(|v| format!("{v:.4}")).join("\t"));
+    }
+    text
+}
+
+fn read_levels<const N: usize>(text: &str, built: &[&str], sounds: &[(String, PathBuf)]) -> Levels<N> {
+    let level = |w: &str| w.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));
+    let mut l = Levels::<N>::default();
+    for line in text.lines() {
+        let w: Vec<&str> = line.split('\t').collect();
+        let at = |k: usize| w.get(k).and_then(|x| x.parse::<usize>().ok());
+        match w.first().copied() {
+            Some("stems") => {
+                if let Some(row) = at(1).and_then(|d| l.stems.get_mut(d)) {
+                    for (k, slot) in row.iter_mut().enumerate() {
+                        *slot = w.get(k + 2).and_then(|x| level(x)).unwrap_or(1.0);
+                    }
+                }
+            }
+            Some("fx") => {
+                if let (Some(d), Some(s)) = (at(1), at(2))
+                    && let Some(slot) = l.fx.get_mut(d).and_then(|r| r.get_mut(s))
+                {
+                    *slot = (
+                        w.get(3).and_then(|x| level(x)).unwrap_or(1.0),
+                        w.get(4).and_then(|x| level(x)).unwrap_or(0.0),
+                    );
+                }
+            }
+            Some("sound") => {
+                if let Some(i) = w.get(1).and_then(|x| pad_of(x, built, sounds)) {
+                    let v = [0.0, 1.0, 0.0];
+                    let v: [f32; 3] = std::array::from_fn(|k| w.get(k + 2).and_then(|x| level(x)).unwrap_or(v[k]));
+                    l.sounds.retain(|s| s.0 != i);
+                    l.sounds.push((i, v));
+                }
+            }
+            _ => {}
+        }
+    }
+    l
+}
+
 /// Sample assigned to every pad of both decks, one line per deck.
 pub fn save_pads<const N: usize>(pads: &[[usize; N]; 2], built: &[&str], sounds: &[(String, PathBuf)]) {
     let Some(d) = dir() else { return };
@@ -457,6 +538,21 @@ fn load_lists(file: &str) -> Vec<(String, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levels_read_back_as_kept_and_full_where_missing() {
+        let built = ["djsugar/01_kick.wav", "horn.ogg"];
+        let mut l = Levels::<4>::default();
+        l.stems[0] = [0.25, 1.0, 0.5, 0.0];
+        l.fx[1][2] = (0.5, 0.75);
+        l.sounds.push((1, [0.3, 0.8, 0.25]));
+        let text = write_levels(&l, &built, &[]);
+        assert_eq!(read_levels::<4>(&text, &built, &[]), l);
+        let broken = read_levels::<4>("stems\t1\t0.8\tbad\nfx\t9\t0\t0.1\t0.1\n", &built, &[]);
+        assert_eq!(broken.stems[1], [0.8, 1.0, 1.0, 1.0], "what cannot be read plays full");
+        assert_eq!(broken.fx, Levels::<4>::default().fx, "a deck past the last is passed over");
+        assert_eq!(read_levels::<2>("", &built, &[]), Levels::default());
+    }
 
     #[test]
     fn a_playlist_exports_as_m3u() {

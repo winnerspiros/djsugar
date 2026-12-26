@@ -466,6 +466,12 @@ fn tool_row(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
 /// Eight pads in two rows: dark until set, then washed in their colour.
 fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
     let gap = (u * 0.45).round();
+    let mut r = r;
+    if s.decks[d].mode == Mode::Samples {
+        let sh = crate::classic::sample_strip_height(r.h);
+        crate::classic::sample_strip(p, s, Rect::new(r.x, r.y + r.h - sh, r.w, sh));
+        r.h -= sh + gap;
+    }
     let (pw, ph) = ((r.w - 3.0 * gap) / 4.0, (r.h - gap) * 0.5);
     let mode = s.decks[d].mode;
     for i in 0..8 {
@@ -498,6 +504,9 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
             p.glow(b.x, b.y, b.w, b.h, u * 0.7, u, fade(fill, 0x99));
         }
         p.outlined(b.x, b.y, b.w, b.h, u * 0.7, fill, 1.0, edge);
+        if mode == Mode::Stems && i < 4 {
+            crate::classic::stem_level(p, b, s.decks[d].stem_levels[i], crate::theme::STEM[i], u * 0.7);
+        }
         centred(p, b, bold(u * 1.05, ink), &label);
         hit(s, b, t);
     }

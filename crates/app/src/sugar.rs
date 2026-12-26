@@ -1485,12 +1485,29 @@ fn effects(p: &mut Painter, s: &mut State, r: Rect) {
             let ink = Style { colour: if lit { rgb(0x151329) } else { theme::DIM }, ..TAB };
             p.text(ob.x + (ob.w - p.text_width(ink, "ON")) * 0.5, ob.y + 15.0, ink, "ON");
             hit(s, ob, Target::FxOn(d, i));
-            let kw = (low.h - 8.0).min(30.0);
-            let kb = Rect::new(low.x + low.w - kw - 26.0, low.y + (low.h - kw) * 0.5 + 1.0, kw, kw + 10.0);
-            let letter = Style { colour: theme::DIM, ..SMALL };
-            p.text(kb.x - 12.0, kb.y + kw * 0.5 + 3.0, letter, "D");
-            p.text(kb.x + kw + 5.0, kb.y + kw * 0.5 + 3.0, letter, "W");
-            knob(p, s, kb, meta, DECK[d], "", Target::FxMeta(d, i));
+            // Its three knobs: STRENGTH (dry to wet), VOLUME and DELAY, each named, or read while away from rest.
+            let (level, delay) = s.fx_more[d][i];
+            let room = low.x + low.w - (ob.x + ob.w + 6.0);
+            let kw = ((room / 3.0) - 8.0).min(low.h - 14.0).clamp(12.0, 26.0);
+            let pitch = (room / 3.0).max(kw + 2.0);
+            let knobs = [
+                (meta, "STR".to_string(), Target::FxMeta(d, i)),
+                (
+                    level,
+                    if level < 0.995 { format!("{:.0}%", level * 100.0) } else { "VOL".into() },
+                    Target::FxLevel(d, i),
+                ),
+                (
+                    delay,
+                    if delay > 0.0 { crate::state::delay_label(delay) } else { "DLY".into() },
+                    Target::FxDelay(d, i),
+                ),
+            ];
+            for (n, (v, label, t)) in knobs.into_iter().enumerate() {
+                let x = ob.x + ob.w + 6.0 + n as f32 * pitch + (pitch - kw) * 0.5;
+                let kb = Rect::new(x, low.y + 2.0, kw, kw + 10.0);
+                knob(p, s, kb, v, DECK[d], &label, t);
+            }
         }
         let m = Rect::new(x0 + 3.0 * cell, r.y, half - 3.0 * cell, r.h);
         let label = Style { colour: DECK[d], ..SMALL };
@@ -1701,6 +1718,11 @@ fn fx_edit(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 
 fn samplers(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, INK);
+    // The picked sound's strength, volume and delay at the bar's end, across its height's middle.
+    let lw = (r.w * 0.28).clamp(220.0, 380.0);
+    let sh = crate::classic::sample_strip_height(r.h);
+    crate::classic::sample_strip(p, s, Rect::new(r.x + r.w - lw - 8.0, r.y + (r.h - sh) * 0.5, lw, sh));
+    let r = Rect::new(r.x, r.y, r.w - lw - 8.0, r.h);
     let n = ((r.w - 16.0) / 110.0).floor().clamp(4.0, 16.0) as usize;
     let bw = (r.w - 16.0) / n as f32 - 4.0;
     for i in 0..n {

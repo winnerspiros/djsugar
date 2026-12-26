@@ -402,6 +402,64 @@ pub(crate) fn stem_pad(s: &State, d: usize, i: usize) -> (String, Option<u32>) {
     }
 }
 
+/// A stem pad's strength: its colour rising from the foot to the level, a bright edge on top, and the
+/// level in numbers while it is off full. Dragged up or down it sets the level, a double tap puts it back.
+pub(crate) fn stem_level(p: &mut Painter, b: Rect, level: f32, colour: u32, round: f32) {
+    let level = level.clamp(0.0, 1.0);
+    let h = (b.h - 2.0) * level;
+    if h > 0.5 {
+        p.rect(b.x + 1.0, b.y + b.h - 1.0 - h, b.w - 2.0, h, round.min(h * 0.5), fade(colour, 0x2c));
+        p.rect(b.x + 3.0, b.y + b.h - 1.0 - h, b.w - 6.0, 1.5, 0.75, fade(colour, 0xd0));
+    }
+    if level < 0.995 {
+        let st = bold((b.h * 0.18).clamp(7.0, 10.0), fade(WHITE, 0xc0));
+        let text = format!("{:.0}%", level * 100.0);
+        let tw = p.text_width(st, &text);
+        p.text(b.x + b.w - tw - 4.0, b.y + b.h - 4.0, st, &text);
+    }
+}
+
+/// The height of the sampler's control strip under its pads, from the pads' height.
+pub(crate) fn sample_strip_height(h: f32) -> f32 {
+    (h * 0.17).clamp(12.0, 20.0).round()
+}
+
+/// The picked sound's three controls side by side, each a bar filled to its place with its name and reading:
+/// STRENGTH (drive), VOLUME and DELAY. Each is dragged across and double tapped back.
+pub(crate) fn sample_strip(p: &mut Painter, s: &mut State, b: Rect) {
+    let set = s.sound_set(s.sample_pick);
+    let gap = 4.0;
+    let w = ((b.w - 2.0 * gap) / 3.0).floor();
+    let readings =
+        [format!("{:.0}%", set[0] * 100.0), format!("{:.0}%", set[1] * 100.0), crate::state::delay_label(set[2])];
+    for (k, (name, short)) in [("STRENGTH", "STR"), ("VOLUME", "VOL"), ("DELAY", "DLY")].into_iter().enumerate() {
+        let c = Rect::new(b.x + k as f32 * (w + gap), b.y, w, b.h);
+        strip(p, s, c, set[k], (name, short, &readings[k]), Target::SampleSet(k as u8));
+    }
+}
+
+/// A bar filled to `v` in the sampler's colour, its name at the left and its reading at the right; the name
+/// shortens, then goes, where the bar is narrow.
+fn strip(p: &mut Painter, s: &mut State, b: Rect, v: f32, (name, short, reading): (&str, &str, &str), t: Target) {
+    let v = v.clamp(0.0, 1.0);
+    let round = (b.h * 0.5).min(6.0);
+    p.rect(b.x, b.y, b.w, b.h, round, if s.pressed(t) { PRESSED } else { CONTROL });
+    let w = (b.w - 2.0) * v;
+    if w > 0.5 {
+        p.rect(b.x + 1.0, b.y + 1.0, w, b.h - 2.0, (round - 1.0).min(w * 0.5), fade(SAMPLE_ON, 0x55));
+        p.rect(b.x + w - 0.5, b.y + 2.0, 1.5, b.h - 4.0, 0.75, SAMPLE_ON);
+    }
+    let st = bold((b.h * 0.5).clamp(7.0, 10.0), WHITE);
+    let y = b.y + b.h * 0.5 + st.px * 0.36;
+    let rw = p.text_width(st, reading);
+    p.text(b.x + b.w - rw - 5.0, y, st, reading);
+    let room = b.w - rw - 14.0;
+    if let Some(n) = [name, short].into_iter().find(|n| p.text_width(st, n) <= room) {
+        p.text(b.x + 5.0, y, Style { colour: fade(WHITE, 0xa0), ..st }, n);
+    }
+    hit(s, b, t);
+}
+
 /// Pads under their mode tabs: a dark grid whose labels light in the pad's colour.
 fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
     p.outlined(r.x, r.y, r.w, r.h, 6.0, WELL, 1.0, BORDER);
@@ -419,7 +477,12 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         hit(s, b, t);
     }
     p.rect(r.x, r.y + th, r.w, 1.0, 0.0, SEPARATOR);
-    let g = Rect::new(r.x + 1.0, r.y + th + 1.0, r.w - 2.0, r.h - th - 2.0);
+    let mut g = Rect::new(r.x + 1.0, r.y + th + 1.0, r.w - 2.0, r.h - th - 2.0);
+    if mode == Mode::Samples {
+        let sh = sample_strip_height(g.h);
+        sample_strip(p, s, Rect::new(g.x + 2.0, g.y + g.h - sh - 2.0, g.w - 4.0, sh));
+        g.h -= sh + 4.0;
+    }
     let (pw, ph) = ((g.w - 3.0) / 4.0, (g.h - 1.0) * 0.5);
     for i in 0..8 {
         let b = Rect::new(g.x + (i % 4) as f32 * (pw + 1.0), g.y + (i / 4) as f32 * (ph + 1.0), pw, ph);
@@ -449,6 +512,9 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             (false, None) => CONTROL,
         };
         p.rect(b.x, b.y, b.w, b.h, 3.0, fill);
+        if mode == Mode::Stems && i < 4 {
+            stem_level(p, b, s.decks[d].stem_levels[i], crate::theme::STEM[i], 3.0);
+        }
         if let Some(c) = lit {
             p.rect(b.x + b.w * 0.3, b.y + b.h - 5.0, b.w * 0.4, 2.0, 1.0, c);
         }

@@ -184,6 +184,8 @@ struct DeckSeen {
     loop_end: Seen,
     /// The Pad FX pads a controller plays.
     pad_fx: [Seen; 16],
+    /// Each stem's level, which a controller can turn.
+    stem_levels: [Seen; 4],
 }
 
 impl DeckSeen {
@@ -221,6 +223,7 @@ impl DeckSeen {
             pad_fx: std::array::from_fn(|k| Seen::new(&format!("[PadFx_Channel{}]", d + 1), format!("pad{}", k + 1))),
             loop_start: deck("loop_start_position"),
             loop_end: deck("loop_end_position"),
+            stem_levels: std::array::from_fn(|k| Seen::new(&djsugar_engine::stem_group(d, k), "volume")),
         }
     }
 }
@@ -322,6 +325,8 @@ pub struct MixerDeck {
     pub loads: f64,
     /// The Pad FX pad a controller holds down, from 0.
     pub pad_fx: Option<u8>,
+    /// Each stem's level as the engine has it.
+    pub stem_levels: [f64; 4],
 }
 
 /// The mixer as the engine has it.
@@ -589,6 +594,18 @@ impl Bridge {
         self.engine.set_sample(slot, SampleSource::Builtin(n), |_| {});
     }
 
+    /// Sets the strength (drive) and volume of the decks' sampler slots holding sound `name`; Flow's and the pad
+    /// studio's slots are left alone.
+    pub fn sound_set(&self, name: &str, drive: f32, volume: f32) {
+        for (n, s) in self.slots[..SLOTS].iter().enumerate() {
+            if s.name == name {
+                let g = djsugar_engine::sampler::sampler_group(n);
+                self.set(&g, "drive", f64::from(drive));
+                self.set(&g, "volume", f64::from(volume));
+            }
+        }
+    }
+
     /// Sets any of the engine's controls, for the small windows that have no command of their own.
     pub fn put(&self, group: &str, item: &str, v: f64) {
         self.set(group, item, v);
@@ -709,7 +726,7 @@ impl Bridge {
 
     /// Plays a sample file on the slot given (a pad's own, so its light follows only its sound), or else the one
     /// holding it or the next in turn, loading it first when the slot holds something else.
-    pub fn sample(&mut self, name: &str, path: PathBuf, gain: f32, slot: Option<usize>) {
+    pub fn sample(&mut self, name: &str, path: PathBuf, gain: f32, slot: Option<usize>, (beats, delay): (f64, f64)) {
         let at = slot.filter(|&s| s < ALL_SLOTS).unwrap_or_else(|| {
             self.slots[..SLOTS].iter().position(|s| s.name == name).unwrap_or_else(|| {
                 let at = self.next;
@@ -719,6 +736,10 @@ impl Bridge {
         });
         let group = djsugar_engine::sampler::sampler_group(at);
         self.set(&group, "pregain", f64::from(gain));
+        // The engine counts the wait out in frames: a beat step lands on the next such step of the beat heard,
+        // then the free time after it, so a delayed sound starts on the sample.
+        self.set(&group, "start_beats", beats.max(0.0));
+        self.set(&group, "start_delay", delay.max(0.0));
         let slot = &mut self.slots[at];
         let generation = slot.ready.fetch_add(1, Ordering::AcqRel) + 1;
         if slot.name == name {
@@ -942,6 +963,7 @@ impl Bridge {
                     looping: c.looping.on(reg).then(|| (c.loop_start.get(reg) / 2.0, c.loop_end.get(reg) / 2.0)),
                     loads: c.loads.get(reg),
                     pad_fx: c.pad_fx.iter().position(|s| s.on(reg)).map(|p| p as u8),
+                    stem_levels: std::array::from_fn(|k| c.stem_levels[k].get(reg)),
                 }
             }),
         }

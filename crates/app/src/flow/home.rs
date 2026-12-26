@@ -12,6 +12,7 @@ pub struct Controls {
 
 impl Controls {
     /// A song as it plays with its knobs at rest: filter open, EQ flat, all stems in.
+    #[cfg(test)]
     pub const NEUTRAL: Self = Self { filter: 0.5, eq: [1.0; 3], stems: [1.0; 4] };
 }
 

@@ -24,6 +24,43 @@ const VIEWS: [&str; 7] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP"];
 
 /// Wide windows: the Beat FX under the mixer, the top bar's menus, and the History tab and the filters of the
 /// browser.
+/// The sampler's strength, volume and delay, and the stems layer's levels, on the decks.
+fn sound_controls(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    // The sampler's strength, volume and delay under its pads, on the decks.
+    ui.tap("View(Dj)");
+    ui.render(r);
+    if ui.tap("Mode(0, Samples)") {
+        ui.render(r);
+        for k in 0..3 {
+            if !ui.targets().iter().any(|(t, _)| *t == format!("SampleSet({k})")) {
+                faults.push(format!("{name}: the sampler pads show no SampleSet({k})"));
+            }
+        }
+        save(r, &out.join(format!("{name}-sample-controls.png")));
+    } else {
+        faults.push(format!("{name}: the decks show no SAMPLES pads"));
+    }
+    // The pads' stems layer, the bass slid down to part strength.
+    if ui.tap("Mode(0, Stems)") {
+        ui.render(r);
+        if let Some((_, [x, y, w, h])) = ui.targets().into_iter().find(|(t, _)| t == "Pad(0, 1)") {
+            let (x, y) = ((x + w * 0.5) * ui.scale(), (y + h * 0.5) * ui.scale());
+            ui.pointer_down(7, x, y);
+            for k in 1..=6 {
+                ui.pointer_move(7, x, y + k as f32 * 8.0 * ui.scale());
+            }
+            ui.pointer_up(7, y + 48.0 * ui.scale());
+        } else {
+            faults.push(format!("{name}: the stems layer has no bass pad"));
+        }
+        ui.render(r);
+        save(r, &out.join(format!("{name}-stems.png")));
+        ui.tap("Mode(0, Cues)");
+    }
+    ui.tap("View(Lib)");
+    ui.render(r);
+}
+
 fn wide_bars(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     ui.tap("View(Dj)");
     ui.render(r);
@@ -31,6 +68,16 @@ fn wide_bars(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     if fx {
         ui.tap("ToggleFx");
         ui.render(r);
+    }
+    // Every effect slot shows its strength, volume and delay.
+    let has = |ui: &Ui, t: &str| ui.targets().iter().any(|(n, _)| n == t);
+    if has(ui, "FxMeta(0, 0)") {
+        for t in ["FxLevel(0, 0)", "FxDelay(0, 0)"] {
+            if !has(ui, t) {
+                faults.push(format!("{name}: an effect slot has no {t}"));
+            }
+        }
+        save(r, &out.join(format!("{name}-fx-slots.png")));
     }
     if ui.tap("BeatFxName") {
         ui.render(r);
@@ -298,6 +345,12 @@ fn main() {
         }
         let ms = t.elapsed().as_secs_f64() * 1e3 / f64::from(FRAMES);
         perf.push(format!("| {name} | {w}x{h} | {ms:.2} |"));
+        // DJSUGAR_SHOTS_SOUNDS draws only the pads' sound controls and the effect slots.
+        if std::env::var_os("DJSUGAR_SHOTS_SOUNDS").is_some() {
+            sound_controls(&mut ui, &mut r, &out, name, &mut faults);
+            wide_bars(&mut ui, &mut r, &out, name, &mut faults);
+            continue;
+        }
         // DJSUGAR_SHOTS_EDITOR draws only the mapping editor.
         if std::env::var_os("DJSUGAR_SHOTS_EDITOR").is_some() {
             editor(&mut ui, &mut r, &out, name, &mut faults);
@@ -380,6 +433,7 @@ fn main() {
             wide_bars(&mut ui, &mut r, &out, name, &mut faults);
         }
         four(&mut ui, &mut r, &out, name, &mut faults);
+        sound_controls(&mut ui, &mut r, &out, name, &mut faults);
         // The same moment on the old GPU, the new one, the old again: only where the old drew it the same both
         // times (nothing moving) must the new agree.
         let mut fresh = Renderer::offscreen(w, h).expect("second renderer");
@@ -615,12 +669,6 @@ fn main() {
                 } else {
                     faults.push(format!("{name}: a held sample pad lists nothing"));
                 }
-            }
-            // The pads' stems layer.
-            if ui.tap("Mode(0, Stems)") {
-                ui.render(&mut r);
-                save(&r, &out.join(format!("{name}-stems.png")));
-                ui.tap("Mode(0, Cues)");
             }
             // The mini player takes the whole window, and its FULL button gives it back.
             ui.tap("AppMenu");

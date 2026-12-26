@@ -61,6 +61,12 @@ pub const SAMPLE_HOTCUES: usize = 8;
 /// Frames over which a cut-off sample fades out, so it doesn't click.
 const FADE_FRAMES: usize = 96;
 
+/// A sound driven by `k` (0 to 1): it comes up and its peaks round off, full scale still reaching full scale.
+fn drive(x: f32, k: f32) -> f32 {
+    let a = 0.01 + 7.0 * k;
+    (a * x).tanh() / a.tanh()
+}
+
 pub fn sampler_group(n: usize) -> String {
     format!("[Sampler{}]", n + 1)
 }
@@ -208,6 +214,16 @@ struct Player {
     duration: ControlHandle,
     volume: ControlHandle,
     pregain: ControlHandle,
+    /// How hard the sound is driven, 0 clean to 1 saturated and fuller, and that value for this buffer.
+    drive: ControlHandle,
+    driven: f32,
+    /// Seconds a press waits before the sound starts, counted in frames here so it lands on the sample.
+    start_delay: ControlHandle,
+    /// A beat step (1/16 to 4 beats) a press waits for: the sound starts on the next such step of the beat
+    /// heard, worked out on the frame in [`Samplers::plan`]; 0 starts it at once.
+    start_beats: ControlHandle,
+    /// The step a press made this buffer still waits to be put on the beat for.
+    on_beat: Option<f64>,
     /// Headphone cue, speed (8% either way) and direction, as a deck's.
     pfl: ControlHandle,
     rate: ControlHandle,
@@ -409,6 +425,7 @@ impl Player {
     fn start(&mut self) {
         self.cut();
         self.wait = 0;
+        self.on_beat = None;
         self.playing = self.sample.is_some();
         (self.note, self.velocity) = (1.0, 1.0);
     }
@@ -647,6 +664,11 @@ impl Samplers {
                     duration,
                     volume: reg.create(g, "volume", 1.0, 0.0, 1.0, Behavior::Linear),
                     pregain: reg.create(g, "pregain", 1.0, 0.0, 2.0, Behavior::CenteredOnDefault),
+                    drive: reg.create(g, "drive", 0.0, 0.0, 1.0, Behavior::Linear),
+                    driven: 0.0,
+                    start_delay: reg.create(g, "start_delay", 0.0, 0.0, 8.0, Behavior::Linear),
+                    start_beats: reg.create(g, "start_beats", 0.0, 0.0, 4.0, Behavior::Linear),
+                    on_beat: None,
                     pfl: reg.toggle(g, "pfl"),
                     rate: reg.create(g, "rate", 0.0, -1.0, 1.0, Behavior::Linear),
                     reverse: reg.toggle(g, "reverse"),
@@ -762,7 +784,10 @@ impl Samplers {
                     p.cut();
                 } else {
                     p.start();
-                    p.wait = pressed_at(&p.go).unwrap_or(0);
+                    let delay = (p.start_delay.get().clamp(0.0, 8.0) * self.rate).round() as usize;
+                    p.wait = pressed_at(&p.go).unwrap_or(0) + delay;
+                    let step = p.start_beats.get().clamp(0.0, 4.0);
+                    p.on_beat = (step > 1e-3).then_some(step);
                 }
                 // A tap too quick to see still plays in hold mode.
                 p.down = true;
@@ -783,6 +808,7 @@ impl Samplers {
             }
             p.play.set_bool(p.playing);
             p.target = (p.volume.get() * p.pregain.get()) as f32;
+            p.driven = p.drive.get().clamp(0.0, 1.0) as f32;
             if !(was_playing && p.playing) {
                 // A sound starting starts at the level set; only a level
                 // turned while one plays glides.
@@ -827,6 +853,20 @@ impl Samplers {
     /// Plans the pad studio's steps for a buffer of `frames`, after [`Self::update`]; taps start at once.
     pub(crate) fn plan(&mut self, frames: usize, rate: f64, source: crate::groove::Source) {
         self.seq.plan(frames, rate, source);
+        let per_beat = 60.0 * rate / source.bpm.max(1.0);
+        for p in &mut self.players {
+            if let Some(step) = p.on_beat.take() {
+                // The beat heard at the press, and the frames from there to the next step of it.
+                let beats = match source.beat {
+                    Some(b) => {
+                        let at = b + p.wait as f64 / per_beat;
+                        ((at / step + 1e-9).floor() + 1.0) * step - at
+                    }
+                    None => step,
+                };
+                p.wait += (beats * per_beat).round() as usize;
+            }
+        }
         (self.hit, self.frame) = (0, 0);
         let taps = self.seq.taps();
         for k in (0..crate::pad_seq::PADS).filter(|k| taps >> k & 1 == 1) {
@@ -940,6 +980,9 @@ impl Samplers {
                 }
             } else if p.playing && p.sample.is_none() {
                 p.playing = false;
+            }
+            if p.driven > 0.0 && gain > 1e-6 {
+                out = out.map(|v| gain * drive(v / gain, p.driven));
             }
             p.peak = p.peak.max(out[0].abs()).max(out[1].abs());
             let to = if sends >> i & 1 == 1 { &mut send } else { &mut sum };
@@ -1085,6 +1128,14 @@ mod tests {
 
     const RATE: f64 = 48_000.0;
 
+    #[test]
+    fn drive_lifts_quiet_sound_and_keeps_full_scale() {
+        assert!((drive(1.0, 1.0) - 1.0).abs() < 1e-6);
+        assert!((drive(0.2, 0.0) - 0.2).abs() < 1e-3, "undriven it is clean");
+        assert!(drive(0.2, 1.0) > 0.6, "driven hard a quiet sound comes up");
+        assert!(drive(-0.5, 0.5) < 0.0);
+    }
+
     fn samplers() -> (Arc<ControlRegistry>, Samplers, SamplerInput) {
         let reg = ControlRegistry::new();
         let (s, input) = Samplers::new(&reg, RATE);
@@ -1104,6 +1155,31 @@ mod tests {
 
     fn playing(reg: &ControlRegistry, n: usize) -> bool {
         reg.get(&sampler_group(n), "play_indicator").unwrap().get_bool()
+    }
+
+    #[test]
+    fn a_start_delay_holds_the_sound_to_the_frame() {
+        let (reg, mut s, _) = samplers();
+        reg.get(&sampler_group(0), "start_delay").unwrap().set(0.01);
+        press(&reg, &mut s, 0, true);
+        assert_eq!(run(&mut s, 480), 0.0, "silent through its 480 frames of wait");
+        assert!(run(&mut s, 2_000) > 0.0, "and plays once they are out");
+    }
+
+    #[test]
+    fn a_beat_step_starts_the_sound_on_the_next_step_of_the_beat() {
+        let (reg, mut s, _) = samplers();
+        reg.get(&sampler_group(0), "start_beats").unwrap().set(1.0);
+        press(&reg, &mut s, 0, true);
+        // 120 BPM, a quarter of a beat in: the next beat is three quarters of 24000 frames on.
+        let source = crate::groove::Source { bpm: 120.0, beat: Some(8.25) };
+        s.plan(64, RATE, source);
+        assert_eq!(s.players[0].wait, 18_000, "on the beat, to the frame");
+        reg.get(&sampler_group(0), "start_beats").unwrap().set(0.25);
+        press(&reg, &mut s, 0, false);
+        press(&reg, &mut s, 0, true);
+        s.plan(64, RATE, crate::groove::Source { bpm: 120.0, beat: Some(8.3) });
+        assert_eq!(s.players[0].wait, 4_800, "on the next quarter of a beat");
     }
 
     #[test]

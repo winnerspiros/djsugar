@@ -214,6 +214,34 @@ const COAST_TAU: f64 = 0.18;
 const OVERVIEW_STEPS: f64 = 64.0;
 /// How long the tempo takes to glide back to the track's own.
 const GLIDE: std::time::Duration = std::time::Duration::from_millis(1200);
+/// The level a sampler sound plays at.
+const SAMPLE_GAIN: f32 = 0.9;
+/// The beat steps a delay control holds on through the first half of its travel; the second half is free time.
+pub const DELAY_BEATS: [f64; 6] = [0.0, 0.0625, 0.125, 0.25, 0.5, 1.0];
+/// The free time at the far end of a delay control, in milliseconds.
+pub const DELAY_MS: f64 = 500.0;
+
+/// A delay control's place (0 to 1) as beats of the grid or free milliseconds: the first half steps through
+/// [`DELAY_BEATS`], the second runs from no time to [`DELAY_MS`].
+pub fn delay_of(v: f32) -> (f64, f64) {
+    let v = f64::from(v.clamp(0.0, 1.0));
+    if v < 0.5 {
+        let n = DELAY_BEATS.len();
+        (DELAY_BEATS[((v * 2.0 * n as f64) as usize).min(n - 1)], 0.0)
+    } else {
+        (0.0, (v - 0.5) * 2.0 * DELAY_MS)
+    }
+}
+
+/// How a delay control reads: a fraction of a beat, or milliseconds.
+pub fn delay_label(v: f32) -> String {
+    match delay_of(v) {
+        (0.0, 0.0) => "0".into(),
+        (b, 0.0) if b >= 1.0 => "1 beat".into(),
+        (b, 0.0) => format!("1/{:.0}", 1.0 / b),
+        (_, ms) => format!("{ms:.0} ms"),
+    }
+}
 /// Two presses of a knob or fader within this are a double tap.
 const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(350);
 
@@ -561,6 +589,11 @@ pub enum Target {
     FxPick(usize, usize, u8),
     FxMeta(usize, usize),
     FxMix(usize),
+    /// One of the picked sound's three controls: 0 its strength (drive), 1 its volume, 2 its delay.
+    SampleSet(u8),
+    /// An effect slot's output level, and its delay.
+    FxLevel(usize, usize),
+    FxDelay(usize, usize),
     /// Opens a slot's parameters.
     FxEdit(usize, usize),
     /// One parameter of the open slot, as a slider.
@@ -1439,6 +1472,8 @@ pub struct DeckUi {
     pub echo: Option<usize>,
     /// Stems silenced on the STEMS pads.
     pub muted: [bool; 4],
+    /// Each stem's own strength, 0 to 1: Flow's moves start from it and come back to it.
+    pub stem_levels: [f32; 4],
     pub gain: f32,
     pub jump: usize,
     pub loop_size: usize,
@@ -1469,6 +1504,7 @@ impl DeckUi {
         Self {
             volume: 0.85,
             knobs: [0.5; 4],
+            stem_levels: [1.0; 4],
             gain: 0.5,
             auto_gain: 1.0,
             auto_gain_to: 1.0,
@@ -1924,6 +1960,18 @@ pub struct State {
     pub view_at: Option<std::time::Instant>,
     pub show_fx: bool,
     pub show_samplers: bool,
+    /// Each deck's effect slots' output level and delay, the delay as its control's place (see [`delay_of`]).
+    pub fx_more: [[(f32, f32); 3]; DECKS],
+    /// Each sound's strength (drive), volume and delay place, by its place in the sample list; full and on the
+    /// beat for one not here.
+    pub sound_sets: Vec<(usize, [f32; 3])>,
+    /// The sound last played from a pad, whose three controls the sampler shows.
+    pub sample_pick: usize,
+    /// Sounds waiting out their delay: when, which and on what slot.
+    /// The effect slots' kept levels and delays went to the engine.
+    fx_more_sent: bool,
+    /// A controller moved a stem's strength: it is kept when the knob rests.
+    levels_due: bool,
     /// The large waveforms in the wide Perform mode.
     pub show_waves: bool,
     /// The library over the whole wide Perform mode.
@@ -2342,13 +2390,19 @@ impl State {
         let fresh = control.is_some();
         let sounds = crate::store::sounds();
         let zoom_kept = crate::store::load_wave_zoom().map_or(0.0, |z| zoom_read(&z));
+        let levels = crate::store::load_levels::<DECKS>(SAMPLES, &sounds);
         let mut s = Self {
             desk,
             control,
             telemetry: Telemetry::default(),
             seen_mixer: Default::default(),
             told: [(0.0, std::time::Instant::now()); DECKS],
-            decks: std::array::from_fn(|_| DeckUi::new()),
+            decks: std::array::from_fn(|d| DeckUi { stem_levels: levels.stems[d], ..DeckUi::new() }),
+            fx_more: levels.fx,
+            sound_sets: levels.sounds,
+            sample_pick: 0,
+            fx_more_sent: false,
+            levels_due: false,
             crossfader: 0.0,
             samples: vec![false; SAMPLES.len()],
             pads: crate::store::load_pads(SAMPLES, &sounds).unwrap_or(pads),
@@ -2829,11 +2883,13 @@ impl State {
         }
     }
 
-    fn play_sample(&mut self, i: usize, slot: Option<usize>) {
+    fn play_sample(&mut self, i: usize, slot: Option<usize>, wait: (f64, f64)) {
         let Some(name) = SAMPLES.get(i) else { return };
         let Some(path) = self.on_disk(&Source::Sample(name)) else { return };
+        let set = self.sound_set(i);
         if let Some(c) = &mut self.control {
-            c.sample(name, path, 0.9, slot);
+            c.sample(name, path, SAMPLE_GAIN, slot, wait);
+            c.sound_set(name, set[0], set[1]);
         }
     }
 
@@ -3211,7 +3267,7 @@ impl State {
                 }
                 (Job::Sample(i, play, slot), Some(_)) => {
                     if play {
-                        self.play_sample(i, slot);
+                        self.play_sample(i, slot, Self::sound_wait(self.sound_set(i)[2]));
                     }
                     self.samples[i] = true;
                 }
@@ -4591,7 +4647,9 @@ impl State {
         v.push((deck.clone(), "rate".into(), (self.own_rate(d) / range).clamp(-1.0, 1.0)));
         v.push((deck, "pitch".into(), f64::from(self.decks[d].semitones)));
         if self.telemetry.decks[d].stems > 0 {
-            v.extend((0..4).map(|k| (djsugar_engine::stem_group(d, k), "volume".into(), 1.0)));
+            v.extend(
+                (0..4).map(|k| (djsugar_engine::stem_group(d, k), "volume".into(), f64::from(self.own_stem(d, k)))),
+            );
         }
         v
     }
@@ -5312,8 +5370,9 @@ impl State {
         for (i, d) in [from, to].into_iter().enumerate() {
             if self.telemetry.decks[d].stems > 0 {
                 for k in 0..4 {
-                    let trade = Some((Key::Stem(i, k as u8), 1.0, 0.0));
-                    let stem = |m: &crate::flow::Moves| f64::from(m.stems[i][k]);
+                    let own = self.own_stem(d, k);
+                    let trade = Some((Key::Stem(i, k as u8), f64::from(own), 0.0));
+                    let stem = |m: &crate::flow::Moves| f64::from(m.stems[i][k] * own);
                     stems &= send_traded(d, &djsugar_engine::stem_group(d, k), "volume", trade, &stem);
                 }
             }
@@ -5443,6 +5502,10 @@ impl State {
             if let Some(s) = fx::free_slot(&slots) {
                 let (g, id) = (djsugar_engine::effect_group(unit, s), f64::from(fx::loaded(m.info())));
                 put(self, &g, "loaded_effect", id);
+                // Its slot plays at full level on the beat until Flow's own lanes move them.
+                for (item, v) in [("level", 1.0), ("delay_beats", 0.0), ("delay_ms", 0.0)] {
+                    put(self, &g, item, v);
+                }
                 for (k, p) in m.params.iter().enumerate().take(djsugar_engine::parameter_names(id).len()) {
                     put(self, &g, &format!("parameter{}", k + 1), f64::from(p.from));
                 }
@@ -5514,7 +5577,7 @@ impl State {
             }
             if let Some(k) = l.stem.filter(|_| !plan.stems && self.telemetry.decks[d].stems > 0) {
                 for other in (0..4).filter(|&o| o != usize::from(k)) {
-                    let pts = [(start, 0.0, Shape::Hold), (end, 1.0, Shape::Hold)];
+                    let pts = [(start, 0.0, Shape::Hold), (end, f64::from(self.own_stem(d, other)), Shape::Hold)];
                     lane(&djsugar_engine::stem_group(d, other), "volume", d, &pts);
                 }
             }
@@ -5640,6 +5703,11 @@ impl State {
             clear_lane(Some((&g, "loaded_effect")));
             put(&g, "enabled", 0.0);
             put(&g, "loaded_effect", 0.0);
+            // Strength, volume and delay Flow may have laned go back to rest with the slot.
+            for (item, v) in [("meta", 0.0), ("level", 1.0), ("delay_beats", 0.0), ("delay_ms", 0.0)] {
+                clear_lane(Some((&g, item)));
+                put(&g, item, v);
+            }
         }
         let stop = |g: &str, i: &str, v: f64| {
             clear_lane(Some((g, i)));
@@ -5688,6 +5756,7 @@ impl State {
             let g = djsugar_engine::sampler::sampler_group(n);
             stop(&g, "cue_gotoandplay", 0.0);
             stop(&g, "volume", own);
+            stop(&g, "drive", 0.0);
         }
         let scenes = run.plan.layers.iter().flatten().any(|l| matches!(l.mv, crate::flow::compose::Move::Station(_)));
         if run.plan.station.is_some() || scenes {
@@ -5898,7 +5967,7 @@ impl State {
             for k in 0..3 {
                 let mut p = Points::new();
                 p.push(1.0, 0.0, Shape::Step);
-                p.push(beats, 1.0, Shape::Step);
+                p.push(beats, f64::from(self.own_stem(d, k)), Shape::Step);
                 send_lane(&djsugar_engine::stem_group(d, k), "volume", LaneClock::DeckNow(d), p);
             }
         }
@@ -5921,9 +5990,7 @@ impl State {
             if !self.flow_glide_home(d, None) {
                 self.send(Command::Eq(d, self.own_eq(d)));
                 if self.telemetry.decks[d].stems > 0 {
-                    for i in 0..4 {
-                        self.send(Command::StemLevel(d, i, 1.0));
-                    }
+                    self.send_stem_levels(d);
                 }
                 self.send(Command::Filter(d, self.decks[d].knobs[3] * 2.0 - 1.0));
             }
@@ -5995,7 +6062,7 @@ impl State {
         let own = Controls {
             filter: f64::from(self.decks[d].knobs[3]),
             eq: self.own_eq(d).map(f64::from),
-            ..Controls::NEUTRAL
+            stems: [0, 1, 2, 3].map(|k| if stems { f64::from(self.own_stem(d, k)) } else { 1.0 }),
         };
         let clock = if l.grid.is_some() { LaneClock::DeckNow(d) } else { LaneClock::Now };
         home::glides(&now, &own).into_iter().all(|(w, from, to)| {
@@ -6419,11 +6486,10 @@ impl State {
         if run.spun.is_some() && !done {
             self.send(Command::Play(d, true));
         }
-        let left = [0, 1, 2, 3].map(|i| f64::from(u8::from(run.family.kept().contains(&i))));
+        let left =
+            [0, 1, 2, 3].map(|i| if run.family.kept().contains(&i) { f64::from(self.own_stem(d, i)) } else { 0.0 });
         if run.begun && !self.flow_glide_home(d, Some(left)) {
-            for i in 0..4 {
-                self.send(Command::StemLevel(d, i, 1.0));
-            }
+            self.send_stem_levels(d);
         }
         // A combo's stem part is judged with its layers, as one move.
         if !run.part {
@@ -6807,7 +6873,7 @@ impl State {
                         // Levels, not mutes: the engine glides each change over a block, so a stem fades.
                         let (x, y) = (out.stems[i][k], m.stems[i][k]);
                         if first || (x - y).abs() > 0.02 || (x != y && (y == 0.0 || y == 1.0)) {
-                            self.send(Command::StemLevel(d, k, y));
+                            self.send(Command::StemLevel(d, k, y * self.own_stem(d, k)));
                             out.stems[i][k] = y;
                         }
                     }
@@ -9106,6 +9172,7 @@ impl State {
     /// What the settings ask of a deck that has just loaded a track.
     fn on_load(&mut self, d: usize) {
         use crate::settings::Opt;
+        self.send_stem_levels(d);
         let s = self.settings.clone();
         let lock = s.on(Opt::KeyLock);
         self.decks[d].key_lock = lock;
@@ -9760,6 +9827,7 @@ impl State {
         // In Flow the EQs, filters and gains move by Flow's lanes, not by a hand: taken as the deck's own, each
         // mix's cut was what the next glide went home to, and a set sank 8 to 10 dB within the hour.
         let flowing = self.flow_on();
+        let mut levels_moved = false;
         for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
             let ui = &mut self.decks[d];
             if moved(n.volume, w.volume) {
@@ -9786,6 +9854,17 @@ impl State {
             if moved(n.pitch, w.pitch) {
                 ui.semitones = n.pitch.round().clamp(-12.0, 12.0) as i8;
             }
+            // A controller's stem knobs become the stems' own strengths; Flow's moves on them do not, and a
+            // control first found (from nothing to full) is no turn of a knob.
+            if !flowing {
+                for k in 0..4 {
+                    let (now, was) = (n.stem_levels[k], w.stem_levels[k]);
+                    if moved(now, was) && !(was == 0.0 && now == 1.0) {
+                        ui.stem_levels[k] = now.clamp(0.0, 1.0) as f32;
+                        levels_moved = true;
+                    }
+                }
+            }
             let switches = [
                 (&mut ui.key_lock, n.key_lock, w.key_lock),
                 (&mut ui.pfl, n.pfl, w.pfl),
@@ -9806,6 +9885,12 @@ impl State {
             }
         }
         self.follow_hotcues(&now, &was);
+        // Kept once the knob rests, not on every step of a turn.
+        if levels_moved {
+            self.levels_due = true;
+        } else if std::mem::take(&mut self.levels_due) {
+            self.save_levels();
+        }
         // The sampler panel and the waveforms' zoom, as a controller switches them.
         if now.show_samplers != was.show_samplers {
             self.show_samplers = now.show_samplers;
@@ -10097,7 +10182,7 @@ impl State {
         if std::fs::write(&path, crate::sounds::wav(2, cut.rate, &cut.part())).is_ok()
             && let Some(c) = &mut self.control
         {
-            c.sample(&name, path, 0.9, None);
+            c.sample(&name, path, 0.9, None, (0.0, 0.0));
         }
     }
 
@@ -10140,19 +10225,28 @@ impl State {
     }
 
     fn pad(&mut self, deck: usize, pad: usize) {
-        self.sample(self.pads[deck % 2][self.bank[deck % 2] * 8 + pad], Some(pad_slot(deck, pad)));
+        self.sample_from(deck, self.pads[deck % 2][self.bank[deck % 2] * 8 + pad], Some(pad_slot(deck, pad)));
     }
 
-    /// Plays sound `i`, on sampler slot `slot` when given.
+    /// Plays sound `i`, on sampler slot `slot` when given, timed on the deck in focus.
     fn sample(&mut self, i: usize, slot: Option<usize>) {
+        self.sample_from(self.focus, i, slot);
+    }
+
+    /// Plays sound `i` (pressed on deck `_d`) after its delay, which the engine lands on the beat heard; it becomes the sound the sampler shows.
+    fn sample_from(&mut self, _d: usize, i: usize, slot: Option<usize>) {
+        self.sample_pick = i;
+        let set = self.sound_set(i);
+        let wait = Self::sound_wait(set[2]);
         if let Some((name, path)) = i.checked_sub(SAMPLES.len()).and_then(|n| self.sounds.get(n)).cloned() {
             if let Some(c) = &mut self.control {
-                c.sample(&name, path, 0.9, slot);
+                c.sample(&name, path, SAMPLE_GAIN, slot, wait);
+                c.sound_set(&name, set[0], set[1]);
             }
             return;
         }
         match self.samples.get(i) {
-            Some(true) => self.play_sample(i, slot),
+            Some(true) => self.play_sample(i, slot, wait),
             _ => self.load(Job::Sample(i, true, slot), i),
         }
     }
@@ -10162,6 +10256,99 @@ impl State {
         if i < SAMPLES.len() && self.samples.get(i) == Some(&false) {
             self.load(Job::Sample(i, false, None), i);
         }
+    }
+
+    /// Whether a touch on `t` is a stem's strength: a top STEMS pad, which a drag sets and a tap mutes on lift.
+    fn level_pad(&self, t: Target) -> bool {
+        matches!(t, Target::Pad(d, p) if p < 4 && self.decks.get(d).is_some_and(|k| k.mode == Mode::Stems))
+    }
+
+    /// Sets stem `k` of deck `d` to strength `v` (0 to 1) and tells the engine.
+    fn set_stem_level(&mut self, d: usize, k: usize, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        self.decks[d].stem_levels[k] = v;
+        self.send(Command::StemLevel(d, k, v));
+    }
+
+    /// Stem `k`'s own strength on deck `d`, as Flow's moves scale it.
+    fn own_stem(&self, d: usize, k: usize) -> f32 {
+        self.decks[d].stem_levels.get(k).copied().unwrap_or(1.0)
+    }
+
+    /// Sends every stem of deck `d` at its own strength.
+    fn send_stem_levels(&mut self, d: usize) {
+        for k in 0..4 {
+            self.send(Command::StemLevel(d, k, self.own_stem(d, k)));
+        }
+    }
+
+    /// Sound `i`'s strength, volume and delay place.
+    pub fn sound_set(&self, i: usize) -> [f32; 3] {
+        self.sound_sets.iter().find(|s| s.0 == i).map_or([0.0, 1.0, 0.0], |s| s.1)
+    }
+
+    /// Sets control `k` of the picked sound; one ringing on a deck's slot follows at once.
+    fn set_sound(&mut self, k: usize, v: f32) {
+        let i = self.sample_pick;
+        let mut set = self.sound_set(i);
+        set[k] = v.clamp(0.0, 1.0);
+        self.sound_sets.retain(|s| s.0 != i);
+        self.sound_sets.push((i, set));
+        if let (Some(c), Some(name)) = (&self.control, self.sound_name(i)) {
+            c.sound_set(&name, set[0], set[1]);
+        }
+    }
+
+    /// The name the sampler holds sound `i` by.
+    fn sound_name(&self, i: usize) -> Option<String> {
+        match i.checked_sub(SAMPLES.len()) {
+            Some(n) => self.sounds.get(n).map(|s| s.0.clone()),
+            None => SAMPLES.get(i).map(|s| (*s).to_owned()),
+        }
+    }
+
+    /// Sets an effect slot's level (`k` 0) or delay place (`k` 1) and tells the engine.
+    fn set_fx_more(&mut self, d: usize, slot: usize, k: usize, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        let m = &mut self.fx_more[d][slot];
+        if k == 0 {
+            m.0 = v;
+        } else {
+            m.1 = v;
+        }
+        let (level, delay) = *m;
+        if let Some(c) = &self.control {
+            let g = djsugar_engine::effect_group(d, slot);
+            let (beats, ms) = delay_of(delay);
+            c.put(&g, "level", f64::from(level));
+            c.put(&g, "delay_beats", beats);
+            c.put(&g, "delay_ms", ms);
+        }
+    }
+
+    /// Sends every effect slot's level and delay as kept.
+    fn send_fx_more(&mut self) {
+        for d in 0..DECKS {
+            for slot in 0..3 {
+                let (level, _) = self.fx_more[d][slot];
+                self.set_fx_more(d, slot, 0, level);
+            }
+        }
+    }
+
+    fn save_levels(&self) {
+        let levels = crate::store::Levels::<DECKS> {
+            stems: std::array::from_fn(|d| self.decks[d].stem_levels),
+            fx: self.fx_more,
+            sounds: self.sound_sets.clone(),
+        };
+        crate::store::save_levels(&levels, SAMPLES, &self.sounds);
+    }
+
+    /// A sound's delay place as the engine waits it out: the beat step it lands on (0 none) and free seconds.
+    fn sound_wait(v: f32) -> (f64, f64) {
+        let (beats, ms) = delay_of(v);
+        (beats, ms / 1000.0)
     }
 
     /// A STEMS pad: the top row silences a stem or brings it back, the bottom row leaves one playing alone.
@@ -10522,6 +10709,7 @@ impl State {
                         | Target::ListenFilmWake
                 ))
                 && !Self::waits_for_lift(t)
+                && !self.level_pad(t)
             {
                 self.press(t, x, y);
             }
@@ -10561,6 +10749,22 @@ impl State {
             Target::FxMix(d) => {
                 self.fx[d].1 = 1.0;
                 self.send(Command::Fx(d, FxSet::Mix(1.0)));
+            }
+            Target::Pad(d, k) if self.level_pad(t) => {
+                self.set_stem_level(d, k, 1.0);
+                self.save_levels();
+            }
+            Target::SampleSet(k) => {
+                self.set_sound(usize::from(k), if k == 1 { 1.0 } else { 0.0 });
+                self.save_levels();
+            }
+            Target::FxLevel(d, slot) => {
+                self.set_fx_more(d, slot, 0, 1.0);
+                self.save_levels();
+            }
+            Target::FxDelay(d, slot) => {
+                self.set_fx_more(d, slot, 1, 0.0);
+                self.save_levels();
             }
             Target::FxParam(k) => {
                 let v = self.fx_defaults()[k];
@@ -11711,7 +11915,12 @@ impl State {
                 self.send(Command::Slip(d, on));
             }
             Target::Eject(d) if !self.telemetry.decks[d].playing => {
-                self.decks[d] = DeckUi { volume: self.decks[d].volume, knobs: self.decks[d].knobs, ..DeckUi::new() };
+                self.decks[d] = DeckUi {
+                    volume: self.decks[d].volume,
+                    knobs: self.decks[d].knobs,
+                    stem_levels: self.decks[d].stem_levels,
+                    ..DeckUi::new()
+                };
                 self.send(Command::Unload(d));
             }
             Target::Pfl(d) => {
@@ -11830,6 +12039,14 @@ impl State {
     fn release(&mut self, id: u64, y: f32) {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
+        let strength = |t: Target| matches!(t, Target::SampleSet(_) | Target::FxLevel(..) | Target::FxDelay(..));
+        if let Some(t) = d.target.filter(|&t| self.level_pad(t) || strength(t)) {
+            // A stem pad tapped without a slide mutes or brings back its stem as the finger lifts.
+            if !d.moved && !strength(t) {
+                self.press(t, d.start.0, d.start.1);
+            }
+            self.save_levels();
+        }
         if matches!(
             d.target,
             Some(Target::Pref(_) | Target::PrefPick(..) | Target::PrefsScroll | Target::CtlMapping(_))
@@ -12493,7 +12710,31 @@ impl State {
             }
             return;
         }
+        // A strength moves by the finger's travel, fine enough for a single percent, once it is a slide.
+        let slid = self.drags.iter().any(|g| g.target == Some(t) && g.moved);
         match t {
+            Target::Pad(d, k) if self.level_pad(t) => {
+                if slid {
+                    let v = self.decks[d].stem_levels[k] - delta.1 / (r.h * 2.5).max(120.0);
+                    self.set_stem_level(d, k, v);
+                }
+            }
+            Target::SampleSet(k) => {
+                if slid {
+                    let k = usize::from(k);
+                    let v = self.sound_set(self.sample_pick)[k] + delta.0 / (r.w * 1.5).max(150.0);
+                    self.set_sound(k, v);
+                }
+            }
+            // Knobs: up or right turns them up, as the D/W knob beside them.
+            Target::FxLevel(d, slot) => {
+                let v = self.fx_more[d][slot].0 + (delta.0 - delta.1) / 160.0;
+                self.set_fx_more(d, slot, 0, v);
+            }
+            Target::FxDelay(d, slot) => {
+                let v = self.fx_more[d][slot].1 + (delta.0 - delta.1) / 240.0;
+                self.set_fx_more(d, slot, 1, v);
+            }
             Target::QueueRow(n) | Target::SideRow(n) => self.queue_drag = Some((n, y)),
             Target::Volume(d) => {
                 let v = vertical(r);
@@ -15680,6 +15921,10 @@ impl State {
     }
 
     fn float_tick(&mut self) {
+        if !self.fx_more_sent && self.control.is_some() {
+            self.fx_more_sent = true;
+            self.send_fx_more();
+        }
         if !self.studio_ready && self.control.is_some() {
             self.studio_ready = true;
             self.studio_load();

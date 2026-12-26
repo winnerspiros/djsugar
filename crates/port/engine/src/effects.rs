@@ -589,6 +589,9 @@ fn wide(p: [f32; KNOBS]) -> [f32; MAX_PARAMETERS] {
     std::array::from_fn(|k| p.get(k).copied().unwrap_or(0.0))
 }
 
+/// The longest free delay a slot takes, in milliseconds.
+pub const MAX_DELAY_MS: f64 = 1000.0;
+
 struct SlotControls {
     enabled: ControlHandle,
     meta: ControlHandle,
@@ -616,6 +619,14 @@ struct SlotControls {
     /// `[Master],num_plugins`: how many plugins the selector steps through.
     num_plugins: ControlHandle,
     meta_seen: f64,
+    /// The slot's output level, 0 to 1.
+    level: ControlHandle,
+    /// How long after it is switched on the slot starts, and how far its beat-locked rhythm is shifted: beats of
+    /// the target's grid plus free milliseconds.
+    delay_beats: ControlHandle,
+    delay_ms: ControlHandle,
+    /// When the slot was last switched on, in the rack's seconds; NaN while it is off.
+    armed_at: f64,
 }
 
 impl SlotControls {
@@ -663,6 +674,10 @@ impl SlotControls {
             plugin: None,
             num_plugins: reg.indicator("[Master]", "num_plugins", MAX_PLUGINS as f64),
             meta_seen: f64::NAN,
+            level: reg.create(g, "level", 1.0, 0.0, 1.0, Behavior::Linear),
+            delay_beats: reg.create(g, "delay_beats", 0.0, 0.0, 4.0, Behavior::Linear),
+            delay_ms: reg.create(g, "delay_ms", 0.0, 0.0, MAX_DELAY_MS, Behavior::Linear),
+            armed_at: f64::NAN,
         };
         s.update();
         s
@@ -944,6 +959,8 @@ struct Instance {
     /// fades towards (see [`FX_FADE_SECONDS`]).
     gain: f32,
     target: f32,
+    /// The slot's output level at the start and end of this buffer.
+    level: (f32, f32),
     /// Samples left of a released tail (see `release`), and its full length.
     release: f32,
     release_len: f32,
@@ -1003,6 +1020,7 @@ impl Instance {
             plugin: None,
             gain: 0.0,
             target: 0.0,
+            level: (1.0, 1.0),
             release: 0.0,
             release_len: 0.0,
             mem: Box::default(),
@@ -1792,7 +1810,16 @@ impl EffectRack {
                 if releasing {
                     slot.enabled.set_bool(false);
                 }
-                let enabled = on && slot.enabled.get_bool();
+                let wanted = on && slot.enabled.get_bool();
+                if !wanted {
+                    slot.armed_at = f64::NAN;
+                } else if slot.armed_at.is_nan() {
+                    slot.armed_at = now;
+                }
+                let (level, delay_beats, delay_ms) =
+                    (slot.level.get().clamp(0.0, 1.0) as f32, slot.delay_beats.get().max(0.0), slot.delay_ms.get());
+                let delay = |t: usize| delay_beats * beat_seconds[t] + delay_ms.max(0.0) / 1000.0;
+                let armed_at = slot.armed_at;
                 let params = slot.params.each_ref().map(|p| p.get() as f32);
                 for (t, &routed) in routed.iter().enumerate() {
                     let Some(i) = self.index[u][s][t] else {
@@ -1813,6 +1840,9 @@ impl EffectRack {
                         inst.plugin = plugin;
                     }
                     let same = inst.kind == kind && inst.plugin == plugin;
+                    // Switched on, a slot with a delay comes in that long after; switched off, it goes at once.
+                    let enabled = wanted && now - armed_at >= delay(t) - 1e-9;
+                    inst.level = (inst.level.1, level);
                     let mut on = enabled && routed && same && (kind.is_some() || plugin.is_some());
                     if inst.gain == 0.0 && on {
                         // Starting afresh: borrow delay memory if the effect
@@ -1845,7 +1875,12 @@ impl EffectRack {
                             let ctx = Ctx {
                                 sample_rate: self.sample_rate,
                                 beat_seconds: beat_seconds[t] as f32,
-                                beat: if bpm > 0.0 { None } else { self.beats[t] },
+                                // The delay shifts a beat-locked rhythm later by as much.
+                                beat: if bpm > 0.0 {
+                                    None
+                                } else {
+                                    self.beats[t].map(|b| b - delay(t) / beat_seconds[t].max(1e-6))
+                                },
                             };
                             inst.prepare(&params, ctx);
                             if let Some(a) = self.attached[i as usize].as_deref_mut() {
@@ -1985,11 +2020,13 @@ impl EffectRack {
                         continue;
                     }
                     let (g0, g1) = (inst.gain, inst.target);
+                    let (l0, l1) = inst.level;
                     for (f, w) in wet[span(k)].iter_mut().enumerate() {
                         let g = fade(g0, g1, faded(f));
+                        let l = l0 + (l1 - l0) * ramp(f);
                         let y = inst.process(*w);
                         for c in 0..2 {
-                            w[c] += (y[c] - w[c]) * g;
+                            w[c] += (y[c] * l - w[c]) * g;
                         }
                     }
                 }
@@ -2013,10 +2050,12 @@ impl EffectRack {
                     }
                     let inst = &self.instances[i as usize];
                     let (g0, g1) = (inst.gain, inst.target);
+                    let (l0, l1) = inst.level;
                     for (f, w) in wet[span(k)].iter_mut().enumerate() {
                         let g = fade(g0, g1, faded(f));
-                        w[0] += (out_l[f] - w[0]) * g;
-                        w[1] += (out_r[f] - w[1]) * g;
+                        let l = l0 + (l1 - l0) * ramp(f);
+                        w[0] += (out_l[f] * l - w[0]) * g;
+                        w[1] += (out_r[f] * l - w[1]) * g;
                     }
                 }
             }
@@ -2067,9 +2106,10 @@ impl EffectRack {
                     continue;
                 }
                 let g = fade(inst.gain, inst.target, by);
+                let l = inst.level.0 + (inst.level.1 - inst.level.0) * r;
                 let y = inst.process(wet);
                 for c in 0..2 {
-                    wet[c] += (y[c] - wet[c]) * g;
+                    wet[c] += (y[c] * l - wet[c]) * g;
                 }
             }
             // Dry/wet. Every effect's output already carries the dry signal
@@ -3478,6 +3518,40 @@ mod tests {
         reg.get("[Channel2]", "flanger").unwrap().set_bool(false);
         rack.prepare(beats, 0.03);
         assert!(!slot("enabled").get_bool());
+    }
+
+    #[test]
+    fn a_slots_level_and_delay_shape_what_it_plays() {
+        let reg = ControlRegistry::new();
+        let mut rack = EffectRack::new(&reg, SR as f64);
+        let slot = |k: &str| reg.get("[EffectRack1_EffectUnit5_Effect1]", k).unwrap();
+        let beats = [0.5; TARGETS];
+        let buffer = |rack: &mut EffectRack, now: f64| {
+            rack.prepare(beats, now);
+            let out: Vec<f32> = (0..480).map(|i| rack.process(0, [tone(i), tone(i)], i, 480)[0]).collect();
+            rack.finish(480);
+            out
+        };
+        // Half a beat (a quarter second) plus 100 ms after it is switched on, the slot comes in.
+        slot("delay_beats").set(0.5);
+        slot("delay_ms").set(100.0);
+        slot("enabled").set_bool(true);
+        buffer(&mut rack, 1.0);
+        let i = rack.index[4][0][0].unwrap() as usize;
+        assert_eq!(rack.instances[i].target, 0.0, "not yet");
+        buffer(&mut rack, 1.3);
+        assert_eq!(rack.instances[i].target, 0.0, "still waiting");
+        buffer(&mut rack, 1.36);
+        assert_eq!(rack.instances[i].target, 1.0, "in after the delay");
+        // At no level, once faded in, the slot's output is silent.
+        slot("level").set(0.0);
+        for k in 0..60 {
+            buffer(&mut rack, 1.4 + f64::from(k) * 0.01);
+        }
+        assert!(rms(&buffer(&mut rack, 2.1)) < 1e-4, "a slot at no level plays nothing");
+        slot("enabled").set_bool(false);
+        buffer(&mut rack, 2.2);
+        assert_eq!(rack.instances[i].target, 0.0, "off at once");
     }
 
     #[test]
