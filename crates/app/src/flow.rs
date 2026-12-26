@@ -809,9 +809,19 @@ fn fit(a: &Aura, b: &Aura, p: &mut Plan) {
         let half = (p.bars.min(((end - p.out_at) / a.bar.max(1e-3)).floor()).max(1.0) * 0.5).floor() * b.bar;
         let loud = b.loud_start() - half;
         if loud > p.in_at {
-            // Four bars at a time from where it was cued, so the window still starts on its phrase.
+            // Onto B's next section line (a phrase start or a 16-bar line); four bars at a time when none is near.
+            let most = b.length * timing::IN_MOST;
+            let lines = (0..64).map(|i| b.first + f64::from(i) * 16.0 * b.bar);
+            let line = b
+                .phrases
+                .iter()
+                .map(|x| x.start)
+                .chain(lines)
+                .filter(|&t| t >= loud - 1e-6 && t <= most)
+                .reduce(f64::min);
             let k = ((loud - p.in_at) / b.bar.max(1e-3) / 4.0).ceil() * 4.0;
-            p.in_at = (p.in_at + k * b.bar).min(b.length * timing::IN_MOST).max(p.in_at);
+            let step = p.in_at + k * b.bar;
+            p.in_at = line.filter(|&t| t <= step + 8.0 * b.bar).unwrap_or(step).min(most).max(p.in_at);
         }
     }
     let (kind, out_at, in_at) = (p.kind, p.out_at, p.in_at);
