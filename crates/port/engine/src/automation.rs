@@ -450,8 +450,8 @@ impl Lanes {
             if l.push && v > 0.0 && l.control.get() <= 0.0 && self.presses.len() < MAX_PRESSES {
                 // The rise: a hold moves at its own point, the other shapes from the point before.
                 let edge = |w: &[Timed]| if w[1].shape == Shape::Hold { w[1].frame } else { w[0].frame };
-                let rise = l.pts[..l.len].windows(2).filter(|w| w[1].value > 0.0 && w[0].value <= 0.0).map(edge);
-                let off = rise.filter(|&f| f >= self.now && f <= end).map_or(0.0, |f| f - self.now);
+                let mut rise = l.pts[..l.len].windows(2).filter(|w| w[1].value > 0.0 && w[0].value <= 0.0).map(edge);
+                let off = rise.find(|&f| f >= self.now && f <= end).map_or(0.0, |f| f - self.now);
                 self.presses.push((l.control.clone(), off.min(frames.saturating_sub(1) as f64) as usize));
             }
             l.control.force_from_lane(v);

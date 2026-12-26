@@ -1165,6 +1165,7 @@ pub fn page(
                 Row::Action(crate::state::Target::ClearStems, "Clear stems".into()),
                 Row::Info("Song forms, tags and levels", crate::small_cache::shown(small)),
                 Row::Action(crate::state::Target::ClearSmall, "Clear song data".into()),
+                Row::Action(crate::state::Target::ExportJournal, "Export Flow's journal".into()),
             ]
         }
         6 => vec![

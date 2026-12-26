@@ -7,6 +7,7 @@ pub mod compose;
 pub mod feedback;
 pub mod fx;
 pub mod history;
+pub mod journal;
 pub mod lanes;
 pub mod meta;
 pub mod pads;
@@ -1048,6 +1049,18 @@ mod tests {
             stems: false,
             grid: true,
         }
+    }
+
+    #[test]
+    fn a_journal_line_holds_the_plans_curves() {
+        let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(126.0, Edge::Beat, Edge::Beat, 0.0));
+        let p = plan(&a, &b, None, 3, &Known::default());
+        let v: serde_json::Value = serde_json::from_str(&journal::plan_line(&p, "song a", "song b", 3, 9)).unwrap();
+        assert_eq!(v["e"], "plan");
+        assert_eq!(v["a"], journal::tag("song a"));
+        assert_ne!(v["a"], v["b"]);
+        assert_eq!(v["curves"].as_object().unwrap().len(), lanes::CONTROLS);
+        assert!(v["curves"]["fade"].is_array());
     }
 
     #[test]

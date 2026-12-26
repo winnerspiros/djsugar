@@ -457,6 +457,7 @@ pub fn begun(id: u32) {
 
 /// How the mix under way, or the one just over, went.
 pub fn outcome(o: Outcome) {
+    super::journal::outcome(&o);
     if let Ok(mut b) = brain().lock() {
         thumbs(&mut b);
         b.judge(o);

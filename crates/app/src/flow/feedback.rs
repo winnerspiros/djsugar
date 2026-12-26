@@ -16,6 +16,9 @@ pub fn flow_feedback(reward: f32) {
         g.remove(0);
     }
     g.push(r);
+    if r != 0.0 {
+        super::journal::outcome(&super::Outcome::Thumbs(r > 0.0));
+    }
     crate::log::note(&format!("flow: feedback {r:+.1} on the last transition"));
 }
 

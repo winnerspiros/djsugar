@@ -149,6 +149,8 @@ pub enum Target {
     /// Settings › Analysis: deletes the kept stems, or the small per-song caches.
     ClearStems,
     ClearSmall,
+    /// Settings › Analysis: Flow's journal written to a file the listener picks, the only way it leaves.
+    ExportJournal,
     /// Settings › Listen: the Last.fm username, typed in the name window.
     LastFmUser,
     /// Something in Prepare.
@@ -3076,7 +3078,7 @@ impl State {
                 (Job::Exported(done), _) => {
                     self.choosing = false;
                     self.status = match done {
-                        Ok(true) => Some("Mapping exported".into()),
+                        Ok(true) => Some("Exported".into()),
                         Ok(false) => None,
                         Err(why) => Some(why),
                     };
@@ -4418,6 +4420,8 @@ impl State {
         let to = 1 - live;
         self.flow_readiness(to);
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return 0.0 };
+        let song = |l: &Loaded| format!("{}\u{1f}{}", l.entry.artist, l.entry.title);
+        crate::flow::journal::planned(&p, &song(l), &song(o), 0);
         // Bars of each song's own meter, as the plan counts them.
         let bar = |l: &Loaded, m: f64| l.grid.map_or(0.5 * f64::from(l.rate), |g| g.beat_frames(l.rate)) * m;
         let (ab, ob) = (bar(l, p.meter[0]), bar(o, p.meter[1]));
@@ -8014,6 +8018,24 @@ impl State {
     }
 
     /// Writes the nth own mapping to a file where the DJ picks.
+    fn export_journal(&mut self) {
+        if self.choosing {
+            return;
+        }
+        let (file, name) = match crate::flow::journal::bundle() {
+            Ok(x) => x,
+            Err(why) => {
+                self.status = Some(why);
+                return;
+            }
+        };
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let _ = tx.send((Job::Exported(crate::choose::save(&file, &name)), None));
+        });
+    }
+
     fn export_mapping(&mut self, n: usize) {
         let Some(desk) = &self.desk else { return };
         let Some(m) = desk.own().into_iter().nth(n) else { return };
@@ -9784,6 +9806,7 @@ impl State {
                 crate::small_cache::clear(Some(keep));
             }
             Target::ClearSmall => crate::small_cache::clear(None),
+            Target::ExportJournal => self.export_journal(),
             Target::LastFmUser => {
                 self.name_buf = crate::flow::history::lastfm_user();
                 self.naming = Some(Shelf::Tracks);
