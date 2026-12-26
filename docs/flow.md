@@ -159,6 +159,10 @@ API (for the ranker):
 - `perceive` runs it first for every profiled song: `Profile::embedding` with `Model::Sugar` (64 values). It
   falls back to the CLAP / EffNet slots only where this model is missing. `Pair::of` already reads it as
   `sound`. Compare two embeddings only when `model` matches.
+- The station's ranker (`station::pick`) adds the sound to its style term where the playing song and an
+  offered one are both heard: each offered song's cosine to the one before it, ranked among the offered songs
+  heard (1 the nearest, 0 the farthest), averaged with the scene's fit. Ranked, not the absolute `fit`, so it
+  picks the nearest of what is on offer whatever the offer.
 
 Model: `flow_embed.onnx`, an optional download from the `npu` release, kept as `models/flow/flow_embed.rten`
 and run in rten on the CPU. It is a 4-block CNN (Conv, BatchNorm, ReLU, MaxPool, ReduceMean/Max, Gemm, L2 norm,

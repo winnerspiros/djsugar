@@ -13665,7 +13665,24 @@ impl State {
         let energy = feat.map_or(0.5, |f| f.energy_mean);
         crate::flow::arc::began(&key, energy, bpm, 0.0, 0.0);
         let arc = crate::flow::arc::ahead(3, crate::flow::audience::sensed());
-        let now = station::Now { bpm, key: tone, artists, played, seed, jumped, arc };
+        let sound_of = |p: &crate::flow::perceive::Profile| {
+            p.embedding.as_ref().filter(|e| e.model == crate::flow::perceive::Model::Sugar).map(|e| e.values.clone())
+        };
+        let sound = prof.and_then(sound_of);
+        // The offered songs Flow has heard: their profile is kept by a file named by their ID.
+        let heard_sound: std::collections::HashMap<&str, Box<[f32]>> = if sound.is_none() {
+            Default::default()
+        } else {
+            let ids: std::collections::HashSet<&str> = self.listen.station.iter().map(|h| h.id.as_str()).collect();
+            crate::flow::perceive::known(self)
+                .filter_map(|(k, p)| {
+                    let stem = std::path::Path::new(k).file_stem()?.to_str()?;
+                    let id = ids.get(stem)?;
+                    Some((*id, sound_of(p)?))
+                })
+                .collect()
+        };
+        let now = station::Now { bpm, key: tone, artists, played, seed, jumped, arc, sound };
         let heard = crate::flow::history::taste();
         let taste = &self.listen.taste;
         let of = self.listen.station.len();
@@ -13688,6 +13705,7 @@ impl State {
                     of,
                     credit: c.liked,
                     plays: c.plays,
+                    sound: heard_sound.get(h.id.as_str()).cloned(),
                 }
             })
             .collect();

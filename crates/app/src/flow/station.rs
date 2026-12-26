@@ -43,6 +43,8 @@ pub struct Cand {
     /// From his histories: how much it is liked, 0 to 1, and his plays of it.
     pub credit: f32,
     pub plays: f32,
+    /// Its sound's embedding ([`super::embed`]), where Flow has heard it.
+    pub sound: Option<Box<[f32]>>,
 }
 
 /// Which artists' songs are offered together, learnt from the radios gathered this session: a radio is a
@@ -96,6 +98,8 @@ pub struct Now {
     pub jumped: bool,
     /// What the set's arc wants of the next songs, one per step ahead; see [`super::arc::ahead`].
     pub arc: Vec<super::arc::Target>,
+    /// The playing song's sound embedding, where known.
+    pub sound: Option<Box<[f32]>>,
 }
 
 /// Songs into the set that keep to the seed's scene as much as to the song before.
@@ -173,6 +177,33 @@ pub fn style_of(scenes: &Scenes, now: &Now, before: &str, b: &str, step: usize) 
     if step < ANCHOR && !now.seed.is_empty() { fit.min(scenes.fit(&now.seed, b).max(fit * 0.5)) } else { fit }
 }
 
+/// How near each candidate sounds to `before`, ranked among the candidates heard: 1 the nearest, 0 the
+/// farthest, None for those without an embedding. Relative, not the absolute fit: what counts is which of the
+/// songs on offer sounds most like this one, whatever the offer.
+pub fn sound_ranks(before: Option<&[f32]>, cands: &[Cand]) -> Vec<Option<f32>> {
+    let mut out = vec![None; cands.len()];
+    let Some(b) = before.filter(|b| !b.is_empty()) else { return out };
+    let mut cos: Vec<(f32, usize)> = cands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            c.sound.as_deref().filter(|s| s.len() == b.len()).map(|s| (super::embed::similarity(b, s), i))
+        })
+        .collect();
+    cos.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n = cos.len();
+    for (r, &(_, i)) in cos.iter().enumerate() {
+        out[i] = Some(if n > 1 { r as f32 / (n - 1) as f32 } else { 0.5 });
+    }
+    out
+}
+
+/// The style term: the scene's fit, and with the sound's rank among the candidates where both are heard, the
+/// mean of the two.
+fn with_sound(scene: f32, sound: Option<f32>) -> f32 {
+    sound.map_or(scene, |s| (scene + s) / 2.0)
+}
+
 fn dot(w: &[f32; F], f: &[f32; F]) -> f32 {
     w.iter().zip(f).map(|(a, b)| a * b).sum()
 }
@@ -185,9 +216,10 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
         return None;
     }
     let gap = |artists: &[String], a: &str| artists.iter().rev().position(|x| !a.is_empty() && x == a);
+    let near = sound_ranks(now.sound.as_deref(), cands);
     let first = |i: usize| {
         let f = features(
-            style_of(scenes, now, playing, &cands[i].artist, now.played),
+            with_sound(style_of(scenes, now, playing, &cands[i].artist, now.played), near[i]),
             now.bpm,
             now.key,
             &cands[i],
@@ -214,11 +246,15 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
             };
             let mut artists = now.artists.clone();
             artists.extend(path.iter().map(|&p| cands[p].artist.clone()));
+            let near = match path.last() {
+                None => near.clone(),
+                Some(&p) => sound_ranks(cands[p].sound.as_deref(), cands),
+            };
             for &(_, c) in &short {
                 if path.contains(&c) {
                     continue;
                 }
-                let fit = style_of(scenes, now, before, &cands[c].artist, now.played + step);
+                let fit = with_sound(style_of(scenes, now, before, &cands[c].artist, now.played + step), near[c]);
                 // Hard: an artist again within the spacing, or a second jump of scene in a row.
                 let g = gap(&artists, &cands[c].artist);
                 if g.is_some_and(|g| g < SPACING) || (jumped && scenes.fit(before, &cands[c].artist) < JUMP) {
@@ -332,6 +368,26 @@ mod tests {
 
     fn c(at: usize, bpm: f32, key: &str, artist: &str) -> Cand {
         Cand { bpm, key: Key::parse(key), artist: artist.into(), at, of: 6, ..Default::default() }
+    }
+
+    #[test]
+    fn the_song_that_sounds_nearest_among_those_offered_goes_first() {
+        let v = |x: f32| -> Option<Box<[f32]>> { Some(vec![x, (1.0 - x * x).sqrt()].into()) };
+        // Same tempo, key and (unknown) scene: only the sound tells them apart.
+        let mut cands = [c(0, 104.0, "Dm", "a"), c(1, 104.0, "Dm", "b"), c(2, 104.0, "Dm", "z")];
+        cands[0].sound = v(0.2);
+        cands[1].sound = v(0.9);
+        let ranks = sound_ranks(v(1.0).as_deref(), &cands);
+        assert_eq!(ranks, [Some(0.0), Some(1.0), None], "ranked among the heard, the unheard left out");
+        // Relative: two far songs still rank, the nearer one first.
+        let far = sound_ranks(Some(&[0.0, 1.0]), &cands[..2]);
+        assert!(far[0] > far[1], "{far:?}");
+        let n = Now { sound: v(1.0), ..now() };
+        let (at, why) = pick(&Learner::default(), &Scenes::default(), &n, &cands).expect("a pick");
+        assert_eq!(at, 1, "{why}");
+        // Without embeddings it is as before: the radio's order breaks the tie.
+        let plain: Vec<Cand> = cands.iter().map(|x| Cand { sound: None, ..x.clone() }).collect();
+        assert_eq!(pick(&Learner::default(), &Scenes::default(), &now(), &plain).map(|p| p.0), Some(0));
     }
 
     #[test]

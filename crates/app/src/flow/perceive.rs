@@ -186,6 +186,11 @@ pub fn profile<'a>(s: &'a crate::state::State, song: &str) -> Option<&'a Profile
     s.profiles.known.get(song)
 }
 
+/// Every song's profile known, by its library key.
+pub fn known(s: &crate::state::State) -> impl Iterator<Item = (&String, &Profile)> {
+    s.profiles.known.iter()
+}
+
 impl Profiles {
     /// Starts on a song: its features read again from `aura` each time (they grow as its analysis comes in: the
     /// waveform as it decodes, then its grid, phrases, beats and stems), the catalogues and the embedding asked
