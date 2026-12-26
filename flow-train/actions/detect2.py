@@ -159,9 +159,11 @@ def _runs(m):
     return out + ([n] if n else [])
 
 
-def classify_rate(rate, sim, nom, beat_frames):
+def classify_rate(rate, sim, nom, beat_frames, on=None):
     """scratch / brake / backspin / None from a rate trace (frames at FPS), and the similarity gained over plain
-    play at the nominal place."""
+    play at the nominal place; `on`: the frames where the deck sounds (the rest says nothing about its rate)."""
+    if on is not None and on.sum() >= 6:
+        rate, sim, nom = rate[on], sim[on], nom[on]
     gain = float(np.mean(sim - nom))
     if gain < 0.04 or len(rate) < 6:
         return None, gain

@@ -1031,7 +1031,10 @@ def decode(cfg):
             return None
         g = np.nan_to_num(J[slug][6][k][:, cell_of[fa:fb]], nan=-120.0)[band_of_lf] if k in J[slug][6] else 0.0
         others = np.maximum(LFE[k][:, fa:fb] - LFP[(slug, k)][:, fa:fb] * 10 ** (g / 10), 0)
-        return D2.rate_track(np.maximum(LFM[k][:, fa:fb] - others, 0), LFS[(slug, k)], u)
+        Lm = np.maximum(LFM[k][:, fa:fb] - others, 0)
+        rr = D2.rate_track(Lm, LFS[(slug, k)], u)
+        e = db(Lm.sum(0) + 1e-12)
+        return None if rr is None else rr + (e > e.max() - 40,)  # and where the deck sounds (a stop is silent)
 
     def playing_songs(k, f):
         t = f / FPS
@@ -1051,8 +1054,8 @@ def decode(cfg):
             rr = region_rate(sl, k, fa, fb)
             if rr is None:
                 continue
-            rate, sim, nom = rr
-            kind, gain = D2.classify_rate(rate, sim, nom, bfr)
+            rate, sim, nom, on = rr
+            kind, gain = D2.classify_rate(rate, sim, nom, bfr, on)
             if kind == "scratch":
                 pts = [(fa / FPS + i / FPS, float(rate[i])) for i in range(0, len(rate), 2)]
                 emit(fa / FPS, sl, "scratch", "control:[ChannelN],scratch2",
@@ -1082,10 +1085,10 @@ def decode(cfg):
             n_rate += 1
             if rr is None:
                 continue
-            rate, sim, nom = rr
-            kind, gain = D2.classify_rate(rate, sim, nom, bfr)
+            rate, sim, nom, on = rr
+            kind, gain = D2.classify_rate(rate, sim, nom, bfr, on)
             if kind in ("brake", "backspin"):
-                moving = np.flatnonzero(np.abs(rate) > 0.35)
+                moving = np.flatnonzero((np.abs(rate) > 0.35) & on)
                 stop = (fa + (moving[-1] if len(moving) else len(rate) - 1)) / FPS
                 start_i = int(np.argmax(rate < 0.85)) if kind == "brake" else int(np.argmax(rate < 0))
                 emit(fa / FPS + start_i / FPS, sl, kind, f"control:[ChannelN],{'brake' if kind == 'brake' else 'spinback'}",
