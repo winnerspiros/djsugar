@@ -1139,7 +1139,7 @@ fn outranked(work: Work, waiting: &[u32; KINDS]) -> bool {
     waiting[..work as usize].iter().any(|&n| n > 0)
 }
 
-/// [`outranked`] now: whether a job of kind `work` should hand its turn on between pieces.
+/// Whether a job of kind `work` should hand its turn on between pieces: a job of a kind before it is waiting.
 pub fn give_way(work: Work) -> bool {
     outranked(work, &TURNS.state.lock().unwrap_or_else(PoisonError::into_inner).1)
 }
@@ -1156,7 +1156,8 @@ fn check_may_start(held: u32, waiting: &[u32; KINDS], heat: u8, mix_hot: bool) -
         && waiting[Work::Words as usize] == 0
 }
 
-/// [`check_may_start`] now.
+/// Whether a check of lyrics already shown may start now: the phone cool, no mix coming up hot, and no song's
+/// beats, stems or other words holding the turn or waiting for it.
 pub fn words_check_may_start() -> bool {
     let (held, waiting) = *TURNS.state.lock().unwrap_or_else(PoisonError::into_inner);
     check_may_start(held, &waiting, heat(), yield_to_mix())
