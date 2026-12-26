@@ -1,0 +1,673 @@
+{
+ "version": 1,
+ "source": "flow-train/scripts/greek_facts.py",
+ "mixes": 1,
+ "placed": 8,
+ "odds": {
+  "club": {
+   "club": 0.25,
+   "drill": 0.05,
+   "entexno": 0.05,
+   "folk": 0.05,
+   "hiphop": 0.05,
+   "intl": 0.05,
+   "kapsoura": 0.05,
+   "laiko": 0.05,
+   "pop": 0.15,
+   "rebetiko": 0.05,
+   "reggae": 0.05,
+   "reggaeton": 0.05,
+   "rock": 0.05,
+   "trap": 0.05
+  },
+  "drill": {
+   "club": 0.0476,
+   "drill": 0.2381,
+   "entexno": 0.0476,
+   "folk": 0.0476,
+   "hiphop": 0.0476,
+   "intl": 0.0476,
+   "kapsoura": 0.0476,
+   "laiko": 0.0476,
+   "pop": 0.0476,
+   "rebetiko": 0.0476,
+   "reggae": 0.0476,
+   "reggaeton": 0.0476,
+   "rock": 0.0476,
+   "trap": 0.1905
+  },
+  "entexno": {
+   "club": 0.0556,
+   "drill": 0.0556,
+   "entexno": 0.2778,
+   "folk": 0.0556,
+   "hiphop": 0.0556,
+   "intl": 0.0556,
+   "kapsoura": 0.0556,
+   "laiko": 0.0556,
+   "pop": 0.0556,
+   "rebetiko": 0.0556,
+   "reggae": 0.0556,
+   "reggaeton": 0.0556,
+   "rock": 0.0556,
+   "trap": 0.0556
+  },
+  "folk": {
+   "club": 0.05,
+   "drill": 0.05,
+   "entexno": 0.05,
+   "folk": 0.25,
+   "hiphop": 0.05,
+   "intl": 0.05,
+   "kapsoura": 0.05,
+   "laiko": 0.15,
+   "pop": 0.05,
+   "rebetiko": 0.05,
+   "reggae": 0.05,
+   "reggaeton": 0.05,
+   "rock": 0.05,
+   "trap": 0.05
+  },
+  "hiphop": {
+   "club": 0.0455,
+   "drill": 0.0455,
+   "entexno": 0.0455,
+   "folk": 0.0455,
+   "hiphop": 0.2727,
+   "intl": 0.0455,
+   "kapsoura": 0.0455,
+   "laiko": 0.0455,
+   "pop": 0.0455,
+   "rebetiko": 0.0455,
+   "reggae": 0.0455,
+   "reggaeton": 0.0455,
+   "rock": 0.0455,
+   "trap": 0.1818
+  },
+  "intl": {
+   "club": 0.0556,
+   "drill": 0.0556,
+   "entexno": 0.0556,
+   "folk": 0.0556,
+   "hiphop": 0.0556,
+   "intl": 0.2778,
+   "kapsoura": 0.0556,
+   "laiko": 0.0556,
+   "pop": 0.0556,
+   "rebetiko": 0.0556,
+   "reggae": 0.0556,
+   "reggaeton": 0.0556,
+   "rock": 0.0556,
+   "trap": 0.0556
+  },
+  "kapsoura": {
+   "club": 0.05,
+   "drill": 0.05,
+   "entexno": 0.05,
+   "folk": 0.05,
+   "hiphop": 0.05,
+   "intl": 0.05,
+   "kapsoura": 0.25,
+   "laiko": 0.15,
+   "pop": 0.05,
+   "rebetiko": 0.05,
+   "reggae": 0.05,
+   "reggaeton": 0.05,
+   "rock": 0.05,
+   "trap": 0.05
+  },
+  "laiko": {
+   "club": 0.05,
+   "drill": 0.05,
+   "entexno": 0.05,
+   "folk": 0.05,
+   "hiphop": 0.05,
+   "intl": 0.05,
+   "kapsoura": 0.05,
+   "laiko": 0.25,
+   "pop": 0.15,
+   "rebetiko": 0.05,
+   "reggae": 0.05,
+   "reggaeton": 0.05,
+   "rock": 0.05,
+   "trap": 0.05
+  },
+  "pop": {
+   "club": 0.05,
+   "drill": 0.05,
+   "entexno": 0.05,
+   "folk": 0.05,
+   "hiphop": 0.05,
+   "intl": 0.05,
+   "kapsoura": 0.05,
+   "laiko": 0.15,
+   "pop": 0.25,
+   "rebetiko": 0.05,
+   "reggae": 0.05,
+   "reggaeton": 0.05,
+   "rock": 0.05,
+   "trap": 0.05
+  },
+  "rebetiko": {
+   "club": 0.05,
+   "drill": 0.05,
+   "entexno": 0.05,
+   "folk": 0.05,
+   "hiphop": 0.05,
+   "intl": 0.05,
+   "kapsoura": 0.05,
+   "laiko": 0.15,
+   "pop": 0.05,
+   "rebetiko": 0.25,
+   "reggae": 0.05,
+   "reggaeton": 0.05,
+   "rock": 0.05,
+   "trap": 0.05
+  },
+  "reggae": {
+   "club": 0.05,
+   "drill": 0.05,
+   "entexno": 0.05,
+   "folk": 0.05,
+   "hiphop": 0.05,
+   "intl": 0.05,
+   "kapsoura": 0.05,
+   "laiko": 0.05,
+   "pop": 0.05,
+   "rebetiko": 0.05,
+   "reggae": 0.25,
+   "reggaeton": 0.15,
+   "rock": 0.05,
+   "trap": 0.05
+  },
+  "reggaeton": {
+   "club": 0.0556,
+   "drill": 0.0556,
+   "entexno": 0.0556,
+   "folk": 0.0556,
+   "hiphop": 0.0556,
+   "intl": 0.0556,
+   "kapsoura": 0.0556,
+   "laiko": 0.0556,
+   "pop": 0.0556,
+   "rebetiko": 0.0556,
+   "reggae": 0.0556,
+   "reggaeton": 0.2778,
+   "rock": 0.0556,
+   "trap": 0.0556
+  },
+  "rock": {
+   "club": 0.0556,
+   "drill": 0.0556,
+   "entexno": 0.0556,
+   "folk": 0.0556,
+   "hiphop": 0.0556,
+   "intl": 0.0556,
+   "kapsoura": 0.0556,
+   "laiko": 0.0556,
+   "pop": 0.0556,
+   "rebetiko": 0.0556,
+   "reggae": 0.0556,
+   "reggaeton": 0.0556,
+   "rock": 0.2778,
+   "trap": 0.0556
+  },
+  "trap": {
+   "club": 0.0417,
+   "drill": 0.2083,
+   "entexno": 0.0417,
+   "folk": 0.0417,
+   "hiphop": 0.0417,
+   "intl": 0.0417,
+   "kapsoura": 0.0417,
+   "laiko": 0.0417,
+   "pop": 0.0417,
+   "rebetiko": 0.0417,
+   "reggae": 0.0417,
+   "reggaeton": 0.0417,
+   "rock": 0.0417,
+   "trap": 0.2917
+  }
+ },
+ "pairs": {
+  "hiphop": {
+   "hiphop": 1,
+   "trap": 1
+  },
+  "trap": {
+   "drill": 2,
+   "trap": 2
+  },
+  "drill": {
+   "trap": 1
+  }
+ },
+ "technique": {
+  "club": {
+   "club": "blend",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "blend",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "drill": {
+   "club": "echo",
+   "drill": "blend",
+   "entexno": "echo",
+   "folk": "cut",
+   "hiphop": "echo",
+   "intl": "echo",
+   "kapsoura": "vocal_intro",
+   "laiko": "echo",
+   "pop": "echo",
+   "rebetiko": "cut",
+   "reggae": "echo",
+   "reggaeton": "echo",
+   "rock": "echo",
+   "trap": "blend"
+  },
+  "entexno": {
+   "club": "cut",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "folk": {
+   "club": "cut",
+   "drill": "cut",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "cut"
+  },
+  "hiphop": {
+   "club": "cut",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "blend",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "intl": {
+   "club": "cut",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "kapsoura": {
+   "club": "cut",
+   "drill": "cut",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "cut"
+  },
+  "laiko": {
+   "club": "cut",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "blend",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "pop": {
+   "club": "blend",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "blend",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "rebetiko": {
+   "club": "cut",
+   "drill": "cut",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "cut"
+  },
+  "reggae": {
+   "club": "cut",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "blend",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "reggaeton": {
+   "club": "cut",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "blend",
+   "reggaeton": "blend",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "rock": {
+   "club": "cut",
+   "drill": "echo",
+   "entexno": "cut",
+   "folk": "cut",
+   "hiphop": "cut",
+   "intl": "cut",
+   "kapsoura": "vocal_intro",
+   "laiko": "cut",
+   "pop": "cut",
+   "rebetiko": "cut",
+   "reggae": "cut",
+   "reggaeton": "cut",
+   "rock": "cut",
+   "trap": "echo"
+  },
+  "trap": {
+   "club": "echo",
+   "drill": "blend",
+   "entexno": "echo",
+   "folk": "cut",
+   "hiphop": "echo",
+   "intl": "echo",
+   "kapsoura": "vocal_intro",
+   "laiko": "echo",
+   "pop": "echo",
+   "rebetiko": "cut",
+   "reggae": "echo",
+   "reggaeton": "echo",
+   "rock": "echo",
+   "trap": "blend"
+  }
+ },
+ "blend_bars": {
+  "trap": [
+   4,
+   8
+  ],
+  "drill": [
+   4,
+   8
+  ],
+  "hiphop": [
+   8,
+   16
+  ],
+  "pop": [
+   8,
+   16
+  ],
+  "club": [
+   16,
+   32
+  ],
+  "laiko": [
+   4,
+   8
+  ],
+  "reggaeton": [
+   4,
+   8
+  ],
+  "reggae": [
+   2,
+   4
+  ],
+  "kapsoura": [
+   0,
+   1
+  ],
+  "rebetiko": [
+   0,
+   1
+  ],
+  "folk": [
+   0,
+   2
+  ],
+  "entexno": [
+   2,
+   4
+  ],
+  "rock": [
+   4,
+   8
+  ],
+  "intl": [
+   8,
+   16
+  ]
+ },
+ "waves": {
+  "club": {
+   "min": 4,
+   "max": 12,
+   "seen": 0
+  },
+  "drill": {
+   "min": 2,
+   "max": 6,
+   "seen": 2
+  },
+  "entexno": {
+   "min": 2,
+   "max": 5,
+   "seen": 0
+  },
+  "folk": {
+   "min": 3,
+   "max": 8,
+   "seen": 0
+  },
+  "hiphop": {
+   "min": 3,
+   "max": 8,
+   "seen": 1
+  },
+  "intl": {
+   "min": 2,
+   "max": 8,
+   "seen": 0
+  },
+  "kapsoura": {
+   "min": 3,
+   "max": 6,
+   "seen": 0
+  },
+  "laiko": {
+   "min": 4,
+   "max": 10,
+   "seen": 0
+  },
+  "pop": {
+   "min": 4,
+   "max": 10,
+   "seen": 0
+  },
+  "rebetiko": {
+   "min": 1,
+   "max": 3,
+   "seen": 0
+  },
+  "reggae": {
+   "min": 2,
+   "max": 5,
+   "seen": 0
+  },
+  "reggaeton": {
+   "min": 3,
+   "max": 6,
+   "seen": 0
+  },
+  "rock": {
+   "min": 2,
+   "max": 8,
+   "seen": 0
+  },
+  "trap": {
+   "min": 4,
+   "max": 10,
+   "seen": 2
+  }
+ },
+ "tempo": {
+  "trap": {
+   "lo": 65,
+   "hi": 80,
+   "analysed": "half"
+  },
+  "drill": {
+   "lo": 69,
+   "hi": 73,
+   "analysed": "half"
+  },
+  "hiphop": {
+   "lo": 85,
+   "hi": 98,
+   "analysed": "same"
+  },
+  "pop": {
+   "lo": 95,
+   "hi": 130,
+   "analysed": "same"
+  },
+  "laiko": {
+   "lo": 85,
+   "hi": 130,
+   "analysed": "same"
+  },
+  "kapsoura": {
+   "lo": 60,
+   "hi": 85,
+   "analysed": "same"
+  },
+  "entexno": {
+   "lo": 70,
+   "hi": 120,
+   "analysed": "same"
+  },
+  "rebetiko": {
+   "lo": 60,
+   "hi": 130,
+   "analysed": "same"
+  },
+  "folk": {
+   "lo": 100,
+   "hi": 150,
+   "analysed": "same"
+  },
+  "reggae": {
+   "lo": 60,
+   "hi": 80,
+   "analysed": "double"
+  },
+  "reggaeton": {
+   "lo": 90,
+   "hi": 108,
+   "analysed": "same"
+  },
+  "club": {
+   "lo": 120,
+   "hi": 128,
+   "analysed": "same"
+  },
+  "rock": {
+   "lo": 90,
+   "hi": 140,
+   "analysed": "same"
+  }
+ },
+ "whole": [
+  "kapsoura",
+  "rebetiko"
+ ],
+ "odd_ratio": 1.5
+}
