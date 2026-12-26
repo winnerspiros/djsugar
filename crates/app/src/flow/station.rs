@@ -190,7 +190,7 @@ fn density(r: f32) -> f32 {
 }
 
 /// The tempo term: the log-likelihood of the jump to `b` after `a` (half or double time folded, the set's drift
-/// expected), against that of a jump at the beat-mix limit, so a known tempo past it scores below an unknown.
+/// expected), against that of a jump at the beat-mix limit: zero there, below it past the limit.
 pub fn tempo_fit(a: f32, b: f32) -> f32 {
     let r = [1.0, 2.0, 0.5].into_iter().map(|k| b * k / a - 1.0).min_by(|x, y| x.abs().total_cmp(&y.abs()));
     let edge = super::BEAT_GAP as f32;
@@ -214,12 +214,14 @@ pub fn features_odd(
     step: usize,
     gap: Option<usize>,
 ) -> [f32; F] {
-    // A tempo or key not known earns nothing: a blind pick must not score as a fitting one.
+    // A key not known earns nothing; a song's tempo not known scores as a jump half again past the beat-mix
+    // limit, so a scene alone does not carry a blind pick over one that mixes.
     let known = bpm > 0.0 && c.bpm > 0.0;
+    let blind = if bpm > 0.0 { tempo_fit(bpm, bpm * (1.0 + 1.5 * super::BEAT_GAP as f32)) } else { 0.0 };
     let r = super::greek::prior().odd_ratio;
     let three_two =
         |t: f32| if odd || c.odd { t.max(tempo_fit(bpm * r, c.bpm)).max(tempo_fit(bpm, c.bpm * r)) } else { t };
-    let t = if known { three_two(tempo_fit(bpm, c.bpm)) } else { 0.0 };
+    let t = if known { three_two(tempo_fit(bpm, c.bpm)) } else { blind };
     let stretch = if known { tempo(bpm, c.bpm).1 } else { 0.0 };
     // Key: same, a fifth (Camelot +-1) or relative mix best; a smaller term than tempo.
     let k = if key.is_some() && c.key.is_some() { key_move(key, c.key).1 } else { 0.0 };
@@ -465,9 +467,21 @@ mod tests {
     #[test]
     fn an_unknown_tempo_or_key_earns_no_credit() {
         let f = features(1.0, 104.0, Key::parse("Am"), &c(0, 0.0, "", "x"), 1, None);
-        assert_eq!((f[1], f[2], f[8]), (0.0, 0.0, 0.0));
+        assert_eq!((f[2], f[8], f[9]), (0.0, 0.0, 0.0));
+        assert!(f[1] < tempo_fit(104.0, 108.0) && f[1] < 0.0, "a blind tempo is held a little against");
         let f = features(1.0, 0.0, None, &c(0, 120.0, "Am", "x"), 1, None);
         assert_eq!((f[1], f[2]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_song_of_unknown_tempo_does_not_win_on_its_scene_alone() {
+        // The phone's pick: KONTEVW, bpm not known, first of the scene after 100 bpm; it was 150.
+        let mut sc = Scenes::default();
+        sc.add("berdemata", ["kontevw".to_string()]);
+        let n = Now { bpm: 100.0, key: Key::parse("Am"), artists: vec!["berdemata".into()], ..now() };
+        let cands = [c(0, 0.0, "", "kontevw"), c(4, 102.0, "C#", "other")];
+        let (at, why) = pick(&Learner::default(), &sc, &n, &cands).unwrap();
+        assert_eq!(at, 1, "{why}");
     }
 
     #[test]

@@ -298,6 +298,14 @@ impl Account {
         Ok(v["items"].as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(hit).collect())
     }
 
+    /// Asks each track's own row for a tempo its list row left out (a radio's rows often do), so the next song is
+    /// picked by how it mixes; returns how many came with one.
+    pub fn fill_tempos(&self, ids: &[String]) -> usize {
+        let lacks = |id: &&String| tempo_of(id).is_none_or(|(b, _)| b <= 0.0);
+        let asked = |id: &String| self.api(&format!("{PLAY}/tracks/{id}")).inspect(|v| note_tempo(id, v)).is_ok();
+        ids.iter().filter(lacks).filter(|id| asked(id) && !lacks(id)).count()
+    }
+
     /// What TIDAL says of a track beyond its row: its recording code, album, tempo, key, loudness, whether it is
     /// explicit, and who made it. The credits are left out where TIDAL has none to give.
     pub fn about(&self, id: &str) -> Result<About> {
