@@ -1,0 +1,14 @@
+{
+ "score": "synth/score_decoder_input.json",
+ "mix_stems": "synth/stems",
+ "orig_stems": "dec/flac/orig/htdemucs",
+ "templates": "templates.json",
+ "flow_sim": "/home/ubuntu/act/r/target/release/examples/flow_sim",
+ "work": "work_synth",
+ "capabilities": "capabilities.json",
+ "sample_dirs": [
+  "r/res/samples",
+  "r/res/samples/djsugar"
+ ],
+ "repo": "r"
+}

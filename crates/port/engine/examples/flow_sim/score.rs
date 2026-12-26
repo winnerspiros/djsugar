@@ -12,10 +12,14 @@ use djsugar_engine::{
 use serde_json::Value;
 
 /// What a layer plays of its song, in the order the per-stem renders are named.
-pub const STEMS: [&str; 5] = ["full", "vocals", "drums", "bass", "other"];
+pub const STEMS: [&str; 6] = ["full", "vocals", "drums", "bass", "other", "sample"];
 
-/// The curves a layer can carry, in [`Layer::curves`] order, with the value each holds when absent.
-const CURVES: [(&str, f64); 8] = [
+/// The stem index the score's `samples` play as.
+const SAMPLE_STEM: usize = 5;
+
+/// The curves a layer can carry, in [`Layer::curves`] order, with the value each holds when absent (NaN: the
+/// effect's own default is left alone).
+const CURVES: [(&str, f64); 15] = [
     ("gain", 1.0),
     ("eq_low", 0.0),
     ("eq_mid", 0.0),
@@ -25,10 +29,46 @@ const CURVES: [(&str, f64); 8] = [
     ("reverb", 0.0),
     // Semitones on top of the layer's `pitch`, riding with the tempo: a key ramp inside a segment.
     ("pitch", 0.0),
+    ("gate", 0.0),
+    ("flanger", 0.0),
+    ("phaser", 0.0),
+    // Echo repeat time in beats (1/16 to 4, powers of two as the slot's beat switch has them).
+    ("echo_time", f64::NAN),
+    // Echo feedback, 0 to 1 (fx.echo Feedback).
+    ("echo_feedback", f64::NAN),
+    // Reverb decay, 0 to 1 (fx.reverb Decay).
+    ("reverb_decay", f64::NAN),
+    // Gate length in beats (1/16 to 1).
+    ("gate_beats", f64::NAN),
 ];
 
 /// The index of the `pitch` curve in [`CURVES`].
 const PITCH: usize = 7;
+const ECHO_TIME: usize = 11;
+const ECHO_FEEDBACK: usize = 12;
+const REVERB_DECAY: usize = 13;
+const GATE_BEATS: usize = 14;
+
+/// A hand on the deck's transport at mix second `t`, as the app's buttons and jog do it.
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    /// `[ChannelN],brake`: the deck slows to a stop over about `seconds`.
+    Brake { t: f64, seconds: f64, factor: f64 },
+    /// `[ChannelN],spinback`: the record is pulled back, then stops, over about `seconds`.
+    Backspin { t: f64, seconds: f64, factor: f64 },
+    /// `[ChannelN],scratch2`: the jog drives the deck at `rate` (song seconds a second, negative backwards) from
+    /// the curve's first point to its last; then the deck is back where the segment has it (slip).
+    Scratch { rate: Curve },
+}
+
+impl Event {
+    fn span(&self) -> (f64, f64) {
+        match self {
+            Event::Brake { t, seconds, .. } | Event::Backspin { t, seconds, .. } => (*t, t + seconds),
+            Event::Scratch { rate } => (rate.0.first().map_or(0.0, |p| p.0), rate.0.last().map_or(0.0, |p| p.0)),
+        }
+    }
+}
 
 /// The deck runs this much quieter and its output is scaled back up, so loud songs stay under the taps' soft clip.
 const HEADROOM: f64 = 0.25;
@@ -88,6 +128,18 @@ impl Curve {
     fn moves(&self) -> bool {
         self.0.windows(2).any(|w| w[0].1 != w[1].1)
     }
+
+    fn read(v: Option<&Value>) -> Curve {
+        let mut p: Vec<(f64, f64)> = v
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|q| Some((q.get(0)?.as_f64()?, q.get(1)?.as_f64()?)))
+            .collect();
+        p.sort_by(|a, b| a.0.total_cmp(&b.0));
+        p.dedup_by(|b, a| b.0 <= a.0);
+        Curve(p)
+    }
 }
 
 #[derive(Debug)]
@@ -100,6 +152,9 @@ pub struct Layer {
     /// Semitones, through the key lock's stretcher.
     pub pitch: f64,
     pub curves: [Curve; CURVES.len()],
+    /// Crossfader side, as `[ChannelN],orientation`: 0 left, 1 through (not on the crossfader), 2 right.
+    pub orientation: f64,
+    pub events: Vec<Event>,
 }
 
 impl Layer {
@@ -119,6 +174,8 @@ pub struct Score {
     pub rate: u32,
     pub seconds: f64,
     pub layers: Vec<Layer>,
+    /// `[Master],crossfader`, -1 (left) to 1 (right); 0 when absent.
+    pub crossfader: Curve,
 }
 
 fn num(v: &Value, key: &str) -> Option<f64> {
@@ -151,18 +208,41 @@ fn layer(v: &Value, dir: &Path) -> Result<Vec<Layer>, String> {
     }
     let none = Value::Null;
     let curves = v.get("curves").unwrap_or(&none);
-    let curves = CURVES.map(|(name, _)| {
-        let mut p: Vec<(f64, f64)> = curves
-            .get(name)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|q| Some((q.get(0)?.as_f64()?, q.get(1)?.as_f64()?)))
-            .collect();
-        p.sort_by(|a, b| a.0.total_cmp(&b.0));
-        p.dedup_by(|b, a| b.0 <= a.0);
-        Curve(p)
-    });
+    let curves = CURVES.map(|(name, _)| Curve::read(curves.get(name)));
+    if !curves[9].0.is_empty() && !curves[10].0.is_empty() {
+        return Err(format!("{file}: flanger and phaser share the deck's last effect slot; use one per layer"));
+    }
+    let orientation = match v.get("xfader") {
+        None => 1.0,
+        Some(Value::String(s)) => match s.as_str() {
+            "left" | "L" => 0.0,
+            "right" | "R" => 2.0,
+            "through" | "center" | "C" => 1.0,
+            _ => return Err(format!("{file}: xfader \"{s}\" is not left, right or through")),
+        },
+        Some(x) => x.as_f64().filter(|o| [0.0, 1.0, 2.0].contains(o)).ok_or(format!("{file}: xfader {x}"))?,
+    };
+    let mut events = Vec::new();
+    for e in v.get("events").and_then(Value::as_array).into_iter().flatten() {
+        let kind = e.get("type").and_then(Value::as_str).unwrap_or("");
+        let t = num(e, "t");
+        let seconds = num(e, "seconds").unwrap_or(1.0).clamp(0.05, 30.0);
+        events.push(match (kind, t) {
+            ("brake", Some(t)) => Event::Brake { t, seconds, factor: djsugar_engine::ramp::brake_factor(seconds) },
+            ("backspin", Some(t)) => {
+                Event::Backspin { t, seconds, factor: djsugar_engine::ramp::spinback_factor(seconds) }
+            }
+            ("scratch", _) => {
+                let rate = Curve::read(e.get("rate"));
+                if rate.0.len() < 2 || rate.0.iter().any(|p| p.1.abs() > 100.0) {
+                    return Err(format!("{file}: a scratch needs 2+ rate points within +-100"));
+                }
+                Event::Scratch { rate }
+            }
+            _ => return Err(format!("{file}: event {e} is not a brake, backspin or scratch with a time")),
+        });
+    }
+    events.sort_by(|a, b| a.span().0.total_cmp(&b.span().0));
     let path = Path::new(file);
     let file: PathBuf = if path.is_absolute() { path.into() } else { dir.join(path) };
     // Overlapping segments (a stab over the song's own run) each take the first lane free when they start: a deck
@@ -176,8 +256,57 @@ fn layer(v: &Value, dir: &Path) -> Result<Vec<Layer>, String> {
     }
     Ok(lanes
         .into_iter()
-        .map(|segments| Layer { file: file.clone(), stem, segments, pitch, curves: curves.clone() })
+        .enumerate()
+        .map(|(i, segments)| Layer {
+            file: file.clone(),
+            stem,
+            segments,
+            pitch,
+            curves: curves.clone(),
+            orientation,
+            events: if i == 0 { std::mem::take(&mut events) } else { Vec::new() },
+        })
         .collect())
+}
+
+/// The score's `samples` (sampler pad one-shots: {file, t, gain?, seconds?}) as layers, one per file and run of
+/// triggers that don't overlap, played through on the crossfader.
+fn samples(v: &Value, dir: &Path) -> Result<Vec<Layer>, String> {
+    let mut hits: Vec<(String, f64, f64, f64)> = Vec::new();
+    for x in v.get("samples").and_then(Value::as_array).into_iter().flatten() {
+        let file = x.get("file").and_then(Value::as_str).ok_or("a sample without \"file\"")?;
+        let t = num(x, "t").ok_or(format!("sample {file} without \"t\""))?;
+        let dur = num(x, "seconds").unwrap_or(4.0);
+        if t < 0.0 || dur <= 0.0 {
+            return Err(format!("sample {file} at {t} for {dur} s"));
+        }
+        hits.push((file.to_string(), t, dur, num(x, "gain").unwrap_or(1.0).clamp(0.0, 4.0)));
+    }
+    hits.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut out: Vec<Layer> = Vec::new();
+    for (file, t, dur, gain) in hits {
+        let path = Path::new(&file);
+        let path = if path.is_absolute() { path.into() } else { dir.join(path) };
+        let free = out.iter_mut().find(|l| l.file == path && l.segments.last().is_none_or(|s| s.end() <= t + 1e-9));
+        let l = match free {
+            Some(l) => l,
+            None => {
+                out.push(Layer {
+                    file: path,
+                    stem: SAMPLE_STEM,
+                    segments: Vec::new(),
+                    pitch: 0.0,
+                    curves: Default::default(),
+                    orientation: 1.0,
+                    events: Vec::new(),
+                });
+                out.last_mut().unwrap()
+            }
+        };
+        l.segments.push(Segment { song_t0: 0.0, mix_t0: t, dur, rate: 1.0, rate_end: 1.0 });
+        l.curves[0].0.extend([(t, gain), (t + dur - 1e-4, gain)]);
+    }
+    Ok(out)
 }
 
 /// Reads a score; relative file names are taken from `dir`, the score's folder.
@@ -193,8 +322,15 @@ pub fn parse(json: &str, dir: &Path) -> Result<Score, String> {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+    let mut layers = layers;
+    layers.extend(samples(&v, dir)?);
     let end = layers.iter().flat_map(|l| &l.segments).map(Segment::end).fold(0.0, f64::max);
-    Ok(Score { rate: num(&v, "rate").unwrap_or(44_100.0) as u32, seconds: num(&v, "seconds").unwrap_or(end), layers })
+    Ok(Score {
+        rate: num(&v, "rate").unwrap_or(44_100.0) as u32,
+        seconds: num(&v, "seconds").unwrap_or(end),
+        layers,
+        crossfader: Curve::read(v.get("crossfader")),
+    })
 }
 
 /// One engine and its registry, playing up to [`NUM_DECKS`] layers.
@@ -221,10 +357,14 @@ struct Seat {
     playing: Option<usize>,
     /// Song seconds the deck is at, as far as the score knows.
     at: f64,
+    /// Events already started (brakes, backspins), and whether the jog holds the deck (a scratch).
+    fired: Vec<bool>,
+    scratching: bool,
 }
 
-/// The slots of a deck's own effect unit (its echo, then its reverb), with the curve of each.
-const SENDS: [(usize, usize, &str); 2] = [(0, 5, "Echo"), (1, 6, "Reverb")];
+/// The slots of a deck's own effect unit (echo, reverb, gate, then flanger or phaser), with the curve of each.
+const SENDS: [(usize, usize, &str); 5] =
+    [(0, 5, "Echo"), (1, 6, "Reverb"), (2, 8, "Gate"), (3, 9, "Flanger"), (3, 10, "Phaser")];
 
 /// Loads every layer and sets the mixer flat: no auto gain, no crossfader, the taps after the faders.
 fn seat(score: &Score, tracks: &[Arc<Track>]) -> Result<(Vec<Rig>, Vec<Seat>), String> {
@@ -241,7 +381,7 @@ fn seat(score: &Score, tracks: &[Arc<Track>]) -> Result<(Vec<Rig>, Vec<Seat>), S
             (free.len() - 1, decks.end - 1)
         });
         free[rig][deck] = false;
-        seats.push(Seat { rig, deck, playing: None, at: -1.0 });
+        seats.push(Seat { rig, deck, playing: None, at: -1.0, fired: vec![false; l.events.len()], scratching: false });
     }
     let mut rigs: Vec<Rig> = free
         .iter()
@@ -270,7 +410,7 @@ fn seat(score: &Score, tracks: &[Arc<Track>]) -> Result<(Vec<Rig>, Vec<Seat>), S
         let r = &rigs[s.rig];
         let ch = deck_group(s.deck);
         for (item, v) in [
-            ("orientation", 1.0),
+            ("orientation", l.orientation),
             ("volume", 1.0),
             ("rateRange", 1.0),
             ("rate", 0.0),
@@ -287,11 +427,15 @@ fn seat(score: &Score, tracks: &[Arc<Track>]) -> Result<(Vec<Rig>, Vec<Seat>), S
         r.put(&quick_effect_group(s.deck), "enabled", used(&[4]));
         let unit = effect_unit_group(s.deck);
         r.put(&unit, "mix", 1.0);
-        r.put(&unit, &format!("group_{ch}_enable"), used(&[5, 6]));
+        r.put(&unit, &format!("group_{ch}_enable"), used(&[5, 6, 7, 8, 9]));
         for (slot, curve, effect) in SENDS {
             let kind = djsugar_engine::AVAILABLE_EFFECTS.iter().position(|e| *e == effect).ok_or("no such effect")?;
             let used = !l.curves[curve].0.is_empty();
-            r.put(&effect_group(s.deck, slot), "loaded_effect", if used { (kind + 1) as f64 } else { 0.0 });
+            // Slot 3 is the flanger's or the phaser's: the one the layer leaves empty doesn't unload the other.
+            if used || !(slot == 3 && SENDS.iter().any(|&(o, c, _)| o == 3 && c != curve && !l.curves[c].0.is_empty()))
+            {
+                r.put(&effect_group(s.deck, slot), "loaded_effect", if used { (kind + 1) as f64 } else { 0.0 });
+            }
         }
     }
     Ok((rigs, seats))
@@ -336,10 +480,61 @@ fn steer(r: &Rig, s: &mut Seat, l: &Layer, duration: f64, from: f64, t: f64) {
         if l.curves[curve].0.is_empty() {
             continue;
         }
-        let slot = effect_group(s.deck, slot);
+        let group = effect_group(s.deck, slot);
         let v = l.value(curve, t).clamp(0.0, 1.0);
-        r.put(&slot, "enabled", f64::from(u8::from(v > 0.0)));
-        r.put(&slot, "meta", v);
+        r.put(&group, "enabled", f64::from(u8::from(v > 0.0)));
+        r.put(&group, "meta", v);
+        // The effect's own knobs: echo time and feedback, reverb decay, gate length. Loading the effect resets
+        // them, so they are set on every stretch.
+        let own = |c: usize| Some(l.value(c, t)).filter(|x| x.is_finite());
+        match curve {
+            5 => {
+                if let Some(b) = own(ECHO_TIME) {
+                    r.put(&group, "beats", b.clamp(1.0 / 16.0, 4.0));
+                }
+                if let Some(f) = own(ECHO_FEEDBACK) {
+                    r.put(&group, "parameter2", f.clamp(0.0, 1.0));
+                }
+            }
+            6 => {
+                if let Some(d) = own(REVERB_DECAY) {
+                    r.put(&group, "parameter1", d.clamp(0.0, 1.0));
+                }
+            }
+            7 => {
+                if let Some(b) = own(GATE_BEATS) {
+                    r.put(&group, "beats", b.clamp(1.0 / 16.0, 1.0));
+                }
+            }
+            _ => {}
+        }
+    }
+    // Transport hands: brakes and backspins start once; a scratch holds the jog, then lets the deck slip back.
+    for (k, e) in l.events.iter().enumerate() {
+        let (a, b) = e.span();
+        match e {
+            Event::Brake { factor, .. } | Event::Backspin { factor, .. } => {
+                if !s.fired[k] && from >= a - 1e-9 && from < b {
+                    s.fired[k] = true;
+                    let item = if matches!(e, Event::Brake { .. }) { "brake" } else { "spinback" };
+                    r.put(&ch, item, *factor);
+                }
+            }
+            Event::Scratch { rate } => {
+                if from >= a && from < b {
+                    r.put(&ch, "scratch2_enable", 1.0);
+                    r.put(&ch, "scratch2", rate.at(from).unwrap_or(0.0));
+                    s.scratching = true;
+                } else if s.scratching && from >= b && from < b + 0.5 {
+                    s.scratching = false;
+                    r.put(&ch, "scratch2_enable", 0.0);
+                    r.put(&ch, "scratch2", 0.0);
+                    if let Some(seg) = s.playing.map(|k| l.segments[k]) {
+                        r.put(&ch, "playposition", seg.song_at(from) / duration);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -354,12 +549,18 @@ pub fn render(
     let frame = |t: f64| (t * rate).round() as usize;
     let mut edges: Vec<usize> =
         score.layers.iter().flat_map(|l| &l.segments).flat_map(|s| [frame(s.mix_t0), frame(s.end())]).collect();
+    edges.extend(score.layers.iter().flat_map(|l| &l.events).flat_map(|e| {
+        let (a, b) = e.span();
+        [frame(a), frame(b)]
+    }));
     let frames = frame(score.seconds);
     edges.push(frames);
     edges.sort_unstable();
     edges.dedup();
-    let moving =
-        score.layers.iter().any(|l| l.curves.iter().any(Curve::moves) || l.segments.iter().any(Segment::ramps));
+    let moving = score.crossfader.moves()
+        || score.layers.iter().any(|l| {
+            l.curves.iter().any(Curve::moves) || l.segments.iter().any(Segment::ramps) || !l.events.is_empty()
+        });
     let late = djsugar_engine::dsp::Limiter::new(rate, 1.0).latency();
     let mut out: Vec<Vec<[f32; 2]>> = vec![Vec::new(); score.layers.len()];
     let (mut f, mut dropped) = (0, 0);
@@ -369,6 +570,11 @@ pub fn render(
         let (from, t) = (f as f64 / rate, (f + n) as f64 / rate);
         for ((s, l), track) in seats.iter_mut().zip(&score.layers).zip(tracks) {
             steer(&rigs[s.rig], s, l, track.duration.max(1e-3), from, t);
+        }
+        if let Some(x) = score.crossfader.at(t) {
+            for r in &rigs {
+                r.put("[Master]", "crossfader", x.clamp(-1.0, 1.0));
+            }
         }
         for r in &mut rigs {
             r.buf.resize(n * OUTPUT_CHANNELS, 0.0);
@@ -443,5 +649,42 @@ mod tests {
         // 4 s from 1.0 to 1.5: 5 song seconds.
         assert!((seg.song_at(4.0) - 15.0).abs() < 1e-9);
         assert_eq!(l.value(PITCH, 2.0), 6.0);
+    }
+
+    #[test]
+    fn a_score_reads_dj_hands_samples_and_the_crossfader() {
+        let s = parse(
+            r#"{"crossfader": [[0, -1], [4, 1]],
+            "layers": [{"file": "a", "xfader": "left", "segments": [[0, 0, 20, 1]],
+              "curves": {"gate": [[2, 0.8]], "phaser": [[3, 0.5]], "echo_time": [[0, 0.75]], "reverb_decay": [[0, 0.9]]},
+              "events": [{"type": "scratch", "rate": [[9, 1], [9.2, -2], [9.4, 1]]},
+                         {"type": "brake", "t": 18, "seconds": 2}, {"type": "backspin", "t": 12, "seconds": 1}]}],
+            "samples": [{"file": "horn.wav", "t": 1, "seconds": 2}, {"file": "horn.wav", "t": 2, "gain": 0.5},
+                        {"file": "horn.wav", "t": 8}]}"#,
+            Path::new("/s"),
+        )
+        .unwrap();
+        let l = &s.layers[0];
+        assert_eq!((l.orientation, s.crossfader.at(2.0)), (0.0, Some(0.0)));
+        assert_eq!((l.value(8, 2.5), l.value(10, 0.0), l.value(ECHO_TIME, 1.0)), (0.8, 0.5, 0.75));
+        assert!(l.value(ECHO_FEEDBACK, 1.0).is_nan());
+        let spans: Vec<_> = l.events.iter().map(Event::span).collect();
+        assert_eq!(spans, [(9.0, 9.4), (12.0, 13.0), (18.0, 20.0)]);
+        assert!(matches!(l.events[2], Event::Brake { factor, .. } if factor > 0.0));
+        // The second horn overlaps the first: a layer of its own; the third fits back on the first.
+        let horns: Vec<_> = s.layers[1..].iter().map(|l| (l.stem, l.segments.len())).collect();
+        assert_eq!(horns, [(SAMPLE_STEM, 2), (SAMPLE_STEM, 1)]);
+        assert_eq!((s.layers[2].value(0, 3.0), s.seconds), (0.5, 20.0));
+    }
+
+    #[test]
+    fn flanger_with_phaser_and_a_bad_scratch_are_refused() {
+        let one = |extra: &str| {
+            parse(&format!(r#"{{"layers": [{{"file": "a", "segments": [[0, 0, 4, 1]], {extra}}}]}}"#), Path::new("."))
+        };
+        assert!(one(r#""curves": {"flanger": [[0, 1]], "phaser": [[0, 1]]}"#).unwrap_err().contains("slot"));
+        assert!(one(r#""events": [{"type": "scratch", "rate": [[1, 1]]}]"#).is_err());
+        assert!(one(r#""events": [{"type": "brake"}]"#).is_err());
+        assert!(one(r#""xfader": "up""#).is_err());
     }
 }

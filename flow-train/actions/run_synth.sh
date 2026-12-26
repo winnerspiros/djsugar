@@ -3,9 +3,10 @@
 # usage: run_synth.sh STEMDIR SEED...
 set -e
 cd ~/act; B=~/act/r/target/release/examples/flow_sim; D=$1; shift
+SAMP="r/res/samples r/res/samples/djsugar"
 for seed in "$@"; do
   o=synth_$seed; rm -rf $o
-  nice v/bin/python -W ignore act.py synth $B $D $o $seed > /dev/null
+  nice v/bin/python -W ignore act.py synth $B $D $o $seed $SAMP > /dev/null
   sed "s#synth/#$o/#g; s#work_synth#work_$o#" cfg_synth.json > $o/cfg.json
   nice v/bin/python -W ignore act.py decode $o/cfg.json $o/actions.json > $o/stats.json
   v/bin/python act.py eval $o/gt.json $o/actions.json > $o/eval.json

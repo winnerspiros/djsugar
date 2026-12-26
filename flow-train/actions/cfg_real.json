@@ -1,0 +1,16 @@
+{
+ "score": "score.json",
+ "mix_stems": "dec/flac/win",
+ "orig_stems": "dec/flac/orig/htdemucs",
+ "t0": 2655.0,
+ "templates": "templates.json",
+ "flow_sim": "/home/ubuntu/act/r/target/release/examples/flow_sim",
+ "work": "work_real",
+ "capabilities": "capabilities.json",
+ "sample_dirs": [
+  "r/res/samples",
+  "r/res/samples/djsugar"
+ ],
+ "repo": "r",
+ "max_tail_renders": 400
+}
