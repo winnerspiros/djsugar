@@ -5427,7 +5427,8 @@ impl State {
             self.flow_perform_layer = Some((f, x));
             return Some(Some(f));
         }
-        let ends = if f.edits() { at } else { at + 4.0 * a.bar };
+        let held = perform::moment_bars(f, a, at);
+        let ends = if f.edits() { at } else { at + held * a.bar };
         let secs = self.telemetry.decks[d].position / rate;
         let load = self.decks[d].load_number;
         let run = perform::Run { deck: d, load, family: f, edit, at, ends, begun: false, last: secs, x, spun: None };
@@ -5436,21 +5437,16 @@ impl State {
             self.flow_perform_begin(run);
             return Some(None);
         };
-        let (tx, rx) = std::sync::mpsc::channel();
         let a = a.clone();
-        let spawned = std::thread::Builder::new().name("flow perform critic".into()).spawn(move || {
-            djsugar_engine::background::lower_priority();
-            let said = match (edit, audio) {
-                (Some(e), _) => crate::flow::critic::edit(&h.heard, &a, e.at, e.to),
-                (None, Some(au)) => crate::flow::critic::stem_moment(&h.heard, &au, &a, at, 4.0, f.kept()),
-                _ => None,
-            };
-            let _ = tx.send(said);
+        let by = crate::clock::now() + std::time::Duration::from_secs_f64((at - secs).clamp(0.0, 30.0));
+        let job = Box::new(move || match (edit, audio) {
+            (Some(e), _) => crate::flow::critic::edit(&h.heard, &a, e.at, e.to),
+            (None, Some(au)) => crate::flow::critic::stem_moment(&h.heard, &au, &a, at, held, f.kept()),
+            _ => None,
         });
-        if spawned.is_ok() {
-            self.flow_perform_wait = Some(perform::Wait { run, said: rx });
-        } else {
-            self.flow_perform_begin(run);
+        match perform::ask(by, job) {
+            Some(said) => self.flow_perform_wait = Some(perform::Wait { run, said }),
+            None => self.flow_perform_begin(run),
         }
         Some(None)
     }
@@ -5675,9 +5671,13 @@ impl State {
         let mut seed = (self.flow_remix_bar as u64) ^ self.decks[d].load_number.rotate_left(17) ^ 0x7e1;
         // A tease wants a sample of the next song: its cuts are made ahead, once a load, off the screen's thread.
         let o = 1 - d;
-        if self.decks[o].loaded.is_some() && self.decks[o].load_number != self.flow_tease_asked {
+        if let Some(l) = &self.decks[o].loaded
+            && self.decks[o].load_number != self.flow_tease_asked
+        {
             self.flow_tease_asked = self.decks[o].load_number;
-            self.flow_capture(o, None);
+            if !crate::flow::capture::has_song(&entry_key(&l.entry)) {
+                self.flow_capture(o, None);
+            }
         }
         let want = match self.flow_perform_start(d, &a, at, &x, to_mix.map(|t| t + secs), &mut seed) {
             Some(None) => return,

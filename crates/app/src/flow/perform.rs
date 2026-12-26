@@ -347,6 +347,46 @@ pub fn end_on_drop(p: &mut super::Plan) {
     }
 }
 
+/// Bars a stem moment holds: a sing-along the chorus's first 4 or 8 (as long as it runs), the others 4.
+pub fn moment_bars(f: Family, a: &Aura, at: f64) -> f64 {
+    if f != Family::Singalong {
+        return 4.0;
+    }
+    let end = a.phrases.iter().find(|p| p.start > at + a.bar * 0.5).map_or(a.length, |p| p.start);
+    if (end - at) / a.bar >= 7.5 { 8.0 } else { 4.0 }
+}
+
+/// The one critic worker: asks run one at a time, and an ask past its deadline or with a newer one queued
+/// behind it is dropped unheard.
+type Ask = (u64, std::time::Instant, Box<dyn FnOnce() -> Option<f32> + Send>, std::sync::mpsc::Sender<Option<f32>>);
+
+static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Queues `job` for the critic worker, to be heard by `deadline`; its say comes back on the returned channel.
+pub fn ask(
+    deadline: std::time::Instant,
+    job: Box<dyn FnOnce() -> Option<f32> + Send>,
+) -> Option<std::sync::mpsc::Receiver<Option<f32>>> {
+    use std::sync::atomic::Ordering;
+    static WORKER: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Ask>>>> = std::sync::OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Ask>();
+        let spawned = std::thread::Builder::new().name("flow perform critic".into()).spawn(move || {
+            djsugar_engine::background::lower_priority();
+            for (id, by, job, reply) in rx {
+                if id == LATEST.load(Ordering::Relaxed) && std::time::Instant::now() < by {
+                    let _ = reply.send(job());
+                }
+            }
+        });
+        spawned.ok().map(|_| Mutex::new(tx))
+    });
+    let id = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let (reply, said) = std::sync::mpsc::channel();
+    worker.as_ref()?.lock().ok()?.send((id, deadline, job, reply)).ok()?;
+    Some(said)
+}
+
 /// A drawn move waiting for the critic's say from its worker, to be started if heard by its phrase line.
 #[derive(Debug)]
 pub struct Wait {
@@ -497,6 +537,8 @@ mod tests {
         assert!(genre_odds(Some("Greek laiko"), Family::Singalong) > genre_odds(Some("Techno"), Family::Singalong));
         let (a, _) = song(&[(0.0, PhraseKind::Chorus)]);
         assert!(fits(Family::Singalong, &a, 0.0) && !fits(Family::Extend, &a, 0.0));
+        assert_eq!(moment_bars(Family::Singalong, &a, 0.0), 8.0);
+        assert_eq!(moment_bars(Family::Breakdown, &a, 0.0), 4.0);
         assert!(genre_odds(Some("Hip Hop"), Family::Scratch) > genre_odds(Some("Greek"), Family::Scratch));
         let (am, cm) = (Key { tonic: 9, minor: true }, Key { tonic: 0, minor: false });
         assert_eq!(lift_key(Some(cm), Some(cm), 0), 1.0);

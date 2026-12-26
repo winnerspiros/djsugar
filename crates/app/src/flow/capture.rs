@@ -671,6 +671,11 @@ pub fn kept() -> &'static Mutex<Kept> {
     })
 }
 
+/// Whether the bank holds any of `song`'s samples already.
+pub fn has_song(song: &str) -> bool {
+    kept().lock().is_ok_and(|k| k.bank.of_song(song) > 0)
+}
+
 /// A song began in the set.
 pub fn played(song: &str) {
     if let Ok(mut k) = kept().lock()
