@@ -138,12 +138,15 @@ jobs:
           curl -fsSL -o asiosdk.zip https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.5_2026-12-10.zip
           echo "ef5c3d2d6ce0ee83adfd90dad9fc1c77a7e0e82e46218312ff610919503d8da6  asiosdk.zip" | sha256sum -c -
           python -m zipfile -e asiosdk.zip "$RUNNER_TEMP"  # the image no longer ships unzip
-          choco install llvm -y --no-progress
-          echo "CPAL_ASIO_DIR=$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
+          # The image's LLVM 20 is older than its MSVC STL allows (Clang 22 or newer): upgrade it.
+          choco upgrade llvm -y --no-progress
+          clang --version | head -1
+          sdk=$(cygpath -m "$RUNNER_TEMP/ASIOSDK")  # bindgen splits its args like a shell: no backslashes
+          echo "CPAL_ASIO_DIR=$sdk" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
           # SDK 2.3.5 includes "host/pc/asiolist.h" from its root, which asio-sys does not put on the path.
-          echo "CXXFLAGS_x86_64_pc_windows_msvc=-I$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
-          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$RUNNER_TEMP/ASIOSDK" >> "$GITHUB_ENV"
+          echo "CXXFLAGS_x86_64_pc_windows_msvc=-I$sdk" >> "$GITHUB_ENV"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$sdk" >> "$GITHUB_ENV"
       - run: cargo build --release -p djsugar -p djsugar-signin --features djsugar/asio --locked
       - name: Installer
         shell: bash
