@@ -6069,8 +6069,16 @@ mod tests {
     #[test]
     #[ignore]
     fn one_deck_buffer_cost() {
-        const FRAMES: usize = 2048;
-        let (reg, mut engine, mut input) = setup();
+        // 42.7 ms of sound a callback, at the rate asked (the S23U ran at 96 kHz).
+        let sr: f64 = std::env::var("RATE").ok().and_then(|r| r.parse().ok()).unwrap_or(SR);
+        let frames_per = (sr * 2048.0 / 48_000.0) as usize;
+        let reg = ControlRegistry::new();
+        let (engine, mut input) = Engine::new(&reg, sr);
+        crate::kits::coming(sr).wait();
+        let mut engine = Box::new(engine);
+        for (key, value) in [("gain", 1.0), ("headGain", 1.0), ("headMix", 0.0)] {
+            reg.get("[Master]", key).unwrap().set(value);
+        }
         let rate = 44_100u32;
         let mut t = (*short_track(124.0, 120.0)).clone();
         let mut seed = 1u32;
@@ -6091,7 +6099,7 @@ mod tests {
         load(&mut input, 0, Arc::new(t));
         run(&mut engine, 0.05);
         reg.get("[Channel1]", "play").unwrap().set(1.0);
-        let mut buf = vec![0.0f32; FRAMES * OUTPUT_CHANNELS];
+        let mut buf = vec![0.0f32; frames_per * OUTPUT_CHANNELS];
         let mut time = |engine: &mut Engine| {
             for _ in 0..4 {
                 engine.process(&mut buf, OUTPUT_CHANNELS);
@@ -6109,17 +6117,17 @@ mod tests {
             (best * 1e3, sum / runs as f64 * 1e3)
         };
         let (best, mean) = time(&mut engine);
-        println!("one deck, {FRAMES} frames, rate 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        println!("one deck, {sr} Hz, rate 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
         reg.get("[Channel1]", "keylock").unwrap().set(1.0);
         let (best, mean) = time(&mut engine);
-        println!("one deck, {FRAMES} frames, keylock at 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        println!("one deck, {sr} Hz, keylock at 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
         reg.get("[Channel1]", "rate").unwrap().set(0.02);
         let (best, mean) = time(&mut engine);
-        println!("one deck, {FRAMES} frames, keylock off unity: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        println!("one deck, {sr} Hz, keylock off unity: best {best:.3} ms, mean {mean:.3} ms per buffer");
         reg.get("[Channel1]", "rate").unwrap().set(0.0);
         reg.get("[Channel1]", "pitch").unwrap().set(1.0);
         let (best, mean) = time(&mut engine);
-        println!("one deck, {FRAMES} frames, a semitone up at 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        println!("one deck, {sr} Hz, a semitone up at 1.0: best {best:.3} ms, mean {mean:.3} ms per buffer");
         // Flow's lanes: the fader and the low EQ moving over 64 bars, as in a mix.
         use crate::automation::{LaneClock, LaneCommand, Points, Shape};
         let mut tx = engine.take_lane_input().unwrap();
@@ -6132,7 +6140,18 @@ mod tests {
             tx.push(LaneCommand { control: reg.get(group, key), lane }).ok().unwrap();
         }
         let (best, mean) = time(&mut engine);
-        println!("one deck, {FRAMES} frames, two Flow lanes moving: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        println!("one deck, {sr} Hz, two Flow lanes moving: best {best:.3} ms, mean {mean:.3} ms per buffer");
+        // Each effect Flow may put on the deck, on its own.
+        let slot = |key: &str| reg.get("[EffectRack1_EffectUnit1_Effect1]", key).unwrap();
+        reg.get("[EffectRack1_EffectUnit1]", "enabled").unwrap().set_bool(true);
+        reg.get("[EffectRack1_EffectUnit1]", "group_[Channel1]_enable").unwrap().set_bool(true);
+        for (k, name) in crate::AVAILABLE_EFFECTS.iter().enumerate() {
+            slot("loaded_effect").set((k + 1) as f64);
+            slot("meta").set(0.8);
+            slot("enabled").set_bool(true);
+            let (with, _) = time(&mut engine);
+            println!("effect {name}: {with:.3} ms, {:+.3} ms", with - best);
+        }
     }
 
     #[test]

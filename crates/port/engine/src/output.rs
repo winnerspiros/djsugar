@@ -883,7 +883,18 @@ pub(crate) fn sample_rate(setup: &AudioSetup) -> f64 {
             return rate as f64;
         }
     }
-    device.default_output_config().map_or(44_100.0, |c| c.sample_rate() as f64)
+    let own = device.default_output_config().map_or(44_100.0, |c| c.sample_rate() as f64);
+    unchosen_rate(own, cfg!(target_os = "android"), || config_at(&device, 48_000.0, 1).is_some())
+}
+
+/// The rate with none chosen: a phone's own top rate is not its mixer's (the S23U offers 96 kHz over a 48 kHz
+/// mixer), so a phone runs at 48 kHz where it takes it, half the work of 96 and no resampling down after.
+fn unchosen_rate(own: f64, phone: bool, takes_48k: impl FnOnce() -> bool) -> f64 {
+    if phone && own > 48_000.0 && takes_48k() {
+        48_000.0
+    } else {
+        own
+    }
 }
 
 /// A stream config at `rate` with at least `channels` channels, preferring
@@ -2346,6 +2357,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phone_with_no_rate_chosen_runs_at_its_mixers_48k() {
+        assert_eq!(unchosen_rate(96_000.0, true, || true), 48_000.0);
+        assert_eq!(unchosen_rate(96_000.0, true, || false), 96_000.0);
+        assert_eq!(unchosen_rate(44_100.0, true, || unreachable!()), 44_100.0);
+        assert_eq!(unchosen_rate(96_000.0, false, || unreachable!()), 96_000.0);
+    }
     use crate::engine::OUTPUT_CHANNELS;
 
     #[cfg(unix)]
