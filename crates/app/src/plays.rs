@@ -236,6 +236,7 @@ pub fn now() -> u64 {
 }
 
 /// The local clock's lead on UTC in seconds, as the system's `date` tells it; UTC where it cannot be asked.
+#[cfg(not(target_os = "android"))]
 pub fn local_offset() -> i64 {
     static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *OFFSET.get_or_init(|| {
@@ -244,6 +245,13 @@ pub fn local_offset() -> i64 {
     })
 }
 
+/// The device time zone's lead on UTC, asked each time so a move across zones is followed.
+#[cfg(target_os = "android")]
+pub fn local_offset() -> i64 {
+    crate::android::utc_offset()
+}
+
+#[cfg(not(target_os = "android"))]
 fn parse_offset(z: &str) -> Option<i64> {
     let (sign, digits) = match z.as_bytes().first()? {
         b'+' => (1, &z[1..]),

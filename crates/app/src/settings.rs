@@ -87,6 +87,7 @@ pub enum Opt {
     HistoryDeezer,
     KeepStems,
     StemsQuality,
+    PartyMic,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -146,7 +147,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 81] = [
+pub const OPTIONS: [Spec; 82] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -811,6 +812,14 @@ pub const OPTIONS: [Spec; 81] = [
         kind: Kind::Segmented(&STEMS_QUALITY_NAMES),
         default: if cfg!(any(target_os = "android", target_os = "ios")) { 0 } else { 1 },
     },
+    Spec {
+        opt: Opt::PartyMic,
+        key: "flow_party_mic",
+        title: "Use microphone",
+        detail: "In party mode, how loud the room is, less the app's own sound, is heard as one number a tenth of a second on the phone; the sound is never kept or sent. Asks for the microphone when turned on.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -909,6 +918,8 @@ pub enum Row {
     Action(Target, String),
     /// The microphone's device, tapped to change.
     Mic(String),
+    /// The country Flow's trends are of, tapped for the list of all.
+    Country(String),
     /// The device the other outputs keep in step with, tapped to change.
     Clock(String),
     /// A deck's bank of eight sample pads.
@@ -1091,6 +1102,11 @@ pub fn page(
             Row::Opt(Opt::HistorySoundCloud),
             Row::Opt(Opt::HistoryInstagram),
             Row::Opt(Opt::HistoryDeezer),
+            Row::Opt(Opt::PartyMic),
+            Row::Country(
+                crate::flow::audience::chosen_country()
+                    .map_or_else(|| "Auto".to_owned(), |c| crate::flow::audience::country_name(&c)),
+            ),
             Row::Opt(Opt::ListenPause),
             Row::Opt(Opt::YieldSound),
         ],

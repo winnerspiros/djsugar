@@ -58,9 +58,63 @@ pub fn norm(artist: &str, title: &str) -> String {
 
 // ---- Countries ----
 
-/// The trend country: the device's own (its locale), else where its connection is, as Deezer sees it.
+/// The country picked for trends, two letters, or None for the device's own.
+pub fn chosen_country() -> Option<String> {
+    let t = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("trend_country")).ok())?;
+    let t = t.trim().to_lowercase();
+    (t.len() == 2).then_some(t)
+}
+
+/// Picks the trend country (None: the device's own); the next pick fetches its charts.
+pub fn choose_country(code: Option<&str>) {
+    let Some(d) = crate::store::dir() else { return };
+    let _ = match code {
+        Some(c) => std::fs::write(d.join("trend_country"), c),
+        None => std::fs::remove_file(d.join("trend_country")),
+    };
+    if let Some(t) = dir() {
+        let _ = std::fs::remove_file(t.join("fetched"));
+    }
+}
+
+/// Every country the platform knows, as (two letters, English name), sorted by name.
+pub fn countries() -> &'static [(String, String)] {
+    static ALL: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        #[cfg(target_os = "android")]
+        let codes = crate::android::countries();
+        #[cfg(not(target_os = "android"))]
+        let codes: Vec<String> = iso_codes()
+            .and_then(|v| {
+                v["3166-1"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|c| c["alpha_2"].as_str().map(str::to_lowercase)).collect())
+            })
+            .unwrap_or_default();
+        let mut all: Vec<(String, String)> = codes
+            .into_iter()
+            .map(|c| {
+                let n = country_name(&c);
+                (c.to_lowercase(), n)
+            })
+            .collect();
+        all.sort_by(|a, b| a.1.cmp(&b.1));
+        all
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn iso_codes() -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string("/usr/share/iso-codes/json/iso_3166-1.json").ok()?).ok()
+}
+
+/// The trend country: the one picked, else the device's own (its locale), else where its connection is, as
+/// Deezer sees it.
 pub fn country() -> String {
     static GOT: OnceLock<String> = OnceLock::new();
+    if let Some(c) = chosen_country() {
+        return c;
+    }
     GOT.get_or_init(|| {
         let local = locale_country();
         if local.len() == 2 {
@@ -71,6 +125,11 @@ pub fn country() -> String {
             .unwrap_or_default()
     })
     .clone()
+}
+
+/// The device's own country as its locale says, without asking the network; empty where it names none.
+pub fn device_country() -> String {
+    locale_country()
 }
 
 fn locale_country() -> String {
@@ -88,9 +147,7 @@ pub fn country_name(code: &str) -> String {
     #[cfg(target_os = "android")]
     let name = crate::android::country_name(code);
     #[cfg(not(target_os = "android"))]
-    let name = std::fs::read_to_string("/usr/share/iso-codes/json/iso_3166-1.json")
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    let name = iso_codes()
         .and_then(|v| {
             v["3166-1"]
                 .as_array()?
@@ -330,6 +387,69 @@ impl Source for LastFm {
     }
 }
 
+/// A signed-in service's playlists: found by searching "<country> Top 50", "Viral", "Trending" and the like (and
+/// its own charts page where it has one), kept where the title names the country and a chart; else the world's.
+pub struct Lists {
+    pub name: &'static str,
+    pub trust: f32,
+    /// The playlists a search finds, as (id, title).
+    pub find: Box<dyn Fn(&str) -> Vec<(String, String)> + Send>,
+    /// A charts page by two-letter code ("zz" the world's), where the service has one.
+    pub charts: Option<Box<dyn Fn(&str) -> Vec<(String, String)> + Send>>,
+    pub rows: Box<dyn Fn(&str) -> Vec<Row> + Send>,
+}
+
+/// Whether a playlist's title reads as a chart of `place`.
+pub fn is_chart(title: &str, place: &str) -> bool {
+    let t = title.to_lowercase();
+    let chart = ["top", "viral", "trending", "chart", "hot 100", "hits"].iter().any(|w| t.contains(w));
+    chart && !place.is_empty() && t.contains(&place.to_lowercase())
+}
+
+impl Lists {
+    fn found(&self, code: &str, place: &str) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(c) = &self.charts {
+            // A charts page is the country's own: its playlists need not name it.
+            ids.extend(c(code).into_iter().map(|(id, _)| id).take(3));
+        }
+        for q in ["Top 50", "Viral 50", "Top", "Trending"] {
+            for (id, title) in (self.find)(&format!("{q} {place}")) {
+                if is_chart(&title, place) && !ids.contains(&id) && ids.len() < 4 {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+}
+
+impl Source for Lists {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn trust(&self) -> f32 {
+        self.trust
+    }
+    fn charts(&self, code: &str, country: &str) -> Vec<(String, Vec<Row>)> {
+        let rows = |ids: Vec<String>| -> Vec<Row> {
+            let mut out: Vec<Row> = Vec::new();
+            for id in ids {
+                out.extend((self.rows)(&id).into_iter().take(100));
+            }
+            out
+        };
+        let local = rows(self.found(code, country));
+        or_global(self.name, code, local, || {
+            let mut ids = self.found("zz", "global");
+            if ids.is_empty() {
+                ids = self.found("zz", "world");
+            }
+            rows(ids)
+        })
+    }
+}
+
 fn sources() -> Vec<Box<dyn Source>> {
     let mut s: Vec<Box<dyn Source>> = vec![Box::new(Deezer), Box::new(Apple), Box::new(Kworb)];
     if let Some(key) = std::env::var("DJSUGAR_LASTFM_KEY").ok().filter(|k| !k.is_empty()) {
@@ -459,7 +579,7 @@ pub fn trends() -> std::sync::MutexGuard<'static, Trends> {
 }
 
 /// Fetches today's charts once a day on a thread of its own: about half a megabyte, so mobile data is fine.
-pub fn refresh_soon() {
+pub fn refresh_soon(signed: impl FnOnce() -> Vec<Box<dyn Source>>) {
     static BUSY: AtomicBool = AtomicBool::new(false);
     let Some(dir) = dir() else { return };
     let stamp = dir.join("fetched");
@@ -467,13 +587,17 @@ pub fn refresh_soon() {
     if fresh.is_some_and(|e| e.as_secs() < 86_400) || BUSY.swap(true, Ordering::Relaxed) {
         return;
     }
+    let signed = signed();
     let _ = std::thread::Builder::new().name("flow-trends".into()).spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&stamp, b"");
         let code = country();
         let (day, name) = (today(), country_name(&code));
-        let mut entries: Vec<Entry> = kept().into_iter().filter(|e| e.day + KEEP_DAYS >= day && e.day != day).collect();
-        for s in sources() {
+        let mut entries: Vec<Entry> = kept()
+            .into_iter()
+            .filter(|e| e.day + KEEP_DAYS >= day && e.day != day && (e.region == code || e.region == "global"))
+            .collect();
+        for s in sources().into_iter().chain(signed) {
             let charts = s.charts(&code, &name);
             let n: usize = charts.iter().map(|c| c.1.len()).sum();
             crate::log::note(&format!("flow trends: {} gave {n} rows for {code:?}", s.name()));
@@ -635,6 +759,9 @@ struct Room {
     began: u64,
     /// Songs since the last hype move.
     since_hype: f32,
+    /// Party mode's room loudness, and how much of the app's own sound the mic hears back.
+    loud: f32,
+    leak: f32,
 }
 
 fn room() -> std::sync::MutexGuard<'static, Room> {
@@ -646,6 +773,8 @@ fn room() -> std::sync::MutexGuard<'static, Room> {
         motion: 0.0,
         began: 0,
         since_hype: 9.0,
+        loud: 0.0,
+        leak: 0.0,
     });
     R.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -684,34 +813,69 @@ pub fn hype_recent() -> f32 {
     (-room().since_hype / 3.0).exp()
 }
 
-/// Party mode's room signals, asked each tick while it is on: the phone's motion, read on the device and kept as
-/// one running number only.
-pub fn sense(party: bool) {
+/// A volume move: a clear turn up or down (a tenth of the range from the last one counted) tells of the room.
+pub fn volume(v: f32) {
+    static LAST: Mutex<Option<f32>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else { return };
+    let was = *last.get_or_insert(v);
+    if (v - was).abs() >= 0.1 {
+        *last = Some(v);
+        drop(last);
+        answered(if v > was { 0.3 } else { -0.3 });
+    }
+}
+
+/// Party mode's room signals, asked each tick while it is on: the phone's motion, and with `mic` the room's
+/// loudness less the app's own sound (`out`, the main output's level), each read on the device and kept as one
+/// running number only.
+pub fn sense(party: bool, mic: bool, out: f32) {
     if !party {
-        room().motion = 0.0;
+        let mut r = room();
+        (r.motion, r.loud) = (0.0, 0.0);
+        #[cfg(target_os = "android")]
+        crate::android::mic_level(false);
         return;
     }
     crate::tilt::lean(true);
     let (x, y) = crate::tilt::jolt();
+    #[cfg(target_os = "android")]
+    let heard = crate::android::mic_level(mic);
+    #[cfg(not(target_os = "android"))]
+    let heard = {
+        let _ = mic;
+        0.0f32
+    };
     let mut r = room();
     r.motion = r.motion * 0.98 + 0.02 * (x.hypot(y) * 4.0).min(1.0);
+    if heard > 0.0 {
+        // The mic hears the app too: how much of its own level comes back follows the quietest ratio seen
+        // (the room at its quietest), creeping up so a moved phone is followed; the rest is the room.
+        if out > 0.02 {
+            let ratio = heard / out;
+            r.leak = if ratio < r.leak || r.leak == 0.0 { ratio } else { r.leak * 1.001 };
+        }
+        let room_only = (heard - r.leak * out).max(0.0);
+        r.loud = r.loud * 0.97 + 0.03 * (room_only * 8.0).min(1.0);
+    }
 }
 
 /// The set's state as the scorers weigh it: energy, tension, how long since an anthem, the room's response (with
 /// party mode's motion), how late at night it is and how long the set has run.
 pub fn state() -> [f32; Z] {
     let r = *room();
-    let hour = (secs() % 86_400) as f32 / 3600.0 + local_offset();
+    let hour = ((secs() as i64 + crate::plays::local_offset()) % 86_400) as f32 / 3600.0;
     let hour = hour.rem_euclid(24.0);
     // 0 at noon, 1 at 2 in the morning.
     let night = (0.5 + 0.5 * (std::f32::consts::TAU * (hour - 14.0) / 24.0).cos()).clamp(0.0, 1.0);
     let run = if r.began == 0 { 0.0 } else { (secs().saturating_sub(r.began) as f32 / 14_400.0).min(1.0) };
-    [r.energy, r.tension, (r.since_anthem / 6.0).min(1.0), (r.response + r.motion).clamp(-1.0, 1.0), night, run]
-}
-
-/// The device's hours from UTC, from `TZ` where it reads as a plain offset; 0 otherwise.
-fn local_offset() -> f32 {
-    std::env::var("TZ").ok().and_then(|t| t.trim_start_matches("UTC").parse::<f32>().ok()).unwrap_or(0.0)
+    [
+        r.energy,
+        r.tension,
+        (r.since_anthem / 6.0).min(1.0),
+        (r.response + r.motion + r.loud).clamp(-1.0, 1.0),
+        night,
+        run,
+    ]
 }
 
 #[cfg(test)]

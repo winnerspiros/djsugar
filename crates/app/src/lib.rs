@@ -1521,6 +1521,110 @@ pub(crate) mod android {
         });
     }
 
+    /// Every country code the platform knows (`Locale.getISOCountries`).
+    pub(crate) fn countries() -> Vec<String> {
+        use jni::objects::{JObjectArray, JString};
+        use jni::{jni_sig, jni_str};
+        let Some(app) = APP.get() else { return Vec::new() };
+        stage(&app, |env, _| {
+            let sig = jni_sig!("()[Ljava/lang/String;");
+            let o = env.call_static_method(jni_str!("java/util/Locale"), jni_str!("getISOCountries"), sig, &[])?.l()?;
+            let all = env.cast_local::<JObjectArray>(o)?;
+            let mut out = Vec::new();
+            for i in 0..all.len(env)? {
+                let e = all.get_element(env, i)?;
+                out.push(env.cast_local::<JString>(e)?.try_to_string(env)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// The device time zone's lead on UTC now, in seconds (`TimeZone.getDefault().getOffset`).
+    pub(crate) fn utc_offset() -> i64 {
+        use jni::objects::JValue;
+        use jni::{jni_sig, jni_str};
+        let Some(app) = APP.get() else { return 0 };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        stage(&app, |env, _| {
+            let sig = jni_sig!("()Ljava/util/TimeZone;");
+            let tz = env.call_static_method(jni_str!("java/util/TimeZone"), jni_str!("getDefault"), sig, &[])?.l()?;
+            let ms = env.call_method(&tz, jni_str!("getOffset"), jni_sig!("(J)I"), &[JValue::Long(now as i64)])?.i()?;
+            Ok(i64::from(ms) / 1000)
+        })
+    }
+
+    /// Asks for the microphone for party mode's loudness; whether it may be used now.
+    pub(crate) fn permit_mic() -> bool {
+        APP.get().is_some_and(|app| permit(&app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
+    }
+
+    static MIC_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static MIC_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// The room's loudness for party mode, as RMS 0 to 1: an `AudioRecord` read on a thread of its own while
+    /// `on`, each tenth of a second summed to that one number, the sound itself never kept or sent.
+    pub(crate) fn mic_level(on: bool) -> f32 {
+        use std::sync::atomic::Ordering;
+        static TRIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        // A microphone refused or taken is tried again only after half a minute.
+        if on && !MIC_ON.load(Ordering::Relaxed) && TRIED.load(Ordering::Relaxed) + 30 <= now {
+            TRIED.store(now, Ordering::Relaxed);
+            MIC_ON.store(true, Ordering::Relaxed);
+            std::thread::Builder::new().name("party-mic".into()).spawn(mic_loop).ok();
+        } else if !on {
+            MIC_ON.store(false, Ordering::Relaxed);
+        }
+        if on { f32::from_bits(MIC_LEVEL.load(Ordering::Relaxed)) } else { 0.0 }
+    }
+
+    #[allow(unsafe_code, reason = "JNI hands us the raw VM pointer")]
+    fn mic_loop() {
+        use std::sync::atomic::Ordering;
+        let Some(app) = APP.get() else { return };
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let read = mic_read(env);
+            if read.is_err() {
+                env.exception_clear();
+            }
+            Ok(())
+        });
+        MIC_ON.store(false, Ordering::Relaxed);
+        MIC_LEVEL.store(0, Ordering::Relaxed);
+    }
+
+    fn mic_read(env: &mut jni::Env) -> jni::errors::Result<()> {
+        use jni::objects::{JShortArray, JValue};
+        use jni::{jni_sig, jni_str};
+        use std::sync::atomic::Ordering;
+        {
+            // 16 kHz mono 16-bit from the plain microphone (source 1, mono 16, PCM 2).
+            let n = 1600usize;
+            let sig = jni_sig!("(IIIII)V");
+            let args =
+                [JValue::Int(1), JValue::Int(16_000), JValue::Int(16), JValue::Int(2), JValue::Int(n as i32 * 4)];
+            let rec = env.new_object(jni_str!("android/media/AudioRecord"), sig, &args)?;
+            env.call_method(&rec, jni_str!("startRecording"), jni_sig!("()V"), &[])?;
+            let arr: JShortArray = env.new_short_array(n)?;
+            let mut buf = vec![0i16; n];
+            while MIC_ON.load(Ordering::Relaxed) {
+                let args = [JValue::Object(&arr), JValue::Int(0), JValue::Int(n as i32)];
+                let got = env.call_method(&rec, jni_str!("read"), jni_sig!("([SII)I"), &args)?.i()?;
+                if got <= 0 {
+                    break;
+                }
+                arr.get_region(env, 0, &mut buf)?;
+                let take = &buf[..(got as usize).min(n)];
+                let sum: f64 = take.iter().map(|&s| (f64::from(s) / 32_768.0).powi(2)).sum();
+                MIC_LEVEL.store(((sum / take.len() as f64).sqrt() as f32).to_bits(), Ordering::Relaxed);
+            }
+            env.call_method(&rec, jni_str!("stop"), jni_sig!("()V"), &[])?;
+            env.call_method(&rec, jni_str!("release"), jni_sig!("()V"), &[])?;
+            Ok(())
+        }
+    }
+
     /// The device locale's country as two letters; empty where it names none.
     pub(crate) fn locale_country() -> String {
         use jni::objects::JString;

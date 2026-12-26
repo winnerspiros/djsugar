@@ -453,6 +453,7 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         | Row::Mapping(..)
         | Row::Bind(..)
         | Row::Mic(..)
+        | Row::Country(..)
         | Row::Clock(..)
         | Row::Own(..)
         | Row::Fx(..) => 44.0,
@@ -794,6 +795,7 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         Row::Route(i) => route_row(p, s, r, usize::from(*i), (title, small)),
         Row::Action(t, label) => button(p, s, r, *t, label),
         Row::Mic(device) => picker(p, s, r, title, "Microphone", device, Target::MicPick),
+        Row::Country(name) => picker(p, s, r, title, "Trends of", name, Target::CountryPick),
         Row::Clock(device) => picker(p, s, r, title, "Keep in step with", device, Target::ClockPick),
 
         Row::Bind(shipped, what) => {
@@ -1028,6 +1030,7 @@ fn menu_of(t: Target) -> PageMenu {
         Target::RouteRole(i) => PageMenu::Role(i),
         Target::RouteChannels(i) => PageMenu::Channels(i),
         Target::ClockPick => PageMenu::Clock,
+        Target::CountryPick => PageMenu::Country(None),
         Target::CtlMenu(i) => PageMenu::Mapping(i),
         _ => PageMenu::Mic,
     }
@@ -1093,6 +1096,29 @@ fn page_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             .enumerate()
             .map(|(k, (name, _, on, hint))| Line::item(name.clone(), pick(k)).mark(Mark::Check(*on)).hint(*hint))
             .collect(),
+        PageMenu::Country(None) => {
+            let now = crate::flow::audience::chosen_country();
+            let auto = format!("Auto ({})", crate::flow::audience::device_country().to_uppercase());
+            std::iter::once(Line::item(auto, pick(0)).mark(Mark::Check(now.is_none())))
+                .chain(
+                    crate::state::country_letters()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(k, c)| Line::item(c.to_string(), pick(k + 1))),
+                )
+                .collect()
+        }
+        PageMenu::Country(Some(l)) => {
+            let now = crate::flow::audience::chosen_country();
+            crate::state::countries_at(l)
+                .into_iter()
+                .take(250)
+                .enumerate()
+                .map(|(k, (code, name))| {
+                    Line::item(name, pick(k)).mark(Mark::Check(now.as_deref() == Some(code.as_str())))
+                })
+                .collect()
+        }
         PageMenu::Mic => {
             let now = crate::settings::mic_device();
             let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();

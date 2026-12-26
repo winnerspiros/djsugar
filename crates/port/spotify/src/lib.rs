@@ -549,6 +549,67 @@ pub fn about(dir: &Path, artist: &str, title: &str) -> Result<Option<About>, Str
     })
 }
 
+/// A Web API answer with the session's own token, apart from the browse lists so the owner's open list is kept.
+async fn web(session: &Session, url: String) -> Result<serde_json::Value, String> {
+    let token = session.login5().auth_token().await.map_err(|e| format!("Token: {e}"))?.access_token;
+    let req = http::Request::get(url)
+        .header("Authorization", format!("Bearer {token}"))
+        .body(bytes::Bytes::new())
+        .map_err(|e| e.to_string())?;
+    let body = session.http_client().request_body(req).await.map_err(|e| e.to_string())?;
+    serde_json::from_slice::<serde_json::Value>(&body).map_err(|e| e.to_string())
+}
+
+/// The playlists Spotify's search finds for `query`: (id, name, owner's id). Blocks until done.
+pub fn find_playlists(dir: &Path, query: &str) -> Result<Vec<(String, String, String)>, String> {
+    let (dir, query) = (dir.to_path_buf(), query.to_owned());
+    guarded(move || async move {
+        let session = session(&dir).await?;
+        let q: String = query
+            .bytes()
+            .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect();
+        let v = web(&session, format!("https://api.spotify.com/v1/search?type=playlist&limit=10&q={q}")).await?;
+        Ok(v["playlists"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let id = p["id"].as_str()?.to_owned();
+                Some((
+                    id,
+                    p["name"].as_str().unwrap_or("").to_owned(),
+                    p["owner"]["id"].as_str().unwrap_or("").to_owned(),
+                ))
+            })
+            .collect())
+    })
+}
+
+/// A playlist's first hundred songs as (artist, title, ISRC), by the Web API. Blocks until done.
+pub fn playlist_rows(dir: &Path, id: &str) -> Result<Vec<(String, String, String)>, String> {
+    let (dir, id) = (dir.to_path_buf(), id.to_owned());
+    guarded(move || async move {
+        let session = session(&dir).await?;
+        let fields = "items(track(name,artists(name),external_ids(isrc)))";
+        let v = web(&session, format!("https://api.spotify.com/v1/playlists/{id}/tracks?limit=100&fields={fields}"))
+            .await?;
+        Ok(v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| {
+                let t = &i["track"];
+                Some((
+                    t["artists"][0]["name"].as_str()?.to_owned(),
+                    t["name"].as_str()?.to_owned(),
+                    t["external_ids"]["isrc"].as_str().unwrap_or("").to_owned(),
+                ))
+            })
+            .collect())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1282,6 +1282,71 @@ impl Hub {
         Service::ALL.into_iter().filter(|&sv| self.accounts[sv as usize].is_some()).collect()
     }
 
+    /// The signed-in services' charts for Flow's trends: TIDAL's and YouTube Music's playlists found at run time,
+    /// and Spotify's by its Web API apart from the lists the owner browses.
+    pub fn chart_sources(&self) -> Vec<Box<dyn crate::flow::audience::Source>> {
+        use crate::flow::audience::{Lists, Row};
+        let rows = |hits: Vec<Hit>| -> Vec<Row> {
+            hits.into_iter()
+                .enumerate()
+                .map(|(i, h)| Row { pos: i as u16 + 1, isrc: String::new(), artist: h.artist, title: h.title })
+                .collect()
+        };
+        let pairs = |hits: Vec<Hit>| hits.into_iter().map(|h| (h.id, h.title)).collect::<Vec<_>>();
+        let mut out: Vec<Box<dyn crate::flow::audience::Source>> = Vec::new();
+        if self.clients.tidal.signed_in() {
+            let (a, b) = (self.clients.clone(), self.clients.clone());
+            out.push(Box::new(Lists {
+                name: "tidal",
+                trust: 0.7,
+                find: Box::new(move |q| a.tidal.find_playlists(q).map(pairs).unwrap_or_default()),
+                charts: None,
+                rows: Box::new(move |id| {
+                    let (mut hits, mut more) = (Vec::new(), None);
+                    for _ in 0..4 {
+                        let Ok((page, next)) = b.tidal.list(id, more.as_deref()) else { break };
+                        hits.extend(page);
+                        more = next;
+                        if more.is_none() {
+                            break;
+                        }
+                    }
+                    rows(hits)
+                }),
+            }));
+        }
+        let (a, b, c) = (self.clients.clone(), self.clients.clone(), self.clients.clone());
+        out.push(Box::new(Lists {
+            name: "youtube music",
+            trust: 0.8,
+            find: Box::new(move |q| pairs(a.ytmusic.find_playlists(q))),
+            charts: Some(Box::new(move |code| pairs(b.ytmusic.charts(code)))),
+            rows: Box::new(move |id| rows(c.ytmusic.playlist_songs(id))),
+        }));
+        if let Some(dir) = crate::spotify::account() {
+            let (d1, d2) = (dir.to_path_buf(), dir.to_path_buf());
+            out.push(Box::new(Lists {
+                name: "spotify",
+                trust: 0.9,
+                // Spotify's own charts are its own account's.
+                find: Box::new(move |q| {
+                    let found = djsugar_spotify::find_playlists(&d1, q).unwrap_or_default();
+                    found.into_iter().filter(|p| p.2 == "spotify").map(|p| (p.0, p.1)).collect()
+                }),
+                charts: None,
+                rows: Box::new(move |id| {
+                    let found = djsugar_spotify::playlist_rows(&d2, id).unwrap_or_default();
+                    found
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (artist, title, isrc))| Row { pos: i as u16 + 1, isrc, artist, title })
+                        .collect()
+                }),
+            }));
+        }
+        out
+    }
+
     /// Asks for one of an account's lists (its liked songs, its playlists, or a playlist), away from the DJ's
     /// own view of the service.
     pub fn list_asker(&self, sv: Service, list: &str) -> impl crate::listen::online::Asker {

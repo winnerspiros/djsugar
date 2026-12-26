@@ -232,6 +232,12 @@ impl Account {
         Ok((hits, more))
     }
 
+    /// The playlists TIDAL's search finds for `q` (its charts among them), as list hits to open with [`Self::list`].
+    pub fn find_playlists(&self, q: &str) -> Result<Vec<Hit>> {
+        let v = self.api(&format!("{PLAY}/search/playlists?query={}&limit=10", crate::soundcloud::encode(q)))?;
+        Ok(v["items"].as_array().map_or(&[][..], Vec::as_slice).iter().filter_map(playlist).collect())
+    }
+
     /// A track's words: its timed lines where TIDAL has them, else its plain words; None where it has neither.
     pub fn lyrics(&self, id: &str) -> Result<Option<String>> {
         let v = match self.api(&format!("{PLAY}/tracks/{id}/lyrics")) {

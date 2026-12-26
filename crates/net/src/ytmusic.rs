@@ -305,6 +305,33 @@ impl Account {
         Ok(name)
     }
 
+    /// The playlists YouTube Music's search finds for `query`, signed in or not: hits whose ids open with
+    /// [`Self::playlist_songs`].
+    pub fn find_playlists(&self, query: &str) -> Vec<Hit> {
+        let mut out = Vec::new();
+        if let Ok(v) = self.post("search", json!({ "query": query }), false) {
+            playlists(&v, &mut out);
+        }
+        out
+    }
+
+    /// The charts page of `country` (two letters; "ZZ" the world's): its playlists, the top songs and trending
+    /// among them; empty where YouTube has no charts for it.
+    pub fn charts(&self, country: &str) -> Vec<Hit> {
+        let body = json!({ "browseId": "FEmusic_charts", "formData": { "selectedValues": [country.to_uppercase()] } });
+        let mut out = Vec::new();
+        if let Ok(v) = self.post("browse", body, false) {
+            playlists(&v, &mut out);
+        }
+        out
+    }
+
+    /// The songs of a playlist found by [`Self::find_playlists`] or [`Self::charts`], its first page.
+    pub fn playlist_songs(&self, id: &str) -> Vec<Hit> {
+        let id = id.strip_prefix(LIST).unwrap_or(id);
+        self.post("browse", json!({ "browseId": id }), false).map_or_else(|_| Vec::new(), |v| tracks(&v))
+    }
+
     /// The songs that `query` finds, the likeliest first.
     pub fn songs(&self, query: &str) -> Vec<Hit> {
         self.post("search", json!({ "query": query, "params": SONGS }), false)

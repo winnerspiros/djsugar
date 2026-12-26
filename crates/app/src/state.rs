@@ -268,6 +268,8 @@ pub enum Target {
     Calibrate,
     /// The microphone's device tapped, for the menu: off, the system's, then each input.
     MicPick,
+    /// The trend country's row, opening the list of all.
+    CountryPick,
     /// The nth controller plugged in, its mapping opened in the editor.
     CtlEdit(u8),
     /// The nth controller plugged in, its mapping menu.
@@ -1031,8 +1033,28 @@ pub enum PageMenu {
     Channels(u8),
     Clock,
     Mic,
+    /// The trend countries whose names begin with the nth letter of [`country_letters`]; the first page (None)
+    /// lists Auto and the letters.
+    Country(Option<u8>),
     /// The mapping of the nth controller plugged in.
     Mapping(u8),
+}
+
+/// The first letters of the countries' names, each once, in order.
+pub fn country_letters() -> Vec<char> {
+    let mut v: Vec<char> = Vec::new();
+    for (_, n) in crate::flow::audience::countries() {
+        if let Some(c) = n.chars().next().filter(|c| !v.contains(c)) {
+            v.push(c);
+        }
+    }
+    v
+}
+
+/// The countries under the nth letter of [`country_letters`].
+pub fn countries_at(letter: u8) -> Vec<(String, String)> {
+    let Some(&l) = country_letters().get(usize::from(letter)) else { return Vec::new() };
+    crate::flow::audience::countries().iter().filter(|c| c.1.starts_with(l)).cloned().collect()
 }
 
 /// Whether several outputs may play `role`: the mixes may, a deck or the sampler plays on one.
@@ -2830,7 +2852,11 @@ impl State {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
-        crate::flow::audience::sense(self.settings.get(crate::settings::Opt::PartyMode) == 1);
+        crate::flow::audience::sense(
+            self.settings.get(crate::settings::Opt::PartyMode) == 1,
+            self.settings.get(crate::settings::Opt::PartyMic) == 1,
+            self.telemetry.main_peak[0].max(self.telemetry.main_peak[1]),
+        );
         self.glide_gains();
         self.keep_zoom();
         laps.lap("the editor");
@@ -3878,7 +3904,7 @@ impl State {
             self.flow_reseed(playing? as usize);
         }
         let skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
-        crate::flow::audience::refresh_soon();
+        crate::flow::audience::refresh_soon(|| self.hub.chart_sources());
         let on = self
             .hub
             .signed_in()
@@ -7171,7 +7197,7 @@ impl State {
 
     /// Takes the nth line of the open page menu.
     fn menu_pick(&mut self, n: usize) {
-        let Some((m, ..)) = self.page_menu.take() else { return };
+        let Some((m, mx, my)) = self.page_menu.take() else { return };
         match m {
             PageMenu::Mapping(i) => {
                 let Some((_, pick, ..)) = self.ctl_menu.get(n).cloned() else { return };
@@ -7215,6 +7241,16 @@ impl State {
                 let used = clock_choices(&self.outs);
                 crate::settings::set_clock_output(if n == 0 { None } else { used.get(n - 1).map(String::as_str) });
                 self.apply_outputs();
+            }
+            PageMenu::Country(None) if n == 0 => crate::flow::audience::choose_country(None),
+            PageMenu::Country(None) => {
+                // A letter: its countries, in the same place.
+                self.page_menu = Some((PageMenu::Country(Some((n - 1) as u8)), mx, my));
+            }
+            PageMenu::Country(Some(l)) => {
+                if let Some((code, _)) = countries_at(l).get(n) {
+                    crate::flow::audience::choose_country(Some(code));
+                }
             }
             PageMenu::Mic => {
                 let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
@@ -7394,6 +7430,10 @@ impl State {
         use crate::settings::Opt;
         self.settings.set(o, v);
         match o {
+            #[cfg(target_os = "android")]
+            Opt::PartyMic if v != 0 && !crate::android::permit_mic() => {
+                self.status = Some("Allow the microphone for party mode".into());
+            }
             Opt::SampleRate | Opt::Buffer | Opt::LowLatency | Opt::Driver => self.restart_note(),
             Opt::Air => djsugar_engine::set_air(v != 0),
             Opt::DeckEq => djsugar_engine::set_deck_eq(usize::from(v)),
@@ -8888,6 +8928,7 @@ impl State {
             }
             Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
             Target::MicPick => self.open_page_menu(PageMenu::Mic, t),
+            Target::CountryPick => self.open_page_menu(PageMenu::Country(None), t),
             Target::BleSearch => {
                 if let Some(d) = &self.desk {
                     d.search_bluetooth();
@@ -10178,6 +10219,7 @@ impl State {
                 let v = vertical(r);
                 self.decks[d].volume = v;
                 self.send(Command::Volume(d, v * v));
+                crate::flow::audience::volume(v);
             }
             Target::Rate(d) => {
                 let v = vertical(r) * 2.0 - 1.0;
@@ -13093,6 +13135,8 @@ impl State {
         }
         self.send(Command::Seek(d, 0.0));
         self.telemetry.decks[d].position = 0.0;
+        // Played again from its start: the room wanted it.
+        crate::flow::audience::answered(0.8);
     }
 }
 
