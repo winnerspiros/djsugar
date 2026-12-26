@@ -1149,7 +1149,10 @@ pub fn give_way(work: Work) -> bool {
 /// last; started beside them it only gave way within seconds, its work thrown away.
 fn check_may_start(held: u32, waiting: &[u32; KINDS], heat: u8, mix_hot: bool) -> bool {
     let before = (1u32 << Work::Words as u32) - 1;
-    heat < HOT && !mix_hot && held & (before | 1 << Work::Words as u32) == 0 && !outranked(Work::Words, waiting)
+    heat < HOT
+        && !mix_hot
+        && held & (before | 1 << Work::Words as u32) == 0
+        && !outranked(Work::Words, waiting)
         && waiting[Work::Words as usize] == 0
 }
 
@@ -1360,7 +1363,10 @@ mod tests {
         totals[Work::Stems as usize] = 40_000;
         assert!((joules(&totals) - 100.0).abs() < 1e-3, "50 s at 2 W");
         let said = energy_said(Work::Stems, std::time::Duration::from_secs(40), &totals);
-        assert_eq!(said, "heavy work: stems held the cores 40.0 s, about 80 J; since the start 100 J (beats 20 J, stems 80 J)");
+        assert_eq!(
+            said,
+            "heavy work: stems held the cores 40.0 s, about 80 J; since the start 100 J (beats 20 J, stems 80 J)"
+        );
     }
 
     #[test]

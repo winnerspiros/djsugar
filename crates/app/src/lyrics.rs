@@ -1264,7 +1264,10 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
             let mut said_waits = false;
             while !djsugar_engine::background::words_check_may_start() {
                 if !said_waits {
-                    crate::log::note(&format!("lyrics of {}: the check waits for beats, stems and a cool phone", shown(path)));
+                    crate::log::note(&format!(
+                        "lyrics of {}: the check waits for beats, stems and a cool phone",
+                        shown(path)
+                    ));
                     said_waits = true;
                 }
                 std::thread::sleep(std::time::Duration::from_secs(2));

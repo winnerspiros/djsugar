@@ -2212,6 +2212,8 @@ pub struct State {
     /// Moves found unplayable on a deck's song (its load number, the families): never drawn again for it, as each
     /// draw composed a program to find out, every few seconds.
     flow_perform_out: [(u64, Vec<crate::flow::perform::Family>); DECKS],
+    /// In-song moves drawn on each deck's song (its load number, how many): capped at `perform::MOVES_PER_SONG`.
+    flow_moves: [(u64, u32); DECKS],
     /// The next song's load whose samples were asked for ahead, for a tease.
     flow_tease_asked: u64,
     /// The load an in-song edit was played on: one a song.
@@ -2615,6 +2617,7 @@ impl State {
             flow_perform_layer: None,
             flow_perform_wait: None,
             flow_perform_out: Default::default(),
+            flow_moves: [(0, 0); DECKS],
             flow_tease_asked: 0,
             flow_edited: 0,
             flow_home: None,
@@ -5819,15 +5822,24 @@ impl State {
         }
         // On an unsteady grid only moves that play by time: a filter ride, an echo or wash.
         let steady = perform::steady(a);
-        // One edit a song at most; stem and layer moves stay free.
-        let edited = self.flow_edited == self.decks[d].load_number;
+        // A few moves a song at most, one edit among them: accents and rides were tried every 10 to 20 s.
+        let load = self.decks[d].load_number;
+        if self.flow_moves[d].0 != load {
+            self.flow_moves[d] = (load, 0);
+        }
+        if !perform::may_move(self.flow_moves[d].1) {
+            return None;
+        }
+        let edited = self.flow_edited == load;
         let next = self.decks[1 - d].loaded.as_ref();
         let fit = perform::lift_fit(l.key, next.and_then(|o| o.key));
         let downs = &self.decks[d].downs;
         let offered: Vec<_> = perform::FAMILIES
             .into_iter()
             .filter(|f| *f != Family::Tease || next.is_some())
-            .filter(|f| self.flow_perform_out[d].0 != self.decks[d].load_number || !self.flow_perform_out[d].1.contains(f))
+            .filter(|f| {
+                self.flow_perform_out[d].0 != self.decks[d].load_number || !self.flow_perform_out[d].1.contains(f)
+            })
             .filter(|f| steady || !f.timed())
             .filter(|f| !f.to_drop() || perform::riser_bars(a, downs, at).is_some())
             .filter_map(|f| {
@@ -5839,6 +5851,7 @@ impl State {
             .collect();
         let drawn: Vec<_> = offered.iter().map(|o| (o.0, o.2)).collect();
         let f = perform::choose(&drawn, a.genre.as_deref(), seed)?;
+        self.flow_moves[d].1 += 1;
         let &(_, edit, x) = offered.iter().find(|o| o.0 == f)?;
         let rate = f64::from(l.rate.max(1));
         let song = format!("{}\u{1f}{}", l.entry.artist, l.entry.title);

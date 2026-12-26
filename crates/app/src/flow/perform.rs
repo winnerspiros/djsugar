@@ -193,7 +193,10 @@ pub fn genre_odds(genre: Option<&str>, f: Family) -> f32 {
         Family::Repeat | Family::Skip if hypnotic => -2.0,
         Family::Repeat | Family::Skip => 0.0,
         Family::Rewind if sound => 2.5,
-        Family::Rewind if greek || open => 1.5,
+        // Greek songs start low: one laiko song went extend, rewind, repeat, extend. The learner raises it if
+        // rewinds there are kept.
+        Family::Rewind if greek => -2.0,
+        Family::Rewind if open => 1.5,
         Family::Rewind => -3.0,
         Family::Breakdown if open || piano => 1.0,
         Family::Breakdown if greek || pop => -1.5,
@@ -491,6 +494,14 @@ fn chance(w: &[f32; NX], x: &[f32; NX], odds: f32) -> f32 {
     1.0 / (1.0 + (-z).exp())
 }
 
+/// The most in-song moves one song gets (an edit among them at most once): moves are sparse, most songs none.
+pub const MOVES_PER_SONG: u32 = 2;
+
+/// Whether a song that has had `done` moves may be offered another.
+pub fn may_move(done: u32) -> bool {
+    done < MOVES_PER_SONG
+}
+
 /// Picks a move among `offered` (each with its features), or none: one draw against the moves' learned
 /// chances, so doing nothing keeps whatever chance they leave, and it explores with no timetable.
 pub fn choose(offered: &[(Family, [f32; NX])], genre: Option<&str>, seed: &mut u64) -> Option<Family> {
@@ -640,5 +651,11 @@ mod tests {
         assert!(FAMILIES.iter().filter(|f| f.combo()).all(|f| f.wants().is_some()));
         assert!(!Family::Ride.timed() && Family::DropArc.timed() && Family::DropArc.to_drop());
         assert!(FAMILIES.iter().all(|f| f.edits() || f.stems() || f.wants().is_some()));
+    }
+
+    #[test]
+    fn a_song_gets_few_moves_and_greek_rewinds_start_low() {
+        assert!(may_move(0) && may_move(MOVES_PER_SONG - 1) && !may_move(MOVES_PER_SONG));
+        assert!(genre_odds(Some("Greek laiko"), Family::Rewind) < 0.0);
     }
 }
