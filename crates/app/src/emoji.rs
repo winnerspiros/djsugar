@@ -31,18 +31,46 @@ pub fn has(c: char) -> bool {
     font().and_then(|f| glyph(&f, c, 64.0)).is_some_and(|g| matches!(g.data, BitmapData::Png(_)))
 }
 
-/// Draws `c` at most `side` pixels across, centred in the cell at `(x0, y0)` of `out`, RGBA `stride` pixels a row.
-pub fn paint(c: char, side: u32, out: &mut [u8], stride: usize, (x0, y0): (usize, usize)) -> bool {
-    let Some(g) = font().and_then(|f| glyph(&f, c, side as f32)) else { return false };
+/// Clear pixels kept round each emoji in its cell, so a cell read between texels never takes its neighbour's.
+pub const PAD: usize = 3;
+
+/// Draws `c` centred in the `side`-pixel cell at `(x0, y0)` of `out`, RGBA `stride` pixels a row, inside its pad.
+pub fn paint(c: char, side: u32, out: &mut [u8], stride: usize, at: (usize, usize)) -> bool {
+    let inner = side.saturating_sub(2 * PAD as u32);
+    let Some(g) = font().and_then(|f| glyph(&f, c, inner as f32)) else { return false };
     let BitmapData::Png(png) = g.data else { return false };
-    let Some(pic) = djsugar_engine::cover::decode(png, side) else { return false };
-    let (w, h, side) = (pic.width as usize, pic.height as usize, side as usize);
-    let (dx, dy) = (x0 + (side - w.min(side)) / 2, y0 + (side - h.min(side)) / 2);
-    for (row, line) in pic.rgba.chunks_exact(w * 4).take(side).enumerate() {
+    let Some(pic) = djsugar_engine::cover::decode(png, inner) else { return false };
+    put(&pic.rgba, pic.width as usize, side as usize, out, stride, at);
+    true
+}
+
+/// Copies the `w`-wide picture into the middle of the cell, at most its inside, its pad left clear.
+fn put(rgba: &[u8], w: usize, side: usize, out: &mut [u8], stride: usize, (x0, y0): (usize, usize)) {
+    let inner = side.saturating_sub(2 * PAD);
+    let h = rgba.len() / (w * 4).max(1);
+    let (dx, dy) = (x0 + (side - w.min(inner)) / 2, y0 + (side - h.min(inner)) / 2);
+    for (row, line) in rgba.chunks_exact(w * 4).take(inner).enumerate() {
         let at = ((dy + row) * stride + dx) * 4;
-        if let Some(to) = out.get_mut(at..at + line.len().min(side * 4)) {
+        if let Some(to) = out.get_mut(at..at + line.len().min(inner * 4)) {
             to.copy_from_slice(&line[..to.len()]);
         }
     }
-    true
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_cell_keeps_its_edge_clear_even_for_a_picture_too_big() {
+        let (side, stride) = (64, 128);
+        let mut out = vec![0u8; stride * side * 4];
+        super::put(&vec![255u8; 80 * 80 * 4], 80, side, &mut out, stride, (64, 0));
+        let alpha = |x: usize, y: usize| out[(y * stride + x) * 4 + 3];
+        for k in 0..side {
+            for (x, y) in [(64 + k, 0), (64 + k, side - 1), (64, k), (127, k), (64 + k, 2), (66, k)] {
+                assert_eq!(alpha(x, y), 0, "edge pixel {x},{y}");
+            }
+        }
+        assert_eq!(alpha(96, 32), 255);
+        assert!((0..side).all(|y| alpha(63, y) == 0), "nothing spills into the cell beside");
+    }
 }

@@ -81,14 +81,20 @@ fn vs(@builtin(vertex_index) v: u32, p: Pic) -> Out {
     return o;
 }
 
+// A picture's texel with its colour times its alpha, in linear light, so a clear one adds nothing when mixed.
+fn texel(at: vec2<i32>) -> vec4<f32> {
+    let c = textureLoad(pictures, at, 0);
+    return vec4(c.rgb * c.a, c.a);
+}
+
 fn tap(i: Out, at: vec2<f32>) -> vec4<f32> {
     let p = clamp(at - 0.5, vec2(0.0), i.size - 1.0);
     let base = floor(p);
     let f = p - base;
     let a = vec2<i32>(i.origin + base);
     let b = vec2<i32>(i.origin + min(base + 1.0, i.size - 1.0));
-    let top = mix(textureLoad(pictures, a, 0), textureLoad(pictures, vec2(b.x, a.y), 0), f.x);
-    let bottom = mix(textureLoad(pictures, vec2(a.x, b.y), 0), textureLoad(pictures, b, 0), f.x);
+    let top = mix(texel(a), texel(vec2(b.x, a.y)), f.x);
+    let bottom = mix(texel(vec2(a.x, b.y)), texel(b), f.x);
     return mix(top, bottom, f.y);
 }
 
@@ -180,7 +186,8 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
     let p = (i.corner - 0.5) * 2.0 * i.half;
     let q = abs(p) - i.half + i.shape.x;
     let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
-    return vec4(c.rgb, 1.0) * clamp(0.5 - d, 0.0, 1.0) * i.shape.y;
+    // Its own alpha kept: an emoji's clear ground shows what is beneath, not a dark square.
+    return c * clamp(0.5 - d, 0.0, 1.0) * i.shape.y;
 }
 
 // The part of video layer `l` that fills a box of half size `half` as a cover does, inside its bars: origin, size.

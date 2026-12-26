@@ -210,7 +210,7 @@ fn fall(b: &Bit, a: f32) -> (f32, f32) {
 }
 
 fn cut(cell: usize) -> [u16; 4] {
-    [(cell % 4 * CELL + 1) as u16, (cell / 4 * CELL + 1) as u16, (CELL - 2) as u16, (CELL - 2) as u16]
+    [(cell % 4 * CELL) as u16, (cell / 4 * CELL) as u16, CELL as u16, CELL as u16]
 }
 
 impl Cheer {
