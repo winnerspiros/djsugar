@@ -726,11 +726,13 @@ impl Samplers {
     /// Reads the controls and new samples before a buffer.
     #[cfg(test)]
     pub(crate) fn update(&mut self) {
-        self.update_at(|_| None);
+        self.update_at(|_| None, true);
     }
 
-    /// Reads the controls for a block; `pressed_at` gives the frame into it a lane pressed a control on.
-    pub(crate) fn update_at(&mut self, pressed_at: impl Fn(&ControlHandle) -> Option<usize>) {
+    /// Reads the controls for a block; `pressed_at` gives the frame into it a lane pressed a control on. Hot cues,
+    /// loops and jumps (`moves`) are read once a buffer, and in a lane's sub-block only when a lane pressed something:
+    /// polling their few hundred controls per sub-block was most of what chopping lanes cost.
+    pub(crate) fn update_at(&mut self, pressed_at: impl Fn(&ControlHandle) -> Option<usize>, moves: bool) {
         while let Ok((n, sample)) = self.incoming.pop() {
             let Some(p) = self.players.get_mut(n) else {
                 continue;
@@ -774,7 +776,9 @@ impl Samplers {
             let dir = if p.reverse.get_bool() { -1.0 } else { 1.0 };
             let seek = 3.0 * (p.fwd.get_bool() as i8 - p.back.get_bool() as i8) as f64;
             let temp = 0.04 * (p.moves.temp[0].get_bool() as i8 - p.moves.temp[1].get_bool() as i8) as f64;
-            p.moves_update(self.rate);
+            if moves {
+                p.moves_update(self.rate);
+            }
             p.speed = dir * (1.0 + 0.08 * p.rate.get() + temp) + seek;
             p.transpose = p.moves.pitch_ratio();
             if p.stop_edge.pressed(&p.stop) {

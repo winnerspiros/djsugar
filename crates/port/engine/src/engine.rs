@@ -2260,6 +2260,8 @@ pub struct Engine {
     ahead_reader: Option<crate::ahead::Reader>,
     /// Where the time of the buffers since [`Engine::take_split`] went.
     split: Split,
+    /// The block being rendered is the first of its buffer (lanes split a buffer into sub-blocks).
+    buffer_start: bool,
     master_vu: [f32; 2],
     master_peak_hold: [f32; 2],
     master_gain: f32,
@@ -2623,6 +2625,7 @@ impl Engine {
                 ahead,
                 ahead_reader: Some(ahead_reader),
                 split: Split::default(),
+                buffer_start: true,
                 master_vu: [0.0; 2],
                 master_peak_hold: [0.0; 2],
                 master_gain: 1.0,
@@ -3969,6 +3972,7 @@ impl Engine {
                 let sub = crate::automation::SUB_BLOCK;
                 n = n.min(if quiet >= sub as f64 { quiet as usize / sub * sub } else { sub });
             }
+            self.buffer_start = done == 0;
             self.render(&mut out[done * channels..(done + n) * channels], channels);
             done += n;
         }
@@ -4050,7 +4054,8 @@ impl Engine {
         });
         self.update_color_fx();
         let lanes = &self.lanes;
-        self.samplers.update_at(|c| lanes.pressed_at(c));
+        let moves = self.buffer_start || lanes.pressed_any();
+        self.samplers.update_at(|c| lanes.pressed_at(c), moves);
         {
             let (leader, _) = self.leading_beat();
             let source = pick_source(leader, link.map(|m| (m.tempo, m.beat)), self.samplers.studio_bpm());
