@@ -13,7 +13,7 @@ const NAMES: [&str; F] =
 /// Starting weights from DJ craft: what fits after this song (its scene, as the radios say) above all, then
 /// tempo and key, the radio's own order a tie-breaker, the listener's
 /// likes and skips strong, an artist again or a tempo jump no mix can bridge (only a cut) heavily against.
-const PRIOR: [f32; F] = [2.0, 1.2, 0.9, 0.6, 0.8, -1.2, 0.8, -2.5, 0.5, -2.0];
+const PRIOR: [f32; F] = [2.0, 1.2, 0.6, 0.6, 0.8, -1.2, 0.8, -2.5, 0.5, -2.0];
 /// How fast the weights follow feedback.
 const RATE: f32 = 0.08;
 /// Songs looked ahead, the paths kept a step, and the most candidates weighed.
@@ -25,7 +25,9 @@ const BLOCK: usize = 5;
 /// An artist heard within this many songs counts as again.
 const SPACING: usize = 3;
 /// The file the weights are kept in, under the store.
-const FILE: &str = "flow-station-weights";
+const FILE: &str = "flow-station-weights-2";
+/// Real DJs' neighbour tempo jumps and set drift, from `flow-train/data/transition_prior.json`.
+const TRANSITIONS: &str = include_str!("../../../../flow-train/data/transition_prior.json");
 
 /// A song offered: its tempo and key where the catalogue gave them before it is fetched, its artist as it
 /// sounds, and what the owner's histories and his session say of it.
@@ -133,18 +135,71 @@ fn fold(b: f32) -> f32 {
     b
 }
 
+/// The measured tempo prior: log density at bin centres of next/prev - 1, and the drift a song.
+struct Tempo {
+    at: Vec<(f32, f32)>,
+    drift: f32,
+}
+
+fn prior() -> &'static Tempo {
+    static P: std::sync::OnceLock<Tempo> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let v: serde_json::Value = serde_json::from_str(TRANSITIONS).unwrap_or_default();
+        let nums = |x: &serde_json::Value| -> Vec<f32> {
+            x.as_array().into_iter().flatten().filter_map(|n| n.as_f64().map(|n| n as f32)).collect()
+        };
+        let h = &v["tempo_jump"]["hist"];
+        let (edges, frac) = (nums(&h["edges"]), nums(&h["frac"]));
+        let at = edges
+            .windows(2)
+            .zip(&frac)
+            .map(|(e, f)| ((e[0] + e[1]) / 2.0, (f.max(1e-4) / (e[1] - e[0])).ln()))
+            .collect();
+        // Drift: the set's tempo from its first decile to its last, over a typical set's songs.
+        let so = &v["song_order"];
+        let dec: Vec<f32> = so["bpm_vs_set_median_by_decile"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d["mean"].as_f64().map(|m| m as f32))
+            .collect();
+        let songs = so["tracks_per_mix"]["p50"].as_f64().unwrap_or(0.0) as f32;
+        let drift = match (dec.first(), dec.last()) {
+            (Some(a), Some(b)) if songs > 1.0 => (b - a) / (songs - 1.0),
+            _ => 0.0,
+        };
+        Tempo { at, drift }
+    })
+}
+
+/// Log density of a jump `r` (next/prev - 1), linear between bin centres, flat past the ends.
+fn density(r: f32) -> f32 {
+    let at = &prior().at;
+    let Some(i) = at.iter().position(|p| p.0 >= r) else { return at.last().map_or(0.0, |p| p.1) };
+    if i == 0 {
+        return at[0].1;
+    }
+    let ((x0, y0), (x1, y1)) = (at[i - 1], at[i]);
+    y0 + (y1 - y0) * (r - x0) / (x1 - x0)
+}
+
+/// The tempo term: the log-likelihood of the jump to `b` after `a` (half or double time folded, the set's drift
+/// expected), against that of a jump at the beat-mix limit, so a known tempo past it scores below an unknown.
+pub fn tempo_fit(a: f32, b: f32) -> f32 {
+    let r = [1.0, 2.0, 0.5].into_iter().map(|k| b * k / a - 1.0).min_by(|x, y| x.abs().total_cmp(&y.abs()));
+    let edge = super::BEAT_GAP as f32;
+    let base = density(edge).min(density(-edge));
+    r.map_or(0.0, |r| density(r - prior().drift) - base)
+}
+
 /// How `c` follows a song of tempo `bpm` and key `key`, `step` songs into the set, `gap` songs after its
 /// artist was last heard.
 pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, gap: Option<usize>) -> [f32; F] {
     // A tempo or key not known earns nothing: a blind pick must not score as a fitting one.
-    let (t, stretch) = if bpm > 0.0 && c.bpm > 0.0 {
-        {
-            let (fit, stretch, _) = tempo(bpm, c.bpm);
-            (fit, stretch)
-        }
-    } else {
-        (0.0, 0.0)
-    };
+    let known = bpm > 0.0 && c.bpm > 0.0;
+    let t = if known { tempo_fit(bpm, c.bpm) } else { 0.0 };
+    let stretch = if known { tempo(bpm, c.bpm).1 } else { 0.0 };
+    // Key: same, a fifth (Camelot +-1) or relative mix best; a smaller term than tempo.
     let k = if key.is_some() && c.key.is_some() { key_move(key, c.key).1 } else { 0.0 };
     // The arc: a block rises a little each song, then eases off a step; the step wanted, in folded bpm.
     let want = if step % BLOCK == BLOCK - 1 { -4.0 } else { 1.5 };
@@ -289,8 +344,7 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
     let f = first(at);
     let mut parts: Vec<(f32, &str)> = l.weights.iter().zip(f).zip(NAMES).map(|((w, x), n)| (w * x, n)).collect();
     parts.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
-    let why: Vec<String> =
-        parts.iter().filter(|p| p.0.abs() >= 0.05).take(4).map(|p| format!("{} {:+.2}", p.1, p.0)).collect();
+    let why: Vec<String> = parts.iter().filter(|p| p.0 != 0.0).map(|p| format!("{} {:+.2}", p.1, p.0)).collect();
     let c = &cands[at];
     let said = |b: f32, k: Option<Key>| {
         let b = if b > 0.0 { format!("{b:.0} bpm") } else { "bpm not known".into() };
@@ -380,6 +434,70 @@ mod tests {
         assert_eq!((f[1], f[2], f[8]), (0.0, 0.0, 0.0));
         let f = features(1.0, 0.0, None, &c(0, 120.0, "Am", "x"), 1, None);
         assert_eq!((f[1], f[2]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_far_tempo_loses_to_a_near_one_whatever_the_scene() {
+        // The phone's pick: 97.8 then 128.2 (31%), first on the radio and of the scene, over a near tempo.
+        let mut sc = Scenes::default();
+        sc.add("berdemata", ["san esena".to_string()]);
+        let n = Now { bpm: 97.8, key: Key::parse("Am"), artists: vec!["berdemata".into()], ..now() };
+        let cands = [c(0, 128.2, "Am", "san esena"), c(5, 101.0, "C#", "other")];
+        let (at, why) = pick(&Learner::default(), &sc, &n, &cands).unwrap();
+        assert_eq!(at, 1, "{why}");
+        assert!(tempo_fit(64.0, 128.0) > tempo_fit(100.0, 104.0), "double time is a mix");
+        assert!(tempo_fit(100.0, 131.0) < tempo_fit(100.0, 107.0) && tempo_fit(100.0, 107.0) < 0.0);
+    }
+
+    #[test]
+    fn picks_from_a_radio_sized_pool_jump_like_real_dj_sets() {
+        // Fresh pools of 25 at mixed tempos, keys and scenes, as TIDAL's radios offer, a 300-song walk.
+        let mut seed = 0x2545_f491_u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as f32 / (1u64 << 31) as f32
+        };
+        let keys = ["Am", "Em", "Bm", "Dm", "C", "G", "F#m", "Bb", "Gm", "E"];
+        let mut sc = Scenes::default();
+        for r in 0..30 {
+            sc.add(&format!("a{}", r % 8), (0..6).map(|j| format!("a{}", (r * 3 + j * 5) % 40)));
+        }
+        let mut n = Now { bpm: 100.0, key: Key::parse("Am"), artists: vec!["a0".into()], played: 0, ..now() };
+        let (mut near, mut far, picks) = (0, 0, 300);
+        for _ in 0..picks {
+            let pool: Vec<Cand> = (0..25)
+                .map(|i| Cand {
+                    bpm: 70.0 + rnd() * 105.0,
+                    key: Key::parse(keys[(rnd() * 10.0) as usize % 10]),
+                    artist: format!("a{}", (rnd() * 40.0) as usize),
+                    at: i,
+                    of: 25,
+                    credit: rnd() * 0.5,
+                    ..Default::default()
+                })
+                .collect();
+            let (at, why) = pick(&Learner::default(), &sc, &n, &pool).unwrap();
+            let s = &pool[at];
+            let r = (tempo(n.bpm, s.bpm).1 / 100.0).abs();
+            near += usize::from(r < 0.06);
+            far += usize::from(r > 0.10);
+            if n.played < 3 {
+                eprintln!("{why}");
+            }
+            let mut artists = n.artists.clone();
+            artists.push(s.artist.clone());
+            n = Now {
+                bpm: s.bpm,
+                key: s.key,
+                artists,
+                played: n.played + 1,
+                seed: n.seed.clone(),
+                ..Default::default()
+            };
+        }
+        let (near, far) = (near as f32 / picks as f32, far as f32 / picks as f32);
+        eprintln!("under 6%: {near:.3}, over 10%: {far:.3}");
+        assert!(near >= 0.85 && far <= 0.05, "under 6% {near}, over 10% {far}");
     }
 
     #[test]
@@ -505,8 +623,8 @@ mod tests {
         sc.add("z", ["w".into(), "v".into()]);
         sc.add("w", ["z".into(), "v".into()]);
         assert!(sc.fit("tamta", "x") > sc.fit("tamta", "z") + 0.3);
-        // z matches the tempo and key exactly and comes first on the radio; x is a few bpm off.
-        let cands = [c(0, 104.0, "Dm", "z"), c(1, 108.0, "Am", "x")];
+        // z matches the tempo and key exactly and comes first on the radio; x is two bpm off, a jump real sets make.
+        let cands = [c(0, 104.0, "Dm", "z"), c(1, 106.0, "Am", "x")];
         let (at, why) = pick(&Learner::default(), &sc, &now(), &cands).unwrap();
         assert_eq!(at, 1, "{why}");
         assert!(why.contains("style"), "{why}");
