@@ -4,7 +4,8 @@
 
 use std::sync::Mutex;
 
-use super::{Aura, PhraseKind};
+use super::compose::{Layer, Move};
+use super::{Aura, PhraseKind, capture, fx};
 
 /// The in-song move families Flow may play, besides doing nothing and a remix moment (see [`super::remix`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,10 +22,36 @@ pub enum Family {
     Breakdown,
     /// All but the voice out on a chorus's first 4 bars, for the room to sing.
     Singalong,
+    /// Only the drums for 4 bars, the rest back on the one.
+    Solo,
+    /// Layer families, played as a remix moment of only that kind (see [`Family::wants`]): a filter ridden
+    /// through a build or break, a riser or loop shrink into a drop, an echo or wash thrown on a phrase end, a
+    /// tease of another song, a tempo or key lift, a scratch over a break, an echo or stutter on a sung line.
+    Ride,
+    Riser,
+    Accent,
+    Tease,
+    Lift,
+    Scratch,
+    VocalEcho,
 }
 
-pub const FAMILIES: [Family; 6] =
-    [Family::Extend, Family::Repeat, Family::Skip, Family::Rewind, Family::Breakdown, Family::Singalong];
+pub const FAMILIES: [Family; 15] = [
+    Family::Extend,
+    Family::Repeat,
+    Family::Skip,
+    Family::Rewind,
+    Family::Breakdown,
+    Family::Singalong,
+    Family::Solo,
+    Family::Ride,
+    Family::Riser,
+    Family::Accent,
+    Family::Tease,
+    Family::Lift,
+    Family::Scratch,
+    Family::VocalEcho,
+];
 
 impl Family {
     pub fn name(self) -> &'static str {
@@ -35,7 +62,49 @@ impl Family {
             Self::Rewind => "rewind",
             Self::Breakdown => "breakdown",
             Self::Singalong => "singalong",
+            Self::Solo => "solo",
+            Self::Ride => "ride",
+            Self::Riser => "riser",
+            Self::Accent => "accent",
+            Self::Tease => "tease",
+            Self::Lift => "lift",
+            Self::Scratch => "scratch",
+            Self::VocalEcho => "vocal_echo",
         }
+    }
+
+    /// A stem moment: some stems out for 4 bars.
+    pub fn stems(self) -> bool {
+        matches!(self, Self::Breakdown | Self::Singalong | Self::Solo)
+    }
+
+    /// The stems kept in a stem moment (0 drums, 1 bass, 2 other, 3 vocals).
+    pub fn kept(self) -> &'static [usize] {
+        match self {
+            Self::Singalong => &[3],
+            Self::Solo => &[0],
+            _ => &[2, 3],
+        }
+    }
+
+    /// For a layer family, the layers a remix moment of it may hold.
+    pub fn wants(self) -> Option<fn(&Layer) -> bool> {
+        fn fx(l: &Layer, f: &[fx::Family]) -> bool {
+            matches!(l.mv, Move::Fx(m) if f.contains(&m.info().family))
+        }
+        let w: fn(&Layer) -> bool = match self {
+            Self::Ride => |l| fx(l, &[fx::Family::Swirl]),
+            Self::Riser => {
+                |l| fx(l, &[fx::Family::Noise, fx::Family::Pitch, fx::Family::Stutter]) || matches!(l.mv, Move::Loop(_))
+            }
+            Self::Accent => |l| fx(l, &[fx::Family::Delay, fx::Family::Wash]) && !l.words,
+            Self::Tease => |l| matches!(l.mv, Move::Sample { how: capture::Use::Tease | capture::Use::Callback, .. }),
+            Self::Lift => |l| matches!(l.mv, Move::Bend { .. }),
+            Self::Scratch => |l| matches!(l.mv, Move::Act(_, super::Act::Scratch(_))),
+            Self::VocalEcho => |l| fx(l, &[fx::Family::Delay, fx::Family::Stutter]) && l.words,
+            _ => return None,
+        };
+        Some(w)
     }
 
     fn index(self) -> usize {
@@ -50,7 +119,7 @@ impl Family {
 
 /// The remix moment's features (see [`super::remix::features`]) then the voice in the bar, stems, and how well
 /// an edit's landing matches what it leaves (0 for none).
-pub const NX: usize = super::remix::NF + 3;
+pub const NX: usize = super::remix::NF + 4;
 const NAMES: [&str; NX] = [
     "bias",
     "peak_section",
@@ -63,9 +132,10 @@ const NAMES: [&str; NX] = [
     "vocal",
     "stems",
     "seam",
+    "critic",
 ];
 /// Shared starting weights: rare (the bias), never near a mix or under the listener's hands, a bad seam costs.
-const PRIOR: [f32; NX] = [-8.0, 0.8, -0.3, 0.4, 0.8, 1.6, 0.6, -4.0, 0.0, 0.0, -3.0];
+const PRIOR: [f32; NX] = [-8.0, 0.8, -0.3, 0.4, 0.8, 1.6, 0.6, -4.0, 0.0, 0.0, -3.0, 1.5];
 const RATE: f32 = 0.1;
 
 /// The genre's log-odds for each family over the shared prior (in-song.md's per-genre table).
@@ -93,6 +163,26 @@ pub fn genre_odds(genre: Option<&str>, f: Family) -> f32 {
         Family::Singalong if greek => 2.5,
         Family::Singalong if pop || open => 1.0,
         Family::Singalong => -2.5,
+        Family::Solo if open || piano || sound => 0.5,
+        Family::Solo => -1.0,
+        Family::Ride if hypnotic || piano => 1.5,
+        Family::Ride if greek || pop => -1.0,
+        Family::Ride => 0.5,
+        Family::Riser if open => 1.0,
+        Family::Riser if greek || pop || hypnotic => -1.5,
+        Family::Riser => 0.0,
+        Family::Accent if greek || pop => -1.0,
+        Family::Accent => 0.5,
+        Family::Tease if open => 1.0,
+        Family::Tease => -1.0,
+        Family::Lift if greek || pop => 0.0,
+        Family::Lift => -1.5,
+        Family::Scratch if open => 1.5,
+        Family::Scratch if sound => 0.0,
+        Family::Scratch => -3.0,
+        Family::VocalEcho if open || sound => 1.0,
+        Family::VocalEcho if greek || pop => -0.5,
+        Family::VocalEcho => 0.0,
     }
 }
 
@@ -154,31 +244,41 @@ pub fn edit(f: Family, a: &Aura, downs: &[f64], at: f64, out_at: Option<f64>) ->
     Some(Edit { at: secs(x), to: secs(to), bars: x - to, seam: (energy(x) - energy(to)).abs() })
 }
 
-/// Whether a stem moment fits the phrase starting at `at`: a breakdown in a full groove, a sing-along on a sung
-/// chorus; both need stems.
-pub fn stem_fits(f: Family, a: &Aura, at: f64) -> bool {
-    let phrase = a.phrases.iter().rev().find(|p| p.start <= at + a.bar * 0.25);
+/// Whether a stem or layer moment fits the phrase starting at `at`: a breakdown or a drums-only bridge in a full
+/// groove, a sing-along on a sung chorus (these need stems); a ride in a build, break or verse, a riser with a
+/// drop 4 to 8 bars on, a scratch over a break, a vocal echo or lift where singing is.
+pub fn fits(f: Family, a: &Aura, at: f64) -> bool {
+    use PhraseKind::*;
+    let kind = a.phrases.iter().rev().find(|p| p.start <= at + a.bar * 0.25).map(|p| p.kind);
     let bar = a.bars.get(((at - a.first) / a.bar).max(0.0) as usize);
     let (energy, vocal) = bar.map_or((0.0, 0.0), |b| (b.energy, b.vocal));
-    a.stems
-        && match f {
-            Family::Breakdown => {
-                phrase.is_some_and(|p| matches!(p.kind, PhraseKind::Chorus | PhraseKind::Drop | PhraseKind::Verse))
-                    && energy > 0.5
-            }
-            Family::Singalong => phrase.is_some_and(|p| p.kind == PhraseKind::Chorus) && vocal > 0.5,
-            _ => false,
-        }
+    let is = |k: &[PhraseKind]| kind.is_some_and(|x| k.contains(&x));
+    let drop_in = a.phrases.iter().find(|p| p.start > at + a.bar * 0.5).filter(|p| peak(p.kind));
+    let soon = drop_in.is_some_and(|p| (4.0..=8.5).contains(&((p.start - at) / a.bar)));
+    match f {
+        Family::Breakdown | Family::Solo => a.stems && is(&[Chorus, Drop, Verse]) && energy > 0.5,
+        Family::Singalong => a.stems && is(&[Chorus]) && vocal > 0.5,
+        Family::Ride => is(&[Build, Breakdown, Verse, Intro]),
+        Family::Riser => soon,
+        Family::Accent => !is(&[Intro]),
+        Family::Tease => is(&[Breakdown, Outro, Chorus]),
+        Family::Lift => is(&[Chorus]) && vocal > 0.3,
+        Family::Scratch => is(&[Breakdown, Intro, Build]) || energy < 0.4,
+        Family::VocalEcho => vocal > 0.5,
+        _ => false,
+    }
 }
 
-/// The moment's features for `f`, from the remix moment's `base`.
-pub fn features(base: &[f32; super::remix::NF], a: &Aura, at: f64, seam: f32) -> [f32; NX] {
+/// The moment's features for `f`, from the remix moment's `base`; `critic` is the critic's say on an edit's seam
+/// over the moment heard played straight, 0 when it has none.
+pub fn features(base: &[f32; super::remix::NF], a: &Aura, at: f64, seam: f32, critic: f32) -> [f32; NX] {
     let mut x = [0.0; NX];
     x[..super::remix::NF].copy_from_slice(base);
     let bar = a.bars.get(((at - a.first) / a.bar).max(0.0) as usize);
     x[super::remix::NF] = bar.map_or(0.0, |b| b.vocal);
     x[super::remix::NF + 1] = f32::from(u8::from(a.stems));
     x[super::remix::NF + 2] = seam;
+    x[super::remix::NF + 3] = critic;
     x
 }
 
@@ -195,7 +295,12 @@ pub struct Run {
     pub begun: bool,
     pub last: f64,
     pub x: [f32; NX],
+    /// When a rewind's spinback began.
+    pub spun: Option<std::time::Instant>,
 }
+
+/// Seconds a rewind spins back before the drop plays again.
+pub const SPIN: f32 = 0.6;
 
 #[derive(Clone, Debug)]
 struct Learner {
@@ -245,6 +350,22 @@ pub fn choose(offered: &[(Family, [f32; NX])], genre: Option<&str>, seed: &mut u
         }
     }
     None
+}
+
+/// The drawn move's features as finally heard (with the critic's say), so the judging learns from them.
+pub fn heard(x: &[f32; NX]) {
+    if let Ok(mut l) = learner().lock()
+        && let Some(p) = l.pending.as_mut()
+    {
+        p.1 = *x;
+    }
+}
+
+/// Forgets the move drawn, unjudged: its program could not be made.
+pub fn forget() {
+    if let Ok(mut l) = learner().lock() {
+        l.pending = None;
+    }
 }
 
 /// How the move went: played out, or called off by the listener's hands, a seek or a mix.
@@ -315,14 +436,16 @@ mod tests {
 
     #[test]
     fn moves_are_rare_and_follow_the_genre() {
-        let x = [1.0, 1.0, 0.0, 0.8, 0.8, 1.5, 1.5, 0.0, 0.8, 1.0, 0.0];
+        let x = [1.0, 1.0, 0.0, 0.8, 0.8, 1.5, 1.5, 0.0, 0.8, 1.0, 0.0, 0.0];
         let p = chance(&PRIOR, &x, 0.0);
         assert!(p > 0.001 && p < 0.1, "{p}");
-        let near = [1.0, 1.0, 0.0, 0.8, 0.8, 1.5, 1.5, 1.0, 0.8, 1.0, 0.0];
+        let near = [1.0, 1.0, 0.0, 0.8, 0.8, 1.5, 1.5, 1.0, 0.8, 1.0, 0.0, 0.0];
         assert!(chance(&PRIOR, &near, 0.0) < p / 20.0);
         assert!(genre_odds(Some("Dancehall"), Family::Rewind) > genre_odds(Some("Techno"), Family::Rewind));
         assert!(genre_odds(Some("Greek laiko"), Family::Singalong) > genre_odds(Some("Techno"), Family::Singalong));
         let (a, _) = song(&[(0.0, PhraseKind::Chorus)]);
-        assert!(stem_fits(Family::Singalong, &a, 0.0) && !stem_fits(Family::Extend, &a, 0.0));
+        assert!(fits(Family::Singalong, &a, 0.0) && !fits(Family::Extend, &a, 0.0));
+        assert!(genre_odds(Some("Hip Hop"), Family::Scratch) > genre_odds(Some("Greek"), Family::Scratch));
+        assert!(FAMILIES.iter().all(|f| f.edits() || f.stems() || f.wants().is_some()));
     }
 }

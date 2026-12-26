@@ -1395,7 +1395,8 @@ fn own_words(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
 
 /// A short program over the song playing on its own, from `at` seconds (a downbeat): no base mix, only
 /// layers on its deck, composed and scored as a transition's are. None when nothing scores above playing on.
-pub fn remix(a: &Aura, at: f64, known: &Known, seed: u64) -> Option<Plan> {
+/// `want`, when given, is the only kind of layer the moment may hold (an in-song move's family).
+pub fn remix(a: &Aura, at: f64, known: &Known, seed: u64, want: Option<fn(&compose::Layer) -> bool>) -> Option<Plan> {
     let mut seed = seed;
     let ctx = Ctx { last: None, at: None, lyric: &[], known };
     let pair = Pair::of(&ctx);
@@ -1448,7 +1449,8 @@ pub fn remix(a: &Aura, at: f64, known: &Known, seed: u64) -> Option<Plan> {
         .into_iter()
         .find(|(s, p)| {
             let n = p.layers.iter().flatten().count();
-            *s > base_score && n > 0 && n <= most && compose::fits(p)
+            let kind = want.is_none_or(|w| p.layers.iter().flatten().all(w));
+            *s > base_score && n > 0 && n <= most && kind && compose::fits(p)
         })
         .map(|(_, p)| p)
 }
