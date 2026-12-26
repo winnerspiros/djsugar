@@ -446,7 +446,7 @@ def decode(cfg):
     ncell = len(edges) - 1
 
     # refs: every song x stem, placed by the stem's own map or the song's union map
-    refs, src, LFS = {}, {}, {}
+    refs, src, LFS, ENVS = {}, {}, {}, {}
     for slug, d in smap.items():
         for k in mix:
             segs = d.get(k) or d["_any"]
@@ -455,7 +455,9 @@ def decode(cfg):
             if not path:
                 continue
             y = load(path)
-            refs[(slug, k)] = bandpow(render_ref(y, segs, n))[:, :nfr]
+            yr = render_ref(y, segs, n)
+            refs[(slug, k)] = bandpow(yr)[:, :nfr]
+            ENVS[(slug, k)] = D2.fine_env(yr)
             LFS[(slug, k)] = D2.lfspec(y)
 
     def active(slug, t):
@@ -566,6 +568,30 @@ def decode(cfg):
             LFP[(s, k)] = P
             LFE[k] += P * 10 ** (g / 10)
     LFR = {k: np.maximum(LFM[k] - LFE[k], 0) for k in mix}
+    MENV = {k: D2.fine_env(mix[k][:n]) for k in mix}
+
+    def deck_gain(s, k):
+        """Fine-frame broadband gain of song s's stem k through its fitted deck (coarse cells, interpolated)."""
+        g = np.nan_to_num(J[s][6][k], nan=-120.0)[:, cell_of]
+        r = refs[(s, k)]
+        gl = (r * 10 ** (g / 10)).sum(0) / np.maximum(r.sum(0), 1e-12)
+        return np.interp(np.arange(len(MENV[k])) * D2.FHOP / HOP, np.arange(len(gl)), gl)
+
+    def deck_fine_level(s):
+        """dB of the mix over the fitted model for deck s at fine frames (NaN where it is quiet or minor)."""
+        num = den = oth = 0.0
+        for k in J[s][0]:
+            if (s, k) not in ENVS:
+                continue
+            o = sum(ENVS[(x, k)] * deck_gain(x, k) for x in J if x != s and (x, k) in ENVS and k in J[x][0])
+            mine = ENVS[(s, k)] * deck_gain(s, k)
+            num = num + np.maximum(MENV[k] - o, 0)
+            den = den + mine
+            oth = oth + o
+        if np.isscalar(den):
+            return np.full(1, np.nan)
+        ok = (den > np.percentile(den[den > 0], 20) if (den > 0).any() else den > 0) & (den > 0.25 * oth)
+        return np.where(ok, db(num + 1e-12) - db(den + 1e-12), np.nan)
     acts = []
     missing = []
     diag = {"jumps_rejected_jitter": 0, "jumps_kept": 0}
@@ -623,9 +649,13 @@ def decode(cfg):
                     j += 1
                 if j > i and abs(run[j] - run[i]) >= 4.0 and conf_of(c_in + i, c_in + j) >= 0.15:
                     curve = [(tc[c_in + q], float(10 ** ((run[q] - ref_lvl) / 20))) for q in range(i, j + 1)]
+                    # v3: a hand on the fader leaves the level there (2+ beats); a gate, scratch or stop does not
+                    after = run[j:j + 5]
+                    held = np.isfinite(after).sum() >= 4 and np.nanmax(np.abs(after - run[j])) < 3.0
+                    fconf = conf_of(c_in + i, c_in + j) * min(1.0, abs(run[j] - run[i]) / 9.0) * (1.0 if held else 0.4)
                     emit(tc[c_in + i], deck, "fader", "control:[ChannelN],volume",
                          {"from_db": round(float(run[i] - ref_lvl), 1), "to_db": round(float(run[j] - ref_lvl), 1)},
-                         conf_of(c_in + i, c_in + j), ("volume",), curve=curve,
+                         fconf, ("volume",), curve=curve,
                          beats=round((tc[c_in + j] - tc[c_in + i]) / grid.per, 1))
                     i = j
                 i += 1
@@ -689,64 +719,55 @@ def decode(cfg):
                     while j + 1 < ncell and (m[j + 1] or (j + 2 < ncell and m[j + 2]) or (j + 3 < ncell and m[j + 3])):
                         j += 1
                     if j - c >= 3:
-                        emit(tc[c], deck, "stem_mute", "control:[ChannelN_StemK],mute", {"stem": k, "until": round(t0 + tc[j], 2)},
-                             0.4 if src[(s, k)] == "song-map" else 0.6, ("mute",))
+                        dep = -float(np.nanmedian(rel[c:j + 1]))
+                        mc = (0.6 if src[(s, k)] == "song-map" else 1.0) * min(1.0, dep / 40) * min(1.0, (j - c) / 12)
+                        emit(tc[c], deck, "stem_mute", "control:[ChannelN_StemK],mute", {"stem": k, "until": round(t0 + tc[j], 2),
+                             "depth_db": round(dep, 1)}, mc, ("mute",))
                     c = j + 1
                 else:
                     c += 1
-        # gater vs crossfader cuts: the deck's level frame by frame (all its stems together, least squares against
-        # its own placed stems with the other songs' explanation taken out)
-        num = np.zeros(nfr)
-        den = np.zeros(nfr)
-        for k in ks:
-            if (s, k) not in LFP:
-                continue
-            P = np.sqrt(LFP[(s, k)])
-            mine = LFP[(s, k)] * 10 ** (np.nan_to_num(gainmod[k], nan=-120.0)[:, cell_of][band_of_lf] / 10)
-            Mo = np.sqrt(np.maximum(LFM[k] - np.maximum(LFE[k] - mine, 0), 0))  # the mix minus the other songs
-            num += (Mo * P).sum(0)
-            den += (P * P).sum(0)
-        lvl = np.where(den > np.percentile(den[den > 0], 20) if (den > 0).any() else den > 0,
-                       20 * np.log10(np.maximum(num, 1e-9) / np.sqrt(np.maximum(den, 1e-18)) + 1e-9), np.nan)
+        # gater vs crossfader cuts: the deck's level against its fitted model at 6 ms (an FFT frame is longer than
+        # a 1/4-beat gate's half period), the other songs' placed envelopes taken out
+        lvl = deck_fine_level(s)
         DECKLVL[s] = lvl
-        bfr = grid.per * FPS
+        bfr = grid.per * D2.FFPS
         done_until = -1
-        for c in range(0, ncell - 4, 2):
-            a_, b_ = fe[c], fe[min(c + 4, ncell)]
-            if b_ > nfr or a_ < done_until:
+        step = int(bfr)
+        for a_ in range(0, len(lvl) - 2 * step, step // 2):
+            b_ = a_ + 2 * step
+            if a_ < done_until:
                 continue
             x = lvl[a_:b_]
             if np.isnan(x).mean() > 0.2:
                 continue
             x = np.nan_to_num(x - np.nanmedian(x), nan=0.0)
-            best = (0.0, None)
-            for div in (2, 4, 8, 16):
-                per = bfr / div
-                if per < 2.5:
-                    continue
-                ph = np.exp(-2j * np.pi * np.arange(b_ - a_) / per)
-                amp = 2 * abs((x * ph).mean())
-                if amp > best[0]:
-                    best = (amp, div)
-            if best[0] > 5.0 and np.percentile(x, 90) - np.percentile(x, 10) > 10:
-                # how long it lasts: extend 1-beat steps while the same division stays strong
-                e_ = b_
-                while e_ + int(bfr) <= nfr:
-                    y = np.nan_to_num(lvl[e_:e_ + int(bfr)] - np.nanmedian(lvl[e_:e_ + int(bfr)]), nan=0.0)
-                    ph = np.exp(-2j * np.pi * np.arange(len(y)) / (bfr / best[1]))
-                    if 2 * abs((y * ph).mean()) < 4.0:
-                        break
-                    e_ += int(bfr)
-                emit(a_ / FPS, deck, "gate", "effect:Gate/Length", {"div": f"1/{best[1]}", "beats_param": 1 / best[1],
-                     "depth_db": round(best[0], 1), "until": round(t0 + e_ / FPS, 2)},
-                     min(0.9, best[0] / 12), ("Length", "meta"), beats=round((e_ - a_) / bfr, 1))
-                done_until = e_
-        for (ca, cb, ncut, periodic) in D2.cuts(lvl, int(bfr)):
-            if periodic or any(x["type"] == "gate" and x["deck"] == deck and
-                               abs(x["t_mix"] - (t0 + ca / FPS)) < 2 * grid.per for x in acts):
+            amp, div = D2.gate_mod(x, bfr)
+            if amp < cfg.get("gate_amp_db", 6.0):
                 continue
-            emit(ca / FPS, deck, "crossfader", "control:[Master],crossfader", {"cuts": ncut, "kind": "cut",
-                 "until": round(t0 + cb / FPS, 2)}, 0.45, ("crossfader",), beats=round((cb - ca) / bfr, 2))
+            e_ = b_
+            while e_ + step <= len(lvl):
+                y = np.nan_to_num(lvl[e_:e_ + step] - np.nanmedian(lvl[e_:e_ + step]), nan=0.0)
+                if D2.gate_mod(y, bfr, (div,))[0] < 0.4 * amp:
+                    break
+                e_ += step
+            prev = next((x for x in reversed(acts) if x["type"] == "gate" and x["deck"] == deck), None)
+            if prev and prev["value"]["until"] >= t0 + a_ / D2.FFPS - grid.per:  # the same gate going on
+                prev["value"]["until"] = round(t0 + e_ / D2.FFPS, 2)
+                done_until = e_
+                continue
+            emit(a_ / D2.FFPS, deck, "gate", "effect:Gate/Length", {"div": f"1/{div}", "beats_param": 1 / div,
+                 "depth_db": round(amp, 1), "until": round(t0 + e_ / D2.FFPS, 2)},
+                 float(np.clip(amp / 20, 0.05, 0.95)), ("Length", "meta"), beats=round((e_ - a_) / bfr, 1))
+            done_until = e_
+        for (ca, cb, ncut, periodic, depth) in D2.cuts(lvl, int(bfr), cfg.get("cut_depth_db", 12.0)):
+            if periodic or any(x["type"] == "gate" and x["deck"] == deck and
+                               t0 + ca / D2.FFPS < x["value"]["until"] + grid.per and
+                               x["t_mix"] - grid.per < t0 + cb / D2.FFPS for x in acts):
+                continue
+            emit(ca / D2.FFPS, deck, "crossfader", "control:[Master],crossfader", {"cuts": ncut, "kind": "cut",
+                 "until": round(t0 + cb / D2.FFPS, 2), "depth_db": round(depth, 1)},
+                 float(np.clip(depth / 40 + 0.1 * min(ncut, 4), 0.05, 0.95)), ("crossfader",),
+                 beats=round((cb - ca) / bfr, 2))
     # jumps, loops, rolls, rate and key from the time maps (per song: the stems of one deck jump together)
     JL = []
     seen_rate = set()
@@ -962,6 +983,10 @@ def decode(cfg):
         res = RES[k]
         expl = EXPL[k].sum(0)
         hot = (db(res) - np.percentile(db(mm), 95) > -12) & (db(res) - db(expl + 1e-12) > 6)
+        # v3: or the stem's spectrum stops looking like the placed songs (a scratch or a stop keeps the level)
+        sim = (D2._norm(LFM[k]) * D2._norm(LFE[k])).sum(0)
+        loud = db(mm) > np.percentile(db(mm), 95) - 20
+        hot |= loud & (sim < np.median(sim[loud]) - cfg.get("mismatch_drop", 0.25)) if loud.any() else False
         c = 0
         while c < nfr:
             if hot[c]:
@@ -985,7 +1010,7 @@ def decode(cfg):
             emit(h["t"], "sampler", "sample", "control:[SamplerN],cue_gotoandplay",
                  {"name": h["name"], "file": os.path.relpath(h["path"], cfg.get("repo", "/")) if cfg.get("repo")
                   else os.path.basename(h["path"]), "gain_db": h["gain_db"], "seconds": h["seconds"],
-                  "dj_one_shot": h["dj_one_shot"], "runner_up_score": h["second"]},
+                  "dj_one_shot": h["dj_one_shot"], "runner_up_score": h["second"], "explained": h["explained"]},
                  float(np.clip((h["score"] - 0.5) * 2, 0.1, 0.95)), ("cue_gotoandplay",), score=h["score"])
             for bu in bursts:
                 if bu["explained_by"] is None and bu["a"] < h["frame"] + h["seconds"] * FPS and h["frame"] < bu["b"]:
@@ -1039,8 +1064,13 @@ def decode(cfg):
                 break
     # brakes and backspins: where a deck stops, the last moments rate-tracked past the map's end
     for sl in smap:
-        for sg in smap[sl]["_any"]:
-            end = sg[1] + sg[2]
+        ends = [sg[1] + sg[2] for sg in smap[sl]["_any"]]
+        if sl in J:  # and where the deck falls silent inside its map (a stop the layer decoder kept playing)
+            F = np.nan_to_num(J[sl][1], nan=-120.0)
+            hi = np.nanpercentile(J[sl][1], 80) if np.isfinite(J[sl][1]).any() else 0.0
+            ends += [edges[c + 1] for c in range(2, ncell - 4) if F[c - 2:c + 1].min() > hi - 10 and
+                     F[c + 1:c + 5].max() < hi - 20]
+        for end in sorted(ends):
             if end > n_sec - 1.0:
                 continue
             k = max((k for k in mix if (sl, k) in LFP), default=None,
@@ -1063,61 +1093,61 @@ def decode(cfg):
                       "sim_gain": round(gain, 3)}, float(np.clip(gain * 5, 0.1, 0.9)), (kind,),
                      curve=[(fa / FPS + i / FPS, float(rate[i])) for i in range(0, len(rate), 2)])
     diag["rate_tracks"] = n_rate
-    # flanger / phaser: moving notches in a stem against its song, decided by engine renders of both
+    # flanger / phaser: v3 moving-notch profiles over frequency (phase free) in a stem against its song; the
+    # windows that stand out of the stem's own baseline are matched to engine renders of both (and dry)
     flph = []
+    W4 = int(4 * bfr)
     for sl, (ks, song_F, eqv, fv, qual, stem_rel, gainmod) in J.items():
         for k in ks:
             if (sl, k) not in LFP or k == "bass":
                 continue
             P = LFP[(sl, k)] * 10 ** (np.nan_to_num(gainmod[k], nan=-120.0)[:, cell_of][band_of_lf] / 10)
-            W4 = int(4 * bfr)
             vals = []
-            for fa in range(0, nfr - W4, W4 // 2):
+            for fa in range(0, nfr - W4, W4 // 4):
                 if P[:, fa:fa + W4].sum(0).min() <= 0 or LFE[k][:, fa:fa + W4].sum() <= 0:
                     continue
-                share = P[:, fa:fa + W4].sum() / max(LFE[k][:, fa:fa + W4].sum(), 1e-12)
-                if share < 0.7:
+                if P[:, fa:fa + W4].sum() / max(LFE[k][:, fa:fa + W4].sum(), 1e-12) < 0.7:
                     continue
-                vals.append((fa, D2.notchiness(LFM[k], LFE[k], fa, fa + W4)))
-            v = np.array([x[1] for x in vals if np.isfinite(x[1])])
-            if len(v) < 6:
+                pr = D2.mod_profile(LFM[k], LFE[k], fa, fa + W4)
+                if pr is not None:
+                    vals.append((fa, pr))
+            if len(vals) < 6:
                 continue
-            med, mad = np.median(v), np.median(np.abs(v - np.median(v))) + 1e-3
-            for fa, x in vals:
-                if np.isfinite(x) and x > med + 3 * mad and x > med + 1.0:
-                    flph.append((x - med, sl, k, fa, fa + W4, (x - med) / mad))
+            base = np.median(np.array([v for _, v in vals]), 0)
+            ex = np.array([float(np.mean(v - base)) for _, v in vals])
+            med, mad = np.median(ex), np.median(np.abs(ex - np.median(ex))) + 1e-3
+            for (fa, pr), x in zip(vals, ex):
+                if x > med + 3 * mad and x > cfg.get("mod_excess_db", 0.5):
+                    flph.append((x, sl, k, fa, fa + W4, pr, base))
     flph.sort(key=lambda z: -z[0])
     n_fl = 0
-    for _, sl, k, fa, fb, zz in flph[:cfg.get("max_flanger_renders", 60)]:
+    for x, sl, k, fa, fb, pr, base in flph[:cfg.get("max_flanger_renders", 60)]:
         if any(a_["type"] in ("flanger", "phaser") and a_["deck"] == sl and abs(a_["t_mix"] - (t0 + fa / FPS)) < 4 * grid.per
                for a_ in acts):
             continue
         n_fl += 1
-        obs = D2.notch_features(LFM[k], LFE[k], fa, fb)
-        res = {}
         y0 = stretch_render(fsim, cfg, smap[sl], sl, k, fa / FPS, fb / FPS, {}) if fsim else None
-        if y0 is not None:
-            dry_lf = D2.lfspec(y0)
-            res[("dry", 0.0)] = D2.notch_features(dry_lf, dry_lf, 0, dry_lf.shape[1])
-            for typ, amt in (("flanger", 0.6), ("flanger", 1.0), ("phaser", 0.6), ("phaser", 1.0)):
-                y = stretch_render(fsim, cfg, smap[sl], sl, k, fa / FPS, fb / FPS, {typ: amt})
-                if y is None:
-                    continue
-                Lr = D2.lfspec(y)
-                m_ = min(Lr.shape[1], dry_lf.shape[1])
-                res[(typ, amt)] = D2.notch_features(Lr[:, :m_], dry_lf[:, :m_], 0, m_)
-        if not res:
+        if y0 is None:
             continue
-        dist = {kk: float(np.sum(np.abs(np.array(f_) - np.array(obs)) / np.array([1.0, 1.0, 0.5])))
-                for kk, f_ in res.items()}
+        dry_lf = D2.lfspec(y0)
+        dist = {"dry": float(np.mean(np.abs(pr - base)))}
+        for typ in ("flanger", "phaser"):
+            y = stretch_render(fsim, cfg, smap[sl], sl, k, fa / FPS, fb / FPS, {typ: 0.9})
+            if y is None:
+                continue
+            Lr = D2.lfspec(y)
+            m_ = min(Lr.shape[1], dry_lf.shape[1])
+            ren = D2.mod_profile(Lr[:, :m_], dry_lf[:, :m_], 0, m_)
+            if ren is not None:
+                dist[typ] = float(np.mean(np.abs(pr - np.sqrt(base ** 2 + ren ** 2))))
         best = min(dist, key=dist.get)
-        dd = dist.get(("dry", 0.0), 99)
-        if best[0] == "dry" or dd - dist[best] < 0.5:
+        if best == "dry":
             continue
-        emit(fa / FPS, sl, best[0], f"effect:{best[0].capitalize()}/Depth", {"stem": k, "meta": best[1],
-             "features": [round(float(x), 2) for x in obs], "until": round(t0 + fb / FPS, 2), "z": round(float(zz), 1)},
-             float(np.clip((dd - dist[best]) / 3, 0.1, 0.9)), ("meta",),
-             candidates={f"{a_}:{b_}": round(v, 2) for (a_, b_), v in dist.items()})
+        other = min(v for kk, v in dist.items() if kk != best)
+        conf = float(np.clip((dist["dry"] - dist[best]) / max(dist["dry"], 1e-6) + (other - dist[best]) / 2, 0.05, 0.95))
+        emit(fa / FPS, sl, best, f"effect:{best.capitalize()}/Depth", {"stem": k, "meta": 0.9,
+             "excess_db": round(float(x), 2), "until": round(t0 + fb / FPS, 2)}, conf, ("meta",),
+             candidates={kk: round(v, 2) for kk, v in dist.items()})
     diag["flanger_phaser_renders"] = n_fl
     # crossfader swaps: two decks moving opposite ways at once by 6+ dB each, within a beat: one hand, one control
     fad = [a_ for a_ in acts if a_["type"] == "fader"]
@@ -1149,6 +1179,10 @@ def decode(cfg):
              0.15, (), note="no sample, scratch or brake match")
     # per-stem share of mix energy the fitted actions explain
     meta_expl = {k: round(float(1 - RES[k].sum() / max(MP[k][:, :nfr].sum(), 1e-9)), 3) for k in mix}
+    # per-type confidence floors from the synthetic sweep (sweep.py), never tuned on a real set
+    th = json.load(open(cfg["thresholds"])) if cfg.get("thresholds") else {}
+    diag["dropped_below_threshold"] = sum(1 for a in acts if a["confidence"] < th.get(a["type"], 0.0))
+    acts[:] = [a for a in acts if a["confidence"] >= th.get(a["type"], 0.0)]
     acts.sort(key=lambda a: a["t_mix"])
     return acts, missing, {"grid_bpm": round(60 / grid.per, 2), "seconds": n_sec, "capabilities": caps.source,
                            "templates": T.get("source"), "cells": ncell, "explained_after_fit": meta_expl,
@@ -1173,10 +1207,16 @@ def stats(acts, seconds):
 
 
 # ---------------------------------------------------------------- synthetic ground truth (engine-rendered)
-def synth(flow_sim, stemdir, out, seed=7, sample_dirs=()):
+ONLY_CV = {"eq": {"eq_low", "eq_mid", "eq_high"}, "filter_sweep": {"filter"}, "echo": {"echo", "echo_time", "echo_feedback"},
+           "reverb": {"reverb", "reverb_decay"}, "gate": {"gate", "gate_beats"}, "flanger": {"flanger"}, "phaser": {"phaser"}}
+BASE_GT = ("fader", "loop", "loop_roll", "hotcue_jump")
+
+
+def synth(flow_sim, stemdir, out, seed=7, sample_dirs=(), only=None):
     """60 s, 3 songs as stem layers on decks, known actions rendered by DJ Sugar's engine (flow_sim score): fader,
     EQ, filter, loops, rolls, jumps, stem mutes, gate, flanger / phaser, echo (time, feedback) / reverb (decay),
-    scratch, brake / backspin, crossfader cuts and sampler one-shots."""
+    scratch, brake / backspin, crossfader cuts and sampler one-shots. `only` (env ACT_ONLY): an isolated probe,
+    that action type alone over the fades, loops and jumps."""
     rng = np.random.default_rng(seed)
     os.makedirs(out, exist_ok=True)
     songs = sorted(d for d in os.listdir(stemdir) if os.path.isdir(os.path.join(stemdir, d)))
@@ -1269,7 +1309,7 @@ def synth(flow_sim, stemdir, out, seed=7, sample_dirs=()):
             else:
                 events.append({"type": "backspin", "t": bt, "seconds": 1.0})
                 gt.append({"type": "backspin", "t": bt, "deck": s})
-        mute = {1: ("drums", a + 40 * bp), 2: ("vocals", a + 32 * bp)}.get(si)
+        mute = {1: ("drums", a + 40 * bp), 2: ("vocals", a + 32 * bp)}.get(si) if only in (None, "stem_mute") else None
         if mute and mute[0] not in have[s]:
             mute = (have[s][0], mute[1])
         for k in have[s]:
@@ -1314,6 +1354,14 @@ def synth(flow_sim, stemdir, out, seed=7, sample_dirs=()):
             samples.append({"file": os.path.abspath(f), "t": float(tb * bp), "gain": 0.7, "seconds": 2.0})
             gt.append({"type": "sample", "t": float(tb * bp), "deck": "sampler",
                        "name": os.path.splitext(os.path.basename(f))[0]})
+    if only:
+        keep = {"gain"} | ONLY_CV.get(only, set())
+        for lay in layers:
+            lay["curves"] = {k: v for k, v in lay["curves"].items() if k in keep}
+            lay["events"] = [e for e in lay["events"] if e["type"] == only]
+        xf = xf if only == "crossfader" else [[0.0, 1.0]]
+        samples = samples if only == "sample" else []
+        gt = [g for g in gt if g["type"] in BASE_GT + (only,) or (only == "eq" and g["type"] == "eq_kill")]
     sc = {"rate": 44100, "seconds": dur, "layers": layers, "crossfader": xf, "samples": samples}
     json.dump(sc, open(os.path.join(out, "score_gt.json"), "w"), indent=1)
     json.dump({"layers": dec_layers}, open(os.path.join(out, "score_decoder_input.json"), "w"), indent=1)
@@ -1333,8 +1381,9 @@ def synth(flow_sim, stemdir, out, seed=7, sample_dirs=()):
 
 
 def evaluate(gt_path, det_path, tol_beats=2.0):
-    gt = json.load(open(gt_path))
-    det = json.load(open(det_path))["actions"]
+    """Paths, or the loaded gt dict and action list."""
+    gt = json.load(open(gt_path)) if isinstance(gt_path, str) else gt_path
+    det = json.load(open(det_path))["actions"] if isinstance(det_path, str) else det_path
     bp = 60 / gt["bpm"]
     types = sorted({g["type"] for g in gt["actions"]} | {d["type"] for d in det if d["type"] not in
                                                           ("play/load", "unexplained_burst", "rate", "key")})
@@ -1489,7 +1538,8 @@ if __name__ == "__main__":
     if cmd == "templates":
         measure_templates(sys.argv[2], sys.argv[3], sys.argv[4])
     elif cmd == "synth":
-        synth(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 7, sys.argv[6:])
+        synth(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 7, sys.argv[6:],
+              os.environ.get("ACT_ONLY"))
     elif cmd == "decode":
         cfg = json.load(open(sys.argv[2]))
         acts, missing, meta = decode(cfg)

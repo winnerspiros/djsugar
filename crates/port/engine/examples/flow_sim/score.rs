@@ -428,7 +428,7 @@ fn seat(score: &Score, tracks: &[Arc<Track>]) -> Result<(Vec<Rig>, Vec<Seat>), S
         r.put(&quick_effect_group(s.deck), "enabled", used(&[4]));
         let unit = effect_unit_group(s.deck);
         r.put(&unit, "mix", 1.0);
-        r.put(&unit, &format!("group_{ch}_enable"), used(&[5, 6, 7, 8, 9]));
+        r.put(&unit, &format!("group_{ch}_enable"), used(&SENDS.map(|(_, c, _)| c)));
         for (slot, curve, effect) in SENDS {
             let kind = djsugar_engine::AVAILABLE_EFFECTS.iter().position(|e| *e == effect).ok_or("no such effect")?;
             let used = !l.curves[curve].0.is_empty();
@@ -502,7 +502,7 @@ fn steer(r: &Rig, s: &mut Seat, l: &Layer, duration: f64, from: f64, t: f64) {
                     r.put(&group, "parameter1", d.clamp(0.0, 1.0));
                 }
             }
-            7 => {
+            8 => {
                 if let Some(b) = own(GATE_BEATS) {
                     r.put(&group, "beats", b.clamp(1.0 / 16.0, 1.0));
                 }
@@ -687,5 +687,11 @@ mod tests {
         assert!(one(r#""events": [{"type": "scratch", "rate": [[1, 1]]}]"#).is_err());
         assert!(one(r#""events": [{"type": "brake"}]"#).is_err());
         assert!(one(r#""xfader": "up""#).is_err());
+    }
+
+    #[test]
+    fn every_send_rides_its_own_curve() {
+        let names: Vec<&str> = SENDS.iter().map(|&(_, c, _)| CURVES[c].0).collect();
+        assert_eq!(names, ["echo", "reverb", "gate", "flanger", "phaser"]);
     }
 }

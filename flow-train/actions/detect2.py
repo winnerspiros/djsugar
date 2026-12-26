@@ -1,4 +1,4 @@
-"""Action decoder v2 detectors (used by act.py decode).
+"""Action decoder v2/v3 detectors (used by act.py decode).
 
 Everything works on a log-frequency power spectrogram (24 bins an octave, 100 Hz - 10 kHz, the same hop as act.py):
 - place(): a song stem's spectrogram laid into mix time by its segments.
@@ -8,8 +8,10 @@ Everything works on a log-frequency power spectrogram (24 bins an octave, 100 Hz
   one smooth decay (reverb, with its dB/s).
 - sample_bank() / match_samples(): one-shots (DJ Sugar's built-in pads and the common DJ ones) found in the
   residual by sliding normalised cross-correlation over the whole window.
-- notchiness(): how much a stem's spectrum has moving notches relative to its song (flanger / phaser candidates).
-- cuts(): fast whole-deck level cuts (crossfader / transformer) told apart from a beat-locked gate.
+- mod_profile(): how much a stem's fine spectral shape moves against its song, per half octave (flanger /
+  phaser, free of the LFO's phase).
+- fine_env() / gate_mod() / cuts(): a deck's 6 ms level, beat-locked gating, fast whole-deck level cuts
+  (crossfader / transformer) told apart from a beat-locked gate.
 - offset_support(): onset-envelope match of a stem for a song offset (jump jitter check).
 """
 import glob
@@ -26,6 +28,8 @@ BPO = 24
 FMIN, FMAX = 100.0, 10000.0
 NLF = int(BPO * math.log2(FMAX / FMIN))
 LF_HZ = FMIN * 2 ** (np.arange(NLF) / BPO)
+FHOP = 128  # fine envelope hop (gate / crossfader cuts)
+FFPS = SR / FHOP
 
 
 def _weights():
@@ -213,6 +217,9 @@ EXTRA_ONE_SHOTS = ("airhorn", "horn", "siren", "rewind", "gun", "9mm", "ak47", "
                    "another-one", "bombaclat", "vocal", "tag", "yeah", "hey")
 
 
+DRUM_PADS = ("kick", "snare", "clap", "hat_", "rim", "tom", "crash", "808")
+
+
 def sample_bank(dirs, max_s=2.0, load=None):
     bank = []
     for d in dirs:
@@ -233,6 +240,8 @@ def sample_bank(dirs, max_s=2.0, load=None):
                 continue
             L = L[:, on[0]:on[-1] + 1]
             name = os.path.splitext(os.path.basename(p))[0]
+            if any(w in name.lower() for w in DRUM_PADS):
+                continue  # a lone drum hit can't be told from the songs' own drums in the residual
             bank.append({"name": name, "path": p, "L": L,
                          "dj_one_shot": any(k in name.lower() for k in EXTRA_ONE_SHOTS)})
     return bank
@@ -299,69 +308,68 @@ def match_samples(RES, bank, threshold=0.6, margin=0.02, min_gap_s=0.25, rise_db
         seg = RES[:, i:i + L]
         K = s["L"][:, :seg.shape[1]]
         g = float((seg * K).sum() / ((K ** 2).sum() + 1e-20))
+        # how much of the residual over the sample's span it explains (magnitudes, least-squares gain)
+        am, km = np.sqrt(seg), np.sqrt(K)
+        ev = 1 - float(((am - (am * km).sum() / ((km ** 2).sum() + 1e-20) * km) ** 2).sum() / ((am ** 2).sum() + 1e-20))
         hits.append({"frame": int(i), "t": i / FPS, "name": s["name"], "score": round(float(best[i]), 3),
                      "second": round(float(second[i]), 3), "gain_db": round(10 * math.log10(max(g, 1e-12)), 1),
-                     "seconds": round(L / FPS, 2), "path": s["path"], "dj_one_shot": s["dj_one_shot"]})
+                     "seconds": round(L / FPS, 2), "path": s["path"], "dj_one_shot": s["dj_one_shot"],
+                     "explained": round(ev, 3)})
         taken[max(0, i - L):i + L] = True
     return sorted(hits, key=lambda h: h["t"])
 
 
-# ---------------------------------------------------------------- flanger / phaser candidates
-def notchiness(Lmix, Lexp, a, b):
-    """Spectral notch movement of the mix against its explanation over frames a..b, in dB: the spread of the
-    log ratio along frequency after a 1-octave smoothing, averaged over frames where the song is loud."""
-    M, E = Lmix[:, a:b], Lexp[:, a:b]
-    ok = E > E.max(0, keepdims=True) * 1e-3
-    D = 10 * np.log10((M + 1e-10) / (E + 1e-10))
-    D = np.where(ok, D, np.nan)
-    k = np.ones(BPO) / BPO
-    out = []
-    for t in range(D.shape[1]):
-        d = D[:, t]
-        g = np.isfinite(d)
-        if g.sum() < BPO * 2:
-            continue
-        dd = np.interp(np.arange(len(d)), np.where(g)[0], d[g])
-        sm = np.convolve(dd, k, mode="same")
-        out.append(np.std((dd - sm)[g][BPO:-BPO]) if g.sum() > 3 * BPO else np.nan)
-    out = np.array(out)
-    return float(np.nanmean(out)) if len(out) and np.isfinite(out).any() else np.nan
+# ---------------------------------------------------------------- flanger / phaser
+MOD_EDGES = FMIN * 2 ** np.arange(0, 7.5, 0.5)  # half-octave bands for mod_profile
 
 
-def notch_features(Lmix, Lexp, a, b):
-    """(notch depth dB, notch movement dB, high/low notch density ratio) of the mix against its explanation:
-    a flanger's comb gets denser with frequency, a phaser keeps a few broad notches."""
+def mod_profile(Lmix, Lexp, a, b):
+    """Per half-octave band, how much the fine spectral shape of the mix against its explanation moves over time
+    (dB, std over frames of the 1-octave-detrended log ratio). Independent of the LFO's phase."""
     M, E = Lmix[:, a:b], Lexp[:, a:b]
     ok = E > E.max(0, keepdims=True) * 1e-3
     D = np.where(ok, 10 * np.log10((M + 1e-10) / (E + 1e-10)), np.nan)
     k = np.ones(BPO) / BPO
-    depth, dens_lo, dens_hi, Rs = [], [], [], []
-    lo_band = (LF_HZ >= 300) & (LF_HZ < 1200)
-    hi_band = (LF_HZ >= 2500) & (LF_HZ < 10000)
+    R = []
     for t in range(D.shape[1]):
         d = D[:, t]
         g = np.isfinite(d)
         if g.sum() < 3 * BPO:
             continue
         dd = np.interp(np.arange(len(d)), np.where(g)[0], d[g])
-        r = dd - np.convolve(dd, k, mode="same")
-        Rs.append(r)
-        depth.append(np.std(r[BPO:-BPO]))
-        mins = (r[1:-1] < r[:-2]) & (r[1:-1] < r[2:]) & (r[1:-1] < -1.5)
-        mins = np.r_[False, mins, False]
-        dens_lo.append(mins[lo_band].sum() / 2.0)
-        dens_hi.append(mins[hi_band].sum() / 2.0)
-    if not Rs:
-        return (0.0, 0.0, 1.0)
-    Rs = np.array(Rs)
-    move = float(np.mean(np.std(Rs, 0)[BPO:-BPO]))
-    ratio = float((np.mean(dens_hi) + 0.5) / (np.mean(dens_lo) + 0.5))
-    return (float(np.mean(depth)), move, ratio)
+        R.append(np.where(g, dd - np.convolve(dd, k, mode="same"), np.nan))
+    if len(R) < 4:
+        return None
+    sd = np.nanstd(np.array(R), 0)
+    band = np.searchsorted(MOD_EDGES, LF_HZ) - 1
+    return np.array([np.nanmean(sd[band == i]) if (band == i).any() else 0.0 for i in range(len(MOD_EDGES) - 1)])
 
 
 # ---------------------------------------------------------------- crossfader cuts vs gate
+def fine_env(y, win=256):
+    """Power envelope at FHOP (mean square over `win` samples, centred)."""
+    c = np.concatenate([np.zeros(1), np.cumsum(np.asarray(y, np.float64) ** 2)])
+    i = np.arange(0, len(y), FHOP)
+    a, b = np.clip(i - win // 2, 0, len(y)), np.clip(i + win // 2, 0, len(y))
+    return ((c[b] - c[a]) / np.maximum(b - a, 1)).astype(np.float32)
+
+
+def gate_mod(x, beat_frames, divs=(2, 4, 8, 16)):
+    """(amplitude dB, division) of the strongest beat-locked square-ish modulation of a level trace."""
+    best = (0.0, None)
+    for div in divs:
+        per = beat_frames / div
+        if per < 4:
+            continue
+        ph = np.exp(-2j * np.pi * np.arange(len(x)) / per)
+        amp = 2 * abs((x * ph).mean())
+        if amp > best[0]:
+            best = (amp, div)
+    return best
+
+
 def cuts(level_db, beat_frames, depth=15.0):
-    """Fast drops and returns of a whole deck's level (frames). Returns [(start, end, n_cuts, periodic)]."""
+    """Fast drops and returns of a whole deck's level (frames). Returns [(start, end, n_cuts, periodic, depth)]."""
     x = np.asarray(level_db, float)
     ref = np.nanpercentile(x, 80) if np.isfinite(x).any() else 0
     low = x < ref - depth
@@ -376,9 +384,10 @@ def cuts(level_db, beat_frames, depth=15.0):
             iv = np.diff(edges[i:j + 1])
             periodic = bool(len(iv) >= 2 and np.std(iv) < 0.12 * np.mean(iv))
             # each cut must be sharp: within 2 frames from open to shut
-            sharp = np.mean([x[max(0, e - 2)] - x[e] > depth * 0.8 for e in edges[i:j + 1]])
+            sharp = np.mean([x[max(0, e - 3)] - x[e] > depth * 0.8 for e in edges[i:j + 1]])
             if sharp >= 0.6:
-                out.append((int(edges[i]), int(edges[j] + beat_frames // 4), j - i + 1, periodic))
+                dd = float(np.nanmedian([ref - np.nanmin(x[e:e + 4]) for e in edges[i:j + 1]]))
+                out.append((int(edges[i]), int(edges[j] + beat_frames // 4), j - i + 1, periodic, dd))
         i = j + 1
     return out
 
