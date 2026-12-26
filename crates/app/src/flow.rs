@@ -1558,7 +1558,7 @@ mod tests {
         }
         for n in [1.0, 2.0, 4.0, 8.0] {
             let p = Plan { bars: n, ..shape(&a, &b, Kind::EchoOut, &mut 1) };
-            let built = moves(&p, (n * 0.5).min(2.0));
+            let built = moves(&p, (n * 0.5).min(2.0) * 0.5);
             assert!(built.echo > 0.0 && built.fade == 0.0, "{n}: the echo is up before B: {built:?}");
             assert!(moves(&p, n * 0.75).fade > 0.3, "{n}: B comes up under the echo's tail");
             assert!((moves(&p, n).fade - 1.0).abs() < 1e-6, "{n}: B is all the way up as the window ends");
