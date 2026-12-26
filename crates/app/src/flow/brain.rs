@@ -549,9 +549,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         }
         s.0 += IMITATE_SHARE * super::imitate::prior(a, b, &s.1);
     }
-    let (lean, last) = super::seamplan::memory()
-        .lock()
-        .map_or(([0.0; 8], None), |m| (super::seamplan::Shape::ALL.map(|x| m.lean(x)), m.last));
+    let (lean, last) = super::seamplan::memory().lock().map_or(([0.0; 8], None), |m| {
+        (super::seamplan::Shape::ALL.map(|x| m.lean(x)), m.last.filter(|_| ctx.last.is_some()))
+    });
     for s in scored.iter_mut() {
         let sh = super::seamplan::Shape::of(&s.1);
         s.0 += SHAPE_SHARE * lean[super::seamplan::Shape::ALL.iter().position(|&x| x == sh).unwrap_or(0)];
@@ -956,7 +956,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
         out.extend(lyric_plan(a, b, l, seed).map(|p| (p, l.conf)));
     }
     // Real seams nearest the pair warped onto its swap points, and their mutations into each shape.
-    if downbeat.is_none() && !unheard(a, b) {
+    if downbeat.is_none() && a.grid && b.grid && !unheard(a, b) {
         let base = shape(a, b, Kind::LongBlend, seed);
         let mut own = *seed ^ 0x5EA3_9A11;
         for (p, _, words) in super::seamplan::plans(a, b, &base, &swaps, &mut own) {
