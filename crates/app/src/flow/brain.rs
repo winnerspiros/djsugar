@@ -1395,15 +1395,23 @@ fn own_words(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
 
 /// A short program over the song playing on its own, from `at` seconds (a downbeat): no base mix, only
 /// layers on its deck, composed and scored as a transition's are. None when nothing scores above playing on.
-/// `want`, when given, is the only kind of layer the moment may hold (an in-song move's family).
-pub fn remix(a: &Aura, at: f64, known: &Known, seed: u64, want: Option<fn(&compose::Layer) -> bool>) -> Option<Plan> {
+/// `want` limits its layers to one kind (an in-song move's), `bars` sets its length (a riser's, to a drop).
+pub fn remix(
+    a: &Aura,
+    at: f64,
+    known: &Known,
+    seed: u64,
+    want: Option<fn(&compose::Layer) -> bool>,
+    bars: Option<f64>,
+) -> Option<Plan> {
     let mut seed = seed;
     let ctx = Ctx { last: None, at: None, lyric: &[], known };
     let pair = Pair::of(&ctx);
     let br = brain().lock().ok()?;
     let w = br.sample(&mut seed);
     let mut base = shape(a, a, Kind::LongBlend, &mut seed);
-    let bars = super::remix::bars(&mut seed);
+    let drawn = super::remix::bars(&mut seed);
+    let bars = bars.unwrap_or(drawn);
     base = Plan {
         out_at: at,
         in_at: at,

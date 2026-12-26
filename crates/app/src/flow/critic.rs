@@ -288,6 +288,53 @@ pub fn edit(h: &Heard, a: &Aura, at: f64, to: f64) -> Option<f32> {
     Some(score(h, h, a, a, &jump)? - score(h, h, a, a, &straight)?)
 }
 
+/// The critic's say on a stem moment of song `a` (only `kept` stems heard from `at` for `bars`), mixed from the
+/// stems by their gains over a clip around it, over the same clip played whole.
+pub fn stem_moment(
+    h: &Heard,
+    audio: &djsugar_engine::Audio,
+    a: &Aura,
+    at: f64,
+    bars: f64,
+    kept: &[usize],
+) -> Option<f32> {
+    let stems = audio.stems()?;
+    let (rate, len) = (f64::from(audio.sample_rate), audio.len());
+    let end = at + bars * a.bar;
+    let mid = (at + end) / 2.0;
+    let names: Vec<String> = stems.info.iter().map(|s| s.name.clone()).collect();
+    let index = |n: &str, i: usize| names.iter().position(|m| m == n).unwrap_or(i);
+    let mut only = [0.0; djsugar_engine::stems::MAX_STEMS];
+    for (i, n) in ["drums", "bass", "other", "vocals"].iter().enumerate() {
+        if kept.contains(&i)
+            && let Some(g) = only.get_mut(index(n, i))
+        {
+            *g = 1.0;
+        }
+    }
+    let all = [1.0; djsugar_engine::stems::MAX_STEMS];
+    // Starts on a hop, so the padded frames below line up with the song's own.
+    let first = ((mid - CLIP / 2.0 - 1.0).max(0.0) * SR / HOP as f64).floor() as usize;
+    let count = ((CLIP + 2.0) * SR) as usize;
+    if stems.decoded() < (((first * HOP) as f64 + count as f64) / SR * rate) as usize {
+        return None;
+    }
+    let x: Vec<f32> = (0..count)
+        .map(|i| {
+            let t = (first * HOP + i) as f64 / SR;
+            let j = ((t * rate) as usize).min(len.saturating_sub(1));
+            let g = if (at..end).contains(&t) { &only } else { &all };
+            let f = stems.mix(j, g, || audio.frame(j));
+            (f[0] + f[1]) * 0.5
+        })
+        .collect();
+    let mut heard = Heard::read(&x);
+    heard.mel.splice(0..0, std::iter::repeat_n([0.0; MELS], first));
+    heard.fine.splice(0..0, std::iter::repeat_n([0.0; 4], first * HOP / FINE_HOP));
+    let straight = super::edit_plan(a, mid - a.bar / 2.0, mid - a.bar / 2.0);
+    Some(score(&heard, &heard, a, a, &straight)? - score(h, h, a, a, &straight)?)
+}
+
 /// Adds the critic's say to the best few of `scored` (sorted best first) while time allows, then sorts again.
 pub fn rerank<T>(heard: [&Heard; 2], a: &Aura, b: &Aura, scored: &mut [(f32, Plan, T)]) {
     if heard.iter().any(|h| h.mel.is_empty()) {

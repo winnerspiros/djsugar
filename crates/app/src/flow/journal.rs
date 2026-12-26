@@ -87,6 +87,15 @@ pub fn perform(family: &str, song: &str, bars: i64, x: &[f32], good: Option<bool
     );
 }
 
+/// An in-song move drawn but not playable (nothing of its kind could be had): kept for training, unjudged.
+pub fn unavailable(family: &str, song: &str, x: &[f32]) {
+    let x: Vec<f32> = x.iter().map(|v| (v * 100.0).round() / 100.0).collect();
+    write(
+        serde_json::json!({"e": "perform", "t": now(), "f": family, "a": tag(song), "x": x, "unavailable": true})
+            .to_string(),
+    );
+}
+
 /// Appends a line to today's file off the caller's thread, then keeps the journal under [`LIMIT`].
 fn write(line: String) {
     if cfg!(test) {

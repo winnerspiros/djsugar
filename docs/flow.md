@@ -108,8 +108,13 @@ chance the moves leave. `flow::perform` offers only the moves the phrase allows:
   hypnotic styles.
 
 A rewind spins the song back (the engine's spinback, 0.6 s) and plays the drop again from its start. The critic
-hears a drawn edit's seam against the same moment played straight (`critic::edit`) and turns down a bad one;
-its say is a learned feature. A seek back or ahead during a move calls it off. The video follows: layer moves
+hears a drawn edit's seam (`critic::edit`), or the stem mix a stem moment makes, summed from the stems by their
+gains over a clip around it (`critic::stem_moment`), against the same clip played straight, on a worker of its
+own; a move not heard by its phrase line is let go, a bad one turned down, and its say is a learned feature.
+A riser's program is as long as the bars to the drop and its layers end on the drop's downbeat. A lift is
+scored by whether the lifted key still mixes (Camelot) with the next song's, and one that clashes is not played.
+A tease cuts samples of the next song ahead, once a load, and takes its sample from the next deck; with none to
+be had it is journaled as unavailable and costs the move nothing. A seek back or ahead during a move calls it off. The video follows: layer moves
 show their looks, a spinback stops the picture with the sound, a stem moment thins it.
 
 Each family's chance is a logistic score over the moment (section, bar energy and voice, room, minutes since
