@@ -184,6 +184,9 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
     let started = std::time::Instant::now();
     let dt = STEP as f64 / f64::from(rate);
     let mut queued = false;
+    // A mix's timed start, and where both decks were the step after B first moved: how far B's point played from
+    // A's is logged once a second step gives both speeds.
+    let mut timed: Option<(crate::flow::timing::Start, Option<[f64; 2]>)> = None;
     while t < total {
         s.tick();
         // The rest are queued once the first plays, as a user queues songs while one plays: queued while it
@@ -257,6 +260,7 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
                 v["bar_frames"] = json!(run.bar);
                 v["pos"] = json!((0..DECKS).map(|d| pos(&s, d)).collect::<Vec<_>>());
                 line(&mut plans, &v);
+                timed = s.flow_start_at.map(|st| (st, None));
             }
             (None, Some(id)) => {
                 running = None;
@@ -264,6 +268,29 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
                 line(&mut plans, &v);
             }
             _ => {}
+        }
+        if let Some((st, was)) = timed {
+            let now = [pos(&s, st.from), pos(&s, st.to)];
+            match was {
+                None if now[1] > st.at + 1e-4 => timed = Some((st, Some(now))),
+                Some(w) => {
+                    let speed = [0, 1].map(|k| ((now[k] - w[k]) / dt).max(1e-3));
+                    let err = (w[1] - st.at) / speed[1] - (w[0] - st.lead) / speed[0];
+                    line(
+                        &mut plans,
+                        &json!({"event": "timed", "t": t, "lead": st.lead, "at": st.at, "a": w[0],
+                        "b": w[1], "speed": speed, "err_ms": err * 1000.0}),
+                    );
+                    eprintln!(
+                        "flow_set: B's point {:.3} s played {:+.1} ms from A's {:.3} s",
+                        st.at,
+                        err * 1e3,
+                        st.lead
+                    );
+                    timed = None;
+                }
+                None => {}
+            }
         }
         let playing: Vec<bool> = (0..DECKS).map(|d| s.telemetry.decks[d].playing).collect();
         let mixer = s.control.as_ref().map(Control::mixer);

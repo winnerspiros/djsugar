@@ -42,6 +42,9 @@ pub enum Command {
     Unload(usize),
     Play(usize, bool),
     Seek(usize, f64),
+    /// Starts deck `.0` from `.3` frames of its own on the very sample deck `.1` plays `.2` frames of its own: the
+    /// engine times it to the sample, however late the ask comes or wherever it falls in a buffer.
+    StartWith(usize, usize, f64, f64),
     Rate(usize, f64),
     /// How far the tempo faders reach either way, the screen's and a controller's (0.16 is ±16%).
     RateRange(f64),

@@ -772,6 +772,14 @@ impl Bridge {
             }
             Command::Play(d, on) => self.deck(d, "play", f64::from(u8::from(on))),
             Command::Seek(d, frames) => self.seek_to(d, frames),
+            Command::StartWith(d, with, lead_at, at) => {
+                // The seconds first, the deck last: the engine reads them once it sees the deck.
+                let (r, lr) =
+                    (self.rate[d].max(1.0), self.rate.get(with).map_or(self.rate[d].max(1.0), |r| r.max(1.0)));
+                self.deck(d, "start_at", at / r);
+                self.deck(d, "start_with_at", lead_at / lr);
+                self.deck(d, "start_with", (with + 1) as f64);
+            }
             Command::Rate(d, r) => {
                 let range = self.get(&deck_group(d), "rateRange").max(0.01);
                 self.deck(d, "rate", (r / range).clamp(-1.0, 1.0));

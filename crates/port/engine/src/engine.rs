@@ -319,6 +319,9 @@ struct Deck {
     /// Whether play was on last buffer: starting and stopping are instant,
     /// other speed changes ramp.
     was_playing: bool,
+    /// A timed start asked for (see `start_with`): the other deck, the seconds of its track this deck starts on, and
+    /// the seconds of this deck's own it starts from.
+    armed: Option<(usize, f64, f64)>,
     /// Vinyl stop: how much of the speed it was paused at the deck still has, 1 down to 0; and that speed, and
     /// where the track was a buffer ago, so a jump away ends it.
     wind: f64,
@@ -717,6 +720,11 @@ impl Deck {
         let Some(track) = self.track.clone() else {
             return;
         };
+        // Read after the version, so the two seconds written before it are seen with it.
+        if self.c.start_with.version() != 0 && self.c.start_with.get() >= 1.0 {
+            let with = take_value(&self.c.start_with) as usize - 1;
+            self.armed = Some((with, self.c.start_with_at.get(), self.c.start_at.get()));
+        }
         // Seeks from the UI (e.g. clicking the overview) arrive as playposition changes.
         let p = self.c.playposition.get();
         if (p - self.last_written_position).abs() > 1e-9 {
@@ -2434,6 +2442,7 @@ impl Engine {
                 slice_held: None,
                 freeze: None,
                 was_playing: false,
+                armed: None,
                 wind: 0.0,
                 wind_speed: 0.0,
                 wind_at: 0.0,
@@ -3591,6 +3600,34 @@ impl Engine {
     /// With quantize on, or on a synced deck, a deck that jumps (hot cue, CUE, beat jump, a click on the overview) while the other deck plays lands on the same
     /// part of the beat, at most half a step from where it was going. PLAY on a paused deck starts where it was paused. Only a synced deck is lined up as it
     /// starts, and then just within the beat (half a beat at most), never by the quantize size: a start that moved by up to half a bar sounded like a jump.
+    fn start_armed(&mut self, moved: &mut [Move; NUM_DECKS], dt: f64) {
+        for i in 0..NUM_DECKS {
+            let Some((k, lead_at, at)) = self.decks[i].armed else { continue };
+            let lead =
+                (k != i).then(|| self.decks.get(k)).flatten().filter(|l| l.track.is_some() && l.c.play.get_bool());
+            // Output seconds until the other deck is at its point, at the speed it plays (past it: below 0).
+            let wait = lead.map_or(0.0, |l| {
+                let speed = if l.velocity.abs() > 0.01 { l.velocity } else { l.speed() };
+                (lead_at - l.seconds()) / speed.max(0.01)
+            });
+            let d = &mut self.decks[i];
+            if wait >= dt {
+                // Not this buffer: held where it is until then.
+                d.c.play.set_bool(false);
+                moved[i] = Move::None;
+                continue;
+            }
+            d.armed = None;
+            // Started `wait` before the point (or as far past it as the ask came late), so its own point plays on
+            // the very sample the other deck's does.
+            let from = at - wait * d.speed();
+            d.set_seconds(from.max(0.0));
+            d.c.play.set_bool(true);
+            // In phase by construction: not lined up again on the beat.
+            moved[i] = Move::None;
+        }
+    }
+
     fn land_in_phase(&mut self, moved: [Move; NUM_DECKS]) {
         for (i, moved) in moved.into_iter().enumerate() {
             let Some(other) = self.sync_target(i) else {
@@ -3995,6 +4032,7 @@ impl Engine {
                 let _ = self.returned.push(Returned::GridEdit { deck, track: track.clone(), edit, seconds });
             }
         }
+        self.start_armed(&mut moved, dt);
         self.land_in_phase(moved);
         self.start_gapless(frames);
         // The audio each deck's own joins on to, for this buffer.
@@ -5828,6 +5866,44 @@ mod tests {
         }
         assert!(loud > 0.1, "the master plays {loud}");
         assert!(worst < 1e-4, "post-fader outputs miss the master by {worst}");
+    }
+
+    #[test]
+    fn a_timed_start_plays_its_point_on_the_other_decks_sample() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, long_tone_track(60.0, "A", 20.0));
+        load(&mut input, 1, long_tone_track(440.0, "A", 20.0));
+        run(&mut engine, 0.05);
+        let c = |d: &str, k: &str| reg.get(d, k).unwrap();
+        let secs = |d: &str| c(d, "playposition").get() * 20.0;
+        // B 4% fast, as a matched window plays it.
+        c("[Channel2]", "rate").set(0.5);
+        c("[Channel1]", "play").set(1.0);
+        run(&mut engine, 0.5);
+        // A's point a buffer and a part of one ahead (not on a buffer's edge), and one asked for already past.
+        for (ahead, at) in [(0.0371, 3.0), (-0.0523, 9.0)] {
+            c("[Channel2]", "play").set(0.0);
+            run(&mut engine, 0.02);
+            let lead = secs("[Channel1]") + ahead;
+            c("[Channel2]", "start_at").set(at);
+            c("[Channel2]", "start_with_at").set(lead);
+            c("[Channel2]", "start_with").set(1.0);
+            // The UI's play comes on the next tick: held until the point.
+            c("[Channel2]", "play").set(1.0);
+            let mut buf = vec![0.0f32; 512 * 2];
+            for _ in 0..12 {
+                engine.process(&mut buf, 2);
+                let (a, b) = (secs("[Channel1]"), secs("[Channel2]"));
+                if a < lead {
+                    assert!(c("[Channel2]", "play").get() == 0.0, "B waits for A's point");
+                    continue;
+                }
+                // Where B is, its point played as many of its seconds back as A is past its own (at 1.04x).
+                let off = (b - at) / 1.04 - (a - lead);
+                assert!(off.abs() < 1.0 / SR * 2.0, "B {:.3} ms off A's point ({ahead})", off * 1e3);
+            }
+            assert!(c("[Channel2]", "play").get() == 1.0, "B plays");
+        }
     }
 
     #[test]

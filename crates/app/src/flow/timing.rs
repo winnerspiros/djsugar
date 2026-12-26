@@ -95,6 +95,39 @@ pub fn on_section_end(a: &Aura, end: f64) -> bool {
     a.phrases.iter().any(|p| p.start > 0.0 && (p.start - end).abs() <= near) || (a.length - end).abs() <= near
 }
 
+/// B's bar over A's, at the window's speeds, within this of 1: the two are tempo-matched and their beats may
+/// overlap in phase. Further apart (past the 8% beat-match gap they are left at their own tempos) none overlap.
+pub const MATCHED: f64 = 0.02;
+/// Bars past A's bar line a mix may start and still take that line: later, it waits for the next.
+const LINE_LATE: f64 = 0.25;
+/// Seconds before B's heard start a downbeat still counts as heard: an onset rises just before it is measured.
+const HEARD_EARLY: f64 = 0.05;
+/// Bars short of a downbeat a position still counts as on it (the grid's own rounding).
+const ON_LINE: f64 = 0.02;
+
+/// How a mix's start was timed: deck `to` from `at` seconds of its own as deck `from` plays `lead` of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Start {
+    pub to: usize,
+    pub from: usize,
+    pub lead: f64,
+    pub at: f64,
+}
+
+/// B's first downbeat at or after both its entry `in_at` and its heard start `heard` (s), as `index` (s to bars)
+/// and `time` (bars to s) count B's bars: the beat a cut or a swap across a tempo gap lands on A's bar line.
+pub fn heard_downbeat(in_at: f64, heard: f64, index: impl Fn(f64) -> f64, time: impl Fn(f64) -> f64) -> f64 {
+    let from = in_at.max(heard - HEARD_EARLY);
+    time((index(from) - ON_LINE).ceil())
+}
+
+/// A's bar line a mix begun at bar `now` (fractional, A's count) starts on: the one just passed if it is
+/// under [`LINE_LATE`] bars back (the engine starts B as far in), else the next; `time` gives its seconds.
+pub fn bar_line(now: f64, time: impl Fn(f64) -> f64) -> f64 {
+    let k = now.floor();
+    time(if now - k > LINE_LATE { k + 1.0 } else { k })
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -169,5 +202,20 @@ pub(crate) mod tests {
         assert!(on_section_end(&b, 150.5) && !on_section_end(&b, 140.0));
         assert_eq!(next_line(&b, 120.0), 150.0);
         assert_eq!(next_line(&a, 120.3), 120.3);
+    }
+
+    #[test]
+    fn a_cut_lands_b_first_heard_downbeat_on_a_bar_line() {
+        // B at 100 bpm (2.4 s bars from 0.3 s), its sound starting 4.0 s in; entry planned at its start.
+        let index = |t: f64| (t - 0.3) / 2.4;
+        let time = |i: f64| 0.3 + i * 2.4;
+        assert!((heard_downbeat(0.3, 4.0, index, time) - 5.1).abs() < 1e-9, "past the quiet intro");
+        assert!((heard_downbeat(5.1, 0.0, index, time) - 5.1).abs() < 1e-9, "an entry on a downbeat stays");
+        assert!((heard_downbeat(5.15, 0.0, index, time) - 7.5).abs() < 1e-9, "never a beat before the entry");
+        assert!((heard_downbeat(0.3, 5.12, index, time) - 5.1).abs() < 1e-9, "an onset just after the line");
+        // A at 128 bpm: 1.875 s bars from 0.
+        let a = |i: f64| i * 1.875;
+        assert!((bar_line(10.1, a) - 18.75).abs() < 1e-9, "just past a line: that line");
+        assert!((bar_line(10.6, a) - 20.625).abs() < 1e-9, "well past: the next");
     }
 }

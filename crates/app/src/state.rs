@@ -2214,6 +2214,8 @@ pub struct State {
     flow_entered: [(u64, f64); 2],
     /// When the mix under way started, so the engine's first word after it is not read as a takeover.
     flow_begun: Option<std::time::Instant>,
+    /// How the last mix's start was timed, for the listening harness.
+    pub(crate) flow_start_at: Option<crate::flow::timing::Start>,
     flow_remix_bar: i64,
     flow_perform: Option<crate::flow::perform::Run>,
     /// Flow's ride through the song playing alone: its lanes, and every control as it found them.
@@ -2627,6 +2629,7 @@ impl State {
             flow_seen: [0; 2],
             flow_entered: [(0, 0.0); 2],
             flow_begun: None,
+            flow_start_at: None,
             flow_remix_bar: i64::MIN,
             flow_perform: None,
             flow_ride: None,
@@ -4821,7 +4824,7 @@ impl State {
         // Bars of each song's own meter, as the plan counts them.
         let bar = |l: &Loaded, m: f64| l.grid.map_or(0.5 * f64::from(l.rate), |g| g.beat_frames(l.rate)) * m;
         let (ab, ob) = (bar(l, p.meter[0]), bar(o, p.meter[1]));
-        let start = p.in_at * f64::from(o.rate);
+        let mut start = p.in_at * f64::from(o.rate);
         // As many of the next song's own bars in as the first song has played of its own since its window began.
         let (bar_index, bar_time) = (crate::flow::bar_index, crate::flow::bar_time);
         let (ld, od) = (&self.decks[live].downs, &self.decks[to].downs);
@@ -4850,7 +4853,27 @@ impl State {
             p.out_at = bar_time(ld, bar_index(ld, now, ab / lr).floor(), ab / lr);
             into = (bar_index(ld, now, ab / lr) - bar_index(ld, p.out_at, ab / lr)).clamp(0.0, 1.0);
         }
-        let mut at = (bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64);
+        // Tempo-matched (within the beat-match gap), B's bar in A's seconds is A's: B comes in as many of its bars
+        // in as A is past its bar line, phase-locked from A's sample now. Further apart, no beats overlap in phase:
+        // B's first heard downbeat starts on A's bar line, whichever of its own bars that leaves it in.
+        let matched = (b_bar / (ab / lr).max(1e-3) - 1.0).abs() < crate::flow::timing::MATCHED;
+        let heard = o.sounding.0 as f64 / or;
+        let (mut at, lead) = if matched {
+            ((bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64), now)
+        } else {
+            let first = crate::flow::timing::heard_downbeat(
+                p.in_at,
+                heard,
+                |t| bar_index(od, t, ob / or),
+                |i| bar_time(od, i, ob / or),
+            );
+            let lead = crate::flow::timing::bar_line(bar_index(ld, now, ab / lr), |i| bar_time(ld, i, ab / lr));
+            // The window's first bar is that line on both: A's moves count from it, B's from its heard downbeat.
+            p.out_at = lead;
+            start = first * or;
+            into = 0.0;
+            ((first * or).min(o.frames as f64), lead)
+        };
         // Downbeats left from the song before would land past this one's end: its own entry point then.
         if at + p.bars * ob > o.frames as f64 {
             crate::log::note(&format!(
@@ -4859,6 +4882,9 @@ impl State {
                 p.in_at
             ));
             at = (p.in_at * or).min(o.frames as f64 * 0.5);
+            if !matched {
+                start = at;
+            }
         }
         crate::log::note(&format!(
             "flow: mix started, deck {live} -> {to}: {} over {:.0} bars, B from {:.0} s",
@@ -4866,11 +4892,16 @@ impl State {
             p.bars,
             at / or
         ));
-        self.flow_begun = Some(crate::clock::now());
+        // B held until A's line is no takeover: the engine's first word of it is counted from then.
+        let held = std::time::Duration::from_secs_f64((lead - now).clamp(0.0, 10.0));
+        self.flow_begun = Some(crate::clock::now() + held);
         self.flow_entered[to] = (self.decks[to].load_number, at / or);
-        self.send(Command::Seek(to, at));
-        self.telemetry.decks[to].position = at;
+        // At the window's tempo from its first sample, then started by the engine on A's sample, not this tick's.
         self.send(Command::KeyLock(to, true));
+        self.send(Command::Rate(to, self.own_rate(to) + p.rate[1]));
+        self.send(Command::StartWith(to, live, lead * lr, at));
+        self.telemetry.decks[to].position = at;
+        self.flow_start_at = Some(crate::flow::timing::Start { to, from: live, lead, at: at / or });
         self.flow = Some(crate::flow::Run {
             plan: p,
             from: live,

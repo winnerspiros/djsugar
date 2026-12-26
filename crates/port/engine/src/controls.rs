@@ -320,6 +320,12 @@ pub(crate) struct DeckControls {
     /// Set to N to move the beat grid N seconds later (negative: earlier),
     /// as a drag of the waveform does; the engine zeroes it.
     pub(crate) grid_move: ControlHandle,
+    /// A start timed to another deck: `start_with` (that deck's number, 1-based, the engine zeroes it) starts this
+    /// deck at `start_at` seconds of its own track on the very sample the other deck reaches `start_with_at`
+    /// seconds of its own, wherever that falls in a buffer and however late the ask came. Written last.
+    pub(crate) start_with: ControlHandle,
+    pub(crate) start_with_at: ControlHandle,
+    pub(crate) start_at: ControlHandle,
     pub(crate) eject: ControlHandle,
     pub(crate) beatsync: ControlHandle,
     /// beatlooproll_N_activate by size, plus beatlooproll_activate as size 0
@@ -673,6 +679,9 @@ impl DeckControls {
             cue_preview: reg.indicator(g, "cue_preview", 1.0),
             rate_ratio: reg.indicator(g, "rate_ratio", 4.0),
             grid_move: reg.create(g, "beats_translate_by", 0.0, -60.0, 60.0, Behavior::Free),
+            start_with: reg.create(g, "start_with", 0.0, 0.0, 16.0, Behavior::Free),
+            start_with_at: reg.create(g, "start_with_at", 0.0, 0.0, 36000.0, Behavior::Free),
+            start_at: reg.create(g, "start_at", 0.0, 0.0, 36000.0, Behavior::Free),
             eject: reg.push(g, "eject"),
             beatsync: reg.push(g, "beatsync"),
             rolls,
