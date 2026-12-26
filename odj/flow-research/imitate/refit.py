@@ -2,7 +2,7 @@
 
 Per seam it re-downloads the mix and both tracks, keeps the located start t0 and rate r, and fits per half-bar window
 and band  |mix|^2 ~ gA^2 |A(tau_A)|^2 + gB^2 |B(tau_B)|^2  by NNLS with both decks offered across the whole window
-(the margins included), so neither deck is forced on or off. Then, after Kim, Yang and Nam (DAFx 2022), each deck's
+(the margins included), so neither deck is forced on or off. Then, after Kim et al. (DAFx 2022), each deck's
 fader and 3-band EQ are read as monotone curves (A falls, B rises: isotonic regression weighted by the window's
 energy), and what the monotone curves cannot explain is kept as labels:
   ov        audible overlap in bars: A's last window within 20 dB of its peak minus B's first, from the monotone fader
