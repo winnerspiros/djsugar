@@ -602,9 +602,20 @@ pub(crate) fn save(
     let work = dir.with_file_name(name);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let written = (0..stems.count().min(MAX_STEMS)).try_for_each(|k| {
-        let ext = if keep.bitrate().is_some() { "opus" } else { "flac" };
-        write_stem(&work.join(format!("{}.{ext}", STEM_FILES[k])), audio, stems, k, keep, &keep_going)
+    let count = stems.count().min(MAX_STEMS);
+    let frames = stems.decoded().min(audio.len());
+    // The song's Opus budget shared over its stems by how hard each is to code; the total stays the same.
+    let rates = keep.bitrate().map(|bitrate| {
+        let at = |k: usize| {
+            (0..frames).map(move |i| stems.frame_at(i).map_or([0.0; 2], |f| stems.stem(f, k, audio.frame(i))))
+        };
+        let loads: Vec<_> = (0..count).map(|k| sugar_opus::StemLoad::measure(at(k), stems.sample_rate)).collect();
+        sugar_opus::share_bitrate(bitrate, &loads)
+    });
+    let written = (0..count).try_for_each(|k| {
+        let ext = if rates.is_some() { "opus" } else { "flac" };
+        let rate = rates.as_ref().map(|r| r[k]);
+        write_stem(&work.join(format!("{}.{ext}", STEM_FILES[k])), audio, stems, k, rate, &keep_going)
     });
     if let Err(e) = written {
         let _ = std::fs::remove_dir_all(&work);
@@ -624,7 +635,7 @@ fn write_stem(
     audio: &crate::track::Audio,
     stems: &Stems,
     k: usize,
-    keep: crate::separation::KeepAs,
+    bitrate: Option<u32>,
     keep_going: &impl Fn() -> bool,
 ) -> Result<(), String> {
     let err = |e: std::io::Error| format!("{}: {e}", file.display());
@@ -639,7 +650,7 @@ fn write_stem(
         }
     };
     let mut lr = [Vec::new(), Vec::new()];
-    match keep.bitrate() {
+    match bitrate {
         Some(bitrate) => {
             let out = std::io::BufWriter::new(File::create(file).map_err(err)?);
             let mut w = sugar_opus::OggOpusWriter::new(out, rate, bitrate).map_err(err)?;
