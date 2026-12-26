@@ -4302,6 +4302,10 @@ impl Engine {
                 && (keylock || semitones.abs() > 1e-3);
             // The deck was heard moving last buffer (not starting from a stop).
             let was_moving = d.velocity != 0.0 && from != 0.0;
+            // A track deck that played nothing last buffer starts at its gain and EQ: ramping from settings made while
+            // it was silent (a gain set with play) made its first block loud or quiet.
+            let at_rest = d.velocity == 0.0 && d.scratch.is_none() && d.c.live_input.get() == 0.0 && d.audio.is_some();
+            let pre_to = if d.search_quiet > 0.0 { 0.0 } else { pregain * auto_gain * d.swell as f32 };
             let was_shifting = d.shifter.is_active();
             let shift_fade_frames = (DECLICK_SECONDS * self.sample_rate).round().max(1.0) as usize;
             let mut shift_fade = None;
@@ -4508,10 +4512,10 @@ impl Engine {
                 ratio,
                 slip_step: if playing || d.slip_moving { d.forward_speed() * ratio * frames as f64 } else { 0.0 },
                 loop_frames,
-                eq_from: d.eq_gains,
+                eq_from: if at_rest { eq_to } else { d.eq_gains },
                 eq_to,
                 // A fast jog search plays silently; the ramp avoids clicks.
-                pre: (d.pregain, if d.search_quiet > 0.0 { 0.0 } else { pregain * auto_gain * d.swell as f32 }),
+                pre: (if at_rest { pre_to } else { d.pregain }, pre_to),
                 live_trim: (d.live_trim, 10f32.powf(d.c.live_trim.get() as f32 / 20.0)),
                 live_pan: (d.live_pan, d.c.live_pan.get() as f32),
                 quick: (d.quick, if d.c.quick_enabled.get_bool() && !external { 1.0 } else { 0.0 }),
@@ -5445,6 +5449,27 @@ mod tests {
                 &out[peak - 2..peak + 4]
             );
         }
+    }
+
+    /// A deck started with a new gain plays its first block at that gain, not ramping from where the knob was while
+    /// it stood silent (the rebuild heard a layer's first block up to 5 dB loud).
+    #[test]
+    fn a_deck_starts_at_the_gain_it_starts_with() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, tone_track(440.0, "A"));
+        reg.get("[ReplayGain]", "ReplayGainEnabled").unwrap().set(0.0);
+        reg.get("[Master]", "deck_tap").unwrap().set(2.0);
+        let mut buf = vec![0.0f32; 4_096 * OUTPUT_CHANNELS];
+        engine.process(&mut buf, OUTPUT_CHANNELS);
+        let c = |k: &str| reg.get("[Channel1]", k).unwrap();
+        c("pregain").set(0.25);
+        c("play").set(1.0);
+        engine.process(&mut buf, OUTPUT_CHANNELS);
+        let late = Limiter::new(SR, LIMIT_CEILING).latency();
+        let tap: Vec<f32> = buf.chunks(OUTPUT_CHANNELS).skip(late).map(|f| f[MIX_CHANNELS]).collect();
+        let rms = (tap.iter().map(|v| v * v).sum::<f32>() / tap.len() as f32).sqrt();
+        let db = 20.0 * (rms / (0.25 * 0.5 * std::f32::consts::FRAC_1_SQRT_2)).log10();
+        assert!(db.abs() < 0.1, "{db} dB");
     }
 
     /// A song still decoding waits for its frames: it is heard from its first frame, and a seek past what is decoded
