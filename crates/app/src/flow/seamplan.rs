@@ -57,7 +57,8 @@ impl Shape {
             Self::Layered
         } else if tease {
             Self::Teaser
-        } else if layers.iter().any(|l| l.words) || matches!(p.trigger, Some((_, super::Act::Scratch(s))) if matches!(s.from, super::ScratchFrom::Word(..)))
+        } else if layers.iter().any(|l| l.words)
+            || matches!(p.trigger, Some((_, super::Act::Scratch(s))) if matches!(s.from, super::ScratchFrom::Word(..)))
         {
             Self::Wordplay
         } else if p.kind == Kind::VocalHandoff {
@@ -184,7 +185,11 @@ fn mutate(a: &Aura, b: &Aura, p: &Plan, pt: &Point, shape: Shape) -> Option<Plan
         }
         Shape::Teaser => {
             // B's sample heard over A two bars in, the real hand-over later at the point.
-            let l = Layer { side: 0, mv: Move::Sample { at: 0.0, bars: 2.0, how: super::capture::Use::Tease }, words: false };
+            let l = Layer {
+                side: 0,
+                mv: Move::Sample { at: 0.0, bars: 2.0, how: super::capture::Use::Tease },
+                words: false,
+            };
             q = compose::with(&q, l)?;
         }
         Shape::Acapella => {
@@ -223,9 +228,11 @@ fn mutate(a: &Aura, b: &Aura, p: &Plan, pt: &Point, shape: Shape) -> Option<Plan
 
 /// The clean checks: one vocal and one bass at a time, at most five sources, on the grid.
 pub fn clean(a: &Aura, b: &Aura, p: &Plan) -> bool {
-    let on = |x: &Aura, t: f64| !x.grid || x.bar <= 0.0 || {
-        let f = (t - x.first) / x.bar * x.meter.max(1) as f64;
-        (f - f.round()).abs() < 0.05
+    let on = |x: &Aura, t: f64| {
+        !x.grid || x.bar <= 0.0 || {
+            let f = (t - x.first) / x.bar * x.meter.max(1) as f64;
+            (f - f.round()).abs() < 0.05
+        }
     };
     let one_bass = !p.kind.blend() || (p.swap >= 0.0 && p.swap <= p.bars);
     let one_vocal = !p.double_vocal;

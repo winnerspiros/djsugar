@@ -549,9 +549,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         }
         s.0 += IMITATE_SHARE * super::imitate::prior(a, b, &s.1);
     }
-    let (lean, last) = super::seamplan::memory().lock().map_or(([0.0; 8], None), |m| {
-        (super::seamplan::Shape::ALL.map(|x| m.lean(x)), m.last)
-    });
+    let (lean, last) = super::seamplan::memory()
+        .lock()
+        .map_or(([0.0; 8], None), |m| (super::seamplan::Shape::ALL.map(|x| m.lean(x)), m.last));
     for s in scored.iter_mut() {
         let sh = super::seamplan::Shape::of(&s.1);
         s.0 += SHAPE_SHARE * lean[super::seamplan::Shape::ALL.iter().position(|&x| x == sh).unwrap_or(0)];
@@ -587,8 +587,18 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         m.last = Some(sh);
         m.played = Some(sh);
         let real = !super::seamplan::novel(&best);
-        if real { m.real += 1 } else { m.novel += 1 }
-        log::info!("flow shape: {} ({}), novel {} of {}", sh.name(), if real { "real" } else { "new" }, m.novel, m.real + m.novel);
+        if real {
+            m.real += 1
+        } else {
+            m.novel += 1
+        }
+        log::info!(
+            "flow shape: {} ({}), novel {} of {}",
+            sh.name(),
+            if real { "real" } else { "new" },
+            m.novel,
+            m.real + m.novel
+        );
     }
     let n = br.made.len();
     br.made.drain(..n.saturating_sub(16));
