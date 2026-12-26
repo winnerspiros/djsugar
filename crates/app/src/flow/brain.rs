@@ -8,6 +8,7 @@ use djsugar_engine::phrases::PhraseKind;
 
 use djsugar_engine::scratch::techniques;
 
+use super::fx::{self, Family, Target};
 use super::lyrics::{Action, ActionKind};
 use super::pads;
 use super::tempo_and_key;
@@ -22,7 +23,10 @@ pub struct Ctx<'a> {
     pub known: &'a Known<'a>,
 }
 
-const NF: usize = 36;
+/// The features before the effect and pattern ones.
+const BASE: usize = 36;
+const NF: usize = BASE + FX_NF;
+const FX_NF: usize = 26;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
     "bias",
@@ -61,11 +65,40 @@ const NAMES: [&str; NF] = [
     "rewind",
     "double_drop",
     "hype_spacing",
+    "fx",
+    "fx_wash",
+    "fx_swirl",
+    "fx_delay",
+    "fx_crush",
+    "fx_chop",
+    "fx_stop",
+    "fx_stutter",
+    "fx_motion",
+    "fx_pitch",
+    "fx_noise",
+    "fx_wet",
+    "fx_beats",
+    "fx_rare",
+    "fx_place",
+    "fx_genre",
+    "station",
+    "pattern",
+    "pat_density",
+    "pat_beats",
+    "pat_count",
+    "pat_trade",
+    "pat_hits",
+    "pat_loop",
+    "pat_chop",
+    "pat_place",
 ];
 /// Starting weights: the research's priors (cookbook, genres, heard sets), not rules; learning moves them.
 const PRIOR: [f32; NF] = [
     0.0, 0.6, -3.0, -1.2, -1.5, -0.6, 0.6, 0.5, 0.6, 1.5, -1.2, 0.5, 0.2, 0.2, -0.4, -0.2, 1.2, -0.8, 1.0, -0.8, -1.0,
     0.6, 0.5, 0.3, 0.4, 0.1, 0.6, 0.5, 0.0, 0.0, 0.0, 0.4, 0.5, -0.2, 0.3, -0.8,
+    // Effects and patterns: sparing (heard.md), washes and echo outs most, the rare ones a little against.
+    -0.4, 0.3, 0.15, 0.2, -0.1, -0.1, -0.1, -0.2, -0.2, -0.3, -0.05, -0.3, 0.0, -0.5, 0.5, 0.5, -0.2, -0.4, -0.2, -0.2,
+    -0.2, 0.1, 0.0, 0.0, -0.1, 0.4,
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
@@ -419,6 +452,17 @@ fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
     if p.rate.iter().any(|r| r.abs() > TEMPO_CAP) {
         return false;
     }
+    // Patterns and synced effects count beats; a stem trade needs stems, a roll pattern the rolls left free.
+    let rolls = || p.looped.is_some() || !super::roll_steps(p, 0.0, 0.0).is_empty();
+    if p.pattern.is_some_and(|q| {
+        !a.grid
+            || !b.grid
+            || (matches!(q.target, Target::Stem(_)) && !p.stems)
+            || (matches!(q.target, Target::Loop { .. }) && rolls())
+    }) || p.fx.is_some_and(|m| m.info().synced && !a.grid)
+    {
+        return false;
+    }
     // A cut ends A at the window's end: not while it sings.
     let end = p.out_at + p.bars * a.bar;
     !(p.kind.cut() && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5)
@@ -516,12 +560,71 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     let parts = pad_parts(ctx);
     let firsts: Vec<Plan> =
         Kind::ALL.iter().filter_map(|&k| out.iter().find(|(p, _)| p.kind == k).map(|(p, _)| *p)).collect();
-    for p in firsts {
+    for &p in &firsts {
         for c in parts.iter().filter(|c| matches!(c.kind, pads::Use::Riser | pads::Use::Fill | pads::Use::BridgeLoop)) {
             out.push((Plan { pad: Some((c.kind, PAD_SEED)), ..p }, 0.0));
         }
     }
+    // And with an engine effect, a station scene or a pattern, drawn around the priors.
+    for &p in &firsts {
+        for _ in 0..FX_TRIES {
+            out.push((Plan { fx: Some(fx::sample_fx(p.kind, p.bars, seed)), ..p }, 0.0));
+            let mut q = Plan { pattern: Some(fx::sample_pattern(p.bars, p.stems, seed)), ..p };
+            if next(seed) < 0.3 {
+                q.fx = Some(fx::sample_fx(p.kind, p.bars, seed));
+            }
+            out.push((q, 0.0));
+        }
+        out.push((Plan { station: Some(fx::sample_station(p.kind, p.bars, seed)), ..p }, 0.0));
+    }
     out
+}
+
+/// Effect and pattern moves tried on each family's plan.
+const FX_TRIES: usize = 3;
+
+/// The effect, station and pattern features: family, send, length, rarity, where it sits and the genre's
+/// taste for it; a pattern's density, length, hits, target and placing.
+fn fx_features(a: &Aura, b: &Aura, p: &Plan, drop_align: bool) -> [f32; FX_NF] {
+    let mut x = [0.0; FX_NF];
+    let genre = a.genre.as_deref().or(b.genre.as_deref());
+    let span = |beats: f64| ((beats / 8.0).max(1e-3).log2() as f32).clamp(-2.0, 2.0);
+    let ends = |at: f64, beats: f64| (at + beats / 4.0 - p.bars).abs() < 0.51;
+    let fam = |f: Family, x: &mut [f32; FX_NF]| x[1 + f.index()] += 1.0;
+    if let Some(m) = p.fx {
+        let i = m.info();
+        fam(i.family, &mut x);
+        x[0] = 1.0;
+        x[11] = m.wet.to.max(m.wet.from);
+        x[12] = span(m.beats);
+        x[13] = i.rare;
+        // The next song's accents on its drop, the first's moves on its way out; motion anywhere.
+        let fits = if m.next { (m.at - p.bars).abs() < 0.51 && drop_align } else { ends(m.at, m.beats) };
+        x[14] = if fits || i.family == Family::Motion { 1.0 } else { -0.5 };
+        x[15] = fx::genre_fit(genre, i.family);
+    }
+    if let Some(s) = p.station {
+        let f = fx::scene_family(s.scene);
+        fam(f, &mut x);
+        x[11] = x[11].max(s.dial.to);
+        x[14] += if ends(s.at, s.beats) { 0.5 } else { -0.25 };
+        x[15] += fx::genre_fit(genre, f) * 0.5;
+        x[16] = 1.0;
+    }
+    if let Some(q) = p.pattern {
+        let r = q.rhythm;
+        x[17] = 1.0;
+        x[18] = r.density();
+        x[19] = span(r.beats());
+        x[20] = r.played() as f32 / 16.0;
+        x[21] = f32::from(u8::from(q.target.trades()));
+        x[22] = f32::from(u8::from(matches!(q.target, Target::Pad | Target::Cue)));
+        x[23] = f32::from(u8::from(matches!(q.target, Target::Loop { .. })));
+        let fits = ends(q.at, r.beats()) && (drop_align || !p.kind.cut());
+        x[25] = (if fits { 1.0 } else { -0.5 }) + fx::genre_fit(genre, Family::Stutter) * 0.5;
+    }
+    x[24] = f32::from(u8::from(p.fx.is_some_and(|m| m.chop.is_some())));
+    x
 }
 
 /// The pad parts' seed and how far they stray: the same parts are made again when the mix starts.
@@ -848,7 +951,7 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
         [0.0; 3]
     };
     let hype = hype_of(a, b, p, ctx, cut_prior);
-    [
+    let base: [f32; BASE] = [
         1.0,
         if matched { (-(g.abs() as f32) / 0.04).exp() } else { 0.0 },
         if matched { (met as f32 * 10.0).min(3.0) } else { 0.0 },
@@ -891,7 +994,11 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
         hype[2],
         hype[3],
         hype[4],
-    ]
+    ];
+    let mut x = [0.0; NF];
+    x[..BASE].copy_from_slice(&base);
+    x[BASE..].copy_from_slice(&fx_features(a, b, p, drop_align));
+    x
 }
 
 #[cfg(test)]
@@ -915,5 +1022,7 @@ mod tests {
     #[test]
     fn names_match_the_priors() {
         assert_eq!(NAMES.len(), PRIOR.len());
+        assert_eq!(NAMES[BASE + 1 + Family::Noise.index()], "fx_noise");
+        assert_eq!(NAMES[BASE + 25], "pat_place");
     }
 }

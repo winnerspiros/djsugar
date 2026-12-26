@@ -3,6 +3,7 @@
 //! the sound, on its beats.
 
 use crate::flow::Kind;
+use crate::flow::fx::Family;
 use sugar_ui::Vj;
 
 /// The Video blend style setting: every look, fades only, or the videos left as they were.
@@ -132,6 +133,8 @@ pub struct Hear {
     pub scratch: bool,
     /// A brake or spinback stops the outgoing song.
     pub brake: bool,
+    /// The effect family Flow plays now and how much of it, 0 to 1.
+    pub look: Option<(Family, f32)>,
     /// How loud the music hits now, 0 to 1.
     pub peak: f32,
 }
@@ -294,6 +297,19 @@ impl Director {
         if h.scratch || h.roll > 0.0 {
             vj.glitch = if h.scratch { 0.8 } else { (1.0 / h.roll.max(0.125)).min(4.0) as f32 * 0.2 };
             vj.seed = ((beat * 4.0).floor() as i64 & 3) as u8;
+        }
+        // An effect's look: a wash or echo ghosts, a sweep turns the colour, a crush or stutter glitches.
+        if let Some((f, v)) = h.look {
+            let v = v.clamp(0.0, 1.0);
+            match f {
+                Family::Wash | Family::Delay => vj.ghost = vj.ghost.max(v),
+                Family::Swirl | Family::Motion | Family::Pitch => vj.hue = vj.hue.max(v * 0.5),
+                Family::Crush | Family::Chop | Family::Stutter | Family::Noise => {
+                    vj.glitch = vj.glitch.max(v * 0.6);
+                    vj.seed = ((beat * 4.0).floor() as i64 & 3) as u8;
+                }
+                Family::Stop => vj.ghost = vj.ghost.max(0.5),
+            }
         }
         if calm {
             return Some(vj);

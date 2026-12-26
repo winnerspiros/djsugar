@@ -4287,6 +4287,7 @@ impl State {
             sent: None,
             fired: false,
             lanes: 0,
+            fx_slot: None,
         });
         self.flow_last = Some(p.kind);
         if let Some((u, seed)) = p.pad {
@@ -4403,23 +4404,35 @@ impl State {
     /// Sends the window's continuous moves (fader, EQ, stems, filter) as engine lanes from `bar` to the window's
     /// end, played sample by sample; returns the [`crate::flow::laned`] bits taken, 0 where lanes cannot run.
     fn flow_lanes(&self, run: &crate::flow::Run, bar: f64) -> u8 {
+        use crate::flow::fx::{Key, traded};
         use crate::flow::laned;
         use djsugar_engine::automation::{MAX_POINTS, Points, Shape};
+        type Mover<'a> = &'a dyn Fn(&crate::flow::Moves) -> f64;
         if self.control.is_none() || bar >= run.plan.bars {
             return 0;
         }
         let (from, to, plan) = (run.from, run.to, run.plan);
         // Each move on the beats of the deck it acts on, counted on its own grid from where its window starts.
-        let send = |d: usize, group: &str, item: &str, f: &dyn Fn(&crate::flow::Moves) -> f64| {
+        // A pattern trading on the control plays its steps there, `heard` for this deck's turn, else `quiet`.
+        let send_traded = |d: usize, group: &str, item: &str, trade: Option<(Key, f64, f64)>, f: Mover| {
+            let base = |x: f64| f(&crate::flow::moves(&plan, x));
             let mut points = Points::new();
-            for (x, v) in crate::flow::lane(|x| f(&crate::flow::moves(&plan, x)), bar, plan.bars, MAX_POINTS) {
-                points.push(x * plan.meter[usize::from(d != from)], v, Shape::Linear);
+            if let Some(steps) = trade.and_then(|(k, heard, quiet)| traded(&plan, k, bar, &base, heard, quiet)) {
+                for (x, v, s) in steps {
+                    points.push(x * plan.meter[usize::from(d != from)] / 4.0, v, s);
+                }
+            } else {
+                for (x, v) in crate::flow::lane(&base, bar, plan.bars, MAX_POINTS) {
+                    points.push(x * plan.meter[usize::from(d != from)], v, Shape::Linear);
+                }
             }
             send_lane(group, item, window_clock(&plan, from, d), points)
         };
+        let send = |d: usize, group: &str, item: &str, f: Mover| send_traded(d, group, item, None, f);
         let mut bits = 0;
         let dir = if from == 0 { 1.0 } else { -1.0 };
-        if send(to, "[Master]", "crossfader", &|m| f64::from(-dir + 2.0 * dir * m.fade)) {
+        let fade = |m: &crate::flow::Moves| f64::from(-dir + 2.0 * dir * m.fade);
+        if send_traded(to, "[Master]", "crossfader", Some((Key::Fade, f64::from(-dir), f64::from(dir))), &fade) {
             bits |= laned::FADE;
         }
         let mut eq = true;
@@ -4427,7 +4440,8 @@ impl State {
             let own = self.own_eq(d);
             for (k, g) in own.into_iter().enumerate() {
                 let item = format!("parameter{}", k + 1);
-                eq &= send(d, &djsugar_engine::eq_group(d), &item, &|m| f64::from(g * m.eq[i][k]));
+                let trade = Some((Key::Eq(i, k as u8), f64::from(g), 0.0));
+                eq &= send_traded(d, &djsugar_engine::eq_group(d), &item, trade, &|m| f64::from(g * m.eq[i][k]));
             }
         }
         if eq {
@@ -4437,7 +4451,9 @@ impl State {
         for (i, d) in [from, to].into_iter().enumerate() {
             if self.telemetry.decks[d].stems > 0 {
                 for k in 0..4 {
-                    stems &= send(d, &djsugar_engine::stem_group(d, k), "volume", &|m| f64::from(m.stems[i][k]));
+                    let trade = Some((Key::Stem(i, k as u8), 1.0, 0.0));
+                    let stem = |m: &crate::flow::Moves| f64::from(m.stems[i][k]);
+                    stems &= send_traded(d, &djsugar_engine::stem_group(d, k), "volume", trade, &stem);
                 }
             }
         }
@@ -4501,6 +4517,160 @@ impl State {
         on.push(fall + fx.tail(), 0.0, Shape::Hold);
         let sent = send_lane(&slot, "parameter4", clock, send);
         sent && send_lane(&slot, "parameter2", clock, feedback) && send_lane(&slot, "enabled", clock, on)
+    }
+
+    /// The plan's effect, station scene and pattern as lanes on the decks' beats, set up the same tick. The
+    /// effect goes into a free slot of its deck's pad unit, never one in use, and its own lane unloads it once
+    /// its tail has rung out; the deck's gain makes room for it meanwhile.
+    fn flow_fx(&mut self, run: &mut crate::flow::Run, bar: f64) {
+        use crate::flow::fx::{self, Target};
+        use djsugar_engine::automation::{Points, Shape};
+        if self.control.is_none() {
+            return;
+        }
+        let (plan, from) = (run.plan, run.from);
+        let lane = |group: &str, item: &str, d: usize, pts: &[(f64, f64, Shape)]| {
+            let mut points = Points::new();
+            // Moves count four beats a bar; the deck's own meter scales them onto its grid.
+            let per = plan.meter[usize::from(d != from)] / 4.0;
+            for &(x, v, s) in pts.iter().filter(|p| p.0 >= bar * 4.0 - 1e-9) {
+                points.push(x * per, v, s);
+            }
+            send_lane(group, item, window_clock(&plan, from, d), points)
+        };
+        let put = |s: &Self, g: &str, i: &str, v: f64| {
+            if let Some(c) = &s.control {
+                c.put(g, i, v);
+            }
+        };
+        if let Some(m) = plan.fx.filter(|m| m.done() > bar * 4.0) {
+            let d = if m.next { run.to } else { from };
+            let unit = djsugar_engine::pad_fx_unit(d);
+            let slots: Vec<(u8, bool)> = (0..djsugar_engine::EFFECTS_PER_UNIT)
+                .map(|s| {
+                    let g = djsugar_engine::effect_group(unit, s);
+                    (self.ctl(&g, "loaded_effect") as u8, self.ctl(&g, "enabled") != 0.0)
+                })
+                .collect();
+            if let Some(s) = fx::free_slot(&slots) {
+                let (g, id) = (djsugar_engine::effect_group(unit, s), f64::from(fx::loaded(m.info())));
+                put(self, &g, "loaded_effect", id);
+                for (k, p) in m.params.iter().enumerate().take(djsugar_engine::parameter_names(id).len()) {
+                    put(self, &g, &format!("parameter{}", k + 1), f64::from(p.from));
+                }
+                let unit_group = djsugar_engine::effect_unit_group(unit);
+                put(self, &unit_group, &format!("group_{}_enable", djsugar_engine::deck_group(d)), 1.0);
+                put(self, &unit_group, "enabled", 1.0);
+                let (start, done) = (m.at * 4.0, m.done());
+                let mut ok = lane(&g, "loaded_effect", d, &[(start, id, Shape::Hold), (done, 0.0, Shape::Hold)]);
+                for (k, pts) in fx::fx_lanes(&m) {
+                    let item = k.map_or_else(|| "enabled".to_owned(), |k| format!("parameter{}", k + 1));
+                    ok &= lane(&g, &item, d, &pts);
+                }
+                let trim = f64::from(fx::headroom(&m));
+                if trim > 0.0 {
+                    let deck = djsugar_engine::deck_group(d);
+                    let own = self.ctl(&deck, "pregain");
+                    let low = own * (1.0 - trim);
+                    let end = start + m.beats + fx::FALL;
+                    let pts = [(start, own, Shape::Hold), (start + 1.0, low, Shape::SCurve), (end, low, Shape::Hold)];
+                    lane(&deck, "pregain", d, &[pts[0], pts[1], pts[2], (done - 1.0, own, Shape::SCurve)]);
+                }
+                if ok {
+                    run.fx_slot = Some((unit, s));
+                }
+                let i = m.info();
+                crate::log::note(&format!("flow: {} on deck {} in slot {}, {}", i.name, d + 1, s + 1, i.meaning));
+            }
+        }
+        if let Some(st) = plan.station.filter(|s| s.at * 4.0 + s.beats > bar * 4.0) {
+            const G: &str = "[FxStation]";
+            self.send(Command::Station(Set::Scene(st.scene)));
+            let (start, end) = (st.at * 4.0, st.at * 4.0 + st.beats);
+            lane(G, "scene_on", from, &[(start, 1.0, Shape::Hold), (end, 0.0, Shape::Hold)]);
+            for (item, c) in [("scene_param1", st.x), ("scene_param2", st.y), ("scene_dial", st.dial)] {
+                lane(G, item, from, &[(start, f64::from(c.from), Shape::Hold), (end, f64::from(c.to), c.shape)]);
+            }
+            if let Some(r) = st.release {
+                let kind = match r {
+                    Release::Brake => 0.0,
+                    Release::Echo => 1.0,
+                    Release::BackSpin => 2.0,
+                };
+                put(self, G, "release_type", kind);
+                lane(G, "release", from, &[(end, 1.0, Shape::Hold), (end + 0.25, 0.0, Shape::Hold)]);
+            }
+        }
+        let Some(q) = plan.pattern else { return };
+        let start = q.at * 4.0;
+        let deck = djsugar_engine::deck_group(from);
+        match q.target {
+            Target::Pad => {
+                let n = (0..djsugar_engine::sampler::NUM_SAMPLERS)
+                    .find(|&n| self.ctl(&djsugar_engine::sampler::sampler_group(n), "track_loaded") > 0.0);
+                if let Some(n) = n {
+                    let g = djsugar_engine::sampler::sampler_group(n);
+                    // Stabs land on the mix: under it, so they never push it over.
+                    let own = self.ctl(&g, "volume");
+                    let end = start + q.rhythm.beats();
+                    lane(&g, "volume", run.to, &[(start, own * 0.7, Shape::Hold), (end + 1.0, own, Shape::SCurve)]);
+                    lane(&g, "cue_gotoandplay", run.to, &fx::presses(&q.rhythm, start));
+                }
+            }
+            Target::Cue => {
+                let cues: Vec<usize> = (1..=djsugar_engine::NUM_HOTCUES)
+                    .filter(|n| self.ctl(&deck, &format!("hotcue_{n}_status")) > 0.0)
+                    .take(2)
+                    .collect();
+                if let [a, b] = cues[..] {
+                    let presses = fx::presses(&q.rhythm, start);
+                    for (k, n) in [a, b].into_iter().enumerate() {
+                        let mine: Vec<_> = presses.chunks(2).skip(k).step_by(2).flatten().copied().collect();
+                        lane(&deck, &format!("hotcue_{n}_activate"), from, &mine);
+                    }
+                }
+            }
+            Target::Loop { ladder } => {
+                let size = 2f64.powi(((q.rhythm.div * 0.5).log2().round() as i32).clamp(-4, 0));
+                let mut sizes: Vec<(f64, Vec<(f64, f64, Shape)>)> = Vec::new();
+                for (size, a, b) in fx::ladder(&q.rhythm, if ladder { 1.0 } else { size }, ladder) {
+                    let pts = [(start + a, 1.0, Shape::Hold), (start + b, 0.0, Shape::Hold)];
+                    match sizes.iter_mut().find(|s| s.0 == size) {
+                        Some(s) => s.1.extend(pts),
+                        None => sizes.push((size, pts.to_vec())),
+                    }
+                }
+                for (size, pts) in sizes {
+                    lane(&deck, &roll_pad(size), from, &pts);
+                }
+            }
+            Target::Eq(_) | Target::Stem(_) | Target::Fader => {}
+        }
+    }
+
+    /// The DJ took over: Flow's effect, scene and pattern lanes stop and its effect goes, tail and all.
+    fn flow_fx_off(&self, run: &crate::flow::Run) {
+        let put = |g: &str, i: &str, v: f64| {
+            if let Some(c) = &self.control {
+                c.put(g, i, v);
+            }
+        };
+        if let Some((unit, s)) = run.fx_slot {
+            let g = djsugar_engine::effect_group(unit, s);
+            for k in 1..=crate::flow::fx::PARAMS {
+                clear_lane(Some((&g, &format!("parameter{k}"))));
+            }
+            clear_lane(Some((&g, "enabled")));
+            clear_lane(Some((&g, "loaded_effect")));
+            put(&g, "enabled", 0.0);
+            put(&g, "loaded_effect", 0.0);
+        }
+        if run.plan.station.is_some() {
+            for item in ["scene_on", "scene_param1", "scene_param2", "scene_dial", "release"] {
+                clear_lane(Some(("[FxStation]", item)));
+            }
+            put("[FxStation]", "scene_on", 0.0);
+        }
     }
 
     /// The loop let go on the phrase line, as a lane on the first song's beats sent with the loop's setting.
@@ -4650,6 +4820,7 @@ impl State {
             crate::log::note("flow: the mix is called off, the decks handed back");
             crate::flow::outcome(crate::flow::Outcome::TakeOver);
             self.flow_restore(&run, true);
+            self.flow_fx_off(&run);
             self.flow_pads_off();
             self.flow = None;
             return;
@@ -4670,6 +4841,7 @@ impl State {
         let mut out = run.sent.unwrap_or(m);
         if window && first {
             run.lanes = self.flow_lanes(&run, bar);
+            self.flow_fx(&mut run, bar);
         }
         let lanes = run.lanes;
         let laned = |bit: u8| lanes & bit != 0;
@@ -12551,8 +12723,10 @@ impl State {
             h.roll = if mv.roll > 0.0 { mv.roll } else { h.roll };
             let fired = run.plan.trigger.is_some_and(|(bar, _)| run.at >= bar);
             h.brake = fired && matches!(run.plan.kind, crate::flow::Kind::Brake | crate::flow::Kind::Spinback);
-            // The last picture stops where its sound does: on a brake, or rung out on an echo.
-            hold = h.brake || (run.plan.kind == crate::flow::Kind::EchoOut && mv.echo > 0.5);
+            h.look = crate::flow::fx::heard(&run.plan, run.at);
+            let stops = h.look.is_some_and(|l| l.0 == crate::flow::fx::Family::Stop);
+            // The last picture stops where its sound does: on a brake or tape stop, or rung out on an echo.
+            hold = h.brake || stops || (run.plan.kind == crate::flow::Kind::EchoOut && mv.echo > 0.5);
         }
         (h, hold)
     }

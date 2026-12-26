@@ -3,6 +3,7 @@
 
 pub mod audience;
 pub mod feedback;
+pub mod fx;
 pub mod history;
 pub mod meta;
 pub mod pads;
@@ -485,6 +486,10 @@ pub struct Plan {
     pub trigger: Option<(f64, Act)>,
     /// A pad studio part played under the window, and the seed it was made from.
     pub pad: Option<(pads::Use, u64)>,
+    /// An engine effect, an FX station scene and a rhythmic pattern played in the window, if any.
+    pub fx: Option<fx::FxMove>,
+    pub station: Option<fx::StationMove>,
+    pub pattern: Option<fx::Pattern>,
     /// The decision it came from, for learning from how it went.
     pub id: u32,
     /// Beats to a bar of each song.
@@ -586,6 +591,9 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         curve: Curve::PRIOR,
         trigger: None,
         pad: None,
+        fx: None,
+        station: None,
+        pattern: None,
         id: 0,
         meter: [a.meter, b.meter].map(|m| f64::from(m.max(1))),
     };
@@ -673,6 +681,8 @@ pub struct Run {
     pub fired: bool,
     /// The moves played as engine lanes, by [`laned`] bit, so the ticks leave them alone.
     pub lanes: u8,
+    /// The effect unit and slot Flow's effect move plays in, to take it out if the DJ takes over.
+    pub fx_slot: Option<(usize, usize)>,
 }
 
 /// Bits of [`Run::lanes`].
