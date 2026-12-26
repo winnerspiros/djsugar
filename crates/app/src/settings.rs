@@ -91,6 +91,7 @@ pub enum Opt {
     PartyMic,
     FlowSetting,
     FlowRide,
+    VideoRim,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -849,6 +850,15 @@ pub const OPTIONS: [Spec; 85] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::VideoRim,
+        key: "video_rim",
+        title: "Frame around videos",
+        detail: "A soft shadow and a thin light edge around a music video shown in the cover's place. Off, the \
+                 picture stands bare on the page.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1004,6 +1014,7 @@ fn video() -> Vec<Row> {
         Row::Opt(Opt::VideoLines),
         Row::Opt(Opt::VideoSmooth),
         Row::Opt(Opt::VideoBlend),
+        Row::Opt(Opt::VideoRim),
         Row::Heading("DRAWING"),
         Row::Opt(Opt::Renderer),
         Row::Opt(Opt::Vsync),
@@ -1419,9 +1430,19 @@ pub fn fold(g: sugar_analysis::Grid) -> sugar_analysis::Grid {
 
 impl Settings {
     pub fn load() -> Self {
-        let mut s = Self::default();
         let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("settings.txt")).ok());
-        for line in text.as_deref().unwrap_or("").lines() {
+        let s = Self::parse(text.as_deref().unwrap_or(""));
+        BPM_RANGE.store(s.get(Opt::BpmRange), std::sync::atomic::Ordering::Relaxed);
+        s.ears();
+        s.video();
+        s.updates();
+        s
+    }
+
+    /// Settings as saved in `text`, one `key=value` a line; a key not there keeps its default.
+    fn parse(text: &str) -> Self {
+        let mut s = Self::default();
+        for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             if let (Some(i), Ok(v)) = (OPTIONS.iter().position(|o| o.key == k), v.trim().parse()) {
                 s.values[i] = v;
@@ -1432,10 +1453,6 @@ impl Settings {
                 s.values[Opt::VideoLines as usize] = if v == 0 { 0 } else { v.min(4) + 2 };
             }
         }
-        BPM_RANGE.store(s.get(Opt::BpmRange), std::sync::atomic::Ordering::Relaxed);
-        s.ears();
-        s.video();
-        s.updates();
         s
     }
 
@@ -1457,9 +1474,14 @@ impl Settings {
         crate::video::limit(cap, self.on(Opt::VideoSmooth));
     }
 
+    /// The settings as written to the file, one `key=value` a line.
+    fn text(&self) -> String {
+        OPTIONS.iter().zip(self.values).map(|(o, v)| format!("{}={v}\n", o.key)).collect()
+    }
+
     fn save(&self) {
         let Some(d) = crate::store::dir() else { return };
-        let text: String = OPTIONS.iter().zip(self.values).map(|(o, v)| format!("{}={v}\n", o.key)).collect();
+        let text = self.text();
         let _ = std::fs::create_dir_all(&d);
         let _ = std::fs::write(d.join("settings.txt"), text);
     }
@@ -1764,6 +1786,17 @@ mod tests {
         for (i, o) in OPTIONS.iter().enumerate() {
             assert_eq!(o.opt as usize, i, "{}", o.key);
         }
+    }
+
+    #[test]
+    fn the_frame_around_videos_is_off_until_turned_on_and_is_kept() {
+        // Settings saved before it was offered have no line for it: off.
+        assert!(!Settings::parse("video_smooth=1\n").on(Opt::VideoRim));
+        assert!(!Settings::default().on(Opt::VideoRim));
+        let mut s = Settings::default();
+        s.values[Opt::VideoRim as usize] = 1;
+        assert!(Settings::parse(&s.text()).on(Opt::VideoRim));
+        assert!(page(VIDEO, &[], 0, "", (&[], 0)).iter().any(|r| matches!(r, Row::Opt(Opt::VideoRim))));
     }
 
     #[test]

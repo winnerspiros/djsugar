@@ -168,23 +168,38 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
             if s.listen_video && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty()) {
                 // The video stands in for the cover, framed the same, fading in over it rather than after a gap.
                 // Its shadow and rim go as the words' ground comes, so no frame of a box is left in it.
+                // Both only when the frame around videos is turned on in the settings.
+                let framed = s.settings.on(crate::settings::Opt::VideoRim);
                 let rim = |n: f32| (n * (1.0 - open)) as u32;
-                p.glow(
-                    shown.x + 8.0,
-                    shown.y + 18.0,
-                    shown.w - 16.0,
-                    shown.h - 8.0,
-                    radius,
-                    36.0,
-                    fade(BLACK, rim(128.0)),
-                );
+                if framed {
+                    p.glow(
+                        shown.x + 8.0,
+                        shown.y + 18.0,
+                        shown.w - 16.0,
+                        shown.h - 8.0,
+                        radius,
+                        36.0,
+                        fade(BLACK, rim(128.0)),
+                    );
+                }
                 cover_in_place(p, s, pic.as_ref(), shown, radius * (1.0 - open), &title);
                 p.layer();
                 if film(p, s, shown, radius * (1.0 - open)) {
                     filmed_at = Some(shown);
                     s.listen.film_from = (shown, radius * (1.0 - open));
                 }
-                p.outlined(shown.x, shown.y, shown.w, shown.h, radius * (1.0 - open), 0, 1.0, fade(WHITE, rim(32.0)));
+                if framed {
+                    p.outlined(
+                        shown.x,
+                        shown.y,
+                        shown.w,
+                        shown.h,
+                        radius * (1.0 - open),
+                        0,
+                        1.0,
+                        fade(WHITE, rim(32.0)),
+                    );
+                }
             } else if s.listen_vis && live.is_some() {
                 // The music's light lies on the page itself, about where the cover stood, as far as the page
                 // goes on every side, so that no edge of it is seen however wide the page.
