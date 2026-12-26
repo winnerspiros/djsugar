@@ -4297,6 +4297,12 @@ impl State {
         {
             aura.confidence *= 0.5;
         }
+        // The Greek song table's genre and meter where it holds the song: a 9/8 or 7/8 is never beatmatched.
+        let isrc = catalogue.map_or("", |m| m.isrc.as_str());
+        if let Some(s) = crate::flow::greek::find(isrc, &l.entry.artist, &l.entry.title) {
+            aura.genre = Some(s.genre.clone());
+            aura.meter = if s.odd() { s.meter } else { aura.meter };
+        }
         Some(aura)
     }
 
@@ -14451,6 +14457,14 @@ impl State {
             .or_else(|| meta.and_then(|m| djsugar_engine::key::Key::parse(&m.key)));
         let mut artists = self.flow_station_heard.clone();
         artists.push(crate::related::sound(&l.entry.artist));
+        // Genres by the Greek song table: the playing song's own, the artists' usual before it.
+        use crate::flow::greek;
+        let song = greek::find(meta.map_or("", |m| m.isrc.as_str()), &l.entry.artist, &l.entry.title);
+        let mut genres: Vec<&'static str> =
+            self.flow_station_heard.iter().filter_map(|a| greek::artist_genre(a)).collect();
+        genres.extend(song.map(|s| s.genre.as_str()).or_else(|| greek::artist_genre(&l.entry.artist)));
+        let odd = song.is_some_and(greek::Song::odd);
+        let bpm = song.map_or(bpm, |s| greek::prior().felt(&s.genre, bpm));
         let played = artists.len();
         let seed = self.flow_station_heard.first().cloned().unwrap_or_default();
         let n = artists.len();
@@ -14475,7 +14489,7 @@ impl State {
                 })
                 .collect()
         };
-        let now = station::Now { bpm, key: tone, artists, played, seed, jumped, arc, sound };
+        let now = station::Now { bpm, key: tone, artists, played, seed, jumped, arc, sound, genres, odd };
         let heard = crate::flow::history::taste();
         let taste = &self.listen.taste;
         let of = self.listen.station.len();
@@ -14490,8 +14504,12 @@ impl State {
                 let b = if b > 0.0 { b } else { sugar_net::deezer::tempo_of(&h.id).unwrap_or(0.0) };
                 let who = crate::related::sound(&h.artist);
                 let c = heard.credit(&h.artist, &h.title, "", h.seconds);
+                let song = greek::find("", &h.artist, &h.title);
+                let b = song.map_or(b, |s| greek::prior().felt(&s.genre, if b > 0.0 { b } else { s.bpm }));
                 station::Cand {
                     bpm: b,
+                    genre: song.map(|s| s.genre.as_str()).or_else(|| greek::artist_genre(&h.artist)),
+                    odd: song.is_some_and(greek::Song::odd),
                     key: djsugar_engine::key::Key::parse(&k),
                     liked: taste.liked.contains(&who),
                     skipped: taste.skipped.contains(&who),

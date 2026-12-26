@@ -733,19 +733,31 @@ pub fn holds(a: &Aura, b: &Aura, p: &Plan) -> bool {
 /// on its phrase end with B clean on the next downbeat (and on a skip); no stops, scratches or layers.
 fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
     let blend = together(a, b) && !unheard(a, b) && !skip;
-    let end = skip || !(odd(a) || odd(b)) || (p.bars <= 1.0 && (p.out_at - last_bar(a)).abs() < a.bar * 0.5);
+    let end = skip || !(whole(a) || whole(b)) || (p.bars <= 1.0 && (p.out_at - last_bar(a)).abs() < a.bar * 0.5);
     end && p.kind == if blend { Kind::LongBlend } else { Kind::EchoOut }
 }
 
 /// Whether the two can be heard on one beat: tempos within the beat-mix gap and one even meter. Odd meters
 /// (9/8 zeibekiko, 7/8 syrtos) are never beatmatched and their BPM is unsure (DATASETS_GREEK.md).
 pub fn together(a: &Aura, b: &Aura) -> bool {
-    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter && !odd(a)
+    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter && !whole(a) && !whole(b) && blended(a, b)
+}
+
+/// Whether the Greek set prior crosses these genres by a blend (trap to drill, not trap to pop); unknown: yes.
+fn blended(a: &Aura, b: &Aura) -> bool {
+    let (Some(x), Some(y)) = (a.genre.as_deref(), b.genre.as_deref()) else { return true };
+    super::greek::prior().technique(x, y).is_none_or(|t| t == "blend")
 }
 
 /// A song in an odd meter: played to its end, A's last bar echoed out and B cut in on its downbeat.
 fn odd(s: &Aura) -> bool {
     matches!(s.meter, 7 | 9)
+}
+
+/// A song played to its end and met by a cut: an odd meter, or a genre the Greek set prior plays whole
+/// (kapsoura, entered by a cut or its vocal intro).
+fn whole(s: &Aura) -> bool {
+    odd(s) || super::greek::prior().whole(s.genre.as_deref())
 }
 
 /// Where an odd-meter mix starts: A's last heard bar.
@@ -815,7 +827,7 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);
     }
     fit(a, b, &mut p);
-    if ctx.at.is_none() && (odd(a) || odd(b)) {
+    if ctx.at.is_none() && (whole(a) || whole(b)) {
         (p.bars, p.out_at, p.in_at) = (1.0, last_bar(a), b.first);
     }
     // Songs off one beat are never bent: B comes in at its own tempo once A has echoed out.
@@ -1052,6 +1064,13 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             for _ in 0..2 {
                 let z = (next(seed) + next(seed) - 1.0) * 1.5;
                 lens.push((median * 2f64.powf(f64::from(z))).round().clamp(1.0, 64.0));
+            }
+            // The Greek set prior's blend bars for these genres (trap 4-8, club 16-32).
+            if let Some((lo, hi)) = super::greek::prior().blend_bars(a.genre.as_deref(), b.genre.as_deref())
+                && kind.blend()
+            {
+                lens.retain(|&l| (lo..=hi).contains(&l));
+                lens.push(hi.max(1.0));
             }
             if downbeat.is_some() {
                 lens.retain(|&l| l <= 8.0);
@@ -2103,5 +2122,49 @@ mod tests {
         assert_eq!(NAMES[BASE + 26], "loop");
         assert_eq!(NAMES[BASE + 46], "stab_fit");
         assert_eq!(NAMES[BASE + 47], "loop_sample");
+    }
+
+    #[test]
+    fn greek_songs_follow_their_table() {
+        use super::super::greek::{Song, find, prior};
+        use super::super::timing::tests::bare;
+        let trap = find("GRPA12200265", "", "").unwrap();
+        let zeibekiko = find("", "Dionysis Savvopoulos", "Zeimpekiko").unwrap();
+        let kapsoura = find("", "Βασίλης Καρράς", "Απορώ").unwrap();
+        let tsifteteli = find("", "KG", "Tsifteteli").unwrap();
+        let said = (trap.genre.as_str(), zeibekiko.meter, kapsoura.genre.as_str(), tsifteteli.dance.as_str());
+        assert_eq!(said, ("trap", 9, "kapsoura", "tsifteteli"));
+        assert_eq!(prior().felt(&trap.genre, 140.0), 70.0);
+        let song = |s: &Song, bpm: f64| Aura {
+            bpm,
+            grid: true,
+            confidence: 0.9,
+            bar: 240.0 / bpm,
+            meter: if s.odd() { s.meter } else { 4 },
+            genre: Some(s.genre.clone()),
+            ..bare(240.0)
+        };
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        // Into or out of a zeibekiko or a kapsoura: A's last bar echoes out, nothing bent.
+        let pairs = [
+            (song(tsifteteli, 100.0), song(zeibekiko, 100.0)),
+            (song(trap, 140.0), song(kapsoura, 140.0)),
+            (song(kapsoura, 70.0), song(trap, 70.0)),
+        ];
+        for (a, b) in pairs {
+            for s in 1..6 {
+                let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+                assert_eq!((p.kind, p.rate), (Kind::EchoOut, [0.0; 2]), "{p:?}");
+                assert!(p.bars <= 1.0 && (p.out_at - last_bar(&a)).abs() < a.bar * 0.5, "{p:?}");
+            }
+        }
+        let pop = Aura { genre: Some("pop".into()), ..song(trap, 141.0) };
+        assert!(together(&song(trap, 140.0), &song(trap, 141.0)) && !together(&song(trap, 140.0), &pop));
+        let (a, b) = (song(trap, 140.0), song(trap, 141.0));
+        for s in 1..6 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert!(!p.kind.blend() || p.bars <= 8.0, "trap blends 4-8 bars: {p:?}");
+        }
     }
 }

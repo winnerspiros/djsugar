@@ -1,6 +1,6 @@
 //! Flow's pick of the next song offered online: not the radio's order but a learnt ranking, the scene after
-//! this song first, then tempo, key, an energy arc and the listener's taste, a few songs ahead. Nothing here
-//! knows a country or a genre: only his own history and the radios.
+//! this song first, then tempo, key, an energy arc and the listener's taste, a few songs ahead. Genres come
+//! only from data: his history, the radios and the Greek set prior ([`super::greek`]).
 
 use crate::prepare::chem::{key_move, tempo};
 use djsugar_engine::key::Key;
@@ -47,6 +47,9 @@ pub struct Cand {
     pub plays: f32,
     /// Its sound's embedding ([`super::embed`]), where Flow has heard it.
     pub sound: Option<Box<[f32]>>,
+    /// Its genre and meter as the Greek song table knows them.
+    pub genre: Option<&'static str>,
+    pub odd: bool,
 }
 
 /// Which artists' songs are offered together, learnt from the radios gathered this session: a radio is a
@@ -102,6 +105,9 @@ pub struct Now {
     pub arc: Vec<super::arc::Target>,
     /// The playing song's sound embedding, where known.
     pub sound: Option<Box<[f32]>>,
+    /// The genres heard, newest last (empty where none is known), and whether the playing song is in an odd meter.
+    pub genres: Vec<&'static str>,
+    pub odd: bool,
 }
 
 /// Songs into the set that keep to the seed's scene as much as to the song before.
@@ -195,9 +201,25 @@ pub fn tempo_fit(a: f32, b: f32) -> f32 {
 /// How `c` follows a song of tempo `bpm` and key `key`, `step` songs into the set, `gap` songs after its
 /// artist was last heard.
 pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, gap: Option<usize>) -> [f32; F] {
+    features_odd(style, bpm, false, key, c, step, gap)
+}
+
+/// [`features`] after a song `odd` or not: an odd-meter side also meets the other at the prior's 3:2 ratio.
+pub fn features_odd(
+    style: f32,
+    bpm: f32,
+    odd: bool,
+    key: Option<Key>,
+    c: &Cand,
+    step: usize,
+    gap: Option<usize>,
+) -> [f32; F] {
     // A tempo or key not known earns nothing: a blind pick must not score as a fitting one.
     let known = bpm > 0.0 && c.bpm > 0.0;
-    let t = if known { tempo_fit(bpm, c.bpm) } else { 0.0 };
+    let r = super::greek::prior().odd_ratio;
+    let three_two =
+        |t: f32| if odd || c.odd { t.max(tempo_fit(bpm * r, c.bpm)).max(tempo_fit(bpm, c.bpm * r)) } else { t };
+    let t = if known { three_two(tempo_fit(bpm, c.bpm)) } else { 0.0 };
     let stretch = if known { tempo(bpm, c.bpm).1 } else { 0.0 };
     // Key: same, a fifth (Camelot +-1) or relative mix best; a smaller term than tempo.
     let k = if key.is_some() && c.key.is_some() { key_move(key, c.key).1 } else { 0.0 };
@@ -261,6 +283,12 @@ pub fn sound_ranks(before: Option<&[f32]>, cands: &[Cand]) -> Vec<Option<f32>> {
     out
 }
 
+/// The style term with the Greek set prior's genre flow after `heard` where both genres are known: the mean.
+fn with_genre(fit: f32, heard: &[&str], c: &Cand) -> f32 {
+    let flow = c.genre.and_then(|g| super::greek::prior().flow(heard, g));
+    flow.map_or(fit, |g| (fit + g) / 2.0)
+}
+
 /// The style term: the scene's fit, and with the sound's rank among the candidates where both are heard, the
 /// mean of the two.
 fn with_sound(scene: f32, sound: Option<f32>) -> f32 {
@@ -281,9 +309,11 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
     let gap = |artists: &[String], a: &str| artists.iter().rev().position(|x| !a.is_empty() && x == a);
     let near = sound_ranks(now.sound.as_deref(), cands);
     let first = |i: usize| {
-        let f = features(
-            with_sound(style_of(scenes, now, playing, &cands[i].artist, now.played), near[i]),
+        let style = with_sound(style_of(scenes, now, playing, &cands[i].artist, now.played), near[i]);
+        let f = features_odd(
+            with_genre(style, &now.genres, &cands[i]),
             now.bpm,
+            now.odd,
             now.key,
             &cands[i],
             now.played,
@@ -299,6 +329,9 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
         let mut grown = Vec::new();
         for (score, path) in &beams {
             let (bpm, key) = path.last().map_or((now.bpm, now.key), |&p| (cands[p].bpm, cands[p].key));
+            let odd = path.last().map_or(now.odd, |&p| cands[p].odd);
+            let mut genres = now.genres.clone();
+            genres.extend(path.iter().filter_map(|&p| cands[p].genre));
             let before = path.last().map_or(playing, |&p| cands[p].artist.as_str());
             let jumped = match path.last() {
                 None => now.jumped,
@@ -323,7 +356,8 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
                 if g.is_some_and(|g| g < SPACING) || (jumped && scenes.fit(before, &cands[c].artist) < JUMP) {
                     continue;
                 }
-                let f = features(fit, bpm, key, &cands[c], now.played + step, gap(&artists, &cands[c].artist));
+                let fit = with_genre(fit, &genres, &cands[c]);
+                let f = features_odd(fit, bpm, odd, key, &cands[c], now.played + step, gap(&artists, &cands[c].artist));
                 let f = shaped(now, step, &cands[c], f);
                 // Songs further ahead count less: they are a plan, the first is played.
                 let s = score + dot(&l.weights, &f) * 0.7f32.powi(step as i32);

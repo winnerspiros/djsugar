@@ -10,6 +10,7 @@ pub mod cue;
 pub mod embed;
 pub mod feedback;
 pub mod fx;
+pub mod greek;
 pub mod history;
 pub mod home;
 mod imitate;
