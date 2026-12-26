@@ -188,7 +188,9 @@ slightly optimistic.
 
 `flow/structure.rs` names each song's sections (intro, verse, pre-chorus, chorus, build, drop, break, bridge,
 outro) on 8-bar phrase lines from a bar self-similarity matrix over level, bands, onsets, the vocal stem's
-activity, chroma and 12 mel cepstra (`structure::mfcc`, a song-normalised MFCC per bar). The chorus is the block
+activity, chroma and 12 mel cepstra (`structure::mfcc`, a song-normalised MFCC per bar). The 8-bar lines' phase is the bar
+offset that meets the most novelty and new sung lines; a line becomes a cut where the music changes, the next 8
+bars sound unlike the last, or the sung lines change. Timed lyrics also mark the bars that are sung. The chorus is the block
 that comes back most (its group count or, with a bar's lag allowed, its likeness to the other sections) and,
 with timed lyrics, the one whose lines repeat most. A verse part sung right before the chorus each time becomes
 the pre-chorus. Kept forms carry `"v": 2`, so forms read before this are read again.
@@ -222,9 +224,19 @@ comes in before 45% of it. `exits`, `entries` and `wordplay` are public for a pl
 ### Cue table
 
 `CUE_TABLE` holds, per section type, the share of B entries and A exits real DJs cue on in djmix/transitions
-(track cue-in of the next track, cue-out of the previous), against the share of all bars of that type in the same
-tracks; `lift` is the log of their ratio. It was made by labelling the mixes' tracks with this segmenter
-(`points::tests::form_dump`, run with `FORM_LIST`/`FORM_OUT`) and counting; see the table's comment for the run.
+(the next track's cue-in time, the previous track's cue-out time), against the share of all bars of that type in
+the same tracks; `lift` is the log of their ratio, capped at 1.2. Run: 34 transitions over 108 tracks
+fetched from shard 0 (both sides matched over 70%), labelled by this segmenter without stems
+(`points::tests::form_dump` with `FORM_LIST`/`FORM_OUT`), each share smoothed toward the bar share by 10
+pseudo-counts. Entries land on intros (24% against 5% of bars) and builds; exits on outros (27% against 5%) and
+bridges. Verse dominates both because most of these club tracks read as verse; more transitions would sharpen it.
+
+### Accuracy
+
+On 11 Harmonix Set songs (pop, R&B, club remixes; their annotations against the YouTube audio, LRCLIB lyrics,
+no stems): 36% of seconds labelled as annotated, section boundaries found within 3 s at recall 0.51 and
+precision 0.44. Before this round the same songs scored 16%; most of the gain is singing read from the timed
+lyrics instead of the mid band. Remixes and rap without timed lyrics are the weakest.
 
 ## The chip
 

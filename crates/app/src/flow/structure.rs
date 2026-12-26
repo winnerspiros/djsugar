@@ -261,17 +261,44 @@ fn novelty(m: &[Vec<f32>], k: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Section cuts on phrase lines: every 8 bars, merged where the novelty says the music did not change.
-fn cuts(m: &[Vec<f32>], bars: &[BarIn]) -> Vec<usize> {
+/// Section cuts on phrase lines: every 8 bars where the novelty peaks, the level jumps, the next 8 bars sound
+/// unlike the last 8, or the sung lines change; never more than 16 bars without one.
+fn cuts(m: &[Vec<f32>], bars: &[BarIn], line_at: &[Option<usize>]) -> Vec<usize> {
     let n = m.len();
     let nov = novelty(m, 4);
     let top = nov.iter().copied().fold(0.0, f32::max).max(1e-6);
+    // The phrase lines' phase: the bar offset whose 8-bar lines meet the most novelty and new sung lines.
+    let starts = |k: usize| f32::from(u8::from(k > 0 && line_at.get(k).copied().flatten() != line_at[k - 1]));
+    let phase = (0..PHRASE)
+        .max_by(|&x, &y| {
+            let at = |p: usize| {
+                (p..n)
+                    .step_by(PHRASE)
+                    .map(|k| nov[k] / top + if line_at.is_empty() { 0.0 } else { 0.2 * starts(k) })
+                    .sum::<f32>()
+            };
+            at(x).total_cmp(&at(y)).then(y.cmp(&x))
+        })
+        .unwrap_or(0);
     let mut cuts = vec![0];
-    let mut at = PHRASE;
+    let mut at = if phase >= 2 { phase } else { phase + PHRASE };
     while at < n {
         let jump = (bars[at].level - bars[at - 1].level).abs();
         let alone = at + PHRASE / 2 > n;
-        if !alone && (nov[at] / top > 0.35 || jump > 0.25 || at - cuts[cuts.len() - 1] >= 16) {
+        let next = (at, (at + PHRASE).min(n));
+        let unlike = alike(m, (at.saturating_sub(PHRASE), at), next) < 0.95;
+        let words = |r: std::ops::Range<usize>| {
+            let mut g: Vec<usize> = line_at[r].iter().flatten().copied().collect();
+            g.sort_unstable();
+            g.dedup();
+            g
+        };
+        let sung_new = !line_at.is_empty() && {
+            let (x, y) = (words(at.saturating_sub(PHRASE)..at), words(next.0..next.1));
+            !x.is_empty() && !y.is_empty() && !x.iter().any(|g| y.contains(g))
+        };
+        let far = at - cuts[cuts.len() - 1] >= 16;
+        if !alone && (nov[at] / top > 0.35 || jump > 0.25 || unlike || sung_new || far) {
             cuts.push(at);
         }
         at += PHRASE;
@@ -314,8 +341,34 @@ pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
     if bars.len() < 4 || input.bar <= 0.0 {
         return out;
     }
+    // Timed lyrics say where it is sung, more surely than the mid band; and which line group each bar sings.
+    let mut sung_bars;
+    let bars = if input.lines.is_empty() {
+        bars
+    } else {
+        sung_bars = bars.clone();
+        for (k, b) in sung_bars.iter_mut().enumerate() {
+            let (t0, t1) = (input.first + k as f64 * input.bar, input.first + (k + 1) as f64 * input.bar);
+            let heard: f64 = input.lines.iter().map(|l| (l.1.min(t1) - l.0.max(t0)).max(0.0)).sum();
+            b.vocal = b.vocal.max((heard / input.bar * 1.5).min(1.0) as f32);
+        }
+        &sung_bars
+    };
+    let line_at: Vec<Option<usize>> = if input.lines.is_empty() {
+        Vec::new()
+    } else {
+        let mut ids: HashMap<&str, usize> = HashMap::new();
+        (0..bars.len())
+            .map(|k| {
+                let mid = input.first + (k as f64 + 0.5) * input.bar;
+                let l = input.lines.iter().find(|l| l.0 <= mid && mid < l.1)?;
+                let next = ids.len();
+                Some(*ids.entry(l.2).or_insert(next))
+            })
+            .collect()
+    };
     let m = ssm(bars);
-    let cut = cuts(&m, bars);
+    let cut = cuts(&m, bars, &line_at);
     let spans: Vec<(usize, usize)> = cut.windows(2).map(|w| (w[0], w[1])).collect();
     let loud = bars.iter().map(|b| b.level).fold(0.0, f32::max).max(1e-4);
     let energy: Vec<f32> = spans.iter().map(|&(a, b)| mean(bars[a..b].iter().map(|x| x.level)) / loud).collect();
@@ -395,7 +448,9 @@ pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
             (Label::Break, 0.7)
         } else if rise > 0.2 && i < last && energy[i + 1] > energy[i] {
             if vocal_song && vocal[i] > 0.3 { (Label::PreChorus, 0.6) } else { (Label::Build, 0.7) }
-        } else if Some(group[i]) == hook && energy[i] > 0.6 {
+        } else if (Some(group[i]) == hook && energy[i] > 0.6)
+            || (sung_lyrics && repeated_lyrics(a, b) >= 0.6 && energy[i] > 0.4)
+        {
             let drop = !vocal_song || matches!(before, Some(Label::Build | Label::Break));
             if drop && vocal[i] < 0.4 { (Label::Drop, 0.7) } else { (Label::Chorus, 0.6 + score(i) * 0.4) }
         } else if !vocal_song && energy[i] > 0.8 && matches!(before, Some(Label::Build | Label::Break)) {

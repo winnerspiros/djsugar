@@ -5,18 +5,19 @@
 use super::lyrics::{Index, Kind, Line};
 use super::structure::{Label, Structure};
 
-/// How often DJs in djmix/transitions (`docs/flow.md`, "Cue table") cue on each section type, against the
-/// share of the songs' bars that type holds: (label, share of B entries, share of A exits, share of bars).
+/// How often DJs in djmix/transitions cue on each section type, against the share of the songs' bars that type
+/// holds: (label, share of B entries, share of A exits, share of bars). 34 transitions over 108 tracks labelled
+/// by this segmenter, each share smoothed toward the bar share by 10 pseudo-counts (docs/flow.md, "Cue table").
 pub const CUE_TABLE: [(Label, f32, f32, f32); 9] = [
-    (Label::Intro, 0.30, 0.04, 0.12),
-    (Label::Verse, 0.22, 0.24, 0.28),
-    (Label::PreChorus, 0.03, 0.04, 0.04),
-    (Label::Chorus, 0.12, 0.17, 0.20),
-    (Label::Build, 0.06, 0.07, 0.06),
-    (Label::Drop, 0.08, 0.10, 0.07),
-    (Label::Break, 0.11, 0.16, 0.10),
-    (Label::Bridge, 0.03, 0.05, 0.04),
-    (Label::Outro, 0.05, 0.13, 0.09),
+    (Label::Intro, 0.193, 0.011, 0.047),
+    (Label::Verse, 0.627, 0.559, 0.560),
+    (Label::PreChorus, 0.005, 0.005, 0.024),
+    (Label::Chorus, 0.038, 0.061, 0.068),
+    (Label::Build, 0.077, 0.009, 0.040),
+    (Label::Drop, 0.015, 0.015, 0.068),
+    (Label::Break, 0.002, 0.002, 0.010),
+    (Label::Bridge, 0.032, 0.123, 0.139),
+    (Label::Outro, 0.010, 0.215, 0.045),
 ];
 
 /// Bars a phrase line falls on, counted from each section's start.
@@ -88,9 +89,18 @@ pub fn lift(label: Label, enter: bool) -> f32 {
     (share.max(1e-3) / base.max(1e-3)).ln().clamp(-LIFT_CAP, LIFT_CAP)
 }
 
+/// When a line's singing ends: its last timed word, else no later than a sung pace allows (lyrics timed by line
+/// only run each line on to the next one's start, gaps and all).
+pub fn sung_end(l: &Line) -> f64 {
+    match l.words.last().filter(|w| w.conf > 0.0) {
+        Some(w) => w.t1.min(l.t1),
+        None => l.t1.min(l.t0 + 1.0 + 0.45 * l.words.len().max(3) as f64),
+    }
+}
+
 /// Whether `t` falls inside one of the song's sung lines.
 pub fn mid_line(ix: &Index, t: f64) -> bool {
-    ix.lines.iter().any(|l| t > l.t0 + 0.05 && t < l.t1 - 0.05)
+    ix.lines.iter().any(|l| t > l.t0 + 0.05 && t < sung_end(l) - 0.05)
 }
 
 fn label_at(form: &Structure, bar: usize) -> Option<Label> {
@@ -155,7 +165,7 @@ const REPLIES: &[&str] = &["i", "i'm", "yes", "no", "because", "cause", "εγω"
 pub fn wordplay(a: &Index, out_at: f64, a_bar: f64, b: &Index, in_at: f64, b_bar: f64) -> Option<Wordplay> {
     let reach_a = LINE_REACH * a_bar.max(0.5);
     let reach_b = LINE_REACH * b_bar.max(0.5);
-    let ia = a.lines.iter().rposition(|l| l.t1 <= out_at + 0.25 && l.t1 >= out_at - reach_a)?;
+    let ia = a.lines.iter().rposition(|l| l.t0 < out_at && l.t1 >= out_at - reach_a && sung_end(l) <= out_at + 0.25)?;
     let ib = b.lines.iter().position(|l| l.t0 >= in_at - 0.25 && l.t0 <= in_at + reach_b)?;
     let (la, lb) = (&a.lines[ia], &b.lines[ib]);
     let mut best: Option<Wordplay> = None;
@@ -189,7 +199,10 @@ pub fn wordplay(a: &Index, out_at: f64, a_bar: f64, b: &Index, in_at: f64, b_bar
         }
     }
     let last_b = lb.words.len().saturating_sub(1);
-    if !la.last_rhyme.is_empty() && !la.words.is_empty() && !lb.words.is_empty() {
+    // A one-vowel key rhymes in Greek, where it is the stressed last vowel; elsewhere ("me", "one") it is no rhyme.
+    let greek = |l: &Line| l.words.last().is_some_and(|w| w.text.chars().any(|c| ('\u{370}'..='\u{3ff}').contains(&c)));
+    let weak_ok = !(la.last_rhyme_weak || lb.last_rhyme_weak) || (greek(la) && greek(lb));
+    if !la.last_rhyme.is_empty() && weak_ok && !la.words.is_empty() && !lb.words.is_empty() {
         let len = la.last_rhyme.chars().count() as f32;
         let weak = if la.last_rhyme_weak || lb.last_rhyme_weak { 0.6 } else { 1.0 };
         let differ = la.words[last_a].norm != lb.words[last_b].norm;
@@ -317,6 +330,9 @@ mod tests {
         let b = index("", &[(80.0, 84.0, "night in my veins")]);
         let w = wordplay(&a, 80.0, 2.0, &b, 80.0, 2.0).expect("the same word");
         assert_eq!((w.play, &*w.b_text), (Play::SameWord, "night"));
+        let a = index("", &[(70.0, 79.5, "you make me")]);
+        let b = index("", &[(80.0, 84.0, "it's already one")]);
+        assert_eq!(wordplay(&a, 80.0, 2.0, &b, 80.0, 2.0), None);
     }
 
     #[test]
@@ -398,7 +414,7 @@ mod tests {
     fn form_dump() {
         let (Ok(list), Ok(out)) = (std::env::var("FORM_LIST"), std::env::var("FORM_OUT")) else { return };
         let mut text = String::new();
-        let mut was: Option<Read> = None;
+        let mut was: Vec<Read> = Vec::new();
         for path in std::fs::read_to_string(list).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()) {
             let Some(r) = read_song(std::path::Path::new(path)) else {
                 text += &format!("{}\n", serde_json::json!({ "path": path, "failed": true }));
@@ -414,15 +430,12 @@ mod tests {
                 "{}\n",
                 serde_json::json!({ "path": path, "bar": r.form.bar, "first": r.form.first, "sections": sections })
             );
-            if let Some(a) = &was
-                && a.index.is_some()
-                && r.index.is_some()
-            {
+            for a in was.iter().filter(|a| a.index.is_some() && r.index.is_some()) {
                 let (sa, sb) = (
                     Side { form: &a.form, lyrics: a.index.as_ref() },
                     Side { form: &r.form, lyrics: r.index.as_ref() },
                 );
-                let best: Vec<_> = candidates(sa, sb, 400)
+                let best: Vec<_> = candidates(sa, sb, usize::MAX)
                     .into_iter()
                     .filter(|p| p.words.is_some())
                     .take(3)
@@ -443,7 +456,7 @@ mod tests {
                 text +=
                     &format!("{}\n", serde_json::json!({ "pair": [&a.name, &r.name], "top": top, "wordplay": best }));
             }
-            was = Some(r);
+            was.push(r);
         }
         std::fs::write(out, text).unwrap();
     }
