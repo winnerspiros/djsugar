@@ -229,7 +229,7 @@ impl Inner {
     }
 
     /// The piece holding byte `at`, waited for until fetched, or until `wait` has passed.
-    fn piece_at(&self, at: u64, wait: Option<Duration>) -> Result<Arc<Vec<u8>>, String> {
+    fn piece_at(self: &Arc<Self>, at: u64, wait: Option<Duration>) -> Result<Arc<Vec<u8>>, String> {
         let deadline = wait.map(|w| Instant::now() + w);
         let n = at / self.piece;
         let mut h = self.lock();
@@ -256,28 +256,37 @@ impl Inner {
                 return Err("timed out".into());
             }
             // The fetcher busy with another (the file's start while its index is asked at its end, or the reach
-            // ahead), the piece is fetched here at once, beside it, once; given up, it is left to the fetcher.
+            // ahead), the piece is fetched at once, beside it, once, on its own thread so this read keeps its
+            // deadline; given up, it is left to the fetcher.
             if !tried && !h.inflight.is_empty() && !h.inflight.contains(&n) {
                 tried = true;
                 h.inflight.push(n);
-                drop(h);
-                let from = n * self.piece;
-                let end = (from + self.piece).min(self.src.size()).saturating_sub(1);
-                let cut = self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
-                let got =
-                    self.src.read(from, end).ok().filter(|b| b.len() as u64 == end + 1 - from || cut && !b.is_empty());
-                h = self.lock();
-                h.inflight.retain(|&k| k != n);
-                if let Some(b) = got {
-                    self.fetched.fetch_add(b.len() as u64, Relaxed);
-                    h.pieces.insert(n, Arc::new(b));
-                }
-                continue;
+                let me = Arc::clone(self);
+                std::thread::spawn(move || me.fetch_beside(n));
             }
             h.waited = Some(n);
             self.moved.notify_all();
-            h = self.moved.wait_timeout(h, Duration::from_millis(200)).map_or_else(|e| e.into_inner().0, |r| r.0);
+            let nap = deadline.map_or(Duration::from_millis(200), |d| {
+                d.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_millis(200))
+            });
+            h = self.moved.wait_timeout(h, nap).map_or_else(|e| e.into_inner().0, |r| r.0);
         }
+    }
+
+    /// Fetches piece `n` beside the fetcher and wakes whoever waits for it.
+    fn fetch_beside(&self, n: u64) {
+        let from = n * self.piece;
+        let end = (from + self.piece).min(self.src.size()).saturating_sub(1);
+        let cut = self.cut.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+        let got = self.src.read(from, end).ok().filter(|b| b.len() as u64 == end + 1 - from || cut && !b.is_empty());
+        let mut h = self.lock();
+        h.inflight.retain(|&k| k != n);
+        if let Some(b) = got {
+            self.fetched.fetch_add(b.len() as u64, Relaxed);
+            h.pieces.insert(n, Arc::new(b));
+        }
+        drop(h);
+        self.moved.notify_all();
     }
 
     /// The next piece to fetch: one a reader waits for, else the first missing within reach ahead.
@@ -575,7 +584,7 @@ impl Reader {
 }
 
 /// Answers one request for a range of the stream, sending each piece as it comes.
-fn serve(inner: &Inner, mut c: TcpStream) {
+fn serve(inner: &Arc<Inner>, mut c: TcpStream) {
     let _ = c.set_read_timeout(Some(Duration::from_secs(10)));
     let mut head = Vec::new();
     {
@@ -636,7 +645,7 @@ fn serve(inner: &Inner, mut c: TcpStream) {
 }
 
 /// Answers a request of a stream cut in pieces of its own: the list of them, as FFmpeg reads one, or a piece.
-fn serve_cut(inner: &Inner, cut: &Cut, path: &str, only_head: bool, mut c: TcpStream) {
+fn serve_cut(inner: &Arc<Inner>, cut: &Cut, path: &str, only_head: bool, mut c: TcpStream) {
     let name = path.trim_start_matches('/');
     let (kind, body) = if name.ends_with(".m3u8") {
         let longest = cut.secs.iter().fold(1.0_f64, |a, &s| a.max(s)).ceil();
