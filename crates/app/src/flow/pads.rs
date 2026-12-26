@@ -1,7 +1,6 @@
 //! Flow's own parts on the pad studio: chords read from the song's chroma and key, groove and swing from its drum
 //! onsets, and candidate pad actions (re-drum, bass or chords under a voice, bridge loop, riser, fill, interlude)
 //! with features for the planner to weigh. Nothing here decides: Flow picks, and [`commands`] writes it.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use djsugar_engine::pad_seq::{MAX_LATE, MAX_LEN, PADS, PadCommand, Step};
 use sugar_analysis::Key;

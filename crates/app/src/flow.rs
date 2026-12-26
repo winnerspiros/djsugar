@@ -7,16 +7,13 @@ pub mod pads;
 pub mod perceive;
 pub mod sequence;
 pub mod sound;
-#[allow(dead_code, reason = "transitions, lyrics and pads read it next")]
 pub mod structure;
 mod trees;
 
 use djsugar_engine::phrases::{Phrase, PhraseKind};
 use sugar_analysis::{Grid, Key};
 
-#[allow(dead_code, reason = "the policy reads it next")]
 mod brain;
-#[allow(dead_code, reason = "beats, roles and link details are kept for the lyric moves still to come")]
 pub mod lyrics;
 mod priors;
 
@@ -630,6 +627,54 @@ pub mod laned {
     pub const EQ: u8 = 2;
     pub const STEMS: u8 = 4;
     pub const FILTER: u8 = 8;
+    pub const ECHO: u8 = 16;
+    pub const ROLL: u8 = 32;
+    pub const LOOP: u8 = 64;
+    /// The echo is loaded and the loop set; their lanes are sent on the next tick.
+    pub const SET: u8 = 128;
+}
+
+/// Whether the plan sends the first song into the echo anywhere from `bar` on.
+pub fn echoes(p: &Plan, bar: f64) -> bool {
+    (0..=64).any(|i| moves(p, bar + (p.bars - bar).max(0.0) * f64::from(i) / 64.0).echo > 0.0)
+}
+
+/// Beats per step the roll and loop lanes are read at, and the grid their changes are put on.
+const READ: f64 = 1.0 / 64.0;
+const GRID: f64 = 0.25;
+
+/// The plan's loop rolls from `bar` on: (size in beats, first beat, last beat), beats from `bar`, on the grid.
+pub fn roll_steps(p: &Plan, bar: f64) -> Vec<(f64, f64, f64)> {
+    let span = (p.bars - bar).max(0.0) * 4.0;
+    let mut out: Vec<(f64, f64, f64)> = Vec::new();
+    let mut x = 0.0;
+    while x <= span + READ {
+        let size = moves(p, bar + x.min(span) / 4.0).roll;
+        let at = (x.min(span) / GRID).round() * GRID;
+        x += READ;
+        if let Some(last) = out.last_mut() {
+            last.2 = at;
+            if last.0 == size {
+                continue;
+            }
+        }
+        out.push((size, at, at));
+    }
+    out.retain(|s| s.0 > 0.0 && s.2 > s.1);
+    out
+}
+
+/// Beats from `bar` to where the plan's loop is let go, on the grid; None when it does not loop from there.
+pub fn loop_exit(p: &Plan, bar: f64) -> Option<f64> {
+    if !moves(p, bar).looping {
+        return None;
+    }
+    let span = (p.bars - bar).max(0.0) * 4.0;
+    let mut x = 0.0;
+    while x < span && moves(p, bar + x / 4.0).looping {
+        x += READ;
+    }
+    Some((x.min(span) / GRID).round() * GRID)
 }
 
 impl Run {
@@ -919,6 +964,23 @@ mod tests {
         assert!(moves(&roll, roll.bars - 0.01).roll > 0.0 && moves(&roll, roll.bars).roll == 0.0);
         let brake = shape(&a, &a, Kind::Brake, &mut 5);
         assert!(matches!(brake.trigger, Some((at, Act::Brake(s))) if at < brake.bars && s > 0.0));
+    }
+
+    #[test]
+    fn rolls_and_loops_land_on_the_grid() {
+        let a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        let roll = shape(&a, &a, Kind::RollBuild, &mut 5);
+        let steps = roll_steps(&roll, 0.0);
+        assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [1.0, 0.5, 0.25]);
+        for w in steps.windows(2) {
+            assert_eq!(w[0].2, w[1].1);
+        }
+        assert!(steps.iter().all(|s| s.1 % GRID == 0.0 && s.2 % GRID == 0.0));
+        assert!((steps[2].2 - roll.bars * 4.0).abs() <= GRID);
+        let bridge = shape(&a, &a, Kind::LoopBridge, &mut 5);
+        let exit = loop_exit(&bridge, 1.0).unwrap();
+        assert!(exit % GRID == 0.0 && (exit - (bridge.bars - 1.0) * 4.0).abs() <= GRID);
+        assert_eq!(loop_exit(&roll, 0.0), None);
     }
 
     #[test]

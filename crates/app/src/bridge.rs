@@ -119,9 +119,9 @@ fn scene_number(s: Scene) -> u8 {
 /// A deck's echo send, on the deck's own pad unit: an echo of `beats`, its send at `amount`, off at 0.
 fn echo(reg: &ControlRegistry, d: usize, amount: f32, beats: f64) {
     const ECHO: u8 = 1;
-    let on = amount > 0.0;
-    fx(reg, d, FxSet::Pad(ECHO, beats as f32, on));
-    if on {
+    // A negative amount switches it on with the send left to a lane.
+    fx(reg, d, FxSet::Pad(ECHO, beats as f32, amount != 0.0));
+    if amount > 0.0 {
         fx(reg, djsugar_engine::pad_fx_unit(d), FxSet::Param(0, 3, amount.clamp(0.0, 1.0)));
     }
 }

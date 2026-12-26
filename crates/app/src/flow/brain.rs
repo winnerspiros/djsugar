@@ -88,7 +88,6 @@ impl Default for Brain {
 }
 
 /// How a mix went, from the listener.
-#[allow(dead_code, reason = "likes, thumbs and volume arrive with the Flow UI")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
     /// The mix played out; judged good once [`SKIP_SECS`] pass without a skip.
@@ -99,8 +98,6 @@ pub enum Outcome {
     Like,
     /// Thumbs up or down.
     Thumbs(bool),
-    /// The listener turned it down (negative) or up, as a fraction.
-    Volume(f32),
 }
 
 impl Brain {
@@ -173,12 +170,9 @@ impl Brain {
             Outcome::Skip | Outcome::TakeOver => -1.0,
             Outcome::Like | Outcome::Thumbs(true) => 1.0,
             Outcome::Thumbs(false) => -1.0,
-            Outcome::Volume(v) => v.clamp(-1.0, 1.0),
         };
         self.update(&x, reward);
-        if !matches!(o, Outcome::Volume(_)) {
-            self.pending = None;
-        }
+        self.pending = None;
         self.save();
     }
 }
@@ -515,7 +509,9 @@ fn pad_fit(a: &Aura, b: &Aura, p: &Plan, parts: &[pads::Candidate]) -> f32 {
         pads::Use::BridgeLoop => p.kind.free() || p.rate == [0.0; 2],
         _ => !p.kind.free(),
     };
-    c.features.fit * hard * if suits { 1.0 } else { 0.4 } - 0.2
+    // A busy or far-strayed part costs more over the song it plays on.
+    let f = c.features;
+    f.fit * hard * if suits { 1.0 } else { 0.4 } * (1.0 - 0.3 * f.novelty) - 0.1 * f.density.min(1.0) - 0.2
 }
 
 /// The share of bars sung between two times.
@@ -575,6 +571,14 @@ fn lyric_plan(a: &Aura, b: &Aura, l: &Action, seed: &mut u64) -> Option<Plan> {
         ActionKind::EchoThrow => Kind::EchoOut,
         ActionKind::AcapellaTease | ActionKind::DoubleVocal => Kind::VocalHandoff,
     };
+    // A roll wants its word near the beat and long enough to cut; two voices at once, tempos close.
+    let off = l.off_beat.unwrap_or(0.0);
+    if kind == Kind::RollBuild && (off > 0.25 || l.word_beats.is_some_and(|w| w < 0.25)) {
+        return None;
+    }
+    if l.kind == ActionKind::DoubleVocal && l.tempo_ratio.is_some_and(|r| !(0.94..=1.06).contains(&r)) {
+        return None;
+    }
     let mut p = shape(a, b, kind, seed);
     let bars = ((l.a_switch - l.a_from) / a.bar).ceil().max(1.0);
     p.bars = bars;

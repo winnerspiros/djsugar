@@ -4364,6 +4364,49 @@ impl State {
         if send(&djsugar_engine::quick_effect_group(from), "super1", &filter) {
             bits |= laned::FILTER;
         }
+        // Each roll size its own pad held on the beats it plays; the next pressed a hair before the last lets go.
+        let steps = crate::flow::roll_steps(&plan, bar);
+        let group = djsugar_engine::deck_group(from);
+        let mut rolls = !steps.is_empty();
+        for (i, &(size, a, b)) in steps.iter().enumerate() {
+            let mut points = Points::new();
+            let off = if i + 1 < steps.len() { 1.0 / 64.0 } else { 0.0 };
+            points.push(a, 1.0, Shape::Hold);
+            points.push(b + off, 0.0, Shape::Hold);
+            rolls &= send_lane(&group, &roll_pad(size), LaneClock::DeckNow(to), points);
+        }
+        if rolls {
+            bits |= laned::ROLL;
+        }
+        bits
+    }
+
+    /// Sends the echo's send level and the loop's letting go as lanes from `bar`, once the first tick has loaded
+    /// the echo and set the loop, so neither setting cancels its lane; returns the [`crate::flow::laned`] bits.
+    fn flow_late_lanes(&self, run: &crate::flow::Run, bar: f64) -> u8 {
+        use crate::flow::laned;
+        use djsugar_engine::automation::{LaneClock, MAX_POINTS, Points, Shape};
+        let (plan, clock) = (run.plan, LaneClock::DeckNow(run.to));
+        let mut bits = 0;
+        if crate::flow::echoes(&plan, bar) {
+            let mut points = Points::new();
+            for (x, v) in
+                crate::flow::lane(|x| f64::from(crate::flow::moves(&plan, x).echo), bar, plan.bars, MAX_POINTS)
+            {
+                points.push((x - bar) * 4.0, v, Shape::Linear);
+            }
+            if send_lane(&echo_slot(run.from), "parameter4", clock, points) {
+                bits |= laned::ECHO;
+            }
+        }
+        if let Some(exit) = crate::flow::loop_exit(&plan, bar) {
+            let mut points = Points::new();
+            points.push(0.0, 1.0, Shape::Hold);
+            points.push(exit, 0.0, Shape::Hold);
+            if send_lane(&djsugar_engine::deck_group(run.from), "loop_enabled", clock, points) {
+                bits |= laned::LOOP;
+            }
+        }
         bits
     }
 
@@ -4418,7 +4461,18 @@ impl State {
         if run.plan.looped.is_some() {
             self.send(Command::Loop(from, self.decks[from].loop_range));
         }
-        if run.sent.is_some_and(|m| m.roll > 0.0) {
+        if run.lanes & crate::flow::laned::ROLL != 0 {
+            for (size, _, _) in crate::flow::roll_steps(&run.plan, 0.0) {
+                let mut up = djsugar_engine::automation::Points::new();
+                up.push(0.0, 0.0, djsugar_engine::automation::Shape::Step);
+                send_lane(
+                    &djsugar_engine::deck_group(from),
+                    &roll_pad(size),
+                    djsugar_engine::automation::LaneClock::Now,
+                    up,
+                );
+            }
+        } else if run.sent.is_some_and(|m| m.roll > 0.0) {
             self.send(Command::LoopRoll(from, None));
         }
         let bends = run.sent.map_or([0.0; 2], |m| m.rate);
@@ -4541,7 +4595,21 @@ impl State {
                 self.send(Command::Filter(from, if m.filter > 0.0 { m.filter } else { own }));
                 out.filter = m.filter;
             }
-            if first || (out.echo - m.echo).abs() > 0.02 {
+            let (echo_bit, loop_bit, set) =
+                (crate::flow::laned::ECHO, crate::flow::laned::LOOP, crate::flow::laned::SET);
+            let echoes = first && self.control.is_some() && crate::flow::echoes(&run.plan, bar);
+            if first && self.control.is_some() && (echoes || crate::flow::loop_exit(&run.plan, bar).is_some()) {
+                run.lanes |= set;
+                if echoes {
+                    // Loaded with its send left alone: the lane sent next tick plays it.
+                    self.send(Command::Echo(from, -1.0, self.out_beat(from)));
+                }
+            } else if laned(set) {
+                run.lanes = (run.lanes & !set) | self.flow_late_lanes(&run, bar);
+            }
+            if echoes || run.lanes & echo_bit != 0 {
+                out.echo = m.echo;
+            } else if first || (out.echo - m.echo).abs() > 0.02 {
                 self.send(Command::Echo(from, m.echo, self.out_beat(from)));
                 out.echo = m.echo;
             }
@@ -4553,11 +4621,15 @@ impl State {
                 }
                 run.fired = true;
             }
-            if (out.roll - m.roll).abs() > 1e-6 {
+            if laned(crate::flow::laned::ROLL) {
+                out.roll = m.roll;
+            } else if (out.roll - m.roll).abs() > 1e-6 {
                 self.send(Command::LoopRoll(from, (m.roll > 0.0).then_some(m.roll)));
                 out.roll = m.roll;
             }
-            if first || out.looping != m.looping {
+            if run.lanes & (loop_bit | set) != 0 && !first {
+                out.looping = m.looping;
+            } else if first || out.looping != m.looping {
                 let rate = self.decks[from].loaded.as_ref().map_or(0.0, |l| f64::from(l.rate));
                 let range = run.plan.looped.filter(|_| m.looping).map(|(x, y)| (x * rate, y * rate));
                 self.send(Command::Loop(from, range.or(self.decks[from].loop_range)));
@@ -12749,6 +12821,10 @@ impl State {
     fn listen_like(&mut self) {
         let Some(key) = self.listen_live().and_then(|d| self.playing_key(d)) else { return };
         self.toggle_song(crate::listen::LIKED, key);
+        // A heart given while Flow mixes counts for the mix too.
+        if self.flow.is_some() && self.listen_liked() {
+            crate::flow::outcome(crate::flow::Outcome::Like);
+        }
     }
 
     /// The timer that stops the music: each press a longer one, then none.
@@ -16761,7 +16837,19 @@ fn flow_lane_keys(run: &crate::flow::Run) -> Vec<(String, &'static str)> {
         keys.extend((0..4).map(|k| (djsugar_engine::stem_group(d, k), "volume")));
     }
     keys.push((djsugar_engine::quick_effect_group(run.from), "super1"));
+    keys.push((echo_slot(run.from), "parameter4"));
+    keys.push((djsugar_engine::deck_group(run.from), "loop_enabled"));
     keys
+}
+
+/// The pad effect slot Flow's echo plays in for deck `d`.
+fn echo_slot(d: usize) -> String {
+    djsugar_engine::effect_group(djsugar_engine::pad_fx_unit(d), 0)
+}
+
+/// The deck's loop roll pad for `size` beats.
+fn roll_pad(size: f64) -> String {
+    format!("beatlooproll_{}_activate", djsugar_engine::size_name(size))
 }
 
 /// Stops Flow's lane on `[group],item`, or all of them with `None`.

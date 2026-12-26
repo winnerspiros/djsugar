@@ -54,7 +54,7 @@ pub enum Command {
     SyncLock(usize, bool),
     SyncLeader(usize, bool),
     Loop(usize, Option<(f64, f64)>),
-    /// A deck's echo send: how much (0 off) and the delay in output frames.
+    /// A deck's echo send: how much (0 off, below 0 on with the send left to a lane) and the delay in output frames.
     Echo(usize, f32, f64),
     /// A vinyl brake to a stop, a backspin, and a soft start up to speed, each over about this many seconds.
     Brake(usize, f32),

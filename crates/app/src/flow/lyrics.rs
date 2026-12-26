@@ -62,8 +62,6 @@ pub struct Word {
     /// 0 when the time is not confirmed: such words are never cut on.
     pub conf: f32,
     pub beat: Option<f64>,
-    /// How far off the nearest beat, in beats (0 on the beat, 0.5 between).
-    pub off_beat: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,7 +70,6 @@ pub struct Line {
     pub t0: f64,
     pub t1: f64,
     pub beat0: Option<f64>,
-    pub beat1: Option<f64>,
     pub words: Vec<Word>,
     pub lang: Lang,
     pub role: Role,
@@ -103,7 +100,6 @@ pub struct Index {
     pub names: Vec<Box<str>>,
     pub theme: Vec<Box<str>>,
     pub grid: Option<Grid>,
-    pub words_timed: bool,
 }
 
 const STOP_EN: &[&str] = &[
@@ -523,7 +519,6 @@ impl Index {
                     t1: end,
                     conf,
                     beat,
-                    off_beat: beat.map(|b| (b - b.round()).abs()),
                 });
             }
             let norms: Vec<String> = words.iter().map(|w| w.norm.to_string()).collect();
@@ -540,7 +535,6 @@ impl Index {
                 t0,
                 t1,
                 beat0: beat_of(song.grid, t0),
-                beat1: beat_of(song.grid, t1),
                 words,
                 lang: line_lang,
                 role: Role::Verse,
@@ -582,7 +576,6 @@ impl Index {
             names,
             theme: theme.into_iter().take(5).map(|t| t.0).collect(),
             grid: song.grid,
-            words_timed: timed,
         }
     }
 
@@ -721,7 +714,6 @@ pub struct Spot {
     pub t0: f64,
     pub t1: f64,
     pub beat0: Option<f64>,
-    pub beat1: Option<f64>,
     pub role: Role,
     pub kind: Kind,
     /// The words' time is confirmed, so cuts may be placed on them.
@@ -752,17 +744,7 @@ fn spot(index: &Index, line: usize, words: Option<(usize, usize)>) -> Spot {
         Some((i, j)) => (l.words[i].t0, l.words[j].t1, l.words[i..=j].iter().all(|w| w.conf > 0.0)),
         None => (l.t0, l.t1, !l.words.is_empty() && l.words.iter().all(|w| w.conf > 0.0)),
     };
-    Spot {
-        line,
-        words,
-        t0,
-        t1,
-        beat0: beat_of(index.grid, t0),
-        beat1: beat_of(index.grid, t1),
-        role: l.role,
-        kind: l.kind,
-        word_timed,
-    }
+    Spot { line, words, t0, t1, beat0: beat_of(index.grid, t0), role: l.role, kind: l.kind, word_timed }
 }
 
 fn confidence(a: &Index, sa: &Spot, b: &Index, sb: &Spot, score: f32) -> (f32, bool) {
@@ -996,10 +978,18 @@ pub fn lyric_actions(a: &Index, b: &Index, links: &[Link]) -> Vec<Action> {
             let start = a.safe_cut(gap);
             out.push(make(ActionKind::AcapellaTease, start, a.safe_cut(start + len), b_bar, 0.0, l.conf * 0.8));
         }
-        if l.kind != LinkKind::Answer && tempo_ratio.is_some() {
+        // Two voices at once only in one language, the more alike the lines the surer.
+        if l.kind != LinkKind::Answer && tempo_ratio.is_some() && l.same_lang {
             let len = (a_line.t1 - a_line.t0).min(b_line.t1 - b_line.t0);
             let a_bar = a.bar_start(a_line.t0);
-            out.push(make(ActionKind::DoubleVocal, a_bar, a.safe_cut(a_line.t1), b_bar, len, l.conf * 0.7));
+            out.push(make(
+                ActionKind::DoubleVocal,
+                a_bar,
+                a.safe_cut(a_line.t1),
+                b_bar,
+                len,
+                l.conf * 0.7 * (0.5 + 0.5 * l.similarity),
+            ));
         }
     }
     out.sort_by(|x, y| y.conf.total_cmp(&x.conf));
