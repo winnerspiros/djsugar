@@ -4365,7 +4365,8 @@ impl State {
             bits |= laned::FILTER;
         }
         // Each roll size its own pad held on the beats it plays; the next pressed a hair before the last lets go.
-        let steps = crate::flow::roll_steps(&plan, bar);
+        let (clock, origin) = self.flow_origin(run, bar);
+        let steps = crate::flow::roll_steps(&plan, bar, origin);
         let group = djsugar_engine::deck_group(from);
         let mut rolls = !steps.is_empty();
         for (i, &(size, a, b)) in steps.iter().enumerate() {
@@ -4373,7 +4374,7 @@ impl State {
             let off = if i + 1 < steps.len() { 1.0 / 64.0 } else { 0.0 };
             points.push(a, 1.0, Shape::Hold);
             points.push(b + off, 0.0, Shape::Hold);
-            rolls &= send_lane(&group, &roll_pad(size), LaneClock::DeckNow(from), points);
+            rolls &= send_lane(&group, &roll_pad(size), clock, points);
         }
         if rolls {
             bits |= laned::ROLL;
@@ -4381,39 +4382,56 @@ impl State {
         bits
     }
 
+    /// The clock the first song's lanes count on and the beat `bar` of the window falls on: its own grid where it
+    /// has one (absolute beats, so the moves land on its beats whatever the tempos), else beats from now.
+    fn flow_origin(&self, run: &crate::flow::Run, bar: f64) -> (djsugar_engine::automation::LaneClock, f64) {
+        use djsugar_engine::automation::LaneClock;
+        let grid = self.decks[run.from].loaded.as_ref().and_then(|l| l.grid).filter(|g| g.bpm > 0.0);
+        match grid {
+            Some(g) => (LaneClock::Deck(run.from), (run.plan.out_at - g.first_beat) * g.bpm / 60.0 + bar * 4.0),
+            None => (LaneClock::DeckNow(run.from), 0.0),
+        }
+    }
+
     /// The echo as lanes on the first song's beats from `bar`: its send, and its feedback rising for a throw or
-    /// near 1 for a freeze; past the window the send falls, the feedback lets the tail die, and only then it is off.
+    /// towards a freeze; past the window the send falls, the feedback lets the tail die, and only then it is off.
     fn flow_echo_lanes(&self, run: &crate::flow::Run, bar: f64) -> bool {
-        use djsugar_engine::automation::{LaneClock, MAX_POINTS, Points, Shape};
-        let (plan, clock, slot) = (run.plan, LaneClock::DeckNow(run.from), echo_slot(run.from));
-        let end = (plan.bars - bar).max(0.0) * 4.0;
+        use crate::flow::EchoFx;
+        use djsugar_engine::automation::{MAX_POINTS, Points, Shape};
+        let (plan, slot) = (run.plan, echo_slot(run.from));
+        let (clock, origin) = self.flow_origin(run, bar);
+        let fx = plan.curve.echo_fx;
+        let span = (plan.bars - bar).max(0.0) * 4.0;
         let freeze = plan.kind == crate::flow::Kind::EchoOut;
         let (mut send, mut feedback) = (Points::new(), Points::new());
         let sends = crate::flow::lane(|x| f64::from(crate::flow::moves(&plan, x).echo), bar, plan.bars, MAX_POINTS - 2);
         let peak = sends.iter().map(|p| p.1).fold(1e-3, f64::max);
+        let [lo, hi] = fx.throw.map(f64::from);
         for (x, v) in sends {
             let at = (x - bar) * 4.0;
-            send.push(at, v, Shape::Linear);
-            let fb = if freeze { 0.6 + 0.32 * (at / end.max(1.0)) } else { 0.45 + 0.3 * v / peak };
-            feedback.push(at, fb, Shape::Linear);
+            send.push(origin + at, v, Shape::Linear);
+            let fb =
+                if freeze { hi + (f64::from(fx.freeze) - hi) * at / span.max(1.0) } else { lo + (hi - lo) * v / peak };
+            feedback.push(origin + at, fb.clamp(0.0, f64::from(EchoFx::MOST)), Shape::Linear);
         }
-        let (fall, tail) = (end + 1.0, end + 1.0 + crate::flow::ECHO_TAIL);
+        let fall = origin + span + fx.fall.max(0.0);
         send.push(fall, 0.0, Shape::Linear);
-        feedback.push(fall + 2.0, 0.4, Shape::Linear);
+        feedback.push(fall + fx.ease.max(0.0), f64::from(fx.release.clamp(0.0, EchoFx::MOST)), Shape::Linear);
         let mut on = Points::new();
-        on.push(0.0, 1.0, Shape::Step);
-        on.push(tail, 0.0, Shape::Hold);
+        on.push(origin, 1.0, Shape::Step);
+        on.push(fall + fx.tail(), 0.0, Shape::Hold);
         let sent = send_lane(&slot, "parameter4", clock, send);
         sent && send_lane(&slot, "parameter2", clock, feedback) && send_lane(&slot, "enabled", clock, on)
     }
 
     /// The loop let go on the phrase line, as a lane on the first song's beats sent with the loop's setting.
     fn flow_loop_lane(&self, run: &crate::flow::Run, bar: f64) -> bool {
-        use djsugar_engine::automation::{LaneClock, Points, Shape};
-        let Some(exit) = crate::flow::loop_exit(&run.plan, bar) else { return false };
+        use djsugar_engine::automation::{Points, Shape};
+        let (clock, origin) = self.flow_origin(run, bar);
+        let Some(exit) = crate::flow::loop_exit(&run.plan, bar, origin) else { return false };
         let mut points = Points::new();
         points.push(exit, 0.0, Shape::Hold);
-        send_lane(&djsugar_engine::deck_group(run.from), "loop_enabled", LaneClock::DeckNow(run.from), points)
+        send_lane(&djsugar_engine::deck_group(run.from), "loop_enabled", clock, points)
     }
 
     /// Plays a planned scratch on deck `d`; one on a sung word has the voice alone for its length.
@@ -4469,7 +4487,7 @@ impl State {
             self.send(Command::Loop(from, self.decks[from].loop_range));
         }
         if run.lanes & crate::flow::laned::ROLL != 0 {
-            for (size, _, _) in crate::flow::roll_steps(&run.plan, 0.0) {
+            for (size, _, _) in crate::flow::roll_steps(&run.plan, 0.0, 0.0) {
                 let mut up = djsugar_engine::automation::Points::new();
                 up.push(0.0, 0.0, djsugar_engine::automation::Shape::Step);
                 send_lane(
@@ -4606,7 +4624,7 @@ impl State {
             let own_echo = self.decks[from].echo.is_some();
             if first && self.control.is_some() && !own_echo && crate::flow::echoes(&run.plan, bar) {
                 // Loaded with its send left alone; the engine takes the setup landing as the lanes' start.
-                self.send(Command::Echo(from, -1.0, self.out_beat(from)));
+                self.send(Command::Echo(from, -1.0, self.out_beat(from) * run.plan.curve.echo_fx.delay));
                 if self.flow_echo_lanes(&run, bar) {
                     run.lanes |= echo_bit;
                 }
@@ -4614,7 +4632,7 @@ impl State {
             if run.lanes & echo_bit != 0 {
                 out.echo = m.echo;
             } else if first || (out.echo - m.echo).abs() > 0.02 {
-                self.send(Command::Echo(from, m.echo, self.out_beat(from)));
+                self.send(Command::Echo(from, m.echo, self.out_beat(from) * run.plan.curve.echo_fx.delay));
                 out.echo = m.echo;
             }
             if let Some((_, act)) = run.plan.trigger.filter(|&(at, _)| !run.fired && bar >= at) {

@@ -321,10 +321,40 @@ pub struct Curve {
     pub echo: f32,
     /// Beats of a power cut's silence, a brake's or spinback's length, or a roll's span.
     pub beats: f64,
+    pub echo_fx: EchoFx,
 }
 
 impl Curve {
-    pub const PRIOR: Self = Self { fade_mid: 0.5, filter: 0.85, echo: 0.6, beats: 4.0 };
+    pub const PRIOR: Self = Self { fade_mid: 0.5, filter: 0.85, echo: 0.6, beats: 4.0, echo_fx: EchoFx::PRIOR };
+}
+
+/// How the echo rings: its feedback across a throw and in a freeze, the tail's beats, and its delay in beats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EchoFx {
+    /// Feedback at no send and at the throw's peak; a freeze's at the window's end, rising from the throw's peak.
+    pub throw: [f32; 2],
+    pub freeze: f32,
+    /// After the window: beats for the send to fall, then for the feedback to ease to `release`, then ringing.
+    pub fall: f64,
+    pub ease: f64,
+    pub release: f32,
+    pub ring: f64,
+    pub delay: f64,
+}
+
+impl EchoFx {
+    pub const PRIOR: Self =
+        Self { throw: [0.45, 0.75], freeze: 0.92, fall: 1.0, ease: 2.0, release: 0.4, ring: 8.0, delay: 1.0 };
+    /// Feedback stays under 1, so nothing runs away.
+    pub const MOST: f32 = 0.97;
+
+    /// Beats after the send has fallen before the echo may go off: its ring, and never before the tail is
+    /// 60 dB down at the release feedback.
+    pub fn tail(&self) -> f64 {
+        let fb = f64::from(self.release.clamp(0.01, Self::MOST));
+        let repeats = (1e-3f64).ln() / fb.ln();
+        self.ease + self.ring.max(repeats * self.delay.max(1.0 / 16.0))
+    }
 }
 
 /// A one-shot move on the first song at a bar of the window.
@@ -632,9 +662,6 @@ pub mod laned {
     pub const LOOP: u8 = 64;
 }
 
-/// Beats a laned echo's tail rings on once its send has fallen, before it is switched off.
-pub const ECHO_TAIL: f64 = 8.0;
-
 /// Whether the plan sends the first song into the echo anywhere from `bar` on.
 pub fn echoes(p: &Plan, bar: f64) -> bool {
     (0..=64).any(|i| moves(p, bar + (p.bars - bar).max(0.0) * f64::from(i) / 64.0).echo > 0.0)
@@ -644,14 +671,15 @@ pub fn echoes(p: &Plan, bar: f64) -> bool {
 const READ: f64 = 1.0 / 64.0;
 const GRID: f64 = 0.25;
 
-/// The plan's loop rolls from `bar` on: (size in beats, first beat, last beat), beats from `bar`, on the grid.
-pub fn roll_steps(p: &Plan, bar: f64) -> Vec<(f64, f64, f64)> {
+/// The plan's loop rolls from `bar` on: (size in beats, first beat, last beat), on the grid of beats counted from
+/// `origin` at `bar`, so an origin on the deck's own grid puts them on its beats.
+pub fn roll_steps(p: &Plan, bar: f64, origin: f64) -> Vec<(f64, f64, f64)> {
     let span = (p.bars - bar).max(0.0) * 4.0;
     let mut out: Vec<(f64, f64, f64)> = Vec::new();
     let mut x = 0.0;
     while x <= span + READ {
         let size = moves(p, bar + x.min(span) / 4.0).roll;
-        let at = (x.min(span) / GRID).round() * GRID;
+        let at = ((origin + x.min(span)) / GRID).round() * GRID;
         x += READ;
         if let Some(last) = out.last_mut() {
             last.2 = at;
@@ -665,8 +693,8 @@ pub fn roll_steps(p: &Plan, bar: f64) -> Vec<(f64, f64, f64)> {
     out
 }
 
-/// Beats from `bar` to where the plan's loop is let go, on the grid; None when it does not loop from there.
-pub fn loop_exit(p: &Plan, bar: f64) -> Option<f64> {
+/// The beat, counted as [`roll_steps`] does, where the plan's loop is let go; None when it does not loop there.
+pub fn loop_exit(p: &Plan, bar: f64, origin: f64) -> Option<f64> {
     if !moves(p, bar).looping {
         return None;
     }
@@ -675,7 +703,7 @@ pub fn loop_exit(p: &Plan, bar: f64) -> Option<f64> {
     while x < span && moves(p, bar + x / 4.0).looping {
         x += READ;
     }
-    Some((x.min(span) / GRID).round() * GRID)
+    Some(((origin + x.min(span)) / GRID).round() * GRID)
 }
 
 impl Run {
@@ -971,7 +999,7 @@ mod tests {
     fn rolls_and_loops_land_on_the_grid() {
         let a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
         let roll = shape(&a, &a, Kind::RollBuild, &mut 5);
-        let steps = roll_steps(&roll, 0.0);
+        let steps = roll_steps(&roll, 0.0, 0.0);
         assert_eq!(steps.iter().map(|s| s.0).collect::<Vec<_>>(), [1.0, 0.5, 0.25]);
         for w in steps.windows(2) {
             assert_eq!(w[0].2, w[1].1);
@@ -979,9 +1007,13 @@ mod tests {
         assert!(steps.iter().all(|s| s.1 % GRID == 0.0 && s.2 % GRID == 0.0));
         assert!((steps[2].2 - roll.bars * 4.0).abs() <= GRID);
         let bridge = shape(&a, &a, Kind::LoopBridge, &mut 5);
-        let exit = loop_exit(&bridge, 1.0).unwrap();
+        let exit = loop_exit(&bridge, 1.0, 0.0).unwrap();
         assert!(exit % GRID == 0.0 && (exit - (bridge.bars - 1.0) * 4.0).abs() <= GRID);
-        assert_eq!(loop_exit(&roll, 0.0), None);
+        assert_eq!(loop_exit(&roll, 0.0, 0.0), None);
+        let shifted = roll_steps(&roll, 0.0, 10.1);
+        assert!(shifted.iter().all(|s| s.1 % GRID == 0.0) && (shifted[0].1 - 10.0).abs() < 1e-9);
+        let fx = EchoFx { release: 0.9, ring: 1.0, ..EchoFx::PRIOR };
+        assert!(fx.tail() > 60.0 && EchoFx::PRIOR.tail() >= EchoFx::PRIOR.ring);
     }
 
     #[test]

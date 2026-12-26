@@ -22,7 +22,7 @@ pub struct Ctx<'a> {
     pub known: &'a Known<'a>,
 }
 
-const NF: usize = 28;
+const NF: usize = 31;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
     "bias",
@@ -53,11 +53,14 @@ const NAMES: [&str; NF] = [
     "scratch",
     "form",
     "pad",
+    "echo_ring",
+    "echo_tail",
+    "echo_time",
 ];
 /// Starting weights: the research's priors (cookbook, genres, heard sets), not rules; learning moves them.
 const PRIOR: [f32; NF] = [
     0.0, 0.6, -3.0, -1.2, -1.5, -0.6, 0.6, 0.5, 0.6, 1.5, -1.2, 0.5, 0.2, 0.2, -0.4, -0.2, 1.2, -0.8, 1.0, -0.8, -1.0,
-    0.6, 0.5, 0.3, 0.4, 0.1, 0.6, 0.5,
+    0.6, 0.5, 0.3, 0.4, 0.1, 0.6, 0.5, 0.0, 0.0, 0.0,
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
@@ -340,6 +343,27 @@ fn thumbs(b: &mut Brain) {
     }
 }
 
+/// An echo's ring drawn around the priors; how each went is learned through the `echo_*` features.
+fn echo_fx(seed: &mut u64) -> super::EchoFx {
+    let p = super::EchoFx::PRIOR;
+    let mut around = |v: f32, by: f32| v * (1.0 + (next(seed) * 2.0 - 1.0) * by);
+    let lo = around(p.throw[0], 0.3);
+    let hi = around(p.throw[1], 0.2).max(lo);
+    let (freeze, release) = (around(p.freeze, 0.06).max(hi), around(p.release, 0.4));
+    let (fall, ease, ring) = (around(p.fall as f32, 0.5), around(p.ease as f32, 0.5), around(p.ring as f32, 0.5));
+    let delay = p.delay * 2f64.powi((next(seed) * 3.0) as i32 - 1);
+    let cap = super::EchoFx::MOST;
+    super::EchoFx {
+        throw: [lo.min(cap), hi.min(cap)],
+        freeze: freeze.min(cap),
+        fall: f64::from(fall),
+        ease: f64::from(ease),
+        release: release.min(cap),
+        ring: f64::from(ring),
+        delay,
+    }
+}
+
 /// The best plan for the pair, logged with the runners-up.
 pub fn choose(a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> Plan {
     let Ok(mut br) = brain().lock() else { return shape(a, b, Kind::Fade, &mut seed) };
@@ -457,6 +481,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
                             filter: 0.5 + next(seed) * 0.45,
                             echo: 0.4 + next(seed) * 0.45,
                             beats: f64::from(1u8 << (next(seed) * 3.0) as u8),
+                            echo_fx: echo_fx(seed),
                         };
                         fit(a, b, &mut p);
                         out.push((p, 0.0));
@@ -721,6 +746,19 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
         (a.brightness() - b.brightness()).abs() + if a.genre.is_some() && a.genre != b.genre { 0.5 } else { 0.0 };
     let conf = a.confidence.min(b.confidence);
     let n = Kind::ALL.len() as f32;
+    // How far the echo's ring, tail and delay stray from the priors, on plans that echo.
+    let (fx, prior) = (p.curve.echo_fx, super::EchoFx::PRIOR);
+    let echoes = matches!(k, Kind::EchoOut | Kind::DropCut | Kind::FilterExit);
+    let ring = if k == Kind::EchoOut { fx.freeze - prior.freeze } else { fx.throw[1] - prior.throw[1] };
+    let echo = if echoes {
+        [
+            ring * 5.0,
+            ((fx.tail() / prior.tail()).log2() as f32).clamp(-2.0, 2.0),
+            (fx.delay / prior.delay).log2() as f32,
+        ]
+    } else {
+        [0.0; 3]
+    };
     [
         1.0,
         if matched { (-(g.abs() as f32) / 0.04).exp() } else { 0.0 },
@@ -756,6 +794,9 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
         if matches!(p.trigger, Some((_, Act::Scratch(_)))) { super::BOLDNESS } else { 0.0 },
         form(a, b, p, ctx),
         pad_fit(a, b, p, &pair.parts),
+        echo[0],
+        echo[1],
+        echo[2],
     ]
 }
 
