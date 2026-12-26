@@ -36,11 +36,33 @@ carry beat-level error. Keys are not published, so `key_relation` is null.
 - Set arc: tempo rises slowly through the set. The mean is -1.2% against the set
   median in the first decile and +0.5% in decile 8. The median mix has 13 tracks.
 
+## Cue points and section labels
+
+- EDM-CUE (disco-eth/edm-cue, 4,710 tracks, 21,461 hand-set Rekordbox cues): 99%
+  are on a bar line and 84% on a 16-bar line counted from the grid's first
+  downbeat (chance is 6%). Only 43% are on a 32-bar line, so the 16-bar phrase is
+  the unit to use. The median track has 4 cues and the first one sits at 1.4% of
+  the track. The set is mostly drum and bass (median 174 BPM).
+- M-DJCUE (134 tracks, 3 annotators): IN cues fall at a median 10.6% of the
+  track and OUT cues at 77%. An OUT fade lasts a median 15 s.
+- Labels at the Raveform median cue points, per corpus:
+  - EDM-98: B's cue-in is in the intro 55% of the time and A's blend starts in a
+    drop 83% of the time.
+  - Harmonix (912 pop songs): B's cue-in is in a verse 51% and an intro 26%; A's
+    blend starts in a chorus 51%.
+  - SALAMI (1,348 songs): B's cue-in is in a verse 29% and an intro 26%.
+- Not used: djmix-dataset (the same mixes as Raveform with tracklists only),
+  djmix/transitions on the Hub (1.4 GB, the same alignments), UnmixDB (4 GB) and
+  DJtransGAN (no published fader or EQ curves). The MixesDB dump is not parsed
+  yet; its tracklists carry no BPM or key.
+
 ## Fields
 
 `length_bars.{all,hist,by_genre,by_bpm_band}`, `cue.{a_start_frac,a_out_frac,
 b_in_frac,b_full_frac,*_hist}`, `sections.{a_start_label,a_out_label,b_in_label,
 b_full_label,pair_a_start_b_in}`, `phrase.{a_start_phrase,a_out_phrase,
 b_in_phrase}.{near_8,near_16,near_32}`, `offset_beats_to_section_boundary`,
-`tempo_jump`, `energy_overlap`, `song_order`, `section_stats`. Labels already use
+`tempo_jump`, `energy_overlap`, `song_order`,
+`section_stats.{raveform,harmonix,salami,edm98}.label_at_cue`, `rekordbox_cues`,
+`hand_cues`. Labels already use
 Flow's `structure::Label` names (lowercase).

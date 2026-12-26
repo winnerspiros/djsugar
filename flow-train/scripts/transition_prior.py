@@ -25,7 +25,14 @@ FLOW_LABEL = {
     "pre-chorus": "prechorus", "refrain": "chorus", "fadeout": "outro",
     "coda": "outro", "inst": "break", "instrumental": "break", "solo": "break",
     "interlude": "break", "silence": None, "transition": "bridge",
+    "postchorus": "chorus", "instchorus": "chorus", "altchorus": "chorus",
+    "fadeout": "outro", "preverse": "verse", "breakdown": "break",
 }
+
+
+def norm_label(x):
+    x = x.strip().lower().rstrip("0123456789").replace("_", "").replace("-", "")
+    return FLOW_LABEL.get(x, "other")
 BPM_BANDS = [(0, 100), (100, 118), (118, 124), (124, 128), (128, 132),
              (132, 140), (140, 160), (160, 200), (200, 1000)]
 MIN_MATCH = 0.3
@@ -159,7 +166,15 @@ def phrase_flags(bar):
     return out
 
 
-def section_stats(tracks, name):
+def label_at_frac(tracks, fr):
+    c = collections.Counter()
+    for secs, dur in tracks:
+        x = fr * dur
+        c[next((lab for a, b, lab in secs if a <= x < b), "outro")] += 1
+    return frac(c)
+
+
+def section_stats(tracks, name, cue=None):
     """Where sections start/end as a track fraction, and label shares."""
     share = collections.Counter()
     first = collections.Counter()
@@ -180,6 +195,8 @@ def section_stats(tracks, name):
         "time_share": frac(share), "first_label": frac(first), "last_label": frac(last),
         "start_frac": {k: q(v, (0.1, 0.5, 0.9)) for k, v in pos.items()},
         "len_s": {k: q(v, (0.1, 0.5, 0.9)) for k, v in lens.items()},
+        # Label found at Raveform's cue fractions: where a DJ would mix here.
+        "label_at_cue": {k: label_at_frac(tracks, f) for k, f in (cue or {}).items()},
     }
 
 
@@ -194,7 +211,7 @@ def harmonix(d):
                     rows.append((float(s[0]), s[1].lower()))
         secs = []
         for (a, la), (b, _) in zip(rows, rows[1:]):
-            lab = FLOW_LABEL.get(la.rstrip("0123456789"), "other")
+            lab = norm_label(la)
             if lab and la != "end":
                 secs.append((a, b, lab))
         if secs:
@@ -211,15 +228,82 @@ def salami(d):
             for line in f:
                 s = line.strip().split("\t")
                 if len(s) >= 2:
-                    rows.append((float(s[0]), s[1].strip().lower().replace("_", "")))
+                    rows.append((float(s[0]), s[1].strip().lower()))
         secs = []
         for (a, la), (b, _) in zip(rows, rows[1:]):
-            lab = FLOW_LABEL.get(la, "other")
+            lab = norm_label(la)
             if lab and la not in ("end", "silence"):
                 secs.append((a, b, lab))
         if secs:
             out.append((secs, rows[-1][0]))
     return out
+
+
+def mdjcue(d):
+    """Hand cue points (M-DJCUE): IN/OUT positions per annotator."""
+    ins, outs, olen, per = [], [], [], []
+    for p in sorted(glob.glob(os.path.join(d, "annotations", "*.jams"))):
+        j = json.load(open(p))
+        dur = (j.get("file_metadata") or {}).get("duration") or 0
+        for an in j["annotations"]:
+            if an.get("namespace") != "cue_point":
+                continue
+            per.append(len(an["data"]))
+            for e in an["data"]:
+                lab = str(e["value"].get("label", "")).upper()
+                if lab == "IN":
+                    ins.append(e["time"] / dur if dur else None)
+                elif lab == "OUT":
+                    outs.append(e["time"] / dur if dur else None)
+                    olen.append(e.get("duration"))
+    fe = [i / 10 for i in range(11)]
+    return {"tracks": len(glob.glob(os.path.join(d, "annotations", "*.jams"))),
+            "cues_per_annotation": q(per, (0.25, 0.5, 0.75)),
+            "in_frac": q(ins), "in_frac_hist": hist([x for x in ins if x is not None], fe),
+            "out_frac": q(outs), "out_frac_hist": hist([x for x in outs if x is not None], fe),
+            "out_len_s": q(olen)}
+
+
+def edm98(d):
+    out = {}
+    for t in load_jsonl(os.path.join(d, "dataset.jsonl")):
+        rows = [(float(a), str(b)) for a, b in t["labels"]]
+        secs = [(a, b, norm_label(la)) for (a, la), (b, _) in zip(rows, rows[1:])
+                if la not in ("end", "silence")]
+        if secs:
+            out[str(t["id"])] = (secs, rows[-1][0])
+    return out
+
+
+def edmcue(path, structs):
+    """Rekordbox cue points (EDM-CUE) against each track's beat grid."""
+    fl, per, first, labs = collections.defaultdict(list), [], [], collections.Counter()
+    fr, keys, bpms = [], collections.Counter(), []
+    for t in load_jsonl(path):
+        g, cues, dur = t.get("beat_grid") or {}, sorted(t.get("cue_pts") or []), t.get("duration")
+        if not g.get("bpm") or not cues or not dur:
+            continue
+        spb = 60.0 / g["bpm"]
+        # init_beat is the bar position (1..4) of the first grid beat.
+        db0 = g["start_pos"] - (int(g.get("init_beat") or 1) - 1) * spb
+        per.append(len(cues))
+        first.append(cues[0] / dur)
+        bpms.append(g["bpm"])
+        for k in t.get("key") or []:
+            keys[k] += 1
+        st = structs.get(str(t["id"]))
+        for c in cues:
+            fr.append(c / dur)
+            for k, v in phrase_flags((c - db0) / (4 * spb)).items():
+                fl[k].append(v)
+            if st:
+                labs[next((lab for a, b, lab in st[0] if a <= c < b), "outro")] += 1
+    fe = [i / 20 for i in range(21)]
+    return {"tracks": len(per), "cues": len(fr), "cues_per_track": q(per, (0.25, 0.5, 0.75)),
+            "first_cue_frac": q(first), "cue_frac_hist": hist(fr, fe),
+            "phrase": {k: round(sum(v) / max(1, len(v)), 4) for k, v in fl.items()},
+            "label_at_cue_edm98": frac(labs), "label_n": sum(labs.values()),
+            "bpm": q(bpms), "camelot_keys": frac(keys)}
 
 
 def main():
@@ -228,6 +312,9 @@ def main():
     ap.add_argument("--align", help="slim alignments jsonl (wp dropped)")
     ap.add_argument("--harmonix")
     ap.add_argument("--salami")
+    ap.add_argument("--mdjcue")
+    ap.add_argument("--edm98")
+    ap.add_argument("--edmcue", help="EDM-CUE rows jsonl")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     R = a.raveform
@@ -397,11 +484,21 @@ def main():
         "energy_arc": "not derivable without audio; use bpm_vs_set_median_by_decile",
     }
     st = [(s.secs, s.dur) for s in struct.values()]
-    out["section_stats"] = {"raveform": section_stats(st, "raveform")}
+    cq = out["cue"]
+    cue = {"b_in_p50": cq["b_in_frac"]["p50"], "b_full_p50": cq["b_full_frac"]["p50"],
+           "a_start_p50": cq["a_start_frac"]["p50"], "a_out_p50": cq["a_out_frac"]["p50"]}
+    out["section_stats"] = {"raveform": section_stats(st, "raveform", cue)}
     if a.harmonix:
-        out["section_stats"]["harmonix"] = section_stats(harmonix(a.harmonix), "harmonix")
+        out["section_stats"]["harmonix"] = section_stats(harmonix(a.harmonix), "harmonix", cue)
     if a.salami:
-        out["section_stats"]["salami"] = section_stats(salami(a.salami), "salami")
+        out["section_stats"]["salami"] = section_stats(salami(a.salami), "salami", cue)
+    e98 = edm98(a.edm98) if a.edm98 else {}
+    if e98:
+        out["section_stats"]["edm98"] = section_stats(list(e98.values()), "edm98", cue)
+    if a.edmcue:
+        out["rekordbox_cues"] = edmcue(a.edmcue, e98)
+    if a.mdjcue:
+        out["hand_cues"] = mdjcue(a.mdjcue)
     with open(a.out, "w") as f:
         json.dump(out, f, indent=1)
     print(a.out, os.path.getsize(a.out), "transitions", len(T))
