@@ -3801,6 +3801,7 @@ impl State {
             })
             .collect();
         let skipped = |a: &str| self.listen.taste.skipped.iter().any(|s| *s == crate::related::sound(a));
+        let heard = crate::flow::history::taste();
         self.entries
             .iter()
             .enumerate()
@@ -3812,6 +3813,14 @@ impl State {
                 related.extend_from_slice(crate::related::partners(&self.played, &key));
                 related.extend(online.get(crate::related::song_key(&e.title).as_str()).into_iter().flatten().cloned());
                 let g = |f: fn(&crate::prepare::chem::Traits) -> f32| t.as_ref().map_or(0.5, f);
+                // Plays and likes on the services, each weighed by what its history has proved worth.
+                let elsewhere = heard.credit(&e.artist, &e.title, 0);
+                let plays = self.plays.count(&key) + elsewhere.plays.round() as u32;
+                let own = last.get(key.as_str()).map(|&at| now.saturating_sub(at) as f32 / 86_400.0);
+                let age = match (own, elsewhere.age) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
                 crate::flow::sequence::Song {
                     artist: e.artist.to_lowercase(),
                     genre: genre.get(key.as_str()).map_or_else(String::new, |g| (*g).to_string()),
@@ -3824,11 +3833,11 @@ impl State {
                     dense: g(|t| t.dense),
                     sung: g(|t| t.sung),
                     dynamic: g(|t| t.dynamic),
-                    liked: on(true, &key),
-                    listed: on(false, &key),
-                    plays: self.plays.count(&key),
+                    liked: on(true, &key) || elsewhere.liked >= 0.5,
+                    listed: on(false, &key) || heard.artist(&e.artist) >= 3.0,
+                    plays,
                     skips: u32::from(skipped(&e.artist)),
-                    age: last.get(key.as_str()).map(|&at| now.saturating_sub(at) as f32 / 86_400.0),
+                    age,
                     related,
                     crowd: {
                         let meta = crate::flow::perceive::profile(self, &key).and_then(|p| p.meta.as_ref());
@@ -3840,9 +3849,9 @@ impl State {
                                 artist: &e.artist,
                                 title: &e.title,
                                 year: meta.map_or(0, |m| m.year),
-                                plays: self.plays.count(&key),
+                                plays,
                                 skips: u32::from(skipped(&e.artist)),
-                                age: last.get(key.as_str()).map(|&at| now.saturating_sub(at) as f32 / 86_400.0),
+                                age,
                             },
                         )
                     },
@@ -3869,6 +3878,12 @@ impl State {
         }
         let skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
         crate::flow::audience::refresh_soon();
+        let on = self
+            .hub
+            .signed_in()
+            .into_iter()
+            .filter(|&sv| crate::flow::history::switch(sv).is_some_and(|o| self.settings.on(o)));
+        crate::flow::history::refresh_soon(&self.hub.history_asker(), on.collect());
         self.flow_seq.room = crate::flow::audience::state();
         let picks = crate::flow::sequence::next_songs(&mut self.flow_seq, 6, &skip);
         if let Some(s) = picks.first().and_then(|p| self.flow_seq.pool.iter().find(|s| s.key == p.key)) {
@@ -12285,6 +12300,7 @@ impl State {
             self.listen.taste.heard(&l.entry.artist, at, len);
             let heard = if len > 0.0 { (at / len) as f32 } else { 1.0 };
             crate::flow::sequence::feedback(&mut self.flow_seq, &entry_key(&l.entry), heard);
+            crate::flow::history::feedback(&l.entry.artist, &l.entry.title, heard);
         }
         let other = 1 - live;
         let a = self.auto.get_or_insert_with(|| Auto::new(false));

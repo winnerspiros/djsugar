@@ -3,6 +3,7 @@
 
 pub mod audience;
 pub mod feedback;
+pub mod history;
 pub mod meta;
 pub mod pads;
 pub mod perceive;

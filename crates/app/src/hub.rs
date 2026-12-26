@@ -38,7 +38,7 @@ fn remembered(recent: &[String], query: &str) -> Vec<String> {
 }
 
 /// A service tab, in DJ Sugar's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Service {
     YouTube,
     SoundCloud,
@@ -1289,6 +1289,12 @@ impl Hub {
         move |sink: &mut dyn FnMut(Vec<Hit>) -> bool| {
             every_page(&format!("{} {list}", sv.title()), |more| c.search(sv, &list, more, true), sink)
         }
+    }
+
+    /// Asks the first page of an account's list for Flow's history, apart from the DJ's own view of the service.
+    pub fn history_asker(&self) -> crate::flow::history::Ask {
+        let c = self.clients.clone();
+        std::sync::Arc::new(move |sv: Service, list: &str| c.search(sv, list, None, true).ok().map(|p| p.hits))
     }
 
     /// Asks a mix's tracklist with the hub's own YouTube session, so its visitor ID and pacing are shared.

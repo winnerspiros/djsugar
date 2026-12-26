@@ -13,7 +13,7 @@ static LAST: AtomicU64 = AtomicU64::new(0);
 
 fn dirs() -> Vec<PathBuf> {
     let mut d: Vec<PathBuf> = crate::store::dir()
-        .map(|s| vec![s.join("structure"), s.join("flow-meta"), s.join("flow-trends")])
+        .map(|s| vec![s.join("structure"), s.join("flow-meta"), s.join("flow-trends"), s.join("flow-history")])
         .unwrap_or_default();
     d.extend(djsugar_engine::cache::cache_dir().map(|c| c.join("stem_levels")));
     d

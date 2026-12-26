@@ -79,6 +79,12 @@ pub enum Opt {
     SaveSongs,
     SaveLyrics,
     PartyMode,
+    HistoryYouTube,
+    HistorySpotify,
+    HistoryTidal,
+    HistorySoundCloud,
+    HistoryInstagram,
+    HistoryDeezer,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -137,7 +143,7 @@ pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 
-pub const OPTIONS: [Spec; 73] = [
+pub const OPTIONS: [Spec; 79] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -738,6 +744,54 @@ pub const OPTIONS: [Spec; 73] = [
         kind: Kind::Switch,
         default: 0,
     },
+    Spec {
+        opt: Opt::HistoryYouTube,
+        key: "flow_history_youtube",
+        title: "Use history from YouTube and YouTube Music",
+        detail: "Flow learns from what you play and like on YouTube and YouTube Music while signed in. It stays on this device.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::HistorySpotify,
+        key: "flow_history_spotify",
+        title: "Use history from Spotify",
+        detail: "Flow learns from what you play and like on Spotify while signed in. It stays on this device.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::HistoryTidal,
+        key: "flow_history_tidal",
+        title: "Use history from TIDAL",
+        detail: "Flow learns from what you play and like on TIDAL while signed in. It stays on this device.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::HistorySoundCloud,
+        key: "flow_history_soundcloud",
+        title: "Use history from SoundCloud",
+        detail: "Flow learns from what you play and like on SoundCloud while signed in. It stays on this device.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::HistoryInstagram,
+        key: "flow_history_instagram",
+        title: "Use history from Instagram",
+        detail: "Flow learns from what you play and like on Instagram while signed in. It stays on this device.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::HistoryDeezer,
+        key: "flow_history_deezer",
+        title: "Use history from Deezer",
+        detail: "Flow learns from what you play and like on Deezer while signed in. It stays on this device.",
+        kind: Kind::Switch,
+        default: 1,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1012,6 +1066,12 @@ pub fn page(
             Row::Heading("LISTEN"),
             Row::Opt(Opt::ListenMix),
             Row::Opt(Opt::PartyMode),
+            Row::Opt(Opt::HistoryYouTube),
+            Row::Opt(Opt::HistorySpotify),
+            Row::Opt(Opt::HistoryTidal),
+            Row::Opt(Opt::HistorySoundCloud),
+            Row::Opt(Opt::HistoryInstagram),
+            Row::Opt(Opt::HistoryDeezer),
             Row::Opt(Opt::ListenPause),
             Row::Opt(Opt::YieldSound),
         ],
