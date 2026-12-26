@@ -23,10 +23,10 @@ Sources are tagged [n]; claims without a tag are craft knowledge, marked *unveri
 | Family | What | Where in the song | How often | Sources |
 |---|---|---|---|---|
 | EQ/filter ride | Slow low/high cut following the song's energy, thinning before a peak, opening into it | builds, breakdowns, long grooves | continuous in techno (Mills' "compulsive" EQ riding), light elsewhere | [1][3] |
-| Build | Filter sweep / riser / loop roll / loop shrink (16→8→4→2→1 beats) into a drop | last 4–8 bars before a drop or chorus; riser starts on a phrase line, ends exactly on the drop | most drops in EDM; on "major transitions, not every one" in house | [2][8] |
+| Build | Filter sweep / riser / loop roll / loop shrink (16->8->4->2->1 beats) into a drop | last 4–8 bars before a drop or chorus; riser starts on a phrase line, ends exactly on the drop | most drops in EDM; on "major transitions, not every one" in house | [2][8] |
 | Accent | Echo/delay/reverb throw on the last beat(s) of a phrase, impact on beat 1 of a new section | phrase ends, the gap before a drop | a few per song at most, never over heavy bass | [2][3][9] |
 | Live edit: extend | Loop an intro/break to buy time or stretch tension; "a four-bar intro can last four minutes" | intro, breakdown, outro | when needed (mix timing) or for tension | [10][11] |
-| Live edit: re-arrange | Jump back to re-trigger a build ("once for a bigger payoff, twice if the crowd is screaming"); repeat a hook; skip a weak second verse; cut to the drop early | build → build, verse 2 → chorus/drop | at most once or twice a song, only on strong songs/rooms | [4][12] |
+| Live edit: re-arrange | Jump back to re-trigger a build ("once for a bigger payoff, twice if the crowd is screaming"); repeat a hook; skip a weak second verse; cut to the drop early | build -> build, verse 2 -> chorus/drop | at most once or twice a song, only on strong songs/rooms | [4][12] |
 | Vocal moment | Echo-out on a vocal phrase's last word; hook stab repeated "turns a passing line into a chant"; acapella layered over the current instrumental | end of a vocal line; chorus | open-format staple; rare in techno | [3][4][13][14] |
 | Sing-along | Kill the instrumental (or all but vocals) on the hook so the room sings | the chorus of a song the room knows | once, at a peak, known anthems only | [14][15] |
 | Stem performance | Drop drums for an instant breakdown, bring the bass back "on the one", drums-only bridge, solo a stem | 4–8 bar spans in a groove section | open-format/EDM: common; techno/house: rare | [13][14][15] |
@@ -83,7 +83,7 @@ liked, skipped).
 ## What Flow needs for each
 
 - Phrase grid with real bars (`downs`) and phrase kinds: every move starts and ends on a phrase line.
-- Live edits are same-deck jumps between phrases of equal bar position (start ↔ start), both inside the song's
+- Live edits are same-deck jumps between phrases of equal bar position (start <-> start), both inside the song's
   body and ending before the planned mix-out minus a margin, so the set plan still holds; a backward jump adds its
   length to the wall time before the mix, a forward jump removes it.
 - Room energy, time since the last move, the listener's hands: the shared remix features.
