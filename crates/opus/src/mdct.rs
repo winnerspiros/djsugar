@@ -74,9 +74,8 @@ impl Fft {
         for &(p, tw) in &self.passes {
             let q = n / p;
             let t = &self.twiddles[tw..];
-            for j in 0..q {
-                let k = j % l;
-                let w = &t[k * (p - 1)..];
+            for (j, k) in (0..q / l).flat_map(|g| (0..l).map(move |k| (g * l + k, k))) {
+                let w = &t[k * (p - 1)..k * (p - 1) + p - 1];
                 let base = (j - k) * p + k;
                 match p {
                     2 => {
@@ -183,15 +182,14 @@ impl Mdct {
         // The windowed 2l samples, zero outside the input.
         let mut z = [0f32; 2 * 960];
         let z = &mut z[..2 * l];
-        for m in 0..l + ov {
-            let w = if m < ov {
-                WINDOW[m]
-            } else if m >= l {
-                WINDOW[ov - 1 - (m - l)]
-            } else {
-                1.0
-            };
-            z[pad + m] = input[m] * w;
+        let (rise, rest) = z[pad..pad + l + ov].split_at_mut(ov);
+        let (mid, fall) = rest.split_at_mut(l - ov);
+        for ((z, x), w) in rise.iter_mut().zip(&input[..ov]).zip(&WINDOW) {
+            *z = x * w;
+        }
+        mid.copy_from_slice(&input[ov..l]);
+        for ((z, x), w) in fall.iter_mut().zip(&input[l..l + ov]).zip(WINDOW.iter().rev()) {
+            *z = x * w;
         }
         let h = l / 2;
         let u =
