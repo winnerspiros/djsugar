@@ -104,6 +104,8 @@ fn plan(p: &crate::flow::Plan) -> serde_json::Value {
         "curve": format!("{:?}", p.curve),
         "looped": p.looped,
         "layers": p.layers.iter().flatten().count(),
+        // Each layer as the move prior names it ("new" where it has no rate for it).
+        "layer_types": p.layers.iter().flatten().map(|l| crate::flow::compose::move_type(l).unwrap_or("new")).collect::<Vec<_>>(),
         "shape": crate::flow::seamplan::Shape::of(p).name(),
         "sources": crate::flow::seamplan::sources(p),
         "novel": crate::flow::seamplan::novel(p),
