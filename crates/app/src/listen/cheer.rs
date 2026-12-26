@@ -1,4 +1,4 @@
-//! A thumb given to Flow answered. A like squashes and springs back with a ring, rays and a glow round the page;
+//! A thumb given to Flow answered. A like squashes and springs back with a ring, rays and a glow at the page's foot;
 //! a dislike shakes and greys the page a moment. Emoji of one mood fan up (a like) or tumble down and bounce
 //! (a dislike); likes in a row throw more, and a held like is love: a big emoji pops in the middle.
 
@@ -30,8 +30,8 @@ const GRAVITY: f32 = 340.0;
 
 pub const WARM: u32 = rgb(0xff8a4c);
 pub const COOL: u32 = rgb(0x8fa8c8);
-/// A long streak's wave, warm to cool.
-const BAND: [u32; 6] = [rgb(0xff5a5a), rgb(0xffa04a), rgb(0xffe05a), rgb(0x6ee07a), rgb(0x5ab4ff), rgb(0xa77aff)];
+/// The words' pill: a dark glass behind them and a soft shadow under it.
+const PILL: u32 = rgb(0x14111e);
 /// What love pops in the middle: heart eyes, smiling with hearts, a sparkling heart, a red heart.
 const LOVE: [char; 4] = ['\u{1F60D}', '\u{1F970}', '\u{1F496}', '\u{2764}'];
 
@@ -255,13 +255,15 @@ impl Cheer {
                 angle: if path == Path::Spiral {
                     d.range(0.0, TAU)
                 } else {
-                    (k * 2.0 - 1.0) * 0.95 + d.range(-0.12, 0.12)
+                    (k * 2.0 - 1.0) * 1.3 + d.range(-0.15, 0.15)
                 },
-                speed: d.range(120.0, 200.0) * (0.7 + 0.3 * depth) * if self.love { 1.3 } else { 1.0 },
+                speed: d.range(150.0, 260.0)
+                    * (0.7 + 0.3 * depth)
+                    * (1.0 + 0.05 * streak as f32 + 0.3 * f32::from(self.love)),
                 size: d.range(15.0, 24.0) * depth,
                 depth,
                 life: d.range(0.8, 1.15),
-                delay: k * 0.12 + d.range(0.0, 0.02),
+                delay: d.range(0.0, 0.05),
                 wobble: d.range(4.0, 9.0),
                 phase: d.range(0.0, TAU),
             };
@@ -305,7 +307,8 @@ impl Cheer {
             return;
         }
         let k = 1.0 - t / 0.7;
-        p.disc(cx, cy, 13.0, fade(WARM, (k * 110.0) as u32), fade(WARM, 0));
+        let more = (self.streak.min(5) - 1) as f32;
+        p.disc(cx, cy, 13.0 + 4.0 * more, fade(WARM, (k * (100.0 + 8.0 * more)) as u32), fade(WARM, 0));
         let len = 9.0 + 16.0 * ease_out(t / 0.35);
         for i in 0..8 {
             let th = i as f32 * TAU / 8.0 + 0.6 * t;
@@ -322,37 +325,48 @@ impl Cheer {
         let colour = accent(self.up);
         if !self.calm {
             self.page(p, t, page);
-            let q = ((t - 0.03) / 0.55).clamp(0.0, 1.0);
+            let q = ((t - 0.03) / 0.45).clamp(0.0, 1.0);
             if q < 1.0 {
-                let r = 9.0 * (1.0 + 0.12 * (self.streak.min(5) - 1) as f32) * (1.0 + 1.6 * ease_out(q));
-                let strength = if self.up { 192.0 } else { 120.0 };
-                p.arc(cx, cy, r, 1.8 * (1.0 - q) + 0.5, 0.0, 1.0, fade(colour, (strength * (1.0 - q).powi(2)) as u32));
-            }
-            if self.up && self.streak >= 5 && t < 0.9 {
-                for (i, &c) in BAND.iter().enumerate() {
-                    let r = 14.0 + i as f32 * 3.2 + 60.0 * ease_out(t / 0.9);
-                    p.arc(cx, cy, r, 2.4, 0.75, 0.5, fade(c, ((1.0 - t / 0.9) * 200.0) as u32));
-                }
+                // Kept inside the button's own half of the gap so it never crosses the other thumb.
+                let room = 0.5 * (from[1].0 - from[0].0).abs() - 0.5;
+                let r = room * (0.7 + 0.3 * ease_out(q));
+                let strength = if self.up { 170.0 } else { 110.0 };
+                p.arc(cx, cy, r, 1.4 * (1.0 - q) + 0.4, 0.0, 1.0, fade(colour, (strength * (1.0 - q).powi(2)) as u32));
             }
             self.emoji(p, t, (cx, cy), page);
         }
         let a = (t / 0.12).min(1.0).min(((LASTS - 0.1 - t) / 0.5).clamp(0.0, 1.0));
-        let st = Style::new(10.5, Weight::Semibold, fade(mix(colour, WHITE, 0.35), (a * 255.0) as u32));
-        let rise = if self.calm { 0.0 } else { 18.0 * ease_out(t / LASTS) };
+        let st = Style::new(10.5, Weight::Semibold, fade(mix(colour, WHITE, 0.55), (a * 255.0) as u32));
+        let rise = if self.calm { 0.0 } else { 8.0 * ease_out(t / LASTS) };
         let w = p.text_width(st, &self.label);
-        p.text(cx - w * 0.5, cy - 16.0 - rise, st, &self.label);
+        let mid = (from[0].0 + from[1].0) * 0.5;
+        let lift = if self.calm {
+            20.0
+        } else if !self.up {
+            40.0
+        } else if self.love {
+            92.0
+        } else {
+            84.0
+        };
+        let (x, base) = ((mid - w * 0.5).clamp(page.x + 8.0, page.x + page.w - w - 8.0), cy - lift - rise);
+        let (px, py, pw, ph) = (x - 8.0, base - 12.5, w + 16.0, 17.0);
+        p.glow(px, py + 2.0, pw, ph, ph * 0.5, 6.0, fade(rgb(0x000000), (a * 110.0) as u32));
+        p.rect(px, py, pw, ph, ph * 0.5, fade(PILL, (a * 200.0) as u32));
+        p.rim(0.6, fade(colour, (a * 70.0) as u32));
+        p.text(x, base, st, &self.label);
     }
 
-    /// A like lights the page's edges a moment; a dislike greys it.
+    /// A like lights the page's foot a moment; a dislike dims the page with a cool line under it.
     fn page(&self, p: &mut Painter, t: f32, r: Rect) {
-        if self.up && t < 0.7 {
-            let c = fade(WARM, ((PI * t / 0.7).sin() * 90.0) as u32);
-            for (x, y, w, h) in [(r.x, r.y, r.w, 3.0), (r.x, r.y + r.h - 3.0, r.w, 3.0), (r.x, r.y, 3.0, r.h)] {
-                p.glow(x, y, w, h, 1.5, 18.0, c);
-            }
-            p.glow(r.x + r.w - 3.0, r.y, 3.0, r.h, 1.5, 18.0, c);
-        } else if !self.up && t < 0.22 {
-            p.rect(r.x, r.y, r.w, r.h, 0.0, fade(rgb(0x5e5e66), (64.0 * (1.0 - t / 0.22)) as u32));
+        if self.up && t < 0.8 {
+            let k = (PI * t / 0.8).sin() * (1.0 + 0.15 * (self.streak.min(5) - 1) as f32);
+            p.glow(r.x + r.w * 0.15, r.y + r.h - 1.5, r.w * 0.7, 1.5, 0.75, 26.0, fade(WARM, (k * 48.0) as u32));
+            p.glow(r.x + r.w * 0.3, r.y + r.h - 1.0, r.w * 0.4, 1.0, 0.5, 10.0, fade(WARM, (k * 40.0) as u32));
+        } else if !self.up && t < 0.3 {
+            let k = (PI * t / 0.3).sin();
+            p.glow(r.x, r.y + r.h - 1.5, r.w, 1.5, 0.75, 22.0, fade(COOL, (k * 36.0) as u32));
+            p.rect(r.x, r.y, r.w, r.h, 0.0, fade(rgb(0x0a0a10), (k * 34.0) as u32));
         }
     }
 
@@ -378,6 +392,9 @@ impl Cheer {
             let tint = fade(mix(WHITE, rgb(0x9a9aae), (1.0 - b.depth) * 0.9), (a * 255.0) as u32);
             self.picture(p, usize::from(b.cell), (x - s * 0.5, y - s * 0.5, s, s), tint);
         }
+        if self.love {
+            self.shockwave(p, t, page);
+        }
         if self.have == 0 {
             return;
         }
@@ -389,16 +406,20 @@ impl Cheer {
         }
         if self.love {
             let (mx, my) = (page.x + page.w * 0.5, page.y + page.h * 0.42);
-            for (late, strength) in [(0.0, 208.0), (0.09, 110.0)] {
-                let q = ((t - late) / 0.6).clamp(0.0, 1.0);
-                if q < 1.0 {
-                    let r = 20.0 + page.w.min(page.h) * 0.6 * ease_out(q);
-                    p.arc(mx, my, r, 6.0 * (1.0 - q) + 1.0, 0.0, 1.0, fade(WARM, (strength * (1.0 - q)) as u32));
-                }
-            }
             let s = 84.0 * spring(t, 0.0, 0.0, 18.0, 0.4);
             let a = ((LASTS - t) / 0.4).clamp(0.0, 1.0);
             self.picture(p, LOVE_CELL, (mx - s * 0.5, my - s * 0.5, s, s), fade(WHITE, (a * 255.0) as u32));
+        }
+    }
+
+    /// Love's wave from the page's middle: a soft halo that opens and a thin ring riding its edge.
+    fn shockwave(&self, p: &mut Painter, t: f32, page: Rect) {
+        let (mx, my) = (page.x + page.w * 0.5, page.y + page.h * 0.42);
+        let q = (t / 0.75).clamp(0.0, 1.0);
+        if q < 1.0 {
+            let r = 24.0 + page.w.min(page.h) * 0.45 * ease_out(q);
+            p.disc(mx, my, r, fade(WARM, (60.0 * (1.0 - q)) as u32), fade(WARM, 0));
+            p.arc(mx, my, r * 0.8, 1.2, 0.0, 1.0, fade(mix(WARM, WHITE, 0.3), (90.0 * (1.0 - q).powi(2)) as u32));
         }
     }
 
