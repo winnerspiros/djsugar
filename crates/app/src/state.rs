@@ -2128,6 +2128,7 @@ pub struct State {
     flow_moved: Option<std::time::Instant>,
     flow_remix_bar: i64,
     flow_perform: Option<crate::flow::perform::Run>,
+    flow_perform_layer: Option<(crate::flow::perform::Family, [f32; crate::flow::perform::NX])>,
     /// The stem the deck menu's capture cuts from.
     pub capture_stem: crate::flow::capture::Stem,
     flow: Option<crate::flow::Run>,
@@ -2507,6 +2508,7 @@ impl State {
             flow_moved: None,
             flow_remix_bar: i64::MIN,
             flow_perform: None,
+            flow_perform_layer: None,
             capture_stem: crate::flow::capture::Stem::Mix,
             flow: None,
             flow_last: None,
@@ -5375,7 +5377,8 @@ impl State {
     }
 
     /// Weighs the in-song moves that fit the phrase line `at` on deck `d` against doing nothing and starts the one
-    /// drawn, if any: a backward edit is the engine's own loop from its landing to `at`, so it wraps bar on bar.
+    /// drawn: None when none is, else the layer family to play as a remix moment (None inside when it started
+    /// here). A backward edit is the engine's own loop from its landing to `at`, so it wraps bar on bar.
     fn flow_perform_start(
         &mut self,
         d: usize,
@@ -5384,56 +5387,99 @@ impl State {
         base: &[f32; crate::flow::remix::NF],
         out_at: Option<f64>,
         seed: &mut u64,
-    ) -> bool {
-        use crate::flow::perform;
+    ) -> Option<Option<crate::flow::perform::Family>> {
+        use crate::flow::perform::{self, Family};
+        let l = self.decks[d].loaded.as_ref()?;
         if self.decks[d].loop_range.is_some() {
-            return false;
+            return None;
         }
         let downs = &self.decks[d].downs;
         let offered: Vec<_> = perform::FAMILIES
             .into_iter()
             .filter_map(|f| {
                 let edit = if f.edits() { perform::edit(f, a, downs, at, out_at) } else { None };
-                (edit.is_some() || perform::stem_fits(f, a, at))
-                    .then(|| (f, edit, perform::features(base, a, at, edit.map_or(0.0, |e| e.seam))))
+                (edit.is_some() || perform::fits(f, a, at))
+                    .then(|| (f, edit, perform::features(base, a, at, edit.map_or(0.0, |e| e.seam), 0.0)))
             })
             .collect();
         let drawn: Vec<_> = offered.iter().map(|o| (o.0, o.2)).collect();
-        let Some(f) = perform::choose(&drawn, a.genre.as_deref(), seed) else { return false };
-        let Some(&(_, edit, x)) = offered.iter().find(|o| o.0 == f) else { return false };
-        let Some(l) = &self.decks[d].loaded else { return false };
+        let f = perform::choose(&drawn, a.genre.as_deref(), seed)?;
+        let &(_, edit, mut x) = offered.iter().find(|o| o.0 == f)?;
+        // The critic hears the drawn edit's seam (two runs, once a phrase at most) and may still turn it down.
+        let heard = edit.and(l.entry.path()).and_then(crate::flow::sound::of);
+        if let (Some(e), Some(h)) = (edit, heard)
+            && let Some(said) = crate::flow::critic::edit(&h.heard, a, e.at, e.to)
+        {
+            x = perform::features(base, a, at, e.seam, said);
+            perform::heard(&x);
+            if said < -0.2 {
+                crate::log::note(&format!("flow: perform {} turned down by the critic ({said:.2})", f.name()));
+                perform::forget();
+                return None;
+            }
+        }
         let rate = f64::from(l.rate.max(1));
         let song = format!("{}\u{1f}{}", l.entry.artist, l.entry.title);
-        if let Some(e) = edit.filter(|e| e.bars > 0) {
+        if let Some(e) = edit.filter(|e| e.bars > 0 && f != Family::Rewind) {
             self.send(Command::Loop(d, Some((e.to * rate, e.at * rate))));
         }
         // The plan's mix-out is a place in the song, kept clear of the edit: only the wait for it changes.
         let bars = edit.map_or(0, |e| e.bars);
         crate::log::note(&format!("flow: perform {} at {at:.1}s, {bars:+} bars to the mix-out", f.name()));
         crate::flow::journal::perform(f.name(), &song, bars, &x, None);
+        self.flow_moved = Some(crate::clock::now());
+        if f.wants().is_some() {
+            self.flow_perform_layer = Some((f, x));
+            return Some(Some(f));
+        }
         let ends = if f.edits() { at } else { at + 4.0 * a.bar };
         let secs = self.telemetry.decks[d].position / rate;
         let load = self.decks[d].load_number;
-        self.flow_perform =
-            Some(perform::Run { deck: d, load, family: f, edit, at, ends, begun: false, last: secs, x });
-        self.flow_moved = Some(crate::clock::now());
-        true
+        let run = perform::Run { deck: d, load, family: f, edit, at, ends, begun: false, last: secs, x, spun: None };
+        self.flow_perform = Some(run);
+        Some(None)
     }
 
-    /// Runs the in-song move under way a tick; the listener's hands, a pause, another song or a mix call it off.
-    /// True while one runs, so no remix moment starts over it.
+    /// Journals and judges the in-song move that ended, played out (`good`) or called off.
+    fn flow_perform_judge(&self, d: usize, family: crate::flow::perform::Family, bars: i64, x: &[f32], good: bool) {
+        let word = if good { "played" } else { "called off" };
+        crate::log::note(&format!("flow: perform {} {word}", family.name()));
+        let song = self.decks[d].loaded.as_ref().map(|l| format!("{}\u{1f}{}", l.entry.artist, l.entry.title));
+        crate::flow::journal::perform(family.name(), &song.unwrap_or_default(), bars, x, Some(good));
+        crate::flow::perform::judge(good);
+    }
+
+    /// Runs the in-song move under way a tick; the listener's hands or a seek, a pause, another song or a mix call
+    /// it off. True while one runs, so no remix moment starts over it.
     fn flow_perform_step(&mut self) -> bool {
+        use crate::flow::perform::{Family, SPIN};
         let Some(mut run) = self.flow_perform else { return false };
         let d = run.deck;
         let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
         let secs = self.telemetry.decks[d].position / rate;
         let touched = self.flow_touch.is_some_and(|t| crate::clock::elapsed(t).as_secs_f64() < 0.5);
-        let gone = self.decks[d].load_number != run.load || !self.telemetry.decks[d].playing;
-        let wrapped = secs < run.last - 1.0;
-        let off = touched || gone || self.flow.is_some() || (wrapped && run.edit.is_none_or(|e| e.bars < 0));
+        let spinning = run.spun.is_some();
+        let stopped = !self.telemetry.decks[d].playing && !spinning;
+        let gone = self.decks[d].load_number != run.load || stopped;
+        // A loop's own wrap lands on its start from its end; any other jump back or ahead is the listener's seek.
+        let looped = run.edit.is_some_and(|e| e.bars > 0 && (run.last - e.at).abs() < 0.5 && (secs - e.to).abs() < 0.5);
+        let sought = !spinning && !looped && (secs < run.last - 1.0 || secs > run.last + 2.0);
+        let off = touched || gone || sought || self.flow.is_some();
         let mut done = false;
         match run.edit {
-            Some(e) if e.bars > 0 => done = wrapped,
+            Some(e) if run.family == Family::Rewind => match run.spun {
+                None if secs >= e.at && !off => {
+                    self.send(Command::Spin(d, SPIN));
+                    run.spun = Some(crate::clock::now());
+                }
+                Some(t) if crate::clock::elapsed(t).as_secs_f32() >= SPIN + 0.05 => {
+                    self.send(Command::Seek(d, e.to * rate));
+                    self.send(Command::Play(d, true));
+                    done = true;
+                }
+                _ => {}
+            },
+            Some(e) if e.bars > 0 => done = looped,
             Some(e) if secs >= e.at && !off => {
                 self.send(Command::Seek(d, (e.to + secs - e.at) * rate));
                 done = true;
@@ -5441,8 +5487,7 @@ impl State {
             Some(_) => {}
             None if secs >= run.ends => done = true,
             None if secs >= run.at && !run.begun => {
-                let keep: &[usize] = if run.family == crate::flow::perform::Family::Singalong { &[3] } else { &[2, 3] };
-                for i in (0..4).filter(|i| !keep.contains(i)) {
+                for i in (0..4).filter(|i| !run.family.kept().contains(i)) {
                     self.send(Command::StemLevel(d, i, 0.0));
                 }
                 run.begun = true;
@@ -5454,24 +5499,18 @@ impl State {
             self.flow_perform = Some(run);
             return true;
         }
-        if run.edit.is_some_and(|e| e.bars > 0) {
+        if run.edit.is_some_and(|e| e.bars > 0) && run.family != Family::Rewind {
             self.send(Command::Loop(d, self.decks[d].loop_range));
+        }
+        if run.spun.is_some() && !done {
+            self.send(Command::Play(d, true));
         }
         if run.begun {
             for i in 0..4 {
                 self.send(Command::StemLevel(d, i, 1.0));
             }
         }
-        let good = done && !off;
-        crate::log::note(&format!(
-            "flow: perform {} {}",
-            run.family.name(),
-            if good { "played" } else { "called off" }
-        ));
-        let song = self.decks[d].loaded.as_ref().map(|l| format!("{}\u{1f}{}", l.entry.artist, l.entry.title));
-        let bars = run.edit.map_or(0, |e| e.bars);
-        crate::flow::journal::perform(run.family.name(), &song.unwrap_or_default(), bars, &run.x, Some(good));
-        crate::flow::perform::judge(good);
+        self.flow_perform_judge(d, run.family, run.edit.map_or(0, |e| e.bars), &run.x, done && !off);
         self.flow_perform = None;
         self.flow_moved = Some(crate::clock::now());
         false
@@ -5493,6 +5532,9 @@ impl State {
             if self.flow.is_some() || !self.telemetry.decks[d].playing || touched || jumped {
                 crate::log::note("flow: remix called off");
                 crate::flow::remix::judge(false);
+                if let Some((f, x)) = self.flow_perform_layer.take() {
+                    self.flow_perform_judge(d, f, 0, &x, false);
+                }
                 self.flow_sample_off(false);
                 self.flow_fx_off(&run);
                 self.flow_pads_off();
@@ -5501,6 +5543,9 @@ impl State {
             }
             if bar >= run.plan.bars + 0.5 {
                 crate::flow::remix::judge(true);
+                if let Some((f, x)) = self.flow_perform_layer.take() {
+                    self.flow_perform_judge(d, f, 0, &x, true);
+                }
                 self.flow_sample_off(true);
                 self.flow_pads_off();
                 self.flow_remix = None;
@@ -5545,12 +5590,12 @@ impl State {
         let room = crate::flow::audience::state()[0];
         let x = crate::flow::remix::features(&a, secs, room, ago(self.flow_moved), ago(self.flow_touch), to_mix);
         let mut seed = (self.flow_remix_bar as u64) ^ self.decks[d].load_number.rotate_left(17) ^ 0x7e1;
-        if self.flow_perform_start(d, &a, at, &x, to_mix.map(|t| t + secs), &mut seed) {
-            return;
-        }
-        if !crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) {
-            return;
-        }
+        let want = match self.flow_perform_start(d, &a, at, &x, to_mix.map(|t| t + secs), &mut seed) {
+            Some(None) => return,
+            Some(f) => f,
+            None if crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) => None,
+            None => return,
+        };
         // The song's own lyric words and pad parts, for remix layers on them.
         let n = self.decks[d].load_number;
         let words = self.flow_lyrics[d].as_ref().filter(|(k, _)| *k == n).map(|(_, i)| i);
@@ -5569,8 +5614,10 @@ impl State {
             high: &[],
         };
         let known = crate::flow::Known { lyrics: [words, None], pads: Some(pads), ..Default::default() };
-        let Some(mut p) = crate::flow::remix_program(&a, at, &known, seed) else {
+        let Some(mut p) = crate::flow::remix_program(&a, at, &known, seed, want.and_then(|f| f.wants())) else {
             crate::flow::remix::judge(false);
+            crate::flow::perform::forget();
+            self.flow_perform_layer = None;
             return;
         };
         p.meter[1] = p.meter[0];
@@ -13593,6 +13640,17 @@ impl State {
             let stops = h.look.iter().flatten().any(|l| l.0 == crate::flow::fx::Family::Stop);
             // The last picture stops where its sound does: on a brake or tape stop, or rung out on an echo.
             hold = h.brake || stops || (run.plan.kind == crate::flow::Kind::EchoOut && mv.echo > 0.5);
+        } else if let Some(run) = &self.flow_remix {
+            // A remix moment or in-song layer move: the picture plays its layers' looks.
+            h.look = crate::flow::compose::heard(&run.plan, run.at.max(0.0));
+        }
+        if let Some(run) = self.flow_perform {
+            // A rewind's spinback stops the picture with the sound; a stem moment thins it as a filter would.
+            h.brake |= run.spun.is_some();
+            hold |= run.spun.is_some();
+            if run.begun {
+                h.filter = h.filter.max(0.6);
+            }
         }
         (h, hold)
     }

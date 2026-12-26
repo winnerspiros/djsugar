@@ -277,6 +277,17 @@ pub fn score(ha: &Heard, hb: &Heard, a: &Aura, b: &Aura, p: &Plan) -> Option<f32
     out.first()?.first().copied().filter(|v| v.is_finite())
 }
 
+/// The critic's say on a live edit of song `a` from `at` to `to` (seconds), over the same moment played
+/// straight: above 0 when the jump sounds as a DJ's would.
+pub fn edit(h: &Heard, a: &Aura, at: f64, to: f64) -> Option<f32> {
+    if h.mel.is_empty() {
+        return None;
+    }
+    let jump = super::edit_plan(a, at, to);
+    let straight = super::edit_plan(a, at, at);
+    Some(score(h, h, a, a, &jump)? - score(h, h, a, a, &straight)?)
+}
+
 /// Adds the critic's say to the best few of `scored` (sorted best first) while time allows, then sorts again.
 pub fn rerank<T>(heard: [&Heard; 2], a: &Aura, b: &Aura, scored: &mut [(f32, Plan, T)]) {
     if heard.iter().any(|h| h.mel.is_empty()) {

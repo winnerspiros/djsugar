@@ -602,6 +602,12 @@ pub fn quick(a: &Aura, b: &Aura, at: f64, last: Option<Kind>, seed: u64, known: 
 }
 
 /// The window, points, tempo and key of a mix of `kind`.
+/// A live edit as a plan the critic hears: a cut on the downbeat `at` of song `a` into itself at `to`.
+pub fn edit_plan(a: &Aura, at: f64, to: f64) -> Plan {
+    let mut seed = at.to_bits() ^ to.to_bits();
+    Plan { out_at: at, in_at: to, bars: 1.0, swap: 0.0, ..shape(a, a, Kind::DropCut, &mut seed) }
+}
+
 fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
     let bars = match kind {
         // Long when both are calm, short when the first goes out loud.

@@ -100,8 +100,17 @@ chance the moves leave. `flow::perform` offers only the moves the phrase allows:
   adds to the wait for the mix.
 - **Stem moments** (with stems): a 4-bar breakdown (drums and bass out, back on the one) in a full groove; a
   4-bar sing-along (all but the voice out) on a sung chorus.
-- Otherwise a **remix moment** (`flow::remix`, `brain::remix`): one or two layers, one in Greek, pop and the
+- **Layer moves**, each a remix moment holding only its kind of layer: a filter ride (build, break, verse), a
+  riser or loop shrink with a drop 4 to 8 bars on, an echo or wash accent, a tease (a captured sample of another
+  song), a tempo or key lift within the learned cap (chorus), a scratch over a break, an echo or stutter on a
+  sung line. A drums-only **solo** joins the stem moments.
+- Otherwise a free **remix moment** (`flow::remix`, `brain::remix`): one or two layers, one in Greek, pop and the
   hypnotic styles.
+
+A rewind spins the song back (the engine's spinback, 0.6 s) and plays the drop again from its start. The critic
+hears a drawn edit's seam against the same moment played straight (`critic::edit`) and turns down a bad one;
+its say is a learned feature. A seek back or ahead during a move calls it off. The video follows: layer moves
+show their looks, a spinback stops the picture with the sound, a stem moment thins it.
 
 Each family's chance is a logistic score over the moment (section, bar energy and voice, room, minutes since
 Flow's last move and the listener's last touch, a mix near, stems, an edit's energy seam) plus genre log-odds
