@@ -751,7 +751,6 @@ def decode(cfg):
         bfr = grid.per * D2.FFPS
         clv = deck_cut_level(s, int(2 * bfr))
         lvl = deck_fine_level(s)
-        lvl = np.where(np.isnan(lvl), clv, lvl) if len(clv) == len(lvl) else lvl  # where the fit says little
         DECKLVL[s] = lvl
         done_until = -1
         step = int(bfr)
