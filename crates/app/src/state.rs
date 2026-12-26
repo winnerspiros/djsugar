@@ -5444,6 +5444,20 @@ impl State {
         if rolls {
             bits |= laned::ROLL;
         }
+        // Tempo bends and the key move ramp on the beat inside the window, timed by the engine.
+        let range = self.settings.rate_range().max(0.01);
+        let rate = |i: usize, d: usize| {
+            let own = self.own_rate(d);
+            move |m: &crate::flow::Moves| ((own + m.rate[i]) / range).clamp(-1.0, 1.0)
+        };
+        let semitones = f64::from(self.decks[to].semitones);
+        let key = |m: &crate::flow::Moves| semitones + f64::from(m.shift);
+        if send(from, &djsugar_engine::deck_group(from), "rate", &rate(0, from))
+            && send(to, &djsugar_engine::deck_group(to), "rate", &rate(1, to))
+            && send(to, &djsugar_engine::deck_group(to), "pitch", &key)
+        {
+            bits |= laned::TEMPO;
+        }
         bits
     }
 
@@ -7039,7 +7053,10 @@ impl State {
                 }
                 out.looping = m.looping;
             }
-            if first || (out.rate[0] - m.rate[0]).abs() > 1e-4 {
+            if laned(crate::flow::laned::TEMPO) {
+                out.rate = m.rate;
+                out.shift = m.shift;
+            } else if first || (out.rate[0] - m.rate[0]).abs() > 1e-4 {
                 self.send(Command::Rate(from, self.own_rate(from) + m.rate[0]));
                 out.rate[0] = m.rate[0];
             }
@@ -7048,11 +7065,13 @@ impl State {
             self.flow_restore(&run, false);
             out.rate[0] = 0.0;
         }
-        if first || (out.rate[1] - m.rate[1]).abs() > 1e-4 || (out.rate[1] != m.rate[1] && m.rate[1] == 0.0) {
+        let timed = window && laned(crate::flow::laned::TEMPO);
+        if !timed && (first || (out.rate[1] - m.rate[1]).abs() > 1e-4 || (out.rate[1] != m.rate[1] && m.rate[1] == 0.0))
+        {
             self.send(Command::Rate(to, self.own_rate(to) + m.rate[1]));
             out.rate[1] = m.rate[1];
         }
-        if first || out.shift != m.shift {
+        if !timed && (first || out.shift != m.shift) {
             self.send(Command::Key(to, f32::from(self.decks[to].semitones) + f32::from(m.shift)));
             out.shift = m.shift;
         }
@@ -20267,11 +20286,13 @@ pub fn send_lane(
 fn flow_lane_keys(run: &crate::flow::Run) -> Vec<(String, &'static str)> {
     let mut keys = vec![("[Master]".to_owned(), "crossfader")];
     for d in [run.from, run.to] {
+        keys.push((djsugar_engine::deck_group(d), "rate"));
         keys.extend(["parameter1", "parameter2", "parameter3"].map(|p| (djsugar_engine::eq_group(d), p)));
         keys.extend((0..4).map(|k| (djsugar_engine::stem_group(d, k), "volume")));
     }
     keys.push((djsugar_engine::quick_effect_group(run.from), "super1"));
     keys.push((djsugar_engine::deck_group(run.from), "loop_enabled"));
+    keys.push((djsugar_engine::deck_group(run.to), "pitch"));
     keys
 }
 

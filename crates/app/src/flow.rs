@@ -874,6 +874,8 @@ pub mod laned {
     pub const ECHO: u8 = 16;
     pub const ROLL: u8 = 32;
     pub const LOOP: u8 = 64;
+    /// Both decks' tempo and the next song's key, bends and all, beat by beat on their own grids.
+    pub const TEMPO: u8 = 128;
 }
 
 /// Whether the plan sends the first song into the echo anywhere from `bar` on.

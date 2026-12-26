@@ -15,7 +15,7 @@ use serde_json::Value;
 pub const STEMS: [&str; 5] = ["full", "vocals", "drums", "bass", "other"];
 
 /// The curves a layer can carry, in [`Layer::curves`] order, with the value each holds when absent.
-const CURVES: [(&str, f64); 7] = [
+const CURVES: [(&str, f64); 8] = [
     ("gain", 1.0),
     ("eq_low", 0.0),
     ("eq_mid", 0.0),
@@ -23,7 +23,12 @@ const CURVES: [(&str, f64); 7] = [
     ("filter", 0.0),
     ("echo", 0.0),
     ("reverb", 0.0),
+    // Semitones on top of the layer's `pitch`, riding with the tempo: a key ramp inside a segment.
+    ("pitch", 0.0),
 ];
+
+/// The index of the `pitch` curve in [`CURVES`].
+const PITCH: usize = 7;
 
 /// The deck runs this much quieter and its output is scaled back up, so loud songs stay under the taps' soft clip.
 const HEADROOM: f64 = 0.25;
@@ -34,13 +39,15 @@ const STEP: usize = 128;
 /// The key shift the engine's stretcher reaches, in semitones either way.
 const PITCH_RANGE: f64 = djsugar_engine::MAX_KEY_SHIFT;
 
-/// A stretch of the song played from `song_t0` at `mix_t0` for `dur` mix seconds, `rate` song seconds a second.
+/// A stretch of the song played from `song_t0` at `mix_t0` for `dur` mix seconds, `rate` song seconds a second at
+/// its start, ramping in a straight line to `rate_end` at its end (a tempo ride inside the segment).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Segment {
     pub song_t0: f64,
     pub mix_t0: f64,
     pub dur: f64,
     pub rate: f64,
+    pub rate_end: f64,
 }
 
 impl Segment {
@@ -48,8 +55,18 @@ impl Segment {
         self.mix_t0 + self.dur
     }
 
+    fn rate_at(&self, t: f64) -> f64 {
+        self.rate + (self.rate_end - self.rate) * ((t - self.mix_t0) / self.dur).clamp(0.0, 1.0)
+    }
+
+    /// The song second heard at `t`: the integral of the ramping rate.
     fn song_at(&self, t: f64) -> f64 {
-        self.song_t0 + (t - self.mix_t0) * self.rate
+        let x = t - self.mix_t0;
+        self.song_t0 + x * (self.rate + (self.rate_end - self.rate) * x / (2.0 * self.dur))
+    }
+
+    fn ramps(&self) -> bool {
+        self.rate_end != self.rate
     }
 }
 
@@ -114,10 +131,13 @@ fn layer(v: &Value, dir: &Path) -> Result<Layer, String> {
     let stem = STEMS.iter().position(|s| *s == stem_name).ok_or(format!("unknown stem \"{stem_name}\""))?;
     let mut segments = Vec::new();
     for s in v.get("segments").and_then(Value::as_array).into_iter().flatten() {
-        let n = |i: usize| s.get(i).and_then(Value::as_f64).ok_or(format!("{file}: a segment is not 4 numbers"));
-        let seg = Segment { song_t0: n(0)?, mix_t0: n(1)?, dur: n(2)?, rate: n(3)? };
-        if !(seg.rate > 0.0 && seg.rate <= 2.0) || seg.dur <= 0.0 || seg.song_t0 < 0.0 {
-            return Err(format!("{file}: segment {seg:?} needs dur > 0, song_t0 >= 0 and rate in (0, 2]"));
+        let n = |i: usize| s.get(i).and_then(Value::as_f64).ok_or(format!("{file}: a segment is 4 or 5 numbers"));
+        let rate = n(3)?;
+        let rate_end = s.get(4).map_or(Ok(rate), |_| n(4))?;
+        let seg = Segment { song_t0: n(0)?, mix_t0: n(1)?, dur: n(2)?, rate, rate_end };
+        let fine = |r: f64| r > 0.0 && r <= 2.0;
+        if !fine(seg.rate) || !fine(seg.rate_end) || seg.dur <= 0.0 || seg.song_t0 < 0.0 {
+            return Err(format!("{file}: segment {seg:?} needs dur > 0, song_t0 >= 0 and rates in (0, 2]"));
         }
         segments.push(seg);
     }
@@ -246,7 +266,7 @@ fn seat(score: &Score, tracks: &[Arc<Track>]) -> Result<(Vec<Rig>, Vec<Seat>), S
         ] {
             r.put(&ch, item, v);
         }
-        r.put(&ch, "keylock", f64::from(u8::from(l.pitch != 0.0)));
+        r.put(&ch, "keylock", f64::from(u8::from(l.pitch != 0.0 || !l.curves[PITCH].0.is_empty())));
         r.put(&ch, "pitch", l.pitch);
         // A stage none of the layer's curves move is switched off, so the layer plays exactly as its file.
         let used = |c: &[usize]| f64::from(u8::from(c.iter().any(|&k| !l.curves[k].0.is_empty())));
@@ -276,7 +296,6 @@ fn steer(r: &Rig, s: &mut Seat, l: &Layer, duration: f64, from: f64, t: f64) {
                 if (at - s.at).abs() > 1e-3 || s.playing.is_none() {
                     r.put(&ch, "playposition", at / duration);
                 }
-                r.put(&ch, "rate", seg.rate - 1.0);
                 r.put(&ch, "play", 1.0);
             }
             None => r.put(&ch, "play", 0.0),
@@ -284,7 +303,13 @@ fn steer(r: &Rig, s: &mut Seat, l: &Layer, duration: f64, from: f64, t: f64) {
         s.playing = now;
     }
     if let Some(k) = s.playing {
-        s.at = l.segments[k].song_at(t);
+        let seg = l.segments[k];
+        // The rate over the stretch is its mean, so the deck lands where the ramp's integral says.
+        r.put(&ch, "rate", (seg.song_at(t) - seg.song_at(from)) / (t - from).max(1e-9) - 1.0);
+        s.at = seg.song_at(t);
+    }
+    if !l.curves[PITCH].0.is_empty() {
+        r.put(&ch, "pitch", (l.pitch + l.value(PITCH, t)).clamp(-PITCH_RANGE, PITCH_RANGE));
     }
     let db = |c: usize| 10f64.powf(l.value(c, t) / 20.0).min(4.0);
     r.put(&ch, "pregain", (l.value(0, t) * HEADROOM).clamp(0.0, 4.0));
@@ -318,7 +343,8 @@ pub fn render(
     edges.push(frames);
     edges.sort_unstable();
     edges.dedup();
-    let moving = score.layers.iter().any(|l| l.curves.iter().any(Curve::moves));
+    let moving =
+        score.layers.iter().any(|l| l.curves.iter().any(Curve::moves) || l.segments.iter().any(Segment::ramps));
     let late = djsugar_engine::dsp::Limiter::new(rate, 1.0).latency();
     let mut out: Vec<Vec<[f32; 2]>> = vec![Vec::new(); score.layers.len()];
     let (mut f, mut dropped) = (0, 0);
@@ -389,5 +415,17 @@ mod tests {
         assert!(one("[[0, 0, 4, 1], [10, 3, 4, 1]]").unwrap_err().contains("overlap"));
         assert!(one("[[0, 0, 4, -1]]").is_err());
         assert!(one("[[0, 0, 4, 1], [10, 4, 4, 1]]").is_ok());
+        assert!(one("[[0, 0, 4, 1, 2.5]]").is_err());
+    }
+
+    #[test]
+    fn a_ramping_segment_lands_where_its_rate_integrates_to() {
+        let s = parse(r#"{"layers": [{"file": "a", "segments": [[10, 0, 4, 1.0, 1.5]], "curves": {"pitch": [[0, 0], [4, 12]]}}]}"#, Path::new("."))
+            .unwrap();
+        let (seg, l) = (s.layers[0].segments[0], &s.layers[0]);
+        assert!(seg.ramps() && (seg.rate_at(2.0) - 1.25).abs() < 1e-9);
+        // 4 s from 1.0 to 1.5: 5 song seconds.
+        assert!((seg.song_at(4.0) - 15.0).abs() < 1e-9);
+        assert_eq!(l.value(PITCH, 2.0), 6.0);
     }
 }
