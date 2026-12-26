@@ -42,10 +42,14 @@ fn exit(a: &Aura, p: &Plan) -> f32 {
     if a.length > 0.0 { (p.out_at / a.length).clamp(0.0, 1.0) as f32 } else { 1.0 }
 }
 
-/// The K seams nearest where A is left and B entered, as shares of each.
-pub fn near(a_out: f32, b_in: f32) -> Vec<&'static Seam> {
+/// Real seams of at most this many bars overlap are cuts.
+const CUT_BARS: f32 = 2.0;
+
+/// The K seams nearest where A is left and B entered, as shares of each, among the cuts or among the rest.
+pub fn near(a_out: f32, b_in: f32, cut: bool) -> Vec<&'static Seam> {
     let mut v: Vec<(f32, &Seam)> = table()
         .iter()
+        .filter(|s| (s.ov <= CUT_BARS) == cut)
         .map(|s| ((s.a_out - a_out).abs() + 2.0 * (s.b_in - b_in).abs(), s))
         .collect();
     let k = K.min(v.len());
@@ -59,7 +63,7 @@ pub fn near(a_out: f32, b_in: f32) -> Vec<&'static Seam> {
 
 /// Overlap lengths in bars drawn from the nearest real seams, on whole bars of at least one.
 pub fn lengths(a: &Aura, b: &Aura, p: &Plan, n: usize, seed: &mut u64) -> Vec<f64> {
-    let near = near(exit(a, p), entry(b, p));
+    let near = near(exit(a, p), entry(b, p), p.kind.cut());
     if near.is_empty() {
         return Vec::new();
     }
@@ -72,16 +76,16 @@ pub fn lengths(a: &Aura, b: &Aura, p: &Plan, n: usize, seed: &mut u64) -> Vec<f6
         .collect()
 }
 
-/// Log share of the nearest real seams whose overlap is within a factor of 1.5 of the plan's, floored; 0 without a
-/// table.
+/// Log share of the nearest real seams whose overlap is within a factor of 1.5 of the plan's, against a half
+/// share: 0 for a common length, down to about -1.6 for one real DJs rarely play there; 0 without a table.
 pub fn prior(a: &Aura, b: &Aura, p: &Plan) -> f32 {
-    let near = near(exit(a, p), entry(b, p));
+    let near = near(exit(a, p), entry(b, p), p.kind.cut());
     if near.is_empty() {
         return 0.0;
     }
     let bars = p.bars.max(0.5) as f32;
     let hit = near.iter().filter(|s| (s.ov.max(0.5) / bars).ln().abs() < 1.5f32.ln()).count();
-    (hit as f32 / near.len() as f32).max(0.02).ln()
+    (hit as f32 / near.len() as f32 / 0.5).clamp(0.2, 1.0).ln()
 }
 
 #[cfg(test)]
@@ -99,7 +103,8 @@ mod tests {
 
     #[test]
     fn near_takes_k() {
-        assert_eq!(near(0.9, 0.1).len(), K);
-        assert!(near(0.5, 0.5).iter().all(|s| s.b_in >= 0.0));
+        assert_eq!(near(0.9, 0.1, false).len(), K);
+        assert!(near(0.5, 0.5, true).iter().all(|s| s.ov <= CUT_BARS));
+        assert!(near(0.5, 0.5, false).iter().all(|s| s.ov > CUT_BARS));
     }
 }

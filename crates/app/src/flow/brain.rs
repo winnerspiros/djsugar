@@ -852,9 +852,13 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             let learned = super::technique::median_bars(&x, super::technique::class(kind).0);
             let median = learned.unwrap_or(median);
             lens.extend(learned);
-            let mut at = base;
-            at.out_at = o.unwrap_or(base.out_at);
-            lens.extend(super::imitate::lengths(a, b, &at, 2, seed));
+            if kind.blend() {
+                let mut at = base;
+                at.out_at = o.unwrap_or(base.out_at);
+                // Its own stream, so the draws after it stay as they were.
+                let mut own = *seed ^ 0x5EA4;
+                lens.extend(super::imitate::lengths(a, b, &at, 2, &mut own));
+            }
             if learned.is_none() && kind.blend() && a.bar > 0.0 {
                 // Raveform's median overlap, in A's bars, on a four-bar line.
                 lens.push(((super::timing::BLEND_SECS / a.bar / 4.0).round() * 4.0).max(4.0));
