@@ -170,6 +170,13 @@ pub fn early_start(start: f64, early: f64, line: f64, (first, beat): (f64, f64),
     (s, line + crate::flow::window_bar(s - t, rate))
 }
 
+/// The line among `lines` nearest B's `start`, if within `reach` seconds of it.
+pub fn b_line(start: f64, lines: &[f64], reach: f64) -> Option<f64> {
+    let near =
+        lines.iter().copied().filter(|l| *l >= 0.0).min_by(|a, b| (a - start).abs().total_cmp(&(b - start).abs()))?;
+    ((near - start).abs() <= reach).then_some(near)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -300,6 +307,13 @@ pub(crate) mod tests {
             // B's second at A's line is the one it had there before the snap.
             let at_line = start - (lead - line) / crate::flow::window_bar(1.0, rate);
             assert!((at_line - (40.51 + early)).abs() < 1e-9);
+            // A B line within 2 bars takes the start, on A's line; none that near leaves it.
+            let lines = [32.21, 41.21, 62.21];
+            let bar = 4.0 * gb.1;
+            match b_line(start, &lines, 2.0 * bar) {
+                Some(l) => assert!(l == 41.21 && (start - l).abs() <= 2.0 * bar),
+                None => assert!(lines.iter().all(|l| (start - l).abs() > 2.0 * bar)),
+            }
         }
     }
 

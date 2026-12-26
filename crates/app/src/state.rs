@@ -5015,6 +5015,15 @@ impl State {
             } else {
                 (b_start, lead)
             };
+            // B's section or 16-bar line within 2 of its bars starts B on A's line: B's first bar is on both.
+            let lines = o.structure.as_ref().filter(|s| s.bar > 0.0).map_or_else(Vec::new, |s| {
+                let n = (o.frames as f64 / or / s.bar / 16.0).ceil() as usize;
+                let mut v: Vec<f64> = s.sections.iter().map(|x| s.seconds(x.from)).collect();
+                v.extend((0..=n).map(|i| s.seconds(16 * i)));
+                v
+            });
+            let snap = moved.then(|| crate::flow::timing::b_line(b_start, &lines, 2.0 * ob / or)).flatten();
+            let (b_start, lead) = snap.map_or((b_start, lead), |s| (s, line));
             p.out_at = if moved { line } else { lead };
             p.in_at = b_start.max(0.0);
             start = if moved { (b_start * or).min(o.frames as f64) } else { place(b_start) };
