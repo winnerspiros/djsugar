@@ -19,8 +19,6 @@ pub const LIMIT: u64 = 50 << 20;
 pub const PER_SONG: usize = 8;
 /// Bar lengths the deck menu offers.
 pub const MENU_BARS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
-/// How far the sampler's `rate` bends its speed, as a fraction.
-const RATE_SPAN: f64 = 0.08;
 const OPUS_RATE: u32 = 48_000;
 const BITRATE: u32 = 128_000;
 /// Fades at the cut, in seconds, so no sample clicks.
@@ -453,17 +451,22 @@ impl Use {
     pub const ALL: [Use; 5] = [Use::Callback, Use::Tease, Use::Bridge, Use::Redrum, Use::Stab];
 }
 
-/// What a pick is weighed on.
-pub const FEATURES: usize = 6 + Role::ALL.len();
+/// What a pick is weighed on: fit, set distance, use, length, its start and length in the mix, and its role.
+pub const FEATURES: usize = 10 + Role::ALL.len();
+/// Tempo ratios beyond this are left out: stretched further, a sample smears.
+const STRETCH_SPAN: f64 = 0.35;
+/// Where in the mix a layer may start, as a fraction of its window, and how many of its own lengths it may run.
+const STARTS: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
+const LENGTHS: [f64; 4] = [1.0, 2.0, 4.0, 0.0];
 
-/// Speed (within the sampler's bend, the tempo doubled or halved first) and the semitones that keep the key.
+/// Speed (the tempo doubled or halved first, to the nearest) and the semitones that keep the key.
 pub fn fit(m: &Meta, d: &Deck) -> Option<(f64, f64)> {
     if m.bpm <= 0.0 || d.bpm <= 0.0 {
         return None;
     }
     let raw = d.bpm / m.bpm;
-    let speed = [raw, raw * 2.0, raw / 2.0].into_iter().min_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs()))?;
-    if (speed - 1.0).abs() > RATE_SPAN {
+    let speed = [raw, raw * 2.0, raw / 2.0].into_iter().min_by(|a, b| a.ln().abs().total_cmp(&b.ln().abs()))?;
+    if speed.ln().abs() > STRETCH_SPAN {
         return None;
     }
     let shift = |k: Key| (i32::from(k.tonic) + if k.minor { 3 } else { 0 }) % 12;
@@ -471,28 +474,29 @@ pub fn fit(m: &Meta, d: &Deck) -> Option<(f64, f64)> {
         (Some(a), Some(b)) => (shift(b) - shift(a) + 18) % 12 - 6,
         _ => 0,
     };
-    Some((speed, f64::from(key) - 12.0 * speed.log2()))
+    Some((speed, f64::from(key)))
 }
 
-/// The `[SamplerN] rate` that plays at `speed`.
-pub fn rate_of(speed: f64) -> f64 {
-    ((speed - 1.0) / RATE_SPAN).clamp(-1.0, 1.0)
-}
-
-/// A sample, how it would play over `deck` and why.
+/// A sample, how and where it would play over `deck` and why.
 #[derive(Clone, Debug)]
 pub struct Pick {
     pub meta: Meta,
     pub how: Use,
+    /// The stretch to the deck's tempo and the shift to its key, made before it plays.
     pub speed: f64,
     pub semitones: f64,
+    /// Bars into the mix, and bars long.
+    pub start: f64,
+    pub len: f64,
     pub features: [f32; FEATURES],
     pub score: f32,
 }
 
-/// Every use of a kept sample that fits the deck; `set` is the songs played so far, oldest first.
-pub fn candidates(bank: &Bank, deck: &Deck, next: Option<&str>, set: &[String]) -> Vec<Pick> {
+/// Every use of a kept sample that fits the deck, at each start and length a `window`-bar mix has room for;
+/// `set` is the songs played so far, oldest first.
+pub fn candidates(bank: &Bank, deck: &Deck, next: Option<&str>, set: &[String], window: f64) -> Vec<Pick> {
     let mut out = Vec::new();
+    let window = window.max(1.0);
     for m in &bank.items {
         let Some((speed, semitones)) = fit(m, deck) else { continue };
         let ago = set.iter().rev().position(|s| *s == m.song);
@@ -507,15 +511,28 @@ pub fn candidates(bank: &Bank, deck: &Deck, next: Option<&str>, set: &[String]) 
             if !fits {
                 continue;
             }
-            let mut f = [0f32; FEATURES];
-            f[0] = 1.0;
-            f[1] = 1.0 - (semitones.abs() / 12.0) as f32;
-            f[2] = 1.0 - ((speed - 1.0).abs() / RATE_SPAN) as f32;
-            f[3] = ago.map_or(0.0, |a| 1.0 / (1.0 + a as f32));
-            f[4] = 1.0 / (1.0 + m.uses as f32);
-            f[5] = (m.bars as f32 / 8.0).min(1.0);
-            f[6 + Role::ALL.iter().position(|r| *r == m.role).unwrap_or(0)] = 1.0;
-            out.push(Pick { meta: m.clone(), how, speed, semitones, features: f, score: 0.0 });
+            for at in STARTS {
+                let start = (at * window).floor();
+                for times in LENGTHS {
+                    let own = m.bars.max(0.25);
+                    let len = if times == 0.0 { window - start } else { own * times };
+                    let one = m.role.one_shot() && times != 1.0;
+                    if one || len <= 0.0 || start + len > window + 1e-6 {
+                        continue;
+                    }
+                    let mut f = [0f32; FEATURES];
+                    f[0] = 1.0;
+                    f[1] = 1.0 - (semitones.abs() / 6.0) as f32;
+                    f[2] = 1.0 - (speed.ln().abs() / STRETCH_SPAN) as f32;
+                    f[3] = ago.map_or(0.0, |a| 1.0 / (1.0 + a as f32));
+                    f[4] = 1.0 / (1.0 + m.uses as f32);
+                    f[5] = (m.bars as f32 / 8.0).min(1.0);
+                    let (s, l) = ((start / window) as f32, (len / window) as f32);
+                    f[6..10].copy_from_slice(&[s, s * s, l, l * l]);
+                    f[10 + Role::ALL.iter().position(|r| *r == m.role).unwrap_or(0)] = 1.0;
+                    out.push(Pick { meta: m.clone(), how, speed, semitones, start, len, features: f, score: 0.0 });
+                }
+            }
         }
     }
     out
@@ -538,7 +555,7 @@ impl Learner {
 
     /// The pick played in a mix that went well (`good`) or not.
     pub fn learn(&mut self, how: Use, f: &[f32; FEATURES], good: bool) {
-        let p = Pick { meta: blank(), how, speed: 1.0, semitones: 0.0, features: *f, score: 0.0 };
+        let p = Pick { meta: blank(), how, speed: 1.0, semitones: 0.0, start: 0.0, len: 1.0, features: *f, score: 0.0 };
         let err = f32::from(u8::from(good)) - self.score(&p);
         for (w, x) in self.w[how as usize].iter_mut().zip(f) {
             *w += LEARN_RATE * err * x;
@@ -623,10 +640,10 @@ pub fn played(song: &str) {
     }
 }
 
-/// Flow's pick of a sample to play over `deck` as a mix to `next` starts; it is marked as used.
-fn pick(deck: &Deck, next: Option<&str>, seed: u64) -> Option<(Pick, PathBuf)> {
+/// Flow's pick of a sample to play over `deck` in a mix to `next` `window` bars long; it is marked as used.
+pub fn pick(deck: &Deck, next: Option<&str>, window: f64, seed: u64) -> Option<(Pick, PathBuf)> {
     let mut k = kept().lock().ok()?;
-    let picks = candidates(&k.bank, deck, next, &k.set);
+    let picks = candidates(&k.bank, deck, next, &k.set, window);
     let p = k.learner.choose(picks, seed)?;
     let path = k.bank.path(&p.meta)?;
     k.bank.used(&p.meta.id);
@@ -642,18 +659,20 @@ pub fn outcome(y: &Layer, good: bool) {
     }
 }
 
-/// The sampler slot Flow plays its own samples on: the pad studio's last.
-pub const SLOT: usize = djsugar_engine::sampler::NUM_SAMPLERS - 1;
-
 /// A captured sample as one layer of a mix, whole in itself so it stacks with effects, loops and patterns.
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub deck: usize,
-    /// Bars into the mix it starts at, and lasts.
+    /// Bars into the mix it starts at, and lasts: learnt candidate parameters (see [`candidates`]).
     pub start: f64,
     pub len: f64,
-    pub slot: usize,
+    /// The sampler slot, given when it is armed (see [`crate::bridge::Bridge::free_slot`]).
+    pub slot: Option<usize>,
+    /// The kept sample, and where its stretched take is written before it plays.
+    pub source: PathBuf,
     pub file: PathBuf,
+    pub speed: f64,
+    pub semitones: f64,
     pub name: String,
     /// The slot's controls as they are set before it plays.
     pub params: Vec<(&'static str, f64)>,
@@ -661,28 +680,64 @@ pub struct Layer {
     pub features: [f32; FEATURES],
 }
 
-/// The layer `p` makes over deck `deck` in a mix `window` bars long.
-pub fn layer(p: &Pick, file: PathBuf, deck: usize, window: f64) -> Layer {
-    let lead = (window / 2.0).floor().max(0.0);
-    let (start, len) = match p.how {
-        Use::Callback | Use::Tease => (0.0, p.meta.bars.max(1.0)),
-        Use::Bridge | Use::Redrum => (0.0, window),
-        Use::Stab => (lead, p.meta.bars.max(0.25)),
-    };
+/// The layer `p` makes over deck `deck`.
+pub fn layer(p: &Pick, source: PathBuf, deck: usize) -> Layer {
     let mode = if p.meta.role.one_shot() { djsugar_engine::sampler::ONE_SHOT } else { djsugar_engine::sampler::LOOP };
-    let params = vec![
-        ("play_mode", f64::from(mode)),
-        ("rate", rate_of(p.speed)),
-        ("pitch_adjust", p.semitones.clamp(-12.0, 12.0).round()),
-        ("pregain", 0.8),
-    ];
-    let name = format!("flow:{}", p.meta.id);
-    Layer { deck, start, len, slot: SLOT, file, name, params, how: p.how, features: p.features }
+    let params = vec![("play_mode", f64::from(mode)), ("rate", 0.0), ("pitch_adjust", 0.0), ("pregain", 0.8)];
+    let tag = format!("{}-{:.0}-{:.0}", p.meta.id, p.speed * 1000.0, p.semitones);
+    let file = stretched_dir().map_or_else(|| source.clone(), |d| d.join(format!("{tag}.opus")));
+    Layer {
+        deck,
+        start: p.start,
+        len: p.len,
+        slot: None,
+        source,
+        file,
+        speed: p.speed,
+        semitones: p.semitones,
+        name: format!("flow:{tag}"),
+        params,
+        how: p.how,
+        features: p.features,
+    }
 }
 
 /// Flow's layer over `deck`, by its learnt weights; None when no kept sample fits well enough.
 pub fn pick_layer(deck: &Deck, d: usize, next: Option<&str>, window: f64, seed: u64) -> Option<Layer> {
-    pick(deck, next, seed).map(|(p, file)| layer(&p, file, d, window))
+    pick(deck, next, window, seed).map(|(p, file)| layer(&p, file, d))
+}
+
+/// Stretched takes, a few at a time: they are made again whenever they are wanted.
+fn stretched_dir() -> Option<PathBuf> {
+    dir().map(|d| d.join("stretched"))
+}
+
+/// Whether the layer's take is a stretch of its own still to make.
+pub fn needs_stretch(y: &Layer) -> bool {
+    y.file != y.source && !y.file.is_file()
+}
+
+/// Writes the layer's take: its sample brought to the deck's tempo and key with the deck's own key-lock
+/// stretcher; run on a background thread.
+pub fn render(y: &Layer) -> bool {
+    if !needs_stretch(y) {
+        return true;
+    }
+    let Ok(t) = sugar_decode::file(&y.source) else { return false };
+    let out = djsugar_engine::offline_stretch::stretch(&t.frames, t.rate, y.speed, y.semitones);
+    let Some(d) = stretched_dir() else { return false };
+    let _ = std::fs::create_dir_all(&d);
+    // Old takes go: the folder holds only the last few.
+    if let Ok(rd) = std::fs::read_dir(&d) {
+        let mut old: Vec<_> =
+            rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+        old.sort();
+        for (_, p) in old.iter().rev().skip(8) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    let tmp = y.file.with_extension("part");
+    encode(&out, t.rate).is_ok_and(|b| std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, &y.file).is_ok())
 }
 
 /// The song a cut comes from, for its tags.
@@ -722,13 +777,59 @@ pub fn capture(song: &Song, s: &Structure, specs: &[Spec], src: &dyn Fn(Stem) ->
     made
 }
 
-/// Cuts from a decoded song readied ahead, which has no stems yet: its full-mix loops and tails.
-pub fn capture_frames(song: &Song, s: &Structure, frames: Arc<[[f32; 2]]>, rate: u32) -> Vec<Meta> {
+/// Bars of lead-in kept around a region separated alone, so the model hears what comes before.
+const REGION_PAD: f64 = 1.0;
+/// How long a region's separation may wait for the model.
+const REGION_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Cuts from a decoded song readied ahead: its full-mix loops and tails at once, then each stem cut from its own
+/// few bars, separated alone on the chip; only the cut is kept.
+pub fn capture_frames(
+    song: &Song,
+    s: &Structure,
+    frames: Arc<[[f32; 2]]>,
+    rate: u32,
+    words: Option<&lyrics::Index>,
+) -> Vec<Meta> {
     if kept().lock().is_ok_and(|k| k.bank.of_song(&song.key) >= PER_SONG) {
         return Vec::new();
     }
-    let specs = plan(s, None, false);
-    capture(song, s, &specs, &|stem| (stem == Stem::Mix).then(|| Src::frames(frames.clone(), rate)))
+    let specs = plan(s, words, true);
+    let (mix, stems): (Vec<Spec>, Vec<Spec>) = specs.into_iter().partition(|p| p.stem == Stem::Mix);
+    let mut made = capture(song, s, &mix, &|_| Some(Src::frames(frames.clone(), rate)));
+    let began = std::time::Instant::now();
+    for spec in stems {
+        if kept().lock().is_ok_and(|k| k.bank.has(&song.key, &spec)) {
+            continue;
+        }
+        let pad = REGION_PAD * s.bar.max(0.1);
+        let a = ((spec.from - pad).max(0.0) * f64::from(rate)) as usize;
+        let b = (((spec.to + pad) * f64::from(rate)) as usize).min(frames.len());
+        if b <= a {
+            continue;
+        }
+        let region = Arc::new(Audio::from_slice(rate, &frames[a..b]));
+        let on_time = || began.elapsed() < REGION_WAIT;
+        if djsugar_engine::separation::separate_fast(&region, 0, on_time).is_err() || !on_time() {
+            break;
+        }
+        let shift = a as f64 / f64::from(rate);
+        let local = Spec { from: spec.from - shift, to: spec.to - shift, ..spec.clone() };
+        let id = id_of(&song.key, &spec);
+        let kept_as = capture(song, s, std::slice::from_ref(&local), &|stem| Src::audio(&region, stem, region.len()));
+        for mut m in kept_as {
+            // Kept under the song's own times, so it is found again rather than cut twice.
+            if let Ok(mut k) = kept().lock()
+                && let Some(o) = k.bank.items.iter_mut().find(|o| o.id == m.id)
+            {
+                o.id.clone_from(&id);
+                m.id = id.clone();
+                k.bank.save();
+            }
+            made.push(m);
+        }
+    }
+    made
 }
 
 /// Cuts from a song on a deck, from its stems once they are separated and its words; `specs` for the DJ's own.
@@ -770,8 +871,9 @@ mod tests {
         let d = Deck { song: "x", bpm: 128.0, key: Some(Key { tonic: 9, minor: true }) };
         let (speed, semis) = fit(&m, &d).unwrap();
         assert!((speed - 128.0 / 124.0).abs() < 1e-9);
-        assert!((semis + 12.0 * speed.log2()).abs() < 1e-9);
-        assert!(fit(&Meta { bpm: 100.0, ..m.clone() }, &d).is_none());
+        assert_eq!(semis, 0.0);
+        assert!(fit(&Meta { bpm: 100.0, ..m.clone() }, &d).is_some());
+        assert!(fit(&Meta { bpm: 85.0, ..m.clone() }, &d).is_none());
         assert!(fit(&Meta { bpm: 64.0, ..m }, &d).is_some());
     }
 
@@ -783,8 +885,27 @@ mod tests {
             l.learn(Use::Tease, &f, true);
             l.learn(Use::Stab, &f, false);
         }
-        let p = |how| Pick { meta: blank(), how, speed: 1.0, semitones: 0.0, features: f, score: 0.0 };
+        let p = |how| Pick {
+            meta: blank(),
+            how,
+            speed: 1.0,
+            semitones: 0.0,
+            start: 0.0,
+            len: 1.0,
+            features: f,
+            score: 0.0,
+        };
         assert!(l.score(&p(Use::Tease)) > 0.8 && l.score(&p(Use::Stab)) < 0.2);
+    }
+
+    #[test]
+    fn starts_and_lengths_are_candidates() {
+        let mut bank = Bank::default();
+        bank.items.push(Meta { id: "a".into(), song: "s".into(), bpm: 120.0, bars: 2.0, ..blank() });
+        let d = Deck { song: "t", bpm: 120.0, key: None };
+        let picks = candidates(&bank, &d, None, &[], 16.0);
+        assert!(picks.iter().any(|p| p.start == 8.0) && picks.iter().any(|p| p.len == 16.0));
+        assert!(picks.iter().all(|p| p.start + p.len <= 16.0));
     }
 
     #[test]

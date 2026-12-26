@@ -554,6 +554,16 @@ impl Bridge {
         self.engine.loaded_tracks().read().ok()?.get(d)?.as_ref()?.audio.clone()
     }
 
+    /// A sampler slot Flow may play on now: one of the deck sampler's that holds nothing, or Flow's own sound,
+    /// never the pad studio's; the last first, away from where the next sample by hand goes.
+    pub fn free_slot(&self) -> Option<usize> {
+        (0..SLOTS).rev().filter(|&n| n != self.next).find(|&n| {
+            let s = &self.slots[n];
+            let empty = s.name.is_empty() && self.get(&djsugar_engine::sampler::sampler_group(n), "track_loaded") < 0.5;
+            empty || s.name.starts_with("flow:")
+        })
+    }
+
     /// Puts a sound on sampler slot `slot` without playing it, as the pad studio's pads hold theirs.
     pub fn hold_sample(&mut self, slot: usize, name: &str, path: PathBuf) {
         let Some(s) = self.slots.get_mut(slot) else { return };

@@ -4074,18 +4074,22 @@ impl State {
             if let Some(t) = t {
                 let job = Job::Ahead(key.clone());
                 let l = analyse(&t, entry, true, &job, ears, &tx, false, None);
-                // Its loops and tails are cut now, so a tease or a callback has them ready.
-                if let (Some(st), Some(g)) = (&l.structure, l.grid) {
+                let cut = l.structure.clone().zip(l.grid).map(|(st, g)| {
                     let song = crate::flow::capture::Song {
                         key: key.clone(),
                         title: l.entry.title.to_string(),
                         bpm: g.bpm,
                         tonic: l.key,
                     };
-                    let made = crate::flow::capture::capture_frames(&song, st, std::sync::Arc::from(t.frames), t.rate);
+                    (song, st)
+                });
+                let _ = tx.send((job, Some(l)));
+                // Its samples are cut after, so a tease or a callback has them ready: stems from their own bars.
+                if let Some((song, st)) = cut {
+                    let frames = std::sync::Arc::from(t.frames);
+                    let made = crate::flow::capture::capture_frames(&song, &st, frames, t.rate, None);
                     crate::log::note(&format!("flow capture: {} samples ahead from {:?}", made.len(), song.title));
                 }
-                let _ = tx.send((job, Some(l)));
             }
             busy.store(false, Relaxed);
         });
@@ -4469,35 +4473,73 @@ impl State {
         let deck = capture::Deck { song: &song, bpm, key: l.key };
         self.flow_sample = capture::pick_layer(&deck, live, Some(&next), window, seed).map(|y| (y, false));
         if let Some((y, _)) = &self.flow_sample {
-            let (how, deck, len) = (y.how, y.deck, y.len);
-            crate::log::note(&format!("flow: sample layer {how:?} {} over deck {deck} for {len:.0} bars", y.name));
+            let (how, deck, start, len) = (y.how, y.deck, y.start, y.len);
+            crate::log::note(&format!("flow: sample layer {how:?} {} over deck {deck}, bar {start} for {len}", y.name));
+            // Its take is stretched to the deck's tempo and key off the screen's thread; it arms once written.
+            if capture::needs_stretch(y) {
+                let y = y.clone();
+                let _ = std::thread::Builder::new().name("flow stretch".into()).spawn(move || {
+                    djsugar_engine::background::lower_priority();
+                    capture::render(&y);
+                });
+            }
         }
     }
 
-    /// Starts and stops Flow's sample layer on its bars.
-    fn flow_sample_step(&mut self, bar: f64) {
-        let Some((y, on)) = self.flow_sample.clone() else { return };
-        let g = djsugar_engine::sampler::sampler_group(y.slot);
-        if !on && bar >= y.start {
-            for (item, v) in &y.params {
-                self.ctl_set(&g, item, *v);
+    /// Arms Flow's sample layer once its take is written: a free slot holds it, and lanes on the mix's own bar
+    /// grid start and stop it on its bars, to the frame; it is let go if its bar passed first.
+    fn flow_sample_step(&mut self, run: &crate::flow::Run, bar: f64) {
+        use djsugar_engine::automation::{Points, Shape, send_lane};
+        let Some((mut y, false)) = self.flow_sample.clone() else { return };
+        if crate::flow::capture::needs_stretch(&y) {
+            if bar > y.start + y.len {
+                self.flow_sample = None;
             }
-            if let Some(c) = &mut self.control {
-                c.sample(&y.name, y.file.clone(), 0.8, Some(y.slot));
+            return;
+        }
+        // Late (its take still being written, or no slot free): it starts on the next bar line, and ends as planned.
+        if bar > y.start - 0.25 {
+            let next = (bar + 0.25).floor() + 1.0;
+            if next >= y.start + y.len {
+                self.flow_sample = None;
+                return;
             }
+            y.len -= next - y.start;
+            y.start = next;
+        }
+        let Some(slot) = self.control.as_ref().and_then(|c| c.free_slot()) else { return };
+        y.slot = Some(slot);
+        if let Some(c) = &mut self.control {
+            c.hold_sample(slot, &y.name, y.file.clone());
+        }
+        let g = djsugar_engine::sampler::sampler_group(slot);
+        for (item, v) in &y.params {
+            self.ctl_set(&g, item, *v);
+        }
+        let (clock, _) = self.flow_origin(run, 0.0);
+        let per = run.plan.meter[0];
+        let (on, off) = (y.start * per, (y.start + y.len) * per);
+        let pulse = |at: f64| {
+            let mut p = Points::new();
+            p.push(at - 0.5, 0.0, Shape::Step);
+            p.push(at, 1.0, Shape::Step);
+            p.push(at + 0.25, 0.0, Shape::Step);
+            p
+        };
+        let sent =
+            send_lane(&g, "cue_gotoandplay", clock, pulse(on)) && send_lane(&g, "cue_gotoandstop", clock, pulse(off));
+        if sent {
             self.flow_sample = Some((y, true));
-        } else if on && bar >= y.start + y.len {
-            self.ctl_set(&g, "cue_gotoandstop", 1.0);
-            self.ctl_set(&g, "cue_gotoandstop", 0.0);
-            self.flow_sample = Some((crate::flow::capture::Layer { len: f64::INFINITY, ..y }, true));
         }
     }
 
     /// The mix ended (`good` when it played through): the layer stops and its pick is judged.
     fn flow_sample_off(&mut self, good: bool) {
         let Some((y, on)) = self.flow_sample.take() else { return };
-        if on {
-            let g = djsugar_engine::sampler::sampler_group(y.slot);
+        if let (true, Some(slot)) = (on, y.slot) {
+            let g = djsugar_engine::sampler::sampler_group(slot);
+            djsugar_engine::automation::clear_lane(Some((&g, "cue_gotoandplay")));
+            djsugar_engine::automation::clear_lane(Some((&g, "cue_gotoandstop")));
             self.ctl_set(&g, "cue_gotoandstop", 1.0);
             self.ctl_set(&g, "cue_gotoandstop", 0.0);
             crate::flow::capture::outcome(&y, good);
@@ -5056,7 +5098,7 @@ impl State {
             self.flow = None;
             return;
         }
-        self.flow_sample_step(bar);
+        self.flow_sample_step(&run, bar);
         let was_window = run.at < run.plan.bars;
         run.at = bar;
         let m = crate::flow::moves(&run.plan, bar);
