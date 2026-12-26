@@ -1,9 +1,6 @@
-//! Flow's pick of the next song from those offered online (a radio of the seed and of the songs since): not the
-//! radio's order, but a learnt ranking of how each fits the listener and how it mixes after the song playing,
-//! looking a few songs ahead so tempo and key move in small steps and the energy makes an arc. As automatic DJs
-//! do (djay's Automix, rekordbox's related tracks, Spotify's DJ): the candidates come from the recommender, the
-//! order from tempo, key and energy; the weights start from DJ craft and follow what the owner lets play and skips.
-//! Nothing here knows a country or a genre: the listener's fit is only his own history and the seed's radio.
+//! Flow's pick of the next song offered online: not the radio's order but a learnt ranking, the scene after
+//! this song first, then tempo, key, an energy arc and the listener's taste, a few songs ahead. Nothing here
+//! knows a country or a genre: only his own history and the radios.
 
 use crate::prepare::chem::{key_move, tempo};
 use djsugar_engine::key::Key;
@@ -11,11 +8,12 @@ use djsugar_engine::key::Key;
 /// The features of a song following another; see [`features`].
 pub const F: usize = 10;
 /// What each feature is, for the log.
-const NAMES: [&str; F] = ["style", "tempo", "key", "radio", "liked", "skipped", "history", "artist again", "arc", "jump"];
+const NAMES: [&str; F] =
+    ["style", "tempo", "key", "radio", "liked", "skipped", "history", "artist again", "arc", "jump"];
 /// Starting weights from DJ craft: what fits after this song (its scene, as the radios say) above all, then
 /// tempo and key, the radio's own order a tie-breaker, the listener's
 /// likes and skips strong, an artist again or a jump in both tempo and key heavily against.
-const PRIOR: [f32; F] = [2.0, 1.2, 0.9, 0.6, 0.8, -1.2, 0.8, -1.5, 0.5, -1.0];
+const PRIOR: [f32; F] = [2.0, 1.2, 0.9, 0.6, 0.8, -1.2, 0.8, -2.5, 0.5, -1.0];
 /// How fast the weights follow feedback.
 const RATE: f32 = 0.08;
 /// Songs looked ahead, the paths kept a step, and the most candidates weighed.
@@ -92,7 +90,16 @@ pub struct Now {
     pub key: Option<Key>,
     pub artists: Vec<String>,
     pub played: usize,
+    /// The seed's artist as it sounds: the opening songs keep to its scene.
+    pub seed: String,
+    /// The song playing came by a jump of scene: the next may not jump again.
+    pub jumped: bool,
 }
+
+/// Songs into the set that keep to the seed's scene as much as to the song before.
+const ANCHOR: usize = 4;
+/// Below this fit of scene a move is a jump.
+const JUMP: f32 = 0.2;
 
 /// The learnt weights and the features of the songs picked, waiting for how they went.
 #[derive(Clone, Debug)]
@@ -149,21 +156,34 @@ pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, g
     ]
 }
 
+/// How `b` fits after `before`; in the opening songs, as much how it keeps to the seed's scene.
+pub fn style_of(scenes: &Scenes, now: &Now, before: &str, b: &str, step: usize) -> f32 {
+    let fit = scenes.fit(before, b);
+    if step < ANCHOR && !now.seed.is_empty() { fit.min(scenes.fit(&now.seed, b).max(fit * 0.5)) } else { fit }
+}
+
 fn dot(w: &[f32; F], f: &[f32; F]) -> f32 {
     w.iter().zip(f).map(|(a, b)| a * b).sum()
 }
 
-/// The candidate to play next, by its index in `cands`, with why: a beam over `DEPTH` songs of the best
-/// `SHORTLIST` to follow the song playing. None for none.
-/// Each step is judged against the song before it in the plan, so a move to another scene goes by songs that
-/// bridge the two.
+/// The candidate to play next, by its index in `cands`, with why: a beam over `DEPTH` songs, each judged after
+/// the one before it so a move to another scene goes by songs that bridge the two. None for none.
 pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(usize, String)> {
     let playing = now.artists.last().map_or("", String::as_str);
     if cands.is_empty() {
         return None;
     }
     let gap = |artists: &[String], a: &str| artists.iter().rev().position(|x| !a.is_empty() && x == a);
-    let first = |i: usize| features(scenes.fit(playing, &cands[i].artist), now.bpm, now.key, &cands[i], now.played, gap(&now.artists, &cands[i].artist));
+    let first = |i: usize| {
+        features(
+            style_of(scenes, now, playing, &cands[i].artist, now.played),
+            now.bpm,
+            now.key,
+            &cands[i],
+            now.played,
+            gap(&now.artists, &cands[i].artist),
+        )
+    };
     let mut short: Vec<(f32, usize)> = (0..cands.len()).map(|i| (dot(&l.weights, &first(i)), i)).collect();
     short.sort_by(|a, b| b.0.total_cmp(&a.0));
     short.truncate(SHORTLIST);
@@ -173,13 +193,26 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
         for (score, path) in &beams {
             let (bpm, key) = path.last().map_or((now.bpm, now.key), |&p| (cands[p].bpm, cands[p].key));
             let before = path.last().map_or(playing, |&p| cands[p].artist.as_str());
+            let jumped = match path.last() {
+                None => now.jumped,
+                Some(_) => {
+                    let b2 = if path.len() > 1 { cands[path[path.len() - 2]].artist.as_str() } else { playing };
+                    scenes.fit(b2, before) < JUMP
+                }
+            };
             let mut artists = now.artists.clone();
             artists.extend(path.iter().map(|&p| cands[p].artist.clone()));
             for &(_, c) in &short {
                 if path.contains(&c) {
                     continue;
                 }
-                let f = features(scenes.fit(before, &cands[c].artist), bpm, key, &cands[c], now.played + step, gap(&artists, &cands[c].artist));
+                let fit = style_of(scenes, now, before, &cands[c].artist, now.played + step);
+                // Hard: an artist again within the spacing, or a second jump of scene in a row.
+                let g = gap(&artists, &cands[c].artist);
+                if g.is_some_and(|g| g < SPACING) || (jumped && scenes.fit(before, &cands[c].artist) < JUMP) {
+                    continue;
+                }
+                let f = features(fit, bpm, key, &cands[c], now.played + step, gap(&artists, &cands[c].artist));
                 // Songs further ahead count less: they are a plan, the first is played.
                 let s = score + dot(&l.weights, &f) * 0.7f32.powi(step as i32);
                 let mut p = path.clone();
@@ -194,12 +227,13 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
         }
         beams = grown;
     }
-    let best = beams.into_iter().next()?.1;
-    let at = *best.first()?;
+    let best = beams.into_iter().next().map(|b| b.1).filter(|b| !b.is_empty()).unwrap_or_else(|| vec![short[0].1]);
+    let at = best[0];
     let f = first(at);
     let mut parts: Vec<(f32, &str)> = l.weights.iter().zip(f).zip(NAMES).map(|((w, x), n)| (w * x, n)).collect();
     parts.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));
-    let why: Vec<String> = parts.iter().filter(|p| p.0.abs() >= 0.05).take(4).map(|p| format!("{} {:+.2}", p.1, p.0)).collect();
+    let why: Vec<String> =
+        parts.iter().filter(|p| p.0.abs() >= 0.05).take(4).map(|p| format!("{} {:+.2}", p.1, p.0)).collect();
     let c = &cands[at];
     let said = |b: f32, k: Option<Key>| {
         let b = if b > 0.0 { format!("{b:.0} bpm") } else { "bpm not known".into() };
@@ -288,13 +322,14 @@ mod tests {
     }
 
     fn now() -> Now {
-        Now { bpm: 104.0, key: Key::parse("Dm"), artists: vec!["tamta".into()], played: 1 }
+        Now { bpm: 104.0, key: Key::parse("Dm"), artists: vec!["tamta".into()], played: 1, ..Default::default() }
     }
 
     #[test]
     fn a_song_that_mixes_goes_before_the_radios_first() {
         // The radio's order: a jump to 131 in a clash first, a near tempo in a near key later.
-        let cands = [c(0, 131.0, "C#", "a"), c(1, 120.0, "F#", "b"), c(2, 105.0, "Am", "c"), c(3, 104.0, "Dm", "tamta")];
+        let cands =
+            [c(0, 131.0, "C#", "a"), c(1, 120.0, "F#", "b"), c(2, 105.0, "Am", "c"), c(3, 104.0, "Dm", "tamta")];
         let (at, why) = pick(&Learner::default(), &Scenes::default(), &now(), &cands).unwrap();
         assert_eq!(at, 2, "{why}");
         assert!(why.contains("tempo"), "{why}");
@@ -328,7 +363,7 @@ mod tests {
             while let Some((i, _)) = pick(&Learner::default(), &Scenes::default(), &n, &left) {
                 let s = left.remove(i);
                 out.push(s.bpm as usize);
-                n = Now { bpm: s.bpm, key: s.key, artists: vec![s.artist], played: n.played + 1 };
+                n = Now { bpm: s.bpm, key: s.key, artists: vec![s.artist], played: n.played + 1, ..Default::default() };
             }
             out
         };
@@ -371,5 +406,23 @@ mod tests {
         let (at, why) = pick(&Learner::default(), &sc, &now(), &cands).unwrap();
         assert_eq!(at, 1, "{why}");
         assert!(why.contains("style"), "{why}");
+    }
+
+    #[test]
+    fn no_second_jump_of_scene_and_no_artist_within_three() {
+        let mut sc = Scenes::default();
+        sc.add("p", ["q".into(), "r".into()]);
+        sc.add("z", ["w".into()]);
+        // The song playing came by a jump: z, of another scene, may not follow however well it mixes.
+        let n = Now {
+            bpm: 104.0,
+            key: Key::parse("Dm"),
+            artists: vec!["r".into(), "p".into()],
+            jumped: true,
+            ..Default::default()
+        };
+        let cands = [c(0, 104.0, "Dm", "z"), c(1, 112.0, "Gm", "q"), c(2, 104.0, "Dm", "r")];
+        let (at, why) = pick(&Learner::default(), &sc, &n, &cands).unwrap();
+        assert_eq!(at, 1, "r was heard a song ago, z is a second jump: {why}");
     }
 }

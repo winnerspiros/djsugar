@@ -13484,7 +13484,10 @@ impl State {
         let mut artists = self.flow_station_heard.clone();
         artists.push(crate::related::sound(&l.entry.artist));
         let played = artists.len();
-        let now = station::Now { bpm, key: tone, artists, played };
+        let seed = self.flow_station_heard.first().cloned().unwrap_or_default();
+        let n = artists.len();
+        let jumped = n > 1 && self.flow_scenes.fit(&artists[n - 2], &artists[n - 1]) < 0.2;
+        let now = station::Now { bpm, key: tone, artists, played, seed, jumped };
         let heard = crate::flow::history::taste();
         let taste = &self.listen.taste;
         let of = self.listen.station.len();
@@ -13514,8 +13517,18 @@ impl State {
         let Some((at, why)) = station::pick(&self.flow_station, &self.flow_scenes, &now, &cands) else { return 0 };
         let playing = now.artists.last().map_or("", String::as_str);
         let c = &cands[at];
-        let f = station::features(self.flow_scenes.fit(playing, &c.artist), now.bpm, now.key, c, now.played, None);
-        crate::log::note(&format!("flow pick: \"{}\" by {}: {why}", self.listen.station[at].title, self.listen.station[at].artist));
+        let f = station::features(
+            station::style_of(&self.flow_scenes, &now, playing, &c.artist, now.played),
+            now.bpm,
+            now.key,
+            c,
+            now.played,
+            None,
+        );
+        crate::log::note(&format!(
+            "flow pick: \"{}\" by {}: {why}",
+            self.listen.station[at].title, self.listen.station[at].artist
+        ));
         self.flow_station.picked(crate::related::song_key(&self.listen.station[at].title), f);
         self.flow_station_heard = now.artists;
         if self.flow_station_heard.len() > 8 {

@@ -623,7 +623,8 @@ mod tests {
             "keyScale": "MINOR", "explicit": true, "replayGain": -9.5, "peak": 0.99, "duration": 200});
         let a = about(&v);
         assert_eq!((a.isrc.as_str(), a.album.as_str(), a.bpm, a.key.as_str()), ("USUM71703861", "Rec", 124.0, "F#m"));
-        let row = json!({"id": 991_001, "title": "T", "artist": {"name": "A"}, "bpm": 128, "key": "A", "keyScale": "MINOR"});
+        let row =
+            json!({"id": 991_001, "title": "T", "artist": {"name": "A"}, "bpm": 128, "key": "A", "keyScale": "MINOR"});
         assert!(hit(&row).is_some());
         assert_eq!(tempo_of("991001"), Some((128.0, "Am".to_owned())), "a row's tempo and key are kept by its ID");
         assert!(a.explicit && a.gain == -9.5 && a.peak == 0.99 && a.seconds == 200);
