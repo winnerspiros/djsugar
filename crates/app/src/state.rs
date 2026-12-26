@@ -1447,6 +1447,8 @@ fn art(
 pub struct DeckUi {
     pub loaded: Option<Loaded>,
     pub loading: bool,
+    /// Its song is on the deck and its analysis (grid, key, phrases, sections) is still being worked out.
+    pub analysing: bool,
     /// The song last asked of this deck, known before it loads: its video is asked for from the tap.
     pub asked: Option<library::Entry>,
     /// Counts the loads asked of this deck: a track that comes after a newer one was asked for is dropped.
@@ -3227,6 +3229,7 @@ impl State {
                     let was = self.decks[d].loaded.replace(l);
                     self.let_go_streamed(d, was);
                     self.decks[d].loading = false;
+                    self.decks[d].analysing = true;
                     self.listen.failed[d] = 0;
                     self.listen.failed_in_row = 0;
                     self.listen.retry_at = None;
@@ -3255,6 +3258,7 @@ impl State {
                         l.key = was.key.or(l.key);
                     }
                     self.decks[d].loaded = Some(l);
+                    self.decks[d].analysing = false;
                     self.set_auto_gain(d, true);
                 }
                 (Job::Whole(d, n), Some(l)) if n == self.decks[d].load_number => self.whole(d, l),
@@ -4550,6 +4554,11 @@ impl State {
             }
             return;
         }
+        // A plan on the next song's placeholder analysis (120 bpm, no phrases) is only made again once it comes
+        // in, many times a pair: it waits for the analysis while A cannot yet be mixed out of.
+        if self.decks[1 - live].analysing && !self.flow_due(live) {
+            return;
+        }
         // The same pair is planned once; only a new song on either deck asks again.
         if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair && k.on == on && k.heard == heard) {
             return;
@@ -4707,6 +4716,15 @@ impl State {
                 homed.join(", ")
             ));
         }
+    }
+
+    /// Whether the song on `live` is past where a plan may first start its mix out: the club floor of the song
+    /// played ([`crate::flow::timing::PLAYED_LEAST`]), less the plan's lead.
+    fn flow_due(&self, live: usize) -> bool {
+        let Some(l) = self.decks[live].loaded.as_ref() else { return true };
+        let rate = f64::from(l.rate.max(1));
+        let earliest = crate::flow::timing::PLAYED_LEAST * l.frames as f64 / rate - crate::flow::timing::LEAD;
+        self.telemetry.decks[live].position / rate >= earliest
     }
 
     /// Why deck `d` holds no song Flow may plan into yet: one is being fetched or loaded over it.
@@ -19642,6 +19660,36 @@ pub(crate) mod tests {
         s.decks[d].loaded = Some(l);
         s.telemetry.decks[d].playing = false;
         s.telemetry.decks[d].position = 0.0;
+    }
+
+    #[test]
+    fn flow_waits_for_the_next_songs_analysis_until_a_may_be_mixed_out_of() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[5] as _));
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        s.telemetry.decks[0].playing = true;
+        s.crossfader = -1.0;
+        flow_load(&mut s, 1, line[1], None);
+        s.decks[1].analysing = true;
+        s.flow_plan = None;
+        s.flow_ready(0);
+        assert!(s.flow_asking.is_none(), "no plan on a placeholder analysis");
+        let l = s.decks[0].loaded.as_ref().unwrap();
+        let due = crate::flow::timing::PLAYED_LEAST * l.frames as f64 / f64::from(l.rate) - crate::flow::timing::LEAD;
+        s.telemetry.decks[0].position = due * f64::from(l.rate);
+        s.flow_ready(0);
+        assert!(s.flow_asking.is_some(), "planned on what is known once A may be mixed out of");
+        s.flow_asking = None;
+        s.telemetry.decks[0].position = 0.0;
+        s.decks[1].analysing = false;
+        s.flow_ready(0);
+        assert!(s.flow_asking.is_some(), "planned as soon as the analysis is in");
     }
 
     #[test]
