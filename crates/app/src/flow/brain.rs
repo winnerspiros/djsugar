@@ -153,6 +153,8 @@ const NET_SHARE: f32 = 0.5;
 /// technique model beats the majority class on held-out mixes (odj `technique_train.py` `ship`; now 36% vs 45%),
 /// so meanwhile only the overlap model's lengths are used; 0.4 when it ships.
 const TECH_SHARE: f32 = 0.0;
+/// Weight on the real seams' prior over a plan's length for where it leaves A and enters B.
+const IMITATE_SHARE: f32 = 0.25;
 /// How sure the priors are, as a variance per weight: wide enough that mixes differ.
 const PRIOR_VAR: f32 = 0.04;
 /// Seconds after a mix within which a skip counts against it.
@@ -542,6 +544,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         if TECH_SHARE > 0.0 {
             s.0 += TECH_SHARE * super::technique::prior(a, b, &s.1);
         }
+        s.0 += IMITATE_SHARE * super::imitate::prior(a, b, &s.1);
     }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     if let [Some(sa), Some(sb)] = ctx.known.sound {
@@ -849,6 +852,9 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             let learned = super::technique::median_bars(&x, super::technique::class(kind).0);
             let median = learned.unwrap_or(median);
             lens.extend(learned);
+            let mut at = base;
+            at.out_at = o.unwrap_or(base.out_at);
+            lens.extend(super::imitate::lengths(a, b, &at, 2, seed));
             if learned.is_none() && kind.blend() && a.bar > 0.0 {
                 // Raveform's median overlap, in A's bars, on a four-bar line.
                 lens.push(((super::timing::BLEND_SECS / a.bar / 4.0).round() * 4.0).max(4.0));
