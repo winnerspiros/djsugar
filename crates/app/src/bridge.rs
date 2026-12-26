@@ -946,8 +946,9 @@ impl Bridge {
     }
 
     /// Deck `d`'s downbeats in seconds, as its loaded track's grid has them (heard by Beat This!, else guessed from
-    /// accents, as the flag says, else bars of four), when that track differs from the one `seen` names.
-    pub fn downbeats(&self, d: usize, seen: &mut usize) -> Option<(Vec<f64>, bool)> {
+    /// accents, as the flag says, else bars of four), with the group starts inside its bars, when that track differs
+    /// from the one `seen` names.
+    pub fn downbeats(&self, d: usize, seen: &mut usize) -> Option<(Vec<f64>, Vec<f64>, bool)> {
         let tracks = self.engine.loaded_tracks();
         let t = tracks.read().ok()?.get(d)?.clone();
         let id = t.as_ref().map_or(0, |t| Arc::as_ptr(t) as usize);
@@ -957,7 +958,7 @@ impl Bridge {
         *seen = id;
         let t = t?;
         let grid = t.beat_grid();
-        Some((grid.bar_times(0.0, t.duration), grid.bars_guessed()))
+        Some((grid.bar_times(0.0, t.duration), grid.group_times(0.0, t.duration), grid.bars_guessed()))
     }
 
     pub fn poll(&mut self) -> Telemetry {

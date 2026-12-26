@@ -1379,6 +1379,8 @@ pub struct DeckUi {
     pub mix: crate::mix::Playing,
     /// Its track's downbeats in seconds, from the engine's grid (Beat This!'s where it ran), and which track.
     pub downs: Vec<f64>,
+    /// Where groups of beats start inside its odd bars (3+3+2), in seconds, bar starts left out.
+    pub groups: Vec<f64>,
     /// Those bars were guessed from accents, not heard: Flow trusts its bars less.
     pub downs_guessed: bool,
     downs_of: usize,
@@ -3209,9 +3211,10 @@ impl State {
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
                 if deck.loaded.is_some()
-                    && let Some((downs, guessed)) = c.downbeats(d, &mut deck.downs_of)
+                    && let Some((downs, groups, guessed)) = c.downbeats(d, &mut deck.downs_of)
                 {
                     deck.downs = downs;
+                    deck.groups = groups;
                     deck.downs_guessed = guessed;
                     heard[d] = true;
                 }

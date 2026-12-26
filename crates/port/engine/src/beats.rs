@@ -313,24 +313,38 @@ impl BeatGrid {
         let lens: Vec<(f64, usize)> = g.bars.windows(2).map(|w| (w[0], (w[1] - w[0]) as usize)).collect();
         for &(start, len) in &lens {
             g.groups.push(start);
-            if !matches!(len, 5 | 7 | 9) {
+            let odd = matches!(len, 5 | 7 | 9);
+            if !odd && !matches!(len, 6 | 8 | 10..=12) {
                 continue;
             }
-            // The split of this length whose group starts are loudest over all its bars.
-            let score = |parts: &[usize]| -> f32 {
-                let mut sum = 0.0;
+            // How much louder the group starts are than the bar's other inner beats, over all its bars this long.
+            let contrast = |parts: &[usize]| -> f32 {
+                let (mut on, mut off) = ((0.0, 0usize), (0.0, 0usize));
                 for &(s, _) in lens.iter().filter(|l| l.1 == len) {
-                    let mut x = s;
-                    for p in &parts[..parts.len() - 1] {
-                        x += *p as f64;
-                        sum += at(x).unwrap_or(0.0);
+                    let mut starts = parts.iter().scan(0, |x, p| Some(std::mem::replace(x, *x + p)));
+                    let mut next = starts.next();
+                    for k in 1..len {
+                        let a = at(s + k as f64).unwrap_or(0.0);
+                        while next.is_some_and(|n| n < k) {
+                            next = starts.next();
+                        }
+                        let t = if next == Some(k) { &mut on } else { &mut off };
+                        t.0 += a;
+                        t.1 += 1;
                     }
                 }
-                sum
+                on.0 / on.1.max(1) as f32 - off.0 / off.1.max(1) as f32
             };
-            let best = splits(len).into_iter().max_by(|a, b| score(a).total_cmp(&score(b)));
+            let mut ranked: Vec<(f32, Vec<usize>)> = splits(len).into_iter().map(|p| (contrast(&p), p)).collect();
+            ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let Some((top, best)) = ranked.first().cloned() else { continue };
+            // Bars of 5, 7 and 9 always fall in groups; longer even ones only when the accents clearly say how.
+            let runner = ranked.get(1).map_or(0.0, |r| r.0);
+            if !odd && (top <= 0.0 || top - runner < top * 0.15 || best.iter().all(|&p| p == 2)) {
+                continue;
+            }
             let mut x = start;
-            for p in best.unwrap_or_default() {
+            for p in best {
                 x += p as f64;
                 if x < start + len as f64 {
                     g.groups.push(x);
@@ -338,6 +352,12 @@ impl BeatGrid {
             }
         }
         g
+    }
+
+    /// The seconds from `from` to `to` that a group inside a bar starts on, the bar starts left out.
+    pub fn group_times(&self, from: f64, to: f64) -> Vec<f64> {
+        let inner = self.groups.iter().filter(|&&b| self.bars.binary_search_by(|x| x.total_cmp(&b)).is_err());
+        inner.map(|&b| self.seconds_at(b)).filter(|&s| s >= from && s <= to).collect()
     }
 
     /// The first beats of the groups inside the bars, empty for none.
@@ -589,6 +609,13 @@ mod tests {
         let shaped = g.with_accents(&acc, 0.0);
         assert_eq!(&shaped.group_beats()[..4], [0.0, 2.0, 4.0, 6.0]);
         assert_eq!(shaped.bar_beat(0.0, 0.5), 4.0);
+        // Bars of eight accented 3+3+2 fall in those groups; evenly accented ones stay plain.
+        let eights = BeatGrid::constant(120.0, 0.0).with_downbeats(&[0.0, 4.0, 8.0, 12.0]);
+        let acc: Vec<f32> = (0..80).map(|i| if [0, 3, 6].contains(&(i % 8)) { 1.0 } else { 0.2 }).collect();
+        assert_eq!(&eights.with_accents(&acc, 0.0).group_beats()[..4], [0.0, 3.0, 6.0, 8.0]);
+        assert_eq!(eights.with_accents(&acc, 0.0).group_times(0.0, 4.0), [1.5, 3.0]);
+        let flat = eights.with_accents(&[0.5; 80], 0.0);
+        assert_eq!(&flat.group_beats()[..3], [0.0, 8.0, 16.0]);
         // Without heard bars, the accents give guessed ones.
         let acc: Vec<f32> = (0..70).map(|i| if i % 7 == 1 { 1.0 } else { 0.3 }).collect();
         let guessed = BeatGrid::constant(120.0, 0.0).with_accents(&acc, 0.0);

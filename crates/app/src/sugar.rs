@@ -1773,16 +1773,25 @@ fn scrolling(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                     break;
                 }
                 // Bar lines on the heard downbeats where the track has them, else every fourth beat.
+                let (t, half) = (f / f64::from(l.rate), beat * 0.5 / f64::from(l.rate));
+                let near =
+                    |at: &[f64]| at.get(at.partition_point(|&d| d < t - half)).is_some_and(|&d| (d - t).abs() < half);
                 let (bar, count) = if deck.downs.len() >= 2 {
-                    let (t, half) = (f / f64::from(l.rate), beat * 0.5 / f64::from(l.rate));
-                    let k = deck.downs.partition_point(|&d| d < t - half);
-                    let on = deck.downs.get(k).is_some_and(|&d| (d - t).abs() < half);
-                    (on, k as u64 + 1)
+                    (near(&deck.downs), deck.downs.partition_point(|&d| d < t - half) as u64 + 1)
                 } else {
                     (n.rem_euclid(4.0) == 0.0, (n / 4.0) as u64 + 1)
                 };
-                if f >= 0.0 && (bar || beats) {
-                    p.rect(r.x + x, r.y, 1.0, r.h, 0.0, if bar { rgb(0x34343a) } else { rgb(0x1e1e22) });
+                // Group starts inside odd bars: lighter than bar lines, kept zoomed out while they have room.
+                let group = !bar && near(&deck.groups);
+                if f >= 0.0 && (bar || beats || (group && beat_px * 2.0 >= 3.0)) {
+                    let ink = if bar {
+                        rgb(0x34343a)
+                    } else if group {
+                        rgb(0x2a2a2f)
+                    } else {
+                        rgb(0x1e1e22)
+                    };
+                    p.rect(r.x + x, r.y, 1.0, r.h, 0.0, ink);
                     if bar && numbered && x > 0.0 {
                         let mut digits = [0; 20];
                         let label = number(&mut digits, count);
