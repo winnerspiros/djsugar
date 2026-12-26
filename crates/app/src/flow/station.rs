@@ -136,8 +136,9 @@ fn fold(b: f32) -> f32 {
 /// How `c` follows a song of tempo `bpm` and key `key`, `step` songs into the set, `gap` songs after its
 /// artist was last heard.
 pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, gap: Option<usize>) -> [f32; F] {
-    let (t, _, _) = tempo(bpm, c.bpm);
-    let (_, k) = key_move(key, c.key);
+    // A tempo or key not known earns nothing: a blind pick must not score as a fitting one.
+    let t = if bpm > 0.0 && c.bpm > 0.0 { tempo(bpm, c.bpm).0 } else { 0.0 };
+    let k = if key.is_some() && c.key.is_some() { key_move(key, c.key).1 } else { 0.0 };
     // The arc: a block rises a little each song, then eases off a step; the step wanted, in folded bpm.
     let want = if step % BLOCK == BLOCK - 1 { -4.0 } else { 1.5 };
     let arc = if bpm > 0.0 && c.bpm > 0.0 {
@@ -145,9 +146,10 @@ pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, g
         let d = if d.abs() > 40.0 { 0.0 } else { d };
         (1.0 - (d - want).abs() / 8.0).clamp(0.0, 1.0)
     } else {
-        0.5
+        0.0
     };
-    let jump = f32::from(u8::from(bpm > 0.0 && c.bpm > 0.0 && t == 0.0 && k < 0.3));
+    let known = bpm > 0.0 && c.bpm > 0.0 && key.is_some() && c.key.is_some();
+    let jump = f32::from(u8::from(known && t == 0.0 && k < 0.3));
     [
         style,
         t,
@@ -365,6 +367,20 @@ fn parse(text: &str) -> Option<[f32; F]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_tempo_or_key_earns_no_credit() {
+        let f = features(1.0, 104.0, Key::parse("Am"), &c(0, 0.0, "", "x"), 1, None);
+        assert_eq!((f[1], f[2], f[8]), (0.0, 0.0, 0.0));
+        let f = features(1.0, 0.0, None, &c(0, 120.0, "Am", "x"), 1, None);
+        assert_eq!((f[1], f[2]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_big_tempo_gap_in_one_scene_is_not_held_against_a_pick() {
+        let f = features(1.0, 118.0, None, &c(0, 97.0, "", "x"), 1, None);
+        assert_eq!(f[9], 0.0, "no jump without a key clash known");
+    }
 
     fn c(at: usize, bpm: f32, key: &str, artist: &str) -> Cand {
         Cand { bpm, key: Key::parse(key), artist: artist.into(), at, of: 6, ..Default::default() }

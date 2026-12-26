@@ -366,8 +366,11 @@ pub fn next(songs: &[Played], c: &Context, p: &Profile, n: usize) -> Vec<Target>
 /// How well a song fits a target, 0 to 1: the ranker's arc term.
 pub fn fit(t: &Target, energy: f32, bpm: f32, turn: f32, known: f32) -> f32 {
     let e = (-((energy - t.energy) / t.spread.max(0.02)).powi(2) / 2.0).exp();
-    let b = if t.bpm.1 <= 0.0 || bpm <= 0.0 {
+    // A tempo not known is half a fit, never a full one.
+    let b = if t.bpm.1 <= 0.0 {
         1.0
+    } else if bpm <= 0.0 {
+        0.5
     } else {
         let d = [bpm, bpm * 2.0, bpm / 2.0]
             .iter()

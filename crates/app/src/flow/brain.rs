@@ -177,6 +177,8 @@ pub struct Brain {
     pending_layers: Option<(usize, [f32; 2])>,
     /// How far bends go, learned within the safety caps: a tempo fraction and semitones, each a scale.
     bend: [f32; 2],
+    /// The pair last planned and the family it got: a replan keeps it unless another is clearly better.
+    kept: Option<(u64, Kind)>,
 }
 
 impl Default for Brain {
@@ -192,6 +194,7 @@ impl Default for Brain {
             layered: Vec::new(),
             pending_layers: None,
             bend: BEND_PRIOR,
+            kept: None,
         }
     }
 }
@@ -516,6 +519,8 @@ pub fn choose(a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> Plan {
 }
 
 fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> Plan {
+    // The pair's own seed names it: each replan of one pair is seeded alike.
+    let pair_key = pair_of(a, b) ^ seed;
     thumbs(br);
     let w = br.sample(&mut seed);
     let pair = Pair::of(ctx);
@@ -541,10 +546,14 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         super::critic::rerank([&sa.heard, &sb.heard], a, b, &mut scored);
     }
     compose_top(br, (a, b, ctx), (&pair, &w), &mut scored, &mut seed);
+    if let Some((_, kind)) = br.kept.filter(|(k, _)| *k == pair_key) {
+        keep_family(&mut scored, kind);
+    }
     let Some(&(_, mut best, x)) = scored.first() else { return fallback(a, b, ctx, &mut seed) };
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
         super::audience::hyped();
     }
+    br.kept = Some((pair_key, best.kind));
     br.ids = br.ids.wrapping_add(1);
     best.id = br.ids;
     br.made.push((best.id, best.kind, x));
@@ -558,6 +567,28 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         scored.iter().take(3).map(|(s, p, _)| format!("{} {:.2}", compose::describe(p), s)).collect();
     crate::log::note(&format!("flow: {} candidates, top: {}", scored.len(), top.join(" | ")));
     best
+}
+
+/// How much a new family must outscore the one a pair was planned with before a replan switches to it: the
+/// sampled weights move each replan, and a plan that flips between echo and fade on every look is no plan.
+const KEEP_MARGIN: f32 = 0.3;
+
+/// The pair a plan is for, by both songs' lengths and tempos as heard.
+fn pair_of(a: &Aura, b: &Aura) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for v in [a.length, a.bpm, b.length, b.bpm] {
+        h = (h ^ v.to_bits()).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Puts the best plan of family `kind` first unless the top one beats it clearly.
+fn keep_family(scored: &mut [(f32, Plan, Features)], kind: Kind) {
+    let Some(i) = scored.iter().position(|s| s.1.kind == kind) else { return };
+    let (top, kept) = (scored[0].0, scored[i].0);
+    if i > 0 && top - kept <= KEEP_MARGIN.max(0.1 * kept.abs()) {
+        scored[..=i].rotate_right(1);
+    }
 }
 
 /// The tempo gap past which two songs are never beat-mixed (Kim 2020: 94.5% of real stretches under 10%).
@@ -1748,6 +1779,18 @@ mod tests {
                 assert_eq!(p.rate, [0.0; 2]);
             }
         }
+    }
+
+    #[test]
+    fn a_replan_keeps_its_family_unless_another_is_clearly_better() {
+        let bare = crate::flow::timing::tests::bare;
+        let plan = |kind| shape(&bare(200.0), &bare(200.0), kind, &mut 1);
+        let mut s = vec![(1.0, plan(Kind::EchoOut), [0.0; NF]), (0.9, plan(Kind::Fade), [0.0; NF])];
+        keep_family(&mut s, Kind::Fade);
+        assert_eq!(s[0].1.kind, Kind::Fade);
+        let mut s = vec![(2.0, plan(Kind::EchoOut), [0.0; NF]), (0.9, plan(Kind::Fade), [0.0; NF])];
+        keep_family(&mut s, Kind::Fade);
+        assert_eq!(s[0].1.kind, Kind::EchoOut);
     }
 
     #[test]

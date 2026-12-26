@@ -6680,6 +6680,14 @@ impl State {
         if a.plain && !a.dj_tempo {
             (0..2).for_each(|d| self.own_tempo(d));
         }
+        // Flow between mixes: each song back at its own tempo and keylock, whatever a mix or a sync left.
+        if self.flow_on() && self.flow.is_none() && a.fade.is_none() {
+            for d in 0..2 {
+                if self.flow_ease[d].is_none() {
+                    self.own_tempo(d);
+                }
+            }
+        }
         if self.view == View::Lib {
             self.flow_unstick();
         }
@@ -6847,8 +6855,9 @@ impl State {
         }
         if let Some(p) = planned {
             other_mix = self.flow_start(p, live);
-        } else if !self.player_mix() {
-            // A player lets each song keep its own tempo.
+        } else if !self.player_mix() && !self.flow_on() {
+            // A player lets each song keep its own tempo, and so does Flow with no plan: a sync to a song far off
+            // in tempo pins the deck at the rate range's end for the whole song.
             self.sync(other);
         }
         self.send(Command::Play(other, true));
@@ -13071,7 +13080,9 @@ impl State {
     /// back, gliding while the deck sounds, and said once.
     fn own_tempo(&mut self, d: usize) {
         let synced = self.telemetry.decks[d].sync_lock;
-        let rate = self.decks[d].rate;
+        // A sync moved the engine's rate, not the deck's own: glide back from where the engine has it.
+        let held = self.ctl(&djsugar_engine::deck_group(d), "rate") as f32;
+        let rate = if synced && self.decks[d].rate == 0.0 { held } else { self.decks[d].rate };
         if !synced && (rate == 0.0 || self.glide[d].is_some()) {
             return;
         }
@@ -13082,6 +13093,7 @@ impl State {
         let title = self.decks[d].loaded.as_ref().map_or_else(String::new, |l| l.entry.title.to_string());
         let off = f64::from(rate) * self.settings.rate_range() * 100.0;
         let why = if synced { "sync held it to the other deck" } else { "its tempo was left set from the DJ view" };
+        self.send(Command::KeyLock(d, self.decks[d].key_lock));
         let how = if self.telemetry.decks[d].playing && rate != 0.0 {
             self.glide[d] = Some((rate, std::time::Instant::now()));
             "glides back over 1.2 s"
@@ -13692,7 +13704,9 @@ impl State {
             .iter()
             .enumerate()
             .map(|(at, h)| {
+                // The catalogue's tempo and key before any fetch: TIDAL's, else Deezer's tempo.
                 let (b, k) = sugar_net::tidal::tempo_of(&h.id).unwrap_or_default();
+                let b = if b > 0.0 { b } else { sugar_net::deezer::tempo_of(&h.id).unwrap_or(0.0) };
                 let who = crate::related::sound(&h.artist);
                 let c = heard.credit(&h.artist, &h.title, "", h.seconds);
                 station::Cand {

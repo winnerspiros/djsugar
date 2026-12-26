@@ -492,6 +492,9 @@ pub fn isrc(deezer: Option<&str>, artist: &str, title: &str, seconds: u32) -> Op
 }
 
 fn deezer(t: &Value) -> Option<Hit> {
+    if let Some(id) = t["id"].as_u64() {
+        crate::deezer::note_tempo(&id.to_string(), t["bpm"].as_f64().unwrap_or(0.0));
+    }
     Some(Hit {
         id: t["id"].as_u64()?.to_string(),
         title: t["title"].as_str()?.to_owned(),

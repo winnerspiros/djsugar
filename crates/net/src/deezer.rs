@@ -308,8 +308,29 @@ fn cover(kind: &str, md5: &str) -> String {
     }
 }
 
+/// The tempo Deezer's catalogue gave with each track row, by its ID: known before a song is fetched.
+static TEMPOS: std::sync::Mutex<Option<std::collections::HashMap<String, f32>>> = std::sync::Mutex::new(None);
+
+/// Keeps a track row's catalogue tempo, where it gave one in range.
+pub(crate) fn note_tempo(id: &str, bpm: f64) {
+    if id.is_empty() || !(20.0..=400.0).contains(&bpm) {
+        return;
+    }
+    let mut t = TEMPOS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let t = t.get_or_insert_with(Default::default);
+    if t.len() < 20_000 {
+        t.insert(id.to_owned(), bpm as f32);
+    }
+}
+
+/// The tempo Deezer's catalogue gave with track `id`'s row.
+pub fn tempo_of(id: &str) -> Option<f32> {
+    TEMPOS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()?.get(id).copied()
+}
+
 fn track(t: &Value) -> Option<Hit> {
     let id = field(t, "SNG_ID");
+    note_tempo(&id, field(t, "BPM").parse().unwrap_or(0.0));
     (!id.is_empty()).then(|| Hit {
         title: [field(t, "SNG_TITLE"), field(t, "VERSION")].join(" ").trim().to_owned(),
         artist: field(t, "ART_NAME"),
