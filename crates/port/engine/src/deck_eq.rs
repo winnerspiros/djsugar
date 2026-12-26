@@ -45,6 +45,17 @@ enum Design {
     Biquad,
 }
 
+impl Design {
+    /// Flat, the design is the input delayed by whole samples (the phase-linear mixes): it keeps running, so the
+    /// deck's timing never moves with the knobs. The rest are bypassed at flat, being allpasses there.
+    fn delays(self) -> bool {
+        matches!(self, Design::Bessel4 | Design::Bessel8)
+    }
+}
+
+/// Seconds the EQ fades in over when a band leaves unity, and out over once all are back.
+const BYPASS_FADE_SECONDS: f64 = 0.01;
+
 /// The Bessel polynomial's roots of order `n`: the analog prototype's poles, normalised to -3 dB at 1 rad/s.
 fn bessel_poles(n: usize) -> Vec<(f64, f64)> {
     // Coefficients of the reverse Bessel polynomial, highest power first: a_k = (2n-k)! / (2^(n-k) k! (n-k)!).
@@ -459,6 +470,9 @@ pub struct DeckEq {
     lr8: LinkwitzRiley8,
     full_kill: BiquadEq,
     biquad: BiquadEq,
+    /// How much of the filtered sound is heard, 0 (bypassed: the input itself) to 1.
+    wet: f32,
+    wet_step: f32,
 }
 
 impl DeckEq {
@@ -473,6 +487,20 @@ impl DeckEq {
             lr8: LinkwitzRiley8::new(sample_rate),
             full_kill: BiquadEq::new(sample_rate, true),
             biquad: BiquadEq::new(sample_rate, false),
+            wet: 0.0,
+            wet_step: (1.0 / (BYPASS_FADE_SECONDS * sample_rate)) as f32,
+        }
+    }
+
+    /// Starts the current design from silence.
+    fn restart(&mut self) {
+        match self.design {
+            Design::Isolator => self.isolator = Isolator::new(self.sample_rate),
+            Design::Bessel4 => self.bessel4.clear(),
+            Design::Bessel8 => self.bessel8.clear(),
+            Design::LinkwitzRiley8 => self.lr8 = LinkwitzRiley8::new(self.sample_rate),
+            Design::BiquadFullKill => self.full_kill.clear(),
+            Design::Biquad => self.biquad.clear(),
         }
     }
 
@@ -488,20 +516,39 @@ impl DeckEq {
         let want = design(index);
         if want != self.design {
             self.design = want;
-            match want {
-                Design::Isolator => self.isolator = Isolator::new(self.sample_rate),
-                Design::Bessel4 => self.bessel4.clear(),
-                Design::Bessel8 => self.bessel8.clear(),
-                Design::LinkwitzRiley8 => self.lr8 = LinkwitzRiley8::new(self.sample_rate),
-                Design::BiquadFullKill => self.full_kill.clear(),
-                Design::Biquad => self.biquad.clear(),
-            }
+            self.restart();
+            // The new one fades in from the input, but a delaying one is always heard (its delay is its timing).
+            self.wet = if want.delays() { 1.0 } else { 0.0 };
         }
     }
 
+    /// The EQ at `gains`. With every band at unity it is a true bypass (the input, sample for sample), fading over
+    /// [`BYPASS_FADE_SECONDS`] to and from the filtered sound; a design that delays keeps running instead.
     #[inline]
     pub fn process(&mut self, x: [f32; 2], gains: [f32; 3]) -> [f32; 2] {
         self.follow_setting();
+        let bypass = gains == [1.0; 3] && !self.design.delays();
+        if bypass && self.wet == 0.0 {
+            return x;
+        }
+        let y = self.filtered(x, gains);
+        if bypass {
+            self.wet = (self.wet - self.wet_step).max(0.0);
+            if self.wet == 0.0 {
+                // What it holds is stale by the time a band moves again.
+                self.restart();
+                return x;
+            }
+        } else if self.wet < 1.0 {
+            self.wet = (self.wet + self.wet_step).min(1.0);
+        } else {
+            return y;
+        }
+        [x[0] + (y[0] - x[0]) * self.wet, x[1] + (y[1] - x[1]) * self.wet]
+    }
+
+    #[inline]
+    fn filtered(&mut self, x: [f32; 2], gains: [f32; 3]) -> [f32; 2] {
         match self.design {
             Design::Isolator => self.isolator.process(x, gains),
             Design::Bessel4 => self.bessel4.process(x, gains),
@@ -537,7 +584,37 @@ mod tests {
         let mut eq = DeckEq::new(SR);
         eq.seen = DECK_EQ.load(Ordering::Relaxed);
         eq.design = design;
+        eq.wet = if design.delays() { 1.0 } else { 0.0 };
         eq
+    }
+
+    /// Flat, the EQ hands back its input exactly: a click comes out a click, not an allpass's ring.
+    #[test]
+    fn flat_is_a_true_bypass_and_a_move_fades_in_and_out() {
+        let click = |i: usize| if i == 100 { 1.0 } else { 0.0 };
+        for d in [Design::Isolator, Design::LinkwitzRiley8, Design::BiquadFullKill, Design::Biquad] {
+            let mut eq = with(d);
+            for i in 0..2_000 {
+                assert_eq!(eq.process([click(i); 2], [1.0; 3]), [click(i); 2], "{d:?}");
+            }
+            // A cut fades in over the bypass fade, then all of it is heard.
+            let fade = (BYPASS_FADE_SECONDS * SR) as usize;
+            let tone = |i: usize| (i as f32 * 0.05).sin();
+            let cut: Vec<f32> = (0..4 * fade).map(|i| eq.process([tone(i); 2], [0.3, 1.0, 1.0])[0]).collect();
+            assert!(eq.wet == 1.0 && cut.iter().all(|v| v.is_finite()), "{d:?}");
+            // Back at flat it fades out, then is the input again, with nothing left ringing.
+            for i in 0..fade + 1 {
+                eq.process([tone(i); 2], [1.0; 3]);
+            }
+            assert_eq!(eq.wet, 0.0, "{d:?}");
+            for i in 0..2_000 {
+                assert_eq!(eq.process([click(i); 2], [1.0; 3]), [click(i); 2], "{d:?} after a move");
+            }
+        }
+        // The phase-linear mixes keep their whole-sample delay at flat.
+        let mut eq = with(Design::Bessel4);
+        let out: Vec<f32> = (0..400).map(|i| eq.process([click(i); 2], [1.0; 3])[0]).collect();
+        assert!(out[100] != 1.0 && out.iter().any(|v| (v - 1.0).abs() < 1e-4));
     }
 
     #[test]
