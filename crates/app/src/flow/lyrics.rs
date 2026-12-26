@@ -564,6 +564,13 @@ impl Index {
                 }
             }
         }
+        // The artist singing their own name is a name too, for a name link to a song that says it.
+        for a in song.artist.split_whitespace().map(norm).filter(|n| !n.is_empty() && !stop(n)) {
+            let st: Box<str> = stem(&a).into();
+            if !names.contains(&st) && lines.iter().any(|l| l.words.iter().any(|w| w.stem == st)) {
+                names.push(st);
+            }
+        }
         let mut theme: Vec<(Box<str>, usize)> = counts.into_iter().collect();
         theme.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let title_stems =
@@ -726,8 +733,6 @@ pub struct Link {
     pub kind: LinkKind,
     pub a: Spot,
     pub b: Spot,
-    /// The shared words, or the pair of lines.
-    pub text: Box<str>,
     /// Evidence for the link alone, 0 to 1.
     pub score: f32,
     /// Evidence times timing and singing confidence and language agreement.
@@ -757,7 +762,15 @@ fn confidence(a: &Index, sa: &Spot, b: &Index, sb: &Spot, score: f32) -> (f32, b
         w * l.vocal.map_or(1.0, |v| 0.5 + 0.5 * v)
     };
     let same = a.lines[sa.line].lang == b.lines[sb.line].lang;
-    (score * side(a, sa) * side(b, sb) * if same { 1.0 } else { 0.8 }, same)
+    // Lines in different scripts of one song language (Greeklish against Greek) still sound alike.
+    let agree = if same {
+        1.0
+    } else if a.lang == b.lang {
+        0.9
+    } else {
+        0.8
+    };
+    (score * side(a, sa) * side(b, sb) * agree, same)
 }
 
 /// Longest run of shared content stems between two lines: (start in a, start in b, length).
@@ -786,9 +799,9 @@ pub fn links(a: &Index, b: &Index) -> Vec<Link> {
 /// Every lyric link from A into B, best first; most of a link's weight is in its features, for the policy.
 pub fn links_with(a: &Index, b: &Index, rarity: &Rarity) -> Vec<Link> {
     let mut out = Vec::new();
-    let mut push = |kind, sa: Spot, sb: Spot, text: String, score: f32, similarity: f32, rare: f32| {
+    let mut push = |kind, sa: Spot, sb: Spot, score: f32, similarity: f32, rare: f32| {
         let (conf, same_lang) = confidence(a, &sa, b, &sb, score);
-        out.push(Link { kind, a: sa, b: sb, text: text.into(), score, conf, similarity, rarity: rare, same_lang });
+        out.push(Link { kind, a: sa, b: sb, score, conf, similarity, rarity: rare, same_lang });
     };
     let b_title_line = b
         .lines
@@ -803,15 +816,7 @@ pub fn links_with(a: &Index, b: &Index, rarity: &Rarity) -> Vec<Link> {
                 let bl = b_title_line.unwrap_or(0);
                 if bl < b.lines.len() {
                     let score = (0.7 + 0.1 * n as f32 + 0.2 * rare).min(1.0);
-                    push(
-                        LinkKind::TitleDrop,
-                        spot(a, i, Some((p, p + n - 1))),
-                        spot(b, bl, None),
-                        b.title.to_string(),
-                        score,
-                        1.0,
-                        rare,
-                    );
+                    push(LinkKind::TitleDrop, spot(a, i, Some((p, p + n - 1))), spot(b, bl, None), score, 1.0, rare);
                 }
             }
         }
@@ -821,18 +826,15 @@ pub fn links_with(a: &Index, b: &Index, rarity: &Rarity) -> Vec<Link> {
                 let rare = (p..p + n).map(|k| rarity.of(&la.words[k].stem)).fold(0.0f32, f32::max);
                 let hook = if matches!(lb.role, Role::Hook | Role::Refrain) { 1.0 } else { 0.7 };
                 let score = ((0.45 + 0.15 * n as f32) * (0.5 + 0.5 * rare) * hook).min(0.95);
-                let text = la.words[p..p + n].iter().map(|w| &*w.text).collect::<Vec<_>>().join(" ");
                 push(
                     LinkKind::SharedHook,
                     spot(a, i, Some((p, p + n - 1))),
                     spot(b, j, Some((q, q + n - 1))),
-                    text,
                     score,
                     sim,
                     rare,
                 );
             }
-            let pair = || format!("{} / {}", la.text, lb.text);
             if matches!(la.kind, Kind::Question | Kind::Call) && lb.kind == Kind::Statement {
                 let starts_reply = lb.words.first().is_some_and(|w| {
                     matches!(
@@ -841,10 +843,10 @@ pub fn links_with(a: &Index, b: &Index, rarity: &Rarity) -> Vec<Link> {
                     )
                 });
                 let score = (0.3 + 0.6 * sim.max(0.0) + if starts_reply { 0.2 } else { 0.0 }).min(1.0);
-                push(LinkKind::Answer, spot(a, i, None), spot(b, j, None), pair(), score, sim, 0.0);
+                push(LinkKind::Answer, spot(a, i, None), spot(b, j, None), score, sim, 0.0);
             }
             if sim > 0.3 {
-                push(LinkKind::Continuation, spot(a, i, None), spot(b, j, None), pair(), sim, sim, 0.0);
+                push(LinkKind::Continuation, spot(a, i, None), spot(b, j, None), sim, sim, 0.0);
             }
             if !la.last_rhyme.is_empty() && (la.last_rhyme == lb.last_rhyme || la.last_rhyme == lb.first_rhyme) {
                 let weak = la.last_rhyme_weak || lb.last_rhyme_weak;
@@ -852,15 +854,7 @@ pub fn links_with(a: &Index, b: &Index, rarity: &Rarity) -> Vec<Link> {
                 let score = ((0.3 + 0.08 * len) * if weak { 0.6 } else { 1.0 }).min(0.8);
                 let wa = la.words.len().saturating_sub(1);
                 let wb = if la.last_rhyme == lb.last_rhyme { lb.words.len().saturating_sub(1) } else { 0 };
-                push(
-                    LinkKind::Rhyme,
-                    spot(a, i, Some((wa, wa))),
-                    spot(b, j, Some((wb, wb))),
-                    la.last_rhyme.to_string(),
-                    score,
-                    sim,
-                    0.0,
-                );
+                push(LinkKind::Rhyme, spot(a, i, Some((wa, wa))), spot(b, j, Some((wb, wb))), score, sim, 0.0);
             }
         }
     }
@@ -869,23 +863,14 @@ pub fn links_with(a: &Index, b: &Index, rarity: &Rarity) -> Vec<Link> {
             ix.lines.iter().enumerate().find_map(|(i, l)| l.words.iter().position(|w| &w.stem == name).map(|p| (i, p)))
         };
         if let (Some((i, p)), Some((j, q))) = (find(a), find(b)) {
-            push(
-                LinkKind::Name,
-                spot(a, i, Some((p, p))),
-                spot(b, j, Some((q, q))),
-                name.to_string(),
-                0.7,
-                1.0,
-                rarity.of(name),
-            );
+            push(LinkKind::Name, spot(a, i, Some((p, p))), spot(b, j, Some((q, q))), 0.7, 1.0, rarity.of(name));
         }
     }
     let shared_theme: Vec<&str> = a.theme.iter().filter(|t| b.theme.contains(*t)).map(|t| &**t).collect();
     if !shared_theme.is_empty() && !a.lines.is_empty() && !b.lines.is_empty() {
         let sim = cos(&a.song_emb(), &b.song_emb());
-        let text = shared_theme.join(" ");
         let score = (0.15 + 0.1 * shared_theme.len() as f32 + 0.2 * sim.max(0.0)).min(0.6);
-        push(LinkKind::Theme, spot(a, 0, None), spot(b, 0, None), text, score, sim, 0.0);
+        push(LinkKind::Theme, spot(a, 0, None), spot(b, 0, None), score, sim, 0.0);
     }
     out.sort_by(|x, y| y.conf.total_cmp(&x.conf));
     out.truncate(64);
@@ -949,17 +934,22 @@ pub fn lyric_actions(a: &Index, b: &Index, links: &[Link]) -> Vec<Action> {
             a_switch,
             b_cue,
             word_beats: beat.map(|bt| (l.a.t1 - l.a.t0) / bt),
-            off_beat: l.a.beat0.map(|b| (b - b.round()).abs()),
+            off_beat: on_beat.map(|b| (b - b.round()).abs()),
             overlap,
             tempo_ratio,
             conf,
         };
+        // The move's beat: its first word's, else its line's, else the link's start.
+        let first_word = l.a.words.and_then(|(i, _)| a_line.words.get(i)).and_then(|w| w.beat);
+        let on_beat = first_word.or(if l.a.words.is_none() { a_line.beat0 } else { None }).or(l.a.beat0);
+        // Rare shared words make a word move surer; a weak link alone makes every move less so.
+        let evidence = (0.6 + 0.4 * l.score) * (0.85 + 0.15 * l.rarity);
         let b_bar = b.bar_start(l.b.t0);
         if l.a.word_timed && l.b.word_timed && l.a.words.is_some() {
             let switch = a.safe_cut(l.a.t1);
-            out.push(make(ActionKind::WordBridge, l.a.t0, switch, b_bar, 0.0, l.conf));
+            out.push(make(ActionKind::WordBridge, l.a.t0, switch, b_bar, 0.0, l.conf * evidence));
         }
-        if l.kind == LinkKind::Answer {
+        if l.kind == LinkKind::Answer && l.a.kind != Kind::Statement {
             let switch = a.safe_cut(a_line.t1);
             out.push(make(ActionKind::AnswerCut, a_line.t0, switch, b_bar, 0.0, l.conf));
         }
@@ -967,7 +957,7 @@ pub fn lyric_actions(a: &Index, b: &Index, links: &[Link]) -> Vec<Action> {
             let switch = a.safe_cut(last.t1);
             out.push(make(ActionKind::EchoThrow, last.t0, switch, b_bar, 0.0, l.conf * 0.9));
         }
-        if matches!(a_line.role, Role::Hook | Role::Refrain) && matches!(b_line.role, Role::Hook | Role::Refrain) {
+        if matches!(l.a.role, Role::Hook | Role::Refrain) && matches!(l.b.role, Role::Hook | Role::Refrain) {
             let last = a.lines.iter().rposition(|x| x.group.is_some() && x.group == a_line.group && x.t0 >= a_line.t0);
             let end = last.map_or(a_line.t1, |i| a.lines[i].t1);
             let switch = a.safe_cut(end);
@@ -992,7 +982,8 @@ pub fn lyric_actions(a: &Index, b: &Index, links: &[Link]) -> Vec<Action> {
             ));
         }
     }
-    out.sort_by(|x, y| y.conf.total_cmp(&x.conf));
+    // Best first; at equal confidence the one with less singing over singing, then the stronger (earlier) link.
+    out.sort_by(|x, y| y.conf.total_cmp(&x.conf).then(x.overlap.total_cmp(&y.overlap)).then(x.link.cmp(&y.link)));
     out
 }
 

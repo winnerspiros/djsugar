@@ -2640,7 +2640,7 @@ impl State {
         };
         let streamed = p.parent().is_some_and(|dir| dir.ends_with("youtube_cache"));
         if streamed && !self.settings.on(crate::settings::Opt::SaveSongs) && !on(0) && !on(1) {
-            crate::log::note(&format!("{}: not saved to the device, deleted after play", p.display()));
+            crate::log::note(&format!("deck {}: {} not saved to the device, deleted after play", d + 1, p.display()));
             let _ = std::fs::remove_file(&p);
         }
         // Songs got ahead and never played go too, once they have waited two hours.
@@ -4633,7 +4633,7 @@ impl State {
                     points.push(x * plan.meter[usize::from(d != from)] / 4.0, v, s);
                 }
             } else {
-                for (x, v) in crate::flow::lane(&base, bar, plan.bars, MAX_POINTS) {
+                for (x, v) in crate::flow::lane(base, bar, plan.bars, MAX_POINTS) {
                     points.push(x * plan.meter[usize::from(d != from)], v, Shape::Linear);
                 }
             }
@@ -4864,7 +4864,7 @@ impl State {
             }
             Target::Loop { ladder } => {
                 let size = 2f64.powi(((q.rhythm.div * 0.5).log2().round() as i32).clamp(-4, 0));
-                let mut sizes: Vec<(f64, Vec<(f64, f64, Shape)>)> = Vec::new();
+                let mut sizes: Vec<(f64, crate::flow::fx::LanePoints)> = Vec::new();
                 for (size, a, b) in fx::ladder(&q.rhythm, if ladder { 1.0 } else { size }, ladder) {
                     let pts = [(start + a, 1.0, Shape::Hold), (start + b, 0.0, Shape::Hold)];
                     match sizes.iter_mut().find(|s| s.0 == size) {

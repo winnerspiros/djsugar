@@ -200,11 +200,6 @@ impl Structure {
         let b = ((seconds - self.first) / self.bar.max(1e-3)).floor();
         (b >= 0.0).then(|| self.sections.iter().find(|s| (s.from..s.to).contains(&(b as usize)))).flatten()
     }
-
-    /// Coloured bands for the deck's waveform: start and end seconds and an RGB.
-    pub fn bands(&self) -> Vec<(f64, f64, u32)> {
-        self.sections.iter().map(|s| (self.seconds(s.from), self.seconds(s.to), s.label.colour())).collect()
-    }
 }
 
 /// A learned namer may take over the labels later; it gets the bars and the cut and returns one per section.

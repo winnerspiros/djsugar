@@ -3,6 +3,9 @@
 //! All drawn around the research priors; the bandit learns when each is fun and when it is too much.
 
 use djsugar_engine::automation::{MAX_POINTS, Shape};
+
+/// A lane's points: beat, value and the shape into it.
+pub type LanePoints = Vec<(f64, f64, Shape)>;
 use djsugar_engine::{AVAILABLE_EFFECTS, parameter_defaults, parameter_names};
 use sugar_engine::station::{Release, Scene};
 
@@ -332,7 +335,7 @@ pub fn traded(
     base: &dyn Fn(f64) -> f64,
     heard: f64,
     quiet: f64,
-) -> Option<Vec<(f64, f64, Shape)>> {
+) -> Option<LanePoints> {
     let p = plan.pattern.filter(|p| on(p, key))?;
     let steps = p.rhythm.steps();
     let (start, end) = (p.at * 4.0, p.at * 4.0 + p.rhythm.beats());
@@ -407,7 +410,7 @@ fn course(s: Sweep, start: f64, beats: f64) -> [(f64, f64, Shape); 2] {
 
 /// An effect move's lanes from the window's start: (parameter index or `None` for the switch, points).
 /// The send rises and, on the next song, falls after; a chop gates the send, or the switch with none.
-pub fn fx_lanes(m: &FxMove) -> Vec<(Option<usize>, Vec<(f64, f64, Shape)>)> {
+pub fn fx_lanes(m: &FxMove) -> Vec<(Option<usize>, LanePoints)> {
     let i = m.info();
     let (start, end) = (m.at * 4.0, m.at * 4.0 + m.beats);
     let mut out = Vec::new();

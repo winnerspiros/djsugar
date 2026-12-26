@@ -894,10 +894,10 @@ mod tests {
         let stems = Decode::open(&StemSource::Files(files)).unwrap().run(|| true).unwrap();
         assert_eq!(stems.sample_rate, rate);
         let (mut s, mut e) = (0f64, 0f64);
-        for i in n / 4..3 * n / 4 {
+        for (i, &xi) in x.iter().enumerate().take(3 * n / 4).skip(n / 4) {
             let got = f64::from(stems.frame_at(i).unwrap()[0][0]) / 32768.0;
-            s += f64::from(x[i]).powi(2);
-            e += (f64::from(x[i]) - got).powi(2);
+            s += f64::from(xi).powi(2);
+            e += (f64::from(xi) - got).powi(2);
         }
         let snr = 10.0 * (s / e).log10();
         let _ = std::fs::remove_dir_all(&dir);

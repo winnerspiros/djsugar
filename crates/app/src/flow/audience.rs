@@ -387,16 +387,21 @@ impl Source for LastFm {
     }
 }
 
+/// Playlists by a query or a place code, as (id, title).
+pub type FindLists = Box<dyn Fn(&str) -> Vec<(String, String)> + Send>;
+/// A playlist's rows by its id.
+pub type ListRows = Box<dyn Fn(&str) -> Vec<Row> + Send>;
+
 /// A signed-in service's playlists: found by searching "<country> Top 50", "Viral", "Trending" and the like (and
 /// its own charts page where it has one), kept where the title names the country and a chart; else the world's.
 pub struct Lists {
     pub name: &'static str,
     pub trust: f32,
     /// The playlists a search finds, as (id, title).
-    pub find: Box<dyn Fn(&str) -> Vec<(String, String)> + Send>,
+    pub find: FindLists,
     /// A charts page by two-letter code ("zz" the world's), where the service has one.
-    pub charts: Option<Box<dyn Fn(&str) -> Vec<(String, String)> + Send>>,
-    pub rows: Box<dyn Fn(&str) -> Vec<Row> + Send>,
+    pub charts: Option<FindLists>,
+    pub rows: ListRows,
 }
 
 /// Whether a playlist's title reads as a chart of `place`.
