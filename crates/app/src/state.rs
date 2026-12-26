@@ -51,6 +51,7 @@ struct FlowAsk {
     structure: [Option<crate::flow::structure::Structure>; 2],
     chroma: Vec<[f32; 12]>,
     crowd: [crate::flow::audience::Crowd; 2],
+    played: crate::flow::timing::Played,
 }
 
 impl FlowAsk {
@@ -76,6 +77,7 @@ impl FlowAsk {
             structure: [self.structure[0].as_ref(), self.structure[1].as_ref()],
             pads,
             crowd: self.crowd,
+            played: self.played,
         };
         match self.at {
             Some(at) => crate::flow::quick(a, &self.b, at, self.last, self.seed, &known),
@@ -2203,6 +2205,8 @@ pub struct State {
     flow_planned_on: [(f32, f64); 2],
     /// What each deck's analysis amounted to when its song was last planned on; see [`State::flow_heard_of`].
     flow_seen: [u64; 2],
+    /// Where each deck's song came in, its load number and seconds, so it plays long enough before it goes.
+    flow_entered: [(u64, f64); 2],
     /// When the mix under way started, so the engine's first word after it is not read as a takeover.
     flow_begun: Option<std::time::Instant>,
     flow_remix_bar: i64,
@@ -2611,6 +2615,7 @@ impl State {
             flow_watch: (None, Vec::new()),
             flow_planned_on: [(0.0, 0.0); 2],
             flow_seen: [0; 2],
+            flow_entered: [(0, 0.0); 2],
             flow_begun: None,
             flow_remix_bar: i64::MIN,
             flow_perform: None,
@@ -4725,7 +4730,17 @@ impl State {
             crowd: [key_a.as_str(), key_b.as_str()].map(|k| {
                 self.flow_seq.pool.iter().find(|s| s.key == k).map_or([0.0; crate::flow::audience::A], |s| s.crowd)
             }),
+            played: self.flow_played(live),
         }
+    }
+
+    /// Where the song on deck `d` came in (its start unless a mix brought it in later) and where it is, in s.
+    fn flow_played(&self, d: usize) -> crate::flow::timing::Played {
+        let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+        let (n, at) = self.flow_entered[d];
+        let entered = if n == self.decks[d].load_number { at } else { 0.0 };
+        let setting = self.settings.get(crate::settings::Opt::FlowSetting);
+        crate::flow::timing::Played { entered, now: self.telemetry.decks[d].position / rate, setting }
     }
 
     /// Plans a short mix out of the playing deck from where it is; false when Flow is off or a deck is empty.
@@ -4773,7 +4788,17 @@ impl State {
             p.bars = fits;
             p.swap = p.swap.min(fits);
         }
-        let into = (bar_index(ld, now, ab / lr) - bar_index(ld, p.out_at, ab / lr)).max(0.0);
+        let mut into = (bar_index(ld, now, ab / lr) - bar_index(ld, p.out_at, ab / lr)).max(0.0);
+        // Begun bars late (a plan that came back late, or a seek): the window starts on A's bar now and B
+        // still from its own point, never as many bars into B as A ran on past the plan.
+        if into >= 1.0 {
+            crate::log::note(&format!(
+                "flow: mix begun {into:.1} bars past A's point {:.0} s; it starts on A's bar now, B from its point",
+                p.out_at
+            ));
+            p.out_at = bar_time(ld, bar_index(ld, now, ab / lr).floor(), ab / lr);
+            into = (bar_index(ld, now, ab / lr) - bar_index(ld, p.out_at, ab / lr)).clamp(0.0, 1.0);
+        }
         let mut at = (bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64);
         // Downbeats left from the song before would land past this one's end: its own entry point then.
         if at + p.bars * ob > o.frames as f64 {
@@ -4791,6 +4816,7 @@ impl State {
             at / or
         ));
         self.flow_begun = Some(crate::clock::now());
+        self.flow_entered[to] = (self.decks[to].load_number, at / or);
         self.send(Command::Seek(to, at));
         self.telemetry.decks[to].position = at;
         self.send(Command::KeyLock(to, true));
@@ -6375,6 +6401,23 @@ impl State {
             }
             return;
         }
+        // Past the window the mix is made: the listener pausing or seeking B only ends the easing back, it is
+        // no takeover and B is left as the listener left it.
+        if !window && bar >= 0.0 && (!self.telemetry.decks[to].playing || jumped) {
+            let how = if jumped { "moved" } else { "paused" };
+            crate::log::note(&format!(
+                "flow: mix done, {how} by the listener {:.1} bars after its {:.0}-bar window, deck {to} as left",
+                bar - run.plan.bars,
+                run.plan.bars
+            ));
+            crate::flow::outcome(crate::flow::Outcome::Through);
+            self.flow_sample_off(true);
+            self.flow_restore(&run, true);
+            self.flow_fx_off(&run);
+            self.flow_pads_off();
+            self.flow = None;
+            return;
+        }
         if !self.telemetry.decks[to].playing || stopped || jumped {
             let why = if stopped {
                 "the first song stopped"
@@ -6703,6 +6746,20 @@ impl State {
         a.now = false;
         let mut other_mix = (mix * o_rate / rate).min(o_frames * 0.5);
         let planned = self.flow_plan.filter(|_| self.flow_on() && !asked).map(|(.., p)| p);
+        // A plan whose point A has already passed is planned again from where A is, unless A is ending.
+        if let Some(p) = planned {
+            let bar = self.decks[live].loaded.as_ref().and_then(|l| l.grid).map_or(2.0, |g| 240.0 / g.bpm.max(1.0));
+            let late = self.telemetry.decks[live].position / rate - p.out_at;
+            if late > 2.0 * bar && left / rate > p.bars * bar + crate::flow::timing::LEAD * 2.0 {
+                crate::log::note(&format!(
+                    "flow: A is {late:.0} s past the plan's point {:.0} s; planned again",
+                    p.out_at
+                ));
+                self.flow_plan = None;
+                self.auto = Some(a);
+                return;
+            }
+        }
         if let Some(p) = planned {
             other_mix = self.flow_start(p, live);
         } else if !self.player_mix() {

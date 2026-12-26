@@ -21,6 +21,7 @@ pub mod sequence;
 pub mod sound;
 pub mod station;
 pub mod structure;
+pub mod timing;
 mod trees;
 
 use djsugar_engine::phrases::{Phrase, PhraseKind};
@@ -492,6 +493,8 @@ pub struct Known<'a> {
     pub pads: Option<pads::Song<'a>>,
     /// Both songs' audience features.
     pub crowd: [audience::Crowd; 2],
+    /// Where the first song came in and where it is as the plan is made, so it plays long enough.
+    pub played: timing::Played,
 }
 
 /// Up to `most` (bar, value) breakpoints of `f` from bar `from` to `to`, placed where a straight line between

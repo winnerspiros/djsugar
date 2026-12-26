@@ -88,6 +88,7 @@ pub enum Opt {
     KeepStems,
     StemsQuality,
     PartyMic,
+    FlowSetting,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -147,7 +148,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 82] = [
+pub const OPTIONS: [Spec; 83] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -820,6 +821,14 @@ pub const OPTIONS: [Spec; 82] = [
         kind: Kind::Switch,
         default: 0,
     },
+    Spec {
+        opt: Opt::FlowSetting,
+        key: "flow_setting",
+        title: "Flow plays for",
+        detail: "Radio plays each song near whole, as on air; Party plays most of each; Club as club DJs do, from their mixes. Flow never brings a song in late or takes it out before it has had its share.",
+        kind: Kind::Segmented(&crate::flow::timing::SETTINGS),
+        default: 0,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1095,6 +1104,7 @@ pub fn page(
             Row::Opt(Opt::ResetGain),
             Row::Heading("LISTEN"),
             Row::Opt(Opt::ListenMix),
+            Row::Opt(Opt::FlowSetting),
             Row::Opt(Opt::PartyMode),
             Row::Opt(Opt::HistoryYouTube),
             Row::Opt(Opt::HistorySpotify),
