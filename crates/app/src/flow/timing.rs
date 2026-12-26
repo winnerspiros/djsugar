@@ -143,11 +143,24 @@ pub fn beat_frac(t: f64, (first, beat): (f64, f64)) -> f64 {
     x - x.floor()
 }
 
-/// Tempos apart: B's start (its own seconds, on its beat grid `gb`) and A's second it starts at, so B's grid beat
-/// `k` of its bars on (`b_bar` of its seconds, `b_bar_in_a` of A's at the window's rates) lands on A's `land`.
-/// Counted on the grids alone: the heard downbeats lay up to 200 ms off them, and B landed as far off A's beat.
-pub fn apart_start(first: f64, k: f64, gb: (f64, f64), b_bar_in_a: f64, land: f64) -> (f64, f64) {
-    (on_beat(first, gb), land - k * b_bar_in_a)
+/// Tempos apart: B's start (its seconds, on its grid `gb`) and A's second it starts at, so where B is first heard,
+/// `k` of its bars on (`b_bar_in_a` of A's seconds each, `meter` beats), the two grids are in the same phase at
+/// A's grid beat `land` (`a_beat` s). Counted on the grids: the heard downbeats lay up to 200 ms off them.
+pub fn apart_start(
+    first: f64,
+    k: f64,
+    gb: (f64, f64),
+    b_bar_in_a: f64,
+    meter: f64,
+    a_beat: f64,
+    land: f64,
+) -> (f64, f64) {
+    // B's time to its next beat there, in A's seconds; A is put as far before its own beat (mod A's beat).
+    let beats = k * meter.max(1.0);
+    let frac = beats - (beats + 1e-9).floor();
+    let to_next = if frac > 1e-9 { (1.0 - frac) * b_bar_in_a / meter.max(1.0) } else { 0.0 };
+    let before = if a_beat > 0.0 { to_next.rem_euclid(a_beat) } else { 0.0 };
+    (on_beat(first, gb), land - before - k * b_bar_in_a)
 }
 
 #[cfg(test)]
@@ -242,19 +255,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn apart_b_lands_its_grid_beat_on_a_grid_beat_whatever_its_downbeats_and_rate() {
+    fn apart_b_is_heard_in_phase_with_a_whatever_its_downbeats_and_rate() {
         // B at 120 bpm (grid from 0.13 s), its heard downbeat 150 ms off the grid, bent 5% up; A at 104 bpm.
-        let (gb, b_bar, rate) = ((0.13, 0.5), 2.0, [0.0, 0.05]);
+        let (gb, b_bar, rate, meter) = ((0.13, 0.5), 2.0, [0.0, 0.05], 4.0);
         let ga = (0.4, 60.0 / 104.0);
-        let land = on_beat(100.0, ga);
-        for k in [0.0, 1.0, 2.5, 4.0] {
-            let b_in_a = crate::flow::window_bar(b_bar, rate);
-            let (start, lead) = apart_start(5.13 + 0.15, k, gb, b_in_a, land);
-            // B plays (1 + 5%) of its seconds per A second from `lead`.
-            let pos = start + (land - lead) * (1.0 + rate[1]) / (1.0 + rate[0]);
-            assert!(beat_frac(pos + 1e-9, gb) < 1e-6, "k {k}: B at {pos} is off its beat");
-            assert!((pos - start - k * b_bar).abs() < 1e-9, "k {k}: B is {} in, not {k} bars", pos - start);
-            assert!(beat_frac(land + 1e-9, ga) < 1e-6);
+        let line = on_beat(100.0, ga);
+        let b_in_a = crate::flow::window_bar(b_bar, rate);
+        for k in [0.0, 1.0, 2.5, 0.55, 1.2, 2.38] {
+            let (start, lead) = apart_start(5.13 + 0.15, k, gb, b_in_a, meter, ga.1, line);
+            assert!(beat_frac(start + 1e-9, gb) < 1e-6, "B starts on its grid");
+            // Where B is first heard: k of its bars after it starts, in A's seconds.
+            let heard = lead + k * b_in_a;
+            let pos = start + k * b_bar;
+            // Each grid's time to its next beat there, in A's seconds, the same (mod A's beat).
+            let next = |t: f64, g: (f64, f64)| {
+                let d = 1.0 - beat_frac(t, g);
+                if d < 1e-6 || d > 1.0 - 1e-6 { 0.0 } else { d }
+            };
+            let (nb, na) = (next(pos, gb) * gb.1 * b_in_a / b_bar, next(heard, ga) * ga.1);
+            let e = (na - nb + ga.1 / 2.0).rem_euclid(ga.1) - ga.1 / 2.0;
+            assert!(e.abs() < 1e-6, "k {k}: {:.1} ms apart", e * 1000.0);
+            assert!(heard <= line + 1e-9 && heard > line - ga.1, "k {k}: heard within A's beat before the line");
         }
     }
 

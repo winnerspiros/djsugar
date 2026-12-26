@@ -4970,7 +4970,7 @@ impl State {
             while land(extra) - ahead < now - crate::flow::timing::LINE_LATE * ab / lr && extra < 4.0 {
                 extra += 1.0;
             }
-            let (b_start, lead) = crate::flow::timing::apart_start(first, k, gb, b_bar, land(extra));
+            let (b_start, lead) = crate::flow::timing::apart_start(first, k, gb, b_bar, p.meter[1], ga.1, land(extra));
             if k > 0.0 {
                 crate::log::note(&format!(
                     "flow: tempos apart, B first heard {k:.2} bars in: it lands on A's bar at {:.2} s, B starts {ahead:.2} s before",

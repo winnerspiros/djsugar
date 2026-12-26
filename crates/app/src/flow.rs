@@ -1012,13 +1012,12 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 /// The fader's share of the next song past which it is heard: about 27 dB under its own level.
 const HEARD_FADE: f32 = 0.02;
 
-/// Bars into `p`'s window where the next song is first heard (its fader opens), rounded up to its own beat:
-/// 0 for a blend, the window's length for a cut onto its downbeat.
+/// Bars into `p`'s window where the next song is first heard: its fader opens there, on no beat of its own,
+/// so the grids are put in phase at that instant (rounded up to B's beat, B was heard up to a beat early, and
+/// across a 27% tempo gap up to 200 ms off A's beat). 0 for a blend that opens at once, the window for a cut.
 pub fn heard_from(p: &Plan) -> f64 {
     let steps = (p.bars.max(0.0) * 64.0).ceil() as usize;
-    let at = (0..=steps).map(|i| i as f64 / 64.0).find(|&x| moves(p, x).fade > HEARD_FADE).unwrap_or(p.bars);
-    let beats = p.meter[1].max(1.0);
-    ((at * beats - 1e-6).ceil().max(0.0) / beats).min(p.bars.max(0.0))
+    (0..=steps).map(|i| i as f64 / 64.0).find(|&x| moves(p, x).fade > 0.0).unwrap_or(p.bars).min(p.bars.max(0.0))
 }
 
 pub fn moves(p: &Plan, bar: f64) -> Moves {
@@ -1148,6 +1147,10 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[1][0] = lows;
         }
     }
+    // B's fader opens where it is heard, not on a tail of it too quiet to be (see [`heard_from`]).
+    if m.fade < HEARD_FADE {
+        m.fade = 0.0;
+    }
     if !p.double_vocal && !p.stems && p.kind != Kind::VocalHandoff && bar < p.swap {
         m.eq[1][1] = m.eq[1][1].min(0.5);
     }
@@ -1241,6 +1244,21 @@ mod tests {
             }
         }
         a
+    }
+
+    #[test]
+    fn the_next_song_is_silent_until_the_instant_it_is_first_heard() {
+        let (a, b) = (song(120.0, Edge::Beat, Edge::Beat, 0.0), song(97.0, Edge::Beat, Edge::Beat, 0.0));
+        for kind in [Kind::Fade, Kind::EchoOut, Kind::FilterExit, Kind::DropCut, Kind::LongBlend] {
+            let p = shape(&a, &b, kind, &mut 1);
+            let k = heard_from(&p);
+            // Silent before, at least HEARD_FADE from there on: the heard instant is where B starts to sound.
+            assert!((0..64).all(|i| moves(&p, k * f64::from(i) / 64.0 - 1e-9).fade == 0.0), "{kind:?} before {k}");
+            assert!(k >= p.bars || moves(&p, k).fade >= HEARD_FADE, "{kind:?} at {k}");
+            assert!(k <= p.bars);
+        }
+        let cut = shape(&a, &b, Kind::DropCut, &mut 1);
+        assert_eq!(heard_from(&cut), cut.bars);
     }
 
     #[test]
