@@ -385,7 +385,7 @@ mod tests {
     fn splits_and_small_pictures_only_for_long_blends_and_cuts_for_cut_plans() {
         let c = Clip::default();
         for seed in 1..64u64 {
-            let short = pick(Some(Kind::LongBlend), 8.0, c, c, seed * 0x9e37_79b9_7f4a_7c15);
+            let short = pick(Some(Kind::LongBlend), 8.0, c, c, seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
             assert!(!matches!(short, Treatment::Split | Treatment::Pip), "{short:?}");
             assert_eq!(pick(Some(Kind::DropCut), 4.0, c, c, seed), Treatment::Cut);
         }
