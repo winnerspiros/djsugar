@@ -269,11 +269,14 @@ fn placed(kind: Kind, w: &Window, at: f64, end: f64) -> bool {
         Kind::Roll | Kind::DrumMute | Kind::Wash => w.phrase_end && (end - last).abs() < 1e-9,
         Kind::FilterRise => end - at <= w.beats_per_bar * 2.0 || (w.phrase_end && (end - last).abs() < 1e-9),
         Kind::VocalAlone | Kind::Chop => w.sings(end - w.beats_per_bar, end),
-        Kind::Scratch => w.sung.is_some() && !w.sings(end - 1.0, end),
+        Kind::Scratch => w.sung.as_ref().is_none_or(|_| !w.sings(end - 1.0, end)),
         Kind::EchoThrow => w.line_end(at, end).is_some(),
         Kind::EqRide | Kind::BassKill | Kind::FaderCut => true,
     }
 }
+
+/// The share of EQ rides that lift rather than cut: 11 boosts to 17 cuts a minute in the reference sets.
+const BOOST_SHARE: f64 = 11.0 / 28.0;
 
 /// A small seeded generator, so a window plans the same from the same seed.
 struct Draw(u64);
@@ -311,7 +314,8 @@ fn curve(target: Target, kind: Kind, home: f64, pts: &[(f64, f64, Shape)]) -> La
     }
     let (from, to) = (pts.first().map_or(0.0, |x| x.0), pts.last().map_or(0.0, |x| x.0));
     p.push(to, home, Shape::Step);
-    Lane { target, kind, points: p, from, to, moves: pts.len() as u32 }
+    let moves = p.as_slice().windows(2).filter(|w| w[0].value != w[1].value).count() as u32;
+    Lane { target, kind, points: p, from, to, moves }
 }
 
 /// A chop on `target` from `from` for `beats`: per `div` beats `on` for half a step, `home` between, then home.
@@ -346,14 +350,18 @@ fn make(kind: Kind, w: &Window, divs: &[f64; 3], at: f64, beats: f64, d: &mut Dr
     let f = |t| w.found(t);
     match kind {
         Kind::EqRide => {
+            // Small and musical: a cut of 1.5 to 6 dB, or (as often as the reference boosts) a lift of at most 2 dB
+            // on the mids or highs, which leaves the limiter its room.
             let band = [0u8, 1, 2][d.pick(&[1.0, 1.0, 1.2]).unwrap_or(2)];
             let t = Target::Eq(band);
-            let low = f(t) * (0.15 + 0.35 * d.next());
+            let lift = band > 0 && d.next() < BOOST_SHARE;
+            let to = if lift { f(t) * (1.08 + 0.18 * d.next()) } else { f(t) * (0.5 + 0.34 * d.next()) };
+            let half = (beats * 0.5).max(1.0);
             vec![curve(
                 t,
                 kind,
                 f(t),
-                &[(at, f(t), Shape::Step), (at + beats * 0.5, low, Shape::SCurve), (end, f(t), Shape::SCurve)],
+                &[(at, f(t), Shape::Step), (at + half, to, Shape::SCurve), (end, f(t), Shape::SCurve)],
             )]
         }
         Kind::BassKill => {
@@ -419,7 +427,7 @@ fn make(kind: Kind, w: &Window, divs: &[f64; 3], at: f64, beats: f64, d: &mut Dr
         }
         Kind::Scratch => {
             let mut l = curve(Target::Scratch, kind, 0.0, &[(end - 1.0, 1.0, Shape::Step), (end, 0.0, Shape::Step)]);
-            l.moves = 4;
+            l.moves = 1;
             vec![l]
         }
     }
@@ -457,8 +465,11 @@ pub fn plan(w: &Window, prior: &Prior, seed: u64) -> Vec<Lane> {
         }
         let lanes = make(KINDS[k], w, &prior.chop_div, at, len, &mut d);
         let clash = lanes.iter().any(|n| out.iter().any(|l| l.target == n.target));
-        let busy = |t: f64| out.iter().filter(|l| l.from <= t && t < l.to).count();
-        let crowd = lanes.iter().any(|n| busy(n.from) + lanes.len() > prior.lanes_most);
+        // Lanes at once only rise where a lane starts: checked at every start inside the new move's span.
+        let busy = |t: f64| out.iter().chain(&lanes).filter(|l| l.from <= t && t < l.to).count();
+        let (lo, hi) = lanes.iter().fold((f64::MAX, f64::MIN), |(a, b), l| (a.min(l.from), b.max(l.to)));
+        let starts = out.iter().chain(&lanes).map(|l| l.from).filter(|&t| t >= lo && t < hi);
+        let crowd = starts.chain([lo]).any(|t| busy(t) > prior.lanes_most);
         if clash || crowd {
             continue;
         }
@@ -616,8 +627,12 @@ mod tests {
             at_once += a / 100.0;
         }
         assert!(rate > prior.moves_per_min * 0.3, "{rate} a minute against {}", prior.moves_per_min);
-        assert!(at_once > 1.5, "{at_once} at once");
+        assert!(at_once >= 1.0 && at_once <= prior.lanes_most as f64, "{at_once} at once");
+        let busy = Prior { moves_per_min: 200.0, lanes_most: 5, ..prior.clone() };
+        let (_, many) = density(&plan(&w, &busy, 7), &w);
+        assert!(many > 1.3, "a busy prior plays {many} at once");
         let calm = Prior { moves_per_min: 4.0, ..prior.clone() };
+        assert!(rate < prior.moves_per_min * 2.0, "{rate} a minute against {}", prior.moves_per_min);
         let (r, _) = density(&plan(&w, &calm, 7), &w);
         assert!(r < prior.moves_per_min * 0.5, "{r}");
     }
