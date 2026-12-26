@@ -183,6 +183,15 @@ def build(raw, out_dir):
             put(a, t, {"artist": ascii_text(a), "title": ascii_text(t), "genre": genre, "sub": sub, "greek": True,
                        "meter": meter or (4 if genre in ("trap", "drill", "hiphop", "pop", "club") else None), "dance": dance})
 
+    # Kapsoura canon lists (neopolis.gr top 15, pillowfights.gr 25): artist, title, year per line.
+    canon = f"{raw}/kapsoura_canon.tsv"
+    for line in open(canon, encoding="utf-8") if os.path.exists(canon) else []:
+        artist, title, year = line.rstrip("\n").split("\t")
+        songs.pop(norm(artist) + "|" + norm(title), None)
+        put(artist, title, {"artist": ascii_text(artist), "title": ascii_text(title), "genre": "kapsoura",
+                            "sub": "kapsoura", "greek": True, "meter": 4, "year": int(year)})
+        artist_genre.setdefault(norm(artist), "laiko")
+
     reb = json.load(open(f"{raw}/rebetiko_corpus.json", encoding="utf-8"))["RECORDS"]
     for r in reb:
         dance, meter = dance_of(r.get("dance") or "")
@@ -199,10 +208,12 @@ def build(raw, out_dir):
             "greek": True, "meter": meter, "dance": dance,
         })
 
+    # Only what Flow reads ships (the repo caps files at 2 MB); names live on in `k`.
+    keep = ("k", "isrc", "genre", "sub", "meter", "dance", "bpm", "felt_bpm", "key", "rank", "year", "synced")
     rows = []
     for key, row in songs.items():
         row["k"] = key
-        rows.append({k: v for k, v in row.items() if v not in (None, "", [])})
+        rows.append({k: row[k] for k in keep if row.get(k) not in (None, "", [])})
     json.dump({"version": 1, "source": "flow-train/scripts/greek_facts.py", "songs": rows},
               open(f"{out_dir}/greek_facts.json", "w"), separators=(",", ":"), ensure_ascii=True)
     prior = set_prior(mixes, songs, {**{k: v[0] for k, v in by_name.items()}, **artist_genre})
