@@ -557,15 +557,35 @@ pub struct Known<'a> {
 /// them strays most, so steps stay sharp and long ramps take few points.
 pub fn lane(f: impl Fn(f64) -> f64, from: f64, to: f64, most: usize) -> Vec<(f64, f64)> {
     const N: usize = 128;
-    let xs: Vec<f64> = (0..=N).map(|i| from + (to - from) * i as f64 / N as f64).collect();
+    let mut xs = vec![from];
+    // A jump between samples is found to the 2^-30 of a step, so it stays a step: sampled, B's fader crept
+    // open over a 16th of the window (up to a beat), heard up to 210 ms before the instant put in phase.
+    for i in 1..=N {
+        let (lo, hi) = (*xs.last().unwrap_or(&from), from + (to - from) * i as f64 / N as f64);
+        let (ya, yb) = (f(lo), f(hi));
+        if (yb - ya).abs() > 0.05 {
+            let (mut a, mut b) = (lo, hi);
+            for _ in 0..30 {
+                let m = 0.5 * (a + b);
+                if (f(m) - ya).abs() < (f(m) - yb).abs() {
+                    a = m;
+                } else {
+                    b = m;
+                }
+            }
+            xs.extend([a, b].into_iter().filter(|&x| x > lo && x < hi));
+        }
+        xs.push(hi);
+    }
+    let n = xs.len() - 1;
     let ys: Vec<f64> = xs.iter().map(|&x| f(x)).collect();
-    let mut keep = vec![0, N];
+    let mut keep = vec![0, n];
     while keep.len() < most.max(2) {
         let mut worst = (1e-3, None);
         for w in keep.windows(2) {
             let (i, j) = (w[0], w[1]);
             for (k, &y) in ys.iter().enumerate().take(j).skip(i + 1) {
-                let t = (k - i) as f64 / (j - i) as f64;
+                let t = (xs[k] - xs[i]) / (xs[j] - xs[i]).max(1e-12);
                 let e = (ys[i] + (ys[j] - ys[i]) * t - y).abs();
                 if e > worst.0 {
                     worst = (e, Some(k));
@@ -1019,7 +1039,18 @@ const HEARD_FADE: f32 = 0.1;
 /// across a 27% tempo gap up to 200 ms off A's beat). 0 for a blend that opens at once, the window for a cut.
 pub fn heard_from(p: &Plan) -> f64 {
     let steps = (p.bars.max(0.0) * 64.0).ceil() as usize;
-    (0..=steps).map(|i| i as f64 / 64.0).find(|&x| moves(p, x).fade > 0.0).unwrap_or(p.bars).min(p.bars.max(0.0))
+    let Some(i) = (0..=steps).find(|&i| moves(p, i as f64 / 64.0).fade > 0.0) else { return p.bars.max(0.0) };
+    // To the instant, as the fader's lane steps there (see [`lane`]): a 64th of a bar is 30 ms of B's beat.
+    let (mut a, mut b) = ((i as f64 - 1.0).max(0.0) / 64.0, i as f64 / 64.0);
+    for _ in 0..30 {
+        let m = 0.5 * (a + b);
+        if moves(p, m).fade > 0.0 {
+            b = m;
+        } else {
+            a = m;
+        }
+    }
+    if i == 0 { 0.0 } else { b.min(p.bars.max(0.0)) }
 }
 
 pub fn moves(p: &Plan, bar: f64) -> Moves {

@@ -143,24 +143,25 @@ pub fn beat_frac(t: f64, (first, beat): (f64, f64)) -> f64 {
     x - x.floor()
 }
 
-/// Tempos apart: B's start (its seconds, on its grid `gb`) and A's second it starts at, so where B is first heard,
-/// `k` of its bars on (`b_bar_in_a` of A's seconds each, `meter` beats), the two grids are in the same phase at
-/// A's grid beat `land` (`a_beat` s). Counted on the grids: the heard downbeats lay up to 200 ms off them.
+/// Tempos apart: B's start (its seconds, on its grid `gb`) and A's second it starts at, so where B is first heard
+/// (`heard` gives that second of B's for a start, as the engine's lanes count B's bars) the two grids are in the
+/// same phase at A's grid beat `land` (`a_beat` s). B's seconds go to A's at the window's `rate`.
 pub fn apart_start(
     first: f64,
-    k: f64,
+    heard: impl Fn(f64) -> f64,
     gb: (f64, f64),
-    b_bar_in_a: f64,
-    meter: f64,
+    rate: [f64; 2],
     a_beat: f64,
     land: f64,
 ) -> (f64, f64) {
+    let start = on_beat(first, gb);
+    let at = heard(start);
+    let in_a = |s: f64| crate::flow::window_bar(s, rate);
     // B's time to its next beat there, in A's seconds; A is put as far before its own beat (mod A's beat).
-    let beats = k * meter.max(1.0);
-    let frac = beats - (beats + 1e-9).floor();
-    let to_next = if frac > 1e-9 { (1.0 - frac) * b_bar_in_a / meter.max(1.0) } else { 0.0 };
+    let frac = beat_frac(at + 1e-9, gb);
+    let to_next = if frac > 1e-6 { in_a((1.0 - frac) * gb.1) } else { 0.0 };
     let before = if a_beat > 0.0 { to_next.rem_euclid(a_beat) } else { 0.0 };
-    (on_beat(first, gb), land - before - k * b_bar_in_a)
+    (start, land - before - in_a(at - start))
 }
 
 #[cfg(test)]
@@ -257,12 +258,12 @@ pub(crate) mod tests {
     #[test]
     fn apart_b_is_heard_in_phase_with_a_whatever_its_downbeats_and_rate() {
         // B at 120 bpm (grid from 0.13 s), its heard downbeat 150 ms off the grid, bent 5% up; A at 104 bpm.
-        let (gb, b_bar, rate, meter) = ((0.13, 0.5), 2.0, [0.0, 0.05], 4.0);
+        let (gb, b_bar, rate) = ((0.13, 0.5), 2.0, [0.0, 0.05]);
         let ga = (0.4, 60.0 / 104.0);
         let line = on_beat(100.0, ga);
         let b_in_a = crate::flow::window_bar(b_bar, rate);
         for k in [0.0, 1.0, 2.5, 0.55, 1.2, 2.38] {
-            let (start, lead) = apart_start(5.13 + 0.15, k, gb, b_in_a, meter, ga.1, line);
+            let (start, lead) = apart_start(5.13 + 0.15, |s| s + k * b_bar, gb, rate, ga.1, line);
             assert!(beat_frac(start + 1e-9, gb) < 1e-6, "B starts on its grid");
             // Where B is first heard: k of its bars after it starts, in A's seconds.
             let heard = lead + k * b_in_a;
@@ -276,6 +277,24 @@ pub(crate) mod tests {
             let e = (na - nb + ga.1 / 2.0).rem_euclid(ga.1) - ga.1 / 2.0;
             assert!(e.abs() < 1e-6, "k {k}: {:.1} ms apart", e * 1000.0);
             assert!(heard <= line + 1e-9 && heard > line - ga.1, "k {k}: heard within A's beat before the line");
+        }
+    }
+
+    #[test]
+    fn apart_b_is_in_phase_where_its_heard_bars_open_its_fader() {
+        // B at 97 bpm in heard bars of 3 and 4 beats (as the engine's lanes count them), A at 120: B's next
+        // beat where it is heard is on A's beat, to under 10 ms (it was 74 ms off counted in bars of B's meter).
+        use crate::flow::{bar_index, bar_time};
+        let gb = (0.1, 60.0 / 97.0);
+        let downs: Vec<f64> = (0..40).map(|i| gb.0 + gb.1 * f64::from(7 * (i / 2) + 3 * (i % 2))).collect();
+        let ga = (0.25, 0.5);
+        for k in [1.0, 2.5, 3.04, 5.75] {
+            let heard = |s: f64| bar_time(&downs, bar_index(&downs, s, 4.0 * gb.1) + k, 4.0 * gb.1);
+            let (start, lead) = apart_start(10.0, heard, gb, [0.0, 0.0], ga.1, on_beat(60.0, ga));
+            let (pos, at) = (heard(start), lead + heard(start) - start);
+            let next = |t: f64, g: (f64, f64)| (1.0 - beat_frac(t + 1e-9, g)) % 1.0 * g.1;
+            let e = (next(at, ga) - next(pos, gb) + ga.1 / 2.0).rem_euclid(ga.1) - ga.1 / 2.0;
+            assert!(e.abs() < 0.010, "k {k}: B {:.1} ms off A's beat", e * 1000.0);
         }
     }
 

@@ -4899,6 +4899,9 @@ impl State {
     fn flow_start(&mut self, mut p: crate::flow::Plan, live: usize) -> f64 {
         let to = 1 - live;
         self.flow_moments_off();
+        // The ride hands its controls back now: ended a tick later, it cleared the window's fader lane just
+        // sent, and B stayed shut until A's end, a cut off A's beat.
+        self.flow_ride_off(true);
         self.flow_readiness(to);
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return 0.0 };
         let song = |l: &Loaded| format!("{}\u{1f}{}", l.entry.artist, l.entry.title);
@@ -4962,7 +4965,11 @@ impl State {
             // lands on A's bar that many bars on. B's bars are counted in A's seconds at the window's rates (counted
             // on B's own seconds it landed 100 to 210 ms off A's beat).
             let k = crate::flow::heard_from(&p);
-            let ahead = k * b_bar;
+            // Where B is heard, k of its bars on as the engine's lanes count them, through its heard bars.
+            let nom = ob / or;
+            let heard_at = |s: f64| bar_time(od, bar_index(od, s, nom) + k, nom);
+            let b0 = on_beat(first, gb);
+            let ahead = crate::flow::window_bar(heard_at(b0) - b0, p.rate);
             let a_from = bar_index(ld, line, ab / lr);
             let land = |extra: f64| on_beat(bar_time(ld, a_from + k + extra, ab / lr), ga);
             let mut extra = 0.0;
@@ -4970,7 +4977,7 @@ impl State {
             while land(extra) - ahead < now - crate::flow::timing::LINE_LATE * ab / lr && extra < 4.0 {
                 extra += 1.0;
             }
-            let (b_start, lead) = crate::flow::timing::apart_start(first, k, gb, b_bar, p.meter[1], ga.1, land(extra));
+            let (b_start, lead) = crate::flow::timing::apart_start(first, heard_at, gb, p.rate, ga.1, land(extra));
             if k > 0.0 {
                 crate::log::note(&format!(
                     "flow: tempos apart, B first heard {k:.2} bars in: it lands on A's bar at {:.2} s, B starts {ahead:.2} s before",
