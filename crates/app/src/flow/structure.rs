@@ -640,7 +640,8 @@ fn load(path: &Path) -> Option<(Structure, String)> {
 /// The lyrics as the form reads them: each word's span, and each line's span and what it sings, lines alike
 /// named alike by the lyric index.
 pub fn lyric_spans(lines: &[lrc::Line], grid: Option<Grid>, phrases: &[Phrase]) -> Lyric {
-    let song = super::lyrics::Song { title: "", artist: "", lines, checked: false, grid, phrases, vocal: None };
+    let song =
+        super::lyrics::Song { title: "", artist: "", lines, checked: false, grid, bars: None, phrases, vocal: None };
     let index = super::lyrics::Index::build(&song);
     let words = index.lines.iter().flat_map(|l| l.words.iter().map(|w| (w.t0, w.t1))).collect();
     let lines = index

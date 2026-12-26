@@ -4234,6 +4234,7 @@ impl State {
             lines: &l.lyrics.lines,
             checked,
             grid: l.grid,
+            bars: l.structure.as_ref().map(|s| (s.bar, s.first)),
             phrases: &l.phrases,
             vocal: vocal.as_deref().map(|v| (v, djsugar_engine::vocals::RATE)),
         });

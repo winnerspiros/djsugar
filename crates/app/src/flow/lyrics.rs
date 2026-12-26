@@ -10,7 +10,7 @@ use sugar_analysis::Grid;
 
 /// Size of the hashed bag-of-words line vector, used until a sentence model fills the slot.
 pub const HASH_DIM: usize = 64;
-/// Beats in a bar; the grid has no meter, so bars are of four.
+/// Beats in a bar when the song's own bars are not known.
 const BAR: f64 = 4.0;
 
 /// What a song brings to its lyric index.
@@ -22,6 +22,8 @@ pub struct Song<'a> {
     /// The word times were held against the singing (the lyrics carry the checked tag).
     pub checked: bool,
     pub grid: Option<Grid>,
+    /// The song's own bars: seconds long, and where the first starts.
+    pub bars: Option<(f64, f64)>,
     pub phrases: &'a [Phrase],
     /// The vocal stem's level, `rate` values a second, when the stems are kept.
     pub vocal: Option<(&'a [f32], f64)>,
@@ -100,6 +102,7 @@ pub struct Index {
     pub names: Vec<Box<str>>,
     pub theme: Vec<Box<str>>,
     pub grid: Option<Grid>,
+    pub bars: Option<(f64, f64)>,
 }
 
 const STOP_EN: &[&str] = &[
@@ -583,6 +586,7 @@ impl Index {
             names,
             theme: theme.into_iter().take(5).map(|t| t.0).collect(),
             grid: song.grid,
+            bars: song.bars,
         }
     }
 
@@ -613,9 +617,10 @@ impl Index {
             }
             return x;
         };
-        let mut bar = (beat_of(Some(g), t).unwrap_or(0.0) / BAR).ceil();
+        let (per, at) = self.bar_beats(g);
+        let mut bar = ((beat_of(Some(g), t).unwrap_or(0.0) - at) / per).ceil();
         for _ in 0..512 {
-            let x = time_of(g, bar * BAR);
+            let x = time_of(g, at + bar * per);
             if !inside(x) {
                 return x;
             }
@@ -626,9 +631,21 @@ impl Index {
 
     fn bar_start(&self, t: f64) -> f64 {
         match self.grid.filter(|g| g.bpm > 0.0) {
-            Some(g) => time_of(g, (beat_of(Some(g), t).unwrap_or(0.0) / BAR).floor() * BAR),
+            Some(g) => {
+                let (per, at) = self.bar_beats(g);
+                time_of(g, at + ((beat_of(Some(g), t).unwrap_or(0.0) - at) / per).floor() * per)
+            }
             None => t,
         }
+    }
+
+    /// Beats a bar on `g`, and the beat a bar starts on: the song's own bars, else bars of four from its first beat.
+    fn bar_beats(&self, g: Grid) -> (f64, f64) {
+        let own = self.bars.filter(|b| b.0 > 0.0).map(|(len, first)| {
+            let per = (len * g.bpm / 60.0).round().max(1.0);
+            (per, beat_of(Some(g), first).unwrap_or(0.0).rem_euclid(per))
+        });
+        own.unwrap_or((BAR, 0.0))
     }
 
     fn beat_len(&self) -> Option<f64> {
@@ -1020,6 +1037,7 @@ mod tests {
             lines,
             checked,
             grid: Some(Grid { bpm: 120.0, first_beat: 0.0 }),
+            bars: None,
             phrases: &[],
             vocal: None,
         }
