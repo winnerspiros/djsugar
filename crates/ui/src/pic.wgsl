@@ -212,12 +212,9 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-// Turns the colours about the grey axis by `t` of a full turn, keeping their brightness.
-fn hue_turn(c: vec3<f32>, t: f32) -> vec3<f32> {
-    let a = t * 6.2831853;
-    let k = vec3(0.57735);
-    let cs = cos(a);
-    return c * cs + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - cs);
+// Lifts light `c` toward its square root by `k`: the mids rise, black and white stay put, so nothing clips.
+fn lifted(c: vec3<f32>, k: f32) -> vec3<f32> {
+    return mix(c, sqrt(max(c, vec3(0.0))), k);
 }
 
 // Two videos in one pass: the first is this picture's layer, the second rides on the mode's top bit. Each is
@@ -232,29 +229,30 @@ fn mixed(i: Out) -> vec4<f32> {
         lb = la;
     }
     let t = f32((w0 >> 8u) & 255u) / 255.0;
-    let hue = f32((w0 >> 16u) & 255u) / 255.0;
+    let drain = f32((w0 >> 16u) & 255u) / 255.0;
     let ghost = f32(w0 >> 24u) / 255.0;
     let zoom = f32(w1 & 255u) / 255.0;
     let shake = f32((w1 >> 8u) & 255u) / 255.0;
-    let flash = f32((w1 >> 16u) & 255u) / 255.0;
+    let lift = f32((w1 >> 16u) & 255u) / 255.0;
     let glitch = f32((w1 >> 24u) & 63u) / 63.0;
     let seed = f32(w1 >> 30u) + 1.0;
     var uv = i.corner;
-    // Kicks push in a few percent and shake a little, along a way the seed picks.
-    uv = (uv - 0.5) * (1.0 - zoom * 0.06) + 0.5;
-    uv += vec2(hash(seed) - 0.5, hash(seed + 7.0) - 0.5) * shake * 0.02;
-    // Glitched rows slide sideways, a few at a time.
-    let row = floor(i.corner.y * 28.0);
-    if hash(row + seed * 31.0) < glitch * 0.6 {
-        uv.x += (hash(row * 3.1 + seed) - 0.5) * 0.12 * glitch;
+    // Kicks push in a breath and nudge a little, along a way the seed picks.
+    uv = (uv - 0.5) * (1.0 - zoom * 0.035) + 0.5;
+    uv += vec2(hash(seed) - 0.5, hash(seed + 7.0) - 0.5) * shake * 0.006;
+    // A crush or stutter slips a few wide bands sideways by a hair, never tearing the picture apart.
+    let row = floor(i.corner.y * 12.0);
+    if hash(row + seed * 31.0) < glitch * 0.35 {
+        uv.x += (hash(row * 3.1 + seed) - 0.5) * 0.035 * glitch;
     }
     let ca = cover(la, i.half);
     let cb = cover(lb, i.half);
     var a = shot(la, ca, uv);
     var b = shot(lb, cb, uv);
+    // An echo softens the picture toward its own haze, as a trail would: the haze is its blur, no brighter.
     if ghost > 0.0 {
-        a = vec4(mix(a.rgb, max(a.rgb, haze_at(la, ca, uv)), ghost * 0.7), a.a);
-        b = vec4(mix(b.rgb, max(b.rgb, haze_at(lb, cb, uv)), ghost * 0.7), b.a);
+        a = vec4(mix(a.rgb, haze_at(la, ca, uv), ghost * 0.35), a.a);
+        b = vec4(mix(b.rgb, haze_at(lb, cb, uv), ghost * 0.35), b.a);
     }
     var k = t;
     var c = vec4(0.0);
@@ -269,18 +267,12 @@ fn mixed(i: Out) -> vec4<f32> {
             k = clamp(key + smoothstep(0.8, 1.0, t), 0.0, 1.0);
             c = mix(a, b, k);
         }
-        case 4u, 5u: {
-            let pa = a.rgb * min(1.0, 2.0 - 2.0 * t);
-            let pb = b.rgb * min(1.0, 2.0 * t);
-            var rgb = pa + pb;
-            if mode == 5u {
-                rgb = 1.0 - (1.0 - pa) * (1.0 - pb);
-            }
-            c = vec4(min(rgb, vec3(1.0)), max(a.a, b.a));
-        }
-        case 6u: {
-            let m = a * b;
-            c = select(mix(m, b, 2.0 * t - 1.0), mix(a, m, 2.0 * t), t < 0.5);
+        case 5u: {
+            // Half a fade and half a screen at the middle: the second's light shows through the first's without
+            // the two adding up to white.
+            let screen = 1.0 - (1.0 - a.rgb) * (1.0 - b.rgb);
+            let rgb = mix(mix(a.rgb, b.rgb, t), screen, 2.0 * t * (1.0 - t));
+            c = vec4(rgb, mix(a.a, b.a, t));
         }
         case 7u: {
             k = smoothstep(i.corner.x - soft, i.corner.x + soft, t * (1.0 + 2.0 * soft) - soft);
@@ -328,10 +320,12 @@ fn mixed(i: Out) -> vec4<f32> {
         }
     }
     var rgb = c.rgb;
-    if hue > 0.0 {
-        rgb = hue_turn(rgb, hue);
+    if drain > 0.0 {
+        rgb = mix(rgb, vec3(luma(rgb)), drain * 0.6);
     }
-    rgb = mix(rgb, vec3(1.0), flash * 0.75);
+    if lift > 0.0 {
+        rgb = lifted(rgb, lift * 0.3);
+    }
     let p = (i.corner - 0.5) * 2.0 * i.half;
     var edge = 1.0;
     if i.shape.x < 0.0 {
@@ -342,5 +336,5 @@ fn mixed(i: Out) -> vec4<f32> {
         let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - i.shape.x;
         edge = clamp(0.5 - d, 0.0, 1.0);
     }
-    return vec4(rgb * i.light, 1.0) * max(c.a, flash) * edge * i.shape.y;
+    return vec4(rgb * i.light, 1.0) * c.a * edge * i.shape.y;
 }

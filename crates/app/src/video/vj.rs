@@ -1,6 +1,7 @@
 //! How two music videos are laid together through a mix, as a VJ would: the treatment of each transition is
-//! picked from the plan and the clips, and every hit (flash, zoom, glitch, colour) follows what the DJ does to
-//! the sound, on its beats.
+//! picked from the plan and the clips, and every hit (a lift of the light, a push in, a slip, the colour
+//! drained) follows what the DJ does to the sound, on its beats. Every look keeps the picture's own colours:
+//! none casts a hue over it or washes it toward white.
 
 use crate::flow::Kind;
 use crate::flow::fx::Family;
@@ -29,9 +30,7 @@ impl Style {
 pub enum Treatment {
     Fade,
     Luma,
-    Add,
     Screen,
-    Multiply,
     Wipe,
     Radial,
     Diagonal,
@@ -42,12 +41,10 @@ pub enum Treatment {
 }
 
 impl Treatment {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 10] = [
         Self::Fade,
         Self::Luma,
-        Self::Add,
         Self::Screen,
-        Self::Multiply,
         Self::Wipe,
         Self::Radial,
         Self::Diagonal,
@@ -61,9 +58,7 @@ impl Treatment {
         match self {
             Self::Fade | Self::Cut => sugar_ui::VJ_FADE,
             Self::Luma => sugar_ui::VJ_LUMA,
-            Self::Add => sugar_ui::VJ_ADD,
             Self::Screen => sugar_ui::VJ_SCREEN,
-            Self::Multiply => sugar_ui::VJ_MULTIPLY,
             Self::Wipe => sugar_ui::VJ_WIPE,
             Self::Radial => sugar_ui::VJ_RADIAL,
             Self::Diagonal => sugar_ui::VJ_DIAGONAL,
@@ -167,9 +162,7 @@ fn weights(t: Treatment) -> [f32; 7] {
         Treatment::Fade => [-1.0, 0.1, 0.1, 0.2, 0.0, -0.2, 0.0],
         Treatment::Cut => [2.0, -1.0, -0.5, -0.5, 0.0, 0.2, 0.0],
         Treatment::Luma => [-0.6, 0.3, 0.2, 0.1, 0.8, 0.0, 0.2],
-        Treatment::Add => [-0.5, 0.2, 0.3, 0.1, 0.0, 0.5, 0.4],
         Treatment::Screen => [-0.5, 0.2, 0.2, 0.2, 0.0, 0.3, 0.6],
-        Treatment::Multiply => [-0.8, 0.1, 0.4, 0.0, -0.4, -0.2, -0.6],
         Treatment::Wipe => [-0.2, -0.1, 0.0, 0.3, 0.0, 0.4, 0.0],
         Treatment::Radial => [-0.2, 0.0, 0.3, 0.1, 0.2, 0.3, 0.0],
         Treatment::Diagonal => [-0.2, -0.1, 0.0, 0.3, 0.0, 0.3, 0.0],
@@ -291,21 +284,21 @@ impl Director {
         if style == Style::Clean {
             return Some(vj);
         }
-        // Colour turns with the filter swept, trails with the echo, glitches with rolls and scratches.
-        vj.hue = (h.filter * 0.35).clamp(0.0, 0.5);
+        // Colour drains with the filter swept, trails with the echo, bands slip with rolls and scratches.
+        vj.drain = (h.filter * 0.6).clamp(0.0, 0.6);
         vj.ghost = h.echo.clamp(0.0, 1.0);
         if h.scratch || h.roll > 0.0 {
-            vj.glitch = if h.scratch { 0.8 } else { (1.0 / h.roll.max(0.125)).min(4.0) as f32 * 0.2 };
+            vj.glitch = if h.scratch { 0.6 } else { (1.0 / h.roll.max(0.125)).min(4.0) as f32 * 0.15 };
             vj.seed = ((beat * 4.0).floor() as i64 & 3) as u8;
         }
-        // An effect's look: a wash or echo ghosts, a sweep turns the colour, a crush or stutter glitches.
+        // An effect's look: a wash or echo ghosts, a sweep drains the colour, a crush or stutter slips bands.
         for &(f, v) in h.look.iter().flatten() {
             let v = v.clamp(0.0, 1.0);
             match f {
                 Family::Wash | Family::Delay => vj.ghost = vj.ghost.max(v),
-                Family::Swirl | Family::Motion | Family::Pitch => vj.hue = vj.hue.max(v * 0.5),
+                Family::Swirl | Family::Motion | Family::Pitch => vj.drain = vj.drain.max(v * 0.5),
                 Family::Crush | Family::Chop | Family::Stutter | Family::Noise => {
-                    vj.glitch = vj.glitch.max(v * 0.6);
+                    vj.glitch = vj.glitch.max(v * 0.5);
                     vj.seed = ((beat * 4.0).floor() as i64 & 3) as u8;
                 }
                 Family::Stop => vj.ghost = vj.ghost.max(0.5),
@@ -327,9 +320,10 @@ impl Director {
             vj.shake = if h.brake { 0.0 } else { k * 0.3 };
             vj.seed = vj.seed.max(self.hit.2);
         }
-        let flashed = (at - self.hit.0) as f32;
-        if flashed < 0.25 {
-            vj.flash = (1.0 - flashed / 0.25) * 0.8;
+        // A drop's lift eases out over a beat's length rather than blinking.
+        let lifted = (at - self.hit.0) as f32;
+        if lifted < 0.45 {
+            vj.lift = (1.0 - lifted / 0.45).powi(2);
         }
         Some(vj)
     }
@@ -365,11 +359,11 @@ mod tests {
         let before = d.look(&mix(0.0), Style::Auto, false, [Clip::default(); 2], seed, 0.0).unwrap();
         assert_eq!(before.amount, 0.0);
         let after = d.look(&mix(1.0), Style::Auto, false, [Clip::default(); 2], seed, 0.1).unwrap();
-        assert!(after.flash > 0.5, "the drop flashes: {after:?}");
+        assert!(after.lift > 0.5, "the drop lifts: {after:?}");
         let mut calm = Director::default();
         calm.look(&mix(0.0), Style::Auto, true, [Clip::default(); 2], seed, 0.0);
         let c = calm.look(&mix(1.0), Style::Auto, true, [Clip::default(); 2], seed, 0.1).unwrap();
-        assert!(c.flash == 0.0 && c.shake == 0.0 && c.zoom == 0.0, "Reduce motion: no hits, {c:?}");
+        assert!(c.lift == 0.0 && c.shake == 0.0 && c.zoom == 0.0, "Reduce motion: no hits, {c:?}");
     }
 
     #[test]
@@ -377,7 +371,7 @@ mod tests {
         let mut d = Director::default();
         let h = Hear { filter: 1.0, echo: 1.0, scratch: true, ..mix(0.4) };
         let v = d.look(&h, Style::Clean, false, [Clip::default(); 2], 1, 0.0).unwrap();
-        assert_eq!((v.mode, v.hue, v.glitch, v.flash), (sugar_ui::VJ_FADE, 0.0, 0.0, 0.0));
+        assert_eq!((v.mode, v.drain, v.glitch, v.lift), (sugar_ui::VJ_FADE, 0.0, 0.0, 0.0));
         assert!(d.look(&h, Style::Off, false, [Clip::default(); 2], 1, 0.0).is_none());
     }
 

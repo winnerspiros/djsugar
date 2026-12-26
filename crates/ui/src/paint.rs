@@ -131,11 +131,14 @@ pub struct Vj {
     pub mode: u8,
     /// How far the second video is in, 0 the first alone, 1 the second.
     pub amount: f32,
-    pub hue: f32,
+    /// How far the colour drains toward the picture's own grey: a filter's sweep, never a cast.
+    pub drain: f32,
+    /// How much of a soft trail of the picture lies over it, as an echo rings: never brighter than the picture.
     pub ghost: f32,
     pub zoom: f32,
     pub shake: f32,
-    pub flash: f32,
+    /// A hit's lift of the picture's light, its blacks and whites kept where they are: no white wash.
+    pub lift: f32,
     pub glitch: f32,
     /// Picks the shake's way and the glitch's rows, changed on each hit.
     pub seed: u8,
@@ -144,9 +147,7 @@ pub struct Vj {
 pub const VJ_ALONE: u8 = 1;
 pub const VJ_FADE: u8 = 2;
 pub const VJ_LUMA: u8 = 3;
-pub const VJ_ADD: u8 = 4;
 pub const VJ_SCREEN: u8 = 5;
-pub const VJ_MULTIPLY: u8 = 6;
 pub const VJ_WIPE: u8 = 7;
 pub const VJ_RADIAL: u8 = 8;
 pub const VJ_DIAGONAL: u8 = 9;
@@ -157,17 +158,17 @@ pub const VJ_PIP: u8 = 12;
 impl Vj {
     /// One video with nothing done to it: drawn the plain way.
     pub fn plain(&self) -> bool {
-        let fx = [self.hue, self.ghost, self.zoom, self.shake, self.flash, self.glitch];
+        let fx = [self.drain, self.ghost, self.zoom, self.shake, self.lift, self.glitch];
         self.mode == VJ_ALONE && fx.iter().all(|&v| v <= 0.0)
     }
 
-    /// Two words for the shader: mode, amount, hue, ghost; zoom, shake, flash, glitch with the seed in the top bits
+    /// Two words for the shader: mode, amount, drain, ghost; zoom, shake, lift, glitch with the seed in the top bits
     /// of the shake's byte left to the glitch's.
     pub fn pack(&self) -> [u32; 2] {
         let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-        let first = u32::from(self.mode) | b(self.amount) << 8 | b(self.hue) << 16 | b(self.ghost) << 24;
+        let first = u32::from(self.mode) | b(self.amount) << 8 | b(self.drain) << 16 | b(self.ghost) << 24;
         let glitch = (b(self.glitch) >> 2) | u32::from(self.seed & 3) << 6;
-        [first, b(self.zoom) | b(self.shake) << 8 | b(self.flash) << 16 | glitch << 24]
+        [first, b(self.zoom) | b(self.shake) << 8 | b(self.lift) << 16 | glitch << 24]
     }
 }
 
@@ -1018,7 +1019,7 @@ mod tests {
         let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
         p.videos[0] = Some(VideoFrame { width: 1280, height: 720, ..Default::default() });
         p.videos[1] = Some(VideoFrame { width: 640, height: 360, ..Default::default() });
-        let look = Vj { mode: VJ_WIPE, amount: 0.5, flash: 1.0, ..Vj::default() };
+        let look = Vj { mode: VJ_WIPE, amount: 0.5, lift: 1.0, ..Vj::default() };
         assert!(p.video_vj([0, 1], [0.0, 0.0, 300.0, 200.0], 0.0, 0xffff_ffff, look));
         assert_eq!(p.pics().len(), 1, "one pass, one picture");
         let vj = p.pics()[0].vj;
