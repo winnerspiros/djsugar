@@ -5008,10 +5008,16 @@ impl State {
             // B's lanes count from where B starts: from its planned entry they ran a bar or two ahead of B and
             // of A's echo, a hole or bump under the tail.
             let early = (lead - line) / crate::flow::window_bar(1.0, p.rate).max(1e-3);
-            let (b_start, lead) = if b_start + early >= 0.0 { (b_start + early, line) } else { (b_start, lead) };
-            p.out_at = lead;
+            // That start on B's whole beat, B started as much after A's line: B is heard where it was, its lanes on beat.
+            let moved = b_start + early >= 0.0;
+            let (b_start, lead) = if moved {
+                crate::flow::timing::early_start(b_start, early, line, gb, p.rate)
+            } else {
+                (b_start, lead)
+            };
+            p.out_at = if moved { line } else { lead };
             p.in_at = b_start.max(0.0);
-            start = if lead == line { (b_start * or).min(o.frames as f64) } else { place(b_start) };
+            start = if moved { (b_start * or).min(o.frames as f64) } else { place(b_start) };
             into = 0.0;
             (start, lead)
         };

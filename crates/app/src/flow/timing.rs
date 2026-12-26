@@ -162,6 +162,14 @@ pub fn apart_start(
     (start, land - before - in_a(at - start))
 }
 
+/// B's start moved `early` of its seconds in so A's window starts on A's `line`, put on B's next whole beat; the
+/// second of A's B then starts at moves by as much, so where B is heard on A's bar is kept.
+pub fn early_start(start: f64, early: f64, line: f64, (first, beat): (f64, f64), rate: [f64; 2]) -> (f64, f64) {
+    let t = start + early;
+    let s = if beat <= 0.0 { t } else { first + ((t - first) / beat - 1e-9).ceil() * beat };
+    (s, line + crate::flow::window_bar(s - t, rate))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -275,6 +283,23 @@ pub(crate) mod tests {
             let e = (na - nb + ga.1 / 2.0).rem_euclid(ga.1) - ga.1 / 2.0;
             assert!(e.abs() < 1e-6, "k {k}: {:.1} ms apart", e * 1000.0);
             assert!(heard <= line + 1e-9 && heard > line - ga.1, "k {k}: heard within A's beat before the line");
+        }
+    }
+
+    #[test]
+    fn apart_echo_out_b_starts_on_a_whole_beat_and_is_heard_where_it_was() {
+        // An echo out, B at 128 bpm bent 6% down to A's 118: B started 0.78 bars further in so A stays on its line.
+        let (gb, rate, line) = ((0.21, 60.0 / 128.0), [0.0, -0.06], 200.0);
+        for early in [0.78 * 1.875, 1.6 * 1.875, 0.0, 3.0 * 1.875] {
+            let (start, lead) = early_start(40.21 + 0.3, early, line, gb, rate);
+            assert!(beat_frac(start + 1e-9, gb) < 1e-6, "B starts on a whole beat");
+            assert!(
+                lead >= line - 1e-9 && lead - line < crate::flow::window_bar(gb.1, rate),
+                "within a beat of A's line"
+            );
+            // B's second at A's line is the one it had there before the snap.
+            let at_line = start - (lead - line) / crate::flow::window_bar(1.0, rate);
+            assert!((at_line - (40.51 + early)).abs() < 1e-9);
         }
     }
 
