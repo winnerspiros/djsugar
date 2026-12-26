@@ -1,11 +1,6 @@
-//! Where a song may come in and how long it plays before it goes, as real DJs do it.
-//!
-//! The shares are measured on Raveform's 22,818 confident transitions of real DJ mixes (a song chained in
-//! as B, then out as A in the same mix: 11,214 of them), as shares of how far into the song A went out:
-//! B came in a median 10% in, 90% by 22%, 95% by 27%, 99% by 35%; between coming in and going out a song
-//! played 90% of that span at the median, 73% at the 5th percentile and 65% at the 1st. Radio, wedding and
-//! Greek nights play pop and laiko near whole (intro or first verse in, out after the last chorus), so the
-//! shares are kept as they are and not loosened for shorter songs.
+//! Where a song may come in and how long it plays, as real DJs do it: from Raveform's 22,818 transitions of
+//! real mixes, B came in a median 10% into A (90% by 22%, 99% by 35%) and a song played 90% of its span (5th
+//! percentile 73%, 1st 65%). Radio, wedding and Greek nights play pop and laiko near whole, so these hold.
 
 use super::Aura;
 
