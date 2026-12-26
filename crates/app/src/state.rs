@@ -3549,7 +3549,7 @@ impl State {
         if self.flow_on()
             && let Some((.., p)) = self.flow_plan.filter(|&(x, y, _)| (x, y) == pair)
         {
-            return Some((p.out_at * rate, p.bars * beat * 4.0));
+            return Some((p.out_at * rate, p.bars * beat * p.meter[0]));
         }
         let (length, style) = (self.settings.get(Opt::MixLength), self.settings.get(Opt::MixStyle));
         if length == crate::automix::PHRASES && style != crate::automix::CUT && l.grid.is_some() {
