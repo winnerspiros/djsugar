@@ -1,6 +1,9 @@
-//! Flow's offline simulator: two songs and a lane program rendered through the real engine, no sound device,
-//! faster than real time: `cargo run --release -p djsugar-engine --example flow_sim -- render --a A.flac --b B.flac
-//! --cp cp.json --out mix.wav` (`.opus` for Ogg Opus), or `--plan` with Flow's own logged lines. See [`USAGE`].
+//! Flow's offline simulator on the real engine, no sound device, faster than real time: `render` plays two songs
+//! and a lane program (`cargo run --release -p djsugar-engine --example flow_sim -- render ...`), `score` rebuilds
+//! a decoded set and `compare` measures a rebuild against the real mix. See [`USAGE`].
+
+mod compare;
+mod score;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,6 +20,12 @@ use djsugar_engine::{loader, Source, Track};
 const USAGE: &str = r#"usage: flow_sim render --a A --b B (--cp program.json | --plan lines [--line N] [--lead S]
   [--tail S]) --out mix.wav|mix.opus
        flow_sim batch --a A --b B --jobs jobs.txt
+       flow_sim score --score score.json --out mix.wav [--stems DIR]
+       flow_sim compare --real A --rebuilt B [--json report.json]
+score: a decoded set score (flow-train/data/recreate/SCHEMA.md), every layer on a deck of its own; --stems also
+  writes the sum of the layers of each stem (vocals.wav, ...) and mix.wav there.
+compare: A and B are WAVs, or folders whose same-named WAVs are compared (a stem each); prints the mean dB
+  difference per band over three spectral resolutions, and per 10 s of the mix with --json.
 batch: both songs analysed once, then each `program.json out.wav|out.opus` line of jobs.txt rendered in turn
   (one failing line is reported and skipped; the exit code says whether any failed).
 --plan: a flow_lanes.tsv or flow journal file; line N of its plans (default the last) played from `lead` s of A
@@ -313,21 +322,47 @@ fn render(p: &Program, a: Arc<Track>, b: Arc<Track>) -> Result<Vec<f32>, String>
     Ok(out)
 }
 
+/// A 16-bit stereo WAV written as the audio arrives; its lengths are filled in by [`Wav::finish`].
+struct Wav {
+    w: std::io::BufWriter<std::fs::File>,
+    samples: u32,
+}
+
+impl Wav {
+    fn create(path: &Path, rate: u32) -> std::io::Result<Wav> {
+        let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
+        w.write_all(b"RIFF\0\0\0\0WAVEfmt ")?;
+        for v in [16u32.to_le_bytes(), [1, 0, 2, 0], rate.to_le_bytes(), (rate * 4).to_le_bytes(), [4, 0, 16, 0]] {
+            w.write_all(&v)?;
+        }
+        w.write_all(b"data\0\0\0\0")?;
+        Ok(Wav { w, samples: 0 })
+    }
+
+    /// Adds interleaved stereo samples.
+    fn push(&mut self, x: &[f32]) -> std::io::Result<()> {
+        for s in x {
+            self.w.write_all(&((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes())?;
+        }
+        self.samples += x.len() as u32;
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let data = self.samples * 2;
+        self.w.seek(SeekFrom::Start(4))?;
+        self.w.write_all(&(36 + data).to_le_bytes())?;
+        self.w.seek(SeekFrom::Start(40))?;
+        self.w.write_all(&data.to_le_bytes())?;
+        self.w.flush()
+    }
+}
+
 fn write_wav(path: &Path, rate: u32, x: &[f32]) -> std::io::Result<()> {
-    let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let data = (x.len() * 2) as u32;
-    w.write_all(b"RIFF")?;
-    w.write_all(&(36 + data).to_le_bytes())?;
-    w.write_all(b"WAVEfmt ")?;
-    for v in [16u32.to_le_bytes(), [1, 0, 2, 0], rate.to_le_bytes(), (rate * 4).to_le_bytes(), [4, 0, 16, 0]] {
-        w.write_all(&v)?;
-    }
-    w.write_all(b"data")?;
-    w.write_all(&data.to_le_bytes())?;
-    for s in x {
-        w.write_all(&((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes())?;
-    }
-    w.flush()
+    let mut w = Wav::create(path, rate)?;
+    w.push(x)?;
+    w.finish()
 }
 
 fn write_opus(path: &Path, rate: u32, x: &[f32]) -> std::io::Result<()> {
@@ -379,8 +414,115 @@ fn batch(ta: &Arc<Track>, tb: &Arc<Track>, jobs: &str) -> usize {
     failed
 }
 
+/// Renders a score to `out`, and with `stems` each stem's layers summed into a file of its own there.
+fn rebuild(json: &Path, out: &Path, stems: Option<&Path>) -> Result<(), String> {
+    let text = std::fs::read_to_string(json).map_err(|e| format!("{}: {e}", json.display()))?;
+    let s = score::parse(&text, json.parent().unwrap_or(Path::new(".")))?;
+    let tracks = s.layers.iter().map(|l| song(&l.file)).collect::<Result<Vec<_>, _>>()?;
+    fn io(p: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+        move |e| format!("{}: {e}", p.display())
+    }
+    let mut mix = Wav::create(out, s.rate).map_err(io(out))?;
+    let mut parts = Vec::new();
+    if let Some(dir) = stems {
+        std::fs::create_dir_all(dir).map_err(io(dir))?;
+        for (k, name) in score::STEMS.iter().enumerate().filter(|(k, _)| s.layers.iter().any(|l| l.stem == *k)) {
+            let p = dir.join(format!("{name}.wav"));
+            parts.push((k, Wav::create(&p, s.rate).map_err(io(&p))?));
+        }
+        let p = dir.join("mix.wav");
+        parts.push((usize::MAX, Wav::create(&p, s.rate).map_err(io(&p))?));
+    }
+    let start = Instant::now();
+    let mut sum = Vec::new();
+    score::render(&s, &tracks, |layers| {
+        let len = layers.first().map_or(0, Vec::len);
+        let add = |sum: &mut Vec<f32>, stem: Option<usize>| {
+            sum.clear();
+            sum.resize(len * 2, 0.0);
+            for (_, x) in s.layers.iter().zip(layers).filter(|(l, _)| stem.is_none_or(|k| l.stem == k)) {
+                sum.iter_mut().zip(x.as_flattened()).for_each(|(o, v)| *o += v);
+            }
+        };
+        for (k, w) in &mut parts {
+            add(&mut sum, (*k != usize::MAX).then_some(*k));
+            w.push(&sum).map_err(|e| e.to_string())?;
+        }
+        add(&mut sum, None);
+        mix.push(&sum).map_err(|e| e.to_string())
+    })?;
+    for (_, w) in parts {
+        w.finish().map_err(|e| e.to_string())?;
+    }
+    mix.finish().map_err(io(out))?;
+    let took = start.elapsed().as_secs_f64();
+    eprintln!("{} layers, {:.1} s of mix in {took:.1} s -> {}", s.layers.len(), s.seconds, out.display());
+    Ok(())
+}
+
+/// A file's audio as mono and its rate.
+fn heard(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    let a = djsugar_engine::decode::decode(path)?;
+    let frames: Vec<[f32; 2]> = (0..a.len()).map(|i| a.frame(i)).collect();
+    Ok((compare::mono(&frames), a.sample_rate))
+}
+
+/// The pairs of files to compare: the two given, or each WAV in `real`'s folder with its namesake in `rebuilt`'s.
+fn pairs(real: &Path, rebuilt: &Path) -> Result<Vec<(String, PathBuf, PathBuf)>, String> {
+    if !real.is_dir() {
+        return Ok(vec![("mix".into(), real.into(), rebuilt.into())]);
+    }
+    let mut found: Vec<_> = std::fs::read_dir(real)
+        .map_err(|e| format!("{}: {e}", real.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "wav"))
+        .filter_map(|p| {
+            let twin = rebuilt.join(p.file_name()?);
+            let name = p.file_stem()?.to_string_lossy().into_owned();
+            twin.exists().then_some((name, p, twin))
+        })
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+/// Prints each pair's distance; with `json`, writes them there with the per-window figures.
+fn measure(real: &Path, rebuilt: &Path, json: Option<&Path>) -> Result<(), String> {
+    let mut report = serde_json::Map::new();
+    let names: Vec<&str> = compare::BANDS.iter().map(|b| b.0).collect();
+    eprintln!("{:<8} {:>6} {}", "stem", "all dB", names.iter().map(|n| format!("{n:>6}")).collect::<String>());
+    for (name, a, b) in pairs(real, rebuilt)? {
+        let ((x, ra), (y, rb)) = (heard(&a)?, heard(&b)?);
+        if ra != rb {
+            return Err(format!("{} is at {ra} Hz and {} at {rb} Hz", a.display(), b.display()));
+        }
+        let d = compare::distance(&x, &y, ra);
+        eprintln!("{name:<8} {:>6.2} {}", d.all, d.bands.iter().map(|v| format!("{v:>6.2}")).collect::<String>());
+        let bands: serde_json::Map<_, _> = names.iter().zip(d.bands).map(|(n, v)| ((*n).into(), v.into())).collect();
+        report.insert(name, serde_json::json!({ "all": d.all, "bands": bands, "windows": d.windows }));
+    }
+    if let Some(p) = json {
+        let text = serde_json::json!({ "window_seconds": compare::WINDOW, "stems": report }).to_string();
+        std::fs::write(p, text).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let done = |r: Result<(), String>| {
+        if let Err(e) = r {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    let first = args.first().map(String::as_str);
+    if let (Some("score"), Some(json), Some(out)) = (first, arg(&args, "--score"), arg(&args, "--out")) {
+        return done(rebuild(&json, &out, arg(&args, "--stems").as_deref()));
+    }
+    if let (Some("compare"), Some(real), Some(b)) = (first, arg(&args, "--real"), arg(&args, "--rebuilt")) {
+        return done(measure(&real, &b, arg(&args, "--json").as_deref()));
+    }
     if args.first().map(String::as_str) == Some("batch") {
         let (Some(a), Some(b), Some(jobs)) = (arg(&args, "--a"), arg(&args, "--b"), arg(&args, "--jobs")) else {
             eprintln!("{USAGE}");
