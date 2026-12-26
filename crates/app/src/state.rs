@@ -4485,6 +4485,9 @@ struct HeardOf {
     structure: bool,
     downs: usize,
     stems: bool,
+    /// The grid's fit in twentieths and the genre: a plan made on a 0.03 grid is made again once it is heard.
+    fit: i32,
+    genre: bool,
 }
 
 fn heard_of(h: &HeardOf) -> u64 {
@@ -4660,6 +4663,10 @@ impl State {
             structure: l.structure.is_some(),
             downs: self.decks[d].downs.len(),
             stems: self.telemetry.decks[d].stems > 0,
+            fit: if self.decks[d].grid_fit.is_finite() { (self.decks[d].grid_fit * 20.0).round() as i32 } else { -1 },
+            genre: crate::flow::perceive::profile(self, &entry_key(&l.entry))
+                .and_then(|p| p.tags().first())
+                .is_some_and(|t| t.confidence >= 0.3),
         })
     }
 

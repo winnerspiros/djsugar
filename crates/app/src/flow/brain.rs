@@ -738,9 +738,10 @@ fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
 }
 
 /// Whether the two can be heard on one beat: tempos within the beat-mix gap and one even meter. Odd meters
-/// (9/8 zeibekiko, 7/8 syrtos) are never beatmatched and their BPM is unsure (DATASETS_GREEK.md).
+/// (9/8 zeibekiko, 7/8 syrtos) are never beatmatched and their BPM is unsure (DATASETS_GREEK.md). The genres'
+/// set habit (a cut between waves) is no veto: it echoed out pairs 1% apart on good grids.
 pub fn together(a: &Aura, b: &Aura) -> bool {
-    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter && !whole(a) && !whole(b) && blended(a, b)
+    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter && !whole(a) && !whole(b)
 }
 
 /// Whether the Greek set prior crosses these genres by a blend (trap to drill, not trap to pop); unknown: yes.
@@ -1074,6 +1075,11 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             {
                 lens.retain(|&l| (lo..=hi).contains(&l));
                 lens.push(hi.max(1.0));
+            }
+            // Genres a set crosses by a cut or an echo blend short when their tempos meet.
+            if kind.blend() && !blended(a, b) {
+                lens.retain(|&l| l <= 8.0);
+                lens.push(8.0);
             }
             if downbeat.is_some() {
                 lens.retain(|&l| l <= 8.0);
@@ -2163,7 +2169,7 @@ mod tests {
             }
         }
         let pop = Aura { genre: Some("pop".into()), ..song(trap, 141.0) };
-        assert!(together(&song(trap, 140.0), &song(trap, 141.0)) && !together(&song(trap, 140.0), &pop));
+        assert!(together(&song(trap, 140.0), &song(trap, 141.0)) && together(&song(trap, 140.0), &pop));
         let (a, b) = (song(trap, 140.0), song(trap, 141.0));
         for s in 1..6 {
             let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
