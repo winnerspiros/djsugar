@@ -40,6 +40,16 @@ fn spread(xs: impl Iterator<Item = f32> + Clone) -> (f32, f32) {
     (mean, (xs.map(|x| (x - mean).powi(2)).sum::<f32>() / n).sqrt())
 }
 
+/// How a beat grid's tempo stands against the catalogue's (TIDAL, Deezer): `Some(1.0)` agreeing within 4%,
+/// `Some(2.0)` or `Some(0.5)` with the grid at double or half time, None where either is unknown or they differ
+/// otherwise (a remix or live take the catalogue says nothing of).
+pub fn octave_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
+    if grid_bpm <= 0.0 || catalogue_bpm <= 0.0 {
+        return None;
+    }
+    [1.0, 2.0, 0.5].into_iter().find(|k| ((grid_bpm / (catalogue_bpm * k)) - 1.0).abs() <= 0.04)
+}
+
 /// The features of a song from its aura.
 pub fn features(a: &Aura) -> Features {
     let energy: Vec<f32> =
@@ -133,6 +143,9 @@ impl Profile {
             if m.bpm > 0.0 || !m.key.is_empty() {
                 s += &format!(", catalogue {:.1} bpm {}", m.bpm, m.key);
             }
+            if let Some(k) = octave_against(f.bpm, m.bpm).filter(|&k| k != 1.0) {
+                s += &format!(", the grid at {k}x the catalogue's tempo");
+            }
         }
         for t in self.tags().iter().take(4) {
             let from: Vec<&str> = t.sources.iter().map(|s| s.name()).collect();
@@ -170,15 +183,21 @@ pub fn profile<'a>(s: &'a crate::state::State, song: &str) -> Option<&'a Profile
 }
 
 impl Profiles {
-    /// Starts on a song once: its features now, the catalogues and the embedding on the worker.
-    pub fn ask(&mut self, key: &str, ask: meta::Ask, path: Option<&Path>, aura: &Aura) {
+    /// Starts on a song: its features read again from `aura` each time (they grow as its analysis comes in: the
+    /// waveform as it decodes, then its grid, phrases, beats and stems), the catalogues and the embedding asked
+    /// for once, on the worker. True when the features changed.
+    pub fn ask(&mut self, key: &str, ask: meta::Ask, path: Option<&Path>, aura: &Aura) -> bool {
         self.take();
-        if self.known.contains_key(key) {
-            return;
+        let now = features(aura);
+        if let Some(p) = self.known.get_mut(key) {
+            let changed = p.features != now;
+            p.features = now;
+            return changed;
         }
-        self.known.insert(key.to_owned(), Profile { features: features(aura), ..Profile::default() });
+        self.known.insert(key.to_owned(), Profile { features: now, ..Profile::default() });
         let (jobs, _) = self.worker.get_or_insert_with(start);
         let _ = jobs.send(Job { key: key.to_owned(), ask, path: path.map(Path::to_path_buf) });
+        true
     }
 
     /// Files what the worker found.
@@ -350,5 +369,66 @@ mod tests {
         assert_eq!(mono(&[[1.0, 0.0]; 96], 96_000, 48_000).len(), 48);
         let u = unit(vec![3.0, 4.0]);
         assert!((u[0] - 0.6).abs() < 1e-6);
+    }
+
+    fn aura_of(detail: &[[u8; 4]], grid: Option<sugar_analysis::Grid>) -> Aura {
+        super::super::aura(&super::super::Facts {
+            detail,
+            per: 256,
+            grid,
+            rate: 48_000,
+            frames: detail.len() * 256,
+            key: None,
+            phrases: &[],
+            lufs: None,
+            genre: None,
+            stems: false,
+            vocals: None,
+            vocal_rate: 0.0,
+            downbeats: &[],
+        })
+    }
+
+    /// A minute of sound, louder in its second half, as a deck's waveform draws it.
+    fn minute() -> Vec<[u8; 4]> {
+        (0..48_000 * 60 / 256)
+            .map(|i| if i < 48_000 * 30 / 256 { [60, 30, 30, 20] } else { [200, 90, 80, 60] })
+            .collect()
+    }
+
+    #[test]
+    fn a_profile_has_its_shape_from_the_waveform_alone() {
+        // Decoded, no beats, key or stems yet: the energy curve and tone are already there.
+        let f = features(&aura_of(&minute(), None));
+        assert!(f.energy.len() >= 3, "{} phrases", f.energy.len());
+        assert!(f.dynamics > 0.1 && f.energy_mean > 0.2, "{f:?}");
+        assert!(f.bass.0 > 0.0 && f.bright.0 > 0.0);
+        assert_eq!(f.grid, 0.0);
+    }
+
+    #[test]
+    fn a_profile_is_read_again_as_the_analysis_comes_in() {
+        let mut p = Profiles::default();
+        // Known already, so the worker is not asked again.
+        p.known.insert("song".into(), Profile { features: features(&aura_of(&[], None)), ..Profile::default() });
+        assert!(p.known["song"].features.energy.is_empty());
+        let ask = || meta::Ask { artist: String::new(), title: String::new(), seconds: 60.0, isrc: String::new() };
+        assert!(p.ask("song", ask(), None, &aura_of(&minute(), None)));
+        assert!(!p.known["song"].features.energy.is_empty());
+        let grid = Some(sugar_analysis::Grid { bpm: 124.0, first_beat: 0.0 });
+        assert!(p.ask("song", ask(), None, &aura_of(&minute(), grid)));
+        assert_eq!(p.known["song"].features.bpm, 124.0);
+        // Nothing new: unchanged.
+        assert!(!p.ask("song", ask(), None, &aura_of(&minute(), grid)));
+        assert!(p.worker.is_none());
+    }
+
+    #[test]
+    fn the_catalogue_tells_a_grid_at_half_or_double_time() {
+        assert_eq!(octave_against(120.5, 120.0), Some(1.0));
+        assert_eq!(octave_against(262.0, 131.0), Some(2.0));
+        assert_eq!(octave_against(64.0, 128.0), Some(0.5));
+        assert_eq!(octave_against(104.4, 131.0), None);
+        assert_eq!(octave_against(104.4, 0.0), None);
     }
 }

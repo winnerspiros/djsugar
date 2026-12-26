@@ -88,6 +88,7 @@ impl FlowAsk {
 struct FlowAsking {
     pair: (u64, u64),
     on: [(f32, f64); 2],
+    heard: [u64; 2],
     next: usize,
     rx: std::sync::mpsc::Receiver<(crate::flow::Plan, u128)>,
     titles: (String, String),
@@ -2200,6 +2201,8 @@ pub struct State {
     flow_watch: (Option<std::time::Instant>, Vec<(String, String, f64)>),
     /// What the plan was made on: each deck's grid tempo and length in s, to plan again when they change.
     flow_planned_on: [(f32, f64); 2],
+    /// What each deck's analysis amounted to when its song was last planned on; see [`State::flow_heard_of`].
+    flow_seen: [u64; 2],
     /// When the mix under way started, so the engine's first word after it is not read as a takeover.
     flow_begun: Option<std::time::Instant>,
     flow_remix_bar: i64,
@@ -2594,6 +2597,7 @@ impl State {
             flow_asking: None,
             flow_watch: (None, Vec::new()),
             flow_planned_on: [(0.0, 0.0); 2],
+            flow_seen: [0; 2],
             flow_begun: None,
             flow_remix_bar: i64::MIN,
             flow_perform: None,
@@ -4144,6 +4148,15 @@ impl State {
         if self.decks[d].downs_guessed {
             aura.confidence *= 0.8;
         }
+        // A grid at double or half the catalogue's tempo (TIDAL, Deezer) puts its bars in the wrong places: it is
+        // trusted less, so the mix leans on what needs no beat.
+        let catalogue = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.meta.as_ref());
+        if let Some(k) = catalogue.and_then(|m| crate::flow::perceive::octave_against(aura.bpm, m.bpm))
+            && aura.grid
+            && k != 1.0
+        {
+            aura.confidence *= 0.5;
+        }
         Some(aura)
     }
 
@@ -4314,6 +4327,28 @@ impl State {
     }
 }
 
+/// What a deck's analysis holds so far, see [`State::flow_heard_of`].
+#[derive(Hash)]
+struct HeardOf {
+    load: u64,
+    quarters: usize,
+    grid: Option<(u64, u64)>,
+    key: bool,
+    lufs: bool,
+    phrases: usize,
+    structure: bool,
+    downs: usize,
+    stems: bool,
+}
+
+fn heard_of(h: &HeardOf) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    h.hash(&mut s);
+    // Never 0, which stands for an empty deck.
+    s.finish() | 1
+}
+
 /// A song as Flow hears it, from what its load worked out; `stems` when its deck has them.
 fn aura_from(l: &Loaded, downs: &[f64], stems: bool, genre: Option<String>) -> crate::flow::Aura {
     // The vocal stem's levels, kept beside the song once its vocals were separated.
@@ -4361,11 +4396,18 @@ impl State {
         let on = [live, 1 - live].map(|d| self.flow_basis(d));
         let moved =
             on.iter().zip(self.flow_planned_on).any(|(n, w)| (n.0 - w.0).abs() > 0.1 || (n.1 - w.1).abs() > 0.5);
-        if self.flow.is_none() && moved && self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
-            crate::log::note(&format!(
-                "flow: planned again, the songs changed (grid, length) {:?} -> {on:?}",
-                self.flow_planned_on
-            ));
+        // So is one made before the rest of a song's analysis came in: its waveform, phrases, key, beats or stems.
+        let heard = [live, 1 - live].map(|d| self.flow_heard_of(d));
+        let grew = heard != [self.flow_seen[live], self.flow_seen[1 - live]];
+        if self.flow.is_none() && (moved || grew) && self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
+            if moved {
+                crate::log::note(&format!(
+                    "flow: planned again, the songs changed (grid, length) {:?} -> {on:?}",
+                    self.flow_planned_on
+                ));
+            } else {
+                crate::log::note("flow: planned again, more of the songs' analysis came in");
+            }
             self.flow_plan = None;
         }
         if !self.flow_on() || self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
@@ -4379,7 +4421,7 @@ impl State {
             return;
         }
         // The same pair is planned once; only a new song on either deck asks again.
-        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair && k.on == on) {
+        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair && k.on == on && k.heard == heard) {
             return;
         }
         let (Some(a), Some(b)) = (self.aura_of(live), self.aura_of(1 - live)) else {
@@ -4390,6 +4432,7 @@ impl State {
         let (ta, tb) = (title(live), title(1 - live));
         self.perceive(live, &a);
         self.perceive(1 - live, &b);
+        (self.flow_seen[live], self.flow_seen[1 - live]) = (heard[0], heard[1]);
         self.flow_lyric_index(live);
         self.flow_lyric_index(1 - live);
         self.flow_keep_heard(live);
@@ -4407,7 +4450,7 @@ impl State {
             return;
         }
         let (bpm, lufs) = ((a.bpm, b.bpm), (a.lufs, b.lufs));
-        self.flow_asking = Some(FlowAsking { pair, on, next: 1 - live, rx, titles: (ta, tb), bpm, lufs });
+        self.flow_asking = Some(FlowAsking { pair, on, heard, next: 1 - live, rx, titles: (ta, tb), bpm, lufs });
     }
 
     /// Takes in the plan the worker made, if it is back and still for the songs on the decks (`pair`).
@@ -4439,6 +4482,25 @@ impl State {
         }
         self.flow_planned_on = k.on;
         self.flow_plan = Some((pair.0, pair.1, p));
+    }
+
+    /// What deck `d`'s analysis amounts to so far, as one number that changes when Flow would hear the song
+    /// differently: the waveform decoded by quarters, the grid, key, loudness, phrases, sections, downbeats and
+    /// stems. 0 for an empty deck.
+    fn flow_heard_of(&self, d: usize) -> u64 {
+        let Some(l) = self.decks[d].loaded.as_ref() else { return 0 };
+        let want = (l.frames / DETAIL_FRAMES).max(1);
+        heard_of(&HeardOf {
+            load: self.decks[d].load_number,
+            quarters: (l.detail.len() * 4 / want).min(4),
+            grid: l.grid.map(|g| (g.bpm.to_bits(), g.first_beat.to_bits())),
+            key: l.key.is_some(),
+            lufs: l.level.is_some(),
+            phrases: l.phrases.len(),
+            structure: l.structure.is_some(),
+            downs: self.decks[d].downs.len(),
+            stems: self.telemetry.decks[d].stems > 0,
+        })
     }
 
     /// The grid's tempo (0 with no grid heard) and length in s of the song on deck `d`, as plans are made on.
