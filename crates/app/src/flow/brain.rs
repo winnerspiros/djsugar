@@ -167,8 +167,10 @@ pub struct Brain {
     ids: u32,
     /// How many layers programs carry, learned; and each recent decision's and the pending one's count.
     counts: compose::Counts,
-    layered: Vec<(u32, usize)>,
-    pending_layers: Option<usize>,
+    layered: Vec<(u32, usize, [f32; 2])>,
+    pending_layers: Option<(usize, [f32; 2])>,
+    /// How far bends go, learned within the safety caps: a tempo fraction and semitones, each a scale.
+    bend: [f32; 2],
 }
 
 impl Default for Brain {
@@ -183,6 +185,7 @@ impl Default for Brain {
             counts: compose::Counts::PRIOR,
             layered: Vec::new(),
             pending_layers: None,
+            bend: BEND_PRIOR,
         }
     }
 }
@@ -215,6 +218,10 @@ impl Brain {
             for line in text.lines() {
                 let mut f = line.split('\t');
                 let (Some(name), Some(m)) = (f.next(), f.next().and_then(|v| v.parse::<f32>().ok())) else { continue };
+                if let Some(k) = BEND_NAMES.iter().position(|n| *n == name).filter(|_| learned) {
+                    b.bend[k] = m.clamp(1e-3, BEND_SAFE[k]);
+                    continue;
+                }
                 if let Some(k) = name.strip_prefix(COUNT).and_then(|k| k.parse::<usize>().ok()).filter(|_| learned) {
                     if let Some(c) = b.counts.0.get_mut(k) {
                         *c = m.max(0.05);
@@ -234,6 +241,9 @@ impl Brain {
     fn save(&self) {
         let Some(dir) = crate::store::dir() else { return };
         let mut text: String = (0..NF).map(|i| format!("{}\t{}\t{}\n", NAMES[i], self.mean[i], self.prec[i])).collect();
+        for (n, v) in BEND_NAMES.iter().zip(self.bend) {
+            text.push_str(&format!("{n}\t{v}\n"));
+        }
         for (k, c) in self.counts.0.iter().enumerate() {
             text.push_str(&format!("{COUNT}{k}\t{c}\n"));
         }
@@ -254,8 +264,15 @@ impl Brain {
 
     /// Learns from a reward in -1 to 1 on a decision's features.
     fn update(&mut self, x: &Features, reward: f32) {
-        if let Some(n) = self.pending_layers.take() {
+        if let Some((n, used)) = self.pending_layers.take() {
             self.counts.learn(n, reward > 0.0);
+            // A bend that went well pulls its scale towards how far it went; one that went badly pulls it in.
+            for k in 0..2 {
+                if used[k] > 0.0 {
+                    let to = if reward > 0.0 { used[k] } else { used[k] * 0.5 };
+                    self.bend[k] = (self.bend[k] + 0.2 * (to - self.bend[k])).clamp(1e-3, BEND_SAFE[k]);
+                }
+            }
         }
         let pred: f32 = self.mean.iter().zip(x).map(|(w, v)| w * v).sum::<f32>().tanh();
         let err = reward - pred;
@@ -431,7 +448,7 @@ pub fn begun(id: u32) {
     }
     if let Some(&(_, k, x)) = b.made.iter().find(|(i, _, _)| *i == id) {
         b.pending = Some((id, x, None));
-        b.pending_layers = b.layered.iter().find(|(i, _)| *i == id).map(|&(_, n)| n);
+        b.pending_layers = b.layered.iter().find(|(i, ..)| *i == id).map(|&(_, n, u)| (n, u));
         b.recent.push(k);
         let n = b.recent.len();
         b.recent.drain(..n.saturating_sub(8));
@@ -506,7 +523,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     br.ids = br.ids.wrapping_add(1);
     best.id = br.ids;
     br.made.push((best.id, best.kind, x));
-    br.layered.push((best.id, best.layers.iter().flatten().count()));
+    br.layered.push((best.id, best.layers.iter().flatten().count(), bend_used(&best)));
     let n = br.layered.len();
     br.layered.drain(..n.saturating_sub(16));
     super::lanes::keep(&best);
@@ -871,6 +888,19 @@ fn lyric_plan(a: &Aura, b: &Aura, l: &Action, seed: &mut u64) -> Option<Plan> {
     Some(p)
 }
 
+/// Bend scales' names, starting values and safety caps (tempo fraction, semitones).
+const BEND_NAMES: [&str; 2] = ["bend_rate_scale", "bend_shift_scale"];
+const BEND_PRIOR: [f32; 2] = [0.02, 1.0];
+const BEND_SAFE: [f32; 2] = [compose::BEND_CAP, compose::SHIFT_CAP as f32];
+
+/// How far the program's bends went, the largest of each.
+fn bend_used(p: &Plan) -> [f32; 2] {
+    p.layers.iter().flatten().fold([0.0f32; 2], |u, l| match l.mv {
+        Move::Bend { rate, shift, .. } => [u[0].max(rate.abs()), u[1].max(f32::from(shift.unsigned_abs()))],
+        _ => u,
+    })
+}
+
 /// The prefix of the layer counts' lines in the learned file.
 const COUNT: &str = "layers_";
 
@@ -1187,7 +1217,7 @@ fn compose_top(
             beams.push((s - linear(p), *p));
         }
     }
-    let menu = Menu::of((a, b), ctx, pair, false);
+    let menu = Menu::of((a, b), ctx, pair, (false, br.bend));
     let found = compose::search(&beams, &br.counts, |p, s| propose(&menu, p, s), linear, Budget::adaptive(), seed);
     for (s, p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
         if safe(a, b, &p) {
@@ -1206,12 +1236,21 @@ struct Menu<'a> {
     parts: &'a [pads::Candidate],
     samples: bool,
     remix: bool,
+    /// The bend scales learned, and the playing song's confirmed words (start, end, of a hook).
+    bend: [f32; 2],
+    words: Vec<(f64, f64, bool)>,
 }
 
 impl<'a> Menu<'a> {
-    fn of((a, b): (&'a Aura, &'a Aura), ctx: &'a Ctx, pair: &'a Pair, remix: bool) -> Self {
+    fn of((a, b): (&'a Aura, &'a Aura), ctx: &'a Ctx, pair: &'a Pair, (remix, bend): (bool, [f32; 2])) -> Self {
         let samples = super::capture::kept().lock().is_ok_and(|k| !k.bank.items.is_empty());
-        Self { a, b, lyric: ctx.lyric, parts: &pair.parts, samples, remix }
+        let lines = ctx.known.lyrics[0].into_iter().flat_map(|i| &i.lines);
+        let words = lines
+            .flat_map(|l| l.words.iter().map(move |w| (w, l.role == super::lyrics::Role::Hook)))
+            .filter(|(w, _)| w.conf >= 0.5 && w.t1 > w.t0)
+            .map(|(w, hook)| (w.t0, w.t1, hook))
+            .collect();
+        Self { a, b, lyric: ctx.lyric, parts: &pair.parts, samples, remix, bend, words }
     }
 }
 
@@ -1272,8 +1311,11 @@ fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
         r if r < 0.91 && !m.remix => {
             let at = bar_in(p, seed);
             let bars = (2.0 + (next(seed) * 6.0).floor() as f64).min(p.bars - at).max(1.0);
-            let rate = (next(seed) * 2.0 - 1.0) * compose::BEND_MOST;
-            let shift = if side == 1 && next(seed) < 0.3 { if next(seed) < 0.5 { -1 } else { 1 } } else { 0 };
+            // Near normal around the learned scales, cut at the safety caps.
+            let z = |seed: &mut u64| (0..4).map(|_| next(seed)).sum::<f32>() - 2.0;
+            let rate = (z(seed) * m.bend[0]).clamp(-compose::BEND_CAP, compose::BEND_CAP);
+            let cap = f32::from(compose::SHIFT_CAP);
+            let shift = if side == 1 { (z(seed) * m.bend[1]).round().clamp(-cap, cap) as i8 } else { 0 };
             layer(side, Move::Bend { at, bars, rate, shift })
         }
         r if r < 0.94 && !m.remix => {
@@ -1291,7 +1333,9 @@ fn lyric_layer(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
     let a = m.a;
     let inside: Vec<&Action> =
         m.lyric.iter().filter(|l| l.a_from >= p.out_at && l.a_from < p.out_at + p.bars * a.bar).collect();
-    let l = inside.get(((next(seed) * inside.len() as f32) as usize).min(inside.len().max(1) - 1))?;
+    let Some(l) = inside.get(((next(seed) * inside.len() as f32) as usize).min(inside.len().max(1) - 1)) else {
+        return if m.remix { own_words(m, p, seed) } else { None };
+    };
     let at = ((l.a_from - p.out_at) / a.bar).floor();
     let words = |side: u8, mv: Move| Some(Layer { side, mv, words: true });
     match l.kind {
@@ -1305,7 +1349,7 @@ fn lyric_layer(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
             let from = ScratchFrom::Word(l.a_from, l.a_from + l.word_beats.unwrap_or(1.0) * a.bar / 4.0);
             words(0, Move::Act(at, Act::Scratch(Scratch { tech: tech as u8, from, beats })))
         }
-        _ if m.remix => None,
+        _ if m.remix => own_words(m, p, seed),
         ActionKind::AcapellaTease | ActionKind::DoubleVocal if p.stems => {
             let q = fx::sample_pattern(p.bars, true, &[], seed);
             words(1, Move::Pattern(fx::Pattern { target: Target::Stem(3), at, ..q }))
@@ -1315,6 +1359,29 @@ fn lyric_layer(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
             words(0, Move::Pattern(fx::Pattern { target: Target::Fader, at, ..q }))
         }
     }
+}
+
+/// A move on the playing song's own words inside the window: an echo thrown on a word, or a hook's word looped
+/// (its voice alone where there are stems).
+fn own_words(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
+    let a = m.a;
+    let end = p.out_at + p.bars * a.bar;
+    let inside: Vec<_> = m.words.iter().filter(|w| w.0 >= p.out_at && w.1 < end).collect();
+    let &&(t0, t1, hook) = inside.get(((next(seed) * inside.len() as f32) as usize).min(inside.len().max(1) - 1))?;
+    let at = ((t0 - p.out_at) / a.bar).floor();
+    let words = |mv: Move| Some(Layer { side: 0, mv, words: true });
+    if hook && next(seed) < 0.6 {
+        // The loop's size: the word's length in beats, to a power of two.
+        let beats = ((t1 - t0) / a.bar * 4.0).max(0.125);
+        let size = 2f64.powf(beats.log2().round()).clamp(0.125, 4.0);
+        let l = loop_layer(a, a, p, seed);
+        let stem = if p.stems { Some(3) } else { l.stem };
+        let mv =
+            fx::LoopMove { next: false, at, beats: 4.0, from: size, via: size, to: size, stem, sample: false, ..l };
+        return words(Move::Loop(mv));
+    }
+    let f = (0..8).map(|_| fx::sample_fx(p.kind, p.bars, seed)).find(|f| f.info().family == Family::Delay)?;
+    words(Move::Fx(fx::FxMove { at, beats: 4.0, next: false, ..f }))
 }
 
 /// A short program over the song playing on its own, from `at` seconds (a downbeat): no base mix, only
@@ -1363,7 +1430,7 @@ pub fn remix(a: &Aura, at: f64, known: &Known, seed: u64) -> Option<Plan> {
         let fx: f32 = w[BASE..BASE + FX_NF].iter().zip(&own).map(|(w, v)| w * v).sum();
         fx + w[BASE + FX_NF..BASE + FX_NF + IX_NF].iter().zip(&ix).map(|(w, v)| w * v).sum::<f32>()
     };
-    let menu = Menu::of((a, a), &ctx, &pair, true);
+    let menu = Menu::of((a, a), &ctx, &pair, (true, br.bend));
     let found =
         compose::search(&[(0.0, base)], &br.counts, |p, s| propose(&menu, p, s), score, Budget::adaptive(), &mut seed);
     let base_score = score(&base);

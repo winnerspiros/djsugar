@@ -5372,7 +5372,24 @@ impl State {
         if !crate::flow::remix::now(&x, &mut seed) {
             return;
         }
-        let known = crate::flow::Known::default();
+        // The song's own lyric words and pad parts, for remix layers on them.
+        let n = self.decks[d].load_number;
+        let words = self.flow_lyrics[d].as_ref().filter(|(k, _)| *k == n).map(|(_, i)| i);
+        let forms = self.decks[d].loaded.as_ref().and_then(|l| l.entry.path().and_then(|p| self.structure_of(p)));
+        let chroma: Vec<[f32; 12]> = forms
+            .as_ref()
+            .map(|f| f.chroma.iter().map(|c| c.map(|v| f32::from(v) / 255.0)).collect())
+            .unwrap_or_default();
+        let pads = crate::flow::pads::Song {
+            bpm: a.bpm,
+            first: a.first,
+            key: a.key,
+            chroma: &chroma,
+            low: &[],
+            mid: &[],
+            high: &[],
+        };
+        let known = crate::flow::Known { lyrics: [words, None], pads: Some(pads), ..Default::default() };
         let Some(mut p) = crate::flow::remix_program(&a, at, &known, seed) else {
             crate::flow::remix::judge(false);
             return;
@@ -9136,6 +9153,8 @@ impl State {
     }
 
     fn press(&mut self, t: Target, x: f32, y: f32) {
+        // Any gesture on the app's own controls counts as the listener's hands for Flow's remix moments.
+        self.flow_touch = Some(crate::clock::now());
         if self.float_press(t) {
             return;
         }
@@ -10974,6 +10993,7 @@ impl State {
     }
 
     fn drag(&mut self, t: Target, x: f32, y: f32, delta: (f32, f32)) {
+        self.flow_touch = Some(crate::clock::now());
         if let Target::Prepare(t) = t {
             // Two fingers on the mix timeline zoom it by the gap between them.
             let held: Vec<(f32, f32)> =

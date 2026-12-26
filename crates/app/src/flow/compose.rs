@@ -58,9 +58,10 @@ pub struct Layer {
     pub words: bool,
 }
 
-/// The most a layer bends tempo, as a fraction, and moves the key, in semitones.
-pub const BEND_MOST: f32 = 0.04;
-pub const SHIFT_MOST: i8 = 2;
+/// The safety cap on a layer's tempo bend, as a fraction, and key move, in semitones; how far within them a
+/// bend goes is learned (see the brain's bend scale).
+pub const BEND_CAP: f32 = 0.08;
+pub const SHIFT_CAP: i8 = 4;
 
 impl Layer {
     /// Its start and end in beats from the window's start.
@@ -314,7 +315,7 @@ pub fn fits(p: &Plan) -> bool {
             Move::Fx(m) => m.next == (l.side == 1),
             Move::Loop(m) => m.next == (l.side == 1),
             Move::Bend { rate, shift, .. } => {
-                rate.abs() <= BEND_MOST && shift.abs() <= SHIFT_MOST && (shift == 0 || l.side == 1)
+                rate.abs() <= BEND_CAP && shift.abs() <= SHIFT_CAP && (shift == 0 || l.side == 1)
             }
             Move::Sample { bars, .. } | Move::Pad { bars, .. } => bars > 0.0,
             Move::Act(..) | Move::Station(_) => true,
