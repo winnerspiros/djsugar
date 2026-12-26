@@ -22,7 +22,7 @@ pub struct Ctx<'a> {
     pub known: &'a Known<'a>,
 }
 
-const NF: usize = 31;
+const NF: usize = 36;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
     "bias",
@@ -56,11 +56,16 @@ const NAMES: [&str; NF] = [
     "echo_ring",
     "echo_tail",
     "echo_time",
+    "hype_tease",
+    "vocal_out",
+    "rewind",
+    "double_drop",
+    "hype_spacing",
 ];
 /// Starting weights: the research's priors (cookbook, genres, heard sets), not rules; learning moves them.
 const PRIOR: [f32; NF] = [
     0.0, 0.6, -3.0, -1.2, -1.5, -0.6, 0.6, 0.5, 0.6, 1.5, -1.2, 0.5, 0.2, 0.2, -0.4, -0.2, 1.2, -0.8, 1.0, -0.8, -1.0,
-    0.6, 0.5, 0.3, 0.4, 0.1, 0.6, 0.5, 0.0, 0.0, 0.0,
+    0.6, 0.5, 0.3, 0.4, 0.1, 0.6, 0.5, 0.0, 0.0, 0.0, 0.4, 0.5, -0.2, 0.3, -0.8,
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
@@ -389,6 +394,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     let Some(&(_, mut best, x)) = scored.first() else { return shape(a, b, Kind::Fade, &mut seed) };
+    if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
+        super::audience::hyped();
+    }
     br.ids = br.ids.wrapping_add(1);
     best.id = br.ids;
     br.made.push((best.id, best.kind, x));
@@ -493,6 +501,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     for l in ctx.lyric {
         out.extend(lyric_plan(a, b, l, seed).map(|p| (p, l.conf)));
     }
+    out.extend(hype_moves(a, b, ctx, seed).into_iter().map(|p| (p, 0.0)));
     // A few cuts each tried with a scratch on the way out.
     let cuts: Vec<Plan> = out
         .iter()
@@ -615,6 +624,85 @@ fn lyric_plan(a: &Aura, b: &Aura, l: &Action, seed: &mut u64) -> Option<Plan> {
     p.double_vocal = l.kind == ActionKind::DoubleVocal;
     fit(a, b, &mut p);
     Some(p)
+}
+
+/// Where the hype features start in [`NAMES`].
+const HYPE: usize = 31;
+
+/// Hype moves made of the families there are: B's chorus teased over A, A's chorus with its voice out for the room
+/// to sing, a pull-up (A spun back off its peak, B from its top), and both songs' drops on one downbeat.
+fn hype_moves(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<Plan> {
+    use super::structure::{Label as L, Structure};
+    let [Some(sa), Some(sb)] = ctx.known.structure else { return Vec::new() };
+    let first = |s: &Structure, l: L, after: f64| {
+        s.sections.iter().find(|x| x.label == l && s.seconds(x.from) >= after).map(|x| s.seconds(x.from))
+    };
+    let mut out = Vec::new();
+    if let Some(at) = first(sb, L::Chorus, 0.0) {
+        let mut p = shape(a, b, Kind::VocalHandoff, seed);
+        p.in_at = at;
+        p.stems = a.stems && b.stems;
+        fit(a, b, &mut p);
+        out.push(p);
+    }
+    if let Some(at) = first(sa, L::Chorus, a.length * 0.5) {
+        for kind in [Kind::DrumBridge, Kind::LoopBridge] {
+            let mut p = shape(a, b, kind, seed);
+            p.out_at = at;
+            p.stems = a.stems;
+            fit(a, b, &mut p);
+            out.push(p);
+        }
+    }
+    if let Some(peak) = sa.sections.iter().rev().find(|x| matches!(x.label, L::Drop | L::Chorus)) {
+        let mut p = shape(a, b, Kind::Spinback, seed);
+        p.out_at = (sa.seconds(peak.from + 4.min(peak.to - peak.from)) - p.bars * a.bar).max(0.0);
+        p.in_at = b.first;
+        fit(a, b, &mut p);
+        out.push(p);
+    }
+    if let (Some(da), Some(db)) = (first(sa, L::Drop, a.length * 0.4), first(sb, L::Drop, 0.0)) {
+        let mut p = shape(a, b, Kind::LongBlend, seed);
+        let bars = 16.0f64.min(db / b.bar.max(1e-3)).floor();
+        if bars >= 4.0 {
+            p.bars = bars;
+            p.out_at = da - bars * a.bar;
+            p.in_at = db - bars * b.bar;
+            tempo_and_key(a, b, &mut p, true, true);
+            fit(a, b, &mut p);
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Which hype move a plan is, read from where it sits on both songs' form, weighed by the songs and the room:
+/// a tease by how known B is, a vocal-out by how singable and known A is, a pull-up by the genre's taste for
+/// cuts and the room's response, a double drop by the set's tension; and all of them by how recent the last was.
+fn hype_of(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, cut_prior: f32) -> [f32; 5] {
+    use super::audience as au;
+    use super::structure::Label as L;
+    let [Some(sa), Some(sb)] = ctx.known.structure else { return [0.0; 5] };
+    let k = p.kind;
+    let (end, b_end) = (p.out_at + p.bars * a.bar, p.in_at + p.bars * b.bar);
+    let is = |s: &super::structure::Structure, t: f64, want: &[L]| s.at(t).is_some_and(|x| want.contains(&x.label));
+    let tease = k == Kind::VocalHandoff && is(sb, p.in_at + b.bar * 0.5, &[L::Chorus]);
+    let vocal_out =
+        matches!(k, Kind::DrumBridge | Kind::LoopBridge) && a.stems && is(sa, p.out_at + a.bar * 0.5, &[L::Chorus]);
+    let rewind = k == Kind::Spinback && is(sa, end - a.bar * 0.5, &[L::Drop, L::Chorus]) && p.in_at <= b.first + 0.1;
+    let double =
+        !k.free() && !k.cut() && is(sa, end + a.bar * 0.5, &[L::Drop]) && is(sb, b_end - b.bar * 0.5, &[L::Drop]);
+    let [ca, cb] = ctx.known.crowd;
+    let room = au::state();
+    let f = |on: bool, w: f32| if on { w.max(0.05) } else { 0.0 };
+    let any = tease || vocal_out || rewind || double;
+    [
+        f(tease, cb[au::FAMOUS]),
+        f(vocal_out, ca[au::SING] * ca[au::FAMOUS].max(ca[au::OWNER])),
+        f(rewind, cut_prior * 3.0 * room[3].max(0.0)),
+        f(double, room[1]),
+        if any { au::hype_recent() } else { 0.0 },
+    ]
 }
 
 /// The bar of a song at its `secs`.
@@ -759,6 +847,7 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
     } else {
         [0.0; 3]
     };
+    let hype = hype_of(a, b, p, ctx, cut_prior);
     [
         1.0,
         if matched { (-(g.abs() as f32) / 0.04).exp() } else { 0.0 },
@@ -797,6 +886,11 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
         echo[0],
         echo[1],
         echo[2],
+        hype[0],
+        hype[1],
+        hype[2],
+        hype[3],
+        hype[4],
     ]
 }
 

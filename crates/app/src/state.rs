@@ -2829,6 +2829,7 @@ impl State {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
+        crate::flow::audience::sense(self.settings.get(crate::settings::Opt::PartyMode) == 1);
         self.glide_gains();
         self.keep_zoom();
         laps.lap("the editor");
@@ -3787,6 +3788,7 @@ impl State {
             self.genres.iter().flat_map(|(g, ks)| ks.iter().map(move |k| (k.as_str(), g.as_str()))).collect();
         let by_title: HashMap<String, String> =
             self.entries.iter().map(|e| (crate::related::song_key(&e.title), entry_key(e))).collect();
+        let trends = crate::flow::audience::trends();
         let online: HashMap<&str, Vec<String>> = self
             .listen
             .related
@@ -3828,6 +3830,22 @@ impl State {
                     skips: u32::from(skipped(&e.artist)),
                     age: last.get(key.as_str()).map(|&at| now.saturating_sub(at) as f32 / 86_400.0),
                     related,
+                    crowd: {
+                        let meta = crate::flow::perceive::profile(self, &key).and_then(|p| p.meta.as_ref());
+                        crate::flow::audience::crowd(
+                            &trends,
+                            &crate::flow::audience::Known {
+                                key: &key,
+                                isrc: meta.map_or("", |m| m.isrc.as_str()),
+                                artist: &e.artist,
+                                title: &e.title,
+                                year: meta.map_or(0, |m| m.year),
+                                plays: self.plays.count(&key),
+                                skips: u32::from(skipped(&e.artist)),
+                                age: last.get(key.as_str()).map(|&at| now.saturating_sub(at) as f32 / 86_400.0),
+                            },
+                        )
+                    },
                     key,
                 }
             })
@@ -3850,7 +3868,12 @@ impl State {
             self.flow_reseed(playing? as usize);
         }
         let skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
+        crate::flow::audience::refresh_soon();
+        self.flow_seq.room = crate::flow::audience::state();
         let picks = crate::flow::sequence::next_songs(&mut self.flow_seq, 6, &skip);
+        if let Some(s) = picks.first().and_then(|p| self.flow_seq.pool.iter().find(|s| s.key == p.key)) {
+            crate::flow::audience::song_began(s.energy, &s.crowd);
+        }
         let ahead: Vec<String> =
             picks.iter().filter(|p| p.prefetch).map(|p| format!("{} ({:.2})", p.key, p.score)).collect();
         self.flow_ahead = picks.iter().filter(|p| p.prefetch).map(|p| p.key.clone()).collect();
@@ -4051,12 +4074,27 @@ impl State {
         self.perceive(1 - live, &b);
         self.flow_lyric_index(live);
         self.flow_lyric_index(1 - live);
+        self.flow_keep_heard(live);
+        self.flow_keep_heard(1 - live);
         let p = self.flow_choose(live, &a, &b, None, crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
         if self.telemetry.decks[1 - live].stems == 0 {
             crate::log::note(&format!("flow: {tb:?} planned before its stems are in; they are being made on its deck"));
         }
         self.flow_plan = Some((pair.0, pair.1, p));
+    }
+
+    /// Keeps how singable and how hype deck `d`'s song is, from its lyric index and form, for Flow's planner.
+    fn flow_keep_heard(&self, d: usize) {
+        let Some(l) = self.decks[d].loaded.as_ref() else { return };
+        let n = self.decks[d].load_number;
+        let len = l.frames as f64 / f64::from(l.rate.max(1));
+        let lyric = self.flow_lyrics[d].as_ref().filter(|(k, _)| *k == n);
+        let (sing, hook) = lyric.map_or((0.0, 0.0), |(_, i)| crate::flow::audience::sing_along(i, len));
+        let hype = l.structure.as_ref().map_or(0.0, crate::flow::audience::hype);
+        if sing > 0.0 || hype > 0.0 {
+            crate::flow::audience::keep_heard(&entry_key(&l.entry), crate::flow::audience::Heard { sing, hook, hype });
+        }
     }
 
     /// Builds the lyric index of deck `d`'s song once a load, from its timed lyrics; none while it has none.
@@ -4152,6 +4190,9 @@ impl State {
             sound: [spectra[0].as_deref(), spectra[1].as_deref()],
             structure: [forms[0].as_deref(), forms[1].as_deref()],
             pads,
+            crowd: [key_a.as_str(), key_b.as_str()].map(|k| {
+                self.flow_seq.pool.iter().find(|s| s.key == k).map_or([0.0; crate::flow::audience::A], |s| s.crowd)
+            }),
         };
         match at {
             Some(at) => crate::flow::quick(a, b, at, self.flow_last, seed, &known),
@@ -4171,6 +4212,7 @@ impl State {
         let at = self.telemetry.decks[live].position / rate;
         // A skip or tap soon after a mix tells the scorer it went wrong.
         crate::flow::outcome(crate::flow::Outcome::Skip);
+        crate::flow::audience::answered(-1.0);
         let p = self.flow_choose(live, &a, &b, Some(at), crate::flow::seed(&ta, &tb));
         crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
@@ -4571,6 +4613,7 @@ impl State {
         }
         if run.over(self.telemetry.decks[to].position) {
             crate::flow::outcome(crate::flow::Outcome::Through);
+            crate::flow::audience::answered(0.3);
             self.flow_restore(&run, true);
             self.flow_pads_off();
             self.flow = None;
@@ -12843,6 +12886,7 @@ impl State {
         // A heart given while Flow mixes counts for the mix too.
         if self.flow.is_some() && self.listen_liked() {
             crate::flow::outcome(crate::flow::Outcome::Like);
+            crate::flow::audience::answered(1.0);
         }
     }
 

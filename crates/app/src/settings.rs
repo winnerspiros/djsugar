@@ -78,6 +78,7 @@ pub enum Opt {
     StemsCache,
     SaveSongs,
     SaveLyrics,
+    PartyMode,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -136,7 +137,7 @@ pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 
-pub const OPTIONS: [Spec; 72] = [
+pub const OPTIONS: [Spec; 73] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -729,6 +730,14 @@ pub const OPTIONS: [Spec; 72] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::PartyMode,
+        key: "flow_party",
+        title: "Party mode",
+        detail: "Flow reads the room from how the phone moves, worked out on the phone as one number and never kept or sent, and weighs its songs and hype moves by it. Off, nothing is read.",
+        kind: Kind::Switch,
+        default: 0,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1002,6 +1011,7 @@ pub fn page(
             Row::Opt(Opt::ResetGain),
             Row::Heading("LISTEN"),
             Row::Opt(Opt::ListenMix),
+            Row::Opt(Opt::PartyMode),
             Row::Opt(Opt::ListenPause),
             Row::Opt(Opt::YieldSound),
         ],

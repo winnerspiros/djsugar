@@ -2,15 +2,19 @@
 //! ahead for a run that flows (tempo, key, an energy arc, variety). The scorer's weights start from priors and
 //! learn from what the owner lets play and what he skips.
 
+use super::audience::{self, Crowd};
 use crate::prepare::chem::{key_move, tempo};
 use djsugar_engine::key::Key;
 
 /// The features a song is placed by for taste: tempo, energy, brightness, density, singing, dynamics.
 const DIMS: usize = 6;
 /// The features of one song following another; see [`pair`].
-const F: usize = 13;
+const F: usize = 21;
 /// Starting weights, one per feature of [`pair`]: priors only, moved by feedback.
-const PRIOR: [f32; F] = [1.0, 0.8, 0.6, 0.9, 0.8, 0.7, 0.5, 0.3, -1.0, 0.4, -1.5, 0.3, -0.4];
+/// The last eight are the audience's (audience.md): trend, rising, anthem when due, known songs when the room
+/// cools, throwbacks late, sing-alongs, hype under tension, and a chance on unknown songs.
+const PRIOR: [f32; F] =
+    [1.0, 0.8, 0.6, 0.9, 0.8, 0.7, 0.5, 0.3, -1.0, 0.4, -1.5, 0.3, -0.4, 0.5, 0.4, 0.6, 0.5, 0.3, 0.3, 0.4, 0.1];
 /// Priors from DJ craft, all moved by feedback: songs per block, set length in songs, where its deep dip is.
 const BLOCK: f32 = 5.0;
 const SET: f32 = 20.0;
@@ -45,6 +49,8 @@ pub struct Song {
     pub age: Option<f32>,
     /// Keys of songs it was linked to by hand, played after, or found related to online.
     pub related: Vec<String>,
+    /// What the charts and its lyrics and form say of it, see [`audience::A`].
+    pub crowd: Crowd,
 }
 
 impl Song {
@@ -85,6 +91,8 @@ pub struct State {
     dip_at: f32,
     /// The features each pick was chosen by, for its feedback.
     chosen: Vec<(String, [f32; F])>,
+    /// The set's state as the audience reads it, set before each choice; see [`audience::state`].
+    pub room: [f32; audience::Z],
 }
 
 impl Default for State {
@@ -100,6 +108,7 @@ impl Default for State {
             block: BLOCK,
             dip_at: DIP_AT,
             chosen: Vec::new(),
+            room: [0.0; audience::Z],
         }
     }
 }
@@ -170,6 +179,7 @@ fn pair(st: &State, a: &Song, b: &Song, depth: usize, gap: Option<usize>, streak
     // The seed's pull fades the further the set goes, so its genre and mood may drift.
     let seed = st.seed.map_or(0.0, |s| (-3.0 * dist(&s, &vb)).exp() * 0.85f32.powi((st.set.len() + depth) as i32));
     let related = a.related.contains(&b.key) || b.related.contains(&a.key);
+    let (c, r) = (&b.crowd, &st.room);
     [
         tempo(a.bpm, b.bpm).0,
         key_move(a.tone, b.tone).1,
@@ -192,6 +202,15 @@ fn pair(st: &State, a: &Song, b: &Song, depth: usize, gap: Option<usize>, streak
         },
         // The biggest songs held back early in the set.
         big * (1.0 - pos / (SET * 0.4)).max(0.0),
+        c[audience::TREND] + 0.3 * c[audience::PEAK],
+        c[audience::RISING],
+        c[audience::FAMOUS] * (r[2] + depth as f32 / 6.0).min(1.0),
+        c[audience::FAMOUS] * (-r[3]).max(0.0),
+        c[audience::THROWBACK] * r[4],
+        c[audience::SING] * (0.7 + 0.3 * c[audience::HOOK]) * c[audience::KNOWN].max(c[audience::OWNER]) * r[0],
+        c[audience::HYPE] * r[1],
+        // Unknown to the owner and the charts: what the learnt weight of trying new songs applies to.
+        f32::from(u8::from(c[audience::OWNER] == 0.0 && c[audience::KNOWN] < 0.2)) * (0.5 + 0.5 * r[3].max(0.0)),
     ]
 }
 

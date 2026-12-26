@@ -1,6 +1,7 @@
 //! Flow, the player's DJ: each song's aura read from its analysis, a plan for every pair of songs, and the
 //! mixer's moves through that plan bar by bar. Pure: the state runs the plan on the decks.
 
+pub mod audience;
 pub mod feedback;
 pub mod meta;
 pub mod pads;
@@ -401,6 +402,8 @@ pub struct Known<'a> {
     pub structure: [Option<&'a structure::Structure>; 2],
     /// The first song as the pad studio's parts read it.
     pub pads: Option<pads::Song<'a>>,
+    /// Both songs' audience features.
+    pub crowd: [audience::Crowd; 2],
 }
 
 /// Up to `most` (bar, value) breakpoints of `f` from bar `from` to `to`, placed where a straight line between

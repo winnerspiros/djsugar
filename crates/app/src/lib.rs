@@ -1521,6 +1521,45 @@ pub(crate) mod android {
         });
     }
 
+    /// The device locale's country as two letters; empty where it names none.
+    pub(crate) fn locale_country() -> String {
+        use jni::objects::JString;
+        use jni::{jni_sig, jni_str};
+        let Some(app) = APP.get() else { return String::new() };
+        stage(&app, |env, _| {
+            let sig = jni_sig!("()Ljava/util/Locale;");
+            let l = env.call_static_method(jni_str!("java/util/Locale"), jni_str!("getDefault"), sig, &[])?.l()?;
+            let c = env.call_method(&l, jni_str!("getCountry"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+            env.cast_local::<JString>(c)?.try_to_string(env)
+        })
+    }
+
+    /// A country's English name from the platform's locale data, for services asked by name.
+    pub(crate) fn country_name(code: &str) -> String {
+        use jni::objects::{JString, JValue};
+        use jni::{jni_sig, jni_str};
+        let Some(app) = APP.get() else { return String::new() };
+        stage(&app, |env, _| {
+            let (none, cc, en) =
+                (env.new_string("")?, env.new_string(code.to_uppercase().as_str())?, env.new_string("en")?);
+            let sig = jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V");
+            let place =
+                env.new_object(jni_str!("java/util/Locale"), sig, &[JValue::Object(&none), JValue::Object(&cc)])?;
+            let sig = jni_sig!("(Ljava/lang/String;)Ljava/util/Locale;");
+            let english = env
+                .call_static_method(
+                    jni_str!("java/util/Locale"),
+                    jni_str!("forLanguageTag"),
+                    sig,
+                    &[JValue::Object(&en)],
+                )?
+                .l()?;
+            let sig = jni_sig!("(Ljava/util/Locale;)Ljava/lang/String;");
+            let name = env.call_method(&place, jni_str!("getDisplayCountry"), sig, &[JValue::Object(&english)])?.l()?;
+            env.cast_local::<JString>(name)?.try_to_string(env)
+        })
+    }
+
     pub(crate) fn keyboard_off(app: &AndroidApp) {
         use jni::{jni_sig, jni_str};
         stage(app, |env, activity| {
