@@ -9,6 +9,8 @@ pub const NUM_DECKS: usize = 8;
 /// The decks with an effect unit and Pad FX of their own (units 1 to 4); the others reach the Beat FX only.
 pub const FX_DECKS: usize = 4;
 pub const NUM_HOTCUES: usize = 36;
+/// The furthest a deck's key shifts either way, in semitones: an octave.
+pub const MAX_KEY_SHIFT: f64 = 12.0;
 /// A hot cue's colour until it is given one: 1 red, 2 green, 3 blue, 4 yellow, 5 celeste, 6 purple, 7 pink, 8 white,
 /// then round again.
 pub const HOTCUE_COLORS: [u32; 8] = [0xc50a08, 0x32be44, 0x0044ff, 0xf8d200, 0x42d4f4, 0xaf00cc, 0xfca6d7, 0xf2f2ff];
@@ -703,7 +705,7 @@ impl DeckControls {
             passthrough: reg.toggle(g, "passthrough"),
             live_trim: reg.create(g, "live_trim", 0.0, -12.0, 24.0, Behavior::Linear),
             live_pan: reg.create(g, "live_pan", 0.0, -1.0, 1.0, Behavior::Linear),
-            pitch: reg.create(g, "pitch", 0.0, -6.0, 6.0, Behavior::Linear),
+            pitch: reg.create(g, "pitch", 0.0, -MAX_KEY_SHIFT, MAX_KEY_SHIFT, Behavior::Linear),
             key: reg.indicator(g, "key", 24.0),
             file_key: reg.indicator(g, "file_key", 24.0),
             sync_key: reg.push(g, "sync_key"),

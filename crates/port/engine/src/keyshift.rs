@@ -519,6 +519,11 @@ mod tests {
         // Two semitones up: 494 Hz.
         let p = pitch(&play(&audio, 1.0, transpose_factor(2.0, 1.0, true), sr), sr);
         assert!((p - 494.0).abs() < 8.0, "{p}");
+        // An octave either way, as far as the key shifts.
+        let p = pitch(&play(&audio, 1.0, transpose_factor(12.0, 1.0, true), sr), sr);
+        assert!((p - 880.0).abs() < 12.0, "{p}");
+        let p = pitch(&play(&audio, 1.0, transpose_factor(-12.0, 1.0, true), sr), sr);
+        assert!((p - 220.0).abs() < 6.0, "{p}");
         // Without key lock the speed raises the pitch too.
         let p = pitch(&play(&audio, 1.08, transpose_factor(0.0, 1.08, false), sr), sr);
         assert!((p - 475.0).abs() < 8.0, "{p}");

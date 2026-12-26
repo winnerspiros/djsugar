@@ -32,7 +32,7 @@ const HEADROOM: f64 = 0.25;
 const STEP: usize = 128;
 
 /// The key shift the engine's stretcher reaches, in semitones either way.
-const PITCH_RANGE: f64 = 6.0;
+const PITCH_RANGE: f64 = djsugar_engine::MAX_KEY_SHIFT;
 
 /// A stretch of the song played from `song_t0` at `mix_t0` for `dur` mix seconds, `rate` song seconds a second.
 #[derive(Clone, Copy, Debug, PartialEq)]

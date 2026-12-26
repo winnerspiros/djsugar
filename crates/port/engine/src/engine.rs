@@ -11,7 +11,7 @@ use crate::auto_trim::AutoTrim;
 use crate::beats::GridEdit;
 use crate::controls::{
     create_global_controls, Action, DeckControls, Edge, MarkOp, MasterControls, HOTCUE_COLORS, HOTCUE_CUE, HOTCUE_LOOP,
-    SCULPT_DEFAULTS,
+    MAX_KEY_SHIFT, SCULPT_DEFAULTS,
 };
 use crate::deck_eq::DeckEq;
 use crate::dsp::{soft_clip, Enhancer, Limiter, Sculpt};
@@ -1106,7 +1106,7 @@ impl Deck {
                     }
                 }
                 Action::KeyStep(n) => {
-                    let p = (self.c.pitch.get() + n).clamp(-6.0, 6.0);
+                    let p = (self.c.pitch.get() + n).clamp(-MAX_KEY_SHIFT, MAX_KEY_SHIFT);
                     // Whole steps land on whole semitones.
                     self.c.pitch.set(if n.abs() >= 1.0 { p.round() } else { p });
                 }
