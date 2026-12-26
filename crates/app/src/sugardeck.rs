@@ -282,7 +282,9 @@ fn counter(p: &mut Painter, s: &State, r: Rect, d: usize, u: f32) -> f32 {
     let deck = &s.decks[d];
     let Some(l) = &deck.loaded else { return 0.0 };
     let at = s.telemetry.decks[d].position;
-    let Some(c) = l.grid.and_then(|g| crate::count::count(&g, l.rate, at, &l.phrases)) else { return 0.0 };
+    let Some(c) = l.grid.and_then(|g| crate::count::count(&g, l.rate, at, &l.phrases, &deck.downs)) else { return 0.0 };
+    // Four squares whatever the bar's length: each lights for its share of the bar.
+    let lit_at = (u32::from(c.beat) * 4 / u32::from(c.beats.max(1))) as u8;
     let cell = (u * 0.9).round().max(7.0);
     let gap = (cell * 0.3).round().max(2.0);
     let squares = 4.0 * cell + 3.0 * gap;
@@ -304,14 +306,14 @@ fn counter(p: &mut Painter, s: &State, r: Rect, d: usize, u: f32) -> f32 {
     let playing = s.telemetry.decks[d].playing;
     for i in 0..4u8 {
         let cx = x + f32::from(i) * (cell + gap);
-        let lit = if i != c.beat {
+        let lit = if i != lit_at {
             RAISED
         } else if i == 0 {
             TEXT
         } else {
             DECK[d]
         };
-        p.rect(cx, y, cell, cell, 2.0, if playing || i != c.beat { lit } else { DIM });
+        p.rect(cx, y, cell, cell, 2.0, if playing || i != lit_at { lit } else { DIM });
         let bar = if c.left == 1 {
             PINK
         } else if i <= c.bar {

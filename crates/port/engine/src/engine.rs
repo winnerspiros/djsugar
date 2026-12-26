@@ -2292,6 +2292,21 @@ fn bar_error(target: f64, beat: f64) -> f64 {
     }
 }
 
+/// As [`bar_error`], with `beat` counted in the bars of `grid` (heard or guessed, any length): the leader's beat
+/// of its bar of four against this deck's beat of its own bar, wrapped to the nearer way round.
+fn bar_error_on(grid: &crate::beats::BeatGrid, target: f64, beat: f64) -> f64 {
+    let (start, len) = grid.bar_of(beat);
+    if grid.bar_beats().is_empty() || len <= 0.0 {
+        return bar_error(target, beat);
+    }
+    let e = (target.rem_euclid(4.0) - (beat - start)).rem_euclid(len);
+    if e >= len * 0.5 {
+        e - len
+    } else {
+        e
+    }
+}
+
 /// The most a synced deck bends its speed, as a fraction, to catch up with
 /// its leader's beat.
 const SYNC_MAX_BEND: f64 = 0.03;
@@ -3391,11 +3406,14 @@ impl Engine {
                 // Lands on the nearest beat in phase, half a beat at most away (a beat on,
                 // at the very start of the track). With a leader that counts bars (Link, a
                 // started clock), on the same beat of the bar: two beats at most away.
-                let behind =
-                    if leader.bars && d.sync_ratio == 1.0 { bar_error(target + d.phase_offset, beat) } else { behind };
+                let behind = if leader.bars && d.sync_ratio == 1.0 {
+                    bar_error_on(&mine.grid, target + d.phase_offset, beat)
+                } else {
+                    behind
+                };
                 let to = mine.seconds_at(beat + behind);
                 // Before the track's start: a beat (or a bar) on.
-                let step = if leader.bars && d.sync_ratio == 1.0 { 4.0 } else { 1.0 };
+                let step = if leader.bars && d.sync_ratio == 1.0 { mine.grid.bar_of(beat).1.max(1.0) } else { 1.0 };
                 let to = if to < 0.0 { mine.seconds_at(beat + behind + step) } else { to };
                 d.set_seconds(to);
                 d.sync_bend = 0.0;

@@ -1379,6 +1379,8 @@ pub struct DeckUi {
     pub mix: crate::mix::Playing,
     /// Its track's downbeats in seconds, from the engine's grid (Beat This!'s where it ran), and which track.
     pub downs: Vec<f64>,
+    /// Those bars were guessed from accents, not heard: Flow trusts its bars less.
+    pub downs_guessed: bool,
     downs_of: usize,
 }
 
@@ -3207,9 +3209,10 @@ impl State {
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
                 if deck.loaded.is_some()
-                    && let Some(downs) = c.downbeats(d, &mut deck.downs_of)
+                    && let Some((downs, guessed)) = c.downbeats(d, &mut deck.downs_of)
                 {
                     deck.downs = downs;
+                    deck.downs_guessed = guessed;
                     heard[d] = true;
                 }
             }
@@ -4017,7 +4020,11 @@ impl State {
         // The catalogues' surest genre, once one is sure enough, picks the genre's priors.
         let tag = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.tags().first());
         let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
-        Some(aura_from(l, &self.decks[d].downs, self.telemetry.decks[d].stems > 0, genre))
+        let mut aura = aura_from(l, &self.decks[d].downs, self.telemetry.decks[d].stems > 0, genre);
+        if self.decks[d].downs_guessed {
+            aura.confidence *= 0.8;
+        }
+        Some(aura)
     }
 
     /// The next 1 to 3 songs (the set planner's picks, then the player's line), each decoded and analysed once

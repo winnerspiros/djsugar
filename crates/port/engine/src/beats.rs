@@ -68,6 +68,50 @@ impl BeatGrid {
     }
 }
 
+/// The 2s and 3s a bar of `len` beats can be split into, in order.
+fn splits(len: usize) -> Vec<Vec<usize>> {
+    if len == 0 {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for p in [2, 3] {
+        if p <= len {
+            for mut rest in splits(len - p) {
+                rest.insert(0, p);
+                out.push(rest);
+            }
+        }
+    }
+    out
+}
+
+/// The bar length (beats) and the beat that starts one among `accents` (a beat each): the length whose phases
+/// stand most apart, four kept unless another is clearly stronger; None with too few beats.
+fn guess_meter(accents: &[f32]) -> Option<(usize, usize)> {
+    let fit = |n: usize| -> (f32, usize) {
+        let mut sums = vec![(0.0f32, 0usize); n];
+        for (i, a) in accents.iter().enumerate() {
+            sums[i % n].0 += a;
+            sums[i % n].1 += 1;
+        }
+        let means: Vec<f32> = sums.iter().map(|&(s, c)| s / c.max(1) as f32).collect();
+        let (top, at) = means.iter().enumerate().fold((f32::MIN, 0), |b, (i, &m)| if m > b.0 { (m, i) } else { b });
+        ((top - (means.iter().sum::<f32>() - top) / (n - 1) as f32), at)
+    };
+    let mut best: Option<(usize, usize, f32)> = None;
+    for n in [4, 3, 5, 7, 9] {
+        if accents.len() < n * 8 {
+            continue;
+        }
+        let (lift, at) = fit(n);
+        let need = best.map_or(0.0, |b| b.2 * 1.25 + 1e-6);
+        if best.is_none() || lift > need {
+            best = Some((n, at, lift));
+        }
+    }
+    best.map(|b| (b.0, b.1))
+}
+
 /// A beat where the tempo (re)starts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GridMarker {
@@ -83,6 +127,10 @@ pub struct BeatGrid {
     /// The beat number of each bar's first beat, as the downbeats were heard; bars may differ in length (a 9/8 as
     /// 2+2+2+3). Empty: bars of four from beat 0.
     bars: Vec<f64>,
+    /// The bars were guessed from the beats' accents, not heard by Beat This!: less sure.
+    guessed: bool,
+    /// The first beat of each group of beats inside the bars (2+2+2+3), bar starts among them; empty: none.
+    groups: Vec<f64>,
 }
 
 /// Shortest section the grid keeps, in beats; markers closer than this to the
@@ -115,7 +163,7 @@ impl BeatGrid {
             kept.push(m);
             index.push(at);
         }
-        BeatGrid { markers: kept, index, bars: Vec::new() }
+        BeatGrid { markers: kept, index, bars: Vec::new(), guessed: false, groups: Vec::new() }
     }
 
     /// A grid at one tempo, with a beat at `first_beat`.
@@ -209,6 +257,8 @@ impl BeatGrid {
             markers: self.markers.iter().map(|m| GridMarker { seconds: m.seconds + seconds, bpm: m.bpm }).collect(),
             index: self.index.clone(),
             bars: self.bars.clone(),
+            guessed: self.guessed,
+            groups: self.groups.clone(),
         }
     }
 
@@ -223,7 +273,76 @@ impl BeatGrid {
         let mut bars: Vec<f64> = downbeats.iter().map(|&s| self.beat_at(s).round()).collect();
         bars.sort_by(f64::total_cmp);
         bars.dedup();
-        Self { bars: if bars.len() >= 2 { bars } else { Vec::new() }, ..self.clone() }
+        Self {
+            bars: if bars.len() >= 2 { bars } else { Vec::new() },
+            guessed: false,
+            groups: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Whether the bars were guessed from accents rather than heard.
+    pub fn bars_guessed(&self) -> bool {
+        self.guessed
+    }
+
+    /// The grid shaped by its beats' `accents` (one per beat from beat `first`): without heard bars, bars of the
+    /// meter the accents repeat in (marked guessed); and in bars of 5, 7 or 9 beats, the 2s and 3s they fall in.
+    pub fn with_accents(&self, accents: &[f32], first: f64) -> Self {
+        let mut g = self.clone();
+        let at = |beat: f64| -> Option<f32> {
+            let i = beat - first;
+            (i >= 0.0).then(|| accents.get(i as usize).copied()).flatten()
+        };
+        if g.bars.len() < 2 || g.guessed {
+            g.bars.clear();
+            g.guessed = false;
+            if let Some((n, phase)) = guess_meter(accents) {
+                let mut b = first + phase as f64;
+                while b < first + accents.len() as f64 {
+                    g.bars.push(b);
+                    b += n as f64;
+                }
+                g.guessed = g.bars.len() >= 2;
+                if !g.guessed {
+                    g.bars.clear();
+                }
+            }
+        }
+        g.groups.clear();
+        let lens: Vec<(f64, usize)> = g.bars.windows(2).map(|w| (w[0], (w[1] - w[0]) as usize)).collect();
+        for &(start, len) in &lens {
+            g.groups.push(start);
+            if !matches!(len, 5 | 7 | 9) {
+                continue;
+            }
+            // The split of this length whose group starts are loudest over all its bars.
+            let score = |parts: &[usize]| -> f32 {
+                let mut sum = 0.0;
+                for &(s, _) in lens.iter().filter(|l| l.1 == len) {
+                    let mut x = s;
+                    for p in &parts[..parts.len() - 1] {
+                        x += *p as f64;
+                        sum += at(x).unwrap_or(0.0);
+                    }
+                }
+                sum
+            };
+            let best = splits(len).into_iter().max_by(|a, b| score(a).total_cmp(&score(b)));
+            let mut x = start;
+            for p in best.unwrap_or_default() {
+                x += p as f64;
+                if x < start + len as f64 {
+                    g.groups.push(x);
+                }
+            }
+        }
+        g
+    }
+
+    /// The first beats of the groups inside the bars, empty for none.
+    pub fn group_beats(&self) -> &[f64] {
+        &self.groups
     }
 
     /// The grid with these bars' first beats, as kept.
@@ -256,6 +375,21 @@ impl BeatGrid {
         (start, len)
     }
 
+    /// The beat a fraction `f` of the way through the bar from `start`, `len` beats long: through its groups when
+    /// it has them, so halves and quarters of a 2+2+2+3 bar land on its group lines.
+    fn in_bar(&self, start: f64, len: f64, f: f64) -> f64 {
+        let g = &self.groups;
+        let a = g.partition_point(|&x| x < start - 1e-6);
+        let b = g.partition_point(|&x| x < start + len - 1e-6);
+        let n = b - a;
+        if n < 2 {
+            return start + f * len;
+        }
+        let k = ((f * n as f64).floor() as usize).min(n - 1);
+        let (g0, g1) = (g[a + k], if a + k + 1 < b { g[a + k + 1] } else { start + len });
+        g0 + (f * n as f64 - k as f64) * (g1 - g0)
+    }
+
     /// The beat `bars` bars on from beat `origin`, through the heard bars whatever their lengths: whole bars from
     /// the one `origin` is in, then the fraction of the bar reached. Allocates nothing, for the audio thread.
     pub fn bar_beat(&self, origin: f64, bars: f64) -> f64 {
@@ -274,7 +408,7 @@ impl BeatGrid {
             left += 1.0;
             guard += 1;
         }
-        start + left * len
+        self.in_bar(start, len, left)
     }
 
     /// The downbeats' times in seconds between `from` and `to`, heard bars or bars of four.
@@ -450,6 +584,15 @@ mod tests {
         assert_eq!(BeatGrid::constant(120.0, 0.0).bar_of(5.0), (4.0, 4.0));
         assert_eq!(g.bar_beat(4.5, 1.5), 18.0);
         assert_eq!(g.bar_beat(9.0, -1.0), 0.0);
+        // Accents on beats 0, 2, 4, 6 of each nine: groups 2+2+2+3, and half a bar lands on the third group.
+        let acc: Vec<f32> = (0..90).map(|i| if [0, 2, 4, 6].contains(&(i % 9)) { 1.0 } else { 0.2 }).collect();
+        let shaped = g.with_accents(&acc, 0.0);
+        assert_eq!(&shaped.group_beats()[..4], [0.0, 2.0, 4.0, 6.0]);
+        assert_eq!(shaped.bar_beat(0.0, 0.5), 4.0);
+        // Without heard bars, the accents give guessed ones.
+        let acc: Vec<f32> = (0..70).map(|i| if i % 7 == 1 { 1.0 } else { 0.3 }).collect();
+        let guessed = BeatGrid::constant(120.0, 0.0).with_accents(&acc, 0.0);
+        assert!(guessed.bars_guessed() && guessed.bar_of(9.0) == (8.0, 7.0));
         // A tempo change keeps the bars on the same moments.
         let faster = g.edited(GridEdit::SetTempo(120.0), 1.0);
         assert_eq!(faster.bar_beats(), g.bar_beats());

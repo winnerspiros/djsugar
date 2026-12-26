@@ -183,6 +183,14 @@ fn grid_replaceable(track: &Track) -> bool {
 /// are, and anything else takes the analysis.
 fn with_grid(t: &mut Track, base: &Track, analysis: &Analysis) {
     if base.info.fixed_grid || base.info.grid_locked {
+        // A grid kept as the DJ left it still takes the bars heard, on the same moments.
+        let heard = &analysis.grid;
+        let downs: Vec<f64> = heard.bar_beats().iter().map(|&b| heard.seconds_at(b)).collect();
+        if !downs.is_empty() && t.beat_grid().bar_beats().is_empty() {
+            let grid = t.beat_grid().with_downbeats(&downs);
+            t.set_grid(grid);
+        }
+        shape_bars(t);
         return;
     }
     match base.source {
@@ -195,6 +203,29 @@ fn with_grid(t: &mut Track, base: &Track, analysis: &Analysis) {
     }
     t.info.grid_unsure = analysis.grid_unsure;
     t.info.grid_from = "analysis".into();
+    shape_bars(t);
+}
+
+/// Shapes `t`'s bars from its beats' accents (its low and mid level on each beat): bars guessed where none were
+/// heard, and the groups inside odd bars.
+pub(crate) fn shape_bars(t: &mut Track) {
+    let grid = t.beat_grid();
+    let Some(slices) = t.waveform.levels.first().filter(|s| !s.is_empty()) else { return };
+    let per = t.waveform.bins_per_second;
+    if grid.markers().is_empty() || per <= 0.0 || t.duration <= 0.0 {
+        return;
+    }
+    let first = t.beat_at(0.0).ceil();
+    let last = t.beat_at(t.duration).floor();
+    let accents: Vec<f32> = (0..(last - first).max(0.0) as usize)
+        .map(|i| {
+            let s = t.seconds_at(first + i as f64);
+            let b = slices[((s * per) as usize).min(slices.len() - 1)];
+            f32::from(b[4]) + f32::from(b[5])
+        })
+        .collect();
+    let shaped = grid.with_accents(&accents, first);
+    t.set_grid(shaped);
 }
 
 /// A scratch for a deck, on its way to the engine.
@@ -370,6 +401,7 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
                 return None;
             }
             t.set_grid(analysed.grid);
+            shape_bars(&mut t);
             t.info.fixed_grid = false;
             t.info.grid_analysed = true;
             t.info.grid_from = "analysis".into();
@@ -411,6 +443,7 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
         }
     };
     t.set_grid(grid);
+    shape_bars(&mut t);
     t.info.fixed_grid = true;
     t.info.grid_from = "user".into();
     t.info.grid_unsure = false;

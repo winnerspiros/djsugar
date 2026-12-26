@@ -922,9 +922,9 @@ impl Bridge {
         self.set(&g, &format!("hotcue_{n}_enabled"), f64::from(u8::from(seconds.is_some())));
     }
 
-    /// Deck `d`'s downbeats in seconds, as its loaded track's grid has them (heard by Beat This!, else bars of
-    /// four), when that track differs from the one `seen` names; `seen` then names it.
-    pub fn downbeats(&self, d: usize, seen: &mut usize) -> Option<Vec<f64>> {
+    /// Deck `d`'s downbeats in seconds, as its loaded track's grid has them (heard by Beat This!, else guessed from
+    /// accents, as the flag says, else bars of four), when that track differs from the one `seen` names.
+    pub fn downbeats(&self, d: usize, seen: &mut usize) -> Option<(Vec<f64>, bool)> {
         let tracks = self.engine.loaded_tracks();
         let t = tracks.read().ok()?.get(d)?.clone();
         let id = t.as_ref().map_or(0, |t| Arc::as_ptr(t) as usize);
@@ -933,7 +933,8 @@ impl Bridge {
         }
         *seen = id;
         let t = t?;
-        Some(t.beat_grid().bar_times(0.0, t.duration))
+        let grid = t.beat_grid();
+        Some((grid.bar_times(0.0, t.duration), grid.bars_guessed()))
     }
 
     pub fn poll(&mut self) -> Telemetry {
