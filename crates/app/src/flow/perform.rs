@@ -143,9 +143,9 @@ impl Family {
         FAMILIES.iter().position(|f| *f == self).unwrap_or(0)
     }
 
-    /// Layers a moment of this family may stack: combos one more than a single move, since they are one idea.
+    /// Layers a moment of this family may stack: one, a combo's stem part with it being one idea.
     pub fn most(self, genre: Option<&str>) -> usize {
-        super::remix::most_layers(genre) + usize::from(self.combo())
+        super::remix::most_layers(genre)
     }
 
     /// A jump on the song's own deck, rather than a stem moment.
@@ -613,7 +613,7 @@ mod tests {
         use PhraseKind::*;
         let (a, downs) = song(&[(0.0, Intro), (16.0, Chorus), (32.0, Build), (38.0, Drop)]);
         for f in FAMILIES.into_iter().filter(|f| f.combo()) {
-            assert!(f.wants().is_some() && f.most(None) == super::super::remix::most_layers(None) + 1, "{}", f.name());
+            assert!(f.wants().is_some() && f.most(None) == 1, "{}", f.name());
         }
         assert!(Family::BreakArc.stems() && Family::DropArc.stems() && !Family::BuildArc.stems());
         assert!(fits(Family::BreakArc, &a, 32.0));

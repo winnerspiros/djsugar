@@ -97,6 +97,13 @@ pub fn drawn_by(about: &str) {
 
 /// Adds a line, when the log is on.
 pub fn note(text: &str) {
+    // The offline flow set keeps what Flow said beside what it played, for scripts/flow-eval.
+    #[cfg(test)]
+    if let Some(p) = std::env::var_os("FLOW_SET_NOTES")
+        && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p)
+    {
+        let _ = writeln!(f, "{text}");
+    }
     if !on() {
         return early(text, false);
     }

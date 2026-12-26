@@ -798,15 +798,18 @@ impl Bridge {
             Command::Loop(d, l) => {
                 let g = deck_group(d);
                 match l {
+                    // reloop_toggle presses on its rising edge: left down after one press, every later loop
+                    // set or let go by command was lost, so a mix's loop held its song until the stuck check let
+                    // it go 30 s on. A press is a tap now, and letting go turns the loop off outright.
                     Some((a, b)) => {
                         self.set(&g, "loop_start_position", a * 2.0);
                         self.set(&g, "loop_end_position", b * 2.0);
                         if self.get(&g, "loop_enabled") == 0.0 {
                             self.set(&g, "reloop_toggle", 1.0);
+                            self.set(&g, "reloop_toggle", 0.0);
                         }
                     }
-                    None if self.get(&g, "loop_enabled") != 0.0 => self.set(&g, "reloop_toggle", 1.0),
-                    None => {}
+                    None => self.set(&g, "loop_enabled", 0.0),
                 }
             }
             Command::Brake(d, secs) => self.deck(d, "brake", ramp::brake_factor(f64::from(secs))),

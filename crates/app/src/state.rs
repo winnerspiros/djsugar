@@ -4797,6 +4797,7 @@ impl State {
     /// Returns the window's length in the next song's frames.
     fn flow_start(&mut self, mut p: crate::flow::Plan, live: usize) -> f64 {
         let to = 1 - live;
+        self.flow_moments_off();
         self.flow_readiness(to);
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return 0.0 };
         let song = |l: &Loaded| format!("{}\u{1f}{}", l.entry.artist, l.entry.title);
@@ -4811,8 +4812,12 @@ impl State {
         let (lr, or) = (f64::from(l.rate), f64::from(o.rate));
         let now = self.telemetry.decks[live].position / lr;
         // The window is counted in B's bars: it must end before A does, whatever tempo either grid guessed.
-        let left = (l.frames as f64 / lr - now - 1.0).max(0.0);
-        let fits = (left / (ob / or).max(1e-3)).floor().max(1.0);
+        // To A's very end, as the plan counts it: held a second short, a 4-bar mix with 9.1 s of A left was cut to
+        // 3 bars ("A has 8.1 s left").
+        let left = (l.frames as f64 / lr - now).max(0.0);
+        // B's bar in A's seconds at the speeds the window plays them: matched to A's tempo, B's bar is A's.
+        let b_bar = crate::flow::window_bar(ob / or, p.rate);
+        let fits = (left / b_bar.max(1e-3) + Self::WINDOW_SLACK).floor().max(1.0);
         if p.bars > fits {
             crate::log::note(&format!("flow: window cut from {:.0} to {fits:.0} bars, A has {left:.1} s left", p.bars));
             p.bars = fits;
@@ -5973,6 +5978,47 @@ impl State {
         Some(None)
     }
 
+    /// Ends any in-song move or remix moment before a mix takes the decks, its controls handed back first: called
+    /// off a tick later, their hand-back undid the mix's first stems, filter and loop.
+    fn flow_moments_off(&mut self) {
+        if let Some(run) = self.flow_remix.take() {
+            crate::log::note("flow: remix called off, a mix begins");
+            crate::flow::remix::judge(false);
+            if let Some((f, x)) = self.flow_perform_layer.take() {
+                self.flow_perform_judge(run.from, f, 0, &x, false);
+            }
+            self.flow_sample_off(false);
+            self.flow_fx_off(&run);
+            self.flow_pads_off();
+            self.flow_restore(&run, true);
+        }
+        if let Some((home, ..)) = self.flow_home.take() {
+            self.flow_restore(&home, true);
+        }
+        if self.flow_perform_wait.take().is_some() {
+            crate::flow::perform::forget();
+            self.flow_perform_layer = None;
+        }
+        if let Some(run) = self.flow_perform.take() {
+            use crate::flow::perform::Family;
+            let d = run.deck;
+            if run.edit.is_some_and(|e| e.bars > 0) && run.family != Family::Rewind {
+                self.send(Command::Loop(d, self.decks[d].loop_range));
+            }
+            if run.spun.is_some() {
+                self.send(Command::Play(d, true));
+            }
+            if run.begun && !self.flow_glide_home(d, None) {
+                for i in 0..4 {
+                    self.send(Command::StemLevel(d, i, 1.0));
+                }
+            }
+            if !run.part {
+                self.flow_perform_judge(d, run.family, run.edit.map_or(0, |e| e.bars), &run.x, false);
+            }
+        }
+    }
+
     /// Starts a drawn move: a backward edit's loop is set, and the runner takes it from here.
     fn flow_perform_begin(&mut self, mut run: crate::flow::perform::Run) {
         let d = run.deck;
@@ -6053,6 +6099,10 @@ impl State {
         crate::flow::perform::forget();
         if let Some(f) = want.filter(|_| self.decks[d].loaded.is_some()) {
             let load = self.decks[d].load_number;
+            // Drawn but never heard: it leaves the song its moves.
+            if self.flow_moves[d].0 == load {
+                self.flow_moves[d].1 = self.flow_moves[d].1.saturating_sub(1);
+            }
             let out = &mut self.flow_perform_out[d];
             if out.0 != load {
                 *out = (load, Vec::new());
@@ -6244,10 +6294,20 @@ impl State {
                 self.flow_capture(o, None);
             }
         }
+        let load = self.decks[d].load_number;
+        if self.flow_moves[d].0 != load {
+            self.flow_moves[d] = (load, 0);
+        }
         let want = match self.flow_perform_start(d, &a, at, &x, to_mix.map(|t| t + secs), &mut seed) {
             Some(None) => return,
             Some(f) => f,
-            None if crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) => None,
+            // A free moment counts among the song's few moves too: uncounted, they came one after another.
+            None if crate::flow::perform::may_move(self.flow_moves[d].1)
+                && crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) =>
+            {
+                self.flow_moves[d].1 += 1;
+                None
+            }
             None => return,
         };
         self.flow_remix_launch(d, &a, at, want, seed);
@@ -6267,6 +6327,10 @@ impl State {
             Some(p) => self.flow_remix_play(d, at, want, p),
             None => {
                 crate::flow::remix::judge(false);
+                // A free moment that could not be made leaves the song its moves.
+                if want.is_none() && self.flow_moves[d].0 == self.decks[d].load_number {
+                    self.flow_moves[d].1 = self.flow_moves[d].1.saturating_sub(1);
+                }
                 self.flow_perform_unavailable(d, want);
             }
         }
@@ -6633,6 +6697,9 @@ impl State {
     fn scrubbing(&self, d: usize) -> bool {
         self.drags.iter().any(|g| matches!(g.target, Some(Target::Jog(n) | Target::Overview(n)) if n == d))
     }
+
+    /// How much of a bar a window may run past A's end, measured a tick late, before it is cut a bar.
+    const WINDOW_SLACK: f64 = 0.1;
 
     /// How long a playing song may get no further before the player lets it out of whatever loop holds it.
     const STUCK_SECS: f64 = 30.0;

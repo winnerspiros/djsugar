@@ -88,9 +88,10 @@ pub fn genre_odds(genre: Option<&str>) -> f32 {
     }
 }
 
-/// At most this many layers in a moment: one where FX stand out (Greek, pop, the hypnotic styles), else two.
-pub fn most_layers(genre: Option<&str>) -> usize {
-    if genre_odds(genre) < -1.0 { 1 } else { 2 }
+/// At most this many layers in a moment, whatever the style: one effect at a time. A Greek set heard a tease
+/// sample, a backspin, Shimmer, Hall and riser pads stacked inside one song.
+pub fn most_layers(_genre: Option<&str>) -> usize {
+    1
 }
 
 /// Whether to remix now: a draw against the learned chance, so it explores and has no timetable.
@@ -138,6 +139,6 @@ mod tests {
         assert!(chance(&PRIOR, &peak, 0.0) > 0.05);
         assert!(chance(&PRIOR, &peak, genre_odds(Some("Greek laiko"))) < chance(&PRIOR, &peak, 0.0));
         assert_eq!(most_layers(Some("pop")), 1);
-        assert_eq!(most_layers(Some("hip hop")), 2);
+        assert_eq!(most_layers(Some("hip hop")), 1);
     }
 }

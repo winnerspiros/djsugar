@@ -157,6 +157,8 @@ const TECH_SHARE: f32 = 0.0;
 const PRIOR_VAR: f32 = 0.04;
 /// Seconds after a mix within which a skip counts against it.
 pub const SKIP_SECS: f64 = 30.0;
+/// Draws from the remix menu for one layer of the family an in-song move wants, before that try is let go.
+const WANT_DRAWS: usize = 48;
 
 type Features = [f32; NF];
 
@@ -663,6 +665,11 @@ fn in_time(a: &Aura, b: &Aura, p: &Plan) -> bool {
 
 fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
     if p.out_at < 0.0 || p.out_at + p.bars * a.bar > a.length + 1e-6 || p.in_at < 0.0 || p.in_at >= b.length {
+        return false;
+    }
+    // The window runs B's bars, as the mix's start counts it: planned in A's bars alone, a mix into a slower
+    // song ran past A's end and was cut a bar at its start.
+    if !p.kind.cut() && b.bar > 0.0 && p.out_at + p.bars * super::window_bar(b.bar, p.rate) > a.length + 1e-6 {
         return false;
     }
     // A blend is heard as one: long enough to be a blend, and over A while it is still heard, not its fade-out.
@@ -1686,18 +1693,26 @@ pub fn remix(
         fx + w[BASE + FX_NF..BASE + FX_NF + IX_NF].iter().zip(&ix).map(|(w, v)| w * v).sum::<f32>()
     };
     let menu = Menu::of((a, a), &ctx, &pair, (true, br.bend));
-    let found =
-        compose::search(&[(0.0, base)], &br.counts, |p, s| propose(&menu, p, s), score, Budget::adaptive(), &mut seed);
+    // A move of one family proposes only layers of it: drawn from the whole menu and kept only when every layer
+    // was of the family, a ride or an accent was nearly never found and every one of them went unplayed.
+    let draws = if want.is_some() { WANT_DRAWS } else { 1 };
+    let kind_of =
+        |p: &Plan, s: &mut u64| (0..draws).find_map(|_| propose(&menu, p, s).filter(|l| want.is_none_or(|w| w(l))));
+    let found = compose::search(&[(0.0, base)], &br.counts, kind_of, score, Budget::adaptive(), &mut seed);
     let base_score = score(&base);
     let most = most.unwrap_or_else(|| super::remix::most_layers(a.genre.as_deref()));
-    found
-        .into_iter()
-        .find(|(s, p)| {
-            let n = p.layers.iter().flatten().count();
-            let kind = want.is_none_or(|w| p.layers.iter().flatten().all(w));
-            *s > base_score && n > 0 && n <= most && kind && compose::fits(p)
-        })
-        .map(|(_, p)| p)
+    let ok = |p: &Plan| {
+        let n = p.layers.iter().flatten().count();
+        let kind = want.is_none_or(|w| p.layers.iter().flatten().all(w));
+        n > 0 && n <= most && kind && compose::fits(p)
+    };
+    // A move already drawn by its own learned chance plays its best program; a free moment must beat playing on.
+    let found: Vec<_> = found.into_iter().filter(|(_, p)| ok(p)).collect();
+    let best = found.iter().copied().max_by(|x, y| x.0.total_cmp(&y.0));
+    if want.is_some() {
+        return best.map(|(_, p)| p);
+    }
+    best.filter(|(s, _)| *s > base_score).map(|(_, p)| p)
 }
 
 #[cfg(test)]

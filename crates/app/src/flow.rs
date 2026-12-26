@@ -861,6 +861,12 @@ pub fn roll_steps(p: &Plan, bar: f64, origin: f64) -> Vec<(f64, f64, f64)> {
     out
 }
 
+/// One of B's bars, `b_bar` of its own seconds, in A's seconds at the window's bends `rate`: the window is
+/// counted in B's bars, so a slower B unmatched to A takes longer of A than A's own bars do.
+pub fn window_bar(b_bar: f64, rate: [f64; 2]) -> f64 {
+    b_bar * (1.0 + rate[0]) / (1.0 + rate[1]).max(0.1)
+}
+
 /// The beat, counted as [`roll_steps`] does, where the plan's loop is let go; None when it does not loop there.
 pub fn loop_exit(p: &Plan, bar: f64, origin: f64) -> Option<f64> {
     if !moves(p, bar).looping {
