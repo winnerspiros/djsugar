@@ -166,13 +166,14 @@ fn glyph_layout() -> gpu::VertexLayout {
 }
 
 fn pic_layout() -> gpu::VertexLayout {
-    use gpu::VertexFormat::{F32, F32Vec4, U16Vec4, U32};
+    use gpu::VertexFormat::{F32, F32Vec4, U16Vec4, U32, U32Vec2};
     gpu::VertexLayout {
         attributes: vec![
             attribute("rect", 0, F32Vec4),
             attribute("uv", 16, U16Vec4),
             attribute("radius", 24, F32),
             attribute("tint", 28, U32),
+            attribute("vj", 32, U32Vec2),
         ],
         stride: size_of::<Pic>() as u32,
     }
