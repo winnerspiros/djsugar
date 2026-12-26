@@ -9932,11 +9932,14 @@ impl State {
         let range = self.settings.rate_range();
         // In Flow the EQs, filters and gains move by Flow's lanes, not by a hand: taken as the deck's own, each
         // mix's cut was what the next glide went home to, and a set sank 8 to 10 dB within the hour.
-        let flowing = self.flow_on();
+        // A mix under way is Flow's whatever page is shown: its fader dips, kills and holds read back as the
+        // deck's own were sent again on top of themselves (a dip to 0.3 sank to nothing within frames) and handed
+        // back at the mix's end, the song left silent.
+        let flowing = self.flow_on() || self.flow.is_some();
         let mut levels_moved = false;
         for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
             let ui = &mut self.decks[d];
-            if moved(n.volume, w.volume) {
+            if moved(n.volume, w.volume) && !flowing {
                 ui.volume = n.volume.max(0.0).sqrt() as f32;
             }
             if moved(n.pregain, w.pregain) && !flowing {
@@ -9950,7 +9953,7 @@ impl State {
             if moved(n.filter, w.filter) && !flowing {
                 ui.knobs[3] = n.filter.clamp(0.0, 1.0) as f32;
             }
-            if n.kills != w.kills {
+            if n.kills != w.kills && !flowing {
                 ui.kills = n.kills;
             }
             if moved(n.rate, w.rate) && range > 0.0 {
@@ -9971,15 +9974,16 @@ impl State {
                     }
                 }
             }
+            // Flow's live hands hold slip and reverse; theirs are not the deck's own either.
             let switches = [
-                (&mut ui.key_lock, n.key_lock, w.key_lock),
-                (&mut ui.pfl, n.pfl, w.pfl),
-                (&mut ui.quantize, n.quantize, w.quantize),
-                (&mut ui.slip, n.slip, w.slip),
-                (&mut ui.reverse, n.reverse, w.reverse),
+                (&mut ui.key_lock, n.key_lock, w.key_lock, false),
+                (&mut ui.pfl, n.pfl, w.pfl, false),
+                (&mut ui.quantize, n.quantize, w.quantize, false),
+                (&mut ui.slip, n.slip, w.slip, flowing),
+                (&mut ui.reverse, n.reverse, w.reverse, flowing),
             ];
-            for (shown, now, was) in switches {
-                if now != was {
+            for (shown, now, was, held) in switches {
+                if now != was && !held {
                     *shown = now;
                 }
             }
@@ -18002,6 +18006,32 @@ pub(crate) mod tests {
         s.follow_mixer(m);
         assert_eq!(s.decks[1].knobs, knobs);
         assert_eq!(s.own_eq(1), own);
+    }
+
+    /// A song went silent in a mix: a fader layer's dip, read back as the deck's own volume, was sent again on
+    /// top of itself each frame down to nothing and handed back so at the end; a kill hand let go stayed on. A
+    /// playing deck under Flow keeps the listener's own volume and kills whatever the engine shows mid-mix.
+    #[test]
+    fn a_deck_under_flow_is_never_left_silent_by_its_own_moves() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        s.view = View::Lib;
+        let mut m = crate::bridge::Mixer::default();
+        m.decks[1].volume = 1.0;
+        s.follow_mixer(m);
+        let own = s.decks[1].volume;
+        assert!(own > 0.0);
+        for dip in [0.3, 0.09, 0.0] {
+            m.decks[1].volume = dip;
+            m.decks[1].kills = [true, true, true];
+            m.decks[1].reverse = true;
+            s.follow_mixer(m);
+            assert_eq!(s.decks[1].volume, own, "Flow's dip to {dip} is not the deck's own");
+            assert_eq!(s.decks[1].kills, [false; 3]);
+            assert!(!s.decks[1].reverse);
+        }
+        // Handed back at the mix's end: what is sent is the listener's own level, never silence.
+        assert!(s.decks[1].volume * s.decks[1].volume > 0.0 && s.decks[1].kills != [true; 3]);
     }
 
     use super::quit_asks;
