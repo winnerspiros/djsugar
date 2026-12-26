@@ -643,7 +643,7 @@ fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Optio
     let base = shape(a, b, Kind::LongBlend, &mut seed.clone());
     let (band, from) = super::craft::blend_bars(a, b);
     let least = super::craft::least(a);
-    let odds = super::craft::odds(a, b, &base, together(a, b), !unheard(a, b), ctx.last);
+    let odds = super::craft::odds(a, b, &base, together(a, b), !unheard(a, b) || near(a, b), ctx.last);
     let sum: f32 = odds.iter().map(|x| x.1).sum();
     let ranked = super::craft::ranked(odds, seed);
     (0..=2u8).find_map(|need| {
@@ -776,16 +776,22 @@ pub fn holds(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let played = super::craft::Recipe::of(p).is_some_and(|r| {
         let (kind, stems) = r.kind();
         stems.is_none_or(|s| !s || (a.stems && b.stems))
-            && if kind.cut() { !unheard(a, b) } else { kind == Kind::EchoOut || (together(a, b) && !unheard(a, b)) }
+            && if kind.cut() {
+                !unheard(a, b)
+            } else {
+                kind == Kind::EchoOut || (together(a, b) && (!unheard(a, b) || near(a, b)))
+            }
     });
     let shaped = if whole(a) || whole(b) { plain(a, b, p, false) } else { played };
-    ok && shaped && lands(a, b, p) && super::craft::clear(a, b, p, [None; 2])
+    // An echo-out between songs that could blend is replanned.
+    let blendable = p.kind == Kind::EchoOut && (near(a, b) || (together(a, b) && !unheard(a, b)));
+    ok && shaped && !blendable && lands(a, b, p) && super::craft::clear(a, b, p, [None; 2])
 }
 
 /// The shapes Flow plays: a long bass-swap blend when both songs are heard on one beat, else A echoed out
 /// on its phrase end with B clean on the next downbeat (and on a skip); no stops, scratches or layers.
 fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
-    let blend = together(a, b) && !unheard(a, b) && !skip;
+    let blend = together(a, b) && (!unheard(a, b) || near(a, b)) && !skip;
     let end = skip || !(whole(a) || whole(b)) || (p.bars <= 1.0 && (p.out_at - last_bar(a)).abs() < a.bar * 0.5);
     end && p.kind == if blend { Kind::LongBlend } else { Kind::EchoOut }
 }
@@ -875,8 +881,12 @@ fn step_line(s: &Aura, t: f64, every: f64) -> bool {
 /// With no candidate left, the plain mix ([`plain`]) from A's next line once it played long enough, B from
 /// its start.
 fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
-    let blend = together(a, b) && !unheard(a, b) && ctx.at.is_none();
+    let blend = together(a, b) && (!unheard(a, b) || near(a, b)) && ctx.at.is_none();
     let mut p = shape(a, b, if blend { Kind::LongBlend } else { Kind::EchoOut }, seed);
+    if unheard(a, b) {
+        p.bars = p.bars.min(8.0);
+        p.stems = false;
+    }
     if ctx.at.is_none() {
         // A's first section line from there (its phrase lines without a form), the mix shortened to fit
         // before A's heard end rather than moved off the line; the latest line with room if none is late enough.
@@ -927,9 +937,21 @@ fn heard(a: &Aura) -> bool {
     a.grid && a.confidence >= HEARD_FIT
 }
 
-/// Without a grid heard only a short fade, echo-out or cut, so nothing leans on a guessed beat.
+/// Without a grid heard only a short fade, echo-out or cut, so nothing leans on a guessed beat; tempos within
+/// [`NEAR_GAP`] still get a short EQ blend, as two songs at one tempo drift too little in 8 bars to clash.
 fn in_time(a: &Aura, b: &Aura, p: &Plan) -> bool {
-    !unheard(a, b) || (matches!(p.kind, Kind::Fade | Kind::EchoOut) && p.bars <= 8.0)
+    let short = p.bars <= 8.0;
+    !unheard(a, b)
+        || (matches!(p.kind, Kind::Fade | Kind::EchoOut) && short)
+        || (near(a, b) && p.kind == Kind::LongBlend && short && !p.stems)
+}
+
+/// Tempos this close blend on any grid: the owner disliked echo-outs between songs 1.6% apart.
+const NEAR_GAP: f64 = 0.02;
+
+/// Whether the two share a tempo closely enough to blend on an unsure grid; a song with no grid never does.
+fn near(a: &Aura, b: &Aura) -> bool {
+    a.grid && b.grid && gap(a.bpm, b.bpm).abs() <= NEAR_GAP && together(a, b)
 }
 
 fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
@@ -1112,7 +1134,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     let mut out = Vec::new();
     for kind in Kind::ALL {
         // Only time-based families on a song whose beats were not heard: nothing is synced or bar-counted.
-        if unheard(a, b) && !matches!(kind, Kind::Fade | Kind::EchoOut) {
+        if unheard(a, b) && !matches!(kind, Kind::Fade | Kind::EchoOut) && !(near(a, b) && kind == Kind::LongBlend) {
             continue;
         }
         let base = shape(a, b, kind, seed);
@@ -2290,5 +2312,22 @@ mod tests {
             assert!(Recipe::of(&p).is_some(), "{p:?}");
         }
         assert!(kinds.len() >= 2, "one recipe only: {kinds:?}");
+    }
+
+    /// Songs at one tempo blend even on unsure grids, short and without stems.
+    #[test]
+    fn one_tempo_blends_on_an_unsure_grid() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let bar = 240.0 / 128.1;
+        let phrases = (0..8).map(|i| Phrase { start: f64::from(i * 16) * bar, kind: PhraseKind::Drop, energy: 0 });
+        let a = Aura { bpm: 128.1, grid: true, confidence: 0.27, bar, phrases: phrases.collect(), ..bare(128.0 * bar) };
+        let b = Aura { bpm: 126.0, confidence: 0.61, ..a.clone() };
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        let p = choose_with(&mut Brain::default(), &a, &b, &ctx, 5);
+        assert!(p.kind == Kind::LongBlend && p.bars <= 8.0, "{p:?}");
+        let echo = Plan { kind: Kind::EchoOut, ..p };
+        assert!(!holds(&a, &b, &echo), "an echo-out between one-tempo songs is replanned");
     }
 }
