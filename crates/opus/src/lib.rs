@@ -16,8 +16,9 @@ mod tables;
 
 pub use celt::{CeltEncoder, FRAME};
 
+pub mod quality;
 mod share;
-pub use share::{StemLoad, share_bitrate};
+pub use share::{LoadMeter, StemLoad, share_bitrate, share_by_trial};
 
 use std::io::{self, Write};
 

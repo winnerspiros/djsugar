@@ -10,43 +10,72 @@ pub struct StemLoad {
     pub hardness: f32,
 }
 
-impl StemLoad {
-    /// Measures a stem from its frames (left and right, -1..1) at `rate`, in 20 ms blocks: a block sounds
-    /// above about -80 dBFS, and is the harder the more of its energy is in its sample-to-sample changes
-    /// (high frequencies and noise) and the more it rises over the block before.
-    pub fn measure(frames: impl Iterator<Item = [f32; 2]>, rate: u32) -> StemLoad {
+/// Measures a [`StemLoad`] from frames pushed one block at a time, in 20 ms blocks: a block sounds above
+/// about -80 dBFS, and is the harder the more of its energy is in sample-to-sample changes (high
+/// frequencies and noise) and the more it rises over the block before.
+#[derive(Clone, Debug)]
+pub struct LoadMeter {
+    rate: u32,
+    block: usize,
+    e: f64,
+    d: f64,
+    n: usize,
+    last: [f32; 2],
+    prev_e: f64,
+    sounding: usize,
+    hard: f64,
+}
+
+impl LoadMeter {
+    pub fn new(rate: u32) -> LoadMeter {
         let block = (rate / 50).max(1) as usize;
-        let (mut e, mut d, mut n) = (0f64, 0f64, 0usize);
-        let (mut last, mut prev_e) = ([0f32; 2], 0f64);
-        let (mut sounding, mut hard) = (0usize, 0f64);
-        let mut finish = |e: f64, d: f64, prev_e: &mut f64| {
-            let mean = e / block as f64;
-            if mean > 1e-8 {
-                sounding += 1;
-                let bright = (d / e.max(1e-20) / 2.0).min(1.0).sqrt();
-                let attack = if e > 8.0 * *prev_e { 0.5 } else { 0.0 };
-                hard += 1.0 + 0.7 * bright + attack;
-            }
-            *prev_e = e;
-        };
-        for f in frames {
+        LoadMeter { rate, block, e: 0.0, d: 0.0, n: 0, last: [0.0; 2], prev_e: 0.0, sounding: 0, hard: 0.0 }
+    }
+
+    pub fn push(&mut self, l: &[f32], r: &[f32]) {
+        for (&a, &b) in l.iter().zip(r) {
+            let f = [a, b];
             for c in 0..2 {
-                e += f64::from(f[c] * f[c]);
-                let dd = f[c] - last[c];
-                d += f64::from(dd * dd);
+                self.e += f64::from(f[c] * f[c]);
+                let dd = f[c] - self.last[c];
+                self.d += f64::from(dd * dd);
             }
-            last = f;
-            n += 1;
-            if n == block {
-                finish(e, d, &mut prev_e);
-                (e, d, n) = (0.0, 0.0, 0);
+            self.last = f;
+            self.n += 1;
+            if self.n == self.block {
+                self.close();
             }
         }
-        if n > 0 {
-            finish(e, d, &mut prev_e);
+    }
+
+    fn close(&mut self) {
+        if self.e / self.block as f64 > 1e-8 {
+            self.sounding += 1;
+            let bright = (self.d / self.e.max(1e-20) / 2.0).min(1.0).sqrt();
+            let attack = if self.e > 8.0 * self.prev_e { 0.5 } else { 0.0 };
+            self.hard += 1.0 + 0.7 * bright + attack;
         }
-        let hardness = if sounding > 0 { (hard / sounding as f64) as f32 } else { 1.0 };
-        StemLoad { sounding: sounding as f32 * block as f32 / rate as f32, hardness }
+        self.prev_e = self.e;
+        (self.e, self.d, self.n) = (0.0, 0.0, 0);
+    }
+
+    pub fn finish(mut self) -> StemLoad {
+        if self.n > 0 {
+            self.close();
+        }
+        let hardness = if self.sounding > 0 { (self.hard / self.sounding as f64) as f32 } else { 1.0 };
+        StemLoad { sounding: (self.sounding * self.block) as f32 / self.rate as f32, hardness }
+    }
+}
+
+impl StemLoad {
+    /// Measures a stem from its frames (left and right, -1..1) at `rate`; see [`LoadMeter`].
+    pub fn measure(frames: impl Iterator<Item = [f32; 2]>, rate: u32) -> StemLoad {
+        let mut m = LoadMeter::new(rate);
+        for f in frames {
+            m.push(&f[..1], &f[1..]);
+        }
+        m.finish()
     }
 }
 
@@ -69,6 +98,33 @@ pub fn share_bitrate(bitrate: u32, loads: &[StemLoad]) -> Vec<u32> {
         if spend(m) > budget { b = m } else { a = m }
     }
     loads.iter().map(|l| (a * f64::from(l.hardness)).clamp(lo, hi) as u32).collect()
+}
+
+/// [`share_bitrate`], then corrected by trial: each stem's `excerpt` (48 kHz) is coded at its share and
+/// measured ([`crate::quality::audible`]), and stems that come out worse than the others weigh more, twice
+/// over. The total stays that of `bitrate` for every stem.
+pub fn share_by_trial(bitrate: u32, loads: &[StemLoad], excerpts: &[[Vec<f32>; 2]]) -> Vec<u32> {
+    let mut loads = loads.to_vec();
+    let mut rates = share_bitrate(bitrate, &loads);
+    for _ in 0..2 {
+        let heard: Vec<Option<f32>> = excerpts
+            .iter()
+            .zip(&rates)
+            .map(|([l, r], &k)| (l.len() >= 9600).then(|| crate::quality::audible(l, r, k)))
+            .collect();
+        let known: Vec<f32> = heard.iter().flatten().copied().collect();
+        if known.len() < 2 {
+            break;
+        }
+        let mean = known.iter().sum::<f32>() / known.len() as f32;
+        for (load, h) in loads.iter_mut().zip(&heard) {
+            if let Some(h) = h {
+                load.hardness *= ((h + 0.5) / (mean + 0.5)).sqrt().clamp(0.75, 1.35);
+            }
+        }
+        rates = share_bitrate(bitrate, &loads);
+    }
+    rates
 }
 
 #[cfg(test)]

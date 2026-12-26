@@ -604,14 +604,35 @@ pub(crate) fn save(
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let count = stems.count().min(MAX_STEMS);
     let frames = stems.decoded().min(audio.len());
-    // The song's Opus budget shared over its stems by how hard each is to code; the total stays the same.
-    let rates = keep.bitrate().map(|bitrate| {
-        let at = |k: usize| {
-            (0..frames).map(move |i| stems.frame_at(i).map_or([0.0; 2], |f| stems.stem(f, k, audio.frame(i))))
-        };
-        let loads: Vec<_> = (0..count).map(|k| sugar_opus::StemLoad::measure(at(k), stems.sample_rate)).collect();
-        sugar_opus::share_bitrate(bitrate, &loads)
-    });
+    // The song's Opus budget shared over its stems by how hard each is to code at 48 kHz, checked by coding
+    // a few seconds of each; the total stays the same.
+    let rates = match keep.bitrate() {
+        Some(bitrate) => {
+            let n48 = (frames as u64 * 48_000 / u64::from(stems.sample_rate.max(1))) as usize;
+            let mut loads = Vec::new();
+            let mut excerpts = Vec::new();
+            for k in 0..count {
+                let mut meter = sugar_opus::LoadMeter::new(48_000);
+                let mut piece = [Vec::new(), Vec::new()];
+                let mut at = 0;
+                at_48k(audio, stems, k, &keep_going, |l, r| {
+                    meter.push(l, r);
+                    for (i, (&a, &b)) in l.iter().zip(r).enumerate() {
+                        if in_excerpt(at + i, n48) {
+                            piece[0].push(a);
+                            piece[1].push(b);
+                        }
+                    }
+                    at += l.len();
+                    Ok(())
+                })?;
+                loads.push(meter.finish());
+                excerpts.push(piece);
+            }
+            Some(sugar_opus::share_by_trial(bitrate, &loads, &excerpts))
+        }
+        None => None,
+    };
     let written = (0..count).try_for_each(|k| {
         let ext = if rates.is_some() { "opus" } else { "flac" };
         let rate = rates.as_ref().map(|r| r[k]);
@@ -629,6 +650,53 @@ pub(crate) fn save(
 
 /// Frames read from the stems at a time while one is written.
 const SAVE_BLOCK: usize = 8192;
+
+/// Whether frame `i` of `n` at 48 kHz is in the excerpt the bit split is tried on: three 2 s pieces spread
+/// over the song.
+fn in_excerpt(i: usize, n: usize) -> bool {
+    const PIECE: usize = 96_000;
+    (0..3).any(|k| {
+        let at = n.saturating_sub(PIECE) * k / 2;
+        (at..at + PIECE).contains(&i)
+    })
+}
+
+/// Stem `k` brought to 48 kHz, handed to `f` a block at a time.
+fn at_48k(
+    audio: &crate::track::Audio,
+    stems: &Stems,
+    k: usize,
+    keep_going: &impl Fn() -> bool,
+    mut f: impl FnMut(&[f32], &[f32]) -> Result<(), String>,
+) -> Result<(), String> {
+    let rate = stems.sample_rate;
+    let frames = stems.decoded().min(audio.len());
+    let mut lr = [Vec::new(), Vec::new()];
+    let mut rs = [(); 2].map(|_| crate::separation::StreamResampler::new(rate, 48_000));
+    let mut up = [Vec::new(), Vec::new()];
+    for s in (0..frames).step_by(SAVE_BLOCK) {
+        if !keep_going() {
+            return Err("stopped".into());
+        }
+        lr.iter_mut().for_each(Vec::clear);
+        for i in s..(s + SAVE_BLOCK).min(frames) {
+            let x = stems.frame_at(i).map_or([0.0; 2], |fr| stems.stem(fr, k, audio.frame(i)));
+            lr[0].push(x[0]);
+            lr[1].push(x[1]);
+        }
+        for c in 0..2 {
+            rs[c].push(&lr[c], &mut up[c]);
+        }
+        let n = up[0].len().min(up[1].len());
+        f(&up[0][..n], &up[1][..n])?;
+        up.iter_mut().for_each(|u| drop(u.drain(..n)));
+    }
+    for c in 0..2 {
+        rs[c].finish(&mut up[c]);
+    }
+    let n = up[0].len().min(up[1].len());
+    f(&up[0][..n], &up[1][..n])
+}
 
 fn write_stem(
     file: &Path,
@@ -654,26 +722,7 @@ fn write_stem(
         Some(bitrate) => {
             let out = std::io::BufWriter::new(File::create(file).map_err(err)?);
             let mut w = sugar_opus::OggOpusWriter::new(out, rate, bitrate).map_err(err)?;
-            let mut rs = [(); 2].map(|_| crate::separation::StreamResampler::new(rate, 48_000));
-            let mut up = [Vec::new(), Vec::new()];
-            for s in (0..frames).step_by(SAVE_BLOCK) {
-                if !keep_going() {
-                    return Err("stopped".into());
-                }
-                read(s, &mut lr);
-                for c in 0..2 {
-                    up[c].clear();
-                    rs[c].push(&lr[c], &mut up[c]);
-                }
-                let n = up[0].len().min(up[1].len());
-                w.push(&up[0][..n], &up[1][..n]).map_err(err)?;
-                up.iter_mut().for_each(|u| drop(u.drain(..n)));
-            }
-            for c in 0..2 {
-                rs[c].finish(&mut up[c]);
-            }
-            let n = up[0].len().min(up[1].len());
-            w.push(&up[0][..n], &up[1][..n]).map_err(err)?;
+            at_48k(audio, stems, k, keep_going, |l, r| w.push(l, r).map_err(err))?;
             w.finish().map_err(err)?;
         }
         None => {

@@ -6,9 +6,12 @@ license.workspace = true
 version.workspace = true
 publish = false
 
+[dependencies]
+symphonia = { version = "0.6", default-features = false, features = ["ogg"] }
+symphonia-opus = "0.1.3"
+
 [dev-dependencies]
 symphonia = { version = "0.6", default-features = false, features = ["ogg", "vorbis"] }
-symphonia-opus = "0.1.3"
 
 [lints]
 workspace = true
