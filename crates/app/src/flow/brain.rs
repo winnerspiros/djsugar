@@ -436,8 +436,19 @@ fn net_scores(a: &Aura, b: &Aura, plans: &[&Plan], known: &super::Known) -> Vec<
 }
 
 fn brain() -> &'static Mutex<Brain> {
-    static B: OnceLock<Mutex<Brain>> = OnceLock::new();
-    B.get_or_init(|| Mutex::new(Brain::load()))
+    // Under test each thread learns alone, so tests planning at once do not move each other's choices.
+    #[cfg(test)]
+    {
+        thread_local! {
+            static T: &'static Mutex<Brain> = Box::leak(Box::new(Mutex::new(Brain::load())));
+        }
+        T.with(|b| *b)
+    }
+    #[cfg(not(test))]
+    {
+        static B: OnceLock<Mutex<Brain>> = OnceLock::new();
+        B.get_or_init(|| Mutex::new(Brain::load()))
+    }
 }
 
 /// A planned mix starts: it becomes the decision judged next.
