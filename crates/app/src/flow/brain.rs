@@ -516,6 +516,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         s.0 += NET_SHARE * n;
     }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
+    if let [Some(sa), Some(sb)] = ctx.known.sound {
+        super::critic::rerank([&sa.heard, &sb.heard], a, b, &mut scored);
+    }
     compose_top(br, (a, b, ctx), (&pair, &w), &mut scored, &mut seed);
     let Some(&(_, mut best, x)) = scored.first() else { return shape(a, b, Kind::Fade, &mut seed) };
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {

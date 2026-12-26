@@ -23,6 +23,8 @@ pub struct Spectra {
     /// Onset strength per fine frame, and the song's 90th percentile of it.
     onset: Vec<f32>,
     dense: f32,
+    /// The critic's reading of the same sound.
+    pub heard: super::critic::Heard,
 }
 
 /// One window's summary (FEATURES.md "per-window stats").
@@ -58,7 +60,7 @@ fn power(db: &[f32; BANDS], keep: impl Fn(usize) -> bool) -> f32 {
 }
 
 /// An in-place radix-2 FFT of `re`/`im` (length a power of two).
-fn fft(re: &mut [f64], im: &mut [f64], cos: &[f64], sin: &[f64]) {
+pub(super) fn fft(re: &mut [f64], im: &mut [f64], cos: &[f64], sin: &[f64]) {
     let n = re.len();
     let mut j = 0;
     for i in 1..n {
@@ -172,6 +174,7 @@ impl Spectra {
         let mut sorted = s.onset.clone();
         sorted.sort_by(f32::total_cmp);
         s.dense = percentile(&sorted, 90.0);
+        s.heard = super::critic::Heard::read(x);
         s
     }
 
