@@ -4491,13 +4491,36 @@ impl State {
 
     /// Arms Flow's sample layer once its take is written: a free slot holds it, and lanes on the mix's own bar
     /// grid start and stop it on its bars, to the frame; it is let go if its bar passed first.
-    fn flow_sample_step(&mut self, run: &crate::flow::Run, bar: f64) {
+    fn flow_sample_step(&mut self, run: &mut crate::flow::Run, bar: f64) {
         use djsugar_engine::automation::{Points, Shape, send_lane};
-        let Some((mut y, false)) = self.flow_sample.clone() else { return };
+        let looped = run.plan.loop_move.filter(|l| l.sample && !run.undo.sample_loop);
+        // The sample loop's layer could not be had by the loop's start: the loop plays on the deck instead.
+        let fall_back = |s: &mut Self, run: &mut crate::flow::Run| {
+            if let Some(l) = looped.filter(|l| bar >= l.at - 0.25) {
+                let plan =
+                    crate::flow::Plan { loop_move: Some(crate::flow::fx::LoopMove { sample: false, ..l }), ..run.plan };
+                let bare = crate::flow::Plan { fx: None, station: None, pattern: None, ..plan };
+                s.flow_fx_move(run, &bare, run.from, usize::MAX, bar);
+                run.undo.sample_loop = true;
+            }
+        };
+        let Some((mut y, false)) = self.flow_sample.clone() else {
+            if self.flow_sample.is_none() {
+                fall_back(self, run);
+            }
+            return;
+        };
+        // Loaded ahead so it plays through the loop that uses it.
+        if let Some(l) = looped {
+            let end = (y.start + y.len).max(l.at + l.beats / 4.0);
+            y.start = y.start.min(l.at);
+            y.len = end - y.start;
+        }
         if crate::flow::capture::needs_stretch(&y) {
             if bar > y.start + y.len {
                 self.flow_sample = None;
             }
+            fall_back(self, run);
             return;
         }
         // Late (its take still being written, or no slot free): it starts on the next bar line, and ends as planned.
@@ -4505,12 +4528,16 @@ impl State {
             let next = (bar + 0.25).floor() + 1.0;
             if next >= y.start + y.len {
                 self.flow_sample = None;
+                fall_back(self, run);
                 return;
             }
             y.len -= next - y.start;
             y.start = next;
         }
-        let Some(slot) = self.control.as_ref().and_then(|c| c.free_slot()) else { return };
+        let Some(slot) = self.control.as_ref().and_then(|c| c.free_slot()) else {
+            fall_back(self, run);
+            return;
+        };
         y.slot = Some(slot);
         if let Some(c) = &mut self.control {
             c.hold_sample(slot, &y.name, y.file.clone());
@@ -4532,6 +4559,7 @@ impl State {
         let sent =
             send_lane(&g, "cue_gotoandplay", clock, pulse(on)) && send_lane(&g, "cue_gotoandstop", clock, pulse(off));
         if sent {
+            run.undo.sample_loop |= looped.is_some();
             self.flow_sample_loop(run, slot, &y);
             self.flow_sample = Some((y, true));
         }
@@ -4881,7 +4909,7 @@ impl State {
             }
         }
         // A loop of the captured sample plays on its sampler once that is armed; with none, on the deck.
-        let on_deck = |l: &crate::flow::fx::LoopMove| !l.sample || self.flow_sample.is_none();
+        let on_deck = |l: &crate::flow::fx::LoopMove| !l.sample;
         if let Some(l) = plan.loop_move.filter(|l| l.at * 4.0 + l.beats > bar * 4.0 && on_deck(l)) {
             let d = if l.next { run.to } else { from };
             let g = djsugar_engine::deck_group(d);
@@ -4915,9 +4943,19 @@ impl State {
         match q.target {
             Target::Pad(stab) => {
                 use djsugar_engine::sampler::sampler_group;
-                let loaded = |s: &Self, n: usize| s.ctl(&sampler_group(n), "track_loaded") > 0.0;
                 let n = match stab {
-                    fx::Stab::Builtin(k) => Some(usize::from(k)).filter(|&n| loaded(self, n)),
+                    // Flow's own copy of a built-in sound on a free slot, never the pad that may have been replaced.
+                    fx::Stab::Builtin(k) => {
+                        let layer = self.flow_sample.as_ref().and_then(|(y, _)| y.slot);
+                        let n = self.control.as_ref().and_then(|c| c.free_slot()).filter(|&n| Some(n) != layer);
+                        match (n, &mut self.control) {
+                            (Some(n), Some(ctl)) => {
+                                ctl.hold_builtin(n, usize::from(k));
+                                Some(n)
+                            }
+                            _ => None,
+                        }
+                    }
                     // A pack sound goes on a free sampler slot, never one of the DJ's pads nor the sample layer's.
                     fx::Stab::Pack(sample) => {
                         let layer = self.flow_sample.as_ref().and_then(|(y, _)| y.slot);
@@ -5229,7 +5267,7 @@ impl State {
             self.flow = None;
             return;
         }
-        self.flow_sample_step(&run, bar);
+        self.flow_sample_step(&mut run, bar);
         let was_window = run.at < run.plan.bars;
         run.at = bar;
         let m = crate::flow::moves(&run.plan, bar);

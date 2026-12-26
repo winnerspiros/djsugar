@@ -576,6 +576,19 @@ impl Bridge {
         self.engine.set_sample(slot, SampleSource::File(path), |_| {});
     }
 
+    /// Puts Flow's own copy of built-in sound `n` on slot `slot`, held as `hold_sample` holds a file.
+    pub fn hold_builtin(&mut self, slot: usize, n: usize) {
+        let Some(s) = self.slots.get_mut(slot) else { return };
+        let name = format!("flow:{}", djsugar_engine::sampler::SAMPLE_NAMES.get(n).copied().unwrap_or("sound"));
+        if s.name == name {
+            return;
+        }
+        s.name = name;
+        s.ready.fetch_add(1, Ordering::AcqRel);
+        self.set(&djsugar_engine::sampler::sampler_group(slot), "pregain", 0.9);
+        self.engine.set_sample(slot, SampleSource::Builtin(n), |_| {});
+    }
+
     /// Sets any of the engine's controls, for the small windows that have no command of their own.
     pub fn put(&self, group: &str, item: &str, v: f64) {
         self.set(group, item, v);

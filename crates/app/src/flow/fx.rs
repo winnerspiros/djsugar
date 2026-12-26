@@ -472,6 +472,8 @@ pub struct Undo {
     pub gain: [Option<f64>; 2],
     pub looped: [Option<f64>; 2],
     pub samplers: [Option<(usize, f64)>; 4],
+    /// The sample loop has been sent, on its sampler or the deck.
+    pub sample_loop: bool,
 }
 
 /// A free slot of a unit for Flow's move: never the first (the pads' and echo's), never one with an effect
