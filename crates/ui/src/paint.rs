@@ -610,6 +610,16 @@ impl Painter {
         self.sheets.iter().find(|s| s.0 == layers).map(|s| (s.1.clone(), s.2))
     }
 
+    /// Draws the part `cut` (left, top, width, height in its pixels) of the picture kept as `key`; false when
+    /// there is none.
+    pub fn picture_cut(&mut self, key: u64, cut: [u16; 4], (x, y, w, h): (f32, f32, f32, f32), tint: u32) -> bool {
+        let Some(uv) = self.pictures.find(key) else { return false };
+        let s = self.scale;
+        let uv = [uv[0] + cut[0], uv[1] + cut[1], cut[2], cut[3]];
+        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: 0.0, tint, vj: [0; 2] });
+        true
+    }
+
     pub fn pics(&self) -> &[Pic] {
         &self.pics
     }

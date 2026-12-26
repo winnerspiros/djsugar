@@ -4,6 +4,7 @@
 
 pub(crate) mod alike;
 pub(crate) mod browse;
+pub(crate) mod cheer;
 pub(crate) mod glass;
 mod history;
 mod liquid;
@@ -253,6 +254,8 @@ pub struct Player {
     tab_tap: Option<(u8, Instant)>,
     /// Rows sliding into line as they first come into sight, for every list.
     pub arrivals: motion::Arrivals,
+    /// The answer to a thumb on Flow, while it shows.
+    pub cheer: cheer::Cheer,
     /// When a page last looked again, for the ring that turns until the answer is in to give up in time.
     pub looked: Option<Instant>,
 }
@@ -338,6 +341,7 @@ impl Default for Player {
             film_spot: None,
             tab_tap: None,
             arrivals: motion::Arrivals::default(),
+            cheer: cheer::Cheer::default(),
             looked: None,
             leaving: None,
             queued_top: 0.0,
@@ -530,6 +534,7 @@ impl Player {
             || self.swipe != 0.0
             || self.typed.is_some()
             || self.arrivals.moving()
+            || self.cheer.moving()
     }
 
     /// Whether what moves follows a finger or a fling, which wants every frame the screen has.

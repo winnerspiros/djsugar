@@ -5372,6 +5372,14 @@ impl State {
         Some(crate::flow::feedback::status(&name(1 - live)?, &crate::flow::compose::label(p), left.max(0.5), short))
     }
 
+    /// A thumb on Flow's last transition (`love` when a like was held): Flow is told, and the button answers.
+    fn flow_thumb(&mut self, up: bool, love: bool) {
+        crate::flow::feedback::flow_feedback(if up { 1.0 } else { -1.0 });
+        let seed =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        self.listen.cheer.start(up, love, self.settings.on(crate::settings::Opt::Calm), seed);
+    }
+
     /// Whether a Flow transition has happened to be given a thumb.
     pub fn flow_rated(&self) -> bool {
         self.flow_last.is_some()
@@ -9178,6 +9186,10 @@ impl State {
             let at = g.start;
             self.prepare_hold(t, at);
         }
+        if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target == Some(Target::FlowThumb(true))) {
+            g.moved = true;
+            self.flow_thumb(true, true);
+        }
         if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target.and_then(Self::hold_opens).is_some())
             && let Some(w) = g.target.and_then(Self::hold_opens)
         {
@@ -11341,13 +11353,7 @@ impl State {
                 self.toast = Some((how[usize::from(self.listen.repeat)].into(), crate::clock::now()));
             }
             Target::ListenLike => self.listen_like(),
-            Target::FlowThumb(up) => {
-                crate::flow::feedback::flow_feedback(if up { 1.0 } else { -1.0 });
-                self.toast = Some((
-                    if up { "Flow: more like that" } else { "Flow: noted, less like that" }.into(),
-                    crate::clock::now(),
-                ));
-            }
+            Target::FlowThumb(up) => self.flow_thumb(up, false),
             Target::ListenSleep => self.listen_sleep(),
             Target::ListenMenuOff => self.listen.menu = None,
             Target::ListenVisOff => self.listen.vis_pick = None,

@@ -8,6 +8,7 @@ mod count;
 mod edit;
 pub mod editor;
 mod editor_ui;
+mod emoji;
 mod estimate;
 mod find;
 mod float;

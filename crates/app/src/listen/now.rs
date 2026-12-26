@@ -1752,14 +1752,25 @@ fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: 
         at += tw + 10.0;
     }
     if thumbs {
-        for (up, m) in [(true, Mark::ThumbUp), (false, Mark::ThumbDown)] {
+        let t = s.listen.cheer.age();
+        let mut from = [(0.0, 0.0); 2];
+        for (n, (up, m)) in [(true, Mark::ThumbUp), (false, Mark::ThumbDown)].into_iter().enumerate() {
             let r = Rect::new(at, y - 11.0, 18.0, 16.0);
+            let (k, fill, dx) = s.listen.cheer.button(up, t);
+            from[n] = (r.x + 9.0 + dx, r.y + 8.0);
+            if let Some(t) = t.filter(|_| s.listen.cheer.thumb() == up) {
+                s.listen.cheer.under(p, t, from[n]);
+            }
             if s.pressed(Target::FlowThumb(up)) {
                 glass::film(p, r, 8.0, 0x24, 1.0);
             }
-            mark(p, m, (r.x + 9.0, r.y + 8.0), 4.5, pal.lit);
+            mark(p, m, from[n], 4.5 * k, mix(pal.lit, super::cheer::accent(up), fill));
             touch(s, r, Target::FlowThumb(up));
             at += 20.0;
+        }
+        if let Some(t) = t {
+            let page = s.listen.bounds;
+            s.listen.cheer.over(p, t, from, page);
         }
     }
 }
