@@ -206,7 +206,8 @@ impl CeltEncoder {
 
         let mut tf_res = tf_analysis(spec, transient);
         tf_encode(enc, transient, &mut tf_res);
-        let spread = if transient { SPREAD_NORMAL } else { self.spreading(spec) };
+        // Light spreading at most: more measured worse on drums and voice, even on noisy and transient frames.
+        let spread = self.spreading(spec).min(1);
         // Unsignalled for want of room, the decoder takes normal spreading.
         let spread = if enc.tell() + 4 <= total_bits {
             enc.icdf(spread, &SPREAD_ICDF, 5);
