@@ -36,7 +36,7 @@ pub enum Family {
     VocalEcho,
 }
 
-pub const FAMILIES: [Family; 15] = [
+pub const FAMILIES: [Family; 14] = [
     Family::Extend,
     Family::Repeat,
     Family::Skip,
