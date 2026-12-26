@@ -27,6 +27,13 @@ pub fn queue_slot(top: f32, shown: usize, y: f32) -> usize {
 const REST: std::time::Duration = std::time::Duration::from_secs(20);
 /// The first ticks, which find most to do once, have each stage that takes long told by name.
 const START_TICKS: u8 = 12;
+/// One tick of a control's glide home: `gap` (its distance when the glide began) covered in a bar, `step` the
+/// share of a bar this tick is; never past home.
+fn home_glide(v: f64, home: f64, gap: f64, step: f64) -> f64 {
+    let most = gap.max(1e-3) * step.max(0.0);
+    v + (home - v).clamp(-most, most)
+}
+
 /// A plan asked of Flow: both songs and what is known of them, owned, to be made off the screen's thread.
 struct FlowAsk {
     a: crate::flow::Aura,
@@ -2189,6 +2196,8 @@ pub struct State {
     flow_moved: Option<std::time::Instant>,
     /// The plan being made on a worker, if one is.
     flow_asking: Option<FlowAsking>,
+    /// The home watchdog's last tick and each control's gap from home when it began gliding back.
+    flow_watch: (Option<std::time::Instant>, Vec<(String, String, f64)>),
     /// What the plan was made on: each deck's grid tempo and length in s, to plan again when they change.
     flow_planned_on: [(f32, f64); 2],
     /// When the mix under way started, so the engine's first word after it is not read as a takeover.
@@ -2583,6 +2592,7 @@ impl State {
             flow_touch: None,
             flow_moved: None,
             flow_asking: None,
+            flow_watch: (None, Vec::new()),
             flow_planned_on: [(0.0, 0.0); 2],
             flow_begun: None,
             flow_remix_bar: i64::MIN,
@@ -3417,6 +3427,7 @@ impl State {
         self.log_plays();
         self.auto_step();
         self.flow_step();
+        self.flow_watch_step();
         self.flow_remix_step();
         laps.lap("plays and the automix");
         #[cfg(test)]
@@ -4434,6 +4445,74 @@ impl State {
     fn flow_basis(&self, d: usize) -> (f32, f64) {
         let Some(l) = self.decks[d].loaded.as_ref() else { return (0.0, 0.0) };
         (l.grid.map_or(0.0, |g| g.bpm as f32), l.frames as f64 / f64::from(l.rate.max(1)))
+    }
+
+    /// Each control of deck `d` a move may leave off the song's own, with the song's own value: EQ, filter,
+    /// tempo, key and stem levels.
+    fn home_of(&self, d: usize) -> Vec<(String, String, f64)> {
+        let (eq, fx, deck) =
+            (djsugar_engine::eq_group(d), djsugar_engine::quick_effect_group(d), djsugar_engine::deck_group(d));
+        let own = self.own_eq(d);
+        let mut v: Vec<(String, String, f64)> =
+            (0..3).map(|i| (eq.clone(), format!("parameter{}", i + 1), f64::from(own[i]))).collect();
+        v.push((fx, "super1".into(), f64::from(self.decks[d].knobs[3])));
+        let range = self.ctl(&deck, "rateRange").max(0.01);
+        v.push((deck.clone(), "rate".into(), (self.own_rate(d) / range).clamp(-1.0, 1.0)));
+        v.push((deck, "pitch".into(), f64::from(self.decks[d].semitones)));
+        if self.telemetry.decks[d].stems > 0 {
+            v.extend((0..4).map(|k| (djsugar_engine::stem_group(d, k), "volume".into(), 1.0)));
+        }
+        v
+    }
+
+    /// The home watchdog: a deck playing alone with no move on it has every control glided back to the song's
+    /// own over a bar, and the loop Flow left let go; each homing is logged.
+    fn flow_watch_step(&mut self) {
+        let busy =
+            self.flow.is_some() || self.flow_remix.is_some() || self.flow_perform.is_some() || self.flow_home.is_some();
+        let playing: Vec<usize> = (0..2).filter(|&d| self.telemetry.decks[d].playing).collect();
+        if !self.flow_on() || self.control.is_none() || busy || self.auto.is_some_and(|a| a.fade.is_some()) {
+            self.flow_watch = (None, Vec::new());
+            return;
+        }
+        let now = crate::clock::now();
+        let dt = self.flow_watch.0.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64()).min(0.1);
+        self.flow_watch.0 = Some(now);
+        let [d] = playing[..] else { return };
+        let bpm = self.decks[d].loaded.as_ref().and_then(|l| l.grid).map_or(120.0, |g| g.bpm);
+        let step = dt * bpm / 240.0;
+        let mut homed = Vec::new();
+        for (g, item, home) in self.home_of(d) {
+            let v = self.ctl(&g, &item);
+            let i = self.flow_watch.1.iter().position(|(x, y, _)| *x == g && *y == item);
+            if (v - home).abs() < 1e-3 {
+                if let Some(i) = i {
+                    self.flow_watch.1.swap_remove(i);
+                }
+                continue;
+            }
+            let gap = match i {
+                Some(i) => self.flow_watch.1[i].2,
+                None => {
+                    homed.push(item.clone());
+                    self.flow_watch.1.push((g.clone(), item.clone(), (v - home).abs()));
+                    (v - home).abs()
+                }
+            };
+            self.ctl_set(&g, &item, home_glide(v, home, gap, step));
+        }
+        let looped =
+            self.ctl(&djsugar_engine::deck_group(d), "loop_enabled") != 0.0 && self.decks[d].loop_range.is_none();
+        if looped {
+            self.send(Command::Loop(d, None));
+            homed.push("loop".into());
+        }
+        if !homed.is_empty() {
+            crate::log::note(&format!(
+                "flow: deck {d} plays alone off its own controls; glided home over a bar: {}",
+                homed.join(", ")
+            ));
+        }
     }
 
     /// Why deck `d` holds no song Flow may plan into yet: one is being fetched or loaded over it.
@@ -18567,6 +18646,21 @@ pub(crate) mod tests {
         s.telemetry.decks[0].playing = true;
         let (_, through) = flow_mix_once(&mut s, 0, Some(40.0));
         assert!(through, "after an edit on A the mix still goes through");
+    }
+
+    #[test]
+    fn a_control_left_off_glides_home_in_a_bar_and_stops_there() {
+        let (mut v, home) = (0.2f64, 1.0f64);
+        // A bar at 120 BPM is 2 s; ticks of 8 ms.
+        let step = 0.008 * 120.0 / 240.0;
+        let mut ticks = 0;
+        while (v - home).abs() > 1e-12 && ticks < 1000 {
+            let next = super::home_glide(v, home, 0.8, step);
+            assert!(next > v && next <= home);
+            v = next;
+            ticks += 1;
+        }
+        assert!((240..=252).contains(&ticks), "{ticks} ticks");
     }
 
     #[test]

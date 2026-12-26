@@ -479,7 +479,11 @@ pub fn beat_layers(p: &Plan) -> usize {
 /// one or two typical), more for clean-blend genres; beat-timed moves cost by how unsure each song's grid is,
 /// and a beat-locked base mix across a wide tempo gap costs too.
 pub fn prior(a: &Aura, b: &Aura, p: &Plan) -> f32 {
-    let n = p.layers.iter().flatten().count() as f32;
+    // Layers on one deck serving one idea (an exit: filter, echo, loop, stems together) count as one; the
+    // critic judges whether they work. Only unrelated stacking pays the full cost.
+    let all = p.layers.iter().flatten().count() as f32;
+    let sides = (0..2u8).filter(|&d| p.layers.iter().flatten().any(|l| l.side == d)).count() as f32;
+    let n = sides.max(all.min(1.0)) + (all - sides).max(0.0) * 0.3;
     let clean = [a, b].iter().any(|x| x.genre.as_deref().is_some_and(clean_genre));
     let step = if clean { 0.9 } else { 0.6 };
     let mut cost = step * (n - 1.0).max(0.0) * (1.0 + 0.5 * (n - 2.0).max(0.0));
@@ -892,8 +896,12 @@ mod tests {
             p = with(&p, effect([Family::Wash, Family::Delay][k % 2], (k / 2) as u8, 4.0, &mut seed)).unwrap();
             costs.push(prior(&a, &b, &p));
         }
-        let steps: Vec<f32> = costs.windows(2).map(|w| w[1] - w[0]).collect();
-        assert!(costs[1] == 0.0 && steps.windows(2).skip(1).all(|w| w[1] > w[0]), "{costs:?}");
+        assert!(costs[1] == 0.0 && costs.windows(2).all(|w| w[1] >= w[0]), "{costs:?}");
+        // Two layers on one deck (one idea) cost less than one on each deck (two unrelated things).
+        let one = with(&plan(), effect(Family::Wash, 0, 4.0, &mut seed)).unwrap();
+        let same = with(&one, effect(Family::Delay, 0, 4.0, &mut seed)).unwrap();
+        let apart = with(&one, effect(Family::Delay, 1, 4.0, &mut seed)).unwrap();
+        assert!(prior(&a, &b, &same) < prior(&a, &b, &apart));
         let greek = song(120.0, 0.8, Some("Greek pop"));
         assert!(prior(&greek, &b, &p) > prior(&a, &b, &p));
         // A roll on a song whose grid was never heard costs more than any mix is worth.
