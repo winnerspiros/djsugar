@@ -1,0 +1,29 @@
+# Flow ride prior: how busy a song played alone is and which moves go together. A copy named flow_ride_prior.txt
+# in the app's folder replaces it. Made by flow-train/scripts/ride_stats.py; see source for what it was read from.
+source=provisional: djmix 586 mixes + raveform 4851 mixes (loops/edits 0.30 a minute, 0.52 at p90, two decks 10% of the time) and the owner's reference set TrR1cND (about 20 control moves a second at its peak)
+moves_per_min=360
+lanes_at_once=2.5
+lanes_most=5
+weight.eq_ride=3
+weight.bass_kill=2
+weight.filter_rise=2
+weight.drum_mute=2
+weight.vocal_alone=1
+weight.chop=3
+weight.fader_cut=2
+weight.roll=1.5
+weight.echo_throw=1.5
+weight.wash=0.7
+weight.scratch=0.8
+pair.drum_mute.filter_rise=4
+pair.drum_mute.roll=3
+pair.filter_rise.roll=2.5
+pair.vocal_alone.roll=2
+pair.filter_rise.echo_throw=2
+pair.bass_kill.eq_ride=0.3
+pair.chop.fader_cut=0.4
+pair.chop.scratch=0.5
+pair.wash.echo_throw=0.2
+chop_div.2=1
+chop_div.4=1.5
+chop_div.8=1

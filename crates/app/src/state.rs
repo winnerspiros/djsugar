@@ -2216,6 +2216,8 @@ pub struct State {
     flow_begun: Option<std::time::Instant>,
     flow_remix_bar: i64,
     flow_perform: Option<crate::flow::perform::Run>,
+    /// Flow's ride through the song playing alone: its lanes, and every control as it found them.
+    flow_ride: Option<crate::flow::ride::Ride>,
     flow_perform_layer: Option<(crate::flow::perform::Family, [f32; crate::flow::perform::NX])>,
     flow_perform_wait: Option<crate::flow::perform::Wait>,
     /// Moves found unplayable on a deck's song (its load number, the families): never drawn again for it, as each
@@ -2627,6 +2629,7 @@ impl State {
             flow_begun: None,
             flow_remix_bar: i64::MIN,
             flow_perform: None,
+            flow_ride: None,
             flow_perform_layer: None,
             flow_perform_wait: None,
             flow_perform_out: Default::default(),
@@ -5655,6 +5658,165 @@ impl State {
         }
     }
 
+    /// Rides the song playing alone: each window of bars is planned from the learned prior just before it and
+    /// its lanes sent as they come due; a mix, remix, hand, second deck or Flow off ends it, controls handed back.
+    fn flow_ride_step(&mut self, performing: bool) {
+        use crate::flow::ride::{self, Target};
+        let decks = self.telemetry.decks.len().min(self.decks.len());
+        let playing: Vec<usize> = (0..decks).filter(|&d| self.telemetry.decks[d].playing).collect();
+        let alone = if let [d] = playing[..] { Some(d) } else { None };
+        let touched = self.flow_touch.is_some_and(|t| crate::clock::elapsed(t).as_secs_f64() < 0.5);
+        let free = !performing
+            && self.flow_on()
+            && self.settings.on(crate::settings::Opt::FlowRide)
+            && self.flow.is_none()
+            && self.flow_remix.is_none()
+            && self.control.is_some();
+        if let Some(r) = &self.flow_ride {
+            let same = alone == Some(r.deck) && self.decks[r.deck].load_number == r.load;
+            if !free || touched || !same {
+                self.flow_ride_off(!touched);
+            }
+        }
+        let (true, false, Some(d)) = (free, touched, alone) else { return };
+        let Some(l) = &self.decks[d].loaded else { return };
+        let Some(grid) = l.grid else { return };
+        let rate = f64::from(l.rate.max(1));
+        let beat = grid.beat_frames(l.rate) / rate;
+        if beat <= 0.0 {
+            return;
+        }
+        let (bpm, nominal) = (60.0 / beat, beat * 4.0);
+        let stems = self.telemetry.decks[d].stems > 0;
+        let secs = self.telemetry.decks[d].position / rate;
+        let index = crate::flow::bar_index(&self.decks[d].downs, secs, nominal);
+        if self.flow_ride.is_none() {
+            let found = Target::all().filter_map(|t| t.key(d).map(|(g, i)| (t, self.ctl(&g, &i)))).collect();
+            let prior = ride::Prior::load();
+            crate::log::note(&format!("flow: ride on deck {} ({})", d + 1, prior.source));
+            self.flow_ride = Some(ride::Ride::new(d, self.decks[d].load_number, found, prior));
+        }
+        let mix_at = self.flow_plan.as_ref().map(|(.., p)| p.out_at);
+        let side = if self.ctl("[Master]", "crossfader") > 0.0 { 1.0 } else { -1.0 };
+        let Some(r) = self.flow_ride.as_mut() else { return };
+        // The next window is planned in the bar before it, and none that would run into the mix.
+        let first = index.floor() as i64 + 1;
+        if first >= r.next && first % i64::from(ride::WINDOW_BARS) == 0 {
+            let at = crate::flow::bar_time(&self.decks[d].downs, first as f64, nominal);
+            let bars = f64::from(ride::WINDOW_BARS);
+            if mix_at.is_none_or(|m| at + (bars + 1.0) * nominal < m) {
+                let w = ride::Window {
+                    bars: ride::WINDOW_BARS,
+                    beats_per_bar: 4.0,
+                    bpm,
+                    stems,
+                    found: r.found.clone(),
+                    side,
+                };
+                let seed = r.load.rotate_left(29) ^ (first as u64).wrapping_mul(0x9e37_79b9) ^ 0x51de;
+                let lanes = ride::plan(&w, &r.prior, seed);
+                let (moves, at_once) = ride::density(&lanes, &w);
+                let names: Vec<&str> = lanes.iter().map(|l| l.kind.name()).collect();
+                crate::log::note(&format!(
+                    "flow: ride bars {}-{}: {} lanes, {moves:.0} moves a minute, {at_once:.1} at once ({})",
+                    first + 1,
+                    first + i64::from(ride::WINDOW_BARS),
+                    lanes.len(),
+                    names.join(" ")
+                ));
+                r.waiting.extend(lanes.into_iter().map(|l| (at, l)));
+            }
+            r.next = first + 1;
+        }
+        let due = r.due(secs, beat, 0.25);
+        for (at, lane) in due {
+            self.flow_ride_send(d, at, lane);
+        }
+    }
+
+    /// Sends one ride lane on deck `d`'s beats from the downbeat at `at` seconds of its track.
+    fn flow_ride_send(&mut self, d: usize, at: f64, lane: crate::flow::ride::Lane) {
+        use crate::flow::ride::Target;
+        use djsugar_engine::automation::{LaneClock, Points, Shape};
+        let clock = LaneClock::DeckFrom(d, at, 4.0);
+        if lane.target == Target::Scratch {
+            let n = djsugar_engine::scratch::techniques::NAMES.len().max(1);
+            let tech = ((lane.from as usize).wrapping_mul(7) + self.decks[d].load_number as usize) % n;
+            let s = crate::flow::Scratch { tech: tech as u8, from: crate::flow::ScratchFrom::Here, beats: 1.0 };
+            self.flow_scratch(d, s);
+            return;
+        }
+        if let Some((g, i)) = lane.target.key(d) {
+            send_lane(&g, &i, clock, lane.points);
+            return;
+        }
+        // A send: its effect into a free slot of the deck's pad unit for the lane and its tail, then out.
+        let Some(name) = lane.target.effect() else { return };
+        let Some(info) = crate::flow::fx::TABLE.iter().find(|i| i.name == name) else { return };
+        let unit = djsugar_engine::pad_fx_unit(d);
+        let slots: Vec<(u8, bool)> = (0..djsugar_engine::EFFECTS_PER_UNIT)
+            .map(|s| {
+                let g = djsugar_engine::effect_group(unit, s);
+                (self.ctl(&g, "loaded_effect") as u8, self.ctl(&g, "enabled") != 0.0)
+            })
+            .collect();
+        let (Some(s), Some(c), Some(wet)) = (crate::flow::fx::free_slot(&slots), self.control.as_ref(), info.wet)
+        else {
+            return;
+        };
+        let id = f64::from(crate::flow::fx::loaded(info));
+        if id == 0.0 {
+            return;
+        }
+        let g = djsugar_engine::effect_group(unit, s);
+        c.put(&g, "loaded_effect", id);
+        c.put(&g, &format!("parameter{}", wet + 1), 0.0);
+        let unit_group = djsugar_engine::effect_unit_group(unit);
+        c.put(&unit_group, &format!("group_{}_enable", djsugar_engine::deck_group(d)), 1.0);
+        c.put(&unit_group, "enabled", 1.0);
+        let done = lane.to + info.tail.min(8.0);
+        let (mut on, mut loaded) = (Points::new(), Points::new());
+        on.push(lane.from, 1.0, Shape::Step);
+        on.push(done, 0.0, Shape::Hold);
+        loaded.push(lane.from, id, Shape::Step);
+        loaded.push(done + 0.25, 0.0, Shape::Hold);
+        send_lane(&g, &format!("parameter{}", wet + 1), clock, lane.points);
+        send_lane(&g, "enabled", clock, on);
+        send_lane(&g, "loaded_effect", clock, loaded);
+        if let Some(r) = self.flow_ride.as_mut() {
+            r.slots.push((unit, s));
+        }
+    }
+
+    /// Ends the ride: its lanes stopped, its effects out, and with `restore` each control put back as found.
+    fn flow_ride_off(&mut self, restore: bool) {
+        let Some(r) = self.flow_ride.take() else { return };
+        crate::log::note(&format!(
+            "flow: ride on deck {} ends: {} lanes, {} moves, at most {} at once",
+            r.deck + 1,
+            r.lanes,
+            r.moves,
+            r.most
+        ));
+        for &(t, v) in &r.found {
+            let Some((g, i)) = t.key(r.deck) else { continue };
+            clear_lane(Some((&g, &i)));
+            if let Some(c) = self.control.as_ref().filter(|_| restore) {
+                c.put(&g, &i, v);
+            }
+        }
+        for &(unit, s) in &r.slots {
+            let g = djsugar_engine::effect_group(unit, s);
+            for item in ["enabled", "loaded_effect", "parameter4", "parameter1", "parameter2", "parameter3"] {
+                clear_lane(Some((&g, item)));
+            }
+            if let Some(c) = &self.control {
+                c.put(&g, "enabled", 0.0);
+                c.put(&g, "loaded_effect", 0.0);
+            }
+        }
+    }
+
     /// The loop let go on the phrase line, as a lane on the first song's beats sent with the loop's setting.
     fn flow_loop_lane(&self, run: &crate::flow::Run, bar: f64) -> bool {
         use djsugar_engine::automation::{Points, Shape};
@@ -6232,6 +6394,7 @@ impl State {
         djsugar_engine::background::set_mix_soon(soon);
         self.flow_home_step();
         let performing = self.flow_perform_step();
+        self.flow_ride_step(performing);
         if let Some(mut run) = self.flow_remix {
             let d = run.from;
             let bar = self.flow_bar(&run, self.telemetry.decks[d].position);

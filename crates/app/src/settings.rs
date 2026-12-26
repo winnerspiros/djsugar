@@ -89,6 +89,7 @@ pub enum Opt {
     StemsQuality,
     PartyMic,
     FlowSetting,
+    FlowRide,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -148,7 +149,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 83] = [
+pub const OPTIONS: [Spec; 84] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -829,6 +830,14 @@ pub const OPTIONS: [Spec; 83] = [
         kind: Kind::Segmented(&crate::flow::timing::SETTINGS),
         default: 0,
     },
+    Spec {
+        opt: Opt::FlowRide,
+        key: "flow_ride",
+        title: "Play the song too",
+        detail: "While a song plays alone Flow rides its EQ and filter, mutes and chops its stems, rolls, throws echoes and cuts the fader on the beat, several at once, and hands every control back as it found it.",
+        kind: Kind::Switch,
+        default: 1,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1105,6 +1114,7 @@ pub fn page(
             Row::Heading("LISTEN"),
             Row::Opt(Opt::ListenMix),
             Row::Opt(Opt::FlowSetting),
+            Row::Opt(Opt::FlowRide),
             Row::Opt(Opt::PartyMode),
             Row::Opt(Opt::HistoryYouTube),
             Row::Opt(Opt::HistorySpotify),
@@ -1511,7 +1521,22 @@ impl Settings {
 
     /// Whether a setting has no say while another is off: shown faded, and taps on it do nothing.
     pub fn greyed(&self, o: Opt) -> bool {
-        matches!(o, Opt::StemsCache | Opt::StemsQuality) && !self.on(Opt::KeepStems)
+        let flow = matches!(
+            o,
+            Opt::FlowSetting
+                | Opt::FlowRide
+                | Opt::PartyMode
+                | Opt::PartyMic
+                | Opt::HistoryYouTube
+                | Opt::HistorySpotify
+                | Opt::HistoryTidal
+                | Opt::HistorySoundCloud
+                | Opt::HistoryInstagram
+                | Opt::HistoryDeezer
+        );
+        (matches!(o, Opt::StemsCache | Opt::StemsQuality) && !self.on(Opt::KeepStems))
+            || (flow && self.get(Opt::ListenMix) != LISTEN_FLOW)
+            || (o == Opt::PartyMic && !self.on(Opt::PartyMode))
     }
 
     /// The stems cache limit picked, in bytes; 0 keeps all.

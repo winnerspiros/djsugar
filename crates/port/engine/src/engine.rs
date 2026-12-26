@@ -8635,6 +8635,77 @@ mod tests {
         assert!(median < 0.75, "median {:.0}% of the buffer (mean {:.0}%)", median * 100.0, mean * 100.0);
     }
 
+    /// Flow's ride at its busiest on every deck: four decks key-locked, each with its EQ bands, filter, gain and
+    /// stems chopped per eighth of a beat and the fader cut, about 40 lanes at once. Times 256-frame buffers
+    /// against the same set with no lanes, as `--nocapture` prints; the lanes' sub-blocks must stay cheap.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "times the engine: only an optimized build means anything")]
+    fn a_busy_ride_on_every_deck_stays_in_budget() {
+        use crate::automation::{Points, Pulse, Shape};
+        const FRAMES: usize = 256;
+        let time = |lanes: bool| {
+            let (reg, mut engine, mut input) = setup();
+            for deck in 0..NUM_DECKS {
+                load(&mut input, deck, short_track(124.0, 30.0));
+            }
+            run(&mut engine, 0.01);
+            for (d, group) in (1..=NUM_DECKS).map(|d| (d, format!("[Channel{d}]"))) {
+                let c = |k: &str| reg.get(&group, k).unwrap();
+                c("keylock").set_bool(true);
+                c("rate").set(0.02 * d as f64);
+                c("play").set_bool(true);
+            }
+            if lanes {
+                let beat = SR * 60.0 / 124.0;
+                let mut keys = vec![("[Master]".to_owned(), "crossfader".to_owned())];
+                for d in 0..NUM_DECKS {
+                    keys.extend((1..=3).map(|p| (crate::controls::eq_group(d), format!("parameter{p}"))));
+                    keys.push((crate::controls::quick_effect_group(d), "super1".to_owned()));
+                    keys.push((crate::controls::deck_group(d), "pregain".to_owned()));
+                    keys.extend((0..4).map(|k| (crate::controls::stem_group(d, k), "volume".to_owned())));
+                }
+                for (n, (g, i)) in keys.iter().enumerate() {
+                    let Some(c) = reg.get(g, i) else { continue };
+                    let pulse = Pulse {
+                        div: 0.125,
+                        steps: 1000,
+                        density: [1.0, 1.0],
+                        duty: 0.5,
+                        on: 0.2,
+                        off: 1.0,
+                        seed: n as u32,
+                        every: 1,
+                        ..Pulse::default()
+                    };
+                    let mut p = Points::new();
+                    p.push(0.0, 1.0, Shape::Step);
+                    p.push(120.0, 1.0, Shape::Hold);
+                    engine.lanes.add(c.clone(), &p.with_pulse(pulse), None, |b| b * beat);
+                }
+            }
+            let buffers = (6.0 * SR / FRAMES as f64) as usize;
+            let mut buf = vec![0.0f32; FRAMES * 6];
+            let mut times = Vec::with_capacity(buffers);
+            for _ in 0..buffers {
+                let t = Instant::now();
+                engine.process(&mut buf, 6);
+                times.push(t.elapsed().as_secs_f64() / (FRAMES as f64 / SR));
+            }
+            times.sort_by(f64::total_cmp);
+            (times[times.len() / 2], times[times.len() * 99 / 100])
+        };
+        let (plain, plain99) = time(false);
+        let (busy, busy99) = time(true);
+        println!(
+            "4 decks key-locked: median {:.0}% (p99 {:.0}%) of a 256-frame buffer; with ~40 chopping lanes {:.0}% (p99 {:.0}%)",
+            plain * 100.0,
+            plain99 * 100.0,
+            busy * 100.0,
+            busy99 * 100.0
+        );
+        assert!(busy < 0.75 && busy < plain * 2.0 + 0.05, "lanes {busy} against {plain}");
+    }
+
     /// An input device for tests: the engine's feed, and the end to fill.
     fn mic_feed() -> (InputFeed, rtrb::Producer<f32>) {
         let (tx, rx) = rtrb::RingBuffer::new(48_000);

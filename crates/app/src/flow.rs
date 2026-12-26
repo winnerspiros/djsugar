@@ -21,6 +21,7 @@ pub mod perceive;
 pub mod perform;
 pub mod points;
 pub mod remix;
+pub mod ride;
 pub mod sequence;
 pub mod sound;
 pub mod station;
