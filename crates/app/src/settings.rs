@@ -1728,10 +1728,10 @@ mod tests {
     }
 
     #[test]
-    fn saving_songs_and_lyrics_is_on_by_default_under_collection() {
-        let rows = page(5, &[], 0, "", (&[], 0));
+    fn saving_songs_and_lyrics_is_on_by_default_under_analysis_storage() {
+        let rows = page(6, &[], 0, "", (&[], 0));
         let has = |o| rows.iter().any(|r| matches!(r, Row::Opt(x) if *x == o));
-        assert_eq!(PAGES[5], "Collection");
+        assert_eq!(PAGES[6], "Analysis");
         assert!(has(Opt::SaveSongs) && has(Opt::SaveLyrics));
         assert!(Settings::default().on(Opt::SaveSongs) && Settings::default().on(Opt::SaveLyrics));
     }

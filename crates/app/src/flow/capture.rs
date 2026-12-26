@@ -933,7 +933,9 @@ mod tests {
         assert!((speed - 128.0 / 124.0).abs() < 1e-9);
         assert_eq!(semis, 0.0);
         assert!(fit(&Meta { bpm: 100.0, ..m.clone() }, &d).is_some());
-        assert!(fit(&Meta { bpm: 85.0, ..m.clone() }, &d).is_none());
+        // Folded by octaves no ratio is past the span: 85 plays at half time, 128 / 170.
+        assert!(fit(&Meta { bpm: 85.0, ..m.clone() }, &d).is_some_and(|(s, _)| (s - 128.0 / 170.0).abs() < 1e-9));
+        assert!(fit(&Meta { bpm: 0.0, ..m.clone() }, &d).is_none());
         assert!(fit(&Meta { bpm: 64.0, ..m }, &d).is_some());
     }
 

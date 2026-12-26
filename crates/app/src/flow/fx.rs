@@ -706,8 +706,8 @@ impl LoopKind {
     }
 }
 
-/// Repeats a second above which a loop is heard as a pitch, not a rhythm.
-pub const TONAL_HZ: f64 = 20.0;
+/// Repeats a second above which a loop is heard as a pitch, not a rhythm: past a 1/32 beat glitch up to 185 BPM.
+pub const TONAL_HZ: f64 = 100.0;
 /// The engine's shortest loop, in seconds.
 const SHORTEST_LOOP: f64 = 0.002;
 

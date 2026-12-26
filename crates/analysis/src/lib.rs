@@ -126,13 +126,15 @@ pub fn meter(accents: &[f32]) -> Meter {
         (top - rest, at)
     };
     let mut best = (Meter::COMMON, 0.0f32);
+    let floor = 0.1 * accents.iter().sum::<f32>() / accents.len().max(1) as f32;
     for n in [4, 3, 5, 7, 9] {
         if accents.len() < n * 8 {
             continue;
         }
         let (lift, at) = fit(n);
-        // Other meters must beat common time clearly; 3 within 4's double counting is not enough.
-        let need = if n == 4 { 0.0 } else { best.1 * 1.25 + 1e-6 };
+        // Other meters must beat common time clearly, by a tenth of the mean accent at least (a section's edge
+        // falling unevenly is not a meter); 3 within 4's double counting is not enough.
+        let need = if n == 4 { 0.0 } else { (best.1 * 1.25 + 1e-6).max(floor) };
         if lift > need {
             best = (Meter { beats: n as u8, downbeat: at }, lift);
         }

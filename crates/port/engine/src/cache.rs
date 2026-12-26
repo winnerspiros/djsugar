@@ -527,8 +527,8 @@ mod tests {
         assert!(!a.waveform.chroma.steps.is_empty());
         assert_eq!(b.waveform.chroma, a.waveform.chroma);
         // Cut short inside the waveform: nothing; without the chroma (an
-        // entry from before it was kept): the rest, without one.
-        let chroma_bytes = 16 + 12 * a.waveform.chroma.steps.len();
+        // entry from before it and the bars were kept): the rest, without one.
+        let chroma_bytes = 16 + 12 * a.waveform.chroma.steps.len() + 8 + 8 * a.grid.bar_beats().len();
         assert!(decode(&data[..data.len() - chroma_bytes - 3]).is_none());
         let old = decode(&data[..data.len() - chroma_bytes]).unwrap();
         assert_eq!(old.waveform.levels, a.waveform.levels);

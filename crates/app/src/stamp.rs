@@ -178,7 +178,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("djsugar-stamp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("tidal1.flac");
-        assert!(stale(&file));
+        assert!(!stale(&file), "never stamped: kept as it is");
         let s = Stamp {
             matcher: MATCHER,
             provider: "TIDAL".into(),

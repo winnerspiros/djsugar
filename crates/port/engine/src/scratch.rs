@@ -278,8 +278,9 @@ impl ScratchGesture {
         let t1 = r.t + r.beat_dt;
         let mut seg = r.seg;
         let mut offset = r.offset;
-        // On to the segment `t1` falls in; a hand taking over from a coast picks the record up where it is.
-        while seg + 1 < self.len && t1 >= self.points[seg + 1].at as f64 {
+        // On to the segment `t1` falls in (the last one runs to the end, so the final frame keeps its speed);
+        // a hand taking over from a coast picks the record up where it is.
+        while seg + 2 < self.len && t1 >= self.points[seg + 1].at as f64 {
             let was = self.points[seg].then;
             seg += 1;
             if was != Move::Hand && self.points[seg].then == Move::Hand {
