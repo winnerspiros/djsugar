@@ -23,5 +23,5 @@ git add flow-train/data/recreate/bulk_moves.json odj/flow-research/decode/bulk
 typos >/tmp/typos.out 2>&1 || { echo TYPOS; head /tmp/typos.out; exit 1; }
 bash scripts/hygiene.sh >/tmp/hyg.out 2>&1 || { echo "HYGIENE (pre-existing)"; grep -E "bulk_moves|decode/bulk" /tmp/hyg.out && exit 1; }
 n=$(/usr/bin/python3 -c "import json;print(json.load(open('flow-train/data/recreate/bulk_moves.json'))['sets_decoded'])")
-git -c user.name=winnerspiros -c user.email=winnerspiros@gmail.com commit -q -m "Bulk decoder: $n Mixcloud sets decoded into set scores, transitions and in-song moves in bulk_moves.json" || exit 0
+git -c user.name=winnerspiros -c user.email=winnerspiros@users.noreply.github.com commit -q -m "Bulk decoder: $n Mixcloud sets decoded into set scores, transitions and in-song moves in bulk_moves.json" || exit 0
 for i in 1 2 3; do git pull -q --rebase origin rust && git push -q origin HEAD:rust && { echo PUSHED $n; break; }; sleep 5; done
