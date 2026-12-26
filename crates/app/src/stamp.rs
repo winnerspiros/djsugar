@@ -80,9 +80,53 @@ pub fn read(file: &Path) -> Option<Stamp> {
     std::fs::read_to_string(beside(file)).ok().map(|t| Stamp::parse(&t))
 }
 
-/// Whether the song at `file` was matched by an older matcher, or never stamped.
+/// Whether the song at `file` was stamped by an older matcher; a song never stamped is not (see [`adopt`]).
 pub fn stale(file: &Path) -> bool {
-    read(file).is_none_or(|s| s.matcher < MATCHER)
+    read(file).is_some_and(|s| s.matcher < MATCHER)
+}
+
+/// Stamps a song saved before stamps, from what is known of it: its file's name, tags and the library's name.
+/// Nothing is matched again for it.
+pub fn adopt(file: &Path, title: &str, artist: &str) {
+    if read(file).is_some() {
+        return;
+    }
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let (provider, id) = match stem.strip_prefix("tidal") {
+        Some(id) => ("TIDAL", id),
+        None => ("YouTube", stem),
+    };
+    let seconds = djsugar_engine::tags::seconds(file).map_or(0, |s| s.round() as u32);
+    let hit = sugar_net::Hit {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        seconds,
+        ..Default::default()
+    };
+    keep(file, &Stamp::of(provider, &hit, file));
+}
+
+/// Whether the saved file looks like another song than the catalogue's `listed` one: more than 3 s longer or
+/// shorter, or its own tags name another song.
+pub fn looks_wrong(file: &Path, listed: &sugar_net::Hit) -> bool {
+    let off = djsugar_engine::tags::seconds(file)
+        .is_some_and(|s| listed.seconds > 0 && (s - f64::from(listed.seconds)).abs() > 3.0);
+    let named = djsugar_engine::tags::read(file)
+        .is_some_and(|t| crate::wrong_tidal::other_song(&t.title, &t.artist, &listed.title, &listed.artist));
+    off || named
+}
+
+/// Songs replaced in the background, as (old file, new file): a deck holding the old one reloads once it stops.
+static REPLACED: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn replaced(old: &Path, new: &Path) {
+    REPLACED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((old.to_owned(), new.to_owned()));
+}
+
+/// Takes the replacements `ready` says can be reloaded now; the rest wait.
+pub fn take_replaced(mut ready: impl FnMut(&Path, &Path) -> bool) {
+    REPLACED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(o, n)| !ready(o, n));
 }
 
 /// The best of `found` to be the song `wanted`, when it is another than `had` and sure enough; `forced` (the DJ
@@ -148,6 +192,8 @@ mod tests {
         assert!(!stale(&file));
         keep(&file, &Stamp { matcher: 0, ..s });
         assert!(stale(&file));
+        let other = dir.join("abc.m4a");
+        assert!(!stale(&other), "a song never stamped is not matched again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

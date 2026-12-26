@@ -2262,7 +2262,11 @@ impl Hub {
             let had_id = had.as_ref().map(|h| h.id.clone()).unwrap_or_default();
             let q = format!("{} {}", wanted.artist, wanted.title);
             let found = c.search(sv, q.trim(), None, false).map(|p| p.hits).unwrap_or_default();
-            let Some(hit) = crate::stamp::better(&found, &wanted, &had_id, forced).cloned() else {
+            // Unforced, a saved file is replaced only when it looks wrong against the catalogue's own listing.
+            let listed = found.iter().find(|h| h.id == had_id);
+            let wrong = forced || listed.is_some_and(|l| crate::stamp::looks_wrong(&file, l));
+            let pick = crate::stamp::better(&found, &wanted, &had_id, forced).filter(|_| wrong).cloned();
+            let Some(hit) = pick else {
                 crate::log::note(&format!("{}: match checked again on {}, kept", file.display(), sv.name()));
                 if let Some(h) = had.filter(|_| !forced) {
                     crate::stamp::keep(&file, &crate::stamp::Stamp { matcher: crate::stamp::MATCHER, ..h });
@@ -2281,6 +2285,8 @@ impl Hub {
                     ));
                     if forced {
                         let _ = tx.send(Reply::Ready(hit.id, put, deck, sv));
+                    } else {
+                        crate::stamp::replaced(&file, &put);
                     }
                 }
                 Err(e) => {

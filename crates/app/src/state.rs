@@ -2557,6 +2557,38 @@ impl State {
         }
     }
 
+    /// Reloads a deck whose song was replaced in the background, once it is not playing it.
+    fn reload_replaced(&mut self) {
+        let mut todo = Vec::new();
+        let (decks, playing) = (&self.decks, &self.telemetry.decks);
+        crate::stamp::take_replaced(|old, new| {
+            let on: Vec<usize> = (0..decks.len().min(playing.len()))
+                .filter(|&d| {
+                    decks[d].loaded.as_ref().is_some_and(|l| matches!(&l.entry.source, Source::File(q) if &**q == old))
+                })
+                .collect();
+            if on.iter().any(|&d| playing[d].playing) {
+                return false;
+            }
+            todo.extend(on.into_iter().map(|d| (d, new.to_path_buf())));
+            true
+        });
+        for (d, new) in todo {
+            let at = self.entries.iter().position(|e| matches!(&e.source, Source::File(q) if **q == *new));
+            match at {
+                Some(i) => {
+                    crate::log::note(&format!("deck {}: its song was replaced by a better match, reloaded", d + 1));
+                    self.load_deck(d, i);
+                }
+                None => crate::log::note(&format!(
+                    "deck {}: its song was replaced as {}; load it again",
+                    d + 1,
+                    new.display()
+                )),
+            }
+        }
+    }
+
     /// With Save songs to device off, a streamed song's file is deleted once another takes deck `d`, unless the
     /// other deck has it too.
     fn let_go_streamed(&self, d: usize, was: Option<Loaded>) {
@@ -2904,6 +2936,7 @@ impl State {
         laps.lap("holds");
         // The measures of a whole library come in at once: the list is sorted again once for all of them.
         let mut resort = false;
+        self.reload_replaced();
         while let Ok((job, loaded)) = self.jobs.1.try_recv() {
             match (job, loaded) {
                 (Job::Deck(d, n), _) if n != self.decks[d].load_number => {}
@@ -6423,8 +6456,12 @@ impl State {
         if let Source::File(p) = &self.entries[index].source {
             crate::lyrics::want(deck, p);
             // A song saved by an older matcher is checked again in the background.
-            if p.parent().is_some_and(|d| d.ends_with("youtube_cache")) && crate::stamp::stale(p) {
-                self.hub.rematch(p, Self::hit_of(&self.entries[index], p), false, deck);
+            if p.parent().is_some_and(|d| d.ends_with("youtube_cache")) {
+                if crate::stamp::stale(p) {
+                    self.hub.rematch(p, Self::hit_of(&self.entries[index], p), false, deck);
+                } else {
+                    crate::stamp::adopt(p, &self.entries[index].title, &self.entries[index].artist);
+                }
             }
             if self.settings.on(crate::settings::Opt::LyricsOnline) {
                 crate::mix::learn(p, self.hub.tracklist_asker());

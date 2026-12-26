@@ -206,6 +206,12 @@ pub fn fill(path: &Path, given: &Given) -> Result<(), String> {
 }
 
 /// The recording's code (ISRC) the file's tags carry, if any.
+/// How long the file plays, in seconds, as its container says.
+pub fn seconds(path: &Path) -> Option<f64> {
+    let file = lofty::read_from_path(path).ok()?;
+    Some(file.properties().duration().as_secs_f64()).filter(|s| *s > 0.0)
+}
+
 pub fn isrc(path: &Path) -> Option<String> {
     let file = lofty::read_from_path(path).ok()?;
     let tag = file.primary_tag().or_else(|| file.first_tag())?;
