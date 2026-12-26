@@ -1348,6 +1348,7 @@ dependencies = [
  "rustls-rustcrypto",
  "serde_json",
  "sha2",
+ "skrifa",
  "sugar-analysis",
  "sugar-decode",
  "sugar-engine",
