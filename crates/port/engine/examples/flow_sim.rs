@@ -16,6 +16,9 @@ use djsugar_engine::{loader, Source, Track};
 /// held past the ends, once a block; times are mix seconds, or 4-beat bars of `bpm` from `b.at` with "bar".
 const USAGE: &str = r#"usage: flow_sim render --a A --b B (--cp program.json | --plan lines [--line N] [--lead S]
   [--tail S]) --out mix.wav|mix.opus
+       flow_sim batch --a A --b B --jobs jobs.txt
+batch: both songs analysed once, then each `program.json out.wav|out.opus` line of jobs.txt rendered in turn
+  (one failing line is reported and skipped; the exit code says whether any failed).
 --plan: a flow_lanes.tsv or flow journal file; line N of its plans (default the last) played from `lead` s of A
   before the window (default 8) to `tail` s after it (default 8), at A's analysed tempo. Rates, echo and stems are
   not replayed.
@@ -338,8 +341,66 @@ fn arg(args: &[String], key: &str) -> Option<PathBuf> {
     args.iter().position(|a| a == key).and_then(|i| args.get(i + 1)).map(PathBuf::from)
 }
 
+/// Writes `x` as Opus where `out` ends in `.opus`, else as WAV.
+fn write_mix(out: &Path, rate: u32, x: &[f32]) -> Result<(), String> {
+    let opus = out.extension().is_some_and(|e| e.eq_ignore_ascii_case("opus"));
+    if opus { write_opus(out, rate, x) } else { write_wav(out, rate, x) }.map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// Renders every `program.json out` line of `jobs` from the two songs analysed once; the lines that failed.
+fn batch(ta: &Arc<Track>, tb: &Arc<Track>, jobs: &str) -> usize {
+    let start = Instant::now();
+    let (mut done, mut failed, mut secs) = (0, 0, 0.0);
+    for line in jobs.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let mut parts = line.split_whitespace();
+        let (Some(cp), Some(out)) = (parts.next(), parts.next()) else {
+            eprintln!("bad job line: {line}");
+            failed += 1;
+            continue;
+        };
+        let one = || -> Result<f64, String> {
+            let p = program(&std::fs::read_to_string(cp).map_err(|e| format!("{cp}: {e}"))?)?;
+            write_mix(Path::new(out), p.rate, &render(&p, Arc::clone(ta), Arc::clone(tb))?)?;
+            Ok(p.seconds)
+        };
+        match one() {
+            Ok(s) => {
+                done += 1;
+                secs += s;
+            }
+            Err(e) => {
+                eprintln!("{cp}: {e}");
+                failed += 1;
+            }
+        }
+    }
+    let took = start.elapsed().as_secs_f64();
+    eprintln!("{done} renders ({secs:.0} s of mix) in {took:.1} s, {failed} failed");
+    failed
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("batch") {
+        let (Some(a), Some(b), Some(jobs)) = (arg(&args, "--a"), arg(&args, "--b"), arg(&args, "--jobs")) else {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        };
+        let run = || -> Result<usize, String> {
+            let text = std::fs::read_to_string(&jobs).map_err(|e| format!("{}: {e}", jobs.display()))?;
+            let (ta, tb) = (song(&a)?, song(&b)?);
+            Ok(batch(&ta, &tb, &text))
+        };
+        match run() {
+            Ok(0) => {}
+            Ok(_) => std::process::exit(1),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let cp = arg(&args, "--cp").or_else(|| arg(&args, "--plan"));
     let (Some("render"), Some(a), Some(b), Some(cp), Some(out)) =
         (args.first().map(String::as_str), arg(&args, "--a"), arg(&args, "--b"), cp, arg(&args, "--out"))
@@ -360,8 +421,7 @@ fn main() {
         let start = Instant::now();
         let x = render(&p, ta, tb)?;
         let took = start.elapsed().as_secs_f64();
-        let opus = out.extension().is_some_and(|e| e.eq_ignore_ascii_case("opus"));
-        if opus { write_opus(&out, p.rate, &x) } else { write_wav(&out, p.rate, &x) }.map_err(|e| e.to_string())?;
+        write_mix(&out, p.rate, &x)?;
         eprintln!(
             "{:.1} s of mix in {took:.2} s ({:.0}x real time) -> {}",
             p.seconds,

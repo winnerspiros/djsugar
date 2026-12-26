@@ -5,6 +5,7 @@ pub mod audience;
 pub mod capture;
 pub mod compose;
 pub mod critic;
+pub mod cue;
 pub mod feedback;
 pub mod fx;
 pub mod history;

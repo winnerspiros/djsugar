@@ -142,8 +142,10 @@ const PRIOR: [f32; NF] = [
     -0.2,
     // Layers together: one or two moves the norm (heard.md), masking and singing against, pairs that suit for.
     -0.35, -0.4, -0.8, 0.6, 0.3, 0.4, -0.6, 0.4, 0.5, -0.3,
-    // Former hard rules, now penalties the bandit may soften where they turn out fine.
-    -2.5, -1.5,
+    // Former hard rules, now penalties the bandit may soften where they turn out fine. A cut while A sings: real
+    // DJs hard-cut over tonal bars in 5% of 121 heard seams (16.5% elsewhere); -2.0 is where Flow's own share of
+    // cuts with both songs singing comes out at that 5% (1 of 19 seeds; -1.5 gave 5, -1.33 gave 10).
+    -2.5, -2.0,
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
@@ -842,8 +844,14 @@ fn form(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> f32 {
     let out_cue = sa.cues.iter().any(|c| !c.mix_in && near(c, p.out_at, a.bar));
     let in_cue = sb.cues.iter().any(|c| c.mix_in && near(c, p.in_at, b.bar));
     let clash = if p.double_vocal { 0.0 } else { sung(sa, p.out_at, end) * sung(sb, p.in_at, b_end) };
-    pair + 0.3 * f32::from(u8::from(out_cue)) + 0.3 * f32::from(u8::from(in_cue)) - 1.5 * clash
+    // Where real DJs cue on forms like these (Raveform's aligned mixes), once the tables are on hand.
+    let learned = super::cue::lift(sb, p.in_at, b.bpm, true).unwrap_or(0.0)
+        + super::cue::lift(sa, p.out_at, a.bpm, false).unwrap_or(0.0);
+    pair + 0.3 * f32::from(u8::from(out_cue)) + 0.3 * f32::from(u8::from(in_cue)) - 1.5 * clash + CUE_SHARE * learned
 }
+
+/// How much the learned cue tables' lift counts in the form score.
+const CUE_SHARE: f32 = 0.3;
 
 /// Loop bridges loop one of A's own loops read from its form (whole or without its voice), inside the window.
 fn with_loops(a: &Aura, ctx: &Ctx, out: &mut [(Plan, f32)]) {

@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use super::{Aura, Plan};
 
 pub const NAME: &str = "flow_critic";
+/// The judge (odj's judge_v2b.py): the critic's inputs, three members' scores out, trained on pairs (a real seam over
+/// any render, a clean render over its own perturbed copies); read first where it is on hand.
+pub const JUDGE: &str = "flow_judge";
 const SR: f64 = 11025.0;
 const N: usize = 2048;
 const HOP: usize = 512;
@@ -25,6 +28,11 @@ const FINE_BANDS: [(f64, f64); 4] = [(30.0, 150.0), (150.0, 600.0), (600.0, 2500
 const TOP: usize = 3;
 const SHARE: f32 = 0.6;
 const BUDGET: Duration = Duration::from_millis(250);
+/// With the judge: more candidates heard before a transition, within about a second.
+const JUDGE_TOP: usize = 6;
+const JUDGE_BUDGET: Duration = Duration::from_millis(900);
+/// Members further apart than this are unsure; their say counts half.
+const SPLIT: f32 = 0.4;
 
 /// A song's power per frame as the critic reads it: 64 HTK mel bands (30 to 5400 Hz) every 512 samples and four
 /// bands every 128, both linear, so two songs' gains mix them before the decibels.
@@ -206,25 +214,25 @@ fn dir() -> Option<PathBuf> {
 
 const URL: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu";
 
-/// Fetches the critic once on its own thread when it is not on hand (tried at most daily); without it Flow
-/// ranks as before.
-fn fetch() {
+/// Fetches `name` once on its own thread when it is not on hand (tried at most daily); without it Flow ranks as
+/// before.
+fn fetch(name: &'static str) {
     let Some(dir) = dir() else { return };
-    let file = dir.join(format!("{NAME}.rten"));
-    let tried = dir.join(format!("{NAME}.tried"));
+    let file = dir.join(format!("{name}.rten"));
+    let tried = dir.join(format!("{name}.tried"));
     let recent = std::fs::metadata(&tried).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
     if cfg!(test) || file.exists() || recent.is_some_and(|e| e.as_secs() < 86_400) {
         return;
     }
-    let _ = std::thread::Builder::new().name("flow-critic".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name(format!("{name}-fetch")).spawn(move || {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&tried, b"");
-        let part = dir.join(format!("{NAME}.rten.part"));
-        let url = format!("{URL}/{NAME}.onnx");
+        let part = dir.join(format!("{name}.rten.part"));
+        let url = format!("{URL}/{name}.onnx");
         match sugar_net::http::download(&url, &[], &part, None, 1, &|_, _| true) {
             Ok(_) => {
                 let _ = std::fs::rename(&part, &file);
-                crate::log::note("flow: the critic fetched");
+                crate::log::note(&format!("flow: {name} fetched"));
             }
             Err(_) => {
                 let _ = std::fs::remove_file(&part);
@@ -233,9 +241,20 @@ fn fetch() {
     });
 }
 
-type Opened = Box<dyn djsugar_infer::Session>;
+type Opened = (Box<dyn djsugar_infer::Session>, &'static str);
 
-/// The critic on the CPU (rten), opened once it is on hand; asked again after a fetch lands.
+/// Opens `name` from `dir` and checks it scores a silent clip: its number of scores.
+fn open(dir: &std::path::Path, name: &'static str) -> Result<Box<dyn djsugar_infer::Session>, String> {
+    let spec = djsugar_infer::Spec { name: name.into(), inputs: vec![vec![1, MELS, FRAMES], vec![1, 4, FINE]] };
+    let s = djsugar_infer::Backend::open(&djsugar_infer::rten::Rten, &spec, dir).map_err(|e| e.to_string())?;
+    let out = s
+        .run(&[(&[1, MELS, FRAMES], &[0.0; MELS * FRAMES]), (&[1, 4, FINE], &vec![0.0; 4 * FINE])])
+        .map_err(|e| e.to_string())?;
+    let fine = out.first().is_some_and(|o| !o.is_empty() && o.iter().all(|v| v.is_finite()));
+    if fine { Ok(s) } else { Err(format!("{name} gave no score")) }
+}
+
+/// The judge, else the critic, on the CPU (rten), opened once one is on hand; asked again after a fetch lands.
 fn session() -> Option<&'static Opened> {
     static OPENED: OnceLock<Opened> = OnceLock::new();
     static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -249,32 +268,38 @@ fn session() -> Option<&'static Opened> {
         }
         *asked = Some(Instant::now());
     }
-    fetch();
+    fetch(JUDGE);
+    fetch(NAME);
     let dir = dir()?;
-    if !dir.join(format!("{NAME}.rten")).exists() {
-        return None;
-    }
-    let spec = djsugar_infer::Spec { name: NAME.into(), inputs: vec![vec![1, MELS, FRAMES], vec![1, 4, FINE]] };
-    let opened = djsugar_infer::Backend::open(&djsugar_infer::rten::Rten, &spec, &dir).and_then(|s| {
-        let out = s.run(&[(&[1, MELS, FRAMES], &[0.0; MELS * FRAMES]), (&[1, 4, FINE], &vec![0.0; 4 * FINE])])?;
-        let fine = out.first().is_some_and(|o| o.len() == 1 && o[0].is_finite());
-        if fine { Ok(s) } else { Err("the critic gave no score".into()) }
-    });
-    match opened {
-        Ok(s) => Some(OPENED.get_or_init(|| s)),
-        Err(e) => {
-            crate::log::note(&format!("flow: the critic would not open: {e}"));
-            None
+    for name in [JUDGE, NAME] {
+        if !dir.join(format!("{name}.rten")).exists() {
+            continue;
+        }
+        match open(&dir, name) {
+            Ok(s) => return Some(OPENED.get_or_init(|| (s, name))),
+            Err(e) => crate::log::note(&format!("flow: {name} would not open: {e}")),
         }
     }
+    None
+}
+
+/// Members' scores folded: their mean, counted half where they disagree by more than [`SPLIT`].
+pub fn fold(scores: &[f32]) -> Option<f32> {
+    let n = scores.len() as f32;
+    if scores.is_empty() || scores.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let mean = scores.iter().sum::<f32>() / n;
+    let (lo, hi) = scores.iter().fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+    Some(if hi - lo > SPLIT { 0.5 + (mean - 0.5) * 0.5 } else { mean })
 }
 
 /// The critic's score for `p`, None without the model.
 pub fn score(ha: &Heard, hb: &Heard, a: &Aura, b: &Aura, p: &Plan) -> Option<f32> {
     let s = session()?;
     let (mel, flux) = predicted(ha, hb, a, b, p);
-    let out = s.run(&[(&[1, MELS, FRAMES], &mel), (&[1, 4, FINE], &flux)]).ok()?;
-    out.first()?.first().copied().filter(|v| v.is_finite())
+    let out = s.0.run(&[(&[1, MELS, FRAMES], &mel), (&[1, 4, FINE], &flux)]).ok()?;
+    fold(out.first()?)
 }
 
 /// The critic's say on a live edit of song `a` from `at` to `to` (seconds), over the same moment played
@@ -340,10 +365,12 @@ pub fn rerank<T>(heard: [&Heard; 2], a: &Aura, b: &Aura, scored: &mut [(f32, Pla
     if heard.iter().any(|h| h.mel.is_empty()) {
         return;
     }
+    let judged = session().is_some_and(|s| s.1 == JUDGE);
+    let (top, budget) = if judged { (JUDGE_TOP, JUDGE_BUDGET) } else { (TOP, BUDGET) };
     let began = Instant::now();
     let mut said = Vec::new();
-    for s in scored.iter_mut().take(TOP) {
-        if began.elapsed() > BUDGET {
+    for s in scored.iter_mut().take(top) {
+        if began.elapsed() > budget {
             break;
         }
         let Some(v) = score(heard[0], heard[1], a, b, &s.1) else { return };
@@ -359,6 +386,14 @@ pub fn rerank<T>(heard: [&Heard; 2], a: &Aura, b: &Aura, scored: &mut [(f32, Pla
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn members_that_disagree_count_half() {
+        assert!((fold(&[0.9, 0.8, 0.85]).unwrap() - 0.85).abs() < 1e-6);
+        assert!((fold(&[0.9, 0.3, 0.9]).unwrap() - 0.6).abs() < 1e-6);
+        assert_eq!(fold(&[0.7]), Some(0.7));
+        assert_eq!(fold(&[]), None);
+    }
 
     #[test]
     fn the_mixed_clip_has_the_models_shape_and_only_a_before_the_window() {

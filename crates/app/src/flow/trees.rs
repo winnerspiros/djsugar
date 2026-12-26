@@ -66,7 +66,15 @@ impl Trees {
         if x.len() < self.features {
             return 0.0;
         }
-        let mut sum = self.base;
+        (1.0 / (1.0 + (-(self.base + self.lift(x))).exp())) as f32
+    }
+
+    /// The trees' sum for one row: its log odds over the table's base rate (0 for a short row).
+    pub fn lift(&self, x: &[f32]) -> f64 {
+        if x.len() < self.features {
+            return 0.0;
+        }
+        let mut sum = 0.0;
         for &root in &self.roots {
             let mut n = self.nodes[root as usize];
             // Children are checked on load; the step cap guards a table with a loop in it.
@@ -79,7 +87,7 @@ impl Trees {
             }
             sum += f64::from(n.value);
         }
-        (1.0 / (1.0 + (-sum).exp())) as f32
+        sum
     }
 }
 
