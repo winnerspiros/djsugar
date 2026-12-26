@@ -16,8 +16,8 @@ pub struct MovePrior {
     pub actions_per_min: f64,
     /// Share of stem mutes on each stem: drums, bass, other, vocals.
     pub stem_mute: [f64; 4],
-    /// Half-beats where n controls move together, by n - 1.
-    pub at_once: Vec<f64>,
+    /// Loops and edits a minute over whole mixes.
+    pub loops_per_min: f64,
     /// Lift of two types moving in the same half-beat, keyed by the pair in name order.
     pub pair: HashMap<(String, String), f64>,
     /// Share of effect tails thrown on a vocal tail.
@@ -34,15 +34,6 @@ impl MovePrior {
         let nums = |k: &str| -> Vec<(String, f64)> {
             v[k].as_object().into_iter().flatten().filter_map(|(k, x)| Some((k.clone(), x.as_f64()?))).collect()
         };
-        let mut at_once = Vec::new();
-        for (n, c) in nums("at_once") {
-            if let Ok(n) = n.parse::<usize>()
-                && n >= 1
-            {
-                at_once.resize(at_once.len().max(n), 0.0);
-                at_once[n - 1] = c;
-            }
-        }
         let pair = nums("pair")
             .into_iter()
             .filter_map(|(k, x)| {
@@ -59,7 +50,7 @@ impl MovePrior {
             actions_per_min: v["actions_per_min"].as_f64().unwrap_or(0.0),
             stem_mute,
             per_min: nums("per_min").into_iter().collect(),
-            at_once,
+            loops_per_min: v["loops_per_min"].as_f64().unwrap_or(0.0),
             pair,
             vocal_tail: v["vocal_tail"].as_f64().unwrap_or(0.0),
             innovation: innovation.or(v["innovation"].as_f64()).unwrap_or(0.1).clamp(0.0, 1.0),
@@ -83,11 +74,6 @@ impl MovePrior {
         if i == j { 1.0 } else { self.pair.get(&key(i, j)).copied().unwrap_or(1.0) }
     }
 
-    /// Whether the data pairs these two types at all.
-    pub fn paired(&self, i: &str, j: &str) -> bool {
-        self.pair.contains_key(&key(i, j))
-    }
-
     /// A stem for a mute by her shares, `r` uniform in 0..1; even where the data has none.
     pub fn mute_stem(&self, r: f32) -> u8 {
         let n: f64 = self.stem_mute.iter().sum();
@@ -102,16 +88,6 @@ impl MovePrior {
             }
         }
         3
-    }
-
-    /// Controls at once, on average where any moves, and at most.
-    pub fn at_once_mean(&self) -> Option<f64> {
-        let n: f64 = self.at_once.iter().sum();
-        (n > 0.0).then(|| self.at_once.iter().enumerate().map(|(k, c)| (k + 1) as f64 * c).sum::<f64>() / n)
-    }
-
-    pub fn at_once_most(&self) -> Option<usize> {
-        self.at_once.iter().rposition(|&c| c > 0.0).map(|k| k + 1)
     }
 
     /// Each option's odds: a measured option by its types' rate (times its lifts with the types already moving),
@@ -170,9 +146,6 @@ mod tests {
     fn the_default_reads_her_rates_and_odds_follow_them() {
         let p = MovePrior::parse(DEFAULT);
         assert!(p.rate(&["fader"]) > p.rate(&["stem_mute"]) && p.rate(&["stem_mute"]) > p.rate(&["eq"]));
-        assert_eq!(p.at_once_most(), Some(5));
-        let mean = p.at_once_mean().unwrap();
-        assert!(mean > 1.0 && mean < 1.5, "{mean}");
         assert!(p.vocal_tail > 0.2 && p.vocal_tail < 0.4);
         let opts: [&[&str]; 3] = [&["fader"], &["eq"], &[]];
         let o = MovePrior { innovation: 0.1, ..p.clone() }.odds(&opts, &[]);

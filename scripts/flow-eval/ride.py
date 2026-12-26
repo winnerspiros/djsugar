@@ -24,8 +24,8 @@ ev = [e for e in allev if e.get("event") == "ride"]
 logs = [os.path.join(out, f) for f in ("notes.txt", "djsugar.log") if os.path.exists(os.path.join(out, f))]
 notes = open(logs[0], errors="replace").read() if logs else ""
 kinds = collections.Counter()
-for m in re.finditer(r"flow: ride bars \S+: \d+ lanes, \S+ moves a minute, \S+ at once \(([^)]*)\)", notes):
-    kinds.update(m.group(1).split())
+for m in re.finditer(r"flow: ride move at bar \d+: (\S+) ", notes):
+    kinds[m.group(1)] += 1
 # Stretches of riding: a new stretch when the lane count resets or more than 20 s pass between lanes.
 spans, cur = [], None
 for e in ev:
@@ -66,7 +66,7 @@ if os.path.exists(prior_path):
     hist = prior["at_once"]
     her_n = sum(hist.values())
     her_mean = sum(int(k) * v for k, v in hist.items()) / her_n
-    rows = [("moves a minute (ride)", f"{res['moves_per_min']}", f"{prior['actions_per_min']}"),
+    rows = [("moves a minute (ride)", f"{res['moves_per_min']}", f"{prior['context']['solo_per_min']} (solo)"),
             ("controls at once, mean", f"{res['lanes_at_once_mean']}", f"{her_mean:.2f}"),
             ("controls at once, most", f"{res['lanes_at_once_most']}", max(hist, key=int))]
     types = list(prior["per_min"]) + sorted(t for t in flow if t not in prior["per_min"])

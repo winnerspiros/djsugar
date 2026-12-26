@@ -39,7 +39,7 @@ mod brain;
 pub mod lyrics;
 mod priors;
 
-pub use brain::{Outcome, PAD_WILD, begun, outcome, remix as remix_program};
+pub use brain::{BEAT_GAP, Outcome, PAD_WILD, begun, holds, outcome, remix as remix_program};
 
 /// What the player's chip and the settings call this mode; one place so it can be renamed.
 pub const NAME: &str = "Flow";
@@ -1406,7 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn every_mix_differs_and_the_same_seed_plans_alike() {
+    fn a_mix_on_one_beat_is_a_long_blend_and_the_same_seed_plans_alike() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(126.0, Edge::Beat, Edge::Beat, 0.0));
         let mut kinds = Vec::new();
         for s in 1..30 {
@@ -1415,7 +1415,7 @@ mod tests {
             kinds.push(p.kind);
         }
         kinds.dedup();
-        assert!(kinds.len() > 3, "{kinds:?}");
+        assert_eq!(kinds, [Kind::LongBlend]);
         assert_eq!(seed("A", "B"), seed("A", "B"));
         assert_ne!(seed("A", "B"), seed("B", "A"));
     }
@@ -1586,7 +1586,7 @@ mod tests {
         let b = song(124.0, Edge::Beat, Edge::Beat, 0.0);
         for s in 1..20 {
             let p = plan(&a, &b, None, s, &Known::default());
-            assert!(p.kind.free(), "{p:?}");
+            assert_eq!(p.kind, Kind::EchoOut, "{p:?}");
             assert_eq!((p.rate, p.shift, p.looped), ([0.0; 2], 0, None));
         }
         let f = shape(&a, &b, Kind::Fade, &mut 3);

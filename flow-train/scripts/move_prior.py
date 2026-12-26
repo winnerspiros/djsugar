@@ -65,6 +65,28 @@ stem_mute = {k: round(mutes[k] / max(1, sum(mutes[s] for s in STEMS)), 3) for k 
 tails = [a for a in acts["actions"] if "vocal_tail" in a]
 vocal_tail = round(sum(1 for a in tails if a["vocal_tail"]) / max(1, len(tails)), 3)
 
+# Rates by context: "blend" within CHANGE_BARS of a track change, "solo" further into a track than that.
+CHANGE_BARS = 4
+bar_s = 4 * 60.0 / acts["meta"]["grid_bpm"]
+changes = sorted({a["t_mix"] for a in acts["actions"] if a["type"] == "play/load"})
+start = min(a["t_mix"] for a in acts["actions"])
+
+
+def near_change(t):
+    return any(abs(t - c) <= CHANGE_BARS * bar_s for c in changes)
+
+
+ticks = [start + k / 10.0 for k in range(int(acts["meta"]["seconds"] * 10))]
+blend_s = sum(1 for t in ticks if near_change(t)) / 10.0
+solo_s = acts["meta"]["seconds"] - blend_s
+solo = [a for a in moves if not near_change(a["t_mix"])]
+context = {
+    "change_bars": CHANGE_BARS,
+    "blend_per_min": round((len(moves) - len(solo)) / max(blend_s, 1.0) * 60.0, 2),
+    "solo_per_min": round(len(solo) / max(solo_s, 1.0) * 60.0, 2),
+    "solo_minutes": round(solo_s / 60.0, 2),
+}
+
 n = len(seams)
 seam = {
     "stem_drop": sum(1 for s in seams if s.get("stem_drop")) / n,
@@ -85,6 +107,7 @@ out = {
     "stem_mute": stem_mute,
     "at_once": {str(k): v for k, v in sorted(at_once.items())},
     "pair": pair,
+    "context": context,
     "vocal_tail": vocal_tail,
     "sections": {
         "set": {k: round(v / len(moves), 3) for k, v in per_type.most_common()},

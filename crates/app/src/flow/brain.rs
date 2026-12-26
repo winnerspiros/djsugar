@@ -533,7 +533,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let pair = Pair::of(ctx);
     let mut scored: Vec<(f32, Plan, Features)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
-        .filter(|(p, _)| safe(a, b, p) && in_time(a, b, p) && timed(a, b, p, ctx))
+        .filter(|(p, _)| safe(a, b, p) && in_time(a, b, p) && timed(a, b, p, ctx) && plain(a, b, p, ctx.at.is_some()))
         .map(|(p, lyric)| {
             let x = features(a, b, &p, ctx, &pair, &br.recent, lyric);
             let s: f32 = w.iter().zip(&x).map(|(w, v)| w * v).sum();
@@ -564,6 +564,8 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         super::critic::rerank([&sa.heard, &sb.heard], a, b, &mut scored);
     }
     compose_top(br, (a, b, ctx), (&pair, &w), &mut scored, &mut seed);
+    // The plain mix is played bare: no layer rides on it.
+    scored.retain(|(_, p, _)| p.layers.iter().all(Option::is_none));
     let replan = br.kept.is_some_and(|(k, _)| k == pair_key);
     if let Some((_, kind)) = br.kept.filter(|(k, _)| *k == pair_key) {
         keep_family(&mut scored, kind);
@@ -631,7 +633,7 @@ fn keep_family(scored: &mut [(f32, Plan, Features)], kind: Kind) {
 }
 
 /// The tempo gap past which two songs are never beat-mixed (Kim 2020: 94.5% of real stretches under 10%).
-const BEAT_GAP: f64 = 0.08;
+pub const BEAT_GAP: f64 = 0.06;
 
 /// Weight of a shape's lean learned from like and dislike, and the price of failing a clean check.
 const SHAPE_SHARE: f32 = 0.5;
@@ -641,12 +643,40 @@ const UNCLEAN: f32 = 2.0;
 const TIMING_SHARE: f32 = 1.0;
 
 /// Where real DJs put a mix, as hard limits: B in within the share real entries keep to, A out only once it
-/// played long enough and ahead of where it is, a cut only on a section end A's form knows. A skip or tap
-/// (`ctx.at`) asks for its own point and keeps only B's limit.
+/// played long enough and ahead of where it is, on the songs' form ([`lands`]). A skip or tap (`ctx.at`) asks
+/// for its own point and keeps only B's limit and what is musical.
 fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
-    if !super::timing::in_ok(b, p.in_at) {
+    if !super::timing::in_ok(b, p.in_at) || !musical(a, b, p) {
         return false;
     }
+    if ctx.at.is_some() {
+        return true;
+    }
+    p.out_at + 1e-3 >= super::timing::earliest_out(a, ctx.known.played, p.bars) && lands(a, b, p)
+}
+
+/// Whether a plan made earlier still holds on the songs as heard now (safe, musical, on their form), so new
+/// analysis replans only a plan it broke.
+pub fn holds(a: &Aura, b: &Aura, p: &Plan) -> bool {
+    let ok = safe(a, b, p) && in_time(a, b, p) && super::timing::in_ok(b, p.in_at) && musical(a, b, p);
+    ok && plain(a, b, p, false) && lands(a, b, p)
+}
+
+/// The shapes Flow plays: a long bass-swap blend when both songs are heard on one beat, else A echoed out
+/// on its phrase end with B clean on the next downbeat (and on a skip); no stops, scratches or layers.
+fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
+    let blend = together(a, b) && !unheard(a, b) && !skip;
+    p.kind == if blend { Kind::LongBlend } else { Kind::EchoOut }
+}
+
+/// Whether the two can be heard on one beat: tempos within the beat-mix gap and like meters.
+pub fn together(a: &Aura, b: &Aura) -> bool {
+    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter
+}
+
+/// What a mix may not do whatever its timing: a long stop, two voices over each other, a cut inside a sung
+/// line, or two beats apart in tempo heard together.
+fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
     // A stop or a cut is short by what it is, whichever move made it.
     if (matches!(p.kind, Kind::Brake | Kind::Spinback) && p.bars > 2.0) || (p.kind.cut() && p.bars > 4.0) {
         return false;
@@ -659,32 +689,37 @@ fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
     if p.kind.cut() && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5 {
         return false;
     }
-    // Tempos far apart or meters unlike (a 9/8 zeibekiko and a 4/4 song) are never beat-timed: only A's own
-    // fade or echo, or a cut on its section end.
-    let apart = gap(a.bpm, b.bpm).abs() > BEAT_GAP || a.meter != b.meter;
-    if apart && !matches!(p.kind, Kind::Fade | Kind::EchoOut) && !p.kind.cut() {
-        return false;
-    }
-    // Apart, two beats heard together drift off each other within a bar: with both grids, however unsure, a
-    // real cut on B's downbeat (or A's echo) takes over, never a fade that lets B creep in under A off its beat.
-    if apart && p.kind == Kind::Fade && a.grid && b.grid {
-        return false;
-    }
-    if apart && p.rate != [0.0; 2] {
-        return false;
-    }
-    if ctx.at.is_some() {
+    // Tempos far apart or meters unlike (a 9/8 zeibekiko and a 4/4 song) drift off each other within a bar
+    // when heard together: only a cut on A's section end into B's phrase, with nothing bent.
+    if together(a, b) {
         return true;
     }
-    if p.out_at + 1e-3 < super::timing::earliest_out(a, ctx.known.played, p.bars) {
-        return false;
-    }
-    !p.kind.cut() || super::timing::on_section_end(a, p.out_at + p.bars * a.bar)
+    (p.kind.cut() || (unheard(a, b) && matches!(p.kind, Kind::Fade | Kind::EchoOut))) && p.rate == [0.0; 2]
 }
 
-/// With no candidate left, a plain fade from A's next line once it played long enough, B from its start.
+/// Whether a plan sits on the songs' form: a cut ends on A's section end and lands B on its phrase; a blend
+/// starts on A's phrase line (an 8-bar line without phrases) over B's phrase or a four-bar step into it.
+fn lands(a: &Aura, b: &Aura, p: &Plan) -> bool {
+    let (a_ok, b_at) = if p.kind.cut() {
+        (super::timing::on_section_end(a, p.out_at + p.bars * a.bar), p.in_at + p.bars * b.bar)
+    } else {
+        (on_line(a, p.out_at) || (a.phrases.is_empty() && step_line(a, p.out_at, 8.0)), p.in_at)
+    };
+    a_ok && (b_at <= b.first + 0.05 || step_line(b, b_at, 4.0))
+}
+
+/// Whether `t` is a whole number of `every` bars on from the start of the phrase it falls in.
+fn step_line(s: &Aura, t: f64, every: f64) -> bool {
+    let from = s.phrases.iter().map(|p| p.start).filter(|&x| x <= t + 0.05).reduce(f64::max).unwrap_or(s.first);
+    let bars = (t - from) / s.bar.max(1e-3);
+    (bars - (bars / every).round() * every).abs() < 0.125
+}
+
+/// With no candidate left, the plain mix ([`plain`]) from A's next line once it played long enough, B from
+/// its start.
 fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
-    let mut p = shape(a, b, Kind::Fade, seed);
+    let blend = together(a, b) && !unheard(a, b) && ctx.at.is_none();
+    let mut p = shape(a, b, if blend { Kind::LongBlend } else { Kind::EchoOut }, seed);
     if ctx.at.is_none() {
         let earliest = super::timing::earliest_out(a, ctx.known.played, p.bars);
         let at = super::timing::next_line(a, earliest).min((a.heard_end() - p.bars * a.bar).max(0.0));
@@ -694,6 +729,10 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);
     }
     fit(a, b, &mut p);
+    // Songs off one beat are never bent: B comes in at its own tempo once A has echoed out.
+    if !together(a, b) {
+        p.rate = [0.0; 2];
+    }
     p
 }
 
@@ -701,7 +740,12 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
 /// stem trade needs stems, a roll pattern the rolls left free, layers their slots). The rest is [`soft`].
 /// Either song's grid is missing or too unsure to mix on the beat.
 fn unheard(a: &Aura, b: &Aura) -> bool {
-    !a.grid || !b.grid || a.confidence.min(b.confidence) < 0.6
+    !heard(a) || !heard(b)
+}
+
+/// A song's beats are heard: a grid sure enough to mix on.
+fn heard(a: &Aura) -> bool {
+    a.grid && a.confidence >= 0.6
 }
 
 /// Without a grid heard only a short fade, echo-out or cut, so nothing leans on a guessed beat.
@@ -1895,7 +1939,7 @@ mod tests {
         }
     }
 
-    /// Tempos 16% apart, or a 9/8 song against a 4/4 one: never beat-timed, only a fade, echo or a cut.
+    /// Tempos 16% apart, or a 9/8 song against a 4/4 one: never heard together, only a cut.
     #[test]
     fn far_tempos_and_unlike_meters_are_never_beat_mixed() {
         use super::super::timing::tests::bare;
@@ -1906,8 +1950,7 @@ mod tests {
                 let known = Known::default();
                 let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-                assert!(matches!(p.kind, Kind::Fade | Kind::EchoOut) || p.kind.cut(), "{:?}", p.kind);
-                assert_eq!(p.rate, [0.0; 2]);
+                assert_eq!((p.kind, p.rate), (Kind::EchoOut, [0.0; 2]), "{p:?}");
             }
         }
     }

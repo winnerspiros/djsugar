@@ -1,6 +1,6 @@
-//! Flow's ride: bar-quantised lanes played through a song while it plays alone, several controls at once, each
-//! curve over the song's beats ending on the value the control was found at; how many and which go together
-//! come from a prior measured on real mixes ([`Prior`]), not fixed rules.
+//! Flow's ride: a song playing alone stays clean but for a rare accent into the line where its next phrase starts,
+//! as often as DJs move mid-song (the move prior's solo rate, not the busier blend rate); each curve ends on the
+//! value the control was found at, and its kind is drawn by the measured rates ([`Prior`]).
 
 use djsugar_engine::automation::{MAX_POINTS, Points, Pulse, Shape};
 
@@ -148,20 +148,37 @@ impl Kind {
     fn stems(self) -> bool {
         matches!(self, Kind::DrumMute | Kind::VocalAlone | Kind::Chop)
     }
+
+    /// A build, which may run two bars into the line; every other accent is the line's last bar.
+    fn builds(self) -> bool {
+        matches!(self, Kind::FilterRise | Kind::DrumMute | Kind::Roll | Kind::Wash)
+    }
+
+    /// Why it plays where it does, for the log.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Kind::EqRide => "a band dipped into the next phrase",
+            Kind::BassKill => "the bass out on the last beat, back on the phrase's 1",
+            Kind::FilterRise => "a high-pass build into the next phrase",
+            Kind::DrumMute => "the drums out to build, back on the phrase's 1",
+            Kind::VocalAlone => "the voice alone into the next phrase",
+            Kind::Chop => "a stem chopped into the next phrase",
+            Kind::FaderCut => "a cut on the last bar, slammed back on the phrase's 1",
+            Kind::Roll => "a loop roll tightening into the next phrase",
+            Kind::EchoThrow => "an echo on the last sung word before the next phrase",
+            Kind::Wash => "a reverb swell cut on the phrase's 1",
+            Kind::Scratch => "a scratch in the vocal gap before the next phrase",
+        }
+    }
 }
 
-/// How busy a ride is and which moves go together, read from `flow_ride_prior.txt` (else the measured default).
+/// How busy a solo song is and which accents it takes, read from `flow_ride_prior.txt` (else the measured default).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prior {
-    /// Control changes a minute as the reference labels count them (a held change; a chop is one in, one out).
+    /// Control changes a minute mid-song, away from any transition (a held change; a chop is one in, one out).
     pub moves_per_min: f64,
-    /// Lanes playing at once, on average while any plays, and at most.
-    pub lanes_at_once: f64,
-    pub lanes_most: usize,
     /// How often each kind starts, by [`KINDS`].
     pub weight: [f64; KINDS.len()],
-    /// How much likelier kind j is chosen next to kind i already in the same bars.
-    pub pair: [[f64; KINDS.len()]; KINDS.len()],
     /// Chop steps: shares of 1/2, 1/4 and 1/8 of a beat.
     pub chop_div: [f64; 3],
     /// Where the numbers came from.
@@ -172,18 +189,11 @@ pub struct Prior {
 pub const DEFAULT_PRIOR: &str = include_str!("ride_prior.txt");
 
 impl Prior {
-    /// Reads `key=value` lines: `moves_per_min`, `lanes_at_once`, `lanes_most`, `weight.<kind>`,
-    /// `pair.<kind>.<kind>`, `chop_div.<2|4|8>`, `source`. Unknown lines are skipped.
+    /// Reads `key=value` lines: `moves_per_min`, `weight.<kind>`, `chop_div.<2|4|8>`, `source`. Unknown lines
+    /// are skipped.
     pub fn parse(text: &str) -> Prior {
-        let mut p = Prior {
-            moves_per_min: 60.0,
-            lanes_at_once: 2.0,
-            lanes_most: 4,
-            weight: [1.0; KINDS.len()],
-            pair: [[1.0; KINDS.len()]; KINDS.len()],
-            chop_div: [1.0, 1.0, 1.0],
-            source: String::new(),
-        };
+        let mut p =
+            Prior { moves_per_min: 0.0, weight: [1.0; KINDS.len()], chop_div: [1.0, 1.0, 1.0], source: String::new() };
         let kind = |s: &str| KINDS.iter().position(|k| k.name() == s);
         for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -199,17 +209,9 @@ impl Prior {
             let parts: Vec<&str> = k.split('.').collect();
             match parts[..] {
                 ["moves_per_min"] => p.moves_per_min = x.min(3000.0),
-                ["lanes_at_once"] => p.lanes_at_once = x.clamp(1.0, 8.0),
-                ["lanes_most"] => p.lanes_most = (x as usize).clamp(1, 8),
                 ["weight", a] => {
                     if let Some(i) = kind(a) {
                         p.weight[i] = x;
-                    }
-                }
-                ["pair", a, b] => {
-                    if let (Some(i), Some(j)) = (kind(a), kind(b)) {
-                        p.pair[i][j] = x;
-                        p.pair[j][i] = x;
                     }
                 }
                 ["chop_div", "2"] => p.chop_div[0] = x,
@@ -221,6 +223,11 @@ impl Prior {
         p
     }
 
+    /// Whether solo songs take accents at all: the shipped prior's rate is above none.
+    pub fn solo_on() -> bool {
+        Prior::parse(DEFAULT_PRIOR).moves_per_min > 0.0
+    }
+
     /// The owner's prior file in the app's folder if there is one, else the default under the move prior.
     pub fn load() -> Prior {
         let own = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("flow_ride_prior.txt")).ok());
@@ -230,17 +237,9 @@ impl Prior {
         }
     }
 
-    /// This prior with the move prior's numbers where it has them: how busy (actions a minute, controls at once),
-    /// each kind's weight by the rates of the decoder's types it stands for (shared out as [`MovePrior::odds`],
-    /// kinds it never shows splitting the innovation share) and the pairings it measures.
+    /// This prior with the move prior's numbers where it has them: each kind's weight by the rates of the decoder's types it stands for (shared out as [`MovePrior::odds`], kinds
+    /// it never shows splitting the innovation share).
     pub fn with_moves(mut self, m: &super::move_prior::MovePrior) -> Prior {
-        if m.actions_per_min > 0.0 {
-            self.moves_per_min = m.actions_per_min;
-        }
-        if let (Some(mean), Some(most)) = (m.at_once_mean(), m.at_once_most()) {
-            self.lanes_at_once = mean;
-            self.lanes_most = most;
-        }
         let types: Vec<&[&str]> = KINDS.iter().map(|k| k.move_types()).collect();
         if types.iter().any(|t| m.rate(t) > 0.0) {
             let odds = m.odds(&types, &[]);
@@ -253,15 +252,6 @@ impl Prior {
             let has = m.stem_mute.iter().sum::<f64>() > 0.0;
             for (k, w) in KINDS.iter().zip(odds) {
                 self.weight[k.index()] = if has { w * stem(*k) } else { w };
-            }
-        }
-        for (i, a) in KINDS.iter().enumerate() {
-            for (j, b) in KINDS.iter().enumerate() {
-                let pairs = a.move_types().iter().flat_map(|x| b.move_types().iter().map(move |y| (*x, *y)));
-                let lifts: Vec<f64> = pairs.filter(|(x, y)| m.paired(x, y)).map(|(x, y)| m.lift(x, y)).collect();
-                if !lifts.is_empty() {
-                    self.pair[i][j] = lifts.iter().sum::<f64>() / lifts.len() as f64;
-                }
             }
         }
         self.source = format!("{} (rates under {})", self.source, m.source);
@@ -297,6 +287,8 @@ pub struct Window {
     pub phrase_end: bool,
     /// Its sung lines in beats from its start, when the song's words are timed (else None).
     pub sung: Option<Vec<(f64, f64)>>,
+    /// Changes the song has earned at the solo rate since its last accent.
+    pub owed: f64,
 }
 
 impl Window {
@@ -489,68 +481,29 @@ fn make(kind: Kind, w: &Window, divs: &[f64; 3], at: f64, beats: f64, d: &mut Dr
     }
 }
 
-/// A window's rides: moves drawn by the prior's weights and pairings, placed well, until its changes a minute
-/// are reached; each ends on a bar's 1, a control plays once a window, never more lanes at once than allowed.
+/// A window's accent: none unless it ends on the line where the song's next phrase starts and the song has earned
+/// the accent's changes; then one move drawn by the prior's weights, ending on that line.
 pub fn plan(w: &Window, prior: &Prior, seed: u64) -> Vec<Lane> {
     let mut d = Draw(seed | 1);
     let bar = w.beats_per_bar.max(1.0);
-    let minutes = f64::from(w.bars) * bar / w.bpm.max(40.0);
-    let want = (prior.moves_per_min * minutes).round() as u32;
-    let mut out: Vec<Lane> = Vec::new();
-    let mut made = 0u32;
-    let mut tries = 0;
-    while made < want && tries < 64 {
-        tries += 1;
-        // A move ends on a bar's 1 and lasts one bar to a whole phrase.
-        let last = d.next() * f64::from(w.bars);
-        let end = (last.floor() + 1.0).min(f64::from(w.bars)) * bar;
-        let len = (bar * [1.0, 2.0, 4.0][d.pick(&[3.0, 2.0, 1.0]).unwrap_or(0)]).min(end);
-        let at = end - len;
-        let near: Vec<Kind> = out.iter().filter(|l| l.from < end && at < l.to).map(|l| l.kind).collect();
-        let weights: Vec<f64> = KINDS
-            .iter()
-            .map(|&k| {
-                let ok = w.stems || !k.stems();
-                let boost: f64 = near.iter().map(|n| prior.pair[n.index()][k.index()]).product();
-                if ok { prior.weight[k.index()] * boost } else { 0.0 }
-            })
-            .collect();
-        let Some(k) = d.pick(&weights) else { break };
-        if !placed(KINDS[k], w, at, end) {
+    let end = f64::from(w.bars) * bar;
+    if !w.phrase_end {
+        return Vec::new();
+    }
+    let weights: Vec<f64> =
+        KINDS.iter().map(|&k| if w.stems || !k.stems() { prior.weight[k.index()] } else { 0.0 }).collect();
+    for _ in 0..16 {
+        let Some(k) = d.pick(&weights).map(|k| KINDS[k]) else { break };
+        let len = if k.builds() { bar * [1.0, 2.0][d.pick(&[2.0, 1.0]).unwrap_or(0)] } else { bar };
+        if !placed(k, w, end - len, end) {
             continue;
         }
-        let lanes = make(KINDS[k], w, &prior.chop_div, at, len, &mut d);
-        let clash = lanes.iter().any(|n| out.iter().any(|l| l.target == n.target));
-        // Lanes at once only rise where a lane starts: checked at every start inside the new move's span.
-        let busy = |t: f64| out.iter().chain(&lanes).filter(|l| l.from <= t && t < l.to).count();
-        let (lo, hi) = lanes.iter().fold((f64::MAX, f64::MIN), |(a, b), l| (a.min(l.from), b.max(l.to)));
-        let starts = out.iter().chain(&lanes).map(|l| l.from).filter(|&t| t >= lo && t < hi);
-        let crowd = starts.chain([lo]).any(|t| busy(t) > prior.lanes_most);
-        if clash || crowd {
-            continue;
-        }
-        made += lanes.iter().map(|l| l.moves).sum::<u32>();
-        out.extend(lanes);
-    }
-    out.sort_by(|a, b| a.from.total_cmp(&b.from));
-    out
-}
-
-/// Changes a minute and the mean lanes at once (over the time any plays) of a planned window, for the log.
-pub fn density(lanes: &[Lane], w: &Window) -> (f64, f64) {
-    let beats = f64::from(w.bars) * w.beats_per_bar;
-    let minutes = beats / w.bpm.max(40.0);
-    let moves: u32 = lanes.iter().map(|l| l.moves).sum();
-    let (mut busy, mut sum) = (0, 0);
-    for i in 0..(beats * 4.0) as usize {
-        let t = i as f64 / 4.0;
-        let n = lanes.iter().filter(|l| l.from <= t && t < l.to).count();
-        if n > 0 {
-            busy += 1;
-            sum += n;
+        let lanes = make(k, w, &prior.chop_div, end - len, len, &mut d);
+        if f64::from(lanes.iter().map(|l| l.moves).sum::<u32>()) <= w.owed {
+            return lanes;
         }
     }
-    (f64::from(moves) / minutes.max(1e-6), if busy > 0 { sum as f64 / f64::from(busy) } else { 0.0 })
+    Vec::new()
 }
 
 /// Bars a ride plans at once: a window's lanes are sent as it begins.
@@ -568,6 +521,8 @@ pub struct Ride {
     pub busy: Vec<(Target, f64)>,
     /// The next window's first bar.
     pub next: i64,
+    /// Changes earned at the solo rate since the last accent.
+    pub owed: f64,
     /// Effect slots its sends loaded, to unload when it ends.
     pub slots: Vec<(usize, usize)>,
     /// Changes and lane starts sent, and the seconds of song ridden, for the log.
@@ -587,6 +542,7 @@ impl Ride {
             waiting: Vec::new(),
             busy: Vec::new(),
             next: i64::MIN,
+            owed: 0.0,
             slots,
             moves: 0,
             lanes: 0,
@@ -628,7 +584,8 @@ mod tests {
 
     fn window() -> Window {
         let found = Target::all().map(|t| (t, if t == Target::Fader { -1.0 } else { t.rest() })).collect();
-        Window { bars: 8, beats_per_bar: 4.0, bpm: 124.0, stems: true, found, side: -1.0, phrase_end: true, sung: None }
+        let (bars, side, sung) = (8, -1.0, None);
+        Window { bars, beats_per_bar: 4.0, bpm: 124.0, stems: true, found, side, phrase_end: true, sung, owed: 8.0 }
     }
 
     #[test]
@@ -655,30 +612,30 @@ mod tests {
     }
 
     #[test]
-    fn a_control_plays_one_lane_a_window_and_the_crowd_is_capped() {
-        let w = window();
+    fn a_solo_song_plays_clean_but_for_an_accent_into_its_next_phrase() {
         let prior = Prior::parse(DEFAULT_PRIOR);
         for seed in 1..200 {
-            let lanes = plan(&w, &prior, seed);
-            for (i, a) in lanes.iter().enumerate() {
-                for b in &lanes[i + 1..] {
-                    assert!(a.target != b.target, "{a:?} {b:?}");
-                }
-            }
-            for q in 0..(32 * 4) {
-                let t = f64::from(q) / 4.0;
-                assert!(lanes.iter().filter(|l| l.from <= t && t < l.to).count() <= prior.lanes_most);
+            assert!(plan(&Window { phrase_end: false, ..window() }, &prior, seed).is_empty(), "mid-phrase");
+            assert!(plan(&Window { owed: 0.5, ..window() }, &prior, seed).is_empty(), "not earned");
+            let lanes = plan(&window(), &prior, seed);
+            assert!(lanes.iter().all(|l| l.kind == lanes[0].kind), "one move a window");
+            for l in &lanes {
+                assert!(
+                    l.from >= 24.0 && l.to >= 31.0,
+                    "{:?} from {} to {}: not on the last bars",
+                    l.kind,
+                    l.from,
+                    l.to
+                );
             }
         }
     }
 
     #[test]
-    fn the_move_prior_sets_how_busy_and_what_kinds() {
+    fn the_move_prior_sets_the_solo_rate_and_the_kinds() {
         let m = super::super::move_prior::MovePrior::parse(super::super::move_prior::DEFAULT);
         let p = Prior::parse(DEFAULT_PRIOR).with_moves(&m);
-        assert!((p.moves_per_min - m.actions_per_min).abs() < 1e-9);
-        assert_eq!(p.lanes_most, 5);
-        assert!(p.lanes_at_once > 1.0 && p.lanes_at_once < 1.5);
+        assert_eq!(p.moves_per_min, 0.0, "solo songs play untouched");
         let w = |k: Kind| p.weight[k.index()];
         assert!(w(Kind::FaderCut) > w(Kind::EqRide) && w(Kind::EqRide) > w(Kind::EchoThrow));
         assert!(w(Kind::Scratch) > 0.0 && w(Kind::Chop) > 0.0);
@@ -687,36 +644,14 @@ mod tests {
     }
 
     #[test]
-    fn several_moves_play_together_and_the_density_follows_the_prior() {
-        let w = window();
-        let prior = Prior::parse(DEFAULT_PRIOR);
-        let (mut rate, mut at_once) = (0.0, 0.0);
-        for seed in 1..101 {
-            let (r, a) = density(&plan(&w, &prior, seed), &w);
-            rate += r / 100.0;
-            at_once += a / 100.0;
-        }
-        assert!(rate > prior.moves_per_min * 0.3, "{rate} a minute against {}", prior.moves_per_min);
-        assert!(at_once >= 1.0 && at_once <= prior.lanes_most as f64, "{at_once} at once");
-        let busy = Prior { moves_per_min: 200.0, lanes_most: 5, ..prior.clone() };
-        let (_, many) = density(&plan(&w, &busy, 7), &w);
-        assert!(many > 1.3, "a busy prior plays {many} at once");
-        let calm = Prior { moves_per_min: 4.0, ..prior.clone() };
-        assert!(rate < prior.moves_per_min * 2.0, "{rate} a minute against {}", prior.moves_per_min);
-        let (r, _) = density(&plan(&w, &calm, 7), &w);
-        assert!(r < prior.moves_per_min * 0.5, "{r}");
-    }
-
-    #[test]
     fn moves_are_placed_by_phrase_and_voice() {
         let prior = Prior::parse(DEFAULT_PRIOR);
-        let w = Window { phrase_end: false, sung: Some(vec![(0.0, 9.5), (20.0, 26.2)]), ..window() };
+        let w = Window { sung: Some(vec![(0.0, 9.5), (20.0, 30.2)]), ..window() };
         for seed in 1..200 {
             for l in plan(&w, &prior, seed) {
-                assert!(!matches!(l.kind, Kind::Roll | Kind::DrumMute | Kind::Wash), "a build off the phrase line");
                 if l.kind == Kind::EchoThrow {
                     let on = l.points.as_slice().iter().find(|p| p.value > 0.0).map_or(0.0, |p| p.beat) + 1.0;
-                    assert!(on == 10.0 || on == 27.0, "a throw at {on}, not on a line's end");
+                    assert_eq!(on, 31.0, "a throw at {on}, not on the line's end");
                 }
                 if l.kind == Kind::VocalAlone {
                     assert!(w.sings(l.to - 4.0, l.to));
@@ -758,10 +693,9 @@ mod tests {
 
     #[test]
     fn the_prior_reads_its_file() {
-        let p = Prior::parse("moves_per_min=120\nweight.chop=3\npair.drum_mute.filter_rise=4\nbad\nchop_div.8=2");
+        let p = Prior::parse("moves_per_min=120\nweight.chop=3\nbad\nchop_div.8=2");
         assert_eq!(p.moves_per_min, 120.0);
         assert_eq!(p.weight[Kind::Chop.index()], 3.0);
-        assert_eq!(p.pair[Kind::FilterRise.index()][Kind::DrumMute.index()], 4.0);
         assert_eq!(p.chop_div[2], 2.0);
     }
 }

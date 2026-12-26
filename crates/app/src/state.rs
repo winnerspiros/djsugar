@@ -2277,7 +2277,7 @@ pub struct State {
     /// Moves found unplayable on a deck's song (its load number, the families): never drawn again for it, as each
     /// draw composed a program to find out, every few seconds.
     flow_perform_out: [(u64, Vec<crate::flow::perform::Family>); DECKS],
-    /// In-song moves drawn on each deck's song (its load number, how many): spaced by `perform::MOMENT_GAP_SECS`, not capped.
+    /// In-song moves drawn on each deck's song (its load number, how many): spaced by `perform::moment_gap`, not capped.
     flow_moves: [(u64, u32); DECKS],
     /// How far the player's song has got (its load number, the furthest second, since when): a song that gets
     /// no further for long is stuck in a loop and let out of it.
@@ -4535,15 +4535,23 @@ impl State {
         let heard = [live, 1 - live].map(|d| self.flow_heard_of(d));
         let grew = heard != [self.flow_seen[live], self.flow_seen[1 - live]];
         if self.flow.is_none() && (moved || grew) && self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
-            if moved {
+            // New analysis replans only a plan it broke (tempo gap, form, voices); a plan that holds is kept.
+            let plan = self.flow_plan.map(|(.., p)| p);
+            let (a, b) = (self.aura_of(live), self.aura_of(1 - live));
+            if let (Some(a), Some(b), Some(p)) = (&a, &b, plan)
+                && crate::flow::holds(a, b, &p)
+            {
                 crate::log::note(&format!(
-                    "flow: planned again, the songs changed (grid, length) {:?} -> {on:?}",
-                    self.flow_planned_on
+                    "flow: plan kept, {} still holds on the new analysis",
+                    crate::flow::compose::describe(&p)
                 ));
+                self.flow_planned_on = on;
+                (self.flow_seen[live], self.flow_seen[1 - live]) = (heard[0], heard[1]);
             } else {
-                crate::log::note("flow: planned again, more of the songs' analysis came in");
+                let why = if moved { "the songs' grid or length changed" } else { "the new analysis broke it" };
+                crate::log::note(&format!("flow: planned again, {why} ({:?} -> {on:?})", self.flow_planned_on));
+                self.flow_plan = None;
             }
-            self.flow_plan = None;
         }
         if !self.flow_on() || self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
             return;
@@ -4555,9 +4563,9 @@ impl State {
             }
             return;
         }
-        // A plan on the next song's placeholder analysis (120 bpm, no phrases) is only made again once it comes
-        // in, many times a pair: it waits for the analysis while A cannot yet be mixed out of.
-        if self.decks[1 - live].analysing && !self.flow_due(live) {
+        // A plan is made once, on both songs' analysis: it waits for it while A cannot yet be mixed out of,
+        // rather than plan on a placeholder and plan again as each part comes in.
+        if (self.decks[live].analysing || self.decks[1 - live].analysing) && !self.flow_due(live) {
             return;
         }
         // The same pair is planned once; only a new song on either deck asks again.
@@ -5896,8 +5904,8 @@ impl State {
         }
     }
 
-    /// Rides the song playing alone: each window of bars is planned from the learned prior just before it and
-    /// its lanes sent as they come due; a mix, remix, hand, second deck or Flow off ends it, controls handed back.
+    /// Rides the song playing alone: clean but for an accent into a phrase the analysis starts, planned in the bar
+    /// before its window and sent as it comes due; a mix, remix, hand, second deck or Flow off ends it.
     fn flow_ride_step(&mut self, performing: bool) {
         use crate::flow::ride::{self, Target};
         let decks = self.telemetry.decks.len().min(self.decks.len());
@@ -5936,13 +5944,15 @@ impl State {
         }
         let mix_at = self.flow_plan.as_ref().map(|(.., p)| p.out_at);
         let side = if self.ctl("[Master]", "crossfader") > 0.0 { 1.0 } else { -1.0 };
-        // The next window is planned in the bar before it, and none that would run into the mix; it knows
-        // whether it ends on a phrase line and where the voice sings in it.
+        // Each bar earns its share of the solo rate; the window from the next bar is planned in the bar before it
+        // when the song's next phrase starts where it ends, and none that would run into the mix.
         let first = index.floor() as i64 + 1;
         let bars = f64::from(ride::WINDOW_BARS);
         let at = crate::flow::bar_time(&self.decks[d].downs, first as f64, nominal);
         let load = self.decks[d].load_number;
-        let phrase_end = self.aura_of(d).is_some_and(|a| crate::flow::remix::phrase_line(&a, at + bars * nominal));
+        let end = at + bars * nominal;
+        let phrase_end =
+            self.aura_of(d).is_some_and(|a| a.phrases.iter().any(|p| (p.start - end).abs() < a.bar * 0.25));
         let sung: Option<Vec<(f64, f64)>> =
             self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load).map(|(_, i)| {
                 i.lines
@@ -5952,8 +5962,10 @@ impl State {
                     .collect()
             });
         let Some(r) = self.flow_ride.as_mut() else { return };
-        if first >= r.next && first % i64::from(ride::WINDOW_BARS) == 0 {
-            if mix_at.is_none_or(|m| at + (bars + 1.0) * nominal < m) {
+        if first >= r.next {
+            r.next = first + 1;
+            r.owed += r.prior.moves_per_min * 4.0 / bpm;
+            if phrase_end && mix_at.is_none_or(|m| at + (bars + 1.0) * nominal < m) {
                 let found = r.found.clone();
                 let w = ride::Window {
                     bars: ride::WINDOW_BARS,
@@ -5964,21 +5976,24 @@ impl State {
                     side,
                     phrase_end,
                     sung,
+                    owed: r.owed,
                 };
                 let seed = r.load.rotate_left(29) ^ (first as u64).wrapping_mul(0x9e37_79b9) ^ 0x51de;
                 let lanes = ride::plan(&w, &r.prior, seed);
-                let (moves, at_once) = ride::density(&lanes, &w);
-                let names: Vec<&str> = lanes.iter().map(|l| l.kind.name()).collect();
-                crate::log::note(&format!(
-                    "flow: ride bars {}-{}: {} lanes, {moves:.0} moves a minute, {at_once:.1} at once ({})",
-                    first + 1,
-                    first + i64::from(ride::WINDOW_BARS),
-                    lanes.len(),
-                    names.join(" ")
-                ));
+                if let Some(l) = lanes.first() {
+                    let moves: u32 = lanes.iter().map(|l| l.moves).sum();
+                    crate::log::note(&format!(
+                        "flow: ride move at bar {}: {} ({}), {moves} changes, {:.1} a minute solo",
+                        first + 1 + (l.from / 4.0) as i64,
+                        l.kind.name(),
+                        l.kind.reason(),
+                        r.prior.moves_per_min
+                    ));
+                    r.owed = 0.0;
+                    r.next = first + i64::from(ride::WINDOW_BARS);
+                }
                 r.waiting.extend(lanes.into_iter().map(|l| (at, l)));
             }
-            r.next = first + 1;
         }
         let due = r.due(secs, beat, 0.25);
         for (at, lane) in due {
@@ -6339,7 +6354,7 @@ impl State {
         if self.flow_moves[d].0 != load {
             self.flow_moves[d] = (load, 0);
         }
-        if !perform::may_move(self.flow_moved.map_or(600.0, |t| crate::clock::elapsed(t).as_secs_f64())) {
+        if !perform::may_move(self.flow_moved.map_or(at, |t| crate::clock::elapsed(t).as_secs_f64().min(at))) {
             return None;
         }
         let edited = self.flow_edited == load;
@@ -6752,7 +6767,7 @@ impl State {
             Some(None) => return,
             Some(f) => f,
             // A free moment waits its gap too: unspaced, they came one after another.
-            None if crate::flow::perform::may_move(ago(self.flow_moved))
+            None if crate::flow::perform::may_move(ago(self.flow_moved).min(at))
                 && crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) =>
             {
                 self.flow_moves[d].1 += 1;
@@ -19992,7 +20007,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn flow_mixes_into_a_song_not_yet_analysed_by_time_and_plans_again_once_its_beats_come() {
+    fn flow_mixes_into_a_song_not_yet_analysed_by_time_and_keeps_that_plan_once_its_beats_come() {
         use super::*;
         let (mut s, _) = looked(8);
         s.view = View::Lib;
@@ -20027,12 +20042,12 @@ pub(crate) mod tests {
             "{d}"
         );
         assert!(p.bars <= 8.0 && p.rate == [0.0; 2] && crate::flow::compose::beat_layers(&p) == 0, "{d}");
-        // Its beats come in: planned again, now on the real tempo.
+        // Its beats come in: an unbent plan still holds, so it is kept (plan once).
         if let Some(l) = &mut s.decks[1].loaded {
             l.grid = Some(sugar_analysis::Grid { bpm: 97.0, first_beat: 0.0 });
         }
         s.flow_ready(0);
-        assert!(s.flow_plan.is_none() && s.flow_asking.is_some(), "the plan is made again");
+        assert!(s.flow_plan.is_some_and(|(.., q)| q.kind == p.kind && q.bars == p.bars), "the plan is kept");
         let (q, through) = flow_mix_once(&mut s, 0, None);
         eprintln!("placeholder: {d}; then {}", crate::flow::compose::describe(&q));
         assert!(through, "the mix went through");

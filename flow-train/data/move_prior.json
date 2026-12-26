@@ -39,6 +39,12 @@
   "fader.reverb": 0.11,
   "fader.stem_mute": 0.17
  },
+ "context": {
+  "change_bars": 4,
+  "blend_per_min": 30.08,
+  "solo_per_min": 3.48,
+  "solo_minutes": 2.59
+ },
  "vocal_tail": 0.31,
  "sections": {
   "set": {

@@ -12,8 +12,8 @@ const NAMES: [&str; F] =
     ["style", "tempo", "key", "radio", "liked", "skipped", "history", "artist again", "arc", "jump"];
 /// Starting weights from DJ craft: what fits after this song (its scene, as the radios say) above all, then
 /// tempo and key, the radio's own order a tie-breaker, the listener's
-/// likes and skips strong, an artist again or a jump in both tempo and key heavily against.
-const PRIOR: [f32; F] = [2.0, 1.2, 0.9, 0.6, 0.8, -1.2, 0.8, -2.5, 0.5, -1.0];
+/// likes and skips strong, an artist again or a tempo jump no mix can bridge (only a cut) heavily against.
+const PRIOR: [f32; F] = [2.0, 1.2, 0.9, 0.6, 0.8, -1.2, 0.8, -2.5, 0.5, -2.0];
 /// How fast the weights follow feedback.
 const RATE: f32 = 0.08;
 /// Songs looked ahead, the paths kept a step, and the most candidates weighed.
@@ -137,7 +137,14 @@ fn fold(b: f32) -> f32 {
 /// artist was last heard.
 pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, gap: Option<usize>) -> [f32; F] {
     // A tempo or key not known earns nothing: a blind pick must not score as a fitting one.
-    let t = if bpm > 0.0 && c.bpm > 0.0 { tempo(bpm, c.bpm).0 } else { 0.0 };
+    let (t, stretch) = if bpm > 0.0 && c.bpm > 0.0 {
+        {
+            let (fit, stretch, _) = tempo(bpm, c.bpm);
+            (fit, stretch)
+        }
+    } else {
+        (0.0, 0.0)
+    };
     let k = if key.is_some() && c.key.is_some() { key_move(key, c.key).1 } else { 0.0 };
     // The arc: a block rises a little each song, then eases off a step; the step wanted, in folded bpm.
     let want = if step % BLOCK == BLOCK - 1 { -4.0 } else { 1.5 };
@@ -148,8 +155,7 @@ pub fn features(style: f32, bpm: f32, key: Option<Key>, c: &Cand, step: usize, g
     } else {
         0.0
     };
-    let known = bpm > 0.0 && c.bpm > 0.0 && key.is_some() && c.key.is_some();
-    let jump = f32::from(u8::from(known && t == 0.0 && k < 0.3));
+    let jump = f32::from(u8::from(f64::from(stretch.abs()) > super::BEAT_GAP * 100.0));
     [
         style,
         t,
@@ -377,9 +383,9 @@ mod tests {
     }
 
     #[test]
-    fn a_big_tempo_gap_in_one_scene_is_not_held_against_a_pick() {
-        let f = features(1.0, 118.0, None, &c(0, 97.0, "", "x"), 1, None);
-        assert_eq!(f[9], 0.0, "no jump without a key clash known");
+    fn a_tempo_gap_no_mix_bridges_is_held_against_a_pick() {
+        let f = |bpm: f32| features(1.0, 118.0, None, &c(0, bpm, "", "x"), 1, None)[9];
+        assert_eq!((f(97.0), f(124.0), f(0.0)), (1.0, 0.0, 0.0), "only a gap past the beat-mix one counts");
     }
 
     fn c(at: usize, bpm: f32, key: &str, artist: &str) -> Cand {
