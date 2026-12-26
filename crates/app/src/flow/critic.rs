@@ -14,7 +14,7 @@ pub const JUDGE: &str = "flow_judge";
 const SR: f64 = 11025.0;
 const N: usize = 2048;
 const HOP: usize = 512;
-const MELS: usize = 64;
+pub const MELS: usize = 64;
 const POOL: usize = 4;
 /// Pooled coarse frames and fine frames of the 30 s clip, as the model takes them.
 const FRAMES: usize = 160;
@@ -95,6 +95,11 @@ fn eq_band(f: f64) -> usize {
 }
 
 impl Heard {
+    /// Linear mel power per frame.
+    pub fn mel(&self) -> &[[f32; MELS]] {
+        &self.mel
+    }
+
     /// From mono at 11025 Hz.
     pub fn read(x: &[f32]) -> Self {
         let bank = mel_bank();

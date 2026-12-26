@@ -138,6 +138,48 @@ loops in techno and amapiano). The listener's hands, a pause, a seek, another so
 played out or called off, it is judged, the weights saved to `flow_perform.tsv`, and a `perform` line goes to
 the journal for training.
 
+## Song embedding (what fits after)
+
+`flow::embed` (`crates/app/src/flow/embed.rs`) is DJ Sugar's own embedding of a song's sound: 64 numbers for
+its production, timbre, voice, mood and scene. Songs that fit one after the other lie close. It was learned from
+data, with no genre labels: which songs real DJs played next to each other (Raveform's aligned sets), which songs
+share a public playlist (89 scene and country searches: Greek pop, laiko, rebetiko, Turkish arabesk, K-pop,
+trot, reggaeton, Bollywood, amapiano and others), and two crops of the same song, all trained with a contrastive loss.
+That is how it can tell TAMTA's modern Greek pop from Mazonakis's laiko. Nothing in it is specific to Greek
+music, so it does the same for any country's.
+
+API (for the ranker):
+
+- `embed::embed(&critic::Heard) -> Option<[f32; 64]>`: from the mel frames a song's `sound::Spectra` already
+  holds (`Spectra::heard`). `embed::embed_mono(&[f32])` works from mono at 11025 Hz. Both return `None` until
+  the model is on hand.
+- `embed::similarity(a, b)` is the cosine (-1 to 1; both vectors are unit length). `embed::fit(a, b)` gives
+  0 to 1, the share of random song pairs whose cosine this pair beats. It is calibrated on the training songs,
+  so 0.5 means a typical unrelated pair.
+- `perceive` runs it first for every profiled song: `Profile::embedding` with `Model::Sugar` (64 values). It
+  falls back to the CLAP / EffNet slots only where this model is missing. `Pair::of` already reads it as
+  `sound`. Compare two embeddings only when `model` matches.
+
+Model: `flow_embed.onnx`, an optional download from the `npu` release, kept as `models/flow/flow_embed.rten`
+and run in rten on the CPU. It is a 4-block CNN (Conv, BatchNorm, ReLU, MaxPool, ReduceMean/Max, Gemm, L2 norm,
+all rten-safe ops) with about 0.7 M weights and about 0.1 G multiply-adds per 10 s window. Three windows are
+used, at 25, 50 and 75 % of the song. Input `mel` [1, 64, 216]: the critic's front end (mono 11025 Hz,
+2048-point Hann every 512, 64 HTK mel bands 30 to 5400 Hz) in dB (`10 log10(p + 1e-10)`), band-major. Output
+`embedding` [1, 64], unit length. Training and evaluation: odj `embed/scripts/` (`playlists.py`, `fetch.py`,
+`train.py`). The app's parity test runs with `DJSUGAR_EMBED_DIR=<dir with flow_embed.rten + parity.json>`.
+
+Held-out results (lists hashed out of training; each real next song ranked among it plus 99 random songs):
+| Test | Recall@10 | AUC |
+| --- | --- | --- |
+| Random | 0.10 | 0.50 |
+| Timbre baseline (mel mean and spread) | 0.22 | 0.63-0.64 |
+| Model, DJ sets (418 pairs) | 0.58 | 0.845 |
+| Model, playlists (965 pairs) | 0.61 | 0.87 |
+
+Greek check: pop songs sit at cosine 0.67-0.92 to TAMTA, laiko at a mean of 0.51 (Mazonakis 0.587); a pop-pop
+pair beats a pop-laiko pair 86 % of the time. The checkpoint was picked on the held-out lists, so these are
+slightly optimistic.
+
 ## The chip
 
 While Flow is on, the chip's label waves a letter at a time (1.75 pt, 1.2 s) through a soft rainbow, the wave mark

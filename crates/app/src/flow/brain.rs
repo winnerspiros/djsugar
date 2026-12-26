@@ -1201,6 +1201,8 @@ impl Pair {
             shared.clamp(0.0, 1.0)
         });
         let sound = match k.embedding {
+            // DJ Sugar's own embedding is read as the share of random pairs it beats; the others by their cosine.
+            [Some(x), Some(y)] if x.len() == super::embed::DIM && y.len() == x.len() => Some(super::embed::fit(x, y)),
             [Some(x), Some(y)] if x.len() == y.len() => {
                 Some(x.iter().zip(y).map(|(p, q)| p * q).sum::<f32>().clamp(0.0, 1.0))
             }

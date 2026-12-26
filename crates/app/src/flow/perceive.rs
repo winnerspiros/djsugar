@@ -71,10 +71,12 @@ pub fn features(a: &Aura) -> Features {
     }
 }
 
-/// The music models an embedding comes from, each in its own slot: CLAP's is commercial-OK and published with
-/// the app's parts; EffNet-Discogs is non-commercial, so used only where the listener downloaded it.
+/// The music models an embedding comes from, each in its own slot: DJ Sugar's own ([`super::embed`], learned from
+/// DJ sets and playlists) first; CLAP's is commercial-OK and published with the app's parts; EffNet-Discogs is
+/// non-commercial, so used only where the listener downloaded it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
+    Sugar,
     Clap,
     EffNetDiscogs,
 }
@@ -82,6 +84,7 @@ pub enum Model {
 impl Model {
     pub fn name(self) -> &'static str {
         match self {
+            Model::Sugar => super::embed::NAME,
             Model::Clap => "clap_audio",
             Model::EffNetDiscogs => "effnet_discogs",
         }
@@ -90,6 +93,7 @@ impl Model {
     /// The sample rate and seconds of one window the model takes, as mono samples (its mel front is in it).
     fn window(self) -> (u32, usize) {
         match self {
+            Model::Sugar => (11_025, 10),
             Model::Clap => (48_000, 10),
             Model::EffNetDiscogs => (16_000, 10),
         }
@@ -313,8 +317,22 @@ fn unit(mut v: Vec<f32>) -> Box<[f32]> {
 }
 
 fn embed_file(path: &Path) -> Option<Embedding> {
-    let (model, s) = session()?;
+    let own = super::embed::ready();
+    let other = if own { None } else { session() };
+    if !own && other.is_none() {
+        return None;
+    }
+    // A song whose spectra were read already needs no second decode.
+    if let Some(e) = own.then(|| super::sound::of(path)).flatten().and_then(|s| super::embed::embed(&s.heard)) {
+        return Some(Embedding { model: Model::Sugar, values: e.into() });
+    }
     let track = sugar_decode::file(path).ok()?;
+    if own {
+        let wave = mono(&track.frames, track.rate, 11_025);
+        let e = super::embed::embed_mono(&wave)?;
+        return Some(Embedding { model: Model::Sugar, values: e.into() });
+    }
+    let (model, s) = other?;
     let (rate, secs) = model.window();
     let size = rate as usize * secs;
     let wave = mono(&track.frames, track.rate, rate);
