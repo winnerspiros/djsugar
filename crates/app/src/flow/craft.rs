@@ -1,0 +1,306 @@
+//! Transition craft: the DJ recipe a pair gets, the bars it runs by genre or tempo, and where its swap may fall
+//! around the singing. Odds come from the learned technique classes, the Greek set prior and DJ Norita's moves.
+
+use super::lyrics::Index;
+use super::{Aura, Kind, Plan, gap, next};
+
+/// The recipes Flow plays between two songs, each a set of lanes over the window ([`super::moves`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recipe {
+    /// B's lows cut under A, the basses swapped on a phrase line.
+    BassSwap,
+    /// The same EQ blend over its shortest: four bars, eight when four are under the least blend.
+    ShortEq,
+    /// B's drums first under A, its bass on the swap, its voice once A's is gone (stems).
+    DrumsFirst,
+    /// B's voice over A's instrumental (stems).
+    Acapella,
+    /// A rises out through a high-pass, B comes up under it.
+    Filter,
+    /// A's bar looped under B into B's phrase.
+    LoopOut,
+    /// An echo thrown on A's last line or beat, B on the next downbeat.
+    EchoThrow,
+    /// A cut on the 1 with a short echo tail.
+    QuickCut,
+}
+
+impl Recipe {
+    pub const ALL: [Self; 8] = [
+        Self::BassSwap,
+        Self::ShortEq,
+        Self::DrumsFirst,
+        Self::Acapella,
+        Self::Filter,
+        Self::LoopOut,
+        Self::EchoThrow,
+        Self::QuickCut,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BassSwap => "bass swap",
+            Self::ShortEq => "short EQ blend",
+            Self::DrumsFirst => "drums first",
+            Self::Acapella => "vocal over instrumental",
+            Self::Filter => "filter out",
+            Self::LoopOut => "loop out",
+            Self::EchoThrow => "echo throw",
+            Self::QuickCut => "quick cut",
+        }
+    }
+
+    /// The plan family that plays it, and whether it needs stems (None: either).
+    pub fn kind(self) -> (Kind, Option<bool>) {
+        match self {
+            Self::BassSwap | Self::ShortEq => (Kind::LongBlend, Some(false)),
+            Self::DrumsFirst => (Kind::LongBlend, Some(true)),
+            Self::Acapella => (Kind::VocalHandoff, Some(true)),
+            Self::Filter => (Kind::FilterExit, None),
+            Self::LoopOut => (Kind::LoopBridge, None),
+            Self::EchoThrow => (Kind::EchoOut, None),
+            Self::QuickCut => (Kind::DropCut, None),
+        }
+    }
+
+    /// The recipe a plan plays.
+    pub fn of(p: &Plan) -> Option<Self> {
+        Some(match p.kind {
+            Kind::LongBlend if p.stems => Self::DrumsFirst,
+            Kind::LongBlend if p.bars <= 8.0 => Self::ShortEq,
+            Kind::LongBlend => Self::BassSwap,
+            Kind::VocalHandoff => Self::Acapella,
+            Kind::FilterExit => Self::Filter,
+            Kind::LoopBridge => Self::LoopOut,
+            Kind::EchoOut => Self::EchoThrow,
+            Kind::DropCut => Self::QuickCut,
+            _ => return None,
+        })
+    }
+
+    /// Whether a plan plays this recipe within its bars.
+    pub fn fits(self, p: &Plan, (lo, hi): (f64, f64)) -> bool {
+        let (kind, stems) = self.kind();
+        p.kind == kind && stems.is_none_or(|s| s == p.stems) && p.bars >= lo - 1e-6 && p.bars <= hi + 1e-6
+    }
+}
+
+/// Snaps bars to the lengths DJs mix over.
+fn snap(x: f64) -> f64 {
+    [1.0, 2.0, 4.0, 8.0, 16.0, 32.0]
+        .into_iter()
+        .min_by(|p, q| (p / x).ln().abs().total_cmp(&(q / x).ln().abs()))
+        .unwrap_or(8.0)
+}
+
+/// A blend's bars for the pair: the Greek set prior's band for its genres, else the real mixes' median to upper
+/// quartile for the genre, else the lower half of real blends at A's tempo; never under the least blend.
+pub fn blend_bars(a: &Aura, b: &Aura) -> ((f64, f64), String) {
+    let genre = a.genre.as_deref().or(b.genre.as_deref());
+    let least = least(a);
+    let ((lo, hi), from) = if let Some(g) = super::greek::prior().blend_bars(a.genre.as_deref(), b.genre.as_deref()) {
+        (g, format!("{} set prior", genre.unwrap_or("Greek")))
+    } else {
+        let tp = super::transition_prior::prior();
+        let l = tp.length_of(genre, a.bpm);
+        if genre.is_some() && l != tp.length {
+            ((snap(l.p50), snap(l.p75)), format!("{} mixes", genre.unwrap_or_default()))
+        } else {
+            ((snap(l.p25), snap(l.p50)), format!("mixes at {:.0} BPM", a.bpm))
+        }
+    };
+    let lo = lo.max(least);
+    ((lo, hi.max(lo)), from)
+}
+
+/// The shortest blend: four bars, eight when four run under the least blend's seconds.
+pub fn least(a: &Aura) -> f64 {
+    let need = super::timing::BLEND_LEAST / a.bar.max(1e-3) - 1e-6;
+    [4.0, 8.0, 16.0].into_iter().find(|&x| x >= need).unwrap_or(16.0)
+}
+
+/// The bars each recipe runs: blends by the pair's band, the rest by what they are.
+pub fn bars(r: Recipe, blend: (f64, f64), least: f64) -> (f64, f64) {
+    match r {
+        Recipe::BassSwap | Recipe::DrumsFirst | Recipe::Acapella => blend,
+        Recipe::ShortEq => (least, least),
+        Recipe::Filter | Recipe::LoopOut => (least, blend.1.min(8.0).max(least)),
+        Recipe::EchoThrow => (super::ECHO_LEAST, super::ECHO_LEAST),
+        Recipe::QuickCut => (1.0, 2.0),
+    }
+}
+
+/// Every recipe's odds for the pair: the learned classes (cut, fade, EQ blend, filter, echo) split by DJ Norita's
+/// move rates (stem mutes against EQ, loops), the genres' set habit tripling its own, none that cannot play.
+pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Option<Kind>) -> Vec<(Recipe, f32)> {
+    let x = super::technique::input(a, b, p);
+    let c = super::technique::classes(&x).unwrap_or_else(|| vec![0.2; 5]);
+    let m = super::move_prior::get();
+    let rate = |k: &str| m.per_min.get(k).copied().unwrap_or(0.0) as f32;
+    let stems = a.stems && b.stems;
+    let (st, eq) = (rate("stem_mute"), rate("eq") + rate("eq_kill"));
+    let stem_share = if stems && st + eq > 0.0 { st / (st + eq) } else { 0.0 };
+    let loop_share = (m.loops_per_min as f32 / m.actions_per_min.max(1.0) as f32 * 4.0).clamp(0.02, 0.3);
+    let habit = match (a.genre.as_deref(), b.genre.as_deref()) {
+        (Some(x), Some(y)) => super::greek::prior().technique(x, y),
+        _ => None,
+    };
+    let (sung_a, sung_b) = (a.vocals((p.out_at - 4.0 * a.bar).max(0.0), 4.0).0 > 0.5, b.vocals(p.in_at, 4.0).0 > 0.5);
+    let blend = c[2] * (1.0 - loop_share);
+    Recipe::ALL
+        .into_iter()
+        .map(|r| {
+            let w = match r {
+                Recipe::BassSwap => blend * (1.0 - stem_share) * 0.6,
+                Recipe::ShortEq => blend * (1.0 - stem_share) * 0.4 + c[1],
+                Recipe::DrumsFirst => blend * stem_share * 0.6,
+                Recipe::Acapella => blend * stem_share * if sung_b && !sung_a { 0.8 } else { 0.2 },
+                Recipe::Filter => c[3],
+                Recipe::LoopOut => c[2] * loop_share,
+                Recipe::EchoThrow => c[4] + if together { 0.0 } else { c[1] + c[3] },
+                Recipe::QuickCut => c[0] + if together { 0.0 } else { c[2] },
+            };
+            let (kind, need) = r.kind();
+            let can = match r {
+                Recipe::EchoThrow => true,
+                Recipe::QuickCut => heard,
+                _ => together && heard,
+            } && need.is_none_or(|s| !s || stems);
+            let own = match habit {
+                Some("cut") => r == Recipe::QuickCut,
+                Some("echo") => r == Recipe::EchoThrow,
+                Some("blend") => kind.blend(),
+                _ => false,
+            };
+            let again = if last == Some(kind) { 0.5 } else { 1.0 };
+            (r, if can { w.max(1e-3) * if own { 3.0 } else { 1.0 } * again } else { 0.0 })
+        })
+        .filter(|x| x.1 > 0.0)
+        .collect()
+}
+
+/// The recipes in the order to try them: one drawn by its odds first (the pair's seed, so a replan keeps it),
+/// then the rest by odds.
+pub fn ranked(mut o: Vec<(Recipe, f32)>, seed: u64) -> Vec<(Recipe, f32)> {
+    o.sort_by(|x, y| y.1.total_cmp(&x.1));
+    let sum: f32 = o.iter().map(|x| x.1).sum();
+    let mut s = seed | 1;
+    let mut left = next(&mut s) * sum;
+    if let Some(i) = o.iter().position(|x| {
+        left -= x.1;
+        left < 0.0
+    }) {
+        o[..=i].rotate_right(1);
+    }
+    o
+}
+
+/// One line on why the recipe: the pair's tempo gap, grids, stems, its odds and where its bars come from.
+pub fn why(a: &Aura, b: &Aura, r: Recipe, w: f32, sum: f32, bars: (f64, f64), from: &str) -> String {
+    format!(
+        "{}: tempo gap {:.1}%, grids {:.2}/{:.2}, {}, odds {:.0}%, {}-{} bars ({from})",
+        r.name(),
+        gap(a.bpm, b.bpm).abs() * 100.0,
+        a.confidence,
+        b.confidence,
+        if a.stems && b.stems { "stems" } else { "no stems" },
+        100.0 * w / sum.max(1e-6),
+        bars.0,
+        bars.1
+    )
+}
+
+/// Where in the window A's voice leaves and B's comes in, in bars: the cut, the throw, the fade or the swap.
+pub fn marks(p: &Plan) -> (f64, f64) {
+    match p.kind {
+        k if k.cut() => (p.bars, p.bars),
+        Kind::EchoOut => (0.0, super::heard_from(p)),
+        Kind::FilterExit => ((p.bars * 0.6).round(), (p.bars * 0.6).round()),
+        _ => (p.swap, p.swap),
+    }
+}
+
+/// Whether `t` falls inside a sung line: the aligned lines when the words are timed, else two sung bars either
+/// side of it (the vocal stem's, or the voice band's without stems).
+pub fn mid_line(s: &Aura, lyrics: Option<&Index>, t: f64) -> bool {
+    if let Some(ix) = lyrics.filter(|ix| ix.lines.iter().any(|l| l.t1 > l.t0)) {
+        return super::points::mid_line(ix, t);
+    }
+    let k = ((t - s.first) / s.bar.max(1e-3)).round();
+    let sung = |i: f64| i >= 0.0 && s.bars.get(i as usize).is_some_and(|b| b.vocal > 0.5);
+    sung(k - 1.0) && sung(k)
+}
+
+/// Whether the plan swaps on a line end or a gap in both songs: A's voice leaves after its line and B's is not
+/// heard from inside one.
+pub fn clear(a: &Aura, b: &Aura, p: &Plan, lyrics: [Option<&Index>; 2]) -> bool {
+    let (out, inn) = marks(p);
+    !mid_line(a, lyrics[0], p.out_at + out * a.bar) && !mid_line(b, lyrics[1], p.in_at + inn * b.bar)
+}
+
+/// Moves a blend's bass swap to the 4-bar line nearest its own where neither song is mid-line, as a DJ waits
+/// for the line to end; left where it was when none is.
+pub fn place_swap(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2]) {
+    if !p.kind.blend() || p.kind == Kind::Fade || clear(a, b, p, lyrics) {
+        return;
+    }
+    let own = p.swap;
+    let lines = (1..=(p.bars / 4.0).floor() as usize).map(|k| k as f64 * 4.0);
+    let best = lines
+        .filter(|&s| clear(a, b, &Plan { swap: s, ..*p }, lyrics))
+        .min_by(|x, y| (x - own).abs().total_cmp(&(y - own).abs()));
+    if let Some(s) = best {
+        p.swap = s;
+    }
+}
+
+/// Controls moving and how many at once in the window, by the plan's lanes: each control changing in a bar is one
+/// move, the most moving in one bar the peak.
+pub fn busy(p: &Plan) -> (u32, usize) {
+    let steps = 8.0;
+    let n = (p.bars * steps).ceil().max(1.0) as usize;
+    let vals = |m: &super::Moves| -> Vec<f32> {
+        let mut v = vec![m.fade, m.filter, m.echo, f32::from(u8::from(m.looping)), m.roll as f32];
+        v.extend(m.eq.iter().map(|s| s.iter().sum::<f32>()));
+        v.extend(m.stems.iter().map(|s| s.iter().sum::<f32>()));
+        v
+    };
+    let mut prev = vals(&super::moves(p, 0.0));
+    let mut bar_moving = vec![false; prev.len()];
+    let (mut moves, mut peak) = (0u32, 0usize);
+    for i in 1..=n {
+        let now = vals(&super::moves(p, i as f64 / steps));
+        for (k, (x, y)) in now.iter().zip(&prev).enumerate() {
+            bar_moving[k] |= (x - y).abs() > 0.01;
+        }
+        prev = now;
+        if i % steps as usize == 0 || i == n {
+            let c = bar_moving.iter().filter(|&&x| x).count();
+            moves += c as u32;
+            peak = peak.max(c);
+            bar_moving.iter_mut().for_each(|x| *x = false);
+        }
+    }
+    (moves, peak)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blends_run_by_genre_and_tempo() {
+        let a = |genre: Option<&str>, bpm: f64| Aura {
+            genre: genre.map(Into::into),
+            bpm,
+            bar: 240.0 / bpm,
+            ..super::super::timing::tests::bare(240.0)
+        };
+        let house = a(Some("house"), 124.0);
+        assert_eq!(blend_bars(&house, &house).0, (16.0, 32.0));
+        let trap = a(Some("trap"), 140.0);
+        assert_eq!(blend_bars(&trap, &trap).0.1, 8.0);
+        let slow = a(None, 104.0);
+        assert!(blend_bars(&slow, &slow).0.1 <= 8.0);
+    }
+}

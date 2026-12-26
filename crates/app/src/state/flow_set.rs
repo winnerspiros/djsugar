@@ -92,6 +92,9 @@ fn song(s: &State, d: usize) -> Option<serde_json::Value> {
 fn plan(p: &crate::flow::Plan) -> serde_json::Value {
     json!({
         "describe": crate::flow::compose::describe(p),
+        "recipe": crate::flow::craft::Recipe::of(p).map(|r| r.name()),
+        "busy": crate::flow::craft::busy(p),
+        "marks": crate::flow::craft::marks(p),
         "kind": format!("{:?}", p.kind),
         "out_at": p.out_at,
         "in_at": p.in_at,

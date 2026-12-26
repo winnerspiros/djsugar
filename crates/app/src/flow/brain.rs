@@ -9,6 +9,7 @@ use djsugar_engine::phrases::PhraseKind;
 use djsugar_engine::scratch::techniques;
 
 use super::compose::{self, Budget, IX_NF, Layer, Move};
+use super::craft::Recipe;
 use super::fx::{self, Family, Target};
 use super::lyrics::{Action, ActionKind};
 use super::pads;
@@ -531,9 +532,21 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     thumbs(br);
     let w = br.sample(&mut seed);
     let pair = Pair::of(ctx);
-    let mut scored: Vec<(f32, Plan, Features)> = candidates(a, b, ctx, &mut seed)
+    let pool: Vec<(Plan, f32)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
-        .filter(|(p, _)| safe(a, b, p) && in_time(a, b, p) && timed(a, b, p, ctx) && plain(a, b, p, ctx.at.is_some()))
+        .filter(|(p, _)| safe(a, b, p) && in_time(a, b, p) && timed(a, b, p, ctx))
+        .map(|(mut p, l)| {
+            super::craft::place_swap(a, b, &mut p, ctx.known.lyrics);
+            (p, l)
+        })
+        .collect();
+    let recipe = pick(a, b, ctx, pair_key, &pool);
+    let mut scored: Vec<(f32, Plan, Features)> = pool
+        .into_iter()
+        .filter(|(p, _)| {
+            recipe.as_ref().map_or_else(|| plain(a, b, p, ctx.at.is_some()), |(r, bars, _)| r.fits(p, *bars))
+        })
+        .filter(|(p, _)| ctx.at.is_some() || super::craft::clear(a, b, p, ctx.known.lyrics))
         .map(|(p, lyric)| {
             let x = features(a, b, &p, ctx, &pair, &br.recent, lyric);
             let s: f32 = w.iter().zip(&x).map(|(w, v)| w * v).sum();
@@ -607,7 +620,29 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let top: Vec<String> =
         scored.iter().take(3).map(|(s, p, _)| format!("{} {:.2}", compose::describe(p), s)).collect();
     crate::log::note(&format!("flow: {} candidates, top: {}", scored.len(), top.join(" | ")));
+    let (moves, peak) = super::craft::busy(&best);
+    let clear = if super::craft::clear(a, b, &best, ctx.known.lyrics) { "on a line end or gap" } else { "mid-line" };
+    let why = recipe.map_or_else(|| "plain: no recipe has a plan here".to_string(), |r| r.2);
+    crate::log::note(&format!("flow: craft {why}; swap {clear}, {moves} moves, {peak} at once"));
     best
+}
+
+/// The recipe the pair is mixed with and its bars: the first by [`super::craft::ranked`] that has a plan in the
+/// pool swapping clear of the singing; None on a skip, a song played whole or when none has.
+fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Option<(Recipe, (f64, f64), String)> {
+    if ctx.at.is_some() || whole(a) || whole(b) {
+        return None;
+    }
+    let base = shape(a, b, Kind::LongBlend, &mut seed.clone());
+    let (band, from) = super::craft::blend_bars(a, b);
+    let least = super::craft::least(a);
+    let odds = super::craft::odds(a, b, &base, together(a, b), !unheard(a, b), ctx.last);
+    let sum: f32 = odds.iter().map(|x| x.1).sum();
+    super::craft::ranked(odds, seed).into_iter().find_map(|(r, w)| {
+        let bars = super::craft::bars(r, band, least);
+        let ok = |p: &Plan| r.fits(p, bars) && super::craft::clear(a, b, p, ctx.known.lyrics);
+        pool.iter().any(|(p, _)| ok(p)).then(|| (r, bars, super::craft::why(a, b, r, w, sum, bars, &from)))
+    })
 }
 
 /// How much a new family must outscore the one a pair was planned with before a replan switches to it: the
@@ -726,7 +761,13 @@ fn on_form(b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
 /// analysis replans only a plan it broke.
 pub fn holds(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let ok = safe(a, b, p) && in_time(a, b, p) && super::timing::in_ok(b, p.in_at) && musical(a, b, p);
-    ok && plain(a, b, p, false) && lands(a, b, p)
+    let played = super::craft::Recipe::of(p).is_some_and(|r| {
+        let (kind, stems) = r.kind();
+        stems.is_none_or(|s| !s || (a.stems && b.stems))
+            && if kind.cut() { !unheard(a, b) } else { kind == Kind::EchoOut || (together(a, b) && !unheard(a, b)) }
+    });
+    let shaped = if whole(a) || whole(b) { plain(a, b, p, false) } else { played };
+    ok && shaped && lands(a, b, p) && super::craft::clear(a, b, p, [None; 2])
 }
 
 /// The shapes Flow plays: a long bass-swap blend when both songs are heard on one beat, else A echoed out
@@ -775,7 +816,7 @@ fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
     }
     // Two songs singing over each other unless a lyric move meant it, or a cut in the middle of a sung line.
     let end = p.out_at + p.bars * a.bar;
-    if !p.double_vocal && a.vocals(p.out_at, p.bars).0 > 0.5 && b.vocals(p.in_at, p.bars).0 > 0.5 && !p.kind.cut() {
+    if !p.double_vocal && !p.kind.cut() && sung_together(a, b, p) {
         return false;
     }
     if p.kind.cut() && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5 {
@@ -787,6 +828,18 @@ fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
         return true;
     }
     (p.kind.cut() || (unheard(a, b) && matches!(p.kind, Kind::Fade | Kind::EchoOut))) && p.rate == [0.0; 2]
+}
+
+/// Whether both voices are heard in one bar of the window; stems hand A's voice to B's on the swap, so a stem plan
+/// never sings two at once. Asked of the whole window, a sung outro barred every blend into a song with a verse.
+fn sung_together(a: &Aura, b: &Aura, p: &Plan) -> bool {
+    let sung = |s: &Aura, at: f64| {
+        let i = ((at - s.first) / s.bar.max(1e-3)).floor();
+        i >= 0.0 && s.bars.get(i as usize).is_some_and(|x| x.vocal > 0.5)
+    };
+    !p.stems
+        && (0..p.bars.max(1.0) as usize)
+            .any(|k| sung(a, p.out_at + k as f64 * a.bar) && sung(b, p.in_at + k as f64 * b.bar))
 }
 
 /// Whether a plan sits on the songs' form: a cut ends on A's section end and lands B on its phrase; a blend
@@ -823,7 +876,13 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
             form = a.phrases.iter().map(|x| x.start).chain(phrase_lines(a, 0.0, a.length)).collect();
         }
         let fits = || form.iter().copied().filter(|&t| t <= room + 1e-3);
-        let line = fits().filter(|&t| t >= earliest).reduce(f64::min).or_else(|| fits().reduce(f64::max));
+        // The first line A's voice is not mid-way through, else the first line.
+        let clear_at = |t: f64| super::craft::clear(a, b, &Plan { out_at: t, ..p }, ctx.known.lyrics);
+        let line = fits()
+            .filter(|&t| t >= earliest && clear_at(t))
+            .reduce(f64::min)
+            .or_else(|| fits().filter(|&t| t >= earliest).reduce(f64::min))
+            .or_else(|| fits().reduce(f64::max));
         p.out_at = line.unwrap_or_else(|| super::timing::next_line(a, earliest).min(room));
         p.bars = p.bars.min(((a.heard_end() - p.out_at) / a.bar.max(1e-3)).floor()).max(least);
     }
@@ -1053,6 +1112,12 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             let learned = super::technique::median_bars(&x, super::technique::class(kind).0);
             let median = learned.unwrap_or(median);
             lens.extend(learned);
+            // Each recipe's own bars for the pair (see [`super::craft::bars`]).
+            let (band, _) = super::craft::blend_bars(a, b);
+            for r in Recipe::ALL.into_iter().filter(|r| r.kind().0 == kind) {
+                let (lo, hi) = super::craft::bars(r, band, super::craft::least(a));
+                lens.extend([lo, hi]);
+            }
             if kind.blend() {
                 let mut at = base;
                 at.out_at = o.unwrap_or(base.out_at);
@@ -2080,7 +2145,7 @@ mod tests {
                 let known = Known::default();
                 let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-                assert_eq!((p.kind, p.rate), (Kind::EchoOut, [0.0; 2]), "{p:?}");
+                assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut) && p.rate == [0.0; 2], "{p:?}");
                 if odd(&a) {
                     assert!(p.bars <= 1.0 && (p.out_at - last_bar(&a)).abs() < a.bar * 0.5, "{p:?}");
                 }
@@ -2104,7 +2169,7 @@ mod tests {
             let known = Known::default();
             let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
             let p = choose_with(&mut Brain::default(), &song, &song, &ctx, s);
-            assert_eq!(p.kind, Kind::LongBlend);
+            assert!(!p.kind.cut() && p.kind != Kind::EchoOut, "{p:?}");
             assert!(on_line(&song, p.out_at) || step_line(&song, p.out_at, PHRASE_BARS), "{p:?}");
             assert!(p.in_at <= 0.05 || step_line(&song, p.in_at, 4.0), "{p:?}");
             assert!(p.out_at / song.length > 0.5, "{p:?}");
@@ -2175,5 +2240,43 @@ mod tests {
             let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
             assert!(!p.kind.blend() || p.bars <= 8.0, "trap blends 4-8 bars: {p:?}");
         }
+    }
+
+    /// Close tempos on heard grids get a recipe, never a plain echo, and its swap is off the sung bars.
+    #[test]
+    fn close_tempos_get_a_recipe_that_swaps_off_the_singing() {
+        use super::super::Bar;
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let bar = 240.0 / 124.0;
+        let phrases = (0..8).map(|i| Phrase { start: f64::from(i * 16) * bar, kind: PhraseKind::Drop, energy: 0 });
+        // Sung but for the first bar of each 8: every swap must fall in a gap.
+        let bars: Vec<Bar> = (0..128)
+            .map(|i| Bar { energy: 0.8, bass: 0.4, bright: 0.2, vocal: if i % 8 < 2 { 0.0 } else { 1.0 } })
+            .collect();
+        let song = Aura {
+            bpm: 124.0,
+            grid: true,
+            confidence: 0.9,
+            bar,
+            phrases: phrases.collect(),
+            bars,
+            ..bare(128.0 * bar)
+        };
+        // B's first 16 bars are its instrumental intro.
+        let mut b = Aura { bpm: 126.0, ..song.clone() };
+        b.bars.iter_mut().take(16).for_each(|x| x.vocal = 0.0);
+        let mut kinds = Vec::new();
+        for s in 1..12 {
+            let known = Known::default();
+            let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+            let p = choose_with(&mut Brain::default(), &song, &b, &ctx, s);
+            if !kinds.contains(&Recipe::of(&p)) {
+                kinds.push(Recipe::of(&p));
+            }
+            assert!(super::super::craft::clear(&song, &b, &p, [None; 2]), "{p:?}");
+            assert!(Recipe::of(&p).is_some(), "{p:?}");
+        }
+        assert!(kinds.len() >= 2, "one recipe only: {kinds:?}");
     }
 }

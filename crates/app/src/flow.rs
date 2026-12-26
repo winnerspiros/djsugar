@@ -5,6 +5,7 @@ pub mod arc;
 pub mod audience;
 pub mod capture;
 pub mod compose;
+pub mod craft;
 pub mod critic;
 pub mod cue;
 pub mod embed;
