@@ -325,6 +325,7 @@ mod tests {
             confidence: 0.9,
             key: None,
             bar: 2.0,
+            meter: 4,
             first: 0.0,
             length: 32.0,
             bars,

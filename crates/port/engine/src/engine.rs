@@ -2649,10 +2649,14 @@ impl Engine {
                     let (decks, lanes) = (&self.decks, &mut self.lanes);
                     match decks.get(k).and_then(|d| Some((d.track.as_ref()?, d.seconds(), d.speed()))) {
                         Some((t, now, speed)) => {
-                            let (origin, speed) = (t.beat_at(from), speed.abs().max(1e-3));
-                            lanes.add(control, &points, |b| (t.seconds_at(origin + b) - now) / speed * sr);
+                            let speed = speed.abs().max(1e-3);
+                            let follow = Some((k, t.beat_at(from)));
+                            lanes.add(control, &points, follow, |b| (t.seconds_at(b) - now) / speed * sr);
                         }
-                        None => lanes.add(control, &points, |b| b * 60.0 / crate::automation::FALLBACK_BPM * sr),
+                        None => {
+                            let fpb = 60.0 / crate::automation::FALLBACK_BPM * sr;
+                            lanes.add(control, &points, None, |b| b * fpb);
+                        }
                     }
                 }
                 (Some(control), Some((clock, points))) => {
@@ -2671,12 +2675,16 @@ impl Engine {
                     };
                     let beat = if matches!(clock, LaneClock::DeckNow(_)) { 0.0 } else { beat };
                     let fpb = 60.0 / bpm * self.sample_rate;
-                    self.lanes.add(control, &points, |b| (b - beat) * fpb);
+                    self.lanes.add(control, &points, None, |b| (b - beat) * fpb);
                 }
                 (control, _) => self.lanes.clear(control.as_ref()),
             }
         }
-        self.lanes.run(frames);
+        let (decks, sr) = (&self.decks, self.sample_rate);
+        self.lanes.run(frames, |k, b| {
+            let d = decks.get(k)?;
+            Some((d.track.as_ref()?.seconds_at(b) - d.seconds()) / d.speed().abs().max(1e-3) * sr)
+        });
     }
 
     fn apply_commands(&mut self) {

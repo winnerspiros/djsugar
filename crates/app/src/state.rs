@@ -4226,8 +4226,9 @@ impl State {
         let to = 1 - live;
         self.flow_readiness(to);
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return 0.0 };
-        let bar = |l: &Loaded| l.grid.map_or(0.5 * f64::from(l.rate), |g| g.beat_frames(l.rate)) * 4.0;
-        let (ab, ob) = (bar(l), bar(o));
+        // Bars of each song's own meter, as the plan counts them.
+        let bar = |l: &Loaded, m: f64| l.grid.map_or(0.5 * f64::from(l.rate), |g| g.beat_frames(l.rate)) * m;
+        let (ab, ob) = (bar(l, p.meter[0]), bar(o, p.meter[1]));
         let start = p.in_at * f64::from(o.rate);
         let into = ((self.telemetry.decks[live].position - p.out_at * f64::from(l.rate)) / ab).max(0.0);
         let at = (start + into * ob).min(o.frames as f64);
@@ -4370,7 +4371,7 @@ impl State {
         let send = |d: usize, group: &str, item: &str, f: &dyn Fn(&crate::flow::Moves) -> f64| {
             let mut points = Points::new();
             for (x, v) in crate::flow::lane(|x| f(&crate::flow::moves(&plan, x)), bar, plan.bars, MAX_POINTS) {
-                points.push(x * 4.0, v, Shape::Linear);
+                points.push(x * plan.meter[usize::from(d != from)], v, Shape::Linear);
             }
             send_lane(group, item, window_clock(&plan, from, d), points)
         };
@@ -4426,7 +4427,7 @@ impl State {
 
     /// The clock the first song's lanes count on, its own grid from its window's start, and the beat `bar` is on.
     fn flow_origin(&self, run: &crate::flow::Run, bar: f64) -> (djsugar_engine::automation::LaneClock, f64) {
-        (window_clock(&run.plan, run.from, run.from), bar * 4.0)
+        (window_clock(&run.plan, run.from, run.from), bar * run.plan.meter[0])
     }
 
     /// The echo as lanes on the first song's beats from `bar`: its send, and its feedback rising for a throw or
@@ -4437,14 +4438,14 @@ impl State {
         let (plan, slot) = (run.plan, echo_slot(run.from));
         let (clock, origin) = self.flow_origin(run, bar);
         let fx = plan.curve.echo_fx;
-        let span = (plan.bars - bar).max(0.0) * 4.0;
+        let span = (plan.bars - bar).max(0.0) * plan.meter[0];
         let freeze = plan.kind == crate::flow::Kind::EchoOut;
         let (mut send, mut feedback) = (Points::new(), Points::new());
         let sends = crate::flow::lane(|x| f64::from(crate::flow::moves(&plan, x).echo), bar, plan.bars, MAX_POINTS - 2);
         let peak = sends.iter().map(|p| p.1).fold(1e-3, f64::max);
         let [lo, hi] = fx.throw.map(f64::from);
         for (x, v) in sends {
-            let at = (x - bar) * 4.0;
+            let at = (x - bar) * plan.meter[0];
             send.push(origin + at, v, Shape::Linear);
             let fb =
                 if freeze { hi + (f64::from(fx.freeze) - hi) * at / span.max(1.0) } else { lo + (hi - lo) * v / peak };
@@ -16905,7 +16906,7 @@ fn flow_lane_keys(run: &crate::flow::Run) -> Vec<(String, &'static str)> {
 }
 
 /// The clock of deck `d`'s moves in a plan out of deck `from`: its track's own beat grid, counted from the second
-/// its window starts at, so a bar of the window is four of its own beats whatever its tempo changes.
+/// its window starts at, so a bar of the window is a bar of its own meter whatever its tempo changes.
 fn window_clock(plan: &crate::flow::Plan, from: usize, d: usize) -> djsugar_engine::automation::LaneClock {
     djsugar_engine::automation::LaneClock::DeckFrom(d, if d == from { plan.out_at } else { plan.in_at })
 }

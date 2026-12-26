@@ -100,6 +100,46 @@ pub fn grid(rate: u32, frames: &[[f32; 2]]) -> Option<Grid> {
     Some(Grid { bpm, first_beat: (phase.0 * HOP) as f64 })
 }
 
+/// A song's meter: beats to a bar, and which beat (counted from the first) starts one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meter {
+    pub beats: u8,
+    pub downbeat: usize,
+}
+
+impl Meter {
+    pub const COMMON: Self = Self { beats: 4, downbeat: 0 };
+}
+
+/// The meter heard from each beat's accent: the bar length whose phases stand most apart (the downbeat's
+/// accent over the rest), with common time kept unless another is clearly stronger.
+pub fn meter(accents: &[f32]) -> Meter {
+    let fit = |n: usize| -> (f32, usize) {
+        let mut sums = vec![(0.0f32, 0usize); n];
+        for (i, a) in accents.iter().enumerate() {
+            sums[i % n].0 += a;
+            sums[i % n].1 += 1;
+        }
+        let means: Vec<f32> = sums.iter().map(|&(s, c)| s / c.max(1) as f32).collect();
+        let (top, at) = means.iter().enumerate().fold((f32::MIN, 0), |b, (i, &m)| if m > b.0 { (m, i) } else { b });
+        let rest = (means.iter().sum::<f32>() - top) / (n - 1) as f32;
+        (top - rest, at)
+    };
+    let mut best = (Meter::COMMON, 0.0f32);
+    for n in [4, 3, 5, 7, 9] {
+        if accents.len() < n * 8 {
+            continue;
+        }
+        let (lift, at) = fit(n);
+        // Other meters must beat common time clearly; 3 within 4's double counting is not enough.
+        let need = if n == 4 { 0.0 } else { best.1 * 1.25 + 1e-6 };
+        if lift > need {
+            best = (Meter { beats: n as u8, downbeat: at }, lift);
+        }
+    }
+    best.0
+}
+
 const MAJOR: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 const NOTES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -216,6 +256,17 @@ pub fn key(rate: u32, frames: &[[f32; 2]]) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meters_are_heard_from_the_accents() {
+        let song = |n: usize, at: usize| -> Vec<f32> {
+            (0..n * 20).map(|i| if i % n == at { 1.0 } else { 0.3 + 0.05 * (i % 2) as f32 }).collect()
+        };
+        for n in [3u8, 4, 5, 7, 9] {
+            assert_eq!(meter(&song(usize::from(n), 2)), Meter { beats: n, downbeat: 2 });
+        }
+        assert_eq!(meter(&[0.5; 100]), Meter::COMMON);
+    }
 
     #[test]
     fn keys_mix_round_the_camelot_wheel() {

@@ -117,6 +117,9 @@ struct Lane {
     written: u32,
     /// Until this frame other writes are its setup landing, and the lane plays on over them.
     settle: f64,
+    /// The deck whose grid it follows, every block, and each point's beat on that grid.
+    follow: Option<usize>,
+    beats: [f64; MAX_POINTS],
 }
 
 /// The value at `frame`, and whether the lane is over.
@@ -169,9 +172,15 @@ impl Lanes {
         self.rx.pop().ok()
     }
 
-    /// Starts a lane from the control's current value. `beat_now` and `frames_per_beat` place the beats.
-    /// Starts a lane; `frames` gives how many frames from now each point's beat falls.
-    pub(crate) fn add(&mut self, control: ControlHandle, points: &Points, frames: impl Fn(f64) -> f64) {
+    /// Starts a lane from the control's current value; `frames` gives how many frames from now each point's beat
+    /// falls. Following deck `k` from its beat `origin`, the beats are that deck's, holds and steps on its quarters.
+    pub(crate) fn add(
+        &mut self,
+        control: ControlHandle,
+        points: &Points,
+        follow: Option<(usize, f64)>,
+        frames: impl Fn(f64) -> f64,
+    ) {
         self.clear(Some(&control));
         if points.len == 0 {
             return;
@@ -181,15 +190,22 @@ impl Lanes {
         }
         let mut pts = [Timed::default(); MAX_POINTS + 1];
         pts[0] = Timed { frame: self.now, value: control.get(), shape: Shape::Linear };
+        let mut beats = [0.0; MAX_POINTS];
         for (k, p) in points.as_slice().iter().enumerate() {
-            let at = self.now + frames(p.beat);
+            beats[k] = match (follow, p.shape) {
+                (Some((_, o)), Shape::Hold | Shape::Step) => ((o + p.beat) * 4.0).round() / 4.0,
+                (Some((_, o)), _) => o + p.beat,
+                (None, _) => p.beat,
+            };
+            let at = self.now + frames(beats[k]);
             // Never sooner than the last point plus the shortest ramp.
             let frame = at.max(pts[k].frame + self.ramp);
             pts[k + 1] = Timed { frame, value: p.value, shape: p.shape };
         }
         let written = control.version();
         let settle = self.now + self.settle;
-        self.lanes.push(Lane { control, pts, len: points.len + 1, written, settle });
+        let follow = follow.map(|f| f.0);
+        self.lanes.push(Lane { control, pts, len: points.len + 1, written, settle, follow, beats });
     }
 
     pub(crate) fn clear(&mut self, control: Option<&ControlHandle>) {
@@ -199,13 +215,21 @@ impl Lanes {
         }
     }
 
-    /// Writes every lane's value at the end of the next `frames`.
-    pub(crate) fn run(&mut self, frames: usize) {
+    /// Writes every lane's value at the end of the next `frames`; `at` gives, for a followed deck and a beat on its
+    /// grid, the frames from now it falls at the deck's place and speed now, so bends keep points on the beat.
+    pub(crate) fn run(&mut self, frames: usize, at: impl Fn(usize, f64) -> Option<f64>) {
         let end = self.now + frames as f64;
         let ramp = self.ramp;
         let mut i = 0;
         while i < self.lanes.len() {
             let l = &mut self.lanes[i];
+            if let Some(k) = l.follow {
+                for j in 0..l.len - 1 {
+                    if let Some(f) = at(k, l.beats[j]) {
+                        l.pts[j + 1].frame = (self.now + f).max(l.pts[j].frame + ramp);
+                    }
+                }
+            }
             if l.control.version() != l.written {
                 if self.now >= l.settle {
                     self.lanes.swap_remove(i);
@@ -287,36 +311,36 @@ mod tests {
         for &(b, v, s) in points {
             assert!(p.push(b, v, s));
         }
-        l.add(c.clone(), &p, |b| b * 100.0);
+        l.add(c.clone(), &p, None, |b| b * 100.0);
         (l, c)
     }
 
     #[test]
     fn linear_reaches_each_point() {
         let (mut l, c) = lane(&[(1.0, 1.0, Shape::Linear)]);
-        l.run(50);
+        l.run(50, |_, _| None);
         assert!((c.get() - 0.5).abs() < 0.01);
-        l.run(50);
+        l.run(50, |_, _| None);
         assert!((c.get() - 1.0).abs() < 1e-9);
-        l.run(32);
+        l.run(32, |_, _| None);
         assert!(!l.active());
     }
 
     #[test]
     fn step_still_ramps() {
         let (mut l, c) = lane(&[(0.0, 1.0, Shape::Step)]);
-        l.run(1);
+        l.run(1, |_, _| None);
         assert!(c.get() > 0.0 && c.get() < 0.1, "{}", c.get());
-        l.run(100);
+        l.run(100, |_, _| None);
         assert_eq!(c.get(), 1.0);
     }
 
     #[test]
     fn hold_waits_then_moves() {
         let (mut l, c) = lane(&[(0.0, 0.5, Shape::Step), (4.0, 1.0, Shape::Hold)]);
-        l.run(150);
+        l.run(150, |_, _| None);
         assert_eq!(c.get(), 0.5);
-        l.run(250);
+        l.run(250, |_, _| None);
         assert_eq!(c.get(), 1.0);
     }
 
@@ -337,18 +361,33 @@ mod tests {
     #[test]
     fn setup_landing_with_the_lane_does_not_cancel_it() {
         let (mut l, c) = lane(&[(100.0, 1.0, Shape::Linear)]);
-        l.run(32);
+        l.run(32, |_, _| None);
         c.set(0.9);
-        l.run(32);
+        l.run(32, |_, _| None);
         assert!(l.active() && c.get() > 0.89 && c.lane_written());
+    }
+
+    #[test]
+    fn a_followed_lane_moves_with_its_deck() {
+        let reg = ControlRegistry::new();
+        let c = reg.create("[Channel1]", "volume", 0.0, 0.0, 1.0, Behavior::Linear);
+        let (mut l, _tx) = Lanes::new(48_000.0);
+        let mut p = Points::new();
+        p.push(2.1, 1.0, Shape::Hold);
+        l.add(c.clone(), &p, Some((0, 0.0)), |b| b * 100.0);
+        // The deck slowed to half: beat 2 (the hold snapped to the quarter) now lands at frame 400.
+        l.run(300, |_, b| Some(b * 200.0 - 0.0));
+        assert_eq!(c.get(), 0.0);
+        l.run(150, |_, b| Some(b * 200.0 - 300.0));
+        assert_eq!(c.get(), 1.0);
     }
 
     #[test]
     fn a_hand_cancels_the_lane() {
         let (mut l, c) = lane(&[(100.0, 1.0, Shape::Linear)]);
-        l.run(3000);
+        l.run(3000, |_, _| None);
         c.set(0.7);
-        l.run(32);
+        l.run(32, |_, _| None);
         assert_eq!(c.get(), 0.7);
         assert!(!l.active());
     }

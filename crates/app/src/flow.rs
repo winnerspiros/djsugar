@@ -63,8 +63,9 @@ pub struct Aura {
     /// How steady the beat is on the grid, 0 to 1.
     pub confidence: f32,
     pub key: Option<Key>,
-    /// Seconds of a bar and where the first starts.
+    /// Seconds of a bar, its beats, and where the first starts.
     pub bar: f64,
+    pub meter: u8,
     pub first: f64,
     pub length: f64,
     pub bars: Vec<Bar>,
@@ -103,12 +104,27 @@ const NO_GRID: Grid = Grid { bpm: 120.0, first_beat: 0.0 };
 pub fn aura(f: &Facts) -> Aura {
     let grid = f.grid.unwrap_or(NO_GRID);
     let beat = grid.beat_frames(f.rate);
-    let bar = beat * 4.0;
     let per = f.per.max(1) as f64;
     let slice = |at: f64| f.detail.get((at / per) as usize).copied().unwrap_or_default();
+    // The meter from each beat's accent, so a bar is the song's own (3, 5, 7 or 9 beats as well as 4).
+    let first_beat = grid.first_beat.rem_euclid(beat.max(1.0));
+    let meter = if f.grid.is_some() && beat > per {
+        let n = ((f.detail.len() as f64 * per - first_beat) / beat).max(0.0) as usize;
+        let accents: Vec<f32> = (0..n)
+            .map(|i| {
+                let s = slice(first_beat + i as f64 * beat);
+                f32::from(s[0]) + f32::from(s[1])
+            })
+            .collect();
+        sugar_analysis::meter(&accents)
+    } else {
+        sugar_analysis::Meter::COMMON
+    };
+    let bar = beat * f64::from(meter.beats);
+    let downbeat = (first_beat + meter.downbeat as f64 * beat).rem_euclid(bar.max(1.0));
     let mut bars = Vec::new();
     let (mut on, mut off) = (0f32, 0f32);
-    let mut at = grid.first_beat.rem_euclid(bar.max(1.0));
+    let mut at = downbeat;
     while bar > per && at + bar <= f.detail.len() as f64 * per {
         let (i, j) = ((at / per) as usize, ((at + bar) / per) as usize);
         let mut sum = [0f32; 4];
@@ -121,7 +137,7 @@ pub fn aura(f: &Facts) -> Aura {
         let [level, low, mid, high] = sum.map(|v| v / n);
         let all = (low + mid + high).max(1e-4);
         bars.push(Bar { energy: level, bass: low / all, bright: high / all, vocal: mid / all });
-        for b in 0..4 {
+        for b in 0..meter.beats {
             let t = at + f64::from(b) * beat;
             on += f32::from(slice(t)[1]);
             off += f32::from(slice(t + beat * 0.5)[1]);
@@ -140,7 +156,7 @@ pub fn aura(f: &Facts) -> Aura {
     let rate = f64::from(f.rate);
     // Heard from the vocal stem when there is one: its loudest share over the bar.
     if let Some(v) = f.vocals.filter(|v| !v.is_empty() && f.vocal_rate > 0.0) {
-        let first = grid.first_beat.rem_euclid(bar.max(1.0));
+        let first = downbeat;
         for (n, b) in bars.iter_mut().enumerate() {
             let from = (first + n as f64 * bar) / rate * f.vocal_rate;
             let to = from + bar / rate * f.vocal_rate;
@@ -159,7 +175,8 @@ pub fn aura(f: &Facts) -> Aura {
         confidence,
         key: f.key,
         bar: bar / rate,
-        first: grid.first_beat.rem_euclid(bar.max(1.0)) / rate,
+        meter: meter.beats,
+        first: downbeat / rate,
         length: f.frames as f64 / rate,
         intro: edge(bars.iter().take(4), false),
         outro: edge(bars.iter().rev().take(4), true),
@@ -469,6 +486,8 @@ pub struct Plan {
     pub pad: Option<(pads::Use, u64)>,
     /// The decision it came from, for learning from how it went.
     pub id: u32,
+    /// Beats to a bar of each song.
+    pub meter: [f64; 2],
 }
 
 /// The pair's bpm gap, folding half and double time, as a fraction of the first's.
@@ -567,6 +586,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         trigger: None,
         pad: None,
         id: 0,
+        meter: [a.meter, b.meter].map(|m| f64::from(m.max(1))),
     };
     tempo_and_key(a, b, &mut p, true, true);
     fit(a, b, &mut p);
@@ -615,10 +635,10 @@ fn fit(a: &Aura, b: &Aura, p: &mut Plan) {
     }
     .min(bars);
     let beats = p.curve.beats.clamp(1.0, 8.0);
-    let secs = (beats * a.bar * 0.25) as f32;
+    let secs = (beats * a.bar / p.meter[0]) as f32;
     p.trigger = match kind {
-        Kind::Brake => Some(((bars - beats / 4.0).max(0.0), Act::Brake(secs))),
-        Kind::Spinback => Some(((bars - beats / 4.0).max(0.0), Act::Spin(secs))),
+        Kind::Brake => Some(((bars - beats / p.meter[0]).max(0.0), Act::Brake(secs))),
+        Kind::Spinback => Some(((bars - beats / p.meter[0]).max(0.0), Act::Spin(secs))),
         _ => None,
     };
     (p.swap, p.looped, p.double_vocal) = (swap, looped, double_vocal);
@@ -677,11 +697,12 @@ const GRID: f64 = 0.25;
 /// The plan's loop rolls from `bar` on: (size in beats, first beat, last beat), on the grid of beats counted from
 /// `origin` at `bar`, so an origin on the deck's own grid puts them on its beats.
 pub fn roll_steps(p: &Plan, bar: f64, origin: f64) -> Vec<(f64, f64, f64)> {
-    let span = (p.bars - bar).max(0.0) * 4.0;
+    let m = p.meter[0];
+    let span = (p.bars - bar).max(0.0) * m;
     let mut out: Vec<(f64, f64, f64)> = Vec::new();
     let mut x = 0.0;
     while x <= span + READ {
-        let size = moves(p, bar + x.min(span) / 4.0).roll;
+        let size = moves(p, bar + x.min(span) / m).roll;
         let at = ((origin + x.min(span)) / GRID).round() * GRID;
         x += READ;
         if let Some(last) = out.last_mut() {
@@ -701,9 +722,10 @@ pub fn loop_exit(p: &Plan, bar: f64, origin: f64) -> Option<f64> {
     if !moves(p, bar).looping {
         return None;
     }
-    let span = (p.bars - bar).max(0.0) * 4.0;
+    let m = p.meter[0];
+    let span = (p.bars - bar).max(0.0) * m;
     let mut x = 0.0;
-    while x < span && moves(p, bar + x / 4.0).looping {
+    while x < span && moves(p, bar + x / m).looping {
         x += READ;
     }
     Some(((origin + x.min(span)) / GRID).round() * GRID)
@@ -810,7 +832,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.fade = if bar >= n { 1.0 } else { 0.0 };
         }
         Kind::PowerCut => {
-            let gap = (c.beats / 4.0).clamp(0.25, 1.0);
+            let gap = (c.beats / p.meter[0]).clamp(0.25, 1.0);
             m.filter = (ramp(bar, 0.0, n - gap) * 0.4 * fx).min(1.0);
             m.fade = if bar >= n { 1.0 } else { 0.0 };
             if bar >= n - gap && bar < n {
@@ -819,7 +841,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         }
         Kind::Brake | Kind::Spinback => m.fade = if bar >= n { 1.0 } else { 0.0 },
         Kind::RollBuild => {
-            let from = (n - c.beats.clamp(2.0, 8.0) / 4.0).max(0.0);
+            let from = (n - c.beats.clamp(2.0, 8.0) / p.meter[0]).max(0.0);
             let t = (bar - from) / (n - from).max(1e-3);
             if (0.0..1.0).contains(&t) {
                 m.roll = if t < 0.5 {
@@ -917,6 +939,7 @@ mod tests {
             confidence: 0.8,
             key: Some(Key { tonic: 0, minor: true }),
             bar: 2.0,
+            meter: 4,
             first: 0.0,
             length: 192.0,
             bars,
