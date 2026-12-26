@@ -12,10 +12,12 @@ use sugar_ui::{Painter, rgb};
 use super::glass::{WHITE, mix};
 use crate::sugar::fade;
 
-/// The most emoji one burst throws: the pool is this big and each tap fills it again.
-pub const MOST: usize = 32;
-/// How long an answer can last: by then every emoji has settled and faded or left.
-pub const LASTS: f32 = 3.5;
+/// The most emoji on the screen: taps of one thumb in a row add to those still there, so a spam piles up.
+pub const MOST: usize = 96;
+/// What love throws at once.
+const LOVE_N: usize = 32;
+/// How long an emoji can last from its tap: by then each has settled and faded or left.
+pub const LASTS: f32 = 8.0;
 /// How long the button's own answer and love's pop in the middle last.
 const POP: f32 = 1.5;
 /// The most of the player's shapes the emoji land on.
@@ -38,7 +40,7 @@ const DRAG: f32 = 0.35;
 const BOUNCE: [f32; 2] = [0.45, 0.12];
 const FRICTION: f32 = 0.45;
 const STEP: f32 = 1.0 / 240.0;
-const STILL: f32 = 0.6;
+const STILL: f32 = 3.5;
 
 pub const WARM: u32 = rgb(0xff8a4c);
 pub const COOL: u32 = rgb(0x8fa8c8);
@@ -77,6 +79,29 @@ struct Bit {
 impl Bit {
     fn r(&self) -> f32 {
         self.size * 0.4
+    }
+}
+
+/// The pool of emoji, made once: too long an array for `Default` to be derived.
+#[derive(Debug)]
+struct Pool([Bit; MOST]);
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self([Bit::default(); MOST])
+    }
+}
+
+impl std::ops::Deref for Pool {
+    type Target = [Bit; MOST];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Pool {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
     }
 }
 
@@ -146,7 +171,7 @@ pub struct Cheer {
     love: bool,
     calm: bool,
     streak: u32,
-    bits: [Bit; MOST],
+    bits: Pool,
     n: usize,
     cells: [char; 16],
     /// How many of the mood's picks the font has: with none, dots of colour fly instead.
@@ -227,13 +252,17 @@ impl Cheer {
     pub fn start(&mut self, up: bool, love: bool, calm: bool, seed: u64) {
         let now = crate::clock::now();
         let close = self.at.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() < STREAK_GAP);
+        let keep = close && self.up == up && !calm && self.age().is_some();
         self.streak = if close && self.up == up { self.streak + 1 } else { 1 };
         (self.at, self.up, self.love, self.calm) = (Some(now), up, love && up, calm);
         let mut d = Dice(seed);
         let moods = if up { &moods().like } else { &moods().dislike };
         let mood = moods.get(d.below(moods.len())).map_or(&[][..], Vec::as_slice);
-        self.have = 0;
-        for _ in 0..40 {
+        // A pile keeps its mood: the sheet's pictures are the ones already lying there.
+        if !keep {
+            self.have = 0;
+        }
+        for _ in 0..if keep { 0 } else { 40 } {
             let Some(&c) = mood.get(d.below(mood.len())) else { break };
             if self.have < PICKS && !self.cells[..self.have].contains(&c) && crate::emoji::has(c) {
                 self.cells[self.have] = c;
@@ -243,14 +272,20 @@ impl Cheer {
         self.cells[STREAK_CELL] = if self.streak >= 5 { '\u{1F3C6}' } else { '\u{1F525}' };
         self.cells[LOVE_CELL] = LOVE[d.below(LOVE.len())];
         let streak = self.streak.min(5) as usize - 1;
-        self.n = match (calm, self.love, up) {
+        let add = match (calm, self.love, up) {
             (true, ..) => 0,
-            (_, true, _) => MOST,
+            (_, true, _) => LOVE_N,
             (_, _, true) => 8 + 2 * streak + d.below(3),
             _ => 8 + d.below(3),
         };
-        let n = self.n as f32;
-        for (i, b) in self.bits[..self.n].iter_mut().enumerate() {
+        let held = if keep { self.keep() } else { 0 };
+        // A full pool lets its oldest go for the new throw.
+        let drop = (held + add).saturating_sub(MOST);
+        self.bits.copy_within(drop..held, 0);
+        let base = held - drop;
+        self.n = base + add;
+        let n = add as f32;
+        for (i, b) in self.bits[base..self.n].iter_mut().enumerate() {
             let k = (i as f32 + 0.5) / n;
             let (fan, speed) = if up { (1.1, d.range(650.0, 1050.0)) } else { (0.9, d.range(180.0, 320.0)) };
             *b = Bit {
@@ -267,6 +302,22 @@ impl Cheer {
         }
         (self.ran, self.alive) = (0.0, self.n);
         self.sheet.made = false;
+    }
+
+    /// Packs the emoji still there to the pool's front, oldest first, their clocks moved to a tap now; how many.
+    fn keep(&mut self) -> usize {
+        let ran = self.ran;
+        let mut w = 0;
+        for i in 0..self.n {
+            let mut b = self.bits[i];
+            if b.gone {
+                continue;
+            }
+            (b.delay, b.phase) = (b.delay - ran, b.phase + b.wobble * ran);
+            self.bits[w] = b;
+            w += 1;
+        }
+        w
     }
 
     /// Seconds since the tap, while it still shows.
@@ -366,7 +417,7 @@ impl Cheer {
                 if still {
                     b.spin *= 0.9;
                 }
-                if b.rest > STILL || b.out > 0.0 || now > LASTS - 0.45 {
+                if b.rest > STILL || b.out > 0.0 || now - b.delay > LASTS - 0.45 {
                     b.out += STEP / 0.35;
                 }
                 let fading = b.out > 0.0;
@@ -415,8 +466,12 @@ impl Cheer {
                 continue;
             }
             for b in tail.iter_mut().filter(|b| b.flown && !b.gone && (b.out == 0.0 || self.up)) {
-                let (dx, dy) = (b.x - a.x, b.y - a.y);
-                let (d, min) = (dx.hypot(dy), a.r() + b.r());
+                let (dx, dy, min) = (b.x - a.x, b.y - a.y, a.r() + b.r());
+                // A full pool runs ~4500 pairs a step: most are told apart by one side alone, without a root.
+                if dx.abs() >= min || dy.abs() >= min {
+                    continue;
+                }
+                let d = dx.hypot(dy);
                 if d >= min || d < 1e-4 {
                     continue;
                 }
@@ -565,6 +620,30 @@ mod tests {
     }
 
     #[test]
+    fn a_spam_piles_up_and_lies_a_while_before_it_fades() {
+        let mut c = Cheer::default();
+        c.aim([(190.0, 500.0), (210.0, 500.0)]);
+        let mut t0 = 0.0f32;
+        // Ten taps 0.3 s apart, each restarting the answer's clock as a tap does.
+        for tap in 0..10u64 {
+            c.start(true, false, false, 70 + tap);
+            for i in 1..=18 {
+                c.step(i as f32 / 60.0, PAGE, &[]);
+            }
+            t0 += 0.3;
+        }
+        assert!(c.alive >= 80, "the pile holds {} of {MOST} after {t0:.1} s", c.alive);
+        for i in 19..=150 {
+            c.step(i as f32 / 60.0, PAGE, &[]);
+        }
+        assert!(c.alive >= 40, "lying still 2 s more, {} are left", c.alive);
+        for i in 151..=(LASTS * 60.0) as usize {
+            c.step(i as f32 / 60.0, PAGE, &[]);
+        }
+        assert_eq!(c.alive, 0, "all gone by {LASTS} s after the last tap");
+    }
+
+    #[test]
     fn a_dislike_lands_on_a_shape_and_lies_on_its_top() {
         let shelf = Rect::new(100.0, 560.0, 200.0, 30.0);
         let mut on = 0;
@@ -586,12 +665,17 @@ mod tests {
         assert_eq!(c.alive, 0, "all faded by {LASTS} s");
         let pool = c.bits.as_ptr();
         c.start(true, false, false, 8);
+        let first = c.n;
         c.start(true, false, false, 9);
         assert_eq!((c.streak, c.alive), (3, c.n));
-        assert!(c.n >= 12, "a streak throws more");
+        assert!(c.n >= first + 12, "a tap adds to the pile and a streak throws more: {first} then {}", c.n);
         assert_eq!(pool, c.bits.as_ptr(), "the pool is used again, not made anew");
-        c.start(true, true, false, 11);
-        assert_eq!(c.n, MOST);
+        for k in 0..8 {
+            c.start(true, true, false, 11 + k);
+        }
+        assert_eq!(c.n, MOST, "a spam fills the pool, the oldest let go");
+        c.start(false, false, false, 30);
+        assert!(c.n <= 10, "the other thumb starts its own: {}", c.n);
         c.start(true, false, true, 12);
         assert_eq!(c.n, 0, "reduce motion throws nothing");
         assert_eq!(c.button(true, Some(0.1)).0, 1.0);
