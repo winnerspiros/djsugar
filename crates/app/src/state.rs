@@ -17763,6 +17763,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn flow_plans_only_into_the_song_that_is_really_on_the_next_deck() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        // The song just mixed out of is still on deck 1 while the next one loads over it.
+        s.decks[1].load_number = 2;
+        s.decks[1].loaded = Some(song_of(&s, line[1], 200));
+        s.decks[1].asked = Some(s.entries[line[2]].clone());
+        s.flow_ready(0);
+        assert!(s.flow_plan.is_none(), "no plan into the song that just ended");
+        assert!(s.flow_coming(1).is_some());
+        s.decks[1].loaded = Some(song_of(&s, line[2], 200));
+        assert!(s.flow_coming(1).is_none(), "the asked song is on its deck");
+        s.decks[1].loading = true;
+        assert!(s.flow_coming(1).is_some(), "a deck still loading is waited for");
+    }
+
+    #[test]
     fn a_queued_song_played_now_readies_the_one_after_on_the_other_deck() {
         use super::*;
         let (mut s, _) = looked(8);

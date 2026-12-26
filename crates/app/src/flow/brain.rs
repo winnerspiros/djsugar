@@ -1210,9 +1210,14 @@ fn compose_top(
     scored: &mut Vec<(f32, Plan, Features)>,
     seed: &mut u64,
 ) {
+    // The stacking, grid and tempo prior is a real prior: on every candidate, not a feature to outweigh.
+    for (s, p, _) in scored.iter_mut() {
+        *s -= compose::prior(a, b, p);
+    }
+    scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     let linear = |p: &Plan| -> f32 {
         let x = features(a, b, p, ctx, pair, &br.recent, 0.0);
-        w.iter().zip(&x).map(|(w, v)| w * v).sum()
+        w.iter().zip(&x).map(|(w, v)| w * v).sum::<f32>() - compose::prior(a, b, p)
     };
     // Distinct families first, so the programs differ in their base mix too.
     let mut beams: Vec<(f32, Plan)> = Vec::new();

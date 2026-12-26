@@ -465,6 +465,39 @@ pub fn interaction(a: &Aura, b: &Aura, p: &Plan, room: f32) -> [f32; IX_NF] {
     x
 }
 
+/// Score taken off a program for what it stacks: each layer past the first costs more than the last (heard.md:
+/// one or two typical), more for clean-blend genres; beat-timed moves cost by how unsure each song's grid is,
+/// and a beat-locked base mix across a wide tempo gap costs too.
+pub fn prior(a: &Aura, b: &Aura, p: &Plan) -> f32 {
+    let n = p.layers.iter().flatten().count() as f32;
+    let clean = [a, b].iter().any(|x| x.genre.as_deref().is_some_and(clean_genre));
+    let step = if clean { 0.9 } else { 0.6 };
+    let mut cost = step * (n - 1.0).max(0.0) * (1.0 + 0.5 * (n - 2.0).max(0.0));
+    for v in spans(p).iter().filter(|v| v.extra) {
+        let conf = if v.side == 0 { a.confidence } else { b.confidence };
+        let timed = matches!(v.what, What::Roll | What::Loop | What::Trade | What::Scratch | What::Cue | What::Sample);
+        if timed {
+            cost += 3.0 * (1.0 - conf / 0.6).clamp(0.0, 1.0);
+        }
+    }
+    let beat_base = matches!(p.kind, Kind::RollBuild | Kind::LongBlend | Kind::DrumBridge | Kind::LoopBridge);
+    let conf = a.confidence.min(b.confidence);
+    if beat_base {
+        cost += 3.0 * (1.0 - conf / 0.6).clamp(0.0, 1.0);
+        let gap = (b.bpm / a.bpm.max(1.0)).log2().abs() as f32;
+        // Half or double time counts as near; past about 8 % the beats cannot be held together.
+        let gap = gap.min((gap - 1.0).abs());
+        cost += 4.0 * ((gap - 0.11) / 0.15).clamp(0.0, 1.0);
+    }
+    cost
+}
+
+/// Genres mixed mostly with clean blends and fades, few effects (genres.md: pop, Greek, Latin, ballads).
+fn clean_genre(g: &str) -> bool {
+    let g = g.to_ascii_lowercase();
+    ["pop", "greek", "laika", "entechno", "latin", "ballad", "schlager", "r&b", "soul"].iter().any(|k| g.contains(k))
+}
+
 /// Pairs that work together (`near`: overlapping or one right after the other): a filter or sweep into an
 /// echo, a roll or loop under a riser or noise, a scratch over a roll or loop, a wash then a crush or chop.
 fn complement(u: What, v: What, near: bool) -> f32 {
@@ -820,6 +853,49 @@ mod tests {
         full.layers = [Some(a); MAX_EXTRA];
         assert!(Counts::PRIOR.0.len() == MAX_EXTRA + 1);
         assert!(with(&full, a).is_none());
+    }
+
+    fn song(bpm: f64, confidence: f32, genre: Option<&str>) -> Aura {
+        Aura {
+            bpm,
+            grid: confidence > 0.0,
+            confidence,
+            key: None,
+            bar: 240.0 / bpm,
+            meter: 4,
+            first: 0.0,
+            length: 180.0,
+            bars: Vec::new(),
+            phrases: Vec::new(),
+            lufs: None,
+            intro: crate::flow::Edge::Beat,
+            outro: crate::flow::Edge::Beat,
+            genre: genre.map(Into::into),
+            stems: false,
+        }
+    }
+
+    #[test]
+    fn the_prior_makes_each_extra_layer_pay_and_keeps_beat_moves_off_a_grid_unheard() {
+        let mut seed = 5;
+        let (a, b) = (song(120.0, 0.8, None), song(122.0, 0.8, None));
+        let mut p = plan();
+        let mut costs = vec![prior(&a, &b, &p)];
+        for k in 0..4 {
+            p = with(&p, effect([Family::Wash, Family::Delay][k % 2], (k / 2) as u8, 4.0, &mut seed)).unwrap();
+            costs.push(prior(&a, &b, &p));
+        }
+        let steps: Vec<f32> = costs.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(costs[1] == 0.0 && steps.windows(2).skip(1).all(|w| w[1] > w[0]), "{costs:?}");
+        let greek = song(120.0, 0.8, Some("Greek pop"));
+        assert!(prior(&greek, &b, &p) > prior(&a, &b, &p));
+        // A roll on a song whose grid was never heard costs more than any mix is worth.
+        let rolled = with(&plan(), Layer { side: 0, mv: Move::Pattern(roll(8.0, &mut seed)), words: false }).unwrap();
+        let gridless = song(120.0, 0.0, None);
+        assert!(prior(&gridless, &b, &rolled) >= 3.0 + prior(&a, &b, &rolled));
+        // A beat-locked blend across a 20 % tempo gap is priced out; half time is near.
+        assert!(prior(&song(100.0, 0.8, None), &b, &plan()) >= 3.0);
+        assert!(prior(&song(61.0, 0.8, None), &b, &plan()) < 0.5);
     }
 
     #[test]
