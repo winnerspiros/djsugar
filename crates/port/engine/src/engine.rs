@@ -731,6 +731,12 @@ impl Deck {
             let with = take_value(&self.c.start_with) as usize - 1;
             self.armed = Some((with, self.c.start_with_at.get(), self.c.start_at.get()));
         }
+        // A loop set from outside (Flow's edits and mix loops) arrives as its positions, in seconds, changed
+        // from those last shown; before, they were shown over and the reloop took a loop left from an old song.
+        let (s, e) = (self.c.loop_start.get(), self.c.loop_end.get());
+        if ((s - self.loop_start).abs() > 1e-9 || (e - self.loop_end).abs() > 1e-9) && s >= 0.0 && e > s {
+            (self.loop_start, self.loop_end) = (s, e);
+        }
         // Seeks from the UI (e.g. clicking the overview) arrive as playposition changes.
         let p = self.c.playposition.get();
         if (p - self.last_written_position).abs() > 1e-9 {
@@ -7531,6 +7537,35 @@ mod tests {
         reg.get("[Channel1]", "reloop_exit").unwrap().set_bool(true);
         run(&mut engine, 0.02);
         assert!(!ctl("loop_enabled").get_bool());
+    }
+
+    #[test]
+    fn a_loop_set_by_its_positions_is_the_one_reloop_takes() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 20.0));
+        run(&mut engine, 0.02);
+        let ctl = |k: &str| reg.get("[Channel1]", k).unwrap();
+        ctl("play").set_bool(true);
+        // A loop left from before, let go, as a past mix leaves one.
+        ctl("beatloop_2_activate").set_bool(true);
+        run(&mut engine, 0.02);
+        ctl("beatloop_2_activate").set_bool(false);
+        ctl("loop_enabled").set(0.0);
+        run(&mut engine, 0.5);
+        // Flow's edit: 3 s to 5 s, in seconds, then the reloop, as the bridge sends them.
+        ctl("loop_start_position").set(3.0);
+        ctl("loop_end_position").set(5.0);
+        ctl("reloop_toggle").set_bool(true);
+        run(&mut engine, 0.01);
+        ctl("reloop_toggle").set_bool(false);
+        assert!(ctl("loop_enabled").get_bool());
+        assert!((ctl("loop_start_position").get() - 3.0).abs() < 1e-9, "{}", ctl("loop_start_position").get());
+        assert!((ctl("loop_end_position").get() - 5.0).abs() < 1e-9);
+        let at = ctl("playposition").get() * 20.0;
+        assert!((3.0..5.05).contains(&at), "plays in the loop, at {at} s");
+        run(&mut engine, 3.0);
+        let at = ctl("playposition").get() * 20.0;
+        assert!((3.0..5.05).contains(&at), "still in the loop, at {at} s");
     }
 
     #[test]

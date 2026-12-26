@@ -1009,8 +1009,10 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// The fader's share of the next song past which it is heard: about 27 dB under its own level.
-const HEARD_FADE: f32 = 0.02;
+/// The fader's share the next song opens at, 13 dB under its own level: from silence to clearly heard at one
+/// instant, the one its grid is put in phase with A's at. Crept in from 27 dB under, B became heard bars later,
+/// its beat by then 130-280 ms off A's across a tempo gap.
+const HEARD_FADE: f32 = 0.1;
 
 /// Bars into `p`'s window where the next song is first heard: its fader opens there, on no beat of its own,
 /// so the grids are put in phase at that instant (rounded up to B's beat, B was heard up to a beat early, and
@@ -1470,7 +1472,9 @@ mod tests {
         while bar < p.bars + EASE_BARS + 1.0 {
             bar += 1.0 / 64.0;
             let m = moves(&p, bar);
-            assert!((m.fade - was.fade).abs() < 0.1 && (m.eq[0][0] - was.eq[0][0]).abs() < 0.1, "at {bar}");
+            // The fader opens once at the heard level, then glides.
+            let opens = was.fade == 0.0 && m.fade < HEARD_FADE + 0.1;
+            assert!(((m.fade - was.fade).abs() < 0.1 || opens) && (m.eq[0][0] - was.eq[0][0]).abs() < 0.1, "at {bar}");
             was = m;
         }
         assert!((was.fade - 1.0).abs() < 1e-6);
