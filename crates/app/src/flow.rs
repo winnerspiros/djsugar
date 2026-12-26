@@ -851,8 +851,9 @@ pub struct Run {
     pub lanes: u8,
     /// Effect units and slots of Flow's effect moves (the plan's own, then its layers'), out on a takeover.
     pub fx_slots: [Option<(usize, usize)>; 1 + compose::MAX_EXTRA],
-    /// The extra layers' one-shots made, by bit.
+    /// The extra layers' one-shots made, by bit, and the live hands among them let go.
     pub layers_fired: u8,
+    pub layers_let_go: u8,
     /// What Flow's effect, pattern and loop moves took, to hand back at once if the DJ takes over.
     pub undo: fx::Undo,
 }
@@ -955,6 +956,8 @@ pub struct Moves {
     pub looping: bool,
     /// The first song's loop roll in beats, 0 none.
     pub roll: f64,
+    /// Each deck's upfader by the layers' rides, 0 to 1, 1 as the DJ left it.
+    pub faders: [f32; 2],
 }
 
 /// 0 before `from`, 1 after `to`, smooth between.
@@ -996,6 +999,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         shift: p.shift,
         looping: false,
         roll: 0.0,
+        faders: compose::faders(p, bar),
     };
     let (bend, shift) = compose::bends(p, bar);
     m.rate = [m.rate[0] + bend[0], m.rate[1] + bend[1]];

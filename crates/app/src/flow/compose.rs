@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use djsugar_engine::scratch::techniques;
+use sugar_engine::LoopEdit;
 
 use super::fx::{Family, FxMove, Key, LoopKind, LoopMove, Pattern, StationMove, Target};
 use super::{Act, Aura, Kind, Plan};
@@ -48,6 +49,80 @@ pub enum Move {
         rate: f32,
         shift: i8,
     },
+    /// The deck's upfader from `from` to `to` over `bars` from `at`, held at `from` before and `to` after: the next
+    /// song brought up on its channel, the first ridden down, or over no time a cut.
+    Fader {
+        at: f64,
+        bars: f64,
+        from: f32,
+        to: f32,
+    },
+    /// A hand on the deck from bar `at` for `bars`, let go at the end.
+    Live {
+        at: f64,
+        bars: f64,
+        hand: Hand,
+    },
+}
+
+/// What a live hand does on its deck.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hand {
+    /// An EQ band killed: 0 low, 1 mid, 2 high.
+    Kill(u8),
+    /// A stem muted, or every other one muted.
+    Mute(u8),
+    Solo(u8),
+    /// A stem sent into its effect.
+    StemFx(u8),
+    /// A roll of this many beats, triplet and dotted sizes too.
+    Roll(f32),
+    /// Slip held while the song plays backwards, back where it would be on letting go: a censor.
+    Censor,
+    /// Slip held over a beat jump of this many beats.
+    SlipJump(f32),
+    /// The jog pushed, a bend of this fraction of speed while held.
+    Nudge(f32),
+    /// One press at the start: the loop changed, a beat jump, a hot cue (from 0).
+    Edit(LoopEdit),
+    Jump(f32),
+    Cue(u8),
+}
+
+impl Hand {
+    /// Held over its span and let go at the end, rather than pressed once.
+    pub fn held(self) -> bool {
+        !matches!(self, Self::Edit(_) | Self::Jump(_) | Self::Cue(_))
+    }
+
+    fn what(self) -> What {
+        match self {
+            Self::Kill(_) | Self::Mute(_) | Self::Solo(_) | Self::StemFx(_) => What::Trade,
+            Self::Roll(_) | Self::Censor | Self::SlipJump(_) => What::Roll,
+            Self::Nudge(_) => What::Bend,
+            Self::Edit(_) => What::Loop,
+            Self::Jump(_) | Self::Cue(_) => What::Cue,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Kill(_) => "eq kill",
+            Self::Mute(_) => "stem mute",
+            Self::Solo(_) => "stem solo",
+            Self::StemFx(_) => "stem fx",
+            Self::Roll(_) => "roll",
+            Self::Censor => "censor",
+            Self::SlipJump(_) => "slip jump",
+            Self::Nudge(_) => "jog nudge",
+            Self::Edit(LoopEdit::Halve) => "loop halve",
+            Self::Edit(LoopEdit::Double) => "loop double",
+            Self::Edit(LoopEdit::Move(_)) => "loop move",
+            Self::Edit(LoopEdit::Reloop) => "reloop",
+            Self::Jump(_) => "beat jump",
+            Self::Cue(_) => "hot cue",
+        }
+    }
 }
 
 /// One layer: a move on the first song's deck (side 0) or the next one's (side 1); `words` when lyrics placed it.
@@ -75,6 +150,8 @@ impl Layer {
             Move::Pad { at, bars, .. } | Move::Sample { at, bars, .. } | Move::Bend { at, bars, .. } => {
                 (at * 4.0, (at + bars) * 4.0)
             }
+            // A cut or a press over no time still takes its quarter beat.
+            Move::Fader { at, bars, .. } | Move::Live { at, bars, .. } => (at * 4.0, (at + bars.max(0.0625)) * 4.0),
         }
     }
 
@@ -89,6 +166,8 @@ impl Layer {
             Move::Pad { part, .. } => What::PadPart(part),
             Move::Sample { .. } => What::Sample,
             Move::Bend { .. } => What::Bend,
+            Move::Fader { .. } => What::Trade,
+            Move::Live { hand, .. } => hand.what(),
         }
     }
 
@@ -107,6 +186,8 @@ impl Layer {
             Move::Pad { part, .. } => format!("{part:?} pads").to_lowercase(),
             Move::Sample { how, .. } => format!("{how:?} sample").to_lowercase(),
             Move::Bend { shift, .. } => (if shift != 0 { "key move" } else { "tempo bend" }).to_owned(),
+            Move::Fader { .. } => "upfader".to_owned(),
+            Move::Live { hand, .. } => hand.name().to_owned(),
         }
     }
 }
@@ -265,6 +346,57 @@ pub fn bends(p: &Plan, bar: f64) -> ([f64; 2], i8) {
     (rate, shift)
 }
 
+/// A live hand drawn for a program on `side`: the upfader ridden or cut, an EQ kill, a stem muted, soloed or
+/// sent (with stems), a roll of a straight, triplet or dotted size, a censor, a slip jump, a jog nudge, a loop
+/// edit, a beat jump or a hot cue.
+pub fn sample_live(p: &Plan, side: u8, seed: &mut u64) -> Layer {
+    let pick = |seed: &mut u64, n: usize| ((super::next(seed) * n as f32) as usize).min(n - 1);
+    let at = (f64::from(super::next(seed)) * p.bars).floor();
+    let left = (p.bars - at).max(0.25);
+    let hand = |bars: f64, hand: Hand| Move::Live { at, bars: bars.min(left), hand };
+    let beats = |seed: &mut u64| [0.25, 0.5, 1.0][pick(seed, 3)];
+    let stem = pick(seed, 4) as u8;
+    let mv = match pick(seed, if p.stems { 12 } else { 9 }) {
+        0 if side == 1 => {
+            Move::Fader { at: 0.0, bars: [2.0_f64, 4.0, 8.0][pick(seed, 3)].min(p.bars), from: 0.0, to: 1.0 }
+        }
+        0 => Move::Fader { at, bars: [0.0_f64, 1.0, 2.0][pick(seed, 3)].min(left), from: 1.0, to: 0.0 },
+        1 => hand(beats(seed), Hand::Kill(pick(seed, 3) as u8)),
+        2 => {
+            let sizes = djsugar_engine::ODD_SIZES.iter().chain(&[0.25, 0.5, 1.0]).filter(|&&s| s <= 2.0);
+            let sizes: Vec<f64> = sizes.copied().collect();
+            hand(0.25, Hand::Roll(sizes[pick(seed, sizes.len())] as f32))
+        }
+        3 => hand(0.25, Hand::Censor),
+        4 => hand(0.5, Hand::SlipJump([-2.0, -1.0, 1.0][pick(seed, 3)])),
+        5 => hand(0.25, Hand::Nudge([-1.0, 1.0][pick(seed, 2)] * 0.01)),
+        6 => hand(
+            0.0,
+            Hand::Edit([LoopEdit::Halve, LoopEdit::Double, LoopEdit::Move(-1.0), LoopEdit::Reloop][pick(seed, 4)]),
+        ),
+        7 => hand(0.0, Hand::Jump([-4.0, 4.0, 8.0, 16.0][pick(seed, 4)])),
+        8 => hand(0.0, Hand::Cue(pick(seed, 4) as u8)),
+        9 => hand(beats(seed) * 4.0, Hand::Mute(stem)),
+        10 => hand(beats(seed) * 4.0, Hand::Solo(stem)),
+        _ => hand(1.0, Hand::StemFx(stem)),
+    };
+    Layer { side, mv, words: false }
+}
+
+/// Each deck's upfader `bar` bars in by the layers' rides, 1 where none: the lowest a ride holds it.
+pub fn faders(p: &Plan, bar: f64) -> [f32; 2] {
+    let mut out = [1.0f32; 2];
+    for l in p.layers.iter().flatten() {
+        if let Move::Fader { at, bars, from, to } = l.mv {
+            let t =
+                if bars > 0.0 { ((bar - at) / bars).clamp(0.0, 1.0) as f32 } else { f32::from(u8::from(bar >= at)) };
+            let side = usize::from(l.side.min(1));
+            out[side] = out[side].min(from + (to - from) * t);
+        }
+    }
+    out
+}
+
 /// A move of the program as the curve lanes count it, in beats from the window's start.
 #[derive(Clone, Copy, Debug)]
 pub struct Use {
@@ -323,6 +455,22 @@ pub fn fits(p: &Plan) -> bool {
                 rate.abs() <= BEND_CAP && shift.abs() <= SHIFT_CAP && (shift == 0 || l.side == 1)
             }
             Move::Sample { bars, .. } | Move::Pad { bars, .. } => bars > 0.0,
+            Move::Fader { bars, from, to, .. } => {
+                bars >= 0.0 && (0.0..=1.0).contains(&from) && (0.0..=1.0).contains(&to)
+            }
+            Move::Live { bars, hand, .. } => {
+                bars >= 0.0
+                    && match hand {
+                        Hand::Kill(b) => b < 3,
+                        Hand::Mute(k) | Hand::Solo(k) | Hand::StemFx(k) => p.stems && k < 4,
+                        Hand::Roll(b) => b >= djsugar_engine::SHORTEST_LOOP_BEATS as f32 && b <= 32.0,
+                        Hand::Nudge(f) => f.abs() <= BEND_CAP,
+                        Hand::Cue(n) => usize::from(n) < djsugar_engine::NUM_HOTCUES,
+                        Hand::SlipJump(b) | Hand::Jump(b) => b != 0.0 && b.abs() <= 64.0,
+                        Hand::Edit(LoopEdit::Move(b)) => b != 0.0 && b.abs() <= 64.0,
+                        Hand::Censor | Hand::Edit(_) => true,
+                    }
+            }
             Move::Act(..) | Move::Station(_) => true,
         };
         if !ok {
@@ -701,12 +849,20 @@ fn mutate(p: &Plan, seed: &mut u64) -> Option<Plan> {
             Move::Loop(r) => r.at = place(r.at),
             Move::Act(at, _) => *at = place(*at),
             Move::Station(m) => m.at = place(m.at),
-            Move::Pad { at, .. } | Move::Sample { at, .. } | Move::Bend { at, .. } => *at = place(*at),
+            Move::Pad { at, .. }
+            | Move::Sample { at, .. }
+            | Move::Bend { at, .. }
+            | Move::Fader { at, .. }
+            | Move::Live { at, .. } => *at = place(*at),
         },
         1 => match &mut l.mv {
             Move::Fx(m) => m.beats = (m.beats * if shift > 0.0 { 2.0 } else { 0.5 }).clamp(1.0, 32.0),
             Move::Station(m) => m.beats = (m.beats * if shift > 0.0 { 2.0 } else { 0.5 }).clamp(1.0, 32.0),
-            Move::Pad { bars, .. } | Move::Sample { bars, .. } | Move::Bend { bars, .. } => {
+            Move::Pad { bars, .. }
+            | Move::Sample { bars, .. }
+            | Move::Bend { bars, .. }
+            | Move::Fader { bars, .. }
+            | Move::Live { bars, .. } => {
                 *bars = (*bars * if shift > 0.0 { 2.0 } else { 0.5 }).clamp(0.25, p.bars.max(0.25));
             }
             _ => return None,
@@ -801,6 +957,76 @@ mod tests {
             layers: [None; MAX_EXTRA],
             id: 0,
             meter: [4.0; 2],
+        }
+    }
+
+    fn live(side: u8, at: f64, bars: f64, hand: Hand) -> Layer {
+        Layer { side, mv: Move::Live { at, bars, hand }, words: false }
+    }
+
+    /// The next song comes up on its upfader and the first is cut on its own, each held either side of its ride.
+    #[test]
+    fn upfader_rides_hold_either_side() {
+        let p = plan();
+        let up = Layer { side: 1, mv: Move::Fader { at: 2.0, bars: 4.0, from: 0.0, to: 1.0 }, words: false };
+        let cut = Layer { side: 0, mv: Move::Fader { at: 12.0, bars: 0.0, from: 1.0, to: 0.0 }, words: false };
+        let q = with(&with(&p, up).unwrap(), cut).unwrap();
+        assert!(fits(&q));
+        assert_eq!(faders(&q, 0.0), [1.0, 0.0]);
+        assert_eq!(faders(&q, 4.0), [1.0, 0.5]);
+        assert_eq!(faders(&q, 11.9), [1.0, 1.0]);
+        assert_eq!(faders(&q, 12.0), [0.0, 1.0]);
+        assert_eq!(crate::flow::moves(&q, 4.0).faders, [1.0, 0.5]);
+        assert_eq!(crate::flow::moves(&p, 4.0).faders, [1.0, 1.0]);
+        let loud = Layer { side: 1, mv: Move::Fader { at: 2.0, bars: 4.0, from: 0.0, to: 1.5 }, words: false };
+        assert!(!fits(&with(&p, loud).unwrap()));
+    }
+
+    /// Live hands fit as the deck allows: stems only with stems, one hand on a playhead at a time, rolls of
+    /// triplet sizes, nudges within the bend cap.
+    #[test]
+    fn live_hands_fit_the_deck() {
+        let p = plan();
+        assert!(fits(&with(&p, live(0, 4.0, 1.0, Hand::Kill(0))).unwrap()));
+        assert!(!fits(&with(&p, live(0, 4.0, 1.0, Hand::Kill(3))).unwrap()));
+        assert!(!fits(&with(&p, live(0, 4.0, 1.0, Hand::Solo(3))).unwrap()));
+        let stems = Plan { stems: true, ..p };
+        assert!(fits(&with(&stems, live(0, 4.0, 1.0, Hand::Solo(3))).unwrap()));
+        assert!(fits(&with(&stems, live(1, 4.0, 2.0, Hand::StemFx(0))).unwrap()));
+        let triplet = with(&p, live(0, 8.0, 0.5, Hand::Roll(1.0 / 3.0))).unwrap();
+        assert!(fits(&triplet));
+        // A censor over the roll fights it for the playhead; on the other deck it does not.
+        assert!(!fits(&with(&triplet, live(0, 8.0, 0.25, Hand::Censor)).unwrap()));
+        assert!(fits(&with(&triplet, live(1, 8.0, 0.25, Hand::Censor)).unwrap()));
+        assert!(fits(&with(&p, live(0, 4.0, 0.5, Hand::Nudge(0.02))).unwrap()));
+        assert!(!fits(&with(&p, live(0, 4.0, 0.5, Hand::Nudge(0.5))).unwrap()));
+        for hand in [
+            Hand::Edit(LoopEdit::Halve),
+            Hand::Edit(LoopEdit::Double),
+            Hand::Edit(LoopEdit::Move(-1.0)),
+            Hand::Edit(LoopEdit::Reloop),
+            Hand::Jump(4.0),
+            Hand::SlipJump(-2.0),
+            Hand::Cue(2),
+        ] {
+            let l = live(0, 6.0, 0.0, hand);
+            assert!(fits(&with(&p, l).unwrap()), "{}", l.name());
+            assert!(!l.name().is_empty());
+        }
+        assert!(!fits(&with(&p, live(0, 6.0, 0.0, Hand::Jump(0.0))).unwrap()));
+        assert!(Hand::Censor.held() && !Hand::Jump(1.0).held());
+    }
+
+    /// Every live hand drawn fits a plan with nothing else on it, with stems and without.
+    #[test]
+    fn drawn_live_hands_fit() {
+        let mut seed = 7;
+        for stems in [false, true] {
+            let p = Plan { stems, ..plan() };
+            for n in 0..400 {
+                let l = sample_live(&p, (n % 2) as u8, &mut seed);
+                assert!(fits(&with(&p, l).unwrap()), "{l:?}");
+            }
         }
     }
 

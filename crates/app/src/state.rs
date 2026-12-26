@@ -4981,6 +4981,7 @@ impl State {
             lanes: 0,
             fx_slots: [None; 1 + crate::flow::compose::MAX_EXTRA],
             layers_fired: 0,
+            layers_let_go: 0,
             undo: crate::flow::fx::Undo::default(),
         });
         self.flow_last = Some(p.kind);
@@ -5668,22 +5669,76 @@ impl State {
         let layers = run.plan.layers;
         for (k, l) in layers.iter().enumerate() {
             let Some(l) = *l else { continue };
+            let d = if l.side == 0 { run.from } else { run.to };
+            let bit = 1 << k;
+            if let Move::Live { at, bars, hand } = l.mv
+                && hand.held()
+                && run.layers_fired & bit != 0
+                && run.layers_let_go & bit == 0
+                && bar >= at + bars
+            {
+                run.layers_let_go |= bit;
+                self.flow_hand(d, hand, false);
+            }
             let at = match l.mv {
-                Move::Act(at, _) | Move::Pad { at, .. } => at,
+                Move::Act(at, _) | Move::Pad { at, .. } | Move::Live { at, .. } => at,
                 _ => continue,
             };
-            if run.layers_fired & (1 << k) != 0 || bar < at {
+            if run.layers_fired & bit != 0 || bar < at {
                 continue;
             }
-            run.layers_fired |= 1 << k;
-            let d = if l.side == 0 { run.from } else { run.to };
+            run.layers_fired |= bit;
             match l.mv {
                 Move::Act(_, crate::flow::Act::Brake(s)) => self.send(Command::Brake(d, s)),
                 Move::Act(_, crate::flow::Act::Spin(s)) => self.send(Command::Spin(d, s)),
                 Move::Act(_, crate::flow::Act::Scratch(s)) => self.flow_scratch(d, s),
                 Move::Pad { part, seed, .. } => self.flow_pads(d, part, seed),
+                Move::Live { hand, .. } => self.flow_hand(d, hand, true),
                 _ => {}
             }
+        }
+    }
+
+    /// Lets go of every live hand of the run still held, the deck back as the DJ left it.
+    fn flow_hands_off(&mut self, run: &crate::flow::Run) {
+        use crate::flow::compose::Move;
+        for (k, l) in run.plan.layers.iter().enumerate() {
+            if let Some(crate::flow::compose::Layer { side, mv: Move::Live { hand, .. }, .. }) = *l
+                && hand.held()
+                && run.layers_fired & !run.layers_let_go & (1 << k) != 0
+            {
+                self.flow_hand(if side == 0 { run.from } else { run.to }, hand, false);
+            }
+        }
+    }
+
+    /// A live hand on deck `d` put down (`on`) or let go: what it holds goes back to the deck's own on letting go.
+    fn flow_hand(&mut self, d: usize, hand: crate::flow::compose::Hand, on: bool) {
+        use crate::flow::compose::Hand;
+        let stems = |m: [bool; 4]| m.into_iter().enumerate().map(move |(k, off)| Command::Stem(d, k, !off));
+        let muted = self.decks[d].muted;
+        let cmds: Vec<Command> = match hand {
+            Hand::Kill(b) => {
+                let mut kills = self.decks[d].kills;
+                kills[usize::from(b)] |= on;
+                vec![Command::Kill(d, kills)]
+            }
+            Hand::Mute(s) => stems(std::array::from_fn(|k| muted[k] || (on && k == usize::from(s)))).collect(),
+            Hand::Solo(s) => stems(std::array::from_fn(|k| muted[k] || (on && k != usize::from(s)))).collect(),
+            Hand::StemFx(s) => vec![Command::StemFx(d, usize::from(s), on)],
+            Hand::Roll(b) => vec![Command::LoopRoll(d, on.then_some(f64::from(b)))],
+            Hand::Censor => {
+                vec![Command::Slip(d, on || self.decks[d].slip), Command::Reverse(d, on || self.decks[d].reverse)]
+            }
+            Hand::SlipJump(b) if on => vec![Command::Slip(d, true), Command::BeatJump(d, f64::from(b))],
+            Hand::SlipJump(_) => vec![Command::Slip(d, self.decks[d].slip)],
+            Hand::Nudge(f) => vec![Command::Nudge(d, if on { f64::from(f) } else { 0.0 })],
+            Hand::Edit(e) => vec![Command::LoopEdit(d, e)],
+            Hand::Jump(b) => vec![Command::BeatJump(d, f64::from(b))],
+            Hand::Cue(n) => vec![Command::HotCue(d, usize::from(n), false)],
+        };
+        for c in cmds {
+            self.send(c);
         }
     }
 
@@ -5980,6 +6035,7 @@ impl State {
     /// Hands back what a Flow mix touched; `all` also gives both songs their own key, and their own tempo, eased
     /// over a few seconds from any bend the mix left (a mix called off) so no song jumps in speed.
     fn flow_restore(&mut self, run: &crate::flow::Run, all: bool) {
+        self.flow_hands_off(run);
         if run.lanes != 0 {
             for (group, item) in flow_lane_keys(run) {
                 clear_lane(Some((&group, item)));
@@ -5987,6 +6043,7 @@ impl State {
         }
         let decks = if run.from == run.to { vec![run.from] } else { vec![run.from, run.to] };
         for d in decks {
+            self.send(Command::Volume(d, self.decks[d].volume * self.decks[d].volume));
             if !self.flow_glide_home(d, None) {
                 self.send(Command::Eq(d, self.own_eq(d)));
                 if self.telemetry.decks[d].stems > 0 {
@@ -6713,6 +6770,7 @@ impl State {
             lanes: 0,
             fx_slots: [None; 1 + crate::flow::compose::MAX_EXTRA],
             layers_fired: 0,
+            layers_let_go: 0,
             undo: crate::flow::fx::Undo::default(),
         };
         // A tease's sample is of the next song when one is loaded; with none to be had it is let go unjudged.
@@ -6867,6 +6925,12 @@ impl State {
                     let own = self.own_eq(d);
                     self.send(Command::Eq(d, [0, 1, 2].map(|k| own[k] * m.eq[i][k])));
                     out.eq[i] = m.eq[i];
+                }
+                let f = m.faders[i];
+                if first || (out.faders[i] - f).abs() > 0.01 || (out.faders[i] != f && (f == 0.0 || f == 1.0)) {
+                    let v = self.decks[d].volume * f;
+                    self.send(Command::Volume(d, v * v));
+                    out.faders[i] = f;
                 }
                 if self.telemetry.decks[d].stems > 0 && !laned(crate::flow::laned::STEMS) {
                     for k in 0..4 {

@@ -6,8 +6,9 @@ use super::Plan;
 use super::compose;
 
 /// Controls per step: the base mix (fader, EQ, filter, echo, stems, tempo, roll, loop) then the layers' use of
-/// each space per deck, effects per deck, busyness, playhead moves, pads, scratches and the station.
-pub const CONTROLS: usize = 40;
+/// each space per deck, effects per deck, busyness, playhead moves, pads, scratches and the station, then the
+/// upfaders.
+pub const CONTROLS: usize = 42;
 /// Steps a bar.
 pub const STEPS: usize = 16;
 /// The longest window kept, in bars.
@@ -54,6 +55,8 @@ pub const NAMES: [&str; CONTROLS] = [
     "scratch_a",
     "scratch_b",
     "station",
+    "fader_a",
+    "fader_b",
 ];
 
 /// What the program is played over.
@@ -106,6 +109,7 @@ pub fn of(p: &Plan) -> Lanes {
         r[18] = m.rate[1] as f32;
         r[19] = m.roll as f32;
         r[20] = f32::from(u8::from(m.looping));
+        r[40..42].copy_from_slice(&m.faders);
         let beat = bar * 4.0;
         for u in spans.iter().filter(|u| u.from <= beat && beat < u.to) {
             let side = usize::from(u.side.min(1));
@@ -160,7 +164,7 @@ impl Lanes {
             out.push('=');
             let (lo, hi) = match c {
                 17 | 18 => (-0.1, 0.1),
-                21.. => (0.0, 4.0),
+                21..40 => (0.0, 4.0),
                 _ => (-1.0, 1.0),
             };
             for r in &self.rows {

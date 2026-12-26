@@ -1648,6 +1648,7 @@ fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
             let act = if next(seed) < 0.5 { Act::Brake(secs) } else { Act::Spin(secs) };
             layer(0, Move::Act((p.bars - 1.0).max(0.0), act))
         }
+        r if r < 0.97 => Some(compose::sample_live(p, side, seed)),
         _ => lyric_layer(m, p, seed),
     }
 }
