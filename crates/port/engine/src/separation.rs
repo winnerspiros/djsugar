@@ -902,6 +902,15 @@ fn gcd(a: u32, b: u32) -> u32 {
 /// `from` is separated first, and the original plays wherever the stems aren't there yet. Waits for m8w while
 /// its parts aren't on hand. Does nothing if the audio has stems already. Stops when `keep_going` turns false.
 pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) -> Result<(), String> {
+    separate_with(audio, from, None, keep_going)
+}
+
+/// As [`separate_fast`], for the song on `deck`: the song Flow mixes into next is waited on as the DJ view's is.
+pub fn separate_deck(deck: usize, audio: &Audio, from: usize, keep_going: impl Fn() -> bool) -> Result<(), String> {
+    separate_with(audio, from, Some(deck), keep_going)
+}
+
+fn separate_with(audio: &Audio, from: usize, deck: Option<usize>, keep_going: impl Fn() -> bool) -> Result<(), String> {
     if audio.stems().is_some() || audio.is_empty() {
         return Ok(());
     }
@@ -914,8 +923,9 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
     let keep_going = || {
         // The NPU refuses work while the app is in the background: the pieces wait for it to come back.
         crate::background::pause_while_away("stems");
-        // In the DJ view the owner waits on them: no rests, and the turn is kept but for a song's beats.
-        let urgent = !crate::background::player();
+        // In the DJ view the owner waits on them: no rests, and the turn is kept but for a song's beats. So does
+        // the song Flow mixes into next: paced as work nobody waits for, held at heat 3, its mixes went in without.
+        let urgent = !crate::background::player() || deck.is_some_and(crate::background::mixes_into);
         // Hot, with a mix coming: the turn goes to the next song's beats until the mix has them or starts.
         if crate::background::yield_to_mix() {
             crate::note("stems stand aside: a mix within a minute at heat level 3");

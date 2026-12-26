@@ -433,6 +433,11 @@ pub fn set_mix_next(deck: Option<usize>) {
     MIX_NEXT.store(deck.map_or(0, |d| 1u8 << d.min(7)), Ordering::Relaxed);
 }
 
+/// Whether `deck` holds the song Flow mixes into next.
+pub fn mixes_into(deck: usize) -> bool {
+    mix_next(deck)
+}
+
 fn mix_next(deck: usize) -> bool {
     deck < 8
         && (MIX_NEXT.load(Ordering::Relaxed) & (1 << deck) != 0

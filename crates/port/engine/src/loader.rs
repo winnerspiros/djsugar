@@ -489,7 +489,7 @@ fn separate_on_load(
         if !latest() {
             return;
         }
-        if let Err(e) = separation::separate_fast(&audio, from, latest) {
+        if let Err(e) = separation::separate_deck(deck, &audio, from, latest) {
             crate::note(&format!("no stems on load: {e}"));
         }
         // Kept for the next load, unless the DJ keeps none; a song that left stops the writing.
