@@ -133,8 +133,9 @@ use djsugar_control::ControlRegistry;
 pub use beats::{BeatGrid, GridMarker};
 pub use controls::{
     deck_group, default_orientation, effect_group, effect_unit_group, eq_group, pad_fx_unit, quick_effect_group,
-    size_name, stem_group, BEATJUMP_SIZES, BEATLOOP_SIZES, BEAT_FX_UNIT, DEFAULT_AUTO_GAIN_TARGET, EFFECTS_PER_UNIT,
-    KEYBOARD_SEMITONES, MIC_FX_UNIT, NUM_DECKS, NUM_EFFECT_UNITS, NUM_HOTCUES, SHORTEST_LOOP_BEATS, XFADER_CUT_IN,
+    size_name, stem_fx_group, stem_group, BEATJUMP_SIZES, BEATLOOP_SIZES, BEAT_FX_UNIT, DEFAULT_AUTO_GAIN_TARGET,
+    EFFECTS_PER_UNIT, KEYBOARD_SEMITONES, MIC_FX_UNIT, NUM_DECKS, NUM_EFFECT_UNITS, NUM_HOTCUES, ODD_SIZES,
+    SHORTEST_LOOP_BEATS, XFADER_CUT_IN,
 };
 pub use effects::{
     beats_value, color_fx_name, effect_name, parameter_defaults, parameter_names, plugin_index, InstrumentView,

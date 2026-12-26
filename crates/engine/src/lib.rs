@@ -65,6 +65,8 @@ pub enum Command {
     SoftStart(usize, f32),
     /// Jumps this many beats, back when below 0.
     BeatJump(usize, f64),
+    /// A change to the loop the deck has, as a hand on its loop buttons makes it.
+    LoopEdit(usize, LoopEdit),
     /// A loop roll of this many beats while held; `None` lets go.
     LoopRoll(usize, Option<f64>),
     /// Stores hot cue n (from 0) where the deck is, or (`false`) jumps to it.
@@ -79,9 +81,13 @@ pub enum Command {
     Stem(usize, usize, bool),
     /// A stem's level, 0 to 1 (up to 2 for +6 dB); the engine glides to it over a block.
     StemLevel(usize, usize, f32),
+    /// A stem sent into the deck's stem effect or taken out of it.
+    StemFx(usize, usize, bool),
     Key(usize, f32),
     Gain(usize, f32),
     Volume(usize, f32),
+    /// The channel faders' curve, 0 linear to 1 a sharp cut-in.
+    FaderCurve(f32),
     Eq(usize, [f32; 3]),
     Kill(usize, [bool; 3]),
     Filter(usize, f32),
@@ -98,6 +104,17 @@ pub enum Command {
     Station(station::Set),
     /// A change to a deck's effect unit; only the full engine has them.
     Fx(usize, FxSet),
+}
+
+/// A live change to a deck's loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoopEdit {
+    Halve,
+    Double,
+    /// The loop moved this many beats, back when below 0.
+    Move(f64),
+    /// The last loop on again, jumping back into it.
+    Reloop,
 }
 
 /// One change to an effect unit: three slots in series, then the unit's dry/wet mix.

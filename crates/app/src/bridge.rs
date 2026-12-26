@@ -9,7 +9,7 @@ use djsugar_control::ControlRegistry;
 use djsugar_engine::{AudioEngine, AudioSetup, SampleSource, deck_group, eq_group, quick_effect_group, scan};
 use djsugar_engine::{effect_group, effect_unit_group, ramp};
 use sugar_engine::station::{Release, Scene, Set};
-use sugar_engine::{Command, DECKS, DeckState, FxSet, Telemetry};
+use sugar_engine::{Command, DECKS, DeckState, FxSet, LoopEdit, Telemetry};
 
 /// Sampler slots the pads cycle through.
 /// The sampler slots the decks' pads and loose sounds take turns on; the pad studio has the rest.
@@ -848,6 +848,16 @@ impl Bridge {
             }
             Command::SoftStart(d, secs) => self.deck(d, "softstart", ramp::softstart_factor(f64::from(secs))),
             Command::BeatJump(d, beats) => self.deck(d, "beatjump", beats),
+            Command::LoopEdit(d, LoopEdit::Move(beats)) => self.deck(d, "loop_move", beats),
+            Command::LoopEdit(d, edit) => {
+                let key = match edit {
+                    LoopEdit::Halve => "loop_halve",
+                    LoopEdit::Double => "loop_double",
+                    _ => "reloop_toggle",
+                };
+                self.deck(d, key, 1.0);
+                self.deck(d, key, 0.0);
+            }
             Command::LoopRoll(d, beats) => {
                 if let Some(b) = beats {
                     self.deck(d, "beatloop_size", b);
@@ -874,10 +884,14 @@ impl Bridge {
             Command::Stem(d, stem, on) => {
                 self.set(&djsugar_engine::stem_group(d, stem), "mute", f64::from(u8::from(!on)));
             }
+            Command::StemFx(d, stem, on) => {
+                self.set(&djsugar_engine::stem_fx_group(d, stem), "enabled", f64::from(u8::from(on)));
+            }
             Command::StemLevel(d, stem, v) => self.set(&djsugar_engine::stem_group(d, stem), "volume", f64::from(v)),
             Command::Key(d, st) => self.deck(d, "pitch", f64::from(st)),
             Command::Gain(d, g) => self.deck(d, "pregain", f64::from(g)),
             Command::Volume(d, v) => self.deck(d, "volume", f64::from(v)),
+            Command::FaderCurve(c) => self.set("[Mixer Profile]", "channelFaderCurve", f64::from(c)),
             Command::Eq(d, e) => {
                 let g = eq_group(d);
                 for (i, v) in e.into_iter().enumerate() {
@@ -1048,6 +1062,24 @@ mod tests {
         volume.set(0.25);
         assert_eq!(seen.get(&reg), 0.25);
         assert!(seen.on(&reg));
+    }
+
+    /// The controls Flow's live hands press are the engine's own.
+    #[test]
+    fn live_hands_reach_the_engine() {
+        let reg = ControlRegistry::new();
+        let _engine = djsugar_engine::engine::Engine::new(&reg, 48_000.0);
+        for (g, i) in [
+            (deck_group(0), "loop_halve"),
+            (deck_group(0), "loop_double"),
+            (deck_group(0), "reloop_toggle"),
+            (deck_group(0), "loop_move"),
+            (deck_group(1), "slip_enabled"),
+            (djsugar_engine::stem_fx_group(1, 3), "enabled"),
+            ("[Mixer Profile]".to_owned(), "channelFaderCurve"),
+        ] {
+            assert!(reg.get(&g, i).is_some(), "{g} {i}");
+        }
     }
 
     /// The XY pad's station changes reach the engine's own FX station, its scenes matched by name.

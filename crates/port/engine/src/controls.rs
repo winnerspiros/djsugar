@@ -512,6 +512,7 @@ impl DeckControls {
             .collect();
         let mut rolls: Vec<_> = BEATLOOP_SIZES
             .iter()
+            .chain(&ODD_SIZES)
             .map(|&size| {
                 let key = format!("beatlooproll_{}_activate", size_name(size));
                 (size, reg.push(g, &key), Edge::default())
@@ -578,6 +579,7 @@ impl DeckControls {
             sync_leader: reg.create(g, "sync_leader", 0.0, 0.0, 2.0, Behavior::Free),
             beatloop_lights: BEATLOOP_SIZES
                 .iter()
+                .chain(&ODD_SIZES)
                 .map(|&size| (size, reg.indicator(g, &format!("beatloop_{}_enabled", size_name(size)), 1.0)))
                 .collect(),
             pushes: deck_pushes(reg, g),
@@ -712,6 +714,9 @@ pub const BEATLOOP_SIZES: [f64; 18] = [
     0.00390625, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0,
     256.0, 512.0,
 ];
+/// Triplet and dotted loop, roll and jump sizes beside the powers of two: 1/12 to 3 beats.
+pub const ODD_SIZES: [f64; 10] =
+    [1.0 / 12.0, 1.0 / 6.0, 0.1875, 1.0 / 3.0, 0.375, 2.0 / 3.0, 0.75, 4.0 / 3.0, 1.5, 3.0];
 /// The shortest loop or roll size in beats, 1/256: a few milliseconds, a pitched buzz (held to 2 ms at most tempos).
 pub const SHORTEST_LOOP_BEATS: f64 = BEATLOOP_SIZES[0];
 /// The KEYBOARD pads, `keyboard_N_activate`: the hot cue played this many semitones
@@ -725,12 +730,16 @@ pub const BEATJUMP_SIZES: [f64; 15] =
 /// The intro and outro marks: `intro_start`, `intro_end`, `outro_start`, `outro_end`.
 pub const MARKS: [&str; 4] = ["intro_start", "intro_end", "outro_start", "outro_end"];
 
-/// Formats a beat count the way control names do: `0.5`, `1`, `16`.
+/// Formats a beat count the way control names do: `0.5`, `1`, `16`, and triplets as fractions, `1/3`, `4/3`.
 pub fn size_name(size: f64) -> String {
     if size.fract() == 0.0 {
         format!("{}", size as i64)
-    } else {
+    } else if (size * 256.0).fract() == 0.0 {
         format!("{size}")
+    } else {
+        let n = (size * 48.0).round() as i64;
+        let g = (1..=48).rev().find(|g| n % g == 0 && 48 % g == 0).unwrap_or(1);
+        format!("{}/{}", n / g, 48 / g)
     }
 }
 
@@ -862,7 +871,7 @@ pub(crate) fn deck_pushes(reg: &ControlRegistry, g: &str) -> Vec<Push> {
             v.push((format!("{m}_{k}"), Action::Mark(i, op)));
         }
     }
-    for size in BEATLOOP_SIZES {
+    for size in BEATLOOP_SIZES.into_iter().chain(ODD_SIZES) {
         // _activate here already turns off a loop of the same size, as _toggle does.
         for suffix in ["activate", "toggle"] {
             v.push((format!("beatloop_{}_{suffix}", size_name(size)), Action::BeatLoop(size)));
@@ -873,7 +882,7 @@ pub(crate) fn deck_pushes(reg: &ControlRegistry, g: &str) -> Vec<Push> {
     for (n, semitones) in KEYBOARD_SEMITONES.iter().enumerate() {
         v.push((format!("keyboard_{}_activate", n + 1), Action::Keyboard(*semitones)));
     }
-    for size in BEATJUMP_SIZES {
+    for size in BEATJUMP_SIZES.into_iter().chain(ODD_SIZES) {
         v.push((format!("beatjump_{}_forward", size_name(size)), Action::BeatJump(size)));
         v.push((format!("beatjump_{}_backward", size_name(size)), Action::BeatJump(-size)));
         v.push((format!("loop_move_{}_forward", size_name(size)), Action::LoopMove(size)));
@@ -899,6 +908,9 @@ pub(crate) struct MasterControls {
     /// fully, as a share of the crossfader's travel (0.02 is 2%).
     pub(crate) xfader_cut_in: ControlHandle,
     pub(crate) xfader_reverse: ControlHandle,
+    /// `[Mixer Profile] channelFaderCurve`: the channel faders' curve, 0 linear up to 1 a sharp cut that opens fully
+    /// in the first 5% of travel, for cuts and transforms on the upfader.
+    pub(crate) fader_curve: ControlHandle,
     /// The mapping crossfader settings, as mappings set them: a curve's steepness and additive (0) or constant power (1).
     /// A change sets xFaderShape and xFaderCutIn to the nearest of ours.
     pub(crate) xfader_curve: ControlHandle,
@@ -1048,6 +1060,7 @@ pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
         xfader_shape: reg.create("[Mixer Profile]", "xFaderShape", 0.0, 0.0, 2.0, Behavior::Free),
         xfader_cut_in: reg.create("[Mixer Profile]", "xFaderCutIn", XFADER_CUT_IN, 0.001, 0.5, Behavior::Free),
         xfader_reverse: reg.toggle("[Mixer Profile]", "xFaderReverse"),
+        fader_curve: reg.create("[Mixer Profile]", "channelFaderCurve", 0.0, 0.0, 1.0, Behavior::Linear),
         xfader_curve: reg.create("[Mixer Profile]", "xFaderCurve", 3.0, 0.5, 1000.0, Behavior::Free),
         xfader_mode: reg.create("[Mixer Profile]", "xFaderMode", 1.0, 0.0, 1.0, Behavior::Free),
         blink: ["indicator_250ms", "indicator_500ms"].map(|k| reg.indicator("[App]", k, 1.0)),

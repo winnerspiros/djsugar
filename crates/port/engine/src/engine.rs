@@ -237,6 +237,12 @@ pub(crate) fn xfader_gains(x: f32, shape: u8, cut_in: f32) -> [f32; 2] {
     }
 }
 
+/// A channel fader at `v` (0 to 1) heard through the fader curve `curve` (0 linear, 1 full by 5% of travel).
+pub(crate) fn upfader(v: f32, curve: f32) -> f32 {
+    let cut = 1.0 - 0.95 * curve.clamp(0.0, 1.0);
+    (v.clamp(0.0, 1.0) / cut).min(1.0)
+}
+
 /// Tap tempo: taps in time give a tempo, averaged over the last few.
 #[derive(Default)]
 struct TapTempo {
@@ -4159,6 +4165,7 @@ impl Engine {
         let booth_gain = self.master.booth_gain.get() as f32;
         let head_split = self.master.head_split.get_bool();
         let tone = self.master.test_tone.get().round() as u8;
+        let fader_curve = self.master.fader_curve.get() as f32;
         // Deck and sampler outputs, only when the buffer has their channels:
         // otherwise none of the tap work below runs.
         let tap = (channels > MIX_CHANNELS).then(|| {
@@ -4264,7 +4271,7 @@ impl Engine {
             } else if d.c.mute.get_bool() {
                 0.0
             } else {
-                d.c.volume.get() as f32
+                upfader(d.c.volume.get() as f32, fader_curve)
             };
             // Play and stop act at once; scratching, jog and
             // search speeds ramp across the buffer.
@@ -8424,6 +8431,31 @@ mod tests {
         run(&mut engine, 0.3);
         assert!(!ctl("play").get_bool());
         ctl("cue_default").set_bool(false);
+    }
+
+    #[test]
+    fn triplet_and_dotted_sizes_have_pads() {
+        let (reg, _engine, _input) = setup();
+        let names: Vec<String> = crate::controls::ODD_SIZES.iter().map(|&s| crate::controls::size_name(s)).collect();
+        assert_eq!(names, ["1/12", "1/6", "0.1875", "1/3", "0.375", "2/3", "0.75", "4/3", "1.5", "3"]);
+        for n in &names {
+            for key in
+                [format!("beatlooproll_{n}_activate"), format!("beatloop_{n}_toggle"), format!("beatjump_{n}_forward")]
+            {
+                assert!(reg.get("[Channel1]", &key).is_some(), "{key}");
+            }
+        }
+        assert_eq!(crate::controls::size_name(0.0625), "0.0625");
+    }
+
+    #[test]
+    fn upfader_curves() {
+        for v in [0.0, 0.3, 1.0] {
+            assert_eq!(upfader(v, 0.0), v);
+        }
+        assert_eq!(upfader(0.06, 1.0), 1.0);
+        assert!(upfader(0.02, 1.0) < 1.0 && upfader(0.02, 1.0) > upfader(0.02, 0.5));
+        assert_eq!(upfader(0.0, 1.0), 0.0);
     }
 
     #[test]
