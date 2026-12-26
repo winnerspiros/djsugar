@@ -198,6 +198,20 @@ pub struct Edit {
     pub seam: f32,
 }
 
+/// Bars an edit keeps clear of the planned mix-out, so the plan's window and its lead-in are never touched.
+pub const MIX_CLEAR: f64 = 32.0;
+
+/// Seconds an edit makes the song play longer (less when negative) before its mix-out, as the plan's side
+/// would shift its clock; the mix-out stays the same place in the song.
+pub fn length_change(e: &Edit) -> f64 {
+    e.at - e.to
+}
+
+/// Whether Flow may perform on a song at all: a real, steady grid, not a placeholder.
+pub fn steady(a: &Aura) -> bool {
+    a.grid && a.confidence >= 0.6
+}
+
 /// The phrases' starts as whole bars on the grid, with their kinds; a phrase off the grid is left out, so every
 /// jump lands bar on bar.
 fn lines(a: &Aura, downs: &[f64]) -> Vec<(i64, PhraseKind)> {
@@ -238,7 +252,7 @@ pub fn edit(f: Family, a: &Aura, downs: &[f64], at: f64, out_at: Option<f64>) ->
         _ => None,
     }?;
     let secs = |b: i64| super::bar_time(downs, b as f64, a.bar);
-    let clear = out_at.unwrap_or(a.length).min(a.length) - 8.0 * a.bar;
+    let clear = out_at.map_or(a.length - 8.0 * a.bar, |o| o.min(a.length - 8.0 * a.bar) - MIX_CLEAR * a.bar);
     if to == x || secs(to) < a.first || secs(x) > clear || secs(to) > clear {
         return None;
     }
@@ -518,6 +532,10 @@ mod tests {
         let s = edit(Family::Skip, &a, &downs, 96.0, None).expect("past the second verse");
         assert_eq!((s.to, s.bars), (128.0, -16));
         assert!(edit(Family::Skip, &a, &downs, 96.0, Some(130.0)).is_none());
+        assert!(edit(Family::Repeat, &a, &downs, 96.0, Some(96.0 + 30.0 * 2.0)).is_none());
+        assert!(edit(Family::Repeat, &a, &downs, 96.0, Some(96.0 + 34.0 * 2.0)).is_some());
+        assert_eq!(length_change(&r), 32.0);
+        assert!(steady(&a) && !steady(&Aura { confidence: 0.0, ..a.clone() }));
         assert!(edit(Family::Skip, &a, &downs, 32.0, None).is_none());
         let e = edit(Family::Extend, &a, &downs, 24.0, None).expect("the intro once more");
         assert_eq!((e.to, e.bars), (8.0, 8));

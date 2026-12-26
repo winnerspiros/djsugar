@@ -2132,6 +2132,8 @@ pub struct State {
     flow_perform_wait: Option<crate::flow::perform::Wait>,
     /// The next song's load whose samples were asked for ahead, for a tease.
     flow_tease_asked: u64,
+    /// The load an in-song edit was played on: one a song.
+    flow_edited: u64,
     /// The stem the deck menu's capture cuts from.
     pub capture_stem: crate::flow::capture::Stem,
     flow: Option<crate::flow::Run>,
@@ -2514,6 +2516,7 @@ impl State {
             flow_perform_layer: None,
             flow_perform_wait: None,
             flow_tease_asked: 0,
+            flow_edited: 0,
             capture_stem: crate::flow::capture::Stem::Mix,
             flow: None,
             flow_last: None,
@@ -5395,9 +5398,11 @@ impl State {
     ) -> Option<Option<crate::flow::perform::Family>> {
         use crate::flow::perform::{self, Family};
         let l = self.decks[d].loaded.as_ref()?;
-        if self.decks[d].loop_range.is_some() || self.flow_perform_wait.is_some() {
+        if self.decks[d].loop_range.is_some() || self.flow_perform_wait.is_some() || !perform::steady(a) {
             return None;
         }
+        // One edit a song at most; stem and layer moves stay free.
+        let edited = self.flow_edited == self.decks[d].load_number;
         let next = self.decks[1 - d].loaded.as_ref();
         let fit = perform::lift_fit(l.key, next.and_then(|o| o.key));
         let downs = &self.decks[d].downs;
@@ -5406,7 +5411,7 @@ impl State {
             .filter(|f| *f != Family::Tease || next.is_some())
             .filter(|f| *f != Family::Riser || perform::riser_bars(a, downs, at).is_some())
             .filter_map(|f| {
-                let edit = if f.edits() { perform::edit(f, a, downs, at, out_at) } else { None };
+                let edit = if f.edits() && !edited { perform::edit(f, a, downs, at, out_at) } else { None };
                 let key = if f == Family::Lift { fit } else { 0.0 };
                 (edit.is_some() || perform::fits(f, a, at))
                     .then(|| (f, edit, perform::features(base, a, at, edit.map_or(0.0, |e| e.seam), 0.0, key)))
@@ -5452,9 +5457,18 @@ impl State {
     }
 
     /// Starts a drawn move: a backward edit's loop is set, and the runner takes it from here.
-    fn flow_perform_begin(&mut self, run: crate::flow::perform::Run) {
+    fn flow_perform_begin(&mut self, mut run: crate::flow::perform::Run) {
         let d = run.deck;
         let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+        // Counted from now: a move that waited on the critic would else read the wait as a seek and stop.
+        run.last = self.telemetry.decks[d].position / rate;
+        if let Some(e) = run.edit {
+            self.flow_edited = run.load;
+            let shift = crate::flow::perform::length_change(&e);
+            crate::log::note(&format!(
+                "flow: perform edit plays {shift:+.1}s more before the mix-out, which stays put"
+            ));
+        }
         if let Some(e) = run.edit.filter(|e| e.bars > 0 && run.family != crate::flow::perform::Family::Rewind) {
             self.send(Command::Loop(d, Some((e.to * rate, e.at * rate))));
         }
