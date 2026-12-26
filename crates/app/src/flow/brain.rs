@@ -704,7 +704,22 @@ fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
     if ctx.at.is_some() {
         return true;
     }
-    p.out_at + 1e-3 >= super::timing::earliest_out(a, ctx.known.played, p.bars) && lands(a, b, p)
+    p.out_at + 1e-3 >= super::timing::earliest_out(a, ctx.known.played, p.bars)
+        && (lands(a, b, p) || on_form(b, p, ctx))
+}
+
+/// Section starts of a song's form, in seconds; empty without one.
+fn form_lines(s: Option<&super::structure::Structure>) -> Vec<f64> {
+    s.map(|s| s.sections.iter().map(|x| s.seconds(x.from)).collect()).unwrap_or_default()
+}
+
+/// A blend or echo that starts on A's section line and enters B on its start, a section line or a 4-bar step.
+fn on_form(b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
+    let [sa, sb] = ctx.known.structure;
+    let near = |l: &[f64], t: f64| l.iter().any(|&x| (x - t).abs() < 0.05);
+    !p.kind.cut()
+        && near(&form_lines(sa), p.out_at)
+        && (p.in_at <= b.first + 0.05 || near(&form_lines(sb), p.in_at) || step_line(b, p.in_at, 4.0))
 }
 
 /// Whether a plan made earlier still holds on the songs as heard now (safe, musical, on their form), so new
@@ -730,7 +745,7 @@ pub fn together(a: &Aura, b: &Aura) -> bool {
 
 /// A song in an odd meter: played to its end, A's last bar echoed out and B cut in on its downbeat.
 fn odd(s: &Aura) -> bool {
-    s.meter % 2 == 1
+    matches!(s.meter, 7 | 9)
 }
 
 /// Where an odd-meter mix starts: A's last heard bar.
@@ -787,11 +802,14 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     if ctx.at.is_none() {
         let earliest = super::timing::earliest_out(a, ctx.known.played, p.bars);
         // A's first section or phrase line from there, as the form counts it; the grid's next line without one.
-        let form = a.phrases.iter().map(|x| x.start).chain(phrase_lines(a, earliest, a.length));
-        let line = form.filter(|&t| t >= earliest).reduce(f64::min);
-        let next = line.unwrap_or_else(|| super::timing::next_line(a, earliest));
-        let at = next.min((a.heard_end() - p.bars * a.bar).max(0.0));
-        p.out_at = p.out_at.max(at);
+        // Kept on a line that leaves room for the mix before A's heard end, the latest such line if none is late enough.
+        let room = (a.heard_end() - p.bars * a.bar).max(0.0);
+        let mut form: Vec<f64> = a.phrases.iter().map(|x| x.start).chain(phrase_lines(a, 0.0, a.length)).collect();
+        form.extend(form_lines(ctx.known.structure[0]));
+        let fits = || form.iter().copied().filter(|&t| t <= room + 1e-3);
+        let line = fits().filter(|&t| t >= earliest).reduce(f64::min).or_else(|| fits().reduce(f64::max));
+        let at = line.unwrap_or_else(|| super::timing::next_line(a, earliest).min(room));
+        p.out_at = p.out_at.max(at.min(room));
     }
     if !super::timing::in_ok(b, p.in_at) {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);
@@ -814,9 +832,12 @@ fn unheard(a: &Aura, b: &Aura) -> bool {
     !heard(a) || !heard(b)
 }
 
+/// Least grid fit to mix on the beat: hip-hop grids the engine fit at 0.56 play in time; a wrong grid fits under 0.5.
+const HEARD_FIT: f32 = 0.5;
+
 /// A song's beats are heard: a grid sure enough to mix on.
 fn heard(a: &Aura) -> bool {
-    a.grid && a.confidence >= 0.6
+    a.grid && a.confidence >= HEARD_FIT
 }
 
 /// Without a grid heard only a short fade, echo-out or cut, so nothing leans on a guessed beat.
@@ -978,10 +999,12 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     };
     if downbeat.is_none() {
         outs.extend(cues(ctx.known.structure[0], false).filter(|&t| t >= earliest).map(Some));
+        outs.extend(form_lines(ctx.known.structure[0]).into_iter().filter(|&t| t >= earliest).map(Some));
     }
     let mut ins = vec![None, Some(b.first)];
     let cap = b.length * super::timing::IN_MOST;
     ins.extend(cues(ctx.known.structure[1], true).filter(|&t| t < cap).map(Some));
+    ins.extend(form_lines(ctx.known.structure[1]).into_iter().filter(|&t| t < cap).map(Some));
     // The swap points both forms and lyrics agree on: phrase lines, no line cut, cue table and wordplay.
     let mut swaps = Vec::new();
     if let [Some(sa), Some(sb)] = ctx.known.structure {
