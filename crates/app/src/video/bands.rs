@@ -35,8 +35,11 @@ const RETRIES: u32 = 2;
 const UNLIT: u32 = 50;
 /// Videos whose bands are kept, across launches too.
 const KEEP: usize = 512;
-/// Samples of a line that may be lit and it still counts as a bar's: a logo or a caption over part of it.
-const SPECKS: usize = ACROSS / 16;
+/// Share of a line's samples, at the least, that must be black and flat for it to count as a bar's: the rest
+/// may be a logo, a channel's bug or a watermark over part of it, halo and all.
+const DENSE: f32 = 0.9;
+/// Samples of a line that may be lit or off the bar's flat black and it still counts as a bar's.
+const SPECKS: usize = ACROSS - (ACROSS as f32 * DENSE + 0.999) as usize;
 /// Lines of picture into a band, at least, that are its edge's noise and the codec's, not picture.
 const TOL: u32 = 4;
 /// Looks in a row with picture a little into a band before it is shown again; a big intrusion is at once.
@@ -343,19 +346,23 @@ impl Luma for Probed<'_> {
 #[cfg(any(target_os = "android", test))]
 const UNREAD: u8 = 200;
 
-/// Whether a line is a bar's: all but a few of its samples black and those flat.
+/// Whether a line is a bar's: at least `DENSE` of its samples black and, among themselves, flat. The rest are
+/// left out whatever they are, so a logo's bright core and the dim halo round it (or a half-clear watermark)
+/// break no bar; a dark scene's line seldom has so many samples so alike.
 fn barred(p: &impl Luma, n: usize, across: bool, black: u8) -> bool {
-    let blackish = black.saturating_add(DARK);
-    let (mut hi, mut lo, mut lit) = (0u8, u8::MAX, 0usize);
-    for i in 0..ACROSS {
-        let v = p.along(n, across, i);
-        if v > blackish {
-            lit += 1;
-        } else {
-            (hi, lo) = (hi.max(v), lo.min(v));
-        }
+    let mut v = [0u8; ACROSS];
+    for (i, s) in v.iter_mut().enumerate() {
+        *s = p.along(n, across, i);
     }
-    lit <= SPECKS && hi.saturating_sub(lo) <= FLAT
+    flat_black(&mut v, black)
+}
+
+/// Whether the darkest `ACROSS - SPECKS` of a line's samples are all black and within `FLAT` of each other.
+fn flat_black(v: &mut [u8; ACROSS], black: u8) -> bool {
+    v.sort_unstable();
+    let core = &v[..ACROSS - SPECKS];
+    let (lo, hi) = (core[0], core[core.len() - 1]);
+    hi <= black.saturating_add(DARK) && hi - lo <= FLAT
 }
 
 /// Brightest and darkest of a line's samples, their mean, and how many are above black.
@@ -969,6 +976,57 @@ mod tests {
             if (10..40).contains(&x) && (300..320).contains(&y) { 230 } else { pillar(t, x, y) }
         };
         let l = run(&mut t, 80, logo);
+        let b = t.decision().expect("decided");
+        assert!(near(b.left, 58) && b.left == b.right, "{b:?}");
+        assert!(near(l.width, W - 116), "{l:?}");
+    }
+
+    #[test]
+    fn a_line_with_a_logo_and_its_halo_over_a_tenth_is_still_a_bar() {
+        let mut v = [17u8; ACROSS];
+        v[5] = 235;
+        v[6] = 40;
+        v[7] = 33;
+        assert!(flat_black(&mut v.clone(), 16), "a tenth lit or dim is left out");
+        v[8] = 200;
+        assert!(!flat_black(&mut v.clone(), 16), "more than a tenth is picture");
+        let mut grey = [16u8; ACROSS];
+        for (i, g) in grey.iter_mut().enumerate() {
+            *g = 16 + (i as u8 % 4) * 6;
+        }
+        assert!(!flat_black(&mut grey, 16), "a dark gradient is no bar");
+        assert!(!flat_black(&mut [60u8; ACROSS], 16), "flat grey is no bar");
+    }
+
+    /// The phone log's 9MM: bars at the top and foot (33 of 360) and at the sides, a channel's logo with a dim
+    /// halo in the right bar on every frame.
+    fn boxed_with_logo(t: u32, x: u32, y: u32) -> u8 {
+        match (x, y) {
+            (596..620, 304..328) => 235,
+            (592..624, 300..332) => 40,
+            (x, y) if !(58..W - 58).contains(&x) || !(33..H - 33).contains(&y) => 16 + noise(t, x, y),
+            _ => picture(t, x, y),
+        }
+    }
+
+    #[test]
+    fn a_logo_in_a_side_bar_leaves_all_four_bars_cut() {
+        let mut t = trim();
+        let l = run(&mut t, 80, boxed_with_logo);
+        let b = t.decision().expect("decided");
+        assert!(near(b.left, 58) && near(b.right, 58), "{b:?}");
+        assert!(near(b.top, 33) && near(b.foot, 33), "{b:?}");
+        assert!(near(l.width, W - 116) && near(l.height, H - 66), "{l:?}");
+    }
+
+    #[test]
+    fn a_half_clear_watermark_in_a_side_bar_leaves_it_cut() {
+        let mut t = trim();
+        let mark = |t: u32, x: u32, y: u32| match (x, y) {
+            (8..50, 22..52) => 16 + 18 + (x % 3) as u8 * 9,
+            _ => pillar(t, x, y),
+        };
+        let l = run(&mut t, 80, mark);
         let b = t.decision().expect("decided");
         assert!(near(b.left, 58) && b.left == b.right, "{b:?}");
         assert!(near(l.width, W - 116), "{l:?}");
