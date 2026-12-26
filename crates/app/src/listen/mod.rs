@@ -369,6 +369,8 @@ pub enum MenuLine {
     NewList,
     /// Off the playlist shown, by place among them.
     Unlist(usize),
+    /// A fix for the song: 0 wrong lyrics, 1 retime, 2 earlier, 3 later, 4 wrong song.
+    Fix(u8),
 }
 
 /// A row of Next up that can be moved: a song asked for next (its place in [`Player::up_next`]), one of the
@@ -1015,6 +1017,17 @@ pub fn menu_lines(s: &State, m: &SongMenu) -> Vec<(MenuLine, Mark, String)> {
         {
             v.push((MenuLine::Unlist(n), Mark::Close, format!("Remove from {}", l.0)));
         }
+    }
+    if let Target::ListenSong(i) | Target::ListenPick(i) = m.what
+        && let Some(crate::library::Source::File(f)) = s.entries.get(i as usize).map(|e| &e.source)
+    {
+        if f.parent().is_some_and(|d| d.ends_with("youtube_cache")) {
+            v.push((MenuLine::Fix(4), Mark::Close, "Wrong song".into()));
+        }
+        v.push((MenuLine::Fix(0), Mark::Note, "Wrong lyrics".into()));
+        v.push((MenuLine::Fix(1), Mark::Clock, "Retime lyrics".into()));
+        v.push((MenuLine::Fix(2), Mark::Clock, "Lyrics 0.25 s earlier".into()));
+        v.push((MenuLine::Fix(3), Mark::Clock, "Lyrics 0.25 s later".into()));
     }
     v
 }

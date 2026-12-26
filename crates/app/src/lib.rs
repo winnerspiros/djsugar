@@ -42,6 +42,7 @@ mod skips;
 mod small_cache;
 mod sounds;
 mod spotify;
+mod stamp;
 mod state;
 mod store;
 /// Where saved state lives, set before the app starts.

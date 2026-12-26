@@ -517,6 +517,8 @@ struct Found {
     exact: bool,
     /// What YouTube Music calls the song a video is of.
     song: Option<(String, String)>,
+    /// Who gave the words and what they were asked by, for the file's stamp: `lrclib:artist - title`.
+    from: String,
 }
 
 /// How long the services are waited for, at each round of asking: one that hangs is left behind.
@@ -723,6 +725,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     {
         crate::log::note(&format!("lyrics from the video's own captions in {} ms", began.elapsed().as_millis()));
         found.text = Some(format!("{CAPTIONS}\n{CHECKED}\n{text}"));
+        found.from = format!("youtube:{}", video.unwrap_or_default());
         return found;
     }
     let first = names.first().cloned();
@@ -740,6 +743,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     if timed(tidal.as_deref()) {
         crate::log::note(&format!("lyrics timed from tidal in {} ms", began.elapsed().as_millis()));
         found.text = tidal;
+        found.from = first.as_ref().map(|(a, t)| format!("tidal:{a} - {t}")).unwrap_or_default();
         return found;
     }
     let mut twin = names.first().and_then(twin);
@@ -775,6 +779,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
                 "lyrics {how} from {who} as \"{a}\" \"{t}\" after {asked} asks, {took} ms{doubt}"
             ));
             found.text = Some(text.clone());
+            found.from = format!("{who}:{a} - {t}");
             return found;
         }
         plain = plain.or_else(|| got.iter().find(|g| !doubted(g)).map(|g| (g.1.to_owned(), g.2.clone())));
@@ -787,6 +792,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             let how = if exact { "by ISRC" } else { "by name, unsure" };
             crate::log::note(&format!("lyrics timed from spotify as \"{a}\" \"{t}\", {how}"));
             (found.text, found.exact, found.unsure) = (got, exact, !exact);
+            found.from = format!("spotify:{a} - {t}");
             return found;
         }
         plain = plain.or(got.map(|t| ("spotify".to_owned(), t)));
@@ -797,6 +803,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         if timed(got.as_deref()) {
             crate::log::note(&format!("lyrics timed from instagram as \"{a}\" \"{t}\""));
             found.text = got;
+            found.from = format!("instagram:{a} - {t}");
             return found;
         }
     }
@@ -804,6 +811,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     if timed(under.as_deref()) {
         crate::log::note("lyrics timed from what is written under an upload of the song, or in its captions");
         found.text = under;
+        found.from = format!("youtube:{}", video.unwrap_or_default());
         return found;
     }
     if plain.is_none() {
@@ -819,6 +827,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     let what = plain.as_ref().map_or_else(|| "nothing".to_owned(), |(who, _)| format!("plain words only, from {who}"));
     let took = began.elapsed().as_millis();
     crate::log::note(&format!("lyrics for \"{artist}\" \"{title}\": {what} after {asked} asks, {took} ms"));
+    found.from = plain.as_ref().map(|p| format!("{}:{artist} - {title}", p.0)).unwrap_or_default();
     found.text = plain.map(|p| p.1);
     found
 }
@@ -926,7 +935,8 @@ pub fn find_named(
             (false, true) => format!("{EXACT}\n"),
             _ => String::new(),
         };
-        write_whole(&lrc, &format!("{mark}{}\n{text}", song_stamp(artist, title, seconds)));
+        let from = format!("{FROM_TAG}{}]", found.from.replace([']', '\n'], " "));
+        write_whole(&lrc, &format!("{mark}{}\n{from}\n{text}", song_stamp(artist, title, seconds)));
         return (Lyrics::parse(text), found.song);
     }
     // Untimed words kept from before that read as no song (a video's credits) are not shown, nor kept.
@@ -1046,6 +1056,8 @@ const ALIGNER: &str = "[re:DJ Sugar aligner qwen3-forced v1]";
 const ALIGNER_TAG: &str = "[re:DJ Sugar aligner ";
 /// What the song was matched as when its lyrics were found: `[re:DJ Sugar song <seconds>|<artist>|<title>]`.
 const SONG_TAG: &str = "[re:DJ Sugar song ";
+/// Where the words came from: `[re:DJ Sugar from <provider>:<what it was asked by or its ID>]`.
+const FROM_TAG: &str = "[re:DJ Sugar from ";
 /// Lyrics the DJ fixed by hand: nothing found or heard later writes over them.
 const EDITED: &str = "[re:DJ Sugar edited]";
 

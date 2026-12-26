@@ -2175,6 +2175,7 @@ impl Hub {
                 };
                 match fetched {
                     Ok(file) => {
+                        crate::stamp::keep(&file, &crate::stamp::Stamp::of(sv.name(), &h, &file));
                         crate::log::note(&got_ahead_line(&h.id, &file, place, began.elapsed().as_millis()));
                         if !has_picture(&file)
                             && let Some(bytes) = picture.join().ok().flatten()
@@ -2245,6 +2246,49 @@ impl Hub {
     /// Where a track got for a list goes instead of a deck: Automix's list, or the Sidelist.
     pub const TO_MIX: usize = 100;
     pub const TO_SIDE: usize = 101;
+
+    /// Matches the saved song at `file` again: in the background, replacing it only by a sure, other match, or
+    /// by any other good one when the DJ said it is `forced` wrong; that one then goes to `deck`.
+    pub fn rematch(&self, file: &std::path::Path, wanted: Hit, forced: bool, deck: usize) {
+        let (c, tx, dir, file) = (self.clients.clone(), self.tx.clone(), self.cache.clone(), file.to_path_buf());
+        if !self.ask_net {
+            return;
+        }
+        std::thread::spawn(move || {
+            let had = crate::stamp::read(&file);
+            let tidal = file.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("tidal"));
+            let named = had.as_ref().and_then(|h| Service::ALL.into_iter().find(|s| s.name() == h.provider));
+            let sv = named.unwrap_or(if tidal { Service::Tidal } else { Service::YouTube });
+            let had_id = had.as_ref().map(|h| h.id.clone()).unwrap_or_default();
+            let q = format!("{} {}", wanted.artist, wanted.title);
+            let found = c.search(sv, q.trim(), None, false).map(|p| p.hits).unwrap_or_default();
+            let Some(hit) = crate::stamp::better(&found, &wanted, &had_id, forced).cloned() else {
+                crate::log::note(&format!("{}: match checked again on {}, kept", file.display(), sv.name()));
+                if let Some(h) = had.filter(|_| !forced) {
+                    crate::stamp::keep(&file, &crate::stamp::Stamp { matcher: crate::stamp::MATCHER, ..h });
+                }
+                return;
+            };
+            match c.fetch(sv, &hit, &dir, &|_, _| true) {
+                Ok(new) => {
+                    let put = crate::stamp::replace(&file, &new);
+                    crate::stamp::keep(&put, &crate::stamp::Stamp::of(sv.name(), &hit, &put));
+                    crate::log::note(&format!(
+                        "{}: matched again as {} {}, replaced",
+                        file.display(),
+                        sv.name(),
+                        hit.id
+                    ));
+                    if forced {
+                        let _ = tx.send(Reply::Ready(hit.id, put, deck, sv));
+                    }
+                }
+                Err(e) => {
+                    crate::log::note(&format!("{}: a better match {} would not come: {e}", file.display(), hit.id))
+                }
+            }
+        });
+    }
 
     pub fn fetch_hit(&mut self, h: &Hit, sv: Service, deck: usize) {
         if self.fetching.iter().any(|(id, ..)| *id == h.id) {
@@ -2323,6 +2367,9 @@ impl Hub {
             // A deck reading a try that stops short waits on the song as a whole: another try may bring it.
             let song = sugar_net::growing::fetching(&dir, &id);
             let r = fetch_watched(&c, sv, &wanted, &dir, &stop, &tx, &id, began);
+            if let Ok(p) = &r {
+                crate::stamp::keep(p, &crate::stamp::Stamp::of(sv.name(), &wanted, p));
+            }
             song.0.ended(r.as_ref().ok().cloned());
             fetched.store(true, std::sync::atomic::Ordering::Release);
             let early = early.is_some_and(|e| e.join().unwrap_or(false));

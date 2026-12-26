@@ -2524,6 +2524,39 @@ impl State {
         }
     }
 
+    /// The song menus' fixes for the library's song `i`: 0 wrong lyrics, 1 retime, 2 earlier, 3 later, 4 wrong song.
+    pub(crate) fn fix_song(&mut self, i: usize, n: u8) {
+        let Some(e) = self.entries.get(i).cloned() else { return };
+        let Source::File(p) = e.source.clone() else { return };
+        if n == 4 {
+            if !p.parent().is_some_and(|d| d.ends_with("youtube_cache")) {
+                return;
+            }
+            let d = self.listen_deck();
+            self.hub.rematch(&p, Self::hit_of(&e, &p), true, d);
+            self.toast = Some((format!("Matching \"{}\" again", e.title), crate::clock::now()));
+            return;
+        }
+        match n {
+            0 => crate::lyrics::refuse(&p),
+            1 => crate::lyrics::retime(&p),
+            _ => crate::lyrics::nudge(&p, if n == 2 { -0.25 } else { 0.25 }),
+        }
+        self.relook_lyrics(&p);
+    }
+
+    /// What the saved song at `p` is to be matched as: its stamp's name and length, else the library's.
+    fn hit_of(e: &Entry, p: &std::path::Path) -> sugar_net::Hit {
+        let s = crate::stamp::read(p).unwrap_or_default();
+        let or = |a: String, b: &str| if a.is_empty() { b.to_owned() } else { a };
+        sugar_net::Hit {
+            title: or(s.title, &e.title),
+            artist: or(s.artist, &e.artist),
+            seconds: s.seconds,
+            ..Default::default()
+        }
+    }
+
     /// With Save songs to device off, a streamed song's file is deleted once another takes deck `d`, unless the
     /// other deck has it too.
     fn let_go_streamed(&self, d: usize, was: Option<Loaded>) {
@@ -2535,6 +2568,25 @@ impl State {
         if streamed && !self.settings.on(crate::settings::Opt::SaveSongs) && !on(0) && !on(1) {
             crate::log::note(&format!("{}: not saved to the device, deleted after play", p.display()));
             let _ = std::fs::remove_file(&p);
+        }
+        // Songs got ahead and never played go too, once they have waited two hours.
+        if !self.settings.on(crate::settings::Opt::SaveSongs)
+            && let Some(dir) = p.parent().filter(|dir| dir.ends_with("youtube_cache"))
+        {
+            let held: Vec<std::path::PathBuf> = (0..self.decks.len())
+                .filter_map(|n| match &self.decks[n].loaded.as_ref()?.entry.source {
+                    Source::File(q) => Some(q.to_path_buf()),
+                    Source::Sample(_) => None,
+                })
+                .collect();
+            let dir = dir.to_path_buf();
+            std::thread::spawn(move || {
+                for f in crate::stamp::unplayed(&dir, std::time::Duration::from_secs(2 * 3600), &held) {
+                    crate::log::note(&format!("{}: got ahead, never played, not saved: deleted", f.display()));
+                    let _ = std::fs::remove_file(&f);
+                    let _ = std::fs::remove_file(f.with_extension("song"));
+                }
+            });
         }
     }
 
@@ -6370,6 +6422,10 @@ impl State {
         // Marked here, in the order asked, so a load that ends late can't take the deck's turn from a newer one.
         if let Source::File(p) = &self.entries[index].source {
             crate::lyrics::want(deck, p);
+            // A song saved by an older matcher is checked again in the background.
+            if p.parent().is_some_and(|d| d.ends_with("youtube_cache")) && crate::stamp::stale(p) {
+                self.hub.rematch(p, Self::hit_of(&self.entries[index], p), false, deck);
+            }
             if self.settings.on(crate::settings::Opt::LyricsOnline) {
                 crate::mix::learn(p, self.hub.tracklist_asker());
             }
@@ -8916,24 +8972,13 @@ impl State {
                 }
             }
             Target::MenuLyrics(n) => {
-                if let Some(i) = self.track_menu.take()
-                    && let Source::File(p) = self.entries[i as usize].source.clone()
-                {
-                    match n {
-                        0 => crate::lyrics::refuse(&p),
-                        1 => crate::lyrics::retime(&p),
-                        _ => crate::lyrics::nudge(&p, if n == 2 { -0.25 } else { 0.25 }),
-                    }
-                    self.relook_lyrics(&p);
+                if let Some(i) = self.track_menu.take() {
+                    self.fix_song(i as usize, n);
                 }
             }
             Target::MenuWrongSong => {
-                if let Some(i) = self.track_menu.take()
-                    && let Source::File(p) = self.entries[i as usize].source.clone()
-                {
-                    let entry = self.entries[i as usize].clone();
-                    let d = self.listen_deck();
-                    self.refetch_wrong(d, &p, &entry, "marked wrong by the DJ");
+                if let Some(i) = self.track_menu.take() {
+                    self.fix_song(i as usize, 4);
                 }
             }
             Target::MenuAnalyze => {
@@ -12537,6 +12582,11 @@ impl State {
                 }
             }
             MenuLine::Queue => self.listen_enqueue(m.what),
+            MenuLine::Fix(n) => {
+                if let Target::ListenSong(i) | Target::ListenPick(i) = m.what {
+                    self.fix_song(i as usize, n);
+                }
+            }
             MenuLine::Like => {
                 if let Some(key) = song {
                     self.keep_net_song(&key.0, m.what);
