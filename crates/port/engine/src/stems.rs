@@ -1,5 +1,5 @@
 //! Stems: a track split into up to four parts (drums, bass, other and vocals) that play together with their own volume and mute. Stems come from Native Instruments STEM files (`.stem.mp4` / `.stem.m4a`): an
-//! MP4 with the full mix as its first audio stream, the four stems as the next four, and a JSON manifest at `moov/udta/stem` naming and colouring them. Or they come from separating an ordinary file, which leaves four FLAC files in the cache. The full mix stays the track's [`Audio`](crate::track::Audio), for the waveform and analysis; a deck with stems plays their sum instead.
+//! MP4 with the full mix as its first audio stream, the four stems as the next four, and a JSON manifest at `moov/udta/stem` naming and colouring them. Or they come from separating an ordinary file, which leaves four Opus files in the cache (FLAC in older caches, or when kept lossless). The full mix stays the track's [`Audio`](crate::track::Audio), for the waveform and analysis; a deck with stems plays their sum instead.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -266,14 +266,14 @@ impl Stems {
 
     /// Frame `i`'s kept stems (see [`Stems::stride`]), if they are there.
     #[inline]
-    fn frame_at(&self, i: usize) -> Option<&[[i16; 2]]> {
+    pub(crate) fn frame_at(&self, i: usize) -> Option<&[[i16; 2]]> {
         let at = i % CHUNK * self.stride;
         self.chunks.get(i / CHUNK).and_then(OnceLock::get).and_then(|c| c.get(at..at + self.stride))
     }
 
     /// Stem `k` of `f`, one of these stems' frames, at full scale; the rest is `original` less the stems kept.
     #[inline]
-    fn stem(&self, f: &[[i16; 2]], k: usize, original: [f32; 2]) -> [f32; 2] {
+    pub(crate) fn stem(&self, f: &[[i16; 2]], k: usize, original: [f32; 2]) -> [f32; 2] {
         const ONE: f32 = 1.0 / 32_768.0;
         let at = |x: &[i16; 2]| [f32::from(x[0]) * ONE, f32::from(x[1]) * ONE];
         match self.rest {
@@ -418,6 +418,10 @@ struct Input {
     queue: VecDeque<[i16; 2]>,
     done: bool,
     buf: Vec<f32>,
+    /// For a stem kept as Opus: the samples still to drop at the start, and the way back to the track's rate.
+    skip: usize,
+    back: Option<Box<[crate::separation::StreamResampler; 2]>>,
+    up: [Vec<f32>; 2],
 }
 
 impl Input {
@@ -443,15 +447,34 @@ impl Input {
             unreachable!("filtered above");
         };
         let decoder = crate::decode::make_decoder(&params).map_err(err)?;
+        let mut rate = params.sample_rate.unwrap_or(0);
+        let mut frames = track.num_frames;
+        let (mut skip, mut back) = (0, None);
+        // Our own Opus stems: the pre-skip dropped and the sound brought back to the rate it was made at.
+        let own = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("opus"));
+        if let Some((pre_skip, made_at)) = own.then(|| opus_head(path)).flatten() {
+            skip = pre_skip;
+            if made_at > 0 && made_at != 48_000 {
+                let to = |n: u64| n * u64::from(made_at) / 48_000;
+                frames = frames.map(to);
+                back = Some(Box::new([(); 2].map(|_| crate::separation::StreamResampler::new(48_000, made_at))));
+                rate = made_at;
+            } else {
+                rate = 48_000;
+            }
+        }
         Ok(Input {
             track_id: track.id,
-            rate: params.sample_rate.unwrap_or(0),
-            frames: track.num_frames,
+            rate,
+            frames,
             format,
             decoder,
             queue: VecDeque::new(),
             done: false,
             buf: Vec::new(),
+            skip,
+            back,
+            up: [Vec::new(), Vec::new()],
         })
     }
 
@@ -461,11 +484,11 @@ impl Input {
             let packet = match self.format.next_packet() {
                 Ok(Some(p)) => p,
                 Ok(None) => {
-                    self.done = true;
+                    self.end();
                     return Ok(());
                 }
                 Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    self.done = true;
+                    self.end();
                     return Ok(());
                 }
                 Err(e) => return Err(e.to_string()),
@@ -484,12 +507,40 @@ impl Input {
             }
             let channels = spec.channels().count().max(1);
             decoded.copy_to_vec_interleaved(&mut self.buf);
-            for f in self.buf.chunks_exact(channels) {
-                let r = if channels > 1 { f[1] } else { f[0] };
-                self.queue.push_back([to_i16(f[0]), to_i16(r)]);
-            }
+            let dropped = self.skip.min(self.buf.len() / channels);
+            self.skip -= dropped;
+            let frames = self.buf[dropped * channels..].chunks_exact(channels);
+            let Some(back) = &mut self.back else {
+                for f in frames {
+                    let r = if channels > 1 { f[1] } else { f[0] };
+                    self.queue.push_back([to_i16(f[0]), to_i16(r)]);
+                }
+                return Ok(());
+            };
+            let [l, r]: [Vec<f32>; 2] = [0, 1].map(|c| frames.clone().map(|f| f[c.min(f.len() - 1)]).collect());
+            back[0].push(&l, &mut self.up[0]);
+            back[1].push(&r, &mut self.up[1]);
+            self.drain_up();
             return Ok(());
         }
+    }
+
+    /// The end of the stream: what the resampler still holds goes to the queue.
+    fn end(&mut self) {
+        if let Some(back) = &mut self.back {
+            back[0].finish(&mut self.up[0]);
+            back[1].finish(&mut self.up[1]);
+            self.drain_up();
+        }
+        self.done = true;
+    }
+
+    fn drain_up(&mut self) {
+        let n = self.up[0].len().min(self.up[1].len());
+        for i in 0..n {
+            self.queue.push_back([to_i16(self.up[0][i]), to_i16(self.up[1][i])]);
+        }
+        self.up.iter_mut().for_each(|u| drop(u.drain(..n)));
     }
 }
 
@@ -518,9 +569,127 @@ pub fn is_ni_stem(path: &Path) -> bool {
     name.ends_with(".stem.mp4") || name.ends_with(".stem.m4a")
 }
 
-/// The four files a separation into `dir` leaves.
+/// The files of each stem, in [`default_info`]'s order.
+const STEM_FILES: [&str; MAX_STEMS] = ["drums", "bass", "other", "vocals"];
+
+/// The four files a separation into `dir` leaves: Opus, or FLAC from older caches and lossless keeping.
 fn separated_files(dir: &Path) -> Vec<PathBuf> {
-    ["drums", "bass", "other", "vocals"].iter().map(|s| dir.join(format!("{s}.flac"))).collect()
+    STEM_FILES
+        .iter()
+        .map(|s| {
+            let opus = dir.join(format!("{s}.opus"));
+            if opus.is_file() {
+                opus
+            } else {
+                dir.join(format!("{s}.flac"))
+            }
+        })
+        .collect()
+}
+
+/// Writes the separated `stems` of `audio`, the track at `path`, to the cache as `keep` says, off the audio
+/// thread; the folder appears whole or not at all. Stops early, keeping nothing, when `keep_going` turns false.
+pub(crate) fn save(
+    path: &Path,
+    audio: &crate::track::Audio,
+    stems: &Stems,
+    keep: crate::separation::KeepAs,
+    keep_going: impl Fn() -> bool,
+) -> Result<(), String> {
+    let dir = crate::cache::stems_dir(path).ok_or("no cache folder")?;
+    let mut name = dir.file_name().ok_or("no cache folder")?.to_owned();
+    name.push(".work");
+    let work = dir.with_file_name(name);
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let written = (0..stems.count().min(MAX_STEMS)).try_for_each(|k| {
+        let ext = if keep.bitrate().is_some() { "opus" } else { "flac" };
+        write_stem(&work.join(format!("{}.{ext}", STEM_FILES[k])), audio, stems, k, keep, &keep_going)
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(e);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&work, &dir).map_err(|e| e.to_string())?;
+    crate::cache::touch_stems(&dir);
+    Ok(())
+}
+
+/// Frames read from the stems at a time while one is written.
+const SAVE_BLOCK: usize = 8192;
+
+fn write_stem(
+    file: &Path,
+    audio: &crate::track::Audio,
+    stems: &Stems,
+    k: usize,
+    keep: crate::separation::KeepAs,
+    keep_going: &impl Fn() -> bool,
+) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: {e}", file.display());
+    let rate = stems.sample_rate;
+    let frames = stems.decoded().min(audio.len());
+    let read = |s: usize, lr: &mut [Vec<f32>; 2]| {
+        lr.iter_mut().for_each(Vec::clear);
+        for i in s..(s + SAVE_BLOCK).min(frames) {
+            let x = stems.frame_at(i).map_or([0.0; 2], |f| stems.stem(f, k, audio.frame(i)));
+            lr[0].push(x[0]);
+            lr[1].push(x[1]);
+        }
+    };
+    let mut lr = [Vec::new(), Vec::new()];
+    match keep.bitrate() {
+        Some(bitrate) => {
+            let out = std::io::BufWriter::new(File::create(file).map_err(err)?);
+            let mut w = sugar_opus::OggOpusWriter::new(out, rate, bitrate).map_err(err)?;
+            let mut rs = [(); 2].map(|_| crate::separation::StreamResampler::new(rate, 48_000));
+            let mut up = [Vec::new(), Vec::new()];
+            for s in (0..frames).step_by(SAVE_BLOCK) {
+                if !keep_going() {
+                    return Err("stopped".into());
+                }
+                read(s, &mut lr);
+                for c in 0..2 {
+                    up[c].clear();
+                    rs[c].push(&lr[c], &mut up[c]);
+                }
+                let n = up[0].len().min(up[1].len());
+                w.push(&up[0][..n], &up[1][..n]).map_err(err)?;
+                up.iter_mut().for_each(|u| drop(u.drain(..n)));
+            }
+            for c in 0..2 {
+                rs[c].finish(&mut up[c]);
+            }
+            let n = up[0].len().min(up[1].len());
+            w.push(&up[0][..n], &up[1][..n]).map_err(err)?;
+            w.finish().map_err(err)?;
+        }
+        None => {
+            let mut w = crate::recorder::FlacFile::create(file, rate, 16).map_err(err)?;
+            let mut inter = Vec::with_capacity(2 * SAVE_BLOCK);
+            for s in (0..frames).step_by(SAVE_BLOCK) {
+                if !keep_going() {
+                    return Err("stopped".into());
+                }
+                read(s, &mut lr);
+                inter.clear();
+                inter.extend(lr[0].iter().zip(&lr[1]).flat_map(|(a, b)| [*a, *b]));
+                w.write(&inter).map_err(err)?;
+            }
+            w.finish().map_err(err)?;
+        }
+    }
+    Ok(())
+}
+
+/// The pre-skip and the rate of the sound before it was encoded, from an Ogg Opus file's `OpusHead`.
+fn opus_head(path: &Path) -> Option<(usize, u32)> {
+    let mut head = [0u8; 128];
+    let n = File::open(path).ok()?.read(&mut head).ok()?;
+    let at = head[..n].windows(8).position(|w| w == b"OpusHead")?;
+    let h = head.get(at..at + 16)?;
+    Some((usize::from(u16::from_le_bytes([h[10], h[11]])), u32::from_le_bytes([h[12], h[13], h[14], h[15]])))
 }
 
 /// Opens `source`'s stems; they decode as [`Decode::run`] goes.
@@ -691,6 +860,49 @@ fn parse_manifest(data: &[u8]) -> Option<Vec<StemInfo>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A stem written as `write_stem` writes Opus at 44.1 kHz, read back as a cached stem: in time and close.
+    #[test]
+    fn opus_stems_come_back_at_the_track_rate_and_in_time() {
+        let rate = 44_100;
+        let n = rate as usize * 4;
+        let x: Vec<f32> = (0..n)
+            .map(|t| {
+                let tt = t as f32 / rate as f32;
+                0.3 * (2.0 * std::f32::consts::PI * 220.0 * tt).sin()
+                    * (1.0 + (2.0 * std::f32::consts::PI * 2.0 * tt).sin())
+                    * 0.5
+            })
+            .collect();
+        let dir = std::env::temp_dir().join(format!("djsugar-opus-stems-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = STEM_FILES.iter().map(|s| dir.join(format!("{s}.opus"))).collect();
+        for f in &files {
+            let mut w = sugar_opus::OggOpusWriter::new(File::create(f).unwrap(), rate, 112_000).unwrap();
+            let mut rs = [(); 2].map(|_| crate::separation::StreamResampler::new(rate, 48_000));
+            let mut up = [Vec::new(), Vec::new()];
+            for c in 0..2 {
+                for piece in x.chunks(10_000) {
+                    rs[c].push(piece, &mut up[c]);
+                }
+                rs[c].finish(&mut up[c]);
+            }
+            w.push(&up[0], &up[1]).unwrap();
+            w.finish().unwrap();
+        }
+        assert_eq!(separated_files(&dir), files);
+        let stems = Decode::open(&StemSource::Files(files)).unwrap().run(|| true).unwrap();
+        assert_eq!(stems.sample_rate, rate);
+        let (mut s, mut e) = (0f64, 0f64);
+        for i in n / 4..3 * n / 4 {
+            let got = f64::from(stems.frame_at(i).unwrap()[0][0]) / 32768.0;
+            s += f64::from(x[i]).powi(2);
+            e += (f64::from(x[i]) - got).powi(2);
+        }
+        let snr = 10.0 * (s / e).log10();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(snr > 20.0, "{snr:.1} dB");
+    }
     use super::*;
 
     #[test]

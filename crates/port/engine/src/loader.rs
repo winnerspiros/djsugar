@@ -2,6 +2,7 @@
 //! the rest decodes. The waveform fills in as the audio is analysed, and the tempo and beat grid follow when the
 //! analysis is done. Results are cached on disk, so a track loaded again has its waveform and tempo at once.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -420,7 +421,14 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
 
 /// Separates `audio` into stems with m8w in the background (see [`separation::separate_fast`]), one track at a
 /// time, stopping if the deck loads another.
-fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: Arc<Audio>, from: usize) {
+fn separate_on_load(
+    shared: &Arc<Shared>,
+    deck: usize,
+    generation: u64,
+    audio: Arc<Audio>,
+    from: usize,
+    path: Option<PathBuf>,
+) {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let shared = shared.clone();
     let spawned = std::thread::Builder::new().name(format!("stems-deck-{}", deck + 1)).spawn(move || {
@@ -446,6 +454,17 @@ fn separate_on_load(shared: &Arc<Shared>, deck: usize, generation: u64, audio: A
         }
         if let Err(e) = separation::separate_fast(&audio, from, latest) {
             crate::note(&format!("no stems on load: {e}"));
+        }
+        // Kept for the next load, unless the DJ keeps none; a song that left stops the writing.
+        let (Some(path), Some(keep)) = (path, separation::keep()) else { return };
+        let Some(stems) = audio.stems().filter(|s| s.is_complete()) else { return };
+        let began = std::time::Instant::now();
+        match stems::save(&path, &audio, stems, keep, latest) {
+            Ok(()) => {
+                crate::note(&format!("stems kept as {keep:?} in {:.1} s", began.elapsed().as_secs_f32()));
+                separation::trim_cache(&[path]);
+            }
+            Err(e) => crate::note(&format!("stems not kept: {e}")),
         }
     });
     if let Err(e) = spawned {
@@ -868,7 +887,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         // A file without stems is separated now, from the cue point.
         if separation::on_load() && path.is_some_and(|p| stems::find(p).is_none()) {
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
-            separate_on_load(shared, deck, generation, audio.clone(), from);
+            separate_on_load(shared, deck, generation, audio.clone(), from, path.map(Path::to_path_buf));
         }
         let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
         restore_on_load(shared, deck, generation, audio.clone(), path.and_then(crate::restore::kept_file), from);

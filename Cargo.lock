@@ -1423,6 +1423,7 @@ dependencies = [
  "rtrb",
  "rustfft",
  "serde_json",
+ "sugar-opus",
  "symphonia",
  "symphonia-opus",
  "windows",
@@ -5834,6 +5835,14 @@ dependencies = [
  "sha2",
  "ureq",
  "webpki-root-certs",
+]
+
+[[package]]
+name = "sugar-opus"
+version = "0.1.0"
+dependencies = [
+ "symphonia",
+ "symphonia-opus",
 ]
 
 [[package]]

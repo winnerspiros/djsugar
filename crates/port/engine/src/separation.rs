@@ -68,7 +68,7 @@ static ON_LOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The most bytes of high-quality stems kept in the cache; 0 keeps all.
 static CACHE_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(DEFAULT_CACHE_LIMIT);
 
-/// 2 GB on desktop, 500 MB on phones: a 4-minute song's four 16-bit stereo FLAC stems take about 90 MB.
+/// 2 GB on desktop, 500 MB on phones: a 4-minute song's four stems take about [`KeepAs::mb_per_song`].
 pub const DEFAULT_CACHE_LIMIT: u64 =
     if cfg!(any(target_os = "android", target_os = "ios")) { 500 << 20 } else { 2 << 30 };
 
@@ -80,6 +80,55 @@ pub fn set_on_load(on: bool) {
 /// Whether tracks get stems when they load.
 pub fn on_load() -> bool {
     ON_LOAD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How separated stems are kept on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepAs {
+    /// Opus at about 112 kbps.
+    Small,
+    /// Opus at about 192 kbps, which people cannot tell from the stems as made.
+    High,
+    /// 16-bit FLAC.
+    Lossless,
+}
+
+impl KeepAs {
+    pub const ALL: [KeepAs; 3] = [KeepAs::Small, KeepAs::High, KeepAs::Lossless];
+
+    /// The Opus bitrate, or none for FLAC.
+    pub fn bitrate(self) -> Option<u32> {
+        match self {
+            KeepAs::Small => Some(112_000),
+            KeepAs::High => Some(192_000),
+            KeepAs::Lossless => None,
+        }
+    }
+
+    /// About the megabytes a 4-minute song's four stems take: Opus at its rate, FLAC as measured.
+    pub fn mb_per_song(self) -> u32 {
+        match self {
+            KeepAs::Small => 13,
+            KeepAs::High => 23,
+            KeepAs::Lossless => 90,
+        }
+    }
+}
+
+/// 0 keeps no stems on disk, else 1 + the [`KeepAs`] index.
+static KEEP: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(if cfg!(any(target_os = "android", target_os = "ios")) { 1 } else { 2 });
+
+/// Sets how stems separated from now on are kept: none keeps them only while their song is loaded.
+pub fn set_keep(keep: Option<KeepAs>) {
+    let v = keep.map_or(0, |k| 1 + KeepAs::ALL.iter().position(|&a| a == k).unwrap_or(0) as u8);
+    KEEP.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How stems separated now are kept, if they are.
+pub fn keep() -> Option<KeepAs> {
+    let v = KEEP.load(std::sync::atomic::Ordering::Relaxed);
+    KeepAs::ALL.get(usize::from(v).checked_sub(1)?).copied()
 }
 
 /// Sets the most bytes of high-quality stems kept (0 for no limit); the
@@ -779,6 +828,68 @@ impl Resampler {
     }
 }
 
+/// [`Resampler`] over a stream fed piece by piece, to the very values of resampling it whole: each block is run
+/// with enough of the sound either side that the filters never reach past what they would see in the whole.
+pub(crate) struct StreamResampler {
+    r: Resampler,
+    /// Input from index `offset` on, not yet behind the next block's context.
+    buf: Vec<f32>,
+    offset: usize,
+    /// Where the next block starts in the input.
+    next: usize,
+    ctx: usize,
+    block: usize,
+    padded: Vec<f32>,
+    out: Vec<f32>,
+}
+
+impl StreamResampler {
+    pub(crate) fn new(from: u32, to: u32) -> Self {
+        let r = Resampler::new(from, to);
+        let ctx = (r.kernel_len / r.orig + 2) * r.orig;
+        let block = (16_384 / r.orig + 1) * r.orig;
+        StreamResampler { r, buf: Vec::new(), offset: 0, next: 0, ctx, block, padded: Vec::new(), out: Vec::new() }
+    }
+
+    /// Takes `x` in and adds what can be had of the output to `out`.
+    pub(crate) fn push(&mut self, x: &[f32], out: &mut Vec<f32>) {
+        if self.r.orig == self.r.new {
+            out.extend_from_slice(x);
+            return;
+        }
+        self.buf.extend_from_slice(x);
+        while self.offset + self.buf.len() >= self.next + self.block + self.ctx {
+            self.run(self.next + self.block + self.ctx, self.block, out);
+        }
+    }
+
+    /// The output that is left once the input has ended.
+    pub(crate) fn finish(&mut self, out: &mut Vec<f32>) {
+        if self.r.orig != self.r.new {
+            let end = self.offset + self.buf.len();
+            self.run(end, usize::MAX, out);
+        }
+    }
+
+    fn run(&mut self, end: usize, block: usize, out: &mut Vec<f32>) {
+        let lead = self.ctx.min(self.next);
+        let from = self.next - lead - self.offset;
+        let (orig, new) = (self.r.orig, self.r.new);
+        self.r.run_into(&self.buf[from..end - self.offset], &mut self.padded, &mut self.out);
+        let skip = lead / orig * new;
+        let take = if block == usize::MAX { self.out.len() } else { skip + block / orig * new };
+        out.extend_from_slice(&self.out[skip.min(self.out.len())..take.min(self.out.len())]);
+        if block == usize::MAX {
+            self.buf.clear();
+            return;
+        }
+        self.next += block;
+        let keep_from = self.next - self.ctx.min(self.next);
+        self.buf.drain(..keep_from - self.offset);
+        self.offset = keep_from;
+    }
+}
+
 fn gcd(a: u32, b: u32) -> u32 {
     if b == 0 {
         a
@@ -930,6 +1041,22 @@ mod tests {
             "around the model: {:.1} ms per second of sound; a chunk resampled by the separation crate in {one:.2} ms, here in {here:.2} ms",
             all / secs as f64
         );
+    }
+
+    #[test]
+    fn a_stream_resampled_in_pieces_is_the_stream_resampled_whole() {
+        let x: Vec<f32> = (0..100_000).map(|i| ((i * 7919 % 1013) as f32 / 506.0) - 1.0).collect();
+        for (from, to) in [(48_000, 44_100), (44_100, 48_000)] {
+            let whole = Resampler::new(from, to).run(&x);
+            let mut s = StreamResampler::new(from, to);
+            let mut out = Vec::new();
+            for piece in x.chunks(3001) {
+                s.push(piece, &mut out);
+            }
+            s.finish(&mut out);
+            assert_eq!(out.len(), whole.len());
+            assert!(out.iter().zip(&whole).all(|(a, b)| a == b));
+        }
     }
 
     #[test]
