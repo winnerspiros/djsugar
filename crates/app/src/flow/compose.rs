@@ -146,6 +146,11 @@ enum What {
 }
 
 impl What {
+    /// Timed on the beat grid: wrong without one.
+    fn timed(self) -> bool {
+        matches!(self, Self::Roll | Self::Loop | Self::Trade | Self::Scratch | Self::Cue | Self::Sample)
+    }
+
     /// Moving the deck's playhead: one at a time on a deck.
     fn playhead(self) -> bool {
         matches!(self, Self::Roll | Self::Scratch | Self::Stop | Self::Loop | Self::Cue)
@@ -465,6 +470,11 @@ pub fn interaction(a: &Aura, b: &Aura, p: &Plan, room: f32) -> [f32; IX_NF] {
     x
 }
 
+/// How many of the program's layers are timed on the beat grid.
+pub fn beat_layers(p: &Plan) -> usize {
+    spans(p).iter().filter(|v| v.extra && v.what.timed()).count()
+}
+
 /// Score taken off a program for what it stacks: each layer past the first costs more than the last (heard.md:
 /// one or two typical), more for clean-blend genres; beat-timed moves cost by how unsure each song's grid is,
 /// and a beat-locked base mix across a wide tempo gap costs too.
@@ -473,12 +483,9 @@ pub fn prior(a: &Aura, b: &Aura, p: &Plan) -> f32 {
     let clean = [a, b].iter().any(|x| x.genre.as_deref().is_some_and(clean_genre));
     let step = if clean { 0.9 } else { 0.6 };
     let mut cost = step * (n - 1.0).max(0.0) * (1.0 + 0.5 * (n - 2.0).max(0.0));
-    for v in spans(p).iter().filter(|v| v.extra) {
+    for v in spans(p).iter().filter(|v| v.extra && v.what.timed()) {
         let conf = if v.side == 0 { a.confidence } else { b.confidence };
-        let timed = matches!(v.what, What::Roll | What::Loop | What::Trade | What::Scratch | What::Cue | What::Sample);
-        if timed {
-            cost += 3.0 * (1.0 - conf / 0.6).clamp(0.0, 1.0);
-        }
+        cost += 3.0 * (1.0 - conf / 0.6).clamp(0.0, 1.0);
     }
     let beat_base = matches!(p.kind, Kind::RollBuild | Kind::LongBlend | Kind::DrumBridge | Kind::LoopBridge);
     let conf = a.confidence.min(b.confidence);

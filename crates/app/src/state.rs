@@ -27,6 +27,66 @@ pub fn queue_slot(top: f32, shown: usize, y: f32) -> usize {
 const REST: std::time::Duration = std::time::Duration::from_secs(20);
 /// The first ticks, which find most to do once, have each stage that takes long told by name.
 const START_TICKS: u8 = 12;
+/// A plan asked of Flow: both songs and what is known of them, owned, to be made off the screen's thread.
+struct FlowAsk {
+    a: crate::flow::Aura,
+    b: crate::flow::Aura,
+    at: Option<f64>,
+    seed: u64,
+    last: Option<crate::flow::Kind>,
+    lyrics: [Option<crate::flow::lyrics::Index>; 2],
+    rarity: crate::flow::lyrics::Rarity,
+    tags: [Vec<crate::flow::meta::Tag>; 2],
+    embedding: [Option<Vec<f32>>; 2],
+    pick: Option<f32>,
+    cue: Option<(u8, f64)>,
+    sound: [Option<std::sync::Arc<crate::flow::sound::Spectra>>; 2],
+    structure: [Option<crate::flow::structure::Structure>; 2],
+    chroma: Vec<[f32; 12]>,
+    crowd: [crate::flow::audience::Crowd; 2],
+}
+
+impl FlowAsk {
+    fn run(&self) -> crate::flow::Plan {
+        let a = &self.a;
+        let pads = Some(crate::flow::pads::Song {
+            bpm: a.bpm,
+            first: a.first,
+            key: a.key,
+            chroma: &self.chroma,
+            low: &[],
+            mid: &[],
+            high: &[],
+        });
+        let known = crate::flow::Known {
+            lyrics: [self.lyrics[0].as_ref(), self.lyrics[1].as_ref()],
+            rarity: Some(&self.rarity),
+            tags: [&self.tags[0][..], &self.tags[1][..]],
+            embedding: [self.embedding[0].as_deref(), self.embedding[1].as_deref()],
+            pick: self.pick,
+            cue: self.cue,
+            sound: [self.sound[0].as_deref(), self.sound[1].as_deref()],
+            structure: [self.structure[0].as_ref(), self.structure[1].as_ref()],
+            pads,
+            crowd: self.crowd,
+        };
+        match self.at {
+            Some(at) => crate::flow::quick(a, &self.b, at, self.last, self.seed, &known),
+            None => crate::flow::plan(a, &self.b, self.last, self.seed, &known),
+        }
+    }
+}
+
+/// A plan being made on a worker: the decks' load numbers it is for, and where it comes back.
+struct FlowAsking {
+    pair: (u64, u64),
+    next: usize,
+    rx: std::sync::mpsc::Receiver<(crate::flow::Plan, u128)>,
+    titles: (String, String),
+    bpm: (f64, f64),
+    lufs: (Option<f32>, Option<f32>),
+}
+
 /// A stage of a tick at start taking this long or longer is told in the log.
 const START_STAGE: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -2126,6 +2186,10 @@ pub struct State {
     flow_remix: Option<crate::flow::Run>,
     flow_touch: Option<std::time::Instant>,
     flow_moved: Option<std::time::Instant>,
+    /// The plan being made on a worker, if one is.
+    flow_asking: Option<FlowAsking>,
+    /// When the mix under way started, so the engine's first word after it is not read as a takeover.
+    flow_begun: Option<std::time::Instant>,
     flow_remix_bar: i64,
     flow_perform: Option<crate::flow::perform::Run>,
     flow_perform_layer: Option<(crate::flow::perform::Family, [f32; crate::flow::perform::NX])>,
@@ -2511,6 +2575,8 @@ impl State {
             flow_remix: None,
             flow_touch: None,
             flow_moved: None,
+            flow_asking: None,
+            flow_begun: None,
             flow_remix_bar: i64::MIN,
             flow_perform: None,
             flow_perform_layer: None,
@@ -4267,6 +4333,7 @@ impl State {
     /// Plans the mix out of the playing deck into the other once per pair of loads, and logs it.
     fn flow_ready(&mut self, live: usize) {
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
+        self.flow_take_plan(pair);
         if !self.flow_on() || self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
             return;
         }
@@ -4275,6 +4342,10 @@ impl State {
             if self.flow_plan.take().is_some() {
                 crate::log::note(&format!("flow: plan dropped, {why}"));
             }
+            return;
+        }
+        // The same pair is planned once; only a new song on either deck asks again.
+        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair) {
             return;
         }
         let (Some(a), Some(b)) = (self.aura_of(live), self.aura_of(1 - live)) else {
@@ -4289,9 +4360,47 @@ impl State {
         self.flow_lyric_index(1 - live);
         self.flow_keep_heard(live);
         self.flow_keep_heard(1 - live);
-        let p = self.flow_choose(live, &a, &b, None, crate::flow::seed(&ta, &tb));
-        crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
-        if self.telemetry.decks[1 - live].stems == 0 {
+        let ask = self.flow_ask(live, &a, &b, None, crate::flow::seed(&ta, &tb));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let work = move || {
+            let t = std::time::Instant::now();
+            let p = ask.run();
+            let _ = tx.send((p, t.elapsed().as_millis()));
+        };
+        crate::log::note(&format!("flow: planning {ta:?} -> {tb:?} on a worker"));
+        if let Err(e) = std::thread::Builder::new().name("flow plan".into()).spawn(work) {
+            crate::log::note(&format!("flow: no worker for the plan ({e}); it waits for the next tick"));
+            return;
+        }
+        let (bpm, lufs) = ((a.bpm, b.bpm), (a.lufs, b.lufs));
+        self.flow_asking = Some(FlowAsking { pair, next: 1 - live, rx, titles: (ta, tb), bpm, lufs });
+    }
+
+    /// Takes in the plan the worker made, if it is back and still for the songs on the decks (`pair`).
+    fn flow_take_plan(&mut self, pair: (u64, u64)) {
+        let Some(k) = &self.flow_asking else { return };
+        let (p, ms) = match k.rx.try_recv() {
+            Ok(got) => got,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                crate::log::note("flow: the plan's worker gave up; planned again");
+                self.flow_asking = None;
+                return;
+            }
+        };
+        let Some(k) = self.flow_asking.take() else { return };
+        let (ta, tb) = &k.titles;
+        if k.pair != pair {
+            crate::log::note(&format!("flow: plan {ta:?} -> {tb:?} dropped, a deck has another song now"));
+            return;
+        }
+        crate::log::note(&crate::flow::describe(&p, (ta, k.bpm.0), (tb, k.bpm.1), k.lufs));
+        crate::log::note(&format!(
+            "flow: plan armed: {} at A {:.0} s, made in {ms} ms off the screen's thread",
+            crate::flow::compose::describe(&p),
+            p.out_at
+        ));
+        if self.telemetry.decks[k.next].stems == 0 {
             crate::log::note(&format!("flow: {tb:?} planned before its stems are in; they are being made on its deck"));
         }
         self.flow_plan = Some((pair.0, pair.1, p));
@@ -4365,6 +4474,18 @@ impl State {
         at: Option<f64>,
         seed: u64,
     ) -> crate::flow::Plan {
+        self.flow_ask(live, a, b, at, seed).run()
+    }
+
+    /// What Flow's planner needs of both songs, owned, so the plan can be made on a worker thread.
+    fn flow_ask(
+        &self,
+        live: usize,
+        a: &crate::flow::Aura,
+        b: &crate::flow::Aura,
+        at: Option<f64>,
+        seed: u64,
+    ) -> FlowAsk {
         let next = 1 - live;
         let key_a = self.decks[live].loaded.as_ref().map(|l| entry_key(&l.entry)).unwrap_or_default();
         let key_b = self.decks[next].loaded.as_ref().map(|l| entry_key(&l.entry)).unwrap_or_default();
@@ -4372,29 +4493,22 @@ impl State {
         let pb = crate::flow::perceive::profile(self, &key_b);
         let index = |d: usize| {
             let n = self.decks[d].load_number;
-            self.flow_lyrics[d].as_ref().filter(|(k, _)| *k == n).map(|(_, i)| i)
+            self.flow_lyrics[d].as_ref().filter(|(k, _)| *k == n).map(|(_, i)| i.clone())
         };
         let cue = self.decks[live].loaded.as_ref().and_then(|l| {
             let (n, f) = self.decks[live].cues.iter().enumerate().find_map(|(n, c)| c.map(|f| (n, f)))?;
             Some((n as u8, f / f64::from(l.rate.max(1))))
         });
-        let forms =
-            [live, next].map(|d| self.decks[d].loaded.as_ref()?.entry.path().and_then(|p| self.structure_of(p)));
+        let forms = [live, next].map(|d| {
+            let path = self.decks[d].loaded.as_ref()?.entry.path()?;
+            self.structure_of(path).map(std::borrow::Cow::into_owned)
+        });
         let chroma: Vec<[f32; 12]> = forms[0]
             .as_ref()
             .map(|f| f.chroma.iter().map(|c| c.map(|v| f32::from(v) / 255.0)).collect())
             .unwrap_or_default();
-        let pads = Some(crate::flow::pads::Song {
-            bpm: a.bpm,
-            first: a.first,
-            key: a.key,
-            chroma: &chroma,
-            low: &[],
-            mid: &[],
-            high: &[],
-        });
         // Each song's spectra are read once on a thread of their own; until then the bars stand in.
-        let spectra = [live, next].map(|d| {
+        let sound = [live, next].map(|d| {
             let l = self.decks[d].loaded.as_ref()?;
             let path: std::sync::Arc<std::path::Path> = l.entry.path()?.into();
             let got = crate::flow::sound::of(&path);
@@ -4405,26 +4519,26 @@ impl State {
             }
             got
         });
-        let known = crate::flow::Known {
+        let tags = [pa, pb].map(|p| p.map_or_else(Vec::new, |p| p.tags().to_vec()));
+        let embedding = [pa, pb].map(|p| p.and_then(|p| p.embedding.as_ref()).map(|e| e.values.to_vec()));
+        FlowAsk {
+            a: a.clone(),
+            b: b.clone(),
+            at,
+            seed,
+            last: self.flow_last,
             lyrics: [index(live), index(next)],
-            rarity: Some(&self.flow_rarity),
-            tags: [pa.map_or(&[][..], |p| p.tags()), pb.map_or(&[][..], |p| p.tags())],
-            embedding: [
-                pa.and_then(|p| p.embedding.as_ref()).map(|e| &e.values[..]),
-                pb.and_then(|p| p.embedding.as_ref()).map(|e| &e.values[..]),
-            ],
+            rarity: self.flow_rarity.clone(),
+            tags,
+            embedding,
             pick: self.flow_pick.as_ref().filter(|(k, _)| *k == key_b).map(|(_, s)| *s),
             cue,
-            sound: [spectra[0].as_deref(), spectra[1].as_deref()],
-            structure: [forms[0].as_deref(), forms[1].as_deref()],
-            pads,
+            sound,
+            structure: forms,
+            chroma,
             crowd: [key_a.as_str(), key_b.as_str()].map(|k| {
                 self.flow_seq.pool.iter().find(|s| s.key == k).map_or([0.0; crate::flow::audience::A], |s| s.crowd)
             }),
-        };
-        match at {
-            Some(at) => crate::flow::quick(a, b, at, self.flow_last, seed, &known),
-            None => crate::flow::plan(a, b, self.flow_last, seed, &known),
         }
     }
 
@@ -4466,7 +4580,23 @@ impl State {
         let (lr, or) = (f64::from(l.rate), f64::from(o.rate));
         let now = self.telemetry.decks[live].position / lr;
         let into = (bar_index(ld, now, ab / lr) - bar_index(ld, p.out_at, ab / lr)).max(0.0);
-        let at = (bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64);
+        let mut at = (bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64);
+        // Downbeats left from the song before would land past this one's end: its own entry point then.
+        if at + p.bars * ob > o.frames as f64 {
+            crate::log::note(&format!(
+                "flow: B's entry {:.0} s is past its end, B enters at {:.0} s",
+                at / or,
+                p.in_at
+            ));
+            at = (p.in_at * or).min(o.frames as f64 * 0.5);
+        }
+        crate::log::note(&format!(
+            "flow: mix started, deck {live} -> {to}: {} over {:.0} bars, B from {:.0} s",
+            crate::flow::compose::describe(&p),
+            p.bars,
+            at / or
+        ));
+        self.flow_begun = Some(crate::clock::now());
         self.send(Command::Seek(to, at));
         self.telemetry.decks[to].position = at;
         self.send(Command::KeyLock(to, true));
@@ -5778,6 +5908,15 @@ impl State {
         let jumped = bar < -0.5 || (bar - run.at).abs() > 2.0;
         // A brake or spinback stops the first song on purpose.
         let stopped = window && !self.telemetry.decks[from].playing && !run.fired;
+        // The engine tells of the seek and the play a few blocks late: its first word is not a takeover.
+        let settling =
+            self.flow_begun.is_some_and(|t| crate::clock::elapsed(t) < std::time::Duration::from_millis(1500));
+        if settling && (jumped || !self.telemetry.decks[to].playing) {
+            if !self.telemetry.decks[to].playing {
+                self.send(Command::Play(to, true));
+            }
+            return;
+        }
         if !self.telemetry.decks[to].playing || stopped || jumped {
             let why = if stopped {
                 "the first song stopped"
@@ -5793,6 +5932,11 @@ impl State {
             self.flow_fx_off(&run);
             self.flow_pads_off();
             self.flow = None;
+            // Called off with both decks quiet: the next song plays on rather than leaving silence.
+            if !self.telemetry.decks[from].playing && !self.telemetry.decks[to].playing {
+                self.send(Command::Play(to, true));
+                self.telemetry.decks[to].playing = true;
+            }
             return;
         }
         if run.over(bar) {
@@ -17942,6 +18086,97 @@ pub(crate) mod tests {
         let mut a = s.auto.expect("a queue in the player plays on by itself");
         let next: Vec<Option<usize>> = (0..2).map(|n| s.auto_next(&mut a, n % 2)).collect();
         assert_eq!(next, [Some(line[2]), Some(line[6])]);
+    }
+
+    /// Puts library track `i` on deck `d` as a fresh load, `bpm` on its grid or none.
+    fn flow_load(s: &mut super::State, d: usize, i: usize, bpm: Option<f64>) {
+        s.decks[d].load_number += 2;
+        s.decks[d].loading = false;
+        s.decks[d].asked = None;
+        let mut l = song_of(s, i, 200);
+        l.grid = bpm.map(|bpm| sugar_analysis::Grid { bpm, first_beat: 0.0 });
+        s.decks[d].loaded = Some(l);
+        s.telemetry.decks[d].playing = false;
+        s.telemetry.decks[d].position = 0.0;
+    }
+
+    #[test]
+    fn flow_mixes_three_queued_songs_in_the_player_from_plans_made_off_the_screens_thread() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[5] as _));
+        assert!(s.auto.is_some(), "the queue plays on by itself");
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        s.telemetry.decks[0].playing = true;
+        s.crossfader = -1.0;
+        // The third song has no grid heard: no beat-timed moves into it.
+        let songs = [(line[1], Some(121.0)), (line[2], None)];
+        for (n, &(song, bpm)) in songs.iter().enumerate() {
+            let (live, next) = (n % 2, 1 - n % 2);
+            flow_load(&mut s, next, song, bpm);
+            s.flow_plan = None;
+            let pair = (s.decks[live].load_number, s.decks[next].load_number);
+            let t = std::time::Instant::now();
+            s.flow_ready(live);
+            let tick = t.elapsed();
+            assert!(tick < std::time::Duration::from_millis(250), "the tick only asks: {tick:?}");
+            assert!(s.flow_asking.is_some(), "planned on a worker");
+            let mut plan = None;
+            for _ in 0..4000 {
+                s.flow_ready(live);
+                if let Some(p) = s.flow_plan {
+                    plan = Some(p);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let (x, y, p) = plan.expect("a plan comes back");
+            let took = t.elapsed();
+            eprintln!(
+                "song {n}: {} in {took:?}, {} layers",
+                crate::flow::compose::describe(&p),
+                p.layers.iter().flatten().count()
+            );
+            eprintln!("PLANLINE {}", crate::flow::journal::plan_line(&p, "a", "b", 3, 9));
+            assert_eq!((x, y), pair, "the plan is for the songs on the decks");
+            assert!(p.layers.iter().flatten().count() <= 2, "{}", crate::flow::compose::describe(&p));
+            if bpm.is_none() {
+                assert_eq!(crate::flow::compose::beat_layers(&p), 0, "{}", crate::flow::compose::describe(&p));
+            }
+            // The same pair is not planned again.
+            s.flow_ready(live);
+            assert!(s.flow_asking.is_none());
+            let rate = 44_100.0;
+            s.telemetry.decks[live].position = p.out_at * rate + 1.0;
+            if let Some(a) = &mut s.auto {
+                a.now = false;
+                a.quick = false;
+            }
+            s.auto_step();
+            let run = s.flow.expect("the mix starts at the plan's point");
+            assert_eq!((run.from, run.to), (live, next));
+            assert!(s.telemetry.decks[next].playing);
+            let mut ticks = 0;
+            while s.flow.is_some() && ticks < 4000 {
+                ticks += 1;
+                s.telemetry.decks[live].position += rate * 0.05;
+                s.telemetry.decks[next].position += rate * 0.05;
+                s.telemetry.decks[next].playing = true;
+                s.auto_step();
+                s.flow_step();
+                crate::clock::pass(std::time::Duration::from_millis(50));
+            }
+            assert!(s.flow.is_none() && s.flow_moved.is_some(), "the mix went through in {ticks} ticks");
+            assert!(s.telemetry.decks[next].playing, "the song mixed into plays on");
+            assert_eq!(s.listen_live(), Some(next), "the player follows the deck that took over");
+            s.telemetry.decks[live].playing = false;
+            s.auto_step();
+        }
     }
 
     #[test]

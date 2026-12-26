@@ -1229,7 +1229,9 @@ fn compose_top(
     let menu = Menu::of((a, b), ctx, pair, (false, br.bend));
     let found = compose::search(&beams, &br.counts, |p, s| propose(&menu, p, s), linear, Budget::adaptive(), seed);
     for (s, p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
-        if safe(a, b, &p) {
+        // Beat-timed layers on a grid never heard are out, not just priced.
+        let unheard = a.confidence.min(b.confidence) < 0.15 && compose::beat_layers(&p) > 0;
+        if safe(a, b, &p) && !unheard {
             scored.push((s, p, features(a, b, &p, ctx, pair, &br.recent, 0.0)));
         }
     }
