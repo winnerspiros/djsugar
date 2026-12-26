@@ -718,12 +718,24 @@ pub fn holds(a: &Aura, b: &Aura, p: &Plan) -> bool {
 /// on its phrase end with B clean on the next downbeat (and on a skip); no stops, scratches or layers.
 fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
     let blend = together(a, b) && !unheard(a, b) && !skip;
-    p.kind == if blend { Kind::LongBlend } else { Kind::EchoOut }
+    let end = skip || !(odd(a) || odd(b)) || (p.bars <= 1.0 && (p.out_at - last_bar(a)).abs() < a.bar * 0.5);
+    end && p.kind == if blend { Kind::LongBlend } else { Kind::EchoOut }
 }
 
-/// Whether the two can be heard on one beat: tempos within the beat-mix gap and like meters.
+/// Whether the two can be heard on one beat: tempos within the beat-mix gap and one even meter. Odd meters
+/// (9/8 zeibekiko, 7/8 syrtos) are never beatmatched and their BPM is unsure (DATASETS_GREEK.md).
 pub fn together(a: &Aura, b: &Aura) -> bool {
-    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter
+    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter && !odd(a)
+}
+
+/// A song in an odd meter: played to its end, A's last bar echoed out and B cut in on its downbeat.
+fn odd(s: &Aura) -> bool {
+    s.meter % 2 == 1
+}
+
+/// Where an odd-meter mix starts: A's last heard bar.
+fn last_bar(a: &Aura) -> f64 {
+    (a.heard_end() - a.bar).max(0.0)
 }
 
 /// What a mix may not do whatever its timing: a long stop, two voices over each other, a cut inside a sung
@@ -785,6 +797,9 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);
     }
     fit(a, b, &mut p);
+    if ctx.at.is_none() && (odd(a) || odd(b)) {
+        (p.bars, p.out_at, p.in_at) = (1.0, last_bar(a), b.first);
+    }
     // Songs off one beat are never bent: B comes in at its own tempo once A has echoed out.
     if !together(a, b) {
         p.rate = [0.0; 2];
@@ -2004,12 +2019,20 @@ mod tests {
         use super::super::timing::tests::bare;
         let heard =
             |bpm: f64, meter: u8| Aura { bpm, grid: true, confidence: 0.9, bar: 240.0 / bpm, meter, ..bare(240.0) };
-        for (a, b) in [(heard(120.0, 4), heard(140.0, 4)), (heard(120.0, 9), heard(121.0, 4))] {
+        let pairs = [
+            (heard(120.0, 4), heard(140.0, 4)),
+            (heard(120.0, 9), heard(121.0, 4)),
+            (heard(120.0, 7), heard(120.0, 7)),
+        ];
+        for (a, b) in pairs {
             for s in 1..8 {
                 let known = Known::default();
                 let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
                 assert_eq!((p.kind, p.rate), (Kind::EchoOut, [0.0; 2]), "{p:?}");
+                if odd(&a) {
+                    assert!(p.bars <= 1.0 && (p.out_at - last_bar(&a)).abs() < a.bar * 0.5, "{p:?}");
+                }
             }
         }
     }
