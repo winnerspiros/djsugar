@@ -452,6 +452,8 @@ pub enum Target {
     HubChannel(u8),
     /// Opens the playlist among the hits.
     HubOpen(usize),
+    /// Gets the songs in the Mixcloud mix among the hits.
+    HubSongs(usize),
     LoadSelected(usize),
     GridOp(GridOp),
     GridClose,
@@ -3084,6 +3086,14 @@ impl State {
         }
         laps.lap("alerts and status");
         let ready = self.hub.poll();
+        // A mix's songs make a playlist named after it, kept by their IDs until their files come.
+        for (name, keys) in std::mem::take(&mut self.hub.mix_lists) {
+            match self.playlists.iter_mut().find(|p| p.0 == name) {
+                Some(p) => p.1 = keys,
+                None => self.playlists.push((name, keys)),
+            }
+            crate::store::save_playlists(&self.playlists);
+        }
         for sv in std::mem::take(&mut self.hub.switched) {
             self.listen.online.signed_out(sv);
         }
@@ -3110,6 +3120,7 @@ impl State {
                 crate::hub::Hub::TO_MIX | crate::hub::Hub::TO_SIDE => {
                     self.list_add(deck == crate::hub::Hub::TO_SIDE, at, None)
                 }
+                crate::hub::Hub::TO_LIBRARY => {}
                 _ => {
                     let deck = self.deck_for_handoff(deck);
                     self.load_deck(deck, at)
@@ -11081,6 +11092,7 @@ impl State {
             }
             Target::HubShow(n) => self.hub.show([crate::spotify::LIKED, crate::spotify::LISTS][usize::from(n.min(1))]),
             Target::HubOpen(hit) => self.hub.open(hit),
+            Target::HubSongs(hit) => self.hub.mix_songs(hit),
             Target::HubChannels => {
                 self.channel_menu = true;
                 self.menu_at = self.rect_of(t).map_or((x, y), |r| (r.x, r.y + r.h + 2.0));

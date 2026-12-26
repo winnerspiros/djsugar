@@ -156,6 +156,7 @@ impl Service {
             }
             Self::AmazonMusic => (sugar_net::amazon::SIGN_IN, false),
             Self::Audiomack => (sugar_net::audiomack::SIGN_IN, false),
+            Self::Mixcloud => (sugar_net::mixcloud::SIGN_IN, true),
             _ => return None,
         };
         Some(crate::signin::Form { url, host, cookie, wide })
@@ -205,6 +206,7 @@ struct Clients {
     bandcamp: Bandcamp,
     hearthis: HearThis,
     mixcloud: Mixcloud,
+    mixcloud_file: PathBuf,
     /// Where the Spotify account is kept.
     spotify: PathBuf,
     /// The YouTube Music account, and the file SoundCloud's token and name are kept in.
@@ -363,6 +365,15 @@ impl Clients {
             Service::Archive => self.archive.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::Bandcamp => self.bandcamp.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::HearThis => self.hearthis.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
+            // The account's liked songs are its favourites, its playlists the makers it follows.
+            Service::Mixcloud if listed => {
+                let list = match q {
+                    crate::spotify::LIKED => sugar_net::mixcloud::FAVOURITES,
+                    crate::spotify::LISTS => sugar_net::mixcloud::FOLLOWS,
+                    l => l,
+                };
+                self.mixcloud.list(list, more).map(|p| Page { hits: p.hits, more: p.more })
+            }
             Service::Mixcloud => self.mixcloud.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::Deezer => catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::AppleMusic => catalog::search(Which::Apple, q, more).map(|p| Page { hits: p.hits, more: p.more }),
@@ -854,6 +865,12 @@ impl Clients {
             keep(&self.vk_file, cookies);
             return Some(name);
         }
+        if sv == Service::Mixcloud {
+            let name = self.mixcloud.sign_in(cookies).inspect_err(|why| refused(sv, why)).ok()?;
+            // The username is kept beside the session, so a restart asks nothing.
+            keep(&self.mixcloud_file, &format!("{cookies}; mixcloud_user={name}"));
+            return Some(name);
+        }
         if sv == Service::Audiomack {
             let name = self.audiomack.sign_in(cookies).inspect_err(|why| refused(sv, why)).ok()?;
             keep(&self.audiomack_file, cookies);
@@ -1037,6 +1054,41 @@ pub enum Reply {
     Related(String, Vec<Hit>),
     /// What a sign-in under way asks of the listener, such as TIDAL's code.
     Said(Service, String),
+    /// A mix's name, the songs of it found and where, and how many were not.
+    MixSongs(String, Vec<(Service, Hit)>, usize),
+}
+
+/// A song of a mix as a source has it: TIDAL when signed in, then Deezer's catalogue, then YouTube. Each is
+/// matched both ways round, as uploads often swap the artist and the title.
+fn find_song(c: &Clients, t: &sugar_net::mixcloud::Track) -> Option<(Service, Hit)> {
+    let words = format!("{} {}", t.artist, t.title);
+    let fits = |h: &Hit| song_fits(h, &t.artist, &t.title) || song_fits(h, &t.title, &t.artist);
+    if c.tidal.signed_in()
+        && let Ok((found, _)) = c.tidal.search(words.trim(), None)
+        && let Some(h) = found.into_iter().find(fits)
+    {
+        return Some((Service::Tidal, h));
+    }
+    if let Ok(p) = catalog::search(Which::Deezer, words.trim(), None)
+        && let Some(h) = p.hits.into_iter().find(fits)
+    {
+        return Some((Service::Deezer, h));
+    }
+    let h = c.youtube.search(words.trim(), None).ok()?.hits.into_iter().find(fits)?;
+    Some((Service::YouTube, h))
+}
+
+/// Whether a find is the song `title` by `artist`: by them, and holding most of the title's words.
+fn song_fits(h: &Hit, artist: &str, title: &str) -> bool {
+    let fold = |s: &str| -> Vec<String> {
+        let core = s.split(['(', '[']).next().unwrap_or(s);
+        core.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+    };
+    let want = fold(title);
+    let theirs = fold(&format!("{} {}", h.title, h.artist));
+    let held = want.iter().filter(|w| theirs.contains(w)).count();
+    let by = Hit { artist: artist.to_owned(), title: title.to_owned(), ..Default::default() };
+    !want.is_empty() && held * 3 >= want.len() * 2 && crate::pick::made(h, &by)
 }
 
 /// Said before Instagram's sign-in first opens: it may ask for a phone and lock the account it sees.
@@ -1078,6 +1130,9 @@ pub struct Hub {
     /// Tracks lined up whose kept file was fetched again at the best quality this session, by ID.
     bettered: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
+    /// A mix's songs waiting to come down, and the playlists made of mixes, by name and keys, for the app.
+    mix_queue: std::collections::VecDeque<(Hit, Service)>,
+    pub mix_lists: Vec<(String, Vec<String>)>,
     /// What calls each download off, by its id.
     stops: Vec<(String, Arc<std::sync::atomic::AtomicBool>)>,
     /// What each track being got is called, by its id, for the list of downloads and for the library once the
@@ -1154,6 +1209,10 @@ impl Hub {
         let mut accounts = [const { None }; Service::ALL.len()];
         accounts[Service::Vk as usize] = vk.signed_in().then(String::new);
         accounts[Service::Instagram as usize] = instagram.signed_in().then(String::new);
+        let mixcloud_file = cache.with_file_name("mixcloud_account");
+        let mixcloud = Mixcloud::default();
+        mixcloud.restore(&std::fs::read_to_string(&mixcloud_file).unwrap_or_default());
+        accounts[Service::Mixcloud as usize] = mixcloud.signed_in().then(|| mixcloud.username());
         let audiomack_file = cache.with_file_name("audiomack_account");
         let audiomack = sugar_net::audiomack::Audiomack::default();
         audiomack.restore(&std::fs::read_to_string(&audiomack_file).unwrap_or_default());
@@ -1185,6 +1244,8 @@ impl Hub {
             status: String::new(),
             unfound: Vec::new(),
             fetching: Vec::new(),
+            mix_queue: std::collections::VecDeque::new(),
+            mix_lists: Vec::new(),
             suggested: Vec::new(),
             suggested_for: (String::new(), Service::YouTube),
             suggesting: false,
@@ -1216,7 +1277,8 @@ impl Hub {
                 archive: Archive,
                 bandcamp: Bandcamp,
                 hearthis: HearThis,
-                mixcloud: Mixcloud,
+                mixcloud,
+                mixcloud_file,
                 spotify,
                 ytmusic: youtube,
                 soundcloud_file,
@@ -1547,6 +1609,10 @@ impl Hub {
                 self.clients.vk.sign_out();
                 let _ = std::fs::remove_file(&self.clients.vk_file);
             }
+            Service::Mixcloud => {
+                self.clients.mixcloud.sign_out();
+                let _ = std::fs::remove_file(&self.clients.mixcloud_file);
+            }
             Service::Audiomack => {
                 self.clients.audiomack.sign_out();
                 let _ = std::fs::remove_file(&self.clients.audiomack_file);
@@ -1633,7 +1699,9 @@ impl Hub {
 
     /// Shows one of the account's lists.
     pub fn show(&mut self, list: &str) {
-        if self.account().is_none() {
+        // A Mixcloud maker's or tag's list opens with no account.
+        let open = self.service == Service::Mixcloud && list.starts_with(crate::spotify::LIST);
+        if self.account().is_none() && !open {
             return;
         }
         self.list = list.to_owned();
@@ -1657,6 +1725,9 @@ impl Hub {
     fn request(&mut self) -> (String, bool) {
         let q = self.query.trim().to_string();
         let spotify = self.service == Service::Spotify;
+        if self.service == Service::Mixcloud && q.is_empty() && self.list.starts_with(crate::spotify::LIST) {
+            return (self.list.clone(), true);
+        }
         if self.account().is_none() {
             return (if spotify { String::new() } else { q }, false);
         }
@@ -2189,6 +2260,7 @@ impl Hub {
         match deck {
             Self::TO_MIX => "Automix".into(),
             Self::TO_SIDE => "the Sidelist".into(),
+            Self::TO_LIBRARY => "the library".into(),
             d => format!("deck {}", crate::sugar::NAMES[d.min(3)]),
         }
     }
@@ -2345,6 +2417,48 @@ impl Hub {
     /// Where a track got for a list goes instead of a deck: Automix's list, or the Sidelist.
     pub const TO_MIX: usize = 100;
     pub const TO_SIDE: usize = 101;
+    /// Got into the library only, as a mix's songs are.
+    pub const TO_LIBRARY: usize = 102;
+    /// How many of a mix's songs come down at once.
+    const MIX_AT_ONCE: usize = 2;
+
+    /// Reads the tracklist of the Mixcloud mix among the hits, finds each song on TIDAL, then Deezer, then
+    /// YouTube, and gets them into the library and onto a playlist named after the mix.
+    pub fn mix_songs(&mut self, hit: usize) {
+        let Some(h) = self.hits.get(hit).filter(|_| self.service == Service::Mixcloud).cloned() else { return };
+        if h.id.starts_with(crate::spotify::LIST) || !self.ask_net {
+            return;
+        }
+        self.status = format!("Reading the songs in \"{}\"", h.title);
+        let (c, tx) = (self.clients.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let list = match c.mixcloud.tracklist(&h.id) {
+                Ok(l) => l,
+                Err(e) => {
+                    let _ = tx.send(Reply::Failed(None, format!("The songs in \"{}\": {e}", h.title)));
+                    return;
+                }
+            };
+            let name = if list.name.is_empty() { h.title.clone() } else { list.name.clone() };
+            crate::log::note(&format!(
+                "mixcloud {}: {} songs from {}",
+                h.id,
+                list.tracks.len(),
+                if list.from_notes { "the notes" } else { "its tracklist" }
+            ));
+            let found: Vec<(Service, Hit)> = list.tracks.iter().filter_map(|t| find_song(&c, t)).collect();
+            let missed = list.tracks.len() - found.len();
+            let _ = tx.send(Reply::MixSongs(name, found, missed));
+        });
+    }
+
+    /// Starts the next of a mix's songs waiting, a few at a time.
+    fn pump_mix(&mut self) {
+        while self.fetching.iter().filter(|f| f.1 == Self::TO_LIBRARY).count() < Self::MIX_AT_ONCE {
+            let Some((h, sv)) = self.mix_queue.pop_front() else { return };
+            self.fetch_hit(&h, sv, Self::TO_LIBRARY);
+        }
+    }
 
     /// Matches the saved song at `file` again: in the background, replacing it only by a sure, other match, or
     /// by any other good one when the DJ said it is `forced` wrong; that one then goes to `deck`.
@@ -2897,6 +3011,20 @@ impl Hub {
                     ready.push((path, title, artist, deck, sv.title()));
                 }
                 Reply::Related(key, hits) => self.related_came(key, hits),
+                Reply::MixSongs(name, found, missed) => {
+                    let name: String = name.chars().take(crate::state::NAME_MAX).collect();
+                    self.status = match (found.len(), missed) {
+                        (0, 0) => format!("\"{name}\" has no tracklist"),
+                        (0, _) => format!("None of the {missed} songs in \"{name}\" were found"),
+                        (n, 0) => format!("Getting the {n} songs in \"{name}\""),
+                        (n, m) => format!("Getting {n} songs in \"{name}\"; {m} were not found"),
+                    };
+                    if !found.is_empty() {
+                        let keys = found.iter().map(|(sv, h)| crate::state::net_key(*sv, &h.id)).collect();
+                        self.mix_lists.push((name, keys));
+                        self.mix_queue.extend(found.into_iter().map(|(sv, h)| (h, sv)));
+                    }
+                }
                 Reply::Suggested(key, sv, hits) => {
                     self.suggesting = false;
                     if self.suggested_for == (key, sv) {
@@ -2923,6 +3051,7 @@ impl Hub {
                 }
             }
         }
+        self.pump_mix();
         ready
     }
 }

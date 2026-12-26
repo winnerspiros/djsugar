@@ -3664,17 +3664,19 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         let y = r.y + bar + 5.0;
         let list = s.hub.list.clone();
         let lists = list == crate::spotify::LISTS || list.starts_with(crate::spotify::LIST);
+        let mixcloud = s.hub.service == Service::Mixcloud;
         button(
             p,
             s,
             Rect::new(r.x + 10.0, y, 96.0, 24.0),
-            "LIKED SONGS",
+            if mixcloud { "FAVOURITES" } else { "LIKED SONGS" },
             list == crate::spotify::LIKED,
             green,
             Target::HubShow(0),
         );
         if s.hub.service != Service::SoundCloud {
-            button(p, s, Rect::new(r.x + 112.0, y, 84.0, 24.0), "PLAYLISTS", lists, green, Target::HubShow(1));
+            let label = if mixcloud { "FOLLOWING" } else { "PLAYLISTS" };
+            button(p, s, Rect::new(r.x + 112.0, y, 84.0, 24.0), label, lists, green, Target::HubShow(1));
         }
         let out = Rect::new(r.x + r.w - 82.0, y, 72.0, 24.0);
         button(p, s, out, "SIGN OUT", false, ACCENT, Target::HubSignOut);
@@ -3716,6 +3718,8 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
             "Searching".to_string()
         } else if spotify || (signed && !s.hub.list.is_empty()) {
             "Nothing in this list yet.".to_string()
+        } else if s.hub.service == Service::Mixcloud {
+            "Search Mixcloud for mixes, @maker or #tag. SONGS gets a mix's tracklist.".to_string()
         } else {
             format!(
                 "Search {}, then send a result to deck A or B. Audio is cached for next time.",
@@ -3776,7 +3780,10 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
             p.text_in(left + aw, y + 34.0, (tw - aw).max(0.0), tint(m), &format!(" · {g}"));
         }
         let t = if secs > 0 { mmss(secs as f32) } else { String::new() };
-        let right = list.x + list.w - 2.0 * (bw + 6.0) - 12.0;
+        // A Mixcloud mix also offers its songs, read from its tracklist.
+        let mix = s.hub.service == Service::Mixcloud && !h.id.starts_with(crate::spotify::LIST);
+        let buttons = if mix { 3.0 } else { 2.0 };
+        let right = list.x + list.w - buttons * (bw + 6.0) - 12.0;
         // The tempo and key guessed before it is got, over its length.
         let key = guess.key.map(|k| k.name()).unwrap_or_default();
         let bpm = if guess.bpm > 0.0 { format!("~{:.0}", guess.bpm) } else { String::new() };
@@ -3795,6 +3802,10 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
             let b = Rect::new(list.x + list.w - (bw + 6.0), y + 7.0, bw, HUB_ROW - 14.0);
             button(p, s, b, "OPEN", false, green, Target::HubOpen(i));
             continue;
+        }
+        if mix {
+            let b = Rect::new(list.x + list.w - 3.0 * (bw + 6.0), y + 7.0, bw, HUB_ROW - 14.0);
+            button(p, s, b, "SONGS", false, green, Target::HubSongs(i));
         }
         for d in s.fore() {
             let colour = DECK[d];

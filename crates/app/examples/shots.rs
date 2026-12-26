@@ -783,6 +783,18 @@ fn typing(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, out: &Path, faults: &mu
     } else {
         faults.push(format!("{name}: no Spotify among the services"));
     }
+    // Mixcloud is searched with no account; its tab must still show the search.
+    if ui.tap("HubService(Mixcloud)") || ui.tap("StreamFrom(Mixcloud)") {
+        ui.render(r);
+        if !ui.targets().iter().any(|t| t.0 == "HubFocus") {
+            faults.push(format!("{name}: Mixcloud has no search field"));
+        }
+        save(r, &out.join(format!("{name}-mixcloud.png")));
+        if !(ui.tap("HubService(YouTube)") || ui.tap("StreamFrom(YouTube)")) {
+            faults.push(format!("{name}: no way back to YouTube from Mixcloud"));
+        }
+        ui.render(r);
+    }
     if !ui.tap("HubFocus") {
         faults.push(format!("{name}: no hub search field"));
         return;
