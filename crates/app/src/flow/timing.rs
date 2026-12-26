@@ -143,6 +143,13 @@ pub fn beat_frac(t: f64, (first, beat): (f64, f64)) -> f64 {
     x - x.floor()
 }
 
+/// Tempos apart: B's start (its own seconds, on its beat grid `gb`) and A's second it starts at, so B's grid beat
+/// `k` of its bars on (`b_bar` of its seconds, `b_bar_in_a` of A's at the window's rates) lands on A's `land`.
+/// Counted on the grids alone: the heard downbeats lay up to 200 ms off them, and B landed as far off A's beat.
+pub fn apart_start(first: f64, k: f64, gb: (f64, f64), b_bar_in_a: f64, land: f64) -> (f64, f64) {
+    (on_beat(first, gb), land - k * b_bar_in_a)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -232,6 +239,23 @@ pub(crate) mod tests {
         let a = |i: f64| i * 1.875;
         assert!((bar_line(10.05, a) - 18.75).abs() < 1e-9, "just past a line: that line");
         assert!((bar_line(10.2, a) - 20.625).abs() < 1e-9, "well past: the next");
+    }
+
+    #[test]
+    fn apart_b_lands_its_grid_beat_on_a_grid_beat_whatever_its_downbeats_and_rate() {
+        // B at 120 bpm (grid from 0.13 s), its heard downbeat 150 ms off the grid, bent 5% up; A at 104 bpm.
+        let (gb, b_bar, rate) = ((0.13, 0.5), 2.0, [0.0, 0.05]);
+        let ga = (0.4, 60.0 / 104.0);
+        let land = on_beat(100.0, ga);
+        for k in [0.0, 1.0, 2.5, 4.0] {
+            let b_in_a = crate::flow::window_bar(b_bar, rate);
+            let (start, lead) = apart_start(5.13 + 0.15, k, gb, b_in_a, land);
+            // B plays (1 + 5%) of its seconds per A second from `lead`.
+            let pos = start + (land - lead) * (1.0 + rate[1]) / (1.0 + rate[0]);
+            assert!(beat_frac(pos + 1e-9, gb) < 1e-6, "k {k}: B at {pos} is off its beat");
+            assert!((pos - start - k * b_bar).abs() < 1e-9, "k {k}: B is {} in, not {k} bars", pos - start);
+            assert!(beat_frac(land + 1e-9, ga) < 1e-6);
+        }
     }
 
     #[test]

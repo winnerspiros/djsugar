@@ -917,6 +917,19 @@ pub fn window_bar(b_bar: f64, rate: [f64; 2]) -> f64 {
     b_bar * (1.0 + rate[0]) / (1.0 + rate[1]).max(0.1)
 }
 
+/// Beats of a deck's own grid per bar of the window, which counts B's bars: B's meter on B, and on A as many of
+/// A's beats as B's bar (`b_bar` s) takes at the window's rates, against A's bar (`a_bar` s). At A's own bars, a
+/// 15% tempo gap put A's echo and EQ a bar off B's rise by the window's end.
+pub fn lane_beats(p: &Plan, first: bool, a_bar: f64, b_bar: f64) -> f64 {
+    if !first {
+        return p.meter[1];
+    }
+    if a_bar <= 0.0 || b_bar <= 0.0 {
+        return p.meter[0];
+    }
+    p.meter[0] * window_bar(b_bar, p.rate) / a_bar
+}
+
 /// The beat, counted as [`roll_steps`] does, where the plan's loop is let go; None when it does not loop there.
 pub fn loop_exit(p: &Plan, bar: f64, origin: f64) -> Option<f64> {
     if !moves(p, bar).looping {
@@ -1228,6 +1241,31 @@ mod tests {
             }
         }
         a
+    }
+
+    #[test]
+    fn a_lanes_run_the_window_in_b_bars_across_a_tempo_gap() {
+        // A at 120 bpm (2 s bars), B at 104 (2.31 s): A's echo at window bar x is heard where B is x bars in.
+        let mut p = shape(
+            &song(120.0, Edge::Beat, Edge::Beat, 0.0),
+            &song(104.0, Edge::Beat, Edge::Beat, 0.0),
+            Kind::EchoOut,
+            &mut 1,
+        );
+        let (a_bar, b_bar) = (2.0, 240.0 / 104.0);
+        for rate in [[0.0, 0.0], [0.03, -0.02]] {
+            p.rate = rate;
+            let a_beat = a_bar / p.meter[0];
+            for x in [1.0, 4.0, 8.0] {
+                // A's seconds to A's beat x * lane_beats, against B's x bars at B's rate in A's seconds.
+                let a_secs = x * lane_beats(&p, true, a_bar, b_bar) * a_beat;
+                assert!((a_secs - x * window_bar(b_bar, rate)).abs() < 1e-9, "{rate:?} {x}: {a_secs}");
+            }
+            assert_eq!(lane_beats(&p, false, a_bar, b_bar), p.meter[1]);
+        }
+        // Matched, A's own bars.
+        p.rate = [0.0, 0.0];
+        assert!((lane_beats(&p, true, 2.0, 2.0) - p.meter[0]).abs() < 1e-12);
     }
 
     #[test]

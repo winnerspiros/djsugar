@@ -4961,9 +4961,10 @@ impl State {
             // At their own tempos the two grids agree only at one instant: it is where B is first heard (the
             // drop of a cut, B's rise under an echo), not where its silent window starts. B's bar there lands on
             // A's bar that many bars on, and B starts as far before it as its own bars take.
+            // B's bars to there on its grid, in A's seconds at the window's rates: counted on its heard downbeats
+            // and its own seconds, B landed 100 to 210 ms off A's beat.
             let k = crate::flow::heard_from(&p);
-            let b_from = bar_index(od, first, ob / or);
-            let ahead = bar_time(od, b_from + k, ob / or) - first;
+            let ahead = k * b_bar;
             let a_from = bar_index(ld, line, ab / lr);
             let land = |extra: f64| on_beat(bar_time(ld, a_from + k + extra, ab / lr), ga);
             let mut extra = 0.0;
@@ -4971,7 +4972,7 @@ impl State {
             while land(extra) - ahead < now - crate::flow::timing::LINE_LATE * ab / lr && extra < 4.0 {
                 extra += 1.0;
             }
-            let lead = land(extra) - ahead;
+            let (b_start, lead) = crate::flow::timing::apart_start(first, k, gb, b_bar, land(extra));
             if k > 0.0 {
                 crate::log::note(&format!(
                     "flow: tempos apart, B first heard {k:.2} bars in: it lands on A's bar at {:.2} s, B starts {ahead:.2} s before",
@@ -4979,10 +4980,13 @@ impl State {
                 ));
             }
             // A's moves count from the window's start on both, B's from its heard downbeat.
+            // B's lanes count its beats from where it starts: from its planned entry they ran a bar or two
+            // ahead of B and of A's echo, a hole or bump under the tail.
             p.out_at = lead;
-            start = place(first);
+            p.in_at = b_start.max(0.0);
+            start = place(b_start);
             into = 0.0;
-            (place(first), lead)
+            (start, lead)
         };
         // Downbeats left from the song before would land past this one's end: its own entry point then.
         if at + p.bars * ob > o.frames as f64 {
@@ -5376,14 +5380,22 @@ impl State {
             return 0;
         }
         let (from, to, plan) = (run.from, run.to, run.plan);
+        // A's and B's bars in their own seconds: the window runs B's, so A's lanes are stretched to them.
+        let own_bar = |d: usize, m: f64| {
+            self.decks[d].loaded.as_ref().map_or(0.0, |l| {
+                l.grid.map_or(0.5 * f64::from(l.rate), |g| g.beat_frames(l.rate)) * m / f64::from(l.rate.max(1))
+            })
+        };
+        let bars = (own_bar(from, plan.meter[0]), own_bar(to, plan.meter[1]));
         // Each move on the beats of the deck it acts on, counted on its own grid from where its window starts.
         // A pattern trading on the control plays its steps there, `heard` for this deck's turn, else `quiet`.
         let send_traded = |d: usize, group: &str, item: &str, trade: Option<(Key, f64, f64)>, f: Mover| {
             let base = |x: f64| f(&crate::flow::moves(&plan, x));
             let meter = plan.meter[usize::from(d != from)];
+            let per_bar = crate::flow::lane_beats(&plan, d == from, bars.0, bars.1);
             let mut points = Points::new();
             for (x, v) in crate::flow::lane(base, bar, plan.bars, MAX_POINTS) {
-                points.push(x * meter, v, Shape::Linear);
+                points.push(x * per_bar, v, Shape::Linear);
             }
             if let Some(mut q) = trade.and_then(|(k, heard, quiet)| traded(&plan, k, heard, quiet)) {
                 q.start *= meter / 4.0;
