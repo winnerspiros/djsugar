@@ -81,9 +81,12 @@ pub(super) fn quad_bounds(q: &Quad) -> [f32; 4] {
     [x - pad, y - pad, x + w + pad, y + h + pad]
 }
 
+/// Where a picture is drawn: a turned one reaches out to half its diagonal about its middle.
 pub(super) fn pic_bounds(p: &Pic) -> [f32; 4] {
     let [x, y, w, h] = p.rect;
-    [x - 1.0, y - 1.0, x + w + 1.0, y + h + 1.0]
+    let turned = p.uv[0] < 32768 && p.vj[0] != 0;
+    let (gx, gy) = if turned { ((w.hypot(h) - w) * 0.5, (w.hypot(h) - h) * 0.5) } else { (0.0, 0.0) };
+    [x - 1.0 - gx, y - 1.0 - gy, x + w + 1.0 + gx, y + h + 1.0 + gy]
 }
 
 /// Where a glyph is drawn, as glyph.wgsl blurs it and turns it about its corner: within its diagonal of it.

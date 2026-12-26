@@ -121,6 +121,7 @@ pub struct Pic {
     pub radius: f32,
     pub tint: u32,
     /// For a video: the second layer it is mixed with and how, as [`Vj::pack`] makes it; zeros draw it alone.
+    /// For a picture: how far it is turned about its middle, in radians as the bits of an f32.
     pub vj: [u32; 2],
 }
 
@@ -612,11 +613,19 @@ impl Painter {
 
     /// Draws the part `cut` (left, top, width, height in its pixels) of the picture kept as `key`; false when
     /// there is none.
-    pub fn picture_cut(&mut self, key: u64, cut: [u16; 4], (x, y, w, h): (f32, f32, f32, f32), tint: u32) -> bool {
+    pub fn picture_cut(
+        &mut self,
+        key: u64,
+        cut: [u16; 4],
+        (x, y, w, h): (f32, f32, f32, f32),
+        turn: f32,
+        tint: u32,
+    ) -> bool {
         let Some(uv) = self.pictures.find(key) else { return false };
         let s = self.scale;
         let uv = [uv[0] + cut[0], uv[1] + cut[1], cut[2], cut[3]];
-        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: 0.0, tint, vj: [0; 2] });
+        let vj = [turn.to_bits(), 0];
+        self.pics.push(Pic { rect: [x * s, y * s, w * s, h * s], uv, radius: 0.0, tint, vj });
         true
     }
 

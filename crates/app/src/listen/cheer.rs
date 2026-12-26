@@ -7,15 +7,19 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, rgb};
 
 use super::glass::{WHITE, mix};
 use crate::sugar::fade;
 
 /// The most emoji one burst throws: the pool is this big and each tap fills it again.
-pub const MOST: usize = 24;
-/// How long an answer lasts, love's pop in the middle the longest.
-pub const LASTS: f32 = 1.5;
+pub const MOST: usize = 32;
+/// How long an answer can last: by then every emoji has settled and faded or left.
+pub const LASTS: f32 = 3.5;
+/// How long the button's own answer and love's pop in the middle last.
+const POP: f32 = 1.5;
+/// The most of the player's shapes the emoji land on.
+pub const WALLS: usize = 12;
 /// Emoji of a mood kept for one burst; cells past them hold the streak's and love's own.
 const PICKS: usize = 6;
 const STREAK_CELL: usize = 14;
@@ -26,12 +30,18 @@ const SHEET: usize = 4 * CELL;
 const KEY: u64 = 0xC4EE_5EE7_0000_0001;
 /// Taps of one kind this close together make a streak.
 const STREAK_GAP: f32 = 45.0;
-const GRAVITY: f32 = 340.0;
+/// Pixels a second squared: a dislike's emoji are heavier and drop harder.
+const GRAVITY: f32 = 1500.0;
+const HEAVY: f32 = 2300.0;
+/// Air drag a second, bounce kept on a hit (light, heavy), sliding lost to friction, and the step of the sim.
+const DRAG: f32 = 0.35;
+const BOUNCE: [f32; 2] = [0.45, 0.12];
+const FRICTION: f32 = 0.45;
+const STEP: f32 = 1.0 / 240.0;
+const STILL: f32 = 0.6;
 
 pub const WARM: u32 = rgb(0xff8a4c);
 pub const COOL: u32 = rgb(0x8fa8c8);
-/// The words' pill: a dark glass behind them and a soft shadow under it.
-const PILL: u32 = rgb(0x14111e);
 /// What love pops in the middle: heart eyes, smiling with hearts, a sparkling heart, a red heart.
 const LOVE: [char; 4] = ['\u{1F60D}', '\u{1F970}', '\u{1F496}', '\u{2764}'];
 
@@ -40,27 +50,34 @@ pub fn accent(up: bool) -> u32 {
     if up { WARM } else { COOL }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Path {
-    #[default]
-    Fly,
-    Spiral,
-    Fall,
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 struct Bit {
     cell: u8,
-    path: Path,
     angle: f32,
     speed: f32,
     size: f32,
-    /// 1 near, down to 0.55 far: far ones are smaller, fainter and hazier.
-    depth: f32,
-    life: f32,
     delay: f32,
     wobble: f32,
     phase: f32,
+    flown: bool,
+    gone: bool,
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    turn: f32,
+    spin: f32,
+    /// Seconds it has lain still on something, then how far it has faded out, 0 to 1.
+    rest: f32,
+    out: f32,
+    squash: f32,
+    held: bool,
+}
+
+impl Bit {
+    fn r(&self) -> f32 {
+        self.size * 0.4
+    }
 }
 
 /// The emoji moods of `res/reactions.json`, each a list of code points.
@@ -135,7 +152,10 @@ pub struct Cheer {
     /// How many of the mood's picks the font has: with none, dots of colour fly instead.
     have: usize,
     sheet: Sheet,
-    label: String,
+    /// Where the buttons were last drawn, up first, and how far the sim has run.
+    from: [(f32, f32); 2],
+    ran: f32,
+    alive: usize,
 }
 
 fn ease_out(k: f32) -> f32 {
@@ -169,44 +189,33 @@ fn fill(t: f32) -> f32 {
     (t / 0.1).min(1.0).min(((1.3 - t) / 0.4).clamp(0.0, 1.0))
 }
 
-/// Where a bit is `t` seconds after the tap, from the button: offset, size and strength; None before and after.
-fn place(b: &Bit, t: f32) -> Option<(f32, f32, f32, f32)> {
-    let a = t - b.delay;
-    if !(0.0..b.life).contains(&a) {
-        return None;
+/// Pushes circle `(x, y, r)` out of `w`: the way out as a unit normal and how deep it was, or None if apart.
+fn hit(w: &Rect, x: f32, y: f32, r: f32) -> Option<(f32, f32, f32)> {
+    let (nx, ny) = (x.clamp(w.x, w.x + w.w), y.clamp(w.y, w.y + w.h));
+    let (dx, dy) = (x - nx, y - ny);
+    let d = dx.hypot(dy);
+    if d > 1e-4 {
+        return (d < r).then_some((dx / d, dy / d, r - d));
     }
-    let (x, y) = match b.path {
-        Path::Fly => (b.angle.sin() * b.speed * a, -b.angle.cos() * b.speed * a + 0.5 * GRAVITY * a * a),
-        Path::Spiral => {
-            let (r, th) = (6.0 + 30.0 * a, b.angle + 7.0 * a);
-            (r * th.cos(), r * th.sin() * 0.45 - b.speed * 0.55 * a)
-        }
-        Path::Fall => fall(b, a),
-    };
-    let x = x + (b.wobble * a + b.phase).sin() * 3.0 * b.depth;
-    let pop = spring(a, 0.0, 0.0, 26.0, 0.45);
-    let k = ((a - 0.6 * b.life) / (0.4 * b.life)).clamp(0.0, 1.0);
-    let left = 1.0 - k * k * (3.0 - 2.0 * k);
-    Some((x, y, b.size * pop * (0.75 + 0.25 * left), left * (0.45 + 0.55 * b.depth)))
+    // The middle is inside: out by the nearest side.
+    let sides = [(x - w.x, -1.0, 0.0), (w.x + w.w - x, 1.0, 0.0), (y - w.y, 0.0, -1.0), (w.y + w.h - y, 0.0, 1.0)];
+    let (k, ux, uy) = sides.into_iter().fold((f32::MAX, 0.0, 0.0), |m, s| if s.0 < m.0 { s } else { m });
+    Some((ux, uy, k + r))
 }
 
-/// A dislike's bit: a small hop, down to a floor below the button, one low bounce, then sinking away.
-fn fall(b: &Bit, a: f32) -> (f32, f32) {
-    const G: f32 = 520.0;
-    let (vx, vy) = (b.angle.sin() * 60.0, -b.speed * 0.45);
-    let floor = 14.0 + 24.0 * b.depth;
-    let hit = (-vy + (vy * vy + 2.0 * G * floor).sqrt()) / G;
-    let back = 0.3 * (vy + G * hit);
-    let up = 2.0 * back / G;
-    let x = vx * a.min(hit + up);
-    if a < hit {
-        (x, vy * a + 0.5 * G * a * a)
-    } else if a < hit + up {
-        let u = a - hit;
-        (x, floor - back * u + 0.5 * G * u * u)
-    } else {
-        (x, floor + 14.0 * (a - hit - up))
+/// Takes the part of `b`'s speed into the normal away, bounced back by `e`, slowed along the face by friction.
+fn bounce(b: &mut Bit, (nx, ny): (f32, f32), e: f32) {
+    let vn = b.vx * nx + b.vy * ny;
+    if vn >= 0.0 {
+        return;
     }
+    let (tx, ty) = (-ny, nx);
+    let vt = b.vx * tx + b.vy * ty;
+    let vt = vt - vt.clamp(-FRICTION * (1.0 + e) * -vn, FRICTION * (1.0 + e) * -vn);
+    let vn = if -vn < 40.0 { 0.0 } else { -vn * e };
+    (b.vx, b.vy) = (nx * vn + tx * vt, ny * vn + ty * vt);
+    b.spin += (vt / b.r() - b.spin) * 0.3;
+    b.squash = b.squash.max((-vn / 3000.0).min(0.2));
 }
 
 fn cut(cell: usize) -> [u16; 4] {
@@ -243,39 +252,21 @@ impl Cheer {
         let n = self.n as f32;
         for (i, b) in self.bits[..self.n].iter_mut().enumerate() {
             let k = (i as f32 + 0.5) / n;
-            let depth = d.range(0.55, 1.0);
-            let path = match (up, d.next() < 0.3) {
-                (false, _) => Path::Fall,
-                (true, true) => Path::Spiral,
-                (true, false) => Path::Fly,
-            };
+            let (fan, speed) = if up { (1.1, d.range(650.0, 1050.0)) } else { (0.9, d.range(180.0, 320.0)) };
             *b = Bit {
                 cell: d.below(self.have.max(1)) as u8,
-                path,
-                angle: if path == Path::Spiral {
-                    d.range(0.0, TAU)
-                } else {
-                    (k * 2.0 - 1.0) * 1.3 + d.range(-0.15, 0.15)
-                },
-                speed: d.range(150.0, 260.0)
-                    * (0.7 + 0.3 * depth)
-                    * (1.0 + 0.05 * streak as f32 + 0.3 * f32::from(self.love)),
-                size: d.range(15.0, 24.0) * depth,
-                depth,
-                life: d.range(0.8, 1.15),
-                delay: d.range(0.0, 0.05),
+                angle: (k * 2.0 - 1.0) * fan + d.range(-0.15, 0.15),
+                speed: speed * (1.0 + 0.05 * streak as f32 + 0.2 * f32::from(self.love)),
+                size: if up { d.range(22.0, 34.0) } else { d.range(24.0, 32.0) },
+                delay: d.range(0.0, 0.06),
                 wobble: d.range(4.0, 9.0),
                 phase: d.range(0.0, TAU),
+                spin: d.range(-6.0, 6.0) * if up { 1.0 } else { 0.5 },
+                ..Bit::default()
             };
         }
-        self.bits[..self.n].sort_unstable_by(|a, b| a.depth.total_cmp(&b.depth));
+        (self.ran, self.alive) = (0.0, self.n);
         self.sheet.made = false;
-        self.label = match (self.love, up, self.streak) {
-            (true, ..) => "love this".into(),
-            (_, true, s) if s >= 3 => format!("more like this  x{s}"),
-            (_, true, _) => "more like this".into(),
-            _ => "less like this".into(),
-        };
     }
 
     /// Seconds since the tap, while it still shows.
@@ -284,7 +275,12 @@ impl Cheer {
     }
 
     pub fn moving(&self) -> bool {
-        self.age().is_some()
+        self.age().is_some_and(|t| t < POP || self.alive > 0)
+    }
+
+    /// Where the buttons are, up first, for the emoji to fly from.
+    pub fn aim(&mut self, from: [(f32, f32); 2]) {
+        self.from = from;
     }
 
     /// Which thumb was given last.
@@ -318,43 +314,132 @@ impl Cheer {
         }
     }
 
-    /// Everything over the page: the ring, the page's glow or grey flash, the emoji, love's pop and the words.
-    /// `from` is where each button is, up first; `page` is the player's.
-    pub fn over(&mut self, p: &mut Painter, t: f32, from: [(f32, f32); 2], page: Rect) {
-        let (cx, cy) = from[usize::from(!self.up)];
-        let colour = accent(self.up);
-        if !self.calm {
-            self.page(p, t, page);
-            let q = ((t - 0.03) / 0.45).clamp(0.0, 1.0);
-            if q < 1.0 {
-                // Kept inside the button's own half of the gap so it never crosses the other thumb.
-                let room = 0.5 * (from[1].0 - from[0].0).abs() - 0.5;
-                let r = room * (0.7 + 0.3 * ease_out(q));
-                let strength = if self.up { 170.0 } else { 110.0 };
-                p.arc(cx, cy, r, 1.4 * (1.0 - q) + 0.4, 0.0, 1.0, fade(colour, (strength * (1.0 - q).powi(2)) as u32));
-            }
-            self.emoji(p, t, (cx, cy), page);
+    /// Everything over the page: the ring, the page's glow or grey flash, the emoji and love's pop. `page` is the
+    /// whole screen the emoji fall down; `walls` are the player's shapes they land on.
+    pub fn over(&mut self, p: &mut Painter, t: f32, page: Rect, walls: &[Rect]) {
+        if self.calm {
+            return;
         }
-        let a = (t / 0.12).min(1.0).min(((LASTS - 0.1 - t) / 0.5).clamp(0.0, 1.0));
-        let st = Style::new(10.5, Weight::Semibold, fade(mix(colour, WHITE, 0.55), (a * 255.0) as u32));
-        let rise = if self.calm { 0.0 } else { 8.0 * ease_out(t / LASTS) };
-        let w = p.text_width(st, &self.label);
-        let mid = (from[0].0 + from[1].0) * 0.5;
-        let lift = if self.calm {
-            20.0
-        } else if !self.up {
-            40.0
-        } else if self.love {
-            92.0
-        } else {
-            84.0
-        };
-        let (x, base) = ((mid - w * 0.5).clamp(page.x + 8.0, page.x + page.w - w - 8.0), cy - lift - rise);
-        let (px, py, pw, ph) = (x - 8.0, base - 12.5, w + 16.0, 17.0);
-        p.glow(px, py + 2.0, pw, ph, ph * 0.5, 6.0, fade(rgb(0x000000), (a * 110.0) as u32));
-        p.rect(px, py, pw, ph, ph * 0.5, fade(PILL, (a * 200.0) as u32));
-        p.rim(0.6, fade(colour, (a * 70.0) as u32));
-        p.text(x, base, st, &self.label);
+        let from = self.from;
+        let (cx, cy) = from[usize::from(!self.up)];
+        self.page(p, t, page);
+        let q = ((t - 0.03) / 0.45).clamp(0.0, 1.0);
+        if q < 1.0 {
+            // Kept inside the button's own half of the gap so it never crosses the other thumb.
+            let room = 0.5 * (from[1].0 - from[0].0).abs() - 0.5;
+            let r = room * (0.7 + 0.3 * ease_out(q));
+            let strength = if self.up { 170.0 } else { 110.0 };
+            p.arc(
+                cx,
+                cy,
+                r,
+                1.4 * (1.0 - q) + 0.4,
+                0.0,
+                1.0,
+                fade(accent(self.up), (strength * (1.0 - q).powi(2)) as u32),
+            );
+        }
+        self.step(t, page, walls);
+        self.emoji(p, t, (cx, cy), page);
+    }
+
+    /// Runs the emoji on to `t` in fixed steps: thrown from the button, falling, bouncing off `walls` and each
+    /// other, lying still a moment and then fading.
+    fn step(&mut self, t: f32, page: Rect, walls: &[Rect]) {
+        let walls = &walls[..walls.len().min(WALLS)];
+        let (g, e) = if self.up { (GRAVITY, BOUNCE[0]) } else { (HEAVY, BOUNCE[1]) };
+        let (cx, cy) = self.from[usize::from(!self.up)];
+        let mut steps = 0;
+        while self.ran + STEP <= t && steps < 60 {
+            (self.ran, steps) = (self.ran + STEP, steps + 1);
+            let now = self.ran;
+            for b in &mut self.bits[..self.n] {
+                if b.gone || now < b.delay {
+                    continue;
+                }
+                if !b.flown {
+                    (b.flown, b.x, b.y) = (true, cx, cy);
+                    (b.vx, b.vy) = (b.angle.sin() * b.speed, -b.angle.cos() * b.speed);
+                }
+                let still = b.held && b.vx.hypot(b.vy) < 30.0;
+                b.rest = if still { b.rest + STEP } else { (b.rest - 2.0 * STEP).max(0.0) };
+                if still {
+                    b.spin *= 0.9;
+                }
+                if b.rest > STILL || b.out > 0.0 || now > LASTS - 0.45 {
+                    b.out += STEP / 0.35;
+                }
+                let fading = b.out > 0.0;
+                b.vy += g * STEP;
+                if !b.held {
+                    b.vx += (b.wobble * now + b.phase).sin() * 90.0 * STEP;
+                }
+                b.held = false;
+                let k = 1.0 - DRAG * STEP;
+                (b.vx, b.vy) = (b.vx * k, b.vy * k);
+                (b.x, b.y, b.turn) = (b.x + b.vx * STEP, b.y + b.vy * STEP, b.turn + b.spin * STEP);
+                b.squash *= 0.94;
+                // A dislike's emoji sinks through what it lay on as it fades; a like's shrinks where it is.
+                if fading && !self.up {
+                    (b.vx, b.vy, b.spin) = (0.0, 40.0, 0.0);
+                } else {
+                    let r = b.r();
+                    let bottom = Rect::new(page.x - 50.0, page.y + page.h, page.w + 100.0, 50.0);
+                    let left = Rect::new(page.x - 50.0, page.y - 2000.0, 50.0, page.h + 2000.0);
+                    let right = Rect { x: page.x + page.w, ..left };
+                    // The player's shapes catch only what falls onto their tops, so a throw rises through them.
+                    let (x, falling, was) = (b.x, b.vy >= 0.0, b.y - b.vy * STEP);
+                    let tops =
+                        walls.iter().filter(|w| falling && was + r <= w.y + 1.0 && (w.x..w.x + w.w).contains(&x));
+                    for w in tops.chain([&bottom, &left, &right]) {
+                        if let Some((nx, ny, deep)) = hit(w, b.x, b.y, r) {
+                            (b.x, b.y) = (b.x + nx * deep, b.y + ny * deep);
+                            bounce(b, (nx, ny), e);
+                            b.held |= ny < -0.6;
+                        }
+                    }
+                }
+                b.gone = b.out >= 1.0 || b.y - b.r() > page.y + page.h + 40.0;
+            }
+            self.collide(e);
+        }
+        self.alive = self.bits[..self.n].iter().filter(|b| !b.gone).count();
+    }
+
+    /// Emoji push each other apart where they overlap, the heavier lower one holding up the one on it.
+    fn collide(&mut self, e: f32) {
+        for i in 0..self.n {
+            let (head, tail) = self.bits[..self.n].split_at_mut(i + 1);
+            let a = &mut head[i];
+            if !a.flown || a.gone || (a.out > 0.0 && !self.up) {
+                continue;
+            }
+            for b in tail.iter_mut().filter(|b| b.flown && !b.gone && (b.out == 0.0 || self.up)) {
+                let (dx, dy) = (b.x - a.x, b.y - a.y);
+                let (d, min) = (dx.hypot(dy), a.r() + b.r());
+                if d >= min || d < 1e-4 {
+                    continue;
+                }
+                let (nx, ny) = (dx / d, dy / d);
+                let (ma, mb) = (a.r() * a.r(), b.r() * b.r());
+                let (ka, kb) = (mb / (ma + mb), ma / (ma + mb));
+                let deep = min - d;
+                (a.x, a.y, b.x, b.y) =
+                    (a.x - nx * deep * ka, a.y - ny * deep * ka, b.x + nx * deep * kb, b.y + ny * deep * kb);
+                let vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+                if vn < 0.0 {
+                    let j = -(1.0 + e * 0.5) * vn;
+                    (a.vx, a.vy) = (a.vx - nx * j * ka, a.vy - ny * j * ka);
+                    (b.vx, b.vy) = (b.vx + nx * j * kb, b.vy + ny * j * kb);
+                }
+                // The one on top rests on the other.
+                if ny > 0.6 {
+                    a.held = true;
+                } else if ny < -0.6 {
+                    b.held = true;
+                }
+            }
+        }
     }
 
     /// A like lights the page's foot a moment; a dislike dims the page with a cool line under it.
@@ -381,16 +466,18 @@ impl Cheer {
             p.pictures.set(KEY, SHEET, SHEET, &self.sheet.rgba);
             self.sheet.made = true;
         }
-        for b in &self.bits[..self.n] {
-            let Some((x, y, s, a)) = place(b, t) else { continue };
-            let (x, y) = (cx + x, cy + y);
+        for b in self.bits[..self.n].iter().filter(|b| b.flown && !b.gone) {
+            let pop = spring(t - b.delay, 0.0, 0.0, 26.0, 0.45);
+            let left = 1.0 - b.out * b.out * (3.0 - 2.0 * b.out);
+            let s = b.size * pop * if self.up { 0.4 + 0.6 * left } else { 1.0 };
+            let tint = fade(WHITE, (left * 255.0) as u32);
             if self.have == 0 {
-                let r = s * 0.22;
-                p.rect(x - r, y - r, r * 2.0, r * 2.0, r, fade(accent(self.up), (a * 255.0) as u32));
+                let r = s * 0.3;
+                p.rect(b.x - r, b.y - r, r * 2.0, r * 2.0, r, fade(accent(self.up), (left * 255.0) as u32));
                 continue;
             }
-            let tint = fade(mix(WHITE, rgb(0x9a9aae), (1.0 - b.depth) * 0.9), (a * 255.0) as u32);
-            self.picture(p, usize::from(b.cell), (x - s * 0.5, y - s * 0.5, s, s), tint);
+            let (w, h) = (s * (1.0 + b.squash), s * (1.0 - b.squash));
+            self.picture(p, usize::from(b.cell), (b.x - w * 0.5, b.y + s * 0.5 - h, w, h), b.turn, tint);
         }
         if self.love {
             self.shockwave(p, t, page);
@@ -402,13 +489,13 @@ impl Cheer {
             let s = 22.0 * spring(t, 0.0, 0.0, 20.0, 0.45);
             let a = ((1.2 - t) / 0.3).clamp(0.0, 1.0);
             let y = cy - 30.0 - 12.0 * ease_out(t / 1.2);
-            self.picture(p, STREAK_CELL, (cx - s * 0.5, y - s * 0.5, s, s), fade(WHITE, (a * 255.0) as u32));
+            self.picture(p, STREAK_CELL, (cx - s * 0.5, y - s * 0.5, s, s), 0.0, fade(WHITE, (a * 255.0) as u32));
         }
         if self.love {
             let (mx, my) = (page.x + page.w * 0.5, page.y + page.h * 0.42);
             let s = 84.0 * spring(t, 0.0, 0.0, 18.0, 0.4);
-            let a = ((LASTS - t) / 0.4).clamp(0.0, 1.0);
-            self.picture(p, LOVE_CELL, (mx - s * 0.5, my - s * 0.5, s, s), fade(WHITE, (a * 255.0) as u32));
+            let a = ((POP - t) / 0.4).clamp(0.0, 1.0);
+            self.picture(p, LOVE_CELL, (mx - s * 0.5, my - s * 0.5, s, s), 0.0, fade(WHITE, (a * 255.0) as u32));
         }
     }
 
@@ -424,10 +511,10 @@ impl Cheer {
     }
 
     /// One emoji of the sheet; sent again should the covers have pushed it out.
-    fn picture(&self, p: &mut Painter, cell: usize, at: (f32, f32, f32, f32), tint: u32) {
-        if !p.picture_cut(KEY, cut(cell), at, tint) {
+    fn picture(&self, p: &mut Painter, cell: usize, at: (f32, f32, f32, f32), turn: f32, tint: u32) {
+        if !p.picture_cut(KEY, cut(cell), at, turn, tint) {
             p.pictures.set(KEY, SHEET, SHEET, &self.sheet.rgba);
-            p.picture_cut(KEY, cut(cell), at, tint);
+            p.picture_cut(KEY, cut(cell), at, turn, tint);
         }
     }
 }
@@ -449,37 +536,65 @@ mod tests {
         assert_eq!(shake(0.5), 0.0);
     }
 
-    #[test]
-    fn every_bit_is_gone_when_the_answer_ends_and_a_tap_fills_the_same_pool() {
+    const PAGE: Rect = Rect { x: 0.0, y: 0.0, w: 400.0, h: 900.0 };
+
+    /// A burst thrown from the middle of the page and run at 60 frames a second up to `end`.
+    fn run(up: bool, walls: &[Rect], end: f32, mut each: impl FnMut(&Cheer, f32)) -> Cheer {
         let mut c = Cheer::default();
-        c.start(true, false, false, 7);
-        let first = c.n;
-        assert!((8..=MOST).contains(&first));
-        assert!(c.bits[..c.n].iter().any(|b| place(b, 0.3).is_some()));
-        assert!(c.bits[..c.n].iter().all(|b| place(b, LASTS).is_none() && place(b, -0.01).is_none()));
-        let pool = c.bits.as_ptr();
-        c.start(true, false, false, 8);
-        c.start(true, false, false, 9);
-        assert_eq!(c.streak, 3);
-        assert!(c.n >= 12, "a streak throws more");
-        assert_eq!(pool, c.bits.as_ptr(), "the pool is used again, not made anew");
-        c.start(false, false, false, 10);
-        assert_eq!((c.streak, c.label.as_str()), (1, "less like this"));
-        assert!(c.bits[..c.n].iter().all(|b| b.path == Path::Fall));
-        c.start(true, true, false, 11);
-        assert_eq!((c.n, c.label.as_str()), (MOST, "love this"));
-        c.start(true, false, true, 12);
-        assert_eq!(c.n, 0, "reduce motion throws nothing");
-        assert_eq!(c.button(true, Some(0.1)).0, 1.0);
+        c.start(up, false, false, 7);
+        c.aim([(190.0, 500.0), (210.0, 500.0)]);
+        for i in 1..=(end * 60.0) as u32 {
+            let t = i as f32 / 60.0;
+            c.step(t, PAGE, walls);
+            each(&c, t);
+        }
+        c
     }
 
     #[test]
-    fn a_dislike_lands_bounces_once_and_sinks() {
-        let b = Bit { angle: 0.0, speed: 160.0, depth: 1.0, life: 1.0, ..Bit::default() };
-        let ys: Vec<f32> = (0..100).map(|i| fall(&b, i as f32 * 0.01).1).collect();
-        assert!(ys[3] < 0.0, "it hops first");
-        assert!(ys[..40].iter().all(|&y| y <= 38.01), "it bounces off the floor before sinking");
-        assert!(ys[99] > 38.0, "and ends below the floor, sinking");
+    fn gravity_takes_every_emoji_down_to_the_screen_foot() {
+        let mut lowest = [0.0f32; MOST];
+        let c = run(true, &[], 2.0, |c, _| {
+            for (l, b) in lowest.iter_mut().zip(&c.bits[..c.n]) {
+                *l = l.max(b.y + b.r());
+            }
+        });
+        let down = lowest[..c.n].iter().filter(|&&y| y > PAGE.h - 6.0).count();
+        assert!(down * 4 >= c.n * 3, "{down} of {} reached the foot, the rest lie on them: {lowest:?}", c.n);
+        assert!(c.bits[..c.n].iter().all(|b| b.y + b.r() <= PAGE.h + 0.5 || b.out > 0.0), "none falls through");
+    }
+
+    #[test]
+    fn a_dislike_lands_on_a_shape_and_lies_on_its_top() {
+        let shelf = Rect::new(100.0, 560.0, 200.0, 30.0);
+        let mut on = 0;
+        run(false, &[shelf], 1.0, |c, t| {
+            if (0.9..0.92).contains(&t) {
+                on = c.bits[..c.n]
+                    .iter()
+                    .filter(|b| b.held && (b.y + b.r() - shelf.y).abs() < 1.5 && b.vx.hypot(b.vy) < 30.0)
+                    .count();
+            }
+        });
+        assert!(on >= 2, "only {on} lie on the shelf");
+    }
+
+    #[test]
+    fn every_emoji_is_gone_by_the_end_and_a_tap_fills_the_same_pool() {
+        let mut c = run(true, &[Rect::new(50.0, 700.0, 300.0, 40.0)], LASTS, |_, _| ());
+        assert!((8..=MOST).contains(&c.n));
+        assert_eq!(c.alive, 0, "all faded by {LASTS} s");
+        let pool = c.bits.as_ptr();
+        c.start(true, false, false, 8);
+        c.start(true, false, false, 9);
+        assert_eq!((c.streak, c.alive), (3, c.n));
+        assert!(c.n >= 12, "a streak throws more");
+        assert_eq!(pool, c.bits.as_ptr(), "the pool is used again, not made anew");
+        c.start(true, true, false, 11);
+        assert_eq!(c.n, MOST);
+        c.start(true, false, true, 12);
+        assert_eq!(c.n, 0, "reduce motion throws nothing");
+        assert_eq!(c.button(true, Some(0.1)).0, 1.0);
     }
 
     #[test]
@@ -506,14 +621,24 @@ mod tests {
         println!("lacks {} of {}: {lacks:?}", lacks.len(), m.like.iter().chain(&m.dislike).flatten().count());
     }
 
-    /// Frames of a like, a streak of five, a dislike and love, written to /tmp/cheer-frames.
+    /// Frames of a like, a streak of five, a dislike and love over a phone's player, written to /tmp/cheer-frames.
     #[test]
     #[ignore = "writes pictures to look at"]
     fn frames() {
-        let (w, h, scale) = (360.0, 300.0, 2.0);
+        let (w, h, scale) = (400.0, 860.0, 1.5);
         std::fs::create_dir_all("/tmp/cheer-frames").unwrap();
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         let mut r = sugar_ui::Renderer::offscreen((w * scale) as u32, (h * scale) as u32).expect("a software GPU");
+        let walls = [
+            Rect::new(30.0, 90.0, 340.0, 340.0),
+            Rect::new(30.0, 462.0, 280.0, 26.0),
+            Rect::new(30.0, 540.0, 340.0, 4.0),
+            Rect::new(164.0, 640.0, 72.0, 72.0),
+            Rect::new(55.0, 650.0, 54.0, 54.0),
+            Rect::new(291.0, 650.0, 54.0, 54.0),
+            Rect::new(30.0, 736.0, 340.0, 52.0),
+        ];
+        let from = [(w * 0.5 - 10.0, 600.0), (w * 0.5 + 10.0, 600.0)];
         for (name, up, love, taps) in [
             ("like", true, false, 1),
             ("streak", true, false, 5),
@@ -524,11 +649,14 @@ mod tests {
             for n in 0..taps {
                 c.start(up, love, false, 40 + n);
             }
-            for t in [0.04, 0.1, 0.2, 0.35, 0.6, 0.9, 1.2] {
+            c.aim(from);
+            for i in 1..=150 {
+                let t = i as f32 / 60.0;
                 p.begin(scale);
-                let page = Rect::new(0.0, 0.0, w, h);
                 p.rect(0.0, 0.0, w, h, 0.0, rgb(0x1a1626));
-                let from = [(w * 0.5 - 10.0, h * 0.75), (w * 0.5 + 10.0, h * 0.75)];
+                for b in &walls {
+                    p.rect(b.x, b.y, b.w, b.h, 8.0_f32.min(b.h * 0.5), rgb(0x2c2640));
+                }
                 let (k, f, dx) = c.button(up, Some(t));
                 c.under(&mut p, t, from[usize::from(!up)]);
                 for (n, m) in
@@ -539,7 +667,10 @@ mod tests {
                     let colour = mix(rgb(0xd8d0ff), accent(n == 0), f);
                     super::super::glass::mark(&mut p, m, (from[n].0 + dx, from[n].1), 4.5 * k, colour);
                 }
-                c.over(&mut p, t, from, page);
+                c.over(&mut p, t, Rect::new(0.0, 0.0, w, h), &walls);
+                if ![18, 48, 90, 150].contains(&i) {
+                    continue;
+                }
                 let ground = p.ground();
                 r.render(&mut p, ground);
                 r.read(|px| {
@@ -549,7 +680,7 @@ mod tests {
                             out.extend_from_slice(&[b[2], b[1], b[0]]);
                         }
                     }
-                    std::fs::write(format!("/tmp/cheer-frames/{name}-{:04}.ppm", (t * 1000.0) as u32), out).unwrap();
+                    std::fs::write(format!("/tmp/cheer-frames/{name}-{:04}.ppm", i * 1000 / 60), out).unwrap();
                 });
             }
         }

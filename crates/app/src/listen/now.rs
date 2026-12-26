@@ -399,6 +399,27 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
         mark(p, if s.listen_full { Mark::Shrink } else { Mark::Expand }, c, 8.0, TEXT);
         touch(s, b, Target::ListenFull);
     }
+    // A thumb's emoji fall down the whole screen over all of it, landing on the cover, the words and buttons.
+    if let Some(t) = s.listen.cheer.age() {
+        let (reach, round) = ((w * 0.3).min(118.0), Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0));
+        let title = Rect::new(
+            named.x,
+            named.y - named.h * 0.8,
+            p.text_width(Style::new(named.h, Weight::Bold, TEXT), &title).min(named.w),
+            named.h,
+        );
+        let walls = [
+            art,
+            title,
+            Rect::new(bar.x, bar.y + 10.0, bar.w, 4.0),
+            chip,
+            round,
+            Rect { x: cx - reach - 27.0, y: cy - 27.0, w: 54.0, h: 54.0 },
+            Rect { x: cx + reach - 27.0, y: cy - 27.0, w: 54.0, h: 54.0 },
+            pill,
+        ];
+        s.listen.cheer.over(p, t, s.listen.bounds, &walls[usize::from(side < 48.0)..]);
+    }
 }
 
 /// How long a picture that comes takes to fade in over the one it takes the place of.
@@ -1768,10 +1789,7 @@ fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: 
             touch(s, r, Target::FlowThumb(up));
             at += 20.0;
         }
-        if let Some(t) = t {
-            let page = s.listen.bounds;
-            s.listen.cheer.over(p, t, from, page);
-        }
+        s.listen.cheer.aim(from);
     }
 }
 

@@ -61,7 +61,12 @@ fn inside(i: Out) -> vec4<f32> {
 @vertex
 fn vs(@builtin(vertex_index) v: u32, p: Pic) -> Out {
     let corner = vec2(f32(v & 1u), f32(v >> 1u));
-    let px = p.rect.xy + corner * p.rect.zw;
+    var px = p.rect.xy + corner * p.rect.zw;
+    if p.uv.x < 32768u && p.vj.x != 0u {
+        let a = bitcast<f32>(p.vj.x);
+        let d = px - p.rect.xy - p.rect.zw * 0.5;
+        px += vec2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a)) - d;
+    }
     var o: Out;
     o.pos = to_clip(px);
     o.corner = corner;
