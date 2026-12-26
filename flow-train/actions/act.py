@@ -1287,7 +1287,7 @@ def synth(flow_sim, stemdir, out, seed=7, sample_dirs=()):
                     if x1 > m1_:
                         cut.append([x[0] + (m1_ - x0) * x[3], m1_, x1 - m1_, x[3]])
                 ss = cut
-            lay = {"id": f"{si}{k}", "song": s, "file": audio(os.path.join(stemdir, s), k), "stem": k,
+            lay = {"id": f"{si}{k}", "song": s, "file": os.path.abspath(audio(os.path.join(stemdir, s), k)), "stem": k,
                    "segments": ss, "curves": cv, "events": events}
             if si == 2:
                 lay["xfader"] = "right"

@@ -7,6 +7,8 @@ T = defaultdict(lambda: [0, 0, 0, 0])
 files = sorted(glob.glob("synth_*/eval.json"))
 for f in files:
     for k, v in json.load(open(f)).items():
+        if not isinstance(v, dict) or "gt" not in v:
+            continue
         T[k][0] += v["gt"]
         T[k][1] += v["detected"]
         T[k][2] += v["tp"]
