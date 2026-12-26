@@ -22,6 +22,7 @@ pub mod perform;
 pub mod points;
 pub mod remix;
 pub mod ride;
+pub mod seamplan;
 pub mod sequence;
 pub mod sound;
 pub mod station;

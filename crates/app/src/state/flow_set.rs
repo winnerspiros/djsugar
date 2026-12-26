@@ -104,6 +104,9 @@ fn plan(p: &crate::flow::Plan) -> serde_json::Value {
         "curve": format!("{:?}", p.curve),
         "looped": p.looped,
         "layers": p.layers.iter().flatten().count(),
+        "shape": crate::flow::seamplan::Shape::of(p).name(),
+        "sources": crate::flow::seamplan::sources(p),
+        "novel": crate::flow::seamplan::novel(p),
         "line": crate::flow::journal::plan_line(p, "a", "b", 0, 0),
     })
 }

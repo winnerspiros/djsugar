@@ -491,6 +491,9 @@ pub fn outcome(o: Outcome) {
 /// The listener's thumbs on the last transition, given since last asked.
 fn thumbs(b: &mut Brain) {
     for r in super::feedback::take() {
+        if let Ok(mut m) = super::seamplan::memory().lock() {
+            m.thumb(r > 0.0);
+        }
         b.judge(Outcome::Thumbs(r > 0.0));
     }
 }
@@ -546,13 +549,26 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         }
         s.0 += IMITATE_SHARE * super::imitate::prior(a, b, &s.1);
     }
+    let (lean, last) = super::seamplan::memory().lock().map_or(([0.0; 8], None), |m| {
+        (super::seamplan::Shape::ALL.map(|x| m.lean(x)), m.last)
+    });
+    for s in scored.iter_mut() {
+        let sh = super::seamplan::Shape::of(&s.1);
+        s.0 += SHAPE_SHARE * lean[super::seamplan::Shape::ALL.iter().position(|&x| x == sh).unwrap_or(0)];
+        if !super::seamplan::clean(a, b, &s.1) {
+            s.0 -= UNCLEAN;
+        }
+    }
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
     if let [Some(sa), Some(sb)] = ctx.known.sound {
         super::critic::rerank([&sa.heard, &sb.heard], a, b, &mut scored);
     }
     compose_top(br, (a, b, ctx), (&pair, &w), &mut scored, &mut seed);
+    let replan = br.kept.is_some_and(|(k, _)| k == pair_key);
     if let Some((_, kind)) = br.kept.filter(|(k, _)| *k == pair_key) {
         keep_family(&mut scored, kind);
+    } else {
+        super::seamplan::vary(&mut scored, last);
     }
     let Some(&(_, mut best, x)) = scored.first() else { return fallback(a, b, ctx, &mut seed) };
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
@@ -566,6 +582,14 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let n = br.layered.len();
     br.layered.drain(..n.saturating_sub(16));
     super::lanes::keep(&best);
+    if !replan && let Ok(mut m) = super::seamplan::memory().lock() {
+        let sh = super::seamplan::Shape::of(&best);
+        m.last = Some(sh);
+        m.played = Some(sh);
+        let real = !super::seamplan::novel(&best);
+        if real { m.real += 1 } else { m.novel += 1 }
+        log::info!("flow shape: {} ({}), novel {} of {}", sh.name(), if real { "real" } else { "new" }, m.novel, m.real + m.novel);
+    }
     let n = br.made.len();
     br.made.drain(..n.saturating_sub(16));
     let top: Vec<String> =
@@ -598,6 +622,10 @@ fn keep_family(scored: &mut [(f32, Plan, Features)], kind: Kind) {
 
 /// The tempo gap past which two songs are never beat-mixed (Kim 2020: 94.5% of real stretches under 10%).
 const BEAT_GAP: f64 = 0.08;
+
+/// Weight of a shape's lean learned from like and dislike, and the price of failing a clean check.
+const SHAPE_SHARE: f32 = 0.5;
+const UNCLEAN: f32 = 2.0;
 
 /// How much a late entry into B costs against the scorer's own scale, per [`super::timing::in_cost`].
 const TIMING_SHARE: f32 = 1.0;
@@ -824,10 +852,12 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     let cap = b.length * super::timing::IN_MOST;
     ins.extend(cues(ctx.known.structure[1], true).filter(|&t| t < cap).map(Some));
     // The swap points both forms and lyrics agree on: phrase lines, no line cut, cue table and wordplay.
+    let mut swaps = Vec::new();
     if let [Some(sa), Some(sb)] = ctx.known.structure {
         let side = |form, lyrics| super::points::Side { form, lyrics };
         let a_side = side(sa, ctx.known.lyrics[0]);
-        for p in super::points::candidates(a_side, side(sb, ctx.known.lyrics[1]), 4) {
+        swaps = super::points::candidates(a_side, side(sb, ctx.known.lyrics[1]), 4);
+        for p in &swaps {
             if downbeat.is_none() && p.out_at >= earliest {
                 outs.push(Some(p.out_at));
             }
@@ -914,6 +944,14 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     }
     for l in ctx.lyric {
         out.extend(lyric_plan(a, b, l, seed).map(|p| (p, l.conf)));
+    }
+    // Real seams nearest the pair warped onto its swap points, and their mutations into each shape.
+    if downbeat.is_none() && !unheard(a, b) {
+        let base = shape(a, b, Kind::LongBlend, seed);
+        let mut own = *seed ^ 0x5EA3_9A11;
+        for (p, _, words) in super::seamplan::plans(a, b, &base, &swaps, &mut own) {
+            out.push((p, if words { 0.5 } else { 0.0 }));
+        }
     }
     out.extend(hype_moves(a, b, ctx, seed).into_iter().map(|p| (p, 0.0)));
     // A few cuts each tried with a scratch on the way out.
