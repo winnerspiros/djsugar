@@ -820,6 +820,19 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     let mut ins = vec![None, Some(b.first)];
     let cap = b.length * super::timing::IN_MOST;
     ins.extend(cues(ctx.known.structure[1], true).filter(|&t| t < cap).map(Some));
+    // The swap points both forms and lyrics agree on: phrase lines, no line cut, cue table and wordplay.
+    if let [Some(sa), Some(sb)] = ctx.known.structure {
+        let side = |form, lyrics| super::points::Side { form, lyrics };
+        let a_side = side(sa, ctx.known.lyrics[0]);
+        for p in super::points::candidates(a_side, side(sb, ctx.known.lyrics[1]), 4) {
+            if downbeat.is_none() && p.out_at >= earliest {
+                outs.push(Some(p.out_at));
+            }
+            if p.in_at < cap {
+                ins.push(Some(p.in_at));
+            }
+        }
+    }
     ins.extend(b.phrases.iter().filter(|p| p.kind != PhraseKind::Outro && p.start < cap).map(|p| Some(p.start)));
     let mut out = Vec::new();
     for kind in Kind::ALL {

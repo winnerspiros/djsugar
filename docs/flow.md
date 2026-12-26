@@ -184,6 +184,48 @@ Greek check: pop songs sit at cosine 0.67-0.92 to TAMTA, laiko at a mean of 0.51
 pair beats a pop-laiko pair 86 % of the time. The checkpoint was picked on the held-out lists, so these are
 slightly optimistic.
 
+## Song form and swap points
+
+`flow/structure.rs` names each song's sections (intro, verse, pre-chorus, chorus, build, drop, break, bridge,
+outro) on 8-bar phrase lines from a bar self-similarity matrix over level, bands, onsets, the vocal stem's
+activity, chroma and 12 mel cepstra (`structure::mfcc`, a song-normalised MFCC per bar). The chorus is the block
+that comes back most (its group count or, with a bar's lag allowed, its likeness to the other sections) and,
+with timed lyrics, the one whose lines repeat most. A verse part sung right before the chorus each time becomes
+the pre-chorus. Kept forms carry `"v": 2`, so forms read before this are read again.
+
+`flow/points.rs` turns two forms into candidate swaps for the planner:
+
+```rust
+use flow::points::{candidates, Side, Point};
+let a = Side { form: ctx.known.structure[0]?, lyrics: ctx.known.lyrics[0] };
+let b = Side { form: ctx.known.structure[1]?, lyrics: ctx.known.lyrics[1] };
+let best: Vec<Point> = candidates(a, b, 12); // best first
+```
+
+A `Point` is the moment B takes over: A at `out_bar` / `out_at` seconds, B at `in_bar` / `in_at`. The planner
+lays its blend around it (B's entry earlier by the blend's length when it wants a long overlap). Fields:
+
+- `out_label`, `in_label`: the section A finishes and the section B comes in on.
+- `cue_out`, `cue_in`: each side's learned lift (log odds, capped at 1.2) from `CUE_TABLE`, plus 0.3 when the
+  point opens a section.
+- `words: Option<Wordplay>`: the best lexical link between A's last line (ending within 2 bars before the swap)
+  and B's first line (starting within 2 bars after): `Play::Title` (one song's title sung in the other's line),
+  `SameWord` (a shared content word), `Rhyme` (same last vowel and what follows, in the phonetic key
+  `lyrics.rs` builds for Latin and Greek script and Greeklish), `Answer` (A asks or calls, B states). It carries
+  the line and word indexes on both sides, the two words and its score (0 to 1, halved for unchecked timing).
+- `score`: `cue_out + cue_in + 1.5 * wordplay - 0.4` when both sides sing at the swap.
+
+Hard rules inside `candidates`: every point is on a phrase line of both songs (a section start or 8 bars into
+one); no point lies inside a sung lyric line of either song (`points::mid_line`); A leaves after 40% of it, B
+comes in before 45% of it. `exits`, `entries` and `wordplay` are public for a planner that pairs them itself.
+
+### Cue table
+
+`CUE_TABLE` holds, per section type, the share of B entries and A exits real DJs cue on in djmix/transitions
+(track cue-in of the next track, cue-out of the previous), against the share of all bars of that type in the same
+tracks; `lift` is the log of their ratio. It was made by labelling the mixes' tracks with this segmenter
+(`points::tests::form_dump`, run with `FORM_LIST`/`FORM_OUT`) and counting; see the table's comment for the run.
+
 ## The chip
 
 While Flow is on, the chip's label waves a letter at a time (1.75 pt, 1.2 s) through a soft rainbow, the wave mark

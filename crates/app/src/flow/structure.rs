@@ -31,7 +31,12 @@ pub struct BarIn {
     pub onsets: f32,
     /// How likely singing is heard, from the vocal stem or the mid band.
     pub vocal: f32,
+    /// The timbre: mel cepstra 1 to [`MFCC`], each set against the song's own mean and spread.
+    pub timbre: Option<[f32; MFCC]>,
 }
+
+/// Mel cepstra a bar keeps.
+pub const MFCC: usize = 12;
 
 /// A song to read: its bars from `first` seconds, each `bar` long, and its lyrics where known.
 #[derive(Clone, Debug, Default)]
@@ -216,6 +221,9 @@ fn feature(b: &BarIn) -> Vec<f32> {
     if let Some(c) = b.chroma {
         v.extend(c.iter().map(|x| x * 0.5));
     }
+    if let Some(t) = b.timbre {
+        v.extend(t.iter().map(|x| 0.5 + 0.25 * x.clamp(-2.0, 2.0)));
+    }
     v
 }
 
@@ -285,10 +293,18 @@ fn others(b: &BarIn) -> f32 {
     b.stems.map_or(b.bands[0].max(b.bands[2]), |s| s[1].max(s[3]))
 }
 
-/// Similarity of two sections laid bar on bar.
+/// Similarity of two sections laid bar on bar, the better of no lag and a bar's lag either way.
 fn alike(m: &[Vec<f32>], a: (usize, usize), b: (usize, usize)) -> f32 {
     let len = (a.1 - a.0).min(b.1 - b.0);
-    mean((0..len).map(|i| m[a.0 + i][b.0 + i]))
+    let n = m.len();
+    let at = |lag: isize| {
+        let start = b.0 as isize + lag;
+        if start < 0 || start as usize + len > n || len == 0 {
+            return 0.0;
+        }
+        mean((0..len).map(|i| m[a.0 + i][start as usize + i]))
+    };
+    at(0).max(at(-1)).max(at(1))
 }
 
 /// Read a song's form. Empty without enough bars.
@@ -323,6 +339,16 @@ pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
         next += 1;
     }
     let count = |g: usize| group.iter().filter(|&&x| x == g).count();
+    // How strongly each section comes back elsewhere: its likeness to the others above a plain resemblance.
+    let echo: Vec<f32> = (0..spans.len())
+        .map(|i| {
+            let s: f32 = (0..spans.len())
+                .filter(|&j| j != i && spans[j].1 - spans[j].0 >= 4)
+                .map(|j| ((alike(&m, spans[i], spans[j]) - 0.8) / 0.2).clamp(0.0, 1.0))
+                .sum();
+            (s / 3.0).min(1.0)
+        })
+        .collect();
 
     // Lyric lines heard more than once mark the hook.
     let mut seen: HashMap<&str, usize> = HashMap::new();
@@ -342,9 +368,15 @@ pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
     };
 
     // The chorus: the group heard most, loudest and sung, with lyrics that come back.
+    let sung_lyrics = !input.lines.is_empty();
     let score = |i: usize| {
-        let rep = (count(group[i]) as f32 - 1.0).min(3.0) / 3.0;
-        energy[i] * 0.4 + rep * 0.3 + vocal[i].min(1.0) * 0.15 + repeated_lyrics(spans[i].0, spans[i].1) * 0.15
+        let rep = ((count(group[i]) as f32 - 1.0).min(3.0) / 3.0).max(echo[i]);
+        let words = repeated_lyrics(spans[i].0, spans[i].1);
+        if sung_lyrics {
+            energy[i] * 0.3 + rep * 0.25 + vocal[i].min(1.0) * 0.1 + words * 0.35
+        } else {
+            energy[i] * 0.4 + rep * 0.4 + vocal[i].min(1.0) * 0.2
+        }
     };
     let hook = (0..spans.len()).max_by(|&a, &b| score(a).total_cmp(&score(b))).map(|i| group[i]);
     let vocal_song = mean(vocal.iter().copied()) > 0.2;
@@ -374,6 +406,19 @@ pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
             (Label::Verse, 0.5)
         };
         labels.push(l);
+    }
+    // The verse part sung right before each chorus, when it is the same part each time, leads into it.
+    let into_hook: Vec<usize> = (1..spans.len())
+        .filter(|&i| labels[i].0 == Label::Chorus && labels[i - 1].0 == Label::Verse)
+        .map(|i| group[i - 1])
+        .collect();
+    for i in 1..spans.len().saturating_sub(1) {
+        let before_hook = labels[i + 1].0 == Label::Chorus && labels[i].0 == Label::Verse;
+        let same_lead = into_hook.iter().filter(|&&g| g == group[i]).count() >= 2;
+        let after_verse = labels[i - 1].0 == Label::Verse && spans[i].1 - spans[i].0 <= PHRASE;
+        if before_hook && vocal[i] > 0.2 && (same_lead || after_verse) {
+            labels[i] = (Label::PreChorus, 0.55);
+        }
     }
     if let Some(named) = namer.and_then(|n| n.label(bars, &cut).filter(|v| v.len() == spans.len()).map(|v| (n, v))) {
         out.source = named.0.name().into();
@@ -563,7 +608,7 @@ fn edge_name(e: Edge) -> &'static str {
 
 pub fn to_json(s: &Structure) -> Value {
     json!({
-        "v": 1, "bar": s.bar, "first": s.first, "source": s.source,
+        "v": 2, "bar": s.bar, "first": s.first, "source": s.source,
         "sections": s.sections.iter().map(|x| json!([x.from, x.to, x.label.name(), x.confidence, x.group,
             x.energy, x.vocal, x.edge.map(edge_name), x.lines.0, x.lines.1])).collect::<Vec<_>>(),
         "loops": s.loops.iter().map(|l| json!([l.from, l.bars, take_name(l.take), l.score])).collect::<Vec<_>>(),
@@ -575,7 +620,7 @@ pub fn to_json(s: &Structure) -> Value {
 }
 
 pub fn from_json(v: &Value) -> Option<Structure> {
-    if v["v"].as_u64() != Some(1) {
+    if v["v"].as_u64() != Some(2) {
         return None;
     }
     let u = |x: &Value| x.as_u64().map(|n| n as usize);
@@ -691,6 +736,106 @@ pub fn chroma(frames: &[[f32; 2]], rate: u32, first: f64, bar: f64, bars: usize)
         .collect()
 }
 
+/// An in-place radix-2 FFT of `re` and `im`, both a power of two long.
+fn fft(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let step = -std::f32::consts::TAU / len as f32;
+        for start in (0..n).step_by(len) {
+            for k in 0..len / 2 {
+                let (s, c) = (step * k as f32).sin_cos();
+                let (a, b) = (start + k, start + k + len / 2);
+                let (xr, xi) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c);
+                re[b] = re[a] - xr;
+                im[b] = im[a] - xi;
+                re[a] += xr;
+                im[a] += xi;
+            }
+        }
+        len <<= 1;
+    }
+}
+
+/// Each bar's timbre: mel cepstra 1 to [`MFCC`] from 26 mel bands over 60 Hz to 5 kHz, four 512-point frames a
+/// bar on the sound brought near 11 kHz, then each coefficient set against its mean and spread over the song.
+pub fn mfcc(frames: &[[f32; 2]], rate: u32, first: f64, bar: f64, bars: usize) -> Vec<[f32; MFCC]> {
+    const N: usize = 512;
+    const BANDS: usize = 26;
+    let step = (rate / 11_025).max(1) as usize;
+    let sr = f64::from(rate) / step as f64;
+    let mono: Vec<f32> =
+        frames.chunks(step).map(|c| c.iter().map(|f| f[0] + f[1]).sum::<f32>() / (2 * c.len()) as f32).collect();
+    let mel = |hz: f64| 2595.0 * (1.0 + hz / 700.0).log10();
+    let hz = |m: f64| 700.0 * (10f64.powf(m / 2595.0) - 1.0);
+    let (lo, hi) = (mel(60.0), mel(5000.0f64.min(sr / 2.0 - 1.0)));
+    let edges: Vec<f64> = (0..BANDS + 2).map(|i| hz(lo + (hi - lo) * i as f64 / (BANDS + 1) as f64)).collect();
+    let bin_hz = sr / N as f64;
+    let window: Vec<f32> =
+        (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (N - 1) as f32).cos()).collect();
+    let mut out: Vec<[f32; MFCC]> = (0..bars)
+        .map(|b| {
+            let a = ((first + b as f64 * bar) * sr).max(0.0) as usize;
+            let e = (((first + (b + 1) as f64 * bar) * sr) as usize).min(mono.len());
+            let mut bands = [0f32; BANDS];
+            let mut heard = 0;
+            for k in 0..4 {
+                let at = a + (e.saturating_sub(a + N)) * k / 3;
+                let Some(x) = mono.get(at..at + N) else { continue };
+                let mut re: Vec<f32> = x.iter().zip(&window).map(|(v, w)| v * w).collect();
+                let mut im = vec![0f32; N];
+                fft(&mut re, &mut im);
+                for (m, band) in bands.iter_mut().enumerate() {
+                    let (l, c, r) = (edges[m], edges[m + 1], edges[m + 2]);
+                    let mut s = 0f32;
+                    for i in ((l / bin_hz).ceil() as usize)..=((r / bin_hz).floor() as usize).min(N / 2) {
+                        let f = i as f64 * bin_hz;
+                        let w = if f <= c { (f - l) / (c - l) } else { (r - f) / (r - c) };
+                        s += w.max(0.0) as f32 * (re[i] * re[i] + im[i] * im[i]);
+                    }
+                    *band += s;
+                }
+                heard += 1;
+            }
+            let logs: Vec<f32> = bands.iter().map(|v| (v / heard.max(1) as f32 + 1e-10).ln()).collect();
+            let mut c = [0f32; MFCC];
+            for (k, o) in c.iter_mut().enumerate() {
+                let q = (k + 1) as f32;
+                *o = logs
+                    .iter()
+                    .enumerate()
+                    .map(|(m, v)| v * (std::f32::consts::PI * q * (m as f32 + 0.5) / BANDS as f32).cos())
+                    .sum();
+            }
+            c
+        })
+        .collect();
+    for k in 0..MFCC {
+        let (m, sd) = {
+            let n = out.len().max(1) as f32;
+            let m = out.iter().map(|c| c[k]).sum::<f32>() / n;
+            (m, (out.iter().map(|c| (c[k] - m).powi(2)).sum::<f32>() / n).sqrt().max(1e-4))
+        };
+        for c in &mut out {
+            c[k] = (c[k] - m) / sd;
+        }
+    }
+    out
+}
+
 /// A loaded song's form: its aura's bars with chroma from its sound and its lyrics, kept in the app's data.
 /// What a song's form is read from besides its aura.
 #[derive(Clone, Copy, Default)]
@@ -744,6 +889,11 @@ pub fn of_song(song: Option<&Path>, a: &super::Aura, from: Sources, lyric: &Lyri
     for (b, c) in bars.iter_mut().zip(&tones) {
         b.chroma = Some(c.map(|v| f32::from(v) / 255.0));
     }
+    if let Some((frames, rate)) = from.sound.filter(|s| !s.0.is_empty()) {
+        for (b, t) in bars.iter_mut().zip(mfcc(frames, rate, a.first, a.bar, a.bars.len())) {
+            b.timbre = Some(t);
+        }
+    }
     if let Some(levels) = from.stems.filter(|l| !l.is_empty()) {
         for (b, m) in bars.iter_mut().zip(stem_bars(levels, djsugar_engine::vocals::RATE, a.first, a.bar, a.bars.len()))
         {
@@ -771,6 +921,7 @@ pub fn bars_from_aura(a: &super::Aura) -> Vec<BarIn> {
             chroma: None,
             onsets: b.energy * 0.5,
             vocal: b.vocal,
+            timbre: None,
         })
         .collect()
 }
@@ -787,6 +938,7 @@ mod tests {
             chroma: None,
             onsets: drums,
             vocal,
+            timbre: None,
         }
     }
 

@@ -401,7 +401,7 @@ fn stem(norm: &str) -> String {
     norm.to_owned()
 }
 
-fn stop(norm: &str) -> bool {
+pub(super) fn stop(norm: &str) -> bool {
     STOP_EN.contains(&norm) || STOP_EL.contains(&norm) || norm.chars().count() < 3
 }
 
