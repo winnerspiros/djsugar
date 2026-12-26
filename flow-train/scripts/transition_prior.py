@@ -26,7 +26,7 @@ FLOW_LABEL = {
     "coda": "outro", "inst": "break", "instrumental": "break", "solo": "break",
     "interlude": "break", "silence": None, "transition": "bridge",
     "postchorus": "chorus", "instchorus": "chorus", "altchorus": "chorus",
-    "fadeout": "outro", "preverse": "verse", "breakdown": "break",
+    "fadeout": "outro", "breakdown": "break",
 }
 
 
