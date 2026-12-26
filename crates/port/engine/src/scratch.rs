@@ -100,6 +100,10 @@ pub struct ScratchGesture {
     pub source: Source,
     /// Starts on the next multiple of this many beats on the grid; 0 starts at once.
     pub quantize: f32,
+    /// Starts instead on a beat the engine times to the frame: beat `.2` counted on the deck's grid from the beat
+    /// at second `.0` of its track, `.1` beats to a bar (as `LaneClock::DeckFrom` counts), so a score can lay it
+    /// ahead of time. A beat already passed starts at once.
+    pub at: Option<(f64, f64, f64)>,
     /// Afterwards the deck carries on where it would have been, as in slip mode.
     pub slip: bool,
     run: Run,
@@ -119,6 +123,7 @@ impl ScratchGesture {
             platter: Platter::default(),
             source: Source::Here,
             quantize: 1.0,
+            at: None,
             slip: true,
             run: Run::default(),
         }
@@ -566,6 +571,14 @@ pub mod techniques {
         let mut g = ScratchGesture::new();
         g.points[0] = Point { at: 0.0, pos: 0.0, vel: speed, then: Move::Free };
         g.push(Point { at: beats, pos: 0.0, vel: 0.0, then: Move::Hand });
+        g
+    }
+
+    /// The record played backwards at its own speed for `beats`, as the reverse button does.
+    pub fn reverse(beats: f32) -> ScratchGesture {
+        let mut g = ScratchGesture::new();
+        g.points[0].vel = -1.0;
+        g.push(Point { at: beats, pos: -beats, vel: -1.0, then: Move::Hand });
         g
     }
 

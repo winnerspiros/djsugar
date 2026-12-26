@@ -6064,6 +6064,23 @@ impl State {
 
     /// Plays a planned scratch on deck `d`; one on a sung word has the voice alone for its length.
     fn flow_scratch(&mut self, d: usize, s: crate::flow::Scratch) {
+        self.flow_scratch_at(d, s, None);
+    }
+
+    /// A step of deck `d`'s `item` to `value` on beat `beat` of the plan's window clock, timed by the engine.
+    fn flow_step_at(&mut self, run: &crate::flow::Run, d: usize, item: &str, value: f64, beat: f64) -> bool {
+        use djsugar_engine::automation::{Points, Shape};
+        if self.control.is_none() {
+            return false;
+        }
+        let mut p = Points::new();
+        p.push(beat, value, Shape::Step);
+        send_lane(&djsugar_engine::deck_group(d), item, window_clock(&run.plan, run.from, d), p)
+    }
+
+    /// A Flow scratch, started at once on the next beat or, with `at`, on that beat of the deck's grid
+    /// (second, beats a bar, beat) to the frame.
+    fn flow_scratch_at(&mut self, d: usize, s: crate::flow::Scratch, at: Option<(f64, f64, f64)>) {
         use djsugar_engine::automation::{LaneClock, Points, Shape};
         use djsugar_engine::scratch::{Source, techniques};
         let Some(&name) = techniques::NAMES.get(usize::from(s.tech)) else { return };
@@ -6085,6 +6102,8 @@ impl State {
         }
         crate::log::note(&format!("flow: a {name} scratch on deck {} ({:?})", d + 1, s.from));
         if let Some(c) = &self.control {
+            let mut g = g;
+            g.at = at;
             c.scratch_gesture(d, g);
         }
     }
@@ -7022,11 +7041,37 @@ impl State {
                 self.send(Command::Echo(from, m.echo, self.out_beat(from) * run.plan.curve.echo_fx.delay));
                 out.echo = m.echo;
             }
-            if let Some((_, act)) = run.plan.trigger.filter(|&(at, _)| !run.fired && bar >= at) {
-                match act {
-                    crate::flow::Act::Brake(s) => self.send(Command::Brake(from, s)),
-                    crate::flow::Act::Spin(s) => self.send(Command::Spin(from, s)),
-                    crate::flow::Act::Scratch(s) => self.flow_scratch(from, s),
+            // Laid a bar ahead on the deck's grid, so the engine starts it on its beat to the frame.
+            if let Some((at, act)) = run.plan.trigger.filter(|&(at, act)| {
+                !run.fired && bar + if matches!(act, crate::flow::Act::Scratch(_)) { 0.0 } else { 1.0 } >= at
+            }) {
+                let beat = at * run.plan.meter[0];
+                let timed = match act {
+                    crate::flow::Act::Brake(s) => {
+                        self.flow_step_at(&run, from, "brake", djsugar_engine::ramp::brake_factor(f64::from(s)), beat)
+                    }
+                    crate::flow::Act::Spin(s) => {
+                        self.flow_step_at(&run, from, "spinback_rate", djsugar_engine::ramp::SPINBACK_RATE, beat)
+                            && self.flow_step_at(
+                                &run,
+                                from,
+                                "spinback",
+                                djsugar_engine::ramp::spinback_factor(f64::from(s)),
+                                beat,
+                            )
+                    }
+                    crate::flow::Act::Scratch(s) => {
+                        // Its stems step out on the beat after it is sent, so it starts then, as before.
+                        self.flow_scratch(from, s);
+                        true
+                    }
+                };
+                if !timed {
+                    match act {
+                        crate::flow::Act::Brake(s) => self.send(Command::Brake(from, s)),
+                        crate::flow::Act::Spin(s) => self.send(Command::Spin(from, s)),
+                        crate::flow::Act::Scratch(_) => {}
+                    }
                 }
                 run.fired = true;
             }
@@ -20289,6 +20334,7 @@ fn flow_lane_keys(run: &crate::flow::Run) -> Vec<(String, &'static str)> {
     }
     keys.push((djsugar_engine::quick_effect_group(run.from), "super1"));
     keys.push((djsugar_engine::deck_group(run.from), "loop_enabled"));
+    keys.extend(["brake", "spinback", "spinback_rate"].map(|i| (djsugar_engine::deck_group(run.from), i)));
     keys.push((djsugar_engine::deck_group(run.to), "pitch"));
     keys
 }

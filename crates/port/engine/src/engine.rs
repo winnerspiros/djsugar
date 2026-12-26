@@ -2982,7 +2982,11 @@ impl Engine {
                     let beat_frames = 60.0 / (bpm * speed) * rate;
                     // Frames to the next grid line, the deck playing on meanwhile.
                     let q = f64::from(gesture.quantize.max(0.0));
-                    let wait = if q > 0.0 && d.c.play.get_bool() {
+                    let timed = gesture.at.zip(d.track.as_ref()).filter(|_| d.c.play.get_bool());
+                    let wait = if let Some(((from, per_bar, beat), t)) = timed {
+                        let at = t.seconds_at(t.grid.bar_beat(t.beat_at(from), beat / per_bar.max(1.0)));
+                        ((at - d.lane_seconds()) / speed * rate).max(0.0)
+                    } else if q > 0.0 && d.c.play.get_bool() {
                         let beat = (d.seconds() - first) * bpm / 60.0;
                         ((beat / q).ceil() * q - beat).max(0.0) * beat_frames
                     } else {
@@ -8020,6 +8024,33 @@ mod tests {
         run(&mut engine, 1.5);
         assert!(!ctl("loop_enabled").get_bool(), "the roll is let go");
         assert!(seconds() > start + 2.0, "the song goes on: {} from {start}", seconds());
+    }
+
+    /// A reverse laid ahead on the grid starts on its beat to the frame: beat 8 at 120 BPM from a first beat at
+    /// 0.1 s is 4.1 s into the track.
+    #[test]
+    fn a_timed_reverse_lands_on_its_beat() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 20.0));
+        run(&mut engine, 0.01);
+        let ctl = |k: &str| reg.get("[Channel1]", k).unwrap();
+        let seconds = || ctl("playposition").get() * 20.0;
+        ctl("play").set_bool(true);
+        run(&mut engine, 1.0);
+        let mut g = crate::scratch::techniques::reverse(2.0);
+        g.at = Some((0.1, 4.0, 8.0));
+        input.send(Command::Scratch { deck: 0, gesture: Box::new(g) }).ok().unwrap();
+        let (mut last, mut turned) = (seconds(), None);
+        for _ in 0..800 {
+            run(&mut engine, 512.0 / SR);
+            let now = seconds();
+            if now < last && turned.is_none() {
+                turned = Some(last);
+            }
+            last = now;
+        }
+        let turned = turned.expect("it reverses");
+        assert!((turned - 4.1).abs() < 0.03, "reversed at {turned}");
     }
 
     #[test]

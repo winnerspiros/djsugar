@@ -135,9 +135,12 @@ fn layer(v: &Value, dir: &Path) -> Result<Vec<Layer>, String> {
         let rate = n(3)?;
         let rate_end = s.get(4).map_or(Ok(rate), |_| n(4))?;
         let seg = Segment { song_t0: n(0)?, mix_t0: n(1)?, dur: n(2)?, rate, rate_end };
-        let fine = |r: f64| r > 0.0 && r <= 2.0;
+        // A rate below 0 plays the stretch backwards (a reverse); both ends run the same way.
+        let fine = |r: f64| r != 0.0 && r.abs() <= 2.0 && (r > 0.0) == (seg.rate > 0.0);
         if !fine(seg.rate) || !fine(seg.rate_end) || seg.dur <= 0.0 || seg.song_t0 < 0.0 {
-            return Err(format!("{file}: segment {seg:?} needs dur > 0, song_t0 >= 0 and rates in (0, 2]"));
+            return Err(format!(
+                "{file}: segment {seg:?} needs dur > 0, song_t0 >= 0 and rates in [-2, 0) or (0, 2], one way"
+            ));
         }
         segments.push(seg);
     }
@@ -315,7 +318,9 @@ fn steer(r: &Rig, s: &mut Seat, l: &Layer, duration: f64, from: f64, t: f64) {
     if let Some(k) = s.playing {
         let seg = l.segments[k];
         // The rate over the stretch is its mean, so the deck lands where the ramp's integral says.
-        r.put(&ch, "rate", (seg.song_at(t) - seg.song_at(from)) / (t - from).max(1e-9) - 1.0);
+        let mean = (seg.song_at(t) - seg.song_at(from)) / (t - from).max(1e-9);
+        r.put(&ch, "reverse", f64::from(u8::from(seg.rate < 0.0)));
+        r.put(&ch, "rate", mean.abs() - 1.0);
         s.at = seg.song_at(t);
     }
     if !l.curves[PITCH].0.is_empty() {
@@ -419,11 +424,12 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_segments_take_a_deck_more_and_reversed_play_is_refused() {
+    fn overlapping_segments_take_a_deck_more_and_reversed_play_is_read() {
         let dir = Path::new(".");
         let one = |seg: &str| parse(&format!(r#"{{"layers": [{{"file": "a", "segments": {seg}}}]}}"#), dir);
         assert_eq!(one("[[0, 0, 4, 1], [10, 3, 4, 1], [20, 8, 1, 1]]").unwrap().layers.len(), 2);
-        assert!(one("[[0, 0, 4, -1]]").is_err());
+        assert!(one("[[8, 0, 4, -1]]").is_ok());
+        assert!(one("[[8, 0, 4, -1, 1]]").is_err());
         assert_eq!(one("[[0, 0, 4, 1], [10, 4, 4, 1]]").unwrap().layers.len(), 1);
         assert!(one("[[0, 0, 4, 1, 2.5]]").is_err());
     }
