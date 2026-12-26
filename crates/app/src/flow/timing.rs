@@ -98,8 +98,9 @@ pub fn on_section_end(a: &Aura, end: f64) -> bool {
 /// B's bar over A's, at the window's speeds, within this of 1: the two are tempo-matched and their beats may
 /// overlap in phase. Further apart (past the 8% beat-match gap they are left at their own tempos) none overlap.
 pub const MATCHED: f64 = 0.02;
-/// Bars past A's bar line a mix may start and still take that line: later, it waits for the next.
-const LINE_LATE: f64 = 0.25;
+/// Bars past A's bar line (a quarter beat) a mix may start and still take it, B that far in; later, B waits for
+/// the next line: its downbeat is not skipped.
+const LINE_LATE: f64 = 0.0625;
 /// Seconds before B's heard start a downbeat still counts as heard: an onset rises just before it is measured.
 const HEARD_EARLY: f64 = 0.05;
 /// Bars short of a downbeat a position still counts as on it (the grid's own rounding).
@@ -126,6 +127,20 @@ pub fn heard_downbeat(in_at: f64, heard: f64, index: impl Fn(f64) -> f64, time: 
 pub fn bar_line(now: f64, time: impl Fn(f64) -> f64) -> f64 {
     let k = now.floor();
     time(if now - k > LINE_LATE { k + 1.0 } else { k })
+}
+
+/// The beat of a grid (its first beat and beat, s) nearest `t`.
+pub fn on_beat(t: f64, (first, beat): (f64, f64)) -> f64 {
+    if beat <= 0.0 { t } else { first + ((t - first) / beat).round() * beat }
+}
+
+/// How far `t` is into its beat of a grid (its first beat and beat, s), 0 to 1.
+pub fn beat_frac(t: f64, (first, beat): (f64, f64)) -> f64 {
+    if beat <= 0.0 {
+        return 0.0;
+    }
+    let x = (t - first) / beat;
+    x - x.floor()
 }
 
 #[cfg(test)]
@@ -215,7 +230,15 @@ pub(crate) mod tests {
         assert!((heard_downbeat(0.3, 5.12, index, time) - 5.1).abs() < 1e-9, "an onset just after the line");
         // A at 128 bpm: 1.875 s bars from 0.
         let a = |i: f64| i * 1.875;
-        assert!((bar_line(10.1, a) - 18.75).abs() < 1e-9, "just past a line: that line");
-        assert!((bar_line(10.6, a) - 20.625).abs() < 1e-9, "well past: the next");
+        assert!((bar_line(10.05, a) - 18.75).abs() < 1e-9, "just past a line: that line");
+        assert!((bar_line(10.2, a) - 20.625).abs() < 1e-9, "well past: the next");
+    }
+
+    #[test]
+    fn a_start_is_put_on_the_beat_grids_not_the_heard_downbeats() {
+        let a = (0.25, 0.5);
+        assert!((on_beat(10.37, a) - 10.25).abs() < 1e-9);
+        assert!((beat_frac(10.37, a) - 0.24).abs() < 1e-9);
+        assert!((on_beat(7.0, (0.0, 0.0)) - 7.0).abs() < 1e-9 && beat_frac(7.0, (0.0, 0.0)) == 0.0);
     }
 }

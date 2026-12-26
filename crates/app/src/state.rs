@@ -4858,8 +4858,16 @@ impl State {
         // B's first heard downbeat starts on A's bar line, whichever of its own bars that leaves it in.
         let matched = (b_bar / (ab / lr).max(1e-3) - 1.0).abs() < crate::flow::timing::MATCHED;
         let heard = o.sounding.0 as f64 / or;
+        // The bars are counted on the heard downbeats, the phase on the beat grids the engine and the ear keep:
+        // the downbeats a tracker heard lay up to 170 ms off them, and B landed as far off A's beat.
+        use crate::flow::timing::{beat_frac, on_beat};
+        let grid = |d: usize, r: f64| self.decks[d].beat().map_or((0.0, 0.0), |(g, b)| (g.first_beat / r, b / r));
+        let (ga, gb) = (grid(live, lr), grid(to, or));
+        // Matched, B is as far into its beat as A is into its own (at matched tempos the same time); apart, on it.
+        let f = if matched { beat_frac(now, ga) * gb.1 } else { 0.0 };
+        let place = |t: f64| ((on_beat(t - f, gb) + f).max(0.0) * or).min(o.frames as f64);
         let (mut at, lead) = if matched {
-            ((bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64), now)
+            (place(bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or)), now)
         } else {
             let first = crate::flow::timing::heard_downbeat(
                 p.in_at,
@@ -4867,12 +4875,13 @@ impl State {
                 |t| bar_index(od, t, ob / or),
                 |i| bar_time(od, i, ob / or),
             );
-            let lead = crate::flow::timing::bar_line(bar_index(ld, now, ab / lr), |i| bar_time(ld, i, ab / lr));
+            let line = crate::flow::timing::bar_line(bar_index(ld, now, ab / lr), |i| bar_time(ld, i, ab / lr));
+            let lead = on_beat(line, ga);
             // The window's first bar is that line on both: A's moves count from it, B's from its heard downbeat.
             p.out_at = lead;
-            start = first * or;
+            start = place(first);
             into = 0.0;
-            ((first * or).min(o.frames as f64), lead)
+            (place(first), lead)
         };
         // Downbeats left from the song before would land past this one's end: its own entry point then.
         if at + p.bars * ob > o.frames as f64 {
@@ -4881,7 +4890,7 @@ impl State {
                 at / or,
                 p.in_at
             ));
-            at = (p.in_at * or).min(o.frames as f64 * 0.5);
+            at = place(p.in_at).min(o.frames as f64 * 0.5);
             if !matched {
                 start = at;
             }
