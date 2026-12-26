@@ -4176,6 +4176,11 @@ impl State {
                             },
                         )
                     },
+                    title: crate::related::song_key(&e.title),
+                    who: crate::related::sound(&e.artist),
+                    isrc: isrc.unwrap_or("").to_string(),
+                    secs: m.secs,
+                    cut: crate::related::a_cut(&e.title),
                     key,
                 }
             })

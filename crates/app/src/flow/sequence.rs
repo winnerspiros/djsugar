@@ -51,6 +51,13 @@ pub struct Song {
     pub related: Vec<String>,
     /// What the charts and its lyrics and form say of it, see [`audience::A`].
     pub crowd: Crowd,
+    /// The song it is, whatever the file: its title and artist as they sound, its ISRC and length (0 unknown),
+    /// and whether it is another cut (live, sped up), see [`crate::related::a_cut`].
+    pub title: String,
+    pub who: String,
+    pub isrc: String,
+    pub secs: f32,
+    pub cut: bool,
 }
 
 impl Song {
@@ -64,6 +71,20 @@ impl Song {
             b *= 2.0;
         }
         [(b - 80.0) / 80.0, self.energy, self.bright, self.dense, self.sung, self.dynamic]
+    }
+
+    /// The same song in another file or source, or a remix or edit of it: one ISRC, or one title by one
+    /// artist (a channel's name may hold the artist's), or one title at one length.
+    pub fn same(&self, o: &Song) -> bool {
+        if !self.isrc.is_empty() && self.isrc == o.isrc {
+            return true;
+        }
+        if self.title.is_empty() || self.title != o.title {
+            return false;
+        }
+        let (a, b) = (self.who.as_str(), o.who.as_str());
+        let named = !a.is_empty() && !b.is_empty() && (a.contains(b) || b.contains(a));
+        named || (self.secs > 0.0 && o.secs > 0.0 && (self.secs - o.secs).abs() <= 3.0)
     }
 }
 
@@ -258,7 +279,23 @@ pub fn feedback(st: &mut State, song: &str, heard: f32) {
 /// `skip` are keys not to choose (the queue, songs just heard).
 pub fn next_songs(st: &mut State, n: usize, skip: &[String]) -> Vec<Pick> {
     let Some(&last) = st.set.last() else { return Vec::new() };
-    let taken = |i: usize| st.set.contains(&i) || skip.contains(&st.pool[i].key);
+    // Not the songs played, playing or skipped, nor another file, remix or edit of one; another cut (live, sped
+    // up) only after one, as for the songs picked for the listener.
+    let heard: Vec<usize> =
+        st.set.iter().copied().chain((0..st.pool.len()).filter(|&i| skip.contains(&st.pool[i].key))).collect();
+    let titles: std::collections::HashSet<&str> = heard
+        .iter()
+        .flat_map(|&j| [st.pool[j].title.as_str(), st.pool[j].isrc.as_str()])
+        .filter(|t| !t.is_empty())
+        .collect();
+    let cuts_too = st.pool[last].cut;
+    let taken = |i: usize| {
+        let s = &st.pool[i];
+        (s.cut && !cuts_too)
+            || heard.contains(&i)
+            || ((titles.contains(s.title.as_str()) || titles.contains(s.isrc.as_str()))
+                && heard.iter().any(|&j| s.same(&st.pool[j])))
+    };
     // Retrieval: the songs that best follow the last one alone, then the lookahead runs over those.
     let mut short: Vec<(f32, usize)> = (0..st.pool.len())
         .filter(|&i| !taken(i))
@@ -274,7 +311,7 @@ pub fn next_songs(st: &mut State, n: usize, skip: &[String]) -> Vec<Pick> {
             let prev = path.last().copied().unwrap_or(last);
             let run: Vec<usize> = st.set.iter().chain(path).copied().collect();
             for &(_, c) in &short {
-                if path.contains(&c) {
+                if path.iter().any(|&p| p == c || st.pool[p].same(&st.pool[c])) {
                     continue;
                 }
                 let (song, back) = (&st.pool[c], run.iter().rev());
@@ -319,6 +356,43 @@ mod tests {
 
     fn song(key: &str, artist: &str, bpm: f32, energy: f32) -> Song {
         Song { key: key.into(), artist: artist.into(), bpm, energy, bright: 0.5, ..Default::default() }
+    }
+
+    fn cut(key: &str, title: &str, who: &str, secs: f32) -> Song {
+        let mut s = song(key, who, 124.0, 0.6);
+        (s.title, s.who, s.secs) = (crate::related::song_key(title), crate::related::sound(who), secs);
+        s.cut = crate::related::a_cut(title);
+        s
+    }
+
+    #[test]
+    fn one_song_in_two_files_a_remix_or_a_live_cut_is_not_picked_again() {
+        let mut st = State {
+            pool: vec![
+                cut("seed.mp3", "Madalena", "GS", 200.0),
+                cut("seed.webm", "GS - Madalena (Official Video)", "GS Topic", 0.0),
+                cut("remix.flac", "Madalena (GS Club Mix)", "GS", 340.0),
+                cut("live.mp3", "Fresh (Live)", "B", 200.0),
+                cut("ep.mp3", "Fake Tales", "AM", 178.0),
+                cut("album.mp3", "Fake Tales", "Arctic", 178.5),
+                cut("other.mp3", "Other", "C", 210.0),
+            ],
+            ..Default::default()
+        };
+        st.pool[2].isrc = "X1".into();
+        reseed(&mut st, "seed.mp3");
+        let picks = next_songs(&mut st, 6, &[]);
+        let keys: Vec<&str> = picks.iter().map(|p| p.key.as_str()).collect();
+        for k in ["seed.mp3", "seed.webm", "remix.flac", "live.mp3"] {
+            assert!(!keys.contains(&k), "{k} is the seed again or a cut: {keys:?}");
+        }
+        assert!(!(keys.contains(&"ep.mp3") && keys.contains(&"album.mp3")), "one song from two folders: {keys:?}");
+        // A song skipped by key keeps its other files out too, ISRC alone enough.
+        let mut st2 = State { pool: st.pool.clone(), ..Default::default() };
+        st2.pool[6].isrc = "X1".into();
+        reseed(&mut st2, "ep.mp3");
+        let keys: Vec<String> = next_songs(&mut st2, 6, &["remix.flac".into()]).into_iter().map(|p| p.key).collect();
+        assert!(!keys.iter().any(|k| k == "album.mp3" || k == "other.mp3" || k == "remix.flac"), "{keys:?}");
     }
 
     #[test]
