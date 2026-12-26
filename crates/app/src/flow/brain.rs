@@ -26,7 +26,9 @@ pub struct Ctx<'a> {
 
 /// The features before the effect and pattern ones.
 const BASE: usize = 36;
-const NF: usize = BASE + FX_NF + IX_NF;
+const NF: usize = BASE + FX_NF + IX_NF + SOFT_NF;
+/// The penalties of [`soft`].
+const SOFT_NF: usize = 2;
 const FX_NF: usize = 26;
 /// Feature names, for the weights file and the log.
 const NAMES: [&str; NF] = [
@@ -102,6 +104,8 @@ const NAMES: [&str; NF] = [
     "layer_section",
     "busy_room",
     "busy",
+    "soft_no_grid",
+    "soft_cut_sung",
 ];
 /// Starting weights: the research's priors (cookbook, genres, heard sets), not rules; learning moves them.
 const PRIOR: [f32; NF] = [
@@ -112,6 +116,8 @@ const PRIOR: [f32; NF] = [
     -0.2, 0.1, 0.0, 0.0, -0.1, 0.4,
     // Layers together: one or two moves the norm (heard.md), masking and singing against, pairs that suit for.
     -0.35, -0.4, -0.8, 0.6, 0.3, 0.4, -0.6, 0.4, 0.5, -0.3,
+    // Former hard rules, now penalties the bandit may soften where they turn out fine.
+    -2.5, -1.5,
 ];
 /// How much the offline network's score counts beside the linear one.
 const NET_SHARE: f32 = 0.5;
@@ -447,6 +453,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     br.ids = br.ids.wrapping_add(1);
     best.id = br.ids;
     br.made.push((best.id, best.kind, x));
+    super::lanes::keep(&best);
     let n = br.made.len();
     br.made.drain(..n.saturating_sub(16));
     let top: Vec<String> =
@@ -455,34 +462,37 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     best
 }
 
-/// Hard limits only: a grid for beat-matched plans, the window inside the song, never cutting A mid-word.
+/// Hard limits, true safety only: the window inside both songs, tempo within the cap, and resources free (a
+/// stem trade needs stems, a roll pattern the rolls left free, layers their slots). The rest is [`soft`].
 fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
-    if !p.kind.free() && (!a.grid || !b.grid) {
-        return false;
-    }
     if p.out_at < 0.0 || p.out_at + p.bars * a.bar > a.length + 1e-6 || p.in_at < 0.0 || p.in_at >= b.length {
         return false;
     }
     if p.rate.iter().any(|r| r.abs() > TEMPO_CAP) {
         return false;
     }
-    // Patterns and synced effects count beats; a stem trade needs stems, a roll pattern the rolls left free.
     let rolls = || p.looped.is_some() || !super::roll_steps(p, 0.0, 0.0).is_empty();
     if p.pattern.is_some_and(|q| {
-        !a.grid
-            || !b.grid
-            || (matches!(q.target, Target::Stem(_)) && !p.stems)
-            || (matches!(q.target, Target::Loop { .. }) && rolls())
-    }) || p.fx.is_some_and(|m| m.info().synced && !a.grid)
-    {
+        (matches!(q.target, Target::Stem(_)) && !p.stems) || (matches!(q.target, Target::Loop { .. }) && rolls())
+    }) {
         return false;
     }
-    if p.layers.iter().any(Option::is_some) && (!a.grid || !b.grid || !compose::fits(p)) {
-        return false;
-    }
-    // A cut ends A at the window's end: not while it sings.
+    !p.layers.iter().any(Option::is_some) || compose::fits(p)
+}
+
+/// What used to be ruled out, as learned penalties (starting well against): beat-counted moves without a grid
+/// (a matched family, patterns, synced effects, layers), and a cut ending the first song while it sings.
+fn soft(a: &Aura, b: &Aura, p: &Plan) -> [f32; SOFT_NF] {
+    let grid = a.grid && b.grid;
+    let needs = [
+        !p.kind.free() && !grid,
+        p.pattern.is_some() && !grid,
+        p.fx.is_some_and(|m| m.info().synced) && !a.grid,
+        p.layers.iter().any(Option::is_some) && !grid,
+    ];
     let end = p.out_at + p.bars * a.bar;
-    !(p.kind.cut() && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5)
+    let sung = p.kind.cut() && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5;
+    [needs.iter().filter(|&&n| n).count() as f32, f32::from(u8::from(sung))]
 }
 
 /// Every candidate: family x window x mix points x tempo and key route x stems x curve, plus the lyric moves.
@@ -1030,7 +1040,8 @@ fn features(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx, pair: &Pair, recent: &[Kind
         }
     }
     x[BASE..BASE + FX_NF].copy_from_slice(&own);
-    x[BASE + FX_NF..].copy_from_slice(&compose::interaction(a, b, p, pair.room));
+    x[BASE + FX_NF..BASE + FX_NF + IX_NF].copy_from_slice(&compose::interaction(a, b, p, pair.room));
+    x[NF - SOFT_NF..].copy_from_slice(&soft(a, b, p));
     x
 }
 
@@ -1047,9 +1058,6 @@ fn compose_top(
     scored: &mut Vec<(f32, Plan, Features)>,
     seed: &mut u64,
 ) {
-    if !a.grid || !b.grid {
-        return;
-    }
     let linear = |p: &Plan| -> f32 {
         let x = features(a, b, p, ctx, pair, &br.recent, 0.0);
         w.iter().zip(&x).map(|(w, v)| w * v).sum()

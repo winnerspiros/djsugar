@@ -178,6 +178,39 @@ fn spans(p: &Plan) -> Vec<Span> {
     out
 }
 
+/// A move of the program as the curve lanes count it, in beats from the window's start.
+#[derive(Clone, Copy, Debug)]
+pub struct Use {
+    pub side: u8,
+    pub from: f64,
+    pub to: f64,
+    /// 0 tails, 1 the spectrum, 2 time, 3 the sampler, 4 the controls.
+    pub space: u8,
+    pub fx: bool,
+    pub playhead: bool,
+    pub pad: bool,
+    pub scratch: bool,
+    pub station: bool,
+}
+
+/// Every move of the program, for its lanes.
+pub fn uses(p: &Plan) -> Vec<Use> {
+    spans(p)
+        .into_iter()
+        .map(|s| Use {
+            side: s.side,
+            from: s.from,
+            to: s.to,
+            space: s.what.space(),
+            fx: matches!(s.what, What::Fx(_)),
+            playhead: s.what.playhead(),
+            pad: matches!(s.what, What::Pad | What::PadPart(_)),
+            scratch: s.what == What::Scratch,
+            station: matches!(s.what, What::Station(_)),
+        })
+        .collect()
+}
+
 fn overlap(x: &Span, y: &Span) -> f64 {
     (x.to.min(y.to) - x.from.max(y.from)).max(0.0)
 }
@@ -602,6 +635,20 @@ mod tests {
         assert!(out[0].1.layers.iter().flatten().count() >= 1 && fits(&out[0].1));
         let none = search(&[(1.0, plan())], |_, _| None, |_| 0.0, Budget { evals: 0, time: Duration::ZERO }, &mut seed);
         assert_eq!(none.len(), 1);
+    }
+
+    #[test]
+    fn a_program_is_forty_lanes_at_sixteenths_with_its_events() {
+        let mut seed = 5;
+        let mut p = plan();
+        p.bars = 8.0;
+        p = with(&p, effect(Family::Delay, 0, 4.0, &mut seed)).unwrap();
+        let l = crate::flow::lanes::of(&p);
+        assert_eq!(l.rows.len(), 8 * crate::flow::lanes::STEPS);
+        assert_eq!(l.events.len(), 1);
+        assert_eq!(l.events[0].step, 4 * crate::flow::lanes::STEPS);
+        assert!(l.rows.iter().any(|r| r[31] >= 1.0));
+        assert_eq!(l.line().matches('=').count(), crate::flow::lanes::CONTROLS);
     }
 
     fn next_bar(seed: &mut u64) -> f64 {
