@@ -643,7 +643,7 @@ const UNCLEAN: f32 = 2.0;
 const TIMING_SHARE: f32 = 1.0;
 /// Weight of where real DJs leave A and enter B ([`placed`]).
 const PLACE_SHARE: f32 = 1.0;
-/// Bars of the phrase lines real cues sit on (84% of Rekordbox cues), counted from each section's start.
+/// Bars of the phrase lines real cues sit on (84% of real DJ cues), counted from each section's start.
 const PHRASE_BARS: f64 = 16.0;
 
 /// How like a real DJ's the plan's places are: A's section and share where it starts leaving, B's where it
