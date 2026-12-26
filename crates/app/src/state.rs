@@ -2204,7 +2204,7 @@ pub struct State {
     /// A played-out remix moment whose controls go home on this frame of its deck (and that deck's load).
     flow_home: Option<(crate::flow::Run, f64, u64)>,
     /// A played-out moment whose effect slots are checked once their tails have rung out.
-    flow_fx_due: Option<(crate::flow::Run, std::time::Instant)>,
+    flow_fx_due: Option<(crate::flow::Run, std::time::Instant, bool)>,
     /// The stem the deck menu's capture cuts from.
     pub capture_stem: crate::flow::capture::Stem,
     flow: Option<crate::flow::Run>,
@@ -5513,7 +5513,9 @@ impl State {
         if all {
             let to = run.to;
             ease(self, to, bends[1]);
-            self.send(Command::Key(to, f32::from(self.decks[to].semitones)));
+            if !self.flow_key_home(to) {
+                self.send(Command::Key(to, f32::from(self.decks[to].semitones)));
+            }
             if self.flow_ease[to].is_none() {
                 self.send(Command::KeyLock(to, self.decks[to].key_lock));
             }
@@ -5554,10 +5556,31 @@ impl State {
         })
     }
 
+    /// Glides deck `d`'s key shift (its `pitch` control, in semitones, which the engine plays continuously) back
+    /// to the deck's own over the glide home's beat, as a lane; false where lanes cannot run (then a step).
+    fn flow_key_home(&self, d: usize) -> bool {
+        use djsugar_engine::automation::{LaneClock, Points, Shape};
+        let Some(l) = self.decks[d].loaded.as_ref().filter(|_| self.control.is_some()) else { return false };
+        let group = djsugar_engine::deck_group(d);
+        let (now, own) = (self.ctl(&group, "pitch"), f64::from(self.decks[d].semitones));
+        if (now - own).abs() < 1e-3 {
+            return true;
+        }
+        let steady = self.aura_of(d).is_some_and(|a| crate::flow::perform::steady(&a));
+        let beats = crate::flow::home::beats(l.grid.map_or(120.0, |g| g.bpm), steady && l.grid.is_some());
+        let clock = if l.grid.is_some() { LaneClock::DeckNow(d) } else { LaneClock::Now };
+        let mut p = Points::new();
+        p.push(0.0, now, Shape::Linear);
+        p.push(beats, own, Shape::SCurve);
+        send_lane(&group, "pitch", clock, p)
+    }
+
     /// Checks that a played-out moment's effect slots rang out and were let go: any left on or loaded is
     /// logged and cleared.
-    fn flow_fx_check(&self, run: &crate::flow::Run) {
-        let Some(c) = &self.control else { return };
+    fn flow_fx_check(&mut self, run: &crate::flow::Run, again: bool) {
+        if self.control.is_none() {
+            return;
+        }
         let read: Vec<_> = run
             .fx_slots
             .iter()
@@ -5567,14 +5590,25 @@ impl State {
                 ((unit, slot), self.ctl(&g, "enabled"), self.ctl(&g, "loaded_effect"))
             })
             .collect();
-        for (unit, slot) in crate::flow::home::dirty(&read) {
+        let dirty = crate::flow::home::dirty(&read);
+        // A cleared slot is read once more on the next tick; still on then, it is only logged.
+        if again {
+            for (unit, slot) in dirty {
+                crate::log::note(&format!("flow: effect slot {unit}/{slot} would not clear"));
+            }
+            return;
+        }
+        if !dirty.is_empty() {
+            self.flow_fx_due = Some((*run, crate::clock::now(), true));
+        }
+        let Some(c) = &self.control else { return };
+        for (unit, slot) in dirty {
             crate::log::note(&format!("flow: effect slot {unit}/{slot} still on after its ring-out; cleared"));
             let g = djsugar_engine::effect_group(unit, slot);
             clear_lane(Some((&g, "enabled")));
             clear_lane(Some((&g, "loaded_effect")));
             c.put(&g, "enabled", 0.0);
             c.put(&g, "loaded_effect", 0.0);
-            debug_assert!(self.ctl(&g, "enabled") == 0.0, "effect slot {unit}/{slot} would not switch off");
         }
     }
 
@@ -6101,12 +6135,12 @@ impl State {
 
     /// Restores the controls waiting for their beat once it comes, or at once when the song changed.
     fn flow_home_step(&mut self) {
-        if let Some((run, due)) = self.flow_fx_due
+        if let Some((run, due, again)) = self.flow_fx_due
             && crate::clock::now() >= due
         {
             self.flow_fx_due = None;
             if self.flow.is_none() && self.flow_remix.is_none() {
-                self.flow_fx_check(&run);
+                self.flow_fx_check(&run, again);
             }
         }
         let Some((run, t, load)) = self.flow_home else { return };
@@ -6124,8 +6158,11 @@ impl State {
             let beats = tail.fold(0.0, f64::max);
             let secs =
                 beats * 60.0 / self.decks[d].loaded.as_ref().and_then(|l| l.grid).map_or(120.0, |g| g.bpm.max(1.0));
-            self.flow_fx_due =
-                Some((run, crate::clock::now() + std::time::Duration::from_secs_f64(secs.clamp(0.0, 30.0) + 1.0)));
+            self.flow_fx_due = Some((
+                run,
+                crate::clock::now() + std::time::Duration::from_secs_f64(secs.clamp(0.0, 30.0) + 1.0),
+                false,
+            ));
         }
     }
 
