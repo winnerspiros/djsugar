@@ -82,7 +82,7 @@ impl Points {
 }
 
 /// Whose beats a lane's times count.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LaneClock {
     /// The deck's own grid, absolute beats.
     Deck(usize),
@@ -92,6 +92,8 @@ pub enum LaneClock {
     Now,
     /// Beats from now, at the deck's own tempo.
     DeckNow(usize),
+    /// Beats on the deck's own grid, tempo changes and all, counted from the beat at this second of its track.
+    DeckFrom(usize, f64),
 }
 
 /// A lane for the control, replacing its own; without one, stops the control's lane (every lane with no control).
@@ -168,7 +170,8 @@ impl Lanes {
     }
 
     /// Starts a lane from the control's current value. `beat_now` and `frames_per_beat` place the beats.
-    pub(crate) fn add(&mut self, control: ControlHandle, points: &Points, beat_now: f64, frames_per_beat: f64) {
+    /// Starts a lane; `frames` gives how many frames from now each point's beat falls.
+    pub(crate) fn add(&mut self, control: ControlHandle, points: &Points, frames: impl Fn(f64) -> f64) {
         self.clear(Some(&control));
         if points.len == 0 {
             return;
@@ -179,7 +182,7 @@ impl Lanes {
         let mut pts = [Timed::default(); MAX_POINTS + 1];
         pts[0] = Timed { frame: self.now, value: control.get(), shape: Shape::Linear };
         for (k, p) in points.as_slice().iter().enumerate() {
-            let at = self.now + (p.beat - beat_now) * frames_per_beat;
+            let at = self.now + frames(p.beat);
             // Never sooner than the last point plus the shortest ramp.
             let frame = at.max(pts[k].frame + self.ramp);
             pts[k + 1] = Timed { frame, value: p.value, shape: p.shape };
@@ -284,7 +287,7 @@ mod tests {
         for &(b, v, s) in points {
             assert!(p.push(b, v, s));
         }
-        l.add(c.clone(), &p, 0.0, 100.0);
+        l.add(c.clone(), &p, |b| b * 100.0);
         (l, c)
     }
 

@@ -2643,6 +2643,18 @@ impl Engine {
         use crate::automation::LaneClock;
         while let Some(cmd) = self.lanes.pop() {
             match (cmd.control, cmd.lane) {
+                (Some(control), Some((LaneClock::DeckFrom(k, from), points))) => {
+                    // Each beat to the track second its grid puts it on, then to frames at the deck's speed.
+                    let sr = self.sample_rate;
+                    let (decks, lanes) = (&self.decks, &mut self.lanes);
+                    match decks.get(k).and_then(|d| Some((d.track.as_ref()?, d.seconds(), d.speed()))) {
+                        Some((t, now, speed)) => {
+                            let (origin, speed) = (t.beat_at(from), speed.abs().max(1e-3));
+                            lanes.add(control, &points, |b| (t.seconds_at(origin + b) - now) / speed * sr);
+                        }
+                        None => lanes.add(control, &points, |b| b * 60.0 / crate::automation::FALLBACK_BPM * sr),
+                    }
+                }
                 (Some(control), Some((clock, points))) => {
                     let leader = self.leading_beat().0;
                     let deck = match clock {
@@ -2651,14 +2663,15 @@ impl Engine {
                             Some((d.effective_bpm(), t.beat_at(d.seconds())))
                         }),
                         LaneClock::Master => leader,
-                        LaneClock::Now => None,
+                        LaneClock::Now | LaneClock::DeckFrom(..) => None,
                     };
                     let (bpm, beat) = match deck {
                         Some((bpm, beat)) if bpm > 0.0 => (bpm, beat),
                         _ => (leader.map_or(crate::automation::FALLBACK_BPM, |l| l.0).max(1.0), 0.0),
                     };
                     let beat = if matches!(clock, LaneClock::DeckNow(_)) { 0.0 } else { beat };
-                    self.lanes.add(control, &points, beat, 60.0 / bpm * self.sample_rate);
+                    let fpb = 60.0 / bpm * self.sample_rate;
+                    self.lanes.add(control, &points, |b| (b - beat) * fpb);
                 }
                 (control, _) => self.lanes.clear(control.as_ref()),
             }

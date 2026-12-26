@@ -4319,22 +4319,22 @@ impl State {
     /// end, played sample by sample; returns the [`crate::flow::laned`] bits taken, 0 where lanes cannot run.
     fn flow_lanes(&self, run: &crate::flow::Run, bar: f64) -> u8 {
         use crate::flow::laned;
-        use djsugar_engine::automation::{LaneClock, MAX_POINTS, Points, Shape};
+        use djsugar_engine::automation::{MAX_POINTS, Points, Shape};
         if self.control.is_none() || bar >= run.plan.bars {
             return 0;
         }
         let (from, to, plan) = (run.from, run.to, run.plan);
-        // Beats of the next song from now, which is the clock the window's bars are counted on.
-        let send = |group: &str, item: &str, f: &dyn Fn(&crate::flow::Moves) -> f64| {
+        // Each move on the beats of the deck it acts on, counted on its own grid from where its window starts.
+        let send = |d: usize, group: &str, item: &str, f: &dyn Fn(&crate::flow::Moves) -> f64| {
             let mut points = Points::new();
             for (x, v) in crate::flow::lane(|x| f(&crate::flow::moves(&plan, x)), bar, plan.bars, MAX_POINTS) {
-                points.push((x - bar) * 4.0, v, Shape::Linear);
+                points.push(x * 4.0, v, Shape::Linear);
             }
-            send_lane(group, item, LaneClock::DeckNow(to), points)
+            send_lane(group, item, window_clock(&plan, from, d), points)
         };
         let mut bits = 0;
         let dir = if from == 0 { 1.0 } else { -1.0 };
-        if send("[Master]", "crossfader", &|m| f64::from(-dir + 2.0 * dir * m.fade)) {
+        if send(to, "[Master]", "crossfader", &|m| f64::from(-dir + 2.0 * dir * m.fade)) {
             bits |= laned::FADE;
         }
         let mut eq = true;
@@ -4342,7 +4342,7 @@ impl State {
             let own = self.own_eq(d);
             for (k, g) in own.into_iter().enumerate() {
                 let item = format!("parameter{}", k + 1);
-                eq &= send(&djsugar_engine::eq_group(d), &item, &|m| f64::from(g * m.eq[i][k]));
+                eq &= send(d, &djsugar_engine::eq_group(d), &item, &|m| f64::from(g * m.eq[i][k]));
             }
         }
         if eq {
@@ -4352,7 +4352,7 @@ impl State {
         for (i, d) in [from, to].into_iter().enumerate() {
             if self.telemetry.decks[d].stems > 0 {
                 for k in 0..4 {
-                    stems &= send(&djsugar_engine::stem_group(d, k), "volume", &|m| f64::from(m.stems[i][k]));
+                    stems &= send(d, &djsugar_engine::stem_group(d, k), "volume", &|m| f64::from(m.stems[i][k]));
                 }
             }
         }
@@ -4361,7 +4361,7 @@ impl State {
         }
         let own = self.decks[from].knobs[3] * 2.0 - 1.0;
         let filter = |m: &crate::flow::Moves| f64::from(if m.filter > 0.0 { m.filter } else { own }) * 0.5 + 0.5;
-        if send(&djsugar_engine::quick_effect_group(from), "super1", &filter) {
+        if send(from, &djsugar_engine::quick_effect_group(from), "super1", &filter) {
             bits |= laned::FILTER;
         }
         // Each roll size its own pad held on the beats it plays; the next pressed a hair before the last lets go.
@@ -4382,15 +4382,9 @@ impl State {
         bits
     }
 
-    /// The clock the first song's lanes count on and the beat `bar` of the window falls on: its own grid where it
-    /// has one (absolute beats, so the moves land on its beats whatever the tempos), else beats from now.
+    /// The clock the first song's lanes count on, its own grid from its window's start, and the beat `bar` is on.
     fn flow_origin(&self, run: &crate::flow::Run, bar: f64) -> (djsugar_engine::automation::LaneClock, f64) {
-        use djsugar_engine::automation::LaneClock;
-        let grid = self.decks[run.from].loaded.as_ref().and_then(|l| l.grid).filter(|g| g.bpm > 0.0);
-        match grid {
-            Some(g) => (LaneClock::Deck(run.from), (run.plan.out_at - g.first_beat) * g.bpm / 60.0 + bar * 4.0),
-            None => (LaneClock::DeckNow(run.from), 0.0),
-        }
+        (window_clock(&run.plan, run.from, run.from), bar * 4.0)
     }
 
     /// The echo as lanes on the first song's beats from `bar`: its send, and its feedback rising for a throw or
@@ -16864,6 +16858,12 @@ fn flow_lane_keys(run: &crate::flow::Run) -> Vec<(String, &'static str)> {
     keys.push((djsugar_engine::quick_effect_group(run.from), "super1"));
     keys.push((djsugar_engine::deck_group(run.from), "loop_enabled"));
     keys
+}
+
+/// The clock of deck `d`'s moves in a plan out of deck `from`: its track's own beat grid, counted from the second
+/// its window starts at, so a bar of the window is four of its own beats whatever its tempo changes.
+fn window_clock(plan: &crate::flow::Plan, from: usize, d: usize) -> djsugar_engine::automation::LaneClock {
+    djsugar_engine::automation::LaneClock::DeckFrom(d, if d == from { plan.out_at } else { plan.in_at })
 }
 
 /// The pad effect slot Flow's echo plays in for deck `d`.
