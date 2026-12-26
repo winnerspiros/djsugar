@@ -30,6 +30,7 @@ pub mod station;
 pub mod structure;
 mod technique;
 pub mod timing;
+pub mod transition_prior;
 mod trees;
 
 use djsugar_engine::phrases::{Phrase, PhraseKind};

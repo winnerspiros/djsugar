@@ -4279,6 +4279,10 @@ impl State {
         let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
         let deck = &self.decks[d];
         let mut aura = aura_from(l, &deck.downs, deck.grid_fit, self.telemetry.decks[d].stems > 0, genre);
+        // Flow's own form, once read, gives the lines it mixes on: the same ones the deck shows.
+        if let Some(st) = l.structure.as_ref().filter(|s| s.bar > 0.0 && !s.sections.is_empty()) {
+            aura.phrases = st.phrases();
+        }
         // The engine's measured share of beats on the grid already says how surely it is the beat: guessed bars
         // or a doubled tempo still beat-match, so only an unmeasured grid is trusted less for them.
         let measured = deck.grid_fit.is_finite() && deck.grid_fit > 0.0;

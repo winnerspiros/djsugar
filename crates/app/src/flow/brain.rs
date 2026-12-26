@@ -537,7 +537,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         .map(|(p, lyric)| {
             let x = features(a, b, &p, ctx, &pair, &br.recent, lyric);
             let s: f32 = w.iter().zip(&x).map(|(w, v)| w * v).sum();
-            (s - TIMING_SHARE * super::timing::in_cost(b, p.in_at), p, x)
+            (s - TIMING_SHARE * super::timing::in_cost(b, p.in_at) + PLACE_SHARE * placed(a, b, &p, ctx), p, x)
         })
         .collect();
     let plans: Vec<&Plan> = scored.iter().map(|s| &s.1).collect();
@@ -641,6 +641,58 @@ const UNCLEAN: f32 = 2.0;
 
 /// How much a late entry into B costs against the scorer's own scale, per [`super::timing::in_cost`].
 const TIMING_SHARE: f32 = 1.0;
+/// Weight of where real DJs leave A and enter B ([`placed`]).
+const PLACE_SHARE: f32 = 1.0;
+/// Bars of the phrase lines real cues sit on (84% of Rekordbox cues), counted from each section's start.
+const PHRASE_BARS: f64 = 16.0;
+
+/// How like a real DJ's the plan's places are: A's section and share where it starts leaving, B's where it
+/// enters, by the transition prior; labels from Flow's form, else the phrase kinds.
+fn placed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> f32 {
+    let prior = super::transition_prior::prior();
+    let label = |s: Option<&super::structure::Structure>, au: &Aura, t: f64| {
+        s.and_then(|s| s.at(t)).map(|x| x.label).or_else(|| phrase_label(au, t))
+    };
+    let frac = |au: &Aura, t: f64| if au.length > 0.0 { t / au.length } else { 0.0 };
+    let [sa, sb] = ctx.known.structure;
+    prior.place(true, label(sa, a, p.out_at), frac(a, p.out_at))
+        + prior.place(false, label(sb, b, p.in_at), frac(b, p.in_at))
+}
+
+/// The label of the phrase `t` falls in, from its kind.
+fn phrase_label(s: &Aura, t: f64) -> Option<super::structure::Label> {
+    use super::structure::Label as L;
+    let k = s.phrases.iter().rev().find(|p| p.start <= t + 0.05)?.kind;
+    Some(match k {
+        PhraseKind::Intro => L::Intro,
+        PhraseKind::Build => L::Build,
+        PhraseKind::Drop => L::Drop,
+        PhraseKind::Breakdown => L::Break,
+        PhraseKind::Outro => L::Outro,
+        PhraseKind::Chorus => L::Chorus,
+        PhraseKind::Verse => L::Verse,
+    })
+}
+
+/// Lines [`PHRASE_BARS`] apart inside each phrase of `s`, from its start, within `from..to` seconds.
+fn phrase_lines(s: &Aura, from: f64, to: f64) -> Vec<f64> {
+    let step = PHRASE_BARS * s.bar;
+    let mut out = Vec::new();
+    if step <= 0.0 {
+        return out;
+    }
+    for p in &s.phrases {
+        let end = s.phrase_end(p.start).min(to);
+        let mut t = p.start + step;
+        while t < end - s.bar * 0.5 {
+            if t >= from {
+                out.push(t);
+            }
+            t += step;
+        }
+    }
+    out
+}
 
 /// Where real DJs put a mix, as hard limits: B in within the share real entries keep to, A out only once it
 /// played long enough and ahead of where it is, on the songs' form ([`lands`]). A skip or tap (`ctx.at`) asks
@@ -703,7 +755,7 @@ fn lands(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let (a_ok, b_at) = if p.kind.cut() {
         (super::timing::on_section_end(a, p.out_at + p.bars * a.bar), p.in_at + p.bars * b.bar)
     } else {
-        (on_line(a, p.out_at) || (a.phrases.is_empty() && step_line(a, p.out_at, 8.0)), p.in_at)
+        (on_line(a, p.out_at) || step_line(a, p.out_at, if a.phrases.is_empty() { 8.0 } else { PHRASE_BARS }), p.in_at)
     };
     a_ok && (b_at <= b.first + 0.05 || step_line(b, b_at, 4.0))
 }
@@ -722,7 +774,11 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     let mut p = shape(a, b, if blend { Kind::LongBlend } else { Kind::EchoOut }, seed);
     if ctx.at.is_none() {
         let earliest = super::timing::earliest_out(a, ctx.known.played, p.bars);
-        let at = super::timing::next_line(a, earliest).min((a.heard_end() - p.bars * a.bar).max(0.0));
+        // A's first section or phrase line from there, as the form counts it; the grid's next line without one.
+        let form = a.phrases.iter().map(|x| x.start).chain(phrase_lines(a, earliest, a.length));
+        let line = form.filter(|&t| t >= earliest).reduce(f64::min);
+        let next = line.unwrap_or_else(|| super::timing::next_line(a, earliest));
+        let at = next.min((a.heard_end() - p.bars * a.bar).max(0.0));
         p.out_at = p.out_at.max(at);
     }
     if !super::timing::in_ok(b, p.in_at) {
@@ -894,6 +950,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
         outs.extend(
             a.phrases.iter().map(|p| a.phrase_end(p.start)).filter(|&s| s >= earliest && s < a.length).map(Some),
         );
+        outs.extend(phrase_lines(a, earliest, a.length).into_iter().map(Some));
         // Always the next musical line once A has played long enough, so a plan never lands behind it.
         outs.push(Some(super::timing::next_line(a, earliest)));
     }
@@ -926,6 +983,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
         }
     }
     ins.extend(b.phrases.iter().filter(|p| p.kind != PhraseKind::Outro && p.start < cap).map(|p| Some(p.start)));
+    ins.extend(phrase_lines(b, 0.0, cap).into_iter().map(Some));
     let mut out = Vec::new();
     for kind in Kind::ALL {
         // Only time-based families on a song whose beats were not heard: nothing is synced or bar-counted.
@@ -948,9 +1006,10 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
                 let mut own = *seed ^ 0x5EA4;
                 lens.extend(super::imitate::lengths(a, b, &at, 2, &mut own));
             }
-            if learned.is_none() && kind.blend() && a.bar > 0.0 {
-                // Raveform's median overlap, in A's bars, on a four-bar line.
-                lens.push(((super::timing::BLEND_SECS / a.bar / 4.0).round() * 4.0).max(4.0));
+            if kind.blend() {
+                // Real DJs' blend lengths for the genre or tempo, on 8, 16 or 32 bars.
+                let l = super::transition_prior::prior().length_of(a.genre.as_deref().or(b.genre.as_deref()), a.bpm);
+                lens.extend([l.p25, l.p50, l.p75].map(super::transition_prior::phrase_bars));
             }
             for _ in 0..2 {
                 let z = (next(seed) + next(seed) - 1.0) * 1.5;
@@ -1952,6 +2011,29 @@ mod tests {
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
                 assert_eq!((p.kind, p.rate), (Kind::EchoOut, [0.0; 2]), "{p:?}");
             }
+        }
+    }
+
+    /// Two house songs a tempo apart blend from A's section or 16-bar line, B on its intro's 16-bar line.
+    #[test]
+    fn a_blend_leaves_and_enters_on_the_form() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let bar = 240.0 / 124.0;
+        let form =
+            [(0, PhraseKind::Intro), (16, PhraseKind::Drop), (64, PhraseKind::Breakdown), (80, PhraseKind::Drop)];
+        let mut phrases: Vec<Phrase> =
+            form.iter().map(|&(b, kind)| Phrase { start: f64::from(b) * bar, kind, energy: 0 }).collect();
+        phrases.push(Phrase { start: 112.0 * bar, kind: PhraseKind::Outro, energy: 0 });
+        let song = Aura { bpm: 124.0, grid: true, confidence: 0.9, bar, phrases, ..bare(128.0 * bar) };
+        for s in 1..6 {
+            let known = Known::default();
+            let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+            let p = choose_with(&mut Brain::default(), &song, &song, &ctx, s);
+            assert_eq!(p.kind, Kind::LongBlend);
+            assert!(on_line(&song, p.out_at) || step_line(&song, p.out_at, PHRASE_BARS), "{p:?}");
+            assert!(p.in_at <= 0.05 || step_line(&song, p.in_at, 4.0), "{p:?}");
+            assert!(p.out_at / song.length > 0.5, "{p:?}");
         }
     }
 

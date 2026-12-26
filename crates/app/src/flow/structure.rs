@@ -201,6 +201,22 @@ impl Structure {
         self.first + bar as f64 * self.bar
     }
 
+    /// Its sections as phrase lines from its own first downbeat, so Flow plans on the form it shows and logs.
+    pub fn phrases(&self) -> Vec<Phrase> {
+        use djsugar_engine::phrases::PhraseKind as K;
+        let kind = |l: Label| match l {
+            Label::Intro => K::Intro,
+            Label::Verse | Label::PreChorus => K::Verse,
+            Label::Chorus => K::Chorus,
+            Label::Build => K::Build,
+            Label::Drop => K::Drop,
+            Label::Break | Label::Bridge => K::Breakdown,
+            Label::Outro => K::Outro,
+        };
+        let at = |s: &Section| Phrase { start: self.seconds(s.from), kind: kind(s.label), energy: 0 };
+        self.sections.iter().map(at).collect()
+    }
+
     pub fn at(&self, seconds: f64) -> Option<&Section> {
         let b = ((seconds - self.first) / self.bar.max(1e-3)).floor();
         (b >= 0.0).then(|| self.sections.iter().find(|s| (s.from..s.to).contains(&(b as usize)))).flatten()

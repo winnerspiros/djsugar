@@ -20,8 +20,6 @@ const IN_LATE: f64 = 0.27;
 pub const PLAYED_LEAST: f64 = 0.65;
 /// Seconds ahead of where A is that a mix may be planned to start, so a plan never starts as it arms.
 pub const LEAD: f64 = 6.0;
-/// The median overlap of a mix in Raveform's beat grids, in seconds: where a blend's length starts from.
-pub const BLEND_SECS: f64 = 28.6;
 /// The shortest blend, in seconds: under it the songs are heard together for a moment and it plays as a cut.
 pub const BLEND_LEAST: f64 = 8.0;
 
