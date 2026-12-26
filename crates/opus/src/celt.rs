@@ -135,7 +135,7 @@ impl CeltEncoder {
                     e += d * d;
                 }
             }
-            if e > 16.0 * prev && e > 1e5 {
+            if e > 8.0 * prev && e > 1e5 {
                 hit = true;
             }
             prev = 0.6 * prev + 0.4 * e;

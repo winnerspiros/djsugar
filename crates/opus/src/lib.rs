@@ -16,6 +16,9 @@ mod tables;
 
 pub use celt::{CeltEncoder, FRAME};
 
+mod share;
+pub use share::{StemLoad, share_bitrate};
+
 use std::io::{self, Write};
 
 /// Samples the decoder drops at the start: the overlap plus the lookahead libopus also leaves.

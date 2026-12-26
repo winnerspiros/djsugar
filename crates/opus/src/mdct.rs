@@ -15,18 +15,31 @@ impl C {
     fn add(self, o: C) -> C {
         C { r: self.r + o.r, i: self.i + o.i }
     }
+    fn sub(self, o: C) -> C {
+        C { r: self.r - o.r, i: self.i - o.i }
+    }
 }
 
-/// A mixed-radix FFT of one size.
+/// The largest FFT here: a quarter of the 20 ms frame's MDCT.
+const MAX_FFT: usize = 480;
+
+/// A mixed-radix Stockham FFT of one size: each pass reads one buffer and writes the other in order, with
+/// its twiddles laid out in the order it reads them and butterflies written out for radices 2 to 5.
 #[derive(Debug)]
 struct Fft {
     n: usize,
-    factors: Vec<usize>,
+    /// Each pass's radix, and where its twiddles start.
+    passes: Vec<(usize, usize)>,
     twiddles: Vec<C>,
+}
+
+fn cis(a: f64) -> C {
+    C { r: a.cos() as f32, i: a.sin() as f32 }
 }
 
 impl Fft {
     fn new(n: usize) -> Fft {
+        assert!(n <= MAX_FFT && 2 * n <= 960);
         let mut factors = Vec::new();
         let mut m = n;
         for p in [4, 2, 3, 5] {
@@ -36,41 +49,101 @@ impl Fft {
             }
         }
         assert_eq!(m, 1, "FFT size {n} has a factor above 5");
-        let twiddles = (0..n)
-            .map(|k| {
-                let a = -2.0 * std::f64::consts::PI * k as f64 / n as f64;
-                C { r: a.cos() as f32, i: a.sin() as f32 }
-            })
-            .collect();
-        Fft { n, factors, twiddles }
-    }
-
-    fn run(&self, x: &[C], out: &mut [C], scratch: &mut Vec<C>) {
-        self.step(x, 1, out, &self.factors, 1, scratch);
-    }
-
-    fn step(&self, x: &[C], stride: usize, out: &mut [C], factors: &[usize], tw: usize, scratch: &mut Vec<C>) {
-        let n = out.len();
-        if n == 1 {
-            out[0] = x[0];
-            return;
-        }
-        let p = factors[0];
-        let m = n / p;
-        for q in 0..p {
-            self.step(&x[q * stride..], stride * p, &mut out[q * m..(q + 1) * m], &factors[1..], tw * p, scratch);
-        }
-        scratch.clear();
-        scratch.extend_from_slice(out);
-        for k in 0..m {
-            for r in 0..p {
-                let mut acc = C::default();
-                for q in 0..p {
-                    let w = self.twiddles[(q * (k + r * m) * tw) % self.n];
-                    acc = acc.add(scratch[q * m + k].mul(w));
+        let mut passes = Vec::new();
+        let mut twiddles = Vec::new();
+        let mut l = 1;
+        for &p in &factors {
+            passes.push((p, twiddles.len()));
+            for k in 0..l {
+                for r in 1..p {
+                    twiddles.push(cis(-2.0 * std::f64::consts::PI * (r * k) as f64 / (l * p) as f64));
                 }
-                out[k + r * m] = acc;
             }
+            l *= p;
+        }
+        Fft { n, passes, twiddles }
+    }
+
+    /// The DFT of `x` in place.
+    fn run(&self, x: &mut [C]) {
+        let n = self.n;
+        let mut work = [C::default(); MAX_FFT];
+        let (mut a, mut b): (&mut [C], &mut [C]) = (x, &mut work[..n]);
+        let mut l = 1;
+        let mut in_x = true;
+        for &(p, tw) in &self.passes {
+            let q = n / p;
+            let t = &self.twiddles[tw..];
+            for j in 0..q {
+                let k = j % l;
+                let w = &t[k * (p - 1)..];
+                let base = (j - k) * p + k;
+                match p {
+                    2 => {
+                        let v0 = a[j];
+                        let v1 = a[j + q].mul(w[0]);
+                        b[base] = v0.add(v1);
+                        b[base + l] = v0.sub(v1);
+                    }
+                    3 => {
+                        let v0 = a[j];
+                        let v1 = a[j + q].mul(w[0]);
+                        let v2 = a[j + 2 * q].mul(w[1]);
+                        let s = v1.add(v2);
+                        let d = v1.sub(v2);
+                        const S3: f32 = 0.866_025_4;
+                        let m = C { r: v0.r - 0.5 * s.r, i: v0.i - 0.5 * s.i };
+                        b[base] = v0.add(s);
+                        b[base + l] = C { r: m.r + S3 * d.i, i: m.i - S3 * d.r };
+                        b[base + 2 * l] = C { r: m.r - S3 * d.i, i: m.i + S3 * d.r };
+                    }
+                    4 => {
+                        let v0 = a[j];
+                        let v1 = a[j + q].mul(w[0]);
+                        let v2 = a[j + 2 * q].mul(w[1]);
+                        let v3 = a[j + 3 * q].mul(w[2]);
+                        let (s02, d02) = (v0.add(v2), v0.sub(v2));
+                        let (s13, d13) = (v1.add(v3), v1.sub(v3));
+                        // -i times d13
+                        let r13 = C { r: d13.i, i: -d13.r };
+                        b[base] = s02.add(s13);
+                        b[base + l] = d02.add(r13);
+                        b[base + 2 * l] = s02.sub(s13);
+                        b[base + 3 * l] = d02.sub(r13);
+                    }
+                    _ => {
+                        let v = [
+                            a[j],
+                            a[j + q].mul(w[0]),
+                            a[j + 2 * q].mul(w[1]),
+                            a[j + 3 * q].mul(w[2]),
+                            a[j + 4 * q].mul(w[3]),
+                        ];
+                        const C1: f32 = 0.309_017;
+                        const C2: f32 = -0.809_017;
+                        const S1: f32 = 0.951_056_5;
+                        const S2: f32 = 0.587_785_25;
+                        let (s14, d14) = (v[1].add(v[4]), v[1].sub(v[4]));
+                        let (s23, d23) = (v[2].add(v[3]), v[2].sub(v[3]));
+                        b[base] = v[0].add(s14).add(s23);
+                        let m1 = C { r: v[0].r + C1 * s14.r + C2 * s23.r, i: v[0].i + C1 * s14.i + C2 * s23.i };
+                        let m2 = C { r: v[0].r + C2 * s14.r + C1 * s23.r, i: v[0].i + C2 * s14.i + C1 * s23.i };
+                        let n1 = C { r: S1 * d14.r + S2 * d23.r, i: S1 * d14.i + S2 * d23.i };
+                        let n2 = C { r: S2 * d14.r - S1 * d23.r, i: S2 * d14.i - S1 * d23.i };
+                        // m - i n and m + i n
+                        b[base + l] = C { r: m1.r + n1.i, i: m1.i - n1.r };
+                        b[base + 4 * l] = C { r: m1.r - n1.i, i: m1.i + n1.r };
+                        b[base + 2 * l] = C { r: m2.r + n2.i, i: m2.i - n2.r };
+                        b[base + 3 * l] = C { r: m2.r - n2.i, i: m2.i + n2.r };
+                    }
+                }
+            }
+            l *= p;
+            std::mem::swap(&mut a, &mut b);
+            in_x = !in_x;
+        }
+        if !in_x {
+            b.copy_from_slice(a);
         }
     }
 }
@@ -108,11 +181,9 @@ impl Mdct {
         let ov = WINDOW.len();
         let pad = (l - ov) / 2;
         // The windowed 2l samples, zero outside the input.
-        let z = |n: usize| -> f32 {
-            if n < pad || n >= pad + l + ov {
-                return 0.0;
-            }
-            let m = n - pad;
+        let mut z = [0f32; 2 * 960];
+        let z = &mut z[..2 * l];
+        for m in 0..l + ov {
             let w = if m < ov {
                 WINDOW[m]
             } else if m >= l {
@@ -120,17 +191,19 @@ impl Mdct {
             } else {
                 1.0
             };
-            input[m] * w
-        };
+            z[pad + m] = input[m] * w;
+        }
         let h = l / 2;
         let u =
-            |n: usize| -> f32 { if n < h { -z(3 * h - 1 - n) - z(3 * h + n) } else { z(n - h) - z(3 * h - 1 - n) } };
-        let v: Vec<C> = (0..h).map(|n| C { r: u(2 * n), i: u(l - 1 - 2 * n) }.mul(self.pre[n])).collect();
-        let mut big = vec![C::default(); h];
-        let mut scratch = Vec::with_capacity(h);
-        self.fft.run(&v, &mut big, &mut scratch);
+            |n: usize| -> f32 { if n < h { -z[3 * h - 1 - n] - z[3 * h + n] } else { z[n - h] - z[3 * h - 1 - n] } };
+        let mut v = [C::default(); MAX_FFT];
+        let v = &mut v[..h];
+        for (n, c) in v.iter_mut().enumerate() {
+            *c = C { r: u(2 * n), i: u(l - 1 - 2 * n) }.mul(self.pre[n]);
+        }
+        self.fft.run(v);
         for k in 0..h {
-            let w = big[k].mul(self.post[k]);
+            let w = v[k].mul(self.post[k]);
             out[2 * k * stride] = w.r * self.scale;
             out[(l - 1 - 2 * k) * stride] = -w.i * self.scale;
         }

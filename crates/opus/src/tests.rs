@@ -237,40 +237,148 @@ fn stems_like(n: usize) -> Vec<(&'static str, [Vec<f32>; 2])> {
     ]
 }
 
-/// Noise-to-mask ratio per band and frame under a simple masking model: each band's energy masks its own band
-/// 12 dB down and its neighbours 10 dB per band further. The mean in dB, and the share of bands where it is
-/// audible (NMR above 0 dB).
-fn nmr(x: &[f32], y: &[f32]) -> (f32, f32) {
+/// The noise-to-mask ratio per band and frame under a simple masking model: each band's energy masks its own band
+/// 12 dB down and its neighbours 10 dB per band further. Gives the mean NMR in dB, the share of bands where the
+/// waveform error is above the mask, and the share audible by a fairer test: tonal bands by their NMR, noise-like
+/// bands (flat spectra, which the ear hears as their envelope) by their energy going off: over 1.5 dB in the
+/// frame, or 3 dB in a 5 ms block of a band wide enough to tell.
+fn nmr(x: &[f32], y: &[f32]) -> (f32, f32, f32) {
     use crate::tables::EBANDS;
-    let mdct = crate::mdct::Mdct::new(960);
-    let (mut sum, mut count, mut loud) = (0f64, 0usize, 0usize);
+    let long = crate::mdct::Mdct::new(960);
+    let short = crate::mdct::Mdct::new(240);
+    let (mut sum, mut count, mut loud, mut heard) = (0f64, 0usize, 0usize, 0usize);
     let mut a = vec![0f32; 960];
     let mut b = vec![0f32; 960];
+    let (mut sa, mut sb) = (vec![0f32; 240], vec![0f32; 240]);
     let mut start = 0;
     while start + 1080 <= x.len().min(y.len()) {
         let e: Vec<f32> = (start..start + 1080).map(|i| x[i] - y[i]).collect();
-        mdct.forward(&x[start..start + 1080], &mut a, 1);
-        mdct.forward(&e, &mut b, 1);
-        let band = |v: &[f32], i: usize| v[8 * EBANDS[i]..8 * EBANDS[i + 1]].iter().map(|c| c * c).sum::<f32>();
-        let sig: Vec<f32> = (0..21).map(|i| band(&a, i)).collect();
+        long.forward(&x[start..start + 1080], &mut a, 1);
+        long.forward(&e, &mut b, 1);
+        let band =
+            |v: &[f32], i: usize, m: usize| v[m * EBANDS[i]..m * EBANDS[i + 1]].iter().map(|c| c * c).sum::<f32>();
+        let sig: Vec<f32> = (0..21).map(|i| band(&a, i, 8)).collect();
+        let dot = |a: &[f32], b: &[f32], i: usize| (8 * EBANDS[i]..8 * EBANDS[i + 1]).map(|k| a[k] * b[k]).sum::<f32>();
+        // Each band's energy in four 5 ms blocks, of the original and of the decoded sound.
+        let mut env = [[[0f32; 21]; 4]; 2];
+        for s in 0..4 {
+            let at = start + 240 * s;
+            short.forward(&x[at..at + 360], &mut sa, 1);
+            short.forward(&y[at..at + 360], &mut sb, 1);
+            for i in 0..21 {
+                env[0][s][i] = band(&sa, i, 2);
+                env[1][s][i] = band(&sb, i, 2);
+            }
+        }
         for i in 0..21 {
             let width = (8 * (EBANDS[i + 1] - EBANDS[i])) as f32;
             let spread: f32 = (0..21).map(|j| sig[j] / width.max(1.0) * 10f32.powf(-(i.abs_diff(j) as f32))).sum();
             // Masking per bin, plus a floor near the threshold of hearing for full scale 1.0.
             let mask = (spread * 10f32.powf(-1.2) + 1e-11) * width;
-            if sig[i] > 1e-9 * width {
-                let r = 10.0 * f64::from((band(&b, i) + 1e-20) / mask).log10();
-                sum += r;
-                count += 1;
-                loud += usize::from(r > 0.0);
+            if sig[i] <= 1e-9 * width {
+                continue;
+            }
+            let r = 10.0 * f64::from((band(&b, i, 8) + 1e-20) / mask).log10();
+            sum += r;
+            count += 1;
+            loud += usize::from(r > 0.0);
+            let bins = &a[8 * EBANDS[i]..8 * EBANDS[i + 1]];
+            let p: Vec<f64> = bins.iter().map(|c| f64::from(c * c) + 1e-30).collect();
+            let am = p.iter().sum::<f64>() / p.len() as f64;
+            let gm = (p.iter().map(|v| v.ln()).sum::<f64>() / p.len() as f64).exp();
+            let noisy = p.len() >= 8 && gm / am > 0.25;
+            if noisy {
+                let db = |o: f32, d: f32| (10.0 * ((d + 1e-20) / (o + 1e-20)).log10()).abs();
+                let frame = db(sig[i], sig[i] + band(&b, i, 8) - 2.0 * dot(&a, &b, i));
+                // 5 ms blocks only where they hold enough bins for their energy to mean something.
+                let blocks = if EBANDS[i + 1] - EBANDS[i] >= 4 {
+                    (0..4)
+                        .filter(|&s| env[0][s][i] > 1e-9 * width / 4.0)
+                        .map(|s| db(env[0][s][i], env[1][s][i]))
+                        .fold(0f32, f32::max)
+                } else {
+                    0.0
+                };
+                heard += usize::from(frame > 1.5 || blocks > 3.0);
+            } else {
+                heard += usize::from(r > 0.0);
             }
         }
         start += 960;
     }
-    ((sum / count.max(1) as f64) as f32, 100.0 * loud as f32 / count.max(1) as f32)
+    let c = count.max(1) as f32;
+    ((sum / count.max(1) as f64) as f32, 100.0 * loud as f32 / c, 100.0 * heard as f32 / c)
 }
 
-/// Not a pass mark: prints bitrate, SNR, NMR and speed for each signal, for the record.
+/// The two channels of a sound file in the repository, as if at 48 kHz.
+fn load(rel: &str) -> [Vec<f32>; 2] {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+    let file = std::fs::File::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    let mut format = symphonia::default::get_probe()
+        .probe(&Hint::new(), mss, FormatOptions::default(), MetadataOptions::default())
+        .expect("probe");
+    let track = format.default_track(TrackType::Audio).expect("track");
+    let id = track.id;
+    let Some(CodecParameters::Audio(params)) = track.codec_params.clone() else { panic!("no audio") };
+    let mut dec =
+        symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).unwrap();
+    let mut out = [Vec::new(), Vec::new()];
+    let mut buf = Vec::new();
+    while let Ok(Some(p)) = format.next_packet() {
+        if p.track_id != id {
+            continue;
+        }
+        if let Ok(d) = dec.decode(&p) {
+            let ch = d.spec().channels().count().max(1);
+            d.copy_to_vec_interleaved(&mut buf);
+            for f in buf.chunks(ch) {
+                out[0].push(f[0]);
+                out[1].push(f[ch.min(2) - 1]);
+            }
+        }
+    }
+    out
+}
+
+/// The pack's recorded drum loops one after another, and its acoustic and 808 hits on a grid.
+fn real_drums() -> Vec<(&'static str, [Vec<f32>; 2])> {
+    let dir = |d: &str| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut v: Vec<String> = std::fs::read_dir(root.join(d))
+            .map(|r| r.filter_map(|e| e.ok()).map(|e| format!("{d}/{}", e.file_name().to_string_lossy())).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let mut loops = [Vec::new(), Vec::new()];
+    for f in dir("res/samples/pack/loops/drums").iter().filter(|f| f.ends_with(".ogg")) {
+        let [l, r] = load(f);
+        loops[0].extend(l);
+        loops[1].extend(r);
+    }
+    let mut hits = [Vec::new(), Vec::new()];
+    let kit: Vec<String> = ["kick", "snare", "hat", "clap", "tom"]
+        .iter()
+        .flat_map(|k| dir(&format!("res/samples/pack/drums/acoustic/{k}")))
+        .chain(dir("res/samples/pack/drums/tr808"))
+        .filter(|f| f.ends_with(".ogg"))
+        .collect();
+    for f in &kit {
+        let [l, r] = load(f);
+        let at = hits[0].len();
+        for c in 0..2 {
+            hits[c].resize(at + 12_000, 0.0);
+            let src = if c == 0 { &l } else { &r };
+            for (k, v) in src.iter().take(12_000).enumerate() {
+                hits[c][at + k] = *v;
+            }
+        }
+    }
+    vec![("loops", loops), ("hits", hits)]
+}
+
+/// Not a pass mark: prints bitrate, SNR, NMR, audible bands and speed for each signal, for the record.
 #[test]
 fn quality_report() {
     let n = 48_000 * 8;
@@ -278,27 +386,64 @@ fn quality_report() {
     let sine: Vec<f32> = (0..n).map(|t| 0.5 * (tau * 1000.0 * t as f32 / 48_000.0).sin()).collect();
     let mut sigs = stems_like(n);
     sigs.push(("sine", [sine.clone(), sine]));
+    sigs.extend(real_drums());
     for rate in [112_000u32, 192_000] {
-        let mut sizes = 0usize;
         for (name, [l, r]) in &sigs {
+            let secs = l.len() as f32 / 48_000.0;
             let t = std::time::Instant::now();
             let bytes = encode(l, r, rate);
             let took = t.elapsed().as_secs_f32();
-            sizes += bytes.len();
-            let kbps = bytes.len() as f32 * 8.0 / (n as f32 / 48_000.0) / 1000.0;
+            let kbps = bytes.len() as f32 * 8.0 / secs / 1000.0;
             let (out, bad) = decode(bytes);
             assert_eq!(bad, 0);
             let (_, db) = snr(l, &out[0]);
-            let (m, audible) = nmr(l, &out[0]);
-            let (m2, audible2) = nmr(r, &out[1]);
+            let (m, w, p) = nmr(l, &out[0]);
+            let (m2, w2, p2) = nmr(r, &out[1]);
             eprintln!(
-                "report {rate} {name:>6}: {kbps:5.0} kbps  SNR {db:5.1} dB  NMR {:6.1} dB  audible {:4.1}%  {:4.0}x realtime",
+                "report {rate} {name:>6}: {kbps:5.0} kbps  SNR {db:5.1} dB  NMR {:6.1} dB  audible {:4.1}% (waveform {:4.1}%)  {:4.0}x realtime",
                 (m + m2) / 2.0,
-                (audible + audible2) / 2.0,
-                n as f32 / 48_000.0 / took
+                (p + p2) / 2.0,
+                (w + w2) / 2.0,
+                secs / took
             );
         }
-        let mb = sizes as f32 / (sigs.len() as f32 * n as f32 / 48_000.0) * 240.0 * 4.0 / 1e6;
-        eprintln!("report {rate}: about {mb:.1} MB for a 4-minute song's four stems at these signals' mean rate");
+    }
+}
+
+/// The four stem-like signals at one bitrate each and with the song's budget shared: sizes and audible bands.
+#[test]
+fn shared_budget_report() {
+    let n = 48_000 * 8;
+    let mut sigs = stems_like(n);
+    // The recorded loops stand in for the drums, cut to the others' length.
+    let [mut l, mut r] = real_drums().remove(0).1;
+    l.resize(n, 0.0);
+    r.resize(n, 0.0);
+    sigs.push(("loops", [l, r]));
+    let set: Vec<_> = sigs.iter().filter(|s| s.0 != "drums").collect();
+    let sets = [("synthetic", sigs.iter().take(4).collect::<Vec<_>>()), ("with loops", set)];
+    for (what, set) in sets {
+        for rate in [112_000u32, 192_000] {
+            let loads: Vec<_> = set
+                .iter()
+                .map(|(_, [l, r])| StemLoad::measure(l.iter().zip(r).map(|(a, b)| [*a, *b]), 48_000))
+                .collect();
+            let shared = share_bitrate(rate, &loads);
+            for (how, rates) in [("fixed", vec![rate; set.len()]), ("shared", shared)] {
+                let mut bytes = 0;
+                let mut line = String::new();
+                for ((name, [l, r]), &k) in set.iter().zip(&rates) {
+                    let b = encode(l, r, k);
+                    bytes += b.len();
+                    let (out, _) = decode(b);
+                    let a = (nmr(l, &out[0]).2 + nmr(r, &out[1]).2) / 2.0;
+                    line += &format!(" {name} {}k {a:.1}%", k / 1000);
+                }
+                eprintln!(
+                    "shared {what} {rate} {how}: {:.1} MB per 4 min |{line}",
+                    bytes as f32 / (n as f32 / 48_000.0) * 240.0 / 1e6
+                );
+            }
+        }
     }
 }

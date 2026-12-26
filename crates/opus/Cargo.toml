@@ -7,7 +7,7 @@ version.workspace = true
 publish = false
 
 [dev-dependencies]
-symphonia = { version = "0.6", default-features = false, features = ["ogg"] }
+symphonia = { version = "0.6", default-features = false, features = ["ogg", "vorbis"] }
 symphonia-opus = "0.1.3"
 
 [lints]
