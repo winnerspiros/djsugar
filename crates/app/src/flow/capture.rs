@@ -1,0 +1,810 @@
+//! Flow's sampler capture: cuts samples from a song on the song's own grid and form (a vocal hook or a one-word
+//! chop, a drum break, a bass riff, a chord stab, a full-mix loop, a reversed cymbal), keeps them in a small bank on
+//! the device and picks, by weights it learns from how mixes end, which one to play over a mix and how to fit it.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use djsugar_engine::Audio;
+use serde_json::{Value, json};
+use sugar_analysis::Key;
+
+use super::lyrics;
+use super::structure::{Structure, Take};
+
+/// The bank's own folder is kept under this many bytes, the samples used longest ago going first.
+pub const LIMIT: u64 = 50 << 20;
+/// The most samples a song gives on its own.
+pub const PER_SONG: usize = 8;
+/// Bar lengths the deck menu offers.
+pub const MENU_BARS: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
+/// How far the sampler's `rate` bends its speed, as a fraction.
+const RATE_SPAN: f64 = 0.08;
+const OPUS_RATE: u32 = 48_000;
+const BITRATE: u32 = 128_000;
+/// Fades at the cut, in seconds, so no sample clicks.
+const FADE_IN: f64 = 0.004;
+const FADE_OUT: f64 = 0.012;
+/// Peak a sample is levelled to (-1 dBFS).
+const PEAK: f32 = 0.89;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stem {
+    Mix,
+    Drums,
+    Bass,
+    Other,
+    Vocal,
+}
+
+impl Stem {
+    pub const ALL: [Stem; 5] = [Stem::Mix, Stem::Drums, Stem::Bass, Stem::Other, Stem::Vocal];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Stem::Mix => "mix",
+            Stem::Drums => "drums",
+            Stem::Bass => "bass",
+            Stem::Other => "other",
+            Stem::Vocal => "vocal",
+        }
+    }
+
+    fn of(s: &str) -> Option<Stem> {
+        Stem::ALL.into_iter().find(|t| t.name() == s)
+    }
+
+    /// The stem's place among a track's stems, by their names (NI's order when they have none of these).
+    fn index(self, names: &[String]) -> Option<usize> {
+        let want: &[&str] = match self {
+            Stem::Mix => return None,
+            Stem::Drums => &["drum"],
+            Stem::Bass => &["bass"],
+            Stem::Other => &["instru", "other", "synth", "melod"],
+            Stem::Vocal => &["vocal", "voice"],
+        };
+        let found = names.iter().position(|n| want.iter().any(|w| n.to_lowercase().contains(w)));
+        found.or(Some(self as usize - 1))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A sung phrase that could stand alone.
+    Hook,
+    /// One word.
+    Chop,
+    DrumLoop,
+    BassRiff,
+    Stab,
+    Loop,
+    /// A reversed bar that swells into a downbeat.
+    Tail,
+}
+
+impl Role {
+    pub const ALL: [Role; 7] =
+        [Role::Hook, Role::Chop, Role::DrumLoop, Role::BassRiff, Role::Stab, Role::Loop, Role::Tail];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Hook => "hook",
+            Role::Chop => "chop",
+            Role::DrumLoop => "drums",
+            Role::BassRiff => "bass",
+            Role::Stab => "stab",
+            Role::Loop => "loop",
+            Role::Tail => "tail",
+        }
+    }
+
+    fn of(s: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|r| r.name() == s)
+    }
+
+    /// Whether it plays once rather than round and round.
+    pub fn one_shot(self) -> bool {
+        matches!(self, Role::Chop | Role::Stab | Role::Tail | Role::Hook)
+    }
+}
+
+/// What to cut, in the song's seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    pub from: f64,
+    pub to: f64,
+    pub stem: Stem,
+    pub role: Role,
+    pub reverse: bool,
+    /// The word a chop says, or the hook's line.
+    pub words: String,
+}
+
+/// A song's sound to cut from: its frames, or one stem of them.
+pub struct Src {
+    pub rate: u32,
+    pub len: usize,
+    get: Box<dyn Fn(usize) -> [f32; 2] + Send + Sync>,
+}
+
+impl std::fmt::Debug for Src {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Src").field("rate", &self.rate).field("len", &self.len).finish_non_exhaustive()
+    }
+}
+
+impl Src {
+    pub fn frames(frames: Arc<[[f32; 2]]>, rate: u32) -> Self {
+        Src { rate, len: frames.len(), get: Box::new(move |i| frames[i]) }
+    }
+
+    /// The track or one of its stems, once they are separated as far as `upto`; None before.
+    pub fn audio(audio: &Arc<Audio>, stem: Stem, upto: usize) -> Option<Self> {
+        let (rate, len) = (audio.sample_rate, audio.len());
+        let a = audio.clone();
+        let Some(at) = stem.index(&[]) else {
+            return (audio.decoded() >= upto.min(len)).then(|| Src { rate, len, get: Box::new(move |i| a.frame(i)) });
+        };
+        let stems = audio.stems()?.clone();
+        let names: Vec<String> = stems.info.iter().map(|s| s.name.clone()).collect();
+        let at = stem.index(&names).unwrap_or(at);
+        if at >= stems.count() || stems.decoded() < upto.min(len) {
+            return None;
+        }
+        let mut gains = [0.0; djsugar_engine::stems::MAX_STEMS];
+        gains[at] = 1.0;
+        Some(Src { rate, len, get: Box::new(move |i| stems.mix(i, &gains, || a.frame(i))) })
+    }
+}
+
+/// Cuts `spec` out of `src`: faded at both ends, reversed for a tail, levelled; None when it is silent or outside.
+pub fn cut(src: &Src, spec: &Spec) -> Option<Vec<[f32; 2]>> {
+    let rate = f64::from(src.rate);
+    let a = (spec.from.max(0.0) * rate) as usize;
+    let b = ((spec.to * rate) as usize).min(src.len);
+    if b <= a + 64 {
+        return None;
+    }
+    let mut out: Vec<[f32; 2]> = (a..b).map(|i| (src.get)(i)).collect();
+    if spec.reverse {
+        out.reverse();
+    }
+    let peak = out.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+    if peak < 1e-3 {
+        return None;
+    }
+    let (fi, fo) = ((FADE_IN * rate) as usize, (FADE_OUT * rate) as usize);
+    let n = out.len();
+    for (i, f) in out.iter_mut().enumerate() {
+        let mut g = PEAK / peak;
+        if i < fi {
+            g *= ease(i as f32 / fi as f32);
+        }
+        if n - i <= fo {
+            g *= ease((n - i) as f32 / fo as f32);
+        }
+        // A tail swells: quiet at its start, full where it meets the downbeat.
+        if spec.reverse {
+            g *= (i as f32 / n as f32).powi(2);
+        }
+        *f = f.map(|v| v * g);
+    }
+    Some(out)
+}
+
+fn ease(x: f32) -> f32 {
+    0.5 - 0.5 * (std::f32::consts::PI * x.clamp(0.0, 1.0)).cos()
+}
+
+/// What a song offers to cut, from its form, its stems (when it has them) and its timed words.
+pub fn plan(s: &Structure, words: Option<&lyrics::Index>, stems: bool) -> Vec<Spec> {
+    let bar = s.bar.max(0.1);
+    let at = |b: usize| s.seconds(b);
+    let mut out = Vec::new();
+    let mut add = |from: f64, to: f64, stem: Stem, role: Role, reverse: bool, words: String| {
+        if to > from && out.iter().all(|o: &Spec| o.role != role || (o.from - from).abs() > bar) {
+            out.push(Spec { from, to, stem, role, reverse, words });
+        }
+    };
+    let mut loops = s.loops.clone();
+    loops.sort_by(|a, b| b.score.total_cmp(&a.score));
+    for l in loops.iter().take(4) {
+        let (from, to) = (at(l.from), at(l.from + l.bars.min(8)));
+        match l.take {
+            Take::Full => add(from, to, Stem::Mix, Role::Loop, false, String::new()),
+            Take::Drums if stems => add(from, to, Stem::Drums, Role::DrumLoop, false, String::new()),
+            Take::Instrumental if stems => {
+                add(from, at(l.from + l.bars.min(4)), Stem::Bass, Role::BassRiff, false, String::new())
+            }
+            Take::Acapella if stems => add(from, to, Stem::Vocal, Role::Hook, false, String::new()),
+            _ => {}
+        }
+    }
+    if stems {
+        for &(a, b) in s.vocals.acapella.iter().take(2) {
+            add(at(a), at(b.min(a + 4)), Stem::Vocal, Role::Hook, false, String::new());
+        }
+    }
+    // The loudest section opens on the song's biggest downbeat: a stab and a riff from it, a tail into it.
+    if let Some(peak) = s.sections.iter().max_by(|a, b| a.energy.total_cmp(&b.energy)) {
+        let d = at(peak.from);
+        add((d - bar).max(0.0), d, Stem::Mix, Role::Tail, true, String::new());
+        if stems {
+            add(d, d + bar / 4.0, Stem::Other, Role::Stab, false, String::new());
+            add(d, at(peak.from + 2), Stem::Bass, Role::BassRiff, false, String::new());
+            add(d, at(peak.from + 2), Stem::Drums, Role::DrumLoop, false, String::new());
+        }
+    }
+    if let Some(ix) = words.filter(|_| stems) {
+        let beat = bar / 4.0;
+        let hooks = ix.lines.iter().filter(|l| matches!(l.role, lyrics::Role::Hook | lyrics::Role::Refrain));
+        if let Some(line) = hooks.max_by_key(|l| l.repeats) {
+            let snap = |t: f64| s.first + ((t - s.first) / beat).round() * beat;
+            add(
+                snap(line.t0),
+                snap(line.t1).min(snap(line.t0) + 4.0 * bar),
+                Stem::Vocal,
+                Role::Hook,
+                false,
+                line.text.to_string(),
+            );
+            if let Some(w) = line.words.iter().filter(|w| w.conf > 0.0).max_by_key(|w| w.norm.chars().count()) {
+                add(w.t0, w.t1.max(w.t0 + 0.1), Stem::Vocal, Role::Chop, false, w.text.to_string());
+            }
+        }
+    }
+    out.truncate(PER_SONG);
+    out
+}
+
+/// A cut a DJ asked for off the deck menu: `bars` from the bar the deck plays at `seconds`.
+pub fn manual(s: &Structure, seconds: f64, bars: f64, stem: Stem) -> Spec {
+    let bar = (((seconds - s.first) / s.bar.max(0.1)).floor()).max(0.0);
+    let from = s.first + bar * s.bar;
+    let role = match stem {
+        Stem::Mix => Role::Loop,
+        Stem::Drums => Role::DrumLoop,
+        Stem::Bass => Role::BassRiff,
+        Stem::Other if bars < 1.0 => Role::Stab,
+        Stem::Other => Role::Loop,
+        Stem::Vocal if bars < 1.0 => Role::Chop,
+        Stem::Vocal => Role::Hook,
+    };
+    Spec { from, to: from + bars * s.bar, stem, role, reverse: false, words: String::new() }
+}
+
+/// One kept sample and where it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meta {
+    pub id: String,
+    /// The source song's key in the library, and its name.
+    pub song: String,
+    pub title: String,
+    pub key: Option<Key>,
+    pub bpm: f64,
+    pub bars: f64,
+    pub stem: Stem,
+    pub role: Role,
+    pub words: String,
+    pub bytes: u64,
+    pub file: String,
+    pub uses: u32,
+    /// Seconds since the epoch it was last made or played.
+    pub last: u64,
+}
+
+impl Meta {
+    fn to_json(&self) -> Value {
+        json!({"id": self.id, "song": self.song, "title": self.title, "tonic": self.key.map(|k| k.tonic),
+            "minor": self.key.is_some_and(|k| k.minor), "bpm": self.bpm, "bars": self.bars, "stem": self.stem.name(),
+            "role": self.role.name(), "words": self.words, "bytes": self.bytes, "file": self.file, "uses": self.uses,
+            "last": self.last})
+    }
+
+    fn from_json(v: &Value) -> Option<Meta> {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let n = |k: &str| v.get(k).and_then(Value::as_f64);
+        let key =
+            n("tonic").map(|t| Key { tonic: t as u8, minor: v.get("minor").and_then(Value::as_bool) == Some(true) });
+        Some(Meta {
+            id: s("id")?,
+            song: s("song")?,
+            title: s("title").unwrap_or_default(),
+            key,
+            bpm: n("bpm")?,
+            bars: n("bars")?,
+            stem: Stem::of(&s("stem")?)?,
+            role: Role::of(&s("role")?)?,
+            words: s("words").unwrap_or_default(),
+            bytes: n("bytes").unwrap_or(0.0) as u64,
+            file: s("file")?,
+            uses: n("uses").unwrap_or(0.0) as u32,
+            last: n("last").unwrap_or(0.0) as u64,
+        })
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The kept samples, with their index, in their own capped folder.
+#[derive(Debug, Default)]
+pub struct Bank {
+    dir: Option<PathBuf>,
+    pub items: Vec<Meta>,
+}
+
+impl Bank {
+    pub fn open(dir: Option<PathBuf>) -> Bank {
+        let items = dir
+            .as_ref()
+            .and_then(|d| std::fs::read(d.join("index.json")).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Meta::from_json).collect()))
+            .unwrap_or_default();
+        Bank { dir, items }
+    }
+
+    pub fn path(&self, m: &Meta) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(&m.file))
+    }
+
+    pub fn has(&self, song: &str, spec: &Spec) -> bool {
+        self.items.iter().any(|m| m.song == song && m.id == id_of(song, spec))
+    }
+
+    pub fn of_song(&self, song: &str) -> usize {
+        self.items.iter().filter(|m| m.song == song).count()
+    }
+
+    /// Keeps a cut: written as Ogg Opus, indexed, and the bank trimmed back under [`LIMIT`].
+    pub fn put(&mut self, mut m: Meta, frames: &[[f32; 2]], rate: u32) -> Option<Meta> {
+        let dir = self.dir.clone()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        m.file = format!("{}.opus", m.id);
+        let bytes = encode(frames, rate).ok()?;
+        std::fs::write(dir.join(&m.file), &bytes).ok()?;
+        m.bytes = bytes.len() as u64;
+        m.last = now();
+        self.items.retain(|o| o.id != m.id);
+        self.items.push(m.clone());
+        self.trim();
+        self.save();
+        Some(m)
+    }
+
+    pub fn used(&mut self, id: &str) {
+        if let Some(m) = self.items.iter_mut().find(|m| m.id == id) {
+            m.uses += 1;
+            m.last = now();
+        }
+        self.save();
+    }
+
+    fn trim(&mut self) {
+        self.items.sort_by_key(|m| std::cmp::Reverse(m.last));
+        let mut total = 0;
+        let keep = self.items.iter().take_while(|m| {
+            total += m.bytes;
+            total <= LIMIT
+        });
+        let keep = keep.count();
+        for m in self.items.drain(keep..) {
+            if let Some(d) = &self.dir {
+                let _ = std::fs::remove_file(d.join(&m.file));
+            }
+        }
+    }
+
+    fn save(&self) {
+        if let Some(d) = &self.dir {
+            let v = Value::Array(self.items.iter().map(Meta::to_json).collect());
+            let _ = std::fs::write(d.join("index.json"), v.to_string());
+        }
+    }
+}
+
+pub fn id_of(song: &str, spec: &Spec) -> String {
+    let h = crate::ahead::version((song, spec.stem.name(), spec.role.name(), (spec.from * 100.0) as i64));
+    format!("{h:016x}")
+}
+
+/// 48 kHz Ogg Opus, the sound brought to that rate first.
+fn encode(frames: &[[f32; 2]], rate: u32) -> std::io::Result<Vec<u8>> {
+    let step = f64::from(rate) / f64::from(OPUS_RATE);
+    let n = (frames.len() as f64 / step) as usize;
+    let at = |i: usize, c: usize| {
+        let x = i as f64 * step;
+        let (j, t) = (x as usize, x.fract() as f32);
+        let a = frames[j.min(frames.len() - 1)][c];
+        a + (frames[(j + 1).min(frames.len() - 1)][c] - a) * t
+    };
+    let (l, r): (Vec<f32>, Vec<f32>) = (0..n).map(|i| (at(i, 0), at(i, 1))).unzip();
+    let mut w = sugar_opus::OggOpusWriter::new(Vec::new(), rate, BITRATE)?;
+    w.push(&l, &r)?;
+    w.finish()
+}
+
+/// The song on the deck a sample would play over.
+#[derive(Clone, Debug)]
+pub struct Deck<'a> {
+    pub song: &'a str,
+    pub bpm: f64,
+    pub key: Option<Key>,
+}
+
+/// How a sample plays over a mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// One from a song played earlier in the set.
+    Callback,
+    /// One from the song coming in, over the song going out.
+    Tease,
+    /// A loop that holds the mix together.
+    Bridge,
+    /// Another song's drums under this one.
+    Redrum,
+    Stab,
+}
+
+impl Use {
+    pub const ALL: [Use; 5] = [Use::Callback, Use::Tease, Use::Bridge, Use::Redrum, Use::Stab];
+}
+
+/// What a pick is weighed on.
+pub const FEATURES: usize = 6 + Role::ALL.len();
+
+/// Speed (within the sampler's bend, the tempo doubled or halved first) and the semitones that keep the key.
+pub fn fit(m: &Meta, d: &Deck) -> Option<(f64, f64)> {
+    if m.bpm <= 0.0 || d.bpm <= 0.0 {
+        return None;
+    }
+    let raw = d.bpm / m.bpm;
+    let speed = [raw, raw * 2.0, raw / 2.0].into_iter().min_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs()))?;
+    if (speed - 1.0).abs() > RATE_SPAN {
+        return None;
+    }
+    let shift = |k: Key| (i32::from(k.tonic) + if k.minor { 3 } else { 0 }) % 12;
+    let key = match (m.key, d.key) {
+        (Some(a), Some(b)) => (shift(b) - shift(a) + 18) % 12 - 6,
+        _ => 0,
+    };
+    Some((speed, f64::from(key) - 12.0 * speed.log2()))
+}
+
+/// The `[SamplerN] rate` that plays at `speed`.
+pub fn rate_of(speed: f64) -> f64 {
+    ((speed - 1.0) / RATE_SPAN).clamp(-1.0, 1.0)
+}
+
+/// A sample, how it would play over `deck` and why.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    pub meta: Meta,
+    pub how: Use,
+    pub speed: f64,
+    pub semitones: f64,
+    pub features: [f32; FEATURES],
+    pub score: f32,
+}
+
+/// Every use of a kept sample that fits the deck; `set` is the songs played so far, oldest first.
+pub fn candidates(bank: &Bank, deck: &Deck, next: Option<&str>, set: &[String]) -> Vec<Pick> {
+    let mut out = Vec::new();
+    for m in &bank.items {
+        let Some((speed, semitones)) = fit(m, deck) else { continue };
+        let ago = set.iter().rev().position(|s| *s == m.song);
+        for how in Use::ALL {
+            let fits = match how {
+                Use::Callback => ago.is_some() && m.song != deck.song,
+                Use::Tease => next == Some(m.song.as_str()),
+                Use::Redrum => m.stem == Stem::Drums && m.song != deck.song,
+                Use::Bridge => !m.role.one_shot(),
+                Use::Stab => m.role.one_shot(),
+            };
+            if !fits {
+                continue;
+            }
+            let mut f = [0f32; FEATURES];
+            f[0] = 1.0;
+            f[1] = 1.0 - (semitones.abs() / 12.0) as f32;
+            f[2] = 1.0 - ((speed - 1.0).abs() / RATE_SPAN) as f32;
+            f[3] = ago.map_or(0.0, |a| 1.0 / (1.0 + a as f32));
+            f[4] = 1.0 / (1.0 + m.uses as f32);
+            f[5] = (m.bars as f32 / 8.0).min(1.0);
+            f[6 + Role::ALL.iter().position(|r| *r == m.role).unwrap_or(0)] = 1.0;
+            out.push(Pick { meta: m.clone(), how, speed, semitones, features: f, score: 0.0 });
+        }
+    }
+    out
+}
+
+/// Weights per use, learnt online from how the mixes they played in ended.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Learner {
+    pub w: [[f32; FEATURES]; Use::ALL.len()],
+}
+
+const LEARN_RATE: f32 = 0.08;
+
+impl Learner {
+    pub fn score(&self, p: &Pick) -> f32 {
+        let w = &self.w[p.how as usize];
+        let z: f32 = w.iter().zip(&p.features).map(|(a, b)| a * b).sum();
+        1.0 / (1.0 + (-z).exp())
+    }
+
+    /// The pick played in a mix that went well (`good`) or not.
+    pub fn learn(&mut self, how: Use, f: &[f32; FEATURES], good: bool) {
+        let p = Pick { meta: blank(), how, speed: 1.0, semitones: 0.0, features: *f, score: 0.0 };
+        let err = f32::from(u8::from(good)) - self.score(&p);
+        for (w, x) in self.w[how as usize].iter_mut().zip(f) {
+            *w += LEARN_RATE * err * x;
+        }
+    }
+
+    /// The best pick by its weights, with a little noise from `seed` so new uses get tried; None when no pick
+    /// scores above an even chance more than the noise allows.
+    pub fn choose(&self, mut picks: Vec<Pick>, seed: u64) -> Option<Pick> {
+        for (i, p) in picks.iter_mut().enumerate() {
+            let noise = crate::ahead::version((seed, i)) % 1000;
+            p.score = self.score(p) + (noise as f32 / 1000.0 - 0.5) * 0.3;
+        }
+        picks.into_iter().filter(|p| p.score > 0.42).max_by(|a, b| a.score.total_cmp(&b.score))
+    }
+
+    fn to_json(&self) -> Value {
+        Value::Array(self.w.iter().map(|r| json!(r.to_vec())).collect())
+    }
+
+    fn from_json(v: &Value) -> Option<Learner> {
+        let mut l = Learner::default();
+        for (row, r) in l.w.iter_mut().zip(v.as_array()?) {
+            for (w, x) in row.iter_mut().zip(r.as_array()?) {
+                *w = x.as_f64()? as f32;
+            }
+        }
+        Some(l)
+    }
+}
+
+fn blank() -> Meta {
+    Meta {
+        id: String::new(),
+        song: String::new(),
+        title: String::new(),
+        key: None,
+        bpm: 0.0,
+        bars: 0.0,
+        stem: Stem::Mix,
+        role: Role::Loop,
+        words: String::new(),
+        bytes: 0,
+        file: String::new(),
+        uses: 0,
+        last: 0,
+    }
+}
+
+/// The bank, the learner, the songs of this set and the pick waiting on its mix's outcome.
+#[derive(Debug, Default)]
+pub struct Kept {
+    pub bank: Bank,
+    pub learner: Learner,
+    pub set: Vec<String>,
+}
+
+fn dir() -> Option<PathBuf> {
+    crate::store::dir().map(|d| d.join("flow-samples"))
+}
+
+pub fn kept() -> &'static Mutex<Kept> {
+    static K: OnceLock<Mutex<Kept>> = OnceLock::new();
+    K.get_or_init(|| {
+        let d = dir();
+        let learner = d
+            .as_ref()
+            .and_then(|d| std::fs::read(d.join("weights.json")).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| Learner::from_json(&v))
+            .unwrap_or_default();
+        Mutex::new(Kept { bank: Bank::open(d), learner, set: Vec::new() })
+    })
+}
+
+/// A song began in the set.
+pub fn played(song: &str) {
+    if let Ok(mut k) = kept().lock()
+        && k.set.last().map(String::as_str) != Some(song)
+    {
+        k.set.push(song.to_owned());
+    }
+}
+
+/// Flow's pick of a sample to play over `deck` as a mix to `next` starts; it is marked as used.
+fn pick(deck: &Deck, next: Option<&str>, seed: u64) -> Option<(Pick, PathBuf)> {
+    let mut k = kept().lock().ok()?;
+    let picks = candidates(&k.bank, deck, next, &k.set);
+    let p = k.learner.choose(picks, seed)?;
+    let path = k.bank.path(&p.meta)?;
+    k.bank.used(&p.meta.id);
+    Some((p, path))
+}
+
+/// How the mix layer `y` played in ended.
+pub fn outcome(y: &Layer, good: bool) {
+    let Ok(mut k) = kept().lock() else { return };
+    k.learner.learn(y.how, &y.features, good);
+    if let Some(d) = dir() {
+        let _ = std::fs::write(d.join("weights.json"), k.learner.to_json().to_string());
+    }
+}
+
+/// The sampler slot Flow plays its own samples on: the pad studio's last.
+pub const SLOT: usize = djsugar_engine::sampler::NUM_SAMPLERS - 1;
+
+/// A captured sample as one layer of a mix, whole in itself so it stacks with effects, loops and patterns.
+#[derive(Clone, Debug)]
+pub struct Layer {
+    pub deck: usize,
+    /// Bars into the mix it starts at, and lasts.
+    pub start: f64,
+    pub len: f64,
+    pub slot: usize,
+    pub file: PathBuf,
+    pub name: String,
+    /// The slot's controls as they are set before it plays.
+    pub params: Vec<(&'static str, f64)>,
+    pub how: Use,
+    pub features: [f32; FEATURES],
+}
+
+/// The layer `p` makes over deck `deck` in a mix `window` bars long.
+pub fn layer(p: &Pick, file: PathBuf, deck: usize, window: f64) -> Layer {
+    let lead = (window / 2.0).floor().max(0.0);
+    let (start, len) = match p.how {
+        Use::Callback | Use::Tease => (0.0, p.meta.bars.max(1.0)),
+        Use::Bridge | Use::Redrum => (0.0, window),
+        Use::Stab => (lead, p.meta.bars.max(0.25)),
+    };
+    let mode = if p.meta.role.one_shot() { djsugar_engine::sampler::ONE_SHOT } else { djsugar_engine::sampler::LOOP };
+    let params = vec![
+        ("play_mode", f64::from(mode)),
+        ("rate", rate_of(p.speed)),
+        ("pitch_adjust", p.semitones.clamp(-12.0, 12.0).round()),
+        ("pregain", 0.8),
+    ];
+    let name = format!("flow:{}", p.meta.id);
+    Layer { deck, start, len, slot: SLOT, file, name, params, how: p.how, features: p.features }
+}
+
+/// Flow's layer over `deck`, by its learnt weights; None when no kept sample fits well enough.
+pub fn pick_layer(deck: &Deck, d: usize, next: Option<&str>, window: f64, seed: u64) -> Option<Layer> {
+    pick(deck, next, seed).map(|(p, file)| layer(&p, file, d, window))
+}
+
+/// The song a cut comes from, for its tags.
+#[derive(Clone, Debug)]
+pub struct Song {
+    pub key: String,
+    pub title: String,
+    pub bpm: f64,
+    pub tonic: Option<Key>,
+}
+
+/// Cuts and keeps `specs` from `song`, skipping ones already kept; run off the screen's and the audio's threads.
+pub fn capture(song: &Song, s: &Structure, specs: &[Spec], src: &dyn Fn(Stem) -> Option<Src>) -> Vec<Meta> {
+    let mut made = Vec::new();
+    for spec in specs {
+        if kept().lock().is_ok_and(|k| k.bank.has(&song.key, spec)) {
+            continue;
+        }
+        let Some(from) = src(spec.stem) else { continue };
+        let Some(frames) = cut(&from, spec) else { continue };
+        let m = Meta {
+            id: id_of(&song.key, spec),
+            song: song.key.clone(),
+            title: song.title.clone(),
+            key: song.tonic,
+            bpm: song.bpm,
+            bars: (spec.to - spec.from) / s.bar.max(0.1),
+            stem: spec.stem,
+            role: spec.role,
+            words: spec.words.clone(),
+            ..blank()
+        };
+        if let Some(m) = kept().lock().ok().and_then(|mut k| k.bank.put(m, &frames, from.rate)) {
+            made.push(m);
+        }
+    }
+    made
+}
+
+/// Cuts from a decoded song readied ahead, which has no stems yet: its full-mix loops and tails.
+pub fn capture_frames(song: &Song, s: &Structure, frames: Arc<[[f32; 2]]>, rate: u32) -> Vec<Meta> {
+    if kept().lock().is_ok_and(|k| k.bank.of_song(&song.key) >= PER_SONG) {
+        return Vec::new();
+    }
+    let specs = plan(s, None, false);
+    capture(song, s, &specs, &|stem| (stem == Stem::Mix).then(|| Src::frames(frames.clone(), rate)))
+}
+
+/// Cuts from a song on a deck, from its stems once they are separated and its words; `specs` for the DJ's own.
+pub fn capture_audio(
+    song: &Song,
+    s: &Structure,
+    audio: &Arc<Audio>,
+    words: Option<&lyrics::Index>,
+    specs: Option<Vec<Spec>>,
+) -> Vec<Meta> {
+    let stems = audio.stems().is_some_and(|st| st.is_complete());
+    let specs = specs.unwrap_or_else(|| plan(s, words, stems));
+    capture(song, s, &specs, &|stem| Src::audio(audio, stem, audio.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form() -> Structure {
+        Structure { bar: 2.0, first: 0.0, ..Structure::default() }
+    }
+
+    #[test]
+    fn a_cut_is_faded_and_levelled() {
+        let frames: Vec<[f32; 2]> = (0..48_000).map(|i| [0.25 * (i as f32 * 0.05).sin(); 2]).collect();
+        let src = Src::frames(frames.into(), 48_000);
+        let spec = manual(&form(), 0.3, 0.5, Stem::Mix);
+        let out = cut(&src, &spec).unwrap();
+        assert_eq!(out.len(), 48_000);
+        assert!(out[0][0].abs() < 1e-3 && out[out.len() - 1][0].abs() < 1e-3);
+        let peak = out.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
+        assert!((peak - PEAK).abs() < 0.02);
+    }
+
+    #[test]
+    fn a_sample_fits_the_deck_in_tempo_and_key() {
+        let m = Meta { bpm: 124.0, key: Some(Key { tonic: 0, minor: false }), ..blank() };
+        let d = Deck { song: "x", bpm: 128.0, key: Some(Key { tonic: 9, minor: true }) };
+        let (speed, semis) = fit(&m, &d).unwrap();
+        assert!((speed - 128.0 / 124.0).abs() < 1e-9);
+        assert!((semis + 12.0 * speed.log2()).abs() < 1e-9);
+        assert!(fit(&Meta { bpm: 100.0, ..m.clone() }, &d).is_none());
+        assert!(fit(&Meta { bpm: 64.0, ..m }, &d).is_some());
+    }
+
+    #[test]
+    fn the_learner_follows_the_outcomes() {
+        let mut l = Learner::default();
+        let f = [1.0; FEATURES];
+        for _ in 0..50 {
+            l.learn(Use::Tease, &f, true);
+            l.learn(Use::Stab, &f, false);
+        }
+        let p = |how| Pick { meta: blank(), how, speed: 1.0, semitones: 0.0, features: f, score: 0.0 };
+        assert!(l.score(&p(Use::Tease)) > 0.8 && l.score(&p(Use::Stab)) < 0.2);
+    }
+
+    #[test]
+    fn metadata_round_trips() {
+        let m = Meta {
+            id: "a".into(),
+            song: "s".into(),
+            key: Some(Key { tonic: 4, minor: true }),
+            bpm: 120.0,
+            bars: 2.0,
+            file: "a.opus".into(),
+            ..blank()
+        };
+        assert_eq!(Meta::from_json(&m.to_json()), Some(m));
+    }
+
+    #[test]
+    fn opus_is_written() {
+        let frames = vec![[0.1f32, -0.1]; 44_100];
+        let b = encode(&frames, 44_100).unwrap();
+        assert!(b.starts_with(b"OggS") && b.len() > 1000);
+    }
+}

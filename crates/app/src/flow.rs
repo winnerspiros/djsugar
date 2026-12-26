@@ -2,6 +2,7 @@
 //! mixer's moves through that plan bar by bar. Pure: the state runs the plan on the decks.
 
 pub mod audience;
+pub mod capture;
 pub mod feedback;
 pub mod fx;
 pub mod history;

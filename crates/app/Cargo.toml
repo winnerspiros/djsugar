@@ -41,6 +41,7 @@ sugar-decode = { path = "../decode" }
 sugar-analysis = { path = "../analysis" }
 sugar-net = { path = "../net" }
 sugar-interop = { path = "../interop" }
+sugar-opus = { path = "../opus" }
 
 # Fonts mapped rather than read, and Android's crash line in the log.
 [target.'cfg(unix)'.dependencies]

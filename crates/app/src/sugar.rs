@@ -1906,6 +1906,8 @@ fn grid_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let edits = !locked;
     let bpm = s.decks[d].beat().map_or_else(String::new, |(g, _)| format!("{:.2} BPM", g.bpm));
     let op = |text: &str, o: GridOp, on: bool| Line::item(text, Target::GridOp(o)).enabled(on);
+    let can = s.decks[d].loaded.as_ref().is_some_and(|l| l.structure.is_some());
+    let cap = |text: &str, n: u8| Line::item(text, Target::CaptureBars(n)).enabled(can);
     let lines = [
         Line::item(format!("Beat grid, deck {}", NAMES[d]), Target::MenuBody).enabled(false).hint(bpm),
         Line::Rule,
@@ -1920,6 +1922,12 @@ fn grid_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         Line::Rule,
         op("Undo", GridOp::Undo, edits && !s.decks[d].grid_undo.is_empty()),
         op("Lock grid", GridOp::Lock, true).mark(Mark::Check(locked)),
+        Line::Rule,
+        Line::item("Capture to sampler", Target::CaptureStem).hint(format!("Stem: {}", s.capture_stem.name())),
+        cap("1 bar", 0),
+        cap("2 bars", 1),
+        cap("4 bars", 2),
+        cap("8 bars", 3),
     ];
     theme::menu(p, s, at, screen, &lines);
 }

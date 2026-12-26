@@ -379,6 +379,9 @@ pub enum Target {
     LoadSelected(usize),
     GridOp(GridOp),
     GridClose,
+    /// Cuts the deck's next bars (by [`crate::flow::capture::MENU_BARS`]) to the sampler; the stem is chosen beside.
+    CaptureBars(u8),
+    CaptureStem,
     /// Zooms the large waveforms in (1) or out (-1); 0 resets.
     WaveZoom(i8),
     /// A deck's moving waveform, dragged to scratch it and scrolled to move or bend its song.
@@ -2110,6 +2113,10 @@ pub struct State {
     flow_plan: Option<(u64, u64, crate::flow::Plan)>,
     /// Flow's pad part plays.
     flow_pads_on: bool,
+    /// Flow's captured-sample layer in the mix, and whether it started.
+    flow_sample: Option<(crate::flow::capture::Layer, bool)>,
+    /// The stem the deck menu's capture cuts from.
+    pub capture_stem: crate::flow::capture::Stem,
     flow: Option<crate::flow::Run>,
     flow_last: Option<crate::flow::Kind>,
     /// Flow's set planner: the seed, the owner's taste and what it learnt from his skips.
@@ -2481,6 +2488,8 @@ impl State {
             recorder: None,
             flow_plan: None,
             flow_pads_on: false,
+            flow_sample: None,
+            capture_stem: crate::flow::capture::Stem::Mix,
             flow: None,
             flow_last: None,
             flow_ease: [None; 2],
@@ -4058,6 +4067,17 @@ impl State {
             if let Some(t) = t {
                 let job = Job::Ahead(key.clone());
                 let l = analyse(&t, entry, true, &job, ears, &tx, false, None);
+                // Its loops and tails are cut now, so a tease or a callback has them ready.
+                if let (Some(st), Some(g)) = (&l.structure, l.grid) {
+                    let song = crate::flow::capture::Song {
+                        key: key.clone(),
+                        title: l.entry.title.to_string(),
+                        bpm: g.bpm,
+                        tonic: l.key,
+                    };
+                    let made = crate::flow::capture::capture_frames(&song, st, std::sync::Arc::from(t.frames), t.rate);
+                    crate::log::note(&format!("flow capture: {} samples ahead from {:?}", made.len(), song.title));
+                }
                 let _ = tx.send((job, Some(l)));
             }
             busy.store(false, Relaxed);
@@ -4338,6 +4358,7 @@ impl State {
         if let Some((u, seed)) = p.pad {
             self.flow_pads(live, u, seed);
         }
+        self.flow_sample_pick(live, to, p.bars, p.id);
         crate::flow::begun(p.id);
         self.flow_plan = None;
         p.bars * ob
@@ -4379,6 +4400,100 @@ impl State {
         }
         self.flow_pads_on = true;
         crate::log::note(&format!("flow: pad part {u:?} on {} pads", c.lanes.len()));
+    }
+
+    /// Deck `d`'s song as a sampler source: its tags, form and sound.
+    fn capture_source(
+        &self,
+        d: usize,
+    ) -> Option<(crate::flow::capture::Song, crate::flow::structure::Structure, Arc<djsugar_engine::Audio>)> {
+        let l = self.decks[d].loaded.as_ref()?;
+        let audio = self.control.as_ref()?.deck_audio(d)?;
+        let song = crate::flow::capture::Song {
+            key: entry_key(&l.entry),
+            title: l.entry.title.to_string(),
+            bpm: l.grid?.bpm,
+            tonic: l.key,
+        };
+        Some((song, l.structure.clone()?, audio))
+    }
+
+    /// Cuts deck `d`'s samples off the screen's thread: Flow's own picks, or the DJ's `spec`.
+    fn flow_capture(&self, d: usize, spec: Option<crate::flow::capture::Spec>) -> bool {
+        let Some((song, st, audio)) = self.capture_source(d) else { return false };
+        let words = self.flow_lyrics[d].as_ref().map(|(_, ix)| ix.clone());
+        let spawned = std::thread::Builder::new().name("flow capture".into()).spawn(move || {
+            djsugar_engine::background::lower_priority();
+            let specs = spec.map(|s| vec![s]);
+            let made = crate::flow::capture::capture_audio(&song, &st, &audio, words.as_ref(), specs);
+            crate::log::note(&format!("flow capture: {} samples from {:?}", made.len(), song.title));
+        });
+        spawned.is_ok()
+    }
+
+    /// The deck menu's capture: `bars` from the bar playing on deck `d`, of `stem`, kept and put on the sampler.
+    fn capture_now(&mut self, d: usize, bars: f64, stem: crate::flow::capture::Stem) {
+        let Some(l) = self.decks[d].loaded.as_ref() else { return };
+        let Some(st) = l.structure.as_ref() else {
+            self.toast = Some(("Capture needs the song's beat grid".into(), crate::clock::now()));
+            return;
+        };
+        let secs = self.telemetry.decks[d].position / f64::from(l.rate.max(1));
+        let spec = crate::flow::capture::manual(st, secs, bars, stem);
+        let at = crate::flow::capture::id_of(&entry_key(&l.entry), &spec);
+        if self.flow_capture(d, Some(spec)) {
+            let msg = format!("Capturing {bars} bars of the {} to the sampler bank ({at})", stem.name());
+            self.toast = Some((msg, crate::clock::now()));
+        }
+    }
+
+    /// Flow's pick of a captured sample to layer over the mix from deck `live` to `to`, its cuts made meanwhile.
+    fn flow_sample_pick(&mut self, live: usize, to: usize, window: f64, seed: u64) {
+        use crate::flow::capture;
+        for d in [live, to] {
+            self.flow_capture(d, None);
+        }
+        let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return };
+        let (song, next) = (entry_key(&l.entry), entry_key(&o.entry));
+        capture::played(&song);
+        let bend = 1.0 + f64::from(self.decks[live].rate) * self.settings.rate_range();
+        let bpm = l.grid.map_or(0.0, |g| g.bpm * bend);
+        let deck = capture::Deck { song: &song, bpm, key: l.key };
+        self.flow_sample = capture::pick_layer(&deck, live, Some(&next), window, seed).map(|y| (y, false));
+        if let Some((y, _)) = &self.flow_sample {
+            let (how, deck, len) = (y.how, y.deck, y.len);
+            crate::log::note(&format!("flow: sample layer {how:?} {} over deck {deck} for {len:.0} bars", y.name));
+        }
+    }
+
+    /// Starts and stops Flow's sample layer on its bars.
+    fn flow_sample_step(&mut self, bar: f64) {
+        let Some((y, on)) = self.flow_sample.clone() else { return };
+        let g = djsugar_engine::sampler::sampler_group(y.slot);
+        if !on && bar >= y.start {
+            for (item, v) in &y.params {
+                self.ctl_set(&g, item, *v);
+            }
+            if let Some(c) = &mut self.control {
+                c.sample(&y.name, y.file.clone(), 0.8, Some(y.slot));
+            }
+            self.flow_sample = Some((y, true));
+        } else if on && bar >= y.start + y.len {
+            self.ctl_set(&g, "cue_gotoandstop", 1.0);
+            self.ctl_set(&g, "cue_gotoandstop", 0.0);
+            self.flow_sample = Some((crate::flow::capture::Layer { len: f64::INFINITY, ..y }, true));
+        }
+    }
+
+    /// The mix ended (`good` when it played through): the layer stops and its pick is judged.
+    fn flow_sample_off(&mut self, good: bool) {
+        let Some((y, on)) = self.flow_sample.take() else { return };
+        if on {
+            let g = djsugar_engine::sampler::sampler_group(y.slot);
+            self.ctl_set(&g, "cue_gotoandstop", 1.0);
+            self.ctl_set(&g, "cue_gotoandstop", 0.0);
+            crate::flow::capture::outcome(&y, good);
+        }
     }
 
     /// Stops Flow's pad part, if one plays, on the next bar line.
@@ -4870,6 +4985,7 @@ impl State {
         if !self.telemetry.decks[to].playing || stopped || jumped {
             crate::log::note("flow: the mix is called off, the decks handed back");
             crate::flow::outcome(crate::flow::Outcome::TakeOver);
+            self.flow_sample_off(false);
             self.flow_restore(&run, true);
             self.flow_fx_off(&run);
             self.flow_pads_off();
@@ -4878,12 +4994,14 @@ impl State {
         }
         if run.over(bar) {
             crate::flow::outcome(crate::flow::Outcome::Through);
+            self.flow_sample_off(true);
             crate::flow::audience::answered(0.3);
             self.flow_restore(&run, true);
             self.flow_pads_off();
             self.flow = None;
             return;
         }
+        self.flow_sample_step(bar);
         let was_window = run.at < run.plan.bars;
         run.at = bar;
         let m = crate::flow::moves(&run.plan, bar);
@@ -9530,6 +9648,17 @@ impl State {
             Target::GridOp(op) => {
                 if let Some(d) = self.grid_menu {
                     self.grid_edit(d, op);
+                }
+            }
+            Target::CaptureStem => {
+                use crate::flow::capture::Stem;
+                let at = Stem::ALL.iter().position(|&x| x == self.capture_stem).unwrap_or(0);
+                self.capture_stem = Stem::ALL[(at + 1) % Stem::ALL.len()];
+            }
+            Target::CaptureBars(n) => {
+                if let Some(d) = self.grid_menu.take() {
+                    let bars = crate::flow::capture::MENU_BARS[usize::from(n).min(3)];
+                    self.capture_now(d, bars, self.capture_stem);
                 }
             }
             Target::CueColour(c) => {

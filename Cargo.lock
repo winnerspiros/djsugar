@@ -1354,6 +1354,7 @@ dependencies = [
  "sugar-interop",
  "sugar-layout",
  "sugar-net",
+ "sugar-opus",
  "sugar-shell",
  "sugar-ui",
  "windows",

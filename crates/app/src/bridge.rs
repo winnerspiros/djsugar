@@ -549,6 +549,11 @@ impl Bridge {
         self.engine.sample_rate() as u32
     }
 
+    /// The sound deck `d` holds, its stems with it once they are made.
+    pub fn deck_audio(&self, d: usize) -> Option<Arc<djsugar_engine::Audio>> {
+        self.engine.loaded_tracks().read().ok()?.get(d)?.as_ref()?.audio.clone()
+    }
+
     /// Puts a sound on sampler slot `slot` without playing it, as the pad studio's pads hold theirs.
     pub fn hold_sample(&mut self, slot: usize, name: &str, path: PathBuf) {
         let Some(s) = self.slots.get_mut(slot) else { return };
