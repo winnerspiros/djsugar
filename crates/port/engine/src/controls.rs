@@ -1110,7 +1110,9 @@ impl Edge {
     pub(crate) fn pressed(&mut self, c: &ControlHandle) -> bool {
         let (down, version) = (c.get_bool(), c.version());
         let changes = version.wrapping_sub(self.version);
-        let pressed = (down && !self.down) || (!down && changes >= 2);
+        // A lane's writes press only on their rising edge, never as a quick tap.
+        let tap = !down && changes >= 2 && !c.lane_written();
+        let pressed = (down && !self.down) || tap;
         self.down = down;
         self.version = version;
         pressed

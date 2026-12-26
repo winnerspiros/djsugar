@@ -630,9 +630,10 @@ pub mod laned {
     pub const ECHO: u8 = 16;
     pub const ROLL: u8 = 32;
     pub const LOOP: u8 = 64;
-    /// The echo is loaded and the loop set; their lanes are sent on the next tick.
-    pub const SET: u8 = 128;
 }
+
+/// Beats a laned echo's tail rings on once its send has fallen, before it is switched off.
+pub const ECHO_TAIL: f64 = 8.0;
 
 /// Whether the plan sends the first song into the echo anywhere from `bar` on.
 pub fn echoes(p: &Plan, bar: f64) -> bool {

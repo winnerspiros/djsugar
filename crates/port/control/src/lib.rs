@@ -54,6 +54,8 @@ pub struct Control {
     /// Held by something driving the control on its own (Automix and the
     /// crossfader): writes from anyone else are ignored until it lets go.
     locked: AtomicBool,
+    /// The version an automation lane's last write left, so presses read off it can tell a lane from a hand.
+    lane: AtomicU32,
     default: f64,
     min: f64,
     max: f64,
@@ -67,6 +69,7 @@ impl Control {
             bits: AtomicU64::new(default.to_bits()),
             version: AtomicU32::new(0),
             locked: AtomicBool::new(false),
+            lane: AtomicU32::new(u32::MAX),
             default,
             min,
             max,
@@ -121,6 +124,17 @@ impl ControlHandle {
         if old != v.to_bits() {
             self.0.version.fetch_add(1, Ordering::Release);
         }
+    }
+
+    /// [`force`](Self::force) from an automation lane, marked so [`lane_written`](Self::lane_written) knows it.
+    pub fn force_from_lane(&self, value: f64) {
+        self.force(value);
+        self.0.lane.store(self.version(), Ordering::Release);
+    }
+
+    /// Whether the last change was an automation lane's, not a hand's.
+    pub fn lane_written(&self) -> bool {
+        self.0.lane.load(Ordering::Acquire) == self.version()
     }
 
     pub fn set_bool(&self, on: bool) {

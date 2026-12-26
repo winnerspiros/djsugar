@@ -14,6 +14,8 @@ pub const MAX_POINTS: usize = 32;
 pub const SUB_BLOCK: usize = 32;
 /// The shortest move between two values, so steps never click.
 const MIN_RAMP_SECONDS: f64 = 0.0015;
+/// How long a new lane takes writes as the setup sent with it (an effect loading, a loop set), not as a hand.
+const SETTLE_SECONDS: f64 = 0.05;
 const QUEUE: usize = 256;
 /// Tempo assumed for a lane whose clock has none.
 pub(crate) const FALLBACK_BPM: f64 = 120.0;
@@ -111,6 +113,8 @@ struct Lane {
     len: usize,
     /// The control's version after the lane's last write; any other means a hand moved it.
     written: u32,
+    /// Until this frame other writes are its setup landing, and the lane plays on over them.
+    settle: f64,
 }
 
 /// The value at `frame`, and whether the lane is over.
@@ -141,6 +145,7 @@ pub(crate) struct Lanes {
     /// Frames rendered since the engine started.
     now: f64,
     ramp: f64,
+    settle: f64,
     /// Frames of the whole buffer being rendered, for the latency shown.
     pub(crate) buffer_frames: usize,
 }
@@ -150,7 +155,8 @@ impl Lanes {
         let (tx, rx) = rtrb::RingBuffer::new(QUEUE);
         let lanes = Vec::with_capacity(MAX_LANES);
         let ramp = (MIN_RAMP_SECONDS * sample_rate).max(1.0);
-        (Self { rx, lanes, now: 0.0, ramp, buffer_frames: 0 }, tx)
+        let settle = SETTLE_SECONDS * sample_rate;
+        (Self { rx, lanes, now: 0.0, ramp, settle, buffer_frames: 0 }, tx)
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -179,7 +185,8 @@ impl Lanes {
             pts[k + 1] = Timed { frame, value: p.value, shape: p.shape };
         }
         let written = control.version();
-        self.lanes.push(Lane { control, pts, len: points.len + 1, written });
+        let settle = self.now + self.settle;
+        self.lanes.push(Lane { control, pts, len: points.len + 1, written, settle });
     }
 
     pub(crate) fn clear(&mut self, control: Option<&ControlHandle>) {
@@ -197,11 +204,15 @@ impl Lanes {
         while i < self.lanes.len() {
             let l = &mut self.lanes[i];
             if l.control.version() != l.written {
-                self.lanes.swap_remove(i);
-                continue;
+                if self.now >= l.settle {
+                    self.lanes.swap_remove(i);
+                    continue;
+                }
+                // Its setup landed: the lane goes on from there.
+                l.pts[0].value = l.control.get();
             }
             let (v, done) = eval(&l.pts[..l.len], end, ramp);
-            l.control.force(v);
+            l.control.force_from_lane(v);
             l.written = l.control.version();
             if done {
                 self.lanes.swap_remove(i);
@@ -321,12 +332,21 @@ mod tests {
     }
 
     #[test]
+    fn setup_landing_with_the_lane_does_not_cancel_it() {
+        let (mut l, c) = lane(&[(100.0, 1.0, Shape::Linear)]);
+        l.run(32);
+        c.set(0.9);
+        l.run(32);
+        assert!(l.active() && c.get() > 0.89 && c.lane_written());
+    }
+
+    #[test]
     fn a_hand_cancels_the_lane() {
-        let (mut l, c) = lane(&[(10.0, 1.0, Shape::Linear)]);
+        let (mut l, c) = lane(&[(100.0, 1.0, Shape::Linear)]);
+        l.run(3000);
+        c.set(0.7);
         l.run(32);
-        c.set(0.3);
-        l.run(32);
-        assert_eq!(c.get(), 0.3);
+        assert_eq!(c.get(), 0.7);
         assert!(!l.active());
     }
 
