@@ -1,0 +1,268 @@
+{
+ "rows": [
+  {
+   "n": 1,
+   "a": "h01 house disclosure latch",
+   "b": "r01 hiphop kendrick humble",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 4b + reverbdown A@2+8",
+   "bars": 4.0,
+   "a_out": 0.9428796438803076,
+   "a_mix_at": 0.9159515293482192,
+   "b_in": 0.014003176272590902,
+   "a_played": 0.9428796438803076,
+   "a_played_s": 242.2857908735188,
+   "tempo_gap_pct": 22.612244897959165,
+   "key_dist": 4,
+   "bpm": [
+    122.5,
+    150.2
+   ],
+   "overlap_s": 4.0,
+   "beat_ms": null,
+   "beat_z": 0.0,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": 5.336690378189086,
+   "peak_db": 0.258825492858886,
+   "clipped": 0,
+   "true_peak": -6.316098690032959,
+   "clash_s": 1.4000000000000001,
+   "double_vocal": false,
+   "judge": 1.4603137969970703e-06,
+   "t": [
+    235.1717006802721,
+    242.09124716553288
+   ],
+   "snippet": "t01.mp3",
+   "fail": [
+    "loudness hole 5.3 dB"
+   ]
+  },
+  {
+   "n": 2,
+   "a": "r01 hiphop kendrick humble",
+   "b": "p01 pop weeknd blinding",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 4b",
+   "bars": 4.0,
+   "a_out": 0.9218624171008919,
+   "a_mix_at": 0.9079196353668918,
+   "b_in": 0.005703713329216166,
+   "a_played": 0.9078592408283009,
+   "a_played_s": 160.26412699114138,
+   "tempo_gap_pct": 13.848202396804265,
+   "key_dist": 4,
+   "bpm": [
+    150.2,
+    171.0
+   ],
+   "overlap_s": 0.8,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": 98.87425031578412,
+   "hard_cut": true,
+   "hole_db": 7.015983057022098,
+   "peak_db": 1.666871213912966,
+   "clipped": 0,
+   "true_peak": -7.932860851287842,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.003397613763809204,
+   "t": [
+    394.019410430839,
+    396.48072562358277
+   ],
+   "snippet": "t02.mp3",
+   "fail": [
+    "hard cut lands B 99 ms off A's beat grid",
+    "loudness hole 7.0 dB"
+   ]
+  },
+  {
+   "n": 3,
+   "a": "p01 pop weeknd blinding",
+   "b": "h02 house fisher losing it",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 8b",
+   "bars": 8.0,
+   "a_out": 0.9690813992220623,
+   "a_mix_at": 0.9149192567580152,
+   "b_in": 0.012665385251888027,
+   "a_played": 0.9633776858928461,
+   "a_played_s": 195.76743765033694,
+   "tempo_gap_pct": 26.72514619883041,
+   "key_dist": 1,
+   "bpm": [
+    171.0,
+    125.3
+   ],
+   "overlap_s": 3.7,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": 5.26430101394654,
+   "peak_db": -3.05284399986267,
+   "clipped": 0,
+   "true_peak": -8.689714431762695,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 1.8477439880371094e-06,
+   "t": [
+    579.4771882086168,
+    590.4834467120181
+   ],
+   "snippet": "t03.mp3",
+   "fail": [
+    "loudness hole 5.3 dB"
+   ]
+  },
+  {
+   "n": 4,
+   "a": "h02 house fisher losing it",
+   "b": "r02 hiphop drake gods plan",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 2b",
+   "bars": 2.0,
+   "a_out": 0.9764375031614065,
+   "a_mix_at": 0.9692479611076222,
+   "b_in": 0.0046363477675425676,
+   "a_played": 0.9637721179095186,
+   "a_played_s": 239.67637189283127,
+   "tempo_gap_pct": 23.30407023144454,
+   "key_dist": 4,
+   "bpm": [
+    125.3,
+    154.5
+   ],
+   "overlap_s": 0.0,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": 106.20572759104624,
+   "hard_cut": true,
+   "hole_db": 2.307007026672366,
+   "peak_db": 0.01637763977050355,
+   "clipped": 0,
+   "true_peak": -8.656257629394531,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.9870877861976624,
+   "t": [
+    820.2913378684807,
+    822.0792743764173
+   ],
+   "snippet": "t04.mp3",
+   "fail": [
+    "hard cut lands B 106 ms off A's beat grid"
+   ]
+  },
+  {
+   "n": 5,
+   "a": "r02 hiphop drake gods plan",
+   "b": "p02 pop dua levitating",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 4b + bridgeloop pads A@2+8 + Spiral A@1+12 + Hall A@1+12 + tempo bend A@2+8",
+   "bars": 4.0,
+   "a_out": 0.910009511721248,
+   "a_mix_at": 0.8745094059210281,
+   "b_in": 0.0139473396578688,
+   "a_played": 0.9053731639537055,
+   "a_played_s": 180.1451163424153,
+   "tempo_gap_pct": 33.26860841423949,
+   "key_dist": 2,
+   "bpm": [
+    154.5,
+    103.1
+   ],
+   "overlap_s": 3.0,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": -1.2879326343536484,
+   "peak_db": 1.1229652404785142,
+   "clipped": 0,
+   "true_peak": -7.645303726196289,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.002099543809890747,
+   "t": [
+    993.5818594104309,
+    1001.0819047619048
+   ],
+   "snippet": "t05.mp3",
+   "fail": []
+  },
+  {
+   "n": 6,
+   "a": "p02 pop dua levitating",
+   "b": "h03 house purple disco machine hypnotized",
+   "planned": true,
+   "technique": "EchoOut",
+   "describe": "echo out 8b + Shimmer A@4+16 + bassline pads A@0+16",
+   "bars": 8.0,
+   "a_out": 0.9112370056875678,
+   "a_mix_at": 0.870052208796782,
+   "b_in": 0.03594890728057236,
+   "a_played": 0.8972896660296991,
+   "a_played_s": 206.47511942121224,
+   "tempo_gap_pct": 5.140640155189158,
+   "key_dist": 1,
+   "bpm": [
+    103.1,
+    108.4
+   ],
+   "overlap_s": 2.7,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": 32.57845311164856,
+   "peak_db": -5.358139705657962,
+   "clipped": 0,
+   "true_peak": -11.362020492553711,
+   "clash_s": 0.1,
+   "double_vocal": false,
+   "judge": 0.9999047517776489,
+   "t": [
+    1193.3199092970522,
+    1208.6915192743763
+   ],
+   "snippet": "t06.mp3",
+   "fail": [
+    "loudness hole 32.6 dB"
+   ]
+  }
+ ],
+ "last": {
+  "title": "h03 house purple disco machine hypnotized",
+  "played": 0.9387089171442857
+ },
+ "pass_": {
+  "cut_ms": 30.0,
+  "beat_ms": 20.0,
+  "played": 0.6,
+  "hole_db": 3.0,
+  "peak_db": 3.0,
+  "clash_s": 2.0
+ },
+ "songs_heard": 7
+}

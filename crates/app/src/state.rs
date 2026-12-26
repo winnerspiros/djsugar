@@ -3,6 +3,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::bridge::Bridge as Control;
+
+#[cfg(test)]
+mod flow_set;
 use sugar_engine::{Command, DECKS, FxSet, Telemetry, Track};
 use sugar_layout::Rect;
 

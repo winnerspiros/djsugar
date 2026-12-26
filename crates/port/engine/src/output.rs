@@ -825,7 +825,7 @@ pub fn default_output_device() -> Option<String> {
 }
 
 pub(crate) fn no_audio() -> bool {
-    std::env::var_os("DJSUGAR_NO_AUDIO").is_some()
+    std::env::var_os("DJSUGAR_NO_AUDIO").is_some() || crate::offline::on()
 }
 
 pub(crate) fn device_name(d: &cpal::Device) -> String {
@@ -1875,6 +1875,10 @@ impl Outputs {
         let running = Arc::new(AtomicBool::new(true));
         let engine = self.engine.clone();
         let rate = self.rate;
+        let offline = crate::offline::on();
+        if offline {
+            crate::offline::timer(true);
+        }
         let thread = {
             let running = running.clone();
             std::thread::Builder::new()
@@ -1882,6 +1886,19 @@ impl Outputs {
                 .spawn(move || {
                     const FRAMES: usize = 512;
                     let mut buf = vec![0.0f32; FRAMES * 2];
+                    if offline {
+                        // Every output channel, the decks' taps too, for a tool to hear each deck.
+                        let mut buf = vec![0.0f32; FRAMES * crate::engine::OUTPUT_CHANNELS];
+                        while crate::offline::wait(&running) {
+                            if let Ok(mut e) = engine.lock() {
+                                e.process(&mut buf, crate::engine::OUTPUT_CHANNELS);
+                                e.take_split();
+                            }
+                            crate::offline::give(&buf);
+                        }
+                        crate::offline::timer(false);
+                        return;
+                    }
                     let period = Duration::from_secs_f64(FRAMES as f64 / rate);
                     let mut next = Instant::now();
                     while running.load(Ordering::Relaxed) {

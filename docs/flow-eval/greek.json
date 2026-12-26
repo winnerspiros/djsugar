@@ -1,0 +1,102 @@
+{
+ "rows": [
+  {
+   "n": 1,
+   "a": "g01 tamta zise",
+   "b": "g02 mazonakis ores",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 4b + bassline pads A@3+4",
+   "bars": 4.0,
+   "a_out": 0.9760166023081321,
+   "a_mix_at": 0.9468928919515636,
+   "b_in": 0.012607028133456877,
+   "a_played": 0.9760166023081321,
+   "a_played_s": 175.8653611843409,
+   "tempo_gap_pct": 15.038314176245194,
+   "key_dist": 5,
+   "bpm": [
+    104.4,
+    120.1
+   ],
+   "overlap_s": 1.1,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": 265.4952369765469,
+   "hard_cut": true,
+   "hole_db": -0.5095645904541044,
+   "peak_db": -0.3001261711120584,
+   "clipped": 0,
+   "true_peak": -8.836198806762695,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.9995582103729248,
+   "t": [
+    170.2487074829932,
+    175.4964172335601
+   ],
+   "snippet": "t01.mp3",
+   "fail": [
+    "hard cut lands B 265 ms off A's beat grid"
+   ]
+  },
+  {
+   "n": 2,
+   "a": "g02 mazonakis ores",
+   "b": "g03 hatzigiannis kalokairi",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 6b + echo A@4+16",
+   "bars": 6.0,
+   "a_out": 0.9816101553930117,
+   "a_mix_at": 0.9532903257195269,
+   "b_in": 0.021742998543925064,
+   "a_played": 0.9690031272595548,
+   "a_played_s": 319.39047620498707,
+   "tempo_gap_pct": 13.072439633638622,
+   "key_dist": 6,
+   "bpm": [
+    120.1,
+    104.4
+   ],
+   "overlap_s": 0.0,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": 168.66775128893437,
+   "hard_cut": true,
+   "hole_db": 15.074850988388054,
+   "peak_db": -1.9626370429992726,
+   "clipped": 0,
+   "true_peak": -6.709659099578857,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.00023630261421203613,
+   "t": [
+    482.55709750566893,
+    491.89151927437644
+   ],
+   "snippet": "t02.mp3",
+   "fail": [
+    "hard cut lands B 169 ms off A's beat grid",
+    "loudness hole 15.1 dB"
+   ]
+  }
+ ],
+ "last": {
+  "title": "g03 hatzigiannis kalokairi",
+  "played": 0.7911646288257711
+ },
+ "pass_": {
+  "cut_ms": 30.0,
+  "beat_ms": 20.0,
+  "played": 0.6,
+  "hole_db": 3.0,
+  "peak_db": 3.0,
+  "clash_s": 2.0
+ },
+ "songs_heard": 3
+}
