@@ -421,7 +421,7 @@ pub(crate) fn stem_level(p: &mut Painter, b: Rect, level: f32, colour: u32, roun
 
 /// The height of the sampler's control strip under its pads, from the pads' height.
 pub(crate) fn sample_strip_height(h: f32) -> f32 {
-    (h * 0.17).clamp(12.0, 20.0).round()
+    (h * 0.2).clamp(15.0, 22.0).round()
 }
 
 /// The picked sound's three controls side by side, each a bar filled to its place with its name and reading:
