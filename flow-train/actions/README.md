@@ -17,3 +17,9 @@ carries a capability id from `flow-train/data/recreate/capabilities.json` (`TYPE
 - `run_clip.sh T0`: 30 s of the original next to the rebuild with and without the decoded actions, plus `flow_sim compare`.
 - Output: `flow-train/data/recreate/<set>/actions.json` = {meta, stats, missing, vocabulary (every capability:
   detected or no detector), actions: [{t_mix, beat, deck, type, control, capability, value, curve, confidence}]}.
+
+### v3 synthetic sweep (synth_1..8 tune, synth_9 held out; 10-12 cut for time)
+
+With thresholds: fader, eq, eq_kill, filter_sweep, loops/rolls/jumps and stem_mute reach the target on tune. Brake gets
+R 0.50 / P 0.67. Crossfader (R 0.50 / P 0.31), gate (0.38 / 0.33), echo/reverb (~0.4-0.5) and sample (R 0.08) fall
+short. Flanger, phaser, scratch and backspin miss, so they are switched off (threshold 1.01) for the real set.
