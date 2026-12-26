@@ -80,6 +80,7 @@ impl FlowAsk {
 /// A plan being made on a worker: the decks' load numbers it is for, and where it comes back.
 struct FlowAsking {
     pair: (u64, u64),
+    on: [(f32, f64); 2],
     next: usize,
     rx: std::sync::mpsc::Receiver<(crate::flow::Plan, u128)>,
     titles: (String, String),
@@ -2188,6 +2189,8 @@ pub struct State {
     flow_moved: Option<std::time::Instant>,
     /// The plan being made on a worker, if one is.
     flow_asking: Option<FlowAsking>,
+    /// What the plan was made on: each deck's grid tempo and length in s, to plan again when they change.
+    flow_planned_on: [(f32, f64); 2],
     /// When the mix under way started, so the engine's first word after it is not read as a takeover.
     flow_begun: Option<std::time::Instant>,
     flow_remix_bar: i64,
@@ -2578,6 +2581,7 @@ impl State {
             flow_touch: None,
             flow_moved: None,
             flow_asking: None,
+            flow_planned_on: [(0.0, 0.0); 2],
             flow_begun: None,
             flow_remix_bar: i64::MIN,
             flow_perform: None,
@@ -3291,6 +3295,8 @@ impl State {
         // Heavy work for a song waits a few seconds in the player page, where songs are skipped through.
         djsugar_engine::background::set_player(crate::listen::shown(self));
         djsugar_engine::background::set_stems_in_player(self.flow_on());
+        let next = self.listen_live().map(|d| 1 - d).filter(|_| self.flow_on() && self.flow.is_none());
+        djsugar_engine::background::set_mix_next(next);
         // The DJ view's models load the moment it opens, its stems first; the player loads only its own.
         let dj = self.view == View::Dj;
         if dj && !self.dj_loaded {
@@ -4337,6 +4343,17 @@ impl State {
     fn flow_ready(&mut self, live: usize) {
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
         self.flow_take_plan(pair);
+        // A plan made before a song's beats were heard, or before its length changed, is made again.
+        let on = [live, 1 - live].map(|d| self.flow_basis(d));
+        let moved =
+            on.iter().zip(self.flow_planned_on).any(|(n, w)| (n.0 - w.0).abs() > 0.1 || (n.1 - w.1).abs() > 0.5);
+        if self.flow.is_none() && moved && self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
+            crate::log::note(&format!(
+                "flow: planned again, the songs changed (grid, length) {:?} -> {on:?}",
+                self.flow_planned_on
+            ));
+            self.flow_plan = None;
+        }
         if !self.flow_on() || self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
             return;
         }
@@ -4348,7 +4365,7 @@ impl State {
             return;
         }
         // The same pair is planned once; only a new song on either deck asks again.
-        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair) {
+        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair && k.on == on) {
             return;
         }
         let (Some(a), Some(b)) = (self.aura_of(live), self.aura_of(1 - live)) else {
@@ -4376,7 +4393,7 @@ impl State {
             return;
         }
         let (bpm, lufs) = ((a.bpm, b.bpm), (a.lufs, b.lufs));
-        self.flow_asking = Some(FlowAsking { pair, next: 1 - live, rx, titles: (ta, tb), bpm, lufs });
+        self.flow_asking = Some(FlowAsking { pair, on, next: 1 - live, rx, titles: (ta, tb), bpm, lufs });
     }
 
     /// Takes in the plan the worker made, if it is back and still for the songs on the decks (`pair`).
@@ -4406,7 +4423,14 @@ impl State {
         if self.telemetry.decks[k.next].stems == 0 {
             crate::log::note(&format!("flow: {tb:?} planned before its stems are in; they are being made on its deck"));
         }
+        self.flow_planned_on = k.on;
         self.flow_plan = Some((pair.0, pair.1, p));
+    }
+
+    /// The grid's tempo (0 with no grid heard) and length in s of the song on deck `d`, as plans are made on.
+    fn flow_basis(&self, d: usize) -> (f32, f64) {
+        let Some(l) = self.decks[d].loaded.as_ref() else { return (0.0, 0.0) };
+        (l.grid.map_or(0.0, |g| g.bpm as f32), l.frames as f64 / f64::from(l.rate.max(1)))
     }
 
     /// Why deck `d` holds no song Flow may plan into yet: one is being fetched or loaded over it.
@@ -4567,7 +4591,7 @@ impl State {
 
     /// Starts a planned mix: the next song from its point, on the bar the first is on, tempo held by keylock.
     /// Returns the window's length in the next song's frames.
-    fn flow_start(&mut self, p: crate::flow::Plan, live: usize) -> f64 {
+    fn flow_start(&mut self, mut p: crate::flow::Plan, live: usize) -> f64 {
         let to = 1 - live;
         self.flow_readiness(to);
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return 0.0 };
@@ -4582,6 +4606,14 @@ impl State {
         let (ld, od) = (&self.decks[live].downs, &self.decks[to].downs);
         let (lr, or) = (f64::from(l.rate), f64::from(o.rate));
         let now = self.telemetry.decks[live].position / lr;
+        // The window is counted in B's bars: it must end before A does, whatever tempo either grid guessed.
+        let left = (l.frames as f64 / lr - now - 1.0).max(0.0);
+        let fits = (left / (ob / or).max(1e-3)).floor().max(1.0);
+        if p.bars > fits {
+            crate::log::note(&format!("flow: window cut from {:.0} to {fits:.0} bars, A has {left:.1} s left", p.bars));
+            p.bars = fits;
+            p.swap = p.swap.min(fits);
+        }
         let into = (bar_index(ld, now, ab / lr) - bar_index(ld, p.out_at, ab / lr)).max(0.0);
         let mut at = (bar_time(od, bar_index(od, p.in_at, ob / or) + into, ob / or) * or).min(o.frames as f64);
         // Downbeats left from the song before would land past this one's end: its own entry point then.
@@ -18256,6 +18288,127 @@ pub(crate) mod tests {
             s.telemetry.decks[live].playing = false;
             s.auto_step();
         }
+    }
+
+    /// Plans the mix out of `live` and plays it through; the plan and whether it went through to its end.
+    fn flow_mix_once(s: &mut super::State, live: usize, edit: Option<f64>) -> (crate::flow::Plan, bool) {
+        let next = 1 - live;
+        let mut plan = None;
+        for _ in 0..4000 {
+            s.flow_ready(live);
+            if let Some((.., p)) = s.flow_plan {
+                plan = Some(p);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let p = plan.expect("a plan comes back");
+        let rate = 44_100.0;
+        // An edit on A after the plan: A jumps back, so the mix-out comes later in time but at the same place.
+        if let Some(back) = edit {
+            s.telemetry.decks[live].position = (p.out_at - back).max(0.0) * rate;
+            s.auto_step();
+            assert!(s.flow.is_none(), "no mix before A reaches the planned point again");
+        }
+        s.telemetry.decks[live].position = p.out_at * rate + 1.0;
+        if let Some(a) = &mut s.auto {
+            a.now = false;
+            a.quick = false;
+        }
+        s.auto_step();
+        assert!(s.flow.is_some(), "the mix starts at the plan's point: {}", crate::flow::compose::describe(&p));
+        let a_frames = s.decks[live].length();
+        let mut ticks = 0;
+        let mut through = true;
+        while s.flow.is_some() && ticks < 4000 {
+            ticks += 1;
+            s.telemetry.decks[live].position += rate * 0.05;
+            if s.telemetry.decks[live].position >= a_frames {
+                s.telemetry.decks[live].playing = false;
+                through = s.flow.is_some_and(|r| r.over(r.at) || r.at >= r.plan.bars);
+            }
+            s.telemetry.decks[next].position += rate * 0.05;
+            s.telemetry.decks[next].playing = true;
+            s.auto_step();
+            s.flow_step();
+            crate::clock::pass(std::time::Duration::from_millis(50));
+        }
+        (p, through && s.flow_moved.is_some())
+    }
+
+    #[test]
+    fn flow_mixes_into_a_song_not_yet_analysed_by_time_and_plans_again_once_its_beats_come() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[5] as _));
+        flow_load(&mut s, 0, line[0], Some(140.0));
+        s.telemetry.decks[0].playing = true;
+        // B as it loads: no grid yet, its tempo a placeholder.
+        flow_load(&mut s, 1, line[1], None);
+        let mut first = None;
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if let Some((.., p)) = s.flow_plan {
+                first = Some(p);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let p = first.expect("a plan");
+        let d = crate::flow::compose::describe(&p);
+        assert!(
+            matches!(
+                p.kind,
+                crate::flow::Kind::Fade
+                    | crate::flow::Kind::EchoOut
+                    | crate::flow::Kind::DropCut
+                    | crate::flow::Kind::PowerCut
+            ),
+            "{d}"
+        );
+        assert!(p.bars <= 8.0 && p.rate == [0.0; 2] && crate::flow::compose::beat_layers(&p) == 0, "{d}");
+        // Its beats come in: planned again, now on the real tempo.
+        if let Some(l) = &mut s.decks[1].loaded {
+            l.grid = Some(sugar_analysis::Grid { bpm: 97.0, first_beat: 0.0 });
+        }
+        s.flow_ready(0);
+        assert!(s.flow_plan.is_none() && s.flow_asking.is_some(), "the plan is made again");
+        let (q, through) = flow_mix_once(&mut s, 0, None);
+        eprintln!("placeholder: {d}; then {}", crate::flow::compose::describe(&q));
+        assert!(through, "the mix went through");
+    }
+
+    #[test]
+    fn flow_mixes_end_before_the_first_song_does_even_after_an_edit_on_it() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[5] as _));
+        flow_load(&mut s, 0, line[0], Some(140.0));
+        s.telemetry.decks[0].playing = true;
+        flow_load(&mut s, 1, line[1], Some(97.0));
+        s.flow_plan = None;
+        // The plan's window, in B's slower bars, would run past A's end: it is cut to fit.
+        let (p, through) = flow_mix_once(&mut s, 0, None);
+        eprintln!("A ends: {}", crate::flow::compose::describe(&p));
+        assert!(through, "A did not run out mid-mix");
+        for t in &mut s.telemetry.decks[..2] {
+            t.playing = false;
+        }
+        flow_load(&mut s, 1, line[2], Some(97.0));
+        flow_load(&mut s, 0, line[3], Some(140.0));
+        s.telemetry.decks[0].playing = true;
+        let (_, through) = flow_mix_once(&mut s, 0, Some(40.0));
+        assert!(through, "after an edit on A the mix still goes through");
     }
 
     #[test]

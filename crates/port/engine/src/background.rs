@@ -411,6 +411,19 @@ pub fn set_stems_in_player(on: bool) {
     STEMS_IN_PLAYER.store(on, Ordering::Relaxed);
 }
 
+/// Decks (by bit) whose song Flow mixes into next: its beats are needed before it plays.
+static MIX_NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Tells heavy work which deck Flow mixes into next (None: none), so its analysis neither waits to play nor
+/// for the phone to cool.
+pub fn set_mix_next(deck: Option<usize>) {
+    MIX_NEXT.store(deck.map_or(0, |d| 1u8 << d.min(7)), Ordering::Relaxed);
+}
+
+fn mix_next(deck: usize) -> bool {
+    deck < 8 && MIX_NEXT.load(Ordering::Relaxed) & (1 << deck) != 0
+}
+
 /// Whether the player page is up.
 pub fn in_player() -> bool {
     PLAYER.load(Ordering::Relaxed)
@@ -456,7 +469,7 @@ pub fn wait_to_play(deck: usize, what: &str, at_least: std::time::Duration, want
             }
             return false;
         }
-        if played_enough(player(), played(), at_least) {
+        if mix_next(deck) || played_enough(player(), played(), at_least) {
             if said {
                 crate::note(&format!("{what} for deck {deck} starts after {} ms settling", ms(began)));
             }
@@ -495,6 +508,7 @@ fn song_held_for_heat(heat: u8, playing: u8, deck: usize, player: bool, waited: 
 pub fn wait_while_hot(deck: usize, what: &str, wanted: impl Fn() -> bool) -> bool {
     let pause = || std::thread::sleep(std::time::Duration::from_secs(1));
     let player = || PLAYER.load(Ordering::Relaxed);
+    let heat = move || if mix_next(deck) { 0 } else { heat() };
     hold(deck, what, heat, || PLAYING_DECKS.load(Ordering::Relaxed), player, wanted, pause, crate::note)
 }
 

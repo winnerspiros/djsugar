@@ -506,7 +506,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let pair = Pair::of(ctx);
     let mut scored: Vec<(f32, Plan, Features)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
-        .filter(|(p, _)| safe(a, b, p))
+        .filter(|(p, _)| safe(a, b, p) && in_time(a, b, p))
         .map(|(p, lyric)| {
             let x = features(a, b, &p, ctx, &pair, &br.recent, lyric);
             (w.iter().zip(&x).map(|(w, v)| w * v).sum(), p, x)
@@ -543,6 +543,16 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
 
 /// Hard limits, true safety only: the window inside both songs, tempo within the cap, and resources free (a
 /// stem trade needs stems, a roll pattern the rolls left free, layers their slots). The rest is [`soft`].
+/// Either song's grid is missing or too unsure to mix on the beat.
+fn unheard(a: &Aura, b: &Aura) -> bool {
+    !a.grid || !b.grid || a.confidence.min(b.confidence) < 0.6
+}
+
+/// Without a grid heard only a short fade, echo-out or cut, so nothing leans on a guessed beat.
+fn in_time(a: &Aura, b: &Aura, p: &Plan) -> bool {
+    !unheard(a, b) || (matches!(p.kind, Kind::Fade | Kind::EchoOut | Kind::DropCut | Kind::PowerCut) && p.bars <= 8.0)
+}
+
 fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
     if p.out_at < 0.0 || p.out_at + p.bars * a.bar > a.length + 1e-6 || p.in_at < 0.0 || p.in_at >= b.length {
         return false;
@@ -615,6 +625,10 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     );
     let mut out = Vec::new();
     for kind in Kind::ALL {
+        // Only time-based families on a song whose beats were not heard: nothing is synced or bar-counted.
+        if unheard(a, b) && !matches!(kind, Kind::Fade | Kind::EchoOut | Kind::DropCut | Kind::PowerCut) {
+            continue;
+        }
         let base = shape(a, b, kind, seed);
         for &o in &outs {
             let o = downbeat.or(o);
@@ -627,6 +641,17 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             if downbeat.is_some() {
                 lens.retain(|&l| l <= 8.0);
                 lens.push(2.0);
+            }
+            // A stop or a cut is short by what it is; without a grid heard, a short time-based mix.
+            let most = match kind {
+                Kind::Brake | Kind::Spinback => 2.0,
+                Kind::DropCut | Kind::PowerCut => 4.0,
+                _ if unheard(a, b) => 8.0,
+                _ => 64.0,
+            };
+            lens.retain(|&l| l <= most);
+            if lens.is_empty() {
+                lens.push(base.bars.min(most));
             }
             for &bars in &lens {
                 for &i in &ins {
@@ -1238,8 +1263,8 @@ fn compose_top(
     let found = compose::search(&beams, &br.counts, |p, s| propose(&menu, p, s), linear, Budget::adaptive(), seed);
     for (s, p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
         // Beat-timed layers on a grid never heard are out, not just priced.
-        let unheard = a.confidence.min(b.confidence) < 0.15 && compose::beat_layers(&p) > 0;
-        if safe(a, b, &p) && !unheard {
+        let unheard = unheard(a, b) && compose::beat_layers(&p) > 0;
+        if safe(a, b, &p) && in_time(a, b, &p) && !unheard {
             scored.push((s, p, features(a, b, &p, ctx, pair, &br.recent, 0.0)));
         }
     }
