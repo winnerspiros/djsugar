@@ -18,9 +18,11 @@ def load(p):
     y, _ = librosa.load(p, sr=SR, mono=True); return y
 def stft(y): return librosa.stft(y, n_fft=NF, hop_length=HOP)
 def feat(mag):
+    from scipy.ndimage import uniform_filter1d
     m = np.log1p(100 * (melfb @ (mag ** 2)) ** 0.5)
-    f = np.maximum(np.diff(m, axis=1, prepend=m[:, :1]), 0)   # onset-ish
-    x = np.vstack([m - m.mean(1, keepdims=True), 2 * f])
+    hp = m - uniform_filter1d(m, int(FPS), axis=1)            # remove static timbre, keep notes/rhythm
+    f = np.maximum(np.diff(m, axis=1, prepend=m[:, :1]), 0)
+    x = np.vstack([hp, f - uniform_filter1d(f, int(FPS), axis=1)])
     return x.astype(np.float32)
 def stretch(x, r):   # song played at rate r: mix frame j <- song frame j*r
     n = int(x.shape[1] / r); src = np.arange(n) * r
@@ -54,30 +56,67 @@ def init(mixdir, cands, origdir):
         d = f"{origdir}/htdemucs/{c['slug']}"
         G['song'][c['slug']] = {k: np.abs(stft(load(f'{d}/{k}.wav'))).astype(np.float32) for k in STEMS}
 
-def analyse(slug):
-    """rate search + per-block alignment of one candidate on every stem."""
+def analyse(arg):
+    """anchored tracking: shazam anchors -> rate -> per-block lag (joint over stems) with loop/jump search."""
+    slug, anchors = arg
     mag = G['song'][slug]; sf_ = {k: feat(mag[k]) for k in STEMS}
     T = G['mixf']['vocals'].shape[1]; starts = list(range(0, T - BL + 1, BH))
-    # rate: on a sparse subset of blocks, pick the rate with highest summed top-z
-    sub = starts[::5]; best = None
-    for r in RATES:
-        tot = []
-        for k in STEMS:
-            Y = Ref(stretch(sf_[k], r))
-            for s in sub:
+    mix_on = {k: [float((G['mix'][k][:, s:s + BL] ** 2).sum()) for s in starts] for k in STEMS}
+    tot = {k: np.median([e for e in mix_on[k] if e > 0] or [1]) for k in STEMS}
+    def joint(r, only=None):
+        refs = {k: Ref(stretch(sf_[k], r)) for k in STEMS}; C = {}
+        for j, s in enumerate(starts):
+            if only is not None and j not in only: continue
+            per = {}
+            for k in STEMS:
                 X = G['mixf'][k][:, s:s + BL]
-                if np.abs(X).sum() < 1e-3: continue
-                tot.append(zscore(xcorr(X, Y))[2])
-        sc = np.sort(tot)[-8:].mean() if tot else 0
-        if best is None or sc > best[0]: best = (sc, r)
-    r = best[1]; out = {'rate': float(r), 'rate_score': float(best[0]), 'blocks': {}}
-    for k in STEMS:
-        Y = Ref(stretch(sf_[k], r)); res = []
-        for s in starts:
-            X = G['mixf'][k][:, s:s + BL]
-            i, c, z = zscore(xcorr(X, Y)); res.append((s, i, c, z))
-        out['blocks'][k] = res
-    return slug, out
+                per[k] = xcorr(X, refs[k]) if mix_on[k][j] > 0.05 * tot[k] else None
+            n = min(len(v) for v in per.values() if v is not None) if any(v is not None for v in per.values()) else 1
+            vs = [v[:n] for v in per.values() if v is not None]
+            jc = np.mean(vs, 0) if vs else np.zeros(n)
+            med = np.median(jc); mad = np.median(np.abs(jc - med)) * 1.4826 + 1e-9
+            C[j] = (jc, (jc - med) / mad, {k: (v[:n] if v is not None else None) for k, v in per.items()})
+        return C
+    # rate: score anchors' blocks at predicted lag (+-0.7 s) for each rate
+    def anchor_blocks(r):
+        out = []
+        for (t, off) in anchors:
+            j = min(range(len(starts)), key=lambda q: abs(starts[q] - t * FPS))
+            out.append((j, int(round(off * FPS / r - t * FPS))))   # stretched song frame - mix frame
+        return out
+    best = None; aj = {j for j, _ in anchor_blocks(1.0)}
+    if not aj: return slug, {'rate': 1.0, 'rate_score': 0, 'blocks': {}}
+    for r in RATES:
+        C = joint(r, aj); sc = []
+        for j, off in anchor_blocks(r):
+            jc, z, _ = C[j]; i = starts[j] + off
+            lo, hi = max(0, i - 300), min(len(z), i + 300)
+            sc.append(z[lo:hi].max() if hi > lo else 0)
+        v = float(np.mean(sc)) if sc else 0
+        if best is None or v > best[0]: best = (v, r)
+    sc, r = best; C = joint(r)
+    W = 30; res = {}
+    for j0, off0 in anchor_blocks(r):
+        for dirn in (1, -1):
+            off = off0; gap = 0; j = j0; first = True
+            while 0 <= j < len(starts) and gap < 6:
+                jc, z, per = C[j]; i = starts[j] + off
+                w_ = 300 if first else W; first = False
+                lo, hi = max(0, i - w_), min(len(z), i + w_)
+                ok = False
+                if hi > lo:
+                    q = lo + int(np.argmax(z[lo:hi]))
+                    if z[q] >= 4.5: off, ok = q - starts[j], True
+                if not ok:
+                    q = int(np.argmax(z))
+                    if z[q] >= 9: off, ok = q - starts[j], True    # jump / loop / re-cue
+                if ok:
+                    gap = 0; i = starts[j] + off
+                    rec = (float(z[i]), int(i), {k: (float(v[i]) if v is not None and i < len(v) else None) for k, v in per.items()})
+                    if j not in res or res[j][0] < rec[0]: res[j] = rec
+                else: gap += 1
+                j += dirn
+    return slug, {'rate': float(r), 'rate_score': float(sc), 'blocks': {str(starts[j]): v for j, v in sorted(res.items())}}
 
 def main():
     mixdir, cp, origdir, od, t0 = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
@@ -85,22 +124,16 @@ def main():
     os.makedirs(od, exist_ok=True)
     cands = json.load(open(cp)); init(mixdir, cands, origdir)
     slugs = list(G['song'])
-    with ProcessPoolExecutor(min(14, len(slugs))) as ex: al = dict(ex.map(analyse, slugs))
+    anch = {c['slug']: [(h[1], h[2]) for h in c['hits'] if h[2] is not None] for c in cands if c.get('ok')}
+    with ProcessPoolExecutor(min(14, len(slugs))) as ex: al = dict(ex.map(analyse, [(sl, anch[sl]) for sl in slugs]))
     json.dump(al, open(f'{od}/align_raw.json', 'w'))
     T = G['mix']['vocals'].shape[1]
-    # accept blocks: strong z, or moderate z consistent with a neighbouring accepted block's offset
     acc = {}
+    SC = float(os.environ.get('SCMIN', 0.25))
     for sl, a in al.items():
-        r = a['rate']
-        for k in STEMS:
-            b = a['blocks'][k]; ok = [z >= ZHI and c >= CMIN for (s, i, c, z) in b]
-            off = [i - s for (s, i, c, z) in b]   # song frame (stretched) - mix frame
-            for _ in range(3):
-                for j in range(len(b)):
-                    if ok[j] or b[j][3] < ZLO or b[j][2] < CMIN * 0.8: continue
-                    for n in (j - 1, j + 1):
-                        if 0 <= n < len(b) and ok[n] and abs(off[n] - off[j]) <= 3: ok[j] = True
-            acc[(sl, k)] = [(b[j][0], b[j][1]) for j in range(len(b)) if ok[j]]
+        for sb, (z, i, per) in a['blocks'].items():
+            for k in STEMS:
+                if per.get(k) is not None and per[k] >= SC: acc.setdefault((sl, k), []).append((int(sb), i))
     # gain/EQ fit per stem, per block, per band, NNLS over active layers; overlap-add with hop
     layers = {}; expl = {k: np.zeros(T) for k in STEMS}; tot = {k: (G['mix'][k] ** 2).sum(0) for k in STEMS}
     resid = {k: G['mix'][k].copy() for k in STEMS}; share = {}
@@ -155,8 +188,8 @@ def main():
         curves = {}
         for (s, i, bi, g) in v:
             curves.setdefault(ts(s + BL / 2), [None, None, None])[bi] = round(20 * np.log10(g + 1e-6), 1)
-        zs = [z for (s_, i_, c_, z) in al[sl]['blocks'][k]]
-        score.append({'song': {'artist': c['artist'], 'title': c['title'], 'source': c.get('url'), 'slug': sl},
+        zs = [v[0] for v in al[sl]['blocks'].values()] or [0]
+        score.append({'song': {'artist': c['artist'], 'title': c['title'], 'source': 'ytsearch1: artist title', 'shazam_key': c.get('key'), 'slug': sl},
                       'stem': k, 'rate': r, 'pitch_shift_st': None, 'segments': seg_out,
                       'eq_curve_db': {'t': list(curves), 'bands_hz': BANDS, 'low_mid_high': list(curves.values())},
                       'fx': None, 'confidence_max_z': round(max(zs), 1)})
