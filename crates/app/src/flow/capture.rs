@@ -822,6 +822,10 @@ const REGION_PAD: f64 = 1.0;
 /// How long a region's separation may wait for the model.
 const REGION_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// Words heard in a separated vocal region (its frames, rate and start in the song): the song's lyric index with
+/// them timed and the region's level, None when nothing more was placed.
+pub type Heard = dyn Fn(&[[f32; 2]], u32, f64) -> Option<lyrics::Index>;
+
 /// Cuts from a decoded song readied ahead: its full-mix loops and tails at once, then each stem cut from its own
 /// few bars, separated alone on the chip; only the cut is kept.
 pub fn capture_frames(
@@ -830,6 +834,7 @@ pub fn capture_frames(
     frames: Arc<[[f32; 2]]>,
     rate: u32,
     words: Option<&lyrics::Index>,
+    heard: Option<&Heard>,
 ) -> Vec<Meta> {
     if kept().lock().is_ok_and(|k| k.bank.of_song(&song.key) >= PER_SONG) {
         return Vec::new();
@@ -856,8 +861,26 @@ pub fn capture_frames(
         let shift = a as f64 / f64::from(rate);
         let local = Spec { from: spec.from - shift, to: spec.to - shift, ..spec.clone() };
         let id = id_of(&song.key, &spec);
-        let kept_as = capture(song, s, std::slice::from_ref(&local), &|stem| Src::audio(&region, stem, region.len()));
-        for mut m in kept_as {
+        let vocal = |stem| Src::audio(&region, stem, region.len());
+        let mut kept_as: Vec<(Meta, String)> =
+            capture(song, s, std::slice::from_ref(&local), &vocal).into_iter().map(|m| (m, id.clone())).collect();
+        // The hook's words timed in its own separated bars, and its one-word chop cut from them.
+        let timed = heard.filter(|_| spec.role == Role::Hook).and_then(|h| {
+            let v = vocal(Stem::Vocal)?;
+            let frames: Vec<[f32; 2]> = (0..v.len).map(|i| (v.get)(i)).collect();
+            h(&frames, rate, shift)
+        });
+        for chop in timed.map(|ix| plan(s, Some(&ix), true)).unwrap_or_default() {
+            let inside = chop.from >= shift && chop.to <= shift + region.len() as f64 / f64::from(rate);
+            if chop.role == Role::Chop && inside && !kept().lock().is_ok_and(|k| k.bank.has(&song.key, &chop)) {
+                let local = Spec { from: chop.from - shift, to: chop.to - shift, ..chop.clone() };
+                let id = id_of(&song.key, &chop);
+                kept_as.extend(
+                    capture(song, s, std::slice::from_ref(&local), &vocal).into_iter().map(|m| (m, id.clone())),
+                );
+            }
+        }
+        for (mut m, id) in kept_as {
             // Kept under the song's own times, so it is found again rather than cut twice.
             if let Ok(mut k) = kept().lock()
                 && let Some(o) = k.bank.items.iter_mut().find(|o| o.id == m.id)

@@ -81,6 +81,45 @@ pub fn time_words(path: &Path, lines: &[Line], report: Report) -> Result<Vec<Lin
     by_aligner(path, lines, &report)?.ok_or_else(|| "the aligner can't place these words".into())
 }
 
+/// Words of `lines` placed in a short separated vocal region (`vocal` frames at `rate`, starting `at` seconds into
+/// the song), at background priority, with the region's level every [`crate::vocals::RATE`]th of a second (0 to
+/// 255). Times are the song's. None where the aligner can't be used or place them.
+pub fn time_region(vocal: &[[f32; 2]], rate: u32, at: f64, lines: &[Line]) -> Result<Option<Vec<Line>>, String> {
+    if !crate::aligner::ctc_ready() {
+        return Err("the aligner's model is not on hand yet".into());
+    }
+    let written = spoken(lines);
+    let words: Vec<String> = written.iter().map(|w| w.1.clone()).collect();
+    if words.is_empty() || crate::aligner::route(&words.concat()) == crate::aligner::Route::Neither {
+        return Ok(None);
+    }
+    crate::background::lower_priority();
+    let Some(_turn) = crate::background::turn_while(crate::background::Work::Words, going) else {
+        return Err("stopped".into());
+    };
+    let mono: Vec<f32> = vocal.iter().map(|f| (f[0] + f[1]) * 0.5).collect();
+    let samples = djsugar_separation::resample(&mono, rate, djsugar_asr::ctc::RATE as u32)?;
+    let levels = region_levels(vocal, rate);
+    let local = retimed(lines, 1.0, -at);
+    let quiet = |_| {};
+    let Some(times) = crate::aligner::times(&samples, Some(&levels), crate::vocals::RATE, &words, &going, &quiet)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(retimed(&lay(&local, &written, times), 1.0, at)))
+}
+
+/// A region's level every [`crate::vocals::RATE`]th of a second, 0 to 255 against its loudest.
+pub fn region_levels(frames: &[[f32; 2]], rate: u32) -> Vec<u8> {
+    let hop = (f64::from(rate) / crate::vocals::RATE).round().max(1.0) as usize;
+    let rms: Vec<f32> = frames
+        .chunks(hop)
+        .map(|c| (c.iter().map(|f| (f[0] * f[0] + f[1] * f[1]) * 0.5).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
+    let top = rms.iter().copied().fold(1e-9, f32::max);
+    rms.iter().map(|r| (r / top * 255.0).round() as u8).collect()
+}
+
 /// `lines` timed by the forced aligner; None where it can't be used.
 fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec<Line>>, String> {
     let written = spoken(lines);
@@ -442,6 +481,14 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn region_levels_rise_with_the_singing() {
+        let rate = 44_100;
+        let frames: Vec<[f32; 2]> = (0..rate).map(|i| if i < rate / 2 { [0.01; 2] } else { [0.5; 2] }).collect();
+        let l = super::region_levels(&frames, rate as u32);
+        assert!(l.first() < l.last() && *l.last().unwrap() == 255);
+    }
+
     use super::*;
 
     #[test]

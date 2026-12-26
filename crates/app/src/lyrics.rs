@@ -1084,6 +1084,24 @@ fn write_whole(lrc: &std::path::Path, text: &str) {
     }
 }
 
+/// Keeps lyrics whose words were placed in part (in a short separated region) beside the file: stamped by this
+/// aligner but not checked, so a deck that loads it still holds them against the whole song; kept stamps stay,
+/// and lyrics the DJ fixed are left alone.
+pub fn keep_heard_in_part(path: &std::path::Path, lines: &[Line]) {
+    let lrc = path.with_extension("lrc");
+    let kept = std::fs::read_to_string(&lrc).unwrap_or_default();
+    if !SAVE.load(std::sync::atomic::Ordering::Relaxed) || marked(&kept, EDITED) {
+        return;
+    }
+    let stamps: String = kept
+        .lines()
+        .take(20)
+        .filter(|l| l.trim().starts_with("[re:") && l.trim() != CHECKED && !l.trim().starts_with(ALIGNER_TAG))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    write_whole(&lrc, &format!("{ALIGNER}\n{stamps}{}", lrc::to_lrc(lines)));
+}
+
 /// Writes timed lyrics, marked checked by this aligner, when they are to be saved and the DJ has not fixed them.
 fn keep_timed(lrc: &std::path::Path, text: &str) {
     let edited = std::fs::read_to_string(lrc).is_ok_and(|t| marked(&t, EDITED));

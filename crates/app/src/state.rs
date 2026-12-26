@@ -4116,11 +4116,56 @@ impl State {
                     });
                     (song, st, words)
                 });
+                let (title, artist, phrases, grid) =
+                    (l.entry.title.clone(), l.entry.artist.clone(), l.phrases.clone(), l.grid);
+                let path = l.entry.path().map(std::path::Path::to_path_buf);
                 let _ = tx.send((job, Some(l)));
+                let secs = t.frames.len() as f64 / f64::from(t.rate.max(1));
+                // The hook's words timed in its separated bars and kept in the lyric store; the region's energy is
+                // the vocal level its words are weighed by.
+                let heard = move |vocal: &[[f32; 2]], rate: u32, at: f64, st: &crate::flow::structure::Structure| {
+                    let (ly, checked) = lyrics.as_ref()?;
+                    let end = at + vocal.len() as f64 / f64::from(rate.max(1));
+                    let inside: Vec<usize> = (0..ly.lines.len())
+                        .filter(|&i| ly.lines[i].start.is_some_and(|s| s >= at && s < end))
+                        .collect();
+                    let part: Vec<_> = inside.iter().map(|&i| ly.lines[i].clone()).collect();
+                    let placed = djsugar_engine::word_timing::time_region(vocal, rate, at, &part).ok().flatten()?;
+                    let mut lines = ly.lines.clone();
+                    for (&i, l) in inside.iter().zip(placed) {
+                        lines[i] = l;
+                    }
+                    if let Some(p) = &path {
+                        crate::lyrics::keep_heard_in_part(p, &lines);
+                    }
+                    let rate_l = djsugar_engine::vocals::RATE;
+                    let own = djsugar_engine::word_timing::region_levels(vocal, rate);
+                    let mean = own.iter().map(|&x| f32::from(x)).sum::<f32>() / own.len().max(1) as f32 / 255.0;
+                    let mut level = vec![mean; (secs * rate_l) as usize + 1];
+                    let from = (at * rate_l) as usize;
+                    for (k, &x) in own.iter().enumerate() {
+                        if let Some(v) = level.get_mut(from + k) {
+                            *v = f32::from(x) / 255.0;
+                        }
+                    }
+                    Some(crate::flow::lyrics::Index::build(&crate::flow::lyrics::Song {
+                        title: &title,
+                        artist: &artist,
+                        lines: &lines,
+                        checked: *checked,
+                        grid,
+                        bars: Some((st.bar, st.first)),
+                        phrases: &phrases,
+                        vocal: Some((&level, rate_l)),
+                    }))
+                };
                 // Its samples are cut after, so a tease or a callback has them ready: stems from their own bars.
                 if let Some((song, st, words)) = cut {
                     let frames = std::sync::Arc::from(t.frames);
-                    let made = crate::flow::capture::capture_frames(&song, &st, frames, t.rate, words.as_ref());
+                    let structure = st.clone();
+                    let heard = move |v: &[[f32; 2]], r: u32, at: f64| heard(v, r, at, &structure);
+                    let made =
+                        crate::flow::capture::capture_frames(&song, &st, frames, t.rate, words.as_ref(), Some(&heard));
                     crate::log::note(&format!("flow capture: {} samples ahead from {:?}", made.len(), song.title));
                 }
             }
