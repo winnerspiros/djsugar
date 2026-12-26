@@ -2,7 +2,7 @@
 # usage: decode.py MIXSTEMDIR CANDS.json ORIGDIR OUTDIR T0
 #   MIXSTEMDIR has vocals/drums/bass/other.wav of the mix window (htdemucs).
 #   CANDS.json = [{artist,title,slug,ok}], originals stems at ORIGDIR/htdemucs/<slug>/<stem>.wav
-import sys, json, os, numpy as np, librosa, soundfile as sf
+import sys, json, os, collections, numpy as np, librosa, soundfile as sf
 from scipy.optimize import nnls
 from concurrent.futures import ProcessPoolExecutor
 SR, NF, HOP = 22050, 2048, 512
@@ -136,64 +136,69 @@ def main():
         for sb, (z, i, per) in a['blocks'].items():
             for k in STEMS:
                 if per.get(k) is not None and per[k] >= SC: acc.setdefault((sl, k), []).append((int(sb), i))
-    # gain/EQ fit per stem, per block, per band, NNLS over active layers; overlap-add with hop
+    # gain/EQ fit at ~beat resolution: sub-blocks of GB frames; each sub-block uses the lag of the nearest accepted block,
+    # refined +-4 frames; NNLS per band over all layers active there.
+    GB = int(os.environ.get('GB', 20))  # ~0.46 s
     layers = {}; expl = {k: np.zeros(T) for k in STEMS}; tot = {k: (G['mix'][k] ** 2).sum(0) for k in STEMS}
-    resid = {k: G['mix'][k].copy() for k in STEMS}; share = {}
+    resid = {k: G['mix'][k].copy() for k in STEMS}
     starts = list(range(0, T - BL + 1, BH))
     for k in STEMS:
-        M = G['mix'][k]; fitsum = np.zeros_like(M); wsum = np.zeros(T)
-        perlayer = {}
-        for s in starts:
-            act = []
-            for sl in slugs:
-                for (bs, i) in acc.get((sl, k), []):
-                    if bs == s: act.append((sl, i))
-            wsum[s:s + BL] += 1
+        M = G['mix'][k]; fit = np.zeros_like(M); perlayer = {}
+        lagmap = {}
+        for sl in slugs:
+            for (bs, i) in acc.get((sl, k), []): lagmap.setdefault(sl, {})[bs] = i - bs
+        for g0 in range(0, T, GB):
+            g1 = min(T, g0 + GB); c = (g0 + g1) / 2; act = []
+            for sl, lm in lagmap.items():
+                near = [bs for bs in lm if bs <= c < bs + BL]
+                if not near: continue
+                bs = min(near, key=lambda b: abs(b + BL / 2 - c)); act.append((sl, lm[bs]))
             if not act: continue
-            preds = []
-            for sl, i in act:
-                r = al[sl]['rate']; S = G['song'][sl][k]
-                src = (i + np.arange(BL)) * r; idx = np.clip(np.round(src).astype(int), 0, S.shape[1] - 1)
-                preds.append(S[:, idx])
-            blockfit = np.zeros((M.shape[0], BL))
+            preds = []; lags = []
+            for sl, lag in act:
+                r = al[sl]['rate']; S = G['song'][sl][k]; best = None
+                for d in range(-4, 5):
+                    src = (np.arange(g0, g1) + lag + d) * r; idx = np.clip(np.round(src).astype(int), 0, S.shape[1] - 1)
+                    P = S[:, idx]; sc = float((P * M[:, g0:g1]).sum() / (np.linalg.norm(P) + 1e-9))
+                    if best is None or sc > best[0]: best = (sc, P, lag + d)
+                preds.append(best[1]); lags.append(best[2])
             for bi, (lo, hi) in enumerate(BANDS):
                 fm = (freqs >= lo) & (freqs < hi)
-                A = np.stack([p[fm].ravel() for p in preds], 1); y = M[fm, s:s + BL].ravel()
+                A = np.stack([q[fm].ravel() for q in preds], 1); y = M[fm, g0:g1].ravel()
                 g, _ = nnls(A.astype(np.float64), y.astype(np.float64))
-                for li, (sl, i) in enumerate(act):
-                    perlayer.setdefault((sl, k), []).append((s, i, bi, float(g[li])))
-                    blockfit[fm] += g[li] * preds[li][fm]
-            fitsum[:, s:s + BL] += blockfit
-        fit = fitsum / np.maximum(wsum, 1)
-        fit = np.minimum(fit, M)            # never explain more than is there
+                for li, (sl, _) in enumerate(act):
+                    perlayer.setdefault((sl, k), []).append((g0, lags[li] + g0, bi, float(g[li])))
+                    fit[fm, g0:g1] += g[li] * preds[li][fm]
+        fit = np.minimum(fit, M)
         resid[k] = M - fit
         expl[k] = tot[k] - (resid[k] ** 2).sum(0)
-        for key, v in perlayer.items(): layers[key] = v
-        # per-layer explained energy share (for counting layers at once): reuse blockwise fits
+        layers.update(perlayer)
     # build score
     def ts(f): return round(t0 + f / FPS, 2)
     score = []
     for (sl, k), v in sorted(layers.items()):
         r = al[sl]['rate']; c = next(c for c in cands if c.get('slug') == sl)
-        blocks = sorted({(s, i) for (s, i, bi, g) in v})
+        gsum = collections.defaultdict(float)
+        for (s, i, bi, g) in v: gsum[(s, i)] += g
+        blocks = sorted(b for b, g in gsum.items() if g > 0.02)   # layer audible in this sub-block
         segs = []
         for s, i in blocks:
-            mt = s / FPS; st = i * r / FPS   # song seconds at block start
+            mt = s / FPS; st = i * r / FPS   # song seconds at sub-block start
             a = st - r * mt
-            if segs and abs(segs[-1]['_a'] - a) < 0.35 and s / FPS - segs[-1]['_end'] <= 2.01:
-                segs[-1]['_end'] = (s + BL) / FPS
+            if segs and abs(segs[-1]['_a'] - a) < 0.12 and s / FPS - segs[-1]['_end'] <= 0.6:
+                segs[-1]['_end'] = (s + GB) / FPS
             else:
-                segs.append({'_a': a, '_start': mt, '_end': (s + BL) / FPS})
+                segs.append({'_a': a, '_start': mt, '_end': (s + GB) / FPS})
         seg_out = [{'mix_start': round(t0 + q['_start'], 2), 'mix_end': round(t0 + q['_end'], 2),
                     'song_start': round(q['_a'] + r * q['_start'], 2), 'song_end': round(q['_a'] + r * q['_end'], 2)}
                    for q in segs]
         curves = {}
         for (s, i, bi, g) in v:
-            curves.setdefault(ts(s + BL / 2), [None, None, None])[bi] = round(20 * np.log10(g + 1e-6), 1)
+            curves.setdefault(ts(s), [None, None, None])[bi] = round(20 * np.log10(g + 1e-6), 1)
         zs = [v[0] for v in al[sl]['blocks'].values()] or [0]
         score.append({'song': {'artist': c['artist'], 'title': c['title'], 'source': 'ytsearch1: artist title', 'shazam_key': c.get('key'), 'slug': sl},
                       'stem': k, 'rate': r, 'pitch_shift_st': None, 'segments': seg_out,
-                      'eq_curve_db': {'t': list(curves), 'bands_hz': BANDS, 'low_mid_high': list(curves.values())},
+                      'gain_curve_resolution_s': round(GB / FPS, 3), 'eq_curve_db': {'t': list(curves), 'bands_hz': BANDS, 'low_mid_high': list(curves.values())},
                       'fx': None, 'confidence_max_z': round(max(zs), 1)})
     # coverage
     E = {k: float(tot[k].sum()) for k in STEMS}; X = {k: float(np.maximum(expl[k], 0).sum()) for k in STEMS}
@@ -205,12 +210,22 @@ def main():
         songs = set()
         for (sl, k), v in layers.items():
             for (s, i, bi, g) in v:
-                if s <= q * sec + sec // 2 < s + BL and g > 0.05: songs.add(sl)
+                if s <= q * sec + sec // 2 < s + GB and g > 0.05: songs.add(sl)
         per_sec.append({'t': round(t0 + q, 1), 'explained': round(float(ex_ / (et + 1e-9)), 3), 'songs': sorted(songs)})
+    ev = []
+    for k in STEMS:
+        cur = None
+        for g0 in range(0, T, GB):
+            e = tot[k][g0:g0 + GB].sum(); r_ = (resid[k][:, g0:g0 + GB] ** 2).sum()
+            loud = e > 0.1 * np.median(tot[k]) * GB
+            bad = loud and r_ / (e + 1e-9) > 0.5
+            if bad: cur = [g0, g0 + GB, [r_ / (e + 1e-9)]] if cur is None else [cur[0], g0 + GB, cur[2] + [r_ / (e + 1e-9)]]
+            elif cur: ev.append({'stem': k, 'start': ts(cur[0]), 'end': ts(cur[1]), 'resid_frac': round(float(np.mean(cur[2])), 2)}); cur = None
+        if cur: ev.append({'stem': k, 'start': ts(cur[0]), 'end': ts(cur[1]), 'resid_frac': round(float(np.mean(cur[2])), 2)})
     cov = {'energy_explained_total': round(sum(X.values()) / sum(E.values()), 4),
            'per_stem': {k: round(X[k] / E[k], 4) for k in STEMS},
            'seconds_ge50pct': round(np.mean([p['explained'] >= 0.5 for p in per_sec]), 4)}
-    json.dump({'t0': t0, 'duration': T / FPS, 'coverage': cov, 'layers': score, 'per_second': per_sec,
+    json.dump({'t0': t0, 'duration': T / FPS, 'coverage': cov, 'layers': score, 'per_second': per_sec, 'residual_events': ev,
                'rates': {s: al[s]['rate'] for s in al}}, open(f'{od}/score_iter.json', 'w'), indent=1)
     # residual audio (mix phase) for the next iteration
     for k in STEMS:
