@@ -1,0 +1,99 @@
+{
+ "rows": [
+  {
+   "n": 1,
+   "a": "g01 tamta zise",
+   "b": "g07 argiros san trelos",
+   "planned": true,
+   "technique": "EchoOut",
+   "describe": "echo out 7b + phaser B@1+24",
+   "bars": 7.0,
+   "a_out": 0.9529886592845784,
+   "a_mix_at": 0.8796884031882158,
+   "b_in": 0.03394818254194103,
+   "a_played": 0.9529886592845784,
+   "a_played_s": 189.58468505816577,
+   "tempo_gap_pct": 1.1446409989594342,
+   "key_dist": 5,
+   "bpm": [
+    96.1,
+    97.2
+   ],
+   "overlap_s": 3.6,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": 1.6876844406127915,
+   "peak_db": 1.3471008300781264,
+   "clipped": 0,
+   "true_peak": -6.542540550231934,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.9996576309204102,
+   "t": [
+    174.86947845804988,
+    189.49804988662132
+   ],
+   "snippet": "t01.mp3",
+   "fail": []
+  },
+  {
+   "n": 2,
+   "a": "g07 argiros san trelos",
+   "b": "g03 hatzigiannis kalokairi",
+   "planned": true,
+   "technique": "FilterExit",
+   "describe": "filter exit 2b + phaser A@0+8 + riser pads A@2+4",
+   "bars": 2.0,
+   "a_out": 0.9312107165134265,
+   "a_mix_at": 0.9122594890556736,
+   "b_in": 0.016680006554130787,
+   "a_played": 0.8972625339714855,
+   "a_played_s": 153.36200029632153,
+   "tempo_gap_pct": 7.407407407407418,
+   "key_dist": 4,
+   "bpm": [
+    97.2,
+    104.4
+   ],
+   "overlap_s": 0.0,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": 298.2965217621077,
+   "hard_cut": true,
+   "hole_db": -1.3091589450836096,
+   "peak_db": -5.569975948333738,
+   "clipped": 0,
+   "true_peak": -9.115951538085938,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.0011305809020996094,
+   "t": [
+    373.4697505668934,
+    377.7886621315193
+   ],
+   "snippet": "t02.mp3",
+   "fail": [
+    "hard cut lands B 298 ms off A's beat grid"
+   ]
+  }
+ ],
+ "last": {
+  "title": "g03 hatzigiannis kalokairi",
+  "played": 0.833521778852413
+ },
+ "pass_": {
+  "cut_ms": 30.0,
+  "beat_ms": 20.0,
+  "played": 0.6,
+  "hole_db": 3.0,
+  "peak_db": 3.0,
+  "clash_s": 2.0
+ },
+ "songs_heard": 3
+}

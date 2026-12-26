@@ -1,0 +1,269 @@
+{
+ "rows": [
+  {
+   "n": 1,
+   "a": "h01 house disclosure latch",
+   "b": "h02 house fisher losing it",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 5b + flanger A@0+20 + key move B@0+20",
+   "bars": 5.0,
+   "a_out": 0.9460260585377834,
+   "a_mix_at": 0.9159515293482192,
+   "b_in": 0.010230806888291574,
+   "a_played": 0.9460260585377834,
+   "a_played_s": 243.09430505520723,
+   "tempo_gap_pct": 2.285714285714291,
+   "key_dist": 3,
+   "bpm": [
+    122.5,
+    125.3
+   ],
+   "overlap_s": 0.30000000000000004,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": 182.3362806513942,
+   "hard_cut": true,
+   "hole_db": 7.043790292739871,
+   "peak_db": 0.20423541069030549,
+   "clipped": 0,
+   "true_peak": -8.694400787353516,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.001042485237121582,
+   "t": [
+    235.1717006802721,
+    243.39156462585035
+   ],
+   "snippet": "t01.mp3",
+   "fail": [
+    "hard cut lands B 182 ms off A's beat grid",
+    "loudness hole 7.0 dB"
+   ]
+  },
+  {
+   "n": 2,
+   "a": "h02 house fisher losing it",
+   "b": "h03 house purple disco machine hypnotized",
+   "planned": true,
+   "technique": "EchoOut",
+   "describe": "echo out 6b + filter A@5+8 + Bitcrusher A@6+4",
+   "bars": 6.0,
+   "a_out": 0.9755357145450808,
+   "a_mix_at": 0.9384208708258697,
+   "b_in": 0.07271083484912731,
+   "a_played": 0.9653049076567892,
+   "a_played_s": 240.05755482879047,
+   "tempo_gap_pct": 13.487629688747004,
+   "key_dist": 5,
+   "bpm": [
+    125.3,
+    108.4
+   ],
+   "overlap_s": 3.4000000000000004,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": -0.4607443809509242,
+   "peak_db": 1.2952305316925,
+   "clipped": 0,
+   "true_peak": -9.78133773803711,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 3.606081008911133e-06,
+   "t": [
+    544.8794557823129,
+    557.1860317460317
+   ],
+   "snippet": "t02.mp3",
+   "fail": []
+  },
+  {
+   "n": 3,
+   "a": "h03 house purple disco machine hypnotized",
+   "b": "p02 pop dua levitating",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 8b + reverbup A@5+12",
+   "bars": 8.0,
+   "a_out": 0.956864387319445,
+   "a_mix_at": 0.8828389188179719,
+   "b_in": 0.03186797864309813,
+   "a_played": 0.8841535524703177,
+   "a_played_s": 173.0583220035235,
+   "tempo_gap_pct": 4.889298892988936,
+   "key_dist": 1,
+   "bpm": [
+    108.4,
+    103.1
+   ],
+   "overlap_s": 2.7,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": -1.5575179576873772,
+   "peak_db": 5.136939811706544,
+   "clipped": 0,
+   "true_peak": -11.070350646972656,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.042420655488967896,
+   "t": [
+    708.7891156462586,
+    723.2783673469388
+   ],
+   "snippet": "t03.mp3",
+   "fail": [
+    "loudness bump +5.1 dB"
+   ]
+  },
+  {
+   "n": 4,
+   "a": "p02 pop dua levitating",
+   "b": "r02 hiphop drake gods plan",
+   "planned": true,
+   "technique": "Fade",
+   "describe": "smooth fade 7b + filter A@1+24 + tempo bend A@3+16",
+   "bars": 7.0,
+   "a_out": 0.8948298545012063,
+   "a_mix_at": 0.844619663588898,
+   "b_in": 0.14001807967311633,
+   "a_played": 0.8629618758581082,
+   "a_played_s": 190.5788018961736,
+   "tempo_gap_pct": 25.072744907856446,
+   "key_dist": 2,
+   "bpm": [
+    103.1,
+    154.5
+   ],
+   "overlap_s": 1.9000000000000001,
+   "beat_ms": null,
+   "beat_z": null,
+   "drift_ms": null,
+   "beat_matched": false,
+   "cut_ms": 121.38761175942348,
+   "hard_cut": true,
+   "hole_db": -3.063272142410277,
+   "peak_db": 0.35315699577331827,
+   "clipped": 0,
+   "true_peak": -11.042895317077637,
+   "clash_s": 1.8000000000000005,
+   "double_vocal": false,
+   "judge": 0.9999198317527771,
+   "t": [
+    895.1060317460317,
+    905.9961904761905
+   ],
+   "snippet": "t04.mp3",
+   "fail": [
+    "hard cut lands B 121 ms off A's beat grid"
+   ]
+  },
+  {
+   "n": 5,
+   "a": "r02 hiphop drake gods plan",
+   "b": "p01 pop weeknd blinding",
+   "planned": false,
+   "technique": "none (no Flow mix)",
+   "describe": "",
+   "bars": null,
+   "a_out": 0.9696300424355898,
+   "a_mix_at": 0.0021941554933743008,
+   "b_in": 0.0021484161254485493,
+   "a_played": 0.8296119627624734,
+   "a_played_s": 165.07065760405854,
+   "tempo_gap_pct": 10.679611650485432,
+   "key_dist": 5,
+   "bpm": [
+    154.5,
+    171.0
+   ],
+   "overlap_s": 4.7,
+   "beat_ms": 0.0,
+   "beat_z": 2.841804313704476,
+   "drift_ms": 0.0,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": -0.8004065513610783,
+   "peak_db": -9.905805635452264,
+   "clipped": 0,
+   "true_peak": -20.017778396606445,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 0.006348252296447754,
+   "t": [
+    1080.8192290249433,
+    1081.8192290249433
+   ],
+   "snippet": "t05.mp3",
+   "fail": [
+    "no Flow mix: the song ran out or was cut without a plan"
+   ]
+  },
+  {
+   "n": 6,
+   "a": "p01 pop weeknd blinding",
+   "b": "r01 hiphop kendrick humble",
+   "planned": false,
+   "technique": "none (no Flow mix)",
+   "describe": "",
+   "bars": null,
+   "a_out": 0.9999202051440316,
+   "a_mix_at": 0.0,
+   "b_in": 0.0,
+   "a_played": 0.9977717890185831,
+   "a_played_s": 202.75664399983495,
+   "tempo_gap_pct": 12.163742690058488,
+   "key_dist": 4,
+   "bpm": [
+    171.0,
+    150.2
+   ],
+   "overlap_s": 4.9,
+   "beat_ms": 0.0,
+   "beat_z": 6.608929325383145,
+   "drift_ms": 0.0,
+   "beat_matched": false,
+   "cut_ms": null,
+   "hard_cut": false,
+   "hole_db": 36.05911793708802,
+   "peak_db": -10.044017076492317,
+   "clipped": 0,
+   "true_peak": -14.108118057250977,
+   "clash_s": 0.0,
+   "double_vocal": false,
+   "judge": 1.0,
+   "t": [
+    1283.5990929705215,
+    1284.5990929705215
+   ],
+   "snippet": "t06.mp3",
+   "fail": [
+    "no Flow mix: the song ran out or was cut without a plan",
+    "loudness hole 36.1 dB"
+   ]
+  }
+ ],
+ "last": {
+  "title": "r01 hiphop kendrick humble",
+  "played": 0.9052036068537067
+ },
+ "pass_": {
+  "cut_ms": 30.0,
+  "beat_ms": 20.0,
+  "played": 0.6,
+  "hole_db": 3.0,
+  "peak_db": 3.0,
+  "clash_s": 2.0
+ },
+ "songs_heard": 7
+}

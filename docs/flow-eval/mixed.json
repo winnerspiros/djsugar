@@ -6,40 +6,40 @@
    "b": "r01 hiphop kendrick humble",
    "planned": true,
    "technique": "Fade",
-   "describe": "smooth fade 4b",
-   "bars": 4.0,
-   "a_out": 0.9484009490710777,
-   "a_mix_at": 0.919846304131011,
-   "b_in": 0.014401446777120798,
-   "a_played": 0.9484009490710777,
-   "a_played_s": 243.7045655850976,
+   "describe": "smooth fade 6b + reverbdown A@5+8",
+   "bars": 6.0,
+   "a_out": 0.9572473291507841,
+   "a_mix_at": 0.9159515293482192,
+   "b_in": 0.0196592103719496,
+   "a_played": 0.9572473291507841,
+   "a_played_s": 245.97776366280635,
    "tempo_gap_pct": 22.612244897959165,
    "key_dist": 4,
    "bpm": [
     122.5,
     150.2
    ],
-   "overlap_s": 4.0,
+   "overlap_s": 2.7,
    "beat_ms": null,
-   "beat_z": 0.0,
+   "beat_z": null,
    "drift_ms": null,
    "beat_matched": false,
    "cut_ms": null,
    "hard_cut": false,
-   "hole_db": 4.3709208965301585,
-   "peak_db": 2.6505025386810352,
+   "hole_db": 8.505161809921265,
+   "peak_db": -0.051526403427129,
    "clipped": 0,
-   "true_peak": -6.0203351974487305,
-   "clash_s": 0.7,
+   "true_peak": -7.931870460510254,
+   "clash_s": 0.4,
    "double_vocal": false,
    "judge": 0.0,
    "t": [
-    236.1469387755102,
-    243.48444444444445
+    235.1717006802721,
+    245.78321995464853
    ],
    "snippet": "t01.mp3",
    "fail": [
-    "loudness hole 4.4 dB"
+    "loudness hole 8.5 dB"
    ]
   },
   {
@@ -48,41 +48,40 @@
    "b": "p01 pop weeknd blinding",
    "planned": true,
    "technique": "Fade",
-   "describe": "smooth fade 4b",
+   "describe": "smooth fade 4b + riser pads A@0+2 + Drive A@3+4",
    "bars": 4.0,
-   "a_out": 0.92186608057523,
-   "a_mix_at": 0.9079232988412299,
-   "b_in": 0.006049303357352178,
-   "a_played": 0.9074646337981093,
-   "a_played_s": 160.19446712719537,
+   "a_out": 0.9218624171008919,
+   "a_mix_at": 0.9079196353668918,
+   "b_in": 0.007646237425943283,
+   "a_played": 0.9022032067289423,
+   "a_played_s": 159.2656689412582,
    "tempo_gap_pct": 13.848202396804265,
    "key_dist": 4,
    "bpm": [
     150.2,
     171.0
    ],
-   "overlap_s": 0.8,
+   "overlap_s": 0.7000000000000001,
    "beat_ms": null,
    "beat_z": null,
    "drift_ms": null,
    "beat_matched": false,
-   "cut_ms": 98.95367109468111,
+   "cut_ms": 50.284066466170344,
    "hard_cut": true,
-   "hole_db": 6.984893751144401,
-   "peak_db": 1.655699825286856,
+   "hole_db": -0.7802331924438555,
+   "peak_db": 1.667462396621712,
    "clipped": 0,
-   "true_peak": -7.9160284996032715,
+   "true_peak": -7.928897857666016,
    "clash_s": 0.0,
    "double_vocal": false,
-   "judge": 0.0009092986583709717,
+   "judge": 0.05932691693305969,
    "t": [
-    395.13396825396825,
-    397.595283446712
+    394.019410430839,
+    396.48072562358277
    ],
    "snippet": "t02.mp3",
    "fail": [
-    "hard cut lands B 99 ms off A's beat grid",
-    "loudness hole 7.0 dB"
+    "hard cut lands B 50 ms off A's beat grid"
    ]
   },
   {
@@ -93,39 +92,37 @@
    "technique": "Fade",
    "describe": "smooth fade 8b",
    "bars": 8.0,
-   "a_out": 0.969084190880189,
-   "a_mix_at": 0.9149220484161418,
-   "b_in": 0.012668505875135476,
-   "a_played": 0.9630348875228368,
-   "a_played_s": 195.69777778639144,
+   "a_out": 0.9637108914249944,
+   "a_mix_at": 0.9149192567580152,
+   "b_in": 0.016680324320669748,
+   "a_played": 0.9560646539990512,
+   "a_played_s": 194.28136055277932,
    "tempo_gap_pct": 26.72514619883041,
    "key_dist": 1,
    "bpm": [
     171.0,
     125.3
    ],
-   "overlap_s": 3.7,
+   "overlap_s": 2.0,
    "beat_ms": null,
    "beat_z": null,
    "drift_ms": null,
    "beat_matched": false,
    "cut_ms": null,
    "hard_cut": false,
-   "hole_db": 5.264500761032107,
-   "peak_db": -3.0661252021789593,
+   "hole_db": 0.07309718132020038,
+   "peak_db": -4.244890165328982,
    "clipped": 0,
-   "true_peak": -9.650317192077637,
+   "true_peak": -9.25062370300293,
    "clash_s": 0.0,
    "double_vocal": false,
-   "judge": 1.1920928955078125e-07,
+   "judge": 0.1352948248386383,
    "t": [
-    580.5917460317461,
-    591.5980045351474
+    579.4771882086168,
+    589.3921088435375
    ],
    "snippet": "t03.mp3",
-   "fail": [
-    "loudness hole 5.3 dB"
-   ]
+   "fail": []
   },
   {
    "n": 4,
@@ -133,40 +130,41 @@
    "b": "r02 hiphop drake gods plan",
    "planned": true,
    "technique": "Fade",
-   "describe": "smooth fade 2b",
-   "bars": 2.0,
-   "a_out": 0.9764406237846542,
-   "a_mix_at": 0.9692510817308699,
-   "b_in": 0.0046395055322624905,
-   "a_played": 0.9637721179095188,
-   "a_played_s": 239.67637189283133,
+   "describe": "smooth fade 5b",
+   "bars": 5.0,
+   "a_out": 0.9572031439006329,
+   "a_mix_at": 0.9327400267825616,
+   "b_in": 0.012302653058646444,
+   "a_played": 0.9405228195799631,
+   "a_played_s": 233.8946031851324,
    "tempo_gap_pct": 23.30407023144454,
    "key_dist": 4,
    "bpm": [
     125.3,
     154.5
    ],
-   "overlap_s": 0.0,
+   "overlap_s": 0.5,
    "beat_ms": null,
    "beat_z": null,
    "drift_ms": null,
    "beat_matched": false,
-   "cut_ms": 106.3534710867467,
+   "cut_ms": 209.2901427785129,
    "hard_cut": true,
-   "hole_db": 2.1843276023864817,
-   "peak_db": -0.12723946571349387,
+   "hole_db": 3.9803076267242474,
+   "peak_db": 0.3655919075012193,
    "clipped": 0,
-   "true_peak": -8.667035102844238,
+   "true_peak": -8.89910888671875,
    "clash_s": 0.0,
    "double_vocal": false,
-   "judge": 0.9980201721191406,
+   "judge": 0.9999401569366455,
    "t": [
-    821.40589569161,
-    823.1938321995465
+    811.2123356009071,
+    817.2959637188209
    ],
    "snippet": "t04.mp3",
    "fail": [
-    "hard cut lands B 106 ms off A's beat grid"
+    "hard cut lands B 209 ms off A's beat grid",
+    "loudness hole 4.0 dB"
    ]
   },
   {
@@ -175,39 +173,42 @@
    "b": "p02 pop dua levitating",
    "planned": true,
    "technique": "Fade",
-   "describe": "smooth fade 4b + bridgeloop pads A@2+8 + Spiral A@1+12 + Hall A@1+12 + tempo bend A@2+8",
+   "describe": "smooth fade 4b + lpfecho A@2+8 + Reverb A@1+12",
    "bars": 4.0,
-   "a_out": 0.910012105065986,
-   "a_mix_at": 0.8745125636857483,
-   "b_in": 0.013848477937531202,
-   "a_played": 0.9053725995337234,
-   "a_played_s": 180.14500403789006,
+   "a_out": 0.9103001285743557,
+   "a_mix_at": 0.874590287442647,
+   "b_in": 0.055193046122580365,
+   "a_played": 0.8979974755157093,
+   "a_played_s": 178.67755102827905,
    "tempo_gap_pct": 33.26860841423949,
    "key_dist": 2,
    "bpm": [
     154.5,
     103.1
    ],
-   "overlap_s": 3.1,
+   "overlap_s": 1.7000000000000002,
    "beat_ms": null,
    "beat_z": null,
    "drift_ms": null,
    "beat_matched": false,
-   "cut_ms": null,
-   "hard_cut": false,
-   "hole_db": -1.232699060440062,
-   "peak_db": 1.1481363296508782,
+   "cut_ms": 192.35553018740399,
+   "hard_cut": true,
+   "hole_db": -1.1323445796966602,
+   "peak_db": 8.137525844573968,
    "clipped": 0,
-   "true_peak": -8.351445198059082,
+   "true_peak": -6.0203351974487305,
    "clash_s": 0.0,
    "double_vocal": false,
-   "judge": 0.00788569450378418,
+   "judge": 0.0018163621425628662,
    "t": [
-    994.69641723356,
-    1002.196462585034
+    984.8743764172335,
+    991.9796825396826
    ],
    "snippet": "t05.mp3",
-   "fail": []
+   "fail": [
+    "hard cut lands B 192 ms off A's beat grid",
+    "loudness bump +8.1 dB"
+   ]
   },
   {
    "n": 6,
@@ -215,46 +216,47 @@
    "b": "h03 house purple disco machine hypnotized",
    "planned": true,
    "technique": "EchoOut",
-   "describe": "echo out 8b + Shimmer A@4+16 + bassline pads A@0+16",
-   "bars": 8.0,
-   "a_out": 0.911236991543707,
-   "a_mix_at": 0.8700542552411188,
-   "b_in": 0.03595120175738552,
-   "a_played": 0.8973885136061758,
-   "a_played_s": 206.49786521438273,
+   "describe": "echo out 1b + Bitcrusher A@0+4 + riser pads A@0+4",
+   "bars": 1.0,
+   "a_out": 0.9094760267425375,
+   "a_mix_at": 0.9289273930704995,
+   "b_in": 0.010045181258327021,
+   "a_played": 0.8542829806199571,
+   "a_played_s": 188.66213152805966,
    "tempo_gap_pct": 5.140640155189158,
    "key_dist": 1,
    "bpm": [
     103.1,
     108.4
    ],
-   "overlap_s": 2.7,
+   "overlap_s": 0.0,
    "beat_ms": null,
    "beat_z": null,
    "drift_ms": null,
    "beat_matched": false,
-   "cut_ms": null,
-   "hard_cut": false,
-   "hole_db": 32.6157787322998,
-   "peak_db": -5.418723678588865,
+   "cut_ms": 182.29331494677646,
+   "hard_cut": true,
+   "hole_db": 64.42031741142273,
+   "peak_db": -64.86677169799805,
    "clipped": 0,
-   "true_peak": -11.559879302978516,
-   "clash_s": 0.1,
+   "true_peak": -21.268402099609375,
+   "clash_s": 0.0,
    "double_vocal": false,
-   "judge": 0.9999218583106995,
+   "judge": 0.9999994039535522,
    "t": [
-    1194.4344671201814,
-    1209.7828571428572
+    1180.4792743764172,
+    1181.4792743764172
    ],
    "snippet": "t06.mp3",
    "fail": [
-    "loudness hole 32.6 dB"
+    "hard cut lands B 182 ms off A's beat grid",
+    "loudness hole 64.4 dB"
    ]
   }
  ],
  "last": {
   "title": "h03 house purple disco machine hypnotized",
-  "played": 0.938264061868315
+  "played": 0.9646887670495568
  },
  "pass_": {
   "cut_ms": 30.0,
