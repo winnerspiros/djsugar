@@ -4117,6 +4117,8 @@ impl State {
         let mut skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
         // Nor what the decks hold: the song playing was picked again for its own deck.
         skip.extend(self.decks.iter().filter_map(|d| d.loaded.as_ref()).map(|l| entry_key(&l.entry)));
+        // Nor the bundled samples: a kick or an airhorn is no song for a set, and the pool once picked nothing else.
+        skip.extend(self.entries.iter().filter(|e| matches!(e.source, Source::Sample(_))).map(entry_key));
         crate::flow::audience::refresh_soon(|| self.hub.chart_sources());
         let on = self
             .hub
@@ -5196,7 +5198,8 @@ impl State {
     }
 
     fn own_eq(&self, d: usize) -> [f32; 3] {
-        [0, 1, 2].map(|i| knob_gain(self.decks[d].knobs[i]))
+        // The knobs run high to low, the engine's bands low to high: read straight, a glide home swapped them.
+        [0, 1, 2].map(|b| knob_gain(self.decks[d].knobs[2 - b]))
     }
 
     /// One of the deck's beats in the output's frames, for the echo.
@@ -5401,7 +5404,9 @@ impl State {
                 let trim = f64::from(fx::headroom(&m));
                 if trim > 0.0 {
                     let deck = djsugar_engine::deck_group(d);
-                    let own = self.ctl(&deck, "pregain");
+                    // The gain the deck is meant to have, not the control's now: read mid-glide or under an earlier
+                    // trim, the lane handed that back for good and the set sank 8 to 10 dB over an hour.
+                    let own = f64::from(knob_gain(self.decks[d].gain) * self.decks[d].auto_gain_to);
                     let low = own * (1.0 - trim);
                     let end = start + m.beats + fx::FALL;
                     let pts = [(start, own, Shape::Hold), (start + 1.0, low, Shape::SCurve), (end, low, Shape::Hold)];
@@ -5603,8 +5608,9 @@ impl State {
         let u = run.undo;
         for (d, side) in [(run.from, 0), (run.to, 1)] {
             let deck = djsugar_engine::deck_group(d);
-            if let Some(own) = u.gain[side] {
-                stop(&deck, "pregain", own);
+            if u.gain[side].is_some() {
+                // Handed back as the deck's own now, its song's auto gain with the listener's knob.
+                stop(&deck, "pregain", f64::from(knob_gain(self.decks[d].gain) * self.decks[d].auto_gain_to));
             }
             if let Some(keylock) = u.looped[side] {
                 for item in ["loop_length", "beatlooproll_activate", "brake"] {
@@ -6703,6 +6709,8 @@ impl State {
 
     /// How long a playing song may get no further before the player lets it out of whatever loop holds it.
     const STUCK_SECS: f64 = 30.0;
+    /// As long with no mix under way, where only a remix's few bars loop.
+    const STUCK_ALONE_SECS: f64 = 12.0;
 
     /// A song left looping by a mix's roll or loop played its last bars for 50 minutes while the queue
     /// waited: one that gets no further for [`Self::STUCK_SECS`], with no loop of the listener's, is let go.
@@ -6716,20 +6724,38 @@ impl State {
                 self.flow_progress[d] = (load, at.max(if seen == load { far } else { 0.0 }), crate::clock::now());
                 continue;
             }
-            if self.decks[d].loop_range.is_some() || crate::clock::elapsed(since).as_secs_f64() < Self::STUCK_SECS {
+            // The listener's own loop is theirs to hold: one set from a pad, or with a hand on the decks since the
+            // song stood still. A loop the engine shows with neither is Flow's, from a remix's or a mix's lane.
+            let theirs = self.decks[d].loop_range.is_some()
+                && (self.decks[d].looping.is_some() || self.flow_touch.is_some_and(|t| t > since));
+            // Out of a mix no loop of Flow's lasts long: a remix's held the Greek set on a glitch for ten minutes.
+            let most = if self.flow.is_some() { Self::STUCK_SECS } else { Self::STUCK_ALONE_SECS };
+            if theirs || crate::clock::elapsed(since).as_secs_f64() < most {
                 continue;
             }
             crate::log::note(&format!(
-                "flow: deck {d} got no further than {far:.0} s for {:.0} s: its loop let go",
-                Self::STUCK_SECS
+                "flow: deck {d} got no further than {far:.0} s for {most:.0} s: its loop let go"
             ));
+            // A remix holding the deck in its loop never reached its last bar: it is called off with it.
+            if self.flow_remix.is_some_and(|r| r.from == d) {
+                crate::log::note("flow: remix called off, its loop held the song");
+                if let Some(run) = self.flow_remix.take() {
+                    self.flow_fx_off(&run);
+                    self.flow_restore(&run, true);
+                }
+            }
             self.send(Command::Loop(d, None));
             self.send(Command::LoopRoll(d, None));
+            self.decks[d].loop_range = None;
             let deck = djsugar_engine::deck_group(d);
-            for n in 0..=4 {
-                clear_lane(Some((&deck, &roll_pad(2f64.powi(-n)))));
+            // Every lane that can hold a loop or roll on the deck: the pads by size, and a loop move's own.
+            let holds = (0..=4)
+                .map(|n| roll_pad(2f64.powi(-n)))
+                .chain(["beatlooproll_activate", "loop_length"].map(String::from));
+            for item in holds {
+                clear_lane(Some((&deck, &item)));
                 if let Some(c) = &self.control {
-                    c.put(&deck, &roll_pad(2f64.powi(-n)), 0.0);
+                    c.put(&deck, &item, 0.0);
                 }
             }
             self.flow_progress[d] = (load, at, crate::clock::now());
@@ -8900,7 +8926,9 @@ impl State {
     /// Sets deck `d`'s auto gain for its song: at once, or `glide` toward it when the song plays on and its level
     /// was only now known in full, so the change is not heard as a jump.
     fn set_auto_gain(&mut self, d: usize, glide: bool) {
-        let player = self.player_mix();
+        // Flow mixing in the player brings every song to one loudness as the player does: left to their own
+        // levels, the next song came in 5 to 14 dB louder or quieter than the one going out.
+        let player = self.player_mix() || self.flow_on();
         let on = self.settings.on(crate::settings::Opt::AutoGain) || player;
         let level = self.decks[d].loaded.as_ref().and_then(|l| l.level).filter(|_| on);
         let g = auto_gain(level, if player { PLAYER_LUFS } else { self.settings.gain_target() }, player);
@@ -9501,20 +9529,23 @@ impl State {
             self.crossfader = if self.settings.on(crate::settings::Opt::ReverseFader) { -x } else { x };
         }
         let range = self.settings.rate_range();
+        // In Flow the EQs, filters and gains move by Flow's lanes, not by a hand: taken as the deck's own, each
+        // mix's cut was what the next glide went home to, and a set sank 8 to 10 dB within the hour.
+        let flowing = self.flow_on();
         for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
             let ui = &mut self.decks[d];
             if moved(n.volume, w.volume) {
                 ui.volume = n.volume.max(0.0).sqrt() as f32;
             }
-            if moved(n.pregain, w.pregain) {
+            if moved(n.pregain, w.pregain) && !flowing {
                 ui.gain = knob(n.pregain / f64::from(ui.auto_gain.max(1e-3)));
             }
             for b in 0..3 {
-                if moved(n.eq[b], w.eq[b]) {
+                if moved(n.eq[b], w.eq[b]) && !flowing {
                     ui.knobs[2 - b] = knob(n.eq[b]);
                 }
             }
-            if moved(n.filter, w.filter) {
+            if moved(n.filter, w.filter) && !flowing {
                 ui.knobs[3] = n.filter.clamp(0.0, 1.0) as f32;
             }
             if n.kills != w.kills {
@@ -16279,6 +16310,29 @@ pub(crate) mod tests {
         }
     }
 
+    /// Flow mixing in the player left each song at its own level, Auto gain off: the next came in 5 to 14 dB
+    /// louder or quieter. Flow brings every song to the player's loudness whatever the setting.
+    #[test]
+    fn flow_brings_every_song_to_one_loudness() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.entries.push(library::file("/m/loud.mp3".into(), "loud", "a", "m"));
+        let i = s.entries.len() - 1;
+        let db = |g: f32| 20.0 * g.log10();
+        let given = |s: &mut State, lufs: f32| {
+            let mut l = song_of(s, i, 1);
+            l.level = Some(djsugar_engine::loudness::Loudness { lufs, peak: 0.5 });
+            s.decks[0].loaded = Some(l);
+            s.set_auto_gain(0, false);
+            db(s.decks[0].auto_gain)
+        };
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        assert!(!s.settings.on(crate::settings::Opt::AutoGain) && s.flow_on());
+        assert!((given(&mut s, -7.0) - (PLAYER_LUFS + 7.0)).abs() < 0.01, "a loud song is taken down");
+        assert!((given(&mut s, -14.0) - (PLAYER_LUFS + 14.0)).abs() < 0.01, "a quiet one is brought up");
+    }
+
     #[test]
     fn the_measures_of_a_library_come_in_one_tick_and_sort_the_list() {
         use super::*;
@@ -17344,6 +17398,29 @@ pub(crate) mod tests {
         assert!(d.kills[0] && d.key_lock);
         assert_eq!(d.loop_range, Some((100.0, 200.0)));
         assert!((s.crossfader + 0.5).abs() < 1e-6 || (s.crossfader - 0.5).abs() < 1e-6);
+    }
+
+    /// A set sank 8 to 10 dB within the hour: each mix's EQ cut, read back from the engine, became the deck's own,
+    /// and the glide home went to it with low and high swapped. In Flow the knobs keep the listener's settings.
+    #[test]
+    fn flows_cuts_are_not_taken_for_the_decks_own() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.decks[1].knobs[..3].copy_from_slice(&[0.5, 0.5, 0.25]);
+        // The low knob (last) down: the engine's low band (first) is the one cut.
+        let own = s.own_eq(1);
+        assert!(own[0] < 0.5 && (own[2] - 1.0).abs() < 1e-6, "{own:?}");
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        s.view = View::Lib;
+        assert!(s.flow_on());
+        let mut m = crate::bridge::Mixer::default();
+        s.follow_mixer(m);
+        let knobs = s.decks[1].knobs;
+        m.decks[1].eq = [0.0, 1.0, 0.1];
+        m.decks[1].filter = 0.2;
+        m.decks[1].pregain = 0.3;
+        s.follow_mixer(m);
+        assert_eq!(s.decks[1].knobs, knobs);
+        assert_eq!(s.own_eq(1), own);
     }
 
     use super::quit_asks;
@@ -18977,12 +19054,19 @@ pub(crate) mod tests {
         crate::clock::pass(std::time::Duration::from_secs(25));
         s.flow_unstick();
         assert_ne!(s.flow_progress[0].2, first, "let go after {} s", State::STUCK_SECS);
-        // A loop the listener set holds.
+        // A loop the listener set, a hand on the decks, holds.
         s.decks[0].loop_range = Some((140.0 * rate, 150.0 * rate));
         let held = s.flow_progress[0].2;
+        crate::clock::pass(std::time::Duration::from_secs(1));
+        s.flow_touch = Some(crate::clock::now());
         crate::clock::pass(std::time::Duration::from_secs(60));
         s.flow_unstick();
         assert_eq!(s.flow_progress[0].2, held);
+        // One only the engine shows, a remix's lane's, is let go once the song stood still a while.
+        s.flow_touch = None;
+        s.flow_unstick();
+        assert_ne!(s.flow_progress[0].2, held, "Flow's loop let go");
+        assert_eq!(s.decks[0].loop_range, None);
     }
 
     /// Puts library track `i` on deck `d` as a fresh load, `bpm` on its grid or none.

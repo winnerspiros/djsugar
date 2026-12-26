@@ -83,6 +83,9 @@ fn song(s: &State, d: usize) -> Option<serde_json::Value> {
         "sung": st.map(|t| t.vocals.sung.clone()),
         "sections": st.map(|t| t.sections.iter().map(|x| json!([x.from, x.to, format!("{:?}", x.label), x.vocal])).collect::<Vec<_>>()),
         "skips": &l.skips,
+        "lufs": l.level.map(|v| v.lufs),
+        "peak": l.level.map(|v| v.peak),
+        "auto_gain_db": (200.0 * s.decks[d].auto_gain.max(1e-6).log10()).round() / 10.0,
     }))
 }
 
@@ -110,6 +113,11 @@ fn plan(p: &crate::flow::Plan) -> serde_json::Value {
 fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
     djsugar_engine::offline::enable();
     std::fs::create_dir_all(out)?;
+    // The app's log, kept beside the set: why a plan was refused or dropped is told there.
+    let log = out.join("djsugar.log");
+    let _ = std::fs::remove_file(&log);
+    crate::log::keep_at(log);
+    crate::log::set(true);
     // The beats and stems models, as the phone has them.
     crate::models::install();
     crate::models::desktop();
@@ -258,6 +266,8 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
                 "rate": mixer.map(|m| m.decks.map(|x| x.rate)),
                 "vol": mixer.map(|m| m.decks.map(|x| x.volume)),
                 "xf": mixer.map(|m| m.crossfader),
+                "pregain": (0..DECKS).map(|d| s.ctl(&djsugar_engine::deck_group(d), "pregain")).collect::<Vec<_>>(),
+                "eq": (0..DECKS).map(|d| [0, 1, 2].map(|k| { let (g, i) = crate::flow::home::target(d, crate::flow::home::Which::Eq(k)); s.ctl(&g, &i) })).collect::<Vec<_>>(),
                 "flow": running,
                 "looping": (0..DECKS).map(|d| s.decks[d].loop_range.is_some()).collect::<Vec<_>>(),
                 "auto": s.auto.map(|a| a.fade.map(|f| [f.0 as f64, f.1, f.2])),

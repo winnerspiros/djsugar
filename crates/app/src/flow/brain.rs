@@ -760,8 +760,10 @@ pub fn hole(a: &Aura, b: &Aura, p: &Plan) -> bool {
         let stopped = stop.is_some_and(|at| x >= at);
         let ea = level(a, p.out_at + x * a.bar).unwrap_or(a0) * if stopped { 0.0 } else { 1.0 };
         let eb = level(b, p.in_at + x * b.bar).unwrap_or(b1);
-        let ga = gain(m.eq[0], m.stems[0]) * (1.0 - 0.5 * m.filter.abs()) * (1.0 - m.fade);
-        let gb = gain(m.eq[1], m.stems[1]) * m.fade;
+        // As the mixer plays the fade: its crossfader curve, then the EQ (which holds the equal-power trim).
+        let [xa, xb] = super::crossfader(m.fade);
+        let ga = gain(m.eq[0], m.stems[0]) * (1.0 - 0.5 * m.filter.abs()) * xa;
+        let gb = gain(m.eq[1], m.stems[1]) * xb;
         let heard = ((ea * ga).powi(2) + (eb * gb).powi(2)).sqrt();
         low = if heard < limit { low + step } else { 0.0 };
         if low > beat + 1e-9 {

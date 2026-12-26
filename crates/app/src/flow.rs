@@ -46,6 +46,10 @@ pub const TEMPO_CAP: f64 = 0.08;
 pub const EASE_BARS: f64 = 16.0;
 /// Bars over which a step on the mixer (a bass swap, a stem in) is ramped.
 const STEP: f64 = 0.25;
+/// The shortest echo out, in A's bars: the echo needs two to build and B two to come up under its tail.
+pub const ECHO_LEAST: f64 = 4.0;
+/// The latest a fade crosses, as a share of its window, when it waits out B's quiet intro.
+const FADE_MID_MOST: f64 = 0.75;
 
 /// How a song starts or ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +306,15 @@ impl Aura {
         match self.bars.iter().position(|b| b.energy >= AUDIBLE) {
             Some(i) if self.bar > 0.0 => (self.first + i as f64 * self.bar).clamp(0.0, self.length),
             _ => 0.0,
+        }
+    }
+
+    /// Where the song is first heard at its own level, in seconds: the start of its first bar at [`HEARD`]. Under
+    /// it a quiet intro, which a blend must not lean on alone while the first song goes.
+    pub fn loud_start(&self) -> f64 {
+        match self.bars.iter().position(|b| b.energy >= HEARD) {
+            Some(i) if self.bar > 0.0 => (self.first + i as f64 * self.bar).clamp(0.0, self.length),
+            _ => self.heard_start(),
         }
     }
 
@@ -744,7 +757,11 @@ fn tempo_and_key(a: &Aura, b: &Aura, p: &mut Plan, bend: bool, shift: bool) {
 /// What follows from a plan's window: its swap, looped bar, trigger and whether two voices may meet.
 fn fit(a: &Aura, b: &Aura, p: &mut Plan) {
     let end = a.heard_end();
-    if p.kind.blend() && p.out_at + p.bars * a.bar > end + 1e-6 {
+    if p.kind == Kind::EchoOut {
+        // An echo out of a bar left nothing to ring: A was gone before B was heard, a 64 dB hole.
+        p.bars = p.bars.max(ECHO_LEAST);
+    }
+    if (p.kind.blend() || p.kind == Kind::EchoOut) && p.out_at + p.bars * a.bar > end + 1e-6 {
         // A blend past where A is heard starts earlier, on A's bar, rather than shrinking into a cut.
         let at = end - p.bars * a.bar;
         let at = if a.grid && a.bar > 0.0 { a.first + ((at - a.first) / a.bar).floor() * a.bar } else { at };
@@ -753,10 +770,26 @@ fn fit(a: &Aura, b: &Aura, p: &mut Plan) {
     if !p.kind.cut() {
         // B comes in where it sounds, not over a silent or fading-in start.
         p.in_at = p.in_at.max(b.heard_start().min(b.length * timing::IN_MOST));
+        // And it is heard at its own level by the middle of the window, where A is down: a quiet intro under
+        // A's fade-out was a hole of 7 to 15 dB.
+        let half = (p.bars.min(((end - p.out_at) / a.bar.max(1e-3)).floor()).max(1.0) * 0.5).floor() * b.bar;
+        let loud = b.loud_start() - half;
+        if loud > p.in_at {
+            // Four bars at a time from where it was cued, so the window still starts on its phrase.
+            let k = ((loud - p.in_at) / b.bar.max(1e-3) / 4.0).ceil() * 4.0;
+            p.in_at = (p.in_at + k * b.bar).min(b.length * timing::IN_MOST).max(p.in_at);
+        }
     }
     let (kind, out_at, in_at) = (p.kind, p.out_at, p.in_at);
     let bars = p.bars.min(((end - out_at) / a.bar.max(1e-3)).floor()).max(1.0);
     p.bars = bars;
+    if kind == Kind::Fade {
+        // A holds until B is heard at its own level: the fade crosses after B's quiet intro, not over it.
+        let quiet = (b.loud_start() - in_at) / b.bar.max(1e-3);
+        if quiet > 0.0 {
+            p.curve.fade_mid = p.curve.fade_mid.max((quiet / bars + 0.125).min(FADE_MID_MOST) as f32);
+        }
+    }
     let looped = (kind == Kind::LoopBridge).then_some({
         let clean = out_at - a.bar;
         (clean, clean + a.bar)
@@ -768,7 +801,9 @@ fn fit(a: &Aura, b: &Aura, p: &mut Plan) {
     let double_vocal = a_v > 0.5 && b_v > 0.5 && a_n <= 2 && b_n <= 2 && (compatible || shift != 0);
     let swap = match kind {
         k if k.cut() => bars,
-        Kind::FilterExit | Kind::EchoOut | Kind::Fade => (bars * 0.5).round(),
+        Kind::FilterExit | Kind::EchoOut => (bars * 0.5).round(),
+        // The basses swap where the fade crosses.
+        Kind::Fade => (bars * f64::from(p.curve.fade_mid).clamp(0.5, FADE_MID_MOST)).round(),
         _ => (bars * 0.5 / 4.0).round() * 4.0,
     }
     .min(bars);
@@ -927,6 +962,19 @@ fn ramp(x: f64, from: f64, to: f64) -> f32 {
     (t * t * (3.0 - 2.0 * t)) as f32
 }
 
+/// Each deck's level at the mixer's smooth (constant power) crossfader, `fade` across (0 first, 1 next): a
+/// quarter sine scaled by √2 and held at full, as the engine plays it.
+pub fn crossfader(fade: f32) -> [f32; 2] {
+    let a = fade.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
+    [a.cos(), a.sin()].map(|g| (g * std::f32::consts::SQRT_2).min(1.0))
+}
+
+/// The level both decks are taken down by at `fade` so the two together sum to one song's power.
+pub fn trim(fade: f32) -> f32 {
+    let [a, b] = crossfader(fade);
+    1.0 / (a * a + b * b).sqrt().max(1.0)
+}
+
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -1030,8 +1078,12 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[0][0] = 1.0 - swap;
         }
         Kind::Fade => {
-            // Equal power, so the middle does not dip; the first's highs soften on the way out.
-            let t = f64::from(ramp(bar, 0.0, n));
+            // Equal power, so the middle does not dip; the first's highs soften on the way out. It crosses at
+            // the curve's middle, later than half way when B starts quiet.
+            let mid = f64::from(c.fade_mid).clamp(0.5, FADE_MID_MOST);
+            let x = (bar / n.max(1e-3)).clamp(0.0, 1.0);
+            let u = if x < mid { 0.5 * x / mid } else { 0.5 + 0.5 * (x - mid) / (1.0 - mid) };
+            let t = f64::from(ramp(u, 0.0, 1.0));
             m.fade = (t * std::f64::consts::FRAC_PI_2).sin().powi(2) as f32;
             m.eq[0][2] = mix(1.0, 0.6, t as f32);
             // One bass at a time, swapped at the middle: two full basslines summed were a 3.5 dB bump.
@@ -1039,13 +1091,24 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[0][0] = 1.0 - swap;
         }
         Kind::EchoOut => {
-            m.echo = (ramp(bar, 0.0, 2.0) * 0.75 * ex).min(1.0);
-            m.fade = ramp(bar, 2.0, n);
-            m.eq[0][0] = 1.0 - ramp(bar, 1.0, 2.0);
+            // The echo builds over the first half (two bars at most), then B comes up under its tail, so B is
+            // heard before the echo rings out, however short the window.
+            let e = (n * 0.5).min(2.0);
+            m.echo = (ramp(bar, 0.0, e) * 0.75 * ex).min(1.0);
+            m.fade = ramp(bar, e, n);
+            m.eq[0][0] = 1.0 - ramp(bar, e * 0.5, e);
         }
     }
     if !p.double_vocal && !p.stems && p.kind != Kind::VocalHandoff && bar < p.swap {
         m.eq[1][1] = m.eq[1][1].min(0.5);
+    }
+    // The mixer's smooth crossfader holds both songs at full in its middle, two songs' power summed: the EQ
+    // takes that back so the sum stays at one song's level (equal power) all the way across.
+    let level = trim(m.fade);
+    for side in &mut m.eq {
+        for band in side.iter_mut() {
+            *band *= level;
+        }
     }
     // Past the window the next song's tempo and key come home.
     let home = ramp(bar, n, n + EASE_BARS);
@@ -1426,5 +1489,71 @@ mod tests {
             was = now;
         }
         assert_eq!(was, [[1.0, 1.0, 1.0, 0.0], [1.0; 4]]);
+    }
+
+    /// Two songs summed at the crossfader's middle were 3 dB over one: the trim holds the sum at one song's
+    /// power all the way across, and leaves either end alone.
+    #[test]
+    fn the_crossfade_sums_to_one_songs_power() {
+        let heard = |fade: f32| crossfader(fade).map(|g| g * trim(fade));
+        for i in 0..=100 {
+            let [a, b] = heard(i as f32 / 100.0);
+            assert!((a * a + b * b - 1.0).abs() < 1e-4, "{i}: {a} {b}");
+        }
+        let ([a0, b0], [a1, b1]) = (heard(0.0), heard(1.0));
+        assert!(a0 == 1.0 && b0 == 0.0 && a1.abs() < 1e-6 && b1 == 1.0, "either end is one song alone");
+        let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(124.0, Edge::Beat, Edge::Beat, 0.0));
+        let mut seed = 3;
+        let p = shape(&a, &b, Kind::Fade, &mut seed);
+        let m = moves(&p, p.bars * 0.5);
+        let [xa, xb] = crossfader(m.fade);
+        let level = |eq: [f32; 3], x: f32| eq.iter().sum::<f32>() / 3.0 * x;
+        let sum = level(m.eq[0], xa).powi(2) + level(m.eq[1], xb).powi(2);
+        assert!(sum <= 1.0 + 1e-3, "the middle of a fade is not over one song: {sum}");
+    }
+
+    /// An echo out of one bar left nothing to ring, A gone before B was heard (a 64 dB hole): an echo out runs
+    /// at least four bars inside A's sound, and B is all the way up by its end.
+    #[test]
+    fn an_echo_out_keeps_a_until_b_is_heard() {
+        let (a, b) = (fading(120.0), fading(122.0));
+        for seed in 1..8 {
+            let p = shape(&a, &b, Kind::EchoOut, &mut { seed });
+            assert!(p.bars >= ECHO_LEAST, "{p:?}");
+            assert!(p.out_at + p.bars * a.bar <= a.heard_end() + 1e-6, "{p:?}");
+        }
+        for n in [1.0, 2.0, 4.0, 8.0] {
+            let p = Plan { bars: n, ..shape(&a, &b, Kind::EchoOut, &mut 1) };
+            let built = moves(&p, (n * 0.5).min(2.0));
+            assert!(built.echo > 0.0 && built.fade == 0.0, "{n}: the echo is up before B: {built:?}");
+            assert!(moves(&p, n * 0.75).fade > 0.3, "{n}: B comes up under the echo's tail");
+            assert!((moves(&p, n).fade - 1.0).abs() < 1e-6, "{n}: B is all the way up as the window ends");
+        }
+    }
+
+    /// B's quiet intro under A's fade-out was a hole of 7 to 15 dB: B comes in late enough to be heard at its
+    /// own level by the middle of a blend, on its phrase.
+    #[test]
+    fn a_blend_does_not_lean_on_a_quiet_intro() {
+        let a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        let mut b = song(124.0, Edge::Ambient, Edge::Beat, 0.0);
+        for x in &mut b.bars[..12] {
+            x.energy = 0.15;
+        }
+        assert!((b.loud_start() - 24.0).abs() < 1e-9 && b.heard_start() == 0.0);
+        for kind in [Kind::Fade, Kind::LongBlend, Kind::EchoOut] {
+            let p = shape(&a, &b, kind, &mut 2);
+            let half = (p.bars * 0.5).floor() * b.bar;
+            assert!(p.in_at + half >= b.loud_start() - 1e-9, "{kind:?}: {p:?}");
+            assert!((p.in_at / (4.0 * b.bar)).fract().abs() < 1e-9, "{kind:?}: on B's phrase: {}", p.in_at);
+            if kind == Kind::Fade && b.loud_start() > p.in_at {
+                // Still quiet as the window starts: A holds past half way, the fade crossing once B is up.
+                assert!(p.curve.fade_mid > 0.5 && moves(&p, p.bars * 0.5).fade < 0.5, "{p:?}");
+                assert!(p.swap > p.bars * 0.5, "the basses swap where the fade crosses: {p:?}");
+            }
+        }
+        let plain = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        let p = shape(&a, &plain, Kind::Fade, &mut 2);
+        assert!((p.curve.fade_mid - 0.5).abs() < 1e-6 && (moves(&p, p.bars * 0.5).fade - 0.5).abs() < 1e-3);
     }
 }

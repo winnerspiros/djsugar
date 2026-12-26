@@ -36,6 +36,18 @@ def rms_track(x, r, hop=0.1, win=0.4):
     return db(e), hop
 
 
+def onset_time(x, r, t0, floor=-45.0):
+    """First 5 ms frame from t0 - 0.1 s on whose 20 ms level is over `floor` dB, in s (t0 when none is)."""
+    h, n = int(r * 0.005), int(r * 0.02)
+    s = max(0, int((t0 - 0.1) * r))
+    seg = x[s:s + int(0.8 * r)]
+    k = max(0, (len(seg) - n) // h)
+    for i in range(k):
+        if db(np.mean(seg[i * h:i * h + n] ** 2)) > floor:
+            return (s + i * h + n / 2) / r
+    return t0
+
+
 def onset(x, r):
     # band-limited (>150 Hz and kick 40-120 Hz) log-energy flux at ~5.8 ms
     hop, n = int(r * 0.0058), 1024
@@ -232,12 +244,18 @@ def main():
         row["hard_cut"] = row["overlap_s"] < 2
         if row["hard_cut"] and sa and sb and sa.get("bpm") and sb.get("bpm") and sa.get("first_beat") is not None \
                 and sb.get("first_beat") is not None:
-            s_in = at(B[0]); ba, bb = 60 / sa["bpm"], 60 / sb["bpm"]
+            # B's onset to 5 ms: the 0.4 s level windows start up to 0.4 s before the sound does
+            t_on = onset_time(dk[:, db_], r, B[0])
+            s_in = at(t_on); ba, bb = 60 / sa["bpm"], 60 / sb["bpm"]
             # A is gone at a cut, so carry its grid on from its last heard position
-            pa = at(A[1])["pos"][da] + (B[0] - A[1])
-            # first_beat is in the song's frames
+            # (each position moved on from its timeline line's own time to the onset's)
+            s_a = at(A[1])
+            pa = s_a["pos"][da] + (t_on - s_a["t"])
+            pb = s_in["pos"][db_] + (t_on - s_in["t"])
+            # first_beat is in the song's frames; B's first heard beat is its grid beat nearest the onset
             na = (-(pa - sa["first_beat"] / sa["rate"])) % ba
-            nb = (-(s_in["pos"][db_] - sb["first_beat"] / sb["rate"])) % bb
+            nb = (-(pb - sb["first_beat"] / sb["rate"])) % bb
+            nb = nb - bb if nb > bb / 2 else nb
             e = (na - nb + ba / 2) % ba - ba / 2
             row["cut_ms"] = abs(e) * 1000
         # loudness: 2 s smoothed master level in the mix against the songs on either side

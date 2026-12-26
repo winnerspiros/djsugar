@@ -28,7 +28,19 @@ pub fn path() -> Option<std::path::PathBuf> {
     if let Some(dir) = crate::android::app().and_then(|a| a.external_data_path()) {
         return Some(dir.join(NAME));
     }
-    crate::store::dir().map(|d| d.join(NAME))
+    // A test keeps no data folder; the listening harness names a file for the log.
+    crate::store::dir()
+        .map(|d| d.join(NAME))
+        .or_else(|| NAMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
+}
+
+/// Where a test's log goes, when it keeps one (see [`keep_at`]).
+static NAMED: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+/// Has a test's log kept in `path`; [`set`] then starts it there.
+#[cfg(test)]
+pub fn keep_at(path: std::path::PathBuf) {
+    *NAMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(path);
 }
 
 pub fn on() -> bool {

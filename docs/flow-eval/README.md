@@ -21,3 +21,21 @@ What fails, and why:
   last two seams have no Flow mix.
 
 No clipping; no vocal clash over 2 s.
+
+## Gain and seams batch (rerun, not yet in the per-set files above)
+
+Flow brings every song to one loudness, the crossfader sums to one song's power, EchoOut runs at least 4 bars,
+the pool skips bundled samples, a Flow loop left behind by a remix or roll lets go after 12 s, and the knobs no
+longer take Flow's own EQ, filter and gain moves for the listener's (with the glide home reading the bands the
+right way round). Before, the deck coming in kept the last mix's EQ cut (0.6, 0.3, 0.18, 0.09 of the lows and
+highs, mix after mix), so a set sank 8 to 10 dB within the hour.
+
+| Set | Before pass | After pass | Worst hole before -> after | Worst bump before -> after |
+|---|---|---|---|---|
+| mixed | 2/6 | 0/6 | 64.5 -> 7.2 dB | +6.5 -> +4.6 dB |
+| greek | 2/8 | 1/8 | 11.0 -> 12.0 dB | +5.1 -> +4.1 dB |
+| mixed-pool | 0/6 | 0/6 | 71.1 -> 15.3 dB | +8.6 -> none over 3 dB |
+| greek-pool | 1/2 | not rerun | | |
+
+The passes lost are off-grid hard cuts (now 32-204 ms), which the transition rewrite is taking on.
+
