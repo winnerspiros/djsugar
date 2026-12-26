@@ -1,0 +1,94 @@
+{
+ "echo": {
+  "gt": 3,
+  "detected": 3,
+  "tp": 2,
+  "recall": 0.67,
+  "precision": 0.67
+ },
+ "eq": {
+  "gt": 6,
+  "detected": 7,
+  "tp": 5,
+  "recall": 0.83,
+  "precision": 0.71
+ },
+ "eq_kill": {
+  "gt": 3,
+  "detected": 3,
+  "tp": 1,
+  "recall": 0.33,
+  "precision": 0.33
+ },
+ "fader": {
+  "gt": 12,
+  "detected": 20,
+  "tp": 9,
+  "recall": 0.75,
+  "precision": 0.45
+ },
+ "filter": {
+  "gt": 0,
+  "detected": 6,
+  "tp": 0,
+  "recall": null,
+  "precision": 0.0
+ },
+ "filter_sweep": {
+  "gt": 6,
+  "detected": 8,
+  "tp": 5,
+  "recall": 0.83,
+  "precision": 0.62
+ },
+ "fx_tail (echo or reverb)": {
+  "gt": 6,
+  "detected": 5,
+  "tp": 4,
+  "recall": 0.67,
+  "precision": 0.8,
+  "type_correct": 4
+ },
+ "gate": {
+  "gt": 0,
+  "detected": 1,
+  "tp": 0,
+  "recall": null,
+  "precision": 0.0
+ },
+ "hotcue_jump": {
+  "gt": 3,
+  "detected": 3,
+  "tp": 3,
+  "recall": 1.0,
+  "precision": 1.0
+ },
+ "loop": {
+  "gt": 3,
+  "detected": 3,
+  "tp": 3,
+  "recall": 1.0,
+  "precision": 1.0
+ },
+ "loop_roll": {
+  "gt": 3,
+  "detected": 3,
+  "tp": 3,
+  "recall": 1.0,
+  "precision": 1.0
+ },
+ "reverb": {
+  "gt": 3,
+  "detected": 2,
+  "tp": 2,
+  "recall": 0.67,
+  "precision": 1.0
+ },
+ "stem_mute": {
+  "gt": 6,
+  "detected": 13,
+  "tp": 4,
+  "recall": 0.67,
+  "precision": 0.31
+ }
+}
