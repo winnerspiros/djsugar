@@ -253,7 +253,7 @@ def _lift(X, floor):
     return np.maximum(np.log((X + 1e-12) / (floor + 1e-12)), 0).astype(np.float32)
 
 
-def match_samples(RES, bank, thr=0.6, margin=0.02, min_gap_s=0.25, rise_db=6.0):
+def match_samples(RES, bank, threshold=0.6, margin=0.02, min_gap_s=0.25, rise_db=6.0):
     """Normalised cross-correlation of each bank sample with the residual over the whole window, on log power
     above each band's median (so the steady residual of separation counts as nothing). Returns hits
     [{t, name, score, second, gain_db}] where one sample beats every other and the residual rises at least
@@ -286,7 +286,7 @@ def match_samples(RES, bank, thr=0.6, margin=0.02, min_gap_s=0.25, rise_db=6.0):
     taken = np.zeros(T, bool)
     gap = int(min_gap_s * FPS)
     for i in np.argsort(-best):
-        if best[i] < thr:
+        if best[i] < threshold:
             break
         if taken[max(0, i - gap):i + gap].any() or best[i] - second[i] < margin:
             continue

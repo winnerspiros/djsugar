@@ -979,7 +979,7 @@ def decode(cfg):
     if cfg.get("sample_dirs"):
         bank = D2.sample_bank(cfg["sample_dirs"], load=load)
         RALL = sum(LFR.values())
-        hits = D2.match_samples(RALL, bank, thr=cfg.get("sample_thr", 0.6))
+        hits = D2.match_samples(RALL, bank, threshold=cfg.get("sample_threshold", 0.6))
         diag["sample_bank"] = len(bank)
         for h in hits:
             emit(h["t"], "sampler", "sample", "control:[SamplerN],cue_gotoandplay",
