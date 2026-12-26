@@ -520,6 +520,13 @@ impl Deck {
         self.pos / self.source_rate()
     }
 
+    /// Where the track would be without a roll, slip trick or freeze holding it back: the place lanes count from.
+    /// Counted from the heard playhead, a roll's own release lay a beat ahead of a position it held in place, so
+    /// the roll was never let go and the song stood still (seen in the Greek set at 176 s).
+    fn lane_seconds(&self) -> f64 {
+        self.slip.unwrap_or(self.pos) / self.source_rate()
+    }
+
     fn set_seconds(&mut self, seconds: f64) {
         let Some(t) = &self.track else { return };
         let s = seconds.clamp(0.0, t.duration);
@@ -2698,7 +2705,7 @@ impl Engine {
                     // Each beat to the track second its grid puts it on, then to frames at the deck's speed.
                     let sr = self.sample_rate;
                     let (decks, lanes) = (&self.decks, &mut self.lanes);
-                    match decks.get(k).and_then(|d| Some((d.track.as_ref()?, d.seconds(), d.speed()))) {
+                    match decks.get(k).and_then(|d| Some((d.track.as_ref()?, d.lane_seconds(), d.speed()))) {
                         Some((t, now, speed)) => {
                             let speed = speed.abs().max(1e-3);
                             let (origin, per_bar) = (t.beat_at(from), per_bar.max(1.0));
@@ -2719,7 +2726,7 @@ impl Engine {
                     let deck = match clock {
                         LaneClock::Deck(k) | LaneClock::DeckNow(k) => self.decks.get(k).and_then(|d| {
                             let t = d.track.as_ref().filter(|t| t.bpm > 0.0)?;
-                            Some((d.effective_bpm(), t.beat_at(d.seconds())))
+                            Some((d.effective_bpm(), t.beat_at(d.lane_seconds())))
                         }),
                         LaneClock::Master => leader,
                         LaneClock::Now | LaneClock::DeckFrom(..) => None,
@@ -2738,7 +2745,7 @@ impl Engine {
         let (decks, sr) = (&self.decks, self.sample_rate);
         self.lanes.run(frames, |k, b| {
             let d = decks.get(k)?;
-            Some((d.track.as_ref()?.seconds_at(b) - d.seconds()) / d.speed().abs().max(1e-3) * sr)
+            Some((d.track.as_ref()?.seconds_at(b) - d.lane_seconds()) / d.speed().abs().max(1e-3) * sr)
         });
     }
 
@@ -7814,6 +7821,33 @@ mod tests {
         run(&mut engine, 0.01);
         assert!(!ctl("loop_enabled").get_bool());
         assert!((seconds() - (start + 1.01)).abs() < 0.03, "{}", seconds());
+    }
+
+    /// A roll held by a lane on the deck's own grid is let go on its beat: counted from the heard playhead, which
+    /// the roll holds in place, its release never came and the song stood still.
+    #[test]
+    fn a_laned_roll_is_let_go_on_its_beat() {
+        use crate::automation::{LaneClock, LaneCommand, Points, Shape};
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, short_track(120.0, 20.0));
+        run(&mut engine, 0.01);
+        let ctl = |k: &str| reg.get("[Channel1]", k).unwrap();
+        let seconds = || ctl("playposition").get() * 20.0;
+        ctl("play").set_bool(true);
+        run(&mut engine, 1.0);
+        let start = seconds();
+        let mut tx = engine.take_lane_input().unwrap();
+        let mut points = Points::new();
+        // Held from the next beat for two beats (one second at 120 BPM), from the deck's place now.
+        points.push(1.0, 1.0, Shape::Hold);
+        points.push(3.0, 0.0, Shape::Hold);
+        let control = reg.get("[Channel1]", "beatlooproll_0.25_activate");
+        tx.push(LaneCommand { control, lane: Some((LaneClock::DeckFrom(0, start, 4.0), points)) }).ok().unwrap();
+        run(&mut engine, 1.0);
+        assert!(ctl("loop_enabled").get_bool(), "rolling");
+        run(&mut engine, 1.5);
+        assert!(!ctl("loop_enabled").get_bool(), "the roll is let go");
+        assert!(seconds() > start + 2.0, "the song goes on: {} from {start}", seconds());
     }
 
     #[test]

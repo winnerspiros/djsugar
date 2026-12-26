@@ -1,6 +1,6 @@
 //! Flow's listening harness: a set of real songs queued in the player and mixed by Flow with the real planner and
 //! engine on a clock it moves, faster than real time (`FLOW_SET=list FLOW_SET_OUT=dir cargo test --release -p
-//! djsugar flow_set -- --ignored`); it writes what was heard and done for `scripts/flow-eval` (see its README).
+//! djsugar flow_set -- --ignored`, `FLOW_SET_MODE=pool` to let Flow order the songs); it writes what was heard and done for `scripts/flow-eval` (see its README).
 
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -105,8 +105,9 @@ fn plan(p: &crate::flow::Plan) -> serde_json::Value {
     })
 }
 
-/// Plays `files` as a queue in the player with Flow mixing, into `out`.
-fn play_set(files: &[PathBuf], out: &Path) -> std::io::Result<()> {
+/// Plays `files` as a queue in the player with Flow mixing, into `out`; with `pool`, the first plays and Flow's
+/// station picks the rest from the others as it would from a library, so its ranker is heard too.
+fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
     djsugar_engine::offline::enable();
     std::fs::create_dir_all(out)?;
     // The beats and stems models, as the phone has them.
@@ -179,7 +180,7 @@ fn play_set(files: &[PathBuf], out: &Path) -> std::io::Result<()> {
         // The rest are queued once the first plays, as a user queues songs while one plays: queued while it
         // still loads, each would be put on its deck in its place.
         if !queued && s.telemetry.decks.iter().any(|d| d.playing) {
-            for &i in &line_up[1..] {
+            for &i in line_up[1..].iter().filter(|_| !pool) {
                 s.listen_enqueue(Target::ListenSong(i as _));
             }
             s.listen.radio = false;
@@ -258,6 +259,8 @@ fn play_set(files: &[PathBuf], out: &Path) -> std::io::Result<()> {
                 "vol": mixer.map(|m| m.decks.map(|x| x.volume)),
                 "xf": mixer.map(|m| m.crossfader),
                 "flow": running,
+                "looping": (0..DECKS).map(|d| s.decks[d].loop_range.is_some()).collect::<Vec<_>>(),
+                "auto": s.auto.map(|a| a.fade.map(|f| [f.0 as f64, f.1, f.2])),
             }),
         );
         // A song comes round again once the queue ran out: the set is over.
@@ -327,5 +330,6 @@ fn flow_set() {
     let files: Vec<PathBuf> =
         text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(PathBuf::from).collect();
     assert!(files.len() >= 2, "a set is two songs or more");
-    play_set(&files, Path::new(&out)).expect("the set is written");
+    let pool = std::env::var("FLOW_SET_MODE").is_ok_and(|m| m == "pool");
+    play_set(&files, Path::new(&out), pool).expect("the set is written");
 }

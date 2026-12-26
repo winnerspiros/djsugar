@@ -608,7 +608,7 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     let mut p = shape(a, b, Kind::Fade, seed);
     if ctx.at.is_none() {
         let earliest = super::timing::earliest_out(a, ctx.known.played, p.bars);
-        let at = super::timing::next_line(a, earliest).min((a.length - p.bars * a.bar).max(0.0));
+        let at = super::timing::next_line(a, earliest).min((a.heard_end() - p.bars * a.bar).max(0.0));
         p.out_at = p.out_at.max(at);
     }
     if !super::timing::in_ok(b, p.in_at) {
@@ -632,6 +632,12 @@ fn in_time(a: &Aura, b: &Aura, p: &Plan) -> bool {
 
 fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
     if p.out_at < 0.0 || p.out_at + p.bars * a.bar > a.length + 1e-6 || p.in_at < 0.0 || p.in_at >= b.length {
+        return false;
+    }
+    // A blend is heard as one: long enough to be a blend, and over A while it is still heard, not its fade-out.
+    if p.kind.blend()
+        && (p.bars * a.bar < super::timing::BLEND_LEAST - 1e-6 || p.out_at + p.bars * a.bar > a.heard_end() + a.bar)
+    {
         return false;
     }
     if p.rate.iter().any(|r| r.abs() > TEMPO_CAP) {
@@ -790,6 +796,10 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
             let learned = super::technique::median_bars(&x, super::technique::class(kind).0);
             let median = learned.unwrap_or(median);
             lens.extend(learned);
+            if learned.is_none() && kind.blend() && a.bar > 0.0 {
+                // Raveform's median overlap, in A's bars, on a four-bar line.
+                lens.push(((super::timing::BLEND_SECS / a.bar / 4.0).round() * 4.0).max(4.0));
+            }
             for _ in 0..2 {
                 let z = (next(seed) + next(seed) - 1.0) * 1.5;
                 lens.push((median * 2f64.powf(f64::from(z))).round().clamp(1.0, 64.0));

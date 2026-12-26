@@ -281,7 +281,30 @@ fn edge<'a>(bars: impl Iterator<Item = &'a Bar>, end: bool) -> Edge {
     }
 }
 
+/// A bar's level, of the song's loudest, that is heard at the song's own level: below it a fade-out or a
+/// fade-in from silence. A window ending past it was mixed under A's fade-out, a hole of 15 dB.
+const HEARD: f32 = 0.3;
+/// A bar's level, of the loudest, above near silence: B enters no earlier than this.
+const AUDIBLE: f32 = 0.12;
+
 impl Aura {
+    /// Where the song stops being heard at its own level, in seconds: the end of its last bar at [`HEARD`],
+    /// before any fade-out or silence the file ends on (15 s of it after one song's end).
+    pub fn heard_end(&self) -> f64 {
+        match self.bars.iter().rposition(|b| b.energy >= HEARD) {
+            Some(i) if self.bar > 0.0 => (self.first + (i + 1) as f64 * self.bar).min(self.length),
+            _ => self.length,
+        }
+    }
+
+    /// Where the song begins to sound, in seconds: the start of its first bar above near silence.
+    pub fn heard_start(&self) -> f64 {
+        match self.bars.iter().position(|b| b.energy >= AUDIBLE) {
+            Some(i) if self.bar > 0.0 => (self.first + i as f64 * self.bar).clamp(0.0, self.length),
+            _ => 0.0,
+        }
+    }
+
     /// How bright the song sounds on the whole, 0 to 1.
     fn brightness(&self) -> f32 {
         self.bars.iter().map(|b| b.bright).sum::<f32>() / self.bars.len().max(1) as f32
@@ -381,6 +404,11 @@ impl Kind {
     /// Plans where the next comes in all at once as the window ends.
     fn cut(self) -> bool {
         matches!(self, Self::DropCut | Self::PowerCut | Self::Brake | Self::Spinback | Self::RollBuild)
+    }
+
+    /// Plans where both songs are heard together as a blend, so the window is a real overlap.
+    pub fn blend(self) -> bool {
+        matches!(self, Self::Fade | Self::LongBlend | Self::VocalHandoff | Self::DrumBridge | Self::LoopBridge)
     }
 
     /// Plans where only one side's drums and effects are heard together, so keys never clash.
@@ -639,7 +667,10 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         Kind::DropCut | Kind::PowerCut | Kind::RollBuild => 4.0,
         Kind::Brake | Kind::Spinback => 2.0,
     };
-    let room = |at: f64| ((a.length - at) / a.bar.max(1e-3)).floor();
+    // Blends run at least the least blend, in A's bars.
+    let bars = if kind.blend() { f64::max(bars, (timing::BLEND_LEAST / a.bar.max(1e-3)).ceil()) } else { bars };
+    let end = a.heard_end();
+    let room = |at: f64| ((end - at) / a.bar.max(1e-3)).floor();
     // Out: the outro, or the end of the last chorus or drop, on a phrase line with room for the window.
     let outro = a.phrase(PhraseKind::Outro, true).map(|p| p.start);
     let main = [PhraseKind::Chorus, PhraseKind::Drop]
@@ -647,7 +678,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         .filter_map(|&k| a.phrase(k, true))
         .map(|p| a.phrase_end(p.start))
         .reduce(f64::max);
-    let fallback = a.length - bars * a.bar;
+    let fallback = end - bars * a.bar;
     let out_at = match kind {
         Kind::DropCut | Kind::LoopBridge | Kind::PowerCut | Kind::RollBuild => main.or(outro),
         _ => outro.or(main),
@@ -659,7 +690,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
     // In: the first drop for a cut, else the intro's start where the sound begins.
     let in_at = match kind {
         k if k.cut() => b.phrase(PhraseKind::Drop, false).map_or(b.first, |p| p.start) - bars * b.bar,
-        _ => b.first,
+        _ => b.first.max(b.heard_start()),
     }
     .max(0.0);
     let mut p = Plan {
@@ -712,8 +743,19 @@ fn tempo_and_key(a: &Aura, b: &Aura, p: &mut Plan, bend: bool, shift: bool) {
 
 /// What follows from a plan's window: its swap, looped bar, trigger and whether two voices may meet.
 fn fit(a: &Aura, b: &Aura, p: &mut Plan) {
+    let end = a.heard_end();
+    if p.kind.blend() && p.out_at + p.bars * a.bar > end + 1e-6 {
+        // A blend past where A is heard starts earlier, on A's bar, rather than shrinking into a cut.
+        let at = end - p.bars * a.bar;
+        let at = if a.grid && a.bar > 0.0 { a.first + ((at - a.first) / a.bar).floor() * a.bar } else { at };
+        p.out_at = at.max(0.0);
+    }
+    if !p.kind.cut() {
+        // B comes in where it sounds, not over a silent or fading-in start.
+        p.in_at = p.in_at.max(b.heard_start().min(b.length * timing::IN_MOST));
+    }
     let (kind, out_at, in_at) = (p.kind, p.out_at, p.in_at);
-    let bars = p.bars.min(((a.length - out_at) / a.bar.max(1e-3)).floor()).max(1.0);
+    let bars = p.bars.min(((end - out_at) / a.bar.max(1e-3)).floor()).max(1.0);
     p.bars = bars;
     let looped = (kind == Kind::LoopBridge).then_some({
         let clean = out_at - a.bar;
@@ -986,6 +1028,9 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             let t = f64::from(ramp(bar, 0.0, n));
             m.fade = (t * std::f64::consts::FRAC_PI_2).sin().powi(2) as f32;
             m.eq[0][2] = mix(1.0, 0.6, t as f32);
+            // One bass at a time, swapped at the middle: two full basslines summed were a 3.5 dB bump.
+            m.eq[1][0] = swap;
+            m.eq[0][0] = 1.0 - swap;
         }
         Kind::EchoOut => {
             m.echo = (ramp(bar, 0.0, 2.0) * 0.75 * ex).min(1.0);
@@ -1067,6 +1112,58 @@ mod tests {
             stems: false,
             grid: true,
         }
+    }
+
+    /// A song that fades out and ends on silence, and starts from silence: the last bars at a tenth of its level.
+    fn fading(bpm: f64) -> Aura {
+        let mut a = song(bpm, Edge::Beat, Edge::Ambient, 0.0);
+        for (i, b) in a.bars.iter_mut().enumerate() {
+            if i < 2 || i >= 88 {
+                b.energy = 0.05;
+            }
+        }
+        a
+    }
+
+    #[test]
+    fn a_song_is_heard_from_its_sound_to_its_fade_out() {
+        let a = fading(120.0);
+        assert!((a.heard_end() - 176.0).abs() < 1e-9, "{}", a.heard_end());
+        assert!((a.heard_start() - 4.0).abs() < 1e-9, "{}", a.heard_start());
+        let plain = song(120.0, Edge::Beat, Edge::Beat, 0.0);
+        assert_eq!((plain.heard_start(), plain.heard_end()), (0.0, plain.length));
+    }
+
+    /// Fades planned past A's fade-out were heard as cuts with holes of 15 dB: every blend now ends while A is
+    /// heard, runs at least the least blend and has B from where it sounds.
+    #[test]
+    fn blends_end_while_a_is_heard_and_are_real_overlaps() {
+        let (a, b) = (fading(120.0), fading(122.0));
+        for kind in Kind::ALL.into_iter().filter(|k| k.blend()) {
+            for seed in 1..8 {
+                let p = shape(&a, &b, kind, &mut { seed });
+                assert!(p.bars * a.bar >= timing::BLEND_LEAST - 1e-9, "{kind:?}: {} bars", p.bars);
+                assert!(p.out_at + p.bars * a.bar <= a.heard_end() + 1e-6, "{kind:?}: {p:?}");
+                assert!(p.in_at >= b.heard_start() - 1e-9, "{kind:?}: B from {}", p.in_at);
+            }
+        }
+        for seed in 1..6 {
+            let p = plan(&a, &b, None, seed, &Known::default());
+            if p.kind.blend() {
+                assert!(p.out_at + p.bars * a.bar <= a.heard_end() + a.bar + 1e-6, "{p:?}");
+                assert!(p.bars * a.bar >= timing::BLEND_LEAST - 1e-6, "{p:?}");
+            }
+        }
+    }
+
+    /// A fade swaps the basslines at its middle, so the two are never summed at full.
+    #[test]
+    fn a_fade_swaps_the_bass() {
+        let a = song(124.0, Edge::Beat, Edge::Beat, 0.0);
+        let p = shape(&a, &a, Kind::Fade, &mut 3);
+        let (early, late) = (moves(&p, 0.1), moves(&p, p.bars - 0.1));
+        assert_eq!((early.eq[0][0], early.eq[1][0]), (1.0, 0.0));
+        assert_eq!((late.eq[0][0], late.eq[1][0]), (0.0, 1.0));
     }
 
     #[test]

@@ -20,6 +20,10 @@ const IN_LATE: f64 = 0.27;
 pub const PLAYED_LEAST: f64 = 0.65;
 /// Seconds ahead of where A is that a mix may be planned to start, so a plan never starts as it arms.
 pub const LEAD: f64 = 6.0;
+/// The median overlap of a mix in Raveform's beat grids, in seconds: where a blend's length starts from.
+pub const BLEND_SECS: f64 = 28.6;
+/// The shortest blend, in seconds: under it the songs are heard together for a moment and it plays as a cut.
+pub const BLEND_LEAST: f64 = 8.0;
 
 /// Where A is and where it came in, in its seconds, as the plan is made; Default for a song from its start.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -62,7 +66,7 @@ pub fn in_ok(b: &Aura, in_at: f64) -> bool {
 /// what was left of it when it came in; never so late a `bars`-bar window no longer fits.
 pub fn earliest_out(a: &Aura, played: Played, bars: f64) -> f64 {
     let least = played.entered + played.least() * (a.length - played.entered).max(0.0);
-    let room = (a.length - bars.max(1.0) * a.bar).max(0.0);
+    let room = (a.heard_end() - bars.max(1.0) * a.bar).max(0.0);
     (played.now + LEAD).max(least).min(room.max(played.now))
 }
 
