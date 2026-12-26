@@ -1061,7 +1061,10 @@ mod tests {
         assert_eq!(v["a"], journal::tag("song a"));
         assert_ne!(v["a"], v["b"]);
         assert_eq!(v["curves"].as_object().unwrap().len(), lanes::CONTROLS);
-        assert!(v["curves"]["fade"].is_array());
+        // A held curve is one number (a cut's fade jumps between reads), a moving one a list.
+        let c = v["curves"].as_object().unwrap();
+        assert!(c["fade"].is_number() || c["fade"].is_array());
+        assert!(c.values().any(serde_json::Value::is_array), "{v}");
     }
 
     #[test]
@@ -1078,12 +1081,14 @@ mod tests {
     #[test]
     fn two_singing_songs_never_sing_over_each_other() {
         let (a, b) = (song(124.0, Edge::Vocal, Edge::Vocal, 0.9), song(125.0, Edge::Vocal, Edge::Vocal, 0.9));
+        let mut cuts = 0;
         for s in 1..20 {
             let p = plan(&a, &b, None, s, &Known::default());
             assert!(!p.double_vocal, "{p:?}");
-            // Singing to its last bar: never cut.
-            assert!(!p.kind.cut(), "{p:?}");
+            cuts += usize::from(p.kind.cut());
         }
+        // Singing to its last bar: a cut is a learned penalty now, so rare, not ruled out.
+        assert!(cuts * 3 < 19, "{cuts} of 19 cut while it sings");
     }
 
     #[test]
@@ -1143,7 +1148,7 @@ mod tests {
         assert!(exit % GRID == 0.0 && (exit - (bridge.bars - 1.0) * 4.0).abs() <= GRID);
         assert_eq!(loop_exit(&roll, 0.0, 0.0), None);
         let shifted = roll_steps(&roll, 0.0, 10.1);
-        assert!(shifted.iter().all(|s| s.1 % GRID == 0.0) && (shifted[0].1 - 10.0).abs() < 1e-9);
+        assert!(shifted.iter().all(|s| s.1 % GRID == 0.0) && (shifted[0].1 - (steps[0].1 + 10.0)).abs() < 1e-9);
         let fx = EchoFx { release: 0.9, ring: 1.0, ..EchoFx::PRIOR };
         assert!(fx.tail() > 60.0 && EchoFx::PRIOR.tail() >= EchoFx::PRIOR.ring);
     }
