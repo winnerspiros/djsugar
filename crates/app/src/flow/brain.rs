@@ -543,10 +543,10 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let recipe = pick(a, b, ctx, pair_key, &pool);
     let mut scored: Vec<(f32, Plan, Features)> = pool
         .into_iter()
-        .filter(|(p, _)| {
-            recipe.as_ref().map_or_else(|| plain(a, b, p, ctx.at.is_some()), |(r, bars, _)| r.fits(p, *bars))
+        .filter(|(p, _)| match &recipe {
+            Some((r, bars, _, need)) => r.fits(p, *bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= *need,
+            None => plain(a, b, p, ctx.at.is_some()),
         })
-        .filter(|(p, _)| ctx.at.is_some() || super::craft::clear(a, b, p, ctx.known.lyrics))
         .map(|(p, lyric)| {
             let x = features(a, b, &p, ctx, &pair, &br.recent, lyric);
             let s: f32 = w.iter().zip(&x).map(|(w, v)| w * v).sum();
@@ -585,7 +585,11 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     } else {
         super::seamplan::vary(&mut scored, last);
     }
-    let Some(&(_, mut best, x)) = scored.first() else { return fallback(a, b, ctx, &mut seed) };
+    let Some(&(_, mut best, x)) = scored.first() else {
+        let p = fallback(a, b, ctx, &mut seed);
+        crate::log::note(&format!("flow: craft fallback {}: no candidate held", compose::describe(&p)));
+        return p;
+    };
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
         super::audience::hyped();
     }
@@ -627,9 +631,12 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     best
 }
 
-/// The recipe the pair is mixed with and its bars: the first by [`super::craft::ranked`] that has a plan in the
-/// pool swapping clear of the singing; None on a skip, a song played whole or when none has.
-fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Option<(Recipe, (f64, f64), String)> {
+/// A recipe, its bars, the log line on why and the sung lines its swap may cross.
+type Picked = (Recipe, (f64, f64), String, u8);
+
+/// The recipe the pair is mixed with: the first by [`super::craft::ranked`] with a plan swapping clear of the
+/// singing, else crossing one sung line, else two; None on a skip or a song played whole.
+fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Option<Picked> {
     if ctx.at.is_some() || whole(a) || whole(b) {
         return None;
     }
@@ -638,10 +645,15 @@ fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Optio
     let least = super::craft::least(a);
     let odds = super::craft::odds(a, b, &base, together(a, b), !unheard(a, b), ctx.last);
     let sum: f32 = odds.iter().map(|x| x.1).sum();
-    super::craft::ranked(odds, seed).into_iter().find_map(|(r, w)| {
-        let bars = super::craft::bars(r, band, least);
-        let ok = |p: &Plan| r.fits(p, bars) && super::craft::clear(a, b, p, ctx.known.lyrics);
-        pool.iter().any(|(p, _)| ok(p)).then(|| (r, bars, super::craft::why(a, b, r, w, sum, bars, &from)))
+    let ranked = super::craft::ranked(odds, seed);
+    (0..=2u8).find_map(|need| {
+        ranked.iter().find_map(|&(r, w)| {
+            let bars = super::craft::bars(r, band, least);
+            let ok = |p: &Plan| r.fits(p, bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= need;
+            let line = if need == 0 { String::new() } else { format!(", {need} sung line(s) crossed, none clear") };
+            let why = format!("{}{line}", super::craft::why(a, b, r, w, sum, bars, &from));
+            pool.iter().any(|(p, _)| ok(p)).then_some((r, bars, why, need))
+        })
     })
 }
 

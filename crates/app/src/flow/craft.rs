@@ -231,11 +231,16 @@ pub fn mid_line(s: &Aura, lyrics: Option<&Index>, t: f64) -> bool {
     sung(k - 1.0) && sung(k)
 }
 
-/// Whether the plan swaps on a line end or a gap in both songs: A's voice leaves after its line and B's is not
-/// heard from inside one.
-pub fn clear(a: &Aura, b: &Aura, p: &Plan, lyrics: [Option<&Index>; 2]) -> bool {
+/// How many of the two songs the plan swaps inside a sung line of: 0 when A's voice leaves after its line and
+/// B's is not heard from inside one.
+pub fn mids(a: &Aura, b: &Aura, p: &Plan, lyrics: [Option<&Index>; 2]) -> u8 {
     let (out, inn) = marks(p);
-    !mid_line(a, lyrics[0], p.out_at + out * a.bar) && !mid_line(b, lyrics[1], p.in_at + inn * b.bar)
+    u8::from(mid_line(a, lyrics[0], p.out_at + out * a.bar)) + u8::from(mid_line(b, lyrics[1], p.in_at + inn * b.bar))
+}
+
+/// Whether the plan swaps on a line end or a gap in both songs.
+pub fn clear(a: &Aura, b: &Aura, p: &Plan, lyrics: [Option<&Index>; 2]) -> bool {
+    mids(a, b, p, lyrics) == 0
 }
 
 /// Moves a blend's bass swap to the 4-bar line nearest its own where neither song is mid-line, as a DJ waits
@@ -261,7 +266,9 @@ pub fn busy(p: &Plan) -> (u32, usize) {
     let n = (p.bars * steps).ceil().max(1.0) as usize;
     let vals = |m: &super::Moves| -> Vec<f32> {
         let mut v = vec![m.fade, m.filter, m.echo, f32::from(u8::from(m.looping)), m.roll as f32];
-        v.extend(m.eq.iter().map(|s| s.iter().sum::<f32>()));
+        // The EQ as the lanes set it, without the level trim that rides on the fader.
+        let level = super::trim(m.fade).max(1e-3);
+        v.extend(m.eq.iter().map(|s| s.iter().sum::<f32>() / level));
         v.extend(m.stems.iter().map(|s| s.iter().sum::<f32>()));
         v
     };
