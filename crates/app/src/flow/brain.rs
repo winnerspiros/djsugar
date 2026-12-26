@@ -1589,10 +1589,9 @@ fn bar_in(p: &Plan, seed: &mut u64) -> f64 {
     (f64::from(next(seed)) * p.bars).floor()
 }
 
-/// A layer drawn around the priors for a program, any move there is: an effect (on a vocal tail as often as
-/// the prior throws them there), a pattern (trades too), a scratch, a station scene, a pad part, a captured
-/// sample, a loop shrink or grow, a tempo or key bend, a brake or spinback, or a live hand. Which one by the move
-/// prior's rates, lifted by the moves already in the program; moves it has no rate for share its innovation.
+/// A layer drawn around the program's priors: an effect, pattern, scratch, station scene, pad part, sample, loop
+/// size change, tempo or key bend, brake/spinback or live hand, picked by the move prior's rates lifted by the
+/// moves already in the program; moves without a rate share its innovation.
 fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
     #[derive(Clone, Copy)]
     enum Pick {

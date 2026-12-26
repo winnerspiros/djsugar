@@ -1,7 +1,6 @@
-//! How two music videos are laid together through a mix, as a VJ would: the treatment of each transition is
-//! picked from the plan and the clips, and every hit (a lift of the light, a push in, a slip, the colour
-//! drained) follows what the DJ does to the sound, on its beats. Every look keeps the picture's own colours:
-//! none casts a hue over it or washes it toward white.
+//! How two music videos are laid together through a mix: each transition's treatment comes from the plan and
+//! clips, and every hit (light lift, push in, slip, colour drained) follows the DJ's sound on its beats. No look
+//! casts a hue or washes toward white.
 
 use crate::flow::Kind;
 use crate::flow::fx::Family;

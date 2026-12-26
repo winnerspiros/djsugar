@@ -1,7 +1,6 @@
-//! How often a DJ makes each move, which go together and how many controls move at once, read from
-//! `flow-train/data/move_prior.json` (made by `flow-train/scripts/move_prior.py` from DJ Norita's decoded actions);
-//! a copy named `flow_move_prior.json` in the app's folder replaces it. Flow's draws take their odds from it, with
-//! a tunable share (`innovation`, or `FLOW_INNOVATION`) left to moves the data never shows.
+//! How often a DJ makes each move, which go together and how many controls move at once, from
+//! `flow-train/data/move_prior.json` (or `flow_move_prior.json` in the app folder). Flow's draws use its odds, with
+//! a tunable share (`innovation`, `FLOW_INNOVATION`) left to moves the data never shows.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;

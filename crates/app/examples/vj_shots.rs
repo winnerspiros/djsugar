@@ -1,7 +1,5 @@
-//! Draws the music videos' looks (each mix laid half way, and each hit at full) over two
-//! frames, and writes each as PNG to the directory given, to judge them by eye:
-//! `vj_shots <dir> [a.nv12 b.nv12 width height]`, the frames as raw NV12 (as
-//! `ffmpeg -pix_fmt nv12 -f rawvideo` writes them); without them, two drawn ones.
+//! Draws each music video look over two frames to PNGs in <dir>, to judge by eye:
+//! `vj_shots <dir> [a.nv12 b.nv12 width height]` (raw NV12 frames; two drawn ones without them).
 
 use std::path::Path;
 

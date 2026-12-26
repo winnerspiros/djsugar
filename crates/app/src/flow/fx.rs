@@ -550,10 +550,8 @@ fn placed(f: Family, kind: Kind, bars: f64, seed: &mut u64) -> (bool, f64, f64) 
     }
 }
 
-/// An effect move for a plan, any listed effect, its curves drawn around the manifest's defaults; sends
-/// mostly 25-40 % (cookbook.md), a synced time knob on 1/2 to 1 beat mostly, set as the engine's switch.
-/// An effect as [`sample_fx`] draws it, its family picked by the move prior's rates lifted by the types already
-/// `moving`.
+/// An effect as [`sample_fx`] draws it (curves around the manifest defaults, sends mostly 25-40 %), its family
+/// picked by the move prior's rates lifted by the types already `moving`.
 pub fn sample_fx_like(kind: Kind, bars: f64, moving: &[&str], seed: &mut u64) -> FxMove {
     let families: Vec<&[&str]> = Family::ALL.iter().map(|f| f.move_types()).collect();
     let want = Family::ALL[super::move_prior::get().pick(&families, moving, next(seed))];

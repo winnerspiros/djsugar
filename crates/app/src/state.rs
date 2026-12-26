@@ -9950,11 +9950,8 @@ impl State {
             self.crossfader = if self.settings.on(crate::settings::Opt::ReverseFader) { -x } else { x };
         }
         let range = self.settings.rate_range();
-        // In Flow the EQs, filters and gains move by Flow's lanes, not by a hand: taken as the deck's own, each
-        // mix's cut was what the next glide went home to, and a set sank 8 to 10 dB within the hour.
-        // A mix under way is Flow's whatever page is shown: its fader dips, kills and holds read back as the
-        // deck's own were sent again on top of themselves (a dip to 0.3 sank to nothing within frames) and handed
-        // back at the mix's end, the song left silent.
+        // In Flow (any page) EQs, filters, gains and fader dips move by Flow's lanes; read back as the deck's own
+        // they stacked on themselves (a dip sank to silence) and were handed back at the mix's end.
         let flowing = self.flow_on() || self.flow.is_some();
         let mut levels_moved = false;
         for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
