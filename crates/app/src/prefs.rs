@@ -832,6 +832,16 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
 /// A setting: its title and what it does, the control on the right, or under them the row's whole width where
 /// the screen is `narrow` and the control is more than a switch.
 fn opt_row(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Style, Style), narrow: bool) -> f32 {
+    let mark = p.mark();
+    let h = opt_row_inner(p, s, r, o, (title, small), narrow);
+    // A setting another one turns off stays in its place, faded.
+    if s.settings.greyed(o) {
+        p.fade_since(mark, (0.0, 0.0), 0.4);
+    }
+    h
+}
+
+fn opt_row_inner(p: &mut Painter, s: &mut State, r: Rect, o: Opt, (title, small): (Style, Style), narrow: bool) -> f32 {
     let spec = settings::spec(o);
     let (cw, tw, stacked) = opt_room(p, o, r.w, narrow);
     let more = (note_lines(p, small, tw, spec.detail) - 1) as f32 * NOTE_LINE;

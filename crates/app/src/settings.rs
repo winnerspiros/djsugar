@@ -85,6 +85,8 @@ pub enum Opt {
     HistorySoundCloud,
     HistoryInstagram,
     HistoryDeezer,
+    KeepStems,
+    StemsQuality,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -142,8 +144,9 @@ pub const UI_SCALES: [f32; 6] = [0.9, 1.0, 1.1, 1.25, 1.35, 1.5];
 /// Stems cache limits offered, in MB; 0 keeps all.
 pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
+const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 79] = [
+pub const OPTIONS: [Spec; 81] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -792,6 +795,22 @@ pub const OPTIONS: [Spec; 79] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::KeepStems,
+        key: "keep_stems",
+        title: "Keep stems",
+        detail: "Separated stems are saved, so the song has them at once the next time it loads. Off, they are made again on each load and nothing is written.",
+        kind: Kind::Switch,
+        default: 1,
+    },
+    Spec {
+        opt: Opt::StemsQuality,
+        key: "stems_quality",
+        title: "Stems quality",
+        detail: "How kept stems are saved: Small and High as Opus (112 and 192 kbps; High sounds the same as the stems made), Lossless as FLAC.",
+        kind: Kind::Segmented(&STEMS_QUALITY_NAMES),
+        default: if cfg!(any(target_os = "android", target_os = "ios")) { 0 } else { 1 },
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1106,9 +1125,16 @@ pub fn page(
                 Row::Heading("TEMPO"),
                 Row::Opt(Opt::BpmRange),
                 Row::Heading("STORAGE"),
+                Row::Opt(Opt::KeepStems),
                 Row::Opt(Opt::SaveSongs),
                 Row::Opt(Opt::SaveLyrics),
                 Row::Opt(Opt::StemsCache),
+                Row::Opt(Opt::StemsQuality),
+                Row::Info(
+                    "A 4-minute song's stems",
+                    djsugar_engine::separation::keep()
+                        .map_or_else(|| "not kept".into(), |k| format!("about {} MB", k.mb_per_song())),
+                ),
                 Row::Info(
                     "Stems",
                     match djsugar_engine::separation::cache_limit() {
@@ -1444,6 +1470,17 @@ impl Settings {
     /// Seconds before a track's end that its deck warns; 0 is off.
     pub fn end_warning(&self) -> u32 {
         END_WARNINGS[usize::from(self.get(Opt::EndWarning)).min(END_WARNINGS.len() - 1)]
+    }
+
+    /// How separated stems are kept, if they are.
+    pub fn stems_kept(&self) -> Option<djsugar_engine::separation::KeepAs> {
+        let all = djsugar_engine::separation::KeepAs::ALL;
+        self.on(Opt::KeepStems).then(|| all[usize::from(self.get(Opt::StemsQuality)).min(all.len() - 1)])
+    }
+
+    /// Whether a setting has no say while another is off: shown faded, and taps on it do nothing.
+    pub fn greyed(&self, o: Opt) -> bool {
+        matches!(o, Opt::StemsCache | Opt::StemsQuality) && !self.on(Opt::KeepStems)
     }
 
     /// The stems cache limit picked, in bytes; 0 keeps all.

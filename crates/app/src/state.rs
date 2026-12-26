@@ -2475,6 +2475,7 @@ impl State {
         s.send_phones();
         djsugar_engine::separation::set_on_load(s.settings.on(crate::settings::Opt::Stems));
         djsugar_engine::separation::set_cache_limit(s.settings.stems_cache());
+        djsugar_engine::separation::set_keep(s.settings.stems_kept());
         crate::small_cache::trim_soon();
         crate::skips::set_on(s.settings.on(crate::settings::Opt::SkipNonMusic));
         s
@@ -7327,6 +7328,11 @@ impl State {
     }
 
     fn pref_tap(&mut self, t: Target) {
+        if let Target::Pref(o) | Target::PrefPick(o, _) = t
+            && self.settings.greyed(o)
+        {
+            return;
+        }
         match t {
             Target::Pref(o) => match crate::settings::spec(o).kind {
                 crate::settings::Kind::Switch => {
@@ -7426,6 +7432,7 @@ impl State {
                 self.send_phones();
             }
             Opt::Stems => djsugar_engine::separation::set_on_load(v != 0),
+            Opt::KeepStems | Opt::StemsQuality => djsugar_engine::separation::set_keep(self.settings.stems_kept()),
             Opt::StemsCache => {
                 djsugar_engine::separation::set_cache_limit(self.settings.stems_cache());
                 crate::small_cache::clear_over();
