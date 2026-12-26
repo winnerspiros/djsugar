@@ -5358,7 +5358,8 @@ impl State {
             let d = run.from;
             let bar = self.flow_bar(&run, self.telemetry.decks[d].position);
             let touched = self.flow_touch.is_some_and(|t| crate::clock::elapsed(t).as_secs_f64() < 0.5);
-            let jumped = bar < -0.5 || (bar - run.at).abs() > 2.0;
+            // It starts on the next downbeat, so up to a bar before its start is waiting, not a seek.
+            let jumped = bar < -1.5 || (bar - run.at).abs() > 2.0;
             if self.flow.is_some() || !self.telemetry.decks[d].playing || touched || jumped {
                 crate::log::note("flow: remix called off");
                 crate::flow::remix::judge(false);
@@ -5406,12 +5407,15 @@ impl State {
         }
         self.flow_remix_bar = index.floor() as i64;
         let Some(a) = self.aura_of(d) else { return };
+        if !crate::flow::remix::phrase_line(&a, at) {
+            return;
+        }
         let ago = |t: Option<std::time::Instant>| t.map_or(600.0, |t| crate::clock::elapsed(t).as_secs_f64());
         let to_mix = self.flow_plan.as_ref().map(|(.., p)| p.out_at - secs);
         let room = crate::flow::audience::state()[0];
         let x = crate::flow::remix::features(&a, secs, room, ago(self.flow_moved), ago(self.flow_touch), to_mix);
         let mut seed = (self.flow_remix_bar as u64) ^ self.decks[d].load_number.rotate_left(17) ^ 0x7e1;
-        if !crate::flow::remix::now(&x, &mut seed) {
+        if !crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) {
             return;
         }
         // The song's own lyric words and pad parts, for remix layers on them.

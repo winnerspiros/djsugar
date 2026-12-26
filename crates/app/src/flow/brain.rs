@@ -1438,9 +1438,13 @@ pub fn remix(a: &Aura, at: f64, known: &Known, seed: u64) -> Option<Plan> {
     let found =
         compose::search(&[(0.0, base)], &br.counts, |p, s| propose(&menu, p, s), score, Budget::adaptive(), &mut seed);
     let base_score = score(&base);
+    let most = super::remix::most_layers(a.genre.as_deref());
     found
         .into_iter()
-        .find(|(s, p)| *s > base_score && p.layers.iter().any(Option::is_some) && compose::fits(p))
+        .find(|(s, p)| {
+            let n = p.layers.iter().flatten().count();
+            *s > base_score && n > 0 && n <= most && compose::fits(p)
+        })
         .map(|(_, p)| p)
 }
 
