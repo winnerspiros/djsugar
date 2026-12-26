@@ -323,11 +323,11 @@ def main():
              f"{len(order)} songs heard, {len(rows)} transitions, {sum(1 for x in rows if not x['fail'])} pass. "
              f"Pass: hard cuts land B within {PASS['cut_ms']:.0f} ms of A's grid beat, beat error < {PASS['beat_ms']:.0f} ms where beat-matched, song played ≥ {PASS['played'] * 100:.0f}%, "
              f"no loudness hole/bump > 3 dB, no clipping, no vocal clash > {PASS['clash_s']:.0f} s.", "",
-             "| # | A → B | technique | bars | A mix at / out | B in | A played | tempo Δ% | key Δ | overlap s | beat ms (z) | cut ms | hole/bump dB | clip | clash s | judge | verdict |",
+             "| # | A -> B | technique | bars | A mix at / out | B in | A played | tempo Δ% | key Δ | overlap s | beat ms (z) | cut ms | hole/bump dB | clip | clash s | judge | verdict |",
              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for x in rows:
         lines.append(
-            f"| {x['n']} | {x['a']} → {x['b']} | {x['technique']} | {f(x['bars'])} | {f(x['a_mix_at'], 2)} / {f(x['a_out'], 2)} | "
+            f"| {x['n']} | {x['a']} -> {x['b']} | {x['technique']} | {f(x['bars'])} | {f(x['a_mix_at'], 2)} / {f(x['a_out'], 2)} | "
             f"{f(x['b_in'], 2)} | {f(x['a_played'], 2)} | {f(x['tempo_gap_pct'], 1)} | {f(x['key_dist'])} | {f(x['overlap_s'], 0)} | "
             f"{f(x['beat_ms'], 0)} ({f(x['beat_z'], 1)}) | {f(x['cut_ms'], 0)} | {f(x['hole_db'], 1)}/{f(x['peak_db'], 1)} | {x['clipped']} | {f(x['clash_s'], 1)} | "
             f"{f(x['judge'], 2)} | {'PASS' if not x['fail'] else 'FAIL: ' + '; '.join(x['fail'])} |")
