@@ -766,8 +766,10 @@ impl Enhancer {
         }
         let seconds = block / self.rate as f32;
         let first = self.heard < Self::LEARN;
+        // The first block heard seeds the averages: from zero they read a song's start as lacking every band.
+        let seed = self.heard == 0.0;
         self.heard += seconds;
-        let k = 1.0 - (-seconds / if first { 0.4 } else { Self::SLOW }).exp();
+        let k = if seed { 1.0 } else { 1.0 - (-seconds / if first { 0.4 } else { Self::SLOW }).exp() };
         for (avg, sum) in self.avg.iter_mut().zip(sums) {
             *avg += (sum / block - *avg) * k;
         }

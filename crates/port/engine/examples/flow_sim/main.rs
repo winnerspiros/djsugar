@@ -415,10 +415,20 @@ fn batch(ta: &Arc<Track>, tb: &Arc<Track>, jobs: &str) -> usize {
 }
 
 /// Renders a score to `out`, and with `stems` each stem's layers summed into a file of its own there.
-fn rebuild(json: &Path, out: &Path, stems: Option<&Path>) -> Result<(), String> {
+fn rebuild(json: &Path, out: &Path, stems: Option<&Path>, air: bool) -> Result<(), String> {
+    // A rebuild plays the files untouched unless asked (--air): the decks' enhancer reshapes what they play.
+    djsugar_engine::dsp::set_air(air);
     let text = std::fs::read_to_string(json).map_err(|e| format!("{}: {e}", json.display()))?;
     let s = score::parse(&text, json.parent().unwrap_or(Path::new(".")))?;
-    let tracks = s.layers.iter().map(|l| song(&l.file)).collect::<Result<Vec<_>, _>>()?;
+    // A file on several decks (overlapping segments) is decoded once.
+    let mut loaded: std::collections::HashMap<&Path, Arc<Track>> = std::collections::HashMap::new();
+    let mut tracks = Vec::new();
+    for l in &s.layers {
+        if !loaded.contains_key(l.file.as_path()) {
+            loaded.insert(&l.file, song(&l.file)?);
+        }
+        tracks.push(Arc::clone(&loaded[l.file.as_path()]));
+    }
     fn io(p: &Path) -> impl Fn(std::io::Error) -> String + '_ {
         move |e| format!("{}: {e}", p.display())
     }
@@ -518,7 +528,7 @@ fn main() {
     };
     let first = args.first().map(String::as_str);
     if let (Some("score"), Some(json), Some(out)) = (first, arg(&args, "--score"), arg(&args, "--out")) {
-        return done(rebuild(&json, &out, arg(&args, "--stems").as_deref()));
+        return done(rebuild(&json, &out, arg(&args, "--stems").as_deref(), args.iter().any(|a| a == "--air")));
     }
     if let (Some("compare"), Some(real), Some(b)) = (first, arg(&args, "--real"), arg(&args, "--rebuilt")) {
         return done(measure(&real, &b, arg(&args, "--json").as_deref()));

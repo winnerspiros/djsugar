@@ -71,7 +71,7 @@ impl Segment {
 }
 
 /// Mix seconds and values, linear between points and held past the ends.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Curve(Vec<(f64, f64)>);
 
 impl Curve {
@@ -125,7 +125,7 @@ fn num(v: &Value, key: &str) -> Option<f64> {
     v.get(key).and_then(Value::as_f64)
 }
 
-fn layer(v: &Value, dir: &Path) -> Result<Layer, String> {
+fn layer(v: &Value, dir: &Path) -> Result<Vec<Layer>, String> {
     let file = v.get("file").and_then(Value::as_str).ok_or("a layer without \"file\"")?;
     let stem_name = v.get("stem").and_then(Value::as_str).unwrap_or("full");
     let stem = STEMS.iter().position(|s| *s == stem_name).ok_or(format!("unknown stem \"{stem_name}\""))?;
@@ -142,12 +142,6 @@ fn layer(v: &Value, dir: &Path) -> Result<Layer, String> {
         segments.push(seg);
     }
     segments.sort_by(|a, b| a.mix_t0.total_cmp(&b.mix_t0));
-    if let Some(w) = segments.windows(2).find(|w| w[1].mix_t0 < w[0].end() - 1e-9) {
-        return Err(format!(
-            "{file}: segments {:?} and {:?} overlap; put the second on a layer of its own",
-            w[0], w[1]
-        ));
-    }
     let pitch = num(v, "pitch").unwrap_or(0.0);
     if pitch.abs() > PITCH_RANGE {
         return Err(format!("{file}: pitch {pitch} is past the engine's {PITCH_RANGE} semitones"));
@@ -167,7 +161,20 @@ fn layer(v: &Value, dir: &Path) -> Result<Layer, String> {
         Curve(p)
     });
     let path = Path::new(file);
-    Ok(Layer { file: if path.is_absolute() { path.into() } else { dir.join(path) }, stem, segments, pitch, curves })
+    let file: PathBuf = if path.is_absolute() { path.into() } else { dir.join(path) };
+    // Overlapping segments (a stab over the song's own run) each take the first lane free when they start: a deck
+    // more with the same file and curves, only where they overlap.
+    let mut lanes: Vec<Vec<Segment>> = Vec::new();
+    for seg in segments {
+        match lanes.iter_mut().find(|l| l.last().is_none_or(|p| seg.mix_t0 >= p.end() - 1e-9)) {
+            Some(l) => l.push(seg),
+            None => lanes.push(vec![seg]),
+        }
+    }
+    Ok(lanes
+        .into_iter()
+        .map(|segments| Layer { file: file.clone(), stem, segments, pitch, curves: curves.clone() })
+        .collect())
 }
 
 /// Reads a score; relative file names are taken from `dir`, the score's folder.
@@ -179,7 +186,10 @@ pub fn parse(json: &str, dir: &Path) -> Result<Score, String> {
         .ok_or("a score without \"layers\"")?
         .iter()
         .map(|l| layer(l, dir))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     let end = layers.iter().flat_map(|l| &l.segments).map(Segment::end).fold(0.0, f64::max);
     Ok(Score { rate: num(&v, "rate").unwrap_or(44_100.0) as u32, seconds: num(&v, "seconds").unwrap_or(end), layers })
 }
@@ -409,12 +419,12 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_segments_and_reversed_play_are_refused() {
+    fn overlapping_segments_take_a_deck_more_and_reversed_play_is_refused() {
         let dir = Path::new(".");
         let one = |seg: &str| parse(&format!(r#"{{"layers": [{{"file": "a", "segments": {seg}}}]}}"#), dir);
-        assert!(one("[[0, 0, 4, 1], [10, 3, 4, 1]]").unwrap_err().contains("overlap"));
+        assert_eq!(one("[[0, 0, 4, 1], [10, 3, 4, 1], [20, 8, 1, 1]]").unwrap().layers.len(), 2);
         assert!(one("[[0, 0, 4, -1]]").is_err());
-        assert!(one("[[0, 0, 4, 1], [10, 4, 4, 1]]").is_ok());
+        assert_eq!(one("[[0, 0, 4, 1], [10, 4, 4, 1]]").unwrap().layers.len(), 1);
         assert!(one("[[0, 0, 4, 1, 2.5]]").is_err());
     }
 
