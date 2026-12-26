@@ -1327,6 +1327,14 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
             ui.drag("PrefsScroll", 0.0, -2000.0);
             ui.render(r);
         }
+        // The outputs below the main and headphones sections are scrolled to until they show.
+        for _ in 0..40 {
+            if !tap.starts_with("Route") || ui.targets().iter().any(|t| t.0 == tap) {
+                break;
+            }
+            ui.drag("PrefsScroll", 0.0, -60.0);
+            ui.render(r);
+        }
         if !ui.tap(tap) {
             faults.push(format!("{name}: no {tap}"));
             return;

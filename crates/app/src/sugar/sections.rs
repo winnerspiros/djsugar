@@ -53,7 +53,7 @@ pub fn scrolling(
         if x1 < 0.0 || x0 > r.w {
             continue;
         }
-        hits.push(Hit { rect: Rect::new(r.x + x0.max(0.0), r.y, 16.0, 16.0), target: Target::SectionLoop(d, n) });
+        hits.push(Hit { rect: Rect::new(r.x + x0.max(0.0), r.y, 24.0, 20.0), target: Target::SectionLoop(d, n) });
         let ink = fade(rgb(0xffffff), 0x60);
         for (bx, dx) in [(x0, 0.0), (x1 - 1.0, -5.0)] {
             if (0.0..r.w).contains(&bx) {
@@ -68,7 +68,7 @@ pub fn scrolling(
             let ink = if c.mix_in { CUE_IN } else { CUE_OUT };
             let y = if c.mix_in { r.y + r.h - 12.0 } else { r.y + r.h - 20.0 };
             p.rect(r.x + cx - 3.0, y, 6.0, 6.0, 3.0, ink);
-            hits.push(Hit { rect: Rect::new(r.x + cx - 8.0, y - 5.0, 16.0, 16.0), target: Target::SectionCue(d, n) });
+            hits.push(Hit { rect: Rect::new(r.x + cx - 11.0, y - 7.0, 22.0, 20.0), target: Target::SectionCue(d, n) });
         }
     }
 }
