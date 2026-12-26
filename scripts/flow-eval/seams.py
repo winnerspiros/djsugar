@@ -31,6 +31,13 @@ def lines_s(s):
     return [s["first"] + b[0] * s["bar"] for b in s.get("sections", [])]
 
 
+def mid_sung(s, at):
+    """Whether `at` falls between two sung bars of the song (inside a sung line)."""
+    sung = s.get("sung") or []
+    k = round((at - s["first"]) / s["bar"])
+    return 0 < k < len(sung) and sung[k - 1] and sung[k]
+
+
 def off_line(s, at):
     """Bars from `at` to the song's nearest section line."""
     lines = lines_s(s)
@@ -59,6 +66,11 @@ for k, r in enumerate(starts):
         "a_out_bars_off_section": a and off_line(a, r["out_at"]),
         "a_left_bars": a and round((a["seconds"] - r["out_at"]) / a["bar"], 1),
         "b_in_bars_off_section": b and off_line(b, r["in_at"]),
+        "recipe": r.get("recipe"),
+        "moves_per_min": a and r.get("busy") and round(r["busy"][0] / max(r["bars"] * a["bar"] / 60, 1e-6), 1),
+        "at_once": r.get("busy") and r["busy"][1],
+        "mid_line": bool(a and b and r.get("marks") and (mid_sung(a, r["out_at"] + r["marks"][0] * a["bar"])
+                                                          or mid_sung(b, r["in_at"] + r["marks"][1] * b["bar"]))),
     })
 set_s = timeline[-1]["t"] if timeline else 0.0
 solo_s = max(set_s - blend_s, 1.0)
@@ -79,6 +91,9 @@ res = {
     "solo_ride_changes_per_min": round(ride_moves / (solo_s / 60), 1),
     "solo_moments_per_min": round(moments / (solo_s / 60), 2),
     "blend_layers_per_min": round(layers / max(blend_s / 60, 1e-6), 1),
+    "recipes": {k: sum(1 for s in seams if s["recipe"] == k) for k in {s["recipe"] for s in seams}},
+    "mid_line_swaps": sum(1 for s in seams if s["mid_line"]),
+    "craft_lines": re.findall(r"flow: craft ([^\n]*)", log)[-12:],
     "ride_move_lines": len(re.findall(r"flow: ride move at", log)),
     "seams": seams,
 }
