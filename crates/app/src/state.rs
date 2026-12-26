@@ -5836,6 +5836,10 @@ impl State {
         run.last = self.telemetry.decks[d].position / rate;
         if let Some(e) = run.edit {
             self.flow_edited = run.load;
+            // A longer song moves where the mix falls in time: the plan is made again for it.
+            if e.bars > 0 && self.flow_plan.take().is_some() {
+                crate::log::note("flow: perform edit lengthens the song; the mix is planned again");
+            }
             let shift = crate::flow::perform::length_change(&e);
             crate::log::note(&format!(
                 "flow: perform edit plays {shift:+.1}s more before the mix-out, which stays put"
@@ -5996,6 +6000,14 @@ impl State {
     /// program over it (a learned chance, no schedule), runs it on the song's own grid and calls it off when the
     /// listener touches the decks, seeks, pauses or a mix begins.
     fn flow_remix_step(&mut self) {
+        let soon = self.flow.is_none()
+            && self.flow_plan.as_ref().is_some_and(|(.., p)| {
+                (0..2).filter(|&d| self.telemetry.decks[d].playing).any(|d| {
+                    let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+                    (0.0..60.0).contains(&(p.out_at - self.telemetry.decks[d].position / rate))
+                })
+            });
+        djsugar_engine::background::set_mix_soon(soon);
         self.flow_home_step();
         let performing = self.flow_perform_step();
         if let Some(mut run) = self.flow_remix {

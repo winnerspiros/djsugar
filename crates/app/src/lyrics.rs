@@ -1268,7 +1268,9 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
             if let Err(why) = &got {
                 crate::log::note(&format!("lyrics of {}: {why}; checked again once that is done", shown(path)));
             }
-            while djsugar_engine::background::waiting_before(djsugar_engine::background::Work::Words).is_some() {
+            while djsugar_engine::background::waiting_before(djsugar_engine::background::Work::Words).is_some()
+                || djsugar_engine::background::yield_to_mix()
+            {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 if called_off(path) || !held(path) {
                     return None;

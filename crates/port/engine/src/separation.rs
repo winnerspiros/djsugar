@@ -916,6 +916,18 @@ pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) 
         crate::background::pause_while_away("stems");
         // In the DJ view the owner waits on them: no rests, and the turn is kept but for a song's beats.
         let urgent = !crate::background::player();
+        // Hot, with a mix coming: the turn goes to the next song's beats until the mix has them or starts.
+        if crate::background::yield_to_mix() {
+            crate::note("stems stand aside: a mix within a minute at heat level 3");
+            drop(turn.take());
+            while crate::background::yield_to_mix() {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if !keep_going() {
+                    return false;
+                }
+            }
+            turn.replace(take());
+        }
         pace.borrow_mut().set_urgent(urgent);
         if !pace.borrow_mut().between(urgent, &keep_going) {
             return false;

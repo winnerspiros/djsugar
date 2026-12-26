@@ -62,6 +62,9 @@ fn giving_way() -> Option<&'static str> {
     if WANTED.load(Relaxed) > 0 {
         return Some("untimed lyrics");
     }
+    if crate::background::yield_to_mix() {
+        return Some("a mix coming up hot");
+    }
     match crate::background::waiting_before(crate::background::Work::Words)? {
         crate::background::Work::Beats => Some("a song's beats"),
         crate::background::Work::Stems => Some("a deck's stems"),

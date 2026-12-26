@@ -412,6 +412,19 @@ pub fn set_stems_in_player(on: bool) {
 }
 
 /// Decks (by bit) whose song Flow mixes into next: its beats are needed before it plays.
+static MIX_SOON: AtomicBool = AtomicBool::new(false);
+
+/// Tells heavy work that a Flow mix starts within about a minute.
+pub fn set_mix_soon(soon: bool) {
+    MIX_SOON.store(soon, Ordering::Relaxed);
+}
+
+/// Whether the playing song's stems and lyric checks stand aside for the next song's beats: a mix within a
+/// minute on a phone at heat level 3 or more, where they would take the headroom the beats need.
+pub fn yield_to_mix() -> bool {
+    MIX_SOON.load(Ordering::Relaxed) && heat_felt() >= 3
+}
+
 static MIX_NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Tells heavy work which deck Flow mixes into next (None: none), so its analysis neither waits to play nor
