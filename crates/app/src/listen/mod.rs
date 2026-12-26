@@ -1484,7 +1484,9 @@ pub(crate) fn cover(p: &mut Painter, s: &mut State, i: u32, r: Rect, radius: f32
 /// way out and the way to keep it.
 pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     use crate::state::Shelf;
-    let Some(what) = s.naming.filter(|_| s.view == View::Lib || s.naming_mix.is_some()) else { return };
+    let Some(what) = s.naming.filter(|_| s.view == View::Lib || s.naming_mix.is_some() || s.naming_lastfm) else {
+        return;
+    };
     p.layer();
     p.rect(0.0, 0.0, w, h, 0.0, fade(glass::BLACK, 0x80));
     // Under the screen the window takes the whole of, a touch is one on the field: only the buttons end it.
@@ -1498,6 +1500,7 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let pad = 22.0;
     let title = match what {
         _ if s.naming_artist => "Artist",
+        _ if s.naming_lastfm => "Last.fm username (- to clear)",
         _ if s.naming_note => "Mix notes",
         _ if s.naming_mix.is_some() => "Rename mix",
         Shelf::Tag(_) => "Rename tag",

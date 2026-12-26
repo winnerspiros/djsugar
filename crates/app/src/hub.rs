@@ -278,6 +278,34 @@ impl Clients {
     }
 
     /// A page of a search, or of the account's list `q` when `listed`.
+    /// An account's plays, likes and top songs; liked lists come with no times of their own.
+    fn history(&self, sv: Service) -> Option<Vec<sugar_net::Played>> {
+        let liked = |hits: Vec<Hit>| {
+            hits.into_iter().map(|h| sugar_net::Played {
+                artist: h.artist,
+                title: h.title,
+                isrc: String::new(),
+                seconds: h.seconds,
+                at: 0,
+                how: sugar_net::Heard::Liked,
+            })
+        };
+        let page = |list: &str| self.search(sv, list, None, true).ok().map(|p| p.hits).unwrap_or_default();
+        let got = match sv {
+            Service::YouTube => {
+                let mut out = self.ytmusic.history().unwrap_or_default();
+                out.extend(liked(page(ytmusic::LIKED)));
+                out
+            }
+            Service::Spotify => crate::spotify::history(&self.spotify),
+            Service::Tidal => self.tidal.history().ok()?,
+            Service::Deezer => self.deezer.history().ok()?,
+            Service::SoundCloud | Service::Instagram => liked(page("liked")).collect(),
+            _ => return None,
+        };
+        Some(got)
+    }
+
     fn search(&self, sv: Service, q: &str, more: Option<&str>, listed: bool) -> Result<Page> {
         match sv {
             Service::YouTube if listed => self.ytmusic.list(q, more).map(|p| Page { hits: p.hits, more: p.more }),
@@ -1356,10 +1384,10 @@ impl Hub {
         }
     }
 
-    /// Asks the first page of an account's list for Flow's history, apart from the DJ's own view of the service.
+    /// Asks an account's history for Flow through the service's own client, apart from the DJ's view of it.
     pub fn history_asker(&self) -> crate::flow::history::Ask {
         let c = self.clients.clone();
-        std::sync::Arc::new(move |sv: Service, list: &str| c.search(sv, list, None, true).ok().map(|p| p.hits))
+        std::sync::Arc::new(move |sv: Service| c.history(sv))
     }
 
     /// Asks a mix's tracklist with the hub's own YouTube session, so its visitor ID and pacing are shared.

@@ -58,6 +58,29 @@ pub fn list(dir: &Path, request: &str, more: Option<&str>) -> Result<Page> {
     djsugar_spotify::browse(dir, request, offset, PAGE).map(|v| page(&v)).map_err(Error::Refused)
 }
 
+/// The account's plays, saved tracks and top songs and artists, for Flow; nothing when Spotify says no.
+pub fn history(dir: &Path) -> Vec<sugar_net::Played> {
+    let rows = djsugar_spotify::history(dir).unwrap_or_default();
+    rows.iter()
+        .filter_map(|v| {
+            let how = match v["how"].as_str()? {
+                "played" => sugar_net::Heard::Played,
+                "liked" => sugar_net::Heard::Liked,
+                _ => sugar_net::Heard::Top,
+            };
+            Some(sugar_net::Played {
+                artist: text(&v["artist"]),
+                title: text(&v["title"]),
+                isrc: text(&v["isrc"]),
+                seconds: (v["ms"].as_u64().unwrap_or(0) / 1000) as u32,
+                at: sugar_net::epoch(v["at"].as_str().unwrap_or_default()),
+                how,
+            })
+        })
+        .filter(|p| !p.artist.is_empty())
+        .collect()
+}
+
 /// The account's name as Spotify shows it.
 pub fn name(dir: &Path) -> Option<String> {
     let v = djsugar_spotify::browse(dir, "profile", 0, 1).ok()?;

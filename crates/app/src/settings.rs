@@ -1107,6 +1107,10 @@ pub fn page(
                 crate::flow::audience::chosen_country()
                     .map_or_else(|| "Auto".to_owned(), |c| crate::flow::audience::country_name(&c)),
             ),
+            Row::Action(crate::state::Target::LastFmUser, {
+                let user = crate::flow::history::lastfm_user();
+                if user.is_empty() { "Last.fm username".into() } else { format!("Last.fm: {user}") }
+            }),
             Row::Opt(Opt::ListenPause),
             Row::Opt(Opt::YieldSound),
         ],

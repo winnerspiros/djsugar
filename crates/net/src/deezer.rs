@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::http::{agent, read};
-use crate::{Error, Hit, Result};
+use crate::{Error, Heard, Hit, Played, Result};
 
 const SEARCH: &str = "https://api.deezer.com/search";
 /// Hands out the pass a visitor reads lyrics with.
@@ -203,6 +203,61 @@ impl Account {
             self.pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1 = sid;
         }
         json_of(sent)
+    }
+
+    /// The account's history for Flow: its last plays with their times, its loved songs, its Flow and the
+    /// artists it follows, a page of each.
+    pub fn history(&self) -> Result<Vec<Played>> {
+        let user = self.user_id()?;
+        let song = |t: &Value, at: u64, how: Heard| {
+            track(t).map(|h| Played {
+                artist: h.artist,
+                title: h.title,
+                isrc: field(t, "ISRC"),
+                seconds: h.seconds,
+                at,
+                how,
+            })
+        };
+        let data = |v: &Value| v["results"]["data"].as_array().cloned().unwrap_or_default();
+        let mut out = Vec::new();
+        let heard = self.call("user.getSongsHistory", json!({"nb": 100, "start": 0}), true)?;
+        for t in data(&heard) {
+            let at = field(&t, "TS").parse().unwrap_or(0);
+            out.extend(song(&t, at, Heard::Played));
+        }
+        let loved = json!({"user_id": user.to_string(), "tab": "loved", "nb": PAGE, "start": 0});
+        let v = self.call("deezer.pageProfile", loved, true).unwrap_or_default();
+        for t in v["results"]["TAB"]["loved"]["data"].as_array().into_iter().flatten() {
+            out.extend(song(t, field(t, "DATE_FAVORITE").parse().unwrap_or(0), Heard::Liked));
+        }
+        let flow = self.call("radio.getUserRadio", json!({"user_id": user.to_string()}), true).unwrap_or_default();
+        out.extend(data(&flow).iter().filter_map(|t| song(t, 0, Heard::Top)));
+        let artists = json!({"user_id": user.to_string(), "tab": "artists", "nb": 50, "start": 0});
+        let v = self.call("deezer.pageProfile", artists, true).unwrap_or_default();
+        for a in v["results"]["TAB"]["artists"]["data"].as_array().into_iter().flatten() {
+            let artist = field(a, "ART_NAME");
+            if !artist.is_empty() {
+                out.push(Played {
+                    artist,
+                    title: String::new(),
+                    isrc: String::new(),
+                    seconds: 0,
+                    at: 0,
+                    how: Heard::Top,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn user_id(&self) -> Result<u64> {
+        let user = self.name.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        if user != 0 {
+            return Ok(user);
+        }
+        self.user()?;
+        Ok(self.name.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0)
     }
 
     /// A page of the songs loved, the playlists, or one playlist; `more` is how many were given already.

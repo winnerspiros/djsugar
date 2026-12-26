@@ -610,6 +610,62 @@ pub fn playlist_rows(dir: &Path, id: &str) -> Result<Vec<(String, String, String
     })
 }
 
+/// The account's history for Flow, asked of the Web API with the session's own token and apart from the lists
+/// browsed: last plays and saved tracks with their times, top tracks and artists over each term.
+/// `[{"artist", "title", "isrc", "ms", "at", "how": "played" | "liked" | "top"}]`; one turned down is left out.
+pub fn history(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let dir = dir.to_path_buf();
+    guarded(move || async move {
+        let session = session(&dir).await?;
+        let token = session.login5().auth_token().await.map_err(|e| format!("Token: {e}"))?.access_token;
+        let get = |path: String| {
+            let (session, token) = (session.clone(), token.clone());
+            async move {
+                let req = http::Request::get(format!("https://api.spotify.com/v1/me/{path}"))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .body(bytes::Bytes::new())
+                    .ok()?;
+                let body = session.http_client().request_body(req).await.ok()?;
+                serde_json::from_slice::<serde_json::Value>(&body).ok()
+            }
+        };
+        let row = |t: &serde_json::Value, at: &str, how: &str| {
+            let artists: Vec<&str> =
+                t["artists"].as_array().into_iter().flatten().filter_map(|a| a["name"].as_str()).collect();
+            serde_json::json!({
+                "artist": artists.join(", "),
+                "title": t["name"],
+                "isrc": t["external_ids"]["isrc"],
+                "ms": t["duration_ms"],
+                "at": at,
+                "how": how,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(v) = get("player/recently-played?limit=50".into()).await {
+            for i in v["items"].as_array().into_iter().flatten() {
+                out.push(row(&i["track"], i["played_at"].as_str().unwrap_or_default(), "played"));
+            }
+        }
+        if let Some(v) = get("tracks?limit=50".into()).await {
+            for i in v["items"].as_array().into_iter().flatten() {
+                out.push(row(&i["track"], i["added_at"].as_str().unwrap_or_default(), "liked"));
+            }
+        }
+        for term in ["short_term", "medium_term", "long_term"] {
+            if let Some(v) = get(format!("top/tracks?time_range={term}&limit=20")).await {
+                out.extend(v["items"].as_array().into_iter().flatten().map(|t| row(t, "", "top")));
+            }
+            if let Some(v) = get(format!("top/artists?time_range={term}&limit=20")).await {
+                for a in v["items"].as_array().into_iter().flatten() {
+                    out.push(serde_json::json!({ "artist": a["name"], "title": "", "at": "", "how": "top" }));
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

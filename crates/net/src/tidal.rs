@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::http::{agent, net, read};
-use crate::{Error, Hit, Result};
+use crate::{Error, Heard, Hit, Played, Result};
 
 /// A TIDAL player's client, as tiddl signs in with: given the device sign-in and the playback answers, which
 /// a developer.tidal.com app is not, whose page with a loopback return was turned away on the phone.
@@ -220,6 +220,43 @@ impl Account {
         Ok((hits, (u64::from(from) + u64::from(PAGE) < total).then(|| (from + PAGE).to_string())))
     }
 
+    /// The account's history for Flow, a page of each: kept tracks with when they were kept, kept albums' and
+    /// artists' names, and the tracks of the mixes TIDAL makes of its listening (My Mix and the rest).
+    pub fn history(&self) -> Result<Vec<Played>> {
+        let me = self.lock().4.clone();
+        let fav = |what: &str| {
+            self.api(&format!("{PLAY}/users/{me}/favorites/{what}?limit=50&order=DATE&orderDirection=DESC"))
+        };
+        let mut out = Vec::new();
+        for i in fav("tracks")?["items"].as_array().into_iter().flatten() {
+            out.extend(played(&i["item"], crate::epoch(i["created"].as_str().unwrap_or_default()), Heard::Liked));
+        }
+        for what in ["albums", "artists"] {
+            for i in fav(what).ok().iter().flat_map(|v| v["items"].as_array()).flatten() {
+                let item = &i["item"];
+                let name = if what == "artists" { &item["name"] } else { &item["artist"]["name"] };
+                out.extend(name.as_str().filter(|n| !n.is_empty()).map(|n| Played {
+                    artist: n.to_owned(),
+                    title: String::new(),
+                    isrc: String::new(),
+                    seconds: 0,
+                    at: crate::epoch(i["created"].as_str().unwrap_or_default()),
+                    how: Heard::Top,
+                }));
+            }
+        }
+        let page = self.api(&format!("{PLAY}/pages/my_collection_my_mixes?deviceType=BROWSER&locale=en_US")).ok();
+        let mut mixes: Vec<String> = Vec::new();
+        mix_ids(page.as_ref().unwrap_or(&Value::Null), &mut mixes);
+        for id in mixes.iter().take(4) {
+            let items = self.api(&format!("{PLAY}/mixes/{id}/items?limit=25")).ok();
+            for i in items.iter().flat_map(|v| v["items"].as_array()).flatten() {
+                out.extend(played(&i["item"], 0, Heard::Top));
+            }
+        }
+        Ok(out)
+    }
+
     /// A page of TIDAL's own search, whose rows are TIDAL's own ids: what a signed-in account can stream.
     pub fn search(&self, q: &str, more: Option<&str>) -> Result<(Vec<Hit>, Option<String>)> {
         let from: u32 = more.and_then(|m| m.parse().ok()).unwrap_or(0);
@@ -330,6 +367,31 @@ fn manifest(id: &str, v: &Value) -> Result<(String, &'static str)> {
 }
 
 /// One row of a search answer: a track by its artist, its length and its cover.
+/// A track row as a song of the account's history.
+fn played(v: &Value, at: u64, how: Heard) -> Option<Played> {
+    let h = hit(v)?;
+    let isrc = v["isrc"].as_str().unwrap_or_default().to_owned();
+    Some(Played { artist: h.artist, title: h.title, isrc, seconds: h.seconds, at, how })
+}
+
+/// The ids of the mixes a page holds, in order.
+fn mix_ids(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            let mix =
+                m.get("mixType").is_some() || m.get("type").and_then(Value::as_str).is_some_and(|t| t.contains("MIX"));
+            if let (true, Some(id)) = (mix, m.get("id").and_then(Value::as_str))
+                && !out.iter().any(|x| x == id)
+            {
+                out.push(id.to_owned());
+            }
+            m.values().for_each(|x| mix_ids(x, out));
+        }
+        Value::Array(a) => a.iter().for_each(|x| mix_ids(x, out)),
+        _ => {}
+    }
+}
+
 fn hit(v: &Value) -> Option<Hit> {
     let id = v["id"].as_u64()?.to_string();
     let title = v["title"].as_str().filter(|s| !s.is_empty())?.to_owned();

@@ -49,6 +49,53 @@ pub mod ytmusic;
 /// while all are asked at once and the answer waits on the slowest.
 pub const REACH_LYRICS: std::time::Duration = std::time::Duration::from_millis(1200);
 
+/// How a song came up in an account's history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+    Played,
+    Liked,
+    /// Among the account's most played, or a mix the service made of them.
+    Top,
+}
+
+/// A song (or, with no title, an artist) from an account's history; `at` when, in seconds since the epoch, 0
+/// when the service does not say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Played {
+    pub artist: String,
+    pub title: String,
+    pub isrc: String,
+    pub seconds: u32,
+    pub at: u64,
+    pub how: Heard,
+}
+
+/// Seconds since the epoch of a time as "2026-12-25T10:11:12.345Z" (or with an offset); 0 if it is not one.
+pub fn epoch(s: &str) -> u64 {
+    let num = |a: usize, b: usize| s.get(a..b).and_then(|x| x.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d), Some(h), Some(mi), Some(sec)) =
+        (num(0, 4), num(5, 7), num(8, 10), num(11, 13), num(14, 16), num(17, 19))
+    else {
+        return 0;
+    };
+    // Days from the civil date, as in Howard Hinnant's algorithm.
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let rest = s.get(19..).unwrap_or_default().trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let off = match rest.as_bytes().first() {
+        Some(b'+' | b'-') if rest.len() >= 6 => {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            let n = |a: usize, b: usize| rest.get(a..b).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+            sign * (n(1, 3) * 3600 + n(4, 6) * 60)
+        }
+        _ => 0,
+    };
+    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + sec - off).unwrap_or(0)
+}
+
 /// One search result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hit {
@@ -109,3 +156,14 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn times_read_as_seconds_since_the_epoch() {
+        assert_eq!(super::epoch("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(super::epoch("2024-02-29T12:00:00.123Z"), 1_709_208_000);
+        assert_eq!(super::epoch("2024-02-29T13:00:00+01:00"), 1_709_208_000);
+        assert_eq!(super::epoch("soon"), 0);
+    }
+}

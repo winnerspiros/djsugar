@@ -10,11 +10,13 @@ use sha1::{Digest, Sha1};
 
 use crate::http::{agent, read};
 use crate::youtube::continuation;
-use crate::{Error, Hit, Result};
+use crate::{Error, Heard, Hit, Played, Result};
 
 const ORIGIN: &str = "https://music.youtube.com";
 /// The web player's version when its page does not tell; an old one gets empty lists.
 const VERSION: &str = "1.20261104.00.00";
+/// The web player's client version, for YouTube's own history.
+const WEB_VERSION: &str = "2.20261201.00.00";
 const AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -255,6 +257,59 @@ impl Account {
             return Err(Error::Refused("YouTube did not accept the sign-in. Sign out, then sign in again".into()));
         }
         Ok(Page { hits, more: continuation(&v) })
+    }
+
+    /// The account's history for Flow: YouTube Music's, its shelves named by day, and YouTube's own; each row
+    /// timed from its day, newest first, a few minutes apart.
+    pub fn history(&self) -> Result<Vec<Played>> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let music = self.post("browse", json!({ "browseId": "FEmusic_history" }), true)?;
+        let mut out = days(&music, now);
+        // YouTube's own history is asked as its site asks; a failure there leaves YouTube Music's.
+        if let Ok(web) = self.post_web("browse", json!({ "browseId": "FEhistory" })) {
+            let seen: Vec<String> = out.iter().map(|p| p.title.to_lowercase()).collect();
+            let rows = crate::youtube::parse_search(&web, 100);
+            out.extend(rows.into_iter().enumerate().filter(|(_, h)| !seen.contains(&h.title.to_lowercase())).map(
+                |(i, h)| Played {
+                    artist: h.artist,
+                    title: h.title,
+                    isrc: String::new(),
+                    seconds: h.seconds,
+                    at: now.saturating_sub(240 * i as u64),
+                    how: Heard::Played,
+                },
+            ));
+        }
+        Ok(out)
+    }
+
+    /// A signed call to YouTube's own site, as its web player makes.
+    fn post_web(&self, endpoint: &str, mut body: Value) -> Result<Value> {
+        const WEB: &str = "https://www.youtube.com";
+        let cookies = self.kept().cookies.clone();
+        if sapisid(&cookies).is_empty() {
+            return Err(Error::Refused("Not signed in".into()));
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en" } });
+        let req = agent()
+            .post(format!("{WEB}/youtubei/v1/{endpoint}?prettyPrint=false"))
+            .config()
+            .timeout_global(Some(TIMEOUT))
+            .build()
+            .header("Content-Type", "application/json")
+            .header("User-Agent", AGENT)
+            .header("Origin", WEB)
+            .header("X-Origin", WEB)
+            .header("X-Goog-AuthUser", "0")
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", WEB_VERSION)
+            .header("Cookie", &cookies)
+            .header("Authorization", signed(&cookies, now, WEB));
+        match read(req.send(body.to_string()))? {
+            (200..=299, text) => serde_json::from_str(&text).map_err(|_| Error::Parse("not JSON")),
+            (s, _) => Err(Error::Status(s)),
+        }
     }
 
     /// A page of the account's playlists; the caller follows `more` to the end, with no cap of its own here.
@@ -605,6 +660,41 @@ fn picture(v: &Value) -> String {
     url
 }
 
+/// How many days back a history shelf's title says its rows were played.
+fn days_back(title: &str) -> u64 {
+    match title.trim() {
+        "Today" => 0,
+        "Yesterday" => 1,
+        "This week" => 3,
+        "Last week" => 10,
+        "This month" => 15,
+        "Last month" => 45,
+        _ => 90,
+    }
+}
+
+/// A history page's rows, each shelf's timed from its title and a few minutes apart within it.
+fn days(page: &Value, now: u64) -> Vec<Played> {
+    let mut out: Vec<Played> = Vec::new();
+    walk(page, &mut |o| {
+        let Some(shelf) = o.get("musicShelfRenderer").filter(|s| s.is_object()) else { return false };
+        let from = now.saturating_sub(days_back(&text(&shelf["title"])) * 86_400);
+        for (i, h) in tracks(shelf).into_iter().enumerate() {
+            let at = from.saturating_sub(240 * i as u64);
+            out.push(Played {
+                artist: h.artist,
+                title: h.title,
+                isrc: String::new(),
+                seconds: h.seconds,
+                at,
+                how: Heard::Played,
+            });
+        }
+        true
+    });
+    out
+}
+
 /// The tracks of a page that can be played; those that can not have no video.
 fn tracks(page: &Value) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::new();
@@ -733,6 +823,36 @@ mod tests {
         assert_eq!((found[0].art.as_str(), found[1].seconds), ("large", 125), "a search's row tells its length last");
         assert_eq!(found[0].artist, "Artist", "the length is no part of the artist");
         assert!(signed_in_page(&page) && !signed_in_page(&json!({"responseContext": {}})));
+    }
+
+    #[test]
+    fn the_history_page_times_each_shelf_by_its_day() {
+        let row = |id: &str, title: &str| {
+            json!({"musicResponsiveListItemRenderer": {
+                "playlistItemData": {"videoId": id},
+                "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": title}]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Daft Punk"}, {"text": " \u{2022} Discovery"}]}}}],
+                "fixedColumns": [{"musicResponsiveListItemFixedColumnRenderer": {"text": {"simpleText": "5:20"}}}]}})
+        };
+        let shelf = |title: &str, rows: Vec<Value>| json!({"musicShelfRenderer": {"title": {"runs": [{"text": title}]}, "contents": rows}});
+        let page = json!({"contents": {"singleColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"content":
+            {"sectionListRenderer": {"contents": [
+                shelf("Today", vec![row("a", "One More Time"), row("b", "Aerodynamic")]),
+                shelf("Yesterday", vec![row("c", "Digital Love")])]}}}}]}}});
+        let now = 1_000_000;
+        let got = days(&page, now);
+        let seen: Vec<(&str, &str, u32, u64)> =
+            got.iter().map(|p| (p.artist.as_str(), p.title.as_str(), p.seconds, p.at)).collect();
+        assert_eq!(
+            seen,
+            [
+                ("Daft Punk", "One More Time", 320, now),
+                ("Daft Punk", "Aerodynamic", 320, now - 240),
+                ("Daft Punk", "Digital Love", 320, now - 86_400)
+            ]
+        );
+        assert!(got.iter().all(|p| p.how == Heard::Played));
     }
 
     #[test]

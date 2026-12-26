@@ -149,6 +149,8 @@ pub enum Target {
     /// Settings › Analysis: deletes the kept stems, or the small per-song caches.
     ClearStems,
     ClearSmall,
+    /// Settings › Listen: the Last.fm username, typed in the name window.
+    LastFmUser,
     /// Something in Prepare.
     Prepare(crate::sugar::prepare::Prep),
     Cue(usize),
@@ -1863,6 +1865,8 @@ pub struct State {
     pub naming_note: bool,
     /// Whether the name window types the export sheet's artist.
     pub naming_artist: bool,
+    /// The name window takes the Last.fm username, for Flow's history.
+    pub naming_lastfm: bool,
     /// The player's Lists page has one of them open.
     pub listen_list: bool,
     /// Each deck's effect unit: three slots (effect, on, knob), then the dry/wet mix.
@@ -2416,6 +2420,7 @@ impl State {
             naming_mix: None,
             naming_note: false,
             naming_artist: false,
+            naming_lastfm: false,
             listen_list: false,
             tag_menu: None,
             name_buf: String::new(),
@@ -3841,7 +3846,9 @@ impl State {
                 related.extend(online.get(crate::related::song_key(&e.title).as_str()).into_iter().flatten().cloned());
                 let g = |f: fn(&crate::prepare::chem::Traits) -> f32| t.as_ref().map_or(0.5, f);
                 // Plays and likes on the services, each weighed by what its history has proved worth.
-                let elsewhere = heard.credit(&e.artist, &e.title, 0);
+                let isrc =
+                    crate::flow::perceive::profile(self, &key).and_then(|p| p.meta.as_ref()).map(|m| m.isrc.as_str());
+                let elsewhere = heard.credit(&e.artist, &e.title, isrc.unwrap_or(""), 0);
                 let plays = self.plays.count(&key) + elsewhere.plays.round() as u32;
                 let own = last.get(key.as_str()).map(|&at| now.saturating_sub(at) as f32 / 86_400.0);
                 let age = match (own, elsewhere.age) {
@@ -3899,7 +3906,9 @@ impl State {
     /// The song Flow plays next when nothing is lined up, planned a few songs ahead; the rest are logged as the
     /// songs to fetch ahead.
     fn flow_fill(&mut self) -> Option<usize> {
-        if self.flow_seq.pool.len() != self.entries.len() {
+        // A pool made before the histories last changed is made again with them.
+        let heard = crate::flow::history::changed();
+        if heard || self.flow_seq.pool.len() != self.entries.len() {
             let playing = self.listen_live().and_then(|d| self.listen_index(d));
             self.flow_reseed(playing? as usize);
         }
@@ -3910,7 +3919,7 @@ impl State {
             .signed_in()
             .into_iter()
             .filter(|&sv| crate::flow::history::switch(sv).is_some_and(|o| self.settings.on(o)));
-        crate::flow::history::refresh_soon(&self.hub.history_asker(), on.collect());
+        crate::flow::history::refresh_soon(&self.hub.history_asker(), &on.collect::<Vec<_>>());
         self.flow_seq.room = crate::flow::audience::state();
         let picks = crate::flow::sequence::next_songs(&mut self.flow_seq, 6, &skip);
         if let Some(s) = picks.first().and_then(|p| self.flow_seq.pool.iter().find(|s| s.key == p.key)) {
@@ -6242,6 +6251,12 @@ impl State {
         let mix = self.naming_mix.take();
         let note = std::mem::take(&mut self.naming_note);
         let artist = std::mem::take(&mut self.naming_artist);
+        if std::mem::take(&mut self.naming_lastfm) {
+            if keep && !name.is_empty() {
+                crate::flow::history::set_lastfm_user(name);
+            }
+            return;
+        }
         if !keep || name.is_empty() {
             return;
         }
@@ -9115,6 +9130,11 @@ impl State {
                 crate::small_cache::clear(Some(keep));
             }
             Target::ClearSmall => crate::small_cache::clear(None),
+            Target::LastFmUser => {
+                self.name_buf = crate::flow::history::lastfm_user();
+                self.naming = Some(Shelf::Tracks);
+                self.naming_lastfm = true;
+            }
             Target::MapImport => {
                 self.app_menu = false;
                 self.import_mapping();
