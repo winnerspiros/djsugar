@@ -178,6 +178,7 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
     // When a song was last heard for the first time: ten minutes on without one, the set is stuck.
     let mut news = 0.0f64;
     let mut planned: Option<(u64, u64, u64, u64)> = None;
+    let mut rode: Option<u64> = None;
     let mut steps = 0u64;
     let (mut quiet, mut waited) = (0.0f64, std::time::Instant::now());
     let started = std::time::Instant::now();
@@ -220,6 +221,16 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
                 line(&mut songs, &v);
                 *was = now;
             }
+        }
+        // The ride's lanes as they are sent: how many, the changes they make and how many play at once.
+        let ride = s.flow_ride.as_ref().map(|r| (r.deck, r.lanes, r.moves, r.busy.len()));
+        if ride.is_some_and(|r| Some(r.1) != rode) {
+            let (deck, lanes, moves, at_once) = ride.unwrap_or_default();
+            rode = Some(lanes);
+            line(
+                &mut plans,
+                &json!({"event": "ride", "t": t, "deck": deck, "lanes": lanes, "moves": moves, "at_once": at_once}),
+            );
         }
         // Each plan as it comes back from the planner, made or made again.
         if let Some((x, y, p)) = &s.flow_plan

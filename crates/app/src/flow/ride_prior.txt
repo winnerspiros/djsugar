@@ -1,25 +1,32 @@
 # Flow ride prior: how busy a song played alone is and which moves go together. A copy named flow_ride_prior.txt
-# in the app's folder replaces it. Made by flow-train/scripts/ride_stats.py; see source for what it was read from.
-source=provisional: djmix 586 mixes + raveform 4851 mixes (loops/edits 0.30 a minute, 0.52 at p90, two decks 10% of the time) and the owner's reference set TrR1cND (about 20 control moves a second at its peak)
-moves_per_min=360
-lanes_at_once=2.5
+# in the app's folder replaces it; flow-train/scripts/ride_stats.py and the reference labels make it.
+source=reference sets TrR1cND and norita_wolf (DJ Norita, first 600 s each, flow-train/data/reference): 92 and 98 held stem moves a minute, 2.7 stems moving at once; djmix 586 mixes + raveform 4851 for club pacing (0.3 loops or edits a minute)
+moves_per_min=95
+lanes_at_once=2.7
 lanes_most=5
+# Shares of the reference's moves by stem: drums 0.28, vocals 0.26, bass 0.22, other 0.21.
 weight.eq_ride=3
-weight.bass_kill=2
-weight.filter_rise=2
-weight.drum_mute=2
-weight.vocal_alone=1
+weight.bass_kill=2.2
+weight.filter_rise=1.5
+weight.drum_mute=2.8
+weight.vocal_alone=2.5
 weight.chop=3
-weight.fader_cut=2
-weight.roll=1.5
+weight.fader_cut=1.5
+weight.roll=1.2
 weight.echo_throw=1.5
-weight.wash=0.7
+weight.wash=0.5
 weight.scratch=0.8
-pair.drum_mute.filter_rise=4
-pair.drum_mute.roll=3
-pair.filter_rise.roll=2.5
+# Stems moving within half a second of each other: drums+vocals 272, bass+vocals 222, bass+drums 215.
+pair.drum_mute.chop=2.5
+pair.drum_mute.vocal_alone=0.5
+pair.drum_mute.filter_rise=3
+pair.drum_mute.roll=2.5
+pair.bass_kill.drum_mute=2
+pair.bass_kill.chop=2
+pair.eq_ride.drum_mute=1.5
+pair.filter_rise.roll=2
 pair.vocal_alone.roll=2
-pair.filter_rise.echo_throw=2
+pair.filter_rise.echo_throw=1.5
 pair.bass_kill.eq_ride=0.3
 pair.chop.fader_cut=0.4
 pair.chop.scratch=0.5

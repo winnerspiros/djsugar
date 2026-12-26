@@ -138,7 +138,7 @@ impl Kind {
 /// How busy a ride is and which moves go together, read from `flow_ride_prior.txt` (else the measured default).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prior {
-    /// Control changes a minute: a ramp counts its ends, a chop each step.
+    /// Control changes a minute as the reference labels count them (a held change; a chop is one in, one out).
     pub moves_per_min: f64,
     /// Lanes playing at once, on average while any plays, and at most.
     pub lanes_at_once: f64,
@@ -237,11 +237,41 @@ pub struct Window {
     pub found: Vec<(Target, f64)>,
     /// The fader side the deck plays from, -1 left or 1 right.
     pub side: f64,
+    /// Whether the window ends on a phrase line, where builds, rolls and washes land.
+    pub phrase_end: bool,
+    /// Its sung lines in beats from its start, when the song's words are timed (else None).
+    pub sung: Option<Vec<(f64, f64)>>,
 }
 
 impl Window {
     fn found(&self, t: Target) -> f64 {
         self.found.iter().find(|f| f.0 == t).map_or(t.rest(), |f| f.1)
+    }
+
+    /// Whether a voice sings anywhere in `from..to` beats; with untimed words, as if it might.
+    fn sings(&self, from: f64, to: f64) -> bool {
+        self.sung.as_ref().is_none_or(|s| s.iter().any(|&(a, b)| a < to && from < b))
+    }
+
+    /// The beat a throw lands on: the beat after a sung line ends inside `at..end`, latest first; the bar's 1
+    /// when words are untimed; None when no line ends there.
+    fn line_end(&self, at: f64, end: f64) -> Option<f64> {
+        let Some(s) = &self.sung else { return Some(end) };
+        s.iter().map(|l| l.1.ceil()).filter(|&b| b > at + 1.0 && b <= end).max_by(f64::total_cmp)
+    }
+}
+
+/// Where a move of `kind` from `at` to `end` beats is placed well, by the song's phrases and voice: builds land
+/// on a phrase line, a voice is played alone or chopped only where it sings, a scratch sits in a vocal gap.
+fn placed(kind: Kind, w: &Window, at: f64, end: f64) -> bool {
+    let last = f64::from(w.bars) * w.beats_per_bar;
+    match kind {
+        Kind::Roll | Kind::DrumMute | Kind::Wash => w.phrase_end && (end - last).abs() < 1e-9,
+        Kind::FilterRise => end - at <= w.beats_per_bar * 2.0 || (w.phrase_end && (end - last).abs() < 1e-9),
+        Kind::VocalAlone | Kind::Chop => w.sings(end - w.beats_per_bar, end),
+        Kind::Scratch => w.sung.is_some() && !w.sings(end - 1.0, end),
+        Kind::EchoThrow => w.line_end(at, end).is_some(),
+        Kind::EqRide | Kind::BassKill | Kind::FaderCut => true,
     }
 }
 
@@ -281,7 +311,7 @@ fn curve(target: Target, kind: Kind, home: f64, pts: &[(f64, f64, Shape)]) -> La
     }
     let (from, to) = (pts.first().map_or(0.0, |x| x.0), pts.last().map_or(0.0, |x| x.0));
     p.push(to, home, Shape::Step);
-    Lane { target, kind, points: p, from, to, moves: pts.len() as u32 + 1 }
+    Lane { target, kind, points: p, from, to, moves: pts.len() as u32 }
 }
 
 /// A chop on `target` from `from` for `beats`: per `div` beats `on` for half a step, `home` between, then home.
@@ -306,7 +336,7 @@ pub fn pattern(target: Target, home: f64, on: f64, from: f64, beats: f64, div: f
     let mut p = Points::new();
     p.push(from, home, Shape::Step);
     p.push(to, home, Shape::Hold);
-    Lane { target, kind: Kind::Chop, points: p.with_pulse(pulse), from, to, moves: u32::from(steps) * 2 }
+    Lane { target, kind: Kind::Chop, points: p.with_pulse(pulse), from, to, moves: 2 }
 }
 
 /// The lanes of one move of `kind` from beat `at` for `beats`, ending on the 1 at `at + beats`.
@@ -379,7 +409,8 @@ fn make(kind: Kind, w: &Window, divs: &[f64; 3], at: f64, beats: f64, d: &mut Dr
         }
         Kind::EchoThrow => {
             let t = Target::Echo;
-            vec![curve(t, kind, 0.0, &[(end - 1.0, 0.7, Shape::Hold), (end + 1.0, 0.0, Shape::SCurve)])]
+            let on = w.line_end(at, end).unwrap_or(end);
+            vec![curve(t, kind, 0.0, &[(on - 1.0, 0.7, Shape::Hold), (on + 1.0, 0.0, Shape::SCurve)])]
         }
         Kind::Wash => {
             let t = Target::Reverb;
@@ -394,10 +425,8 @@ fn make(kind: Kind, w: &Window, divs: &[f64; 3], at: f64, beats: f64, d: &mut Dr
     }
 }
 
-/// The rides of a window of `w.bars` bars from its first downbeat: moves drawn by the prior's weights and
-/// pairings until its changes a minute are reached, each ending on a bar's 1, no two on one control
-/// and never more lanes at a time than the prior allows. A control is played once a window: a lane sent for it
-/// replaces the one it has, so its next one waits for the next window.
+/// A window's rides: moves drawn by the prior's weights and pairings, placed well, until its changes a minute
+/// are reached; each ends on a bar's 1, a control plays once a window, never more lanes at once than allowed.
 pub fn plan(w: &Window, prior: &Prior, seed: u64) -> Vec<Lane> {
     let mut d = Draw(seed | 1);
     let bar = w.beats_per_bar.max(1.0);
@@ -423,6 +452,9 @@ pub fn plan(w: &Window, prior: &Prior, seed: u64) -> Vec<Lane> {
             })
             .collect();
         let Some(k) = d.pick(&weights) else { break };
+        if !placed(KINDS[k], w, at, end) {
+            continue;
+        }
         let lanes = make(KINDS[k], w, &prior.chop_div, at, len, &mut d);
         let clash = lanes.iter().any(|n| out.iter().any(|l| l.target == n.target));
         let busy = |t: f64| out.iter().filter(|l| l.from <= t && t < l.to).count();
@@ -529,7 +561,7 @@ mod tests {
 
     fn window() -> Window {
         let found = Target::all().map(|t| (t, if t == Target::Fader { -1.0 } else { t.rest() })).collect();
-        Window { bars: 8, beats_per_bar: 4.0, bpm: 124.0, stems: true, found, side: -1.0 }
+        Window { bars: 8, beats_per_bar: 4.0, bpm: 124.0, stems: true, found, side: -1.0, phrase_end: true, sung: None }
     }
 
     #[test]
@@ -584,10 +616,28 @@ mod tests {
             at_once += a / 100.0;
         }
         assert!(rate > prior.moves_per_min * 0.3, "{rate} a minute against {}", prior.moves_per_min);
-        assert!(at_once > 1.2, "{at_once} at once");
+        assert!(at_once > 1.5, "{at_once} at once");
         let calm = Prior { moves_per_min: 4.0, ..prior.clone() };
         let (r, _) = density(&plan(&w, &calm, 7), &w);
         assert!(r < prior.moves_per_min * 0.5, "{r}");
+    }
+
+    #[test]
+    fn moves_are_placed_by_phrase_and_voice() {
+        let prior = Prior::parse(DEFAULT_PRIOR);
+        let w = Window { phrase_end: false, sung: Some(vec![(0.0, 9.5), (20.0, 26.2)]), ..window() };
+        for seed in 1..200 {
+            for l in plan(&w, &prior, seed) {
+                assert!(!matches!(l.kind, Kind::Roll | Kind::DrumMute | Kind::Wash), "a build off the phrase line");
+                if l.kind == Kind::EchoThrow {
+                    let on = l.points.as_slice().iter().find(|p| p.value > 0.0).map_or(0.0, |p| p.beat) + 1.0;
+                    assert!(on == 10.0 || on == 27.0, "a throw at {on}, not on a line's end");
+                }
+                if l.kind == Kind::VocalAlone {
+                    assert!(w.sings(l.to - 4.0, l.to));
+                }
+            }
+        }
     }
 
     #[test]
@@ -618,7 +668,7 @@ mod tests {
         let p = l.points.pulse().expect("pulse");
         assert_eq!(p.steps, 16);
         assert_eq!(l.to, 8.0);
-        assert_eq!(l.moves, 32);
+        assert_eq!(l.moves, 2);
     }
 
     #[test]

@@ -2223,7 +2223,7 @@ pub struct State {
     /// Moves found unplayable on a deck's song (its load number, the families): never drawn again for it, as each
     /// draw composed a program to find out, every few seconds.
     flow_perform_out: [(u64, Vec<crate::flow::perform::Family>); DECKS],
-    /// In-song moves drawn on each deck's song (its load number, how many): capped at `perform::MOVES_PER_SONG`.
+    /// In-song moves drawn on each deck's song (its load number, how many): spaced by `perform::MOMENT_GAP_SECS`, not capped.
     flow_moves: [(u64, u32); DECKS],
     /// How far the player's song has got (its load number, the furthest second, since when): a song that gets
     /// no further for long is stuck in a loop and let out of it.
@@ -5698,20 +5698,34 @@ impl State {
         }
         let mix_at = self.flow_plan.as_ref().map(|(.., p)| p.out_at);
         let side = if self.ctl("[Master]", "crossfader") > 0.0 { 1.0 } else { -1.0 };
-        let Some(r) = self.flow_ride.as_mut() else { return };
-        // The next window is planned in the bar before it, and none that would run into the mix.
+        // The next window is planned in the bar before it, and none that would run into the mix; it knows
+        // whether it ends on a phrase line and where the voice sings in it.
         let first = index.floor() as i64 + 1;
+        let bars = f64::from(ride::WINDOW_BARS);
+        let at = crate::flow::bar_time(&self.decks[d].downs, first as f64, nominal);
+        let load = self.decks[d].load_number;
+        let phrase_end = self.aura_of(d).is_some_and(|a| crate::flow::remix::phrase_line(&a, at + bars * nominal));
+        let sung: Option<Vec<(f64, f64)>> =
+            self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load).map(|(_, i)| {
+                i.lines
+                    .iter()
+                    .map(|l| ((l.t0 - at) / beat, (l.t1 - at) / beat))
+                    .filter(|x| x.1 > 0.0 && x.0 < bars * 4.0)
+                    .collect()
+            });
+        let Some(r) = self.flow_ride.as_mut() else { return };
         if first >= r.next && first % i64::from(ride::WINDOW_BARS) == 0 {
-            let at = crate::flow::bar_time(&self.decks[d].downs, first as f64, nominal);
-            let bars = f64::from(ride::WINDOW_BARS);
             if mix_at.is_none_or(|m| at + (bars + 1.0) * nominal < m) {
+                let found = r.found.clone();
                 let w = ride::Window {
                     bars: ride::WINDOW_BARS,
                     beats_per_bar: 4.0,
                     bpm,
                     stems,
-                    found: r.found.clone(),
+                    found,
                     side,
+                    phrase_end,
+                    sung,
                 };
                 let seed = r.load.rotate_left(29) ^ (first as u64).wrapping_mul(0x9e37_79b9) ^ 0x51de;
                 let lanes = ride::plan(&w, &r.prior, seed);
@@ -6068,7 +6082,7 @@ impl State {
         if self.flow_moves[d].0 != load {
             self.flow_moves[d] = (load, 0);
         }
-        if !perform::may_move(self.flow_moves[d].1) {
+        if !perform::may_move(self.flow_moved.map_or(600.0, |t| crate::clock::elapsed(t).as_secs_f64())) {
             return None;
         }
         let edited = self.flow_edited == load;
@@ -6481,8 +6495,8 @@ impl State {
         let want = match self.flow_perform_start(d, &a, at, &x, to_mix.map(|t| t + secs), &mut seed) {
             Some(None) => return,
             Some(f) => f,
-            // A free moment counts among the song's few moves too: uncounted, they came one after another.
-            None if crate::flow::perform::may_move(self.flow_moves[d].1)
+            // A free moment waits its gap too: unspaced, they came one after another.
+            None if crate::flow::perform::may_move(ago(self.flow_moved))
                 && crate::flow::remix::now(&x, crate::flow::remix::genre_odds(a.genre.as_deref()), &mut seed) =>
             {
                 self.flow_moves[d].1 += 1;

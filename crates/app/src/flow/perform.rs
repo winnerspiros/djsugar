@@ -494,12 +494,13 @@ fn chance(w: &[f32; NX], x: &[f32; NX], odds: f32) -> f32 {
     1.0 / (1.0 + (-z).exp())
 }
 
-/// The most in-song moves one song gets (an edit among them at most once): moves are sparse, most songs none.
-pub const MOVES_PER_SONG: u32 = 2;
+/// Seconds a remix moment waits after the last one ended: moments never stack, and the ride plays between them,
+/// so a song has as many as are placed well rather than a count.
+pub const MOMENT_GAP_SECS: f64 = 12.0;
 
-/// Whether a song that has had `done` moves may be offered another.
-pub fn may_move(done: u32) -> bool {
-    done < MOVES_PER_SONG
+/// Whether a moment may be offered `since` seconds after the last one ended.
+pub fn may_move(since: f64) -> bool {
+    since >= MOMENT_GAP_SECS
 }
 
 /// Picks a move among `offered` (each with its features), or none: one draw against the moves' learned
@@ -655,7 +656,7 @@ mod tests {
 
     #[test]
     fn a_song_gets_few_moves_and_greek_rewinds_start_low() {
-        assert!(may_move(0) && may_move(MOVES_PER_SONG - 1) && !may_move(MOVES_PER_SONG));
+        assert!(!may_move(0.0) && !may_move(MOMENT_GAP_SECS - 0.1) && may_move(MOMENT_GAP_SECS));
         assert!(genre_odds(Some("Greek laiko"), Family::Rewind) < 0.0);
     }
 }
