@@ -497,6 +497,7 @@ def decode(cfg):
     lam = cfg.get("lambda", 4.0)
     J = {}
     DECKLVL = {}
+    DUMP = {}  # cfg["dump"]: per-type detector traces, saved as an npz for probes
     for s in smap:
         ks = [k for k in mix if (s, k) in G]
         if not ks:
@@ -1087,6 +1088,7 @@ def decode(cfg):
                 continue
             rate, sim, nom, on = rr
             kind, gain = D2.classify_rate(rate, sim, nom, bfr, on)
+            DUMP[f"rate_{sl}_{k}_{fa}"] = np.stack([rate, sim, nom, on.astype(float)])
             if kind in ("brake", "backspin"):
                 moving = np.flatnonzero((np.abs(rate) > 0.35) & on)
                 stop = (fa + (moving[-1] if len(moving) else len(rate) - 1)) / FPS
@@ -1144,6 +1146,7 @@ def decode(cfg):
             if ren is not None:
                 dist[typ] = float(np.mean(np.abs(pr - np.sqrt(base ** 2 + ren ** 2))))
         best = min(dist, key=dist.get)
+        DUMP[f"notch_{sl}_{k}_{fa}"] = np.concatenate([[x, dist["dry"], dist.get("flanger", -1), dist.get("phaser", -1)], pr, base])
         if best == "dry":
             continue
         other = min(v for kk, v in dist.items() if kk != best)
@@ -1187,6 +1190,9 @@ def decode(cfg):
     diag["dropped_below_threshold"] = sum(1 for a in acts if a["confidence"] < th.get(a["type"], 0.0))
     acts[:] = [a for a in acts if a["confidence"] >= th.get(a["type"], 0.0)]
     acts.sort(key=lambda a: a["t_mix"])
+    if cfg.get("dump"):
+        np.savez_compressed(cfg["dump"], **DUMP, **{f"lvl_{d}": v for d, v in DECKLVL.items()},
+                            **{f"cand_{i}": np.array([z[0], z[3]]) for i, z in enumerate(flph)})
     return acts, missing, {"grid_bpm": round(60 / grid.per, 2), "seconds": n_sec, "capabilities": caps.source,
                            "templates": T.get("source"), "cells": ncell, "explained_after_fit": meta_expl,
                            "tail_renders": tails_done, "v2": diag}
