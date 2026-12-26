@@ -1,0 +1,14 @@
+[package]
+name = "sugar-opus"
+description = "An Opus encoder (CELT-only, stereo, 48 kHz) writing Ogg Opus."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dev-dependencies]
+symphonia = { version = "0.6", default-features = false, features = ["ogg"] }
+symphonia-opus = "0.1.3"
+
+[lints]
+workspace = true
