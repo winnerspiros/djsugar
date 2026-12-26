@@ -231,7 +231,7 @@ impl Cheer {
                 self.have += 1;
             }
         }
-        self.cells[STREAK_CELL] = if self.streak >= 5 { '\u{1F3C6}' } else { '\u{1F451}' };
+        self.cells[STREAK_CELL] = if self.streak >= 5 { '\u{1F3C6}' } else { '\u{1F525}' };
         self.cells[LOVE_CELL] = LOVE[d.below(LOVE.len())];
         let streak = self.streak.min(5) as usize - 1;
         self.n = match (calm, self.love, up) {
