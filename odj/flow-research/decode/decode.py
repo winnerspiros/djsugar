@@ -9,7 +9,7 @@ SR, NF, HOP = 22050, 2048, 512
 STEMS = ['vocals', 'drums', 'bass', 'other']
 FPS = SR / HOP
 BL, BH = int(4 * FPS), int(2 * FPS)          # 4 s blocks, 2 s hop
-RATES = np.round(np.arange(0.90, 1.1001, 0.01), 3)
+RATES = np.round(np.arange(0.80, 1.2501, 0.01), 3)
 BANDS = [(0, 300), (300, 3000), (3000, 11025)]
 melfb = librosa.filters.mel(sr=SR, n_fft=NF, n_mels=64)
 freqs = np.linspace(0, SR / 2, NF // 2 + 1)
@@ -82,15 +82,16 @@ def analyse(arg):
         out = []
         for (t, off) in anchors:
             j = min(range(len(starts)), key=lambda q: abs(starts[q] - t * FPS))
-            out.append((j, int(round(off * FPS / r - t * FPS))))   # stretched song frame - mix frame
+            out.append((j, None if off is None else int(round(off * FPS / r - t * FPS))))   # stretched song frame - mix frame
         return out
     best = None; aj = {j for j, _ in anchor_blocks(1.0)}
     if not aj: return slug, {'rate': 1.0, 'rate_score': 0, 'blocks': {}}
     for r in RATES:
         C = joint(r, aj); sc = []
         for j, off in anchor_blocks(r):
-            jc, z, _ = C[j]; i = starts[j] + off
-            lo, hi = max(0, i - 300), min(len(z), i + 300)
+            jc, z, _ = C[j]
+            if off is None: lo, hi = 0, len(z)
+            else: i = starts[j] + off; lo, hi = max(0, i - 300), min(len(z), i + 300)
             sc.append(z[lo:hi].max() if hi > lo else 0)
         v = float(np.mean(sc)) if sc else 0
         if best is None or v > best[0]: best = (v, r)
@@ -99,6 +100,7 @@ def analyse(arg):
     for j0, off0 in anchor_blocks(r):
         for dirn in (1, -1):
             off = off0; gap = 0; j = j0; first = True
+            if off is None: off = int(np.argmax(C[j0][1])) - starts[j0]
             while 0 <= j < len(starts) and gap < 6:
                 jc, z, per = C[j]; i = starts[j] + off
                 w_ = 300 if first else W; first = False
@@ -124,7 +126,7 @@ def main():
     os.makedirs(od, exist_ok=True)
     cands = json.load(open(cp)); init(mixdir, cands, origdir)
     slugs = list(G['song'])
-    anch = {c['slug']: [(h[1], h[2]) for h in c['hits'] if h[2] is not None] for c in cands if c.get('ok')}
+    anch = {c['slug']: [(h[1], h[2]) for h in c['hits']] for c in cands if c.get('ok')}
     with ProcessPoolExecutor(min(14, len(slugs))) as ex: al = dict(ex.map(analyse, [(sl, anch[sl]) for sl in slugs]))
     json.dump(al, open(f'{od}/align_raw.json', 'w'))
     T = G['mix']['vocals'].shape[1]
@@ -178,7 +180,7 @@ def main():
         for s, i in blocks:
             mt = s / FPS; st = i * r / FPS   # song seconds at block start
             a = st - r * mt
-            if segs and abs(segs[-1]['_a'] - a) < 0.15 and s / FPS - segs[-1]['_end'] <= 2.01:
+            if segs and abs(segs[-1]['_a'] - a) < 0.35 and s / FPS - segs[-1]['_end'] <= 2.01:
                 segs[-1]['_end'] = (s + BL) / FPS
             else:
                 segs.append({'_a': a, '_start': mt, '_end': (s + BL) / FPS})

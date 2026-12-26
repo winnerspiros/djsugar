@@ -53,7 +53,7 @@ if cur: unk.append(cur)
 unk = [u for u in unk if u[1] - u[0] >= 3]
 out.append("\n## Unknown regions (<30% explained, ≥3 s)\n")
 out.append(", ".join(f"{mmss(a)}–{mmss(b)}" for a, b in unk) or "none")
-out.append("\n## Caveats\n- Coverage is magnitude-spectrogram energy explained per stem after per-block (4 s) per-band (3 bands) NNLS gain fit; phase/fx not modelled. Pitch shift, fx curves: not decoded yet (null in score).\n- Rate from a 0.90–1.10 grid (step 0.01) shared by all stems of a song; time maps are piecewise-constant offsets per 4 s block (loops/jumps show as new segments).\n- Originals fetched by YouTube search (first hit); a wrong version lowers coverage, it never adds fake layers.")
+out.append("\n## Caveats\n- Coverage is magnitude-spectrogram energy explained per stem after per-block (4 s) per-band (3 bands) NNLS gain fit; phase/fx not modelled. Pitch shift, fx curves: not decoded yet (null in score).\n- Rate from a 0.80–1.25 grid (step 0.01) shared by all stems of a song; time maps are piecewise-constant offsets per 4 s block (loops/jumps show as new segments).\n- Originals fetched by YouTube search (first hit); a wrong version lowers coverage, it never adds fake layers.")
 open(f'{od}/report.md', 'w').write("\n".join(out) + "\n")
 S['schema'] = 'djsugar.setscore.v0'
 S['summary'] = {'max_songs_at_once': int(song_at.max()), 'mean_songs_at_once': round(float(song_at.mean()), 2),
