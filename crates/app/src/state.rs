@@ -2119,6 +2119,12 @@ pub struct State {
     flow_pads_on: bool,
     /// Flow's captured-sample layer in the mix, and whether it started.
     flow_sample: Option<(crate::flow::capture::Layer, bool)>,
+    /// A remix moment playing over the song on its own (from and to its one deck), when the listener last
+    /// touched the decks, when Flow last moved, and the bar last asked whether to remix.
+    flow_remix: Option<crate::flow::Run>,
+    flow_touch: Option<std::time::Instant>,
+    flow_moved: Option<std::time::Instant>,
+    flow_remix_bar: i64,
     /// The stem the deck menu's capture cuts from.
     pub capture_stem: crate::flow::capture::Stem,
     flow: Option<crate::flow::Run>,
@@ -2493,6 +2499,10 @@ impl State {
             flow_plan: None,
             flow_pads_on: false,
             flow_sample: None,
+            flow_remix: None,
+            flow_touch: None,
+            flow_moved: None,
+            flow_remix_bar: i64::MIN,
             capture_stem: crate::flow::capture::Stem::Mix,
             flow: None,
             flow_last: None,
@@ -3261,6 +3271,7 @@ impl State {
             self.tour = Some(crate::tour::advance(self, at));
         }
         for ask in self.desk.as_ref().map(|d| d.poll()).unwrap_or_default() {
+            self.flow_touch = Some(crate::clock::now());
             match ask {
                 // With the search box open the knob walks its results, and a deck's load takes the one it is on.
                 crate::controllers::Ask::Move(by) | crate::controllers::Ask::Shelf(by) if self.find.open => {
@@ -3313,6 +3324,7 @@ impl State {
         self.log_plays();
         self.auto_step();
         self.flow_step();
+        self.flow_remix_step();
         laps.lap("plays and the automix");
         #[cfg(test)]
         TOOK.with(|t| *t.borrow_mut() = std::mem::take(&mut laps.took));
@@ -4376,7 +4388,7 @@ impl State {
         if let Some((u, seed)) = p.pad {
             self.flow_pads(live, u, seed);
         }
-        self.flow_sample_pick(live, to, p.bars, p.id);
+        self.flow_sample_pick(live, to, &p);
         crate::flow::begun(p.id);
         self.flow_plan = None;
         p.bars * ob
@@ -4466,18 +4478,40 @@ impl State {
     }
 
     /// Flow's pick of a captured sample to layer over the mix from deck `live` to `to`, its cuts made meanwhile.
-    fn flow_sample_pick(&mut self, live: usize, to: usize, window: f64, seed: u64) {
+    fn flow_sample_pick(&mut self, live: usize, to: usize, p: &crate::flow::Plan) {
         use crate::flow::capture;
-        for d in [live, to] {
-            self.flow_capture(d, None);
+        use crate::flow::compose::Move;
+        let (window, seed) = (p.bars, u64::from(p.id));
+        if to != live {
+            for d in [live, to] {
+                self.flow_capture(d, None);
+            }
         }
+        // Only a program with a sample layer plays one, of that use where one fits, on its deck and bars.
+        let want = p.layers.iter().flatten().find_map(|l| match l.mv {
+            Move::Sample { at, bars, how } => Some((if l.side == 0 { live } else { to }, at, bars, how)),
+            _ => None,
+        });
+        let Some((on, at, bars, how)) = want else { return };
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return };
         let (song, next) = (entry_key(&l.entry), entry_key(&o.entry));
         capture::played(&song);
         let bend = 1.0 + f64::from(self.decks[live].rate) * self.settings.rate_range();
         let bpm = l.grid.map_or(0.0, |g| g.bpm * bend);
         let deck = capture::Deck { song: &song, bpm, key: l.key };
-        self.flow_sample = capture::pick_layer(&deck, live, Some(&next), window, seed).map(|y| (y, false));
+        let picked = capture::kept().lock().ok().and_then(|mut k| {
+            let picks = capture::candidates(&k.bank, &deck, Some(&next), &k.set, window);
+            let of_use: Vec<_> = picks.iter().filter(|c| c.how == how).cloned().collect();
+            let p = k.learner.choose(if of_use.is_empty() { picks } else { of_use }, seed)?;
+            let path = k.bank.path(&p.meta)?;
+            k.bank.used(&p.meta.id);
+            Some((p, path))
+        });
+        self.flow_sample = picked.map(|(c, file)| {
+            let mut y = capture::layer(&c, file, on);
+            (y.start, y.len) = (at, bars);
+            (y, false)
+        });
         if let Some((y, _)) = &self.flow_sample {
             let (how, deck, start, len) = (y.how, y.deck, y.start, y.len);
             crate::log::note(&format!("flow: sample layer {how:?} {} over deck {deck}, bar {start} for {len}", y.name));
@@ -4657,6 +4691,15 @@ impl State {
             let technique = crate::flow::compose::label(&run.plan);
             return Some(crate::flow::feedback::status(&name(run.to)?, &technique, 0.0, short));
         }
+        if let Some(run) = &self.flow_remix {
+            let layers = crate::flow::compose::label(&run.plan);
+            let layers = layers.split_once(" + ").map_or(layers.as_str(), |(_, l)| l);
+            return Some(if short {
+                format!("remix: {layers}")
+            } else {
+                format!("remixing {} - {layers}", name(run.from)?)
+            });
+        }
         let live = self.listen_live()?;
         let (_, _, p) = self.flow_plan.as_ref()?;
         let rate = f64::from(self.decks[live].loaded.as_ref()?.rate.max(1));
@@ -4819,8 +4862,9 @@ impl State {
         self.flow_fx_move(run, &plan, run.from, 0, bar);
         // Each layer plays as a plan of its one move, on its own deck, its effect in a slot of its own.
         for (k, l) in plan.layers.iter().enumerate() {
-            if let Some((l, view)) = l.and_then(|l| Some((l, crate::flow::compose::view(&plan, &l)?))) {
-                let own = if l.side == 0 { run.from } else { run.to };
+            let Some(l) = *l else { continue };
+            let own = if l.side == 0 { run.from } else { run.to };
+            if let Some(view) = crate::flow::compose::view(&plan, &l) {
                 self.flow_fx_move(run, &view, own, k + 1, bar);
             }
         }
@@ -5023,16 +5067,22 @@ impl State {
         use crate::flow::compose::Move;
         let layers = run.plan.layers;
         for (k, l) in layers.iter().enumerate() {
-            let Some(crate::flow::compose::Layer { side, mv: Move::Act(at, act) }) = *l else { continue };
+            let Some(l) = *l else { continue };
+            let at = match l.mv {
+                Move::Act(at, _) | Move::Pad { at, .. } => at,
+                _ => continue,
+            };
             if run.layers_fired & (1 << k) != 0 || bar < at {
                 continue;
             }
             run.layers_fired |= 1 << k;
-            let d = if side == 0 { run.from } else { run.to };
-            match act {
-                crate::flow::Act::Brake(s) => self.send(Command::Brake(d, s)),
-                crate::flow::Act::Spin(s) => self.send(Command::Spin(d, s)),
-                crate::flow::Act::Scratch(s) => self.flow_scratch(d, s),
+            let d = if l.side == 0 { run.from } else { run.to };
+            match l.mv {
+                Move::Act(_, crate::flow::Act::Brake(s)) => self.send(Command::Brake(d, s)),
+                Move::Act(_, crate::flow::Act::Spin(s)) => self.send(Command::Spin(d, s)),
+                Move::Act(_, crate::flow::Act::Scratch(s)) => self.flow_scratch(d, s),
+                Move::Pad { part, seed, .. } => self.flow_pads(d, part, seed),
+                _ => {}
             }
         }
     }
@@ -5100,7 +5150,8 @@ impl State {
             stop(&g, "cue_gotoandplay", 0.0);
             stop(&g, "volume", own);
         }
-        if run.plan.station.is_some() {
+        let scenes = run.plan.layers.iter().flatten().any(|l| matches!(l.mv, crate::flow::compose::Move::Station(_)));
+        if run.plan.station.is_some() || scenes {
             for item in ["scene_on", "scene_param1", "scene_param2", "scene_dial", "release"] {
                 clear_lane(Some(("[FxStation]", item)));
             }
@@ -5240,6 +5291,97 @@ impl State {
         }
     }
 
+    /// A remix moment: with no mix under way and one song playing alone, asks once a bar whether to play a short
+    /// program over it (a learned chance, no schedule), runs it on the song's own grid and calls it off when the
+    /// listener touches the decks, seeks, pauses or a mix begins.
+    fn flow_remix_step(&mut self) {
+        if let Some(mut run) = self.flow_remix {
+            let d = run.from;
+            let bar = self.flow_bar(&run, self.telemetry.decks[d].position);
+            let touched = self.flow_touch.is_some_and(|t| crate::clock::elapsed(t).as_secs_f64() < 0.5);
+            let jumped = bar < -0.5 || (bar - run.at).abs() > 2.0;
+            if self.flow.is_some() || !self.telemetry.decks[d].playing || touched || jumped {
+                crate::log::note("flow: remix called off");
+                crate::flow::remix::judge(false);
+                self.flow_sample_off(false);
+                self.flow_fx_off(&run);
+                self.flow_pads_off();
+                self.flow_remix = None;
+                return;
+            }
+            if bar >= run.plan.bars + 0.5 {
+                crate::flow::remix::judge(true);
+                self.flow_sample_off(true);
+                self.flow_pads_off();
+                self.flow_remix = None;
+                self.flow_moved = Some(crate::clock::now());
+                return;
+            }
+            if bar >= 0.0 && run.sent.is_none() {
+                self.flow_fx(&mut run, bar);
+                run.sent = Some(crate::flow::moves(&run.plan, bar));
+            }
+            if bar >= 0.0 {
+                self.flow_layer_acts(&mut run, bar);
+                self.flow_sample_step(&run, bar);
+            }
+            run.at = bar;
+            self.flow_remix = Some(run);
+            return;
+        }
+        if !self.flow_on() || self.flow.is_some() || self.control.is_none() {
+            return;
+        }
+        let playing: Vec<usize> = (0..2).filter(|&d| self.telemetry.decks[d].playing).collect();
+        let [d] = playing[..] else { return };
+        let Some(l) = &self.decks[d].loaded else { return };
+        let rate = f64::from(l.rate.max(1));
+        let Some(beat) = l.grid.map(|g| g.beat_frames(l.rate)) else { return };
+        let downs = &self.decks[d].downs;
+        let nominal = beat * 4.0 / rate;
+        let secs = self.telemetry.decks[d].position / rate;
+        let index = crate::flow::bar_index(downs, secs, nominal);
+        let at = crate::flow::bar_time(downs, index.floor() + 1.0, nominal);
+        if index.floor() as i64 == self.flow_remix_bar {
+            return;
+        }
+        self.flow_remix_bar = index.floor() as i64;
+        let Some(a) = self.aura_of(d) else { return };
+        let ago = |t: Option<std::time::Instant>| t.map_or(600.0, |t| crate::clock::elapsed(t).as_secs_f64());
+        let to_mix = self.flow_plan.as_ref().map(|(.., p)| p.out_at - secs);
+        let room = crate::flow::audience::state()[0];
+        let x = crate::flow::remix::features(&a, secs, room, ago(self.flow_moved), ago(self.flow_touch), to_mix);
+        let mut seed = (self.flow_remix_bar as u64) ^ u64::from(self.decks[d].load_number).rotate_left(17) ^ 0x7e1;
+        if !crate::flow::remix::now(&x, &mut seed) {
+            return;
+        }
+        let known = crate::flow::Known::default();
+        let Some(mut p) = crate::flow::remix_program(&a, at, &known, seed) else {
+            crate::flow::remix::judge(false);
+            return;
+        };
+        p.meter[1] = p.meter[0];
+        crate::log::note(&format!("flow: remix {}", crate::flow::compose::describe(&p)));
+        let per_bar = beat * p.meter[0];
+        let mut run = crate::flow::Run {
+            plan: p,
+            from: d,
+            to: d,
+            start: at * rate,
+            bar: per_bar,
+            at: -1.0,
+            sent: None,
+            fired: true,
+            lanes: 0,
+            fx_slots: [None; 1 + crate::flow::compose::MAX_EXTRA],
+            layers_fired: 0,
+        };
+        self.flow_sample_pick(d, d, &run.plan);
+        run.at = -1.0;
+        self.flow_remix = Some(run);
+        self.flow_moved = Some(crate::clock::now());
+    }
+
     /// Runs the plan under way a tick: sends what changed, calls it off when the listener seeks, skips or
     /// pauses, and hands the decks back once the next song has eased home.
     fn flow_step(&mut self) {
@@ -5262,6 +5404,7 @@ impl State {
             return;
         }
         if run.over(bar) {
+            self.flow_moved = Some(crate::clock::now());
             crate::flow::outcome(crate::flow::Outcome::Through);
             self.flow_sample_off(true);
             crate::flow::audience::answered(0.3);

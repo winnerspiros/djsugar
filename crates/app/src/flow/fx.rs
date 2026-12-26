@@ -381,19 +381,10 @@ impl Key {
     }
 }
 
-/// Whether a pattern trades on `key`.
-fn on(p: &Pattern, key: Key) -> bool {
-    match (p.target, key) {
-        (Target::Fader, Key::Fade) => true,
-        (Target::Eq(b), Key::Eq(_, k)) | (Target::Stem(b), Key::Stem(_, k)) => b == k,
-        _ => false,
-    }
-}
-
 /// The pulse a traded control plays from the window's start: the side heard flipping on each played step,
 /// `heard` on this side's turns, else `quiet`; the first song's turn first.
 pub fn traded(plan: &Plan, key: Key, heard: f64, quiet: f64) -> Option<Pulse> {
-    let p = plan.pattern.filter(|p| on(p, key))?;
+    let p = super::compose::trade_on(plan, key)?;
     let (a, b) = if key.side() == 0 { (heard, quiet) } else { (quiet, heard) };
     Some(p.rhythm.pulse(p.at * 4.0, a, b, true))
 }

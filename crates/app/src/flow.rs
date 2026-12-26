@@ -11,6 +11,7 @@ pub mod lanes;
 pub mod meta;
 pub mod pads;
 pub mod perceive;
+pub mod remix;
 pub mod sequence;
 pub mod sound;
 pub mod structure;
@@ -23,7 +24,7 @@ mod brain;
 pub mod lyrics;
 mod priors;
 
-pub use brain::{Outcome, PAD_WILD, begun, outcome};
+pub use brain::{Outcome, PAD_WILD, begun, outcome, remix as remix_program};
 
 /// What the player's chip and the settings call this mode; one place so it can be renamed.
 pub const NAME: &str = "Flow";
@@ -878,6 +879,9 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         looping: false,
         roll: 0.0,
     };
+    let (bend, shift) = compose::bends(p, bar);
+    m.rate = [m.rate[0] + bend[0], m.rate[1] + bend[1]];
+    m.shift = m.shift.saturating_add(shift);
     let c = p.curve;
     // The curve's reach over the prior's, so the prior plays the plans as they were tuned.
     let (fx, ex) = (c.filter / Curve::PRIOR.filter, c.echo / Curve::PRIOR.echo);
@@ -975,7 +979,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
     }
     // Past the window the next song's tempo and key come home.
     let home = ramp(bar, n, n + EASE_BARS);
-    m.rate[1] = p.rate[1] * f64::from(1.0 - home);
+    m.rate[1] = (p.rate[1] + bend[1]) * f64::from(1.0 - home);
     if bar >= n + EASE_BARS * 0.5 {
         m.shift = 0;
     }

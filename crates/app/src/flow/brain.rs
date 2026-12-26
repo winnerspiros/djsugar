@@ -165,11 +165,25 @@ pub struct Brain {
     made: Vec<(u32, Kind, Features)>,
     pending: Option<(u32, Features, Option<std::time::Instant>)>,
     ids: u32,
+    /// How many layers programs carry, learned; and each recent decision's and the pending one's count.
+    counts: compose::Counts,
+    layered: Vec<(u32, usize)>,
+    pending_layers: Option<usize>,
 }
 
 impl Default for Brain {
     fn default() -> Self {
-        Self { mean: PRIOR, prec: [1.0 / PRIOR_VAR; NF], recent: Vec::new(), made: Vec::new(), pending: None, ids: 0 }
+        Self {
+            mean: PRIOR,
+            prec: [1.0 / PRIOR_VAR; NF],
+            recent: Vec::new(),
+            made: Vec::new(),
+            pending: None,
+            ids: 0,
+            counts: compose::Counts::PRIOR,
+            layered: Vec::new(),
+            pending_layers: None,
+        }
     }
 }
 
@@ -201,6 +215,12 @@ impl Brain {
             for line in text.lines() {
                 let mut f = line.split('\t');
                 let (Some(name), Some(m)) = (f.next(), f.next().and_then(|v| v.parse::<f32>().ok())) else { continue };
+                if let Some(k) = name.strip_prefix(COUNT).and_then(|k| k.parse::<usize>().ok()).filter(|_| learned) {
+                    if let Some(c) = b.counts.0.get_mut(k) {
+                        *c = m.max(0.05);
+                    }
+                    continue;
+                }
                 let Some(i) = NAMES.iter().position(|n| *n == name) else { continue };
                 b.mean[i] = m;
                 if let Some(p) = f.next().and_then(|v| v.parse::<f32>().ok()).filter(|_| learned) {
@@ -213,7 +233,10 @@ impl Brain {
 
     fn save(&self) {
         let Some(dir) = crate::store::dir() else { return };
-        let text: String = (0..NF).map(|i| format!("{}\t{}\t{}\n", NAMES[i], self.mean[i], self.prec[i])).collect();
+        let mut text: String = (0..NF).map(|i| format!("{}\t{}\t{}\n", NAMES[i], self.mean[i], self.prec[i])).collect();
+        for (k, c) in self.counts.0.iter().enumerate() {
+            text.push_str(&format!("{COUNT}{k}\t{c}\n"));
+        }
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("flow_bandit.tsv"), text);
     }
@@ -231,6 +254,9 @@ impl Brain {
 
     /// Learns from a reward in -1 to 1 on a decision's features.
     fn update(&mut self, x: &Features, reward: f32) {
+        if let Some(n) = self.pending_layers.take() {
+            self.counts.learn(n, reward > 0.0);
+        }
         let pred: f32 = self.mean.iter().zip(x).map(|(w, v)| w * v).sum::<f32>().tanh();
         let err = reward - pred;
         for i in 0..NF {
@@ -405,6 +431,7 @@ pub fn begun(id: u32) {
     }
     if let Some(&(_, k, x)) = b.made.iter().find(|(i, _, _)| *i == id) {
         b.pending = Some((id, x, None));
+        b.pending_layers = b.layered.iter().find(|(i, _)| *i == id).map(|&(_, n)| n);
         b.recent.push(k);
         let n = b.recent.len();
         b.recent.drain(..n.saturating_sub(8));
@@ -479,6 +506,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     br.ids = br.ids.wrapping_add(1);
     best.id = br.ids;
     br.made.push((best.id, best.kind, x));
+    br.layered.push((best.id, best.layers.iter().flatten().count()));
+    let n = br.layered.len();
+    br.layered.drain(..n.saturating_sub(16));
     super::lanes::keep(&best);
     let n = br.made.len();
     br.made.drain(..n.saturating_sub(16));
@@ -495,6 +525,14 @@ fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
         return false;
     }
     if p.rate.iter().any(|r| r.abs() > TEMPO_CAP) {
+        return false;
+    }
+    // With the layers' bends at their height, still within the cap.
+    let bent = p.layers.iter().flatten().any(|l| match l.mv {
+        Move::Bend { rate, .. } => (p.rate[usize::from(l.side.min(1))] + f64::from(rate)).abs() > TEMPO_CAP,
+        _ => false,
+    });
+    if bent {
         return false;
     }
     let rolls = || p.looped.is_some() || !super::roll_steps(p, 0.0, 0.0).is_empty();
@@ -833,6 +871,9 @@ fn lyric_plan(a: &Aura, b: &Aura, l: &Action, seed: &mut u64) -> Option<Plan> {
     Some(p)
 }
 
+/// The prefix of the layer counts' lines in the learned file.
+const COUNT: &str = "layers_";
+
 /// Where the hype features start in [`NAMES`].
 const HYPE: usize = 31;
 
@@ -1146,7 +1187,8 @@ fn compose_top(
             beams.push((s - linear(p), *p));
         }
     }
-    let found = compose::search(&beams, |p, s| propose(a, b, p, s), linear, Budget::PHONE, seed);
+    let menu = Menu::of((a, b), ctx, pair, false);
+    let found = compose::search(&beams, &br.counts, |p, s| propose(&menu, p, s), linear, Budget::adaptive(), seed);
     for (s, p) in found.into_iter().filter(|(_, p)| p.layers.iter().any(Option::is_some)).take(8) {
         if safe(a, b, &p) {
             scored.push((s, p, features(a, b, &p, ctx, pair, &br.recent, 0.0)));
@@ -1155,36 +1197,180 @@ fn compose_top(
     scored.sort_by(|x, y| y.0.total_cmp(&x.0));
 }
 
-/// A layer drawn around the priors for a program: an effect (most often), a stab, roll or cue pattern, or a
-/// scratch on either deck, placed on the window's beats.
-fn propose(a: &Aura, b: &Aura, p: &Plan, seed: &mut u64) -> Option<Layer> {
+/// What layers can be drawn from: the first song, its lyric moves, the pad parts, whether kept samples exist,
+/// and for a remix only moves on the playing deck.
+struct Menu<'a> {
+    a: &'a Aura,
+    b: &'a Aura,
+    lyric: &'a [Action],
+    parts: &'a [pads::Candidate],
+    samples: bool,
+    remix: bool,
+}
+
+impl<'a> Menu<'a> {
+    fn of((a, b): (&'a Aura, &'a Aura), ctx: &'a Ctx, pair: &'a Pair, remix: bool) -> Self {
+        let samples = super::capture::kept().lock().is_ok_and(|k| !k.bank.items.is_empty());
+        Self { a, b, lyric: ctx.lyric, parts: &pair.parts, samples, remix }
+    }
+}
+
+/// A bar of the window drawn on its grid.
+fn bar_in(p: &Plan, seed: &mut u64) -> f64 {
+    (f64::from(next(seed)) * p.bars).floor()
+}
+
+/// A layer drawn around the priors for a program, any move there is: an effect (most often), a pattern (trades
+/// too), a scratch, a station scene, a pad part, a captured sample, a loop shrink or grow, a tempo or key bend,
+/// a brake or spinback, or a move placed on a lyric action's word.
+fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
+    let a = m.a;
     let r = next(seed);
-    if r < 0.4 {
-        let m = fx::sample_fx(p.kind, p.bars, seed);
-        return Some(Layer { side: u8::from(m.next), mv: Move::Fx(m) });
+    let side = if m.remix { 0 } else { u8::from(next(seed) < 0.3) };
+    let layer = |side: u8, mv: Move| Some(Layer { side, mv, words: false });
+    match r {
+        r if r < 0.3 => {
+            let mut f = fx::sample_fx(p.kind, p.bars, seed);
+            f.next &= !m.remix;
+            layer(u8::from(f.next), Move::Fx(f))
+        }
+        r if r < 0.5 => {
+            let q = fx::sample_pattern(p.bars, p.stems, &fx::stabs(a.key.map(|k| k.tonic)), seed);
+            (!(m.remix && q.target.trades())).then_some(Layer { side, mv: Move::Pattern(q), words: false })
+        }
+        r if r < 0.58 => {
+            let tech = ((next(seed) * techniques::NAMES.len() as f32) as usize).min(techniques::NAMES.len() - 1);
+            let beats = techniques::by_name(techniques::NAMES[tech], 0.5, 0.5, 2, 2)?.beats();
+            if !(0.5..=8.0).contains(&beats) {
+                return None;
+            }
+            let at = bar_in(p, seed);
+            // Never over the first song's singing.
+            if side == 0 && a.vocals(p.out_at + at * a.bar, f64::from(beats) / 4.0).0 > 0.5 {
+                return None;
+            }
+            layer(side, Move::Act(at, Act::Scratch(Scratch { tech: tech as u8, from: ScratchFrom::Here, beats })))
+        }
+        r if r < 0.65 => layer(0, Move::Station(fx::sample_station(p.kind, p.bars, seed))),
+        r if r < 0.72 => {
+            let c = m.parts.get(((next(seed) * m.parts.len() as f32) as usize).min(m.parts.len().max(1) - 1))?;
+            let at = bar_in(p, seed);
+            let bars = (c.bars as f64).min(p.bars - at).max(1.0);
+            layer(0, Move::Pad { at, bars, part: c.kind, seed: u64::from(next(seed).to_bits()) })
+        }
+        r if r < 0.79 && m.samples => {
+            let uses = super::capture::Use::ALL;
+            let how = uses[((next(seed) * uses.len() as f32) as usize).min(uses.len() - 1)];
+            let at = bar_in(p, seed);
+            let bars = [1.0, 2.0, 4.0][((next(seed) * 3.0) as usize).min(2)].min(p.bars - at).max(1.0);
+            layer(side, Move::Sample { at, bars, how })
+        }
+        r if r < 0.86 => {
+            let l = fx::LoopMove { next: side == 1, ..loop_layer(a, m.b, p, seed) };
+            layer(side, Move::Loop(l))
+        }
+        r if r < 0.91 && !m.remix => {
+            let at = bar_in(p, seed);
+            let bars = (2.0 + (next(seed) * 6.0).floor() as f64).min(p.bars - at).max(1.0);
+            let rate = (next(seed) * 2.0 - 1.0) * compose::BEND_MOST;
+            let shift = if side == 1 && next(seed) < 0.3 { if next(seed) < 0.5 { -1 } else { 1 } } else { 0 };
+            layer(side, Move::Bend { at, bars, rate, shift })
+        }
+        r if r < 0.94 && !m.remix => {
+            let secs = 0.5 + next(seed) * 1.5;
+            let act = if next(seed) < 0.5 { Act::Brake(secs) } else { Act::Spin(secs) };
+            layer(0, Move::Act((p.bars - 1.0).max(0.0), act))
+        }
+        _ => lyric_layer(m, p, seed),
     }
-    if r < 0.55 {
-        let l = loop_layer(a, b, p, seed);
-        let l = fx::LoopMove { next: next(seed) < 0.3, ..l };
-        return Some(Layer { side: u8::from(l.next), mv: Move::Loop(l) });
+}
+
+/// A move on a lyric action's word inside the window: an echo thrown on it, a scratch of it, the next song's
+/// voice teased in over it on the stems, or the fader cut on its answer.
+fn lyric_layer(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
+    let a = m.a;
+    let inside: Vec<&Action> =
+        m.lyric.iter().filter(|l| l.a_from >= p.out_at && l.a_from < p.out_at + p.bars * a.bar).collect();
+    let l = inside.get(((next(seed) * inside.len() as f32) as usize).min(inside.len().max(1) - 1))?;
+    let at = ((l.a_from - p.out_at) / a.bar).floor();
+    let words = |side: u8, mv: Move| Some(Layer { side, mv, words: true });
+    match l.kind {
+        ActionKind::EchoThrow => {
+            let f = (0..8).map(|_| fx::sample_fx(p.kind, p.bars, seed)).find(|f| f.info().family == Family::Delay)?;
+            words(0, Move::Fx(fx::FxMove { at, beats: 4.0, next: false, ..f }))
+        }
+        ActionKind::WordBridge => {
+            let tech = ((next(seed) * techniques::NAMES.len() as f32) as usize).min(techniques::NAMES.len() - 1);
+            let beats = techniques::by_name(techniques::NAMES[tech], 0.5, 0.5, 2, 2)?.beats().clamp(0.5, 4.0);
+            let from = ScratchFrom::Word(l.a_from, l.a_from + l.word_beats.unwrap_or(1.0) * a.bar / 4.0);
+            words(0, Move::Act(at, Act::Scratch(Scratch { tech: tech as u8, from, beats })))
+        }
+        _ if m.remix => None,
+        ActionKind::AcapellaTease | ActionKind::DoubleVocal if p.stems => {
+            let q = fx::sample_pattern(p.bars, true, &[], seed);
+            words(1, Move::Pattern(fx::Pattern { target: Target::Stem(3), at, ..q }))
+        }
+        _ => {
+            let q = fx::sample_pattern(p.bars, false, &[], seed);
+            words(0, Move::Pattern(fx::Pattern { target: Target::Fader, at, ..q }))
+        }
     }
-    let side = u8::from(next(seed) < 0.3);
-    if r < 0.8 {
-        let q = fx::sample_pattern(p.bars, p.stems, &fx::stabs(a.key.map(|k| k.tonic)), seed);
-        return (!q.target.trades()).then_some(Layer { side, mv: Move::Pattern(q) });
-    }
-    let tech = ((next(seed) * techniques::NAMES.len() as f32) as usize).min(techniques::NAMES.len() - 1);
-    let beats = techniques::by_name(techniques::NAMES[tech], 0.5, 0.5, 2, 2)?.beats();
-    if !(0.5..=8.0).contains(&beats) {
+}
+
+/// A short program over the song playing on its own, from `at` seconds (a downbeat): no base mix, only
+/// layers on its deck, composed and scored as a transition's are. None when nothing scores above playing on.
+pub fn remix(a: &Aura, at: f64, known: &Known, seed: u64) -> Option<Plan> {
+    let mut seed = seed;
+    let ctx = Ctx { last: None, at: None, lyric: &[], known };
+    let pair = Pair::of(&ctx);
+    let br = brain().lock().ok()?;
+    let w = br.sample(&mut seed);
+    let mut base = shape(a, a, Kind::LongBlend, &mut seed);
+    let bars = super::remix::bars(&mut seed);
+    base = Plan {
+        out_at: at,
+        in_at: at,
+        bars,
+        swap: bars,
+        rate: [0.0; 2],
+        shift: 0,
+        looped: None,
+        double_vocal: false,
+        stems: a.stems,
+        trigger: None,
+        pad: None,
+        fx: None,
+        station: None,
+        pattern: None,
+        loop_move: None,
+        layers: [None; compose::MAX_EXTRA],
+        id: 0,
+        meter: [f64::from(a.meter.max(1)); 2],
+        ..base
+    };
+    if at + bars * a.bar > a.length {
         return None;
     }
-    let at = (f64::from(next(seed)) * p.bars).floor();
-    // Never over the first song's singing.
-    if side == 0 && a.vocals(p.out_at + at * a.bar, f64::from(beats) / 4.0).0 > 0.5 {
-        return None;
-    }
-    let s = Scratch { tech: tech as u8, from: ScratchFrom::Here, beats };
-    Some(Layer { side, mv: Move::Act(at, Act::Scratch(s)) })
+    // Only the layers' own features and how they sit together: the base mix is not played.
+    let score = |p: &Plan| -> f32 {
+        let mut own = [0.0; FX_NF];
+        for v in p.layers.iter().flatten().filter_map(|l| compose::view(p, l)) {
+            for (o, y) in own.iter_mut().zip(fx_features(a, a, &v, false)) {
+                *o += y;
+            }
+        }
+        let ix = compose::interaction(a, a, p, pair.room);
+        let fx: f32 = w[BASE..BASE + FX_NF].iter().zip(&own).map(|(w, v)| w * v).sum();
+        fx + w[BASE + FX_NF..BASE + FX_NF + IX_NF].iter().zip(&ix).map(|(w, v)| w * v).sum::<f32>()
+    };
+    let menu = Menu::of((a, a), &ctx, &pair, true);
+    let found =
+        compose::search(&[(0.0, base)], &br.counts, |p, s| propose(&menu, p, s), score, Budget::adaptive(), &mut seed);
+    let base_score = score(&base);
+    found
+        .into_iter()
+        .find(|(s, p)| *s > base_score && p.layers.iter().any(Option::is_some) && compose::fits(p))
+        .map(|(_, p)| p)
 }
 
 #[cfg(test)]

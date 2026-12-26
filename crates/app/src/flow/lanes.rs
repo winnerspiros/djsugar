@@ -3,7 +3,7 @@
 //! in place of the hand-made curves.
 
 use super::Plan;
-use super::compose::{self, Move};
+use super::compose;
 
 /// Controls per step: the base mix (fader, EQ, filter, echo, stems, tempo, roll, loop) then the layers' use of
 /// each space per deck, effects per deck, busyness, playhead moves, pads, scratches and the station.
@@ -126,12 +126,8 @@ pub fn of(p: &Plan) -> Lanes {
         .flatten()
         .map(|l| {
             let (from, to) = l.span();
-            let what = match l.mv {
-                Move::Fx(_) => "fx",
-                Move::Pattern(_) => "pattern",
-                Move::Act(..) => "act",
-            };
-            Event { side: l.side, step: step(from), len: step(to - from).max(1), what: what.to_owned() }
+            let what = l.name().replace(' ', "_");
+            Event { side: l.side, step: step(from), len: step(to - from).max(1), what }
         })
         .collect();
     let header = Header {

@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use djsugar_engine::scratch::techniques;
 
-use super::fx::{Family, FxMove, LoopKind, LoopMove, Pattern, Target};
+use super::fx::{Family, FxMove, Key, LoopKind, LoopMove, Pattern, StationMove, Target};
 use super::{Act, Aura, Kind, Plan};
 
-/// Layers a program carries beyond the plan's own moves, kept small for the engine's slots and a phone's CPU.
-pub const MAX_EXTRA: usize = 4;
+/// Room for layers beyond the plan's own moves; how many play is capped by the engine's resources in [`fits`].
+pub const MAX_EXTRA: usize = 8;
 /// Effects one deck's pad unit takes at once (its first slot is the deck's own).
 pub const FX_PER_DECK: usize = 2;
 
@@ -20,20 +20,47 @@ pub type Layers = [Option<Layer>; MAX_EXTRA];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Move {
     Fx(FxMove),
-    /// A stab, cue juggle or roll pattern; trades stay with the plan's own pattern.
+    /// A stab, cue juggle, roll or EQ, stem or fader trade pattern.
     Pattern(Pattern),
     /// A loop sized by a lane, bars down to a buzz and back.
     Loop(LoopMove),
-    /// A one-shot at a bar of the window.
+    /// A one-shot at a bar of the window: a scratch, or a brake or spinback ending the first song.
     Act(f64, Act),
+    /// An FX station scene (one at a time: the station is shared).
+    Station(StationMove),
+    /// A pad studio part from bar `at` for `bars`, made from the seed.
+    Pad {
+        at: f64,
+        bars: f64,
+        part: super::pads::Use,
+        seed: u64,
+    },
+    /// A captured sample of this use, from bar `at` for `bars`.
+    Sample {
+        at: f64,
+        bars: f64,
+        how: super::capture::Use,
+    },
+    /// A tempo bend and, on the next song, semitones, eased in over `bars` from `at`.
+    Bend {
+        at: f64,
+        bars: f64,
+        rate: f32,
+        shift: i8,
+    },
 }
 
-/// One layer: a move on the first song's deck (side 0) or the next one's (side 1).
+/// One layer: a move on the first song's deck (side 0) or the next one's (side 1); `words` when lyrics placed it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layer {
     pub side: u8,
     pub mv: Move,
+    pub words: bool,
 }
+
+/// The most a layer bends tempo, as a fraction, and moves the key, in semitones.
+pub const BEND_MOST: f32 = 0.04;
+pub const SHIFT_MOST: i8 = 2;
 
 impl Layer {
     /// Its start and end in beats from the window's start.
@@ -43,6 +70,10 @@ impl Layer {
             Move::Pattern(q) => (q.at * 4.0, q.at * 4.0 + q.rhythm.beats()),
             Move::Loop(l) => (l.at * 4.0, l.at * 4.0 + l.beats),
             Move::Act(at, a) => (at * 4.0, at * 4.0 + act_beats(a)),
+            Move::Station(m) => (m.at * 4.0, m.at * 4.0 + m.beats),
+            Move::Pad { at, bars, .. } | Move::Sample { at, bars, .. } | Move::Bend { at, bars, .. } => {
+                (at * 4.0, (at + bars) * 4.0)
+            }
         }
     }
 
@@ -53,10 +84,15 @@ impl Layer {
             Move::Loop(_) => What::Loop,
             Move::Act(_, Act::Scratch(_)) => What::Scratch,
             Move::Act(..) => What::Stop,
+            Move::Station(m) => What::Station(super::fx::scene_family(m.scene)),
+            Move::Pad { part, .. } => What::PadPart(part),
+            Move::Sample { .. } => What::Sample,
+            Move::Bend { .. } => What::Bend,
         }
     }
 
-    fn name(&self) -> String {
+    /// What it plays, in a word or two.
+    pub fn name(&self) -> String {
         match self.mv {
             Move::Fx(m) => m.info().name.to_owned(),
             Move::Pattern(q) => target_name(q.target).to_owned(),
@@ -66,6 +102,10 @@ impl Layer {
             }
             Move::Act(_, Act::Brake(_)) => "brake".to_owned(),
             Move::Act(_, Act::Spin(_)) => "spinback".to_owned(),
+            Move::Station(m) => format!("{:?}", m.scene).to_lowercase(),
+            Move::Pad { part, .. } => format!("{part:?} pads").to_lowercase(),
+            Move::Sample { how, .. } => format!("{how:?} sample").to_lowercase(),
+            Move::Bend { shift, .. } => (if shift != 0 { "key move" } else { "tempo bend" }).to_owned(),
         }
     }
 }
@@ -100,6 +140,8 @@ enum What {
     Stop,
     Loop,
     PadPart(super::pads::Use),
+    Sample,
+    Bend,
 }
 
 impl What {
@@ -117,8 +159,8 @@ impl What {
                 Family::Crush | Family::Chop | Family::Stutter | Family::Stop => 2,
             },
             Self::Roll | Self::Scratch | Self::Stop | Self::Loop | Self::Cue => 2,
-            Self::Pad | Self::PadPart(_) => 3,
-            Self::Trade => 4,
+            Self::Pad | Self::PadPart(_) | Self::Sample => 3,
+            Self::Trade | Self::Bend => 4,
         }
     }
 
@@ -173,14 +215,48 @@ fn spans(p: &Plan) -> Vec<Span> {
     if p.looped.is_some() {
         put(0, 0.0, window, What::Loop, false);
     }
+    if let Some(l) = p.loop_move {
+        put(u8::from(l.next), l.at * 4.0, l.at * 4.0 + l.beats, What::Loop, false);
+    }
     if let Some((u, _)) = p.pad {
         put(0, 0.0, window, What::PadPart(u), false);
     }
     for l in p.layers.iter().flatten() {
         let (from, to) = l.span();
-        put(l.side, from, to, l.what(), true);
+        put(l.side, from, to.min(window.max(from)), l.what(), true);
     }
     out
+}
+
+/// The trade pattern playing on `key`: the plan's own, else a layer's (one a control, by [`fits`]).
+pub fn trade_on(p: &Plan, key: Key) -> Option<Pattern> {
+    let on = |q: &Pattern| match (q.target, key) {
+        (Target::Fader, Key::Fade) => true,
+        (Target::Eq(b), Key::Eq(_, k)) | (Target::Stem(b), Key::Stem(_, k)) => b == k,
+        _ => false,
+    };
+    let layers = p.layers.iter().flatten().filter_map(|l| if let Move::Pattern(q) = l.mv { Some(q) } else { None });
+    p.pattern.into_iter().chain(layers).find(on)
+}
+
+/// The tempo bend and key shift the layers add `bar` bars in; the shift is held over the layer.
+pub fn bends(p: &Plan, bar: f64) -> ([f64; 2], i8) {
+    let (mut rate, mut shift) = ([0.0; 2], 0);
+    for l in p.layers.iter().flatten() {
+        if let Move::Bend { at, bars, rate: r, shift: k } = l.mv
+            && bar >= at
+            && bar < at + bars
+        {
+            // Eased in and back out over up to two bars each end, so the tempo never jumps.
+            let ease = (bars * 0.5).clamp(0.125, 2.0);
+            let t = ((bar - at) / ease).min((at + bars - bar) / ease).clamp(0.0, 1.0);
+            rate[usize::from(l.side.min(1))] += f64::from(r) * t;
+            if l.side == 1 {
+                shift += k;
+            }
+        }
+    }
+    (rate, shift)
 }
 
 /// A move of the program as the curve lanes count it, in beats from the window's start.
@@ -231,13 +307,43 @@ pub fn fits(p: &Plan) -> bool {
         if !on_grid || from < -1e-9 || from > window + 1e-9 || to <= from || l.side > 1 {
             return false;
         }
-        match l.mv {
-            Move::Pattern(q) if q.target.trades() => return false,
-            Move::Act(_, Act::Brake(_) | Act::Spin(_)) => return false,
-            Move::Fx(m) if m.next != (l.side == 1) => return false,
-            Move::Loop(m) if m.next != (l.side == 1) => return false,
-            _ => {}
+        let ok = match l.mv {
+            Move::Pattern(q) => !matches!(q.target, Target::Stem(_)) || p.stems,
+            // A stop ends the first song only, at most once and with nothing on its deck after.
+            Move::Act(_, Act::Brake(_) | Act::Spin(_)) => l.side == 0 && p.trigger.is_none(),
+            Move::Fx(m) => m.next == (l.side == 1),
+            Move::Loop(m) => m.next == (l.side == 1),
+            Move::Bend { rate, shift, .. } => {
+                rate.abs() <= BEND_MOST && shift.abs() <= SHIFT_MOST && (shift == 0 || l.side == 1)
+            }
+            Move::Sample { bars, .. } | Move::Pad { bars, .. } => bars > 0.0,
+            Move::Act(..) | Move::Station(_) => true,
+        };
+        if !ok {
+            return false;
         }
+    }
+    let stops =
+        p.layers.iter().flatten().filter(|l| matches!(l.mv, Move::Act(_, Act::Brake(_) | Act::Spin(_)))).count();
+    let samples = p.layers.iter().flatten().filter(|l| matches!(l.mv, Move::Sample { .. })).count();
+    let stations = usize::from(p.station.is_some())
+        + p.layers.iter().flatten().filter(|l| matches!(l.mv, Move::Station(_))).count();
+    if stops > 1 || samples > 1 || stations > 1 {
+        return false;
+    }
+    // One trade a control: two would fight over its lane.
+    let trades: Vec<Target> = p
+        .pattern
+        .into_iter()
+        .chain(p.layers.iter().flatten().filter_map(|l| match l.mv {
+            Move::Pattern(q) => Some(q),
+            _ => None,
+        }))
+        .filter(|q| q.target.trades())
+        .map(|q| q.target)
+        .collect();
+    if trades.iter().enumerate().any(|(i, t)| trades[i + 1..].contains(t)) {
+        return false;
     }
     let s = spans(p);
     for side in 0..2u8 {
@@ -251,8 +357,16 @@ pub fn fits(p: &Plan) -> bool {
     }
     for (i, x) in s.iter().enumerate() {
         for y in &s[i + 1..] {
+            // A stop ends its deck: nothing of that deck after it begins.
+            let after_stop = (x.what == What::Stop && y.from > x.from) || (y.what == What::Stop && x.from > y.from);
+            if x.side == y.side && x.extra && y.extra && after_stop {
+                return false;
+            }
             if x.side != y.side || overlap(x, y) <= 0.0 {
                 continue;
+            }
+            if x.what == What::Bend && y.what == What::Bend {
+                return false;
             }
             let both_fx = x.what.family().is_some() && x.what.family() == y.what.family();
             if (x.what.playhead() && y.what.playhead()) || both_fx {
@@ -285,7 +399,8 @@ pub fn view(p: &Plan, l: &Layer) -> Option<Plan> {
         Move::Fx(m) => Some(Plan { fx: Some(m), ..bare }),
         Move::Pattern(q) => Some(Plan { pattern: Some(q), ..bare }),
         Move::Loop(l) => Some(Plan { loop_move: Some(l), ..bare }),
-        Move::Act(..) => None,
+        Move::Station(m) => Some(Plan { station: Some(m), ..bare }),
+        _ => None,
     }
 }
 
@@ -366,29 +481,75 @@ fn complement(u: What, v: What, near: bool) -> f32 {
     f32::from(u8::from(pair(u, v) || pair(v, u)))
 }
 
-/// How long and how much the search may take; it stops at whichever comes first.
+/// How long and how much the search may take, and how wide its beam; it stops at whichever comes first.
 #[derive(Clone, Copy, Debug)]
 pub struct Budget {
     pub evals: usize,
     pub time: Duration,
+    pub width: usize,
 }
+
+/// The time a plan may take on any device, and the measured cost of one score in nanoseconds (0 unmeasured).
+const PLAN_TIME: Duration = Duration::from_millis(18);
+static SCORE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Budget {
-    /// Well under a frame of a phone core: the search also stops at its evaluation count, so a slow phone does
-    /// fewer and a fast one never more.
-    pub const PHONE: Self = Self { evals: 240, time: Duration::from_millis(15) };
+    /// Sized to this device from the scores it has timed: as many as fit [`PLAN_TIME`], the beam widened
+    /// on a fast core and narrowed on a slow one.
+    pub fn adaptive() -> Self {
+        let ns = SCORE_NS.load(std::sync::atomic::Ordering::Relaxed);
+        let evals = if ns == 0 { 240 } else { (PLAN_TIME.as_nanos() as u64 / ns).clamp(24, 4000) as usize };
+        Self { evals, time: PLAN_TIME, width: (evals / 60).clamp(2, 12) }
+    }
+
+    /// Keeps the measured cost of a score, a running mean over searches.
+    fn measured(took: Duration, evals: usize) {
+        if evals == 0 {
+            return;
+        }
+        let now = took.as_nanos() as u64 / evals as u64;
+        let old = SCORE_NS.load(std::sync::atomic::Ordering::Relaxed);
+        let mean = if old == 0 { now } else { (old * 3 + now) / 4 };
+        SCORE_NS.store(mean.max(1), std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
-/// Beam width, layers tried per program and depth, and mutations of the best few.
-const WIDTH: usize = 4;
+/// Layers tried per program and depth, and mutations of the best few.
 const TRIES: usize = 4;
 const MUTATIONS: usize = 6;
 
-/// Composes programs from the best plans (`beams`, each with the score offset its features leave out): a beam
-/// over layers kept where they raise the score, mutations of the best (shifted, resized, other deck, dropped)
-/// and crossover of the best two. Every program scored, best first.
+/// How many layers a program carries, learned: counts start from heard.md (one or two moves typical, more
+/// rarer) and rise with each program that went well. `draw` samples a target count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Counts(pub [f32; MAX_EXTRA + 1]);
+
+impl Counts {
+    pub const PRIOR: Self = Self([3.0, 8.0, 5.0, 2.0, 1.0, 0.5, 0.25, 0.15, 0.1]);
+
+    pub fn draw(&self, seed: &mut u64) -> usize {
+        let total: f32 = self.0.iter().sum();
+        let mut r = super::next(seed) * total;
+        for (k, &c) in self.0.iter().enumerate() {
+            if r < c {
+                return k;
+            }
+            r -= c;
+        }
+        MAX_EXTRA
+    }
+
+    pub fn learn(&mut self, layers: usize, good: bool) {
+        let c = &mut self.0[layers.min(MAX_EXTRA)];
+        *c = if good { *c + 1.0 } else { (*c - 0.5).max(0.05) };
+    }
+}
+
+/// Composes programs from the best plans (`beams`, with the score offsets their features leave out): each grown
+/// to a layer count drawn from `counts` (not only greedy), a beam over layers that raise the score, mutations
+/// of the best and crossover of the best two. Every program scored, best first.
 pub fn search(
     beams: &[(f32, Plan)],
+    counts: &Counts,
     mut propose: impl FnMut(&Plan, &mut u64) -> Option<Layer>,
     mut score: impl FnMut(&Plan) -> f32,
     budget: Budget,
@@ -402,6 +563,21 @@ pub fn search(
     };
     // Each entry: score, the offset it carries, the program.
     let mut pool: Vec<(f32, f32, Plan)> = beams.iter().map(|&(off, p)| (score(&p) + off, off, p)).collect();
+    for &(off, p) in beams {
+        let want = counts.draw(seed);
+        let mut q = p;
+        for _ in 0..want * TRIES {
+            if q.layers.iter().flatten().count() >= want {
+                break;
+            }
+            if let Some(r) = propose(&q, seed).and_then(|l| with(&q, l)).filter(fits) {
+                q = r;
+            }
+        }
+        if q != p && !over(&mut evals) {
+            pool.push((score(&q) + off, off, q));
+        }
+    }
     let mut frontier = pool.clone();
     'beam: for _ in 0..MAX_EXTRA {
         let mut children = Vec::new();
@@ -422,7 +598,7 @@ pub fn search(
             break;
         }
         children.sort_by(|x, y| y.0.total_cmp(&x.0));
-        children.truncate(WIDTH);
+        children.truncate(budget.width);
         pool.extend(children.iter().copied());
         frontier = children;
     }
@@ -455,6 +631,7 @@ pub fn search(
             }
         }
     }
+    Budget::measured(crate::clock::elapsed(start), evals.min(budget.evals).max(1));
     pool.extend(found);
     pool.sort_by(|x, y| y.0.total_cmp(&x.0));
     pool.into_iter().map(|(s, _, p)| (s, p)).collect()
@@ -478,9 +655,15 @@ fn mutate(p: &Plan, seed: &mut u64) -> Option<Plan> {
             Move::Pattern(r) => r.at = place(r.at),
             Move::Loop(r) => r.at = place(r.at),
             Move::Act(at, _) => *at = place(*at),
+            Move::Station(m) => m.at = place(m.at),
+            Move::Pad { at, .. } | Move::Sample { at, .. } | Move::Bend { at, .. } => *at = place(*at),
         },
         1 => match &mut l.mv {
             Move::Fx(m) => m.beats = (m.beats * if shift > 0.0 { 2.0 } else { 0.5 }).clamp(1.0, 32.0),
+            Move::Station(m) => m.beats = (m.beats * if shift > 0.0 { 2.0 } else { 0.5 }).clamp(1.0, 32.0),
+            Move::Pad { bars, .. } | Move::Sample { bars, .. } | Move::Bend { bars, .. } => {
+                *bars = (*bars * if shift > 0.0 { 2.0 } else { 0.5 }).clamp(0.25, p.bars.max(0.25));
+            }
             _ => return None,
         },
         2 => {
@@ -589,7 +772,7 @@ mod tests {
         loop {
             let m = fx::sample_fx(Kind::LongBlend, 16.0, seed);
             if m.info().family == family {
-                return Layer { side, mv: Move::Fx(FxMove { at, beats: 8.0, next: side == 1, ..m }) };
+                return Layer { side, mv: Move::Fx(FxMove { at, beats: 8.0, next: side == 1, ..m }), words: false };
             }
         }
     }
@@ -598,8 +781,8 @@ mod tests {
     fn programs_respect_the_engines_resources() {
         let mut seed = 7;
         let p = plan();
-        let a = Layer { side: 0, mv: Move::Pattern(roll(8.0, &mut seed)) };
-        let b = Layer { side: 0, mv: Move::Pattern(roll(8.0, &mut seed)) };
+        let a = Layer { side: 0, mv: Move::Pattern(roll(8.0, &mut seed)), words: false };
+        let b = Layer { side: 0, mv: Move::Pattern(roll(8.0, &mut seed)), words: false };
         let one = with(&p, a).unwrap();
         assert!(fits(&one));
         // Two rolls at once on one deck, but one on each deck is fine.
@@ -612,10 +795,29 @@ mod tests {
         assert!(fits(&two));
         assert!(!fits(&with(&two, effect(Family::Crush, 0, 1.0, &mut seed)).unwrap()));
         // A brake stays the plan's own; a full program takes no more.
-        let brake = Layer { side: 0, mv: Move::Act(15.0, Act::Brake(2.0)) };
-        assert!(!fits(&with(&p, brake).unwrap()));
+        let brake = Layer { side: 0, mv: Move::Act(15.0, Act::Brake(2.0)), words: false };
+        assert!(fits(&with(&p, brake).unwrap()));
+        assert!(!fits(&with(&p, Layer { side: 1, ..brake }).unwrap()));
+        // Nothing plays on a deck after its stop; one scene, one sample and one trade a control at a time.
+        let late = Layer { side: 0, mv: Move::Pattern(roll(15.5, &mut seed)), words: false };
+        assert!(!fits(&with(&with(&p, brake).unwrap(), late).unwrap()));
+        let station =
+            Layer { side: 0, mv: Move::Station(fx::sample_station(Kind::LongBlend, 16.0, &mut seed)), words: false };
+        assert!(fits(&with(&p, station).unwrap()));
+        assert!(!fits(&with(&with(&p, station).unwrap(), station).unwrap()));
+        let sample = Layer {
+            side: 0,
+            mv: Move::Sample { at: 4.0, bars: 4.0, how: crate::flow::capture::Use::Bridge },
+            words: false,
+        };
+        assert!(!fits(&with(&with(&p, sample).unwrap(), Layer { side: 1, ..sample }).unwrap()));
+        let bend = Layer { side: 1, mv: Move::Bend { at: 0.0, bars: 4.0, rate: 0.02, shift: 1 }, words: false };
+        assert!(fits(&with(&p, bend).unwrap()));
+        assert!(!fits(&with(&p, Layer { side: 0, ..bend }).unwrap()));
+        assert!(!fits(&with(&with(&p, bend).unwrap(), bend).unwrap()));
         let mut full = p;
         full.layers = [Some(a); MAX_EXTRA];
+        assert!(Counts::PRIOR.0.len() == MAX_EXTRA + 1);
         assert!(with(&full, a).is_none());
     }
 
@@ -623,7 +825,7 @@ mod tests {
     fn mutated_layers_stay_on_the_grid() {
         let mut seed = 11;
         let mut p = with(&plan(), effect(Family::Delay, 0, 12.0, &mut seed)).unwrap();
-        p = with(&p, Layer { side: 1, mv: Move::Pattern(roll(15.0, &mut seed)) }).unwrap();
+        p = with(&p, Layer { side: 1, mv: Move::Pattern(roll(15.0, &mut seed)), words: false }).unwrap();
         for _ in 0..500 {
             if let Some(q) = mutate(&p, &mut seed) {
                 for l in q.layers.iter().flatten() {
@@ -638,10 +840,11 @@ mod tests {
     fn the_search_is_bounded_and_keeps_what_raises_the_score() {
         let mut seed = 3;
         let mut calls = 0;
-        let budget = Budget { evals: 50, time: Duration::from_secs(5) };
+        let budget = Budget { evals: 50, time: Duration::from_secs(5), width: 4 };
         let out = search(
             &[(0.0, plan())],
-            |_, s| Some(Layer { side: 0, mv: Move::Pattern(roll((next_bar(s) * 15.0).floor(), s)) }),
+            &Counts::PRIOR,
+            |_, s| Some(Layer { side: 0, mv: Move::Pattern(roll((next_bar(s) * 15.0).floor(), s)), words: false }),
             |p| {
                 calls += 1;
                 p.layers.iter().flatten().count() as f32
@@ -649,10 +852,11 @@ mod tests {
             budget,
             &mut seed,
         );
-        assert!(calls <= budget.evals + 2);
+        assert!(calls <= budget.evals + 3);
         assert!(out.windows(2).all(|w| w[0].0 >= w[1].0));
         assert!(out[0].1.layers.iter().flatten().count() >= 1 && fits(&out[0].1));
-        let none = search(&[(1.0, plan())], |_, _| None, |_| 0.0, Budget { evals: 0, time: Duration::ZERO }, &mut seed);
+        let zero = Budget { evals: 0, time: Duration::ZERO, width: 1 };
+        let none = search(&[(1.0, plan())], &Counts::PRIOR, |_, _| None, |_| 0.0, zero, &mut seed);
         assert_eq!(none.len(), 1);
     }
 
