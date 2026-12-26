@@ -30,6 +30,12 @@ pub struct CeltEncoder {
     consec_transient: u32,
     last_coded: usize,
     hp_energy: f32,
+    /// The running mean of [`CeltEncoder::frame_bytes`]'s weight, so sizes average out to the bitrate.
+    mean_weight: f32,
+    /// Bytes under (positive) or over the bitrate so far, which the next frames give back.
+    reservoir: f32,
+    /// The spreading measure of past frames, for the decision's hysteresis.
+    spread_avg: i32,
 }
 
 impl CeltEncoder {
@@ -46,6 +52,9 @@ impl CeltEncoder {
             consec_transient: 0,
             last_coded: NB_BANDS,
             hp_energy: 0.0,
+            mean_weight: 0.0,
+            reservoir: 0.0,
+            spread_avg: 256,
         }
     }
 
@@ -80,6 +89,7 @@ impl CeltEncoder {
             return self.silence();
         }
         let m = 1usize << LM;
+        let dual = dual_stereo(&spec);
         let mut band_e = [0f32; C * NB_BANDS];
         let mut log_e = [0f32; C * NB_BANDS];
         for c in 0..C {
@@ -93,7 +103,7 @@ impl CeltEncoder {
         }
         let bytes = self.frame_bytes(&band_e, transient);
         let mut enc = Encoder::new(bytes);
-        let frame = self.encode_frame(&mut enc, &mut spec, &band_e, &log_e, transient);
+        let frame = self.encode_frame(&mut enc, &mut spec, &band_e, &log_e, transient, dual);
         let mut packet = Vec::with_capacity(bytes + 1);
         packet.push(0xFC);
         packet.extend_from_slice(&frame);
@@ -134,12 +144,19 @@ impl CeltEncoder {
         hit
     }
 
-    /// The frame's size: the average budget scaled by how much of the band range carries sound.
-    fn frame_bytes(&self, band_e: &[f32; C * NB_BANDS], transient: bool) -> usize {
-        let base = self.bitrate as f32 / 400.0;
+    /// The frame's size. Busier frames (more of the band range sounding, attacks) get more than the mean, but
+    /// the weight is divided by its running mean and a reservoir pays back what went over or under, so the
+    /// stream lands on the bitrate; even the sparsest sounding frame gets about 70% of the mean, so tones are not starved.
+    fn frame_bytes(&mut self, band_e: &[f32; C * NB_BANDS], transient: bool) -> usize {
+        // The Ogg page and the TOC byte take about 2.5 bytes a frame of the bitrate.
+        let base = self.bitrate as f32 / 400.0 - 2.5;
         let m = 8f32;
         let rms = |k: usize| band_e[k] / (width(k % NB_BANDS) as f32 * m).sqrt();
         let loudest = (0..C * NB_BANDS).map(rms).fold(0f32, f32::max);
+        if loudest < 0.5 {
+            // Near silence: a small frame, kept out of the averages.
+            return ((base * 0.25) as usize).clamp(24, 1275);
+        }
         let floor = (loudest * 3e-3).max(1.0);
         let mut active = 0f32;
         for i in 0..NB_BANDS {
@@ -148,14 +165,19 @@ impl CeltEncoder {
             }
         }
         let share = active / EBANDS[NB_BANDS] as f32;
-        let mut f = 0.8 + 0.35 * share;
+        let mut w = 0.6 + 0.6 * share;
         if transient {
-            f *= 1.25;
+            w *= 1.3;
         }
-        if loudest < 4.0 {
-            f = f.min(0.25);
+        if self.mean_weight == 0.0 {
+            self.mean_weight = w;
         }
-        ((base * f) as usize).clamp(24, 1275)
+        self.mean_weight += 0.02 * (w - self.mean_weight);
+        let rel = (w / self.mean_weight).clamp(0.7, 1.8);
+        let pay = (self.reservoir / 8.0).clamp(-0.5 * base, 0.5 * base);
+        let bytes = ((base * rel + pay).round() as usize).clamp(24, 1275);
+        self.reservoir += base - bytes as f32;
+        bytes
     }
 
     fn encode_frame(
@@ -165,6 +187,7 @@ impl CeltEncoder {
         band_e: &[f32; C * NB_BANDS],
         log_e: &[f32; C * NB_BANDS],
         transient: bool,
+        dual: bool,
     ) -> Vec<u8> {
         let bytes = enc.storage() as i32;
         let total_bits = bytes * 8;
@@ -181,22 +204,45 @@ impl CeltEncoder {
         let mut error = [0f32; C * NB_BANDS];
         self.coarse_energy(enc, log_e, &mut error, total_bits, bytes);
 
-        let mut tf_res = [i32::from(transient); NB_BANDS];
+        let mut tf_res = tf_analysis(spec, transient);
         tf_encode(enc, transient, &mut tf_res);
-        if enc.tell() + 4 <= total_bits {
-            enc.icdf(SPREAD_NORMAL, &SPREAD_ICDF, 5);
-        }
+        let spread = if transient { SPREAD_NORMAL } else { self.spreading(spec) };
+        // Unsignalled for want of room, the decoder takes normal spreading.
+        let spread = if enc.tell() + 4 <= total_bits {
+            enc.icdf(spread, &SPREAD_ICDF, 5);
+            spread
+        } else {
+            SPREAD_NORMAL
+        };
         let cap = alloc::caps(LM as usize, C);
-        let offsets = [0i32; NB_BANDS];
         let total8 = total_bits << BITRES;
-        // No band is boosted: each gets the one 'no' its budget allows.
-        let total_boost = 0;
-        for &c in &cap {
-            if enc.tell_frac() + (6 << BITRES) < total8 - total_boost && 0 < c {
-                enc.bit_logp(false, 6);
+        let want = dynalloc(log_e, total8);
+        let mut offsets = [0i32; NB_BANDS];
+        let mut total_boost = 0;
+        let mut logp = 6;
+        for i in 0..NB_BANDS {
+            let w = C as i32 * width(i) << LM;
+            let quanta = (w << BITRES).min((6 << BITRES).max(w));
+            let mut loop_logp = logp;
+            let mut boost = 0;
+            let mut j = 0;
+            while enc.tell_frac() + (loop_logp << BITRES) < total8 - total_boost && boost < cap[i] {
+                let flag = j < want[i];
+                enc.bit_logp(flag, loop_logp as u32);
+                if !flag {
+                    break;
+                }
+                boost += quanta;
+                total_boost += quanta;
+                loop_logp = 1;
+                j += 1;
             }
+            if j > 0 {
+                logp = (logp - 1).max(2);
+            }
+            offsets[i] = boost;
         }
-        let trim = 5;
+        let trim = alloc_trim(log_e);
         if enc.tell_frac() + (6 << BITRES) <= total8 - total_boost {
             enc.icdf(trim, &TRIM_ICDF, 7);
         }
@@ -211,7 +257,7 @@ impl CeltEncoder {
             &cap,
             trim as i32,
             intensity,
-            false,
+            dual,
             bits,
             C as i32,
             LM,
@@ -228,7 +274,7 @@ impl CeltEncoder {
             band_e,
             &a.pulses,
             transient,
-            SPREAD_NORMAL,
+            spread,
             a.dual_stereo,
             a.intensity,
             &tf_res.map(|r| crate::tables::TF_SELECT[LM as usize][usize::from(transient)][0][r as usize]),
@@ -245,6 +291,44 @@ impl CeltEncoder {
         self.energy_finalise(enc, &a.fine, &a.fine_priority, &mut error, left);
         enc.done();
         std::mem::take(&mut enc.buf)
+    }
+
+    /// How much the decoder should spread the pulses: by how peaky the bands' shapes are (RFC 6716 4.3.4.3).
+    fn spreading(&mut self, spec: &[[f32; FRAME]; C]) -> usize {
+        let m = 1usize << LM;
+        let (mut sum, mut nb) = (0i32, 0i32);
+        for ch in spec {
+            for i in 0..NB_BANDS {
+                let n = m * (EBANDS[i + 1] - EBANDS[i]);
+                if n <= 8 {
+                    continue;
+                }
+                let mut t = [0usize; 3];
+                for &x in &ch[m * EBANDS[i]..m * EBANDS[i + 1]] {
+                    let x2n = x * x * n as f32;
+                    t[0] += usize::from(x2n < 0.25);
+                    t[1] += usize::from(x2n < 0.0625);
+                    t[2] += usize::from(x2n < 0.015625);
+                }
+                sum += t.iter().map(|&c| i32::from(2 * c >= n)).sum::<i32>() * 256;
+                nb += 1;
+            }
+        }
+        if nb == 0 {
+            return SPREAD_NORMAL;
+        }
+        sum /= nb;
+        self.spread_avg = (sum + self.spread_avg) / 2;
+        let v = self.spread_avg;
+        if v < 80 {
+            3
+        } else if v < 256 {
+            2
+        } else if v < 384 {
+            1
+        } else {
+            0
+        }
     }
 
     fn coarse_energy(
@@ -411,4 +495,92 @@ fn laplace_encode(enc: &mut Encoder, value: &mut i32, fs0: u32, decay: i32) {
         }
     }
     enc.encode_bin(fl, fl + fs, 15);
+}
+
+/// Whether the two channels are coded apart: when left and right are less alike than their mid and side.
+fn dual_stereo(spec: &[[f32; FRAME]; C]) -> bool {
+    let m = 1usize << LM;
+    let (mut lr, mut ms) = (1e-15f32, 1e-15f32);
+    for j in 0..m * EBANDS[13] {
+        let (l, r) = (spec[0][j], spec[1][j]);
+        lr += l.abs() + r.abs();
+        ms += (l + r).abs() + (l - r).abs();
+    }
+    let ms = std::f32::consts::FRAC_1_SQRT_2 * ms;
+    let n = (EBANDS[13] << (LM + 1)) as f32;
+    (n + 13.0) * ms > n * lr
+}
+
+/// Boosts for bands that stand above the smooth envelope of their neighbours (tonal peaks), in quanta,
+/// all of them together within a fifth of the frame.
+fn dynalloc(log_e: &[f32; C * NB_BANDS], total8: i32) -> [i32; NB_BANDS] {
+    let e: [f32; NB_BANDS] = std::array::from_fn(|i| (0..C).map(|c| log_e[c * NB_BANDS + i]).fold(f32::MIN, f32::max));
+    let mut env = e;
+    for i in 1..NB_BANDS {
+        env[i] = env[i].min(env[i - 1] + 1.5);
+    }
+    for i in (0..NB_BANDS - 1).rev() {
+        env[i] = env[i].min(env[i + 1] + 2.0);
+    }
+    let mut out = [0i32; NB_BANDS];
+    let mut spent = 0;
+    for i in 0..NB_BANDS {
+        let over = e[i] - env[i].max(e.iter().copied().fold(f32::MIN, f32::max) - 12.0);
+        if over <= 1.0 {
+            continue;
+        }
+        let w = C as i32 * width(i) << LM;
+        let quanta = (w << BITRES).min((6 << BITRES).max(w));
+        let n = ((over - 1.0) as i32 + 1).min(4);
+        if spent + n * quanta > total8 / 5 {
+            break;
+        }
+        spent += n * quanta;
+        out[i] = n;
+    }
+    out
+}
+
+/// The allocation trim (0..10, 5 neutral) from the spectral tilt: a spectrum that falls steeply gets more of
+/// its bits low.
+fn alloc_trim(log_e: &[f32; C * NB_BANDS]) -> usize {
+    let mut diff = 0f32;
+    for c in 0..C {
+        for i in 0..NB_BANDS - 1 {
+            diff += log_e[c * NB_BANDS + i] * (2 + 2 * i as i32 - NB_BANDS as i32) as f32;
+        }
+    }
+    diff /= (C * (NB_BANDS - 1)) as f32;
+    let trim = 5.0 - ((diff + 1.0) / 6.0).clamp(-2.0, 2.0);
+    (trim.round() as usize).clamp(0, 10)
+}
+
+/// Each band's time-frequency choice (`tf_res` 0 or 1): the one whose coefficients come out sparsest (least
+/// L1 for their energy), with a small bias against changing from the block size.
+fn tf_analysis(spec: &[[f32; FRAME]; C], transient: bool) -> [i32; NB_BANDS] {
+    let m = 1usize << LM;
+    let t = &crate::tables::TF_SELECT[LM as usize][usize::from(transient)][0];
+    let mut res = [i32::from(transient); NB_BANDS];
+    let mut tmp = Vec::with_capacity(176);
+    for i in 0..NB_BANDS {
+        let n = m * (EBANDS[i + 1] - EBANDS[i]);
+        if n < 2 * m && !transient {
+            res[i] = 0;
+            continue;
+        }
+        let mut cost = [0f32; 2];
+        for (r, cost) in cost.iter_mut().enumerate() {
+            for ch in spec {
+                tmp.clear();
+                tmp.extend_from_slice(&ch[m * EBANDS[i]..m * EBANDS[i + 1]]);
+                crate::bands::apply_tf(&mut tmp, t[r], if transient { m } else { 1 });
+                let l1: f32 = tmp.iter().map(|v| v.abs()).sum();
+                // Finer time steps cost a little more, as in the reference encoder.
+                let steps = (-t[r]).max(0) as f32 + if transient { (3 - t[r]).max(0) as f32 } else { 0.0 };
+                *cost += l1 * (1.0 + 0.04 * steps);
+            }
+        }
+        res[i] = i32::from(cost[1] < cost[0]);
+    }
+    res
 }

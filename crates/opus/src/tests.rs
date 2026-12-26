@@ -184,3 +184,121 @@ fn silence_and_a_lone_click_decode() {
     assert!(size < 4000, "{size}");
     assert!(out[1].iter().all(|v| v.abs() < 0.05));
 }
+
+/// Stand-ins for the four stems: a sung line, a bass line, drums, and the music above as the rest.
+fn stems_like(n: usize) -> Vec<(&'static str, [Vec<f32>; 2])> {
+    let tau = 2.0 * std::f32::consts::PI;
+    let nz = noise(11, n);
+    let mut vocal = vec![0f32; n];
+    let mut phase = 0f32;
+    for t in 0..n {
+        let tt = t as f32 / 48_000.0;
+        let note = [220.0, 247.0, 262.0, 294.0][(t / 24_000) % 4];
+        let f0 = note * (1.0 + 0.01 * (tau * 5.5 * tt).sin());
+        phase += tau * f0 / 48_000.0;
+        let mut v = 0.0;
+        for h in 1..30 {
+            let f = f0 * h as f32;
+            // Formants near 700 and 1200 Hz, falling off above.
+            let g = 1.0 / (1.0 + ((f - 700.0) / 200.0).powi(2)) + 0.6 / (1.0 + ((f - 1200.0) / 250.0).powi(2)) + 0.02;
+            v += g * (phase * h as f32).sin() / h as f32;
+        }
+        let gate = if t % 24_000 < 20_000 { 1.0 } else { 0.0 };
+        vocal[t] = 0.25 * v * gate + 0.003 * nz[t] * gate;
+    }
+    let bass: Vec<f32> = (0..n)
+        .map(|t| {
+            let tt = t as f32 / 48_000.0;
+            let f = [55.0, 55.0, 73.4, 65.4][(t / 12_000) % 4];
+            let env = (-((t % 12_000) as f32 / 48_000.0) * 3.0).exp();
+            0.4 * env * ((tau * f * tt).sin() + 0.3 * (tau * 2.0 * f * tt).sin() + 0.1 * (tau * 3.0 * f * tt).sin())
+        })
+        .collect();
+    let drums: Vec<f32> = (0..n)
+        .map(|t| {
+            let b = t % 12_000;
+            let tt = b as f32 / 48_000.0;
+            let kick = if (t / 12_000) % 2 == 0 {
+                0.6 * (-tt * 25.0).exp() * (tau * (50.0 + 80.0 * (-tt * 40.0).exp()) * tt).sin()
+            } else {
+                0.0
+            };
+            let snare = if (t / 12_000) % 2 == 1 { 0.3 * (-tt * 18.0).exp() * nz[t] } else { 0.0 };
+            let hat = 0.05 * (-((t % 6_000) as f32 / 48_000.0) * 60.0).exp() * nz[(t * 7) % n];
+            kick + snare + hat
+        })
+        .collect();
+    let [ml, mr] = music(n);
+    vec![
+        ("vocals", [vocal.clone(), vocal.iter().map(|v| v * 0.9).collect()]),
+        ("bass", [bass.clone(), bass]),
+        ("drums", [drums.clone(), drums.iter().enumerate().map(|(i, v)| 0.8 * v + 0.02 * nz[(i * 3) % n]).collect()]),
+        ("other", [ml, mr]),
+    ]
+}
+
+/// Noise-to-mask ratio per band and frame under a simple masking model: each band's energy masks its own band
+/// 12 dB down and its neighbours 10 dB per band further. The mean in dB, and the share of bands where it is
+/// audible (NMR above 0 dB).
+fn nmr(x: &[f32], y: &[f32]) -> (f32, f32) {
+    use crate::tables::EBANDS;
+    let mdct = crate::mdct::Mdct::new(960);
+    let (mut sum, mut count, mut loud) = (0f64, 0usize, 0usize);
+    let mut a = vec![0f32; 960];
+    let mut b = vec![0f32; 960];
+    let mut start = 0;
+    while start + 1080 <= x.len().min(y.len()) {
+        let e: Vec<f32> = (start..start + 1080).map(|i| x[i] - y[i]).collect();
+        mdct.forward(&x[start..start + 1080], &mut a, 1);
+        mdct.forward(&e, &mut b, 1);
+        let band = |v: &[f32], i: usize| v[8 * EBANDS[i]..8 * EBANDS[i + 1]].iter().map(|c| c * c).sum::<f32>();
+        let sig: Vec<f32> = (0..21).map(|i| band(&a, i)).collect();
+        for i in 0..21 {
+            let width = (8 * (EBANDS[i + 1] - EBANDS[i])) as f32;
+            let spread: f32 = (0..21).map(|j| sig[j] / width.max(1.0) * 10f32.powf(-(i.abs_diff(j) as f32))).sum();
+            // Masking per bin, plus a floor near the threshold of hearing for full scale 1.0.
+            let mask = (spread * 10f32.powf(-1.2) + 1e-11) * width;
+            if sig[i] > 1e-9 * width {
+                let r = 10.0 * f64::from((band(&b, i) + 1e-20) / mask).log10();
+                sum += r;
+                count += 1;
+                loud += usize::from(r > 0.0);
+            }
+        }
+        start += 960;
+    }
+    ((sum / count.max(1) as f64) as f32, 100.0 * loud as f32 / count.max(1) as f32)
+}
+
+/// Not a pass mark: prints bitrate, SNR, NMR and speed for each signal, for the record.
+#[test]
+fn quality_report() {
+    let n = 48_000 * 8;
+    let tau = 2.0 * std::f32::consts::PI;
+    let sine: Vec<f32> = (0..n).map(|t| 0.5 * (tau * 1000.0 * t as f32 / 48_000.0).sin()).collect();
+    let mut sigs = stems_like(n);
+    sigs.push(("sine", [sine.clone(), sine]));
+    for rate in [112_000u32, 192_000] {
+        let mut sizes = 0usize;
+        for (name, [l, r]) in &sigs {
+            let t = std::time::Instant::now();
+            let bytes = encode(l, r, rate);
+            let took = t.elapsed().as_secs_f32();
+            sizes += bytes.len();
+            let kbps = bytes.len() as f32 * 8.0 / (n as f32 / 48_000.0) / 1000.0;
+            let (out, bad) = decode(bytes);
+            assert_eq!(bad, 0);
+            let (_, db) = snr(l, &out[0]);
+            let (m, audible) = nmr(l, &out[0]);
+            let (m2, audible2) = nmr(r, &out[1]);
+            eprintln!(
+                "report {rate} {name:>6}: {kbps:5.0} kbps  SNR {db:5.1} dB  NMR {:6.1} dB  audible {:4.1}%  {:4.0}x realtime",
+                (m + m2) / 2.0,
+                (audible + audible2) / 2.0,
+                n as f32 / 48_000.0 / took
+            );
+        }
+        let mb = sizes as f32 / (sigs.len() as f32 * n as f32 / 48_000.0) * 240.0 * 4.0 / 1e6;
+        eprintln!("report {rate}: about {mb:.1} MB for a 4-minute song's four stems at these signals' mean rate");
+    }
+}

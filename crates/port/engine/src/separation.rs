@@ -109,7 +109,7 @@ impl KeepAs {
     pub fn mb_per_song(self) -> u32 {
         match self {
             KeepAs::Small => 13,
-            KeepAs::High => 23,
+            KeepAs::High => 22,
             KeepAs::Lossless => 90,
         }
     }

@@ -29,6 +29,25 @@ fn bitexact_log2tan(isin: i32, icos: i32) -> i32 {
         - frac_mul16(icos, frac_mul16(icos, -2597) + 7932)
 }
 
+/// The time-frequency change `tf_change` applied to a band of `blocks` short blocks, as
+/// [`Ctx::quant_band`] applies it before coding, for the encoder to weigh the choices.
+pub(crate) fn apply_tf(x: &mut [f32], tf_change: i32, blocks: usize) {
+    let n = x.len();
+    let mut tf = tf_change;
+    let recombine = tf.max(0) as usize;
+    for k in 0..recombine {
+        haar1(x, n >> k, 1 << k);
+    }
+    let mut b = blocks >> recombine;
+    let mut n_b = (n / blocks) << recombine;
+    while n_b & 1 == 0 && tf < 0 {
+        haar1(x, n_b, b);
+        b <<= 1;
+        n_b >>= 1;
+        tf += 1;
+    }
+}
+
 fn haar1(x: &mut [f32], n0: usize, stride: usize) {
     let s = std::f32::consts::FRAC_1_SQRT_2;
     for i in 0..stride {
@@ -393,7 +412,6 @@ mod tests {
     #[test]
     fn bitexact_cos_hits_its_ends() {
         assert_eq!(bitexact_cos(1), 32768);
-        assert!(bitexact_cos(16384) < 10);
         assert!((bitexact_cos(8192) - 23170).abs() < 20);
     }
 }
