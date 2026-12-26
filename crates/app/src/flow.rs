@@ -1118,7 +1118,7 @@ mod tests {
     fn fading(bpm: f64) -> Aura {
         let mut a = song(bpm, Edge::Beat, Edge::Ambient, 0.0);
         for (i, b) in a.bars.iter_mut().enumerate() {
-            if i < 2 || i >= 88 {
+            if !(2..88).contains(&i) {
                 b.energy = 0.05;
             }
         }
