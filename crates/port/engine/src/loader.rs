@@ -1289,6 +1289,42 @@ mod tests {
         assert!(!deck(&loaded).unwrap().waveform.is_empty());
     }
 
+    /// A deck's stems ask is cleared as its song goes on the deck, not once decoded: a plan made while the song
+    /// decodes asks its span after, and that span stays through the decode and analysis.
+    #[test]
+    fn a_span_asked_once_the_song_is_on_the_deck_stays() {
+        let deck = 2;
+        let audio = Arc::new(synth::render_with(124.0, 0.25, 40.0, 5));
+        let track = Arc::new(Track {
+            bpm: 0.0,
+            first_beat: 0.0,
+            source: Source::File("/nowhere/asked.wav".into()),
+            audio: Some(audio),
+            ..(*synth::sample_library()[0]).clone()
+        });
+        let reg = ControlRegistry::new();
+        let (mut engine, input) = Engine::new(&reg, 48_000.0);
+        let loaded: LoadedTracks = Default::default();
+        let (requests, rx) = mpsc::channel();
+        {
+            let loaded = loaded.clone();
+            std::thread::spawn(move || run(rx, input, loaded, Default::default(), mpsc::channel().1));
+        }
+        let on = |l: &LoadedTracks| l.read().unwrap()[deck].clone();
+        // Stems on load make every span whole: off, as a phone set to make them only for a mix.
+        separation::set_on_load(false);
+        separation::ask_span(deck, 1.0, 2.0);
+        requests.send(Some(LoadRequest { deck, track })).unwrap();
+        run_until(&mut engine, || on(&loaded).is_some());
+        assert!(!separation::asked(deck), "the last song's ask is gone");
+        separation::ask_span(deck, 10.0, 20.0);
+        let bpm = reg.get("[Channel3]", "bpm").unwrap();
+        run_until(&mut engine, || (bpm.get() - 124.0).abs() < 0.05);
+        let kept = (separation::span(deck), separation::asked(deck));
+        separation::set_on_load(true);
+        assert_eq!(kept, (Some((10.0, 20.0)), true));
+    }
+
     /// Each stage of a load in ms for the files in `DJS_LOAD_FILES` (comma separated), through the real path.
     #[test]
     #[ignore = "a bench: needs real files"]

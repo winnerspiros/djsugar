@@ -20872,6 +20872,36 @@ mod mix_tempo {
         assert_eq!(s.decks[1].grid_undo.len(), 1, "set once");
     }
 
+    /// The picker reads a song's grid at double time by its catalogue: the log's MIAMI, 171.6 read and 86 said.
+    #[test]
+    fn the_picker_halves_a_double_time_grid() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        (s.entries, s.meta) = (Vec::new(), Vec::new());
+        for (title, read, said) in [("MIAMI", 171.6, 86.0), ("Bonnie", 170.0, 170.0), ("New", 97.1, 0.0)] {
+            let e = crate::library::file(format!("/nowhere/{title}.m4a").into(), title, "a", "m");
+            let key = entry_key(&e);
+            s.entries.push(e);
+            s.meta.push(Some(crate::library::Meta { bpm: read, key: None, secs: 133.0 }));
+            let meta = crate::flow::meta::Meta { bpm: said, ..Default::default() };
+            s.profiles.put(&key, crate::flow::perceive::Profile { meta: Some(meta), ..Default::default() });
+        }
+        let pool = s.flow_pool();
+        let bpm: Vec<f32> = pool.iter().map(|x| x.bpm).collect();
+        assert!((bpm[0] - 85.8).abs() < 1e-3 && bpm[1] == 170.0 && bpm[2] == 97.1, "{bpm:?}");
+    }
+
+    /// The deck held paused until A's line starts it is no stop; once its start is due, it is.
+    #[test]
+    fn a_deck_held_for_as_line_is_not_armed_past_its_start() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        assert_eq!(s.armed(), None);
+        s.flow_start_at = Some(crate::flow::timing::Start { to: 1, from: 0, lead: 0.0, at: 0.0 });
+        s.flow_begun = Some(crate::clock::now() + std::time::Duration::from_secs(5));
+        assert_eq!(s.armed(), Some(1));
+        s.flow_begun = Some(crate::clock::now() - std::time::Duration::from_millis(1));
+        assert_eq!(s.armed(), None, "due: a quiet deck then is a stop");
+    }
+
     /// Turned on its side mid-line, the player's Flow line stays Flow's on the decks' page.
     #[test]
     fn the_players_flow_line_stays_flows_in_the_dj_view() {
