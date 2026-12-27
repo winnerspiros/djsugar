@@ -723,7 +723,7 @@ mod tests {
         tweak(&l, &mut ask, &mut slots, &Tweak::Fewer(a.clone()), 0);
         tweak(&l, &mut ask, &mut slots, &Tweak::More("house".into()), 0);
         assert!(
-            ask.lean.contains(&"house".to_string())
+            ask.lean.iter().any(|i| i == "house")
                 && slots.iter().all(|s| s.pick.is_none_or(|i| known[i].genre == "Greek"))
         );
         let after =
