@@ -338,10 +338,18 @@ fn end_line(made: u32, ms: u128, kept: u32, refused: u32) -> String {
     format!("{made} songs mapped in {} s, {kept} skipped, {refused} refused", ms.div_ceil(1000))
 }
 
-/// Whether the pass has this song waiting first.
+/// Whether the pass has this song waiting first, or took it first: another test may have woken the pass.
 #[cfg(test)]
 pub fn is_first(path: &Path) -> bool {
-    lock(&pass().queue).front().is_some_and(|x| x == path)
+    let p = pass();
+    if lock(&p.queue).front().is_some_and(|x| x == path) {
+        return true;
+    }
+    let waits = |p: &Pass| lock(&p.queue).iter().any(|x| x == path);
+    (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        !waits(p) && (lock(&p.tried).contains(path) || lock(&p.maps).contains_key(path))
+    })
 }
 
 /// Puts a made map in, as the pass does.

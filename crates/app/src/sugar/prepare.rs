@@ -34,8 +34,10 @@ const SETS: u8 = 1;
 /// Mashups and ready mixes: `mixes.rs`.
 const MIX: u8 = 2;
 
+mod browse;
 mod mixes;
 mod sets;
+pub use browse::{Bx, Finder};
 pub use mixes::Mx;
 /// Wider than this, every pane has a column of its own.
 const WIDE: f32 = 1100.0;
@@ -111,6 +113,8 @@ pub enum Prep {
     Front(u8),
     /// The mix section's own.
     Mix(Mx),
+    /// The songs browser's own.
+    Find(Bx),
 }
 
 /// A song's miniature: its sections and singing as shares of its length, worked out once per map.
@@ -164,9 +168,10 @@ pub struct Prepare {
     /// Each pooled song's place in the pool, by its file: what the head counts and each row asks.
     pooled: HashMap<String, usize>,
     pool_tries: u8,
-    /// The library rows the search lets through.
+    /// The library rows the search, the chips and the sort let through, in order.
     rows: Vec<usize>,
-    rows_at: (String, usize),
+    /// The songs browser: search, chips, marks, shortlist.
+    pub(crate) find: Finder,
     /// Rows whose song is mapped, and rows: the head's count, read from the rows listed so the two agree.
     mapped: (usize, usize),
     /// The chemistry of each row with the song picked or last in the set.
@@ -304,6 +309,7 @@ impl Prepare {
             || self.carry.is_some()
             || self.desk.drawing.is_some()
             || self.mix.moving()
+            || self.find.busy()
     }
 
     fn touched(&mut self) {
@@ -350,21 +356,7 @@ impl Prepare {
             self.minis.clear();
             self.rev += 1;
         }
-        if (s.query.as_str(), s.entries.len()) != (self.rows_at.0.as_str(), self.rows_at.1) {
-            self.rows_at = (s.query.clone(), s.entries.len());
-            let words: Vec<String> = fold(&s.query).split_whitespace().map(str::to_string).collect();
-            self.rows = (0..s.entries.len())
-                .filter(|&i| {
-                    let e = &s.entries[i];
-                    let all = fold(&format!("{} {}", e.title, e.artist));
-                    e.path().is_some() && words.iter().all(|w| all.contains(w.as_str()))
-                })
-                .collect();
-            // Every song listed here is one to map, an online song whose file came after the library's look too.
-            map::also(self.rows.iter().filter_map(|&i| s.entries[i].path()));
-            self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
-            self.rev += 1;
-        }
+        self.list_rows(s);
         if self.worked_rev != self.rev {
             self.worked_rev = self.rev;
             // Borrowed: counted again at every song mapped, a copy of each row's path was a frame's 20000 allocations.
@@ -429,6 +421,7 @@ impl Prepare {
                 Some(chem::quick(base?, traits(&path)?, chem::Curve::Hold))
             })
             .collect();
+        self.sort_by_fit();
     }
 
     fn mini(&mut self, path: &str) -> Option<Arc<Mini>> {
@@ -483,6 +476,7 @@ impl State {
             Prep::Mix(m) => self.prepare.mix_hold(m, at),
             // On a phone a held song lifts to be moved, so a finger's drag on the list can scroll it.
             Prep::Item(i) => self.prepare.moving = Some((i, at.1)),
+            Prep::Find(b) => self.with_prepare(|pr, s| pr.find_hold(b, s)),
             _ => {}
         }
     }
@@ -547,6 +541,7 @@ impl Prepare {
         }
         match t {
             Prep::Mix(m) => self.mix_press(s, m),
+            Prep::Find(b) => self.find_press(s, b),
             Prep::Section(n) => {
                 self.section = n;
                 self.sheet = false;
@@ -708,10 +703,8 @@ impl Prepare {
         }
         match t {
             Prep::Mix(m) => self.mix_drag(m, x, y, delta),
-            Prep::Row(i) if self.carry.is_some() || (delta.0.abs() > delta.1.abs() * 2.0 && delta.0.abs() > 2.0) => {
-                self.carry = Some((i, (x, y)));
-            }
-            Prep::Row(_) | Prep::List => self.scroll[0] = (self.scroll[0] - delta.1).max(0.0),
+            Prep::Find(b) => self.find_drag(b, x, y, delta),
+            Prep::List => self.scroll[0] = (self.scroll[0] - delta.1).max(0.0),
             Prep::Item(_) if self.moving.is_some() => self.moving = self.moving.map(|(f, _)| (f, y)),
             Prep::Item(_) | Prep::Journey | Prep::Join(_) | Prep::Gap(_) => {
                 self.scroll[1] = (self.scroll[1] - delta.1).max(0.0);
@@ -728,7 +721,7 @@ impl Prepare {
     }
 
     fn release(&mut self, s: &mut State, _t: Prep, at: (f32, f32)) -> bool {
-        if self.mix_release() || self.sets_release() {
+        if self.mix_release() || self.sets_release() || self.find_release(s) {
             return true;
         }
         if let Some((from, _)) = self.moving.take() {
@@ -773,6 +766,9 @@ impl Prepare {
                 _ => return false,
             };
             self.mix_press(s, m);
+            return true;
+        }
+        if self.section == SONGS && self.find_key(key, m) {
             return true;
         }
         let in_sets = self.section == SETS;
@@ -888,13 +884,37 @@ impl Prepare {
         p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
         self.desk.touch = r.w < WIDE;
         self.desk.upright = r.w < NARROW;
+        let all = r;
+        let tray = !self.find.marks.shortlist.is_empty();
+        let r = if tray { Rect::new(r.x, r.y, r.w, r.h - browse::TRAY) } else { r };
         let sheet = self.sheet && !self.fronts().is_empty();
         let panes = layout(r, self.section, sheet);
         self.head(p, s, panes.head);
+        let hh = panes.head.h;
+        let body = Rect::new(r.x, r.y + hh, r.w, r.h - hh);
         if self.section == MIX {
-            let hh = panes.head.h;
-            return self.mix_paint(p, s, Rect::new(r.x, r.y + hh, r.w, r.h - hh));
+            self.mix_paint(p, s, body);
+        } else {
+            self.sections(p, s, r, panes);
         }
+        if tray {
+            self.tray(p, s, Rect::new(r.x, r.y + r.h, r.w, browse::TRAY));
+            if self.find.tray_open {
+                self.tray_list(p, s, r);
+            }
+        }
+        self.edit_sheet(p, s, all);
+        if let Some((row, (x, y))) = self.carry
+            && let Some(e) = s.entries.get(row)
+        {
+            p.layer();
+            let w = (p.text_width(BODY, &e.title) + 24.0).min(320.0);
+            p.glass(x - w * 0.5, y - 18.0, w, 36.0, 18.0, fade(ACCENT, 0x60), 0, 1.0);
+            p.text_in(x - w * 0.5 + 12.0, y + 4.0, w - 24.0, BODY, &e.title);
+        }
+    }
+
+    fn sections(&mut self, p: &mut Painter, s: &mut State, r: Rect, panes: Panes) {
         self.areas = [Rect::default(); 3];
         self.places.clear();
         self.parts.clear();
@@ -915,13 +935,6 @@ impl Prepare {
         }
         if let Some(sh) = panes.sheet {
             self.sheet_over(p, s, sh, r);
-        }
-        if let Some((row, (x, y))) = self.carry
-            && let Some(e) = s.entries.get(row)
-        {
-            let w = (p.text_width(BODY, &e.title) + 24.0).min(320.0);
-            p.glass(x - w * 0.5, y - 18.0, w, 36.0, 18.0, fade(ACCENT, 0x60), 0, 1.0);
-            p.text_in(x - w * 0.5 + 12.0, y + 4.0, w - 24.0, BODY, &e.title);
         }
     }
 
@@ -952,75 +965,6 @@ impl Prepare {
                 p.rect(wx, r.y + r.h * 0.5 + 8.0, lw, 2.0, 1.0, theme::RAISED);
                 p.rect(wx, r.y + r.h * 0.5 + 8.0, lw * done as f32 / wanted as f32, 2.0, 1.0, ACCENT);
             }
-        }
-    }
-
-    fn songs(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        self.areas[0] = r;
-        hit(s, r, Target::Prepare(Prep::List));
-        let rh = if r.w < WIDE { 56.0 } else { 46.0 };
-        if self.rows.is_empty() {
-            let say = if s.entries.is_empty() {
-                "No songs in the library yet. Add a music folder in settings; each song is then mapped here."
-            } else {
-                "No song matches the search."
-            };
-            return empty(p, r, "Songs", say);
-        }
-        let most = (self.rows.len() as f32 * rh - r.h + 8.0).max(0.0);
-        self.scroll[0] = self.scroll[0].min(most);
-        let first = (self.scroll[0] / rh) as usize;
-        let count = (r.h / rh) as usize + 2;
-        let narrow = r.w < 560.0;
-        for k in first..(first + count).min(self.rows.len()) {
-            let row = self.rows[k];
-            let y = r.y + k as f32 * rh - self.scroll[0];
-            // Nothing clips, so a row that would hang past the foot waits until it fits.
-            if y + rh > r.y + r.h + 0.5 {
-                break;
-            }
-            let b = Rect::new(r.x + 8.0, y + 2.0, r.w - 16.0, rh - 4.0);
-            let e = &s.entries[row];
-            // Borrowed: a row on screen costs no copy of its path or names.
-            let path = e.path().map(|x| x.to_string_lossy());
-            let path: &str = path.as_deref().unwrap_or("");
-            let on = self.picked.as_deref() == Some(path);
-            let fill = if on {
-                fade(ACCENT, 0x30)
-            } else if k == self.cursor && self.section == SONGS {
-                theme::PRESSED
-            } else {
-                theme::PANEL
-            };
-            p.rect(b.x, b.y, b.w, b.h, 8.0, fill);
-            let (title, artist) = (&*e.title, &*e.artist);
-            let fig = Rect::new(b.x + 8.0, b.y + (b.h - 22.0) * 0.5, 34.0, 22.0);
-            figure(p, fig, self.fit.get(k).copied().flatten());
-            let tx = fig.x + fig.w + 10.0;
-            let facts_w = if narrow { 0.0 } else { 150.0 };
-            let mini_w = (b.w * 0.3).clamp(70.0, 260.0);
-            let text_w = b.w - (tx - b.x) - mini_w - facts_w - 20.0;
-            p.text_in(tx, b.y + b.h * 0.5 - 2.0, text_w, BODY, title);
-            p.text_in(tx, b.y + b.h * 0.5 + 12.0, text_w, SOFT, artist);
-            let m = self.mini(path);
-            let mr = Rect::new(b.x + b.w - mini_w - 8.0, b.y + 8.0, mini_w, b.h - 16.0);
-            let full = self.pooled.get(path).and_then(|&k| self.pool[k].map.clone());
-            match (&m, full) {
-                (Some(mini), Some(full)) => {
-                    miniature(p, mini, mr);
-                    if facts_w > 0.0 {
-                        let f = format!(
-                            "{}  {:.0}  E{}",
-                            full.key.map_or("-".into(), MusicKey::wheel),
-                            full.bpm,
-                            full.energy / 10
-                        );
-                        p.text_in(mr.x - facts_w, b.y + b.h * 0.5 + 4.0, facts_w - 8.0, SOFT, &f);
-                    }
-                }
-                _ => theme::centred(p, mr, SOFT, "not mapped yet"),
-            }
-            hit(s, b, Target::Prepare(Prep::Row(row)));
         }
     }
 
@@ -1590,7 +1534,8 @@ mod tests {
             let size = (w / scale, h / scale);
             let (mut s, mut p) = state(40, size.0, size.1);
             let row = s.prepare.rows[2];
-            tap(&mut s, &mut p, Prep::Row(row), size);
+            s.prepare_press(Prep::Row(row));
+            frame(&mut s, &mut p, size.0, size.1);
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-songs"));
             shut(&mut s, &mut p, size);
             tap(&mut s, &mut p, Prep::Section(SETS), size);
@@ -1941,7 +1886,8 @@ mod tests {
         frame(&mut s, &mut p, size.0, size.1);
         assert_eq!(s.view, View::Prepare);
         let row = s.prepare.rows[3];
-        tap(&mut s, &mut p, Prep::Row(row), size);
+        s.prepare_press(Prep::Row(row));
+        frame(&mut s, &mut p, size.0, size.1);
         assert_eq!(s.prepare.picked.as_deref(), Some("/nowhere/prep3.mp3"));
         let parts = s.hits.iter().filter(|h| matches!(h.target, Target::Prepare(Prep::Part(_)))).count();
         assert_eq!(parts, 8, "each section of the map can be touched");
@@ -2048,26 +1994,12 @@ mod tests {
         s.prepare.item = Some(0);
         s.key(Key::Delete, Mods::default());
         assert_eq!(songs(&s).len(), 2);
-        // From the songs list on the left, dragged sideways onto the journey.
-        tap(&mut s, &mut p, Prep::Section(SONGS), size);
-        tap(&mut s, &mut p, Prep::Section(SETS), size);
-        s.prepare.section = SONGS;
-        frame(&mut s, &mut p, size.0, size.1);
-        let row = s.prepare.rows[7];
-        let (x, y) = spot(&s, Prep::Row(row));
-        s.prepare.section = SETS;
-        frame(&mut s, &mut p, size.0, size.1);
-        s.prepare.areas[1] = Rect::new(0.0, 0.0, size.0, size.1);
-        s.prepare.drag(Prep::Row(row), x + 30.0, y, (30.0, 0.0));
-        assert!(s.prepare.carry.is_some() && s.prepare.moving());
-        assert!(s.prepare_release(Prep::Row(row), (x + 300.0, 1000.0)));
-        assert_eq!(songs(&s).last().map(String::as_str), Some(&*s.entries[row].title));
         s.prepare.section = SONGS;
         s.prepare.cursor = 0;
         s.key(Key::Down, Mods::default());
         assert_eq!(s.prepare.cursor, 1);
         s.key(Key::Enter, Mods::default());
-        assert_eq!(songs(&s).len(), 4, "Enter adds the song under the keyboard");
+        assert_eq!(songs(&s).len(), 3, "Enter adds the song under the keyboard");
     }
 
     #[test]

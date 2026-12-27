@@ -8611,6 +8611,7 @@ impl State {
             || self.browser.is_some()
             || self.hub_typing()
             || self.listen_typing()
+            || self.view == View::Prepare && self.prepare.find.typing.is_some()
     }
 
     /// Whether what is typed goes to the player's search.
@@ -8676,6 +8677,8 @@ impl State {
             Field::Hub
         } else if self.listen_typing() {
             Field::Listen
+        } else if self.view == View::Prepare {
+            Field::Prep
         } else {
             Field::Query
         }
@@ -8691,6 +8694,7 @@ impl State {
             Field::Hub => &mut self.hub.query,
             Field::Listen => &mut self.listen.words,
             Field::Query => &mut self.query,
+            Field::Prep => self.prepare.find.text_mut(),
         }
     }
 
@@ -8704,6 +8708,7 @@ impl State {
             }
             Field::Hub | Field::Ed => {}
             Field::Listen => self.listen.type_words(|_| {}),
+            Field::Prep => self.prepare.find.typed(),
             Field::Query => {
                 let q = std::mem::take(&mut self.query);
                 self.search(q);
@@ -8725,6 +8730,7 @@ impl State {
             Field::Hub => &self.hub.query,
             Field::Listen => &self.listen.words,
             Field::Query => &self.query,
+            Field::Prep => self.prepare.find.text(),
         };
         (text.clone(), self.caret.anchor, self.caret.at)
     }
@@ -9525,8 +9531,8 @@ impl State {
         // Each looks for a finger held on what it wants: another finger resting elsewhere does not hide it.
         let long = |g: &Drag| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS;
         if let Some(g) = self.drags.iter_mut().find(|g| {
-            use crate::sugar::prepare::Prep;
-            long(g) && matches!(g.target, Some(Target::Prepare(Prep::Mix(_) | Prep::Item(_))))
+            use crate::sugar::prepare::{Bx, Prep};
+            long(g) && matches!(g.target, Some(Target::Prepare(Prep::Mix(_) | Prep::Item(_) | Prep::Find(Bx::Row(_)))))
         }) && let Some(Target::Prepare(t)) = g.target
         {
             g.moved = true;
@@ -11237,8 +11243,12 @@ impl State {
             results || matches!(target, Some(Target::SearchFocus | Target::SearchClear | Target::ListSearch));
         self.hub.focus = matches!(target, Some(Target::HubFocus | Target::HubClear));
         self.listen.typing = matches!(target, Some(Target::ListenField | Target::ListenWipe));
-        self.keys_asked |=
-            self.search_focus || self.hub.focus || self.listen.typing || target == Some(Target::NameField);
+        self.prepare.find.focus(target);
+        self.keys_asked |= self.search_focus
+            || self.hub.focus
+            || self.listen.typing
+            || self.prepare.find.typing.is_some()
+            || target == Some(Target::NameField);
         // A field touched again puts its caret under the finger, twice quickly chooses all; newly touched, its
         // caret goes to the end.
         if self.typing() {
@@ -14210,6 +14220,8 @@ enum Field {
     Hub,
     Listen,
     Query,
+    /// Prepare's song search, or the tag being named in its edit sheet.
+    Prep,
 }
 
 pub const LISTEN_HOME: u8 = 0;
