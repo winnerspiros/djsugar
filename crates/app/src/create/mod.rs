@@ -4,6 +4,7 @@
 pub mod live;
 pub mod midi;
 pub mod render;
+pub mod surface;
 pub mod tools;
 
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_SEND, Slot};

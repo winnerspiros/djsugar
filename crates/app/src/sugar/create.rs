@@ -3,9 +3,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 
 use djsugar_controllers::learn::Learn;
+use djsugar_controllers::surface::Profile;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_SEND, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
@@ -15,6 +17,7 @@ use crate::create::live::Live;
 use crate::create::live::Plan;
 use crate::create::midi;
 use crate::create::render::{self, What};
+use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
     CHORDS, COLOURS, Clip, DRUMS, History, INSERTS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, TEMPLATES,
@@ -220,6 +223,9 @@ impl Grid {
 
 type Job = Arc<Mutex<Option<Result<PathBuf, String>>>>;
 
+/// A message from a control surface: its port, what it is, and the bytes.
+type Surfaced = (String, Profile, [u8; 3]);
+
 /// Create's own state, one field of `State`.
 #[derive(Debug)]
 pub struct Create {
@@ -261,6 +267,8 @@ pub struct Create {
     learning: bool,
     /// What each learned control was last shown as, so only changes go back to the gear.
     echoed: HashMap<String, f32>,
+    surfaces: Surfaces,
+    surfaced: Option<Receiver<Surfaced>>,
     tap: (f32, f32),
     grab: Option<Grab>,
     piano: Grid,
@@ -327,6 +335,8 @@ impl Default for Create {
             learn: None,
             learning: false,
             echoed: HashMap::new(),
+            surfaces: Surfaces::default(),
+            surfaced: None,
             tap: (0.0, 0.0),
             grab: None,
             piano: Grid::default(),
@@ -503,6 +513,83 @@ impl Create {
         }
     }
 
+    /// Does what control surfaces ask, then shows them the mixer, transport, clips and steps as they are now.
+    fn surface(&mut self, s: &mut State) {
+        let got: Vec<Surfaced> = self.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for (port, profile, m) in got {
+            for act in self.surfaces.read(&port, profile, m) {
+                self.act(s, &port, act);
+            }
+        }
+        let Some(desk) = &s.desk else { return };
+        let playing = self.live.as_ref().is_some_and(Live::playing);
+        let len = self.project.patterns[self.pattern].len.max(1) as f32;
+        let step = self.playhead().filter(|_| !self.song).map(|at| (at % len) as usize);
+        let now = Shown {
+            project: &self.project,
+            pattern: self.pattern,
+            channel: self.channel,
+            playing,
+            recording: self.recording,
+            step,
+        };
+        for (port, profile) in desk.outputs() {
+            let Some(profile) = profile.filter(|p| *p != Profile::Keys) else { continue };
+            for m in self.surfaces.show(&port, profile, &now) {
+                desk.send(&port, &m);
+            }
+        }
+    }
+
+    fn act(&mut self, s: &mut State, port: &str, act: Act) {
+        let playing = self.live.as_ref().is_some_and(Live::playing);
+        match act {
+            Act::Volume(c, v) => {
+                if let Some(ch) = self.project.channels.get_mut(c) {
+                    ch.volume = v;
+                }
+            }
+            Act::Mute(c) => {
+                if let Some(ch) = self.project.channels.get_mut(c) {
+                    ch.mute ^= true;
+                }
+            }
+            Act::Solo(c) => {
+                if let Some(ch) = self.project.channels.get_mut(c) {
+                    ch.solo ^= true;
+                }
+            }
+            Act::Play if !playing => self.play(s),
+            Act::Stop if playing => self.play(s),
+            Act::Play | Act::Stop => {}
+            Act::Record => self.recording ^= true,
+            Act::Jog(by) => self.cursor = self.cursor.saturating_add_signed(i32::from(by)),
+            Act::Launch(track, n) => {
+                let Some(i) = self.project.clips.iter().enumerate().filter(|c| c.1.track == track).nth(n).map(|c| c.0)
+                else {
+                    return;
+                };
+                self.launch = true;
+                let on = !self.project.clips[i].launched;
+                for c in self.project.clips.iter_mut().filter(|c| c.track == track) {
+                    c.launched = false;
+                }
+                self.project.clips[i].launched = on;
+            }
+            Act::Step(k) => {
+                let pat = &mut self.project.patterns[self.pattern];
+                if let Some(step) = pat.steps.get_mut(self.channel).and_then(|r| r.get_mut(k)) {
+                    *step = if *step == 0 { 100 } else { 0 };
+                }
+            }
+            Act::Reply(bytes) => {
+                if let Some(d) = &s.desk {
+                    d.send(port, &bytes);
+                }
+            }
+        }
+    }
+
     /// Puts keys played on a MIDI keyboard into the pattern while recording: on the snap where the loop was, or
     /// stepped in one after another when stopped.
     fn take_keys(&mut self) {
@@ -552,6 +639,11 @@ impl Create {
             }
             if let Some(d) = &s.desk {
                 d.set_note_sink(Some(live.sink()));
+                let (tx, rx) = sync_channel::<Surfaced>(256);
+                d.set_surface_sink(Some(Arc::new(move |port: &str, profile, m| {
+                    let _ = tx.try_send((port.to_string(), profile, m));
+                })));
+                self.surfaced = Some(rx);
             }
             self.live = Some(live);
         }
@@ -564,6 +656,7 @@ impl Create {
         self.take_moves();
         self.take_keys();
         self.echo(s);
+        self.surface(s);
         let clock = s.clock_in();
         if clock.is_some_and(|c| c.running) {
             self.start(s);

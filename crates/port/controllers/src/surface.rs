@@ -140,7 +140,7 @@ pub enum HuiEvent {
 }
 
 /// Reads a HUI surface, which sends faders and switches as pairs of controller messages.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Hui {
     zone: u8,
     high: [u8; 8],
