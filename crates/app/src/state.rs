@@ -3035,7 +3035,15 @@ impl State {
             moving: lib && self.listen.moving(),
             severe: djsugar_engine::background::severe(),
             cap: self.settings.frame_cap(),
+            bar: self.bar_step(),
         }
+    }
+
+    /// The time the shortest playing song takes per pixel of the widest bar a screen draws for it.
+    fn bar_step(&self) -> std::time::Duration {
+        let secs = self.telemetry.decks.iter().zip(&self.decks).filter(|(t, _)| t.playing);
+        let secs = secs.filter_map(|(_, d)| d.loaded.as_ref().map(|l| l.frames as f64 / f64::from(l.rate.max(1))));
+        secs.reduce(f64::min).map_or(std::time::Duration::ZERO, |s| std::time::Duration::from_secs_f64(s / BAR_PX))
     }
 
     fn rest(&mut self, on: bool) {
@@ -16635,6 +16643,13 @@ impl State {
 /// The picker's deck while it picks for the pad studio.
 pub const STUDIO_PICK: usize = 8;
 
+/// The widest a song's bar is drawn, in pixels: it is woken for once per pixel it creeps.
+const BAR_PX: f64 = 2000.0;
+
+/// A playing song's bar alone is drawn at most at 30 a second and at least at 10, however slowly it creeps.
+const BAR_GAP: (std::time::Duration, std::time::Duration) =
+    (std::time::Duration::from_millis(33), std::time::Duration::from_millis(100));
+
 /// What wants the screen drawn again and whether the system says the device is severely hot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pace {
@@ -16660,6 +16675,8 @@ pub struct Pace {
     pub severe: bool,
     /// The most frames a second the Frame rate setting allows; 0 for no cap.
     pub cap: u16,
+    /// How long the playing song's bar takes to creep one pixel; zero when unknown.
+    pub bar: std::time::Duration,
 }
 
 impl Pace {
@@ -16694,13 +16711,13 @@ impl Pace {
         if !self.lib {
             return if self.playing { full("the waveform") } else { still };
         }
-        let others = [
-            (self.ambient, "bubbles or words"),
-            (self.drift, "drifting bubbles"),
-            (self.playing || self.moving, "the song's bar"),
-        ];
+        let others =
+            [(self.ambient, "bubbles or words"), (self.drift, "drifting bubbles"), (self.moving, "the page coming in")];
         if let Some((_, why)) = others.into_iter().find(|w| w.0) {
             return full(why);
+        }
+        if self.playing {
+            return (self.bar.clamp(BAR_GAP.0, BAR_GAP.1), "the song's bar");
         }
         // Woken for each of a video's pictures, a page with nothing else moving is drawn as they come.
         match (self.video, self.woken) {
@@ -16901,7 +16918,13 @@ pub(crate) mod tests {
         assert_eq!(Pace { severe: true, ..page }.gap(), (ms(16), "the system says the device is hot"));
         assert_eq!(Pace { touch: true, severe: true, ..page }.gap(), (ms(0), "touch"));
         assert_eq!(Pace { lib: true, drift: true, ..Pace::default() }.gap(), (ms(0), "drifting bubbles"));
-        assert_eq!(Pace { lib: true, playing: true, ..Pace::default() }.gap(), (ms(0), "the song's bar"));
+        // The bar alone: once a pixel, at most 30 and at least 10 frames a second.
+        let bar = Pace { lib: true, playing: true, ..Pace::default() };
+        assert_eq!(bar.gap(), (ms(33), "the song's bar"));
+        assert_eq!(Pace { bar: ms(5), ..bar }.gap().0, ms(33), "at most 30 a second");
+        assert_eq!(Pace { bar: ms(90), ..bar }.gap().0, ms(90));
+        assert_eq!(Pace { bar: ms(400), ..bar }.gap().0, ms(100));
+        assert_eq!(Pace { moving: true, ..bar }.gap(), (ms(0), "the page coming in"));
         let video = Pace { lib: true, video: true, ..Pace::default() };
         assert_eq!(video.gap(), (ms(0), "the video"));
         assert_eq!(Pace { smooth: true, ..video }.gap(), (ms(0), "the video"));

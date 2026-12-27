@@ -328,10 +328,14 @@ impl Ui {
         self.state.frame_gap()
     }
 
-    /// Whether the screen may refresh at sixty instead of its top rate, and why: only while nothing moves, or
-    /// while the system says the device is severely hot. Anything moving takes the top rate back at once.
+    /// Whether the screen may refresh at sixty instead of its top rate, and why: while nothing moves fast, and
+    /// always while the system says the device is severely hot, touch or not: flipping rates per touch only heats it.
     pub fn slow_screen(&self) -> (bool, &'static str) {
-        let (gap, why) = self.state.pace().uncapped();
+        let pace = self.state.pace();
+        if pace.severe {
+            return (true, "the system says the device is hot");
+        }
+        let (gap, why) = pace.uncapped();
         (gap >= std::time::Duration::from_millis(16), why)
     }
 
