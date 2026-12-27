@@ -410,18 +410,29 @@ pub struct Song {
     pub words: Option<String>,
 }
 
-fn ask(endpoint: &str, mut body: Value) -> Result<Value> {
-    body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": VERSION, "hl": "en" } });
+fn ask(endpoint: &str, body: Value) -> Result<Value> {
+    ask_as(endpoint, body, ("WEB_REMIX", "67", VERSION, AGENT))
+}
+
+/// The app, which alone is given the lyrics' times: its name, number, version and agent.
+const APP: (&str, &str, &str, &str) =
+    ("ANDROID_MUSIC", "21", "7.21.50", "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 11) gzip");
+
+fn ask_as(endpoint: &str, mut body: Value, (name, id, version, who): (&str, &str, &str, &str)) -> Result<Value> {
+    body["context"] = json!({ "client": { "clientName": name, "clientVersion": version, "hl": "en" } });
+    if name == APP.0 {
+        body["context"]["client"]["androidSdkVersion"] = json!(30);
+    }
     let req = agent()
         .post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
         .config()
         .timeout_global(Some(TIMEOUT))
         .build()
         .header("Content-Type", "application/json")
-        .header("User-Agent", AGENT)
+        .header("User-Agent", who)
         .header("Origin", ORIGIN)
-        .header("X-YouTube-Client-Name", "67")
-        .header("X-YouTube-Client-Version", VERSION);
+        .header("X-YouTube-Client-Name", id)
+        .header("X-YouTube-Client-Version", version);
     match read(req.send(body.to_string()))? {
         (200..=299, text) => serde_json::from_str(&text).map_err(|_| Error::Parse("not JSON")),
         (s, _) => Err(Error::Status(s)),
@@ -576,6 +587,42 @@ pub fn song_of(video: &str) -> Result<Song> {
         song.words = ask("browse", json!({ "browseId": page })).ok().and_then(|p| words(&p));
     }
     Ok(song)
+}
+
+/// The lines of a lyrics page as LRC, when it times them.
+fn timed(page: &Value) -> Option<String> {
+    let mut out = String::new();
+    walk(page, &mut |m| {
+        let Some(lines) = m.get("timedLyricsData").and_then(Value::as_array) else { return false };
+        for l in lines {
+            let at = l["cueRange"]["startTimeMilliseconds"].as_str().and_then(|t| t.parse::<u64>().ok());
+            let (Some(at), Some(line)) = (at, l["lyricLine"].as_str()) else { continue };
+            let line = if line.trim() == "\u{266a}" { "" } else { line.trim() };
+            out += &format!("[{:02}:{:02}.{:02}]{line}\n", at / 60_000, at / 1000 % 60, at % 1000 / 10);
+        }
+        true
+    });
+    Some(out).filter(|o| o.lines().any(|l| l.len() > 10))
+}
+
+/// A song's lyrics on YouTube Music, found by its name and about `seconds` long: timed where it has them.
+pub fn find(artist: &str, title: &str, seconds: f64) -> Result<Option<String>> {
+    if title.trim().is_empty() || artist.trim().is_empty() {
+        return Ok(None);
+    }
+    let hits = tracks(&ask("search", json!({ "query": format!("{artist} {title}"), "params": SONGS }))?);
+    let long = seconds.round() as u32;
+    let right = |h: &&Hit| {
+        let named = crate::latin::same_spelled(&h.title, title) && crate::latin::same_spelled(&h.artist, artist);
+        named && (long == 0 || h.seconds == 0 || h.seconds.abs_diff(long) <= 6)
+    };
+    let Some(hit) = hits.iter().find(right) else { return Ok(None) };
+    let Some(page) = playing(&ask("next", json!({ "videoId": hit.id }))?).1 else { return Ok(None) };
+    let lyrics = ask_as("browse", json!({ "browseId": page }), APP)?;
+    if let Some(lrc) = timed(&lyrics) {
+        return Ok(Some(lrc));
+    }
+    Ok(words(&lyrics).or_else(|| ask("browse", json!({ "browseId": page })).ok().and_then(|p| words(&p))))
 }
 
 fn cookie<'a>(cookies: &'a str, name: &str) -> &'a str {
@@ -891,9 +938,28 @@ mod tests {
         let page = json!({ "x": { "musicDescriptionShelfRenderer": { "description": { "runs": [{ "text": "One\r\nTwo" }] } } } });
         assert_eq!(words(&page).as_deref(), Some("One\nTwo"));
         assert_eq!(words(&json!({})), None);
+        let app = json!({ "timedLyricsModel": { "lyricsData": { "timedLyricsData": [
+            { "lyricLine": "\u{266a}", "cueRange": { "startTimeMilliseconds": "0" } },
+            { "lyricLine": "\u{10e0}\u{10dd}\u{10ea}\u{10d0} \u{10db}\u{10d7}\u{10d5}\u{10d0}\u{10e0}\u{10d4}", "cueRange": { "startTimeMilliseconds": "69530" } }] } } });
+        assert_eq!(
+            timed(&app).as_deref(),
+            Some(
+                "[00:00.00]\n[01:09.53]\u{10e0}\u{10dd}\u{10ea}\u{10d0} \u{10db}\u{10d7}\u{10d5}\u{10d0}\u{10e0}\u{10d4}\n"
+            )
+        );
+        assert_eq!(timed(&page), None);
         let credits = json!({ "runs": [{ "text": "Beyond" }, { "text": ", " }, { "text": "Sin Laurent" },
             { "text": " & " }, { "text": "LILA" }, { "text": " \u{2022} " }, { "text": "1M views" }] });
         assert_eq!(byline(&credits), "Beyond, Sin Laurent & LILA", "every credited artist, not the first alone");
+    }
+
+    #[test]
+    #[ignore = "network"]
+    fn finds_georgian_lyrics_timed_by_name() {
+        let mtvare = find("Mgzavrebi", "Mtvare", 0.0).unwrap().unwrap();
+        assert!(mtvare.starts_with("[00:") && mtvare.lines().count() > 10, "{mtvare}");
+        assert!(find("Bedina", "Isev da Isev", 0.0).unwrap().is_some());
+        assert!(find("Mgzavrebi", "Not A Song Of Theirs At All", 0.0).unwrap().is_none());
     }
 
     #[test]

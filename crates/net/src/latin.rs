@@ -28,6 +28,31 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.iter().any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str())))
 }
 
+/// As [`same_name`], and also as Georgian is written in Latin either way (q or k for one letter, kh or x, gh
+/// or g, w or ts), give or take a letter in eight as it is typed by hand.
+pub fn same_spelled(a: &str, b: &str) -> bool {
+    let folded = |s: &str| bare(s).replace("kh", "k").replace(['x', 'q'], "k").replace("gh", "g").replace('w', "ts");
+    let (x, y) = (folded(a), folded(b));
+    let held = |x: &str, y: &str| y.chars().count() >= 4 && x.contains(y);
+    same_name(a, b) || (!x.is_empty() && !y.is_empty() && (held(&x, &y) || held(&y, &x) || near(&x, &y)))
+}
+
+/// Whether `a` becomes `b` by at most a letter in eight changed, added or dropped.
+fn near(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut last = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let was = row[j + 1];
+            row[j + 1] = (last + usize::from(ca != cb)).min(row[j] + 1).min(was + 1);
+            last = was;
+        }
+    }
+    row[b.len()] <= a.len().max(b.len()) / 8
+}
+
 /// As [`latin`], but Greek left as it is, for callers with their own Greek spelling.
 pub fn other_scripts(s: &str) -> String {
     spell(s, false, None)
@@ -454,5 +479,14 @@ mod tests {
         assert!(super::same_name("周杰倫", "Zhou Jielun") && super::same_name("Земфира", "Zemfira Live"));
         assert!(!super::same_name("宇多田", "Yonezu") && !super::same_name("Земфира", "Zivert"));
         assert_eq!(super::readings("Utada"), ["Utada"]);
+    }
+
+    #[test]
+    fn georgian_matches_however_it_is_written_in_latin() {
+        use super::same_spelled;
+        assert!(same_spelled("საქართველოა", "Sakartveloa") && same_spelled("Saqartveloa", "Sakartveloa"));
+        assert!(same_spelled("გააზაფხულის ხანძარი", "Gazafkhulis Khandzari") && same_spelled("Mt'vare", "მთვარე"));
+        assert!(same_spelled("Мгзавреби", "მგზავრები") && same_spelled("Xandzari", "Khandzari"));
+        assert!(!same_spelled("მთვარე", "Me Movigone") && !same_spelled("Isev da Isev", "Isev movida tovli"));
     }
 }

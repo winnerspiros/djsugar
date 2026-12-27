@@ -366,7 +366,7 @@ pub fn video(path: &std::path::Path) -> Option<&str> {
 
 /// The sites with plain words only, in the order they are trusted, with about how long each takes to answer with
 /// a song, in ms: Tone reads two pages, the searched ones a search and a page.
-const PAGES: [(&str, Page, u64); 12] = [
+const PAGES: [(&str, Page, u64); 13] = [
     ("genius", sugar_net::genius::find, 1200),
     ("lyrics.ovh", sugar_net::lyricsovh::find, 1000),
     ("azlyrics", sugar_net::pages::azlyrics, 600),
@@ -379,6 +379,7 @@ const PAGES: [(&str, Page, u64); 12] = [
     ("greeklyrics", sugar_net::pages::greeklyrics, 1500),
     ("hiphoplyrics", sugar_net::pages::hiphoplyrics, 1200),
     ("j-lyric", sugar_net::pages::jlyric, 1500),
+    ("akordebi.ge", sugar_net::pages::akordebi, 1500),
 ];
 
 /// How many plain sites are asked at once: the next ones only when these had nothing.
@@ -386,7 +387,7 @@ const AT_ONCE: usize = 4;
 /// How many times a site may fail in a session before it is left out of it.
 const FAILS: u8 = 2;
 /// Each plain site's failures this session, in [`PAGES`]' order.
-static FAILED: std::sync::Mutex<[u8; 12]> = std::sync::Mutex::new([0; 12]);
+static FAILED: std::sync::Mutex<[u8; 13]> = std::sync::Mutex::new([0; 13]);
 
 /// How long, after a wave of sites began, the answer of site `i` asked by `names` names is waited for: what it is
 /// known to take for each, and half again, never past [`WAIT`].
@@ -686,8 +687,9 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     // Everything any service has said, for telling whether two of them agree.
     let mut seen: Vec<String> = Vec::new();
     let mut asked = 0;
-    let all: [(&str, Finder); 6] = [
+    let all: [(&str, Finder); 7] = [
         ("lrclib", sugar_net::lrclib::find),
+        ("youtube music", sugar_net::ytmusic::find),
         ("netease", sugar_net::netease::find),
         ("kugou", sugar_net::kugou::find),
         ("qq", sugar_net::qq::find),
@@ -1458,7 +1460,7 @@ mod tests {
         // Tone takes two pages, about 2 s: when a site after it answers first, it gets that and more, not 1.5 s.
         assert!(pace(tone, 1) > std::time::Duration::from_millis(2500) && pace(tone, 2) <= WAIT);
         assert!(pace(genius, 1) >= LATE);
-        assert!(AT_ONCE <= 4 && PAGES.len().div_ceil(AT_ONCE) == 3);
+        assert!(AT_ONCE <= 4 && PAGES.len().div_ceil(AT_ONCE) == 4);
         assert_eq!(FAILED.lock().unwrap().len(), PAGES.len());
     }
 

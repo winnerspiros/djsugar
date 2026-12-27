@@ -1,5 +1,5 @@
 //! Lyrics read off the pages of sites that keep them as plain words: AZLyrics, whose pages go by the artist's and the
-//! song's names, and LyricsTranslate, J-Lyric, GreekLyrics, stixoi.info and a Greek hip hop blog, which are searched.
+//! song's names, and LyricsTranslate, J-Lyric, GreekLyrics, stixoi.info, a Greek blog and akordebi.ge, searched.
 //! Tone and LyricsWeb are read by the artist's page listing the songs', as neither may be searched by a program.
 
 use std::time::Duration;
@@ -421,6 +421,52 @@ pub fn jlyric(artist: &str, title: &str) -> Result<Option<String>> {
     Ok(words.filter(|w| w.lines().count() > 2))
 }
 
+/// The akordebi.ge song an artist sings of this name, the words alone first: its kind of page and address.
+fn akordebi_pick(found: &serde_json::Value, artist: &str, title: &str) -> Option<(String, String)> {
+    let rows = found["data"].as_array()?;
+    let named = |r: &&serde_json::Value| {
+        let (name, url) = (r["name"].as_str().unwrap_or_default(), r["url"].as_str().unwrap_or_default());
+        let by = r["authors"].as_array().into_iter().flatten().filter_map(|a| a.as_str());
+        // A song with no artist named may still say whose it is after its address's last dash.
+        let whose = url.rsplit_once('-').map(|(_, a)| a.replace('_', " "));
+        let sung = by.chain(whose.as_deref()).any(|a| crate::latin::same_spelled(a, artist));
+        sung && crate::latin::same_spelled(name, title)
+    };
+    let mut hits: Vec<&serde_json::Value> = rows.iter().filter(named).collect();
+    hits.sort_by_key(|r| r["notation_format"] != "song_text");
+    let hit = hits.first()?;
+    Some((hit["notation_format"].as_str()?.to_owned(), hit["url"].as_str()?.to_owned()))
+}
+
+/// The words of an akordebi.ge page, which keeps them in its data line by line, chords apart.
+fn akordebi_words(html: &str) -> Option<String> {
+    let data = html.split_once("id=\"__NEXT_DATA__\"")?.1.split_once('>')?.1.split_once("</script>")?.0;
+    let data: serde_json::Value = serde_json::from_str(data).ok()?;
+    let body = data["props"]["pageProps"]["song"]["body"].as_array()?;
+    let lines = body.iter().filter_map(|b| match b["type"].as_str()? {
+        "text" => Some(b["value"].as_str()?.trim()),
+        "coupletChords" => Some(""),
+        _ => None,
+    });
+    tidied(lines.map(|l| (l.is_empty(), l)))
+}
+
+/// A song's words from akordebi.ge, searched by the song's name in Georgian or Latin letters.
+pub fn akordebi(artist: &str, title: &str) -> Result<Option<String>> {
+    if artist.trim().is_empty() || title.trim().is_empty() {
+        return Ok(None);
+    }
+    let req = agent().post("https://akordebi.ge/api/searchSongs").config().timeout_global(Some(TIMEOUT)).build();
+    let body = serde_json::json!({ "searchText": title.trim() }).to_string();
+    let found = match read(req.header("Content-Type", "application/json").header("User-Agent", BROWSER).send(body))? {
+        (200..=299, text) => serde_json::from_str(&text).map_err(|_| Error::Parse("not JSON"))?,
+        (s, _) => return Err(Error::Status(s)),
+    };
+    let Some((kind, url)) = akordebi_pick(&found, artist, title) else { return Ok(None) };
+    let song = page(&format!("https://akordebi.ge/resource/{kind}/{}", crate::soundcloud::encode(&url)), BROWSER)?;
+    Ok(song.as_deref().and_then(akordebi_words))
+}
+
 /// The post of a Blogger search that is this song's: its words. Posts are headed "artist - song".
 fn post(feed: &serde_json::Value, artist: &str, title: &str) -> Option<String> {
     let singer = plain(artist);
@@ -743,6 +789,22 @@ mod tests {
     }
 
     #[test]
+    fn picks_the_akordebi_song_of_the_artist_and_reads_its_lines() {
+        let found = serde_json::json!({ "data": [
+            { "name": "\u{10db}\u{10d7}\u{10d5}\u{10d0}\u{10e0}\u{10d4}", "url": "mtvare", "notation_format": "guitar_chord", "authors": [] },
+            { "name": "\u{10db}\u{10d7}\u{10d5}\u{10d0}\u{10e0}\u{10d4}", "url": "mtvare-mgzavrebi", "notation_format": "guitar_chord", "authors": [] },
+            { "name": "\u{10db}\u{10d7}\u{10d5}\u{10d0}\u{10e0}\u{10d4}", "url": "mtvare_x", "notation_format": "song_text",
+              "authors": ["\u{10db}\u{10d2}\u{10d6}\u{10d0}\u{10d5}\u{10e0}\u{10d4}\u{10d1}\u{10d8}"] }] });
+        let hit = akordebi_pick(&found, "MGZAVREBI", "Mt'vare");
+        assert_eq!(hit, Some(("song_text".to_owned(), "mtvare_x".to_owned())));
+        assert_eq!(akordebi_pick(&found, "Bedina", "Mtvare"), None);
+        let page = r#"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"song":{"body":[
+            {"type":"coupletChords","value":""},{"type":"rightHand","value":"x"},{"type":"text","value":" One "},
+            {"type":"text","value":"Two"},{"type":"coupletChords","value":""},{"type":"text","value":"Three"}]}}}}</script>"#;
+        assert_eq!(akordebi_words(page).as_deref(), Some("One\nTwo\n\nThree"));
+    }
+
+    #[test]
     fn reads_a_jlyric_search_and_a_blog_post() {
         let html = "<div class=\"bdy\"><p class=\"mid\"><a href=\"/artist/a061652/l050f8a.html\" title=\"x\">夜に駆ける</a></p><p class=\"sml\">歌：YOASOBI</p></div>";
         assert_eq!(jlyric_rows(html), [("a061652/l050f8a.html", "夜に駆ける".to_string())]);
@@ -758,6 +820,8 @@ mod tests {
     #[test]
     #[ignore = "network"]
     fn live_lookups() {
+        let ak = akordebi("Mgzavrebi", "Gazafkhulis Khandzari").unwrap().unwrap();
+        assert!(ak.lines().count() > 8 && !ak.contains('<'), "{ak}");
         let jl = jlyric("YOASOBI", "夜に駆ける").unwrap().unwrap();
         assert!(jl.starts_with("沈むように") && jl.lines().count() > 30, "{jl}");
         let hh = hiphoplyrics("ΛΕΞ", "Ένα Αστέρι από Τσιμέντο").unwrap().unwrap();
