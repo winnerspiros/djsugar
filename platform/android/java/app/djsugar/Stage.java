@@ -257,7 +257,7 @@ public class Stage extends NativeActivity {
             if (restart) BaseInputConnection.removeComposingSpans(e);
             if (open) {
                 k.restartInput(field);
-                if (!k.showSoftInput(field, 0)) field.post(() -> keyboard().showSoftInput(field, 0));
+                show(8);
             } else if (restart) {
                 k.restartInput(field);
             } else {
@@ -265,6 +265,16 @@ public class Stage extends NativeActivity {
                         BaseInputConnection.getComposingSpanStart(e), BaseInputConnection.getComposingSpanEnd(e));
             }
         });
+    }
+
+    /** Shows the keyboard, asked again every 60 ms while the field is not yet tied to it (a few tries). */
+    private void show(int tries) {
+        if (!wanted) return;
+        field.requestFocus();
+        android.view.WindowInsetsController c = getWindow().getInsetsController();
+        if (c != null) c.show(android.view.WindowInsets.Type.ime());
+        boolean shown = keyboard().showSoftInput(field, 0) && keyboard().isActive(field);
+        if (!shown && tries > 1) later.postDelayed(() -> show(tries - 1), 60);
     }
 
     public void typeEnd() {
@@ -311,6 +321,9 @@ public class Stage extends NativeActivity {
         }
     }
 
+    /** When the phone's keyboard last put text in, in uptime ms: a key it typed is not typed again. */
+    private long committed;
+
     private final class Field extends View {
         final Editable edit = Editable.Factory.getInstance().newEditable("");
 
@@ -338,6 +351,20 @@ public class Stage extends NativeActivity {
                 requestFocus();
                 keyboard().restartInput(this);
             });
+        }
+
+        /** A plugged in keyboard's letter the phone's keyboard did not already put in. */
+        @Override
+        public boolean onKeyDown(int code, KeyEvent k) {
+            int c = k.getUnicodeChar();
+            if (c == 0 || k.isCtrlPressed()) return super.onKeyDown(code, k);
+            if (committed < k.getEventTime()) {
+                int a = Selection.getSelectionStart(edit), b = Selection.getSelectionEnd(edit);
+                if (a < 0 || b < 0) a = b = edit.length();
+                edit.replace(Math.min(a, b), Math.max(a, b), new String(Character.toChars(c)));
+                told();
+            }
+            return true;
         }
 
         @Override
@@ -375,6 +402,7 @@ public class Stage extends NativeActivity {
 
         @Override
         public boolean commitText(CharSequence t, int to) {
+            committed = android.os.SystemClock.uptimeMillis();
             return then(super.commitText(t, to));
         }
 

@@ -799,6 +799,8 @@ impl Shell {
         match e.action() {
             KeyAction::Up => self.ui.key_up(key),
             KeyAction::Down => match key {
+                // The phone's field types the letter itself, once, whether its keyboard took the key or not.
+                Key::Char(_) if self.keyboard && self.ui.typing() && !mods.ctrl => return InputStatus::Unhandled,
                 Key::Char(c) if self.ui.typing() && !mods.ctrl => self.ui.text(c.encode_utf8(&mut [0; 4])),
                 Key::F(_) | Key::Char(_) if e.repeat_count() > 0 && !self.ui.typing() => {}
                 key => self.ui.key(key, mods),
