@@ -147,6 +147,9 @@ impl Default for Hands {
 
 pub const SCENES: usize = 8;
 
+/// How long a test flash keeps a fixture lit.
+pub const TEST_FOR: Duration = Duration::from_millis(1200);
+
 /// The sorts a rig starts with before any library is fetched: short label and name.
 pub const STARTERS: [(&str, &str); 4] =
     [("PAR", "Par"), ("HEAD", "Moving head"), ("STROBE", "Strobe"), ("BAR", "LED bar")];
@@ -231,10 +234,50 @@ pub enum Typing {
     Secret(Heard, usize),
 }
 
+/// The last thing a Mi bulb asks when signing in to the account rather than giving a token.
+const MI_REGION: &str = "Server: de Europe, cn China, us, ru, sg, i2 India (empty: de)";
+
+/// Whether a typed answer is a device token, so no account sign-in follows.
+fn is_token(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A Mi bulb from its token, or from the account: the device at the bulb's address (or the first light).
+fn mi_bulb(f: &Heard, said: &[String]) -> std::io::Result<Box<dyn Lamp>> {
+    use djsugar_light::home::{micloud, miio};
+    let s = |n: usize| said.get(n).map_or("", |t| t.trim());
+    if is_token(s(0)) {
+        if f.ip.is_unspecified() {
+            return Err(std::io::Error::other("with a token, pick the bulb from FIND LAMPS"));
+        }
+        return miio::mi_bulb(f.ip, &f.name, s(0));
+    }
+    let code = if s(2).is_empty() { "de" } else { s(2) };
+    let region = micloud::Region::ALL
+        .into_iter()
+        .find(|r| r.code() == code)
+        .ok_or_else(|| std::io::Error::other("unknown server: use de, cn, us, ru, sg or i2"))?;
+    let devices = match micloud::devices(s(0), s(1), region)? {
+        micloud::SignedIn::Devices(d) => d,
+        micloud::SignedIn::Verify(url) => {
+            return Err(std::io::Error::other(format!("confirm the sign-in at {url}, then try again")));
+        }
+    };
+    let ip = f.ip.to_string();
+    let d = devices
+        .iter()
+        .find(|d| d.ip == ip || d.did == f.id)
+        .or_else(|| devices.iter().find(|d| d.is_light()))
+        .ok_or_else(|| std::io::Error::other(format!("no light on the {} server", region.name())))?;
+    let at = if f.ip.is_unspecified() { d.ip.parse().map_err(std::io::Error::other)? } else { f.ip };
+    let name = if d.name.is_empty() { f.name.clone() } else { d.name.clone() };
+    miio::mi_bulb(at, &name, &d.token)
+}
+
 /// What a lamp of a make asks for, in order, when its pairing needs words.
 pub fn asks(brand: Brand) -> &'static [&'static str] {
     match brand {
-        Brand::Miio => &["Device token (32 hex digits)"],
+        Brand::Miio => &["Device token (32 hex digits), or Mi account e-mail", "Mi account password", MI_REGION],
         Brand::Tuya => &["Local key of the device"],
         Brand::Tapo => &["Account e-mail", "Account password"],
         Brand::HomeAssistant => &["Long-lived access token"],
@@ -245,6 +288,9 @@ pub fn asks(brand: Brand) -> &'static [&'static str] {
 
 /// How to get a found lamp to obey, in a line.
 pub fn hint(brand: Brand) -> &'static str {
+    if brand == Brand::Miio {
+        return "Mi bulb: KEY, then its token or your Mi account (token help: github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor)";
+    }
     match brand.pairing() {
         Pairing::None => "Ready: tap ADD",
         Pairing::PressLink => "Press the bridge's link button, then PAIR within 30 s",
@@ -300,9 +346,7 @@ enum Done {
 /// Opens a found lamp with what the user gave for it.
 fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
     use djsugar_light::home::yeelight;
-    use djsugar_light::home::{
-        elgato, govee, hub, hue, kasa, lifx, miio, nanoleaf, smartthings, tapo, tuya, wiz, wled,
-    };
+    use djsugar_light::home::{elgato, govee, hub, hue, kasa, lifx, nanoleaf, smartthings, tapo, tuya, wiz, wled};
     let s = |n: usize| said.get(n).map_or("", String::as_str);
     let one = |l: Box<dyn Lamp>| vec![l];
     Ok(match f.brand {
@@ -319,7 +363,7 @@ fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
         }
         Brand::Nanoleaf => one(Box::new(nanoleaf::Nanoleaf::new(f.ip, &f.name, &nanoleaf::pair(f.ip)?)?)),
         Brand::Yeelight | Brand::YeelightMusic => one(Box::new(yeelight::Yeelight::new(f.ip, f.port, &f.name, true)?)),
-        Brand::Miio => one(Box::new(miio::Miio::new(f.ip, &f.name, s(0))?)),
+        Brand::Miio => one(mi_bulb(f, said)?),
         Brand::Tuya => one(Box::new(tuya::Tuya::new(f.ip, &f.name, &f.id, s(0))?)),
         Brand::Tapo => one(Box::new(tapo::Tapo::new(f.ip, &f.name, s(0), s(1))?)),
         Brand::Lifx => one(Box::new(lifx::Lifx::new(f.ip, &f.name)?)),
@@ -420,6 +464,87 @@ pub struct Lights {
     pub music: Music,
     /// When the rig came up, the clock strobes flash by.
     pub born: Instant,
+    /// The show view (else the setup pages), and what the settings page holds.
+    pub perform: bool,
+    /// The full console drawn instead of either.
+    pub console: bool,
+    pub set: Setup,
+    /// A movement laid over the show by a pad, and the haze level.
+    pub motion: Option<Motion>,
+    pub fog: f32,
+    /// A fixture (or with `true` a lamp) lit white for a moment so it can be found in the room.
+    pub test: Option<(bool, usize, Instant)>,
+    /// The pad bank shown, and how fast pad movements run (0 to 1).
+    pub bank: u8,
+    pub speed: f32,
+    /// The setup rail had no room for back and next, so they are drawn over the page.
+    pub footer_over: bool,
+    /// When the last frame went out, so the outputs keep the frame rate set.
+    sent: Option<Instant>,
+    /// Outputs that refused the last frame, by name.
+    pub failing: Vec<String>,
+}
+
+/// What the settings page holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setup {
+    /// Frames a second sent to the outputs.
+    pub fps: u8,
+    /// The fastest strobe allowed, 0 to 1 of the fixture's range.
+    pub strobe_cap: f32,
+    /// Keeps strobes slow and full-white flashes off, for rooms with people sensitive to flicker.
+    pub guard: bool,
+    /// Lights stay dark until the music plays.
+    pub auto_start: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self { fps: 40, strobe_cap: 1.0, guard: false, auto_start: false }
+    }
+}
+
+impl Setup {
+    pub const RATES: [u8; 4] = [20, 30, 40, 44];
+
+    /// The strobe a look may use under the cap and the guard.
+    pub fn strobe(&self, asked: f32) -> f32 {
+        asked.min(if self.guard { self.strobe_cap.min(0.3) } else { self.strobe_cap })
+    }
+}
+
+/// Movements a pad lays over the moving heads, in time with the beat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Circle,
+    Sweep,
+    Tilt,
+    Crowd,
+}
+
+impl Motion {
+    pub const ALL: [Self; 4] = [Self::Circle, Self::Sweep, Self::Tilt, Self::Crowd];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Circle => "CIRCLE",
+            Self::Sweep => "SWEEP",
+            Self::Tilt => "TILT",
+            Self::Crowd => "CROWD",
+        }
+    }
+
+    /// Pan and tilt at `beat` for the `i`th fixture; neighbours move in opposite phase.
+    pub fn at(self, beat: f64, i: usize) -> (f32, f32) {
+        let phase = if i % 2 == 0 { 0.0 } else { std::f32::consts::PI };
+        let a = (beat as f32 / 4.0) * std::f32::consts::TAU + phase;
+        match self {
+            Self::Circle => (a.cos() * 0.5, a.sin() * 0.4),
+            Self::Sweep => (a.sin() * 0.8, -0.2),
+            Self::Tilt => (0.0, a.sin() * 0.6),
+            Self::Crowd => ((a * 0.5).sin() * 0.3, -0.6),
+        }
+    }
 }
 
 impl Default for Lights {
@@ -463,12 +588,23 @@ impl Default for Lights {
             note: String::new(),
             jobs: channel(),
             starters: (0..STARTERS.len()).map(|n| Arc::new(starter(n))).collect(),
-            page: 2,
+            page: 0,
             flat: false,
             orbit: (0.5, 0.35),
             looks: Vec::new(),
             music: Music::default(),
             born: crate::clock::now(),
+            perform: false,
+            console: false,
+            set: Setup::default(),
+            motion: None,
+            fog: 0.0,
+            test: None,
+            bank: 0,
+            speed: 0.5,
+            footer_over: false,
+            sent: None,
+            failing: Vec::new(),
         };
         // A starting rig: four pars on the front truss, two heads at the back, a strobe and a bar.
         for i in 0..4 {
@@ -617,6 +753,37 @@ impl Lights {
 
     /// The looks of a patch due `ahead` from now: the auto show unless manual, the hands over the fixtures
     /// `ours` takes, then the beat flash, the master and blackout.
+    /// Whether the `i`th fixture (or lamp zone) is being test-flashed now.
+    fn tested(&self, lamps: bool, i: usize) -> bool {
+        let Some((lamp, n, since)) = self.test else { return false };
+        if lamp != lamps || crate::clock::now().duration_since(since) >= TEST_FOR {
+            return false;
+        }
+        if !lamps {
+            return n == i;
+        }
+        let zones: Vec<usize> = self.rig.lights.iter().map(|l| l.out.zones()).collect();
+        let first: usize = zones.iter().take(n).sum();
+        (first..first + zones.get(n).copied().unwrap_or(0)).contains(&i)
+    }
+
+    /// Lights a fixture, or with `lamp` a lamp, white for a moment.
+    pub fn test_flash(&mut self, lamp: bool, i: usize) {
+        self.test = Some((lamp, i, crate::clock::now()));
+    }
+
+    /// The looks over the next `beats`, at `steps` even moments: what the auto script will send.
+    pub fn lanes(&self, beats: f32, steps: usize) -> Vec<Vec<Look>> {
+        let beat = 60.0 / self.music.bpm.max(60.0);
+        let all = |_: usize| true;
+        (0..steps)
+            .map(|k| {
+                let ahead = Duration::from_secs_f32(beat * beats * k as f32 / steps as f32);
+                self.looks_of(&self.patch, &all, ahead)
+            })
+            .collect()
+    }
+
     fn looks_of(&self, patch: &Patch, ours: &dyn Fn(usize) -> bool, ahead: Duration) -> Vec<Look> {
         let m = self.music.engine(ahead, self.preset);
         let layers = match &self.script {
@@ -660,8 +827,17 @@ impl Lights {
             if self.flash_beat && self.music.playing {
                 look.dimmer = look.dimmer.max(flash);
             }
+            if let Some(m) = self.motion.filter(|_| ours(i)) {
+                let beat = self.music.beat_in(ahead) * f64::from(0.25 + self.speed * 1.75);
+                (look.pan, look.tilt) = m.at(beat, i);
+            }
+            look.fog = look.fog.max(self.fog);
+            look.strobe = self.set.strobe(look.strobe);
             look.dimmer = (look.dimmer * self.master).clamp(0.0, 1.0);
-            if self.blackout {
+            if self.tested(std::ptr::eq(patch, &self.lamp_patch), i) {
+                *look = Look { dimmer: 1.0, color: [1.0; 3], strobe: 0.0, ..*look };
+            }
+            if self.blackout || (self.set.auto_start && !self.music.playing && self.test.is_none()) {
                 *look = Look { dimmer: 0.0, color: [0.0; 3], strobe: 0.0, ..*look };
             }
         }
@@ -913,7 +1089,8 @@ impl Lights {
             }
             Typing::Secret(found, step) => {
                 self.said.push(text.trim().to_owned());
-                if step + 1 < asks(found.brand).len() {
+                let token_given = found.brand == Brand::Miio && is_token(text.trim());
+                if step + 1 < asks(found.brand).len() && !token_given {
                     self.typing = Some(Typing::Secret(found, step + 1));
                 } else {
                     let said = std::mem::take(&mut self.said);
@@ -980,9 +1157,15 @@ impl Lights {
             if self.routed.as_ref().is_none_or(|(o, l)| *o != self.outs || *l != last) {
                 self.reroute(last);
             }
-            let frames = self.dmx();
-            if let Some(e) = self.router.send(&frames, now).first() {
-                self.note = format!("Output: {e}");
+            let gap = Duration::from_secs(1) / u32::from(self.set.fps.max(1));
+            if self.sent.is_none_or(|t| now.duration_since(t) >= gap) {
+                self.sent = Some(now);
+                let frames = self.dmx();
+                let errors = self.router.send(&frames, now);
+                self.failing = errors.iter().map(ToString::to_string).collect();
+                if let Some(e) = errors.first() {
+                    self.note = format!("Output: {e}");
+                }
             }
         } else if self.routed.is_some() {
             self.router = Router::default();
@@ -1004,6 +1187,22 @@ impl Lights {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mi_token_ends_the_asking_and_an_account_asks_on() {
+        assert!(is_token("00112233445566778899aabbccddeeff"));
+        assert!(!is_token("me@example.com"));
+        let mut l = Lights::default();
+        l.start_cloud(Brand::Miio);
+        l.text = "me@example.com".into();
+        l.typed_end(true);
+        assert!(matches!(l.typing, Some(Typing::Secret(_, 1))), "the password is asked next");
+        l.typed_end(false);
+        l.start_cloud(Brand::Miio);
+        l.text = "00112233445566778899aabbccddeeff".into();
+        l.typed_end(true);
+        assert!(l.typing.is_none(), "a token is all a bulb needs");
+    }
 
     #[test]
     fn new_fixtures_are_patched_after_each_other_without_a_clash() {

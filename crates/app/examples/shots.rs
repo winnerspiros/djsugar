@@ -31,6 +31,8 @@ fn light_pages(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults
         ui.key(Key::Char('8'), Mods { ctrl: true, alt: true, shift: false });
     }
     ui.render(r);
+    ui.tap("Light(Console)");
+    ui.render(r);
     if !ui.tap("Light(Group(0))") {
         return;
     }
@@ -69,7 +71,7 @@ fn light_pages(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults
         }
         save(r, &out.join(format!("{name}-light-{page}.png")));
     }
-    ui.tap("Light(Page(2))");
+    ui.tap("Light(Perform(false))");
 }
 
 /// Wide windows: the Beat FX under the mixer, the top bar's menus, and the History tab and the filters of the
@@ -245,6 +247,34 @@ fn fit(out: &Path) {
     }
 }
 
+/// The Lighting tab on a landscape phone and a desktop: the setup pages, then the show with each pad bank.
+fn lighting(out: &Path) {
+    for (name, w, h) in [("light-phone", 915, 412), ("light-desktop", 1920, 1080)] {
+        let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+        let mut ui = Ui::new(read_dir_sample);
+        ui.resize(w, h, 1.0);
+        ui.render(&mut r);
+        assert!(ui.tap("View(Light)"), "{name}: no Lighting tab");
+        let pages = ["interfaces", "lamps", "fixtures", "patch", "stage", "settings"];
+        for (n, page) in pages.iter().enumerate() {
+            ui.tap(&format!("Light(Page({n}))"));
+            for _ in 0..12 {
+                ui.render(&mut r);
+            }
+            save(&r, &out.join(format!("{name}-setup-{page}.png")));
+        }
+        ui.tap("Light(Perform(true))");
+        for (n, bank) in ["loops", "colour", "move"].iter().enumerate() {
+            ui.tap(&format!("Light(Bank({n}))"));
+            ui.tap("Light(Hue(4))");
+            for _ in 0..12 {
+                ui.render(&mut r);
+            }
+            save(&r, &out.join(format!("{name}-perform-{bank}.png")));
+        }
+    }
+}
+
 fn save_small(r: &Renderer<'_>, path: &Path) {
     r.read(|p| {
         let step = (p.width as usize).div_ceil(1280);
@@ -380,6 +410,10 @@ fn main() {
         return;
     }
     let lit = std::env::var_os("DJSUGAR_SHOTS_LIGHT").is_some();
+    // Lit, each setup page and each pad bank of the show come first, then the console's pages.
+    if lit {
+        lighting(&out);
+    }
     let sizes = if lit { &LIGHT_SIZES[..] } else { &SIZES[..] };
     for &(name, w, h, scale) in sizes {
         if only.as_deref().is_some_and(|o| o != name) {

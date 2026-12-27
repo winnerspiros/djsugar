@@ -10,7 +10,7 @@ use super::desk::{self, Dest, FADERS, PADS, POOL, Pool};
 use super::kit::{
     self, BODY, CARAMEL, CYAN, DANGER, FAINT, GAP, HAIR, HOT, INK, LABEL, Lit, MUTED, TOUCH, VALUE, centred, key, panel,
 };
-use super::{Lx, MODES, fixtures, lamps, live, look_of, outputs, patch, shade, stage};
+use super::{Lx, MODES, fixtures, lamps, look_of, outputs, patch, perform, shade, stage};
 use crate::lights::hue;
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
@@ -130,12 +130,12 @@ pub fn frame(p: &mut Painter, s: &mut State, r: Rect) {
     let bar_on = !matches!(page, RIG | PATCH | OUTPUT | LAMPS | AUTO);
     // Short or narrow, the page picker and the fixture bar share the top row.
     let tabs: f32 = TABS.iter().map(|(t, _)| (p.text_width(LABEL, t) + 22.0).max(TOUCH) + GAP).sum();
-    let menu = r.h < 440.0 || tabs + 140.0 > r.w;
+    let menu = r.h < 440.0 || tabs + 270.0 > r.w;
     let mut y = r.y + row;
     if menu {
         let x = picker(p, s, Rect::new(r.x, r.y, r.w, row));
         if bar_on {
-            bar(p, s, Rect::new(x, r.y + GAP, r.x + r.w - 148.0 - x, TOUCH));
+            bar(p, s, Rect::new(x, r.y + GAP, r.x + r.w - 252.0 - x, TOUCH));
         }
     } else {
         head(p, s, Rect::new(r.x, r.y, r.w, row));
@@ -190,6 +190,7 @@ fn picker(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
     key(p, s, Rect::new(r.x + 8.0, r.y + GAP, w.max(96.0), TOUCH), &label, lit(s.console.menu), CARAMEL, Lx::Menu);
     let b = Rect::new(r.x + r.w - 128.0, r.y + GAP, 120.0, TOUCH);
     key(p, s, b, "BLACKOUT", lit(s.lights.blackout), DANGER, Lx::Blackout);
+    key(p, s, Rect::new(b.x - 96.0 - GAP, b.y, 96.0, TOUCH), "SHOW", Lit::Off, CYAN, Lx::Perform(true));
     r.x + 8.0 + w.max(96.0) + GAP * 2.0
 }
 
@@ -220,7 +221,7 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect) {
 fn head(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, HAIR);
     let bw = 120.0;
-    let room = r.w - bw - 24.0;
+    let room = r.w - bw * 2.0 - 32.0;
     let want: Vec<f32> = TABS.iter().map(|(t, _)| (p.text_width(LABEL, t) + 22.0).max(TOUCH)).collect();
     let all: f32 = want.iter().sum::<f32>() + GAP * (TABS.len() - 1) as f32;
     let k =
@@ -243,6 +244,7 @@ fn head(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let b = Rect::new(r.x + r.w - bw - 8.0, r.y + GAP, bw, TOUCH);
     key(p, s, b, "BLACKOUT", lit(s.lights.blackout), DANGER, Lx::Blackout);
+    key(p, s, Rect::new(b.x - bw - GAP, b.y, bw, TOUCH), "SHOW", Lit::Off, CYAN, Lx::Perform(true));
 }
 
 /// The fixtures to pick, with groups and quick picks before them.
@@ -1064,7 +1066,7 @@ fn auto(p: &mut Painter, s: &mut State, r: Rect) {
     let items: Vec<(&str, Lit, u32, Lx)> =
         MODES.iter().enumerate().map(|(n, &(name, m))| (name, lit(l.mode == m), CARAMEL, Lx::Mode(n as u8))).collect();
     kit::key_row(p, s, Rect::new(r.x, r.y, (3.0 * 120.0f32).min(r.w), TOUCH), &items);
-    live(p, s, Rect::new(r.x, r.y + TOUCH, r.w, r.h - TOUCH));
+    perform(p, s, Rect::new(r.x, r.y + TOUCH, r.w, r.h - TOUCH));
 }
 
 impl State {

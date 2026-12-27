@@ -16,15 +16,32 @@ use djsugar_light::home::Brand;
 use djsugar_light::patch::Look;
 
 const TEXT: u32 = theme::TEXT;
-const DIM: u32 = theme::DIM;
-const ACCENT: u32 = theme::ACCENT;
-const RED: u32 = rgb(0xff5a5f);
-const LABEL: Style = Style::new(10.0, Weight::Bold, DIM);
-const BODY: Style = Style::new(12.0, Weight::Regular, TEXT);
-const SOFT: Style = Style::new(10.0, Weight::Regular, DIM);
+const DIM: u32 = rgb(0x9aa3b2);
+/// The console's palette: charcoal panels, a cyan accent, green and red for state.
+const ACCENT: u32 = rgb(0x1ec8f0);
+const BG: u32 = rgb(0x111318);
+const PANEL_TOP: u32 = rgb(0x23262d);
+const PANEL_LOW: u32 = rgb(0x1a1c22);
+const EDGE: u32 = rgb(0x323743);
+const GREEN: u32 = rgb(0x3ddc84);
+const AMBER: u32 = rgb(0xffb020);
+const RED: u32 = rgb(0xff4d5a);
+const INK: u32 = rgb(0x07131a);
+const LABEL: Style = Style::new(13.0, Weight::Bold, DIM);
+const BODY: Style = Style::new(14.0, Weight::Regular, TEXT);
+const SOFT: Style = Style::new(13.0, Weight::Regular, DIM);
+const TITLE: Style = Style::new(18.0, Weight::Bold, TEXT);
 /// The least a finger is given, in points.
 const TOUCH: f32 = 48.0;
+/// The setup pages in the order the wizard walks them.
+const PAGES: [&str; 6] = ["INTERFACES", "LAMPS", "FIXTURES", "PATCH", "STAGE", "SETTINGS"];
 const MODES: [(&str, Mode); 3] = [("AUTO", Mode::Auto), ("MANUAL", Mode::Manual), ("HYBRID", Mode::Hybrid)];
+/// Colours a pad sets, as hue and saturation.
+const COLOURS: [(f32, f32); 8] =
+    [(0.0, 1.0), (0.08, 1.0), (0.15, 1.0), (0.33, 1.0), (0.5, 1.0), (0.62, 1.0), (0.8, 1.0), (0.0, 0.0)];
+/// Strobe pads: off, then slow to fast.
+const STROBES: [(&str, f32); 4] = [("OFF", 0.0), ("1/2", 0.25), ("1/4", 0.5), ("1/8", 0.85)];
+const TOP: f32 = TOUCH + 8.0;
 
 /// What a press in Lighting touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +54,6 @@ pub enum Lx {
     /// Master, dimmer, strobe.
     Fader(u8),
     Colour,
-    Pad,
     /// Lets go of every held control, so hybrid's show comes back whole.
     Free,
     Scene(u8),
@@ -77,6 +93,8 @@ pub enum Lx {
     Torch,
     Screen,
     Cloud,
+    /// A Mi bulb by its token or the Mi account, without waiting for it to be heard.
+    Mi,
     /// A lamp heard, paired; a lamp added, taken out.
     Heard(u16),
     Unlamp(u16),
@@ -124,6 +142,26 @@ pub enum Lx {
     /// Opens the page menu of a short screen.
     Menu,
     Gm,
+    /// The show view or the setup pages; the next and previous setup step.
+    Perform(bool),
+    Next(bool),
+    /// A fixture lit white for a moment.
+    Test(u16),
+    /// Settings: frame rate, strobe cap step, the flicker guard, starting with the music.
+    Rate(u8),
+    Cap(i8),
+    Guard,
+    AutoStart,
+    /// Performance pads: a colour, a movement, a strobe rate.
+    Hue(u8),
+    Motion(u8),
+    Strobe(u8),
+    /// The pad bank shown: looks, colours, movement and strobe.
+    Bank(u8),
+    /// A lamp lit white for a moment.
+    TestLamp(u16),
+    /// The full console over the same rig.
+    Console,
 }
 
 pub mod desk;
@@ -131,7 +169,189 @@ mod kit;
 mod pro;
 
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
-    pro::frame(p, s, r);
+    if s.lights.console {
+        pro::frame(p, s, r);
+        return;
+    }
+    p.gradient(r.x, r.y, r.w, r.h, 0.0, BG, rgb(0x0a0b0e), 0.0, 0);
+    if s.lights.screen_on() {
+        // The screen as a lamp: lit under the controls in the show's colour.
+        let l = s.lights.flash.look();
+        let c = rgb(u32::from(l.color.r) << 16 | u32::from(l.color.g) << 8 | u32::from(l.color.b));
+        p.rect(r.x, r.y, r.w, r.h, 0.0, fade(c, (l.level.clamp(0.0, 1.0) * 255.0) as u32));
+    }
+    head(p, s, Rect::new(r.x, r.y, r.w, TOP));
+    let body = Rect::new(r.x, r.y + TOP, r.w, r.h - TOP);
+    if s.lights.perform {
+        perform(p, s, body);
+        return;
+    }
+    let rail = steps(p, s, body);
+    let page = Rect::new(rail.x + rail.w, body.y, body.w - rail.w, body.h);
+    let inner = Rect::new(page.x + 4.0, page.y + 4.0, page.w - 8.0, page.h - 8.0);
+    panel(p, inner, "");
+    let inner = Rect::new(inner.x + 4.0, inner.y + 4.0, inner.w - 8.0, inner.h - 8.0);
+    match s.lights.page {
+        1 => lamps(p, s, inner),
+        2 => fixtures(p, s, inner),
+        3 => patch(p, s, inner),
+        4 => stage(p, s, inner),
+        5 => settings(p, s, inner),
+        _ => outputs(p, s, inner),
+    }
+    if s.lights.footer_over {
+        p.layer();
+        let w = 220.0f32.min(inner.w * 0.5);
+        footer(p, s, Rect::new(inner.x + inner.w - w - 6.0, inner.y + inner.h - TOUCH - 6.0, w, TOUCH));
+    }
+}
+
+/// A raised glass panel with a faint top light and, when named, a title with an accent tick.
+fn panel(p: &mut Painter, r: Rect, title: &str) {
+    p.glow(r.x, r.y + 3.0, r.w, r.h, 10.0, 10.0, rgb(0x000000) & 0x80ff_ffff);
+    p.gradient(r.x, r.y, r.w, r.h, 10.0, PANEL_TOP, PANEL_LOW, 1.0, EDGE);
+    p.rect(r.x + 10.0, r.y + 1.0, r.w - 20.0, 1.0, 0.0, fade(rgb(0xffffff), 0x18));
+    if !title.is_empty() {
+        p.rect(r.x + 12.0, r.y + 12.0, 3.0, 14.0, 1.5, ACCENT);
+        p.text(r.x + 22.0, r.y + 24.0, LABEL, title);
+    }
+}
+
+/// A lit status dot: green working, amber waiting, red failing, grey off.
+fn dot(p: &mut Painter, x: f32, y: f32, c: u32) {
+    if c != theme::FAINT {
+        p.glow(x - 8.0, y - 8.0, 16.0, 16.0, 8.0, 6.0, fade(c, 0x70));
+    }
+    p.disc(x, y, 5.0, c, fade(c, 0xa0));
+}
+
+/// The bar over every page: the two modes, the outputs' lights, the tempo, master and blackout.
+fn head(p: &mut Painter, s: &mut State, r: Rect) {
+    p.gradient(r.x, r.y, r.w, r.h, 0.0, rgb(0x1c1f26), rgb(0x14161b), 0.0, 0);
+    p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, EDGE);
+    let y = r.y + 4.0;
+    let mut x = r.x + 8.0;
+    let seg = 104.0;
+    p.outlined(x, y, seg * 3.0, TOUCH, TOUCH * 0.5, rgb(0x0c0d11), 1.0, EDGE);
+    for (n, name) in ["SETUP", "PERFORM", "CONSOLE"].iter().enumerate() {
+        let b = Rect::new(x + n as f32 * seg, y, seg, TOUCH);
+        let on = n < 2 && s.lights.perform == (n == 1);
+        if on {
+            p.glow(b.x + 4.0, b.y + 4.0, b.w - 8.0, b.h - 8.0, 20.0, 10.0, fade(ACCENT, 0x60));
+            p.gradient(b.x + 3.0, b.y + 3.0, b.w - 6.0, b.h - 6.0, 21.0, rgb(0x5fe0ff), ACCENT, 0.0, 0);
+        }
+        let st = Style { colour: if on { INK } else { DIM }, ..LABEL };
+        theme::centred(p, b, st, name);
+        hit(s, b, Target::Light(if n == 2 { Lx::Console } else { Lx::Perform(n == 1) }));
+    }
+    x += seg * 3.0 + 14.0;
+    let right = r.x + r.w - 8.0;
+    // Blackout and master from the right, then the outputs' lights in what is left.
+    let bw = chip_width(p, "BLACKOUT");
+    let bx = right - bw;
+    chip(p, s, Rect::new(bx, y, bw, TOUCH), "BLACKOUT", s.lights.blackout, RED, Lx::Blackout);
+    let mw = (r.w * 0.16).clamp(110.0, 220.0);
+    let mx = bx - mw - 10.0;
+    fader(p, s, Rect::new(mx, y, mw, TOUCH), "MASTER", s.lights.master, true, Lx::Fader(0));
+    let m = s.lights.music;
+    let bpm = if m.playing { format!("{:.0}", m.bpm) } else { "--".into() };
+    let tx = mx - 70.0;
+    if tx > x + 120.0 {
+        let beat = m.beat.rem_euclid(1.0) as f32;
+        let pulse = if m.playing { (1.0 - beat * 3.0).max(0.0) } else { 0.0 };
+        p.disc(tx + 6.0, y + TOUCH * 0.5, 4.0 + pulse * 3.0, fade(ACCENT, 0x60 + (pulse * 0x9f as f32) as u32), 0);
+        p.text(tx + 16.0, y + 22.0, Style { colour: TEXT, ..TITLE }, &bpm);
+        p.text(tx + 16.0, y + 40.0, SOFT, "BPM");
+    }
+    let lamps = s.lights.brands.len();
+    let mut lights: Vec<(String, u32)> = s
+        .lights
+        .outs
+        .iter()
+        .map(|o| {
+            let name = o.name();
+            let bad = s.lights.failing.iter().any(|e| e.contains(&name));
+            (name, if bad { RED } else { GREEN })
+        })
+        .collect();
+    if lights.is_empty() {
+        lights.push(("No DMX output".into(), theme::FAINT));
+    }
+    lights.push((
+        format!("{lamps} lamp{}", if lamps == 1 { "" } else { "s" }),
+        if lamps > 0 { GREEN } else { theme::FAINT },
+    ));
+    let room = tx - 12.0;
+    for (name, c) in lights {
+        let w = p.text_width(SOFT, &name) + 26.0;
+        if x + w > room {
+            break;
+        }
+        dot(p, x + 7.0, y + TOUCH * 0.5, c);
+        p.text(x + 18.0, y + TOUCH * 0.5 + 5.0, SOFT, &name);
+        x += w + 8.0;
+    }
+}
+
+/// Back and next through the setup steps, the last step's next going live.
+fn footer(p: &mut Painter, s: &mut State, r: Rect) {
+    let half = (r.w - 6.0) * 0.5;
+    chip(p, s, Rect::new(r.x, r.y, half, TOUCH), "BACK", false, ACCENT, Lx::Next(false));
+    let last = usize::from(s.lights.page) + 1 >= PAGES.len();
+    let label = if last { "GO LIVE" } else { "NEXT" };
+    chip(p, s, Rect::new(r.x + half + 6.0, r.y, half, TOUCH), label, true, ACCENT, Lx::Next(true));
+}
+
+/// The wizard's rail: each setup step numbered, done ones ticked, with back and next under it.
+fn steps(p: &mut Painter, s: &mut State, body: Rect) -> Rect {
+    let w = (body.w * 0.19).clamp(150.0, 230.0);
+    let r = Rect::new(body.x + 4.0, body.y + 4.0, w - 4.0, body.h - 8.0);
+    panel(p, r, "");
+    let l = &s.lights;
+    let done = [
+        !l.outs.is_empty(),
+        !l.brands.is_empty(),
+        !l.patch.fixtures.is_empty(),
+        l.clashes().is_empty() && !l.patch.fixtures.is_empty(),
+        !l.patch.fixtures.is_empty(),
+        true,
+    ];
+    let foot = TOUCH + 6.0;
+    let row = ((r.h - foot - 4.0) / PAGES.len() as f32).clamp(TOUCH + 1.0, 64.0);
+    for (n, name) in PAGES.iter().enumerate() {
+        let b = Rect::new(r.x + 4.0, r.y + 2.0 + n as f32 * row, r.w - 8.0, row - 1.0);
+        let on = usize::from(s.lights.page) == n;
+        if on {
+            p.gradient(b.x, b.y, b.w, b.h, 8.0, fade(ACCENT, 0x40), fade(ACCENT, 0x18), 1.0, fade(ACCENT, 0x90));
+        } else if press(s, Lx::Page(n as u8)) {
+            p.rect(b.x, b.y, b.w, b.h, 8.0, theme::PRESSED);
+        }
+        let (cx, cy) = (b.x + 20.0, b.y + b.h * 0.5);
+        let c = if on {
+            ACCENT
+        } else if done[n] && n < 5 {
+            GREEN
+        } else {
+            EDGE
+        };
+        p.outlined(cx - 13.0, cy - 13.0, 26.0, 26.0, 13.0, if on { ACCENT } else { rgb(0x0c0d11) }, 1.5, c);
+        let mark = if n == 5 { "S".to_string() } else { (n + 1).to_string() };
+        theme::centred(
+            p,
+            Rect::new(cx - 13.0, cy - 13.0, 26.0, 26.0),
+            Style { colour: if on { INK } else { c }, ..LABEL },
+            &mark,
+        );
+        p.text_in(b.x + 42.0, cy + 5.0, b.w - 46.0, Style { colour: if on { TEXT } else { DIM }, ..LABEL }, name);
+        hit(s, b, Target::Light(Lx::Page(n as u8)));
+    }
+    // Back and next sit under the steps when they fit, else over the page's lower right corner.
+    let room = r.y + r.h - (r.y + 2.0 + PAGES.len() as f32 * row) >= foot;
+    if room {
+        footer(p, s, Rect::new(r.x + 5.0, r.y + r.h - TOUCH - 4.0, r.w - 10.0, TOUCH));
+    }
+    s.lights.footer_over = !room;
+    Rect::new(body.x, body.y, w, body.h)
 }
 
 fn press(s: &State, t: Lx) -> bool {
@@ -139,15 +359,14 @@ fn press(s: &State, t: Lx) -> bool {
 }
 
 fn chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, colour: u32, t: Lx) {
-    let fill = if on {
-        colour
-    } else if press(s, t) {
-        theme::PRESSED
+    if on {
+        p.glow(r.x + 2.0, r.y + 4.0, r.w - 4.0, r.h - 4.0, 10.0, 10.0, fade(colour, 0x50));
+        p.gradient(r.x, r.y, r.w, r.h, 10.0, colour, fade(colour, 0xc0), 1.0, fade(rgb(0xffffff), 0x40));
     } else {
-        theme::RAISED
-    };
-    p.rect(r.x, r.y, r.w, r.h, 10.0, fill);
-    let ink = if on { rgb(0x151329) } else { TEXT };
+        let top = if press(s, t) { theme::PRESSED } else { rgb(0x2a2e37) };
+        p.gradient(r.x, r.y, r.w, r.h, 10.0, top, rgb(0x1b1e25), 1.0, EDGE);
+    }
+    let ink = if on { INK } else { TEXT };
     theme::centred(p, Rect::new(r.x + 4.0, r.y, r.w - 8.0, r.h), Style { colour: ink, ..LABEL }, label);
     hit(s, r, Target::Light(t));
 }
@@ -244,6 +463,10 @@ fn fixtures(p: &mut Painter, s: &mut State, r: Rect) {
         }
         let (_, last) = chips(p, s, left, y, right, &items);
         y = last + TOUCH + 6.0;
+    }
+    if let Some(i) = s.lights.picked {
+        chips(p, s, left, y, right, &[("TEST FLASH", false, AMBER, Lx::Test(i as u16))]);
+        y += TOUCH + 6.0;
     }
     note(p, s, left, y + 12.0, right - left);
 }
@@ -391,151 +614,485 @@ fn patch(p: &mut Painter, s: &mut State, r: Rect) {
     p.text_in(x + 6.0, y + TOUCH * 0.5 + 4.0, r.x + r.w - x - 14.0, SOFT, &words);
 }
 
+/// A level as a lit bar filling from the left, its name inside and its value at the end.
 fn fader(p: &mut Painter, s: &mut State, r: Rect, name: &str, v: f32, held: bool, t: Lx) {
-    p.rect(r.x, r.y, r.w, r.h, 10.0, theme::WELL);
-    let fill = (r.h - 8.0) * v.clamp(0.0, 1.0);
-    let c = if held { ACCENT } else { fade(ACCENT, 0x90) };
-    p.rect(r.x + 4.0, r.y + r.h - 4.0 - fill, r.w - 8.0, fill, 7.0, c);
-    theme::centred(p, Rect::new(r.x, r.y + r.h + 2.0, r.w, 16.0), LABEL, name);
+    p.outlined(r.x, r.y, r.w, r.h, 10.0, rgb(0x0c0d11), 1.0, EDGE);
+    let fill = (r.w - 6.0) * v.clamp(0.0, 1.0);
+    let c = if held { ACCENT } else { fade(ACCENT, 0x80) };
+    if fill > 1.0 {
+        p.glow(r.x + 3.0, r.y + 3.0, fill, r.h - 6.0, 8.0, 8.0, fade(c, 0x40));
+        p.gradient(r.x + 3.0, r.y + 3.0, fill, r.h - 6.0, 8.0, fade(c, 0x70), fade(c, 0x30), 0.0, 0);
+        p.rect(r.x + 3.0 + fill - 3.0, r.y + 6.0, 3.0, r.h - 12.0, 1.5, c);
+    }
+    let base = r.y + r.h * 0.5 + 5.0;
+    p.text_in(r.x + 12.0, base, r.w * 0.6, Style { colour: TEXT, ..LABEL }, name);
+    let pct = format!("{:.0}", v.clamp(0.0, 1.0) * 100.0);
+    let w = p.text_width(SOFT, &pct);
+    p.text(r.x + r.w - w - 10.0, base, SOFT, &pct);
     hit(s, r, Target::Light(t));
 }
 
-fn live(p: &mut Painter, s: &mut State, r: Rect) {
-    let pad = 10.0;
-    let l = &s.lights;
-    let (h, m) = (l.hands, l.mode);
-    let held = |k: usize| m != Mode::Hybrid || h.held[k];
-    // Faders, then the colour and position pads beside them.
-    let fh = (r.h - 2.0 * pad - 18.0).clamp(120.0, 260.0);
-    let fw = TOUCH;
-    let mut x = r.x + pad;
-    let y = r.y + pad;
-    let master = l.master;
-    fader(p, s, Rect::new(x, y, fw, fh), "MASTER", master, true, Lx::Fader(0));
-    x += fw + 8.0;
-    fader(p, s, Rect::new(x, y, fw, fh), "DIM", h.dim, held(0), Lx::Fader(1));
-    x += fw + 8.0;
-    fader(p, s, Rect::new(x, y, fw, fh), "STROBE", h.strobe, held(3), Lx::Fader(2));
-    x += fw + 12.0;
-    let (room, py) = (r.x + r.w - pad - x, y);
-    let side = ((room - 10.0) * 0.5).min(fh).max(TOUCH);
-    // The pads give way so the scenes and presets keep a column beside them.
-    let side = if room - 300.0 >= 220.0 { side.min((room - 300.0) * 0.5 - 5.0) } else { side };
-    let px = x;
-    let colour = Rect::new(px, py, side, side);
-    let steps = 12;
-    for k in 0..steps {
-        let a = hue(k as f32 / steps as f32, 1.0, 1.0);
-        let c = rgb(((a[0] * 255.0) as u32) << 16 | ((a[1] * 255.0) as u32) << 8 | (a[2] * 255.0) as u32);
-        let w = colour.w / steps as f32;
-        p.gradient(colour.x + k as f32 * w, colour.y, w + 0.5, colour.h, 0.0, c, rgb(0xffffff), 0.0, 0);
+/// A fixture drawn as its kind in the colour it sends now: a lens, a head on its yoke, a bar of cells.
+fn icon(p: &mut Painter, cx: f32, cy: f32, k: f32, kind: Beam, l: Look) {
+    let c = shade(Look { dimmer: 1.0, ..l });
+    let lit = l.dimmer > 0.02;
+    let glass = if lit { fade(c, 0x50 + (l.dimmer * 0xaf as f32) as u32) } else { rgb(0x20232a) };
+    if lit {
+        p.glow(
+            cx - k * 1.4,
+            cy - k * 1.4,
+            k * 2.8,
+            k * 2.8,
+            k * 1.4,
+            k * 0.8,
+            fade(c, (l.dimmer * 0x90 as f32) as u32),
+        );
     }
-    p.outlined(colour.x, colour.y, colour.w, colour.h, 8.0, 0, 1.0, theme::BORDER);
-    let (cx, cy) = (colour.x + h.hue * colour.w, colour.y + (1.0 - h.sat) * colour.h);
-    p.outlined(cx - 9.0, cy - 9.0, 18.0, 18.0, 9.0, 0, 2.0, if held(1) { TEXT } else { DIM });
-    hit(s, colour, Target::Light(Lx::Colour));
-    let pt = Rect::new(colour.x + side + 10.0, py, side, side);
-    p.rect(pt.x, pt.y, pt.w, pt.h, 8.0, theme::WELL);
-    p.rect(pt.x + pt.w * 0.5, pt.y + 6.0, 1.0, pt.h - 12.0, 0.0, theme::SEPARATOR);
-    p.rect(pt.x + 6.0, pt.y + pt.h * 0.5, pt.w - 12.0, 1.0, 0.0, theme::SEPARATOR);
-    let (dx, dy) = (pt.x + (h.pan * 0.5 + 0.5) * pt.w, pt.y + (0.5 - h.tilt * 0.5) * pt.h);
-    p.disc(dx, dy, 10.0, if held(2) { ACCENT } else { DIM }, fade(ACCENT, 0x40));
-    theme::centred(p, Rect::new(pt.x, pt.y + pt.h + 2.0, pt.w, 16.0), LABEL, "PAN / TILT");
-    hit(s, pt, Target::Light(Lx::Pad));
-    // The rest goes beside the pads with room to spare, else under them.
-    let beside = pt.x + pt.w + 16.0;
-    let (cx0, mut y, right) = if r.x + r.w - beside >= 280.0 {
-        (beside, r.y + pad, r.x + r.w - pad)
-    } else {
-        (r.x + pad, py.max(y) + side.max(fh) + 26.0, r.x + r.w - pad)
-    };
-    let cw = right - cx0;
-    // Scenes: a tap on an empty pad keeps the hands in it, on a kept one brings them back.
-    let per_row = ((cw + 6.0) / (TOUCH + 6.0)).floor().clamp(1.0, SCENES as f32) as usize;
-    let sw = (cw - (per_row - 1) as f32 * 6.0) / per_row as f32;
-    for n in 0..SCENES {
-        let (col, row) = (n % per_row, n / per_row);
-        let b = Rect::new(cx0 + col as f32 * (sw + 6.0), y + row as f32 * (TOUCH + 6.0), sw, TOUCH);
-        let kept = s.lights.scenes[n];
-        let on = s.lights.scene == Some(n);
-        let fill = match kept {
-            Some(k) => fade(shade(Look { dimmer: 1.0, color: hue(k.hue, k.sat, 1.0), ..Look::default() }), 0xa0),
-            None => theme::PANEL,
-        };
-        p.rect(b.x, b.y, b.w, b.h, 8.0, fill);
-        if on {
-            p.outlined(b.x, b.y, b.w, b.h, 8.0, 0, 2.0, TEXT);
+    match kind {
+        Beam::Bar => {
+            p.outlined(cx - k * 1.4, cy - k * 0.45, k * 2.8, k * 0.9, k * 0.3, rgb(0x15171c), 1.0, EDGE);
+            for n in 0..4 {
+                p.rect(cx - k * 1.25 + n as f32 * k * 0.66, cy - k * 0.3, k * 0.5, k * 0.6, k * 0.15, glass);
+            }
         }
-        let ink = Style { colour: if kept.is_some() { TEXT } else { DIM }, ..LABEL };
-        theme::centred(p, b, ink, &format!("{}", n + 1));
-        hit(s, b, Target::Light(Lx::Scene(n as u8)));
+        Beam::Moving => {
+            p.outlined(cx - k * 0.9, cy + k * 0.5, k * 1.8, k * 0.5, k * 0.2, rgb(0x15171c), 1.0, EDGE);
+            p.outlined(cx - k * 0.8, cy - k * 0.9, k * 0.2, k * 1.5, k * 0.1, rgb(0x15171c), 1.0, EDGE);
+            p.outlined(cx + k * 0.6, cy - k * 0.9, k * 0.2, k * 1.5, k * 0.1, rgb(0x15171c), 1.0, EDGE);
+            p.disc(cx, cy - k * 0.2, k * 0.6, glass, rgb(0x15171c));
+            p.rim(1.0, EDGE);
+        }
+        Beam::Wash => {
+            p.disc(cx, cy, k, rgb(0x15171c), rgb(0x0c0d11));
+            p.rim(1.0, EDGE);
+            p.disc(cx, cy, k * 0.7, glass, fade(glass, 0x60));
+        }
     }
-    y += SCENES.div_ceil(per_row) as f32 * (TOUCH + 6.0) + 4.0;
+}
+
+/// The show view: groups as tiles at the left, the stage in the middle, pads at the right; the song's lanes
+/// and the attribute strip along the bottom.
+fn perform(p: &mut Painter, s: &mut State, r: Rect) {
+    let gap = 6.0;
+    let strip_h = TOUCH + 12.0;
+    let lanes_h = (r.h * 0.2).clamp(54.0, 190.0);
+    let top_h = r.h - strip_h - lanes_h - gap;
+    let gw = (r.w * 0.2).clamp(170.0, 330.0);
+    let pw = (r.w * 0.33).clamp(290.0, 560.0);
+    let top = r.y + gap;
+    groups(p, s, Rect::new(r.x + gap, top, gw - gap, top_h - gap));
+    pads(p, s, Rect::new(r.x + r.w - pw, top, pw - gap, top_h - gap));
+    stage(p, s, Rect::new(r.x + gw, top - 8.0 + gap, r.w - gw - pw, top_h + 16.0 - 2.0 * gap));
+    lanes(p, s, Rect::new(r.x + gap, r.y + top_h + gap, r.w - 2.0 * gap, lanes_h - gap));
+    attributes(p, s, Rect::new(r.x + gap, r.y + r.h - strip_h, r.w - 2.0 * gap, strip_h - gap));
+}
+
+/// Each group as a tile with its fixtures drawn in their live colours; a tap makes the hands act on it.
+fn groups(p: &mut Painter, s: &mut State, r: Rect) {
+    panel(p, r, "GROUPS");
+    let n = s.lights.groups.len() + 1;
+    let y0 = r.y + 34.0;
+    // Two tiles to a row when one column would not hold them all.
+    let cols = if (r.h - 38.0) / n as f32 - 4.0 < TOUCH { 2 } else { 1 };
+    let rows = n.div_ceil(cols);
+    let th = ((r.h - 38.0) / rows as f32 - 4.0).clamp(TOUCH, 86.0);
+    let tw = (r.w - 12.0 - (cols - 1) as f32 * 4.0) / cols as f32;
+    for g in 0..n {
+        let (cx, cy) = ((g % cols) as f32, (g / cols) as f32);
+        let b = Rect::new(r.x + 6.0 + cx * (tw + 4.0), y0 + cy * (th + 4.0), tw, th);
+        if b.y + b.h > r.y + r.h - 2.0 {
+            break;
+        }
+        let on = if g == 0 { s.lights.only.is_none() } else { s.lights.only == Some(g as u8 - 1) };
+        let members: Vec<usize> =
+            (0..s.lights.patch.fixtures.len()).filter(|&i| g == 0 || s.lights.group_of(i) == Some(g - 1)).collect();
+        // The tile takes the mean colour of its members, as a wash behind them.
+        let mut mean = [0.0f32; 3];
+        for &i in &members {
+            let l = look_of(&s.lights, i);
+            for k in 0..3 {
+                mean[k] += l.color[k] * l.dimmer / members.len().max(1) as f32;
+            }
+        }
+        let wash = shade(Look { dimmer: 1.0, color: mean, ..Look::default() });
+        let edge = if on { ACCENT } else { EDGE };
+        p.gradient(b.x, b.y, b.w, b.h, 9.0, fade(wash, 0x50), rgb(0x15171c), if on { 2.0 } else { 1.0 }, edge);
+        let name = if g == 0 { "ALL".to_string() } else { s.lights.groups[g - 1].to_uppercase() };
+        p.text_in(b.x + 10.0, b.y + 19.0, b.w - 20.0, Style { colour: TEXT, ..LABEL }, &name);
+        let k = ((b.h - 26.0) * 0.32).clamp(5.0, 12.0);
+        let mut x = b.x + 10.0 + k * 1.4;
+        for &i in members.iter() {
+            if x + k * 1.4 > b.x + b.w - 4.0 {
+                break;
+            }
+            let f = &s.lights.patch.fixtures[i];
+            icon(p, x, b.y + b.h - k * 1.2 - 4.0, k, beam(f), look_of(&s.lights, i));
+            x += k * if beam(f) == Beam::Bar { 3.2 } else { 2.4 };
+        }
+        hit(s, b, Target::Light(Lx::Only(g as u8)));
+    }
+}
+
+/// The pad matrix: a bank chosen at its top, then that bank's pads: looks, colours or movement and strobe.
+fn pads(p: &mut Painter, s: &mut State, r: Rect) {
+    panel(p, r, "");
+    let banks = ["LOOPS", "COLOUR", "FX"];
+    let tw = (r.w - 12.0) / banks.len() as f32;
+    for (n, name) in banks.iter().enumerate() {
+        let b = Rect::new(r.x + 6.0 + n as f32 * tw, r.y + 6.0, tw - 4.0, TOUCH);
+        chip(p, s, b, name, s.lights.bank == n as u8, ACCENT, Lx::Bank(n as u8));
+    }
+    let area = Rect::new(r.x + 6.0, r.y + TOUCH + 14.0, r.w - 12.0, r.h - TOUCH - 20.0);
     let l = &s.lights;
-    let mut items = vec![("FLASH ON BEAT", l.flash_beat, ACCENT, Lx::Flash)];
-    if l.mode == Mode::Hybrid {
-        items.push(("LET GO", false, ACCENT, Lx::Free));
+    let mut items: Vec<(String, bool, u32, Lx)> = Vec::new();
+    match l.bank {
+        1 => {
+            for (n, &(h, sat)) in COLOURS.iter().enumerate() {
+                let on = l.hands.held[1] && (l.hands.hue - h).abs() < 1e-3 && (l.hands.sat - sat).abs() < 1e-3;
+                items.push((
+                    String::new(),
+                    on,
+                    shade(Look { dimmer: 1.0, color: hue(h, sat, 1.0), ..Look::default() }),
+                    Lx::Hue(n as u8),
+                ));
+            }
+            for (n, &(name, m)) in MODES.iter().enumerate() {
+                items.push((name.into(), l.mode == m, ACCENT, Lx::Mode(n as u8)));
+            }
+        }
+        2 => {
+            for (n, m) in crate::lights::Motion::ALL.iter().enumerate() {
+                items.push((m.name().into(), l.motion == Some(*m), AMBER, Lx::Motion(n as u8)));
+            }
+            for (n, &(name, v)) in STROBES.iter().enumerate() {
+                let on = (l.hands.strobe - v).abs() < 1e-3 && (v > 0.0 || !l.hands.held[3]);
+                items.push((format!("STROBE {name}"), on, rgb(0xf4f4ff), Lx::Strobe(n as u8)));
+            }
+            items.push(("LET GO".into(), false, ACCENT, Lx::Free));
+        }
+        _ => {
+            for (n, pr) in Preset::ALL.iter().enumerate() {
+                items.push((pr.name().into(), l.preset == *pr, ACCENT, Lx::Preset(n as u8)));
+            }
+            for n in 0..SCENES {
+                let kept =
+                    l.scenes[n].map(|k| shade(Look { dimmer: 1.0, color: hue(k.hue, k.sat, 1.0), ..Look::default() }));
+                let label = if kept.is_some() { format!("LOOK {}", n + 1) } else { format!("+ {}", n + 1) };
+                items.push((label, l.scene == Some(n), kept.unwrap_or(ACCENT), Lx::Scene(n as u8)));
+            }
+            items.push(("FLASH ON BEAT".into(), l.flash_beat, ACCENT, Lx::Flash));
+        }
     }
-    let presets =
-        Preset::ALL.iter().enumerate().map(|(n, pr)| (pr.name(), l.preset == *pr, ACCENT, Lx::Preset(n as u8)));
-    items.extend(presets);
-    let (_, last) = chips(p, s, cx0, y, right, &items);
-    y = last + TOUCH + 8.0;
-    let m = s.lights.music;
-    let part = match m.part {
+    grid(p, s, area, &items);
+}
+
+/// Pads of one size in rows, as many to a row as keep each a finger wide; a colour pad with no words shows its
+/// colour lit, others light up in their colour when on.
+fn grid(p: &mut Painter, s: &mut State, r: Rect, items: &[(String, bool, u32, Lx)]) {
+    let cols = ((r.w + 6.0) / 96.0).floor().clamp(2.0, 6.0) as usize;
+    let rows = items.len().div_ceil(cols);
+    let pw = (r.w - (cols - 1) as f32 * 6.0) / cols as f32;
+    let ph = ((r.h - (rows.max(1) - 1) as f32 * 6.0) / rows.max(1) as f32).clamp(TOUCH, 72.0);
+    for (n, (label, on, colour, t)) in items.iter().enumerate() {
+        let b = Rect::new(r.x + (n % cols) as f32 * (pw + 6.0), r.y + (n / cols) as f32 * (ph + 6.0), pw, ph);
+        if b.y + b.h > r.y + r.h + 1.0 {
+            break;
+        }
+        if label.is_empty() {
+            p.glow(b.x + 4.0, b.y + 4.0, b.w - 8.0, b.h - 6.0, 10.0, if *on { 14.0 } else { 6.0 }, fade(*colour, 0x70));
+            p.gradient(
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                10.0,
+                *colour,
+                fade(*colour, 0x90),
+                if *on { 2.5 } else { 1.0 },
+                if *on { TEXT } else { EDGE },
+            );
+            hit(s, b, Target::Light(*t));
+        } else {
+            chip(p, s, b, label, *on, *colour, *t);
+        }
+    }
+}
+
+/// The song ahead as lanes, one a group, in the colours the auto script will send, with the parts above them.
+fn lanes(p: &mut Painter, s: &mut State, r: Rect) {
+    panel(p, r, "");
+    let l = &s.lights;
+    let inner = Rect::new(r.x + 96.0, r.y + 6.0, r.w - 104.0, r.h - 12.0);
+    p.text(r.x + 12.0, r.y + 20.0, LABEL, "TIMELINE");
+    let m = l.music;
+    let words = if m.playing { part_name(m.part).to_uppercase() } else { "NO TRACK".into() };
+    p.text_in(r.x + 12.0, r.y + 38.0, 80.0, Style { colour: ACCENT, ..LABEL }, &words);
+    let n = l.groups.len().max(1);
+    let lane = ((inner.h - 4.0) / n as f32).max(8.0);
+    p.rect(inner.x, inner.y, inner.w, inner.h, 6.0, rgb(0x0c0d11));
+    let steps = (inner.w / 12.0).clamp(16.0, 64.0) as usize;
+    let span = 32.0;
+    let ahead = l.lanes(span, steps);
+    let w = inner.w / steps as f32;
+    for (k, looks) in ahead.iter().enumerate() {
+        for g in 0..n {
+            let ids: Vec<usize> = (0..looks.len()).filter(|&i| l.group_of(i) == Some(g)).collect();
+            let Some(&i) = ids.first() else { continue };
+            let c = shade(looks[i]);
+            p.rect(inner.x + k as f32 * w, inner.y + 2.0 + g as f32 * lane, w + 0.5, lane - 3.0, 0.0, c);
+        }
+    }
+    // Bars every four beats, the playhead at the start.
+    for b in 0..=(span as usize / 4) {
+        let x = inner.x + inner.w * (b as f32 * 4.0 / span);
+        p.rect(x, inner.y, 1.0, inner.h, 0.0, fade(rgb(0xffffff), 0x22));
+    }
+    p.glow(inner.x - 3.0, inner.y, 6.0, inner.h, 3.0, 4.0, fade(ACCENT, 0xa0));
+    p.rect(inner.x - 1.0, inner.y, 2.0, inner.h, 1.0, ACCENT);
+    for (g, name) in l.groups.iter().enumerate().filter(|_| lane >= 16.0) {
+        let y = inner.y + 2.0 + g as f32 * lane + lane * 0.5 + 5.0;
+        p.text_in(inner.x + 8.0, y, 120.0, Style { colour: TEXT, ..SOFT }, name);
+    }
+}
+
+fn part_name(p: Part) -> &'static str {
+    match p {
         Part::Groove => "groove",
         Part::Build => "build",
         Part::Drop => "drop",
         Part::Break => "break",
-    };
-    let words = if m.playing {
-        format!("{:.0} BPM, {part}, energy {}{}", m.bpm, m.energy, if m.mixing { ", mixing" } else { "" })
-    } else {
-        "Waiting for music".into()
-    };
-    p.text_in(cx0, y + 10.0, cw, SOFT, &words);
+    }
 }
 
-/// Where the patch goes: Art-Net to all or to nodes found, sACN, USB widgets, and the lamps.
+/// The attribute strip: colour, intensity, strobe, movement speed and smoke, each a level a finger drags.
+fn attributes(p: &mut Painter, s: &mut State, r: Rect) {
+    let l = &s.lights;
+    let h = l.hands;
+    let held = |k: usize| l.mode != Mode::Hybrid || h.held[k];
+    let (dim, strobe, fog) = (h.dim, h.strobe, l.fog);
+    let (d_on, s_on, c_on) = (held(0), held(3), held(1));
+    let n = 4.0;
+    let w = (r.w - 3.0 * 6.0 - r.w * 0.24) / n;
+    let cw = r.w * 0.24;
+    // Colour as a rainbow bar with the picked hue marked.
+    let cr = Rect::new(r.x, r.y, cw, TOUCH);
+    let steps = 12;
+    for k in 0..steps {
+        let a = hue(k as f32 / steps as f32, h.sat.max(0.4), 1.0);
+        let c = rgb(((a[0] * 255.0) as u32) << 16 | ((a[1] * 255.0) as u32) << 8 | (a[2] * 255.0) as u32);
+        let sw = cr.w / steps as f32;
+        p.rect(cr.x + k as f32 * sw, cr.y, sw + 0.5, cr.h, 0.0, c);
+    }
+    p.outlined(cr.x, cr.y, cr.w, cr.h, 10.0, 0, 1.0, EDGE);
+    let x = cr.x + h.hue * cr.w;
+    p.outlined(x - 6.0, cr.y + 3.0, 12.0, cr.h - 6.0, 6.0, 0, 2.0, if c_on { TEXT } else { DIM });
+    p.text(cr.x + 10.0, cr.y + cr.h * 0.5 + 5.0, Style { colour: INK, ..LABEL }, "COLOUR");
+    hit(s, cr, Target::Light(Lx::Colour));
+    let mut x = r.x + cw + 6.0;
+    fader(p, s, Rect::new(x, r.y, w, TOUCH), "INTENSITY", dim, d_on, Lx::Fader(1));
+    x += w + 6.0;
+    fader(p, s, Rect::new(x, r.y, w, TOUCH), "STROBE", strobe, s_on, Lx::Fader(2));
+    x += w + 6.0;
+    let speed = s.lights.speed;
+    fader(p, s, Rect::new(x, r.y, w, TOUCH), "MOVEMENT", speed, s.lights.motion.is_some(), Lx::Fader(3));
+    x += w + 6.0;
+    fader(p, s, Rect::new(x, r.y, w, TOUCH), "SMOKE", fog, fog > 0.0, Lx::Fader(4));
+}
+
+/// The settings: frame rate, the strobe limit and flicker guard, starting with the music, master, and how late
+/// each output shows a look.
+fn settings(p: &mut Painter, s: &mut State, r: Rect) {
+    let (left, right) = (r.x + 14.0, r.x + r.w - 14.0);
+    let mut y = r.y + 14.0;
+    let wide = r.w > 720.0;
+    let col = if wide { (right - left - 20.0) * 0.5 } else { right - left };
+    p.text(left, y + 14.0, TITLE, "Settings");
+    y += 30.0;
+    let set = s.lights.set;
+    p.text(left, y + 12.0, LABEL, "FRAME RATE (FRAMES A SECOND)");
+    y += 20.0;
+    let rates: Vec<String> = crate::lights::Setup::RATES.iter().map(|r| r.to_string()).collect();
+    let items: Vec<(&str, bool, u32, Lx)> = rates
+        .iter()
+        .enumerate()
+        .map(|(n, name)| (name.as_str(), set.fps == crate::lights::Setup::RATES[n], ACCENT, Lx::Rate(n as u8)))
+        .collect();
+    let (_, last) = chips(p, s, left, y, left + col, &items);
+    y = last + TOUCH + 12.0;
+    p.text(left, y + 12.0, LABEL, "SAFETY");
+    y += 20.0;
+    let cap = format!("STROBE LIMIT {:.0}%", set.strobe_cap * 100.0);
+    let items = [
+        ("-", false, ACCENT, Lx::Cap(-1)),
+        (cap.as_str(), false, ACCENT, Lx::Cap(0)),
+        ("+", false, ACCENT, Lx::Cap(1)),
+    ];
+    let (_, last) = chips(p, s, left, y, left + col, &items);
+    y = last + TOUCH + 6.0;
+    let items = [
+        ("FLICKER GUARD", set.guard, AMBER, Lx::Guard),
+        ("START WITH THE MUSIC", set.auto_start, ACCENT, Lx::AutoStart),
+    ];
+    let (_, last) = chips(p, s, left, y, left + col, &items);
+    y = last + TOUCH + 6.0;
+    p.text_in(left, y + 12.0, col, SOFT, "The guard keeps strobes under 3 flashes a second");
+    y += 30.0;
+    // Master lives in the bar above too; here when the page has the room.
+    if y + 2.0 * TOUCH < r.y + r.h {
+        let master = s.lights.master;
+        fader(p, s, Rect::new(left, y, col.min(360.0), TOUCH), "MASTER", master, true, Lx::Fader(0));
+    }
+    // How late each output shows a look, beside the rest on a wide page, else under it.
+    let (lx, mut ly) = if wide { (left + col + 20.0, r.y + 44.0) } else { (left, y + TOUCH + 16.0) };
+    p.text(lx, ly + 12.0, LABEL, "LATENCY PER OUTPUT");
+    ly += 22.0;
+    let frame_ms = 1000 / u32::from(set.fps.max(1));
+    let mut rows: Vec<(String, String)> =
+        s.lights.outs.iter().map(|o| (o.name(), format!("{frame_ms} ms a frame"))).collect();
+    for (i, b) in s.lights.brands.iter().enumerate() {
+        let name = s.lights.rig.lights[i].out.name().to_string();
+        let (late, gap) = (b.latency().as_millis(), b.min_gap().as_millis());
+        rows.push((name, format!("{late} ms late, a look every {gap} ms")));
+    }
+    if rows.is_empty() {
+        rows.push(("None yet".into(), "connect on INTERFACES".into()));
+    }
+    for (name, words) in rows {
+        if ly + 30.0 > r.y + r.h {
+            break;
+        }
+        p.rect(lx, ly, col, 30.0, 6.0, rgb(0x15171c));
+        p.text_in(lx + 10.0, ly + 20.0, col * 0.4, BODY, &name);
+        let ww = p.text_width(SOFT, &words).min(col * 0.56);
+        p.text_in(lx + col - ww - 10.0, ly + 20.0, col * 0.56, SOFT, &words);
+        ly += 34.0;
+    }
+}
+
+/// A small drawn sign for a way out: a network of nodes, radio waves, a plug, a bulb.
+fn sign(p: &mut Painter, cx: f32, cy: f32, k: f32, what: u8, c: u32) {
+    match what {
+        0 => {
+            for (dx, dy) in [(-1.0, 0.6), (1.0, 0.6), (0.0, -0.7)] {
+                p.line((cx, cy), (cx + dx * k, cy + dy * k), 2.0, fade(c, 0xa0));
+                p.disc(cx + dx * k, cy + dy * k, k * 0.28, c, fade(c, 0x60));
+            }
+            p.disc(cx, cy, k * 0.34, c, fade(c, 0x60));
+        }
+        1 => {
+            for n in 1..4 {
+                p.arc(cx - k * 0.6, cy, k * 0.45 * n as f32, 2.0, -0.7, 1.4, fade(c, 0xff - n * 0x40));
+            }
+            p.disc(cx - k * 0.6, cy, k * 0.18, c, c);
+        }
+        2 => {
+            p.outlined(cx - k * 0.5, cy - k * 0.35, k, k * 0.7, k * 0.15, 0, 2.0, c);
+            p.rect(cx - k * 0.3, cy - k * 0.75, k * 0.15, k * 0.4, 0.0, c);
+            p.rect(cx + k * 0.15, cy - k * 0.75, k * 0.15, k * 0.4, 0.0, c);
+            p.rect(cx - k * 0.08, cy + k * 0.35, k * 0.16, k * 0.5, 0.0, c);
+        }
+        _ => {
+            p.glow(cx - k, cy - k * 1.1, k * 2.0, k * 2.0, k, k * 0.6, fade(c, 0x50));
+            p.disc(cx, cy - k * 0.2, k * 0.6, c, fade(c, 0x80));
+            p.rect(cx - k * 0.3, cy + k * 0.45, k * 0.6, k * 0.35, k * 0.1, fade(c, 0xb0));
+        }
+    }
+}
+
+/// The first step of connecting: each way out as a card that lights when on, the search for nodes and USB
+/// widgets, and what each universe carries.
 fn outputs(p: &mut Painter, s: &mut State, r: Rect) {
     let (left, right) = (r.x + 12.0, r.x + r.w - 12.0);
-    let mut y = r.y + 12.0;
-    p.text(left, y + 8.0, LABEL, "SEND THE PATCH TO");
-    y += 16.0;
+    let mut y = r.y + 10.0;
+    p.text(left, y + 16.0, TITLE, "Connect lights");
+    let find = if s.lights.searching { "SEARCHING" } else { "FIND NODES AND USB" };
+    let fw = chip_width(p, find);
+    chip(p, s, Rect::new(right - fw, y, fw, TOUCH), find, s.lights.searching, ACCENT, Lx::Nodes);
+    p.text_in(left, y + 38.0, right - left - fw - 12.0, SOFT, "Tap a way out to send the show there");
+    y += TOUCH + 10.0;
     let offered = s.lights.offered();
-    let names: Vec<String> = offered.iter().map(crate::lights::Out::name).collect();
-    let mut items: Vec<(&str, bool, u32, Lx)> = names
+    let mut cards: Vec<(String, String, u8, bool, Lx)> = offered
         .iter()
-        .zip(&offered)
         .enumerate()
-        .map(|(n, (name, o))| (name.as_str(), s.lights.outs.contains(o), ACCENT, Lx::Out(n as u8)))
+        .map(|(n, o)| {
+            let (what, words) = match o {
+                crate::lights::Out::Broadcast => (0, "Every Art-Net node on this network".to_string()),
+                crate::lights::Out::Node(ip, _) => (0, format!("Art-Net node at {ip}")),
+                crate::lights::Out::Sacn => (1, "Streaming ACN, a multicast group a universe".to_string()),
+                crate::lights::Out::Usb(_) => (2, "USB DMX widget: universe in order of plugging".to_string()),
+            };
+            (o.name(), words, what, s.lights.outs.contains(o), Lx::Out(n as u8))
+        })
         .collect();
-    items.push(("LAMPS", s.lights.lamps_on, ACCENT, Lx::LampsOn));
-    let (_, last) = chips(p, s, left, y, right, &items);
-    y = last + TOUCH + 6.0;
-    let find = if s.lights.searching { "FINDING" } else { "FIND NODES AND USB" };
-    chips(p, s, left, y, right, &[(find, s.lights.searching, ACCENT, Lx::Nodes)]);
-    y += TOUCH + 22.0;
-    let lines = [
-        "Art-Net to all reaches every node on this network; a node found gets its own stream",
-        "sACN goes to each universe's multicast group",
-        "The first USB widget carries universe 1, the next universe 2",
-        "Lamps follow the same show on the LAMPS page",
-    ];
-    for line in lines {
-        p.text_in(left, y, right - left, SOFT, line);
-        y += 18.0;
+    let lamps = s.lights.brands.len();
+    cards.push((
+        "Lamps".into(),
+        format!("{lamps} added: Hue, Nanoleaf, LIFX, Mi and more"),
+        3,
+        s.lights.lamps_on,
+        Lx::LampsOn,
+    ));
+    let cols = ((right - left + 10.0) / 230.0).floor().clamp(2.0, 4.0) as usize;
+    let cw = (right - left - (cols - 1) as f32 * 10.0) / cols as f32;
+    let ch = if r.h > 600.0 { 120.0 } else { 74.0 };
+    for (n, (name, words, what, on, t)) in cards.iter().enumerate() {
+        let b = Rect::new(left + (n % cols) as f32 * (cw + 10.0), y + (n / cols) as f32 * (ch + 10.0), cw, ch);
+        if b.y + b.h > r.y + r.h - 4.0 {
+            break;
+        }
+        let bad = s.lights.failing.iter().any(|e| e.contains(name.as_str()));
+        let c = if bad {
+            RED
+        } else if *on {
+            GREEN
+        } else {
+            theme::FAINT
+        };
+        if *on {
+            p.glow(b.x, b.y + 4.0, b.w, b.h, 12.0, 14.0, fade(ACCENT, 0x40));
+        }
+        let top = if *on {
+            fade(ACCENT, 0x48)
+        } else if press(s, *t) {
+            theme::PRESSED
+        } else {
+            rgb(0x262a33)
+        };
+        p.gradient(
+            b.x,
+            b.y,
+            b.w,
+            b.h,
+            12.0,
+            top,
+            rgb(0x17191f),
+            if *on { 1.5 } else { 1.0 },
+            if *on { ACCENT } else { EDGE },
+        );
+        let k = (ch * 0.2).min(18.0);
+        sign(p, b.x + 14.0 + k, b.y + ch * 0.5, k, *what, if *on { ACCENT } else { DIM });
+        let tx = b.x + 24.0 + k * 2.0;
+        p.text_in(
+            tx,
+            b.y + ch * 0.5 - 2.0,
+            b.w - (tx - b.x) - 26.0,
+            Style { colour: TEXT, ..LABEL },
+            &name.to_uppercase(),
+        );
+        p.text_in(tx, b.y + ch * 0.5 + 16.0, b.w - (tx - b.x) - 10.0, SOFT, words);
+        dot(p, b.x + b.w - 14.0, b.y + 14.0, c);
+        hit(s, b, Target::Light(*t));
     }
-    y += 8.0;
+    y += cards.len().div_ceil(cols) as f32 * (ch + 10.0) + 6.0;
     let frames = s.lights.dmx();
-    for (u, frame) in frames.iter().take(((r.y + r.h - y - 30.0) / 18.0).max(0.0) as usize) {
+    for (u, frame) in frames.iter().take(((r.y + r.h - y - 24.0) / 20.0).max(0.0) as usize) {
         let n = s.lights.patch.fixtures.iter().filter(|f| f.universe == *u).count();
         let lit = frame.iter().filter(|&&v| v > 0).count();
         let words = format!("Universe {}: {n} fixture{}, {lit} channels lit", u + 1, if n == 1 { "" } else { "s" });
-        p.text_in(left, y, right - left, BODY, &words);
-        y += 18.0;
+        p.text_in(left, y + 14.0, right - left, BODY, &words);
+        y += 20.0;
     }
-    note(p, s, left, y + 12.0, right - left);
+    note(p, s, left, y + 14.0, right - left);
 }
 
 /// Everyday lamps: those heard on the network with how each pairs, those added, the torch and the screen.
@@ -547,6 +1104,7 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         (search, s.lights.hearing, ACCENT, Lx::Lamps),
         ("TORCH", s.lights.brands.contains(&Brand::Torch), ACCENT, Lx::Torch),
         ("SCREEN", s.lights.brands.contains(&Brand::Screen), ACCENT, Lx::Screen),
+        ("MI BULB", s.lights.pairing.contains(&Brand::Miio), ACCENT, Lx::Mi),
         ("SMARTTHINGS", false, ACCENT, Lx::Cloud),
         ("FOLLOW THE SHOW", s.lights.lamps_on, ACCENT, Lx::LampsOn),
     ];
@@ -602,8 +1160,17 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         p.rect(row.x, row.y, row.w, row.h, 8.0, theme::PANEL);
         let name = s.lights.rig.lights[i].out.name().to_string();
         let words = format!("{name}  ({})", brand_name(s.lights.brands[i]));
-        let rw = chip_width(p, "REMOVE");
-        p.text_in(row.x + 12.0, row.y + row.h * 0.5 + 4.0, row.w - rw - 24.0, BODY, &words);
+        let (rw, tw) = (chip_width(p, "REMOVE"), chip_width(p, "TEST"));
+        p.text_in(row.x + 12.0, row.y + row.h * 0.5 + 4.0, row.w - rw - tw - 30.0, BODY, &words);
+        chip(
+            p,
+            s,
+            Rect::new(row.x + row.w - rw - tw - 6.0, row.y, tw, TOUCH),
+            "TEST",
+            false,
+            AMBER,
+            Lx::TestLamp(i as u16),
+        );
         chip(p, s, Rect::new(row.x + row.w - rw, row.y, rw, TOUCH), "REMOVE", false, RED, Lx::Unlamp(i as u16));
         y += row_h;
     }
@@ -845,6 +1412,7 @@ impl State {
                 None => l.add_screen(),
             },
             Lx::Cloud => l.start_cloud(Brand::SmartThings),
+            Lx::Mi => l.start_cloud(Brand::Miio),
             Lx::Heard(i) => {
                 if let Some(f) = l.heard.get(usize::from(i)).cloned()
                     && !l.pairing.contains(&f.brand)
@@ -853,6 +1421,41 @@ impl State {
                 }
             }
             Lx::Unlamp(i) => l.remove_lamp(usize::from(i)),
+            Lx::Perform(on) => {
+                (l.perform, l.console) = (on, false);
+                if usize::from(l.page) >= PAGES.len() {
+                    l.page = 0;
+                }
+            }
+            Lx::Console => (l.console, l.page) = (true, pro::PROGRAM),
+            Lx::Next(true) if usize::from(l.page) + 1 >= PAGES.len() => l.perform = true,
+            Lx::Next(true) => l.page += 1,
+            Lx::Next(false) => l.page = l.page.saturating_sub(1),
+            Lx::Test(i) => l.test_flash(false, usize::from(i)),
+            Lx::TestLamp(i) => l.test_flash(true, usize::from(i)),
+            Lx::Rate(n) => l.set.fps = crate::lights::Setup::RATES[usize::from(n) % 4],
+            Lx::Cap(d) => l.set.strobe_cap = (l.set.strobe_cap + f32::from(d) * 0.1).clamp(0.1, 1.0),
+            Lx::Guard => l.set.guard = !l.set.guard,
+            Lx::AutoStart => l.set.auto_start = !l.set.auto_start,
+            Lx::Bank(n) => l.bank = n,
+            Lx::Hue(n) => {
+                let (h, sat) = COLOURS[usize::from(n) % COLOURS.len()];
+                (l.hands.hue, l.hands.sat, l.hands.held[1]) = (h, sat, true);
+                if l.mode == Mode::Auto {
+                    l.mode = Mode::Hybrid;
+                }
+            }
+            Lx::Motion(n) => {
+                let m = crate::lights::Motion::ALL[usize::from(n) % 4];
+                l.motion = if l.motion == Some(m) { None } else { Some(m) };
+            }
+            Lx::Strobe(n) => {
+                let v = STROBES[usize::from(n) % STROBES.len()].1;
+                (l.hands.strobe, l.hands.held[3]) = (v, v > 0.0);
+                if l.mode == Mode::Auto && v > 0.0 {
+                    l.mode = Mode::Hybrid;
+                }
+            }
             _ => self.light_at(t, x, y, (0.0, 0.0)),
         }
         if self.lights.typing.is_some() && self.lights.typing != was {
@@ -869,11 +1472,12 @@ impl State {
         let (u, v) = (((x - r.x) / r.w).clamp(0.0, 1.0), ((y - r.y) / r.h).clamp(0.0, 1.0));
         let l = &mut self.lights;
         match t {
-            Lx::Fader(0) => l.master = 1.0 - v,
-            Lx::Fader(1) => (l.hands.dim, l.hands.held[0]) = (1.0 - v, true),
-            Lx::Fader(_) => (l.hands.strobe, l.hands.held[3]) = (1.0 - v, true),
-            Lx::Colour => (l.hands.hue, l.hands.sat, l.hands.held[1]) = (u, 1.0 - v, true),
-            Lx::Pad => (l.hands.pan, l.hands.tilt, l.hands.held[2]) = (u * 2.0 - 1.0, 1.0 - v * 2.0, true),
+            Lx::Fader(0) => l.master = u,
+            Lx::Fader(1) => (l.hands.dim, l.hands.held[0]) = (u, true),
+            Lx::Fader(2) => (l.hands.strobe, l.hands.held[3]) = (u, true),
+            Lx::Fader(3) => l.speed = u,
+            Lx::Fader(_) => l.fog = u,
+            Lx::Colour => (l.hands.hue, l.hands.held[1]) = (u, true),
             Lx::Cell(universe) => {
                 let cols = 32.0;
                 let c =
@@ -935,8 +1539,13 @@ mod tests {
     #[test]
     fn every_page_fits_every_shape_with_targets_a_finger_can_hit() {
         for (w, h) in SHAPES {
-            for page in 0..13u8 {
-                let (s, _) = shown(w, h, page);
+            for page in 0..PAGES.len() as u8 + 13 {
+                let setup = page < PAGES.len() as u8;
+                let (mut s, mut p) = shown(w, h, if setup { page } else { page - PAGES.len() as u8 });
+                if !setup {
+                    s.lights.console = true;
+                    repaint(&mut s, &mut p, w, h);
+                }
                 fits(&s, w, h, &format!("page {page}"));
                 assert!(s.rect_of(Target::Light(Lx::Blackout)).is_some(), "{w}x{h}: blackout is always there");
             }
@@ -956,7 +1565,7 @@ mod tests {
             repaint(&mut s, &mut p, w, h);
             fits(&s, w, h, "renaming");
             s.lights.typed_end(false);
-            s.lights.page = pro::LAMPS;
+            s.lights.page = 1;
             s.lights.start_cloud(Brand::SmartThings);
             repaint(&mut s, &mut p, w, h);
             fits(&s, w, h, "token");
@@ -981,17 +1590,18 @@ mod tests {
     }
 
     #[test]
-    fn the_hands_reach_the_rig_through_the_live_controls() {
-        let (mut s, _) = shown(1280.0, 800.0, pro::AUTO);
+    fn the_hands_reach_the_rig_through_the_show_view() {
+        let (mut s, mut p) = shown(1280.0, 800.0, 0);
+        s.light_press(Lx::Perform(true), 0.0, 0.0);
+        repaint(&mut s, &mut p, 1280.0, 800.0);
         s.light_press(Lx::Mode(1), 0.0, 0.0);
-        let r = s.rect_of(Target::Light(Lx::Colour)).unwrap();
-        s.light_press(Lx::Colour, r.x + r.w / 3.0, r.y);
+        s.light_press(Lx::Bank(1), 0.0, 0.0);
+        s.light_press(Lx::Hue(3), 0.0, 0.0);
         let f = s.rect_of(Target::Light(Lx::Fader(1))).unwrap();
-        s.light_press(Lx::Fader(1), f.x, f.y);
+        s.light_press(Lx::Fader(1), f.x + f.w, f.y);
         s.light_tick();
-        assert!((s.lights.hands.hue - 1.0 / 3.0).abs() < 1e-4);
         let [red, green, _] = s.lights.looks[0].color;
-        assert!(green > 0.99 && red < 0.01, "green, as picked");
+        assert!(green > 0.99 && red < 0.05, "green, as picked");
         assert!((s.lights.looks[0].dimmer - 1.0).abs() < 1e-3);
         s.light_press(Lx::Blackout, 0.0, 0.0);
         s.light_tick();
@@ -999,8 +1609,54 @@ mod tests {
     }
 
     #[test]
+    fn the_show_view_fits_every_shape_in_each_pad_bank() {
+        for (w, h) in SHAPES {
+            let (mut s, mut p) = shown(w, h, 0);
+            s.lights.perform = true;
+            for bank in 0..3 {
+                s.lights.bank = bank;
+                repaint(&mut s, &mut p, w, h);
+                fits(&s, w, h, &format!("bank {bank}"));
+                for t in [Lx::Only(1), Lx::Fader(4), Lx::Colour, Lx::Perform(false)] {
+                    assert!(s.rect_of(Target::Light(t)).is_some(), "{w}x{h} bank {bank}: {t:?} shown");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_wizard_walks_to_the_show_and_a_test_flash_lights_one_fixture_white() {
+        let (mut s, _) = shown(1280.0, 800.0, 0);
+        for _ in 0..PAGES.len() {
+            s.light_press(Lx::Next(true), 0.0, 0.0);
+        }
+        assert!(s.lights.perform);
+        s.light_press(Lx::Blackout, 0.0, 0.0);
+        s.light_press(Lx::Test(2), 0.0, 0.0);
+        s.light_tick();
+        assert_eq!(s.lights.looks[1].dimmer, 0.0);
+        assert_eq!(s.lights.looks[2].dimmer, 0.0, "blackout wins over a test");
+        s.light_press(Lx::Blackout, 0.0, 0.0);
+        s.light_tick();
+        assert_eq!(s.lights.looks[2].color, [1.0; 3]);
+    }
+
+    #[test]
+    fn the_guard_caps_the_strobe_and_auto_start_waits_for_music() {
+        let (mut s, _) = shown(1280.0, 800.0, 5);
+        s.light_press(Lx::Guard, 0.0, 0.0);
+        s.light_press(Lx::Mode(1), 0.0, 0.0);
+        s.light_press(Lx::Strobe(3), 0.0, 0.0);
+        s.light_tick();
+        assert!(s.lights.looks[0].strobe <= 0.3 + 1e-6);
+        s.light_press(Lx::AutoStart, 0.0, 0.0);
+        s.light_tick();
+        assert_eq!(s.lights.looks[0].dimmer, 0.0, "dark while no music plays");
+    }
+
+    #[test]
     fn a_tap_on_the_patch_grid_moves_the_picked_fixture_there() {
-        let (mut s, _) = shown(1280.0, 800.0, 1);
+        let (mut s, _) = shown(1280.0, 800.0, 3);
         s.light_press(Lx::Fixture(0), 0.0, 0.0);
         let r = s.rect_of(Target::Light(Lx::Cell(0))).unwrap();
         s.light_press(Lx::Cell(0), r.x + r.w * 0.99, r.y + r.h * 0.99);
@@ -1010,7 +1666,7 @@ mod tests {
 
     #[test]
     fn an_output_is_picked_on_the_output_page() {
-        let (mut s, _) = shown(1280.0, 800.0, pro::OUTPUT);
+        let (mut s, _) = shown(1280.0, 800.0, 0);
         assert!(s.rect_of(Target::Light(Lx::Out(1))).is_some());
         s.light_press(Lx::Out(1), 0.0, 0.0);
         assert_eq!(s.lights.outs, vec![crate::lights::Out::Sacn]);
@@ -1020,7 +1676,7 @@ mod tests {
 
     #[test]
     fn the_stage_turns_under_a_drag_and_moves_a_fixture_from_above() {
-        let (mut s, _) = shown(1280.0, 800.0, pro::STAGE);
+        let (mut s, _) = shown(1280.0, 800.0, 4);
         let r = s.rect_of(Target::Light(Lx::Stage)).unwrap();
         let was = s.lights.orbit;
         s.light_at(Lx::Stage, r.x + 10.0, r.y + 10.0, (30.0, 0.0));
