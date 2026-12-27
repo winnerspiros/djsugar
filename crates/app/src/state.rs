@@ -4281,10 +4281,7 @@ impl State {
                         let own = genre.get(key.as_str()).copied();
                         tags.chain(greek).chain(own).find_map(crate::flow::sequence::family)
                     },
-                    sound: crate::flow::perceive::profile(self, &key)
-                        .and_then(|p| p.embedding.as_ref())
-                        .filter(|e| e.model == crate::flow::perceive::Model::Sugar)
-                        .map(|e| e.values.clone()),
+                    sound: None,
                     key,
                 }
             })
@@ -4308,6 +4305,10 @@ impl State {
             let playing = self.listen_live().and_then(|d| self.listen_index(d));
             self.flow_reseed(playing? as usize);
         }
+        // Embeddings come in as songs are heard, after the pool was made.
+        let mut seq = std::mem::take(&mut self.flow_seq);
+        crate::flow::sequence::hear(&mut seq, |k| crate::flow::perceive::profile(self, k)?.embedding.clone());
+        self.flow_seq = seq;
         let mut skip: Vec<String> = self.plays.recent().into_iter().take(30).map(str::to_string).collect();
         // Nor what the decks hold: the song playing was picked again for its own deck.
         skip.extend(self.decks.iter().filter_map(|d| d.loaded.as_ref()).map(|l| entry_key(&l.entry)));
@@ -14824,8 +14825,10 @@ impl State {
         let energy = feat.map_or(0.5, |f| f.energy_mean);
         crate::flow::arc::began(&key, energy, bpm, 0.0, 0.0);
         let arc = crate::flow::arc::ahead(station::DEPTH, crate::flow::audience::sensed());
+        // Only the offered songs heard by the playing song's model are compared with it.
+        let model = prof.and_then(|p| p.embedding.as_ref()).map(|e| e.model);
         let sound_of = |p: &crate::flow::perceive::Profile| {
-            p.embedding.as_ref().filter(|e| e.model == crate::flow::perceive::Model::Sugar).map(|e| e.values.clone())
+            p.embedding.as_ref().filter(|e| Some(e.model) == model).map(|e| e.values.clone())
         };
         let sound = prof.and_then(sound_of);
         // The offered songs Flow has heard: their profile is kept by a file named by their ID.

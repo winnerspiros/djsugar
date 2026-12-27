@@ -63,7 +63,7 @@ pub struct Song {
     pub cut: bool,
     /// Its genre family ([`family`]) from its tags, the Greek table or the owner's genre, and its embedding.
     pub family: Option<&'static str>,
-    pub sound: Option<Box<[f32]>>,
+    pub sound: Option<super::perceive::Embedding>,
 }
 
 impl Song {
@@ -133,12 +133,39 @@ fn tempo_fit(a: &Song, b: &Song) -> f32 {
     (((10.0 - (a.bpm / b.bpm - 1.0).abs() * 100.0) / 8.0).clamp(0.0, 1.0)).min(m)
 }
 
-/// How near `b` sounds to `a`, -1 to 1 by the share of random pairs it beats; 0 where either is not heard.
-fn sound(a: &Song, b: &Song) -> f32 {
-    match (a.sound.as_deref(), b.sound.as_deref()) {
-        (Some(x), Some(y)) if x.len() == y.len() && !x.is_empty() => 2.0 * super::embed::fit(x, y) - 1.0,
-        _ => 0.0,
+/// How near `b` sounds to `a`, -1 to 1 by the share of random pairs of its model it beats; 0 where either is
+/// not heard, they were heard by different models, or that model's random pairs are not known.
+fn sound(st: &State, a: &Song, b: &Song) -> f32 {
+    let (Some(x), Some(y)) = (a.sound.as_ref(), b.sound.as_ref()) else { return 0.0 };
+    if x.model != y.model || x.values.len() != y.values.len() || x.values.is_empty() {
+        return 0.0;
     }
+    let fit = if x.model == super::perceive::Model::Sugar {
+        super::embed::fit(&x.values, &y.values)
+    } else {
+        let Some((_, q)) = st.calib.iter().find(|c| c.0 == x.model) else { return 0.0 };
+        super::embed::fit_on(q, &x.values, &y.values)
+    };
+    2.0 * fit - 1.0
+}
+
+/// Sets each pool song's embedding by `of` (they come in as songs are heard) and each other model's random
+/// pairs from the pool.
+pub fn hear(st: &mut State, of: impl Fn(&str) -> Option<super::perceive::Embedding>) {
+    st.pool.iter_mut().for_each(|s| s.sound = of(&s.key));
+    let mut models: Vec<super::perceive::Model> =
+        st.pool.iter().filter_map(|s| s.sound.as_ref()).map(|e| e.model).collect();
+    models.sort_by_key(|m| m.name());
+    models.dedup();
+    st.calib = models
+        .into_iter()
+        .filter(|&m| m != super::perceive::Model::Sugar)
+        .filter_map(|m| {
+            let v: Vec<&[f32]> =
+                st.pool.iter().filter_map(|s| s.sound.as_ref()).filter(|e| e.model == m).map(|e| &*e.values).collect();
+            Some((m, super::embed::calibrate(&v)?))
+        })
+        .collect();
 }
 
 /// A song chosen: its key, its score, and whether it is only a hint to fetch ahead rather than the next song.
@@ -169,6 +196,8 @@ pub struct State {
     pub room: [f32; audience::Z],
     /// Which artists the radios offer together, set before each choice.
     pub scenes: super::station::Scenes,
+    /// The random pairs' cosines of each model but DJ Sugar's (whose are fixed), from the pool; see [`hear`].
+    calib: Vec<(super::perceive::Model, Vec<f32>)>,
 }
 
 impl Default for State {
@@ -186,6 +215,7 @@ impl Default for State {
             chosen: Vec::new(),
             room: [0.0; audience::Z],
             scenes: Default::default(),
+            calib: Vec::new(),
         }
     }
 }
@@ -289,7 +319,7 @@ fn pair(st: &State, a: &Song, b: &Song, depth: usize, gap: Option<usize>, streak
         // Unknown to the owner and the charts: what the learnt weight of trying new songs applies to.
         f32::from(u8::from(c[audience::OWNER] == 0.0 && c[audience::KNOWN] < 0.2)) * (0.5 + 0.5 * r[3].max(0.0)),
         style(st, a, b),
-        sound(a, b),
+        sound(st, a, b),
     ]
 }
 
@@ -428,6 +458,27 @@ pub fn next_songs(st: &mut State, n: usize, skip: &[String]) -> Vec<Pick> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn songs_heard_by_another_model_still_sound_near_or_far() {
+        use super::super::perceive::{Embedding, Model};
+        let e = |m, k: usize| {
+            let mut v = vec![0.0f32; 8];
+            v[k % 8] = 1.0;
+            v[(k + 1) % 8] = 0.3;
+            Embedding { model: m, values: v.into() }
+        };
+        let mut st =
+            State { pool: (0..12).map(|i| song(&format!("s{i}"), "A", 120.0, 0.5)).collect(), ..State::default() };
+        hear(&mut st, |k| {
+            let i: usize = k[1..].parse().ok()?;
+            Some(e(if i == 11 { Model::EffNetDiscogs } else { Model::Clap }, i / 2))
+        });
+        let (a, near, far, other) = (&st.pool[0], &st.pool[1], &st.pool[8], &st.pool[11]);
+        assert!(sound(&st, a, near) > sound(&st, a, far), "same-model songs are told apart");
+        assert!(sound(&st, a, near) > 0.0);
+        assert_eq!(sound(&st, a, other), 0.0, "another model's embedding is not compared");
+    }
 
     fn song(key: &str, artist: &str, bpm: f32, energy: f32) -> Song {
         Song { key: key.into(), artist: artist.into(), bpm, energy, bright: 0.5, ..Default::default() }

@@ -172,14 +172,43 @@ pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
 
 /// How well `b` fits after `a`, 0 to 1: the share of random song pairs whose cosine it beats.
 pub fn fit(a: &[f32], b: &[f32]) -> f32 {
+    fit_on(&RANDOM_COS, a, b)
+}
+
+/// [`fit`] by `q`, the random pairs' cosines at even shares from -1 to 1 (see [`calibrate`]).
+pub fn fit_on(q: &[f32], a: &[f32], b: &[f32]) -> f32 {
     let c = similarity(a, b);
-    let i = RANDOM_COS.iter().position(|&q| q >= c).unwrap_or(RANDOM_COS.len() - 1);
+    let i = q.iter().position(|&q| q >= c).unwrap_or(q.len() - 1);
     if i == 0 {
         return 0.0;
     }
-    let (lo, hi) = (RANDOM_COS[i - 1], RANDOM_COS[i]);
+    let (lo, hi) = (q[i - 1], q[i]);
     let t = if hi > lo { ((c - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 1.0 };
-    ((i - 1) as f32 + t) / (RANDOM_COS.len() - 1) as f32
+    ((i - 1) as f32 + t) / (q.len() - 1) as f32
+}
+
+/// The cosines of pairs of `songs` (some thousands at most) at the shares [`fit`]'s table has, -1 and 1 at the
+/// ends; None for fewer than eight songs.
+pub fn calibrate(songs: &[&[f32]]) -> Option<Vec<f32>> {
+    let n = songs.len();
+    if n < 8 {
+        return None;
+    }
+    let step = (n * (n - 1) / 2 / 4000).max(1);
+    let mut cos: Vec<f32> = (0..n)
+        .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
+        .step_by(step)
+        .filter(|&(i, j)| songs[i].len() == songs[j].len())
+        .map(|(i, j)| similarity(songs[i], songs[j]))
+        .collect();
+    if cos.len() < 8 {
+        return None;
+    }
+    cos.sort_by(f32::total_cmp);
+    let last = RANDOM_COS.len() - 1;
+    let mut q: Vec<f32> = (0..=last).map(|k| cos[(k * (cos.len() - 1)) / last]).collect();
+    (q[0], q[last]) = (-1.0, 1.0);
+    Some(q)
 }
 
 #[cfg(test)]
