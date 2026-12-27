@@ -128,6 +128,11 @@ per-band gain per 0.25 s, ramp fit inside the decoded overlap. Results (eval in 
 - fades (both ends within 1 beat): fade-in 26%, fade-out 14%. The outer ends are right (fade-in start
   median 0.9 beat, fade-out end 2.9), the inner ends drift 5-9 beats: the decoded gain lags the label
   ramp (fade-out still at 0.83 of plateau at the labelled end). Gain curve MAE 0.27 (0..1).
+  By effect: fades within 1 beat 52% with no effect (60% within 2), 27% with bass boost, 0-1% with
+  compressor or distortion: UnmixDB applies those per track after the fader, so the audible ramp really
+  is reshaped (leaves 0 fast, reaches the plateau ~10 beats late) and the labels are the pre-effect fader.
+  A threshold-crossing fit was tried and was worse; real mixers put no compressor per channel, so the
+  no-effect number (52%) is the one that applies to real sets.
 - time-scale mode 64% (resample is mostly read as stretch); effect class 74% held out by set
   (bass P/R 0.93/0.91, distortion 0.98/0.83, compressor 0.55/0.68, none 0.58/0.55).
 - UnmixDB has no filters, echo, stems, scratches or samples: those lanes stay measured only on renders.
