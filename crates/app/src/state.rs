@@ -4990,9 +4990,11 @@ impl State {
         let left = |d: usize| -> Option<f64> {
             let l = self.decks[d].loaded.as_ref()?;
             let rate = f64::from(l.rate.max(1));
-            let done = l.sound.as_ref().and_then(|s| s.stems()).map_or(0.0, |s| {
-                if s.is_complete() { f64::INFINITY } else { s.decoded() as f64 / rate }
-            });
+            let done = l
+                .sound
+                .as_ref()
+                .and_then(|s| s.stems())
+                .map_or(0.0, |s| if s.is_complete() { f64::INFINITY } else { s.decoded() as f64 / rate });
             Some((l.frames as f64 / rate - done).max(0.0))
         };
         let (a, b) = (left(live)?, left(1 - live)?);
