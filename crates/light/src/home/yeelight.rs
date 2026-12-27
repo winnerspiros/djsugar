@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::{Brand, Found, io_err, scaled, wire};
 use super::{Lamp, Look};
 
-const PORT: u16 = 55443;
+pub(crate) const PORT: u16 = 55443;
 
 pub fn discover(wait: Duration) -> Vec<Found> {
     wire::ssdp("wifi_bulb", 1982, wait)

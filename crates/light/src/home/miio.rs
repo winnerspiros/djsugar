@@ -61,7 +61,7 @@ pub struct Miio {
     stamp: u32,
     since: Instant,
     seq: u32,
-    on: Option<bool>,
+    shown: Shown,
 }
 
 impl Miio {
@@ -81,7 +81,7 @@ impl Miio {
         let id = u32::from_be_bytes([b[8], b[9], b[10], b[11]]);
         let stamp = u32::from_be_bytes([b[12], b[13], b[14], b[15]]);
         s.set_nonblocking(true)?;
-        Ok(Miio { name: name.into(), s, token, id, stamp, since: Instant::now(), seq: 0, on: None })
+        Ok(Miio { name: name.into(), s, token, id, stamp, since: Instant::now(), seq: 0, shown: Shown::default() })
     }
 
     fn call(&mut self, method: &str, params: serde_json::Value) -> std::io::Result<()> {
@@ -96,6 +96,53 @@ impl Miio {
     }
 }
 
+/// What a lamp is showing as far as we last told it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shown {
+    on: Option<bool>,
+    rgb: Option<u32>,
+    ct: Option<u32>,
+    bright: Option<u32>,
+}
+
+/// Colours this close to grey are sent as white temperature, which the bulb shows far brighter.
+fn white_of(c: super::Rgb) -> Option<u32> {
+    let (lo, hi) = (c.r.min(c.g).min(c.b), c.r.max(c.g).max(c.b));
+    (hi > 0 && u32::from(hi - lo) * 100 / u32::from(hi) < 12)
+        .then(|| 2700 + 3800 * u32::from(c.b) / (u32::from(c.r) + u32::from(c.b)).max(1))
+}
+
+/// The one command worth sending now: power first, then colour, then brightness. The bulb takes about one a
+/// second, so a look is reached over a few sends and the most needed change always goes first.
+pub(crate) fn next_command(was: &mut Shown, look: Look) -> Option<(&'static str, serde_json::Value)> {
+    let on = !look.is_off();
+    if was.on != Some(on) {
+        was.on = Some(on);
+        return Some(("set_power", serde_json::json!([if on { "on" } else { "off" }, "sudden", 0])));
+    }
+    if !on {
+        return None;
+    }
+    let c = look.color;
+    if let Some(k) = white_of(c) {
+        if was.ct != Some(k) {
+            (was.ct, was.rgb) = (Some(k), None);
+            return Some(("set_ct_abx", serde_json::json!([k, "sudden", 0])));
+        }
+    } else {
+        let rgb = ((u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)).max(1);
+        if was.rgb != Some(rgb) {
+            (was.rgb, was.ct) = (Some(rgb), None);
+            return Some(("set_rgb", serde_json::json!([rgb, "sudden", 0])));
+        }
+    }
+    let b = scaled(look.level, 1, 100);
+    (was.bright != Some(b)).then(|| {
+        was.bright = Some(b);
+        ("set_bright", serde_json::json!([b, "sudden", 0]))
+    })
+}
+
 impl Lamp for Miio {
     fn name(&self) -> &str {
         &self.name
@@ -108,18 +155,19 @@ impl Lamp for Miio {
     }
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
         let look = looks.first().copied().unwrap_or(Look::OFF);
-        let on = !look.is_off();
-        if self.on != Some(on) {
-            self.on = Some(on);
-            self.call("set_power", serde_json::json!([if on { "on" } else { "off" }, "sudden", 0]))?;
+        match next_command(&mut self.shown, look) {
+            Some((m, p)) => self.call(m, p),
+            None => Ok(()),
         }
-        if !on {
-            return Ok(());
-        }
-        let c = look.color;
-        let rgb = ((u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)).max(1);
-        self.call("set_rgb", serde_json::json!([rgb, "sudden", 0]))?;
-        self.call("set_bright", serde_json::json!([scaled(look.level, 1, 100), "sudden", 0]))
+    }
+}
+
+/// A Mi or Yeelight bulb by the fastest way it answers: the LAN protocol in music mode when the owner turned
+/// LAN control on, otherwise miIO with the token.
+pub fn mi_bulb(ip: IpAddr, name: &str, token: &str) -> std::io::Result<Box<dyn Lamp>> {
+    match super::yeelight::Yeelight::new(ip, super::yeelight::PORT, name, true) {
+        Ok(y) => Ok(Box::new(y)),
+        Err(_) => Ok(Box::new(Miio::new(ip, name, token)?)),
     }
 }
 
@@ -137,5 +185,31 @@ mod tests {
         check[16..32].copy_from_slice(&token);
         assert_eq!(wire::md5(&[&check]), p[16..32]);
         assert_eq!(opened(&token, &p).unwrap(), br#"{"id":1}"#);
+    }
+
+    #[test]
+    fn a_saved_packet_is_sealed_byte_for_byte() {
+        // Sealed apart from this code with a reference AES-CBC and MD5.
+        let token = wire::unhex("00112233445566778899aabbccddeeff").unwrap().try_into().unwrap();
+        let body = br#"{"id":1,"method":"set_rgb","params":[16711680,"sudden",0]}"#;
+        let want = "21310060000000000a1b2c3d5f0000012818a2e3cb3b65e542b60212b1c8c05ca5516ec6151955dc2bb2d43e7c84c1\
+                    83828e517a1a204fc1ba398a982dff24651552ba6ed19ec33652501defcfa4f5c4c31c39c53a4a95be5ffbcd833439f5bd";
+        assert_eq!(wire::hex(&sealed(&token, 0x0a1b_2c3d, 0x5f00_0001, body)), want);
+    }
+
+    #[test]
+    fn the_bulb_gets_one_command_a_send_most_needed_first() {
+        let mut was = Shown::default();
+        let red = Look::new(super::super::Rgb::new(255, 0, 0), 1.0);
+        let names: Vec<_> = std::iter::from_fn(|| next_command(&mut was, red)).collect();
+        assert_eq!(names.iter().map(|c| c.0).collect::<Vec<_>>(), ["set_power", "set_rgb", "set_bright"]);
+        assert_eq!(names[1].1[0], 0xFF0000);
+        assert_eq!(names[2].1[0], 100);
+        let white = Look::new(super::super::Rgb::new(255, 250, 240), 1.0);
+        let (m, p) = next_command(&mut was, white).unwrap();
+        assert_eq!((m, p[0].as_u64().unwrap() > 2700), ("set_ct_abx", true));
+        assert!(next_command(&mut was, white).is_none());
+        assert_eq!(next_command(&mut was, Look::OFF).unwrap().1[0], "off");
+        assert_eq!(Brand::Miio.min_gap(), Duration::from_secs(1));
     }
 }

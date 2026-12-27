@@ -8,6 +8,7 @@ pub mod hub;
 pub mod hue;
 pub mod kasa;
 pub mod lifx;
+pub mod micloud;
 pub mod miio;
 pub mod nanoleaf;
 pub mod screen;
@@ -187,9 +188,9 @@ impl Brand {
             Brand::Wled | Brand::HueStream | Brand::Nanoleaf => 20,
             Brand::Torch | Brand::Lifx | Brand::YeelightMusic => 50,
             Brand::Wiz | Brand::Govee | Brand::Kasa | Brand::Elgato => 100,
-            Brand::Hue | Brand::Tuya | Brand::Miio | Brand::HomeAssistant | Brand::Tapo => 150,
-            // 60 commands a minute is what a bulb takes outside music mode.
-            Brand::Yeelight => 1000,
+            Brand::Hue | Brand::Tuya | Brand::HomeAssistant | Brand::Tapo => 150,
+            // 60 commands a minute is what a bulb takes outside music mode, over LAN or miIO alike.
+            Brand::Yeelight | Brand::Miio => 1000,
             Brand::SmartThings => 1500,
         };
         Duration::from_millis(ms)

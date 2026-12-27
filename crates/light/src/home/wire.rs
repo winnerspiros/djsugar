@@ -74,23 +74,30 @@ pub fn header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
 /// One agent for the clouds, Mozilla's roots built in.
 pub fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        let roots: Vec<_> = webpki_root_certs::TLS_SERVER_ROOT_CERTS
-            .iter()
-            .map(|c| ureq::tls::Certificate::from_der(c.as_ref()))
-            .collect();
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
-            .root_certs(ureq::tls::RootCerts::new_with_certs(&roots))
-            .build();
-        ureq::Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(Duration::from_secs(5)))
-            .http_status_as_error(false)
-            .build()
-            .into()
-    })
+    AGENT.get_or_init(|| built(10))
+}
+
+/// An agent that hands back each redirect itself, for logins whose cookies ride on the hops.
+pub fn agent_stepwise() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| built(0))
+}
+
+fn built(redirects: u32) -> ureq::Agent {
+    let roots: Vec<_> =
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().map(|c| ureq::tls::Certificate::from_der(c.as_ref())).collect();
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
+        .root_certs(ureq::tls::RootCerts::new_with_certs(&roots))
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(Duration::from_secs(8)))
+        .http_status_as_error(false)
+        .max_redirects(redirects)
+        .build()
+        .into()
 }
 
 /// A UDP socket that may broadcast, bound to any free port.

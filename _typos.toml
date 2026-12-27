@@ -1,4 +1,6 @@
 [default.extend-words]
+# The Mi Home cloud spells its header this way.
+protocal = "protocal"
 # A script name in the full-set decode (fullset.py).
 fullset = "fullset"
 # song names in the flow-eval scorecards

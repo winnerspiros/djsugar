@@ -15,7 +15,7 @@ const HANDSHAKE: u8 = 22;
 const CHANGE_CIPHER: u8 = 20;
 const APP_DATA: u8 = 23;
 
-fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     use hmac::Mac;
     let mut m = <hmac::Hmac<sha2::Sha256> as hmac::digest::KeyInit>::new_from_slice(key).expect("any key length");
     for p in parts {
