@@ -40,7 +40,7 @@ const MODES: [(&str, Mode); 3] = [("AUTO", Mode::Auto), ("MANUAL", Mode::Manual)
 const COLOURS: [(f32, f32); 8] =
     [(0.0, 1.0), (0.08, 1.0), (0.15, 1.0), (0.33, 1.0), (0.5, 1.0), (0.62, 1.0), (0.8, 1.0), (0.0, 0.0)];
 /// Strobe pads: off, then slow to fast.
-const STROBES: [(&str, f32); 4] = [("OFF", 0.0), ("1/2", 0.25), ("1/4", 0.5), ("1/8", 0.85)];
+const STROBES: [(&str, f32); 4] = [("NO STROBE", 0.0), ("STROBE 1/2", 0.25), ("STROBE 1/4", 0.5), ("STROBE 1/8", 0.85)];
 const TOP: f32 = TOUCH + 8.0;
 
 /// What a press in Lighting touched.
@@ -766,7 +766,7 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect) {
             }
             for (n, &(name, v)) in STROBES.iter().enumerate() {
                 let on = (l.hands.strobe - v).abs() < 1e-3 && (v > 0.0 || !l.hands.held[3]);
-                items.push((format!("STROBE {name}"), on, rgb(0xf4f4ff), Lx::Strobe(n as u8)));
+                items.push((name.into(), on, rgb(0xf4f4ff), Lx::Strobe(n as u8)));
             }
             items.push(("LET GO".into(), false, ACCENT, Lx::Free));
         }
