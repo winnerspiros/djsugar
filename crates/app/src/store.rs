@@ -352,6 +352,15 @@ pub fn load_float(built: &[&str], sounds: &[(String, PathBuf)]) -> Option<Float>
     Some((pads, values))
 }
 
+/// Mi bulbs added, one per line: the name, then its address and token, so they open again on the next start.
+pub fn save_mi_bulbs(bulbs: &[(String, Vec<String>)]) {
+    save_lists("mibulbs.tsv", bulbs);
+}
+
+pub fn load_mi_bulbs() -> Vec<(String, Vec<String>)> {
+    load_lists("mibulbs.tsv")
+}
+
 /// Playlists, one per line: the name, then the tracks, tab separated.
 pub fn save_playlists(lists: &[(String, Vec<String>)]) {
     save_lists("playlists.tsv", lists);

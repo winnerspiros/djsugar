@@ -7,7 +7,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 use crate::lights::{
-    Library, Lights, Mode, Part, Preset, SCENES, STARTERS, Typing, action, asks, brand_name, hint, hue, moves,
+    Library, Lights, MiStep, Mode, Part, Preset, SCENES, STARTERS, Typing, action, asks, brand_name, hint, hue, moves,
 };
 use crate::state::{State, Target};
 use crate::theme;
@@ -93,8 +93,14 @@ pub enum Lx {
     Torch,
     Screen,
     Cloud,
-    /// A Mi bulb by its token or the Mi account, without waiting for it to be heard.
+    /// The Mi bulb flow: opened, a region, a box, its main button, by hand, a listed bulb, closed.
     Mi,
+    MiRegion(u8),
+    MiBox(u8),
+    MiGo,
+    MiManual,
+    MiBulb(u16),
+    MiClose,
     /// A lamp heard, paired; a lamp added, taken out.
     Heard(u16),
     Unlamp(u16),
@@ -166,6 +172,7 @@ pub enum Lx {
 
 pub mod desk;
 mod kit;
+mod mi;
 mod pro;
 
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
@@ -1284,12 +1291,15 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         (search, s.lights.hearing, ACCENT, Lx::Lamps),
         ("TORCH", s.lights.brands.contains(&Brand::Torch), ACCENT, Lx::Torch),
         ("SCREEN", s.lights.brands.contains(&Brand::Screen), ACCENT, Lx::Screen),
-        ("MI BULB", s.lights.pairing.contains(&Brand::Miio), ACCENT, Lx::Mi),
+        ("ADD MI BULB", !matches!(s.lights.mi.step, MiStep::Closed), ACCENT, Lx::Mi),
         ("SMARTTHINGS", false, ACCENT, Lx::Cloud),
         ("FOLLOW THE SHOW", s.lights.lamps_on, ACCENT, Lx::LampsOn),
     ];
     let (_, last) = chips(p, s, left, y, right, &items);
     y = last + TOUCH + 8.0;
+    if !matches!(s.lights.mi.step, MiStep::Closed) {
+        y = mi::panel(p, s, left, right, y);
+    }
     if let Some(Typing::Secret(found, step)) = s.lights.typing.clone() {
         let ask = asks(found.brand).get(step).copied().unwrap_or("");
         let who = if found.name.is_empty() { brand_name(found.brand).to_string() } else { found.name.clone() };
@@ -1711,7 +1721,13 @@ impl State {
                 None => l.add_screen(),
             },
             Lx::Cloud => l.start_cloud(Brand::SmartThings),
-            Lx::Mi => l.start_cloud(Brand::Miio),
+            Lx::Mi => l.open_mi(None),
+            Lx::MiRegion(n) => l.mi.region = usize::from(n),
+            Lx::MiBox(n) => l.mi_box(mi::FIELDS[usize::from(n) % mi::FIELDS.len()]),
+            Lx::MiGo => l.mi_go(),
+            Lx::MiManual => l.mi_manual(),
+            Lx::MiBulb(i) => l.mi_pick(usize::from(i)),
+            Lx::MiClose => l.close_mi(),
             Lx::Heard(i) => {
                 if let Some(f) = l.heard.get(usize::from(i)).cloned()
                     && !l.pairing.contains(&f.brand)
@@ -1904,6 +1920,26 @@ mod tests {
             repaint(&mut s, &mut p, w, h);
             fits(&s, w, h, "token");
             assert!(s.rect_of(Target::Light(Lx::Typed(true))).is_some(), "{w}x{h}: the token has its OK");
+        }
+    }
+
+    #[test]
+    fn the_mi_bulb_flow_fits_every_shape() {
+        for (w, h) in SHAPES {
+            let (mut s, mut p) = shown(w, h, 1);
+            s.light_press(Lx::Mi, 0.0, 0.0);
+            s.light_press(Lx::MiBox(1), 0.0, 0.0);
+            s.lights.text = "secret".into();
+            repaint(&mut s, &mut p, w, h);
+            fits(&s, w, h, "mi sign-in");
+            assert!(s.rect_of(Target::Light(Lx::MiGo)).is_some(), "{w}x{h}: the sign-in has its button");
+            assert!(s.rect_of(Target::Light(Lx::MiRegion(0))).is_some(), "{w}x{h}: the regions are offered");
+            s.light_press(Lx::MiManual, 0.0, 0.0);
+            assert_eq!(s.lights.mi.password, "secret", "the box typed in is kept when another is tapped");
+            repaint(&mut s, &mut p, w, h);
+            fits(&s, w, h, "mi by hand");
+            assert!(s.rect_of(Target::Light(Lx::MiBox(4))).is_some(), "{w}x{h}: the token box shows");
+            s.light_press(Lx::MiClose, 0.0, 0.0);
         }
     }
 

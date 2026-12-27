@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use djsugar_light::fixture::{Channel, Definition, Function, Kind, Mode as Layout};
-use djsugar_light::home::{self, Brand, Found as Heard, Lamp, Pairing, Rig};
+use djsugar_light::home::{self, Brand, Found as Heard, Lamp, Pairing, Rig, micloud, miio};
 use djsugar_light::output::{Output, Router};
 use djsugar_light::patch::{Fixture, Look, Patch};
 use djsugar_light::{artnet, fx, gdtf, ofl, sacn, usb};
@@ -232,52 +232,83 @@ pub enum Typing {
     Group(usize),
     /// The `n`th thing a lamp asks before it obeys.
     Secret(Heard, usize),
+    /// A box of the Mi bulb sign-in.
+    Mi(MiField),
 }
 
-/// The last thing a Mi bulb asks when signing in to the account rather than giving a token.
-const MI_REGION: &str = "Server: de Europe, cn China, us, ru, sg, i2 India (empty: de)";
+/// The boxes of the Mi bulb sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MiField {
+    User,
+    Password,
+    /// The captcha's letters or the code the account sent.
+    Answer,
+    Ip,
+    Token,
+}
 
-/// Whether a typed answer is a device token, so no account sign-in follows.
+/// Where adding a Mi bulb is: the account sign-in, what the account asks, the bulbs to pick, or by hand.
+#[derive(Debug, Default)]
+pub enum MiStep {
+    #[default]
+    Closed,
+    Account,
+    /// Waiting on the account or the bulb; the words say for what.
+    Busy(String),
+    /// The captcha picture as a painter key, its size and pixels.
+    Captcha(u64, usize, usize, Arc<[u8]>),
+    /// A code was sent by e-mail or by text.
+    Code(&'static str),
+    /// The account's lights listed, to tap one.
+    Bulbs,
+    Manual,
+}
+
+/// The Mi bulb flow: sign in with the account (Europe first), tap a bulb, see it flash; or IP and token by hand.
+#[derive(Debug, Default)]
+pub struct MiForm {
+    pub step: MiStep,
+    pub region: usize,
+    pub user: String,
+    pub password: String,
+    pub answer: String,
+    pub ip: String,
+    pub token: String,
+    pub bulbs: Vec<micloud::CloudDevice>,
+    login: Option<micloud::Login>,
+}
+
+impl MiForm {
+    pub fn get(&self, f: MiField) -> &str {
+        match f {
+            MiField::User => &self.user,
+            MiField::Password => &self.password,
+            MiField::Answer => &self.answer,
+            MiField::Ip => &self.ip,
+            MiField::Token => &self.token,
+        }
+    }
+
+    fn set(&mut self, f: MiField, text: String) {
+        let to = match f {
+            MiField::User => &mut self.user,
+            MiField::Password => &mut self.password,
+            MiField::Answer => &mut self.answer,
+            MiField::Ip => &mut self.ip,
+            MiField::Token => &mut self.token,
+        };
+        *to = text.trim().to_string();
+    }
+}
+
+/// Whether typed words are a device token.
 fn is_token(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// A Mi bulb from its token, or from the account: the device at the bulb's address (or the first light).
-fn mi_bulb(f: &Heard, said: &[String]) -> std::io::Result<Box<dyn Lamp>> {
-    use djsugar_light::home::{micloud, miio};
-    let s = |n: usize| said.get(n).map_or("", |t| t.trim());
-    if is_token(s(0)) {
-        if f.ip.is_unspecified() {
-            return Err(std::io::Error::other("with a token, pick the bulb from FIND LAMPS"));
-        }
-        return miio::mi_bulb(f.ip, &f.name, s(0));
-    }
-    let code = if s(2).is_empty() { "de" } else { s(2) };
-    let region = micloud::Region::ALL
-        .into_iter()
-        .find(|r| r.code() == code)
-        .ok_or_else(|| std::io::Error::other("unknown server: use de, cn, us, ru, sg or i2"))?;
-    let devices = match micloud::devices(s(0), s(1), region)? {
-        micloud::SignedIn::Devices(d) => d,
-        micloud::SignedIn::Verify(url) => {
-            return Err(std::io::Error::other(format!("confirm the sign-in at {url}, then try again")));
-        }
-    };
-    let ip = f.ip.to_string();
-    let d = devices
-        .iter()
-        .find(|d| d.ip == ip || d.did == f.id)
-        .or_else(|| devices.iter().find(|d| d.is_light()))
-        .ok_or_else(|| std::io::Error::other(format!("no light on the {} server", region.name())))?;
-    let at = if f.ip.is_unspecified() { d.ip.parse().map_err(std::io::Error::other)? } else { f.ip };
-    let name = if d.name.is_empty() { f.name.clone() } else { d.name.clone() };
-    miio::mi_bulb(at, &name, &d.token)
 }
 
 /// What a lamp of a make asks for, in order, when its pairing needs words.
 pub fn asks(brand: Brand) -> &'static [&'static str] {
     match brand {
-        Brand::Miio => &["Device token (32 hex digits), or Mi account e-mail", "Mi account password", MI_REGION],
         Brand::Tuya => &["Local key of the device"],
         Brand::Tapo => &["Account e-mail", "Account password"],
         Brand::HomeAssistant => &["Long-lived access token"],
@@ -289,7 +320,7 @@ pub fn asks(brand: Brand) -> &'static [&'static str] {
 /// How to get a found lamp to obey, in a line.
 pub fn hint(brand: Brand) -> &'static str {
     if brand == Brand::Miio {
-        return "Mi bulb: KEY, then its token or your Mi account (token help: github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor)";
+        return "Mi bulb: tap ADD and sign in with your Mi account";
     }
     match brand.pairing() {
         Pairing::None => "Ready: tap ADD",
@@ -304,6 +335,9 @@ pub fn hint(brand: Brand) -> &'static str {
 
 /// The button a found lamp's pairing starts with.
 pub fn action(brand: Brand) -> &'static str {
+    if brand == Brand::Miio {
+        return "ADD";
+    }
     match brand.pairing() {
         Pairing::None | Pairing::AllowLan => "ADD",
         Pairing::PressLink | Pairing::HoldPower => "PAIR",
@@ -339,6 +373,10 @@ enum Done {
     Nodes(Vec<artnet::Node>),
     Heard(Vec<Heard>),
     Lamps(Brand, Result<Vec<Box<dyn Lamp>>, String>),
+    /// The account's next step, with the sign-in to go on from.
+    Mi(Option<micloud::Login>, Result<micloud::Step, String>),
+    /// A Mi bulb picked in the flow, opened: its name, address and token for keeping.
+    MiBulb([String; 3], Result<Box<dyn Lamp>, String>),
     Library(Result<Vec<Definition>, String>),
     Gdtf(Result<Option<Definition>, String>),
 }
@@ -363,7 +401,7 @@ fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
         }
         Brand::Nanoleaf => one(Box::new(nanoleaf::Nanoleaf::new(f.ip, &f.name, &nanoleaf::pair(f.ip)?)?)),
         Brand::Yeelight | Brand::YeelightMusic => one(Box::new(yeelight::Yeelight::new(f.ip, f.port, &f.name, true)?)),
-        Brand::Miio => one(mi_bulb(f, said)?),
+        Brand::Miio => one(miio::mi_bulb(f.ip, &f.name, s(0))?),
         Brand::Tuya => one(Box::new(tuya::Tuya::new(f.ip, &f.name, &f.id, s(0))?)),
         Brand::Tapo => one(Box::new(tapo::Tapo::new(f.ip, &f.name, s(0), s(1))?)),
         Brand::Lifx => one(Box::new(lifx::Lifx::new(f.ip, &f.name)?)),
@@ -450,6 +488,9 @@ pub struct Lights {
     pub typing: Option<Typing>,
     pub text: String,
     said: Vec<String>,
+    pub mi: MiForm,
+    /// The Mi bulbs kept from before were opened again.
+    reopened: bool,
     /// The last thing worth telling: an error or what was done.
     pub note: String,
     jobs: (Sender<Done>, Receiver<Done>),
@@ -585,6 +626,8 @@ impl Default for Lights {
             typing: None,
             text: String::new(),
             said: Vec::new(),
+            mi: MiForm::default(),
+            reopened: false,
             note: String::new(),
             jobs: channel(),
             starters: (0..STARTERS.len()).map(|n| Arc::new(starter(n))).collect(),
@@ -924,7 +967,9 @@ impl Lights {
 
     /// Starts on a found lamp: opened at once, or the first thing it asks is typed.
     pub fn start_pairing(&mut self, found: Heard) {
-        if asks(found.brand).is_empty() {
+        if found.brand == Brand::Miio {
+            self.open_mi(Some(found.ip));
+        } else if asks(found.brand).is_empty() {
             self.open_lamp(found, Vec::new());
         } else {
             self.said.clear();
@@ -936,6 +981,166 @@ impl Lights {
     pub fn start_cloud(&mut self, brand: Brand) {
         let ip = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         self.start_pairing(Heard { brand, ip, port: 0, id: String::new(), name: String::new() });
+    }
+
+    /// Opens the Mi bulb flow at the sign-in, or by hand for a bulb heard at `ip`.
+    pub fn open_mi(&mut self, ip: Option<IpAddr>) {
+        let region = self.mi.region;
+        self.mi = MiForm {
+            step: MiStep::Account,
+            region,
+            ip: ip.map(|i| i.to_string()).unwrap_or_default(),
+            ..MiForm::default()
+        };
+        log::info!("mi bulb: add flow opened{}", ip.map(|i| format!(" for {i}")).unwrap_or_default());
+    }
+
+    pub fn close_mi(&mut self) {
+        if matches!(self.typing, Some(Typing::Mi(_))) {
+            self.typed_end(false);
+        }
+        let region = self.mi.region;
+        self.mi = MiForm { region, ..MiForm::default() };
+    }
+
+    /// A box of the flow tapped: the box typed in before keeps its words.
+    pub fn mi_box(&mut self, f: MiField) {
+        self.typed_end_quiet();
+        self.begin_typing(Typing::Mi(f));
+    }
+
+    pub fn mi_manual(&mut self) {
+        self.typed_end_quiet();
+        self.mi.step = MiStep::Manual;
+    }
+
+    /// The flow's main button: sign in, send the captcha or code, or open the bulb typed by hand.
+    pub fn mi_go(&mut self) {
+        if let Some(Typing::Mi(_)) = self.typing {
+            self.typed_end_quiet();
+        }
+        let tx = self.jobs.0.clone();
+        let answer = std::mem::take(&mut self.mi.answer);
+        match &self.mi.step {
+            MiStep::Account => {
+                if self.mi.user.is_empty() || self.mi.password.is_empty() {
+                    self.note = "Type your Mi account e-mail and password".into();
+                    return;
+                }
+                let region = micloud::Region::ALL[self.mi.region % micloud::Region::ALL.len()];
+                let (user, password) = (self.mi.user.clone(), std::mem::take(&mut self.mi.password));
+                self.mi.step = MiStep::Busy(format!("Signing in on the {} server", region.name()));
+                std::thread::spawn(move || {
+                    let got = match micloud::Login::start(&user, &password, region) {
+                        Ok((l, step)) => Done::Mi(Some(l), Ok(step)),
+                        Err(e) => Done::Mi(None, Err(e.to_string())),
+                    };
+                    let _ = tx.send(got);
+                });
+            }
+            MiStep::Captcha(..) | MiStep::Code(_) => {
+                let Some(mut login) = self.mi.login.take() else {
+                    self.mi.step = MiStep::Account;
+                    return;
+                };
+                let code = matches!(self.mi.step, MiStep::Code(_));
+                self.mi.step = MiStep::Busy(if code { "Checking the code" } else { "Checking the letters" }.into());
+                std::thread::spawn(move || {
+                    let got = if code { login.code(&answer) } else { login.captcha(&answer) };
+                    let _ = tx.send(Done::Mi(Some(login), got.map_err(|e| e.to_string())));
+                });
+            }
+            MiStep::Manual => {
+                let Ok(ip) = self.mi.ip.parse::<IpAddr>() else {
+                    self.note = "Type the bulb's address, like 192.168.1.40".into();
+                    return;
+                };
+                if !is_token(&self.mi.token) {
+                    self.note = "A token is 32 letters and digits (0-9, a-f)".into();
+                    return;
+                }
+                let token = self.mi.token.clone();
+                self.open_mi_bulb(ip, "Mi bulb".into(), token);
+            }
+            MiStep::Closed | MiStep::Busy(_) | MiStep::Bulbs => {}
+        }
+    }
+
+    /// A bulb of the account tapped: opened at the address this network heard it at, else the account's.
+    pub fn mi_pick(&mut self, i: usize) {
+        let Some(d) = self.mi.bulbs.get(i).cloned() else { return };
+        if !d.on_wifi() {
+            self.note = format!("{} is a Bluetooth bulb: only a Mi hub reaches it", d.name);
+            return;
+        }
+        let heard = self.heard.iter().find(|h| h.brand == Brand::Miio && h.id == d.did).map(|h| h.ip);
+        let Some(ip) = heard.or_else(|| d.ip.parse().ok()) else {
+            self.note = format!("{} has no address on this network", d.name);
+            return;
+        };
+        self.open_mi_bulb(ip, d.name, d.token);
+    }
+
+    fn open_mi_bulb(&mut self, ip: IpAddr, name: String, token: String) {
+        self.mi.step = MiStep::Busy(format!("Connecting to {name}"));
+        log::info!("mi bulb: opening {name} at {ip}");
+        let tx = self.jobs.0.clone();
+        std::thread::spawn(move || {
+            let got = miio::mi_bulb(ip, &name, &token).map_err(|e| e.to_string());
+            let _ = tx.send(Done::MiBulb([name, ip.to_string(), token], got));
+        });
+    }
+
+    /// The Mi bulbs added before, opened again in the background.
+    fn reopen_mi(&mut self) {
+        self.reopened = true;
+        for (name, kept) in crate::store::load_mi_bulbs() {
+            if let [ip, token] = kept.as_slice()
+                && let Ok(ip) = ip.parse()
+            {
+                log::info!("mi bulb: reopening {name} at {ip}");
+                let found = Heard { brand: Brand::Miio, ip, port: 0, id: String::new(), name };
+                self.open_lamp(found, vec![token.clone()]);
+            }
+        }
+    }
+
+    /// A Mi step come back from the account.
+    fn mi_done(&mut self, login: Option<micloud::Login>, got: Result<micloud::Step, String>) {
+        self.mi.login = login;
+        self.mi.step = match got {
+            Ok(micloud::Step::Devices(all)) => {
+                let mut lights: Vec<_> = all.into_iter().filter(micloud::CloudDevice::is_light).collect();
+                lights.sort_by_key(|d| (!d.on_wifi(), !d.online, d.room.clone(), d.name.clone()));
+                log::info!("mi bulb: the account lists {} lights", lights.len());
+                self.mi.login = None;
+                if lights.is_empty() {
+                    self.note = "No lights on this server: try another region".into();
+                    MiStep::Account
+                } else {
+                    self.mi.bulbs = lights;
+                    MiStep::Bulbs
+                }
+            }
+            Ok(micloud::Step::Captcha(image)) => match djsugar_engine::cover::decode(&image, 480) {
+                Some(c) => {
+                    use std::hash::BuildHasher;
+                    let key = std::collections::hash_map::RandomState::new().hash_one(&image) | 1;
+                    MiStep::Captcha(key, c.width as usize, c.height as usize, c.rgba.into())
+                }
+                None => {
+                    self.note = "The account sent a captcha that could not be shown: try again later".into();
+                    MiStep::Account
+                }
+            },
+            Ok(micloud::Step::Code(by)) => MiStep::Code(by),
+            Err(e) => {
+                log::warn!("mi bulb: sign-in stopped: {e}");
+                self.note = format!("Mi account: {e}");
+                self.mi.login = None;
+                MiStep::Account
+            }
+        };
     }
 
     fn open_lamp(&mut self, found: Heard, said: Vec<String>) {
@@ -969,6 +1174,12 @@ impl Lights {
 
     pub fn remove_lamp(&mut self, i: usize) {
         if i < self.rig.lights.len() {
+            if self.brands[i] == Brand::Miio {
+                let name = self.rig.lights[i].out.name().to_string();
+                let mut kept = crate::store::load_mi_bulbs();
+                kept.retain(|(n, _)| *n != name);
+                crate::store::save_mi_bulbs(&kept);
+            }
             self.rig.lights.remove(i);
             self.brands.remove(i);
             self.relamp();
@@ -1061,6 +1272,7 @@ impl Lights {
             Typing::Find => self.find.clone(),
             Typing::Group(n) => self.groups.get(*n).cloned().unwrap_or_default(),
             Typing::Secret(..) => String::new(),
+            Typing::Mi(f) => self.mi.get(*f).to_string(),
         };
         self.typing = Some(t);
     }
@@ -1073,6 +1285,14 @@ impl Lights {
         }
     }
 
+    /// Keeps the words of a Mi box without going on.
+    fn typed_end_quiet(&mut self) {
+        if let Some(Typing::Mi(f)) = self.typing.take() {
+            let text = std::mem::take(&mut self.text);
+            self.mi.set(f, text);
+        }
+    }
+
     /// Ends the typing: kept, the words are used.
     pub fn typed_end(&mut self, keep: bool) {
         let Some(t) = self.typing.take() else { return };
@@ -1082,6 +1302,19 @@ impl Lights {
         }
         match t {
             Typing::Find => {}
+            Typing::Mi(f) => {
+                self.mi.set(f, text);
+                let ready = match f {
+                    MiField::User => false,
+                    MiField::Password => !self.mi.user.is_empty(),
+                    MiField::Answer => true,
+                    MiField::Ip => !self.mi.token.is_empty(),
+                    MiField::Token => !self.mi.ip.is_empty(),
+                };
+                if ready {
+                    self.mi_go();
+                }
+            }
             Typing::Group(n) => {
                 if !self.rename(n, &text) {
                     self.note = "That name is empty or taken".into();
@@ -1089,8 +1322,7 @@ impl Lights {
             }
             Typing::Secret(found, step) => {
                 self.said.push(text.trim().to_owned());
-                let token_given = found.brand == Brand::Miio && is_token(text.trim());
-                if step + 1 < asks(found.brand).len() && !token_given {
+                if step + 1 < asks(found.brand).len() {
                     self.typing = Some(Typing::Secret(found, step + 1));
                 } else {
                     let said = std::mem::take(&mut self.said);
@@ -1129,6 +1361,23 @@ impl Lights {
                         Err(e) => self.note = format!("{name}: {e}"),
                     }
                 }
+                Done::Mi(login, got) => self.mi_done(login, got),
+                Done::MiBulb([name, ip, token], Ok(lamp)) => {
+                    log::info!("mi bulb: {name} added, test flash");
+                    self.add_lamp(Brand::Miio, lamp);
+                    self.test_flash(true, self.rig.lights.len() - 1);
+                    let mut kept = crate::store::load_mi_bulbs();
+                    kept.retain(|(n, k)| *n != name && k.first() != Some(&ip));
+                    self.note = format!("{name} added: watch it flash");
+                    kept.push((name, vec![ip, token]));
+                    crate::store::save_mi_bulbs(&kept);
+                    self.close_mi();
+                }
+                Done::MiBulb([name, ..], Err(e)) => {
+                    log::warn!("mi bulb: {name} did not open: {e}");
+                    self.note = format!("{name}: {e}");
+                    self.mi.step = if self.mi.bulbs.is_empty() { MiStep::Manual } else { MiStep::Bulbs };
+                }
                 Done::Library(Ok(defs)) => {
                     self.note = format!("{} fixture types", defs.len());
                     self.library = Library::Ready(defs.into_iter().map(Arc::new).collect());
@@ -1150,6 +1399,9 @@ impl Lights {
 
     /// Takes in work done and sends this frame to the outputs on and to the lamps.
     pub fn tick(&mut self) {
+        if !self.reopened {
+            self.reopen_mi();
+        }
         self.take_done();
         let now = crate::clock::now();
         if !self.outs.is_empty() {
@@ -1189,19 +1441,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mi_token_ends_the_asking_and_an_account_asks_on() {
+    fn the_mi_flow_signs_in_from_the_password_box_and_checks_a_typed_token() {
         assert!(is_token("00112233445566778899aabbccddeeff"));
         assert!(!is_token("me@example.com"));
         let mut l = Lights::default();
-        l.start_cloud(Brand::Miio);
-        l.text = "me@example.com".into();
+        l.open_mi(None);
+        assert!(matches!(l.mi.step, MiStep::Account));
+        assert_eq!(micloud::Region::ALL[l.mi.region], micloud::Region::Europe, "Europe is picked first");
+        l.mi_go();
+        assert!(matches!(l.mi.step, MiStep::Account), "nothing is sent without the e-mail and password");
+        l.begin_typing(Typing::Mi(MiField::User));
+        l.text = " me@example.com ".into();
         l.typed_end(true);
-        assert!(matches!(l.typing, Some(Typing::Secret(_, 1))), "the password is asked next");
-        l.typed_end(false);
-        l.start_cloud(Brand::Miio);
-        l.text = "00112233445566778899aabbccddeeff".into();
+        assert_eq!(l.mi.user, "me@example.com");
+        assert!(matches!(l.mi.step, MiStep::Account), "the e-mail alone waits for the password");
+        l.mi_manual();
+        l.mi.ip = "192.0.2.9".into();
+        l.begin_typing(Typing::Mi(MiField::Token));
+        l.text = "not a token".into();
         l.typed_end(true);
-        assert!(l.typing.is_none(), "a token is all a bulb needs");
+        assert!(matches!(l.mi.step, MiStep::Manual));
+        assert!(l.note.contains("32"), "{}", l.note);
+        l.close_mi();
+        assert!(matches!(l.mi.step, MiStep::Closed) && l.mi.user.is_empty());
+        let heard =
+            Heard { brand: Brand::Miio, ip: [192, 0, 2, 9].into(), port: 54321, id: "7".into(), name: "Mi 7".into() };
+        l.start_pairing(heard);
+        assert_eq!((matches!(l.mi.step, MiStep::Account), l.mi.ip.as_str()), (true, "192.0.2.9"));
+        assert_eq!(action(Brand::Miio), "ADD");
+    }
+
+    #[test]
+    fn a_bluetooth_bulb_of_the_account_is_told_and_not_opened() {
+        let mut l = Lights::default();
+        l.open_mi(None);
+        l.mi.bulbs = vec![micloud::CloudDevice {
+            name: "Hall".into(),
+            model: "yeelink.light.mbulb3".into(),
+            did: "blt.3.abc".into(),
+            ip: String::new(),
+            token: String::new(),
+            room: "Hall".into(),
+            online: true,
+        }];
+        l.mi.step = MiStep::Bulbs;
+        l.mi_pick(0);
+        assert!(matches!(l.mi.step, MiStep::Bulbs));
+        assert!(l.note.contains("Bluetooth"), "{}", l.note);
     }
 
     #[test]
