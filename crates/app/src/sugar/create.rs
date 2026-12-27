@@ -1468,31 +1468,18 @@ impl Create {
             p.tri([(b.x + 18.0, b.y + 15.0), (b.x + 18.0, b.y + 33.0), (b.x + 33.0, b.y + 24.0)], 1.0, ink);
         }
         hit(s, b, Target::Create(Cr::Play));
-        x += TOUCH + 6.0;
-        x = chip(p, s, Rect::new(x, y, 52.0, TOUCH), "REC", self.recording, Cr::Record) + 6.0;
         // Counting in, the bars to go stand on the count-in button.
         let counting = self.live.as_ref().and_then(Live::counting);
         let beats = counting.map(|c| format!("{}", (c / (16.0 / f32::from(self.project.sig.1.max(1)))).ceil()));
-        let count = beats.as_deref().unwrap_or("COUNT");
-        x = chip(p, s, Rect::new(x, y, 58.0, TOUCH), count, self.count_in, Cr::CountIn) + 6.0;
-        x = chip(p, s, Rect::new(x, y, 54.0, TOUCH), "CLICK", self.click, Cr::Click) + 6.0;
         let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
-        let learn = if armed { "MOVE" } else { "LEARN" };
-        x = chip(p, s, Rect::new(x, y, 56.0, TOUCH), learn, self.learning, Cr::Learn) + 6.0;
-        x = chip(p, s, Rect::new(x, y, 56.0, TOUCH), if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode) + 6.0;
-        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "-", false, Cr::Tempo(-1));
-        let bpm = format!("{:.0}", self.project.bpm);
-        theme::centred(p, Rect::new(x, y, 46.0, 24.0), BODY, &bpm);
-        theme::centred(p, Rect::new(x, y + 20.0, 46.0, 18.0), SMALL, "BPM");
-        x += 46.0;
-        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "+", false, Cr::Tempo(1)) + 6.0;
         let sig = format!("{}/{}", self.project.sig.0, self.project.sig.1);
-        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), &sig, false, Cr::Sig) + 6.0;
-        if let Some(at) = self.playhead() {
-            let bar = self.project.bar_steps() as f32;
-            let t = format!("{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1);
-            p.text(x, y + 25.0, Style { colour: SUGAR, ..BODY }, &t);
-        }
+        let left = [
+            ("REC", self.recording, Cr::Record),
+            (beats.as_deref().unwrap_or("COUNT"), self.count_in, Cr::CountIn),
+            ("CLICK", self.click, Cr::Click),
+            (if armed { "MOVE" } else { "LEARN" }, self.learning, Cr::Learn),
+            (if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode),
+        ];
         let export = if self.job.is_some() { "..." } else { "EXPORT" };
         let own = [
             ("UNDO", Cr::Undo),
@@ -1502,18 +1489,44 @@ impl Create {
             (render::FORMATS[self.format].label(), Cr::Format),
             (export, Cr::Export),
         ];
-        let widths: Vec<f32> = own.iter().map(|(l, _)| (p.text_width(LABEL, l) + 20.0).max(TOUCH)).collect();
-        let all: f32 = widths.iter().sum::<f32>() + 6.0 * own.len() as f32;
-        // From the right of the transport: Create is laid out for a landscape phone and up.
-        let (mut bx, by, name_to) = (r.x + r.w - all, y, r.x + r.w - all);
-        let name_from = x + 50.0;
-        for ((label, t), w) in own.into_iter().zip(widths) {
-            chip(p, s, Rect::new(bx, by, w, TOUCH), label, t == Cr::Export && export == "...", t);
-            bx += w + 6.0;
+        // Every chip sized to its label, padding then gaps shrunk to fit: nothing may cover its neighbour.
+        let gaps = (left.len() + own.len() + 3) as f32;
+        let sized = |pad: f32| {
+            let width = |l: &str| (p.text_width(LABEL, l) + pad).max(TOUCH);
+            let lw: Vec<f32> = left.iter().map(|(l, ..)| width(l)).collect();
+            let rw: Vec<f32> = own.iter().map(|(l, _)| width(l)).collect();
+            let sig_w = width(&sig);
+            let fixed =
+                8.0 + TOUCH + lw.iter().sum::<f32>() + TOUCH + 46.0 + TOUCH + sig_w + rw.iter().sum::<f32>() + 8.0;
+            (lw, rw, sig_w, fixed)
+        };
+        let fits = |pad: f32| sized(pad).3 + gaps * 2.0 <= r.w;
+        let (lw, rw, sig_w, fixed) = sized([16.0, 10.0, 6.0].into_iter().find(|&pad| fits(pad)).unwrap_or(2.0));
+        let gap = ((r.w - fixed - 44.0) / gaps).clamp(2.0, 6.0);
+        x += TOUCH + gap;
+        for ((label, on, t), w) in left.into_iter().zip(lw) {
+            x = chip(p, s, Rect::new(x, y, w, TOUCH), label, on, t) + gap;
         }
-        if name_to - name_from > 60.0 {
-            let ny = by + 25.0;
-            p.text_in(name_from, ny, name_to - name_from - 6.0, Style { colour: DIM, ..BODY }, &self.project.name);
+        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "-", false, Cr::Tempo(-1));
+        let bpm = format!("{:.0}", self.project.bpm);
+        theme::centred(p, Rect::new(x, y, 46.0, 24.0), BODY, &bpm);
+        theme::centred(p, Rect::new(x, y + 20.0, 46.0, 18.0), SMALL, "BPM");
+        x += 46.0;
+        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "+", false, Cr::Tempo(1)) + gap;
+        x = chip(p, s, Rect::new(x, y, sig_w, TOUCH), &sig, false, Cr::Sig) + gap;
+        let all: f32 = rw.iter().sum::<f32>() + gap * own.len() as f32;
+        let mut bx = (r.x + r.w - all).max(x);
+        let free = bx - x;
+        if let Some(at) = self.playhead().filter(|_| free > 44.0) {
+            let bar = self.project.bar_steps() as f32;
+            let t = format!("{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1);
+            p.text_in(x, y + 25.0, free - gap, Style { colour: SUGAR, ..BODY }, &t);
+        } else if free > 60.0 {
+            p.text_in(x, y + 25.0, free - gap, Style { colour: DIM, ..BODY }, &self.project.name);
+        }
+        for ((label, t), w) in own.into_iter().zip(rw) {
+            chip(p, s, Rect::new(bx, y, w, TOUCH), label, t == Cr::Export && export == "...", t);
+            bx += w + gap;
         }
         h
     }
@@ -2287,6 +2300,32 @@ mod tests {
         let at = (r.x + r.w * 0.5, r.y + r.h * 0.5);
         s.create_press(t, at);
         s.create_release(t, at);
+    }
+
+    #[test]
+    fn the_transport_buttons_never_cover_each_other() {
+        for (w, h) in [(915.0, 412.0), (800.0, 360.0), (1920.0, 1080.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            paint_at(&mut s, w, h);
+            let bar = s.rect_of(Target::Create(Cr::Play)).expect("the transport is drawn");
+            let row: Vec<Rect> = s
+                .hits
+                .iter()
+                .filter(|h| matches!(h.target, Target::Create(_)) && (h.rect.y - bar.y).abs() < 1.0)
+                .map(|h| h.rect)
+                .collect();
+            for t in [Cr::Record, Cr::Learn, Cr::Export] {
+                let r = s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} at {w}"));
+                assert!(r.w >= TOUCH && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
+            }
+            for (i, a) in row.iter().enumerate() {
+                for b in &row[i + 1..] {
+                    let apart = a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5;
+                    assert!(apart, "at {w}: {a:?} covers {b:?}");
+                }
+            }
+        }
     }
 
     #[test]
