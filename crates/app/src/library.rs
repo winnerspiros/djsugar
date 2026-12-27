@@ -24,7 +24,20 @@ pub struct Entry {
 impl Entry {
     fn new(source: Source, name: &str, folder: &str) -> Self {
         let (artist, title) = name.split_once(" - ").map_or(("", name), |(a, t)| (a.trim(), t.trim()));
-        let title = title.replace('_', " ");
+        // "01 - Advent" and "05 Requiem" lead with a track number, no artist: the folders name the artist.
+        let (artist, title) = if numbered(artist) { ("", title) } else { (artist, title) };
+        // "Artist - Album - 02 - Title": the album and number are no part of the title.
+        let title = title
+            .match_indices(" - ")
+            .map(|(i, _)| &title[i + 3..])
+            .find_map(|rest| rest.split_once(" - ").filter(|(n, _)| numbered(n.trim())).map(|(_, t)| t))
+            .unwrap_or(title);
+        let title = if artist.is_empty() { unnumbered(title) } else { title }.replace('_', " ");
+        let from_dirs = match (&source, artist.is_empty()) {
+            (Source::File(p), true) => artist_of_dirs(p),
+            _ => String::new(),
+        };
+        let artist = if artist.is_empty() { from_dirs.as_str() } else { artist };
         let named = format!("{title} {artist} {folder}");
         let mut key = fold(&named);
         // Kept in both spellings: a search typed in Latin letters finds a name written in another script.
@@ -57,6 +70,37 @@ impl Entry {
         };
         name.rsplit_once('.').map_or("", |(_, e)| e)
     }
+}
+
+/// Whether `s` is only a track or disc number.
+fn numbered(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `title` without a leading track number, "05 " or "12. ": a bare "7 Rings" or "99 Problems" is a name.
+fn unnumbered(title: &str) -> &str {
+    let digits = title.bytes().take_while(u8::is_ascii_digit).count();
+    let dotted = title[digits..].starts_with(['.', ')']);
+    let rest = title[digits..].trim_start_matches(['.', ')']).trim_start_matches([' ', '-', '_']);
+    let track = (2..=3).contains(&digits) && (dotted || title.starts_with('0'));
+    if track && !rest.is_empty() && rest.len() < title.len() - digits { rest } else { title }
+}
+
+/// The artist a song's folders name: "Artist - Album", else the folder above "1995 - Album", less its
+/// "Discography (...)" or year in brackets.
+fn artist_of_dirs(path: &Path) -> String {
+    let mut dirs = path.ancestors().skip(1).filter_map(|d| d.file_name()?.to_str());
+    let Some(album) = dirs.next() else { return String::new() };
+    if let Some((a, _)) = album.split_once(" - ")
+        && !a.trim().bytes().all(|b| b.is_ascii_digit())
+    {
+        return a.trim().to_owned();
+    }
+    let year_album = album.split_once(" - ").is_some_and(|(a, _)| a.trim().len() == 4);
+    let Some(up) = dirs.next().filter(|_| year_album) else { return String::new() };
+    let up = up.split_once(" (").map_or(up, |(a, _)| a);
+    let up = up.trim_end_matches(" Discography").trim_end_matches(" discography").trim();
+    up.to_owned()
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -708,6 +752,31 @@ fn misread(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_numbers_are_no_artist_and_folders_name_one() {
+        let at = |p: &str| {
+            let path = Path::new(p);
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            let e = Entry::new(Source::File(path.into()), name, "");
+            (e.artist.to_string(), e.title.to_string())
+        };
+        let base = "/m/Opeth Discography (1995-2016)/1995 - Orchid/";
+        assert_eq!(
+            at(&format!("{base}05 The Twilight Is My Robe.mp3")),
+            ("Opeth".into(), "The Twilight Is My Robe".into())
+        );
+        assert_eq!(at(&format!("{base}01 - Advent.mp3")), ("Opeth".into(), "Advent".into()));
+        assert_eq!(at("/m/Opeth - Pale Communion/02 Moon.mp3"), ("Opeth".into(), "Moon".into()));
+        assert_eq!(at("/m/Download/Daft Punk - One More Time.mp3"), ("Daft Punk".into(), "One More Time".into()));
+        assert_eq!(
+            at("/m/x/Opeth - Pale Communion - 02 - Eternal Rains Will Come.mp3"),
+            ("Opeth".into(), "Eternal Rains Will Come".into())
+        );
+        assert_eq!(at("/m/Download/2100.mp3"), (String::new(), "2100".into()));
+        assert_eq!(at("/m/Download/7 Rings.mp3"), (String::new(), "7 Rings".into()));
+        assert_eq!(at("/m/Download/12. Requiem.mp3"), (String::new(), "Requiem".into()));
+    }
 
     #[test]
     fn names_in_the_wrong_alphabet_are_told_apart() {
