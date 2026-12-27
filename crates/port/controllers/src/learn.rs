@@ -90,7 +90,7 @@ impl Binding {
 }
 
 /// The bindings, the one being learned, and each parameter's last value (for relative and toggle modes).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Learn {
     armed: Option<String>,
     /// The binding just learned from a controller below 32, made wide if its low byte follows.

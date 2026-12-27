@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use djsugar_controllers::learn::Learn;
+use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_SEND, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
@@ -61,6 +63,8 @@ pub enum Cr {
     Play,
     /// Keys played on a MIDI keyboard go into the pattern.
     Record,
+    /// The next knob touched is bound to the next control moved on a MIDI keyboard.
+    Learn,
     Mode,
     Tempo(i8),
     Sig,
@@ -212,6 +216,9 @@ pub struct Create {
     /// The studio playing in the main mix, made at the first play.
     live: Option<Live>,
     recording: bool,
+    /// MIDI learn's bindings, kept in the store; and whether a touch arms a knob.
+    learn: Option<Learn>,
+    learning: bool,
     tap: (f32, f32),
     grab: Option<Grab>,
     piano: Grid,
@@ -254,6 +261,8 @@ impl Default for Create {
             job: None,
             live: None,
             recording: false,
+            learn: None,
+            learning: false,
             tap: (0.0, 0.0),
             grab: None,
             piano: Grid::default(),
@@ -267,6 +276,11 @@ impl Default for Create {
             areas: [Rect::new(0.0, 0.0, 0.0, 0.0); 4],
         }
     }
+}
+
+/// Where MIDI learn's bindings are kept.
+fn learn_file() -> Option<PathBuf> {
+    crate::store::dir().map(|d| d.join("create-learn.txt"))
 }
 
 /// The sounds the browser offers before the library's own.
@@ -335,6 +349,50 @@ impl Create {
         self.job = Some(job);
     }
 
+    /// The knob a touch on `t` names for MIDI learn.
+    fn learnable(&self, t: Cr) -> Option<ParamId> {
+        Some(match t {
+            Cr::Volume(c) => ParamId::new(c as u16, Slot::Source, 0),
+            Cr::Fader(i) => ParamId::new(i as u16, Slot::Strip, STRIP_GAIN),
+            Cr::Pan(i) => ParamId::new(i as u16, Slot::Strip, STRIP_PAN),
+            Cr::Send(i) => ParamId::new(i as u16, Slot::Strip, STRIP_SEND),
+            Cr::Knob(n) => {
+                let (i, k) = self.insert?;
+                ParamId::new(i as u16, Slot::Insert(k), n)
+            }
+            _ => return None,
+        })
+    }
+
+    /// The bindings, read from the store the first time.
+    fn learned(&mut self) -> &mut Learn {
+        self.learn.get_or_insert_with(|| {
+            let text = learn_file().and_then(|f| std::fs::read_to_string(f).ok());
+            Learn::load(&text.unwrap_or_default())
+        })
+    }
+
+    /// Turns learned knobs from what keyboards sent; a control bound while armed is kept in the store.
+    fn take_moves(&mut self) {
+        let Some(moved) = self.live.as_ref().map(Live::moved) else { return };
+        for m in moved {
+            let was = self.learned().armed().is_some();
+            let set = self.learned().message(&m);
+            if was && self.learned().armed().is_none() {
+                self.learning = false;
+                let text = self.learned().save();
+                if let Some(f) = learn_file() {
+                    let _ = std::fs::write(f, text);
+                }
+            }
+            for (key, v) in set {
+                if let Ok(id) = key.parse() {
+                    self.project.set_learned(ParamId::unpack(id), v);
+                }
+            }
+        }
+    }
+
     /// Puts keys played on a MIDI keyboard into the pattern while recording: on the snap where the loop was, or
     /// stepped in one after another when stopped.
     fn take_keys(&mut self) {
@@ -364,32 +422,41 @@ impl Create {
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
+        let what = self.what();
+        if self.start(s)
+            && let Some(live) = &mut self.live
+        {
+            live.sync(&self.project, what);
+            live.play();
+        }
+    }
+
+    /// The studio in the main mix with keyboards playing it, made the first time.
+    fn start(&mut self, s: &mut State) -> bool {
         if self.live.is_none() {
             let (live, voice) = Live::start(&self.project, self.what(), s.out_rate as f32);
             if !s.set_voice(Some(voice)) {
-                return say(s, "The sound is not running".into());
+                say(s, "The sound is not running".into());
+                return false;
             }
             if let Some(d) = &s.desk {
                 d.set_note_sink(Some(live.sink()));
             }
             self.live = Some(live);
         }
-        let what = self.what();
-        if let Some(live) = &mut self.live {
-            live.sync(&self.project, what);
-            live.play();
-        }
+        true
     }
 
     /// Keeps the studio playing the project as edited, and takes a finished export: told of and looked for.
     fn refresh(&mut self, s: &mut State) {
         self.clamp();
+        self.take_moves();
+        self.take_keys();
         let what = self.what();
         if let Some(live) = &mut self.live {
             live.sync(&self.project, what);
             live.aim(self.channel);
         }
-        self.take_keys();
         let Some(job) = &self.job else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         self.job = None;
@@ -452,9 +519,23 @@ impl Create {
         self.refresh(s);
         let tap = self.tap;
         self.grab = None;
+        if self.learning
+            && let Some(id) = self.learnable(t)
+        {
+            self.learned().arm(&id.pack().to_string());
+            return;
+        }
         match t {
             Cr::Play => self.play(s),
-            Cr::Record => self.recording = !self.recording,
+            Cr::Record => {
+                self.recording = !self.recording;
+                self.start(s);
+            }
+            Cr::Learn => {
+                self.learning = !self.learning;
+                self.learned().cancel();
+                self.start(s);
+            }
             Cr::Mode => self.song = !self.song,
             Cr::Tempo(by) => {
                 self.edit();
@@ -1120,6 +1201,9 @@ impl Create {
         hit(s, b, Target::Create(Cr::Play));
         x += TOUCH + 6.0;
         x = chip(p, s, Rect::new(x, y, 52.0, TOUCH), "REC", self.recording, Cr::Record) + 6.0;
+        let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
+        let learn = if armed { "MOVE" } else { "LEARN" };
+        x = chip(p, s, Rect::new(x, y, 64.0, TOUCH), learn, self.learning, Cr::Learn) + 6.0;
         x = chip(p, s, Rect::new(x, y, 64.0, TOUCH), if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode) + 6.0;
         x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "-", false, Cr::Tempo(-1));
         let bpm = format!("{:.0}", self.project.bpm);
@@ -1840,6 +1924,28 @@ mod tests {
             tap(&mut s, Cr::Format);
             assert_eq!(render::FORMATS[s.create.format], want);
         }
+    }
+
+    #[test]
+    fn a_touch_while_learning_arms_that_knob_and_a_control_then_turns_it() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.learn = Some(Learn::default());
+        s.create.learning = true;
+        s.create.section = MIXER;
+        paint_at(&mut s, 1200.0, 800.0);
+        let before = s.create.project.strips[0].volume;
+        tap(&mut s, Cr::Fader(0));
+        let id = ParamId::new(0, Slot::Strip, STRIP_GAIN).pack().to_string();
+        assert_eq!(s.create.learned().armed(), Some(id.as_str()));
+        assert_eq!(s.create.project.strips[0].volume, before, "learning moves nothing");
+        let learn = s.create.learned();
+        assert!(learn.message(&[0xB0, 7, 0]).is_empty(), "the control moved is bound");
+        let set = learn.message(&[0xB0, 7, 127]);
+        for (key, v) in set {
+            s.create.project.set_learned(ParamId::unpack(key.parse().unwrap()), v);
+        }
+        assert_eq!(s.create.project.strips[0].volume, 1.0);
     }
 
     #[test]

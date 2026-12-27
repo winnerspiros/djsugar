@@ -6,6 +6,7 @@ pub mod midi;
 pub mod render;
 pub mod tools;
 
+use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_SEND, Slot};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -266,6 +267,36 @@ impl Project {
         self.patterns.len() - 1
     }
 
+    /// A knob set from a learned control, 0 to 1 over its travel. Ids name places in this project: the strip's
+    /// fader, pan, send and insert knobs, and a channel's volume as its source.
+    pub fn set_learned(&mut self, id: ParamId, unit: f32) {
+        let (n, u) = (usize::from(id.strip), unit.clamp(0.0, 1.0));
+        if id.slot == Slot::Source {
+            if let Some(c) = self.channels.get_mut(n) {
+                c.volume = u;
+            }
+            return;
+        }
+        let Some(s) = self.strips.get_mut(n) else { return };
+        match id.slot {
+            Slot::Strip if id.index == STRIP_GAIN => s.volume = u,
+            Slot::Strip if id.index == STRIP_PAN => s.pan = u * 2.0 - 1.0,
+            Slot::Strip if id.index == STRIP_SEND => {
+                if let Some(send) = &mut s.send {
+                    send.1 = u;
+                }
+            }
+            Slot::Insert(k) => {
+                if let Some(knob) =
+                    s.inserts.get_mut(usize::from(k)).and_then(|i| i.knobs.get_mut(usize::from(id.index)))
+                {
+                    *knob = u;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A note played in from a keyboard: put on the channel's notes of the pattern, a step long.
     pub fn record(&mut self, pattern: usize, channel: usize, pitch: u8, vel: u8, at: u32) {
         if let Some(notes) = self.patterns.get_mut(pattern).and_then(|p| p.notes.get_mut(channel)) {
@@ -524,6 +555,18 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_learned_control_turns_the_knob_it_names() {
+        let mut p = Project::default();
+        p.set_learned(ParamId::new(0, Slot::Strip, STRIP_PAN), 1.0);
+        p.set_learned(ParamId::new(0, Slot::Insert(1), 2), 0.25);
+        p.set_learned(ParamId::new(1, Slot::Source, 0), 0.0);
+        p.set_learned(ParamId::new(999, Slot::Strip, STRIP_GAIN), 0.0);
+        assert_eq!(p.strips[0].pan, 1.0);
+        assert_eq!(p.strips[0].inserts[1].knobs[2], 0.25);
+        assert_eq!(p.channels[1].volume, 0.0);
+    }
 
     #[test]
     fn a_project_comes_back_as_it_was_kept() {

@@ -34,6 +34,9 @@ pub struct Live {
     aim: Arc<AtomicU32>,
     heard: Receiver<Heard>,
     hear: SyncSender<Heard>,
+    /// Every message keyboards send, for MIDI learn.
+    moved: Receiver<[u8; 3]>,
+    move_to: SyncSender<[u8; 3]>,
 }
 
 /// A key pressed on a keyboard: pitch, velocity and the engine's tick then.
@@ -47,9 +50,22 @@ impl Live {
         let (studio, engine) = studio::connect(&b.project, &b.bank, studio::Setup::new(rate));
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
+        let (move_to, moved) = sync_channel(256);
         let aim = Arc::new(AtomicU32::new(u32::MAX));
         let (tracks, strips) = (b.tracks, b.strips);
-        let live = Live { studio, built: Some((p.clone(), what)), tracks, strips, decoded, span, aim, heard, hear };
+        let live = Live {
+            studio,
+            built: Some((p.clone(), what)),
+            tracks,
+            strips,
+            decoded,
+            span,
+            aim,
+            heard,
+            hear,
+            moved,
+            move_to,
+        };
         (live, Box::new(Played(engine)))
     }
 
@@ -88,8 +104,10 @@ impl Live {
 
     /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`].
     pub fn sink(&self) -> djsugar_controllers::NoteSink {
-        let (notes, aim, hear) = (self.studio.notes(), self.aim.clone(), self.hear.clone());
+        let (notes, aim, hear, moved) =
+            (self.studio.notes(), self.aim.clone(), self.hear.clone(), self.move_to.clone());
         Arc::new(move |[status, key, vel]: [u8; 3]| {
+            let _ = moved.try_send([status, key, vel]);
             let Ok(track) = u16::try_from(aim.load(Ordering::Relaxed)) else { return };
             let on = match status & 0xF0 {
                 0x90 => vel > 0,
@@ -111,6 +129,11 @@ impl Live {
             .try_iter()
             .map(|(k, v, t)| (k, v, playing.then(|| (t.rem_euclid(span) / TICK as f64) as u32)))
             .collect()
+    }
+
+    /// Messages keyboards sent since the last call.
+    pub fn moved(&self) -> Vec<[u8; 3]> {
+        self.moved.try_iter().collect()
     }
 
     /// The playhead in steps of the loop, while playing.
@@ -180,5 +203,6 @@ mod tests {
         assert_eq!(heard.len(), 1, "{heard:?}");
         assert_eq!((heard[0].0, heard[0].1), (64, 127));
         assert!(heard[0].2.is_some(), "played while the loop runs");
+        assert_eq!(live.moved().last(), Some(&[0xB0, 1, 9]), "a knob turned reaches MIDI learn");
     }
 }
