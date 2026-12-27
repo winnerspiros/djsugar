@@ -430,7 +430,7 @@ mod tests {
                 ..super::super::timing::tests::bare(96.0 * bar)
             }
         };
-        let (a, b) = (song(102.0, 5), song(93.1, 3));
+        let (a, b) = (song(102.0, 5), song(93.1, 6));
         let mut p = Plan {
             out_at: 40.0 * a.bar,
             in_at: 8.0 * b.bar,
