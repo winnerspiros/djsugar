@@ -215,7 +215,13 @@ struct Found {
 
 /// Beat This! on `audio` with the models in `cpu` and the beat model's chunks on `npu` where it takes them; Err
 /// [`STOPPED`] as soon as `stop` says so, checked between pieces of the mel and between chunks.
-fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bool) -> Result<Found, String> {
+fn run(
+    cpu: &Cpu,
+    npu: Option<&dyn Chunks>,
+    audio: &Audio,
+    span: Option<(usize, usize)>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Found, String> {
     // Each run of a model is a piece the heat budget paces; nobody waits for the beats in the player page, where
     // the DSP grid stands in, so there a hot phone holds them (keeping the pieces done) until it cools.
     let pace = std::cell::RefCell::new(crate::background::Pace::new("beats"));
@@ -227,19 +233,34 @@ fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bo
     let mut bt = BeatThis::from_models(mel, beat);
     let mut stream = bt.stream(audio.sample_rate).map_err(|e| e.to_string())?;
     let mut mono = Vec::new();
-    for chunk in audio.decoded_chunks() {
-        if stop() {
-            return Err(STOPPED.into());
+    if let Some((first, n)) = span {
+        for at in (first..first + n).step_by(SPAN_PIECE) {
+            if stop() {
+                return Err(STOPPED.into());
+            }
+            let [l, r] = audio.channels(at, SPAN_PIECE.min(first + n - at));
+            mono.clear();
+            mono.extend(l.iter().zip(&r).map(|(l, r)| (l + r) * 0.5));
+            stream.push(&mono).map_err(|e| e.to_string())?;
         }
-        mono.clear();
-        mono.extend(chunk.iter().map(|f| (f[0] + f[1]) * 0.5));
-        stream.push(&mono).map_err(|e| e.to_string())?;
+    } else {
+        for chunk in audio.decoded_chunks() {
+            if stop() {
+                return Err(STOPPED.into());
+            }
+            mono.clear();
+            mono.extend(chunk.iter().map(|f| (f[0] + f[1]) * 0.5));
+            stream.push(&mono).map_err(|e| e.to_string())?;
+        }
     }
     let found = stream.finish_timed().map_err(|e| e.to_string())?;
     let beat = bt.beat_model_mut();
+    // A span's times are from its own start.
+    let from = span.map_or(0.0, |(first, _)| first as f32 / audio.sample_rate.max(1) as f32);
+    let moved = |v: Vec<f32>| v.into_iter().map(|t| t + from).collect();
     Ok(Found {
-        beats: found.analysis.beats,
-        downbeats: found.analysis.downbeats,
+        beats: moved(found.analysis.beats),
+        downbeats: moved(found.analysis.downbeats),
         mel_ms: found.timing.mel.as_millis(),
         on_npu: beat.on_npu,
         on_cpu: beat.on_cpu,
@@ -249,6 +270,15 @@ fn run(cpu: &Cpu, npu: Option<&dyn Chunks>, audio: &Audio, stop: &dyn Fn() -> bo
 /// Beat and downbeat times (seconds) in the decoded `audio`; Err [`STOPPED`] once `stop` returns true, which it is
 /// asked between pieces of work, so a track that left its deck costs at most one more chunk.
 pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>, Vec<f64>), String> {
+    detect_span(audio, None, stop)
+}
+
+/// As [`detect_until`], over frames `first..first + n` only where `span` says (times still the track's).
+fn detect_span(
+    audio: &Audio,
+    span: Option<(usize, usize)>,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
     let asked = Instant::now();
     // One heavy job at a time on a phone, on the NPU or not: they all warm the same chip.
     let Some(_turn) = crate::background::turn_while(crate::background::Work::Beats, || !stop()) else {
@@ -263,7 +293,7 @@ pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>,
     if crate::background::is_low() {
         crate::background::lower_rten_priority();
     }
-    let found = run(&cpu, npu.as_deref(), audio, stop);
+    let found = run(&cpu, npu.as_deref(), audio, span, stop);
     drop(cpu);
     let found = match found {
         Err(e) if e == STOPPED => {
@@ -272,7 +302,8 @@ pub fn detect_until(audio: &Audio, stop: &dyn Fn() -> bool) -> Result<(Vec<f64>,
         }
         found => found?,
     };
-    let (secs, ms, waited) = (audio.duration(), began.elapsed().as_millis(), (began - asked).as_millis());
+    let secs = span.map_or(audio.duration(), |(_, n)| n as f64 / f64::from(audio.sample_rate.max(1)));
+    let (ms, waited) = (began.elapsed().as_millis(), (began - asked).as_millis());
     let (mel, chip) = (found.mel_ms, npu.as_deref().map_or("the CPU", |n| n.chip()));
     crate::note(&match (found.on_npu, found.on_cpu) {
         (0, _) => format!(
@@ -621,11 +652,17 @@ pub fn refine_until(
 ) -> Result<(), String> {
     let hint = hint.into();
     let bpm_hint = hint.bpm;
-    let (beats, downbeats) = detect_until(audio, stop)?;
+    let span = steady_span(analysis, tag_tempo(bpm_hint), audio.len(), audio.sample_rate);
+    let (beats, downbeats) = detect_span(audio, span, stop)?;
     let (beats, bpm) = in_range(beats, &downbeats, hint.range());
     let fitted = gridfit::fit(&beats, Some(&downbeats), bpm).ok_or("too few beats to fit a grid")?;
     let grid = match tag_tempo(bpm_hint) {
-        Some(bpm) => BeatGrid::constant(bpm, fitted.grid.markers()[0].seconds),
+        // From a span, the phase it heard is carried back to the beat nearest the DSP's first.
+        Some(bpm) => {
+            let (heard, period) = (fitted.grid.markers()[0].seconds, 60.0 / bpm);
+            let back = if span.is_some() { ((heard - analysis.first_beat) / period).round() * period } else { 0.0 };
+            BeatGrid::constant(bpm, heard - back)
+        }
         None => fitted.grid,
     };
     // Bars start where the model hears downbeats, so their lengths follow the song (9/8 as 2+2+2+3 too).
@@ -638,6 +675,21 @@ pub fn refine_until(
     analysis.grid_fit = gridfit::share_on(&beats, &analysis.grid) as f32;
     analysis.neural_beats = true;
     Ok(())
+}
+
+/// Seconds of a steady song Beat This! hears where the tag's tempo and a sure DSP grid agree.
+const SPAN_SECS: f64 = 60.0;
+/// Frames pushed to the model at once from a span.
+const SPAN_PIECE: usize = 1 << 16;
+
+/// The frames `(first, n)` mid-song that settle a steady song's phase and bars: where its tags' `tag` tempo and a
+/// sure DSP grid of `analysis` agree (one tempo, its beats on it), the rest only repeats them. None: the whole song.
+fn steady_span(analysis: &Analysis, tag: Option<f64>, frames: usize, rate: u32) -> Option<(usize, usize)> {
+    let tag = tag?;
+    let agree = (analysis.bpm / tag - 1.0).abs() < 0.005;
+    let sure = analysis.grid_fit >= 0.9 && !analysis.grid_unsure && analysis.grid.markers().len() <= 1;
+    let n = (SPAN_SECS * f64::from(rate)) as usize;
+    (agree && sure && frames > n * 2).then(|| ((frames - n) / 2, n))
 }
 
 /// The tempo of `beats` (from the median gap) and the beats at that tempo,
@@ -677,6 +729,25 @@ mod tests {
     use super::*;
     use crate::analysis::analyse;
     use crate::synth;
+
+    #[test]
+    fn a_steady_song_its_tags_agree_with_is_heard_over_a_minute_mid_song() {
+        let audio = synth::render_with(124.0, 0.3, 200.0, 7);
+        let mut a = analyse(&audio, None);
+        a.grid = BeatGrid::constant(124.0, 0.3);
+        (a.bpm, a.grid_fit, a.grid_unsure) = (124.0, 0.95, false);
+        let (frames, rate) = (audio.len(), audio.sample_rate);
+        let (first, n) = steady_span(&a, Some(124.0), frames, rate).expect("a span");
+        assert_eq!(n, 60 * rate as usize);
+        assert!(first > 0 && first + n < frames);
+        assert!(steady_span(&a, Some(93.0), frames, rate).is_none(), "a tag the grid is not at");
+        assert!(steady_span(&a, None, frames, rate).is_none(), "no tag");
+        a.grid_unsure = true;
+        assert!(steady_span(&a, Some(124.0), frames, rate).is_none(), "an unsure grid");
+        a.grid_unsure = false;
+        a.grid_fit = f32::NAN;
+        assert!(steady_span(&a, Some(124.0), frames, rate).is_none(), "a fit not known");
+    }
 
     #[test]
     fn folds_the_beats_tempo_into_the_range() {
@@ -802,22 +873,22 @@ mod tests {
     fn chunks_on_the_npu_give_the_cpu_beats() {
         let Some((cpu, stub)) = models() else { return };
         let audio = synth::render_with(124.0, 0.3, 70.0, 7);
-        let want = run(&cpu, None, &audio, &|| false).unwrap();
+        let want = run(&cpu, None, &audio, None, &|| false).unwrap();
         assert_eq!((want.on_npu, want.on_cpu), (0, 3));
         let npu = stub(false, 1.0);
-        let got = run(&cpu, Some(&npu), &audio, &|| false).unwrap();
+        let got = run(&cpu, Some(&npu), &audio, None, &|| false).unwrap();
         assert_eq!((got.on_npu, got.on_cpu), (2, 1), "its first chunk is checked on the CPU");
         assert!(npu.proven());
         assert_eq!((&got.beats, &got.downbeats), (&want.beats, &want.downbeats));
         assert!(want.beats.len() > 100, "{}", want.beats.len());
         let refused = stub(true, 1.0);
-        let got = run(&cpu, Some(&refused), &audio, &|| false).unwrap();
+        let got = run(&cpu, Some(&refused), &audio, None, &|| false).unwrap();
         assert_eq!(refused.calls.load(Ordering::Relaxed), 1);
         assert_eq!((got.on_npu, got.on_cpu), (0, 3));
         assert_eq!(got.beats, want.beats);
         assert!(refused.given_up.lock().unwrap().is_empty(), "a chunk not run is not held against the chip");
         let wrong = stub(false, -3.0);
-        let got = run(&cpu, Some(&wrong), &audio, &|| false).unwrap();
+        let got = run(&cpu, Some(&wrong), &audio, None, &|| false).unwrap();
         assert_eq!((wrong.calls.load(Ordering::Relaxed), got.on_npu, got.on_cpu), (1, 0, 3));
         assert_eq!(got.beats, want.beats, "the wrong chip's answers are never used");
         assert!(wrong.given_up.lock().unwrap()[0].contains("dB from the CPU's"));
@@ -843,10 +914,10 @@ mod tests {
         let audio = synth::render_with(124.0, 0.3, 100.0, 7);
         let npu = stub(false, 1.0);
         let stop = || npu.calls.load(Ordering::Relaxed) >= 1;
-        assert_eq!(run(&cpu, Some(&npu), &audio, &stop).err().as_deref(), Some(STOPPED));
+        assert_eq!(run(&cpu, Some(&npu), &audio, None, &stop).err().as_deref(), Some(STOPPED));
         assert_eq!(npu.calls.load(Ordering::Relaxed), 1);
         let began = Instant::now();
-        assert_eq!(run(&cpu, None, &audio, &|| true).err().as_deref(), Some(STOPPED));
+        assert_eq!(run(&cpu, None, &audio, None, &|| true).err().as_deref(), Some(STOPPED));
         assert!(began.elapsed().as_millis() < 50, "{:?}", began.elapsed());
         let mut a = analyse(&audio, None);
         assert_eq!(refine_until(&mut a, &audio, None, &|| true), Err(STOPPED.into()));
