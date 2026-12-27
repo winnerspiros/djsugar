@@ -1,4 +1,6 @@
 [default.extend-words]
+# A script name in the full-set decode (fullset.py).
+fullset = "fullset"
 # song names in the flow-eval scorecards
 weeknd = "weeknd"
 zise = "zise"
