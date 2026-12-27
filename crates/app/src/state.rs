@@ -8820,6 +8820,8 @@ impl State {
             Field::Listen
         } else if self.view == View::Prepare {
             Field::Prep
+        } else if self.light_typing() {
+            Field::Light
         } else {
             Field::Query
         }
@@ -8836,6 +8838,7 @@ impl State {
             Field::Listen => &mut self.listen.words,
             Field::Query => &mut self.query,
             Field::Prep => self.prepare.find.text_mut(),
+            Field::Light => &mut self.lights.text,
         }
     }
 
@@ -8850,6 +8853,7 @@ impl State {
             Field::Hub | Field::Ed => {}
             Field::Listen => self.listen.type_words(|_| {}),
             Field::Prep => self.prepare.find.typed(),
+            Field::Light => self.lights.typed(),
             Field::Query => {
                 let q = std::mem::take(&mut self.query);
                 self.search(q);
@@ -8872,6 +8876,7 @@ impl State {
             Field::Listen => &self.listen.words,
             Field::Query => &self.query,
             Field::Prep => self.prepare.find.text(),
+            Field::Light => &self.lights.text,
         };
         (text.clone(), self.caret.anchor, self.caret.at)
     }
@@ -9188,6 +9193,19 @@ impl State {
                     self.hub_pick = None;
                     self.hub.search();
                 }
+                _ => {}
+            }
+            return;
+        }
+        if self.light_typing() {
+            match key {
+                Key::Backspace => {
+                    self.lights.text.pop();
+                    self.lights.typed();
+                    self.caret = crate::edit::Caret::end(&self.lights.text);
+                }
+                Key::Escape => self.lights.typed_end(false),
+                Key::Enter => self.lights.typed_end(true),
                 _ => {}
             }
             return;
@@ -14399,6 +14417,8 @@ enum Field {
     Query,
     /// Prepare's song search, or the tag being named in its edit sheet.
     Prep,
+    /// A word typed in Lighting: a search, a group's name or what a lamp asks.
+    Light,
 }
 
 pub const LISTEN_HOME: u8 = 0;

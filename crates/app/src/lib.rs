@@ -1874,6 +1874,8 @@ pub(crate) mod android {
         crate::stage("start");
         std::panic::set_hook(Box::new(|info| crate::diag(&format!("panicked: {info}"))));
         APP.set(app.clone());
+        // The torch reaches the camera through this activity's VM.
+        djsugar_light::home::torch::attach(app.vm_as_ptr(), app.activity_as_ptr());
         if let Some(dir) = app.internal_data_path() {
             djsugar_engine::cache::set_dir(dir.join("cache"));
             crate::store::set_dir(dir);
@@ -2240,7 +2242,7 @@ fn let_go(data: &'static [u8]) {
 /// Whether the phone may turn upright for the view shown: the player and Prepare lay themselves out for either
 /// shape, while the decks need the phone on its side.
 fn may_stand(s: &State) -> bool {
-    !s.mini && (s.view == state::View::Lib || sugar::own_page(s.view))
+    !s.mini && s.view != state::View::Light && (s.view == state::View::Lib || sugar::own_page(s.view))
 }
 
 #[cfg(test)]
@@ -2333,7 +2335,7 @@ mod stand_tests {
         for (view, stands) in [
             (View::Lib, true),
             (View::Prepare, true),
-            (View::Light, true),
+            (View::Light, false),
             (View::Create, true),
             (View::Games, true),
             (View::Dj, false),
