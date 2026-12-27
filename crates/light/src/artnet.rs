@@ -1,0 +1,187 @@
+//! Art-Net 4: DMX frames, node polling and timecode over UDP port 6454.
+
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+
+/// The UDP port every Art-Net node listens on.
+pub const PORT: u16 = 6454;
+const ID: &[u8; 8] = b"Art-Net\0";
+const VERSION: u16 = 14;
+const OP_POLL: u16 = 0x2000;
+const OP_POLL_REPLY: u16 = 0x2100;
+const OP_DMX: u16 = 0x5000;
+const OP_TIMECODE: u16 = 0x9700;
+
+/// A 15-bit Art-Net port address: net (7 bits), subnet (4) and universe (4).
+pub fn port_address(net: u8, subnet: u8, universe: u8) -> u16 {
+    (u16::from(net & 0x7f) << 8) | (u16::from(subnet & 0x0f) << 4) | u16::from(universe & 0x0f)
+}
+
+fn header(op: u16) -> Vec<u8> {
+    let mut p = ID.to_vec();
+    p.extend_from_slice(&op.to_le_bytes());
+    p
+}
+
+/// An ArtDmx packet carrying `data` (2..=512 channels, padded to an even length).
+pub fn dmx(sequence: u8, address: u16, data: &[u8]) -> Vec<u8> {
+    let mut len = data.len().clamp(2, crate::SLOTS);
+    len += len % 2;
+    let mut p = header(OP_DMX);
+    p.extend_from_slice(&VERSION.to_be_bytes());
+    p.push(sequence);
+    p.push(0);
+    p.extend_from_slice(&(address & 0x7fff).to_le_bytes());
+    p.extend_from_slice(&(len as u16).to_be_bytes());
+    let start = p.len();
+    p.resize(start + len, 0);
+    let n = data.len().min(len);
+    p[start..start + n].copy_from_slice(&data[..n]);
+    p
+}
+
+/// An ArtPoll asking every node to answer with an ArtPollReply.
+pub fn poll() -> Vec<u8> {
+    let mut p = header(OP_POLL);
+    p.extend_from_slice(&VERSION.to_be_bytes());
+    p.extend_from_slice(&[0x02, 0x00]);
+    p
+}
+
+/// Frame rates Art-Net timecode carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rate {
+    Film,
+    Ebu,
+    Drop,
+    Smpte,
+}
+
+/// An ArtTimeCode packet for hours:minutes:seconds:frames.
+pub fn timecode(rate: Rate, hours: u8, minutes: u8, seconds: u8, frames: u8) -> Vec<u8> {
+    let mut p = header(OP_TIMECODE);
+    p.extend_from_slice(&VERSION.to_be_bytes());
+    p.extend_from_slice(&[0, 0, frames, seconds, minutes, hours, rate as u8]);
+    p
+}
+
+/// A node that answered a poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub ip: Ipv4Addr,
+    pub short_name: String,
+    pub long_name: String,
+    /// Port addresses of its outputs.
+    pub outputs: Vec<u16>,
+}
+
+fn text(b: &[u8]) -> String {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into_owned()
+}
+
+/// Reads an ArtPollReply; None for any other packet.
+pub fn poll_reply(p: &[u8]) -> Option<Node> {
+    if p.len() < 207 || &p[..8] != ID || u16::from_le_bytes([p[8], p[9]]) != OP_POLL_REPLY {
+        return None;
+    }
+    let ip = Ipv4Addr::new(p[10], p[11], p[12], p[13]);
+    let net = p[18];
+    let sub = p[19];
+    let ports = usize::from(p[173].min(4));
+    let outputs = (0..ports).filter(|&i| p[174 + i] & 0x80 != 0).map(|i| port_address(net, sub, p[190 + i])).collect();
+    Some(Node { ip, short_name: text(&p[26..44]), long_name: text(&p[44..108]), outputs })
+}
+
+/// Sends universes to one node (unicast) or to the broadcast address.
+#[derive(Debug)]
+pub struct Sender {
+    socket: UdpSocket,
+    to: SocketAddr,
+    sequence: u8,
+}
+
+impl Sender {
+    pub fn new(to: Ipv4Addr) -> std::io::Result<Self> {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        socket.set_broadcast(true)?;
+        Ok(Self { socket, to: SocketAddr::from((to, PORT)), sequence: 0 })
+    }
+
+    pub fn send(&mut self, address: u16, frame: &crate::Frame) -> std::io::Result<()> {
+        self.sequence = self.sequence.checked_add(1).unwrap_or(1);
+        self.socket.send_to(&dmx(self.sequence, address, frame), self.to)?;
+        Ok(())
+    }
+
+    pub fn send_raw(&self, packet: &[u8]) -> std::io::Result<()> {
+        self.socket.send_to(packet, self.to).map(drop)
+    }
+}
+
+/// Broadcasts a poll and gathers the replies that arrive within `wait`.
+pub fn discover(wait: std::time::Duration) -> std::io::Result<Vec<Node>> {
+    let socket =
+        UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT)).or_else(|_| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)))?;
+    socket.set_broadcast(true)?;
+    socket.send_to(&poll(), (Ipv4Addr::BROADCAST, PORT))?;
+    let end = std::time::Instant::now() + wait;
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut buf = [0u8; 1024];
+    while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+        socket.set_read_timeout(Some(left.max(std::time::Duration::from_millis(1))))?;
+        match socket.recv(&mut buf) {
+            Ok(n) => {
+                if let Some(node) = poll_reply(&buf[..n])
+                    && !nodes.contains(&node)
+                {
+                    nodes.push(node);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dmx_packet_has_the_published_layout() {
+        let p = dmx(7, port_address(1, 2, 3), &[255, 128, 1]);
+        assert_eq!(&p[..8], b"Art-Net\0");
+        assert_eq!(&p[8..10], &[0x00, 0x50]);
+        assert_eq!(&p[10..12], &[0, 14]);
+        assert_eq!(p[12], 7);
+        assert_eq!(&p[14..16], &[0x23, 0x01]);
+        assert_eq!(&p[16..18], &[0, 4]);
+        assert_eq!(&p[18..], &[255, 128, 1, 0]);
+    }
+
+    #[test]
+    fn a_poll_reply_names_the_node_and_its_outputs() {
+        let mut p = vec![0u8; 239];
+        p[..8].copy_from_slice(ID);
+        p[8..10].copy_from_slice(&OP_POLL_REPLY.to_le_bytes());
+        p[10..14].copy_from_slice(&[10, 0, 0, 9]);
+        p[18] = 0;
+        p[19] = 1;
+        p[26..30].copy_from_slice(b"Node");
+        p[173] = 2;
+        p[174] = 0x80;
+        p[175] = 0x80;
+        p[190] = 0;
+        p[191] = 5;
+        let node = poll_reply(&p).unwrap();
+        assert_eq!(node.ip, Ipv4Addr::new(10, 0, 0, 9));
+        assert_eq!(node.short_name, "Node");
+        assert_eq!(node.outputs, vec![0x10, 0x15]);
+    }
+
+    #[test]
+    fn timecode_carries_the_fields_in_order() {
+        let p = timecode(Rate::Smpte, 1, 2, 3, 4);
+        assert_eq!(&p[14..], &[4, 3, 2, 1, 3]);
+    }
+}

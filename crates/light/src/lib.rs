@@ -1,0 +1,22 @@
+//! Stage lighting: DMX512 frames sent over Art-Net, sACN or USB interfaces, fixture
+//! definitions read from open libraries, a patch of fixtures and a show driven by the music.
+
+pub mod artnet;
+pub mod fixture;
+pub mod fx;
+pub mod gdtf;
+pub mod midi;
+pub mod ofl;
+pub mod osc;
+pub mod output;
+pub mod patch;
+pub mod rdm;
+pub mod sacn;
+pub mod usb;
+mod zip;
+
+/// Channels in one DMX512 universe.
+pub const SLOTS: usize = 512;
+
+/// One universe of channel levels, slot 1 at index 0.
+pub type Frame = [u8; SLOTS];

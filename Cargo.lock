@@ -1458,6 +1458,15 @@ name = "djsugar-js"
 version = "0.1.0"
 
 [[package]]
+name = "djsugar-light"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "roxmltree",
+ "serde_json",
+]
+
+[[package]]
 name = "djsugar-link"
 version = "0.1.0"
 dependencies = [
