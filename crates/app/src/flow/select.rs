@@ -164,6 +164,9 @@ mod tests {
         assert_eq!(family("Tech House"), 5);
     }
 
+    /// The released model's first four scores for the input below, from the trainer's export_s.py.
+    const WANT: [f32; 4] = [4.664_352, -0.660_871_4, 1.735_257_4, 3.963_332_7];
+
     /// Opens the exported model in rten when `FLOW_SELECT_DIR` names its folder, and checks the trainer's scores.
     #[test]
     fn the_exported_model_opens_in_rten() {
@@ -174,8 +177,8 @@ mod tests {
         let mut x: Vec<f32> = (0..CANDS).flat_map(|i| [i as f32 * 3.0, i as f32 * 5.0]).collect();
         x[..2].copy_from_slice(&[5.0, 13.0]);
         let out = s.run(&[(&[1, CTX, 2], &c), (&[1, 1], &[4.0]), (&[1, CANDS, 2], &x)]).unwrap();
-        let want: Vec<f32> = std::env::var("FLOW_SELECT_REF").unwrap().split(',').map(|v| v.parse().unwrap()).collect();
-        for (a, b) in out[0].iter().zip(&want) {
+        assert!(out[0].len() >= WANT.len());
+        for (a, b) in out[0].iter().zip(&WANT) {
             assert!((a - b).abs() < 1e-3, "{a} vs {b}");
         }
     }

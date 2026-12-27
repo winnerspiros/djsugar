@@ -1,4 +1,4 @@
-# fullset.py SET : whole-set decode (every second of the mix, not only transition windows).
+# wholeset.py SET : whole-set decode (every second of the mix, not only transition windows).
 # Needs on the VM (boot.sh): ~/w/mix.wav, ~/w/sep/htdemucs/c<i>/<stem>.wav (560 s chunks), ~/v venv, yt.
 # Needs in GCS: work/SET/shz.jsonl (Shazam every 7.5 s from the local host; GCP IPs are throttled).
 # Tracklist = Shazam runs (>= 2 hits of one key); originals by ytsearch1 + htdemucs (bulk/worker.sep);
