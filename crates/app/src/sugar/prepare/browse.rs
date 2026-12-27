@@ -116,6 +116,8 @@ type Pills = Vec<(String, bool, Bx)>;
 pub enum Typing {
     Search,
     Tag,
+    /// The words of a set or playlist to make.
+    Ask,
 }
 
 /// A finger on a row or a tray song: how far it went and which way it was read.
@@ -146,6 +148,7 @@ pub struct Finder {
     pub marks: Marks,
     words: String,
     tag_words: String,
+    pub(super) ask_words: String,
     pub(crate) typing: Option<Typing>,
     sort: u8,
     bpm: u8,
@@ -170,16 +173,24 @@ pub struct Finder {
 impl Finder {
     /// The words of the field typed into, for the text input.
     pub(crate) fn text(&self) -> &String {
-        if self.typing == Some(Typing::Tag) { &self.tag_words } else { &self.words }
+        match self.typing {
+            Some(Typing::Tag) => &self.tag_words,
+            Some(Typing::Ask) => &self.ask_words,
+            _ => &self.words,
+        }
     }
 
     pub(crate) fn text_mut(&mut self) -> &mut String {
-        if self.typing == Some(Typing::Tag) { &mut self.tag_words } else { &mut self.words }
+        match self.typing {
+            Some(Typing::Tag) => &mut self.tag_words,
+            Some(Typing::Ask) => &mut self.ask_words,
+            _ => &mut self.words,
+        }
     }
 
     /// The words typed changed.
     pub(crate) fn typed(&mut self) {
-        if self.typing != Some(Typing::Tag) {
+        if self.typing == Some(Typing::Search) || self.typing.is_none() {
             self.rev += 1;
         }
     }
@@ -189,6 +200,7 @@ impl Finder {
         self.typing = match t {
             Some(Target::Prepare(Prep::Find(Bx::Field | Bx::Wipe))) => Some(Typing::Search),
             Some(Target::Prepare(Prep::Find(Bx::TagField | Bx::AddTag))) => Some(Typing::Tag),
+            Some(Target::Prepare(Prep::Make(super::Mk::Field))) => Some(Typing::Ask),
             _ => None,
         };
     }

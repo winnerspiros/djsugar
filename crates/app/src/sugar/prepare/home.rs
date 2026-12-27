@@ -1,21 +1,21 @@
-//! Prepare's home: one screen telling what each part is for, with live counts, and a map of the library in
-//! depth (tempo across, energy up, key as colour and depth), turned by a finger, flat when asked or calm.
+//! Prepare's home: Make a set and Make a playlist first, the recent sets and lists made for the owner; the
+//! parts one level down with live counts, and a small library map in depth only when asked.
 
 use std::time::Instant;
 
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::{ACCENT, DIM, INBOX, MIX, Prep, Prepare, SETS, SONGS, TEXT};
+use super::{ACCENT, DIM, INBOX, MIX, Mk, Prep, Prepare, SETS, SONGS, TEXT};
 use crate::listen::glass::{self, Mark, WHITE, mix};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
 const TITLE: Style = Style::new(30.0, Weight::Bold, TEXT);
-const LEAD: Style = Style::new(14.0, Weight::Regular, DIM);
 const NAME: Style = Style::new(19.0, Weight::Semibold, TEXT);
 const SAY: Style = Style::new(13.0, Weight::Regular, DIM);
-const STAT: Style = Style::new(30.0, Weight::Bold, TEXT);
+const BIG: Style = Style::new(20.0, Weight::Bold, TEXT);
+const HEADING: Style = Style::new(13.0, Weight::Bold, DIM);
 const SMALL: Style = Style::new(13.0, Weight::Semibold, TEXT);
 /// The colour each part goes by, here and in the head.
 pub(super) const TINTS: [u32; 4] = [rgb(0x4fd8ff), ACCENT, rgb(0xa98bff), rgb(0xffb74d)];
@@ -46,6 +46,8 @@ pub(super) struct Home {
     spin: f32,
     moved: f32,
     pub(super) flat: bool,
+    /// The library map shown, small, beside the parts; put away until asked.
+    pub(super) map: bool,
     calm: bool,
     hint: Option<bool>,
     dots: Vec<Dot>,
@@ -133,12 +135,13 @@ impl Prepare {
             return false;
         }
         let t = h.since.map_or(0.0, |s| crate::clock::elapsed(s).as_secs_f32());
-        t < ENTER || (!h.flat && h.spin.abs() > 0.02)
+        t < ENTER || (h.map && !h.flat && h.spin.abs() > 0.02)
     }
 
     /// Back home: the cards settle in again.
     pub(super) fn go_home(&mut self) {
         self.home.out = false;
+        self.maker.open = false;
         self.home.since = Some(crate::clock::now());
         self.sheet = false;
     }
@@ -159,6 +162,13 @@ impl Prepare {
             Prep::Home => self.go_home(),
             Prep::Hint => self.hint_read(),
             Prep::Flat => self.home.flat = !self.home.flat,
+            Prep::Map => self.home.map = !self.home.map,
+            Prep::Recent(i) if i < self.sets.sets.len() => {
+                self.hint_read();
+                self.open = i;
+                self.press(s, Prep::Section(SETS));
+                self.press(s, Prep::OpenSet(i));
+            }
             Prep::Orbit | Prep::Dot(_) => {
                 self.home.moved = 0.0;
                 self.home.spin = 0.0;
@@ -232,6 +242,7 @@ impl Prepare {
 
     pub(super) fn home_paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         self.home_dots(s);
+        self.make_known(s);
         let now = crate::clock::now();
         let h = &mut self.home;
         h.calm = s.settings.on(crate::settings::Opt::Calm);
@@ -242,40 +253,26 @@ impl Prepare {
         };
         let dt = h.last.map_or(0.0, |l| crate::clock::elapsed(l).as_secs_f32().min(0.05));
         h.last = Some(now);
-        if !h.calm && !h.flat {
+        if !h.calm && !h.flat && h.map {
             h.yaw += h.spin * dt;
             h.spin *= (-2.5 * dt).exp();
         }
-        // Built for a phone on its side and a desktop: parts down the left, the map filling the right.
+        // On its side: making on the left, the parts and the small map on the right.
         let short = r.h < 560.0;
         let pad = if short { 16.0 } else { 32.0 };
         let inner = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad * 2.0);
+        let side = (inner.w * 0.3).clamp(220.0, 380.0);
+        let main = Rect::new(inner.x, inner.y, inner.w - side - 16.0, inner.h);
         let title = if short { Style { px: 24.0, ..TITLE } } else { TITLE };
         let rise = (1.0 - spring(t / ENTER)) * 18.0;
-        let tw = p.text(inner.x, inner.y + title.px * 0.8 + rise, title, "Get ready to play");
-        let mut y = inner.y + title.px * 0.8 + 14.0;
-        if !short {
-            p.text_in(
-                inner.x,
-                y + 14.0,
-                inner.w * 0.6,
-                LEAD,
-                "Fix what your songs still need, plan sets along an energy curve, build mixes.",
-            );
-            y += 26.0;
-        }
+        let tw = p.text(main.x, main.y + title.px * 0.8 + rise, title, "Get ready to play");
         if hint {
-            let x = inner.x + tw + 24.0;
-            self.home_hint(p, s, Rect::new(x, inner.y - 8.0, inner.x + inner.w - x, 62.0));
+            let x = main.x + tw + 24.0;
+            self.home_hint(p, s, Rect::new(x, main.y - 8.0, main.x + main.w - x, 62.0));
         }
-        y += 14.0;
-        let room = inner.y + inner.h - y;
-        let lw = (inner.w * 0.4).clamp(280.0, 480.0);
-        self.home_cards(p, s, Rect::new(inner.x, y, lw, room), t);
-        let map = Rect::new(inner.x + lw + 16.0, y, inner.w - lw - 16.0, room);
-        if map.h >= 130.0 && map.w >= 240.0 {
-            self.home_map(p, s, map, t);
-        }
+        let y = main.y + title.px * 0.8 + if short { 24.0 } else { 34.0 };
+        self.home_start(p, s, Rect::new(main.x, y, main.w, main.y + main.h - y), t);
+        self.home_side(p, s, Rect::new(main.x + main.w + 16.0, inner.y, side, inner.h), t);
     }
 
     fn home_hint(&self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -287,10 +284,10 @@ impl Prepare {
         }
         p.outlined(b.x, b.y, b.w, b.h, 16.0, fade(ACCENT, 0x14), 1.0, fade(ACCENT, 0x55));
         glass::mark(p, Mark::Bolt, (b.x + 26.0, b.y + b.h * 0.5), 9.0, ACCENT);
-        let (first, then) = if p.text_width(SMALL, "New here? Fix what the Inbox lists first.") > room {
-            ("New here? Start in the Inbox,", "then make a set.")
+        let (first, then) = if p.text_width(SMALL, "New here? Tap Make a set and say what you want.") > room {
+            ("New here? Tap Make a set,", "then say what you want.")
         } else {
-            ("New here? Fix what the Inbox lists first.", "Then put songs in order in Sets. Tap a card to open it.")
+            ("New here? Tap Make a set and say what you want.", "Songs are chosen to mix well; change them with a tap.")
         };
         p.text_in(b.x + 46.0, b.y + b.h * 0.5 - 3.0, room, SMALL, first);
         p.text_in(b.x + 46.0, b.y + b.h * 0.5 + 15.0, room, SAY, then);
@@ -301,95 +298,132 @@ impl Prepare {
         hit(s, ok, Target::Prepare(Prep::Hint));
     }
 
-    fn home_cards(&mut self, p: &mut Painter, s: &mut State, r: Rect, t: f32) {
+    /// The two big ways in, the sets made lately and the lists made for the owner.
+    fn home_start(&mut self, p: &mut Painter, s: &mut State, r: Rect, t: f32) {
+        let gap = 12.0;
+        let bh = (r.h * 0.34).clamp(80.0, 150.0);
+        let bw = (r.w - gap) * 0.5;
+        let big = [
+            (Mk::Start(false), "Make a set", "Say it: Greek party 2h peak at 1h", ACCENT),
+            (Mk::Start(true), "Make a playlist", "Smart lists that stay fresh", rgb(0x4fd8ff)),
+        ];
+        for (k, (mk, name, say, tint)) in big.into_iter().enumerate() {
+            let k_in = spring((t - k as f32 * 0.07) / ENTER).clamp(0.0, 1.2);
+            let b = Rect::new(r.x + k as f32 * (bw + gap), r.y + (1.0 - k_in) * 20.0, bw, bh);
+            let down = s.pressed(Target::Prepare(Prep::Make(mk)));
+            card(p, b, tint, k_in.min(1.0), down);
+            let mid = b.y + b.h * 0.5;
+            glass::mark(p, if k == 0 { Mark::Wave } else { Mark::Library }, (b.x + 34.0, mid), 12.0, tint);
+            p.text_in(b.x + 60.0, mid + 2.0, b.w - 76.0, BIG, name);
+            p.text_in(b.x + 60.0, mid + 24.0, b.w - 76.0, SAY, say);
+            hit(s, b, Target::Prepare(Prep::Make(mk)));
+        }
+        let mut y = r.y + bh + 26.0;
+        p.text(r.x, y, HEADING, "RECENT SETS");
+        y += 8.0;
+        let sets = &self.sets.sets;
+        if sets.is_empty() {
+            p.text_in(r.x, y + 26.0, r.w, SAY, "Your sets show here once made.");
+            y += 40.0;
+        } else {
+            let n = sets.len().min(3);
+            let cw = (r.w - gap * (n as f32 - 1.0)) / n as f32;
+            for (k, i) in (0..sets.len()).rev().take(n).enumerate() {
+                let st = &sets[i];
+                let b = Rect::new(r.x + k as f32 * (cw + gap), y, cw, 56.0);
+                let down = s.pressed(Target::Prepare(Prep::Recent(i)));
+                p.outlined(
+                    b.x,
+                    b.y,
+                    b.w,
+                    b.h,
+                    14.0,
+                    fade(WHITE, if down { 0x22 } else { 0x0c }),
+                    1.0,
+                    fade(WHITE, 0x22),
+                );
+                p.text_in(b.x + 14.0, b.y + 24.0, b.w - 28.0, SMALL, &st.name);
+                let mins = if st.minutes > 0 { format!(", {} min", st.minutes) } else { String::new() };
+                p.text_in(b.x + 14.0, b.y + 43.0, b.w - 28.0, SAY, &format!("{} songs{mins}", st.songs.len()));
+                hit(s, b, Target::Prepare(Prep::Recent(i)));
+            }
+            y += 56.0 + 6.0;
+        }
+        if y + 22.0 + FINGER > r.y + r.h || self.maker.suggested.is_empty() {
+            return;
+        }
+        y += 18.0;
+        p.text(r.x, y, HEADING, "SUGGESTED FOR YOU");
+        y += 8.0;
+        let mut x = r.x;
+        for (n, l) in self.maker.suggested.iter().enumerate() {
+            let w = (p.text_width(SMALL, &l.name) + 30.0).max(FINGER);
+            if x + w > r.x + r.w {
+                break;
+            }
+            let b = Rect::new(x, y, w, FINGER);
+            let down = s.pressed(Target::Prepare(Prep::Make(Mk::Suggest(n))));
+            p.outlined(
+                b.x,
+                b.y + 4.0,
+                b.w,
+                b.h - 8.0,
+                18.0,
+                fade(rgb(0x4fd8ff), if down { 0x40 } else { 0x16 }),
+                1.0,
+                fade(rgb(0x4fd8ff), 0x60),
+            );
+            crate::theme::centred(p, b, SMALL, &l.name);
+            hit(s, b, Target::Prepare(Prep::Make(Mk::Suggest(n))));
+            x += w + 8.0;
+        }
+    }
+
+    /// The parts one level down, each a row with its count, and the library map, small, when asked.
+    fn home_side(&mut self, p: &mut Painter, s: &mut State, r: Rect, t: f32) {
         self.mix.refresh();
-        let (sets, planned) = (self.sets.sets.len(), self.sets.sets.iter().map(|st| st.songs.len()).sum::<usize>());
+        let rows_h = FINGER + 4.0;
+        let (sets, mixes) = (self.sets.sets.len(), self.mix.mixes.mixes.len());
         let (done, all) = (self.pool.len(), s.entries.len());
-        let mixes = self.mix.mixes.mixes.len();
-        let (needs, unmapped) = self.inbox_summary(s);
-        let plural = |n: usize, one: &str, many: &str| if n == 1 { one.to_string() } else { many.to_string() };
-        let items: [(u8, Mark, &str, &str, usize, String, String); 4] = [
+        let (needs, _) = self.inbox_summary(s);
+        let mut rows: Vec<(Prep, Mark, &str, String, u32)> = vec![
+            (Prep::Card(SONGS), Mark::Library, "Library", format!("{done} of {all} mapped"), TINTS[usize::from(SONGS)]),
+            (Prep::Card(SETS), Mark::Wave, "Sets", sets.to_string(), TINTS[usize::from(SETS)]),
+            (Prep::Card(MIX), Mark::Columns, "Mixes", mixes.to_string(), TINTS[usize::from(MIX)]),
             (
-                SONGS,
-                Mark::Library,
-                "Library",
-                "Each song's map: parts, tempo, key, energy",
-                all,
-                plural(all, "song", "songs"),
-                if all == 0 { "Add a music folder in settings".into() } else { format!("{done} of {all} mapped") },
-            ),
-            (
-                SETS,
-                Mark::Wave,
-                "Sets",
-                "Songs in order along an energy curve",
-                sets,
-                plural(sets, "set", "sets"),
-                if sets == 0 { "Start your first set".into() } else { format!("{planned} songs planned") },
-            ),
-            (
-                MIX,
-                Mark::Columns,
-                "Mixes",
-                "A finished mix on a timeline, to export",
-                mixes,
-                plural(mixes, "mix", "mixes"),
-                if mixes == 0 { "Make one from a set".into() } else { "Open to edit or export".into() },
-            ),
-            (
-                INBOX,
+                Prep::Card(INBOX),
                 Mark::Bolt,
                 "Inbox",
-                "What your songs still need, one fix at a time",
-                needs,
-                plural(needs, "song", "songs"),
-                match (needs, unmapped) {
-                    (0, _) => "Nothing to fix".into(),
-                    (_, 0) => "Tap to go through them".into(),
-                    _ => format!("{unmapped} not mapped yet"),
-                },
+                if needs == 0 { "all fixed".into() } else { format!("{needs} to fix") },
+                TINTS[usize::from(INBOX)],
             ),
+            (Prep::EditTrack, Mark::Columns, "Edit a track", String::new(), rgb(0xa98bff)),
         ];
-        let gap = 12.0;
-        let ch = ((r.h - gap * 3.0) / 4.0).min(150.0);
-        for (k, (section, icon, name, say, count, unit, foot)) in items.into_iter().enumerate() {
-            let tint = TINTS[usize::from(section)];
-            let k_in = spring((t - k as f32 * 0.07) / ENTER).clamp(0.0, 1.2);
-            let b = Rect::new(r.x + (1.0 - k_in) * -30.0, r.y + k as f32 * (ch + gap), r.w, ch);
-            let down = s.pressed(Target::Prepare(Prep::Card(section)));
-            card(p, b, tint, k_in.min(1.0), down);
-            let ic = (ch - 28.0).clamp(36.0, 52.0);
-            let at = Rect::new(b.x + 16.0, b.y + (b.h - ic) * 0.5, ic, ic);
-            p.glow(at.x - 6.0, at.y - 6.0, at.w + 12.0, at.h + 12.0, 18.0, 16.0, fade(tint, 0x40));
-            glass::icon(p, at, tint, icon);
-            let arrow = (b.x + b.w - 22.0, b.y + b.h * 0.5);
-            let ink = fade(TEXT, 0x90);
-            p.line((arrow.0 - 3.0, arrow.1 - 7.0), (arrow.0 + 4.0, arrow.1), 2.2, ink);
-            p.line((arrow.0 + 4.0, arrow.1), (arrow.0 - 3.0, arrow.1 + 7.0), 2.2, ink);
-            // The count at the right, its unit under it; name, saying and state beside the icon.
-            let stat = count.to_string();
-            let sw = p.text_width(STAT, &stat).max(p.text_width(SAY, &unit));
-            let sx = arrow.0 - 18.0 - sw;
-            let mid = b.y + b.h * 0.5;
-            let (sy, uy) = if b.h >= 100.0 { (6.0, 26.0) } else { (0.0, 18.0) };
-            p.text(sx + (sw - p.text_width(STAT, &stat)) * 0.5, mid + sy, Style { colour: tint, ..STAT }, &stat);
-            p.text(sx + (sw - p.text_width(SAY, &unit)) * 0.5, mid + uy, SAY, &unit);
-            let tx = at.x + at.w + 14.0;
-            let room = sx - 12.0 - tx;
-            if b.h >= 100.0 {
-                p.text_in(tx, mid - 14.0, room, NAME, name);
-                p.text_in(tx, mid + 8.0, room, SAY, say);
-                p.text_in(tx, mid + 29.0, room, Style { colour: tint, ..SAY }, &foot);
-            } else {
-                p.text_in(tx, mid - 2.0, room, NAME, name);
-                p.text_in(tx, mid + 18.0, room, Style { colour: tint, ..SAY }, &foot);
-            }
-            if section == SONGS && all > 0 && done < all {
-                let lw = room.min(160.0);
-                p.rect(tx, b.y + b.h - 10.0, lw, 3.0, 1.5, fade(WHITE, 0x18));
-                p.glow(tx, b.y + b.h - 10.0, lw * done as f32 / all as f32, 3.0, 1.5, 3.0, tint);
-            }
-            hit(s, b, Target::Prepare(Prep::Card(section)));
+        let map = self.home.map;
+        rows.push((
+            Prep::Map,
+            Mark::Library,
+            if map { "Hide the map" } else { "Library map" },
+            String::new(),
+            rgb(0x7a6bff),
+        ));
+        let k_in = spring((t - 0.2) / ENTER).clamp(0.0, 1.0);
+        let shown: Vec<_> = if map { rows.split_off(rows.len() - 1) } else { rows };
+        let mut y = r.y;
+        for (tg, icon, name, foot, tint) in shown {
+            let b = Rect::new(r.x + (1.0 - k_in) * 20.0, y, r.w, FINGER);
+            let down = s.pressed(Target::Prepare(tg));
+            p.outlined(b.x, b.y, b.w, b.h, 14.0, fade(tint, if down { 0x30 } else { 0x0e }), 1.0, fade(WHITE, 0x1c));
+            glass::mark(p, icon, (b.x + 22.0, b.y + b.h * 0.5), 8.0, tint);
+            let fw = p.text_width(SAY, &foot);
+            p.text_in(b.x + 42.0, b.y + b.h * 0.5 + 5.0, b.w - 60.0 - fw, SMALL, name);
+            p.text(b.x + b.w - 14.0 - fw, b.y + b.h * 0.5 + 5.0, Style { colour: tint, ..SAY }, &foot);
+            hit(s, b, Target::Prepare(tg));
+            y += rows_h;
+        }
+        let area = Rect::new(r.x, y + 4.0, r.w, (r.y + r.h - y - 4.0).min(260.0));
+        if map && area.h >= 130.0 {
+            self.home_map(p, s, area, t);
         }
     }
 
@@ -406,10 +440,7 @@ impl Prepare {
             "Each dot is a song: tempo across, energy up, key as colour. Drag to turn, tap to open."
         };
         let toggle = Rect::new(r.x + r.w - 112.0, r.y + 12.0, 96.0, FINGER);
-        let edit = Rect::new(toggle.x - 124.0, toggle.y, 116.0, FINGER);
-        for (b, tg, words) in
-            [(toggle, Prep::Flat, if flat { "Show 3D" } else { "Show flat" }), (edit, Prep::EditTrack, "Edit a track")]
-        {
+        for (b, tg, words) in [(toggle, Prep::Flat, if flat { "Show 3D" } else { "Show flat" })] {
             if b.x < r.x + 20.0 + p.text_width(NAME, "Library map") + 8.0 {
                 continue;
             }
@@ -520,6 +551,9 @@ impl Prepare {
         }
         let legend = "slower  ->  faster";
         p.text_in(r.x + 20.0, foot, r.w * 0.5, lab, legend);
+        if r.w < 420.0 {
+            return;
+        }
         let kx = r.x + r.w - 20.0 - 12.0 * 12.0;
         p.text_in(kx - p.text_width(lab, "key") - 10.0, foot, 60.0, lab, "key");
         for n in 1..=12u8 {

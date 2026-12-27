@@ -21,7 +21,7 @@ pub struct Report {
     pub why: Vec<String>,
 }
 
-fn flow_song(p: &Pick) -> sequence::Song {
+pub(super) fn flow_song(p: &Pick) -> sequence::Song {
     let t = &p.traits;
     sequence::Song {
         key: p.song.path.clone(),

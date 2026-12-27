@@ -65,6 +65,8 @@ pub(super) struct Desk {
     pub(super) front: Option<Front>,
     pub(super) touch: bool,
     pub(super) curving: bool,
+    /// The chart drawn as ground in depth; flat and small until asked.
+    pub(super) depth: bool,
     pub(super) report: Option<arrange::Report>,
     pub(super) health: Option<Vec<ready::Issue>>,
     /// DELETE was pressed once: the next press deletes.
@@ -163,6 +165,7 @@ impl Prepare {
         let some = self.set().is_some();
         match t {
             Prep::Front(n) => self.desk.front = FRONTS.get(usize::from(n)).copied(),
+            Prep::Depth => self.desk.depth = !self.desk.depth,
 
             Prep::Delete if some && !self.desk.armed => self.desk.armed = true,
             Prep::Delete if some => {
@@ -431,6 +434,7 @@ impl Prepare {
         let items = [
             ("PLAY SET", true, Prep::Play),
             ("CURVE", self.desk.curving, Prep::Curve),
+            ("3D VIEW", self.desk.depth, Prep::Depth),
             ("AUTO ORDER", false, Prep::Order),
             ("PLAN JOINS", false, Prep::PlanAll),
             ("FILL", false, Prep::Fill),
@@ -456,7 +460,7 @@ impl Prepare {
         p.text_in(r.x + 12.0, r.y + 18.0, (r.w - lw - 36.0).max(0.0), HEAD, &st.name);
         p.text(r.x + r.w - lw - 12.0, r.y + 18.0, SOFT, &len);
         let g = Rect::new(r.x + 12.0, r.y + 28.0, r.w - 24.0, (r.h - 70.0).max(20.0));
-        if !st.songs.is_empty() && Self::deep(s, g) {
+        if self.desk.depth && !st.songs.is_empty() && Self::deep(s, g) {
             self.landscape(p, st, g);
         } else {
             self.graph(p, st, g, None);

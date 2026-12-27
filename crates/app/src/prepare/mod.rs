@@ -5,6 +5,7 @@ pub mod arrange;
 pub mod autocue;
 pub mod chem;
 pub mod inbox;
+pub mod make;
 pub mod map;
 pub mod marks;
 pub mod mix;

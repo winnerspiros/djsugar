@@ -41,11 +41,13 @@ const INBOX: u8 = 3;
 mod browse;
 mod home;
 mod inbox;
+mod make;
 mod mixes;
 mod sets;
 mod track;
 pub use browse::{Bx, Finder};
 pub use inbox::Ib;
+pub use make::Mk;
 pub use mixes::Mx;
 pub use track::Tk;
 /// Wider than this, every pane has a column of its own.
@@ -134,6 +136,13 @@ pub enum Prep {
     Flat,
     /// A song on the library map, by its row in the library.
     Dot(usize),
+    /// The library map shown on the home or put away; a recent set opened from the home.
+    Map,
+    Recent(usize),
+    /// The set's chart in depth or flat and small.
+    Depth,
+    /// The set and playlist maker's own.
+    Make(Mk),
     /// The track editor opened from the home on the song picked, else the first in the library.
     EditTrack,
 }
@@ -233,6 +242,7 @@ pub struct Prepare {
     inbox: inbox::Inbox,
     track: track::Editor,
     home: home::Home,
+    maker: make::Maker,
 }
 
 /// The panes of the view at a size.
@@ -535,6 +545,10 @@ impl State {
         }
         let ctrl = self.wheel_mods.ctrl;
         let pr = &mut self.prepare;
+        if pr.maker.open {
+            pr.make_wheel(dy);
+            return true;
+        }
         if pr.section == MIX {
             return pr.mix_wheel(x, y, dy, ctrl);
         }
@@ -569,7 +583,9 @@ impl Prepare {
             Prep::Mix(m) => self.mix_press(s, m),
             Prep::Find(b) => self.find_press(s, b),
             Prep::Track(x) => self.track_press(s, x),
+            Prep::Make(m) => self.make_press(s, m),
             Prep::Section(n) => {
+                self.maker.open = false;
                 if self.track.is_open() {
                     self.track_press(s, Tk::Close);
                 }
@@ -738,6 +754,7 @@ impl Prepare {
             Prep::Mix(m) => self.mix_drag(m, x, y, delta),
             Prep::Track(t) => self.track_drag(t, delta.0, delta.1),
             Prep::Find(b) => self.find_drag(b, x, y, delta),
+            Prep::Make(m) => self.make_drag(m, delta.1),
             Prep::List => self.scroll[0] = (self.scroll[0] - delta.1).max(0.0),
             Prep::Item(_) if self.moving.is_some() => self.moving = self.moving.map(|(f, _)| (f, y)),
             Prep::Item(_) | Prep::Journey | Prep::Join(_) | Prep::Gap(_) => {
@@ -930,6 +947,9 @@ impl Prepare {
         self.head(p, s, panes.head);
         let hh = panes.head.h;
         let body = Rect::new(r.x, r.y + hh, r.w, r.h - hh);
+        if self.maker.open {
+            return self.make_paint(p, s, body);
+        }
         if !self.home.out {
             return self.home_paint(p, s, body);
         }
@@ -1003,7 +1023,7 @@ impl Prepare {
         let tw = ((r.x + r.w - x - jobs - 24.0) / SECTIONS.len() as f32).clamp(60.0, 112.0);
         for (n, name) in SECTIONS.iter().enumerate() {
             let b = Rect::new(x + n as f32 * tw, r.y, tw, r.h);
-            let on = !at_home && usize::from(self.section) == n;
+            let on = !at_home && !self.maker.open && usize::from(self.section) == n;
             let tint = home::TINTS[n];
             let pill = Rect::new(b.x + 3.0, r.y + 6.0, b.w - 6.0, h - 4.0);
             if on {
@@ -1021,7 +1041,9 @@ impl Prepare {
         let wx = x + tw * SECTIONS.len() as f32 + 16.0;
         let room = r.x + r.w - wx - 24.0 - jobs;
         let mut trail = vec!["Prepare".to_string()];
-        if !at_home {
+        if self.maker.open {
+            trail.push(if self.maker.list() { "Make a playlist" } else { "Make a set" }.to_string());
+        } else if !at_home {
             trail.push(SECTIONS[usize::from(self.section)].to_string());
             if self.section == SETS
                 && let Some(st) = self.set()
@@ -1037,7 +1059,7 @@ impl Prepare {
         let (done, wanted) = self.mapped;
         let words = if wanted == 0 { String::new() } else { format!("{done} of {wanted} songs mapped") };
         let cw = p.text_width(SOFT, &crumbs) + 28.0;
-        if room - cw > 150.0 && !words.is_empty() && !at_home {
+        if room - cw > 150.0 && !words.is_empty() && !at_home && !self.maker.open {
             let wx = wx + cw;
             let room = room - cw;
             p.text_in(wx, r.y + r.h * 0.5 + 2.0, room, SOFT, &words);
@@ -1061,9 +1083,10 @@ impl Prepare {
             );
         };
         y = self.tools(p, s, r, y, bh);
-        // Room for the set in depth when it will be drawn so; else the flat chart's own height.
+        // Room for the set in depth only when asked; else a small flat chart, leaving the songs the room.
         let tall = (r.h * 0.36).clamp(148.0, 260.0);
-        let chart_h = if Self::deep(s, Rect::new(0.0, 0.0, r.w, tall - 70.0)) { tall } else { 148.0 };
+        let deep = self.desk.depth && Self::deep(s, Rect::new(0.0, 0.0, r.w, tall - 70.0));
+        let chart_h = if deep { tall } else { 112.0 };
         self.chart(p, s, &st, Rect::new(r.x + 8.0, y, r.w - 16.0, chart_h));
         y += chart_h + 8.0;
         let area = Rect::new(r.x, y, r.w, r.y + r.h - y);
