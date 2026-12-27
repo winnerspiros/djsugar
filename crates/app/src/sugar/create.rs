@@ -67,6 +67,8 @@ pub enum Cr {
     Save,
     Open,
     Export,
+    /// The file Export writes: WAV, FLAC or Opus.
+    Format,
     Section(u8),
     Pattern(i8),
     NewPattern,
@@ -195,6 +197,8 @@ pub struct Create {
     browse: u8,
     /// The insert whose knobs are open: its strip and slot.
     insert: Option<(usize, u8)>,
+    /// Of [`render::FORMATS`].
+    format: usize,
     picked: Option<(String, PathBuf)>,
     /// The library's stems as (name, file), found when the tab is opened.
     stems: Vec<(String, PathBuf)>,
@@ -239,6 +243,7 @@ impl Default for Create {
             clip: None,
             browse: 0,
             insert: None,
+            format: 0,
             picked: None,
             stems: Vec::new(),
             rec_at: 0,
@@ -313,10 +318,12 @@ impl Create {
             return;
         }
         let p = self.project.clone();
+        let format = render::FORMATS[self.format];
         let job: Job = Arc::default();
         let put = job.clone();
         std::thread::spawn(move || {
-            let got = render::export(&p, What::Song, &crate::prepare::mix::export::default_dir(), &p.name);
+            let dir = crate::prepare::mix::export::default_dir();
+            let got = render::export(&p, What::Song, &dir, &p.name, format);
             if let Ok(mut g) = put.lock() {
                 *g = Some(got);
             }
@@ -434,6 +441,7 @@ impl Create {
             Cr::Save => self.save(s),
             Cr::Open => self.open(s),
             Cr::Export => self.export(),
+            Cr::Format => self.format = (self.format + 1) % render::FORMATS.len(),
             Cr::Section(n) => {
                 self.section = n;
                 if n == BROWSE {
@@ -1092,8 +1100,14 @@ impl Create {
             p.text(x, y + 25.0, Style { colour: SUGAR, ..BODY }, &t);
         }
         let export = if self.job.is_some() { "..." } else { "EXPORT" };
-        let own =
-            [("UNDO", Cr::Undo), ("REDO", Cr::Redo), ("SAVE", Cr::Save), ("OPEN", Cr::Open), (export, Cr::Export)];
+        let own = [
+            ("UNDO", Cr::Undo),
+            ("REDO", Cr::Redo),
+            ("SAVE", Cr::Save),
+            ("OPEN", Cr::Open),
+            (render::FORMATS[self.format].label(), Cr::Format),
+            (export, Cr::Export),
+        ];
         let widths: Vec<f32> = own.iter().map(|(l, _)| (p.text_width(LABEL, l) + 20.0).max(TOUCH)).collect();
         let all: f32 = widths.iter().sum::<f32>() + 6.0 * own.len() as f32;
         // From the right of the transport: Create is laid out for a landscape phone and up.
@@ -1780,6 +1794,17 @@ mod tests {
         let Kind::Automation { points, .. } = &s.create.project.clips[i].kind else { unreachable!() };
         assert!(points.windows(2).all(|w| w[0].0 < w[1].0), "kept in order: {points:?}");
         assert!(points.iter().any(|q| q.1 < 0.1) && points.iter().any(|q| q.1 > 0.9), "{points:?}");
+    }
+
+    #[test]
+    fn export_steps_through_wav_flac_and_opus() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        for want in [render::Format::Flac, render::Format::Opus, render::Format::Wav] {
+            paint_at(&mut s, 890.0, 411.0);
+            tap(&mut s, Cr::Format);
+            assert_eq!(render::FORMATS[s.create.format], want);
+        }
     }
 
     #[test]

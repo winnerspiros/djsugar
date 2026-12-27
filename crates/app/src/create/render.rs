@@ -235,22 +235,85 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     Built { project: sp, bank, tracks, strips }
 }
 
-/// The project played into interleaved stereo at [`RATE`].
-pub fn render(p: &Project, what: What) -> Vec<f32> {
+/// The project played into interleaved stereo at `rate`.
+pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     let clips = clips(p, what);
     let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
     let b = to_studio(p, &clips, &mut Decoded::new());
-    let setup = studio::Setup::new(RATE as f32);
+    let setup = studio::Setup::new(rate as f32);
     let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, ticks(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
-/// What is played written as a WAV in `dir`, named `name`; its file.
-pub fn export(p: &Project, what: What, dir: &Path, name: &str) -> Result<PathBuf, String> {
-    let frames = render(p, what);
+/// The files a song is exported as.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Wav,
+    Flac,
+    Opus,
+}
+
+pub const FORMATS: [Format; 3] = [Format::Wav, Format::Flac, Format::Opus];
+/// Opus is written at 192 kbit/s, past which nobody hears a difference.
+const OPUS_BITS: u32 = 192_000;
+
+impl Format {
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Wav => "WAV",
+            Format::Flac => "FLAC",
+            Format::Opus => "OPUS",
+        }
+    }
+
+    fn ext(self) -> &'static str {
+        match self {
+            Format::Wav => "wav",
+            Format::Flac => "flac",
+            Format::Opus => "opus",
+        }
+    }
+
+    /// Opus takes only 48 kHz.
+    fn rate(self) -> u32 {
+        if self == Format::Opus { 48_000 } else { RATE }
+    }
+}
+
+/// A file name in `dir` from `name` that is not taken yet.
+fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let base = crate::sounds::free(dir, name).with_extension("");
+    let mut path = base.with_extension(ext);
+    let mut n = 2;
+    while path.exists() {
+        path = PathBuf::from(format!("{}-{n}.{ext}", base.display()));
+        n += 1;
+    }
+    path
+}
+
+/// What is played written in `dir` as `format`, named `name`; its file.
+pub fn export(p: &Project, what: What, dir: &Path, name: &str, format: Format) -> Result<PathBuf, String> {
+    let rate = format.rate();
+    let frames = render(p, what, rate);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = crate::sounds::free(dir, name);
-    std::fs::write(&path, crate::sounds::wav(2, RATE, &frames)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path = free(dir, name, format.ext());
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    match format {
+        Format::Wav => std::fs::write(&path, crate::sounds::wav(2, rate, &frames)).map_err(err)?,
+        Format::Flac => {
+            let mut f = djsugar_engine::FlacFile::create(&path, rate, 24).map_err(err)?;
+            f.write(&frames).map_err(err)?;
+            f.finish().map_err(err)?;
+        }
+        Format::Opus => {
+            let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
+            let mut w = sugar_opus::OggOpusWriter::new(file, rate, OPUS_BITS).map_err(err)?;
+            let (left, right): (Vec<f32>, Vec<f32>) = frames.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
+            w.push(&left, &right).map_err(err)?;
+            std::io::Write::flush(&mut w.finish().map_err(err)?).map_err(err)?;
+        }
+    }
     Ok(path)
 }
 
@@ -261,7 +324,7 @@ mod tests {
     #[test]
     fn the_first_beat_sounds_and_lasts_its_bar() {
         let p = Project::default();
-        let out = render(&p, What::Song);
+        let out = render(&p, What::Song, RATE);
         let bar = (f64::from(RATE) * p.seconds_per_step() * 16.0) as usize;
         let frames = out.len() / 2;
         assert!(frames.abs_diff(bar + (TAIL * RATE as f32) as usize) < 4, "{frames} frames");
@@ -276,7 +339,7 @@ mod tests {
             c.mute = true;
         }
         // The engine eases a mute in over its first milliseconds; after that nothing is heard.
-        let out = render(&p, What::Pattern(0));
+        let out = render(&p, What::Pattern(0), RATE);
         assert!(out[RATE as usize / 5..].iter().all(|s| s.abs() < 1e-4));
     }
 
@@ -318,10 +381,16 @@ mod tests {
     }
 
     #[test]
-    fn export_writes_a_wav() {
+    fn export_writes_wav_flac_and_opus() {
         let dir = std::env::temp_dir().join(format!("create-export-{}", std::process::id()));
-        let path = export(&Project::default(), What::Song, &dir, "beat").unwrap();
-        assert_eq!(&std::fs::read(&path).unwrap()[..4], b"RIFF");
+        for (format, magic) in [(Format::Wav, &b"RIFF"[..]), (Format::Flac, b"fLaC"), (Format::Opus, b"OggS")] {
+            let path = export(&Project::default(), What::Song, &dir, "beat", format).unwrap();
+            assert_eq!(path.extension().unwrap(), format.ext());
+            let got = std::fs::read(&path).unwrap();
+            assert_eq!(&got[..4], magic, "{format:?}");
+            let back = sugar_decode::file(&path).unwrap();
+            assert!(back.frames.iter().any(|f| f[0].abs() > 0.01), "{format:?} reads back with the beat in it");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
