@@ -394,8 +394,8 @@ mod tests {
     fn intensity_is_highest_takes_precedence_others_latest_and_priority_overrides() {
         let p = Presets::default();
         let one = |d, pan| cue(1.0, 0, &[(Attribute::Dimmer, d), (Attribute::Pan, pan)]);
-        let mut pb = Playbacks::default();
-        pb.executors = vec![Executor::new(stack(vec![one(0.8, 0.1)])), Executor::new(stack(vec![one(0.4, 0.9)]))];
+        let executors = vec![Executor::new(stack(vec![one(0.8, 0.1)])), Executor::new(stack(vec![one(0.4, 0.9)]))];
+        let mut pb = Playbacks { executors, ..Playbacks::default() };
         pb.executors[0].go(1.0, &p);
         pb.executors[1].go(0.0, &p);
         let mut prog = Programmer::default();
