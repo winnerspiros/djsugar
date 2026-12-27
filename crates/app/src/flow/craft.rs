@@ -294,9 +294,9 @@ pub fn seek_clear(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2],
     let (out, inn) = marks(p);
     let mut ks: Vec<i32> = (-SEEK_BARS..=SEEK_BARS).filter(|&k| k != 0).collect();
     ks.sort_by_key(|&k| (k % 4 != 0, k.abs(), k < 0));
-    for side in 0..2 {
+    for (side, ix) in lyrics.into_iter().enumerate() {
         let (s, at) = if side == 0 { (a, p.out_at + out * a.bar) } else { (b, p.in_at + inn * b.bar) };
-        if !mid_line(s, lyrics[side], at) {
+        if !mid_line(s, ix, at) {
             continue;
         }
         let moved = ks.iter().map(|&k| {
@@ -311,7 +311,7 @@ pub fn seek_clear(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2],
         let mut hit = moved.filter(|q| {
             let (o, i) = marks(q);
             let t = if side == 0 { q.out_at + o * a.bar } else { q.in_at + i * b.bar };
-            !mid_line(s, lyrics[side], t) && ok(q)
+            !mid_line(s, ix, t) && ok(q)
         });
         if let Some(q) = hit.next() {
             *p = q;
