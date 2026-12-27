@@ -106,6 +106,8 @@ struct FlowAsking {
     titles: (String, String),
     bpm: (f64, f64),
     lufs: (Option<f32>, Option<f32>),
+    /// The songs as heard when asked, kept with the plan it brings.
+    auras: Box<(crate::flow::Aura, crate::flow::Aura)>,
 }
 
 /// Seconds apart a deck's stops on one load are told as one.
@@ -1524,6 +1526,9 @@ pub struct DeckUi {
     pub groups: Vec<f64>,
     /// Those bars were guessed from accents, not heard: Flow trusts its bars less.
     pub downs_guessed: bool,
+    /// The load whose grid was set to the catalogue's tempo off a metric misread: its downbeats were heard
+    /// on the misread beats, so its bars run on the grid.
+    pub misread: Option<u64>,
     /// Its load and where in it its last stop was logged: a deck started and stopped again a few times as it
     /// starts (0.2 to 0.5 s in, 7 times) is logged once, not at each new spot.
     stop_said: Option<(u64, f64)>,
@@ -2289,6 +2294,8 @@ pub struct State {
     flow_watch: (Option<std::time::Instant>, Vec<(String, String, f64)>),
     /// What the plan was made on: each deck's grid tempo and length in s, to plan again when they change.
     flow_planned_on: [(f32, f64); 2],
+    /// The songs as heard when the plan was made: new analysis that hears them alike replans nothing.
+    flow_planned_auras: Option<Box<(crate::flow::Aura, crate::flow::Aura)>>,
     /// Each deck's last play or pause asked and when: the engine tells of it a few blocks late.
     play_asked: [Option<(bool, std::time::Instant)>; DECKS],
     /// What each deck's analysis amounted to when its song was last planned on; see [`State::flow_heard_of`].
@@ -2715,6 +2722,7 @@ impl State {
             flow_asking: None,
             flow_watch: (None, Vec::new()),
             flow_planned_on: [(0.0, 0.0); 2],
+            flow_planned_auras: None,
             play_asked: [None; DECKS],
             flow_seen: [0; 2],
             flow_entered: [(0, 0.0); 2],
@@ -4371,7 +4379,8 @@ impl State {
         let tag = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.tags().first());
         let genre = tag.filter(|t| t.confidence >= 0.3).map(|t| t.name.clone());
         let deck = &self.decks[d];
-        let mut aura = aura_from(l, &deck.downs, deck.grid_fit, self.telemetry.decks[d].stems > 0, genre);
+        let downs: &[f64] = if deck.misread == Some(deck.load_number) { &[] } else { &deck.downs };
+        let mut aura = aura_from(l, downs, deck.grid_fit, self.telemetry.decks[d].stems > 0, genre);
         // Flow's own form, once read, gives the lines it mixes on: the same ones the deck shows.
         if let Some(st) = l.structure.as_ref().filter(|s| s.bar > 0.0 && !s.sections.is_empty()) {
             aura.phrases = st.phrases();
@@ -4590,6 +4599,8 @@ struct HeardOf {
     /// The grid's fit in twentieths and the genre: a plan made on a 0.03 grid is made again once it is heard.
     fit: i32,
     genre: bool,
+    /// The catalogue's tempo: an unsure grid is mixed at it once it comes in.
+    catalogue: u64,
 }
 
 fn heard_of(h: &HeardOf) -> u64 {
@@ -4640,8 +4651,42 @@ impl State {
         }
     }
 
+    /// The catalogue's tempo (TIDAL, Deezer) of deck `d`'s song, 0 unknown.
+    fn catalogue_bpm(&self, d: usize) -> f64 {
+        let Some(l) = self.decks[d].loaded.as_ref() else { return 0.0 };
+        crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.meta.as_ref()).map_or(0.0, |m| m.bpm)
+    }
+
+    /// Sets deck `d`'s grid to the catalogue's tempo where it is a metric misread of it (see
+    /// [`crate::flow::perceive::misread`]), from the same first beat: the deck, its sync and Flow then count
+    /// the song's own beats. A grid the DJ locked is left.
+    fn rescale_misread(&mut self, d: usize) {
+        let (cat, other) = (self.catalogue_bpm(d), self.catalogue_bpm(1 - d));
+        let beside = if other > 0.0 { other } else { self.decks[1 - d].beat().map_or(0.0, |(g, _)| g.bpm) };
+        let deck = &mut self.decks[d];
+        let sure = deck.grid_fit.is_finite() && deck.grid_fit >= crate::flow::perceive::TRUST_GRID;
+        if deck.grid_locked || self.flow.is_some() {
+            return;
+        }
+        let Some(l) = deck.loaded.as_mut() else { return };
+        let Some(g) = l.grid else { return };
+        let Some(bpm) = crate::flow::perceive::misread(g.bpm, sure, cat, beside) else { return };
+        crate::log::note(&format!(
+            "flow: {}: its grid's {:.1} bpm is a {:.2}x misread of the catalogue's {bpm:.1} (beside it {beside:.1}); \
+             its beats are set to {bpm:.1}",
+            l.entry.title,
+            g.bpm,
+            g.bpm / bpm
+        ));
+        deck.grid_undo.push(g);
+        l.grid = Some(sugar_analysis::Grid { bpm, first_beat: g.first_beat });
+        deck.misread = Some(deck.load_number);
+    }
+
     /// Plans the mix out of the playing deck into the other once per pair of loads, and logs it.
     fn flow_ready(&mut self, live: usize) {
+        self.rescale_misread(live);
+        self.rescale_misread(1 - live);
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
         self.flow_take_plan(pair);
         // A plan made before a song's beats were heard, or before its length changed, is made again.
@@ -4655,7 +4700,15 @@ impl State {
             // New analysis replans only a plan it broke (tempo gap, form, voices); a plan that holds is kept.
             let plan = self.flow_plan.map(|(.., p)| p);
             let (a, b) = (self.aura_of(live), self.aura_of(1 - live));
-            if let (Some(a), Some(b), Some(p)) = (&a, &b, plan)
+            // Analysis that leaves the songs heard as they were planned on changes nothing to plan again on.
+            let alike = !moved
+                && self
+                    .flow_planned_auras
+                    .as_deref()
+                    .is_some_and(|(x, y)| a.as_ref() == Some(x) && b.as_ref() == Some(y));
+            if alike {
+                (self.flow_seen[live], self.flow_seen[1 - live]) = (heard[0], heard[1]);
+            } else if let (Some(a), Some(b), Some(p)) = (&a, &b, plan)
                 && crate::flow::holds(a, b, &p)
             {
                 crate::log::note(&format!(
@@ -4729,7 +4782,9 @@ impl State {
         }
         let (bpm, lufs) = ((a.bpm, b.bpm), (a.lufs, b.lufs));
         let quick = at.is_some();
-        self.flow_asking = Some(FlowAsking { pair, on, heard, next: 1 - live, quick, rx, titles: (ta, tb), bpm, lufs });
+        let auras = Box::new((a.clone(), b.clone()));
+        let titles = (ta, tb);
+        self.flow_asking = Some(FlowAsking { pair, on, heard, next: 1 - live, quick, rx, titles, bpm, lufs, auras });
         true
     }
 
@@ -4773,6 +4828,7 @@ impl State {
             ));
         }
         self.flow_planned_on = k.on;
+        self.flow_planned_auras = Some(k.auras);
         self.flow_plan = Some((pair.0, pair.1, p));
     }
 
@@ -4796,6 +4852,7 @@ impl State {
             genre: crate::flow::perceive::profile(self, &entry_key(&l.entry))
                 .and_then(|p| p.tags().first())
                 .is_some_and(|t| t.confidence >= 0.3),
+            catalogue: self.catalogue_bpm(d).to_bits(),
         })
     }
 
@@ -20175,6 +20232,38 @@ pub(crate) mod tests {
         assert!(!s.flow_quick_pending(0));
     }
 
+    /// The log's 'planned again, the new analysis broke it' with both songs heard as before: kept.
+    #[test]
+    fn analysis_that_hears_the_songs_alike_replans_nothing() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 60.0 * 44_100.0;
+        s.flow_plan = None;
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if s.flow_plan.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (x, y, mut p) = s.flow_plan.expect("planned");
+        // A plan that no longer holds, and a tick that counts the analysis as grown.
+        p.out_at = -1.0;
+        s.flow_plan = Some((x, y, p));
+        s.flow_seen = [0; 2];
+        s.flow_ready(0);
+        assert!(s.flow_plan.is_some(), "the songs as heard are unchanged: nothing to plan again on");
+        assert_ne!(s.flow_seen, [0; 2]);
+    }
+
     #[test]
     fn flow_mixes_three_queued_songs_in_the_player_from_plans_made_off_the_screens_thread() {
         use super::*;
@@ -20686,6 +20775,29 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod mix_tempo {
     use super::*;
+
+    #[test]
+    fn a_grid_read_at_4_3_of_the_catalogue_is_set_to_its_tempo() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        for (d, (title, grid, cat)) in [("A", 94.1, 94.0), ("PULVO", 123.3, 92.0)].into_iter().enumerate() {
+            let e = crate::library::file(format!("/nowhere/{title}.m4a").into(), title, "", "");
+            let key = entry_key(&e);
+            let mut l = Loaded::drawn(e, 60, Default::default());
+            l.grid = Some(sugar_analysis::Grid { bpm: grid, first_beat: 480.0 });
+            s.decks[d].loaded = Some(l);
+            s.decks[d].grid_fit = 1.0;
+            s.decks[d].downs = vec![0.0, 1.95, 3.9];
+            let meta = crate::flow::meta::Meta { bpm: cat, ..Default::default() };
+            s.profiles.put(&key, crate::flow::perceive::Profile { meta: Some(meta), ..Default::default() });
+        }
+        s.rescale_misread(0);
+        s.rescale_misread(1);
+        let g = |s: &State, d: usize| s.decks[d].loaded.as_ref().and_then(|l| l.grid).unwrap();
+        assert_eq!((g(&s, 0).bpm, g(&s, 1).bpm, g(&s, 1).first_beat), (94.1, 92.0, 480.0));
+        assert!((s.aura_of(1).unwrap().bar - 240.0 / 92.0).abs() < 1e-9, "its bars run on the new beats");
+        s.rescale_misread(1);
+        assert_eq!(s.decks[1].grid_undo.len(), 1, "set once");
+    }
 
     #[test]
     fn a_deck_asked_to_play_stays_playing_until_the_engine_tells_of_it() {

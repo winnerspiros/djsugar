@@ -50,6 +50,34 @@ pub fn octave_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
     [1.0, 2.0, 0.5].into_iter().find(|k| ((grid_bpm / (catalogue_bpm * k)) - 1.0).abs() <= 0.04)
 }
 
+/// The metric misreads of a beat tracker against the catalogue's tempo (grid over catalogue): 4:3 and 3:2
+/// and their inverses. A grid of 123.3 for a song of 92 made a 2% pair look 31% apart.
+pub fn metric_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
+    if grid_bpm <= 0.0 || catalogue_bpm <= 0.0 {
+        return None;
+    }
+    [4.0 / 3.0, 1.5, 0.75, 2.0 / 3.0].into_iter().find(|k| ((grid_bpm / (catalogue_bpm * k)) - 1.0).abs() <= 0.03)
+}
+
+/// How far apart two tempos are, an octave folded away.
+fn apart(x: f64, y: f64) -> f64 {
+    [1.0, 2.0, 0.5].map(|k| (x / (y * k) - 1.0).abs()).into_iter().fold(f64::INFINITY, f64::min)
+}
+
+/// The song beside it this near the catalogue's tempo backs the catalogue over the grid.
+const BESIDE_NEAR: f64 = 0.08;
+
+/// The tempo a grid's beats are set to where it reads the catalogue's a metric ratio off: an unsure grid
+/// always, a sure one (Beat This at 1.00 still counts a 4:3) only when the song beside it (`beside`, 0 for
+/// none) plays near the catalogue's tempo rather than the grid's.
+pub fn misread(grid_bpm: f64, sure: bool, catalogue_bpm: f64, beside: f64) -> Option<f64> {
+    metric_against(grid_bpm, catalogue_bpm)?;
+    let backed = beside > 0.0
+        && apart(beside, catalogue_bpm) <= BESIDE_NEAR
+        && apart(beside, catalogue_bpm) < apart(beside, grid_bpm);
+    (!sure || backed).then_some(catalogue_bpm)
+}
+
 /// Below this grid confidence a catalogue tempo that disagrees beyond an octave is the truer one.
 pub const TRUST_GRID: f32 = 0.6;
 
@@ -229,6 +257,12 @@ impl Profiles {
         true
     }
 
+    /// Files a song's profile as the worker would.
+    #[cfg(test)]
+    pub fn put(&mut self, key: &str, p: Profile) {
+        self.known.insert(key.to_owned(), p);
+    }
+
     /// Files what the worker found.
     pub fn take(&mut self) {
         let Some((_, came)) = &self.worker else { return };
@@ -377,6 +411,19 @@ fn embed_file(path: &Path) -> Option<Embedding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The log's PULVO: a sure grid at 123.3 for a song the catalogue has at 92, A at 94 beside it.
+    #[test]
+    fn a_metric_misread_takes_the_catalogue_when_the_song_beside_backs_it() {
+        assert_eq!(misread(123.3, true, 92.0, 94.1), Some(92.0));
+        assert_eq!(misread(123.3, false, 92.0, 0.0), Some(92.0), "an unsure grid takes it alone");
+        assert_eq!(misread(123.3, true, 92.0, 126.4), None, "beside a song at the grid's tempo the grid holds");
+        assert_eq!(misread(123.3, true, 92.0, 0.0), None, "a sure grid with nothing beside it holds");
+        assert_eq!(misread(138.0, false, 92.0, 0.0), Some(92.0), "3:2");
+        assert_eq!(misread(69.0, false, 92.0, 0.0), Some(92.0), "3:4");
+        assert_eq!(misread(184.0, false, 92.0, 0.0), None, "an octave is no metric misread");
+        assert_eq!(misread(110.0, false, 92.0, 0.0), None, "no simple ratio");
+    }
 
     #[test]
     fn features_from_bars() {
