@@ -20,7 +20,7 @@ const SIZES: [(&str, u32, u32, f32); 7] = [
 ];
 const TOOLBAR: [&str; 7] = ["Browse(0)", "Browse(1)", "ToggleFx", "ToggleSamplers", "AutoDj", "Record", "SearchFocus"];
 const FRAMES: u32 = 30;
-const VIEWS: [&str; 7] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP"];
+const VIEWS: [&str; 10] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "LIGHT", "CREATE", "GAMES"];
 
 /// Wide windows: the Beat FX under the mixer, the top bar's menus, and the History tab and the filters of the
 /// browser.
@@ -100,12 +100,14 @@ fn wide_bars(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     } else {
         faults.push(format!("{name}: no Beat FX"));
     }
+    let roomy = ui.targets().iter().any(|(t, r)| t == "Prefs(0)" && r[0] + r[2] >= 1400.0);
     for (n, shot) in [(0, "wave-look"), (1, "mic-menu"), (2, "master-menu")] {
         if ui.tap(&format!("BarMenu({n})")) {
             ui.render(r);
             save(r, &out.join(format!("{name}-{shot}.png")));
             ui.tap("PrefsClose");
-        } else {
+        } else if n == 1 || roomy {
+            // Below that the six modes take the room of the meter and the waveforms' look (both in settings).
             faults.push(format!("{name}: no {shot} in the top bar"));
         }
         ui.render(r);
@@ -358,11 +360,11 @@ fn main() {
         }
         for view in VIEWS {
             let tab = format!("View({})", view_name(view));
-            // Wide windows show three modes; the rest of the views are on Ctrl+Alt+1 to 7, as in the View menu.
+            // Wide windows show the six modes; every view is also on Ctrl+Alt+1 to 9 and 0.
             let wide = w as f32 / scale >= 1100.0;
             if wide {
                 let n = VIEWS.iter().position(|v| *v == view).unwrap_or(0);
-                let digit = char::from(b'1' + n as u8);
+                let digit = if n == 9 { '0' } else { char::from(b'1' + n as u8) };
                 ui.key(Key::Char(digit), Mods { ctrl: true, alt: true, shift: false });
             } else if !ui.tap(&tab) && !via_decks(&mut ui, &mut r, &tab) {
                 faults.push(format!("{name}: no {view} tab"));
@@ -374,7 +376,7 @@ fn main() {
             let shown = ui.targets();
             // The player keeps only the modes above it (its own search is on its library page).
             // Prepare keeps them too, as the decks' tools are not its own.
-            let player = (view == "LIB" || view == "PREP") && !wide;
+            let player = matches!(view, "LIB" | "PREP" | "LIGHT" | "CREATE" | "GAMES") && !wide;
             for want in TOOLBAR.iter().filter(|t| !player && (!wide || !t.starts_with("Browse"))) {
                 if !shown.iter().any(|(t, _)| t == want) {
                     faults.push(format!("{name} {view}: toolbar lost {want}"));
@@ -824,6 +826,9 @@ fn view_name(v: &str) -> &str {
         "FX" => "Fx",
         "STREAM" => "Stream",
         "PREP" => "Prepare",
+        "LIGHT" => "Light",
+        "CREATE" => "Create",
+        "GAMES" => "Games",
         _ => "Ctl",
     }
 }
