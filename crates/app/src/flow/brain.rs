@@ -968,7 +968,11 @@ fn lands(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let (a_ok, b_at) = if p.kind.cut() {
         (super::timing::on_section_end(a, p.out_at + p.bars * a.bar), p.in_at + p.bars * b.bar)
     } else {
-        (on_line(a, p.out_at) || step_line(a, p.out_at, if a.phrases.is_empty() { 8.0 } else { PHRASE_BARS }), p.in_at)
+        // On an unsure grid past A's last phrase line its 8-bar lines are left, as [`super::timing::next_line`]
+        // gives: only an echo or fade is made there, and none landed, so a short song held no plan at all.
+        let past = unheard(a, b) && a.phrases.iter().all(|x| x.start < p.out_at - 0.05);
+        let every = if a.phrases.is_empty() || past { 8.0 } else { PHRASE_BARS };
+        (on_line(a, p.out_at) || step_line(a, p.out_at, every), p.in_at)
     };
     a_ok && (b_at <= b.first + 0.05 || step_line(b, b_at, 4.0))
 }
@@ -2388,6 +2392,57 @@ mod tests {
                 assert!(p.rate == [0.0; 2], "{p:?}");
             }
         }
+    }
+
+    /// Songs 2.5% apart, either grid unsure (0.26 against 1.00 in the log), sung past an instrumental intro:
+    /// some plan holds, none falls back.
+    #[test]
+    fn close_songs_on_an_unsure_grid_get_a_plan() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, confidence: f32, sung: bool| {
+            let bar = 240.0 / bpm;
+            let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Drop };
+            let phrases = (0..5).map(|k| Phrase { start: (k * 16) as f64 * bar, kind: kind(k), energy: 0 }).collect();
+            let vocal = |i: usize| if sung && i >= 16 && i % 8 < 6 { 0.9 } else { 0.0 };
+            let bars = (0..80).map(|i| super::super::Bar { energy: 0.6, bass: 0.5, bright: 0.5, vocal: vocal(i) });
+            Aura { bpm, grid: true, confidence, bar, phrases, bars: bars.collect(), ..bare(80.0 * bar) }
+        };
+        let mut failed = Vec::new();
+        for (ca, cb) in [(1.0, 0.26), (0.26, 1.0), (0.26, 0.26)] {
+            for sung in [false, true] {
+                for (a, b) in
+                    [(song(123.3, ca, sung), song(126.4, cb, sung)), (song(126.4, ca, sung), song(123.3, cb, sung))]
+                {
+                    let known = Known::default();
+                    let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+                    for s in 1..4 {
+                        let all = candidates(&a, &b, &ctx, &mut s.clone());
+                        let n = |f: &dyn Fn(&Plan) -> bool| all.iter().filter(|(p, _)| f(p)).count();
+                        let counts = [
+                            all.len(),
+                            n(&|p| safe(&a, &b, p)),
+                            n(&|p| safe(&a, &b, p) && in_time(&a, &b, p)),
+                            n(&|p| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx)),
+                        ];
+                        let pool: Vec<(Plan, f32)> = all
+                            .into_iter()
+                            .filter(|(p, _)| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx))
+                            .collect();
+                        let held = match pick(&a, &b, &ctx, s, &pool) {
+                            Some((r, bars, _, need)) => pool.iter().any(|(p, _)| {
+                                r.fits(p, bars) && super::super::craft::mids(&a, &b, p, known.lyrics) <= need
+                            }),
+                            None => pool.iter().any(|(p, _)| plain(&a, &b, p, false)),
+                        };
+                        if !held {
+                            failed.push((a.bpm, ca, cb, sung, s, counts));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "no candidate held (bpm, grids, sung, seed, counts): {failed:?}");
     }
 
     /// Two songs a tempo apart, an instrumental intro on B: with stems A's voice rides B's last bar alone and is
