@@ -73,6 +73,18 @@ pub fn sign_in(cookies: &str) -> Result<String, String> {
     Ok(email)
 }
 
+/// Another secret, in its own file beside the sign-in and sealed as it is; not kept on Linux and macOS,
+/// whose keeping holds the one secret under the app's name.
+pub fn seal_other(name: &str, text: &str) -> bool {
+    let file = FILE.get().map(|f| f.with_file_name(name));
+    !cfg!(any(target_os = "macos", target_os = "linux")) && file.is_some_and(|f| vault::seal(&f, text))
+}
+
+pub fn open_other(name: &str) -> Option<String> {
+    let file = FILE.get()?.with_file_name(name);
+    (!cfg!(any(target_os = "macos", target_os = "linux"))).then(|| vault::open(&file)).flatten()
+}
+
 /// Forgets the lasting sign-in, here and in the system's keeping.
 pub fn sign_out() {
     *lock(&MASTER) = None;

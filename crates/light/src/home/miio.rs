@@ -4,6 +4,7 @@
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
+use super::micloud::Session;
 use super::{Brand, Found, io_err, scaled, wire};
 use super::{Lamp, Look};
 
@@ -73,27 +74,27 @@ pub struct Miio {
     seq: u32,
     shown: Shown,
     speech: Speech,
+    at: IpAddr,
 }
 
 impl Miio {
-    /// `token` as the 32 hex digits the account shows. The handshake is tried three times, as a bulb
-    /// waking from idle drops the first hello, then the bulb is asked which speech it takes.
-    pub fn new(ip: IpAddr, name: &str, token: &str) -> std::io::Result<Miio> {
+    /// `token` as the 32 hex digits the account shows. After the hello (see `greeted`) the bulb is asked
+    /// which speech it takes.
+    pub fn new(ip: IpAddr, name: &str, token: &str, did: Option<u32>) -> std::io::Result<Miio> {
         let token: [u8; 16] =
             wire::unhex(token).and_then(|t| t.try_into().ok()).ok_or_else(|| io_err("a token is 32 hex digits"))?;
         let s = wire::udp()?;
         s.connect(SocketAddr::new(ip, PORT))?;
+        let (at, b) = greeted(&s, ip, did).ok_or_else(|| {
+            log::warn!("mi bulb {ip}: no hello on UDP {PORT}, asked directly and by broadcast");
+            io_err("the bulb did not answer on this network")
+        })?;
+        if at != ip {
+            log::info!("mi bulb: answered from {at}, not {ip}");
+            s.connect(SocketAddr::new(at, PORT))?;
+        }
         s.set_read_timeout(Some(Duration::from_millis(1500)))?;
-        let mut b = [0u8; 64];
-        let n = (0..3)
-            .find_map(|_| {
-                s.send(&hello()).ok()?;
-                s.recv(&mut b).ok().filter(|&n| n >= 32)
-            })
-            .ok_or_else(|| {
-                log::warn!("mi bulb {ip}: no hello on UDP {PORT}");
-                io_err("the bulb did not answer on this network")
-            })?;
+        let n = b.len();
         let id = u32::from_be_bytes([b[8], b[9], b[10], b[11]]);
         let stamp = u32::from_be_bytes([b[12], b[13], b[14], b[15]]);
         log::info!("mi bulb {ip}: hello from device {id} ({n} bytes)");
@@ -107,6 +108,7 @@ impl Miio {
             seq: 0,
             shown: Shown::default(),
             speech: Speech::Spec,
+            at,
         };
         let power = serde_json::json!([{"did": id.to_string(), "siid": 2, "piid": 1}]);
         m.speech = match m.ask("get_properties", power) {
@@ -153,6 +155,61 @@ impl Miio {
         let mut b = [0u8; 512];
         while self.s.recv(&mut b).is_ok() {}
         Ok(())
+    }
+}
+
+/// The bulb's hello and where it came from: asked directly with ever longer waits (a bulb waking from idle
+/// drops the first), then by broadcast to all and to the subnet, known by its device id where the cloud gave
+/// one, so a bulb the router gave a new address is still found.
+fn greeted(s: &UdpSocket, ip: IpAddr, did: Option<u32>) -> Option<(IpAddr, Vec<u8>)> {
+    let mut b = [0u8; 64];
+    for wait in [800, 1500, 2500] {
+        s.set_read_timeout(Some(Duration::from_millis(wait))).ok()?;
+        if s.send(&hello()).is_ok()
+            && let Ok(n) = s.recv(&mut b)
+            && n >= 32
+        {
+            return Some((ip, b[..n].to_vec()));
+        }
+    }
+    let open = wire::udp().ok()?;
+    let subnet = match super::yeelight::local_ip_toward(ip) {
+        Ok(IpAddr::V4(me)) => std::net::Ipv4Addr::from(me.to_bits() | 0xFF),
+        _ => wire::BROADCAST,
+    };
+    let ours =
+        |from: &SocketAddr, p: &[u8]| p.len() >= 32 && did.map_or(from.ip() == ip, |d| p[8..12] == d.to_be_bytes());
+    [wire::BROADCAST, subnet, wire::BROADCAST].into_iter().find_map(|to| {
+        let heard = wire::gather(&open, &hello(), (to, PORT).into(), Duration::from_millis(1500));
+        heard.into_iter().find(|(from, p)| ours(from, p)).map(|(from, p)| (from.ip(), p))
+    })
+}
+
+/// A spec bulb reached through the signed-in account when this network does not reach it.
+#[derive(Debug)]
+pub struct Cloud {
+    name: String,
+    session: Session,
+    did: u32,
+    shown: Shown,
+}
+
+impl Lamp for Cloud {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn latency(&self) -> Duration {
+        Duration::from_millis(600)
+    }
+    fn min_gap(&self) -> Duration {
+        Duration::from_millis(400)
+    }
+    fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
+        let look = looks.first().copied().unwrap_or(Look::OFF);
+        match command(Speech::Spec, self.did, &mut self.shown, look) {
+            Some((_, props)) => self.session.set_properties(&props).inspect_err(|_| self.shown = Shown::default()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -280,31 +337,98 @@ impl Lamp for Miio {
     }
 }
 
-/// A Mi or Yeelight bulb by the fastest way it answers: the LAN protocol in music mode when LAN control is on
-/// (asked for over miIO when it is not), otherwise miIO with the token.
-pub fn mi_bulb(ip: IpAddr, name: &str, token: &str) -> std::io::Result<Box<dyn Lamp>> {
-    let music = || super::yeelight::Yeelight::new(ip, super::yeelight::PORT, name, true);
-    if let Ok(y) = music() {
-        log::info!("mi bulb {ip}: LAN control in music mode");
-        return Ok(Box::new(y));
+/// How a bulb was reached: over the home network, or through the account's cloud.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Local,
+    Cloud,
+}
+
+/// A Mi or Yeelight bulb by the fastest way it answers. Signed in, the cloud first gives the bulb's current
+/// token and address and asks it to take the LAN protocol; then the LAN protocol in music mode, then miIO
+/// with the token, then the account's cloud, which reaches the bulb wherever it is.
+pub fn mi_bulb(
+    ip: IpAddr,
+    name: &str,
+    token: &str,
+    cloud: Option<(Session, &str)>,
+) -> std::io::Result<(Box<dyn Lamp>, Route)> {
+    let (mut ip, mut token) = (ip, token.to_string());
+    let did = cloud.as_ref().and_then(|(_, d)| d.parse::<u32>().ok());
+    if let Some((session, did)) = &cloud {
+        match session.devices().map(|all| all.into_iter().find(|d| d.did == *did)) {
+            Ok(Some(d)) => {
+                log::info!("mi bulb {ip}: the account says it is {}", if d.online { "online" } else { "offline" });
+                if d.token.len() == 32 {
+                    token = d.token;
+                }
+                if let Ok(at) = d.ip.parse() {
+                    ip = at;
+                }
+                if d.online {
+                    let said = session.rpc(did, "set_ps", serde_json::json!(["cfg_lan_ctrl", "1"]));
+                    log::info!(
+                        "mi bulb {ip}: LAN control asked through the cloud: {}",
+                        said.map_or_else(|e| e.to_string(), |v| v.to_string())
+                    );
+                }
+            }
+            Ok(None) => log::info!("mi bulb {ip}: not in the account's device list"),
+            Err(e) => log::info!("mi bulb {ip}: device list not read again ({e})"),
+        }
     }
-    let mut m = Miio::new(ip, name, token)?;
+    let music = |ip| super::yeelight::Yeelight::new(ip, super::yeelight::PORT, name, true);
+    match music(ip) {
+        Ok(y) => {
+            log::info!("mi bulb {ip}: LAN control in music mode");
+            return Ok((Box::new(y), Route::Local));
+        }
+        Err(e) => log::info!("mi bulb {ip}: no LAN control on TCP {} ({e})", super::yeelight::PORT),
+    }
+    let mut m = match Miio::new(ip, name, &token, did) {
+        Ok(m) => m,
+        Err(e) => {
+            let (Some((session, _)), Some(did)) = (cloud, did) else { return Err(e) };
+            log::info!("mi bulb {ip}: not reached on this network ({e}), through the account's cloud");
+            let mut c = Cloud { name: name.into(), session, did, shown: Shown::default() };
+            c.send(&[Look::new(super::Rgb::WHITE, 1.0)])?;
+            return Ok((Box::new(c), Route::Cloud));
+        }
+    };
     if m.allow_lan() {
-        match music() {
+        match music(m.at) {
             Ok(y) => {
                 log::info!("mi bulb {ip}: LAN control turned on, music mode");
-                return Ok(Box::new(y));
+                return Ok((Box::new(y), Route::Local));
             }
             Err(e) => log::info!("mi bulb {ip}: LAN control said yes but music mode failed: {e}"),
         }
     }
     log::info!("mi bulb {ip}: over miIO, {:?}", m.speech);
-    Ok(Box::new(m))
+    Ok((Box::new(m), Route::Local))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hello_dropped_once_is_asked_again() {
+        let bulb = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let at = bulb.local_addr().unwrap();
+        let answer = std::thread::spawn(move || {
+            let mut b = [0u8; 64];
+            bulb.recv_from(&mut b).unwrap();
+            let (_, from) = bulb.recv_from(&mut b).unwrap();
+            bulb.send_to(&[0x21, 0x31, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 7].repeat(3)[..32], from).unwrap();
+        });
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        s.connect(at).unwrap();
+        let (from, got) = greeted(&s, at.ip(), None).unwrap();
+        assert_eq!(from, at.ip());
+        answer.join().unwrap();
+        assert_eq!(u32::from_be_bytes([got[8], got[9], got[10], got[11]]), 7);
+    }
 
     #[test]
     fn a_sealed_packet_opens_with_the_same_token() {

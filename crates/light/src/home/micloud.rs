@@ -270,61 +270,17 @@ impl Login {
             return Err(io_err("the account gave no service token"));
         }
         log::info!("mi account: signed in");
-        Ok(Step::Devices(self.devices()?))
+        Ok(Step::Devices(self.session().devices()?))
     }
 
-    /// Every home's devices with the room each is in.
-    fn devices(&self) -> std::io::Result<Vec<CloudDevice>> {
-        let homes = self.api(
-            "/v2/homeroom/gethome",
-            r#"{"fg":true,"fetch_share":true,"fetch_share_dev":true,"limit":300,"app_ver":7}"#,
-        )?;
-        let mut all = Vec::new();
-        for home in homes["result"]["homelist"].as_array().into_iter().flatten() {
-            let id = home["id"].to_string();
-            let ask = format!(
-                r#"{{"home_owner":{},"home_id":{},"limit":200,"get_split_device":true,"support_smart_home":true}}"#,
-                self.user_id,
-                id.trim_matches('"')
-            );
-            let list = self.api("/v2/home/home_device_list", &ask)?;
-            all.extend(listed(home, &list));
+    /// The signed-in account, for reaching its devices through the cloud.
+    pub fn session(&self) -> Session {
+        Session {
+            region: self.region.unwrap_or(Region::Europe),
+            user_id: self.user_id.clone(),
+            ssecurity: self.ssecurity.clone(),
+            service: self.service.clone(),
         }
-        let lights = all.iter().filter(|d| d.is_light()).count();
-        log::info!("mi account: {} devices, {lights} lights", all.len());
-        Ok(all)
-    }
-
-    /// A call to the region's device service, its fields and answer sealed with the session key.
-    fn api(&self, path: &str, data: &str) -> std::io::Result<serde_json::Value> {
-        let region = self.region.unwrap_or(Region::Europe);
-        let nonce = nonce();
-        let key = signed_nonce(&self.ssecurity, &nonce).ok_or_else(|| io_err("the account sent a broken key"))?;
-        let fields = sealed_fields(path, &key, data);
-        let cookies = format!(
-            "userId={}; yetAnotherServiceToken={s}; serviceToken={s}; locale=en_GB; timezone=GMT%2B01%3A00; \
-             is_daylight=1; dst_offset=3600000; channel=MI_APP_STORE",
-            self.user_id,
-            s = self.service
-        );
-        let mut q = wire::agent_stepwise()
-            .post(format!("{}{path}", region.api()))
-            .header("User-Agent", UA)
-            .header("Accept-Encoding", "identity")
-            .header("x-xiaomi-protocal-flag-cli", "PROTOCAL-HTTP2")
-            .header("MIOT-ENCRYPT-ALGORITHM", "ENCRYPT-RC4")
-            .header("Cookie", &cookies);
-        for (k, v) in fields.iter().map(|(k, v)| (k.as_str(), v.as_str())) {
-            q = q.query(k, v);
-        }
-        q = q.query("ssecurity", &self.ssecurity).query("_nonce", &nonce);
-        let mut r = q.send_empty().map_err(io_err)?;
-        let body = r.body_mut().read_to_string().map_err(io_err)?;
-        if r.status() != 200 {
-            log::warn!("mi account: {path} answered {}", r.status());
-            return Err(io_err(format!("the device list answered {}", r.status())));
-        }
-        opened_answer(&key, &body).ok_or_else(|| io_err("the device list did not open"))
     }
 
     fn get(&mut self, url: &str) -> std::io::Result<Reply> {
@@ -366,6 +322,112 @@ impl Login {
 
     fn cookies(&self) -> String {
         self.jar.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
+    }
+}
+
+/// A signed-in account's keys, kept in memory only and never shown.
+#[derive(Clone)]
+pub struct Session {
+    region: Region,
+    user_id: String,
+    ssecurity: String,
+    service: String,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Session({})", self.region.name())
+    }
+}
+
+impl Session {
+    /// Every home's devices with the room each is in.
+    pub fn devices(&self) -> std::io::Result<Vec<CloudDevice>> {
+        let homes = self.api(
+            "/v2/homeroom/gethome",
+            r#"{"fg":true,"fetch_share":true,"fetch_share_dev":true,"limit":300,"app_ver":7}"#,
+        )?;
+        let mut all = Vec::new();
+        for home in homes["result"]["homelist"].as_array().into_iter().flatten() {
+            let id = home["id"].to_string();
+            let ask = format!(
+                r#"{{"home_owner":{},"home_id":{},"limit":200,"get_split_device":true,"support_smart_home":true}}"#,
+                self.user_id,
+                id.trim_matches('"')
+            );
+            let list = self.api("/v2/home/home_device_list", &ask)?;
+            all.extend(listed(home, &list));
+        }
+        let lights = all.iter().filter(|d| d.is_light()).count();
+        log::info!("mi account: {} devices, {lights} lights", all.len());
+        Ok(all)
+    }
+
+    /// A raw miIO call handed to the device by the cloud, which reaches it with no path at home.
+    pub fn rpc(&self, did: &str, method: &str, params: serde_json::Value) -> std::io::Result<serde_json::Value> {
+        let data = serde_json::json!({"id": 1, "method": method, "params": params}).to_string();
+        let v = self.api(&format!("/home/rpc/{did}"), &data)?;
+        if v["code"] != 0 {
+            return Err(io_err(format!("the cloud did not pass the call on (code {})", v["code"])));
+        }
+        Ok(v["result"].clone())
+    }
+
+    /// The keys as one line, for keeping sealed between runs.
+    pub fn to_kept(&self) -> String {
+        [self.region.code(), &self.user_id, &self.ssecurity, &self.service].join("\t")
+    }
+
+    pub fn from_kept(line: &str) -> Option<Session> {
+        let mut f = line.trim_end().split('\t');
+        let region = f.next().and_then(|c| Region::ALL.into_iter().find(|r| r.code() == c))?;
+        let (user_id, ssecurity, service) = (f.next()?.into(), f.next()?.into(), f.next()?.into());
+        Some(Session { region, user_id, ssecurity, service })
+    }
+
+    /// Sets spec properties of a device through the cloud; the answer's own codes are checked.
+    pub fn set_properties(&self, props: &serde_json::Value) -> std::io::Result<()> {
+        let data = serde_json::json!({"params": props}).to_string();
+        let v = self.api("/miotspec/prop/set", &data)?;
+        if v["code"] != 0 {
+            return Err(io_err(format!("the cloud refused the change (code {})", v["code"])));
+        }
+        match v["result"].as_array().and_then(|r| r.iter().find(|p| p["code"] != 0)) {
+            Some(p) => Err(io_err(format!("the bulb refused the change through the cloud (code {})", p["code"]))),
+            None => Ok(()),
+        }
+    }
+
+    /// A call to the region's device service, its fields and answer sealed with the session key.
+    fn api(&self, path: &str, data: &str) -> std::io::Result<serde_json::Value> {
+        let region = self.region;
+        let nonce = nonce();
+        let key = signed_nonce(&self.ssecurity, &nonce).ok_or_else(|| io_err("the account sent a broken key"))?;
+        let fields = sealed_fields(path, &key, data);
+        let cookies = format!(
+            "userId={}; yetAnotherServiceToken={s}; serviceToken={s}; locale=en_GB; timezone=GMT%2B01%3A00; \
+             is_daylight=1; dst_offset=3600000; channel=MI_APP_STORE",
+            self.user_id,
+            s = self.service
+        );
+        let mut q = wire::agent_stepwise()
+            .post(format!("{}{path}", region.api()))
+            .header("User-Agent", UA)
+            .header("Accept-Encoding", "identity")
+            .header("x-xiaomi-protocal-flag-cli", "PROTOCAL-HTTP2")
+            .header("MIOT-ENCRYPT-ALGORITHM", "ENCRYPT-RC4")
+            .header("Cookie", &cookies);
+        for (k, v) in fields.iter().map(|(k, v)| (k.as_str(), v.as_str())) {
+            q = q.query(k, v);
+        }
+        q = q.query("ssecurity", &self.ssecurity).query("_nonce", &nonce);
+        let mut r = q.send_empty().map_err(io_err)?;
+        let body = r.body_mut().read_to_string().map_err(io_err)?;
+        if r.status() != 200 {
+            log::warn!("mi account: {path} answered {}", r.status());
+            return Err(io_err(format!("the account's service answered {}", r.status())));
+        }
+        opened_answer(&key, &body).ok_or_else(|| io_err("the account's answer did not open"))
     }
 }
 
@@ -527,6 +589,28 @@ mod tests {
         assert_eq!(f[1], ("rc4_hash__".into(), "PwuGuaWRvW5PdDJgea8Ac+X3p9g0YAu+AUuneg==".into()));
         assert_eq!(f[2], ("signature".into(), "C/ra29R4/8yg4VN9efhPfbcmZHo=".into()));
         assert_eq!(String::from_utf8(rc4(KEY, &unb64(&f[0].1).unwrap())).unwrap(), HOMES);
+    }
+
+    #[test]
+    fn a_cloud_property_set_is_sealed_and_signed_as_the_reference_does() {
+        // Worked out apart from this code, following the reference token extractor's signing.
+        let data = r#"{"params":[{"did":"123456789","siid":2,"piid":1,"value":true}]}"#;
+        let f = sealed_fields("/miotspec/prop/set", KEY, data);
+        assert_eq!(f[0].1, "cBCdtpTGmDYVGwgtE7ETWf60tLhABmb+Z0XefomFaDIF3DbJWFeJgx5howE3/+CBUR/uvoeEV/jZCRqCQf4P");
+        assert_eq!(f[1].1, "ZmeXutLGmDUDchI3B+RPT43Fo6IWZCG8JCTWeg==");
+        assert_eq!(f[2], ("signature".into(), "kPdb6FbFTSCJfgUdXjt5rFiZOys=".into()));
+    }
+
+    #[test]
+    fn a_kept_session_reads_back_whole() {
+        let s = Session { region: Region::Europe, user_id: "1".into(), ssecurity: "k".into(), service: "t".into() };
+        let back = Session::from_kept(&s.to_kept()).unwrap();
+        assert_eq!(
+            (back.region, back.user_id, back.ssecurity, back.service),
+            (Region::Europe, "1".into(), "k".into(), "t".into())
+        );
+        assert!(Session::from_kept("zz\t1").is_none());
+        assert_eq!(format!("{s:?}"), "Session(Europe)");
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub struct Torch {
 
 #[cfg(target_os = "android")]
 pub use platform::attach;
-pub(crate) use platform::with_multicast;
+pub(crate) use platform::{on_wifi, with_multicast};
 
 impl Torch {
     /// The first camera with a flash, or `None` where there is none.
@@ -170,6 +170,54 @@ mod platform {
         got.unwrap_or_else(f)
     }
 
+    /// Ties a socket to the Wi-Fi network, so the phone never sends a lamp's packets out over mobile data.
+    pub fn on_wifi(s: &std::net::UdpSocket) {
+        use std::os::fd::AsRawFd;
+        let fd = s.as_raw_fd();
+        let tied = with(|env, activity| {
+            let name = env.new_string("connectivity")?;
+            let sig = jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;");
+            let cm = env.call_method(activity, jni_str!("getSystemService"), sig, &[JValue::Object(&name)])?.l()?;
+            let nets =
+                env.call_method(&cm, jni_str!("getAllNetworks"), jni_sig!("()[Landroid/net/Network;"), &[])?.l()?;
+            let nets = env.cast_local::<JObjectArray>(nets)?;
+            for i in 0..nets.len(env)? {
+                let n = nets.get_element(env, i)?;
+                let sig = jni_sig!("(Landroid/net/Network;)Landroid/net/NetworkCapabilities;");
+                let caps = env.call_method(&cm, jni_str!("getNetworkCapabilities"), sig, &[JValue::Object(&n)])?.l()?;
+                // Transport 1 is Wi-Fi.
+                if caps.is_null()
+                    || !env.call_method(&caps, jni_str!("hasTransport"), jni_sig!("(I)Z"), &[JValue::Int(1)])?.z()?
+                {
+                    continue;
+                }
+                let sig = jni_sig!("(I)Landroid/os/ParcelFileDescriptor;");
+                let pfd = env
+                    .call_static_method(
+                        jni_str!("android/os/ParcelFileDescriptor"),
+                        jni_str!("fromFd"),
+                        sig,
+                        &[JValue::Int(fd)],
+                    )?
+                    .l()?;
+                let sig = jni_sig!("()Ljava/io/FileDescriptor;");
+                let held = env.call_method(&pfd, jni_str!("getFileDescriptor"), sig, &[])?.l()?;
+                let bound = env.call_method(
+                    &n,
+                    jni_str!("bindSocket"),
+                    jni_sig!("(Ljava/io/FileDescriptor;)V"),
+                    &[JValue::Object(&held)],
+                );
+                env.call_method(&pfd, jni_str!("close"), jni_sig!("()V"), &[])?;
+                return bound.map(|_| true);
+            }
+            Ok(false)
+        });
+        if tied != Some(true) {
+            log::info!("lamps: the socket is not tied to Wi-Fi (none found or refused)");
+        }
+    }
+
     pub fn set(id: &str, level: i32, steps: i32) -> std::io::Result<()> {
         with(|env, activity| {
             let cm = manager(env, activity)?;
@@ -193,6 +241,8 @@ mod platform {
     pub fn with_multicast<T>(f: impl Fn() -> T) -> T {
         f()
     }
+
+    pub fn on_wifi(_: &std::net::UdpSocket) {}
 
     pub fn find() -> Option<(String, i32)> {
         None

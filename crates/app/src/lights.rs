@@ -276,6 +276,8 @@ pub struct MiForm {
     pub token: String,
     pub bulbs: Vec<micloud::CloudDevice>,
     login: Option<micloud::Login>,
+    /// The account signed in this run, for bulbs this network does not reach; never saved.
+    session: Option<micloud::Session>,
 }
 
 impl MiForm {
@@ -375,8 +377,8 @@ enum Done {
     Lamps(Brand, Result<Vec<Box<dyn Lamp>>, String>),
     /// The account's next step, with the sign-in to go on from.
     Mi(Option<micloud::Login>, Result<micloud::Step, String>),
-    /// A Mi bulb picked in the flow, opened: its name, address and token for keeping.
-    MiBulb([String; 3], Result<Box<dyn Lamp>, String>),
+    /// A Mi bulb picked in the flow or kept, opened: its name, address, token and device id for keeping.
+    MiBulb([String; 4], Result<(Box<dyn Lamp>, miio::Route), String>),
     Library(Result<Vec<Definition>, String>),
     Gdtf(Result<Option<Definition>, String>),
 }
@@ -401,7 +403,7 @@ fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
         }
         Brand::Nanoleaf => one(Box::new(nanoleaf::Nanoleaf::new(f.ip, &f.name, &nanoleaf::pair(f.ip)?)?)),
         Brand::Yeelight | Brand::YeelightMusic => one(Box::new(yeelight::Yeelight::new(f.ip, f.port, &f.name, true)?)),
-        Brand::Miio => one(miio::mi_bulb(f.ip, &f.name, s(0))?),
+        Brand::Miio => one(miio::mi_bulb(f.ip, &f.name, s(0), None)?.0),
         Brand::Tuya => one(Box::new(tuya::Tuya::new(f.ip, &f.name, &f.id, s(0))?)),
         Brand::Tapo => one(Box::new(tapo::Tapo::new(f.ip, &f.name, s(0), s(1))?)),
         Brand::Lifx => one(Box::new(lifx::Lifx::new(f.ip, &f.name)?)),
@@ -1060,7 +1062,7 @@ impl Lights {
                     return;
                 }
                 let token = self.mi.token.clone();
-                self.open_mi_bulb(ip, "Mi bulb".into(), token);
+                self.open_mi_bulb(ip, "Mi bulb".into(), token, String::new());
             }
             MiStep::Closed | MiStep::Busy(_) | MiStep::Bulbs => {}
         }
@@ -1078,29 +1080,36 @@ impl Lights {
             self.note = format!("{} has no address on this network", d.name);
             return;
         };
-        self.open_mi_bulb(ip, d.name, d.token);
+        self.open_mi_bulb(ip, d.name, d.token, d.did);
     }
 
-    fn open_mi_bulb(&mut self, ip: IpAddr, name: String, token: String) {
+    fn open_mi_bulb(&mut self, ip: IpAddr, name: String, token: String, did: String) {
         self.mi.step = MiStep::Busy(format!("Connecting to {name}"));
+        self.spawn_mi(ip, name, token, did);
+    }
+
+    fn spawn_mi(&mut self, ip: IpAddr, name: String, token: String, did: String) {
         log::info!("mi bulb: opening {name} at {ip}");
         let tx = self.jobs.0.clone();
+        let cloud = self.mi.session.clone().filter(|_| !did.is_empty());
         std::thread::spawn(move || {
-            let got = miio::mi_bulb(ip, &name, &token).map_err(|e| e.to_string());
-            let _ = tx.send(Done::MiBulb([name, ip.to_string(), token], got));
+            let got = miio::mi_bulb(ip, &name, &token, cloud.map(|c| (c, did.as_str()))).map_err(|e| e.to_string());
+            let _ = tx.send(Done::MiBulb([name, ip.to_string(), token, did], got));
         });
     }
 
     /// The Mi bulbs added before, opened again in the background.
     fn reopen_mi(&mut self) {
         self.reopened = true;
+        if self.mi.session.is_none() {
+            self.mi.session = crate::google::open_other("mi_account").and_then(|t| micloud::Session::from_kept(&t));
+        }
         for (name, kept) in crate::store::load_mi_bulbs() {
-            if let [ip, token] = kept.as_slice()
+            if let [ip, token, rest @ ..] = kept.as_slice()
                 && let Ok(ip) = ip.parse()
             {
-                log::info!("mi bulb: reopening {name} at {ip}");
-                let found = Heard { brand: Brand::Miio, ip, port: 0, id: String::new(), name };
-                self.open_lamp(found, vec![token.clone()]);
+                let did = rest.first().cloned().unwrap_or_default();
+                self.spawn_mi(ip, name, token.clone(), did);
             }
         }
     }
@@ -1113,7 +1122,12 @@ impl Lights {
                 let mut lights: Vec<_> = all.into_iter().filter(micloud::CloudDevice::is_light).collect();
                 lights.sort_by_key(|d| (!d.on_wifi(), !d.online, d.room.clone(), d.name.clone()));
                 log::info!("mi bulb: the account lists {} lights", lights.len());
-                self.mi.login = None;
+                self.mi.session = self.mi.login.take().map(|l| l.session());
+                if let Some(s) = &self.mi.session
+                    && !crate::google::seal_other("mi_account", &s.to_kept())
+                {
+                    log::info!("mi bulb: the account is kept only until the app closes");
+                }
                 if lights.is_empty() {
                     self.note = "No lights on this server: try another region".into();
                     MiStep::Account
@@ -1362,21 +1376,24 @@ impl Lights {
                     }
                 }
                 Done::Mi(login, got) => self.mi_done(login, got),
-                Done::MiBulb([name, ip, token], Ok(lamp)) => {
-                    log::info!("mi bulb: {name} added, test flash");
+                Done::MiBulb([name, ip, token, did], Ok((lamp, route))) => {
+                    log::info!("mi bulb: {name} added {route:?}, test flash");
                     self.add_lamp(Brand::Miio, lamp);
                     self.test_flash(true, self.rig.lights.len() - 1);
                     let mut kept = crate::store::load_mi_bulbs();
                     kept.retain(|(n, k)| *n != name && k.first() != Some(&ip));
-                    self.note = format!("{name} added: watch it flash");
-                    kept.push((name, vec![ip, token]));
+                    let via = if route == miio::Route::Local { "Wi-Fi" } else { "internet" };
+                    self.note = format!("{name}: Connected via {via}");
+                    kept.push((name, vec![ip, token, did]));
                     crate::store::save_mi_bulbs(&kept);
                     self.close_mi();
                 }
                 Done::MiBulb([name, ..], Err(e)) => {
                     log::warn!("mi bulb: {name} did not open: {e}");
-                    self.note = format!("{name}: {e}");
-                    self.mi.step = if self.mi.bulbs.is_empty() { MiStep::Manual } else { MiStep::Bulbs };
+                    if matches!(self.mi.step, MiStep::Busy(_)) {
+                        self.note = format!("{name}: {e}");
+                        self.mi.step = if self.mi.bulbs.is_empty() { MiStep::Manual } else { MiStep::Bulbs };
+                    }
                 }
                 Done::Library(Ok(defs)) => {
                     self.note = format!("{} fixture types", defs.len());

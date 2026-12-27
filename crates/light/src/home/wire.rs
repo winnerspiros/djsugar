@@ -100,10 +100,11 @@ fn built(redirects: u32) -> ureq::Agent {
         .into()
 }
 
-/// A UDP socket that may broadcast, bound to any free port.
+/// A UDP socket that may broadcast, bound to any free port and, on a phone, to its Wi-Fi.
 pub fn udp() -> std::io::Result<UdpSocket> {
     let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     s.set_broadcast(true)?;
+    super::torch::on_wifi(&s);
     Ok(s)
 }
 

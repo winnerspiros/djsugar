@@ -2,7 +2,7 @@
 //! music mode makes it dial back to us and then takes as many as we send, which is what a show needs.
 
 use std::io::Write;
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
 use super::{Brand, Found, io_err, scaled, wire};
@@ -58,8 +58,8 @@ impl Yeelight {
 }
 
 /// Our address on the route to `ip`, which the lamp dials in music mode.
-fn local_ip_toward(ip: IpAddr) -> std::io::Result<IpAddr> {
-    let s = UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))?;
+pub(crate) fn local_ip_toward(ip: IpAddr) -> std::io::Result<IpAddr> {
+    let s = wire::udp()?;
     s.connect((ip, PORT))?;
     Ok(s.local_addr()?.ip())
 }
