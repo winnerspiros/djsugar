@@ -211,6 +211,9 @@ impl Convert {
 
 const START_FAILED: &str = "would not start";
 
+/// The largest block the engine renders at once when a path calls back with fewer frames than a burst.
+const BLOCK_MOST: usize = 4096;
+
 /// Opens `path`, or the next one the phone takes, playing what `fill` renders in f32, each callback `frames` long
 /// if asked, else a burst. Paths that kept failing this session are passed over.
 pub(crate) fn open<F>(
@@ -300,6 +303,10 @@ where
     let watched = (health.clone(), lost.clone());
     let health = health.clone();
     let mut quiet = 0u32;
+    // The engine renders whole bursts: a path that calls back with a few frames at a time is fed from the last
+    // block, sized on the first callback within room kept here, so the callback never allocates.
+    let mut block: Vec<f32> = Vec::with_capacity(BLOCK_MOST * out_channels);
+    let mut taken = 0usize;
     crate::output::OUTPUT_DELAY.store(0, Ordering::Relaxed);
     let mut builder =
         Builder::new().map_err(|e| e.to_string())?.output(out_channels as i32, rate as i32, sharing, performance);
@@ -323,15 +330,21 @@ where
                 }
                 _ => {}
             }
-            match (fill.as_mut(), convert.as_mut()) {
+            let mut render = |buf: &mut [f32]| match (fill.as_mut(), convert.as_mut()) {
                 (Some(f), Some(c)) => {
-                    if !c.run(out, f) {
+                    if !c.run(buf, f) {
                         health.stream_error(&cpal::Error::new(cpal::ErrorKind::Xrun), &health.lost);
                     }
                 }
-                (Some(f), None) => f(out),
-                (None, _) => out.fill(0.0),
+                (Some(f), None) => f(buf),
+                (None, _) => buf.fill(0.0),
+            };
+            if block.is_empty() {
+                let n = (stream.frames_per_burst().max(0) as usize).min(BLOCK_MOST) * out_channels;
+                block.resize(n, 0.0);
+                taken = n;
             }
+            crate::output::reblock(out, &mut block, &mut taken, &mut render);
             // Silent is below -120 dB: an effect's tail decays through numbers no speaker plays.
             let peak = out.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
             quiet = if peak < 1e-6 { quiet.saturating_add(1) } else { 0 };

@@ -603,6 +603,25 @@ struct Meter {
     faults: (u64, u64),
 }
 
+/// Fills `out` from whole blocks of `render`: what is left of the last `block` (from `taken` on) first, a new
+/// one rendered each time it runs out; a callback of a block or more with none left renders straight into `out`.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn reblock(out: &mut [f32], block: &mut [f32], taken: &mut usize, render: &mut impl FnMut(&mut [f32])) {
+    if out.len() >= block.len() && *taken == block.len() {
+        return render(out);
+    }
+    let mut done = 0;
+    while done < out.len() {
+        if *taken == block.len() {
+            render(block);
+            *taken = 0;
+        }
+        let n = (block.len() - *taken).min(out.len() - done);
+        out[done..done + n].copy_from_slice(&block[*taken..*taken + n]);
+        (*taken, done) = (*taken + n, done + n);
+    }
+}
+
 /// Callbacks between looks at the audio thread's standing: some seconds.
 const RECHECK: u32 = 500;
 
@@ -2833,5 +2852,29 @@ mod tests {
         assert!(health.lost.load(Ordering::Acquire));
         health.stream_error(&ErrorKind::RealtimeDenied.into(), &health.lost);
         assert!(health.realtime_denied.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn small_callbacks_are_fed_from_whole_blocks() {
+        let (mut block, mut taken, mut n) = (vec![0.0f32; 8], 8, 0.0);
+        let mut calls = 0;
+        let mut render = |b: &mut [f32]| {
+            calls += 1;
+            for x in b.iter_mut() {
+                n += 1.0;
+                *x = n;
+            }
+        };
+        let mut heard = Vec::new();
+        for len in [2, 4, 6, 3, 1] {
+            let mut out = vec![0.0; len];
+            reblock(&mut out, &mut block, &mut taken, &mut render);
+            heard.extend(out);
+        }
+        assert_eq!(heard, (1..=16).map(|x| x as f32).collect::<Vec<_>>(), "in order, nothing lost");
+        let mut out = vec![0.0; 8];
+        reblock(&mut out, &mut block, &mut taken, &mut render);
+        assert_eq!(out[0], 17.0, "a whole block renders straight in");
+        assert_eq!(calls, 3, "two blocks of 8 for 16 frames, then one straight in");
     }
 }
