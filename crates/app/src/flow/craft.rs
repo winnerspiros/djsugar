@@ -158,8 +158,10 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
                 Recipe::Acapella => blend * stem_share * if sung_b && !sung_a { 0.8 } else { 0.2 },
                 Recipe::Filter => c[3],
                 Recipe::LoopOut => c[2] * loop_share,
-                Recipe::EchoThrow => c[4] + if together { 0.0 } else { c[1] + c[3] },
-                Recipe::QuickCut => c[0] + if together { 0.0 } else { c[2] },
+                // Songs off one beat go by a cut on the 1 into B's drop, the echo's own odds halved: the
+                // fade, filter and blend shares all went to the echo, and every apart pair was thrown.
+                Recipe::EchoThrow => c[4] * if together { 1.0 } else { 0.5 },
+                Recipe::QuickCut => c[0] + if together { 0.0 } else { c[1] + c[2] + c[3] + 0.5 * c[4] },
             };
             let (kind, need) = r.kind();
             let can = match r {
@@ -251,7 +253,9 @@ pub fn place_swap(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2])
         return;
     }
     let own = p.swap;
-    let lines = (1..=(p.bars / 4.0).floor() as usize).map(|k| k as f64 * 4.0);
+    // A short blend has one 4-bar line: any bar line in it may take the swap clear of the singing.
+    let step = if p.bars <= 8.0 { 1.0 } else { 4.0 };
+    let lines = (1..=(p.bars / step).floor() as usize).map(|k| k as f64 * step);
     let best = lines
         .filter(|&s| clear(a, b, &Plan { swap: s, ..*p }, lyrics))
         .min_by(|x, y| (x - own).abs().total_cmp(&(y - own).abs()));
@@ -338,5 +342,16 @@ mod tests {
                 assert!(n < PACE_FROM || minute <= PACE_MOST, "{kind:?} stems {stems} over {n}: {minute:.0} a minute");
             }
         }
+    }
+
+    /// A pair off one beat is cut on the 1 more often than it is echoed out.
+    #[test]
+    fn apart_pairs_cut_more_than_they_echo() {
+        let a = Aura { bpm: 100.0, bar: 2.4, ..super::super::timing::tests::bare(240.0) };
+        let b = Aura { bpm: 140.0, bar: 240.0 / 140.0, ..a.clone() };
+        let p = super::super::shape(&a, &b, Kind::LongBlend, &mut 3);
+        let o = odds(&a, &b, &p, false, true, None);
+        let w = |r: Recipe| o.iter().find(|x| x.0 == r).map_or(0.0, |x| x.1);
+        assert!(w(Recipe::QuickCut) > w(Recipe::EchoThrow), "{o:?}");
     }
 }

@@ -4359,7 +4359,13 @@ impl State {
         {
             aura.confidence *= 0.5;
         }
-        crate::flow::perceive::trust_catalogue(&mut aura, catalogue.map_or(0.0, |m| m.bpm));
+        let cat = catalogue.map_or(0.0, |m| m.bpm);
+        crate::flow::perceive::trust_catalogue(&mut aura, cat);
+        // A grid whose tempo the catalogue says too is sure enough to blend on, however its beats fit: a same-tempo
+        // pair flipped blend, echo, blend as one grid's fit read 0.00, 0.59, 0.99.
+        if aura.grid && crate::flow::perceive::octave_against(aura.bpm, cat) == Some(1.0) {
+            aura.confidence = aura.confidence.max(crate::flow::perceive::TRUST_GRID);
+        }
         // The Greek song table's genre and meter where it holds the song: a 9/8 or 7/8 is never beatmatched.
         let isrc = catalogue.map_or("", |m| m.isrc.as_str());
         if let Some(s) = crate::flow::greek::find(isrc, &l.entry.artist, &l.entry.title) {

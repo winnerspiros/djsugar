@@ -876,7 +876,9 @@ fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
 /// (9/8 zeibekiko, 7/8 syrtos) are never beatmatched and their BPM is unsure (DATASETS_GREEK.md). The genres'
 /// set habit (a cut between waves) is no veto: it echoed out pairs 1% apart on good grids.
 pub fn together(a: &Aura, b: &Aura) -> bool {
-    gap(a.bpm, b.bpm).abs() <= BEAT_GAP && a.meter == b.meter && !whole(a) && !whole(b)
+    // Two sure grids ride the tempo cap: A eased toward B over the window, each bent at most half of it.
+    let most = if heard(a) && heard(b) { super::TEMPO_CAP } else { BEAT_GAP };
+    gap(a.bpm, b.bpm).abs() <= most && a.meter == b.meter && !whole(a) && !whole(b)
 }
 
 /// Whether the Greek set prior crosses these genres by a blend (trap to drill, not trap to pop); unknown: yes.
@@ -963,7 +965,17 @@ fn step_line(s: &Aura, t: f64, every: f64) -> bool {
 /// its start.
 fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     let blend = together(a, b) && (!unheard(a, b) || near(a, b)) && ctx.at.is_none();
-    let mut p = shape(a, b, if blend { Kind::LongBlend } else { Kind::EchoOut }, seed);
+    // Off one beat a clean cut onto A's phrase line, not an echo: the echo is kept for a song played whole or
+    // one without a form to cut on.
+    let formed = a.grid && (!a.phrases.is_empty() || ctx.known.structure[0].is_some());
+    let kind = if blend {
+        Kind::LongBlend
+    } else if whole(a) || whole(b) || !formed {
+        Kind::EchoOut
+    } else {
+        Kind::DropCut
+    };
+    let mut p = shape(a, b, kind, seed);
     if unheard(a, b) {
         p.bars = p.bars.min(8.0);
         p.stems = false;
@@ -975,7 +987,11 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     } else {
         // A's first section line from there (its phrase lines without a form), the mix shortened to fit
         // before A's heard end rather than moved off the line; the latest line with room if none is late enough.
-        let least = if blend { (super::timing::BLEND_LEAST / a.bar.max(1e-3)).ceil() } else { super::ECHO_LEAST };
+        let least = match kind {
+            Kind::LongBlend => (super::timing::BLEND_LEAST / a.bar.max(1e-3)).ceil(),
+            Kind::DropCut => 1.0,
+            _ => super::ECHO_LEAST,
+        };
         let earliest = super::timing::earliest_out(a, ctx.known.played, least);
         let room = (a.heard_end() - least * a.bar).max(0.0);
         let mut form = form_lines(ctx.known.structure[0]);
@@ -992,6 +1008,11 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
             .or_else(|| fits().reduce(f64::max));
         p.out_at = line.unwrap_or_else(|| super::timing::next_line(a, earliest).min(room));
         p.bars = p.bars.min(((a.heard_end() - p.out_at) / a.bar.max(1e-3)).floor()).max(least);
+        if kind == Kind::DropCut {
+            // The cut's bars lead up to the line: A is left on it.
+            p.bars = p.bars.min(2.0);
+            p.out_at = (p.out_at - p.bars * a.bar).max(0.0);
+        }
     }
     if !super::timing::in_ok(b, p.in_at) {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);
