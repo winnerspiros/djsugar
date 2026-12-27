@@ -4128,13 +4128,14 @@ impl State {
         let by_title: HashMap<String, String> =
             self.entries.iter().map(|e| (crate::related::song_key(&e.title), entry_key(e))).collect();
         let trends = crate::flow::audience::trends();
-        let online: HashMap<&str, Vec<String>> = self
+        let online: HashMap<String, Vec<String>> = self
             .listen
             .related
             .iter()
             .map(|(k, hits)| {
+                // Kept by artist and title: the title's key is what the entries are found by.
                 (
-                    k.as_str(),
+                    crate::related::song_key(k.split('\n').nth(1).unwrap_or(k)),
                     hits.iter().filter_map(|h| by_title.get(&crate::related::song_key(&h.title)).cloned()).collect(),
                 )
             })
@@ -4201,6 +4202,19 @@ impl State {
                     isrc: isrc.unwrap_or("").to_string(),
                     secs: m.secs,
                     cut: crate::related::a_cut(&e.title),
+                    family: {
+                        let prof = crate::flow::perceive::profile(self, &key);
+                        let tags = prof.map_or(&[][..], |p| p.tags()).iter().map(|t| t.name.as_str());
+                        let greek = crate::flow::greek::find(isrc.unwrap_or(""), &e.artist, &e.title)
+                            .map(|s| s.genre.as_str())
+                            .or_else(|| crate::flow::greek::artist_genre(&e.artist));
+                        let own = genre.get(key.as_str()).copied();
+                        tags.chain(greek).chain(own).find_map(crate::flow::sequence::family)
+                    },
+                    sound: crate::flow::perceive::profile(self, &key)
+                        .and_then(|p| p.embedding.as_ref())
+                        .filter(|e| e.model == crate::flow::perceive::Model::Sugar)
+                        .map(|e| e.values.clone()),
                     key,
                 }
             })
@@ -4237,6 +4251,7 @@ impl State {
             .filter(|&sv| crate::flow::history::switch(sv).is_some_and(|o| self.settings.on(o)));
         crate::flow::history::refresh_soon(&self.hub.history_asker(), &on.collect::<Vec<_>>());
         self.flow_seq.room = crate::flow::audience::state();
+        self.flow_seq.scenes = self.flow_scenes.clone();
         let picks = crate::flow::sequence::next_songs(&mut self.flow_seq, 6, &skip);
         if let Some(s) = picks.first().and_then(|p| self.flow_seq.pool.iter().find(|s| s.key == p.key)) {
             crate::flow::audience::song_began(s.energy, &s.crowd);

@@ -76,6 +76,11 @@ impl Scenes {
         }
     }
 
+    /// Whether `a` is in any radio known.
+    pub fn knows(&self, a: &str) -> bool {
+        self.by.contains_key(a)
+    }
+
     /// How much `b` is of `a`'s scene, 0 to 1: the radios both are in, of those either is (one artist is 1).
     /// 0.5 where `a` is in no radio known, nothing to judge by.
     pub fn fit(&self, a: &str, b: &str) -> f32 {

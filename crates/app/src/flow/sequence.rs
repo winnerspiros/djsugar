@@ -9,12 +9,13 @@ use djsugar_engine::key::Key;
 /// The features a song is placed by for taste: tempo, energy, brightness, density, singing, dynamics.
 const DIMS: usize = 6;
 /// The features of one song following another; see [`pair`].
-const F: usize = 21;
-/// Starting weights, one per feature of [`pair`]: priors only, moved by feedback.
-/// The last eight are the audience's (audience.md): trend, rising, anthem when due, known songs when the room
-/// cools, throwbacks late, sing-alongs, hype under tension, and a chance on unknown songs.
-const PRIOR: [f32; F] =
-    [1.0, 0.8, 0.6, 0.9, 0.8, 0.7, 0.5, 0.3, -1.0, 0.4, -1.5, 0.3, -0.4, 0.5, 0.4, 0.6, 0.5, 0.3, 0.3, 0.4, 0.1];
+const F: usize = 23;
+/// Starting weights per feature of [`pair`], moved by feedback: related songs, style (genre family, artist,
+/// scene) and sound (embedding) lead, tempo is a soft second; then the audience's eight (audience.md).
+const PRIOR: [f32; F] = [
+    0.6, 0.8, 0.6, 0.9, 0.8, 3.0, 0.5, 0.3, -1.0, 0.4, -1.5, 0.3, -0.4, 0.5, 0.4, 0.6, 0.5, 0.3, 0.3, 0.4, 0.1, 2.0,
+    1.5,
+];
 /// Priors from DJ craft, all moved by feedback: songs per block, set length in songs, where its deep dip is.
 const BLOCK: f32 = 5.0;
 const SET: f32 = 20.0;
@@ -58,6 +59,9 @@ pub struct Song {
     pub isrc: String,
     pub secs: f32,
     pub cut: bool,
+    /// Its genre family ([`family`]) from its tags, the Greek table or the owner's genre, and its embedding.
+    pub family: Option<&'static str>,
+    pub sound: Option<Box<[f32]>>,
 }
 
 impl Song {
@@ -88,6 +92,53 @@ impl Song {
     }
 }
 
+/// The family a genre tag is of, so drum and bass and nu-disco never pass as one; None for one not known.
+pub fn family(tag: &str) -> Option<&'static str> {
+    const FAMILIES: [(&str, &[&str]); 9] = [
+        ("dnb", &["drum and bass", "drum & bass", "drum n bass", "dnb", "jungle", "liquid", "neurofunk"]),
+        ("rap", &["rap", "hip hop", "hiphop", "hip-hop", "trap", "drill", "grime"]),
+        ("latin", &["reggaeton", "latin", "dancehall", "reggae"]),
+        ("dance", &["house", "disco", "techno", "dance", "edm", "trance", "club", "garage"]),
+        ("bass", &["dubstep", "bass music", "riddim"]),
+        ("greek", &["rebetiko", "laiko", "entexno", "entechno", "kapsoura", "folk", "greek"]),
+        ("rnb", &["r&b", "rnb", "soul", "funk"]),
+        ("rock", &["rock", "metal", "punk", "indie"]),
+        ("pop", &["pop"]),
+    ];
+    let t = tag.to_lowercase();
+    FAMILIES.iter().find(|(_, words)| words.iter().any(|w| t.contains(w))).map(|f| f.0)
+}
+
+/// How much `b` is of `a`'s style, -1 to 1: one artist 1, else the mean of its genre family (one or another)
+/// and the radios' scene where those are known; 0 where nothing is.
+fn style(st: &State, a: &Song, b: &Song) -> f32 {
+    if !a.who.is_empty() && a.who == b.who {
+        return 1.0;
+    }
+    let fam = a.family.zip(b.family).map(|(x, y)| if x == y { 1.0 } else { -1.0 });
+    let scene = st.scenes.knows(&a.who).then(|| 2.0 * st.scenes.fit(&a.who, &b.who) - 1.0);
+    let known: Vec<f32> = fam.into_iter().chain(scene).collect();
+    if known.is_empty() { 0.0 } else { known.iter().sum::<f32>() / known.len() as f32 }
+}
+
+/// The tempo fit; half or double time counts only within one genre family (a 170 drum and bass song and an
+/// 85 rap one are not a match), else only the tempos as read.
+fn tempo_fit(a: &Song, b: &Song) -> f32 {
+    let (m, _, half) = tempo(a.bpm, b.bpm);
+    if !half || (a.family.is_some() && a.family == b.family) {
+        return m;
+    }
+    (((10.0 - (a.bpm / b.bpm - 1.0).abs() * 100.0) / 8.0).clamp(0.0, 1.0)).min(m)
+}
+
+/// How near `b` sounds to `a`, -1 to 1 by the share of random pairs it beats; 0 where either is not heard.
+fn sound(a: &Song, b: &Song) -> f32 {
+    match (a.sound.as_deref(), b.sound.as_deref()) {
+        (Some(x), Some(y)) if x.len() == y.len() && !x.is_empty() => 2.0 * super::embed::fit(x, y) - 1.0,
+        _ => 0.0,
+    }
+}
+
 /// A song chosen: its key, its score, and whether it is only a hint to fetch ahead rather than the next song.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
@@ -114,6 +165,8 @@ pub struct State {
     chosen: Vec<(String, [f32; F])>,
     /// The set's state as the audience reads it, set before each choice; see [`audience::state`].
     pub room: [f32; audience::Z],
+    /// Which artists the radios offer together, set before each choice.
+    pub scenes: super::station::Scenes,
 }
 
 impl Default for State {
@@ -130,6 +183,7 @@ impl Default for State {
             dip_at: DIP_AT,
             chosen: Vec::new(),
             room: [0.0; audience::Z],
+            scenes: Default::default(),
         }
     }
 }
@@ -202,7 +256,7 @@ fn pair(st: &State, a: &Song, b: &Song, depth: usize, gap: Option<usize>, streak
     let related = a.related.contains(&b.key) || b.related.contains(&a.key);
     let (c, r) = (&b.crowd, &st.room);
     [
-        tempo(a.bpm, b.bpm).0,
+        tempo_fit(a, b),
         key_move(a.tone, b.tone).1,
         1.0 - ((b.energy - target).abs() * 2.0).min(1.0),
         taste,
@@ -232,6 +286,8 @@ fn pair(st: &State, a: &Song, b: &Song, depth: usize, gap: Option<usize>, streak
         c[audience::HYPE] * r[1],
         // Unknown to the owner and the charts: what the learnt weight of trying new songs applies to.
         f32::from(u8::from(c[audience::OWNER] == 0.0 && c[audience::KNOWN] < 0.2)) * (0.5 + 0.5 * r[3].max(0.0)),
+        style(st, a, b),
+        sound(a, b),
     ]
 }
 
@@ -303,6 +359,17 @@ pub fn next_songs(st: &mut State, n: usize, skip: &[String]) -> Vec<Pick> {
         .collect();
     short.sort_by(|a, b| b.0.total_cmp(&a.0));
     short.truncate(SHORTLIST);
+    let w = &st.weights;
+    let parts: Vec<String> = short
+        .iter()
+        .take(4)
+        .map(|&(score, i)| {
+            let f = pair(st, &st.pool[last], &st.pool[i], 0, None, 0);
+            let (r, y, t, e) = (w[5] * f[5], w[21] * f[21], w[0] * f[0], w[22] * f[22]);
+            format!("{} {score:.2} (related {r:.2}, style {y:.2}, tempo {t:.2}, embed {e:.2})", st.pool[i].key)
+        })
+        .collect();
+    crate::log::note(&format!("flow set: best after {}: {}", st.pool[last].key, parts.join("; ")));
     let depth = n.clamp(4, 8).min(short.len());
     let mut beams: Vec<(f32, Vec<usize>)> = vec![(0.0, Vec::new())];
     for step in 0..depth {
@@ -393,6 +460,41 @@ mod tests {
         reseed(&mut st2, "ep.mp3");
         let keys: Vec<String> = next_songs(&mut st2, 6, &["remix.flac".into()]).into_iter().map(|p| p.key).collect();
         assert!(!keys.iter().any(|k| k == "album.mp3" || k == "other.mp3" || k == "remix.flac"), "{keys:?}");
+    }
+
+    #[test]
+    fn a_drum_and_bass_seed_keeps_to_related_drum_and_bass_over_tempo_matches() {
+        // The owner's chain: Bonnie, then Greek rap read at 2x, nu-disco near 172.8 and a Greek song at 174.
+        let fam = |mut s: Song, f: &'static str, who: &str| {
+            s.family = Some(f);
+            s.who = who.into();
+            s
+        };
+        let mut seed = fam(song("bonnie", "a", 170.0, 0.8), "dnb", "a");
+        seed.related = vec!["liquid".into(), "roller".into()];
+        let mut st = State {
+            pool: vec![
+                seed,
+                fam(song("drugs", "b", 168.8, 0.8), "rap", "b"),
+                fam(song("golden", "c", 172.8, 0.8), "dance", "c"),
+                fam(song("greek", "d", 174.0, 0.8), "greek", "d"),
+                fam(song("liquid", "e", 176.0, 0.6), "dnb", "e"),
+                fam(song("roller", "f", 174.0, 0.7), "dnb", "f"),
+                fam(song("rap85", "g", 85.0, 0.8), "rap", "g"),
+            ],
+            ..Default::default()
+        };
+        reseed(&mut st, "bonnie");
+        for want in [["liquid", "roller"], ["liquid", "roller"]] {
+            let p = next_songs(&mut st, 4, &[]);
+            assert!(want.contains(&p[0].key.as_str()), "picked {:?}", p[0].key);
+        }
+        // Half time counts only within a family: an 85 rap song is no tempo match for a 170 one.
+        let (a, b) = (&st.pool[0], &st.pool[6]);
+        assert!(tempo_fit(a, b) < 0.1);
+        let mut dnb85 = b.clone();
+        dnb85.family = Some("dnb");
+        assert!(tempo_fit(a, &dnb85) > 0.8);
     }
 
     #[test]
