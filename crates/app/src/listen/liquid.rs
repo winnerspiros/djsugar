@@ -205,6 +205,10 @@ impl Liquid {
         if b.w < 40.0 || b.h < 40.0 {
             return;
         }
+        if !self.begun {
+            // Opened with nothing played yet, they start at rest: the calm drift is for after music.
+            self.idle = CALM;
+        }
         while !self.begun && self.bubbles.len() < KEPT {
             let at = (b.x + self.throw() * b.w, b.y + (0.25 + self.throw() * 0.6) * b.h);
             let z = self.throw();
@@ -609,6 +613,13 @@ mod tests {
             l.step(0.016, b, false);
         }
         assert!(!l.moving());
+    }
+
+    #[test]
+    fn opened_before_any_music_they_rest() {
+        let (mut l, b) = (Liquid::default(), Rect::new(0.0, 0.0, 400.0, 800.0));
+        l.step(0.016, b, false);
+        assert!(!l.moving() && !l.drifting(), "a page opened in silence is still, so it is not drawn on");
     }
 
     #[test]
