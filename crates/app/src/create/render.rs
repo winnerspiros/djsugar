@@ -9,16 +9,22 @@ use djsugar_studio as studio;
 use studio::automation::{Lane, Point};
 use studio::fx::{EffectKind, EffectSpec};
 use studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind as Inst};
-use studio::param::{ParamId, STRIP_GAIN, Slot};
+use studio::param::{Desc, ParamId, STRIP_GAIN, Slot};
 use studio::project::{Output, SampleRef, Send};
 
-use super::{Clip, Kind, Project, STEP, Sound};
+use super::{Channel, Clip, Insert, Kind, Project, STEP, Sound};
 
 pub const RATE: u32 = 44_100;
 /// What is let ring after the last note, in seconds.
 const TAIL: f32 = 1.5;
 /// The engine's ticks to one of ours.
 pub const TICK: i64 = studio::PPQ / super::PPQ as i64;
+/// The synth's knobs we set, and its shape for each of our waves (sine, saw, square, triangle).
+const SYNTH_WAVE: usize = 1;
+const SYNTH_ATTACK: usize = 10;
+const SYNTH_RELEASE: usize = 13;
+const SYNTH_GLIDE: usize = 16;
+const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
 /// The engine's drum part each of ours plays.
 const PARTS: [usize; 6] = [0, 2, 3, 4, 5, 6];
 
@@ -41,8 +47,8 @@ fn db(level: f32) -> f32 {
     20.0 * level.max(0.001).log10()
 }
 
-fn effect(kind: u8, amount: f32) -> Option<EffectSpec> {
-    let kind = match kind {
+fn effect_kind(kind: u8) -> Option<EffectKind> {
+    Some(match kind {
         1 => EffectKind::Distortion,
         2 => EffectKind::Filter,
         3 => EffectKind::Delay,
@@ -50,13 +56,37 @@ fn effect(kind: u8, amount: f32) -> Option<EffectSpec> {
         5 => EffectKind::Chorus,
         6 => EffectKind::Compressor,
         _ => return None,
-    };
-    let mut e = EffectSpec::new(kind);
-    // The amount turns the effect's first knob.
-    if let Some(d) = e.descs().first() {
-        e.params = vec![d.min + (d.max - d.min) * amount.clamp(0.0, 1.0)];
-    }
+    })
+}
+
+/// The knobs of insert `kind` (of [`super::INSERTS`]); none for Off.
+pub fn insert_descs(kind: u8) -> &'static [Desc] {
+    effect_kind(kind).map_or(&[], |k| EffectSpec::new(k).descs())
+}
+
+fn effect(ins: &Insert) -> Option<EffectSpec> {
+    let mut e = EffectSpec::new(effect_kind(ins.kind)?);
+    e.params = e.descs().iter().zip(ins.knobs).map(|(d, u)| d.from_unit(u)).collect();
     Some(e)
+}
+
+/// The instrument channel `ch` plays, with its knobs; glide only where a note slides, else the synth is polyphonic.
+fn instrument(ch: &Channel, slides: bool, sample: Option<u32>) -> Option<InstrumentSpec> {
+    let mut spec = InstrumentSpec::new(match &ch.sound {
+        Sound::Drum(_) => Inst::Drums,
+        Sound::Bass808 => Inst::Bass808,
+        Sound::Synth { .. } => Inst::Synth,
+        Sound::Sample(_) => Inst::Sampler { sample: sample?, slices: Vec::new() },
+    });
+    if let Sound::Synth { wave, attack, release, glide } = ch.sound {
+        let mut p: Vec<f32> = spec.descs().iter().map(|d| d.default).collect();
+        p[SYNTH_WAVE] = SHAPES[usize::from(wave).min(SHAPES.len() - 1)];
+        p[SYNTH_ATTACK] = f32::from(attack);
+        p[SYNTH_RELEASE] = f32::from(release).max(1.0);
+        p[SYNTH_GLIDE] = if slides { f32::from(glide).max(1.0) } else { 0.0 };
+        spec.params = p;
+    }
+    Some(spec)
 }
 
 fn ticks(steps: u32) -> i64 {
@@ -108,7 +138,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
         s.gain_db = db(st.volume);
         s.pan = st.pan;
         s.mute = st.mute;
-        s.inserts = st.inserts.iter().filter_map(|x| effect(x.kind, x.amount)).collect();
+        s.inserts = st.inserts.iter().filter_map(effect).collect();
         if let Some((bus, level)) = to {
             s.sends.push(Send { bus, level_db: db(level), pre_fader: false });
         }
@@ -124,19 +154,17 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
         s.automation.push(lane);
     }
     for (ci, ch) in p.channels.iter().enumerate() {
-        let source = match &ch.sound {
-            Sound::Drum(_) => Inst::Drums,
-            Sound::Synth { .. } => Inst::Synth,
-            Sound::Sample(path) => match sample(&mut sp, &mut bank, path) {
-                Some(id) => Inst::Sampler { sample: id, slices: Vec::new() },
-                None => continue,
-            },
+        let file = match &ch.sound {
+            Sound::Sample(path) => sample(&mut sp, &mut bank, path),
+            _ => None,
         };
+        let slides = p.patterns.iter().any(|pat| pat.notes[ci].iter().any(|n| n.slide));
+        let Some(spec) = instrument(ch, slides, file) else { continue };
         let key = match ch.sound {
             Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(d).min(PARTS.len() - 1)]],
             _ => 60,
         };
-        let id = sp.add_track(&ch.name, studio::TrackSource::Instrument(InstrumentSpec::new(source)));
+        let id = sp.add_track(&ch.name, studio::TrackSource::Instrument(spec));
         tracks[ci] = Some(id);
         let mut ids = HashMap::new();
         for (pi, pat) in p.patterns.iter().enumerate() {
@@ -256,7 +284,8 @@ mod tests {
     fn channels_strips_and_automation_reach_the_engine() {
         let mut p = Project::default();
         p.strips[1].send = Some((3, 0.5));
-        p.strips[1].inserts[0] = crate::create::Insert { kind: 3, amount: 0.5 };
+        p.strips[1].inserts[0] = Insert::new(3);
+        p.strips[1].inserts[0].knobs[1] = 1.0;
         let ride = Kind::Automation { strip: 1, points: vec![(0.0, 0.1), (1.0, 1.0)] };
         p.clips.push(Clip { track: 1, at: 0, len: 16, kind: ride });
         let sp = to_studio(&p, &p.clips, &mut Decoded::new()).project;
@@ -266,6 +295,26 @@ mod tests {
         assert_eq!((drums.sends.len(), drums.inserts.len(), drums.automation[0].points.len()), (1, 1, 2));
         assert_eq!(sp.tracks[0].strip.output, Output::Bus(sp.buses[0].id));
         assert!(!sp.tracks[0].clips.is_empty(), "the kick's pattern is on the playlist");
+        let delay = &drums.inserts[0];
+        assert_eq!(delay.params.len(), delay.descs().len(), "every knob of the insert is passed");
+        assert_eq!(delay.params[1], delay.descs()[1].max);
+    }
+
+    #[test]
+    fn the_synth_takes_its_wave_and_glides_only_where_a_note_slides() {
+        let mut p = Project::default();
+        p.channels[4].sound = Sound::Synth { wave: 2, attack: 9, release: 300, glide: 120 };
+        let spec = |p: &Project| match &to_studio(p, &p.clips, &mut Decoded::new()).project.tracks[4].source {
+            studio::TrackSource::Instrument(s) => s.params.clone(),
+            _ => Vec::new(),
+        };
+        let params = spec(&p);
+        assert_eq!((params[SYNTH_WAVE], params[SYNTH_ATTACK], params[SYNTH_GLIDE]), (1.0, 9.0, 0.0));
+        p.patterns[0].notes[4] = vec![
+            super::super::Note { at: 0, len: 24, pitch: 36, vel: 100, slide: false },
+            super::super::Note { at: 24, len: 24, pitch: 43, vel: 100, slide: true },
+        ];
+        assert_eq!(spec(&p)[SYNTH_GLIDE], 120.0);
     }
 
     #[test]

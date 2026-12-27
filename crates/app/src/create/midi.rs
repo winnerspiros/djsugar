@@ -190,7 +190,7 @@ pub fn import(p: &mut Project, bytes: &[u8]) -> Option<usize> {
     }
     let pat = p.add_pattern();
     for (name, notes) in tracks {
-        let c = p.add_channel(&name, Sound::Synth { wave: 1, attack: 4, release: 120 });
+        let c = p.add_channel(&name, Sound::Synth { wave: 1, attack: 4, release: 120, glide: 80 });
         p.patterns[pat].notes[c] = notes;
     }
     if let Some(b) = bpm {

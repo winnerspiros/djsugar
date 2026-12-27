@@ -21,8 +21,10 @@ const UNDO: usize = 64;
 pub enum Sound {
     /// One of the built-in drums, by its place in [`DRUMS`].
     Drum(u8),
-    /// A synth of one of [`WAVES`], with its attack and release in milliseconds.
-    Synth { wave: u8, attack: u16, release: u16 },
+    /// A synth of one of [`WAVES`], with its attack, release and glide (for slid notes) in milliseconds.
+    Synth { wave: u8, attack: u16, release: u16, glide: u16 },
+    /// The 808: one voice, a slid note gliding to its pitch.
+    Bass808,
     /// A sound file, played at its own pitch on C5 (note 60).
     Sample(PathBuf),
 }
@@ -98,11 +100,25 @@ pub struct Clip {
 
 pub const INSERTS: [&str; 7] = ["Off", "Drive", "Filter", "Delay", "Reverb", "Chorus", "Comp"];
 
+/// The most knobs an insert has.
+pub const KNOBS: usize = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Insert {
     pub kind: u8,
-    /// 0 to 1.
-    pub amount: f32,
+    /// Each of the effect's knobs, 0 to 1 over its range.
+    pub knobs: [f32; KNOBS],
+}
+
+impl Insert {
+    /// Effect `kind` (of [`INSERTS`]) with its knobs where the effect starts them.
+    pub fn new(kind: u8) -> Self {
+        let mut knobs = [0.5; KNOBS];
+        for (k, d) in knobs.iter_mut().zip(render::insert_descs(kind)) {
+            *k = (d.default - d.min) / (d.max - d.min);
+        }
+        Insert { kind, knobs }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,14 +134,7 @@ pub struct Strip {
 
 impl Strip {
     fn new(name: &str) -> Self {
-        Strip {
-            name: name.into(),
-            volume: 0.8,
-            pan: 0.0,
-            mute: false,
-            inserts: [Insert { kind: 0, amount: 0.5 }; 3],
-            send: None,
-        }
+        Strip { name: name.into(), volume: 0.8, pan: 0.0, mute: false, inserts: [Insert::new(0); 3], send: None }
     }
 }
 
@@ -189,7 +198,7 @@ impl Default for Project {
             drum(2, 1),
             Channel {
                 name: "Bass".into(),
-                sound: Sound::Synth { wave: 1, attack: 4, release: 80 },
+                sound: Sound::Synth { wave: 1, attack: 4, release: 80, glide: 80 },
                 volume: 0.7,
                 pan: 0.0,
                 mute: false,
@@ -276,7 +285,10 @@ impl Project {
     pub fn to_json(&self) -> Value {
         let sound = |s: &Sound| match s {
             Sound::Drum(n) => json!({"drum": n}),
-            Sound::Synth { wave, attack, release } => json!({"wave": wave, "attack": attack, "release": release}),
+            Sound::Synth { wave, attack, release, glide } => {
+                json!({"wave": wave, "attack": attack, "release": release, "glide": glide})
+            }
+            Sound::Bass808 => json!({"808": true}),
             Sound::Sample(p) => json!({"sample": p.to_string_lossy()}),
         };
         let note = |n: &Note| json!([n.at, n.len, n.pitch, n.vel, n.slide]);
@@ -300,7 +312,9 @@ impl Project {
             }).collect::<Vec<_>>(),
             "strips": self.strips.iter().map(|s| json!({
                 "name": s.name, "volume": s.volume, "pan": s.pan, "mute": s.mute,
-                "inserts": s.inserts.iter().map(|i| json!([i.kind, i.amount])).collect::<Vec<_>>(),
+                "inserts": s.inserts.iter().map(|i| {
+                    std::iter::once(f32::from(i.kind)).chain(i.knobs).collect::<Vec<_>>()
+                }).collect::<Vec<_>>(),
                 "send": s.send.map(|(to, l)| json!([to, l])),
             })).collect::<Vec<_>>(),
         })
@@ -323,7 +337,10 @@ impl Project {
                         wave: u(&so, "wave") as u8,
                         attack: u(&so, "attack") as u16,
                         release: u(&so, "release") as u16,
+                        glide: so.get("glide").and_then(Value::as_u64).unwrap_or(80) as u16,
                     }
+                } else if so.get("808").is_some() {
+                    Sound::Bass808
                 } else {
                     Sound::Drum(u(&so, "drum").min(DRUMS.len() as u64 - 1) as u8)
                 };
@@ -390,8 +407,13 @@ impl Project {
                 st.pan = f(x, "pan", 0.0) as f32;
                 st.mute = x.get("mute").and_then(Value::as_bool).unwrap_or(false);
                 for (slot, i) in st.inserts.iter_mut().zip(list(x, "inserts")) {
-                    let k = i.get(0).and_then(Value::as_u64).unwrap_or(0).min(INSERTS.len() as u64 - 1) as u8;
-                    *slot = Insert { kind: k, amount: i.get(1).and_then(Value::as_f64).unwrap_or(0.5) as f32 };
+                    let k =
+                        i.get(0).and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, INSERTS.len() as f64 - 1.0) as u8;
+                    *slot = Insert::new(k);
+                    let got = i.as_array().into_iter().flatten().skip(1).filter_map(Value::as_f64);
+                    for (knob, v) in slot.knobs.iter_mut().zip(got) {
+                        *knob = (v as f32).clamp(0.0, 1.0);
+                    }
                 }
                 st.send = x
                     .get("send")
@@ -516,7 +538,9 @@ mod tests {
             len: 32,
             kind: Kind::Automation { strip: 1, points: vec![(0.0, 0.2), (1.0, 0.9)] },
         });
-        p.strips[1].inserts[0] = Insert { kind: 3, amount: 0.25 };
+        p.strips[1].inserts[0] = Insert::new(3);
+        p.strips[1].inserts[0].knobs[2] = 0.25;
+        p.channels[0].sound = Sound::Bass808;
         p.strips[1].send = Some((3, 0.5));
         p.sig = (3, 4);
         let back = Project::from_json(&serde_json::from_str(&p.to_json().to_string()).unwrap()).unwrap();

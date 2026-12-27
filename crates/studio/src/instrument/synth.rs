@@ -1,5 +1,6 @@
 //! A polyphonic synth with three engines: band-limited analog shapes, morphing wavetables, two-operator FM.
-//! Every voice runs a resonant filter with its own envelope.
+//! Every voice runs a resonant filter with its own envelope. With glide on it plays one voice at a time,
+//! a note pressed while another is held sliding to its pitch.
 
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
@@ -8,7 +9,7 @@ use super::{Instrument, VOICES, pick_voice};
 use crate::dsp::{Adsr, Svf, coef, db_to_gain, key_to_hz, poly_blep};
 use crate::param::{Desc, desc};
 
-pub const SYNTH_PARAMS: [Desc; 16] = [
+pub const SYNTH_PARAMS: [Desc; 17] = [
     desc("Engine", 0.0, 2.0, 0.0),
     desc("Wave", 0.0, 3.0, 0.0),
     desc("Detune", 0.0, 50.0, 0.0),
@@ -25,7 +26,9 @@ pub const SYNTH_PARAMS: [Desc; 16] = [
     desc("Release", 1.0, 10_000.0, 250.0),
     desc("Filter decay", 1.0, 5000.0, 250.0),
     desc("Volume", -60.0, 6.0, -6.0),
+    desc("Glide", 0.0, 2000.0, 0.0),
 ];
+const GLIDE: usize = 16;
 
 const TABLE: usize = 2048;
 const LEVELS: usize = 11;
@@ -87,14 +90,16 @@ impl Tables {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Voice {
+pub(super) struct Voice {
     key: u8,
+    /// The key sounding, sliding towards `key` with glide on.
+    pitch: f32,
     velocity: f32,
     started: u64,
     phase: [f32; 2],
     mod_phase: f32,
     mod_env: f32,
-    amp: Adsr,
+    pub(super) amp: Adsr,
     filt_env: Adsr,
     filter: Svf,
 }
@@ -102,8 +107,8 @@ struct Voice {
 #[derive(Debug)]
 pub struct Synth {
     rate: f32,
-    p: [f32; 16],
-    voices: [Voice; VOICES],
+    p: [f32; 17],
+    pub(super) voices: [Voice; VOICES],
     count: u64,
     tables: &'static Tables,
 }
@@ -176,9 +181,15 @@ impl Synth {
 impl Instrument for Synth {
     fn note_on(&mut self, key: u8, velocity: f32) {
         self.count += 1;
+        if self.p[GLIDE] > 0.0
+            && let Some(v) = self.voices.iter_mut().find(|v| !v.amp.is_idle() && !v.amp.is_released())
+        {
+            (v.key, v.velocity, v.started) = (key, velocity, self.count);
+            return;
+        }
         let i = pick_voice(self.voices.iter().map(|v| (v.amp.is_idle(), v.started)));
         let v = &mut self.voices[i];
-        *v = Voice { key, velocity, started: self.count, mod_env: 1.0, filter: v.filter, ..*v };
+        *v = Voice { key, pitch: f32::from(key), velocity, started: self.count, mod_env: 1.0, filter: v.filter, ..*v };
         v.amp.gate(true);
         v.filt_env.gate(true);
     }
@@ -209,13 +220,22 @@ impl Instrument for Synth {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         let gain = db_to_gain(self.p[15]);
         let (cut, res, depth) = (self.p[7], self.p[8], self.p[9]);
+        let glide = coef(self.p[GLIDE].max(1.0), self.rate / 16.0);
         let mut voices = self.voices;
         for v in voices.iter_mut().filter(|v| !v.amp.is_idle()) {
-            let hz = key_to_hz(f32::from(v.key));
+            let mut hz = key_to_hz(v.pitch);
             for (n, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
                 let fe = v.filt_env.tick();
                 if n % 16 == 0 {
                     v.filter.set((cut * (fe * depth).exp2()).min(20_000.0), res, self.rate);
+                    let to = f32::from(v.key);
+                    if v.pitch != to {
+                        v.pitch = to + (v.pitch - to) * glide;
+                        if (v.pitch - to).abs() < 1e-3 {
+                            v.pitch = to;
+                        }
+                        hz = key_to_hz(v.pitch);
+                    }
                 }
                 let x = self.oscillator(v, hz);
                 let y = v.filter.run(0, x).low * v.amp.tick() * v.velocity * gain;

@@ -147,6 +147,17 @@ mod tests {
     }
 
     #[test]
+    fn synth_with_glide_slides_one_voice_to_the_next_note() {
+        let rate = 48_000.0;
+        let mut s = Synth::new(rate);
+        s.set(16, 30.0);
+        play(&mut s, 57, 4800);
+        let (l, _) = play(&mut s, 69, 48_000);
+        assert!((pitch(&l[9600..], rate) - 440.0).abs() < 8.0, "it reaches the new note");
+        assert_eq!(s.voices.iter().filter(|v| !v.amp.is_idle()).count(), 1, "one voice slid, none started");
+    }
+
+    #[test]
     fn voices_are_stolen_oldest_first() {
         assert_eq!(pick_voice([(false, 5), (true, 0), (false, 1)].into_iter()), 1);
         assert_eq!(pick_voice([(false, 5), (false, 2), (false, 9)].into_iter()), 1);

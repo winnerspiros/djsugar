@@ -90,7 +90,6 @@ fn build(p: &Project, what: What, decoded: &mut Decoded) -> (render::Built, i64)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use djsugar_engine::Voice;
 
     #[test]
     fn the_beat_plays_live_and_an_edit_keeps_it_playing() {

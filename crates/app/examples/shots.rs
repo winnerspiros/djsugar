@@ -421,6 +421,24 @@ fn main() {
                 save(&r, &out.join(format!("{name}-mixes.png")));
                 ui.tap("Prepare(Section(0))");
             }
+            // Create's sections, each on screen and big enough to touch: Create is for landscape and up.
+            if view == "CREATE" && w > h {
+                for n in 0..5 {
+                    if !ui.tap(&format!("Create(Section({n}))")) {
+                        continue;
+                    }
+                    ui.render(&mut r);
+                    ui.render(&mut r);
+                    let (lw, lh) = (w as f32 / ui.scale(), h as f32 / ui.scale());
+                    for (t, [x, y, tw, th]) in ui.targets().into_iter().filter(|(t, _)| t.starts_with("Create(")) {
+                        if x < -0.5 || y < -0.5 || x + tw > lw + 0.5 || y + th > lh + 0.5 || tw < 20.0 || th < 18.0 {
+                            faults.push(format!("{name} CREATE {n}: {t} at {x:.0},{y:.0} {tw:.0}x{th:.0}"));
+                        }
+                    }
+                    save(&r, &out.join(format!("{name}-create-{n}.png")));
+                }
+                ui.tap("Create(Section(0))");
+            }
             if view == "LIB" {
                 listening(&mut ui, &mut r, &out, name, &mut faults);
             }
