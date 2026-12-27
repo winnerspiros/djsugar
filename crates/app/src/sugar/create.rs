@@ -541,6 +541,15 @@ impl Create {
         self.clamp();
         self.take_moves();
         self.take_keys();
+        let clock = s.clock_in();
+        if clock.is_some_and(|c| c.running) {
+            self.start(s);
+        }
+        if let Some(live) = &mut self.live
+            && let Some(bpm) = live.follow(clock, f64::from(self.project.bpm))
+        {
+            self.project.bpm = bpm as f32;
+        }
         let what = self.what();
         let (click, plan) = (self.click, self.plan(false));
         if let Some(live) = &mut self.live {

@@ -3751,6 +3751,11 @@ impl Engine {
     /// for MIDI clock out (see [`crate::midi_clock`]).
     fn publish_beat_clock(&mut self, external: Option<Leader>) {
         let heard_at = self.link.heard_at;
+        // A song playing in the main mix leads the clock out.
+        if let Some(t) = self.voices.transport().filter(|t| t.tempo > 0.0) {
+            self.beat_clock.publish_at(heard_at, t.beat, t.tempo, t.seconds, true);
+            return;
+        }
         // Following Link or a clock, the clock out passes that on.
         if let Some(e) = external {
             let tempo = if e.moving { e.bpm } else { 0.0 };
@@ -6794,6 +6799,8 @@ mod tests {
                     heard_at: engine.link.heard_at as f64,
                     beat: 2.7 + t * 132.0 / 60.0,
                     tempo: 132.0,
+                    seconds: 0.0,
+                    song: false,
                 },
                 running: true,
             });

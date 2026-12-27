@@ -38,6 +38,9 @@ const START_LEAD: f64 = 1000.0;
 const POSITION_LEAD: f64 = 1500.0;
 const RESTART_STOP_LEAD: f64 = 2000.0;
 
+/// A song this far (beats) from the pulses has jumped.
+const JUMP: f64 = 0.25;
+
 /// The master deck as a buffer is heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snapshot {
@@ -47,6 +50,10 @@ pub struct Snapshot {
     pub beat: f64,
     /// Its tempo as playing; 0 with no deck playing.
     pub tempo: f64,
+    /// Seconds into the music then, for time code.
+    pub seconds: f64,
+    /// A song's transport rather than a deck: Song Position and Continue go out from where it is, not on a bar.
+    pub song: bool,
 }
 
 impl Snapshot {
@@ -74,16 +81,24 @@ pub struct BeatClock {
     heard_at: AtomicI64,
     beat: AtomicU64,
     tempo: AtomicU64,
+    seconds: AtomicU64,
+    song: AtomicBool,
 }
 
 impl BeatClock {
     pub(crate) fn publish(&self, heard_at: i64, beat: f64, tempo: f64) {
+        self.publish_at(heard_at, beat, tempo, beat * 60.0 / tempo.max(1.0), false);
+    }
+
+    pub(crate) fn publish_at(&self, heard_at: i64, beat: f64, tempo: f64, seconds: f64, song: bool) {
         let s = self.seq.load(Ordering::Relaxed);
         self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
         fence(Ordering::Release);
         self.heard_at.store(heard_at, Ordering::Relaxed);
         self.beat.store(beat.to_bits(), Ordering::Relaxed);
         self.tempo.store(tempo.to_bits(), Ordering::Relaxed);
+        self.seconds.store(seconds.to_bits(), Ordering::Relaxed);
+        self.song.store(song, Ordering::Relaxed);
         self.seq.store(s.wrapping_add(2), Ordering::Release);
     }
 
@@ -98,11 +113,13 @@ impl BeatClock {
             let heard_at = self.heard_at.load(Ordering::Relaxed);
             let beat = f64::from_bits(self.beat.load(Ordering::Relaxed));
             let tempo = f64::from_bits(self.tempo.load(Ordering::Relaxed));
+            let seconds = f64::from_bits(self.seconds.load(Ordering::Relaxed));
+            let song = self.song.load(Ordering::Relaxed);
             fence(Ordering::Acquire);
             if self.seq.load(Ordering::Relaxed) != s1 {
                 continue;
             }
-            return (s1 > 0).then_some(Snapshot { heard_at: heard_at as f64, beat, tempo });
+            return (s1 > 0).then_some(Snapshot { heard_at: heard_at as f64, beat, tempo, seconds, song });
         }
     }
 }
@@ -112,9 +129,13 @@ impl BeatClock {
 pub enum Message {
     Clock,
     Start,
+    Continue,
     Stop,
     /// Song Position Pointer, in sixteenth notes from the start.
     SongPosition(u16),
+    /// Time code: a quarter frame, or the whole place after a jump.
+    Quarter([u8; 2]),
+    Place([u8; 10]),
 }
 
 impl Message {
@@ -122,8 +143,11 @@ impl Message {
         match self {
             Message::Clock => vec![0xF8],
             Message::Start => vec![0xFA],
+            Message::Continue => vec![0xFB],
             Message::Stop => vec![0xFC],
             Message::SongPosition(p) => vec![0xF2, (p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8],
+            Message::Quarter(m) => m.to_vec(),
+            Message::Place(m) => m.to_vec(),
         }
     }
 }
@@ -266,6 +290,22 @@ impl Generator {
                         self.state = free.map_or(State::Idle, State::Stopped);
                         continue;
                     };
+                    if s.song {
+                        // A song goes on from the next sixteenth it reaches, Song Position first.
+                        let six = (s.beat_at(now + POSITION_LEAD) * 4.0 - 1e-9).ceil().clamp(0.0, 16383.0);
+                        let start = s.time_of(six / 4.0);
+                        if start > horizon {
+                            return;
+                        }
+                        let go = if six == 0.0 { Message::Start } else { Message::Continue };
+                        out.push((start - POSITION_LEAD, Message::SongPosition(six as u16)));
+                        out.push((start - START_LEAD, go));
+                        out.push((start, Message::Clock));
+                        let n = six as i64 * 6 + 1;
+                        self.state =
+                            State::Ticking { n, t: start + interval(s.tempo), tempo: s.tempo, restart_at: None };
+                        continue;
+                    }
                     let at = s.beat_at(now);
                     let start = s.time_of(bar);
                     // The deck jumped: wait for the next bar from where
@@ -311,6 +351,12 @@ impl Generator {
                     if t > horizon {
                         self.state = State::Ticking { n, t, tempo, restart_at };
                         return;
+                    }
+                    // A song that jumped (a locate, its loop coming round) is stopped and placed again.
+                    if master.is_some_and(|s| s.song && (s.beat_at(t) - n as f64 / PPQN).abs() > JUMP) {
+                        out.push((now, Message::Stop));
+                        self.state = State::Armed { bar: 0.0, free: None };
+                        continue;
                     }
                     if restart_at == Some(n) {
                         out.push((t - RESTART_STOP_LEAD, Message::Stop));
@@ -422,6 +468,8 @@ pub(crate) fn create_controls(reg: &ControlRegistry) {
     reg.toggle(GROUP, "enabled");
     reg.push(GROUP, "restart");
     reg.toggle(GROUP, "keep_running");
+    // MIDI Time Code beside the clock, on the same outputs.
+    reg.toggle(GROUP, "timecode");
     reg.indicator(GROUP, "running", 1.0);
     reg.indicator(GROUP, "bpm", 999.0);
     reg.indicator(GROUP, "outputs", 64.0);
@@ -513,10 +561,46 @@ const LOOKAHEAD: f64 = 3000.0;
 /// Closed outputs are tried again this often (a device plugged in later).
 const RETRY: f64 = 2e6;
 
+/// The frame rate time code goes out at.
+const TIMECODE_RATE: crate::mtc::Rate = crate::mtc::Rate::Fps25;
+
+/// A place this far (seconds) from where time code expected it has jumped.
+const TIMECODE_JUMP: f64 = 0.1;
+
+/// Time code following the snapshots: the next quarter frame's due time and the place it expects then.
+#[derive(Default)]
+struct Timecoder {
+    next: Option<(f64, f64)>,
+    pieces: crate::mtc::Sender,
+}
+
+impl Timecoder {
+    fn poll(&mut self, snap: Option<Snapshot>, on: bool, now: f64, horizon: f64, out: &mut Vec<Timed>) {
+        let Some(s) = snap.filter(|s| on && s.tempo > 0.0) else {
+            self.next = None;
+            return;
+        };
+        let gap = TIMECODE_RATE.quarter_gap();
+        let (mut t, mut want) = self.next.unwrap_or((now, f64::NAN));
+        while t <= horizon {
+            let at = (s.seconds + (t - s.heard_at) / 1e6).max(0.0);
+            if want.is_nan() || (at - want).abs() >= TIMECODE_JUMP {
+                let time = crate::mtc::Time::from_seconds(at, TIMECODE_RATE);
+                out.push((t, Message::Place(crate::mtc::full(time, TIMECODE_RATE))));
+                self.pieces.restart();
+            }
+            out.push((t, Message::Quarter(self.pieces.next(at, TIMECODE_RATE))));
+            (t, want) = (t + gap * 1e6, at + gap);
+        }
+        self.next = Some((t, want));
+    }
+}
+
 /// The clock thread's work, apart from opening ports, so a test can drive
 /// it with its own sinks.
 struct Sender {
     generator: Generator,
+    timecode: Timecoder,
     outputs: Vec<Output>,
     events: Vec<Timed>,
 }
@@ -528,10 +612,12 @@ impl Sender {
     }
 
     /// Generates what is due soon and queues it on each output.
-    fn generate(&mut self, snap: Option<Snapshot>, enabled: bool, keep_running: bool, now: f64) {
+    fn generate(&mut self, snap: Option<Snapshot>, enabled: bool, keep_running: bool, timecode: bool, now: f64) {
         let horizon = now + self.lookahead();
         self.events.clear();
         self.generator.poll(snap, enabled, keep_running, now, horizon, &mut self.events);
+        self.timecode.poll(snap, timecode, now, horizon, &mut self.events);
+        self.events.sort_by(|a, b| a.0.total_cmp(&b.0));
         for o in &mut self.outputs {
             let offset = o.offset_us();
             o.queue.extend(self.events.iter().map(|&(t, m)| (t + offset, m)));
@@ -573,6 +659,9 @@ impl Sender {
         if let Some(t) = self.generator.next_due(snap) {
             wake = wake.min(t - self.lookahead());
         }
+        if let Some((t, _)) = self.timecode.next {
+            wake = wake.min(t - self.lookahead());
+        }
         (wake - now).max(0.0)
     }
 }
@@ -597,6 +686,7 @@ pub(crate) fn start(
         handle("outputs"),
         handle("in_bpm"),
         handle("in_running"),
+        handle("timecode"),
     ];
     let spawned = std::thread::Builder::new()
         .name("midi-clock".into())
@@ -613,14 +703,19 @@ fn run(
     link: Arc<LinkSession>,
     reg: Weak<ControlRegistry>,
     shared: Arc<Shared>,
-    [enabled, restart, keep_running, running, bpm, open_count, in_bpm, in_running]: [ControlHandle; 8],
+    [enabled, restart, keep_running, running, bpm, open_count, in_bpm, in_running, timecode]: [ControlHandle; 9],
 ) {
     let link_for_input = link.clone();
     let clock = move || link.clock_micros() as f64;
     let mut input: Option<midir::MidiInputConnection<()>> = None;
     let mut input_generation = u64::MAX;
     let mut input_try = f64::MIN;
-    let mut sender = Sender { generator: Generator::default(), outputs: Vec::new(), events: Vec::new() };
+    let mut sender = Sender {
+        generator: Generator::default(),
+        timecode: Timecoder::default(),
+        outputs: Vec::new(),
+        events: Vec::new(),
+    };
     let mut generation = u64::MAX;
     let mut last_try = f64::MIN;
     while reg.strong_count() > 0 {
@@ -697,7 +792,7 @@ fn run(
             sender.generator.restart();
         }
         let snap = beat_clock.read();
-        sender.generate(snap, on, keep_running.get_bool(), now);
+        sender.generate(snap, on, keep_running.get_bool(), timecode.get_bool(), now);
         sender.send_due(&clock);
         running.set_bool(sender.generator.running());
         bpm.set(sender.generator.tempo().unwrap_or(0.0));
@@ -715,7 +810,7 @@ mod tests {
     const US_PER_PULSE_120: f64 = 60e6 / (PPQN * 120.0);
 
     fn snap(t: f64, beat: f64, tempo: f64) -> Option<Snapshot> {
-        Some(Snapshot { heard_at: t, beat, tempo })
+        Some(Snapshot { heard_at: t, beat, tempo, seconds: beat * 60.0 / tempo.max(1.0), song: false })
     }
 
     /// Runs the generator every millisecond from `from` to `to` against a
@@ -748,6 +843,41 @@ mod tests {
         assert_eq!(c.read(), None);
         c.publish(1_000_000, 3.25, 128.0);
         assert_eq!(c.read(), snap(1e6, 3.25, 128.0));
+    }
+
+    #[test]
+    fn a_song_goes_on_from_its_sixteenth_and_is_placed_again_after_a_jump() {
+        let mut g = Generator::default();
+        let mut out = Vec::new();
+        let song =
+            |t: f64, beat: f64| Some(Snapshot { heard_at: t, beat, tempo: 120.0, seconds: beat / 2.0, song: true });
+        let mut now = 0.0;
+        while now < 2e6 {
+            let at = if now < 1e6 { 9.1 + now / 5e5 } else { 1.0 + now / 5e5 };
+            g.poll(song(now, at), true, false, now, now + LOOKAHEAD, &mut out);
+            now += 1000.0;
+        }
+        let kinds: Vec<Message> = out.iter().map(|e| e.1).filter(|m| *m != Message::Clock).collect();
+        assert_eq!(kinds[..2], [Message::SongPosition(37), Message::Continue], "{kinds:?}");
+        assert!(kinds.contains(&Message::Stop) && kinds.contains(&Message::SongPosition(13)), "{kinds:?}");
+    }
+
+    #[test]
+    fn timecode_runs_with_the_music_and_places_it_after_a_jump() {
+        let mut tc = Timecoder::default();
+        let mut out = Vec::new();
+        let gap = TIMECODE_RATE.quarter_gap() * 1e6;
+        let snap = |t: f64, s: f64| Some(Snapshot { heard_at: t, beat: 0.0, tempo: 120.0, seconds: s, song: true });
+        tc.poll(snap(0.0, 10.0), true, 0.0, 8.0 * gap, &mut out);
+        let places = |o: &[Timed]| o.iter().filter(|e| matches!(e.1, Message::Place(_))).count();
+        assert_eq!((places(&out), out.len()), (1, 10));
+        let mut rx = crate::mtc::Reader::default();
+        let read = out.iter().filter_map(|e| if let Message::Quarter(q) = e.1 { rx.message(&q) } else { None });
+        let (at, _) = read.last().expect("eight quarters give a place");
+        assert!((at - 10.08).abs() < 0.05, "{at}");
+        out.clear();
+        tc.poll(snap(9.0 * gap, 3.0), true, 9.0 * gap, 12.0 * gap, &mut out);
+        assert_eq!(places(&out), 1, "the jump back to 3 s is placed whole");
     }
 
     #[test]
@@ -920,6 +1050,7 @@ mod tests {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let mut sender = Sender {
             generator: Generator::default(),
+            timecode: Timecoder::default(),
             outputs: vec![Output {
                 config: OutputConfig { port: "test".into(), offset_ms: 0.0 },
                 sink: Some(Box::new(Recorder(sent.clone(), clock.clone()))),
@@ -932,7 +1063,7 @@ mod tests {
         while clock() < 5e6 {
             let now = clock();
             let s = snap(now, now * tempo / 60e6, tempo);
-            sender.generate(s, true, false, now);
+            sender.generate(s, true, false, false, now);
             due.extend(clocks(&sender.events));
             sender.send_due(&*clock);
             let wait = sender.idle_for(s, true, clock());

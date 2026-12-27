@@ -5,6 +5,19 @@
 pub trait Voice: Send {
     /// Adds nothing: writes this buffer's frames over `left` and `right`.
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
+
+    /// Where its own transport is as the next buffer starts, while it plays: the MIDI clock follows it then.
+    fn transport(&self) -> Option<Transport> {
+        None
+    }
+}
+
+/// A voice's song position: beats from its start, its tempo, and seconds from its start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transport {
+    pub beat: f64,
+    pub tempo: f64,
+    pub seconds: f64,
 }
 
 type Boxed = Box<dyn Voice>;
@@ -56,6 +69,11 @@ impl Voices {
             Some(v) => v.render(&mut self.left[..self.frames], &mut self.right[..self.frames]),
             None => self.frames = 0,
         }
+    }
+
+    /// The playing voice's transport, if it has one running.
+    pub(crate) fn transport(&self) -> Option<Transport> {
+        self.now.as_ref()?.transport()
     }
 
     /// Frame `f` of the buffer last filled; silence past it or with no voice.

@@ -1,7 +1,7 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 
@@ -12,14 +12,56 @@ use studio::Command;
 use super::Project;
 use super::render::{self, Decoded, TICK, What};
 
-/// The studio's engine as the main mix's voice.
-struct Played(studio::Engine);
+/// The studio's engine as the main mix's voice, telling the MIDI clock where the song is.
+struct Played(studio::Engine, Arc<studio::Telemetry>, Arc<Place>);
 
 impl djsugar_engine::Voice for Played {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.0.process_planar(left, right);
     }
+
+    fn transport(&self) -> Option<djsugar_engine::Transport> {
+        self.1.playing().then(|| self.2.at(self.1.tick()))
+    }
 }
+
+/// How the engine's ticks map to the song's beats, set at each build: count-in, loop, start and tempo.
+#[derive(Debug, Default)]
+struct Place {
+    lead: AtomicU64,
+    span: AtomicU64,
+    from: AtomicU64,
+    wraps: AtomicBool,
+    bpm: AtomicU64,
+}
+
+impl Place {
+    fn set(&self, lead: f64, span: f64, from: f64, wraps: bool, bpm: f64) {
+        for (a, v) in [(&self.lead, lead), (&self.span, span), (&self.from, from), (&self.bpm, bpm)] {
+            a.store(v.to_bits(), Ordering::Relaxed);
+        }
+        self.wraps.store(wraps, Ordering::Relaxed);
+    }
+
+    /// The song's beat at the engine's `tick`; a pattern's beats run on through its loops.
+    fn at(&self, tick: f64) -> djsugar_engine::Transport {
+        let get = |a: &AtomicU64| f64::from_bits(a.load(Ordering::Relaxed));
+        let (mut t, span) = (tick - get(&self.lead), get(&self.span).max(1.0));
+        if t >= 0.0 && self.wraps.load(Ordering::Relaxed) {
+            t = t.rem_euclid(span);
+        }
+        let beat = t / studio::PPQ as f64 + get(&self.from);
+        let tempo = get(&self.bpm);
+        djsugar_engine::Transport { beat, tempo, seconds: beat * 60.0 / tempo.max(1.0) }
+    }
+}
+
+/// A clock followed from this far (beats) off is caught up with a jump.
+const DRIFT: f64 = 0.125;
+
+/// How much of the way to the clock's tempo each frame goes, and the change worth a rebuild.
+const TEMPO_EASE: f64 = 0.2;
+const TEMPO_STEP: f64 = 0.1;
 
 #[derive(Debug)]
 pub struct Live {
@@ -40,6 +82,9 @@ pub struct Live {
     /// Every message keyboards send, for MIDI learn.
     moved: Receiver<[u8; 3]>,
     move_to: SyncSender<[u8; 3]>,
+    place: Arc<Place>,
+    /// The tempo heard from a clock followed, eased, and whether it ran at the last look.
+    followed: Option<(f64, bool)>,
 }
 
 /// A key pressed on a keyboard: pitch, velocity and the engine's tick then.
@@ -68,6 +113,8 @@ impl Live {
         let (move_to, moved) = sync_channel(256);
         let aim = Arc::new(AtomicU32::new(u32::MAX));
         let (tracks, strips) = (b.tracks, b.strips);
+        let place = Arc::new(Place::default());
+        let played = Played(engine, studio.telemetry().clone(), place.clone());
         let live = Live {
             studio,
             built: Some((p.clone(), what, plan)),
@@ -81,8 +128,11 @@ impl Live {
             hear,
             moved,
             move_to,
+            place,
+            followed: None,
         };
-        (live, Box::new(Played(engine)))
+        live.placed(p, what);
+        (live, Box::new(played))
     }
 
     /// Rebuilds the graph when the project or what is played changed since; true when it did.
@@ -96,7 +146,50 @@ impl Live {
         self.studio.load(&b.project, &b.bank);
         (self.tracks, self.strips, self.span) = (b.tracks, b.strips, span);
         self.built = Some((p.clone(), what, plan));
+        self.placed(p, what);
         true
+    }
+
+    /// Tells the voice how this build's ticks map to the song's beats.
+    fn placed(&self, p: &Project, what: What) {
+        let from = f64::from(self.start_step()) / 4.0;
+        self.place.set(self.lead_ticks(), self.span as f64, from, what == What::Song, f64::from(p.bpm));
+    }
+
+    /// Follows a MIDI clock: its Start or Continue plays from where it is, Stop stops, its beat is kept and its
+    /// tempo eased towards. The tempo the project should take, when it moved enough to rebuild for.
+    pub fn follow(&mut self, clock: Option<djsugar_engine::clock_in::Reading>, bpm: f64) -> Option<f64> {
+        let Some(r) = clock else {
+            self.followed = None;
+            return None;
+        };
+        let (eased, ran) = self.followed.unwrap_or((bpm, false));
+        let eased = eased + (r.at.tempo - eased) * TEMPO_EASE;
+        self.followed = Some((eased, r.running));
+        let from = f64::from(self.start_step()) / 4.0;
+        let song = self.built.as_ref().is_some_and(|b| b.1 == What::Song);
+        let span = self.span.max(1) as f64;
+        let lead = self.lead_ticks();
+        let tick = |beat: f64| {
+            let t = (beat - from) * studio::PPQ as f64;
+            lead + if song { t } else { t.rem_euclid(span) }
+        };
+        match (ran, r.running) {
+            (false, true) => {
+                self.studio.locate(tick(r.at.beat).max(0.0) as i64);
+                self.studio.play();
+            }
+            (true, false) => self.stop(),
+            (true, true) => {
+                let here = self.place.at(self.studio.telemetry().tick()).beat;
+                if song && (here - r.at.beat).abs() > DRIFT {
+                    self.studio.locate(tick(r.at.beat).max(0.0) as i64);
+                }
+            }
+            (false, false) => {}
+        }
+        let want = (eased / TEMPO_STEP).round() * TEMPO_STEP;
+        ((want - bpm).abs() >= TEMPO_STEP).then_some(want)
     }
 
     /// How the next build plays; the click can change while playing, the rest takes hold at the next play.
@@ -229,6 +322,34 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn clock(beat: f64, tempo: f64, running: bool) -> Option<djsugar_engine::clock_in::Reading> {
+        let at = djsugar_engine::midi_clock::Snapshot { heard_at: 0.0, beat, tempo, seconds: 0.0, song: false };
+        Some(djsugar_engine::clock_in::Reading { at, running })
+    }
+
+    #[test]
+    fn the_clock_out_hears_the_song_beat_and_a_clock_in_is_followed() {
+        let p = Project::default();
+        let bpm = f64::from(p.bpm);
+        let (mut live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        voice.render(&mut l, &mut r);
+        assert_eq!(voice.transport(), None, "stopped, the decks lead the clock");
+        let mut want = None;
+        for _ in 0..40 {
+            want = live.follow(clock(0.0, 100.0, true), bpm).or(want);
+        }
+        assert_eq!(want, Some(100.0), "eased to the clock's tempo");
+        voice.render(&mut l, &mut r);
+        assert!(live.playing(), "the clock's Start plays the studio");
+        voice.render(&mut l, &mut r);
+        let t = voice.transport().expect("playing, the song leads the clock");
+        assert!(t.beat > 0.0 && t.tempo == bpm, "{t:?}");
+        live.follow(clock(0.5, 100.0, false), bpm);
+        voice.render(&mut l, &mut r);
+        assert!(!live.playing(), "its Stop stops it");
+    }
 
     #[test]
     fn the_beat_plays_live_and_an_edit_keeps_it_playing() {

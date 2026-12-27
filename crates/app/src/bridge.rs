@@ -481,6 +481,13 @@ impl Bridge {
         self.engine.set_voice(voice);
     }
 
+    /// The MIDI clock coming in while the decks are set to follow it.
+    pub fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
+        let source = self.reg.get(djsugar_engine::midi_clock::LEADER_GROUP, "sync_leader_source");
+        let follow = djsugar_engine::midi_clock::LeaderSource::from_value(source.map_or(0.0, |c| c.get()));
+        self.engine.clock_in().filter(|_| follow == djsugar_engine::midi_clock::LeaderSource::Clock)
+    }
+
     pub fn desk(&self) -> crate::controllers::Desk {
         crate::controllers::Desk::start(&self.reg, DECKS)
     }

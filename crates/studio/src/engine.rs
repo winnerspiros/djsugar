@@ -216,6 +216,9 @@ impl Engine {
             }
             Command::Panic => self.graph.all_off(),
             Command::Graph(mut g) => {
+                // At the same beat: a new tempo moves where that beat falls.
+                let tick = self.graph.tempo.tick_at(self.pos as f64);
+                self.pos = g.tempo.sample_at(tick).round().max(0.0) as u64;
                 g.seek(self.pos);
                 std::mem::swap(&mut self.graph, &mut g);
                 // A full return queue means the app stopped collecting; keeping the graph beats freeing it here.

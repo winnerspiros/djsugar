@@ -7992,6 +7992,11 @@ impl State {
         self.control.as_ref().map(|c| c.set_voice(voice)).is_some()
     }
 
+    /// The MIDI clock Create follows, while the decks are set to follow one.
+    pub(crate) fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
+        self.control.as_ref()?.clock_in()
+    }
+
     /// Stops a deck a preview was played on.
     pub(crate) fn stop_preview(&mut self, d: usize) {
         if self.telemetry.decks[d].playing {

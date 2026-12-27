@@ -147,6 +147,8 @@ impl ClockReader {
                 heard_at: mean_t + (last - mean_i) * per_pulse,
                 beat: self.last_position as f64 / PPQN,
                 tempo: 60e6 / (PPQN * per_pulse),
+                seconds: self.last_position as f64 * per_pulse / 1e6,
+                song: false,
             },
             running: self.running,
         })
@@ -299,7 +301,10 @@ mod tests {
     fn the_snapshot_reads_back() {
         let feed = ClockIn::default();
         assert_eq!(feed.read(), None);
-        let r = Reading { at: Snapshot { heard_at: 5e6, beat: 3.0, tempo: 128.0 }, running: true };
+        let r = Reading {
+            at: Snapshot { heard_at: 5e6, beat: 3.0, tempo: 128.0, seconds: 1.40625, song: false },
+            running: true,
+        };
         feed.publish(r);
         assert_eq!(feed.read(), Some(r));
         feed.clear();

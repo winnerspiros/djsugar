@@ -78,6 +78,7 @@ pub mod loudness;
 pub mod lyrics;
 pub mod meter;
 pub mod midi_clock;
+pub mod mtc;
 mod npu;
 pub mod offline;
 pub mod offline_stretch;
@@ -92,7 +93,7 @@ pub mod plugins;
 pub mod preload;
 pub mod preview;
 pub mod voice;
-pub use voice::Voice;
+pub use voice::{Transport, Voice};
 pub mod process;
 pub mod ramp;
 pub mod recorder;
@@ -220,6 +221,7 @@ pub struct AudioEngine {
     broadcast_feed: Mutex<Option<recorder::Feed>>,
     /// Picks the outputs MIDI clock goes to.
     midi_clock: midi_clock::MidiClock,
+    clock_in: Arc<clock_in::ClockIn>,
 }
 
 /// The master output, for broadcasting: a copy of what the speakers get,
@@ -301,7 +303,8 @@ impl AudioEngine {
         if let Some(lanes) = engine.take_lane_input() {
             automation::install(lanes, Arc::downgrade(&registry));
         }
-        let midi_clock = midi_clock::start(engine.beat_clock(), engine.clock_in(), engine.link_handle(), &registry);
+        let clock_in = engine.clock_in();
+        let midi_clock = midi_clock::start(engine.beat_clock(), clock_in.clone(), engine.link_handle(), &registry);
         let output = keeper::Keeper::start(engine, setup.clone(), output::Health::new(&registry));
 
         let loaded: LoadedTracks = Arc::new(RwLock::new(Default::default()));
@@ -338,6 +341,7 @@ impl AudioEngine {
             groove_hits: Mutex::new(Some(groove_hits)),
             broadcast_feed: Mutex::new(broadcast_feed),
             midi_clock,
+            clock_in,
             xpad,
         }
     }
@@ -350,6 +354,11 @@ impl AudioEngine {
     }
 
     /// MIDI clock out: which outputs it sends to.
+    /// The MIDI clock coming in, as last read.
+    pub fn clock_in(&self) -> Option<clock_in::Reading> {
+        self.clock_in.read()
+    }
+
     pub fn midi_clock(&self) -> midi_clock::MidiClock {
         self.midi_clock.clone()
     }

@@ -38,7 +38,7 @@ pub mod learn;
 mod manager;
 pub mod mapping;
 pub mod mpe;
-pub mod mtc;
+pub use djsugar_engine::mtc;
 pub mod own;
 pub mod pickup;
 pub mod routing;
