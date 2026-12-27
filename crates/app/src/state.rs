@@ -6183,6 +6183,7 @@ impl State {
     /// before its window and sent as it comes due; a mix, remix, hand, second deck or Flow off ends it.
     fn flow_ride_step(&mut self, performing: bool) {
         use crate::flow::ride::{self, Target};
+        use djsugar_engine::phrases::PhraseKind;
         let decks = self.telemetry.decks.len().min(self.decks.len());
         let playing: Vec<usize> = (0..decks).filter(|&d| self.telemetry.decks[d].playing).collect();
         let alone = if let [d] = playing[..] { Some(d) } else { None };
@@ -6226,16 +6227,28 @@ impl State {
         let at = crate::flow::bar_time(&self.decks[d].downs, first as f64, nominal);
         let load = self.decks[d].load_number;
         let end = at + bars * nominal;
-        let phrase_end =
-            self.aura_of(d).is_some_and(|a| a.phrases.iter().any(|p| (p.start - end).abs() < a.bar * 0.25));
-        let sung: Option<Vec<(f64, f64)>> =
-            self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load).map(|(_, i)| {
-                i.lines
-                    .iter()
-                    .map(|l| ((l.t0 - at) / beat, (l.t1 - at) / beat))
-                    .filter(|x| x.1 > 0.0 && x.0 < bars * 4.0)
-                    .collect()
-            });
+        let aura = self.aura_of(d);
+        let next = aura.as_ref().and_then(|a| a.phrases.iter().find(|p| (p.start - end).abs() < a.bar * 0.25));
+        let phrase_end = next.is_some();
+        let hit = next.is_some_and(|p| matches!(p.kind, PhraseKind::Drop | PhraseKind::Chorus));
+        let words = self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load);
+        let span = |t0: f64, t1: f64| ((t0 - at) / beat, (t1 - at) / beat);
+        // Timed words, else the bars the analysis hears singing in; neither: unknown, and the ride waits.
+        let downs = &self.decks[d].downs;
+        let sung: Option<Vec<(f64, f64)>> = match (words, &aura) {
+            (Some((_, i)), _) => Some(i.lines.iter().map(|l| span(l.t0, l.t1)).collect::<Vec<_>>()),
+            (None, Some(a)) if !a.bars.is_empty() => Some(
+                (0..a.bars.len())
+                    .filter(|&k| a.bars[k].vocal >= 0.3)
+                    .map(|k| {
+                        let t = |k: usize| crate::flow::bar_time(downs, k as f64, nominal);
+                        span(t(k), t(k + 1))
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+        .map(|v| v.into_iter().filter(|x| x.1 > 0.0 && x.0 < bars * 4.0).collect());
         let Some(r) = self.flow_ride.as_mut() else { return };
         if first >= r.next {
             r.next = first + 1;
@@ -6250,6 +6263,7 @@ impl State {
                     found,
                     side,
                     phrase_end,
+                    hit,
                     sung,
                     owed: r.owed,
                 };

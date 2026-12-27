@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn a_song_gets_few_moves_and_greek_rewinds_start_low() {
         let gap = moment_gap();
-        assert!(gap > 120.0 && !may_move(0.0) && !may_move(1e9), "solo songs play untouched: {gap}");
+        assert!(gap > 120.0 && !may_move(0.0) && may_move(gap), "as rare as loops and edits: {gap}");
         assert!(genre_odds(Some("Greek laiko"), Family::Rewind) < 0.0);
     }
 }
