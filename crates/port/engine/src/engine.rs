@@ -4712,7 +4712,9 @@ impl Engine {
                 let mut send = [0.0f32; 2];
                 // A scratch the engine plays: the record's speed and the fader's gain, this frame.
                 let (v0, v1) = p.velocity;
-                let course = v0 + (v1 - v0) * r as f64;
+                // An S-curve, not a line: the needle follows the speed, and a ramp kinking at each buffer edge
+                // clicked a key-locked scratch's touch and release. It covers the same ground as the line.
+                let course = v0 + (v1 - v0) * (0.5 - 0.5 * (std::f64::consts::PI * r as f64).cos());
                 let gesture = match d.scratch.as_deref_mut() {
                     Some(g) => {
                         scratch_frame(g, &mut d.pos, &mut d.declick, &mut d.scratch_at, course * p.ratio, out_rate)
