@@ -182,9 +182,13 @@ steps overfit. Test, real next song among 200 same-genre candidates drawn by pla
 | popularity | 0.048 | 0.029 |
 
 17.4 MB ONNX (f32), released as `flow_select.onnx` on the `npu` release and fetched like the other
-flow models; without it `select::next` is None and the planner runs as before. Not yet tuned: the 0.5
+flow models; without it `select::next` is None and the planner runs as before. AI Hub, Galaxy S23 Ultra, qnn_dlc: 0.42 ms, all 60 ops on the NPU
+(the app runs it on the CPU in rten for now). Not yet tuned: the 0.5
 weight on its log share at the first lookahead step of `sequence.rs` (needs logged sets, not MixesDB).
 Artifacts: gs://djsugar-flow-recreate/models/s/ (onnx, s.pt, s_metrics.json, train.log).
+P v2 per-bar audio features: `fetch_feats.py` (YouTube, about 2 tracks a minute) resumed at nice 19 on
+the 1-CPU host, shard 0 of 1, into `p2/feats/` (synced to gs://.../models/p2_feats/); P v2 trains once
+most of the 1423 Raveform tracks are in.
 
 New gold (`gold/`): mixesdb-2024 (about 100k ordered tracklists) feeds S once tracks are tied to
 artist/genre embeddings the app can compute; iheart-airplay for radio-style order; UnmixDB has true
