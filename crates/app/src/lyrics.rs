@@ -71,6 +71,7 @@ const VERSIONS: [&str; 8] = ["remix", "mix", "edit", "bootleg", "rework", "flip"
 
 /// A title without what a video adds to it: brackets that are not a version, guests, and what follows a bar.
 fn bare(title: &str) -> String {
+    let title = untracked(title);
     let mut out = String::new();
     let mut depth = 0u32;
     let mut held = String::new();
@@ -113,7 +114,8 @@ fn bare(title: &str) -> String {
     };
     let mut words: Vec<&str> = out.split_whitespace().collect();
     // What a video says of itself at the end of its name, with no brackets or dash to tell it by.
-    let tail = words.iter().rev().take_while(|w| SAID.contains(&w.to_lowercase().as_str())).count();
+    let said = |w: &&&str| SAID.contains(&w.trim_start_matches('+').to_lowercase().as_str());
+    let tail = words.iter().rev().take_while(said).count();
     let tells = |w: &&str| !MAYBE.contains(&w.to_lowercase().as_str());
     if tail < words.len() && words[words.len() - tail..].iter().any(tells) {
         words.truncate(words.len() - tail);
@@ -232,6 +234,39 @@ fn latin(name: &str) -> String {
         low = low.replace(greek, latin);
     }
     sugar_net::latin::other_scripts(&crate::library::fold(&low))
+}
+
+/// A file's name without its track number in front: "01 - Song" and "3. Song" are "Song", "7 Rings" stays.
+fn untracked(title: &str) -> &str {
+    let digits = title.len() - title.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let rest = &title[digits..];
+    let cut = [" - ", ". ", "_", " \u{2013} "].iter().find_map(|m| rest.strip_prefix(m));
+    match cut {
+        Some(t) if (1..=3).contains(&digits) && !t.trim().is_empty() => t.trim_start(),
+        _ => title,
+    }
+}
+
+/// The artist a file's folder names, for a file whose tags give none: "Music/Artist/01 - Song.mp3". Folders
+/// that only hold music are no artist.
+fn folder_artist(path: &std::path::Path) -> Option<String> {
+    const NO_ARTIST: [&str; 12] = [
+        "music",
+        "musik",
+        "musique",
+        "download",
+        "downloads",
+        "audio",
+        "songs",
+        "media",
+        "sdcard",
+        "inbox",
+        "0",
+        "tracks",
+    ];
+    let name = path.parent()?.file_name()?.to_str()?.trim();
+    let low = name.to_lowercase();
+    (!name.is_empty() && !NO_ARTIST.contains(&low.as_str()) && !low.contains("djsugar")).then(|| name.to_owned())
 }
 
 /// The names to ask the services for, likeliest first: a video called "Artist - Song (Official Video)" on a channel
@@ -929,6 +964,8 @@ pub fn find_named(
         return (kept.map(|t| Lyrics::parse(&t)).unwrap_or_default(), None);
     }
     let refused = std::fs::read_to_string(path.with_extension(REFUSED)).ok();
+    let folder = (artist.trim().is_empty() && !bare(title).contains(" - ")).then(|| folder_artist(path)).flatten();
+    let artist = folder.as_deref().unwrap_or(artist);
     let found = fetch(video(path), artist, title, seconds, refused.as_deref());
     if let Some(text) = &found.text
         && better(text, kept.as_deref())
@@ -1545,6 +1582,20 @@ mod tests {
     #[test]
     fn what_a_video_says_of_itself_is_no_part_of_the_song() {
         assert_eq!(bare("Levitating Official Music Video"), "Levitating");
+        assert_eq!(bare("Levitating +lyrics"), "Levitating");
+        assert_eq!(bare("Levitating (Official Video) [HD] Lyrics"), "Levitating");
+        assert_eq!(bare("01 - Bakélite"), "Bakélite");
+        assert_eq!(bare("3. Song"), "Song");
+        assert_eq!(bare("7 Rings"), "7 Rings");
+        assert_eq!(bare("1999"), "1999");
+        assert_eq!(
+            names("", "Dua Lipa - Levitating (Official Video) [HD]")[0],
+            ("Dua Lipa".into(), "Levitating".into())
+        );
+        let artist = |p: &str| folder_artist(std::path::Path::new(p));
+        assert_eq!(artist("/sdcard/Music/3 Francs 6 sous/01 - Bakélite.mp3").as_deref(), Some("3 Francs 6 sous"));
+        assert_eq!(artist("/sdcard/Music/01 - Bakélite.mp3"), None);
+        assert_eq!(artist("/sdcard/Download/x.mp3"), None);
         assert_eq!(bare("Το Γράμμα Official Video HD"), "Το Γράμμα");
         assert_eq!(bare("Λογαριασμός στίχοι"), "Λογαριασμός");
         assert_eq!(bare("Something New"), "Something New");

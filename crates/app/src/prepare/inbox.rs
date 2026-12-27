@@ -175,12 +175,18 @@ fn reader() {
                 q = l.wake.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
+        let began = std::time::Instant::now();
         let f = read(&path);
         lock(&l.facts).insert(path, f);
         l.rev.fetch_add(1, Ordering::Relaxed);
-        // Each read unpacks a song's analysis: a breath between keeps the disk free for the decks.
-        std::thread::sleep(std::time::Duration::from_millis(4));
+        // Each read unpacks a song's analysis: resting three times as long keeps it to a quarter of a core.
+        std::thread::sleep(rest(began.elapsed(), 3, std::time::Duration::from_millis(4)));
     }
+}
+
+/// How long a background pass rests after work that took `took`: `times` as long, and at least `least`.
+fn rest(took: std::time::Duration, times: u32, least: std::time::Duration) -> std::time::Duration {
+    (took * times).max(least)
 }
 
 /// A song of the library and what it needs.
@@ -362,6 +368,7 @@ pub mod words {
             loop {
                 let next = QUEUE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front();
                 let Some((path, artist, title, secs)) = next else { break };
+                let began = std::time::Instant::now();
                 let found = crate::lyrics::find(&path, &artist, &title, secs, true);
                 crate::log::note(&format!(
                     "inbox: words for {} {}",
@@ -369,6 +376,8 @@ pub mod words {
                     if found.lines.is_empty() { "not found" } else { "kept" }
                 ));
                 super::again(&path);
+                // Each look asks many sites: a long rest between songs so a big library is not looked up all at once.
+                std::thread::sleep(super::rest(began.elapsed(), 4, std::time::Duration::from_secs(20)));
             }
             RUNNING.store(false, Ordering::Relaxed);
         });
@@ -383,6 +392,13 @@ mod tests {
     fn tempos_an_octave_apart_agree_and_a_third_off_does_not() {
         assert!(tempos_agree(128.0, 128.5) && tempos_agree(64.0, 128.0) && tempos_agree(174.0, 87.0));
         assert!(!tempos_agree(128.0, 96.0) && !tempos_agree(120.0, 126.0));
+    }
+
+    #[test]
+    fn a_background_pass_rests_longer_than_it_works() {
+        use std::time::Duration;
+        assert_eq!(rest(Duration::from_millis(10), 3, Duration::from_millis(4)), Duration::from_millis(30));
+        assert_eq!(rest(Duration::ZERO, 3, Duration::from_millis(4)), Duration::from_millis(4));
     }
 
     #[test]
