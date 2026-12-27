@@ -97,7 +97,10 @@ impl State {
             Tap::SetDelay(n) => k.delay = (f64::from(n) * 0.02).clamp(0.0, 0.8),
             Tap::Delay(by) => k.delay = (k.delay + f64::from(by) * 0.01).clamp(0.0, 0.8),
             Tap::Rec => k.no_takes = !k.no_takes,
-            Tap::Party(open) => k.page = if open { karaoke::Page::Party } else { karaoke::Page::Home },
+            Tap::Party(open) => {
+                k.page = if open { karaoke::Page::Party } else { karaoke::Page::Home };
+                k.scroll = Default::default();
+            }
             Tap::Pane(n) => k.pane = karaoke::Pane::ALL[usize::from(n).min(3)],
             Tap::Panel => k.panel = !k.panel,
             Tap::Restart => {

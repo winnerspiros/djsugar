@@ -26,13 +26,21 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let narrow = main.w < 600.0;
     let pad = if narrow { 14.0 } else { 20.0 };
     head(p, s, main, pad, wide);
-    let top = main.y + if narrow { 132.0 } else { 116.0 };
+    let top = main.y + if narrow { 160.0 } else { 116.0 };
     let tr_h = if narrow { 116.0 } else { 72.0 };
     let tr = Rect::new(main.x + pad, main.y + main.h - tr_h - 6.0, main.w - pad * 2.0, tr_h);
     transport(p, s, tr, narrow);
     let Some(g) = s.games.karaoke.sing.as_ref() else { return };
     let lanes = lanes_of(g);
-    let lane_h = ((main.h * if lanes.len() > 1 { 0.19 } else { 0.27 }).clamp(96.0, 250.0)).floor();
+    // A tall stage gives the pitch lane the room the words do not need, so no band is left empty between.
+    let tall = main.h > main.w * 1.4 || main.h >= 900.0;
+    let share = match (lanes.len() > 1, tall) {
+        (true, true) => 0.22,
+        (true, false) => 0.19,
+        (false, true) => 0.43,
+        (false, false) => 0.27,
+    };
+    let lane_h = (main.h * share).clamp(96.0, 380.0).floor();
     let lanes_top = tr.y - 10.0 - lane_h * lanes.len() as f32 - 8.0 * (lanes.len() - 1) as f32;
     let words = Rect::new(main.x + pad, top, main.w - pad * 2.0, lanes_top - top - 6.0);
     let calm = s.settings.on(crate::settings::Opt::Calm);
@@ -45,9 +53,6 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         let tint = (lanes.len() > 1).then(|| parts.first().map_or(PINK, |p| p.colour));
         let lines = g.lines.get(lane).map(Vec::as_slice).unwrap_or(&[]);
         lyrics(p, wr, lines, g, tint, calm);
-        if let Some(part) = parts.first() {
-            popup(p, wr, part, g.at, calm);
-        }
     }
     let frame = s.games.karaoke.frame;
     let mut mids = g.mids;
@@ -56,6 +61,9 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         let lines = g.lines.get(lane).map(Vec::as_slice).unwrap_or(&[]);
         let parts: Vec<&Part> = g.parts.iter().filter(|p| p.part == lane).collect();
         mids[n.min(1)] = pitch_lane(p, lr, lines, &parts, g.at, key, mids[n.min(1)], frame, calm);
+        if let Some(part) = parts.first() {
+            popup(p, lr, part, g.at, calm);
+        }
     }
     let waiting = !g.started || (g.melody.is_some() && g.lines.iter().all(Vec::is_empty));
     if let Some(g) = s.games.karaoke.sing.as_mut() {
@@ -246,7 +254,8 @@ fn lyrics(p: &mut Painter, r: Rect, lines: &[Line], g: &Sing, tint: Option<u32>,
     // Where four lines do not fit, the line sung and the next alone; where those do not either, drawn smaller.
     let tall = (cur_px + prev_px + next_px + next2_px) * 1.15 + 56.0;
     let short = r.h < tall;
-    let fit = if short { (r.h / ((cur_px + next_px) * 1.15 + 22.0)).min(1.0) } else { 1.0 };
+    // Where there is room to spare the lines grow a little, up to a quarter, to fill it.
+    let fit = if short { (r.h / ((cur_px + next_px) * 1.15 + 22.0)).min(1.0) } else { (r.h / tall).clamp(1.0, 1.25) };
     let [cur_px, prev_px, next_px, next2_px] = [cur_px * fit, prev_px * fit, next_px * fit, next2_px * fit];
     let mid = r.y + r.h * 0.5;
     let cur = lines.iter().rposition(|l| l.start() - 0.35 <= at);
@@ -278,7 +287,7 @@ fn lyrics(p: &mut Painter, r: Rect, lines: &[Line], g: &Sing, tint: Option<u32>,
     let prev = i.checked_sub(1).and_then(|n| lines.get(n)).filter(|_| !short);
     let (next, next2) = (lines.get(i + 1), lines.get(i + 2).filter(|_| tint.is_none() && !short));
     let [prev_px, next2_px] = if short { [0.0; 2] } else { [prev_px, next2_px] };
-    let (g1, g2, g3) = if short { (0.0, 22.0 * fit, 0.0) } else { (24.0, 22.0, 10.0) };
+    let (g1, g2, g3) = if short { (0.0, 22.0 * fit, 0.0) } else { (24.0 * fit, 22.0 * fit, 10.0 * fit) };
     let block = prev_px * 1.15 + g1 + row_h * rows.len() as f32 + g2 + next_px * 1.15 + g3 + next2_px * 1.15;
     // The stack slides up a little as a new line comes in.
     let k = if calm { 1.0 } else { ((at - (line.start() - 0.35)) / 0.35).clamp(0.0, 1.0) as f32 };
@@ -375,7 +384,7 @@ fn countdown(p: &mut Painter, r: Rect, y: f32, left: f64, calm: bool) {
     }
 }
 
-/// The last line's rating rising over the words, and the streak beside it.
+/// The last line's rating rising over the pitch lane, and the streak under it.
 fn popup(p: &mut Painter, r: Rect, part: &Part, at: f64, calm: bool) {
     let Some((when, grade)) = part.rated else { return };
     let age = (at - when) as f32;
@@ -387,9 +396,10 @@ fn popup(p: &mut Painter, r: Rect, part: &Part, at: f64, calm: bool) {
     let a = (((1.4 - age) / 0.4).clamp(0.0, 1.0) * 255.0) as u32;
     let px = (24.0 * pop).round();
     let word = RATINGS[usize::from(grade.min(4))];
-    let y = r.y + r.h * 0.2 - if calm { 0.0 } else { age * 14.0 };
+    // Over the pitch lane's top right corner, above the note readout, or just over a short lane; rising.
+    let y = if r.h >= 160.0 { r.y + 34.0 } else { r.y - 22.0 } - if calm { 0.0 } else { age * 10.0 };
     let w = p.text_width(st(px, Weight::Bold, INK), word);
-    let x = r.x + r.w - w - 6.0;
+    let x = r.x + r.w - w - 12.0;
     let c = match grade {
         0 => GOLD,
         1 => PINK,
@@ -416,7 +426,7 @@ fn popup(p: &mut Painter, r: Rect, part: &Part, at: f64, calm: bool) {
     if part.streak > 2 {
         let line = format!("x{} STREAK", part.streak);
         let sw = p.text_width(st(12.0, Weight::Bold, INK), &line);
-        p.text(r.x + r.w - sw - 6.0, y + 20.0, st(12.0, Weight::Bold, fade(MUTED, a)), &line);
+        p.text(r.x + r.w - sw - 12.0, y + 20.0, st(12.0, Weight::Bold, fade(MUTED, a)), &line);
     }
 }
 

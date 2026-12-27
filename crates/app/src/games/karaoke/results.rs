@@ -31,10 +31,6 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let age = k.frame.saturating_sub(k.results_at) as f32 / 60.0;
     let t = if calm { 1.0 } else { age.min(2.0) };
     let title = k.last.as_ref().map(|t| t.song.names().0).unwrap_or_default();
-    // The song's name blurred behind, as the stage left it.
-    let bp = (r.w * 0.08).min(80.0);
-    let bw = p.text_width(st(bp, Weight::Bold, INK), &title).min(r.w);
-    p.text_soft(r.x + (r.w - bw) * 0.5, r.y + r.h * 0.3, r.w, st(bp, Weight::Bold, fade(MUTED, 0x40)), &title, 14.0);
     let many = all.len() > 1;
     let w = (r.w - 32.0).min(if many { 560.0 } else { 440.0 });
     let fit = (((r.h - 24.0 - 330.0) / 56.0).max(0.0) as usize).min(6);
@@ -44,6 +40,13 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let c = Rect::new(r.x + (r.w - w) * 0.5, r.y + ((r.h - h) * 0.5).max(12.0), w, h);
     let rise = (1.0 - (t / 0.35).min(1.0)).powi(2) * 30.0;
     let c = Rect::new(c.x, c.y + rise, c.w, c.h);
+    // The song's name blurred over the card, as the stage left it, where there is room.
+    let bp = (r.w * 0.08).clamp(28.0, 72.0);
+    if c.y - r.y > bp + 24.0 {
+        let bw = p.text_width(st(bp, Weight::Bold, INK), &title).min(r.w);
+        let style = st(bp, Weight::Bold, fade(MUTED, 0x50));
+        p.text_soft(r.x + (r.w - bw) * 0.5, c.y - 22.0, r.w, style, &title, 10.0);
+    }
     card(p, c, 22.0);
     let Some(best) = all.first() else { return };
     let mut y = c.y + 34.0;

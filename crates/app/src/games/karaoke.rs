@@ -701,6 +701,28 @@ mod tests {
         }
     }
 
+    /// Songs the streaming services found for `q`, each with a picture, as the search kept apart has them.
+    fn streamed(s: &mut State, q: &str) {
+        s.query = q.into();
+        s.games.karaoke.asked = q.into();
+        let names = [("Night Drive", "Neon Coast"), ("Nightcall", "Velvet Arcade"), ("Midnight City", "Lumen")];
+        let a = &mut s.hub.apart;
+        for (n, (title, artist)) in names.iter().cycle().take(6).enumerate() {
+            let id = format!("hit{n}");
+            let hue = n as f32 / 6.0;
+            let rgba: Vec<u8> = (0..64 * 64)
+                .flat_map(|i| {
+                    let (x, y) = ((i % 64) as f32 / 64.0, (i / 64) as f32 / 64.0);
+                    let t = (hue + x * 0.3 + y * 0.2).fract();
+                    [(255.0 * t) as u8, (90.0 + 120.0 * y) as u8, (255.0 * (1.0 - t)) as u8, 255]
+                })
+                .collect();
+            let cover = djsugar_engine::cover::Cover { width: 64, height: 64, rgba };
+            a.thumbs.extend(crate::state::Art::square(&id, &cover, 64).map(|art| (id.clone(), art)));
+            a.hits.push(sugar_net::Hit { id, title: (*title).into(), artist: (*artist).into(), ..Default::default() });
+        }
+    }
+
     /// The pages as pictures, written where KARAOKE_SHOTS names.
     #[test]
     #[ignore = "writes pictures"]
@@ -711,7 +733,7 @@ mod tests {
         let font = include_bytes!("../../../../res/fonts/Inter.ttf");
         for (w, h) in [(412.0f32, 915.0f32), (915.0, 412.0), (1920.0, 1080.0)] {
             let scale = if w < 1000.0 { 2.0 } else { 1.0 };
-            let names = ["sing", "duet", "results", "home", "party", "panel", "loading"];
+            let names = ["sing", "duet", "results", "home", "party", "panel", "loading", "mic", "streamed"];
             for (n, name) in names.iter().enumerate() {
                 let mut s = singing(if n == 1 || n == 2 { 3 } else { 1 });
                 match n {
@@ -736,6 +758,18 @@ mod tests {
                     5 => {
                         sung_to(&mut s, 5.0);
                         s.games.karaoke.panel = true;
+                    }
+                    7 => {
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games_tap(G::Karaoke(Tap::Done));
+                        let mut c = MicCheck::new();
+                        (c.level, c.pitch, c.samples) = (0.09, Some((64.18, 0)), 48_000);
+                        s.games.karaoke.check = Some(c);
+                    }
+                    8 => {
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games_tap(G::Karaoke(Tap::Done));
+                        streamed(&mut s, "night");
                     }
                     _ => {}
                 }

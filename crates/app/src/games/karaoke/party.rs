@@ -5,21 +5,36 @@ use djsugar_engine::karaoke::score::Level;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Weight};
 
+use super::home::{BAR, scrolled};
 use super::look::*;
 use super::{COLOURS, Tap, input_label, local_address};
 use crate::state::State;
 use crate::sugar::fade;
 
+/// The party page, scrolled under a bar holding the way back where it is too long for the screen.
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     ground(p, r, 0.35);
-    let narrow = r.w < 600.0;
-    let pad = if narrow { 18.0 } else { 28.0 };
+    let off = scrolled(s, p.scale());
+    crate::sugar::hit(s, Rect::new(r.x, r.y + BAR, r.w, r.h - BAR), tap(Tap::Scroll));
+    let end = lobby(p, s, r, off) + off;
+    s.games.karaoke.scroll.max = (end + 24.0 - (r.y + r.h)).max(0.0);
+    p.layer();
+    p.rect(r.x, r.y, r.w, BAR, 0.0, GROUND);
+    p.gradient(r.x, r.y + BAR, r.w, 18.0, 0.0, GROUND, fade(GROUND, 0), 0.0, 0);
+    crate::sugar::hit(s, Rect::new(r.x, r.y, r.w, BAR), tap(Tap::Scroll));
     round(p, s, Rect::new(r.x + 4.0, r.y + 4.0, TOUCH, TOUCH), Tap::Party(false), |p, c| chevron_left(p, c, 9.0, INK));
     brand(p, r.x + 54.0, r.y + 28.0);
+}
+
+/// The singers and the party's settings, moved up by `off`; says where they end.
+fn lobby(p: &mut Painter, s: &mut State, r: Rect, off: f32) -> f32 {
+    let narrow = r.w < 600.0;
+    let pad = if narrow { 18.0 } else { 28.0 };
     let cw = (r.w - pad * 2.0).min(760.0);
     let x0 = r.x + (r.w - cw) * 0.5;
-    let mut y = r.y + if narrow { 70.0 } else { 90.0 };
-    let hp = if narrow { 30.0 } else { 44.0 };
+    let short = r.h < 560.0;
+    let mut y = r.y - off + if narrow || short { 70.0 } else { 90.0 };
+    let hp = if narrow || short { 32.0 } else { 44.0 };
     let big = st(hp, Weight::Bold, INK);
     let w = p.text(x0, y + hp * 0.8, big, "Who's ");
     swept(p, x0 + w, y + hp * 0.8, big, "singing?", 0.0, 1.0);
@@ -107,12 +122,14 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(ix, ry, iw, 1.0, 0.0, LINE);
     row_text(p, ix, ry, iw - 120.0, "Mic check", "Hear how loud the microphone is and the note it hears");
     chip(p, s, Rect::new(ix + iw - 110.0, ry + 5.0, 110.0, TOUCH), "Test", false, Tap::MicCheck);
-    let note = s.games.karaoke.note.clone();
-    if let Some(n) = note {
-        p.text_in(x0, c.y + c.h + 26.0, cw, st(13.0, Weight::Semibold, PINK), &n);
+    let mut y = c.y + c.h + 20.0;
+    if let Some(n) = s.games.karaoke.note.clone() {
+        p.text_in(x0, y + 14.0, cw, st(13.0, Weight::Semibold, PINK), &n);
+        y += 30.0;
     }
-    let go = Rect::new(x0 + cw - 200.0, (c.y + c.h + 40.0).min(r.y + r.h - 60.0), 200.0, TOUCH + 4.0);
+    let go = Rect::new(x0 + cw - 200.0, y, 200.0, TOUCH + 4.0);
     primary(p, s, go, "Pick a song ->", Tap::Party(false));
+    go.y + go.h
 }
 
 fn row_text(p: &mut Painter, x: f32, y: f32, w: f32, title: &str, line: &str) {
@@ -160,18 +177,29 @@ pub fn mic_check(p: &mut Painter, s: &mut State, r: Rect) {
     let name = c.voice.as_ref().map_or_else(|| "Microphone".to_string(), |v| v.name.clone());
     let (level, error, live, frame) = (c.level, c.error.clone(), c.samples > 0, k.frame);
     let pitch = c.pitch.filter(|(_, at)| frame.saturating_sub(*at) < 45).map(|(m, _)| m);
-    let cw = (r.w - 36.0).min(520.0);
-    let x0 = r.x + (r.w - cw) * 0.5;
-    let mut y = r.y + if narrow { 76.0 } else { 96.0 };
-    let hp = if narrow { 30.0 } else { 40.0 };
+    // Short and wide: the title and the way out on the left, the card on the right.
+    let side = r.h < 560.0 && r.w >= 700.0;
+    let cw = if side { (r.w * 0.5).min(520.0) } else { (r.w - 36.0).min(520.0) };
+    let lw = if side { (r.w - cw - 72.0).min(360.0) } else { cw };
+    let x0 = if side { r.x + (r.w - cw - lw - 36.0) * 0.5 } else { r.x + (r.w - cw) * 0.5 };
+    let mut y = r.y
+        + if narrow {
+            76.0
+        } else if side {
+            70.0
+        } else {
+            96.0
+        };
+    let hp = if narrow || side { 32.0 } else { 40.0 };
     let big = st(hp, Weight::Bold, INK);
     let w = p.text(x0, y + hp * 0.8, big, "Mic ");
     swept(p, x0 + w, y + hp * 0.8, big, "check", 0.0, 1.0);
     y += hp * 1.2;
-    p.text_in(x0, y + 14.0, cw, st(13.0, Weight::Regular, MUTED), &name);
+    p.text_in(x0, y + 14.0, lw, st(13.0, Weight::Regular, MUTED), &name);
     y += 34.0;
-    let ch = 300.0;
-    let card_r = Rect::new(x0, y, cw, ch);
+    let ch = if side { (r.h - 40.0).min(300.0) } else { 300.0 };
+    let card_r =
+        if side { Rect::new(x0 + lw + 36.0, r.y + (r.h - ch) * 0.5, cw, ch) } else { Rect::new(x0, y, cw, ch) };
     card(p, card_r, 20.0);
     // The note heard, large, and a tuner under it from a semitone flat to a semitone sharp.
     let (cx, ny) = (card_r.x + cw * 0.5, card_r.y + 96.0);
@@ -222,7 +250,11 @@ pub fn mic_check(p: &mut Painter, s: &mut State, r: Rect) {
         (None, false) => ("Opening the microphone...".to_string(), MUTED),
     };
     p.text_in(mx, my + 52.0, mw, st(13.0, Weight::Semibold, state.1), &state.0);
-    let b = Rect::new(r.x + (r.w - 200.0) * 0.5, (card_r.y + ch + 24.0).min(r.y + r.h - 60.0), 200.0, TOUCH + 4.0);
+    let b = if side {
+        Rect::new(x0, y + 12.0, 200.0, TOUCH + 4.0)
+    } else {
+        Rect::new(r.x + (r.w - 200.0) * 0.5, (card_r.y + ch + 24.0).min(r.y + r.h - 60.0), 200.0, TOUCH + 4.0)
+    };
     ghost(p, s, b, "Done", Tap::MicCheck);
 }
 

@@ -49,7 +49,7 @@ fn names_of(s: &State, pick: Pick) -> Option<(String, String, bool)> {
 }
 
 /// The bar's height: the page scrolls under it.
-const BAR: f32 = 56.0;
+pub const BAR: f32 = 56.0;
 
 /// A cover's name, singer and file.
 type Names<'a> = (&'a str, &'a str, Option<&'a std::path::Path>);
@@ -72,12 +72,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     glow(p);
     let narrow = r.w < 600.0;
     let pad = if narrow { 18.0 } else { 28.0 };
-    let now = crate::clock::now();
-    let k = &mut s.games.karaoke;
-    let dt = k.stepped.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.05));
-    k.stepped = Some(now);
-    k.scroll.step(dt);
-    let off = k.scroll.shown(p.scale());
+    let off = scrolled(s, p.scale());
     hit(s, Rect::new(r.x, r.y + BAR, r.w, r.h - BAR), tap(Tap::Scroll));
     let end = page(p, s, r, narrow, off) + off;
     s.games.karaoke.scroll.max = (end + 24.0 - (r.y + r.h)).max(0.0);
@@ -107,23 +102,41 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     hit(s, party, tap(Tap::Party(true)));
 }
 
+/// The page's scroll moved on by the time since the last frame: how far up the page is shown.
+pub fn scrolled(s: &mut State, scale: f32) -> f32 {
+    let now = crate::clock::now();
+    let k = &mut s.games.karaoke;
+    let dt = k.stepped.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.05));
+    k.stepped = Some(now);
+    k.scroll.step(dt);
+    k.scroll.shown(scale)
+}
+
 /// The page under the bar, moved up by `off`; says where it ends.
 fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 {
     let pad = if narrow { 18.0 } else { 28.0 };
 
     let cw = (r.w - pad * 2.0).min(720.0);
     let x0 = r.x + (r.w - cw) * 0.5;
-    let mut y = r.y - off + if narrow { 76.0 } else { 104.0 };
+    let short = r.h < 560.0;
+    let mut y = r.y - off
+        + if narrow {
+            76.0
+        } else if short {
+            72.0
+        } else {
+            104.0
+        };
     let typing = s.search_focus || !s.query.is_empty();
     // The question, shrunk once something is being looked for.
-    if !typing || !narrow {
-        let hp = if narrow { 36.0 } else { (cw * 0.085).clamp(40.0, 62.0) };
+    if !typing || !(narrow || short) {
+        let hp = if narrow { 36.0 } else { (cw * 0.085).clamp(40.0, 62.0).min((r.h * 0.1).max(30.0)) };
         let big = st(hp, Weight::Bold, INK);
         p.text(x0, y + hp * 0.8, big, "What are we");
         y += hp * 1.05;
         let w = swept(p, x0, y + hp * 0.8, big, "singing", 0.0, 1.0);
         p.text(x0 + w + hp * 0.25, y + hp * 0.8, big, "tonight?");
-        y += hp * 1.05 + if narrow { 20.0 } else { 30.0 };
+        y += hp * 1.05 + if narrow || short { 20.0 } else { 30.0 };
     }
     // The search, its edge lit while typed in.
     let field = Rect::new(x0, y, cw, 56.0);
