@@ -377,7 +377,9 @@ impl Clients {
             Service::Mixcloud => self.mixcloud.search(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::Deezer => catalog::search(Which::Deezer, q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::AppleMusic => catalog::search(Which::Apple, q, more).map(|p| Page { hits: p.hits, more: p.more }),
-            Service::Spotify => crate::spotify::list(&self.spotify, q, more),
+            Service::Spotify if listed => crate::spotify::list(&self.spotify, q, more),
+            // Bare words, as the all-services search sends them, are a search of Spotify's own.
+            Service::Spotify => crate::spotify::list(&self.spotify, &crate::spotify::search(q), more),
         }
     }
 
