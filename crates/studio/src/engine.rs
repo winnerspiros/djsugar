@@ -95,6 +95,24 @@ pub struct Studio {
     setup: Setup,
 }
 
+/// Live notes sent from any thread, with the playhead they were played at.
+#[derive(Clone, Debug)]
+pub struct Notes {
+    commands: SyncSender<Command>,
+    telemetry: Arc<Telemetry>,
+}
+
+impl Notes {
+    /// A note on `track` (velocity 0 lets it go); false when the queue is full.
+    pub fn note(&self, track: u16, key: u8, velocity: f32) -> bool {
+        self.commands.try_send(Command::Note { track, key, velocity }).is_ok()
+    }
+
+    pub fn telemetry(&self) -> &Arc<Telemetry> {
+        &self.telemetry
+    }
+}
+
 /// A studio playing `project`: the handle, and the engine to give the audio callback.
 pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine) {
     let (tx, rx) = sync_channel(1024);
@@ -153,6 +171,11 @@ impl Studio {
 
     pub fn telemetry(&self) -> &Arc<Telemetry> {
         &self.telemetry
+    }
+
+    /// A sender of live notes for another thread, such as a MIDI device's.
+    pub fn notes(&self) -> Notes {
+        Notes { commands: self.commands.clone(), telemetry: self.telemetry.clone() }
     }
 
     pub fn setup(&self) -> &Setup {

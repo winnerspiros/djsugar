@@ -1,6 +1,10 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
 use djsugar_studio as studio;
 use studio::Command;
 
@@ -26,7 +30,14 @@ pub struct Live {
     decoded: Decoded,
     /// The loop's length in the engine's ticks.
     span: i64,
+    /// The studio track keyboards play (above `u16::MAX`: none).
+    aim: Arc<AtomicU32>,
+    heard: Receiver<Heard>,
+    hear: SyncSender<Heard>,
 }
+
+/// A key pressed on a keyboard: pitch, velocity and the engine's tick then.
+type Heard = (u8, u8, f64);
 
 impl Live {
     /// A studio for `p` at `rate`, and the voice to hand the main mix.
@@ -35,7 +46,10 @@ impl Live {
         let (b, span) = build(p, what, &mut decoded);
         let (studio, engine) = studio::connect(&b.project, &b.bank, studio::Setup::new(rate));
         studio.send(Command::Looping(true));
-        let live = Live { studio, built: Some((p.clone(), what)), tracks: b.tracks, strips: b.strips, decoded, span };
+        let (hear, heard) = sync_channel(256);
+        let aim = Arc::new(AtomicU32::new(u32::MAX));
+        let (tracks, strips) = (b.tracks, b.strips);
+        let live = Live { studio, built: Some((p.clone(), what)), tracks, strips, decoded, span, aim, heard, hear };
         (live, Box::new(Played(engine)))
     }
 
@@ -64,6 +78,39 @@ impl Live {
 
     pub fn playing(&self) -> bool {
         self.studio.telemetry().playing()
+    }
+
+    /// Keyboards play `channel`'s track from now on.
+    pub fn aim(&self, channel: usize) {
+        let t = self.tracks.get(channel).copied().flatten().map_or(u32::MAX, u32::from);
+        self.aim.store(t, Ordering::Relaxed);
+    }
+
+    /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`].
+    pub fn sink(&self) -> djsugar_controllers::NoteSink {
+        let (notes, aim, hear) = (self.studio.notes(), self.aim.clone(), self.hear.clone());
+        Arc::new(move |[status, key, vel]: [u8; 3]| {
+            let Ok(track) = u16::try_from(aim.load(Ordering::Relaxed)) else { return };
+            let on = match status & 0xF0 {
+                0x90 => vel > 0,
+                0x80 => false,
+                _ => return,
+            };
+            notes.note(track, key, if on { f32::from(vel) / 127.0 } else { 0.0 });
+            if on {
+                let _ = hear.try_send((key, vel, notes.telemetry().tick()));
+            }
+        })
+    }
+
+    /// Keys pressed since the last call: pitch, velocity and where in the loop (in Create's ticks) while playing.
+    pub fn heard(&self) -> Vec<(u8, u8, Option<u32>)> {
+        let playing = self.playing();
+        let span = self.span.max(1) as f64;
+        self.heard
+            .try_iter()
+            .map(|(k, v, t)| (k, v, playing.then(|| (t.rem_euclid(span) / TICK as f64) as u32)))
+            .collect()
     }
 
     /// The playhead in steps of the loop, while playing.
@@ -112,5 +159,26 @@ mod tests {
         live.stop();
         voice.render(&mut l, &mut r);
         assert!(!live.playing());
+    }
+
+    #[test]
+    fn a_keyboard_plays_the_aimed_channel_and_is_heard_for_recording() {
+        let p = Project::default();
+        let (live, mut voice) = Live::start(&p, What::Pattern(0), 48_000.0);
+        let sink = live.sink();
+        sink([0x90, 60, 100]);
+        assert!(live.heard().is_empty(), "nothing aimed, nothing played");
+        let c = p.channels.len() - 1;
+        live.aim(c);
+        live.play();
+        let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+        voice.render(&mut l, &mut r);
+        sink([0x90, 64, 127]);
+        sink([0x80, 64, 0]);
+        sink([0xB0, 1, 9]);
+        let heard = live.heard();
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!((heard[0].0, heard[0].1), (64, 127));
+        assert!(heard[0].2.is_some(), "played while the loop runs");
     }
 }

@@ -17,7 +17,7 @@ pub mod sample;
 pub mod sequence;
 pub mod tempo;
 
-pub use engine::{Command, Engine, Studio, Telemetry, connect};
+pub use engine::{Command, Engine, Notes, Studio, Telemetry, connect};
 pub use param::{ParamId, ParamInfo, Slot};
 pub use project::{Bus, Clip, ClipBody, Note, Pattern, Project, Strip, Track, TrackSource};
 pub use render::{Target, freeze, render, unfreeze};

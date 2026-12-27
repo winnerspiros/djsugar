@@ -8,8 +8,8 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
-use crate::create::midi;
 use crate::create::live::Live;
+use crate::create::midi;
 use crate::create::render::{self, What};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
@@ -59,6 +59,8 @@ const STEM_NAMES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cr {
     Play,
+    /// Keys played on a MIDI keyboard go into the pattern.
+    Record,
     Mode,
     Tempo(i8),
     Sig,
@@ -209,6 +211,7 @@ pub struct Create {
     job: Option<Job>,
     /// The studio playing in the main mix, made at the first play.
     live: Option<Live>,
+    recording: bool,
     tap: (f32, f32),
     grab: Option<Grab>,
     piano: Grid,
@@ -250,6 +253,7 @@ impl Default for Create {
             path: None,
             job: None,
             live: None,
+            recording: false,
             tap: (0.0, 0.0),
             grab: None,
             piano: Grid::default(),
@@ -331,6 +335,30 @@ impl Create {
         self.job = Some(job);
     }
 
+    /// Puts keys played on a MIDI keyboard into the pattern while recording: on the snap where the loop was, or
+    /// stepped in one after another when stopped.
+    fn take_keys(&mut self) {
+        let Some(heard) = self.live.as_ref().map(Live::heard) else { return };
+        if !self.recording || heard.is_empty() {
+            return;
+        }
+        self.edit();
+        let snap = self.snap_ticks().max(1);
+        for (key, vel, at) in heard {
+            let at = match at {
+                Some(t) if !self.song => {
+                    (t + snap / 2) / snap * snap % self.project.patterns[self.pattern].ticks().max(1)
+                }
+                Some(_) => continue,
+                None => {
+                    self.rec_at += snap;
+                    self.rec_at - snap
+                }
+            };
+            self.project.record(self.pattern, self.channel, key, vel, at);
+        }
+    }
+
     /// Plays or stops the studio in the main mix, beside whatever the decks play.
     fn play(&mut self, s: &mut State) {
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
@@ -340,6 +368,9 @@ impl Create {
             let (live, voice) = Live::start(&self.project, self.what(), s.out_rate as f32);
             if !s.set_voice(Some(voice)) {
                 return say(s, "The sound is not running".into());
+            }
+            if let Some(d) = &s.desk {
+                d.set_note_sink(Some(live.sink()));
             }
             self.live = Some(live);
         }
@@ -356,7 +387,9 @@ impl Create {
         let what = self.what();
         if let Some(live) = &mut self.live {
             live.sync(&self.project, what);
+            live.aim(self.channel);
         }
+        self.take_keys();
         let Some(job) = &self.job else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         self.job = None;
@@ -421,6 +454,7 @@ impl Create {
         self.grab = None;
         match t {
             Cr::Play => self.play(s),
+            Cr::Record => self.recording = !self.recording,
             Cr::Mode => self.song = !self.song,
             Cr::Tempo(by) => {
                 self.edit();
@@ -1085,6 +1119,7 @@ impl Create {
         }
         hit(s, b, Target::Create(Cr::Play));
         x += TOUCH + 6.0;
+        x = chip(p, s, Rect::new(x, y, 52.0, TOUCH), "REC", self.recording, Cr::Record) + 6.0;
         x = chip(p, s, Rect::new(x, y, 64.0, TOUCH), if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode) + 6.0;
         x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "-", false, Cr::Tempo(-1));
         let bpm = format!("{:.0}", self.project.bpm);

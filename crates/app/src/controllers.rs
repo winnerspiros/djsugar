@@ -434,6 +434,13 @@ impl Desk {
         }
     }
 
+    /// Where MIDI keyboards' notes go, or nowhere.
+    pub fn set_note_sink(&self, sink: Option<djsugar_controllers::NoteSink>) {
+        if let Some(d) = &self.devices {
+            d.set_note_sink(sink);
+        }
+    }
+
     /// While on, the controllers are only heard, not played: the editor is learning a control.
     pub fn set_learning(&self, on: bool) {
         if let Some(d) = &self.devices {
