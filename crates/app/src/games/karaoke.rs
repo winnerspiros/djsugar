@@ -12,6 +12,7 @@ mod party;
 mod results;
 mod stage;
 
+use djsugar_engine::karaoke::fx::{Amounts, Chain, Monitor};
 use djsugar_engine::karaoke::lan;
 use djsugar_engine::karaoke::melody::Line;
 use djsugar_engine::karaoke::pitch::Live;
@@ -46,6 +47,10 @@ pub enum Tap {
     /// The singers' delay set by a place on its slider (steps of 20 ms), or nudged by 10 ms.
     SetDelay(u8),
     Delay(i8),
+    /// An effect on the voices set to a twentieth of the way along its slider.
+    SetFx(Slider, u8),
+    /// The singers hear themselves in the mix.
+    Hear,
     /// A slider pressed or dragged: its value follows the finger.
     Slide(Slider),
     /// The song's own voice kept faintly to sing along to, or taken out whole.
@@ -89,6 +94,9 @@ pub enum Slider {
     Key,
     Tempo,
     Delay,
+    Reverb,
+    Echo,
+    Tune,
 }
 
 impl Tap {
@@ -105,6 +113,7 @@ impl Slider {
             Slider::Key => 25,
             Slider::Tempo => (TEMPO_STEPS * 2 + 1) as usize,
             Slider::Delay => 41,
+            Slider::Reverb | Slider::Echo | Slider::Tune => 21,
         }
     }
 
@@ -114,6 +123,9 @@ impl Slider {
             Slider::Key => (i32::from(k.key) + 12) as usize,
             Slider::Tempo => (k.tempo + TEMPO_STEPS) as usize,
             Slider::Delay => ((k.delay * 1000.0 / 20.0).round() as usize).min(40),
+            Slider::Reverb => (k.fx.reverb * 20.0).round() as usize,
+            Slider::Echo => (k.fx.echo * 20.0).round() as usize,
+            Slider::Tune => (k.fx.tune * 20.0).round() as usize,
         }
     }
 
@@ -124,6 +136,7 @@ impl Slider {
             Slider::Key => Tap::SetKey(i as i8 - 12),
             Slider::Tempo => Tap::SetTempo(i as i8 - TEMPO_STEPS),
             Slider::Delay => Tap::SetDelay(i as u8),
+            Slider::Reverb | Slider::Echo | Slider::Tune => Tap::SetFx(self, i as u8),
         }
     }
 }
@@ -205,6 +218,8 @@ pub struct Part {
     pub scorer: Scorer,
     pub voice: Option<Voice>,
     pub live: Live,
+    pub chain: Chain,
+    pub monitor: Option<Monitor>,
     /// The voice as it came in at `rate`, saved as the take.
     pub take: Vec<f32>,
     pub rate: u32,
@@ -290,6 +305,9 @@ pub struct Karaoke {
     pub panel: bool,
     /// Takes not kept.
     pub no_takes: bool,
+    /// The effects on the voices, heard back when `hear` is on and kept in the takes.
+    pub fx: Amounts,
+    pub hear: bool,
     /// Songs sung lately, newest first, and the last turn to sing again.
     pub recent: Vec<Song>,
     pub last: Option<Turn>,
@@ -494,6 +512,10 @@ mod tests {
         s.games_tap(G::Karaoke(Tap::SetKey(3)));
         s.games_tap(G::Karaoke(Tap::SetTempo(-2)));
         s.games_tap(G::Karaoke(Tap::SetDelay(5)));
+        s.games_tap(G::Karaoke(Tap::SetFx(Slider::Tune, 10)));
+        s.games_tap(G::Karaoke(Tap::Hear));
+        assert!(s.games.karaoke.sing.as_ref().is_some_and(|g| g.parts.iter().all(|p| p.monitor.is_some())));
+        assert_eq!((s.games.karaoke.fx.tune, Slider::Tune.now(&s.games.karaoke)), (0.5, 10));
         assert_eq!((s.games.karaoke.key, s.games.karaoke.tempo), (3, -2));
         assert!((s.games.karaoke.delay - 0.1).abs() < 1e-9);
         s.games_tap(G::Karaoke(Tap::Stop));

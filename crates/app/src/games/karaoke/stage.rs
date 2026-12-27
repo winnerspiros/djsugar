@@ -771,7 +771,28 @@ fn panel(p: &mut Painter, s: &mut State, r: Rect) {
             delay_rows(p, s, x0, &mut y, w, delay, calib, value_row);
         }
         Pane::Mix => {
-            section(p, &mut y, "TAKES", false);
+            section(p, &mut y, "VOICE", false);
+            p.text(x0, y + 16.0, st(13.5, Weight::Semibold, INK), "Hear yourself");
+            p.text_in(
+                x0,
+                y + 34.0,
+                w - 60.0,
+                st(11.5, Weight::Regular, MUTED),
+                "Your voice in the speakers, effects on",
+            );
+            switch(p, s, Rect::new(x0 + w - 60.0, y, 60.0, TOUCH), s.games.karaoke.hear, Tap::Hear);
+            y += TOUCH + 12.0;
+            for (which, label) in
+                [(Slider::Reverb, "Reverb"), (Slider::Echo, "Echo"), (Slider::Tune, "Pitch correction")]
+            {
+                let pct = which.now(&s.games.karaoke) * 5;
+                value_row(p, y, label, &if pct == 0 { "Off".to_string() } else { format!("{pct}%") });
+                y += 22.0;
+                slider(p, s, Rect::new(x0 + SLIDE_PAD, y, w - SLIDE_PAD * 2.0, 36.0), which);
+                y += 44.0;
+            }
+            y += 10.0;
+            section(p, &mut y, "TAKES", true);
             p.text(x0, y + 16.0, st(13.5, Weight::Semibold, INK), "Keep each take");
             p.text_in(x0, y + 34.0, w - 60.0, st(11.5, Weight::Regular, MUTED), "Saved in Recordings, Karaoke as Opus");
             switch(p, s, Rect::new(x0 + w - 60.0, y, 60.0, TOUCH), !no_takes, Tap::Rec);

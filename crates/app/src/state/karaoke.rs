@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
+use djsugar_engine::karaoke::fx::{Chain, Monitor};
 use djsugar_engine::karaoke::lan;
 use djsugar_engine::karaoke::melody::{self, Kind, Line, Note};
 use djsugar_engine::karaoke::pitch::Live;
@@ -193,6 +194,23 @@ impl State {
                 k.queue.push(Turn { song: Song::File(f), singers: (0..k.singers.len()).collect() });
             }
             Tap::Scroll => {}
+            Tap::SetFx(which, n) => {
+                let v = f32::from(n.min(20)) / 20.0;
+                match which {
+                    Slider::Reverb => k.fx.reverb = v,
+                    Slider::Echo => k.fx.echo = v,
+                    _ => k.fx.tune = v,
+                }
+            }
+            Tap::Hear => {
+                k.hear = !k.hear;
+                let (hear, out) = (k.hear, self.out_rate);
+                if let Some(g) = &mut k.sing {
+                    for (seat, part) in g.parts.iter_mut().enumerate() {
+                        part.monitor = hear.then(|| Monitor::open(seat, part.rate, out));
+                    }
+                }
+            }
             Tap::Unqueue(i) => {
                 if usize::from(i) < k.queue.len() {
                     k.queue.remove(usize::from(i));
@@ -282,6 +300,7 @@ impl State {
             }
             self.load_entry(Job::Deck(DECK, self.decks[DECK].load_number), entry);
         }
+        let out = self.out_rate;
         let k = &mut self.games.karaoke;
         let parts_of = Karaoke::parts_of(&turn.song, turn.singers.len());
         let mut parts = Vec::new();
@@ -306,6 +325,8 @@ impl State {
                 scorer: Scorer::new(lines, k.level),
                 voice,
                 live: Live::new(rate),
+                chain: Chain::new(rate),
+                monitor: k.hear.then(|| Monitor::open(seat, rate, out)),
                 take: Vec::new(),
                 rate,
                 marks: Vec::new(),
@@ -516,19 +537,27 @@ impl State {
         }
         let at = self.decks[d].seconds(self.telemetry.decks[d].position);
         let speed = 1.0 + f64::from(self.games.karaoke.tempo) * TEMPO_STEP;
-        let delay = self.games.karaoke.delay;
+        let (delay, fx) = (self.games.karaoke.delay, self.games.karaoke.fx);
         g.at = at;
         let mut raw = Vec::new();
         for part in &mut g.parts {
             let Some(v) = &mut part.voice else { continue };
             raw.clear();
             v.take(&mut raw);
+            let mut frames = Vec::new();
+            part.live.push(&raw, |n, pitch, level| frames.push((n, pitch, level)));
+            // Pitch is tracked on the voice as sung; what is heard back and kept has the effects on.
+            if let Some(&(_, pitch, _)) = frames.last() {
+                part.chain.sung(pitch, fx.tune);
+            }
+            part.chain.work(&mut raw, fx);
+            if let Some(m) = &mut part.monitor {
+                m.push(&raw);
+            }
             if !raw.is_empty() {
                 part.take.extend_from_slice(&raw);
                 part.marks.push((part.take.len(), at, speed));
             }
-            let mut frames = Vec::new();
-            part.live.push(&raw, |n, pitch, level| frames.push((n, pitch, level)));
             for (n, pitch, level) in frames {
                 let t = at - speed * (part.live.behind(n) + delay);
                 part.level = part.level * 0.8 + level * 0.2;

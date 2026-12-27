@@ -2313,6 +2313,8 @@ pub struct Engine {
     /// The app's own source in the main mix (Create's studio), and the app's end of its queue.
     voices: Voices,
     voice_input: Option<VoiceInput>,
+    /// Karaoke's singers heard back.
+    singers_heard: crate::karaoke::fx::Heard,
     sampler_input: Option<SamplerInput>,
     /// The microphone and auxiliary inputs, and the ducking of the music
     /// under the microphone.
@@ -2594,6 +2596,7 @@ impl Engine {
                 preview_input: Some(preview_input),
                 voices,
                 voice_input: Some(voice_input),
+                singers_heard: Default::default(),
                 sampler_input: Some(sampler_input),
                 sample_rate,
                 played: 0,
@@ -4085,6 +4088,7 @@ impl Engine {
         }
         self.loopers.update();
         self.preview.update();
+        self.singers_heard.begin();
         // Tempo-synced effects on the main mix follow the first playing deck.
         let main_deck = self
             .decks
@@ -5086,8 +5090,9 @@ impl Engine {
             let m = mic.buf[f];
             // A Mixer strip, the mic is in its deck's sound instead.
             let gm = if mic.in_mixer { 0.0 } else { lerp(mic.level_ramp) };
+            let sung = self.singers_heard.next();
             for c in 0..2 {
-                main[c] += m[c] * gm;
+                main[c] += m[c] * gm + sung;
             }
             if mic.pfl {
                 cue[0] += m[0];
