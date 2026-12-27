@@ -191,6 +191,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let inner = Rect::new(page.x + 4.0, page.y + 4.0, page.w - 8.0, page.h - 8.0);
     panel(p, inner, "");
     let inner = Rect::new(inner.x + 4.0, inner.y + 4.0, inner.w - 8.0, inner.h - 8.0);
+    let inner = progress(p, s, inner);
     match s.lights.page {
         1 => lamps(p, s, inner),
         2 => fixtures(p, s, inner),
@@ -302,20 +303,62 @@ fn footer(p: &mut Painter, s: &mut State, r: Rect) {
     chip(p, s, Rect::new(r.x + half + 6.0, r.y, half, TOUCH), label, true, ACCENT, Lx::Next(true));
 }
 
+/// Which setup steps have what they need.
+fn done(l: &Lights) -> [bool; 6] {
+    let rig = !l.patch.fixtures.is_empty();
+    [!l.outs.is_empty(), !l.brands.is_empty(), rig, l.clashes().is_empty() && rig, rig, true]
+}
+
+/// The strip over each setup page: which step of how many, what it holds so far, and a bar a step.
+fn progress(p: &mut Painter, s: &State, r: Rect) -> Rect {
+    let l = &s.lights;
+    let page = usize::from(l.page).min(PAGES.len() - 1);
+    let n = l.patch.fixtures.len();
+    let plural = |k: usize, one: &str, many: &str| format!("{k} {}", if k == 1 { one } else { many });
+    let words = match page {
+        0 if l.outs.is_empty() => "No way out picked yet: tap a card to send the show".to_string(),
+        0 => format!("{} on", plural(l.outs.len(), "output", "outputs")),
+        1 => format!("{} added, {} heard", plural(l.brands.len(), "lamp", "lamps"), l.heard.len()),
+        2 => format!("{} in {}", plural(n, "fixture", "fixtures"), plural(l.groups.len(), "group", "groups")),
+        3 if l.clashes().is_empty() => format!("{} patched, no clashes", plural(n, "fixture", "fixtures")),
+        3 => plural(l.clashes().len(), "clash to clear", "clashes to clear"),
+        4 => format!("{} on stage: drag one to move it", plural(n, "fixture", "fixtures")),
+        _ => format!("{} frames a second, strobe limit {:.0}%", l.set.fps, l.set.strobe_cap * 100.0),
+    };
+    let h = 40.0;
+    let ticks = done(l);
+    let ok = ticks[..5].iter().filter(|&&d| d).count();
+    let bw = (r.w * 0.28).clamp(120.0, 300.0);
+    let step = format!("STEP {} OF {}", page + 1, PAGES.len());
+    p.text(r.x + 12.0, r.y + 17.0, Style { colour: ACCENT, ..LABEL }, &step);
+    let sx = r.x + 20.0 + p.text_width(LABEL, &step);
+    p.text_in(sx, r.y + 17.0, r.w - bw - (sx - r.x) - 30.0, Style { colour: TEXT, ..LABEL }, PAGES[page]);
+    p.text_in(r.x + 12.0, r.y + 35.0, r.w - bw - 36.0, SOFT, &words);
+    let seg = (bw - 5.0 * 4.0) / 6.0;
+    let bx = r.x + r.w - bw - 12.0;
+    for (k, &d) in ticks.iter().enumerate() {
+        let c = if k == page {
+            ACCENT
+        } else if d && k < 5 {
+            GREEN
+        } else {
+            EDGE
+        };
+        p.rect(bx + k as f32 * (seg + 4.0), r.y + 10.0, seg, 6.0, 3.0, c);
+    }
+    let ready = format!("{ok} of 5 ready");
+    let rw = p.text_width(SOFT, &ready);
+    p.text(bx + bw - rw, r.y + 35.0, SOFT, &ready);
+    p.rect(r.x + 8.0, r.y + h + 2.0, r.w - 16.0, 1.0, 0.0, EDGE);
+    Rect::new(r.x, r.y + h + 4.0, r.w, r.h - h - 4.0)
+}
+
 /// The wizard's rail: each setup step numbered, done ones ticked, with back and next under it.
 fn steps(p: &mut Painter, s: &mut State, body: Rect) -> Rect {
     let w = (body.w * 0.19).clamp(150.0, 230.0);
     let r = Rect::new(body.x + 4.0, body.y + 4.0, w - 4.0, body.h - 8.0);
     panel(p, r, "");
-    let l = &s.lights;
-    let done = [
-        !l.outs.is_empty(),
-        !l.brands.is_empty(),
-        !l.patch.fixtures.is_empty(),
-        l.clashes().is_empty() && !l.patch.fixtures.is_empty(),
-        !l.patch.fixtures.is_empty(),
-        true,
-    ];
+    let done = done(&s.lights);
     let foot = TOUCH + 6.0;
     let row = ((r.h - foot - 4.0) / PAGES.len() as f32).clamp(TOUCH + 1.0, 64.0);
     for (n, name) in PAGES.iter().enumerate() {
@@ -1117,7 +1160,7 @@ fn sign(p: &mut Painter, cx: f32, cy: f32, k: f32, what: u8, c: u32) {
         }
         1 => {
             for n in 1..4 {
-                p.arc(cx - k * 0.6, cy, k * 0.45 * n as f32, 2.0, -0.7, 1.4, fade(c, 0xff - n * 0x40));
+                p.arc(cx - k * 0.6, cy, k * 0.45 * n as f32, 2.0, 0.125, 0.25, fade(c, 0xff - n * 0x40));
             }
             p.disc(cx - k * 0.6, cy, k * 0.18, c, c);
         }
@@ -1231,7 +1274,8 @@ fn outputs(p: &mut Painter, s: &mut State, r: Rect) {
     note(p, s, left, y + 14.0, right - left);
 }
 
-/// Everyday lamps: those heard on the network with how each pairs, those added, the torch and the screen.
+/// Everyday lamps: those heard on the network as cards to pair, those added as cards to test, the torch and
+/// the screen; an empty room that says how to get a lamp heard.
 fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
     let (left, right) = (r.x + 12.0, r.x + r.w - 12.0);
     let mut y = r.y + 10.0;
@@ -1260,59 +1304,178 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         chip(p, s, Rect::new(left + fw + ok + 12.0, y, no, TOUCH), "CANCEL", false, ACCENT, Lx::Typed(false));
         y += TOUCH + 8.0;
     }
-    note(p, s, left, y + 10.0, right - left);
-    y += 20.0;
-    let bottom = r.y + r.h - 8.0;
-    let row_h = TOUCH + 4.0;
-    if !s.lights.heard.is_empty() {
-        p.text(left, y + 8.0, LABEL, "HEARD");
-        y += 16.0;
+    if !s.lights.failing.is_empty() {
+        note(p, s, left, y + 10.0, right - left);
+        y += 20.0;
     }
+    let bottom = r.y + r.h - 8.0;
+    if s.lights.heard.is_empty() && s.lights.brands.is_empty() {
+        let t = crate::clock::now().duration_since(s.lights.born).as_secs_f32();
+        empty_lamps(p, Rect::new(left, y, right - left, bottom - y), s.lights.hearing, t);
+        return;
+    }
+    let cols = ((right - left + 10.0) / 300.0).floor().clamp(1.0, 4.0) as usize;
+    let cw = (right - left - (cols - 1) as f32 * 10.0) / cols as f32;
+    let ch = TOUCH + 72.0;
+    let mut n = 0;
+    let place = |n: &mut usize| {
+        let b = Rect::new(left + (*n % cols) as f32 * (cw + 10.0), y + (*n / cols) as f32 * (ch + 10.0), cw, ch);
+        *n += 1;
+        (b.y + b.h <= bottom).then_some(b)
+    };
     for i in 0..s.lights.heard.len() {
-        if y + row_h > bottom {
-            break;
-        }
+        let Some(b) = place(&mut n) else { break };
         let f = s.lights.heard[i].clone();
-        let row = Rect::new(left, y, right - left, TOUCH);
-        p.rect(row.x, row.y, row.w, row.h, 8.0, theme::PANEL);
         let busy = s.lights.pairing.contains(&f.brand);
         let label = if busy { "WAIT" } else { action(f.brand) };
-        let aw = chip_width(p, label);
-        let words = format!("{}  {}  {}", brand_name(f.brand), f.name, f.ip);
-        p.text_in(row.x + 12.0, row.y + 20.0, row.w - aw - 24.0, BODY, &words);
-        p.text_in(row.x + 12.0, row.y + 38.0, row.w - aw - 24.0, SOFT, hint(f.brand));
-        chip(p, s, Rect::new(row.x + row.w - aw, row.y, aw, TOUCH), label, busy, ACCENT, Lx::Heard(i as u16));
-        y += row_h;
-    }
-    if !s.lights.brands.is_empty() && y + 16.0 + row_h <= bottom {
-        p.text(left, y + 14.0, LABEL, "ADDED");
-        y += 22.0;
+        let sub = if f.name.is_empty() { f.ip.to_string() } else { format!("{}  {}", f.name, f.ip) };
+        let status = if busy { (AMBER, "PAIRING") } else { (AMBER, "FOUND") };
+        let card = Card { brand: f.brand, sub: &sub, hint: hint(f.brand), status, bars: 3 };
+        lamp_card(p, s, b, &card, &[(label, busy, ACCENT, Lx::Heard(i as u16))]);
     }
     for i in 0..s.lights.brands.len() {
-        if y + row_h > bottom {
+        let Some(b) = place(&mut n) else { break };
+        let brand = s.lights.brands[i];
+        let name = s.lights.rig.lights[i].out.name().to_string();
+        let bad = s.lights.failing.iter().any(|e| e.contains(name.as_str()));
+        let status = if bad { (RED, "NOT ANSWERING") } else { (GREEN, "READY") };
+        let local = matches!(brand, Brand::Torch | Brand::Screen);
+        let words = if s.lights.lamps_on { "Follows the show" } else { "Added: FOLLOW THE SHOW to light it" };
+        let card = Card {
+            brand,
+            sub: &name,
+            hint: words,
+            status,
+            bars: if local {
+                0
+            } else if bad {
+                1
+            } else {
+                3
+            },
+        };
+        let buttons =
+            [("TEST FLASH", false, AMBER, Lx::TestLamp(i as u16)), ("REMOVE", false, RED, Lx::Unlamp(i as u16))];
+        lamp_card(p, s, b, &card, &buttons);
+    }
+}
+
+/// What a lamp card says: its brand, a line under it, a hint, its status light and words, and how
+/// many signal bars it shows (none for the phone's own torch and screen).
+struct Card<'a> {
+    brand: Brand,
+    sub: &'a str,
+    hint: &'a str,
+    status: (u32, &'a str),
+    bars: u8,
+}
+
+/// A lamp as a card: its kind drawn, brand and name, status light and signal, its buttons along the foot.
+fn lamp_card(p: &mut Painter, s: &mut State, b: Rect, c: &Card, buttons: &[(&str, bool, u32, Lx)]) {
+    p.gradient(b.x, b.y, b.w, b.h, 12.0, rgb(0x272b34), rgb(0x17191f), 1.0, EDGE);
+    let k = 15.0;
+    p.disc(b.x + 12.0 + k, b.y + 12.0 + k, k + 4.0, rgb(0x0c0d11), rgb(0x0c0d11));
+    p.rim(1.0, EDGE);
+    lamp_icon(p, b.x + 12.0 + k, b.y + 12.0 + k, k * 0.75, c.brand, c.status.0);
+    let tx = b.x + 24.0 + k * 2.0;
+    let room = b.w - (tx - b.x) - 60.0;
+    p.text_in(tx, b.y + 24.0, room, Style { colour: TEXT, ..LABEL }, &brand_name(c.brand).to_uppercase());
+    p.text_in(tx, b.y + 42.0, room + 50.0, SOFT, c.sub);
+    dot(p, b.x + b.w - 14.0, b.y + 16.0, c.status.0);
+    for n in (0..4).filter(|_| c.bars > 0) {
+        let h = 4.0 + f32::from(n) * 4.0;
+        let on = n < c.bars;
+        let x = b.x + b.w - 50.0 + f32::from(n) * 6.0;
+        p.rect(x, b.y + 22.0 - h, 4.0, h, 1.0, if on { c.status.0 } else { EDGE });
+    }
+    let foot = b.y + b.h - TOUCH - 6.0;
+    let mut x = b.x + b.w - 6.0;
+    for &(label, on, colour, t) in buttons.iter().rev() {
+        let w = chip_width(p, label);
+        x -= w;
+        chip(p, s, Rect::new(x, foot, w, TOUCH), label, on, colour, t);
+        x -= 6.0;
+    }
+    p.text_in(b.x + 12.0, foot - 4.0, b.w - 24.0, Style { colour: c.status.0, ..LABEL }, c.status.1);
+    if x - b.x > 120.0 {
+        p.text_in(b.x + 12.0, foot + TOUCH * 0.5 + 5.0, x - b.x - 18.0, SOFT, c.hint);
+    }
+}
+
+/// A lamp's kind drawn small: the phone's torch, a screen, a strip, panels, or a bulb.
+fn lamp_icon(p: &mut Painter, cx: f32, cy: f32, k: f32, brand: Brand, c: u32) {
+    match brand {
+        Brand::Torch => {
+            p.outlined(cx - k * 0.55, cy - k, k * 1.1, k * 2.0, k * 0.25, 0, 1.5, c);
+            p.disc(cx, cy - k * 0.55, k * 0.22, c, c);
+        }
+        Brand::Screen => {
+            p.outlined(cx - k, cy - k * 0.7, k * 2.0, k * 1.25, k * 0.15, 0, 1.5, c);
+            p.rect(cx - k * 0.4, cy + k * 0.75, k * 0.8, 2.0, 1.0, c);
+        }
+        Brand::Wled | Brand::Govee => {
+            p.line((cx - k, cy + k * 0.4), (cx + k, cy - k * 0.4), 2.0, fade(c, 0x80));
+            for n in 0..4 {
+                let t = n as f32 / 3.0 * 2.0 - 1.0;
+                p.disc(cx + t * k, cy - t * k * 0.4, k * 0.2, c, c);
+            }
+        }
+        Brand::Nanoleaf => {
+            for (dx, up) in [(-0.55, true), (0.0, false), (0.55, true)] {
+                let (x, s) = (cx + dx * k, if up { -1.0 } else { 1.0 });
+                p.tri(
+                    [(x, cy + s * k * 0.6), (x - k * 0.5, cy - s * k * 0.4), (x + k * 0.5, cy - s * k * 0.4)],
+                    1.0,
+                    c,
+                );
+            }
+        }
+        _ => sign(p, cx, cy, k, 3, c),
+    }
+}
+
+/// No lamp yet: a bulb, the Wi-Fi it must share, and this device, drawn, with what to check under them.
+fn empty_lamps(p: &mut Painter, r: Rect, hearing: bool, t: f32) {
+    p.outlined(r.x, r.y, r.w, r.h, 12.0, rgb(0x14161b), 1.0, fade(EDGE, 0x90));
+    let tall = r.h > 200.0;
+    let tips: &[&str] = if tall {
+        &[
+            "Tap FIND LAMPS to listen on this network",
+            "Make sure the bulb is switched on and on the same Wi-Fi as this device",
+            "Hue: press the bridge's link button. Nanoleaf: hold power 5 s. Mi: MI BULB with its token",
+            "No lamps? TORCH and SCREEN light the show with this device",
+        ]
+    } else {
+        &["Make sure the bulb is on the same Wi-Fi as this device, then FIND LAMPS"]
+    };
+    let k = if tall { (r.h * 0.07).clamp(18.0, 40.0) } else { (r.h * 0.13).clamp(10.0, 18.0) };
+    let block = k * 3.0 + 30.0 + tips.len() as f32 * 22.0;
+    let top = r.y + ((r.h - block) * 0.5).max(6.0);
+    let mid = r.x + r.w * 0.5;
+    let iy = top + k * 1.2;
+    let c = if hearing { ACCENT } else { DIM };
+    // Bulb, the air between, the device; while listening the waves walk from the device out.
+    sign(p, mid - k * 4.0, iy, k, 3, AMBER);
+    let walk = if hearing { (t * 1.5).fract() } else { 0.0 };
+    for n in 0..3 {
+        let a = 0xff - n * 0x50;
+        let rad = k * (0.45 + 0.4 * n as f32 + walk * 0.4);
+        p.arc(mid, iy + k * 0.8, rad, 2.0, -0.125, 0.25, fade(c, a));
+    }
+    p.disc(mid, iy + k * 0.8, k * 0.14, c, c);
+    p.outlined(mid + k * 3.4, iy - k, k * 1.2, k * 2.0, k * 0.25, 0, 2.0, c);
+    p.rect(mid + k * 3.8, iy + k * 0.75, k * 0.4, 2.0, 1.0, c);
+    let mut y = iy + k * 1.8 + 20.0;
+    let title = if hearing { "Listening for lamps on this Wi-Fi..." } else { "No lamps yet" };
+    let tw = p.text_width(TITLE, title);
+    p.text(mid - tw * 0.5, y, TITLE, title);
+    for line in tips {
+        y += 22.0;
+        if y > r.y + r.h - 6.0 {
             break;
         }
-        let row = Rect::new(left, y, right - left, TOUCH);
-        p.rect(row.x, row.y, row.w, row.h, 8.0, theme::PANEL);
-        let name = s.lights.rig.lights[i].out.name().to_string();
-        let words = format!("{name}  ({})", brand_name(s.lights.brands[i]));
-        let (rw, tw) = (chip_width(p, "REMOVE"), chip_width(p, "TEST"));
-        p.text_in(row.x + 12.0, row.y + row.h * 0.5 + 4.0, row.w - rw - tw - 30.0, BODY, &words);
-        chip(
-            p,
-            s,
-            Rect::new(row.x + row.w - rw - tw - 6.0, row.y, tw, TOUCH),
-            "TEST",
-            false,
-            AMBER,
-            Lx::TestLamp(i as u16),
-        );
-        chip(p, s, Rect::new(row.x + row.w - rw, row.y, rw, TOUCH), "REMOVE", false, RED, Lx::Unlamp(i as u16));
-        y += row_h;
-    }
-    if s.lights.heard.is_empty() && s.lights.brands.is_empty() {
-        let words = "Find lamps on this network, or add the torch or the screen";
-        p.text_in(left, y + 10.0, right - left, SOFT, words);
+        let w = p.text_width(BODY, line).min(r.w - 24.0);
+        p.text_in(mid - w * 0.5, y, r.w - 24.0, Style { colour: DIM, ..BODY }, line);
     }
 }
 
