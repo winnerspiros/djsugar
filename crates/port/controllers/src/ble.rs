@@ -86,12 +86,14 @@ pub(crate) fn wake(again: bool, busy: bool) {
     }
     let heard = names().lock().unwrap().len();
     let quiet = if again || heard > HEARD.swap(heard, Ordering::Relaxed) { 0 } else { QUIET.load(Ordering::Relaxed) };
-    if quiet >= QUIET_SCANS {
+    // With no device paired or ever heard, the launch's scan is the only automatic one.
+    let most = if heard == 0 { 1 } else { QUIET_SCANS };
+    if quiet >= most {
         return;
     }
     QUIET.store(quiet + 1, Ordering::Relaxed);
-    if quiet + 1 == QUIET_SCANS && !again {
-        crate::say!("Bluetooth scan: the last automatic one, {QUIET_SCANS} heard nothing new; Refresh looks again");
+    if quiet + 1 == most && !again {
+        crate::say!("Bluetooth scan: the last automatic one, {most} heard nothing new; Refresh looks again");
     }
     scan();
 }
