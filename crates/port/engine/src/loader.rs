@@ -901,6 +901,8 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
     }
     let first = Arc::new(first);
     let opened = ms();
+    // Unasked before the app sees the song: a plan made while it decodes asks its span after this.
+    separation::unask(deck);
     if !shared.put_on_deck(deck, generation, first.clone()) {
         return Ok(());
     }
@@ -1010,7 +1012,6 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         }
         decoded_at.set(Some(ms()));
         // A file without stems is separated from the cue point: now with stems on load, else once asked.
-        separation::unask(deck);
         if path.is_some_and(|p| stems::find(p).is_none()) {
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
             separate_on_load(shared, deck, generation, audio.clone(), from, path.map(Path::to_path_buf));
