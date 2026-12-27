@@ -1329,6 +1329,7 @@ dependencies = [
  "djsugar-controllers",
  "djsugar-engine",
  "djsugar-infer",
+ "djsugar-light",
  "djsugar-spotify",
  "djsugar-studio",
  "hkdf",
