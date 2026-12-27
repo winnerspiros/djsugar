@@ -817,9 +817,7 @@ fn phrase_lines(s: &Aura, from: f64, to: f64) -> Vec<f64> {
 /// played long enough and ahead of where it is, on the songs' form ([`lands`]). A skip or tap (`ctx.at`) asks
 /// for its own point and keeps only B's limit and what is musical.
 fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
-    // A hand pick may throw an echo between songs off one beat: B comes in clean once A has gone.
-    let thrown = ctx.at.is_some() && p.kind == Kind::EchoOut && p.rate == [0.0; 2];
-    if !super::timing::in_ok(b, p.in_at) || !(musical(a, b, p) || thrown) {
+    if !super::timing::in_ok(b, p.in_at) || !musical(a, b, p) {
         return false;
     }
     if ctx.at.is_some() {
@@ -924,11 +922,11 @@ fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
         return false;
     }
     // Tempos far apart or meters unlike (a 9/8 zeibekiko and a 4/4 song) drift off each other within a bar
-    // when heard together: only a cut on A's section end into B's phrase, with nothing bent.
+    // when heard together: a cut, or A echoed out with B clean after it, nothing bent.
     if together(a, b) {
         return true;
     }
-    (p.kind.cut() || (unheard(a, b) && matches!(p.kind, Kind::Fade | Kind::EchoOut))) && p.rate == [0.0; 2]
+    (p.kind.cut() || p.kind == Kind::EchoOut || (unheard(a, b) && p.kind == Kind::Fade)) && p.rate == [0.0; 2]
 }
 
 /// Whether both voices are heard in one bar of the window; stems hand A's voice to B's on the swap, so a stem plan
@@ -1318,8 +1316,9 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
                     for route in 0..4u8 {
                         let mut p = base;
                         p.bars = bars;
+                        // A cut ends on the mix point: from a line its window missed every section end.
                         if let Some(o) = o {
-                            p.out_at = o;
+                            p.out_at = if kind.cut() && downbeat.is_none() { (o - bars * a.bar).max(0.0) } else { o };
                         }
                         p.in_at = match i {
                             None => base.in_at,
@@ -2333,6 +2332,36 @@ mod tests {
                         "{p:?}"
                     );
                 }
+            }
+        }
+    }
+
+    /// Songs 16% apart with a form: a cut's window ends on A's line, so a recipe holds and nothing falls back.
+    #[test]
+    fn apart_songs_with_a_form_get_a_recipe() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        // Sung but for the last two bars of each eight, as a verse breathes before its line.
+        let song = |bpm: f64, sung: bool| {
+            let bar = 240.0 / bpm;
+            let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Drop };
+            let phrases = (0..7).map(|k| Phrase { start: (k * 16) as f64 * bar, kind: kind(k), energy: 0 }).collect();
+            let vocal = |i: usize| if sung && i % 8 < 6 { 0.9 } else { 0.0 };
+            let bars = (0..112).map(|i| super::super::Bar { energy: 0.6, bass: 0.5, bright: 0.5, vocal: vocal(i) });
+            let bars = bars.collect();
+            Aura { bpm, grid: true, confidence: 0.9, bar, phrases, bars, ..bare(112.0 * bar) }
+        };
+        for (a, b) in [(song(120.0, false), song(140.0, false)), (song(120.0, true), song(140.0, true))] {
+            let known = Known::default();
+            let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+            for s in 1..6 {
+                let pool: Vec<(Plan, f32)> = candidates(&a, &b, &ctx, &mut s.clone())
+                    .into_iter()
+                    .filter(|(p, _)| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx))
+                    .collect();
+                assert!(pick(&a, &b, &ctx, s, &pool).is_some(), "no recipe held of {}", pool.len());
+                let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+                assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut) && p.rate == [0.0; 2], "{p:?}");
             }
         }
     }
