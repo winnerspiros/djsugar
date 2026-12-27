@@ -1467,6 +1467,7 @@ dependencies = [
  "aes-gcm",
  "hmac 0.13.0",
  "jni 0.22.4",
+ "log",
  "md-5",
  "miniz_oxide 0.8.9",
  "ndk-context",
