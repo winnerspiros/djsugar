@@ -9,7 +9,9 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
+use crate::create::midi;
 use crate::create::render::{self, What};
+use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
     CHORDS, Clip, DRUMS, History, INSERTS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, WAVES, in_scale,
 };
@@ -100,6 +102,15 @@ pub enum Cr {
     Item(usize),
     AddChannel,
     AddClip,
+    /// The note tools row in place of the drawing tools, and back.
+    NoteTools,
+    Tool(u8),
+    ToScale,
+    Fill(u8),
+    SplitClip,
+    CopyClip,
+    MidiOut,
+    MidiIn,
 }
 
 /// Something held and moved.
@@ -170,6 +181,9 @@ pub struct Create {
     place: usize,
     ramp: usize,
     note: Option<usize>,
+    note_tools: bool,
+    /// Notes copied, from the first one's start.
+    copied: Vec<Note>,
     clip: Option<usize>,
     browse: u8,
     picked: Option<(String, PathBuf)>,
@@ -211,6 +225,8 @@ impl Default for Create {
             place: 0,
             ramp: 0,
             note: None,
+            note_tools: false,
+            copied: Vec::new(),
             clip: None,
             browse: 0,
             picked: None,
@@ -540,6 +556,33 @@ impl Create {
             }
             Cr::Ghost => self.ghost ^= true,
             Cr::Delete => self.delete(),
+            Cr::NoteTools => self.note_tools ^= true,
+            Cr::SplitClip => self.split_clip(),
+            Cr::CopyClip => {
+                if let Some(i) = self.clip {
+                    self.edit();
+                    let c = self.project.clips[i].clone();
+                    self.project.clips.push(Clip { at: c.at + c.len, ..c });
+                    self.clip = Some(self.project.clips.len() - 1);
+                }
+            }
+            Cr::MidiOut => self.midi_out(s),
+            Cr::MidiIn => self.midi_in(s),
+            Cr::Tool(k) => self.tool(usize::from(k)),
+            Cr::ToScale => {
+                self.edit();
+                let (root, scale, picked) = (self.project.root, self.project.scale, self.note);
+                if let Some(n) = self.notes() {
+                    tools::to_scale(n, picked, root, scale);
+                }
+            }
+            Cr::Fill(k) => {
+                self.edit();
+                let (pat, ch) = (self.pattern, self.channel);
+                if let Some(steps) = self.project.patterns[pat].steps.get_mut(ch) {
+                    tools::fill(steps, FILLS[usize::from(k) % FILLS.len()].1);
+                }
+            }
             Cr::Lane => self.lane_press(tap),
             Cr::Place => self.place = (self.place + 1) % PLACE.len(),
             Cr::Ramp => {
@@ -571,6 +614,114 @@ impl Create {
             }
         }
         self.clamp();
+    }
+
+    /// Cuts the picked clip in two on the bar nearest its middle; automation keeps its points per half.
+    fn split_clip(&mut self) {
+        let Some(i) = self.clip else { return };
+        let bar = self.project.bar_steps().max(1);
+        let c = self.project.clips[i].clone();
+        if c.len < 2 {
+            return;
+        }
+        let cut = ((c.len / 2 + bar / 2) / bar * bar).clamp(1, c.len - 1);
+        self.edit();
+        let mut tail = Clip { at: c.at + cut, len: c.len - cut, ..c.clone() };
+        if let Kind::Automation { points, .. } = &mut tail.kind {
+            let f = cut as f32 / c.len as f32;
+            *points = points.iter().filter(|q| q.0 >= f).map(|q| ((q.0 - f) / (1.0 - f), q.1)).collect();
+            if points.is_empty() {
+                points.push((0.0, 0.5));
+            }
+        }
+        self.project.clips[i].len = cut;
+        self.project.clips.push(tail);
+    }
+
+    /// Writes the song as a MIDI file beside the exports.
+    fn midi_out(&mut self, s: &mut State) {
+        let dir = crate::prepare::mix::export::default_dir();
+        let path = dir.join(format!("{}.mid", self.project.name));
+        let put = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, midi::write(&self.project)));
+        match put {
+            Ok(()) => say(s, format!("Wrote {}", path.display())),
+            Err(e) => say(s, format!("Could not write the MIDI file: {e}")),
+        }
+    }
+
+    /// Reads the newest MIDI file among the projects and exports into a new pattern.
+    fn midi_in(&mut self, s: &mut State) {
+        let dirs = crate::create::projects_dir().into_iter().chain([crate::prepare::mix::export::default_dir()]);
+        let newest = dirs
+            .filter_map(|d| std::fs::read_dir(d).ok())
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mid") || x == "midi"))
+            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH))
+            .map(|e| e.path());
+        let Some(path) = newest else {
+            return say(s, "No MIDI files: put one in the projects folder".into());
+        };
+        let before = self.project.clone();
+        match std::fs::read(&path).ok().and_then(|b| midi::import(&mut self.project, &b)) {
+            Some(pat) => {
+                self.history.keep(&before);
+                self.pattern = pat;
+                say(s, format!("Read {} into {}", path.display(), self.project.patterns[pat].name));
+            }
+            None => say(s, format!("{} is not a MIDI file", path.display())),
+        }
+    }
+
+    /// Runs the note tool `k` of [`TOOLS`] on the open channel's notes.
+    fn tool(&mut self, k: usize) {
+        self.edit();
+        let (grid, picked, tool) = (self.snap_ticks(), self.note, TOOLS[k % TOOLS.len()].1);
+        if let Some(n) = self.notes() {
+            let now = tools::apply(tool, n, picked, grid);
+            self.note = now;
+        }
+        self.clamp();
+    }
+
+    /// Copies the picked note, or all of the channel's, to put down again at the step input.
+    fn copy(&mut self, cut: bool) {
+        let picked = self.note;
+        let Some(n) = self.notes() else { return };
+        let mut v: Vec<Note> = match picked {
+            Some(i) if i < n.len() => vec![n[i]],
+            _ => n.clone(),
+        };
+        let from = v.iter().map(|n| n.at).min().unwrap_or(0);
+        for n in &mut v {
+            n.at -= from;
+        }
+        self.copied = v;
+        if cut {
+            self.edit();
+            match picked {
+                Some(_) => self.delete(),
+                None => {
+                    if let Some(n) = self.notes() {
+                        n.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    fn paste(&mut self) {
+        if self.copied.is_empty() {
+            return;
+        }
+        self.edit();
+        let (at, v) = (self.rec_at, self.copied.clone());
+        let len = v.iter().map(|n| n.at + n.len).max().unwrap_or(0);
+        if let Some(n) = self.notes() {
+            n.extend(v.into_iter().map(|x| Note { at: x.at + at, ..x }));
+        }
+        self.rec_at = at + len;
+        self.note = None;
     }
 
     fn item(&mut self, i: usize) {
@@ -798,6 +949,21 @@ impl Create {
             Key::Char('z') if m.ctrl => self.press(s, Cr::Undo),
             Key::Char('y') if m.ctrl => self.press(s, Cr::Redo),
             Key::Char('s') if m.ctrl => self.save(s),
+            Key::Char('c') if m.ctrl && self.section == PIANO => self.copy(false),
+            Key::Char('x') if m.ctrl && self.section == PIANO => self.copy(true),
+            Key::Char('v') if m.ctrl && self.section == PIANO => self.paste(),
+            Key::Char('q') if m.ctrl && self.section == PIANO => self.tool(tool_of(tools::Tool::Quantize)),
+            Key::Char('b') if m.ctrl && self.section == PIANO => self.tool(tool_of(tools::Tool::Duplicate)),
+            Key::Up | Key::Down if (m.shift || m.ctrl) && self.section == PIANO => {
+                let tool = match (key, m.ctrl) {
+                    (Key::Up, true) => tools::Tool::Up12,
+                    (Key::Up, false) => tools::Tool::Up1,
+                    (_, true) => tools::Tool::Down12,
+                    _ => tools::Tool::Down1,
+                };
+                self.tool(tool_of(tool));
+            }
+            Key::Escape if self.section == PIANO => self.note = None,
             Key::Delete | Key::Backspace => self.delete(),
             Key::Left => self.rec_at = self.rec_at.saturating_sub(self.snap_ticks()),
             Key::Right => self.rec_at += self.snap_ticks(),
@@ -915,6 +1081,12 @@ impl Create {
     }
 
     fn pattern_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+        // The open channel's fills and rotations in place of the patterns, while TOOLS is on.
+        if self.note_tools {
+            let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools)];
+            row.extend(FILLS.iter().enumerate().map(|(k, (l, _))| (*l, false, Cr::Fill(k as u8))));
+            return tools(p, s, r, &row).1;
+        }
         let y = r.y + 4.0;
         let mut x = chip(p, s, Rect::new(r.x + 8.0, y, TOUCH, 36.0), "<", false, Cr::Pattern(-1));
         let name = &self.project.patterns[self.pattern].name;
@@ -925,8 +1097,10 @@ impl Create {
         x = chip(p, s, Rect::new(x, y, 56.0, 36.0), "CLONE", false, Cr::ClonePattern) + 6.0;
         let len = format!("{} STEPS", self.project.patterns[self.pattern].len);
         if x + 90.0 < r.x + r.w {
-            chip(p, s, Rect::new(x, y, 84.0, 36.0), &len, false, Cr::Length);
+            x = chip(p, s, Rect::new(x, y, 84.0, 36.0), &len, false, Cr::Length) + 6.0;
         }
+        let w = (p.text_width(LABEL, "TOOLS") + 20.0).max(TOUCH);
+        chip(p, s, Rect::new(x.min(r.x + r.w - w - 8.0), y, w, 36.0), "TOOLS", false, Cr::NoteTools);
         44.0
     }
 
@@ -1001,7 +1175,7 @@ impl Create {
                 let label = format!("STEPS {}-{}", shown.start + 1, shown.end);
                 chip(p, s, Rect::new(r.x + 134.0, y + 4.0, 100.0, 36.0), &label, false, Cr::Page);
             }
-            if pages == 1 {
+            if pages == 1 && !narrow {
                 p.text(r.x + 140.0, y + 26.0, SMALL, "Add sounds from BROWSE; drag a step up or down for its velocity");
             }
         }
@@ -1023,8 +1197,12 @@ impl Create {
             ("SLIDE", self.slide, Cr::Slide),
             ("GHOST", self.ghost, Cr::Ghost),
             ("DEL", false, Cr::Delete),
+            ("TOOLS", false, Cr::NoteTools),
         ];
-        let (_, top) = tools(p, s, r, &tools_of);
+        let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools)];
+        row.extend(TOOLS.iter().enumerate().map(|(k, (l, _))| (*l, false, Cr::Tool(k as u8))));
+        row.push(("FIT SCALE", false, Cr::ToScale));
+        let (_, top) = tools(p, s, r, if self.note_tools { &row } else { &tools_of });
         let vel_h = 64.0;
         let keys = 44.0;
         let g = Rect::new(r.x + keys, r.y + top + 14.0, r.w - keys, r.h - top - 14.0 - vel_h);
@@ -1156,7 +1334,11 @@ impl Create {
             ("<", false, Cr::Pattern(-1)),
             (">", false, Cr::Pattern(1)),
             (ramp, false, Cr::Ramp),
+            ("SPLIT", false, Cr::SplitClip),
+            ("COPY", false, Cr::CopyClip),
             ("DEL", false, Cr::Delete),
+            ("MIDI OUT", false, Cr::MidiOut),
+            ("MIDI IN", false, Cr::MidiIn),
         ];
         let (x, top) = tools(p, s, r, &items);
         if x + 60.0 < r.x + r.w {
@@ -1357,6 +1539,11 @@ impl Create {
     }
 }
 
+/// The place of `t` in [`TOOLS`].
+fn tool_of(t: tools::Tool) -> usize {
+    TOOLS.iter().position(|(_, x)| *x == t).unwrap_or(0)
+}
+
 fn preview_dir() -> PathBuf {
     crate::prepare::mix::export::preview_dir()
 }
@@ -1548,5 +1735,37 @@ mod tests {
         }
         let n: Vec<(u32, u8)> = s.create.project.patterns[0].notes[4].iter().map(|n| (n.at, n.pitch)).collect();
         assert_eq!(n, [(0, 60), (STEP, 62), (STEP * 2, 64)]);
+    }
+
+    #[test]
+    fn the_note_tools_fills_and_clip_tools_work_from_their_buttons() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::NoteTools);
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::Fill(1));
+        let ch = s.create.channel;
+        let on = s.create.project.patterns[0].steps[ch].iter().filter(|&&v| v > 0).count();
+        assert_eq!(on, 4, "FILL 4 lights every fourth step");
+        tap(&mut s, Cr::Section(PIANO));
+        paint_at(&mut s, 915.0, 412.0);
+        s.create.project.patterns[0].notes[ch] = vec![Note { at: 5, len: 30, pitch: 61, vel: 100, slide: false }];
+        tap(&mut s, Cr::Tool(0));
+        assert_eq!(s.create.project.patterns[0].notes[ch][0].at, 0, "QUANTIZE puts it on the grid");
+        s.create_key(Key::Up, Mods { shift: true, ..Mods::default() });
+        assert_eq!(s.create.project.patterns[0].notes[ch][0].pitch, 62, "Shift+Up moves it a semitone");
+        s.create_key(Key::Char('c'), Mods { ctrl: true, ..Mods::default() });
+        s.create_key(Key::Char('v'), Mods { ctrl: true, ..Mods::default() });
+        assert_eq!(s.create.project.patterns[0].notes[ch].len(), 2, "copy and paste");
+        tap(&mut s, Cr::Section(SONG));
+        paint_at(&mut s, 915.0, 412.0);
+        s.create.clip = Some(0);
+        s.create.project.clips[0].len = 32;
+        tap(&mut s, Cr::SplitClip);
+        let lens: Vec<u32> = s.create.project.clips.iter().map(|c| c.len).collect();
+        assert_eq!(lens, [16, 16], "SPLIT cuts on the bar");
+        tap(&mut s, Cr::CopyClip);
+        assert_eq!(s.create.project.clips.len(), 3);
     }
 }
