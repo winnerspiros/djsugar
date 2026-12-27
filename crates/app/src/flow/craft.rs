@@ -9,7 +9,7 @@ use super::{Aura, Kind, Plan, gap, next};
 pub enum Recipe {
     /// B's lows cut under A, the basses swapped on a phrase line.
     BassSwap,
-    /// The same EQ blend over its shortest: four bars, eight when four are under the least blend.
+    /// The same EQ blend over its shortest: eight bars, sixteen when eight are under the least blend.
     ShortEq,
     /// B's drums first under A, its bass on the swap, its voice once A's is gone (stems).
     DrumsFirst,
@@ -127,10 +127,10 @@ pub fn blend_bars(a: &Aura, b: &Aura) -> ((f64, f64), String) {
     ((lo, hi.max(lo)), from)
 }
 
-/// The shortest blend: four bars, eight when four run under the least blend's seconds.
+/// The shortest blend: eight bars, sixteen when eight run under the least blend's seconds.
 pub fn least(a: &Aura) -> f64 {
-    let need = super::timing::BLEND_LEAST / a.bar.max(1e-3) - 1e-6;
-    [4.0, 8.0, 16.0].into_iter().find(|&x| x >= need).unwrap_or(16.0)
+    let need = super::timing::blend_least(a.bar) - 1e-6;
+    [8.0, 16.0].into_iter().find(|&x| x >= need).unwrap_or(16.0)
 }
 
 /// The bars each recipe runs: blends by the pair's band, the rest by what they are.
@@ -273,13 +273,20 @@ pub fn clear(a: &Aura, b: &Aura, p: &Plan, lyrics: [Option<&Index>; 2]) -> bool 
 /// Moves a blend's bass swap to the 4-bar line nearest its own where neither song is mid-line, as a DJ waits
 /// for the line to end; left where it was when none is.
 pub fn place_swap(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2]) {
-    if !p.kind.blend() || p.kind == Kind::Fade || clear(a, b, p, lyrics) {
+    if !p.kind.blend() || p.kind == Kind::Fade {
+        return;
+    }
+    // The swap falls inside the window: at its last bar line it was past a blend shortened under it.
+    if p.swap >= p.bars {
+        p.swap = (p.bars * 0.5).floor();
+    }
+    if clear(a, b, p, lyrics) {
         return;
     }
     let own = p.swap;
     // A short blend has one 4-bar line: any bar line in it may take the swap clear of the singing.
     let step = if p.bars <= 8.0 { 1.0 } else { 4.0 };
-    let lines = (1..=(p.bars / step).floor() as usize).map(|k| k as f64 * step);
+    let lines = (1..(p.bars / step).ceil() as usize).map(|k| k as f64 * step);
     let best = lines
         .filter(|&s| clear(a, b, &Plan { swap: s, ..*p }, lyrics))
         .min_by(|x, y| (x - own).abs().total_cmp(&(y - own).abs()));
@@ -452,5 +459,19 @@ mod tests {
         let mut q = Plan { out_at: 40.0 * a.bar, ..p };
         seek_clear(&a, &b, &mut q, [None, None], |_| false);
         assert_eq!(q.out_at, 40.0 * a.bar);
+    }
+
+    /// The log's NANA at 97 into Aftoktonia at 97.1: 'long blend over 4 bars, bass swap at bar 5'. A blend runs
+    /// eight bars at least, and its swap falls inside it.
+    #[test]
+    fn blends_run_eight_bars_with_the_swap_inside() {
+        let a = Aura { bpm: 97.0, bar: 240.0 / 97.0, grid: true, ..super::super::timing::tests::bare(197.0) };
+        let b = Aura { bpm: 97.1, bar: 240.0 / 97.1, ..a.clone() };
+        assert_eq!(least(&a), 8.0);
+        assert!(blend_bars(&a, &b).0.0 >= 8.0);
+        assert_eq!(bars(Recipe::ShortEq, blend_bars(&a, &b).0, least(&a)), (8.0, 8.0));
+        let mut p = Plan { bars: 4.0, swap: 4.0, ..super::super::shape(&a, &b, Kind::LongBlend, &mut 3) };
+        place_swap(&a, &b, &mut p, [None, None]);
+        assert!(p.swap < p.bars && p.swap >= 1.0, "swap at bar {} of {}", p.swap + 1.0, p.bars);
     }
 }

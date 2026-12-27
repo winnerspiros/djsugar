@@ -746,7 +746,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         Kind::Brake | Kind::Spinback => 2.0,
     };
     // Blends run at least the least blend, in A's bars.
-    let bars = if kind.blend() { f64::max(bars, (timing::BLEND_LEAST / a.bar.max(1e-3)).ceil()) } else { bars };
+    let bars = if kind.blend() { f64::max(bars, timing::blend_least(a.bar)) } else { bars };
     let end = a.heard_end();
     let room = |at: f64| ((end - at) / a.bar.max(1e-3)).floor();
     // Out: the outro, or the end of the last chorus or drop, on a phrase line with room for the window.

@@ -1082,7 +1082,7 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
         // A's first section line from there (its phrase lines without a form), the mix shortened to fit
         // before A's heard end rather than moved off the line; the latest line with room if none is late enough.
         let least = match kind {
-            Kind::LongBlend => (super::timing::BLEND_LEAST / a.bar.max(1e-3)).ceil(),
+            Kind::LongBlend => super::timing::blend_least(a.bar),
             Kind::DropCut => 1.0,
             _ => super::ECHO_LEAST,
         };
@@ -1180,7 +1180,7 @@ fn safe_as(a: &Aura, b: &Aura, p: &Plan, hand: bool) -> bool {
     }
     // A blend is heard as one: long enough to be a blend, and over A while it is still heard, not its fade-out.
     if p.kind.blend()
-        && ((!hand && p.bars * a.bar < super::timing::BLEND_LEAST - 1e-6)
+        && ((!hand && p.bars < super::timing::blend_least(a.bar) - 1e-6)
             || p.out_at + p.bars * a.bar > a.heard_end() + a.bar)
     {
         return false;

@@ -22,6 +22,13 @@ pub const PLAYED_LEAST: f64 = 0.65;
 pub const LEAD: f64 = 6.0;
 /// The shortest blend, in seconds: under it the songs are heard together for a moment and it plays as a cut.
 pub const BLEND_LEAST: f64 = 8.0;
+/// The fewest bars a blend runs: four bars at 97 BPM were 10 s, heard as a cut; a club EQ blend runs 8-16.
+pub const BLEND_BARS: f64 = 8.0;
+
+/// A blend's least bars for a song `bar` seconds long: [`BLEND_BARS`], more when they run under [`BLEND_LEAST`].
+pub fn blend_least(bar: f64) -> f64 {
+    (BLEND_LEAST / bar.max(1e-3) - 1e-6).ceil().max(BLEND_BARS)
+}
 
 /// Where A is and where it came in, in its seconds, as the plan is made; Default for a song from its start.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

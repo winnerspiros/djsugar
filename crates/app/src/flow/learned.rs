@@ -125,11 +125,13 @@ pub fn points(au: &Aura, s: Option<&Structure>, entry: bool) -> Option<Vec<f32>>
     raw.iter().all(|v| v.is_finite()).then(|| log_shares(raw, n))
 }
 
-/// The share at `t` seconds of the song, 0 where unknown.
+/// The share at `t` seconds of the song against an even one, 0 where unknown: raw log shares of ~80 bars sat
+/// near -4.4 each, so every plan's score read negative.
 pub fn at(au: &Aura, shares: Option<&[f32]>, t: f64) -> f32 {
     let Some(v) = shares else { return 0.0 };
     let b = ((t - au.first) / au.bar.max(1e-3)).floor();
-    if b < 0.0 { 0.0 } else { v.get(b as usize).copied().unwrap_or(FLOOR) }
+    let even = (v.len().max(1) as f32).ln();
+    if b < 0.0 { 0.0 } else { v.get(b as usize).copied().unwrap_or(FLOOR) + even }
 }
 
 #[cfg(test)]
@@ -142,5 +144,16 @@ mod tests {
         let sum: f32 = v[..3].iter().map(|x| x.exp()).sum();
         assert!(sum > 0.99 && sum <= 1.0 + 1e-4);
         assert_eq!(v[3], FLOOR);
+    }
+
+    /// The log's 'top: long blend 8b -0.86': an even bar over 80 adds nothing, a likelier one adds.
+    #[test]
+    fn an_even_share_scores_nothing() {
+        let au = Aura { bar: 2.0, ..super::super::timing::tests::bare(160.0) };
+        let even = log_shares(&[0.0; 80], 80);
+        assert!(at(&au, Some(&even), 10.0).abs() < 1e-4);
+        let mut raw = [0.0; 80];
+        raw[5] = 2.0;
+        assert!(at(&au, Some(&log_shares(&raw, 80)), 10.5) > 0.5);
     }
 }
