@@ -340,7 +340,7 @@ pub(crate) fn let_go() -> bool {
 }
 
 /// The track's vocals, mono, at the rate the model listens at.
-fn vocals(path: &Path) -> Result<std::sync::Arc<Vec<f32>>, String> {
+pub(crate) fn vocals(path: &Path) -> Result<std::sync::Arc<Vec<f32>>, String> {
     use crate::stems::StemSource;
     let path = &crate::cache::replaced(path);
     let stem = match crate::stems::find(path) {

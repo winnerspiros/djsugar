@@ -64,6 +64,7 @@ pub mod round_trip;
 pub use djsugar_stretch as stretch;
 /// Timecode vinyl and CD (DVS), for the settings that pick a record.
 pub use djsugar_timecode as timecode;
+pub mod karaoke;
 mod keeper;
 pub mod key;
 pub mod keynet;
