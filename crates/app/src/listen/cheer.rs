@@ -13,7 +13,7 @@ use super::glass::{WHITE, mix};
 use crate::sugar::fade;
 
 /// The most emoji on the screen: taps of one thumb in a row add to those still there, so a spam piles up.
-pub const MOST: usize = 96;
+pub const MOST: usize = 200;
 /// What love throws at once.
 const LOVE_N: usize = 32;
 /// A held thumb's level: 1 for a tap, 2 from `LEVELS[0]` seconds, 3 from `LEVELS[1]`; the thumb grows to the last.
