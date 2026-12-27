@@ -554,6 +554,9 @@ pub struct Known<'a> {
     pub crowd: [audience::Crowd; 2],
     /// Where the first song came in and where it is as the plan is made, so it plays long enough.
     pub played: timing::Played,
+    /// A's second by which both songs' stems can be made, when they are not yet: a plan leaving A before it
+    /// plays without them.
+    pub stems_by: Option<f64>,
 }
 
 /// Up to `most` (bar, value) breakpoints of `f` from bar `from` to `to`, placed where a straight line between
@@ -651,6 +654,17 @@ pub struct Plan {
     pub id: u32,
     /// Beats to a bar of each song.
     pub meter: [f64; 2],
+}
+
+/// The plan's move without stems, for songs whose stems were not made in time: no stem rides, patterns or hands.
+pub fn unstemmed(p: &Plan) -> Plan {
+    let mut q = Plan { stems: false, ride: None, ..*p };
+    q.pattern = q.pattern.filter(|x| !matches!(x.target, fx::Target::Stem(_)));
+    while !compose::fits(&q) {
+        let Some(l) = q.layers.iter_mut().rev().find(|l| l.is_some()) else { break };
+        *l = None;
+    }
+    q
 }
 
 /// The pair's bpm gap, folding half and double time, as a fraction of the first's.

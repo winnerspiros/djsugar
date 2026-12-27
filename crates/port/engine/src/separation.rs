@@ -82,6 +82,33 @@ pub fn on_load() -> bool {
     ON_LOAD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Decks whose song was asked for stems with stems on load off, a bit each: a Flow plan that plays them.
+static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Starts the stems of the song on `deck` now, as if they were made on load.
+pub fn ask(deck: usize) {
+    ASKED.fetch_or(1 << deck.min(31), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the song on `deck` is to get stems: asked, or stems on load.
+pub(crate) fn asked(deck: usize) -> bool {
+    on_load() || ASKED.load(std::sync::atomic::Ordering::Relaxed) & (1 << deck.min(31)) != 0
+}
+
+/// A new song on `deck` is not asked for until a plan asks again.
+pub(crate) fn unask(deck: usize) {
+    ASKED.fetch_and(!(1 << deck.min(31)), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Seconds of sound the last whole song was separated in a second, its waits for heat counted; 0 before one.
+static PACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How fast stems are made here, as last measured; None before a song was separated.
+pub fn pace() -> Option<f32> {
+    let v = f32::from_bits(PACE.load(std::sync::atomic::Ordering::Relaxed));
+    (v > 0.0).then_some(v)
+}
+
 /// How separated stems are kept on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeepAs {
@@ -1002,6 +1029,8 @@ fn separate_with(audio: &Audio, from: usize, deck: Option<usize>, keep_going: im
     };
     if complete {
         stems.finish();
+        let secs = audio.len().saturating_sub(from) as f32 / rate as f32;
+        PACE.store((secs / began.elapsed().as_secs_f32().max(1e-3)).to_bits(), std::sync::atomic::Ordering::Relaxed);
         crate::note(&format!(
             "stems: m8w on {} at {model_rate} Hz from {rate} Hz, the first chunk in {} ms, {:.1} s for {:.0} s \
              of sound",

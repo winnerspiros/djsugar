@@ -535,6 +535,12 @@ fn separate_on_load(
         // Separating gives way to the sound and the screen; the threads it starts take the same priority.
         crate::background::lower_priority();
         let latest = || shared.is_latest(deck, generation);
+        while !separation::asked(deck) {
+            if !latest() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
         // In the player page nothing on screen, in the sound or in the words reads these stems: they are made
         // once the DJ view is up, where its pads and effects use them, and never for a song that left unasked.
         if !crate::background::wait_for_dj_view(deck, "stems", latest) {
@@ -982,8 +988,9 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
             })?;
         }
         decoded_at.set(Some(ms()));
-        // A file without stems is separated now, from the cue point.
-        if separation::on_load() && path.is_some_and(|p| stems::find(p).is_none()) {
+        // A file without stems is separated from the cue point: now with stems on load, else once asked.
+        separation::unask(deck);
+        if path.is_some_and(|p| stems::find(p).is_none()) {
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
             separate_on_load(shared, deck, generation, audio.clone(), from, path.map(Path::to_path_buf));
         }

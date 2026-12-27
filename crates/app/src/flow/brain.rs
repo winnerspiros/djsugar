@@ -545,6 +545,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let pool: Vec<(Plan, f32)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
         .filter(|(p, _)| safe_as(a, b, p, ctx.at.is_some()) && in_time(a, b, p) && timed(a, b, p, ctx))
+        .filter(|(p, _)| !p.stems || ctx.known.stems_by.is_none_or(|t| p.out_at >= t))
         .map(|(mut p, l)| {
             super::craft::place_swap(a, b, &mut p, ctx.known.lyrics);
             (p, l)
@@ -2430,6 +2431,12 @@ mod tests {
             }
         }
         assert!(rode, "no stem handoff drawn");
+        // Stems that cannot be made before A's last line: no plan leans on them.
+        let late = Known { stems_by: Some(a.length), ..Known::default() };
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &late };
+        for s in 1..8 {
+            assert!(!choose_with(&mut Brain::default(), &a, &b, &ctx, s).stems);
+        }
         let (dry, intro) = (song(120.0, false), song(140.0, false));
         let p = Plan {
             kind: Kind::DropCut,
@@ -2440,6 +2447,10 @@ mod tests {
         };
         assert_eq!(ride(&dry, &intro, &p), Some(DRUMS));
         assert_eq!(ride(&dry, &intro, &Plan { stems: false, ..p }), None);
+        // Not made in time, the handoff is the cut it rode on.
+        let q = super::super::unstemmed(&Plan { ride: Some(DRUMS), ..p });
+        assert_eq!(Recipe::of(&q), Some(Recipe::QuickCut));
+        assert!(!q.stems && super::super::moves(&q, q.bars - 0.5).fade == 0.0);
     }
 
     /// Apart songs with a form roll A's last beats under a rising filter, B on its line at the window's end.
