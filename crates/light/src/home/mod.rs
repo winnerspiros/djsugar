@@ -237,23 +237,39 @@ pub struct Found {
 
 /// Asks the network for every kind of lamp at once and gathers who answers within `wait`.
 pub fn discover(wait: Duration) -> Vec<Found> {
-    let scans: [fn(Duration) -> Vec<Found>; 9] = [
-        yeelight::discover,
-        lifx::discover,
-        wiz::discover,
-        govee::discover,
-        kasa::discover,
-        tuya::discover,
-        miio::discover,
-        mdns_lamps,
-        hue::discover_ssdp,
+    type Scan = fn(Duration) -> Vec<Found>;
+    let scans: [(&str, Scan); 9] = [
+        ("yeelight", yeelight::discover),
+        ("lifx", lifx::discover),
+        ("wiz", wiz::discover),
+        ("govee", govee::discover),
+        ("kasa", kasa::discover),
+        ("tuya", tuya::discover),
+        ("miio", miio::discover),
+        ("mdns", mdns_lamps),
+        ("hue", hue::discover_ssdp),
     ];
-    let mut all: Vec<Found> = std::thread::scope(|s| {
-        let runs: Vec<_> = scans.iter().map(|scan| s.spawn(move || scan(wait))).collect();
-        runs.into_iter().flat_map(|r| r.join().unwrap_or_default()).collect()
+    log::info!("lamps: listening {} ms for every make", wait.as_millis());
+    let mut all: Vec<Found> = torch::with_multicast(|| {
+        std::thread::scope(|s| {
+            let runs: Vec<_> = scans.iter().map(|&(name, scan)| (name, s.spawn(move || scan(wait)))).collect();
+            runs.into_iter()
+                .flat_map(|(name, r)| {
+                    let got = r.join().unwrap_or_default();
+                    for f in &got {
+                        log::info!("lamps: {name} heard {:?} {} at {}:{}", f.brand, f.name, f.ip, f.port);
+                    }
+                    if got.is_empty() {
+                        log::info!("lamps: {name} heard nothing");
+                    }
+                    got
+                })
+                .collect()
+        })
     });
     all.sort_by_key(|f| (f.ip, f.port));
     all.dedup_by(|a, b| a.ip == b.ip && a.brand == b.brand);
+    log::info!("lamps: {} heard in all", all.len());
     all
 }
 

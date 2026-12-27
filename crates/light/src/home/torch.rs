@@ -16,6 +16,7 @@ pub struct Torch {
 
 #[cfg(target_os = "android")]
 pub use platform::attach;
+pub(crate) use platform::with_multicast;
 
 impl Torch {
     /// The first camera with a flash, or `None` where there is none.
@@ -142,6 +143,33 @@ mod platform {
         .flatten()
     }
 
+    /// Runs `f` holding the Wi-Fi multicast lock, without which the phone drops broadcast and multicast
+    /// answers and lamp searches hear nothing.
+    pub fn with_multicast<T>(f: impl Fn() -> T) -> T {
+        let mut got = None;
+        let held = with(|env, activity| {
+            let app = env
+                .call_method(activity, jni_str!("getApplicationContext"), jni_sig!("()Landroid/content/Context;"), &[])?
+                .l()?;
+            let name = env.new_string("wifi")?;
+            let sig = jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;");
+            let wifi = env.call_method(&app, jni_str!("getSystemService"), sig, &[JValue::Object(&name)])?.l()?;
+            let tag = env.new_string("djsugar lamps")?;
+            let sig = jni_sig!("(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;");
+            let lock = env.call_method(&wifi, jni_str!("createMulticastLock"), sig, &[JValue::Object(&tag)])?.l()?;
+            env.call_method(&lock, jni_str!("setReferenceCounted"), jni_sig!("(Z)V"), &[JValue::from(false)])?;
+            env.call_method(&lock, jni_str!("acquire"), jni_sig!("()V"), &[])?;
+            log::info!("lamps: Wi-Fi multicast lock held");
+            got = Some(f());
+            env.call_method(&lock, jni_str!("release"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+        if held.is_none() {
+            log::warn!("lamps: no Wi-Fi multicast lock, broadcast answers may be dropped");
+        }
+        got.unwrap_or_else(f)
+    }
+
     pub fn set(id: &str, level: i32, steps: i32) -> std::io::Result<()> {
         with(|env, activity| {
             let cm = manager(env, activity)?;
@@ -162,6 +190,10 @@ mod platform {
 
 #[cfg(not(target_os = "android"))]
 mod platform {
+    pub fn with_multicast<T>(f: impl Fn() -> T) -> T {
+        f()
+    }
+
     pub fn find() -> Option<(String, i32)> {
         None
     }
