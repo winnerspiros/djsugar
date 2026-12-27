@@ -823,8 +823,9 @@ fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
     if ctx.at.is_some() {
         return true;
     }
-    p.out_at + 1e-3 >= super::timing::earliest_out(a, ctx.known.played, p.bars)
-        && (lands(a, b, p) || on_form(b, p, ctx))
+    // A cut leaves A at its end, the window's bars A as it was.
+    let gone = if p.kind.cut() { p.out_at + p.bars * a.bar } else { p.out_at };
+    gone + 1e-3 >= super::timing::earliest_out(a, ctx.known.played, p.bars) && (lands(a, b, p) || on_form(b, p, ctx))
 }
 
 /// Section starts of a song's form, in seconds; empty without one.
@@ -918,7 +919,7 @@ fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
     if !p.double_vocal && !p.kind.cut() && sung_together(a, b, p) {
         return false;
     }
-    if p.kind.cut() && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5 {
+    if p.kind.cut() && p.ride != Some(VOCAL) && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5 {
         return false;
     }
     // Tempos far apart or meters unlike (a 9/8 zeibekiko and a 4/4 song) drift off each other within a bar
@@ -927,6 +928,23 @@ fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
         return true;
     }
     (p.kind.cut() || p.kind == Kind::EchoOut || (unheard(a, b) && p.kind == Kind::Fade)) && p.rate == [0.0; 2]
+}
+
+/// The stems' places of the voice and the drums.
+const VOCAL: u8 = 3;
+const DRUMS: u8 = 0;
+
+/// A's stem left over B's last bar before a cut with stems: its voice when it sings into the cut, its drums
+/// when that bar of B is near silent; None for the rest.
+fn ride(a: &Aura, b: &Aura, p: &Plan) -> Option<u8> {
+    if p.kind != Kind::DropCut || !p.stems || p.bars < 2.0 {
+        return None;
+    }
+    if a.vocals(p.out_at + (p.bars - 1.0) * a.bar, 1.0).0 > 0.5 {
+        return Some(VOCAL);
+    }
+    let i = ((p.in_at + (p.bars - 1.0) * b.bar - b.first) / b.bar.max(1e-3)).floor();
+    (i >= 0.0 && b.bars.get(i as usize).is_some_and(|x| x.energy < 0.2)).then_some(DRUMS)
 }
 
 /// Whether both voices are heard in one bar of the window; stems hand A's voice to B's on the swap, so a stem plan
@@ -1336,6 +1354,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
                             echo_fx: echo_fx(seed),
                         };
                         fit(a, b, &mut p);
+                        p.ride = ride(a, b, &p);
                         out.push((p, 0.0));
                     }
                 }
@@ -2325,7 +2344,8 @@ mod tests {
                 let known = Known::default();
                 let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-                assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut) && p.rate == [0.0; 2], "{p:?}");
+                let cut = matches!(p.kind, Kind::EchoOut | Kind::DropCut | Kind::RollBuild);
+                assert!(cut && p.rate == [0.0; 2], "{p:?}");
                 if odd(&a) {
                     assert!(
                         p.bars <= crate::flow::ECHO_LEAST && (p.out_at - whole_exit(&a)).abs() < a.bar * 0.5,
@@ -2361,9 +2381,96 @@ mod tests {
                     .collect();
                 assert!(pick(&a, &b, &ctx, s, &pool).is_some(), "no recipe held of {}", pool.len());
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-                assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut) && p.rate == [0.0; 2], "{p:?}");
+                assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut | Kind::RollBuild), "{p:?}");
+                assert!(p.rate == [0.0; 2], "{p:?}");
             }
         }
+    }
+
+    /// Two songs a tempo apart, an instrumental intro on B: with stems A's voice rides B's last bar alone and is
+    /// cut on the 1; B's quiet bar takes A's drums instead when A does not sing.
+    #[test]
+    fn apart_songs_hand_over_on_a_stem() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, sung: bool| {
+            let bar = 240.0 / bpm;
+            let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Drop };
+            let phrases = (0..7).map(|k| Phrase { start: (k * 16) as f64 * bar, kind: kind(k), energy: 0 }).collect();
+            let at = |i: usize| super::super::Bar {
+                energy: if i < 16 { 0.1 } else { 0.6 },
+                bass: 0.5,
+                bright: 0.5,
+                vocal: if sung { 0.9 } else { 0.0 },
+            };
+            Aura {
+                bpm,
+                grid: true,
+                confidence: 0.9,
+                bar,
+                phrases,
+                bars: (0..112).map(at).collect(),
+                stems: true,
+                ..bare(112.0 * bar)
+            }
+        };
+        let (a, b) = (song(120.0, true), song(140.0, false));
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        let mut rode = false;
+        for s in 1..24 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert!(musical(&a, &b, &p) && p.rate == [0.0; 2], "{p:?}");
+            if Recipe::of(&p) == Some(Recipe::StemHandoff) {
+                rode = true;
+                assert_eq!(p.ride, Some(VOCAL), "{p:?}");
+                let m = super::super::moves(&p, p.bars - 0.5);
+                assert!(m.fade > 0.0 && m.fade < 1.0 && m.stems[0][..3].iter().all(|&g| g == 0.0), "{m:?}");
+                assert!(m.stems[0][3] > 0.0 && super::super::moves(&p, p.bars).fade == 1.0);
+            }
+        }
+        assert!(rode, "no stem handoff drawn");
+        let (dry, intro) = (song(120.0, false), song(140.0, false));
+        let p = Plan {
+            kind: Kind::DropCut,
+            bars: 2.0,
+            stems: true,
+            in_at: 14.0 * intro.bar,
+            ..shape(&dry, &intro, Kind::DropCut, &mut 3)
+        };
+        assert_eq!(ride(&dry, &intro, &p), Some(DRUMS));
+        assert_eq!(ride(&dry, &intro, &Plan { stems: false, ..p }), None);
+    }
+
+    /// Apart songs with a form roll A's last beats under a rising filter, B on its line at the window's end.
+    #[test]
+    fn apart_songs_roll_into_a_cut_on_the_drop() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64| {
+            let bar = 240.0 / bpm;
+            let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Drop };
+            let phrases = (0..7).map(|k| Phrase { start: (k * 16) as f64 * bar, kind: kind(k), energy: 0 }).collect();
+            let bars = vec![super::super::Bar { energy: 0.6, bass: 0.5, bright: 0.5, vocal: 0.0 }; 112];
+            Aura { bpm, grid: true, confidence: 0.9, bar, phrases, bars, ..bare(112.0 * bar) }
+        };
+        let (a, b) = (song(120.0), song(140.0));
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        let mut rolled = false;
+        for s in 1..24 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            if Recipe::of(&p) != Some(Recipe::RollCut) {
+                continue;
+            }
+            rolled = true;
+            let drop = p.in_at + p.bars * b.bar;
+            assert!(step_line(&b, drop, 4.0), "B lands on its line on the cut: {p:?}");
+            let before = super::super::moves(&p, p.bars - 0.1);
+            assert!(before.roll > 0.0 && before.filter > 0.0 && before.fade == 0.0, "{before:?}");
+            assert_eq!(super::super::moves(&p, p.bars).fade, 1.0);
+        }
+        assert!(rolled, "no roll into a cut drawn");
     }
 
     /// Two house songs a tempo apart blend from A's section or 16-bar line, B on its intro's 16-bar line.

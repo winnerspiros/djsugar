@@ -358,6 +358,7 @@ mod tests {
             looped: None,
             double_vocal: false,
             stems: false,
+            ride: None,
             curve: super::super::Curve::PRIOR,
             trigger: None,
             pad: None,

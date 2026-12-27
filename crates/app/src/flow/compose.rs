@@ -997,6 +997,7 @@ mod tests {
             looped: None,
             double_vocal: false,
             stems: false,
+            ride: None,
             curve: crate::flow::Curve::PRIOR,
             trigger: None,
             pad: None,

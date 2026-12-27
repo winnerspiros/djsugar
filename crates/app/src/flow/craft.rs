@@ -23,10 +23,14 @@ pub enum Recipe {
     EchoThrow,
     /// A cut on the 1 with a short echo tail.
     QuickCut,
+    /// A's voice or drums alone over B's last bar before its drop, then the cut (stems).
+    StemHandoff,
+    /// A's last beats rolled shorter under a rising filter, cut on the 1 into B's drop.
+    RollCut,
 }
 
 impl Recipe {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::BassSwap,
         Self::ShortEq,
         Self::DrumsFirst,
@@ -35,6 +39,8 @@ impl Recipe {
         Self::LoopOut,
         Self::EchoThrow,
         Self::QuickCut,
+        Self::StemHandoff,
+        Self::RollCut,
     ];
 
     pub fn name(self) -> &'static str {
@@ -47,6 +53,8 @@ impl Recipe {
             Self::LoopOut => "loop out",
             Self::EchoThrow => "echo throw",
             Self::QuickCut => "quick cut",
+            Self::StemHandoff => "stem handoff",
+            Self::RollCut => "roll into a cut",
         }
     }
 
@@ -60,6 +68,8 @@ impl Recipe {
             Self::LoopOut => (Kind::LoopBridge, None),
             Self::EchoThrow => (Kind::EchoOut, None),
             Self::QuickCut => (Kind::DropCut, None),
+            Self::StemHandoff => (Kind::DropCut, Some(true)),
+            Self::RollCut => (Kind::RollBuild, None),
         }
     }
 
@@ -73,7 +83,9 @@ impl Recipe {
             Kind::FilterExit => Self::Filter,
             Kind::LoopBridge => Self::LoopOut,
             Kind::EchoOut => Self::EchoThrow,
+            Kind::DropCut if p.ride.is_some() => Self::StemHandoff,
             Kind::DropCut => Self::QuickCut,
+            Kind::RollBuild => Self::RollCut,
             _ => return None,
         })
     }
@@ -81,7 +93,8 @@ impl Recipe {
     /// Whether a plan plays this recipe within its bars.
     pub fn fits(self, p: &Plan, (lo, hi): (f64, f64)) -> bool {
         let (kind, stems) = self.kind();
-        p.kind == kind && stems.is_none_or(|s| s == p.stems) && p.bars >= lo - 1e-6 && p.bars <= hi + 1e-6
+        let ride = (self == Self::StemHandoff) == p.ride.is_some();
+        p.kind == kind && ride && stems.is_none_or(|s| s == p.stems) && p.bars >= lo - 1e-6 && p.bars <= hi + 1e-6
     }
 }
 
@@ -128,6 +141,8 @@ pub fn bars(r: Recipe, blend: (f64, f64), least: f64) -> (f64, f64) {
         Recipe::Filter | Recipe::LoopOut => (least, blend.1.min(8.0).max(least)),
         Recipe::EchoThrow => (super::ECHO_LEAST, super::ECHO_LEAST),
         Recipe::QuickCut => (1.0, 2.0),
+        Recipe::StemHandoff => (2.0, 2.0),
+        Recipe::RollCut => (2.0, 4.0),
     }
 }
 
@@ -148,6 +163,7 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
     };
     let (sung_a, sung_b) = (a.vocals((p.out_at - 4.0 * a.bar).max(0.0), 4.0).0 > 0.5, b.vocals(p.in_at, 4.0).0 > 0.5);
     let blend = c[2] * (1.0 - loop_share);
+    let apart = c[0] + c[1] + c[2] + c[3] + 0.5 * c[4];
     Recipe::ALL
         .into_iter()
         .map(|r| {
@@ -161,12 +177,16 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
                 // Songs off one beat go by a cut on the 1 into B's drop, the echo's own odds halved: the
                 // fade, filter and blend shares all went to the echo, and every apart pair was thrown.
                 Recipe::EchoThrow => c[4] * if together { 1.0 } else { 0.5 },
-                Recipe::QuickCut => c[0] + if together { 0.0 } else { c[1] + c[2] + c[3] + 0.5 * c[4] },
+                // Apart, a quarter of the cuts roll into it and, with stems, a quarter ride a stem over it.
+                Recipe::QuickCut if together => c[0],
+                Recipe::QuickCut => apart * if stems { 0.5 } else { 0.75 },
+                Recipe::StemHandoff | Recipe::RollCut => apart * 0.25,
             };
             let (kind, need) = r.kind();
             let can = match r {
                 Recipe::EchoThrow => true,
                 Recipe::QuickCut => heard,
+                Recipe::StemHandoff | Recipe::RollCut => heard && !together,
                 _ => together && heard,
             } && need.is_none_or(|s| !s || stems);
             let own = match habit {

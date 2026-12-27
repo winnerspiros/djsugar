@@ -632,6 +632,8 @@ pub struct Plan {
     pub double_vocal: bool,
     /// Stems are used rather than EQ to take voices and drums apart.
     pub stems: bool,
+    /// A's stem heard alone over B's last bar before a cut, by its place (0 drums, 3 vocals).
+    pub ride: Option<u8>,
     pub curve: Curve,
     /// A one-shot move, at a bar of the window.
     pub trigger: Option<(f64, Act)>,
@@ -752,6 +754,7 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
         looped: None,
         double_vocal: false,
         stems: a.stems && b.stems,
+        ride: None,
         curve: Curve::PRIOR,
         trigger: None,
         pad: None,
@@ -1126,9 +1129,22 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[1][0] = ramp(bar, n - 1.0, n);
         }
         Kind::DropCut => {
-            m.filter = (ramp(bar, 0.0, n - 0.25) * 0.6 * fx).min(1.0);
+            // A stem riding over B's last bar: B is in a bar early, A down to that stem as it fades.
+            let ride = p.ride.filter(|_| p.stems && n >= 2.0).map(|k| usize::from(k.min(3)));
+            let end = if ride.is_some() { n - 1.0 } else { n };
+            m.filter = (ramp(bar, 0.0, end - 0.25) * 0.6 * fx).min(1.0);
             m.echo = (ramp(bar, n - 0.5, n - 0.25) * 0.5 * ex).min(1.0);
-            m.fade = if bar >= n { 1.0 } else { 0.0 };
+            m.fade = if bar >= n {
+                1.0
+            } else if bar >= end {
+                0.5
+            } else {
+                0.0
+            };
+            if let Some(k) = ride.filter(|_| bar >= end) {
+                m.stems[0] = [0.0; 4];
+                m.stems[0][k] = 1.0 - ramp(bar, end, n);
+            }
         }
         Kind::PowerCut => {
             // The silence before B lands is at most a beat: a bar of it (2.5 s at 96 BPM) was heard as dead air.
