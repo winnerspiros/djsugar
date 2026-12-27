@@ -859,9 +859,7 @@ fn form_lines(s: Option<&super::structure::Structure>) -> Vec<f64> {
 fn on_form(b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
     let [sa, sb] = ctx.known.structure;
     let near = |l: &[f64], t: f64| l.iter().any(|&x| (x - t).abs() < 0.05);
-    !p.kind.cut()
-        && near(&form_lines(sa), p.out_at)
-        && (p.in_at <= b.first + 0.05 || near(&form_lines(sb), p.in_at) || step_line(b, p.in_at, 4.0))
+    !p.kind.cut() && near(&form_lines(sa), p.out_at) && entry_ok(b, p.in_at, sb)
 }
 
 /// Whether new analysis broke a plan: it no longer holds where it held, or the pair's beat or form read
@@ -1004,7 +1002,38 @@ fn lands(a: &Aura, b: &Aura, p: &Plan) -> bool {
         let every = if a.phrases.is_empty() || past { 8.0 } else { PHRASE_BARS };
         (on_line(a, p.out_at) || step_line(a, p.out_at, every), p.in_at)
     };
-    a_ok && (b_at <= b.first + 0.05 || step_line(b, b_at, 4.0))
+    a_ok && entry_ok(b, b_at, None)
+}
+
+/// Where B may first be heard: its start, its intro's end, or the line after its first chorus where real DJs'
+/// entries say so; never a line inside a phrase (Bonnie into MIAMI entered B at 0:45, mid-song).
+fn entry_ok(b: &Aura, at: f64, sb: Option<&super::structure::Structure>) -> bool {
+    use super::structure::Label as L;
+    let on = |x: f64| (x - at).abs() < 0.05;
+    if at <= b.first + 0.05 {
+        return true;
+    }
+    let ph = &b.phrases;
+    let intro = ph.iter().find(|x| x.kind != PhraseKind::Intro).map(|x| x.start);
+    let hook =
+        ph.iter().find(|x| matches!(x.kind, PhraseKind::Chorus | PhraseKind::Drop)).map(|x| b.phrase_end(x.start));
+    let mut after = hook.map(|t| (t, phrase_label(b, t)));
+    if let Some(s) = sb {
+        let secs = &s.sections;
+        if secs.first().is_some_and(|x| on(s.seconds(x.from)))
+            || secs.iter().find(|x| x.label != L::Intro).is_some_and(|x| on(s.seconds(x.from)))
+        {
+            return true;
+        }
+        if let Some(i) = secs.iter().position(|x| matches!(x.label, L::Chorus | L::Drop)) {
+            after = secs.get(i + 1).map(|x| (s.seconds(x.from), Some(x.label)));
+        }
+    }
+    if ph.first().is_some_and(|x| on(x.start)) || intro.is_some_and(on) {
+        return true;
+    }
+    let frac = if b.length > 0.0 { at / b.length } else { 0.0 };
+    after.is_some_and(|(t, l)| on(t) && super::transition_prior::prior().place(false, l, frac) > 0.0)
 }
 
 /// Whether `t` is a whole number of `every` bars on from the start of the phrase it falls in.
@@ -2879,6 +2908,36 @@ mod tests {
             let wait = (p.out_at - at) / bar;
             assert!((0.0..=HAND_WAIT + 1.0).contains(&wait) && p.bars <= HAND_MOST, "{p:?}");
             assert_eq!(p.kind == Kind::LongBlend, blend, "{p:?}");
+        }
+    }
+
+    /// Bonnie (170) into MIAMI (171.6) entered B at 0:45, a 16-bar line inside a 32-bar verse: B comes in only
+    /// at its start or its intro's end.
+    #[test]
+    fn b_never_enters_inside_a_phrase() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, length: f64| {
+            let bar = 240.0 / bpm;
+            let kinds =
+                [(0, PhraseKind::Intro), (16, PhraseKind::Verse), (48, PhraseKind::Chorus), (64, PhraseKind::Verse)];
+            let phrases = kinds.iter().map(|&(k, kind)| Phrase { start: k as f64 * bar, kind, energy: 0 }).collect();
+            let n = (length / bar) as usize;
+            let bars = (0..n).map(|_| super::super::Bar { energy: 0.6, bass: 0.5, bright: 0.5, vocal: 0.0 });
+            Aura { bpm, grid: true, confidence: 0.9, bar, phrases, bars: bars.collect(), ..bare(length) }
+        };
+        let (a, b) = (song(170.0, 158.0), song(171.6, 133.0));
+        assert!(!entry_ok(&b, 32.0 * b.bar, None), "0:45 is inside the verse");
+        assert!(entry_ok(&b, 16.0 * b.bar, None) && entry_ok(&b, 0.0, None));
+        let known = Known {
+            played: super::super::timing::Played { entered: 0.0, now: 60.0, setting: 0, hook: 0.0 },
+            ..Known::default()
+        };
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        for s in 1..6 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            let heard = if p.kind.cut() { p.in_at + p.bars * b.bar } else { p.in_at };
+            assert!(entry_ok(&b, heard, None), "B heard from {heard:.2} s: {p:?}");
         }
     }
 }
