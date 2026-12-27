@@ -225,6 +225,13 @@ impl Graph {
         }
     }
 
+    pub fn expression(&mut self, track: u16, key: u8, bend: f32, pressure: f32, slide: f32) {
+        let Some(t) = self.tracks.iter_mut().find(|t| t.strip.id == track) else { return };
+        if let Some(s) = &mut t.source {
+            s.expression(key, bend, pressure, slide);
+        }
+    }
+
     pub fn all_off(&mut self) {
         for s in self.tracks.iter_mut().filter_map(|t| t.source.as_mut()) {
             s.all_off();

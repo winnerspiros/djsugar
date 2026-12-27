@@ -19,6 +19,8 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn note_off(&mut self, key: u8);
     /// Every sounding note let go at once (stop, loop wrap, seek).
     fn all_off(&mut self);
+    /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
+    fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
     fn set(&mut self, index: usize, value: f32);
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
 }
@@ -155,6 +157,26 @@ mod tests {
         let (l, _) = play(&mut s, 69, 48_000);
         assert!((pitch(&l[9600..], rate) - 440.0).abs() < 8.0, "it reaches the new note");
         assert_eq!(s.voices.iter().filter(|v| !v.amp.is_idle()).count(), 1, "one voice slid, none started");
+    }
+
+    #[test]
+    fn an_mpe_bend_moves_only_its_own_note() {
+        let rate = 48_000.0;
+        let mut s = Synth::new(rate);
+        s.set(0, 0.0);
+        s.set(1, 3.0);
+        s.set(7, 20_000.0);
+        s.note_on(57, 1.0);
+        s.expression(57, 12.0, 1.0, 0.0);
+        s.expression(60, -12.0, 0.0, 0.0);
+        let (mut l, mut r) = (vec![0.0; 48_000], vec![0.0; 48_000]);
+        for (a, b) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+            s.render(a, b);
+        }
+        let hz = pitch(&l[4800..], rate);
+        assert!((hz - 440.0).abs() < 6.0, "an octave up from 220 Hz: {hz} Hz");
+        assert!(s.voices.iter().any(|v| v.key == 57 && v.pressure == 1.0));
+        assert!(!s.voices.iter().any(|v| v.bend < 0.0), "a key not sounding is left alone");
     }
 
     #[test]

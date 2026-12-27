@@ -27,6 +27,14 @@ pub enum Command {
         key: u8,
         velocity: f32,
     },
+    /// How a sounding note is played now (MPE): `bend` in semitones, `pressure` and `slide` 0 to 1.
+    Expression {
+        track: u16,
+        key: u8,
+        bend: f32,
+        pressure: f32,
+        slide: f32,
+    },
     /// Every note let go.
     Panic,
     Graph(Box<Graph>),
@@ -106,6 +114,11 @@ impl Notes {
     /// A note on `track` (velocity 0 lets it go); false when the queue is full.
     pub fn note(&self, track: u16, key: u8, velocity: f32) -> bool {
         self.commands.try_send(Command::Note { track, key, velocity }).is_ok()
+    }
+
+    /// A sounding note bent, pressed or slid; false when the queue is full.
+    pub fn expression(&self, track: u16, key: u8, bend: f32, pressure: f32, slide: f32) -> bool {
+        self.commands.try_send(Command::Expression { track, key, bend, pressure, slide }).is_ok()
     }
 
     pub fn telemetry(&self) -> &Arc<Telemetry> {
@@ -198,6 +211,9 @@ impl Engine {
             Command::Looping(on) => self.looping = on,
             Command::Param(id, v) => self.graph.set_param(id, v),
             Command::Note { track, key, velocity } => self.graph.note(track, key, velocity),
+            Command::Expression { track, key, bend, pressure, slide } => {
+                self.graph.expression(track, key, bend, pressure, slide)
+            }
             Command::Panic => self.graph.all_off(),
             Command::Graph(mut g) => {
                 g.seek(self.pos);

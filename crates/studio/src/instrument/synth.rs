@@ -91,10 +91,14 @@ impl Tables {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Voice {
-    key: u8,
+    pub(super) key: u8,
     /// The key sounding, sliding towards `key` with glide on.
     pitch: f32,
     velocity: f32,
+    /// Per-note expression: bend in semitones, pressure and slide 0 to 1.
+    pub(super) bend: f32,
+    pub(super) pressure: f32,
+    slide: f32,
     started: u64,
     phase: [f32; 2],
     mod_phase: f32,
@@ -189,7 +193,18 @@ impl Instrument for Synth {
         }
         let i = pick_voice(self.voices.iter().map(|v| (v.amp.is_idle(), v.started)));
         let v = &mut self.voices[i];
-        *v = Voice { key, pitch: f32::from(key), velocity, started: self.count, mod_env: 1.0, filter: v.filter, ..*v };
+        *v = Voice {
+            key,
+            pitch: f32::from(key),
+            velocity,
+            bend: 0.0,
+            pressure: 0.0,
+            slide: 0.0,
+            started: self.count,
+            mod_env: 1.0,
+            filter: v.filter,
+            ..*v
+        };
         v.amp.gate(true);
         v.filt_env.gate(true);
     }
@@ -208,6 +223,12 @@ impl Instrument for Synth {
         }
     }
 
+    fn expression(&mut self, key: u8, bend: f32, pressure: f32, slide: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && !v.amp.is_released()) {
+            (v.bend, v.pressure, v.slide) = (bend, pressure.clamp(0.0, 1.0), slide.clamp(0.0, 1.0));
+        }
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = SYNTH_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);
@@ -223,22 +244,23 @@ impl Instrument for Synth {
         let glide = coef(self.p[GLIDE].max(1.0), self.rate / 16.0);
         let mut voices = self.voices;
         for v in voices.iter_mut().filter(|v| !v.amp.is_idle()) {
-            let mut hz = key_to_hz(v.pitch);
+            let mut hz = key_to_hz(v.pitch + v.bend);
+            let level = v.velocity + v.pressure * (1.0 - v.velocity);
             for (n, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
                 let fe = v.filt_env.tick();
                 if n % 16 == 0 {
-                    v.filter.set((cut * (fe * depth).exp2()).min(20_000.0), res, self.rate);
+                    v.filter.set((cut * (fe * depth + v.slide * 3.0).exp2()).min(20_000.0), res, self.rate);
                     let to = f32::from(v.key);
                     if v.pitch != to {
                         v.pitch = to + (v.pitch - to) * glide;
                         if (v.pitch - to).abs() < 1e-3 {
                             v.pitch = to;
                         }
-                        hz = key_to_hz(v.pitch);
+                        hz = key_to_hz(v.pitch + v.bend);
                     }
                 }
                 let x = self.oscillator(v, hz);
-                let y = v.filter.run(0, x).low * v.amp.tick() * v.velocity * gain;
+                let y = v.filter.run(0, x).low * v.amp.tick() * level * gain;
                 *l += y;
                 *r += y;
             }

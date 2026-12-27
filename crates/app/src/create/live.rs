@@ -1,10 +1,11 @@
 //! Create heard live: the project built for the studio engine, which plays in the main mix beside the decks.
 //! An edit rebuilds the graph on this thread and swaps it in at the same place, so the beat plays on.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 
+use djsugar_controllers::mpe::{Expression, Mpe};
 use djsugar_studio as studio;
 use studio::Command;
 
@@ -102,13 +103,19 @@ impl Live {
         self.aim.store(t, Ordering::Relaxed);
     }
 
-    /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`].
+    /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`]; an MPE
+    /// instrument's bend, pressure and slide move each note on its own.
     pub fn sink(&self) -> djsugar_controllers::NoteSink {
         let (notes, aim, hear, moved) =
             (self.studio.notes(), self.aim.clone(), self.hear.clone(), self.move_to.clone());
+        let mpe = Mutex::new(Mpe::default());
         Arc::new(move |[status, key, vel]: [u8; 3]| {
             let _ = moved.try_send([status, key, vel]);
             let Ok(track) = u16::try_from(aim.load(Ordering::Relaxed)) else { return };
+            let said = mpe.lock().ok().and_then(|mut m| m.message(&[status, key, vel]));
+            if let Some(Expression::Move { note, pitch, pressure, slide, .. }) = said {
+                notes.expression(track, note, pitch - f32::from(note), pressure, slide);
+            }
             let on = match status & 0xF0 {
                 0x90 => vel > 0,
                 0x80 => false,
