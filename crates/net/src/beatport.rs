@@ -131,6 +131,7 @@ fn track(item: &Value) -> Option<Hit> {
         artist: artists.join(", "),
         seconds: (t["length_ms"].as_u64().unwrap_or(0) / 1000) as u32,
         art: t["release"]["image"]["uri"].as_str().unwrap_or_default().to_owned(),
+        isrc: crate::code(t["isrc"].as_str()),
     })
 }
 
@@ -141,6 +142,7 @@ fn playlist(p: &Value) -> Option<Hit> {
         artist: format!("{} tracks", p["track_count"].as_u64().unwrap_or(0)),
         seconds: 0,
         art: String::new(),
+        isrc: None,
     })
 }
 

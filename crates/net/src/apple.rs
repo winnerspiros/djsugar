@@ -233,6 +233,7 @@ fn song(t: &Value) -> Option<Hit> {
         artist: a["artistName"].as_str().unwrap_or_default().to_owned(),
         seconds: (a["durationInMillis"].as_u64().unwrap_or(0) / 1000) as u32,
         art: art(a),
+        isrc: crate::code(a["isrc"].as_str().or(a["playParams"]["isrc"].as_str())),
     })
 }
 
@@ -244,6 +245,7 @@ fn playlist(p: &Value) -> Option<Hit> {
         artist: "Playlist".to_owned(),
         seconds: 0,
         art: art(a),
+        isrc: None,
     })
 }
 

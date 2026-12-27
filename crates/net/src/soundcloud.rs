@@ -336,7 +336,7 @@ fn hit(t: &Value) -> Option<Hit> {
         .or_else(|| t["user"]["avatar_url"].as_str())
         .map(|u| u.replace("-large.", "-t500x500."))
         .unwrap_or_default();
-    Some(Hit { id: id.to_string(), title, artist, seconds: (ms / 1000) as u32, art })
+    Some(Hit { id: id.to_string(), title, artist, seconds: (ms / 1000) as u32, art, isrc: None })
 }
 
 pub(crate) fn encode(s: &str) -> String {

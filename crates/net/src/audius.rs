@@ -138,6 +138,7 @@ fn hit(t: &Value) -> Option<Hit> {
             .find_map(|k| t["artwork"][k].as_str())
             .unwrap_or_default()
             .to_string(),
+        isrc: None,
     })
 }
 

@@ -349,6 +349,7 @@ fn tracks(reply: &Value) -> Vec<Hit> {
             artist: d["artists"]["items"][0]["profile"]["name"].as_str().unwrap_or_default().to_owned(),
             seconds: (d["duration"]["totalMilliseconds"].as_u64().unwrap_or(0) / 1000) as u32,
             art: d["albumOfTrack"]["coverArt"]["sources"][0]["url"].as_str().unwrap_or_default().to_owned(),
+            isrc: None,
         })
         .filter(|h| !h.id.is_empty())
         .collect()

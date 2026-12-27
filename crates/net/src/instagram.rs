@@ -704,6 +704,7 @@ fn tracks(v: &Value, out: &mut Vec<(Hit, String)>) {
                     artist: v["display_artist"].as_str().unwrap_or_default().to_owned(),
                     seconds: (v["duration_in_ms"].as_u64().unwrap_or(0) / 1000) as u32,
                     art: art.unwrap_or_default().to_owned(),
+                    isrc: None,
                 };
                 out.push((hit, sound.unwrap_or_default().to_owned()));
                 return;

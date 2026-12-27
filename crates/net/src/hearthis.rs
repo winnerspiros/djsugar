@@ -85,6 +85,7 @@ fn hit(t: &Value) -> Option<Hit> {
         // Lengths come written out.
         seconds: t["duration"].as_str().and_then(|d| d.parse().ok()).or(t["duration"].as_u64()).unwrap_or(0) as u32,
         art: t["artwork_url"].as_str().unwrap_or_default().to_string(),
+        isrc: None,
     })
 }
 

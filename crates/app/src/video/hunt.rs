@@ -509,7 +509,7 @@ mod tests {
     use super::*;
 
     fn hit(id: &str, title: &str, artist: &str, seconds: u32) -> Hit {
-        Hit { id: id.into(), title: title.into(), artist: artist.into(), seconds, art: String::new() }
+        Hit { id: id.into(), title: title.into(), artist: artist.into(), seconds, art: String::new(), isrc: None }
     }
 
     /// A made-up net with answers per search words, slow by the ms given per ask; still ids do not move.

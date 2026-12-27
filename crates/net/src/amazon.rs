@@ -222,6 +222,7 @@ fn tracks(v: &Value, out: &mut Vec<Hit>) {
                         artist: text(&v["secondaryText"]).or(text(&v["secondaryText1"])).unwrap_or_default().to_owned(),
                         seconds: 0,
                         art: v["image"].as_str().unwrap_or_default().to_owned(),
+                        isrc: None,
                     });
                 }
                 return;

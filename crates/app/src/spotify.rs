@@ -34,6 +34,7 @@ fn hit(v: &Value) -> Hit {
             artist: format!("{} tracks", v["count"].as_i64().unwrap_or(0)),
             seconds: 0,
             art: text(&v["artwork"]),
+            isrc: v["isrc"].as_str().filter(|c| !c.is_empty()).map(str::to_ascii_uppercase),
         },
         None => Hit {
             id: text(&v["id"]),
@@ -41,6 +42,7 @@ fn hit(v: &Value) -> Hit {
             artist: text(&v["artist"]),
             seconds: v["durationSec"].as_u64().unwrap_or(0) as u32,
             art: text(&v["artwork"]),
+            isrc: None,
         },
     }
 }
@@ -689,6 +691,7 @@ mod tests {
             artist: String::new(),
             seconds,
             art: String::new(),
+            isrc: None,
         };
         let found = [
             hit("other", "Stan, Ivan Greko - Isws (Official Music Video)", 251),

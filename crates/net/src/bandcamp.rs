@@ -72,6 +72,7 @@ fn hit(t: &Value) -> Option<Hit> {
         artist: t["band_name"].as_str().unwrap_or("").to_string(),
         seconds: 0,
         art: t["img"].as_str().unwrap_or_default().to_string(),
+        isrc: None,
     })
 }
 

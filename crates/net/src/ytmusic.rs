@@ -490,6 +490,7 @@ pub fn radio(video: &str) -> Result<Vec<Hit>> {
                     artist: byline(&v["longBylineText"]),
                     seconds: clock(&text(&v["lengthText"])),
                     art: picture(&v["thumbnail"]),
+                    isrc: None,
                 });
             }
         }
@@ -519,6 +520,7 @@ fn panel_hit(v: &Value) -> Hit {
         artist: byline(&v["longBylineText"]),
         seconds: clock(&text(&v["lengthText"])),
         art: picture(&v["thumbnail"]),
+        isrc: None,
     }
 }
 
@@ -572,7 +574,14 @@ fn shelf(page: &Value) -> (Option<String>, Vec<Hit>) {
             let id = v["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str().unwrap_or_default();
             if !id.is_empty() {
                 let artist = artists(&text(&v["subtitle"]));
-                shown.push(Hit { id: id.to_owned(), title: text(&v["title"]), artist, seconds: 0, art: picture(v) });
+                shown.push(Hit {
+                    id: id.to_owned(),
+                    title: text(&v["title"]),
+                    artist,
+                    seconds: 0,
+                    art: picture(v),
+                    isrc: None,
+                });
             }
         }
         true
@@ -765,7 +774,7 @@ fn tracks(page: &Value) -> Vec<Hit> {
             n => n,
         };
         let artist = artists(&line);
-        out.push(Hit { id, title: column(item, 0), artist, seconds, art: picture(&item["thumbnail"]) });
+        out.push(Hit { id, title: column(item, 0), artist, seconds, art: picture(&item["thumbnail"]), isrc: None });
         true
     });
     out
@@ -784,7 +793,7 @@ fn playlists(page: &Value, out: &mut Vec<Hit>) {
                 } else {
                     (column(item, 0), column(item, 1), picture(&item["thumbnail"]))
                 };
-                out.push(Hit { id: format!("{LIST}{id}"), title, artist, seconds: 0, art });
+                out.push(Hit { id: format!("{LIST}{id}"), title, artist, seconds: 0, art, isrc: None });
             }
             return true;
         }

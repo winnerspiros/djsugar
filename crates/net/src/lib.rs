@@ -106,6 +106,13 @@ pub struct Hit {
     pub seconds: u32,
     /// The artwork's address, when the service has one.
     pub art: String,
+    /// The recording's code (ISRC), when the service gives one: the same song told across services.
+    pub isrc: Option<String>,
+}
+
+/// A recording code as a reply gave it: none when missing or empty.
+pub(crate) fn code(v: Option<&str>) -> Option<String> {
+    v.map(str::trim).filter(|c| !c.is_empty()).map(str::to_ascii_uppercase)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

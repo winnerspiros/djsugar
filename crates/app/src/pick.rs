@@ -496,7 +496,7 @@ mod tests {
     }
 
     fn hit(id: &str, title: &str, artist: &str, seconds: u32) -> Hit {
-        Hit { id: id.into(), title: title.into(), artist: artist.into(), seconds, art: String::new() }
+        Hit { id: id.into(), title: title.into(), artist: artist.into(), seconds, art: String::new(), isrc: None }
     }
 
     fn best(songs: &[Hit], videos: &[Hit], track: &Hit) -> Option<String> {

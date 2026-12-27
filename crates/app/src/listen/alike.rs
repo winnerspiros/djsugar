@@ -292,6 +292,7 @@ mod tests {
             artist: artist.into(),
             seconds: 200,
             art: String::new(),
+            isrc: None,
         }
     }
 

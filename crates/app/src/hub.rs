@@ -701,10 +701,14 @@ impl Clients {
         {
             let (tx, tidal, hit, named, sv) = (tx.clone(), self.tidal.clone(), hit.clone(), named.clone(), sv);
             std::thread::spawn(move || {
-                // Apple Music names the recording itself: its code is had in one ask, not by a match on Deezer.
+                // A row that names its recording needs no ask; Apple Music names it in one, not by a match on Deezer.
                 let deezer = (sv == Service::Deezer).then_some(hit.id.as_str());
-                let apple = (sv == Service::AppleMusic).then(|| sugar_net::apple::isrc(&hit.id)).flatten();
-                let isrc = apple.or_else(|| sugar_net::catalog::isrc(deezer, &named.artist, &named.title, hit.seconds));
+                let apple = || (sv == Service::AppleMusic).then(|| sugar_net::apple::isrc(&hit.id)).flatten();
+                let isrc = hit
+                    .isrc
+                    .clone()
+                    .or_else(apple)
+                    .or_else(|| sugar_net::catalog::isrc(deezer, &named.artist, &named.title, hit.seconds));
                 let Some(code) = isrc else {
                     let _ = tx.send(Err("no ISRC".to_owned()));
                     return;
@@ -2974,8 +2978,7 @@ impl Hub {
                 Reply::Part(sv, hits, _) => {
                     self.waiting = self.waiting.saturating_sub(1);
                     self.searching = self.waiting > 0;
-                    let isrc = |sv, id: &str| if sv == Service::Tidal { sugar_net::tidal::isrc_of(id) } else { None };
-                    self.merged.add(sv, hits, isrc);
+                    self.merged.add(sv, hits);
                     self.hits = self.merged.hits();
                     let none = self.hits.is_empty() && !self.searching;
                     self.status = if none { "Nothing found".into() } else { String::new() };

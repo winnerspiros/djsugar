@@ -231,6 +231,7 @@ fn hit(t: &Value) -> Option<Hit> {
         artist: t["user"]["name"].as_str().unwrap_or_default().to_owned(),
         seconds: t["audio_length"].as_u64().unwrap_or(0) as u32,
         art: t["pictures"]["large"].as_str().unwrap_or_default().to_owned(),
+        isrc: None,
     })
 }
 
@@ -283,6 +284,7 @@ fn opener(t: &Value) -> Option<Hit> {
         artist: artist.to_owned(),
         seconds: 0,
         art: t["pictures"]["large"].as_str().unwrap_or_default().to_owned(),
+        isrc: None,
     })
 }
 

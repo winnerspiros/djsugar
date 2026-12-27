@@ -345,6 +345,7 @@ fn tidal(artist: &str, title: &str, seconds: f64) -> Option<String> {
         artist: artist.to_owned(),
         seconds: seconds as u32,
         art: String::new(),
+        isrc: None,
     };
     let asked = account.search(&format!("{artist} {title}"), None).and_then(|(hits, _)| {
         let Some(t) = crate::spotify::closest(&hits, &want) else { return Ok(None) };

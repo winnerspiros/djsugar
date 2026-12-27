@@ -224,6 +224,7 @@ fn song(t: &Value) -> Option<(Hit, String)> {
         artist,
         seconds: text(&t["duration"]).and_then(|d| d.parse().ok()).unwrap_or(0),
         art: t["image"].as_str().or(t["image_base"].as_str()).unwrap_or_default().to_owned(),
+        isrc: None,
     };
     Some((hit, t["genre"].as_str().unwrap_or_default().to_owned()))
 }

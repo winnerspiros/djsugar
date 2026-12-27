@@ -47,20 +47,23 @@ pub struct Merged {
 }
 
 impl Merged {
-    /// Adds one service's answer; on a tie in sound the source that answered first stays.
-    pub fn add(&mut self, sv: Service, hits: Vec<Hit>, isrc: impl Fn(Service, &str) -> Option<String>) {
+    /// Adds one service's answer; on a tie in sound the source that answered first stays. A row keeps the
+    /// recording code any of its services gave, so a later answer is told by it.
+    pub fn add(&mut self, sv: Service, hits: Vec<Hit>) {
         for h in hits {
-            let code = isrc(sv, &h.id);
-            let found = self.rows.iter().position(|r| same(&r.hit, isrc(r.from, &r.hit.id), &h, code.clone()));
-            match found {
+            // The very recording goes before one alike by name.
+            let coded = |r: &Row| r.hit.isrc.is_some() && r.hit.isrc == h.isrc;
+            match self.rows.iter().position(coded).or_else(|| self.rows.iter().position(|r| same(&r.hit, &h))) {
                 Some(i) => {
                     let r = &mut self.rows[i];
                     if !r.on.contains(&sv) {
                         r.on.push(sv);
                     }
+                    let code = r.hit.isrc.clone().or_else(|| h.isrc.clone());
                     if rank(sv) < rank(r.from) {
                         (r.hit, r.from) = (h, sv);
                     }
+                    r.hit.isrc = code;
                 }
                 None => self.rows.push(Row { hit: h, from: sv, on: vec![sv] }),
             }
@@ -73,9 +76,9 @@ impl Merged {
 }
 
 /// The same recording: by ISRC where both have one, else by name and a length within 3 s.
-fn same(a: &Hit, ai: Option<String>, b: &Hit, bi: Option<String>) -> bool {
-    if let (Some(x), Some(y)) = (ai, bi) {
-        return x.eq_ignore_ascii_case(&y);
+fn same(a: &Hit, b: &Hit) -> bool {
+    if let (Some(x), Some(y)) = (&a.isrc, &b.isrc) {
+        return x.eq_ignore_ascii_case(y);
     }
     let near = a.seconds == 0 || b.seconds == 0 || a.seconds.abs_diff(b.seconds) <= 3;
     near && plain(&title(a)) == plain(&title(b)) && plain(first_artist(&a.artist)) == plain(first_artist(&b.artist))
@@ -135,19 +138,16 @@ mod tests {
     use super::*;
 
     fn hit(id: &str, artist: &str, title: &str, seconds: u32) -> Hit {
-        Hit { id: id.into(), artist: artist.into(), title: title.into(), seconds, art: String::new() }
+        Hit { id: id.into(), artist: artist.into(), title: title.into(), seconds, art: String::new(), isrc: None }
     }
 
     #[test]
     fn the_same_song_on_two_services_is_one_row_from_the_lossless_one() {
         let mut m = Merged::default();
-        m.add(Service::YouTube, vec![hit("y1", "Daft Punk - Topic", "One More Time (Official Video)", 321)], |_, _| {
-            None
-        });
+        m.add(Service::YouTube, vec![hit("y1", "Daft Punk - Topic", "One More Time (Official Video)", 321)]);
         m.add(
             Service::Tidal,
             vec![hit("t1", "Daft Punk", "One More Time", 320), hit("t2", "Daft Punk", "Aerodynamic", 212)],
-            |_, _| None,
         );
         assert_eq!(m.rows.len(), 2);
         assert_eq!((m.rows[0].hit.id.as_str(), m.rows[0].from), ("t1", Service::Tidal));
@@ -157,25 +157,52 @@ mod tests {
     #[test]
     fn lengths_apart_by_more_than_3_s_are_other_songs() {
         let mut m = Merged::default();
-        m.add(Service::YouTube, vec![hit("y1", "A", "Song", 200)], |_, _| None);
-        m.add(Service::SoundCloud, vec![hit("s1", "A", "Song", 260)], |_, _| None);
+        m.add(Service::YouTube, vec![hit("y1", "A", "Song", 200)]);
+        m.add(Service::SoundCloud, vec![hit("s1", "A", "Song", 260)]);
         assert_eq!(m.rows.len(), 2);
+    }
+
+    fn coded(id: &str, artist: &str, title: &str, isrc: &str) -> Hit {
+        Hit { isrc: Some(isrc.into()), ..hit(id, artist, title, 200) }
     }
 
     #[test]
     fn an_isrc_decides_over_the_names() {
-        let code = |_: Service, id: &str| Some(if id == "d2" { "XX2" } else { "XX1" }.to_owned());
         let mut m = Merged::default();
-        m.add(Service::Deezer, vec![hit("d1", "A", "Song", 200), hit("d2", "A", "Song", 200)], code);
-        m.add(Service::Tidal, vec![hit("t1", "Other", "Name", 0)], code);
+        m.add(Service::Deezer, vec![coded("d1", "A", "Song", "XX1"), coded("d2", "A", "Song", "XX2")]);
+        m.add(Service::Tidal, vec![coded("t1", "Other", "Name", "xx1")]);
         assert_eq!(m.rows.len(), 2);
         assert_eq!(m.rows[0].from, Service::Tidal);
     }
 
     #[test]
+    fn one_recording_on_every_service_is_one_row_by_its_isrc() {
+        let mut m = Merged::default();
+        m.add(Service::YouTube, vec![hit("y1", "A - Topic", "Song (Official Audio)", 200)]);
+        m.add(Service::Spotify, vec![coded("s1", "A", "Song - Radio Edit", "XX1")]);
+        m.add(Service::Deezer, vec![coded("d1", "A", "Song", "XX1")]);
+        m.add(Service::AppleMusic, vec![coded("a1", "A feat. B", "Song (Radio Edit)", "XX1")]);
+        assert_eq!(m.rows.len(), 2, "{:?}", m.rows);
+        assert_eq!(m.rows[1].on, [Service::Spotify, Service::Deezer, Service::AppleMusic]);
+        assert_eq!(m.rows[1].from, Service::Deezer);
+        assert_eq!(m.rows[0].on, [Service::YouTube]);
+    }
+
+    #[test]
+    fn a_row_alike_by_name_takes_the_code_and_is_told_by_it() {
+        let mut m = Merged::default();
+        m.add(Service::YouTube, vec![hit("y1", "A - Topic", "Song (Official Audio)", 200)]);
+        m.add(Service::Deezer, vec![coded("d1", "A", "Song", "XX1")]);
+        m.add(Service::Tidal, vec![coded("t1", "A", "Song (2011 Remaster)", "XX1")]);
+        assert_eq!(m.rows.len(), 1);
+        assert_eq!(m.rows[0].on, [Service::YouTube, Service::Deezer, Service::Tidal]);
+        assert_eq!((m.rows[0].from, m.rows[0].hit.isrc.as_deref()), (Service::Tidal, Some("XX1")));
+    }
+
+    #[test]
     fn an_equal_source_that_answered_first_stays() {
         let mut m = Merged::default();
-        m.add(Service::YouTube, vec![hit("a", "A", "Song", 200), hit("b", "A", "Song", 201)], |_, _| None);
+        m.add(Service::YouTube, vec![hit("a", "A", "Song", 200), hit("b", "A", "Song", 201)]);
         assert_eq!((m.rows.len(), m.rows[0].hit.id.as_str()), (1, "a"));
     }
 

@@ -399,6 +399,7 @@ fn tidal(ask: &Ask, kept: &str, f: &mut Found) {
         artist: ask.artist.clone(),
         seconds: ask.seconds as u32,
         art: String::new(),
+        isrc: None,
     };
     let Ok((hits, _)) = account.search(&format!("{} {}", ask.artist, ask.title), None) else { return };
     let Some(about) = crate::spotify::closest(&hits, &want).and_then(|h| account.about(&h.id).ok()) else { return };

@@ -63,6 +63,7 @@ fn track_json(track: &Track) -> Option<Value> {
         "durationSec": (track.duration + 500) / 1000,
         "artwork": image_url(&track.album.covers),
         "explicit": track.is_explicit,
+        "isrc": track.external_ids.iter().find(|x| x.external_type == "isrc").map(|x| x.id.as_str()),
     }))
 }
 

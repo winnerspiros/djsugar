@@ -224,6 +224,7 @@ fn track(t: &Value) -> Option<Hit> {
         artist: t["artist"].as_str().unwrap_or_default().to_owned(),
         seconds: t["duration"].as_u64().unwrap_or(0) as u32,
         art: art.unwrap_or_default().to_owned(),
+        isrc: None,
     })
 }
 

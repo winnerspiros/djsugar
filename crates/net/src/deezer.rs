@@ -336,6 +336,7 @@ fn track(t: &Value) -> Option<Hit> {
         artist: field(t, "ART_NAME"),
         seconds: field(t, "DURATION").parse().unwrap_or(0),
         art: cover("cover", &field(t, "ALB_PICTURE")),
+        isrc: crate::code(Some(&field(t, "ISRC"))),
         id,
     })
 }
@@ -348,6 +349,7 @@ fn playlist(p: &Value) -> Option<Hit> {
         artist: format!("{} tracks", field(p, "NB_SONG")),
         seconds: 0,
         art: cover("playlist", &field(p, "PLAYLIST_PICTURE")),
+        isrc: None,
     })
 }
 

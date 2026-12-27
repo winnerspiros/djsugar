@@ -58,6 +58,7 @@ pub fn read(text: &str) -> Lists {
                     artist: (*artist).into(),
                     seconds: secs.parse().unwrap_or(0),
                     art: (*art).into(),
+                    isrc: None,
                 };
                 match l.related.last_mut() {
                     _ if picks => l.picks.push(h),
@@ -156,6 +157,7 @@ mod tests {
             artist: "An Artist Of Usual Name".into(),
             seconds: 200,
             art: format!("https://lh3.googleusercontent.com/{n:060}=w120-h120-l90-rj"),
+            isrc: None,
         };
         let l = Lists {
             related: (0..300).map(|n| (format!("Artist {n}\nSong\t{n}"), (0..49).map(hit).collect())).collect(),

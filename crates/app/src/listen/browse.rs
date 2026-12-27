@@ -401,6 +401,7 @@ mod tests {
                 artist: "Its singer".to_owned(),
                 seconds: 180,
                 art: String::new(),
+                isrc: None,
             })
             .collect();
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));

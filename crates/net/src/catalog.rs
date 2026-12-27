@@ -317,6 +317,7 @@ fn feed_song(t: &Value) -> Option<Hit> {
         artist: t["artistName"].as_str().unwrap_or_default().to_owned(),
         seconds: 0,
         art: t["artworkUrl100"].as_str().unwrap_or_default().replace("100x100", "600x600"),
+        isrc: None,
     })
 }
 
@@ -501,6 +502,7 @@ fn deezer(t: &Value) -> Option<Hit> {
         artist: t["artist"]["name"].as_str().unwrap_or_default().to_owned(),
         seconds: t["duration"].as_u64().unwrap_or(0) as u32,
         art: t["album"]["cover_big"].as_str().unwrap_or_default().to_owned(),
+        isrc: crate::code(t["isrc"].as_str()),
     })
 }
 
@@ -512,6 +514,7 @@ fn apple(t: &Value) -> Option<Hit> {
         seconds: (t["trackTimeMillis"].as_u64().unwrap_or(0) / 1000) as u32,
         // The cover comes at 100 px; the same address names larger ones.
         art: t["artworkUrl100"].as_str().unwrap_or_default().replace("100x100", "600x600"),
+        isrc: None,
     })
 }
 

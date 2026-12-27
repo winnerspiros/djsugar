@@ -173,6 +173,7 @@ fn played(t: &Value) -> Option<(Hit, String)> {
         artist: named(&t["album_artist"]).unwrap_or_default(),
         seconds: seconds.unwrap_or(0),
         art: t["poster"].as_str().filter(|u| own(u)).unwrap_or_default().to_owned(),
+        isrc: None,
     };
     Some((hit, url.to_owned()))
 }
@@ -220,6 +221,7 @@ fn song(m: &Value) -> Option<Hit> {
         artist: named(&said["artist"]).unwrap_or_default(),
         seconds: said["length"].as_u64().unwrap_or(0) as u32,
         art: art.unwrap_or_default().to_owned(),
+        isrc: None,
     })
 }
 

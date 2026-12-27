@@ -979,7 +979,7 @@ pub fn net_hit(net: &(String, Vec<String>)) -> Option<(sugar_net::Hit, crate::hu
     let sv = crate::hub::Service::ALL.into_iter().find(|s| s.name() == sv)?;
     let f = |n: usize| net.1.get(n).cloned().unwrap_or_default();
     let seconds = f(2).parse().unwrap_or(0);
-    Some((sugar_net::Hit { id: id.to_owned(), title: f(0), artist: f(1), seconds, art: f(3) }, sv))
+    Some((sugar_net::Hit { id: id.to_owned(), title: f(0), artist: f(1), seconds, art: f(3), isrc: None }, sv))
 }
 
 /// A song's key on lists, and an online song's own ID.

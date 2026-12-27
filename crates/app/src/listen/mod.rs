@@ -2010,6 +2010,7 @@ mod tests {
                         artist: "Its singer".to_owned(),
                         seconds: 180,
                         art: String::new(),
+                        isrc: None,
                     })
                     .collect();
                 s.listen_tab = LISTEN_HOME;
@@ -2066,6 +2067,7 @@ mod tests {
                 artist: "Its singer".to_owned(),
                 seconds: 180,
                 art: String::new(),
+                isrc: None,
             })
             .collect()
     }
@@ -2204,6 +2206,7 @@ mod tests {
                     artist: "Its singer".to_owned(),
                     seconds: 180,
                     art: String::new(),
+                    isrc: None,
                 };
                 s.listen.up_next.push(Up::Hit(hit, crate::hub::Service::Archive));
             }
@@ -2582,6 +2585,7 @@ mod tests {
                 artist: "Its singer".to_owned(),
                 seconds: 180,
                 art: String::new(),
+                isrc: None,
             })
             .collect();
         let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
@@ -2619,6 +2623,7 @@ mod tests {
                 artist: "Its singer".to_owned(),
                 seconds: 180,
                 art: String::new(),
+                isrc: None,
             })
             .collect();
         let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
@@ -2651,6 +2656,7 @@ mod tests {
                 artist: "Its singer".to_owned(),
                 seconds: 180,
                 art: String::new(),
+                isrc: None,
             })
             .collect();
         let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
@@ -2696,6 +2702,7 @@ mod tests {
             artist: format!("Its singer {n}"),
             seconds: 150 + n as u32,
             art: String::new(),
+            isrc: None,
         };
         let shapes =
             [("upright", 1080.0, 2316.0, 2.6), ("lying", 2316.0, 1080.0, 2.6), ("laptop", 1920.0, 1080.0, 1.0)];

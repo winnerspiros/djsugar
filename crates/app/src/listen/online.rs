@@ -588,6 +588,7 @@ fn kept_lists(text: &str) -> Vec<(String, Vec<Hit>)> {
                 artist: (*artist).to_owned(),
                 seconds: seconds.parse().unwrap_or(0),
                 art: (*art).to_owned(),
+                isrc: None,
             }),
             _ => {}
         }
@@ -1532,6 +1533,7 @@ mod tests {
             artist: artist.into(),
             seconds: 200,
             art: String::new(),
+            isrc: None,
         }
     }
 
@@ -1829,6 +1831,7 @@ mod tests {
             artist: "Its singer".into(),
             seconds: 200,
             art: "http://a/b".into(),
+            isrc: None,
         };
         let kept: Vec<(String, Vec<Hit>)> =
             (0..KEPT_LISTS + 2).map(|n| (format!("ryoutube:L{n}"), (0..50).map(row).collect())).collect();

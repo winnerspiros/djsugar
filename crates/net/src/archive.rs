@@ -124,6 +124,7 @@ fn hit(d: &Value) -> Option<Hit> {
         seconds: 0,
         id,
         art,
+        isrc: None,
     })
 }
 
