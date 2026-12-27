@@ -569,6 +569,24 @@ fn tempo(onset: &[f32], fs: f64) -> Option<(f64, f64)> {
 
 /// Maps a file: one decode to [`RATE`], reusing its kept grid, key, loudness and vocal levels. Never runs a model.
 pub fn map_file(path: &Path, keep_going: impl Fn() -> bool) -> Result<SongMap, String> {
+    let mono = mono_of(path, keep_going)?;
+    map_mono(path, &mono)
+}
+
+/// [`map_file`] for a song decoded elsewhere (by the phone's own decoders, where these know not its codec).
+pub fn map_frames(path: &Path, rate: u32, frames: &[[f32; 2]]) -> Result<SongMap, String> {
+    let step = f64::from(rate) / f64::from(RATE);
+    let mono: Vec<f32> = (0..(frames.len() as f64 / step) as usize)
+        .map(|i| {
+            let span = &frames[(i as f64 * step) as usize..(((i + 1) as f64 * step) as usize).min(frames.len())];
+            span.iter().map(|p| (p[0] + p[1]) * 0.5).sum::<f32>() / span.len().max(1) as f32
+        })
+        .collect();
+    map_mono(path, &mono)
+}
+
+/// The map of a song's mono samples at [`RATE`], with what its analysis already knows of it.
+fn map_mono(path: &Path, mono: &[f32]) -> Result<SongMap, String> {
     let mut known = Known::default();
     if let Some(a) = crate::cache::load(path) {
         if a.bpm > 0.0 {
@@ -578,15 +596,14 @@ pub fn map_file(path: &Path, keep_going: impl Fn() -> bool) -> Result<SongMap, S
         known.loudness = a.loudness.map(|l| l.lufs);
     }
     known.vocals = crate::vocals::cached(path);
-    let mono = mono_of(path, keep_going)?;
     if known.key.is_none() {
         let mut k = crate::key::KeyDetector::new(f64::from(RATE));
-        for &x in &mono {
+        for &x in mono {
             k.push(x);
         }
         known.key = k.key();
     }
-    map(&mono, &known).ok_or_else(|| REFUSED.into())
+    map(mono, &known).ok_or_else(|| REFUSED.into())
 }
 
 /// The song as mono samples at [`RATE`], from one decode; Err "stopped" once `keep_going` turns false.

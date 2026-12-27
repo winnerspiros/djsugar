@@ -435,6 +435,14 @@ fn work() {
                 *lock(&p.doing) = Some(path.clone());
                 // A map begun stops only when hot (heat 3): stopped, it is lost until the next launch.
                 let made_now = songmap::map_file(&file, || djsugar_engine::background::heat() < HOT_STOP);
+                // A codec the streaming decoder lacks (FLAC or ALAC in MP4, Dolby) is read whole by the one the
+                // decks use, which hands what it cannot read to the phone's own decoders.
+                let made_now = match made_now {
+                    Err(e) if e.contains("unsupported") => sugar_decode::file(&file)
+                        .map_err(|why| format!("{e}; read whole: {why}"))
+                        .and_then(|t| songmap::map_frames(&file, t.rate, &t.frames)),
+                    made => made,
+                };
                 *lock(&p.doing) = None;
                 match made_now {
                     Ok(m) => {
