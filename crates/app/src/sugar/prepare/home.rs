@@ -1,5 +1,5 @@
 //! Prepare's home: Make a set and Make a playlist first, the recent sets and lists made for the owner; the
-//! parts one level down with live counts, and a small library map in depth only when asked.
+//! parts one level down with live counts.
 
 use std::time::Instant;
 
@@ -7,12 +7,11 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{ACCENT, DIM, INBOX, MIX, Mk, Prep, Prepare, SETS, SONGS, TEXT};
-use crate::listen::glass::{self, Mark, WHITE, mix};
+use crate::listen::glass::{self, Mark, WHITE};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
 const TITLE: Style = Style::new(30.0, Weight::Bold, TEXT);
-const NAME: Style = Style::new(19.0, Weight::Semibold, TEXT);
 const SAY: Style = Style::new(13.0, Weight::Regular, DIM);
 const BIG: Style = Style::new(20.0, Weight::Bold, TEXT);
 const HEADING: Style = Style::new(13.0, Weight::Bold, DIM);
@@ -21,18 +20,7 @@ const SMALL: Style = Style::new(13.0, Weight::Semibold, TEXT);
 pub(super) const TINTS: [u32; 4] = [rgb(0x4fd8ff), ACCENT, rgb(0xa98bff), rgb(0xffb74d)];
 /// How long the cards take to settle in when the home is come back to; a still home draws nothing new.
 const ENTER: f32 = 0.9;
-/// Most songs drawn on the map; a larger library is sampled evenly.
-const DOTS: usize = 700;
 const FINGER: f32 = 48.0;
-
-/// A song on the map: its row in the library, tempo, energy 0..1, and wheel place 1..12 (0 when unknown).
-#[derive(Clone, Copy, Debug)]
-struct Dot {
-    row: usize,
-    bpm: f32,
-    energy: f32,
-    wheel: u8,
-}
 
 /// The home screen's own state, one field of [`Prepare`].
 #[derive(Debug, Default)]
@@ -40,18 +28,8 @@ pub(super) struct Home {
     /// A part was opened from here; the home button brings it back.
     pub(super) out: bool,
     since: Option<Instant>,
-    last: Option<Instant>,
-    yaw: f32,
-    pitch: f32,
-    spin: f32,
-    moved: f32,
-    pub(super) flat: bool,
-    /// The library map shown, small, beside the parts; put away until asked.
-    pub(super) map: bool,
     calm: bool,
     hint: Option<bool>,
-    dots: Vec<Dot>,
-    dots_at: (usize, usize),
 }
 
 /// A spring settling on 1 with one soft overshoot.
@@ -113,21 +91,6 @@ fn card(p: &mut Painter, r: Rect, tint: u32, k: f32, down: bool) {
     p.glow(r.x + r.w * 0.2, r.y - 1.0, r.w * 0.6, 2.0, 1.0, 3.0, fade(tint, 0x90));
 }
 
-/// Words broken into lines no wider than `room`, at spaces.
-fn wrap(p: &Painter, st: Style, words: &str, room: f32) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for w in words.split(' ') {
-        match lines.last_mut() {
-            Some(l) if p.text_width(st, &format!("{l} {w}")) <= room => {
-                l.push(' ');
-                l.push_str(w);
-            }
-            _ => lines.push(w.to_string()),
-        }
-    }
-    lines
-}
-
 impl Prepare {
     pub(super) fn home_moving(&self) -> bool {
         let h = &self.home;
@@ -135,7 +98,7 @@ impl Prepare {
             return false;
         }
         let t = h.since.map_or(0.0, |s| crate::clock::elapsed(s).as_secs_f32());
-        t < ENTER || (h.map && !h.flat && h.spin.abs() > 0.02)
+        t < ENTER
     }
 
     /// Back home: the cards settle in again.
@@ -161,17 +124,11 @@ impl Prepare {
         match t {
             Prep::Home => self.go_home(),
             Prep::Hint => self.hint_read(),
-            Prep::Flat => self.home.flat = !self.home.flat,
-            Prep::Map => self.home.map = !self.home.map,
             Prep::Recent(i) if i < self.sets.sets.len() => {
                 self.hint_read();
                 self.open = i;
                 self.press(s, Prep::Section(SETS));
                 self.press(s, Prep::OpenSet(i));
-            }
-            Prep::Orbit | Prep::Dot(_) => {
-                self.home.moved = 0.0;
-                self.home.spin = 0.0;
             }
             Prep::Card(n) => {
                 self.hint_read();
@@ -180,8 +137,7 @@ impl Prepare {
             Prep::EditTrack => {
                 self.hint_read();
                 if self.picked.is_none() {
-                    let first = self.home.dots.first().map(|d| d.row).unwrap_or(0);
-                    self.picked = s.entries.get(first).and_then(|e| e.path()).map(|p| p.to_string_lossy().into_owned());
+                    self.picked = s.entries.iter().find_map(|e| e.path()).map(|p| p.to_string_lossy().into_owned());
                 }
                 self.press(s, Prep::Section(SONGS));
                 self.press(s, Prep::Track(super::Tk::Open));
@@ -191,59 +147,8 @@ impl Prepare {
         true
     }
 
-    pub(super) fn home_drag(&mut self, t: Prep, delta: (f32, f32)) -> bool {
-        if !matches!(t, Prep::Orbit | Prep::Dot(_)) || self.home.flat {
-            return false;
-        }
-        let h = &mut self.home;
-        h.yaw += delta.0 * 0.008;
-        h.pitch = (h.pitch + delta.1 * 0.005).clamp(-0.3, 0.75);
-        h.spin = delta.0 * 0.008 * 60.0;
-        h.moved += delta.0.abs() + delta.1.abs();
-        true
-    }
-
-    /// A dot tapped, not turned, opens its song in the library.
-    pub(super) fn home_release(&mut self, s: &mut State, t: Prep) -> bool {
-        match t {
-            Prep::Dot(row) if self.home.moved < 10.0 || self.home.flat => {
-                self.hint_read();
-                self.press(s, Prep::Section(SONGS));
-                self.press(s, Prep::Row(row));
-                true
-            }
-            Prep::Orbit | Prep::Dot(_) => true,
-            _ => false,
-        }
-    }
-
-    fn home_dots(&mut self, s: &State) {
-        let at = (s.entries.len(), self.pool.len());
-        if at == self.home.dots_at {
-            return;
-        }
-        self.home.dots_at = at;
-        let all: Vec<Dot> = (s.entries.iter().enumerate())
-            .filter_map(|(row, e)| {
-                let path = e.path()?.to_string_lossy();
-                let pick = self.pool.get(*self.pooled.get(path.as_ref())?)?;
-                let tr = &pick.traits;
-                (tr.bpm > 0.0).then(|| Dot {
-                    row,
-                    bpm: tr.bpm,
-                    energy: tr.energy,
-                    wheel: tr.key.map_or(0, djsugar_engine::key::Key::camelot_number),
-                })
-            })
-            .collect();
-        let step = all.len().div_ceil(DOTS).max(1);
-        self.home.dots = all.into_iter().step_by(step).collect();
-    }
-
     pub(super) fn home_paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        self.home_dots(s);
         self.make_known(s);
-        let now = crate::clock::now();
         let h = &mut self.home;
         h.calm = s.settings.on(crate::settings::Opt::Calm);
         let hint = *h.hint.get_or_insert_with(|| !super::folder().is_some_and(|d| d.join("home-hint-read").exists()));
@@ -251,13 +156,7 @@ impl Prepare {
             Some(at) if !h.calm => crate::clock::elapsed(at).as_secs_f32(),
             _ => ENTER,
         };
-        let dt = h.last.map_or(0.0, |l| crate::clock::elapsed(l).as_secs_f32().min(0.05));
-        h.last = Some(now);
-        if !h.calm && !h.flat && h.map {
-            h.yaw += h.spin * dt;
-            h.spin *= (-2.5 * dt).exp();
-        }
-        // On its side: making on the left, the parts and the small map on the right.
+        // On its side: making on the left, the parts on the right.
         let short = r.h < 560.0;
         let pad = if short { 16.0 } else { 32.0 };
         let inner = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad * 2.0);
@@ -379,14 +278,14 @@ impl Prepare {
         }
     }
 
-    /// The parts one level down, each a row with its count, and the library map, small, when asked.
+    /// The parts one level down, each a row with its count.
     fn home_side(&mut self, p: &mut Painter, s: &mut State, r: Rect, t: f32) {
         self.mix.refresh();
         let rows_h = FINGER + 4.0;
         let (sets, mixes) = (self.sets.sets.len(), self.mix.mixes.mixes.len());
         let (done, all) = (self.pool.len(), s.entries.len());
         let (needs, _) = self.inbox_summary(s);
-        let mut rows: Vec<(Prep, Mark, &str, String, u32)> = vec![
+        let rows: [(Prep, Mark, &str, String, u32); 5] = [
             (Prep::Card(SONGS), Mark::Library, "Library", format!("{done} of {all} mapped"), TINTS[usize::from(SONGS)]),
             (Prep::Card(SETS), Mark::Wave, "Sets", sets.to_string(), TINTS[usize::from(SETS)]),
             (Prep::Card(MIX), Mark::Columns, "Mixes", mixes.to_string(), TINTS[usize::from(MIX)]),
@@ -399,18 +298,9 @@ impl Prepare {
             ),
             (Prep::EditTrack, Mark::Columns, "Edit a track", String::new(), rgb(0xa98bff)),
         ];
-        let map = self.home.map;
-        rows.push((
-            Prep::Map,
-            Mark::Library,
-            if map { "Hide the map" } else { "Library map" },
-            String::new(),
-            rgb(0x7a6bff),
-        ));
         let k_in = spring((t - 0.2) / ENTER).clamp(0.0, 1.0);
-        let shown: Vec<_> = if map { rows.split_off(rows.len() - 1) } else { rows };
         let mut y = r.y;
-        for (tg, icon, name, foot, tint) in shown {
+        for (tg, icon, name, foot, tint) in rows {
             let b = Rect::new(r.x + (1.0 - k_in) * 20.0, y, r.w, FINGER);
             let down = s.pressed(Target::Prepare(tg));
             p.outlined(b.x, b.y, b.w, b.h, 14.0, fade(tint, if down { 0x30 } else { 0x0e }), 1.0, fade(WHITE, 0x1c));
@@ -420,144 +310,6 @@ impl Prepare {
             p.text(b.x + b.w - 14.0 - fw, b.y + b.h * 0.5 + 5.0, Style { colour: tint, ..SAY }, &foot);
             hit(s, b, Target::Prepare(tg));
             y += rows_h;
-        }
-        let area = Rect::new(r.x, y + 4.0, r.w, (r.y + r.h - y - 4.0).min(260.0));
-        if map && area.h >= 130.0 {
-            self.home_map(p, s, area, t);
-        }
-    }
-
-    fn home_map(&mut self, p: &mut Painter, s: &mut State, r: Rect, t: f32) {
-        let k_in = spring((t - 0.25) / ENTER).clamp(0.0, 1.0);
-        card(p, r, rgb(0x7a6bff), k_in, false);
-        let flat = self.home.flat;
-        p.text_in(r.x + 20.0, r.y + 34.0, r.w - 140.0, NAME, "Library map");
-        let say = if r.w < 600.0 || r.h < 260.0 {
-            "Drag to turn, tap a dot to open its song."
-        } else if flat {
-            "Each dot is a song: tempo across, energy up, key as colour. Tap one to open it."
-        } else {
-            "Each dot is a song: tempo across, energy up, key as colour. Drag to turn, tap to open."
-        };
-        let toggle = Rect::new(r.x + r.w - 112.0, r.y + 12.0, 96.0, FINGER);
-        for (b, tg, words) in [(toggle, Prep::Flat, if flat { "Show 3D" } else { "Show flat" })] {
-            if b.x < r.x + 20.0 + p.text_width(NAME, "Library map") + 8.0 {
-                continue;
-            }
-            let tint = if s.pressed(Target::Prepare(tg)) { fade(WHITE, 0x30) } else { fade(WHITE, 0x12) };
-            p.outlined(b.x, b.y + 6.0, b.w, b.h - 12.0, 18.0, tint, 1.0, fade(WHITE, 0x30));
-            crate::theme::centred(p, b, SMALL, words);
-            hit(s, b, Target::Prepare(tg));
-        }
-        let say_lines = wrap(p, SAY, say, if p.text_width(SAY, say) > r.w - 150.0 { r.w - 40.0 } else { r.w - 150.0 });
-        let mut ly = r.y + if p.text_width(SAY, say) > r.w - 150.0 { 80.0 } else { 58.0 };
-        for line in &say_lines {
-            p.text_in(r.x + 20.0, ly, r.w - 40.0, SAY, line);
-            ly += 18.0;
-        }
-        let area = Rect::new(r.x + 12.0, ly + 4.0, r.w - 24.0, r.y + r.h - ly - 40.0);
-        hit(s, area, Target::Prepare(Prep::Orbit));
-        if self.home.dots.is_empty() {
-            let w = p.text_width(SAY, "Songs appear here as they are mapped.");
-            p.text(area.x + (area.w - w) * 0.5, area.y + area.h * 0.5, SAY, "Songs appear here as they are mapped.");
-        }
-        let h = &self.home;
-        let (yaw, pitch) = (h.yaw + 0.55, h.pitch + 0.42);
-        let (sy, cy) = yaw.sin_cos();
-        let (sp, cp) = pitch.sin_cos();
-        let mid = (area.x + area.w * 0.5, area.y + area.h * if flat { 0.5 } else { 0.47 });
-        let f = if flat { (area.w * 0.45).min(area.h * 0.62) } else { (area.w * 0.33).min(area.h / 2.5) };
-        let fx = if flat { area.w * 0.45 } else { f };
-        let to = |v: [f32; 3]| -> (f32, f32, f32) {
-            if flat {
-                return (mid.0 + v[0] * fx, mid.1 - v[1] * f * 0.72, 1.0);
-            }
-            let x = v[0] * cy + v[2] * sy;
-            let z = -v[0] * sy + v[2] * cy;
-            let y = v[1] * cp - z * sp;
-            let z = v[1] * sp + z * cp;
-            let k = 3.6 / (3.6 + z);
-            (mid.0 + x * f * k, mid.1 - y * f * k, k)
-        };
-        let place = |d: &Dot| -> [f32; 3] {
-            let x = ((d.bpm - 125.0) / 50.0).clamp(-1.0, 1.0);
-            let z = if d.wheel == 0 { 0.0 } else { (f32::from(d.wheel) - 6.5) / 5.5 };
-            [x, d.energy.clamp(0.0, 1.0) * 2.0 - 1.0, z]
-        };
-        let ink = fade(WHITE, (0x2a as f32 * k_in) as u32);
-        if flat {
-            for k in 0..=4 {
-                let a = to([-1.0, -1.0 + k as f32 * 0.5, 0.0]);
-                let b = to([1.0, -1.0 + k as f32 * 0.5, 0.0]);
-                p.rect(a.0, a.1, b.0 - a.0, 1.0, 0.0, ink);
-            }
-        } else {
-            for k in 0..=4 {
-                let v = -1.0 + k as f32 * 0.5;
-                p.line(
-                    (to([v, -1.0, -1.0]).0, to([v, -1.0, -1.0]).1),
-                    (to([v, -1.0, 1.0]).0, to([v, -1.0, 1.0]).1),
-                    1.0,
-                    ink,
-                );
-                p.line(
-                    (to([-1.0, -1.0, v]).0, to([-1.0, -1.0, v]).1),
-                    (to([1.0, -1.0, v]).0, to([1.0, -1.0, v]).1),
-                    1.0,
-                    ink,
-                );
-            }
-            let (a, b) = (to([-1.0, -1.0, -1.0]), to([-1.0, 1.0, -1.0]));
-            p.line((a.0, a.1), (b.0, b.1), 1.2, fade(WHITE, (0x50 as f32 * k_in) as u32));
-        }
-        // Far songs first so near ones lie over them and take the finger.
-        let mut shown: Vec<(f32, f32, f32, Dot)> = h
-            .dots
-            .iter()
-            .map(|d| {
-                let (x, y, k) = to(place(d));
-                (x, y, k, *d)
-            })
-            .collect();
-        shown.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for &(x, y, k, d) in &shown {
-            let c = key_colour(d.wheel);
-            if !flat {
-                let (fx, fy, _) = to([place(&d)[0], -1.0, place(&d)[2]]);
-                p.rect(fx - 3.0 * k, fy - 1.0, 6.0 * k, 2.0, 1.0, fade(c, 0x30));
-            }
-            let size = if flat { 4.5 } else { (f * 0.028 * k * k).clamp(2.5, 9.0) };
-            let alpha = (k_in * if flat { 230.0 } else { (130.0 + (k - 0.7) * 400.0).clamp(90.0, 255.0) }) as u32;
-            p.glow(x - size * 2.0, y - size * 2.0, size * 4.0, size * 4.0, size * 2.0, size * 1.6, fade(c, alpha / 4));
-            p.disc(x, y, size, fade(mix(c, WHITE, 0.45), alpha), fade(c, alpha));
-            if area.hit(x, y) {
-                hit(
-                    s,
-                    Rect::new(x - FINGER * 0.5, y - FINGER * 0.5, FINGER, FINGER),
-                    Target::Prepare(Prep::Dot(d.row)),
-                );
-            }
-        }
-        // What the axes mean, in words.
-        let foot = r.y + r.h - 16.0;
-        let lab = Style { colour: fade(TEXT, 0xb0), ..SAY };
-        let (a, b) = (to([-1.0, -1.0, 1.0]), to([1.0, -1.0, 1.0]));
-        let top = to([-1.0, 1.0, if flat { 0.0 } else { -1.0 }]);
-        p.text_in(top.0 + 6.0, top.1 + 4.0, 140.0, lab, "more energy");
-        if b.0 - a.0 > 220.0 {
-            p.text_in(a.0 - 10.0, a.1 + 18.0, 140.0, lab, "75 BPM");
-            let w = p.text_width(lab, "175 BPM");
-            p.text_in(b.0 - w + 10.0, b.1 + 18.0, 140.0, lab, "175 BPM");
-        }
-        let legend = "slower  ->  faster";
-        p.text_in(r.x + 20.0, foot, r.w * 0.5, lab, legend);
-        if r.w < 420.0 {
-            return;
-        }
-        let kx = r.x + r.w - 20.0 - 12.0 * 12.0;
-        p.text_in(kx - p.text_width(lab, "key") - 10.0, foot, 60.0, lab, "key");
-        for n in 1..=12u8 {
-            p.disc(kx + f32::from(n - 1) * 12.0 + 5.0, foot - 5.0, 4.5, key_colour(n), key_colour(n));
         }
     }
 }

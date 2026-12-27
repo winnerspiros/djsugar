@@ -128,19 +128,13 @@ pub enum Prep {
     Inbox(Ib),
     /// The track editor's own.
     Track(Tk),
-    /// The home screen: its button in the head, a part's card, the hint read, the map turned, flat or 3D.
+    /// The home screen: its button in the head, a part's card, the hint read, a recent set opened.
     Home,
     Card(u8),
     Hint,
-    Orbit,
-    Flat,
-    /// A song on the library map, by its row in the library.
-    Dot(usize),
-    /// The library map shown on the home or put away; a recent set opened from the home.
-    Map,
     Recent(usize),
-    /// The set's chart in depth or flat and small.
-    Depth,
+    /// One of the songs offered to play next after the song picked, or at the set's end.
+    Next(usize),
     /// The set and playlist maker's own.
     Make(Mk),
     /// The track editor opened from the home on the song picked, else the first in the library.
@@ -216,6 +210,12 @@ pub struct Prepare {
     item: Option<usize>,
     gap: Option<usize>,
     offers: Vec<(usize, Chem)>,
+    /// What fits next, for the set's state and the place after the song picked.
+    next: Vec<(usize, Chem)>,
+    next_at: Option<(u64, usize)>,
+    /// Each set's energy and key place per song, for the sparkline in its row.
+    sparks: Vec<Vec<(f32, u8)>>,
+    sparks_at: Option<(u64, usize)>,
     join: Option<usize>,
     sheet: bool,
     worked: Worked,
@@ -535,8 +535,8 @@ impl State {
     }
 
     /// A finger lifted from Prepare: a song carried or moved is put down. True when it was.
-    pub(crate) fn prepare_release(&mut self, t: Prep, at: (f32, f32)) -> bool {
-        self.with_prepare(|pr, s| pr.release(s, t, at))
+    pub(crate) fn prepare_release(&mut self, at: (f32, f32)) -> bool {
+        self.with_prepare(|pr, s| pr.release(s, at))
     }
 
     pub(crate) fn prepare_wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
@@ -677,6 +677,13 @@ impl Prepare {
                 self.desk.front = Some(sets::Front::Join);
                 self.sheet = true;
             }
+            Prep::Next(n) => {
+                if let (Some((_, at)), Some((k, _))) = (self.next_at, self.next.get(n)) {
+                    let song = self.pool[*k].song.clone();
+                    self.add(song, Some(at));
+                    self.item = Some(at);
+                }
+            }
             Prep::Offer(n) => {
                 if let (Some(g), Some((k, _))) = (self.gap, self.offers.get(n)) {
                     let song = self.pool[*k].song.clone();
@@ -747,7 +754,7 @@ impl Prepare {
     }
 
     fn drag(&mut self, t: Prep, x: f32, y: f32, delta: (f32, f32)) {
-        if self.home_drag(t, delta) || self.sets_drag(t, x, y) {
+        if self.sets_drag(t, x, y) {
             return;
         }
         match t {
@@ -771,8 +778,8 @@ impl Prepare {
         self.places.iter().position(|r| y < r.y + r.h * 0.5).unwrap_or(self.places.len())
     }
 
-    fn release(&mut self, s: &mut State, t: Prep, at: (f32, f32)) -> bool {
-        if self.home_release(s, t) || self.mix_release() || self.sets_release() || self.find_release(s) {
+    fn release(&mut self, s: &mut State, at: (f32, f32)) -> bool {
+        if self.mix_release() || self.sets_release() || self.find_release(s) {
             return true;
         }
         if let Some((from, _)) = self.moving.take() {
@@ -1083,12 +1090,8 @@ impl Prepare {
             );
         };
         y = self.tools(p, s, r, y, bh);
-        // Room for the set in depth only when asked; else a small flat chart, leaving the songs the room.
-        let tall = (r.h * 0.36).clamp(148.0, 260.0);
-        let deep = self.desk.depth && Self::deep(s, Rect::new(0.0, 0.0, r.w, tall - 70.0));
-        let chart_h = if deep { tall } else { 112.0 };
-        self.chart(p, s, &st, Rect::new(r.x + 8.0, y, r.w - 16.0, chart_h));
-        y += chart_h + 8.0;
+        // The set in a line, then what fits next; the songs keep the rest of the room.
+        y = self.glance(p, s, &st, Rect::new(r.x + 8.0, y, r.w - 16.0, 0.0), bh);
         let area = Rect::new(r.x, y, r.w, r.y + r.h - y);
         self.areas[1] = area;
         hit(s, area, Target::Prepare(Prep::Journey));
@@ -1206,6 +1209,7 @@ impl Prepare {
             },
         );
         // A weak join says what is wrong in its place, in amber, and FIX opens songs that would mend it.
+        let line = self.step_words(i).unwrap_or(line);
         let (line, ink) = flag.as_ref().map_or((line, DIM), |f| (f.what.clone(), AMBER));
         p.text_in(fig.x + fig.w + 10.0, mid - 2.0, room, Style { colour: ink, ..SOFT }, &line);
         p.text_in(fig.x + fig.w + 10.0, mid + 12.0, room, Style { colour: TEXT, ..SOFT }, &plan);
@@ -1214,6 +1218,10 @@ impl Prepare {
             p.outlined(fix.x, fix.y, fix.w, fix.h, fix.h * 0.5, fade(AMBER, 0x30), 1.0, AMBER);
             theme::centred(p, fix, Style { colour: AMBER, ..LABEL }, "FIX");
             hit(s, fix, Target::Prepare(Prep::Fix(i)));
+        } else if let Some(c) = &c {
+            let (word, ink) = sets::fits(c.score);
+            p.outlined(fix.x, fix.y + 6.0, fix.w, fix.h - 12.0, (fix.h - 12.0) * 0.5, fade(ink, 0x24), 1.0, ink);
+            theme::centred(p, fix, Style { colour: ink, ..LABEL }, word);
         }
         hit(s, Rect::new(fig.x, r.y, fix.x - fig.x - 4.0, r.h), Target::Prepare(Prep::Join(i)));
     }
@@ -1631,7 +1639,7 @@ mod tests {
     }
 
     #[test]
-    fn the_home_opens_each_part_by_its_card_and_a_dot_opens_its_song() {
+    fn the_home_opens_each_part_by_its_card() {
         for (w, h) in SHAPES {
             let size = (w, h);
             let (mut s, mut p) = state(12, w, h);
@@ -1648,19 +1656,31 @@ mod tests {
             crate::clock::pass(Duration::from_secs(2));
             frame(&mut s, &mut p, w, h);
             assert!(!s.prepare.moving(), "{w}x{h}: a settled home draws nothing new");
-            let Some(row) = s.hits.iter().rev().find_map(|x| match x.target {
-                Target::Prepare(Prep::Dot(row)) => Some(row),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let (x, y) = spot(&s, Prep::Dot(row));
-            s.pointer_down(9, x, y);
-            s.pointer_up(9, y);
-            frame(&mut s, &mut p, w, h);
-            assert_eq!(s.prepare.section, SONGS, "{w}x{h}");
-            assert!(s.prepare.picked.as_deref().is_some_and(|p| p.ends_with(&format!("prep{row}.mp3"))));
         }
+    }
+
+    #[test]
+    fn what_next_offers_three_songs_after_the_one_picked_and_a_tap_adds_one_there() {
+        let size = (915.0, 412.0);
+        let (mut s, mut p) = state(12, size.0, size.1);
+        tap(&mut s, &mut p, Prep::Section(SETS), size);
+        tap(&mut s, &mut p, Prep::NewSet, size);
+        for n in 0..3 {
+            s.prepare_press(Prep::Gap(n));
+            s.prepare_press(Prep::Offer(0));
+        }
+        shut(&mut s, &mut p, size);
+        s.prepare_press(Prep::Item(0));
+        frame(&mut s, &mut p, size.0, size.1);
+        shut(&mut s, &mut p, size);
+        let next: Vec<_> = (s.hits.iter()).filter(|h| matches!(h.target, Target::Prepare(Prep::Next(_)))).collect();
+        assert_eq!(next.len(), 3, "three songs offered");
+        assert!(next.iter().all(|h| h.rect.h >= 48.0 - 0.01), "each a finger tall");
+        let want = s.prepare.pool[s.prepare.next[0].0].song.title.clone();
+        tap(&mut s, &mut p, Prep::Next(0), size);
+        assert_eq!(songs(&s).len(), 4);
+        assert_eq!(songs(&s)[1], want, "added after the song picked");
+        assert!(s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Join(0))), "the join row is drawn");
     }
 
     /// Pictures of both sections with a set of five at the owner's shapes, for eyes; written to /tmp/prep/.
@@ -1668,7 +1688,7 @@ mod tests {
     #[ignore = "writes pictures to look at"]
     fn pictures_of_prepare() {
         let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
-        let phones = [("side", 2316.0, 1080.0, 2.6), ("small", 800.0, 600.0, 1.0)];
+        let phones = [("side", 2316.0, 1080.0, 2.6), ("phone", 915.0, 412.0, 1.0), ("small", 800.0, 600.0, 1.0)];
         std::fs::create_dir_all("/tmp/prep").unwrap();
         // PREP_SHAPE=<name> draws only that shape.
         let only = std::env::var("PREP_SHAPE").ok();
@@ -1679,12 +1699,9 @@ mod tests {
             let size = (w / scale, h / scale);
             let (mut s, mut p) = state(40, size.0, size.1);
             tap(&mut s, &mut p, Prep::Home, size);
-            // Past the cards' settling in, and again flat as a weak GPU or a calm DJ sees it.
+            // Past the cards' settling in.
             crate::clock::pass(Duration::from_millis(1500));
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-home"));
-            s.prepare.home.flat = true;
-            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-home-flat"));
-            s.prepare.home.flat = false;
             tap(&mut s, &mut p, Prep::Section(SONGS), size);
             let row = s.prepare.rows[2];
             s.prepare_press(Prep::Row(row));
@@ -1693,15 +1710,19 @@ mod tests {
             shut(&mut s, &mut p, size);
             tap(&mut s, &mut p, Prep::Section(SETS), size);
             tap(&mut s, &mut p, Prep::NewSet, size);
+            // Pressed, not tapped: a short screen scrolls the gaps out of sight as the set grows.
             for n in 0..5 {
-                shut(&mut s, &mut p, size);
-                // The journey's foot, as a finger would scroll to it on a short screen.
-                s.prepare.scroll[1] = f32::MAX;
+                s.prepare_press(Prep::Gap(n));
+                s.prepare_press(Prep::Offer(0));
                 frame(&mut s, &mut p, size.0, size.1);
-                tap(&mut s, &mut p, Prep::Gap(n), size);
-                tap(&mut s, &mut p, Prep::Offer(0), size);
             }
+            shut(&mut s, &mut p, size);
+            s.prepare.scroll[1] = 0.0;
             shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-sets"));
+            s.prepare_press(Prep::Item(1));
+            frame(&mut s, &mut p, size.0, size.1);
+            shut(&mut s, &mut p, size);
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-sets-next"));
         }
     }
 
@@ -1747,7 +1768,7 @@ mod tests {
     #[ignore = "writes pictures to look at"]
     fn pictures_of_mixes() {
         let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
-        let phones = [("side", 2316.0, 1080.0, 2.6), ("small", 800.0, 600.0, 1.0)];
+        let phones = [("side", 2316.0, 1080.0, 2.6), ("phone", 915.0, 412.0, 1.0), ("small", 800.0, 600.0, 1.0)];
         std::fs::create_dir_all("/tmp/prep").unwrap();
         let only = std::env::var("PREP_SHAPE").ok();
         for (name, w, h, scale) in shapes.into_iter().chain(phones) {

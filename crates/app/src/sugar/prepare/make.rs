@@ -635,7 +635,16 @@ impl Prepare {
         if owned < n {
             head.push_str(&format!(", {} to find online", n - owned));
         }
-        p.text_in(r.x + 14.0, r.y + 22.0, r.w - 28.0, HEAD, &head);
+        // A short screen keeps one line of chips, one-line rows and the length in the keep chip, so five fit.
+        let short = r.h < 420.0;
+        if !short {
+            p.text_in(r.x + 14.0, r.y + 22.0, r.w - 28.0, HEAD, &head);
+        }
+        let keep = match (short, m.list) {
+            (true, list) => format!("Keep {}: {head}", if list { "playlist" } else { "set" }),
+            (false, true) => "Keep playlist".into(),
+            (false, false) => "Keep as set".into(),
+        };
         // The chips at the foot: for the song chosen, else for the whole.
         let chips: Vec<(String, bool, Mk)> = match m.at {
             Some(k) => {
@@ -653,8 +662,7 @@ impl Prepare {
             }
             None => {
                 let lib = Library { pool: &self.pool, known: &m.known, learnt: None };
-                let mut c: Vec<(String, bool, Mk)> =
-                    vec![(if m.list { "Keep playlist" } else { "Keep as set" }.into(), true, Mk::Keep)];
+                let mut c: Vec<(String, bool, Mk)> = vec![(keep, true, Mk::Keep)];
                 if let Some(a) = make::most_artist(&lib, &m.slots) {
                     let name = (self.pool.iter())
                         .find(|x| crate::library::fold(&x.song.artist) == a)
@@ -673,12 +681,13 @@ impl Prepare {
             }
         };
         let inner = Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h);
-        let foot_h = if r.h >= 300.0 { 2.0 * (ROW + GAP) } else { ROW + GAP };
+        let foot_h = if short { ROW + GAP } else { 2.0 * (ROW + GAP) };
         let rows = (foot_h / (ROW + GAP)).round() as usize;
         chip_wrap(p, s, inner, r.y + r.h - foot_h, rows, &chips);
-        let area = Rect::new(r.x, r.y + 34.0, r.w, r.h - 34.0 - foot_h - 4.0);
+        let (top, under) = if short { (4.0, 0.0) } else { (34.0, 4.0) };
+        let area = Rect::new(r.x, r.y + top, r.w, r.h - top - foot_h - under);
         hit(s, area, Target::Prepare(Prep::Make(Mk::Rows)));
-        let rh = 54.0;
+        let rh = if short { ROW + 2.0 } else { 54.0 };
         self.maker.scroll = self.maker.scroll.min((n as f32 * rh - area.h).max(0.0));
         let mut y = area.y - self.maker.scroll;
         for k in 0..n {
@@ -687,7 +696,7 @@ impl Prepare {
                 continue;
             }
             let slot = self.maker.slots[k].clone();
-            let row = Rect::new(area.x + 8.0, y, area.w - 16.0, rh - 4.0);
+            let row = Rect::new(area.x + 8.0, y, area.w - 16.0, rh - 2.0);
             if row.y < area.y - 0.5 || row.y + row.h > area.y + area.h + 0.5 {
                 y += rh;
                 continue;
@@ -706,8 +715,15 @@ impl Prepare {
             match slot.pick {
                 Some(i) => {
                     let song = &self.pool[i].song;
-                    p.text_in(tx, row.y + 21.0, room, NAME, &format!("{} - {}", song.title, song.artist));
-                    p.text_in(tx, row.y + 40.0, room, WHY, &slot.why);
+                    let name = format!("{} - {}", song.title, song.artist);
+                    if short {
+                        let nw = p.text_width(NAME, &name).min(room * 0.6);
+                        p.text_in(tx, row.y + row.h * 0.5 + 6.0, nw, NAME, &name);
+                        p.text_in(tx + nw + 12.0, row.y + row.h * 0.5 + 5.0, room - nw - 12.0, WHY, &slot.why);
+                    } else {
+                        p.text_in(tx, row.y + 21.0, room, NAME, &name);
+                        p.text_in(tx, row.y + 40.0, room, WHY, &slot.why);
+                    }
                     hit(s, Rect::new(row.x, row.y, side.x - row.x, row.h), Target::Prepare(Prep::Make(Mk::Slot(k))));
                     let lock = if slot.locked { fade(ACCENT, 0x60) } else { fade(rgb(0xffffff), 0x10) };
                     p.outlined(
@@ -725,8 +741,9 @@ impl Prepare {
                 }
                 None => {
                     let wish = slot.wish.clone().unwrap_or_default();
-                    p.text_in(tx, row.y + 21.0, room, Style { colour: AMBER, ..NAME }, "Not in your library");
-                    p.text_in(tx, row.y + 40.0, room, WHY, &format!("Find \"{wish}\" online"));
+                    let (top, foot) = if short { (row.h * 0.5 - 2.0, row.h * 0.5 + 14.0) } else { (21.0, 40.0) };
+                    p.text_in(tx, row.y + top, room, Style { colour: AMBER, ..NAME }, "Not in your library");
+                    p.text_in(tx, row.y + foot, room, WHY, &format!("Find \"{wish}\" online"));
                     let find = Rect::new(side.x - 20.0, side.y, 68.0, ROW);
                     p.outlined(
                         find.x,
@@ -827,9 +844,6 @@ mod tests {
             tap(&mut s, &mut p, Prep::Home, size);
             crate::clock::pass(std::time::Duration::from_millis(1500));
             shoot(&mut s, &mut p, (w, h, 1.0), &format!("{name}-make-home"));
-            tap(&mut s, &mut p, Prep::Map, size);
-            crate::clock::pass(std::time::Duration::from_millis(1500));
-            shoot(&mut s, &mut p, (w, h, 1.0), &format!("{name}-make-home-map"));
             tap(&mut s, &mut p, Prep::Make(Mk::Start(false)), size);
             shoot(&mut s, &mut p, (w, h, 1.0), &format!("{name}-make-ask"));
             tap(&mut s, &mut p, Prep::Make(Mk::Prompt(1)), size);

@@ -12885,8 +12885,8 @@ impl State {
                 self.prefs_scroll.nudge(0.0);
             }
         }
-        if let Some(Target::Prepare(t)) = d.target
-            && self.prepare_release(t, d.last)
+        if let Some(Target::Prepare(_)) = d.target
+            && self.prepare_release(d.last)
         {
             return;
         }

@@ -1,5 +1,5 @@
-//! The Sets section's own parts: every set in a column, the set as a landscape or a chart, the energy
-//! curve drawn by finger, auto order along it, every join planned at once, and a check before export.
+//! The Sets section's own parts: every set in a column with its energy and keys inline, what fits next,
+//! the energy curve drawn by finger, auto order along it, every join planned at once, and a check before export.
 
 use std::path::Path;
 
@@ -10,9 +10,8 @@ use super::{
     ACCENT, AMBER, BODY, CHIP, DIM, HEAD, LABEL, Prep, Prepare, SOFT, TEXT, chip, chips, fade, fitted_keys, folder,
     hit, home,
 };
-use crate::listen::glass::mix;
 use crate::prepare::set::{self, Clash, Shape};
-use crate::prepare::{arrange, ready};
+use crate::prepare::{arrange, chem, ready};
 use crate::state::{State, Target};
 use crate::theme;
 
@@ -65,8 +64,6 @@ pub(super) struct Desk {
     pub(super) front: Option<Front>,
     pub(super) touch: bool,
     pub(super) curving: bool,
-    /// The chart drawn as ground in depth; flat and small until asked.
-    pub(super) depth: bool,
     pub(super) report: Option<arrange::Report>,
     pub(super) health: Option<Vec<ready::Issue>>,
     /// DELETE was pressed once: the next press deletes.
@@ -112,6 +109,34 @@ fn trace(p: &mut Painter, pts: &[(f32, f32)], w: f32, ink: u32) {
             p.rect(x0 + (x1 - x0) * a, top, ((x1 - x0) / n as f32).abs().max(1.0), (ya - yb).abs() + w, w * 0.5, ink);
         }
     }
+}
+
+/// A set's energy as a line over a well, each song's key a dot in its wheel colour.
+fn spark(p: &mut Painter, pts: &[(f32, u8)], r: Rect) {
+    p.rect(r.x, r.y, r.w, r.h, 4.0, theme::WELL);
+    let step = r.w / (pts.len().max(2) - 1) as f32;
+    let at: Vec<(f32, f32)> = pts
+        .iter()
+        .enumerate()
+        .map(|(k, &(e, _))| (r.x + k as f32 * step, r.y + 4.0 + (r.h - 8.0) * (1.0 - e)))
+        .collect();
+    trace(p, &at, 1.5, fade(ACCENT, 0xc0));
+    for (&(x, y), &(_, w)) in at.iter().zip(pts) {
+        let c = home::key_colour(w);
+        p.disc(x, y, 2.5, c, c);
+    }
+}
+
+/// How well a join fits in a word, and its colour.
+pub(super) fn fits(score: f32) -> (&'static str, u32) {
+    let word = if score >= 0.75 {
+        "FITS"
+    } else if score >= 0.5 {
+        "OK"
+    } else {
+        "WEAK"
+    };
+    (word, chem::colour(score))
 }
 
 /// A chip that warns: amber, for a second press that cannot be taken back without UNDO.
@@ -165,8 +190,6 @@ impl Prepare {
         let some = self.set().is_some();
         match t {
             Prep::Front(n) => self.desk.front = FRONTS.get(usize::from(n)).copied(),
-            Prep::Depth => self.desk.depth = !self.desk.depth,
-
             Prep::Delete if some && !self.desk.armed => self.desk.armed = true,
             Prep::Delete if some => {
                 self.desk.armed = false;
@@ -383,6 +406,20 @@ impl Prepare {
 
     /// Every set, each whole row a press, under NEW SET and over COPY, DELETE, IMPORT and EXPORT.
     fn list_body(&mut self, p: &mut Painter, s: &mut State, r: Rect, bh: f32) {
+        if self.sparks_at != Some((self.rev, self.pool.len())) {
+            self.sparks = (self.sets.sets.iter())
+                .map(|st| {
+                    (st.songs.iter())
+                        .filter_map(|x| set::find(x, &self.pool))
+                        .map(|k| {
+                            let tr = &self.pool[k].traits;
+                            (tr.energy.clamp(0.0, 1.0), tr.key.map_or(0, djsugar_engine::key::Key::camelot_number))
+                        })
+                        .collect()
+                })
+                .collect();
+            self.sparks_at = Some((self.rev, self.pool.len()));
+        }
         chip(p, s, Rect::new(r.x, r.y, r.w, bh), "NEW SET", false, Prep::NewSet);
         let top = r.y + bh + 8.0;
         let rh = bh + 10.0;
@@ -408,8 +445,14 @@ impl Prepare {
                 k => format!("{k} songs"),
             };
             let more = if st.minutes > 0 { format!("{count}, {} min wished", st.minutes) } else { count };
-            p.text_in(b.x + 12.0, b.y + b.h * 0.5 - 2.0, b.w - 24.0, BODY, &st.name);
-            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 12.0, b.w - 24.0, SOFT, &more);
+            // Energy as a line and each song's key as a dot, so a set's shape reads without opening it.
+            let sw = if self.sparks.get(i).is_some_and(|k| k.len() > 1) { (b.w * 0.36).min(110.0) } else { 0.0 };
+            let tw = b.w - 24.0 - sw;
+            p.text_in(b.x + 12.0, b.y + b.h * 0.5 - 2.0, tw, BODY, &st.name);
+            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 12.0, tw, SOFT, &more);
+            if sw > 0.0 {
+                spark(p, &self.sparks[i], Rect::new(b.x + b.w - sw - 8.0, b.y + 6.0, sw, b.h - 12.0));
+            }
             hit(s, b, Target::Prepare(Prep::OpenSet(i)));
         }
         let fy = r.y + r.h - foot + 8.0;
@@ -434,7 +477,6 @@ impl Prepare {
         let items = [
             ("PLAY SET", true, Prep::Play),
             ("CURVE", self.desk.curving, Prep::Curve),
-            ("3D VIEW", self.desk.depth, Prep::Depth),
             ("AUTO ORDER", false, Prep::Order),
             ("PLAN JOINS", false, Prep::PlanAll),
             ("FILL", false, Prep::Fill),
@@ -445,103 +487,85 @@ impl Prepare {
         wrap(p, s, Rect::new(r.x + 10.0, y, r.w - 20.0, bh), y, bh, &items) + 8.0
     }
 
-    /// The set at a glance: its energy over the wished curve, its keys, the weak joins marked; a press opens
-    /// the curve to draw.
-    pub(super) fn chart(&mut self, p: &mut Painter, s: &mut State, st: &set::Set, r: Rect) {
-        p.rect(r.x, r.y, r.w, r.h, 10.0, theme::PANEL);
-        hit(s, r, Target::Prepare(Prep::Curve));
+    /// The set in a line, then WHAT NEXT: the three songs that fit best after the song picked, or at the end;
+    /// returns the foot.
+    pub(super) fn glance(&mut self, p: &mut Painter, s: &mut State, st: &set::Set, r: Rect, bh: f32) -> f32 {
         let mins = self.worked.totals.seconds / 60.0;
         let len = match (st.songs.len(), st.minutes) {
             (1, 0) => format!("1 song, {mins:.0} min"),
             (n, 0) => format!("{n} songs, {mins:.0} min"),
             (n, w) => format!("{n} songs, {mins:.0} of {w} min"),
         };
-        let lw = p.text_width(SOFT, &len);
-        p.text_in(r.x + 12.0, r.y + 18.0, (r.w - lw - 36.0).max(0.0), HEAD, &st.name);
-        p.text(r.x + r.w - lw - 12.0, r.y + 18.0, SOFT, &len);
-        let g = Rect::new(r.x + 12.0, r.y + 28.0, r.w - 24.0, (r.h - 70.0).max(20.0));
-        if self.desk.depth && !st.songs.is_empty() && Self::deep(s, g) {
-            self.landscape(p, st, g);
-        } else {
-            self.graph(p, st, g, None);
-        }
-        self.key_lane(p, st, Rect::new(g.x, g.y + g.h + 3.0, g.w, 16.0));
-        let keys = fitted_keys(p, &self.worked.totals.keys, r.w - 24.0);
-        let legend = if self.worked.flags.is_empty() {
-            keys
-        } else {
-            let n = self.worked.flags.len();
-            format!("{n} weak join{}, marked in amber   {keys}", if n == 1 { "" } else { "s" })
+        let keys = fitted_keys(p, &self.worked.totals.keys, r.w * 0.5);
+        let more = match self.worked.flags.len() {
+            0 => format!("{len}   {keys}"),
+            n => format!("{len}, {n} weak join{}   {keys}", if n == 1 { "" } else { "s" }),
         };
-        p.text_in(r.x + 12.0, r.y + r.h - 8.0, r.w - 24.0, SOFT, &legend);
+        let mw = p.text_width(SOFT, &more).min(r.w * 0.6);
+        p.text_in(r.x + 4.0, r.y + 16.0, (r.w - mw - 24.0).max(0.0), HEAD, &st.name);
+        p.text_in(r.x + r.w - mw - 4.0, r.y + 16.0, mw, SOFT, &more);
+        let mut y = r.y + 26.0;
+        let slot = self.item.map_or(st.songs.len(), |i| i + 1).min(st.songs.len());
+        if self.next_at != Some((self.rev, slot)) {
+            self.next = set::suggest(st, slot, &self.pool, 3);
+            self.next_at = Some((self.rev, slot));
+        }
+        if self.next.is_empty() {
+            return y + 6.0;
+        }
+        let label = format!("NEXT AT {}", slot + 1);
+        let lw = p.text_width(LABEL, &label) + 12.0;
+        let gap = 6.0;
+        let n = self.next.len() as f32;
+        let mut x = r.x + 4.0 + lw;
+        if (r.x + r.w - x - gap * (n - 1.0)) / n < 150.0 {
+            p.text(r.x + 4.0, y + 10.0, Style { colour: DIM, ..LABEL }, &label);
+            y += 16.0;
+            x = r.x;
+        } else {
+            p.text(r.x + 4.0, y + bh * 0.5 + 4.0, Style { colour: DIM, ..LABEL }, &label);
+        }
+        let cw = (r.x + r.w - x - gap * (n - 1.0)) / n;
+        for k in 0..self.next.len() {
+            let (i, c) = &self.next[k];
+            let b = Rect::new(x, y, cw, bh);
+            let down = s.pressed(Target::Prepare(Prep::Next(k)));
+            p.rect(b.x, b.y, b.w, b.h, 8.0, if down { fade(ACCENT, 0x40) } else { theme::RAISED });
+            let ink = chem::colour(c.score);
+            p.disc(b.x + 14.0, b.y + b.h * 0.5, 4.5, ink, ink);
+            let pk = &self.pool[*i];
+            let why = c.reasons.first().cloned().unwrap_or_default();
+            if bh >= 40.0 {
+                p.text_in(b.x + 26.0, b.y + b.h * 0.5 - 2.0, b.w - 34.0, BODY, &pk.song.title);
+                p.text_in(b.x + 26.0, b.y + b.h * 0.5 + 13.0, b.w - 34.0, SOFT, &why);
+            } else {
+                p.text_in(b.x + 26.0, b.y + b.h * 0.5 + 5.0, b.w - 34.0, BODY, &format!("+ {}", pk.song.title));
+            }
+            hit(s, b, Target::Prepare(Prep::Next(k)));
+            x += cw + gap;
+        }
+        y + bh + 8.0
     }
 
-    /// The set drawn as ground in depth when there is room and the phone is cool; flat when warm or calm.
-    pub(super) fn deep(s: &State, g: Rect) -> bool {
-        g.h >= 110.0 && djsugar_engine::background::heat() < 2 && !s.settings.on(crate::settings::Opt::Calm)
-    }
-
-    /// The set as a landscape: its energy as ridges running back from the front, each song a node in its key's
-    /// colour on the front ridge, the wished curve over it and the weak joins in amber.
-    fn landscape(&self, p: &mut Painter, st: &set::Set, g: Rect) {
-        p.rect(g.x, g.y, g.w, g.h, 4.0, theme::WELL);
-        let n = st.songs.len();
-        let traits = |i: usize| self.worked.at.get(i).copied().flatten().map(|k| &self.pool[k].traits);
-        let energy: Vec<f32> = (0..n).map(|i| traits(i).map_or(0.0, |t| t.energy.clamp(0.0, 1.0))).collect();
-        let wheel: Vec<u8> =
-            (0..n).map(|i| traits(i).and_then(|t| t.key).map_or(0, djsugar_engine::key::Key::camelot_number)).collect();
-        let span = (n.max(2) - 1) as f32;
-        // Energy along the set, eased between songs; ridges further back sink and lean right.
-        let at = |a: f32| -> f32 {
-            if n < 2 {
-                return energy.first().copied().unwrap_or(0.0);
-            }
-            let f = (a * span).clamp(0.0, span);
-            let k = (f as usize).min(n - 2);
-            let t = f - k as f32;
-            let t = t * t * (3.0 - 2.0 * t);
-            energy[k] + (energy[k + 1] - energy[k]) * t
+    /// The step from song `i` to the next in words: the tempo stretch, the key move, the energy change.
+    pub(super) fn step_words(&self, i: usize) -> Option<String> {
+        let tr = |k: usize| self.worked.at.get(k).copied().flatten().map(|x| &self.pool[x].traits);
+        let (a, b) = (tr(i)?, tr(i + 1)?);
+        let (_, stretch, half) = chem::tempo(a.bpm, b.bpm);
+        let tempo = match (stretch.abs() < 0.5, half) {
+            (true, false) => "same tempo".to_string(),
+            (true, true) => "half time".to_string(),
+            _ => format!(
+                "{:.0}% {}{}",
+                stretch.abs(),
+                if stretch > 0.0 { "slower" } else { "faster" },
+                if half { ", half time" } else { "" }
+            ),
         };
-        let base = g.y + g.h - 6.0;
-        let lift = g.h * 0.62;
-        let to = |a: f32, d: f32, h: f32| -> (f32, f32) {
-            (g.x + g.w * (a * (1.0 - 0.1 * d) + 0.07 * d), base - d * g.h * 0.3 - h * lift * (1.0 - 0.45 * d))
-        };
-        let height = |a: f32, d: f32| at(a) * (1.0 - 0.5 * d) + 0.04 * (a * 23.0 + d * 7.0).sin() * d;
-        let cols = (n * 3).clamp(12, 32);
-        let rows = 4;
-        for j in (0..rows).rev() {
-            let (d0, d1) = ((j + 1) as f32 / rows as f32, j as f32 / rows as f32);
-            for c in 0..cols {
-                let (a0, a1) = (c as f32 / cols as f32, (c + 1) as f32 / cols as f32);
-                let h = [height(a0, d0), height(a1, d0), height(a1, d1), height(a0, d1)];
-                let q = [to(a0, d0, h[0]), to(a1, d0, h[1]), to(a1, d1, h[2]), to(a0, d1, h[3])];
-                let near = wheel[((a0 + a1) * 0.5 * span).round() as usize % n.max(1)];
-                let lit = (0.55 + (h[1] - h[0]) * 6.0 + (h[3] - h[0]) * 2.0).clamp(0.25, 1.0);
-                let hue = home::key_colour(near);
-                let ground = rgb(0x120f2a);
-                let tone =
-                    mix(ground, mix(ACCENT, hue, 0.55), ((h[0] + h[2]) * 0.5 * 0.9 + 0.1) * lit * (1.0 - d1 * 0.5));
-                p.tri([q[0], q[1], q[2]], 0.0, tone);
-                p.tri([q[0], q[2], q[3]], 0.0, tone);
-            }
-        }
-        let wished: Vec<(f32, f32)> = (0..=16).map(|k| k as f32 / 16.0).map(|a| to(a, 0.0, st.shape.at(a))).collect();
-        trace(p, &wished, 1.5, fade(DIM, 0xb0));
-        for f in &self.worked.flags {
-            if f.kind != Clash::Key {
-                let (x, _) = to((f.at as f32 + 0.5) / span, 0.0, 0.0);
-                p.rect(x - 1.0, g.y + 2.0, 2.0, g.h - 8.0, 1.0, fade(AMBER, 0x70));
-            }
-        }
-        for i in 0..n {
-            let a = if n < 2 { 0.5 } else { i as f32 / span };
-            let (x, y) = to(a, 0.0, energy[i]);
-            let c = home::key_colour(wheel[i]);
-            p.rect(x - 0.75, y, 1.5, base - y, 0.5, fade(c, 0x50));
-            p.glow(x - 10.0, y - 10.0, 20.0, 20.0, 10.0, 8.0, fade(c, 0x60));
-            p.disc(x, y, 5.0, mix(c, rgb(0xffffff), 0.45), c);
-        }
+        let (key, _) = chem::key_move(a.key, b.key);
+        let e = ((b.energy - a.energy) * 10.0).round() as i32;
+        let energy = if e == 0 { "same energy".to_string() } else { format!("energy {e:+}") };
+        Some(format!("{tempo} / {key} / {energy}"))
     }
 
     /// The song's place along the graph.
@@ -581,29 +605,6 @@ impl Prepare {
             if f.kind == Clash::Tempo && p.text_width(LABEL, "BPM") + 6.0 < g.w / st.songs.len().max(1) as f32 {
                 p.text(x + 3.0, g.y + 11.0, Style { colour: AMBER, ..LABEL }, "BPM");
             }
-        }
-    }
-
-    /// Each song's key under the graph, written where there is room; a clash between two marked.
-    fn key_lane(&self, p: &mut Painter, st: &set::Set, r: Rect) {
-        let n = st.songs.len();
-        let room = r.w / n.max(2) as f32;
-        for i in 0..n {
-            let x = Self::x_of(st, r, i);
-            let key = self.worked.at.get(i).copied().flatten().and_then(|k| self.pool[k].traits.key);
-            match key {
-                Some(k) if room >= p.text_width(LABEL, "12A") + 6.0 => {
-                    let w = k.wheel();
-                    let tw = p.text_width(LABEL, &w);
-                    p.text((x - tw * 0.5).clamp(r.x, r.x + r.w - tw), r.y + 11.0, Style { colour: KEYS, ..LABEL }, &w);
-                }
-                Some(_) => p.rect(x - 2.0, r.y + 6.0, 4.0, 4.0, 2.0, KEYS),
-                None => p.rect(x - 2.0, r.y + 6.0, 4.0, 4.0, 2.0, theme::BORDER),
-            }
-        }
-        for f in self.worked.flags.iter().filter(|f| f.kind == Clash::Key) {
-            let (a, b) = (Self::x_of(st, r, f.at), Self::x_of(st, r, f.at + 1));
-            p.rect(a + (b - a) * 0.3, r.y + r.h - 2.0, (b - a) * 0.4, 2.0, 1.0, AMBER);
         }
     }
 
