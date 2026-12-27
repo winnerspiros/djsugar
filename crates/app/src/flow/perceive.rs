@@ -50,6 +50,23 @@ pub fn octave_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
     [1.0, 2.0, 0.5].into_iter().find(|k| ((grid_bpm / (catalogue_bpm * k)) - 1.0).abs() <= 0.04)
 }
 
+/// Below this grid confidence a catalogue tempo that disagrees beyond an octave is the truer one.
+pub const TRUST_GRID: f32 = 0.6;
+
+/// Sets an unsure grid's tempo to the catalogue's (TIDAL, Deezer) where they disagree beyond an octave, its bars
+/// re-derived from the same first downbeat; returns the grid's own tempo where it did. A 4:3 misread (133.7 for
+/// 100) made a 2% pair look 32% apart.
+pub fn trust_catalogue(a: &mut super::Aura, catalogue_bpm: f64) -> Option<f64> {
+    let unsure = !a.grid || a.confidence < TRUST_GRID;
+    if !unsure || catalogue_bpm <= 0.0 || a.bpm <= 0.0 || octave_against(a.bpm, catalogue_bpm).is_some() {
+        return None;
+    }
+    let own = a.bpm;
+    a.bar *= own / catalogue_bpm;
+    a.bpm = catalogue_bpm;
+    Some(own)
+}
+
 /// The features of a song from its aura.
 pub fn features(a: &Aura) -> Features {
     let energy: Vec<f32> =
@@ -149,6 +166,9 @@ impl Profile {
             }
             if let Some(k) = octave_against(f.bpm, m.bpm).filter(|&k| k != 1.0) {
                 s += &format!(", the grid at {k}x the catalogue's tempo");
+            }
+            if f.grid < TRUST_GRID && m.bpm > 0.0 && octave_against(f.bpm, m.bpm).is_none() {
+                s += ", the grid unsure: mixed at the catalogue's tempo";
             }
         }
         for t in self.tags().iter().take(4) {
@@ -454,5 +474,20 @@ mod tests {
         assert_eq!(octave_against(64.0, 128.0), Some(0.5));
         assert_eq!(octave_against(104.4, 131.0), None);
         assert_eq!(octave_against(104.4, 0.0), None);
+    }
+
+    #[test]
+    fn an_unsure_grid_takes_the_catalogue_tempo() {
+        let at = |bpm: f64, confidence: f32| {
+            let a = aura_of(&minute(), Some(sugar_analysis::Grid { bpm, first_beat: 0.0 }));
+            super::super::Aura { grid: true, confidence, bar: 240.0 / bpm, ..a }
+        };
+        let mut a = at(133.7, 0.35);
+        assert_eq!(trust_catalogue(&mut a, 100.0), Some(133.7));
+        assert!((a.bpm - 100.0).abs() < 1e-9 && (a.bar - 2.4).abs() < 1e-9);
+        let mut sure = at(140.1, 0.59);
+        assert_eq!(trust_catalogue(&mut sure, 140.0), None, "agreeing is kept");
+        sure.confidence = 0.9;
+        assert_eq!(trust_catalogue(&mut sure, 100.0), None, "a sure grid is kept");
     }
 }

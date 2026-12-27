@@ -299,11 +299,23 @@ impl Account {
     }
 
     /// Asks each track's own row for a tempo its list row left out (a radio's rows often do), so the next song is
-    /// picked by how it mixes; returns how many came with one.
-    pub fn fill_tempos(&self, ids: &[String]) -> usize {
-        let lacks = |id: &&String| tempo_of(id).is_none_or(|(b, _)| b <= 0.0);
-        let asked = |id: &String| self.api(&format!("{PLAY}/tracks/{id}")).inspect(|v| note_tempo(id, v)).is_ok();
-        ids.iter().filter(lacks).filter(|id| asked(id) && !lacks(id)).count()
+    /// picked by how it mixes; returns how many lacked one, how many came with one, and the first refusal.
+    pub fn fill_tempos(&self, ids: &[String]) -> (usize, usize, Option<String>) {
+        let lacks = |id: &String| tempo_of(id).is_none_or(|(b, _)| b <= 0.0);
+        let (mut lacked, mut got, mut err) = (0, 0, None);
+        for id in ids.iter().filter(|id| lacks(id)) {
+            lacked += 1;
+            match self.api(&format!("{PLAY}/tracks/{id}")) {
+                Ok(v) => {
+                    note_tempo(id, &v);
+                    got += usize::from(!lacks(id));
+                }
+                Err(e) => {
+                    err.get_or_insert_with(|| e.to_string());
+                }
+            }
+        }
+        (lacked, got, err)
     }
 
     /// What TIDAL says of a track beyond its row: its recording code, album, tempo, key, loudness, whether it is

@@ -4351,6 +4351,7 @@ impl State {
         {
             aura.confidence *= 0.5;
         }
+        crate::flow::perceive::trust_catalogue(&mut aura, catalogue.map_or(0.0, |m| m.bpm));
         // The Greek song table's genre and meter where it holds the song: a 9/8 or 7/8 is never beatmatched.
         let isrc = catalogue.map_or("", |m| m.isrc.as_str());
         if let Some(s) = crate::flow::greek::find(isrc, &l.entry.artist, &l.entry.title) {
@@ -14575,7 +14576,10 @@ impl State {
         let prof = crate::flow::perceive::profile(self, &key);
         let feat = prof.map(|p| &p.features);
         let meta = prof.and_then(|p| p.meta.as_ref());
-        let bpm = feat.map(|f| f.bpm as f32).filter(|b| *b > 0.0).or(meta.map(|m| m.bpm as f32)).unwrap_or(0.0);
+        // The planner's tempo (an unsure grid's set to the catalogue's), so the pick and the mix agree on it.
+        let heard = self.aura_of(d).map(|a| a.bpm as f32).filter(|b| *b > 0.0);
+        let bpm = heard.or(feat.map(|f| f.bpm as f32).filter(|b| *b > 0.0)).or(meta.map(|m| m.bpm as f32));
+        let bpm = bpm.unwrap_or(0.0);
         let tone = feat
             .and_then(|f| f.key.as_ref())
             .and_then(|k| djsugar_engine::key::Key::parse(&k.0))

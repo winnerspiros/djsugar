@@ -1887,8 +1887,12 @@ impl Hub {
                 crate::log::note(&format!("related from TIDAL's radio of {id}: {} songs", hits.len()));
                 let (tidal, ids): (_, Vec<String>) = (c.tidal.clone(), hits.iter().map(|h| h.id.clone()).collect());
                 crate::pool::run("tempos", move || {
-                    let n = tidal.fill_tempos(&ids);
-                    crate::log::note(&format!("TIDAL: {n} of the radio's {} songs' tempos asked for", ids.len()));
+                    let (lacked, got, err) = tidal.fill_tempos(&ids);
+                    let err = err.map_or_else(String::new, |e| format!(", first refusal: {e}"));
+                    crate::log::note(&format!(
+                        "TIDAL: {} of the radio's songs came with a tempo, {lacked} asked, {got} answered{err}",
+                        ids.len() - lacked
+                    ));
                 });
                 hits
             }
