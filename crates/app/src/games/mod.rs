@@ -31,16 +31,8 @@ pub struct Games {
 /// The Games tab in `r`: the open game under a bar with the way back, or the games as cards.
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
-    if let Some(g) = s.games.open {
-        let bar = 52.0;
-        let back = Rect::new(r.x + 8.0, r.y + 2.0, 96.0, 48.0);
-        let down = s.pressed(Target::Games(Tap::Back));
-        theme::labelled(p, back, "< Games", 15.0, false, down, theme::ACCENT);
-        hit(s, back, Target::Games(Tap::Back));
-        let name = GAMES.get(usize::from(g)).map_or("", |g| g.0);
-        p.text(back.x + back.w + 14.0, r.y + 33.0, theme::style(19.0, Weight::Bold, TEXT), name);
-        let body = Rect::new(r.x, r.y + bar, r.w, r.h - bar);
-        return karaoke::draw(p, s, body);
+    if s.games.open.is_some() {
+        return karaoke::draw(p, s, r);
     }
     let pad = 16.0;
     p.text(r.x + pad, r.y + 40.0, theme::style(26.0, Weight::Bold, TEXT), "Games");

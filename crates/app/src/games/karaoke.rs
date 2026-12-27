@@ -6,27 +6,27 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
+mod home;
+mod look;
+mod party;
+mod results;
+mod stage;
+
 use djsugar_engine::karaoke::lan;
-use djsugar_engine::karaoke::melody::{Kind, Line};
+use djsugar_engine::karaoke::melody::Line;
 use djsugar_engine::karaoke::pitch::Live;
 use djsugar_engine::karaoke::score::{Level, Scorer, Totals};
 use djsugar_engine::karaoke::songtxt;
 use djsugar_engine::karaoke::voice::Voice;
 use sugar_layout::Rect;
-use sugar_ui::{Painter, Style, Weight, rgb};
+use sugar_ui::{Painter, rgb};
 
-use super::Tap as GameTap;
 use crate::library::Entry;
-use crate::state::{State, Target};
-use crate::sugar::{fade, hit};
-use crate::theme::{self, ACCENT, DIM, FAINT, TEXT};
+use crate::state::State;
 
 /// The singers' colours, in seat order.
 pub const COLOURS: [u32; 6] =
-    [rgb(0x4a9eff), rgb(0xff4fa8), rgb(0x30c158), rgb(0xffa23a), rgb(0xb36bff), rgb(0x2ad4d4)];
-const GOLD: u32 = rgb(0xffd23a);
-/// The least height of anything tapped.
-const TOUCH: f32 = 48.0;
+    [rgb(0x2fd8ee), rgb(0xff3d7f), rgb(0x34d399), rgb(0xfbbf24), rgb(0x8b5cf6), rgb(0xff8a3d)];
 /// Seconds of pitch line kept behind the singing.
 pub const TRAIL: f64 = 6.0;
 
@@ -40,11 +40,18 @@ pub enum Tap {
     RemoveSinger(u8),
     Level(u8),
     Key(i8),
-    Tempo(i8),
+    /// The key and tempo set at once by a place on their sliders.
+    SetKey(i8),
+    SetTempo(i8),
+    /// The singers' delay set by a place on its slider (steps of 20 ms), or nudged by 10 ms.
+    SetDelay(u8),
+    Delay(i8),
     /// The song's own voice kept faintly to sing along to, or taken out whole.
     Guide,
     /// Takes saved as the voice alone, or over the song.
     VoiceOnly,
+    /// Takes kept at all.
+    Rec,
     Calibrate,
     /// Phones on this network may join as microphones.
     Room,
@@ -52,12 +59,26 @@ pub enum Tap {
     BeMic,
     QueuePlaying,
     QueueFile(u16),
-    /// The song files' page, a step back or on.
+    /// A song of the library, by its place among the entries.
+    QueueEntry(u32),
+    /// Sung now: put first in the queue and begun.
+    SingFile(u16),
+    SingEntry(u32),
+    /// The songs' page, a step back or on.
     FilePage(i8),
     Unqueue(u8),
     Sing(u8),
+    /// The party page open or shut.
+    Party(bool),
+    /// The settings pane: which of its parts, and open or shut where it lies over the stage.
+    Pane(u8),
+    Panel,
+    Restart,
+    Pause,
     Stop,
     Done,
+    /// The last song once more, with the same singers.
+    Again,
 }
 
 /// Where a singer's voice comes from.
@@ -89,6 +110,18 @@ pub struct SongFile {
 }
 
 impl Song {
+    /// The song's name and who it is by.
+    pub fn names(&self) -> (String, String) {
+        match self {
+            Song::Entry(e) => (e.title.to_string(), e.artist.to_string()),
+            Song::File(f) => (f.song.title.clone(), f.song.artist.clone()),
+        }
+    }
+
+    pub fn duet(&self) -> bool {
+        matches!(self, Song::File(f) if f.song.parts.len() > 1)
+    }
+
     pub fn title(&self) -> String {
         match self {
             Song::Entry(e) if e.artist.is_empty() => e.title.to_string(),
@@ -122,12 +155,24 @@ pub struct Part {
     /// Recent frames: song seconds, pitch drawn and how well it was sung.
     pub trail: VecDeque<(f64, f32, f32)>,
     pub level: f32,
+    /// Notes sung well in a row, and the most in a row.
+    pub streak: u32,
+    pub best: u32,
+    /// The note and line being judged, with the credit summed and frames counted over each.
+    pub note_sum: ((usize, usize), f32, u32),
+    pub line_sum: (usize, f32, u32),
+    /// The last line's rating (0 best to 4) and the song's seconds it was given at.
+    pub rated: Option<(f64, u8)>,
 }
 
 /// A song being sung.
 pub struct Sing {
     pub deck: usize,
     pub title: String,
+    pub artist: String,
+    pub paused: bool,
+    /// The middle pitch of each lane's view, eased toward the notes near now.
+    pub mids: [f32; 2],
     pub parts: Vec<Part>,
     /// Each part's lines, as drawn.
     pub lines: Vec<Vec<Line>>,
@@ -179,6 +224,47 @@ pub struct Karaoke {
     pub sing: Option<Sing>,
     pub results: Vec<Score>,
     pub note: Option<String>,
+    pub page: Page,
+    pub pane: Pane,
+    /// The settings pane shown over the stage where there is no room beside it.
+    pub panel: bool,
+    /// Takes not kept.
+    pub no_takes: bool,
+    /// Songs sung lately, newest first, and the last turn to sing again.
+    pub recent: Vec<Song>,
+    pub last: Option<Turn>,
+    /// Frames drawn since the tab opened, and the frame the scores came up.
+    pub frame: u64,
+    pub results_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Home,
+    Party,
+}
+
+/// The parts of the settings pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pane {
+    #[default]
+    Sing,
+    Mics,
+    Mix,
+    Song,
+}
+
+impl Pane {
+    pub const ALL: [Pane; 4] = [Pane::Sing, Pane::Mics, Pane::Mix, Pane::Song];
+    pub fn name(self) -> &'static str {
+        match self {
+            Pane::Sing => "Sing",
+            Pane::Mics => "Mics",
+            Pane::Mix => "Mix",
+            Pane::Song => "Song",
+        }
+    }
 }
 
 /// The tempo moves by this share a step, and goes this many steps either way.
@@ -267,362 +353,186 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Arc<SongFile>> {
     found
 }
 
-fn tap(t: Tap) -> Target {
-    Target::Games(GameTap::Karaoke(t))
-}
-
-fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, t: Tap) {
-    theme::labelled(p, r, label, 15.0, on, s.pressed(tap(t)), ACCENT);
-    hit(s, r, tap(t));
-}
-
-fn heading(p: &mut Painter, x: f32, y: f32, text: &str) {
-    p.text(x, y, theme::style(13.0, Weight::Bold, DIM), text);
-}
-
-/// The karaoke pages in `r`: the lobby, the song being sung, or the scores.
+/// The karaoke pages in `r`: a phone being a mic, the song being sung, the scores, the party or the songs.
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
-    p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
-    if s.games.karaoke.sing.is_some() {
-        sing(p, s, r);
+    s.games.karaoke.frame += 1;
+    if s.games.karaoke.mic.is_some() || s.games.karaoke.mic_finding.is_some() {
+        party::be_mic(p, s, r);
+    } else if s.games.karaoke.sing.is_some() {
+        stage::draw(p, s, r);
     } else if !s.games.karaoke.results.is_empty() {
-        results(p, s, r);
+        results::draw(p, s, r);
+    } else if s.games.karaoke.page == Page::Party {
+        party::draw(p, s, r);
     } else {
-        lobby(p, s, r);
-    }
-}
-
-/// Singers and settings, then the queue and the songs to add: side by side when wide, one under the other else.
-fn lobby(p: &mut Painter, s: &mut State, r: Rect) {
-    let pad = 16.0;
-    let wide = r.w >= 760.0;
-    let col = if wide { (r.w - pad * 3.0) * 0.5 } else { r.w - pad * 2.0 };
-    let x0 = r.x + pad;
-    let mut y = r.y + 12.0;
-    let k = &s.games.karaoke;
-    let singers = k.singers.clone();
-    heading(p, x0, y + 14.0, "SINGERS");
-    y += 24.0;
-    for (i, g) in singers.iter().enumerate() {
-        let c = COLOURS[i % COLOURS.len()];
-        let row = Rect::new(x0, y, col, TOUCH);
-        p.rect(row.x, row.y + 12.0, 6.0, TOUCH - 24.0, 3.0, c);
-        let name = Rect::new(row.x + 14.0, row.y, (col * 0.42).max(100.0), TOUCH);
-        p.text_in(name.x, name.y + 30.0, name.w - 6.0, theme::style(16.0, Weight::Semibold, TEXT), &g.name);
-        hit(s, name, tap(Tap::Rename(i as u8)));
-        let x = Rect::new(row.x + row.w - TOUCH, row.y, TOUCH, TOUCH);
-        let input = Rect::new(name.x + name.w, row.y + 4.0, x.x - name.x - name.w - 6.0, TOUCH - 8.0);
-        button(p, s, input, &input_label(&g.input), false, Tap::Input(i as u8));
-        button(p, s, Rect::new(x.x, x.y + 4.0, x.w, x.h - 8.0), "x", false, Tap::RemoveSinger(i as u8));
-        y += TOUCH + 4.0;
-    }
-    let half = (col - 8.0) * 0.5;
-    if singers.len() < COLOURS.len() {
-        button(p, s, Rect::new(x0, y, half, TOUCH), "+ Singer", false, Tap::AddSinger);
-    }
-    let room_on = s.games.karaoke.room.is_some();
-    button(p, s, Rect::new(x0 + half + 8.0, y, half, TOUCH), "Phones as mics", room_on, Tap::Room);
-    y += TOUCH + 6.0;
-    if room_on {
-        let at = local_address().unwrap_or_else(|| "this network".into());
-        let msg = format!("On a phone: Games, Karaoke, Be a mic ({at})");
-        p.text_in(x0, y + 14.0, col, theme::style(12.5, Weight::Regular, DIM), &msg);
-        y += 22.0;
-    }
-    y += 8.0;
-    heading(p, x0, y + 14.0, "SINGING");
-    y += 24.0;
-    let third = (col - 16.0) / 3.0;
-    for (n, l) in Level::ALL.iter().enumerate() {
-        let on = s.games.karaoke.level == *l;
-        button(p, s, Rect::new(x0 + n as f32 * (third + 8.0), y, third, TOUCH), l.name(), on, Tap::Level(n as u8));
-    }
-    y += TOUCH + 8.0;
-    let k = &s.games.karaoke;
-    let (key, tempo, guide, delay) = (k.key, k.tempo, k.guide, k.delay);
-    y = stepper(p, s, Rect::new(x0, y, col, TOUCH), "Key", &format!("{key:+}"), Tap::Key(-1), Tap::Key(1)) + 8.0;
-    let pct = format!("{:+}%", (f64::from(tempo) * TEMPO_STEP * 100.0).round());
-    y = stepper(p, s, Rect::new(x0, y, col, TOUCH), "Tempo", &pct, Tap::Tempo(-1), Tap::Tempo(1)) + 8.0;
-    button(p, s, Rect::new(x0, y, half, TOUCH), "Guide voice", guide, Tap::Guide);
-    let cal = if s.games.karaoke.calibrating.is_some() {
-        "Listening...".to_string()
-    } else {
-        format!("Delay {} ms", (delay * 1000.0).round())
-    };
-    button(p, s, Rect::new(x0 + half + 8.0, y, half, TOUCH), &cal, false, Tap::Calibrate);
-    y += TOUCH + 8.0;
-    let mic_on = s.games.karaoke.mic.is_some() || s.games.karaoke.mic_finding.is_some();
-    let label = if s.games.karaoke.mic_finding.is_some() { "Finding a room..." } else { "Be a mic" };
-    button(p, s, Rect::new(x0, y, half, TOUCH), label, mic_on, Tap::BeMic);
-    let alone = s.games.karaoke.voice_only;
-    button(p, s, Rect::new(x0 + half + 8.0, y, half, TOUCH), "Takes: voice only", alone, Tap::VoiceOnly);
-    y += TOUCH + 8.0;
-    if let Some(n) = &s.games.karaoke.note {
-        p.text_in(x0, y + 16.0, col, theme::style(13.0, Weight::Regular, ACCENT), n);
-        y += 26.0;
-    }
-    let (qx, qy) = if wide { (x0 + col + pad, r.y + 12.0) } else { (x0, y + 8.0) };
-    queue(p, s, Rect::new(qx, qy, col, r.y + r.h - qy - 8.0));
-}
-
-/// A label with a value between a down and an up button.
-fn stepper(p: &mut Painter, s: &mut State, r: Rect, label: &str, value: &str, down: Tap, up: Tap) -> f32 {
-    p.text(r.x, r.y + 30.0, theme::style(15.0, Weight::Semibold, TEXT), label);
-    let b = TOUCH;
-    let up_r = Rect::new(r.x + r.w - b, r.y, b, b);
-    let down_r = Rect::new(up_r.x - b - 70.0, r.y, b, b);
-    button(p, s, down_r, "-", false, down);
-    button(p, s, up_r, "+", false, up);
-    theme::centred(p, Rect::new(down_r.x + b, r.y, 70.0, b), theme::style(15.0, Weight::Bold, TEXT), value);
-    r.y + r.h
-}
-
-fn queue(p: &mut Painter, s: &mut State, r: Rect) {
-    let mut y = r.y;
-    heading(p, r.x, y + 14.0, "QUEUE");
-    y += 24.0;
-    let turns = s.games.karaoke.queue.clone();
-    let names: Vec<String> = s.games.karaoke.singers.iter().map(|g| g.name.clone()).collect();
-    if turns.is_empty() {
-        p.text_in(r.x, y + 18.0, r.w, theme::style(13.0, Weight::Regular, FAINT), "Add a song below, then sing");
-        y += 30.0;
-    }
-    for (i, t) in turns.iter().enumerate().take(6) {
-        let who: Vec<&str> = t.singers.iter().filter_map(|&n| names.get(n).map(String::as_str)).collect();
-        let row = Rect::new(r.x, y, r.w, TOUCH + 8.0);
-        p.text_in(row.x, row.y + 20.0, row.w - 150.0, theme::style(15.0, Weight::Semibold, TEXT), &t.song.title());
-        p.text_in(row.x, row.y + 40.0, row.w - 150.0, theme::style(12.0, Weight::Regular, DIM), &who.join(" & "));
-        button(p, s, Rect::new(row.x + row.w - 146.0, row.y + 4.0, 90.0, TOUCH), "Sing", i == 0, Tap::Sing(i as u8));
-        button(p, s, Rect::new(row.x + row.w - TOUCH, row.y + 4.0, TOUCH, TOUCH), "x", false, Tap::Unqueue(i as u8));
-        y += TOUCH + 12.0;
-    }
-    y += 6.0;
-    button(p, s, Rect::new(r.x, y, r.w, TOUCH), "+ The song on the deck", false, Tap::QueuePlaying);
-    y += TOUCH + 12.0;
-    heading(p, r.x, y + 14.0, "SONG FILES");
-    y += 24.0;
-    let files = s.games.karaoke.files.clone();
-    if files.is_empty() {
-        let msg = if s.games.karaoke.files_scanned { "No song files in the music folders" } else { "Looking..." };
-        p.text_in(r.x, y + 18.0, r.w, theme::style(13.0, Weight::Regular, FAINT), msg);
-        return;
-    }
-    let fit = (((r.y + r.h - y) / (TOUCH + 4.0)) as usize).saturating_sub(1).max(1);
-    let pages = files.len().div_ceil(fit);
-    let page = s.games.karaoke.file_page.min(pages - 1);
-    for (n, f) in files.iter().enumerate().skip(page * fit).take(fit) {
-        let row = Rect::new(r.x, y, r.w, TOUCH);
-        let duet = if f.song.parts.len() > 1 { "  (duet)" } else { "" };
-        let label = format!("{} - {}{duet}", f.song.artist, f.song.title);
-        theme::control(p, row, 8.0, false, s.pressed(tap(Tap::QueueFile(n as u16))), ACCENT);
-        p.text_in(row.x + 12.0, row.y + 30.0, row.w - 24.0, theme::style(14.0, Weight::Regular, TEXT), &label);
-        hit(s, row, tap(Tap::QueueFile(n as u16)));
-        y += TOUCH + 4.0;
-    }
-    if pages > 1 {
-        let half = (r.w - 8.0) * 0.5;
-        button(p, s, Rect::new(r.x, y, half, TOUCH), "Back", false, Tap::FilePage(-1));
-        button(
-            p,
-            s,
-            Rect::new(r.x + half + 8.0, y, half, TOUCH),
-            &format!("{} / {pages}", page + 1),
-            false,
-            Tap::FilePage(1),
-        );
+        home::draw(p, s, r);
     }
 }
 
 /// This device's address on the local network, for phones to be told.
-fn local_address() -> Option<String> {
+pub fn local_address() -> Option<String> {
     let socket = std::net::UdpSocket::bind(("0.0.0.0", 0)).ok()?;
     socket.connect(("192.168.255.255", 9)).ok()?;
     Some(socket.local_addr().ok()?.ip().to_string())
 }
 
-/// The song being sung: scores on top, a lane of notes and pitch lines per part, the words, then the controls.
-fn sing(p: &mut Painter, s: &mut State, r: Rect) {
-    let Some(g) = &s.games.karaoke.sing else { return };
-    let pad = 12.0;
-    let at = g.at;
-    p.text_in(r.x + pad, r.y + 26.0, r.w - pad * 2.0, theme::style(17.0, Weight::Bold, TEXT), &g.title);
-    let chip_w = ((r.w - pad * 2.0) / g.parts.len().max(1) as f32).min(220.0);
-    for (i, part) in g.parts.iter().enumerate() {
-        let x = r.x + pad + i as f32 * chip_w;
-        let t = part.scorer.totals();
-        p.rect(x, r.y + 38.0, 6.0, 30.0, 3.0, part.colour);
-        p.text_in(x + 12.0, r.y + 52.0, chip_w - 18.0, theme::style(13.0, Weight::Semibold, DIM), &part.name);
-        let pts = format!("{}", t.points as i64);
-        p.text(x + 12.0, r.y + 70.0, theme::style(17.0, Weight::Bold, part.colour), &pts);
-        let lv = (part.level * 8.0).clamp(0.0, 1.0);
-        p.rect(x + 12.0, r.y + 76.0, (chip_w - 30.0) * lv, 3.0, 1.5, part.colour);
-    }
-    let per_row = if r.w < 600.0 { 3 } else { 6 };
-    let controls = (6 / per_row) as f32 * (TOUCH + 8.0) + pad;
-    let top = r.y + 88.0;
-    let room = r.y + r.h - controls - top;
-    let lanes: Vec<usize> = {
-        let mut l: Vec<usize> = g.parts.iter().map(|p| p.part).collect();
-        l.sort_unstable();
-        l.dedup();
-        l
-    };
-    let words_h = (room * 0.3).clamp(60.0, 120.0);
-    let lane_h = ((room - words_h * lanes.len() as f32) / lanes.len().max(1) as f32).max(60.0);
-    let mut y = top;
-    for &lane in &lanes {
-        let lines = g.lines.get(lane).map(Vec::as_slice).unwrap_or(&[]);
-        let current = lines.iter().position(|l| at < l.end() + 0.3).unwrap_or(lines.len());
-        let line = lines.get(current);
-        let rr = Rect::new(r.x + pad, y, r.w - pad * 2.0, lane_h - 8.0);
-        p.outlined(rr.x, rr.y, rr.w, rr.h, 12.0, theme::PANEL, 1.0, theme::BORDER);
-        if let Some(line) = line {
-            notes(p, rr, line, at, g.parts.iter().filter(|p| p.part == lane), s.games.karaoke.key);
-        } else if !g.status.is_empty() {
-            theme::centred(p, rr, theme::style(14.0, Weight::Regular, DIM), &g.status);
-        }
-        let wr = Rect::new(r.x + pad, y + lane_h, r.w - pad * 2.0, words_h);
-        words(p, wr, lines, current, at);
-        y += lane_h + words_h;
-    }
-    let by = r.y + r.h - controls + 4.0;
-    let bw = ((r.w - pad * 2.0 - 8.0 * (per_row - 1) as f32) / per_row as f32).min(150.0);
-    let k = &s.games.karaoke;
-    let (key, tempo, guide) = (k.key, k.tempo, k.guide);
-    let row = [
-        ("Stop".to_string(), Tap::Stop, false),
-        (format!("Key ({key:+}) -"), Tap::Key(-1), false),
-        ("Key +".to_string(), Tap::Key(1), false),
-        (format!("Slow ({:+}%)", (f64::from(tempo) * TEMPO_STEP * 100.0).round()), Tap::Tempo(-1), false),
-        ("Faster".to_string(), Tap::Tempo(1), false),
-        ("Guide".to_string(), Tap::Guide, guide),
-    ];
-    for (n, (label, t, on)) in row.into_iter().enumerate() {
-        let (cx, cy) = ((n % per_row) as f32, (n / per_row) as f32);
-        button(p, s, Rect::new(r.x + pad + cx * (bw + 8.0), by + cy * (TOUCH + 8.0), bw, TOUCH), &label, on, t);
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::Tap as G;
 
-/// A line's notes as bars over pitch rows across its time, golden ones gold, with each singer's line drawn over.
-fn notes<'a>(p: &mut Painter, r: Rect, line: &Line, at: f64, parts: impl Iterator<Item = &'a Part>, key: i8) {
-    let key = i32::from(key);
-    let scored = || line.notes.iter().filter(|n| n.kind != Kind::Free);
-    let lo = scored().map(|n| n.pitch).min().unwrap_or(60) + key - 3;
-    let hi = scored().map(|n| n.pitch).max().unwrap_or(60) + key + 3;
-    let rows = (hi - lo).max(8) as f32;
-    let (t0, t1) = (line.start() - 0.3, line.end() + 0.3);
-    let x_of = |t: f64| r.x + 10.0 + ((t - t0) / (t1 - t0)) as f32 * (r.w - 20.0);
-    let y_of = |m: f32| r.y + r.h - 10.0 - (m - lo as f32) / rows * (r.h - 20.0);
-    let bar = ((r.h - 20.0) / rows).clamp(6.0, 18.0);
-    for n in &line.notes {
-        let (x0, x1) = (x_of(n.start), x_of(n.end()));
-        let y = y_of((n.pitch + key) as f32) - bar * 0.5;
-        let colour = match n.kind {
-            Kind::Golden => GOLD,
-            Kind::Free => FAINT,
-            _ => rgb(0x6a6a72),
-        };
-        let fill = if n.kind == Kind::Free { fade(colour, 0x40) } else { fade(colour, 0xb0) };
-        p.rect(x0, y, (x1 - x0 - 2.0).max(3.0), bar, bar * 0.5, fill);
-    }
-    for part in parts {
-        let mut last: Option<(f32, f32)> = None;
-        for &(t, m, credit) in &part.trail {
-            if t < t0 || t > t1 || !m.is_finite() {
-                last = None;
-                continue;
-            }
-            let pt = (x_of(t), y_of(m));
-            let c = if credit >= 0.5 { part.colour } else { fade(part.colour, 0x70) };
-            if let Some(l) = last.filter(|l| pt.0 - l.0 < 12.0) {
-                p.line(l, pt, 3.0, c);
-            }
-            last = Some(pt);
-        }
-    }
-    let x = x_of(at).clamp(r.x, r.x + r.w);
-    p.rect(x - 1.0, r.y + 4.0, 2.0, r.h - 8.0, 1.0, fade(TEXT, 0x90));
-}
+    const SONG: &str = "#TITLE:Midnight Lanterns\n#ARTIST:The Night Owls\n#BPM:240\n: 0 4 0 Dash\n: 4 4 2 ing \n: 8 4 4 through \n: 12 6 5 the \n* 18 8 7 snow\n- 30\n: 32 4 4 In \n: 36 4 2 a \n: 40 6 0 one \n: 46 4 2 horse \n: 50 8 4 o\n: 58 4 4 pen \n: 62 6 2 sleigh\n- 72\n: 74 4 0 O'er \n: 78 4 0 the \n: 82 6 7 fields \n: 88 8 5 we \n: 96 6 4 go\nE";
 
-/// The line being sung with its words filling in as they are sung, and the next line under it.
-fn words(p: &mut Painter, r: Rect, lines: &[Line], current: usize, at: f64) {
-    let big = theme::style((r.h * 0.3).clamp(18.0, 30.0), Weight::Bold, TEXT);
-    let small = theme::style((r.h * 0.2).clamp(13.0, 20.0), Weight::Semibold, FAINT);
-    if let Some(line) = lines.get(current) {
-        let text = line.text();
-        let w = p.text_width(big, &text).min(r.w);
-        let mut x = r.x + (r.w - w) * 0.5;
-        let y = r.y + r.h * 0.45;
-        for n in &line.notes {
-            if n.text == "~" {
-                continue;
-            }
-            let colour = if at >= n.end() {
-                ACCENT
-            } else if at >= n.start {
-                rgb(0xffb0d8)
-            } else if n.kind == Kind::Golden {
-                GOLD
-            } else {
-                TEXT
-            };
-            p.text(x, y, Style { colour, ..big }, &n.text);
-            x += p.text_width(big, &n.text);
+    fn singing(singers: usize) -> State {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = crate::state::View::Games;
+        s.games_tap(G::Open(0));
+        for _ in 1..singers {
+            s.games_tap(G::Karaoke(Tap::AddSinger));
         }
+        let song = songtxt::parse(SONG).expect("reads");
+        s.games.karaoke.files = vec![Arc::new(SongFile { audio: "/nowhere/t.ogg".into(), song })];
+        s.games.karaoke.files_scanned = true;
+        s.games_tap(G::Karaoke(Tap::SingFile(0)));
+        s
     }
-    if let Some(next) = lines.get(current + 1) {
-        let text = next.text();
-        let w = p.text_width(small, &text).min(r.w);
-        p.text_in(r.x + (r.w - w) * 0.5, r.y + r.h * 0.85, r.w, small, &text);
-    }
-}
 
-/// Each singer's points, rating and how they sang, with where the take was saved.
-fn results(p: &mut Painter, s: &mut State, r: Rect) {
-    let pad = 16.0;
-    let all = s.games.karaoke.results.clone();
-    p.text(r.x + pad, r.y + 34.0, theme::style(22.0, Weight::Bold, TEXT), "Scores");
-    let wide = r.w >= 700.0;
-    let per_row = if wide { all.len().clamp(1, 3) } else { 1 };
-    let cw = (r.w - pad * (per_row as f32 + 1.0)) / per_row as f32;
-    let ch = 190.0;
-    for (i, res) in all.iter().enumerate() {
-        let (cx, cy) = ((i % per_row) as f32, (i / per_row) as f32);
-        let c = Rect::new(r.x + pad + cx * (cw + pad), r.y + 54.0 + cy * (ch + pad), cw, ch);
-        p.outlined(c.x, c.y, c.w, c.h, 14.0, theme::PANEL, 1.0, theme::BORDER);
-        p.rect(c.x + 14.0, c.y, c.w - 28.0, 3.0, 1.5, res.colour);
-        p.text_in(c.x + 16.0, c.y + 30.0, c.w - 32.0, theme::style(16.0, Weight::Semibold, TEXT), &res.name);
-        let pts = format!("{}", res.totals.points as i64);
-        p.text(c.x + 16.0, c.y + 66.0, theme::style(30.0, Weight::Bold, res.colour), &pts);
-        p.text(c.x + 16.0, c.y + 88.0, theme::style(13.0, Weight::Semibold, DIM), res.totals.rating());
-        let t = &res.totals;
-        for (n, (label, v)) in [("Pitch", t.pitch), ("Timing", t.timing), ("Rhythm", t.rhythm)].into_iter().enumerate()
-        {
-            let y = c.y + 104.0 + n as f32 * 18.0;
-            p.text(c.x + 16.0, y + 10.0, theme::style(12.0, Weight::Regular, DIM), label);
-            let bx = c.x + 80.0;
-            let bw = c.w - 96.0;
-            p.rect(bx, y + 3.0, bw, 6.0, 3.0, theme::WELL);
-            p.rect(bx, y + 3.0, bw * v.clamp(0.0, 1.0) as f32, 6.0, 3.0, res.colour);
-        }
-        let gold = format!("Golden notes {} of {}", t.golden_hit, t.golden);
-        p.text(c.x + 16.0, c.y + 170.0, theme::style(12.0, Weight::Regular, GOLD), &gold);
-        if let Some(f) = res.saved.as_ref().and_then(|f| f.file_name()) {
-            p.text_in(
-                c.x + 16.0,
-                c.y + 186.0,
-                c.w - 32.0,
-                theme::style(11.0, Weight::Regular, FAINT),
-                &f.to_string_lossy(),
-            );
+    /// Sung up to `at`: on the note mostly, a little sharp now and then.
+    fn sung_to(s: &mut State, at: f64) {
+        let g = s.games.karaoke.sing.as_mut().expect("singing");
+        g.started = true;
+        g.at = at;
+        g.status.clear();
+        for (n, part) in g.parts.iter_mut().enumerate() {
+            let mut t = (at - TRAIL).max(0.0);
+            while t < at {
+                let pitch =
+                    part.scorer.lines().iter().flat_map(|l| l.notes.iter()).find(|x| t >= x.start && t < x.end());
+                let wobble = ((t * 7.0).sin() * 0.25) as f32 + n as f32 * 0.4;
+                let pitch = pitch.map(|x| x.pitch as f32 + wobble);
+                if let Some(j) = part.scorer.frame(t, pitch) {
+                    part.trail.push_back((t, j.shown, j.credit));
+                    state_judged(part, &j, at);
+                }
+                t += 0.01;
+            }
+            part.level = 0.08;
         }
     }
-    let rows = all.len().div_ceil(per_row) as f32;
-    let y = (r.y + 54.0 + rows * (ch + pad)).min(r.y + r.h - TOUCH - pad);
-    let more = !s.games.karaoke.queue.is_empty();
-    let w = (r.w - pad * 3.0) * 0.5;
-    button(p, s, Rect::new(r.x + pad, y, w, TOUCH), "Back", false, Tap::Done);
-    if more {
-        button(p, s, Rect::new(r.x + pad * 2.0 + w, y, w, TOUCH), "Next song", true, Tap::Sing(0));
+
+    fn state_judged(part: &mut Part, j: &djsugar_engine::karaoke::score::Judged, at: f64) {
+        part.streak += u32::from(j.credit >= 0.5 && j.note == 0);
+        part.rated = Some((at - 0.2, 0));
+    }
+
+    #[test]
+    fn the_pages_answer_their_taps() {
+        let mut s = singing(1);
+        assert!(s.games.karaoke.sing.is_some(), "a song file sings at once");
+        s.games_tap(G::Karaoke(Tap::Pause));
+        assert!(s.games.karaoke.sing.as_ref().is_some_and(|g| g.paused));
+        s.games_tap(G::Karaoke(Tap::SetKey(3)));
+        s.games_tap(G::Karaoke(Tap::SetTempo(-2)));
+        s.games_tap(G::Karaoke(Tap::SetDelay(5)));
+        assert_eq!((s.games.karaoke.key, s.games.karaoke.tempo), (3, -2));
+        assert!((s.games.karaoke.delay - 0.1).abs() < 1e-9);
+        s.games_tap(G::Karaoke(Tap::Stop));
+        assert_eq!(s.games.karaoke.recent.len(), 1);
+        s.games_tap(G::Karaoke(Tap::Again));
+        assert!(s.games.karaoke.sing.is_some(), "the same song again");
+    }
+
+    #[test]
+    fn every_page_draws_at_phone_and_desktop_sizes_with_targets_a_finger_can_hit() {
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        let mut p = Painter::new(sugar_ui::Fonts::new(font));
+        for (w, h) in [(412.0, 915.0), (915.0, 412.0), (1920.0, 1080.0)] {
+            for page in 0..4 {
+                let mut s = singing(2);
+                match page {
+                    0 => sung_to(&mut s, 3.4),
+                    1 => s.games_tap(G::Karaoke(Tap::Stop)),
+                    2 => {
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games_tap(G::Karaoke(Tap::Done));
+                    }
+                    _ => {
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games_tap(G::Karaoke(Tap::Done));
+                        s.games_tap(G::Karaoke(Tap::Party(true)));
+                    }
+                }
+                p.begin(1.0);
+                crate::sugar::paint(&mut p, &mut s, w, h);
+                let small = s.hits.iter().filter(|h| matches!(h.target, crate::state::Target::Games(_))).find(|h| {
+                    h.rect.w.min(h.rect.h) < 40.0
+                        && !matches!(
+                            h.target,
+                            crate::state::Target::Games(G::Karaoke(
+                                Tap::SetKey(_) | Tap::SetTempo(_) | Tap::SetDelay(_)
+                            ))
+                        )
+                });
+                assert!(small.is_none(), "page {page} at {w}x{h}: {small:?}");
+            }
+        }
+    }
+
+    /// The pages as pictures, written where KARAOKE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn shots() {
+        let Ok(dir) = std::env::var("KARAOKE_SHOTS") else { return };
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        for (w, h) in [(412.0f32, 915.0f32), (915.0, 412.0), (1920.0, 1080.0)] {
+            let scale = if w < 1000.0 { 2.0 } else { 1.0 };
+            let names = ["sing", "duet", "results", "home", "party", "panel", "loading"];
+            for (n, name) in names.iter().enumerate() {
+                let mut s = singing(if n == 1 || n == 2 { 3 } else { 1 });
+                match n {
+                    0 | 1 => sung_to(&mut s, 3.4),
+                    2 => {
+                        sung_to(&mut s, 12.0);
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games.karaoke.results_at = 0;
+                        s.games.karaoke.frame = 400;
+                    }
+                    3 => {
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games_tap(G::Karaoke(Tap::Done));
+                        let f = s.games.karaoke.files[0].clone();
+                        s.games.karaoke.files = (0..9).map(|_| f.clone()).collect();
+                    }
+                    4 => {
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games_tap(G::Karaoke(Tap::Done));
+                        s.games_tap(G::Karaoke(Tap::Party(true)));
+                    }
+                    5 => {
+                        sung_to(&mut s, 5.0);
+                        s.games.karaoke.panel = true;
+                    }
+                    _ => {}
+                }
+                let mut p = Painter::new(sugar_ui::Fonts::new(font).with_spare(crate::spare_font));
+                let mut r =
+                    sugar_ui::Renderer::offscreen((w * scale) as u32, (h * scale) as u32).expect("a software GPU");
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, w, h);
+                let ground = p.ground();
+                r.render(&mut p, ground);
+                r.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for b in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[b[2], b[1], b[0]]);
+                        }
+                    }
+                    std::fs::write(dir.join(format!("{name}-{w}x{h}.ppm")), out).unwrap();
+                });
+            }
+        }
     }
 }

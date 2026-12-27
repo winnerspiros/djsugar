@@ -84,13 +84,60 @@ impl State {
                 }
             }
             Tap::Level(n) => k.level = Level::ALL[usize::from(n).min(2)],
-            Tap::Key(by) => {
-                k.key = (k.key + by).clamp(-12, 12);
+            Tap::Key(by) | Tap::SetKey(by) => {
+                let base = if matches!(t, Tap::Key(_)) { k.key } else { 0 };
+                k.key = (base + by).clamp(-12, 12);
                 self.karaoke_apply();
             }
-            Tap::Tempo(by) => {
-                k.tempo = (k.tempo + by).clamp(-TEMPO_STEPS, TEMPO_STEPS);
+            Tap::SetTempo(by) => {
+                k.tempo = by.clamp(-TEMPO_STEPS, TEMPO_STEPS);
                 self.karaoke_apply();
+            }
+            Tap::SetDelay(n) => k.delay = (f64::from(n) * 0.02).clamp(0.0, 0.8),
+            Tap::Delay(by) => k.delay = (k.delay + f64::from(by) * 0.01).clamp(0.0, 0.8),
+            Tap::Rec => k.no_takes = !k.no_takes,
+            Tap::Party(open) => k.page = if open { karaoke::Page::Party } else { karaoke::Page::Home },
+            Tap::Pane(n) => k.pane = karaoke::Pane::ALL[usize::from(n).min(3)],
+            Tap::Panel => k.panel = !k.panel,
+            Tap::Restart => {
+                let Some(g) = &mut k.sing else { return };
+                for part in &mut g.parts {
+                    let lines = part.scorer.lines().to_vec();
+                    let key = part.scorer.key;
+                    part.scorer = Scorer::new(lines, part.scorer.level);
+                    part.scorer.key = key;
+                    part.trail.clear();
+                    (part.streak, part.rated) = (0, None);
+                }
+                let d = g.deck;
+                self.send(Command::Seek(d, 0.0));
+            }
+            Tap::Pause => {
+                let Some(g) = &mut k.sing else { return };
+                g.paused = !g.paused;
+                let (d, play) = (g.deck, !g.paused);
+                self.send(Command::Play(d, play));
+            }
+            Tap::QueueEntry(i) | Tap::SingEntry(i) => {
+                let Some(e) = self.entries.get(i as usize).cloned() else { return };
+                let turn = Turn { song: Song::Entry(e), singers: (0..k.singers.len()).collect() };
+                if matches!(t, Tap::SingEntry(_)) {
+                    k.queue.insert(0, turn);
+                    self.karaoke_start(0);
+                } else {
+                    k.queue.push(turn);
+                }
+            }
+            Tap::SingFile(n) => {
+                let Some(f) = k.files.get(usize::from(n)).cloned() else { return };
+                k.queue.insert(0, Turn { song: Song::File(f), singers: (0..k.singers.len()).collect() });
+                self.karaoke_start(0);
+            }
+            Tap::Again => {
+                let Some(turn) = k.last.clone() else { return };
+                k.results.clear();
+                k.queue.insert(0, turn);
+                self.karaoke_start(0);
             }
             Tap::Guide => {
                 k.guide = !k.guide;
@@ -193,6 +240,11 @@ impl State {
         }
         let turn = self.games.karaoke.queue.remove(i);
         self.games.karaoke.results.clear();
+        let k = &mut self.games.karaoke;
+        k.recent.retain(|r| r.title() != turn.song.title());
+        k.recent.insert(0, turn.song.clone());
+        k.recent.truncate(12);
+        k.last = Some(turn.clone());
         if self.auto.is_some() {
             self.toggle_auto();
         }
@@ -247,6 +299,11 @@ impl State {
                 marks: Vec::new(),
                 trail: Default::default(),
                 level: 0.0,
+                streak: 0,
+                best: 0,
+                note_sum: ((usize::MAX, 0), 0.0, 0),
+                line_sum: (usize::MAX, 0.0, 0),
+                rated: None,
             });
         }
         k.note = (!failed.is_empty()).then(|| failed.join("; "));
@@ -255,9 +312,13 @@ impl State {
             drawn.push(Vec::new());
         }
         let status = if matches!(turn.song, Song::Entry(_)) { "Taking the voice out..." } else { "" };
+        let (title, artist) = turn.song.names();
         k.sing = Some(Sing {
             deck: DECK,
-            title: turn.song.title(),
+            title,
+            artist,
+            paused: false,
+            mids: [0.0; 2],
             parts,
             lines: drawn,
             melody: None,
@@ -299,10 +360,11 @@ impl State {
         let dir = crate::library::recordings_dir().map(|d| d.join("Karaoke"));
         let k = &self.games.karaoke;
         let song = self.control.as_ref().and_then(|c| c.deck_audio(g.deck)).filter(|_| !k.voice_only);
+        let keep = !k.no_takes;
         let (lag, vocal) = (k.delay, if k.guide { GUIDE } else { 0.0 });
         let mut results = Vec::new();
         for mut part in g.parts {
-            let saved = dir.as_ref().filter(|_| part.take.len() > part.rate as usize).map(|dir| {
+            let saved = dir.as_ref().filter(|_| keep && part.take.len() > part.rate as usize).map(|dir| {
                 let path = dir.join(voice::take_name(&part.name, &g.title));
                 let (to, song) = (path.clone(), song.clone());
                 let (take, marks, rate) = (std::mem::take(&mut part.take), std::mem::take(&mut part.marks), part.rate);
@@ -322,6 +384,7 @@ impl State {
             }
         }
         self.games.karaoke.results = results;
+        self.games.karaoke.results_at = self.games.karaoke.frame;
     }
 
     /// Karaoke's turn each frame: phones joining, the calibration's end, and the song being sung.
@@ -459,6 +522,7 @@ impl State {
                 part.level = part.level * 0.8 + level * 0.2;
                 if let Some(j) = part.scorer.frame(t, pitch) {
                     part.trail.push_back((t, j.shown, j.credit));
+                    judged(part, &j, at);
                 }
             }
             while part.trail.front().is_some_and(|f| f.0 < at - karaoke::TRAIL) {
@@ -466,7 +530,7 @@ impl State {
             }
         }
         // Over when the deck has stood still a while after playing, at the end or stopped from elsewhere.
-        g.idle = if self.telemetry.decks[d].playing { 0 } else { g.idle + 1 };
+        g.idle = if self.telemetry.decks[d].playing || g.paused { 0 } else { g.idle + 1 };
         if g.idle > STILL {
             self.karaoke_end();
         }
@@ -524,6 +588,31 @@ fn backing(
     out
 }
 
+/// A frame judged: the streak of notes sung well, and the rating of each line as it ends.
+fn judged(part: &mut Part, j: &djsugar_engine::karaoke::score::Judged, at: f64) {
+    if part.note_sum.0 != (j.line, j.note) {
+        let (_, sum, n) = part.note_sum;
+        if n > 3 {
+            part.streak = if sum / n as f32 >= 0.5 { part.streak + 1 } else { 0 };
+            part.best = part.best.max(part.streak);
+        }
+        part.note_sum = ((j.line, j.note), 0.0, 0);
+    }
+    if part.line_sum.0 != j.line {
+        let (_, sum, n) = part.line_sum;
+        if n > 8 {
+            let k = sum / n as f32;
+            let grade = [0.9, 0.75, 0.55, 0.3].iter().position(|&b| k >= b).unwrap_or(4) as u8;
+            part.rated = Some((at, grade));
+        }
+        part.line_sum = (j.line, 0.0, 0);
+    }
+    part.note_sum.1 += j.credit;
+    part.note_sum.2 += 1;
+    part.line_sum.1 += j.credit;
+    part.line_sum.2 += 1;
+}
+
 /// Lines of the words alone: each word a note to be heard on, its pitch not counted.
 fn rhythm_only(words: &[Vec<(f64, f64, String)>]) -> Vec<Line> {
     let notes = |w: &Vec<(f64, f64, String)>| {
@@ -570,7 +659,7 @@ mod tests {
         s.karaoke_named(1, "Nino");
         assert_eq!(s.games.karaoke.singers[1].name, "Nino");
         s.games_tap(G::Karaoke(Tap::Key(1)));
-        s.games_tap(G::Karaoke(Tap::Tempo(-9)));
+        s.games_tap(G::Karaoke(Tap::SetTempo(-9)));
         assert_eq!((s.games.karaoke.key, s.games.karaoke.tempo), (1, -TEMPO_STEPS));
         s.games_tap(G::Karaoke(Tap::Level(2)));
         assert_eq!(s.games.karaoke.level, Level::Hard);

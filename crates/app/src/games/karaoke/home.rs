@@ -1,0 +1,278 @@
+//! Karaoke's first page: the question in big words, the search, the party's card, the songs up next and the
+//! songs to sing as covers.
+
+use sugar_layout::Rect;
+use sugar_ui::{Painter, Weight, rgb};
+
+use super::Tap;
+use super::look::*;
+use crate::state::{State, Target};
+use crate::sugar::{fade, hit};
+
+const FIELD: u32 = rgb(0x13101c);
+const WINE: u32 = rgb(0x2a1424);
+const PLUM: u32 = rgb(0x1c1430);
+const BLACK: u32 = rgb(0x000000);
+
+/// A song shown as a cover: a song file or one of the library's entries, by place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    File(u16),
+    Entry(u32),
+}
+
+/// The songs to show for what is typed: song files first, then the library's.
+pub fn picks(s: &State) -> Vec<Pick> {
+    let q = s.query.trim().to_lowercase();
+    let k = &s.games.karaoke;
+    let mut out: Vec<Pick> = k
+        .files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| q.is_empty() || format!("{} {}", f.song.title, f.song.artist).to_lowercase().contains(&q))
+        .map(|(n, _)| Pick::File(n as u16))
+        .collect();
+    out.extend(s.shown.iter().take(400).map(|&i| Pick::Entry(i)));
+    out
+}
+
+fn names_of(s: &State, pick: Pick) -> Option<(String, String, bool)> {
+    match pick {
+        Pick::File(n) => s
+            .games
+            .karaoke
+            .files
+            .get(usize::from(n))
+            .map(|f| (f.song.title.clone(), f.song.artist.clone(), f.song.parts.len() > 1)),
+        Pick::Entry(i) => s.entries.get(i as usize).map(|e| (e.title.to_string(), e.artist.to_string(), false)),
+    }
+}
+
+pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
+    ground(p, r, 0.0);
+    p.glow(r.x + r.w * 0.2, r.y - 160.0, r.w * 0.6, 260.0, 130.0, 120.0, fade(MAGENTA, 0x22));
+    let narrow = r.w < 600.0;
+    let pad = if narrow { 18.0 } else { 28.0 };
+    // The bar: the way back to the games, the brand, and the party.
+    let back = Rect::new(r.x + 4.0, r.y + 4.0, TOUCH, TOUCH);
+    let down = s.pressed(Target::Games(crate::games::Tap::Back));
+    if down {
+        p.disc(back.x + 24.0, back.y + 24.0, 20.0, RAISE2, RAISE2);
+    }
+    chevron_left(p, (back.x + 24.0, back.y + 24.0), 9.0, INK);
+    hit(s, back, Target::Games(crate::games::Tap::Back));
+    brand(p, back.x + back.w + 2.0, r.y + 28.0);
+    let n = s.games.karaoke.singers.len();
+    let label = format!("Party  {n}");
+    let pw = p.text_width(st(13.0, Weight::Semibold, INK), &label) + 50.0;
+    let party = Rect::new(r.x + r.w - pad - pw, r.y + 4.0, pw, TOUCH);
+    let pdown = s.pressed(tap(Tap::Party(true)));
+    p.outlined(party.x, party.y + 8.0, party.w, 32.0, 8.0, if pdown { RAISE2 } else { RAISE }, 1.0, LINE2);
+    mic(p, (party.x + 18.0, party.y + 24.0), 11.0, INK);
+    p.text(party.x + 32.0, party.y + 29.0, st(13.0, Weight::Semibold, INK), &label);
+    hit(s, party, tap(Tap::Party(true)));
+
+    let cw = (r.w - pad * 2.0).min(720.0);
+    let x0 = r.x + (r.w - cw) * 0.5;
+    let mut y = r.y + if narrow { 76.0 } else { 104.0 };
+    let typing = s.search_focus || !s.query.is_empty();
+    // The question, shrunk once something is being looked for.
+    if !typing || !narrow {
+        let hp = if narrow { 36.0 } else { (cw * 0.085).clamp(40.0, 62.0) };
+        let big = st(hp, Weight::Bold, INK);
+        p.text(x0, y + hp * 0.8, big, "What are we");
+        y += hp * 1.05;
+        let w = swept(p, x0, y + hp * 0.8, big, "singing", 0.0, 1.0);
+        p.text(x0 + w + hp * 0.25, y + hp * 0.8, big, "tonight?");
+        y += hp * 1.05 + if narrow { 20.0 } else { 30.0 };
+    }
+    // The search, its edge lit while typed in.
+    let field = Rect::new(x0, y, cw, 56.0);
+    s.find.field = field;
+    p.glow(field.x, field.y, field.w, field.h, 14.0, if typing { 18.0 } else { 10.0 }, fade(VIOLET, 0x40));
+    p.outlined(field.x, field.y, field.w, field.h, 14.0, FIELD, 1.5, fade(VIOLET, if typing { 0xc0 } else { 0x70 }));
+    lens(p, (field.x + 24.0, field.y + 27.0), 14.0, MUTED);
+    hit(s, field, Target::SearchFocus);
+    let base = field.y + 34.0;
+    if s.query.is_empty() {
+        p.text_in(
+            field.x + 46.0,
+            base,
+            field.w - 60.0,
+            st(16.0, Weight::Regular, DIMMER),
+            "Search any song or artist...",
+        );
+    } else {
+        let qw = p.text_in(field.x + 46.0, base, field.w - 110.0, st(16.0, Weight::Regular, INK), &s.query);
+        if s.search_focus {
+            p.rect(field.x + 47.0 + qw, base - 15.0, 1.5, 19.0, 0.0, PINK);
+        }
+        let clear = Rect::new(field.x + field.w - TOUCH - 4.0, field.y + 4.0, TOUCH, TOUCH);
+        cross(p, (clear.x + 24.0, clear.y + 24.0), 12.0, MUTED);
+        hit(s, clear, Target::SearchClear);
+    }
+    y += field.h + 22.0;
+
+    // The party's card, as a way into who sings and with what.
+    if !typing {
+        let c = Rect::new(x0, y, cw, 68.0);
+        let cdown = s.pressed(tap(Tap::Party(true)));
+        p.gradient(c.x, c.y, c.w, c.h, 14.0, fade(WINE, 0xd0), fade(PLUM, 0xc0), 1.0, fade(MAGENTA, 0x40));
+        if cdown {
+            p.rect(c.x, c.y, c.w, c.h, 14.0, RAISE);
+        }
+        let icon = Rect::new(c.x + 14.0, c.y + 16.0, 36.0, 36.0);
+        across(p, icon, 9.0, PINK, MAGENTA);
+        mic(p, (icon.x + 18.0, icon.y + 18.0), 13.0, WHITE);
+        p.text(c.x + 64.0, c.y + 30.0, st(15.0, Weight::Bold, INK), "Party");
+        let k = &s.games.karaoke;
+        let phones = if k.room.is_some() { "phones join as mics" } else { "mics on this device" };
+        let line = format!(
+            "{} singer{} - {phones}. Pick who sings and test your mic.",
+            k.singers.len(),
+            if k.singers.len() == 1 { "" } else { "s" }
+        );
+        p.text_in(c.x + 64.0, c.y + 50.0, c.w - 140.0, st(12.5, Weight::Regular, MUTED), &line);
+        p.text(c.x + c.w - 70.0, c.y + 40.0, st(13.0, Weight::Semibold, INK), "Open ->");
+        hit(s, c, tap(Tap::Party(true)));
+        y += c.h + 22.0;
+    }
+    if let Some(n) = s.games.karaoke.note.clone() {
+        p.text_in(x0, y + 4.0, cw, st(13.0, Weight::Semibold, PINK), &n);
+        y += 22.0;
+    }
+
+    // Up next: the queue, the first ready to sing.
+    let queue = s.games.karaoke.queue.clone();
+    if !queue.is_empty() {
+        caps(p, x0, y + 10.0, "UP NEXT");
+        y += 22.0;
+        let rows = queue.len().min(if narrow { 2 } else { 3 });
+        let names: Vec<String> = s.games.karaoke.singers.iter().map(|g| g.name.clone()).collect();
+        for (i, t) in queue.iter().enumerate().take(rows) {
+            let row = Rect::new(x0, y, cw, 60.0);
+            p.outlined(row.x, row.y, row.w, row.h, 12.0, RAISE, 1.0, LINE);
+            let (title, artist) = t.song.names();
+            cover(p, Rect::new(row.x + 8.0, row.y + 8.0, 44.0, 44.0), 8.0, &title);
+            let who: Vec<&str> = t.singers.iter().filter_map(|&n| names.get(n).map(String::as_str)).collect();
+            let tw = row.w - 64.0 - 150.0;
+            p.text_in(row.x + 62.0, row.y + 26.0, tw, st(14.0, Weight::Semibold, INK), &title);
+            let sub = if who.is_empty() { artist } else { format!("{artist} - {}", who.join(" & ")) };
+            p.text_in(row.x + 62.0, row.y + 45.0, tw, st(12.0, Weight::Regular, MUTED), &sub);
+            let sing = Rect::new(row.x + row.w - 140.0, row.y + 6.0, 84.0, TOUCH);
+            if i == 0 {
+                primary(p, s, sing, "Sing", Tap::Sing(0));
+            } else {
+                ghost(p, s, sing, "Sing", Tap::Sing(i as u8));
+            }
+            let x = Rect::new(row.x + row.w - TOUCH - 4.0, row.y + 6.0, TOUCH, TOUCH);
+            round(p, s, x, Tap::Unqueue(i as u8), |p, c| cross(p, c, 12.0, MUTED));
+            y += row.h + 8.0;
+        }
+        y += 14.0;
+    }
+
+    // Sung lately, then all the songs, as covers on pages.
+    let recent = s.games.karaoke.recent.clone();
+    if !typing && !recent.is_empty() {
+        caps(p, x0, y + 10.0, "SUNG RECENTLY");
+        y += 22.0;
+        let (cols, tile) = grid(cw, narrow);
+        for (i, song) in recent.iter().enumerate().take(cols) {
+            let (title, artist) = song.names();
+            let x = x0 + i as f32 * (tile + gap(narrow));
+            tile_face(p, Rect::new(x, y, tile, tile), &title, &artist, song.duet());
+        }
+        y += tile + 50.0;
+    }
+    let all = picks(s);
+    caps(p, x0, y + 10.0, if typing { "SONGS" } else { "SONGS TO SING" });
+    let more = Rect::new(x0 + cw - 210.0, y - 14.0, 210.0, TOUCH);
+    let qdown = s.pressed(tap(Tap::QueuePlaying));
+    p.text(
+        more.x + more.w
+            - p.text_width(st(12.5, Weight::Semibold, if qdown { INK } else { PINK }), "+ The song on the deck"),
+        y + 10.0,
+        st(12.5, Weight::Semibold, if qdown { INK } else { PINK }),
+        "+ The song on the deck",
+    );
+    hit(s, more, tap(Tap::QueuePlaying));
+    y += 22.0;
+    if all.is_empty() {
+        let msg = if !s.games.karaoke.files_scanned {
+            "Looking for songs..."
+        } else if typing {
+            "Nothing found. Try another word."
+        } else {
+            "No songs yet: add music folders, or song files with their audio beside them."
+        };
+        p.text_in(x0, y + 18.0, cw, st(14.0, Weight::Regular, MUTED), msg);
+        return;
+    }
+    let (cols, tile) = grid(cw, narrow);
+    let row_h = tile + 52.0;
+    let room = r.y + r.h - y - TOUCH - 8.0;
+    let rows = ((room / row_h) as usize).max(1);
+    let fit = rows * cols;
+    let pages = all.len().div_ceil(fit);
+    let page = s.games.karaoke.file_page.min(pages - 1);
+    for (n, pick) in all.iter().enumerate().skip(page * fit).take(fit) {
+        let at = n - page * fit;
+        let (cx, cy) = ((at % cols) as f32, (at / cols) as f32);
+        let t = Rect::new(x0 + cx * (tile + gap(narrow)), y + cy * row_h, tile, tile);
+        let Some((title, artist, duet)) = names_of(s, *pick) else { continue };
+        let (sing, queue) = match *pick {
+            Pick::File(i) => (Tap::SingFile(i), Tap::QueueFile(i)),
+            Pick::Entry(i) => (Tap::SingEntry(i), Tap::QueueEntry(i)),
+        };
+        let down = s.pressed(tap(sing));
+        let shown = if down { Rect::new(t.x + 4.0, t.y + 4.0, t.w - 8.0, t.h - 8.0) } else { t };
+        tile_face(p, shown, &title, &artist, duet);
+        hit(s, Rect::new(t.x, t.y, t.w, t.h + 46.0), tap(sing));
+        // Queued, not sung now: the small plus on the corner.
+        let q = Rect::new(t.x + t.w - TOUCH, t.y, TOUCH, TOUCH);
+        let qd = s.pressed(tap(queue));
+        p.disc(q.x + 28.0, q.y + 20.0, 13.0, fade(BLACK, if qd { 0xff } else { 0xb0 }), fade(BLACK, 0xb0));
+        plus(p, (q.x + 28.0, q.y + 20.0), 11.0, WHITE);
+        hit(s, q, tap(queue));
+    }
+    if pages > 1 {
+        let py = r.y + r.h - TOUCH - 4.0;
+        let label = format!("{} / {pages}", page + 1);
+        centred(p, Rect::new(x0, py, cw, TOUCH), st(13.0, Weight::Semibold, MUTED), &label);
+        let b = Rect::new(x0 + cw * 0.5 - 110.0, py, TOUCH * 1.5, TOUCH);
+        round(p, s, b, Tap::FilePage(-1), |p, c| chevron_left(p, c, 8.0, if page > 0 { INK } else { DIMMER }));
+        let f = Rect::new(x0 + cw * 0.5 + 110.0 - TOUCH * 1.5, py, TOUCH * 1.5, TOUCH);
+        round(p, s, f, Tap::FilePage(1), |p, (cx, cy)| {
+            let c = if page + 1 < pages { INK } else { DIMMER };
+            p.line((cx - 2.4, cy - 5.4), (cx + 3.0, cy), 2.0, c);
+            p.line((cx + 3.0, cy), (cx - 2.4, cy + 5.4), 2.0, c);
+        });
+    }
+}
+
+fn gap(narrow: bool) -> f32 {
+    if narrow { 14.0 } else { 26.0 }
+}
+
+/// Columns of covers across `cw`, and each cover's side.
+fn grid(cw: f32, narrow: bool) -> (usize, f32) {
+    let cols = ((cw / 150.0).round() as usize).clamp(2, 6);
+    let cols = if narrow { 3 } else { cols };
+    (cols, (cw - gap(narrow) * (cols - 1) as f32) / cols as f32)
+}
+
+/// A cover with its name and singer under it.
+fn tile_face(p: &mut Painter, t: Rect, title: &str, artist: &str, duet: bool) {
+    p.glow(t.x + 4.0, t.y + 10.0, t.w - 8.0, t.h, 12.0, 18.0, fade(BLACK, 0xa0));
+    cover(p, t, 10.0, title);
+    p.text_in(t.x, t.y + t.h + 20.0, t.w, st(13.5, Weight::Semibold, INK), title);
+    let mut x = t.x;
+    if duet {
+        let w = p.text_width(st(10.0, Weight::Bold, INK), "DUET") + 10.0;
+        across(p, Rect::new(x, t.y + t.h + 27.0, w, 16.0), 4.0, PINK, VIOLET);
+        p.text(x + 5.0, t.y + t.h + 39.0, st(10.0, Weight::Bold, WHITE), "DUET");
+        x += w + 6.0;
+    }
+    p.text_in(x, t.y + t.h + 39.0, t.w - (x - t.x), st(12.0, Weight::Regular, MUTED), artist);
+}

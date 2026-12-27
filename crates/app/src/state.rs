@@ -8853,7 +8853,7 @@ impl State {
             Field::Query => {
                 let q = std::mem::take(&mut self.query);
                 self.search(q);
-                if !self.list_typing {
+                if !self.list_typing && self.view != View::Games {
                     self.find.typed(std::time::Instant::now());
                 }
             }
@@ -12199,7 +12199,7 @@ impl State {
                 self.grid_menu = None;
                 self.submenu = None;
             }
-            Target::SearchFocus => self.find.open = !self.query.trim().is_empty(),
+            Target::SearchFocus => self.find.open = self.view != View::Games && !self.query.trim().is_empty(),
             Target::ListSearch => {}
             Target::HubFocus | Target::Lyrics => {}
             Target::SearchClear => self.search(String::new()),
