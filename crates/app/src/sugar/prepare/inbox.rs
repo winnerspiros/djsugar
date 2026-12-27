@@ -201,6 +201,12 @@ impl Prepare {
         self.inbox.walk
     }
 
+    /// Songs with anything to do, and those not mapped: the home's count.
+    pub(super) fn inbox_summary(&mut self, s: &State) -> (usize, usize) {
+        self.inbox_refresh(s);
+        (self.inbox.needs.len(), self.count(Issue::Unmapped))
+    }
+
     fn count(&self, i: Issue) -> usize {
         self.inbox.counts[ISSUES.iter().position(|&x| x == i).unwrap_or(0)]
     }
@@ -599,15 +605,10 @@ impl Prepare {
         }
     }
 
-    /// The place of a sheet: from the foot upright, from the right on a phone on its side, a column on a desk.
-    fn sheet_rect(r: Rect, tall: f32) -> Rect {
-        if r.w < 700.0 {
-            let h = tall.min(r.h * 0.8).max(r.h * 0.5);
-            Rect::new(r.x - 12.0, r.y + r.h - h, r.w + 24.0, h)
-        } else {
-            let w = if r.w < 1100.0 { (r.w * 0.56).min(520.0) } else { 460.0 };
-            Rect::new(r.x + r.w - w + 16.0, r.y - 16.0, w, r.h + 16.0)
-        }
+    /// The place of a sheet: from the right on a phone on its side, a column on a desk.
+    fn sheet_rect(r: Rect) -> Rect {
+        let w = if r.w < 1100.0 { (r.w * 0.56).min(520.0) } else { 460.0 };
+        Rect::new(r.x + r.w - w + 16.0, r.y - 16.0, w, r.h + 16.0)
     }
 
     fn sheet_ground(p: &mut Painter, s: &mut State, sh: Rect) -> Rect {
@@ -642,7 +643,7 @@ impl Prepare {
             return;
         };
         let (title, artist) = (e.title.to_string(), e.artist.to_string());
-        let sh = Self::sheet_rect(r, 380.0);
+        let sh = Self::sheet_rect(r);
         let c = Self::sheet_ground(p, s, sh);
         let rows: Vec<usize> = self.inbox.needs.iter().filter(|n| n.has(i)).map(|n| n.row).collect();
         let at = rows.iter().position(|&x| x == row).map_or(0, |k| k + 1);
@@ -673,7 +674,7 @@ impl Prepare {
 
     fn auto_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let n = usize::from(self.inbox.preset.unwrap_or(0)) % PRESETS.len();
-        let sh = Self::sheet_rect(r, 400.0);
+        let sh = Self::sheet_rect(r);
         let c = Self::sheet_ground(p, s, sh);
         p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Auto-fix all");
         let items: Vec<(String, bool, Ib)> =
@@ -710,7 +711,7 @@ impl Prepare {
         if !self.inbox.jobs {
             return;
         }
-        let sh = Self::sheet_rect(Rect::new(r.x + 12.0, r.y + 16.0, r.w - 24.0, r.h - 16.0), 520.0);
+        let sh = Self::sheet_rect(Rect::new(r.x + 12.0, r.y + 16.0, r.w - 24.0, r.h - 16.0));
         let c = Self::sheet_ground(p, s, sh);
         p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Background jobs");
         let st = maps::status();

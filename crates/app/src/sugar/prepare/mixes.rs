@@ -26,6 +26,8 @@ use sugar_ui::rgb;
 /// The touch size the rules ask for, and the better one.
 const TOUCH: f32 = 28.0;
 const GOOD: f32 = 44.0;
+/// An editor narrower than this, beside the panel on a phone, grows its rows for a finger.
+const NARROW: f32 = 700.0;
 /// Bars a preview renders from the play head.
 const PREVIEW_BARS: f64 = 16.0;
 const MOVES: [(Move, &str); 6] = [
@@ -275,8 +277,6 @@ pub struct Mixer {
     lane_scroll: f32,
     list_scroll: f32,
     side_scroll: f32,
-    /// The height the panel's content took when last drawn; the panel under a narrow editor takes no more.
-    side_need: f32,
     /// The point last tapped and when, so a second tap soon after takes it away.
     point_tap: Option<((u16, u16, u16), Instant)>,
     /// The clip last brought into sight among the lanes.
@@ -331,7 +331,6 @@ impl Default for Mixer {
             lane_scroll: 0.0,
             list_scroll: 0.0,
             side_scroll: 0.0,
-            side_need: f32::MAX,
             point_tap: None,
             shown: None,
             rendered: HashMap::new(),
@@ -626,7 +625,7 @@ impl Mixer {
         }
     }
 
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         if !self.loaded {
             self.loaded = true;
             if !cfg!(test) {
@@ -1245,11 +1244,6 @@ impl Prepare {
         self.mix.panel
     }
 
-    #[cfg(test)]
-    pub(super) fn mix_chosen(&self) -> Option<At> {
-        self.mix.chosen
-    }
-
     /// A finger held on a clip, or a right click: its menu.
     pub(super) fn mix_hold(&mut self, m: Mx, at: (f32, f32)) {
         if let (Mx::Clip(l, c), Some(i)) = (m, self.mix.open) {
@@ -1591,20 +1585,12 @@ impl Prepare {
             self.editor(p, s, Rect::new(list.x + list.w, r.y, r.w - list.w - side.w, r.h));
             self.side(p, s, side);
         } else {
-            // On a narrow window the panel sits under the editor, no taller than its content or half the height,
-            // and the editor keeps the rest so the clip being edited stays in sight above it.
-            let below = self.mix.panel && r.w < super::NARROW;
-            let head = TOUCH + 14.0;
-            let ph = if below { (self.mix.side_need + head).min(r.h * 0.5).round() } else { 0.0 };
             // Beside the editor the panel takes its own width, so no button of the editor's lies under it.
-            let pw = if self.mix.panel && !below { (r.w * 0.5).clamp(300.0, 440.0).round() } else { 0.0 };
-            self.editor(p, s, Rect::new(r.x, r.y, r.w - pw, r.h - ph));
+            let pw = if self.mix.panel { (r.w * 0.5).clamp(300.0, 440.0).round() } else { 0.0 };
+            self.editor(p, s, Rect::new(r.x, r.y, r.w - pw, r.h));
             if self.mix.panel {
-                let sh = if below {
-                    Rect::new(r.x, r.y + r.h - ph, r.w, ph)
-                } else {
-                    Rect::new(r.x + r.w - pw, r.y, pw, r.h)
-                };
+                let head = TOUCH + 14.0;
+                let sh = Rect::new(r.x + r.w - pw, r.y, pw, r.h);
                 p.layer();
                 p.glass(sh.x, sh.y, sh.w, sh.h, 12.0, theme::PANEL, theme::BORDER, 1.0);
                 hit(s, sh, Target::Prepare(t(Mx::Sheet)));
@@ -1753,7 +1739,7 @@ impl Prepare {
 
     fn editor(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some(i) = self.mix.open else { return };
-        let h = if r.w < super::NARROW { GOOD } else { TOUCH + 8.0 };
+        let h = if r.w < NARROW { GOOD } else { TOUCH + 8.0 };
         let f0 = self.mix.facts.get(i).cloned().unwrap_or_default();
         let (name, bpm) = {
             let m = &self.mix.mixes.mixes[i];
@@ -1864,7 +1850,7 @@ impl Prepare {
         // The lanes, then the master's effects as a lane of their own.
         let rows = m.lanes.len() as f32 + if m.master.is_empty() { 0.0 } else { 0.7 };
         let room = (r.y + r.h - (ruler.y + ruler.h + 4.0)) / rows.max(1.0) - 4.0;
-        let lh = room.clamp(if r.w < super::NARROW { 72.0 } else { 60.0 }, 140.0);
+        let lh = room.clamp(if r.w < NARROW { 72.0 } else { 60.0 }, 140.0);
         let mut y = ruler.y + ruler.h + 4.0;
         let bottom = r.y + r.h;
         // Lanes that do not all fit move up a whole lane at a time under a finger dragged up.
@@ -2291,7 +2277,6 @@ impl Prepare {
                 f.text(p, SOFT, w);
             }
         }
-        self.mix.side_need = f.y + self.mix.side_scroll - r.y + 24.0;
         let most = (f.y + self.mix.side_scroll - r.y - r.h + 24.0).max(0.0);
         self.mix.side_scroll = self.mix.side_scroll.min(most);
     }
@@ -2478,6 +2463,7 @@ mod tests {
         s.entries.clear();
         s.view = View::Prepare;
         s.prepare.section = super::super::MIX;
+        s.prepare.home.out = true;
         let p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
         (s, p)
     }
@@ -2879,7 +2865,6 @@ mod tests {
         prep.mix_press(&mut st, Mx::Export);
         st.prepare = prep;
         crate::picture(&mut st, (2316.0, 1080.0), 2.6, "/tmp/lying/prepare-export.ppm");
-        crate::picture(&mut st, (1080.0, 2316.0), 2.6, "/tmp/lying/prepare-export-upright.ppm");
         crate::picture(&mut st, (1920.0, 1080.0), 1.0, "/tmp/lying/prepare-export-desktop.ppm");
     }
 

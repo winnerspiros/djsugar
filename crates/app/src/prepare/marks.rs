@@ -1,7 +1,7 @@
 //! The DJ's own marks on songs (tags, an energy of their own, ready), the shortlist of songs held for later,
-//! and every batch change to either kept so it can be undone and done again.
+//! and every batch change to either kept so it can be undone and done again. Both are kept in `notes::Notes`.
 
-use std::collections::HashMap;
+use super::notes::{Note, Notes};
 
 /// How many batch changes can be undone.
 const KEPT: usize = 60;
@@ -16,7 +16,7 @@ pub struct Mark {
 }
 
 impl Mark {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.tags.is_empty() && self.energy.is_none() && !self.ready
     }
 }
@@ -111,15 +111,12 @@ struct Step {
     list: Option<(Vec<String>, Vec<String>)>,
 }
 
-/// The marks of every song, the shortlist, and their history.
+/// Every song's prep notes (the marks among them), the shortlist, and the history of batch changes.
 #[derive(Debug, Default)]
 pub struct Marks {
-    by: HashMap<String, Mark>,
-    pub shortlist: Vec<String>,
+    store: Notes,
     done: Vec<Step>,
     undone: Vec<Step>,
-    /// Counts every change, for whoever lists songs by their marks.
-    pub rev: u64,
     loaded: bool,
 }
 
@@ -134,32 +131,57 @@ pub fn tag_word(s: &str) -> Box<str> {
 }
 
 impl Marks {
-    /// Reads the kept marks the first time it is asked.
+    /// Reads the kept notes the first time it is asked.
     pub fn ready_up(&mut self) {
         if !std::mem::replace(&mut self.loaded, true) && !cfg!(test) {
-            let text = kept_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-            self.read(&text);
+            self.store = Notes::open();
         }
     }
 
+    /// The whole store, read first if it was not yet.
+    pub fn notes(&mut self) -> &mut Notes {
+        self.ready_up();
+        &mut self.store
+    }
+
+    pub fn note(&mut self, path: &str) -> Note {
+        self.notes().get(path)
+    }
+
+    /// Changes one song's notes outside the batch history.
+    pub fn set_note(&mut self, path: &str, f: impl FnOnce(&mut Note)) {
+        let mut n = self.note(path);
+        f(&mut n);
+        self.store.put(path, n);
+    }
+
+    /// Counts every change, for whoever lists songs by their marks.
+    pub fn rev(&self) -> u64 {
+        self.store.rev
+    }
+
     pub fn get(&self, path: &str) -> Option<&Mark> {
-        self.by.get(path)
+        self.store.tracks.get(path).map(|n| &n.mark).filter(|m| !m.is_empty())
+    }
+
+    pub fn shortlist(&self) -> &[String] {
+        &self.store.shortlist
     }
 
     pub fn listed(&self, path: &str) -> bool {
-        self.shortlist.iter().any(|x| x == path)
+        self.store.shortlist.iter().any(|x| x == path)
     }
 
     /// Every tag in use, in order of name.
     pub fn tags(&self) -> Vec<Box<str>> {
-        let mut v: Vec<Box<str>> = self.by.values().flat_map(|m| m.tags.iter().cloned()).collect();
+        let mut v: Vec<Box<str>> = self.store.tracks.values().flat_map(|n| n.mark.tags.iter().cloned()).collect();
         v.sort_unstable();
         v.dedup();
         v
     }
 
     pub fn summary(&self, paths: &[String]) -> Summary {
-        let mark = |p: &String| self.by.get(p);
+        let mark = |p: &String| self.get(p);
         let mut tags: Vec<(Box<str>, usize)> = Vec::new();
         for m in paths.iter().filter_map(mark) {
             for t in &m.tags {
@@ -183,7 +205,7 @@ impl Marks {
         paths
             .iter()
             .filter(|p| {
-                let was = self.by.get(*p).cloned().unwrap_or_default();
+                let was = self.get(p).cloned().unwrap_or_default();
                 e.apply(&was) != was
             })
             .count()
@@ -193,7 +215,7 @@ impl Marks {
     pub fn apply(&mut self, paths: &[String], e: &Edit, said: &str) -> usize {
         let mut marks = Vec::new();
         for p in paths {
-            let was = self.by.get(p).cloned().unwrap_or_default();
+            let was = self.get(p).cloned().unwrap_or_default();
             let now = e.apply(&was);
             if now != was && !marks.iter().any(|(x, ..): &(String, Mark, Mark)| x == p) {
                 marks.push((p.clone(), was, now));
@@ -208,7 +230,7 @@ impl Marks {
 
     /// Puts the songs on the shortlist, or takes them all off when every one is on it already; one step.
     pub fn hold(&mut self, paths: &[String], said: &str) -> bool {
-        let was = self.shortlist.clone();
+        let was = self.store.shortlist.clone();
         let all_in = paths.iter().all(|p| self.listed(p));
         let mut now = was.clone();
         if all_in {
@@ -227,8 +249,8 @@ impl Marks {
     }
 
     pub fn clear_shortlist(&mut self) {
-        if !self.shortlist.is_empty() {
-            let was = self.shortlist.clone();
+        if !self.store.shortlist.is_empty() {
+            let was = self.store.shortlist.clone();
             self.step(Step { said: "Shortlist cleared".into(), marks: Vec::new(), list: Some((was, Vec::new())) });
         }
     }
@@ -270,63 +292,13 @@ impl Marks {
 
     fn put(&mut self, s: &Step, forward: bool) {
         for (p, was, now) in &s.marks {
-            let m = if forward { now } else { was };
-            if m.is_empty() {
-                self.by.remove(p);
-            } else {
-                self.by.insert(p.clone(), m.clone());
-            }
+            self.store.set_mark(p, if forward { now } else { was }.clone());
         }
         if let Some((was, now)) = &s.list {
-            self.shortlist = if forward { now.clone() } else { was.clone() };
+            self.store.shortlist = if forward { now } else { was }.clone();
         }
-        self.rev += 1;
-        if !cfg!(test)
-            && let Some(p) = kept_path()
-        {
-            let tmp = p.with_extension("tmp");
-            if std::fs::write(&tmp, self.write()).is_ok() {
-                let _ = std::fs::rename(tmp, p);
-            }
-        }
+        self.store.saved();
     }
-
-    fn write(&self) -> String {
-        let mut keys: Vec<&String> = self.by.keys().collect();
-        keys.sort_unstable();
-        let mut out = String::new();
-        for p in keys {
-            let m = &self.by[p];
-            let e = m.energy.map_or(String::new(), |e| e.to_string());
-            out += &format!("M\t{p}\t{e}\t{}\t{}\n", u8::from(m.ready), m.tags.join(","));
-        }
-        for p in &self.shortlist {
-            out += &format!("S\t{p}\n");
-        }
-        out
-    }
-
-    fn read(&mut self, text: &str) {
-        for l in text.lines() {
-            let f: Vec<&str> = l.split('\t').collect();
-            match f.as_slice() {
-                ["M", p, e, r, tags] => {
-                    let tags = tags.split(',').filter(|t| !t.is_empty()).map(tag_word).collect();
-                    let m = Mark { tags, energy: e.parse().ok().map(|e: u8| e.clamp(1, 10)), ready: *r == "1" };
-                    if !m.is_empty() {
-                        self.by.insert((*p).to_string(), m);
-                    }
-                }
-                ["S", p] if !self.listed(p) => self.shortlist.push((*p).to_string()),
-                _ => {}
-            }
-        }
-        self.rev += 1;
-    }
-}
-
-fn kept_path() -> Option<std::path::PathBuf> {
-    crate::store::dir().map(|d| d.join("prepare-marks.txt"))
 }
 
 #[cfg(test)]
@@ -371,17 +343,16 @@ mod tests {
         let all = paths(3);
         assert!(m.hold(&all[..1], "one"));
         assert!(m.hold(&all, "all"));
-        assert_eq!(m.shortlist.len(), 3);
+        assert_eq!(m.shortlist().len(), 3);
         assert!(!m.hold(&all[..1], "off"), "all on already: taken off");
-        assert_eq!(m.shortlist.len(), 2);
+        assert_eq!(m.shortlist().len(), 2);
         m.apply(&all[2..], &Edit { ready: Some(true), add: vec!["x".into()], ..Edit::default() }, "r");
-        let mut back = Marks::default();
-        back.read(&m.write());
-        assert_eq!(back.shortlist, m.shortlist);
+        let back = Marks { store: Notes::parse(&m.store.text()), ..Marks::default() };
+        assert_eq!(back.shortlist(), m.shortlist());
         assert_eq!(back.get(&all[2]), m.get(&all[2]));
         m.clear_shortlist();
-        assert!(m.shortlist.is_empty());
+        assert!(m.shortlist().is_empty());
         m.undo();
-        assert_eq!(m.shortlist.len(), 2);
+        assert_eq!(m.shortlist().len(), 2);
     }
 }

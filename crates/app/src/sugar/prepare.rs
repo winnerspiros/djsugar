@@ -21,14 +21,16 @@ const TEXT: u32 = theme::TEXT;
 const DIM: u32 = theme::DIM;
 const ACCENT: u32 = theme::ACCENT;
 const AMBER: u32 = rgb(0xffd54f);
-const HEAD: Style = Style::new(13.0, Weight::Semibold, TEXT);
-const BODY: Style = Style::new(11.0, Weight::Regular, TEXT);
-const SOFT: Style = Style::new(10.0, Weight::Regular, DIM);
+const HEAD: Style = Style::new(15.0, Weight::Semibold, TEXT);
+const BODY: Style = Style::new(13.0, Weight::Regular, TEXT);
+const SOFT: Style = Style::new(12.0, Weight::Regular, DIM);
 const LABEL: Style = Style::new(9.0, Weight::Bold, DIM);
-const BIG: Style = Style::new(18.0, Weight::Bold, TEXT);
+/// A chip's words: as large as body text where the chip has the room, else [`LABEL`].
+const CHIP: Style = Style::new(12.0, Weight::Bold, DIM);
+const BIG: Style = Style::new(20.0, Weight::Bold, TEXT);
 
 /// The sections the control at the top switches between; another is added by adding its name here.
-const SECTIONS: [&str; 4] = ["SONGS", "SETS", "MIXES", "INBOX"];
+const SECTIONS: [&str; 4] = ["Library", "Sets", "Mixes", "Inbox"];
 const SONGS: u8 = 0;
 const SETS: u8 = 1;
 /// Mashups and ready mixes: `mixes.rs`.
@@ -37,16 +39,17 @@ const MIX: u8 = 2;
 const INBOX: u8 = 3;
 
 mod browse;
+mod home;
 mod inbox;
 mod mixes;
 mod sets;
+mod track;
 pub use browse::{Bx, Finder};
 pub use inbox::Ib;
 pub use mixes::Mx;
+pub use track::Tk;
 /// Wider than this, every pane has a column of its own.
 const WIDE: f32 = 1100.0;
-/// Narrower than this, one column with a sheet from the foot.
-const NARROW: f32 = 700.0;
 /// How long a song added, moved or a list of suggestions changed takes to settle in.
 const SETTLE: Duration = Duration::from_millis(220);
 /// How many suggestions a gap offers.
@@ -99,8 +102,6 @@ pub enum Prep {
     Entry(u16),
     /// A shape for the energy curve, by its place among the presets.
     Shape(u8),
-    /// On an upright phone, the sheet with every set.
-    SetsSheet,
     /// The grip of a song of the set: a drag here moves it.
     Handle(usize),
     /// The set's chart: opens the curve to draw.
@@ -123,6 +124,18 @@ pub enum Prep {
     Find(Bx),
     /// The Inbox's and the jobs sheet's own.
     Inbox(Ib),
+    /// The track editor's own.
+    Track(Tk),
+    /// The home screen: its button in the head, a part's card, the hint read, the map turned, flat or 3D.
+    Home,
+    Card(u8),
+    Hint,
+    Orbit,
+    Flat,
+    /// A song on the library map, by its row in the library.
+    Dot(usize),
+    /// The track editor opened from the home on the song picked, else the first in the library.
+    EditTrack,
 }
 
 /// A song's miniature: its sections and singing as shares of its length, worked out once per map.
@@ -218,6 +231,8 @@ pub struct Prepare {
     pub(crate) mix: mixes::Mixer,
     desk: sets::Desk,
     inbox: inbox::Inbox,
+    track: track::Editor,
+    home: home::Home,
 }
 
 /// The panes of the view at a size.
@@ -242,7 +257,7 @@ pub fn colour(kind: PhraseKind) -> u32 {
 }
 
 /// The panes for an area: wide windows give each its column, a phone on its side two with the third as a sheet
-/// from the right, and upright one column with a sheet from the foot.
+/// from the right. Prepare is drawn on its side only.
 pub fn layout(r: Rect, section: u8, sheet: bool) -> Panes {
     let hh = if r.w < WIDE { 48.0 } else { 44.0 };
     let head = Rect::new(r.x, r.y, r.w, hh);
@@ -253,19 +268,12 @@ pub fn layout(r: Rect, section: u8, sheet: bool) -> Panes {
     };
     let (cols, side) = if r.w >= WIDE {
         if section == SONGS { (split(0.0, (b.w * 0.42).min(760.0)), false) } else { (split(240.0, 400.0), false) }
-    } else if r.w >= NARROW {
-        (split(if section == SONGS { 0.0 } else { (b.w * 0.24).clamp(170.0, 230.0) }, 0.0), true)
     } else {
-        (split(0.0, 0.0), false)
+        (split(if section == SONGS { 0.0 } else { (b.w * 0.24).clamp(170.0, 230.0) }, 0.0), true)
     };
-    let sheet = (sheet && r.w < WIDE).then(|| {
-        if side {
-            let w = (b.w * 0.56).min(520.0).round();
-            Rect::new(b.x + b.w - w, b.y, w, b.h)
-        } else {
-            let h = (b.h * 0.64).round();
-            Rect::new(b.x, b.y + b.h - h, b.w, h)
-        }
+    let sheet = (sheet && side).then(|| {
+        let w = (b.w * 0.56).min(520.0).round();
+        Rect::new(b.x + b.w - w, b.y, w, b.h)
     });
     Panes { head, cols, sheet }
 }
@@ -319,6 +327,8 @@ impl Prepare {
             || self.desk.drawing.is_some()
             || self.mix.moving()
             || self.find.busy()
+            || self.track.moving()
+            || self.home_moving()
     }
 
     fn touched(&mut self) {
@@ -532,6 +542,9 @@ impl State {
             pr.inbox_wheel(dy);
             return true;
         }
+        if pr.track.is_open() {
+            return pr.track_wheel(x, y, dy, ctrl);
+        }
         let Some(n) = pr.areas.iter().position(|a| a.hit(x, y)) else { return false };
         pr.scroll[n] = (pr.scroll[n] - dy).max(0.0);
         true
@@ -549,14 +562,19 @@ impl State {
 impl Prepare {
     fn press(&mut self, s: &mut State, t: Prep) {
         self.refresh(s);
-        if self.sets_press(s, t) {
+        if self.home_press(s, t) || self.sets_press(s, t) {
             return;
         }
         match t {
             Prep::Mix(m) => self.mix_press(s, m),
             Prep::Find(b) => self.find_press(s, b),
+            Prep::Track(x) => self.track_press(s, x),
             Prep::Section(n) => {
+                if self.track.is_open() {
+                    self.track_press(s, Tk::Close);
+                }
                 self.section = n;
+                self.home.out = true;
                 self.sheet = false;
                 self.changed = Some(crate::clock::now());
             }
@@ -596,24 +614,15 @@ impl Prepare {
                 }
             }
             Prep::Part(n) => {
-                let (Some(p), Some(row)) = (self.picked.clone(), self.picked_entry(s)) else { return };
-                let Some(m) = map::get(std::path::Path::new(&p)) else { return };
-                let Some(sec) = m.sections.get(usize::from(n)) else { return };
-                s.toast = Some((
-                    format!(
-                        "{} from {:.0} s: load the song on a free deck to hear it there",
-                        sec.kind.name(),
-                        sec.start
-                    ),
-                    crate::clock::now(),
-                ));
+                let Some(row) = self.picked_entry(s) else { return };
                 self.cursor = self.rows.iter().position(|&r| r == row).unwrap_or(self.cursor);
+                self.track_part(s, n);
             }
             Prep::CloseSheet => {
                 self.sheet = false;
                 self.gap = None;
                 self.join = None;
-                self.desk = sets::Desk { touch: self.desk.touch, upright: self.desk.upright, ..sets::Desk::default() };
+                self.desk = sets::Desk { touch: self.desk.touch, ..sets::Desk::default() };
             }
             Prep::OpenSet(i) => {
                 self.open = i;
@@ -722,11 +731,12 @@ impl Prepare {
     }
 
     fn drag(&mut self, t: Prep, x: f32, y: f32, delta: (f32, f32)) {
-        if self.sets_drag(t, x, y) {
+        if self.home_drag(t, delta) || self.sets_drag(t, x, y) {
             return;
         }
         match t {
             Prep::Mix(m) => self.mix_drag(m, x, y, delta),
+            Prep::Track(t) => self.track_drag(t, delta.0, delta.1),
             Prep::Find(b) => self.find_drag(b, x, y, delta),
             Prep::List => self.scroll[0] = (self.scroll[0] - delta.1).max(0.0),
             Prep::Item(_) if self.moving.is_some() => self.moving = self.moving.map(|(f, _)| (f, y)),
@@ -744,8 +754,8 @@ impl Prepare {
         self.places.iter().position(|r| y < r.y + r.h * 0.5).unwrap_or(self.places.len())
     }
 
-    fn release(&mut self, s: &mut State, _t: Prep, at: (f32, f32)) -> bool {
-        if self.mix_release() || self.sets_release() || self.find_release(s) {
+    fn release(&mut self, s: &mut State, t: Prep, at: (f32, f32)) -> bool {
+        if self.home_release(s, t) || self.mix_release() || self.sets_release() || self.find_release(s) {
             return true;
         }
         if let Some((from, _)) = self.moving.take() {
@@ -771,6 +781,10 @@ impl Prepare {
 
     fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         self.refresh(s);
+        if self.track.is_open() && key == Key::Escape {
+            self.track_press(s, Tk::Close);
+            return true;
+        }
         if self.section == MIX {
             let open = self.mix.open.is_some();
             let m = match key {
@@ -853,16 +867,16 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 fn chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, t: Prep) {
-    let fill = if on {
-        ACCENT
-    } else if s.pressed(Target::Prepare(t)) {
-        theme::PRESSED
+    let round = r.h.min(r.w) * 0.5;
+    if on {
+        p.glow(r.x, r.y + 3.0, r.w, r.h, round, 10.0, fade(ACCENT, 0x50));
+        p.gradient(r.x, r.y, r.w, r.h, round, rgb(0xff6fba), ACCENT, 0.0, 0);
     } else {
-        theme::RAISED
-    };
-    p.rect(r.x, r.y, r.w, r.h, r.h.min(r.w) * 0.5, fill);
-    let st = Style { colour: if on { rgb(0x151329) } else { TEXT }, ..LABEL };
-    theme::centred(p, r, st, label);
+        let fill = if s.pressed(Target::Prepare(t)) { 0x26 } else { 0x0e };
+        p.outlined(r.x, r.y, r.w, r.h, round, fade(rgb(0xffffff), fill), 1.0, fade(rgb(0xffffff), 0x1c));
+    }
+    let size = if p.text_width(CHIP, label) + 12.0 <= r.w { CHIP } else { LABEL };
+    theme::centred(p, r, Style { colour: if on { rgb(0x151329) } else { TEXT }, ..size }, label);
     hit(s, r, Target::Prepare(t));
 }
 
@@ -870,7 +884,7 @@ fn chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, t: Prep)
 fn chips(p: &mut Painter, s: &mut State, x: f32, y: f32, h: f32, items: &[(&str, bool, Prep)]) -> f32 {
     let mut x = x;
     for &(label, on, t) in items {
-        let w = (p.text_width(LABEL, label) + 22.0).max(h);
+        let w = (p.text_width(CHIP, label) + 22.0).max(h);
         chip(p, s, Rect::new(x, y, w, h), label, on, t);
         x += w + 6.0;
     }
@@ -906,22 +920,27 @@ fn miniature(p: &mut Painter, m: &Mini, r: Rect) {
 
 impl Prepare {
     fn paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
+        home::backdrop(p, r, !self.home.out);
         self.desk.touch = r.w < WIDE;
-        self.desk.upright = r.w < NARROW;
         let all = r;
-        let tray = !self.find.marks.shortlist.is_empty();
+        let tray = !self.find.marks.shortlist().is_empty();
         let r = if tray { Rect::new(r.x, r.y, r.w, r.h - browse::TRAY) } else { r };
         let sheet = self.sheet && !self.fronts().is_empty();
         let panes = layout(r, self.section, sheet);
         self.head(p, s, panes.head);
         let hh = panes.head.h;
         let body = Rect::new(r.x, r.y + hh, r.w, r.h - hh);
+        if !self.home.out {
+            return self.home_paint(p, s, body);
+        }
         if self.section == INBOX {
             return self.inbox_paint(p, s, body);
         }
+        self.track_tick(s);
         if self.section == MIX {
             self.mix_paint(p, s, body);
+        } else if self.track.is_open() {
+            self.track_paint(p, s, body);
         } else {
             self.sections(p, s, r, panes);
         }
@@ -967,43 +986,72 @@ impl Prepare {
     }
 
     fn head(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-        let h = r.h - 12.0;
-        let jobs = self.jobs_chip(p, s, r.x + r.w - 12.0, r.y + 6.0, 150.0, h);
-        let tw = ((r.w - 36.0 - jobs) / SECTIONS.len() as f32).clamp(64.0, 96.0);
-        let x = r.x + 12.0;
-        p.outlined(x, r.y + 6.0, tw * SECTIONS.len() as f32, h, h * 0.5, theme::CONTROL, 1.0, theme::BORDER);
+        p.gradient(r.x, r.y, r.w, r.h, 0.0, fade(rgb(0x000000), 0x60), fade(rgb(0x000000), 0x20), 0.0, 0);
+        p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, fade(rgb(0xffffff), 0x14));
+        let h = r.h - 8.0;
+        let jobs = self.jobs_chip(p, s, r.x + r.w - 10.0, r.y + 4.0, 150.0, h);
+        // Home first, then each part in words, the open one lit in its own colour.
+        let at_home = !self.home.out;
+        let home = Rect::new(r.x + 6.0, r.y, 48.0, r.h);
+        if at_home {
+            p.glow(home.x + 8.0, r.y + 6.0, 32.0, h - 4.0, 12.0, 10.0, fade(ACCENT, 0x50));
+        }
+        let ink = if at_home { ACCENT } else { TEXT };
+        crate::listen::glass::mark(p, crate::listen::glass::Mark::Home, (home.x + 24.0, r.y + r.h * 0.5), 9.0, ink);
+        hit(s, home, Target::Prepare(Prep::Home));
+        let x = home.x + home.w + 4.0;
+        let tw = ((r.x + r.w - x - jobs - 24.0) / SECTIONS.len() as f32).clamp(60.0, 112.0);
         for (n, name) in SECTIONS.iter().enumerate() {
-            let b = Rect::new(x + n as f32 * tw, r.y + 6.0, tw, h);
-            let on = usize::from(self.section) == n;
+            let b = Rect::new(x + n as f32 * tw, r.y, tw, r.h);
+            let on = !at_home && usize::from(self.section) == n;
+            let tint = home::TINTS[n];
+            let pill = Rect::new(b.x + 3.0, r.y + 6.0, b.w - 6.0, h - 4.0);
             if on {
-                p.rect(b.x + 3.0, b.y + 3.0, b.w - 6.0, b.h - 6.0, (b.h - 6.0) * 0.5, ACCENT);
+                p.glow(pill.x, pill.y + 4.0, pill.w, pill.h, pill.h * 0.5, 12.0, fade(tint, 0x40));
+                p.outlined(pill.x, pill.y, pill.w, pill.h, pill.h * 0.5, fade(tint, 0x30), 1.0, fade(tint, 0xc0));
+            } else if s.pressed(Target::Prepare(Prep::Section(n as u8))) {
+                p.rect(pill.x, pill.y, pill.w, pill.h, pill.h * 0.5, fade(rgb(0xffffff), 0x18));
             }
-            theme::centred(p, b, Style { colour: if on { rgb(0x151329) } else { DIM }, ..LABEL }, name);
+            let st = Style::new(13.0, Weight::Semibold, if on { TEXT } else { DIM });
+            let w = p.text_width(st, name).min(b.w - 8.0);
+            p.text_in(b.x + (b.w - w) * 0.5, r.y + r.h * 0.5 + 4.5, w + 1.0, st, name);
             hit(s, b, Target::Prepare(Prep::Section(n as u8)));
+        }
+        // Where the DJ is, in words: Prepare, the part, the set open.
+        let wx = x + tw * SECTIONS.len() as f32 + 16.0;
+        let room = r.x + r.w - wx - 24.0 - jobs;
+        let mut trail = vec!["Prepare".to_string()];
+        if !at_home {
+            trail.push(SECTIONS[usize::from(self.section)].to_string());
+            if self.section == SETS
+                && let Some(st) = self.set()
+            {
+                trail.push(st.name.clone());
+            }
+        }
+        let crumbs = trail.join("  /  ");
+        if room > 160.0 {
+            p.text_in(wx, r.y + r.h * 0.5 + 4.0, room, Style { colour: DIM, ..SOFT }, &crumbs);
         }
         // The same source as the rows listed and each row's "not mapped yet".
         let (done, wanted) = self.mapped;
         let words = if wanted == 0 { String::new() } else { format!("{done} of {wanted} songs mapped") };
-        let wx = x + tw * SECTIONS.len() as f32 + 14.0;
-        let room = r.x + r.w - wx - 24.0 - jobs;
-        if room > 120.0 && !words.is_empty() {
+        let cw = p.text_width(SOFT, &crumbs) + 28.0;
+        if room - cw > 150.0 && !words.is_empty() && !at_home {
+            let wx = wx + cw;
+            let room = room - cw;
             p.text_in(wx, r.y + r.h * 0.5 + 2.0, room, SOFT, &words);
             if done < wanted {
                 let lw = room.min(180.0);
-                p.rect(wx, r.y + r.h * 0.5 + 8.0, lw, 2.0, 1.0, theme::RAISED);
+                p.rect(wx, r.y + r.h * 0.5 + 8.0, lw, 2.0, 1.0, fade(rgb(0xffffff), 0x18));
                 p.rect(wx, r.y + r.h * 0.5 + 8.0, lw * done as f32 / wanted as f32, 2.0, 1.0, ACCENT);
             }
         }
     }
 
     fn journey(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let narrow = r.w < NARROW;
         let bh = if self.desk.touch { sets::TOUCH } else { 32.0 };
         let mut y = r.y + 8.0;
-        if self.desk.upright {
-            y = self.set_bar(p, s, r, y, bh);
-        }
         let Some(st) = self.set().cloned() else {
             return empty(
                 p,
@@ -1013,7 +1061,9 @@ impl Prepare {
             );
         };
         y = self.tools(p, s, r, y, bh);
-        let chart_h = if narrow { 132.0 } else { 148.0 };
+        // Room for the set in depth when it will be drawn so; else the flat chart's own height.
+        let tall = (r.h * 0.36).clamp(148.0, 260.0);
+        let chart_h = if Self::deep(s, Rect::new(0.0, 0.0, r.w, tall - 70.0)) { tall } else { 148.0 };
         self.chart(p, s, &st, Rect::new(r.x + 8.0, y, r.w - 16.0, chart_h));
         y += chart_h + 8.0;
         let area = Rect::new(r.x, y, r.w, r.y + r.h - y);
@@ -1196,7 +1246,11 @@ impl Prepare {
                 r.x,
                 r.y + 170.0,
                 bh,
-                &[("MAP THIS SONG NOW", false, Prep::MapNow), ("ADD TO SET", false, Prep::AddPicked)],
+                &[
+                    ("MAP THIS SONG NOW", false, Prep::MapNow),
+                    ("EDIT TRACK", false, Prep::Track(Tk::Open)),
+                    ("ADD TO SET", false, Prep::AddPicked),
+                ],
             );
             return;
         };
@@ -1204,7 +1258,12 @@ impl Prepare {
         let g = Rect::new(r.x, r.y + 50.0, r.w, strip_h);
         self.strip(p, s, &m, g);
         let mut y = g.y + g.h + 30.0;
-        chips(p, s, r.x, y - 4.0, bh, &[("ADD TO SET", false, Prep::AddPicked), ("MAP AGAIN", false, Prep::MapAgain)]);
+        let items = [
+            ("EDIT TRACK", true, Prep::Track(Tk::Open)),
+            ("ADD TO SET", false, Prep::AddPicked),
+            ("MAP AGAIN", false, Prep::MapAgain),
+        ];
+        chips(p, s, r.x, y - 4.0, bh, &items);
         y += bh + 14.0;
         let v = &m.voice;
         let measured = matches!(v.from, VoiceFrom::Network);
@@ -1485,13 +1544,12 @@ mod tests {
     use super::*;
     use crate::library;
 
-    const SHAPES: [(f32, f32); 7] = [
+    const SHAPES: [(f32, f32); 6] = [
         (1920.0, 1080.0),
         (2560.0, 1440.0),
         (3440.0, 1440.0),
         (1366.0, 768.0),
         (2316.0 / 2.6, 1080.0 / 2.6),
-        (1080.0 / 2.6, 2316.0 / 2.6),
         (800.0, 600.0),
     ];
 
@@ -1504,6 +1562,8 @@ mod tests {
             s.entries.push(library::file(path, &format!("Song {i}"), &format!("Artist {}", i % 9), "Music"));
         }
         s.view = View::Prepare;
+        // Tests start in the library, as a DJ does once past the home screen.
+        s.prepare_press(Prep::Section(SONGS));
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         frame(&mut s, &mut p, w, h);
         (s, p)
@@ -1547,12 +1607,45 @@ mod tests {
         s.prepare.set().map(|x| x.songs.iter().map(|x| x.title.clone()).collect()).unwrap_or_default()
     }
 
+    #[test]
+    fn the_home_opens_each_part_by_its_card_and_a_dot_opens_its_song() {
+        for (w, h) in SHAPES {
+            let size = (w, h);
+            let (mut s, mut p) = state(12, w, h);
+            tap(&mut s, &mut p, Prep::Home, size);
+            for n in [SONGS, SETS, MIX, INBOX] {
+                let r = s.hits.iter().rev().find(|x| x.target == Target::Prepare(Prep::Card(n))).expect("a card").rect;
+                assert!(r.w >= 48.0 && r.h >= 48.0, "{w}x{h}: card {n} is {r:?}");
+                tap(&mut s, &mut p, Prep::Card(n), size);
+                assert_eq!(s.prepare.section, n, "{w}x{h}");
+                assert!(s.prepare.home.out);
+                tap(&mut s, &mut p, Prep::Home, size);
+                assert!(!s.prepare.home.out);
+            }
+            crate::clock::pass(Duration::from_secs(2));
+            frame(&mut s, &mut p, w, h);
+            assert!(!s.prepare.moving(), "{w}x{h}: a settled home draws nothing new");
+            let Some(row) = s.hits.iter().rev().find_map(|x| match x.target {
+                Target::Prepare(Prep::Dot(row)) => Some(row),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let (x, y) = spot(&s, Prep::Dot(row));
+            s.pointer_down(9, x, y);
+            s.pointer_up(9, y);
+            frame(&mut s, &mut p, w, h);
+            assert_eq!(s.prepare.section, SONGS, "{w}x{h}");
+            assert!(s.prepare.picked.as_deref().is_some_and(|p| p.ends_with(&format!("prep{row}.mp3"))));
+        }
+    }
+
     /// Pictures of both sections with a set of five at the owner's shapes, for eyes; written to /tmp/prep/.
     #[test]
     #[ignore = "writes pictures to look at"]
     fn pictures_of_prepare() {
         let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
-        let phones = [("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6), ("small", 800.0, 600.0, 1.0)];
+        let phones = [("side", 2316.0, 1080.0, 2.6), ("small", 800.0, 600.0, 1.0)];
         std::fs::create_dir_all("/tmp/prep").unwrap();
         // PREP_SHAPE=<name> draws only that shape.
         let only = std::env::var("PREP_SHAPE").ok();
@@ -1562,6 +1655,14 @@ mod tests {
             }
             let size = (w / scale, h / scale);
             let (mut s, mut p) = state(40, size.0, size.1);
+            tap(&mut s, &mut p, Prep::Home, size);
+            // Past the cards' settling in, and again flat as a weak GPU or a calm DJ sees it.
+            crate::clock::pass(Duration::from_millis(1500));
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-home"));
+            s.prepare.home.flat = true;
+            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-home-flat"));
+            s.prepare.home.flat = false;
+            tap(&mut s, &mut p, Prep::Section(SONGS), size);
             let row = s.prepare.rows[2];
             s.prepare_press(Prep::Row(row));
             frame(&mut s, &mut p, size.0, size.1);
@@ -1623,7 +1724,7 @@ mod tests {
     #[ignore = "writes pictures to look at"]
     fn pictures_of_mixes() {
         let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0)];
-        let phones = [("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6), ("small", 800.0, 600.0, 1.0)];
+        let phones = [("side", 2316.0, 1080.0, 2.6), ("small", 800.0, 600.0, 1.0)];
         std::fs::create_dir_all("/tmp/prep").unwrap();
         let only = std::env::var("PREP_SHAPE").ok();
         for (name, w, h, scale) in shapes.into_iter().chain(phones) {
@@ -1708,42 +1809,6 @@ mod tests {
                 assert!(h.rect.w >= 23.9, "the automation area is {:?}", h.rect);
             }
         }
-    }
-
-    /// On the upright phone the clip being edited is never under the clip panel.
-    #[test]
-    fn the_chosen_clip_stays_in_sight_above_the_panel_on_the_upright_phone() {
-        let size = (1080.0 / 2.6, 2316.0 / 2.6);
-        let (mut s, mut p) = mixing(size.0, size.1);
-        tap(&mut s, &mut p, Prep::Mix(Mx::Open(0)), size);
-        tap(&mut s, &mut p, Prep::Mix(Mx::Clip(0, 0)), size);
-        let fx = u16::try_from(s.prepare.mix.mixes.mixes[0].lanes.len() - 1).unwrap();
-        let sheet_top = |s: &State| {
-            s.hits
-                .iter()
-                .filter(|h| h.target == Target::Prepare(Prep::Mix(Mx::Sheet)))
-                .map(|h| h.rect.y)
-                .fold(f32::MAX, f32::min)
-        };
-        let clear = |s: &State, t: Prep| {
-            s.hits.iter().any(|h| h.target == Target::Prepare(t) && h.rect.y + h.rect.h <= sheet_top(s) + 0.5)
-        };
-        assert!(size.1 - sheet_top(&s) <= size.1 * 0.5 + 1.0, "the panel takes at most half the screen");
-        if !clear(&s, Prep::Mix(Mx::Clip(fx, 0))) {
-            // The lane's head, where a drag moves the lanes and not a clip.
-            let head = s.hits.iter().find(|h| h.target == Target::Prepare(Prep::Mix(Mx::Lane(0)))).unwrap().rect;
-            let (x, y) = (head.x + head.w * 0.5, head.y + 12.0);
-            s.pointer_down(3, x, y);
-            for k in 1..=8 {
-                s.pointer_move(3, x, y - 160.0 * k as f32 / 8.0);
-            }
-            s.pointer_up(3, y - 160.0);
-            frame(&mut s, &mut p, size.0, size.1);
-        }
-        assert!(clear(&s, Prep::Mix(Mx::Clip(fx, 0))), "the effect clip can be reached above the panel");
-        tap(&mut s, &mut p, Prep::Mix(Mx::Clip(fx, 0)), size);
-        assert_eq!(s.prepare.mix_chosen().map(|a| a.lane), Some(usize::from(fx)), "the effect clip is chosen");
-        assert!(clear(&s, Prep::Mix(Mx::Clip(fx, 0))), "the chosen clip is in sight while it is edited");
     }
 
     /// On the lying phone the lanes that do not fit are reached by dragging the lanes up.
@@ -1914,7 +1979,7 @@ mod tests {
     #[test]
     #[ignore = "writes pictures to look at"]
     fn pictures_of_the_inbox() {
-        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6)];
+        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("side", 2316.0, 1080.0, 2.6)];
         std::fs::create_dir_all("/tmp/prep").unwrap();
         for (name, w, h, scale) in shapes {
             let size = (w / scale, h / scale);
@@ -1989,7 +2054,7 @@ mod tests {
         let parts = s.hits.iter().filter(|h| matches!(h.target, Target::Prepare(Prep::Part(_)))).count();
         assert_eq!(parts, 8, "each section of the map can be touched");
         tap(&mut s, &mut p, Prep::Part(3), size);
-        assert!(s.toast.as_ref().is_some_and(|t| t.0.starts_with("Chorus")));
+        assert!(s.prepare.track.heard.is_some() || s.prep_load.is_some(), "the chorus is played, not named");
     }
 
     #[test]

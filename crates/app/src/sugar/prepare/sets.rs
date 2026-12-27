@@ -1,4 +1,4 @@
-//! The Sets section's own parts: every set in a list (a column, or a sheet on an upright phone), the energy
+//! The Sets section's own parts: every set in a column, the set as a landscape or a chart, the energy
 //! curve drawn by finger, auto order along it, every join planned at once, and a check before export.
 
 use std::path::Path;
@@ -7,8 +7,10 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, rgb};
 
 use super::{
-    ACCENT, AMBER, BODY, DIM, HEAD, LABEL, Prep, Prepare, SOFT, TEXT, chip, chips, fade, fitted_keys, folder, hit,
+    ACCENT, AMBER, BODY, CHIP, DIM, HEAD, LABEL, Prep, Prepare, SOFT, TEXT, chip, chips, fade, fitted_keys, folder,
+    hit, home,
 };
+use crate::listen::glass::mix;
 use crate::prepare::set::{self, Clash, Shape};
 use crate::prepare::{arrange, ready};
 use crate::state::{State, Target};
@@ -39,21 +41,18 @@ pub(super) enum Front {
     Gap,
     Join,
     Song,
-    List,
     Curve,
     Order,
     Check,
 }
 
-const FRONTS: [Front; 7] =
-    [Front::Gap, Front::Join, Front::Song, Front::List, Front::Curve, Front::Order, Front::Check];
+const FRONTS: [Front; 6] = [Front::Gap, Front::Join, Front::Song, Front::Curve, Front::Order, Front::Check];
 
 fn front_name(f: Front) -> &'static str {
     match f {
         Front::Gap => "SUGGEST",
         Front::Join => "JOIN",
         Front::Song => "SONG",
-        Front::List => "SETS",
         Front::Curve => "CURVE",
         Front::Order => "ORDER",
         Front::Check => "CHECK",
@@ -65,9 +64,6 @@ fn front_name(f: Front) -> &'static str {
 pub(super) struct Desk {
     pub(super) front: Option<Front>,
     pub(super) touch: bool,
-    /// No column of sets: the phone stands upright.
-    pub(super) upright: bool,
-    pub(super) listing: bool,
     pub(super) curving: bool,
     pub(super) report: Option<arrange::Report>,
     pub(super) health: Option<Vec<ready::Issue>>,
@@ -92,7 +88,7 @@ fn points(shape: &Shape) -> Vec<u8> {
 fn wrap(p: &mut Painter, s: &mut State, r: Rect, y: f32, h: f32, items: &[(&str, bool, Prep)]) -> f32 {
     let (mut x, mut y) = (r.x, y);
     for &it in items {
-        let w = (p.text_width(LABEL, it.0) + 22.0).max(h);
+        let w = (p.text_width(CHIP, it.0) + 22.0).max(h);
         if x > r.x && x + w > r.x + r.w {
             x = r.x;
             y += h + 6.0;
@@ -134,7 +130,6 @@ impl Prepare {
             Front::Gap => self.gap.is_some(),
             Front::Join => self.join.is_some(),
             Front::Song => self.picked.is_some(),
-            Front::List => self.desk.listing,
             Front::Curve => self.desk.curving && self.set().is_some(),
             Front::Order => self.desk.report.is_some(),
             Front::Check => self.desk.health.is_some(),
@@ -167,22 +162,8 @@ impl Prepare {
         }
         let some = self.set().is_some();
         match t {
-            Prep::SetsSheet => {
-                self.desk.listing = true;
-                self.show(Front::List);
-            }
             Prep::Front(n) => self.desk.front = FRONTS.get(usize::from(n)).copied(),
-            Prep::OpenSet(i) if self.desk.listing && self.sheet && self.desk.front == Some(Front::List) => {
-                self.open = i;
-                self.item = None;
-                self.gap = None;
-                self.join = None;
-                self.desk.listing = false;
-                self.desk.report = None;
-                self.desk.health = None;
-                self.sheet = !self.fronts().is_empty();
-                self.rev += 1;
-            }
+
             Prep::Delete if some && !self.desk.armed => self.desk.armed = true,
             Prep::Delete if some => {
                 self.desk.armed = false;
@@ -445,14 +426,6 @@ impl Prepare {
         chip(p, s, cell(3), "EXPORT", false, Prep::Export);
     }
 
-    /// On an upright phone: the door to every set, and a new one.
-    pub(super) fn set_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect, y: f32, bh: f32) -> f32 {
-        let all = format!("ALL SETS ({})", self.sets.sets.len());
-        let x = chips(p, s, r.x + 10.0, y, bh, &[(&all, self.desk.listing, Prep::SetsSheet)]);
-        chips(p, s, x, y, bh, &[("NEW", false, Prep::NewSet)]);
-        y + bh + 8.0
-    }
-
     /// The set's tools, the one that plays it first and lit.
     pub(super) fn tools(&mut self, p: &mut Painter, s: &mut State, r: Rect, y: f32, bh: f32) -> f32 {
         let items = [
@@ -483,7 +456,11 @@ impl Prepare {
         p.text_in(r.x + 12.0, r.y + 18.0, (r.w - lw - 36.0).max(0.0), HEAD, &st.name);
         p.text(r.x + r.w - lw - 12.0, r.y + 18.0, SOFT, &len);
         let g = Rect::new(r.x + 12.0, r.y + 28.0, r.w - 24.0, (r.h - 70.0).max(20.0));
-        self.graph(p, st, g, None);
+        if !st.songs.is_empty() && Self::deep(s, g) {
+            self.landscape(p, st, g);
+        } else {
+            self.graph(p, st, g, None);
+        }
         self.key_lane(p, st, Rect::new(g.x, g.y + g.h + 3.0, g.w, 16.0));
         let keys = fitted_keys(p, &self.worked.totals.keys, r.w - 24.0);
         let legend = if self.worked.flags.is_empty() {
@@ -493,6 +470,74 @@ impl Prepare {
             format!("{n} weak join{}, marked in amber   {keys}", if n == 1 { "" } else { "s" })
         };
         p.text_in(r.x + 12.0, r.y + r.h - 8.0, r.w - 24.0, SOFT, &legend);
+    }
+
+    /// The set drawn as ground in depth when there is room and the phone is cool; flat when warm or calm.
+    pub(super) fn deep(s: &State, g: Rect) -> bool {
+        g.h >= 110.0 && djsugar_engine::background::heat() < 2 && !s.settings.on(crate::settings::Opt::Calm)
+    }
+
+    /// The set as a landscape: its energy as ridges running back from the front, each song a node in its key's
+    /// colour on the front ridge, the wished curve over it and the weak joins in amber.
+    fn landscape(&self, p: &mut Painter, st: &set::Set, g: Rect) {
+        p.rect(g.x, g.y, g.w, g.h, 4.0, theme::WELL);
+        let n = st.songs.len();
+        let traits = |i: usize| self.worked.at.get(i).copied().flatten().map(|k| &self.pool[k].traits);
+        let energy: Vec<f32> = (0..n).map(|i| traits(i).map_or(0.0, |t| t.energy.clamp(0.0, 1.0))).collect();
+        let wheel: Vec<u8> =
+            (0..n).map(|i| traits(i).and_then(|t| t.key).map_or(0, djsugar_engine::key::Key::camelot_number)).collect();
+        let span = (n.max(2) - 1) as f32;
+        // Energy along the set, eased between songs; ridges further back sink and lean right.
+        let at = |a: f32| -> f32 {
+            if n < 2 {
+                return energy.first().copied().unwrap_or(0.0);
+            }
+            let f = (a * span).clamp(0.0, span);
+            let k = (f as usize).min(n - 2);
+            let t = f - k as f32;
+            let t = t * t * (3.0 - 2.0 * t);
+            energy[k] + (energy[k + 1] - energy[k]) * t
+        };
+        let base = g.y + g.h - 6.0;
+        let lift = g.h * 0.62;
+        let to = |a: f32, d: f32, h: f32| -> (f32, f32) {
+            (g.x + g.w * (a * (1.0 - 0.1 * d) + 0.07 * d), base - d * g.h * 0.3 - h * lift * (1.0 - 0.45 * d))
+        };
+        let height = |a: f32, d: f32| at(a) * (1.0 - 0.5 * d) + 0.04 * (a * 23.0 + d * 7.0).sin() * d;
+        let cols = (n * 3).clamp(12, 32);
+        let rows = 4;
+        for j in (0..rows).rev() {
+            let (d0, d1) = ((j + 1) as f32 / rows as f32, j as f32 / rows as f32);
+            for c in 0..cols {
+                let (a0, a1) = (c as f32 / cols as f32, (c + 1) as f32 / cols as f32);
+                let h = [height(a0, d0), height(a1, d0), height(a1, d1), height(a0, d1)];
+                let q = [to(a0, d0, h[0]), to(a1, d0, h[1]), to(a1, d1, h[2]), to(a0, d1, h[3])];
+                let near = wheel[((a0 + a1) * 0.5 * span).round() as usize % n.max(1)];
+                let lit = (0.55 + (h[1] - h[0]) * 6.0 + (h[3] - h[0]) * 2.0).clamp(0.25, 1.0);
+                let hue = home::key_colour(near);
+                let ground = rgb(0x120f2a);
+                let tone =
+                    mix(ground, mix(ACCENT, hue, 0.55), ((h[0] + h[2]) * 0.5 * 0.9 + 0.1) * lit * (1.0 - d1 * 0.5));
+                p.tri([q[0], q[1], q[2]], 0.0, tone);
+                p.tri([q[0], q[2], q[3]], 0.0, tone);
+            }
+        }
+        let wished: Vec<(f32, f32)> = (0..=16).map(|k| k as f32 / 16.0).map(|a| to(a, 0.0, st.shape.at(a))).collect();
+        trace(p, &wished, 1.5, fade(DIM, 0xb0));
+        for f in &self.worked.flags {
+            if f.kind != Clash::Key {
+                let (x, _) = to((f.at as f32 + 0.5) / span, 0.0, 0.0);
+                p.rect(x - 1.0, g.y + 2.0, 2.0, g.h - 8.0, 1.0, fade(AMBER, 0x70));
+            }
+        }
+        for i in 0..n {
+            let a = if n < 2 { 0.5 } else { i as f32 / span };
+            let (x, y) = to(a, 0.0, energy[i]);
+            let c = home::key_colour(wheel[i]);
+            p.rect(x - 0.75, y, 1.5, base - y, 0.5, fade(c, 0x50));
+            p.glow(x - 10.0, y - 10.0, 20.0, 20.0, 10.0, 8.0, fade(c, 0x60));
+            p.disc(x, y, 5.0, mix(c, rgb(0xffffff), 0.45), c);
+        }
     }
 
     /// The song's place along the graph.
@@ -585,10 +630,6 @@ impl Prepare {
             }
             Front::Join => self.join_editor(p, s, r),
             Front::Song => self.song_map(p, s, r),
-            Front::List => {
-                self.areas[0] = r;
-                self.list_body(p, s, r, bh);
-            }
             Front::Curve => self.curve_panel(p, s, r, bh),
             Front::Order => self.order_panel(p, s, r, bh),
             Front::Check => self.check_panel(p, s, r, bh),
@@ -709,7 +750,7 @@ mod tests {
     use super::super::tests::{frame, spot, state, tap};
     use super::*;
 
-    const UPRIGHT: (f32, f32) = (1080.0 / 2.6, 2316.0 / 2.6);
+    const SIDE: (f32, f32) = (2316.0 / 2.6, 1080.0 / 2.6);
 
     fn set_of(s: &mut State, p: &mut Painter, n: usize, size: (f32, f32)) {
         s.prepare_press(Prep::Section(SETS));
@@ -727,8 +768,8 @@ mod tests {
     }
 
     #[test]
-    fn every_set_is_reached_upright_and_a_delete_asks_first_and_comes_back() {
-        let size = UPRIGHT;
+    fn every_set_is_in_the_column_and_a_delete_asks_first_and_comes_back() {
+        let size = SIDE;
         let (mut s, mut p) = state(20, size.0, size.1);
         set_of(&mut s, &mut p, 2, size);
         for _ in 0..5 {
@@ -736,21 +777,9 @@ mod tests {
         }
         frame(&mut s, &mut p, size.0, size.1);
         assert_eq!(s.prepare.sets.sets.len(), 6);
-        assert!(tall(&s, Prep::SetsSheet) >= TOUCH - 0.01, "the door to every set is big enough");
-        tap(&mut s, &mut p, Prep::SetsSheet, size);
-        for i in 0..4 {
-            assert!(tall(&s, Prep::OpenSet(i)) >= TOUCH, "set {i} listed whole on the upright phone");
-        }
-        // The last is a finger's scroll away, not out of reach.
-        s.prepare.drag(Prep::OpenSet(0), 10.0, 10.0, (0.0, -5000.0));
-        frame(&mut s, &mut p, size.0, size.1);
-        assert!(tall(&s, Prep::OpenSet(5)) >= TOUCH, "the sixth set shows once scrolled");
-        s.prepare.scroll[0] = 0.0;
-        frame(&mut s, &mut p, size.0, size.1);
         tap(&mut s, &mut p, Prep::OpenSet(0), size);
         assert_eq!(s.prepare.open, 0);
-        assert!(!s.prepare.desk.listing, "picking a set shows its journey");
-        tap(&mut s, &mut p, Prep::SetsSheet, size);
+        assert!(tall(&s, Prep::OpenSet(0)) >= TOUCH - 0.01, "a set in the column is big enough");
         tap(&mut s, &mut p, Prep::Delete, size);
         assert_eq!(s.prepare.sets.sets.len(), 6, "the first press only asks");
         assert!(s.prepare.desk.armed);
@@ -761,13 +790,13 @@ mod tests {
         assert_eq!(s.prepare.sets.sets.len(), 6);
         assert_eq!((s.prepare.open, s.prepare.set().map(|x| x.songs.len())), (0, Some(2)), "the set is back, open");
         for t in [Prep::Duplicate, Prep::Delete, Prep::Import, Prep::Export, Prep::NewSet] {
-            assert!(tall(&s, t) >= TOUCH, "{t:?} is big enough to touch");
+            assert!(tall(&s, t) >= TOUCH - 0.01, "{t:?} is big enough to touch");
         }
     }
 
     #[test]
     fn a_curve_is_drawn_by_finger_picked_from_shapes_and_given_a_length() {
-        let size = UPRIGHT;
+        let size = (1024.0, 768.0);
         let (mut s, mut p) = state(20, size.0, size.1);
         set_of(&mut s, &mut p, 4, size);
         tap(&mut s, &mut p, Prep::Curve, size);
@@ -788,7 +817,7 @@ mod tests {
         let Shape::Drawn(d) = s.prepare.set().unwrap().shape.clone() else { panic!("drawn") };
         assert_eq!(d.len(), DRAWN);
         assert!(d[1] < 25 && d[DRAWN - 1] > 85 && d[1..].windows(2).all(|w| w[0] <= w[1] + 2), "{d:?}");
-        tap(&mut s, &mut p, Prep::Undo, size);
+        s.prepare_press(Prep::Undo);
         assert!(!matches!(s.prepare.set().unwrap().shape, Shape::Drawn(_)), "the stroke is one step to undo");
         tap(&mut s, &mut p, Prep::Shape(4), size);
         assert_eq!(s.prepare.set().unwrap().shape, Shape::Drawn(PRESETS[4].1.to_vec()));
@@ -824,8 +853,8 @@ mod tests {
     }
 
     #[test]
-    fn a_song_is_moved_by_its_handle_upright_and_a_card_drag_scrolls() {
-        let size = UPRIGHT;
+    fn a_song_is_moved_by_its_handle_and_a_card_drag_scrolls() {
+        let size = SIDE;
         let (mut s, mut p) = state(20, size.0, size.1);
         set_of(&mut s, &mut p, 3, size);
         let start: Vec<String> = s.prepare.set().unwrap().songs.iter().map(|x| x.title.clone()).collect();
@@ -884,7 +913,7 @@ mod tests {
     #[ignore = "writes pictures to look at"]
     fn pictures_of_sets() {
         std::fs::create_dir_all("/tmp/prep").unwrap();
-        let shapes = [("upright", 1080.0, 2316.0, 2.6), ("side", 2316.0, 1080.0, 2.6), ("desk", 1920.0, 1080.0, 1.0)];
+        let shapes = [("side", 2316.0, 1080.0, 2.6), ("desk", 1920.0, 1080.0, 1.0)];
         for (name, w, h, scale) in shapes {
             let size = (w / scale, h / scale);
             let (mut s, mut p) = state(40, size.0, size.1);
@@ -894,12 +923,7 @@ mod tests {
             s.prepare_press(Prep::OpenSet(0));
             frame(&mut s, &mut p, size.0, size.1);
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-journey"));
-            for (t, what) in
-                [(Prep::SetsSheet, "list"), (Prep::Curve, "curve"), (Prep::Order, "order"), (Prep::Check, "check")]
-            {
-                if t == Prep::SetsSheet && size.0 >= super::super::NARROW {
-                    continue;
-                }
+            for (t, what) in [(Prep::Curve, "curve"), (Prep::Order, "order"), (Prep::Check, "check")] {
                 s.prepare_press(t);
                 frame(&mut s, &mut p, size.0, size.1);
                 super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-{what}"));
