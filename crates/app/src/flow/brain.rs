@@ -2648,8 +2648,9 @@ mod tests {
         assert!(near(&a, &b) && in_time(&a, &b, &p));
     }
 
-    /// The log's pairs 2-3% apart, B's grid fit 0.00 and 0.06 but its tempo the catalogue's: each a beat-mixed
-    /// blend riding the tempo, never the fallback's drop cut.
+    /// The log's pairs 2-3% apart, B's grid fit 0.00 and 0.06 but its tempo the catalogue's, and B's grid on
+    /// another metric level (Thelei Tattoo 93.3 for 140, Beverly Hills 134.6 for 100 at 0.96): each a
+    /// beat-mixed blend riding the tempo, never the fallback's drop cut.
     #[test]
     fn catalogue_confirmed_close_pairs_blend() {
         use super::super::timing::tests::bare;
@@ -2673,6 +2674,8 @@ mod tests {
         let pairs = [
             (song(97.0, 0.96, 0.0, 197.0), song(98.9, 0.0, 99.0, 177.0)),
             (song(98.9, 0.0, 99.0, 177.0), song(102.0, 0.06, 102.0, 193.0)),
+            (song(140.1, 0.88, 140.0, 197.0), song(93.3, 0.36, 140.0, 177.0)),
+            (song(97.1, 0.9, 97.0, 197.0), song(134.6, 0.96, 100.0, 193.0)),
         ];
         let mut failed = Vec::new();
         for (a, b) in &pairs {

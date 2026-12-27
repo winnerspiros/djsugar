@@ -59,39 +59,32 @@ pub fn metric_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
     [4.0 / 3.0, 1.5, 0.75, 2.0 / 3.0].into_iter().find(|k| ((grid_bpm / (catalogue_bpm * k)) - 1.0).abs() <= 0.03)
 }
 
-/// How far apart two tempos are, an octave folded away.
-fn apart(x: f64, y: f64) -> f64 {
-    [1.0, 2.0, 0.5].map(|k| (x / (y * k) - 1.0).abs()).into_iter().fold(f64::INFINITY, f64::min)
-}
-
-/// The song beside it this near the catalogue's tempo backs the catalogue over the grid.
-const BESIDE_NEAR: f64 = 0.08;
-
-/// The tempo a grid's beats are set to where it reads the catalogue's a metric ratio off: an unsure grid
-/// always, a sure one (Beat This at 1.00 still counts a 4:3) only when the song beside it (`beside`, 0 for
-/// none) plays near the catalogue's tempo rather than the grid's.
-pub fn misread(grid_bpm: f64, sure: bool, catalogue_bpm: f64, beside: f64) -> Option<f64> {
-    metric_against(grid_bpm, catalogue_bpm)?;
-    let backed = beside > 0.0
-        && apart(beside, catalogue_bpm) <= BESIDE_NEAR
-        && apart(beside, catalogue_bpm) < apart(beside, grid_bpm);
-    (!sure || backed).then_some(catalogue_bpm)
-}
-
 /// Below this grid confidence a catalogue tempo that disagrees beyond an octave is the truer one.
 pub const TRUST_GRID: f32 = 0.6;
 
-/// Sets an unsure grid's tempo to the catalogue's (TIDAL, Deezer) where they disagree beyond an octave, its bars
-/// re-derived from the same first downbeat; returns the grid's own tempo where it did. A 4:3 misread (133.7 for
-/// 100) made a 2% pair look 32% apart.
+/// The tempo a song is mixed at, its grid's against the catalogue's (TIDAL, Deezer): the catalogue's where
+/// the grid reads it at 2x, 1/2, 3/2, 2/3, 4/3 or 3/4 however sure (a sure beat on the wrong metric level),
+/// or where an unsure grid differs otherwise; the grid's own where they agree or either is unknown. The
+/// picker and the planner both take it: a pair picked at 140 after 140 was planned 33% apart at 93.3.
+pub fn reconciled(grid_bpm: f64, sure: bool, catalogue_bpm: f64) -> f64 {
+    if grid_bpm <= 0.0 || catalogue_bpm <= 0.0 || octave_against(grid_bpm, catalogue_bpm) == Some(1.0) {
+        return grid_bpm;
+    }
+    let ratio = octave_against(grid_bpm, catalogue_bpm).or_else(|| metric_against(grid_bpm, catalogue_bpm));
+    if ratio.is_some() || !sure { catalogue_bpm } else { grid_bpm }
+}
+
+/// Sets a grid's tempo to [`reconciled`], its bars re-derived from the same first downbeat; returns the grid's
+/// own tempo where it changed. A 4:3 misread (133.7 for 100) made a 2% pair look 32% apart.
 pub fn trust_catalogue(a: &mut super::Aura, catalogue_bpm: f64) -> Option<f64> {
-    let unsure = !a.grid || a.confidence < TRUST_GRID;
-    if !unsure || catalogue_bpm <= 0.0 || a.bpm <= 0.0 || octave_against(a.bpm, catalogue_bpm).is_some() {
+    let sure = a.grid && a.confidence >= TRUST_GRID;
+    let bpm = reconciled(a.bpm, sure, catalogue_bpm);
+    if a.bpm <= 0.0 || (bpm - a.bpm).abs() < 1e-9 {
         return None;
     }
     let own = a.bpm;
-    a.bar *= own / catalogue_bpm;
-    a.bpm = catalogue_bpm;
+    a.bar *= own / bpm;
+    a.bpm = bpm;
     Some(own)
 }
 
@@ -201,11 +194,8 @@ impl Profile {
             if m.bpm > 0.0 || !m.key.is_empty() {
                 s += &format!(", catalogue {:.1} bpm {}", m.bpm, m.key);
             }
-            if let Some(k) = octave_against(f.bpm, m.bpm).filter(|&k| k != 1.0) {
-                s += &format!(", the grid at {k}x the catalogue's tempo");
-            }
-            if f.grid < TRUST_GRID && m.bpm > 0.0 && octave_against(f.bpm, m.bpm).is_none() {
-                s += ", the grid unsure: mixed at the catalogue's tempo";
+            if reconciled(f.bpm, f.grid >= TRUST_GRID, m.bpm) != f.bpm {
+                s += &format!(", the grid at {:.2}x: mixed at the catalogue's tempo", f.bpm / m.bpm);
             }
         }
         for t in self.tags().iter().take(4) {
@@ -421,17 +411,18 @@ fn embed_file(path: &Path) -> Option<Embedding> {
 mod tests {
     use super::*;
 
-    /// The log's PULVO: a sure grid at 123.3 for a song the catalogue has at 92, A at 94 beside it.
+    /// The log's PULVO (123.3 for 92), Thelei Tattoo (93.3 for 140), Beverly Hills (134.6 for 100, grid 0.96).
     #[test]
-    fn a_metric_misread_takes_the_catalogue_when_the_song_beside_backs_it() {
-        assert_eq!(misread(123.3, true, 92.0, 94.1), Some(92.0));
-        assert_eq!(misread(123.3, false, 92.0, 0.0), Some(92.0), "an unsure grid takes it alone");
-        assert_eq!(misread(123.3, true, 92.0, 126.4), None, "beside a song at the grid's tempo the grid holds");
-        assert_eq!(misread(123.3, true, 92.0, 0.0), None, "a sure grid with nothing beside it holds");
-        assert_eq!(misread(138.0, false, 92.0, 0.0), Some(92.0), "3:2");
-        assert_eq!(misread(69.0, false, 92.0, 0.0), Some(92.0), "3:4");
-        assert_eq!(misread(184.0, false, 92.0, 0.0), None, "an octave is no metric misread");
-        assert_eq!(misread(110.0, false, 92.0, 0.0), None, "no simple ratio");
+    fn a_grid_on_another_metric_level_takes_the_catalogue_however_sure() {
+        assert_eq!(reconciled(123.3, true, 92.0), 92.0);
+        assert_eq!(reconciled(93.3, false, 140.0), 140.0, "2:3");
+        assert_eq!(reconciled(134.6, true, 100.0), 100.0, "4:3, a sure grid too");
+        assert_eq!(reconciled(69.0, true, 92.0), 92.0, "3:4");
+        assert_eq!(reconciled(184.0, true, 92.0), 92.0, "an octave");
+        assert_eq!(reconciled(110.0, true, 92.0), 110.0, "no simple ratio: a sure grid holds");
+        assert_eq!(reconciled(110.0, false, 92.0), 92.0, "an unsure one does not");
+        assert_eq!(reconciled(140.1, true, 140.0), 140.1, "agreeing");
+        assert_eq!(reconciled(93.3, false, 0.0), 93.3, "no catalogue");
     }
 
     #[test]
@@ -547,5 +538,8 @@ mod tests {
         assert_eq!(trust_catalogue(&mut sure, 140.0), None, "agreeing is kept");
         sure.confidence = 0.9;
         assert_eq!(trust_catalogue(&mut sure, 100.0), None, "a sure grid is kept");
+        let mut misread = at(134.6, 0.96);
+        assert_eq!(trust_catalogue(&mut misread, 100.0), Some(134.6), "a sure 4:3 is not");
+        assert!((misread.bar - 2.4).abs() < 1e-9);
     }
 }

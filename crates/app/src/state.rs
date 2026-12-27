@@ -4229,13 +4229,12 @@ impl State {
                     artist: e.artist.to_lowercase(),
                     genre: genre.get(key.as_str()).map_or_else(String::new, |g| (*g).to_string()),
                     bpm: {
-                        // The catalogue settles a grid read at half or double time: an 86 rap song is no 172 one.
+                        // The catalogue settles a grid on another metric level, as the planner does.
                         let b = t.as_ref().map_or(m.bpm, |t| t.bpm);
                         let said = crate::flow::perceive::profile(self, &key)
                             .and_then(|p| p.meta.as_ref())
                             .map_or(0.0, |m| m.bpm);
-                        crate::flow::perceive::octave_against(f64::from(b), said)
-                            .map_or(b, |k| (f64::from(b) / k) as f32)
+                        crate::flow::perceive::reconciled(f64::from(b), true, said) as f32
                     },
                     tone: t
                         .as_ref()
@@ -4665,23 +4664,22 @@ impl State {
         crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.meta.as_ref()).map_or(0.0, |m| m.bpm)
     }
 
-    /// Sets deck `d`'s grid to the catalogue's tempo where it is a metric misread of it (see
-    /// [`crate::flow::perceive::misread`]), from the same first beat: the deck, its sync and Flow then count
-    /// the song's own beats. A grid the DJ locked is left.
+    /// Sets deck `d`'s grid to [`crate::flow::perceive::reconciled`] from the same first beat: the deck, its
+    /// sync and Flow then count the song's own beats. A grid the DJ locked is left.
     fn rescale_misread(&mut self, d: usize) {
-        let (cat, other) = (self.catalogue_bpm(d), self.catalogue_bpm(1 - d));
-        let beside = if other > 0.0 { other } else { self.decks[1 - d].beat().map_or(0.0, |(g, _)| g.bpm) };
+        let cat = self.catalogue_bpm(d);
         let deck = &mut self.decks[d];
-        let sure = deck.grid_fit.is_finite() && deck.grid_fit >= crate::flow::perceive::TRUST_GRID;
         if deck.grid_locked || self.flow.is_some() {
             return;
         }
         let Some(l) = deck.loaded.as_mut() else { return };
         let Some(g) = l.grid else { return };
-        let Some(bpm) = crate::flow::perceive::misread(g.bpm, sure, cat, beside) else { return };
+        let bpm = crate::flow::perceive::reconciled(g.bpm, true, cat);
+        if (bpm - g.bpm).abs() < 1e-9 {
+            return;
+        }
         crate::log::note(&format!(
-            "flow: {}: its grid's {:.1} bpm is a {:.2}x misread of the catalogue's {bpm:.1} (beside it {beside:.1}); \
-             its beats are set to {bpm:.1}",
+            "flow: {}: its grid's {:.1} bpm is a {:.2}x misread of the catalogue's {bpm:.1}; its beats are set to {bpm:.1}",
             l.entry.title,
             g.bpm,
             g.bpm / bpm
@@ -20872,12 +20870,19 @@ mod mix_tempo {
         assert_eq!(s.decks[1].grid_undo.len(), 1, "set once");
     }
 
-    /// The picker reads a song's grid at double time by its catalogue: the log's MIAMI, 171.6 read and 86 said.
+    /// The picker reads a song's grid on another metric level by its catalogue: the log's MIAMI (171.6 read,
+    /// 86 said), Thelei Tattoo (93.3 for 140), Beverly Hills (134.6 for 100).
     #[test]
     fn the_picker_halves_a_double_time_grid() {
         let mut s = State::new(None, |_| None, None, 48_000);
         (s.entries, s.meta) = (Vec::new(), Vec::new());
-        for (title, read, said) in [("MIAMI", 171.6, 86.0), ("Bonnie", 170.0, 170.0), ("New", 97.1, 0.0)] {
+        for (title, read, said) in [
+            ("MIAMI", 171.6, 86.0),
+            ("Bonnie", 170.0, 170.0),
+            ("New", 97.1, 0.0),
+            ("Thelei", 93.3, 140.0),
+            ("Beverly", 134.6, 100.0),
+        ] {
             let e = crate::library::file(format!("/nowhere/{title}.m4a").into(), title, "a", "m");
             let key = entry_key(&e);
             s.entries.push(e);
@@ -20887,7 +20892,7 @@ mod mix_tempo {
         }
         let pool = s.flow_pool();
         let bpm: Vec<f32> = pool.iter().map(|x| x.bpm).collect();
-        assert!((bpm[0] - 85.8).abs() < 1e-3 && bpm[1] == 170.0 && bpm[2] == 97.1, "{bpm:?}");
+        assert_eq!(bpm, [86.0, 170.0, 97.1, 140.0, 100.0]);
     }
 
     /// The deck held paused until A's line starts it is no stop; once its start is due, it is.
