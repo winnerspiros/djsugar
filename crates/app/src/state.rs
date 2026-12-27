@@ -8797,6 +8797,13 @@ impl State {
         let now = std::time::Instant::now();
         self.listen.film_find = Some((open, now));
         self.listen.film_woke = Some(now);
+        // Opened, the phone's keyboard comes up on its words with the caret at their end.
+        if open {
+            self.caret = crate::edit::Caret::end(&self.listen.words);
+            self.typed_rev += 1;
+            self.keys_asked = true;
+        }
+        crate::log::note(if open { "the search over full screen opens" } else { "the search over full screen closes" });
     }
 
     fn hub_typing(&self) -> bool {
@@ -11504,7 +11511,8 @@ impl State {
             || self.hub.focus
             || self.listen.typing
             || self.prepare.find.typing.is_some()
-            || target == Some(Target::NameField);
+            || target == Some(Target::NameField)
+            || target == Some(Target::ListenFindBar);
         // A field touched again puts its caret under the finger, twice quickly chooses all; newly touched, its
         // caret goes to the end.
         if self.typing() {

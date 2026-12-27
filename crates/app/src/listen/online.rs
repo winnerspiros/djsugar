@@ -724,6 +724,14 @@ impl Online {
         }
     }
 
+    /// A search for `words` asked and its first source's songs on their way back, as a thread hands them in.
+    #[cfg(test)]
+    pub(crate) fn found_coming(&mut self, words: &str, hits: Vec<Hit>) {
+        self.found = Found { words: words.into(), ..Found::default() };
+        self.waiting += 1;
+        drop(self.tx.send(Got::Songs(words.into(), 0, Some(crate::hub::Page { hits, more: None }))));
+    }
+
     /// Whether anything asked for has yet to come.
     pub fn waiting(&self) -> bool {
         self.waiting > 0 || !self.queued.is_empty()

@@ -789,6 +789,8 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
             s.listen.swipe = 0.0;
         }
     }
+    // Answers are taken in before anything is drawn: full screen draws no page, yet its search waits on them.
+    s.listen.online.poll();
     let live = s.listen_live();
     let pal = palette(s, live);
     // The videos move on before anything is drawn, so that full screen knows whether one shows.
@@ -1280,7 +1282,6 @@ fn pages(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Pale
     // pixels left a row's ground and pictures a fraction off its words, so the page shook as it came.
     let rise = (1.0 - s.listen.springs.from(key(K_PAGE, u32::from(tab)), 0.0, 1.0, GLIDE, 0.001)) * 18.0;
     let rise = motion::snap(rise, p.scale());
-    s.listen.online.poll();
     let above = std::mem::take(&mut s.listen.online.above);
     if above > 0 {
         let rows = s.listen.online.page().map_or(0, |p| p.top.len());

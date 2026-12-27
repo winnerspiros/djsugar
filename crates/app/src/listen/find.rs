@@ -5,7 +5,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
 use super::glass::{self, BLACK, FAINT, Mark, Palette, SOFT, TEXT, WHITE, dim, mark};
-use super::motion::{Feel, SETTLE, SNAP, key};
+use super::motion::{Feel, SNAP, key};
 use super::{K_FIND, liquid};
 use crate::settings::Opt;
 use crate::state::{State, Target};
@@ -16,8 +16,9 @@ const BAR: f32 = 52.0;
 const ROW: f32 = 60.0;
 /// The most rows shown under the bar.
 const MOST: usize = 8;
-/// Closing goes quicker than opening, settling in about 150 ms.
-const CLOSE: Feel = Feel(1100.0, 1.0);
+/// Opening settles in about 200 ms with barely a sway, closing in about 150 ms.
+const OPEN: Feel = Feel(900.0, 0.9);
+const CLOSE: Feel = Feel(2600.0, 1.0);
 
 /// The bar and its songs over `win`, sliding in or away as the search opens or closes.
 pub fn bar(p: &mut Painter, s: &mut State, win: Rect, pal: Palette) {
@@ -28,7 +29,7 @@ pub fn bar(p: &mut Painter, s: &mut State, win: Rect, pal: Palette) {
         s.listen.springs.set(key(K_FIND, 0), to);
         to
     } else {
-        s.listen.springs.from(key(K_FIND, 0), 0.0, to, if open { SETTLE } else { CLOSE }, 0.002)
+        s.listen.springs.from(key(K_FIND, 0), 0.0, to, if open { OPEN } else { CLOSE }, 0.002)
     }
     .clamp(0.0, 1.0);
     if !open && k < 0.01 {

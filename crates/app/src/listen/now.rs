@@ -2333,4 +2333,90 @@ mod tests {
         click(&mut s);
         assert!(!s.listen_film, "and out");
     }
+
+    /// Where the full-screen video has `t` to touch, its middle.
+    fn spot(s: &State, t: crate::state::Target) -> (f32, f32) {
+        let r = s.hits.iter().rev().find(|h| h.target == t).unwrap_or_else(|| panic!("{t:?} shows")).rect;
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
+    #[test]
+    fn the_search_over_the_video_spread_full_screen_opens_types_finds_and_closes_snappily() {
+        use crate::state::{Key, Mods, Target};
+        for ms in RATES {
+            let (mut s, mut p) = lying_with_video();
+            // Two fingers spread the video over the whole screen, as on the phone.
+            let (x, y) = s.listen.film_spot.map(|r| (r.x + r.w * 0.5, r.y + r.h * 0.5)).expect("the video shows");
+            s.pointer_down(1, x - 20.0, y);
+            s.pointer_down(2, x + 20.0, y);
+            for k in 1..=20 {
+                let d = 20.0 + 15.0 * k as f32;
+                s.pointer_move(1, x - d, y);
+                s.pointer_move(2, x + d, y);
+                draw(&mut s, &mut p, ms, 1);
+            }
+            s.pointer_up(1, y);
+            s.pointer_up(2, y);
+            draw(&mut s, &mut p, ms, 90);
+            assert!(s.listen.film_whole, "{ms:?}");
+            let was = (s.listen_film, s.listen.film_whole, s.listen_words);
+            let tap = |s: &mut State, (x, y): (f32, f32)| {
+                s.pointer_down(1, x, y);
+                s.pointer_up(1, y);
+            };
+            // Frames for `t` ms, the time between them taken in turn from `ms`.
+            let lasting = |s: &mut State, p: &mut Painter, ms: &[f32], t: f32| {
+                let (mut gone, mut k) = (0.0, 0);
+                while gone < t {
+                    draw(s, p, &ms[k % ms.len()..=k % ms.len()], 1);
+                    (gone, k) = (gone + ms[k % ms.len()], k + 1);
+                }
+            };
+            let settle = |s: &mut State, p: &mut Painter, ms: &[f32]| lasting(s, p, ms, 200.0);
+            let at = spot(&s, Target::ListenFind);
+            tap(&mut s, at);
+            settle(&mut s, &mut p, ms);
+            assert!(s.film_finding() && s.typing(), "its mark opens it and typing goes to it, {ms:?}");
+            assert!(touched(&s, Target::ListenFindBar), "in within 200 ms, {ms:?}");
+            // The phone's keyboard hands words whole; a keyboard plugged in, key by key.
+            s.type_text("mar");
+            s.key(Key::Char('o'), Mods::default());
+            s.key(Key::Char('x'), Mods::default());
+            s.key(Key::Backspace, Mods::default());
+            assert_eq!(s.typed().0, "maro", "{ms:?}");
+            s.set_typed("marouli", 7, 7);
+            assert_eq!(s.listen.words, "marouli", "{ms:?}");
+            // Its answer comes in while the video holds the screen, with no page drawn under it.
+            let song = sugar_net::Hit {
+                id: "1".into(),
+                artist: "Sakis".into(),
+                title: "Marouli".into(),
+                ..Default::default()
+            };
+            s.listen.online.found_coming("marouli", vec![song]);
+            settle(&mut s, &mut p, ms);
+            let row = Target::ListenOnline(super::super::browse::FOUND, 0);
+            assert!(touched(&s, row) && !s.listen.online.waiting(), "what it found shows under it, {ms:?}");
+            // A right click or a long press on a song offers its menu; Escape takes only the menu.
+            let (rx, ry) = spot(&s, row);
+            s.context(rx, ry);
+            assert!(s.listen.menu.is_some(), "{ms:?}");
+            s.key(Key::Escape, Mods::default());
+            assert!(s.listen.menu.is_none() && s.film_finding(), "{ms:?}");
+            // A touch away closes it in 150 ms, the video left as it was.
+            let off = s.listen.bounds;
+            tap(&mut s, (off.x + 8.0, off.y + off.h - 8.0));
+            assert!(!s.film_finding() && !s.typing(), "{ms:?}");
+            lasting(&mut s, &mut p, ms, 150.0);
+            assert!(s.listen.film_find.is_none(), "gone within 150 ms, {ms:?}");
+            assert_eq!((s.listen_film, s.listen.film_whole, s.listen_words), was, "{ms:?}");
+            // Ctrl+S opens it again on the words it had, Escape closes it.
+            s.key(Key::Char('s'), Mods { ctrl: true, ..Default::default() });
+            settle(&mut s, &mut p, ms);
+            assert!(s.film_finding() && touched(&s, Target::ListenFindBar), "{ms:?}");
+            assert_eq!(s.typed(), ("marouli".into(), 7, 7), "the caret at the end, {ms:?}");
+            s.key(Key::Escape, Mods::default());
+            assert!(!s.film_finding() && s.listen.film_whole, "{ms:?}");
+        }
+    }
 }
