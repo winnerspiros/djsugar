@@ -18,9 +18,59 @@ const SIZES: [(&str, u32, u32, f32); 7] = [
     ("laptop", 1280, 800, 1.0),
     ("desktop", 1920, 1080, 1.0),
 ];
+/// The console's own: phones lying down at 800x360 and 915x412, and a desktop.
+const LIGHT_SIZES: [(&str, u32, u32, f32); 3] =
+    [("lx-phone", 2400, 1080, 3.0), ("lx-phone-big", 2400, 1080, 2400.0 / 915.0), ("lx-desktop", 1920, 1080, 1.0)];
 const TOOLBAR: [&str; 7] = ["Browse(0)", "Browse(1)", "ToggleFx", "ToggleSamplers", "AutoDj", "Record", "SearchFocus"];
 const FRAMES: u32 = 30;
 const VIEWS: [&str; 10] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "LIGHT", "CREATE", "GAMES"];
+
+/// Every page of the lighting console, with every fixture picked and lit so the programmer shows.
+fn light_pages(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
+    if !ui.tap("View(Light)") {
+        ui.key(Key::Char('8'), Mods { ctrl: true, alt: true, shift: false });
+    }
+    ui.render(r);
+    if !ui.tap("Light(Group(0))") {
+        return;
+    }
+    ui.tap("Light(Level(75))");
+    let pages = [
+        ("program", 2),
+        ("pools", 4),
+        ("fx", 5),
+        ("cues", 6),
+        ("exec", 7),
+        ("busk", 8),
+        ("sheet", 9),
+        ("stage", 3),
+        ("setup", 1),
+    ];
+    for (page, id) in pages {
+        let tab = format!("Light(Page({id}))");
+        // A short screen picks pages from the menu.
+        let mut found = ui.tap(&tab);
+        if !found && ui.tap("Light(Menu)") {
+            ui.render(r);
+            found = ui.tap(&tab);
+        }
+        if !found {
+            faults.push(format!("{name}: no lighting page {page}"));
+            continue;
+        }
+        ui.render(r);
+        ui.render(r);
+        let (pw, ph) = r.size();
+        let (lw, lh) = (pw as f32 / ui.scale(), ph as f32 / ui.scale());
+        for (t, [x, y, tw, th]) in ui.targets().into_iter().filter(|(t, _)| t.starts_with("Light(")) {
+            if x < -0.5 || y < -0.5 || x + tw > lw + 0.5 || y + th > lh + 0.5 || tw < 47.5 || th < 47.5 {
+                faults.push(format!("{name} LIGHT {page}: {t} at {x:.0},{y:.0} {tw:.0}x{th:.0}"));
+            }
+        }
+        save(r, &out.join(format!("{name}-light-{page}.png")));
+    }
+    ui.tap("Light(Page(2))");
+}
 
 /// Wide windows: the Beat FX under the mixer, the top bar's menus, and the History tab and the filters of the
 /// browser.
@@ -329,7 +379,9 @@ fn main() {
         fit(&out);
         return;
     }
-    for (name, w, h, scale) in SIZES {
+    let lit = std::env::var_os("DJSUGAR_SHOTS_LIGHT").is_some();
+    let sizes = if lit { &LIGHT_SIZES[..] } else { &SIZES[..] };
+    for &(name, w, h, scale) in sizes {
         if only.as_deref().is_some_and(|o| o != name) {
             continue;
         }
@@ -352,6 +404,11 @@ fn main() {
         if std::env::var_os("DJSUGAR_SHOTS_SOUNDS").is_some() {
             sound_controls(&mut ui, &mut r, &out, name, &mut faults);
             wide_bars(&mut ui, &mut r, &out, name, &mut faults);
+            continue;
+        }
+        // DJSUGAR_SHOTS_LIGHT draws only the lighting console, at phone sizes lying down too.
+        if std::env::var_os("DJSUGAR_SHOTS_LIGHT").is_some() {
+            light_pages(&mut ui, &mut r, &out, name, &mut faults);
             continue;
         }
         // DJSUGAR_SHOTS_EDITOR draws only the mapping editor.
@@ -420,6 +477,9 @@ fn main() {
                 }
                 save(&r, &out.join(format!("{name}-mixes.png")));
                 ui.tap("Prepare(Section(0))");
+            }
+            if view == "LIGHT" {
+                light_pages(&mut ui, &mut r, &out, name, &mut faults);
             }
             // Create's sections, each on screen and big enough to touch: Create is for landscape and up.
             if view == "CREATE" && w > h {

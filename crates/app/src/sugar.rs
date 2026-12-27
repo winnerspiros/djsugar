@@ -13,6 +13,7 @@ pub(crate) mod lighting;
 pub(crate) mod panes;
 pub(crate) mod prepare;
 pub(crate) mod sections;
+mod stage3d;
 
 const INK: u32 = rgb(0x000000);
 /// Behind the library and its side lists.

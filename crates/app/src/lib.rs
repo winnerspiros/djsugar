@@ -24,6 +24,7 @@ pub mod layout;
 mod library;
 /// The rig of lights and its show.
 mod lights;
+mod lightsong;
 mod listen;
 mod log;
 mod lyrics;

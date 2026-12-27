@@ -2197,6 +2197,8 @@ pub struct State {
     /// The Create view's project and state.
     pub create: crate::sugar::create::Create,
     pub games: crate::games::Games,
+    /// The lighting console: programmer, pools, cues and playbacks.
+    pub console: crate::sugar::lighting::desk::Desk,
     /// The keys of Automix's list in the order they were put on it, for As listed to go back to.
     queue_listed: Vec<String>,
     /// Tracks got from the streaming services: the file, then its title, artist and service.
@@ -2319,7 +2321,7 @@ pub struct State {
     /// The file the mix is being recorded to.
     pub recorder: Option<std::path::PathBuf>,
     /// Flow's plan for the pair on the decks, by their loads, and the plan under way.
-    flow_plan: Option<(u64, u64, crate::flow::Plan)>,
+    pub(crate) flow_plan: Option<(u64, u64, crate::flow::Plan)>,
     /// Flow's pad part plays.
     flow_pads_on: bool,
     /// Flow's captured-sample layer in the mix, and whether it started.
@@ -2644,6 +2646,7 @@ impl State {
             lights: Default::default(),
             create: Default::default(),
             games: Default::default(),
+            console: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
             net_songs: crate::store::load_net_songs(),
             list_rows: Vec::new(),
@@ -12870,6 +12873,9 @@ impl State {
             && self.create_release(t, d.last)
         {
             return;
+        }
+        if let Some(Target::Light(t)) = d.target {
+            self.light_release(t);
         }
         self.listen.liquid.lift(id);
         if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {

@@ -24,10 +24,7 @@ const BODY: Style = Style::new(12.0, Weight::Regular, TEXT);
 const SOFT: Style = Style::new(10.0, Weight::Regular, DIM);
 /// The least a finger is given, in points.
 const TOUCH: f32 = 48.0;
-const PAGES: [&str; 6] = ["FIXTURES", "PATCH", "LIVE", "STAGE", "OUTPUT", "LAMPS"];
 const MODES: [(&str, Mode); 3] = [("AUTO", Mode::Auto), ("MANUAL", Mode::Manual), ("HYBRID", Mode::Hybrid)];
-/// Wider than this, the live page has the stage beside it.
-const WIDE: f32 = 1000.0;
 
 /// What a press in Lighting touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,33 +80,58 @@ pub enum Lx {
     /// A lamp heard, paired; a lamp added, taken out.
     Heard(u16),
     Unlamp(u16),
+    Pick(u16),
+    /// 0 every fixture, then each group.
+    Group(u8),
+    /// Odd, even, invert, then back and on through the highlight.
+    Quick(u8),
+    /// Pages a long list: the fixture bar, the sheet, the cues.
+    Step(u8, i8),
+    /// Highlight, blind, clear, store, update, undo, fan, fine.
+    Key(u8),
+    Family(u8),
+    Tone(u8),
+    Swatch(u8),
+    Level(u8),
+    Gobo(u8),
+    Prism,
+    /// An encoder, by attribute.
+    Enc(u8),
+    /// The hue and saturation field.
+    Field,
+    /// The pan and tilt pad.
+    Xy,
+    Slot(u8, u8),
+    FxAdd(u8),
+    FxPick(u8),
+    FxDrop,
+    FxShape(u8),
+    FxRate(u8),
+    /// Steps the effect's wings, then its blocks, round 1 to 4.
+    FxWings,
+    FxBlocks,
+    FxEnc(u8),
+    Go,
+    Back,
+    Pause,
+    CueRow(u16),
+    CueEnc(u8),
+    ExFader(u8),
+    ExGo(u8),
+    ExFlash(u8),
+    Bump(u8),
+    PadMode,
+    /// Opens the page menu of a short screen.
+    Menu,
+    Gm,
 }
 
+pub mod desk;
+mod kit;
+mod pro;
+
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
-    p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
-    if s.lights.screen_on() {
-        // The screen as a lamp: lit under the controls in the show's colour.
-        let l = s.lights.flash.look();
-        let c = rgb(u32::from(l.color.r) << 16 | u32::from(l.color.g) << 8 | u32::from(l.color.b));
-        p.rect(r.x, r.y, r.w, r.h, 0.0, fade(c, (l.level.clamp(0.0, 1.0) * 255.0) as u32));
-    }
-    let two = r.w < WIDE;
-    let hh = if two { TOUCH * 2.0 + 12.0 } else { TOUCH + 12.0 };
-    head(p, s, Rect::new(r.x, r.y, r.w, hh), two);
-    let body = Rect::new(r.x, r.y + hh, r.w, r.h - hh);
-    match s.lights.page {
-        0 => fixtures(p, s, body),
-        1 => patch(p, s, body),
-        3 => stage(p, s, body),
-        4 => outputs(p, s, body),
-        5 => lamps(p, s, body),
-        _ if r.w >= WIDE => {
-            let lw = (r.w * 0.45).min(560.0);
-            live(p, s, Rect::new(body.x, body.y, lw, body.h));
-            stage(p, s, Rect::new(body.x + lw, body.y, body.w - lw, body.h));
-        }
-        _ => live(p, s, body),
-    }
+    pro::frame(p, s, r);
 }
 
 fn press(s: &State, t: Lx) -> bool {
@@ -165,30 +187,6 @@ fn field(p: &mut Painter, s: &mut State, r: Rect, empty: &str, typing: bool, sec
         }
     }
     hit(s, r, Target::Light(t));
-}
-
-fn head(p: &mut Painter, s: &mut State, r: Rect, two: bool) {
-    p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-    let x = r.x + 10.0;
-    let tw = if two { ((r.w - 20.0) / PAGES.len() as f32).min(110.0) } else { 88.0 };
-    let y = r.y + 6.0;
-    p.outlined(x, y, tw * PAGES.len() as f32, TOUCH, TOUCH * 0.5, theme::CONTROL, 1.0, theme::BORDER);
-    for (n, name) in PAGES.iter().enumerate() {
-        let b = Rect::new(x + n as f32 * tw, y, tw, TOUCH);
-        let on = usize::from(s.lights.page) == n;
-        if on {
-            p.rect(b.x + 3.0, b.y + 3.0, b.w - 6.0, b.h - 6.0, (b.h - 6.0) * 0.5, ACCENT);
-        }
-        let st = Style { colour: if on { rgb(0x151329) } else { DIM }, ..LABEL };
-        theme::centred(p, Rect::new(b.x + 2.0, b.y, b.w - 4.0, b.h), st, name);
-        hit(s, b, Target::Light(Lx::Page(n as u8)));
-    }
-    let (mx, my) = if two { (x, y + TOUCH + 6.0) } else { (x + tw * PAGES.len() as f32 + 16.0, y) };
-    let l = &s.lights;
-    let mut items: Vec<(&str, bool, u32, Lx)> =
-        MODES.iter().enumerate().map(|(n, &(name, m))| (name, l.mode == m, ACCENT, Lx::Mode(n as u8))).collect();
-    items.push(("BLACKOUT", l.blackout, RED, Lx::Blackout));
-    chips(p, s, mx, my, r.x + r.w - 8.0, &items);
 }
 
 /// A fixture's look as one colour, its dimmer in it.
@@ -615,34 +613,6 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
     }
 }
 
-/// A point of the room as seen by the camera: screen x, y and how far off it is.
-struct Camera {
-    yaw: f32,
-    pitch: f32,
-    centre: (f32, f32),
-    focal: f32,
-}
-
-impl Camera {
-    fn new(r: Rect, (yaw, pitch): (f32, f32)) -> Self {
-        Self { yaw, pitch, centre: (r.x + r.w * 0.5, r.y + r.h * 0.55), focal: r.w.min(r.h * 1.6) * 0.9 }
-    }
-
-    fn at(&self, [x, y, z]: [f32; 3]) -> Option<(f32, f32, f32)> {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        let (x, y, z) = (x, y - 2.0, z - 0.5);
-        let (x, z) = (x * cy - z * sy, x * sy + z * cy);
-        let (y, z) = (y * cp - z * sp, y * sp + z * cp);
-        let depth = 13.0 - z;
-        if depth > 0.5 {
-            Some((self.centre.0 + x / depth * self.focal, self.centre.1 - y / depth * self.focal, depth))
-        } else {
-            None
-        }
-    }
-}
-
 /// How the stage draws a fixture: a moving beam, a bar on the floor, or a fixed wash.
 #[derive(Clone, Copy, PartialEq)]
 enum Beam {
@@ -686,64 +656,17 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
     if s.lights.flat {
         plan(p, s, r, t)
     } else {
-        room(p, s, r, t)
+        use djsugar_light::stage::{Camera, Template, Venue, View};
+        let venue = Venue::template(Template::Stage);
+        let (yaw, pitch) = s.lights.orbit;
+        let cam = Camera { yaw, pitch, ..Camera::preset(&venue, View::Crowd) };
+        let l = &s.lights;
+        let st =
+            super::stage3d::Stage { venue: &venue, cam, patch: &l.patch, looks: &l.looks, picked: l.picked, time: t };
+        super::stage3d::draw(p, r, &st, djsugar_engine::background::heat() >= djsugar_engine::background::HOT);
     }
     let label = if s.lights.flat { "3D" } else { "2D" };
     chip(p, s, Rect::new(r.x + r.w - TOUCH - 8.0, r.y + 8.0, TOUCH, TOUCH), label, false, ACCENT, Lx::Flat);
-}
-
-/// The room in perspective: floor, back wall and truss, each beam a cone of light with its pool on the floor.
-fn room(p: &mut Painter, s: &State, r: Rect, t: f32) {
-    let cam = Camera::new(r, s.lights.orbit);
-    let line = |p: &mut Painter, a: [f32; 3], b: [f32; 3], c: u32| {
-        if let (Some(a), Some(b)) = (cam.at(a), cam.at(b)) {
-            p.line((a.0, a.1), (b.0, b.1), 1.0, c);
-        }
-    };
-    for k in 0..=10 {
-        let v = -5.0 + k as f32;
-        line(p, [v, 0.0, -3.0], [v, 0.0, 5.0], theme::SEPARATOR);
-        line(p, [-5.0, 0.0, v * 0.8 + 1.0], [5.0, 0.0, v * 0.8 + 1.0], theme::SEPARATOR);
-    }
-    for (a, b) in [([-5.0, 0.0, -3.0], [-5.0, 6.0, -3.0]), ([5.0, 0.0, -3.0], [5.0, 6.0, -3.0])] {
-        line(p, a, b, theme::BORDER);
-    }
-    line(p, [-5.0, 6.0, -3.0], [5.0, 6.0, -3.0], theme::BORDER);
-    line(p, [-4.0, 4.0, 1.0], [4.0, 4.0, 1.0], theme::FAINT);
-    line(p, [-4.0, 4.5, -1.5], [4.0, 4.5, -1.5], theme::FAINT);
-    // Far beams first, so the near ones lay over them.
-    let fixtures = &s.lights.patch.fixtures;
-    let mut order: Vec<usize> = (0..fixtures.len()).collect();
-    let far = |i: &usize| cam.at(fixtures[*i].position).map_or(0.0, |q| -q.2);
-    order.sort_by(|a, b| far(a).total_cmp(&far(b)));
-    for i in order {
-        let f = &fixtures[i];
-        let (b, l) = (beam(f), look_of(&s.lights, i));
-        let (Some(from), Some(to)) = (cam.at(f.position), cam.at(aim(f.position, b, l))) else { continue };
-        let c = shade(Look { dimmer: 1.0, ..l });
-        let on = lit(l, t) && l.dimmer > 0.02;
-        if on && b != Beam::Bar {
-            let spread = (if b == Beam::Moving { 0.25 } else { 0.6 }) / to.2 * cam.focal;
-            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-            let n = dx.hypot(dy).max(1.0);
-            let (nx, ny) = (-dy / n * spread, dx / n * spread);
-            let a = (l.dimmer * 0x60 as f32) as u32;
-            p.tri([(from.0, from.1), (to.0 + nx, to.1 + ny), (to.0 - nx, to.1 - ny)], 0.0, fade(c, a));
-            let pool = spread * 1.1;
-            p.glow(to.0 - pool, to.1 - pool * 0.4, pool * 2.0, pool * 0.8, pool * 0.4, pool * 0.3, fade(c, a + 0x30));
-        }
-        let size = (0.25 / from.2 * cam.focal).max(4.0);
-        let body = if on { fade(c, 0x40 + (l.dimmer * 0xbf as f32) as u32) } else { theme::RAISED };
-        if b == Beam::Bar {
-            p.rect(from.0 - size * 3.0, from.1 - size * 0.4, size * 6.0, size * 0.8, size * 0.3, body);
-        } else {
-            p.disc(from.0, from.1, size, body, theme::BORDER);
-        }
-        if s.lights.picked == Some(i) {
-            let k = size + 4.0;
-            p.outlined(from.0 - k, from.1 - k, k * 2.0, k * 2.0, k, 0, 1.5, TEXT);
-        }
-    }
 }
 
 /// From above: the room's floor, each fixture where it hangs and its pool of light; the picked one is moved by
@@ -779,15 +702,10 @@ impl State {
     /// The music as the lights read it: the loudest playing deck's beat, section and energy.
     fn light_music(&self) -> crate::lights::Music {
         use crate::lights::Music;
-        let playing: Vec<usize> =
-            (0..self.decks.len()).filter(|&d| self.telemetry.decks[d].playing && self.decks[d].volume > 0.05).collect();
         let level = self.telemetry.main_peak[0].max(self.telemetry.main_peak[1]).clamp(0.0, 1.0);
-        let lead = playing.iter().copied().max_by(|&a, &b| {
-            let v = |d: usize| self.decks[d].volume * self.telemetry.decks[d].peak.max(0.01);
-            v(a).total_cmp(&v(b))
-        });
+        let (lead, playing) = self.light_lead();
         let Some(d) = lead else { return Music { level, ..Music::default() } };
-        let mut m = Music { playing: true, level, mixing: playing.len() > 1, ..Music::default() };
+        let mut m = Music { playing: true, level, mixing: playing > 1, ..Music::default() };
         let pos = self.telemetry.decks[d].position;
         if let Some((g, b)) = self.decks[d].beat() {
             m.bpm = g.bpm as f32;
@@ -809,14 +727,57 @@ impl State {
         m
     }
 
+    /// The deck leading the show (the loudest playing) and how many play.
+    fn light_lead(&self) -> (Option<usize>, usize) {
+        let playing: Vec<usize> =
+            (0..self.decks.len()).filter(|&d| self.telemetry.decks[d].playing && self.decks[d].volume > 0.05).collect();
+        let lead = playing.iter().copied().max_by(|&a, &b| {
+            let v = |d: usize| self.decks[d].volume * self.telemetry.decks[d].peak.max(0.01);
+            v(a).total_cmp(&v(b))
+        });
+        (lead, playing.len())
+    }
+
+    /// Writes or reads the lead song's script when the lead changes, or once its map or Flow's plan comes.
+    fn light_song(&mut self) {
+        let Some(d) = self.light_lead().0 else { return };
+        let Some(l) = &self.decks[d].loaded else { return };
+        let Some(path) = l.entry.path() else { return };
+        let plan = self.flow_plan.as_ref().and_then(|&(x, y, ref p)| {
+            let n = self.decks[d].load_number;
+            let bpm = self.decks[d].beat().map_or(120.0, |(g, _)| g.bpm as f32);
+            (n == x)
+                .then(|| crate::lightsong::window(p.out_at, p.bars, p.swap, bpm))
+                .or_else(|| (n == y).then(|| crate::lightsong::window(p.in_at, p.bars, p.swap, bpm)))
+        });
+        let mixes = plan.unwrap_or_default();
+        let same = self.lights.script.as_ref().is_some_and(|s| s.path == path && s.song.mixes.len() == mixes.len());
+        if same {
+            return;
+        }
+        let Some(map) = crate::prepare::map::get(path) else { return };
+        let lines: Vec<(f64, f64)> =
+            l.lyrics.lines.windows(2).filter_map(|w| Some((w[0].start?, w[1].start?))).collect();
+        let song = crate::lightsong::song(&map, &l.entry.folder, &lines, &mixes);
+        let script = crate::lightsong::script(path, &song, &self.lights.style);
+        self.lights.script = Some(crate::lightsong::Lit { path: path.to_path_buf(), song, script });
+    }
+
     /// Each frame, seen or not: the show follows the music and the rig is sent its channels.
     pub(crate) fn light_tick(&mut self) {
+        self.light_song();
         let m = self.light_music();
         self.lights.frame(m);
+        let (master, blackout) = (self.lights.master, self.lights.blackout);
+        self.console.tick(m.beat, master, blackout);
+        self.console.lay(&mut self.lights.looks);
         self.lights.tick();
     }
 
     pub(crate) fn light_press(&mut self, t: Lx, x: f32, y: f32) {
+        if self.pro_press(t) {
+            return;
+        }
         let was = self.lights.typing.clone();
         let l = &mut self.lights;
         match t {
@@ -892,7 +853,7 @@ impl State {
                 }
             }
             Lx::Unlamp(i) => l.remove_lamp(usize::from(i)),
-            Lx::Fader(_) | Lx::Colour | Lx::Pad | Lx::Cell(_) | Lx::Stage => self.light_at(t, x, y, (0.0, 0.0)),
+            _ => self.light_at(t, x, y, (0.0, 0.0)),
         }
         if self.lights.typing.is_some() && self.lights.typing != was {
             self.caret = crate::edit::Caret::end(&self.lights.text);
@@ -902,6 +863,9 @@ impl State {
     /// A finger on a continuous control, at (`x`, `y`) having moved by `delta`.
     pub(crate) fn light_at(&mut self, t: Lx, x: f32, y: f32, delta: (f32, f32)) {
         let Some(r) = self.rect_of(Target::Light(t)) else { return };
+        if self.pro_at(t, r, (x, y), delta) {
+            return;
+        }
         let (u, v) = (((x - r.x) / r.w).clamp(0.0, 1.0), ((y - r.y) / r.h).clamp(0.0, 1.0));
         let l = &mut self.lights;
         match t {
@@ -971,7 +935,7 @@ mod tests {
     #[test]
     fn every_page_fits_every_shape_with_targets_a_finger_can_hit() {
         for (w, h) in SHAPES {
-            for page in 0..PAGES.len() as u8 {
+            for page in 0..13u8 {
                 let (s, _) = shown(w, h, page);
                 fits(&s, w, h, &format!("page {page}"));
                 assert!(s.rect_of(Target::Light(Lx::Blackout)).is_some(), "{w}x{h}: blackout is always there");
@@ -992,7 +956,7 @@ mod tests {
             repaint(&mut s, &mut p, w, h);
             fits(&s, w, h, "renaming");
             s.lights.typed_end(false);
-            s.lights.page = 5;
+            s.lights.page = pro::LAMPS;
             s.lights.start_cloud(Brand::SmartThings);
             repaint(&mut s, &mut p, w, h);
             fits(&s, w, h, "token");
@@ -1018,7 +982,7 @@ mod tests {
 
     #[test]
     fn the_hands_reach_the_rig_through_the_live_controls() {
-        let (mut s, _) = shown(1280.0, 800.0, 2);
+        let (mut s, _) = shown(1280.0, 800.0, pro::AUTO);
         s.light_press(Lx::Mode(1), 0.0, 0.0);
         let r = s.rect_of(Target::Light(Lx::Colour)).unwrap();
         s.light_press(Lx::Colour, r.x + r.w / 3.0, r.y);
@@ -1046,7 +1010,7 @@ mod tests {
 
     #[test]
     fn an_output_is_picked_on_the_output_page() {
-        let (mut s, _) = shown(1280.0, 800.0, 4);
+        let (mut s, _) = shown(1280.0, 800.0, pro::OUTPUT);
         assert!(s.rect_of(Target::Light(Lx::Out(1))).is_some());
         s.light_press(Lx::Out(1), 0.0, 0.0);
         assert_eq!(s.lights.outs, vec![crate::lights::Out::Sacn]);
@@ -1056,7 +1020,7 @@ mod tests {
 
     #[test]
     fn the_stage_turns_under_a_drag_and_moves_a_fixture_from_above() {
-        let (mut s, _) = shown(1280.0, 800.0, 3);
+        let (mut s, _) = shown(1280.0, 800.0, pro::STAGE);
         let r = s.rect_of(Target::Light(Lx::Stage)).unwrap();
         let was = s.lights.orbit;
         s.light_at(Lx::Stage, r.x + 10.0, r.y + 10.0, (30.0, 0.0));

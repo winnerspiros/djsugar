@@ -189,6 +189,23 @@ impl Camera {
         add(self.target, mul([s * p, self.pitch.sin(), c * p], self.distance))
     }
 
+    /// Where `p` falls in a `w` x `h` view and how far ahead of the eye; none behind it.
+    pub fn project(&self, p: V, w: f32, h: f32) -> Option<(f32, f32, f32)> {
+        let eye = self.eye();
+        let fwd = norm(sub(self.target, eye));
+        let right = norm(cross(fwd, [0.0, 1.0, 0.0]));
+        let up = cross(right, fwd);
+        let d = sub(p, eye);
+        let z = dot(d, fwd);
+        if z < 0.05 {
+            return None;
+        }
+        let k = (self.fov / 2.0).tan();
+        let u = dot(d, right) / (z * k * w / h.max(1.0));
+        let v = dot(d, up) / (z * k);
+        Some(((u + 1.0) * 0.5 * w, (1.0 - v) * 0.5 * h, z))
+    }
+
     /// The ray through pixel (x, y) of a `w` x `h` view.
     pub fn ray(&self, x: f32, y: f32, w: u32, h: u32) -> (V, V) {
         let eye = self.eye();
@@ -364,6 +381,16 @@ pub fn render(venue: &Venue, beams: &[Beam], cam: &Camera, w: u32, h: u32, detai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_projected_lies_on_the_ray_through_its_pixel() {
+        let cam = Camera::preset(&Venue::template(Template::Club), View::Crowd);
+        let (x, y, z) = cam.project([1.5, 2.0, -2.0], 800.0, 450.0).unwrap();
+        let (o, d) = cam.ray(x, y, 800, 450);
+        let back = add(o, mul(d, dot(sub([1.5, 2.0, -2.0], o), d)));
+        assert!(dot(sub(back, [1.5, 2.0, -2.0]), sub(back, [1.5, 2.0, -2.0])) < 1e-4, "{back:?} {z}");
+        assert!(cam.project(cam.eye(), 800.0, 450.0).is_none());
+    }
     use crate::fixture::Definition;
     use std::sync::Arc;
 

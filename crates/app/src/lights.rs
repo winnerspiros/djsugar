@@ -363,6 +363,9 @@ fn plural(n: usize) -> &'static str {
 
 pub struct Lights {
     pub patch: Patch,
+    /// The lead song's script, which leads the auto show while it is there.
+    pub script: Option<crate::lightsong::Lit>,
+    pub style: djsugar_light::script::style::Style,
     /// Group names in the order shown; a fixture's first group is the one it is shown in.
     pub groups: Vec<String>,
     /// The group the hands act on; none for all.
@@ -423,6 +426,8 @@ impl Default for Lights {
     fn default() -> Self {
         let mut l = Self {
             patch: Patch::default(),
+            script: None,
+            style: crate::lightsong::style(),
             groups: vec!["Front".into(), "Back".into(), "Floor".into()],
             only: None,
             picked: None,
@@ -614,7 +619,11 @@ impl Lights {
     /// `ours` takes, then the beat flash, the master and blackout.
     fn looks_of(&self, patch: &Patch, ours: &dyn Fn(usize) -> bool, ahead: Duration) -> Vec<Look> {
         let m = self.music.engine(ahead, self.preset);
-        let layers = if self.mode == Mode::Manual { Vec::new() } else { fx::auto(patch, &m) };
+        let layers = match &self.script {
+            _ if self.mode == Mode::Manual => Vec::new(),
+            Some(lit) => djsugar_light::script::build(patch, &lit.script.at(m.beat)),
+            None => fx::auto(patch, &m),
+        };
         let show = fx::Show { layers, manual: Vec::new(), master: 1.0, blackout: false };
         let mut looks = show.looks(patch.fixtures.len(), &m);
         let h = self.hands;
