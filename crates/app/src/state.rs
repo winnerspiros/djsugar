@@ -3485,6 +3485,7 @@ impl State {
         self.dj_loaded = dj;
         // Decks whose downbeats came in: their structure is read again on their own bars.
         let mut heard = [false; DECKS];
+        let armed = self.armed();
         if let Some(c) = &mut self.control {
             let before = self.telemetry.decks.map(|d| d.playing);
             self.telemetry = c.poll();
@@ -3502,7 +3503,7 @@ impl State {
                 }
             }
             for (d, now) in self.telemetry.decks.iter().enumerate() {
-                if before[d] && !now.playing {
+                if before[d] && !now.playing && armed != Some(d) {
                     // Why a deck fell quiet, so a song that stops early is seen in the log.
                     let secs = c.value(&djsugar_engine::deck_group(d), "duration");
                     let rate = self.decks[d].loaded.as_ref().map_or(48_000, |l| l.rate).max(1);
@@ -4227,7 +4228,15 @@ impl State {
                 crate::flow::sequence::Song {
                     artist: e.artist.to_lowercase(),
                     genre: genre.get(key.as_str()).map_or_else(String::new, |g| (*g).to_string()),
-                    bpm: t.as_ref().map_or(m.bpm, |t| t.bpm),
+                    bpm: {
+                        // The catalogue settles a grid read at half or double time: an 86 rap song is no 172 one.
+                        let b = t.as_ref().map_or(m.bpm, |t| t.bpm);
+                        let said = crate::flow::perceive::profile(self, &key)
+                            .and_then(|p| p.meta.as_ref())
+                            .map_or(0.0, |m| m.bpm);
+                        crate::flow::perceive::octave_against(f64::from(b), said)
+                            .map_or(b, |k| (f64::from(b) / k) as f32)
+                    },
                     tone: t
                         .as_ref()
                         .map_or(m.key.map(|k| djsugar_engine::key::Key { tonic: k.tonic, minor: k.minor }), |t| t.key),
@@ -6192,6 +6201,7 @@ impl State {
     /// before its window and sent as it comes due; a mix, remix, hand, second deck or Flow off ends it.
     fn flow_ride_step(&mut self, performing: bool) {
         use crate::flow::ride::{self, Target};
+        use djsugar_engine::phrases::PhraseKind;
         let decks = self.telemetry.decks.len().min(self.decks.len());
         let playing: Vec<usize> = (0..decks).filter(|&d| self.telemetry.decks[d].playing).collect();
         let alone = if let [d] = playing[..] { Some(d) } else { None };
@@ -6235,16 +6245,28 @@ impl State {
         let at = crate::flow::bar_time(&self.decks[d].downs, first as f64, nominal);
         let load = self.decks[d].load_number;
         let end = at + bars * nominal;
-        let phrase_end =
-            self.aura_of(d).is_some_and(|a| a.phrases.iter().any(|p| (p.start - end).abs() < a.bar * 0.25));
-        let sung: Option<Vec<(f64, f64)>> =
-            self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load).map(|(_, i)| {
-                i.lines
-                    .iter()
-                    .map(|l| ((l.t0 - at) / beat, (l.t1 - at) / beat))
-                    .filter(|x| x.1 > 0.0 && x.0 < bars * 4.0)
-                    .collect()
-            });
+        let aura = self.aura_of(d);
+        let next = aura.as_ref().and_then(|a| a.phrases.iter().find(|p| (p.start - end).abs() < a.bar * 0.25));
+        let phrase_end = next.is_some();
+        let hit = next.is_some_and(|p| matches!(p.kind, PhraseKind::Drop | PhraseKind::Chorus));
+        let words = self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load);
+        let span = |t0: f64, t1: f64| ((t0 - at) / beat, (t1 - at) / beat);
+        // Timed words, else the bars the analysis hears singing in; neither: unknown, and the ride waits.
+        let downs = &self.decks[d].downs;
+        let sung: Option<Vec<(f64, f64)>> = match (words, &aura) {
+            (Some((_, i)), _) => Some(i.lines.iter().map(|l| span(l.t0, l.t1)).collect::<Vec<_>>()),
+            (None, Some(a)) if !a.bars.is_empty() => Some(
+                (0..a.bars.len())
+                    .filter(|&k| a.bars[k].vocal >= 0.3)
+                    .map(|k| {
+                        let t = |k: usize| crate::flow::bar_time(downs, k as f64, nominal);
+                        span(t(k), t(k + 1))
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+        .map(|v| v.into_iter().filter(|x| x.1 > 0.0 && x.0 < bars * 4.0).collect());
         let Some(r) = self.flow_ride.as_mut() else { return };
         if first >= r.next {
             r.next = first + 1;
@@ -6259,6 +6281,7 @@ impl State {
                     found,
                     side,
                     phrase_end,
+                    hit,
                     sung,
                     owed: r.owed,
                 };
@@ -7497,6 +7520,12 @@ impl State {
     const STUCK_SECS: f64 = 30.0;
     /// As long with no mix under way, where only a remix's few bars loop.
     const STUCK_ALONE_SECS: f64 = 12.0;
+
+    /// The deck the engine holds paused until A's line starts it: its quiet then is no stop.
+    fn armed(&self) -> Option<usize> {
+        let held = self.flow_begun.is_some_and(|t| crate::clock::now() < t);
+        self.flow_start_at.as_ref().filter(|_| held).map(|s| s.to)
+    }
 
     /// Deck `d` was placed where it is: [`Self::flow_unstick`] counts its progress from there, not from the
     /// furthest it reached before (a song cued at 32 s, started from 0 s, was let go of a loop it never had).

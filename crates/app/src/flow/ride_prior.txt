@@ -1,7 +1,7 @@
 # Flow ride prior: how often a song played alone takes an accent, and which kinds. A copy named
-# flow_ride_prior.txt in the app's folder replaces it. Off for now: solo songs play untouched.
-source=off; DJ Norita TrR1cND mid-song (4+ bars from a change) is 3.5 changes a minute (move_prior.json context)
-moves_per_min=0
+# flow_ride_prior.txt in the app's folder replaces it. With no moves_per_min the rate is move_prior.json's
+# context.solo_per_min (changes a minute 4+ bars from a mix).
+source=ride_prior.txt weights
 weight.eq_ride=10
 weight.bass_kill=3
 weight.filter_rise=0.8
