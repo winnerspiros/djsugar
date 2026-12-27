@@ -530,6 +530,16 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     // The pair's own seed names it: each replan of one pair is seeded alike.
     let pair_key = pair_of(a, b) ^ seed;
     thumbs(br);
+    // A song played near whole has one exit and nothing to weigh: no candidate is scored for it.
+    if ctx.at.is_none() && (whole(a) || whole(b)) {
+        let p = fallback(a, b, ctx, &mut seed);
+        crate::log::note(&format!(
+            "flow: craft played whole: {} on A's line at {:.0} s",
+            compose::describe(&p),
+            p.out_at
+        ));
+        return p;
+    }
     let w = br.sample(&mut seed);
     let pair = Pair::of(ctx);
     let pool: Vec<(Plan, f32)> = candidates(a, b, ctx, &mut seed)
@@ -841,7 +851,9 @@ pub fn holds(a: &Aura, b: &Aura, p: &Plan) -> bool {
 /// on its phrase end with B clean on the next downbeat (and on a skip); no stops, scratches or layers.
 fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
     let blend = together(a, b) && (!unheard(a, b) || near(a, b)) && !skip;
-    let end = skip || !(whole(a) || whole(b)) || (p.bars <= 1.0 && (p.out_at - last_bar(a)).abs() < a.bar * 0.5);
+    let end = skip
+        || !(whole(a) || whole(b))
+        || (p.bars <= super::ECHO_LEAST && (p.out_at - whole_exit(a)).abs() < a.bar * 0.5);
     end && p.kind == if blend { Kind::LongBlend } else { Kind::EchoOut }
 }
 
@@ -869,9 +881,14 @@ fn whole(s: &Aura) -> bool {
     odd(s) || super::greek::prior().whole(s.genre.as_deref())
 }
 
-/// Where an odd-meter mix starts: A's last heard bar.
-fn last_bar(a: &Aura) -> f64 {
-    (a.heard_end() - a.bar).max(0.0)
+/// Where a song played near whole is left: its last phrase line in its second half with room for a short echo
+/// before its outro or heard end, so its tail is not played out; that room's start without lines.
+fn whole_exit(a: &Aura) -> f64 {
+    let end = a.heard_end();
+    let outro = a.phrase(PhraseKind::Outro, true).map(|p| p.start).filter(|&t| t > a.length * 0.5);
+    let latest = (outro.unwrap_or(end).min(end) - super::ECHO_LEAST * a.bar).max(0.0);
+    let lines = a.phrases.iter().map(|p| p.start).chain(phrase_lines(a, a.length * 0.5, a.length));
+    lines.filter(|&t| t <= latest + 1e-3 && t >= a.length * 0.5).reduce(f64::max).unwrap_or(latest)
 }
 
 /// What a mix may not do whatever its timing: a long stop, two voices over each other, a cut inside a sung
@@ -964,10 +981,12 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     if !super::timing::in_ok(b, p.in_at) {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);
     }
-    fit(a, b, &mut p);
     if ctx.at.is_none() && (whole(a) || whole(b)) {
-        (p.bars, p.out_at, p.in_at) = (1.0, last_bar(a), b.first);
+        let soonest = super::timing::next_line(a, ctx.known.played.now + super::timing::LEAD);
+        let out = whole_exit(a).max(soonest.min(a.heard_end() - super::ECHO_LEAST * a.bar));
+        (p.bars, p.out_at, p.in_at) = (super::ECHO_LEAST, out.max(0.0), b.first);
     }
+    fit(a, b, &mut p);
     // Songs off one beat are never bent: B comes in at its own tempo once A has echoed out.
     if !together(a, b) {
         p.rate = [0.0; 2];
@@ -2208,6 +2227,35 @@ mod tests {
         assert!(b.pending.is_none());
     }
 
+    /// The log's Armenian song in an odd meter: it was echoed out over 1 bar at 2:50 of 2:55, after no candidate
+    /// held. It leaves on its last phrase line before its outro, over a short echo.
+    #[test]
+    fn a_song_played_whole_leaves_on_a_line_before_its_outro() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let bar = 7.0 * 60.0 / 171.0;
+        let mk = |k: usize, kind| Phrase { start: k as f64 * bar, kind, energy: 0 };
+        let phrases = vec![
+            mk(0, PhraseKind::Intro),
+            mk(8, PhraseKind::Verse),
+            mk(24, PhraseKind::Chorus),
+            mk(40, PhraseKind::Verse),
+            mk(52, PhraseKind::Chorus),
+            mk(64, PhraseKind::Outro),
+        ];
+        let a = Aura { bpm: 171.0, grid: true, confidence: 0.03, bar, meter: 7, phrases, ..bare(175.0) };
+        let b = Aura { bpm: 172.8, grid: true, confidence: 0.17, bar: 240.0 / 172.8, ..bare(208.0) };
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        for s in 1..6 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert_eq!(p.kind, Kind::EchoOut, "{p:?}");
+            assert!((p.bars - crate::flow::ECHO_LEAST).abs() < 1e-6, "{p:?}");
+            assert!((p.out_at - 52.0 * bar).abs() < 1e-3, "on the last chorus, before the outro: {p:?}");
+            assert!(p.out_at + p.bars * a.bar <= 64.0 * bar + 1e-3, "{p:?}");
+        }
+    }
+
     /// The pairs of `flow_log_0426`, profiles empty: B never enters late, A plays long enough, plans land ahead.
     #[test]
     fn the_logs_pairs_play_long_enough_and_enter_early() {
@@ -2244,7 +2292,10 @@ mod tests {
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
                 assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut) && p.rate == [0.0; 2], "{p:?}");
                 if odd(&a) {
-                    assert!(p.bars <= 1.0 && (p.out_at - last_bar(&a)).abs() < a.bar * 0.5, "{p:?}");
+                    assert!(
+                        p.bars <= crate::flow::ECHO_LEAST && (p.out_at - whole_exit(&a)).abs() < a.bar * 0.5,
+                        "{p:?}"
+                    );
                 }
             }
         }
@@ -2327,7 +2378,7 @@ mod tests {
             for s in 1..6 {
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
                 assert_eq!((p.kind, p.rate), (Kind::EchoOut, [0.0; 2]), "{p:?}");
-                assert!(p.bars <= 1.0 && (p.out_at - last_bar(&a)).abs() < a.bar * 0.5, "{p:?}");
+                assert!(p.bars <= crate::flow::ECHO_LEAST && (p.out_at - whole_exit(&a)).abs() < a.bar * 0.5, "{p:?}");
             }
         }
         let pop = Aura { genre: Some("pop".into()), ..song(trap, 141.0) };

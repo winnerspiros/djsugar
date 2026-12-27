@@ -103,8 +103,9 @@ pub fn blend_bars(a: &Aura, b: &Aura) -> ((f64, f64), String) {
     } else {
         let tp = super::transition_prior::prior();
         let l = tp.length_of(genre, a.bpm);
+        // The owner likes them short: the genre's lower half, as for a tempo band.
         if genre.is_some() && l != tp.length {
-            ((snap(l.p50), snap(l.p75)), format!("{} mixes", genre.unwrap_or_default()))
+            ((snap(l.p25), snap(l.p50)), format!("{} mixes", genre.unwrap_or_default()))
         } else {
             ((snap(l.p25), snap(l.p50)), format!("mixes at {:.0} BPM", a.bpm))
         }
@@ -317,7 +318,7 @@ mod tests {
             ..super::super::timing::tests::bare(240.0)
         };
         let house = a(Some("house"), 124.0);
-        assert_eq!(blend_bars(&house, &house).0, (16.0, 32.0));
+        assert_eq!(blend_bars(&house, &house).0, (8.0, 16.0));
         let trap = a(Some("trap"), 140.0);
         assert_eq!(blend_bars(&trap, &trap).0.1, 8.0);
         let slow = a(None, 104.0);
