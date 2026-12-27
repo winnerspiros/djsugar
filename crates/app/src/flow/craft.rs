@@ -285,6 +285,40 @@ pub fn place_swap(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2])
     }
 }
 
+/// Bars a crossing plan may move its exit or B's entry to find a line end or gap: one phrase.
+pub const SEEK_BARS: i32 = 16;
+
+/// Moves a plan crossing a sung line to the nearest exit of A, then entry into B, within a phrase where that
+/// song is clear, 4-bar lines first; `ok` vets each move. Left where it was when none is.
+pub fn seek_clear(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2], ok: impl Fn(&Plan) -> bool) {
+    let (out, inn) = marks(p);
+    let mut ks: Vec<i32> = (-SEEK_BARS..=SEEK_BARS).filter(|&k| k != 0).collect();
+    ks.sort_by_key(|&k| (k % 4 != 0, k.abs(), k < 0));
+    for side in 0..2 {
+        let (s, at) = if side == 0 { (a, p.out_at + out * a.bar) } else { (b, p.in_at + inn * b.bar) };
+        if !mid_line(s, lyrics[side], at) {
+            continue;
+        }
+        let moved = ks.iter().map(|&k| {
+            let mut q = *p;
+            if side == 0 {
+                q.out_at += f64::from(k) * a.bar
+            } else {
+                q.in_at += f64::from(k) * b.bar
+            }
+            q
+        });
+        let mut hit = moved.filter(|q| {
+            let (o, i) = marks(q);
+            let t = if side == 0 { q.out_at + o * a.bar } else { q.in_at + i * b.bar };
+            !mid_line(s, lyrics[side], t) && ok(q)
+        });
+        if let Some(q) = hit.next() {
+            *p = q;
+        }
+    }
+}
+
 /// Controls moving and how many at once in the window, by the plan's lanes: each control changing in a bar is one
 /// move, the most moving in one bar the peak.
 pub fn busy(p: &Plan) -> (u32, usize) {
@@ -374,5 +408,44 @@ mod tests {
         let o = odds(&a, &b, &p, false, true, None);
         let w = |r: Recipe| o.iter().find(|x| x.0 == r).map_or(0.0, |x| x.1);
         assert!(w(Recipe::QuickCut) > w(Recipe::EchoThrow), "{o:?}");
+    }
+
+    /// Vradia at 102 into Sandra at 93.1, 8.7% apart and cut: sung lines crossed at the planned bars move to the
+    /// nearest line end within a phrase, for A's exit and B's entry both.
+    #[test]
+    fn far_cut_leaves_and_enters_on_a_line_end() {
+        let song = |bpm: f64, gap: usize| {
+            let bar = 240.0 / bpm;
+            let at = |i: usize| super::super::Bar {
+                energy: 0.6,
+                bass: 0.5,
+                bright: 0.5,
+                vocal: if i % 8 == gap { 0.1 } else { 0.8 },
+            };
+            Aura {
+                bpm,
+                bar,
+                grid: true,
+                bars: (0..96).map(at).collect(),
+                ..super::super::timing::tests::bare(96.0 * bar)
+            }
+        };
+        let (a, b) = (song(102.0, 5), song(93.1, 3));
+        let mut p = Plan {
+            out_at: 40.0 * a.bar,
+            in_at: 8.0 * b.bar,
+            bars: 4.0,
+            ..super::super::shape(&a, &b, Kind::DropCut, &mut 3)
+        };
+        assert_eq!(mids(&a, &b, &p, [None, None]), 2);
+        seek_clear(&a, &b, &mut p, [None, None], |_| true);
+        assert!(clear(&a, &b, &p, [None, None]), "out {:.1} in {:.1}", p.out_at / a.bar, p.in_at / b.bar);
+        assert!(
+            (p.out_at / a.bar - 40.0).abs() <= f64::from(SEEK_BARS)
+                && (p.in_at / b.bar - 8.0).abs() <= f64::from(SEEK_BARS)
+        );
+        let mut q = Plan { out_at: 40.0 * a.bar, ..p };
+        seek_clear(&a, &b, &mut q, [None, None], |_| false);
+        assert_eq!(q.out_at, 40.0 * a.bar);
     }
 }

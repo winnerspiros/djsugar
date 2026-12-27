@@ -542,14 +542,18 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     }
     let w = br.sample(&mut seed);
     let pair = Pair::of(ctx);
+    let fine = |p: &Plan| {
+        safe_as(a, b, p, ctx.at.is_some())
+            && in_time(a, b, p)
+            && timed(a, b, p, ctx)
+            && (!p.stems || ctx.known.stems_pace.is_none_or(|v| super::stems_in_time(a, b, p, ctx.known.played.now, v)))
+    };
     let pool: Vec<(Plan, f32)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
-        .filter(|(p, _)| safe_as(a, b, p, ctx.at.is_some()) && in_time(a, b, p) && timed(a, b, p, ctx))
-        .filter(|(p, _)| {
-            !p.stems || ctx.known.stems_pace.is_none_or(|v| super::stems_in_time(a, b, p, ctx.known.played.now, v))
-        })
+        .filter(|(p, _)| fine(p))
         .map(|(mut p, l)| {
             super::craft::place_swap(a, b, &mut p, ctx.known.lyrics);
+            super::craft::seek_clear(a, b, &mut p, ctx.known.lyrics, fine);
             (p, l)
         })
         .collect();
