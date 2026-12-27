@@ -291,6 +291,19 @@ pub fn busy(p: &Plan) -> (u32, usize) {
     (moves, peak)
 }
 
+/// Controls a DJ moves at once at most, and the most moves a minute a window of [`PACE_FROM`] bars or more
+/// makes: real mixes move about 30 a minute, Flow's ran up to 128.
+pub const AT_ONCE: usize = 3;
+pub const PACE_MOST: f64 = 48.0;
+pub const PACE_FROM: f64 = 8.0;
+
+/// Whether a plan keeps a DJ's pace: at most [`AT_ONCE`] controls in a bar, a long window under [`PACE_MOST`].
+pub fn paced(a: &Aura, p: &Plan) -> bool {
+    let (moves, peak) = busy(p);
+    let minute = f64::from(moves) * 60.0 / (p.bars * a.bar).max(1e-3);
+    peak <= AT_ONCE && (p.bars < PACE_FROM || minute <= PACE_MOST)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +322,20 @@ mod tests {
         assert_eq!(blend_bars(&trap, &trap).0.1, 8.0);
         let slow = a(None, 104.0);
         assert!(blend_bars(&slow, &slow).0.1 <= 8.0);
+    }
+
+    /// Each kind's lanes move at most three controls in a bar on the blends Flow plays, with or without stems.
+    #[test]
+    fn lanes_move_three_controls_at_most() {
+        let a = Aura { bpm: 124.0, bar: 240.0 / 124.0, stems: true, ..super::super::timing::tests::bare(240.0) };
+        for kind in [Kind::LongBlend, Kind::EchoOut, Kind::FilterExit, Kind::DrumBridge, Kind::Fade] {
+            for (stems, n) in [false, true].into_iter().flat_map(|s| [4.0, 8.0, 16.0, 32.0].map(|n| (s, n))) {
+                let p = Plan { bars: n, stems, swap: (n * 0.5).floor(), ..super::super::shape(&a, &a, kind, &mut 3) };
+                let (moves, peak) = busy(&p);
+                let minute = f64::from(moves) * 60.0 / (n * a.bar);
+                assert!(peak <= AT_ONCE, "{kind:?} stems {stems} over {n}: {peak} at once");
+                assert!(n < PACE_FROM || minute <= PACE_MOST, "{kind:?} stems {stems} over {n}: {minute:.0} a minute");
+            }
+        }
     }
 }

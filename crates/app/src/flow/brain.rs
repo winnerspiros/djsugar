@@ -592,6 +592,10 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     } else {
         super::seamplan::vary(&mut scored, last);
     }
+    // The best of the first few within the pace a DJ keeps, else the best.
+    if let Some(i) = scored.iter().take(PACE_LOOK).position(|s| super::craft::paced(a, &s.1)) {
+        scored[..=i].rotate_right(1);
+    }
     if let (Some(at), Some((_, best, _))) = (ctx.at, scored.first()) {
         let r = Recipe::of(best).map_or("plain mix", Recipe::name);
         let n = ((best.out_at - at) / a.bar.max(1e-3)).max(0.0).ceil();
@@ -642,6 +646,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     crate::log::note(&format!("flow: craft {why}; swap {clear}, {moves} moves, {peak} at once"));
     best
 }
+
+/// Plans looked through for one within the pace (see [`super::craft::paced`]).
+const PACE_LOOK: usize = 32;
 
 /// The bars a hand pick may wait for its spot, and the longest its mix runs.
 const HAND_WAIT: f64 = 8.0;

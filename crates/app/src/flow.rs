@@ -1091,17 +1091,21 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
     match p.kind {
         Kind::LongBlend | Kind::LoopBridge => {
             m.fade = mix(ramp(bar, 0.0, q0) * 0.5, 1.0, ramp(bar, q1, n));
-            m.eq[1] = [swap, mix(0.3, 1.0, ramp(bar, 0.0, n * 0.5)), mix(0.5, 1.0, ramp(bar, 0.0, n * 0.25))];
-            m.eq[0][0] = 1.0 - swap;
-            m.eq[0][2] = mix(1.0, 0.5, ramp(bar, p.swap, n));
             if p.stems {
-                // Drums first, then the rest, the bass on the swap, the voice once the first's is gone.
+                // Drums first, then the rest, the bass on the swap, the voice once the first's is gone; the
+                // stems do the EQ's work, so at most three controls move at once.
                 m.stems[1] = [1.0, swap, ramp(bar, n * 0.125, n * 0.375), ramp(bar, p.swap, p.swap + 2.0)];
                 m.stems[0][3] = 1.0 - ramp(bar, p.swap - 2.0, p.swap);
+            } else {
+                m.eq[1] = [swap, mix(0.3, 1.0, ramp(bar, 0.0, n * 0.5)), mix(0.5, 1.0, ramp(bar, 0.0, n * 0.25))];
+                m.eq[0][0] = 1.0 - swap;
             }
             if p.kind == Kind::LoopBridge {
+                // A's highs go by its high-pass, past the swap.
                 m.looping = bar < n;
-                m.filter = (ramp(bar, p.swap, n) * 0.5 * fx).min(1.0);
+                m.filter = (ramp(bar, p.swap + 1.0, n) * 0.5 * fx).min(1.0);
+            } else if !p.stems {
+                m.eq[0][2] = mix(1.0, 0.5, ramp(bar, p.swap, n));
             }
         }
         Kind::VocalHandoff => {
@@ -1115,8 +1119,9 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             m.eq[0][0] = 1.0 - swap;
         }
         Kind::FilterExit => {
+            // The echo is thrown a bar before B's lows come in, so three controls move at most.
             m.filter = ramp(bar, 0.0, n) * c.filter;
-            m.echo = ramp(bar, n - 2.0, n) * c.echo;
+            m.echo = ramp(bar, n - 2.0, n - 1.0) * c.echo;
             m.fade = ramp(bar, n * 0.6, n);
             m.eq[1][0] = ramp(bar, n - 1.0, n);
         }
@@ -1161,9 +1166,9 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
                 m.eq[0][2] = mix(0.3, 1.0, strip);
                 m.eq[1][1] = mix(0.2, 1.0, ramp(bar, p.swap, n));
                 m.eq[1][2] = mix(0.3, 1.0, ramp(bar, p.swap, n));
+                m.eq[1][0] = swap;
+                m.eq[0][0] = 1.0 - swap;
             }
-            m.eq[1][0] = swap;
-            m.eq[0][0] = 1.0 - swap;
         }
         Kind::Fade => {
             // Equal power, so the middle does not dip; the first's highs soften on the way out. It crosses at
@@ -1189,13 +1194,15 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             let lows = ramp(bar, e * 0.5, e);
             let t = f64::from(ramp(bar, e * 0.5, n));
             m.fade = (t * std::f64::consts::FRAC_PI_2).sin().powi(2) as f32;
-            m.eq[0][0] = 1.0 - lows;
-            m.eq[1][0] = lows;
+            // B's lows ride its fader: with the echo, A's lows and the fader, a fourth control was one too many.
             if p.stems {
-                // Apart tempos too: A's voice goes out on the echo, B's drums lead and its rest follows the tail.
-                m.stems[0][3] = 1.0 - ramp(bar, 0.0, e);
-                let rest = ramp(bar, e, n);
-                m.stems[1] = [1.0, lows, rest, rest];
+                // Apart tempos too: A's voice goes out on the echo, B's drums lead and its rest follows the tail
+                // within two bars.
+                m.stems[0][3] = 1.0 - ramp(bar, 0.0, e * 0.5);
+                let rest = ramp(bar, e, e + 2.0);
+                m.stems[1] = [1.0, 1.0, rest, rest];
+            } else {
+                m.eq[0][0] = 1.0 - lows;
             }
         }
     }
@@ -1203,7 +1210,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
     if m.fade < HEARD_FADE {
         m.fade = 0.0;
     }
-    if !p.double_vocal && !p.stems && p.kind != Kind::VocalHandoff && bar < p.swap {
+    if !p.double_vocal && !p.stems && !matches!(p.kind, Kind::VocalHandoff | Kind::EchoOut) && bar < p.swap {
         m.eq[1][1] = m.eq[1][1].min(0.5);
     }
     // The mixer's smooth crossfader holds both songs at full in its middle, two songs' power summed: the EQ
