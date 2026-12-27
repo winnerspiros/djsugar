@@ -120,21 +120,22 @@ Measured from `recreate/TrR1cND` (10 min of 61) and `norita_wolf` (10 min):
 - Only 2 of 2 decoded windows exist; the v3 real-set decode never finished. So C cannot be trained yet:
   the translator explains under half of a turntablist set and its labels on the busiest lanes are noise.
 
-### Translator vs UnmixDB ground truth (2026-12-27, first 1821 of 2460 mixes, 5463 tracks)
+### Translator vs UnmixDB ground truth (2026-12-27, all 2460 mixes, 7380 tracks)
 `flow-research/decode/unmix/` (unmix_eval.py, report.py, targets.py): tracklist-ordered alignment
 (16-band spectro-onset xcorr over a 0.88-1.12 rate grid, top-15 peaks, order/overlap constraint), NNLS
 per-band gain per 0.25 s, ramp fit inside the decoded overlap. Results (eval in gs://.../gold/unmixdb/eval/):
-- cue (track start): median 0.06 beat, 86% within 1/4 beat. Tempo: 93% within 0.5%.
-- fades (both ends within 1 beat): fade-in 26%, fade-out 14%. The outer ends are right (fade-in start
-  median 0.9 beat, fade-out end 2.9), the inner ends drift 5-9 beats: the decoded gain lags the label
+- cue (track start): median 0.06 beat, 86% within 1/4 beat. Tempo: 93% within 0.5%. Targets: 139k bars
+  (`targets.py`, eval/targets.jsonl.gz).
+- fades (both ends within 1 beat): fade-in 27%, fade-out 14%. The outer ends are right (fade-in start
+  median 0.8 beat, fade-out end 2.7), the inner ends drift 5-9 beats: the decoded gain lags the label
   ramp (fade-out still at 0.83 of plateau at the labelled end). Gain curve MAE 0.27 (0..1).
   By effect: fades within 1 beat 52% with no effect (60% within 2), 27% with bass boost, 0-1% with
   compressor or distortion: UnmixDB applies those per track after the fader, so the audible ramp really
   is reshaped (leaves 0 fast, reaches the plateau ~10 beats late) and the labels are the pre-effect fader.
   A threshold-crossing fit was tried and was worse; real mixers put no compressor per channel, so the
   no-effect number (52%) is the one that applies to real sets.
-- time-scale mode 64% (resample is mostly read as stretch); effect class 74% held out by set
-  (bass P/R 0.93/0.91, distortion 0.98/0.83, compressor 0.55/0.68, none 0.58/0.55).
+- time-scale mode 64% (resample is mostly read as stretch); effect class 73% held out by set
+  (bass P/R 0.94/0.92, distortion 0.96/0.82, compressor 0.53/0.66, none 0.57/0.52).
 - UnmixDB has no filters, echo, stems, scratches or samples: those lanes stay measured only on renders.
 
 Gaps to fix before C: whole-set decodes, a sample/scratch detector with real recall, per-lane
