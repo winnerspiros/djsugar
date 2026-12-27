@@ -40,4 +40,6 @@ $markers"
 big=$(git ls-files -z ':!*/models/*.bin' | xargs -0 du -k 2>/dev/null | awk '$1 > 2048 {print $2" "$1"K"}')
 [ -z "$big" ] || bad "Files over 2 MB: $big"
 
+scripts/guard.sh || bad "Stale base: see above"
+
 exit $fail
