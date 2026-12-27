@@ -594,6 +594,7 @@ pub fn refresh_soon(signed: impl FnOnce() -> Vec<Box<dyn Source>>) {
     }
     let signed = signed();
     let _ = std::thread::Builder::new().name("flow-trends".into()).spawn(move || {
+        djsugar_engine::background::lower_priority();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&stamp, b"");
         let code = country();

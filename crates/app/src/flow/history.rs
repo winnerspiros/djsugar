@@ -372,6 +372,7 @@ pub fn refresh_soon(ask: &Ask, on: &[crate::hub::Service]) {
     // From an hour before the last round, so a play logged late is still had; repeats are told apart.
     let cursor = since.map_or(0, |e| crate::plays::now().saturating_sub(e.as_secs() + 3600));
     let _ = std::thread::Builder::new().name("flow-history".into()).spawn(move || {
+        djsugar_engine::background::lower_priority();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&stamp, b"");
         for s in &todo {

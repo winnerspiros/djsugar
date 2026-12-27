@@ -39,6 +39,7 @@ fn fetch() {
         return;
     }
     let _ = std::thread::Builder::new().name("flow-embed-fetch".into()).spawn(move || {
+        djsugar_engine::background::lower_priority();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&tried, b"");
         let part = dir.join(format!("{NAME}.rten.part"));

@@ -252,6 +252,8 @@ fn start() -> (Sender<Job>, Receiver<Came>) {
     let (jobs, rx) = channel::<Job>();
     let (tx, came) = channel();
     let _ = std::thread::Builder::new().name("perceive".into()).spawn(move || {
+        // Network and parsing nobody waits on: the small cores, at low priority.
+        djsugar_engine::background::lower_priority();
         let dir = crate::store::dir().map(|d| d.join("flow-meta"));
         for j in rx {
             if let Some(dir) = &dir {
