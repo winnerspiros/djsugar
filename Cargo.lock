@@ -1551,6 +1551,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "djsugar-studio"
+version = "0.1.0"
+dependencies = [
+ "djsugar-plugin-host",
+ "djsugar-stretch",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "djsugar-test-clap"
 version = "0.1.0"
 dependencies = [

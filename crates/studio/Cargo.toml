@@ -1,0 +1,18 @@
+[package]
+name = "djsugar-studio"
+description = "The studio's sound: sequencer, instruments, effects, mixer, automation and the project file"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+djsugar-stretch = { path = "../port/stretch" }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+djsugar-plugin-host = { path = "../port/plugin-host", default-features = false }
+
+[lints]
+workspace = true

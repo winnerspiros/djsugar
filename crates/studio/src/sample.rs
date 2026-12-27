@@ -1,0 +1,190 @@
+//! Audio the project plays: decoded samples held by id, with slicing and keylock time-stretch done off the audio thread.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use djsugar_stretch::Stretch;
+
+/// Stereo audio, one buffer per channel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sample {
+    pub rate: f32,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+}
+
+impl Sample {
+    pub fn stereo(rate: f32, left: Vec<f32>, right: Vec<f32>) -> Self {
+        let n = left.len().min(right.len());
+        let (mut left, mut right) = (left, right);
+        left.truncate(n);
+        right.truncate(n);
+        Self { rate, left, right }
+    }
+
+    pub fn mono(rate: f32, data: Vec<f32>) -> Self {
+        Self { rate, right: data.clone(), left: data }
+    }
+
+    /// From interleaved frames of `channels` (the first two are kept).
+    pub fn interleaved(rate: f32, data: &[f32], channels: usize) -> Self {
+        let ch = channels.max(1);
+        let left = data.chunks_exact(ch).map(|f| f[0]).collect();
+        let right = data.chunks_exact(ch).map(|f| f[ch.min(2) - 1]).collect();
+        Self { rate, left, right }
+    }
+
+    pub fn len(&self) -> usize {
+        self.left.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+
+    /// Played `ratio` times as long with its pitch moved `semitones`, through the decks' keylock stretcher.
+    pub fn stretched(&self, ratio: f64, semitones: f32) -> Self {
+        let ratio = ratio.clamp(0.05, 20.0);
+        let mut st = Stretch::preset_default(2, self.rate as u32);
+        st.set_transpose_factor_semitones(semitones, None);
+        let lead = st.input_latency();
+        // Room behind for the stretcher's own output delay.
+        let after = lead + (st.output_latency() as f64 / ratio).ceil() as usize;
+        let n = self.len();
+        // Silence ahead and behind fills the stretcher's window, so the first and last frames are heard too.
+        let mut input = vec![0.0; 2 * (lead + n + after)];
+        for i in 0..n {
+            input[2 * (lead + i)] = self.left[i];
+            input[2 * (lead + i) + 1] = self.right[i];
+        }
+        st.seek(&input[..2 * lead], 1.0);
+        let body = &input[2 * lead..];
+        let frames = ((body.len() / 2) as f64 * ratio).round() as usize;
+        let mut out = vec![0.0; 2 * frames];
+        st.process(body, &mut out);
+        let skip = (lead as f64 * ratio).round() as usize + st.output_latency();
+        let keep = (n as f64 * ratio).round() as usize;
+        let take = |c: usize| (0..keep).map(|i| out.get(2 * (skip + i) + c).copied().unwrap_or(0.0)).collect();
+        Self { rate: self.rate, left: take(0), right: take(1) }
+    }
+
+    /// Resampled to `rate` (linear), for audio recorded at another rate.
+    pub fn at_rate(&self, rate: f32) -> Self {
+        if (rate - self.rate).abs() < 0.5 || self.is_empty() {
+            return Self { rate, ..self.clone() };
+        }
+        let step = f64::from(self.rate / rate);
+        let n = (self.len() as f64 / step) as usize;
+        let read = |b: &[f32]| {
+            (0..n)
+                .map(|i| {
+                    let p = i as f64 * step;
+                    let j = p as usize;
+                    let f = (p - j as f64) as f32;
+                    let a = b[j.min(b.len() - 1)];
+                    a + (b[(j + 1).min(b.len() - 1)] - a) * f
+                })
+                .collect()
+        };
+        Self { rate, left: read(&self.left), right: read(&self.right) }
+    }
+
+    /// `n` equal slices.
+    pub fn even_slices(&self, n: usize) -> Vec<(usize, usize)> {
+        let n = n.max(1);
+        (0..n).map(|i| (i * self.len() / n, (i + 1) * self.len() / n)).collect()
+    }
+
+    /// Slices that start where the level jumps (drum hits, notes): `sense` 0..1, higher finds more.
+    pub fn onset_slices(&self, sense: f32) -> Vec<(usize, usize)> {
+        let hop = (self.rate * 0.01) as usize;
+        let hop = hop.max(32);
+        let energy: Vec<f32> = (0..self.len() / hop)
+            .map(|h| (h * hop..(h + 1) * hop).map(|i| self.left[i].abs() + self.right[i].abs()).sum::<f32>())
+            .collect();
+        let rise = 1.5 + 6.0 * (1.0 - sense.clamp(0.0, 1.0));
+        let floor = energy.iter().copied().fold(0.0, f32::max) * 0.02;
+        let mut starts = vec![0usize];
+        let min_gap = (self.rate * 0.05) as usize;
+        for h in 1..energy.len() {
+            let before = energy[h.saturating_sub(4)..h].iter().sum::<f32>() / (h - h.saturating_sub(4)) as f32;
+            let at = h * hop;
+            if energy[h] > floor
+                && energy[h] > rise * (before + 1e-6)
+                && at - starts.last().copied().unwrap_or(0) > min_gap
+            {
+                starts.push(at);
+            }
+        }
+        let mut out: Vec<_> = starts.windows(2).map(|w| (w[0], w[1])).collect();
+        out.push((*starts.last().unwrap_or(&0), self.len()));
+        out
+    }
+}
+
+/// The samples a project's clips and samplers name, by id. Shared with the audio thread through `Arc`s.
+#[derive(Clone, Debug, Default)]
+pub struct Bank {
+    samples: HashMap<u32, Arc<Sample>>,
+}
+
+impl Bank {
+    pub fn insert(&mut self, id: u32, s: Sample) -> Arc<Sample> {
+        let s = Arc::new(s);
+        self.samples.insert(id, s.clone());
+        s
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Arc<Sample>> {
+        self.samples.get(&id)
+    }
+
+    /// An id no sample has yet.
+    pub fn free_id(&self) -> u32 {
+        self.samples.keys().max().map_or(1, |m| m + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clicks(rate: f32, at: &[usize], len: usize) -> Sample {
+        let mut d = vec![0.0; len];
+        for &a in at {
+            for (i, v) in d[a..(a + 400).min(len)].iter_mut().enumerate() {
+                *v = (1.0 - i as f32 / 400.0) * (i as f32 * 0.3).sin();
+            }
+        }
+        Sample::mono(rate, d)
+    }
+
+    #[test]
+    fn onsets_find_each_hit() {
+        let s = clicks(48_000.0, &[4800, 24_000, 40_000], 48_000);
+        let sl = s.onset_slices(0.5);
+        assert_eq!(sl.len(), 4, "{sl:?}");
+        for (got, want) in sl[1..].iter().zip([4800, 24_000, 40_000]) {
+            assert!(got.0.abs_diff(want) < 600, "{sl:?}");
+        }
+        assert_eq!(s.even_slices(4)[3], (36_000, 48_000));
+    }
+
+    #[test]
+    fn stretching_keeps_hits_in_place_at_the_new_length() {
+        let rate = 48_000.0;
+        let s = clicks(rate, &[12_000], 48_000);
+        let st = s.stretched(2.0, 0.0);
+        assert_eq!(st.len(), 96_000);
+        let peak = st.left.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|p| p.0).unwrap();
+        assert!(peak.abs_diff(24_000) < 1500, "hit at {peak}");
+    }
+
+    #[test]
+    fn resampling_keeps_the_duration() {
+        let s = Sample::mono(44_100.0, vec![0.5; 44_100]);
+        let r = s.at_rate(48_000.0);
+        assert!(r.len().abs_diff(48_000) <= 1);
+        assert!((r.left[1000] - 0.5).abs() < 1e-6);
+    }
+}
