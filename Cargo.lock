@@ -1461,9 +1461,20 @@ version = "0.1.0"
 name = "djsugar-light"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
+ "aes-gcm",
+ "hmac 0.13.0",
+ "jni 0.22.4",
+ "md-5",
  "miniz_oxide 0.8.9",
+ "ndk-context",
  "roxmltree",
+ "rustls-rustcrypto",
  "serde_json",
+ "sha1",
+ "sha2",
+ "ureq",
+ "webpki-root-certs",
 ]
 
 [[package]]

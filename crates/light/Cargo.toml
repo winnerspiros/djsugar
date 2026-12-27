@@ -1,6 +1,6 @@
 [package]
 name = "djsugar-light"
-description = "Stage lighting: DMX over the network and USB, fixture libraries, patching and beat-driven shows"
+description = "Stage lighting: DMX over the network and USB, fixture libraries, patching and beat-driven shows; home lamps, torch and screen"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -10,6 +10,19 @@ license.workspace = true
 miniz_oxide = "0.8"
 roxmltree = "0.21"
 serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "json"] }
+webpki-root-certs = "1"
+rustls-rustcrypto = "=0.1.0-pre.0"
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+hmac = "0.13"
+md-5 = { version = "0.10", default-features = false }
+aes = "0.8"
+aes-gcm = "0.11"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.22", default-features = false }
+ndk-context = "0.1"
 
 [lints]
 workspace = true

@@ -1,0 +1,168 @@
+//! The phone's camera flash as a torch. Android 13 and later dim it in steps; older phones only switch it.
+//! Desktops have none, so [`Torch::open`] gives nothing there.
+
+use std::time::Duration;
+
+use super::Brand;
+use super::{Lamp, Look};
+
+#[derive(Debug)]
+pub struct Torch {
+    id: String,
+    /// Strength steps the flash offers; 1 when it only switches.
+    steps: i32,
+    shown: Option<i32>,
+}
+
+impl Torch {
+    /// The first camera with a flash, or `None` where there is none.
+    pub fn open() -> Option<Torch> {
+        let (id, steps) = platform::find()?;
+        Some(Torch { id, steps: steps.max(1), shown: None })
+    }
+
+    pub fn steps(&self) -> i32 {
+        self.steps
+    }
+}
+
+/// The strength step for a look: 0 is off, a look too faint for one step is off as well.
+pub(crate) fn step(look: Look, steps: i32) -> i32 {
+    let (_, _, v) = look.color.hsv();
+    let k = v * look.level.clamp(0.0, 1.0);
+    if steps <= 1 { i32::from(k >= 0.5) } else { (k * steps as f32).round() as i32 }
+}
+
+impl Lamp for Torch {
+    fn name(&self) -> &str {
+        "Torch"
+    }
+    fn latency(&self) -> Duration {
+        Brand::Torch.latency()
+    }
+    fn min_gap(&self) -> Duration {
+        Brand::Torch.min_gap()
+    }
+    fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
+        let level = step(looks.first().copied().unwrap_or(Look::OFF), self.steps);
+        if self.shown == Some(level) {
+            return Ok(());
+        }
+        self.shown = Some(level);
+        platform::set(&self.id, level, self.steps)
+    }
+}
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, reason = "JNI: the VM and activity pointers come from the running app, which outlives every call")]
+mod platform {
+    use jni::objects::{JObject, JObjectArray, JValue};
+    use jni::{jni_sig, jni_str};
+
+    fn with<T>(f: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
+        let ctx = ndk_context::android_context();
+        // SAFETY: the pointers are the running activity's own, alive while the app is.
+        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) };
+        let got = vm.attach_current_thread(|env| -> jni::errors::Result<Option<T>> {
+            // SAFETY: as above; the activity outlives this call.
+            let activity = unsafe { JObject::from_raw(env, ctx.context().cast()) };
+            let got = f(env, &activity);
+            if env.exception_check() {
+                env.exception_clear();
+            }
+            Ok(got.ok())
+        });
+        got.ok().flatten()
+    }
+
+    fn manager<'l>(env: &mut jni::Env<'l>, activity: &JObject) -> jni::errors::Result<JObject<'l>> {
+        let name = env.new_string("camera")?;
+        let sig = jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;");
+        env.call_method(activity, jni_str!("getSystemService"), sig, &[JValue::Object(&name)])?.l()
+    }
+
+    fn key<'l>(
+        env: &mut jni::Env<'l>,
+        chars: &JObject,
+        field: &jni::strings::JNIStr,
+    ) -> jni::errors::Result<JObject<'l>> {
+        let sig = jni_sig!("Landroid/hardware/camera2/CameraCharacteristics$Key;");
+        let key = env.get_static_field(jni_str!("android/hardware/camera2/CameraCharacteristics"), field, sig)?.l()?;
+        let sig = jni_sig!("(Landroid/hardware/camera2/CameraCharacteristics$Key;)Ljava/lang/Object;");
+        env.call_method(chars, jni_str!("get"), sig, &[JValue::Object(&key)])?.l()
+    }
+
+    pub fn find() -> Option<(String, i32)> {
+        with(|env, activity| {
+            let cm = manager(env, activity)?;
+            let ids = env.call_method(&cm, jni_str!("getCameraIdList"), jni_sig!("()[Ljava/lang/String;"), &[])?.l()?;
+            let ids = env.cast_local::<JObjectArray>(ids)?;
+            let sdk =
+                env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
+            for n in 0..ids.len(env)? {
+                let id = ids.get_element(env, n)?;
+                let sig = jni_sig!("(Ljava/lang/String;)Landroid/hardware/camera2/CameraCharacteristics;");
+                let chars =
+                    env.call_method(&cm, jni_str!("getCameraCharacteristics"), sig, &[JValue::Object(&id)])?.l()?;
+                let flash = key(env, &chars, jni_str!("FLASH_INFO_AVAILABLE"))?;
+                if flash.is_null() || !env.call_method(&flash, jni_str!("booleanValue"), jni_sig!("()Z"), &[])?.z()? {
+                    continue;
+                }
+                let mut steps = 1;
+                if sdk >= 33 {
+                    let max = key(env, &chars, jni_str!("FLASH_INFO_STRENGTH_MAXIMUM_LEVEL"))?;
+                    if !max.is_null() {
+                        steps = env.call_method(&max, jni_str!("intValue"), jni_sig!("()I"), &[])?.i()?;
+                    }
+                }
+                let id = env.cast_local::<jni::objects::JString>(id)?.try_to_string(env)?;
+                return Ok(Some((id, steps)));
+            }
+            Ok(None)
+        })
+        .flatten()
+    }
+
+    pub fn set(id: &str, level: i32, steps: i32) -> std::io::Result<()> {
+        with(|env, activity| {
+            let cm = manager(env, activity)?;
+            let id = env.new_string(id)?;
+            if level > 0 && steps > 1 {
+                let sig = jni_sig!("(Ljava/lang/String;I)V");
+                let args = [JValue::Object(&id), JValue::Int(level.min(steps))];
+                env.call_method(&cm, jni_str!("turnOnTorchWithStrengthLevel"), sig, &args)?;
+            } else {
+                let args = [JValue::Object(&id), JValue::from(level > 0)];
+                env.call_method(&cm, jni_str!("setTorchMode"), jni_sig!("(Ljava/lang/String;Z)V"), &args)?;
+            }
+            Ok(())
+        })
+        .ok_or_else(|| super::super::io_err("the torch refused (the camera may be in use)"))
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+mod platform {
+    pub fn find() -> Option<(String, i32)> {
+        None
+    }
+
+    pub fn set(_: &str, _: i32, _: i32) -> std::io::Result<()> {
+        Err(super::super::io_err("this device has no torch"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::Rgb;
+
+    #[test]
+    fn a_look_picks_a_strength_step() {
+        assert_eq!(step(Look::new(Rgb::WHITE, 1.0), 5), 5);
+        assert_eq!(step(Look::new(Rgb::WHITE, 0.4), 5), 2);
+        assert_eq!(step(Look::new(Rgb::WHITE, 0.4), 1), 0);
+        assert_eq!(step(Look::OFF, 5), 0);
+        assert!(Torch::open().is_none() || cfg!(target_os = "android"));
+    }
+}
