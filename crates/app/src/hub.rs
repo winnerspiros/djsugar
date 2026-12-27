@@ -1045,6 +1045,23 @@ fn unpictured(hits: &[Hit], have: &std::collections::HashMap<String, Art>) -> Ve
         .collect()
 }
 
+/// Ranks one service's answer in with the others' on the thread that got it, giving every row so far.
+fn merge_apart(
+    m: &std::sync::Mutex<crate::every::Merged>,
+    q: &str,
+    sv: Service,
+    hits: Vec<Hit>,
+    tidal: sugar_net::tidal::Tier,
+) -> Vec<(Hit, Service)> {
+    let mut m = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    m.add(sv, hits, tidal);
+    let artists = m.artists();
+    let names: Vec<&str> = artists.iter().map(String::as_str).collect();
+    let intent = crate::seek::intent(q, &names);
+    m.rank(q, &intent, &|_| crate::seek::Heard::default());
+    m.rows.iter().map(|r| (r.hit.clone(), r.from)).collect()
+}
+
 /// Fetches `want`'s pictures a few at a time, each sent as `reply` while `round` stays as it was.
 fn pictures(
     want: Vec<(String, String)>,
@@ -1085,8 +1102,8 @@ pub enum Reply {
     Part(Service, Vec<Hit>, Option<String>, u64),
     /// Songs related to the best match of a search of every service, the service they play from, and the era.
     Kin(Service, Vec<Hit>, u64),
-    /// One service's rows of the search kept apart, and the round it was asked in.
-    Apart(Service, Vec<Hit>, u64),
+    /// The search kept apart as ranked so far, each row with the service it plays from, and its round.
+    Apart(Vec<(Hit, Service)>, u64),
     /// A picture for the search kept apart, by the hit's ID, and the round.
     ApartThumb(String, Art, u64),
     /// A sign-in ended: the account's name, or why not; then the count of sign-outs it was started in.
@@ -1161,8 +1178,11 @@ pub struct Known {
 #[derive(Debug, Default)]
 pub struct Apart {
     pub asked: String,
-    pub merged: crate::every::Merged,
+    /// Merged and ranked on the search threads, so the screen's thread only takes the rows in.
+    merged: Arc<std::sync::Mutex<crate::every::Merged>>,
     pub hits: Vec<Hit>,
+    /// The service each of `hits` plays from.
+    pub from: Vec<Service>,
     pub thumbs: std::collections::HashMap<String, Art>,
     pub searching: bool,
     waiting: usize,
@@ -2916,32 +2936,29 @@ impl Hub {
         use std::sync::atomic::Ordering;
         let a = &mut self.apart;
         let round = a.round.fetch_add(1, Ordering::AcqRel) + 1;
-        (a.asked, a.merged, a.waiting) = (q.to_owned(), crate::every::Merged::default(), 0);
+        (a.asked, a.waiting) = (q.to_owned(), 0);
+        a.merged = Arc::default();
         a.hits.clear();
+        a.from.clear();
         a.thumbs.clear();
         for sv in crate::every::sources(&self.signed_in()) {
-            let (c, tx, q) = (self.clients.clone(), self.tx.clone(), q.to_owned());
+            let (c, tx, q, m) = (self.clients.clone(), self.tx.clone(), q.to_owned(), self.apart.merged.clone());
             let taken = crate::pool::search("search", move || {
                 let hits = c.search_both(sv, &q, false).map(|p| p.hits).unwrap_or_default();
-                let _ = tx.send(Reply::Apart(sv, hits, round));
+                let tidal = c.tidal.tier_known().unwrap_or(sugar_net::tidal::Tier::Lossless);
+                let _ = tx.send(Reply::Apart(merge_apart(&m, &q, sv, hits, tidal), round));
             });
             self.apart.waiting += usize::from(taken);
         }
         self.apart.searching = self.apart.waiting > 0;
     }
 
-    /// One service's answer to the search kept apart, ranked in with the rest and its pictures asked for.
-    fn apart_part(&mut self, sv: Service, hits: Vec<Hit>) {
-        let tidal = self.clients.tidal.tier_known().unwrap_or(sugar_net::tidal::Tier::Lossless);
+    /// The search kept apart as ranked after one more service answered: taken in, its pictures asked for.
+    fn apart_part(&mut self, rows: Vec<(Hit, Service)>) {
         let a = &mut self.apart;
         a.waiting = a.waiting.saturating_sub(1);
         a.searching = a.waiting > 0;
-        a.merged.add(sv, hits, tidal);
-        let artists = a.merged.artists();
-        let names: Vec<&str> = artists.iter().map(String::as_str).collect();
-        let intent = crate::seek::intent(&a.asked, &names);
-        a.merged.rank(&a.asked, &intent, &|_| crate::seek::Heard::default());
-        a.hits = a.merged.hits();
+        (a.hits, a.from) = rows.into_iter().unzip();
         let want = unpictured(&a.hits, &a.thumbs);
         pictures(want, a.round.clone(), self.tx.clone(), Reply::ApartThumb);
     }
@@ -3328,9 +3345,9 @@ impl Hub {
                         self.suggested = hits;
                     }
                 }
-                Reply::Apart(sv, hits, round) => {
+                Reply::Apart(rows, round) => {
                     if round == self.apart.round.load(std::sync::atomic::Ordering::Acquire) {
-                        self.apart_part(sv, hits);
+                        self.apart_part(rows);
                     }
                 }
                 Reply::ApartThumb(id, art, round) => {
@@ -4303,11 +4320,14 @@ mod tests {
         let mut hub = Hub::new(std::env::temp_dir().join("djsugar-no-cache"));
         hub.hits = vec![hit("shown")];
         hub.apart.asked = "lanterns".into();
-        hub.tx.send(Reply::Apart(Service::Deezer, vec![hit("sung")], 0)).unwrap();
-        hub.tx.send(Reply::Apart(Service::Deezer, vec![hit("old")], 7)).unwrap();
+        let tier = sugar_net::tidal::Tier::Lossless;
+        let sung = merge_apart(&hub.apart.merged, "lanterns", Service::Deezer, vec![hit("sung")], tier);
+        hub.tx.send(Reply::Apart(sung, 0)).unwrap();
+        hub.tx.send(Reply::Apart(vec![(hit("old"), Service::Deezer)], 7)).unwrap();
         hub.poll();
         assert_eq!(ids(&hub.hits), ["shown"], "the search page keeps its rows");
         assert_eq!(ids(&hub.apart.hits), ["sung"], "the old round's answer is dropped");
+        assert_eq!(hub.apart.from, [Service::Deezer], "each row keeps the service it plays from");
     }
 
     #[test]

@@ -200,7 +200,7 @@ impl State {
             Tap::SingHit(n) => {
                 let i = usize::from(n);
                 let Some(h) = self.hub.apart.hits.get(i).cloned() else { return };
-                let sv = self.hub.apart.merged.rows.get(i).map_or(self.hub.service, |r| r.from);
+                let sv = self.hub.apart.from.get(i).copied().unwrap_or(self.hub.service);
                 for d in 0..2 {
                     if self.telemetry.decks[d].playing {
                         self.send(Command::Play(d, false));
@@ -660,6 +660,18 @@ impl State {
                 }
                 g.waited += 1;
                 if g.waited < STEMS_WAIT {
+                    // The meters move while the song waits for its stems, so a singer sees the mic is heard.
+                    for part in &mut g.parts {
+                        let mut raw = Vec::new();
+                        if let Some(v) = &mut part.voice {
+                            v.take(&mut raw);
+                        }
+                        part.live.push(&raw, |_, _, level| part.level = part.level * 0.8 + level * 0.2);
+                        if !part.heard.0 && !raw.is_empty() {
+                            part.heard.0 = true;
+                            crate::log::note(&format!("karaoke: {}'s microphone sends sound", part.name));
+                        }
+                    }
                     return;
                 }
             }
@@ -744,41 +756,7 @@ impl State {
             let Some(v) = &mut part.voice else { continue };
             raw.clear();
             v.take(&mut raw);
-            let mut frames = Vec::new();
-            part.live.push(&raw, |n, pitch, level| frames.push((n, pitch, level)));
-            if !part.heard.0 && !raw.is_empty() {
-                part.heard.0 = true;
-                crate::log::note(&format!("karaoke: {}'s microphone sends sound", part.name));
-            }
-            if !part.heard.1
-                && let Some(m) = frames.iter().find_map(|f| f.1)
-            {
-                part.heard.1 = true;
-                crate::log::note(&format!("karaoke: {}'s first note heard, MIDI {m:.1}", part.name));
-            }
-            // Pitch is tracked on the voice as sung; what is heard back and kept has the effects on.
-            if let Some(&(_, pitch, _)) = frames.last() {
-                part.chain.sung(pitch, fx.tune);
-            }
-            part.chain.work(&mut raw, fx);
-            if let Some(m) = &mut part.monitor {
-                m.push(&raw);
-            }
-            if !raw.is_empty() {
-                part.take.extend_from_slice(&raw);
-                part.marks.push((part.take.len(), at, speed));
-            }
-            for (n, pitch, level) in frames {
-                let t = at - speed * (part.live.behind(n) + delay);
-                part.level = part.level * 0.8 + level * 0.2;
-                if let Some(j) = part.scorer.frame(t, pitch) {
-                    part.trail.push_back((t, j.shown, j.credit));
-                    judged(part, &j, at);
-                }
-            }
-            while part.trail.front().is_some_and(|f| f.0 < at - karaoke::TRAIL) {
-                part.trail.pop_front();
-            }
+            hear(part, &mut raw, at, speed, delay, fx);
         }
         // Over when the deck has stood still a while after playing, at the end or stopped from elsewhere.
         g.idle = if self.telemetry.decks[d].playing || g.paused { 0 } else { g.idle + 1 };
@@ -847,6 +825,57 @@ fn backing(
 }
 
 /// A frame judged: the streak of notes sung well, and the rating of each line as it ends.
+/// One batch of a singer's microphone: its pitch and level read, effects put on, kept, and scored at `at`.
+fn hear(
+    part: &mut Part,
+    raw: &mut [f32],
+    at: f64,
+    speed: f64,
+    delay: f64,
+    fx: djsugar_engine::karaoke::fx::Amounts,
+) {
+    let mut frames = Vec::new();
+    part.live.push(raw, |n, pitch, level| frames.push((n, pitch, level)));
+    if !part.heard.0 && !raw.is_empty() {
+        part.heard.0 = true;
+        crate::log::note(&format!("karaoke: {}'s microphone sends sound", part.name));
+    }
+    if !part.heard.1
+        && let Some(m) = frames.iter().find_map(|f| f.1)
+    {
+        part.heard.1 = true;
+        crate::log::note(&format!("karaoke: {}'s first note heard, MIDI {m:.1}", part.name));
+    }
+    // Pitch is tracked on the voice as sung; what is heard back and kept has the effects on.
+    if let Some(&(_, pitch, _)) = frames.last() {
+        part.chain.sung(pitch, fx.tune);
+    }
+    part.chain.work(raw, fx);
+    if let Some(m) = &mut part.monitor {
+        m.push(raw);
+    }
+    if !raw.is_empty() {
+        part.take.extend_from_slice(raw);
+        part.marks.push((part.take.len(), at, speed));
+    }
+    for (n, pitch, level) in frames {
+        let t = at - speed * (part.live.behind(n) + delay);
+        part.level = part.level * 0.8 + level * 0.2;
+        match (part.scorer.frame(t, pitch), pitch) {
+            (Some(j), _) => {
+                part.trail.push_back((t, j.shown, j.credit));
+                judged(part, &j, at);
+            }
+            // Off the notes (or with no melody yet) the voice is still drawn and read out as sung.
+            (None, Some(m)) => part.trail.push_back((t, m, 0.0)),
+            (None, None) => {}
+        }
+    }
+    while part.trail.front().is_some_and(|f| f.0 < at - karaoke::TRAIL) {
+        part.trail.pop_front();
+    }
+}
+
 fn judged(part: &mut Part, j: &djsugar_engine::karaoke::score::Judged, at: f64) {
     if part.note_sum.0 != (j.line, j.note) {
         let (_, sum, n) = part.note_sum;
@@ -1004,6 +1033,31 @@ mod tests {
         let song = djsugar_engine::karaoke::songtxt::parse("#BPM:100\nP1\n: 0 2 0 a\nP2\n: 4 2 3 b\nE").expect("reads");
         let f = Song::File(Arc::new(karaoke::SongFile { audio: "d.ogg".into(), song }));
         assert_eq!(Karaoke::parts_of(&f, 3), vec![0, 1, 0]);
+    }
+
+    #[test]
+    fn a_voice_with_no_melody_yet_is_read_out_and_heard() {
+        let mut s = karaoke_open();
+        let song = djsugar_engine::karaoke::songtxt::parse("#TITLE:Tune\n#BPM:120\n: 80 4 0 la\nE").expect("reads");
+        let f = Arc::new(karaoke::SongFile { audio: "/nowhere/t.ogg".into(), song });
+        s.games.karaoke.files = vec![f];
+        s.games_tap(G::Karaoke(Tap::QueueFile(0)));
+        s.games_tap(G::Karaoke(Tap::Sing(0)));
+        let fx = s.games.karaoke.fx;
+        let part = &mut s.games.karaoke.sing.as_mut().expect("singing").parts[0];
+        let rate = part.rate as f32;
+        // A sung A3 (220 Hz) as the microphone would give it, a tenth of a second at a time, before any note.
+        for b in 0..10 {
+            let mut raw: Vec<f32> = (0..part.rate as usize / 10)
+                .map(|i| 0.3 * (std::f32::consts::TAU * 220.0 * (b as f32 * rate / 10.0 + i as f32) / rate).sin())
+                .collect();
+            hear(part, &mut raw, 0.1 * f64::from(b + 1), 1.0, 0.0, fx);
+        }
+        assert_eq!(part.heard, (true, true), "the mic's sound and its first note are told at once");
+        assert!(part.level > 0.01, "the meter moves: {}", part.level);
+        let m = part.trail.back().expect("the voice is drawn without a melody").1;
+        assert!((m - 57.0).abs() < 0.5, "read out as A3: {m}");
+        assert_eq!(part.take.len(), part.rate as usize, "the take keeps every sample");
     }
 
     #[test]

@@ -614,7 +614,14 @@ fn pitch_lane(
                 "-",
             );
             tuner(p, Rect::new(rr.x + 14.0, mid_y + 12.0, rr.w - 28.0, 6.0), i32::MIN);
-            centred(p, Rect::new(rr.x, mid_y + 22.0, rr.w, 20.0), st(11.0, Weight::Regular, DIMMER), "sing to begin");
+            // The mic's state in words, so a quiet start is not taken for a dead microphone.
+            let (said, tint) = match parts.first() {
+                Some(v) if v.voice.is_none() => ("no microphone", RED),
+                Some(v) if !v.heard.0 => ("waiting for the mic", DIMMER),
+                Some(v) if v.level > 0.004 => ("mic hears you", OK),
+                _ => ("mic on: sing to begin", DIMMER),
+            };
+            centred(p, Rect::new(rr.x, mid_y + 22.0, rr.w, 20.0), st(11.0, Weight::Regular, tint), said);
         }
     }
     mid
