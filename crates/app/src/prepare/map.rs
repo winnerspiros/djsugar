@@ -279,7 +279,9 @@ pub fn now(paths: &[PathBuf], push: Push) {
     let p = pass();
     let (fresh, waiting) = {
         let (known, mut q, mut tried) = (lock(&p.maps), lock(&p.queue), lock(&p.tried));
-        let fresh: Vec<&PathBuf> = paths.iter().filter(|x| !known.contains_key(*x)).collect();
+        // A song this finder refused stays refused: asked again it would only be counted refused again.
+        let fresh: Vec<&PathBuf> =
+            paths.iter().filter(|x| !known.contains_key(*x) && !songmap::refused(&on_disk((*x).clone()))).collect();
         for x in &fresh {
             // A song tried before was counted done; one never seen was never counted.
             if tried.remove(*x) {
@@ -453,7 +455,8 @@ fn work() {
                     }
                     Err(e) => {
                         crate::log::note(&format!("song map of {} not made: {e}", file.display()));
-                        if e == songmap::REFUSED {
+                        // A sound this decoder cannot read fails the same way every time.
+                        if e == songmap::REFUSED || e.contains("unsupported") {
                             songmap::refuse(&file);
                             refused += 1;
                         }
