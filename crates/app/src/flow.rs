@@ -54,6 +54,8 @@ pub const NAME: &str = "Flow";
 pub const BOLDNESS: f32 = 0.65;
 /// The most either song's tempo is bent, as a fraction.
 pub const TEMPO_CAP: f64 = 0.08;
+/// Tempo gaps past this are met half way by each song; below it B alone moves, too little to hear.
+const MEET_GAP: f64 = 0.01;
 /// Bars over which a bent tempo is eased back after the mix.
 pub const EASE_BARS: f64 = 16.0;
 /// Bars over which a step on the mixer (a bass swap, a stem in) is ramped.
@@ -681,6 +683,37 @@ pub fn unstemmed(p: &Plan) -> Plan {
     q
 }
 
+/// A stem move whose stems were not made in time, designed again as an EQ blend: 8 or 16 bars from its point,
+/// basses swapped half way, no echo or extras. A pair too far apart to beat-match keeps its move unstemmed.
+pub fn eq_blend(a: &Aura, b: &Aura, p: &Plan) -> Plan {
+    let q = unstemmed(p);
+    if !a.grid || !b.grid || gap(a.bpm, b.bpm).abs() > TEMPO_CAP {
+        return q;
+    }
+    let room = ((a.heard_end() - p.out_at) / a.bar.max(1e-3)).floor();
+    let bars = if p.bars >= 12.0 && room >= 16.0 { 16.0 } else { (room - room % 4.0).clamp(4.0, 8.0) };
+    // A cut landed B's drop at the window's end: the blend lands it there too.
+    let in_at = if p.kind.cut() { (p.in_at + (p.bars - bars) * b.bar).max(0.0) } else { p.in_at };
+    let mut e = Plan {
+        kind: Kind::LongBlend,
+        in_at,
+        bars,
+        swap: bars * 0.5,
+        looped: None,
+        double_vocal: false,
+        trigger: None,
+        pad: None,
+        fx: None,
+        station: None,
+        pattern: None,
+        layers: [None; compose::MAX_EXTRA],
+        loop_move: None,
+        ..q
+    };
+    tempo_and_key(a, b, &mut e, true, true);
+    e
+}
+
 /// The pair's bpm gap, folding half and double time, as a fraction of the first's.
 fn gap(a: f64, b: f64) -> f64 {
     if a <= 0.0 || b <= 0.0 {
@@ -805,8 +838,8 @@ fn tempo_and_key(a: &Aura, b: &Aura, p: &mut Plan, bend: bool, shift: bool) {
     let g = gap(a.bpm, b.bpm);
     p.rate = if !bend || g.abs() > TEMPO_CAP || kind.free() || !a.grid || !b.grid {
         [0.0, 0.0]
-    } else if g.abs() > 0.04 {
-        // Meet in the middle: each moves half way.
+    } else if g.abs() > MEET_GAP {
+        // Meet in the middle: each moves half way, so neither drifts far (B at +4% came home audibly).
         let mid = g * 0.5;
         [mid, (1.0 + mid) / (1.0 + g) - 1.0]
     } else {
@@ -1113,7 +1146,10 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         faders: compose::faders(p, bar),
     };
     let (bend, shift) = compose::bends(p, bar);
-    m.rate = [m.rate[0] + bend[0], m.rate[1] + bend[1]];
+    // A eases into its bend over the window's first half and B follows A's tempo: a step was heard as a jump.
+    let r0 = p.rate[0] * f64::from(ramp(bar, 0.0, n * 0.5));
+    let follow = (1.0 + r0) * (1.0 + p.rate[1]) / (1.0 + p.rate[0]).max(0.1) - 1.0;
+    m.rate = [r0 + bend[0], follow + bend[1]];
     m.shift = m.shift.saturating_add(shift);
     let c = p.curve;
     // The curve's reach over the prior's, so the prior plays the plans as they were tuned.
@@ -1271,7 +1307,7 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
     }
     // Past the window the next song's tempo and key come home.
     let home = ramp(bar, n, n + EASE_BARS);
-    m.rate[1] = (p.rate[1] + bend[1]) * f64::from(1.0 - home);
+    m.rate[1] *= f64::from(1.0 - home);
     if bar >= n + EASE_BARS * 0.5 {
         m.shift = 0;
     }
@@ -1500,6 +1536,46 @@ mod tests {
                 assert!((ta - tb).abs() < 0.01, "{ta} {tb}");
             }
         }
+    }
+
+    /// The log's 'stems not made in time for drop cut 2b; played without them': a near pair gets an EQ blend of
+    /// 8 or 16 bars, basses swapped half way, B's drop still where the cut landed it.
+    #[test]
+    fn a_stem_cut_without_its_stems_becomes_an_eq_blend() {
+        let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(126.0, Edge::Beat, Edge::Beat, 0.0));
+        let cut = Plan { stems: true, ride: Some(0), ..shape(&a, &b, Kind::DropCut, &mut 3) };
+        let e = eq_blend(&a, &b, &cut);
+        assert_eq!(e.kind, Kind::LongBlend);
+        assert!(!e.stems && e.ride.is_none() && e.fx.is_none() && e.trigger.is_none(), "{e:?}");
+        assert!(e.bars == 8.0 || e.bars == 16.0, "{}", e.bars);
+        assert_eq!(e.swap, e.bars * 0.5);
+        assert!((e.in_at + e.bars * b.bar - (cut.in_at + cut.bars * b.bar)).abs() < 1e-9 || e.in_at == 0.0);
+        let far = song(150.0, Edge::Beat, Edge::Beat, 0.0);
+        assert_eq!(eq_blend(&a, &far, &cut).kind, Kind::DropCut, "too far apart to blend");
+    }
+
+    /// Keylocked decks at +4.0%, -2.3%, +1.1% on pairs 2-4% apart: each now moves half the gap, A eased in,
+    /// B on A's tempo throughout, so no deck steps or drifts far.
+    #[test]
+    fn a_near_tempo_pair_meets_in_the_middle_without_a_step() {
+        let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(128.0, Edge::Beat, Edge::Beat, 0.0));
+        let mut p = shape(&a, &b, Kind::LongBlend, &mut 3);
+        p.layers = [None; compose::MAX_EXTRA];
+        assert!(p.rate.iter().all(|r| r.abs() < 0.02), "{:?}", p.rate);
+        let mut was = moves(&p, 0.0);
+        assert_eq!(was.rate[0], 0.0, "A starts at its own tempo");
+        let mut bar = 0.0;
+        while bar < p.bars + EASE_BARS + 1.0 {
+            bar += 1.0 / 64.0;
+            let m = moves(&p, bar);
+            assert!(m.rate.iter().zip(was.rate).all(|(r, w)| (r - w).abs() < 1e-3), "a step at {bar}");
+            if bar <= p.bars {
+                let (ta, tb) = (a.bpm * (1.0 + m.rate[0]), b.bpm * (1.0 + m.rate[1]));
+                assert!((ta - tb).abs() < 0.01, "beats apart at {bar}: {ta} {tb}");
+            }
+            was = m;
+        }
+        assert_eq!(was.rate[1], 0.0);
     }
 
     /// A power cut's silence is at most a beat: a bar of it was 2.5 s of dead air in the Greek set.

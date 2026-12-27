@@ -4567,6 +4567,7 @@ impl State {
             title: l.entry.title.to_string(),
             seconds: l.frames as f64 / f64::from(l.rate.max(1)),
             isrc: String::new(),
+            measured: crate::estimate::measured_tempo(&l.entry.artist, &l.entry.title),
         };
         self.profiles.ask(&key, ask, l.entry.path(), &aura);
         let r = self.readiness(l, false, &key);
@@ -4652,6 +4653,7 @@ impl State {
             title: l.entry.title.to_string(),
             seconds: l.frames as f64 / f64::from(l.rate.max(1)),
             isrc: String::new(),
+            measured: crate::estimate::measured_tempo(&l.entry.artist, &l.entry.title),
         };
         let path = l.entry.path().map(std::path::Path::to_path_buf);
         self.profiles.ask(&key, ask, path.as_deref(), aura);
@@ -4740,6 +4742,18 @@ impl State {
         }
         // A deck still loading holds the last song: a plan made now would mix into the song that just ended.
         if let Some(why) = self.flow_coming(1 - live) {
+            // The same song loaded again over itself keeps its plan, taken on by the new load: dropped, the mix was lost.
+            let next = &self.decks[1 - live];
+            let again = next.loading
+                && next
+                    .asked
+                    .as_ref()
+                    .zip(next.loaded.as_ref())
+                    .is_some_and(|(a, l)| a.title == l.entry.title && a.artist == l.entry.artist);
+            if again && let Some(kept) = self.flow_plan.as_mut().filter(|k| k.0 == pair.0) {
+                kept.1 = pair.1;
+                return;
+            }
             if self.flow_plan.take().is_some() {
                 crate::log::note(&format!("flow: plan dropped, {why}"));
             }
@@ -5165,11 +5179,13 @@ impl State {
         };
         let (sa, sb) = self.flow_stem_spans(&p, live);
         if p.stems && !(made(l, [p.out_at, sa[1] - 1.0]) && made(o, [p.in_at, sb[1] - 1.0])) {
-            crate::log::note(&format!(
-                "flow: stems not made in time for {}; played without them",
-                crate::flow::compose::describe(&p)
-            ));
-            p = crate::flow::unstemmed(&p);
+            let was = crate::flow::compose::describe(&p);
+            p = match (self.aura_of(live), self.aura_of(to)) {
+                (Some(a), Some(b)) => crate::flow::eq_blend(&a, &b, &p),
+                _ => crate::flow::unstemmed(&p),
+            };
+            let now = crate::flow::compose::describe(&p);
+            crate::log::note(&format!("flow: stems not made in time for {was}; {now} over {:.0} bars instead", p.bars));
         }
         let song = |l: &Loaded| format!("{}\u{1f}{}", l.entry.artist, l.entry.title);
         crate::flow::journal::planned(&p, &song(l), &song(o), 0);
@@ -5301,7 +5317,7 @@ impl State {
         self.flow_entered[to] = (self.decks[to].load_number, at / or);
         // At the window's tempo from its first sample, then started by the engine on A's sample, not this tick's.
         self.send(Command::KeyLock(to, true));
-        self.send(Command::Rate(to, self.own_rate(to) + p.rate[1]));
+        self.send(Command::Rate(to, self.own_rate(to) + crate::flow::moves(&p, 0.0).rate[1]));
         self.send(Command::StartWith(to, live, lead * lr, at));
         self.telemetry.decks[to].position = at;
         self.flow_progress_from(to);
@@ -5392,8 +5408,9 @@ impl State {
         let spawned = std::thread::Builder::new().name("flow capture".into()).spawn(move || {
             djsugar_engine::background::lower_priority();
             let specs = spec.map(|s| vec![s]);
-            let made = crate::flow::capture::capture_audio(&song, &st, &audio, words.as_ref(), specs);
-            crate::log::note(&format!("flow capture: {} samples from {:?}", made.len(), song.title));
+            if let Some(made) = crate::flow::capture::capture_audio(&song, &st, &audio, words.as_ref(), specs) {
+                crate::log::note(&format!("flow capture: {} samples from {:?}", made.len(), song.title));
+            }
         });
         spawned.is_ok()
     }
@@ -20306,6 +20323,43 @@ pub(crate) mod tests {
         let (.., p) = s.flow_plan.expect("the short mix comes back");
         assert!(p.bars <= 4.0, "{}", crate::flow::compose::describe(&p));
         assert!(!s.flow_quick_pending(0));
+    }
+
+    /// The log's 'flow: plan dropped, the next song is still loading on its deck' as the same song loaded again:
+    /// its plan is kept for the new load, so the mix still happens.
+    #[test]
+    fn the_next_song_loaded_again_keeps_its_plan() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 60.0 * 44_100.0;
+        s.flow_plan = None;
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if s.flow_plan.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(s.flow_plan.is_some(), "planned");
+        s.decks[1].asked = Some(s.entries[line[1]].clone());
+        s.decks[1].loading = true;
+        s.decks[1].load_number += 1;
+        s.flow_ready(0);
+        let (_, y, _) = s.flow_plan.expect("the plan is kept");
+        assert_eq!(y, s.decks[1].load_number);
+        // Another song asked: that plan is gone.
+        s.decks[1].asked = Some(s.entries[line[2]].clone());
+        s.decks[1].load_number += 1;
+        s.flow_ready(0);
+        assert!(s.flow_plan.is_none());
     }
 
     /// The log's 'planned again, the new analysis broke it' with both songs heard as before: kept.

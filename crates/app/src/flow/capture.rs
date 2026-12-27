@@ -353,6 +353,11 @@ impl Bank {
         self.items.iter().any(|m| m.song == song && m.id == id_of(song, spec))
     }
 
+    /// The cuts of `specs` the bank does not hold yet.
+    pub fn fresh(&self, song: &str, specs: Vec<Spec>) -> Vec<Spec> {
+        specs.into_iter().filter(|spec| !self.has(song, spec)).collect()
+    }
+
     pub fn of_song(&self, song: &str) -> usize {
         self.items.iter().filter(|m| m.song == song).count()
     }
@@ -904,10 +909,12 @@ pub fn capture_audio(
     audio: &Arc<Audio>,
     words: Option<&lyrics::Index>,
     specs: Option<Vec<Spec>>,
-) -> Vec<Meta> {
+) -> Option<Vec<Meta>> {
     let stems = audio.stems().is_some_and(|st| st.is_complete());
     let specs = specs.unwrap_or_else(|| plan(s, words, stems));
-    capture(song, s, &specs, &|stem| Src::audio(audio, stem, audio.len()))
+    // None when every cut is kept already: each mix start asked both songs again and logged 0 samples.
+    let specs = kept().lock().ok()?.bank.fresh(&song.key, specs);
+    (!specs.is_empty()).then(|| capture(song, s, &specs, &|stem| Src::audio(audio, stem, audio.len())))
 }
 
 #[cfg(test)]
@@ -928,6 +935,17 @@ mod tests {
         assert!(out[0][0].abs() < 1e-3 && out[out.len() - 1][0].abs() < 1e-3);
         let peak = out.iter().flatten().fold(0f32, |m, v| m.max(v.abs()));
         assert!((peak - PEAK).abs() < 0.02);
+    }
+
+    /// The log's 'flow capture: 0 samples' at each mix start: cuts the bank holds are not asked again.
+    #[test]
+    fn cuts_kept_already_are_not_cut_again() {
+        let spec = manual(&form(), 0.3, 0.5, Stem::Mix);
+        let other = manual(&form(), 8.0, 1.0, Stem::Mix);
+        let bank = Bank { dir: None, items: vec![Meta { song: "s".into(), id: id_of("s", &spec), ..blank() }] };
+        assert!(bank.fresh("s", vec![spec.clone()]).is_empty());
+        assert_eq!(bank.fresh("s", vec![spec.clone(), other.clone()]).len(), 1);
+        assert_eq!(bank.fresh("t", vec![spec]).len(), 1);
     }
 
     #[test]

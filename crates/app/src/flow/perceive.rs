@@ -508,7 +508,7 @@ mod tests {
         // Known already, so the worker is not asked again.
         p.known.insert("song".into(), Profile { features: features(&aura_of(&[], None)), ..Profile::default() });
         assert!(p.known["song"].features.energy.is_empty());
-        let ask = || meta::Ask { artist: String::new(), title: String::new(), seconds: 60.0, isrc: String::new() };
+        let ask = || meta::Ask { seconds: 60.0, ..meta::Ask::default() };
         assert!(p.ask("song", ask(), None, &aura_of(&minute(), None)));
         assert!(!p.known["song"].features.energy.is_empty());
         let grid = Some(sugar_analysis::Grid { bpm: 124.0, first_beat: 0.0 });

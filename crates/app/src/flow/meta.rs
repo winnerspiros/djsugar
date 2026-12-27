@@ -22,6 +22,8 @@ pub enum Source {
     Wikidata,
     Itunes,
     AcousticBrainz,
+    /// Measured from the song's catalogue preview (Deezer's or Apple Music's).
+    Preview,
 }
 
 impl Source {
@@ -33,13 +35,22 @@ impl Source {
             Source::Wikidata => "wikidata",
             Source::Itunes => "itunes",
             Source::AcousticBrainz => "acousticbrainz",
+            Source::Preview => "preview",
         }
     }
 
     fn parse(s: &str) -> Option<Source> {
-        [Source::Tidal, Source::Deezer, Source::MusicBrainz, Source::Wikidata, Source::Itunes, Source::AcousticBrainz]
-            .into_iter()
-            .find(|k| k.name() == s)
+        [
+            Source::Tidal,
+            Source::Deezer,
+            Source::MusicBrainz,
+            Source::Wikidata,
+            Source::Itunes,
+            Source::AcousticBrainz,
+            Source::Preview,
+        ]
+        .into_iter()
+        .find(|k| k.name() == s)
     }
 }
 
@@ -182,12 +193,31 @@ pub struct Ask {
     pub seconds: f64,
     /// Known already (a TIDAL or Deezer row), else empty.
     pub isrc: String,
+    /// The tempo measured from the song's preview, 0 none yet.
+    pub measured: f64,
 }
 
 #[derive(Default)]
 struct Found {
     meta: Meta,
     said: Vec<Said>,
+}
+
+/// Deezer's search row tempo for the song, voted where its track row said none.
+fn deezer_row_tempo(row: Option<f32>, f: &mut Found) {
+    let had = f.meta.tempos.iter().any(|t| t.0 == Source::Deezer);
+    if let Some(b) = row.map(f64::from).filter(|b| !had && (40.0..=300.0).contains(b)) {
+        f.meta.tempos.push((Source::Deezer, b));
+    }
+}
+
+/// `m` with the preview's measured tempo in its vote, last so a catalogue wins a tie; kept files are not rewritten.
+fn with_measured(mut m: Meta, measured: f64) -> Meta {
+    if (40.0..=300.0).contains(&measured) && !m.tempos.iter().any(|t| t.0 == Source::Preview) {
+        m.tempos.push((Source::Preview, measured));
+        m.bpm = vote(&m.tempos);
+    }
+    m
 }
 
 /// Deezer's track row: its code, tempo, date, and the album's genres.
@@ -224,6 +254,9 @@ fn deezer_find(ask: &Ask, isrc: &str) -> Option<Value> {
 fn deezer(ask: &Ask, f: &mut Found) {
     let Some(t) = deezer_find(ask, &f.meta.isrc) else { return };
     deezer_track(&t, f);
+    // The open catalogue says 0 for most songs: the tempo its search rows gave, where one came.
+    let row = t["id"].as_u64().and_then(|id| sugar_net::deezer::tempo_of(&id.to_string()));
+    deezer_row_tempo(row, f);
     if let Some(album) = t["album"]["id"].as_u64().and_then(|id| get(&format!("https://api.deezer.com/album/{id}"))) {
         deezer_genres(&album, f);
     }
@@ -383,7 +416,7 @@ pub fn fetch(ask: &Ask, dir: &Path, tidal_kept: Option<&str>) -> Meta {
     let kept = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
     if let Some(m) = kept.filter(|v| v["tempos"].is_array()).as_ref().and_then(from_json) {
         crate::small_cache::touch(&file);
-        return m;
+        return with_measured(m, ask.measured);
     }
     let mut f = Found::default();
     f.meta.isrc.clone_from(&ask.isrc);
@@ -399,7 +432,7 @@ pub fn fetch(ask: &Ask, dir: &Path, tidal_kept: Option<&str>) -> Meta {
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(&file, to_json(&f.meta).to_string());
     crate::small_cache::trim_soon();
-    f.meta
+    with_measured(f.meta, ask.measured)
 }
 
 /// The cache file for a song, by its folded artist and title.
@@ -480,6 +513,24 @@ mod tests {
         let ab = json!({"m": {"0": {"rhythm": {"bpm": 128.3}}}});
         assert_eq!((acousticbrainz_bpm(&ab, "m"), acousticbrainz_bpm(&ab, "n")), (Some(128.3), None));
         assert_eq!(f.meta.tempos, [(Source::Deezer, 189.7)]);
+    }
+
+    /// Deezer's search row tempo and the preview's measured one take part in the vote, never twice.
+    #[test]
+    fn the_row_and_preview_tempos_vote_too() {
+        let mut f = Found::default();
+        deezer_row_tempo(Some(128.0), &mut f);
+        deezer_row_tempo(Some(64.0), &mut f);
+        assert_eq!(f.meta.tempos, [(Source::Deezer, 128.0)]);
+        let m = with_measured(
+            Meta { tempos: vec![(Source::Tidal, 93.0), (Source::Deezer, 140.0)], ..Meta::default() },
+            140.4,
+        );
+        assert_eq!(m.tempos.last(), Some(&(Source::Preview, 140.4)));
+        assert!((m.bpm - 140.2).abs() < 1e-9, "the preview breaks the tie: {}", m.bpm);
+        assert_eq!(with_measured(m.clone(), 90.0).tempos.len(), 3);
+        assert_eq!(with_measured(Meta::default(), 0.0).bpm, 0.0);
+        assert_eq!(Source::parse("preview"), Some(Source::Preview));
     }
 
     /// Songs TIDAL never had: the tempo is what most other sources agree on, and none is no tempo.

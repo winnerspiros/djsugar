@@ -281,6 +281,13 @@ pub fn guess(artist: &str, title: &str) -> Option<Guess> {
     ask(artist, title, false)
 }
 
+/// The tempo measured from `title` by `artist`'s preview if one was, 0 else; asks nothing.
+pub fn measured_tempo(artist: &str, title: &str) -> f64 {
+    let Some(known) = KNOWN.get() else { return 0.0 };
+    let k = known.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    k.get(&name(artist, title)).and_then(|g| g.as_ref()?.as_ref()).map_or(0.0, |g| f64::from(g.bpm))
+}
+
 /// Asks for a guess of a row not shown yet, after every row shown; costs nothing once it is in.
 pub fn ahead(artist: &str, title: &str) {
     ask(artist, title, true);
