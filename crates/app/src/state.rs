@@ -2335,7 +2335,7 @@ pub struct State {
     flow: Option<crate::flow::Run>,
     flow_last: Option<crate::flow::Kind>,
     /// Flow's set planner: the seed, the owner's taste and what it learnt from his skips.
-    flow_seq: crate::flow::sequence::State,
+    pub(crate) flow_seq: crate::flow::sequence::State,
     /// Flow's pick from the songs offered online, learnt from skips, and the scenes the radios show.
     flow_station: crate::flow::station::Learner,
     flow_scenes: crate::flow::station::Scenes,
@@ -9515,11 +9515,10 @@ impl State {
     fn holds(&mut self) {
         // Each looks for a finger held on what it wants: another finger resting elsewhere does not hide it.
         let long = |g: &Drag| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS;
-        if let Some(g) = self
-            .drags
-            .iter_mut()
-            .find(|g| long(g) && matches!(g.target, Some(Target::Prepare(crate::sugar::prepare::Prep::Mix(_)))))
-            && let Some(Target::Prepare(t)) = g.target
+        if let Some(g) = self.drags.iter_mut().find(|g| {
+            use crate::sugar::prepare::Prep;
+            long(g) && matches!(g.target, Some(Target::Prepare(Prep::Mix(_) | Prep::Item(_))))
+        }) && let Some(Target::Prepare(t)) = g.target
         {
             g.moved = true;
             let at = g.start;

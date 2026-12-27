@@ -137,8 +137,18 @@ fn pair(pool: &[Pick], a: usize, b: usize, curve: Curve) -> Chem {
 pub struct Flag {
     /// The join after this place.
     pub at: usize,
+    pub kind: Clash,
     pub what: String,
     pub fix: String,
+}
+
+/// What is wrong with a join, so the set's chart can mark it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clash {
+    Key,
+    Tempo,
+    Voice,
+    Energy,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -249,20 +259,25 @@ impl Sets {
         self.change(|s| s[set].songs[at].join = Some(join));
     }
 
-    /// Plans every join from the maps, where none is planned yet.
-    pub fn plan_all(&mut self, set: usize, pool: &[Pick]) {
+    /// Plans every join from the maps, where none is planned yet; returns how many were planned.
+    pub fn plan_all(&mut self, set: usize, pool: &[Pick]) -> usize {
         let plans = joins(&self.sets[set], pool);
+        let last = self.sets[set].songs.len().saturating_sub(1);
+        let open = self.sets[set].songs[..last].iter().filter(|x| x.join.is_none()).count();
+        if open == 0 {
+            return 0;
+        }
         self.change(|s| {
-            for (song, j) in s[set].songs.iter_mut().zip(plans) {
+            for (song, j) in s[set].songs[..last].iter_mut().zip(plans) {
                 song.join.get_or_insert(j);
             }
         });
+        open
     }
 
-    /// Puts the set in the order of the best journey, pinned songs staying where they are.
-    pub fn order(&mut self, set: usize, pool: &[Pick]) {
-        let new = ordered(&self.sets[set], pool);
-        self.change(|s| s[set].songs = new);
+    /// Puts the set's songs in a new order worked out elsewhere, as one step to undo.
+    pub fn reorder(&mut self, set: usize, songs: Vec<Song>) {
+        self.change(|s| s[set].songs = songs);
     }
 
     /// Adds the best next songs until the set is as long as wished.
@@ -366,100 +381,24 @@ pub fn joins(set: &Set, pool: &[Pick]) -> Vec<Join> {
         .collect()
 }
 
-fn ordered(set: &Set, pool: &[Pick]) -> Vec<Song> {
-    let n = set.songs.len();
-    let idx: Vec<Option<usize>> = set.songs.iter().map(|s| find(s, pool)).collect();
-    let score = |order: &[usize]| -> f32 {
-        order
-            .windows(2)
-            .enumerate()
-            .map(|(k, w)| match (idx[w[0]], idx[w[1]]) {
-                (Some(a), Some(b)) => {
-                    chem::quick(&pool[a].traits, &pool[b].traits, set.curve(k)) + energy_fit(set, pool, b, k + 1, n)
-                }
-                _ => 0.4,
-            })
-            .sum()
-    };
-    // Greedy: each free place takes the free song that follows best, then swaps that help are kept.
-    let mut order: Vec<usize> = Vec::with_capacity(n);
-    let mut free: Vec<usize> = (0..n).filter(|&i| !set.songs[i].pinned).collect();
-    for place in 0..n {
-        if set.songs[place].pinned {
-            order.push(place);
-            continue;
-        }
-        let pick = if !order.is_empty() {
-            *free
-                .iter()
-                .max_by(|&&x, &&y| {
-                    let mut a = order.clone();
-                    a.push(x);
-                    let mut b = order.clone();
-                    b.push(y);
-                    let (sa, sb) = (score(&a[a.len() - 2..]), score(&b[b.len() - 2..]));
-                    sa.total_cmp(&sb).then(y.cmp(&x))
-                })
-                .unwrap_or(&free[0])
-        } else {
-            *free
-                .iter()
-                .max_by(|&&x, &&y| {
-                    first_fit(set, pool, &idx, x).total_cmp(&first_fit(set, pool, &idx, y)).then(y.cmp(&x))
-                })
-                .unwrap_or(&free[0])
-        };
-        free.retain(|&f| f != pick);
-        order.push(pick);
-    }
-    let movable: Vec<usize> = (0..n).filter(|&i| !set.songs[i].pinned).collect();
-    let mut best = score(&order);
-    let mut better = true;
-    while better {
-        better = false;
-        for (k, &i) in movable.iter().enumerate() {
-            for &j in &movable[k + 1..] {
-                order.swap(i, j);
-                let s = score(&order);
-                if s > best + 1e-4 {
-                    best = s;
-                    better = true;
-                } else {
-                    order.swap(i, j);
-                }
-            }
-        }
-    }
-    order.into_iter().map(|i| set.songs[i].clone()).collect()
-}
-
-/// How near song `p` at `place` is to the energy the set wants there.
-fn energy_fit(set: &Set, pool: &[Pick], p: usize, place: usize, n: usize) -> f32 {
-    let want = set.shape.at(place as f32 / (n.max(2) - 1) as f32);
-    0.3 * (1.0 - (pool[p].traits.energy - want).abs() * 2.0).max(0.0)
-}
-
-fn first_fit(set: &Set, pool: &[Pick], idx: &[Option<usize>], song: usize) -> f32 {
-    idx[song].map_or(0.0, |p| energy_fit(set, pool, p, 0, set.songs.len()))
-}
-
 /// Flags the weak joins: a key clash, a tempo jump, singing over singing, an energy fall where the set rises.
 pub fn check(set: &Set, pool: &[Pick]) -> Vec<Flag> {
     let mut out = Vec::new();
     for i in 0..set.songs.len().saturating_sub(1) {
         let (Some(a), Some(b)) = (find(&set.songs[i], pool), find(&set.songs[i + 1], pool)) else { continue };
         let c = pair(pool, a, b, set.curve(i));
-        let mut flag = |what: String, fix: String| out.push(Flag { at: i, what, fix });
+        let mut flag = |kind: Clash, what: String, fix: String| out.push(Flag { at: i, kind, what, fix });
         if chem::key_move(pool[a].traits.key, pool[b].traits.key).1 < 0.3 {
             let fix = if c.shift != 0 {
                 format!("shift the second {:+} semitones, or put a bridge song between", c.shift)
             } else {
                 "put a bridge song between".into()
             };
-            flag(format!("{} ({} to {})", c.key_move, key_name(&pool[a]), key_name(&pool[b])), fix);
+            flag(Clash::Key, format!("{} ({} to {})", c.key_move, key_name(&pool[a]), key_name(&pool[b])), fix);
         }
         if c.parts.tempo < 0.3 {
             flag(
+                Clash::Tempo,
                 format!("tempo jump, {:.0} to {:.0} bpm", pool[a].traits.bpm, pool[b].traits.bpm),
                 "put a bridge song between, or cut on a phrase".into(),
             );
@@ -473,6 +412,7 @@ pub fn check(set: &Set, pool: &[Pick]) -> Vec<Flag> {
                 let soft = djsugar_engine::songmap::SOFT_VOICE;
                 if voice(x, j.out_bar) >= soft && voice(y, j.in_bar) >= soft {
                     flag(
+                        Clash::Voice,
                         "singing over singing in the planned blend".into(),
                         format!("use the planned {}", c.join.style.name()),
                     );
@@ -481,6 +421,7 @@ pub fn check(set: &Set, pool: &[Pick]) -> Vec<Flag> {
         }
         if set.curve(i) == Curve::Rising && c.energy_step < -0.15 {
             flag(
+                Clash::Energy,
                 format!("energy falls by {:.0} where the set rises", -c.energy_step * 100.0),
                 "move a stronger song here".into(),
             );
@@ -710,7 +651,8 @@ mod tests {
         s.pin(i, 4, true);
         let pinned = s.sets[i].songs[4].clone();
         let before = totals(&s.sets[i], &p).chemistry;
-        s.order(i, &p);
+        let (songs, _) = super::super::arrange::arrange(&s.sets[i], &p, None);
+        s.reorder(i, songs);
         let after = totals(&s.sets[i], &p).chemistry;
         assert_eq!(s.sets[i].songs[4], pinned);
         assert_eq!(s.sets[i].songs.len(), 10);

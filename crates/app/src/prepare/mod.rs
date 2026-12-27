@@ -1,10 +1,12 @@
 //! What Prepare, the automix and related songs know about songs: each song's map (sections, singing, places to
 //! mix, loops), the chemistry between two songs, and sets built from them. No drawing here.
 
+pub mod arrange;
 pub mod chem;
 pub mod map;
 pub mod mix;
 pub mod query;
+pub mod ready;
 pub mod set;
 
 pub use chem::{Chem, Curve, Join, Style, Traits};

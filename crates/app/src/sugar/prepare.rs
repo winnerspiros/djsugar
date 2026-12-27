@@ -12,7 +12,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
-use crate::prepare::set::{self, Flag, Pick, Shape, Song, Totals};
+use crate::prepare::set::{self, Flag, Pick, Song, Totals};
 use crate::prepare::{Chem, Join, Sets, Style as Way, Traits, chem, map};
 use crate::state::{Key, Mods, State, Target, View};
 use crate::theme;
@@ -35,6 +35,7 @@ const SETS: u8 = 1;
 const MIX: u8 = 2;
 
 mod mixes;
+mod sets;
 pub use mixes::Mx;
 /// Wider than this, every pane has a column of its own.
 const WIDE: f32 = 1100.0;
@@ -88,7 +89,26 @@ pub enum Prep {
     Bars(i8),
     Exit(u16),
     Entry(u16),
+    /// A shape for the energy curve, by its place among the presets.
     Shape(u8),
+    /// On an upright phone, the sheet with every set.
+    SetsSheet,
+    /// The grip of a song of the set: a drag here moves it.
+    Handle(usize),
+    /// The set's chart: opens the curve to draw.
+    Curve,
+    /// The curve's drawing area.
+    Draw,
+    PlanAll,
+    /// The wished length, in steps of a quarter hour.
+    Minutes(i8),
+    /// The check before export, and the export past it.
+    Check,
+    ExportNow,
+    /// A weak join's FIX: its suggestions, with what is wrong.
+    Fix(usize),
+    /// A tab of the sheet, by its panel.
+    Front(u8),
     /// The mix section's own.
     Mix(Mx),
 }
@@ -183,6 +203,7 @@ pub struct Prepare {
     /// Where the open map's parts were drawn.
     parts: Vec<Rect>,
     pub(crate) mix: mixes::Mixer,
+    desk: sets::Desk,
 }
 
 /// The panes of the view at a size.
@@ -281,6 +302,7 @@ impl Prepare {
         self.changed.is_some_and(|t| crate::clock::elapsed(t) < SETTLE)
             || self.moving.is_some()
             || self.carry.is_some()
+            || self.desk.drawing.is_some()
             || self.mix.moving()
     }
 
@@ -444,6 +466,8 @@ impl Prepare {
     }
 
     fn open_gap(&mut self, g: usize) {
+        self.desk.fix = None;
+        self.desk.front = Some(sets::Front::Gap);
         self.gap = Some(g);
         self.join = None;
         self.sheet = true;
@@ -455,8 +479,11 @@ impl Prepare {
 impl State {
     /// A finger held on Prepare, or a right click there: a clip's menu.
     pub(crate) fn prepare_hold(&mut self, t: Prep, at: (f32, f32)) {
-        if let Prep::Mix(m) = t {
-            self.prepare.mix_hold(m, at);
+        match t {
+            Prep::Mix(m) => self.prepare.mix_hold(m, at),
+            // On a phone a held song lifts to be moved, so a finger's drag on the list can scroll it.
+            Prep::Item(i) => self.prepare.moving = Some((i, at.1)),
+            _ => {}
         }
     }
 
@@ -515,6 +542,9 @@ impl State {
 impl Prepare {
     fn press(&mut self, s: &mut State, t: Prep) {
         self.refresh(s);
+        if self.sets_press(s, t) {
+            return;
+        }
         match t {
             Prep::Mix(m) => self.mix_press(s, m),
             Prep::Section(n) => {
@@ -564,6 +594,7 @@ impl Prepare {
                 self.sheet = false;
                 self.gap = None;
                 self.join = None;
+                self.desk = sets::Desk { touch: self.desk.touch, upright: self.desk.upright, ..sets::Desk::default() };
             }
             Prep::OpenSet(i) => {
                 self.open = i;
@@ -580,27 +611,10 @@ impl Prepare {
                 self.open = self.sets.duplicate(self.open);
                 self.touched();
             }
-            Prep::Delete if self.set().is_some() => {
-                self.sets.delete(self.open);
-                self.open = self.open.saturating_sub(1);
-                self.touched();
-            }
-            Prep::Export => {
-                if let Some(dir) = folder()
-                    && let Some(name) = self.export_to(&dir)
-                {
-                    s.toast = Some((format!("Saved {}", dir.join(name).display()), crate::clock::now()));
-                }
-            }
-            Prep::Import => {
-                let n = folder().map_or(0, |d| self.import_from(&d));
-                s.toast = Some((format!("{n} sets brought in from the sets folder"), crate::clock::now()));
-            }
             Prep::Item(i) => {
                 self.item = Some(i);
                 self.picked = self.set().and_then(|x| x.songs.get(i)).map(|x| x.path.clone());
-                self.gap = None;
-                self.join = None;
+                self.desk.front = Some(sets::Front::Song);
                 self.rev += 1;
             }
             Prep::Pin(i) => {
@@ -616,7 +630,7 @@ impl Prepare {
             Prep::Gap(g) => self.open_gap(g),
             Prep::Join(i) => {
                 self.join = Some(i);
-                self.gap = None;
+                self.desk.front = Some(sets::Front::Join);
                 self.sheet = true;
             }
             Prep::Offer(n) => {
@@ -636,22 +650,12 @@ impl Prepare {
                     self.touched();
                 }
             }
-            Prep::Order if self.set().is_some() => {
-                self.sets.order(self.open, &self.pool);
-                self.touched();
-            }
             Prep::Fill if self.set().is_some() => {
                 if self.set().is_some_and(|x| x.minutes == 0) {
                     let st = self.sets.sets[self.open].clone();
                     self.sets.edit(self.open, &st.notes, 60, st.shape);
                 }
                 self.sets.fill(self.open, &self.pool);
-                self.touched();
-            }
-            Prep::Bridge => {
-                let at = self.gap.or(self.item).unwrap_or(0).saturating_sub(usize::from(self.gap.is_some()));
-                let n = self.sets.bridge(self.open, at, &self.pool);
-                s.toast = Some((format!("{n} songs bridge the gap"), crate::clock::now()));
                 self.touched();
             }
             Prep::Play => self.play(s),
@@ -663,12 +667,6 @@ impl Prepare {
             }),
             Prep::Exit(bar) => self.replan(|j| j.out_bar = u32::from(bar)),
             Prep::Entry(bar) => self.replan(|j| j.in_bar = u32::from(bar)),
-            Prep::Shape(n) if self.set().is_some() => {
-                let st = self.sets.sets[self.open].clone();
-                let shape = [Shape::WarmUp, Shape::Peak, Shape::CoolDown, Shape::Journey][usize::from(n) % 4].clone();
-                self.sets.edit(self.open, &st.notes, st.minutes, shape);
-                self.touched();
-            }
             _ => {}
         }
     }
@@ -704,50 +702,17 @@ impl Prepare {
         s.view = View::Dj;
     }
 
-    fn export_to(&self, dir: &std::path::Path) -> Option<String> {
-        let st = self.set()?;
-        std::fs::create_dir_all(dir).ok()?;
-        let name = format!("{}.m3u8", st.name.replace(['/', '\\'], " "));
-        let pool = &self.pool;
-        let text = set::to_m3u8(st, |x| set::find(x, pool).map_or(0.0, |k| pool[k].seconds));
-        std::fs::write(dir.join(&name), text).ok()?;
-        Some(name)
-    }
-
-    /// Brings in each m3u8 of a folder whose set is not here yet; returns how many came in.
-    fn import_from(&mut self, dir: &std::path::Path) -> usize {
-        let Ok(files) = std::fs::read_dir(dir) else { return 0 };
-        let mut n = 0;
-        for f in files.flatten() {
-            if f.path().extension().is_none_or(|e| e != "m3u8") {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(f.path()) else { continue };
-            let got = set::from_m3u8(&text);
-            if got.songs.is_empty() || self.sets.sets.iter().any(|x| x.name == got.name) {
-                continue;
-            }
-            let i = self.sets.new_set(&got.name);
-            for song in got.songs {
-                self.sets.add(i, song, None);
-            }
-            self.open = i;
-            n += 1;
-        }
-        if n > 0 {
-            self.touched();
-        }
-        n
-    }
-
     fn drag(&mut self, t: Prep, x: f32, y: f32, delta: (f32, f32)) {
+        if self.sets_drag(t, x, y) {
+            return;
+        }
         match t {
             Prep::Mix(m) => self.mix_drag(m, x, y, delta),
             Prep::Row(i) if self.carry.is_some() || (delta.0.abs() > delta.1.abs() * 2.0 && delta.0.abs() > 2.0) => {
                 self.carry = Some((i, (x, y)));
             }
             Prep::Row(_) | Prep::List => self.scroll[0] = (self.scroll[0] - delta.1).max(0.0),
-            Prep::Item(i) if self.moving.is_some() || delta.1.abs() > 3.0 => self.moving = Some((i, y)),
+            Prep::Item(_) if self.moving.is_some() => self.moving = self.moving.map(|(f, _)| (f, y)),
             Prep::Item(_) | Prep::Journey | Prep::Join(_) | Prep::Gap(_) => {
                 self.scroll[1] = (self.scroll[1] - delta.1).max(0.0);
             }
@@ -763,7 +728,7 @@ impl Prepare {
     }
 
     fn release(&mut self, s: &mut State, _t: Prep, at: (f32, f32)) -> bool {
-        if self.mix_release() {
+        if self.mix_release() || self.sets_release() {
             return true;
         }
         if let Some((from, _)) = self.moving.take() {
@@ -921,7 +886,9 @@ fn miniature(p: &mut Painter, m: &Mini, r: Rect) {
 impl Prepare {
     fn paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
-        let sheet = self.sheet && (self.picked.is_some() || self.gap.is_some() || self.join.is_some());
+        self.desk.touch = r.w < WIDE;
+        self.desk.upright = r.w < NARROW;
+        let sheet = self.sheet && !self.fronts().is_empty();
         let panes = layout(r, self.section, sheet);
         self.head(p, s, panes.head);
         if self.section == MIX {
@@ -1057,53 +1024,12 @@ impl Prepare {
         }
     }
 
-    fn set_list(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        self.areas[0] = r;
-        p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
-        p.rect(r.x + r.w - 1.0, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
-        hit(s, r, Target::Prepare(Prep::Sets));
-        let bh = if r.w < WIDE { 44.0 } else { 34.0 };
-        let mut y = r.y + 10.0;
-        chip(p, s, Rect::new(r.x + 10.0, y, r.w - 20.0, bh), "NEW SET", false, Prep::NewSet);
-        y += bh + 10.0;
-        let rh = bh + 8.0;
-        // Scrolled no further than the last set showing at the foot, above the buttons.
-        let room = r.y + r.h - 2.0 * (bh + 8.0) - y;
-        self.scroll[0] = self.scroll[0].min((self.sets.sets.len() as f32 * rh - room).max(0.0));
-        for i in 0..self.sets.sets.len() {
-            let yy = y + i as f32 * rh - self.scroll[0];
-            if yy + rh < r.y || yy > r.y + r.h - 2.0 * (bh + 8.0) {
-                continue;
-            }
-            let b = Rect::new(r.x + 8.0, yy, r.w - 16.0, rh - 4.0);
-            let on = i == self.open;
-            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { fade(ACCENT, 0x30) } else { theme::RAISED });
-            let st = &self.sets.sets[i];
-            p.text_in(b.x + 10.0, b.y + b.h * 0.5 - 1.0, b.w - 20.0, BODY, &st.name);
-            p.text_in(b.x + 10.0, b.y + b.h * 0.5 + 12.0, b.w - 20.0, SOFT, &format!("{} songs", st.songs.len()));
-            hit(s, b, Target::Prepare(Prep::OpenSet(i)));
-        }
-        let fy = r.y + r.h - 2.0 * (bh + 8.0);
-        p.rect(r.x, fy - 4.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-        let half = (r.w - 26.0) * 0.5;
-        chip(p, s, Rect::new(r.x + 10.0, fy, half, bh), "COPY", false, Prep::Duplicate);
-        chip(p, s, Rect::new(r.x + 16.0 + half, fy, half, bh), "DELETE", false, Prep::Delete);
-        chip(p, s, Rect::new(r.x + 10.0, fy + bh + 6.0, half, bh), "IMPORT", false, Prep::Import);
-        chip(p, s, Rect::new(r.x + 16.0 + half, fy + bh + 6.0, half, bh), "EXPORT", false, Prep::Export);
-    }
-
     fn journey(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let narrow = r.w < NARROW;
-        let bh = if r.w < WIDE || narrow { 44.0 } else { 32.0 };
+        let bh = if self.desk.touch { sets::TOUCH } else { 32.0 };
         let mut y = r.y + 8.0;
-        if narrow {
-            let mut x = r.x + 8.0;
-            for i in 0..self.sets.sets.len().min(3) {
-                let name = self.sets.sets[i].name.clone();
-                x = chips(p, s, x, y, bh, &[(&name, i == self.open, Prep::OpenSet(i))]);
-            }
-            chips(p, s, x, y, bh, &[("NEW", false, Prep::NewSet)]);
-            y += bh + 8.0;
+        if self.desk.upright {
+            y = self.set_bar(p, s, r, y, bh);
         }
         let Some(st) = self.set().cloned() else {
             return empty(
@@ -1113,30 +1039,10 @@ impl Prepare {
                 "Make one with NEW SET, then add songs from SONGS or with the + between songs.",
             );
         };
-        let tools: [(&str, bool, Prep); 6] = [
-            ("UNDO", false, Prep::Undo),
-            ("REDO", false, Prep::Redo),
-            ("ORDER", false, Prep::Order),
-            ("FILL", false, Prep::Fill),
-            ("BRIDGE", false, Prep::Bridge),
-            ("PLAY SET", false, Prep::Play),
-        ];
-        let mut x = r.x + 10.0;
-        let mut tx = r.x + 10.0;
-        for t in tools {
-            let w = (p.text_width(LABEL, t.0) + 22.0).max(bh);
-            if tx + w > r.x + r.w - 8.0 {
-                tx = r.x + 10.0;
-                y += bh + 6.0;
-            }
-            x = chips(p, s, tx, y, bh, &[t]);
-            tx = x;
-        }
-        let _ = x;
-        y += bh + 8.0;
-        let shape_h = if narrow { 104.0 } else { 120.0 };
-        self.shape(p, s, &st, Rect::new(r.x + 8.0, y, r.w - 16.0, shape_h));
-        y += shape_h + 8.0;
+        y = self.tools(p, s, r, y, bh);
+        let chart_h = if narrow { 132.0 } else { 148.0 };
+        self.chart(p, s, &st, Rect::new(r.x + 8.0, y, r.w - 16.0, chart_h));
+        y += chart_h + 8.0;
         let area = Rect::new(r.x, y, r.w, r.y + r.h - y);
         self.areas[1] = area;
         hit(s, area, Target::Prepare(Prep::Journey));
@@ -1193,10 +1099,16 @@ impl Prepare {
         let sq = (c.h - 20.0).min(44.0);
         let pin = Rect::new(c.x + c.w - 2.0 * sq - 14.0, c.y + (c.h - sq) * 0.5, sq, sq);
         let out = Rect::new(c.x + c.w - sq - 8.0, pin.y, sq, sq);
-        theme::centred(p, Rect::new(c.x, c.y, 28.0, c.h), LABEL, &format!("{}", i + 1));
+        // The grip: its number over three lines, a drag on it moves the song.
+        let grip = Rect::new(c.x, c.y, 44.0, c.h);
+        theme::centred(p, Rect::new(c.x, c.y + 4.0, 44.0, c.h * 0.5 - 4.0), LABEL, &format!("{}", i + 1));
+        for k in 0..3 {
+            p.rect(c.x + 14.0, c.y + c.h * 0.5 + 4.0 + k as f32 * 5.0, 16.0, 2.0, 1.0, DIM);
+        }
+        hit(s, grip, Target::Prepare(Prep::Handle(i)));
         let mini_w = (c.w * 0.26).clamp(60.0, 240.0);
-        let tw = pin.x - c.x - 40.0 - mini_w - 12.0;
-        p.text_in(c.x + 30.0, c.y + c.h * 0.5 - 3.0, tw, BODY, &song.title);
+        let tw = pin.x - c.x - 56.0 - mini_w - 12.0;
+        p.text_in(c.x + 48.0, c.y + c.h * 0.5 - 3.0, tw, BODY, &song.title);
         let pick = self.worked.at.get(i).copied().flatten().map(|k| self.pool[k].clone());
         let facts = pick.as_ref().and_then(|k| k.map.as_ref()).map_or_else(
             || format!("{}  not mapped yet", song.artist),
@@ -1210,13 +1122,13 @@ impl Prepare {
                 )
             },
         );
-        p.text_in(c.x + 30.0, c.y + c.h * 0.5 + 12.0, tw, SOFT, &facts);
+        p.text_in(c.x + 48.0, c.y + c.h * 0.5 + 12.0, tw, SOFT, &facts);
         if let Some(m) = self.mini(&song.path) {
             miniature(p, &m, Rect::new(pin.x - mini_w - 12.0, c.y + 12.0, mini_w, c.h - 24.0));
         }
         chip(p, s, pin, if song.pinned { "PINNED" } else { "PIN" }, song.pinned, Prep::Pin(i));
         chip(p, s, out, "X", false, Prep::Remove(i));
-        hit(s, Rect::new(c.x, c.y, pin.x - c.x - 4.0, c.h), Target::Prepare(Prep::Item(i)));
+        hit(s, Rect::new(grip.x + grip.w, c.y, pin.x - grip.x - grip.w - 4.0, c.h), Target::Prepare(Prep::Item(i)));
     }
 
     fn join_row(&mut self, p: &mut Painter, s: &mut State, i: usize, r: Rect) {
@@ -1224,11 +1136,13 @@ impl Prepare {
         let c = self.worked.joins.get(i).cloned().flatten();
         let mid = r.y + r.h * 0.5;
         p.rect(r.x + 40.0, r.y, 2.0, r.h, 1.0, c.as_ref().map_or(theme::BORDER, |c| fade(chem::colour(c.score), 0x90)));
-        let plus = Rect::new(r.x + 4.0, mid - 16.0, 32.0, 32.0);
+        let sz = (r.h - 6.0).clamp(32.0, 44.0);
+        let plus = Rect::new(r.x + 41.0 - sz * 0.5, mid - sz * 0.5, sz, sz);
         chip(p, s, plus, "+", self.gap == Some(i + 1), Prep::Gap(i + 1));
-        let fig = Rect::new(r.x + 52.0, mid - 11.0, 36.0, 22.0);
+        let fig = Rect::new(r.x + 68.0, mid - 11.0, 36.0, 22.0);
         figure(p, fig, c.as_ref().map(|c| c.score));
-        let room = r.w - 100.0 - if flag.is_some() { 70.0 } else { 0.0 };
+        let fix = Rect::new(r.x + r.w - 76.0, mid - sz * 0.5, 72.0, sz);
+        let room = fix.x - fig.x - fig.w - 14.0;
         let (line, plan) = c.as_ref().map_or_else(
             || ("waiting for both songs' maps".to_string(), String::new()),
             |c| {
@@ -1245,62 +1159,17 @@ impl Prepare {
                 )
             },
         );
-        p.text_in(fig.x + fig.w + 10.0, mid - 2.0, room, SOFT, &line);
+        // A weak join says what is wrong in its place, in amber, and FIX opens songs that would mend it.
+        let (line, ink) = flag.as_ref().map_or((line, DIM), |f| (f.what.clone(), AMBER));
+        p.text_in(fig.x + fig.w + 10.0, mid - 2.0, room, Style { colour: ink, ..SOFT }, &line);
         p.text_in(fig.x + fig.w + 10.0, mid + 12.0, room, Style { colour: TEXT, ..SOFT }, &plan);
-        if let Some(f) = flag {
+        if flag.is_some() {
             p.rect(r.x + 40.0, r.y + 4.0, 2.0, r.h - 8.0, 1.0, AMBER);
-            let b = Rect::new(r.x + r.w - 64.0, mid - 15.0, 60.0, 30.0);
-            p.outlined(b.x, b.y, b.w, b.h, 15.0, fade(AMBER, 0x30), 1.0, AMBER);
-            theme::centred(p, b, Style { colour: AMBER, ..LABEL }, "FIX");
-            hit(s, b, Target::Prepare(Prep::Gap(i + 1)));
-            let _ = f.fix;
+            p.outlined(fix.x, fix.y, fix.w, fix.h, fix.h * 0.5, fade(AMBER, 0x30), 1.0, AMBER);
+            theme::centred(p, fix, Style { colour: AMBER, ..LABEL }, "FIX");
+            hit(s, fix, Target::Prepare(Prep::Fix(i)));
         }
-        hit(s, Rect::new(fig.x, r.y, r.w - (fig.x - r.x) - 70.0, r.h), Target::Prepare(Prep::Join(i)));
-    }
-
-    /// The set's shape: the energy of its songs over the wished curve, the singing under it, the length and the
-    /// key path in words, and the curve's choices.
-    fn shape(&mut self, p: &mut Painter, s: &mut State, st: &set::Set, r: Rect) {
-        p.rect(r.x, r.y, r.w, r.h, 10.0, theme::PANEL);
-        let t = &self.worked.totals;
-        let mins = t.seconds / 60.0;
-        let wished = if st.minutes > 0 { format!(" of {} min wished", st.minutes) } else { String::new() };
-        p.text_in(r.x + 12.0, r.y + 18.0, r.w * 0.5, HEAD, &st.name);
-        let len = format!("{} songs, {:.0} min{wished}", st.songs.len(), mins);
-        let lw = p.text_width(SOFT, &len);
-        p.text(r.x + r.w - lw - 12.0, r.y + 18.0, SOFT, &len);
-        let g = Rect::new(r.x + 12.0, r.y + 28.0, r.w - 24.0, r.h - 64.0);
-        p.rect(g.x, g.y, g.w, g.h, 4.0, theme::WELL);
-        let n = st.songs.len().max(2) as f32 - 1.0;
-        let wished_at = |x: f32| g.y + g.h * (1.0 - st.shape.at(x));
-        let steps = 24;
-        for k in 0..steps {
-            let (a, b) = (k as f32 / steps as f32, (k + 1) as f32 / steps as f32);
-            p.line((g.x + a * g.w, wished_at(a)), (g.x + b * g.w, wished_at(b)), 2.0, fade(DIM, 0x80));
-        }
-        let pts: Vec<(f32, f32)> =
-            t.energy.iter().enumerate().map(|(i, e)| (g.x + i as f32 / n * g.w, g.y + g.h * (1.0 - e))).collect();
-        for w in pts.windows(2) {
-            p.line(w[0], w[1], 2.5, ACCENT);
-        }
-        for (i, &(x, y)) in pts.iter().enumerate() {
-            p.rect(x - 3.0, y - 3.0, 6.0, 6.0, 3.0, ACCENT);
-            let v = f32::from(self.worked.sung.get(i).copied().unwrap_or(0)) / 100.0;
-            p.rect(x - 2.0, g.y + g.h - v * g.h * 0.35, 4.0, v * g.h * 0.35, 1.0, fade(rgb(0xffffff), 0x70));
-        }
-        let names = ["WARM UP", "PEAK", "COOL DOWN", "JOURNEY"];
-        let on = |n: usize| match st.shape {
-            Shape::WarmUp => n == 0,
-            Shape::Peak => n == 1,
-            Shape::CoolDown => n == 2,
-            Shape::Journey => n == 3,
-            Shape::Drawn(_) => false,
-        };
-        let y = r.y + r.h - 30.0;
-        let items: Vec<(&str, bool, Prep)> =
-            names.iter().enumerate().map(|(n, l)| (*l, on(n), Prep::Shape(n as u8))).collect();
-        let end = chips(p, s, r.x + 12.0, y, 24.0, &items);
-        p.text_in(end + 6.0, y + 16.0, r.x + r.w - end - 18.0, SOFT, &fitted_keys(p, &t.keys, r.x + r.w - end - 18.0));
+        hit(s, Rect::new(fig.x, r.y, fix.x - fig.x - 4.0, r.h), Target::Prepare(Prep::Join(i)));
     }
 
     fn inspector(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -1309,12 +1178,8 @@ impl Prepare {
         self.areas[2] = r;
         hit(s, r, Target::Prepare(Prep::Sheet));
         let inner = Rect::new(r.x + 14.0, r.y + 12.0, r.w - 28.0, r.h - 24.0);
-        if self.gap.is_some() {
-            self.suggestions(p, s, inner);
-        } else if self.join.is_some() {
-            self.join_editor(p, s, inner);
-        } else if self.picked.is_some() {
-            self.song_map(p, s, inner);
+        if !self.fronts().is_empty() {
+            self.panel(p, s, inner);
         } else if self.pool.is_empty() {
             empty(
                 p,
@@ -1338,13 +1203,7 @@ impl Prepare {
             p.rect(sh.x + sh.w * 0.5 - 20.0, sh.y + 8.0, 40.0, 4.0, 2.0, theme::BORDER);
         }
         let inner = Rect::new(sh.x + 16.0, sh.y + 20.0, sh.w - 32.0, sh.h - 28.0);
-        if self.gap.is_some() {
-            self.suggestions(p, s, inner);
-        } else if self.join.is_some() {
-            self.join_editor(p, s, inner);
-        } else {
-            self.song_map(p, s, inner);
-        }
+        self.panel(p, s, inner);
         chip(p, s, close, "CLOSE", false, Prep::CloseSheet);
     }
 
@@ -1663,7 +1522,7 @@ mod tests {
         (800.0, 600.0),
     ];
 
-    fn state(n: usize, w: f32, h: f32) -> (State, Painter) {
+    pub(super) fn state(n: usize, w: f32, h: f32) -> (State, Painter) {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.entries.clear();
         for i in 0..n {
@@ -1677,12 +1536,12 @@ mod tests {
         (s, p)
     }
 
-    fn frame(s: &mut State, p: &mut Painter, w: f32, h: f32) {
+    pub(super) fn frame(s: &mut State, p: &mut Painter, w: f32, h: f32) {
         p.begin(1.0);
         crate::sugar::paint(p, s, w, h);
     }
 
-    fn spot(s: &State, t: Prep) -> (f32, f32) {
+    pub(super) fn spot(s: &State, t: Prep) -> (f32, f32) {
         let r = s
             .hits
             .iter()
@@ -1693,7 +1552,7 @@ mod tests {
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
     }
 
-    fn tap(s: &mut State, p: &mut Painter, t: Prep, (w, h): (f32, f32)) {
+    pub(super) fn tap(s: &mut State, p: &mut Painter, t: Prep, (w, h): (f32, f32)) {
         let (x, y) = spot(s, t);
         s.pointer_down(9, x, y);
         s.pointer_up(9, y);
@@ -2028,7 +1887,7 @@ mod tests {
         }
     }
 
-    fn shoot(s: &mut State, p: &mut Painter, (w, h, scale): (f32, f32, f32), name: &str) {
+    pub(super) fn shoot(s: &mut State, p: &mut Painter, (w, h, scale): (f32, f32, f32), name: &str) {
         let mut r = sugar_ui::Renderer::offscreen(w as u32, h as u32).expect("a software GPU");
         s.tick();
         p.begin(scale);
@@ -2146,7 +2005,7 @@ mod tests {
         tap(&mut s, &mut p, Prep::Fill, size);
         assert!(songs(&s).len() > 4, "filled toward the wished hour");
         let n = songs(&s).len();
-        tap(&mut s, &mut p, Prep::Item(0), size);
+        tap(&mut s, &mut p, Prep::Gap(1), size);
         tap(&mut s, &mut p, Prep::Bridge, size);
         assert!(songs(&s).len() >= n);
         let order = songs(&s);
@@ -2172,7 +2031,7 @@ mod tests {
         }
         frame(&mut s, &mut p, size.0, size.1);
         let start = songs(&s);
-        let (x, y) = spot(&s, Prep::Item(0));
+        let (x, y) = spot(&s, Prep::Handle(0));
         let below = s.prepare.places[2];
         s.pointer_down(3, x, y);
         for k in 1..=10 {

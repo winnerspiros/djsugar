@@ -327,6 +327,11 @@ fn dot(w: &[f32; F], f: &[f32; F]) -> f32 {
     w.iter().zip(f).map(|(a, b)| a * b).sum()
 }
 
+/// How well `b` follows `a` by the weights learnt from the owner's plays and skips, 0 to 1.
+pub fn follows(st: &State, a: &Song, b: &Song) -> f32 {
+    1.0 / (1.0 + (-dot(&st.weights, &pair(st, a, b, 0, None, 0))).exp())
+}
+
 /// Starts the set over from `song`: the song playing when Flow is switched on, or one the owner picked.
 pub fn reseed(st: &mut State, song: &str) {
     st.set.clear();
