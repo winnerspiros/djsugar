@@ -818,8 +818,9 @@ fn grid(p: &mut Painter, s: &mut State, r: Rect, items: &[(String, bool, u32, Lx
     }
 }
 
-/// The song ahead as lanes, one a group, in the colours the auto script will send, with the parts above them.
-fn lanes(p: &mut Painter, s: &mut State, r: Rect) {
+/// The song as a timeline: its sections and waveform on top, then a lane a group with the looks the script
+/// will send as clips from the playhead on; an empty well that says what comes when no song plays.
+fn lanes(p: &mut Painter, s: &State, r: Rect) {
     panel(p, r, "");
     let l = &s.lights;
     let inner = Rect::new(r.x + 96.0, r.y + 6.0, r.w - 104.0, r.h - 12.0);
@@ -827,31 +828,166 @@ fn lanes(p: &mut Painter, s: &mut State, r: Rect) {
     let m = l.music;
     let words = if m.playing { part_name(m.part).to_uppercase() } else { "NO TRACK".into() };
     p.text_in(r.x + 12.0, r.y + 38.0, 80.0, Style { colour: ACCENT, ..LABEL }, &words);
-    let n = l.groups.len().max(1);
-    let lane = ((inner.h - 4.0) / n as f32).max(8.0);
-    p.rect(inner.x, inner.y, inner.w, inner.h, 6.0, rgb(0x0c0d11));
-    let steps = (inner.w / 12.0).clamp(16.0, 64.0) as usize;
-    let span = 32.0;
-    let ahead = l.lanes(span, steps);
-    let w = inner.w / steps as f32;
-    for (k, looks) in ahead.iter().enumerate() {
+    p.outlined(inner.x, inner.y, inner.w, inner.h, 6.0, rgb(0x0c0d11), 1.0, EDGE);
+    let lead = s.light_lead().0.filter(|_| m.playing);
+    let Some(d) = lead else {
+        // Ghost lanes behind a note and the words, so the well reads as waiting, not broken.
+        let n = l.groups.len().max(1);
+        let lane = (inner.h - 8.0) / n as f32;
         for g in 0..n {
-            let ids: Vec<usize> = (0..looks.len()).filter(|&i| l.group_of(i) == Some(g)).collect();
-            let Some(&i) = ids.first() else { continue };
-            let c = shade(looks[i]);
-            p.rect(inner.x + k as f32 * w, inner.y + 2.0 + g as f32 * lane, w + 0.5, lane - 3.0, 0.0, c);
+            let y = inner.y + 4.0 + g as f32 * lane;
+            p.outlined(inner.x + 6.0, y + 1.0, inner.w - 12.0, lane - 3.0, 4.0, 0, 1.0, fade(EDGE, 0x70));
+        }
+        let k = (inner.h * 0.18).clamp(8.0, 16.0);
+        let line = "Load a song: lanes appear here";
+        let more = "Each group gets a lane, coloured by the song's sections";
+        let tw = p.text_width(BODY, line).max(if inner.h > 70.0 { p.text_width(SOFT, more) } else { 0.0 });
+        let x = inner.x + (inner.w - tw - k * 3.0) * 0.5;
+        let mid = inner.y + inner.h * 0.5;
+        p.rect(x - 10.0, mid - k * 1.6, tw + k * 3.0 + 20.0, k * 3.2, k, rgb(0x0c0d11));
+        p.note(x + k, mid, k, ACCENT);
+        let tx = x + k * 3.0;
+        if inner.h > 70.0 {
+            p.text(tx, mid - 2.0, BODY, line);
+            p.text(tx, mid + 16.0, SOFT, more);
+        } else {
+            p.text(tx, mid + 5.0, BODY, line);
+        }
+        return;
+    };
+    let deck = &s.decks[d];
+    let bps = deck.beat().map_or(2.0, |(g, _)| g.bpm / 60.0).max(1.0);
+    let rate = f64::from(deck.loaded.as_ref().map_or(44_100, |t| t.rate.max(1)));
+    let now = s.telemetry.decks[d].position / rate;
+    // Thirty-two bars in view, a quarter of them already played.
+    let span = 128.0 / bps;
+    let from = now - span * 0.25;
+    let x_of = |t: f64| inner.x + ((t - from) / span) as f32 * inner.w;
+    let head = (inner.h * 0.3).clamp(18.0, 40.0);
+    let top = Rect::new(inner.x + 2.0, inner.y + 2.0, inner.w - 4.0, head);
+    if let Some(t) = &deck.loaded {
+        let len = t.frames as f64 / rate;
+        for (n, ph) in t.phrases.iter().enumerate() {
+            let end = t.phrases.get(n + 1).map_or(len, |q| q.start);
+            let (a, b) = (x_of(ph.start).max(top.x), x_of(end).min(top.x + top.w));
+            if b - a < 1.0 {
+                continue;
+            }
+            let c = section_colour(ph.kind);
+            let past = end <= now;
+            p.gradient(
+                a,
+                top.y,
+                b - a - 1.0,
+                top.h,
+                4.0,
+                fade(c, if past { 0x40 } else { 0xa0 }),
+                fade(c, 0x30),
+                0.0,
+                0,
+            );
+            if b - a > 50.0 {
+                let name = section_name(ph.kind);
+                p.text_in(a + 6.0, top.y + 15.0, b - a - 10.0, Style { colour: TEXT, ..LABEL }, name);
+            }
+        }
+        // The waveform over the sections, from the track's overview.
+        let bins = t.overview.len();
+        if bins > 0 && len > 0.0 {
+            let mut x = top.x;
+            while x < top.x + top.w {
+                let at = from + f64::from((x - inner.x) / inner.w) * span;
+                if (0.0..len).contains(&at) {
+                    let v = f32::from(t.overview[((at / len) * bins as f64) as usize % bins]) / 255.0;
+                    let hh = v * (top.h - 4.0) * 0.5;
+                    let mid = top.y + top.h * 0.5 + 4.0;
+                    p.rect(x, mid - hh, 1.5, hh * 2.0, 0.0, fade(rgb(0xffffff), if at < now { 0x30 } else { 0x60 }));
+                }
+                x += 3.0;
+            }
         }
     }
-    // Bars every four beats, the playhead at the start.
-    for b in 0..=(span as usize / 4) {
-        let x = inner.x + inner.w * (b as f32 * 4.0 / span);
-        p.rect(x, inner.y, 1.0, inner.h, 0.0, fade(rgb(0xffffff), 0x22));
+    let n = l.groups.len().max(1);
+    let body = Rect::new(inner.x + 2.0, top.y + top.h + 3.0, inner.w - 4.0, inner.h - head - 7.0);
+    let lane = body.h / n as f32;
+    let play = x_of(now);
+    let steps = ((body.x + body.w - play) / 10.0).clamp(8.0, 96.0) as usize;
+    let ahead = l.lanes(128.0 * 0.75, steps);
+    let w = (body.x + body.w - play) / steps as f32;
+    for g in 0..n {
+        let y = body.y + g as f32 * lane;
+        p.rect(body.x, y + 1.0, body.w, lane - 2.0, 3.0, fade(rgb(0xffffff), 0x06));
+        let Some(i) = (0..l.patch.fixtures.len()).find(|&i| l.group_of(i) == Some(g)) else { continue };
+        // Runs of the same colour join into one clip.
+        let mut k = 0;
+        while k < ahead.len() {
+            let c = shade(ahead[k][i]);
+            let mut e = k + 1;
+            while e < ahead.len() && near(shade(ahead[e][i]), c) {
+                e += 1;
+            }
+            let (x0, x1) = (play + k as f32 * w, play + e as f32 * w);
+            if c & 0x00ff_ffff != 0 {
+                p.gradient(
+                    x0 + 1.0,
+                    y + 2.0,
+                    x1 - x0 - 2.0,
+                    lane - 4.0,
+                    3.0,
+                    c,
+                    fade(c, 0x90),
+                    1.0,
+                    fade(rgb(0xffffff), 0x30),
+                );
+            }
+            k = e;
+        }
+        if lane >= 16.0 {
+            let name = l.groups.get(g).map_or("ALL", |s| s.as_str());
+            p.text_in(body.x + 6.0, y + lane * 0.5 + 5.0, play - body.x - 10.0, Style { colour: TEXT, ..SOFT }, name);
+        }
     }
-    p.glow(inner.x - 3.0, inner.y, 6.0, inner.h, 3.0, 4.0, fade(ACCENT, 0xa0));
-    p.rect(inner.x - 1.0, inner.y, 2.0, inner.h, 1.0, ACCENT);
-    for (g, name) in l.groups.iter().enumerate().filter(|_| lane >= 16.0) {
-        let y = inner.y + 2.0 + g as f32 * lane + lane * 0.5 + 5.0;
-        p.text_in(inner.x + 8.0, y, 120.0, Style { colour: TEXT, ..SOFT }, name);
+    // Bars every four beats, brighter every four bars, then the playhead.
+    let first = (from * bps / 4.0).ceil() as i64;
+    for bar in first.. {
+        let x = x_of(bar as f64 * 4.0 / bps);
+        if x > inner.x + inner.w {
+            break;
+        }
+        let a = if bar % 4 == 0 { 0x30 } else { 0x12 };
+        p.rect(x, body.y, 1.0, body.h, 0.0, fade(rgb(0xffffff), a));
+    }
+    p.glow(play - 3.0, inner.y, 6.0, inner.h, 3.0, 4.0, fade(ACCENT, 0xa0));
+    p.rect(play - 1.0, inner.y, 2.0, inner.h, 1.0, ACCENT);
+}
+
+/// Whether two clip colours are close enough to read as one.
+fn near(a: u32, b: u32) -> bool {
+    (0..3).all(|k| ((a >> (k * 8)) & 0xff).abs_diff((b >> (k * 8)) & 0xff) < 24)
+}
+
+fn section_colour(k: djsugar_engine::phrases::PhraseKind) -> u32 {
+    use djsugar_engine::phrases::PhraseKind as K;
+    match k {
+        K::Intro | K::Outro => rgb(0x5a6478),
+        K::Verse => rgb(0x1fa3a8),
+        K::Chorus => rgb(0x3d8bff),
+        K::Build => rgb(0xffb020),
+        K::Drop => rgb(0xff3d7f),
+        K::Breakdown => rgb(0x8a5cff),
+    }
+}
+
+fn section_name(k: djsugar_engine::phrases::PhraseKind) -> &'static str {
+    use djsugar_engine::phrases::PhraseKind as K;
+    match k {
+        K::Intro => "INTRO",
+        K::Verse => "VERSE",
+        K::Chorus => "CHORUS",
+        K::Build => "BUILD",
+        K::Drop => "DROP",
+        K::Breakdown => "BREAK",
+        K::Outro => "OUTRO",
     }
 }
 
@@ -1534,6 +1670,41 @@ mod tests {
             assert!(r.w >= TOUCH - 0.5 && r.h >= TOUCH - 0.5, "{w}x{h} {what}: {:?} {r:?}", hit.target);
             assert!(r.x >= -0.5 && r.x + r.w <= w + 0.5, "{w}x{h} {what}: {:?} off the side", hit.target);
         }
+    }
+
+    #[test]
+    fn a_playing_song_lays_its_sections_over_the_lanes_and_none_leaves_the_empty_well() {
+        use djsugar_engine::phrases::{Phrase, PhraseKind};
+        let (mut s, mut p) = shown(1280.0, 800.0, 0);
+        let r = Rect::new(0.0, 0.0, 1000.0, 160.0);
+        let count = |s: &State, p: &mut Painter| {
+            p.begin(1.0);
+            lanes(p, s, r);
+            p.quads().len()
+        };
+        let empty = count(&s, &mut p);
+        let mut t = crate::state::Loaded::drawn(
+            crate::library::file("/nowhere/x.m4a".into(), "x", "", ""),
+            60,
+            Default::default(),
+        );
+        t.phrases = [(0.0, PhraseKind::Intro), (8.0, PhraseKind::Build), (16.0, PhraseKind::Drop)]
+            .map(|(start, kind)| Phrase { start, kind, energy: 5 })
+            .to_vec();
+        s.decks[0].loaded = Some(t);
+        s.decks[0].volume = 1.0;
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 48_000.0 * 10.0;
+        s.lights.music.playing = true;
+        let bare = {
+            let keep = s.decks[0].loaded.as_mut().map(|t| std::mem::take(&mut t.phrases));
+            let n = count(&s, &mut p);
+            s.decks[0].loaded.as_mut().unwrap().phrases = keep.unwrap();
+            n
+        };
+        let full = count(&s, &mut p);
+        assert!(full >= bare + 3, "three sections drawn: {bare} -> {full}");
+        assert_ne!(empty, bare, "the empty well is not the lanes");
     }
 
     #[test]
