@@ -111,6 +111,11 @@ pub(crate) fn span(deck: usize) -> Option<(f64, f64)> {
     (bits != 0 && !on_load()).then(|| (f(bits >> 32), f(bits)))
 }
 
+/// Whether heat holds `deck`'s stems: never a planned mix's span, as held at heat 2-3 the mix went in without.
+fn heat_holds(deck: Option<usize>, held: bool) -> bool {
+    held && !deck.is_some_and(|d| span(d).is_some())
+}
+
 /// Whether the song on `deck` is to get stems: asked, or stems on load.
 pub(crate) fn asked(deck: usize) -> bool {
     on_load() || ASKED.load(std::sync::atomic::Ordering::Relaxed) & (1 << deck.min(31)) != 0
@@ -1008,7 +1013,7 @@ fn separate_with(
             }
             turn.replace(take());
         }
-        if crate::background::stems_held_for_heat() {
+        if heat_holds(deck, crate::background::stems_held_for_heat()) {
             let began = std::time::Instant::now();
             crate::note(&format!("stems paused at heat level {}: no mix within a minute", crate::background::heat()));
             drop(turn.take());
@@ -1134,6 +1139,19 @@ mod tests {
 
     /// What the work around the stem model costs per second of sound at 48 kHz, with the model stubbed out:
     /// `cargo test -p djsugar-engine --release --lib -- --ignored --nocapture around_the_model`.
+    /// The log's 'stems asked for 10 s of A from 72 s' then 'stems paused at heat level 2': the span goes on.
+    #[test]
+    fn a_planned_span_is_never_held_for_heat() {
+        let d = SPANS.len() - 1;
+        assert!(heat_holds(Some(d), true) && !heat_holds(Some(d), false));
+        ask_span(d, 72.0, 82.0);
+        if !on_load() {
+            assert!(!heat_holds(Some(d), true), "the mix's span is made hot");
+        }
+        unask(d);
+        assert!(heat_holds(Some(d), true) && heat_holds(None, true));
+    }
+
     #[test]
     #[ignore = "a bench"]
     fn around_the_model_costs() {
