@@ -30,7 +30,12 @@ pub struct Played {
     pub now: f64,
     /// Index into [`SETTINGS`]; 0 radio.
     pub setting: u8,
+    /// The end of A's second chorus or drop by its form, in s; 0 without one. A DJ leaves there.
+    pub hook: f64,
 }
+
+/// The least share a song's form may let it go at: a second chorus ending earlier is an intro's worth in.
+pub const HOOK_LEAST: f64 = 0.45;
 
 impl Played {
     /// The least share of a song played before it goes, for the setting.
@@ -60,10 +65,13 @@ pub fn in_ok(b: &Aura, in_at: f64) -> bool {
     b.length <= 0.0 || in_at <= b.length * IN_MOST + 1e-6
 }
 
-/// The earliest A may start going out: [`LEAD`] past where it is, and after it played [`PLAYED_LEAST`] of
-/// what was left of it when it came in; never so late a `bars`-bar window no longer fits.
+/// The earliest A may start going out: [`LEAD`] past where it is, after its second chorus or else after it
+/// played [`PLAYED_LEAST`] of what was left of it when it came in; never so late a `bars`-bar window no longer fits.
 pub fn earliest_out(a: &Aura, played: Played, bars: f64) -> f64 {
     let least = played.entered + played.least() * (a.length - played.entered).max(0.0);
+    // After the second chorus or drop, as a club DJ leaves a song (50-70% for rap): before the share floor.
+    let hook = played.hook.max(played.entered + HOOK_LEAST * (a.length - played.entered).max(0.0));
+    let least = if played.hook > 0.0 { least.min(hook) } else { least };
     let room = (a.heard_end() - bars.max(1.0) * a.bar).max(0.0);
     (played.now + LEAD).max(least).min(room.max(played.now))
 }
@@ -216,13 +224,13 @@ pub(crate) mod tests {
     fn a_song_plays_most_of_itself_before_it_goes() {
         let a = bare(269.0);
         // Came in at 71 s, planned at 73 s: not out before 71 + 0.65 x 198 = 200 s.
-        let e = earliest_out(&a, Played { entered: 71.0, now: 73.0, setting: 2 }, 4.0);
+        let e = earliest_out(&a, Played { entered: 71.0, now: 73.0, setting: 2, hook: 0.0 }, 4.0);
         assert!(e >= 199.0, "{e}");
         // From its start, planned at once: past 65% of it.
         assert!(earliest_out(&a, Played::default(), 4.0) >= 174.0);
         // Radio plays more of it than a club does.
-        let radio = earliest_out(&a, Played { entered: 0.0, now: 0.0, setting: 0 }, 4.0);
-        let club = earliest_out(&a, Played { entered: 0.0, now: 0.0, setting: 2 }, 4.0);
+        let radio = earliest_out(&a, Played { entered: 0.0, now: 0.0, setting: 0, hook: 0.0 }, 4.0);
+        let club = earliest_out(&a, Played { entered: 0.0, now: 0.0, setting: 2, hook: 0.0 }, 4.0);
         assert!(radio > club && radio >= 0.84 * 269.0 - 1e-6);
     }
 
@@ -230,11 +238,15 @@ pub(crate) mod tests {
     fn a_plan_made_past_its_out_point_starts_ahead_of_where_a_is() {
         // Planned at 207 s with A 3:01 already gone by: the mix starts LEAD on, not at once.
         let a = bare(269.0);
-        let e = earliest_out(&a, Played { entered: 174.0, now: 207.0, setting: 2 }, 4.0);
+        let e = earliest_out(&a, Played { entered: 174.0, now: 207.0, setting: 2, hook: 0.0 }, 4.0);
         assert!(e >= 213.0 - 1e-9, "{e}");
         // Near the end only what fits is left, never behind where A is.
-        let e = earliest_out(&a, Played { entered: 0.0, now: 265.0, setting: 0 }, 4.0);
+        let e = earliest_out(&a, Played { entered: 0.0, now: 265.0, setting: 0, hook: 0.0 }, 4.0);
         assert!(e >= 265.0);
+        // A second chorus ending at 55% lets a song go there, before the radio share; at 30%, at 45%.
+        let hook = |hook: f64| earliest_out(&a, Played { entered: 0.0, now: 0.0, setting: 0, hook }, 4.0) / a.length;
+        assert!((hook(0.55 * a.length) - 0.55).abs() < 1e-6, "{}", hook(0.55 * a.length));
+        assert!((hook(0.3 * a.length) - HOOK_LEAST).abs() < 1e-6);
     }
 
     #[test]

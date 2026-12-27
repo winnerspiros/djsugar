@@ -4963,7 +4963,9 @@ impl State {
         let (n, at) = self.flow_entered[d];
         let entered = if n == self.decks[d].load_number { at } else { 0.0 };
         let setting = self.settings.get(crate::settings::Opt::FlowSetting);
-        crate::flow::timing::Played { entered, now: self.telemetry.decks[d].position / rate, setting }
+        let hook = self.decks[d].loaded.as_ref().and_then(|l| l.structure.as_ref()?.second_hook_end());
+        let hook = hook.filter(|&t| t > entered).unwrap_or(0.0);
+        crate::flow::timing::Played { entered, now: self.telemetry.decks[d].position / rate, setting, hook }
     }
 
     /// Plans a short mix out of the playing deck from where it is; false when Flow is off or a deck is empty.
@@ -7525,7 +7527,18 @@ impl State {
         // Not into a song still loading, unless this one is about to run out.
         let ending = self.decks[live].length() - self.telemetry.decks[live].position
             < f64::from(self.decks[live].loaded.as_ref().map_or(0, |l| l.rate)) * 3.0;
-        if self.flow_on() && !ending && (self.flow_coming(other).is_some() || self.flow_quick_pending(live)) {
+        // A plan for the song the deck holds starts at its point, though another was asked since: waiting on it
+        // to A's last 3 s began a mix 20 bars late.
+        let due = self.flow_plan.is_some_and(|(x, y, p)| {
+            (x, y) == (self.decks[live].load_number, self.decks[other].load_number)
+                && self.decks[live].seconds(self.telemetry.decks[live].position) >= p.out_at
+        });
+        let coming = self.flow_coming(other);
+        if let Some(why) = coming.filter(|_| due && !self.decks[other].loading) {
+            crate::log::note(&format!("flow: A is at the plan's point and {why}: mixed into the song the deck holds"));
+        }
+        let coming = coming.filter(|_| !due || self.decks[other].loading);
+        if self.flow_on() && !ending && (coming.is_some() || self.flow_quick_pending(live)) {
             return;
         }
         let (Some(l), Some(o), Some((from, mix))) =

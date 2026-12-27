@@ -614,6 +614,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let Some(&(_, mut best, x)) = scored.first() else {
         let p = fallback(a, b, ctx, &mut seed);
         crate::log::note(&format!("flow: craft fallback {}: no candidate held", compose::describe(&p)));
+        exit_note(a, &p, ctx.known.played);
         return p;
     };
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
@@ -654,7 +655,21 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let clear = if super::craft::clear(a, b, &best, ctx.known.lyrics) { "on a line end or gap" } else { "mid-line" };
     let why = recipe.map_or_else(|| "plain: no recipe has a plan here".to_string(), |r| r.2);
     crate::log::note(&format!("flow: craft {why}; swap {clear}, {moves} moves, {peak} at once"));
+    exit_note(a, &best, ctx.known.played);
     best
+}
+
+/// Logs where A is left and why: after its second chorus by its form, else the setting's share of it.
+fn exit_note(a: &Aura, p: &Plan, played: super::timing::Played) {
+    let mmss = |t: f64| format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0) as u32);
+    let why = if played.hook > 0.0 && p.out_at + 1e-3 >= played.hook {
+        format!("after its second chorus at {}, on a phrase line", mmss(played.hook))
+    } else if played.hook > 0.0 {
+        "its second chorus too early, the least share played".to_string()
+    } else {
+        format!("no chorus map: {:.0}% of it played at least", played.least() * 100.0)
+    };
+    crate::log::note(&format!("flow exit: A at {} of {} ({why})", mmss(p.out_at), mmss(a.length)));
 }
 
 /// Plans looked through for one within the pace (see [`super::craft::paced`]).
@@ -2262,7 +2277,7 @@ mod tests {
         use super::super::timing::{IN_MOST, LEAD, Played, tests::bare};
         let (a, b) = (bare(269.0), bare(238.0));
         for (entered, now) in [(0.0, 18.0), (174.0, 207.0), (71.0, 82.0), (44.0, 60.0)] {
-            let known = Known { played: Played { entered, now, setting: 2 }, ..Known::default() };
+            let known = Known { played: Played { entered, now, setting: 2, hook: 0.0 }, ..Known::default() };
             let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
             let p = choose_with(&mut Brain::default(), &a, &b, &ctx, 7);
             let least = entered + 0.65 * (a.length - entered);
