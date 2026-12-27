@@ -16,6 +16,13 @@ use crate::sugar::fade;
 pub const MOST: usize = 96;
 /// What love throws at once.
 const LOVE_N: usize = 32;
+/// A held thumb's level: 1 for a tap, 2 from `LEVELS[0]` seconds, 3 from `LEVELS[1]`; the thumb grows to the last.
+pub const LEVELS: [f32; 2] = [0.8, 1.6];
+/// Per level: the emoji's size and count, and their weight, against a tap's.
+const GROW: [(f32, f32, f32); 3] = [(1.0, 1.0, 1.0), (1.5, 1.4, 1.25), (2.1, 1.8, 1.6)];
+/// How big a thumb held to the full grows, and how long a let-off one takes to shrink back.
+const HELD_MOST: f32 = 1.9;
+const SHRINK: f32 = 0.18;
 /// How long an emoji can last from its tap: by then each has settled and faded or left.
 pub const LASTS: f32 = 8.0;
 /// How long the button's own answer and love's pop in the middle last.
@@ -181,6 +188,22 @@ pub struct Cheer {
     from: [(f32, f32); 2],
     ran: f32,
     alive: usize,
+    level: u8,
+    /// The thumb held down and since when; one let off without a burst, its size then and when.
+    hold: Option<(bool, Instant)>,
+    shrink: Option<(bool, f32, Instant)>,
+}
+
+/// The level a thumb held `secs` gives: 1, 2 or 3.
+pub fn level(secs: f32) -> u8 {
+    1 + LEVELS.iter().filter(|&&l| secs >= l).count() as u8
+}
+
+/// How big a thumb held `secs` is drawn: growing smoothly to the full, with a pulse that quickens.
+fn held_size(secs: f32) -> f32 {
+    let k = ease_out(secs / LEVELS[1]);
+    let pulse = (TAU * secs * (2.0 + 4.0 * k)).sin() * 0.04 * k;
+    1.0 + (HELD_MOST - 1.0) * k + pulse
 }
 
 fn ease_out(k: f32) -> f32 {
@@ -249,7 +272,10 @@ fn cut(cell: usize) -> [u16; 4] {
 
 impl Cheer {
     /// A thumb (`up`) given, `love` when a like was held. Taps of one kind in a row grow a streak.
-    pub fn start(&mut self, up: bool, love: bool, calm: bool, seed: u64) {
+    /// The emoji are as big, many and heavy as `level` (1 to 3), how long it was held, says.
+    pub fn start(&mut self, up: bool, love: bool, calm: bool, seed: u64, level: u8) {
+        self.level = level.clamp(1, 3);
+        let (grow, more, _) = GROW[usize::from(self.level - 1)];
         let now = crate::clock::now();
         let close = self.at.is_some_and(|t| now.saturating_duration_since(t).as_secs_f32() < STREAK_GAP);
         let keep = close && self.up == up && !calm && self.age().is_some();
@@ -278,6 +304,7 @@ impl Cheer {
             (_, _, true) => 8 + 2 * streak + d.below(3),
             _ => 8 + d.below(3),
         };
+        let add = ((add as f32 * more) as usize).min(MOST);
         let held = if keep { self.keep() } else { 0 };
         // A full pool lets its oldest go for the new throw.
         let drop = (held + add).saturating_sub(MOST);
@@ -292,7 +319,7 @@ impl Cheer {
                 cell: d.below(self.have.max(1)) as u8,
                 angle: (k * 2.0 - 1.0) * fan + d.range(-0.15, 0.15),
                 speed: speed * (1.0 + 0.05 * streak as f32 + 0.2 * f32::from(self.love)),
-                size: if up { d.range(22.0, 34.0) } else { d.range(24.0, 32.0) },
+                size: grow * if up { d.range(22.0, 34.0) } else { d.range(24.0, 32.0) },
                 delay: d.range(0.0, 0.06),
                 wobble: d.range(4.0, 9.0),
                 phase: d.range(0.0, TAU),
@@ -320,13 +347,39 @@ impl Cheer {
         w
     }
 
+    /// A finger down on the `up` thumb: it grows while held.
+    pub fn hold(&mut self, up: bool, calm: bool) {
+        (self.hold, self.shrink, self.calm) = (Some((up, crate::clock::now())), None, calm);
+    }
+
+    /// The thumb held and for how long.
+    pub fn holding(&self) -> Option<(bool, f32)> {
+        self.hold.map(|(up, at)| (up, crate::clock::elapsed(at).as_secs_f32()))
+    }
+
+    /// The finger slid off: no burst, the thumb shrinks back.
+    pub fn leave(&mut self) {
+        if let Some((up, secs)) = self.holding() {
+            (self.hold, self.shrink) = (None, Some((up, held_size(secs), crate::clock::now())));
+        }
+    }
+
+    /// The finger lifted on the thumb: which and the level its hold gave, for the burst and Flow.
+    pub fn let_go(&mut self) -> Option<(bool, u8)> {
+        let (up, secs) = self.holding()?;
+        self.hold = None;
+        Some((up, level(secs)))
+    }
+
     /// Seconds since the tap, while it still shows.
     pub fn age(&self) -> Option<f32> {
         self.at.map(|t| crate::clock::elapsed(t).as_secs_f32()).filter(|&t| t < LASTS)
     }
 
     pub fn moving(&self) -> bool {
-        self.age().is_some_and(|t| t < POP || self.alive > 0)
+        self.hold.is_some()
+            || self.shrink.is_some_and(|s| crate::clock::elapsed(s.2).as_secs_f32() < SHRINK)
+            || self.age().is_some_and(|t| t < POP || self.alive > 0)
     }
 
     /// Where the buttons are, up first, for the emoji to fly from.
@@ -341,11 +394,29 @@ impl Cheer {
 
     /// The `up` button's size, share of the answer's colour, and sideways shake at `t`.
     pub fn button(&self, up: bool, t: Option<f32>) -> (f32, f32, f32) {
+        // Held: grown, filled with the answer's colour; reduce motion only fills.
+        if let Some((_, secs)) = self.holding().filter(|h| h.0 == up) {
+            let fill = (secs / LEVELS[1]).min(1.0);
+            return (if self.calm { 1.0 } else { held_size(secs) }, fill, 0.0);
+        }
+        if let Some((_, from, at)) = self.shrink.filter(|s| s.0 == up) {
+            let k = crate::clock::elapsed(at).as_secs_f32() / SHRINK;
+            if k < 1.0 {
+                return (from + (1.0 - from) * ease_out(k), 1.0 - k, 0.0);
+            }
+        }
         match t {
             Some(t) if up == self.up && self.calm => (1.0, fill(t), 0.0),
             Some(t) if up == self.up => (scale(up, t), fill(t), if up { 0.0 } else { shake(t) }),
             _ => (1.0, 0.0, 0.0),
         }
+    }
+
+    /// A soft glow of the answer's colour under the thumb held, growing with it.
+    pub fn under_held(&self, p: &mut Painter, (cx, cy): (f32, f32), up: bool) {
+        let Some((_, secs)) = self.holding().filter(|h| h.0 == up) else { return };
+        let k = ease_out(secs / LEVELS[1]);
+        p.disc(cx, cy, 10.0 + 14.0 * k, fade(accent(up), (40.0 + 90.0 * k) as u32), fade(accent(up), 0));
     }
 
     /// What lies under the button given: rays turning out from it and a soft glow, for a like.
@@ -399,6 +470,7 @@ impl Cheer {
     fn step(&mut self, t: f32, page: Rect, walls: &[Rect]) {
         let walls = &walls[..walls.len().min(WALLS)];
         let (g, e) = if self.up { (GRAVITY, BOUNCE[0]) } else { (HEAVY, BOUNCE[1]) };
+        let g = g * GROW[usize::from(self.level.clamp(1, 3) - 1)].2;
         let (cx, cy) = self.from[usize::from(!self.up)];
         let mut steps = 0;
         while self.ran + STEP <= t && steps < 60 {
@@ -596,7 +668,7 @@ mod tests {
     /// A burst thrown from the middle of the page and run at 60 frames a second up to `end`.
     fn run(up: bool, walls: &[Rect], end: f32, mut each: impl FnMut(&Cheer, f32)) -> Cheer {
         let mut c = Cheer::default();
-        c.start(up, false, false, 7);
+        c.start(up, false, false, 7, 1);
         c.aim([(190.0, 500.0), (210.0, 500.0)]);
         for i in 1..=(end * 60.0) as u32 {
             let t = i as f32 / 60.0;
@@ -626,7 +698,7 @@ mod tests {
         let mut t0 = 0.0f32;
         // Ten taps 0.3 s apart, each restarting the answer's clock as a tap does.
         for tap in 0..10u64 {
-            c.start(true, false, false, 70 + tap);
+            c.start(true, false, false, 70 + tap, 1);
             for i in 1..=18 {
                 c.step(i as f32 / 60.0, PAGE, &[]);
             }
@@ -641,6 +713,31 @@ mod tests {
             c.step(i as f32 / 60.0, PAGE, &[]);
         }
         assert_eq!(c.alive, 0, "all gone by {LASTS} s after the last tap");
+    }
+
+    #[test]
+    fn a_hold_gives_three_levels_bigger_bursts_and_a_slide_off_cancels() {
+        assert_eq!([level(0.1), level(0.9), level(1.7), level(9.0)], [1, 2, 3, 3]);
+        assert!(held_size(0.4) < held_size(1.0) && held_size(1.0) < held_size(LEVELS[1]) + 0.05);
+        let mut sizes = [0.0; 3];
+        let mut counts = [0; 3];
+        for l in 1..=3u8 {
+            let mut c = Cheer::default();
+            c.start(false, false, false, 5, l);
+            let i = usize::from(l - 1);
+            counts[i] = c.n;
+            sizes[i] = c.bits[..c.n].iter().map(|b| b.size).sum::<f32>() / c.n as f32;
+        }
+        assert!(sizes[0] * 1.3 < sizes[1] && sizes[1] * 1.3 < sizes[2], "sizes tell the level: {sizes:?}");
+        assert!(counts[0] < counts[1] && counts[1] < counts[2], "{counts:?}");
+        let mut c = Cheer::default();
+        c.hold(true, false);
+        assert!(c.moving() && c.holding().is_some());
+        c.leave();
+        assert_eq!(c.let_go(), None, "a slide off gives no thumb");
+        assert!(c.age().is_none(), "and no burst");
+        c.hold(false, false);
+        assert_eq!(c.let_go(), Some((false, 1)), "a quick lift is a tap");
     }
 
     #[test]
@@ -664,19 +761,19 @@ mod tests {
         assert!((8..=MOST).contains(&c.n));
         assert_eq!(c.alive, 0, "all faded by {LASTS} s");
         let pool = c.bits.as_ptr();
-        c.start(true, false, false, 8);
+        c.start(true, false, false, 8, 1);
         let first = c.n;
-        c.start(true, false, false, 9);
+        c.start(true, false, false, 9, 1);
         assert_eq!((c.streak, c.alive), (3, c.n));
         assert!(c.n >= first + 12, "a tap adds to the pile and a streak throws more: {first} then {}", c.n);
         assert_eq!(pool, c.bits.as_ptr(), "the pool is used again, not made anew");
         for k in 0..8 {
-            c.start(true, true, false, 11 + k);
+            c.start(true, true, false, 11 + k, 1);
         }
         assert_eq!(c.n, MOST, "a spam fills the pool, the oldest let go");
-        c.start(false, false, false, 30);
+        c.start(false, false, false, 30, 1);
         assert!(c.n <= 10, "the other thumb starts its own: {}", c.n);
-        c.start(true, false, true, 12);
+        c.start(true, false, true, 12, 1);
         assert_eq!(c.n, 0, "reduce motion throws nothing");
         assert_eq!(c.button(true, Some(0.1)).0, 1.0);
     }
@@ -731,7 +828,7 @@ mod tests {
         ] {
             let mut c = Cheer::default();
             for n in 0..taps {
-                c.start(up, love, false, 40 + n);
+                c.start(up, love, false, 40 + n, 1);
             }
             c.aim(from);
             for i in 1..=150 {

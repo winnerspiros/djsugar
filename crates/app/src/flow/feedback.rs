@@ -8,14 +8,17 @@ static GIVEN: Mutex<Vec<f32>> = Mutex::new(Vec::new());
 /// The most kept before the oldest are dropped, so a bandit that never takes them holds little.
 const KEPT: usize = 64;
 
-/// The listener's reward for the last transition, -1 (thumb down) to 1 (thumb up).
+/// The listener's reward for the last transition, -3 (thumb held down) to 3 (held up): a thumb held longer
+/// is taken as that many thumbs, so the learners weigh it so.
 pub fn flow_feedback(reward: f32) {
-    let r = if reward.is_finite() { reward.clamp(-1.0, 1.0) } else { 0.0 };
+    let r = if reward.is_finite() { reward.clamp(-3.0, 3.0).round() } else { 0.0 };
     let mut g = GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if g.len() >= KEPT {
-        g.remove(0);
+    for _ in 0..(r.abs() as usize).max(1) {
+        if g.len() >= KEPT {
+            g.remove(0);
+        }
+        g.push(r.signum() * f32::from(r != 0.0));
     }
-    g.push(r);
     if r != 0.0 {
         super::journal::outcome(&super::Outcome::Thumbs(r > 0.0));
     }
@@ -82,9 +85,10 @@ mod tests {
     #[test]
     fn feedback_is_clamped_and_taken_once() {
         take();
-        flow_feedback(3.0);
+        flow_feedback(9.0);
         flow_feedback(-1.0);
-        assert_eq!(take(), vec![1.0, -1.0]);
+        flow_feedback(-2.0);
+        assert_eq!(take(), vec![1.0, 1.0, 1.0, -1.0, -1.0, -1.0], "a held thumb counts as up to three");
         assert!(take().is_empty());
     }
 }

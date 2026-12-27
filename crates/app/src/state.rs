@@ -5425,12 +5425,15 @@ impl State {
         Some(crate::flow::feedback::status(&name(1 - live)?, &crate::flow::compose::label(p), left.max(0.5), short))
     }
 
-    /// A thumb on Flow's last transition (`love` when a like was held): Flow is told, and the button answers.
-    fn flow_thumb(&mut self, up: bool, love: bool) {
-        crate::flow::feedback::flow_feedback(if up { 1.0 } else { -1.0 });
+    /// A thumb on Flow's last transition, held to `level` 1 to 3: Flow is told that strongly, the button
+    /// answers as big, and a like held to the full is love.
+    fn flow_thumb(&mut self, up: bool, level: u8) {
+        let n = f32::from(level.clamp(1, 3));
+        crate::flow::feedback::flow_feedback(if up { n } else { -n });
         let seed =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        self.listen.cheer.start(up, love, self.settings.on(crate::settings::Opt::Calm), seed);
+        let calm = self.settings.on(crate::settings::Opt::Calm);
+        self.listen.cheer.start(up, up && level >= 3, calm, seed, level);
     }
 
     /// Whether a Flow transition has happened to be given a thumb.
@@ -9239,10 +9242,6 @@ impl State {
             let at = g.start;
             self.prepare_hold(t, at);
         }
-        if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target == Some(Target::FlowThumb(true))) {
-            g.moved = true;
-            self.flow_thumb(true, true);
-        }
         if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target.and_then(Self::hold_opens).is_some())
             && let Some(w) = g.target.and_then(Self::hold_opens)
         {
@@ -11406,7 +11405,11 @@ impl State {
                 self.toast = Some((how[usize::from(self.listen.repeat)].into(), crate::clock::now()));
             }
             Target::ListenLike => self.listen_like(),
-            Target::FlowThumb(up) => self.flow_thumb(up, false),
+            // A finger holds the thumb to grow it, the burst on lifting; a key gives a tap at once.
+            Target::FlowThumb(up) if self.pressed(t) => {
+                self.listen.cheer.hold(up, self.settings.on(crate::settings::Opt::Calm))
+            }
+            Target::FlowThumb(up) => self.flow_thumb(up, 1),
             Target::ListenSleep => self.listen_sleep(),
             Target::ListenMenuOff => self.listen.menu = None,
             Target::ListenVisOff => self.listen.vis_pick = None,
@@ -12303,7 +12306,16 @@ impl State {
             c.2 = (x, y);
             return;
         }
-        if let Some(t) = d.target {
+        // A thumb slid off is let off: it shrinks back with no burst, and lifting gives nothing.
+        let target = self.drags[i].target;
+        if let Some(Target::FlowThumb(_)) = target
+            && self.hit(x, y) != target
+        {
+            self.drags[i].target = None;
+            self.listen.cheer.leave();
+            return;
+        }
+        if let Some(t) = target {
             self.drag(t, x, y, delta);
         }
     }
@@ -12316,6 +12328,13 @@ impl State {
     fn release(&mut self, id: u64, y: f32) {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
+        if let Some(Target::FlowThumb(_)) = d.target {
+            match self.listen.cheer.let_go() {
+                Some((up, level)) if self.hit(d.last.0, d.last.1) == d.target => self.flow_thumb(up, level),
+                _ => self.listen.cheer.leave(),
+            }
+            return;
+        }
         let strength = |t: Target| matches!(t, Target::SampleSet(_) | Target::FxLevel(..) | Target::FxDelay(..));
         if let Some(t) = d.target.filter(|&t| self.level_pad(t) || strength(t)) {
             // A stem pad tapped without a slide mutes or brings back its stem as the finger lifts.

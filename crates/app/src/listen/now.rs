@@ -1794,6 +1794,7 @@ fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: 
             if let Some(t) = t.filter(|_| s.listen.cheer.thumb() == up) {
                 s.listen.cheer.under(p, t, from[n]);
             }
+            s.listen.cheer.under_held(p, from[n], up);
             if s.pressed(Target::FlowThumb(up)) {
                 glass::film(p, r, 8.0, 0x24, 1.0);
             }
