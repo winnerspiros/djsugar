@@ -2376,6 +2376,9 @@ pub struct Auto {
     /// A hand was put on the decks between the player's mixes: the tempo and sync the DJ set are left as they
     /// are, the mixes stay the player's. Taken back when the player page is turned to again.
     dj_tempo: bool,
+    /// The player's line: with the player set to Flow it stays Flow's on the decks' page, its plan and
+    /// tempos Flow's, as on the player's.
+    player: bool,
 }
 
 impl std::fmt::Debug for State {
@@ -4144,7 +4147,8 @@ impl State {
     /// A mix Flow began plays out as planned whatever page is shown: turning to the DJ view is no hand on it.
     /// In the DJ view Flow mixes the decks while Automix runs in Flow mode, and plays out a mix it began.
     fn flow_on(&self) -> bool {
-        let player = (self.view == View::Lib || self.flow.is_some())
+        let line = self.auto.is_some_and(|a| a.player);
+        let player = (self.view == View::Lib || self.flow.is_some() || line)
             && self.settings.get(crate::settings::Opt::ListenMix) == crate::settings::LISTEN_FLOW;
         let dj = self.view != View::Lib
             && self.auto.is_some()
@@ -7547,6 +7551,7 @@ impl State {
         if a.fade.is_none() && self.view == View::Lib {
             a.plain = self.player_mix();
             a.dj_tempo = false;
+            a.player = true;
             self.auto = Some(a);
         }
         if a.plain && !a.dj_tempo {
@@ -14149,6 +14154,7 @@ impl Auto {
             quick: false,
             plain: false,
             dj_tempo: false,
+            player: false,
         }
     }
 }
@@ -14366,6 +14372,7 @@ impl State {
         let mut a = Auto::new(false);
         a.next = self.listen_index(live).map_or(0, |i| self.listen_from(i as usize));
         a.plain = !self.settings.on(crate::settings::Opt::ListenMix);
+        a.player = true;
         self.auto = Some(a);
         crate::log::note("Automix starts: a song was queued in the player");
     }
@@ -15434,6 +15441,7 @@ impl State {
         });
         a.held = false;
         a.plain = self.view != View::Lib || !self.settings.on(crate::settings::Opt::ListenMix);
+        a.player |= self.view == View::Lib;
         self.listen_newest = Some(d);
         // A song asked for is wanted now, however long Automix would take over a mix of its own choosing.
         if self.telemetry.decks[1 - d].playing {
@@ -20417,7 +20425,7 @@ pub(crate) mod tests {
             own,
             "the deck's own as the listener left it"
         );
-        assert!(!s.flow_on(), "once it is done the DJ view is the DJ's");
+        assert!(s.flow_on(), "the player's line goes on as Flow's on the DJ view");
     }
 
     /// Plans the mix out of `live` and plays it through; the plan and whether it went through to its end.
@@ -20797,6 +20805,23 @@ mod mix_tempo {
         assert!((s.aura_of(1).unwrap().bar - 240.0 / 92.0).abs() < 1e-9, "its bars run on the new beats");
         s.rescale_misread(1);
         assert_eq!(s.decks[1].grid_undo.len(), 1, "set once");
+    }
+
+    /// Turned on its side mid-line, the player's Flow line stays Flow's on the decks' page.
+    #[test]
+    fn the_players_flow_line_stays_flows_in_the_dj_view() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        s.settings.set(crate::settings::Opt::MixFlow, 0);
+        s.view = View::Lib;
+        s.auto = Some(Auto::new(false));
+        s.auto_step();
+        assert!(s.flow_on());
+        s.view = View::Dj;
+        s.auto_step();
+        assert!(s.flow_on(), "the line carries over");
+        s.auto = Some(Auto::new(false));
+        assert!(!s.flow_on(), "Automix started on the decks keeps their own mode");
     }
 
     #[test]
