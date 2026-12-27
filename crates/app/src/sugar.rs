@@ -9,6 +9,7 @@ use sugar_engine::station::Scene;
 use crate::theme::{self, Line, Mark};
 
 pub(crate) mod create;
+pub(crate) mod lighting;
 pub(crate) mod panes;
 pub(crate) mod prepare;
 pub(crate) mod sections;
@@ -311,8 +312,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     } else if whole {
         // Given the whole screen on its side, the player keeps nothing above it.
         0.0
-    } else if matches!(s.view, View::Lib | View::Prepare | View::Create | View::Games) {
-        // The player, Prepare and Create keep the modes alone above them: the decks' tools are not theirs.
+    } else if s.view == View::Lib || own_page(s.view) {
+        // The player and Prepare keep the modes alone above them: the decks' tools are not theirs.
         TOOLBAR
     } else if w < 720.0 || (tall && w < 1100.0) {
         TOOLBAR * 3.0
@@ -326,7 +327,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             top_bar(p, s, Rect::new(0.0, 0.0, w, bar), INK);
         }
         // The decks' footer is theirs: the player and Prepare run to the foot of the screen.
-        let foot = if matches!(s.view, View::Lib | View::Prepare | View::Create | View::Games) { 0.0 } else { FOOTER };
+        let foot = if s.view == View::Lib || own_page(s.view) { 0.0 } else { FOOTER };
         if foot > 0.0 {
             footer(p, s, Rect::new(0.0, h - foot, w, foot));
         }
@@ -393,14 +394,12 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
     if s.view == View::Lib {
         return crate::listen::listen(p, s, area);
     }
-    if s.view == View::Prepare {
-        return prepare::draw(p, s, area);
-    }
-    if s.view == View::Create {
-        return create::draw(p, s, area);
-    }
-    if s.view == View::Games {
-        return crate::games::draw(p, s, area);
+    match s.view {
+        View::Prepare => return prepare::draw(p, s, area),
+        View::Light => return lighting::draw(p, s, area),
+        View::Create => return create::draw(p, s, area),
+        View::Games => return crate::games::draw(p, s, area),
+        _ => {}
     }
     let (w, h) = (area.w, area.y + area.h);
     let mut y = area.y;
@@ -449,7 +448,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             }
             minis(p, s, Rect::new(0.0, h - bar, w, bar));
         }
-        View::Lib | View::Prepare | View::Create | View::Games => {}
+        View::Lib | View::Prepare | View::Light | View::Create | View::Games => {}
         View::Fx => {
             let wh = (rest * 0.2).round().clamp(48.0, 90.0);
             waveforms(p, s, Rect::new(0.0, y, w, wh));
@@ -469,6 +468,11 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             }
         }
     }
+}
+
+/// The pages with no decks' tools over them: Prepare and the modes after Listen.
+pub(crate) fn own_page(v: View) -> bool {
+    matches!(v, View::Prepare | View::Light | View::Create | View::Games)
 }
 
 /// The wide Perform mode: the waveforms, the decks around the mixer, the effects and
@@ -1355,7 +1359,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     hit(s, mb, Target::AppMenu);
     // A phone held upright has no room for the name beside seven views: the mark alone says whose app it is.
     let (lx, cy) = (mb.x + mb.w + 6.0, r.y + TOOLBAR * 0.5);
-    // Narrower still, the nine tabs take the mark's room too.
+    // Narrower still, the ten tabs take the mark's room too.
     let mut x = if r.w < 420.0 {
         lx - 6.0
     } else if r.w < 480.0 {
@@ -1371,6 +1375,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
         ("STREAM", View::Stream),
         ("CTL", View::Ctl),
         ("PREP", View::Prepare),
+        ("LIGHT", View::Light),
         ("CREATE", View::Create),
         ("GAMES", View::Games),
     ];
@@ -1404,7 +1409,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     }
     x += strip + 8.0;
     s.search_in_bar = false;
-    if matches!(s.view, View::Lib | View::Prepare | View::Create | View::Games) {
+    if s.view == View::Lib || own_page(s.view) {
         return;
     }
     let r = if two {
@@ -1516,11 +1521,12 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     }
     hit(s, mb, Target::AppMenu);
     x += mb.w + 10.0;
-    // The modes: performing on the decks, preparing tracks, listening through the library, or making music.
+    // The modes: performing on the decks, preparing tracks, or just listening through the library.
     let modes = [
         ("Perform", View::Dj),
         ("Prepare", View::Prepare),
         ("Listen", View::Lib),
+        ("Lighting", View::Light),
         ("Create", View::Create),
         ("Games", View::Games),
     ];
@@ -1556,6 +1562,17 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     let mic = Rect::new(pick.x - 35.0, r.y + 9.0, 34.0, 34.0);
     crate::float::mic_button(p, s, mic);
     let mut right = mic.x - 8.0;
+    let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
+    let items: [(&str, bool, u32, Target); 5] = [
+        (rec.as_deref().unwrap_or("REC"), s.recorder.is_some(), RED, Target::Record),
+        ("Automix", s.auto.is_some(), ACCENT, Target::AutoDj),
+        ("Samplers", s.show_samplers, ACCENT, Target::ToggleSamplers),
+        ("FX", s.show_fx, theme::ACCENT, Target::ToggleFx),
+        ("Waveforms", s.show_waves, ACCENT, Target::ToggleWaves),
+    ];
+    // The switches come before the meter and the waveforms' look: those go first when the six modes crowd.
+    let switches: f32 = items[..4].iter().map(|it| p.text_width(TAB, it.0) + 36.0).sum();
+    let search_min = search_min + switches;
     // The main output: its meter, and a tap for the device it plays on.
     let mw = 190.0;
     if right - mw > left + search_min {
@@ -1604,14 +1621,7 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
         hit(s, b, t);
         right -= 8.0;
     }
-    let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
-    let items: [(&str, bool, u32, Target); 5] = [
-        (rec.as_deref().unwrap_or("REC"), s.recorder.is_some(), RED, Target::Record),
-        ("Automix", s.auto.is_some(), ACCENT, Target::AutoDj),
-        ("Samplers", s.show_samplers, ACCENT, Target::ToggleSamplers),
-        ("FX", s.show_fx, theme::ACCENT, Target::ToggleFx),
-        ("Waveforms", s.show_waves, ACCENT, Target::ToggleWaves),
-    ];
+    let search_min = search_min - switches;
     for (label, on, colour, t) in items {
         let bw = p.text_width(TAB, label) + 28.0;
         if right - bw < left + search_min {
@@ -4604,13 +4614,14 @@ mod notice_tests {
                 View::Stream,
                 View::Ctl,
                 View::Prepare,
+                View::Light,
                 View::Create,
                 View::Games,
             ];
-            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "CREATE", "GAMES"];
+            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "LIGHT", "CREATE", "GAMES"];
             let tabs: Vec<Rect> = views.iter().map(|&v| s.rect_of(Target::View(v)).expect("a tab")).collect();
             for (n, (t, name)) in tabs.iter().zip(names).enumerate() {
-                // Upright phones write the nine names smaller instead, and they still stand in their tabs.
+                // Upright phones write the ten names smaller instead, and they still stand in their tabs.
                 let small = if w < 340.0 {
                     0.7
                 } else if w < 420.0 {

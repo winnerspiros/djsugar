@@ -22,6 +22,8 @@ mod interop;
 pub mod keys;
 pub mod layout;
 mod library;
+/// The rig of lights and its show.
+mod lights;
 mod listen;
 mod log;
 mod lyrics;
@@ -2238,7 +2240,7 @@ fn let_go(data: &'static [u8]) {
 /// Whether the phone may turn upright for the view shown: the player and Prepare lay themselves out for either
 /// shape, while the decks need the phone on its side.
 fn may_stand(s: &State) -> bool {
-    !s.mini && matches!(s.view, state::View::Lib | state::View::Prepare | state::View::Create | state::View::Games)
+    !s.mini && (s.view == state::View::Lib || sugar::own_page(s.view))
 }
 
 #[cfg(test)]
@@ -2331,6 +2333,8 @@ mod stand_tests {
         for (view, stands) in [
             (View::Lib, true),
             (View::Prepare, true),
+            (View::Light, true),
+            (View::Create, true),
             (View::Games, true),
             (View::Dj, false),
             (View::Wave, false),

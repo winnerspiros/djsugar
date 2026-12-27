@@ -288,6 +288,7 @@ pub enum Target {
     LastFmUser,
     /// Something in Prepare.
     Prepare(crate::sugar::prepare::Prep),
+    Light(crate::sugar::lighting::Lx),
     /// Something in Create.
     Create(crate::sugar::create::Cr),
     Cue(usize),
@@ -792,13 +793,26 @@ pub enum View {
     Fx,
     Stream,
     Prepare,
+    /// Lights and fixtures, by hand or following the music.
+    Light,
+    /// Making music: patterns, a playlist and a mixer.
     Create,
     Games,
 }
 
 impl View {
-    const ALL: [Self; 9] =
-        [Self::Ctl, Self::Dj, Self::Lib, Self::Wave, Self::Fx, Self::Stream, Self::Prepare, Self::Create, Self::Games];
+    const ALL: [Self; 10] = [
+        Self::Ctl,
+        Self::Dj,
+        Self::Lib,
+        Self::Wave,
+        Self::Fx,
+        Self::Stream,
+        Self::Prepare,
+        Self::Light,
+        Self::Create,
+        Self::Games,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -809,6 +823,7 @@ impl View {
             Self::Fx => "fx",
             Self::Stream => "stream",
             Self::Prepare => "prepare",
+            Self::Light => "light",
             Self::Create => "create",
             Self::Games => "games",
         }
@@ -2173,6 +2188,7 @@ pub struct State {
     pub queue: Vec<(String, Vec<String>)>,
     /// The Prepare view's own state.
     pub prepare: crate::sugar::prepare::Prepare,
+    pub lights: crate::lights::Lights,
     /// The Create view's project and state.
     pub create: crate::sugar::create::Create,
     pub games: crate::games::Games,
@@ -2620,6 +2636,7 @@ impl State {
             played: crate::store::load_played(),
             queue: crate::store::load_queue(),
             prepare: Default::default(),
+            lights: Default::default(),
             create: Default::default(),
             games: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
@@ -3168,6 +3185,7 @@ impl State {
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
         self.games_tick();
+        self.light_tick();
         crate::flow::audience::sense(
             self.settings.get(crate::settings::Opt::PartyMode) == 1,
             self.settings.get(crate::settings::Opt::PartyMic) == 1,
@@ -9202,10 +9220,20 @@ impl State {
             ',' => self.press(Target::Prefs(0), 0.0, 0.0),
             '=' | '+' => self.press(Target::WaveZoom(1), 0.0, 0.0),
             '-' => self.press(Target::WaveZoom(-1), 0.0, 0.0),
+            '0' if m.alt => self.press(Target::View(View::Games), 0.0, 0.0),
             '0' => self.press(Target::WaveZoom(0), 0.0, 0.0),
-            n @ '1'..='8' if m.alt => {
-                const VIEWS: [View; 8] =
-                    [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare, View::Create];
+            n @ '1'..='9' if m.alt => {
+                const VIEWS: [View; 9] = [
+                    View::Dj,
+                    View::Wave,
+                    View::Lib,
+                    View::Fx,
+                    View::Stream,
+                    View::Ctl,
+                    View::Prepare,
+                    View::Light,
+                    View::Create,
+                ];
                 self.press(Target::View(VIEWS[n as usize - '1' as usize]), 0.0, 0.0);
             }
             '5' => self.press(Target::ToggleFx, 0.0, 0.0),
@@ -11501,6 +11529,7 @@ impl State {
                 self.prepare.mix.tap = (x, y);
                 self.prepare_press(t);
             }
+            Target::Light(t) => self.light_press(t, x, y),
             Target::Create(t) => self.create_press(t, (x, y)),
             Target::Play(d) if self.decks[d].loaded.is_some() => {
                 let on = !self.telemetry.decks[d].playing;
@@ -13361,6 +13390,9 @@ impl State {
 
     fn drag(&mut self, t: Target, x: f32, y: f32, delta: (f32, f32)) {
         self.flow_touch = Some(crate::clock::now());
+        if let Target::Light(t) = t {
+            return self.light_at(t, x, y, delta);
+        }
         if let Target::Prepare(t) = t {
             // Two fingers on the mix timeline zoom it by the gap between them.
             let held: Vec<(f32, f32)> =
