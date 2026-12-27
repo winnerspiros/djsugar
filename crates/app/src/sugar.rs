@@ -3764,31 +3764,38 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, INK);
     let line = 40.0;
     let mut x = r.x + 10.0;
-    // The rail already names the services; the tabs stand in where it is absent.
+    // The rail already names the services; the tabs stand in where it is absent, every service at once first.
     // Tabs that would crowd the search out keep only their marks, the chosen one its name.
-    let wide = |p: &Painter, sv: Service| p.text_width(TAB, sv.name()) + 46.0;
-    let full: f32 = Service::ALL.iter().map(|sv| wide(p, *sv)).sum();
+    let tabs = std::iter::once(None).chain(Service::ALL.map(Some));
+    let name = |t: Option<Service>| t.map_or("All", Service::name);
+    let wide = |p: &Painter, t: Option<Service>| p.text_width(TAB, name(t)) + 46.0;
+    let chosen = (!s.hub.all).then_some(s.hub.service);
+    let full: f32 = tabs.clone().map(|t| wide(p, t)).sum();
     let room = r.w - 20.0 - 240.0;
     let named = full <= room;
     // Where even the marks crowd it out, they fold onto lines of their own above the search.
-    let marks = wide(p, s.hub.service) + 40.0 * (Service::ALL.len() - 1) as f32;
+    let marks = wide(p, chosen) + 40.0 * Service::ALL.len() as f32;
     let folded = rw == 0.0 && !named && marks > room;
     let mut top = r.y;
-    for sv in Service::ALL.into_iter().filter(|_| rw == 0.0) {
-        let on = s.hub.service == sv;
+    for t in tabs.filter(|_| rw == 0.0) {
+        let on = chosen == t;
         let label = named || on;
-        let tw = if label { wide(p, sv) } else { 40.0 };
+        let tw = if label { wide(p, t) } else { 40.0 };
         if folded && x + tw > r.x + r.w - 10.0 {
             (x, top) = (r.x + 10.0, top + line);
         }
-        service_mark(p, sv, Rect::new(x + 12.0, top + 11.0, 16.0, 16.0));
+        let mark = Rect::new(x + 12.0, top + 11.0, 16.0, 16.0);
+        match t {
+            Some(sv) => service_mark(p, sv, mark),
+            None => every_mark(p, mark),
+        }
         if label {
-            p.text(x + 34.0, top + 24.0, Style { colour: if on { TEXT } else { GREY }, ..TAB }, sv.name());
+            p.text(x + 34.0, top + 24.0, Style { colour: if on { TEXT } else { GREY }, ..TAB }, name(t));
         }
         if on {
-            p.rect(x + 8.0, top + line - 3.0, tw - 16.0, 2.0, 1.0, rgb(sv.colour()));
+            p.rect(x + 8.0, top + line - 3.0, tw - 16.0, 2.0, 1.0, t.map_or(ACCENT, |sv| rgb(sv.colour())));
         }
-        hit(s, Rect::new(x, top, tw, line), Target::HubService(sv));
+        hit(s, Rect::new(x, top, tw, line), t.map_or(Target::StreamAll, Target::HubService));
         x += tw;
     }
     if folded {
