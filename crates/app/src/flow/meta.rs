@@ -21,6 +21,7 @@ pub enum Source {
     MusicBrainz,
     Wikidata,
     Itunes,
+    AcousticBrainz,
 }
 
 impl Source {
@@ -31,11 +32,12 @@ impl Source {
             Source::MusicBrainz => "musicbrainz",
             Source::Wikidata => "wikidata",
             Source::Itunes => "itunes",
+            Source::AcousticBrainz => "acousticbrainz",
         }
     }
 
     fn parse(s: &str) -> Option<Source> {
-        [Source::Tidal, Source::Deezer, Source::MusicBrainz, Source::Wikidata, Source::Itunes]
+        [Source::Tidal, Source::Deezer, Source::MusicBrainz, Source::Wikidata, Source::Itunes, Source::AcousticBrainz]
             .into_iter()
             .find(|k| k.name() == s)
     }
@@ -55,8 +57,10 @@ pub struct Meta {
     pub isrc: String,
     /// The first release's year, 0 where none said.
     pub year: u16,
-    /// The catalogue's tempo: only to settle half or double time against the analysis; 0 where none said.
+    /// The catalogues' tempo, [`vote`] over `tempos`: settles a grid's metric level; 0 where none said.
     pub bpm: f64,
+    /// Each source's tempo for the song, in the order asked.
+    pub tempos: Vec<(Source, f64)>,
     /// TIDAL's key as a DJ writes it, empty where not said.
     pub key: String,
     /// The artist's country, ISO 3166 two letters, empty where not said.
@@ -192,8 +196,8 @@ fn deezer_track(t: &Value, f: &mut Found) {
     if f.meta.isrc.is_empty() {
         f.meta.isrc = text("isrc").to_owned();
     }
-    if f.meta.bpm <= 0.0 {
-        f.meta.bpm = t["bpm"].as_f64().filter(|b| (40.0..=300.0).contains(b)).unwrap_or(0.0);
+    if let Some(b) = t["bpm"].as_f64().filter(|b| (40.0..=300.0).contains(b)) {
+        f.meta.tempos.push((Source::Deezer, b));
     }
     f.meta.year = earliest(f.meta.year, year(text("release_date")));
 }
@@ -268,9 +272,40 @@ fn mb(ask: &Ask, f: &mut Found) {
         v["recordings"].as_array()?.iter().find(near)?["id"].as_str().map(str::to_owned)
     });
     let Some(id) = id else { return };
+    acousticbrainz(&id, f);
     let Some(rec) = musicbrainz(&format!("recording/{id}?inc=genres+tags+artist-credits&fmt=json")) else { return };
     if let Some(a) = mb_recording(&rec, f).and_then(|a| musicbrainz(&format!("artist/{a}?inc=genres+tags&fmt=json"))) {
         mb_artist(&a, f);
+    }
+}
+
+/// AcousticBrainz's measured tempo of MusicBrainz recording `id` (free, no key; kept read-only).
+fn acousticbrainz(id: &str, f: &mut Found) {
+    let url = format!("https://acousticbrainz.org/api/v1/low-level?recording_ids={id}&features=rhythm.bpm");
+    if let Some(b) = get(&url).and_then(|v| acousticbrainz_bpm(&v, id)) {
+        f.meta.tempos.push((Source::AcousticBrainz, b));
+    }
+}
+
+fn acousticbrainz_bpm(v: &Value, id: &str) -> Option<f64> {
+    v[id]["0"]["rhythm"]["bpm"].as_f64().filter(|b| (40.0..=300.0).contains(b))
+}
+
+/// Sources this near count as agreeing on a tempo.
+const AGREE: f64 = 0.04;
+
+/// The tempo the most sources agree on (within 4%), their median; ties go to the source asked first (TIDAL).
+pub fn vote(tempos: &[(Source, f64)]) -> f64 {
+    let with = |x: f64| {
+        let mut v: Vec<f64> = tempos.iter().map(|t| t.1).filter(|y| (y / x - 1.0).abs() <= AGREE).collect();
+        v.sort_by(f64::total_cmp);
+        v
+    };
+    let best = tempos.iter().map(|t| with(t.1)).fold(Vec::new(), |a, b| if b.len() > a.len() { b } else { a });
+    match best.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => best[n / 2],
+        n => (best[n / 2 - 1] + best[n / 2]) / 2.0,
     }
 }
 
@@ -335,14 +370,18 @@ fn tidal(ask: &Ask, kept: &str, f: &mut Found) {
     let Ok((hits, _)) = account.search(&format!("{} {}", ask.artist, ask.title), None) else { return };
     let Some(about) = crate::spotify::closest(&hits, &want).and_then(|h| account.about(&h.id).ok()) else { return };
     f.meta.isrc.clone_from(&about.isrc);
-    f.meta.bpm = about.bpm;
+    if (40.0..=300.0).contains(&about.bpm) {
+        f.meta.tempos.push((Source::Tidal, about.bpm));
+    }
     f.meta.key = about.key;
 }
 
 /// Everything said of `ask`, from the cache in `dir` where it was asked before. Blocks: call off the UI thread.
 pub fn fetch(ask: &Ask, dir: &Path, tidal_kept: Option<&str>) -> Meta {
     let file = cached(dir, ask);
-    if let Some(m) = std::fs::read_to_string(&file).ok().and_then(|s| from_json(&serde_json::from_str(&s).ok()?)) {
+    // A file kept before each source's tempo was is asked again: the vote may find one now.
+    let kept = std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    if let Some(m) = kept.filter(|v| v["tempos"].is_array()).as_ref().and_then(from_json) {
         crate::small_cache::touch(&file);
         return m;
     }
@@ -356,6 +395,7 @@ pub fn fetch(ask: &Ask, dir: &Path, tidal_kept: Option<&str>) -> Meta {
     wikidata(ask, &mut f);
     itunes(ask, &mut f);
     f.meta.tags = merge(&f.said);
+    f.meta.bpm = vote(&f.meta.tempos);
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(&file, to_json(&f.meta).to_string());
     crate::small_cache::trim_soon();
@@ -375,7 +415,8 @@ fn to_json(m: &Meta) -> Value {
         .iter()
         .map(|t| json!({"name": t.name, "confidence": t.confidence, "sources": t.sources.iter().map(|s| s.name()).collect::<Vec<_>>()}))
         .collect();
-    json!({"isrc": m.isrc, "year": m.year, "bpm": m.bpm, "key": m.key, "country": m.country, "tags": tags})
+    let tempos: Vec<Value> = m.tempos.iter().map(|(s, b)| json!([s.name(), b])).collect();
+    json!({"isrc": m.isrc, "year": m.year, "bpm": m.bpm, "tempos": tempos, "key": m.key, "country": m.country, "tags": tags})
 }
 
 fn from_json(v: &Value) -> Option<Meta> {
@@ -388,6 +429,12 @@ fn from_json(v: &Value) -> Option<Meta> {
         isrc: text("isrc")?,
         year: v["year"].as_u64().map_or(0, |y| y as u16),
         bpm: v["bpm"].as_f64().unwrap_or(0.0),
+        tempos: v["tempos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| Some((Source::parse(t[0].as_str()?)?, t[1].as_f64()?)))
+            .collect(),
         key: text("key").unwrap_or_default(),
         country: text("country").unwrap_or_default(),
         tags: v["tags"].as_array()?.iter().filter_map(tag).collect(),
@@ -430,6 +477,20 @@ mod tests {
         assert_eq!(words, ["Rap/Hip Hop", "pop", "laiko"]);
         assert_eq!((f.meta.isrc.as_str(), f.meta.year), ("GRS010800016", 2009));
         assert_eq!(word("Rap/Hip Hop"), "rap / hip hop");
+        let ab = json!({"m": {"0": {"rhythm": {"bpm": 128.3}}}});
+        assert_eq!((acousticbrainz_bpm(&ab, "m"), acousticbrainz_bpm(&ab, "n")), (Some(128.3), None));
+        assert_eq!(f.meta.tempos, [(Source::Deezer, 189.7)]);
+    }
+
+    /// Songs TIDAL never had: the tempo is what most other sources agree on, and none is no tempo.
+    #[test]
+    fn the_tempo_is_the_sources_vote() {
+        use Source::*;
+        assert_eq!(vote(&[]), 0.0);
+        assert_eq!(vote(&[(Deezer, 100.0)]), 100.0);
+        assert_eq!(vote(&[(Tidal, 140.0), (Deezer, 70.0)]), 140.0, "a tie goes to the first asked");
+        assert_eq!(vote(&[(Tidal, 93.3), (Deezer, 140.0), (AcousticBrainz, 139.8)]), 139.9, "two outvote one");
+        assert_eq!(vote(&[(Deezer, 99.0), (AcousticBrainz, 101.0), (Tidal, 100.0)]), 100.0, "the median");
     }
 
     #[test]
@@ -437,6 +498,8 @@ mod tests {
         let m = Meta {
             isrc: "X".into(),
             year: 2001,
+            bpm: 140.0,
+            tempos: vec![(Source::Deezer, 140.0), (Source::AcousticBrainz, 139.6)],
             tags: vec![Tag { name: "house".into(), confidence: 0.5, sources: vec![Source::Deezer] }],
             ..Meta::default()
         };

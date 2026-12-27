@@ -63,9 +63,8 @@ pub fn metric_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
 pub const TRUST_GRID: f32 = 0.6;
 
 /// The tempo a song is mixed at, its grid's against the catalogue's (TIDAL, Deezer): the catalogue's where
-/// the grid reads it at 2x, 1/2, 3/2, 2/3, 4/3 or 3/4 however sure (a sure beat on the wrong metric level),
-/// or where an unsure grid differs otherwise; the grid's own where they agree or either is unknown. The
-/// picker and the planner both take it: a pair picked at 140 after 140 was planned 33% apart at 93.3.
+/// the grid reads it at 2x, 1/2, 3/2, 2/3, 4/3 or 3/4 however sure, or an unsure grid differs otherwise;
+/// else the grid's. Picker and planner both: a pair picked at 140 after 140 was planned 33% apart at 93.3.
 pub fn reconciled(grid_bpm: f64, sure: bool, catalogue_bpm: f64) -> f64 {
     if grid_bpm <= 0.0 || catalogue_bpm <= 0.0 || octave_against(grid_bpm, catalogue_bpm) == Some(1.0) {
         return grid_bpm;
@@ -193,6 +192,10 @@ impl Profile {
             s += &format!(", isrc {} year {} country {}", m.isrc, m.year, m.country);
             if m.bpm > 0.0 || !m.key.is_empty() {
                 s += &format!(", catalogue {:.1} bpm {}", m.bpm, m.key);
+            }
+            let said: Vec<String> = m.tempos.iter().map(|(w, b)| format!("{} {b:.1}", w.name())).collect();
+            if !said.is_empty() {
+                s += &format!(" (tempo by {})", said.join(", "));
             }
             if reconciled(f.bpm, f.grid >= TRUST_GRID, m.bpm) != f.bpm {
                 s += &format!(", the grid at {:.2}x: mixed at the catalogue's tempo", f.bpm / m.bpm);
