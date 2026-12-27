@@ -427,7 +427,7 @@ fn npu_from(ahead: bool) -> Option<Arc<dyn Chunks>> {
         let opened = match route {
             Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(Core::Gpu),
             Route::Npu => {
-                djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
+                djsugar_infer::qnn::set_heat(crate::background::heat());
                 let opened = crate::npu::open("Beat This!", || djsugar_asr::npu::Part::open(&dir, PART)).map(Core::Npu);
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
                 opened

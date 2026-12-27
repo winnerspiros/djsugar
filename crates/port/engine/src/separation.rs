@@ -399,7 +399,7 @@ pub(crate) fn net() -> Option<Arc<Net>> {
             Route::Gpu => djsugar_infer::litert::Gpu::open(&dir, GPU_PART).map(|g| (Core::Gpu(g), GPU_PART)),
             #[cfg(target_os = "android")]
             Route::Npu => {
-                djsugar_asr::npu::set_cool(crate::background::heat() >= crate::background::HOT);
+                djsugar_infer::qnn::set_heat(crate::background::heat());
                 // Its context may not fit beside the restorer's and Beat This!'s: idle ones go first.
                 crate::npu::make_room("m8w");
                 let opened = crate::npu::open("m8w", || djsugar_asr::npu::Part::open(&dir, NPU_PART));

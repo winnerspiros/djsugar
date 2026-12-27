@@ -2,12 +2,12 @@
 //! and QNN's libraries are loaded at run time from what was downloaded for the phone, so none of them is in the build.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use half::f16;
-use ort::session::Session;
+use ort::session::{RunOptions, Session};
 use ort::value::TensorRef;
 
 /// A model compiled for the NPU, ready to run. Its session goes when the NPU restarts and opens afresh on its next
@@ -22,6 +22,8 @@ struct Held {
     outputs: Vec<String>,
     /// The session and the NPU's life it was opened in: one from before a restart is dropped, never run.
     session: Mutex<Option<(u64, Session)>>,
+    /// The mode the NPU was last asked to run this part in (see [`set_heat`]).
+    mode: AtomicU8,
 }
 
 /// The NPU, process-wide: whose turn it is (by ticket, first come first served), its lives, and its crashes.
@@ -36,7 +38,7 @@ struct Npu {
 static NPU: Mutex<Npu> = Mutex::new(Npu { next: 0, serving: 0, life: 0, crashed: None, crashes: 0 });
 static TURNS: Condvar = Condvar::new();
 static HELD: Mutex<Vec<Weak<Held>>> = Mutex::new(Vec::new());
-static COOL: AtomicBool = AtomicBool::new(false);
+static MODE: AtomicU8 = AtomicU8::new(SUSTAINED);
 static LOADS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static NOTE: OnceLock<fn(&str)> = OnceLock::new();
 
@@ -58,11 +60,32 @@ fn note(line: &str) {
     NOTE.get().map_or_else(|| lock(&LOADS).push(line.to_owned()), |n| n(line));
 }
 
-/// Whether parts opened from now on run balanced rather than sustained: a warm phone slows every core, so the app
-/// asks for it once the system says so. Burst is never asked: it holds the NPU's and the bus's clocks at their top
-/// for work a song waits on for minutes, not milliseconds, and heats the phone a deck plays on.
-pub fn set_cool(on: bool) {
-    COOL.store(on, Ordering::Relaxed);
+const SUSTAINED: u8 = 0;
+const BALANCED: u8 = 1;
+const SAVER: u8 = 2;
+
+/// The mode every part runs in from its next run, loaded ones too, from the system's heat level: sustained when
+/// cool, balanced at 2, power saver from 3. Burst is never asked: it holds the NPU's and the bus's clocks at their
+/// top for work a song waits on for minutes, and heats the phone a deck plays on.
+pub fn set_heat(level: u8) {
+    MODE.store(mode_for(level), Ordering::Relaxed);
+}
+
+fn mode_for(level: u8) -> u8 {
+    match level {
+        0 | 1 => SUSTAINED,
+        2 => BALANCED,
+        _ => SAVER,
+    }
+}
+
+/// A mode's name as the log and QNN's run option say it.
+fn mode_name(mode: u8) -> &'static str {
+    match mode {
+        SUSTAINED => "sustained_high_performance",
+        BALANCED => "balanced",
+        _ => "power_saver",
+    }
 }
 
 /// How each part opened since the last call was loaded, one line each, for the log.
@@ -173,10 +196,10 @@ impl Part {
     fn open_here(dir: &Path, name: &str) -> Result<Self, String> {
         let _turn = turn();
         let mut tries = 0;
-        let (life, session) = loop {
+        let (life, session, mode) = loop {
             let life = settled()?;
             match session(dir, name) {
-                Ok(s) => break (life, s),
+                Ok(s) => break (life, s, MODE.load(Ordering::Relaxed)),
                 Err(e) if tries == 0 && restarted(&e) => restart(life, name, &e),
                 Err(e) => return Err(e),
             }
@@ -192,6 +215,7 @@ impl Part {
             inputs,
             outputs,
             session: Mutex::new(Some((life, session))),
+            mode: AtomicU8::new(mode),
         });
         lock(&HELD).push(Arc::downgrade(&held));
         Ok(Part(held))
@@ -199,7 +223,8 @@ impl Part {
 
     /// `f` on the part's session on the NPU's turn, opened afresh after a restart; once more where the NPU
     /// restarted under it.
-    fn with<R>(&self, mut f: impl FnMut(&mut Session) -> Result<R, String>) -> Result<R, String> {
+    /// A loaded part whose mode the heat changed gets run options asking for the new one; QNN keeps it after.
+    fn with<R>(&self, mut f: impl FnMut(&mut Session, &RunOptions) -> Result<R, String>) -> Result<R, String> {
         let _turn = turn();
         let held = &*self.0;
         let mut tries = 0;
@@ -212,9 +237,21 @@ impl Part {
                 }
                 let mut run = || {
                     if slot.is_none() {
+                        let mode = MODE.load(Ordering::Relaxed);
                         *slot = Some((life, session(&held.dir, &held.name)?));
+                        held.mode.store(mode, Ordering::Relaxed);
                     }
-                    slot.as_mut().map_or_else(|| Err("no session".to_owned()), |(_, s)| f(s))
+                    let (want, was) = (MODE.load(Ordering::Relaxed), held.mode.load(Ordering::Relaxed));
+                    let mut opts = RunOptions::new().map_err(|e| e.to_string())?;
+                    if want != was {
+                        opts.set("qnn.htp_perf_mode", mode_name(want)).map_err(|e| e.to_string())?;
+                    }
+                    let got = slot.as_mut().map_or_else(|| Err("no session".to_owned()), |(_, s)| f(s, &opts));
+                    if want != was && got.is_ok() {
+                        held.mode.store(want, Ordering::Relaxed);
+                        note(&format!("{}: now runs in {} mode", held.name, mode_name(want)));
+                    }
+                    got
                 };
                 let got = run();
                 if got.as_ref().is_err_and(|e| restarted(e)) {
@@ -232,13 +269,13 @@ impl Part {
 
     /// The first output for these inputs, each its shape and values.
     pub fn run(&self, inputs: &[(&[usize], &[f32])]) -> Result<Vec<f32>, String> {
-        self.with(|s| {
+        self.with(|s, opts| {
             let values = inputs
                 .iter()
                 .map(|(shape, data)| TensorRef::from_array_view((shape.to_vec(), *data)).map(Into::into))
                 .collect::<Result<Vec<ort::session::SessionInputValue<'_>>, _>>()
                 .map_err(|e| e.to_string())?;
-            let out = s.run(&values[..]).map_err(|e| e.to_string())?;
+            let out = s.run_with_options(&values[..], opts).map_err(|e| e.to_string())?;
             let (_, all) = out[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
             Ok(all.to_vec())
         })
@@ -258,7 +295,7 @@ impl Part {
     /// Inputs by name (a compiled part may list them in another order), every output in order (it renames those).
     pub fn run_named(&self, inputs: &[(&str, &[usize], &[f32])]) -> Result<Vec<Vec<f32>>, String> {
         let half = |name: &str| self.0.inputs.iter().any(|(n, h)| n == name && *h);
-        self.with(|s| {
+        self.with(|s, opts| {
             let values = inputs
                 .iter()
                 .map(|&(name, shape, data)| {
@@ -271,7 +308,7 @@ impl Part {
                     Ok((std::borrow::Cow::Borrowed(name), v))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            let out = s.run(values).map_err(|e| e.to_string())?;
+            let out = s.run_with_options(values, opts).map_err(|e| e.to_string())?;
             (0..out.len())
                 .map(|k| {
                     let o = &out[k];
@@ -298,11 +335,11 @@ impl Drop for Part {
 fn session(dir: &Path, name: &str) -> Result<Session, String> {
     static RUNTIME: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
     let env = RUNTIME.get_or_init(|| runtime(dir)).as_ref().map_err(Clone::clone)?;
-    let (mode, said) = if COOL.load(Ordering::Relaxed) {
-        (ort::ep::qnn::PerformanceMode::Balanced, "balanced")
-    } else {
-        (ort::ep::qnn::PerformanceMode::SustainedHighPerformance, "sustained")
-    };
+    use ort::ep::qnn::PerformanceMode;
+    let at = MODE.load(Ordering::Relaxed);
+    let mode = [PerformanceMode::SustainedHighPerformance, PerformanceMode::Balanced, PerformanceMode::PowerSaver]
+        [usize::from(at.min(SAVER))];
+    let said = mode_name(at);
     let began = Instant::now();
     // No EP context sharing: it is for contexts compiled together, and each part here was compiled on its own.
     let open = |direct: bool| -> Result<Session, String> {

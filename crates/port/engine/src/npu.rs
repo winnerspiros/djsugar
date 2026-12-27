@@ -14,11 +14,12 @@ const RESTORER: &str = "the restorer";
 type LetGo = fn(Duration) -> bool;
 
 /// Every model that can hold an NPU context, and whether [`reap`] lets it go after [`GRACE`] (m8w keeps its
-/// own longer wait between stems jobs).
-const HOLDERS: [(&str, LetGo, bool); 3] = [
+/// own longer wait between stems jobs, the CTC aligner its own between songs).
+const HOLDERS: [(&str, LetGo, bool); 4] = [
     (RESTORER, crate::restore::net::let_go_npu, true),
     ("Beat This!", crate::beatthis::let_go_npu, true),
     ("m8w", crate::separation::let_go_npu, false),
+    ("the CTC aligner", crate::aligner::let_go_npu, false),
 ];
 
 /// Lets go of the contexts no job uses now, but `who`'s own, with a line naming them; their names.

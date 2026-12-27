@@ -938,7 +938,10 @@ pub fn heat() -> u8 {
         let (status, headroom) = (ask_heat(), ask_headroom());
         STATUS.store(status, Ordering::Relaxed);
         HEADROOM.store(headroom.to_bits(), Ordering::Relaxed);
-        LEVEL.store(with_headroom(status, headroom), Ordering::Relaxed);
+        let level = with_headroom(status, headroom);
+        LEVEL.store(level, Ordering::Relaxed);
+        #[cfg(target_os = "android")]
+        djsugar_infer::qnn::set_heat(level);
     }
     LEVEL.load(Ordering::Relaxed)
 }

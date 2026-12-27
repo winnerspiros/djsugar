@@ -144,6 +144,19 @@ fn idle_long(last: Option<std::time::Instant>, now: std::time::Instant) -> bool 
     last.is_some_and(|l| now.saturating_duration_since(l) >= CTC_IDLE)
 }
 
+/// Lets go of the CTC aligner's NPU context if no song uses it and it ran no window for `idle`: a bigger model's
+/// load makes room with it as with Beat This!'s ([`crate::npu`]); its own wait is [`CTC_IDLE`].
+pub(crate) fn let_go_npu(idle: std::time::Duration) -> bool {
+    let mut slot = CTC_LOADED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let on_npu = slot.as_ref().is_some_and(|(al, _)| {
+        std::sync::Arc::strong_count(al) == 1
+            && al.chips().iter().any(|c| djsugar_infer::Kind::parse(c) == Some(djsugar_infer::Kind::Qnn))
+    });
+    let last = *CTC_USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let idle_for = last.map_or(std::time::Duration::MAX, |l| l.elapsed());
+    on_npu && idle_for >= idle && slot.take().is_some()
+}
+
 /// Lets go of the kept CTC aligner, made again when next asked for; a user holding it keeps it until done.
 pub(crate) fn let_go() -> bool {
     CTC_LOADED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some()
