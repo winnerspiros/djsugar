@@ -11,8 +11,8 @@ pub const DIVIDER: f32 = 6.0;
 pub const GRAB: f32 = 9.0;
 /// A divider let go this close to where it starts out goes there.
 pub const SNAP: f32 = 14.0;
-/// The view shapes keeping a split each: the wide desktop, the narrow landscape window, the upright phone.
-pub const SHAPES: usize = 3;
+/// The view shapes keeping a split each: the wide desktop and the narrow landscape window.
+pub const SHAPES: usize = 2;
 /// The sidebar's least width: narrower it is shut.
 pub const LISTS_LEAST: f32 = 140.0;
 /// The sidebar's most width, and at most this share of the library's width.
@@ -293,10 +293,9 @@ mod tests {
     fn shares_hold_on_another_window_size_and_read_back() {
         let r = room(1000.0);
         let h = drag(&r, heights(&r, None), 1, 150.0);
-        let text = written(&[Some(shares(h)), None, Some([0.0, 0.5, 0.5])], Some(220.0));
+        let text = written(&[Some(shares(h)), Some([0.0, 0.5, 0.5])], Some(220.0));
         let (splits, lists) = read(&text);
         assert_eq!(lists, Some(220.0));
-        assert_eq!(splits[1], None);
         let again = heights(&r, splits[0]);
         for n in 0..BANDS {
             assert!((again[n] - h[n]).abs() <= 1.0, "{again:?} against {h:?}");
@@ -304,7 +303,7 @@ mod tests {
         let big = room(2000.0);
         let there = heights(&big, splits[0]);
         assert!((there[2] / big.total - h[2] / r.total).abs() < 0.01, "the library keeps its share");
-        assert_eq!(heights(&big, splits[2])[0], 0.0);
+        assert_eq!(heights(&big, splits[1])[0], 0.0);
         assert_eq!(read("junk\nsplit 9 1 1 1\nsplit 0 nan 1 1\n"), ([None; SHAPES], None));
     }
 

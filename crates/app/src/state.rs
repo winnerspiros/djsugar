@@ -19025,9 +19025,10 @@ pub(crate) mod tests {
     #[test]
     fn the_bands_tile_the_view_at_every_size_with_any_band_gone() {
         use super::*;
-        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (2560.0, 1440.0), (1080.0, 2316.0), (800.0, 600.0)] {
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (2560.0, 1440.0), (800.0, 600.0)] {
             let (mut s, mut p) = dj_at(w, h);
-            let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).expect("a shape laid out");
+            let shape =
+                (0..crate::sugar::panes::SHAPES).find(|&n| s.pane_rooms[n].total > 0.0).expect("a shape laid out");
             for mask in 0..8u8 {
                 let mut sh = [0.25, 0.35, 0.4];
                 for (n, v) in sh.iter_mut().enumerate() {
@@ -19131,7 +19132,7 @@ pub(crate) mod tests {
             play_on(&mut s, d, 0, 60);
             s.telemetry.decks[d].position = 44_100.0 * 20.0;
         }
-        let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).expect("a shape laid out");
+        let shape = (0..crate::sugar::panes::SHAPES).find(|&n| s.pane_rooms[n].total > 0.0).expect("a shape laid out");
         cost(&mut s, &mut p);
         let total = s.pane_rooms[shape].total;
         s.splits[shape] = Some([4.0 * 34.0 / total, 0.3, 1.0 - 0.3 - 4.0 * 34.0 / total]);
@@ -19166,7 +19167,6 @@ pub(crate) mod tests {
             ("decks-slim", Some([0.25, 0.13, 0.62]), None, (1920.0, 1080.0, 1.0)),
             ("sidebar-wide", None, Some(480.0), (1920.0, 1080.0, 1.0)),
             ("sidebar-narrow", None, Some(150.0), (1920.0, 1080.0, 1.0)),
-            ("phone-upright", None, None, (1080.0, 2316.0, 2.6)),
         ];
         for (name, split, lists, (w, h, scale)) in cases {
             let mut s = State::new(None, |_| None, None, 48_000);
@@ -19178,7 +19178,7 @@ pub(crate) mod tests {
                 s.tick();
                 p.begin(scale);
                 crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
-                let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
+                let shape = (0..crate::sugar::panes::SHAPES).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
                 s.splits[shape] = split;
             }
             let ground = p.ground();
@@ -19217,13 +19217,11 @@ pub(crate) mod tests {
         for (name, view, (w, h, scale)) in [
             ("listen-upright", View::Lib, (1080.0, 2316.0, 2.6)),
             ("listen-lying", View::Lib, (2316.0, 1080.0, 2.6)),
-            ("dj-upright", View::Dj, (1080.0, 2316.0, 2.6)),
             ("dj-lying", View::Dj, (2316.0, 1080.0, 2.6)),
             ("dj-desk", View::Dj, (1920.0, 1080.0, 1.0)),
             ("listen-desk", View::Lib, (1920.0, 1080.0, 1.0)),
             ("mini-upright", View::Lib, (1080.0, 2316.0, 2.6)),
             ("mini-lying", View::Lib, (2316.0, 1080.0, 2.6)),
-            ("stream-upright", View::Stream, (1080.0, 2316.0, 2.6)),
             ("stream-lying", View::Stream, (2316.0, 1080.0, 2.6)),
         ] {
             let mut s = State::new(None, |_| None, None, 48_000);
@@ -19269,14 +19267,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// The bars of the player, the DJ view and Prepare on an upright phone at 1.18, and 2.36 as its player is drawn.
+    /// The bars of the player and Games on an upright phone at 1.18, and 2.36 as its player is drawn.
     #[test]
     #[ignore = "draws on a GPU and writes pictures"]
     fn pictures_of_the_bars_at_the_phones_scale() {
         use super::*;
         let dir = std::path::Path::new("/tmp/sharp");
         std::fs::create_dir_all(dir).unwrap();
-        for (view, name) in [(View::Lib, "player"), (View::Dj, "dj"), (View::Prepare, "prepare")] {
+        for (view, name) in [(View::Lib, "player"), (View::Games, "games")] {
             for scale in [1.18f32, 2.36] {
                 let (w, h) = (1080.0, 2316.0);
                 let mut s = State::new(None, |_| None, None, 48_000);
@@ -19307,7 +19305,7 @@ pub(crate) mod tests {
     #[test]
     fn a_deck_whose_song_is_still_decoding_paints_in_every_dj_layout() {
         use super::*;
-        let sizes = [(1920.0, 1080.0, 1.0), (2316.0, 1080.0, 2.6), (1080.0, 2316.0, 2.6), (900.0, 600.0, 1.0)];
+        let sizes = [(1920.0, 1080.0, 1.0), (2316.0, 1080.0, 2.6), (900.0, 600.0, 1.0)];
         for (w, h, scale) in sizes {
             for view in [View::Dj, View::Wave] {
                 let mut s = State::new(None, |_| None, None, 48_000);
@@ -19353,7 +19351,7 @@ pub(crate) mod tests {
                     s.tick();
                     p.begin(scale);
                     crate::sugar::paint(&mut p, &mut s, w / scale, h / scale);
-                    let shape = (0..3).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
+                    let shape = (0..crate::sugar::panes::SHAPES).find(|&n| s.pane_rooms[n].total > 0.0).unwrap_or(0);
                     let total = s.pane_rooms[shape].total;
                     let waves = s.pane_rooms[shape].default[0] / total;
                     let decks = tall / total;

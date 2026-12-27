@@ -209,7 +209,6 @@ pub enum Mark {
     Shrink,
     Down,
     Back,
-    More,
     Home,
     Search,
     Library,
@@ -388,11 +387,6 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         Mark::Down => {
             stroke(p, at(-0.7, -0.3), at(0.0, 0.4), w, c);
             stroke(p, at(0.7, -0.3), at(0.0, 0.4), w, c);
-        }
-        Mark::More => {
-            for n in [-0.7, 0.0, 0.7] {
-                p.rect(cx + u * n - w * 0.8, cy - w * 0.8, w * 1.6, w * 1.6, w * 0.8, c);
-            }
         }
         Mark::Back => {
             stroke(p, at(0.3, -0.7), at(-0.4, 0.0), w, c);

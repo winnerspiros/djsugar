@@ -252,18 +252,7 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         ],
     };
     p.text(x, y + 58.0, Style::new(14.5, Weight::Regular, SOFT), joined(&mut buf, &count));
-    // The way to the decks and the app's menu, when no bar over the player has them.
-    let mut cx = x + w - 24.0;
-    if r.y < 1.0 {
-        let menu = (cx, y + 30.0);
-        round(p, s, menu, 24.0, 0x20, key(K_PRESS, 44), Target::AppMenu);
-        mark(p, Mark::More, menu, 9.5, TEXT);
-        cx -= 56.0;
-        let decks = (cx, y + 30.0);
-        round(p, s, decks, 24.0, 0x20, key(K_PRESS, 45), Target::View(crate::state::View::Dj));
-        mark(p, Mark::Wave, decks, 9.5, TEXT);
-        cx -= 56.0;
-    }
+    let cx = x + w - 24.0;
     // On the narrowest phones the title keeps its room: search is in the bar at the foot as well.
     let title = x + p.text_width(Style::new(34.0, Weight::Bold, TEXT), "Listen") + 8.0;
     if cx - 24.0 >= title {

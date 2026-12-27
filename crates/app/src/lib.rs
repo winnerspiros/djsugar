@@ -286,7 +286,7 @@ impl Ui {
         self.state.mini
     }
 
-    /// Perform, Listen or Games is shown, so the window may be turned upright.
+    /// Listen or Games is shown, so the window may be turned upright.
     pub fn upright_allowed(&self) -> bool {
         may_stand(&self.state)
     }
@@ -2240,10 +2240,10 @@ fn let_go(data: &'static [u8]) {
     let _ = data;
 }
 
-/// Whether the phone may turn upright for the view shown: Perform, Listen and Games lay themselves out for
-/// either shape, while Prepare, Lighting and Create turn the phone on its side.
+/// Whether the phone may turn upright for the view shown: only Listen and Games lay themselves out for it,
+/// every other mode turns the phone on its side.
 fn may_stand(s: &State) -> bool {
-    !s.mini && !matches!(s.view, state::View::Prepare | state::View::Light | state::View::Create)
+    !s.mini && matches!(s.view, state::View::Lib | state::View::Games)
 }
 
 #[cfg(test)]
@@ -2329,18 +2329,18 @@ mod fit_tests {
 mod stand_tests {
     use crate::state::{State, View};
 
-    /// Perform, Listen and Games are laid out for the tall shape; Prepare, Lighting and Create turn the phone.
+    /// Listen and Games are laid out for the tall shape; every other mode turns the phone.
     #[test]
-    fn the_phone_lies_down_for_prepare_lighting_and_create_only() {
+    fn the_phone_stands_for_listen_and_games_only() {
         let mut s = State::new(None, |_| None, None, 48_000);
         for (view, stands) in [
             (View::Lib, true),
             (View::Games, true),
-            (View::Dj, true),
-            (View::Wave, true),
-            (View::Fx, true),
-            (View::Stream, true),
-            (View::Ctl, true),
+            (View::Dj, false),
+            (View::Wave, false),
+            (View::Fx, false),
+            (View::Stream, false),
+            (View::Ctl, false),
             (View::Prepare, false),
             (View::Light, false),
             (View::Create, false),

@@ -35,15 +35,15 @@ fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, (on, colour): (b
     hit(s, r, t);
 }
 
-pub fn dj(p: &mut Painter, s: &mut State, r: Rect, stacked: bool) {
+pub fn dj(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, BACKDROP);
     let [left, right] = s.fore();
     // With four decks, the one behind each shows as a strip on its partner's outer edge, a tap bringing it
     // forward, when the room leaves the decks in front enough height.
-    let stacked = stacked || r.w < MIXER.0 * 3.2;
+    let stacked = r.w < MIXER.0 * 3.2;
     let strip = if s.four() { STRIP + 1.0 } else { 0.0 };
     if stacked {
-        // Portrait: decks stacked full width, the mixer between them.
+        // Narrow: decks stacked full width, the mixer between them.
         let mh = MIXER.1.min(r.h * 0.34).round();
         let strip = if (r.h - mh - 2.0) * 0.5 - strip >= MIN_DECK { strip } else { 0.0 };
         let dh = ((r.h - mh - 2.0) * 0.5 - strip).floor();

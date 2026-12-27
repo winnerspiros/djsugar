@@ -2631,8 +2631,8 @@ mod tests {
             })
             .collect();
         let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
-        // A phone on its side and a laptop: each keeps a bar over the player.
-        for (w, h) in [(1158.0, 540.0), (1440.0, 900.0)] {
+        // A phone upright and on its side, and a laptop: each keeps a bar over the player.
+        for (w, h) in [(1080.0 / 2.36, 2316.0 / 2.36), (1158.0, 540.0), (1440.0, 900.0)] {
             let mut under = 0;
             for at in (0..60).map(|n| n as f32 * 8.0) {
                 s.listen.scroll[SCROLL_HOME].at = at;
@@ -2651,7 +2651,7 @@ mod tests {
     }
 
     #[test]
-    fn no_tile_of_a_page_scrolled_up_lies_on_the_upright_players_fixed_top() {
+    fn the_words_at_the_upright_players_top_stay_sharp_as_its_pages_scroll() {
         let mut s = player();
         s.listen.online.picks.1 = (0..14)
             .map(|n| sugar_net::Hit {
@@ -2665,7 +2665,6 @@ mod tests {
             .collect();
         let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         let (w, h) = (1080.0 / 2.36, 2316.0 / 2.36);
-        let mut seen = Vec::new();
         for (tab, scroll, at) in
             [(LISTEN_HOME, SCROLL_HOME), (LISTEN_SEARCH, SCROLL_SEARCH), (LISTEN_LISTS, SCROLL_LISTS)]
                 .into_iter()
@@ -2675,7 +2674,6 @@ mod tests {
             s.listen.scroll[scroll].at = at;
             p.begin(2.36);
             crate::sugar::paint(&mut p, &mut s, w, h);
-            let words: Vec<[f32; 2]> = p.glyphs().iter().filter(|g| g.pos[1] < 150.0).map(|g| g.pos).collect();
             for g in p.glyphs().iter().filter(|g| g.pos[1] < 150.0) {
                 let whole = g.pos[0].fract() == 0.0 && g.pos[1].fract() == 0.0;
                 assert!(
@@ -2685,13 +2683,7 @@ mod tests {
                     g.turn
                 );
             }
-            let on = |r: &[f32; 4]| {
-                words.iter().any(|q| q[0] >= r[0] && q[0] < r[0] + r[2] && q[1] >= r[1] && q[1] < r[1] + r[3])
-            };
-            // The head's own frost lies under its words by design; flat, it is told from the rows' glass.
-            seen.extend(p.panes().iter().filter(|g| g.curve > 0.0 && on(&g.rect)).map(|g| (at, g.rect)));
         }
-        assert!(seen.is_empty(), "glass of rows scrolled up lies on the top's words: {seen:?}");
     }
 
     /// Draws the player's pages scrolled part way, upright and lying, as PPM pictures in /tmp/nav-pics.

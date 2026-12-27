@@ -304,20 +304,19 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let tall = h > w * 1.1;
     // The music video over the whole window keeps no bar above it either.
     let whole = s.view == View::Lib && (s.listen_full || s.listen.film_whole);
+    // Upright, the song's page open over the player is a sheet over the whole screen, bar and all.
+    let sheet = s.view == View::Lib && tall && w < 1100.0 && s.listen.open;
     let wide = w >= 1100.0 && !whole;
     let row = if tall { MODE_ROW } else { TOOLBAR };
     let bar = if wide {
         TOP_BAR
-    } else if s.view == View::Lib && tall {
-        // Upright the player has the whole screen: its home has the way back to the decks.
-        0.0
-    } else if whole {
-        // Given the whole screen on its side, the player keeps nothing above it.
+    } else if whole || sheet {
+        // Given the whole screen, the player keeps nothing above it.
         0.0
     } else if mode_of(s.view) != View::Dj {
         // The other modes keep the modes alone above them: the decks' tools are not theirs.
         row
-    } else if w < 720.0 || (tall && w < 1100.0) {
+    } else if w < 720.0 {
         row + TOOLBAR * 3.0
     } else {
         row + TOOLBAR
@@ -334,12 +333,12 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             footer(p, s, Rect::new(0.0, h - foot, w, foot));
         }
         let r = Rect::new(0.0, bar, w, h - bar - foot);
-        if s.view == View::Dj { perform(p, s, r) } else { views(p, s, r, tall) }
+        if s.view == View::Dj { perform(p, s, r) } else { views(p, s, r) }
     } else {
         if bar > 0.0 && !under {
             toolbar(p, s, Rect::new(0.0, 0.0, w, bar), row, theme::PANEL);
         }
-        views(p, s, Rect::new(0.0, bar, w, h - bar), tall);
+        views(p, s, Rect::new(0.0, bar, w, h - bar));
     }
     if under {
         let r = Rect::new(0.0, 0.0, w, bar);
@@ -391,7 +390,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 }
 
 /// The views as the narrow toolbar picks them, in the area under the top bar.
-fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
+fn views(p: &mut Painter, s: &mut State, area: Rect) {
     // The player is its own: no effects or samplers bars over it.
     if s.view == View::Lib {
         return crate::listen::listen(p, s, area);
@@ -421,33 +420,23 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             let tall_by = 1.0 + 0.2 * f32::from(s.wave_height);
             let wh = (total * 0.22 * tall_by).round().clamp(40.0, (160.0 * tall_by).max(56.0)).min(total * 0.5);
             let lower = total - wh;
-            let dh = if tall {
-                if lower < 900.0 { lower } else { (lower * 0.75).min(1000.0) }
-            } else {
-                crate::classic::height(lower * 0.62).max(150.0)
-            }
-            .min(lower);
-            let least = [40.0, if tall { CLASSIC_LEAST.1 } else { CLASSIC_LEAST.0 }, LIBRARY_LEAST];
-            let shape = if tall { 2 } else { 1 };
-            let (bands, h) = bands(s, shape, Rect::new(0.0, y, w, rest), ([wh, dh, total - wh - dh], least));
+            let dh = crate::classic::height(lower * 0.62).max(CLASSIC_LEAST).min(lower);
+            let least = [40.0, CLASSIC_LEAST, LIBRARY_LEAST];
+            let (bands, h) = bands(s, 1, Rect::new(0.0, y, w, rest), ([wh, dh, total - wh - dh], least));
             if h[0] > 0.0 {
                 waveforms(p, s, bands[0]);
             }
             if h[1] > 0.0 {
-                crate::classic::dj(p, s, bands[1], tall);
+                crate::classic::dj(p, s, bands[1]);
             }
             if h[2] > 0.0 {
                 under_decks(p, s, bands[2]);
             }
-            dividers(p, s, shape, Rect::new(0.0, y, w, rest), h);
+            dividers(p, s, 1, Rect::new(0.0, y, w, rest), h);
         }
         View::Wave => {
             let bar = (rest * 0.38).round().clamp(86.0, 115.0);
-            let lyr = if tall { (rest * 0.3).round() } else { 0.0 };
-            waveforms(p, s, Rect::new(0.0, y, w, rest - bar - lyr));
-            if lyr > 0.0 {
-                lyrics(p, s, Rect::new(0.0, y + rest - bar - lyr, w, lyr));
-            }
+            waveforms(p, s, Rect::new(0.0, y, w, rest - bar));
             minis(p, s, Rect::new(0.0, h - bar, w, bar));
         }
         View::Lib | View::Prepare | View::Light | View::Create | View::Games => {}
@@ -463,11 +452,9 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
         View::Ctl => {
             let wh = (rest * 0.42).round();
             waveforms(p, s, Rect::new(0.0, y, w, wh));
-            let lw = if tall { 0.0 } else { (w * 0.3).clamp(220.0, 380.0) };
+            let lw = (w * 0.3).clamp(220.0, 380.0);
             library(p, s, Rect::new(0.0, y + wh + 2.0, w - lw, rest - wh - 2.0));
-            if lw > 0.0 {
-                lyrics(p, s, Rect::new(w - lw, y + wh + 2.0, lw, rest - wh - 2.0));
-            }
+            lyrics(p, s, Rect::new(w - lw, y + wh + 2.0, lw, rest - wh - 2.0));
         }
     }
 }
@@ -539,8 +526,8 @@ fn lower_band(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// The least height the library is still of use in: its column heads and three rows.
 const LIBRARY_LEAST: f32 = 90.0;
-/// The least height of the Classic skin's decks, on its side and upright.
-const CLASSIC_LEAST: (f32, f32) = (150.0, 300.0);
+/// The least height of the Classic skin's decks.
+const CLASSIC_LEAST: f32 = 150.0;
 
 /// The DJ view's bands in `area` for view shape `shape`, from where they start out and their least heights, as the
 /// DJ has dragged them; the room is noted for the dividers' drag to work in.
@@ -1486,7 +1473,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, row: f32, fill: u32) {
     if mode_of(s.view) != View::Dj {
         return;
     }
-    // Perform's own panes under the modes: a row of their own upright, before the decks' tools lying.
+    // Perform's own panes under the modes: a row of their own when narrow, else before the decks' tools.
     p.rect(r.x, r.y + row - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     let under = Rect::new(r.x, r.y + row, r.w, TOOLBAR);
     let (r, mut x) = if two {
@@ -4670,10 +4657,10 @@ mod notice_tests {
     }
 
     #[test]
-    fn the_upright_bar_has_the_six_modes_and_perform_its_panes_under_them() {
+    fn the_upright_bar_has_the_six_modes_over_listen_and_games() {
         // The owner's phone, the common sizes and the smallest window the app opens at.
         for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (412.0, 915.0), (360.0, 800.0), (320.0, 640.0)] {
-            for view in [View::Dj, View::Wave, View::Games] {
+            for view in [View::Lib, View::Games] {
                 let mut s = State::new(None, |_| None, None, 48_000);
                 s.view = view;
                 let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
@@ -4687,31 +4674,11 @@ mod notice_tests {
                         assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
                     }
                 }
-                // Perform's panes are a row under the modes, and only in Perform.
+                // Perform's panes are Perform's alone, and Perform lies on its side.
                 for (name, v) in PANES.into_iter().skip(1) {
-                    let pane = s.rect_of(Target::View(v));
-                    if view == View::Games {
-                        assert!(pane.is_none(), "{w}: {name} is Perform's alone");
-                    } else {
-                        let t = pane.expect("a pane");
-                        assert!(t.y >= MODE_ROW && t.x + t.w <= w && t.w >= 40.0, "{w}: {name} under the modes, {t:?}");
-                    }
+                    assert!(s.rect_of(Target::View(v)).is_none(), "{w}: {name} is Perform's alone");
                 }
             }
-        }
-    }
-
-    #[test]
-    fn the_upright_player_has_a_door_to_the_decks_and_none_to_prepare() {
-        for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (320.0, 640.0)] {
-            let mut s = State::new(None, |_| None, None, 48_000);
-            s.view = View::Lib;
-            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-            p.begin(2.6);
-            paint(&mut p, &mut s, w, h);
-            let decks = s.rect_of(Target::View(View::Dj)).expect("a door to the decks");
-            assert!(decks.w >= 24.0 && decks.x >= 0.0 && decks.x + decks.w <= w, "{w}: whole on the screen, {decks:?}");
-            assert!(s.rect_of(Target::View(View::Prepare)).is_none(), "{w}: Prepare is only a tab at the top");
         }
     }
 

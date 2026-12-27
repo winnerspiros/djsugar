@@ -417,8 +417,8 @@ fn main() {
             continue;
         }
         for view in VIEWS {
-            // Prepare, Lighting and Create turn the phone on its side: they have no upright frames.
-            if h > w && matches!(view, "PREP" | "LIGHT" | "CREATE") {
+            // Only Listen and Games stand upright; every other mode turns the phone on its side.
+            if h > w && !matches!(view, "LIB" | "GAMES") {
                 continue;
             }
             let tab = format!("View({})", view_name(view));
@@ -440,8 +440,7 @@ fn main() {
             // Prepare keeps them too, as the decks' tools are not its own.
             let player = matches!(view, "LIB" | "PREP" | "LIGHT" | "CREATE" | "GAMES") && !wide;
             // Every bar names the six modes alone; Perform's panes are under them only in Perform.
-            let upright_player = view == "LIB" && h > w && !wide;
-            for mode in ["Dj", "Prepare", "Lib", "Light", "Create", "Games"].iter().filter(|_| !upright_player) {
+            for mode in ["Dj", "Prepare", "Lib", "Light", "Create", "Games"] {
                 if !shown.iter().any(|(t, _)| *t == format!("View({mode})")) {
                     faults.push(format!("{name} {view}: the bar lost the {mode} mode"));
                 }
@@ -535,6 +534,10 @@ fn main() {
                 ui.tap("XyAim");
                 ui.tap("XyAim");
             }
+        }
+        // The decks' walk is drawn lying only: upright the phone turns for them.
+        if h > w {
+            continue;
         }
         menu(&mut ui, &mut r, name, &mut faults);
         save(&r, &out.join(format!("{name}-menu.png")));
@@ -1108,10 +1111,10 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
                 settle(ui, r);
                 settle(ui, r);
                 save(r, &out.join(format!("{name}-lib-film-words.png")));
-                ui.tap("ListenWords");
+                woken(ui, r, "ListenWords");
                 settle(ui, r);
                 save(r, &out.join(format!("{name}-lib-film.png")));
-                if !ui.tap("ListenFilm") {
+                if !woken(ui, r, "ListenFilm") {
                     faults.push(format!("{name}: full screen has no way back"));
                 }
             } else {
@@ -1181,6 +1184,16 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
 
 /// The player's History page: by day and sitting, found by a word, the decks' alone, pulled to look again, a
 /// song's menu, and cleared.
+/// Taps `name` on the full-screen video, first waking its controls if they have faded away.
+fn woken(ui: &mut Ui, r: &mut Renderer<'_>, name: &str) -> bool {
+    if !ui.targets().iter().any(|t| t.0 == name) && ui.tap("ListenFilmWake") {
+        for _ in 0..24 {
+            ui.render(r);
+        }
+    }
+    ui.tap(name)
+}
+
 fn history(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     let settle = |ui: &mut Ui, r: &mut Renderer<'_>| {
         for _ in 0..24 {
