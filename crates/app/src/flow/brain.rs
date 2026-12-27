@@ -872,9 +872,14 @@ fn on_form(b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
 /// Whether new analysis broke a plan: it no longer holds where it held, or the pair's beat or form read
 /// otherwise; a plan that never held (a fallback) is not made again on the same reading.
 pub fn broke(was: (&Aura, &Aura), now: (&Aura, &Aura), p: &Plan) -> bool {
-    let read =
-        |(a, b): (&Aura, &Aura)| (together(a, b), unheard(a, b), near(a, b), a.phrases.clone(), b.phrases.clone());
-    !holds(now.0, now.1, p) && (holds(was.0, was.1, p) || read(was) != read(now))
+    let read = |(a, b): (&Aura, &Aura)| (together(a, b), unheard(a, b), near(a, b));
+    // Lines are compared by where they start: a phrase's energy or kind refined, or float noise, is no new form.
+    let lines = |x: &Aura, y: &Aura| {
+        x.phrases.len() == y.phrases.len()
+            && x.phrases.iter().zip(&y.phrases).all(|(m, n)| (m.start - n.start).abs() < 0.05)
+    };
+    let same = read(was) == read(now) && lines(was.0, now.0) && lines(was.1, now.1);
+    !holds(now.0, now.1, p) && (holds(was.0, was.1, p) || !same)
 }
 
 /// Whether a plan made earlier still holds on the songs as heard now (safe, musical, on their form), so new
@@ -2608,6 +2613,29 @@ mod tests {
         assert!(!holds(&a, &later, &p) && !broke((&a, &b), (&a, &later), &p), "heard alike: kept");
         later.confidence = 0.1;
         assert!(broke((&a, &b), (&a, &later), &p), "B's beat no longer heard: planned again");
+    }
+
+    /// The log's '[(134.6, 188.4), (133.2, 185.4)] -> the same': phrases refined in energy or by float noise
+    /// alone are the same form, so a fallback on them is kept; a line that moved is a new reading.
+    #[test]
+    fn refined_phrases_on_one_grid_replan_nothing() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, length: f64| {
+            let bar = 240.0 / bpm;
+            let phrases = (0..6).map(|k| Phrase { start: (k * 8) as f64 * bar, kind: PhraseKind::Drop, energy: 0 });
+            Aura { bpm, grid: true, confidence: 0.6, bar, phrases: phrases.collect(), ..bare(length) }
+        };
+        let (a, b) = (song(134.6, 188.4), song(133.2, 185.4));
+        let p = Plan { out_at: -1.0, ..shape(&a, &b, Kind::DropCut, &mut 1) };
+        let mut later = b.clone();
+        for x in &mut later.phrases {
+            x.energy = 3;
+            x.start += 1e-4;
+        }
+        assert!(!holds(&a, &b, &p) && !broke((&a, &b), (&a, &later), &p), "same lines: kept");
+        later.phrases[2].start += 2.0;
+        assert!(broke((&a, &b), (&a, &later), &p), "a line moved: planned again");
     }
 
     /// The log's pairs 2-3% apart, B's grid fit 0.00 and 0.06 but its tempo the catalogue's: each a beat-mixed
