@@ -108,6 +108,21 @@ The action decoder (recreate, `flow-research/decode`) is the translator from mix
 actions, so its coverage caps what C can learn; it is assessed on Norita before C is trained.
 Lanes without decoded curves are masked in the loss.
 
+### Translator quality on Norita (2026-12-27)
+Measured from `recreate/TrR1cND` (10 min of 61) and `norita_wolf` (10 min):
+- Stem energy explained by matched songs: 70% (TrR1cND), 28% (wolf). After the action fit only
+  12-38% per stem, so most of what she does is not yet explained.
+- TrR1cND v1: 1513 events, 858 (57%) `unexplained_burst`, median confidence 0.15; 411 mapped actions,
+  only 229 at confidence >= 0.5. v2 relabels bursts as samples (460) and scratches (73), but on
+  synthetic held-out sets sample recall is 0.08 and scratch, phaser and flanger precision is 0.
+- Solid on synthetic tests: hot cue jumps, loops, loop rolls, eq kills (P = R = 1). Weak: fades (P 0.57),
+  echo/reverb tails (P 0.40), gate, filters, stem mutes on real sets.
+- Only 2 of 2 decoded windows exist; the v3 real-set decode never finished. So C cannot be trained yet:
+  the translator explains under half of a turntablist set and its labels on the busiest lanes are noise.
+Gaps to fix before C: whole-set decodes, a sample/scratch detector with real recall, per-lane
+confidence calibrated on renders of known programs, and per-beat resampling in `lanes.rs` order.
+P and S do not need the translator: they train on cue points and tracklists.
+
 ## 7. Training and evaluation
 - Split by DJ, not by mix: 10% of DJs held out, so metrics say whether it learned DJing or one DJ.
 - Metrics:
