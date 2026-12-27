@@ -454,6 +454,22 @@ impl Scroll {
         !self.held && (self.homing.is_some() || self.vel != 0.0 || self.at < 0.0 || self.at > self.max.max(0.0))
     }
 
+    /// What keeps it from rest, for the log.
+    pub fn why(&self) -> String {
+        let how = if self.held {
+            "held"
+        } else if self.homing.is_some() {
+            "gliding home"
+        } else if self.vel != 0.0 {
+            "gliding"
+        } else if self.at < 0.0 || self.at > self.max.max(0.0) {
+            "past an end"
+        } else {
+            "its bar fading"
+        };
+        format!("{how} at {:.0} of {:.0}, {:.0} pt/s", self.at, self.max, self.vel)
+    }
+
     /// How much of its bar shows, 1 while it moves down to 0 a little after it stops.
     pub fn bar(&self) -> f32 {
         if self.held {

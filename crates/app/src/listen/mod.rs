@@ -547,10 +547,15 @@ impl Player {
     }
 
     /// What keeps the player drawing every frame, for the log: the first of its reasons.
-    pub fn kept_by(&self) -> Option<&'static str> {
+    pub fn kept_by(&self) -> Option<String> {
+        if self.springs.moving() {
+            return Some("springs".into());
+        }
+        // Which list and how, so a log shows what never settles.
+        if let Some((n, l)) = self.scroll.iter().enumerate().find(|(_, l)| l.moving() || l.bar() > 0.0) {
+            return Some(format!("a list ({n}: {})", l.why()));
+        }
         [
-            (self.springs.moving(), "springs"),
-            (self.scroll.iter().any(|l| l.moving() || l.bar() > 0.0), "a list"),
             (self.covers.waiting > 0, "covers"),
             (self.smooth, "bubbles or words"),
             (self.drift, "drifting bubbles"),
@@ -559,7 +564,7 @@ impl Player {
             (self.typed.is_some(), "typing"),
         ]
         .into_iter()
-        .find_map(|(on, why)| on.then_some(why))
+        .find_map(|(on, why)| on.then(|| why.to_string()))
     }
 
     /// Changes the words searched for, the list they find back at its top.

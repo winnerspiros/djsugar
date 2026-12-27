@@ -616,7 +616,10 @@ impl Ui {
             };
             let (slowest, slowest_core) = self.state.take_slowest();
             let locked: Vec<String> =
-                self.state.keylocked().iter().map(|(d, pct)| format!("deck {d} at {pct:+.1}%")).collect();
+                // At its own tempo a keylocked deck plays unstretched: the stretcher only runs off it.
+                self.state.keylocked().iter().map(|(d, pct)| {
+                    format!("deck {d} at {pct:+.1}%{}", if pct.abs() < 0.01 { " (unstretched)" } else { "" })
+                }).collect();
             let callbacks = format!(
                 "{callbacks}slowest callback {slowest:.0} us on core {}; keylocked: {}; ",
                 slowest_core.map_or_else(|| "?".into(), |c| c.to_string()),
