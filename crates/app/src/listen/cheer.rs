@@ -781,7 +781,7 @@ mod tests {
         assert_eq!((c.streak, c.alive), (3, c.n));
         assert!(c.n >= first + 12, "a tap adds to the pile and a streak throws more: {first} then {}", c.n);
         assert_eq!(pool, c.bits.as_ptr(), "the pool is used again, not made anew");
-        for k in 0..8 {
+        for k in 0..MOST as u64 / 8 {
             c.start(true, true, false, 11 + k, 1);
         }
         assert_eq!(c.n, MOST, "a spam fills the pool, the oldest let go");
