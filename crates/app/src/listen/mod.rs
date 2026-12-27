@@ -5,6 +5,7 @@
 pub(crate) mod alike;
 pub(crate) mod browse;
 pub(crate) mod cheer;
+mod find;
 pub(crate) mod glass;
 mod history;
 mod liquid;
@@ -67,6 +68,7 @@ const K_WORDS: u32 = 15;
 const K_HISTORY: u32 = 16;
 const K_FILM: u32 = 17;
 const K_ALIKE: u32 = 18;
+const K_FIND: u32 = 19;
 /// How long the full-screen video's controls stay after a touch.
 pub const FILM_AWAKE: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long full screen waits for a video that stopped showing (a sharper one taking over, the song changing)
@@ -243,6 +245,8 @@ pub struct Player {
     pub film_whole: bool,
     /// When the full-screen video was last touched: its controls show for a while after.
     pub film_woke: Option<Instant>,
+    /// The search over full screen: whether it is open or going, and since when.
+    pub film_find: Option<(bool, Instant)>,
     /// Where the video last stood on the page, and its corners' radius: full screen grows from there.
     film_from: (Rect, f32),
     /// Two fingers on the song's page, pulling the video open or giving it back.
@@ -336,6 +340,7 @@ impl Default for Player {
             menu_was: None,
             film_whole: false,
             film_woke: None,
+            film_find: None,
             film_from: (Rect::default(), 0.0),
             pinch: None,
             film_spot: None,
@@ -877,8 +882,9 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
         if k > 0.001 {
             p.layer();
             alike::panel(p, s, panel, pal, k, window.w > window.h);
-            song_menu(p, s, window);
         }
+        find::bar(p, s, window, pal);
+        song_menu(p, s, window);
         s.listen.smooth = live.is_some_and(|d| s.telemetry.decks[d].playing) && s.listen_words;
         return;
     }

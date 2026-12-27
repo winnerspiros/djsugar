@@ -1494,6 +1494,7 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let awake = !on
         || held
         || s.listen.online.alike.open
+        || s.listen.film_find.is_some()
         || s.listen.film_woke.is_some_and(|t| t.elapsed() < super::FILM_AWAKE);
     let a = s.listen.springs.from(key(K_FILM, 1), 0.0, if awake { 1.0 } else { 0.0 }, GLIDE, 0.001);
     // Folded away, the words sung still lie over the picture's foot, rising above the controls while they show.
@@ -1541,6 +1542,13 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     mark(p, Mark::Related, m, 7.5, dim(if lit { pal.lit } else { WHITE }, a));
     if a > 0.5 {
         touch(s, Rect::new(m.0 - 24.0, m.1 - 24.0, 48.0, 48.0), Target::ListenAlike);
+    }
+    // The search, laid over the picture without leaving it.
+    let m = (m.0 - 48.0, c.1);
+    glass::film(p, Rect::new(m.0 - 18.0, m.1 - 18.0, 36.0, 36.0), 18.0, 0x14, a);
+    mark(p, Mark::Search, m, 7.5, dim(WHITE, a));
+    if a > 0.5 {
+        touch(s, Rect::new(m.0 - 24.0, m.1 - 24.0, 48.0, 48.0), Target::ListenFind);
     }
     glass::film(p, Rect::new(c.0 - 18.0, c.1 - 18.0, 36.0, 36.0), 18.0, 0x14, a);
     mark(p, Mark::Shrink, c, 7.5, dim(WHITE, a));

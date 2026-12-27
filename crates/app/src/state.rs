@@ -662,6 +662,10 @@ pub enum Target {
     ListenFilm,
     /// The full-screen video itself: a tap shows its controls, or sends them away.
     ListenFilmWake,
+    /// The search over full screen opened or closed; its bar, which keeps it open; anywhere off it, which closes it.
+    ListenFind,
+    ListenFindBar,
+    ListenFindOff,
     /// Opens the page of the song playing, and sends it back down.
     ListenOpen,
     /// The lying phone's seam between the song playing and the pages, dragged to share the width.
@@ -8777,7 +8781,22 @@ impl State {
 
     /// Whether what is typed goes to the player's search.
     fn listen_typing(&self) -> bool {
-        self.view == View::Lib && self.listen.typing && self.listen_tab == LISTEN_SEARCH
+        self.view == View::Lib && (self.listen.typing && self.listen_tab == LISTEN_SEARCH || self.film_finding())
+    }
+
+    /// Whether the search over the full-screen video is open.
+    pub fn film_finding(&self) -> bool {
+        self.listen.film_find.is_some_and(|f| f.0)
+    }
+
+    /// Opens or closes the search over the full-screen video; the video, its words and related songs stay.
+    pub(crate) fn film_find(&mut self, open: bool) {
+        if open == self.film_finding() || open && !self.listen.film_whole {
+            return;
+        }
+        let now = std::time::Instant::now();
+        self.listen.film_find = Some((open, now));
+        self.listen.film_woke = Some(now);
     }
 
     fn hub_typing(&self) -> bool {
@@ -9008,6 +9027,13 @@ impl State {
         if std::mem::take(&mut self.quit_ask) {
             return true;
         }
+        // Over full screen Back closes a song's menu held open on the search, then the search.
+        if self.film_finding() {
+            if self.listen.menu.take().is_none() {
+                self.film_find(false);
+            }
+            return true;
+        }
         if self.pref_menu.take().is_some() || self.page_menu.take().is_some() {
             return true;
         }
@@ -9202,6 +9228,15 @@ impl State {
             self.ask_quit();
             return;
         }
+        // Over full screen the search takes every key: Ctrl+S closes it, and nothing else of the player's acts.
+        if self.film_finding() {
+            match key {
+                Key::Char(c) if m.ctrl && unshift(c).eq_ignore_ascii_case(&'s') => self.film_find(false),
+                Key::Enter => self.listen_find(),
+                _ => {}
+            }
+            return;
+        }
         if m.ctrl {
             self.shortcut(key, m);
             return;
@@ -9336,6 +9371,7 @@ impl State {
                 self.search_focus = true;
             }
             'n' => self.press(Target::NewPlaylist, 0.0, 0.0),
+            's' if self.view == View::Lib && self.listen.film_whole => self.film_find(true),
             'r' => self.press(Target::Record, 0.0, 0.0),
             'o' => self.load_pick(usize::from(m.shift)),
             ',' => self.press(Target::Prefs(0), 0.0, 0.0),
@@ -11919,6 +11955,9 @@ impl State {
                     "full screen of the music video left by its mark"
                 });
             }
+            Target::ListenFind => self.film_find(!self.film_finding()),
+            Target::ListenFindBar => {}
+            Target::ListenFindOff => self.film_find(false),
             Target::ListenFilmWake => {
                 let now = std::time::Instant::now();
                 let awake = self.listen.film_woke.is_some_and(|t| now.duration_since(t) < crate::listen::FILM_AWAKE);
@@ -15841,7 +15880,10 @@ impl State {
         self.listen_related();
         self.listen_alike();
         self.listen_radio();
-        if self.listen.words_rest() && self.view == View::Lib && self.listen_tab == LISTEN_SEARCH {
+        if self.listen.words_rest()
+            && self.view == View::Lib
+            && (self.listen_tab == LISTEN_SEARCH || self.film_finding())
+        {
             self.listen_find();
         }
         if self.listen.sleep.is_some_and(|(at, _)| at <= crate::clock::now()) {
@@ -20223,6 +20265,48 @@ pub(crate) mod tests {
         assert!(s.listen.film_woke.is_some());
         s.press(Target::ListenFilmWake, 0.0, 0.0);
         assert!(s.listen.film_woke.is_none());
+    }
+
+    #[test]
+    fn the_search_over_full_screen_opens_and_closes_leaving_the_video_its_words_and_related_songs() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen.open = true;
+        s.press(Target::ListenFilm, 0.0, 0.0);
+        s.listen.film_whole = true;
+        s.press(Target::ListenWords, 0.0, 0.0);
+        s.listen.online.alike.open = true;
+        let kept =
+            |s: &State| (s.listen_film, s.listen.film_whole, s.listen_words, s.film_lines, s.listen.online.alike.open);
+        let was = kept(&s);
+        let ctrl_s = Mods { ctrl: true, ..Default::default() };
+        s.key_press(Key::Char('s'), ctrl_s);
+        assert!(s.film_finding() && s.typing(), "Ctrl+S opens it and typing goes to it");
+        s.key_press(Key::Char('k'), Mods::default());
+        s.key_press(Key::Char('f'), ctrl_s);
+        assert_eq!(kept(&s), was, "no key of the player's acts under it");
+        s.key_press(Key::Char('s'), ctrl_s);
+        assert!(!s.film_finding());
+        assert_eq!(kept(&s), was);
+        s.press(Target::ListenFind, 0.0, 0.0);
+        assert!(s.film_finding(), "its mark opens it");
+        s.key_press(Key::Escape, Mods::default());
+        assert!(!s.film_finding() && kept(&s) == was, "Escape closes it and only it");
+        s.press(Target::ListenFind, 0.0, 0.0);
+        s.press(Target::ListenFindBar, 0.0, 0.0);
+        assert!(s.film_finding(), "a touch on the bar keeps it");
+        // A song held or right-clicked offers its menu over it; away from the menu only the menu goes.
+        s.listen.menu = Some(crate::listen::SongMenu {
+            what: Target::ListenOnline(crate::listen::browse::FOUND, 0),
+            at: (10.0, 10.0),
+            lists: false,
+        });
+        assert!(s.dismiss() && s.listen.menu.is_none() && s.film_finding());
+        s.press(Target::ListenFindOff, 0.0, 0.0);
+        assert!(!s.film_finding() && kept(&s) == was, "a touch off it closes it");
+        s.listen.film_whole = false;
+        s.press(Target::ListenFind, 0.0, 0.0);
+        assert!(!s.film_finding(), "it opens only over full screen");
     }
 
     #[test]

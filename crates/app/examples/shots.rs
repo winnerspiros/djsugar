@@ -1145,6 +1145,17 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
                 settle(ui, r);
                 settle(ui, r);
                 save(r, &out.join(format!("{name}-lib-film-words.png")));
+                // The search over full screen, typed into, then closed by its keys with the words still there.
+                if woken(ui, r, "ListenFind") {
+                    ui.text("daft punk");
+                    settle(ui, r);
+                    save(r, &out.join(format!("{name}-lib-film-find.png")));
+                    ui.key(Key::Char('s'), Mods { ctrl: true, ..Mods::default() });
+                    settle(ui, r);
+                    save(r, &out.join(format!("{name}-lib-film-found.png")));
+                } else {
+                    faults.push(format!("{name}: full screen has no search"));
+                }
                 woken(ui, r, "ListenWords");
                 settle(ui, r);
                 save(r, &out.join(format!("{name}-lib-film.png")));
