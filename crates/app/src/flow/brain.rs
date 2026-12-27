@@ -1057,6 +1057,13 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     if !super::timing::in_ok(b, p.in_at) {
         p.in_at = b.first.min(b.length * super::timing::IN_MOST);
     }
+    if kind == Kind::DropCut && b.grid && ctx.at.is_none() {
+        // The cut lands on B's first phrase past its intro, its bars before it on B's downbeats: not B's 0:00.
+        let lead = p.bars * b.bar;
+        let land = b.phrases.iter().filter(|x| x.kind != PhraseKind::Intro).map(|x| x.start);
+        let land = land.filter(|&t| t >= b.first + lead - 1e-3 && super::timing::in_ok(b, t - lead)).reduce(f64::min);
+        p.in_at = land.unwrap_or(b.first + lead) - lead;
+    }
     if ctx.at.is_none() && (whole(a) || whole(b)) {
         let soonest = super::timing::next_line(a, ctx.known.played.now + super::timing::LEAD);
         let out = whole_exit(a).max(soonest.min(a.heard_end() - super::ECHO_LEAST * a.bar));
@@ -2460,6 +2467,35 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "no candidate held (bpm, grids, sung, seed, counts): {failed:?}");
+    }
+
+    /// The fallback's cut between songs off one beat lands on B's first drop past its intro, B's bars before it
+    /// on its downbeats, not B started at 0:00 mid-bar.
+    #[test]
+    fn fallback_cut_lands_on_b_after_its_intro() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, first: f64| {
+            let bar = 240.0 / bpm;
+            let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Drop };
+            let phrases = (0..6).map(|k| Phrase { start: first + (k * 8) as f64 * bar, kind: kind(k), energy: 0 });
+            Aura {
+                bpm,
+                grid: true,
+                confidence: 1.0,
+                bar,
+                first,
+                phrases: phrases.collect(),
+                ..bare(first + 48.0 * bar)
+            }
+        };
+        let (a, b) = (song(100.0, 0.0), song(140.0, 0.31));
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        let p = fallback(&a, &b, &ctx, &mut 1);
+        assert_eq!(p.kind, Kind::DropCut);
+        let lands = p.in_at + p.bars * b.bar;
+        assert!((lands - b.phrases[1].start).abs() < 1e-6, "{p:?}");
     }
 
     /// The log's 'planned again, the new analysis broke it' on the same tempos and grids: a plan that held on
