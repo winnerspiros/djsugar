@@ -938,6 +938,19 @@ fn separate_with(audio: &Audio, from: usize, deck: Option<usize>, keep_going: im
             }
             turn.replace(take());
         }
+        if crate::background::stems_held_for_heat() {
+            let began = std::time::Instant::now();
+            crate::note(&format!("stems paused at heat level {}: no mix within a minute", crate::background::heat()));
+            drop(turn.take());
+            while crate::background::stems_held_for_heat() {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if !keep_going() {
+                    return false;
+                }
+            }
+            crate::note(&format!("stems go on after {} s paused for heat", began.elapsed().as_secs()));
+            turn.replace(take());
+        }
         pace.borrow_mut().set_urgent(urgent);
         if !pace.borrow_mut().between(urgent, &keep_going) {
             return false;

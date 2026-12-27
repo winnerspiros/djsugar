@@ -436,6 +436,16 @@ pub fn yield_to_mix() -> bool {
     MIX_SOON.load(Ordering::Relaxed) && heat_felt() >= 3
 }
 
+/// Whether stems wait for the phone to cool: in the player page from heat level 2 unless a mix is within a minute.
+/// Unpaced there as the next song's, m8w held the cores 93 s (187 J) of a hot session.
+pub fn stems_held_for_heat() -> bool {
+    stems_wait(player(), heat(), MIX_SOON.load(Ordering::Relaxed))
+}
+
+fn stems_wait(player: bool, heat: u8, mix_soon: bool) -> bool {
+    player && heat >= HOT && !mix_soon
+}
+
 static MIX_NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Tells heavy work which deck Flow mixes into next (None: none), so its analysis neither waits to play nor
@@ -1334,6 +1344,14 @@ pub fn music_for() -> Option<std::time::Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stems_rest_from_heat_two_in_the_player_unless_a_mix_is_near() {
+        assert!(!stems_wait(true, 1, false), "warm: stems go on");
+        assert!(stems_wait(true, HOT, false), "hot: they wait");
+        assert!(!stems_wait(true, 3, true), "a mix within a minute takes them");
+        assert!(!stems_wait(false, 3, false), "the DJ view waits on them");
+    }
+
     #[test]
     fn the_next_songs_beats_come_first_then_its_stems_and_lyrics_last_and_only_when_cool() {
         use super::{check_may_start, outranked, Work, KINDS};
