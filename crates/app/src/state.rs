@@ -7228,6 +7228,10 @@ impl State {
         let jumped = bar < -0.5 || (bar - run.at).abs() > 2.0;
         // A brake or spinback stops the first song on purpose.
         let stopped = window && !self.telemetry.decks[from].playing && !run.fired;
+        // B armed on A's line is held paused by the engine until then: no play is asked of it meanwhile.
+        if self.flow_begun.is_some_and(|t| crate::clock::now() < t) {
+            return;
+        }
         // The engine tells of the seek and the play a few blocks late: its first word is not a takeover.
         let settling =
             self.flow_begun.is_some_and(|t| crate::clock::elapsed(t) < std::time::Duration::from_millis(1500));
