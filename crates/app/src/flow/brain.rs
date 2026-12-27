@@ -1156,8 +1156,8 @@ fn in_time(a: &Aura, b: &Aura, p: &Plan) -> bool {
         || (near(a, b) && p.kind == Kind::LongBlend && short && !p.stems)
 }
 
-/// Tempos this close blend on any grid: the owner disliked echo-outs between songs 1.6% apart.
-const NEAR_GAP: f64 = 0.02;
+/// Tempos this close blend on any grid: the owner disliked echo-outs between songs 1.6% and 2.3% apart.
+const NEAR_GAP: f64 = super::human::CLOSE;
 
 /// Whether the two share a tempo closely enough to blend on an unsure grid; a song with no grid never does.
 fn near(a: &Aura, b: &Aura) -> bool {
@@ -2636,6 +2636,16 @@ mod tests {
         assert!(!holds(&a, &b, &p) && !broke((&a, &b), (&a, &later), &p), "same lines: kept");
         later.phrases[2].start += 2.0;
         assert!(broke((&a, &b), (&a, &later), &p), "a line moved: planned again");
+    }
+
+    /// The log's ISOS 133.3 into KOUKLA 136.4, 2.3% apart on grids 0.01/0.92: an 8-bar EQ blend, not the echo.
+    #[test]
+    fn close_pair_on_an_unsure_grid_blends() {
+        use super::super::timing::tests::bare;
+        let song = |bpm: f64, confidence: f32| Aura { bpm, grid: true, confidence, bar: 240.0 / bpm, ..bare(200.0) };
+        let (a, b) = (song(133.3, 0.01), song(136.4, 0.92));
+        let p = Plan { bars: 8.0, ..shape(&a, &b, Kind::LongBlend, &mut 1) };
+        assert!(near(&a, &b) && in_time(&a, &b, &p));
     }
 
     /// The log's pairs 2-3% apart, B's grid fit 0.00 and 0.06 but its tempo the catalogue's: each a beat-mixed
