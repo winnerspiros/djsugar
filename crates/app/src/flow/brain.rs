@@ -156,6 +156,8 @@ const NET_SHARE: f32 = 0.5;
 const TECH_SHARE: f32 = 0.0;
 /// Weight on the real seams' prior over a plan's length for where it leaves A and enters B.
 const IMITATE_SHARE: f32 = 0.25;
+/// Weight of the learned planner's log share of the plan's exit and entry bars.
+const LEARNED_SHARE: f32 = 0.15;
 /// How sure the priors are, as a variance per weight: wide enough that mixes differ.
 const PRIOR_VAR: f32 = 0.04;
 /// Seconds after a mix within which a skip counts against it.
@@ -552,6 +554,8 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         })
         .collect();
     let recipe = pick(a, b, ctx, pair_key, &pool);
+    let [sa, sb] = ctx.known.structure;
+    let (la, lb) = (super::learned::points(a, sa, false), super::learned::points(b, sb, true));
     let mut scored: Vec<(f32, Plan, Features)> = pool
         .into_iter()
         .filter(|(p, _)| match &recipe {
@@ -565,7 +569,10 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
             (
                 s - TIMING_SHARE * super::timing::in_cost(b, p.in_at)
                     + PLACE_SHARE * placed(a, b, &p, ctx)
-                    + soon(a, b, &p, ctx),
+                    + soon(a, b, &p, ctx)
+                    + LEARNED_SHARE
+                        * (super::learned::at(a, la.as_deref(), p.out_at)
+                            + super::learned::at(b, lb.as_deref(), p.in_at)),
                 p,
                 x,
             )

@@ -17,6 +17,7 @@ pub mod home;
 pub mod human;
 mod imitate;
 pub mod journal;
+mod learned;
 pub mod lanes;
 pub mod meta;
 pub mod move_prior;

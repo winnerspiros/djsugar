@@ -221,7 +221,7 @@ const URL: &str = "https://github.com/winnerspiros/djsugar/releases/download/npu
 
 /// Fetches `name` once on its own thread when it is not on hand (tried at most daily); without it Flow ranks as
 /// before.
-fn fetch(name: &'static str) {
+pub(super) fn fetch(name: &'static str) {
     let Some(dir) = dir() else { return };
     let file = dir.join(format!("{name}.rten"));
     let tried = dir.join(format!("{name}.tried"));
