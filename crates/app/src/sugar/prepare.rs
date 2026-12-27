@@ -40,9 +40,11 @@ mod browse;
 mod inbox;
 mod mixes;
 mod sets;
+mod track;
 pub use browse::{Bx, Finder};
 pub use inbox::Ib;
 pub use mixes::Mx;
+pub use track::Tk;
 /// Wider than this, every pane has a column of its own.
 const WIDE: f32 = 1100.0;
 /// Narrower than this, one column with a sheet from the foot.
@@ -123,6 +125,8 @@ pub enum Prep {
     Find(Bx),
     /// The Inbox's and the jobs sheet's own.
     Inbox(Ib),
+    /// The track editor's own.
+    Track(Tk),
 }
 
 /// A song's miniature: its sections and singing as shares of its length, worked out once per map.
@@ -218,6 +222,7 @@ pub struct Prepare {
     pub(crate) mix: mixes::Mixer,
     desk: sets::Desk,
     inbox: inbox::Inbox,
+    track: track::Editor,
 }
 
 /// The panes of the view at a size.
@@ -319,6 +324,7 @@ impl Prepare {
             || self.desk.drawing.is_some()
             || self.mix.moving()
             || self.find.busy()
+            || self.track.moving()
     }
 
     fn touched(&mut self) {
@@ -532,6 +538,9 @@ impl State {
             pr.inbox_wheel(dy);
             return true;
         }
+        if pr.track.is_open() {
+            return pr.track_wheel(x, y, dy, ctrl);
+        }
         let Some(n) = pr.areas.iter().position(|a| a.hit(x, y)) else { return false };
         pr.scroll[n] = (pr.scroll[n] - dy).max(0.0);
         true
@@ -555,7 +564,11 @@ impl Prepare {
         match t {
             Prep::Mix(m) => self.mix_press(s, m),
             Prep::Find(b) => self.find_press(s, b),
+            Prep::Track(x) => self.track_press(s, x),
             Prep::Section(n) => {
+                if self.track.is_open() {
+                    self.track_press(s, Tk::Close);
+                }
                 self.section = n;
                 self.sheet = false;
                 self.changed = Some(crate::clock::now());
@@ -596,18 +609,9 @@ impl Prepare {
                 }
             }
             Prep::Part(n) => {
-                let (Some(p), Some(row)) = (self.picked.clone(), self.picked_entry(s)) else { return };
-                let Some(m) = map::get(std::path::Path::new(&p)) else { return };
-                let Some(sec) = m.sections.get(usize::from(n)) else { return };
-                s.toast = Some((
-                    format!(
-                        "{} from {:.0} s: load the song on a free deck to hear it there",
-                        sec.kind.name(),
-                        sec.start
-                    ),
-                    crate::clock::now(),
-                ));
+                let Some(row) = self.picked_entry(s) else { return };
                 self.cursor = self.rows.iter().position(|&r| r == row).unwrap_or(self.cursor);
+                self.track_part(s, n);
             }
             Prep::CloseSheet => {
                 self.sheet = false;
@@ -727,6 +731,7 @@ impl Prepare {
         }
         match t {
             Prep::Mix(m) => self.mix_drag(m, x, y, delta),
+            Prep::Track(t) => self.track_drag(t, delta.0, delta.1),
             Prep::Find(b) => self.find_drag(b, x, y, delta),
             Prep::List => self.scroll[0] = (self.scroll[0] - delta.1).max(0.0),
             Prep::Item(_) if self.moving.is_some() => self.moving = self.moving.map(|(f, _)| (f, y)),
@@ -771,6 +776,10 @@ impl Prepare {
 
     fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         self.refresh(s);
+        if self.track.is_open() && key == Key::Escape {
+            self.track_press(s, Tk::Close);
+            return true;
+        }
         if self.section == MIX {
             let open = self.mix.open.is_some();
             let m = match key {
@@ -920,8 +929,11 @@ impl Prepare {
         if self.section == INBOX {
             return self.inbox_paint(p, s, body);
         }
+        self.track_tick(s);
         if self.section == MIX {
             self.mix_paint(p, s, body);
+        } else if self.track.is_open() {
+            self.track_paint(p, s, body);
         } else {
             self.sections(p, s, r, panes);
         }
@@ -1196,7 +1208,11 @@ impl Prepare {
                 r.x,
                 r.y + 170.0,
                 bh,
-                &[("MAP THIS SONG NOW", false, Prep::MapNow), ("ADD TO SET", false, Prep::AddPicked)],
+                &[
+                    ("MAP THIS SONG NOW", false, Prep::MapNow),
+                    ("EDIT TRACK", false, Prep::Track(Tk::Open)),
+                    ("ADD TO SET", false, Prep::AddPicked),
+                ],
             );
             return;
         };
@@ -1204,7 +1220,12 @@ impl Prepare {
         let g = Rect::new(r.x, r.y + 50.0, r.w, strip_h);
         self.strip(p, s, &m, g);
         let mut y = g.y + g.h + 30.0;
-        chips(p, s, r.x, y - 4.0, bh, &[("ADD TO SET", false, Prep::AddPicked), ("MAP AGAIN", false, Prep::MapAgain)]);
+        let items = [
+            ("EDIT TRACK", true, Prep::Track(Tk::Open)),
+            ("ADD TO SET", false, Prep::AddPicked),
+            ("MAP AGAIN", false, Prep::MapAgain),
+        ];
+        chips(p, s, r.x, y - 4.0, bh, &items);
         y += bh + 14.0;
         let v = &m.voice;
         let measured = matches!(v.from, VoiceFrom::Network);
@@ -1989,7 +2010,7 @@ mod tests {
         let parts = s.hits.iter().filter(|h| matches!(h.target, Target::Prepare(Prep::Part(_)))).count();
         assert_eq!(parts, 8, "each section of the map can be touched");
         tap(&mut s, &mut p, Prep::Part(3), size);
-        assert!(s.toast.as_ref().is_some_and(|t| t.0.starts_with("Chorus")));
+        assert!(s.prepare.track.heard.is_some() || s.prep_load.is_some(), "the chorus is played, not named");
     }
 
     #[test]

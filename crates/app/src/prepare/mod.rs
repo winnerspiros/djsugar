@@ -2,11 +2,13 @@
 //! mix, loops), the chemistry between two songs, and sets built from them. No drawing here.
 
 pub mod arrange;
+pub mod autocue;
 pub mod chem;
 pub mod inbox;
 pub mod map;
 pub mod marks;
 pub mod mix;
+pub mod notes;
 pub mod query;
 pub mod ready;
 pub mod set;

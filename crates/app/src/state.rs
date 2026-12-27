@@ -2073,6 +2073,11 @@ pub struct State {
     pub naming_lastfm: bool,
     /// The name window renames this karaoke singer.
     pub naming_singer: Option<usize>,
+    /// The name window types a field of Prepare's track editor: see `sugar::prepare::track`.
+    pub naming_track: Option<u8>,
+    /// A song Prepare's track editor loaded on a free deck: the deck, where to play from (none: held) and
+    /// whether its stems are made.
+    pub(crate) prep_load: Option<(usize, Option<f64>, bool)>,
     /// The player's Lists page has one of them open.
     pub listen_list: bool,
     /// Each deck's effect unit: three slots (effect, on, knob), then the dry/wet mix.
@@ -2697,6 +2702,8 @@ impl State {
             naming: None,
             naming_mix: None,
             naming_note: false,
+            naming_track: None,
+            prep_load: None,
             naming_artist: false,
             naming_lastfm: false,
             naming_singer: None,
@@ -3349,6 +3356,7 @@ impl State {
                     self.decks[d].looping = None;
                     self.decks[d].loop_range = None;
                     self.on_load(d);
+                    self.prep_loaded(d);
                     if self.play_on_load == Some(d) {
                         self.play_on_load = None;
                         self.send(Command::Play(d, true));
@@ -3370,6 +3378,7 @@ impl State {
                 (Job::Analysed(..) | Job::Whole(..), _) => {}
                 (Job::Deck(d, n), None) => {
                     self.play_on_load = None;
+                    self.prep_load = None;
                     // Nothing came of this load: what the deck still holds is not the song asked for.
                     if std::mem::take(&mut self.decks[d].loading) {
                         self.listen.failed[d] = n;
@@ -7923,6 +7932,58 @@ impl State {
         Some(d)
     }
 
+    /// Plays `path` from `from` seconds on a deck that is not playing, or only loads it there (`from` none),
+    /// for Prepare's track editor; `stems` makes its stems once loaded. None while any deck plays.
+    pub(crate) fn audition(
+        &mut self,
+        path: &std::path::Path,
+        title: &str,
+        from: Option<f64>,
+        stems: bool,
+    ) -> Option<usize> {
+        if (0..2).any(|d| self.telemetry.decks[d].playing) {
+            return None;
+        }
+        let held = (0..2).find(|&d| {
+            !self.decks[d].loading && self.decks[d].loaded.as_ref().is_some_and(|l| l.entry.path() == Some(path))
+        });
+        if let Some(d) = held {
+            self.prep_load = Some((d, from, stems));
+            self.prep_loaded(d);
+            return Some(d);
+        }
+        // An empty deck first, so a song the DJ cued stays where it is.
+        let free = |d: &usize| !self.decks[*d].loading;
+        let d =
+            (0..2).filter(free).find(|&d| self.decks[d].loaded.is_none()).or_else(|| (0..2).find(free)).unwrap_or(0);
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.path() == Some(path))
+            .cloned()
+            .unwrap_or_else(|| library::file(path.to_path_buf(), title, "", ""));
+        self.decks[d].loading = true;
+        self.decks[d].load_number += 1;
+        self.prep_load = Some((d, from, stems));
+        self.load_entry(Job::Deck(d, self.decks[d].load_number), entry);
+        Some(d)
+    }
+
+    /// What Prepare asked of a deck once its song is there: play from a place, make its stems.
+    fn prep_loaded(&mut self, d: usize) {
+        let Some((at, from, stems)) = self.prep_load.filter(|x| x.0 == d) else { return };
+        self.prep_load = None;
+        let rate = self.decks[at].loaded.as_ref().map_or(44_100.0, |l| f64::from(l.rate));
+        if let Some(from) = from {
+            self.send(Command::Seek(at, from * rate));
+            self.send(Command::Play(at, true));
+            self.telemetry.decks[at].playing = true;
+        }
+        if stems {
+            djsugar_engine::separation::ask(at);
+        }
+    }
+
     /// Stops a deck a preview was played on.
     pub(crate) fn stop_preview(&mut self, d: usize) {
         if self.telemetry.decks[d].playing {
@@ -9023,6 +9084,13 @@ impl State {
         if let Some(i) = self.naming_singer.take() {
             if keep && !name.is_empty() {
                 self.karaoke_named(i, name);
+            }
+            return;
+        }
+        if let Some(field) = self.naming_track.take() {
+            if keep {
+                let name = name.to_string();
+                self.track_typed(field, &name);
             }
             return;
         }
