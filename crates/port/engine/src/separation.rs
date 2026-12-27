@@ -1044,6 +1044,13 @@ fn separate_with(
             drop(turn.take());
             turn.replace(take());
         }
+        // Standing aside for the next song's stems, the cores go too: kept, its span waited 68 s behind these.
+        if deck.is_some_and(crate::loader::stems_wanted_elsewhere) {
+            drop(turn.take());
+            let go = keep_going();
+            turn.replace(take());
+            return go;
+        }
         keep_going()
     };
     let rate = audio.sample_rate;

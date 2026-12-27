@@ -473,9 +473,8 @@ impl StemsSlot {
         loop {
             {
                 let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-                let ahead = (0..32).any(|k| k != deck && slot.1 & (1 << k) != 0 && next(k));
                 let free = slot.0.is_none() || slot.0 == Some(deck);
-                if free && (next(deck) || !ahead) {
+                if free && !ahead(deck, slot.1, &next) {
                     *slot = (Some(deck), slot.1 & !bit);
                     return true;
                 }
@@ -495,12 +494,9 @@ impl StemsSlot {
     }
 
     fn yield_to(deck: usize, latest: &dyn Fn() -> bool, next: impl Fn(usize) -> bool) {
-        if next(deck) {
-            return;
-        }
         {
             let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-            if !(0..32).any(|k| k != deck && slot.1 & (1 << k) != 0 && next(k)) {
+            if !ahead(deck, slot.1, &next) {
                 return;
             }
             slot.0 = None;
@@ -509,6 +505,16 @@ impl StemsSlot {
         // Not the latest any more: the slot stays free and the job stops at its next look.
         Self::wait(deck, latest, next);
     }
+}
+
+/// Whether stems for the song Flow mixes into next wait (`waiting`, a bit a deck) behind `deck`'s.
+fn ahead(deck: usize, waiting: u32, next: &impl Fn(usize) -> bool) -> bool {
+    !next(deck) && (0..32).any(|k| k != deck && waiting & (1 << k) != 0 && next(k))
+}
+
+/// Whether `deck`'s stems are about to stand aside for the next song's: they let the cores go first.
+pub(crate) fn stems_wanted_elsewhere(deck: usize) -> bool {
+    ahead(deck, STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner()).1, &crate::background::mixes_into)
 }
 
 impl Drop for StemsSlot {
@@ -1151,6 +1157,17 @@ mod tests {
         assert_eq!(STEMS_SLOT.lock().unwrap().0, Some(0));
         drop(StemsSlot(0));
         assert_eq!(*STEMS_SLOT.lock().unwrap(), (None, 0));
+    }
+
+    /// The log's 'stems starts after 68701 ms waiting for its turn, behind stems': the playing song's stems,
+    /// standing aside for the next song's, knew to let the cores go first.
+    #[test]
+    fn stems_standing_aside_for_the_next_song_know_it() {
+        let next = |k: usize| k == 1;
+        assert!(ahead(0, 0b10, &next), "the next song's stems wait behind the playing song's");
+        assert!(!ahead(1, 0b01, &next), "the next song's never stand aside");
+        assert!(!ahead(0, 0b00, &next), "nobody waits");
+        assert!(!ahead(0, 0b01, &next), "only itself waits");
     }
 
     #[test]
