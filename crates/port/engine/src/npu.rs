@@ -22,10 +22,11 @@ const HOLDERS: [(&str, LetGo, bool); 4] = [
     ("the CTC aligner", crate::aligner::let_go_npu, false),
 ];
 
-/// Lets go of the contexts no job uses now, but `who`'s own, with a line naming them; their names.
-pub(crate) fn make_room(who: &str) -> Vec<&'static str> {
+/// Lets go of the contexts no job uses now, but `who`'s own and `keep`'s, with a line naming them; their names.
+pub(crate) fn make_room(who: &str, keep: &str) -> Vec<&'static str> {
+    let kept = |name: &str| name == who || name == keep;
     let gone: Vec<&str> =
-        HOLDERS.iter().filter(|(name, go, _)| *name != who && go(Duration::ZERO)).map(|(name, ..)| *name).collect();
+        HOLDERS.iter().filter(|(name, go, _)| !kept(name) && go(Duration::ZERO)).map(|(name, ..)| *name).collect();
     if !gone.is_empty() {
         crate::note(&format!("npu: let go of {} to make room for {who}", gone.join(", ")));
     }
@@ -40,7 +41,7 @@ pub(crate) fn open<T>(who: &str, mut open: impl FnMut() -> Result<T, String>) ->
             return Err(e);
         }
         crate::note(&format!("npu: {who} did not load beside the others ({e}), trying once more with room made"));
-        make_room(who);
+        make_room(who, "");
         open()
     })
 }

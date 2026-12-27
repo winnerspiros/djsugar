@@ -451,8 +451,9 @@ pub(crate) fn net() -> Option<Arc<Net>> {
             #[cfg(target_os = "android")]
             Route::Npu => {
                 djsugar_infer::qnn::set_heat(crate::background::heat());
-                // Its context may not fit beside the restorer's and Beat This!'s: idle ones go first.
-                crate::npu::make_room("m8w");
+                // Beat This! stays: both fit on an S23U, and letting it go cost a 1.5 s reload every song. Idle
+                // others go first; a full NPU still makes room with Beat This! as m8w opens.
+                crate::npu::make_room("m8w", "Beat This!");
                 let opened = crate::npu::open("m8w", || djsugar_asr::npu::Part::open(&dir, NPU_PART));
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
                 // Only a full NPU sends the stems to the GPU; a restart is recovered from as m8w opens.
@@ -1021,12 +1022,20 @@ fn separate_with(
             turn.replace(take());
         }
         pace.borrow_mut().set_urgent(urgent);
-        if !pace.borrow_mut().between(urgent, &keep_going) {
+        // The turn is handed on only to a song's beats waiting, at once even mid-rest: kept across rests and
+        // mix pauses, beats waited 66 s behind stems. Handed on every piece, lyric checks churned it.
+        let handed = std::cell::Cell::new(false);
+        let rest_wanted = || {
+            if !handed.get() && crate::background::give_way(crate::background::Work::Stems) {
+                drop(turn.take());
+                handed.set(true);
+            }
+            keep_going()
+        };
+        if !pace.borrow_mut().between(urgent, rest_wanted) {
             return false;
         }
-        // The turn is handed on only to a song's beats waiting: handed on after every piece, the playing song's
-        // lyric check took it and gave it back a second later, over and over.
-        if crate::background::give_way(crate::background::Work::Stems) {
+        if handed.get() || crate::background::give_way(crate::background::Work::Stems) {
             drop(turn.take());
             turn.replace(take());
         }
