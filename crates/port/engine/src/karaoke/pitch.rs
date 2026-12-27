@@ -236,8 +236,9 @@ pub struct Live {
     down: Down,
     pending: Vec<f32>,
     recent: std::collections::VecDeque<Guess>,
-    /// Frames taken so far.
+    /// Frames taken so far, and samples at [`RATE`].
     pub frames: u64,
+    taken: u64,
 }
 
 /// Frames the live walk looks over, and how many it lags behind the newest.
@@ -252,12 +253,20 @@ impl Live {
             pending: Vec::with_capacity(FRAME * 4),
             recent: std::collections::VecDeque::with_capacity(LOOK + 1),
             frames: 0,
+            taken: 0,
         }
+    }
+
+    /// Seconds from the middle of frame `n` to the newest sample taken.
+    pub fn behind(&self, n: u64) -> f64 {
+        (self.taken as f64 - (n * HOP as u64) as f64 - FRAME as f64 * 0.5) / f64::from(RATE)
     }
 
     /// Takes audio and hands each frame's pitch (`frame number`, MIDI or `None`, level) to `got`.
     pub fn push(&mut self, input: &[f32], mut got: impl FnMut(u64, Option<f32>, f32)) {
+        let before = self.pending.len();
         self.down.push(input, &mut self.pending);
+        self.taken += (self.pending.len() - before) as u64;
         while self.pending.len() >= FRAME {
             let g = self.yin.guess(&self.pending[..FRAME]);
             self.pending.drain(..HOP);
@@ -355,5 +364,7 @@ mod tests {
         let at = |secs: f64| heard.iter().find(|(n, _)| frame_seconds(*n) >= secs).and_then(|h| h.1);
         assert!((at(0.25).expect("voiced") - midi(220.0)).abs() < 0.3);
         assert!((at(0.8).expect("voiced") - midi(293.66)).abs() < 0.3);
+        let last = heard.last().expect("frames").0;
+        assert!((live.behind(last) - (LAG as f64 + 2.0) * 0.01).abs() < 0.011, "{}", live.behind(last));
     }
 }

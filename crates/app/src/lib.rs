@@ -15,6 +15,7 @@ mod every;
 mod find;
 mod float;
 mod flow;
+mod games;
 mod google;
 mod hub;
 mod interop;
@@ -2237,7 +2238,7 @@ fn let_go(data: &'static [u8]) {
 /// Whether the phone may turn upright for the view shown: the player and Prepare lay themselves out for either
 /// shape, while the decks need the phone on its side.
 fn may_stand(s: &State) -> bool {
-    !s.mini && matches!(s.view, state::View::Lib | state::View::Prepare | state::View::Create)
+    !s.mini && matches!(s.view, state::View::Lib | state::View::Prepare | state::View::Create | state::View::Games)
 }
 
 #[cfg(test)]
@@ -2330,6 +2331,7 @@ mod stand_tests {
         for (view, stands) in [
             (View::Lib, true),
             (View::Prepare, true),
+            (View::Games, true),
             (View::Dj, false),
             (View::Wave, false),
             (View::Fx, false),

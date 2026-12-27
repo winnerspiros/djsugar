@@ -6,6 +6,7 @@ use crate::bridge::Bridge as Control;
 
 #[cfg(test)]
 mod flow_set;
+mod karaoke;
 use sugar_engine::{Command, DECKS, FxSet, Telemetry, Track};
 use sugar_layout::Rect;
 
@@ -276,6 +277,8 @@ const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(350);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Play(usize),
+    /// Something in the Games tab.
+    Games(crate::games::Tap),
     /// Settings › Analysis: deletes the kept stems, or the small per-song caches.
     ClearStems,
     ClearSmall,
@@ -790,11 +793,12 @@ pub enum View {
     Stream,
     Prepare,
     Create,
+    Games,
 }
 
 impl View {
-    const ALL: [Self; 8] =
-        [Self::Ctl, Self::Dj, Self::Lib, Self::Wave, Self::Fx, Self::Stream, Self::Prepare, Self::Create];
+    const ALL: [Self; 9] =
+        [Self::Ctl, Self::Dj, Self::Lib, Self::Wave, Self::Fx, Self::Stream, Self::Prepare, Self::Create, Self::Games];
 
     fn name(self) -> &'static str {
         match self {
@@ -806,6 +810,7 @@ impl View {
             Self::Stream => "stream",
             Self::Prepare => "prepare",
             Self::Create => "create",
+            Self::Games => "games",
         }
     }
 
@@ -2051,6 +2056,8 @@ pub struct State {
     pub naming_artist: bool,
     /// The name window takes the Last.fm username, for Flow's history.
     pub naming_lastfm: bool,
+    /// The name window renames this karaoke singer.
+    pub naming_singer: Option<usize>,
     /// The player's Lists page has one of them open.
     pub listen_list: bool,
     /// Each deck's effect unit: three slots (effect, on, knob), then the dry/wet mix.
@@ -2168,6 +2175,7 @@ pub struct State {
     pub prepare: crate::sugar::prepare::Prepare,
     /// The Create view's project and state.
     pub create: crate::sugar::create::Create,
+    pub games: crate::games::Games,
     /// The keys of Automix's list in the order they were put on it, for As listed to go back to.
     queue_listed: Vec<String>,
     /// Tracks got from the streaming services: the file, then its title, artist and service.
@@ -2613,6 +2621,7 @@ impl State {
             queue: crate::store::load_queue(),
             prepare: Default::default(),
             create: Default::default(),
+            games: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
             net_songs: crate::store::load_net_songs(),
             list_rows: Vec::new(),
@@ -2673,6 +2682,7 @@ impl State {
             naming_note: false,
             naming_artist: false,
             naming_lastfm: false,
+            naming_singer: None,
             listen_list: false,
             tag_menu: None,
             name_buf: String::new(),
@@ -3016,6 +3026,7 @@ impl State {
             || (self.view == View::Lib && self.listen.moving())
             || (self.view == View::Prepare && self.prepare.moving())
             || (self.view == View::Create && self.create.moving())
+            || self.games_moving()
             || (self.prefs.is_some() && self.prefs_scroll.moving())
             || self.prefs_motion.moving()
     }
@@ -3156,6 +3167,7 @@ impl State {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
+        self.games_tick();
         crate::flow::audience::sense(
             self.settings.get(crate::settings::Opt::PartyMode) == 1,
             self.settings.get(crate::settings::Opt::PartyMic) == 1,
@@ -8990,6 +9002,12 @@ impl State {
         let mix = self.naming_mix.take();
         let note = std::mem::take(&mut self.naming_note);
         let artist = std::mem::take(&mut self.naming_artist);
+        if let Some(i) = self.naming_singer.take() {
+            if keep && !name.is_empty() {
+                self.karaoke_named(i, name);
+            }
+            return;
+        }
         if std::mem::take(&mut self.naming_lastfm) {
             if keep && !name.is_empty() {
                 crate::flow::history::set_lastfm_user(name);
@@ -11478,6 +11496,7 @@ impl State {
             return;
         }
         match t {
+            Target::Games(t) => self.games_tap(t),
             Target::Prepare(t) => {
                 self.prepare.mix.tap = (x, y);
                 self.prepare_press(t);

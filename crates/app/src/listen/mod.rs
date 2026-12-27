@@ -1494,7 +1494,10 @@ pub(crate) fn cover(p: &mut Painter, s: &mut State, i: u32, r: Rect, radius: f32
 /// way out and the way to keep it.
 pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     use crate::state::Shelf;
-    let Some(what) = s.naming.filter(|_| s.view == View::Lib || s.naming_mix.is_some() || s.naming_lastfm) else {
+    let Some(what) = s
+        .naming
+        .filter(|_| s.view == View::Lib || s.naming_mix.is_some() || s.naming_lastfm || s.naming_singer.is_some())
+    else {
         return;
     };
     p.layer();
@@ -1511,6 +1514,7 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let title = match what {
         _ if s.naming_artist => "Artist",
         _ if s.naming_lastfm => "Last.fm username (- to clear)",
+        _ if s.naming_singer.is_some() => "Singer's name",
         _ if s.naming_note => "Mix notes",
         _ if s.naming_mix.is_some() => "Rename mix",
         Shelf::Tag(_) => "Rename tag",

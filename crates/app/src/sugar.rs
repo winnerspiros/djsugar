@@ -311,7 +311,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     } else if whole {
         // Given the whole screen on its side, the player keeps nothing above it.
         0.0
-    } else if matches!(s.view, View::Lib | View::Prepare | View::Create) {
+    } else if matches!(s.view, View::Lib | View::Prepare | View::Create | View::Games) {
         // The player, Prepare and Create keep the modes alone above them: the decks' tools are not theirs.
         TOOLBAR
     } else if w < 720.0 || (tall && w < 1100.0) {
@@ -326,7 +326,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             top_bar(p, s, Rect::new(0.0, 0.0, w, bar), INK);
         }
         // The decks' footer is theirs: the player and Prepare run to the foot of the screen.
-        let foot = if matches!(s.view, View::Lib | View::Prepare | View::Create) { 0.0 } else { FOOTER };
+        let foot = if matches!(s.view, View::Lib | View::Prepare | View::Create | View::Games) { 0.0 } else { FOOTER };
         if foot > 0.0 {
             footer(p, s, Rect::new(0.0, h - foot, w, foot));
         }
@@ -399,6 +399,9 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
     if s.view == View::Create {
         return create::draw(p, s, area);
     }
+    if s.view == View::Games {
+        return crate::games::draw(p, s, area);
+    }
     let (w, h) = (area.w, area.y + area.h);
     let mut y = area.y;
     if s.show_fx {
@@ -446,7 +449,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             }
             minis(p, s, Rect::new(0.0, h - bar, w, bar));
         }
-        View::Lib | View::Prepare | View::Create => {}
+        View::Lib | View::Prepare | View::Create | View::Games => {}
         View::Fx => {
             let wh = (rest * 0.2).round().clamp(48.0, 90.0);
             waveforms(p, s, Rect::new(0.0, y, w, wh));
@@ -1303,9 +1306,11 @@ fn tab_widths<const N: usize>(names: [f32; N], room: f32) -> ([f32; N], f32) {
     const AIR: f32 = 6.0;
     let fit = |small: f32, air: f32| names.map(|w| (w * small + air).max(TOUCH));
     let all = |w: [f32; N]| w.iter().sum::<f32>();
-    let small = [1.0, 0.92, 0.84, 0.76].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.76);
+    let small = [1.0, 0.92, 0.84, 0.76, 0.7].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.7);
     // More air widens every tab not held at the least width: halve towards the air that fills the room.
-    let (mut low, mut high) = (AIR, room.max(AIR));
+    // At the smallest letters with no room left, the tabs give up a little of their air.
+    let least = if all(fit(small, AIR)) > room { 4.0 } else { AIR };
+    let (mut low, mut high) = (least, room.max(least));
     for _ in 0..24 {
         let mid = (low + high) * 0.5;
         if all(fit(small, mid)) <= room {
@@ -1350,7 +1355,14 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     hit(s, mb, Target::AppMenu);
     // A phone held upright has no room for the name beside seven views: the mark alone says whose app it is.
     let (lx, cy) = (mb.x + mb.w + 6.0, r.y + TOOLBAR * 0.5);
-    let mut x = if r.w < 480.0 { mark(p, lx, cy) } else { logo(p, lx, cy) + 12.0 };
+    // Narrower still, the nine tabs take the mark's room too.
+    let mut x = if r.w < 420.0 {
+        lx - 6.0
+    } else if r.w < 480.0 {
+        mark(p, lx, cy)
+    } else {
+        logo(p, lx, cy) + 12.0
+    };
     let views = [
         ("DJ", View::Dj),
         ("WAVE", View::Wave),
@@ -1360,10 +1372,11 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
         ("CTL", View::Ctl),
         ("PREP", View::Prepare),
         ("CREATE", View::Create),
+        ("GAMES", View::Games),
     ];
     // All the bar on a narrow window (also where a view shows the bar's first row alone), a fixed share else.
     let room = if two {
-        r.w - x - 6.0
+        r.w - x - if r.w < 420.0 { 1.0 } else { 6.0 }
     } else if r.w < 760.0 {
         (44.0 * views.len() as f32).min(r.w - x - 6.0)
     } else {
@@ -1391,7 +1404,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     }
     x += strip + 8.0;
     s.search_in_bar = false;
-    if matches!(s.view, View::Lib | View::Prepare | View::Create) {
+    if matches!(s.view, View::Lib | View::Prepare | View::Create | View::Games) {
         return;
     }
     let r = if two {
@@ -1504,7 +1517,13 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     hit(s, mb, Target::AppMenu);
     x += mb.w + 10.0;
     // The modes: performing on the decks, preparing tracks, listening through the library, or making music.
-    let modes = [("Perform", View::Dj), ("Prepare", View::Prepare), ("Listen", View::Lib), ("Create", View::Create)];
+    let modes = [
+        ("Perform", View::Dj),
+        ("Prepare", View::Prepare),
+        ("Listen", View::Lib),
+        ("Create", View::Create),
+        ("Games", View::Games),
+    ];
     let tw = 78.0;
     p.outlined(x, r.y + 10.0, tw * modes.len() as f32, 32.0, 16.0, theme::CONTROL, 1.0, theme::BORDER);
     for (n, (label, v)) in modes.into_iter().enumerate() {
@@ -4577,13 +4596,28 @@ mod notice_tests {
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
             p.begin(2.6);
             paint(&mut p, &mut s, w, h);
-            let views =
-                [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare, View::Create];
-            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "CREATE"];
+            let views = [
+                View::Dj,
+                View::Wave,
+                View::Lib,
+                View::Fx,
+                View::Stream,
+                View::Ctl,
+                View::Prepare,
+                View::Create,
+                View::Games,
+            ];
+            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "CREATE", "GAMES"];
             let tabs: Vec<Rect> = views.iter().map(|&v| s.rect_of(Target::View(v)).expect("a tab")).collect();
             for (n, (t, name)) in tabs.iter().zip(names).enumerate() {
-                // On the narrowest window the names are written smaller instead, and still stand in their tabs.
-                let small = if w < 340.0 { 0.76 } else { 1.0 };
+                // Upright phones write the nine names smaller instead, and they still stand in their tabs.
+                let small = if w < 340.0 {
+                    0.7
+                } else if w < 420.0 {
+                    0.76
+                } else {
+                    1.0
+                };
                 assert!(p.text_width(TAB, name) * small + 4.0 <= t.w, "{w}: {name} fits its tab of {} points", t.w);
                 assert!(
                     t.w >= 24.0 && t.x + t.w <= w,
