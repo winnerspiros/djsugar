@@ -127,7 +127,7 @@ pub fn values(mode: &Mode, look: &Look, invert_pan: bool, invert_tilt: bool) -> 
     out
 }
 
-fn shutter(c: &crate::fixture::Channel, strobe: f32) -> u8 {
+pub(crate) fn shutter(c: &crate::fixture::Channel, strobe: f32) -> u8 {
     if strobe > 0.0
         && let Some(r) = c.ranges.iter().find(|r| r.function == Function::Strobe)
     {

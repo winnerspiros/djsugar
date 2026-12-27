@@ -1874,6 +1874,8 @@ pub(crate) mod android {
         crate::stage("start");
         std::panic::set_hook(Box::new(|info| crate::diag(&format!("panicked: {info}"))));
         APP.set(app.clone());
+        // The torch reaches the camera through this activity's VM.
+        djsugar_light::home::torch::attach(app.vm_as_ptr(), app.activity_as_ptr());
         if let Some(dir) = app.internal_data_path() {
             djsugar_engine::cache::set_dir(dir.join("cache"));
             crate::store::set_dir(dir);

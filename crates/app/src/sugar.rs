@@ -1311,7 +1311,7 @@ fn tab_widths<const N: usize>(names: [f32; N], room: f32) -> ([f32; N], f32) {
     const AIR: f32 = 6.0;
     let fit = |small: f32, air: f32| names.map(|w| (w * small + air).max(TOUCH));
     let all = |w: [f32; N]| w.iter().sum::<f32>();
-    let small = [1.0, 0.92, 0.84, 0.76, 0.7].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.7);
+    let small = [1.0, 0.92, 0.84, 0.76, 0.7, 0.62].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.62);
     // More air widens every tab not held at the least width: halve towards the air that fills the room.
     // At the smallest letters with no room left, the tabs give up a little of their air.
     let least = if all(fit(small, AIR)) > room { 4.0 } else { AIR };

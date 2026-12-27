@@ -14,6 +14,9 @@ pub struct Torch {
     shown: Option<i32>,
 }
 
+#[cfg(target_os = "android")]
+pub use platform::attach;
+
 impl Torch {
     /// The first camera with a flash, or `None` where there is none.
     pub fn open() -> Option<Torch> {
@@ -59,13 +62,29 @@ mod platform {
     use jni::objects::{JObject, JObjectArray, JValue};
     use jni::{jni_sig, jni_str};
 
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    static VM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static ACTIVITY: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    /// The app's VM and activity, given again each time the system makes a new activity.
+    pub fn attach(vm: *mut c_void, activity: *mut c_void) {
+        VM.store(vm, Ordering::Release);
+        ACTIVITY.store(activity, Ordering::Release);
+    }
+
     fn with<T>(f: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
-        let ctx = ndk_context::android_context();
+        let (mut vm, mut activity) = (VM.load(Ordering::Acquire), ACTIVITY.load(Ordering::Acquire));
+        if vm.is_null() || activity.is_null() {
+            let ctx = ndk_context::android_context();
+            (vm, activity) = (ctx.vm(), ctx.context());
+        }
         // SAFETY: the pointers are the running activity's own, alive while the app is.
-        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) };
+        let vm = unsafe { jni::JavaVM::from_raw(vm.cast()) };
         let got = vm.attach_current_thread(|env| -> jni::errors::Result<Option<T>> {
             // SAFETY: as above; the activity outlives this call.
-            let activity = unsafe { JObject::from_raw(env, ctx.context().cast()) };
+            let activity = unsafe { JObject::from_raw(env, activity.cast()) };
             let got = f(env, &activity);
             if env.exception_check() {
                 env.exception_clear();

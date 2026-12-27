@@ -25,6 +25,7 @@ sugar-ui = { path = "../ui", default-features = false }
 sugar-engine = { path = "../engine" }
 djsugar-engine = { path = "../port/engine" }
 djsugar-infer = { path = "../infer" }
+djsugar-light = { path = "../light" }
 djsugar-control = { path = "../port/control" }
 djsugar-controllers = { path = "../port/controllers" }
 djsugar-spotify = { path = "../port/spotify" }
