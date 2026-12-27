@@ -524,6 +524,8 @@ pub enum Target {
     WaveHeight(i8),
     /// A streaming service in the library's rail: its page in the hub.
     StreamFrom(crate::hub::Service),
+    /// Every streaming service searched at once.
+    StreamAll,
     /// Turns a library filter chip on or off, by its place in `FILTERS`.
     Filter(u8),
     Gain(usize),
@@ -12010,8 +12012,11 @@ impl State {
                 let q = std::mem::take(&mut self.query);
                 self.search(q);
             }
-            Target::StreamFrom(sv) => {
-                self.hub.switch(sv);
+            Target::StreamAll | Target::StreamFrom(_) => {
+                match t {
+                    Target::StreamFrom(sv) => self.hub.switch(sv),
+                    _ => self.hub.switch_all(),
+                }
                 // Under the decks the browser shows the service in place; the
                 // decks stay where they are unless the browser is expanded.
                 if self.view == View::Dj {
@@ -15362,7 +15367,7 @@ impl State {
         }
         for t in self.hits.iter().map(|h| h.target) {
             match t {
-                Target::HubLoad(i, _) => add("hub", hub, true, self.hub.hits.get(i), self.hub.service),
+                Target::HubLoad(i, _) => add("hub", hub, true, self.hub.hits.get(i), self.hub.source(i)),
                 Target::SuggestRow(n) => {
                     add("related", related, false, self.hub.suggested.get(n), self.hub.suggested_for.1)
                 }

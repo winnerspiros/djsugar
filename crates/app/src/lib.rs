@@ -10,6 +10,7 @@ pub mod editor;
 mod editor_ui;
 mod emoji;
 mod estimate;
+mod every;
 mod find;
 mod float;
 mod flow;

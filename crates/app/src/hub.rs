@@ -1035,6 +1035,8 @@ fn plain(sv: Service, e: &sugar_net::Error) -> String {
 pub enum Reply {
     /// A page, whether it follows the one shown, and the era it was asked in.
     Page(Page, bool, u64),
+    /// One service's rows of a search of every service, empty where it failed, and the era it was asked in.
+    Part(Service, Vec<Hit>, u64),
     /// A sign-in ended: the account's name, or why not; then the count of sign-outs it was started in.
     Account(Service, std::result::Result<String, String>, u64),
     /// The lasting Google sign-in: the account's address, or why not.
@@ -1097,6 +1099,10 @@ const INSTAGRAM_SPARE: &str = "Use a spare Instagram account, not your own: Inst
 #[derive(Debug)]
 pub struct Hub {
     pub service: Service,
+    /// Every service is searched at once, its rows merged; the services not yet answered.
+    pub all: bool,
+    pub merged: crate::every::Merged,
+    waiting: usize,
     pub query: String,
     pub focus: bool,
     pub hits: Vec<Hit>,
@@ -1234,6 +1240,9 @@ impl Hub {
         let hub = Self {
             recent,
             service: Service::YouTube,
+            all: true,
+            merged: crate::every::Merged::default(),
+            waiting: 0,
             query: String::new(),
             focus: false,
             hits: Vec::new(),
@@ -1758,7 +1767,11 @@ impl Hub {
 
     pub fn search(&mut self) {
         let (q, listed) = self.request();
-        if q.is_empty() || self.searching {
+        if q.is_empty() || (self.searching && !self.all) {
+            return;
+        }
+        if self.all {
+            self.search_all(q);
             return;
         }
         self.searching = true;
@@ -1802,6 +1815,35 @@ impl Hub {
         if !taken {
             let _ = refused.send(Reply::Failed(None, "Too much is being asked of the net; search again".into()));
         }
+    }
+
+    /// Asks every service at once: each answer joins the list as it comes, and one failing leaves the rest.
+    fn search_all(&mut self, q: String) {
+        self.merged = crate::every::Merged::default();
+        self.hits.clear();
+        self.more = None;
+        self.thumbs.clear();
+        self.round.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.era += 1;
+        let era = self.era;
+        self.waiting = 0;
+        for sv in crate::every::sources(&self.signed_in()) {
+            let (c, tx, q) = (self.clients.clone(), self.tx.clone(), q.clone());
+            let taken = crate::pool::search("search", move || {
+                let hits = c.search_both(sv, &q, false).map(|p| p.hits).unwrap_or_else(|e| {
+                    plain(sv, &e);
+                    Vec::new()
+                });
+                let _ = tx.send(Reply::Part(sv, hits, era));
+            });
+            self.waiting += usize::from(taken);
+        }
+        self.searching = self.waiting > 0;
+    }
+
+    /// The service row `n` is played from: its best source when every service is searched.
+    pub fn source(&self, n: usize) -> Service {
+        if self.all { self.merged.rows.get(n).map_or(self.service, |r| r.from) } else { self.service }
     }
 
     /// The token of the next page to ask, kept until its page comes: a failed page leaves it for the next
@@ -2279,7 +2321,7 @@ impl Hub {
 
     pub fn fetch(&mut self, hit: usize, deck: usize) {
         if let Some(h) = self.hits.get(hit).cloned() {
-            self.fetch_hit(&h, self.service, deck);
+            self.fetch_hit(&h, self.source(hit), deck);
         }
     }
 
@@ -2700,7 +2742,7 @@ impl Hub {
     fn resolve_ahead(&self) {
         use std::sync::atomic::Ordering;
         let sv = self.service;
-        if sv == Service::Tidal && self.clients.tidal.signed_in() {
+        if self.all || (sv == Service::Tidal && self.clients.tidal.signed_in()) {
             return;
         }
         let todo: Vec<Hit> = to_resolve(sv, &self.hits, &self.cache).into_iter().cloned().collect();
@@ -2723,7 +2765,7 @@ impl Hub {
     /// Gets row `hit` ready to play the moment a finger lands on it, before it lifts: its match, link and front.
     /// Two at most at once; a song already kept or coming is left alone.
     pub fn ready_on_touch(&self, hit: usize) {
-        self.ready_one(self.hits.get(hit).cloned(), self.service);
+        self.ready_one(self.hits.get(hit).cloned(), self.source(hit));
     }
 
     /// [`Self::ready_on_touch`] for a row of the related songs.
@@ -2894,15 +2936,29 @@ impl Hub {
 
     /// Switches service; the query stays and is searched there.
     pub fn switch(&mut self, sv: Service) {
-        if sv == self.service {
+        if sv == self.service && !self.all {
             return;
         }
+        self.all = false;
         self.service = sv;
         sv.first().clone_into(&mut self.list);
         self.hits.clear();
         self.more = None;
         self.searching = false;
         self.era += 1;
+        self.search();
+    }
+
+    /// Searches every service at once; the query stays and is searched there.
+    pub fn switch_all(&mut self) {
+        if self.all {
+            return;
+        }
+        self.all = true;
+        self.list.clear();
+        self.hits.clear();
+        self.more = None;
+        self.searching = false;
         self.search();
     }
 
@@ -2914,7 +2970,17 @@ impl Hub {
         }
         while let Ok(r) = self.rx.try_recv() {
             match r {
-                Reply::Page(_, _, era) if era != self.era => {}
+                Reply::Page(_, _, era) | Reply::Part(_, _, era) if era != self.era => {}
+                Reply::Part(sv, hits, _) => {
+                    self.waiting = self.waiting.saturating_sub(1);
+                    self.searching = self.waiting > 0;
+                    let isrc = |sv, id: &str| if sv == Service::Tidal { sugar_net::tidal::isrc_of(id) } else { None };
+                    self.merged.add(sv, hits, isrc);
+                    self.hits = self.merged.hits();
+                    let none = self.hits.is_empty() && !self.searching;
+                    self.status = if none { "Nothing found".into() } else { String::new() };
+                    self.prefetch();
+                }
                 Reply::Said(sv, said) if self.signing == Some(sv) => self.status = said,
                 Reply::Said(..) => {}
                 Reply::Account(sv, r, signs) => {

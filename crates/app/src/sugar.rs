@@ -698,6 +698,19 @@ fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// A service's mark on a tile of its colour, drawn here: a play button, a cloud after its sound, a peak, a
 /// colonnade, three waves.
+const ALL_SERVICES: &str = "All streaming services";
+
+/// The mark of every service searched at once: four dots in the colours of four of them.
+fn every_mark(p: &mut Painter, r: Rect) {
+    use crate::hub::Service;
+    let four = [Service::Tidal, Service::YouTube, Service::SoundCloud, Service::Deezer];
+    let rad = r.w * 0.2;
+    for (n, sv) in four.into_iter().enumerate() {
+        let (cx, cy) = (r.x + r.w * (0.27 + 0.46 * (n % 2) as f32), r.y + r.h * (0.27 + 0.46 * (n / 2) as f32));
+        p.disc(cx, cy, rad, rgb(sv.colour()), rgb(sv.colour()));
+    }
+}
+
 fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
     use crate::hub::Service;
     let u = r.w;
@@ -2180,11 +2193,15 @@ fn rail(p: &mut Painter, s: &mut State, r: Rect) {
         p.text(r.x + 12.0, y + heading - 8.0, SMALL, "STREAMING");
         y += heading;
     }
+    if y + rh <= r.y + r.h {
+        let i = row(p, s, &mut y, ALL_SERVICES, !lib && s.hub.all, Target::StreamAll);
+        every_mark(p, i);
+    }
     for sv in services {
         if y + rh > r.y + r.h {
             break;
         }
-        let i = row(p, s, &mut y, sv.label(), !lib && s.hub.service == sv, Target::StreamFrom(sv));
+        let i = row(p, s, &mut y, sv.label(), !lib && !s.hub.all && s.hub.service == sv, Target::StreamFrom(sv));
         service_mark(p, sv, i);
     }
 }
@@ -2317,8 +2334,13 @@ pub(crate) fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
         }
     }
     if !railed && head(p, s, &mut y, "STREAMING", 2) {
+        let at = y;
+        row(p, s, &mut y, (ALL_SERVICES, None), Target::StreamAll, !lib && s.hub.all, Some(ACCENT));
+        if y > at {
+            every_mark(p, Rect::new(r.x + 25.0, at + (rh - 2.0) * 0.5 - 7.0, 14.0, 14.0));
+        }
         for sv in crate::hub::Service::ALL {
-            let on = !lib && s.hub.service == sv;
+            let on = !lib && !s.hub.all && s.hub.service == sv;
             let at = y;
             row(p, s, &mut y, (sv.label(), None), Target::StreamFrom(sv), on, Some(rgb(sv.colour())));
             if y > at {
@@ -3779,7 +3801,8 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     let field = Rect::new(fx, top + 6.0, fw, line - 12.0);
     p.outlined(field.x, field.y, field.w, field.h, 4.0, DEEP, 1.0, if s.hub.focus { ACCENT } else { EDGE });
     let (shown, ink) = if s.hub.query.is_empty() && !s.hub.focus {
-        (format!("Search {}", s.hub.service.title()), DARK)
+        let on = if s.hub.all { "every streaming service" } else { s.hub.service.title() };
+        (format!("Search {on}"), DARK)
     } else {
         (format!("{}{}", s.hub.query, if s.hub.focus { "|" } else { "" }), TEXT)
     };
@@ -3927,7 +3950,14 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         }
         let left = pic.x + pic.w + 10.0;
         let tw = list.x + list.w - 2.0 * (bw + 6.0) - 90.0 - left;
-        p.text_in(left, y + 18.0, tw, Style::new(12.5, Weight::Semibold, TEXT), &title);
+        // Searching every service, the marks of those that have the song follow its title.
+        let has =
+            if s.hub.all { s.hub.merged.rows.get(i).map(|r| r.on.clone()).unwrap_or_default() } else { Vec::new() };
+        let marks = 13.0 * has.len() as f32;
+        p.text_in(left, y + 18.0, (tw - marks).max(0.0), Style::new(12.5, Weight::Semibold, TEXT), &title);
+        for (n, sv) in has.into_iter().enumerate() {
+            service_mark(p, sv, Rect::new(left + tw - marks + 13.0 * n as f32, y + 7.0, 11.0, 11.0));
+        }
         let guess = crate::estimate::guess(&artist, &title).unwrap_or_default();
         // Each part coloured by how well it would mix after the song playing now, when one plays.
         let tint = |m: Option<f32>| m.map_or(ARTIST, |m| Style { colour: crate::estimate::match_colour(m), ..ARTIST });
@@ -3939,7 +3969,7 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         }
         let t = if secs > 0 { mmss(secs as f32) } else { String::new() };
         // A Mixcloud mix also offers its songs, read from its tracklist.
-        let mix = s.hub.service == Service::Mixcloud && !h.id.starts_with(crate::spotify::LIST);
+        let mix = !s.hub.all && s.hub.service == Service::Mixcloud && !h.id.starts_with(crate::spotify::LIST);
         let buttons = if mix { 3.0 } else { 2.0 };
         let right = list.x + list.w - buttons * (bw + 6.0) - 12.0;
         // The tempo and key guessed before it is got, over its length.

@@ -428,7 +428,25 @@ fn hit(v: &Value) -> Option<Hit> {
     let seconds = v["duration"].as_u64().unwrap_or(0) as u32;
     let art = v["album"]["cover"].as_str().map_or_else(String::new, art_url);
     note_tempo(&id, v);
+    note_isrc(&id, v);
     Some(Hit { id, title, artist, seconds, art })
+}
+
+/// The recording code TIDAL gave with each track row, by the track's ID, to tell the same song elsewhere.
+static ISRCS: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+fn note_isrc(id: &str, v: &Value) {
+    let Some(code) = v["isrc"].as_str().filter(|c| !c.is_empty()) else { return };
+    let mut t = ISRCS.lock().unwrap_or_else(PoisonError::into_inner);
+    let t = t.get_or_insert_with(Default::default);
+    if t.len() < 20_000 {
+        t.insert(id.to_owned(), code.to_owned());
+    }
+}
+
+/// The recording code of a TIDAL track met in a list or search, where TIDAL gave one.
+pub fn isrc_of(id: &str) -> Option<String> {
+    ISRCS.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.get(id).cloned()
 }
 
 /// The tempo and key TIDAL gave with each track row (its radio's, its search's), by the track's ID: known before
