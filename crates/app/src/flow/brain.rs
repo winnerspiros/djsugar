@@ -185,7 +185,7 @@ pub struct Brain {
     /// How far bends go, learned within the safety caps: a tempo fraction and semitones, each a scale.
     bend: [f32; 2],
     /// The pair last planned and the family it got: a replan keeps it unless another is clearly better.
-    kept: Option<(u64, Kind)>,
+    kept: Option<(u64, Plan, f32)>,
 }
 
 impl Default for Brain {
@@ -610,9 +610,13 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     compose_top(br, (a, b, ctx), (&pair, &w), &mut scored, &mut seed);
     // The plain mix is played bare: no layer rides on it.
     scored.retain(|(_, p, _)| p.layers.iter().all(Option::is_none));
-    let replan = br.kept.is_some_and(|(k, _)| k == pair_key);
-    if let Some((_, kind)) = br.kept.filter(|(k, _)| *k == pair_key) {
-        keep_family(&mut scored, kind);
+    let replan = br.kept.is_some_and(|(k, ..)| k == pair_key);
+    if let Some((_, held, s)) = br.kept.filter(|(k, ..)| *k == pair_key) {
+        keep_family(&mut scored, held.kind);
+        // A replan never trades the plan it holds for a worse one: the clock moving on dropped stem plans.
+        if scored.first().is_none_or(|t| t.0 < s) && fine(&held) {
+            scored.insert(0, (s, held, features(a, b, &held, ctx, &pair, &br.recent, 0.0)));
+        }
     } else {
         super::seamplan::vary(&mut scored, last);
     }
@@ -625,7 +629,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         let n = ((best.out_at - at) / a.bar.max(1e-3)).max(0.0).ceil();
         crate::log::note(&format!("hand pick: fast {r} in {n} bars, {} bars long", best.bars));
     }
-    let Some(&(_, mut best, x)) = scored.first() else {
+    let Some(&(score, mut best, x)) = scored.first() else {
         let p = fallback(a, b, ctx, &mut seed);
         crate::log::note(&format!("flow: craft fallback {}: no candidate held", compose::describe(&p)));
         exit_note(a, &p, ctx.known.played);
@@ -634,7 +638,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
         super::audience::hyped();
     }
-    br.kept = Some((pair_key, best.kind));
+    br.kept = Some((pair_key, best, score));
     br.ids = br.ids.wrapping_add(1);
     best.id = br.ids;
     super::taste::with(false, |t| t.planned(best.id, a, b, &best));
@@ -732,12 +736,10 @@ fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Optio
     let odds = super::craft::odds(a, b, &base, together(a, b), !unheard(a, b) || near(a, b), ctx.last);
     let sum: f32 = odds.iter().map(|x| x.1).sum();
     let ranked = super::craft::ranked(odds, seed);
-    // On one heard beat the echo is the last resort: any other recipe crossing a sung line comes first.
-    let last = together(a, b) && !unheard(a, b);
-    let passes: &[Option<bool>] = if last { &[Some(false), Some(true)] } else { &[None] };
-    passes.iter().find_map(|&echo| {
+    // The echo is the last resort on any pair: any other recipe crossing a sung line comes first.
+    [false, true].into_iter().find_map(|echo| {
         (0..=2u8).find_map(|need| {
-            ranked.iter().filter(|x| echo.is_none_or(|e| (x.0 == Recipe::EchoThrow) == e)).find_map(|&(r, w)| {
+            ranked.iter().filter(|x| (x.0 == Recipe::EchoThrow) == echo).find_map(|&(r, w)| {
                 let bars = super::craft::bars(r, band, least);
                 let ok = |p: &Plan| r.fits(p, bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= need;
                 let line = if need == 0 { String::new() } else { format!(", {need} sung line(s) crossed, none clear") };
@@ -2813,6 +2815,51 @@ mod tests {
         assert!(p.kind == Kind::LongBlend && p.bars <= 8.0, "{p:?}");
         let echo = Plan { kind: Kind::EchoOut, ..p };
         assert!(!holds(&a, &b, &echo), "an echo-out between one-tempo songs is replanned");
+    }
+
+    /// The owner's log: 170 on a sure grid into 171.6 on an unsure one, both with stems, trap: a blend, no echo.
+    #[test]
+    fn a_close_pair_on_an_unsure_grid_blends_with_stems() {
+        use super::super::Bar;
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, conf: f32, len: f64, sung: bool| {
+            let bar = 240.0 / bpm;
+            let n = (len / bar) as usize;
+            let phrases =
+                (0..n / 16).map(|i| Phrase { start: (i * 16) as f64 * bar, kind: PhraseKind::Drop, energy: 0 });
+            let bars = (0..n)
+                .map(|i| Bar { energy: 0.8, bass: 0.4, bright: 0.2, vocal: if sung && i % 8 < 6 { 1.0 } else { 0.0 } })
+                .collect();
+            Aura {
+                bpm,
+                grid: true,
+                confidence: conf,
+                bar,
+                stems: true,
+                genre: Some("trap".into()),
+                phrases: phrases.collect(),
+                bars,
+                ..bare(len)
+            }
+        };
+        let (a, b) = (song(170.0, 0.75, 158.0, true), song(171.6, 0.42, 133.0, false));
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        for s in 1..12 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert!(p.kind.blend(), "seed {s}: {p:?}");
+        }
+        // Replanned as the clock moves on and stems come slow: the held plan stays unless beaten.
+        let mut br = Brain::default();
+        let first = choose_with(&mut br, &a, &b, &ctx, 3);
+        let played = super::super::timing::Played { now: 0.3, ..Default::default() };
+        let later = Known { played, stems_pace: Some(0.01), ..Default::default() };
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &later };
+        for _ in 0..3 {
+            let p = choose_with(&mut br, &a, &b, &ctx, 3);
+            assert!(first.stems || (p.kind, p.out_at, p.in_at) == (first.kind, first.out_at, first.in_at), "{p:?}");
+        }
     }
 
     /// A song picked by hand mixes in fast: within 8 bars, at most 4 long, a blend when the beats meet.
