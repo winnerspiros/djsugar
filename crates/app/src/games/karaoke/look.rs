@@ -135,6 +135,28 @@ pub fn cover(p: &mut Painter, r: Rect, radius: f32, name: &str) {
     p.outlined(r.x, r.y, r.w, r.h, radius, 0, 1.0, fade(WHITE, 0x18));
 }
 
+/// A song's own cover from its file when there is one, else its drawn one.
+pub fn song_cover(p: &mut Painter, s: &mut State, r: Rect, radius: f32, title: &str, path: Option<&std::path::Path>) {
+    if !path.is_some_and(|f| crate::listen::file_cover(p, s, f, r, radius)) {
+        cover(p, r, radius, title);
+    }
+}
+
+/// The cover of the song being sung: the deck's own (a streamed song's too), its file's, or a drawn one.
+pub fn sung_cover(p: &mut Painter, s: &mut State, r: Rect, radius: f32) {
+    let Some(g) = &s.games.karaoke.sing else { return };
+    let title = g.title.clone();
+    let loaded = s.decks[g.deck].loaded.as_ref();
+    if let Some(a) = loaded.and_then(|l| l.big.as_ref().or(l.art.as_ref())) {
+        return a.draw(p, r, radius);
+    }
+    let path = loaded.and_then(|l| match &l.entry.source {
+        crate::library::Source::File(f) => Some(f.clone()),
+        crate::library::Source::Sample(_) => None,
+    });
+    song_cover(p, s, r, radius, &title, path.as_deref());
+}
+
 /// A singer's face: a ring in their colour about their initials, lit by how loud they are now.
 pub fn face(p: &mut Painter, (cx, cy): (f32, f32), r: f32, colour: u32, name: &str, level: f32) {
     let lit = level.clamp(0.0, 1.0);

@@ -107,7 +107,7 @@ fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     let cy = r.y + 56.0;
     let cs = 52.0;
     p.glow(r.x + pad, cy + 6.0, cs, cs, 10.0, 16.0, fade(rgb(0x000000), 0xa0));
-    cover(p, Rect::new(r.x + pad, cy, cs, cs), 10.0, &title);
+    sung_cover(p, s, Rect::new(r.x + pad, cy, cs, cs), 10.0);
     let tx = r.x + pad + cs + 14.0;
     let tw = if narrow { r.w - tx - pad } else { r.w * 0.45 };
     p.text_in(tx, cy + 22.0, tw, st(19.0, Weight::Bold, INK), &title);
@@ -651,7 +651,7 @@ fn loading(p: &mut Painter, s: &mut State, r: Rect) {
     let cs = 104.0;
     let cover_r = Rect::new(c.x + (c.w - cs) * 0.5, c.y + 22.0, cs, cs);
     p.glow(cover_r.x, cover_r.y + 10.0, cs, cs, 14.0, 22.0, fade(rgb(0x000000), 0xb0));
-    cover(p, cover_r, 14.0, &title);
+    sung_cover(p, s, cover_r, 14.0);
     centred(p, Rect::new(c.x + 16.0, c.y + 142.0, c.w - 32.0, 30.0), st(21.0, Weight::Bold, INK), &title);
     centred(p, Rect::new(c.x + 16.0, c.y + 168.0, c.w - 32.0, 20.0), st(13.0, Weight::Regular, MUTED), &artist);
     let third = if from_file { "Reading the notes" } else { "Finding the melody" };
@@ -799,7 +799,7 @@ fn panel(p: &mut Painter, s: &mut State, r: Rect) {
             }
             for (i, t) in queue.iter().enumerate().take(4) {
                 let (title, artist) = t.song.names();
-                cover(p, Rect::new(x0, y + 6.0, 36.0, 36.0), 6.0, &title);
+                song_cover(p, s, Rect::new(x0, y + 6.0, 36.0, 36.0), 6.0, &title, t.song.path().as_deref());
                 p.text_in(x0 + 46.0, y + 21.0, w - 46.0 - TOUCH, st(13.0, Weight::Semibold, INK), &title);
                 p.text_in(x0 + 46.0, y + 38.0, w - 46.0 - TOUCH, st(11.5, Weight::Regular, MUTED), &artist);
                 round(p, s, Rect::new(x0 + w - TOUCH, y, TOUCH, TOUCH), Tap::Unqueue(i as u8), |p, c| {

@@ -51,6 +51,19 @@ fn names_of(s: &State, pick: Pick) -> Option<(String, String, bool)> {
 /// The bar's height: the page scrolls under it.
 const BAR: f32 = 56.0;
 
+/// A cover's name, singer and file.
+type Names<'a> = (&'a str, &'a str, Option<&'a std::path::Path>);
+
+fn path_of(s: &State, pick: Pick) -> Option<std::path::PathBuf> {
+    match pick {
+        Pick::File(n) => s.games.karaoke.files.get(usize::from(n)).map(|f| f.audio.clone()),
+        Pick::Entry(i) => match &s.entries.get(i as usize)?.source {
+            crate::library::Source::File(p) => Some(p.to_path_buf()),
+            crate::library::Source::Sample(_) => None,
+        },
+    }
+}
+
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     ground(p, r, 0.0);
     let glow = |p: &mut Painter| {
@@ -179,7 +192,7 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
             let row = Rect::new(x0, y, cw, 60.0);
             p.outlined(row.x, row.y, row.w, row.h, 12.0, RAISE, 1.0, LINE);
             let (title, artist) = t.song.names();
-            cover(p, Rect::new(row.x + 8.0, row.y + 8.0, 44.0, 44.0), 8.0, &title);
+            song_cover(p, s, Rect::new(row.x + 8.0, row.y + 8.0, 44.0, 44.0), 8.0, &title, t.song.path().as_deref());
             let who: Vec<&str> = t.singers.iter().filter_map(|&n| names.get(n).map(String::as_str)).collect();
             let tw = row.w - 64.0 - 150.0;
             p.text_in(row.x + 62.0, row.y + 26.0, tw, st(14.0, Weight::Semibold, INK), &title);
@@ -207,7 +220,7 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
         for (i, song) in recent.iter().enumerate().take(cols) {
             let (title, artist) = song.names();
             let x = x0 + i as f32 * (tile + gap(narrow));
-            tile_face(p, Rect::new(x, y, tile, tile), &title, &artist, song.duet());
+            tile_face(p, s, Rect::new(x, y, tile, tile), (&title, &artist, song.path().as_deref()), song.duet());
         }
         y += tile + 50.0;
     }
@@ -246,13 +259,14 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
             break;
         }
         let Some((title, artist, duet)) = names_of(s, *pick) else { continue };
+        let path = path_of(s, *pick);
         let (sing, queue) = match *pick {
             Pick::File(i) => (Tap::SingFile(i), Tap::QueueFile(i)),
             Pick::Entry(i) => (Tap::SingEntry(i), Tap::QueueEntry(i)),
         };
         let down = s.pressed(tap(sing));
         let shown = if down { Rect::new(t.x + 4.0, t.y + 4.0, t.w - 8.0, t.h - 8.0) } else { t };
-        tile_face(p, shown, &title, &artist, duet);
+        tile_face(p, s, shown, (&title, &artist, path.as_deref()), duet);
         hit(s, Rect::new(t.x, t.y, t.w, t.h + 46.0), tap(sing));
         // Queued, not sung now: the small plus on the corner.
         let q = Rect::new(t.x + t.w - TOUCH, t.y, TOUCH, TOUCH);
@@ -276,9 +290,9 @@ fn grid(cw: f32, narrow: bool) -> (usize, f32) {
 }
 
 /// A cover with its name and singer under it.
-fn tile_face(p: &mut Painter, t: Rect, title: &str, artist: &str, duet: bool) {
+fn tile_face(p: &mut Painter, s: &mut State, t: Rect, (title, artist, path): Names, duet: bool) {
     p.glow(t.x + 4.0, t.y + 10.0, t.w - 8.0, t.h, 12.0, 18.0, fade(BLACK, 0xa0));
-    cover(p, t, 10.0, title);
+    song_cover(p, s, t, 10.0, title, path);
     p.text_in(t.x, t.y + t.h + 20.0, t.w, st(13.5, Weight::Semibold, INK), title);
     let mut x = t.x;
     if duet {

@@ -552,7 +552,11 @@ impl State {
     pub(crate) fn games_moving(&self) -> bool {
         let k = &self.games.karaoke;
         self.view == super::View::Games
-            && (k.sing.is_some() || k.calibrating.is_some() || k.mic_finding.is_some() || k.scroll.moving())
+            && (k.sing.is_some()
+                || k.calibrating.is_some()
+                || k.mic_finding.is_some()
+                || k.scroll.moving()
+                || crate::listen::covers_coming(self))
     }
 }
 

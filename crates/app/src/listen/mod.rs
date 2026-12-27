@@ -727,6 +727,11 @@ impl Covers {
     /// The song's cover, once fetched; asked for the first time it is wanted.
     fn of(&mut self, e: &Entry) -> Option<&Art> {
         let Source::File(path) = &e.source else { return None };
+        self.of_file(path)
+    }
+
+    /// The cover of the song file at `path`, as [`Covers::of`].
+    fn of_file(&mut self, path: &Path) -> Option<&Art> {
         if !self.known.contains_key(path) {
             if self.known.len() >= Self::KEPT && self.waiting == 0 {
                 self.known.clear();
@@ -745,10 +750,11 @@ impl Covers {
                 });
                 (ask, got)
             });
+            let path: Arc<Path> = path.into();
             if ask.send(path.clone()).is_ok() {
                 self.waiting += 1;
             }
-            self.known.insert(path.clone(), None);
+            self.known.insert(path, None);
         }
         self.known.get(path).and_then(Option::as_ref)
     }
@@ -1488,6 +1494,23 @@ pub(crate) fn cover(p: &mut Painter, s: &mut State, i: u32, r: Rect, radius: f32
         Some(a) => a.draw(p, r, radius),
         None => blank(p, r, radius, &e.title),
     }
+}
+
+/// The cover of the song file at `path` drawn in `r`, fetched off the frame's thread; false while there is none.
+pub(crate) fn file_cover(p: &mut Painter, s: &mut State, path: &Path, r: Rect, radius: f32) -> bool {
+    s.listen.covers.take_in();
+    match s.listen.covers.of_file(path) {
+        Some(a) => {
+            a.draw(p, r, radius);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Whether covers are still on their way, so the page keeps drawing for them.
+pub(crate) fn covers_coming(s: &State) -> bool {
+    s.listen.covers.waiting > 0
 }
 
 /// The window a list's or tag's new name is typed in, over the player: a pane of its glass with the field, the

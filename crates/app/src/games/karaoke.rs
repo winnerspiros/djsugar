@@ -157,6 +157,17 @@ pub struct SongFile {
 }
 
 impl Song {
+    /// The song's audio file, where its cover is looked for.
+    pub fn path(&self) -> Option<std::path::PathBuf> {
+        match self {
+            Song::Entry(e) => match &e.source {
+                crate::library::Source::File(p) => Some(p.to_path_buf()),
+                crate::library::Source::Sample(_) => None,
+            },
+            Song::File(f) => Some(f.audio.clone()),
+        }
+    }
+
     /// The song's name and who it is by.
     pub fn names(&self) -> (String, String) {
         match self {
