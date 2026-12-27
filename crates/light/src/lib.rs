@@ -14,6 +14,8 @@ pub mod output;
 pub mod patch;
 pub mod rdm;
 pub mod sacn;
+pub mod script;
+pub mod stage;
 pub mod usb;
 mod zip;
 
