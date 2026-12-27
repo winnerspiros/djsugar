@@ -523,7 +523,7 @@ impl DeckEq {
     }
 
     /// The EQ at `gains`. With every band at unity it is a true bypass (the input, sample for sample), fading over
-    /// [`BYPASS_FADE_SECONDS`] to and from the filtered sound; a design that delays keeps running instead.
+    /// `BYPASS_FADE_SECONDS` to and from the filtered sound; a design that delays keeps running instead.
     #[inline]
     pub fn process(&mut self, x: [f32; 2], gains: [f32; 3]) -> [f32; 2] {
         self.follow_setting();

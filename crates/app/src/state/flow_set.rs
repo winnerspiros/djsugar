@@ -128,6 +128,7 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
     crate::log::set(true);
     // The beats and stems models, as the phone has them.
     crate::models::install();
+    #[cfg(any(windows, target_os = "linux"))]
     crate::models::desktop();
     let fetch = std::time::Instant::now();
     while crate::models::fetching() && fetch.elapsed() < std::time::Duration::from_secs(900) {

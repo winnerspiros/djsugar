@@ -19,6 +19,7 @@ mod imitate;
 pub mod journal;
 pub mod lanes;
 mod learned;
+mod select;
 pub mod meta;
 pub mod move_prior;
 pub mod pads;

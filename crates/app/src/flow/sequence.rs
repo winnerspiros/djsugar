@@ -25,6 +25,8 @@ const RATE: f32 = 0.05;
 /// Songs kept per step of the lookahead, and the candidates it chooses among.
 const BEAM: usize = 8;
 const SHORTLIST: usize = 120;
+/// How much the learned selector's log share counts against the rule scores.
+const LEARNT: f32 = 0.5;
 /// A play's weight in the taste halves over this many days.
 const HALF_LIFE: f32 = 30.0;
 
@@ -370,6 +372,10 @@ pub fn next_songs(st: &mut State, n: usize, skip: &[String]) -> Vec<Pick> {
         })
         .collect();
     crate::log::note(&format!("flow set: best after {}: {}", st.pool[last].key, parts.join("; ")));
+    // The learned selector's log share of each shortlisted song coming next, added to the first step.
+    let recent: Vec<&Song> = st.set.iter().rev().map(|&i| &st.pool[i]).collect();
+    let cands: Vec<&Song> = short.iter().map(|&(_, i)| &st.pool[i]).collect();
+    let learnt = super::select::next(&recent, &st.pool[last].genre, &cands).unwrap_or_default();
     let depth = n.clamp(4, 8).min(short.len());
     let mut beams: Vec<(f32, Vec<usize>)> = vec![(0.0, Vec::new())];
     for step in 0..depth {
@@ -387,7 +393,8 @@ pub fn next_songs(st: &mut State, n: usize, skip: &[String]) -> Vec<Pick> {
                 let f = pair(st, &st.pool[prev], song, step, gap, streak);
                 let mut p = path.clone();
                 p.push(c);
-                grown.push((score + dot(&st.weights, &f), p));
+                let boost = if step == 0 { short.iter().position(|s| s.1 == c).and_then(|k| learnt.get(k)) } else { None };
+                grown.push((score + dot(&st.weights, &f) + LEARNT * boost.copied().unwrap_or(0.0), p));
             }
         }
         grown.sort_by(|a, b| b.0.total_cmp(&a.0));
