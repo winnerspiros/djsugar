@@ -101,8 +101,10 @@ pub fn preload() {
     std::thread::spawn(|| {
         crate::background::lower_priority();
         crate::background::pause_while_away("aligner");
-        if let Err(why) = ctc_aligner() {
-            crate::note(&format!("aligner: not loaded ahead: {why}"));
+        match ctc_aligner() {
+            // Loaded ahead counts as a use: unused after it, it goes after CTC_IDLE as one used would.
+            Ok(_) => used(),
+            Err(why) => crate::note(&format!("aligner: not loaded ahead: {why}")),
         }
         LOADING.store(false, Relaxed);
     });
