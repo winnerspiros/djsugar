@@ -280,15 +280,33 @@ pub(crate) fn asked() -> Option<(i32, u64)> {
     None
 }
 
-/// Put back on the audio cores where the system widened the thread's set (backgrounded, Android moves the app's
-/// threads to another cpuset and the callbacks ran on small cores); `cores` its set now.
+/// Put back on the audio cores where the system moved the thread off them: backgrounded, Android moves the app's
+/// threads to another cpuset, which leaves them on the small cores after a resume; `cores` its set now.
 pub(crate) fn keep_audio_cores(cores: u64) {
     #[cfg(target_os = "android")]
-    if cores & !AUDIO_CORES.load(Ordering::Relaxed) != 0 {
+    if moved_off(cores, AUDIO_CORES.load(Ordering::Relaxed)) {
         keep_off_small_cores();
     }
     #[cfg(not(target_os = "android"))]
     let _ = cores;
+}
+
+/// Whether a thread on `cores` is off the audio cores `audio`: widened or narrowed alike, where both are known.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn moved_off(cores: u64, audio: u64) -> bool {
+    audio != 0 && cores != 0 && cores != audio
+}
+
+static RECHECK_CORES: AtomicBool = AtomicBool::new(false);
+
+/// The app came back to the front: the audio thread checks its cores on its next callback, not seconds later.
+pub fn resumed() {
+    RECHECK_CORES.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`resumed`] asked for a check since the last one.
+pub(crate) fn recheck_asked() -> bool {
+    RECHECK_CORES.swap(false, Ordering::Relaxed)
 }
 
 /// Moved onto a small core as a deck starts, the audio thread ran out its buffer there: it stays off them.
@@ -1353,6 +1371,14 @@ pub fn music_for() -> Option<std::time::Duration> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_audio_thread_is_put_back_when_its_cores_widen_or_narrow() {
+        let big = 0b1110_0000;
+        assert!(super::moved_off(0b1111_1111, big), "widened in the background");
+        assert!(super::moved_off(0b0000_0111, big), "left on the small cores after a resume");
+        assert!(!super::moved_off(big, big) && !super::moved_off(0b111, 0), "on its cores, or none known");
+    }
+
     #[test]
     fn stems_rest_from_heat_two_in_the_player_unless_a_mix_is_near() {
         assert!(!stems_wait(true, 1, false), "warm: stems go on");

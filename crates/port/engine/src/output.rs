@@ -688,7 +688,7 @@ impl Meter {
         // Asked to finish in a third of the period, the system raises the clock before a busy callback, preempted
         // on a slow core, runs out its buffer; asked for the whole period it lets the clock sink until it does.
         self.hint.told(Duration::from_secs_f64(period / 3.0), took);
-        if self.recheck == 0 {
+        if self.recheck == 0 || crate::background::recheck_asked() {
             self.recheck = RECHECK;
             crate::background::keep_audio_cores(crate::background::standing().cores);
             let st = crate::background::standing();

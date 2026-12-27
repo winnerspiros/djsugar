@@ -929,6 +929,7 @@ pub fn run(app: AndroidApp, read: Reader) {
                 }
                 MainEvent::RedrawNeeded { .. } => shell.dirty = true,
                 MainEvent::GainedFocus => {
+                    djsugar_engine::background::resumed();
                     crate::android::immersive(&app);
                     shell.fit();
                     shell.ui.rescan_if_empty();
