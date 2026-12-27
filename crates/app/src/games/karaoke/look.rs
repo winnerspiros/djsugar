@@ -3,7 +3,7 @@
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::Tap;
+use super::{Slider, Tap};
 use crate::state::{State, Target};
 use crate::sugar::{fade, hit};
 
@@ -288,20 +288,29 @@ pub fn switch(p: &mut Painter, s: &mut State, r: Rect, on: bool, t: Tap) {
 }
 
 /// A slider over `steps` places, `at` the one chosen; each place is its own target, so a touch anywhere picks.
-pub fn slider(p: &mut Painter, s: &mut State, r: Rect, steps: usize, at: usize, place: impl Fn(usize) -> Tap) {
+pub fn slider(p: &mut Painter, s: &mut State, r: Rect, which: Slider) {
+    let (steps, at) = (which.steps(), which.now(&s.games.karaoke));
     let y = r.y + r.h * 0.5;
     let k = if steps > 1 { at as f32 / (steps - 1) as f32 } else { 0.0 };
+    let held = s.pressed(tap(Tap::Slide(which)));
     p.rect(r.x, y - 2.0, r.w, 4.0, 2.0, RAISE2);
     if k > 0.0 {
         across(p, Rect::new(r.x, y - 2.0, r.w * k, 4.0), 2.0, PINK, VIOLET);
     }
     let kx = r.x + r.w * k;
+    let knob = if held { 11.0 } else { 8.0 };
     p.glow(kx - 9.0, y - 7.0, 18.0, 18.0, 9.0, 8.0, fade(rgb(0x000000), 0x90));
-    p.disc(kx, y, 8.0, WHITE, mix(WHITE, MUTED, 0.2));
-    let w = r.w / steps.saturating_sub(1).max(1) as f32;
-    for i in 0..steps {
-        hit(s, Rect::new(r.x + (i as f32 - 0.5) * w, r.y, w, r.h), tap(place(i)));
-    }
+    p.disc(kx, y, knob, WHITE, mix(WHITE, MUTED, 0.2));
+    hit(s, Rect::new(r.x - SLIDE_PAD, y - TOUCH * 0.5, r.w + SLIDE_PAD * 2.0, TOUCH), tap(Tap::Slide(which)));
+}
+
+/// How far a slider's touch reaches past each end of its track.
+pub const SLIDE_PAD: f32 = 12.0;
+
+/// The place on a slider of `steps` stops under `x`, its touch being `r`.
+pub fn slid_to(r: Rect, steps: usize, x: f32) -> usize {
+    let k = ((x - r.x - SLIDE_PAD) / (r.w - SLIDE_PAD * 2.0).max(1.0)).clamp(0.0, 1.0);
+    (k * steps.saturating_sub(1) as f32).round() as usize
 }
 
 /// A caps heading in small letters spaced out.

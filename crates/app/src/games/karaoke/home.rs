@@ -48,11 +48,32 @@ fn names_of(s: &State, pick: Pick) -> Option<(String, String, bool)> {
     }
 }
 
+/// The bar's height: the page scrolls under it.
+const BAR: f32 = 56.0;
+
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     ground(p, r, 0.0);
-    p.glow(r.x + r.w * 0.2, r.y - 160.0, r.w * 0.6, 260.0, 130.0, 120.0, fade(MAGENTA, 0x22));
+    let glow = |p: &mut Painter| {
+        p.glow(r.x + r.w * 0.2, r.y - 160.0, r.w * 0.6, 260.0, 130.0, 120.0, fade(MAGENTA, 0x22));
+    };
+    glow(p);
     let narrow = r.w < 600.0;
     let pad = if narrow { 18.0 } else { 28.0 };
+    let now = crate::clock::now();
+    let k = &mut s.games.karaoke;
+    let dt = k.stepped.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.05));
+    k.stepped = Some(now);
+    k.scroll.step(dt);
+    let off = k.scroll.shown(p.scale());
+    hit(s, Rect::new(r.x, r.y + BAR, r.w, r.h - BAR), tap(Tap::Scroll));
+    let end = page(p, s, r, narrow, off) + off;
+    s.games.karaoke.scroll.max = (end + 24.0 - (r.y + r.h)).max(0.0);
+    // The bar over what scrolled under it, its foot fading into the page.
+    p.layer();
+    p.rect(r.x, r.y, r.w, BAR, 0.0, GROUND);
+    p.gradient(r.x, r.y + BAR, r.w, 18.0, 0.0, GROUND, fade(GROUND, 0), 0.0, 0);
+    glow(p);
+    hit(s, Rect::new(r.x, r.y, r.w, BAR), tap(Tap::Scroll));
     // The bar: the way back to the games, the brand, and the party.
     let back = Rect::new(r.x + 4.0, r.y + 4.0, TOUCH, TOUCH);
     let down = s.pressed(Target::Games(crate::games::Tap::Back));
@@ -71,10 +92,15 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     mic(p, (party.x + 18.0, party.y + 24.0), 11.0, INK);
     p.text(party.x + 32.0, party.y + 29.0, st(13.0, Weight::Semibold, INK), &label);
     hit(s, party, tap(Tap::Party(true)));
+}
+
+/// The page under the bar, moved up by `off`; says where it ends.
+fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 {
+    let pad = if narrow { 18.0 } else { 28.0 };
 
     let cw = (r.w - pad * 2.0).min(720.0);
     let x0 = r.x + (r.w - cw) * 0.5;
-    let mut y = r.y + if narrow { 76.0 } else { 104.0 };
+    let mut y = r.y - off + if narrow { 76.0 } else { 104.0 };
     let typing = s.search_focus || !s.query.is_empty();
     // The question, shrunk once something is being looked for.
     if !typing || !narrow {
@@ -207,19 +233,18 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
             "No songs yet: add music folders, or song files with their audio beside them."
         };
         p.text_in(x0, y + 18.0, cw, st(14.0, Weight::Regular, MUTED), msg);
-        return;
+        return y + 40.0;
     }
     let (cols, tile) = grid(cw, narrow);
     let row_h = tile + 52.0;
-    let room = r.y + r.h - y - TOUCH - 8.0;
-    let rows = ((room / row_h) as usize).max(1);
-    let fit = rows * cols;
-    let pages = all.len().div_ceil(fit);
-    let page = s.games.karaoke.file_page.min(pages - 1);
-    for (n, pick) in all.iter().enumerate().skip(page * fit).take(fit) {
-        let at = n - page * fit;
-        let (cx, cy) = ((at % cols) as f32, (at / cols) as f32);
+    // Only the rows in sight are drawn and touched.
+    let first = ((r.y - y) / row_h).floor().max(0.0) as usize * cols;
+    for (n, pick) in all.iter().enumerate().skip(first) {
+        let (cx, cy) = ((n % cols) as f32, (n / cols) as f32);
         let t = Rect::new(x0 + cx * (tile + gap(narrow)), y + cy * row_h, tile, tile);
+        if t.y > r.y + r.h {
+            break;
+        }
         let Some((title, artist, duet)) = names_of(s, *pick) else { continue };
         let (sing, queue) = match *pick {
             Pick::File(i) => (Tap::SingFile(i), Tap::QueueFile(i)),
@@ -236,19 +261,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         plus(p, (q.x + 28.0, q.y + 20.0), 11.0, WHITE);
         hit(s, q, tap(queue));
     }
-    if pages > 1 {
-        let py = r.y + r.h - TOUCH - 4.0;
-        let label = format!("{} / {pages}", page + 1);
-        centred(p, Rect::new(x0, py, cw, TOUCH), st(13.0, Weight::Semibold, MUTED), &label);
-        let b = Rect::new(x0 + cw * 0.5 - 110.0, py, TOUCH * 1.5, TOUCH);
-        round(p, s, b, Tap::FilePage(-1), |p, c| chevron_left(p, c, 8.0, if page > 0 { INK } else { DIMMER }));
-        let f = Rect::new(x0 + cw * 0.5 + 110.0 - TOUCH * 1.5, py, TOUCH * 1.5, TOUCH);
-        round(p, s, f, Tap::FilePage(1), |p, (cx, cy)| {
-            let c = if page + 1 < pages { INK } else { DIMMER };
-            p.line((cx - 2.4, cy - 5.4), (cx + 3.0, cy), 2.0, c);
-            p.line((cx + 3.0, cy), (cx - 2.4, cy + 5.4), 2.0, c);
-        });
-    }
+    y + all.len().div_ceil(cols) as f32 * row_h
 }
 
 fn gap(narrow: bool) -> f32 {

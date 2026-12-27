@@ -7,7 +7,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::look::*;
-use super::{Pane, Part, Sing, TEMPO_STEP, TEMPO_STEPS, Tap, input_label};
+use super::{Pane, Part, Sing, Slider, TEMPO_STEP, Tap, input_label};
 use crate::state::State;
 use crate::sugar::{fade, hit};
 
@@ -830,17 +830,12 @@ fn key_tempo(
     p.outlined(x0 + w - b + 4.0, *y + 6.0, b - 8.0, b - 12.0, 9.0, 0, 1.0, LINE2);
     centred(p, Rect::new(x0 + b, *y, w - b * 2.0, b), st(18.0, Weight::Bold, INK), &format!("{key:+} st"));
     *y += b + 6.0;
-    slider(p, s, Rect::new(x0 + 8.0, *y, w - 16.0, 36.0), 25, (i32::from(key) + 12) as usize, |i| {
-        Tap::SetKey(i as i8 - 12)
-    });
+    slider(p, s, Rect::new(x0 + 8.0, *y, w - 16.0, 36.0), Slider::Key);
     *y += 50.0;
     let pct = format!("{:.0}%", 100.0 + f64::from(tempo) * TEMPO_STEP * 100.0);
     value_row(p, *y, "Speed", &pct);
     *y += 24.0;
-    let steps = (TEMPO_STEPS * 2 + 1) as usize;
-    slider(p, s, Rect::new(x0 + 8.0, *y, w - 16.0, 36.0), steps, (tempo + TEMPO_STEPS) as usize, |i| {
-        Tap::SetTempo(i as i8 - TEMPO_STEPS)
-    });
+    slider(p, s, Rect::new(x0 + 8.0, *y, w - 16.0, 36.0), Slider::Tempo);
     p.text(x0, *y + 48.0, st(10.5, Weight::Regular, DIMMER), "Slower");
     let fw = p.text_width(st(10.5, Weight::Regular, DIMMER), "Faster");
     p.text(x0 + w - fw, *y + 48.0, st(10.5, Weight::Regular, DIMMER), "Faster");
@@ -866,8 +861,12 @@ fn delay_rows(
         p.line((cx - 6.0, cy), (cx + 6.0, cy), 2.0, INK)
     });
     round(p, s, Rect::new(x0 + w - b, *y, b, b), Tap::Delay(1), |p, c| plus(p, c, 12.0, INK));
-    let at = ((delay * 1000.0 / 20.0).round() as usize).min(40);
-    slider(p, s, Rect::new(x0 + b + 6.0, *y + 6.0, w - b * 2.0 - 12.0, 36.0), 41, at, |i| Tap::SetDelay(i as u8));
+    slider(
+        p,
+        s,
+        Rect::new(x0 + b + 6.0 + SLIDE_PAD, *y + 6.0, w - b * 2.0 - 12.0 - SLIDE_PAD * 2.0, 36.0),
+        Slider::Delay,
+    );
     *y += b + 10.0;
     let label = if calib { "Listening for the clicks..." } else { "Measure with the mic" };
     chip(p, s, Rect::new(x0, *y, w, TOUCH), label, calib, Tap::Calibrate);

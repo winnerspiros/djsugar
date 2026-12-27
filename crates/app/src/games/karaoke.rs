@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 mod home;
-mod look;
+pub(crate) mod look;
 mod party;
 mod results;
 mod stage;
@@ -46,6 +46,8 @@ pub enum Tap {
     /// The singers' delay set by a place on its slider (steps of 20 ms), or nudged by 10 ms.
     SetDelay(u8),
     Delay(i8),
+    /// A slider pressed or dragged: its value follows the finger.
+    Slide(Slider),
     /// The song's own voice kept faintly to sing along to, or taken out whole.
     Guide,
     /// Takes saved as the voice alone, or over the song.
@@ -64,8 +66,8 @@ pub enum Tap {
     /// Sung now: put first in the queue and begun.
     SingFile(u16),
     SingEntry(u32),
-    /// The songs' page, a step back or on.
-    FilePage(i8),
+    /// The home page, dragged and flung.
+    Scroll,
     Unqueue(u8),
     Sing(u8),
     /// The party page open or shut.
@@ -79,6 +81,51 @@ pub enum Tap {
     Done,
     /// The last song once more, with the same singers.
     Again,
+}
+
+/// The sliders of the settings pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slider {
+    Key,
+    Tempo,
+    Delay,
+}
+
+impl Tap {
+    /// Taps on what the home page scrolls: they act as the finger lifts without having moved.
+    pub fn on_lift(self) -> bool {
+        matches!(self, Tap::SingFile(_) | Tap::SingEntry(_) | Tap::QueueFile(_) | Tap::QueueEntry(_) | Tap::Scroll)
+    }
+}
+
+impl Slider {
+    /// How many places it stops at.
+    pub fn steps(self) -> usize {
+        match self {
+            Slider::Key => 25,
+            Slider::Tempo => (TEMPO_STEPS * 2 + 1) as usize,
+            Slider::Delay => 41,
+        }
+    }
+
+    /// The place it is at now.
+    pub fn now(self, k: &Karaoke) -> usize {
+        match self {
+            Slider::Key => (i32::from(k.key) + 12) as usize,
+            Slider::Tempo => (k.tempo + TEMPO_STEPS) as usize,
+            Slider::Delay => ((k.delay * 1000.0 / 20.0).round() as usize).min(40),
+        }
+    }
+
+    /// The tap that sets place `i`.
+    pub fn set(self, i: usize) -> Tap {
+        let i = i.min(self.steps() - 1);
+        match self {
+            Slider::Key => Tap::SetKey(i as i8 - 12),
+            Slider::Tempo => Tap::SetTempo(i as i8 - TEMPO_STEPS),
+            Slider::Delay => Tap::SetDelay(i as u8),
+        }
+    }
 }
 
 /// Where a singer's voice comes from.
@@ -205,7 +252,9 @@ pub struct Karaoke {
     pub files: Vec<Arc<SongFile>>,
     pub files_scanned: bool,
     pub scan: Option<Receiver<Vec<Arc<SongFile>>>>,
-    pub file_page: usize,
+    pub scroll: crate::listen::motion::Scroll,
+    /// When the home page last moved on, for its glide.
+    pub stepped: Option<std::time::Instant>,
     pub level: Level,
     pub key: i8,
     /// Tempo in percent steps either way.
@@ -443,6 +492,53 @@ mod tests {
     }
 
     #[test]
+    fn a_slider_follows_the_finger_along_it() {
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        let mut p = Painter::new(sugar_ui::Fonts::new(font));
+        let mut s = singing(1);
+        s.games_tap(G::Karaoke(Tap::Pane(Pane::Song as u8)));
+        p.begin(1.0);
+        crate::sugar::paint(&mut p, &mut s, 1920.0, 1080.0);
+        let t = crate::state::Target::Games(G::Karaoke(Tap::Slide(Slider::Key)));
+        let r = s.hits.iter().find(|h| h.target == t).expect("the key's slider").rect;
+        assert!(r.h >= 48.0, "{r:?}");
+        let y = r.y + r.h * 0.5;
+        s.pointer_down(7, r.x + r.w * 0.5, y);
+        assert_eq!(s.games.karaoke.key, 0);
+        s.pointer_move(7, r.x + r.w, y);
+        assert_eq!(s.games.karaoke.key, 12);
+        s.pointer_move(7, r.x - 30.0, y);
+        assert_eq!(s.games.karaoke.key, -12);
+        s.pointer_up(7, y);
+    }
+
+    #[test]
+    fn the_home_page_scrolls_under_a_finger_and_a_still_tap_sings() {
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        let mut p = Painter::new(sugar_ui::Fonts::new(font));
+        let mut s = singing(1);
+        s.games_tap(G::Karaoke(Tap::Stop));
+        s.games_tap(G::Karaoke(Tap::Done));
+        p.begin(1.0);
+        crate::sugar::paint(&mut p, &mut s, 412.0, 915.0);
+        let t = crate::state::Target::Games(G::Karaoke(Tap::SingFile(0)));
+        let r = s.hits.iter().find(|h| h.target == t).expect("the song's cover").rect;
+        let (x, y) = (r.x + 20.0, r.y + 20.0);
+        s.pointer_down(3, x, y);
+        assert!(s.games.karaoke.sing.is_none(), "not on the press");
+        s.pointer_move(3, x, y - 200.0);
+        assert!(s.games.karaoke.scroll.at > 30.0);
+        s.pointer_up(3, y - 200.0);
+        assert!(s.games.karaoke.sing.is_none(), "a drag sings nothing");
+        s.games.karaoke.scroll = Default::default();
+        p.begin(1.0);
+        crate::sugar::paint(&mut p, &mut s, 412.0, 915.0);
+        s.pointer_down(4, x, y);
+        s.pointer_up(4, y);
+        assert!(s.games.karaoke.sing.is_some(), "a still tap sings");
+    }
+
+    #[test]
     fn every_page_draws_at_phone_and_desktop_sizes_with_targets_a_finger_can_hit() {
         let font = include_bytes!("../../../../res/fonts/Inter.ttf");
         let mut p = Painter::new(sugar_ui::Fonts::new(font));
@@ -464,15 +560,11 @@ mod tests {
                 }
                 p.begin(1.0);
                 crate::sugar::paint(&mut p, &mut s, w, h);
-                let small = s.hits.iter().filter(|h| matches!(h.target, crate::state::Target::Games(_))).find(|h| {
-                    h.rect.w.min(h.rect.h) < 40.0
-                        && !matches!(
-                            h.target,
-                            crate::state::Target::Games(G::Karaoke(
-                                Tap::SetKey(_) | Tap::SetTempo(_) | Tap::SetDelay(_)
-                            ))
-                        )
-                });
+                let small = s
+                    .hits
+                    .iter()
+                    .filter(|h| matches!(h.target, crate::state::Target::Games(_)))
+                    .find(|h| h.rect.w.min(h.rect.h) < 40.0);
                 assert!(small.is_none(), "page {page} at {w}x{h}: {small:?}");
             }
         }

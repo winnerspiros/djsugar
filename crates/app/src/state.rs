@@ -11396,7 +11396,10 @@ impl State {
         // Touching a list that is gliding stops it; it is not a tap on the song that slid under the finger, so
         // the touch counts as moved and lifting it plays nothing.
         let caught =
-            (self.view == View::Lib && self.listen.catch()) || (self.prefs.is_some() && self.prefs_scroll.catch());
+            (self.view == View::Lib && self.listen.catch()) || (self.prefs.is_some() && self.prefs_scroll.catch()) || {
+                let k = &mut self.games.karaoke;
+                self.view == View::Games && k.sing.is_none() && k.scroll.catch()
+            };
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: crate::clock::now() });
         self.hands_on(target);
@@ -11640,6 +11643,8 @@ impl State {
             return;
         }
         match t {
+            Target::Games(crate::games::Tap::Karaoke(crate::games::karaoke::Tap::Slide(w))) => self.karaoke_slide(w, x),
+            Target::Games(crate::games::Tap::Karaoke(k)) if k.on_lift() => {}
             Target::Games(t) => self.games_tap(t),
             Target::Prepare(t) => {
                 self.prepare.mix.tap = (x, y);
@@ -12893,6 +12898,14 @@ impl State {
         if let Some(Target::Light(t)) = d.target {
             self.light_release(t);
         }
+        if let Some(Target::Games(crate::games::Tap::Karaoke(k))) = d.target
+            && k.on_lift()
+        {
+            self.games.karaoke.scroll.release();
+            if !d.moved {
+                self.games_tap(crate::games::Tap::Karaoke(k));
+            }
+        }
         self.listen.liquid.lift(id);
         if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {
             self.listen_pinch_ends();
@@ -13201,6 +13214,8 @@ impl State {
         } else if self.view == View::Stream || (self.streaming() && self.hub_area.hit(x, y)) {
             self.hub_scroll(-dy);
         } else if self.view == View::Lib && self.listen_wheel(x, y, -dy) {
+        } else if self.view == View::Games && self.games.karaoke.sing.is_none() {
+            self.games.karaoke.scroll.nudge(-dy);
         } else if self.library.hit(x, y) {
             self.scroll_by(-dy);
         } else if matches!(
@@ -13525,6 +13540,14 @@ impl State {
         }
         if let Target::Create(t) = t {
             return self.create_drag(t, x, y);
+        }
+        if let Target::Games(crate::games::Tap::Karaoke(k)) = t {
+            match k {
+                crate::games::karaoke::Tap::Slide(w) => self.karaoke_slide(w, x),
+                k if k.on_lift() => self.games.karaoke.scroll.drag(delta.1),
+                _ => {}
+            }
+            return;
         }
         // A song lifted off Next up has no row of its own to touch while it is carried.
         if self.listen.held.is_some() {

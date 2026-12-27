@@ -13,7 +13,7 @@ use sugar_engine::Command;
 
 use super::{Job, Shelf, Source, State, entry_key};
 use crate::games::karaoke::{
-    COLOURS, Input, Karaoke, Part, Score, Sing, Singer, Song, TEMPO_STEP, TEMPO_STEPS, Tap, Turn,
+    COLOURS, Input, Karaoke, Part, Score, Sing, Singer, Slider, Song, TEMPO_STEP, TEMPO_STEPS, Tap, Turn,
 };
 use crate::games::{self, karaoke};
 
@@ -192,7 +192,7 @@ impl State {
                 let Some(f) = k.files.get(usize::from(n)).cloned() else { return };
                 k.queue.push(Turn { song: Song::File(f), singers: (0..k.singers.len()).collect() });
             }
-            Tap::FilePage(by) => k.file_page = k.file_page.saturating_add_signed(isize::from(by)),
+            Tap::Scroll => {}
             Tap::Unqueue(i) => {
                 if usize::from(i) < k.queue.len() {
                     k.queue.remove(usize::from(i));
@@ -201,6 +201,18 @@ impl State {
             Tap::Sing(i) => self.karaoke_start(usize::from(i)),
             Tap::Stop => self.karaoke_end(),
             Tap::Done => k.results.clear(),
+            // Pressed and dragged with the finger's place (see `karaoke_slide`).
+            Tap::Slide(_) => {}
+        }
+    }
+
+    /// A slider under a finger at `x`: set to the stop beneath it, sent on only when that changes.
+    pub(crate) fn karaoke_slide(&mut self, which: Slider, x: f32) {
+        let t = super::Target::Games(games::Tap::Karaoke(Tap::Slide(which)));
+        let Some(r) = self.hits.iter().rev().find(|h| h.target == t).map(|h| h.rect) else { return };
+        let to = karaoke::look::slid_to(r, which.steps(), x);
+        if to != which.now(&self.games.karaoke) {
+            self.karaoke_tap(which.set(to));
         }
     }
 
@@ -539,7 +551,8 @@ impl State {
     /// Whether karaoke has something moving to draw.
     pub(crate) fn games_moving(&self) -> bool {
         let k = &self.games.karaoke;
-        self.view == super::View::Games && (k.sing.is_some() || k.calibrating.is_some() || k.mic_finding.is_some())
+        self.view == super::View::Games
+            && (k.sing.is_some() || k.calibrating.is_some() || k.mic_finding.is_some() || k.scroll.moving())
     }
 }
 
