@@ -7076,7 +7076,7 @@ impl State {
         let settling =
             self.flow_begun.is_some_and(|t| crate::clock::elapsed(t) < std::time::Duration::from_millis(1500));
         if settling && (jumped || !self.telemetry.decks[to].playing) {
-            if !self.telemetry.decks[to].playing {
+            if !self.telemetry.decks[to].playing && !self.held() {
                 self.send(Command::Play(to, true));
             }
             return;
@@ -7445,7 +7445,7 @@ impl State {
             let start = start.min(pos);
             a.fade = Some((from, start, len));
             // The song coming in has to be playing for the mix to get anywhere: asked again if it is not.
-            if !self.telemetry.decks[1 - from].playing {
+            if !self.telemetry.decks[1 - from].playing && !a.held {
                 self.send(Command::Play(1 - from, true));
             }
             let mut t = if len > 0.0 { ((pos - start) / len).clamp(0.0, 1.0) as f32 } else { 1.0 };
@@ -14118,7 +14118,8 @@ impl State {
         let pressed = self.media.pressed();
         let any = !pressed.is_empty();
         for p in pressed {
-            let playing = self.listen_live().is_some_and(|d| self.telemetry.decks[d].playing);
+            // Playing is any deck playing, as the notification shows it: a mix's other deck counts too.
+            let playing = self.telemetry.decks.iter().any(|t| t.playing);
             match p {
                 Press::Toggle => self.listen_toggle(),
                 Press::Play if !playing => self.listen_toggle(),
@@ -15330,18 +15331,27 @@ impl State {
             }
             return;
         };
-        let play = !self.telemetry.decks[d].playing;
+        // Paused mid-mix the mix is settled onto the song coming in and every deck stops: one left playing
+        // or played again by the mix flipped the button on its own.
+        let play = !(0..2).any(|x| self.telemetry.decks[x].playing);
         if !play {
             self.listen_settle();
         }
         if let Some(a) = &mut self.auto {
             a.held = !play;
         }
-        self.send(Command::Play(d, play));
-        self.telemetry.decks[d].playing = play;
+        for x in (0..2).filter(|&x| x == d || !play) {
+            self.send(Command::Play(x, play));
+            self.telemetry.decks[x].playing = play;
+        }
         if play {
             self.crossfade(if d == 0 { -1.0 } else { 1.0 });
         }
+    }
+
+    /// Whether the listener paused the player: nothing may play a deck on its own until they press play.
+    fn held(&self) -> bool {
+        self.auto.is_some_and(|a| a.held)
     }
 
     /// The next song: mixed into now, briefly; Automix loads the one after.
@@ -20558,6 +20568,26 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod mix_tempo {
     use super::*;
+
+    #[test]
+    fn a_pause_mid_mix_holds_both_decks_and_the_mix_plays_none_again() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        for d in 0..2 {
+            s.decks[d].loaded =
+                Some(Loaded::drawn(crate::library::file("/nowhere/x.m4a".into(), "x", "", ""), 60, Default::default()));
+            s.telemetry.decks[d].playing = true;
+        }
+        s.auto = Some(Auto { fade: Some((0, 0.0, 48_000.0)), ..Auto::new(false) });
+        s.listen_toggle();
+        assert!(s.telemetry.decks.iter().all(|t| !t.playing), "both paused");
+        assert!(s.held());
+        s.auto_step();
+        assert!(s.telemetry.decks.iter().all(|t| !t.playing), "the mix plays nothing again");
+        s.listen_toggle();
+        assert!(s.telemetry.decks[1].playing && !s.telemetry.decks[0].playing, "the song mixed into goes on");
+        s.listen_toggle();
+        assert!(s.telemetry.decks.iter().all(|t| !t.playing), "one press, one pause");
+    }
 
     #[test]
     fn a_deck_takes_the_tempo_of_the_mix_song_it_plays() {
