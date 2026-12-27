@@ -264,6 +264,7 @@ fn open_path<F>(
 where
     F: FnMut(&mut [f32]) + Send + 'static,
 {
+    let again = (health.clone(), lost.clone(), fill.clone());
     let channels = config.channels() as usize;
     let engine_rate = config.sample_rate();
     // The memory-mapped path runs at the hardware's 48 kHz in stereo (or mono where the chip plays it so): the
@@ -372,8 +373,14 @@ where
     if stream.sample_rate() as u32 != rate || stream.channel_count() as usize != out_channels {
         return Err(format!("the phone gave {} Hz in {} channels", stream.sample_rate(), stream.channel_count()));
     }
-    // The shared path queues a deep buffer by default, so a pause is heard late; two bursts keep it close.
+    // Left to itself the shared path called back with 2 to 28 frames at a time, the engine's fixed work on each:
+    // opened again for a burst a callback, it renders whole blocks at the same latency.
     let burst = stream.frames_per_burst();
+    if frames.is_none() && shrinks && burst > 0 {
+        drop(stream);
+        return open_path(path, config, Some(burst as u32), &again.0, again.1, &again.2, quirks);
+    }
+    // The shared path queues a deep buffer by default, so a pause is heard late; two bursts keep it close.
     let capacity = stream.buffer_capacity_in_frames();
     let start = Tuner::new(burst, capacity, bottom, top, shrinks, fps).start();
     let start = quirks.clip(start, burst, capacity, mapped, exclusive);

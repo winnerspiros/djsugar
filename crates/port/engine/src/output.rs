@@ -515,7 +515,7 @@ fn say_standing(packed: u64, cores: u64, asked: Option<(i32, u64)>) -> String {
     format!("audio thread: {asked}runs at nice {nice} with {how} on cores {}; {hint}", cores_text(cores))
 }
 
-/// Seconds `usage` takes the worst of, and that `overload` stays on.
+/// Seconds `usage` is the busy share of, and that `overload` stays on.
 const HEALTH_WINDOW: f64 = 0.5;
 /// Seconds after the outputs open before callbacks count: devices start
 /// unevenly.
@@ -588,7 +588,10 @@ struct Meter {
     /// Seconds of audio rendered since the outputs opened.
     elapsed: f64,
     last: Option<(Instant, f64)>,
-    worst: f64,
+    /// The window's time in callbacks, its sound made, and when it began.
+    busy: f64,
+    made: f64,
+    began: Option<Instant>,
     hint: crate::hint::Hint,
     window: f64,
     overload_left: f64,
@@ -609,7 +612,9 @@ impl Meter {
             health,
             elapsed: 0.0,
             last: None,
-            worst: 0.0,
+            busy: 0.0,
+            made: 0.0,
+            began: None,
             window: HEALTH_WINDOW,
             overload_left: 0.0,
             hint: crate::hint::Hint::default(),
@@ -702,15 +707,20 @@ impl Meter {
                 self.health.overload.set_bool(false);
             }
         }
-        self.worst = self.worst.max(used);
+        // Its time in callbacks over the window's wall time (or sound made, if longer): tiny callbacks, each
+        // timed against its own few frames, read 416% while the audio kept up.
+        let began = *self.began.get_or_insert(start);
+        self.busy += took.as_secs_f64();
+        self.made += period;
         self.window -= period;
         if self.window <= 0.0 {
-            let percent = (self.worst * 100.0).round();
+            let wall = now.duration_since(began).as_secs_f64();
+            let percent = (self.busy / wall.max(self.made).max(1e-6) * 100.0).round();
             self.health.usage.set(percent);
             if percent > self.health.peak.get() {
                 self.health.peak.set(percent);
             }
-            self.worst = 0.0;
+            (self.busy, self.made, self.began) = (0.0, 0.0, None);
             self.window = HEALTH_WINDOW;
         }
     }
@@ -2611,6 +2621,20 @@ mod tests {
 
     fn app(reg: &ControlRegistry, item: &str) -> f64 {
         reg.get("[App]", item).unwrap().get()
+    }
+
+    /// Tiny callbacks spread over a burst's time are their share of the wall time, not of their few frames.
+    #[test]
+    fn tiny_callbacks_are_measured_on_the_time_they_had() {
+        let reg = ControlRegistry::new();
+        let mut meter = Meter::new(Health::new(&reg));
+        meter.elapsed = HEALTH_WARMUP;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(3));
+            meter.measure(Instant::now() - Duration::from_micros(30), None, 0.0025, crate::engine::Split::default());
+        }
+        let usage = app(&reg, "audio_latency_usage");
+        assert!(usage < 10.0, "{usage}");
     }
 
     #[test]
