@@ -5103,8 +5103,11 @@ impl State {
         let (n, at) = self.flow_entered[d];
         let entered = if n == self.decks[d].load_number { at } else { 0.0 };
         let setting = self.settings.get(crate::settings::Opt::FlowSetting);
-        let hook = self.decks[d].loaded.as_ref().and_then(|l| l.structure.as_ref()?.second_hook_end());
-        let hook = hook.filter(|&t| t > entered).unwrap_or(0.0);
+        // The chorus A leaves after follows the arc: the first to keep a build moving, else the second.
+        let hooks = self.decks[d].loaded.as_ref().and_then(|l| l.structure.as_ref()).map(|s| s.hook_ends());
+        let length = self.decks[d].seconds(self.decks[d].length());
+        let lift = crate::flow::arc::lifts(crate::flow::audience::sensed());
+        let hook = crate::flow::timing::exit_hook(hooks.as_deref().unwrap_or_default(), entered, length, lift);
         crate::flow::timing::Played { entered, now: self.telemetry.decks[d].position / rate, setting, hook }
     }
 
@@ -5629,6 +5632,12 @@ impl State {
     fn flow_thumb(&mut self, up: bool, level: u8) {
         let n = f32::from(level.clamp(1, 3));
         crate::flow::feedback::flow_feedback(if up { n } else { -n });
+        // The thumb is on the song mixed in as well: Flow's picks follow it.
+        if let Some(l) = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref()) {
+            let (song, artist) = (crate::related::song_key(&l.entry.title), crate::related::sound(&l.entry.artist));
+            let r = if up { 1.0 } else { -1.0 };
+            crate::flow::taste::with(true, |t| t.song(&song, &artist, r, crate::flow::taste::now()));
+        }
         let seed =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let calm = self.settings.on(crate::settings::Opt::Calm);
@@ -14785,7 +14794,7 @@ impl State {
         let jumped = n > 1 && self.flow_scenes.fit(&artists[n - 2], &artists[n - 1]) < 0.2;
         let energy = feat.map_or(0.5, |f| f.energy_mean);
         crate::flow::arc::began(&key, energy, bpm, 0.0, 0.0);
-        let arc = crate::flow::arc::ahead(3, crate::flow::audience::sensed());
+        let arc = crate::flow::arc::ahead(station::DEPTH, crate::flow::audience::sensed());
         let sound_of = |p: &crate::flow::perceive::Profile| {
             p.embedding.as_ref().filter(|e| e.model == crate::flow::perceive::Model::Sugar).map(|e| e.values.clone())
         };
@@ -14807,6 +14816,20 @@ impl State {
         let heard = crate::flow::history::taste();
         let taste = &self.listen.taste;
         let of = self.listen.station.len();
+        // The listener's word on each offered song and its artist, and the energy of those Flow has heard.
+        let stamp = crate::flow::taste::now();
+        let word: Vec<f32> = crate::flow::taste::with(false, |t| {
+            let lean = |h: &sugar_net::Hit| {
+                t.song_lean(&crate::related::song_key(&h.title), &crate::related::sound(&h.artist), stamp)
+            };
+            self.listen.station.iter().map(lean).collect()
+        });
+        let ids: std::collections::HashSet<&str> = self.listen.station.iter().map(|h| h.id.as_str()).collect();
+        let heard_energy: std::collections::HashMap<&str, f32> = crate::flow::perceive::known(self)
+            .filter_map(|(k, p)| {
+                Some((*ids.get(std::path::Path::new(k).file_stem()?.to_str()?)?, p.features.energy_mean))
+            })
+            .collect();
         let cands: Vec<station::Cand> = self
             .listen
             .station
@@ -14833,6 +14856,8 @@ impl State {
                     credit: c.liked,
                     plays: c.plays,
                     sound: heard_sound.get(h.id.as_str()).cloned(),
+                    word: word[at],
+                    energy: heard_energy.get(h.id.as_str()).copied(),
                 }
             })
             .collect();
@@ -16164,6 +16189,12 @@ impl State {
     fn listen_like(&mut self) {
         let Some(key) = self.listen_live().and_then(|d| self.playing_key(d)) else { return };
         self.toggle_song(crate::listen::LIKED, key);
+        if self.listen_liked()
+            && let Some(l) = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref())
+        {
+            let (song, artist) = (crate::related::song_key(&l.entry.title), crate::related::sound(&l.entry.artist));
+            crate::flow::taste::with(true, |t| t.song(&song, &artist, 1.0, crate::flow::taste::now()));
+        }
         // A heart given while Flow mixes counts for the mix too.
         if self.flow.is_some() && self.listen_liked() {
             crate::flow::outcome(crate::flow::Outcome::Like);

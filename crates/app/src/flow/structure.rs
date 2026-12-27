@@ -217,11 +217,10 @@ impl Structure {
         self.sections.iter().map(at).collect()
     }
 
-    /// Where a club DJ leaves the song: the end of its second chorus or drop (a hook sung twice is enough), in
-    /// seconds; None without two.
-    pub fn second_hook_end(&self) -> Option<f64> {
+    /// Where a DJ may leave the song: the ends of its choruses and drops, in seconds, first first.
+    pub fn hook_ends(&self) -> Vec<f64> {
         let hooks = self.sections.iter().filter(|s| matches!(s.label, Label::Chorus | Label::Drop));
-        hooks.map(|s| self.seconds(s.to)).nth(1)
+        hooks.map(|s| self.seconds(s.to)).collect()
     }
 
     pub fn at(&self, seconds: f64) -> Option<&Section> {

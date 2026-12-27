@@ -31,6 +31,7 @@ pub mod sequence;
 pub mod sound;
 pub mod station;
 pub mod structure;
+pub mod taste;
 mod technique;
 pub mod timing;
 pub mod transition_prior;

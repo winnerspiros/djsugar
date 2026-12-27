@@ -1,5 +1,5 @@
 //! Flow's set-level brain: where the night is (warm-up, build, peak, release, a sing-along, a slow song) and what
-//! the next one to three songs should aim for. The shape is learned from real DJ sets (Raveform, see docs/flow.md)
+//! the next one to five songs should aim for. The shape is learned from real DJ sets (Raveform, see docs/flow.md)
 //! and bent by the owner's own sessions and by how the room answers; there are no per-country rules.
 
 /// Points along a set, from its first to its last song.
@@ -279,7 +279,7 @@ fn lean(songs: &[Played]) -> f32 {
     (l / 3.0).clamp(-1.0, 1.0)
 }
 
-/// The targets for the next `n` songs (one to three), from the songs so far, the context and the profile.
+/// The targets for the next `n` songs (one to five), from the songs so far, the context and the profile.
 pub fn next(songs: &[Played], c: &Context, p: &Profile, n: usize) -> Vec<Target> {
     let plan = Plan::new(p, c, songs);
     let song_len = typical_length(songs);
@@ -297,7 +297,7 @@ pub fn next(songs: &[Played], c: &Context, p: &Profile, n: usize) -> Vec<Target>
     let mut energies: Vec<f32> = songs.iter().map(|s| s.energy).collect();
     let mut since_known = songs.iter().rev().take_while(|s| s.known < 0.7).count() as f32;
     let mut out = Vec::new();
-    for k in 0..n.clamp(1, 3) {
+    for k in 0..n.clamp(1, 5) {
         let at = ((c.now + song_len * (k as f32 + 0.5)) / plan.length).min(1.0);
         let mut energy = plan.energy_at(at) + 0.12 * lean + 0.05 * mood;
         let last = energies.last().copied().unwrap_or(energy);
@@ -363,9 +363,10 @@ pub fn next(songs: &[Played], c: &Context, p: &Profile, n: usize) -> Vec<Target>
     out
 }
 
-/// How well a song fits a target, 0 to 1: the ranker's arc term.
-pub fn fit(t: &Target, energy: f32, bpm: f32, turn: f32, known: f32) -> f32 {
-    let e = (-((energy - t.energy) / t.spread.max(0.02)).powi(2) / 2.0).exp();
+/// How well a song fits a target, 0 to 1: the ranker's arc term. An energy not yet analysed fits as one a
+/// spread off would.
+pub fn fit(t: &Target, energy: Option<f32>, bpm: f32, turn: f32, known: f32) -> f32 {
+    let e = energy.map_or(UNHEARD, |e| (-((e - t.energy) / t.spread.max(0.02)).powi(2) / 2.0).exp());
     // A tempo not known is half a fit, never a full one.
     let b = if t.bpm.1 <= 0.0 {
         1.0
@@ -382,6 +383,9 @@ pub fn fit(t: &Target, energy: f32, bpm: f32, turn: f32, known: f32) -> f32 {
     let k = 1.0 - t.sing * (1.0 - known.clamp(0.0, 1.0)) * 0.7;
     e * b * s * k
 }
+
+/// The energy fit of a song not yet analysed: a spread off the target.
+const UNHEARD: f32 = 0.61;
 
 fn typical_length(songs: &[Played]) -> f32 {
     let gaps: Vec<f32> = songs.windows(2).map(|w| w[1].at - w[0].at).filter(|g| *g > 30.0).collect();
@@ -500,6 +504,13 @@ pub fn ahead(n: usize, room: f32) -> Vec<Target> {
     next(&l.songs, &c, &p, n)
 }
 
+/// Whether the next song is to lift the set: a build or a peak at or above the energy of the one playing.
+pub fn lifts(room: f32) -> bool {
+    let last = live().songs.last().map(|s| s.energy);
+    let t = ahead(1, room)[0];
+    matches!(t.slot, Slot::Build | Slot::Peak | Slot::SingAlong) && last.is_none_or(|e| t.energy >= e - 0.02)
+}
+
 /// Learns from the session that ended and keeps the profile.
 fn finish(l: &mut Live, now: u64) {
     let c = Context {
@@ -541,6 +552,32 @@ mod tests {
     fn learned_tables_rise_over_the_set() {
         const { assert!(SET_ENERGY[BINS - 1] > SET_ENERGY[0] && SET_TEMPO[15] > SET_TEMPO[0]) };
         const { assert!(KNOWN_LIFT[7] > KNOWN_LIFT[0]) };
+    }
+
+    #[test]
+    fn an_hour_warms_up_builds_breathes_and_peaks_higher() {
+        let p = Profile::default();
+        let c = Context { party: false, hour: 20.0, now: 0.0, planned: Some(60.0), room: 0.0 };
+        let plan = Plan::new(&p, &c, &[]);
+        let e = |at: f32| plan.energy_at(at);
+        let over = |lo: f32, hi: f32| (0..20).map(move |i| e(lo + (hi - lo) * i as f32 / 20.0));
+        let first = over(0.1, 0.3).fold(0.0, f32::max);
+        let breather = over(0.4, 0.55).fold(1.0, f32::min);
+        let second = over(0.55, 0.75).fold(0.0, f32::max);
+        assert!(e(0.0) < e(0.05) && e(0.05) < first, "warm-up then build");
+        assert!(breather < first && second > first, "{first} {breather} {second}");
+        let t = next(&set(&[0.5, 0.6], 0.3), &c, &p, 5);
+        assert_eq!(t.len(), 5);
+        assert!(t.windows(2).all(|w| w[1].at >= w[0].at));
+    }
+
+    #[test]
+    fn an_unheard_energy_fits_less_than_the_target_and_more_than_far() {
+        let t = next(&[], &party(600.0), &Profile::default(), 1)[0];
+        let on = fit(&t, Some(t.energy), 0.0, 0.0, 1.0);
+        let unheard = fit(&t, None, 0.0, 0.0, 1.0);
+        let far = fit(&t, Some((t.energy + 0.5).min(1.0)), 0.0, 0.0, 1.0);
+        assert!(on > unheard && unheard > far, "{on} {unheard} {far}");
     }
 
     #[test]
@@ -631,10 +668,10 @@ mod tests {
     fn fit_prefers_the_target() {
         let t =
             Target { slot: Slot::Peak, energy: 0.9, spread: 0.08, bpm: (124.0, 128.0), drift: 0.2, sing: 0.0, at: 0.6 };
-        assert!(fit(&t, 0.9, 126.0, 0.1, 0.0) > 0.9);
-        assert!(fit(&t, 0.9, 63.0, 0.1, 0.0) > 0.9, "half time counts");
-        assert!(fit(&t, 0.5, 126.0, 0.1, 0.0) < 0.1);
-        assert!(fit(&t, 0.9, 140.0, 0.1, 0.0) < 0.2);
-        assert!(fit(&t, 0.9, 126.0, 0.9, 0.0) < 0.1);
+        assert!(fit(&t, Some(0.9), 126.0, 0.1, 0.0) > 0.9);
+        assert!(fit(&t, Some(0.9), 63.0, 0.1, 0.0) > 0.9, "half time counts");
+        assert!(fit(&t, Some(0.5), 126.0, 0.1, 0.0) < 0.1);
+        assert!(fit(&t, Some(0.9), 140.0, 0.1, 0.0) < 0.2);
+        assert!(fit(&t, Some(0.9), 126.0, 0.9, 0.0) < 0.1);
     }
 }

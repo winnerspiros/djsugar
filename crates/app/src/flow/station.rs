@@ -16,8 +16,8 @@ const NAMES: [&str; F] =
 const PRIOR: [f32; F] = [2.0, 1.2, 0.6, 0.6, 0.8, -1.2, 0.8, -2.5, 0.5, -2.0];
 /// How fast the weights follow feedback.
 const RATE: f32 = 0.08;
-/// Songs looked ahead, the paths kept a step, and the most candidates weighed.
-const DEPTH: usize = 3;
+/// Songs looked ahead on the set's energy curve, the paths kept a step, and the most candidates weighed.
+pub const DEPTH: usize = 5;
 const BEAM: usize = 6;
 const SHORTLIST: usize = 40;
 /// Songs a block of the set rises over before it eases off a step.
@@ -25,7 +25,9 @@ const BLOCK: usize = 5;
 /// An artist heard within this many songs counts as again.
 const SPACING: usize = 3;
 /// The file the weights are kept in, under the store.
-const FILE: &str = "flow-station-weights-2";
+const FILE: &str = "flow-station-weights-3";
+/// The weights kept before the arc term ran -1 to 1: all but the arc's are taken over.
+const OLD_FILE: &str = "flow-station-weights-2";
 /// Real DJs' neighbour tempo jumps and set drift, from `flow-train/data/transition_prior.json`.
 const TRANSITIONS: &str = include_str!("../../../../flow-train/data/transition_prior.json");
 
@@ -50,6 +52,10 @@ pub struct Cand {
     /// Its genre and meter as the Greek song table knows them.
     pub genre: Option<&'static str>,
     pub odd: bool,
+    /// The listener's thumbs and hearts on it and its artist, -1 to 1 ([`super::taste`]).
+    pub word: f32,
+    /// Its energy as analysed, 0 to 1, where Flow has heard it.
+    pub energy: Option<f32>,
 }
 
 /// Which artists' songs are offered together, learnt from the radios gathered this session: a radio is a
@@ -245,8 +251,8 @@ pub fn features_odd(
         t,
         k,
         1.0 - c.at as f32 / c.of.max(1) as f32,
-        f32::from(u8::from(c.liked)),
-        f32::from(u8::from(c.skipped)),
+        f32::from(u8::from(c.liked)) + c.word.max(0.0),
+        f32::from(u8::from(c.skipped)) + (-c.word).max(0.0),
         (c.credit + (1.0 + c.plays).ln() / 3.0).min(1.5),
         gap.map_or(0.0, |g| if g < SPACING { 1.0 - g as f32 / SPACING as f32 } else { 0.0 }),
         arc,
@@ -254,11 +260,13 @@ pub fn features_odd(
     ]
 }
 
-/// The features with the arc's own aim for the song `ahead` steps on, when there is one: its tempo range,
-/// the turn of style it allows and whether a known song is wanted there.
+/// The features with the arc's own aim for the song `ahead` steps on, when there is one: its energy, tempo
+/// range, the turn of style it allows and whether a known song is wanted there; -1 off the curve to 1 on it,
+/// nothing for a song of no known energy or tempo.
 pub fn shaped(now: &Now, ahead: usize, c: &Cand, mut f: [f32; F]) -> [f32; F] {
     if let Some(t) = now.arc.get(ahead) {
-        f[8] = super::arc::fit(t, t.energy, c.bpm, 1.0 - f[0].clamp(0.0, 1.0), f[6].min(1.0));
+        let fit = super::arc::fit(t, c.energy, c.bpm, 1.0 - f[0].clamp(0.0, 1.0), f[6].min(1.0));
+        f[8] = if c.energy.is_some() || c.bpm > 0.0 { 2.0 * fit - 1.0 } else { 0.0 };
     }
     f
 }
@@ -412,9 +420,12 @@ impl Learner {
             return;
         }
         self.loaded = true;
-        let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join(FILE)).ok());
-        if let Some(w) = text.as_deref().and_then(parse) {
+        let read = |f: &str| crate::store::dir().and_then(|d| std::fs::read_to_string(d.join(f)).ok());
+        if let Some(w) = read(FILE).as_deref().and_then(parse) {
             self.weights = w;
+        } else if let Some(w) = read(OLD_FILE).as_deref().and_then(parse) {
+            self.weights = w;
+            self.weights[8] = PRIOR[8];
         }
     }
 
@@ -589,9 +600,15 @@ mod tests {
         let slow =
             Target { slot: Slot::Slow, energy: 0.4, spread: 0.12, bpm: (60.0, 90.0), drift: 0.5, sing: 0.0, at: 0.7 };
         let n = Now { arc: vec![slow], ..now() };
-        let arc =
-            |b: f32| shaped(&n, 0, &c(0, b, "Dm", "x"), features(1.0, n.bpm, n.key, &c(0, b, "Dm", "x"), 1, None))[8];
-        assert!(arc(76.0) > 0.9 && arc(104.0) < 0.5, "{} {}", arc(76.0), arc(104.0));
+        let heard = |b: f32| Cand { energy: Some(0.4), ..c(0, b, "Dm", "x") };
+        let arc = |b: f32| shaped(&n, 0, &heard(b), features(1.0, n.bpm, n.key, &heard(b), 1, None))[8];
+        assert!(arc(76.0) > 0.9 && arc(104.0) < 0.0, "{} {}", arc(76.0), arc(104.0));
+        // Its analysed energy counts: a loud song is off a slow slot's curve, one not heard between.
+        let loud = Cand { energy: Some(0.95), ..heard(76.0) };
+        let unheard = c(0, 76.0, "Dm", "x");
+        let arc_of = |x: &Cand| shaped(&n, 0, x, features(1.0, n.bpm, n.key, x, 1, None))[8];
+        assert!(arc_of(&loud) < arc_of(&unheard) && arc_of(&unheard) < arc(76.0));
+        assert_eq!(arc_of(&c(0, 0.0, "Dm", "x")), 0.0, "nothing known, no arc term");
         let plain = features(1.0, n.bpm, n.key, &c(0, 76.0, "Dm", "x"), 1, None);
         assert_eq!(shaped(&now(), 0, &c(0, 76.0, "Dm", "x"), plain), plain, "no arc, no change");
     }
@@ -623,6 +640,15 @@ mod tests {
         let mut skipped = c(0, 104.0, "Dm", "y");
         skipped.skipped = true;
         assert_eq!(pick(&Learner::default(), &Scenes::default(), &now(), &[skipped, liked]).unwrap().0, 1);
+    }
+
+    #[test]
+    fn a_thumbed_song_or_artist_is_picked_or_passed_over() {
+        let down = Cand { word: -1.0, ..c(0, 104.0, "Dm", "x") };
+        let up = Cand { word: 0.5, ..c(1, 104.0, "Dm", "y") };
+        assert_eq!(pick(&Learner::default(), &Scenes::default(), &now(), &[down.clone(), up]).unwrap().0, 1);
+        let plain = c(1, 104.0, "Dm", "y");
+        assert_eq!(pick(&Learner::default(), &Scenes::default(), &now(), &[down, plain]).unwrap().0, 1);
     }
 
     #[test]

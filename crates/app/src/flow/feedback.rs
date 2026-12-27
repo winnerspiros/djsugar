@@ -22,7 +22,11 @@ pub fn flow_feedback(reward: f32) {
     if r != 0.0 {
         super::journal::outcome(&super::Outcome::Thumbs(r > 0.0));
     }
-    crate::log::note(&format!("flow: feedback {r:+.1} on the last transition"));
+    // Each thumb held counts once more for the shape of mix in that kind of pair.
+    let learnt = r != 0.0
+        && super::taste::with(true, |t| (0..r.abs() as usize).all(|_| t.thumb(r.signum(), super::taste::now())));
+    let on = if learnt { "learnt for that mix in such pairs" } else { "no Flow mix to learn it on" };
+    crate::log::note(&format!("flow: feedback {r:+.1} on the last transition, {on}"));
 }
 
 /// Every reward given since last taken, oldest first, for the bandit to learn from.

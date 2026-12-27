@@ -30,12 +30,24 @@ pub struct Played {
     pub now: f64,
     /// Index into [`SETTINGS`]; 0 radio.
     pub setting: u8,
-    /// The end of A's second chorus or drop by its form, in s; 0 without one. A DJ leaves there.
+    /// The end of the chorus or drop of A the arc leaves on ([`exit_hook`]), in s; 0 without one.
     pub hook: f64,
 }
 
 /// The least share a song's form may let it go at: a second chorus ending earlier is an intro's worth in.
 pub const HOOK_LEAST: f64 = 0.45;
+/// The most share a chorus end chosen by the arc may lie at: later, a DJ has stayed past the song's hook.
+pub const HOOK_MOST: f64 = 0.70;
+
+/// The chorus end A goes out after, of its first two after `entered`: the first when the set's arc lifts (a
+/// build keeps moving), else the second; one outside 45-70% of what is left is passed over. 0 for none.
+pub fn exit_hook(hooks: &[f64], entered: f64, length: f64, lift: bool) -> f64 {
+    let span = (length - entered).max(1e-3);
+    let fits = |t: &&f64| (HOOK_LEAST..=HOOK_MOST).contains(&((**t - entered) / span));
+    let two: Vec<f64> = hooks.iter().copied().filter(|&t| t > entered).take(2).collect();
+    let by_arc = if lift { two.iter().find(fits) } else { two.iter().rev().find(fits) };
+    by_arc.or(two.get(1)).copied().unwrap_or(0.0)
+}
 
 impl Played {
     /// The least share of a song played before it goes, for the setting.
@@ -247,6 +259,19 @@ pub(crate) mod tests {
         let hook = |hook: f64| earliest_out(&a, Played { entered: 0.0, now: 0.0, setting: 0, hook }, 4.0) / a.length;
         assert!((hook(0.55 * a.length) - 0.55).abs() < 1e-6, "{}", hook(0.55 * a.length));
         assert!((hook(0.3 * a.length) - HOOK_LEAST).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_arc_picks_the_first_chorus_to_build_and_the_second_to_hold() {
+        // Choruses end at 30%, 50% and 68% of a 200 s song; a build leaves after the first in 45-70%.
+        let hooks = [60.0, 100.0, 136.0];
+        assert_eq!(exit_hook(&hooks, 0.0, 200.0, true), 100.0);
+        assert_eq!(exit_hook(&[100.0, 136.0], 0.0, 200.0, true), 100.0);
+        assert_eq!(exit_hook(&[100.0, 136.0], 0.0, 200.0, false), 136.0);
+        // A second chorus past 70% is passed over for the first; none in the window keeps the second.
+        assert_eq!(exit_hook(&[100.0, 170.0], 0.0, 200.0, false), 100.0);
+        assert_eq!(exit_hook(&[40.0, 60.0], 0.0, 200.0, true), 60.0);
+        assert_eq!(exit_hook(&[], 0.0, 200.0, true), 0.0);
     }
 
     #[test]

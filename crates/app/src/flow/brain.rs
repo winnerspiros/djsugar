@@ -465,6 +465,7 @@ fn brain() -> &'static Mutex<Brain> {
 
 /// A planned mix starts: it becomes the decision judged next.
 pub fn begun(id: u32) {
+    super::taste::with(false, |t| t.begun(id));
     let Ok(mut b) = brain().lock() else { return };
     b.judge(Outcome::Through);
     if let Some((_, x, Some(_))) = b.pending.take() {
@@ -492,9 +493,6 @@ pub fn outcome(o: Outcome) {
 /// The listener's thumbs on the last transition, given since last asked.
 fn thumbs(b: &mut Brain) {
     for r in super::feedback::take() {
-        if let Ok(mut m) = super::seamplan::memory().lock() {
-            m.thumb(r > 0.0);
-        }
         b.judge(Outcome::Thumbs(r > 0.0));
     }
 }
@@ -582,12 +580,14 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         }
         s.0 += IMITATE_SHARE * super::imitate::prior(a, b, &s.1);
     }
-    let (lean, last) = super::seamplan::memory().lock().map_or(([0.0; 8], None), |m| {
-        (super::seamplan::Shape::ALL.map(|x| m.lean(x)), m.last.filter(|_| ctx.last.is_some()))
+    let last = super::seamplan::memory().lock().map_or(None, |m| m.last.filter(|_| ctx.last.is_some()));
+    let now = super::taste::now();
+    super::taste::with(false, |t| {
+        for s in scored.iter_mut() {
+            s.0 += SHAPE_SHARE * t.lean(a, b, &s.1, now);
+        }
     });
     for s in scored.iter_mut() {
-        let sh = super::seamplan::Shape::of(&s.1);
-        s.0 += SHAPE_SHARE * lean[super::seamplan::Shape::ALL.iter().position(|&x| x == sh).unwrap_or(0)];
         if !super::seamplan::clean(a, b, &s.1) {
             s.0 -= UNCLEAN;
         }
@@ -626,6 +626,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     br.kept = Some((pair_key, best.kind));
     br.ids = br.ids.wrapping_add(1);
     best.id = br.ids;
+    super::taste::with(false, |t| t.planned(best.id, a, b, &best));
     br.made.push((best.id, best.kind, x));
     br.layered.push((best.id, best.layers.iter().flatten().count(), bend_used(&best)));
     let n = br.layered.len();
@@ -634,7 +635,6 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     if !replan && let Ok(mut m) = super::seamplan::memory().lock() {
         let sh = super::seamplan::Shape::of(&best);
         m.last = Some(sh);
-        m.played = Some(sh);
         let real = !super::seamplan::novel(&best);
         if real {
             m.real += 1
@@ -662,13 +662,13 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     best
 }
 
-/// Logs where A is left and why: after its second chorus by its form, else the setting's share of it.
+/// Logs where A is left and why: after the chorus the arc chose by its form, else the setting's share of it.
 fn exit_note(a: &Aura, p: &Plan, played: super::timing::Played) {
     let mmss = |t: f64| format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0) as u32);
     let why = if played.hook > 0.0 && p.out_at + 1e-3 >= played.hook {
-        format!("after its second chorus at {}, on a phrase line", mmss(played.hook))
+        format!("after the chorus the arc chose at {}, on a phrase line", mmss(played.hook))
     } else if played.hook > 0.0 {
-        "its second chorus too early, the least share played".to_string()
+        "its chorus too early, the least share played".to_string()
     } else {
         format!("no chorus map: {:.0}% of it played at least", played.least() * 100.0)
     };
@@ -763,7 +763,7 @@ fn keep_family(scored: &mut [(f32, Plan, Features)], kind: Kind) {
 /// The tempo gap past which two songs are never beat-mixed (Kim 2020: 94.5% of real stretches under 10%).
 pub const BEAT_GAP: f64 = 0.06;
 
-/// Weight of a shape's lean learned from like and dislike, and the price of failing a clean check.
+/// Weight of the listener's lean on a shape in such a pair ([`super::taste`]), and the price of failing a clean check.
 const SHAPE_SHARE: f32 = 0.5;
 const UNCLEAN: f32 = 2.0;
 

@@ -1,6 +1,6 @@
 //! Plans from real seams, then new ones: the seams real DJs played nearest this pair are warped onto its swap points
 //! and bars, then mutated into each shape (cut, blend, build, teaser, acapella, bass swap, wordplay, layered).
-//! The judge and clean checks score them; the last shape is not repeated and each shape's lean learns from thumbs.
+//! The judge and clean checks score them; the last shape is not repeated; thumbs are learnt in [`super::taste`].
 
 use super::compose::{self, Layer, Move};
 use super::points::Point;
@@ -31,10 +31,6 @@ impl Shape {
         Self::Wordplay,
         Self::Layered,
     ];
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|&s| s == self).unwrap_or(0)
-    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -294,33 +290,19 @@ pub fn novel(p: &Plan) -> bool {
 /// Score margin a repeat of the last shape must win by.
 pub const FAR: f32 = 0.75;
 
-/// Each shape's learned lean, the last chosen shape, and how many chosen plans were real or new.
+/// The last chosen shape and how many chosen plans were real or new.
 pub struct Memory {
-    lean: [f32; 8],
     pub last: Option<Shape>,
-    pub played: Option<Shape>,
     pub real: u32,
     pub novel: u32,
 }
 
 pub fn memory() -> &'static Mutex<Memory> {
-    static M: Mutex<Memory> = Mutex::new(Memory { lean: [0.0; 8], last: None, played: None, real: 0, novel: 0 });
+    static M: Mutex<Memory> = Mutex::new(Memory { last: None, real: 0, novel: 0 });
     &M
 }
 
-impl Memory {
-    pub fn lean(&self, s: Shape) -> f32 {
-        self.lean[s.index()]
-    }
-
-    /// A like or dislike of the mix just heard moves its shape's lean; nothing else is a signal.
-    pub fn thumb(&mut self, good: bool) {
-        if let Some(s) = self.played {
-            let l = &mut self.lean[s.index()];
-            *l = (*l + if good { 0.2 } else { -0.2 }).clamp(-1.0, 1.0);
-        }
-    }
-}
+impl Memory {}
 
 /// Puts the best plan of a different shape first when the top repeats the last shape and is not far ahead.
 pub fn vary<T>(scored: &mut [(f32, Plan, T)], last: Option<Shape>) {
