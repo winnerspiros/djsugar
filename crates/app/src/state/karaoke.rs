@@ -196,8 +196,8 @@ impl State {
             Tap::Scroll => {}
             Tap::SingHit(n) => {
                 let i = usize::from(n);
-                let Some(h) = self.hub.hits.get(i).cloned() else { return };
-                let sv = self.hub.merged.rows.get(i).map_or(self.hub.service, |r| r.from);
+                let Some(h) = self.hub.apart.hits.get(i).cloned() else { return };
+                let sv = self.hub.apart.merged.rows.get(i).map_or(self.hub.service, |r| r.from);
                 for d in 0..2 {
                     if self.telemetry.decks[d].playing {
                         self.send(Command::Play(d, false));
@@ -518,8 +518,7 @@ impl State {
         }
         k.asked = q.to_string();
         crate::log::note(&format!("karaoke: searching every service for \"{q}\""));
-        (self.hub.all, self.hub.query) = (true, q.to_string());
-        self.hub.search();
+        self.hub.search_apart(q);
     }
 
     /// A streamed song fetched to sing: sung once it is on the deck, or a word when it would not come.

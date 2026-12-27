@@ -287,9 +287,9 @@ fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow
     y += 22.0;
     let (cols, tile) = grid(cw, narrow);
     let hits: Vec<(String, String)> =
-        s.hub.hits.iter().take(cols * 2).map(|h| (h.title.clone(), h.artist.clone())).collect();
+        s.hub.apart.hits.iter().take(cols * 2).map(|h| (h.title.clone(), h.artist.clone())).collect();
     if hits.is_empty() {
-        let msg = if s.hub.searching || s.games.karaoke.asked != s.query.trim() {
+        let msg = if s.hub.apart.searching || s.games.karaoke.asked != s.query.trim() {
             "Searching..."
         } else {
             "Nothing found there"
@@ -304,8 +304,8 @@ fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow
         let sing = Tap::SingHit(n as u16);
         let shown = if s.pressed(tap(sing)) { Rect::new(t.x + 4.0, t.y + 4.0, t.w - 8.0, t.h - 8.0) } else { t };
         p.glow(shown.x + 4.0, shown.y + 10.0, shown.w - 8.0, shown.h, 12.0, 18.0, fade(BLACK, 0xa0));
-        let id = s.hub.hits[n].id.clone();
-        match s.hub.thumbs.get(&id) {
+        let id = s.hub.apart.hits[n].id.clone();
+        match s.hub.apart.thumbs.get(&id) {
             Some(art) => art.draw(p, shown, 10.0),
             None => cover(p, shown, 10.0, title),
         }

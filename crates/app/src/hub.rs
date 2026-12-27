@@ -1037,6 +1037,45 @@ fn plain(sv: Service, e: &sugar_net::Error) -> String {
     if sv == Service::Spotify { "Spotify did not answer. Try again".into() } else { e.to_string() }
 }
 
+/// The hits with a picture to fetch and none yet: their IDs and links.
+fn unpictured(hits: &[Hit], have: &std::collections::HashMap<String, Art>) -> Vec<(String, String)> {
+    hits.iter()
+        .filter(|h| !h.art.is_empty() && !have.contains_key(&h.id))
+        .map(|h| (h.id.clone(), h.art.clone()))
+        .collect()
+}
+
+/// Fetches `want`'s pictures a few at a time, each sent as `reply` while `round` stays as it was.
+fn pictures(
+    want: Vec<(String, String)>,
+    round: Arc<std::sync::atomic::AtomicU64>,
+    tx: Sender<Reply>,
+    reply: fn(String, Art, u64) -> Reply,
+) {
+    use std::sync::atomic::Ordering;
+    let asked = round.load(Ordering::Acquire);
+    let (want, next) = (Arc::new(want), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    for _ in 0..FETCHERS.min(want.len()) {
+        let (want, next, now, tx) = (want.clone(), next.clone(), round.clone(), tx.clone());
+        std::thread::spawn(move || {
+            while let Some((id, url)) = want.get(next.fetch_add(1, Ordering::AcqRel)) {
+                if now.load(Ordering::Acquire) != asked {
+                    return;
+                }
+                let art = sugar_net::http::picture(url)
+                    .ok()
+                    .and_then(|bytes| djsugar_engine::cover::decode(&bytes, 4 * THUMB as u32))
+                    .and_then(|c| Art::square(url, &c, THUMB));
+                if let Some(art) = art
+                    && tx.send(reply(id.clone(), art, asked)).is_err()
+                {
+                    return;
+                }
+            }
+        });
+    }
+}
+
 #[derive(Debug)]
 pub enum Reply {
     /// A page, whether it follows the one shown, and the era it was asked in.
@@ -1046,6 +1085,10 @@ pub enum Reply {
     Part(Service, Vec<Hit>, Option<String>, u64),
     /// Songs related to the best match of a search of every service, the service they play from, and the era.
     Kin(Service, Vec<Hit>, u64),
+    /// One service's rows of the search kept apart, and the round it was asked in.
+    Apart(Service, Vec<Hit>, u64),
+    /// A picture for the search kept apart, by the hit's ID, and the round.
+    ApartThumb(String, Art, u64),
     /// A sign-in ended: the account's name, or why not; then the count of sign-outs it was started in.
     Account(Service, std::result::Result<String, String>, u64),
     /// The lasting Google sign-in: the account's address, or why not.
@@ -1114,9 +1157,24 @@ pub struct Known {
     pub picks: std::collections::HashSet<String>,
 }
 
+/// A search of every service kept apart from the one shown on the search page, as the karaoke page asks.
+#[derive(Debug, Default)]
+pub struct Apart {
+    pub asked: String,
+    pub merged: crate::every::Merged,
+    pub hits: Vec<Hit>,
+    pub thumbs: std::collections::HashMap<String, Art>,
+    pub searching: bool,
+    waiting: usize,
+    /// Counts its searches, so answers and pictures for an old one are dropped.
+    round: Arc<std::sync::atomic::AtomicU64>,
+}
+
 #[derive(Debug)]
 pub struct Hub {
     pub service: Service,
+    /// The karaoke page's own search, leaving the search page's rows as they are.
+    pub apart: Apart,
     /// Every service is searched at once, its rows merged; the services not yet answered.
     pub all: bool,
     pub merged: crate::every::Merged,
@@ -1270,6 +1328,7 @@ impl Hub {
             service: Service::YouTube,
             all: true,
             merged: crate::every::Merged::default(),
+            apart: Apart::default(),
             waiting: 0,
             asked: String::new(),
             related_era: 0,
@@ -2848,34 +2907,43 @@ impl Hub {
 
     /// Fetches the pictures of the hits that have none yet, top of the list first, a few at a time.
     fn prefetch(&self) {
+        let want = unpictured(&self.hits, &self.thumbs);
+        pictures(want, self.round.clone(), self.tx.clone(), Reply::Thumb);
+    }
+
+    /// Asks every service for `q` apart from the search page: its rows go to `apart` alone.
+    pub fn search_apart(&mut self, q: &str) {
         use std::sync::atomic::Ordering;
-        let want: Vec<(String, String)> = self
-            .hits
-            .iter()
-            .filter(|h| !h.art.is_empty() && !self.thumbs.contains_key(&h.id))
-            .map(|h| (h.id.clone(), h.art.clone()))
-            .collect();
-        let (want, next) = (Arc::new(want), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
-        let round = self.round.load(Ordering::Acquire);
-        for _ in 0..FETCHERS.min(want.len()) {
-            let (want, next, now, tx) = (want.clone(), next.clone(), self.round.clone(), self.tx.clone());
-            std::thread::spawn(move || {
-                while let Some((id, url)) = want.get(next.fetch_add(1, Ordering::AcqRel)) {
-                    if now.load(Ordering::Acquire) != round {
-                        return;
-                    }
-                    let art = sugar_net::http::picture(url)
-                        .ok()
-                        .and_then(|bytes| djsugar_engine::cover::decode(&bytes, 4 * THUMB as u32))
-                        .and_then(|c| Art::square(url, &c, THUMB));
-                    if let Some(art) = art
-                        && tx.send(Reply::Thumb(id.clone(), art, round)).is_err()
-                    {
-                        return;
-                    }
-                }
+        let a = &mut self.apart;
+        let round = a.round.fetch_add(1, Ordering::AcqRel) + 1;
+        (a.asked, a.merged, a.waiting) = (q.to_owned(), crate::every::Merged::default(), 0);
+        a.hits.clear();
+        a.thumbs.clear();
+        for sv in crate::every::sources(&self.signed_in()) {
+            let (c, tx, q) = (self.clients.clone(), self.tx.clone(), q.to_owned());
+            let taken = crate::pool::search("search", move || {
+                let hits = c.search_both(sv, &q, false).map(|p| p.hits).unwrap_or_default();
+                let _ = tx.send(Reply::Apart(sv, hits, round));
             });
+            self.apart.waiting += usize::from(taken);
         }
+        self.apart.searching = self.apart.waiting > 0;
+    }
+
+    /// One service's answer to the search kept apart, ranked in with the rest and its pictures asked for.
+    fn apart_part(&mut self, sv: Service, hits: Vec<Hit>) {
+        let tidal = self.clients.tidal.tier_known().unwrap_or(sugar_net::tidal::Tier::Lossless);
+        let a = &mut self.apart;
+        a.waiting = a.waiting.saturating_sub(1);
+        a.searching = a.waiting > 0;
+        a.merged.add(sv, hits, tidal);
+        let artists = a.merged.artists();
+        let names: Vec<&str> = artists.iter().map(String::as_str).collect();
+        let intent = crate::seek::intent(&a.asked, &names);
+        a.merged.rank(&a.asked, &intent, &|_| crate::seek::Heard::default());
+        a.hits = a.merged.hits();
+        let want = unpictured(&a.hits, &a.thumbs);
+        pictures(want, a.round.clone(), self.tx.clone(), Reply::ApartThumb);
     }
 
     /// Gets the top rows of a catalogue's results ready to play before a tap (of every service's, each from its
@@ -3258,6 +3326,16 @@ impl Hub {
                     self.suggesting = false;
                     if self.suggested_for == (key, sv) {
                         self.suggested = hits;
+                    }
+                }
+                Reply::Apart(sv, hits, round) => {
+                    if round == self.apart.round.load(std::sync::atomic::Ordering::Acquire) {
+                        self.apart_part(sv, hits);
+                    }
+                }
+                Reply::ApartThumb(id, art, round) => {
+                    if round == self.apart.round.load(std::sync::atomic::Ordering::Acquire) {
+                        self.apart.thumbs.insert(id, art);
                     }
                 }
                 Reply::Thumb(id, art, round) => {
@@ -4216,6 +4294,20 @@ mod tests {
             &mut |_| asked.get() < 2,
         );
         assert_eq!((asked.get(), got.map(|g| g.len())), (2, Some(200)), "no page is asked after the list is left");
+    }
+
+    #[test]
+    fn the_search_kept_apart_leaves_the_search_page_as_it_was() {
+        let hit = |id: &str| Hit { id: id.into(), title: id.into(), ..Default::default() };
+        let ids = |h: &[Hit]| h.iter().map(|h| h.id.clone()).collect::<Vec<_>>();
+        let mut hub = Hub::new(std::env::temp_dir().join("djsugar-no-cache"));
+        hub.hits = vec![hit("shown")];
+        hub.apart.asked = "lanterns".into();
+        hub.tx.send(Reply::Apart(Service::Deezer, vec![hit("sung")], 0)).unwrap();
+        hub.tx.send(Reply::Apart(Service::Deezer, vec![hit("old")], 7)).unwrap();
+        hub.poll();
+        assert_eq!(ids(&hub.hits), ["shown"], "the search page keeps its rows");
+        assert_eq!(ids(&hub.apart.hits), ["sung"], "the old round's answer is dropped");
     }
 
     #[test]
