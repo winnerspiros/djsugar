@@ -194,6 +194,21 @@ impl State {
                 k.queue.push(Turn { song: Song::File(f), singers: (0..k.singers.len()).collect() });
             }
             Tap::Scroll => {}
+            Tap::SingHit(n) => {
+                let i = usize::from(n);
+                let Some(h) = self.hub.hits.get(i).cloned() else { return };
+                let sv = self.hub.merged.rows.get(i).map_or(self.hub.service, |r| r.from);
+                for d in 0..2 {
+                    if self.telemetry.decks[d].playing {
+                        self.send(Command::Play(d, false));
+                    }
+                }
+                crate::log::note(&format!("karaoke: getting \"{}\" from {} to sing", h.title, sv.title()));
+                let k = &mut self.games.karaoke;
+                k.fetch = Some((h.id.clone(), h.title.clone(), self.decks[DECK].load_number));
+                k.note = Some(format!("Getting \"{}\"...", h.title));
+                self.hub.fetch_hit(&h, sv, DECK);
+            }
             Tap::MicCheck => {
                 if k.check.take().is_some() {
                     crate::log::note("karaoke: the microphone check closed");
@@ -304,7 +319,9 @@ impl State {
                 (e, f.song.parts.clone(), Vec::new())
             }
         };
-        let same = self.decks[DECK].loaded.as_ref().is_some_and(|l| entry_key(&l.entry) == entry_key(&entry));
+        let same = self.decks[DECK].loaded.as_ref().is_some_and(|l| entry_key(&l.entry) == entry_key(&entry))
+            || self.decks[DECK].loading
+                && self.decks[DECK].asked.as_ref().is_some_and(|a| entry_key(a) == entry_key(&entry));
         if !same {
             self.decks[DECK].loading = true;
             self.decks[DECK].load_number += 1;
@@ -479,8 +496,48 @@ impl State {
         }
         self.karaoke_calibrate_tick();
         self.karaoke_mic_wait_tick();
+        self.karaoke_search_tick();
+        self.karaoke_fetch_tick();
         self.karaoke_check_tick();
         self.karaoke_sing_tick();
+    }
+
+    /// The words typed on the home page asked of every streaming service once they rest a moment.
+    fn karaoke_search_tick(&mut self) {
+        let k = &mut self.games.karaoke;
+        if self.games.open.is_none() || k.sing.is_some() {
+            return;
+        }
+        let q = self.query.trim();
+        if q != k.typed.0 {
+            k.typed = (q.to_string(), k.frame);
+            return;
+        }
+        if q.len() < 2 || q == k.asked || k.frame.saturating_sub(k.typed.1) < 20 {
+            return;
+        }
+        k.asked = q.to_string();
+        crate::log::note(&format!("karaoke: searching every service for \"{q}\""));
+        (self.hub.all, self.hub.query) = (true, q.to_string());
+        self.hub.search();
+    }
+
+    /// A streamed song fetched to sing: sung once it is on the deck, or a word when it would not come.
+    fn karaoke_fetch_tick(&mut self) {
+        let Some((id, title, n)) = self.games.karaoke.fetch.clone() else { return };
+        if self.decks[DECK].load_number != n
+            && let Some(e) = self.decks[DECK].asked.clone()
+        {
+            crate::log::note(&format!("karaoke: \"{title}\" came; singing it"));
+            let k = &mut self.games.karaoke;
+            (k.fetch, k.note) = (None, None);
+            k.queue.insert(0, Turn { song: Song::Entry(e), singers: (0..k.singers.len()).collect() });
+            self.karaoke_start(0);
+        } else if !self.hub.fetching.iter().any(|f| f.0 == id) {
+            crate::log::note(&format!("karaoke: \"{title}\" would not come"));
+            self.games.karaoke.fetch = None;
+            self.games.karaoke.note = Some(format!("Could not get \"{title}\"; try another"));
+        }
     }
 
     /// A song waiting for the microphone begins once it is allowed, or is given up with a word on how to allow it.

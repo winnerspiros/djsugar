@@ -224,8 +224,11 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
         }
         y += tile + 50.0;
     }
+    if typing && !s.query.trim().is_empty() {
+        y = streamed(p, s, x0, y, cw, narrow);
+    }
     let all = picks(s);
-    caps(p, x0, y + 10.0, if typing { "SONGS" } else { "SONGS TO SING" });
+    caps(p, x0, y + 10.0, if typing { "IN YOUR LIBRARY" } else { "SONGS TO SING" });
     let more = Rect::new(x0 + cw - 210.0, y - 14.0, 210.0, TOUCH);
     let qdown = s.pressed(tap(Tap::QueuePlaying));
     p.text(
@@ -276,6 +279,49 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
         hit(s, q, tap(queue));
     }
     y + all.len().div_ceil(cols) as f32 * row_h
+}
+
+/// The songs every streaming service found for the words typed, as covers in a row; says where the row ends.
+fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow: bool) -> f32 {
+    caps(p, x0, y + 10.0, "FROM THE STREAMING SERVICES");
+    y += 22.0;
+    let (cols, tile) = grid(cw, narrow);
+    let hits: Vec<(String, String)> =
+        s.hub.hits.iter().take(cols * 2).map(|h| (h.title.clone(), h.artist.clone())).collect();
+    if hits.is_empty() {
+        let msg = if s.hub.searching || s.games.karaoke.asked != s.query.trim() {
+            "Searching..."
+        } else {
+            "Nothing found there"
+        };
+        p.text_in(x0, y + 18.0, cw, st(14.0, Weight::Regular, MUTED), msg);
+        return y + 44.0;
+    }
+    let row_h = tile + 52.0;
+    let getting = s.games.karaoke.fetch.as_ref().map(|f| f.0.clone());
+    for (n, (title, artist)) in hits.iter().enumerate() {
+        let t = Rect::new(x0 + (n % cols) as f32 * (tile + gap(narrow)), y + (n / cols) as f32 * row_h, tile, tile);
+        let sing = Tap::SingHit(n as u16);
+        let shown = if s.pressed(tap(sing)) { Rect::new(t.x + 4.0, t.y + 4.0, t.w - 8.0, t.h - 8.0) } else { t };
+        p.glow(shown.x + 4.0, shown.y + 10.0, shown.w - 8.0, shown.h, 12.0, 18.0, fade(BLACK, 0xa0));
+        let id = s.hub.hits[n].id.clone();
+        match s.hub.thumbs.get(&id) {
+            Some(art) => art.draw(p, shown, 10.0),
+            None => cover(p, shown, 10.0, title),
+        }
+        if getting.as_deref() == Some(id.as_str()) {
+            p.rect(shown.x, shown.y, shown.w, shown.h, 10.0, fade(BLACK, 0x90));
+            let done = s.hub.fetching.iter().find(|f| f.0 == id).map_or(0.0, |f| f.2);
+            let c = (shown.x + shown.w * 0.5, shown.y + shown.h * 0.5);
+            spinner(p, c, 14.0, s.games.karaoke.frame, PINK);
+            let pct = format!("{:.0}%", done * 100.0);
+            centred(p, Rect::new(shown.x, c.1 + 22.0, shown.w, 16.0), st(12.0, Weight::Semibold, INK), &pct);
+        }
+        p.text_in(t.x, t.y + t.h + 20.0, t.w, st(13.5, Weight::Semibold, INK), title);
+        p.text_in(t.x, t.y + t.h + 39.0, t.w, st(12.0, Weight::Regular, MUTED), artist);
+        hit(s, Rect::new(t.x, t.y, t.w, t.h + 46.0), tap(sing));
+    }
+    y + hits.len().div_ceil(cols) as f32 * row_h + 10.0
 }
 
 fn gap(narrow: bool) -> f32 {

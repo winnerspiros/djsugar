@@ -88,6 +88,8 @@ pub enum Tap {
     Again,
     /// The microphone check open or shut.
     MicCheck,
+    /// A song found on the streaming services, by its place among the search's songs: fetched, then sung.
+    SingHit(u16),
 }
 
 /// The sliders of the settings pane.
@@ -104,7 +106,15 @@ pub enum Slider {
 impl Tap {
     /// Taps on what the home page scrolls: they act as the finger lifts without having moved.
     pub fn on_lift(self) -> bool {
-        matches!(self, Tap::SingFile(_) | Tap::SingEntry(_) | Tap::QueueFile(_) | Tap::QueueEntry(_) | Tap::Scroll)
+        matches!(
+            self,
+            Tap::SingFile(_)
+                | Tap::SingEntry(_)
+                | Tap::SingHit(_)
+                | Tap::QueueFile(_)
+                | Tap::QueueEntry(_)
+                | Tap::Scroll
+        )
     }
 }
 
@@ -370,11 +380,14 @@ pub struct Karaoke {
     /// Frames drawn since the tab opened, and the frame the scores came up.
     pub frame: u64,
     pub results_at: u64,
-    /// The sung song's cover blurred for the stage's ground, by the cover's key.
-    pub haze: Option<(u64, crate::state::Art)>,
     pub check: Option<MicCheck>,
     /// A song waiting for the microphone to be allowed: its place in the queue and when it was asked.
     pub mic_wait: Option<(usize, std::time::Instant)>,
+    /// The words last asked of every streaming service, and the words typed with the frame they last changed.
+    pub asked: String,
+    pub typed: (String, u64),
+    /// A streamed song being fetched to sing: its ID, name and the deck's load count when it was asked.
+    pub fetch: Option<(String, String, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
