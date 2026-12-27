@@ -91,6 +91,8 @@ pub mod phrases;
 pub mod plugins;
 pub mod preload;
 pub mod preview;
+pub mod voice;
+pub use voice::Voice;
 pub mod process;
 pub mod ramp;
 pub mod recorder;
@@ -195,6 +197,7 @@ pub struct AudioEngine {
     output: keeper::Keeper,
     recorder: Recorder,
     preview: Arc<Mutex<preview::PreviewInput>>,
+    voice: Mutex<voice::VoiceInput>,
     /// Counts preview requests, so a file still decoding for an earlier
     /// one stops.
     preview_generation: Arc<AtomicU64>,
@@ -277,6 +280,7 @@ impl AudioEngine {
         meter::start(&registry, rate, engine.take_meter_feed().expect("meter feed"));
         let broadcast_feed = engine.take_broadcast_feed();
         let preview = engine.take_preview_input().expect("preview input");
+        let voice = Mutex::new(engine.take_voice_input().expect("voice input"));
         let samplers = engine.take_sampler_input().expect("sampler input");
         let visual = engine.visual_positions();
         let plugin_link = engine.take_plugin_link().expect("plugin link");
@@ -322,6 +326,7 @@ impl AudioEngine {
             output,
             recorder,
             preview: Arc::new(Mutex::new(preview)),
+            voice,
             preview_generation: Arc::default(),
             samplers: Arc::new(Mutex::new(samplers)),
             sample_generation: Arc::default(),
@@ -491,6 +496,11 @@ impl AudioEngine {
     /// What happened to plugins since the last call (crashes, failures).
     fn plugin_events(&self) -> Vec<plugins::PluginEvent> {
         self.plugins.as_ref().map(|p| p.events()).unwrap_or_default()
+    }
+
+    /// Plays `voice` in the main mix beside the decks, replacing the one there; None takes it out.
+    pub fn set_voice(&self, voice: Option<Box<dyn Voice>>) {
+        self.voice.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send(voice);
     }
 
     /// Puts `track` in the preview player (`[PreviewDeck1]`, heard in the

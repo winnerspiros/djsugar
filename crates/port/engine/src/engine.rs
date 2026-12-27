@@ -32,6 +32,7 @@ use crate::scratch::{ScratchGesture, Source as ScratchSource};
 use crate::stems::{Stems, MAX_STEMS};
 use crate::track::{Audio, Track};
 use crate::visual::VisualPositions;
+use crate::voice::{VoiceInput, Voices};
 use crate::{NUM_DECKS, NUM_HOTCUES};
 
 /// The blocks the mix runs once at warm-up: the longest it plays in one piece, then short ones as a phone asks.
@@ -2309,6 +2310,9 @@ pub struct Engine {
     /// Plays a track into the headphones for the info panel.
     preview: Preview,
     preview_input: Option<PreviewInput>,
+    /// The app's own source in the main mix (Create's studio), and the app's end of its queue.
+    voices: Voices,
+    voice_input: Option<VoiceInput>,
     sampler_input: Option<SamplerInput>,
     /// The microphone and auxiliary inputs, and the ducking of the music
     /// under the microphone.
@@ -2543,6 +2547,7 @@ impl Engine {
         let (looper_supply, looper_intake): (_, LooperIntake) = crate::looper::channel(NUM_DECKS);
         let loopers = Loopers::new(registry, NUM_DECKS, sample_rate, looper_intake);
         let (preview, preview_input) = Preview::new(registry, sample_rate);
+        let (voices, voice_input) = Voices::new(BLOCK);
         let (commands_tx, commands) = rtrb::RingBuffer::new(QUEUE);
         let (lanes, lane_input) = crate::automation::Lanes::new(sample_rate);
         let (returned, returned_rx) = rtrb::RingBuffer::new(QUEUE * 2);
@@ -2587,6 +2592,8 @@ impl Engine {
                 broadcast_feed: Some(broadcast_feed),
                 preview,
                 preview_input: Some(preview_input),
+                voices,
+                voice_input: Some(voice_input),
                 sampler_input: Some(sampler_input),
                 sample_rate,
                 played: 0,
@@ -2698,6 +2705,11 @@ impl Engine {
     /// The other end of the preview player's queues; there is only one.
     pub(crate) fn take_preview_input(&mut self) -> Option<PreviewInput> {
         self.preview_input.take()
+    }
+
+    /// The other end of the app's voice queue; there is only one.
+    pub(crate) fn take_voice_input(&mut self) -> Option<VoiceInput> {
+        self.voice_input.take()
     }
 
     /// The helper's end of what the decks play (see `crate::ahead`); there is only one.
@@ -4945,6 +4957,7 @@ impl Engine {
             sampler_buf[f] = wet;
         }
         self.fx.process_block(SAMPLERS, &mut sampler_buf[..frames]);
+        self.voices.fill(frames);
         // The Mixer's dry strips join its deck after the deck's effects.
         if let Some(m) = mixer_deck {
             for (d, x) in deck_buf[m][..frames].iter_mut().zip(&mixer_dry) {
@@ -4990,7 +5003,8 @@ impl Engine {
             cue[0] += cued[0];
             cue[1] += cued[1];
             let wet = sampler_buf[f];
-            let samples = [dry[0] + wet[0], dry[1] + wet[1]];
+            let voice = self.voices.at(f);
+            let samples = [dry[0] + wet[0] + voice[0], dry[1] + wet[1] + voice[1]];
             if !external {
                 main[0] += samples[0];
                 main[1] += samples[1];

@@ -129,6 +129,11 @@ pub struct Bank {
 }
 
 impl Bank {
+    /// Keeps a sample already shared elsewhere (a cache of decoded files) under `id`.
+    pub fn put(&mut self, id: u32, s: Arc<Sample>) {
+        self.samples.insert(id, s);
+    }
+
     pub fn insert(&mut self, id: u32, s: Sample) -> Arc<Sample> {
         let s = Arc::new(s);
         self.samples.insert(id, s.clone());

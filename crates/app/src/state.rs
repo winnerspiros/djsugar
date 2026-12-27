@@ -7984,6 +7984,11 @@ impl State {
         }
     }
 
+    /// Plays Create's studio in the main mix, or takes it out; false with no sound running.
+    pub(crate) fn set_voice(&mut self, voice: Option<Box<dyn djsugar_engine::Voice>>) -> bool {
+        self.control.as_ref().map(|c| c.set_voice(voice)).is_some()
+    }
+
     /// Stops a deck a preview was played on.
     pub(crate) fn stop_preview(&mut self, d: usize) {
         if self.telemetry.decks[d].playing {

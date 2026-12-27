@@ -3,13 +3,13 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 use crate::create::midi;
+use crate::create::live::Live;
 use crate::create::render::{self, What};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
@@ -192,10 +192,10 @@ pub struct Create {
     /// Where the step input puts its next note, in ticks.
     rec_at: u32,
     path: Option<PathBuf>,
-    /// The render under way: whether it is to be heard (else exported), and its answer.
-    job: Option<(bool, Job)>,
-    /// The deck a render is heard on, from when, and how many steps it lasts.
-    heard: Option<(usize, Instant, f32)>,
+    /// The export under way, and its answer.
+    job: Option<Job>,
+    /// The studio playing in the main mix, made at the first play.
+    live: Option<Live>,
     tap: (f32, f32),
     grab: Option<Grab>,
     piano: Grid,
@@ -234,7 +234,7 @@ impl Default for Create {
             rec_at: 0,
             path: None,
             job: None,
-            heard: None,
+            live: None,
             tap: (0.0, 0.0),
             grab: None,
             piano: Grid::default(),
@@ -265,7 +265,7 @@ fn sounds() -> Vec<(String, Sound)> {
 impl Create {
     /// Whether it changes while nothing is touched: a render under way or the playhead running.
     pub fn moving(&self) -> bool {
-        self.job.is_some() || self.heard.is_some()
+        self.job.is_some() || self.live.as_ref().is_some_and(Live::playing)
     }
 
     fn edit(&mut self) {
@@ -288,62 +288,60 @@ impl Create {
         self.clip = self.clip.filter(|&i| i < p.clips.len());
     }
 
-    /// The steps the playhead is at, while a render is heard.
+    /// The steps the playhead is at, while the studio plays.
     fn playhead(&self) -> Option<f32> {
-        let (_, t0, steps) = self.heard?;
-        let at = (t0.elapsed().as_secs_f64() / self.project.seconds_per_step()) as f32;
-        (at < steps).then_some(at)
+        self.live.as_ref()?.step()
     }
 
-    fn start(&mut self, hear: bool) {
+    fn what(&self) -> What {
+        if self.song { What::Song } else { What::Pattern(self.pattern) }
+    }
+
+    fn export(&mut self) {
         if self.job.is_some() {
             return;
         }
         let p = self.project.clone();
-        let what = if self.song { What::Song } else { What::Pattern(self.pattern) };
         let job: Job = Arc::default();
         let put = job.clone();
         std::thread::spawn(move || {
-            let got = if hear {
-                render::export(&p, what, &preview_dir(), "Create preview")
-            } else {
-                render::export(&p, What::Song, &crate::prepare::mix::export::default_dir(), &p.name)
-            };
+            let got = render::export(&p, What::Song, &crate::prepare::mix::export::default_dir(), &p.name);
             if let Ok(mut g) = put.lock() {
                 *g = Some(got);
             }
         });
-        self.job = Some((hear, job));
+        self.job = Some(job);
     }
 
-    fn stop(&mut self, s: &mut State) {
-        if let Some((d, ..)) = self.heard.take() {
-            s.stop_preview(d);
+    /// Plays or stops the studio in the main mix, beside whatever the decks play.
+    fn play(&mut self, s: &mut State) {
+        if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
+            return live.stop();
+        }
+        if self.live.is_none() {
+            let (live, voice) = Live::start(&self.project, self.what(), s.out_rate as f32);
+            if !s.set_voice(Some(voice)) {
+                return say(s, "The sound is not running".into());
+            }
+            self.live = Some(live);
+        }
+        if let Some(live) = &mut self.live {
+            live.sync(&self.project, self.what());
+            live.play();
         }
     }
 
-    /// Takes a finished render: heard on a free deck, or the exported song told of and looked for.
+    /// Keeps the studio playing the project as edited, and takes a finished export: told of and looked for.
     fn refresh(&mut self, s: &mut State) {
         self.clamp();
-        if self.heard.is_some() && self.playhead().is_none() {
-            self.stop(s);
+        let what = self.what();
+        if let Some(live) = &mut self.live {
+            live.sync(&self.project, what);
         }
-        let Some((hear, job)) = &self.job else { return };
+        let Some(job) = &self.job else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
-        let hear = *hear;
         self.job = None;
         match got {
-            Ok(path) if hear => {
-                let steps = if self.song {
-                    self.project.song_steps() as f32
-                } else {
-                    (self.project.patterns[self.pattern].ticks() / STEP) as f32
-                };
-                match s.play_file(&path, "Create preview") {
-                    Some(d) => self.heard = Some((d, Instant::now(), steps)),
-                    None => say(s, "Both decks are playing: the beat waits for a free deck".into()),
-                }
-            }
             Ok(path) => {
                 crate::log::note(&format!("Create exported {}", path.display()));
                 say(s, format!("Saved {} to the library", path.file_name().unwrap_or_default().to_string_lossy()));
@@ -403,13 +401,7 @@ impl Create {
         let tap = self.tap;
         self.grab = None;
         match t {
-            Cr::Play => {
-                if self.heard.is_some() {
-                    self.stop(s);
-                } else {
-                    self.start(true);
-                }
-            }
+            Cr::Play => self.play(s),
             Cr::Mode => self.song = !self.song,
             Cr::Tempo(by) => {
                 self.edit();
@@ -429,7 +421,7 @@ impl Create {
             }
             Cr::Save => self.save(s),
             Cr::Open => self.open(s),
-            Cr::Export => self.start(false),
+            Cr::Export => self.export(),
             Cr::Section(n) => {
                 self.section = n;
                 if n == BROWSE {
@@ -1033,12 +1025,11 @@ impl Create {
         let h = if two { 96.0 } else { 48.0 };
         p.rect(r.x, r.y, r.w, h, 0.0, theme::CONTROL);
         let (mut x, y) = (r.x + 8.0, r.y + 4.0);
-        let busy = self.job.as_ref().is_some_and(|j| j.0);
-        let playing = self.heard.is_some();
+        let playing = self.playhead().is_some();
         let b = Rect::new(x, y, TOUCH, 40.0);
-        let fill = if playing || busy { SUGAR } else { theme::RAISED };
+        let fill = if playing { SUGAR } else { theme::RAISED };
         p.rect(b.x, b.y, b.w, b.h, 8.0, fill);
-        let ink = if playing || busy { ON_SUGAR } else { TEXT };
+        let ink = if playing { ON_SUGAR } else { TEXT };
         if playing {
             p.rect(b.x + 15.0, b.y + 13.0, 14.0, 14.0, 2.0, ink);
         } else {
@@ -1060,7 +1051,7 @@ impl Create {
             let t = format!("{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1);
             p.text(x, y + 25.0, Style { colour: SUGAR, ..BODY }, &t);
         }
-        let export = if self.job.as_ref().is_some_and(|j| !j.0) { "..." } else { "EXPORT" };
+        let export = if self.job.is_some() { "..." } else { "EXPORT" };
         let own =
             [("UNDO", Cr::Undo), ("REDO", Cr::Redo), ("SAVE", Cr::Save), ("OPEN", Cr::Open), (export, Cr::Export)];
         let widths: Vec<f32> = own.iter().map(|(l, _)| (p.text_width(LABEL, l) + 20.0).max(TOUCH)).collect();
@@ -1542,10 +1533,6 @@ impl Create {
 /// The place of `t` in [`TOOLS`].
 fn tool_of(t: tools::Tool) -> usize {
     TOOLS.iter().position(|(_, x)| *x == t).unwrap_or(0)
-}
-
-fn preview_dir() -> PathBuf {
-    crate::prepare::mix::export::preview_dir()
 }
 
 fn say(s: &mut State, text: String) {

@@ -476,6 +476,11 @@ impl Bridge {
     }
 
     /// The controls a controller mapping drives, and the library's own.
+    /// Plays Create's studio in the main mix beside the decks, or takes it out.
+    pub fn set_voice(&self, voice: Option<Box<dyn djsugar_engine::Voice>>) {
+        self.engine.set_voice(voice);
+    }
+
     pub fn desk(&self) -> crate::controllers::Desk {
         crate::controllers::Desk::start(&self.reg, DECKS)
     }

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use djsugar_studio as studio;
 use studio::automation::{Lane, Point};
@@ -17,7 +18,7 @@ pub const RATE: u32 = 44_100;
 /// What is let ring after the last note, in seconds.
 const TAIL: f32 = 1.5;
 /// The engine's ticks to one of ours.
-const TICK: i64 = studio::PPQ / super::PPQ as i64;
+pub const TICK: i64 = studio::PPQ / super::PPQ as i64;
 /// The engine's drum part each of ours plays.
 const PARTS: [usize; 6] = [0, 2, 3, 4, 5, 6];
 
@@ -62,8 +63,21 @@ fn ticks(steps: u32) -> i64 {
     i64::from(steps * STEP) * TICK
 }
 
-/// The engine's project and the sounds it names, for `clips`.
-pub fn to_studio(p: &Project, clips: &[Clip]) -> (studio::Project, studio::Bank) {
+/// Sound files read once, kept for the next build: None for one that would not decode.
+pub type Decoded = HashMap<PathBuf, Option<Arc<studio::Sample>>>;
+
+/// The engine's project and the sounds it names, with each channel's track and each strip's id.
+#[derive(Debug)]
+pub struct Built {
+    pub project: studio::Project,
+    pub bank: studio::Bank,
+    /// By channel; None for a sample that would not decode.
+    pub tracks: Vec<Option<u16>>,
+    pub strips: Vec<u16>,
+}
+
+/// The engine's project for `clips`, reading sound files not yet in `decoded`.
+pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     let mut sp = studio::Project::new(&p.name);
     sp.tempo = studio::TempoMap::new(f64::from(p.bpm));
     sp.tempo.meter = u32::from(p.sig.0);
@@ -71,10 +85,14 @@ pub fn to_studio(p: &Project, clips: &[Clip]) -> (studio::Project, studio::Bank)
     let mut files: HashMap<PathBuf, Option<u32>> = HashMap::new();
     let mut sample = |sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path| {
         *files.entry(path.to_owned()).or_insert_with(|| {
-            let t = sugar_decode::file(path).ok()?;
-            let (left, right) = t.frames.iter().map(|f| (f[0], f[1])).unzip();
+            let got = decoded.entry(path.to_owned()).or_insert_with(|| {
+                let t = sugar_decode::file(path).ok()?;
+                let (left, right) = t.frames.iter().map(|f| (f[0], f[1])).unzip();
+                Some(Arc::new(studio::Sample::stereo(t.rate as f32, left, right)))
+            });
+            let got = got.clone()?;
             let id = bank.free_id().max(sp.samples.iter().map(|s| s.id + 1).max().unwrap_or(1));
-            bank.insert(id, studio::Sample::stereo(t.rate as f32, left, right));
+            bank.put(id, got);
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             sp.samples.push(SampleRef { id, name, path: Some(path.to_owned()) });
             Some(id)
@@ -83,6 +101,7 @@ pub fn to_studio(p: &Project, clips: &[Clip]) -> (studio::Project, studio::Bank)
     // Strips past the master are buses.
     let buses: Vec<u16> = p.strips.iter().skip(1).map(|s| sp.add_bus(&s.name)).collect();
     let strip_id = |i: usize| if i == 0 { 0 } else { buses[i - 1] };
+    let mut tracks = vec![None; p.channels.len()];
     for (i, st) in p.strips.iter().enumerate() {
         let to = st.send.filter(|s| s.0 > i && s.0 < p.strips.len()).map(|(to, l)| (strip_id(to), l));
         let Some(s) = sp.strip_mut(strip_id(i)) else { continue };
@@ -118,6 +137,7 @@ pub fn to_studio(p: &Project, clips: &[Clip]) -> (studio::Project, studio::Bank)
             _ => 60,
         };
         let id = sp.add_track(&ch.name, studio::TrackSource::Instrument(InstrumentSpec::new(source)));
+        tracks[ci] = Some(id);
         let mut ids = HashMap::new();
         for (pi, pat) in p.patterns.iter().enumerate() {
             let mut notes: Vec<studio::Note> = pat.steps[ci]
@@ -183,16 +203,17 @@ pub fn to_studio(p: &Project, clips: &[Clip]) -> (studio::Project, studio::Bank)
             t.clips = put;
         }
     }
-    (sp, bank)
+    let strips = (0..p.strips.len()).map(strip_id).collect();
+    Built { project: sp, bank, tracks, strips }
 }
 
 /// The project played into interleaved stereo at [`RATE`].
 pub fn render(p: &Project, what: What) -> Vec<f32> {
     let clips = clips(p, what);
     let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
-    let (sp, bank) = to_studio(p, &clips);
+    let b = to_studio(p, &clips, &mut Decoded::new());
     let setup = studio::Setup::new(RATE as f32);
-    let out = studio::render(&sp, &bank, &setup, studio::Target::Master, (0, ticks(end)), TAIL);
+    let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, ticks(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
@@ -238,7 +259,7 @@ mod tests {
         p.strips[1].inserts[0] = crate::create::Insert { kind: 3, amount: 0.5 };
         let ride = Kind::Automation { strip: 1, points: vec![(0.0, 0.1), (1.0, 1.0)] };
         p.clips.push(Clip { track: 1, at: 0, len: 16, kind: ride });
-        let (sp, _) = to_studio(&p, &p.clips);
+        let sp = to_studio(&p, &p.clips, &mut Decoded::new()).project;
         assert_eq!(sp.buses.len(), 3);
         assert_eq!(sp.tracks.len(), 5);
         let drums = &sp.buses[0].strip;
