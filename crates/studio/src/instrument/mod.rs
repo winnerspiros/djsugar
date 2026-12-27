@@ -21,6 +21,8 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn all_off(&mut self);
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
+    /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
+    fn pan(&mut self, _key: u8, _pan: f32) {}
     fn set(&mut self, index: usize, value: f32);
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
 }
@@ -177,6 +179,16 @@ mod tests {
         assert!((hz - 440.0).abs() < 6.0, "an octave up from 220 Hz: {hz} Hz");
         assert!(s.voices.iter().any(|v| v.key == 57 && v.pressure == 1.0));
         assert!(!s.voices.iter().any(|v| v.bend < 0.0), "a key not sounding is left alone");
+    }
+
+    #[test]
+    fn a_panned_note_sounds_on_its_side() {
+        let mut s = Synth::new(48_000.0);
+        s.note_on(60, 1.0);
+        s.pan(60, -1.0);
+        let (mut l, mut r) = (vec![0.0; 4800], vec![0.0; 4800]);
+        s.render(&mut l, &mut r);
+        assert!(l.iter().any(|v| v.abs() > 0.01) && r.iter().all(|v| *v == 0.0));
     }
 
     #[test]

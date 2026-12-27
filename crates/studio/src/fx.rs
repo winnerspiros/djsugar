@@ -1,4 +1,5 @@
-//! Insert effects: EQ, compressor, limiter, reverb, delay, distortion, filter, sidechain ducker, chorus.
+//! Insert effects: EQ, compressor, limiter, reverb, delay, distortion, filter, sidechain ducker, chorus, phaser,
+//! flanger and gate.
 //! Each sizes its memory when built and then runs without allocating.
 
 use std::f32::consts::TAU;
@@ -42,6 +43,9 @@ pub enum EffectKind {
     Filter,
     Duck,
     Chorus,
+    Phaser,
+    Flanger,
+    Gate,
     /// An outside plugin (desktop only; elsewhere it passes the sound through).
     Plugin(PluginRef),
 }
@@ -98,6 +102,9 @@ impl EffectSpec {
             EffectKind::Filter => &FILTER_PARAMS,
             EffectKind::Duck => &DUCK_PARAMS,
             EffectKind::Chorus => &CHORUS_PARAMS,
+            EffectKind::Phaser => &PHASER_PARAMS,
+            EffectKind::Flanger => &FLANGER_PARAMS,
+            EffectKind::Gate => &GATE_PARAMS,
             EffectKind::Plugin(p) => &PLUGIN_KNOBS[..p.knobs.len().min(16)],
         }
     }
@@ -118,6 +125,9 @@ impl EffectSpec {
             EffectKind::Filter => Box::new(Filter::new(rate)),
             EffectKind::Duck => Box::new(Duck::new(rate)),
             EffectKind::Chorus => Box::new(Chorus::new(rate)),
+            EffectKind::Phaser => Box::new(Phaser::new(rate)),
+            EffectKind::Flanger => Box::new(Flanger::new(rate)),
+            EffectKind::Gate => Box::new(Gate::new(rate)),
             EffectKind::Plugin(_) => return None,
         };
         for i in 0..self.descs().len() {
@@ -721,6 +731,180 @@ impl Effect for Chorus {
     }
 }
 
+pub const PHASER_PARAMS: [Desc; 5] = [
+    desc("Rate", 0.02, 8.0, 0.4),
+    desc("Depth", 0.0, 1.0, 0.7),
+    desc("Centre", 200.0, 4000.0, 900.0),
+    desc("Feedback", 0.0, 0.9, 0.5),
+    desc("Mix", 0.0, 1.0, 0.5),
+];
+
+/// Stages of first-order all-passes the phaser sweeps.
+const PHASER_STAGES: usize = 6;
+
+/// Six all-pass stages swept by a sine, one side a quarter turn behind the other.
+#[derive(Debug)]
+pub struct Phaser {
+    rate: f32,
+    p: [f32; 5],
+    /// Each stage's last input and output, per side.
+    stages: [[(f32, f32); PHASER_STAGES]; 2],
+    last: [f32; 2],
+    phase: f32,
+}
+
+impl Phaser {
+    pub fn new(rate: f32) -> Self {
+        Self {
+            rate,
+            p: PHASER_PARAMS.map(|d| d.default),
+            stages: [[(0.0, 0.0); PHASER_STAGES]; 2],
+            last: [0.0; 2],
+            phase: 0.0,
+        }
+    }
+
+    fn side(&mut self, ch: usize, x: f32, a: f32, fb: f32) -> f32 {
+        let mut y = x + self.last[ch] * fb;
+        for (xi, yi) in &mut self.stages[ch] {
+            let out = a * y + *xi - a * *yi;
+            (*xi, *yi) = (y, out);
+            y = out;
+        }
+        self.last[ch] = y;
+        y
+    }
+}
+
+impl Effect for Phaser {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &PHASER_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [hz, depth, centre, fb, mix] = self.p;
+        let rate = self.rate;
+        // Each stage's coefficient for the sweep at phase `ph`, two octaves either side of the centre.
+        let coef = |ph: f32| {
+            let f = (centre * (depth * 2.0 * (TAU * ph).sin()).exp2()).min(rate * 0.45);
+            let t = (std::f32::consts::PI * f / rate).tan();
+            (t - 1.0) / (t + 1.0)
+        };
+        for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
+            let (al, ar) = (coef(self.phase), coef(self.phase + 0.25));
+            self.phase = (self.phase + hz / rate).fract();
+            let (wl, wr) = (self.side(0, *l, al, fb), self.side(1, *r, ar, fb));
+            *l = *l * (1.0 - mix * 0.5) + wl * mix * 0.5;
+            *r = *r * (1.0 - mix * 0.5) + wr * mix * 0.5;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stages = [[(0.0, 0.0); PHASER_STAGES]; 2];
+        self.last = [0.0; 2];
+    }
+}
+
+pub const FLANGER_PARAMS: [Desc; 5] = [
+    desc("Rate", 0.02, 5.0, 0.25),
+    desc("Depth", 0.0, 1.0, 0.8),
+    desc("Delay", 0.1, 10.0, 1.0),
+    desc("Feedback", -0.95, 0.95, 0.6),
+    desc("Mix", 0.0, 1.0, 0.5),
+];
+
+/// A short delay swept from near nothing, its feedback ringing the comb.
+#[derive(Debug)]
+pub struct Flanger {
+    rate: f32,
+    p: [f32; 5],
+    line: DelayLine,
+    phase: f32,
+}
+
+impl Flanger {
+    pub fn new(rate: f32) -> Self {
+        Self { rate, p: FLANGER_PARAMS.map(|d| d.default), line: DelayLine::new((rate * 0.025) as usize), phase: 0.0 }
+    }
+}
+
+impl Effect for Flanger {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &FLANGER_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [hz, depth, delay, fb, mix] = self.p;
+        let ms = 0.001 * self.rate;
+        for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
+            let s = 0.5 + 0.5 * (TAU * self.phase).sin();
+            self.phase = (self.phase + hz / self.rate).fract();
+            let d = (delay * (1.0 - depth) + delay * depth * s).max(0.05) * ms + 1.0;
+            let (wl, wr) = (self.line.read(0, d), self.line.read(1, d));
+            self.line.write(*l + wl * fb, *r + wr * fb);
+            *l = *l * (1.0 - mix * 0.5) + wl * mix * 0.5;
+            *r = *r * (1.0 - mix * 0.5) + wr * mix * 0.5;
+        }
+    }
+
+    fn reset(&mut self) {
+        self.line.clear();
+    }
+}
+
+pub const GATE_PARAMS: [Desc; 5] = [
+    desc("Threshold", -80.0, 0.0, -40.0),
+    desc("Attack", 0.05, 50.0, 0.5),
+    desc("Hold", 0.0, 500.0, 20.0),
+    desc("Release", 5.0, 2000.0, 100.0),
+    desc("Floor", -80.0, 0.0, -80.0),
+];
+
+/// Lets sound through only while it is over the threshold: opened at once, held, then closed slowly.
+#[derive(Debug)]
+pub struct Gate {
+    rate: f32,
+    p: [f32; 5],
+    gain: f32,
+    /// Samples left open after the level fell under.
+    held: f32,
+}
+
+impl Gate {
+    pub fn new(rate: f32) -> Self {
+        Self { rate, p: GATE_PARAMS.map(|d| d.default), gain: 0.0, held: 0.0 }
+    }
+}
+
+impl Effect for Gate {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &GATE_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [threshold, attack, hold, release, floor] = self.p;
+        let (open, a, r) = (db_to_gain(threshold), coef(attack, self.rate), coef(release, self.rate));
+        let floor = db_to_gain(floor);
+        for i in 0..b.left.len() {
+            let (kl, kr) = b.key.map_or((b.left[i], b.right[i]), |(l, r)| (l[i], r[i]));
+            if kl.abs().max(kr.abs()) >= open {
+                self.held = hold * 0.001 * self.rate;
+            } else {
+                self.held -= 1.0;
+            }
+            let (to, k) = if self.held > 0.0 { (1.0, a) } else { (0.0, r) };
+            self.gain = to + (self.gain - to) * k;
+            let g = floor + (1.0 - floor) * self.gain;
+            b.left[i] *= g;
+            b.right[i] *= g;
+        }
+    }
+
+    fn reset(&mut self) {
+        (self.gain, self.held) = (0.0, 0.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -765,6 +949,9 @@ mod tests {
             EffectKind::Filter,
             EffectKind::Duck,
             EffectKind::Chorus,
+            EffectKind::Phaser,
+            EffectKind::Flanger,
+            EffectKind::Gate,
         ];
         for k in kinds {
             let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
@@ -843,6 +1030,30 @@ mod tests {
         let early = peak(&l[4800..24_000]);
         let late = peak(&l[l.len() - 4800..]);
         assert!(early > 1e-3 && late < early * 0.05, "{early} {late}");
+    }
+
+    #[test]
+    fn the_gate_shuts_quiet_sound_and_opens_on_loud() {
+        let mut g = Gate::new(RATE);
+        let mut l: Vec<f32> = sine(440.0, 0.001, 48_000);
+        l[24_000..].copy_from_slice(&sine(440.0, 0.5, 24_000));
+        let mut r = l.clone();
+        run(&mut g, &mut l, &mut r, None);
+        assert!(peak(&l[12_000..24_000]) < 1e-5, "under the threshold it is shut");
+        assert!(peak(&l[30_000..]) > 0.45, "over it, open");
+    }
+
+    #[test]
+    fn the_phaser_and_flanger_notch_a_sweep_but_keep_their_level() {
+        for kind in [EffectKind::Phaser, EffectKind::Flanger] {
+            let mut fx = EffectSpec::new(kind.clone()).build(RATE).unwrap();
+            fx.set(4, 1.0);
+            let (mut l, mut r) = (sine(1000.0, 0.5, 96_000), sine(1000.0, 0.5, 96_000));
+            run(fx.as_mut(), &mut l, &mut r, None);
+            let levels: Vec<f32> = l[9600..].chunks(4800).map(peak).collect();
+            let (lo, hi) = levels.iter().fold((1.0f32, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+            assert!(hi < 2.0 && hi - lo > 0.05, "{kind:?} sweeps: {lo}..{hi}");
+        }
     }
 
     #[test]

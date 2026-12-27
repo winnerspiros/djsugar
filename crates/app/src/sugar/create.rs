@@ -11,11 +11,13 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 use crate::create::live::Live;
+use crate::create::live::Plan;
 use crate::create::midi;
 use crate::create::render::{self, What};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
-    CHORDS, Clip, DRUMS, History, INSERTS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, WAVES, in_scale,
+    CHORDS, COLOURS, Clip, DRUMS, History, INSERTS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, TEMPLATES,
+    WAVES, in_scale,
 };
 use crate::state::{Key, Mods, State, Target, View};
 use crate::theme;
@@ -55,6 +57,16 @@ const RAMPS: [(&str, &[(f32, f32)]); 4] = [
 /// The computer keys played as a piano from C, for step input.
 const PLAY_KEYS: &str = "zsxdcvgbhnjm";
 const BROWSE_TABS: [&str; 3] = ["SOUNDS", "LIBRARY", "STEMS"];
+/// The piano roll's lower lane: what of each note it shows and sets.
+const LANES: [&str; 5] = ["VEL", "PAN", "MOD", "PITCH", "CHANCE"];
+/// Edits are kept in the autosave this long after the last one written.
+const AUTOSAVE: std::time::Duration = std::time::Duration::from_secs(30);
+const AUTOSAVE_NAME: &str = "Autosave.json";
+/// The ruler over the playlist: dragged along for the loop region, tapped for where playing starts.
+const RULER: f32 = 34.0;
+/// How deep folders are looked through for MIDI files, and how many entries at most.
+const MIDI_DEPTH: usize = 3;
+const MIDI_LOOK: usize = 4000;
 const STEM_NAMES: [&str; 4] = ["drums", "bass", "other", "vocals"];
 
 /// What a press in Create touched.
@@ -71,7 +83,6 @@ pub enum Cr {
     Undo,
     Redo,
     Save,
-    Open,
     Export,
     /// The file Export writes: WAV, FLAC or Opus.
     Format,
@@ -123,7 +134,33 @@ pub enum Cr {
     SplitClip,
     CopyClip,
     MidiOut,
-    MidiIn,
+    /// A MIDI file of those found, read into a new pattern.
+    MidiFile(usize),
+    /// The open channel heard alone.
+    Solo,
+    StripSolo(usize),
+    /// The metronome, and a bar of it before playing while recording.
+    Click,
+    CountIn,
+    /// The playlist's ruler: a drag sets the loop region, a tap where playing starts.
+    Ruler,
+    Mark,
+    /// Clears the loop region, or loops the chosen clip when there is none.
+    Loop,
+    Arrangement,
+    NewArrangement,
+    /// Taps on clips launch them, looped from the bar, in place of the song.
+    Launch,
+    Colour,
+    /// The panel of templates, recent projects and MIDI files, and its parts.
+    Files,
+    Template(u8),
+    Recent(usize),
+    /// The browser's search, typed into.
+    Find,
+    /// The lower lane of the piano roll steps to its next kind.
+    LaneKind,
+    NoteMute,
 }
 
 /// Something held and moved.
@@ -152,6 +189,8 @@ enum Grab {
         vel: u8,
     },
     Level(f32),
+    /// The ruler pressed at this step, and whether it has been dragged and so kept for undo.
+    Ruler(u32, bool),
     /// Points drawn on an automation clip, by its place.
     Draw(usize),
 }
@@ -230,6 +269,27 @@ pub struct Create {
     song_px: f32,
     piano_px: f32,
     areas: [Rect; 4],
+    /// The song's step playing starts from, and the metronome and count-in.
+    cursor: u32,
+    click: bool,
+    count_in: bool,
+    launch: bool,
+    /// Of [`LANES`].
+    lane: usize,
+    /// The browser's search, and whether keys type into it.
+    pub(crate) find: String,
+    pub(crate) finding: bool,
+    /// The file panel is open, with its projects and MIDI files as last looked for.
+    files: bool,
+    recent: Vec<PathBuf>,
+    midis: Vec<PathBuf>,
+    files_scroll: [f32; 3],
+    /// An edit not yet in the autosave, and when it was last written.
+    dirty: bool,
+    autosaved: Option<std::time::Instant>,
+    ruler: Rect,
+    /// The piano roll's lower lane as last drawn.
+    vel_lane: Rect,
 }
 
 impl Default for Create {
@@ -274,6 +334,21 @@ impl Default for Create {
             song_px: 8.0,
             piano_px: 28.0,
             areas: [Rect::new(0.0, 0.0, 0.0, 0.0); 4],
+            cursor: 0,
+            click: false,
+            count_in: false,
+            launch: false,
+            lane: 0,
+            find: String::new(),
+            finding: false,
+            files: false,
+            recent: Vec::new(),
+            midis: Vec::new(),
+            files_scroll: [0.0; 3],
+            dirty: false,
+            autosaved: None,
+            ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
+            vel_lane: Rect::new(0.0, 0.0, 0.0, 0.0),
         }
     }
 }
@@ -304,6 +379,13 @@ impl Create {
 
     fn edit(&mut self) {
         self.history.keep(&self.project);
+        self.dirty = true;
+    }
+
+    /// How playing goes now: from the cursor or around the loop region, with the click and count-in set.
+    fn plan(&self, starting: bool) -> Plan {
+        let lead = if starting && self.count_in && self.recording { self.project.bar_steps() } else { 0 };
+        Plan { region: self.project.looped, from: self.cursor, click: self.click, lead }
     }
 
     fn snap_ticks(&self) -> u32 {
@@ -328,7 +410,13 @@ impl Create {
     }
 
     fn what(&self) -> What {
-        if self.song { What::Song } else { What::Pattern(self.pattern) }
+        if self.launch && self.project.clips.iter().any(|c| c.launched) {
+            What::Launched
+        } else if self.song {
+            What::Song
+        } else {
+            What::Pattern(self.pattern)
+        }
     }
 
     fn export(&mut self) {
@@ -422,10 +510,11 @@ impl Create {
         if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
             return live.stop();
         }
-        let what = self.what();
+        let (what, plan) = (self.what(), self.plan(true));
         if self.start(s)
             && let Some(live) = &mut self.live
         {
+            live.plan(plan);
             live.sync(&self.project, what);
             live.play();
         }
@@ -453,10 +542,15 @@ impl Create {
         self.take_moves();
         self.take_keys();
         let what = self.what();
+        let (click, plan) = (self.click, self.plan(false));
         if let Some(live) = &mut self.live {
+            // Only the click follows while playing: the start and count-in hold until the next play.
+            let held = if live.playing() { live.planned() } else { plan };
+            live.plan(Plan { click, ..held });
             live.sync(&self.project, what);
             live.aim(self.channel);
         }
+        self.autosave();
         let Some(job) = &self.job else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         self.job = None;
@@ -479,6 +573,10 @@ impl Create {
                 self.project.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { '_' }).collect();
             dir.join(format!("{name}.json"))
         });
+        // The file saved over is kept once as a backup beside it.
+        if path.exists() {
+            let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+        }
         match self.project.save(&path) {
             Ok(()) => {
                 say(s, format!("Saved {}", self.project.name));
@@ -488,8 +586,21 @@ impl Create {
         }
     }
 
-    /// Opens the kept project after the one open, newest first.
-    fn open(&mut self, s: &mut State) {
+    /// Saves edits made since the last autosave, at most every [`AUTOSAVE`], beside the projects.
+    fn autosave(&mut self) {
+        let due = self.autosaved.is_none_or(|t| t.elapsed() >= AUTOSAVE);
+        if !self.dirty || !due {
+            return;
+        }
+        self.autosaved = Some(crate::clock::now());
+        let Some(dir) = crate::create::projects_dir() else { return };
+        if self.project.save(&dir.join(AUTOSAVE_NAME)).is_ok() {
+            self.dirty = false;
+        }
+    }
+
+    /// The kept projects, newest first, the autosave among them.
+    fn find_recent(&mut self) {
         let mut kept: Vec<(std::time::SystemTime, PathBuf)> = crate::create::projects_dir()
             .and_then(|d| std::fs::read_dir(d).ok())
             .into_iter()
@@ -499,15 +610,57 @@ impl Create {
             .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
             .collect();
         kept.sort_by_key(|k| std::cmp::Reverse(k.0));
-        let at = self.path.as_ref().and_then(|p| kept.iter().position(|k| &k.1 == p)).map_or(0, |i| i + 1);
-        let Some((_, path)) = kept.get(at % kept.len().max(1)).cloned() else {
-            return say(s, "No projects are kept yet: Save keeps this one".into());
-        };
+        self.recent = kept.into_iter().map(|k| k.1).collect();
+    }
+
+    /// MIDI files in the projects, the exports, the music folders and downloads, newest first.
+    fn find_midis(&mut self) {
+        let mut dirs: Vec<PathBuf> =
+            crate::create::projects_dir().into_iter().chain([crate::prepare::mix::export::default_dir()]).collect();
+        dirs.extend(crate::library::roots());
+        if let Some(home) = std::env::var_os("HOME") {
+            dirs.push(PathBuf::from(home).join("Downloads"));
+        }
+        if cfg!(target_os = "android") {
+            dirs.push("/storage/emulated/0/Download".into());
+        }
+        let (mut found, mut looked) = (Vec::new(), 0);
+        let mut todo: Vec<(PathBuf, usize)> = dirs.into_iter().map(|d| (d, 0)).collect();
+        while let Some((dir, depth)) = todo.pop() {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                looked += 1;
+                if looked > MIDI_LOOK {
+                    break;
+                }
+                let path = e.path();
+                if e.file_type().is_ok_and(|k| k.is_dir()) {
+                    let hidden = e.file_name().to_string_lossy().starts_with('.');
+                    if depth < MIDI_DEPTH && !hidden {
+                        todo.push((path, depth + 1));
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("mid") || x.eq_ignore_ascii_case("midi"))
+                {
+                    let at = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    found.push((at, path));
+                }
+            }
+        }
+        found.sort_by_key(|k| std::cmp::Reverse(k.0));
+        let mut seen = std::collections::HashSet::new();
+        self.midis = found.into_iter().map(|k| k.1).filter(|p| seen.insert(p.clone())).collect();
+    }
+
+    /// Opens a kept project.
+    fn open_file(&mut self, s: &mut State, path: PathBuf) {
         match crate::create::Project::load(&path) {
             Some(p) => {
                 self.edit();
                 self.project = p;
-                self.path = Some(path);
+                // The autosave opens as itself, to be saved under its own name.
+                self.path = (path.file_name() != Some(std::ffi::OsStr::new(AUTOSAVE_NAME))).then_some(path);
+                self.files = false;
                 self.clamp();
                 say(s, format!("Opened {}", self.project.name));
             }
@@ -554,7 +707,90 @@ impl Create {
                 self.history.redo(&mut self.project);
             }
             Cr::Save => self.save(s),
-            Cr::Open => self.open(s),
+            Cr::Files => {
+                self.files ^= true;
+                if self.files {
+                    self.find_recent();
+                    self.find_midis();
+                    self.files_scroll = [0.0; 3];
+                }
+            }
+            Cr::Template(n) => {
+                self.edit();
+                self.project = crate::create::template(usize::from(n));
+                (self.path, self.files, self.cursor) = (None, false, 0);
+                self.section = RACK;
+            }
+            // Opened when the finger lifts, so the lists can be dragged along.
+            Cr::Recent(_) => self.grab = Some(Grab::Level(self.files_scroll[1])),
+            Cr::MidiFile(_) => self.grab = Some(Grab::Level(self.files_scroll[2])),
+            Cr::Solo => {
+                self.edit();
+                let c = self.channel;
+                self.project.channels[c].solo ^= true;
+            }
+            Cr::StripSolo(i) => {
+                self.edit();
+                self.project.strips[i].solo ^= true;
+            }
+            Cr::Click => self.click ^= true,
+            Cr::CountIn => self.count_in ^= true,
+            Cr::Ruler => {
+                let g = self.lanes;
+                let at = (g.step_at(self.tap.0).max(0.0) as u32) / self.project.bar_steps().max(1)
+                    * self.project.bar_steps();
+                self.grab = Some(Grab::Ruler(at, false));
+            }
+            Cr::Mark => {
+                self.edit();
+                self.project.toggle_marker(self.cursor);
+            }
+            Cr::Loop => {
+                self.edit();
+                let clip = self.clip.and_then(|i| self.project.clips.get(i));
+                self.project.looped = match (self.project.looped, clip) {
+                    (None, Some(c)) => Some((c.at, c.at + c.len)),
+                    _ => None,
+                };
+            }
+            Cr::Arrangement => {
+                let n = self.project.arrangements.len();
+                self.project.open_arrangement((self.project.arrangement + 1) % n);
+                self.clip = None;
+            }
+            Cr::NewArrangement => {
+                self.edit();
+                self.project.add_arrangement();
+                self.clip = None;
+            }
+            Cr::Launch => {
+                self.launch ^= true;
+                if !self.launch {
+                    for c in &mut self.project.clips {
+                        c.launched = false;
+                    }
+                }
+            }
+            Cr::Colour => {
+                if let Some(i) = self.clip {
+                    self.edit();
+                    let c = &mut self.project.clips[i];
+                    c.colour = (c.colour + 1) % COLOURS.len() as u8;
+                }
+            }
+            Cr::Find => {
+                self.finding ^= true;
+                self.scroll[3] = 0.0;
+            }
+            Cr::LaneKind => self.lane = (self.lane + 1) % LANES.len(),
+            Cr::NoteMute => {
+                if let Some(i) = self.note {
+                    self.edit();
+                    if let Some(n) = self.notes().and_then(|n| n.get_mut(i)) {
+                        n.mute ^= true;
+                    }
+                }
+            }
             Cr::Export => self.export(),
             Cr::Format => self.format = (self.format + 1) % render::FORMATS.len(),
             Cr::Section(n) => {
@@ -705,7 +941,6 @@ impl Create {
                 }
             }
             Cr::MidiOut => self.midi_out(s),
-            Cr::MidiIn => self.midi_in(s),
             Cr::Tool(k) => self.tool(usize::from(k)),
             Cr::ToScale => {
                 self.edit();
@@ -754,7 +989,7 @@ impl Create {
         self.clamp();
     }
 
-    /// Cuts the picked clip in two on the bar nearest its middle; automation keeps its points per half.
+    /// Cuts the picked clip in two on the bar nearest its middle; the second plays on from the cut.
     fn split_clip(&mut self) {
         let Some(i) = self.clip else { return };
         let bar = self.project.bar_steps().max(1);
@@ -764,14 +999,8 @@ impl Create {
         }
         let cut = ((c.len / 2 + bar / 2) / bar * bar).clamp(1, c.len - 1);
         self.edit();
-        let mut tail = Clip { at: c.at + cut, len: c.len - cut, ..c.clone() };
-        if let Kind::Automation { points, .. } = &mut tail.kind {
-            let f = cut as f32 / c.len as f32;
-            *points = points.iter().filter(|q| q.0 >= f).map(|q| ((q.0 - f) / (1.0 - f), q.1)).collect();
-            if points.is_empty() {
-                points.push((0.0, 0.5));
-            }
-        }
+        // The second half plays on from the cut, not from its pattern's start.
+        let tail = c.cut_front(cut);
         self.project.clips[i].len = cut;
         self.project.clips.push(tail);
     }
@@ -787,24 +1016,16 @@ impl Create {
         }
     }
 
-    /// Reads the newest MIDI file among the projects and exports into a new pattern.
-    fn midi_in(&mut self, s: &mut State) {
-        let dirs = crate::create::projects_dir().into_iter().chain([crate::prepare::mix::export::default_dir()]);
-        let newest = dirs
-            .filter_map(|d| std::fs::read_dir(d).ok())
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("mid") || x == "midi"))
-            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH))
-            .map(|e| e.path());
-        let Some(path) = newest else {
-            return say(s, "No MIDI files: put one in the projects folder".into());
-        };
+    /// Reads a MIDI file into a new pattern, opened in the piano roll.
+    fn midi_in(&mut self, s: &mut State, path: &std::path::Path) {
         let before = self.project.clone();
-        match std::fs::read(&path).ok().and_then(|b| midi::import(&mut self.project, &b)) {
+        match std::fs::read(path).ok().and_then(|b| midi::import(&mut self.project, &b)) {
             Some(pat) => {
                 self.history.keep(&before);
+                self.dirty = true;
                 self.pattern = pat;
+                self.files = false;
+                self.section = PIANO;
                 say(s, format!("Read {} into {}", path.display(), self.project.patterns[pat].name));
             }
             None => say(s, format!("{} is not a MIDI file", path.display())),
@@ -942,21 +1163,21 @@ impl Create {
         let i = notes.len();
         for &up in chord {
             let p = pitch.saturating_add(up).min(127);
-            notes.push(Note { at, len, pitch: p, vel: 100, slide });
+            notes.push(Note { slide, ..Note::new(at, len, p, 100) });
         }
         self.note = Some(i);
         self.grab = Some(Grab::Note { i, at, pitch, len, end: false, fresh: true });
     }
 
+    /// The lower lane set under (x, y): the shown value of the notes starting near there, top the most.
     fn velocity_at(&mut self, (x, y): (f32, f32)) {
-        let g = self.piano;
-        let r = self.areas[1];
+        let (g, r, lane) = (self.piano, self.vel_lane, self.lane);
         let tick = (g.step_at(x) * STEP as f32).max(0.0) as u32;
-        let vel = ((1.0 - (y - r.y) / r.h.max(1.0)) * 127.0).clamp(1.0, 127.0) as u8;
+        let u = (1.0 - (y - r.y) / r.h.max(1.0)).clamp(0.0, 1.0);
         let snap = self.snap_ticks();
         if let Some(notes) = self.notes() {
             for n in notes.iter_mut().filter(|n| n.at.abs_diff(tick) < snap) {
-                n.vel = vel;
+                set_lane(n, lane, u);
             }
         }
     }
@@ -966,6 +1187,18 @@ impl Create {
         let step = g.step_at(x).max(0.0) as u32;
         let track = g.row_at(y).max(0.0) as usize;
         let found = self.project.clips.iter().position(|c| c.track == track && step >= c.at && step < c.at + c.len);
+        // Launching, a tap starts the clip in place of the others on its track, or stops it.
+        if self.launch {
+            if let Some(i) = found {
+                let on = !self.project.clips[i].launched;
+                for c in self.project.clips.iter_mut().filter(|c| c.track == track) {
+                    c.launched = false;
+                }
+                self.project.clips[i].launched = on;
+                self.clip = Some(i);
+            }
+            return;
+        }
         self.edit();
         if let Some(i) = found {
             let c = &self.project.clips[i];
@@ -984,16 +1217,16 @@ impl Create {
         let at = step / bar * bar;
         let p = &self.project;
         let clip = match self.place {
-            0 => Clip { track, at, len: p.patterns[self.pattern].ticks() / STEP, kind: Kind::Pattern(self.pattern) },
+            0 => Clip::new(track, at, p.patterns[self.pattern].ticks() / STEP, Kind::Pattern(self.pattern)),
             1 => {
                 let Some((_, path)) = self.picked.clone() else { return };
                 let secs = sugar_decode::seconds(&path).unwrap_or(8.0);
                 let len = ((secs / p.seconds_per_step()) as u32).max(1);
-                Clip { track, at, len, kind: Kind::Audio(path) }
+                Clip::new(track, at, len, Kind::Audio(path))
             }
             _ => {
                 let strip = p.channels[self.channel].strip;
-                Clip { track, at, len: bar * 4, kind: Kind::Automation { strip, points: RAMPS[self.ramp].1.to_vec() } }
+                Clip::new(track, at, bar * 4, Kind::Automation { strip, points: RAMPS[self.ramp].1.to_vec() })
             }
         };
         self.project.clips.push(clip);
@@ -1065,6 +1298,18 @@ impl Create {
                 }
             }
             (Cr::Item(_), Some(Grab::Level(from))) => self.scroll[3] = (from - dy).max(0.0),
+            (Cr::Recent(_), Some(Grab::Level(from))) => self.files_scroll[1] = (from - dy).max(0.0),
+            (Cr::MidiFile(_), Some(Grab::Level(from))) => self.files_scroll[2] = (from - dy).max(0.0),
+            (Cr::Ruler, Some(Grab::Ruler(from, moved))) => {
+                if !moved {
+                    self.history.keep(&self.project);
+                    self.grab = Some(Grab::Ruler(from, true));
+                }
+                let bar = self.project.bar_steps().max(1);
+                let to = (self.lanes.step_at(x).max(0.0) as u32).div_ceil(bar) * bar;
+                let (a, b) = (from.min(to), from.max(to + if to <= from { bar } else { 0 }));
+                self.project.looped = (b > a).then_some((a, b));
+            }
             (Cr::Step(..) | Cr::Channel(_) | Cr::Mute(_), Some(Grab::Level(from))) => {
                 self.scroll[0] = (from - dy).max(0.0);
             }
@@ -1073,13 +1318,23 @@ impl Create {
     }
 
     /// A finger lifted: a tap on what was already chosen takes it away, a tap on a mixer control steps it.
-    fn release(&mut self, s: &State, t: Cr, at: (f32, f32)) -> bool {
+    fn release(&mut self, s: &mut State, t: Cr, at: (f32, f32)) -> bool {
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         let grab = self.grab.take();
         if !still {
+            if let (Cr::Ruler, Some(Grab::Ruler(..))) = (t, grab) {
+                self.dirty = true;
+            }
             return grab.is_some();
         }
         match (t, grab) {
+            // A tap on the ruler puts where playing starts; on a marker, there.
+            (Cr::Ruler, Some(Grab::Ruler(bar, _))) => {
+                let g = self.lanes;
+                let near =
+                    self.project.markers.iter().find(|m| ((m.at as f32 - g.x0) * g.px + g.r.x - at.0).abs() < 24.0);
+                self.cursor = near.map_or(bar, |m| m.at);
+            }
             (Cr::Grid, Some(Grab::Note { fresh: false, end: false, .. })) => self.delete(),
             (Cr::Lane, Some(Grab::Clip { fresh: false, end: false, .. })) => self.delete(),
             (Cr::Step(c, k), Some(Grab::Step { fresh: false, .. })) => {
@@ -1093,6 +1348,16 @@ impl Create {
                 st.send = (i > 0 && next < n).then_some((next, st.send.map_or(0.5, |s| s.1)));
             }
             (Cr::Item(i), _) if self.browse == 1 => self.pick_entry(s, i),
+            (Cr::Recent(i), _) => {
+                if let Some(path) = self.recent.get(i).cloned() {
+                    self.open_file(s, path);
+                }
+            }
+            (Cr::MidiFile(i), _) => {
+                if let Some(path) = self.midis.get(i).cloned() {
+                    self.midi_in(s, &path);
+                }
+            }
             _ => {}
         }
         self.clamp();
@@ -1120,6 +1385,7 @@ impl Create {
                 };
                 self.tool(tool_of(tool));
             }
+            Key::Escape if self.files => self.files = false,
             Key::Escape if self.section == PIANO => self.note = None,
             Key::Delete | Key::Backspace => self.delete(),
             Key::Left => self.rec_at = self.rec_at.saturating_sub(self.snap_ticks()),
@@ -1174,6 +1440,9 @@ impl Create {
             p.rect(r.x + bw, y, 1.0, body.h, 0.0, theme::SEPARATOR);
             body = Rect::new(r.x + bw + 1.0, y, r.w - bw - 1.0, body.h);
         }
+        if self.files {
+            return self.files_panel(p, s, body);
+        }
         match self.section {
             RACK => self.rack(p, s, body),
             PIANO => self.piano_roll(p, s, body),
@@ -1201,10 +1470,16 @@ impl Create {
         hit(s, b, Target::Create(Cr::Play));
         x += TOUCH + 6.0;
         x = chip(p, s, Rect::new(x, y, 52.0, TOUCH), "REC", self.recording, Cr::Record) + 6.0;
+        // Counting in, the bars to go stand on the count-in button.
+        let counting = self.live.as_ref().and_then(Live::counting);
+        let beats = counting.map(|c| format!("{}", (c / (16.0 / f32::from(self.project.sig.1.max(1)))).ceil()));
+        let count = beats.as_deref().unwrap_or("COUNT");
+        x = chip(p, s, Rect::new(x, y, 58.0, TOUCH), count, self.count_in, Cr::CountIn) + 6.0;
+        x = chip(p, s, Rect::new(x, y, 54.0, TOUCH), "CLICK", self.click, Cr::Click) + 6.0;
         let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
         let learn = if armed { "MOVE" } else { "LEARN" };
-        x = chip(p, s, Rect::new(x, y, 64.0, TOUCH), learn, self.learning, Cr::Learn) + 6.0;
-        x = chip(p, s, Rect::new(x, y, 64.0, TOUCH), if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode) + 6.0;
+        x = chip(p, s, Rect::new(x, y, 56.0, TOUCH), learn, self.learning, Cr::Learn) + 6.0;
+        x = chip(p, s, Rect::new(x, y, 56.0, TOUCH), if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode) + 6.0;
         x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "-", false, Cr::Tempo(-1));
         let bpm = format!("{:.0}", self.project.bpm);
         theme::centred(p, Rect::new(x, y, 46.0, 24.0), BODY, &bpm);
@@ -1212,7 +1487,7 @@ impl Create {
         x += 46.0;
         x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "+", false, Cr::Tempo(1)) + 6.0;
         let sig = format!("{}/{}", self.project.sig.0, self.project.sig.1);
-        x = chip(p, s, Rect::new(x, y, 52.0, TOUCH), &sig, false, Cr::Sig) + 6.0;
+        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), &sig, false, Cr::Sig) + 6.0;
         if let Some(at) = self.playhead() {
             let bar = self.project.bar_steps() as f32;
             let t = format!("{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1);
@@ -1223,7 +1498,7 @@ impl Create {
             ("UNDO", Cr::Undo),
             ("REDO", Cr::Redo),
             ("SAVE", Cr::Save),
-            ("OPEN", Cr::Open),
+            ("FILE", Cr::Files),
             (render::FORMATS[self.format].label(), Cr::Format),
             (export, Cr::Export),
         ];
@@ -1246,7 +1521,8 @@ impl Create {
     fn pattern_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
         // The open channel's fills and rotations in place of the patterns, while TOOLS is on.
         if self.note_tools {
-            let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools)];
+            let solo = self.project.channels[self.channel].solo;
+            let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools), ("SOLO", solo, Cr::Solo)];
             row.extend(FILLS.iter().enumerate().map(|(k, (l, _))| (*l, false, Cr::Fill(k as u8))));
             return tools(p, s, r, &row).1;
         }
@@ -1265,6 +1541,60 @@ impl Create {
         let w = (p.text_width(LABEL, "TOOLS") + 20.0).max(TOUCH);
         chip(p, s, Rect::new(x.min(r.x + r.w - w - 8.0), y, w, 36.0), "TOOLS", false, Cr::NoteTools);
         44.0
+    }
+
+    /// New from a template, the recent projects, and MIDI files to read in, side by side.
+    fn files_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let w = (r.w - 32.0) / 3.0;
+        let heads = ["NEW FROM", "RECENT", "MIDI FILES"];
+        for (k, head) in heads.iter().enumerate() {
+            let x = r.x + 8.0 + k as f32 * (w + 8.0);
+            p.text(x + 4.0, r.y + 28.0, Style { colour: DIM, ..SMALL }, head);
+            // The open pattern written out as a MIDI file, beside the ones to read in.
+            if k == 2 {
+                chip(p, s, Rect::new(x + w - 96.0, r.y + 4.0, 96.0, 36.0), "SAVE MIDI", false, Cr::MidiOut);
+            }
+            let list = Rect::new(x, r.y + 44.0, w, r.h - 48.0);
+            let names: Vec<(String, String)> = match k {
+                0 => TEMPLATES.iter().map(|t| ((*t).to_owned(), String::new())).collect(),
+                1 => self.recent.iter().map(|p| (stem(p), String::new())).collect(),
+                _ => self.midis.iter().map(|p| (stem(p), p.parent().map(stem).unwrap_or_default())).collect(),
+            };
+            if names.is_empty() {
+                let why = if k == 1 { "Nothing kept yet: Save keeps a project" } else { "No .mid files found" };
+                p.text_in(x + 4.0, list.y + 20.0, w - 8.0, SMALL, why);
+                continue;
+            }
+            let room = (names.len() as f32 * ROW - list.h).max(0.0);
+            self.files_scroll[k] = self.files_scroll[k].min(room);
+            let first = (self.files_scroll[k] / ROW).floor() as usize;
+            for (i, (name, from)) in names.iter().enumerate().skip(first) {
+                let ry = list.y + i as f32 * ROW - self.files_scroll[k];
+                if ry + ROW > list.y + list.h {
+                    break;
+                }
+                let b = Rect::new(x, ry.max(list.y) + 2.0, w, ROW - 4.0);
+                let t = match k {
+                    0 => Cr::Template(i as u8),
+                    1 => Cr::Recent(i),
+                    _ => Cr::MidiFile(i),
+                };
+                p.rect(
+                    b.x,
+                    b.y,
+                    b.w,
+                    b.h,
+                    6.0,
+                    if s.pressed(Target::Create(t)) { theme::PRESSED } else { theme::RAISED },
+                );
+                let y = if from.is_empty() { b.y + b.h * 0.5 + 5.0 } else { b.y + 19.0 };
+                p.text_in(b.x + 10.0, y, b.w - 20.0, BODY, name);
+                if !from.is_empty() {
+                    p.text_in(b.x + 10.0, b.y + 36.0, b.w - 20.0, Style { colour: DIM, ..SMALL }, from);
+                }
+                hit(s, b, Target::Create(t));
+            }
+        }
     }
 
     fn rack(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -1299,6 +1629,10 @@ impl Create {
             let mb = Rect::new(nb.x + nb.w + 4.0, y + 3.0, 34.0, ROW - 6.0);
             let mfill = if ch.mute { theme::WELL } else { fade(SUGAR, 0x90) };
             p.rect(mb.x + 10.0, mb.y + mb.h * 0.5 - 7.0, 14.0, 14.0, 7.0, mfill);
+            // A soloed channel's light is ringed.
+            if ch.solo {
+                p.outlined(mb.x + 6.0, mb.y + mb.h * 0.5 - 11.0, 22.0, 22.0, 11.0, 0, 2.0, rgb(0x9be38f));
+            }
             hit(s, mb, Target::Create(Cr::Mute(c)));
             {
                 let vb = Rect::new(mb.x + mb.w + 4.0, y + 3.0, 56.0, ROW - 6.0);
@@ -1350,6 +1684,8 @@ impl Create {
         let root = NAMES[usize::from(self.project.root)];
         let scale = SCALES[self.project.scale].0;
         let chord = CHORDS[self.chord].0;
+        let open = &self.project.patterns[self.pattern].notes[self.channel];
+        let muted = self.note.and_then(|i| open.get(i)).is_some_and(|n| n.mute);
         let tools_of = [
             (ch.as_str(), true, Cr::Section(RACK)),
             (snap, false, Cr::Snap),
@@ -1358,6 +1694,7 @@ impl Create {
             (scale, false, Cr::Scale),
             ("SLIDE", self.slide, Cr::Slide),
             ("GHOST", self.ghost, Cr::Ghost),
+            ("MUTE", muted, Cr::NoteMute),
             ("DEL", false, Cr::Delete),
             ("TOOLS", false, Cr::NoteTools),
         ];
@@ -1366,7 +1703,7 @@ impl Create {
         row.push(("FIT SCALE", false, Cr::ToScale));
         let (_, top) = tools(p, s, r, if self.note_tools { &row } else { &tools_of });
         let vel_h = 64.0;
-        let keys = 44.0;
+        let keys = TOUCH + 2.0;
         let g = Rect::new(r.x + keys, r.y + top + 14.0, r.w - keys, r.h - top - 14.0 - vel_h);
         self.areas[1] = Rect::new(r.x, g.y, r.w, g.h);
         let rows = f32::from(HIGH - LOW) + 1.0;
@@ -1447,8 +1784,12 @@ impl Create {
                 continue;
             }
             let chosen = self.note == Some(i);
-            let fill = fade(SUGAR, 0x70 + u32::from(n.vel));
-            p.rect(b.x.max(g.x), b.y, b.w, b.h, 3.0, fill);
+            // A muted note is only its outline; one left to chance is paler.
+            let fill = if n.mute { 0 } else { fade(SUGAR, (0x70 + u32::from(n.vel)) * u32::from(n.chance) / 100) };
+            if fill != 0 {
+                p.rect(b.x.max(g.x), b.y, b.w, b.h, 3.0, fill);
+            }
+            p.outlined(b.x.max(g.x), b.y, b.w, b.h, 3.0, 0, 1.0, fade(SUGAR, 0xc0));
             if chosen {
                 p.outlined(b.x.max(g.x), b.y, b.w, b.h, 3.0, 0, 1.5, TEXT);
             }
@@ -1467,18 +1808,36 @@ impl Create {
             p.tri([(rec - 5.0, g.y), (rec + 5.0, g.y), (rec, g.y + 7.0)], 0.5, SUGAR);
         }
         hit(s, g, Target::Create(Cr::Grid));
-        // The velocity of each note, a stalk under it.
+        // The lower lane: each note's velocity, pan, modulation, fine pitch or chance, a stalk under it. Pan and
+        // pitch stand from the middle line.
         let v = Rect::new(g.x, g.y + g.h + 2.0, g.w, vel_h - 4.0);
+        self.vel_lane = v;
         p.rect(v.x, v.y, v.w, v.h, 4.0, theme::WELL);
-        p.text(r.x + 4.0, v.y + 14.0, SMALL, "VEL");
+        let lane = self.lane;
+        let centred = matches!(lane, 1 | 3);
+        if centred {
+            p.rect(v.x, v.y + v.h * 0.5, v.w, 1.0, 0.0, theme::SEPARATOR);
+        }
+        let mut said = None;
         for (i, n) in pat.notes[self.channel].iter().enumerate() {
             let x = g.x + (n.at as f32 / STEP as f32 - self.piano_x) * self.piano_px;
             if x < g.x || x > g.x + g.w {
                 continue;
             }
-            let h = v.h * f32::from(n.vel) / 127.0;
-            p.rect(x, v.y + v.h - h, 4.0, h, 2.0, if self.note == Some(i) { TEXT } else { SUGAR });
+            let (u, text) = lane_of(n, lane);
+            let (top, bottom) = if centred { (u.max(0.5), u.min(0.5)) } else { (u, 0.0) };
+            let (y0, y1) = (v.y + v.h * (1.0 - top), v.y + v.h * (1.0 - bottom));
+            let on = self.note == Some(i);
+            p.rect(x, y0, 4.0, (y1 - y0).max(2.0), 2.0, if on { TEXT } else { SUGAR });
+            if on {
+                said = Some((x, text));
+            }
         }
+        if let Some((x, text)) = said {
+            p.text((x + 8.0).min(v.x + v.w - 40.0), v.y + 14.0, Style { colour: TEXT, ..SMALL }, &text);
+        }
+        let lb = Rect::new(r.x, v.y, keys - 2.0, v.h);
+        chip(p, s, lb, LANES[lane], false, Cr::LaneKind);
         self.areas[1] = Rect::new(r.x, g.y, r.w, g.h);
         hit(s, v, Target::Create(Cr::Velocity));
     }
@@ -1491,6 +1850,8 @@ impl Create {
             _ => "Automation",
         };
         let ramp = RAMPS[self.ramp].0;
+        let arr = self.project.arrangements[self.project.arrangement].name.clone();
+        let looped = self.project.looped.is_some();
         let items = [
             (PLACE[self.place], true, Cr::Place),
             ("<", false, Cr::Pattern(-1)),
@@ -1498,15 +1859,19 @@ impl Create {
             (ramp, false, Cr::Ramp),
             ("SPLIT", false, Cr::SplitClip),
             ("COPY", false, Cr::CopyClip),
+            ("COLOUR", false, Cr::Colour),
             ("DEL", false, Cr::Delete),
-            ("MIDI OUT", false, Cr::MidiOut),
-            ("MIDI IN", false, Cr::MidiIn),
+            ("MARK", false, Cr::Mark),
+            ("LOOP", looped, Cr::Loop),
+            ("LAUNCH", self.launch, Cr::Launch),
+            (arr.as_str(), false, Cr::Arrangement),
+            ("+", false, Cr::NewArrangement),
         ];
         let (x, top) = tools(p, s, r, &items);
         if x + 60.0 < r.x + r.w {
             p.text_in(x, r.y + top - 17.0, r.x + r.w - x - 8.0, Style { colour: DIM, ..BODY }, place);
         }
-        let head = 20.0;
+        let head = RULER;
         let g = Rect::new(r.x, r.y + top + head, r.w, r.h - top - head);
         self.areas[2] = g;
         let tracks = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0).max(8);
@@ -1516,15 +1881,39 @@ impl Create {
         let grid = Grid { r: g, px: self.song_px, x0: self.song_x, y0: self.scroll[2] / row, row };
         self.lanes = grid;
         let bar = self.project.bar_steps() as f32;
+        // The ruler: the loop region shaded, the markers flagged, where playing starts pointed at.
+        let ruler = Rect::new(g.x, g.y - head, g.w, head);
+        self.ruler = ruler;
+        p.rect(ruler.x, ruler.y, ruler.w, ruler.h, 0.0, theme::WELL);
+        let sx = |step: u32| g.x + (step as f32 - self.song_x) * self.song_px;
+        if let Some((a, b)) = self.project.looped {
+            let (x0, x1) = (sx(a).max(g.x), sx(b).min(g.x + g.w));
+            if x1 > x0 {
+                p.rect(x0, ruler.y, x1 - x0, ruler.h, 0.0, fade(SUGAR, 0x50));
+                p.rect(x0, g.y, x1 - x0, g.h, 0.0, fade(SUGAR, 0x10));
+            }
+        }
         let mut k = (self.song_x / bar).floor() * bar;
         while k < self.song_x + g.w / self.song_px {
             let lx = g.x + (k - self.song_x) * self.song_px;
             if lx >= g.x {
-                p.rect(lx, g.y - head, 1.0, g.h + head, 0.0, theme::SEPARATOR);
-                p.text(lx + 3.0, g.y - 6.0, SMALL, &format!("{}", (k / bar) as u32 + 1));
+                p.rect(lx, g.y - 10.0, 1.0, g.h + 10.0, 0.0, theme::SEPARATOR);
+                p.text(lx + 3.0, g.y - 4.0, SMALL, &format!("{}", (k / bar) as u32 + 1));
             }
             k += bar * if self.song_px * bar < 24.0 { 4.0 } else { 1.0 };
         }
+        for m in &self.project.markers {
+            let mx = sx(m.at);
+            if mx >= g.x && mx < g.x + g.w {
+                p.rect(mx, ruler.y + 2.0, 2.0, g.h + head - 2.0, 0.0, fade(rgb(0x7fb8ff), 0x90));
+                p.text_in(mx + 5.0, ruler.y + 13.0, 90.0, Style { colour: rgb(0x7fb8ff), ..SMALL }, &m.name);
+            }
+        }
+        let cx = sx(self.cursor);
+        if cx >= g.x && cx < g.x + g.w {
+            p.tri([(cx - 6.0, ruler.y), (cx + 6.0, ruler.y), (cx, ruler.y + 9.0)], 0.5, TEXT);
+        }
+        hit(s, ruler, Target::Create(Cr::Ruler));
         for t in 0..tracks {
             let ty = g.y + t as f32 * row - self.scroll[2];
             if ty + row > g.y && ty < g.y + g.h {
@@ -1538,7 +1927,7 @@ impl Create {
             if cx + cw < g.x || cx > g.x + g.w || cy < g.y || cy + row > g.y + g.h + 0.5 {
                 continue;
             }
-            let (name, colour) = match &c.kind {
+            let (name, own) = match &c.kind {
                 Kind::Pattern(n) => (self.project.patterns[*n].name.clone(), SUGAR),
                 Kind::Audio(path) => {
                     (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), rgb(0x7fb8ff))
@@ -1547,8 +1936,12 @@ impl Create {
                     (format!("{} volume", self.project.strips[*strip].name), rgb(0x9be38f))
                 }
             };
+            let colour = match COLOURS[usize::from(c.colour).min(COLOURS.len() - 1)] {
+                0 => own,
+                c => rgb(c),
+            };
             let b = Rect::new(cx.max(g.x), cy + 3.0, cw - (cx.max(g.x) - cx) - 1.0, row - 6.0);
-            p.rect(b.x, b.y, b.w, b.h, 5.0, fade(colour, 0x50));
+            p.rect(b.x, b.y, b.w, b.h, 5.0, fade(colour, if self.launch && !c.launched { 0x28 } else { 0x50 }));
             p.rect(b.x, b.y, b.w, 3.0, 1.5, colour);
             if let Kind::Automation { points, .. } = &c.kind {
                 for w in points.windows(2) {
@@ -1559,9 +1952,19 @@ impl Create {
             if self.clip == Some(i) {
                 p.outlined(b.x, b.y, b.w, b.h, 5.0, 0, 1.5, TEXT);
             }
-            p.text_in(b.x + 6.0, b.y + 18.0, b.w - 10.0, Style { colour: TEXT, ..SMALL }, &name);
+            // A launched clip shows its play mark and a bar running along it.
+            let mut nx = b.x + 6.0;
+            if c.launched {
+                p.tri([(nx, b.y + 9.0), (nx, b.y + 21.0), (nx + 10.0, b.y + 15.0)], 0.5, TEXT);
+                nx += 14.0;
+                if let Some(at) = self.playhead().filter(|_| self.what() == What::Launched) {
+                    let f = (at % c.len.max(1) as f32) / c.len.max(1) as f32;
+                    p.rect(cx, b.y + b.h - 3.0, cw * f, 3.0, 1.5, TEXT);
+                }
+            }
+            p.text_in(nx, b.y + 18.0, b.w - (nx - b.x) - 4.0, Style { colour: TEXT, ..SMALL }, &name);
         }
-        if let Some(at) = self.playhead().filter(|_| self.song) {
+        if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
             let lx = g.x + (at - self.song_x) * self.song_px;
             if lx >= g.x {
                 p.rect(lx, g.y - head, 2.0, g.h + head, 0.0, TEXT);
@@ -1574,7 +1977,7 @@ impl Create {
         if let Some((i, k)) = self.insert.filter(|&(i, _)| i < self.project.strips.len()) {
             return self.insert_panel(p, s, r, i, k);
         }
-        let w = 96.0;
+        let w = 112.0;
         self.areas[0] = r;
         let n = self.project.strips.len();
         let room = (n as f32 * w + w - r.w).max(0.0);
@@ -1617,8 +2020,9 @@ impl Create {
             p.rect(pb.x + pb.w * (st.pan + 1.0) * 0.5 - 3.0, pb.y + 12.0, 6.0, 16.0, 3.0, TEXT);
             hit(s, pb, Target::Create(Cr::Pan(i)));
             y += 44.0;
-            let mb = Rect::new(x + 4.0, y, w - 14.0, 36.0);
-            chip(p, s, mb, if st.mute { "MUTED" } else { "MUTE" }, st.mute, Cr::StripMute(i));
+            let half = (w - 16.0) * 0.5;
+            chip(p, s, Rect::new(x + 4.0, y, half, 36.0), "MUTE", st.mute, Cr::StripMute(i));
+            chip(p, s, Rect::new(x + 6.0 + half, y, half, 36.0), "SOLO", st.solo, Cr::StripSolo(i));
             y += 42.0;
             let fb = Rect::new(x + 4.0, y, w - 14.0, r.y + r.h - 12.0 - y);
             if fb.h < 24.0 {
@@ -1677,7 +2081,17 @@ impl Create {
             chip(p, s, Rect::new(x, r.y + 4.0, w, 36.0), name, self.browse == n as u8, Cr::BrowseTab(n as u8));
             x += w + 6.0;
         }
-        let mut y = r.y + 46.0;
+        // The search over the list: tapped to type into, the words shown in it.
+        let fb = Rect::new(r.x + 8.0, r.y + 44.0, r.w - 16.0, TOUCH - 8.0);
+        let fill = if self.finding { fade(SUGAR, 0x30) } else { theme::WELL };
+        p.rect(fb.x, fb.y, fb.w, fb.h, 8.0, fill);
+        let caret = if self.finding { "|" } else { "" };
+        let shown =
+            if self.find.is_empty() && !self.finding { "Search".to_owned() } else { format!("{}{caret}", self.find) };
+        let colour = if self.find.is_empty() { DIM } else { TEXT };
+        p.text_in(fb.x + 12.0, fb.y + fb.h * 0.5 + 5.0, fb.w - 24.0, Style { colour, ..BODY }, &shown);
+        hit(s, fb, Target::Create(Cr::Find));
+        let mut y = fb.y + fb.h + 6.0;
         if self.browse > 0 {
             let name = self.picked.as_ref().map_or("Tap a sound to pick it", |p| p.0.as_str());
             p.text_in(r.x + 10.0, y + 14.0, r.w - 20.0, Style { colour: DIM, ..BODY }, name);
@@ -1688,7 +2102,7 @@ impl Create {
             chip(p, s, Rect::new(r.x + 14.0 + w, y, w, 36.0), "+ CLIP", on, Cr::AddClip);
             y += 42.0;
         }
-        let names: Vec<(String, bool)> = match self.browse {
+        let all: Vec<(String, bool)> = match self.browse {
             0 => sounds().into_iter().map(|(n, _)| (n, false)).collect(),
             1 => s
                 .entries
@@ -1702,8 +2116,23 @@ impl Create {
                 .map(|(n, path)| (n.clone(), self.picked.as_ref().is_some_and(|p| &p.1 == path)))
                 .collect(),
         };
+        // Kept with their places in the whole list, which taps pick by.
+        let words: Vec<String> = self.find.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let names: Vec<(usize, String, bool)> = all
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (n, _))| {
+                let n = n.to_lowercase();
+                words.iter().all(|w| n.contains(w.as_str()))
+            })
+            .map(|(i, (n, c))| (i, n, c))
+            .collect();
         if names.is_empty() {
-            let why = if self.browse == 2 { "No song's stems are kept yet" } else { "The library is empty" };
+            let why = match self.browse {
+                _ if !words.is_empty() => "Nothing found",
+                2 => "No song's stems are kept yet",
+                _ => "The library is empty",
+            };
             p.text(r.x + 10.0, y + 20.0, SMALL, why);
             return;
         }
@@ -1711,8 +2140,8 @@ impl Create {
         let room = (names.len() as f32 * ROW - list.h).max(0.0);
         self.scroll[3] = self.scroll[3].min(room);
         let first = (self.scroll[3] / ROW).ceil() as usize;
-        for (i, (name, chosen)) in names.iter().enumerate().skip(first) {
-            let ry = list.y + i as f32 * ROW - self.scroll[3];
+        for (row, (i, name, chosen)) in names.iter().enumerate().skip(first) {
+            let (i, ry) = (*i, list.y + row as f32 * ROW - self.scroll[3]);
             if ry + ROW > list.y + list.h {
                 break;
             }
@@ -1732,6 +2161,33 @@ impl Create {
             p.text(b.x + b.w - kw - 10.0, b.y + b.h * 0.5 + 4.0, SMALL, kind);
             hit(s, b, Target::Create(Cr::Item(i)));
         }
+    }
+}
+
+/// A file's name without its folder or ending.
+fn stem(p: &std::path::Path) -> String {
+    p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A note's value on lane `lane` of [`LANES`], 0 to 1, and as written.
+fn lane_of(n: &Note, lane: usize) -> (f32, String) {
+    match lane {
+        1 => ((f32::from(n.pan) + 64.0) / 127.0, format!("{}", n.pan)),
+        2 => (f32::from(n.modulation) / 127.0, format!("{}", n.modulation)),
+        3 => ((f32::from(n.fine) + 100.0) / 200.0, format!("{} ct", n.fine)),
+        4 => (f32::from(n.chance) / 100.0, format!("{}%", n.chance)),
+        _ => (f32::from(n.vel) / 127.0, format!("{}", n.vel)),
+    }
+}
+
+/// Sets a note's value on lane `lane` from `u`, 0 to 1.
+fn set_lane(n: &mut Note, lane: usize, u: f32) {
+    match lane {
+        1 => n.pan = (u * 127.0 - 64.0).round().clamp(-64.0, 63.0) as i8,
+        2 => n.modulation = (u * 127.0).round() as u8,
+        3 => n.fine = (u * 200.0 - 100.0).round().clamp(-100.0, 100.0) as i8,
+        4 => n.chance = (u * 100.0).round().clamp(1.0, 100.0) as u8,
+        _ => n.vel = (u * 127.0).round().clamp(1.0, 127.0) as u8,
     }
 }
 
@@ -1805,6 +2261,11 @@ impl State {
     }
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves, the bottom rows play notes in.
+    /// Whether what is typed goes to the browser's search.
+    pub(crate) fn create_typing(&self) -> bool {
+        self.view == View::Create && self.create.finding
+    }
+
     pub(crate) fn create_key(&mut self, key: Key, m: Mods) -> bool {
         self.view == View::Create && self.with_create(|c, s| c.key(s, key, m))
     }
@@ -1998,7 +2459,7 @@ mod tests {
         assert_eq!(on, 4, "FILL 4 lights every fourth step");
         tap(&mut s, Cr::Section(PIANO));
         paint_at(&mut s, 915.0, 412.0);
-        s.create.project.patterns[0].notes[ch] = vec![Note { at: 5, len: 30, pitch: 61, vel: 100, slide: false }];
+        s.create.project.patterns[0].notes[ch] = vec![Note::new(5, 30, 61, 100)];
         tap(&mut s, Cr::Tool(0));
         assert_eq!(s.create.project.patterns[0].notes[ch][0].at, 0, "QUANTIZE puts it on the grid");
         s.create_key(Key::Up, Mods { shift: true, ..Mods::default() });
@@ -2015,5 +2476,128 @@ mod tests {
         assert_eq!(lens, [16, 16], "SPLIT cuts on the bar");
         tap(&mut s, Cr::CopyClip);
         assert_eq!(s.create.project.clips.len(), 3);
+    }
+
+    #[test]
+    fn solo_click_markers_loop_arrangements_and_launch_work_from_their_buttons() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::NoteTools);
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::Solo);
+        assert!(s.create.project.channels[s.create.channel].solo);
+        tap(&mut s, Cr::Click);
+        tap(&mut s, Cr::CountIn);
+        assert!(s.create.click && s.create.count_in);
+        s.create.recording = true;
+        let plan = s.create.plan(true);
+        assert_eq!((plan.click, plan.lead), (true, 16), "a bar counted in while recording");
+        s.create.recording = false;
+        tap(&mut s, Cr::Section(SONG));
+        paint_at(&mut s, 915.0, 412.0);
+        s.create.cursor = 16;
+        tap(&mut s, Cr::Mark);
+        assert_eq!(s.create.project.markers[0].name, "Marker 1");
+        s.create.clip = Some(0);
+        tap(&mut s, Cr::Loop);
+        assert_eq!(s.create.project.looped, Some((0, 16)), "LOOP loops the chosen clip");
+        tap(&mut s, Cr::Colour);
+        assert_eq!(s.create.project.clips[0].colour, 1);
+        tap(&mut s, Cr::NewArrangement);
+        assert!(s.create.project.clips.is_empty() && s.create.project.markers.is_empty());
+        tap(&mut s, Cr::Arrangement);
+        assert_eq!((s.create.project.arrangement, s.create.project.clips.len()), (0, 1), "back to the first");
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::Launch);
+        paint_at(&mut s, 915.0, 412.0);
+        let r = s.create.lanes;
+        let at = (r.r.x + 4.0, r.r.y + r.row * 0.5);
+        s.create_press(Cr::Lane, at);
+        s.create_release(Cr::Lane, at);
+        assert!(s.create.project.clips[0].launched, "a tap launches the clip");
+        assert_eq!(s.create.what(), What::Launched);
+        tap(&mut s, Cr::Launch);
+        assert!(!s.create.project.clips[0].launched);
+    }
+
+    #[test]
+    fn the_ruler_drags_a_loop_region_and_taps_where_playing_starts() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = SONG;
+        paint_at(&mut s, 915.0, 412.0);
+        let g = s.create.lanes;
+        let x = |step: f32| g.r.x + (step - g.x0) * g.px + 1.0;
+        let y = s.create.ruler.y + 10.0;
+        s.create_press(Cr::Ruler, (x(17.0), y));
+        s.create_drag(Cr::Ruler, x(40.0), y);
+        s.create_release(Cr::Ruler, (x(40.0), y));
+        assert_eq!(s.create.project.looped, Some((16, 48)));
+        s.create_press(Cr::Ruler, (x(33.0), y));
+        s.create_release(Cr::Ruler, (x(33.0), y));
+        assert_eq!(s.create.cursor, 32);
+        s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
+        assert_eq!(s.create.project.looped, None, "the region undoes");
+    }
+
+    #[test]
+    fn the_piano_lanes_set_pan_and_chance_and_notes_mute() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = PIANO;
+        let ch = s.create.channel;
+        s.create.project.patterns[0].notes[ch] = vec![Note::new(0, 24, 60, 100)];
+        s.create.note = Some(0);
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::NoteMute);
+        assert!(s.create.project.patterns[0].notes[ch][0].mute);
+        tap(&mut s, Cr::LaneKind);
+        assert_eq!(LANES[s.create.lane], "PAN");
+        paint_at(&mut s, 915.0, 412.0);
+        let (g, v) = (s.create.piano, s.create.vel_lane);
+        let x = g.r.x + (0.0 - g.x0) * g.px + 1.0;
+        s.create_press(Cr::Velocity, (x, v.y));
+        s.create_release(Cr::Velocity, (x, v.y));
+        assert_eq!(s.create.project.patterns[0].notes[ch][0].pan, 63, "the top is right");
+        for _ in 0..3 {
+            tap(&mut s, Cr::LaneKind);
+        }
+        assert_eq!(LANES[s.create.lane], "CHANCE");
+        s.create_press(Cr::Velocity, (x, v.y + v.h * 0.5));
+        s.create_release(Cr::Velocity, (x, v.y + v.h * 0.5));
+        assert!((45..=55).contains(&s.create.project.patterns[0].notes[ch][0].chance));
+    }
+
+    #[test]
+    fn the_browser_search_keeps_matching_sounds_and_picks_them_by_their_place() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = BROWSE;
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::Find);
+        assert!(s.typing());
+        s.type_text("808");
+        s.key(Key::Enter, Mods::default());
+        assert!(!s.create.finding && s.create.find == "808");
+        paint_at(&mut s, 915.0, 412.0);
+        let shown: Vec<_> = s.hits.iter().filter(|h| matches!(h.target, Target::Create(Cr::Item(_)))).collect();
+        assert_eq!(shown.len(), 1, "only the 808");
+        let i = sounds().iter().position(|(_, k)| *k == Sound::Bass808).unwrap();
+        assert!(matches!(shown[0].target, Target::Create(Cr::Item(n)) if n == i));
+    }
+
+    #[test]
+    fn the_file_panel_starts_from_templates() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::Files);
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::Template(2));
+        assert_eq!(s.create.project.bpm, 140.0);
+        assert!(!s.create.files);
+        s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
+        assert_eq!(s.create.project.bpm, 124.0, "a template undoes");
     }
 }

@@ -85,7 +85,7 @@ mod tests {
 
     fn song() -> (Project, u16) {
         let mut p = Project::new("R");
-        let notes = (0..4).map(|i| Note { start: i * PPQ, len: PPQ / 2, key: 57, velocity: 0.8 }).collect();
+        let notes = (0..4).map(|i| Note::new(i * PPQ, PPQ / 2, 57, 0.8)).collect();
         let pat = p.add_pattern("Bass", 4 * PPQ, notes);
         let t = p.add_track("Bass", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
         let tr = p.track_mut(t).unwrap();

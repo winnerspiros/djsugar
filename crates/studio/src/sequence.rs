@@ -13,6 +13,21 @@ pub struct Event {
     pub key: u8,
     /// 0 lets the note go.
     pub velocity: f32,
+    /// The note's own pan, bend and modulation, given as it starts.
+    pub pan: f32,
+    pub bend: f32,
+    pub modulation: f32,
+}
+
+/// Whether pass `rep` of note `i` in a clip at `start` plays, by its chance: the same every render.
+fn lucky(chance: f32, start: Tick, rep: Tick, i: usize) -> bool {
+    if chance >= 1.0 {
+        return true;
+    }
+    let mut z = (start as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((rep as u64) << 20) ^ i as u64;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (((z ^ (z >> 31)) >> 40) as f32) < chance * (1u64 << 24) as f32
 }
 
 /// An audio clip in samples.
@@ -43,14 +58,16 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
             if base >= end {
                 break;
             }
-            for n in &p.notes {
+            for (i, n) in p.notes.iter().enumerate() {
                 let start = swing(n.start, p.swing_grid, p.swing);
                 let (on, off) = (base + start, (base + start + n.len.max(1)).min(end));
-                if on < clip.start || on >= end || n.start >= p.len {
+                if on < clip.start || on >= end || n.start >= p.len || n.mute || !lucky(n.chance, clip.start, rep, i) {
                     continue;
                 }
-                out.push(Event { at: at(on), key: n.key, velocity: n.velocity.clamp(0.001, 1.0) });
-                out.push(Event { at: at(off), key: n.key, velocity: 0.0 });
+                let (pan, bend, modulation) = (n.pan, n.bend, n.modulation);
+                let velocity = n.velocity.clamp(0.001, 1.0);
+                out.push(Event { at: at(on), key: n.key, velocity, pan, bend, modulation });
+                out.push(Event { at: at(off), key: n.key, velocity: 0.0, pan, bend, modulation });
             }
             rep += 1;
         }
@@ -82,7 +99,7 @@ mod tests {
 
     fn project() -> (Project, u16) {
         let mut p = Project::new("S");
-        let notes = (0..4).map(|i| Note { start: i * PPQ / 4, len: PPQ / 8, key: 60, velocity: 1.0 }).collect();
+        let notes = (0..4).map(|i| Note::new(i * PPQ / 4, PPQ / 8, 60, 1.0)).collect();
         let pat = p.add_pattern("Run", PPQ, notes);
         let t = p.add_track("T", TrackSource::Audio);
         p.track_mut(t).unwrap().clips.push(Clip {
@@ -111,6 +128,22 @@ mod tests {
         let ev = events(p.track(t).unwrap(), &p.patterns, &TempoMap::new(120.0));
         let ons: Vec<u64> = ev.iter().filter(|e| e.velocity > 0.0).map(|e| e.at).take(4).collect();
         assert_eq!(ons, [24_000, 31_500, 36_000, 43_500]);
+    }
+
+    #[test]
+    fn muted_notes_are_silent_and_chance_thins_the_passes_alike_each_time() {
+        let (mut p, t) = project();
+        p.patterns[0].notes[0].mute = true;
+        p.patterns[0].notes[1].chance = 0.5;
+        p.track_mut(t).unwrap().clips[0].len = PPQ * 64;
+        let tempo = TempoMap::new(120.0);
+        let ev = events(p.track(t).unwrap(), &p.patterns, &tempo);
+        let ons = |ev: &[Event], key_at: u64| ev.iter().filter(|e| e.velocity > 0.0 && e.at % 24_000 == key_at).count();
+        assert_eq!(ons(&ev, 0), 0, "the muted note never plays");
+        let half = ons(&ev, 6000);
+        assert!((16..48).contains(&half), "about half of 64 passes: {half}");
+        assert_eq!(ons(&ev, 12_000), 64, "the others every pass");
+        assert_eq!(ev, events(p.track(t).unwrap(), &p.patterns, &tempo), "the same passes each render");
     }
 
     #[test]

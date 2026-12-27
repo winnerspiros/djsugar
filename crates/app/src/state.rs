@@ -8762,6 +8762,7 @@ impl State {
             || self.listen_typing()
             || self.view == View::Prepare && self.prepare.find.typing.is_some()
             || self.light_typing()
+            || self.create_typing()
     }
 
     /// Whether what is typed goes to a field of the Lighting tab.
@@ -8836,6 +8837,8 @@ impl State {
             Field::Prep
         } else if self.light_typing() {
             Field::Light
+        } else if self.create_typing() {
+            Field::Create
         } else {
             Field::Query
         }
@@ -8853,6 +8856,7 @@ impl State {
             Field::Query => &mut self.query,
             Field::Prep => self.prepare.find.text_mut(),
             Field::Light => &mut self.lights.text,
+            Field::Create => &mut self.create.find,
         }
     }
 
@@ -8864,7 +8868,7 @@ impl State {
                     self.name_buf.truncate(cut);
                 }
             }
-            Field::Hub | Field::Ed => {}
+            Field::Hub | Field::Ed | Field::Create => {}
             Field::Listen => self.listen.type_words(|_| {}),
             Field::Prep => self.prepare.find.typed(),
             Field::Light => self.lights.typed(),
@@ -8891,6 +8895,7 @@ impl State {
             Field::Query => &self.query,
             Field::Prep => self.prepare.find.text(),
             Field::Light => &self.lights.text,
+            Field::Create => &self.create.find,
         };
         (text.clone(), self.caret.anchor, self.caret.at)
     }
@@ -9220,6 +9225,17 @@ impl State {
                 }
                 Key::Escape => self.lights.typed_end(false),
                 Key::Enter => self.lights.typed_end(true),
+                _ => {}
+            }
+            return;
+        }
+        if self.create_typing() {
+            match key {
+                Key::Backspace => {
+                    self.create.find.pop();
+                    self.caret = crate::edit::Caret::end(&self.create.find);
+                }
+                Key::Escape | Key::Enter => self.create.finding = false,
                 _ => {}
             }
             return;
@@ -14436,6 +14452,7 @@ enum Field {
     Prep,
     /// A word typed in Lighting: a search, a group's name or what a lamp asks.
     Light,
+    Create,
 }
 
 pub const LISTEN_HOME: u8 = 0;

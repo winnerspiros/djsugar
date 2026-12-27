@@ -224,7 +224,7 @@ mod tests {
     use super::*;
 
     fn n(at: u32, len: u32, pitch: u8) -> Note {
-        Note { at, len, pitch, vel: 100, slide: false }
+        Note::new(at, len, pitch, 100)
     }
 
     #[test]

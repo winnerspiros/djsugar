@@ -25,7 +25,9 @@ impl djsugar_engine::Voice for Played {
 pub struct Live {
     studio: studio::Studio,
     /// What the graph playing was built from.
-    built: Option<(Project, What)>,
+    built: Option<(Project, What, Plan)>,
+    /// How the next build plays: from where, with a click, after a count-in.
+    plan: Plan,
     tracks: Vec<Option<u16>>,
     strips: Vec<u16>,
     decoded: Decoded,
@@ -43,11 +45,23 @@ pub struct Live {
 /// A key pressed on a keyboard: pitch, velocity and the engine's tick then.
 type Heard = (u8, u8, f64);
 
+/// Where in the song playing starts and loops, the metronome, and the bars counted in first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// The song's steps looped; None for its whole length from `from`.
+    pub region: Option<(u32, u32)>,
+    pub from: u32,
+    pub click: bool,
+    /// Steps of clicks before the music, while counting in.
+    pub lead: u32,
+}
+
 impl Live {
     /// A studio for `p` at `rate`, and the voice to hand the main mix.
     pub fn start(p: &Project, what: What, rate: f32) -> (Live, Box<dyn djsugar_engine::Voice>) {
         let mut decoded = Decoded::new();
-        let (b, span) = build(p, what, &mut decoded);
+        let plan = Plan::default();
+        let (b, span) = build(p, what, plan, &mut decoded);
         let (studio, engine) = studio::connect(&b.project, &b.bank, studio::Setup::new(rate));
         studio.send(Command::Looping(true));
         let (hear, heard) = sync_channel(256);
@@ -56,7 +70,8 @@ impl Live {
         let (tracks, strips) = (b.tracks, b.strips);
         let live = Live {
             studio,
-            built: Some((p.clone(), what)),
+            built: Some((p.clone(), what, plan)),
+            plan,
             tracks,
             strips,
             decoded,
@@ -73,19 +88,37 @@ impl Live {
     /// Rebuilds the graph when the project or what is played changed since; true when it did.
     pub fn sync(&mut self, p: &Project, what: What) -> bool {
         self.studio.collect();
-        if self.built.as_ref().is_some_and(|(b, w)| b == p && *w == what) {
+        let plan = self.plan;
+        if self.built.as_ref().is_some_and(|(b, w, n)| b == p && *w == what && *n == plan) {
             return false;
         }
-        let (b, span) = build(p, what, &mut self.decoded);
+        let (b, span) = build(p, what, plan, &mut self.decoded);
         self.studio.load(&b.project, &b.bank);
         (self.tracks, self.strips, self.span) = (b.tracks, b.strips, span);
-        self.built = Some((p.clone(), what));
+        self.built = Some((p.clone(), what, plan));
         true
     }
 
+    /// How the next build plays; the click can change while playing, the rest takes hold at the next play.
+    pub fn plan(&mut self, plan: Plan) {
+        self.plan = plan;
+    }
+
+    pub fn planned(&self) -> Plan {
+        self.plan
+    }
+
+    /// Plays from the plan's start, after its count-in.
     pub fn play(&self) {
         self.studio.locate(0);
         self.studio.play();
+    }
+
+    /// The count-in still to go, in steps, while it runs.
+    pub fn counting(&self) -> Option<f32> {
+        let t = self.studio.telemetry();
+        let left = f64::from(self.plan.lead) - t.tick() / (TICK * i64::from(super::STEP)) as f64;
+        (t.playing() && left > 0.0).then_some(left as f32)
     }
 
     pub fn stop(&self) {
@@ -131,11 +164,23 @@ impl Live {
     /// Keys pressed since the last call: pitch, velocity and where in the loop (in Create's ticks) while playing.
     pub fn heard(&self) -> Vec<(u8, u8, Option<u32>)> {
         let playing = self.playing();
-        let span = self.span.max(1) as f64;
+        let (span, lead) = (self.span.max(1) as f64, self.lead_ticks());
+        let from = f64::from(self.start_step() * super::STEP);
         self.heard
             .try_iter()
-            .map(|(k, v, t)| (k, v, playing.then(|| (t.rem_euclid(span) / TICK as f64) as u32)))
+            .map(|(k, v, t)| {
+                (k, v, playing.then(|| ((t - lead).max(0.0).rem_euclid(span) / TICK as f64 + from) as u32))
+            })
             .collect()
+    }
+
+    fn lead_ticks(&self) -> f64 {
+        f64::from(self.plan.lead * super::STEP) * TICK as f64
+    }
+
+    /// The song's step the build starts at.
+    fn start_step(&self) -> u32 {
+        self.built.as_ref().map_or(0, |(_, w, n)| if *w == What::Song { n.region.map_or(n.from, |r| r.0) } else { 0 })
     }
 
     /// Messages keyboards sent since the last call.
@@ -146,21 +191,38 @@ impl Live {
     /// The playhead in steps of the loop, while playing.
     pub fn step(&self) -> Option<f32> {
         let t = self.studio.telemetry();
-        let at = t.tick().rem_euclid(self.span.max(1) as f64);
-        t.playing().then_some((at / (TICK * i64::from(super::STEP)) as f64) as f32)
+        let at = (t.tick() - self.lead_ticks()).max(0.0).rem_euclid(self.span.max(1) as f64);
+        let from = self.start_step() as f32;
+        t.playing().then_some((at / (TICK * i64::from(super::STEP)) as f64) as f32 + from)
     }
 }
 
-/// The engine's project for `what`, looped over its length, and that length in its ticks.
-fn build(p: &Project, what: What, decoded: &mut Decoded) -> (render::Built, i64) {
-    let clips = render::clips(p, what);
-    let mut b = render::to_studio(p, &clips, decoded);
-    let steps = match what {
-        What::Song => p.song_steps(),
-        What::Pattern(i) => p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP,
+/// The engine's project for `what` played by `plan`: the music from its start moved to after the count-in and
+/// looped over its length there. Also that length in the engine's ticks.
+fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render::Built, i64) {
+    let (from, to) = match what {
+        What::Song => plan.region.unwrap_or((plan.from.min(p.song_steps().saturating_sub(1)), p.song_steps())),
+        What::Pattern(i) => (0, p.patterns[i.min(p.patterns.len() - 1)].ticks() / super::STEP),
+        What::Launched => (0, render::launch_steps(p)),
     };
+    let lead = plan.lead;
+    // Clips cut where playing starts, then moved so that start falls after the count-in.
+    let clips: Vec<_> = render::clips(p, what)
+        .into_iter()
+        .filter(|c| c.at + c.len > from && c.at < to)
+        .map(|c| if c.at < from { c.cut_front(from - c.at) } else { c })
+        .map(|c| super::Clip { at: c.at - from + lead, ..c })
+        .collect();
+    let mut b = render::to_studio(p, &clips, decoded);
+    let steps = to.saturating_sub(from).max(1);
+    match (plan.click, lead) {
+        (true, _) => render::click(&mut b.project, p, 0, lead + steps),
+        (false, 1..) => render::click(&mut b.project, p, 0, lead),
+        _ => {}
+    }
     let span = i64::from(steps * super::STEP) * TICK;
-    b.project.looped = Some((0, span));
+    let start = i64::from(lead * super::STEP) * TICK;
+    b.project.looped = Some((start, start + span));
     (b, span)
 }
 

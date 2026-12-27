@@ -69,6 +69,30 @@ pub struct Note {
     pub len: Tick,
     pub key: u8,
     pub velocity: f32,
+    /// Kept in the pattern but not played.
+    #[serde(default)]
+    pub mute: bool,
+    /// How likely each pass plays it, 0 to 1.
+    #[serde(default = "always")]
+    pub chance: f32,
+    /// Its own pan (-1 to 1), bend in semitones and modulation (0 to 1), sent as it starts.
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub bend: f32,
+    #[serde(default)]
+    pub modulation: f32,
+}
+
+fn always() -> f32 {
+    1.0
+}
+
+impl Note {
+    /// A plain note: played every pass, centred, unbent.
+    pub fn new(start: Tick, len: Tick, key: u8, velocity: f32) -> Self {
+        Self { start, len, key, velocity, mute: false, chance: 1.0, pan: 0.0, bend: 0.0, modulation: 0.0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,6 +420,9 @@ pub fn effect_name(k: &EffectKind) -> &'static str {
         EffectKind::Filter => "Filter",
         EffectKind::Duck => "Sidechain",
         EffectKind::Chorus => "Chorus",
+        EffectKind::Phaser => "Phaser",
+        EffectKind::Flanger => "Flanger",
+        EffectKind::Gate => "Gate",
         EffectKind::Plugin(_) => "Plugin",
     }
 }
@@ -409,7 +436,7 @@ mod tests {
     fn a_project_survives_saving() {
         let mut p = Project::new("Demo");
         p.tempo.set(crate::PPQ * 16, 140.0);
-        let pat = p.add_pattern("Beat", crate::PPQ * 4, vec![Note { start: 0, len: 240, key: 36, velocity: 1.0 }]);
+        let pat = p.add_pattern("Beat", crate::PPQ * 4, vec![Note::new(0, 240, 36, 1.0)]);
         let t = p.add_track("Drums", TrackSource::Instrument(InstrumentSpec::new(Kind::Drums)));
         p.track_mut(t).unwrap().clips.push(Clip {
             start: 0,

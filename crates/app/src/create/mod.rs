@@ -42,6 +42,8 @@ pub struct Channel {
     /// -1 to 1.
     pub pan: f32,
     pub mute: bool,
+    /// Heard alone, with any other soloed.
+    pub solo: bool,
     /// The mixer strip it plays into; 0 is the master.
     pub strip: usize,
 }
@@ -54,6 +56,21 @@ pub struct Note {
     pub vel: u8,
     /// Glides from the note before instead of starting anew.
     pub slide: bool,
+    /// Kept but not played.
+    pub mute: bool,
+    /// How likely each pass plays it, in percent.
+    pub chance: u8,
+    /// Its own pan (-64 left to 63 right), fine pitch in cents and modulation (0 to 127).
+    pub pan: i8,
+    pub fine: i8,
+    pub modulation: u8,
+}
+
+impl Note {
+    /// A plain note: played every pass, centred, in tune.
+    pub fn new(at: u32, len: u32, pitch: u8, vel: u8) -> Self {
+        Note { at, len, pitch, vel, slide: false, mute: false, chance: 100, pan: 0, fine: 0, modulation: 0 }
+    }
 }
 
 /// A pattern: per channel, its steps (velocity, 0 off) and its notes.
@@ -97,9 +114,68 @@ pub struct Clip {
     pub at: u32,
     pub len: u32,
     pub kind: Kind,
+    /// Steps into its pattern or sound it starts from, so a cut clip plays on from the cut.
+    pub offset: u32,
+    /// Of [`COLOURS`]; 0 takes its kind's own.
+    pub colour: u8,
+    /// Playing in the launcher now; not kept in the file.
+    pub launched: bool,
 }
 
-pub const INSERTS: [&str; 7] = ["Off", "Drive", "Filter", "Delay", "Reverb", "Chorus", "Comp"];
+impl Clip {
+    pub fn new(track: usize, at: u32, len: u32, kind: Kind) -> Self {
+        Clip { track, at, len, kind, offset: 0, colour: 0, launched: false }
+    }
+
+    /// The clip from `by` steps in on: it plays on from there, automation keeping the points after it.
+    pub fn cut_front(&self, by: u32) -> Clip {
+        let by = by.min(self.len.saturating_sub(1));
+        let mut c = Clip { at: self.at + by, len: self.len - by, offset: self.offset + by, ..self.clone() };
+        if let Kind::Automation { points, .. } = &mut c.kind {
+            let f = by as f32 / self.len.max(1) as f32;
+            let level = level_at(points, f);
+            points.retain(|q| q.0 > f);
+            for q in points.iter_mut() {
+                q.0 = (q.0 - f) / (1.0 - f);
+            }
+            points.insert(0, (0.0, level));
+        }
+        c
+    }
+}
+
+/// The level of automation `points` at share `f` of the clip, drawn straight between them.
+pub fn level_at(points: &[(f32, f32)], f: f32) -> f32 {
+    let i = points.partition_point(|q| q.0 <= f);
+    match (i.checked_sub(1).and_then(|k| points.get(k)), points.get(i)) {
+        (Some(a), Some(b)) if b.0 > a.0 => a.1 + (b.1 - a.1) * (f - a.0) / (b.0 - a.0),
+        (Some(a), _) => a.1,
+        (None, Some(b)) => b.1,
+        (None, None) => 0.5,
+    }
+}
+
+/// The colours a clip can be given, after its kind's own.
+pub const COLOURS: [u32; 9] = [0, 0xff6b6b, 0xffb35c, 0xf5e663, 0x9be38f, 0x5fd4c8, 0x7fb8ff, 0xb48cff, 0xff8fd0];
+
+/// A named place on the playlist's ruler, in steps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marker {
+    pub at: u32,
+    pub name: String,
+}
+
+/// One of the project's arrangements: its clips, markers and loop region, kept while another is open.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arrangement {
+    pub name: String,
+    pub clips: Vec<Clip>,
+    pub markers: Vec<Marker>,
+    pub looped: Option<(u32, u32)>,
+}
+
+pub const INSERTS: [&str; 10] =
+    ["Off", "Drive", "Filter", "Delay", "Reverb", "Chorus", "Comp", "Phaser", "Flanger", "Gate"];
 
 /// The most knobs an insert has.
 pub const KNOBS: usize = 8;
@@ -128,6 +204,8 @@ pub struct Strip {
     pub volume: f32,
     pub pan: f32,
     pub mute: bool,
+    /// Heard alone, with what plays into it.
+    pub solo: bool,
     pub inserts: [Insert; 3],
     /// A send to another strip, by its place, and its level.
     pub send: Option<(usize, f32)>,
@@ -135,7 +213,15 @@ pub struct Strip {
 
 impl Strip {
     fn new(name: &str) -> Self {
-        Strip { name: name.into(), volume: 0.8, pan: 0.0, mute: false, inserts: [Insert::new(0); 3], send: None }
+        Strip {
+            name: name.into(),
+            volume: 0.8,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            inserts: [Insert::new(0); 3],
+            send: None,
+        }
     }
 }
 
@@ -175,7 +261,13 @@ pub struct Project {
     pub sig: (u8, u8),
     pub channels: Vec<Channel>,
     pub patterns: Vec<Pattern>,
+    /// The open arrangement's clips, markers and loop region (start and end steps).
     pub clips: Vec<Clip>,
+    pub markers: Vec<Marker>,
+    pub looped: Option<(u32, u32)>,
+    /// Every arrangement by name; the open one's slot holds nothing while it is out in the fields above.
+    pub arrangements: Vec<Arrangement>,
+    pub arrangement: usize,
     pub strips: Vec<Strip>,
     pub root: u8,
     pub scale: usize,
@@ -190,6 +282,7 @@ impl Default for Project {
             volume: 0.8,
             pan: 0.0,
             mute: false,
+            solo: false,
             strip,
         };
         let channels = vec![
@@ -203,6 +296,7 @@ impl Default for Project {
                 volume: 0.7,
                 pan: 0.0,
                 mute: false,
+                solo: false,
                 strip: 2,
             },
         ];
@@ -221,7 +315,11 @@ impl Default for Project {
             sig: (4, 4),
             channels,
             patterns: vec![p],
-            clips: vec![Clip { track: 0, at: 0, len: 16, kind: Kind::Pattern(0) }],
+            clips: vec![Clip::new(0, 0, 16, Kind::Pattern(0))],
+            markers: Vec::new(),
+            looped: None,
+            arrangements: vec![Arrangement { name: "Arrangement 1".into(), ..Arrangement::default() }],
+            arrangement: 0,
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,
@@ -229,14 +327,103 @@ impl Default for Project {
     }
 }
 
+/// The projects a new one starts from, by name.
+pub const TEMPLATES: [&str; 4] = ["Empty", "Beat", "Trap", "House"];
+
+/// A new project from template `n` of [`TEMPLATES`]: the beat's kick, snare, hat, clap and bass set apart.
+pub fn template(n: usize) -> Project {
+    let mut p = Project::default();
+    if n == 1 {
+        return p;
+    }
+    let pat = &mut p.patterns[0];
+    pat.steps.iter_mut().for_each(|s| s.fill(0));
+    match n {
+        2 => {
+            // Half time: the kick and 808 together, the snare on three, the hats rolling.
+            (p.bpm, p.name) = (140.0, "New trap beat".into());
+            for (i, v) in [(0, 110), (7, 90), (10, 100)] {
+                pat.steps[0][i] = v;
+            }
+            pat.steps[1][8] = 110;
+            for (i, v) in pat.steps[2].iter_mut().enumerate() {
+                *v = if i % 4 == 0 { 90 } else { 60 };
+            }
+            for (at, pitch) in [(0, 36), (7, 36), (10, 39)] {
+                pat.notes[4].push(Note::new(at * STEP, STEP * 3, pitch, 110));
+            }
+            p.channels[4] = Channel { name: "808".into(), sound: Sound::Bass808, ..p.channels[4].clone() };
+        }
+        3 => {
+            // Four on the floor, the clap on two and four, the hats off the beat.
+            (p.bpm, p.name) = (124.0, "New house track".into());
+            for i in (0..16).step_by(4) {
+                pat.steps[0][i] = 110;
+                pat.steps[2][i + 2] = 90;
+            }
+            pat.steps[3][4] = 100;
+            pat.steps[3][12] = 100;
+        }
+        _ => p.name = "New project".into(),
+    }
+    p
+}
+
 impl Project {
+    /// Opens arrangement `n`, putting the open one away.
+    pub fn open_arrangement(&mut self, n: usize) {
+        if n >= self.arrangements.len() || n == self.arrangement {
+            return;
+        }
+        let away = &mut self.arrangements[self.arrangement];
+        away.clips = std::mem::take(&mut self.clips);
+        away.markers = std::mem::take(&mut self.markers);
+        away.looped = self.looped.take();
+        self.arrangement = n;
+        let open = &mut self.arrangements[n];
+        self.clips = std::mem::take(&mut open.clips);
+        self.markers = std::mem::take(&mut open.markers);
+        self.looped = open.looped.take();
+    }
+
+    /// A new empty arrangement, opened.
+    pub fn add_arrangement(&mut self) -> usize {
+        let n = self.arrangements.len();
+        self.arrangements.push(Arrangement { name: format!("Arrangement {}", n + 1), ..Arrangement::default() });
+        self.open_arrangement(n);
+        n
+    }
+
+    /// A marker put at `at`, named by its order; one already there is taken away instead.
+    pub fn toggle_marker(&mut self, at: u32) {
+        if let Some(i) = self.markers.iter().position(|m| m.at == at) {
+            self.markers.remove(i);
+            return;
+        }
+        let i = self.markers.partition_point(|m| m.at < at);
+        self.markers.insert(i, Marker { at, name: String::new() });
+        for (k, m) in self.markers.iter_mut().enumerate() {
+            if m.name.is_empty() || m.name.starts_with("Marker ") {
+                m.name = format!("Marker {}", k + 1);
+            }
+        }
+    }
+
     /// Steps to a bar.
     pub fn bar_steps(&self) -> u32 {
         u32::from(self.sig.0) * 16 / u32::from(self.sig.1.max(1))
     }
 
     pub fn add_channel(&mut self, name: &str, sound: Sound) -> usize {
-        self.channels.push(Channel { name: name.into(), sound, volume: 0.8, pan: 0.0, mute: false, strip: 0 });
+        self.channels.push(Channel {
+            name: name.into(),
+            sound,
+            volume: 0.8,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            strip: 0,
+        });
         for p in &mut self.patterns {
             p.steps.push(vec![0; p.len as usize]);
             p.notes.push(Vec::new());
@@ -300,7 +487,7 @@ impl Project {
     /// A note played in from a keyboard: put on the channel's notes of the pattern, a step long.
     pub fn record(&mut self, pattern: usize, channel: usize, pitch: u8, vel: u8, at: u32) {
         if let Some(notes) = self.patterns.get_mut(pattern).and_then(|p| p.notes.get_mut(channel)) {
-            notes.push(Note { at, len: STEP, pitch, vel, slide: false });
+            notes.push(Note::new(at, STEP, pitch, vel));
         }
     }
 
@@ -322,27 +509,45 @@ impl Project {
             Sound::Bass808 => json!({"808": true}),
             Sound::Sample(p) => json!({"sample": p.to_string_lossy()}),
         };
-        let note = |n: &Note| json!([n.at, n.len, n.pitch, n.vel, n.slide]);
+        let note =
+            |n: &Note| json!([n.at, n.len, n.pitch, n.vel, n.slide, n.mute, n.chance, n.pan, n.fine, n.modulation]);
+        let clip = |c: &Clip| {
+            let kind = match &c.kind {
+                Kind::Pattern(i) => json!({"pattern": i}),
+                Kind::Audio(p) => json!({"audio": p.to_string_lossy()}),
+                Kind::Automation { strip, points } => json!({"strip": strip, "points": points}),
+            };
+            json!({"track": c.track, "at": c.at, "len": c.len, "kind": kind, "offset": c.offset, "colour": c.colour})
+        };
+        let arrangement = |name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
+            json!({
+                "name": name, "clips": clips.iter().map(clip).collect::<Vec<_>>(),
+                "markers": markers.iter().map(|m| json!([m.at, m.name])).collect::<Vec<_>>(),
+                "loop": looped.map(|(a, b)| json!([a, b])),
+            })
+        };
+        let arrangements: Vec<Value> = self
+            .arrangements
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match i == self.arrangement {
+                true => arrangement(&a.name, &self.clips, &self.markers, self.looped),
+                false => arrangement(&a.name, &a.clips, &a.markers, a.looped),
+            })
+            .collect();
         json!({
             "name": self.name, "bpm": self.bpm, "sig": [self.sig.0, self.sig.1], "root": self.root, "scale": self.scale,
             "channels": self.channels.iter().map(|c| json!({
                 "name": c.name, "sound": sound(&c.sound), "volume": c.volume, "pan": c.pan, "mute": c.mute,
-                "strip": c.strip,
+                "solo": c.solo, "strip": c.strip,
             })).collect::<Vec<_>>(),
             "patterns": self.patterns.iter().map(|p| json!({
                 "name": p.name, "len": p.len, "steps": p.steps,
                 "notes": p.notes.iter().map(|ns| ns.iter().map(note).collect::<Vec<_>>()).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "clips": self.clips.iter().map(|c| {
-                let kind = match &c.kind {
-                    Kind::Pattern(i) => json!({"pattern": i}),
-                    Kind::Audio(p) => json!({"audio": p.to_string_lossy()}),
-                    Kind::Automation { strip, points } => json!({"strip": strip, "points": points}),
-                };
-                json!({"track": c.track, "at": c.at, "len": c.len, "kind": kind})
-            }).collect::<Vec<_>>(),
+            "arrangements": arrangements, "open": self.arrangement,
             "strips": self.strips.iter().map(|s| json!({
-                "name": s.name, "volume": s.volume, "pan": s.pan, "mute": s.mute,
+                "name": s.name, "volume": s.volume, "pan": s.pan, "mute": s.mute, "solo": s.solo,
                 "inserts": s.inserts.iter().map(|i| {
                     std::iter::once(f32::from(i.kind)).chain(i.knobs).collect::<Vec<_>>()
                 }).collect::<Vec<_>>(),
@@ -350,8 +555,6 @@ impl Project {
             })).collect::<Vec<_>>(),
         })
     }
-
-    /// A project read back from [`to_json`](Self::to_json); None when it is not one.
     pub fn from_json(v: &Value) -> Option<Project> {
         let f = |v: &Value, k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
         let u = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
@@ -381,6 +584,7 @@ impl Project {
                     volume: f(c, "volume", 0.8) as f32,
                     pan: f(c, "pan", 0.0) as f32,
                     mute: c.get("mute").and_then(Value::as_bool).unwrap_or(false),
+                    solo: c.get("solo").and_then(Value::as_bool).unwrap_or(false),
                     strip: u(c, "strip") as usize,
                 }
             })
@@ -412,12 +616,22 @@ impl Project {
                             .filter_map(|x| {
                                 let a = x.as_array()?;
                                 let g = |i: usize| a.get(i).and_then(Value::as_u64).unwrap_or(0);
+                                let on = |i: usize| a.get(i).and_then(Value::as_bool).unwrap_or(false);
+                                let signed =
+                                    |i: usize| a.get(i).and_then(Value::as_i64).unwrap_or(0).clamp(-64, 63) as i8;
                                 Some(Note {
-                                    at: g(0) as u32,
-                                    len: (g(1) as u32).max(1),
-                                    pitch: g(2).min(127) as u8,
-                                    vel: g(3).min(127) as u8,
-                                    slide: a.get(4).and_then(Value::as_bool).unwrap_or(false),
+                                    slide: on(4),
+                                    mute: on(5),
+                                    chance: a.get(6).and_then(Value::as_u64).unwrap_or(100).clamp(1, 100) as u8,
+                                    pan: signed(7),
+                                    fine: a.get(8).and_then(Value::as_i64).unwrap_or(0).clamp(-100, 100) as i8,
+                                    modulation: g(9).min(127) as u8,
+                                    ..Note::new(
+                                        g(0) as u32,
+                                        (g(1) as u32).max(1),
+                                        g(2).min(127) as u8,
+                                        g(3).min(127) as u8,
+                                    )
                                 })
                             })
                             .collect()
@@ -437,6 +651,7 @@ impl Project {
                 st.volume = f(x, "volume", 0.8) as f32;
                 st.pan = f(x, "pan", 0.0) as f32;
                 st.mute = x.get("mute").and_then(Value::as_bool).unwrap_or(false);
+                st.solo = x.get("solo").and_then(Value::as_bool).unwrap_or(false);
                 for (slot, i) in st.inserts.iter_mut().zip(list(x, "inserts")) {
                     let k =
                         i.get(0).and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, INSERTS.len() as f64 - 1.0) as u8;
@@ -465,29 +680,60 @@ impl Project {
             c.strip = c.strip.min(ns - 1);
         }
         let np = patterns.len();
-        let clips = list(v, "clips")
-            .iter()
-            .filter_map(|c| {
-                let k = c.get("kind")?;
-                let kind = if let Some(i) = k.get("pattern").and_then(Value::as_u64) {
-                    Kind::Pattern((i as usize).min(np - 1))
-                } else if let Some(p) = k.get("audio").and_then(Value::as_str) {
-                    Kind::Audio(p.into())
-                } else {
-                    let points = list(k, "points")
-                        .iter()
-                        .filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32)))
-                        .collect();
-                    Kind::Automation { strip: (u(k, "strip") as usize).min(ns - 1), points }
-                };
-                Some(Clip {
-                    track: u(c, "track") as usize,
-                    at: u(c, "at") as u32,
-                    len: (u(c, "len") as u32).max(1),
-                    kind,
+        let read_clips = |list: &[Value]| -> Vec<Clip> {
+            list.iter()
+                .filter_map(|c| {
+                    let k = c.get("kind")?;
+                    let kind = if let Some(i) = k.get("pattern").and_then(Value::as_u64) {
+                        Kind::Pattern((i as usize).min(np - 1))
+                    } else if let Some(p) = k.get("audio").and_then(Value::as_str) {
+                        Kind::Audio(p.into())
+                    } else {
+                        let points = k
+                            .get("points")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|q| Some((q.get(0)?.as_f64()? as f32, q.get(1)?.as_f64()? as f32)))
+                            .collect();
+                        Kind::Automation { strip: (u(k, "strip") as usize).min(ns - 1), points }
+                    };
+                    let mut clip =
+                        Clip::new(u(c, "track") as usize, u(c, "at") as u32, (u(c, "len") as u32).max(1), kind);
+                    clip.offset = u(c, "offset") as u32;
+                    clip.colour = (u(c, "colour") as usize).min(COLOURS.len() - 1) as u8;
+                    Some(clip)
                 })
+                .collect()
+        };
+        let span = |x: &Value| {
+            let a = x.as_array()?;
+            let (from, to) = (a.first()?.as_u64()? as u32, a.get(1)?.as_u64()? as u32);
+            (to > from).then_some((from, to))
+        };
+        // Older files keep one arrangement's clips at the top.
+        let mut arrangements: Vec<Arrangement> = list(v, "arrangements")
+            .iter()
+            .map(|a| Arrangement {
+                name: s(a, "name"),
+                clips: read_clips(&list(a, "clips")),
+                markers: list(a, "markers")
+                    .iter()
+                    .filter_map(|m| {
+                        Some(Marker { at: m.get(0)?.as_u64()? as u32, name: m.get(1)?.as_str()?.to_owned() })
+                    })
+                    .collect(),
+                looped: a.get("loop").and_then(span),
             })
             .collect();
+        if arrangements.is_empty() {
+            let clips = read_clips(&list(v, "clips"));
+            arrangements.push(Arrangement { name: "Arrangement 1".into(), clips, ..Arrangement::default() });
+        }
+        let open = (u(v, "open") as usize).min(arrangements.len() - 1);
+        let first = &mut arrangements[open];
+        let (clips, markers, looped) =
+            (std::mem::take(&mut first.clips), std::mem::take(&mut first.markers), first.looped.take());
         let sig = v.get("sig").and_then(Value::as_array);
         let sg = |i: usize, d: u64| sig.and_then(|a| a.get(i)).and_then(Value::as_u64).unwrap_or(d).clamp(1, 16) as u8;
         Some(Project {
@@ -497,6 +743,10 @@ impl Project {
             channels,
             patterns,
             clips,
+            markers,
+            looped,
+            arrangements,
+            arrangement: open,
             strips,
             root: (u(v, "root") % 12) as u8,
             scale: (u(v, "scale") as usize).min(SCALES.len() - 1),
@@ -574,13 +824,18 @@ mod tests {
         p.record(0, 4, 36, 90, STEP * 3);
         p.patterns[0].notes[4][0].slide = true;
         p.add_channel("Kit", Sound::Sample("/music/a.wav".into()));
-        p.clips.push(Clip { track: 1, at: 16, len: 16, kind: Kind::Audio("/music/b.flac".into()) });
-        p.clips.push(Clip {
-            track: 2,
-            at: 0,
-            len: 32,
-            kind: Kind::Automation { strip: 1, points: vec![(0.0, 0.2), (1.0, 0.9)] },
-        });
+        p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
+        let ride = Kind::Automation { strip: 1, points: vec![(0.0, 0.2), (1.0, 0.9)] };
+        p.clips.push(Clip::new(2, 0, 32, ride));
+        p.patterns[0].notes[4][0] =
+            Note { mute: true, chance: 40, pan: -20, fine: 30, modulation: 90, ..p.patterns[0].notes[4][0] };
+        p.toggle_marker(32);
+        p.looped = Some((16, 48));
+        p.channels[1].solo = true;
+        p.strips[2].solo = true;
+        p.add_arrangement();
+        p.clips.push(Clip::new(0, 8, 16, Kind::Pattern(0)));
+        p.open_arrangement(0);
         p.strips[1].inserts[0] = Insert::new(3);
         p.strips[1].inserts[0].knobs[2] = 0.25;
         p.channels[0].sound = Sound::Bass808;

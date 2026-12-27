@@ -358,7 +358,13 @@ fn play_source(t: &mut TrackNode, pos: u64, n: usize, playing: bool) {
                 from = at;
             }
             if e.velocity > 0.0 {
-                src.note_on(e.key, e.velocity)
+                src.note_on(e.key, e.velocity);
+                if e.bend != 0.0 || e.modulation != 0.0 {
+                    src.expression(e.key, e.bend, 0.0, e.modulation);
+                }
+                if e.pan != 0.0 {
+                    src.pan(e.key, e.pan);
+                }
             } else {
                 src.note_off(e.key)
             }

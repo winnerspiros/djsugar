@@ -348,7 +348,7 @@ mod tests {
     fn notes_start_on_their_exact_sample_whatever_the_buffer() {
         let mut p = Project::new("T");
         let mut bank = Bank::default();
-        let notes = (0..4).map(|i| Note { start: i * PPQ + i * 7, len: PPQ / 4, key: 60, velocity: 1.0 }).collect();
+        let notes = (0..4).map(|i| Note::new(i * PPQ + i * 7, PPQ / 4, 60, 1.0)).collect();
         clicks(&mut p, &mut bank, notes);
         let want: Vec<usize> = (0..4).map(|i| p.tempo.sample_at((i * PPQ + i * 7) as f64).round() as usize).collect();
         for block in [37, 64, 256, 1000] {
@@ -363,7 +363,7 @@ mod tests {
     fn the_loop_repeats_on_the_sample() {
         let mut p = Project::new("L");
         let mut bank = Bank::default();
-        clicks(&mut p, &mut bank, vec![Note { start: 0, len: 100, key: 60, velocity: 1.0 }]);
+        clicks(&mut p, &mut bank, vec![Note::new(0, 100, 60, 1.0)]);
         p.looped = Some((0, PPQ));
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.send(Command::Looping(true));
@@ -375,7 +375,7 @@ mod tests {
     fn tempo_changes_move_later_notes() {
         let mut p = Project::new("Tempo");
         let mut bank = Bank::default();
-        let notes = (0..4).map(|i| Note { start: i * PPQ, len: 100, key: 60, velocity: 1.0 }).collect();
+        let notes = (0..4).map(|i| Note::new(i * PPQ, 100, 60, 1.0)).collect();
         clicks(&mut p, &mut bank, notes);
         p.tempo.set(2 * PPQ, 60.0);
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
@@ -428,7 +428,7 @@ mod tests {
     fn swapping_graphs_and_live_notes_allocate_nothing() {
         let mut p = Project::new("Swap");
         let mut bank = Bank::default();
-        let t = clicks(&mut p, &mut bank, vec![Note { start: 0, len: 100, key: 60, velocity: 1.0 }]);
+        let t = clicks(&mut p, &mut bank, vec![Note::new(0, 100, 60, 1.0)]);
         p.track_mut(t).unwrap().strip.inserts.push(EffectSpec::new(EffectKind::Reverb));
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.play();

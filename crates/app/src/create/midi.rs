@@ -49,7 +49,7 @@ pub fn write(p: &Project) -> Vec<u8> {
             };
             for (k, &v) in pat.steps.get(c).into_iter().flatten().enumerate() {
                 if v > 0 {
-                    put(Note { at: k as u32 * STEP, len: STEP, pitch: STEP_KEY, vel: v, slide: false });
+                    put(Note::new(k as u32 * STEP, STEP, STEP_KEY, v));
                 }
             }
             for &n in pat.notes.get(c).into_iter().flatten() {
@@ -165,7 +165,7 @@ pub fn read(b: &[u8]) -> Option<(Tracks, Option<f32>)> {
                             if let Some(k) = open.iter().position(|o| o.0 == key) {
                                 let (key, from, vel) = open.remove(k);
                                 let (a, e) = (scale(from), scale(t));
-                                notes.push(Note { at: a, len: (e - a).max(1), pitch: key, vel, slide: false });
+                                notes.push(Note::new(a, (e - a).max(1), key, vel));
                             }
                         }
                         _ => {}
@@ -207,10 +207,7 @@ mod tests {
     fn a_song_written_out_reads_back() {
         let mut p = Project::default();
         let bass = p.channels.iter().position(|c| c.name == "Bass").unwrap();
-        p.patterns[0].notes[bass] = vec![
-            Note { at: 0, len: 48, pitch: 36, vel: 90, slide: false },
-            Note { at: 96, len: 24, pitch: 43, vel: 70, slide: false },
-        ];
+        p.patterns[0].notes[bass] = vec![Note::new(0, 48, 36, 90), Note::new(96, 24, 43, 70)];
         let bytes = write(&p);
         let (tracks, bpm) = read(&bytes).unwrap();
         assert_eq!(bpm, Some(124.0));

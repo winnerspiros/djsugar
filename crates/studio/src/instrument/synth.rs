@@ -99,6 +99,8 @@ pub(super) struct Voice {
     pub(super) bend: f32,
     pub(super) pressure: f32,
     slide: f32,
+    /// -1 left to 1 right.
+    pan: f32,
     started: u64,
     phase: [f32; 2],
     mod_phase: f32,
@@ -200,6 +202,7 @@ impl Instrument for Synth {
             bend: 0.0,
             pressure: 0.0,
             slide: 0.0,
+            pan: 0.0,
             started: self.count,
             mod_env: 1.0,
             filter: v.filter,
@@ -229,6 +232,12 @@ impl Instrument for Synth {
         }
     }
 
+    fn pan(&mut self, key: u8, pan: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && !v.amp.is_released()) {
+            v.pan = pan.clamp(-1.0, 1.0);
+        }
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = SYNTH_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);
@@ -246,6 +255,7 @@ impl Instrument for Synth {
         for v in voices.iter_mut().filter(|v| !v.amp.is_idle()) {
             let mut hz = key_to_hz(v.pitch + v.bend);
             let level = v.velocity + v.pressure * (1.0 - v.velocity);
+            let (pl, pr) = ((1.0 - v.pan).min(1.0), (1.0 + v.pan).min(1.0));
             for (n, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
                 let fe = v.filt_env.tick();
                 if n % 16 == 0 {
@@ -261,8 +271,8 @@ impl Instrument for Synth {
                 }
                 let x = self.oscillator(v, hz);
                 let y = v.filter.run(0, x).low * v.amp.tick() * level * gain;
-                *l += y;
-                *r += y;
+                *l += y * pl;
+                *r += y * pr;
             }
         }
         self.voices = voices;

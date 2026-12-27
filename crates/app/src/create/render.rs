@@ -28,18 +28,47 @@ const SHAPES: [f32; 4] = [3.0, 0.0, 1.0, 2.0];
 /// The engine's drum part each of ours plays.
 const PARTS: [usize; 6] = [0, 2, 3, 4, 5, 6];
 
-/// What to play: the whole playlist, or one pattern once.
+/// What to play: the whole playlist, one pattern, or the clips launched, each looped from the bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
     Song,
     Pattern(usize),
+    Launched,
 }
 
-/// The clips played: the song's, or one of the pattern alone.
+/// The steps the launched clips loop over: the longest of them, at least a bar.
+pub fn launch_steps(p: &Project) -> u32 {
+    p.clips.iter().filter(|c| c.launched).map(|c| c.len).max().unwrap_or(0).max(p.bar_steps())
+}
+
+/// The clips played: the song's, the pattern alone, or each launched clip repeated from the start over the
+/// longest one.
 pub fn clips(p: &Project, what: What) -> Vec<Clip> {
     match what {
         What::Song => p.clips.clone(),
-        What::Pattern(i) => vec![Clip { track: 0, at: 0, len: p.patterns[i].ticks() / STEP, kind: Kind::Pattern(i) }],
+        What::Pattern(i) => vec![Clip::new(0, 0, p.patterns[i].ticks() / STEP, Kind::Pattern(i))],
+        What::Launched => {
+            let span = launch_steps(p);
+            let mut out = Vec::new();
+            for c in p.clips.iter().filter(|c| c.launched && c.len > 0) {
+                out.extend((0..span.div_ceil(c.len)).map(|k| Clip { at: k * c.len, ..c.clone() }));
+            }
+            out
+        }
+    }
+}
+
+/// A click on every beat over `steps` from `from`, the first of each bar louder: the metronome and count-in.
+pub fn click(sp: &mut studio::Project, p: &Project, from: u32, steps: u32) {
+    let (bar, beat) = (p.bar_steps().max(1), (16 / u32::from(p.sig.1.max(1))).max(1));
+    let notes = (0..bar / beat)
+        .map(|k| studio::Note::new(ticks(k * beat), ticks(1), DRUM_KEYS[1], if k == 0 { 1.0 } else { 0.55 }))
+        .collect();
+    let pat = sp.add_pattern("Click", ticks(bar), notes);
+    let id = sp.add_track("Click", studio::TrackSource::Instrument(InstrumentSpec::new(Inst::Drums)));
+    if let Some(t) = sp.track_mut(id) {
+        let body = studio::ClipBody::Pattern { id: pat, offset: 0 };
+        t.clips.push(studio::Clip { start: ticks(from), len: ticks(steps), body });
     }
 }
 
@@ -55,6 +84,9 @@ fn effect_kind(kind: u8) -> Option<EffectKind> {
         4 => EffectKind::Reverb,
         5 => EffectKind::Chorus,
         6 => EffectKind::Compressor,
+        7 => EffectKind::Phaser,
+        8 => EffectKind::Flanger,
+        9 => EffectKind::Gate,
         _ => return None,
     })
 }
@@ -172,12 +204,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| **v > 0)
-                .map(|(k, &v)| studio::Note {
-                    start: ticks(k as u32),
-                    len: ticks(1),
-                    key,
-                    velocity: f32::from(v) / 127.0,
-                })
+                .map(|(k, &v)| studio::Note::new(ticks(k as u32), ticks(1), key, f32::from(v) / 127.0))
                 .collect();
             let mut sorted = pat.notes[ci].clone();
             sorted.sort_by_key(|n| n.at);
@@ -191,10 +218,17 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
                     }
                 }
                 notes.push(studio::Note {
-                    start: i64::from(n.at) * TICK,
-                    len: i64::from(n.len) * TICK,
-                    key: n.pitch,
-                    velocity: f32::from(n.vel) / 127.0,
+                    mute: n.mute,
+                    chance: f32::from(n.chance) / 100.0,
+                    pan: f32::from(n.pan) / 64.0,
+                    bend: f32::from(n.fine) / 100.0,
+                    modulation: f32::from(n.modulation) / 127.0,
+                    ..studio::Note::new(
+                        i64::from(n.at) * TICK,
+                        i64::from(n.len) * TICK,
+                        n.pitch,
+                        f32::from(n.vel) / 127.0,
+                    )
                 });
             }
             if !notes.is_empty() {
@@ -207,11 +241,12 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
         t.strip.gain_db = db(ch.volume);
         t.strip.pan = ch.pan;
         t.strip.mute = ch.mute;
+        t.strip.solo = ch.solo || p.strips.get(ch.strip).is_some_and(|s| s.solo);
         t.strip.output = output;
         for c in clips {
             let Kind::Pattern(pi) = c.kind else { continue };
             if let Some(&pid) = ids.get(&pi) {
-                let body = studio::ClipBody::Pattern { id: pid, offset: 0 };
+                let body = studio::ClipBody::Pattern { id: pid, offset: ticks(c.offset) };
                 t.clips.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
             }
         }
@@ -221,7 +256,9 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     for c in clips {
         let Kind::Audio(path) = &c.kind else { continue };
         if let Some(sid) = sample(&mut sp, &mut bank, path) {
-            let body = studio::ClipBody::Audio { sample: sid, offset: 0, gain_db: 0.0 };
+            let rate = bank.get(sid).map_or(RATE as f32, |s| s.rate);
+            let offset = (f64::from(c.offset) * p.seconds_per_step() * f64::from(rate)) as u64;
+            let body = studio::ClipBody::Audio { sample: sid, offset, gain_db: 0.0 };
             put.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
         }
     }
@@ -350,7 +387,7 @@ mod tests {
         p.strips[1].inserts[0] = Insert::new(3);
         p.strips[1].inserts[0].knobs[1] = 1.0;
         let ride = Kind::Automation { strip: 1, points: vec![(0.0, 0.1), (1.0, 1.0)] };
-        p.clips.push(Clip { track: 1, at: 0, len: 16, kind: ride });
+        p.clips.push(Clip::new(1, 0, 16, ride));
         let sp = to_studio(&p, &p.clips, &mut Decoded::new()).project;
         assert_eq!(sp.buses.len(), 3);
         assert_eq!(sp.tracks.len(), 5);
@@ -374,10 +411,31 @@ mod tests {
         let params = spec(&p);
         assert_eq!((params[SYNTH_WAVE], params[SYNTH_ATTACK], params[SYNTH_GLIDE]), (1.0, 9.0, 0.0));
         p.patterns[0].notes[4] = vec![
-            super::super::Note { at: 0, len: 24, pitch: 36, vel: 100, slide: false },
-            super::super::Note { at: 24, len: 24, pitch: 43, vel: 100, slide: true },
+            super::super::Note::new(0, 24, 36, 100),
+            super::super::Note { slide: true, ..super::super::Note::new(24, 24, 43, 100) },
         ];
         assert_eq!(spec(&p)[SYNTH_GLIDE], 120.0);
+    }
+
+    #[test]
+    fn a_cut_clip_plays_on_from_the_cut_and_solo_reaches_the_engine() {
+        let mut p = Project::default();
+        p.clips[0] = Clip { offset: 8, len: 8, ..p.clips[0].clone() };
+        p.channels[1].solo = true;
+        let sp = to_studio(&p, &p.clips, &mut Decoded::new()).project;
+        let body = &sp.tracks[0].clips[0].body;
+        assert_eq!(*body, studio::ClipBody::Pattern { id: sp.patterns[0].id, offset: ticks(8) });
+        assert!(sp.tracks[1].strip.solo && !sp.tracks[0].strip.solo);
+    }
+
+    #[test]
+    fn launched_clips_loop_over_the_longest() {
+        let mut p = Project::default();
+        p.clips[0].launched = true;
+        p.clips.push(Clip { launched: true, ..Clip::new(1, 40, 64, Kind::Pattern(0)) });
+        let c = clips(&p, What::Launched);
+        assert_eq!(launch_steps(&p), 64);
+        assert_eq!(c.iter().map(|c| (c.track, c.at)).collect::<Vec<_>>(), [(0, 0), (0, 16), (0, 32), (0, 48), (1, 0)]);
     }
 
     #[test]
