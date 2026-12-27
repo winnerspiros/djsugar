@@ -111,6 +111,22 @@ struct FlowAsking {
 /// Seconds apart a deck's stops on one load are told as one.
 const STOP_SAID_NEAR: f64 = 2.0;
 
+/// How long a play or pause asked of a deck outlasts the engine's word against it.
+const PLAY_TOLD_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// A play or pause asked holds until the engine tells of it: its stale word flipped the button and read as
+/// a deck stopped at 0.0 s the moment a mix played it.
+fn hold_asked(asked: &mut [Option<(bool, std::time::Instant)>; DECKS], decks: &mut [sugar_engine::DeckState]) {
+    for (ask, t) in asked.iter_mut().zip(decks) {
+        let Some((on, at)) = *ask else { continue };
+        if t.playing == on || crate::clock::elapsed(at) > PLAY_TOLD_WITHIN {
+            *ask = None;
+        } else {
+            t.playing = on;
+        }
+    }
+}
+
 /// A stage of a tick at start taking this long or longer is told in the log.
 const START_STAGE: std::time::Duration = std::time::Duration::from_millis(20);
 
@@ -2273,6 +2289,8 @@ pub struct State {
     flow_watch: (Option<std::time::Instant>, Vec<(String, String, f64)>),
     /// What the plan was made on: each deck's grid tempo and length in s, to plan again when they change.
     flow_planned_on: [(f32, f64); 2],
+    /// Each deck's last play or pause asked and when: the engine tells of it a few blocks late.
+    play_asked: [Option<(bool, std::time::Instant)>; DECKS],
     /// What each deck's analysis amounted to when its song was last planned on; see [`State::flow_heard_of`].
     flow_seen: [u64; 2],
     /// Where each deck's song came in, its load number and seconds, so it plays long enough before it goes.
@@ -2697,6 +2715,7 @@ impl State {
             flow_asking: None,
             flow_watch: (None, Vec::new()),
             flow_planned_on: [(0.0, 0.0); 2],
+            play_asked: [None; DECKS],
             flow_seen: [0; 2],
             flow_entered: [(0, 0.0); 2],
             flow_begun: None,
@@ -2912,6 +2931,11 @@ impl State {
 
     fn send(&mut self, c: Command) {
         self.quiet = None;
+        if let Command::Play(d, on) = c
+            && d < DECKS
+        {
+            self.play_asked[d] = Some((on, crate::clock::now()));
+        }
         // Before the first frame of a window to come, what is asked is only kept: the sound wakes after it.
         if !self.fresh || self.hidden {
             self.rest(false);
@@ -3453,6 +3477,7 @@ impl State {
         if let Some(c) = &mut self.control {
             let before = self.telemetry.decks.map(|d| d.playing);
             self.telemetry = c.poll();
+            hold_asked(&mut self.play_asked, &mut self.telemetry.decks);
             for d in 0..DECKS {
                 let deck = &mut self.decks[d];
                 if deck.loaded.is_some()
@@ -20661,6 +20686,20 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod mix_tempo {
     use super::*;
+
+    #[test]
+    fn a_deck_asked_to_play_stays_playing_until_the_engine_tells_of_it() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.send(Command::Play(1, true));
+        s.telemetry.decks[1].playing = false;
+        hold_asked(&mut s.play_asked, &mut s.telemetry.decks);
+        assert!(s.telemetry.decks[1].playing, "the engine's stale word is not a stop");
+        hold_asked(&mut s.play_asked, &mut s.telemetry.decks);
+        assert!(s.play_asked[1].is_none(), "told of it, the engine is believed again");
+        s.telemetry.decks[1].playing = false;
+        hold_asked(&mut s.play_asked, &mut s.telemetry.decks);
+        assert!(!s.telemetry.decks[1].playing, "a stop after it is one");
+    }
 
     #[test]
     fn a_pause_mid_mix_holds_both_decks_and_the_mix_plays_none_again() {
