@@ -3039,6 +3039,7 @@ impl State {
             playing: self.telemetry.decks.iter().any(|d| d.playing),
             moving: lib && self.listen.moving(),
             severe: djsugar_engine::background::severe(),
+            hot: djsugar_engine::background::heat_felt() >= 2,
             cap: self.settings.frame_cap(),
             bar: self.bar_step(),
         }
@@ -16767,6 +16768,8 @@ pub struct Pace {
     pub moving: bool,
     /// The system says the device is severely hot ([`djsugar_engine::background::severe`]).
     pub severe: bool,
+    /// The engine's heat is 2 or more: the DJ view's waveforms scroll at sixty, not every refresh.
+    pub hot: bool,
     /// The most frames a second the Frame rate setting allows; 0 for no cap.
     pub cap: u16,
     /// How long the playing song's bar takes to creep one pixel; zero when unknown.
@@ -16803,7 +16806,11 @@ impl Pace {
         }
         let full = |why| if self.severe { (ms(16), "the system says the device is hot") } else { (ms(0), why) };
         if !self.lib {
-            return if self.playing { full("the waveform") } else { still };
+            return match (self.playing, self.hot && !self.severe) {
+                (true, true) => (ms(16), "the waveform while hot"),
+                (true, false) => full("the waveform"),
+                _ => still,
+            };
         }
         let others =
             [(self.ambient, "bubbles or words"), (self.drift, "drifting bubbles"), (self.moving, "the page coming in")];
@@ -17038,6 +17045,8 @@ pub(crate) mod tests {
         assert_eq!(Pace { severe: true, cap: 240, ..page }.gap().0, ms(16), "heat stays below the cap");
         // Other views: the DJ's waveforms scroll at every refresh while a deck plays.
         let deck = Pace { playing: true, ..Pace::default() };
+        assert_eq!(Pace { hot: true, ..deck }.gap(), (ms(16), "the waveform while hot"));
+        assert_eq!(Pace { hot: true, ..page }.gap().0, ms(0), "the player keeps its own rule");
         assert_eq!(deck.gap(), (ms(0), "the waveform"));
         assert_eq!(Pace { severe: true, ..deck }.gap().0, ms(16));
         assert_eq!(Pace::default().gap().0, ms(100));
