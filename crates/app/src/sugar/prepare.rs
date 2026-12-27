@@ -28,18 +28,14 @@ const LABEL: Style = Style::new(9.0, Weight::Bold, DIM);
 const BIG: Style = Style::new(18.0, Weight::Bold, TEXT);
 
 /// The sections the control at the top switches between; another is added by adding its name here.
-const SECTIONS: [&str; 4] = ["SONGS", "SETS", "MIXES", "INBOX"];
+const SECTIONS: [&str; 3] = ["SONGS", "SETS", "MIXES"];
 const SONGS: u8 = 0;
 const SETS: u8 = 1;
 /// Mashups and ready mixes: `mixes.rs`.
 const MIX: u8 = 2;
-/// What each song still needs, and the jobs: `inbox.rs`.
-const INBOX: u8 = 3;
 
-mod inbox;
 mod mixes;
 mod sets;
-pub use inbox::Ib;
 pub use mixes::Mx;
 /// Wider than this, every pane has a column of its own.
 const WIDE: f32 = 1100.0;
@@ -62,8 +58,6 @@ pub enum Prep {
     /// A section of the open map, by its place in the map.
     Part(u16),
     MapNow,
-    /// The open song's kept map thrown away and made again.
-    MapAgain,
     AddPicked,
     CloseSheet,
     Sheet,
@@ -117,8 +111,6 @@ pub enum Prep {
     Front(u8),
     /// The mix section's own.
     Mix(Mx),
-    /// The Inbox's and the jobs sheet's own.
-    Inbox(Ib),
 }
 
 /// A song's miniature: its sections and singing as shares of its length, worked out once per map.
@@ -212,7 +204,6 @@ pub struct Prepare {
     parts: Vec<Rect>,
     pub(crate) mix: mixes::Mixer,
     desk: sets::Desk,
-    inbox: inbox::Inbox,
 }
 
 /// The panes of the view at a size.
@@ -534,10 +525,6 @@ impl State {
         if pr.section == MIX {
             return pr.mix_wheel(x, y, dy, ctrl);
         }
-        if pr.section == INBOX {
-            pr.inbox_wheel(dy);
-            return true;
-        }
         let Some(n) = pr.areas.iter().position(|a| a.hit(x, y)) else { return false };
         pr.scroll[n] = (pr.scroll[n] - dy).max(0.0);
         true
@@ -576,21 +563,10 @@ impl Prepare {
             }
             Prep::MapNow => {
                 if let Some(p) = &self.picked {
-                    map::now(&[std::path::PathBuf::from(p)], map::Push::Now);
-                    let held = match map::status().rule {
-                        Some(map::Rule::Stop(why)) => format!(", once it is not that {why}"),
-                        _ => String::new(),
-                    };
-                    s.toast = Some((format!("This song is mapped now{held}"), crate::clock::now()));
+                    map::first(std::path::Path::new(p));
+                    s.toast = Some(("This song is mapped next".into(), crate::clock::now()));
                 }
             }
-            Prep::MapAgain => {
-                if let Some(p) = &self.picked {
-                    map::again(std::path::Path::new(p));
-                    s.toast = Some(("A fresh map of this song is made now".into(), crate::clock::now()));
-                }
-            }
-            Prep::Inbox(b) => self.inbox_press(s, b),
             Prep::AddPicked => {
                 if let Some(song) = self.picked_entry(s).and_then(|i| Self::song_of(s, i)) {
                     let at = self.gap;
@@ -852,7 +828,6 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let mut pr = std::mem::take(&mut s.prepare);
     pr.refresh(s);
     pr.paint(p, s, r);
-    pr.jobs_sheet(p, s, r);
     s.prepare = pr;
 }
 
@@ -916,10 +891,6 @@ impl Prepare {
         let sheet = self.sheet && !self.fronts().is_empty();
         let panes = layout(r, self.section, sheet);
         self.head(p, s, panes.head);
-        if self.section == INBOX {
-            let hh = panes.head.h;
-            return self.inbox_paint(p, s, Rect::new(r.x, r.y + hh, r.w, r.h - hh));
-        }
         if self.section == MIX {
             let hh = panes.head.h;
             return self.mix_paint(p, s, Rect::new(r.x, r.y + hh, r.w, r.h - hh));
@@ -956,10 +927,9 @@ impl Prepare {
 
     fn head(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-        let h = r.h - 12.0;
-        let jobs = self.jobs_chip(p, s, r.x + r.w - 12.0, r.y + 6.0, 150.0, h);
-        let tw = ((r.w - 36.0 - jobs) / SECTIONS.len() as f32).clamp(64.0, 96.0);
+        let tw = 96.0;
         let x = r.x + 12.0;
+        let h = r.h - 12.0;
         p.outlined(x, r.y + 6.0, tw * SECTIONS.len() as f32, h, h * 0.5, theme::CONTROL, 1.0, theme::BORDER);
         for (n, name) in SECTIONS.iter().enumerate() {
             let b = Rect::new(x + n as f32 * tw, r.y + 6.0, tw, h);
@@ -974,7 +944,7 @@ impl Prepare {
         let (done, wanted) = self.mapped;
         let words = if wanted == 0 { String::new() } else { format!("{done} of {wanted} songs mapped") };
         let wx = x + tw * SECTIONS.len() as f32 + 14.0;
-        let room = r.x + r.w - wx - 24.0 - jobs;
+        let room = r.x + r.w - wx - 12.0;
         if room > 120.0 && !words.is_empty() {
             p.text_in(wx, r.y + r.h * 0.5 + 2.0, room, SOFT, &words);
             if done < wanted {
@@ -1261,7 +1231,7 @@ impl Prepare {
         let g = Rect::new(r.x, r.y + 50.0, r.w, strip_h);
         self.strip(p, s, &m, g);
         let mut y = g.y + g.h + 30.0;
-        chips(p, s, r.x, y - 4.0, bh, &[("ADD TO SET", false, Prep::AddPicked), ("MAP AGAIN", false, Prep::MapAgain)]);
+        chips(p, s, r.x, y - 4.0, bh, &[("ADD TO SET", false, Prep::AddPicked), ("MAP AGAIN", false, Prep::MapNow)]);
         y += bh + 14.0;
         let v = &m.voice;
         let measured = matches!(v.from, VoiceFrom::Network);
@@ -1933,74 +1903,6 @@ mod tests {
             }
             std::fs::write(format!("/tmp/prep/{name}.ppm"), out).unwrap();
         });
-    }
-
-    #[test]
-    fn the_inbox_walks_each_song_with_its_tool_and_every_control_is_a_finger_wide() {
-        for (w, h) in SHAPES {
-            let (mut s, mut p) = state(6, w, h);
-            // Two songs not mapped, none with cues: the Inbox has work at every shape.
-            s.entries.push(library::file("/nowhere/inbox-new.mp3".into(), "New one", "Someone", "Music"));
-            frame(&mut s, &mut p, w, h);
-            tap(&mut s, &mut p, Prep::Section(INBOX), (w, h));
-            assert!(s.prepare.inbox_counts().iter().sum::<usize>() > 0, "work found at {w}x{h}");
-            tap(&mut s, &mut p, Prep::Inbox(Ib::FixNext), (w, h));
-            assert!(s.hits.iter().any(|x| x.target == Target::Prepare(Prep::Inbox(Ib::Tool(0)))), "a tool open");
-            for x in s.hits.iter().filter(|x| matches!(x.target, Target::Prepare(Prep::Inbox(_)))) {
-                // The head is 44 high on a desk, where a mouse points.
-                let least = if x.target == Target::Prepare(Prep::Inbox(Ib::Jobs)) && w >= WIDE { 43.5 } else { 47.5 };
-                assert!(
-                    x.rect.h >= least && x.rect.w >= 47.5,
-                    "{:?} is {}x{} at {w}x{h}",
-                    x.target,
-                    x.rect.w,
-                    x.rect.h
-                );
-            }
-            let before = s.prepare.walking();
-            tap(&mut s, &mut p, Prep::Inbox(Ib::Skip), (w, h));
-            assert_ne!(s.prepare.walking(), before, "skip goes on to the next song");
-            tap(&mut s, &mut p, Prep::Inbox(Ib::Close), (w, h));
-            tap(&mut s, &mut p, Prep::Inbox(Ib::Jobs), (w, h));
-            assert!(s.hits.iter().any(|x| x.target == Target::Prepare(Prep::Inbox(Ib::MapAll))), "the jobs sheet");
-        }
-    }
-
-    /// Pictures of the Inbox, Fix next, Auto-fix and the jobs sheet at the owner's shapes; written to /tmp/prep/.
-    #[test]
-    #[ignore = "writes pictures to look at"]
-    fn pictures_of_the_inbox() {
-        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("side", 2316.0, 1080.0, 2.6), ("upright", 1080.0, 2316.0, 2.6)];
-        std::fs::create_dir_all("/tmp/prep").unwrap();
-        for (name, w, h, scale) in shapes {
-            let size = (w / scale, h / scale);
-            let (mut s, mut p) = state(30, size.0, size.1);
-            for i in 0..5 {
-                s.entries.push(library::file(
-                    format!("/nowhere/inbox-pic{i}.mp3").into(),
-                    &format!("New {i}"),
-                    "",
-                    "Music",
-                ));
-            }
-            frame(&mut s, &mut p, size.0, size.1);
-            tap(&mut s, &mut p, Prep::Section(INBOX), size);
-            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-inbox"));
-            tap(&mut s, &mut p, Prep::Inbox(Ib::FixNext), size);
-            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-inbox-fix"));
-            tap(&mut s, &mut p, Prep::Inbox(Ib::Close), size);
-            tap(&mut s, &mut p, Prep::Inbox(Ib::AutoFix), size);
-            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-inbox-auto"));
-            tap(&mut s, &mut p, Prep::Inbox(Ib::Close), size);
-            let card = s.hits.iter().find_map(|x| match x.target {
-                Target::Prepare(Prep::Inbox(Ib::Card(k))) => Some(k),
-                _ => None,
-            });
-            tap(&mut s, &mut p, Prep::Inbox(Ib::Card(card.expect("a card"))), size);
-            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-inbox-group"));
-            tap(&mut s, &mut p, Prep::Inbox(Ib::Jobs), size);
-            shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-inbox-jobs"));
-        }
     }
 
     #[test]

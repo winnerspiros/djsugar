@@ -1168,12 +1168,6 @@ fn outranked(work: Work, waiting: &[u32; KINDS]) -> bool {
     waiting[..work as usize].iter().any(|&n| n > 0)
 }
 
-/// Each kind of work, whether it holds the turn now and how many of it wait: what a jobs strip shows.
-pub fn turns() -> [(Work, bool, u32); KINDS] {
-    let state = TURNS.state.lock().unwrap_or_else(PoisonError::into_inner);
-    std::array::from_fn(|k| (ALL[k], state.0 & (1 << ALL[k] as u32) != 0, state.1[k]))
-}
-
 /// Whether a job of kind `work` should hand its turn on between pieces: a job of a kind before it is waiting.
 pub fn give_way(work: Work) -> bool {
     outranked(work, &TURNS.state.lock().unwrap_or_else(PoisonError::into_inner).1)

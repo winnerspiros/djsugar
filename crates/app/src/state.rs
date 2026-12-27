@@ -285,7 +285,8 @@ pub enum Target {
     LastFmUser,
     /// Something in Prepare.
     Prepare(crate::sugar::prepare::Prep),
-    Light(crate::sugar::lighting::Lx),
+    /// Something in Create.
+    Create(crate::sugar::create::Cr),
     Cue(usize),
     /// A deck's suggested loop and cue, by their place in its structure.
     SectionLoop(usize, usize),
@@ -785,26 +786,12 @@ pub enum View {
     Fx,
     Stream,
     Prepare,
-    /// Lights and fixtures, by hand or following the music.
-    Light,
-    /// The studio: another lane's page.
     Create,
-    Games,
 }
 
 impl View {
-    const ALL: [Self; 10] = [
-        Self::Ctl,
-        Self::Dj,
-        Self::Lib,
-        Self::Wave,
-        Self::Fx,
-        Self::Stream,
-        Self::Prepare,
-        Self::Light,
-        Self::Create,
-        Self::Games,
-    ];
+    const ALL: [Self; 8] =
+        [Self::Ctl, Self::Dj, Self::Lib, Self::Wave, Self::Fx, Self::Stream, Self::Prepare, Self::Create];
 
     fn name(self) -> &'static str {
         match self {
@@ -815,9 +802,7 @@ impl View {
             Self::Fx => "fx",
             Self::Stream => "stream",
             Self::Prepare => "prepare",
-            Self::Light => "light",
             Self::Create => "create",
-            Self::Games => "games",
         }
     }
 
@@ -2178,7 +2163,8 @@ pub struct State {
     pub queue: Vec<(String, Vec<String>)>,
     /// The Prepare view's own state.
     pub prepare: crate::sugar::prepare::Prepare,
-    pub lights: crate::lights::Lights,
+    /// The Create view's project and state.
+    pub create: crate::sugar::create::Create,
     /// The keys of Automix's list in the order they were put on it, for As listed to go back to.
     queue_listed: Vec<String>,
     /// Tracks got from the streaming services: the file, then its title, artist and service.
@@ -2621,7 +2607,7 @@ impl State {
             played: crate::store::load_played(),
             queue: crate::store::load_queue(),
             prepare: Default::default(),
-            lights: Default::default(),
+            create: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
             net_songs: crate::store::load_net_songs(),
             list_rows: Vec::new(),
@@ -3023,6 +3009,7 @@ impl State {
             || self.settling()
             || (self.view == View::Lib && self.listen.moving())
             || (self.view == View::Prepare && self.prepare.moving())
+            || (self.view == View::Create && self.create.moving())
             || (self.prefs.is_some() && self.prefs_scroll.moving())
             || self.prefs_motion.moving()
     }
@@ -3163,7 +3150,6 @@ impl State {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
-        self.light_tick();
         crate::flow::audience::sense(
             self.settings.get(crate::settings::Opt::PartyMode) == 1,
             self.settings.get(crate::settings::Opt::PartyMic) == 1,
@@ -8986,7 +8972,7 @@ impl State {
             self.type_text(" ");
             return;
         }
-        if !self.typing() && self.prepare_key(key, m) {
+        if !self.typing() && (self.prepare_key(key, m) || self.create_key(key, m)) {
             return;
         }
         if let Some(e) = &mut self.editor {
@@ -9142,20 +9128,10 @@ impl State {
             ',' => self.press(Target::Prefs(0), 0.0, 0.0),
             '=' | '+' => self.press(Target::WaveZoom(1), 0.0, 0.0),
             '-' => self.press(Target::WaveZoom(-1), 0.0, 0.0),
-            '0' if m.alt => self.press(Target::View(View::Games), 0.0, 0.0),
             '0' => self.press(Target::WaveZoom(0), 0.0, 0.0),
-            n @ '1'..='9' if m.alt => {
-                const VIEWS: [View; 9] = [
-                    View::Dj,
-                    View::Wave,
-                    View::Lib,
-                    View::Fx,
-                    View::Stream,
-                    View::Ctl,
-                    View::Prepare,
-                    View::Light,
-                    View::Create,
-                ];
+            n @ '1'..='8' if m.alt => {
+                const VIEWS: [View; 8] =
+                    [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare, View::Create];
                 self.press(Target::View(VIEWS[n as usize - '1' as usize]), 0.0, 0.0);
             }
             '5' => self.press(Target::ToggleFx, 0.0, 0.0),
@@ -11446,7 +11422,7 @@ impl State {
                 self.prepare.mix.tap = (x, y);
                 self.prepare_press(t);
             }
-            Target::Light(t) => self.light_press(t, x, y),
+            Target::Create(t) => self.create_press(t, (x, y)),
             Target::Play(d) if self.decks[d].loaded.is_some() => {
                 let on = !self.telemetry.decks[d].playing;
                 self.focus = d;
@@ -12677,6 +12653,11 @@ impl State {
         {
             return;
         }
+        if let Some(Target::Create(t)) = d.target
+            && self.create_release(t, d.last)
+        {
+            return;
+        }
         self.listen.liquid.lift(id);
         if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {
             self.listen_pinch_ends();
@@ -12950,7 +12931,7 @@ impl State {
     }
 
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) {
-        if self.prepare_wheel(x, y, dy) {
+        if self.prepare_wheel(x, y, dy) || self.create_wheel(x, y, dy) {
             return;
         }
         if let Some(e) = &mut self.editor {
@@ -13293,9 +13274,6 @@ impl State {
 
     fn drag(&mut self, t: Target, x: f32, y: f32, delta: (f32, f32)) {
         self.flow_touch = Some(crate::clock::now());
-        if let Target::Light(t) = t {
-            return self.light_at(t, x, y, delta);
-        }
         if let Target::Prepare(t) = t {
             // Two fingers on the mix timeline zoom it by the gap between them.
             let held: Vec<(f32, f32)> =
@@ -13306,6 +13284,9 @@ impl State {
                 return;
             }
             return self.prepare_drag(t, x, y, delta);
+        }
+        if let Target::Create(t) = t {
+            return self.create_drag(t, x, y);
         }
         // A song lifted off Next up has no row of its own to touch while it is carried.
         if self.listen.held.is_some() {

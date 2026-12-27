@@ -8,7 +8,7 @@ use sugar_engine::station::Scene;
 
 use crate::theme::{self, Line, Mark};
 
-pub(crate) mod lighting;
+pub(crate) mod create;
 pub(crate) mod panes;
 pub(crate) mod prepare;
 pub(crate) mod sections;
@@ -253,8 +253,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     } else if whole {
         // Given the whole screen on its side, the player keeps nothing above it.
         0.0
-    } else if s.view == View::Lib || own_page(s.view) {
-        // The player and Prepare keep the modes alone above them: the decks' tools are not theirs.
+    } else if matches!(s.view, View::Lib | View::Prepare | View::Create) {
+        // The player, Prepare and Create keep the modes alone above them: the decks' tools are not theirs.
         TOOLBAR
     } else if w < 720.0 || (tall && w < 1100.0) {
         TOOLBAR * 3.0
@@ -268,7 +268,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             top_bar(p, s, Rect::new(0.0, 0.0, w, bar), INK);
         }
         // The decks' footer is theirs: the player and Prepare run to the foot of the screen.
-        let foot = if s.view == View::Lib || own_page(s.view) { 0.0 } else { FOOTER };
+        let foot = if matches!(s.view, View::Lib | View::Prepare | View::Create) { 0.0 } else { FOOTER };
         if foot > 0.0 {
             footer(p, s, Rect::new(0.0, h - foot, w, foot));
         }
@@ -335,12 +335,11 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
     if s.view == View::Lib {
         return crate::listen::listen(p, s, area);
     }
-    match s.view {
-        View::Prepare => return prepare::draw(p, s, area),
-        View::Light => return lighting::draw(p, s, area),
-        View::Create => return shell(p, area, "Create"),
-        View::Games => return shell(p, area, "Games"),
-        _ => {}
+    if s.view == View::Prepare {
+        return prepare::draw(p, s, area);
+    }
+    if s.view == View::Create {
+        return create::draw(p, s, area);
     }
     let (w, h) = (area.w, area.y + area.h);
     let mut y = area.y;
@@ -389,7 +388,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             }
             minis(p, s, Rect::new(0.0, h - bar, w, bar));
         }
-        View::Lib | View::Prepare | View::Light | View::Create | View::Games => {}
+        View::Lib | View::Prepare | View::Create => {}
         View::Fx => {
             let wh = (rest * 0.2).round().clamp(48.0, 90.0);
             waveforms(p, s, Rect::new(0.0, y, w, wh));
@@ -409,17 +408,6 @@ fn views(p: &mut Painter, s: &mut State, area: Rect, tall: bool) {
             }
         }
     }
-}
-
-/// The pages with no decks' tools over them: Prepare and the modes after Listen.
-pub(crate) fn own_page(v: View) -> bool {
-    matches!(v, View::Prepare | View::Light | View::Create | View::Games)
-}
-
-/// A mode whose page another part of the app fills: its name on the backdrop until then.
-fn shell(p: &mut Painter, r: Rect, name: &str) {
-    p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
-    theme::centred(p, r, Style { colour: theme::FAINT, ..TAB }, name);
 }
 
 /// The wide Perform mode: the waveforms, the decks around the mixer, the effects and
@@ -1257,11 +1245,9 @@ fn tab_widths<const N: usize>(names: [f32; N], room: f32) -> ([f32; N], f32) {
     const AIR: f32 = 6.0;
     let fit = |small: f32, air: f32| names.map(|w| (w * small + air).max(TOUCH));
     let all = |w: [f32; N]| w.iter().sum::<f32>();
-    let small = [1.0, 0.92, 0.84, 0.76, 0.7].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.7);
+    let small = [1.0, 0.92, 0.84, 0.76].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.76);
     // More air widens every tab not held at the least width: halve towards the air that fills the room.
-    // At the smallest letters with no room left, the tabs give up a little of their air.
-    let least = if all(fit(small, AIR)) > room { 4.0 } else { AIR };
-    let (mut low, mut high) = (least, room.max(least));
+    let (mut low, mut high) = (AIR, room.max(AIR));
     for _ in 0..24 {
         let mid = (low + high) * 0.5;
         if all(fit(small, mid)) <= room {
@@ -1306,14 +1292,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     hit(s, mb, Target::AppMenu);
     // A phone held upright has no room for the name beside seven views: the mark alone says whose app it is.
     let (lx, cy) = (mb.x + mb.w + 6.0, r.y + TOOLBAR * 0.5);
-    // Narrower still, the ten tabs take the mark's room too.
-    let mut x = if r.w < 420.0 {
-        lx - 6.0
-    } else if r.w < 480.0 {
-        mark(p, lx, cy)
-    } else {
-        logo(p, lx, cy) + 12.0
-    };
+    let mut x = if r.w < 480.0 { mark(p, lx, cy) } else { logo(p, lx, cy) + 12.0 };
     let views = [
         ("DJ", View::Dj),
         ("WAVE", View::Wave),
@@ -1322,13 +1301,11 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
         ("STREAM", View::Stream),
         ("CTL", View::Ctl),
         ("PREP", View::Prepare),
-        ("LIGHT", View::Light),
         ("CREATE", View::Create),
-        ("GAMES", View::Games),
     ];
     // All the bar on a narrow window (also where a view shows the bar's first row alone), a fixed share else.
     let room = if two {
-        r.w - x - if r.w < 420.0 { 1.0 } else { 6.0 }
+        r.w - x - 6.0
     } else if r.w < 760.0 {
         (44.0 * views.len() as f32).min(r.w - x - 6.0)
     } else {
@@ -1356,7 +1333,7 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     }
     x += strip + 8.0;
     s.search_in_bar = false;
-    if s.view == View::Lib || own_page(s.view) {
+    if matches!(s.view, View::Lib | View::Prepare | View::Create) {
         return;
     }
     let r = if two {
@@ -1468,15 +1445,8 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     }
     hit(s, mb, Target::AppMenu);
     x += mb.w + 10.0;
-    // The modes: performing on the decks, preparing tracks, or just listening through the library.
-    let modes = [
-        ("Perform", View::Dj),
-        ("Prepare", View::Prepare),
-        ("Listen", View::Lib),
-        ("Lighting", View::Light),
-        ("Create", View::Create),
-        ("Games", View::Games),
-    ];
+    // The modes: performing on the decks, preparing tracks, listening through the library, or making music.
+    let modes = [("Perform", View::Dj), ("Prepare", View::Prepare), ("Listen", View::Lib), ("Create", View::Create)];
     let tw = 78.0;
     p.outlined(x, r.y + 10.0, tw * modes.len() as f32, 32.0, 16.0, theme::CONTROL, 1.0, theme::BORDER);
     for (n, (label, v)) in modes.into_iter().enumerate() {
@@ -1509,17 +1479,6 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     let mic = Rect::new(pick.x - 35.0, r.y + 9.0, 34.0, 34.0);
     crate::float::mic_button(p, s, mic);
     let mut right = mic.x - 8.0;
-    let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
-    let items: [(&str, bool, u32, Target); 5] = [
-        (rec.as_deref().unwrap_or("REC"), s.recorder.is_some(), RED, Target::Record),
-        ("Automix", s.auto.is_some(), ACCENT, Target::AutoDj),
-        ("Samplers", s.show_samplers, ACCENT, Target::ToggleSamplers),
-        ("FX", s.show_fx, theme::ACCENT, Target::ToggleFx),
-        ("Waveforms", s.show_waves, ACCENT, Target::ToggleWaves),
-    ];
-    // The switches come before the meter and the waveforms' look: those go first when the six modes crowd.
-    let switches: f32 = items[..4].iter().map(|it| p.text_width(TAB, it.0) + 36.0).sum();
-    let search_min = search_min + switches;
     // The main output: its meter, and a tap for the device it plays on.
     let mw = 190.0;
     if right - mw > left + search_min {
@@ -1568,7 +1527,14 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
         hit(s, b, t);
         right -= 8.0;
     }
-    let search_min = search_min - switches;
+    let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
+    let items: [(&str, bool, u32, Target); 5] = [
+        (rec.as_deref().unwrap_or("REC"), s.recorder.is_some(), RED, Target::Record),
+        ("Automix", s.auto.is_some(), ACCENT, Target::AutoDj),
+        ("Samplers", s.show_samplers, ACCENT, Target::ToggleSamplers),
+        ("FX", s.show_fx, theme::ACCENT, Target::ToggleFx),
+        ("Waveforms", s.show_waves, ACCENT, Target::ToggleWaves),
+    ];
     for (label, on, colour, t) in items {
         let bw = p.text_width(TAB, label) + 28.0;
         if right - bw < left + search_min {
@@ -4537,29 +4503,13 @@ mod notice_tests {
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
             p.begin(2.6);
             paint(&mut p, &mut s, w, h);
-            let views = [
-                View::Dj,
-                View::Wave,
-                View::Lib,
-                View::Fx,
-                View::Stream,
-                View::Ctl,
-                View::Prepare,
-                View::Light,
-                View::Create,
-                View::Games,
-            ];
-            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "LIGHT", "CREATE", "GAMES"];
+            let views =
+                [View::Dj, View::Wave, View::Lib, View::Fx, View::Stream, View::Ctl, View::Prepare, View::Create];
+            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "CREATE"];
             let tabs: Vec<Rect> = views.iter().map(|&v| s.rect_of(Target::View(v)).expect("a tab")).collect();
             for (n, (t, name)) in tabs.iter().zip(names).enumerate() {
-                // Upright phones write the ten names smaller instead, and they still stand in their tabs.
-                let small = if w < 340.0 {
-                    0.7
-                } else if w < 420.0 {
-                    0.76
-                } else {
-                    1.0
-                };
+                // On the narrowest window the names are written smaller instead, and still stand in their tabs.
+                let small = if w < 340.0 { 0.76 } else { 1.0 };
                 assert!(p.text_width(TAB, name) * small + 4.0 <= t.w, "{w}: {name} fits its tab of {} points", t.w);
                 assert!(
                     t.w >= 24.0 && t.x + t.w <= w,

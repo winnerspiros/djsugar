@@ -3,7 +3,6 @@
 
 pub mod arrange;
 pub mod chem;
-pub mod inbox;
 pub mod map;
 pub mod mix;
 pub mod query;
