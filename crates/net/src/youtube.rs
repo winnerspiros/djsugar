@@ -202,7 +202,7 @@ fn song_order(l: &Learned, fails: &[u8; SLOTS], signed: bool, resting: bool, now
             !(c.ad_free && !(signed && (paid || l.best[s] == 0))),
             l.adverts[s] > 0,
             // Of the rest, VISIONOS first: its links need no player script and are not refused part way.
-            c.name != "VISIONOS",
+            *c != VISION,
         )
     });
     slots
@@ -357,7 +357,7 @@ fn picture_order(won: usize, fails: &[u8; SLOTS], signed: bool, resting: bool) -
     // VISIONOS first, its plain links needing no script nor token; signed in, those with no advert ahead next.
     slots.sort_by_cached_key(|&s| {
         let (c, signed) = at(s);
-        (fails[s] >= GIVE_UP, !(c.name == "VISIONOS" && !signed), signed && !asks_ad_free(c, signed))
+        (fails[s] >= GIVE_UP, !(*c == VISION && !signed), signed && !asks_ad_free(c, signed))
     });
     slots
 }
@@ -689,7 +689,7 @@ fn forget_visitor(c: &Client) {
 const VISITOR_MIN_AGE: u64 = 60;
 
 /// Who to ask for audio, in order.
-pub const PLAYER_CLIENTS: [Client; 12] = [
+pub const PLAYER_CLIENTS: [Client; 13] = [
     // A Samsung TV: the first choice while signed out; its links need the player script.
     Client {
         make: "Samsung",
@@ -704,20 +704,7 @@ pub const PLAYER_CLIENTS: [Client; 12] = [
             "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
         )
     },
-    // Needs no player script: its links carry no signature to solve. Model, version and agent are those of
-    // one app build, as the app sends them: a headset's model with a Mac browser's agent looked made up.
-    Client {
-        make: "Apple",
-        model: "RealityDevice14,1",
-        os: "visionOS",
-        os_version: "26.6.1",
-        ..client(
-            "VISIONOS",
-            "1.02",
-            "101",
-            "com.google.visionosyoutube/1.02 (RealityDevice14,1; U; CPU visionOS 26_6_1 like Mac OS X; en_US) gzip",
-        )
-    },
+    VISION,
     // The television asks with the player script's stamp, as the Samsung does: without it YouTube answers that
     // the page needs to be reloaded.
     Client {
@@ -787,7 +774,35 @@ pub const PLAYER_CLIENTS: [Client; 12] = [
             "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         )
     },
+    // The headset as yt-dlp asks by default, a newer model with a Mac browser's agent: after every other.
+    Client {
+        make: "Apple",
+        model: "RealityDevice17,1",
+        os: "visionOS",
+        os_version: "26.5.23O471",
+        ..client(
+            "VISIONOS",
+            "1.02",
+            "101",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        )
+    },
 ];
+
+/// Needs no player script: its links carry no signature to solve. Model, version and agent are those of one app
+/// build, as the app sends them: a headset's model with a Mac browser's agent looked made up.
+const VISION: Client = Client {
+    make: "Apple",
+    model: "RealityDevice14,1",
+    os: "visionOS",
+    os_version: "26.6.1",
+    ..client(
+        "VISIONOS",
+        "1.02",
+        "101",
+        "com.google.visionosyoutube/1.02 (RealityDevice14,1; U; CPU visionOS 26_6_1 like Mac OS X; en_US) gzip",
+    )
+};
 
 /// YouTube's site on a tablet: with the music page, the client asked without an advert ahead.
 const MOBILE: Client = Client {
@@ -1193,8 +1208,9 @@ pub struct PoTokens {
     pub visitor: String,
 }
 
-/// Mints tokens for (video, visitor ID); the platform layer installs it.
-pub type PoTokenSource = fn(&str, &str) -> std::result::Result<PoTokens, String>;
+/// Mints tokens for (video, visitor ID); the platform layer installs it. With `anew`, none kept is handed back:
+/// the attestation is run again, as one the server refused would only be refused again.
+pub type PoTokenSource = fn(&str, &str, bool) -> std::result::Result<PoTokens, String>;
 
 static PO_TOKEN_SOURCE: OnceLock<PoTokenSource> = OnceLock::new();
 
@@ -1294,7 +1310,7 @@ pub fn warm(visitor: &str) {
     });
     if let Some(source) = PO_TOKEN_SOURCE.get() {
         std::thread::spawn(move || {
-            let _ = source("", &visitor);
+            let _ = source("", &visitor, false);
         });
     }
 }
@@ -1439,7 +1455,7 @@ impl YouTube {
         // client has answered the video already, and the token is minted once a video, not once a client.
         if !signed && matches!(out, Err((_, true))) && !answered(video, false) {
             let at = Instant::now();
-            if let Ok(t) = fresh_token(video, || self.mint(video)) {
+            if let Ok(t) = fresh_token(video, || self.mint(video, true)) {
                 let ms = at.elapsed().as_millis();
                 crate::note(&format!("youtube {video} as {}: token minted afresh in {ms} ms, asked again", c.name));
                 let again = self.answer_with(video, c, signed, Some(&t), cookies);
@@ -2283,7 +2299,7 @@ impl YouTube {
             let _ = std::fs::write(&mark, b"");
             return Ok(to);
         }
-        let minted = self.mint(video);
+        let minted = self.mint(video, false);
         match &minted {
             Ok(_) => crate::note(&format!("youtube {video}: token in {} ms", began.elapsed().as_millis())),
             Err(why) => {
@@ -2416,8 +2432,8 @@ impl YouTube {
                         ));
                         return out;
                     }
-                    if tokens.is_some()
-                        && let Ok(t) = self.mint(video)
+                    if let Some(held) = tokens.as_ref()
+                        && let Ok(t) = self.mint_bound(video, &held.visitor, true)
                         && let fresh = with_token(&f, Some(&t), ua)
                         && fresh != url
                     {
@@ -2582,7 +2598,7 @@ impl YouTube {
         // for a playlist of pieces, whose links carry their own.
         let kept = kept_picture(video);
         let pieces = kept.as_ref().is_some_and(|(f, _)| f.iter().any(|f| f.pieces));
-        let mut tokens = if pieces { None } else { self.mint(video).ok() };
+        let mut tokens = if pieces { None } else { self.mint(video, false).ok() };
         if let Some((formats, ua)) = kept {
             match self.picture_of(video, (lines, smooth), &formats, ua, tokens.as_ref(), false) {
                 Ok(p) => {
@@ -2596,7 +2612,7 @@ impl YouTube {
             }
         }
         if tokens.is_none() {
-            tokens = self.mint(video).ok();
+            tokens = self.mint(video, false).ok();
         }
         // The first sight of a client's answer held for an advert is tried once and let go: the picture plays
         // no advert, and another client may answer meanwhile. Handed back at the end, it is waited on.
@@ -2839,7 +2855,7 @@ impl YouTube {
             Err(std::sync::TryLockError::WouldBlock) => None,
         };
         let began = Instant::now();
-        let tokens = self.mint(video).ok();
+        let tokens = self.mint(video, false).ok();
         let link =
             self.each_source(video, tokens.as_ref(), |formats, ua| Ok(link_ahead(&formats, tokens.as_ref(), ua)))?;
         let link = link.ok_or_else(|| Error::Refused("no file link to keep".into()))?;
@@ -2920,7 +2936,7 @@ impl YouTube {
             if let Some(c) = PLAYER_CLIENTS.iter().find(|c| own_visitor(c)) {
                 let _ = me.visitor_for(c);
             }
-            let _ = me.mint("");
+            let _ = me.mint("", false);
         });
     }
 
@@ -2951,9 +2967,19 @@ impl YouTube {
             f.bitrate / 1000,
             agent_named(ua)
         ));
+        let name = agent_named(ua);
+        let asked_as = fingerprint(&self.visitor());
         let mint = |fresh: bool| -> Option<String> {
-            let held = tokens.map(|t| t.streaming.clone()).filter(|t| !fresh && !t.is_empty());
-            held.or_else(|| self.mint(video).ok().map(|t| t.streaming).filter(|t| !t.is_empty()))
+            let got = sabr_token(video, tokens, fresh, |v, anew| self.mint_bound(video, v, anew));
+            let how = if fresh { "minted anew" } else { "held" };
+            match &got {
+                Some(t) => crate::note(&format!(
+                    "youtube {video}: SABR as {name}: token {how}, bound to visitor {} and this video, player asked as {asked_as}",
+                    fingerprint(&t.visitor)
+                )),
+                None => crate::note(&format!("youtube {video}: SABR as {name}: no token {how}")),
+            }
+            got.map(|t| t.streaming)
         };
         let itag = plan.format.itag;
         let reload = |_token: &str| -> Option<(String, Vec<u8>)> {
@@ -2970,21 +2996,31 @@ impl YouTube {
         let to = dir.join(format!("{video}.{}", f.ext()));
         let ask = crate::sabr::Ask { client, ua, to: &to, size: f.size, mint: &mint, reload: &reload, progress };
         let (_, first) = crate::sabr::fetch(&plan, &ask)?;
-        crate::note(&format!("youtube {video}: served by SABR as {}, first byte at {first} ms", agent_named(ua)));
+        crate::note(&format!("youtube {video}: served by SABR as {name}, first byte at {first} ms"));
+        // A token taken is one bound right: the hold a refused one put on upgrades is lifted.
+        if tokens.is_some_and(|t| !t.streaming.is_empty() && wants_pot(ua, t))
+            && std::fs::remove_file(dir.join(NEED_PO)).is_ok()
+        {
+            crate::note("youtube: SABR took a minted token, so kept songs are fetched again at the best quality");
+        }
         Ok(to)
     }
 
     /// Searches music videos; `more` continues a previous page.
-    fn mint(&self, video: &str) -> std::result::Result<PoTokens, String> {
-        let source = PO_TOKEN_SOURCE.get().ok_or("no token source")?;
+    fn mint(&self, video: &str, anew: bool) -> std::result::Result<PoTokens, String> {
         // Minted with no visitor, the token was bound to the video and the player asked with no visitor ID:
         // the TV clients called that a bot.
         self.ensure_visitor();
-        let t = source(video, &self.visitor())?;
+        let t = self.mint_bound(video, &self.visitor(), anew)?;
         if !t.visitor.is_empty() && t.visitor != video {
             self.lock().visitor.clone_from(&t.visitor);
         }
         Ok(t)
+    }
+
+    /// Tokens for `video` bound to `visitor`, the one its player was asked as; refused if bound to another.
+    fn mint_bound(&self, video: &str, visitor: &str, anew: bool) -> std::result::Result<PoTokens, String> {
+        bound(*PO_TOKEN_SOURCE.get().ok_or("no token source")?, video, visitor, anew)
     }
 }
 
@@ -2998,6 +3034,47 @@ fn link_ahead(formats: &[Format], tokens: Option<&PoTokens>, ua: &'static str) -
     }
     let url = with_token(f, tokens, ua);
     Some(Link { until: expires(&url)?, ext: f.ext(), size: f.size, ready: f.ready, ua, url })
+}
+
+/// SABR's streaming token for `video`: the one held where not asked `fresh`, else one minted by `mint` for the
+/// visitor the held tokens are bound to, so a new token never comes bound to another visitor than the player's.
+/// A fresh one the same as the held one was refused already, so it is none.
+fn sabr_token(
+    video: &str,
+    held: Option<&PoTokens>,
+    fresh: bool,
+    mint: impl FnOnce(&str, bool) -> std::result::Result<PoTokens, String>,
+) -> Option<PoTokens> {
+    if let Some(t) = held.filter(|t| !fresh && !t.streaming.is_empty()) {
+        return Some(t.clone());
+    }
+    let visitor = held.map_or("", |t| t.visitor.as_str());
+    match mint(visitor, fresh) {
+        Ok(t) if !t.streaming.is_empty() && held.is_none_or(|h| !fresh || h.streaming != t.streaming) => Some(t),
+        Ok(_) => None,
+        Err(e) => {
+            crate::note(&format!("youtube {video}: no SABR token: {e}"));
+            None
+        }
+    }
+}
+
+/// What `source` mints for `video` and `visitor`, refused where it came bound to another visitor.
+fn bound(source: PoTokenSource, video: &str, visitor: &str, anew: bool) -> std::result::Result<PoTokens, String> {
+    let t = source(video, visitor, anew)?;
+    if !visitor.is_empty() && t.visitor != visitor {
+        return Err(format!("token bound to visitor {}, not {}", fingerprint(&t.visitor), fingerprint(visitor)));
+    }
+    Ok(t)
+}
+
+/// A short mark of a visitor ID for the log, the same for the same ID: not the ID itself.
+fn fingerprint(visitor: &str) -> String {
+    if visitor.is_empty() {
+        return "none".into();
+    }
+    let h = visitor.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("#{:06x}", h & 0xff_ffff)
 }
 
 /// Marks that an upgrade failed as SABR wanted a PO token none could mint: each launch spent half a minute on
@@ -3037,7 +3114,7 @@ fn kept_kind(f: &Path) -> &'static str {
 /// [`with_token`] then leaves them as they are.
 fn account_token(mut formats: Vec<Format>, sync: &str, ua: &str) -> Vec<Format> {
     let Some(source) = PO_TOKEN_SOURCE.get() else { return formats };
-    match source("", sync) {
+    match source("", sync, false) {
         Ok(t) if !t.streaming.is_empty() && wants_pot(ua, &t) => {
             for f in formats.iter_mut().filter(|f| !f.url.contains("pot=")) {
                 f.url = format!("{}{}pot={}", f.url, if f.url.contains('?') { '&' } else { '?' }, t.streaming);
@@ -3086,6 +3163,8 @@ fn who(c: &Client, signed: bool) -> String {
         let twin = PLAYER_CLIENTS.iter().take_while(|&p| p != c).any(|p| p.name == c.name && p.make == c.make);
         if c.make.is_empty() {
             out = format!("{out} {}", c.version);
+        } else if twin && PLAYER_CLIENTS.iter().any(|p| p != c && p.name == c.name && p.version == c.version) {
+            out = format!("{out} ({} {})", c.make, c.model);
         } else if twin {
             out = format!("{out} ({} {})", c.make, c.version);
         } else {
@@ -4079,6 +4158,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sabr_token_minted_anew_stays_bound_to_the_players_visitor() {
+        // As minted on the phone for one MWEB answer: the visitor its player was asked as, and its tokens.
+        let held =
+            PoTokens { player: "MnQ_p1".into(), streaming: "MnQ_s1".into(), visitor: "CgtWaXNpdG9yMQ%3D%3D".into() };
+        let never = |_: &str, _: bool| -> std::result::Result<PoTokens, String> { panic!("no mint for a held token") };
+        assert_eq!(sabr_token("abcdefghijk", Some(&held), false, never), Some(held.clone()));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let anew = |v: &str, fresh: bool| {
+            asked.borrow_mut().push((v.to_owned(), fresh));
+            Ok(PoTokens { streaming: "MnQ_s2".into(), ..held.clone() })
+        };
+        let got = sabr_token("abcdefghijk", Some(&held), true, anew).unwrap();
+        assert_eq!(got.streaming, "MnQ_s2");
+        assert_eq!(asked.into_inner(), vec![(held.visitor.clone(), true)], "bound to the player's visitor, anew");
+        // The 0 ms "fresh" mint of the owner's log: the refused token handed back again is no token.
+        let same = |_: &str, _: bool| Ok(held.clone());
+        assert_eq!(sabr_token("abcdefghijk", Some(&held), true, same), None);
+        assert_eq!(sabr_token("abcdefghijk", Some(&held), true, |_, _| Err("page gone".into())), None);
+    }
+
+    #[test]
+    fn a_token_bound_to_another_visitor_is_refused() {
+        static BOUND: Mutex<String> = Mutex::new(String::new());
+        fn source(video: &str, visitor: &str, _: bool) -> std::result::Result<PoTokens, String> {
+            let v = BOUND.lock().unwrap().clone();
+            Ok(PoTokens {
+                player: video.into(),
+                streaming: "s".into(),
+                visitor: if v.is_empty() { visitor.into() } else { v },
+            })
+        }
+        assert_eq!(bound(source, "abcdefghijk", "CgtB", true).unwrap().visitor, "CgtB");
+        *BOUND.lock().unwrap() = "CgtOther".into();
+        let e = bound(source, "abcdefghijk", "CgtB", true).unwrap_err();
+        assert!(e.contains(&fingerprint("CgtOther")) && !e.contains("CgtB"), "named by marks, not IDs: {e}");
+        *BOUND.lock().unwrap() = String::new();
+        assert_eq!(fingerprint(""), "none");
+        assert_eq!(fingerprint("CgtB"), fingerprint("CgtB"));
+        assert_ne!(fingerprint("CgtB"), fingerprint("CgtC"));
+    }
+
+    #[test]
+    fn the_default_headset_of_ytdlp_is_asked_after_the_tested_one() {
+        let last = PLAYER_CLIENTS[PLAYER_CLIENTS.len() - 1];
+        assert_eq!((last.name, last.model, last.os_version), ("VISIONOS", "RealityDevice17,1", "26.5.23O471"));
+        assert_eq!(PLAYER_CLIENTS[1], VISION, "the tested headset keeps its place");
+        let l = Learned::default();
+        let order = song_order(&l, &[0; SLOTS], false, false, 0);
+        let at_of = |i: usize| order.iter().position(|&s| s == i).unwrap();
+        assert!(at_of(1) < at_of(PLAYER_CLIENTS.len() - 1));
+    }
+
+    #[test]
     fn a_refused_upgrade_holds_over_launches() {
         let dir = std::env::temp_dir().join(format!("djsugar-need-po-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4702,7 +4834,8 @@ mod tests {
         apart.sort();
         apart.dedup();
         assert_eq!(apart.len(), names.len(), "{names:?}");
-        assert_eq!(who(&PLAYER_CLIENTS[1], false), "VISIONOS");
+        assert_eq!(who(&PLAYER_CLIENTS[1], false), "VISIONOS (Apple)");
+        assert_eq!(who(&PLAYER_CLIENTS[12], false), "VISIONOS (Apple RealityDevice17,1)");
         assert_eq!(who(&PLAYER_CLIENTS[4], false), "TVHTML5 (Samsung 5.20150304)");
         assert_eq!(who(&PLAYER_CLIENTS[10], false), "TVHTML5 (Nintendo)");
         assert!(!PLAYER_CLIENTS[10].agent.contains("Wii U"), "with a space it is a Wii, asked for a token");

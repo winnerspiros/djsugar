@@ -1839,7 +1839,7 @@ pub(crate) mod android {
     /// up the window.
     pub(crate) fn test_mint() {
         if let Some(video) = property(c"debug.djsugar.mint") {
-            std::thread::spawn(move || crate::potoken::mint(&video, ""));
+            std::thread::spawn(move || crate::potoken::mint(&video, "", false));
         }
     }
 

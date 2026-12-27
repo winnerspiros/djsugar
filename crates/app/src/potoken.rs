@@ -38,13 +38,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The token source handed to the YouTube client.
-pub fn mint(video: &str, visitor: &str) -> Result<PoTokens, String> {
+/// The token source handed to the YouTube client. With `anew`, the attestation is run again on a new challenge
+/// and no kept token handed back: a refused token came back unchanged from the kept ones in 0 ms.
+pub fn mint(video: &str, visitor: &str, anew: bool) -> Result<PoTokens, String> {
     let started = Instant::now();
     let mut m = lock(&MINT);
+    if anew {
+        m.expires = None;
+        m.challenge = None;
+    }
     let out = mint_inner(&mut m, video, visitor);
     match &out {
-        Ok(_) => crate::diag(&format!("token mint ok in {} ms", started.elapsed().as_millis())),
+        Ok(_) => crate::diag(&format!(
+            "token mint ok in {} ms{}",
+            started.elapsed().as_millis(),
+            if anew { ", attested anew" } else { "" }
+        )),
         Err(e) => {
             // The page may have gone with its process: the next mint loads it again.
             if m.expires.is_none() {
