@@ -212,7 +212,8 @@ mod tests {
         m.add(Service::AppleMusic, vec![coded("a1", "A feat. B", "Song (Radio Edit)", "XX1")], L);
         assert_eq!(m.rows.len(), 2, "{:?}", m.rows);
         assert_eq!(m.rows[1].on, [Service::Spotify, Service::Deezer, Service::AppleMusic]);
-        assert_eq!(m.rows[1].from, Service::Deezer);
+        // Each plays the recording's match: the first to answer stays its source.
+        assert_eq!(m.rows[1].from, Service::Spotify);
         assert_eq!(m.rows[0].on, [Service::YouTube]);
     }
 
