@@ -1,4 +1,4 @@
-//! A thumb given to Flow answered. A like squashes and springs back with a ring, rays and a glow at the page's foot;
+//! A thumb given to Flow answered. A like squashes and springs back with a ring and rays;
 //! a dislike shakes and greys the page a moment. Emoji of one mood fan up (a like) or tumble down and bounce
 //! (a dislike); likes in a row throw more, and a held like is love: a big emoji pops in the middle.
 
@@ -436,7 +436,7 @@ impl Cheer {
         }
     }
 
-    /// Everything over the page: the ring, the page's glow or grey flash, the emoji and love's pop. `page` is the
+    /// Everything over the page: the ring, the dislike's grey flash, the emoji and love's pop. `page` is the
     /// whole screen the emoji fall down; `walls` are the player's shapes they land on.
     pub fn over(&mut self, p: &mut Painter, t: f32, page: Rect, walls: &[Rect]) {
         if self.calm {
@@ -569,15 +569,10 @@ impl Cheer {
         }
     }
 
-    /// A like lights the page's foot a moment; a dislike dims the page with a cool line under it.
+    /// A dislike dims the page a moment.
     fn page(&self, p: &mut Painter, t: f32, r: Rect) {
-        if self.up && t < 0.8 {
-            let k = (PI * t / 0.8).sin() * (1.0 + 0.15 * (self.streak.min(5) - 1) as f32);
-            p.glow(r.x + r.w * 0.15, r.y + r.h - 1.5, r.w * 0.7, 1.5, 0.75, 26.0, fade(WARM, (k * 48.0) as u32));
-            p.glow(r.x + r.w * 0.3, r.y + r.h - 1.0, r.w * 0.4, 1.0, 0.5, 10.0, fade(WARM, (k * 40.0) as u32));
-        } else if !self.up && t < 0.3 {
+        if !self.up && t < 0.3 {
             let k = (PI * t / 0.3).sin();
-            p.glow(r.x, r.y + r.h - 1.5, r.w, 1.5, 0.75, 22.0, fade(COOL, (k * 36.0) as u32));
             p.rect(r.x, r.y, r.w, r.h, 0.0, fade(rgb(0x0a0a10), (k * 34.0) as u32));
         }
     }
