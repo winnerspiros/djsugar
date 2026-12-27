@@ -83,14 +83,14 @@ def wp_moves(wp, side):
     slope = (tb[-1] - tb[0]) / max(1, mb[-1] - mb[0])
     return {'loop_events': [{'mix_beat': m, 'beats_back': b} for m, b in back[:8]], 'path_slope': round(slope, 3)}
 
-def pseudo_actions(f, ov_bars, Ain, Bin, Aout):
+def pseudo_actions(f, ov_bars, a_in, b_in, a_out):
     """Per-bar pseudo targets from mix stems/bands. Bar index k is relative to B's first matched beat (bar 0)."""
     n = len(f['lo']); bars = [f['bar0'] + k for k in range(n)]
     ed = f['edges']
     role = []
     for k in range(n):
         t0 = ed[k]
-        role.append('A' if t0 < Bin else ('B' if t0 >= Aout else 'AB'))
+        role.append('A' if t0 < b_in else ('B' if t0 >= a_out else 'AB'))
     def v(a, k): return a[k] if a[k] is not None else -100.0
     acts = []
     ab = [k for k in range(n) if role[k] == 'AB']
@@ -122,7 +122,7 @@ def pseudo_actions(f, ov_bars, Ain, Bin, Aout):
         acts.append(a)
     # echo tail: after A's matched end, onset_max falls while level decays in >= 2 steps with B not yet loud
     for k in range(1, n):
-        if ed[k] >= Aout and ed[k] < Aout + 8 and role[k] != 'AB':
+        if ed[k] >= a_out and ed[k] < a_out + 8 and role[k] != 'AB':
             if (f['onset_mean'][k] or 0) < 0.6 * (f['onset_mean'][k - 1] or 1) and acts[k]['mix_db'] < acts[k - 1]['mix_db'] - 2:
                 acts[k]['echo_tail'] = True
     return acts, {'bass_swap_bar': bars[bs] if bs is not None else None, 'bass_doubling_db': None if dbl is None else round(dbl, 1)}
