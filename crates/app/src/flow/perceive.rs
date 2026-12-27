@@ -95,6 +95,15 @@ pub fn trust_catalogue(a: &mut super::Aura, catalogue_bpm: f64) -> Option<f64> {
     Some(own)
 }
 
+/// [`trust_catalogue`], then a grid whose tempo the catalogue says too is sure enough to blend on, however its
+/// beats fit: a same-tempo pair flipped blend, echo, blend as one grid's fit read 0.00, 0.59, 0.99.
+pub fn confirm(a: &mut super::Aura, catalogue_bpm: f64) {
+    trust_catalogue(a, catalogue_bpm);
+    if a.grid && octave_against(a.bpm, catalogue_bpm) == Some(1.0) {
+        a.confidence = a.confidence.max(TRUST_GRID);
+    }
+}
+
 /// The features of a song from its aura.
 pub fn features(a: &Aura) -> Features {
     let energy: Vec<f32> =

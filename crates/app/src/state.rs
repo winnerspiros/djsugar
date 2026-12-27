@@ -4403,13 +4403,7 @@ impl State {
         {
             aura.confidence *= 0.5;
         }
-        let cat = catalogue.map_or(0.0, |m| m.bpm);
-        crate::flow::perceive::trust_catalogue(&mut aura, cat);
-        // A grid whose tempo the catalogue says too is sure enough to blend on, however its beats fit: a same-tempo
-        // pair flipped blend, echo, blend as one grid's fit read 0.00, 0.59, 0.99.
-        if aura.grid && crate::flow::perceive::octave_against(aura.bpm, cat) == Some(1.0) {
-            aura.confidence = aura.confidence.max(crate::flow::perceive::TRUST_GRID);
-        }
+        crate::flow::perceive::confirm(&mut aura, catalogue.map_or(0.0, |m| m.bpm));
         // The Greek song table's genre and meter where it holds the song: a 9/8 or 7/8 is never beatmatched.
         let isrc = catalogue.map_or("", |m| m.isrc.as_str());
         if let Some(s) = crate::flow::greek::find(isrc, &l.entry.artist, &l.entry.title) {
@@ -4710,7 +4704,11 @@ impl State {
                     .flow_planned_auras
                     .as_deref()
                     .is_some_and(|(x, y)| a.as_ref() == Some(x) && b.as_ref() == Some(y));
-            if alike {
+            let was = self.flow_planned_auras.as_deref();
+            let unbroken = |a: &crate::flow::Aura, b: &crate::flow::Aura, p: &crate::flow::Plan| {
+                was.is_some_and(|(x, y)| !crate::flow::broke((x, y), (a, b), p))
+            };
+            if alike || (!moved && matches!((&a, &b, plan), (Some(a), Some(b), Some(p)) if unbroken(a, b, &p))) {
                 (self.flow_seen[live], self.flow_seen[1 - live]) = (heard[0], heard[1]);
             } else if let (Some(a), Some(b), Some(p)) = (&a, &b, plan)
                 && crate::flow::holds(a, b, &p)

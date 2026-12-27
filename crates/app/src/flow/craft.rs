@@ -178,15 +178,14 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
                 // fade, filter and blend shares all went to the echo, and every apart pair was thrown.
                 Recipe::EchoThrow => c[4] * if together { 1.0 } else { 0.5 },
                 // Apart, a quarter of the cuts roll into it and, with stems, a quarter ride a stem over it.
-                Recipe::QuickCut if together => c[0],
+                // Songs on one beat within the tempo ride are blended: a cut between them read as a jump.
                 Recipe::QuickCut => apart * if stems { 0.5 } else { 0.75 },
                 Recipe::StemHandoff | Recipe::RollCut => apart * 0.25,
             };
             let (kind, need) = r.kind();
             let can = match r {
                 Recipe::EchoThrow => true,
-                Recipe::QuickCut => heard,
-                Recipe::StemHandoff | Recipe::RollCut => heard && !together,
+                Recipe::QuickCut | Recipe::StemHandoff | Recipe::RollCut => heard && !together,
                 _ => together && heard,
             } && need.is_none_or(|s| !s || stems);
             let own = match habit {

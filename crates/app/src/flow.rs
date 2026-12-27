@@ -42,7 +42,7 @@ mod brain;
 pub mod lyrics;
 mod priors;
 
-pub use brain::{BEAT_GAP, Outcome, PAD_WILD, begun, holds, outcome, remix as remix_program};
+pub use brain::{BEAT_GAP, Outcome, PAD_WILD, begun, broke, holds, outcome, remix as remix_program};
 
 /// What the player's chip and the settings call this mode; one place so it can be renamed.
 pub const NAME: &str = "Flow";

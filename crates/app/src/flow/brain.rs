@@ -721,13 +721,18 @@ fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Optio
     let odds = super::craft::odds(a, b, &base, together(a, b), !unheard(a, b) || near(a, b), ctx.last);
     let sum: f32 = odds.iter().map(|x| x.1).sum();
     let ranked = super::craft::ranked(odds, seed);
-    (0..=2u8).find_map(|need| {
-        ranked.iter().find_map(|&(r, w)| {
-            let bars = super::craft::bars(r, band, least);
-            let ok = |p: &Plan| r.fits(p, bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= need;
-            let line = if need == 0 { String::new() } else { format!(", {need} sung line(s) crossed, none clear") };
-            let why = format!("{}{line}", super::craft::why(a, b, r, w, sum, bars, &from));
-            pool.iter().any(|(p, _)| ok(p)).then_some((r, bars, why, need))
+    // On one heard beat the echo is the last resort: any other recipe crossing a sung line comes first.
+    let last = together(a, b) && !unheard(a, b);
+    let passes: &[Option<bool>] = if last { &[Some(false), Some(true)] } else { &[None] };
+    passes.iter().find_map(|&echo| {
+        (0..=2u8).find_map(|need| {
+            ranked.iter().filter(|x| echo.is_none_or(|e| (x.0 == Recipe::EchoThrow) == e)).find_map(|&(r, w)| {
+                let bars = super::craft::bars(r, band, least);
+                let ok = |p: &Plan| r.fits(p, bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= need;
+                let line = if need == 0 { String::new() } else { format!(", {need} sung line(s) crossed, none clear") };
+                let why = format!("{}{line}", super::craft::why(a, b, r, w, sum, bars, &from));
+                pool.iter().any(|(p, _)| ok(p)).then_some((r, bars, why, need))
+            })
         })
     })
 }
@@ -843,6 +848,14 @@ fn on_form(b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
     !p.kind.cut()
         && near(&form_lines(sa), p.out_at)
         && (p.in_at <= b.first + 0.05 || near(&form_lines(sb), p.in_at) || step_line(b, p.in_at, 4.0))
+}
+
+/// Whether new analysis broke a plan: it no longer holds where it held, or the pair's beat or form read
+/// otherwise; a plan that never held (a fallback) is not made again on the same reading.
+pub fn broke(was: (&Aura, &Aura), now: (&Aura, &Aura), p: &Plan) -> bool {
+    let read =
+        |(a, b): (&Aura, &Aura)| (together(a, b), unheard(a, b), near(a, b), a.phrases.clone(), b.phrases.clone());
+    !holds(now.0, now.1, p) && (holds(was.0, was.1, p) || read(was) != read(now))
 }
 
 /// Whether a plan made earlier still holds on the songs as heard now (safe, musical, on their form), so new
@@ -2443,6 +2456,71 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "no candidate held (bpm, grids, sung, seed, counts): {failed:?}");
+    }
+
+    /// The log's 'planned again, the new analysis broke it' on the same tempos and grids: a plan that held on
+    /// neither reading is kept; one the new reading unhears is made again.
+    #[test]
+    fn only_a_new_reading_breaks_a_plan() {
+        use super::super::timing::tests::bare;
+        let song = |bpm: f64, confidence: f32| Aura { bpm, grid: true, confidence, bar: 240.0 / bpm, ..bare(180.0) };
+        let (a, b) = (song(98.9, 0.6), song(102.0, 0.6));
+        let p = Plan { out_at: -1.0, ..shape(&a, &b, Kind::DropCut, &mut 1) };
+        let mut later = b.clone();
+        later.confidence = 0.9;
+        assert!(!holds(&a, &later, &p) && !broke((&a, &b), (&a, &later), &p), "heard alike: kept");
+        later.confidence = 0.1;
+        assert!(broke((&a, &b), (&a, &later), &p), "B's beat no longer heard: planned again");
+    }
+
+    /// The log's pairs 2-3% apart, B's grid fit 0.00 and 0.06 but its tempo the catalogue's: each a beat-mixed
+    /// blend riding the tempo, never the fallback's drop cut.
+    #[test]
+    fn catalogue_confirmed_close_pairs_blend() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, confidence: f32, cat: f64, length: f64| {
+            let bar = 240.0 / bpm;
+            let n = (length / bar) as usize;
+            let kind = |k: usize| match k {
+                0 => PhraseKind::Intro,
+                k if k % 2 == 0 => PhraseKind::Drop,
+                _ => PhraseKind::Build,
+            };
+            let phrases =
+                (0..n / 8).map(|k| Phrase { start: (k * 8) as f64 * bar, kind: kind(k), energy: 0 }).collect();
+            let vocal = |i: usize| if i >= 8 && i % 8 < 6 { 0.9 } else { 0.0 };
+            let bars = (0..n).map(|i| super::super::Bar { energy: 0.6, bass: 0.5, bright: 0.5, vocal: vocal(i) });
+            let mut a = Aura { bpm, grid: true, confidence, bar, phrases, bars: bars.collect(), ..bare(length) };
+            super::super::perceive::confirm(&mut a, cat);
+            a
+        };
+        let pairs = [
+            (song(97.0, 0.96, 0.0, 197.0), song(98.9, 0.0, 99.0, 177.0)),
+            (song(98.9, 0.0, 99.0, 177.0), song(102.0, 0.06, 102.0, 193.0)),
+        ];
+        let mut failed = Vec::new();
+        for (a, b) in &pairs {
+            assert!(together(a, b) && !unheard(a, b), "{} {}", a.confidence, b.confidence);
+            let played = super::super::timing::Played { entered: 0.0, now: 27.0, setting: 0, hook: 51.0 };
+            let known = Known { played, ..Known::default() };
+            let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+            for s in 1..6 {
+                let pool: Vec<(Plan, f32)> = candidates(a, b, &ctx, &mut s.clone())
+                    .into_iter()
+                    .filter(|(p, _)| safe(a, b, p) && in_time(a, b, p) && timed(a, b, p, &ctx))
+                    .collect();
+                let held = pick(a, b, &ctx, s, &pool).is_some_and(|(r, bars, _, need)| {
+                    pool.iter()
+                        .any(|(p, _)| r.fits(p, bars) && super::super::craft::mids(a, b, p, known.lyrics) <= need)
+                });
+                let p = choose_with(&mut Brain::default(), a, b, &ctx, s);
+                if !held || p.kind.cut() || p.kind == Kind::EchoOut {
+                    failed.push((a.bpm, b.bpm, s, held, p.kind, pick(a, b, &ctx, s, &pool).map(|x| (x.0, x.1, x.3))));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "not blended (bpm a, b, seed, held, kind): {failed:?}");
     }
 
     /// Two songs a tempo apart, an instrumental intro on B: with stems A's voice rides B's last bar alone and is
