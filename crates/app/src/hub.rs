@@ -1039,8 +1039,9 @@ fn plain(sv: Service, e: &sugar_net::Error) -> String {
 pub enum Reply {
     /// A page, whether it follows the one shown, and the era it was asked in.
     Page(Page, bool, u64),
-    /// One service's rows of a search of every service, empty where it failed, and the era it was asked in.
-    Part(Service, Vec<Hit>, u64),
+    /// One service's rows of a search of every service, empty where it failed, where its next page starts, and
+    /// the era it was asked in.
+    Part(Service, Vec<Hit>, Option<String>, u64),
     /// A sign-in ended: the account's name, or why not; then the count of sign-outs it was started in.
     Account(Service, std::result::Result<String, String>, u64),
     /// The lasting Google sign-in: the account's address, or why not.
@@ -1539,6 +1540,7 @@ impl Hub {
                     .map_err(|e| e.to_string());
                 if r.is_ok() {
                     keep(&c.tidal_file, &c.tidal.kept());
+                    c.tidal.tier();
                 }
                 let _ = tx.send(Reply::Account(sv, r, signs));
             });
@@ -1834,13 +1836,45 @@ impl Hub {
         for sv in crate::every::sources(&self.signed_in()) {
             let (c, tx, q) = (self.clients.clone(), self.tx.clone(), q.clone());
             let taken = crate::pool::search("search", move || {
-                let hits = c.search_both(sv, &q, false).map(|p| p.hits).unwrap_or_else(|e| {
+                // TIDAL's rows are ranked by what the account streams, asked once and kept.
+                if sv == Service::Tidal {
+                    c.tidal.tier();
+                }
+                let page = c.search_both(sv, &q, false).unwrap_or_else(|e| {
                     plain(sv, &e);
-                    Vec::new()
+                    Page { hits: Vec::new(), more: None }
                 });
-                let _ = tx.send(Reply::Part(sv, hits, era));
+                let _ = tx.send(Reply::Part(sv, page.hits, page.more, era));
             });
             self.waiting += usize::from(taken);
+        }
+        self.searching = self.waiting > 0;
+    }
+
+    /// Each service's next page, merged into the list as it comes; a page that fails keeps its token for the
+    /// next reach of the list's end.
+    fn more_all(&mut self) {
+        if self.searching {
+            return;
+        }
+        let (q, _) = self.request();
+        let era = self.era;
+        for (sv, token) in self.merged.next_pages() {
+            let (c, tx, q, kept) = (self.clients.clone(), self.tx.clone(), q.clone(), token.clone());
+            let taken = crate::pool::search("search", move || {
+                let _ = tx.send(match c.search(sv, &q, Some(&token), false) {
+                    Ok(p) => Reply::Part(sv, p.hits, p.more, era),
+                    Err(e) => {
+                        plain(sv, &e);
+                        Reply::Part(sv, Vec::new(), Some(token), era)
+                    }
+                });
+            });
+            if taken {
+                self.waiting += 1;
+            } else {
+                self.merged.more_from(sv, Some(kept));
+            }
         }
         self.searching = self.waiting > 0;
     }
@@ -1860,6 +1894,10 @@ impl Hub {
 
     /// The next page, when the list is scrolled to its end.
     pub fn more(&mut self) {
+        if self.all {
+            self.more_all();
+            return;
+        }
         let Some(token) = self.next_token() else { return };
         let (q, listed) = self.request();
         let (c, tx, sv, era) = (self.clients.clone(), self.tx.clone(), self.service, self.era);
@@ -2740,16 +2778,23 @@ impl Hub {
         }
     }
 
-    /// Gets the top rows of a catalogue's results ready to play before one is tapped: each one's match on YouTube
-    /// (remembered) and its file's link (kept while it lasts), one after another and behind any song a deck waits
-    /// for. A tap then starts on the file at once. Nothing is downloaded; a new search stops it.
-    fn resolve_ahead(&self) {
+    /// Gets the top rows of a catalogue's results ready to play before a tap (of every service's, each from its
+    /// source as they come): each one's match on YouTube and its file's link, behind any song a deck waits for.
+    /// A tap then starts on the file at once. Nothing is downloaded; a new search stops it.
+    fn resolve_ahead(&mut self) {
         use std::sync::atomic::Ordering;
-        let sv = self.service;
-        if self.all || (sv == Service::Tidal && self.clients.tidal.signed_in()) {
+        let tidal = self.clients.tidal.signed_in();
+        let todo: Vec<(Hit, Service)> = if self.all {
+            let dir = &self.cache;
+            let due = |(h, sv): &(Hit, Service)| {
+                !(tidal && *sv == Service::Tidal) && !to_resolve(*sv, std::slice::from_ref(h), dir).is_empty()
+            };
+            self.merged.unreadied(RESOLVE).into_iter().filter(due).collect()
+        } else if self.service == Service::Tidal && tidal {
             return;
-        }
-        let todo: Vec<Hit> = to_resolve(sv, &self.hits, &self.cache).into_iter().cloned().collect();
+        } else {
+            to_resolve(self.service, &self.hits, &self.cache).into_iter().map(|h| (h.clone(), self.service)).collect()
+        };
         if todo.is_empty() {
             return;
         }
@@ -2757,7 +2802,7 @@ impl Hub {
         let round = now.load(Ordering::Acquire);
         std::thread::spawn(move || {
             c.youtube.sign(&c.ytmusic.cookies());
-            for h in todo {
+            for (h, sv) in todo {
                 if now.load(Ordering::Acquire) != round {
                     return;
                 }
@@ -2974,15 +3019,18 @@ impl Hub {
         }
         while let Ok(r) = self.rx.try_recv() {
             match r {
-                Reply::Page(_, _, era) | Reply::Part(_, _, era) if era != self.era => {}
-                Reply::Part(sv, hits, _) => {
+                Reply::Page(_, _, era) | Reply::Part(.., era) if era != self.era => {}
+                Reply::Part(sv, hits, more, _) => {
                     self.waiting = self.waiting.saturating_sub(1);
                     self.searching = self.waiting > 0;
-                    self.merged.add(sv, hits);
+                    let tidal = self.clients.tidal.tier_known().unwrap_or(sugar_net::tidal::Tier::Lossless);
+                    self.merged.add(sv, hits, tidal);
+                    self.merged.more_from(sv, more);
                     self.hits = self.merged.hits();
                     let none = self.hits.is_empty() && !self.searching;
                     self.status = if none { "Nothing found".into() } else { String::new() };
                     self.prefetch();
+                    self.resolve_ahead();
                 }
                 Reply::Said(sv, said) if self.signing == Some(sv) => self.status = said,
                 Reply::Said(..) => {}

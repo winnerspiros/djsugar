@@ -32,10 +32,31 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 /// The refresh token, the access token with when it runs out, the account's country and its user ID.
 type Pass = (String, String, Option<Instant>, String, String);
 
+/// The best sound an account streams of TIDAL's own files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tier {
+    /// None: its tracks play as their match elsewhere.
+    #[default]
+    Matched,
+    /// AAC at 320 kb/s.
+    High,
+    Lossless,
+}
+
+/// The tier a subscription reply names by its best sound.
+fn tier_of(v: &Value) -> Tier {
+    match v["highestSoundQuality"].as_str().unwrap_or_default() {
+        "LOSSLESS" | "HI_RES" | "HI_RES_LOSSLESS" => Tier::Lossless,
+        "HIGH" => Tier::High,
+        _ => Tier::Matched,
+    }
+}
+
 /// Cloned, it is the same account: one sign-in, shared by every thread that asks.
 #[derive(Clone, Debug, Default)]
 pub struct Account {
     pass: Arc<Mutex<Pass>>,
+    tier: Arc<Mutex<Option<Tier>>>,
 }
 
 impl Account {
@@ -49,6 +70,26 @@ impl Account {
 
     pub fn sign_out(&self) {
         *self.lock() = Default::default();
+        *self.tier.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The best sound the account streams: asked once a sign-in and kept; a failed ask is made again next time,
+    /// meanwhile taken for the usual subscription's.
+    pub fn tier(&self) -> Tier {
+        if let Some(t) = self.tier_known() {
+            return t;
+        }
+        let me = self.lock().4.clone();
+        let Ok(v) = self.api(&format!("{PLAY}/users/{me}/subscription")) else { return Tier::Lossless };
+        let t = tier_of(&v);
+        crate::note(&format!("tidal: the account streams {t:?}"));
+        *self.tier.lock().unwrap_or_else(PoisonError::into_inner) = Some(t);
+        t
+    }
+
+    /// The tier asked already, without asking.
+    pub fn tier_known(&self) -> Option<Tier> {
+        *self.tier.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The refresh token, the account's country and user ID to keep for the next start.
@@ -594,6 +635,13 @@ fn said(body: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_subscription_is_told_by_its_best_sound() {
+        let t = |q: &str| tier_of(&json!({"highestSoundQuality": q}));
+        assert_eq!((t("HI_RES_LOSSLESS"), t("LOSSLESS"), t("HIGH")), (Tier::Lossless, Tier::Lossless, Tier::High));
+        assert_eq!((t("LOW"), tier_of(&json!({}))), (Tier::Matched, Tier::Matched));
+    }
 
     #[test]
     fn reads_answers() {
