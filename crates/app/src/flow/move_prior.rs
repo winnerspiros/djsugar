@@ -18,8 +18,6 @@ pub struct MovePrior {
     pub stem_mute: [f64; 4],
     /// Loops and edits a minute over whole mixes.
     pub loops_per_min: f64,
-    /// Changes a minute mid-song, 4+ bars from a mix (`context.solo_per_min`).
-    pub solo_per_min: f64,
     /// Lift of two types moving in the same half-beat, keyed by the pair in name order.
     pub pair: HashMap<(String, String), f64>,
     /// Share of effect tails thrown on a vocal tail.
@@ -53,7 +51,6 @@ impl MovePrior {
             stem_mute,
             per_min: nums("per_min").into_iter().collect(),
             loops_per_min: v["loops_per_min"].as_f64().unwrap_or(0.0),
-            solo_per_min: v["context"]["solo_per_min"].as_f64().unwrap_or(0.0),
             pair,
             vocal_tail: v["vocal_tail"].as_f64().unwrap_or(0.0),
             innovation: innovation.or(v["innovation"].as_f64()).unwrap_or(0.1).clamp(0.0, 1.0),

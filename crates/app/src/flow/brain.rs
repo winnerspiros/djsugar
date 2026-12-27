@@ -730,7 +730,8 @@ fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Optio
                 let bars = super::craft::bars(r, band, least);
                 let ok = |p: &Plan| r.fits(p, bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= need;
                 let line = if need == 0 { String::new() } else { format!(", {need} sung line(s) crossed, none clear") };
-                let why = format!("{}{line}", super::craft::why(a, b, r, w, sum, bars, &from));
+                let tag = super::human::tag(super::human::habits(a, b, &base, together(a, b)), r);
+                let why = format!("{}{tag}{line}", super::craft::why(a, b, r, w, sum, bars, &from));
                 pool.iter().any(|(p, _)| ok(p)).then_some((r, bars, why, need))
             })
         })
@@ -953,6 +954,9 @@ const DRUMS: u8 = 0;
 /// A's stem left over B's last bar before a cut with stems: its voice when it sings into the cut, its drums
 /// when that bar of B is near silent; None for the rest.
 fn ride(a: &Aura, b: &Aura, p: &Plan) -> Option<u8> {
+    if p.kind == Kind::VocalHandoff && p.stems && super::human::acapella_intro(a, b, p) {
+        return Some(super::human::VOCAL);
+    }
     if p.kind != Kind::DropCut || !p.stems || p.bars < 2.0 {
         return None;
     }
@@ -2743,7 +2747,8 @@ mod tests {
             assert!(super::super::craft::clear(&song, &b, &p, [None; 2]), "{p:?}");
             assert!(Recipe::of(&p).is_some(), "{p:?}");
         }
-        assert!(kinds.len() >= 2, "one recipe only: {kinds:?}");
+        // Close tempos blend: the echo is the last resort.
+        assert!(!kinds.contains(&Some(Recipe::EchoThrow)), "{kinds:?}");
     }
 
     /// Songs at one tempo blend even on unsure grids, short and without stems.

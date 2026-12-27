@@ -225,7 +225,7 @@ impl Prior {
 
     /// Whether solo songs take accents at all: the shipped prior's rate is above none.
     pub fn solo_on() -> bool {
-        Prior::parse(DEFAULT_PRIOR).with_moves(super::move_prior::get()).moves_per_min > 0.0
+        Prior::parse(DEFAULT_PRIOR).moves_per_min > 0.0
     }
 
     /// The owner's prior file in the app's folder if there is one, else the default under the move prior.
@@ -237,7 +237,7 @@ impl Prior {
         }
     }
 
-    /// This prior with the move prior's numbers where it has them: its mid-song rate when this sets none, each kind's weight by the rates of the decoder's types it stands for (shared out as [`MovePrior::odds`], kinds
+    /// This prior with the move prior's numbers where it has them: each kind's weight by the rates of the decoder's types it stands for (shared out as [`MovePrior::odds`], kinds
     /// it never shows splitting the innovation share).
     pub fn with_moves(mut self, m: &super::move_prior::MovePrior) -> Prior {
         let types: Vec<&[&str]> = KINDS.iter().map(|k| k.move_types()).collect();
@@ -253,9 +253,6 @@ impl Prior {
             for (k, w) in KINDS.iter().zip(odds) {
                 self.weight[k.index()] = if has { w * stem(*k) } else { w };
             }
-        }
-        if self.moves_per_min <= 0.0 {
-            self.moves_per_min = m.solo_per_min;
         }
         self.source = format!("{} (rates under {})", self.source, m.source);
         self
@@ -288,9 +285,7 @@ pub struct Window {
     pub side: f64,
     /// Whether the window ends on a phrase line, where builds, rolls and washes land.
     pub phrase_end: bool,
-    /// Whether that phrase is a drop or chorus hit, the only line a build, roll or wash leads into.
-    pub hit: bool,
-    /// Its sung spans in beats from its start, from timed words or the vocal stem (else None).
+    /// Its sung lines in beats from its start, when the song's words are timed (else None).
     pub sung: Option<Vec<(f64, f64)>>,
     /// Changes the song has earned at the solo rate since its last accent.
     pub owed: f64,
@@ -314,18 +309,17 @@ impl Window {
     }
 }
 
-/// Where a move of `kind` from `at` to `end` beats is placed well: never over a sung word (a throw takes the
-/// tail of the line before); builds and dropouts only into a drop or chorus hit.
+/// Where a move of `kind` from `at` to `end` beats is placed well, by the song's phrases and voice: builds land
+/// on a phrase line, a voice is played alone or chopped only where it sings, a scratch sits in a vocal gap.
 fn placed(kind: Kind, w: &Window, at: f64, end: f64) -> bool {
     let last = f64::from(w.bars) * w.beats_per_bar;
-    let line = w.phrase_end && (end - last).abs() < 1e-9;
-    let clear = w.sung.is_some() && !w.sings(at, end);
     match kind {
-        Kind::EchoThrow => w.sung.is_some() && w.line_end(at, end).is_some() && !w.sings(end - 1.0, end),
-        _ if !clear => false,
-        Kind::Roll | Kind::DrumMute | Kind::Wash | Kind::VocalAlone => line && w.hit,
-        Kind::FilterRise => line && (w.hit || end - at <= w.beats_per_bar),
-        _ => true,
+        Kind::Roll | Kind::DrumMute | Kind::Wash => w.phrase_end && (end - last).abs() < 1e-9,
+        Kind::FilterRise => end - at <= w.beats_per_bar * 2.0 || (w.phrase_end && (end - last).abs() < 1e-9),
+        Kind::VocalAlone | Kind::Chop => w.sings(end - w.beats_per_bar, end),
+        Kind::Scratch => w.sung.as_ref().is_none_or(|_| !w.sings(end - 1.0, end)),
+        Kind::EchoThrow => w.line_end(at, end).is_some(),
+        Kind::EqRide | Kind::BassKill | Kind::FaderCut => true,
     }
 }
 
@@ -447,7 +441,7 @@ fn make(kind: Kind, w: &Window, divs: &[f64; 3], at: f64, beats: f64, d: &mut Dr
         }
         Kind::Chop => {
             let div = [0.5, 0.25, 0.125][d.pick(divs).unwrap_or(1)];
-            let t = Target::Stem([0u8, 2][d.pick(&[1.0, 0.7]).unwrap_or(0)]);
+            let t = Target::Stem([3u8, 0, 2][d.pick(&[1.5, 1.0, 0.7]).unwrap_or(0)]);
             let len = (bar * (0.5 + 0.5 * d.next().round())).min(beats);
             vec![pattern(t, f(t), 0.0, end - len, len, div, (d.next() * 1e9) as u32)]
         }
@@ -591,19 +585,7 @@ mod tests {
     fn window() -> Window {
         let found = Target::all().map(|t| (t, if t == Target::Fader { -1.0 } else { t.rest() })).collect();
         let (bars, side, sung) = (8, -1.0, None);
-        let (hit, sung) = (true, Some(sung.unwrap_or_default()));
-        Window {
-            bars,
-            beats_per_bar: 4.0,
-            bpm: 124.0,
-            stems: true,
-            found,
-            side,
-            phrase_end: true,
-            hit,
-            sung,
-            owed: 8.0,
-        }
+        Window { bars, beats_per_bar: 4.0, bpm: 124.0, stems: true, found, side, phrase_end: true, sung, owed: 8.0 }
     }
 
     #[test]
@@ -653,8 +635,7 @@ mod tests {
     fn the_move_prior_sets_the_solo_rate_and_the_kinds() {
         let m = super::super::move_prior::MovePrior::parse(super::super::move_prior::DEFAULT);
         let p = Prior::parse(DEFAULT_PRIOR).with_moves(&m);
-        assert_eq!(p.moves_per_min, m.solo_per_min, "the mid-song rate is the data's");
-        assert!(p.moves_per_min > 0.0);
+        assert_eq!(p.moves_per_min, 0.0, "solo songs play untouched");
         let w = |k: Kind| p.weight[k.index()];
         assert!(w(Kind::FaderCut) > w(Kind::EqRide) && w(Kind::EqRide) > w(Kind::EchoThrow));
         assert!(w(Kind::Scratch) > 0.0 && w(Kind::Chop) > 0.0);
@@ -672,21 +653,10 @@ mod tests {
                     let on = l.points.as_slice().iter().find(|p| p.value > 0.0).map_or(0.0, |p| p.beat) + 1.0;
                     assert_eq!(on, 31.0, "a throw at {on}, not on the line's end");
                 }
-                assert!(l.kind == Kind::EchoThrow || !w.sings(l.from, l.to), "{:?} over a sung word", l.kind);
+                if l.kind == Kind::VocalAlone {
+                    assert!(w.sings(l.to - 4.0, l.to));
+                }
             }
-        }
-    }
-
-    #[test]
-    fn the_shipped_priors_ride_a_gap_into_a_hit_and_leave_the_singing_alone() {
-        let m = super::super::move_prior::MovePrior::parse(super::super::move_prior::DEFAULT);
-        let prior = Prior::parse(DEFAULT_PRIOR).with_moves(&m);
-        let played = (1..200).filter(|&s| !plan(&window(), &prior, s).is_empty()).count();
-        assert!(played > 150, "{played} of 199 windows took an accent");
-        let w = Window { sung: Some(vec![(0.0, 32.0)]), ..window() };
-        for seed in 1..200 {
-            assert!(plan(&w, &prior, seed).iter().all(|l| l.kind == Kind::EchoThrow), "over a sung word");
-            assert!(plan(&Window { sung: None, ..window() }, &prior, seed).is_empty(), "unheard voice");
         }
     }
 

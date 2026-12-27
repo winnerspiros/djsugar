@@ -14,6 +14,7 @@ pub mod fx;
 pub mod greek;
 pub mod history;
 pub mod home;
+pub mod human;
 mod imitate;
 pub mod journal;
 pub mod lanes;
@@ -1137,7 +1138,11 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
         }
         Kind::VocalHandoff => {
             m.fade = mix(ramp(bar, 0.0, 2.0) * 0.5, 1.0, ramp(bar, q1, n));
-            if p.stems {
+            if p.stems && p.ride == Some(human::VOCAL) {
+                // A's voice alone over B's intro: its band out over two bars, the voice to the swap.
+                let r = 1.0 - ramp(bar, 0.0, 2.0);
+                m.stems[0] = [r, r, r, 1.0 - ramp(bar, p.swap, p.swap + 1.0)];
+            } else if p.stems {
                 m.stems[0][3] = 1.0 - ramp(bar, 0.0, 2.0);
             } else {
                 m.eq[0][1] = mix(1.0, 0.35, ramp(bar, 0.0, 2.0));

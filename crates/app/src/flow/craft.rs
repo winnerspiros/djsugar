@@ -93,7 +93,7 @@ impl Recipe {
     /// Whether a plan plays this recipe within its bars.
     pub fn fits(self, p: &Plan, (lo, hi): (f64, f64)) -> bool {
         let (kind, stems) = self.kind();
-        let ride = (self == Self::StemHandoff) == p.ride.is_some();
+        let ride = (self == Self::StemHandoff) == p.ride.is_some() || self == Self::Acapella;
         p.kind == kind && ride && stems.is_none_or(|s| s == p.stems) && p.bars >= lo - 1e-6 && p.bars <= hi + 1e-6
     }
 }
@@ -164,7 +164,7 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
     let (sung_a, sung_b) = (a.vocals((p.out_at - 4.0 * a.bar).max(0.0), 4.0).0 > 0.5, b.vocals(p.in_at, 4.0).0 > 0.5);
     let blend = c[2] * (1.0 - loop_share);
     let apart = c[0] + c[1] + c[2] + c[3] + 0.5 * c[4];
-    Recipe::ALL
+    let mut o: Vec<(Recipe, f32)> = Recipe::ALL
         .into_iter()
         .map(|r| {
             let w = match r {
@@ -198,7 +198,9 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
             (r, if can { w.max(1e-3) * if own { 3.0 } else { 1.0 } * again } else { 0.0 })
         })
         .filter(|x| x.1 > 0.0)
-        .collect()
+        .collect();
+    super::human::lean(super::human::habits(a, b, p, together), m, &mut o);
+    o
 }
 
 /// The recipes in the order to try them: one drawn by its odds first (the pair's seed, so a replan keeps it),
