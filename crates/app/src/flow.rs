@@ -1608,11 +1608,12 @@ mod tests {
     }
 
     #[test]
-    fn a_skip_gets_a_short_mix_on_the_next_downbeat() {
+    fn a_skip_gets_a_short_mix_on_a_bar_line_soon() {
         let (a, b) = (song(124.0, Edge::Beat, Edge::Beat, 0.0), song(124.0, Edge::Beat, Edge::Beat, 0.0));
         for s in 1..20 {
             let p = quick(&a, &b, 61.3, None, s, &Known::default());
-            assert!((p.out_at - 62.0).abs() < 1e-9, "the next bar line, {}", p.out_at);
+            let k = (p.out_at - 62.0) / a.bar;
+            assert!((0.0..=8.0).contains(&k) && (k - k.round()).abs() < 1e-9, "a bar line within 8, {}", p.out_at);
             assert!(p.bars <= 8.0, "{p:?}");
         }
     }

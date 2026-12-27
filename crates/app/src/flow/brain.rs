@@ -534,7 +534,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let pair = Pair::of(ctx);
     let pool: Vec<(Plan, f32)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
-        .filter(|(p, _)| safe(a, b, p) && in_time(a, b, p) && timed(a, b, p, ctx))
+        .filter(|(p, _)| safe_as(a, b, p, ctx.at.is_some()) && in_time(a, b, p) && timed(a, b, p, ctx))
         .map(|(mut p, l)| {
             super::craft::place_swap(a, b, &mut p, ctx.known.lyrics);
             (p, l)
@@ -545,12 +545,19 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         .into_iter()
         .filter(|(p, _)| match &recipe {
             Some((r, bars, _, need)) => r.fits(p, *bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= *need,
-            None => plain(a, b, p, ctx.at.is_some()),
+            None if ctx.at.is_some() => fast(a, b, p),
+            None => plain(a, b, p, false),
         })
         .map(|(p, lyric)| {
             let x = features(a, b, &p, ctx, &pair, &br.recent, lyric);
             let s: f32 = w.iter().zip(&x).map(|(w, v)| w * v).sum();
-            (s - TIMING_SHARE * super::timing::in_cost(b, p.in_at) + PLACE_SHARE * placed(a, b, &p, ctx), p, x)
+            (
+                s - TIMING_SHARE * super::timing::in_cost(b, p.in_at)
+                    + PLACE_SHARE * placed(a, b, &p, ctx)
+                    + soon(a, b, &p, ctx),
+                p,
+                x,
+            )
         })
         .collect();
     let plans: Vec<&Plan> = scored.iter().map(|s| &s.1).collect();
@@ -584,6 +591,11 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         keep_family(&mut scored, kind);
     } else {
         super::seamplan::vary(&mut scored, last);
+    }
+    if let (Some(at), Some((_, best, _))) = (ctx.at, scored.first()) {
+        let r = Recipe::of(best).map_or("plain mix", Recipe::name);
+        let n = ((best.out_at - at) / a.bar.max(1e-3)).max(0.0).ceil();
+        crate::log::note(&format!("hand pick: fast {r} in {n} bars, {} bars long", best.bars));
     }
     let Some(&(_, mut best, x)) = scored.first() else {
         let p = fallback(a, b, ctx, &mut seed);
@@ -629,6 +641,34 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let why = recipe.map_or_else(|| "plain: no recipe has a plan here".to_string(), |r| r.2);
     crate::log::note(&format!("flow: craft {why}; swap {clear}, {moves} moves, {peak} at once"));
     best
+}
+
+/// The bars a hand pick may wait for its spot, and the longest its mix runs.
+const HAND_WAIT: f64 = 8.0;
+const HAND_MOST: f64 = 4.0;
+
+/// A song picked by hand gets a fast mix: a short EQ blend when the two share a beat, else an echo throw, a
+/// filter or a cut on the 1; never over [`HAND_MOST`] bars (a fallback echo when no blend spot holds).
+fn fast(a: &Aura, b: &Aura, p: &Plan) -> bool {
+    let blend = together(a, b) && (!unheard(a, b) || near(a, b));
+    let ok = match Recipe::of(p) {
+        Some(Recipe::ShortEq) => blend && !p.stems,
+        Some(Recipe::EchoThrow | Recipe::QuickCut) => !blend,
+        Some(Recipe::Filter) => !blend && !unheard(a, b),
+        _ => false,
+    };
+    ok && p.bars <= HAND_MOST + 1e-6
+}
+
+/// A hand pick's spot: each bar waited costs, a 4-bar line of A and a swap clear of the singing pay; nothing on
+/// a planned mix.
+fn soon(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> f32 {
+    let Some(at) = ctx.at else { return 0.0 };
+    let wait = ((p.out_at - at) / a.bar.max(1e-3)).max(0.0);
+    let k = ((p.out_at - a.first) / a.bar.max(1e-3)).round();
+    let line = f32::from(u8::from(k.rem_euclid(4.0) == 0.0));
+    let clear = f32::from(u8::from(super::craft::clear(a, b, p, ctx.known.lyrics)));
+    -0.3 * wait as f32 + 0.8 * line + 1.5 * clear
 }
 
 /// A recipe, its bars, the log line on why and the sung lines its swap may cross.
@@ -745,7 +785,9 @@ fn phrase_lines(s: &Aura, from: f64, to: f64) -> Vec<f64> {
 /// played long enough and ahead of where it is, on the songs' form ([`lands`]). A skip or tap (`ctx.at`) asks
 /// for its own point and keeps only B's limit and what is musical.
 fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
-    if !super::timing::in_ok(b, p.in_at) || !musical(a, b, p) {
+    // A hand pick may throw an echo between songs off one beat: B comes in clean once A has gone.
+    let thrown = ctx.at.is_some() && p.kind == Kind::EchoOut && p.rate == [0.0; 2];
+    if !super::timing::in_ok(b, p.in_at) || !(musical(a, b, p) || thrown) {
         return false;
     }
     if ctx.at.is_some() {
@@ -887,7 +929,11 @@ fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
         p.bars = p.bars.min(8.0);
         p.stems = false;
     }
-    if ctx.at.is_none() {
+    if let Some(at) = ctx.at {
+        // A hand pick: the next bar line, never over the fast mix's bars.
+        p.out_at = if a.grid { a.first + ((at - a.first) / a.bar.max(1e-3)).ceil().max(0.0) * a.bar } else { at };
+        p.bars = p.bars.min(HAND_MOST);
+    } else {
         // A's first section line from there (its phrase lines without a form), the mix shortened to fit
         // before A's heard end rather than moved off the line; the latest line with room if none is late enough.
         let least = if blend { (super::timing::BLEND_LEAST / a.bar.max(1e-3)).ceil() } else { super::ECHO_LEAST };
@@ -955,6 +1001,11 @@ fn near(a: &Aura, b: &Aura) -> bool {
 }
 
 fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
+    safe_as(a, b, p, false)
+}
+
+/// [`safe`], a hand pick's fast blend let under the least blend (it runs [`HAND_MOST`] bars at most).
+fn safe_as(a: &Aura, b: &Aura, p: &Plan, hand: bool) -> bool {
     if p.out_at < 0.0 || p.out_at + p.bars * a.bar > a.length + 1e-6 || p.in_at < 0.0 || p.in_at >= b.length {
         return false;
     }
@@ -965,7 +1016,8 @@ fn safe(a: &Aura, b: &Aura, p: &Plan) -> bool {
     }
     // A blend is heard as one: long enough to be a blend, and over A while it is still heard, not its fade-out.
     if p.kind.blend()
-        && (p.bars * a.bar < super::timing::BLEND_LEAST - 1e-6 || p.out_at + p.bars * a.bar > a.heard_end() + a.bar)
+        && ((!hand && p.bars * a.bar < super::timing::BLEND_LEAST - 1e-6)
+            || p.out_at + p.bars * a.bar > a.heard_end() + a.bar)
     {
         return false;
     }
@@ -1089,6 +1141,10 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
         ctx.at.map(|at| if a.grid { a.first + ((at - a.first) / a.bar).ceil().max(0.0) * a.bar } else { at });
     // Mix points on A: phrase lines in its last half, else the end; a skip's next downbeat.
     let mut outs: Vec<Option<f64>> = vec![None];
+    // A hand pick may wait up to [`HAND_WAIT`] bars for a line end or a 4-bar line.
+    if let Some(d) = downbeat.filter(|_| a.grid) {
+        outs.extend((0..=HAND_WAIT as usize).map(|k| d + k as f64 * a.bar).filter(|&t| t < a.length).map(Some));
+    }
     let earliest = super::timing::earliest_out(a, ctx.known.played, median.min(8.0));
     if downbeat.is_none() {
         outs.extend(a.phrases.iter().map(|p| p.start).filter(|&s| s >= earliest).map(Some));
@@ -1139,7 +1195,7 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
         }
         let base = shape(a, b, kind, seed);
         for &o in &outs {
-            let o = downbeat.or(o);
+            let o = o.or(downbeat);
             // Lengths around the genre's median, sampled in octaves, and the family's own.
             let mut lens = vec![base.bars];
             let x = super::technique::input(a, b, &base);
@@ -1181,8 +1237,8 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
                 lens.push(8.0);
             }
             if downbeat.is_some() {
-                lens.retain(|&l| l <= 8.0);
-                lens.push(2.0);
+                lens.retain(|&l| l <= HAND_MOST);
+                lens.extend([1.0, 2.0, HAND_MOST]);
             }
             // A stop or a cut is short by what it is; without a grid heard, a short time-based mix.
             let most = match kind {
@@ -2329,5 +2385,25 @@ mod tests {
         assert!(p.kind == Kind::LongBlend && p.bars <= 8.0, "{p:?}");
         let echo = Plan { kind: Kind::EchoOut, ..p };
         assert!(!holds(&a, &b, &echo), "an echo-out between one-tempo songs is replanned");
+    }
+
+    /// A song picked by hand mixes in fast: within 8 bars, at most 4 long, a blend when the beats meet.
+    #[test]
+    fn a_hand_pick_mixes_in_fast_on_a_line() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let bar = 240.0 / 124.0;
+        let phrases = (0..8).map(|i| Phrase { start: f64::from(i * 16) * bar, kind: PhraseKind::Drop, energy: 0 });
+        let a = Aura { bpm: 124.0, grid: true, confidence: 0.9, bar, phrases: phrases.collect(), ..bare(128.0 * bar) };
+        let far = Aura { bpm: 98.0, bar: 240.0 / 98.0, ..a.clone() };
+        let known = Known::default();
+        let at = 41.0 * bar + 0.3;
+        let ctx = Ctx { last: None, at: Some(at), lyric: &[], known: &known };
+        for (b, blend) in [(&a, true), (&far, false)] {
+            let p = choose_with(&mut Brain::default(), &a, b, &ctx, 7);
+            let wait = (p.out_at - at) / bar;
+            assert!((0.0..=HAND_WAIT + 1.0).contains(&wait) && p.bars <= HAND_MOST, "{p:?}");
+            assert_eq!(p.kind == Kind::LongBlend, blend, "{p:?}");
+        }
     }
 }
