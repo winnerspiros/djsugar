@@ -938,10 +938,7 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
         y += 40.0;
     } else {
         // Length and style as inline dropdown text, then auto pick as a small switch.
-        let picks = [
-            (Opt::MixLength, &crate::automix::LENGTHS[..]),
-            (Opt::MixStyle, &crate::automix::STYLES),
-        ];
+        let picks = [(Opt::MixLength, &crate::automix::LENGTHS[..]), (Opt::MixStyle, &crate::automix::STYLES)];
         let mut cx = x;
         for (opt, choices) in picks {
             let choice = choices[usize::from(s.settings.get(opt)).min(choices.len() - 1)];
