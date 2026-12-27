@@ -4689,6 +4689,13 @@ impl Engine {
             let ((v0, v1), ratio) = (plans[i].velocity, plans[i].ratio);
             Sinc::at(v0.max(v1) * ratio).filter(|_| v0.min(v1) * ratio >= SINC_SLOWEST)
         });
+        // At its own speed and rate a deck reads whole frames: a seek or loop's fraction of a frame (inaudible)
+        // left every frame of a neutral deck read through the sinc's 72 taps.
+        for (d, p) in self.decks.iter_mut().zip(&plans) {
+            if p.velocity == (1.0, 1.0) && p.ratio == 1.0 && d.scratch.is_none() && d.declick.is_none() {
+                d.pos = d.pos.round();
+            }
+        }
         // Frames mixed at last buffer's gains are mixed again.
         for d in &mut self.decks {
             d.mixed.clear();
