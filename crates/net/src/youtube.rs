@@ -2226,7 +2226,7 @@ impl YouTube {
         }
         // No opus can be had this launch: the kept file plays at once rather than after half a minute of asking.
         if let Some(f) = &kept
-            && UPGRADES_NEED_PO.load(std::sync::atomic::Ordering::Relaxed)
+            && upgrades_need_po(dir)
         {
             return Ok(f.clone());
         }
@@ -2481,9 +2481,10 @@ impl YouTube {
             (Ok(to), Some(f), Some(m)) => replaced(f, m, to),
             (Err(e), Some(f), Some(m)) if std::fs::rename(m, f).is_ok() && !matches!(e, Error::Stopped) => {
                 crate::note(&format!("youtube {video}: {e}; kept the earlier file"));
-                if upgrade && po_refused.get() && !UPGRADES_NEED_PO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                if upgrade && po_refused.get() && !upgrades_need_po(dir) {
+                    let _ = std::fs::write(dir.join(NEED_PO), b"");
                     crate::note(
-                        "youtube: SABR wants a PO token this device cannot mint, so no kept song is fetched again this launch",
+                        "youtube: SABR wants a PO token this device cannot mint, so no kept song is fetched again for 6 h",
                     );
                 }
                 if upgrade {
@@ -2529,7 +2530,7 @@ impl YouTube {
     /// Fetches a song kept from before the best stream was taken again at the best quality, as when it is lined up
     /// next: one at a time, never while a song is being got, and the kept file stays should it fail.
     pub fn better(&self, video: &str, dir: &Path) {
-        if lossless_elsewhere(video) || UPGRADES_NEED_PO.load(std::sync::atomic::Ordering::Relaxed) {
+        if lossless_elsewhere(video) || upgrades_need_po(dir) {
             return;
         }
         let kept = ["webm", "m4a", "aac"].iter().any(|ext| dir.join(format!("{video}.{ext}")).is_file());
@@ -2999,8 +3000,17 @@ fn link_ahead(formats: &[Format], tokens: Option<&PoTokens>, ua: &'static str) -
     Some(Link { until: expires(&url)?, ext: f.ext(), size: f.size, ready: f.ready, ua, url })
 }
 
-/// An upgrade failed as SABR wanted a PO token none could mint: the others this launch would spend as long alike.
-static UPGRADES_NEED_PO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Marks that an upgrade failed as SABR wanted a PO token none could mint: each launch spent half a minute on
+/// another song alike, so the mark holds over launches for [`AAC_RETRY`].
+const NEED_PO: &str = "upgrades.need-po";
+
+fn upgrades_need_po(dir: &Path) -> bool {
+    std::fs::metadata(dir.join(NEED_PO))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < AAC_RETRY)
+}
 
 /// How long a kept AAC file marked best is left before opus is asked for again: YouTube often lists opus for a
 /// video later, and once to a client it did not before.
@@ -4067,6 +4077,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_refused_upgrade_holds_over_launches() {
+        let dir = std::env::temp_dir().join(format!("djsugar-need-po-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!upgrades_need_po(&dir));
+        std::fs::write(dir.join(NEED_PO), b"").unwrap();
+        assert!(upgrades_need_po(&dir), "a mark written now holds");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_token_is_minted_once_a_video_and_a_bot_called_client_stays_out() {
