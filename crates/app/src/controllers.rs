@@ -441,6 +441,25 @@ impl Desk {
         }
     }
 
+    /// Where control surfaces' messages go, or nowhere.
+    pub fn set_surface_sink(&self, sink: Option<djsugar_controllers::SurfaceSink>) {
+        if let Some(d) = &self.devices {
+            d.set_surface_sink(sink);
+        }
+    }
+
+    /// Sends `bytes` back to a keyboard or surface.
+    pub fn send(&self, port: &str, bytes: &[u8]) {
+        if let Some(d) = &self.devices {
+            d.send(port, bytes);
+        }
+    }
+
+    /// The keyboards and surfaces open for sending, with the surface each is.
+    pub fn outputs(&self) -> Vec<(String, Option<djsugar_controllers::surface::Profile>)> {
+        self.devices.as_ref().map(Controllers::outputs).unwrap_or_default()
+    }
+
     /// While on, the controllers are only heard, not played: the editor is learning a control.
     pub fn set_learning(&self, on: bool) {
         if let Some(d) = &self.devices {

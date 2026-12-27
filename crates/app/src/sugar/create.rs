@@ -1,6 +1,7 @@
 //! The Create view: a beat made from a channel rack of steps, a piano roll of notes, a playlist of clips over
 //! bars and a mixer of strips, with the library and its stems to take sounds from. Played and exported offline.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -258,6 +259,8 @@ pub struct Create {
     /// MIDI learn's bindings, kept in the store; and whether a touch arms a knob.
     learn: Option<Learn>,
     learning: bool,
+    /// What each learned control was last shown as, so only changes go back to the gear.
+    echoed: HashMap<String, f32>,
     tap: (f32, f32),
     grab: Option<Grab>,
     piano: Grid,
@@ -323,6 +326,7 @@ impl Default for Create {
             recording: false,
             learn: None,
             learning: false,
+            echoed: HashMap::new(),
             tap: (0.0, 0.0),
             grab: None,
             piano: Grid::default(),
@@ -481,6 +485,24 @@ impl Create {
         }
     }
 
+    /// Lights and moves the gear's learned controls to the values they drive, when those changed.
+    fn echo(&mut self, s: &State) {
+        let Some(desk) = &s.desk else { return };
+        let Some(learn) = &self.learn else { return };
+        let outs: Vec<String> = desk.outputs().into_iter().filter(|o| o.1.is_none()).map(|o| o.0).collect();
+        for b in learn.bindings() {
+            let Some(v) = b.param.parse().ok().and_then(|id| self.project.learned(ParamId::unpack(id))) else {
+                continue;
+            };
+            if self.echoed.insert(b.param.clone(), v) == Some(v) || outs.is_empty() {
+                continue;
+            }
+            for m in learn.echo(&b.param, v) {
+                outs.iter().for_each(|o| desk.send(o, &m));
+            }
+        }
+    }
+
     /// Puts keys played on a MIDI keyboard into the pattern while recording: on the snap where the loop was, or
     /// stepped in one after another when stopped.
     fn take_keys(&mut self) {
@@ -541,6 +563,7 @@ impl Create {
         self.clamp();
         self.take_moves();
         self.take_keys();
+        self.echo(s);
         let clock = s.clock_in();
         if clock.is_some_and(|c| c.running) {
             self.start(s);

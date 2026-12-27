@@ -87,6 +87,9 @@ pub struct Controllers {
 /// device's MIDI thread with each channel message (status, two data bytes).
 pub type NoteSink = Arc<dyn Fn([u8; 3]) + Send + Sync>;
 
+/// Where control surfaces (by [`crate::surface::profile`]) send their channel messages instead of notes.
+pub type SurfaceSink = Arc<dyn Fn(&str, crate::surface::Profile, [u8; 3]) + Send + Sync>;
+
 /// What the device thread and the app share besides `connected`.
 #[derive(Default)]
 struct Shared {
@@ -95,6 +98,9 @@ struct Shared {
     notes: Mutex<Option<NoteSink>>,
     /// The devices playing the instrument now.
     keyboards: Mutex<Vec<String>>,
+    surfaces: Mutex<Option<SurfaceSink>>,
+    /// What to send back to each keyboard or surface (lights, faders, displays), by port name.
+    outs: Mutex<HashMap<String, mpsc::Sender<Vec<u8>>>>,
     /// Every MIDI input seen at the last scan, with the mapping file picked.
     ports: Mutex<Vec<(String, Option<PathBuf>)>>,
     /// Choices by [`device_key`]; devices not listed are Auto.
@@ -192,6 +198,24 @@ impl Controllers {
     /// `sink`, or nowhere.
     pub fn set_note_sink(&self, sink: Option<NoteSink>) {
         *self.shared.notes.lock().unwrap() = sink;
+    }
+
+    /// Sends the messages of control surfaces to `sink`, or nowhere (they are then left unheard).
+    pub fn set_surface_sink(&self, sink: Option<SurfaceSink>) {
+        *self.shared.surfaces.lock().unwrap() = sink;
+    }
+
+    /// Sends `bytes` back to the keyboard or surface `port`; false when it has no output open.
+    pub fn send(&self, port: &str, bytes: &[u8]) -> bool {
+        self.shared.outs.lock().unwrap().get(port).is_some_and(|tx| tx.send(bytes.to_vec()).is_ok())
+    }
+
+    /// The keyboards and surfaces that can be sent to, with the surface each one is.
+    pub fn outputs(&self) -> Vec<(String, Option<crate::surface::Profile>)> {
+        let outs = self.shared.outs.lock().unwrap();
+        let mut all: Vec<_> = outs.keys().map(|p| (p.clone(), crate::surface::profile(p))).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
     }
 
     /// The MIDI devices with no mapping, whose notes play the instrument.
@@ -784,6 +808,7 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
     let route = crate::routing::route(port);
     let device = crate::routing::device_hash(port);
     let mut split = crate::stream::Splitter::default();
+    let surface = crate::surface::profile(port).filter(|p| *p != crate::surface::Profile::Keys);
     let conn = input.connect(
         &in_port,
         "DJ Sugar keys",
@@ -796,6 +821,12 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
                 let Some(data) = channel_message(msg) else {
                     return;
                 };
+                if let Some(profile) = surface {
+                    if let Some(sink) = shared_in.surfaces.lock().unwrap().as_ref() {
+                        sink(&name, profile, data);
+                    }
+                    return;
+                }
                 let note_on = data[0] & 0xF0 == 0x90 && data[2] > 0;
                 // Pinned to a deck without the instrument: nothing reaches it,
                 // but note offs still do so no note is left hanging.
@@ -821,10 +852,22 @@ fn run_keyboard(port: &str, stop: &AtomicBool, shared: &Arc<Shared>, watch: crat
     let Ok(_conn) = conn else {
         return;
     };
-    // Asleep until told to stop; the time limit only covers a wake that was missed.
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::park_timeout(Duration::from_secs(1));
+    // Its output of the same name, for lights and faders sent back.
+    let mut out = MidiOutput::new(CLIENT).ok().and_then(|o| {
+        let p = o.ports().into_iter().find(|p| o.port_name(p).as_deref() == Ok(port))?;
+        o.connect(&p, "DJ Sugar keys out").ok()
+    });
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    if out.is_some() {
+        shared.outs.lock().unwrap().insert(port.to_string(), tx.clone());
     }
+    // Waiting on what to send; the time limit covers a stop.
+    while !stop.load(Ordering::Relaxed) {
+        if let (Ok(m), Some(o)) = (rx.recv_timeout(Duration::from_millis(250)), out.as_mut()) {
+            let _ = o.send(&m);
+        }
+    }
+    shared.outs.lock().unwrap().remove(port);
 }
 
 /// A channel voice message as three bytes, the unused one 0; anything else

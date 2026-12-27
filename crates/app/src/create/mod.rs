@@ -484,6 +484,22 @@ impl Project {
         }
     }
 
+    /// The value a learned knob shows, 0 to 1, as [`Project::set_learned`] takes it.
+    pub fn learned(&self, id: ParamId) -> Option<f32> {
+        let n = usize::from(id.strip);
+        if id.slot == Slot::Source {
+            return self.channels.get(n).map(|c| c.volume);
+        }
+        let s = self.strips.get(n)?;
+        match id.slot {
+            Slot::Strip if id.index == STRIP_GAIN => Some(s.volume),
+            Slot::Strip if id.index == STRIP_PAN => Some((s.pan + 1.0) / 2.0),
+            Slot::Strip if id.index == STRIP_SEND => s.send.as_ref().map(|x| x.1),
+            Slot::Insert(k) => s.inserts.get(usize::from(k))?.knobs.get(usize::from(id.index)).copied(),
+            _ => None,
+        }
+    }
+
     /// A note played in from a keyboard: put on the channel's notes of the pattern, a step long.
     pub fn record(&mut self, pattern: usize, channel: usize, pitch: u8, vel: u8, at: u32) {
         if let Some(notes) = self.patterns.get_mut(pattern).and_then(|p| p.notes.get_mut(channel)) {
@@ -816,6 +832,9 @@ mod tests {
         assert_eq!(p.strips[0].pan, 1.0);
         assert_eq!(p.strips[0].inserts[1].knobs[2], 0.25);
         assert_eq!(p.channels[1].volume, 0.0);
+        let pan = ParamId::new(0, Slot::Strip, STRIP_PAN);
+        p.set_learned(pan, 0.25);
+        assert_eq!(p.learned(pan), Some(0.25), "what a knob turned is what it shows");
     }
 
     #[test]

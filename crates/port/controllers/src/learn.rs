@@ -211,6 +211,28 @@ impl Learn {
         out
     }
 
+    /// What lights or moves the controls bound to `param` to show `value` (in its range): rings, motor faders, pads.
+    pub fn echo(&self, param: &str, value: f32) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for b in self.bindings.iter().filter(|b| b.param == param) {
+            let unit = ((value - b.low) / (b.high - b.low).max(f32::EPSILON)).clamp(0.0, 1.0);
+            let seven = (unit * 127.0).round() as u8;
+            match b.source {
+                Source::Control { channel, number } => out.push(vec![0xB0 | channel, number, seven]),
+                Source::Wide { channel, number } => {
+                    let v = (unit * 16383.0).round() as u16;
+                    out.push(vec![0xB0 | channel, number, (v >> 7) as u8]);
+                    out.push(vec![0xB0 | channel, number + 32, v as u8 & 0x7F]);
+                }
+                Source::Note { channel, note } => {
+                    out.push(vec![0x90 | channel, note, if unit > 0.5 { 0x7F } else { 0 }])
+                }
+                Source::Bend { .. } | Source::Pressure { .. } => {}
+            }
+        }
+        out
+    }
+
     pub fn save(&self) -> String {
         self.bindings.iter().map(|b| b.line() + "\n").collect()
     }
@@ -224,6 +246,18 @@ impl Learn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bound_value_is_echoed_to_its_control() {
+        let mut l = Learn::default();
+        l.arm("vol");
+        l.message(&[0xB2, 7, 10]);
+        l.arm("mute");
+        l.message(&[0x91, 36, 100]);
+        assert_eq!(l.echo("vol", 1.0), vec![vec![0xB2, 7, 127]]);
+        assert_eq!(l.echo("mute", 1.0), vec![vec![0x91, 36, 127]]);
+        assert_eq!(l.echo("pan", 1.0), Vec::<Vec<u8>>::new());
+    }
 
     #[test]
     fn a_moved_knob_drives_the_armed_parameter() {
