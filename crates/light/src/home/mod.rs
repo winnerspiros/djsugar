@@ -372,23 +372,12 @@ impl Rig {
         music: &dyn Fn(Duration) -> Music,
     ) -> Vec<String> {
         let total = self.zones();
-        self.play_looks(now, clock, &|ahead| show.looks(total, &music(ahead)))
-    }
-
-    /// As [`Rig::play`], with `looks(ahead)` giving every zone's look due `ahead` from now.
-    pub fn play_looks(
-        &mut self,
-        now: Instant,
-        clock: Duration,
-        looks: &dyn Fn(Duration) -> Vec<crate::patch::Look>,
-    ) -> Vec<String> {
         let mut base = 0;
         let mut failed = Vec::new();
         for light in &mut self.lights {
             let zones = light.out.zones().max(1);
-            let all = looks(light.out.latency());
-            let Some(all) = all.get(base..base + zones) else { continue };
-            let looks: Vec<Look> = all
+            let all = show.looks(total, &music(light.out.latency()));
+            let looks: Vec<Look> = all[base..base + zones]
                 .iter()
                 .map(|l| {
                     let mut look = Look::from(l);

@@ -304,6 +304,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     // The music video over the whole window keeps no bar above it either.
     let whole = s.view == View::Lib && (s.listen_full || s.listen.film_whole);
     let wide = w >= 1100.0 && !whole;
+    let row = if tall { MODE_ROW } else { TOOLBAR };
     let bar = if wide {
         TOP_BAR
     } else if s.view == View::Lib && tall {
@@ -312,13 +313,13 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     } else if whole {
         // Given the whole screen on its side, the player keeps nothing above it.
         0.0
-    } else if s.view == View::Lib || own_page(s.view) {
-        // The player and Prepare keep the modes alone above them: the decks' tools are not theirs.
-        TOOLBAR
+    } else if mode_of(s.view) != View::Dj {
+        // The other modes keep the modes alone above them: the decks' tools are not theirs.
+        row
     } else if w < 720.0 || (tall && w < 1100.0) {
-        TOOLBAR * 3.0
+        row + TOOLBAR * 3.0
     } else {
-        TOOLBAR
+        row + TOOLBAR
     };
     // The player's pages scroll up under the bar: there the bar is laid last, over their tiles of glass.
     let under = s.view == View::Lib && bar > 0.0;
@@ -335,7 +336,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         if s.view == View::Dj { perform(p, s, r) } else { views(p, s, r, tall) }
     } else {
         if bar > 0.0 && !under {
-            toolbar(p, s, Rect::new(0.0, 0.0, w, bar), theme::PANEL);
+            toolbar(p, s, Rect::new(0.0, 0.0, w, bar), row, theme::PANEL);
         }
         views(p, s, Rect::new(0.0, bar, w, h - bar), tall);
     }
@@ -344,7 +345,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         // Frosted glass of the bar's own colour: what scrolls up under it blurs into it instead of being cut.
         let ink = if wide { INK } else { theme::PANEL };
         p.frost(r.x, r.y, r.w, r.h, fade(ink, 0xc8));
-        if wide { top_bar(p, s, r, 0) } else { toolbar(p, s, r, 0) }
+        if wide { top_bar(p, s, r, 0) } else { toolbar(p, s, r, row, 0) }
     }
     if let Some(t) = s.view_at {
         let k = t.elapsed().as_secs_f32() / crate::state::VIEW_FADE.as_secs_f32();
@@ -1310,7 +1311,7 @@ fn tab_widths<const N: usize>(names: [f32; N], room: f32) -> ([f32; N], f32) {
     const AIR: f32 = 6.0;
     let fit = |small: f32, air: f32| names.map(|w| (w * small + air).max(TOUCH));
     let all = |w: [f32; N]| w.iter().sum::<f32>();
-    let small = [1.0, 0.92, 0.84, 0.76, 0.7, 0.62].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.62);
+    let small = [1.0, 0.92, 0.84, 0.76, 0.7].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.7);
     // More air widens every tab not held at the least width: halve towards the air that fills the room.
     // At the smallest letters with no room left, the tabs give up a little of their air.
     let least = if all(fit(small, AIR)) > room { 4.0 } else { AIR };
@@ -1343,58 +1344,104 @@ fn mark(p: &mut Painter, x: f32, cy: f32) -> f32 {
     cx + rad + 8.0
 }
 
-/// The bar on a narrow window, on `fill`: none when it lies as glass over what scrolls under it.
-fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
-    p.rect(r.x, r.y, r.w, r.h, 0.0, fill);
-    p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-    let two = r.h > TOOLBAR;
-    // The app menu button: three lines.
-    let mb = Rect::new(r.x + 6.0, r.y + 6.0, TOOLBAR - 12.0, TOOLBAR - 12.0);
-    if s.app_menu || s.pressed(Target::AppMenu) {
-        p.rect(mb.x, mb.y, mb.w, mb.h, 6.0, theme::PRESSED);
+/// The six modes, in the same order on every bar.
+const MODES: [(&str, View); 6] = [
+    ("Perform", View::Dj),
+    ("Prepare", View::Prepare),
+    ("Listen", View::Lib),
+    ("Lighting", View::Light),
+    ("Create", View::Create),
+    ("Games", View::Games),
+];
+/// Perform's own panes, picked under the modes while Perform is open.
+const PANES: [(&str, View); 5] =
+    [("DECKS", View::Dj), ("WAVE", View::Wave), ("FX", View::Fx), ("STREAM", View::Stream), ("CTL", View::Ctl)];
+/// The narrow bar's row of modes upright: a thumb's height, an icon over each name. Lying, the
+/// row keeps the decks' room: the names alone, a bar's height.
+const MODE_ROW: f32 = 48.0;
+const MODE_NAME: Style = Style::new(10.5, Weight::Semibold, TEXT);
+
+/// The mode a view is part of: each of Perform's panes is Perform.
+pub(crate) fn mode_of(v: View) -> View {
+    if PANES.iter().any(|&(_, pane)| pane == v) { View::Dj } else { v }
+}
+
+/// The six modes across `r`, each an icon over its name when the row is a thumb's height.
+fn modes(p: &mut Painter, s: &mut State, r: Rect) {
+    let (widths, small) = tab_widths(MODES.map(|(name, _)| p.text_width(MODE_NAME, name).max(40.0)), r.w);
+    let name = Style { px: MODE_NAME.px * small, ..MODE_NAME };
+    let mut x = r.x;
+    for ((label, v), w) in MODES.into_iter().zip(widths) {
+        let b = Rect::new(x, r.y, w, r.h);
+        x += w;
+        let on = mode_of(s.view) == v;
+        if on {
+            p.rect(b.x + 2.0, b.y + 4.0, b.w - 4.0, b.h - 8.0, 8.0, theme::RAISED);
+            p.rect(b.x + b.w * 0.5 - 10.0, b.y + b.h - 4.0, 20.0, 2.5, 1.2, ACCENT);
+        } else if s.pressed(Target::View(v)) {
+            p.rect(b.x + 2.0, b.y + 4.0, b.w - 4.0, b.h - 8.0, 9.0, theme::PRESSED);
+        }
+        let base = if r.h >= MODE_ROW {
+            mode_icon(p, v, b.x + b.w * 0.5, b.y + 17.0, if on { ACCENT } else { theme::DIM });
+            b.y + 38.0
+        } else {
+            b.y + b.h * 0.5 + 4.0
+        };
+        let ink = Style { colour: if on { TEXT } else { theme::DIM }, ..name };
+        p.text(b.x + (b.w - p.text_width(ink, label)) * 0.5, base, ink, label);
+        hit(s, b, Target::View(v));
     }
-    for i in 0..3 {
-        p.rect(mb.x + mb.w * 0.25, mb.y + mb.h * 0.5 - 6.0 + i as f32 * 5.5, mb.w * 0.5, 1.6, 0.8, TEXT);
+}
+
+/// A mode's mark, drawn in lines about `(cx, cy)`.
+fn mode_icon(p: &mut Painter, v: View, cx: f32, cy: f32, ink: u32) {
+    match v {
+        View::Dj => {
+            for dx in [-5.5, 5.5] {
+                p.outlined(cx + dx - 4.5, cy - 4.5, 9.0, 9.0, 4.5, 0, 1.5, ink);
+                p.rect(cx + dx - 1.0, cy - 1.0, 2.0, 2.0, 1.0, ink);
+            }
+        }
+        View::Prepare => {
+            for (i, len) in [14.0, 10.0, 12.0].into_iter().enumerate() {
+                p.rect(cx - 7.0, cy - 5.0 + i as f32 * 4.5, len, 1.8, 0.9, ink);
+            }
+        }
+        View::Lib => {
+            p.disc(cx - 3.0, cy + 3.5, 2.8, ink, ink);
+            p.line((cx - 0.4, cy + 3.5), (cx - 0.4, cy - 6.0), 1.6, ink);
+            p.line((cx - 0.4, cy - 6.0), (cx + 5.0, cy - 3.5), 1.6, ink);
+        }
+        View::Light => {
+            p.outlined(cx - 5.0, cy - 7.0, 10.0, 10.0, 5.0, 0, 1.5, ink);
+            p.rect(cx - 2.5, cy + 4.0, 5.0, 1.6, 0.8, ink);
+            p.rect(cx - 1.8, cy + 6.2, 3.6, 1.4, 0.7, ink);
+        }
+        View::Create => {
+            p.outlined(cx - 8.0, cy - 5.5, 16.0, 11.0, 2.0, 0, 1.5, ink);
+            for dx in [-2.7, 2.7] {
+                p.rect(cx + dx - 1.0, cy - 5.5, 2.0, 6.5, 0.5, ink);
+            }
+        }
+        _ => {
+            p.outlined(cx - 8.5, cy - 5.0, 17.0, 10.0, 5.0, 0, 1.5, ink);
+            p.rect(cx - 6.0, cy - 0.7, 5.0, 1.4, 0.7, ink);
+            p.rect(cx - 4.2, cy - 2.5, 1.4, 5.0, 0.7, ink);
+            p.disc(cx + 3.0, cy + 1.0, 1.1, ink, ink);
+            p.disc(cx + 5.2, cy - 1.2, 1.1, ink, ink);
+        }
     }
-    hit(s, mb, Target::AppMenu);
-    // A phone held upright has no room for the name beside seven views: the mark alone says whose app it is.
-    let (lx, cy) = (mb.x + mb.w + 6.0, r.y + TOOLBAR * 0.5);
-    // Narrower still, the ten tabs take the mark's room too.
-    let mut x = if r.w < 420.0 {
-        lx - 6.0
-    } else if r.w < 480.0 {
-        mark(p, lx, cy)
-    } else {
-        logo(p, lx, cy) + 12.0
-    };
-    let views = [
-        ("DJ", View::Dj),
-        ("WAVE", View::Wave),
-        ("LIB", View::Lib),
-        ("FX", View::Fx),
-        ("STREAM", View::Stream),
-        ("CTL", View::Ctl),
-        ("PREP", View::Prepare),
-        ("LIGHT", View::Light),
-        ("CREATE", View::Create),
-        ("GAMES", View::Games),
-    ];
-    // All the bar on a narrow window (also where a view shows the bar's first row alone), a fixed share else.
-    let room = if two {
-        r.w - x - if r.w < 420.0 { 1.0 } else { 6.0 }
-    } else if r.w < 760.0 {
-        (44.0 * views.len() as f32).min(r.w - x - 6.0)
-    } else {
-        58.0 * views.len() as f32
-    };
-    let (widths, small) = tab_widths(views.map(|(label, _)| p.text_width(TAB, label)), room);
+}
+
+/// `items` as a segmented control across `r`: the open one raised with an accent underline; returns the width used.
+fn segments<const N: usize>(p: &mut Painter, s: &mut State, items: [(&str, View); N], r: Rect) -> f32 {
+    let (widths, small) = tab_widths(items.map(|(label, _)| p.text_width(TAB, label)), r.w);
     let strip: f32 = widths.iter().sum();
     let tab = Style { px: TAB.px * small, ..TAB };
-    // The views as a segmented control: the open one raised, with an accent underline.
-    p.outlined(x, r.y + 4.0, strip, TOOLBAR - 8.0, 9.0, theme::WELL, 1.0, theme::BORDER);
-    let mut bx = x;
-    for ((label, v), tw) in views.into_iter().zip(widths) {
-        let b = Rect::new(bx, r.y + 4.0, tw, TOOLBAR - 8.0);
+    p.outlined(r.x, r.y + 4.0, strip, r.h - 8.0, 9.0, theme::WELL, 1.0, theme::BORDER);
+    let mut bx = r.x;
+    for ((label, v), tw) in items.into_iter().zip(widths) {
+        let b = Rect::new(bx, r.y + 4.0, tw, r.h - 8.0);
         bx += tw;
         if s.view == v {
             p.glow(b.x + 2.0, b.y + 3.0, b.w - 4.0, b.h - 4.0, 7.0, 4.0, fade(rgb(0x000000), 0x90));
@@ -1405,19 +1452,49 @@ fn toolbar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
         }
         let ink = Style { colour: if s.view == v { TEXT } else { theme::DIM }, ..tab };
         p.text(b.x + (b.w - p.text_width(ink, label)) * 0.5, b.y + b.h * 0.5 + 4.0, ink, label);
-        hit(s, b, Target::View(v));
+        hit(s, Rect::new(b.x, r.y, b.w, r.h), Target::View(v));
     }
-    x += strip + 8.0;
+    strip
+}
+
+/// The bar on a narrow window, on `fill`: none when it lies as glass over what scrolls under it.
+fn toolbar(p: &mut Painter, s: &mut State, r: Rect, row: f32, fill: u32) {
+    p.rect(r.x, r.y, r.w, r.h, 0.0, fill);
+    p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    let two = r.h > row + TOOLBAR;
+    // The app menu button: three lines, the row's whole height to touch.
+    let mb = Rect::new(r.x, r.y, 40.0, row);
+    if s.app_menu || s.pressed(Target::AppMenu) {
+        p.rect(mb.x + 6.0, mb.y + mb.h * 0.5 - 14.0, mb.w - 10.0, 28.0, 6.0, theme::PRESSED);
+    }
+    for i in 0..3 {
+        p.rect(mb.x + 15.0, mb.y + mb.h * 0.5 - 6.0 + i as f32 * 5.5, 14.0, 1.6, 0.8, TEXT);
+    }
+    hit(s, mb, Target::AppMenu);
+    // The name, then the mark alone, give their room up to the six modes as the window narrows.
+    let (lx, cy) = (mb.x + mb.w + 4.0, r.y + row * 0.5);
+    let x = if r.w < 480.0 {
+        mb.x + mb.w
+    } else if r.w < 620.0 {
+        mark(p, lx, cy)
+    } else {
+        logo(p, lx, cy) + 12.0
+    };
+    modes(p, s, Rect::new(x, r.y, (84.0 * MODES.len() as f32).min(r.w - x - 4.0), row));
     s.search_in_bar = false;
-    if s.view == View::Lib || own_page(s.view) {
+    if mode_of(s.view) != View::Dj {
         return;
     }
-    let r = if two {
-        x = r.x + 6.0;
-        p.rect(r.x, r.y + TOOLBAR - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-        Rect::new(r.x, r.y + TOOLBAR, r.w, TOOLBAR)
+    // Perform's own panes under the modes: a row of their own upright, before the decks' tools lying.
+    p.rect(r.x, r.y + row - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    let under = Rect::new(r.x, r.y + row, r.w, TOOLBAR);
+    let (r, mut x) = if two {
+        segments(p, s, PANES, Rect::new(r.x + 6.0, under.y, r.w - 12.0, TOOLBAR));
+        p.rect(r.x, under.y + TOOLBAR - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+        (Rect::new(r.x, under.y + TOOLBAR, r.w, TOOLBAR), r.x + 6.0)
     } else {
-        r
+        let panes = segments(p, s, PANES, Rect::new(r.x + 6.0, under.y, 52.0 * PANES.len() as f32, TOOLBAR));
+        (under, r.x + 14.0 + panes)
     };
     let h = r.h - 8.0;
     crate::float::mic_button(p, s, Rect::new(x, r.y + 4.0, h, h));
@@ -1522,24 +1599,18 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     hit(s, mb, Target::AppMenu);
     x += mb.w + 10.0;
     // The modes: performing on the decks, preparing tracks, or just listening through the library.
-    let modes = [
-        ("Perform", View::Dj),
-        ("Prepare", View::Prepare),
-        ("Listen", View::Lib),
-        ("Lighting", View::Light),
-        ("Create", View::Create),
-        ("Games", View::Games),
-    ];
+    let modes = MODES;
     let tw = 78.0;
     p.outlined(x, r.y + 10.0, tw * modes.len() as f32, 32.0, 16.0, theme::CONTROL, 1.0, theme::BORDER);
     for (n, (label, v)) in modes.into_iter().enumerate() {
         let b = Rect::new(x + n as f32 * tw, r.y + 10.0, tw, 32.0);
-        if s.view == v {
+        let on = mode_of(s.view) == v;
+        if on {
             p.rect(b.x + 3.0, b.y + 3.0, b.w - 6.0, b.h - 6.0, 13.0, ACCENT);
         } else if s.pressed(Target::View(v)) {
             p.rect(b.x + 3.0, b.y + 3.0, b.w - 6.0, b.h - 6.0, 13.0, theme::PRESSED);
         }
-        let ink = Style { colour: if s.view == v { rgb(0x151329) } else { theme::DIM }, ..TAB };
+        let ink = Style { colour: if on { rgb(0x151329) } else { theme::DIM }, ..TAB };
         p.text(b.x + (b.w - p.text_width(ink, label)) * 0.5, cy + 4.0, ink, label);
         hit(s, b, Target::View(v));
     }
@@ -4598,44 +4669,32 @@ mod notice_tests {
     }
 
     #[test]
-    fn every_views_name_fits_its_tab_on_the_upright_phone() {
-        // The owner's phone, a narrower one and the smallest window the app opens at.
-        for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (360.0, 760.0), (320.0, 640.0)] {
-            let mut s = State::new(None, |_| None, None, 48_000);
-            s.view = View::Prepare;
-            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-            p.begin(2.6);
-            paint(&mut p, &mut s, w, h);
-            let views = [
-                View::Dj,
-                View::Wave,
-                View::Lib,
-                View::Fx,
-                View::Stream,
-                View::Ctl,
-                View::Prepare,
-                View::Light,
-                View::Create,
-                View::Games,
-            ];
-            let names = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "LIGHT", "CREATE", "GAMES"];
-            let tabs: Vec<Rect> = views.iter().map(|&v| s.rect_of(Target::View(v)).expect("a tab")).collect();
-            for (n, (t, name)) in tabs.iter().zip(names).enumerate() {
-                // Upright phones write the ten names smaller instead, and they still stand in their tabs.
-                let small = if w < 340.0 {
-                    0.62
-                } else if w < 420.0 {
-                    0.76
-                } else {
-                    1.0
-                };
-                assert!(p.text_width(TAB, name) * small + 4.0 <= t.w, "{w}: {name} fits its tab of {} points", t.w);
-                assert!(
-                    t.w >= 24.0 && t.x + t.w <= w,
-                    "{w}: {name} is big enough to touch and on the screen, at {t:?}"
-                );
-                if let Some(next) = tabs.get(n + 1) {
-                    assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
+    fn the_upright_bar_has_the_six_modes_and_perform_its_panes_under_them() {
+        // The owner's phone, the common sizes and the smallest window the app opens at.
+        for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (412.0, 915.0), (360.0, 800.0), (320.0, 640.0)] {
+            for view in [View::Dj, View::Wave, View::Games] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = view;
+                let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+                p.begin(2.6);
+                paint(&mut p, &mut s, w, h);
+                let tabs: Vec<Rect> = MODES.iter().map(|&(_, v)| s.rect_of(Target::View(v)).expect("a mode")).collect();
+                for (n, (t, (name, _))) in tabs.iter().zip(MODES).enumerate() {
+                    assert!(t.y == 0.0 && t.h >= 48.0 && t.w >= 40.0, "{w}: {name} is a thumb's target, {t:?}");
+                    assert!(p.text_width(MODE_NAME, name) * 0.84 <= t.w && t.x + t.w <= w, "{w}: {name} fits, {t:?}");
+                    if let Some(next) = tabs.get(n + 1) {
+                        assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
+                    }
+                }
+                // Perform's panes are a row under the modes, and only in Perform.
+                for (name, v) in PANES.into_iter().skip(1) {
+                    let pane = s.rect_of(Target::View(v));
+                    if view == View::Games {
+                        assert!(pane.is_none(), "{w}: {name} is Perform's alone");
+                    } else {
+                        let t = pane.expect("a pane");
+                        assert!(t.y >= MODE_ROW && t.x + t.w <= w && t.w >= 40.0, "{w}: {name} under the modes, {t:?}");
+                    }
                 }
             }
         }

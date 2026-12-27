@@ -136,7 +136,8 @@ fn wide_bars(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
     }
 }
 
-/// Upright the player has no bar of modes: its home's way to the decks leads back to one, and so to `tab`.
+/// Upright the player has no bar of modes, and Perform's panes show only in Perform: the way to the decks
+/// leads back to them, and so to `tab`.
 fn via_decks(ui: &mut Ui, r: &mut Renderer<'_>, tab: &str) -> bool {
     ui.tap("ListenTab(0)");
     ui.render(r);
@@ -359,6 +360,10 @@ fn main() {
             continue;
         }
         for view in VIEWS {
+            // Prepare, Lighting and Create turn the phone on its side: they have no upright frames.
+            if h > w && matches!(view, "PREP" | "LIGHT" | "CREATE") {
+                continue;
+            }
             let tab = format!("View({})", view_name(view));
             // Wide windows show the six modes; every view is also on Ctrl+Alt+1 to 9 and 0.
             let wide = w as f32 / scale >= 1100.0;
@@ -377,6 +382,17 @@ fn main() {
             // The player keeps only the modes above it (its own search is on its library page).
             // Prepare keeps them too, as the decks' tools are not its own.
             let player = matches!(view, "LIB" | "PREP" | "LIGHT" | "CREATE" | "GAMES") && !wide;
+            // Every bar names the six modes alone; Perform's panes are under them only in Perform.
+            let upright_player = view == "LIB" && h > w && !wide;
+            for mode in ["Dj", "Prepare", "Lib", "Light", "Create", "Games"].iter().filter(|_| !upright_player) {
+                if !shown.iter().any(|(t, _)| *t == format!("View({mode})")) {
+                    faults.push(format!("{name} {view}: the bar lost the {mode} mode"));
+                }
+            }
+            let panes = shown.iter().any(|(t, _)| t == "View(Wave)" || t == "View(Ctl)");
+            if !wide && panes == player {
+                faults.push(format!("{name} {view}: Perform's panes shown {panes} outside Perform's"));
+            }
             for want in TOOLBAR.iter().filter(|t| !player && (!wide || !t.starts_with("Browse"))) {
                 if !shown.iter().any(|(t, _)| t == want) {
                     faults.push(format!("{name} {view}: toolbar lost {want}"));

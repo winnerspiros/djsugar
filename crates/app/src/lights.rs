@@ -1,18 +1,71 @@
-//! The rig and its show: fixtures in the lighting crate's patch, groups, and each frame's looks worked out from
-//! the music (auto), the hands on the controls (manual), or both with the hands on top (hybrid). Frames go out
-//! over Art-Net, sACN and USB; everyday lamps, the torch and the screen follow the same show.
+//! The rig and its show: fixtures patched into DMX universes, groups, and each frame's looks worked out
+//! from the music (auto), the hands on the controls (manual), or both with the hands on top (hybrid).
 
-use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::net::UdpSocket;
+use std::time::Duration;
 
-use djsugar_light::fixture::{Channel, Definition, Function, Kind, Mode as Layout};
-use djsugar_light::home::{self, Brand, Found as Heard, Lamp, Pairing, Rig};
-use djsugar_light::output::{Output, Router};
-use djsugar_light::patch::{Fixture, Look, Patch};
-use djsugar_light::{artnet, fx, gdtf, ofl, sacn, usb};
+/// What a fixture is, which says how many channels it takes and what they mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Dimmer, red, green, blue, white, strobe.
+    Par,
+    /// Pan, tilt (16-bit each), dimmer, red, green, blue, strobe, speed.
+    Head,
+    /// Dimmer, rate.
+    Strobe,
+    /// Dimmer then four red-green-blue cells.
+    Bar,
+}
+
+impl Kind {
+    pub const ALL: [Self; 4] = [Self::Par, Self::Head, Self::Strobe, Self::Bar];
+
+    pub fn channels(self) -> u16 {
+        match self {
+            Self::Par => 6,
+            Self::Head => 10,
+            Self::Strobe => 2,
+            Self::Bar => 13,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Par => "Par",
+            Self::Head => "Moving head",
+            Self::Strobe => "Strobe",
+            Self::Bar => "LED bar",
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Par => "PAR",
+            Self::Head => "HEAD",
+            Self::Strobe => "STROBE",
+            Self::Bar => "BAR",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fixture {
+    pub name: String,
+    pub kind: Kind,
+    /// Universe from 0, first channel from 1.
+    pub universe: u16,
+    pub address: u16,
+    pub group: u8,
+    /// Where it hangs in the room, in metres: across, up, and from the back wall toward the floor's front.
+    pub at: [f32; 3],
+}
+
+/// A node that answered a search on the network.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub name: String,
+    pub ip: [u8; 4],
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -23,7 +76,7 @@ pub enum Mode {
     Hybrid,
 }
 
-/// The auto show's drive; `Follow` takes it from the energy heard.
+/// The auto show's character; `Follow` picks one from the tempo and energy heard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preset {
     #[default]
@@ -47,15 +100,26 @@ impl Preset {
         }
     }
 
-    /// The energy the show is run at, 0 to 1, for an energy heard of 1 to 10 (0 unknown).
-    fn energy(self, heard: u8) -> f32 {
+    /// The one to play for a tempo and an energy of 1 to 10 (0 unknown).
+    fn chosen(self, bpm: f32, energy: u8) -> Self {
+        if self != Self::Follow {
+            return self;
+        }
+        match (bpm, energy) {
+            (b, _) if b > 0.0 && b < 105.0 => Self::Lounge,
+            (_, e) if e >= 9 => Self::Festival,
+            (b, _) if b >= 128.0 => Self::Techno,
+            _ => Self::House,
+        }
+    }
+
+    /// Base hue, hue step between groups, and how hard it moves (0 to 1).
+    fn palette(self) -> (f32, f32, f32) {
         match self {
-            Self::Follow if heard == 0 => 0.6,
-            Self::Follow => f32::from(heard.min(10)) / 10.0,
-            Self::Lounge => 0.3,
-            Self::House => 0.6,
-            Self::Techno => 0.8,
-            Self::Festival => 1.0,
+            Self::Lounge => (0.07, 0.04, 0.25),
+            Self::House => (0.88, 0.18, 0.6),
+            Self::Techno => (0.6, 0.5, 0.8),
+            Self::Festival | Self::Follow => (0.95, 0.33, 1.0),
         }
     }
 }
@@ -85,45 +149,16 @@ pub struct Music {
     pub mixing: bool,
 }
 
-impl Music {
-    /// The beat `ahead` from now.
-    fn beat_in(&self, ahead: Duration) -> f64 {
-        self.beat + ahead.as_secs_f64() * f64::from(self.bpm) / 60.0
-    }
-
-    /// The music `ahead` from now as the effect engine reads it; between songs the show stands still.
-    fn engine(&self, ahead: Duration, preset: Preset) -> fx::Music {
-        let quiet = fx::Music {
-            beat: 0.0,
-            beats_per_bar: 4,
-            section: fx::Section::Intro,
-            energy: 0.2,
-            kick: 0.0,
-            vocal: 0.3,
-            mix: None,
-        };
-        if !self.playing {
-            return quiet;
-        }
-        let beat = self.beat_in(ahead);
-        // The kick lands on the beat in the music this plays; its stem is not heard here.
-        let kick = (1.0 - beat.rem_euclid(1.0) as f32).powi(3);
-        let section = match self.part {
-            Part::Groove => fx::Section::Verse,
-            Part::Build => fx::Section::Build,
-            Part::Drop => fx::Section::Drop,
-            Part::Break => fx::Section::Break,
-        };
-        fx::Music {
-            beat,
-            section,
-            energy: preset.energy(self.energy),
-            kick,
-            vocal: self.level * 0.6,
-            mix: self.mixing.then_some(0.5),
-            ..quiet
-        }
-    }
+/// One fixture's look this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub dim: f32,
+    pub rgb: [f32; 3],
+    /// -1 to 1 each, the middle straight down.
+    pub pan: f32,
+    pub tilt: f32,
+    /// Strobe rate 0 to 1.
+    pub strobe: f32,
 }
 
 /// What the hands set; `held` says which of them hybrid lays over the show.
@@ -147,223 +182,8 @@ impl Default for Hands {
 
 pub const SCENES: usize = 8;
 
-/// The sorts a rig starts with before any library is fetched: short label and name.
-pub const STARTERS: [(&str, &str); 4] =
-    [("PAR", "Par"), ("HEAD", "Moving head"), ("STROBE", "Strobe"), ("BAR", "LED bar")];
-
-/// A starter as most fixtures of its sort lay out their channels.
-fn starter(n: usize) -> Definition {
-    use Function::*;
-    let (kind, jobs): (Kind, &[Function]) = match n {
-        0 => (Kind::Par, &[Dimmer, Red, Green, Blue, White, Strobe]),
-        1 => (Kind::MovingHead, &[Pan, Pan, Tilt, Tilt, Dimmer, Red, Green, Blue, Strobe, PanTiltSpeed]),
-        2 => (Kind::Strobe, &[Dimmer, Strobe]),
-        _ => (Kind::Bar, &[Dimmer, Red, Green, Blue, Red, Green, Blue, Red, Green, Blue, Red, Green, Blue]),
-    };
-    let channels = jobs
-        .iter()
-        .enumerate()
-        .map(|(i, &f)| {
-            // A second pan or tilt in a row is the fine half of the first.
-            let fine = i > 0 && matches!(f, Pan | Tilt) && jobs[i - 1] == f;
-            let name = if fine { format!("{f:?} fine") } else { format!("{f:?}") };
-            Channel { name, function: f, fine_of: fine.then(|| i - 1), default: 0, ranges: Vec::new() }
-        })
-        .collect::<Vec<_>>();
-    let mode = Layout { name: format!("{}ch", channels.len()), channels };
-    Definition {
-        manufacturer: "Generic".into(),
-        name: STARTERS[n.min(3)].1.into(),
-        kind,
-        pan_degrees: None,
-        tilt_degrees: None,
-        modes: vec![mode],
-    }
-}
-
-/// Whether a fixture moves, which says how the stage draws its beam.
-pub fn moves(f: &Fixture) -> bool {
-    matches!(f.definition.kind, Kind::MovingHead | Kind::Scanner)
-}
-
-/// Where the patch's universes are sent.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Out {
-    /// Art-Net to every node on the network.
-    Broadcast,
-    /// Art-Net to one node: its address and name.
-    Node(Ipv4Addr, String),
-    /// sACN to the universes' multicast groups.
-    Sacn,
-    /// A USB widget; the first one carries universe 1, the next universe 2.
-    Usb(PathBuf),
-}
-
-impl Out {
-    pub fn name(&self) -> String {
-        match self {
-            Out::Broadcast => "ART-NET ALL".into(),
-            Out::Node(ip, name) => format!("{} {ip}", name.to_uppercase()),
-            Out::Sacn => "SACN".into(),
-            Out::Usb(p) => format!("USB {}", p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
-        }
-    }
-}
-
-/// The fixture library, fetched on demand.
-#[derive(Debug, Default)]
-pub enum Library {
-    #[default]
-    Absent,
-    Fetching,
-    Failed(String),
-    Ready(Vec<Arc<Definition>>),
-}
-
-/// What the words typed in Lighting are for.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Typing {
-    /// A search of the library by maker and model.
-    Find,
-    /// A new name for a group.
-    Group(usize),
-    /// The `n`th thing a lamp asks before it obeys.
-    Secret(Heard, usize),
-}
-
-/// What a lamp of a make asks for, in order, when its pairing needs words.
-pub fn asks(brand: Brand) -> &'static [&'static str] {
-    match brand {
-        Brand::Miio => &["Device token (32 hex digits)"],
-        Brand::Tuya => &["Local key of the device"],
-        Brand::Tapo => &["Account e-mail", "Account password"],
-        Brand::HomeAssistant => &["Long-lived access token"],
-        Brand::SmartThings => &["Personal access token"],
-        _ => &[],
-    }
-}
-
-/// How to get a found lamp to obey, in a line.
-pub fn hint(brand: Brand) -> &'static str {
-    match brand.pairing() {
-        Pairing::None => "Ready: tap ADD",
-        Pairing::PressLink => "Press the bridge's link button, then PAIR within 30 s",
-        Pairing::HoldPower => "Hold its power button 5-7 s until it flashes, then PAIR",
-        Pairing::AllowLan => "Turn on LAN control in the maker's phone app once, then ADD",
-        Pairing::DeviceKey => "Needs the device key from the maker's account: tap KEY",
-        Pairing::Account => "Needs the maker's account sign-in, used on this network only",
-        Pairing::Token => "Needs an access token made on the service's site: tap TOKEN",
-    }
-}
-
-/// The button a found lamp's pairing starts with.
-pub fn action(brand: Brand) -> &'static str {
-    match brand.pairing() {
-        Pairing::None | Pairing::AllowLan => "ADD",
-        Pairing::PressLink | Pairing::HoldPower => "PAIR",
-        Pairing::DeviceKey => "KEY",
-        Pairing::Account => "SIGN IN",
-        Pairing::Token => "TOKEN",
-    }
-}
-
-pub fn brand_name(brand: Brand) -> &'static str {
-    match brand {
-        Brand::Torch => "Torch",
-        Brand::Screen => "Screen",
-        Brand::Hue | Brand::HueStream => "Hue",
-        Brand::Yeelight | Brand::YeelightMusic => "Yeelight",
-        Brand::Miio => "Mi Home",
-        Brand::SmartThings => "SmartThings",
-        Brand::Lifx => "LIFX",
-        Brand::Wiz => "WiZ",
-        Brand::Govee => "Govee",
-        Brand::Tuya => "Tuya",
-        Brand::Nanoleaf => "Nanoleaf",
-        Brand::Kasa => "Kasa",
-        Brand::Tapo => "Tapo",
-        Brand::Elgato => "Elgato",
-        Brand::Wled => "WLED",
-        Brand::HomeAssistant => "Home Assistant",
-    }
-}
-
-/// Work done off the frame, handed back.
-enum Done {
-    Nodes(Vec<artnet::Node>),
-    Heard(Vec<Heard>),
-    Lamps(Brand, Result<Vec<Box<dyn Lamp>>, String>),
-    Library(Result<Vec<Definition>, String>),
-    Gdtf(Result<Option<Definition>, String>),
-}
-
-/// Opens a found lamp with what the user gave for it.
-fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
-    use djsugar_light::home::yeelight;
-    use djsugar_light::home::{
-        elgato, govee, hub, hue, kasa, lifx, miio, nanoleaf, smartthings, tapo, tuya, wiz, wled,
-    };
-    let s = |n: usize| said.get(n).map_or("", String::as_str);
-    let one = |l: Box<dyn Lamp>| vec![l];
-    Ok(match f.brand {
-        Brand::Hue | Brand::HueStream => {
-            let paired = hue::pair(f.ip)?;
-            let (lamps, areas) = hue::lamps(f.ip, &paired.user)?;
-            match areas.first() {
-                Some(area) => one(Box::new(hue::Stream::new(f.ip, &paired, area)?)),
-                None => lamps
-                    .iter()
-                    .map(|(id, name)| Box::new(hue::Bulb::new(f.ip, &paired.user, id, name)) as Box<dyn Lamp>)
-                    .collect(),
-            }
-        }
-        Brand::Nanoleaf => one(Box::new(nanoleaf::Nanoleaf::new(f.ip, &f.name, &nanoleaf::pair(f.ip)?)?)),
-        Brand::Yeelight | Brand::YeelightMusic => one(Box::new(yeelight::Yeelight::new(f.ip, f.port, &f.name, true)?)),
-        Brand::Miio => one(Box::new(miio::Miio::new(f.ip, &f.name, s(0))?)),
-        Brand::Tuya => one(Box::new(tuya::Tuya::new(f.ip, &f.name, &f.id, s(0))?)),
-        Brand::Tapo => one(Box::new(tapo::Tapo::new(f.ip, &f.name, s(0), s(1))?)),
-        Brand::Lifx => one(Box::new(lifx::Lifx::new(f.ip, &f.name)?)),
-        Brand::Wiz => one(Box::new(wiz::Wiz::new(f.ip, &f.name)?)),
-        Brand::Govee => one(Box::new(govee::Govee::new(f.ip, &f.name)?)),
-        Brand::Kasa => one(Box::new(kasa::Kasa::new(f.ip, &f.name, false)?)),
-        Brand::Elgato => one(Box::new(elgato::Elgato::new(f.ip, f.port, &f.name, false))),
-        Brand::Wled => {
-            let pixels = wled::Wled::count(f.ip)?;
-            one(Box::new(wled::Wled::new(f.ip, &f.name, pixels, pixels.clamp(1, 10))?))
-        }
-        Brand::HomeAssistant => {
-            let at = (f.ip, f.port).into();
-            let lights = hub::lights(at, s(0))?;
-            lights.iter().map(|(id, name)| Box::new(hub::Hub::new(at, s(0), id, name)) as Box<dyn Lamp>).collect()
-        }
-        Brand::SmartThings => {
-            let lights = smartthings::lights(s(0))?;
-            lights
-                .iter()
-                .map(|(id, name)| Box::new(smartthings::SmartThings::new(s(0), id, name)) as Box<dyn Lamp>)
-                .collect()
-        }
-        Brand::Torch | Brand::Screen => Vec::new(),
-    })
-}
-
-/// A component id for sACN, the same for every send of this run.
-fn cid() -> [u8; 16] {
-    use std::hash::BuildHasher;
-    let h = std::collections::hash_map::RandomState::new();
-    let mut id = [0; 16];
-    id[..8].copy_from_slice(&h.hash_one(1u8).to_le_bytes());
-    id[8..].copy_from_slice(&h.hash_one(2u8).to_le_bytes());
-    id
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
 pub struct Lights {
-    pub patch: Patch,
-    /// Group names in the order shown; a fixture's first group is the one it is shown in.
+    pub fixtures: Vec<Fixture>,
     pub groups: Vec<String>,
     /// The group the hands act on; none for all.
     pub only: Option<u8>,
@@ -376,53 +196,29 @@ pub struct Lights {
     pub flash_beat: bool,
     pub scenes: [Option<Hands>; SCENES],
     pub scene: Option<usize>,
-    /// Outputs the patch is sent to, and whether the lamps follow the show.
-    pub outs: Vec<Out>,
-    pub lamps_on: bool,
-    router: Router,
-    /// The outputs and last universe the router was laid out for.
-    routed: Option<(Vec<Out>, u16)>,
-    pub nodes: Vec<artnet::Node>,
-    pub ports: Vec<PathBuf>,
+    pub found: Vec<Found>,
     pub searching: bool,
-    /// Lamps added, their makes alongside, and the patch the show sees their zones as.
-    pub rig: Rig,
-    pub brands: Vec<Brand>,
-    lamp_patch: Patch,
-    pub heard: Vec<Heard>,
-    pub hearing: bool,
-    /// Lamps being opened now, by make.
-    pub pairing: Vec<Brand>,
-    pub flash: home::screen::Flash,
-    pub library: Library,
-    /// Shown in place of the fixture list.
-    pub browsing: bool,
-    pub find: String,
-    /// A library fixture picked, by index, and its mode.
-    pub chosen: Option<(usize, usize)>,
-    pub typing: Option<Typing>,
-    pub text: String,
-    said: Vec<String>,
-    /// The last thing worth telling: an error or what was done.
-    pub note: String,
-    jobs: (Sender<Done>, Receiver<Done>),
-    starters: Vec<Arc<Definition>>,
-    /// The page shown: fixtures, patch, live, stage, output, lamps.
+    pub search: Option<std::sync::mpsc::Receiver<Vec<Found>>>,
+    /// Art-Net out to every node found (or broadcast with none).
+    pub output: bool,
+    pub socket: Option<UdpSocket>,
+    pub sent: u8,
+    /// The page shown: fixtures, patch, live, stage.
     pub page: u8,
     pub flat: bool,
     /// Camera turn and lift of the 3D stage, in radians.
     pub orbit: (f32, f32),
-    /// The looks worked out last, one per fixture.
+    /// The looks drawn last, one per fixture.
     pub looks: Vec<Look>,
     pub music: Music,
     /// When the rig came up, the clock strobes flash by.
-    pub born: Instant,
+    pub born: std::time::Instant,
 }
 
 impl Default for Lights {
     fn default() -> Self {
         let mut l = Self {
-            patch: Patch::default(),
+            fixtures: Vec::new(),
             groups: vec!["Front".into(), "Back".into(), "Floor".into()],
             only: None,
             picked: None,
@@ -434,30 +230,12 @@ impl Default for Lights {
             flash_beat: false,
             scenes: [None; SCENES],
             scene: None,
-            outs: Vec::new(),
-            lamps_on: true,
-            router: Router::default(),
-            routed: None,
-            nodes: Vec::new(),
-            ports: Vec::new(),
+            found: Vec::new(),
             searching: false,
-            rig: Rig::default(),
-            brands: Vec::new(),
-            lamp_patch: Patch::default(),
-            heard: Vec::new(),
-            hearing: false,
-            pairing: Vec::new(),
-            flash: home::screen::Flash::default(),
-            library: Library::Absent,
-            browsing: false,
-            find: String::new(),
-            chosen: None,
-            typing: None,
-            text: String::new(),
-            said: Vec::new(),
-            note: String::new(),
-            jobs: channel(),
-            starters: (0..STARTERS.len()).map(|n| Arc::new(starter(n))).collect(),
+            search: None,
+            output: false,
+            socket: None,
+            sent: 0,
             page: 2,
             flat: false,
             orbit: (0.5, 0.35),
@@ -467,12 +245,12 @@ impl Default for Lights {
         };
         // A starting rig: four pars on the front truss, two heads at the back, a strobe and a bar.
         for i in 0..4 {
-            l.add_starter(0, [-3.0 + 2.0 * i as f32, 4.0, 1.0], 0);
+            l.add(Kind::Par, [-3.0 + 2.0 * i as f32, 4.0, 1.0], 0);
         }
-        l.add_starter(1, [-2.0, 4.5, -1.5], 1);
-        l.add_starter(1, [2.0, 4.5, -1.5], 1);
-        l.add_starter(2, [0.0, 4.5, -1.5], 1);
-        l.add_starter(3, [0.0, 0.2, -2.0], 2);
+        l.add(Kind::Head, [-2.0, 4.5, -1.5], 1);
+        l.add(Kind::Head, [2.0, 4.5, -1.5], 1);
+        l.add(Kind::Strobe, [0.0, 4.5, -1.5], 1);
+        l.add(Kind::Bar, [0.0, 0.2, -2.0], 2);
         l
     }
 }
@@ -493,98 +271,49 @@ pub fn hue(h: f32, s: f32, v: f32) -> [f32; 3] {
 }
 
 impl Lights {
-    /// Patches a fixture of a definition at the first free channels, in a new universe when the last is full.
-    pub fn add(&mut self, definition: Arc<Definition>, mode: usize, at: [f32; 3], group: usize) -> usize {
-        let n = self.patch.fixtures.iter().filter(|f| f.definition.name == definition.name).count() + 1;
-        let universe = self.patch.fixtures.iter().map(|f| f.universe).max().unwrap_or(0);
-        let name = format!("{} {n}", definition.name);
-        let i = self.patch.add(definition, mode, universe, name);
-        let f = &mut self.patch.fixtures[i];
-        f.position = at;
-        f.groups = self.groups.get(group).cloned().into_iter().collect();
-        i
+    /// Patches a new fixture at the first free channels, in a new universe when the last is full.
+    pub fn add(&mut self, kind: Kind, at: [f32; 3], group: u8) {
+        let n = self.fixtures.iter().filter(|f| f.kind == kind).count() + 1;
+        let (universe, address) = self.free(kind.channels());
+        self.fixtures.push(Fixture { name: format!("{} {n}", kind.name()), kind, universe, address, group, at });
     }
 
-    pub fn add_starter(&mut self, n: usize, at: [f32; 3], group: usize) -> usize {
-        let d = self.starters[n.min(self.starters.len() - 1)].clone();
-        self.add(d, 0, at, group)
-    }
-
-    /// Somewhere on the front truss for a fixture just added.
-    pub fn next_spot(&self) -> [f32; 3] {
-        [-4.0 + (self.patch.fixtures.len() as f32 * 1.3) % 8.0, 4.0, 0.0]
-    }
-
-    /// The group a fixture is shown in, by index.
-    pub fn group_of(&self, i: usize) -> Option<usize> {
-        let first = self.patch.fixtures.get(i)?.groups.first()?;
-        self.groups.iter().position(|g| g == first)
-    }
-
-    /// Steps a fixture on to the next group.
-    pub fn next_group(&mut self, i: usize) {
-        let next = self.group_of(i).map_or(0, |g| (g + 1) % self.groups.len().max(1));
-        if let (Some(f), Some(g)) = (self.patch.fixtures.get_mut(i), self.groups.get(next)) {
-            f.groups = vec![g.clone()];
+    fn free(&self, need: u16) -> (u16, u16) {
+        let last = self.fixtures.iter().map(|f| f.universe).max().unwrap_or(0);
+        let end = self.fixtures.iter().filter(|f| f.universe == last).map(|f| f.address + f.kind.channels()).max();
+        match end {
+            Some(e) if e + need - 1 > 512 => (last + 1, 1),
+            Some(e) => (last, e),
+            None => (0, 1),
         }
     }
 
-    /// Gives group `n` a new name, in every fixture as well; an empty name or one taken is refused.
-    pub fn rename(&mut self, n: usize, name: &str) -> bool {
-        let name = name.trim();
-        if name.is_empty() || self.groups.iter().any(|g| g == name) || n >= self.groups.len() {
-            return false;
-        }
-        let old = std::mem::replace(&mut self.groups[n], name.to_owned());
-        for g in self.patch.fixtures.iter_mut().flat_map(|f| f.groups.iter_mut()) {
-            if *g == old {
-                name.clone_into(g);
-            }
-        }
-        true
-    }
-
-    pub fn add_group(&mut self) {
-        let mut n = self.groups.len() + 1;
-        while self.groups.iter().any(|g| *g == format!("Group {n}")) {
-            n += 1;
-        }
-        self.groups.push(format!("Group {n}"));
-    }
-
-    /// The fixtures whose channels cross another's or run past the universe's end.
+    /// The fixtures whose channels cross another's.
     pub fn clashes(&self) -> Vec<usize> {
-        let mut out: Vec<usize> = self.patch.clashes().into_iter().flat_map(|(a, b)| [a, b]).collect();
-        for (i, f) in self.patch.fixtures.iter().enumerate() {
-            if f.address + f.footprint() > 513 {
-                out.push(i);
-            }
-        }
-        out.sort_unstable();
-        out.dedup();
-        out
+        let span = |f: &Fixture| (f.address, f.address + f.kind.channels() - 1);
+        (0..self.fixtures.len())
+            .filter(|&i| {
+                let (a, b) = span(&self.fixtures[i]);
+                self.fixtures.iter().enumerate().any(|(j, g)| {
+                    let (c, d) = span(g);
+                    j != i && g.universe == self.fixtures[i].universe && a <= d && c <= b
+                }) || b > 512
+            })
+            .collect()
     }
 
-    /// Moves the picked fixture by universes and channels, kept inside the universe.
+    /// Moves the picked fixture by `by` channels or universes, kept inside the universe.
     pub fn shift(&mut self, universe: i32, address: i32) {
-        if let Some(f) = self.picked.and_then(|i| self.patch.fixtures.get_mut(i)) {
+        if let Some(f) = self.picked.and_then(|i| self.fixtures.get_mut(i)) {
             f.universe = (i32::from(f.universe) + universe).clamp(0, 63) as u16;
-            let top = 513 - i32::from(f.footprint());
-            f.address = (i32::from(f.address) + address).clamp(1, top.max(1)) as u16;
-        }
-    }
-
-    /// Puts the picked fixture's first channel at `address` of `universe`, kept inside the universe.
-    pub fn place(&mut self, universe: u16, address: u16) {
-        if let Some(f) = self.picked.and_then(|i| self.patch.fixtures.get_mut(i)) {
-            f.universe = universe;
-            f.address = address.clamp(1, 513u16.saturating_sub(f.footprint()).max(1));
+            let top = 513 - i32::from(f.kind.channels());
+            f.address = (i32::from(f.address) + address).clamp(1, top) as u16;
         }
     }
 
     pub fn remove(&mut self) {
-        if let Some(i) = self.picked.filter(|&i| i < self.patch.fixtures.len()) {
-            self.patch.fixtures.remove(i);
+        if let Some(i) = self.picked.filter(|&i| i < self.fixtures.len()) {
+            self.fixtures.remove(i);
             self.picked = None;
         }
     }
@@ -592,404 +321,240 @@ impl Lights {
     /// Recalls a scene, or keeps the hands in it when the pad is empty.
     pub fn scene_pad(&mut self, n: usize) {
         match self.scenes[n] {
-            Some(h) => self.hands = h,
+            Some(h) => {
+                self.hands = h;
+                self.scene = Some(n);
+            }
             None => {
                 let mut h = self.hands;
                 h.held = [true; 4];
                 self.scenes[n] = Some(h);
+                self.scene = Some(n);
             }
         }
-        self.scene = Some(n);
     }
 
     /// Each fixture's look for this frame.
     pub fn frame(&mut self, m: Music) {
         self.music = m;
-        let ours = |i: usize| self.only.is_none_or(|g| self.group_of(i) == Some(usize::from(g)));
-        let looks = self.looks_of(&self.patch, &ours, Duration::ZERO);
+        let looks: Vec<Look> = (0..self.fixtures.len()).map(|i| self.look(i, m)).collect();
         self.looks = looks;
     }
 
-    /// The looks of a patch due `ahead` from now: the auto show unless manual, the hands over the fixtures
-    /// `ours` takes, then the beat flash, the master and blackout.
-    fn looks_of(&self, patch: &Patch, ours: &dyn Fn(usize) -> bool, ahead: Duration) -> Vec<Look> {
-        let m = self.music.engine(ahead, self.preset);
-        let layers = if self.mode == Mode::Manual { Vec::new() } else { fx::auto(patch, &m) };
-        let show = fx::Show { layers, manual: Vec::new(), master: 1.0, blackout: false };
-        let mut looks = show.looks(patch.fixtures.len(), &m);
-        let h = self.hands;
-        let hand = Look {
-            dimmer: h.dim,
-            color: hue(h.hue, h.sat, 1.0),
-            pan: h.pan,
-            tilt: h.tilt,
-            strobe: h.strobe,
-            ..Look::default()
+    fn look(&self, i: usize, m: Music) -> Look {
+        let f = &self.fixtures[i];
+        if self.blackout {
+            return Look::default();
+        }
+        let ours = self.only.is_none_or(|g| g == f.group);
+        let hands = self.hands;
+        let by_hand = Look {
+            dim: hands.dim,
+            rgb: hue(hands.hue, hands.sat, 1.0),
+            pan: hands.pan,
+            tilt: hands.tilt,
+            strobe: hands.strobe,
         };
-        let flash = (1.0 - self.music.beat_in(ahead).rem_euclid(1.0) as f32 * 4.0).max(0.0);
-        for (i, look) in looks.iter_mut().enumerate() {
-            match self.mode {
-                Mode::Manual if ours(i) => *look = hand,
-                Mode::Manual => *look = Look { dimmer: 0.0, ..hand },
-                Mode::Hybrid if ours(i) => {
-                    let [d, c, p, s] = h.held;
-                    if d {
-                        look.dimmer = h.dim;
-                    }
-                    if c {
-                        look.color = hand.color;
-                    }
-                    if p {
-                        (look.pan, look.tilt) = (h.pan, h.tilt);
-                    }
-                    if s {
-                        look.strobe = h.strobe;
-                    }
+        let mut look = match self.mode {
+            Mode::Manual if ours => by_hand,
+            Mode::Manual => Look { dim: 0.0, ..by_hand },
+            Mode::Auto | Mode::Hybrid => self.show(i, m),
+        };
+        if self.mode == Mode::Hybrid && ours {
+            let [d, c, p, s] = hands.held;
+            if d {
+                look.dim = hands.dim;
+            }
+            if c {
+                look.rgb = by_hand.rgb;
+            }
+            if p {
+                (look.pan, look.tilt) = (hands.pan, hands.tilt);
+            }
+            if s {
+                look.strobe = hands.strobe;
+            }
+        }
+        if self.flash_beat && m.playing {
+            let k = (1.0 - m.beat.fract() as f32 * 4.0).max(0.0);
+            look.dim = look.dim.max(k);
+        }
+        look.dim *= self.master;
+        look
+    }
+
+    /// The auto show: colour turns each bar, the beat pulses, builds speed up, drops hit with strobe and white.
+    fn show(&self, i: usize, m: Music) -> Look {
+        let f = &self.fixtures[i];
+        let preset = self.preset.chosen(m.bpm, m.energy);
+        let (base, step, drive) = preset.palette();
+        if !m.playing {
+            // Between songs: a slow breathing glow in the base colour.
+            return Look { dim: 0.25, rgb: hue(base, 0.7, 1.0), ..Look::default() };
+        }
+        let beat = m.beat as f32;
+        let bar = (m.beat / 4.0).floor() as f32;
+        let frac = beat.fract();
+        let energy = if m.energy == 0 { 0.6 } else { f32::from(m.energy) / 10.0 };
+        let pulse = (1.0 - frac).powf(2.0 + 4.0 * drive);
+        let group = f32::from(f.group);
+        let mut h = base + step * group + if drive > 0.5 { bar * 0.125 } else { bar * 0.02 };
+        let mut sat = 0.85;
+        let mut dim = 0.35 + 0.65 * energy * (0.4 + 0.6 * pulse);
+        let mut strobe = 0.0;
+        let sweep = beat * std::f32::consts::PI * 0.25 + i as f32;
+        let (mut pan, mut tilt) = (sweep.sin() * drive, (sweep * 0.5).cos() * 0.5 * drive);
+        match m.part {
+            Part::Groove => {}
+            Part::Build => {
+                // Rising: chases quicken toward the drop.
+                let chase = ((beat * 2.0).floor() as usize + i) % 2 == 0;
+                dim = if chase { 0.9 } else { 0.2 };
+                (pan, tilt) = (pan * 0.3, -0.6);
+            }
+            Part::Drop => {
+                dim = 0.5 + 0.5 * pulse;
+                if f.kind == Kind::Strobe || (frac < 0.12 && i % 2 == 0) {
+                    strobe = 0.6 + 0.4 * drive;
                 }
-                Mode::Hybrid | Mode::Auto => {}
-            }
-            if self.flash_beat && self.music.playing {
-                look.dimmer = look.dimmer.max(flash);
-            }
-            look.dimmer = (look.dimmer * self.master).clamp(0.0, 1.0);
-            if self.blackout {
-                *look = Look { dimmer: 0.0, color: [0.0; 3], strobe: 0.0, ..*look };
-            }
-        }
-        looks
-    }
-
-    /// Every universe's channels from the looks of this frame.
-    pub fn dmx(&self) -> std::collections::BTreeMap<u16, djsugar_light::Frame> {
-        self.patch.render(&self.looks)
-    }
-
-    /// The outputs offered: Art-Net to all, sACN, each node heard and each USB port seen.
-    pub fn offered(&self) -> Vec<Out> {
-        let mut v = vec![Out::Broadcast, Out::Sacn];
-        v.extend(self.nodes.iter().map(|n| Out::Node(n.ip, n.short_name.clone())));
-        v.extend(self.ports.iter().cloned().map(Out::Usb));
-        v
-    }
-
-    pub fn toggle(&mut self, out: Out) {
-        match self.outs.iter().position(|o| *o == out) {
-            Some(i) => {
-                self.outs.remove(i);
-            }
-            None => self.outs.push(out),
-        }
-    }
-
-    /// Lays out the router for the outputs on and the universes patched.
-    fn reroute(&mut self, last: u16) {
-        let mut router = Router::default();
-        let mut usb = 0;
-        let mut failed = Vec::new();
-        let source = sacn::Source { cid: cid(), name: "DJ Sugar".into(), priority: 100 };
-        for out in &self.outs {
-            for u in 0..=last {
-                let made: std::io::Result<Box<dyn Output>> = match out {
-                    Out::Broadcast => artnet::Sender::new(Ipv4Addr::BROADCAST).map(|s| Box::new(s) as _),
-                    Out::Node(ip, _) => artnet::Sender::new(*ip).map(|s| Box::new(s) as _),
-                    Out::Sacn => sacn::Sender::new(source.clone(), None).map(|s| Box::new(s) as _),
-                    Out::Usb(_) if u != usb => continue,
-                    Out::Usb(p) => usb::Serial::open(p).map(|s| Box::new(s) as _),
-                };
-                match made {
-                    Ok(o) => router.route(u, o),
-                    Err(e) => failed.push(format!("{}: {e}", out.name())),
+                if frac < 0.08 {
+                    sat = 0.0;
                 }
             }
-            if matches!(out, Out::Usb(_)) {
-                usb += 1;
+            Part::Break => {
+                dim = 0.3 + 0.1 * (beat * 0.25).sin();
+                h = base + 0.55;
+                (pan, tilt) = (pan * 0.3, tilt * 0.3);
             }
         }
-        if !failed.is_empty() {
-            self.note = failed.join(", ");
+        if f.kind == Kind::Strobe && m.part != Part::Drop {
+            dim = 0.0;
         }
-        self.router = router;
-        self.routed = Some((self.outs.clone(), last));
+        if m.mixing {
+            // Two songs at once: the room shares both palettes, half and half.
+            h += if i % 2 == 0 { 0.0 } else { 0.5 };
+        }
+        Look { dim: (dim * (0.6 + 0.4 * m.level.max(0.3))).min(1.0), rgb: hue(h, sat, 1.0), pan, tilt, strobe }
     }
 
-    /// Asks the network for Art-Net nodes and looks for USB widgets.
-    pub fn find_nodes(&mut self) {
-        self.ports = usb::ports();
-        if self.searching {
-            return;
+    /// Every universe's 512 channels from the looks of this frame.
+    pub fn dmx(&self) -> Vec<[u8; 512]> {
+        let count = self.fixtures.iter().map(|f| usize::from(f.universe) + 1).max().unwrap_or(0);
+        let mut out = vec![[0u8; 512]; count];
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        for (f, l) in self.fixtures.iter().zip(&self.looks) {
+            let [r, g, b] = l.rgb;
+            let v = match f.kind {
+                Kind::Par => vec![byte(l.dim), byte(r), byte(g), byte(b), 0, byte(l.strobe)],
+                Kind::Head => {
+                    let wide = |v: f32| ((v * 0.5 + 0.5).clamp(0.0, 1.0) * 65535.0) as u16;
+                    let (pa, ti) = (wide(l.pan).to_be_bytes(), wide(l.tilt).to_be_bytes());
+                    vec![pa[0], pa[1], ti[0], ti[1], byte(l.dim), byte(r), byte(g), byte(b), byte(l.strobe), 0]
+                }
+                Kind::Strobe => vec![byte(l.dim), byte(l.strobe)],
+                Kind::Bar => {
+                    let mut v = vec![byte(l.dim)];
+                    for _ in 0..4 {
+                        v.extend([byte(r), byte(g), byte(b)]);
+                    }
+                    v
+                }
+            };
+            let start = usize::from(f.address.max(1)) - 1;
+            let u = &mut out[usize::from(f.universe)];
+            for (k, b) in v.into_iter().enumerate() {
+                if let Some(c) = u.get_mut(start + k) {
+                    *c = b;
+                }
+            }
         }
+        out
+    }
+
+    /// Asks the network for Art-Net nodes; their answers arrive over the next second.
+    pub fn discover(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
         self.searching = true;
-        let tx = self.jobs.0.clone();
+        self.search = Some(rx);
         std::thread::spawn(move || {
-            let _ = tx.send(Done::Nodes(artnet::discover(Duration::from_secs(1)).unwrap_or_default()));
+            let _ = tx.send(poll().unwrap_or_default());
         });
     }
 
-    /// Asks the network for every make of lamp.
-    pub fn find_lamps(&mut self) {
-        if self.hearing {
-            return;
-        }
-        self.hearing = true;
-        let tx = self.jobs.0.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(Done::Heard(home::discover(Duration::from_secs(3))));
-        });
-    }
-
-    /// Starts on a found lamp: opened at once, or the first thing it asks is typed.
-    pub fn start_pairing(&mut self, found: Heard) {
-        if asks(found.brand).is_empty() {
-            self.open_lamp(found, Vec::new());
-        } else {
-            self.said.clear();
-            self.begin_typing(Typing::Secret(found, 0));
-        }
-    }
-
-    /// A service reached through its cloud with an account's token.
-    pub fn start_cloud(&mut self, brand: Brand) {
-        let ip = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
-        self.start_pairing(Heard { brand, ip, port: 0, id: String::new(), name: String::new() });
-    }
-
-    fn open_lamp(&mut self, found: Heard, said: Vec<String>) {
-        self.pairing.push(found.brand);
-        let tx = self.jobs.0.clone();
-        std::thread::spawn(move || {
-            let got = connect(&found, &said).map_err(|e| e.to_string());
-            let _ = tx.send(Done::Lamps(found.brand, got));
-        });
-    }
-
-    pub fn add_lamp(&mut self, brand: Brand, lamp: Box<dyn Lamp>) {
-        self.rig.add(lamp);
-        self.brands.push(brand);
-        self.relamp();
-    }
-
-    pub fn add_torch(&mut self) {
-        match home::torch::Torch::open() {
-            Some(t) => self.add_lamp(Brand::Torch, Box::new(t)),
-            None => self.note = "This device has no torch".into(),
-        }
-    }
-
-    pub fn add_screen(&mut self) {
-        if !self.brands.contains(&Brand::Screen) {
-            let out = self.flash.output();
-            self.add_lamp(Brand::Screen, Box::new(out));
-        }
-    }
-
-    pub fn remove_lamp(&mut self, i: usize) {
-        if i < self.rig.lights.len() {
-            self.rig.lights.remove(i);
-            self.brands.remove(i);
-            self.relamp();
-        }
-    }
-
-    /// The lamps' zones as pars, so the show lights them as a wash.
-    fn relamp(&mut self) {
-        let par = self.starters[0].clone();
-        let mut p = Patch::default();
-        for z in 0..self.rig.zones() {
-            p.add(par.clone(), 0, 0, format!("Lamp {z}"));
-        }
-        self.lamp_patch = p;
-    }
-
-    /// Whether the screen is one of the lamps, lit with the show.
-    pub fn screen_on(&self) -> bool {
-        self.lamps_on && self.brands.contains(&Brand::Screen)
-    }
-
-    /// Fetches the fixture library the first time, then reads it from where it was kept.
-    pub fn open_library(&mut self) {
-        self.browsing = true;
-        if matches!(self.library, Library::Fetching | Library::Ready(_)) {
-            return;
-        }
-        self.library = Library::Fetching;
-        let tx = self.jobs.0.clone();
-        std::thread::spawn(move || {
-            let got = (|| -> Result<Vec<Definition>, String> {
-                let dir = crate::store::dir().ok_or_else(|| "there is nowhere to keep it".to_string())?;
-                let dir = dir.join("lights").join("library");
-                if !dir.join("fixtures").is_dir() {
-                    ofl::fetch(&dir).map_err(|e| e.to_string())?;
-                }
-                let defs = ofl::load_dir(&dir);
-                if defs.is_empty() { Err("no fixtures in it".into()) } else { Ok(defs) }
-            })();
-            let _ = tx.send(Done::Library(got));
-        });
-    }
-
-    /// Library fixtures whose maker and model hold every word of the search, at most `most`.
-    pub fn hits(&self, most: usize) -> Vec<usize> {
-        let Library::Ready(defs) = &self.library else { return Vec::new() };
-        let words: Vec<String> = self.find.split_whitespace().map(str::to_lowercase).collect();
-        (0..defs.len())
-            .filter(|&i| {
-                let name = format!("{} {}", defs[i].manufacturer, defs[i].name).to_lowercase();
-                words.iter().all(|w| name.contains(w.as_str()))
-            })
-            .take(most)
-            .collect()
-    }
-
-    pub fn definition(&self, i: usize) -> Option<&Arc<Definition>> {
-        match &self.library {
-            Library::Ready(defs) => defs.get(i),
-            _ => None,
-        }
-    }
-
-    /// Patches the library fixture picked, in its mode.
-    pub fn add_chosen(&mut self) {
-        let Some((i, mode)) = self.chosen else { return };
-        if let Some(d) = self.definition(i).cloned() {
-            let group = self.only.map_or(0, usize::from);
-            self.picked = Some(self.add(d, mode, self.next_spot(), group));
-        }
-    }
-
-    /// Asks for a fixture package file and patches what it holds.
-    pub fn import_gdtf(&mut self) {
-        let Some(dir) = crate::store::dir().map(|d| d.join("lights").join("imported")) else {
-            self.note = "There is nowhere to keep it".into();
-            return;
-        };
-        let tx = self.jobs.0.clone();
-        std::thread::spawn(move || {
-            let got = crate::choose::open(&dir, crate::choose::Kind::Fixture).and_then(|p| {
-                p.map(|p| std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| gdtf::parse(&b))).transpose()
-            });
-            let _ = tx.send(Done::Gdtf(got));
-        });
-    }
-
-    pub fn begin_typing(&mut self, t: Typing) {
-        self.text = match &t {
-            Typing::Find => self.find.clone(),
-            Typing::Group(n) => self.groups.get(*n).cloned().unwrap_or_default(),
-            Typing::Secret(..) => String::new(),
-        };
-        self.typing = Some(t);
-    }
-
-    /// What the words typed do as they change: the library search follows them.
-    pub fn typed(&mut self) {
-        if self.typing == Some(Typing::Find) {
-            self.find.clone_from(&self.text);
-            self.chosen = None;
-        }
-    }
-
-    /// Ends the typing: kept, the words are used.
-    pub fn typed_end(&mut self, keep: bool) {
-        let Some(t) = self.typing.take() else { return };
-        let text = std::mem::take(&mut self.text);
-        if !keep {
-            return;
-        }
-        match t {
-            Typing::Find => {}
-            Typing::Group(n) => {
-                if !self.rename(n, &text) {
-                    self.note = "That name is empty or taken".into();
-                }
-            }
-            Typing::Secret(found, step) => {
-                self.said.push(text.trim().to_owned());
-                if step + 1 < asks(found.brand).len() {
-                    self.typing = Some(Typing::Secret(found, step + 1));
-                } else {
-                    let said = std::mem::take(&mut self.said);
-                    self.open_lamp(found, said);
-                }
-            }
-        }
-    }
-
-    fn take_done(&mut self) {
-        while let Ok(done) = self.jobs.1.try_recv() {
-            match done {
-                Done::Nodes(n) => {
-                    self.note = format!("{} Art-Net node{} found", n.len(), plural(n.len()));
-                    self.nodes = n;
-                    self.searching = false;
-                }
-                Done::Heard(h) => {
-                    self.note = format!("{} lamp{} heard", h.len(), plural(h.len()));
-                    self.heard = h;
-                    self.hearing = false;
-                }
-                Done::Lamps(brand, got) => {
-                    if let Some(i) = self.pairing.iter().position(|&b| b == brand) {
-                        self.pairing.remove(i);
-                    }
-                    let name = brand_name(brand);
-                    match got {
-                        Ok(lamps) if lamps.is_empty() => self.note = format!("{name}: no lamps"),
-                        Ok(lamps) => {
-                            self.note = format!("{name}: {} lamp{} added", lamps.len(), plural(lamps.len()));
-                            for l in lamps {
-                                self.add_lamp(brand, l);
-                            }
-                        }
-                        Err(e) => self.note = format!("{name}: {e}"),
-                    }
-                }
-                Done::Library(Ok(defs)) => {
-                    self.note = format!("{} fixture types", defs.len());
-                    self.library = Library::Ready(defs.into_iter().map(Arc::new).collect());
-                }
-                Done::Library(Err(e)) => self.library = Library::Failed(e),
-                Done::Gdtf(Ok(Some(d))) => {
-                    self.note = format!("Imported {} {}", d.manufacturer, d.name);
-                    let d = Arc::new(d);
-                    if let Library::Ready(defs) = &mut self.library {
-                        defs.push(d.clone());
-                    }
-                    self.picked = Some(self.add(d, 0, self.next_spot(), 0));
-                }
-                Done::Gdtf(Ok(None)) => {}
-                Done::Gdtf(Err(e)) => self.note = format!("Could not import it: {e}"),
-            }
-        }
-    }
-
-    /// Takes in work done and sends this frame to the outputs on and to the lamps.
+    /// Takes in search answers and sends this frame's channels when output is on.
     pub fn tick(&mut self) {
-        self.take_done();
-        let now = crate::clock::now();
-        if !self.outs.is_empty() {
-            let last = self.patch.fixtures.iter().map(|f| f.universe).max().unwrap_or(0);
-            if self.routed.as_ref().is_none_or(|(o, l)| *o != self.outs || *l != last) {
-                self.reroute(last);
-            }
-            let frames = self.dmx();
-            if let Some(e) = self.router.send(&frames, now).first() {
-                self.note = format!("Output: {e}");
-            }
-        } else if self.routed.is_some() {
-            self.router = Router::default();
-            self.routed = None;
+        if let Some(found) = self.search.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.found = found;
+            self.searching = false;
+            self.search = None;
         }
-        if self.lamps_on && !self.rig.lights.is_empty() {
-            let mut rig = std::mem::take(&mut self.rig);
-            let ours = |_: usize| self.only.is_none();
-            let clock = now.duration_since(self.born);
-            let failed = rig.play_looks(now, clock, &|ahead| self.looks_of(&self.lamp_patch, &ours, ahead));
-            self.rig = rig;
-            if !failed.is_empty() {
-                self.note = format!("No answer from {}", failed.join(", "));
+        if !self.output {
+            return;
+        }
+        if self.socket.is_none() {
+            self.socket = UdpSocket::bind("0.0.0.0:0").ok().filter(|s| s.set_broadcast(true).is_ok());
+        }
+        let Some(sock) = &self.socket else { return };
+        self.sent = self.sent.wrapping_add(1).max(1);
+        let to: Vec<String> = if self.found.is_empty() {
+            vec!["255.255.255.255:6454".into()]
+        } else {
+            self.found.iter().map(|f| format!("{}.{}.{}.{}:6454", f.ip[0], f.ip[1], f.ip[2], f.ip[3])).collect()
+        };
+        for (n, u) in self.dmx().iter().enumerate() {
+            let packet = art_dmx(self.sent, n as u16, u);
+            for t in &to {
+                let _ = sock.send_to(&packet, t);
             }
         }
     }
+}
+
+const ART: &[u8; 8] = b"Art-Net\0";
+
+/// An ArtDmx packet: one universe's channels.
+fn art_dmx(sequence: u8, universe: u16, data: &[u8; 512]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(530);
+    p.extend_from_slice(ART);
+    p.extend_from_slice(&0x5000u16.to_le_bytes());
+    p.extend_from_slice(&[0, 14, sequence, 0]);
+    p.extend_from_slice(&universe.to_le_bytes());
+    p.extend_from_slice(&512u16.to_be_bytes());
+    p.extend_from_slice(data);
+    p
+}
+
+/// Broadcasts an ArtPoll and reads the replies for a second.
+fn poll() -> std::io::Result<Vec<Found>> {
+    let sock = UdpSocket::bind("0.0.0.0:0")?;
+    sock.set_broadcast(true)?;
+    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let mut ask = ART.to_vec();
+    ask.extend_from_slice(&0x2000u16.to_le_bytes());
+    ask.extend_from_slice(&[0, 14, 0, 0]);
+    sock.send_to(&ask, "255.255.255.255:6454")?;
+    let mut found = Vec::new();
+    let mut buf = [0u8; 600];
+    let end = crate::clock::now() + Duration::from_secs(1);
+    while crate::clock::now() < end {
+        if let Ok((n, _)) = sock.recv_from(&mut buf)
+            && let Some(f) = reply(&buf[..n])
+            && !found.contains(&f)
+        {
+            found.push(f);
+        }
+    }
+    Ok(found)
+}
+
+/// A node's name and address from its ArtPollReply.
+fn reply(b: &[u8]) -> Option<Found> {
+    if b.len() < 108 || &b[..8] != ART || u16::from_le_bytes([b[8], b[9]]) != 0x2100 {
+        return None;
+    }
+    let short = &b[26..44];
+    let name: String = short.iter().take_while(|&&c| c != 0).map(|&c| char::from(c)).collect();
+    Some(Found { name: if name.is_empty() { "Art-Net node".into() } else { name }, ip: [b[10], b[11], b[12], b[13]] })
 }
 
 #[cfg(test)]
@@ -999,8 +564,8 @@ mod tests {
     #[test]
     fn new_fixtures_are_patched_after_each_other_without_a_clash() {
         let l = Lights::default();
-        assert_eq!(l.patch.fixtures[0].address, 1);
-        assert_eq!(l.patch.fixtures[1].address, 7);
+        assert_eq!(l.fixtures[0].address, 1);
+        assert_eq!(l.fixtures[1].address, 7);
         assert!(l.clashes().is_empty());
     }
 
@@ -1015,9 +580,9 @@ mod tests {
     fn a_full_universe_goes_on_in_the_next() {
         let mut l = Lights::default();
         for _ in 0..60 {
-            l.add_starter(3, [0.0; 3], 0);
+            l.add(Kind::Bar, [0.0; 3], 0);
         }
-        assert!(l.patch.fixtures.iter().any(|f| f.universe == 1));
+        assert!(l.fixtures.iter().any(|f| f.universe == 1));
         assert!(l.clashes().is_empty());
     }
 
@@ -1025,9 +590,9 @@ mod tests {
     fn blackout_puts_every_channel_dark() {
         let mut l = Lights { blackout: true, ..Lights::default() };
         l.frame(Music { playing: true, bpm: 128.0, ..Music::default() });
-        assert!(l.looks.iter().all(|k| k.dimmer == 0.0 && k.strobe == 0.0));
-        let par = &l.patch.fixtures[0];
-        let u = l.dmx()[&par.universe];
+        assert!(l.looks.iter().all(|k| k.dim == 0.0 && k.strobe == 0.0));
+        let par = &l.fixtures[0];
+        let u = l.dmx()[usize::from(par.universe)];
         assert!(u[usize::from(par.address) - 1..][..6].iter().all(|&c| c == 0));
     }
 
@@ -1039,10 +604,10 @@ mod tests {
         l.hands.held[1] = true;
         let m = Music { playing: true, bpm: 124.0, beat: 8.5, ..Music::default() };
         l.frame(m);
-        assert_eq!(l.looks[0].color, hue(0.33, 1.0, 1.0));
+        assert_eq!(l.looks[0].rgb, hue(0.33, 1.0, 1.0));
         l.mode = Mode::Auto;
         l.frame(m);
-        assert_ne!(l.looks[0].color, hue(0.33, 1.0, 1.0));
+        assert_ne!(l.looks[0].rgb, hue(0.33, 1.0, 1.0));
     }
 
     #[test]
@@ -1050,11 +615,11 @@ mod tests {
         let mut l = Lights::default();
         let m = Music { playing: true, bpm: 128.0, energy: 9, part: Part::Drop, ..Music::default() };
         l.frame(Music { beat: 4.0, ..m });
-        let strobe = l.patch.fixtures.iter().position(|f| f.definition.kind == Kind::Strobe).unwrap();
+        let strobe = l.fixtures.iter().position(|f| f.kind == Kind::Strobe).unwrap();
         assert!(l.looks[strobe].strobe > 0.5);
-        let on = l.looks[0].dimmer;
+        let on = l.looks[0].dim;
         l.frame(Music { beat: 4.9, ..m });
-        assert!(l.looks[0].dimmer < on, "brightest on the beat");
+        assert!(l.looks[0].dim < on, "brightest on the beat");
     }
 
     #[test]
@@ -1063,9 +628,9 @@ mod tests {
         l.hands.dim = 0.0;
         l.flash_beat = true;
         l.frame(Music { playing: true, beat: 2.0, ..Music::default() });
-        assert!(l.looks[0].dimmer > 0.9);
+        assert!(l.looks[0].dim > 0.9);
         l.frame(Music { playing: true, beat: 2.5, ..Music::default() });
-        assert!(l.looks[0].dimmer < 0.01);
+        assert!(l.looks[0].dim < 0.01);
     }
 
     #[test]
@@ -1083,77 +648,20 @@ mod tests {
         let mut l = Lights { mode: Mode::Manual, ..Lights::default() };
         (l.hands.pan, l.hands.tilt) = (1.0, -1.0);
         l.frame(Music::default());
-        let h = l.patch.fixtures.iter().find(|f| moves(f)).unwrap();
-        let u = l.dmx()[&h.universe];
+        let h = l.fixtures.iter().find(|f| f.kind == Kind::Head).unwrap();
+        let u = l.dmx()[usize::from(h.universe)];
         let a = usize::from(h.address) - 1;
         assert_eq!(&u[a..a + 4], &[255, 255, 0, 0]);
     }
 
     #[test]
-    fn a_renamed_group_keeps_its_fixtures() {
-        let mut l = Lights::default();
-        l.begin_typing(Typing::Group(1));
-        l.text = "Truss".into();
-        l.typed_end(true);
-        assert_eq!(l.groups[1], "Truss");
-        assert_eq!(l.group_of(4), Some(1));
-        assert!(!l.rename(0, "Truss"), "a name taken is refused");
-        l.next_group(4);
-        assert_eq!(l.patch.fixtures[4].groups, vec!["Floor".to_string()]);
-    }
-
-    #[test]
-    fn the_library_is_searched_by_maker_and_model() {
-        let mut l = Lights::default();
-        let def = |maker: &str, name: &str| {
-            Arc::new(Definition { manufacturer: maker.into(), name: name.into(), ..starter(0) })
-        };
-        l.library = Library::Ready(vec![def("Acme", "Spot 7"), def("Acme", "Wash 3"), def("Other", "Spot 9")]);
-        l.begin_typing(Typing::Find);
-        l.text = "acme spot".into();
-        l.typed();
-        assert_eq!(l.hits(10), vec![0]);
-        l.chosen = Some((0, 0));
-        l.add_chosen();
-        assert_eq!(l.patch.fixtures.last().unwrap().definition.name, "Spot 7");
-    }
-
-    #[test]
-    fn a_lamp_that_asks_for_words_is_opened_after_them() {
-        let mut l = Lights::default();
-        let ip = [192, 0, 2, 1].into();
-        l.start_pairing(Heard { brand: Brand::Tapo, ip, port: 80, id: String::new(), name: "Desk".into() });
-        for word in ["me@example.com", "secret"] {
-            assert!(matches!(l.typing, Some(Typing::Secret(..))));
-            l.text = word.into();
-            l.typed_end(true);
-        }
-        assert!(l.typing.is_none());
-        assert_eq!(l.pairing, vec![Brand::Tapo]);
-    }
-
-    #[test]
-    fn the_screen_lamp_shows_the_show() {
-        let mut l = Lights { mode: Mode::Manual, ..Lights::default() };
-        (l.hands.hue, l.hands.sat, l.hands.dim) = (0.0, 1.0, 1.0);
-        l.add_screen();
-        l.frame(Music::default());
-        l.tick();
-        assert!(l.screen_on());
-        let shown = l.flash.look();
-        assert_eq!((shown.color.r, shown.color.g), (255, 0));
-        assert!(shown.level > 0.99);
-    }
-
-    #[test]
-    fn an_output_picked_is_routed_and_dropped_again() {
-        let mut l = Lights::default();
-        l.toggle(Out::Broadcast);
-        l.frame(Music::default());
-        l.tick();
-        assert!(l.routed.is_some());
-        l.toggle(Out::Broadcast);
-        l.tick();
-        assert!(l.routed.is_none());
+    fn a_poll_reply_names_its_node() {
+        let mut b = vec![0u8; 239];
+        b[..8].copy_from_slice(ART);
+        b[8..10].copy_from_slice(&0x2100u16.to_le_bytes());
+        b[10..14].copy_from_slice(&[10, 0, 0, 7]);
+        b[26..30].copy_from_slice(b"Node");
+        assert_eq!(reply(&b), Some(Found { name: "Node".into(), ip: [10, 0, 0, 7] }));
+        assert_eq!(art_dmx(1, 2, &[0; 512]).len(), 530);
     }
 }

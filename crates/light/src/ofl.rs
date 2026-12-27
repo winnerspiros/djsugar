@@ -5,7 +5,6 @@ use crate::fixture::{Channel, Definition, Function, Kind, Mode, Range, hex_color
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
 
 fn kind(categories: &[&str]) -> Kind {
     let has = |c: &str| categories.contains(&c);
@@ -331,47 +330,6 @@ pub fn load_dir(root: &Path) -> Vec<Definition> {
     out
 }
 
-/// The whole library as one archive, as its host packs it.
-pub const ARCHIVE: &str = "https://github.com/OpenLightingProject/open-fixture-library/archive/refs/heads/master.zip";
-
-/// Downloads the library archive and unpacks it under `to`, as [`unpack`] does.
-pub fn fetch(to: &Path) -> std::io::Result<usize> {
-    let ask = crate::home::wire::agent().get(ARCHIVE).config().timeout_global(Some(Duration::from_secs(900))).build();
-    let mut got = ask.call().map_err(crate::home::io_err)?;
-    if got.status() != 200 {
-        return Err(crate::home::io_err(format!("the library's host answered {}", got.status())));
-    }
-    let bytes = got.body_mut().with_config().limit(1 << 28).read_to_vec().map_err(crate::home::io_err)?;
-    unpack(&bytes, to)
-}
-
-/// Writes the fixture files of a library archive under `to/fixtures`, ready for [`load_dir`]; gives how many.
-pub fn unpack(archive: &[u8], to: &Path) -> std::io::Result<usize> {
-    let mut written = 0;
-    let mut failed = None;
-    fn inside(name: &str) -> Option<&str> {
-        name.split_once('/').map(|(_, rest)| rest)
-    }
-    let wanted = |name: &str| inside(name).is_some_and(|r| r.starts_with("fixtures/") && r.ends_with(".json"));
-    crate::zip::each(archive, wanted, |name, data| {
-        let Some(rest) = inside(name) else { return };
-        if rest.split('/').any(|part| part == ".." || part.is_empty()) {
-            return;
-        }
-        let path = to.join(rest);
-        let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, data));
-        match made {
-            Ok(()) => written += 1,
-            Err(e) => failed = Some(e),
-        }
-    })
-    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not a library archive"))?;
-    match failed {
-        Some(e) if written == 0 => Err(e),
-        _ => Ok(written),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,19 +353,6 @@ mod tests {
       },
       "modes": [{"name": "5ch", "channels": ["Pan", "Pan fine", "Dimmer", "Color Wheel", null, "Shutter"]}]
     }"#;
-
-    #[test]
-    fn an_archive_unpacks_its_fixtures_only_and_loads() {
-        let to = std::env::temp_dir().join(format!("ofl-unpack-{}", std::process::id()));
-        let zip = crate::zip::stored("library-master/fixtures/maker/spot-7.json", PAR.as_bytes());
-        assert_eq!(unpack(&zip, &to).unwrap(), 1);
-        let other = crate::zip::stored("library-master/README.md", b"x");
-        assert_eq!(unpack(&other, &to).unwrap(), 0);
-        let defs = load_dir(&to);
-        let _ = std::fs::remove_dir_all(&to);
-        assert_eq!(defs.len(), 1);
-        assert_eq!((defs[0].manufacturer.as_str(), defs[0].name.as_str()), ("maker", "Spot 7"));
-    }
 
     #[test]
     fn a_fixture_reads_into_its_modes_and_jobs() {

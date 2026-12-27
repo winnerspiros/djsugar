@@ -285,7 +285,7 @@ impl Ui {
         self.state.mini
     }
 
-    /// The player or Prepare is shown, so the window may be turned upright.
+    /// Perform, Listen or Games is shown, so the window may be turned upright.
     pub fn upright_allowed(&self) -> bool {
         may_stand(&self.state)
     }
@@ -1874,8 +1874,6 @@ pub(crate) mod android {
         crate::stage("start");
         std::panic::set_hook(Box::new(|info| crate::diag(&format!("panicked: {info}"))));
         APP.set(app.clone());
-        // The torch reaches the camera through this activity's VM.
-        djsugar_light::home::torch::attach(app.vm_as_ptr(), app.activity_as_ptr());
         if let Some(dir) = app.internal_data_path() {
             djsugar_engine::cache::set_dir(dir.join("cache"));
             crate::store::set_dir(dir);
@@ -2239,10 +2237,10 @@ fn let_go(data: &'static [u8]) {
     let _ = data;
 }
 
-/// Whether the phone may turn upright for the view shown: the player and Prepare lay themselves out for either
-/// shape, while the decks need the phone on its side.
+/// Whether the phone may turn upright for the view shown: Perform, Listen and Games lay themselves out for
+/// either shape, while Prepare, Lighting and Create turn the phone on its side.
 fn may_stand(s: &State) -> bool {
-    !s.mini && s.view != state::View::Light && (s.view == state::View::Lib || sugar::own_page(s.view))
+    !s.mini && !matches!(s.view, state::View::Prepare | state::View::Light | state::View::Create)
 }
 
 #[cfg(test)]
@@ -2328,26 +2326,26 @@ mod fit_tests {
 mod stand_tests {
     use crate::state::{State, View};
 
-    /// Upright the player and Prepare are laid out for the tall shape; the decks keep the phone on its side.
+    /// Perform, Listen and Games are laid out for the tall shape; Prepare, Lighting and Create turn the phone.
     #[test]
-    fn the_phone_turns_upright_for_the_player_and_prepare_only() {
+    fn the_phone_lies_down_for_prepare_lighting_and_create_only() {
         let mut s = State::new(None, |_| None, None, 48_000);
         for (view, stands) in [
             (View::Lib, true),
-            (View::Prepare, true),
-            (View::Light, false),
-            (View::Create, true),
             (View::Games, true),
-            (View::Dj, false),
-            (View::Wave, false),
-            (View::Fx, false),
-            (View::Stream, false),
-            (View::Ctl, false),
+            (View::Dj, true),
+            (View::Wave, true),
+            (View::Fx, true),
+            (View::Stream, true),
+            (View::Ctl, true),
+            (View::Prepare, false),
+            (View::Light, false),
+            (View::Create, false),
         ] {
             s.view = view;
             assert_eq!(super::may_stand(&s), stands, "{view:?}");
         }
-        s.view = View::Prepare;
+        s.view = View::Lib;
         s.mini = true;
         assert!(!super::may_stand(&s), "the mini player keeps the window as it is");
     }

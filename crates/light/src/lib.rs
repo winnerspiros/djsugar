@@ -3,7 +3,6 @@
 //! `home` drives everyday lamps, the phone's torch and the screen from the same show.
 
 pub mod artnet;
-pub mod cues;
 pub mod fixture;
 pub mod fx;
 pub mod gdtf;
@@ -13,12 +12,8 @@ pub mod ofl;
 pub mod osc;
 pub mod output;
 pub mod patch;
-pub mod programmer;
 pub mod rdm;
 pub mod sacn;
-pub mod script;
-pub mod show;
-pub mod stage;
 pub mod usb;
 mod zip;
 

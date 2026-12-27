@@ -387,7 +387,7 @@ impl Prepare {
     /// marks, the library or the maps changed.
     pub(super) fn list_rows(&mut self, s: &State) {
         self.find.marks.ready_up();
-        let at = (self.find.rev, self.find.marks.rev(), s.entries.len(), self.pooled.len(), self.picked.clone());
+        let at = (self.find.rev, self.find.marks.rev, s.entries.len(), self.pooled.len(), self.picked.clone());
         if at == self.find.at {
             return;
         }
@@ -513,7 +513,7 @@ impl Prepare {
         match b {
             Bx::Row(_) | Bx::Tray(_) => {
                 let entry = match b {
-                    Bx::Tray(k) => self.find.marks.shortlist().get(k).and_then(|p| Self::entry_of(s, p)),
+                    Bx::Tray(k) => self.find.marks.shortlist.get(k).and_then(|p| Self::entry_of(s, p)),
                     _ => None,
                 };
                 self.find.touch = Some(Touch { on: b, went: (0.0, 0.0), sideways: None, held: false, entry });
@@ -605,7 +605,7 @@ impl Prepare {
             Bx::TrayOpen => self.find.tray_open = !self.find.tray_open,
             Bx::TraySet => self.shortlist_to_set(s),
             Bx::TrayChoose => {
-                self.find.chosen = self.find.marks.shortlist().iter().cloned().collect();
+                self.find.chosen = self.find.marks.shortlist.iter().cloned().collect();
                 self.find.selecting = true;
                 self.find.tray_open = false;
                 self.section = SONGS;
@@ -616,7 +616,7 @@ impl Prepare {
                 self.find.say("Shortlist cleared".into());
             }
             Bx::TrayDrop(k) => {
-                if let Some(p) = self.find.marks.shortlist().get(k).cloned() {
+                if let Some(p) = self.find.marks.shortlist.get(k).cloned() {
                     self.shortlist(&[p]);
                 }
             }
@@ -626,11 +626,7 @@ impl Prepare {
 
     /// Every shortlisted song goes to the end of the open set, which is made when there is none.
     fn shortlist_to_set(&mut self, s: &mut State) {
-        let songs: Vec<_> = self
-            .find
-            .marks
-            .shortlist()
-            .iter()
+        let songs: Vec<_> = (self.find.marks.shortlist.iter())
             .filter_map(|p| Self::entry_of(s, p))
             .filter_map(|i| Self::song_of(s, i))
             .collect();
@@ -715,7 +711,7 @@ impl Prepare {
                 }
             }
             (Bx::Tray(k), None) => {
-                if let Some(row) = self.find.marks.shortlist().get(k).and_then(|p| Self::entry_of(s, p)) {
+                if let Some(row) = self.find.marks.shortlist.get(k).and_then(|p| Self::entry_of(s, p)) {
                     self.press(s, Prep::Row(row));
                 }
             }
@@ -985,7 +981,7 @@ impl Prepare {
 
     /// The shortlist tray along the foot of every section, and the songs on it when opened.
     pub(super) fn tray(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let n = self.find.marks.shortlist().len();
+        let n = self.find.marks.shortlist.len();
         p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
         p.rect(r.x, r.y, r.w, 1.0, 0.0, theme::SEPARATOR);
         let y = r.y + (r.h - TOUCH) * 0.5;
@@ -996,7 +992,7 @@ impl Prepare {
         strong(p, s, Rect::new(r.x + r.w - GAP - sw, y, sw, TOUCH), "TO SET", true, Bx::TraySet);
         let mut x = r.x + GAP * 2.0 + lw;
         let end = r.x + r.w - GAP * 2.0 - sw;
-        for (k, path) in self.find.marks.shortlist().to_vec().iter().enumerate() {
+        for (k, path) in self.find.marks.shortlist.clone().iter().enumerate() {
             let title = Self::entry_of(s, path).map_or_else(|| path.clone(), |i| s.entries[i].title.to_string());
             let w = (p.text_width(LABEL, &title) + 32.0).clamp(TOUCH * 2.0, 200.0);
             if x + w > end {
@@ -1016,7 +1012,7 @@ impl Prepare {
     /// The shortlist opened over the section above the tray: each song, taken off with its cross.
     pub(super) fn tray_list(&mut self, p: &mut Painter, s: &mut State, room: Rect) {
         p.layer();
-        let n = self.find.marks.shortlist().len();
+        let n = self.find.marks.shortlist.len();
         let rh = 56.0;
         let h = ((n as f32) * rh + TOUCH + 3.0 * GAP).min(room.h * 0.7).round();
         let w = if room.w < 700.0 { room.w } else { room.w.min(520.0) };
@@ -1029,7 +1025,7 @@ impl Prepare {
             pill(p, s, rr, label, false, t);
         }
         let mut y = f.foot();
-        for (k, path) in self.find.marks.shortlist().to_vec().iter().enumerate() {
+        for (k, path) in self.find.marks.shortlist.clone().iter().enumerate() {
             if y + rh > r.y + r.h {
                 break;
             }
@@ -1215,7 +1211,6 @@ mod tests {
             s.entries.push(library::file(path, &format!("Track {i}"), &format!("Artist {}", i % 9), folder));
         }
         s.view = View::Prepare;
-        s.prepare_press(Prep::Section(super::super::SONGS));
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
         frame(&mut s, &mut p, w, h);
         frame(&mut s, &mut p, w, h);
@@ -1302,7 +1297,7 @@ mod tests {
             Bx::Row(i) => s.entries[i].path().unwrap().to_string_lossy().into_owned(),
             _ => unreachable!(),
         };
-        assert_eq!(s.prepare.find.marks.shortlist(), vec![path(&s, first)], "right puts it on the shortlist");
+        assert_eq!(s.prepare.find.marks.shortlist, vec![path(&s, first)], "right puts it on the shortlist");
         assert!(s.prepare.picked.is_none(), "a swipe opens nothing");
         assert!(s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Find(Bx::Tray(0)))), "the tray shows it");
         let at = row(&s, 1);
@@ -1324,9 +1319,9 @@ mod tests {
         tap(&mut s, &mut p, Bx::Undo, size);
         assert!(tags(&s).is_empty(), "the snackbar's undo takes the tag back");
         s.key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
-        assert!(s.prepare.find.marks.shortlist().is_empty(), "Ctrl+Z goes on back through the history");
+        assert!(s.prepare.find.marks.shortlist.is_empty(), "Ctrl+Z goes on back through the history");
         s.key(Key::Char('y'), Mods { ctrl: true, ..Mods::default() });
-        assert_eq!(s.prepare.find.marks.shortlist().len(), 1);
+        assert_eq!(s.prepare.find.marks.shortlist.len(), 1);
     }
 
     #[test]

@@ -201,12 +201,6 @@ impl Prepare {
         self.inbox.walk
     }
 
-    /// Songs with anything to do, and those not mapped: the home's count.
-    pub(super) fn inbox_summary(&mut self, s: &State) -> (usize, usize) {
-        self.inbox_refresh(s);
-        (self.inbox.needs.len(), self.count(Issue::Unmapped))
-    }
-
     fn count(&self, i: Issue) -> usize {
         self.inbox.counts[ISSUES.iter().position(|&x| x == i).unwrap_or(0)]
     }
