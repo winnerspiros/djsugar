@@ -1330,6 +1330,7 @@ dependencies = [
  "djsugar-engine",
  "djsugar-infer",
  "djsugar-spotify",
+ "djsugar-studio",
  "hkdf",
  "jni 0.22.4",
  "libc",
