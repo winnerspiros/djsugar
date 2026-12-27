@@ -40,6 +40,22 @@ pub struct Row {
     pub hit: Hit,
     pub from: Service,
     pub on: Vec<Service>,
+    /// Its best place in any service's answer, the first 0.
+    pub place: usize,
+    /// Its score as last ranked, and what the owner's listening said of it, asked once.
+    pub why: crate::seek::Why,
+    heard: Option<crate::seek::Heard>,
+    /// Brought in as related to the best match, not found by the words.
+    pub related: bool,
+}
+
+/// The artist a search names: one of the rows' artists, how many songs of theirs came, and on which services.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub name: String,
+    pub art: String,
+    pub songs: usize,
+    pub on: Vec<Service>,
 }
 
 /// The rows so far, added to as each service answers, and where each service's next page starts.
@@ -54,12 +70,13 @@ impl Merged {
     /// Adds one service's answer; on a tie in sound the source that answered first stays. A row keeps the
     /// recording code any of its services gave, so a later answer is told by it.
     pub fn add(&mut self, sv: Service, hits: Vec<Hit>, tidal: Tier) {
-        for h in hits {
+        for (place, h) in hits.into_iter().enumerate() {
             // The very recording goes before one alike by name.
             let coded = |r: &Row| r.hit.isrc.is_some() && r.hit.isrc == h.isrc;
             match self.rows.iter().position(coded).or_else(|| self.rows.iter().position(|r| same(&r.hit, &h))) {
                 Some(i) => {
                     let r = &mut self.rows[i];
+                    r.place = r.place.min(place);
                     if !r.on.contains(&sv) {
                         r.on.push(sv);
                     }
@@ -69,9 +86,76 @@ impl Merged {
                     }
                     r.hit.isrc = code;
                 }
-                None => self.rows.push(Row { hit: h, from: sv, on: vec![sv] }),
+                None => self.rows.push(Row {
+                    hit: h,
+                    from: sv,
+                    on: vec![sv],
+                    place,
+                    why: Default::default(),
+                    heard: None,
+                    related: false,
+                }),
             }
         }
+    }
+
+    /// Orders the rows by how far they answer the words, then within one tier by score, ties as they came:
+    /// the best match's artist and the rows brought in for it go after the matches, filler last. `heard` is
+    /// asked once a row.
+    pub fn rank(&mut self, q: &str, intent: &crate::seek::Intent, heard: &dyn Fn(&Hit) -> crate::seek::Heard) {
+        use crate::seek::{Tier, Why, fit};
+        let fits: Vec<f32> = self.rows.iter().map(|r| fit(q, intent, &r.hit)).collect();
+        let top = (self.rows.iter().zip(&fits)).filter(|(_, f)| **f >= 0.85).max_by(|a, b| a.1.total_cmp(b.1));
+        let top = top.map(|(r, _)| plain(first_artist(&r.hit.artist))).filter(|a| !a.is_empty());
+        for (r, f) in self.rows.iter_mut().zip(fits) {
+            let h = *r.heard.get_or_insert_with(|| heard(&r.hit));
+            let order = 1.0 / (1.0 + r.place as f32 / 5.0);
+            let kin = r.related || top.as_deref() == Some(plain(first_artist(&r.hit.artist)).as_str());
+            r.why = Why { tier: Tier::of(f, kin), fit: f, heard: h, order };
+        }
+        self.rows.sort_by(|a, b| b.why.tier.cmp(&a.why.tier).then(b.why.score().total_cmp(&a.why.score())));
+    }
+
+    /// The best match, once some row answers the words closely.
+    pub fn top_match(&self) -> Option<&Hit> {
+        self.rows.first().filter(|r| r.why.tier == crate::seek::Tier::Near).map(|r| &r.hit)
+    }
+
+    /// Songs that go with the best match, from `sv`: those not here already join as related.
+    pub fn add_related(&mut self, sv: Service, hits: Vec<Hit>) {
+        for (place, h) in hits.into_iter().enumerate() {
+            if !self.rows.iter().any(|r| same(&r.hit, &h) || r.hit.id == h.id) {
+                let why = crate::seek::Why::default();
+                self.rows.push(Row { hit: h, from: sv, on: vec![sv], place, why, heard: None, related: true });
+            }
+        }
+    }
+
+    /// The card of the artist `name`, when some rows are theirs.
+    pub fn card(&self, name: &str) -> Option<Card> {
+        let theirs: Vec<&Row> =
+            self.rows.iter().filter(|r| crate::seek::like(name, first_artist(&r.hit.artist)) >= 0.85).collect();
+        let first = theirs.first()?;
+        let mut on: Vec<Service> = Vec::new();
+        for sv in theirs.iter().flat_map(|r| &r.on) {
+            if !on.contains(sv) {
+                on.push(*sv);
+            }
+        }
+        let name = first_artist(&first.hit.artist).trim().to_owned();
+        Some(Card { name, art: first.hit.art.clone(), songs: theirs.len(), on })
+    }
+
+    /// The rows' artists, each once, for telling an artist asked by name.
+    pub fn artists(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for r in &self.rows {
+            let a = first_artist(&r.hit.artist).trim();
+            if !a.is_empty() && !out.iter().any(|o| o == a) {
+                out.push(a.to_owned());
+            }
+        }
+        out
     }
 
     pub fn hits(&self) -> Vec<Hit> {
@@ -110,7 +194,7 @@ fn same(a: &Hit, b: &Hit) -> bool {
 }
 
 /// The title without the trimmings uploads add, such as "(Official Video)".
-fn title(h: &Hit) -> String {
+pub(crate) fn title(h: &Hit) -> String {
     let mut out = String::new();
     let mut depth = 0u32;
     let mut part = String::new();
@@ -147,7 +231,7 @@ fn title(h: &Hit) -> String {
     }
 }
 
-fn first_artist(a: &str) -> &str {
+pub(crate) fn first_artist(a: &str) -> &str {
     let a = a.strip_suffix(" - Topic").unwrap_or(a);
     let lower = a.to_lowercase();
     let cut = [",", " & ", " feat", " ft.", " x ", " and "].iter().filter_map(|s| lower.find(s)).min();
@@ -293,5 +377,67 @@ mod tests {
         let asked = sources(&[Service::Tidal, Service::Instagram]);
         assert!(asked.contains(&Service::Tidal) && asked.contains(&Service::YouTube));
         assert!(!asked.contains(&Service::Instagram) && !asked.contains(&Service::Spotify));
+    }
+
+    #[test]
+    fn rows_rank_by_the_words_then_taste_and_an_artist_has_a_card() {
+        use crate::seek::{Heard, Intent, intent};
+        let mut m = Merged::default();
+        m.add(
+            Service::YouTube,
+            vec![hit("y1", "Cover Band", "Peggy Gou Starry Night Cover", 0), hit("y2", "Peggy Gou", "Nanana", 200)],
+            L,
+        );
+        m.add(
+            Service::Deezer,
+            vec![hit("d1", "Peggy Gou", "Starry Night", 180), hit("d2", "Peggy Gou", "It Makes You Forget", 240)],
+            L,
+        );
+        let q = "pegy gou";
+        let artists = m.artists();
+        let names: Vec<&str> = artists.iter().map(String::as_str).collect();
+        let want = intent(q, &names);
+        assert_eq!(want, Intent::Artist("Peggy Gou".into()));
+        let liked =
+            |h: &Hit| Heard { liked: if h.title == "It Makes You Forget" { 1.0 } else { 0.0 }, ..Heard::default() };
+        m.rank(q, &want, &liked);
+        let ids: Vec<&str> = m.rows.iter().map(|r| r.hit.id.as_str()).collect();
+        assert_eq!(ids, ["d2", "d1", "y2", "y1"], "{:?}", m.rows.iter().map(|r| r.why.explain()).collect::<Vec<_>>());
+        let card = m.card("Peggy Gou").expect("a card");
+        assert_eq!(
+            (card.name.as_str(), card.songs, card.on),
+            ("Peggy Gou", 3, vec![Service::Deezer, Service::YouTube])
+        );
+    }
+
+    #[test]
+    fn matches_go_before_filler_whatever_the_taste_and_related_songs_between() {
+        use crate::seek::{Heard, Intent, Tier, intent};
+        let mut m = Merged::default();
+        m.add(
+            Service::YouTube,
+            vec![
+                hit("f1", "Someone Else", "Totally Unrelated Hit", 200),
+                hit("p1", "Bicep", "Glue (Live)", 300),
+                hit("n1", "Bicep", "Glue", 269),
+            ],
+            L,
+        );
+        m.add(Service::Deezer, vec![hit("a1", "Bicep", "Atlas", 260)], L);
+        let q = "bicep glu";
+        let want = intent(q, &[]);
+        assert_eq!(want, Intent::Song);
+        let loved =
+            |h: &Hit| Heard { liked: f32::from(u8::from(h.id == "f1")), played: 1.0, local: 1.0, ..Heard::default() };
+        m.rank(q, &want, &loved);
+        assert!(m.top_match().is_some_and(|h| h.artist == "Bicep"));
+        m.add_related(Service::Tidal, vec![hit("r1", "Overmono", "Gem Lingo", 250), hit("dup", "Bicep", "Glue", 269)]);
+        m.rank(q, &want, &loved);
+        let got: Vec<(&str, Tier)> = m.rows.iter().map(|r| (r.hit.id.as_str(), r.why.tier)).collect();
+        assert_eq!(got.last(), Some(&("f1", Tier::Other)), "a liked song that does not match goes last: {got:?}");
+        assert!(got.iter().position(|g| g.0 == "r1") > got.iter().position(|g| g.0 == "n1"));
+        assert_eq!(got.iter().find(|g| g.0 == "r1").map(|g| g.1), Some(Tier::Related));
+        assert_eq!(got.iter().find(|g| g.0 == "a1").map(|g| g.1), Some(Tier::Partial), "{got:?}");
+        assert_eq!(m.rows.len(), 5, "the related copy of a row found already is not added");
     }
 }

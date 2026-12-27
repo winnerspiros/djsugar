@@ -505,6 +505,9 @@ pub enum Target {
     /// One of the past searches, and forgetting them all.
     HubRecent(u8),
     HubForget,
+    /// A song of the page before a search, and the near name offered for words that found little.
+    HubHome(u8),
+    HubMeant,
     /// The menu of the YouTube account's channels, and one of them.
     HubChannels,
     HubChannel(u8),
@@ -2303,6 +2306,8 @@ pub struct State {
     flow_watch: (Option<std::time::Instant>, Vec<(String, String, f64)>),
     /// What the plan was made on: each deck's grid tempo and length in s, to plan again when they change.
     flow_planned_on: [(f32, f64); 2],
+    /// When the hub's knowledge of the owner was last made, and of which plays and library.
+    known_at: Option<(std::time::Instant, u64, usize)>,
     /// The songs as heard when the plan was made: new analysis that hears them alike replans nothing.
     flow_planned_auras: Option<Box<(crate::flow::Aura, crate::flow::Aura)>>,
     /// Each deck's last play or pause asked and when: the engine tells of it a few blocks late.
@@ -2735,6 +2740,7 @@ impl State {
             flow_asking: None,
             flow_watch: (None, Vec::new()),
             flow_planned_on: [(0.0, 0.0); 2],
+            known_at: None,
             flow_planned_auras: None,
             play_asked: [None; DECKS],
             flow_seen: [0; 2],
@@ -3219,6 +3225,7 @@ impl State {
             self.last_msgs[n] = msg;
         }
         laps.lap("alerts and status");
+        self.know_owner();
         let ready = self.hub.poll();
         // A mix's songs make a playlist named after it, kept by their IDs until their files come.
         for (name, keys) in std::mem::take(&mut self.hub.mix_lists) {
@@ -3649,6 +3656,49 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Tells the hub what the owner hears, for ranking every service's rows and the page before a search: made
+    /// again when the plays or the library change, and each half minute for the services' likes and Flow.
+    fn know_owner(&mut self) {
+        let due = self.known_at.is_none_or(|(at, rev, n)| {
+            rev != self.plays.rev || n != self.entries.len() || at.elapsed() > std::time::Duration::from_secs(30)
+        });
+        if !due {
+            return;
+        }
+        self.known_at = Some((std::time::Instant::now(), self.plays.rev, self.entries.len()));
+        let norm = crate::flow::audience::norm;
+        let mut played: HashMap<String, u32> = HashMap::new();
+        for p in &self.plays.all {
+            *played.entry(norm(&p.artist, &p.title)).or_default() += 1;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let names = (self.entries.iter().map(|e| e.artist.trim()))
+            .filter(|a| !a.is_empty() && seen.insert(a.to_lowercase()))
+            .take(3000)
+            .map(str::to_owned)
+            .collect();
+        let picks: Vec<(String, String)> = (self.listen_upcoming(crate::ahead::FLOW_DEPTH).into_iter())
+            .filter_map(|i| self.entries.get(i as usize))
+            .map(|e| (e.artist.to_string(), e.title.to_string()))
+            .chain(self.hub.suggested.iter().map(|h| (h.artist.clone(), h.title.clone())))
+            .collect();
+        let mut lately: Vec<(String, String)> = Vec::new();
+        for p in self.plays.all.iter().rev() {
+            if !lately.iter().any(|(a, t)| norm(a, t) == norm(&p.artist, &p.title)) {
+                lately.push((p.artist.clone(), p.title.clone()));
+            }
+            if lately.len() >= 12 {
+                break;
+            }
+        }
+        let liked = crate::flow::history::taste().liked();
+        use crate::seek::Shelf;
+        self.hub.home =
+            crate::seek::home([(Shelf::Favourites, liked), (Shelf::Recent, lately), (Shelf::ForYou, picks.clone())], 8);
+        let picks = picks.iter().map(|(a, t)| norm(a, t)).collect();
+        self.hub.known = crate::hub::Known { names, played, picks };
     }
 
     /// The history's tracks found in the library, from the plays kept.
@@ -12072,6 +12122,14 @@ impl State {
                 self.hub.again(usize::from(n));
             }
             Target::HubForget => self.hub.forget(),
+            Target::HubHome(n) => {
+                self.hub.focus = false;
+                self.hub.home_search(usize::from(n));
+            }
+            Target::HubMeant => {
+                self.hub.focus = false;
+                self.hub.take_meant();
+            }
             Target::HubStop(n) => self.hub.stop(usize::from(n)),
             Target::HearStop => {
                 if let Some((file, _)) = &self.hearing {

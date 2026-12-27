@@ -38,6 +38,7 @@ pub mod prepare;
 mod promotion;
 mod related;
 mod related_kept;
+mod seek;
 mod settings;
 mod short;
 mod signin;

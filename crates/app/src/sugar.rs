@@ -129,15 +129,70 @@ fn downloads(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
     h
 }
 
-/// The past searches as pills in rows, centred, with one to forget them at the end.
+/// The past searches as pills in rows, centred, with one to forget them at the end; with every service
+/// searched, the shelves of the owner's songs below them.
 fn recent(p: &mut Painter, s: &mut State, r: Rect) {
-    if s.hub.recent.is_empty() {
+    let mut y = r.y;
+    if !s.hub.recent.is_empty() {
+        let mut pills: Vec<(String, Target)> =
+            s.hub.recent.iter().zip(0u8..).map(|(q, n)| (q.clone(), Target::HubRecent(n))).collect();
+        pills.push(("CLEAR".into(), Target::HubForget));
+        y += pill_rows(p, s, Rect::new(r.x, y, r.w, r.y + r.h - y), &pills) + 12.0;
+    }
+    if !s.hub.all {
         return;
     }
-    let (h, gap, pad) = (26.0, 8.0, 12.0);
-    let mut pills: Vec<(String, Target)> =
-        s.hub.recent.iter().zip(0u8..).map(|(q, n)| (q.clone(), Target::HubRecent(n))).collect();
-    pills.push(("CLEAR".into(), Target::HubForget));
+    let home = s.hub.home.clone();
+    for shelf in [crate::seek::Shelf::Favourites, crate::seek::Shelf::Recent, crate::seek::Shelf::ForYou] {
+        let pills: Vec<(String, Target)> = (home.iter().zip(0u8..))
+            .filter(|((sh, _), _)| *sh == shelf)
+            .map(|((_, q), n)| (q.clone(), Target::HubHome(n)))
+            .collect();
+        if pills.is_empty() || y + 60.0 > r.y + r.h {
+            continue;
+        }
+        let title = shelf.title();
+        p.text(r.x + (r.w - p.text_width(ARTIST, title)) * 0.5, y + 14.0, Style { colour: GREY, ..ARTIST }, title);
+        y += 22.0;
+        y += pill_rows(p, s, Rect::new(r.x, y, r.w, r.y + r.h - y), &pills) + 12.0;
+    }
+}
+
+/// The artist the words name, as a card above the rows, or a near name to search instead; the height taken.
+fn sense(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+    if !s.hub.all {
+        return 0.0;
+    }
+    if let Some(card) = s.hub.card.clone().filter(|_| !s.hub.hits.is_empty()) {
+        let h = 64.0;
+        p.rect(r.x, r.y, r.w, h, 0.0, rgb(0x16161c));
+        let d = h - 16.0;
+        p.rect(r.x + 12.0, r.y + 8.0, d, d, d * 0.5, ACCENT);
+        let first = card.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        let big = Style::new(20.0, Weight::Semibold, TEXT);
+        p.text(r.x + 12.0 + (d - p.text_width(big, &first)) * 0.5, r.y + 8.0 + d * 0.5 + 7.0, big, &first);
+        let left = r.x + 24.0 + d;
+        p.text_in(left, r.y + 28.0, r.w - left - 12.0, Style::new(15.0, Weight::Semibold, TEXT), &card.name);
+        let on: Vec<&str> = card.on.iter().map(|sv| sv.title()).collect();
+        let line = format!("ARTIST \u{b7} {} songs, best known first \u{b7} {}", card.songs, on.join(", "));
+        p.text_in(left, r.y + 46.0, r.w - left - 12.0, Style { colour: GREY, ..ARTIST }, &line);
+        p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, EDGE);
+        return h;
+    }
+    let Some(meant) = s.hub.meant.clone() else { return 0.0 };
+    let h = 48.0;
+    let fill = if s.pressed(Target::HubMeant) { theme::PRESSED } else { rgb(0x16161c) };
+    p.rect(r.x, r.y, r.w, h, 0.0, fill);
+    let ask = format!("Did you mean {meant}?");
+    p.text_in(r.x + 12.0, r.y + h * 0.5 + 4.0, r.w - 24.0, Style { colour: AMBER, ..ARTIST }, &ask);
+    hit(s, Rect::new(r.x, r.y, r.w, h), Target::HubMeant);
+    p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, EDGE);
+    h
+}
+
+/// Pills in rows, centred, each tapped within 48 px of height; the height drawn.
+fn pill_rows(p: &mut Painter, s: &mut State, r: Rect, pills: &[(String, Target)]) -> f32 {
+    let (h, gap, pad) = (32.0, 16.0, 14.0);
     let width = |p: &Painter, q: &str| (p.text_width(ARTIST, q) + 2.0 * pad).min(r.w);
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut used = 0.0;
@@ -152,11 +207,13 @@ fn recent(p: &mut Painter, s: &mut State, r: Rect) {
             row.push(i);
         }
     }
+    let mut drawn = 0.0;
     for (n, row) in rows.iter().enumerate() {
         let y = r.y + n as f32 * (h + gap);
         if y + h > r.y + r.h {
             break;
         }
+        drawn = y + h - r.y;
         let total: f32 = row.iter().map(|&i| width(p, &pills[i].0)).sum::<f32>() + gap * (row.len() - 1) as f32;
         let mut x = r.x + (r.w - total) * 0.5;
         for &i in row {
@@ -167,10 +224,11 @@ fn recent(p: &mut Painter, s: &mut State, r: Rect) {
             p.outlined(x, y, w, h, h * 0.5, if clear { theme::CONTROL } else { fill }, 1.0, theme::BORDER);
             let ink = Style { colour: if clear { GREY } else { TEXT }, ..ARTIST };
             p.text_in(x + pad, y + h * 0.5 + 4.0, w - 2.0 * pad, ink, q);
-            hit(s, Rect::new(x, y, w, h), *t);
+            hit(s, Rect::new(x, y - 8.0, w, h + 16.0), *t);
             x += w + gap;
         }
     }
+    drawn
 }
 
 pub(crate) fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, colour: u32, target: Target) {
@@ -3889,6 +3947,7 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         p.text_in(r.x + 12.0, r.y + bar + account_h + 16.0, r.w - 24.0, Style { colour: AMBER, ..ARTIST }, &status);
     }
     let top = bar + account_h + status_h;
+    let top = top + sense(p, s, Rect::new(r.x, r.y + top, r.w, r.h - top));
     let foot = downloads(p, s, Rect::new(r.x, r.y + top, r.w, r.h - top));
     let list = Rect::new(r.x, r.y + top, r.w, r.h - top - foot);
     s.hub_area = list;
@@ -3966,6 +4025,18 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         let has =
             if s.hub.all { s.hub.merged.rows.get(i).map(|r| r.on.clone()).unwrap_or_default() } else { Vec::new() };
         let marks = 13.0 * has.len() as f32;
+        // The related songs begin under a line of their own.
+        let tier = |n: usize| s.hub.merged.rows.get(n).map(|r| r.why.tier);
+        if s.hub.all && tier(i) == Some(crate::seek::Tier::Related) && (i == 0 || tier(i - 1) > tier(i)) {
+            p.rect(list.x, y, list.w, 1.0, 0.0, ACCENT);
+            let tag = "RELATED";
+            p.text(
+                list.x + list.w - p.text_width(ARTIST, tag) - 12.0,
+                y + 12.0,
+                Style { colour: ACCENT, ..ARTIST },
+                tag,
+            );
+        }
         p.text_in(left, y + 18.0, (tw - marks).max(0.0), Style::new(12.5, Weight::Semibold, TEXT), &title);
         for (n, sv) in has.into_iter().enumerate() {
             service_mark(p, sv, Rect::new(left + tw - marks + 13.0 * n as f32, y + 7.0, 11.0, 11.0));
@@ -3974,8 +4045,11 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
         // Each part coloured by how well it would mix after the song playing now, when one plays.
         let tint = |m: Option<f32>| m.map_or(ARTIST, |m| Style { colour: crate::estimate::match_colour(m), ..ARTIST });
         let aw = p.text_width(ARTIST, &artist).min(tw);
-        p.text_in(left, y + 34.0, tw, ARTIST, &artist);
-        if let Some(g) = &guess.genre {
+        // The row picked shows why it stands where it does.
+        let why =
+            (s.hub.all && s.hub_pick == Some(i)).then(|| s.hub.merged.rows.get(i).map(|r| r.why.explain())).flatten();
+        p.text_in(left, y + 34.0, tw, ARTIST, why.as_deref().unwrap_or(&artist));
+        if let Some(g) = guess.genre.as_ref().filter(|_| why.is_none()) {
             let m = now.genre.as_deref().map(|n| crate::estimate::genre_match(n, g));
             p.text_in(left + aw, y + 34.0, (tw - aw).max(0.0), tint(m), &format!(" · {g}"));
         }

@@ -566,6 +566,11 @@ impl Trends {
         by_isrc.map(|i| Trend { rising: by_song.map_or(0.0, |s| s.rising), ..i }).or(by_song)
     }
 
+    /// How high a trend stands in the country's charts, 0 to 1.
+    pub fn local(&self, t: Trend) -> f32 {
+        self.scaled(t).0.min(1.0)
+    }
+
     fn scaled(&self, t: Trend) -> (f32, f32) {
         ((t.local / self.top.0.max(1e-3)).sqrt(), (t.global / self.top.1.max(1e-3)).sqrt())
     }

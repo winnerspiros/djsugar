@@ -1042,6 +1042,8 @@ pub enum Reply {
     /// One service's rows of a search of every service, empty where it failed, where its next page starts, and
     /// the era it was asked in.
     Part(Service, Vec<Hit>, Option<String>, u64),
+    /// Songs related to the best match of a search of every service, the service they play from, and the era.
+    Kin(Service, Vec<Hit>, u64),
     /// A sign-in ended: the account's name, or why not; then the count of sign-outs it was started in.
     Account(Service, std::result::Result<String, String>, u64),
     /// The lasting Google sign-in: the account's address, or why not.
@@ -1101,6 +1103,15 @@ fn song_fits(h: &Hit, artist: &str, title: &str) -> bool {
 /// Said before Instagram's sign-in first opens: it may ask for a phone and lock the account it sees.
 const INSTAGRAM_SPARE: &str = "Use a spare Instagram account, not your own: Instagram may ask for a phone number or lock it. Tap Sign in again to go on";
 
+/// What the app knows of the owner's listening, for ranking the rows: the library's artists, plays by song,
+/// and the songs Flow picked to come.
+#[derive(Debug, Default)]
+pub struct Known {
+    pub names: Vec<String>,
+    pub played: std::collections::HashMap<String, u32>,
+    pub picks: std::collections::HashSet<String>,
+}
+
 #[derive(Debug)]
 pub struct Hub {
     pub service: Service,
@@ -1108,6 +1119,16 @@ pub struct Hub {
     pub all: bool,
     pub merged: crate::every::Merged,
     waiting: usize,
+    /// The words every service was asked, what they ask for, the artist they name, and a near name to offer.
+    asked: String,
+    /// The era whose best match was asked for related songs.
+    related_era: u64,
+    pub intent: crate::seek::Intent,
+    pub card: Option<crate::every::Card>,
+    pub meant: Option<String>,
+    /// The owner's listening as the app knows it, and the page shown before anything is typed.
+    pub known: Known,
+    pub home: Vec<(crate::seek::Shelf, String)>,
     pub query: String,
     pub focus: bool,
     pub hits: Vec<Hit>,
@@ -1248,6 +1269,13 @@ impl Hub {
             all: true,
             merged: crate::every::Merged::default(),
             waiting: 0,
+            asked: String::new(),
+            related_era: 0,
+            intent: crate::seek::Intent::Song,
+            card: None,
+            meant: None,
+            known: Known::default(),
+            home: Vec::new(),
             query: String::new(),
             focus: false,
             hits: Vec::new(),
@@ -1826,6 +1854,13 @@ impl Hub {
     /// Asks every service at once: each answer joins the list as it comes, and one failing leaves the rest.
     fn search_all(&mut self, q: String) {
         self.merged = crate::every::Merged::default();
+        (self.card, self.meant) = (None, None);
+        self.asked.clone_from(&q);
+        let typed = self.query.trim();
+        if !typed.is_empty() && self.recent.first().map(String::as_str) != Some(typed) {
+            self.recent = remembered(&self.recent, typed);
+            self.keep_recent();
+        }
         self.hits.clear();
         self.more = None;
         self.thumbs.clear();
@@ -1877,6 +1912,69 @@ impl Hub {
             }
         }
         self.searching = self.waiting > 0;
+    }
+
+    /// Reads the words again as the rows so far tell them, ranks the rows, and finds the artist's card and a
+    /// name to offer.
+    fn make_sense(&mut self) {
+        use crate::seek::{Heard, Intent};
+        let artists = self.merged.artists();
+        let names: Vec<&str> = artists.iter().chain(&self.known.names).map(String::as_str).collect();
+        self.intent = crate::seek::intent(&self.asked, &names);
+        let (taste, trends, known) = (crate::flow::history::taste(), crate::flow::audience::trends(), &self.known);
+        let heard = |h: &Hit| {
+            let isrc = h.isrc.as_deref().unwrap_or("");
+            let c = taste.credit(&h.artist, &h.title, isrc, h.seconds);
+            let key = crate::flow::audience::norm(&h.artist, &h.title);
+            let here = known.played.get(&key).copied().unwrap_or(0) as f32;
+            Heard {
+                liked: c.liked.min(1.0),
+                played: (c.plays + here / 3.0).min(1.0),
+                flow: f32::from(u8::from(known.picks.contains(&key))),
+                artist: (taste.artist(&h.artist) / 5.0).min(1.0),
+                local: trends.of(isrc, &h.artist, &h.title).map_or(0.0, |t| trends.local(t)),
+            }
+        };
+        self.merged.rank(&self.asked, &self.intent, &heard);
+        self.card = match &self.intent {
+            Intent::Artist(a) => self.merged.card(a),
+            _ => None,
+        };
+        let best = self.merged.rows.first().map_or(0.0, |r| r.why.fit);
+        let titles: Vec<String> = self.merged.rows.iter().take(10).map(|r| crate::every::title(&r.hit)).collect();
+        self.meant = crate::seek::meant(&self.asked, names.into_iter().chain(titles.iter().map(String::as_str)), best);
+        self.ask_kin();
+    }
+
+    /// Once a search has its best match, asks for the songs that go with it, once: TIDAL's radio of it when
+    /// signed in, else YouTube Music's radio or more of its artist.
+    fn ask_kin(&mut self) {
+        let Some(top) = self.merged.top_match().filter(|_| self.related_era != self.era) else { return };
+        self.related_era = self.era;
+        let (c, tx, era) = (self.clients.clone(), self.tx.clone(), self.era);
+        let (who, what) = (crate::every::first_artist(&top.artist).to_owned(), crate::every::title(top));
+        crate::pool::run("related", move || {
+            let radio = if c.tidal.signed_in() { Self::tidal_radio(&c, &who, &what) } else { Vec::new() };
+            let (sv, hits) =
+                if radio.is_empty() { (SUGGESTER, Self::like(&c, &who, &what)) } else { (Service::Tidal, radio) };
+            let _ = tx.send(Reply::Kin(sv, hits, era));
+        });
+    }
+
+    /// Searches for the near name offered.
+    pub fn take_meant(&mut self) {
+        if let Some(m) = self.meant.take() {
+            self.query = m;
+            self.search();
+        }
+    }
+
+    /// Searches for one song of the page before anything is typed.
+    pub fn home_search(&mut self, n: usize) {
+        if let Some((_, q)) = self.home.get(n) {
+            self.query = q.clone();
+            self.search();
+        }
     }
 
     /// The service row `n` is played from: its best source when every service is searched.
@@ -3019,13 +3117,19 @@ impl Hub {
         }
         while let Ok(r) = self.rx.try_recv() {
             match r {
-                Reply::Page(_, _, era) | Reply::Part(.., era) if era != self.era => {}
+                Reply::Page(_, _, era) | Reply::Part(.., era) | Reply::Kin(.., era) if era != self.era => {}
+                Reply::Kin(sv, hits, _) => {
+                    self.merged.add_related(sv, hits);
+                    self.make_sense();
+                    self.hits = self.merged.hits();
+                }
                 Reply::Part(sv, hits, more, _) => {
                     self.waiting = self.waiting.saturating_sub(1);
                     self.searching = self.waiting > 0;
                     let tidal = self.clients.tidal.tier_known().unwrap_or(sugar_net::tidal::Tier::Lossless);
                     self.merged.add(sv, hits, tidal);
                     self.merged.more_from(sv, more);
+                    self.make_sense();
                     self.hits = self.merged.hits();
                     let none = self.hits.is_empty() && !self.searching;
                     self.status = if none { "Nothing found".into() } else { String::new() };

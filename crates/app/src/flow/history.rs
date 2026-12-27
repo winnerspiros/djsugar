@@ -317,6 +317,14 @@ impl Taste {
         c
     }
 
+    /// The songs liked on the services, the latest first, as artist and title.
+    pub fn liked(&self) -> Vec<(String, String)> {
+        let mut rows: Vec<&Played> =
+            self.songs.values().flatten().map(|(_, p)| p).filter(|p| p.how == Heard::Liked).collect();
+        rows.sort_by_key(|p| std::cmp::Reverse(p.at));
+        rows.into_iter().map(|p| (p.artist.clone(), p.title.clone())).collect()
+    }
+
     /// How much the owner hears `artist` elsewhere, faded by age: his top artists there.
     pub fn artist(&self, artist: &str) -> f32 {
         let now = crate::plays::now();
