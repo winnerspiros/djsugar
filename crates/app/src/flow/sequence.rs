@@ -393,7 +393,8 @@ pub fn next_songs(st: &mut State, n: usize, skip: &[String]) -> Vec<Pick> {
                 let f = pair(st, &st.pool[prev], song, step, gap, streak);
                 let mut p = path.clone();
                 p.push(c);
-                let boost = if step == 0 { short.iter().position(|s| s.1 == c).and_then(|k| learnt.get(k)) } else { None };
+                let boost =
+                    if step == 0 { short.iter().position(|s| s.1 == c).and_then(|k| learnt.get(k)) } else { None };
                 grown.push((score + dot(&st.weights, &f) + LEARNT * boost.copied().unwrap_or(0.0), p));
             }
         }

@@ -43,9 +43,10 @@ fn main_artist(a: &str) -> String {
     let mut cut = a.len();
     for (i, _) in a.char_indices() {
         let rest = &a[i..];
-        let joiner = [" feat ", " feat. ", " ft ", " ft. ", " featuring ", " vs ", " vs. ", " pres ", " pres. "]
-            .iter()
-            .any(|j| rest.len() >= j.len() && rest.is_char_boundary(j.len()) && rest[..j.len()].eq_ignore_ascii_case(j));
+        let joiner =
+            [" feat ", " feat. ", " ft ", " ft. ", " featuring ", " vs ", " vs. ", " pres ", " pres. "].iter().any(
+                |j| rest.len() >= j.len() && rest.is_char_boundary(j.len()) && rest[..j.len()].eq_ignore_ascii_case(j),
+            );
         if joiner || rest.starts_with(',') || rest.starts_with('/') {
             cut = i;
             break;
@@ -173,11 +174,7 @@ mod tests {
         let mut x: Vec<f32> = (0..CANDS).flat_map(|i| [i as f32 * 3.0, i as f32 * 5.0]).collect();
         x[..2].copy_from_slice(&[5.0, 13.0]);
         let out = s.run(&[(&[1, CTX, 2], &c), (&[1, 1], &[4.0]), (&[1, CANDS, 2], &x)]).unwrap();
-        let want: Vec<f32> = std::env::var("FLOW_SELECT_REF")
-            .unwrap()
-            .split(',')
-            .map(|v| v.parse().unwrap())
-            .collect();
+        let want: Vec<f32> = std::env::var("FLOW_SELECT_REF").unwrap().split(',').map(|v| v.parse().unwrap()).collect();
         for (a, b) in out[0].iter().zip(&want) {
             assert!((a - b).abs() < 1e-3, "{a} vs {b}");
         }
