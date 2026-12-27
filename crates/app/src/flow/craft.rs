@@ -185,7 +185,9 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
             let (kind, need) = r.kind();
             let can = match r {
                 Recipe::EchoThrow => true,
-                Recipe::QuickCut | Recipe::StemHandoff | Recipe::RollCut => heard && !together,
+                // A cut syncs nothing, so an unsure grid takes one too; a roll counts A's beats.
+                Recipe::QuickCut | Recipe::StemHandoff => !together,
+                Recipe::RollCut => heard && !together,
                 _ => together && heard,
             } && need.is_none_or(|s| !s || stems);
             let own = match habit {

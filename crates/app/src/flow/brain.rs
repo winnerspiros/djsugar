@@ -847,7 +847,14 @@ fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
     }
     // A cut leaves A at its end, the window's bars A as it was.
     let gone = if p.kind.cut() { p.out_at + p.bars * a.bar } else { p.out_at };
-    gone + 1e-3 >= super::timing::earliest_out(a, ctx.known.played, p.bars) && (lands(a, b, p) || on_form(b, p, ctx))
+    let mut earliest = super::timing::earliest_out(a, ctx.known.played, p.bars);
+    if p.kind.cut() {
+        // Never past A's last section line with room: the share floor past it left the cut no line to land on.
+        let soon = ctx.known.played.now + super::timing::LEAD;
+        let last = a.phrases.iter().map(|x| x.start).filter(|&t| t >= soon && t <= a.heard_end() + 1e-3);
+        earliest = last.reduce(f64::max).map_or(earliest, |t| earliest.min(t));
+    }
+    gone + 1e-3 >= earliest && (lands(a, b, p) || on_form(b, p, ctx))
 }
 
 /// Section starts of a song's form, in seconds; empty without one.
@@ -1140,6 +1147,7 @@ fn in_time(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let short = p.bars <= 8.0;
     !unheard(a, b)
         || (matches!(p.kind, Kind::Fade | Kind::EchoOut) && short)
+        || (p.kind == Kind::DropCut && short && !together(a, b))
         || (near(a, b) && p.kind == Kind::LongBlend && short && !p.stems)
 }
 
@@ -1340,8 +1348,13 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     ins.extend(phrase_lines(b, 0.0, cap).into_iter().map(Some));
     let mut out = Vec::new();
     for kind in Kind::ALL {
-        // Only time-based families on a song whose beats were not heard: nothing is synced or bar-counted.
-        if unheard(a, b) && !matches!(kind, Kind::Fade | Kind::EchoOut) && !(near(a, b) && kind == Kind::LongBlend) {
+        // Unheard beats: time-based families, a cut on the 1 between songs apart, a blend when near; no sync.
+        let cut = kind == Kind::DropCut && !together(a, b);
+        if unheard(a, b)
+            && !matches!(kind, Kind::Fade | Kind::EchoOut)
+            && !cut
+            && !(near(a, b) && kind == Kind::LongBlend)
+        {
             continue;
         }
         let base = shape(a, b, kind, seed);
@@ -2457,6 +2470,48 @@ mod tests {
                 assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut | Kind::RollBuild), "{p:?}");
                 assert!(p.rate == [0.0; 2], "{p:?}");
             }
+        }
+    }
+
+    /// The log's MIAMI (86 by its catalogue, a 0.42 grid, rapped) into Aftoktonia (97.1, an unread grid), 12.8%
+    /// apart with stems made: a stem handoff or a cut on the 1 holds, not the fallback.
+    #[test]
+    fn far_tempo_pair_with_stems_gets_a_recipe() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, confidence: f32, length: f64| {
+            let bar = 240.0 / bpm;
+            let n = (length / bar) as usize;
+            let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Verse };
+            let phrases =
+                (0..n.div_ceil(8)).map(|k| Phrase { start: (k * 8) as f64 * bar, kind: kind(k), energy: 0 }).collect();
+            let vocal = |i: usize| if i >= 8 && i % 8 < 7 { 0.9 } else { 0.0 };
+            let bars = (0..n).map(|i| super::super::Bar { energy: 0.6, bass: 0.5, bright: 0.5, vocal: vocal(i) });
+            Aura { bpm, grid: true, confidence, bar, phrases, bars: bars.collect(), stems: true, ..bare(length) }
+        };
+        let (a, b) = (song(86.0, 0.42, 133.0), song(97.1, 0.0, 164.5));
+        let played = super::super::timing::Played { entered: 45.0, now: 56.5, setting: 0, hook: 0.0 };
+        let known = Known { played, stems_pace: Some(2.0), ..Known::default() };
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        for s in 1..6 {
+            let all = candidates(&a, &b, &ctx, &mut s.clone());
+            let n = |f: &dyn Fn(&Plan) -> bool| all.iter().filter(|(p, _)| f(p)).count();
+            let counts = [
+                all.len(),
+                n(&|p| safe(&a, &b, p)),
+                n(&|p| safe(&a, &b, p) && in_time(&a, &b, p)),
+                n(&|p| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx)),
+            ];
+            let pool: Vec<(Plan, f32)> = all
+                .into_iter()
+                .filter(|(p, _)| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx))
+                .collect();
+            let picked = pick(&a, &b, &ctx, s, &pool).map(|r| r.0);
+            assert!(matches!(picked, Some(Recipe::QuickCut | Recipe::StemHandoff)), "{counts:?} {picked:?}");
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert_eq!(p.kind, Kind::DropCut, "{}", compose::describe(&p));
+            let end = p.out_at + p.bars * a.bar;
+            assert!(a.phrases.iter().any(|x| (x.start - end).abs() < a.bar * 0.5), "on A's phrase end: {end}");
         }
     }
 
