@@ -95,11 +95,16 @@ struct FlowAsking {
     on: [(f32, f64); 2],
     heard: [u64; 2],
     next: usize,
+    /// A hand pick's short mix: the mix waits for it rather than start on no plan.
+    quick: bool,
     rx: std::sync::mpsc::Receiver<(crate::flow::Plan, u128)>,
     titles: (String, String),
     bpm: (f64, f64),
     lufs: (Option<f32>, Option<f32>),
 }
+
+/// Seconds apart a deck's stops on one load are told as one.
+const STOP_SAID_NEAR: f64 = 2.0;
 
 /// A stage of a tick at start taking this long or longer is told in the log.
 const START_STAGE: std::time::Duration = std::time::Duration::from_millis(20);
@@ -1498,8 +1503,9 @@ pub struct DeckUi {
     pub groups: Vec<f64>,
     /// Those bars were guessed from accents, not heard: Flow trusts its bars less.
     pub downs_guessed: bool,
-    /// Where its last stop was logged: a deck started and stopped again on one spot is logged once.
-    stop_said: Option<(f64, f64)>,
+    /// Its load and where in it its last stop was logged: a deck started and stopped again a few times as it
+    /// starts (0.2 to 0.5 s in, 7 times) is logged once, not at each new spot.
+    stop_said: Option<(u64, f64)>,
     /// The share of the beat tracker's beats on the song's grid (0 or NaN unknown): how surely the grid is its beat.
     pub grid_fit: f32,
     downs_of: usize,
@@ -3452,7 +3458,11 @@ impl State {
                     let rate = self.decks[d].loaded.as_ref().map_or(48_000, |l| l.rate).max(1);
                     let at = now.position / f64::from(rate);
                     let why = if secs > 0.0 && at >= secs - 0.5 { "at its end" } else { "stopped, not at its end" };
-                    if self.decks[d].stop_said.replace((now.position, secs)) != Some((now.position, secs)) {
+                    let load = self.decks[d].load_number;
+                    let again =
+                        self.decks[d].stop_said.is_some_and(|(n, t)| n == load && (at - t).abs() < STOP_SAID_NEAR);
+                    self.decks[d].stop_said = Some((load, at));
+                    if !again {
                         crate::log::note(&format!("deck {}: {why}, at {at:.1} s of {secs:.1} s", d + 1));
                     }
                 }
@@ -4628,7 +4638,7 @@ impl State {
             return;
         }
         // The same pair is planned once; only a new song on either deck asks again.
-        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair && k.on == on && k.heard == heard) {
+        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair && (k.quick || (k.on == on && k.heard == heard))) {
             return;
         }
         let (Some(a), Some(b)) = (self.aura_of(live), self.aura_of(1 - live)) else {
@@ -4644,7 +4654,20 @@ impl State {
         self.flow_lyric_index(1 - live);
         self.flow_keep_heard(live);
         self.flow_keep_heard(1 - live);
-        let ask = self.flow_ask(live, &a, &b, None, crate::flow::seed(&ta, &tb));
+        self.flow_spawn(live, (&a, &b), None, (ta, tb), (on, heard));
+    }
+
+    /// Asks a worker for the plan out of deck `live`, from `at` for a short one; the tick takes it in when back.
+    fn flow_spawn(
+        &mut self,
+        live: usize,
+        (a, b): (&crate::flow::Aura, &crate::flow::Aura),
+        at: Option<f64>,
+        (ta, tb): (String, String),
+        (on, heard): ([(f32, f64); 2], [u64; 2]),
+    ) -> bool {
+        let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
+        let ask = self.flow_ask(live, a, b, at, crate::flow::seed(&ta, &tb));
         let (tx, rx) = std::sync::mpsc::channel();
         let work = move || {
             let t = std::time::Instant::now();
@@ -4654,10 +4677,12 @@ impl State {
         crate::log::note(&format!("flow: planning {ta:?} -> {tb:?} on a worker"));
         if let Err(e) = std::thread::Builder::new().name("flow plan".into()).spawn(work) {
             crate::log::note(&format!("flow: no worker for the plan ({e}); it waits for the next tick"));
-            return;
+            return false;
         }
         let (bpm, lufs) = ((a.bpm, b.bpm), (a.lufs, b.lufs));
-        self.flow_asking = Some(FlowAsking { pair, on, heard, next: 1 - live, rx, titles: (ta, tb), bpm, lufs });
+        let quick = at.is_some();
+        self.flow_asking = Some(FlowAsking { pair, on, heard, next: 1 - live, quick, rx, titles: (ta, tb), bpm, lufs });
+        true
     }
 
     /// Takes in the plan the worker made, if it is back and still for the songs on the decks (`pair`).
@@ -4857,19 +4882,6 @@ impl State {
         self.flow_lyrics[d] = Some((n, index));
     }
 
-    /// Flow's choice of mix out of deck `live`, with what is known of both songs: lyrics, tags, sound, the set
-    /// planner's pick and a hot cue to scratch; `at` asks for a short one from there.
-    fn flow_choose(
-        &self,
-        live: usize,
-        a: &crate::flow::Aura,
-        b: &crate::flow::Aura,
-        at: Option<f64>,
-        seed: u64,
-    ) -> crate::flow::Plan {
-        self.flow_ask(live, a, b, at, seed).run()
-    }
-
     /// What Flow's planner needs of both songs, owned, so the plan can be made on a worker thread.
     fn flow_ask(
         &self,
@@ -4958,11 +4970,17 @@ impl State {
         // A skip or tap soon after a mix tells the scorer it went wrong.
         crate::flow::outcome(crate::flow::Outcome::Skip);
         crate::flow::audience::answered(-1.0);
-        let p = self.flow_choose(live, &a, &b, Some(at), crate::flow::seed(&ta, &tb));
-        crate::log::note(&crate::flow::describe(&p, (&ta, a.bpm), (&tb, b.bpm), (a.lufs, b.lufs)));
+        // Planned on a worker: on the screen's thread it held a tick 281 ms. The old plan is not played meanwhile.
+        self.flow_plan = None;
+        let on = [live, 1 - live].map(|d| self.flow_basis(d));
+        let heard = [live, 1 - live].map(|d| self.flow_heard_of(d));
+        self.flow_spawn(live, (&a, &b), Some(at), (ta, tb), (on, heard))
+    }
+
+    /// Whether a hand pick's short mix out of the decks' pair is still being planned.
+    fn flow_quick_pending(&self, live: usize) -> bool {
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
-        self.flow_plan = Some((pair.0, pair.1, p));
-        true
+        self.flow_asking.as_ref().is_some_and(|k| k.quick && k.pair == pair)
     }
 
     /// Starts a planned mix: the next song from its point, on the bar the first is on, tempo held by keylock.
@@ -5108,6 +5126,7 @@ impl State {
         self.send(Command::Rate(to, self.own_rate(to) + p.rate[1]));
         self.send(Command::StartWith(to, live, lead * lr, at));
         self.telemetry.decks[to].position = at;
+        self.flow_progress_from(to);
         self.flow_start_at = Some(crate::flow::timing::Start { to, from: live, lead, at: at / or });
         self.flow = Some(crate::flow::Run {
             plan: p,
@@ -7063,6 +7082,7 @@ impl State {
                 run.plan.bars
             ));
             crate::flow::outcome(crate::flow::Outcome::Through);
+            self.flow_progress_from(to);
             self.flow_sample_off(true);
             self.flow_restore(&run, true);
             self.flow_fx_off(&run);
@@ -7300,6 +7320,14 @@ impl State {
     /// As long with no mix under way, where only a remix's few bars loop.
     const STUCK_ALONE_SECS: f64 = 12.0;
 
+    /// Deck `d` was placed where it is: [`Self::flow_unstick`] counts its progress from there, not from the
+    /// furthest it reached before (a song cued at 32 s, started from 0 s, was let go of a loop it never had).
+    fn flow_progress_from(&mut self, d: usize) {
+        let at =
+            self.telemetry.decks[d].position / self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+        self.flow_progress[d] = (self.decks[d].load_number, at, crate::clock::now());
+    }
+
     /// A song left looping by a mix's roll or loop played its last bars for 50 minutes while the queue
     /// waited: one that gets no further for [`Self::STUCK_SECS`], with no loop of the listener's, is let go.
     fn flow_unstick(&mut self) {
@@ -7488,7 +7516,7 @@ impl State {
         // Not into a song still loading, unless this one is about to run out.
         let ending = self.decks[live].length() - self.telemetry.decks[live].position
             < f64::from(self.decks[live].loaded.as_ref().map_or(0, |l| l.rate)) * 3.0;
-        if self.flow_on() && !ending && self.flow_coming(other).is_some() {
+        if self.flow_on() && !ending && (self.flow_coming(other).is_some() || self.flow_quick_pending(live)) {
             return;
         }
         let (Some(l), Some(o), Some((from, mix))) =
@@ -8884,6 +8912,7 @@ impl State {
         let at = (self.telemetry.decks[d].position + secs * f64::from(l.rate)).clamp(0.0, l.frames as f64);
         self.send(Command::Seek(d, at));
         self.telemetry.decks[d].position = at;
+        self.flow_progress_from(d);
     }
 
     /// The movable keys, each with its Shift action; Alt reaches hot cues 5 to 8 and small tempo steps.
@@ -19860,6 +19889,30 @@ pub(crate) mod tests {
         assert!(s.crossfader > 0.9, "B is heard as A runs out: fader {}", s.crossfader);
     }
 
+    /// A song placed back of where it got to (a mix starting it from 0 s after it stood cued at 32 s) is
+    /// counted from there: it is not let go of a loop it never had.
+    #[test]
+    fn a_song_placed_back_is_not_taken_for_stuck() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        let rate = f64::from(s.decks[0].loaded.as_ref().unwrap().rate);
+        s.telemetry.decks[0].position = 32.0 * rate;
+        s.flow_unstick();
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 0.0;
+        s.flow_progress_from(0);
+        for t in 1..=20 {
+            crate::clock::pass(std::time::Duration::from_secs(1));
+            s.telemetry.decks[0].position = f64::from(t) * rate;
+            s.flow_unstick();
+        }
+        assert!(crate::clock::elapsed(s.flow_progress[0].2).as_secs_f64() < 2.0, "playing on from 0 s is progress");
+        assert!(s.flow_progress[0].1 >= 19.0);
+    }
+
     /// A song left in a loop by a mix played its last bars for 50 minutes: one that gets no further for long,
     /// with no loop of the listener's, is let go.
     #[test]
@@ -19936,6 +19989,35 @@ pub(crate) mod tests {
         s.decks[1].analysing = false;
         s.flow_ready(0);
         assert!(s.flow_asking.is_some(), "planned as soon as the analysis is in");
+    }
+
+    /// A hand pick's short mix is planned on a worker like the others: on the screen's thread it held a tick 281 ms.
+    #[test]
+    fn a_hand_picks_short_mix_is_planned_off_the_screens_thread() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 60.0 * 44_100.0;
+        s.flow_plan = None;
+        assert!(s.flow_quick(0), "asked");
+        assert!(s.flow_plan.is_none() && s.flow_quick_pending(0), "the tick only asks");
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if s.flow_plan.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (.., p) = s.flow_plan.expect("the short mix comes back");
+        assert!(p.bars <= 4.0, "{}", crate::flow::compose::describe(&p));
+        assert!(!s.flow_quick_pending(0));
     }
 
     #[test]
