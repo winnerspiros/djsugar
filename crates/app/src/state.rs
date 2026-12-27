@@ -8753,6 +8753,12 @@ impl State {
             || self.hub_typing()
             || self.listen_typing()
             || self.view == View::Prepare && self.prepare.find.typing.is_some()
+            || self.light_typing()
+    }
+
+    /// Whether what is typed goes to a field of the Lighting tab.
+    fn light_typing(&self) -> bool {
+        self.view == View::Light && self.lights.typing.is_some()
     }
 
     /// Whether what is typed goes to the player's search.
