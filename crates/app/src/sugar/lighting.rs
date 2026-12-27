@@ -647,12 +647,14 @@ fn patch(p: &mut Painter, s: &mut State, r: Rect) {
         Some(f) => format!("{}: universe {}, from {}, {} channels", f.name, f.universe + 1, f.address, f.footprint()),
         None => format!("Universe {}: pick a fixture to move it", universe + 1),
     };
+    // Back and next may sit over this row's right end; the row stops short of them.
+    let over = if s.lights.footer_over { 220.0f32.min(r.w * 0.5) + 12.0 } else { 0.0 };
     let (x, _) = chips(
         p,
         s,
         r.x + 8.0,
         y,
-        r.x + r.w - 8.0,
+        r.x + r.w - 8.0 - over,
         &[
             ("U-", false, ACCENT, Lx::Move(-1, 0)),
             ("U+", false, ACCENT, Lx::Move(1, 0)),
@@ -661,7 +663,7 @@ fn patch(p: &mut Painter, s: &mut State, r: Rect) {
             ("REMOVE", false, RED, Lx::Remove),
         ],
     );
-    p.text_in(x + 6.0, y + TOUCH * 0.5 + 4.0, r.x + r.w - x - 14.0, SOFT, &words);
+    p.text_in(x + 6.0, y + TOUCH * 0.5 + 4.0, r.x + r.w - x - 14.0 - over, SOFT, &words);
 }
 
 /// A level as a lit bar filling from the left, its name inside and its value at the end.
