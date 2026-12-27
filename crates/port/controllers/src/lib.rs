@@ -34,14 +34,20 @@ mod controller;
 pub mod format;
 pub mod hid;
 mod host;
+pub mod learn;
 mod manager;
 pub mod mapping;
+pub mod mpe;
+pub mod mtc;
 pub mod own;
 pub mod pickup;
 pub mod routing;
 mod rows;
+pub mod rtp;
 mod script;
 pub mod share;
+pub mod surface;
+pub mod ump;
 
 use std::path::PathBuf;
 
