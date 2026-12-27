@@ -926,58 +926,64 @@ fn side_related(p: &mut Painter, s: &mut State, r: Rect) {
 pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
     hit(s, r, Target::MixDrop);
     use crate::settings::Opt;
-    let (x, w) = (r.x + 8.0, r.w - 16.0);
+    let (x, w) = (r.x + 12.0, r.w - 24.0);
     let on = s.auto.is_some();
     let flow = s.settings.on(Opt::MixFlow);
-    let half = (w - 96.0) * 0.5;
-    for (n, name) in ["FLOW", "CLASSIC"].into_iter().enumerate() {
-        let b = Rect::new(x + n as f32 * half, r.y + 3.0, half, 26.0);
-        button(p, s, b, name, flow == (n == 0), theme::AUTOMIX, Target::MixPick(Opt::MixFlow, u8::from(n == 0)));
-    }
-    let label = if on { "STOP" } else { "START" };
-    button(p, s, Rect::new(x + w - 84.0, r.y + 3.0, 84.0, 26.0), label, on, theme::AUTOMIX, Target::AutoDj);
+    let top = r.y + 12.0;
+    segmented(p, s, Rect::new(x, top, w - 120.0, 44.0), flow);
+    start_pill(p, s, Rect::new(x + w - 112.0, top, 112.0, 44.0), on);
+    let mut y = top + 60.0;
     if flow {
-        flow_card(p, s, Rect::new(x, r.y + 36.0, w, 38.0), on);
+        flow_card(p, s, Rect::new(x, y, w, 88.0), on);
+        y += 88.0;
     } else {
-        let half = (w - 102.0) * 0.5;
+        let third = (w - 16.0) / 3.0;
         let picks = [
             (Opt::MixLength, "LENGTH", &crate::automix::LENGTHS[..]),
             (Opt::MixStyle, "STYLE", &crate::automix::STYLES),
         ];
         for (n, (opt, name, choices)) in picks.into_iter().enumerate() {
-            let b = Rect::new(x + n as f32 * (half + 6.0), r.y + 36.0, half, 38.0);
-            let down = s.pressed(Target::MixMenu(opt)) || s.mix_menu == Some(opt);
-            p.outlined(b.x, b.y, b.w, b.h, 6.0, if down { theme::PRESSED } else { SURFACE }, 1.0, EDGE);
-            p.text(b.x + 9.0, b.y + 14.0, SMALL, name);
+            let b = Rect::new(x + n as f32 * (third + 8.0), y, third, 56.0);
+            let down = s.lit(Target::MixMenu(opt)) || s.mix_menu == Some(opt);
+            p.outlined(b.x, b.y, b.w, b.h, 12.0, if down { theme::PRESSED } else { SURFACE }, 1.0, EDGE);
+            p.text(b.x + 12.0, b.y + 20.0, Style { colour: theme::FAINT, ..SMALL }, name);
             let choice = choices[usize::from(s.settings.get(opt)).min(choices.len() - 1)];
-            p.text_in(b.x + 9.0, b.y + 30.0, b.w - 34.0, Style { px: 13.0, ..TITLE }, choice);
-            let (cx, cy) = (b.x + b.w - 15.0, b.y + b.h * 0.5);
+            p.text_in(b.x + 12.0, b.y + 40.0, b.w - 36.0, Style { px: 13.0, ..TITLE }, choice);
+            let (cx, cy) = (b.x + b.w - 16.0, b.y + 36.0);
             p.line((cx - 4.0, cy - 2.0), (cx, cy + 2.0), 1.5, theme::DIM);
             p.line((cx, cy + 2.0), (cx + 4.0, cy - 2.0), 1.5, theme::DIM);
             hit(s, b, Target::MixMenu(opt));
         }
         // Auto pick, as the player goes on by itself when its songs run out: off until asked for.
-        let pick = s.settings.on(Opt::MixPick);
-        let b = Rect::new(x + w - 84.0, r.y + 36.0, 84.0, 38.0);
-        button(p, s, b, "AUTO PICK", pick, theme::AUTOMIX, Target::Cycle(Opt::MixPick));
+        let b = Rect::new(x + 2.0 * (third + 8.0), y, third, 56.0);
+        switch_tile(p, s, b, "AUTO PICK", s.settings.on(Opt::MixPick), Target::Cycle(Opt::MixPick));
+        y += 56.0;
     }
-    let quarter = (w - 18.0) * 0.25;
-    let repeat = s.settings.on(Opt::MixRepeat);
+    y += 16.0;
+    let quarter = (w - 24.0) * 0.25;
     let acts = [
-        ("MIX NOW", false, Target::MixNow),
-        ("SKIP", false, Target::MixSkip),
-        ("REPEAT", repeat, Target::Cycle(Opt::MixRepeat)),
-        ("ORDER", s.order_menu, Target::OrderMenu),
+        (Glyph::Mix, "MIX NOW", false, Target::MixNow),
+        (Glyph::Skip, "SKIP", false, Target::MixSkip),
+        (Glyph::Repeat, "REPEAT", s.settings.on(Opt::MixRepeat), Target::Cycle(Opt::MixRepeat)),
+        (Glyph::Order, "ORDER", s.order_menu, Target::OrderMenu),
     ];
-    for (n, (name, lit, target)) in acts.into_iter().enumerate() {
-        let b = Rect::new(x + n as f32 * (quarter + 6.0), r.y + 80.0, quarter, 28.0);
-        button(p, s, b, name, lit, theme::AUTOMIX, target);
+    for (n, (glyph, name, lit, target)) in acts.into_iter().enumerate() {
+        tile(p, s, Rect::new(x + n as f32 * (quarter + 8.0), y, quarter, 56.0), glyph, name, lit, target);
     }
+    y += 72.0;
     let status = if flow { String::new() } else { s.mix_status() };
-    let line = if status.is_empty() { 0.0 } else { 18.0 };
-    p.text_in(x + 4.0, r.y + 126.0, w - 8.0, Style { colour: theme::AUTOMIX, ..ARTIST }, &status);
-    p.rect(x, r.y + 115.0 + line, w, 1.0, 0.0, EDGE);
-    let mut y = r.y + 120.0 + line;
+    if !status.is_empty() {
+        p.text_in(x + 4.0, y + 4.0, w - 8.0, Style { colour: theme::AUTOMIX, ..ARTIST }, &status);
+        y += 24.0;
+    }
+    // A quiet header over the list: its name and how many wait.
+    let head = Style { colour: theme::FAINT, ..SMALL };
+    let tw = p.text(x + 4.0, y + 8.0, head, "UP NEXT");
+    if !s.queue.is_empty() {
+        p.text(x + 12.0 + tw, y + 8.0, head, &s.queue.len().to_string());
+    }
+    p.rect(x, y + 16.0, w, 1.0, 0.0, theme::SEPARATOR);
+    y += 24.0;
     if s.queue.is_empty() {
         for line in ["Add tracks from a track's menu.", "Until then Automix plays the list on screen."] {
             p.text_in(x + 4.0, y + 14.0, w - 8.0, ARTIST, line);
@@ -1028,28 +1034,164 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// Flow's next song and the mix it planned into it: shape, bars and when; or what Flow does once started.
+/// A thin bar along the foot fills as the playing song nears the mix.
 fn flow_card(p: &mut Painter, s: &State, b: Rect, on: bool) {
-    p.outlined(b.x, b.y, b.w, b.h, 6.0, SURFACE, 1.0, EDGE);
-    let ink = Style { colour: theme::AUTOMIX, ..SMALL };
-    let next = s.flow_next().filter(|_| on);
-    let Some((e, plan)) = next else {
-        let say = if on { "Flow picks the next song" } else { "Start: Flow mixes the decks" };
-        p.text(b.x + 9.0, b.y + 14.0, if on { ink } else { SMALL }, if on { "ON" } else { "OFF" });
-        p.text_in(b.x + 9.0, b.y + 30.0, b.w - 18.0, Style { px: 13.0, ..TITLE }, say);
+    p.outlined(b.x, b.y, b.w, b.h, 12.0, SURFACE, 1.0, EDGE);
+    let (x, tw) = (b.x + 16.0, b.w - 32.0);
+    let label = |colour| Style { colour, px: 9.0, ..SMALL };
+    let big = Style { px: 15.0, ..TITLE };
+    let Some((e, plan)) = s.flow_next().filter(|_| on) else {
+        let (tag, say, then) = if on {
+            ("ON", "Picking the next song", "Flow listens to what plays and plans the mix")
+        } else {
+            ("OFF", "Flow mixes the decks", "Press Start and it picks and plans each mix")
+        };
+        p.text(x, b.y + 24.0, label(if on { theme::AUTOMIX } else { theme::FAINT }), tag);
+        p.text_in(x, b.y + 48.0, tw, big, say);
+        p.text_in(x, b.y + 68.0, tw, ARTIST, then);
         return;
     };
-    let mix = match plan {
+    let d = (0..2).find(|&d| s.telemetry.decks[d].playing).unwrap_or(0);
+    let gone = s.decks[d].seconds(s.telemetry.decks[d].position).max(0.0) as f32;
+    let (mix, done) = match plan {
         Some((shape, bars, left)) if left > 0.0 => {
-            let s = left.ceil() as u32;
-            format!("{shape}, {bars:.0} bars, in {}:{:02}", s / 60, s % 60)
+            let t = left.ceil() as u32;
+            (
+                format!("{shape}, {bars:.0} bars"),
+                Some((format!("in {}:{:02}", t / 60, t % 60), gone / (gone + left as f32))),
+            )
         }
-        Some((shape, bars, _)) => format!("{shape}, {bars:.0} bars, mixing"),
-        None => "planning the mix".to_string(),
+        Some((shape, bars, _)) => (format!("{shape}, {bars:.0} bars"), Some(("mixing".to_string(), 1.0))),
+        None => ("Planning the mix".to_string(), None),
     };
-    let tw = p.text(b.x + 9.0, b.y + 14.0, ink, "NEXT");
-    p.text_in(b.x + 15.0 + tw, b.y + 14.0, b.w - tw - 24.0, ARTIST, &mix);
-    let name = if e.artist.is_empty() { e.title.to_string() } else { format!("{} - {}", e.title, e.artist) };
-    p.text_in(b.x + 9.0, b.y + 30.0, b.w - 18.0, Style { px: 13.0, ..TITLE }, &name);
+    p.text(x, b.y + 24.0, label(theme::AUTOMIX), "NEXT");
+    if let Some((when, _)) = &done {
+        let ww = p.text_width(label(theme::DIM), when);
+        p.text(x + tw - ww, b.y + 24.0, label(theme::DIM), when);
+    }
+    p.text_in(x, b.y + 46.0, tw, big, &e.title);
+    let detail = if e.artist.is_empty() { mix } else { format!("{} - {mix}", e.artist) };
+    p.text_in(x, b.y + 64.0, tw, ARTIST, &detail);
+    let bar = Rect::new(x, b.y + b.h - 12.0, tw, 3.0);
+    p.rect(bar.x, bar.y, bar.w, bar.h, 1.5, theme::RAISED);
+    if let Some((_, k)) = done {
+        p.rect(bar.x, bar.y, bar.w * k.clamp(0.02, 1.0), bar.h, 1.5, theme::AUTOMIX);
+    }
+}
+
+/// Flow or Classic as one pill with a lit half; hover brightens the other.
+fn segmented(p: &mut Painter, s: &mut State, r: Rect, flow: bool) {
+    use crate::settings::Opt;
+    p.outlined(r.x, r.y, r.w, r.h, r.h * 0.5, theme::WELL, 1.0, theme::BORDER);
+    let half = (r.w - 8.0) * 0.5;
+    for (n, name) in ["FLOW", "CLASSIC"].into_iter().enumerate() {
+        let t = Target::MixPick(Opt::MixFlow, u8::from(n == 0));
+        let b = Rect::new(r.x + 4.0 + n as f32 * half, r.y + 4.0, half, r.h - 8.0);
+        let chosen = flow == (n == 0);
+        let down = s.lit(t);
+        if chosen {
+            p.outlined(b.x, b.y, b.w, b.h, b.h * 0.5, theme::RAISED, 1.0, fade(theme::AUTOMIX, 0x90));
+        } else if down {
+            p.rect(b.x, b.y, b.w, b.h, b.h * 0.5, theme::CONTROL);
+        }
+        let ink = if chosen {
+            theme::TEXT
+        } else if down {
+            theme::DIM
+        } else {
+            theme::FAINT
+        };
+        theme::centred(p, b, theme::style(10.5, Weight::Bold, ink), name);
+        hit(s, b, t);
+    }
+}
+
+/// Start as a solid pill in Automix's colour; once running, Stop in red.
+fn start_pill(p: &mut Painter, s: &mut State, r: Rect, on: bool) {
+    let down = s.lit(Target::AutoDj);
+    let tint = if on { RED } else { theme::AUTOMIX };
+    let fill = match (on, down) {
+        (false, false) => tint,
+        (false, true) => fade(tint, 0xc8),
+        (true, false) => fade(tint, 0x30),
+        (true, true) => fade(tint, 0x50),
+    };
+    if !on {
+        p.glow(r.x, r.y + 4.0, r.w, r.h, r.h * 0.5, 16.0, fade(tint, 0x40));
+    }
+    p.outlined(r.x, r.y, r.w, r.h, r.h * 0.5, fill, 1.0, tint);
+    let ink = if on { tint } else { INK };
+    let st = theme::style(11.0, Weight::Bold, ink);
+    let label = if on { "STOP" } else { "START" };
+    let lw = p.text_width(st, label);
+    let x = r.x + (r.w - lw - 18.0) * 0.5;
+    let cy = r.y + r.h * 0.5;
+    if on {
+        p.rect(x, cy - 4.5, 9.0, 9.0, 2.0, ink);
+    } else {
+        p.tri([(x + 1.0, cy - 5.5), (x + 1.0, cy + 5.5), (x + 10.0, cy)], 1.0, ink);
+    }
+    p.text(x + 18.0, cy + 4.0, st, label);
+    hit(s, r, Target::AutoDj);
+}
+
+#[derive(Clone, Copy)]
+enum Glyph {
+    Mix,
+    Skip,
+    Repeat,
+    Order,
+}
+
+/// A small drawn icon centred on (cx, cy).
+fn glyph(p: &mut Painter, g: Glyph, (cx, cy): (f32, f32), ink: u32) {
+    match g {
+        // Two songs crossing.
+        Glyph::Mix => {
+            p.line((cx - 8.0, cy - 5.0), (cx + 8.0, cy + 5.0), 1.6, ink);
+            p.line((cx - 8.0, cy + 5.0), (cx + 8.0, cy - 5.0), 1.6, ink);
+        }
+        Glyph::Skip => {
+            p.tri([(cx - 7.0, cy - 6.0), (cx - 7.0, cy + 6.0), (cx + 3.0, cy)], 1.0, ink);
+            p.rect(cx + 4.5, cy - 6.0, 2.0, 12.0, 1.0, ink);
+        }
+        Glyph::Repeat => {
+            p.arc(cx, cy, 6.5, 1.6, 0.1, 0.75, ink);
+            p.tri([(cx + 3.0, cy - 10.0), (cx + 3.0, cy - 3.0), (cx + 8.0, cy - 6.5)], 0.5, ink);
+        }
+        Glyph::Order => {
+            for (n, len) in [16.0, 12.0, 8.0].into_iter().enumerate() {
+                p.rect(cx - 8.0, cy - 6.0 + n as f32 * 5.0, len, 2.0, 1.0, ink);
+            }
+        }
+    }
+}
+
+/// A square-ish action: icon over its label, lit in Automix's colour when on.
+fn tile(p: &mut Painter, s: &mut State, r: Rect, g: Glyph, label: &str, on: bool, t: Target) {
+    theme::control(p, r, 12.0, on, s.lit(t), theme::AUTOMIX);
+    let ink = if on {
+        theme::AUTOMIX
+    } else if s.lit(t) {
+        theme::TEXT
+    } else {
+        theme::DIM
+    };
+    glyph(p, g, (r.x + r.w * 0.5, r.y + 22.0), ink);
+    theme::centred(p, Rect::new(r.x, r.y + 30.0, r.w, 20.0), theme::style(9.0, Weight::Bold, ink), label);
+    hit(s, r, t);
+}
+
+/// A setting that is on or off: its name, and a small switch that slides.
+fn switch_tile(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, t: Target) {
+    let fill = if s.lit(t) { theme::PRESSED } else { SURFACE };
+    p.outlined(r.x, r.y, r.w, r.h, 12.0, fill, 1.0, EDGE);
+    p.text(r.x + 12.0, r.y + 20.0, Style { colour: theme::FAINT, ..SMALL }, label);
+    let k = Rect::new(r.x + 12.0, r.y + 30.0, 30.0, 16.0);
+    p.rect(k.x, k.y, k.w, k.h, 8.0, if on { theme::AUTOMIX } else { theme::BORDER });
+    let knob = if on { k.x + k.w - 8.0 } else { k.x + 8.0 };
+    p.disc(knob, k.y + 8.0, 6.0, TEXT, TEXT);
+    hit(s, r, t);
 }
 
 fn side_info(p: &mut Painter, s: &mut State, r: Rect) {
