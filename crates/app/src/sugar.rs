@@ -698,7 +698,7 @@ fn side_list(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// A service's mark on a tile of its colour, drawn here: a play button, a cloud after its sound, a peak, a
 /// colonnade, three waves.
-const ALL_SERVICES: &str = "All streaming services";
+const ALL_SERVICES: &str = "All";
 
 /// The mark of every service searched at once: four dots in the colours of four of them.
 fn every_mark(p: &mut Painter, r: Rect) {
@@ -3767,7 +3767,7 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     // The rail already names the services; the tabs stand in where it is absent, every service at once first.
     // Tabs that would crowd the search out keep only their marks, the chosen one its name.
     let tabs = std::iter::once(None).chain(Service::ALL.map(Some));
-    let name = |t: Option<Service>| t.map_or("All", Service::name);
+    let name = |t: Option<Service>| t.map_or(ALL_SERVICES, Service::name);
     let wide = |p: &Painter, t: Option<Service>| p.text_width(TAB, name(t)) + 46.0;
     let chosen = (!s.hub.all).then_some(s.hub.service);
     let full: f32 = tabs.clone().map(|t| wide(p, t)).sum();
@@ -3808,7 +3808,7 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     let field = Rect::new(fx, top + 6.0, fw, line - 12.0);
     p.outlined(field.x, field.y, field.w, field.h, 4.0, DEEP, 1.0, if s.hub.focus { ACCENT } else { EDGE });
     let (shown, ink) = if s.hub.query.is_empty() && !s.hub.focus {
-        let on = if s.hub.all { "every streaming service" } else { s.hub.service.title() };
+        let on = if s.hub.all { "everything" } else { s.hub.service.title() };
         (format!("Search {on}"), DARK)
     } else {
         (format!("{}{}", s.hub.query, if s.hub.focus { "|" } else { "" }), TEXT)
