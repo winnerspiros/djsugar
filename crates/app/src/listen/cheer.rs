@@ -13,7 +13,7 @@ use super::glass::{WHITE, mix};
 use crate::sugar::fade;
 
 /// The most emoji on the screen: taps of one thumb in a row add to those still there, so a spam piles up.
-pub const MOST: usize = 200;
+pub const MOST: usize = 420;
 /// What love throws at once.
 const LOVE_N: usize = 32;
 /// A held thumb's level: 1 for a tap, 2 from `LEVELS[0]` seconds, 3 from `LEVELS[1]`; the thumb grows to the last.
@@ -158,6 +158,17 @@ impl Dice {
     }
 }
 
+/// Two emoji of the pool at once, `i` first.
+fn pair(bits: &mut [Bit], i: usize, j: usize) -> (&mut Bit, &mut Bit) {
+    if i < j {
+        let (h, t) = bits.split_at_mut(j);
+        (&mut h[i], &mut t[0])
+    } else {
+        let (h, t) = bits.split_at_mut(i);
+        (&mut t[0], &mut h[j])
+    }
+}
+
 /// The emoji's picture, made once a tap; kept to send again should the covers have pushed it out.
 #[derive(Default)]
 struct Sheet {
@@ -192,6 +203,8 @@ pub struct Cheer {
     /// The thumb held down and since when; one let off without a burst, its size then and when.
     hold: Option<(bool, Instant)>,
     shrink: Option<(bool, f32, Instant)>,
+    /// The flying emoji by their x, kept between steps so the sort stays cheap.
+    order: Vec<u16>,
 }
 
 /// The level a thumb held `secs` gives: 1, 2 or 3.
@@ -530,17 +543,23 @@ impl Cheer {
     }
 
     /// Emoji push each other apart where they overlap, the heavier lower one holding up the one on it.
+    /// Swept along x: only those whose spans meet are paired, so a full pool stays cheap.
     fn collide(&mut self, e: f32) {
-        for i in 0..self.n {
-            let (head, tail) = self.bits[..self.n].split_at_mut(i + 1);
-            let a = &mut head[i];
-            if !a.flown || a.gone || (a.out > 0.0 && !self.up) {
-                continue;
-            }
-            for b in tail.iter_mut().filter(|b| b.flown && !b.gone && (b.out == 0.0 || self.up)) {
+        let up = self.up;
+        let live = |b: &Bit| b.flown && !b.gone && (b.out == 0.0 || up);
+        self.order.clear();
+        self.order.extend((0..self.n as u16).filter(|&i| live(&self.bits[i as usize])));
+        let bits = &mut self.bits.0[..self.n];
+        self.order.sort_unstable_by(|&i, &j| bits[i as usize].x.total_cmp(&bits[j as usize].x));
+        let widest = self.order.iter().map(|&i| bits[i as usize].r()).fold(0.0, f32::max);
+        for (k, &i) in self.order.iter().enumerate() {
+            for &j in &self.order[k + 1..] {
+                let (a, b) = pair(bits, i as usize, j as usize);
                 let (dx, dy, min) = (b.x - a.x, b.y - a.y, a.r() + b.r());
-                // A full pool runs ~4500 pairs a step: most are told apart by one side alone, without a root.
-                if dx.abs() >= min || dy.abs() >= min {
+                if dx >= a.r() + widest {
+                    break;
+                }
+                if dx >= min || dy.abs() >= min {
                     continue;
                 }
                 let d = dx.hypot(dy);
