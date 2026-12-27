@@ -244,11 +244,12 @@ pub fn marks(p: &Plan) -> (f64, f64) {
     }
 }
 
-/// Whether `t` falls inside a sung line: the aligned lines when the words are timed, else two sung bars either
-/// side of it (the vocal stem's, or the voice band's without stems).
+/// Whether `t` falls inside a sung line: the aligned lines when the words are timed (a beat before a line's end
+/// is its end, as a swap on that bar line is heard), else two sung bars either side of it (the vocal stem's, or
+/// the voice band's without stems).
 pub fn mid_line(s: &Aura, lyrics: Option<&Index>, t: f64) -> bool {
     if let Some(ix) = lyrics.filter(|ix| ix.lines.iter().any(|l| l.t1 > l.t0)) {
-        return super::points::mid_line(ix, t);
+        return super::points::mid_line_by(ix, t, (s.bar / f64::from(s.meter.max(1))).max(0.05));
     }
     let k = ((t - s.first) / s.bar.max(1e-3)).round();
     let sung = |i: f64| i >= 0.0 && s.bars.get(i as usize).is_some_and(|b| b.vocal > 0.5);
@@ -306,6 +307,8 @@ pub fn seek_clear(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2],
             } else {
                 q.in_at += f64::from(k) * b.bar
             }
+            // A blend's swap is placed again on the moved window's bar lines.
+            place_swap(a, b, &mut q, lyrics);
             q
         });
         let mut hit = moved.filter(|q| {

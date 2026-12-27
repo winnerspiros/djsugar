@@ -100,7 +100,12 @@ pub fn sung_end(l: &Line) -> f64 {
 
 /// Whether `t` falls inside one of the song's sung lines.
 pub fn mid_line(ix: &Index, t: f64) -> bool {
-    ix.lines.iter().any(|l| t > l.t0 + 0.05 && t < sung_end(l) - 0.05)
+    mid_line_by(ix, t, 0.05)
+}
+
+/// [`mid_line`], `t` within `slack` s of a line's sung end counted as its end: rap lines run back to back.
+pub fn mid_line_by(ix: &Index, t: f64, slack: f64) -> bool {
+    ix.lines.iter().any(|l| t > l.t0 + 0.05 && t < sung_end(l) - slack)
 }
 
 fn label_at(form: &Structure, bar: usize) -> Option<Label> {
@@ -460,5 +465,19 @@ mod tests {
             was.push(r);
         }
         std::fs::write(out, text).unwrap();
+    }
+
+    /// Aftoktonia (97.1) into 9MM swapped mid-line, none clear: rap lines run back to back, so no bar line fell
+    /// in a gap. A bar line a beat or less before a line's end is that line's end.
+    #[test]
+    fn a_bar_line_just_before_a_rap_line_end_is_clear() {
+        let words = "ti les re ela tha deis pos paei auto to pragma";
+        let ix = index("Aftoktonia", &[(7.5, 10.287, words), (10.3, 12.9, words)]);
+        let a =
+            super::super::Aura { bpm: 97.1, bar: 240.0 / 97.1, grid: true, ..super::super::timing::tests::bare(180.0) };
+        let swap = 4.0 * a.bar;
+        assert!(mid_line(&ix, swap), "0.4 s before the end is inside it by the plain test");
+        assert!(!super::super::craft::mid_line(&a, Some(&ix), swap), "a beat is {:.2} s", a.bar / 4.0);
+        assert!(super::super::craft::mid_line(&a, Some(&ix), swap - a.bar / 2.0));
     }
 }
