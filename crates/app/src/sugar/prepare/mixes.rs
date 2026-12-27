@@ -626,7 +626,7 @@ impl Mixer {
         }
     }
 
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         if !self.loaded {
             self.loaded = true;
             if !cfg!(test) {
@@ -2478,6 +2478,7 @@ mod tests {
         s.entries.clear();
         s.view = View::Prepare;
         s.prepare.section = super::super::MIX;
+        s.prepare.home.out = true;
         let p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
         (s, p)
     }

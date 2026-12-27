@@ -1215,6 +1215,7 @@ mod tests {
             s.entries.push(library::file(path, &format!("Track {i}"), &format!("Artist {}", i % 9), folder));
         }
         s.view = View::Prepare;
+        s.prepare_press(Prep::Section(super::super::SONGS));
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
         frame(&mut s, &mut p, w, h);
         frame(&mut s, &mut p, w, h);
