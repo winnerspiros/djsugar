@@ -194,6 +194,15 @@ impl State {
                 k.queue.push(Turn { song: Song::File(f), singers: (0..k.singers.len()).collect() });
             }
             Tap::Scroll => {}
+            Tap::MicCheck => {
+                if k.check.take().is_some() {
+                    crate::log::note("karaoke: the microphone check closed");
+                    return;
+                }
+                crate::log::note("karaoke: the microphone check opened");
+                k.check = Some(karaoke::MicCheck::new());
+                self.karaoke_check_open();
+            }
             Tap::SetFx(which, n) => {
                 let v = f32::from(n.min(20)) / 20.0;
                 match which {
@@ -264,10 +273,14 @@ impl State {
             self.games.karaoke.note = Some("Add a singer first".into());
             return;
         }
-        if !mic_allowed() {
-            self.games.karaoke.note = Some("The microphone is not allowed".into());
+        if !mic_granted() {
+            crate::log::note("karaoke: the microphone is not allowed yet; asking for it before singing");
+            ask_mic();
+            self.games.karaoke.mic_wait = Some((i, crate::clock::now()));
+            self.games.karaoke.note = Some("Allow the microphone: the song starts as soon as it is allowed".into());
             return;
         }
+        self.games.karaoke.mic_wait = None;
         let turn = self.games.karaoke.queue.remove(i);
         self.games.karaoke.results.clear();
         let k = &mut self.games.karaoke;
@@ -314,6 +327,12 @@ impl State {
                     None => Err(format!("{p} is not connected")),
                 },
             };
+            match &opened {
+                Ok(v) => {
+                    crate::log::note(&format!("karaoke: {}'s voice comes from {} at {} Hz", g.name, v.name, v.rate))
+                }
+                Err(e) => crate::log::note(&format!("karaoke: {}'s microphone would not open: {e}", g.name)),
+            }
             let voice = opened.map_err(|e| failed.push(format!("{}: {e}", g.name))).ok();
             let rate = voice.as_ref().map_or(48_000, |v| v.rate);
             let part = parts_of[seat];
@@ -337,6 +356,7 @@ impl State {
                 note_sum: ((usize::MAX, 0), 0.0, 0),
                 line_sum: (usize::MAX, 0.0, 0),
                 rated: None,
+                heard: (false, false),
             });
         }
         k.note = (!failed.is_empty()).then(|| failed.join("; "));
@@ -344,7 +364,8 @@ impl State {
         if drawn.is_empty() {
             drawn.push(Vec::new());
         }
-        let status = if matches!(turn.song, Song::Entry(_)) { "Taking the voice out..." } else { "" };
+        let from_file = matches!(turn.song, Song::File(_));
+        let status = if from_file { "" } else { "Taking the voice out..." };
         let (title, artist) = turn.song.names();
         k.sing = Some(Sing {
             deck: DECK,
@@ -356,12 +377,16 @@ impl State {
             lines: drawn,
             melody: None,
             words,
+            notes: None,
+            lyric_mark: (0, 0, 0),
+            words_are: if from_file { karaoke::Words::Timed } else { karaoke::Words::Finding },
+            looked: None,
             status: status.into(),
             started: false,
             at: 0.0,
             idle: 0,
             waited: 0,
-            from_file: matches!(turn.song, Song::File(_)),
+            from_file,
         });
     }
 
@@ -453,7 +478,94 @@ impl State {
             spare.clear();
         }
         self.karaoke_calibrate_tick();
+        self.karaoke_mic_wait_tick();
+        self.karaoke_check_tick();
         self.karaoke_sing_tick();
+    }
+
+    /// A song waiting for the microphone begins once it is allowed, or is given up with a word on how to allow it.
+    fn karaoke_mic_wait_tick(&mut self) {
+        let Some((i, since)) = self.games.karaoke.mic_wait else { return };
+        if mic_granted() {
+            crate::log::note("karaoke: the microphone was allowed");
+            self.games.karaoke.note = None;
+            self.karaoke_start(i);
+        } else if crate::clock::now().saturating_duration_since(since).as_secs() >= 30 {
+            crate::log::note("karaoke: the microphone was not allowed");
+            self.games.karaoke.mic_wait = None;
+            self.games.karaoke.note = Some(DENIED.into());
+        }
+    }
+
+    /// Opens the first singer's microphone for the check, asking for it first where it is not allowed.
+    fn karaoke_check_open(&mut self) {
+        let k = &mut self.games.karaoke;
+        let device = match k.singers.first().map(|g| &g.input) {
+            Some(Input::Mic(d)) => d.clone(),
+            _ => String::new(),
+        };
+        let Some(c) = &mut k.check else { return };
+        if !mic_granted() {
+            if !c.asking {
+                crate::log::note("karaoke: asking for the microphone for the check");
+                (c.asking, c.since) = (true, crate::clock::now());
+                ask_mic();
+            }
+            c.error = Some("Allow DJ Sugar to use the microphone".into());
+            return;
+        }
+        match Voice::open(&device) {
+            Ok(v) => {
+                crate::log::note(&format!("karaoke: the check hears {} at {} Hz", v.name, v.rate));
+                (c.live, c.since, c.error) = (Live::new(v.rate), crate::clock::now(), None);
+                c.voice = Some(v);
+            }
+            Err(e) => {
+                crate::log::note(&format!("karaoke: the check's microphone would not open: {e}"));
+                c.error = Some(e);
+            }
+        }
+    }
+
+    /// The check's turn: the permission come, or the voice's level and note; a word when nothing comes in.
+    fn karaoke_check_tick(&mut self) {
+        let frame = self.games.karaoke.frame;
+        let Some(c) = &mut self.games.karaoke.check else { return };
+        let waited = crate::clock::now().saturating_duration_since(c.since).as_secs();
+        if c.voice.is_none() {
+            if c.asking && mic_granted() {
+                c.asking = false;
+                crate::log::note("karaoke: the microphone was allowed for the check");
+                self.karaoke_check_open();
+            } else if c.asking && waited >= 20 {
+                c.asking = false;
+                crate::log::note("karaoke: the microphone was not allowed for the check");
+                c.error = Some(DENIED.into());
+            }
+            return;
+        }
+        let Some(v) = &mut c.voice else { return };
+        c.raw.clear();
+        v.take(&mut c.raw);
+        if c.samples == 0 && !c.raw.is_empty() {
+            crate::log::note("karaoke: the check's microphone sends sound");
+        }
+        c.samples += c.raw.len() as u64;
+        let (mut level, mut pitch) = (c.level * 0.85, None);
+        c.live.push(&c.raw, |_, p, l| {
+            level = level.max(l);
+            pitch = p.or(pitch);
+        });
+        c.level = level;
+        if let Some(m) = pitch {
+            c.pitch = Some((m, frame));
+        }
+        if c.samples == 0 && waited >= 3 && c.error.is_none() {
+            crate::log::note("karaoke: the check's microphone opened but sends no sound");
+            c.error = Some("The microphone opened but no sound comes from it".into());
+        } else if c.samples > 0 && c.error.is_some() {
+            c.error = None;
+        }
     }
 
     fn karaoke_calibrate_tick(&mut self) {
@@ -493,17 +605,26 @@ impl State {
                 }
             }
             g.started = true;
+            g.looked = Some(crate::clock::now());
             if !g.from_file {
                 g.status = "Finding the melody...".into();
-                if let Some(l) = &self.decks[d].loaded {
-                    g.words = karaoke::words_of(&l.lyrics.lines);
-                    if let Source::File(path) = &l.entry.source {
-                        let (tx, rx) = channel();
-                        let path: Arc<std::path::Path> = path.clone();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(melody::of_track(&path));
-                        });
-                        g.melody = Some(rx);
+                if let Some(l) = &self.decks[d].loaded
+                    && let Source::File(path) = &l.entry.source
+                {
+                    let ((tell, took), at): (_, Arc<std::path::Path>) = (channel(), path.clone());
+                    std::thread::spawn(move || {
+                        let _ = tell.send(melody::of_track(&at));
+                    });
+                    g.melody = Some(took);
+                    // Where the load does not look the words up and time them by ear itself, karaoke does.
+                    let online = self.settings.on(crate::settings::Opt::LyricsOnline);
+                    let ear = self.settings.on(crate::settings::Opt::LyricsByEar);
+                    if !(online && ear) && l.lyrics.lines.iter().all(|w| w.start.is_none()) {
+                        crate::log::note(&format!("karaoke: looking up and timing the words of \"{}\"", l.entry.title));
+                        let secs = l.frames as f64 / f64::from(l.rate.max(1));
+                        let (tx, p, e, kept) =
+                            (self.jobs.0.clone(), path.clone(), l.entry.clone(), l.lyrics.lines.clone());
+                        std::thread::spawn(move || super::words(d, &p, &e, secs, kept, (true, true), &tx));
                     }
                 }
             }
@@ -516,24 +637,44 @@ impl State {
             && let Ok(found) = rx.try_recv()
         {
             g.melody = None;
-            let lines = match found {
-                Ok(notes) if !g.words.is_empty() => melody::words_on(&notes, &g.words),
-                Ok(notes) => melody::lines(notes),
+            match found {
+                Ok(notes) => {
+                    crate::log::note(&format!("karaoke: the melody of \"{}\" found, {} notes", g.title, notes.len()));
+                    g.notes = Some(notes);
+                }
                 // No stems to read the melody from: the words alone, scored for rhythm.
                 Err(why) => {
+                    crate::log::note(&format!("karaoke: no melody for \"{}\": {why}", g.title));
                     g.status = why;
-                    rhythm_only(&g.words)
                 }
-            };
-            if !lines.is_empty() {
+            }
+            if g.notes.is_some() {
                 g.status.clear();
             }
-            for part in &mut g.parts {
-                let key = part.scorer.key;
-                part.scorer = Scorer::new(lines.clone(), part.scorer.level);
-                part.scorer.key = key;
+            relay(g);
+        }
+        // Lyrics come late (looked up, then timed to the voice): laid out again each time they change.
+        if !g.from_file
+            && let Some(l) = &self.decks[d].loaded
+        {
+            let mark = karaoke::lyric_mark(&l.lyrics.lines);
+            if mark != g.lyric_mark {
+                g.lyric_mark = mark;
+                let secs = l.frames as f64 / f64::from(l.rate.max(1));
+                g.words = karaoke::words_of(&l.lyrics.lines, secs);
+                g.words_are = match (mark.0, mark.1) {
+                    (0, _) => karaoke::Words::Finding,
+                    (_, 0) => karaoke::Words::Timing,
+                    _ => karaoke::Words::Timed,
+                };
+                crate::log::note(&format!("karaoke: words of \"{}\": {} lines, {} timed", g.title, mark.0, mark.1));
+                relay(g);
             }
-            g.lines = vec![lines];
+            let late = g.looked.is_some_and(|t| crate::clock::now().saturating_duration_since(t).as_secs() > 40);
+            if g.words_are == karaoke::Words::Finding && late {
+                crate::log::note(&format!("karaoke: no words found for \"{}\"", g.title));
+                g.words_are = karaoke::Words::None;
+            }
         }
         let at = self.decks[d].seconds(self.telemetry.decks[d].position);
         let speed = 1.0 + f64::from(self.games.karaoke.tempo) * TEMPO_STEP;
@@ -546,6 +687,16 @@ impl State {
             v.take(&mut raw);
             let mut frames = Vec::new();
             part.live.push(&raw, |n, pitch, level| frames.push((n, pitch, level)));
+            if !part.heard.0 && !raw.is_empty() {
+                part.heard.0 = true;
+                crate::log::note(&format!("karaoke: {}'s microphone sends sound", part.name));
+            }
+            if !part.heard.1
+                && let Some(m) = frames.iter().find_map(|f| f.1)
+            {
+                part.heard.1 = true;
+                crate::log::note(&format!("karaoke: {}'s first note heard, MIDI {m:.1}", part.name));
+            }
             // Pitch is tracked on the voice as sung; what is heard back and kept has the effects on.
             if let Some(&(_, pitch, _)) = frames.last() {
                 part.chain.sung(pitch, fx.tune);
@@ -584,6 +735,8 @@ impl State {
             && (k.sing.is_some()
                 || k.calibrating.is_some()
                 || k.mic_finding.is_some()
+                || k.check.is_some()
+                || k.mic_wait.is_some()
                 || k.scroll.moving()
                 || crate::listen::covers_coming(self))
     }
@@ -660,6 +813,25 @@ fn judged(part: &mut Part, j: &djsugar_engine::karaoke::score::Judged, at: f64) 
 }
 
 /// Lines of the words alone: each word a note to be heard on, its pitch not counted.
+/// Lays the song's lines out again from the melody and words known now: words over the melody, the melody
+/// alone, or the words alone scored for rhythm; each singer's scorer begins on them.
+fn relay(g: &mut Sing) {
+    let lines = match &g.notes {
+        Some(notes) if !g.words.is_empty() => melody::words_on(notes, &g.words),
+        Some(notes) => melody::lines(notes.clone()),
+        None => rhythm_only(&g.words),
+    };
+    if lines.is_empty() {
+        return;
+    }
+    for part in &mut g.parts {
+        let key = part.scorer.key;
+        part.scorer = Scorer::new(lines.clone(), part.scorer.level);
+        part.scorer.key = key;
+    }
+    g.lines = vec![lines];
+}
+
 fn rhythm_only(words: &[Vec<(f64, f64, String)>]) -> Vec<Line> {
     let notes = |w: &Vec<(f64, f64, String)>| {
         w.iter()
@@ -673,6 +845,23 @@ fn rhythm_only(words: &[Vec<(f64, f64, String)>]) -> Vec<Line> {
             .collect()
     };
     words.iter().map(|w| Line { notes: notes(w) }).collect()
+}
+
+/// What to do when the microphone was refused.
+const DENIED: &str = "The microphone is not allowed. Allow it for DJ Sugar in Android's settings (Apps, Permissions)";
+
+/// Whether the microphone may be used here, without asking.
+fn mic_granted() -> bool {
+    #[cfg(target_os = "android")]
+    return crate::android::mic_granted();
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
+/// Asks the user for the microphone where the system asks.
+fn ask_mic() {
+    #[cfg(target_os = "android")]
+    crate::android::mic();
 }
 
 /// Whether the microphone may be used here; on Android the user is asked.

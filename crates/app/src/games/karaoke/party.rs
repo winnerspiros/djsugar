@@ -64,7 +64,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     y += count.div_ceil(cols) as f32 * (ch + gap) + 14.0;
 
     // Phones, difficulty and delay: rows of a settings card.
-    let rows = 4.0;
+    let rows = 5.0;
     let row_h = 58.0;
     let c = Rect::new(x0, y, cw, rows * row_h + 16.0);
     card(p, c, 16.0);
@@ -103,6 +103,10 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     row_text(p, ix, ry, iw - 120.0, "Voice delay", &ms);
     let label = if finding { "Listening..." } else { "Measure" };
     chip(p, s, Rect::new(ix + iw - 110.0, ry + 5.0, 110.0, TOUCH), label, finding, Tap::Calibrate);
+    ry += row_h;
+    p.rect(ix, ry, iw, 1.0, 0.0, LINE);
+    row_text(p, ix, ry, iw - 120.0, "Mic check", "Hear how loud the microphone is and the note it hears");
+    chip(p, s, Rect::new(ix + iw - 110.0, ry + 5.0, 110.0, TOUCH), "Test", false, Tap::MicCheck);
     let note = s.games.karaoke.note.clone();
     if let Some(n) = note {
         p.text_in(x0, c.y + c.h + 26.0, cw, st(13.0, Weight::Semibold, PINK), &n);
@@ -144,3 +148,82 @@ pub fn be_mic(p: &mut Painter, s: &mut State, r: Rect) {
     let b = Rect::new(cx - 100.0, r.y + r.h - 90.0, 200.0, TOUCH + 4.0);
     ghost(p, s, b, "Stop", Tap::BeMic);
 }
+
+/// The microphone check: a meter with the voice's level, the note it hears with how far off it is, and what went
+/// wrong when nothing comes in.
+pub fn mic_check(p: &mut Painter, s: &mut State, r: Rect) {
+    ground(p, r, 0.5);
+    round(p, s, Rect::new(r.x + 4.0, r.y + 4.0, TOUCH, TOUCH), Tap::MicCheck, |p, c| chevron_left(p, c, 9.0, INK));
+    let narrow = r.w < 600.0;
+    let k = &s.games.karaoke;
+    let Some(c) = &k.check else { return };
+    let name = c.voice.as_ref().map_or_else(|| "Microphone".to_string(), |v| v.name.clone());
+    let (level, error, live, frame) = (c.level, c.error.clone(), c.samples > 0, k.frame);
+    let pitch = c.pitch.filter(|(_, at)| frame.saturating_sub(*at) < 45).map(|(m, _)| m);
+    let cw = (r.w - 36.0).min(520.0);
+    let x0 = r.x + (r.w - cw) * 0.5;
+    let mut y = r.y + if narrow { 76.0 } else { 96.0 };
+    let hp = if narrow { 30.0 } else { 40.0 };
+    let big = st(hp, Weight::Bold, INK);
+    let w = p.text(x0, y + hp * 0.8, big, "Mic ");
+    swept(p, x0 + w, y + hp * 0.8, big, "check", 0.0, 1.0);
+    y += hp * 1.2;
+    p.text_in(x0, y + 14.0, cw, st(13.0, Weight::Regular, MUTED), &name);
+    y += 34.0;
+    let ch = 300.0;
+    let card_r = Rect::new(x0, y, cw, ch);
+    card(p, card_r, 20.0);
+    // The note heard, large, and a tuner under it from a semitone flat to a semitone sharp.
+    let (cx, ny) = (card_r.x + cw * 0.5, card_r.y + 96.0);
+    match pitch {
+        Some(m) => {
+            let n = m.round() as i32;
+            let (letter, octave) = (NOTES[n.rem_euclid(12) as usize], n.div_euclid(12) - 1);
+            let label = format!("{letter}{octave}");
+            centred(p, Rect::new(card_r.x, ny - 64.0, cw, 72.0), st(72.0, Weight::Bold, INK), &label);
+            let off = m - n as f32;
+            let tw = (cw - 80.0).min(320.0);
+            let tx = cx - tw * 0.5;
+            p.rect(tx, ny + 20.0, tw, 4.0, 2.0, RAISE2);
+            p.rect(cx - 1.0, ny + 14.0, 2.0, 16.0, 1.0, LINE2);
+            let good = off.abs() < 0.15;
+            let at = cx + off.clamp(-0.5, 0.5) * tw;
+            p.glow(at - 8.0, ny + 14.0, 16.0, 16.0, 8.0, 10.0, fade(if good { OK } else { PINK }, 0x90));
+            p.disc(at, ny + 22.0, 7.0, WHITE, if good { OK } else { PINK });
+            let cents = format!("{:+.0} cents", off * 100.0);
+            centred(p, Rect::new(card_r.x, ny + 40.0, cw, 18.0), st(13.0, Weight::Semibold, MUTED), &cents);
+        }
+        None => {
+            let say = if live { "Sing a note" } else { "Waiting for the microphone" };
+            centred(p, Rect::new(card_r.x, ny - 30.0, cw, 30.0), st(24.0, Weight::Bold, MUTED), say);
+        }
+    }
+    // The level meter: a bar of segments lit from the left as the voice gets louder.
+    let (mx, my, mw) = (card_r.x + 28.0, card_r.y + ch - 92.0, cw - 56.0);
+    caps(p, mx, my - 12.0, "LEVEL");
+    let segs = 24;
+    let sw = mw / segs as f32;
+    let lit = ((level * 6.0).sqrt().clamp(0.0, 1.0) * segs as f32).round() as usize;
+    for i in 0..segs {
+        let t = i as f32 / (segs - 1) as f32;
+        let on = i < lit;
+        let colour = if t > 0.85 {
+            RED
+        } else if t > 0.65 {
+            GOLD
+        } else {
+            OK
+        };
+        p.rect(mx + i as f32 * sw, my, sw - 3.0, 22.0, 4.0, if on { colour } else { RAISE2 });
+    }
+    let state = match (&error, live) {
+        (Some(e), _) => (e.clone(), PINK),
+        (None, true) => ("The microphone works: sound is coming in".to_string(), OK),
+        (None, false) => ("Opening the microphone...".to_string(), MUTED),
+    };
+    p.text_in(mx, my + 52.0, mw, st(13.0, Weight::Semibold, state.1), &state.0);
+    let b = Rect::new(r.x + (r.w - 200.0) * 0.5, (card_r.y + ch + 24.0).min(r.y + r.h - 60.0), 200.0, TOUCH + 4.0);
+    ghost(p, s, b, "Done", Tap::MicCheck);
+}
+
+const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];

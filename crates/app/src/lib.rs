@@ -1373,8 +1373,13 @@ pub(crate) mod android {
 
     /// Whether the app may use all that `names` names for this system version; the user is asked, in one go, for
     /// what it may not: the system shows one question at a time and drops a second one asked meanwhile.
-    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
     fn permit(app: &AndroidApp, names: &[&str]) -> jni::errors::Result<bool> {
+        permit_or_ask(app, names, true)
+    }
+
+    /// Whether each permission is given; the missing ones asked for when `ask`.
+    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+    fn permit_or_ask(app: &AndroidApp, names: &[&str], ask: bool) -> jni::errors::Result<bool> {
         use jni::objects::{JObject, JValue};
         use jni::{jni_sig, jni_str};
         let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
@@ -1389,7 +1394,7 @@ pub(crate) mod android {
                     missing.push(perm);
                 }
             }
-            if let Some(first) = missing.first() {
+            if let Some(first) = missing.first().filter(|_| ask) {
                 let list = env.new_object_array(missing.len() as i32, jni_str!("java/lang/String"), first)?;
                 for (i, perm) in missing.iter().enumerate().skip(1) {
                     list.set_element(env, i, perm)?;
@@ -1444,6 +1449,11 @@ pub(crate) mod android {
     /// Whether the microphone may be used; when not, the user is asked.
     pub(crate) fn mic() -> bool {
         APP.get().is_some_and(|app| permit(&app, &["android.permission.RECORD_AUDIO"]).unwrap_or(false))
+    }
+
+    /// Whether the microphone may be used, without asking.
+    pub(crate) fn mic_granted() -> bool {
+        APP.get().is_some_and(|app| permit_or_ask(&app, &["android.permission.RECORD_AUDIO"], false).unwrap_or(false))
     }
 
     /// Hides the status and navigation bars; a swipe from the edge shows them for a moment.

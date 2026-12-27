@@ -86,6 +86,8 @@ pub enum Tap {
     Done,
     /// The last song once more, with the same singers.
     Again,
+    /// The microphone check open or shut.
+    MicCheck,
 }
 
 /// The sliders of the settings pane.
@@ -236,6 +238,40 @@ pub struct Part {
     pub line_sum: (usize, f32, u32),
     /// The last line's rating (0 best to 4) and the song's seconds it was given at.
     pub rated: Option<(f64, u8)>,
+    /// Whether the voice's first sound and first pitch have come yet, each told in the log once.
+    pub heard: (bool, bool),
+}
+
+/// The microphone check: the first singer's mic opened alone, how loud it is and the note it hears.
+pub struct MicCheck {
+    pub voice: Option<Voice>,
+    pub live: Live,
+    pub level: f32,
+    /// The note heard last (MIDI), kept a moment after the voice stops.
+    pub pitch: Option<(f32, u64)>,
+    pub samples: u64,
+    pub error: Option<String>,
+    /// When the microphone was asked for or opened, to tell a refusal or a silent input after a while.
+    pub since: std::time::Instant,
+    pub asking: bool,
+    pub raw: Vec<f32>,
+}
+
+impl MicCheck {
+    pub fn new() -> Self {
+        let since = crate::clock::now();
+        Self {
+            voice: None,
+            live: Live::new(48_000),
+            level: 0.0,
+            pitch: None,
+            samples: 0,
+            error: None,
+            since,
+            asking: false,
+            raw: Vec::new(),
+        }
+    }
 }
 
 /// A song being sung.
@@ -252,6 +288,13 @@ pub struct Sing {
     /// The melody being worked out from the vocal stem, with the words to lay over it.
     pub melody: Option<Receiver<Result<Vec<djsugar_engine::karaoke::melody::Note>, String>>>,
     pub words: Vec<Vec<(f64, f64, String)>>,
+    /// The melody once found, kept to lay lyrics coming later over it.
+    pub notes: Option<Vec<djsugar_engine::karaoke::melody::Note>>,
+    /// The deck's lyrics as last laid out (see [`lyric_mark`]), and how they stand now.
+    pub lyric_mark: (usize, usize, u64),
+    pub words_are: Words,
+    /// When the song began, to give up looking for its words a while after.
+    pub looked: Option<std::time::Instant>,
     pub status: String,
     pub started: bool,
     /// Ticks waited for the stems, and whether the notes came from a song file.
@@ -260,6 +303,19 @@ pub struct Sing {
     /// The song's seconds as last seen, and when the deck was last heard playing.
     pub at: f64,
     pub idle: u32,
+}
+
+/// How the words of a song sung stand, told on the stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Words {
+    /// Being looked for (online, then timed to the voice).
+    #[default]
+    Finding,
+    /// Plain lyrics spread over the song while they are timed to its voice.
+    Timing,
+    Timed,
+    /// None found anywhere.
+    None,
 }
 
 /// A singer's results.
@@ -314,6 +370,11 @@ pub struct Karaoke {
     /// Frames drawn since the tab opened, and the frame the scores came up.
     pub frame: u64,
     pub results_at: u64,
+    /// The sung song's cover blurred for the stage's ground, by the cover's key.
+    pub haze: Option<(u64, crate::state::Art)>,
+    pub check: Option<MicCheck>,
+    /// A song waiting for the microphone to be allowed: its place in the queue and when it was asked.
+    pub mic_wait: Option<(usize, std::time::Instant)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -381,26 +442,46 @@ pub fn input_label(i: &Input) -> String {
     }
 }
 
-/// Word times from timed lyrics: each word runs to the next one, the last to the line's end.
-pub fn words_of(lines: &[djsugar_engine::lyrics::Line]) -> Vec<Vec<(f64, f64, String)>> {
+/// Word times from lyrics: timed words as they are; a line timed alone has its words spread over it; plain
+/// lyrics (no times at all) are spread over the middle of a song `secs` long until they are timed.
+pub fn words_of(lines: &[djsugar_engine::lyrics::Line], secs: f64) -> Vec<Vec<(f64, f64, String)>> {
+    let plain = lines.iter().all(|l| l.start.is_none());
+    let (from, step) = (secs * 0.06, secs * 0.88 / lines.len().max(1) as f64);
+    let start_of = |n: usize| if plain { Some(from + step * n as f64) } else { lines.get(n).and_then(|l| l.start) };
     let mut out = Vec::new();
     for (n, l) in lines.iter().enumerate() {
-        let next = lines.get(n + 1).and_then(|l| l.start);
-        let end = l.end.or(next).unwrap_or(l.start.unwrap_or(0.0) + 4.0);
-        let words: Vec<(f64, f64, String)> = l
-            .words
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                let to = l.words.get(i + 1).map_or(end, |n| n.start).min(w.start + 2.5);
-                (w.start, to.max(w.start + 0.05), w.text.trim().to_string())
-            })
-            .collect();
+        let Some(start) = start_of(n) else { continue };
+        let end = l.end.or(start_of(n + 1)).unwrap_or(start + 4.0).max(start + 0.3);
+        let words: Vec<(f64, f64, String)> = if l.words.is_empty() {
+            let said: Vec<&str> = l.text.split_whitespace().collect();
+            // Sung over at most about a second a word, the rest of the line's time a rest.
+            let each = ((end - start) / said.len().max(1) as f64).min(0.9);
+            let at = |i: usize| start + each * i as f64;
+            said.iter().enumerate().map(|(i, w)| (at(i), at(i + 1), (*w).to_string())).collect()
+        } else {
+            l.words
+                .iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    let to = l.words.get(i + 1).map_or(end, |n| n.start).min(w.start + 2.5);
+                    (w.start, to.max(w.start + 0.05), w.text.trim().to_string())
+                })
+                .collect()
+        };
         if !words.is_empty() {
             out.push(words);
         }
     }
     out
+}
+
+/// What a song's lyrics are as last seen: how many lines, how many timed, and where they fall; a change
+/// means they came or were timed meanwhile.
+pub fn lyric_mark(lines: &[djsugar_engine::lyrics::Line]) -> (usize, usize, u64) {
+    let timed = lines.iter().filter(|l| l.start.is_some()).count();
+    let at =
+        lines.iter().filter_map(|l| l.start).fold(0u64, |h, t| h.wrapping_mul(31).wrapping_add((t * 100.0) as u64));
+    (lines.len(), timed, at)
 }
 
 /// Song files in the music folders: text files whose header names an audio file found beside them.
@@ -436,6 +517,8 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     s.games.karaoke.frame += 1;
     if s.games.karaoke.mic.is_some() || s.games.karaoke.mic_finding.is_some() {
         party::be_mic(p, s, r);
+    } else if s.games.karaoke.check.is_some() {
+        party::mic_check(p, s, r);
     } else if s.games.karaoke.sing.is_some() {
         stage::draw(p, s, r);
     } else if !s.games.karaoke.results.is_empty() {
