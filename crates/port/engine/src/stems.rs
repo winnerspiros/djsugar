@@ -175,6 +175,13 @@ impl Stems {
         self.complete.load(Ordering::Acquire)
     }
 
+    /// Whether frames `from..to` are all in: a mix's span made ahead of the rest.
+    pub fn covers(&self, from: usize, to: usize) -> bool {
+        self.is_complete()
+            || (from / CHUNK..=to.max(from + 1).div_ceil(CHUNK) - 1)
+                .all(|k| self.chunks.get(k).is_none_or(|c| c.get().is_some()))
+    }
+
     /// How much of the track is sung along it, `rate` a second, 0 to 255, from the vocal stem of complete
     /// high-quality stems: its share of all the stems, mapped as the vocal pass's (see [`crate::vocals::to_levels`]).
     /// `original` is the track's frame, which the rest is made from. None for fast stems, stems without a vocal stem, or before they are complete.
@@ -920,6 +927,20 @@ fn parse_manifest(data: &[u8]) -> Option<Vec<StemInfo>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A span made ahead of the rest is covered on its own; past it, or before any of it, is not.
+    #[test]
+    fn a_span_is_covered_without_the_rest() {
+        let s = super::Stems::separated(super::default_info(), 48_000, super::CHUNK * 10, super::Quality::Fast);
+        let chunk = || vec![[[0i16; 2]; super::MAX_STEMS]; super::CHUNK].into_boxed_slice();
+        assert!(!s.covers(super::CHUNK * 3, super::CHUNK * 5));
+        for k in 3..5 {
+            assert!(s.fill(k, chunk()));
+        }
+        assert!(s.covers(super::CHUNK * 3 + 7, super::CHUNK * 5));
+        assert!(!s.covers(super::CHUNK * 3, super::CHUNK * 5 + 1));
+        assert!(!s.covers(super::CHUNK * 2, super::CHUNK * 4));
+    }
 
     /// A stem written as `write_stem` writes Opus at 44.1 kHz, read back as a cached stem: in time and close.
     #[test]

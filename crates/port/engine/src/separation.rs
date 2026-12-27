@@ -85,9 +85,30 @@ pub fn on_load() -> bool {
 /// Decks whose song was asked for stems with stems on load off, a bit each: a Flow plan that plays them.
 static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The span a plan asked of each deck's song, seconds from and to as f32 bits; 0 for the whole song.
+static SPANS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 /// Starts the stems of the song on `deck` now, as if they were made on load.
 pub fn ask(deck: usize) {
+    if let Some(s) = SPANS.get(deck) {
+        s.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     ASKED.fetch_or(1 << deck.min(31), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Starts the stems of the song on `deck` over `from..to` seconds only: a mix plays them there and nowhere else.
+pub fn ask_span(deck: usize, from: f64, to: f64) {
+    let Some(s) = SPANS.get(deck) else { return ask(deck) };
+    let bits = u64::from((from.max(0.0) as f32).to_bits()) << 32 | u64::from((to.max(from + 1.0) as f32).to_bits());
+    s.store(bits, std::sync::atomic::Ordering::Relaxed);
+    ASKED.fetch_or(1 << deck.min(31), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The span asked of `deck`'s song in seconds, None for all of it (or with stems on load).
+pub(crate) fn span(deck: usize) -> Option<(f64, f64)> {
+    let bits = SPANS.get(deck)?.load(std::sync::atomic::Ordering::Relaxed);
+    let f = |b: u64| f64::from(f32::from_bits(b as u32));
+    (bits != 0 && !on_load()).then(|| (f(bits >> 32), f(bits)))
 }
 
 /// Whether the song on `deck` is to get stems: asked, or stems on load.
@@ -97,6 +118,9 @@ pub(crate) fn asked(deck: usize) -> bool {
 
 /// A new song on `deck` is not asked for until a plan asks again.
 pub(crate) fn unask(deck: usize) {
+    if let Some(s) = SPANS.get(deck) {
+        s.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     ASKED.fetch_and(!(1 << deck.min(31)), std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -929,16 +953,34 @@ fn gcd(a: u32, b: u32) -> u32 {
 /// `from` is separated first, and the original plays wherever the stems aren't there yet. Waits for m8w while
 /// its parts aren't on hand. Does nothing if the audio has stems already. Stops when `keep_going` turns false.
 pub fn separate_fast(audio: &Audio, from: usize, keep_going: impl Fn() -> bool) -> Result<(), String> {
-    separate_with(audio, from, None, keep_going)
+    separate_with(audio, from, None, None, keep_going)
 }
 
 /// As [`separate_fast`], for the song on `deck`: the song Flow mixes into next is waited on as the DJ view's is.
-pub fn separate_deck(deck: usize, audio: &Audio, from: usize, keep_going: impl Fn() -> bool) -> Result<(), String> {
-    separate_with(audio, from, Some(deck), keep_going)
+/// With `until`, only frames `from..until` are made, into the stems already begun if any.
+pub fn separate_deck(
+    deck: usize,
+    audio: &Audio,
+    from: usize,
+    until: Option<usize>,
+    keep_going: impl Fn() -> bool,
+) -> Result<(), String> {
+    separate_with(audio, from, until, Some(deck), keep_going)
 }
 
-fn separate_with(audio: &Audio, from: usize, deck: Option<usize>, keep_going: impl Fn() -> bool) -> Result<(), String> {
-    if audio.stems().is_some() || audio.is_empty() {
+fn separate_with(
+    audio: &Audio,
+    from: usize,
+    until: Option<usize>,
+    deck: Option<usize>,
+    keep_going: impl Fn() -> bool,
+) -> Result<(), String> {
+    // Stems begun over a mix's span are gone on with; any others are left as they are.
+    let begun = audio.stems().filter(|s| s.is_separated() && !s.is_complete()).cloned();
+    if (audio.stems().is_some() && begun.is_none()) || audio.is_empty() {
+        return Ok(());
+    }
+    if until.is_some_and(|u| begun.as_ref().is_some_and(|s| s.covers(from, u))) {
         return Ok(());
     }
     let Some(net) = wait_for_net(&keep_going) else { return Ok(()) };
@@ -991,10 +1033,17 @@ fn separate_with(audio: &Audio, from: usize, deck: Option<usize>, keep_going: im
         keep_going()
     };
     let rate = audio.sample_rate;
-    let stems = Arc::new(Stems::separated(default_info(), rate, audio.len(), Quality::Fast));
-    if !audio.set_stems(stems.clone()) {
-        return Ok(());
-    }
+    let stems = match begun {
+        Some(s) => s,
+        None => {
+            let s = Arc::new(Stems::separated(default_info(), rate, audio.len(), Quality::Fast));
+            if !audio.set_stems(s.clone()) {
+                return Ok(());
+            }
+            s
+        }
+    };
+    let had = stems.decoded();
     // The model reads the song a stretch at a time from its chunks, never as a copy of the whole.
     let len = audio.decoded();
     let read = |s: usize, e: usize| audio.channels(s, e - s);
@@ -1007,12 +1056,12 @@ fn separate_with(audio: &Audio, from: usize, deck: Option<usize>, keep_going: im
     let began = std::time::Instant::now();
     // When the first chunk (where the track plays) was had: how long a stem knob waits after a load.
     let first = std::cell::Cell::new(None);
-    // False once the stems are over their budget: the rest of the song plays as it is.
+    // False once the stems are over their budget, or have the span asked: the rest of the song plays as it is.
     let fill = |k: usize, f: Box<[StemFrame]>| {
         if first.get().is_none() {
             first.set(Some(began.elapsed()));
         }
-        stems.fill(k, f)
+        stems.fill(k, f) && until.is_none_or(|u| !stems.covers(from, u))
     };
     let complete = if rate == model_rate {
         stems_in_chunks(&net, len, read, from, CHUNK, CHUNK_LEAD, |k, parts| {
@@ -1029,14 +1078,22 @@ fn separate_with(audio: &Audio, from: usize, deck: Option<usize>, keep_going: im
     };
     if complete {
         stems.finish();
-        let secs = audio.len().saturating_sub(from) as f32 / rate as f32;
+    }
+    let spanned = until.is_some_and(|u| stems.covers(from, u));
+    let secs = stems.decoded().saturating_sub(had) as f32 / rate as f32;
+    if (complete || spanned) && secs > 0.0 {
         PACE.store((secs / began.elapsed().as_secs_f32().max(1e-3)).to_bits(), std::sync::atomic::Ordering::Relaxed);
         crate::note(&format!(
-            "stems: m8w on {} at {model_rate} Hz from {rate} Hz, the first chunk in {} ms, {:.1} s for {:.0} s \
-             of sound",
+            "stems: m8w on {} at {model_rate} Hz from {rate} Hz, the first chunk in {} ms, {:.1} s for {secs:.0} s \
+             of sound ({}, {:.0} s song)",
             net.chip(),
             first.get().unwrap_or_default().as_millis(),
             began.elapsed().as_secs_f32(),
+            if complete {
+                "the whole song".to_string()
+            } else {
+                format!("the mix's span from {:.0} s", from as f32 / rate as f32)
+            },
             audio.len() as f32 / rate as f32
         ));
     }

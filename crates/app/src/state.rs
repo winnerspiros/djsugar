@@ -39,8 +39,6 @@ fn home_glide(v: f64, home: f64, gap: f64, step: f64) -> f64 {
 
 /// Seconds of sound stems are made in a second before any was measured here, a phone's NPU at its budget.
 const STEMS_PACE: f32 = 3.0;
-/// How much longer than the pace says stems are given, for the turns and rests they wait through.
-const STEMS_SLACK: f64 = 1.5;
 
 /// A plan asked of Flow: both songs and what is known of them, owned, to be made off the screen's thread.
 struct FlowAsk {
@@ -60,7 +58,7 @@ struct FlowAsk {
     chroma: Vec<[f32; 12]>,
     crowd: [crate::flow::audience::Crowd; 2],
     played: crate::flow::timing::Played,
-    stems_by: Option<f64>,
+    stems_pace: Option<f64>,
 }
 
 impl FlowAsk {
@@ -87,7 +85,7 @@ impl FlowAsk {
             pads,
             crowd: self.crowd,
             played: self.played,
-            stems_by: self.stems_by,
+            stems_pace: self.stems_pace,
         };
         match self.at {
             Some(at) => crate::flow::quick(a, &self.b, at, self.last, self.seed, &known),
@@ -4736,10 +4734,17 @@ impl State {
         if self.telemetry.decks[k.next].stems == 0 {
             crate::log::note(&format!("flow: {tb:?} planned before its stems are in; they are being made on its deck"));
         }
-        // A plan that plays stems starts them: they are made for it alone with stems on load off.
+        // A plan that plays stems starts them over its window alone (with stems on load off): made for whole
+        // songs, most of their work was never heard.
         if p.stems {
-            djsugar_engine::separation::ask(1 - k.next);
-            djsugar_engine::separation::ask(k.next);
+            let ([a0, a1], [b0, b1]) = self.flow_stem_spans(&p, 1 - k.next);
+            djsugar_engine::separation::ask_span(1 - k.next, a0, a1);
+            djsugar_engine::separation::ask_span(k.next, b0, b1);
+            crate::log::note(&format!(
+                "flow: stems asked for {:.0} s of A from {a0:.0} s and {:.0} s of B from {b0:.0} s",
+                a1 - a0,
+                b1 - b0
+            ));
         }
         self.flow_planned_on = k.on;
         self.flow_plan = Some((pair.0, pair.1, p));
@@ -4957,8 +4962,8 @@ impl State {
         let embedding = [pa, pb].map(|p| p.and_then(|p| p.embedding.as_ref()).map(|e| e.values.to_vec()));
         let played = self.flow_played(live);
         let (mut a, mut b) = (a.clone(), b.clone());
-        let stems_by = self.stems_by(live, played.now);
-        if stems_by.is_some_and(|t| t < a.heard_end()) {
+        let stems_pace = self.stems_pace(live);
+        if stems_pace.is_some_and(|pace| pace > 0.0) {
             (a.stems, b.stems) = (true, true);
         }
         FlowAsk {
@@ -4980,32 +4985,31 @@ impl State {
                 self.flow_seq.pool.iter().find(|s| s.key == k).map_or([0.0; crate::flow::audience::A], |s| s.crowd)
             }),
             played,
-            stems_by,
+            stems_pace,
         }
     }
 
-    /// A's second by which both decks' stems can be made, by how fast stems were made last and what is left of
-    /// each, for Flow to plan a stem move ahead of them; None once they are made, never while the phone is warm.
-    fn stems_by(&self, live: usize, now: f64) -> Option<f64> {
-        let left = |d: usize| -> Option<f64> {
-            let l = self.decks[d].loaded.as_ref()?;
-            let rate = f64::from(l.rate.max(1));
-            let done = l
-                .sound
-                .as_ref()
-                .and_then(|s| s.stems())
-                .map_or(0.0, |s| if s.is_complete() { f64::INFINITY } else { s.decoded() as f64 / rate });
-            Some((l.frames as f64 / rate - done).max(0.0))
+    /// Seconds of sound stems are made in a second, for Flow to plan a stem move only when its window's can be
+    /// made ahead of it; None once both songs' are made, 0 while the phone is warm.
+    fn stems_pace(&self, live: usize) -> Option<f64> {
+        let made = |d: usize| {
+            let l = self.decks[d].loaded.as_ref();
+            l.and_then(|l| l.sound.as_ref()).and_then(|s| s.stems()).is_some_and(|s| s.is_complete())
         };
-        let (a, b) = (left(live)?, left(1 - live)?);
-        if a + b <= 0.0 {
+        if made(live) && made(1 - live) {
             return None;
         }
         if djsugar_engine::background::heat_felt() >= 2 || djsugar_engine::background::held_for_heat() {
-            return Some(f64::INFINITY);
+            return Some(0.0);
         }
-        let pace = f64::from(djsugar_engine::separation::pace().unwrap_or(STEMS_PACE));
-        Some(now + STEMS_SLACK * (a + b) / pace.max(1e-3))
+        Some(f64::from(djsugar_engine::separation::pace().unwrap_or(STEMS_PACE)))
+    }
+
+    /// The spans of A (on `live`) and B a stem plan plays, in s: each song's window and a bar either side.
+    fn flow_stem_spans(&self, p: &crate::flow::Plan, live: usize) -> ([f64; 2], [f64; 2]) {
+        let bar = |d: usize| self.decks[d].loaded.as_ref().and_then(|l| l.grid).map_or(2.0, |g| 240.0 / g.bpm.max(1.0));
+        let span = |at: f64, bar: f64| [(at - bar).max(0.0), at + (p.bars + 1.0) * bar];
+        (span(p.out_at, bar(live)), span(p.in_at, bar(1 - live)))
     }
 
     /// Where the song on deck `d` came in (its start unless a mix brought it in later) and where it is, in s.
@@ -5056,13 +5060,13 @@ impl State {
         self.flow_readiness(to);
         let (Some(l), Some(o)) = (&self.decks[live].loaded, &self.decks[to].loaded) else { return 0.0 };
         // Stems that were not made in time: the same move on the EQ.
-        let made = |l: &Loaded, upto: f64| {
+        let made = |l: &Loaded, [from, to]: [f64; 2]| {
             let st = l.sound.as_ref().and_then(|s| s.stems());
-            st.is_some_and(|s| s.is_complete() || s.decoded() as f64 >= upto * f64::from(l.rate))
+            let at = |s: f64| (s * f64::from(l.rate)) as usize;
+            st.is_some_and(|s| s.covers(at(from), at(to).min(l.frames)))
         };
-        let a_end = p.out_at + p.bars * l.grid.map_or(2.0, |g| 240.0 / g.bpm.max(1.0));
-        let b_end = p.in_at + p.bars * o.grid.map_or(2.0, |g| 240.0 / g.bpm.max(1.0));
-        if p.stems && !(made(l, a_end) && made(o, b_end)) {
+        let (sa, sb) = self.flow_stem_spans(&p, live);
+        if p.stems && !(made(l, [p.out_at, sa[1] - 1.0]) && made(o, [p.in_at, sb[1] - 1.0])) {
             crate::log::note(&format!(
                 "flow: stems not made in time for {}; played without them",
                 crate::flow::compose::describe(&p)
@@ -7782,6 +7786,8 @@ impl State {
         let first = self.scanned.is_none();
         let nets = self.streamed.clone();
         std::thread::spawn(move || {
+            // The walk, its tag checks and the list it keeps run on the small cores: at launch they heated the big.
+            djsugar_engine::background::lower_priority();
             let began = std::time::Instant::now();
             // The last launch's list shows at once; the walk behind it reads only the files that are new.
             let shown = match library::kept_found() {

@@ -554,9 +554,9 @@ pub struct Known<'a> {
     pub crowd: [audience::Crowd; 2],
     /// Where the first song came in and where it is as the plan is made, so it plays long enough.
     pub played: timing::Played,
-    /// A's second by which both songs' stems can be made, when they are not yet: a plan leaving A before it
-    /// plays without them.
-    pub stems_by: Option<f64>,
+    /// Seconds of sound stems are made in a second while they are not yet made, 0 while that waits for heat: a
+    /// stem move whose window cannot be made before A leaves plays without them.
+    pub stems_pace: Option<f64>,
 }
 
 /// Up to `most` (bar, value) breakpoints of `f` from bar `from` to `to`, placed where a straight line between
@@ -654,6 +654,16 @@ pub struct Plan {
     pub id: u32,
     /// Beats to a bar of each song.
     pub meter: [f64; 2],
+}
+
+/// How much longer than the pace says stems are given, for the turns and rests they wait through.
+pub const STEMS_SLACK: f64 = 1.5;
+
+/// Whether a stem move `p` has its window's stems by A's leaving, made at `pace` from `now`: each song's window
+/// and a bar either side, as they are asked for.
+pub fn stems_in_time(a: &Aura, b: &Aura, p: &Plan, now: f64, pace: f64) -> bool {
+    let work = (p.bars + 2.0) * (a.bar + b.bar);
+    pace > 0.0 && p.out_at - a.bar >= now + STEMS_SLACK * work / pace
 }
 
 /// The plan's move without stems, for songs whose stems were not made in time: no stem rides, patterns or hands.

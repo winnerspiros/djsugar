@@ -545,7 +545,9 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let pool: Vec<(Plan, f32)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
         .filter(|(p, _)| safe_as(a, b, p, ctx.at.is_some()) && in_time(a, b, p) && timed(a, b, p, ctx))
-        .filter(|(p, _)| !p.stems || ctx.known.stems_by.is_none_or(|t| p.out_at >= t))
+        .filter(|(p, _)| {
+            !p.stems || ctx.known.stems_pace.is_none_or(|v| super::stems_in_time(a, b, p, ctx.known.played.now, v))
+        })
         .map(|(mut p, l)| {
             super::craft::place_swap(a, b, &mut p, ctx.known.lyrics);
             (p, l)
@@ -2432,7 +2434,7 @@ mod tests {
         }
         assert!(rode, "no stem handoff drawn");
         // Stems that cannot be made before A's last line: no plan leans on them.
-        let late = Known { stems_by: Some(a.length), ..Known::default() };
+        let late = Known { stems_pace: Some(0.0), ..Known::default() };
         let ctx = Ctx { last: None, at: None, lyric: &[], known: &late };
         for s in 1..8 {
             assert!(!choose_with(&mut Brain::default(), &a, &b, &ctx, s).stems);

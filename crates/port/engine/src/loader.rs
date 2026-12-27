@@ -547,7 +547,7 @@ fn separate_on_load(
             return;
         }
         // One song at a time, the song Flow mixes into first; one left while it waited never starts.
-        let Some(_turn) = StemsSlot::take(deck, &latest) else { return };
+        let Some(mut turn) = StemsSlot::take(deck, &latest).map(Some) else { return };
         if !latest() {
             return;
         }
@@ -556,8 +556,29 @@ fn separate_on_load(
             StemsSlot::give_way(deck, &latest);
             latest()
         };
-        if let Err(e) = separation::separate_deck(deck, &audio, from, go) {
-            crate::note(&format!("no stems on load: {e}"));
+        // A plan's span is made alone; a plan made again asks its new span, gone on with into the same stems.
+        let secs = |s: f64| ((s * f64::from(audio.sample_rate)) as usize).min(audio.len());
+        loop {
+            let span = separation::span(deck);
+            let (start, until) = span.map_or((from, None), |(a, b)| (secs(a), Some(secs(b))));
+            if turn.is_none() {
+                turn = StemsSlot::take(deck, &latest);
+            }
+            if let Err(e) = separation::separate_deck(deck, &audio, start, until, go) {
+                crate::note(&format!("no stems on load: {e}"));
+                return;
+            }
+            if span.is_none() {
+                break;
+            }
+            // The other deck's span goes on while this one waits.
+            drop(turn.take());
+            while separation::span(deck) == span {
+                if !latest() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
         }
         // Kept for the next load, unless the DJ keeps none; a song that left stops the writing.
         let (Some(path), Some(keep)) = (path, separation::keep()) else { return };
