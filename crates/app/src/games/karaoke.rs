@@ -380,6 +380,8 @@ pub struct Karaoke {
     /// Frames drawn since the tab opened, and the frame the scores came up.
     pub frame: u64,
     pub results_at: u64,
+    /// The sung song's cover blurred for the stage's ground, by the cover's key.
+    pub haze: Option<(u64, crate::state::Art)>,
     pub check: Option<MicCheck>,
     /// A song waiting for the microphone to be allowed: its place in the queue and when it was asked.
     pub mic_wait: Option<(usize, std::time::Instant)>,

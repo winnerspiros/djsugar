@@ -1141,7 +1141,7 @@ fn pal_red() -> u32 {
 
 /// `a` as a haze: a few dozen pixels a side, blurred until no shape of the cover is left, only where its colours
 /// lie. Drawn over a whole page it is as smooth as the screen, for the price of any small picture.
-fn hazed(a: &Art) -> Art {
+pub(crate) fn hazed(a: &Art) -> Art {
     const SIDE: usize = 48;
     const REACH: usize = 5;
     let from = a.side.max(1);

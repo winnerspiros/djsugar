@@ -7,7 +7,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::look::*;
-use super::{Pane, Part, Sing, Slider, TEMPO_STEP, Tap, input_label};
+use super::{Pane, Part, Sing, Slider, TEMPO_STEP, Tap, Words, input_label};
 use crate::state::State;
 use crate::sugar::{fade, hit};
 
@@ -19,10 +19,10 @@ pub const RATINGS: [&str; 5] = ["PERFECT!", "GREAT!", "GOOD", "OKAY", "MISS"];
 const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
-    ground(p, r, 1.0);
     let wide = r.w >= 1100.0 && r.h >= 560.0;
     let pw = if wide { (r.w * 0.27).clamp(330.0, 420.0) } else { 0.0 };
     let main = Rect::new(r.x, r.y, r.w - pw, r.h);
+    backdrop(p, s, r, main);
     let narrow = main.w < 600.0;
     let pad = if narrow { 14.0 } else { 20.0 };
     head(p, s, main, pad, wide);
@@ -82,6 +82,56 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     }
 }
 
+/// Behind the stage: the song's cover blurred to a haze, darkened toward the edges and the foot, with a soft
+/// light at its foot breathing with the music; the warm stage light where there is no cover.
+fn backdrop(p: &mut Painter, s: &mut State, r: Rect, main: Rect) {
+    ground(p, r, 1.0);
+    let Some(g) = &s.games.karaoke.sing else { return };
+    let d = g.deck;
+    let art = s.decks[d].loaded.as_ref().and_then(|l| l.art.as_ref().or(l.big.as_ref()));
+    if let Some(a) = art
+        && s.games.karaoke.haze.as_ref().is_none_or(|h| h.0 != a.key)
+    {
+        s.games.karaoke.haze = Some((a.key, crate::listen::hazed(a)));
+    }
+    let haze = s.games.karaoke.haze.as_ref().filter(|_| art.is_some());
+    if let Some((_, h)) = haze {
+        let tint = fade(WHITE, 0x70);
+        if !p.picture(h.key, main.x, main.y, main.w, main.h, 0.0, tint) {
+            p.pictures.set(h.key, h.side, h.side, &h.rgba);
+            p.picture(h.key, main.x, main.y, main.w, main.h, 0.0, tint);
+        }
+        // Shapes go under the pictures of their layer: the shade over the haze needs a layer of its own.
+        p.layer();
+        p.gradient(main.x, main.y, main.w, main.h, 0.0, fade(GROUND, 0x33), GROUND, 0.0, 0);
+        let (cx, cy) = (main.x + main.w * 0.5, main.y + main.h * 0.3);
+        p.glow(cx - main.w * 0.5, cy - main.h * 0.5, main.w, main.h, main.w * 0.5, main.w * 0.3, fade(GROUND, 0x40));
+    }
+    let beat = s.telemetry.decks[d].peak.clamp(0.0, 1.0);
+    let calm = s.settings.on(crate::settings::Opt::Calm);
+    let lift = if calm { 0.4 } else { 0.25 + beat * 0.75 };
+    let foot = main.y + main.h;
+    let a = (lift * 0x48 as f32) as u32;
+    p.glow(
+        main.x + main.w * 0.1,
+        foot - main.h * 0.28,
+        main.w * 0.38,
+        main.h * 0.4,
+        main.w * 0.2,
+        main.w * 0.14,
+        fade(PINK, a),
+    );
+    p.glow(
+        main.x + main.w * 0.52,
+        foot - main.h * 0.24,
+        main.w * 0.38,
+        main.h * 0.4,
+        main.w * 0.2,
+        main.w * 0.14,
+        fade(VIOLET, a),
+    );
+}
+
 /// Each part sung, once: one lane for a solo, two for a duet.
 fn lanes_of(g: &Sing) -> Vec<usize> {
     let mut l: Vec<usize> = g.parts.iter().map(|p| p.part).collect();
@@ -97,7 +147,7 @@ fn lanes_of(g: &Sing) -> Vec<usize> {
 /// The way back, the cover with the song's name, and pills telling the key, tempo, guide and state.
 fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     let Some(g) = s.games.karaoke.sing.as_ref() else { return };
-    let (title, artist, status) = (g.title.clone(), g.artist.clone(), g.status.clone());
+    let (title, artist, status, words) = (g.title.clone(), g.artist.clone(), g.status.clone(), g.words_are);
     let narrow = r.w < 600.0;
     round(p, s, Rect::new(r.x + 4.0, r.y + 2.0, TOUCH, TOUCH), Tap::Stop, |p, c| chevron_left(p, c, 9.0, INK));
     if !wide {
@@ -117,6 +167,11 @@ fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     let mut pills: Vec<(String, u32, bool)> = Vec::new();
     if !status.is_empty() {
         pills.push((status, GOLD, true));
+    }
+    match words {
+        Words::Finding => pills.push(("Finding lyrics".into(), GOLD, true)),
+        Words::Timing => pills.push(("Timing lyrics".into(), GOLD, true)),
+        Words::Timed | Words::None => {}
     }
     let tempo = 100.0 + f64::from(k.tempo) * TEMPO_STEP * 100.0;
     pills.push((format!("Key {:+}", k.key), OK, false));
@@ -164,52 +219,88 @@ fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     }
 }
 
-/// The line now sung, wiped syllable by syllable, between the one before and the two after; or the song's
-/// name before the first, and dots counting in after a long break.
+/// What the words say while there are none to sing: being looked for, timed, or none found.
+fn words_note(g: &Sing) -> Option<&'static str> {
+    match g.words_are {
+        _ if g.lines.iter().any(|l| !l.is_empty()) => None,
+        Words::Finding => Some("Looking up the lyrics..."),
+        Words::Timing => Some("Timing the lyrics to the voice..."),
+        Words::None => Some("No lyrics found for this song. Sing it your way!"),
+        Words::Timed => None,
+    }
+}
+
+/// The sizes of the lines: the one sung, the one before, the next and the one after, by the width there is.
+fn sizes(w: f32, duet: bool) -> [f32; 4] {
+    let vw = w / 100.0;
+    let cur = (vw * 4.3).clamp(30.0, 58.0) * if duet { 0.82 } else { 1.0 };
+    [cur, (vw * 2.0).clamp(16.0, 22.0), (vw * 2.5).clamp(20.0, 30.0), (vw * 2.0).clamp(16.0, 24.0)]
+}
+
+/// The line now sung, wiped word by word, with the one before small and dim over it and the next two fading
+/// under it; or the song's name before the first, dots counting in after a long break, and a word while the
+/// lyrics are looked for.
 fn lyrics(p: &mut Painter, r: Rect, lines: &[Line], g: &Sing, tint: Option<u32>, calm: bool) {
     let at = g.at;
-    let narrow = r.w < 560.0;
-    let mut big_px = (r.w * 0.075).clamp(28.0, 76.0).min(r.h * 0.24);
-    if tint.is_some() {
-        big_px = big_px.min(r.h * 0.32);
-    }
-    let cur = lines.iter().rposition(|l| l.start() - 0.35 <= at);
+    let [cur_px, prev_px, next_px, next2_px] = sizes(r.w, tint.is_some());
+    // Where four lines do not fit, the line sung and the next alone; where those do not either, drawn smaller.
+    let tall = (cur_px + prev_px + next_px + next2_px) * 1.15 + 56.0;
+    let short = r.h < tall;
+    let fit = if short { (r.h / ((cur_px + next_px) * 1.15 + 22.0)).min(1.0) } else { 1.0 };
+    let [cur_px, prev_px, next_px, next2_px] = [cur_px * fit, prev_px * fit, next_px * fit, next2_px * fit];
     let mid = r.y + r.h * 0.5;
+    let cur = lines.iter().rposition(|l| l.start() - 0.35 <= at);
     let Some(i) = cur else {
-        // Before the first line: the song's name, and the first words to come.
+        // Before the first line: the song's name large, who sings it, and the first words to come.
+        let tp = (r.w * 0.05).clamp(34.0, 64.0).min(r.h * 0.22);
+        let first = lines.first();
+        let below = if first.is_some() || words_note(g).is_some() { next_px + 36.0 } else { 0.0 };
+        let top = mid - (tp + 30.0 + below) * 0.5;
         if tint.is_none() {
-            let tp = (big_px * 1.1).min(56.0);
-            centred(p, Rect::new(r.x, mid - tp * 1.2, r.w, tp), st(tp, Weight::Bold, INK), &g.title);
-            centred(p, Rect::new(r.x, mid - tp * 0.15, r.w, 24.0), st(16.0, Weight::Regular, MUTED), &g.artist);
+            centred(p, Rect::new(r.x, top, r.w, tp), st(tp, Weight::Bold, INK), &g.title);
+            centred(p, Rect::new(r.x, top + tp + 8.0, r.w, 22.0), st(18.0, Weight::Regular, MUTED), &g.artist);
         }
-        if let Some(first) = lines.first() {
-            countdown(p, r, mid + big_px * 0.6, first.start() - at, lines.first().map(|_| f64::NEG_INFINITY), calm);
-            let style = st(big_px * 0.6, Weight::Bold, fade(MUTED, 0xb0));
-            centred(p, Rect::new(r.x, mid + big_px * 1.0, r.w, big_px), style, &first.text());
+        let y = top + tp + 30.0 + 30.0;
+        if let Some(first) = first {
+            countdown(p, r, y - 24.0, first.start() - at, calm);
+            centred(p, Rect::new(r.x, y, r.w, next_px), st(next_px, Weight::Bold, fade(INK, 0x6b)), &first.text());
+        } else if let Some(note) = words_note(g) {
+            centred(p, Rect::new(r.x, y, r.w, 18.0), st(14.0, Weight::Regular, MUTED), note);
         }
         return;
     };
     let line = &lines[i];
     let gap_after = lines.get(i + 1).map(|n| n.start() - line.end());
     let resting = at > line.end() + 1.2 && gap_after.is_some_and(|gap| gap > 4.5);
-    // The line comes up from below as it starts.
-    let k = if calm { 1.0 } else { ((at - (line.start() - 0.35)) / 0.3).clamp(0.0, 1.0) as f32 };
-    let ease = 1.0 - (1.0 - k) * (1.0 - k);
-    let rise = (1.0 - ease) * big_px * 0.5;
-    let rows = wrap(p, line, big_px, r.w * 0.94);
-    let big_px = rows.1;
-    let row_h = big_px * 1.18;
-    let block = row_h * rows.0.len() as f32;
-    let y0 = mid - block * 0.5 + big_px * 0.82 + rise;
-    if let Some(prev) = i.checked_sub(1).and_then(|n| lines.get(n)) {
-        let st_prev = st(big_px * 0.5, Weight::Bold, fade(DIMMER, 0x90));
-        centred(p, Rect::new(r.x, y0 - big_px * 1.55 - rise, r.w, big_px * 0.5), st_prev, &prev.text());
+    let (rows, big_px) = wrap(p, line, cur_px, r.w * 0.92);
+    let row_h = big_px * 1.15;
+    // The stack as laid: the line before, a gap, the line sung, a gap, the next, a gap, the one after.
+    let prev = i.checked_sub(1).and_then(|n| lines.get(n)).filter(|_| !short);
+    let (next, next2) = (lines.get(i + 1), lines.get(i + 2).filter(|_| tint.is_none() && !short));
+    let [prev_px, next2_px] = if short { [0.0; 2] } else { [prev_px, next2_px] };
+    let (g1, g2, g3) = if short { (0.0, 22.0 * fit, 0.0) } else { (24.0, 22.0, 10.0) };
+    let block = prev_px * 1.15 + g1 + row_h * rows.len() as f32 + g2 + next_px * 1.15 + g3 + next2_px * 1.15;
+    // The stack slides up a little as a new line comes in.
+    let k = if calm { 1.0 } else { ((at - (line.start() - 0.35)) / 0.35).clamp(0.0, 1.0) as f32 };
+    let rise = (1.0 - (1.0 - (1.0 - k) * (1.0 - k))) * big_px * 0.4;
+    let mut y = mid - block * 0.5 + rise;
+    if let Some(prev) = prev {
+        let style = st(prev_px, Weight::Bold, fade(DIMMER, (0xff as f32 * k) as u32));
+        centred(p, Rect::new(r.x, y, r.w, prev_px), style, &prev.text());
     }
-    let unsung = if resting { fade(rgb(0x8f8aa0), 0x60) } else { rgb(0x8f8aa0) };
-    let lit = tint.map_or(rgb(0xffe6f0), |t| mix(t, WHITE, 0.55));
+    y += prev_px * 1.15 + g1;
+    if resting && let Some(next) = next {
+        countdown(p, r, y - 18.0, next.start() - at, calm);
+    }
+    // Unsung words a faint white, lit white running into rose, sung ones glowing in the singer's colour.
+    let unsung = fade(INK, if resting { 0x28 } else { 0x61 });
+    let (lit, edge) = match tint {
+        Some(t) => (mix(t, WHITE, 0.7), mix(t, WHITE, 0.45)),
+        None => (WHITE, rgb(0xffd2e4)),
+    };
     let glow = tint.unwrap_or(PINK);
-    for (n, row) in rows.0.iter().enumerate() {
-        let y = y0 + n as f32 * row_h;
+    for row in &rows {
+        let base = y + big_px * 0.82;
         let style = st(big_px, Weight::Bold, unsung);
         let w: f32 = row.iter().map(|&j| p.text_width(style, &line.notes[j].text)).sum();
         let mut x = r.x + (r.w - w) * 0.5;
@@ -218,41 +309,26 @@ fn lyrics(p: &mut Painter, r: Rect, lines: &[Line], g: &Sing, tint: Option<u32>,
             let nw = p.text_width(style, &note.text);
             let done = ((at - note.start) / note.length.max(0.05)).clamp(0.0, 1.0) as f32;
             let gold = note.kind == Kind::Golden;
-            let base = if gold { fade(GOLD, 0x90) } else { unsung };
-            p.text(x, y, Style { colour: base, ..style }, &note.text);
-            if done > 0.0 {
+            p.text(x, base, Style { colour: if gold { fade(GOLD, 0x90) } else { unsung }, ..style }, &note.text);
+            if done >= 1.0 {
+                let halo = fade(if gold { GOLD } else { glow }, 0x5a);
+                p.text_soft(x, base, f32::INFINITY, Style { colour: halo, ..style }, &note.text, big_px * 0.45);
+                p.text(x, base, Style { colour: if gold { GOLD } else { edge }, ..style }, &note.text);
+            } else if done > 0.0 {
                 let ink = if gold { GOLD } else { lit };
-                if done >= 1.0 {
-                    p.text_soft(
-                        x,
-                        y,
-                        f32::INFINITY,
-                        Style { colour: fade(if gold { GOLD } else { glow }, 0xb0), ..style },
-                        &note.text,
-                        big_px * 0.28,
-                    );
-                    p.text(x, y, Style { colour: ink, ..style }, &note.text);
-                } else {
-                    p.text_through(x, y, nw * done, 0.0, big_px * 0.35, Style { colour: ink, ..style }, &note.text);
-                }
+                p.text_through(x, base, nw * done, 0.0, big_px * 0.25, Style { colour: ink, ..style }, &note.text);
             }
             x += nw;
         }
+        y += row_h;
     }
-    let after = y0 + block - big_px * 0.82;
-    if resting && let Some(next) = lines.get(i + 1) {
-        countdown(p, r, y0 - big_px * 1.1, next.start() - at, Some(line.end()), calm);
+    y += g2;
+    if let Some(next) = next {
+        centred(p, Rect::new(r.x, y, r.w, next_px), st(next_px, Weight::Bold, fade(INK, 0x6b)), &next.text());
     }
-    let next_px = big_px * if narrow { 0.58 } else { 0.62 };
-    if let Some(next) = lines.get(i + 1) {
-        let style = st(next_px, Weight::Bold, fade(MUTED, 0xc8));
-        centred(p, Rect::new(r.x, after + big_px * 0.25, r.w, next_px), style, &next.text());
-    }
-    if tint.is_none()
-        && let Some(next2) = lines.get(i + 2)
-    {
-        let style = st(next_px * 0.82, Weight::Bold, fade(DIMMER, 0xa0));
-        centred(p, Rect::new(r.x, after + big_px * 0.25 + next_px * 1.15, r.w, next_px * 0.82), style, &next2.text());
+    y += next_px * 1.15 + g3;
+    if let Some(next2) = next2 {
+        centred(p, Rect::new(r.x, y, r.w, next2_px), st(next2_px, Weight::Bold, fade(INK, 0x33)), &next2.text());
     }
 }
 
@@ -280,21 +356,21 @@ fn wrap(p: &Painter, line: &Line, px: f32, room: f32) -> (Vec<Vec<usize>>, f32) 
     (rows, px)
 }
 
-/// Three dots counting the last seconds before the next line, after a break.
-fn countdown(p: &mut Painter, r: Rect, y: f32, left: f64, since: Option<f64>, calm: bool) {
-    if !(0.0..=3.0).contains(&left) || since.is_none() {
+/// Three dots counting the last seconds before a line after a break, lit one by one as they run out.
+fn countdown(p: &mut Painter, r: Rect, y: f32, left: f64, calm: bool) {
+    if !(0.0..=3.0).contains(&left) {
         return;
     }
     let lit = left.ceil() as i32;
     for n in 0..3 {
-        let x = r.x + r.w * 0.5 + (n as f32 - 1.0) * 22.0;
+        let x = r.x + r.w * 0.5 + (n as f32 - 1.0) * 28.0;
         let on = 3 - n <= lit;
-        let pulse = if calm || !on { 1.0 } else { 1.0 + 0.25 * ((left.fract() as f32) * std::f32::consts::PI).sin() };
+        let pulse = if calm || !on { 1.0 } else { 1.0 + 0.15 * ((left.fract() as f32) * std::f32::consts::PI).sin() };
         if on {
-            p.glow(x - 8.0, y - 8.0, 16.0, 16.0, 8.0, 8.0, fade(PINK, 0x90));
-            p.disc(x, y, 5.0 * pulse, mix(PINK, WHITE, 0.3), PINK);
+            p.glow(x - 9.0, y - 9.0, 18.0, 18.0, 9.0, 16.0, fade(PINK, 0xa0));
+            p.disc(x, y, 7.0 * pulse * 1.15, PINK, PINK);
         } else {
-            p.disc(x, y, 4.0, fade(WHITE, 0x22), fade(WHITE, 0x22));
+            p.disc(x, y, 7.0, fade(WHITE, 0x1f), fade(WHITE, 0x1f));
         }
     }
 }
