@@ -919,7 +919,7 @@ impl Prepare {
         self.desk.touch = r.w < WIDE;
         self.desk.upright = r.w < NARROW;
         let all = r;
-        let tray = !self.find.marks.shortlist.is_empty();
+        let tray = !self.find.marks.shortlist().is_empty();
         let r = if tray { Rect::new(r.x, r.y, r.w, r.h - browse::TRAY) } else { r };
         let sheet = self.sheet && !self.fronts().is_empty();
         let panes = layout(r, self.section, sheet);

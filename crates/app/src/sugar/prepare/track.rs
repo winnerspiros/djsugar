@@ -12,7 +12,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{Prep, Prepare, colour as part_colour, map};
 use crate::prepare::autocue::{self, Planned};
-use crate::prepare::notes::{self, Note, Notes};
+use crate::prepare::notes::{self, Note};
 use crate::state::{State, Target};
 use crate::store::Saved;
 use crate::sugar::{CUES, fade, hit};
@@ -109,7 +109,6 @@ struct Kept {
 pub struct Editor {
     path: Option<String>,
     title: String,
-    notes: Option<Notes>,
     rate: u32,
     seconds: f64,
     wave: Arc<Mutex<Option<Vec<[u8; 4]>>>>,
@@ -216,20 +215,9 @@ impl Editor {
         self.heard.is_some() || (self.is_open() && self.wave.lock().is_ok_and(|w| w.is_none()))
     }
 
-    fn notes(&mut self) -> &mut Notes {
-        self.notes.get_or_insert_with(|| if cfg!(test) { Notes::default() } else { Notes::open() })
-    }
-
-    fn note(&mut self) -> Note {
-        let key = self.path.clone().unwrap_or_default();
-        self.notes().get(&key)
-    }
-
-    fn set_note(&mut self, f: impl FnOnce(&mut Note)) {
-        let key = self.path.clone().unwrap_or_default();
-        let mut n = self.notes().get(&key);
-        f(&mut n);
-        self.notes().put(&key, n);
+    /// The open song's key in the prep notes.
+    fn key(&self) -> &str {
+        self.path.as_deref().unwrap_or_default()
     }
 
     fn open(&mut self, path: &str, title: &str, seconds: f64) {
@@ -391,23 +379,23 @@ impl State {
 
 impl Prepare {
     fn track_typed_in(&mut self, s: &mut State, field: u8, text: &str) {
-        let ed = &mut self.track;
+        let (ed, book) = (&mut self.track, &mut self.find.marks);
         let Some(path) = ed.path.clone() else { return };
         let text = text.trim();
         match field {
-            0..8 => ed.set_note(|n| n.names[usize::from(field)] = text.to_string()),
+            0..8 => book.set_note(ed.key(), |n| n.names[usize::from(field)] = text.to_string()),
             COMMENT => {
-                ed.set_note(|n| n.comment = text.to_string());
+                book.set_note(ed.key(), |n| n.comment = text.to_string());
                 let m = map::get(Path::new(&path));
-                write_tags(&path, &ed.note(), &saved(s, &path, m.as_deref(), ed.rate));
+                write_tags(&path, &book.note(ed.key()), &saved(s, &path, m.as_deref(), ed.rate));
             }
             CATEGORY => {
-                if !ed.notes().add_category(text) && !text.is_empty() {
+                if !book.notes().add_category(text) && !text.is_empty() {
                     s.toast = Some(("That category is there already, or has a colon".into(), crate::clock::now()));
                 }
             }
             f if f >= TAG && !text.is_empty() => {
-                let cat = ed.notes().cats.get(usize::from(f - TAG)).cloned();
+                let cat = book.notes().cats.get(usize::from(f - TAG)).cloned();
                 let name = cat.map_or_else(|| text.to_string(), |c| format!("{c}: {text}"));
                 match s.tags.iter().position(|(n, _)| n.eq_ignore_ascii_case(&name)) {
                     Some(i) if !s.tags[i].1.contains(&path) => s.tags[i].1.push(path),
@@ -445,7 +433,7 @@ impl Prepare {
             return self.track_open(s);
         }
         let (tx, _) = self.mix.tap;
-        let ed = &mut self.track;
+        let (ed, book) = (&mut self.track, &mut self.find.marks);
         let Some(path) = ed.path.clone() else { return };
         let m = map::get(Path::new(&path));
         let mut sv = saved(s, &path, m.as_deref(), ed.rate);
@@ -509,7 +497,7 @@ impl Prepare {
             }
             Tk::Name => {
                 if let Some(p) = ed.pick {
-                    let now = ed.note().names[p].clone();
+                    let now = book.note(ed.key()).names[p].clone();
                     Self::ask_name(s, p as u8, &now);
                 }
             }
@@ -527,7 +515,7 @@ impl Prepare {
                 if let Some(p) = ed.pick.take() {
                     sv.cues[p] = None;
                     sv.ends[p] = None;
-                    ed.set_note(|n| n.names[p].clear());
+                    book.set_note(ed.key(), |n| n.names[p].clear());
                 }
             }
             Tk::Auto => {
@@ -550,7 +538,7 @@ impl Prepare {
                 let first = m.as_ref().and_then(|m| m.sections.first().copied());
                 let last = m.as_ref().and_then(|m| m.sections.last().copied());
                 let kind = djsugar_engine::phrases::PhraseKind::Intro;
-                ed.set_note(|n| {
+                book.set_note(ed.key(), |n| {
                     for c in &plan {
                         n.names[c.slot].clone_from(&c.name);
                     }
@@ -617,10 +605,12 @@ impl Prepare {
                 });
             }
             Tk::KeyMeasured => sv.key = None,
-            Tk::Energy(e) => ed.set_note(|n| n.energy = if n.energy == e { 0 } else { e.min(10) }),
+            Tk::Energy(e) => book.set_note(ed.key(), |n| {
+                n.mark.energy = if n.mark.energy == Some(e) { None } else { Some(e.clamp(1, 10)) }
+            }),
             Tk::Mark(k) => {
                 let (c, end) = (ed.cursor, ed.seconds);
-                ed.set_note(|n| match k {
+                book.set_note(ed.key(), |n| match k {
                     0 => n.intro = (c > 0.0).then_some((0.0, c)),
                     1 => n.outro = (c < end).then_some((c, end)),
                     2 => n.intro = None,
@@ -629,7 +619,7 @@ impl Prepare {
             }
             Tk::MemAdd => {
                 let c = ed.cursor;
-                ed.set_note(|n| {
+                book.set_note(ed.key(), |n| {
                     if !n.memory.iter().any(|&m| (m - c).abs() < 0.05) {
                         n.memory.push(c);
                         n.memory.sort_by(f64::total_cmp);
@@ -637,11 +627,11 @@ impl Prepare {
                 });
             }
             Tk::Mem(i) => {
-                if let Some(&at) = ed.note().memory.get(usize::from(i)) {
+                if let Some(&at) = book.note(ed.key()).memory.get(usize::from(i)) {
                     ed.cursor = at;
                 }
             }
-            Tk::MemDel(i) => ed.set_note(|n| {
+            Tk::MemDel(i) => book.set_note(ed.key(), |n| {
                 if usize::from(i) < n.memory.len() {
                     n.memory.remove(usize::from(i));
                 }
@@ -678,7 +668,7 @@ impl Prepare {
             Tk::TagNew(c) => Self::ask_name(s, TAG + c, ""),
             Tk::CategoryNew => Self::ask_name(s, CATEGORY, ""),
             Tk::Comment => {
-                let now = ed.note().comment;
+                let now = book.note(ed.key()).comment;
                 Self::ask_name(s, COMMENT, &now);
             }
             Tk::Lyrics => {
@@ -705,14 +695,14 @@ impl Prepare {
                 s.toast = Some((say, crate::clock::now()));
             }
             Tk::Write => {
-                ed.set_note(|n| n.write = !n.write);
-                let n = ed.note();
+                book.set_note(ed.key(), |n| n.write = !n.write);
+                let n = book.note(ed.key());
                 write_tags(&path, &n, &sv);
             }
         }
         if sv != before {
             keep(s, &path, sv);
-            let n = self.track.note();
+            let n = self.find.marks.note(self.track.key());
             if sv.key != before.key || sv.grid != before.grid {
                 write_tags(&path, &n, &sv);
             }
@@ -776,7 +766,7 @@ impl Prepare {
         let Some(path) = self.track.path.clone() else { return };
         let m = map::get(Path::new(&path));
         let sv = saved(s, &path, m.as_deref(), self.track.rate);
-        let ed = &mut self.track;
+        let (ed, book) = (&mut self.track, &mut self.find.marks);
         ed.look();
         p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
         let (left, panel) = layout(r);
@@ -804,7 +794,7 @@ impl Prepare {
         let under = 4.0 + (TOUCH + GAP) * if tools_here { 3.0 } else { 2.0 } + (8 / per) as f32 * (TOUCH + 8.0);
         let wave_h = (left.y + left.h - y - under).clamp(70.0, 280.0);
         ed.wave_r = Rect::new(left.x + 12.0, y, left.w - 24.0, wave_h);
-        let note = ed.note();
+        let note = book.note(ed.key());
         Self::wave(p, s, ed, &sv, &note, m.as_deref());
         y += wave_h + 4.0;
         if let Some(m) = &m {
@@ -1052,7 +1042,7 @@ impl Prepare {
         m: Option<&SongMap>,
         path: &str,
     ) {
-        let ed = &mut self.track;
+        let (ed, book) = (&mut self.track, &mut self.find.marks);
         p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
         p.rect(r.x, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
         ed.panel = r;
@@ -1066,7 +1056,7 @@ impl Prepare {
             top,
             foot: r.y + r.h - 8.0,
         };
-        let note = ed.note();
+        let note = book.note(ed.key());
         if tools {
             f.label(
                 p,
@@ -1140,7 +1130,7 @@ impl Prepare {
             let er =
                 Rect::new(f.left + (k % per) as f32 * (ew + GAP), f.y + (k / per) as f32 * (TOUCH + GAP), ew, TOUCH);
             if er.y >= f.top && er.y + er.h <= f.foot {
-                button(p, s, er, &e.to_string(), note.energy == e, Tk::Energy(e));
+                button(p, s, er, &e.to_string(), note.mark.energy == Some(e), Tk::Energy(e));
             }
         }
         f.y += (10 / per) as f32 * (TOUCH + GAP);
@@ -1170,7 +1160,7 @@ impl Prepare {
             }
         }
         f.label(p, "TAGS");
-        let cats = ed.notes().cats.clone();
+        let cats = book.notes().cats.clone();
         let mine: Vec<(usize, Option<String>, String, bool)> = s
             .tags
             .iter()
@@ -1278,7 +1268,7 @@ mod tests {
         tap(&mut s, &mut p, Prep::Track(Tk::Name), size);
         assert_eq!(s.naming_track, Some(2));
         s.track_typed(2, "Big drop");
-        assert_eq!(s.prepare.track.note().names[2], "Big drop");
+        assert_eq!(s.prepare.find.marks.note(s.prepare.track.key()).names[2], "Big drop");
         tap(&mut s, &mut p, Prep::Track(Tk::Clear), size);
         assert_eq!(s.store.get(&path).unwrap().cues[2], None);
     }
@@ -1296,7 +1286,7 @@ mod tests {
         tap(&mut s, &mut p, Prep::Track(Tk::AutoKeep), size);
         let sv = s.store.get(&path).unwrap();
         assert!(sv.cues.iter().flatten().count() >= 6);
-        let n = s.prepare.track.note();
+        let n = s.prepare.find.marks.note(s.prepare.track.key());
         assert_eq!(n.names[0], "Intro");
         assert!(n.intro.is_some() && n.outro.is_some(), "intro and outro from the map");
     }
@@ -1328,11 +1318,11 @@ mod tests {
         tap(&mut s, &mut p, Prep::Track(Tk::KeyMeasured), size);
         assert!(s.store.get(&path).unwrap().key.is_none());
         tap(&mut s, &mut p, Prep::Track(Tk::Energy(7)), size);
-        assert_eq!(s.prepare.track.note().energy, 7);
+        assert_eq!(s.prepare.find.marks.note(s.prepare.track.key()).mark.energy, Some(7));
         s.prepare.track.cursor = 30.0;
         tap(&mut s, &mut p, Prep::Track(Tk::MemAdd), size);
         tap(&mut s, &mut p, Prep::Track(Tk::Mark(0)), size);
-        let n = s.prepare.track.note();
+        let n = s.prepare.find.marks.note(s.prepare.track.key());
         assert_eq!((n.memory.clone(), n.intro), (vec![30.0], Some((0.0, 30.0))));
         s.track_typed(TAG + 1, "dark");
         assert!(s.tags.iter().any(|(n, songs)| n == "Vibe: dark" && songs.contains(&path)));
