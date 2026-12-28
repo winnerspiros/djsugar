@@ -33,13 +33,31 @@ impl Mark {
     }
 }
 
+/// A word on a mix: the thumb, and the two marks it changed as they were before it.
+type Said = (f32, [(String, Option<Mark>); 2]);
+
 /// The learnt marks by key, the plans made waiting to be played and the one heard last.
 #[derive(Debug, Default)]
 pub struct Taste {
     marks: HashMap<String, Mark>,
     planned: Vec<(u32, [String; 2])>,
     last: Option<[String; 2]>,
+    /// The word on the mix heard last and its two marks as they were before it, to take it back by.
+    word: Option<Said>,
     loaded: bool,
+}
+
+/// What a thumb did to the mix heard last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word {
+    /// No Flow mix to learn it on.
+    NoMix,
+    /// The first word on that mix, learnt.
+    Learnt,
+    /// Another word on it: the one before taken back and this one learnt instead.
+    Changed,
+    /// The same word again: nothing more learnt.
+    Same,
 }
 
 /// The kind of pair a mix joins: how far apart the tempos are, whether the keys fit, where the energy goes.
@@ -90,6 +108,7 @@ impl Taste {
     pub fn begun(&mut self, id: u32) {
         if let Some(i) = self.planned.iter().position(|(p, _)| *p == id) {
             self.last = Some(self.planned.remove(i).1);
+            self.word = None;
         }
     }
 
@@ -98,13 +117,35 @@ impl Taste {
         self.marks.insert(key, Mark { sum: m.sum + r.clamp(-1.0, 1.0), n: m.n + 1.0, at: now });
     }
 
-    /// A thumb on the mix heard last, -1 to 1: its shape in that kind of pair learns it, and the shape anywhere
-    /// half as much. True when there was a mix to learn it on.
-    pub fn thumb(&mut self, r: f32, now: u64) -> bool {
-        let Some([shape, pair]) = self.last.clone() else { return false };
-        self.add(format!("move\t{shape}\t{pair}"), r, now);
-        self.add(format!("move\t{shape}"), r * 0.5, now);
-        true
+    /// A thumb on the mix heard last, -3 (held down) to 3 (held up), a held thumb as that many: its shape in that
+    /// kind of pair learns it, and the shape anywhere half as much. One word a mix: the latest stands, the one
+    /// before taken back, so taps in a row (30 in 12 s on the phone) are learnt once.
+    pub fn thumb(&mut self, r: f32, now: u64) -> Word {
+        let Some([shape, pair]) = self.last.clone() else { return Word::NoMix };
+        let keys = [format!("move\t{shape}\t{pair}"), format!("move\t{shape}")];
+        let had = match &self.word {
+            Some((w, _)) if *w == r => return Word::Same,
+            Some((_, before)) => {
+                for (k, m) in before.clone() {
+                    match m {
+                        Some(m) => self.marks.insert(k, m),
+                        None => self.marks.remove(&k),
+                    };
+                }
+                true
+            }
+            None => false,
+        };
+        let before = keys.clone().map(|k| {
+            let m = self.marks.get(&k).copied();
+            (k, m)
+        });
+        self.word = Some((r, before));
+        for _ in 0..(r.abs().round() as usize).max(1) {
+            self.add(keys[0].clone(), r.signum(), now);
+            self.add(keys[1].clone(), r.signum() * 0.5, now);
+        }
+        if had { Word::Changed } else { Word::Learnt }
     }
 
     /// How much the listener's word leans for `p` on this pair, -1 to 1: the pair's kind first, the shape anywhere
@@ -212,23 +253,47 @@ mod tests {
         let mut t = Taste::default();
         t.planned(7, &a, &b, &p);
         t.begun(7);
-        assert!(t.thumb(-1.0, 1_000));
+        assert_eq!(t.thumb(-1.0, 1_000), Word::Learnt);
         let same = t.lean(&a, &b, &p, 1_000);
         let other = t.lean(&a, &far, &p, 1_000);
         assert!(same < other && other < 0.0, "{same} {other}");
         let later = t.lean(&a, &b, &p, 1_000 + 90 * 86_400);
         assert!(later > same && later < 0.0);
-        // Likes win it back.
-        for _ in 0..3 {
-            t.thumb(1.0, 1_000);
-        }
+        // A like on the same mix takes the dislike back: the latest word stands.
+        assert_eq!(t.thumb(1.0, 1_000), Word::Changed);
         assert!(t.lean(&a, &b, &p, 1_000) > 0.0);
+    }
+
+    /// The log's 'flow: feedback +1.0 on the last transition, learnt for that mix in such pairs' 30 times in 12 s:
+    /// one tap on the phone was learnt dozens of times.
+    #[test]
+    fn taps_in_a_row_on_one_mix_are_learnt_once() {
+        let (a, b) = (aura(124.0, 0.5), aura(124.5, 0.7));
+        let p = crate::flow::edit_plan(&a, 10.0, 20.0);
+        let mut t = Taste::default();
+        t.planned(1, &a, &b, &p);
+        t.begun(1);
+        assert_eq!(t.thumb(1.0, 1_000), Word::Learnt);
+        let once = t.marks.clone();
+        for _ in 0..30 {
+            assert_eq!(t.thumb(1.0, 1_000), Word::Same);
+        }
+        assert_eq!(t.marks, once, "thirty taps learn what one did");
+        // Held up to three, then back to one: the word given last is what is kept.
+        assert_eq!(t.thumb(3.0, 1_000), Word::Changed);
+        assert_eq!(t.thumb(1.0, 1_000), Word::Changed);
+        assert_eq!(t.marks, once);
+        // The next mix takes a word of its own.
+        t.planned(2, &a, &b, &p);
+        t.begun(2);
+        assert_eq!(t.thumb(1.0, 1_000), Word::Learnt);
+        assert!(t.marks.values().any(|m| m.n > once.values().map(|m| m.n).fold(0.0, f32::max)));
     }
 
     #[test]
     fn no_thumb_without_a_mix_and_the_file_reads_back() {
         let mut t = Taste::default();
-        assert!(!t.thumb(1.0, 5));
+        assert_eq!(t.thumb(1.0, 5), Word::NoMix);
         t.song("song x", "artist y", -1.0, 5);
         assert!(t.song_lean("song x", "artist y", 5) < t.song_lean("other", "artist y", 5));
         assert!(t.song_lean("other", "artist y", 5) < 0.0);

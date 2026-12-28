@@ -9,9 +9,17 @@ static GIVEN: Mutex<Vec<f32>> = Mutex::new(Vec::new());
 const KEPT: usize = 64;
 
 /// The listener's reward for the last transition, -3 (thumb held down) to 3 (held up): a thumb held longer
-/// is taken as that many thumbs, so the learners weigh it so.
+/// is taken as that many thumbs, so the learners weigh it so. One word a mix: the same again is let be.
 pub fn flow_feedback(reward: f32) {
+    use super::taste::Word;
     let r = if reward.is_finite() { reward.clamp(-3.0, 3.0).round() } else { 0.0 };
+    let word = if r == 0.0 { Word::NoMix } else { super::taste::with(true, |t| t.thumb(r, super::taste::now())) };
+    let on = match word {
+        Word::Same => return,
+        Word::Changed => "in place of the word before on that mix",
+        Word::Learnt => "learnt for that mix in such pairs",
+        Word::NoMix => "no Flow mix to learn it on",
+    };
     let mut g = GIVEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for _ in 0..(r.abs() as usize).max(1) {
         if g.len() >= KEPT {
@@ -19,13 +27,10 @@ pub fn flow_feedback(reward: f32) {
         }
         g.push(r.signum() * f32::from(r != 0.0));
     }
+    drop(g);
     if r != 0.0 {
         super::journal::outcome(&super::Outcome::Thumbs(r > 0.0));
     }
-    // Each thumb held counts once more for the shape of mix in that kind of pair.
-    let learnt = r != 0.0
-        && super::taste::with(true, |t| (0..r.abs() as usize).all(|_| t.thumb(r.signum(), super::taste::now())));
-    let on = if learnt { "learnt for that mix in such pairs" } else { "no Flow mix to learn it on" };
     crate::log::note(&format!("flow: feedback {r:+.1} on the last transition, {on}"));
 }
 
