@@ -1,0 +1,113 @@
+{
+ "best": {
+  "eq_low": {
+   "p": {
+    "MINRUN": 4,
+    "CONF": 0.35,
+    "LOW": -9.0,
+    "MID": -9.0,
+    "HIGH": -9.0,
+    "FILT": 0.3,
+    "AUD": -14.0,
+    "SWAP_GAP": 8,
+    "ECHO_GAIN": 0.1,
+    "LR": 0.0,
+    "ECHO_SHARE": 0.02
+   },
+   "P": 0.973,
+   "R": 0.663,
+   "fa": 0.031
+  },
+  "eq_mid": {
+   "p": {
+    "MINRUN": 6,
+    "CONF": 0.35,
+    "LOW": -9.0,
+    "MID": -9.0,
+    "HIGH": -9.0,
+    "FILT": 0.3,
+    "AUD": -14.0,
+    "SWAP_GAP": 8,
+    "ECHO_GAIN": 0.1,
+    "LR": 0.0,
+    "ECHO_SHARE": 0.02
+   },
+   "P": 0.886,
+   "R": 0.6,
+   "fa": 0.021
+  },
+  "eq_high": {
+   "p": {
+    "MINRUN": 6,
+    "CONF": 0.35,
+    "LOW": -9.0,
+    "MID": -9.0,
+    "HIGH": -9.0,
+    "FILT": 0.3,
+    "AUD": -14.0,
+    "SWAP_GAP": 8,
+    "ECHO_GAIN": 0.1,
+    "LR": 0.0,
+    "ECHO_SHARE": 0.02
+   },
+   "P": 0.862,
+   "R": 0.316,
+   "fa": 0.049
+  },
+  "filter": {
+   "p": {
+    "MINRUN": 4,
+    "CONF": 0.5,
+    "LOW": -9.0,
+    "MID": -9.0,
+    "HIGH": -9.0,
+    "FILT": 0.3,
+    "AUD": -14.0,
+    "SWAP_GAP": 8,
+    "ECHO_GAIN": 0.1,
+    "LR": 0.05,
+    "ECHO_SHARE": 0.02
+   },
+   "P": 0.885,
+   "R": 0.138,
+   "fa": 0.049
+  },
+  "bass_swap": {
+   "p": {
+    "MINRUN": 4,
+    "CONF": 0.35,
+    "LOW": -9.0,
+    "MID": -9.0,
+    "HIGH": -9.0,
+    "FILT": 0.3,
+    "AUD": -14.0,
+    "SWAP_GAP": 8,
+    "ECHO_GAIN": 0.1,
+    "LR": 0.0,
+    "ECHO_SHARE": 0.02
+   },
+   "P": 1.0,
+   "R": 0.152,
+   "fa": 0.0
+  },
+  "echo": {
+   "p": {
+    "MINRUN": 4,
+    "CONF": 0.35,
+    "LOW": -9.0,
+    "MID": -9.0,
+    "HIGH": -9.0,
+    "FILT": 0.3,
+    "AUD": -14.0,
+    "SWAP_GAP": 8,
+    "ECHO_GAIN": 0.1,
+    "LR": 0.0,
+    "ECHO_SHARE": 0.02
+   },
+   "P": 0.933,
+   "R": 0.144,
+   "fa": 0.022
+  }
+ },
+ "n": 972
+}

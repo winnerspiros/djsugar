@@ -159,6 +159,39 @@ carry no label signal, and C is not trained on them. Only cut vs blend (from the
 features are used. To get real labels, these rules need replacing, for example by a constrained per-deck fit
 against the track audio.
 
+### Constrained per-deck fit (`decode/fit/`, 2026-12-28)
+`deckfit.py` replaces the rules. Both songs are placed in mix time (song map, ±6 frame refine, optional no-key-lock
+pitch). Per beat and per band (11 bands), an NNLS fit of mix power ≈ gA·A + gB·B uses a smoothness prior and
+Gaussian gain sigmas. Gains are in dB relative to each deck's solo stretch, which cancels the master chain. Bands
+below 2σ are censored (an upper bound), and bands the other deck masks are dropped. Each beat is then projected
+onto fader + engine-measured 3-band EQ / filter templates (`templates.json`, one cost per active control), so
+lane values are app control steps. Per-lane confidence comes from the projection SSE, the residual excess over the
+solo floor and the gain precision. Echo is tested separately: the deck's last 2 beats repeat at 1/2, 3/4 or 1
+beat with feedback 0.3–0.8, and the test fits the tail after the deck is gone.
+
+Each lane's operating point (`lane_ops.json`) was tuned on UnmixDB sets 222+275 (720 changes) and on 300 synthetic
+renders. Held-out results: UnmixDB sets 044/123/230/281 (4200 changes), and 400 flow_sim renders (`synth.py`) of
+known EQ, filter, bass-swap and echo programs. Those renders use the test-set songs, a drive→limiter master, an
+optional bass shelf and mp3 192k, with ±3 frame grid jitter:
+
+| lane | FA/change UnmixDB, rules | FA/change UnmixDB, fit | precision synth | recall synth | ships (P≥0.8, FA≤0.05) |
+|---|---|---|---|---|---|
+| eq_low | – | 0.020 | 0.98 | 0.68 | yes |
+| eq_mid | – | 0.007 | 0.98 | 0.48 | yes |
+| eq_high | – | 0.013 | 0.93 | 0.33 | yes |
+| filter | 0.754 | 0.016 | 0.94 | 0.20 | yes |
+| bass_swap | 0.750 | 0.000 | 1.00 | 0.22 | yes |
+| echo | 0.024 | 0.006 | 0.91 | 0.08 | yes |
+
+Per-beat curve MAE on the synth renders while the deck is audible: low 2.1 dB, mid 0.6 dB, high 0.7 dB, filter
+0.04. The lanes are precise but miss most moves. Short or shallow moves, filters under -3 dB and echoes hidden
+under deck B are the misses. Distortion and bass-boost variants cause most of the remaining UnmixDB false alarms.
+
+On real sets, the fit has been tried on only one pilot mix (3 windows, an older build). Song placement from the
+aligner's in/out points is weak there (refine correlation 0.02–0.47, against >0.85 on UnmixDB). So the 200-mix
+re-decode and C / technique-prior training wait on a better real-mix placement: per-window DTW of the song
+against the mix, and pitch/tempo per track.
+
 Gaps to fix before C: whole-set decodes, a sample/scratch detector with real recall, per-lane
 confidence calibrated on renders of known programs, and per-beat resampling in `lanes.rs` order.
 P and S do not need the translator: they train on cue points and tracklists.
