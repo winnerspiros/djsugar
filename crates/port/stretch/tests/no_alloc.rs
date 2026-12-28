@@ -20,6 +20,7 @@ unsafe impl GlobalAlloc for Counting {
 static GLOBAL: Counting = Counting;
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn processing_does_not_allocate() {
     let mut s = djsugar_stretch::Stretch::preset_default_split(2, 48_000);
     let input: Vec<f32> = (0..2 * 200_000).map(|i| ((i / 2) as f32 * 0.03).sin()).collect();

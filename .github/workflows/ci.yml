@@ -31,6 +31,8 @@ env:
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
   RUST_BACKTRACE: short
+  # Line coverage of the workspace in percent; raise it as tests are added, never lower it.
+  COVERAGE_FLOOR: 0
 
 jobs:
   check:
@@ -100,20 +102,6 @@ jobs:
         with:
           name: djsugar-linux
           path: dist
-
-  miri:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
-        with:
-          components: miri
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo miri test --locked -p sugar-layout
-        env:
-          RUSTFLAGS: ""
 
   desktop:
     needs: check
@@ -381,7 +369,7 @@ jobs:
   coverage:
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
@@ -392,31 +380,22 @@ jobs:
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-llvm-cov
-      - run: cargo llvm-cov --workspace --locked --summary-only | tee cov.txt
+      # A failed test fails the job (pipefail), and the line coverage may not drop below the floor.
+      # The tests built optimised (profile ci, as the linux job runs them): unoptimised and instrumented, the engine's
+      # tests ran past an hour.
+      - name: Tests under coverage, with a floor
+        shell: bash
+        env:
+          RUST_MIN_STACK: "67108864"
+        run: |
+          set -o pipefail
+          cargo llvm-cov --workspace --locked --cargo-profile ci --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
       - name: Coverage to the summary
         run: |
           echo '### Line coverage per file' >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           cat cov.txt >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-
-  sanitize:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
-        with:
-          components: rust-src
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: AddressSanitizer over the engine, DSP and decoders
-        env:
-          RUSTFLAGS: -Zsanitizer=address
-          RUSTDOCFLAGS: -Zsanitizer=address
-        run: >-
-          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked
-          -p sugar-engine -p sugar-decode -p sugar-analysis -p sugar-layout
 
   optimize:
     needs: check
@@ -534,11 +513,19 @@ jobs:
     permissions:
       contents: write
       actions: read
+      # Keyless signing: the workflow's own OIDC identity signs, and GitHub keeps the build provenance.
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: src
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: djsugar-*
           path: out
+      - uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Publish the nightly build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -592,6 +579,34 @@ jobs:
           print(json.dumps({"commit": sys.argv[1], "date": sys.argv[2], "notes": os.environ["NOTES"], "files": out}, indent=1))
           PY
           files+=(djsugar-update.json)
+          # The dependencies' bill of materials, and a Sigstore bundle beside every file, which
+          # `cosign verify-blob --bundle f.sigstore.json --certificate-identity-regexp 'winnerspiros/djsugar' f` checks.
+          syft scan dir:src -q -o spdx-json=djsugar-sbom.spdx.json
+          files+=(djsugar-sbom.spdx.json)
+          for f in "${files[@]}"; do cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" > /dev/null; done
+          for f in "${files[@]}"; do files+=("$f.sigstore.json"); done
           gh release delete nightly -R "$R" -y --cleanup-tag || true
           gh release create nightly -R "$R" --target "$GITHUB_SHA" --prerelease \
             -t "Nightly ${GITHUB_SHA::7}" -n "$notes" "${files[@]}"
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            djsugar-android*.apk
+            *.AppImage
+            *.exe
+            *.dmg
+            *.ipa
+            djsugar-update.json
+            djsugar-sbom.spdx.json
+
+  # One required check for branch protection: every job above passed or was skipped (release runs on pushes only).
+  gate:
+    if: always()
+    name: CI gate
+    needs: [check, linux, desktop, reach, android-abis, android, emulator, twin, twin-linux, coverage, optimize, apple]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'

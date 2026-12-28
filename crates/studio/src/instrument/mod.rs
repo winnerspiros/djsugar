@@ -123,6 +123,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_instrument_sounds_without_allocating() {
         let rate = 48_000.0;
         let mut bank = Bank::default();
@@ -137,6 +138,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn synth_modes_play_the_note_asked() {
         let rate = 48_000.0;
         for mode in 0..3 {
@@ -152,6 +154,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn synth_with_glide_slides_one_voice_to_the_next_note() {
         let rate = 48_000.0;
         let mut s = Synth::new(rate);
@@ -163,6 +166,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn an_mpe_bend_moves_only_its_own_note() {
         let rate = 48_000.0;
         let mut s = Synth::new(rate);
@@ -183,6 +187,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_panned_note_sounds_on_its_side() {
         let mut s = Synth::new(48_000.0);
         s.note_on(60, 1.0);

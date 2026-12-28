@@ -1,5 +1,6 @@
 use djsugar_js::*;
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn micro() {
     let e = Engine::new();
     let cases = [

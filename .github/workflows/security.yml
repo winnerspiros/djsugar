@@ -1,0 +1,127 @@
+name: Security
+
+# Secrets, known-vulnerable dependencies, code scanning and the workflows' own safety. Pushes and pull requests get
+# the quick scans; the full-history secrets scan and the OpenSSF Scorecard run at night.
+on:
+  push:
+    branches: [rust]
+  pull_request:
+    branches: [rust]
+  schedule:
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+# One run per workflow and branch. On rust nothing is cancelled: the running build finishes and only the newest
+# push waits behind it (older waiting ones are dropped), so rust's newest commit always gets a whole run. Other
+# branches and pull requests cancel their superseded runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/rust' }}
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: ${{ github.event_name == 'schedule' && '0' || '1' }}
+          persist-credentials: false
+      # The tree on every push; every commit's history at night.
+      - run: >-
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
+          ${{ github.event_name == 'schedule' && 'git' || 'dir' }} /repo -c /repo/.gitleaks.toml --redact --no-banner -v
+
+  dependencies:
+    name: dependencies (cargo-audit, OSV-Scanner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-audit
+      # cargo-deny's advisories run in CI's check job; cargo-audit reads the same RustSec database on its own and
+      # fails on a vulnerability. Unmaintained and unsound crates are listed in its output and the summary.
+      - run: cargo audit --deny yanked
+      - name: OSV-Scanner over every lockfile (Cargo, Gradle, npm, pip)
+        run: docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:v2.8.1 scan source -r /src
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          category: codeql-${{ matrix.language }}
+
+  workflows:
+    name: workflows (actionlint, zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Word splitting of $DEPS and the crate lists is meant; shellcheck's info and style notes on it are left out.
+      - run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+          -ignore 'SC2086:info' -ignore 'SC2129:style' -ignore 'SC2028:info' -ignore 'SC2012:info'
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      # Template injection, credentials left in checkouts, risky triggers and unpinned actions, to code scanning;
+      # the high-severity ones fail the job.
+      - run: uvx zizmor --format sarif .github/workflows > zizmor.sarif || true
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: zizmor.sarif
+          category: zizmor
+      - run: uvx zizmor --min-severity high --min-confidence high .github/workflows
+
+  scorecard:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: OpenSSF Scorecard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ossf/scorecard-action@4eaacf0543bb3f2c246792bd56e8cdeffafb205a # v2.4.3
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: true
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: scorecard.sarif
+          category: scorecard

@@ -1,0 +1,14 @@
+# gitleaks: the default rules, less the false alarms of a DJ app's data. "key" there is a song's musical key or a
+# controller's key name, never a credential. Single lines that hold public or made-up values are marked in place
+# with `gitleaks:allow`.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Song keys and controller key names in data, mappings and notes"
+paths = [
+  '''(^|/)flow-train/data/.*\.json$''',
+  '''(^|/)odj/flow-research/.*\.jsonl?$''',
+  '''(^|/)res/controllers/.*\.js$''',
+  '''(^|/)docs/parity/.*\.md$''',
+]

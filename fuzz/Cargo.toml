@@ -1,0 +1,52 @@
+[package]
+name = "djsugar-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace: cargo-fuzz builds it with nightly and sanitizer flags the main tree never sees.
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+lofty = "0.25"
+sugar-decode = { path = "../crates/decode" }
+djsugar-engine = { path = "../crates/port/engine" }
+djsugar-controllers = { path = "../crates/port/controllers" }
+djsugar-studio = { path = "../crates/studio" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tags"
+path = "fuzz_targets/tags.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mapping"
+path = "fuzz_targets/mapping.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "project"
+path = "fuzz_targets/project.rs"
+test = false
+doc = false
+bench = false

@@ -116,6 +116,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn pieces_cross_faded_give_the_mix_back_in_the_stem_its_mask_chose() {
         let n = PIECE * 2 + 1234;
         let l: Vec<f32> = (0..n).map(|i| (i as f32 * 0.013).sin() * 0.5).collect();

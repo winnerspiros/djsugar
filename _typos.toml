@@ -40,4 +40,4 @@ Belye = "Belye"
 Seeked = "Seeked"
 
 [files]
-extend-exclude = ["flow-train/data/greek_facts.json", "res/samples", "res/controllers", "docs/controller-status.txt", "*.lock", "crates/net/src/han.rs", "crates/asr/src/kanji.txt", "odj/flow-research/imitate/*.jsonl", "flow-train/data/seam_moves.json", "flow-train/data/recreate"]
+extend-exclude = ["crates/vendor", "flow-train/data/greek_facts.json", "res/samples", "res/controllers", "docs/controller-status.txt", "*.lock", "crates/net/src/han.rs", "crates/asr/src/kanji.txt", "odj/flow-research/imitate/*.jsonl", "flow-train/data/seam_moves.json", "flow-train/data/recreate"]

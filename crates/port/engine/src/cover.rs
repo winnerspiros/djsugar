@@ -96,6 +96,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn finds_folder_art() {
         let dir = std::env::temp_dir().join(format!("djsugar-cover-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

@@ -438,6 +438,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_venues_render_lit_by_the_looks() {
         let dir = std::env::var("LIGHT_SHOTS").ok();
         for (n, t) in TEMPLATES.into_iter().enumerate() {

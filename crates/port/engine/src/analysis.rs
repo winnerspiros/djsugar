@@ -770,6 +770,7 @@ impl Pick {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     fn ln_in_place_matches_the_library() {
         let mut values: Vec<f32> = (0..200_000).map(|i| 1.0 + (i as f32 * 0.37).powf(1.9)).collect();
         values.extend([1.0, 1.000_000_1, std::f32::consts::SQRT_2, std::f32::consts::SQRT_2.next_up(), 2.0, 1e30]);
@@ -784,6 +785,7 @@ mod tests {
     use crate::synth;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn finds_tempo_and_first_beat_of_synth_track() {
         for (bpm, first_beat) in [(124.0, 0.21), (128.0, 0.0), (97.0, 0.35)] {
             let audio = synth::render_with(bpm, first_beat, 60.0, 7);
@@ -805,6 +807,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn analysing_piece_by_piece_matches_all_at_once() {
         let audio = synth::render_with(128.0, 0.05, 30.0, 5);
         let whole = analyse(&audio, None);
@@ -826,6 +829,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn steady_tracks_get_a_steady_grid() {
         for bpm in [124.0, 97.0] {
             let audio = synth::render_with(bpm, 0.2, 60.0, 9);
@@ -836,6 +840,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn follows_a_tempo_change() {
         // 64 beats at 120 BPM (32 s), then 60 s at 126 BPM.
         let first = synth::render_with(120.0, 0.0, 32.0, 4);
@@ -859,6 +864,7 @@ mod tests {
     /// apart, then one) under a shaker on each beat, much as Peace Sine's
     /// "Ancient Sands" does: the bass and level alone hear 120 BPM.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn hears_the_beat_over_a_bass_across_it() {
         let sr = 44_100u32;
         let secs = 60.0;
@@ -912,6 +918,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn uses_tag_tempo() {
         let audio = synth::render_with(126.0, 0.1, 20.0, 3);
         assert_eq!(analyse(&audio, Some(126.0)).bpm, 126.0);
@@ -951,6 +958,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_genre_folds_a_detected_tempo_into_its_octave() {
         let audio = synth::render_with(87.0, 0.1, 20.0, 5);
         let dnb = TempoHint { bpm: None, genre: "Drum & Bass".into() };

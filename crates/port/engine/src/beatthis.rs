@@ -715,6 +715,7 @@ mod tests {
     use crate::synth;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_steady_song_its_tags_agree_with_is_heard_over_a_minute_mid_song() {
         let audio = synth::render_with(124.0, 0.3, 200.0, 7);
         let mut a = analyse(&audio, None);

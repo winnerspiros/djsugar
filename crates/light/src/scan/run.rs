@@ -266,6 +266,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_scan_of_synthetic_frames_places_each_lamp_and_is_kept_per_venue() {
         let lamps = [[-1.0, 2.3, -2.0], [1.2, 2.0, -1.5]];
         let target = [0.0, 1.8, -2.0];

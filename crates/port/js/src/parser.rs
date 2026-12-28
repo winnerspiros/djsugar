@@ -1437,6 +1437,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_bundled_script_parses() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../res/controllers");
         let mut failures = Vec::new();

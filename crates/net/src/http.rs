@@ -1061,6 +1061,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_file_refused_part_way_is_carried_on_from_another_link_of_the_same_file() {
         let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 11 % 251) as u8 + 1).collect();
         let (dying, _) = serve_refusing(data.clone(), 1_000_000);
@@ -1092,6 +1093,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "its local server's threads still accept when the test ends, which Miri reports")]
     fn a_front_got_ahead_of_the_tap_is_not_asked_again() {
         let data: Vec<u8> = (0..600_000u32).map(|i| (i * 13 % 251) as u8 + 1).collect();
         let (url, asked) = serve_told(data.clone(), data.len());
@@ -1115,6 +1117,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "its local server's threads still accept when the test ends, which Miri reports")]
     fn a_file_refused_before_its_front_is_in_is_carried_on_all_the_same() {
         // As in the owner's log: the first link was refused at its first bytes, and the download was given up.
         let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8 + 1).collect();
@@ -1134,6 +1137,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_file_of_unknown_length_starts_with_its_first_bytes_asked_once() {
         let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 13 % 251) as u8).collect();
         let (url, asked) = serve_told(data.clone(), 3_000_000);
@@ -1152,6 +1156,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn cut_replies_still_give_the_whole_file() {
         let data: Vec<u8> = (0..3_500_000u32).map(|i| (i * 7 % 251) as u8).collect();
         let url = serve(data.clone(), 300_000);
@@ -1168,6 +1173,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "its local server's threads still accept when the test ends, which Miri reports")]
     fn the_server_that_answers_first_wins_and_a_silent_one_costs_only_the_wait() {
         // Takes connections and never answers, as a host gone dark does.
         let quiet = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1216,6 +1222,7 @@ mod digest {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "its local server's threads still accept when the test ends, which Miri reports")]
     fn a_kept_connection_the_server_closed_is_not_an_error() {
         use std::io::{BufRead, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1241,6 +1248,7 @@ mod digest {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "its local server's threads still accept when the test ends, which Miri reports")]
     fn side_by_side_asks_to_one_host_keep_their_connections() {
         use std::io::{BufRead, Write};
         use std::sync::{

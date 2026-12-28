@@ -82,6 +82,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_stock_mapping_goes_out_and_comes_back_whole() {
         let bundled = crate::default_mappings_dir().unwrap();
         let own_dir = std::env::temp_dir().join(format!("djsugar-share-{}", std::process::id()));

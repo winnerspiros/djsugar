@@ -6,6 +6,9 @@ use std::path::Path;
 use crate::{git_any, lines};
 
 /// Names of other apps that must not appear in code, as one pattern for `git grep -E`.
+/// Other people's crates kept here as they are (crates/vendor): not held to this repository's style.
+const VENDOR: &str = ":!crates/vendor";
+
 const NAMES: &str = "mixxx|serato|rekordbox|traktor|virtual ?dj|\\bdjay\\b|engine dj|opendj|openfader|ableton";
 /// Emoji and arrow or dingbat symbols, for `git grep -P`.
 const SYMBOLS: &str =
@@ -24,17 +27,17 @@ pub fn run() -> u8 {
     }
 
     let names =
-        git_any(&["grep", "-n", "-i", "-I", "-E", NAMES, "--", "crates", "platform", ":!*.md", ":!crates/interop"]);
+        git_any(&["grep", "-n", "-i", "-I", "-E", NAMES, "--", "crates", "platform", ":!*.md", ":!crates/interop", VENDOR]);
     if !names.trim().is_empty() {
         bad(format!("Other apps named in code:\n{}", names.trim_end()));
     }
 
-    let symbols = git_any(&["grep", "-n", "-I", "-P", SYMBOLS, "--", "*.md", "*.rs", "*.toml", "*.yml"]);
+    let symbols = git_any(&["grep", "-n", "-I", "-P", SYMBOLS, "--", "*.md", "*.rs", "*.toml", "*.yml", VENDOR]);
     if !symbols.trim().is_empty() {
         bad(format!("Emoji or symbols:\n{}", symbols.trim_end()));
     }
 
-    let rust = lines(&git_any(&["ls-files", "*.rs"]));
+    let rust = lines(&git_any(&["ls-files", "*.rs", VENDOR]));
     let mut walls = Vec::new();
     let mut after = Vec::new();
     for file in &rust {
@@ -51,7 +54,7 @@ pub fn run() -> u8 {
 
     // Spelled in pieces so this file does not hold the markers it looks for.
     let markers = ["TO", "DO|FIX", "ME|X", "XX|HA", "CK|db", "g!|to", "do!|unimpl", "emented!"].concat();
-    let found = git_any(&["grep", "-n", "-E", &format!("\\b({markers})"), "--", "*.rs"]);
+    let found = git_any(&["grep", "-n", "-E", &format!("\\b({markers})"), "--", "*.rs", VENDOR]);
     if !found.trim().is_empty() {
         bad(format!("Leftover markers:\n{}", found.trim_end()));
     }

@@ -215,9 +215,9 @@ async fn profile(session: &Session) -> Value {
     json!({ "name": name })
 }
 
-/// `request`: "profile", "playlists", "liked", "playlist:<id>" or
-/// "search:<query>". Track lists come `limit` at a time from `offset`:
-/// {"items": [...], "next": <offset of the next page, -1 at the end>}
+/// `request`: "profile", "playlists", "liked", `"playlist:<id>"` or
+/// `"search:<query>"`. Track lists come `limit` at a time from `offset`:
+/// `{"items": [...], "next": <offset of the next page, -1 at the end>}`
 pub async fn browse(session: &Session, request: &str, offset: usize, limit: usize) -> Result<Value, String> {
     match request {
         "profile" => return Ok(profile(session).await),

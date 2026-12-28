@@ -154,6 +154,7 @@ mod tests {
     use crate::sample::Bank;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_preset_sounds_clean_and_in_range() {
         for p in &PRESETS {
             let mut inst = p.spec().build(&Bank::default(), 48_000.0);

@@ -1,0 +1,286 @@
+name: Checks
+
+# The slow correctness checks, each in its own job beside CI's builds: Miri on every crate it can run, the sanitizers,
+# every feature on its own, the fuzzers and the doc build. Mutation testing runs only at night.
+on:
+  push:
+    branches: [rust]
+    paths-ignore: [site/**, .github/workflows/pages.yml]
+  pull_request:
+    branches: [rust]
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+# One run per workflow and branch. On rust nothing is cancelled: the running build finishes and only the newest
+# push waits behind it (older waiting ones are dropped), so rust's newest commit always gets a whole run. Other
+# branches and pull requests cancel their superseded runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/rust' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  RUST_BACKTRACE: short
+  DEPS: libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+
+jobs:
+  miri:
+    if: github.event_name != 'schedule'
+    name: miri (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: core
+            crates: -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-shell -p sugar-opus -p sugar-decode
+          - name: engine
+            crates: -p djsugar-engine
+          - name: dsp
+            crates: -p djsugar-stretch -p djsugar-timecode -p djsugar-separation -p djsugar-link -p djsugar-control -p djsugar-script
+          - name: controllers
+            crates: -p djsugar-controllers -p djsugar-js
+          - name: net
+            crates: -p sugar-net -p djsugar-spotify -p djsugar-signin
+          - name: studio
+            crates: -p djsugar-studio -p djsugar-light -p sugar-interop -p djsugar-asr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+        with:
+          components: miri, rust-src
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: miri-${{ matrix.name }}
+      - run: cargo miri setup
+      # Files are read for real (the test fixtures); pointers may not be made from plain integers.
+      - run: cargo miri nextest run --locked --profile miri -j4 ${{ matrix.crates }}
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-strict-provenance
+      - if: ${{ !cancelled() }}
+        name: Slow and failed tests to the summary
+        run: |
+          f=target/nextest/miri/junit.xml
+          [ -f $f ] || exit 0
+          python3 - $f >> $GITHUB_STEP_SUMMARY <<'EOF'
+          import sys, xml.etree.ElementTree as T
+          cases = list(T.parse(sys.argv[1]).iter("testcase"))
+          print(f"### Miri: {len(cases)} tests")
+          for c in sorted(cases, key=lambda c: -float(c.get("time", 0)))[:15]:
+              bad = "FAILED " if c.find("failure") is not None or c.find("error") is not None else ""
+              print(f"    {bad}{float(c.get('time', 0)):7.1f}s {c.get('classname')} {c.get('name')}")
+          for c in cases:
+              if c.find("failure") is not None or c.find("error") is not None:
+                  print(f"FAILED {c.get('classname')} {c.get('name')}")
+          EOF
+
+  sanitize:
+    if: github.event_name != 'schedule'
+    name: sanitize (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every crate of plain Rust: memory errors and, through ASan's own leak check, leaks.
+          - sanitizer: address
+            crates: >-
+              -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-shell -p sugar-opus -p sugar-decode
+              -p djsugar-engine -p djsugar-stretch -p djsugar-timecode -p djsugar-separation -p djsugar-link
+              -p djsugar-control -p djsugar-script -p djsugar-controllers -p djsugar-js -p sugar-net
+              -p djsugar-spotify -p djsugar-studio -p djsugar-light -p sugar-interop -p djsugar-asr
+          # The leak checker on its own, without ASan's slower instrumented memory.
+          - sanitizer: leak
+            crates: >-
+              -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-decode -p djsugar-engine
+              -p djsugar-stretch -p djsugar-controllers -p djsugar-studio -p djsugar-light -p sugar-interop
+          # Data races in the engine, its threads and the channels and rings between them.
+          - sanitizer: thread
+            crates: -p sugar-engine -p djsugar-engine -p djsugar-studio -p djsugar-controllers -p djsugar-link
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: sanitize-${{ matrix.sanitizer }}
+      - run: >-
+          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked --lib --tests ${{ matrix.crates }}
+        env:
+          RUSTFLAGS: -D warnings -Zsanitizer=${{ matrix.sanitizer }}
+          RUSTDOCFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
+          ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1
+          TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+          RUST_MIN_STACK: "67108864"
+
+  features:
+    if: github.event_name != 'schedule'
+    name: every feature on its own
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS libpipewire-0.3-dev libspa-0.2-dev clang
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-hack
+      # The app and its UI need a renderer, so their features are each checked with Blade on; the other crates' alone.
+      - run: >-
+          cargo hack check --workspace --exclude djsugar --exclude sugar-ui --each-feature
+          --exclude-no-default-features --locked --exclude-features asio
+      - run: >-
+          cargo hack check -p djsugar -p sugar-ui --each-feature --features blade --exclude-no-default-features
+          --locked --exclude-features asio
+
+  docs:
+    if: github.event_name != 'schedule'
+    name: docs and doc tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo doc --workspace --no-deps --document-private-items --locked
+      - run: cargo test --workspace --doc --locked
+
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [decode, tags, mapping, project]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz
+          key: fuzz-${{ matrix.target }}
+      - run: cargo fuzz build --target x86_64-unknown-linux-gnu ${{ matrix.target }}
+        env:
+          RUSTFLAGS: ""
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=${{ github.event_name == 'schedule' && 1200 || 60 }} -rss_limit_mb=4096 -max_len=1048576
+        env:
+          RUSTFLAGS: ""
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts
+
+  mutants:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: mutants (engine, nightly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-mutants
+      - run: cargo mutants -p sugar-engine -p djsugar-engine --shard ${{ matrix.shard }}/4 --timeout 300 --no-shuffle -- --locked
+        env:
+          RUSTFLAGS: ""
+      - if: ${{ !cancelled() }}
+        run: |
+          echo "### Missed mutants, shard ${{ matrix.shard }}" >> $GITHUB_STEP_SUMMARY
+          cat mutants.out/missed.txt >> $GITHUB_STEP_SUMMARY || true
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out
+
+  clippy-sarif:
+    if: github.event_name != 'schedule'
+    name: clippy annotations (SARIF)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: clippy-sarif,sarif-fmt
+      - run: >-
+          cargo clippy --workspace --all-targets --locked --message-format=json -- -W clippy::pedantic
+          | clippy-sarif | tee clippy.sarif | sarif-fmt
+        env:
+          RUSTFLAGS: ""
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        with:
+          sarif_file: clippy.sarif
+          category: clippy
+
+  stress:
+    if: github.event_name != 'schedule'
+    name: stress (timing and thread tests, 30 runs each)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Tests that time, race threads or read a GPU: the ones a loaded runner makes flaky, each run 30 times.
+      - run: >-
+          cargo nextest run --profile ci --locked --cargo-profile ci --stress-count 30
+          -p sugar-ui -p djsugar-light -p sugar-net -p djsugar-engine
+          -E 'test(/thread|time|delay|late|race|gpu|look|scene|slow|fast/)'
+        env:
+          RUST_MIN_STACK: "67108864"
+
+  # One required check for branch protection: every check above passed or was skipped.
+  gate:
+    if: always()
+    name: checks gate
+    needs: [miri, sanitize, features, docs, fuzz, clippy-sarif, stress]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'

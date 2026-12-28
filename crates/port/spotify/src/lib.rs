@@ -675,6 +675,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "its worker thread still runs when the test ends, which Miri reports")]
     fn work_gets_a_large_stack_and_panics_become_errors() {
         // 2 MiB on the stack, held more than once in an unoptimised build: over a pool thread's 1 MiB
         let sum = guarded(|| async {

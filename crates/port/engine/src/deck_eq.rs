@@ -624,6 +624,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_design_is_flat_at_unity_and_kills() {
         for d in [
             Design::Isolator,
