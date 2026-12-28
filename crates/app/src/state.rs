@@ -11772,7 +11772,8 @@ impl State {
         }
         if t == Target::SideEdge {
             let (room, start) = self.side_room;
-            self.pane_grab = Some(([crate::sugar::panes::side_clamp(self.side_width.unwrap_or(start), room), 0.0, 0.0], x));
+            self.pane_grab =
+                Some(([crate::sugar::panes::side_clamp(self.side_width.unwrap_or(start), room), 0.0, 0.0], x));
             return;
         }
         if t == Target::ListsEdge {
