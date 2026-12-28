@@ -1,5 +1,6 @@
-//! Song building from one loop: a whole arrangement of sections laid out in one tap, or the section that
-//! should come next after what is there. Each section keeps some of the loop's parts and drops the rest.
+//! Song building from the patterns: a whole arrangement of sections laid out in one tap, or the section that
+//! should come next after what is there. Each section takes the pattern that suits it best, keeps some of its
+//! parts and drops the rest.
 
 use super::{Clip, Kind, Marker, Pattern, Project, Sound};
 
@@ -34,6 +35,51 @@ fn part(p: &Project, c: usize) -> u8 {
     }
 }
 
+/// Sections played full rather than sparse: they take the busiest pattern that has their parts.
+const FULL: [&str; 3] = ["Verse", "Build", "Drop"];
+
+/// The parts pattern `q` plays and how many hits and notes it has.
+fn parts(p: &Project, q: &Pattern) -> (u8, usize) {
+    let mut out = (0, 0);
+    for c in 0..p.channels.len() {
+        let hits = q.steps.get(c).map_or(0, |s| s.iter().filter(|&&v| v > 0).count());
+        let n = hits + q.notes.get(c).map_or(0, Vec::len);
+        if n > 0 {
+            out = (out.0 | part(p, c), out.1 + n);
+        }
+    }
+    out
+}
+
+/// Whether `q` is `r` with some of its parts dropped, so no source of its own.
+fn dropped(q: &Pattern, r: &Pattern) -> bool {
+    let rows = |c: usize| {
+        let steps = q.steps[c] == r.steps[c] || q.steps[c].iter().all(|&v| v == 0);
+        steps && (q.notes[c] == r.notes[c] || q.notes[c].is_empty())
+    };
+    q != r && q.len == r.len && q.steps.len() == r.steps.len() && (0..q.steps.len()).all(rows)
+}
+
+/// The pattern section `s` is made from: the one with the most of its parts, then the busiest for a full
+/// section and the sparest for the rest; `from` when none is better.
+fn source(p: &Project, from: usize, s: usize) -> usize {
+    let (name, _, keep) = SECTIONS[s];
+    let full = FULL.contains(&name);
+    let score = |q: &Pattern| {
+        let (has, n) = parts(p, q);
+        let n = n as i64;
+        ((has & keep).count_ones(), if full { n } else { -n })
+    };
+    let mut best = (from, score(&p.patterns[from]));
+    for (i, q) in p.patterns.iter().enumerate() {
+        let own = parts(p, q).1 > 0 && !p.patterns.iter().any(|r| dropped(q, r));
+        if own && score(q) > best.1 {
+            best = (i, score(q));
+        }
+    }
+    best.0
+}
+
 /// The pattern `from` keeping only the channels of `keep`, reusing one already alike.
 fn variant(p: &mut Project, from: usize, name: &str, keep: u8) -> usize {
     let mut v: Pattern = p.patterns[from].clone();
@@ -63,6 +109,7 @@ fn variant(p: &mut Project, from: usize, name: &str, keep: u8) -> usize {
 fn append(p: &mut Project, from: usize, s: usize, track: usize) {
     let (name, bars, keep) = SECTIONS[s];
     let at = p.clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
+    let from = source(p, from, s);
     let pat = variant(p, from, name, keep);
     let len = bars * p.bar_steps();
     let mut clip = Clip::new(track, at, len, Kind::Pattern(pat));
@@ -128,6 +175,26 @@ mod tests {
         let before = p.patterns.len();
         auto_arrange(&mut p, 0);
         assert_eq!(p.patterns.len(), before, "arranging again makes no new patterns");
+    }
+
+    #[test]
+    fn each_section_takes_the_pattern_that_suits_it() {
+        let mut p = Project::default();
+        let full = p.clone_pattern(0);
+        p.patterns[full].notes[4].push(crate::create::Note::new(0, 96, 36, 100));
+        p.patterns[full].steps[2].fill(70);
+        auto_arrange(&mut p, 0);
+        let source = |i: usize| match p.clips[i].kind {
+            Kind::Pattern(n) => p.patterns[n].name.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(source(3), p.patterns[full].name, "the drop plays the fullest pattern, bass and all");
+        assert_eq!(source(0), "Pattern 1 Intro", "the intro comes from the sparer loop");
+        let Kind::Pattern(b) = p.clips[4].kind else { panic!() };
+        assert!(p.patterns[b].notes[4].len() == 1 && p.patterns[b].steps[0].iter().all(|&v| v == 0), "the break");
+        let before = p.patterns.len();
+        auto_arrange(&mut p, 0);
+        assert_eq!(p.patterns.len(), before, "the sections made are no sources of their own");
     }
 
     #[test]

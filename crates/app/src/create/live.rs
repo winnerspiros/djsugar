@@ -153,7 +153,8 @@ impl Live {
     /// Tells the voice how this build's ticks map to the song's beats.
     fn placed(&self, p: &Project, what: What) {
         let from = f64::from(self.start_step()) / 4.0;
-        self.place.set(self.lead_ticks(), self.span as f64, from, what == What::Song, f64::from(p.bpm));
+        let bpm = f64::from(p.bpm_at(self.start_step() as f32));
+        self.place.set(self.lead_ticks(), self.span as f64, from, what == What::Song, bpm);
     }
 
     /// Follows a MIDI clock: its Start or Continue plays from where it is, Stop stops, its beat is kept and its
@@ -321,10 +322,14 @@ fn build(p: &Project, what: What, plan: Plan, decoded: &mut Decoded) -> (render:
         .map(|c| super::Clip { at: c.at - from + lead, ..c })
         .collect();
     let mut b = render::to_studio(p, &clips, decoded);
+    let shift = i64::from(lead) - i64::from(from);
+    if what == What::Song {
+        b.project.tempo = render::tempo_map(p, shift);
+    }
     let steps = to.saturating_sub(from).max(1);
     match (plan.click, lead) {
-        (true, _) => render::click(&mut b.project, p, 0, lead + steps),
-        (false, 1..) => render::click(&mut b.project, p, 0, lead),
+        (true, _) => render::click(&mut b.project, p, shift, 0, lead + steps),
+        (false, 1..) => render::click(&mut b.project, p, shift, 0, lead),
         _ => {}
     }
     let span = i64::from(steps * super::STEP) * TICK;

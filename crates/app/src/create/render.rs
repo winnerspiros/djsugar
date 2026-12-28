@@ -60,18 +60,46 @@ pub fn clips(p: &Project, what: What) -> Vec<Clip> {
     }
 }
 
-/// A click on every beat over `steps` from `from`, the first of each bar louder: the metronome and count-in.
-pub fn click(sp: &mut studio::Project, p: &Project, from: u32, steps: u32) {
-    let (bar, beat) = (p.bar_steps().max(1), (16 / u32::from(p.sig.1.max(1))).max(1));
-    let notes = (0..bar / beat)
-        .map(|k| studio::Note::new(ticks(k * beat), ticks(1), DRUM_KEYS[1], if k == 0 { 1.0 } else { 0.55 }))
+/// A click on every beat over `steps` from the engine's step `at`, the first of each bar louder, its bars as
+/// the metre lane has them with the song's step `shift` before the engine's: the metronome and count-in.
+pub fn click(sp: &mut studio::Project, p: &Project, shift: i64, at: u32, steps: u32) {
+    let from = i64::from(at) - shift;
+    let notes = p
+        .beats(from, from + i64::from(steps))
+        .into_iter()
+        .map(|(b, bar)| {
+            let t = (b - from) * i64::from(STEP) * TICK;
+            studio::Note::new(t, ticks(1), DRUM_KEYS[1], if bar { 1.0 } else { 0.55 })
+        })
         .collect();
-    let pat = sp.add_pattern("Click", ticks(bar), notes);
+    let pat = sp.add_pattern("Click", ticks(steps), notes);
     let id = sp.add_track("Click", studio::TrackSource::Instrument(InstrumentSpec::new(Inst::Drums)));
     if let Some(t) = sp.track_mut(id) {
         let body = studio::ClipBody::Pattern { id: pat, offset: 0 };
-        t.clips.push(studio::Clip { start: ticks(from), len: ticks(steps), body });
+        t.clips.push(studio::Clip { start: ticks(at), len: ticks(steps), body });
     }
+}
+
+/// The engine's tempo map for the tempo lane, the song's step `shift` before the engine's; a ramp is stepped
+/// at each beat.
+pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
+    let start = (-shift).max(0) as u32;
+    let mut m = studio::TempoMap::new(f64::from(p.bpm_at(start as f32)));
+    m.meter = u32::from(p.sig_at(start).0);
+    let end = p.tempo.last().map_or(0, |q| q.0);
+    let beats = (0..=end).step_by(4).chain(p.tempo.iter().map(|q| q.0));
+    let mut at: Vec<u32> = beats.filter(|&s| i64::from(s) + shift > 0).collect();
+    at.sort_unstable();
+    at.dedup();
+    let mut last = m.bpm_at(0);
+    for s in at {
+        let bpm = f64::from(p.bpm_at(s as f32));
+        if (bpm - last).abs() > 1e-3 {
+            m.set((i64::from(s) + shift) * i64::from(STEP) * TICK, bpm);
+            last = bpm;
+        }
+    }
+    m
 }
 
 fn db(level: f32) -> f32 {
@@ -154,20 +182,25 @@ pub struct Decoded {
     files: HashMap<PathBuf, Option<Arc<studio::Sample>>>,
     heard: HashMap<PathBuf, Heard>,
     edited: HashMap<String, Made>,
+    /// Audio clips as they play, by what they are made from.
+    clips: HashMap<String, Arc<studio::Sample>>,
 }
 
 impl Decoded {
-    /// `path` as `edit` makes it for a song at (bpm, root, minor), with its slices; `key` names the result.
-    fn get(&mut self, path: &Path, edit: &Edit, key: &str, (bpm, root, minor): (f64, u8, bool)) -> Option<Made> {
-        let raw = self
-            .files
+    fn raw(&mut self, path: &Path) -> Option<Arc<studio::Sample>> {
+        self.files
             .entry(path.to_owned())
             .or_insert_with(|| {
                 let t = sugar_decode::file(path).ok()?;
                 let (left, right) = t.frames.iter().map(|f| (f[0], f[1])).unzip();
                 Some(Arc::new(studio::Sample::stereo(t.rate as f32, left, right)))
             })
-            .clone()?;
+            .clone()
+    }
+
+    /// `path` as `edit` makes it for a song at (bpm, root, minor), with its slices; `key` names the result.
+    fn get(&mut self, path: &Path, edit: &Edit, key: &str, (bpm, root, minor): (f64, u8, bool)) -> Option<Made> {
+        let raw = self.raw(path)?;
         if edit.is_plain() {
             return Some((raw, Vec::new()));
         }
@@ -182,6 +215,51 @@ impl Decoded {
         let (s, slices) = edit.apply(&raw, heard, bpm, root, minor);
         let done = (Arc::new(s), slices);
         self.edited.insert(key.to_owned(), done.clone());
+        Some(done)
+    }
+
+    /// Audio clip `c` of `path` as it plays from its start: reversed, fitted to the song's tempo (from the
+    /// tempo heard, else to fill the clip) and faded on its curve.
+    fn clip(&mut self, p: &Project, c: &Clip, path: &Path) -> Option<Arc<studio::Sample>> {
+        let bpm = p.bpm_at(c.at as f32);
+        let key = format!(
+            "{}|{}|{}|{:?}|{}|{}|{}|{bpm}",
+            path.display(),
+            c.offset,
+            c.len,
+            c.fades,
+            c.curve,
+            c.reverse,
+            c.fit
+        );
+        if let Some(done) = self.clips.get(&key) {
+            return Some(done.clone());
+        }
+        let raw = self.raw(path)?;
+        let mut s = if c.reverse { raw.reversed() } else { (*raw).clone() };
+        let per = 60.0 / f64::from(bpm.max(20.0)) / 4.0 * f64::from(s.rate);
+        if c.fit && !s.is_empty() {
+            let heard = *self.heard.entry(path.to_owned()).or_insert_with(|| hear(&raw));
+            let fill = f64::from(c.offset + c.len) * per / s.len() as f64;
+            s = s.stretched(heard.bpm.map_or(fill, |b| b / f64::from(bpm)), 0.0);
+        }
+        let from = (f64::from(c.offset) * per) as usize;
+        let mut s = s.trimmed(from.min(s.len()), (from + (f64::from(c.len) * per) as usize).min(s.len()));
+        let n = s.len();
+        let (fi, fo) = ((f64::from(c.fades.0) * per) as usize, (f64::from(c.fades.1) * per) as usize);
+        for i in 0..n {
+            let mut g = 1.0;
+            if i < fi {
+                g *= super::curve(c.curve, i as f32 / fi as f32);
+            }
+            if n - i <= fo {
+                g *= super::curve(c.curve, (n - i - 1) as f32 / fo as f32);
+            }
+            s.left[i] *= g;
+            s.right[i] *= g;
+        }
+        let done = Arc::new(s);
+        self.clips.insert(key, done.clone());
         Some(done)
     }
 }
@@ -199,8 +277,7 @@ pub struct Built {
 /// The engine's project for `clips`, reading sound files not yet in `decoded`.
 pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     let mut sp = studio::Project::new(&p.name);
-    sp.tempo = studio::TempoMap::new(f64::from(p.bpm));
-    sp.tempo.meter = u32::from(p.sig.0);
+    sp.tempo = tempo_map(p, 0);
     let mut bank = studio::Bank::default();
     let (bpm, root) = (f64::from(p.bpm), p.root % 12);
     let minor = super::SCALES[p.scale.min(super::SCALES.len() - 1)].1.contains(&3);
@@ -317,12 +394,28 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     let mut put = Vec::new();
     for c in clips {
         let Kind::Audio(path) = &c.kind else { continue };
+        if !c.plain_audio() {
+            continue;
+        }
         if let Some((sid, _)) = sample(&mut sp, &mut bank, path, &Edit::default()) {
             let rate = bank.get(sid).map_or(RATE as f32, |s| s.rate);
             let offset = (f64::from(c.offset) * p.seconds_per_step() * f64::from(rate)) as u64;
             let body = studio::ClipBody::Audio { sample: sid, offset, gain_db: 0.0 };
             put.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
         }
+    }
+    // Faded, reversed or fitted clips are made as they play, each a sample of its own.
+    for c in clips {
+        let Kind::Audio(path) = &c.kind else { continue };
+        if c.plain_audio() {
+            continue;
+        }
+        let Some(made) = decoded.clip(p, c, path) else { continue };
+        let sid = bank.free_id().max(sp.samples.iter().map(|s| s.id + 1).max().unwrap_or(1));
+        bank.put(sid, made);
+        sp.samples.push(SampleRef { id: sid, name: format!("Clip {sid}"), path: None });
+        let body = studio::ClipBody::Audio { sample: sid, offset: 0, gain_db: 0.0 };
+        put.push(studio::Clip { start: ticks(c.at), len: ticks(c.len), body });
     }
     if !put.is_empty() {
         let id = sp.add_track("Audio", studio::TrackSource::Audio);
@@ -420,6 +513,34 @@ pub fn export(p: &Project, what: What, dir: &Path, name: &str, format: Format) -
         Format::Opus(k) => write_opus(&path, rate, k, &frames)?,
     }
     Ok(path)
+}
+
+/// Each track's stem of the song (`stems`), or else each pattern alone, written in `dir` as Opus at `kbits`,
+/// silent ones left out; the files.
+pub fn export_parts(p: &Project, stems: bool, dir: &Path, kbits: u32) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut parts: Vec<(String, Vec<f32>)> = Vec::new();
+    if stems {
+        let clips = clips(p, What::Song);
+        let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
+        let b = to_studio(p, &clips, &mut Decoded::default());
+        let setup = studio::Setup::new(OPUS_RATE as f32);
+        for t in &b.project.tracks {
+            let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Stem(t.id), (0, ticks(end)), TAIL);
+            parts.push((t.name.clone(), out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()));
+        }
+    } else {
+        for (i, pat) in p.patterns.iter().enumerate() {
+            parts.push((pat.name.clone(), render(p, What::Pattern(i), OPUS_RATE)));
+        }
+    }
+    let mut files = Vec::new();
+    for (name, frames) in parts.into_iter().filter(|(_, f)| f.iter().any(|x| x.abs() > 1e-4)) {
+        let path = free(dir, &format!("{} - {name}", p.name), "opus");
+        write_opus(&path, OPUS_RATE, kbits, &frames)?;
+        files.push(path);
+    }
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -549,6 +670,70 @@ mod tests {
         let c = clips(&p, What::Launched);
         assert_eq!(launch_steps(&p), 64);
         assert_eq!(c.iter().map(|c| (c.track, c.at)).collect::<Vec<_>>(), [(0, 0), (0, 16), (0, 32), (0, 48), (1, 0)]);
+    }
+
+    #[test]
+    fn stems_and_patterns_export_as_opus_each() {
+        let dir = std::env::temp_dir().join(format!("create-parts-{}", std::process::id()));
+        let mut p = Project::default();
+        p.add_pattern();
+        p.patterns[1].steps[1][0] = 100;
+        let stems = export_parts(&p, true, &dir, 128).unwrap();
+        let pats = export_parts(&p, false, &dir, 128).unwrap();
+        assert_eq!((stems.len(), pats.len()), (3, 2), "the kick, snare and hat sound; the bass is silent");
+        for f in stems.iter().chain(&pats) {
+            assert_eq!(f.extension().unwrap(), "opus");
+            assert_eq!(&std::fs::read(f).unwrap()[..4], b"OggS");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_engine_follows_the_tempo_and_metre_lanes() {
+        let mut p = Project { tempo: vec![(16, 140.0)], metre: vec![(16, (3, 4))], ..Project::default() };
+        let m = tempo_map(&p, 0);
+        assert_eq!((m.bpm_at(0), m.bpm_at(ticks(8)), m.bpm_at(ticks(16))), (124.0, 132.0, 140.0));
+        let shifted = tempo_map(&p, 4);
+        assert_eq!(shifted.bpm_at(ticks(20)), 140.0, "moved with the song");
+        let mut sp = studio::Project::new("c");
+        click(&mut sp, &p, 0, 0, 28);
+        let accents = sp.patterns[0].notes.iter().filter(|n| n.velocity == 1.0).count();
+        assert_eq!((sp.patterns[0].notes.len(), accents), (7, 2), "a bar of four then of three");
+        p.tempo.clear();
+        assert_eq!(tempo_map(&p, 0).changes().len(), 1);
+        let one = render(&p, What::Song, RATE).len();
+        p.tempo = vec![(0, 62.0)];
+        let slow = render(&p, What::Song, RATE).len();
+        assert!(slow > one * 3 / 2, "half the tempo plays longer: {slow} against {one}");
+    }
+
+    #[test]
+    fn an_audio_clip_reverses_fits_and_fades_on_its_curve() {
+        let dir = std::env::temp_dir().join(format!("create-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ramp.wav");
+        // A second rising from silence: no beat to hear, so a fit fills the clip.
+        let flat: Vec<f32> = (0..RATE).flat_map(|i| [i as f32 / RATE as f32; 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
+        let mut p = Project::default();
+        let mut c = Clip::new(1, 0, 16, Kind::Audio(path.clone()));
+        c.reverse = true;
+        let mut d = Decoded::default();
+        let back = d.clip(&p, &c, &path).unwrap();
+        assert!(back.left[10] > 0.9 && back.left[back.len() - 10] < 0.1, "played backwards");
+        c.fit = true;
+        let fit = d.clip(&p, &c, &path).unwrap();
+        let want = 16.0 * p.seconds_per_step() * f64::from(RATE);
+        assert!((fit.len() as f64 / want - 1.0).abs() < 0.02, "{} frames against {want}", fit.len());
+        (c.reverse, c.fit, c.fades, c.curve) = (false, false, (4, 4), 1);
+        let faded = d.clip(&p, &c, &path).unwrap();
+        let q = faded.len() / 4;
+        assert!(faded.left[0] == 0.0 && faded.left[q / 2] < 0.25 * flat[q] && faded.left[faded.len() - 1] == 0.0);
+        p.clips = vec![c];
+        let sp = to_studio(&p, &p.clips, &mut d).project;
+        let audio = sp.tracks.iter().find(|t| t.name == "Audio").unwrap();
+        assert!(matches!(audio.clips[0].body, studio::ClipBody::Audio { offset: 0, .. }), "made as it plays");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

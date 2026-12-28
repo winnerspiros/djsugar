@@ -81,6 +81,11 @@ impl Panel {
     pub fn busy(&self) -> bool {
         self.heard.is_some() || self.looking.is_some() || self.mic.is_some() || self.split.is_some()
     }
+
+    /// Whether the mic is being recorded.
+    pub fn recording(&self) -> bool {
+        self.mic.is_some()
+    }
 }
 
 /// The preset a sound is, if one.
@@ -288,6 +293,14 @@ impl Create {
                 return say(s, e);
             }
             self.edit();
+            // Recorded from the song, the take lands there: over the chosen audio clip as its next take.
+            if self.section == super::SONG {
+                let steps = (data.len() as f64 / f64::from(rate) / self.project.seconds_per_step()).ceil() as u32;
+                let audio = |c: &crate::create::Clip| matches!(c.kind, crate::create::Kind::Audio(_));
+                let on = self.clip.filter(|&i| self.project.clips.get(i).is_some_and(audio));
+                self.clip = Some(self.project.add_take(on, path, self.cursor, steps));
+                return say(s, "The take is on the song: TAKE steps through those kept there".into());
+            }
             let n = self.project.channels.iter().filter(|c| c.name.starts_with("Take")).count() + 1;
             self.channel = self.project.add_channel(&format!("Take {n}"), Sound::Sample(path, Edit::default()));
             return say(s, format!("Take {n} is a channel"));

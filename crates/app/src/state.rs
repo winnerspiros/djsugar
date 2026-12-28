@@ -13347,7 +13347,7 @@ impl State {
 
     /// A trackpad's pinch over a waveform zooms it as Ctrl and the wheel do, by the magnification it reports.
     pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
-        if self.prepare_pinch(x, None, by) || self.listen_zoom(x, y, by) {
+        if self.prepare_pinch(x, None, by) || self.create_pinch(x, y, by) || self.listen_zoom(x, y, by) {
             return;
         }
         if self.prefs.is_some() || !matches!(self.hit(x, y), Some(Target::WaveDeck(_) | Target::Overview(_))) {
@@ -13580,6 +13580,11 @@ impl State {
         }
         let to = if aside { "the Sidelist" } else { "Automix" };
         self.toast = Some((format!("Added \"{name}\" to {to}"), crate::clock::now()));
+    }
+
+    /// Where the fingers down on targets `on` are.
+    pub(crate) fn fingers_on(&self, on: impl Fn(Target) -> bool) -> Vec<(f32, f32)> {
+        self.drags.iter().filter(|d| d.target.is_some_and(&on)).map(|d| d.last).collect()
     }
 
     pub(crate) fn rect_of(&self, t: Target) -> Option<Rect> {

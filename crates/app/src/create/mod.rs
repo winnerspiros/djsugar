@@ -129,17 +129,61 @@ pub struct Clip {
     pub colour: u8,
     /// Playing in the launcher now; not kept in the file.
     pub launched: bool,
+    /// Audio only: fade in and out in steps, on a curve of [`CURVES`], played backwards, fitted to the tempo.
+    pub fades: (u32, u32),
+    pub curve: u8,
+    pub reverse: bool,
+    pub fit: bool,
+    /// Audio only: every take recorded here, the one playing among them; a cut piece can play another.
+    pub takes: Vec<PathBuf>,
 }
 
 impl Clip {
     pub fn new(track: usize, at: u32, len: u32, kind: Kind) -> Self {
-        Clip { track, at, len, kind, offset: 0, colour: 0, launched: false }
+        Clip {
+            track,
+            at,
+            len,
+            kind,
+            offset: 0,
+            colour: 0,
+            launched: false,
+            fades: (0, 0),
+            curve: 0,
+            reverse: false,
+            fit: false,
+            takes: Vec::new(),
+        }
+    }
+
+    /// The take after the one playing, round to the first; true when there was another.
+    pub fn next_take(&mut self) -> bool {
+        let Kind::Audio(path) = &mut self.kind else { return false };
+        let Some(i) = self.takes.iter().position(|t| t == path) else { return false };
+        if self.takes.len() < 2 {
+            return false;
+        }
+        *path = self.takes[(i + 1) % self.takes.len()].clone();
+        true
+    }
+
+    /// Which take plays, from 1, and how many there are.
+    pub fn take_of(&self) -> Option<(usize, usize)> {
+        let Kind::Audio(path) = &self.kind else { return None };
+        let i = self.takes.iter().position(|t| t == path)?;
+        Some((i + 1, self.takes.len()))
+    }
+
+    /// Whether the clip plays its sound as it is, with no fade, reverse or fit.
+    pub fn plain_audio(&self) -> bool {
+        self.fades == (0, 0) && !self.reverse && !self.fit
     }
 
     /// The clip from `by` steps in on: it plays on from there, automation keeping the points after it.
     pub fn cut_front(&self, by: u32) -> Clip {
         let by = by.min(self.len.saturating_sub(1));
         let mut c = Clip { at: self.at + by, len: self.len - by, offset: self.offset + by, ..self.clone() };
+        c.fades = (0, self.fades.1.min(c.len));
         if let Kind::Automation { points, .. } = &mut c.kind {
             let f = by as f32 / self.len.max(1) as f32;
             let level = level_at(points, f);
@@ -161,6 +205,19 @@ pub fn level_at(points: &[(f32, f32)], f: f32) -> f32 {
         (Some(a), _) => a.1,
         (None, Some(b)) => b.1,
         (None, None) => 0.5,
+    }
+}
+
+/// The shapes a fade follows, and the gain each gives at share `t` of the way in.
+pub const CURVES: [&str; 4] = ["LIN", "EXP", "LOG", "S"];
+
+pub fn curve(kind: u8, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    match kind {
+        1 => t * t,
+        2 => t.sqrt(),
+        3 => t * t * (3.0 - 2.0 * t),
+        _ => t,
     }
 }
 
@@ -282,6 +339,15 @@ pub struct Project {
     pub strips: Vec<Strip>,
     pub root: u8,
     pub scale: usize,
+    /// The tempo lane: (step, bpm) points ramped between, from `bpm` at the start; and metre changes by step.
+    pub tempo: Vec<(u32, f32)>,
+    pub metre: Vec<(u32, (u8, u8))>,
+}
+
+/// Steps to a bar and to a beat of `sig`.
+fn sizes(sig: (u8, u8)) -> (i64, i64) {
+    let d = i64::from(sig.1.max(1));
+    ((i64::from(sig.0) * 16 / d).max(1), (16 / d).max(1))
 }
 
 impl Default for Project {
@@ -334,6 +400,8 @@ impl Default for Project {
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,
+            tempo: Vec::new(),
+            metre: Vec::new(),
         }
     }
 }
@@ -523,6 +591,79 @@ impl Project {
         self.clips.iter().map(|c| c.at + c.len).max().unwrap_or(0).max(self.bar_steps())
     }
 
+    /// The tempo at `step`, ramped straight between the lane's points.
+    pub fn bpm_at(&self, step: f32) -> f32 {
+        let i = self.tempo.partition_point(|q| q.0 as f32 <= step);
+        let (a, b) = (i.checked_sub(1).map_or((0, self.bpm), |k| self.tempo[k]), self.tempo.get(i));
+        match b {
+            Some(&(bs, bb)) if bs > a.0 => a.1 + (bb - a.1) * (step - a.0 as f32) / (bs - a.0) as f32,
+            _ => a.1,
+        }
+    }
+
+    /// The metre at `step`.
+    pub fn sig_at(&self, step: u32) -> (u8, u8) {
+        self.metre.iter().rev().find(|m| m.0 <= step).map_or(self.sig, |m| m.1)
+    }
+
+    /// The beats from `from` to `to` steps, each with whether a bar starts on it, following the metre lane;
+    /// before the song the first metre counts back from its start.
+    pub fn beats(&self, from: i64, to: i64) -> Vec<(i64, bool)> {
+        let (bar0, _) = sizes(self.sig_at(0));
+        let mut at = if from < 0 { from.div_euclid(bar0) * bar0 } else { 0 };
+        let mut out = Vec::new();
+        while at < to {
+            let (bar, beat) = sizes(self.sig_at(at.max(0) as u32));
+            let next = self.metre.iter().map(|m| i64::from(m.0)).find(|&m| m > at).unwrap_or(i64::MAX);
+            let end = (at + bar).min(next);
+            out.extend((at..end).step_by(beat as usize).filter(|b| (from..to).contains(b)).map(|b| (b, b == at)));
+            at = end;
+        }
+        out
+    }
+
+    /// The bar start at or before `step`.
+    pub fn bar_start(&self, step: u32) -> u32 {
+        let bars = self.beats(0, i64::from(step) + 1);
+        bars.iter().rev().find(|b| b.1).map_or(0, |b| b.0 as u32)
+    }
+
+    /// The metre at the bar of `step` stepped to the next of `sigs`, the last taking the change away.
+    pub fn step_metre(&mut self, step: u32, sigs: &[(u8, u8)]) {
+        let at = self.bar_start(step);
+        let now = self.sig_at(at);
+        let i = self.metre.partition_point(|m| m.0 < at);
+        let here = self.metre.get(i).is_some_and(|m| m.0 == at);
+        let next = sigs.iter().position(|&g| g == now).map_or(0, |k| k + 1);
+        match (here, sigs.get(next)) {
+            (true, Some(&g)) => self.metre[i].1 = g,
+            (true, None) => {
+                self.metre.remove(i);
+            }
+            (false, _) => self.metre.insert(i, (at, sigs[next % sigs.len()])),
+        }
+    }
+
+    /// A take recorded to the playlist: the next of clip `on`'s takes, or a new clip at `at` on a free track.
+    /// Gives the clip.
+    pub fn add_take(&mut self, on: Option<usize>, path: PathBuf, at: u32, len: u32) -> usize {
+        if let Some(c) = on.and_then(|i| self.clips.get_mut(i))
+            && let Kind::Audio(was) = &mut c.kind
+        {
+            if c.takes.is_empty() {
+                c.takes.push(was.clone());
+            }
+            c.takes.push(path.clone());
+            *was = path;
+            return on.unwrap_or_default();
+        }
+        let track = self.clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
+        let mut c = Clip::new(track, at, len.max(1), Kind::Audio(path.clone()));
+        c.takes.push(path);
+        self.clips.push(c);
+        self.clips.len() - 1
+    }
+
     pub fn seconds_per_step(&self) -> f64 {
         60.0 / f64::from(self.bpm.max(20.0)) / 4.0
     }
@@ -547,7 +688,11 @@ impl Project {
                 Kind::Automation { strip, points } => json!({"strip": strip, "points": points}),
                 Kind::Cue(d) => json!({"cue": d}),
             };
-            json!({"track": c.track, "at": c.at, "len": c.len, "kind": kind, "offset": c.offset, "colour": c.colour})
+            let takes: Vec<_> = c.takes.iter().map(|t| t.to_string_lossy().into_owned()).collect();
+            json!({
+                "track": c.track, "at": c.at, "len": c.len, "kind": kind, "offset": c.offset, "colour": c.colour,
+                "fades": [c.fades.0, c.fades.1, c.curve], "reverse": c.reverse, "fit": c.fit, "takes": takes,
+            })
         };
         let arrangement = |name: &str, clips: &[Clip], markers: &[Marker], looped: Option<(u32, u32)>| {
             json!({
@@ -576,6 +721,7 @@ impl Project {
                 "notes": p.notes.iter().map(|ns| ns.iter().map(note).collect::<Vec<_>>()).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
             "arrangements": arrangements, "open": self.arrangement,
+            "tempo": self.tempo, "metre": self.metre.iter().map(|m| [m.0, u32::from(m.1.0), u32::from(m.1.1)]).collect::<Vec<_>>(),
             "strips": self.strips.iter().map(|s| json!({
                 "name": s.name, "volume": s.volume, "pan": s.pan, "mute": s.mute, "solo": s.solo,
                 "inserts": s.inserts.iter().map(|i| {
@@ -737,6 +883,14 @@ impl Project {
                         Clip::new(u(c, "track") as usize, u(c, "at") as u32, (u(c, "len") as u32).max(1), kind);
                     clip.offset = u(c, "offset") as u32;
                     clip.colour = (u(c, "colour") as usize).min(COLOURS.len() - 1) as u8;
+                    let fades = c.get("fades").and_then(Value::as_array);
+                    let fade = |i: usize| fades.and_then(|a| a.get(i)).and_then(Value::as_u64).unwrap_or(0) as u32;
+                    clip.fades = (fade(0).min(clip.len), fade(1).min(clip.len));
+                    clip.curve = fade(2).min(CURVES.len() as u32 - 1) as u8;
+                    clip.reverse = c.get("reverse").and_then(Value::as_bool).unwrap_or(false);
+                    clip.fit = c.get("fit").and_then(Value::as_bool).unwrap_or(false);
+                    let takes = c.get("takes").and_then(Value::as_array).into_iter().flatten();
+                    clip.takes = takes.filter_map(Value::as_str).map(PathBuf::from).collect();
                     Some(clip)
                 })
                 .collect()
@@ -771,6 +925,21 @@ impl Project {
             (std::mem::take(&mut first.clips), std::mem::take(&mut first.markers), first.looped.take());
         let sig = v.get("sig").and_then(Value::as_array);
         let sg = |i: usize, d: u64| sig.and_then(|a| a.get(i)).and_then(Value::as_u64).unwrap_or(d).clamp(1, 16) as u8;
+        let mut tempo: Vec<(u32, f32)> = list(v, "tempo")
+            .iter()
+            .filter_map(|q| Some((q.get(0)?.as_u64()? as u32, q.get(1)?.as_f64()?.clamp(20.0, 300.0) as f32)))
+            .collect();
+        tempo.sort_by_key(|q| q.0);
+        tempo.dedup_by_key(|q| q.0);
+        let mut metre: Vec<(u32, (u8, u8))> = list(v, "metre")
+            .iter()
+            .filter_map(|m| {
+                let g = |i: usize| m.get(i)?.as_u64().map(|x| x.clamp(1, 16) as u8);
+                Some((m.get(0)?.as_u64()? as u32, (g(1)?, g(2)?)))
+            })
+            .collect();
+        metre.sort_by_key(|m| m.0);
+        metre.dedup_by_key(|m| m.0);
         Some(Project {
             name: s(v, "name"),
             bpm: f(v, "bpm", 124.0).clamp(20.0, 300.0) as f32,
@@ -785,6 +954,8 @@ impl Project {
             strips,
             root: (u(v, "root") % 12) as u8,
             scale: (u(v, "scale") as usize).min(SCALES.len() - 1),
+            tempo,
+            metre,
         })
     }
 
@@ -881,6 +1052,10 @@ mod tests {
         p.channels[0].sound = Sound::Bass808;
         p.strips[1].send = Some((3, 0.5));
         p.sig = (3, 4);
+        p.tempo = vec![(16, 128.0), (64, 140.0)];
+        p.metre = vec![(32, (7, 8))];
+        let take = Clip { fades: (2, 4), curve: 3, reverse: true, fit: true, ..p.clips[1].clone() };
+        p.clips.push(Clip { takes: vec!["/music/b.flac".into(), "/t/2.opus".into()], ..take });
         let back = Project::from_json(&serde_json::from_str(&p.to_json().to_string()).unwrap()).unwrap();
         assert_eq!(back, p);
     }
@@ -903,6 +1078,52 @@ mod tests {
         assert!(in_scale(60, 0, 1) && in_scale(64, 0, 1) && !in_scale(61, 0, 1));
         assert!(in_scale(63, 0, 2) && !in_scale(64, 0, 2));
         assert!(in_scale(61, 1, 1), "C# major starts on C#");
+    }
+
+    #[test]
+    fn an_older_file_loads_with_no_lanes_fades_or_takes() {
+        let mut v = Project::default().to_json();
+        v.as_object_mut().unwrap().retain(|k, _| k != "tempo" && k != "metre");
+        let back = Project::from_json(&v).unwrap();
+        assert_eq!((back.tempo.len(), back.metre.len()), (0, 0));
+        assert!(back.clips.iter().all(|c| c.fades == (0, 0) && c.takes.is_empty() && !c.reverse));
+    }
+
+    #[test]
+    fn the_tempo_lane_ramps_and_the_metre_lane_moves_the_bars() {
+        let mut p = Project { tempo: vec![(16, 140.0), (32, 100.0)], ..Project::default() };
+        assert_eq!((p.bpm_at(0.0), p.bpm_at(8.0), p.bpm_at(16.0), p.bpm_at(24.0)), (124.0, 132.0, 140.0, 120.0));
+        assert_eq!(p.bpm_at(99.0), 100.0, "held after the last point");
+        p.step_metre(20, &[(4, 4), (3, 4)]);
+        assert_eq!(p.metre, [(16, (3, 4))], "put on the bar it falls in");
+        let bars: Vec<i64> = p.beats(0, 40).iter().filter(|b| b.1).map(|b| b.0).collect();
+        assert_eq!(bars, [0, 16, 28]);
+        assert_eq!(p.beats(-8, 0).len(), 2, "the count-in keeps the first metre's beats");
+        p.step_metre(16, &[(4, 4), (3, 4)]);
+        assert!(p.metre.is_empty(), "past the last, the change goes");
+    }
+
+    #[test]
+    fn takes_stack_on_a_clip_and_each_cut_piece_plays_its_own() {
+        let mut p = Project::default();
+        let c = p.add_take(None, "/t/1.opus".into(), 16, 32);
+        assert_eq!((p.clips[c].track, p.clips[c].at), (1, 16), "a new clip on a free track");
+        assert_eq!(p.add_take(Some(c), "/t/2.opus".into(), 0, 0), c);
+        assert_eq!(p.clips[c].take_of(), Some((2, 2)), "the new take plays");
+        let tail = p.clips[c].cut_front(16);
+        p.clips[c].len = 16;
+        p.clips.push(tail);
+        assert!(p.clips[c].next_take());
+        assert_eq!(p.clips[c].kind, Kind::Audio("/t/1.opus".into()));
+        assert_eq!(p.clips.last().unwrap().kind, Kind::Audio("/t/2.opus".into()), "comped: each piece its take");
+    }
+
+    #[test]
+    fn fade_curves_run_from_silence_to_full() {
+        for k in 0..CURVES.len() as u8 {
+            assert_eq!((curve(k, 0.0), curve(k, 1.0)), (0.0, 1.0));
+        }
+        assert!(curve(1, 0.5) < curve(0, 0.5) && curve(2, 0.5) > curve(0, 0.5));
     }
 
     #[test]
