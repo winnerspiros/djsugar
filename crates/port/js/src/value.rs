@@ -449,9 +449,6 @@ pub struct Rt {
 }
 
 impl Rt {
-    /// Empties every object and environment reachable from this realm, so the cycles between them (each prototype's
-    /// `constructor` and its `prototype`, closures in the scopes that hold them) let them go: counted references
-    /// alone never free a cycle, and each engine made kept its whole realm until the process ended.
     /// Notes a new closure for [`Rt::break_cycles`], forgetting the ones gone whenever the list would grow.
     pub(crate) fn track_closure(&self, o: &Rc<Obj>) {
         let mut c = self.closures.borrow_mut();
@@ -461,6 +458,9 @@ impl Rt {
         c.push(Rc::downgrade(o));
     }
 
+    /// Empties every object and environment reachable from this realm, so the cycles between them (each prototype's
+    /// `constructor` and its `prototype`, closures in the scopes that hold them) let them go: counted references
+    /// alone never free a cycle, and each engine made kept its whole realm until the process ended.
     pub(crate) fn break_cycles(&self) {
         let mut seen_obj = std::collections::HashSet::new();
         let mut seen_env = std::collections::HashSet::new();
