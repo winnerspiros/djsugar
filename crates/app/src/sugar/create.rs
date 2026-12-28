@@ -19,6 +19,7 @@ use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
 use crate::create::live::Plan;
+use crate::create::look;
 use crate::create::midi;
 use crate::create::render::{self, What};
 use crate::create::sound::Edit;
@@ -52,6 +53,10 @@ const BROWSE: u8 = 5;
 const WIDE: f32 = 1000.0;
 const ROW: f32 = 48.0;
 const KEY_ROW: f32 = 16.0;
+/// From this wide, each rack row has its own volume knob and route.
+const RACK_WIDE: f32 = 1100.0;
+/// Held this long still on empty rows, a touch draws a lasso instead of a note.
+const LONG_PRESS: std::time::Duration = std::time::Duration::from_millis(400);
 const LOW: u8 = 24;
 const HIGH: u8 = 108;
 const SNAPS: [(&str, u32); 4] = [("1/16", STEP), ("1/8", STEP * 2), ("1/4", PPQ), ("1/32", STEP / 2)];
@@ -174,6 +179,9 @@ pub enum Cr {
     /// The lower lane of the piano roll steps to its next kind.
     LaneKind,
     NoteMute,
+    /// The piano roll's lasso mode, and the chosen notes put again after themselves.
+    Select,
+    Dup,
     /// In the SOUND section: the open channel's preset or sample edit.
     Sound(sound::Sp),
     /// An empty pattern's invite: the starter beat put in its steps.
@@ -198,6 +206,8 @@ enum Grab {
         len: u32,
         end: bool,
         fresh: bool,
+        /// Put down by this touch, so a long press turns it into a lasso.
+        new: bool,
     },
     Clip {
         i: usize,
@@ -216,6 +226,16 @@ enum Grab {
     Ruler(u32, bool),
     /// Points drawn on an automation clip, by its place.
     Draw(usize),
+    /// A box drawn over the piano roll to choose the notes it touches.
+    Lasso {
+        from: (f32, f32),
+        to: (f32, f32),
+    },
+    /// The chosen notes moved together, or their ends pulled; `i` is the one held.
+    Group {
+        i: usize,
+        end: bool,
+    },
 }
 
 /// What the piano roll and the playlist were last drawn as, to turn a touch into ticks and rows.
@@ -263,6 +283,12 @@ pub struct Create {
     /// The effect device an FX cue clip placed fires.
     cue: usize,
     note: Option<usize>,
+    /// The notes chosen together, by place in the open channel's, and as they were when taken.
+    sel: Vec<usize>,
+    taken: Vec<Note>,
+    /// Touches on empty rows draw a lasso instead of notes; when the touch began, for a long press.
+    lasso: bool,
+    pressed_at: Option<std::time::Instant>,
     note_tools: bool,
     /// Notes copied, from the first one's start.
     copied: Vec<Note>,
@@ -345,6 +371,10 @@ impl Default for Create {
             ramp: 0,
             cue: 0,
             note: None,
+            sel: Vec::new(),
+            taken: Vec::new(),
+            lasso: false,
+            pressed_at: None,
             note_tools: false,
             copied: Vec::new(),
             clip: None,
@@ -437,6 +467,10 @@ impl Create {
         SNAPS[self.snap].1
     }
 
+    fn open_note(&self, i: usize) -> Option<&Note> {
+        self.project.patterns.get(self.pattern)?.notes.get(self.channel)?.get(i)
+    }
+
     fn notes(&mut self) -> Option<&mut Vec<Note>> {
         self.project.patterns.get_mut(self.pattern)?.notes.get_mut(self.channel)
     }
@@ -445,7 +479,9 @@ impl Create {
         let p = &self.project;
         self.pattern = self.pattern.min(p.patterns.len() - 1);
         self.channel = self.channel.min(p.channels.len() - 1);
-        self.note = self.note.filter(|&i| p.patterns[self.pattern].notes[self.channel].len() > i);
+        let open = p.patterns[self.pattern].notes[self.channel].len();
+        self.note = self.note.filter(|&i| open > i);
+        self.sel.retain(|&i| i < open);
         self.clip = self.clip.filter(|&i| i < p.clips.len());
     }
 
@@ -991,6 +1027,9 @@ impl Create {
             Cr::Format => self.format = (self.format + 1) % render::FORMATS.len(),
             Cr::Section(n) => {
                 self.section = n;
+                if n == PIANO {
+                    self.centre_notes();
+                }
                 if n == BROWSE {
                     self.find_stems(s);
                 }
@@ -1016,6 +1055,7 @@ impl Create {
             Cr::Channel(c) => {
                 self.channel = c;
                 self.note = None;
+                self.sel.clear();
                 self.grab = Some(Grab::Level(self.scroll[0]));
             }
             Cr::Mute(c) => {
@@ -1125,6 +1165,8 @@ impl Create {
                 }
             }
             Cr::Ghost => self.ghost ^= true,
+            Cr::Select => self.lasso ^= true,
+            Cr::Dup => self.duplicate(),
             Cr::Delete => self.delete(),
             Cr::NoteTools => self.note_tools ^= true,
             Cr::SplitClip => self.split_clip(),
@@ -1243,11 +1285,79 @@ impl Create {
     fn tool(&mut self, k: usize) {
         self.edit();
         let (grid, picked, tool) = (self.snap_ticks(), self.note, TOOLS[k % TOOLS.len()].1);
-        if let Some(n) = self.notes() {
+        if self.sel.len() > 1 {
+            // Worked on the chosen notes alone, which come back chosen.
+            let mut sel = std::mem::take(&mut self.sel);
+            sel.sort_unstable();
+            sel.dedup();
+            let Some(n) = self.notes() else { return };
+            let mut part: Vec<Note> = sel.iter().filter_map(|&i| n.get(i).copied()).collect();
+            let len = n.len();
+            for &i in sel.iter().rev().filter(|&&i| i < len) {
+                n.remove(i);
+            }
+            tools::apply(tool, &mut part, None, grid);
+            let from = n.len();
+            n.extend(part);
+            self.sel = (from..n.len()).collect();
+            self.note = None;
+        } else if let Some(n) = self.notes() {
             let now = tools::apply(tool, n, picked, grid);
             self.note = now;
         }
         self.clamp();
+    }
+
+    /// The chosen notes, or the picked one, put again right after themselves and chosen in their place.
+    fn duplicate(&mut self) {
+        let picked: Vec<usize> = if self.sel.len() > 1 { self.sel.clone() } else { self.note.into_iter().collect() };
+        if picked.is_empty() {
+            return self.tool(tool_of(tools::Tool::Duplicate));
+        }
+        self.edit();
+        let grid = self.snap_ticks().max(1);
+        let Some(n) = self.notes() else { return };
+        let part: Vec<Note> = picked.iter().filter_map(|&i| n.get(i).copied()).collect();
+        let from = part.iter().map(|n| n.at).min().unwrap_or(0);
+        let to = part.iter().map(|n| n.at + n.len).max().unwrap_or(0);
+        let by = (to - from).div_ceil(grid) * grid;
+        let first = n.len();
+        n.extend(part.into_iter().map(|x| Note { at: x.at + by, ..x }));
+        let made = first..n.len();
+        if made.len() == 1 {
+            self.note = Some(first);
+            self.sel.clear();
+        } else {
+            self.sel = made.collect();
+            self.note = None;
+        }
+    }
+
+    /// The notes the box from `a` to `b` touches become the chosen ones.
+    fn choose_within(&mut self, a: (f32, f32), b: (f32, f32)) {
+        let g = self.piano;
+        let (t0, t1) = (g.step_at(a.0.min(b.0)) * STEP as f32, g.step_at(a.0.max(b.0)) * STEP as f32);
+        let (hi, lo) = (f32::from(HIGH) - g.row_at(a.1.min(b.1)), f32::from(HIGH) - g.row_at(a.1.max(b.1)));
+        let Some(n) = self.notes() else { return };
+        let hit = |x: &Note| {
+            let p = f32::from(x.pitch);
+            (x.at + x.len) as f32 > t0 && (x.at as f32) < t1 && p > lo && p - 1.0 < hi
+        };
+        let sel: Vec<usize> = n.iter().enumerate().filter(|(_, x)| hit(x)).map(|(i, _)| i).collect();
+        self.note = (sel.len() == 1).then(|| sel[0]);
+        self.sel = if sel.len() > 1 { sel } else { Vec::new() };
+    }
+
+    /// The roll scrolled so the open channel's notes are in the middle of it.
+    fn centre_notes(&mut self) {
+        let Some(n) = self.notes() else { return };
+        if n.is_empty() {
+            return;
+        }
+        let (lo, hi) = n.iter().fold((127u8, 0u8), |(lo, hi), x| (x.pitch.min(lo), x.pitch.max(hi)));
+        let mid = (f32::from(lo) + f32::from(hi)) * 0.5;
+        let rows = if self.piano.r.h > 0.0 { self.piano.r.h / KEY_ROW } else { 14.0 };
+        self.piano_y = (f32::from(HIGH) - mid - rows * 0.5).clamp(0.0, f32::from(HIGH - LOW));
     }
 
     /// Puts an idea into the open channel's notes: added for a progression, melody or phrase, the feel
@@ -1383,6 +1493,18 @@ impl Create {
                 self.edit();
                 self.project.clips.remove(i);
             }
+        } else if self.sel.len() > 1 {
+            self.edit();
+            let mut sel = std::mem::take(&mut self.sel);
+            sel.sort_unstable();
+            sel.dedup();
+            if let Some(n) = self.notes() {
+                let len = n.len();
+                for &i in sel.iter().rev().filter(|&&i| i < len) {
+                    n.remove(i);
+                }
+            }
+            self.note = None;
         } else if let Some(i) = self.note.take() {
             self.edit();
             if let Some(n) = self.notes() {
@@ -1394,22 +1516,36 @@ impl Create {
     fn grid_press(&mut self, (x, y): (f32, f32)) {
         let g = self.piano;
         let tick = (g.step_at(x) * STEP as f32).max(0.0) as u32;
-        let pitch = (f32::from(HIGH) - g.row_at(y)).clamp(f32::from(LOW), f32::from(HIGH)) as u8;
+        let pitch = (f32::from(HIGH) - g.row_at(y).floor()).clamp(f32::from(LOW), f32::from(HIGH)) as u8;
         let Some(notes) = self.project.patterns.get(self.pattern).and_then(|p| p.notes.get(self.channel)).cloned()
         else {
             return;
         };
-        self.edit();
         let found = notes.iter().position(|n| n.pitch == pitch && tick >= n.at && tick < n.at + n.len);
+        self.pressed_at = Some(std::time::Instant::now());
+        if found.is_none() && self.lasso {
+            self.grab = Some(Grab::Lasso { from: (x, y), to: (x, y) });
+            return;
+        }
+        self.edit();
         if let Some(i) = found {
             let n = notes[i];
             let end_x = g.r.x + ((n.at + n.len) as f32 / STEP as f32 - g.x0) * g.px;
+            let end = end_x - x < 12.0;
+            // A note of several chosen moves them all.
+            if self.sel.len() > 1 && self.sel.contains(&i) {
+                self.taken = self.sel.iter().map(|&k| notes[k]).collect();
+                self.grab = Some(Grab::Group { i, end });
+                return;
+            }
+            self.sel.clear();
             let fresh = self.note != Some(i);
             self.note = Some(i);
             self.slide = n.slide;
-            self.grab = Some(Grab::Note { i, at: n.at, pitch: n.pitch, len: n.len, end: end_x - x < 12.0, fresh });
+            self.grab = Some(Grab::Note { i, at: n.at, pitch: n.pitch, len: n.len, end, fresh, new: false });
             return;
         }
+        self.sel.clear();
         let snap = self.snap_ticks();
         let at = tick / snap * snap;
         let len = self.note.and_then(|i| notes.get(i)).map_or(snap.max(STEP), |n| n.len);
@@ -1422,7 +1558,7 @@ impl Create {
             notes.push(Note { slide, ..Note::new(at, len, p, 100) });
         }
         self.note = Some(i);
-        self.grab = Some(Grab::Note { i, at, pitch, len, end: false, fresh: true });
+        self.grab = Some(Grab::Note { i, at, pitch, len, end: false, fresh: true, new: true });
     }
 
     /// The lower lane set under (x, y): the shown value of the notes starting near there, top the most.
@@ -1530,6 +1666,40 @@ impl Create {
                 self.project.patterns[self.pattern].steps[c][usize::from(k)] = v;
             }
             (Cr::Velocity, _) => self.velocity_at((x, y)),
+            (Cr::Grid, Some(Grab::Lasso { from, .. })) => self.grab = Some(Grab::Lasso { from, to: (x, y) }),
+            // Held still a moment on empty rows then dragged: the note just put down becomes a lasso.
+            (Cr::Grid, Some(Grab::Note { i, at, pitch, new: true, .. }))
+                if self.pressed_at.is_some_and(|t| t.elapsed() >= LONG_PRESS)
+                    && self.open_note(i).is_some_and(|n| n.at == at && n.pitch == pitch) =>
+            {
+                if let Some(n) = self.notes() {
+                    n.truncate(i);
+                }
+                self.note = None;
+                self.grab = Some(Grab::Lasso { from: self.tap, to: (x, y) });
+            }
+            (Cr::Grid, Some(Grab::Group { end, .. })) => {
+                let (g, snap) = (self.piano, self.snap_ticks() as f32);
+                let by = ((dx / g.px * STEP as f32) / snap).round() * snap;
+                let rows = (-dy / g.row).round() as i32;
+                // The group keeps its shape: it stops where its first note or an edge would.
+                let first = self.taken.iter().map(|n| n.at).min().unwrap_or(0) as f32;
+                let by = by.max(-first);
+                let (lo, hi) = self.taken.iter().fold((127, 0), |(lo, hi), n| (n.pitch.min(lo), n.pitch.max(hi)));
+                let rows = rows.clamp(i32::from(LOW) - i32::from(lo), i32::from(HIGH) - i32::from(hi));
+                let (sel, taken) = (self.sel.clone(), self.taken.clone());
+                if let Some(notes) = self.notes() {
+                    for (&k, t) in sel.iter().zip(&taken) {
+                        let Some(n) = notes.get_mut(k) else { continue };
+                        if end {
+                            n.len = (t.len as f32 + by).max(snap) as u32;
+                        } else {
+                            n.at = (t.at as f32 + by) as u32;
+                            n.pitch = (i32::from(t.pitch) + rows) as u8;
+                        }
+                    }
+                }
+            }
             (Cr::Grid, Some(Grab::Note { i, at, pitch, len, end, .. })) => {
                 let (g, snap) = (self.piano, self.snap_ticks() as f32);
                 let by = ((dx / g.px * STEP as f32) / snap).round() * snap;
@@ -1579,6 +1749,10 @@ impl Create {
     fn release(&mut self, s: &mut State, t: Cr, at: (f32, f32)) -> bool {
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         let grab = self.grab.take();
+        if let (Cr::Grid, Some(Grab::Lasso { from, .. })) = (t, grab) {
+            self.choose_within(from, at);
+            return true;
+        }
         if !still {
             if let (Cr::Ruler, Some(Grab::Ruler(..))) = (t, grab) {
                 self.dirty = true;
@@ -1594,6 +1768,11 @@ impl Create {
                 self.cursor = near.map_or(bar, |m| m.at);
             }
             (Cr::Grid, Some(Grab::Note { fresh: false, end: false, .. })) => self.delete(),
+            // A tap on one of several chosen keeps only it.
+            (Cr::Grid, Some(Grab::Group { i, .. })) => {
+                self.sel.clear();
+                self.note = Some(i);
+            }
             (Cr::Lane, Some(Grab::Clip { fresh: false, end: false, .. })) => self.delete(),
             (Cr::Step(c, k), Some(Grab::Step { fresh: false, .. })) => {
                 self.project.patterns[self.pattern].steps[c][usize::from(k)] = 0;
@@ -1644,7 +1823,15 @@ impl Create {
                 self.tool(tool_of(tool));
             }
             Key::Escape if self.files => self.files = false,
-            Key::Escape if self.section == PIANO => self.note = None,
+            Key::Escape if self.section == PIANO => {
+                self.note = None;
+                self.sel.clear();
+            }
+            Key::Char('a') if m.ctrl && self.section == PIANO => {
+                self.sel = (0..self.notes().map_or(0, |n| n.len())).collect();
+                self.note = None;
+            }
+            Key::Char('d') if m.ctrl && self.section == PIANO => self.duplicate(),
             Key::Delete | Key::Backspace => self.delete(),
             Key::Left => self.rec_at = self.rec_at.saturating_sub(self.snap_ticks()),
             Key::Right => self.rec_at += self.snap_ticks(),
@@ -1801,20 +1988,30 @@ impl Create {
             return tools(p, s, r, &row).1;
         }
         let y = r.y + 4.0;
-        let mut x = chip(p, s, Rect::new(r.x + 8.0, y, TOUCH, 36.0), "<", false, Cr::Pattern(-1));
+        let mut x = chip(p, s, Rect::new(r.x + 8.0, y, TOUCH, TOUCH), "<", false, Cr::Pattern(-1));
         let name = &self.project.patterns[self.pattern].name;
-        p.text_in(x + 8.0, y + 23.0, 110.0, BODY, name);
-        x += 120.0;
-        x = chip(p, s, Rect::new(x, y, TOUCH, 36.0), ">", false, Cr::Pattern(1)) + 6.0;
-        x = chip(p, s, Rect::new(x, y, TOUCH, 36.0), "NEW", false, Cr::NewPattern) + 6.0;
-        x = chip(p, s, Rect::new(x, y, 56.0, 36.0), "CLONE", false, Cr::ClonePattern) + 6.0;
+        p.text_in(x + 10.0, y + 29.0, 100.0, Style { weight: Weight::Bold, ..BODY }, name);
+        x += 112.0;
+        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), ">", false, Cr::Pattern(1)) + 6.0;
+        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "NEW", false, Cr::NewPattern) + 6.0;
+        x = chip(p, s, Rect::new(x, y, 56.0, TOUCH), "CLONE", false, Cr::ClonePattern) + 6.0;
         let len = format!("{} STEPS", self.project.patterns[self.pattern].len);
         if x + 90.0 < r.x + r.w {
-            x = chip(p, s, Rect::new(x, y, 84.0, 36.0), &len, false, Cr::Length) + 6.0;
+            x = chip(p, s, Rect::new(x, y, 84.0, TOUCH), &len, false, Cr::Length) + 6.0;
         }
         let w = (p.text_width(LABEL, "TOOLS") + 20.0).max(TOUCH);
-        chip(p, s, Rect::new(x.min(r.x + r.w - w - 8.0), y, w, 36.0), "TOOLS", false, Cr::NoteTools);
-        44.0
+        // Narrow, the open channel's volume and route stand here instead of on every row.
+        let c = self.channel;
+        if r.w < RACK_WIDE && x + TOUCH * 2.0 + w + 20.0 < r.x + r.w {
+            let ch = &self.project.channels[c];
+            let vb = Rect::new(x, y, TOUCH, TOUCH);
+            look::knob(p, vb.x + vb.w * 0.5, vb.y + vb.h * 0.5 - 4.0, 14.0, ch.volume, look::hue(c), "VOL");
+            hit(s, vb, Target::Create(Cr::Volume(c)));
+            let route = format!("MIX {}", ch.strip);
+            x = chip(p, s, Rect::new(x + TOUCH + 4.0, y, TOUCH, TOUCH), &route, false, Cr::Route(c)) + 6.0;
+        }
+        chip(p, s, Rect::new(x.min(r.x + r.w - w - 8.0), y, w, TOUCH), "TOOLS", false, Cr::NoteTools);
+        TOUCH + 8.0
     }
 
     /// New from a template, the recent projects, and MIDI files to read in, side by side.
@@ -1875,92 +2072,98 @@ impl Create {
         let top = self.pattern_bar(p, s, r);
         let r = Rect::new(r.x, r.y + top, r.w, r.h - top);
         self.areas[0] = r;
-        let left = 260.0;
+        // Narrow, a row is its name and light, the steps a finger wide; wide, a knob and the route join them.
+        let wide = r.w >= RACK_WIDE;
+        let name_w = if wide { 150.0 } else { 60.0 };
+        let left = 2.0 + name_w + TOUCH + if wide { TOUCH * 2.0 + 8.0 } else { 0.0 } + 2.0;
         let pat = &self.project.patterns[self.pattern];
         let len = pat.len as usize;
-        let room = r.w - left - 12.0;
+        let room = r.w - left - 2.0;
         // As many steps as fit at a touchable size, a page of whole beats at a time.
-        let fit = (((room / 28.0) as usize) / 4 * 4).clamp(4, len);
+        let fit = (((room / TOUCH) as usize) / 4 * 4).clamp(4, len.max(4));
         let pages = len.div_ceil(fit);
-        let page = self.scroll[1] as usize % pages;
-        let cell = (room / fit as f32).min(48.0);
+        let page = self.scroll[1] as usize % pages.max(1);
+        let cell = (room / fit as f32).min(64.0);
         let shown = page * fit..(page * fit + fit).min(len);
-        let rows = self.project.channels.len();
-        let room = (rows as f32 * ROW + ROW - r.h).max(0.0);
-        self.scroll[0] = self.scroll[0].min(room);
+        let x0 = r.x + left - (page * fit) as f32 * cell;
         let playing = self.playhead().filter(|_| !self.song).map(|a| a as usize % len.max(1));
+        // The ruler: each beat numbered, the bar's first brighter, the step playing lit.
+        let rule = 18.0;
+        let bar = self.project.bar_steps() as usize;
+        for k in shown.clone() {
+            let cx = x0 + k as f32 * cell;
+            if playing == Some(k) {
+                p.rect(cx + 2.0, r.y + 2.0, cell - 4.0, rule - 4.0, 3.0, fade(look::HEAD, 0x30));
+            }
+            if k % 4 == 0 {
+                let ink = if k % bar.max(1) == 0 { TEXT } else { DIM };
+                let label = format!("{}", k / 4 + 1);
+                p.text(cx + 4.0, r.y + 13.0, Style::new(9.0, Weight::Bold, ink), &label);
+            }
+        }
+        let rows_r = Rect::new(r.x, r.y + rule, r.w, r.h - rule);
+        let rows = self.project.channels.len();
+        let room = (rows as f32 * ROW + ROW - rows_r.h).max(0.0);
+        self.scroll[0] = self.scroll[0].min(room);
         for c in 0..rows {
-            let y = r.y + c as f32 * ROW - self.scroll[0];
-            if y < r.y - 0.5 || y + ROW > r.y + r.h + 0.5 {
+            let y = rows_r.y + c as f32 * ROW - self.scroll[0];
+            if y < rows_r.y - 0.5 || y + ROW > rows_r.y + rows_r.h + 0.5 {
                 continue;
             }
             let ch = &self.project.channels[c];
-            let on = c == self.channel;
-            let nb = Rect::new(r.x + 8.0, y + 3.0, 120.0, ROW - 6.0);
-            p.rect(nb.x, nb.y, nb.w, nb.h, 6.0, if on { fade(SUGAR, 0x40) } else { theme::RAISED });
-            p.text_in(nb.x + 8.0, nb.y + nb.h * 0.5 + 4.0, nb.w - 12.0, BODY, &ch.name);
+            let (on, tint) = (c == self.channel, look::hue(c));
+            if on {
+                p.rect(r.x, y + 1.0, left + cell * shown.len() as f32, ROW - 2.0, 4.0, fade(tint, 0x12));
+            }
+            let nb = Rect::new(r.x + 2.0, y + 4.0, name_w, ROW - 8.0);
+            let fill = if on { look::mix(tint, rgb(0x161618), 0.55) } else { theme::RAISED };
+            p.rect(nb.x, nb.y, nb.w, nb.h, 6.0, fill);
+            p.rect(nb.x, nb.y + 6.0, 3.0, nb.h - 12.0, 1.5, tint);
+            p.text_in(nb.x + 10.0, nb.y + nb.h * 0.5 + 4.5, nb.w - 14.0, BODY, &ch.name);
             hit(s, nb, Target::Create(Cr::Channel(c)));
-            let mb = Rect::new(nb.x + nb.w + 4.0, y + 3.0, 34.0, ROW - 6.0);
-            let mfill = if ch.mute { theme::WELL } else { fade(SUGAR, 0x90) };
-            p.rect(mb.x + 10.0, mb.y + mb.h * 0.5 - 7.0, 14.0, 14.0, 7.0, mfill);
-            // A soloed channel's light is ringed.
-            if ch.solo {
-                p.outlined(mb.x + 6.0, mb.y + mb.h * 0.5 - 11.0, 22.0, 22.0, 11.0, 0, 2.0, rgb(0x9be38f));
-            }
+            let mb = Rect::new(nb.x + nb.w, y, TOUCH, ROW);
+            look::light(p, mb.x + mb.w * 0.5, mb.y + mb.h * 0.5, tint, !ch.mute, ch.solo);
             hit(s, mb, Target::Create(Cr::Mute(c)));
-            {
-                let vb = Rect::new(mb.x + mb.w + 4.0, y + 3.0, 56.0, ROW - 6.0);
-                p.rect(vb.x, vb.y + vb.h * 0.5 - 3.0, vb.w, 6.0, 3.0, theme::WELL);
-                p.rect(vb.x, vb.y + vb.h * 0.5 - 3.0, vb.w * ch.volume, 6.0, 3.0, SUGAR);
+            if wide {
+                let vb = Rect::new(mb.x + mb.w, y, TOUCH, ROW);
+                look::knob(p, vb.x + vb.w * 0.5, vb.y + vb.h * 0.5 - 4.0, 14.0, ch.volume, tint, "VOL");
                 hit(s, vb, Target::Create(Cr::Volume(c)));
-                let route = format!("{}", ch.strip);
-                chip(p, s, Rect::new(vb.x + vb.w + 4.0, y + 3.0, 36.0, ROW - 6.0), &route, false, Cr::Route(c));
+                let route = format!("MIX {}", ch.strip);
+                chip(p, s, Rect::new(vb.x + vb.w + 4.0, y + 4.0, TOUCH, ROW - 8.0), &route, false, Cr::Route(c));
             }
-            let x0 = r.x + left - (page * fit) as f32 * cell;
             for (k, &v) in pat.steps[c].iter().enumerate() {
-                let cx = x0 + k as f32 * cell;
                 if !shown.contains(&k) {
                     continue;
                 }
-                let beat = (k / 4) % 2 == 0;
-                let fill = if v > 0 {
-                    fade(SUGAR, 0x60 + u32::from(v))
-                } else if beat {
-                    theme::RAISED
-                } else {
-                    theme::PRESSED
-                };
-                let b = Rect::new(cx + 1.5, y + 4.0, cell - 3.0, ROW - 8.0);
-                p.rect(b.x, b.y, b.w, b.h, 4.0, fill);
-                if playing == Some(k) {
-                    p.outlined(b.x, b.y, b.w, b.h, 4.0, 0, 2.0, TEXT);
-                }
-                hit(s, b, Target::Create(Cr::Step(c, k as u16)));
+                let cx = x0 + k as f32 * cell;
+                let b = Rect::new(cx + 2.0, y + 4.0, cell - 4.0, ROW - 8.0);
+                look::pad(p, b, v, tint, k / 4, playing == Some(k));
+                hit(s, Rect::new(cx, y, cell, ROW), Target::Create(Cr::Step(c, k as u16)));
             }
         }
-        let pat = &self.project.patterns[self.pattern];
         if rows > 0 && pat.steps.iter().flatten().all(|&v| v == 0) && pat.notes.iter().all(Vec::is_empty) {
             let w = (r.w - left - 24.0).min(220.0);
             let b = Rect::new(
                 r.x + left + 4.0,
-                r.y + (r.h - TOUCH).min(ROW * rows as f32 - TOUCH).max(0.0) * 0.5,
+                rows_r.y + (rows_r.h - TOUCH).min(ROW * rows as f32 - TOUCH).max(0.0) * 0.5,
                 w,
                 TOUCH,
             );
-            p.rect(b.x, b.y, b.w, b.h, 8.0, SUGAR);
+            p.glow(b.x, b.y + 2.0, b.w, b.h, 10.0, 10.0, fade(SUGAR, 0x50));
+            p.gradient(b.x, b.y, b.w, b.h, 10.0, look::mix(SUGAR, look::HEAD, 0.2), SUGAR, 0.0, 0);
             theme::centred(p, b, Style { colour: ON_SUGAR, ..LABEL }, "MAKE A BEAT");
             hit(s, b, Target::Create(Cr::Starter));
         }
-        let y = r.y + rows as f32 * ROW - self.scroll[0];
+        let y = rows_r.y + rows as f32 * ROW - self.scroll[0];
         if y < r.y + r.h - 8.0 {
-            chip(p, s, Rect::new(r.x + 8.0, y + 4.0, 120.0, 36.0), "REMOVE CHANNEL", false, Cr::RemoveChannel);
+            let mut x =
+                chip(p, s, Rect::new(r.x + 4.0, y + 4.0, 132.0, TOUCH), "REMOVE CHANNEL", false, Cr::RemoveChannel);
             if pages > 1 {
                 let label = format!("STEPS {}-{}", shown.start + 1, shown.end);
-                chip(p, s, Rect::new(r.x + 134.0, y + 4.0, 100.0, 36.0), &label, false, Cr::Page);
+                x = chip(p, s, Rect::new(x + 6.0, y + 4.0, 100.0, TOUCH), &label, false, Cr::Page);
             }
-            if pages == 1 {
-                p.text(r.x + 140.0, y + 26.0, SMALL, "Add sounds from BROWSE; drag a step up or down for its velocity");
-            }
+            let hint = "Drag a step up or down for its velocity; add sounds from BROWSE";
+            p.text_in(x + 12.0, y + 32.0, r.x + r.w - x - 16.0, SMALL, hint);
         }
     }
 
@@ -1981,6 +2184,8 @@ impl Create {
             (scale, false, Cr::Scale),
             ("SLIDE", self.slide, Cr::Slide),
             ("GHOST", self.ghost, Cr::Ghost),
+            ("SELECT", self.lasso, Cr::Select),
+            ("DUP", false, Cr::Dup),
             ("MUTE", muted, Cr::NoteMute),
             ("DEL", false, Cr::Delete),
             ("TOOLS", false, Cr::NoteTools),
@@ -1997,7 +2202,7 @@ impl Create {
             ("CATCH LAST", !self.capture.is_empty(), Cr::Capture),
         ]);
         let (_, top) = tools(p, s, r, if self.note_tools { &row } else { &tools_of });
-        let vel_h = 64.0;
+        let vel_h = ((r.h - top) * 0.16).clamp(64.0, 120.0);
         let keys = TOUCH + 2.0;
         let g = Rect::new(r.x + keys, r.y + top + 14.0, r.w - keys, r.h - top - 14.0 - vel_h);
         self.areas[1] = Rect::new(r.x, g.y, r.w, g.h);
@@ -2007,7 +2212,21 @@ impl Create {
         self.piano = grid;
         let pat = &self.project.patterns[self.pattern];
         let (root, sc) = (self.project.root, self.project.scale);
-        // The rows: in the scale lit, the C of each octave named on its key.
+        let tint = look::hue(self.channel);
+        let open = &pat.notes[self.channel];
+        let mut chosen = vec![false; open.len()];
+        for &i in self.sel.iter().chain(self.note.as_ref()) {
+            if let Some(c) = chosen.get_mut(i) {
+                *c = true;
+            }
+        }
+        // The pitches held by chosen notes light their keys.
+        let mut held = [false; 128];
+        for (n, _) in open.iter().zip(&chosen).filter(|(_, c)| **c) {
+            held[usize::from(n.pitch.min(127))] = true;
+        }
+        p.rect(g.x, g.y, g.w, g.h, 0.0, look::GROUND);
+        // The rows and the keyboard strip; the root's row edged in the channel's hue.
         let first = self.piano_y.floor() as i32;
         for k in first..first + (g.h / KEY_ROW) as i32 + 2 {
             let pitch = i32::from(HIGH) - k;
@@ -2019,33 +2238,27 @@ impl Create {
                 continue;
             }
             let pitch = pitch as u8;
-            let black = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
             let (top, h) = (py.max(g.y), (py + KEY_ROW).min(g.y + g.h) - py.max(g.y));
-            p.rect(r.x, top, keys - 2.0, h - 1.0, 0.0, if black { rgb(0x202022) } else { rgb(0xd8d4cc) });
-            if pitch % 12 == 0 && h > 10.0 {
-                p.text(
-                    r.x + 4.0,
-                    top + h - 4.0,
-                    Style { colour: rgb(0x303030), ..SMALL },
-                    &format!("C{}", pitch / 12 - 1),
-                );
-            }
-            let lit = in_scale(pitch, root, sc);
-            let row = if lit { rgb(0x222224) } else { rgb(0x18181a) };
+            look::key(p, r.x, top, keys - 2.0, h, pitch, held[usize::from(pitch)]);
+            let row = if in_scale(pitch, root, sc) { look::ROW_IN } else { look::ROW_OUT };
             p.rect(g.x, top, g.w, h - 1.0, 0.0, row);
             if pitch % 12 == root && h > 2.0 {
-                p.rect(g.x, top, g.w, 1.0, 0.0, fade(SUGAR, 0x50));
+                p.rect(g.x, top + h - 1.0, g.w, 1.0, 0.0, fade(tint, 0x38));
             }
         }
-        // The beat and bar lines.
+        p.rect(r.x + keys - 2.0, g.y, 2.0, g.h, 0.0, rgb(0x050506));
+        // The sixteenth, beat and bar lines, and the ruler's bar numbers.
         let bar = self.project.bar_steps() as f32;
+        p.rect(g.x, g.y - 14.0, g.w, 14.0, 0.0, theme::CONTROL);
         let mut k = self.piano_x.floor();
         while k < self.piano_x + g.w / self.piano_px {
             let lx = g.x + (k - self.piano_x) * self.piano_px;
             let colour = if k % bar == 0.0 {
-                theme::BORDER
+                look::BAR
             } else if k % 4.0 == 0.0 {
-                theme::SEPARATOR
+                look::BEAT
+            } else if self.piano_px >= 12.0 {
+                look::SIXTEENTH
             } else {
                 0
             };
@@ -2053,78 +2266,91 @@ impl Create {
                 p.rect(lx, g.y, 1.0, g.h, 0.0, colour);
             }
             if k % bar == 0.0 {
-                p.text(lx + 3.0, g.y - 2.0, SMALL, &format!("{}", (k / bar) as u32 + 1));
+                p.rect(lx, g.y - 14.0, 1.0, 14.0, 0.0, look::BAR);
+                let label = format!("{}", (k / bar) as u32 + 1);
+                p.text(lx + 4.0, g.y - 3.0, Style::new(9.0, Weight::Bold, TEXT), &label);
+            } else if k % 4.0 == 0.0 {
+                p.rect(lx, g.y - 4.0, 1.0, 4.0, 0.0, look::BEAT);
             }
             k += 1.0;
         }
         let place = |n: &Note| {
             let x = g.x + (n.at as f32 / STEP as f32 - grid.x0) * grid.px;
             let y = g.y + (f32::from(HIGH) - f32::from(n.pitch) - grid.y0) * KEY_ROW;
-            Rect::new(x, y, (n.len as f32 / STEP as f32 * grid.px).max(3.0), KEY_ROW - 1.0)
+            Rect::new(x, y + 0.5, (n.len as f32 / STEP as f32 * grid.px - 1.0).max(3.0), KEY_ROW - 1.0)
         };
         let inside = |b: &Rect| b.x + b.w > g.x && b.x < g.x + g.w && b.y >= g.y - 0.5 && b.y + b.h <= g.y + g.h + 0.5;
+        let clip = |b: Rect| Rect::new(b.x.max(g.x), b.y, b.w - (g.x - b.x).max(0.0), b.h);
+        // The other channels' notes as ghosts in their own hues, to write against.
         if self.ghost {
-            for (_, notes) in pat.notes.iter().enumerate().filter(|(c, _)| *c != self.channel) {
+            for (c, notes) in pat.notes.iter().enumerate().filter(|(c, _)| *c != self.channel) {
+                let hue = look::hue(c);
                 for n in notes {
                     let b = place(n);
                     if inside(&b) {
-                        p.rect(b.x.max(g.x), b.y, b.w, b.h, 3.0, fade(TEXT, 0x22));
+                        let b = clip(b);
+                        p.outlined(b.x, b.y, b.w, b.h, 3.0, fade(hue, 0x1c), 1.0, fade(hue, 0x50));
                     }
                 }
             }
         }
-        for (i, n) in pat.notes[self.channel].iter().enumerate() {
+        for (i, n) in open.iter().enumerate() {
             let b = place(n);
             if !inside(&b) {
                 continue;
             }
-            let chosen = self.note == Some(i);
-            // A muted note is only its outline; one left to chance is paler.
-            let fill = if n.mute { 0 } else { fade(SUGAR, (0x70 + u32::from(n.vel)) * u32::from(n.chance) / 100) };
-            if fill != 0 {
-                p.rect(b.x.max(g.x), b.y, b.w, b.h, 3.0, fill);
-            }
-            p.outlined(b.x.max(g.x), b.y, b.w, b.h, 3.0, 0, 1.0, fade(SUGAR, 0xc0));
-            if chosen {
-                p.outlined(b.x.max(g.x), b.y, b.w, b.h, 3.0, 0, 1.5, TEXT);
-            }
+            look::note(p, clip(b), tint, n.vel, n.chance, chosen[i], n.mute, n.pitch);
             if n.slide {
-                p.line((b.x, b.y + b.h), (b.x + 8.0_f32.min(b.w), b.y), 1.5, ON_SUGAR);
+                p.line((b.x, b.y + b.h), (b.x + 8.0_f32.min(b.w), b.y), 1.5, look::HEAD);
             }
+        }
+        if let Some(Grab::Lasso { from, to }) = self.grab {
+            let (x0, y0) = (from.0.min(to.0).max(g.x), from.1.min(to.1).max(g.y));
+            let (x1, y1) = (from.0.max(to.0).min(g.x + g.w), from.1.max(to.1).min(g.y + g.h));
+            p.outlined(x0, y0, x1 - x0, y1 - y0, 2.0, fade(look::HEAD, 0x14), 1.0, fade(look::HEAD, 0xa0));
         }
         if let Some(at) = self.playhead().filter(|_| !self.song) {
             let lx = g.x + (at - self.piano_x) * self.piano_px;
-            if lx >= g.x {
-                p.rect(lx, g.y, 2.0, g.h, 0.0, TEXT);
+            if lx >= g.x && lx < g.x + g.w {
+                look::head(p, lx, g.y - 14.0, g.h + 14.0);
             }
         }
         let rec = g.x + (self.rec_at as f32 / STEP as f32 - self.piano_x) * self.piano_px;
         if rec >= g.x && rec < g.x + g.w {
-            p.tri([(rec - 5.0, g.y), (rec + 5.0, g.y), (rec, g.y + 7.0)], 0.5, SUGAR);
+            p.tri([(rec - 5.0, g.y - 14.0), (rec + 5.0, g.y - 14.0), (rec, g.y - 7.0)], 0.5, SUGAR);
         }
         hit(s, g, Target::Create(Cr::Grid));
-        // The lower lane: each note's velocity, pan, modulation, fine pitch or chance, a stalk under it. Pan and
-        // pitch stand from the middle line.
+        // The lower lane: each note's velocity, pan, modulation, fine pitch or chance as a stalk with a head.
+        // Pan and pitch stand from the middle line.
         let v = Rect::new(g.x, g.y + g.h + 2.0, g.w, vel_h - 4.0);
         self.vel_lane = v;
-        p.rect(v.x, v.y, v.w, v.h, 4.0, theme::WELL);
+        p.rect(v.x, v.y, v.w, v.h, 0.0, theme::WELL);
+        for q in [0.25, 0.5, 0.75] {
+            p.rect(v.x, v.y + v.h * q, v.w, 1.0, 0.0, if q == 0.5 { look::BEAT } else { look::SIXTEENTH });
+        }
         let lane = self.lane;
         let centred = matches!(lane, 1 | 3);
-        if centred {
-            p.rect(v.x, v.y + v.h * 0.5, v.w, 1.0, 0.0, theme::SEPARATOR);
-        }
         let mut said = None;
-        for (i, n) in pat.notes[self.channel].iter().enumerate() {
+        let (top_pad, room) = (6.0, v.h - 8.0);
+        for (i, n) in open.iter().enumerate() {
             let x = g.x + (n.at as f32 / STEP as f32 - self.piano_x) * self.piano_px;
             if x < g.x || x > g.x + g.w {
                 continue;
             }
             let (u, text) = lane_of(n, lane);
-            let (top, bottom) = if centred { (u.max(0.5), u.min(0.5)) } else { (u, 0.0) };
-            let (y0, y1) = (v.y + v.h * (1.0 - top), v.y + v.h * (1.0 - bottom));
-            let on = self.note == Some(i);
-            p.rect(x, y0, 4.0, (y1 - y0).max(2.0), 2.0, if on { TEXT } else { SUGAR });
-            if on {
+            let (hi, lo) = if centred { (u.max(0.5), u.min(0.5)) } else { (u, 0.0) };
+            let (y0, y1) = (v.y + top_pad + room * (1.0 - hi), v.y + top_pad + room * (1.0 - lo));
+            let ink = if chosen[i] {
+                look::HEAD
+            } else if n.mute {
+                look::BAR
+            } else {
+                tint
+            };
+            p.rect(x, y0, 2.0, (y1 - y0).max(1.0), 1.0, ink);
+            let hy = if centred && u < 0.5 { y1 } else { y0 };
+            p.disc(x + 1.0, hy, 4.0, look::mix(ink, look::HEAD, 0.35), ink);
+            if self.note == Some(i) {
                 said = Some((x, text));
             }
         }
@@ -2529,11 +2755,11 @@ fn tools(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Cr)]) ->
     for &(label, on, t) in items {
         let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
         if x + w > r.x + r.w - 8.0 && x > r.x + 8.0 {
-            (x, y) = (r.x + 8.0, y + 40.0);
+            (x, y) = (r.x + 8.0, y + TOUCH + 4.0);
         }
-        x = chip(p, s, Rect::new(x, y, w, 36.0), label, on, t) + 6.0;
+        x = chip(p, s, Rect::new(x, y, w, TOUCH), label, on, t) + 6.0;
     }
-    (x, y + 40.0 - r.y)
+    (x, y + TOUCH + 4.0 - r.y)
 }
 
 /// A rounded button, lit when on; returns where it ends.
@@ -3079,6 +3305,105 @@ mod tests {
                 }
                 let ms = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
                 assert!(ms < budget, "section {n} at {w}: {ms:.1} ms a frame");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lasso_chooses_notes_that_then_move_duplicate_and_delete_together() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = PIANO;
+        s.create.project.patterns[0].notes[4] =
+            (0..4).map(|k| Note::new(k * 2 * STEP, STEP, 60 + k as u8, 100)).collect();
+        paint_at(&mut s, 1200.0, 800.0);
+        tap(&mut s, Cr::Section(PIANO));
+        paint_at(&mut s, 1200.0, 800.0);
+        let g = s.create.piano;
+        let row = |pitch: u8| g.r.y + (f32::from(HIGH) - f32::from(pitch) - g.y0 + 0.5) * KEY_ROW;
+        let col = |step: f32| g.r.x + (step - g.x0) * g.px;
+        tap(&mut s, Cr::Select);
+        // A box over the first three notes.
+        let (a, b) = ((col(0.0) + 1.0, row(63) - KEY_ROW), (col(4.5), row(60) + 4.0));
+        s.create_press(Cr::Grid, a);
+        s.create_drag(Cr::Grid, b.0, b.1);
+        s.create_release(Cr::Grid, b);
+        assert_eq!(s.create.sel, vec![0, 1, 2], "the box takes the notes it touches");
+        // Held on one of them, all three move up two rows and a step on.
+        let on = (col(2.5), row(61));
+        s.create_press(Cr::Grid, on);
+        s.create_drag(Cr::Grid, on.0 + g.px, on.1 - KEY_ROW * 2.0);
+        s.create_release(Cr::Grid, (on.0 + g.px, on.1 - KEY_ROW * 2.0));
+        let notes = &s.create.project.patterns[0].notes[4];
+        let moved: Vec<(u32, u8)> = notes.iter().map(|n| (n.at / STEP, n.pitch)).collect();
+        assert_eq!(moved, [(1, 62), (3, 63), (5, 64), (6, 63)], "together, the last left where it was");
+        s.create_key(Key::Char('d'), Mods { ctrl: true, ..Mods::default() });
+        assert_eq!(s.create.project.patterns[0].notes[4].len(), 7, "three more after them");
+        assert_eq!(s.create.sel, vec![4, 5, 6], "and the copies chosen");
+        assert_eq!(s.create.project.patterns[0].notes[4][4].at, 6 * STEP);
+        s.create_key(Key::Delete, Mods::default());
+        assert_eq!(s.create.project.patterns[0].notes[4].len(), 4, "the copies go together");
+        s.create_key(Key::Char('a'), Mods { ctrl: true, ..Mods::default() });
+        assert_eq!(s.create.sel.len(), 4);
+    }
+
+    #[test]
+    fn a_long_press_on_empty_rows_draws_a_lasso_instead_of_a_note() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = PIANO;
+        s.create.project.patterns[0].notes[4] = vec![Note::new(4 * STEP, STEP, 60, 100)];
+        paint_at(&mut s, 890.0, 411.0);
+        tap(&mut s, Cr::Section(PIANO));
+        paint_at(&mut s, 890.0, 411.0);
+        let g = s.create.piano;
+        let y = g.r.y + (f32::from(HIGH) - 60.0 - g.y0 + 0.5) * KEY_ROW;
+        assert!(y > g.r.y && y < g.r.y + g.r.h, "the roll opens on its notes");
+        let at = (g.r.x + g.px * (0.5 - g.x0), y);
+        s.create_press(Cr::Grid, at);
+        s.create.pressed_at = Some(std::time::Instant::now() - LONG_PRESS);
+        s.create_drag(Cr::Grid, at.0 + g.px * 6.0, at.1 + 2.0);
+        s.create_release(Cr::Grid, (at.0 + g.px * 6.0, at.1 + 2.0));
+        assert_eq!(s.create.project.patterns[0].notes[4].len(), 1, "no note left behind");
+        assert_eq!(s.create.note, Some(0), "the note under the box is chosen");
+    }
+
+    /// The rack and piano roll as pictures at phone landscape and desktop sizes, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn rack_shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            for (name, section) in [("rack", RACK), ("piano", PIANO)] {
+                let mut s = State::new(None, |_| None, None, 48_000);
+                s.view = View::Create;
+                let c = &mut s.create;
+                c.section = section;
+                c.channel = 4;
+                let pat = &mut c.project.patterns[0];
+                for (k, (at, len, pitch)) in
+                    [(0, 3, 36), (4, 2, 43), (6, 2, 41), (8, 4, 39), (12, 2, 36), (14, 2, 34)].into_iter().enumerate()
+                {
+                    pat.notes[4].push(Note::new(at * STEP, len * STEP, pitch, 70 + k as u8 * 9));
+                    pat.notes[3].push(Note::new(at * STEP, STEP, pitch + 12, 90));
+                }
+                c.sel = vec![1, 2, 3];
+                c.centre_notes();
+                let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                p.begin(scale);
+                super::super::paint(&mut p, &mut s, w as f32 / scale, h as f32 / scale);
+                let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+                gpu.render(&mut p, 0);
+                gpu.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for c in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[c[2], c[1], c[0]]);
+                        }
+                    }
+                    std::fs::write(format!("{dir}/{name}_{tag}.ppm"), out).unwrap();
+                });
             }
         }
     }

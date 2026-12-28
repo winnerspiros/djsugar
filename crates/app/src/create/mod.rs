@@ -4,6 +4,7 @@
 pub mod arrange;
 pub mod ideas;
 pub mod live;
+pub mod look;
 pub mod midi;
 pub mod render;
 pub mod sound;
