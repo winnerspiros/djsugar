@@ -38,7 +38,14 @@ impl State {
                     let name = k.next_name();
                     k.singers.push(Singer { name, input: Input::Mic(String::new()) });
                 }
-                k.microphones = voice::microphones();
+                // Listing the inputs asks the system about each device: slow on phones, so off the screen's thread.
+                if k.listing.is_none() {
+                    let (tx, rx) = channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(voice::microphones());
+                    });
+                    k.listing = Some(rx);
+                }
                 if !k.files_scanned && k.scan.is_none() {
                     let (tx, rx) = channel();
                     let roots = crate::library::roots();
@@ -472,6 +479,11 @@ impl State {
             && let Ok(files) = rx.try_recv()
         {
             (k.files, k.files_scanned, k.scan) = (files, true, None);
+        }
+        if let Some(rx) = &k.listing
+            && let Ok(mics) = rx.try_recv()
+        {
+            (k.microphones, k.listing) = (mics, None);
         }
         if let Some(room) = &k.room {
             for v in room.joined() {

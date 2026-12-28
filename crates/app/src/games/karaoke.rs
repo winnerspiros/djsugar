@@ -362,6 +362,7 @@ pub struct Karaoke {
     pub mic: Option<lan::Mic>,
     pub mic_finding: Option<Receiver<Result<lan::Mic, String>>>,
     pub microphones: Vec<String>,
+    pub listing: Option<Receiver<Vec<String>>>,
     pub sing: Option<Sing>,
     pub results: Vec<Score>,
     pub note: Option<String>,
@@ -556,6 +557,7 @@ pub fn local_address() -> Option<String> {
 mod tests {
     use super::*;
     use crate::games::Tap as G;
+    use crate::state::Target;
 
     const SONG: &str = "#TITLE:Midnight Lanterns\n#ARTIST:The Night Owls\n#BPM:240\n: 0 4 0 Dash\n: 4 4 2 ing \n: 8 4 4 through \n: 12 6 5 the \n* 18 8 7 snow\n- 30\n: 32 4 4 In \n: 36 4 2 a \n: 40 6 0 one \n: 46 4 2 horse \n: 50 8 4 o\n: 58 4 4 pen \n: 62 6 2 sleigh\n- 72\n: 74 4 0 O'er \n: 78 4 0 the \n: 82 6 7 fields \n: 88 8 5 we \n: 96 6 4 go\nE";
 
@@ -699,6 +701,50 @@ mod tests {
                 assert!(small.is_none(), "page {page} at {w}x{h}: {small:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_home_page_scrolls_a_thousand_songs_drawing_only_those_in_sight() {
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        let mut p = Painter::new(sugar_ui::Fonts::new(font));
+        let mut s = singing(2);
+        s.games_tap(G::Karaoke(Tap::Stop));
+        s.games_tap(G::Karaoke(Tap::Done));
+        let f = s.games.karaoke.files[0].clone();
+        s.games.karaoke.files = (0..40).map(|_| f.clone()).collect();
+        for n in 0..1000 {
+            s.entries.push(crate::library::file(format!("/m/{n}.mp3").into(), &format!("Song {n}"), "Artist", "m"));
+        }
+        s.search(String::new());
+        streamed(&mut s, "");
+        s.query.clear();
+        let (w, h) = (412.0, 915.0);
+        let mut frames = Vec::new();
+        let mut most = 0;
+        s.pointer_down(3, 200.0, 800.0);
+        for i in 0..240 {
+            if i == 120 {
+                // Far down the list, a finger on it again.
+                s.pointer_up(3, 80.0);
+                s.games.karaoke.scroll.at = 20_000.0;
+                s.pointer_down(3, 200.0, 800.0);
+            }
+            s.pointer_move(3, 200.0, 800.0 - (i % 120) as f32 * 6.0);
+            let t = std::time::Instant::now();
+            s.tick();
+            p.begin(2.6);
+            crate::sugar::paint(&mut p, &mut s, w, h);
+            frames.push(t.elapsed());
+            let tiles =
+                s.hits.iter().filter(|h| matches!(h.target, Target::Games(G::Karaoke(Tap::SingEntry(_))))).count();
+            most = most.max(tiles);
+        }
+        assert!(s.games.karaoke.scroll.at > 20_500.0, "it scrolled: {}", s.games.karaoke.scroll.at);
+        // Three across, rows of about 170 points: the five a screen holds and the two cut at its edges.
+        assert!(most <= 3 * 7, "{most} covers laid out");
+        frames.sort();
+        let mid = frames[frames.len() / 2];
+        assert!(mid < std::time::Duration::from_millis(4), "a frame takes {mid:?}");
     }
 
     /// Songs the streaming services found for `q`, each with a picture, as the search kept apart has them.

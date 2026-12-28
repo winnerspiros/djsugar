@@ -19,7 +19,7 @@ mod split;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use sugar_layout::Rect;
@@ -705,27 +705,35 @@ impl Player {
     }
 }
 
-/// The way to the thread that fetches covers, and the way back.
-type Lines = (Sender<Arc<Path>>, Receiver<(Arc<Path>, Option<Art>)>);
+/// Paths waiting for their cover, newest last, and the bell that wakes the thread fetching them.
+type Asked = Arc<(std::sync::Mutex<Vec<Arc<Path>>>, std::sync::Condvar)>;
+/// The asks, and the way the covers come back.
+type Lines = (Asked, Receiver<(Arc<Path>, Option<Art>)>);
 
 /// The covers of songs not on a deck, fetched off the frame's thread and kept small.
 #[derive(Debug, Default)]
 struct Covers {
-    known: HashMap<Arc<Path>, Option<Art>>,
+    /// Each cover known or on its way (`None` inside while it comes), with when it was last wanted.
+    known: HashMap<Arc<Path>, (Option<Option<Art>>, u64)>,
     lines: Option<Lines>,
     waiting: usize,
+    wanted: u64,
 }
 
 impl Covers {
     /// The most covers kept: more than a screen shows, fewer than the painter holds.
     const KEPT: usize = 96;
     const SIDE: usize = 128;
+    /// Asks kept at most: a list flung past hundreds of songs fetches those it stops on, not those it passed.
+    const ASKED: usize = 24;
 
     fn take_in(&mut self) {
         let Some((_, got)) = &self.lines else { return };
         while let Ok((path, art)) = got.try_recv() {
-            self.waiting = self.waiting.saturating_sub(1);
-            self.known.insert(path, art);
+            if let Some(k) = self.known.get_mut(&path).filter(|k| k.0.is_none()) {
+                self.waiting = self.waiting.saturating_sub(1);
+                k.0 = Some(art);
+            }
         }
     }
 
@@ -735,33 +743,65 @@ impl Covers {
         self.of_file(path)
     }
 
-    /// The cover of the song file at `path`, as [`Covers::of`].
+    /// The cover of the song file at `path`, as [`Covers::of`]: the newest asked is fetched first.
     fn of_file(&mut self, path: &Path) -> Option<&Art> {
-        if !self.known.contains_key(path) {
-            if self.known.len() >= Self::KEPT && self.waiting == 0 {
-                self.known.clear();
-            }
-            let (ask, _) = self.lines.get_or_insert_with(|| {
-                let (ask, asked) = channel::<Arc<Path>>();
-                let (give, got) = channel();
-                std::thread::spawn(move || {
-                    for path in asked {
-                        let art = djsugar_engine::cover::find_sized(&path, "", 2 * Self::SIDE as u32)
-                            .and_then(|c| Art::square(&path.to_string_lossy(), &c, Self::SIDE));
-                        if give.send((path, art)).is_err() {
-                            break;
-                        }
-                    }
-                });
-                (ask, got)
-            });
-            let path: Arc<Path> = path.into();
-            if ask.send(path.clone()).is_ok() {
-                self.waiting += 1;
-            }
-            self.known.insert(path, None);
+        self.wanted += 1;
+        let wanted = self.wanted;
+        if let Some(k) = self.known.get_mut(path) {
+            k.1 = wanted;
+        } else {
+            self.ask(path.into());
         }
-        self.known.get(path).and_then(Option::as_ref)
+        self.known.get(path).and_then(|k| k.0.as_ref()).and_then(Option::as_ref)
+    }
+
+    fn ask(&mut self, path: Arc<Path>) {
+        if self.known.len() >= Self::KEPT {
+            // The cover unwanted longest goes, never one on its way.
+            let old = self.known.iter().filter(|(_, k)| k.0.is_some()).min_by_key(|(_, k)| k.1);
+            if let Some(old) = old.map(|(p, _)| p.clone()) {
+                self.known.remove(&old);
+            }
+        }
+        let (asked, _) = self.lines.get_or_insert_with(|| {
+            let asked: Asked = Default::default();
+            let (give, got) = channel();
+            let to = asked.clone();
+            std::thread::spawn(move || {
+                loop {
+                    let path = {
+                        let (list, bell) = &*to;
+                        let Ok(mut list) = list.lock() else { return };
+                        while list.is_empty() {
+                            let Ok(l) = bell.wait(list) else { return };
+                            list = l;
+                        }
+                        list.pop()
+                    };
+                    let Some(path) = path else { continue };
+                    let art = djsugar_engine::cover::find_sized(&path, "", 2 * Self::SIDE as u32)
+                        .and_then(|c| Art::square(&path.to_string_lossy(), &c, Self::SIDE));
+                    if give.send((path, art)).is_err() {
+                        return;
+                    }
+                }
+            });
+            (asked, got)
+        });
+        let dropped = {
+            let (list, bell) = &**asked;
+            let Ok(mut list) = list.lock() else { return };
+            list.push(path.clone());
+            bell.notify_one();
+            let over = list.len().saturating_sub(Self::ASKED);
+            list.drain(..over).collect::<Vec<_>>()
+        };
+        // Dropped asks are forgotten, to be asked again if they come back into sight.
+        for d in &dropped {
+            self.known.remove(d);
+        }
+        self.waiting = (self.waiting + 1).saturating_sub(dropped.len());
+        self.known.insert(path, (None, self.wanted));
     }
 }
 
@@ -1733,6 +1773,37 @@ mod tests {
     }
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn covers_in_sight_stay_while_a_long_list_flies_past_and_asks_stay_few() {
+        let mut c = Covers::default();
+        let held = Path::new("/nowhere/held.mp3");
+        let settle = |c: &mut Covers| {
+            for _ in 0..2_000 {
+                c.take_in();
+                if c.waiting == 0 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("{} covers never came", c.waiting);
+        };
+        c.of_file(held);
+        settle(&mut c);
+        for n in 0..1_000 {
+            // A frame: what came taken in, the next song asked for and the one held in sight drawn again.
+            c.take_in();
+            c.of_file(Path::new(&format!("/nowhere/{n}.mp3")));
+            c.of_file(held);
+            assert!(c.known.len() <= Covers::KEPT + Covers::ASKED + 4, "{} kept", c.known.len());
+            if n % 100 == 0 {
+                settle(&mut c);
+            }
+        }
+        settle(&mut c);
+        assert!(c.known.get(held).is_some_and(|k| k.0.is_some()), "the cover in sight was never dropped");
+        assert!(c.known.contains_key(Path::new("/nowhere/999.mp3")), "the last asked is fetched");
+    }
 
     fn player() -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
