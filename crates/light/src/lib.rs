@@ -18,6 +18,7 @@ pub mod rdm;
 pub mod sacn;
 pub mod script;
 pub mod show;
+pub mod special;
 pub mod stage;
 pub mod usb;
 mod zip;
