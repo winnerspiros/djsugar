@@ -406,6 +406,7 @@ pub(crate) mod tests {
 
     /// As in the owner's log: a FLAC with a big cover first was heard only once the cover was in, 14 s on.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_flac_with_a_big_picture_plays_once_its_first_frames_are_in() {
         use std::io::{Seek, SeekFrom, Write};
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -478,6 +479,7 @@ pub(crate) mod tests {
 
     /// A streamed file's headers carry no length; it must still decode whole.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn decodes_a_fragmented_file_to_its_end() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fragmented.m4a");
         let audio = decode(&path).unwrap();
@@ -487,6 +489,7 @@ pub(crate) mod tests {
 
     /// WebM says its length only for the file as a whole; it must still play from its front, not be decoded whole.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_webm_says_its_length_before_decoding() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/opus.webm");
         let d = Decoder::open(&path).unwrap();
@@ -516,6 +519,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn audio_plays_while_decoding() {
         let dir = std::env::temp_dir().join(format!("djsugar-stream-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

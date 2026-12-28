@@ -665,6 +665,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_scene_stays_finite_and_bounded() {
         for sc in Scene::ALL {
             let mut s = Station::new(48000.0);
@@ -709,6 +710,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn release_brakes_then_hands_back() {
         let mut s = Station::new(48000.0);
         s.set(Set::Bpm(120.0));

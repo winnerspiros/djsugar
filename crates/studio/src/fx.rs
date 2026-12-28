@@ -1243,6 +1243,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_reverb_tail_decays() {
         let mut rv = Reverb::new(RATE);
         rv.set(3, 1.0);

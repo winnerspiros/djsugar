@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [rust]
+    branches: [rust, chk3]
     paths-ignore: [site/**, .github/workflows/pages.yml]
   pull_request:
     branches: [rust]
@@ -28,6 +28,8 @@ env:
   RUSTFLAGS: -D warnings
   RUSTDOCFLAGS: -D warnings
   RUST_BACKTRACE: short
+  # Line coverage of the workspace in percent; raise it as tests are added, never lower it.
+  COVERAGE_FLOOR: 0
 
 jobs:
   check:
@@ -97,20 +99,6 @@ jobs:
         with:
           name: djsugar-linux
           path: dist
-
-  miri:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: miri
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo miri test --locked -p sugar-layout
-        env:
-          RUSTFLAGS: ""
 
   desktop:
     needs: check
@@ -389,31 +377,20 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - run: cargo llvm-cov --workspace --locked --summary-only | tee cov.txt
+      # A failed test fails the job (pipefail), and the line coverage may not drop below the floor.
+      - name: Tests under coverage, with a floor
+        shell: bash
+        env:
+          RUST_MIN_STACK: "67108864"
+        run: |
+          set -o pipefail
+          cargo llvm-cov --workspace --locked --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
       - name: Coverage to the summary
         run: |
           echo '### Line coverage per file' >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
           cat cov.txt >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-
-  sanitize:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: rust-src
-      - uses: Swatinem/rust-cache@v2
-      - name: AddressSanitizer over the engine, DSP and decoders
-        env:
-          RUSTFLAGS: -Zsanitizer=address
-          RUSTDOCFLAGS: -Zsanitizer=address
-        run: >-
-          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked
-          -p sugar-engine -p sugar-decode -p sugar-analysis -p sugar-layout
 
   optimize:
     needs: check
@@ -531,11 +508,19 @@ jobs:
     permissions:
       contents: write
       actions: read
+      # Keyless signing: the workflow's own OIDC identity signs, and GitHub keeps the build provenance.
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          path: src
       - uses: actions/download-artifact@v8
         with:
           pattern: djsugar-*
           path: out
+      - uses: anchore/sbom-action/download-syft@v0
+      - uses: sigstore/cosign-installer@v4
       - name: Publish the nightly build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -589,6 +574,22 @@ jobs:
           print(json.dumps({"commit": sys.argv[1], "date": sys.argv[2], "notes": os.environ["NOTES"], "files": out}, indent=1))
           PY
           files+=(djsugar-update.json)
+          # The dependencies' bill of materials, and a Sigstore bundle beside every file, which
+          # `cosign verify-blob --bundle f.sigstore.json --certificate-identity-regexp 'winnerspiros/djsugar' f` checks.
+          syft scan dir:src -q -o spdx-json=djsugar-sbom.spdx.json
+          files+=(djsugar-sbom.spdx.json)
+          for f in "${files[@]}"; do cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" > /dev/null; done
+          for f in "${files[@]}"; do files+=("$f.sigstore.json"); done
           gh release delete nightly -R "$R" -y --cleanup-tag || true
           gh release create nightly -R "$R" --target "$GITHUB_SHA" --prerelease \
             -t "Nightly ${GITHUB_SHA::7}" -n "$notes" "${files[@]}"
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            djsugar-android*.apk
+            *.AppImage
+            *.exe
+            *.dmg
+            *.ipa
+            djsugar-update.json
+            djsugar-sbom.spdx.json

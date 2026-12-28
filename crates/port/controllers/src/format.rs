@@ -1204,6 +1204,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn rows_go_over_the_base_mapping() {
         let dir = crate::default_mappings_dir().expect("bundled mappings");
         let base = Mapping::load(&dir.join("Pioneer-DDJ-FLX4.midi.xml")).unwrap();
@@ -1223,6 +1224,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_stock_mapping_converts_and_builds_back_the_same() {
         let dir = crate::default_mappings_dir().expect("bundled mappings");
         for file in [

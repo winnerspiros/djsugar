@@ -620,6 +620,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn in_key_plays_as_the_angles_would() {
         // A transpose a hair off one takes the path through angles; one itself the path without.
         let input = sine(440.0, RATE as usize * 2);
@@ -631,6 +632,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn transpose_moves_pitch() {
         for (factor, want) in [(2.0, 880.0), (1.26, 554.4), (0.8, 352.0)] {
             let mut s = Stretch::preset_default(2, RATE);
@@ -644,6 +646,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn stretching_keeps_pitch_and_level() {
         for rate in [0.5, 1.0, 1.5, 4.0] {
             let mut s = Stretch::preset_default(2, RATE);
@@ -656,6 +659,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn unity_is_transparent_after_the_latency() {
         let mut s = Stretch::preset_default(2, RATE);
         let input = sine(440.0, RATE as usize * 2);
@@ -668,6 +672,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_click_comes_out_after_the_latency() {
         let mut s = Stretch::preset_default(2, RATE);
         let mut input = vec![0.0f32; RATE as usize * 2];
@@ -694,6 +699,7 @@ mod tests {
 
     /// Buffers with no input hold the input still and keep playing.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn empty_input_freezes() {
         let mut s = Stretch::preset_default(2, RATE);
         let input = sine(440.0, RATE as usize);
@@ -706,6 +712,7 @@ mod tests {
 
     /// Split work plays the same audio, an interval later.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn split_matches_whole_blocks_an_interval_later() {
         let input = sine(440.0, RATE as usize * 2);
         let mut a = Stretch::preset_default(2, RATE);
@@ -720,6 +727,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn warming_a_seek_step_by_step_plays_as_the_seek_does() {
         let input = sine(440.0, RATE as usize);
         let mut a = Stretch::preset_default_split(2, RATE);
@@ -745,6 +753,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn split_seek_starts_without_a_fade_in() {
         let mut s = Stretch::preset_default_split(2, RATE);
         let input = sine(440.0, RATE as usize);

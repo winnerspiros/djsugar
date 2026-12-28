@@ -307,6 +307,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_ctc_aligner_keeps_each_word_where_it_is_sung_through_a_long_song() {
         // 150 s of frames, a word "ab" sung every 1.5 s: each must start where it is heard, not squeezed into the
         // first minute with the words given to it past those sung there.

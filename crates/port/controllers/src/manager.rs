@@ -1193,6 +1193,7 @@ mod tests {
 
     /// Every bundled mapping parses, and binds something.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_bundled_mapping_reads() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../res/controllers");
         let mut broken = Vec::new();
@@ -1243,6 +1244,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn matches_ports_to_mappings() {
         let dir = crate::default_mappings_dir().unwrap();
         let mappings = list_mappings(&dir);

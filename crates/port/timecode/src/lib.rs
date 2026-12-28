@@ -335,6 +335,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_format_names_each_place_once() {
         for f in &FORMATS {
             let places = f.prepare();
@@ -355,6 +356,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn reads_speed_and_place_forwards() {
         for f in &FORMATS {
             let start = 5_000.0;
@@ -368,6 +370,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn reads_speed_and_place_backwards_and_off_pitch() {
         // One of each channel layout: plain, all three switched, phase alone, polarity alone.
         for (f, speed) in [0, 3, 5, 7].iter().flat_map(|&i| [-1.0, -0.5, 0.92, 1.08].map(|s| (&FORMATS[i], s))) {
@@ -382,6 +385,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn hiss_does_not_lose_the_place() {
         let f = &FORMATS[3];
         let d = decode(f, &f.signal(1_000_000.0, 1.0, 44_100, 0.5, 0.05));

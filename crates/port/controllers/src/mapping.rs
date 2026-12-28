@@ -488,6 +488,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn names_from_the_head_match_the_whole_file() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../res/controllers");
         let mut checked = 0;
@@ -591,6 +592,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn reads_the_bundled_mappings() {
         let dir = crate::default_mappings_dir().expect("bundled mappings");
         for file in [

@@ -517,6 +517,7 @@ mod tests {
     use crate::synth;
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn round_trips_and_notices_changed_files() {
         let dir = std::env::temp_dir().join(format!("djsugar-cache-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

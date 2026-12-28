@@ -84,6 +84,7 @@ fn round_trip(l: &[f32], r: &[f32], bitrate: u32) -> (usize, [Vec<f32>; 2], usiz
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn a_sine_comes_back_in_time_and_clean() {
     let n = 48_000;
     let l: Vec<f32> = (0..n).map(|t| 0.5 * (2.0 * std::f32::consts::PI * 1000.0 * t as f32 / 48_000.0).sin()).collect();
@@ -99,6 +100,7 @@ fn a_sine_comes_back_in_time_and_clean() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn noise_keeps_its_level() {
     let n = 48_000;
     let l: Vec<f32> = noise(1, n).iter().map(|v| v * 0.3).collect();
@@ -112,6 +114,7 @@ fn noise_keeps_its_level() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn music_like_sound_at_both_rates() {
     let n = 48_000 * 6;
     let [l, r] = music(n);
@@ -268,6 +271,7 @@ fn real_drums() -> Vec<(&'static str, [Vec<f32>; 2])> {
 
 /// Not a pass mark: prints bitrate, SNR, NMR, audible bands and speed for each signal, for the record.
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn quality_report() {
     let n = 48_000 * 8;
     let tau = 2.0 * std::f32::consts::PI;
@@ -300,6 +304,7 @@ fn quality_report() {
 
 /// The four stem-like signals at one bitrate each and with the song's budget shared: sizes and audible bands.
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn shared_budget_report() {
     let n = 48_000 * 8;
     let mut sigs = stems_like(n);

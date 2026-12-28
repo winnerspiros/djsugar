@@ -298,6 +298,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn finds_tempo_across_the_range() {
         for bpm in [84.0, 100.0, 124.0, 128.0, 140.0, 174.0] {
             let g = grid(44100, &clicks(44100, bpm, 3000.0, 30.0)).unwrap();
@@ -325,6 +326,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn finds_major_and_minor_keys() {
         let c_major = [[60, 64, 67], [65, 69, 72], [67, 71, 74], [60, 64, 67]];
         let k = key(44100, &chords(44100, &c_major, 8.0)).unwrap();
@@ -338,6 +340,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn silence_has_no_grid() {
         assert!(grid(44100, &vec![[0.0; 2]; 44100 * 10]).is_none());
     }

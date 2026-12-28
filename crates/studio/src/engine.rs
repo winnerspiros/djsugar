@@ -348,6 +348,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn notes_start_on_their_exact_sample_whatever_the_buffer() {
         let mut p = Project::new("T");
         let mut bank = Bank::default();
@@ -375,6 +376,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn tempo_changes_move_later_notes() {
         let mut p = Project::new("Tempo");
         let mut bank = Bank::default();

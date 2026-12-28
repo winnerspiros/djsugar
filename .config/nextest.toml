@@ -1,0 +1,14 @@
+# Miri runs each test in its own interpreter; one that takes over ten minutes there is stopped and fails the job.
+[profile.miri]
+slow-timeout = { period = "120s", terminate-after = 5 }
+fail-fast = false
+failure-output = "final"
+
+[profile.miri.junit]
+path = "junit.xml"
+
+# CI: every failure listed at the end, slow tests named.
+[profile.ci]
+fail-fast = false
+failure-output = "final"
+slow-timeout = { period = "60s", terminate-after = 10 }

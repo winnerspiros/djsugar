@@ -158,6 +158,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_box_room_comes_back_as_its_walls() {
         let room = [4.0, 2.5, 3.0];
         let lens = Lens { fx: 40.0, fy: 40.0, cx: 40.0, cy: 30.0 };

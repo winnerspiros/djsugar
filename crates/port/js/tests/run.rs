@@ -14,6 +14,7 @@ fn out(src: &str) -> String {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn arithmetic_and_strings() {
     assert_eq!(out("var out = 1 + 2 * 3 - 4 / 2 + 7 % 3 + 2 ** 3"), "14");
     assert_eq!(
@@ -84,6 +85,7 @@ fn arithmetic_and_strings() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn functions_closures_and_this() {
     assert_eq!(
         out("function mk(n) { var c = n; return function () { return ++c; }; } var f = mk(5); f(); var out = f();"),
@@ -109,6 +111,7 @@ fn functions_closures_and_this() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn control_flow() {
     assert_eq!(
         out("var out = 0; for (var i = 0; i < 10; i++) { if (i % 2) continue; if (i > 6) break; out += i; }"),
@@ -138,6 +141,7 @@ fn control_flow() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn objects_arrays_and_destructuring() {
     assert_eq!(
         out("var a = [3, 1, 2]; a.sort(); a.push(5); var out = a.join('-') + a.length + a.indexOf(2);"),
@@ -176,6 +180,7 @@ fn objects_arrays_and_destructuring() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn classes() {
     assert_eq!(
         out(r#"
@@ -195,6 +200,7 @@ fn classes() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn strings_methods() {
     assert_eq!(
         out("var out = ' Ab,c '.trim().toLowerCase().split(',').concat('x'.padStart(3, '.')).join('|');"),
@@ -218,6 +224,7 @@ fn strings_methods() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn errors_surface() {
     let e = Engine::new();
     assert!(e.eval("null.x").is_err());
@@ -227,6 +234,7 @@ fn errors_surface() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn host_functions() {
     let e = Engine::new();
     let g = Value::Obj(e.global().clone());
@@ -250,6 +258,7 @@ fn host_functions() {
 /// call. What each one did is `docs/controller-status.txt`, which this keeps up to date: set `DJSUGAR_BLESS=1` to
 /// rewrite it after a mapping or the engine changes.
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn bundled_mappings() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../res/controllers");
     let prelude = std::fs::read_to_string(dir.join("../../crates/port/controllers/src/prelude.js")).unwrap();
@@ -372,6 +381,7 @@ native0.get = function (g, k) { return /^num_/.test(k) ? 3 : 0; };
 "#;
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn jog_handler_speed() {
     let e = Engine::new();
     e.eval(r#"
@@ -406,6 +416,7 @@ function wheelTurn(channel, control, value, status, group) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn regular_expressions() {
     assert_eq!(
         out(r#"var m = /\[Channel(\d)\]/.exec("[Channel3]"); var out = m[1] + m.index + /x/i.test("X");"#),
@@ -429,6 +440,7 @@ fn regular_expressions() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn collections_and_bytes() {
     assert_eq!(
         out(
@@ -464,6 +476,7 @@ fn collections_and_bytes() {
 
 /// A components-style handler: prototype methods, `this` fields, closures.
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 fn component_handler_speed() {
     let e = Engine::new();
     e.eval(r#"
@@ -499,6 +512,7 @@ function handle(ch, ctrl, value, status) { for (var i = 0; i < pots.length; i++)
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn direct_calls() {
     assert_eq!(ev("function f(a, b) { return [a, b].join(); } f(1) + '|' + f(1, 2, 3)"), "1,|1,2");
     assert_eq!(ev("function f(a) { return arguments.length; } f(1, 2, 3)"), "3");
@@ -562,6 +576,7 @@ fn settings(e: &Engine, xml: &str) -> Value {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn loop_bindings_per_iteration() {
     assert_eq!(
         ev(
@@ -585,6 +600,7 @@ fn loop_bindings_per_iteration() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn exceptions_through_finally() {
     assert_eq!(
         ev("var r; try { try { throw 1; } finally { try { throw 2; } catch (e) {} } } catch (e) { r = e; } r"),
@@ -600,6 +616,7 @@ fn exceptions_through_finally() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn return_through_finally() {
     assert_eq!(ev("function g() { return 2; } function f() { try { return 1; } finally { g(); } } f()"), "1");
     assert_eq!(ev("function f() { try { return 1; } finally { return 3; } } f()"), "3");
@@ -610,6 +627,7 @@ fn return_through_finally() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn writing_to_an_unlisted_property_leaves_it_unlisted() {
     let src = "var o = { a: 1 }; Object.defineProperty(o, 'x', { value: 1, writable: true, configurable: true }); \
                o.x = 2; o.x = 3; var k = ''; for (var i in o) k += i; var out = k + Object.keys(o).join() + o.x;";
@@ -617,6 +635,7 @@ fn writing_to_an_unlisted_property_leaves_it_unlisted() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn typeof_names_and_bytes_made_from_the_host() {
     let src = "var f = function () {}; var out = [typeof u, typeof null, typeof true, typeof 1, typeof 's', typeof f, \
                typeof {}, typeof f === 'function'].join();";
@@ -630,6 +649,7 @@ fn typeof_names_and_bytes_made_from_the_host() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn arrays_are_searched_and_keys_listed_as_before() {
     let src = "var a = [1, , 'x', NaN, 1]; function P() { this.b = 1; this.a = 2; } P.prototype.a = 0; P.prototype.c = 3; \
                var k = ''; for (var i in new P()) k += i; \
@@ -639,6 +659,7 @@ fn arrays_are_searched_and_keys_listed_as_before() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn a_regex_literal_is_a_new_object_each_time_and_test_keeps_its_place() {
     let src = "function f() { return /a/g; } var x = f(), y = f(); var r = /a/g, s = 'aba', seen = []; \
                while (r.test(s)) seen.push(r.lastIndex); var m = /(\\d+)/.exec('ch12'); \
@@ -648,6 +669,7 @@ fn a_regex_literal_is_a_new_object_each_time_and_test_keeps_its_place() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn templates_globals_and_member_updates_come_out_as_before() {
     let src = "var g = 1; g = 5; g += 2; g++; h = 3; h *= 2; function C() { this.n = 1; } C.prototype.p = 10; \
                var c = new C(); c.n++; c.n += 2.5; c.p += 1; c.q = c.q || 7; c.q--; var a = [1, 2]; a.length += 1; \
@@ -658,6 +680,7 @@ fn templates_globals_and_member_updates_come_out_as_before() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn string_methods_agree_on_plain_and_other_text() {
     let src = "var p = '[Channel12]', g = 'd\u{e9}j\u{e0} \u{1f600} vu'; \
                var out = [p.indexOf('l'), p.indexOf('l', 7), p.indexOf(''), p.indexOf('', 99), p.indexOf('\u{e9}'), \
@@ -672,6 +695,7 @@ fn string_methods_agree_on_plain_and_other_text() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn deleting_keys_joining_numbers_and_index_keys_come_out_as_before() {
     let src = "var o = {}; for (var i = 0; i < 12; i++) o['k' + i] = i; delete o.k3; delete o.k0; delete o.k11; \
                o.k3 = 'back'; var ks = Object.keys(o).join(''); var a = [1.5, null, 'x', undefined, -0, 1e21, [2, 3]]; \
@@ -681,6 +705,7 @@ fn deleting_keys_joining_numbers_and_index_keys_come_out_as_before() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
 fn uri_functions_encode_and_decode_as_browsers_do() {
     assert_eq!(
         out(

@@ -769,6 +769,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "times a lamp's real delays, which Miri runs far slower than asked")]
     fn a_slow_lamp_never_holds_the_tick_and_gets_the_newest_look() {
         let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut rig = Rig::default();
@@ -804,6 +805,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "times a lamp's real delays, which Miri runs far slower than asked")]
     fn a_change_goes_out_early_by_the_measured_delay() {
         let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut rig = Rig::default();
@@ -848,6 +850,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "times a lamp's real delays, which Miri runs far slower than asked")]
     fn the_delay_is_timed_on_connecting_and_follows_a_change() {
         let delay = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(100));
         let mut w = Worker::spawn(Box::new(Probed(delay.clone())));

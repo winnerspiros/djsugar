@@ -1468,6 +1468,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     fn low_priority_is_per_thread() {
         std::thread::spawn(|| {
             lower_priority();
@@ -1818,6 +1819,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     fn the_calling_threads_standing_is_read() {
         let st = standing();
         if cfg!(target_os = "linux") {

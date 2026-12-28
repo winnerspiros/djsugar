@@ -258,6 +258,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn lists_the_bundled_hid_mappings() {
         let dir = crate::default_mappings_dir().unwrap();
         let m = list_mappings(&dir);

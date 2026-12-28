@@ -617,6 +617,7 @@ mod tests {
     /// A stream of sound alone is told as a download under way once its first piece is in, its front written,
     /// while a later piece is still held back by the server: a deck can play it before the rest comes.
     #[test]
+    #[cfg_attr(miri, ignore = "its local server's threads still accept when the test ends, which Miri reports")]
     fn a_stream_of_pieces_plays_from_its_first_piece() {
         use std::io::{BufRead, Read, Write};
         let programs = [0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0x00, 0, 0, 0, 0];

@@ -252,6 +252,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_full_scale_sine_in_both_channels_reads_zero_lufs_and_zero_true_peak() {
         let rate = 48_000.0;
         let s = sine(997.0, 1.0, 5.0, rate);
@@ -275,6 +276,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn silence_and_out_of_phase_channels_read_as_such_and_gain_meets_the_target() {
         let rate = 44_100.0;
         let quiet = vec![0.0; 44_100 * 2];
