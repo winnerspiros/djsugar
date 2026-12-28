@@ -65,12 +65,12 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
             popup(p, lr, part, g.at, calm);
         }
     }
-    let waiting = !g.started || (g.melody.is_some() && g.lines.iter().all(Vec::is_empty));
+    let waiting = !g.started;
     if let Some(g) = s.games.karaoke.sing.as_mut() {
         g.mids = mids;
     }
     if waiting {
-        loading(p, s, main);
+        super::lead::draw(p, s, main);
     }
     if wide {
         panel(p, s, Rect::new(r.x + r.w - pw, r.y, pw, r.h));
@@ -729,51 +729,6 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, narrow: bool) {
     }
     p.glow(bx + bw * k - 6.0, ly - 6.0, 12.0, 12.0, 6.0, 6.0, fade(PINK, 0x80));
     p.disc(bx + bw * k, ly, 4.5, WHITE, WHITE);
-}
-
-/// The card shown while the song gets ready: its cover and name, and the steps done, under way and to come.
-fn loading(p: &mut Painter, s: &mut State, r: Rect) {
-    let Some(g) = s.games.karaoke.sing.as_ref() else { return };
-    let d = g.deck;
-    let loaded = !s.decks[d].loading && s.decks[d].loaded.is_some();
-    let stems = s.telemetry.decks[d].stems > 0 || g.started;
-    let melody_done = g.melody.is_none() && g.started;
-    let (title, artist, from_file, frame) = (g.title.clone(), g.artist.clone(), g.from_file, s.games.karaoke.frame);
-    p.layer();
-    p.rect(r.x, r.y, r.w, r.h, 0.0, fade(GROUND, 0xb8));
-    let w = (r.w - 32.0).min(420.0);
-    let c = Rect::new(r.x + (r.w - w) * 0.5, r.y + (r.h - 340.0).max(16.0) * 0.45, w, 340.0);
-    card(p, c, 20.0);
-    let cs = 104.0;
-    let cover_r = Rect::new(c.x + (c.w - cs) * 0.5, c.y + 22.0, cs, cs);
-    p.glow(cover_r.x, cover_r.y + 10.0, cs, cs, 14.0, 22.0, fade(rgb(0x000000), 0xb0));
-    sung_cover(p, s, cover_r, 14.0);
-    centred(p, Rect::new(c.x + 16.0, c.y + 142.0, c.w - 32.0, 30.0), st(21.0, Weight::Bold, INK), &title);
-    centred(p, Rect::new(c.x + 16.0, c.y + 168.0, c.w - 32.0, 20.0), st(13.0, Weight::Regular, MUTED), &artist);
-    let third = if from_file { "Reading the notes" } else { "Finding the melody" };
-    let steps = [("Loading the song", loaded), ("Taking the voice out", stems), (third, melody_done)];
-    let now = steps.iter().position(|s| !s.1);
-    for (n, (label, done)) in steps.iter().enumerate() {
-        let y = c.y + 210.0 + n as f32 * 30.0;
-        let x = c.x + 34.0;
-        if *done {
-            check(p, (x, y - 4.0), 12.0, OK);
-        } else if now == Some(n) {
-            spinner(p, (x, y - 4.0), 6.0, frame, PINK);
-        } else {
-            p.arc(x, y - 4.0, 6.0, 1.5, 0.0, 1.0, DIMMER);
-        }
-        let ink = if now == Some(n) {
-            INK
-        } else if *done {
-            MUTED
-        } else {
-            DIMMER
-        };
-        p.text(x + 20.0, y + 1.0, st(14.0, Weight::Regular, ink), label);
-    }
-    let sub = "Songs start as soon as the voice is out; the rest is worked out while you sing.";
-    p.text_in(c.x + 28.0, c.y + c.h - 20.0, c.w - 56.0, st(11.5, Weight::Regular, DIMMER), sub);
 }
 
 /// The settings pane: its parts as tabs, then each part's chips, switches and sliders.

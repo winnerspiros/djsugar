@@ -8,6 +8,7 @@ use std::sync::mpsc::Receiver;
 
 pub mod ear;
 mod home;
+mod lead;
 pub(crate) mod look;
 mod party;
 mod results;
@@ -93,6 +94,10 @@ pub enum Tap {
     MicCheck,
     /// A song found on the streaming services, by its place among the search's songs: fetched, then sung.
     SingHit(u16),
+    /// Leaves a song still getting ready or counting in, nothing scored.
+    Cancel,
+    /// Sings a song whose voice would not come out with its own voice in.
+    Original,
 }
 
 /// The sliders of the settings pane.
@@ -349,12 +354,33 @@ pub struct Sing {
     pub looked: Option<std::time::Instant>,
     pub status: String,
     pub started: bool,
-    /// Ticks waited for the stems, and whether the notes came from a song file.
-    pub waited: u32,
+    /// Where the song stands before it plays, and whether the notes came from a song file.
+    pub lead: Lead,
     pub from_file: bool,
     /// The song's seconds as last seen, and when the deck was last heard playing.
     pub at: f64,
     pub idle: u32,
+}
+
+/// A song before it plays: nothing is heard until its voice is out and it is counted in.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Lead {
+    /// Getting ready: when the voice was asked out, how much of it is out (0 to 1), and since when it all is.
+    Getting { asked: Option<std::time::Instant>, split: f32, out: Option<std::time::Instant> },
+    /// The voice would not come out, and why: sung with it in, or left.
+    Stuck(String),
+    /// Counted in from `from`, a number every `beat` seconds, then played from `start` seconds.
+    Counting { from: std::time::Instant, beat: f64, start: f64 },
+}
+
+/// Numbers counted in before a song plays.
+pub const COUNT: u8 = 3;
+
+/// The number shown `secs` into a count in of `beat` seconds a number, and how far through its beat (0 to 1);
+/// None once the count is over.
+pub fn count_at(secs: f64, beat: f64) -> Option<(u8, f32)> {
+    let k = secs.max(0.0) / beat.max(0.01);
+    (k < f64::from(COUNT)).then(|| (COUNT - k as u8, k.fract() as f32))
 }
 
 /// How the words of a song sung stand, told on the stage.
@@ -589,6 +615,9 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         party::mic_check(p, s, r);
     } else if s.games.karaoke.sing.is_some() {
         stage::draw(p, s, r);
+    } else if s.games.karaoke.fetch.is_some() {
+        look::ground(p, r, 1.0);
+        lead::draw(p, s, r);
     } else if !s.games.karaoke.results.is_empty() {
         results::draw(p, s, r);
     } else if s.games.karaoke.page == Page::Party {
@@ -906,7 +935,21 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         for (w, h) in [(412.0f32, 915.0f32), (915.0, 412.0), (1920.0, 1080.0)] {
             let scale = if w < 1000.0 { 2.0 } else { 1.0 };
-            let names = ["sing", "duet", "results", "home", "party", "panel", "loading", "mic", "streamed"];
+            let names = [
+                "sing",
+                "duet",
+                "results",
+                "home",
+                "party",
+                "panel",
+                "loading",
+                "mic",
+                "streamed",
+                "getting",
+                "stuck",
+                "countdown",
+                "fetching",
+            ];
             for (n, name) in names.iter().enumerate() {
                 let mut s = singing(if n == 1 || n == 2 { 3 } else { 1 });
                 match n {
@@ -943,6 +986,30 @@ mod tests {
                         s.games_tap(G::Karaoke(Tap::Stop));
                         s.games_tap(G::Karaoke(Tap::Done));
                         streamed(&mut s, "night");
+                    }
+                    9..=11 => {
+                        let e =
+                            crate::library::file("/nowhere/t.ogg".into(), "Midnight Lanterns", "The Night Owls", "");
+                        s.decks[0].loaded = Some(crate::state::Loaded::drawn(e, 180, Default::default()));
+                        s.decks[0].loading = false;
+                        let g = s.games.karaoke.sing.as_mut().expect("singing");
+                        let now = crate::clock::now();
+                        g.lead = match n {
+                            9 => Lead::Getting { asked: Some(now), split: 0.42, out: None },
+                            10 => Lead::Stuck("Taking the voice out is slow here: 63% after a minute.".into()),
+                            _ => Lead::Counting {
+                                from: now - std::time::Duration::from_millis(1300),
+                                beat: 1.0,
+                                start: 0.0,
+                            },
+                        };
+                    }
+                    12 => {
+                        s.games_tap(G::Karaoke(Tap::Stop));
+                        s.games_tap(G::Karaoke(Tap::Done));
+                        streamed(&mut s, "night");
+                        s.games.karaoke.fetch = Some(("hit1".into(), "Nightcall".into(), 0));
+                        s.hub.fetching.push(("hit1".into(), 0, 0.37));
                     }
                     _ => {}
                 }

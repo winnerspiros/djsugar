@@ -127,6 +127,20 @@ pub(crate) fn unask(deck: usize) {
         s.store(0, std::sync::atomic::Ordering::Relaxed);
     }
     ASKED.fetch_and(!(1 << deck.min(31)), std::sync::atomic::Ordering::Relaxed);
+    FAILED.fetch_and(!(1 << deck.min(31)), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Decks whose song's stems could not be made, a bit each, until the deck loads another.
+static FAILED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The stems of the song on `deck` could not be made.
+pub(crate) fn fail(deck: usize) {
+    FAILED.fetch_or(1 << deck.min(31), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the stems of the song on `deck` could not be made, so waiting for them is in vain.
+pub fn failed(deck: usize) -> bool {
+    FAILED.load(std::sync::atomic::Ordering::Relaxed) & (1 << deck.min(31)) != 0
 }
 
 /// Seconds of sound the last whole song was separated in a second, its waits for heat counted; 0 before one.
@@ -1134,6 +1148,16 @@ mod tests {
             let [l, r] = read(j * fine, ((j + 1) * fine).min(len));
             back(j, (0..SOURCES.len()).map(|_| [&l[..], &r[..]]).collect())
         })
+    }
+
+    #[test]
+    fn stems_that_failed_are_told_until_the_deck_loads_another() {
+        let d = 30;
+        assert!(!failed(d));
+        fail(d);
+        assert!(failed(d) && !failed(d - 1));
+        unask(d);
+        assert!(!failed(d), "a new song waits for its own stems");
     }
 
     /// What the work around the stem model costs per second of sound at 48 kHz, with the model stubbed out:

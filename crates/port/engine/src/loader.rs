@@ -572,6 +572,7 @@ fn separate_on_load(
             }
             if let Err(e) = separation::separate_deck(deck, &audio, start, until, go) {
                 crate::note(&format!("no stems on load: {e}"));
+                separation::fail(deck);
                 return;
             }
             if span.is_none() {
@@ -600,6 +601,7 @@ fn separate_on_load(
     });
     if let Err(e) = spawned {
         crate::note(&format!("could not start separating stems: {e}"));
+        separation::fail(deck);
     }
 }
 

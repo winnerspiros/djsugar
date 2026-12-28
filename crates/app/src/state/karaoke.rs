@@ -15,7 +15,7 @@ use sugar_engine::Command;
 use super::{Job, Shelf, Source, State, entry_key};
 use crate::games::karaoke::ear::{self, Ear, Heard, Knobs};
 use crate::games::karaoke::{
-    COLOURS, Input, Karaoke, Part, Score, Sing, Slider, Song, TEMPO_STEP, TEMPO_STEPS, Tap, Turn,
+    COLOURS, COUNT, Input, Karaoke, Lead, Part, Score, Sing, Slider, Song, TEMPO_STEP, TEMPO_STEPS, Tap, Turn,
 };
 use crate::games::{self, karaoke};
 
@@ -24,8 +24,15 @@ const DECK: usize = 0;
 const VOCAL: usize = 3;
 /// How loud the song's own voice stays when kept as a guide.
 const GUIDE: f32 = 0.18;
-/// Ticks to wait for the stems before singing on without the voice taken out.
-const STEMS_WAIT: u32 = 60 * 90;
+/// Seconds the voice may take to come out before the singers are asked what to do.
+const STEMS_WAIT: f64 = 60.0;
+/// Seconds the words may take to be timed once the voice is out.
+const WORDS_WAIT: f64 = 20.0;
+/// A first line later than `INTRO` seconds is begun `LEAD_IN` seconds before.
+const INTRO: f64 = 12.0;
+const LEAD_IN: f64 = 4.0;
+/// The shortest beat a count in takes a number on; a quicker tempo counts every other beat.
+const SLOWEST_COUNT: f64 = 0.6;
 /// Ticks the deck may stand still before the song is taken as over.
 const STILL: u32 = 90;
 
@@ -119,8 +126,9 @@ impl State {
                 let was = std::mem::replace(&mut k.pane, karaoke::Pane::Mix);
                 k.panel = was != karaoke::Pane::Mix || !k.panel;
             }
+            // Before the count ends the song stays where the count put it.
             Tap::Restart => {
-                let Some(g) = &mut k.sing else { return };
+                let Some(g) = k.sing.as_mut().filter(|g| g.started) else { return };
                 for part in &mut g.parts {
                     let lines = part.scorer.lines().to_vec();
                     let key = part.scorer.key;
@@ -135,8 +143,10 @@ impl State {
             Tap::Pause => {
                 let Some(g) = &mut k.sing else { return };
                 g.paused = !g.paused;
-                let (d, play) = (g.deck, !g.paused);
-                self.send(Command::Play(d, play));
+                let (d, play, started) = (g.deck, !g.paused, g.started);
+                if started {
+                    self.send(Command::Play(d, play));
+                }
             }
             Tap::QueueEntry(i) | Tap::SingEntry(i) => {
                 let Some(e) = self.entries.get(i as usize).cloned() else { return };
@@ -280,7 +290,17 @@ impl State {
                 }
             }
             Tap::Sing(i) => self.karaoke_start(usize::from(i)),
-            Tap::Stop => self.karaoke_end(),
+            // A song left before it played has nothing to score.
+            Tap::Stop if k.sing.as_ref().is_some_and(|g| g.started) => self.karaoke_end(true),
+            Tap::Stop | Tap::Cancel => self.karaoke_cancel(),
+            Tap::Original => {
+                let Some(g) = &self.games.karaoke.sing else { return };
+                if matches!(g.lead, Lead::Stuck(_)) {
+                    crate::log::note(&format!("karaoke: \"{}\" sung with its own voice in", g.title));
+                    self.karaoke_look();
+                    self.karaoke_count_in();
+                }
+            }
             Tap::Done => k.results.clear(),
             // Pressed and dragged with the finger's place (see `karaoke_slide`).
             Tap::Slide(_) => {}
@@ -442,7 +462,7 @@ impl State {
             started: false,
             at: 0.0,
             idle: 0,
-            waited: 0,
+            lead: Lead::Getting { asked: None, split: 0.0, out: None },
             from_file,
         });
     }
@@ -469,8 +489,8 @@ impl State {
         }
     }
 
-    /// Ends the song being sung: each singer's take saved and their scores shown.
-    fn karaoke_end(&mut self) {
+    /// Ends the song being sung: when `scored`, each singer's take saved and their scores shown.
+    fn karaoke_end(&mut self, scored: bool) {
         let Some(g) = self.games.karaoke.sing.take() else { return };
         self.send(Command::Play(g.deck, false));
         self.send(Command::StemLevel(g.deck, VOCAL, 1.0));
@@ -478,7 +498,7 @@ impl State {
         let dir = crate::library::recordings_dir().map(|d| d.join("Karaoke"));
         let k = &self.games.karaoke;
         let song = self.control.as_ref().and_then(|c| c.deck_audio(g.deck)).filter(|_| !k.voice_only);
-        let keep = !k.no_takes;
+        let keep = !k.no_takes && scored;
         let (lag, vocal, music) = (k.delay, if k.guide { GUIDE } else { 0.0 }, k.levels.music);
         let mut results = Vec::new();
         for part in g.parts {
@@ -507,8 +527,26 @@ impl State {
                 self.games.karaoke.phones.push(v);
             }
         }
-        self.games.karaoke.results = results;
-        self.games.karaoke.results_at = self.games.karaoke.frame;
+        if scored {
+            self.games.karaoke.results = results;
+            self.games.karaoke.results_at = self.games.karaoke.frame;
+        }
+    }
+
+    /// Leaves a song before it plays: its download called off, the deck stopped, nothing scored.
+    fn karaoke_cancel(&mut self) {
+        let k = &mut self.games.karaoke;
+        k.note = None;
+        if let Some((id, title, _)) = k.fetch.take() {
+            crate::log::note(&format!("karaoke: getting \"{title}\" called off"));
+            if let Some(n) = self.hub.fetching.iter().position(|f| f.0 == id) {
+                self.hub.stop(n);
+            }
+        }
+        if let Some(g) = &self.games.karaoke.sing {
+            crate::log::note(&format!("karaoke: \"{}\" left before it played", g.title));
+        }
+        self.karaoke_end(false);
     }
 
     /// Karaoke's turn each frame: phones joining, the calibration's end, and the song being sung.
@@ -697,105 +735,13 @@ impl State {
     }
 
     fn karaoke_sing_tick(&mut self) {
-        let Some(g) = &mut self.games.karaoke.sing else { return };
+        let Some(g) = &self.games.karaoke.sing else { return };
         let d = g.deck;
-        let ready = !self.decks[d].loading && self.decks[d].loaded.is_some();
-        if !ready {
-            return;
-        }
         if !g.started {
-            let stems = self.telemetry.decks[d].stems > 0;
-            if !stems {
-                if g.waited == 0 {
-                    djsugar_engine::separation::ask(d);
-                }
-                g.waited += 1;
-                if g.waited < STEMS_WAIT {
-                    // The meters move while the song waits for its stems, so a singer sees the mic is heard.
-                    let fx = self.games.karaoke.fx;
-                    for part in &mut g.parts {
-                        let Some(l) = &part.line else { continue };
-                        l.knobs(Knobs { at: 0.0, speed: 1.0, gain: part.gain, fx, monitor: 0.0, started: false });
-                        for h in l.heard() {
-                            part.heard.0 = true;
-                            part.level = part.level * 0.8 + h.level * 0.2;
-                        }
-                    }
-                    return;
-                }
-            }
-            g.started = true;
-            g.looked = Some(crate::clock::now());
-            if !g.from_file {
-                g.status = "Finding the melody...".into();
-                if let Some(l) = &self.decks[d].loaded
-                    && let Source::File(path) = &l.entry.source
-                {
-                    let ((tell, took), at): (_, Arc<std::path::Path>) = (channel(), path.clone());
-                    std::thread::spawn(move || {
-                        let _ = tell.send(melody::of_track(&at));
-                    });
-                    g.melody = Some(took);
-                    // Where the load does not look the words up and time them by ear itself, karaoke does.
-                    let online = self.settings.on(crate::settings::Opt::LyricsOnline);
-                    let ear = self.settings.on(crate::settings::Opt::LyricsByEar);
-                    if !(online && ear) && l.lyrics.lines.iter().all(|w| w.start.is_none()) {
-                        crate::log::note(&format!("karaoke: looking up and timing the words of \"{}\"", l.entry.title));
-                        let secs = l.frames as f64 / f64::from(l.rate.max(1));
-                        let (tx, p, e, kept) =
-                            (self.jobs.0.clone(), path.clone(), l.entry.clone(), l.lyrics.lines.clone());
-                        std::thread::spawn(move || super::words(d, &p, &e, secs, kept, (true, true), &tx));
-                    }
-                }
-            }
-            self.send(Command::Seek(d, 0.0));
-            self.karaoke_apply();
-            self.send(Command::Play(d, true));
-            return;
+            return self.karaoke_lead_tick();
         }
-        if let Some(rx) = &g.melody
-            && let Ok(found) = rx.try_recv()
-        {
-            g.melody = None;
-            match found {
-                Ok(notes) => {
-                    crate::log::note(&format!("karaoke: the melody of \"{}\" found, {} notes", g.title, notes.len()));
-                    g.notes = Some(notes);
-                }
-                // No stems to read the melody from: the words alone, scored for rhythm.
-                Err(why) => {
-                    crate::log::note(&format!("karaoke: no melody for \"{}\": {why}", g.title));
-                    g.status = why;
-                }
-            }
-            if g.notes.is_some() {
-                g.status.clear();
-            }
-            relay(g);
-        }
-        // Lyrics come late (looked up, then timed to the voice): laid out again each time they change.
-        if !g.from_file
-            && let Some(l) = &self.decks[d].loaded
-        {
-            let mark = karaoke::lyric_mark(&l.lyrics.lines);
-            if mark != g.lyric_mark {
-                g.lyric_mark = mark;
-                let secs = l.frames as f64 / f64::from(l.rate.max(1));
-                g.words = karaoke::words_of(&l.lyrics.lines, secs);
-                g.words_are = match (mark.0, mark.1) {
-                    (0, _) => karaoke::Words::Finding,
-                    (_, 0) => karaoke::Words::Timing,
-                    _ => karaoke::Words::Timed,
-                };
-                crate::log::note(&format!("karaoke: words of \"{}\": {} lines, {} timed", g.title, mark.0, mark.1));
-                relay(g);
-            }
-            let late = g.looked.is_some_and(|t| crate::clock::now().saturating_duration_since(t).as_secs() > 40);
-            if g.words_are == karaoke::Words::Finding && late {
-                crate::log::note(&format!("karaoke: no words found for \"{}\"", g.title));
-                g.words_are = karaoke::Words::None;
-            }
-        }
+        self.karaoke_words_tick();
+        let Some(g) = &mut self.games.karaoke.sing else { return };
         let at = self.decks[d].seconds(self.telemetry.decks[d].position);
         let speed = 1.0 + f64::from(self.games.karaoke.tempo) * TEMPO_STEP;
         let (delay, fx, monitor) = (self.games.karaoke.delay, self.games.karaoke.fx, self.games.karaoke.levels.monitor);
@@ -825,8 +771,196 @@ impl State {
         // Over when the deck has stood still a while after playing, at the end or stopped from elsewhere.
         g.idle = if self.telemetry.decks[d].playing || g.paused { 0 } else { g.idle + 1 };
         if g.idle > STILL {
-            self.karaoke_end();
+            self.karaoke_end(true);
         }
+    }
+
+    /// A song before it plays: its deck loaded, its voice taken out and its words timed, then counted in.
+    /// The microphones are open all along, their meters moving, but nothing is heard until the count ends.
+    fn karaoke_lead_tick(&mut self) {
+        let fx = self.games.karaoke.fx;
+        let Some(g) = &mut self.games.karaoke.sing else { return };
+        for part in &mut g.parts {
+            let Some(l) = &part.line else { continue };
+            l.knobs(Knobs { at: 0.0, speed: 1.0, gain: part.gain, fx, monitor: 0.0, started: false });
+            for h in l.heard() {
+                part.heard.0 = true;
+                part.level = part.level * 0.8 + h.level * 0.2;
+            }
+        }
+        let d = g.deck;
+        if let Lead::Counting { from, beat, .. } = g.lead {
+            if crate::clock::elapsed(from).as_secs_f64() >= beat * f64::from(COUNT) {
+                self.karaoke_begin();
+            }
+            return;
+        }
+        if self.decks[d].loading || self.decks[d].loaded.is_none() {
+            return;
+        }
+        self.karaoke_words_tick();
+        let audio = self.control.as_ref().and_then(|c| c.deck_audio(d));
+        let audio = audio.or_else(|| self.decks[d].loaded.as_ref().and_then(|l| l.sound.clone()));
+        let split = audio.as_deref().map_or(Some(0.0), voice_out);
+        let Some(g) = &mut self.games.karaoke.sing else { return };
+        let words_timing = g.words_are == karaoke::Words::Timing;
+        let (split, no_voice) = (split.unwrap_or(0.0), split.is_none());
+        let now = crate::clock::now();
+        let (asked, out) = match g.lead {
+            Lead::Getting { ref mut asked, split: ref mut was, ref mut out } => {
+                *was = split;
+                (asked, out)
+            }
+            // Stuck, the voice may still come out while the singers choose: then they are counted in.
+            Lead::Stuck(_) if split >= 1.0 => {
+                g.lead = Lead::Getting { asked: Some(now), split, out: None };
+                return;
+            }
+            _ => return,
+        };
+        let asked_at = *asked.get_or_insert_with(|| {
+            djsugar_engine::separation::ask(d);
+            crate::log::note(&format!("karaoke: taking the voice out of \"{}\"", g.title));
+            now
+        });
+        if split < 1.0 {
+            let failed = no_voice || djsugar_engine::separation::failed(d);
+            let waited = now.saturating_duration_since(asked_at).as_secs_f64();
+            if failed || waited > STEMS_WAIT {
+                let why = if failed {
+                    "The voice could not be taken out of this song.".to_string()
+                } else {
+                    format!("Taking the voice out is slow here: {:.0}% after a minute.", split * 100.0)
+                };
+                crate::log::note(&format!("karaoke: \"{}\" stuck: {why}", g.title));
+                g.lead = Lead::Stuck(why);
+            }
+            return;
+        }
+        let out_at = match *out {
+            Some(t) => t,
+            None => {
+                *out = Some(now);
+                crate::log::note(&format!("karaoke: the voice of \"{}\" is out", g.title));
+                self.karaoke_look();
+                now
+            }
+        };
+        // Words being timed are waited for a while, so the first line is shown where it is sung.
+        if words_timing && now.saturating_duration_since(out_at).as_secs_f64() < WORDS_WAIT {
+            return;
+        }
+        self.karaoke_count_in();
+    }
+
+    /// The melody worked out from the vocal stem and the words looked up and timed, once, off the screen's thread.
+    fn karaoke_look(&mut self) {
+        let Some(g) = &mut self.games.karaoke.sing else { return };
+        if g.looked.is_some() {
+            return;
+        }
+        g.looked = Some(crate::clock::now());
+        let d = g.deck;
+        if g.from_file {
+            return;
+        }
+        g.status = "Finding the melody...".into();
+        if let Some(l) = &self.decks[d].loaded
+            && let Source::File(path) = &l.entry.source
+        {
+            let ((tell, took), at): (_, Arc<std::path::Path>) = (channel(), path.clone());
+            std::thread::spawn(move || {
+                let _ = tell.send(melody::of_track(&at));
+            });
+            g.melody = Some(took);
+            // Where the load does not look the words up and time them by ear itself, karaoke does.
+            let online = self.settings.on(crate::settings::Opt::LyricsOnline);
+            let ear = self.settings.on(crate::settings::Opt::LyricsByEar);
+            if !(online && ear) && l.lyrics.lines.iter().all(|w| w.start.is_none()) {
+                crate::log::note(&format!("karaoke: looking up and timing the words of \"{}\"", l.entry.title));
+                let secs = l.frames as f64 / f64::from(l.rate.max(1));
+                let (tx, p, e, kept) = (self.jobs.0.clone(), path.clone(), l.entry.clone(), l.lyrics.lines.clone());
+                std::thread::spawn(move || super::words(d, &p, &e, secs, kept, (true, true), &tx));
+            }
+        }
+    }
+
+    /// The count in begins: a number on each beat of the song's tempo, or each second when it is not known.
+    fn karaoke_count_in(&mut self) {
+        let Some(g) = &self.games.karaoke.sing else { return };
+        let d = g.deck;
+        let speed = 1.0 + f64::from(self.games.karaoke.tempo) * TEMPO_STEP;
+        let bpm = self.decks[d].loaded.as_ref().and_then(|l| l.grid.as_ref()).map(|g| g.bpm * speed);
+        let beat = bpm.filter(|b| b.is_finite() && *b > 30.0).map_or(1.0, |b| count_beat(60.0 / b));
+        let start = first_sung(g).filter(|&t| t > INTRO).map_or(0.0, |t| t - LEAD_IN);
+        crate::log::note(&format!("karaoke: counting \"{}\" in, {beat:.2} s a number, from {start:.1} s", g.title));
+        self.send(Command::Seek(d, start));
+        self.karaoke_apply();
+        if let Some(g) = &mut self.games.karaoke.sing {
+            g.at = start;
+            g.lead = Lead::Counting { from: crate::clock::now(), beat, start };
+        }
+    }
+
+    /// Counted in: the song plays from where the count put it.
+    fn karaoke_begin(&mut self) {
+        let Some(g) = &mut self.games.karaoke.sing else { return };
+        g.started = true;
+        let (d, play) = (g.deck, !g.paused);
+        self.send(Command::Play(d, play));
+    }
+
+    /// The melody once found, and lyrics as they come (looked up, then timed to the voice): laid out again
+    /// each time they change.
+    fn karaoke_words_tick(&mut self) {
+        let Some(g) = &mut self.games.karaoke.sing else { return };
+        if let Some(rx) = &g.melody
+            && let Ok(found) = rx.try_recv()
+        {
+            g.melody = None;
+            match found {
+                Ok(notes) => {
+                    crate::log::note(&format!("karaoke: the melody of \"{}\" found, {} notes", g.title, notes.len()));
+                    g.notes = Some(notes);
+                }
+                // No stems to read the melody from: the words alone, scored for rhythm.
+                Err(why) => {
+                    crate::log::note(&format!("karaoke: no melody for \"{}\": {why}", g.title));
+                    g.status = why;
+                }
+            }
+            if g.notes.is_some() {
+                g.status.clear();
+            }
+            relay(g);
+        }
+        if g.from_file {
+            return;
+        }
+        let Some(l) = &self.decks[g.deck].loaded else { return };
+        let mark = karaoke::lyric_mark(&l.lyrics.lines);
+        if mark != g.lyric_mark {
+            g.lyric_mark = mark;
+            let secs = l.frames as f64 / f64::from(l.rate.max(1));
+            g.words = karaoke::words_of(&l.lyrics.lines, secs);
+            g.words_are = match (mark.0, mark.1) {
+                (0, _) => karaoke::Words::Finding,
+                (_, 0) => karaoke::Words::Timing,
+                _ => karaoke::Words::Timed,
+            };
+            crate::log::note(&format!("karaoke: words of \"{}\": {} lines, {} timed", g.title, mark.0, mark.1));
+            relay(g);
+        }
+        let late = g.looked.is_some_and(|t| crate::clock::now().saturating_duration_since(t).as_secs() > 40);
+        if g.words_are == karaoke::Words::Finding && late {
+            crate::log::note(&format!("karaoke: no words found for \"{}\"", g.title));
+            g.words_are = karaoke::Words::None;
+        }
+    }
+
+    /// Whether a song is being counted in: each number moves every refresh.
+    pub(crate) fn karaoke_counting(&self) -> bool {
+        self.games.karaoke.sing.as_ref().is_some_and(|g| !g.started && matches!(g.lead, Lead::Counting { .. }))
     }
 
     /// Whether karaoke has something moving to draw.
@@ -841,6 +975,30 @@ impl State {
                 || k.scroll.moving()
                 || crate::listen::covers_coming(self))
     }
+}
+
+/// How much of the song's voice is out, 0 to 1; None when its stems are whole but have none to take out.
+fn voice_out(a: &djsugar_engine::Audio) -> Option<f32> {
+    let Some(s) = a.stems() else { return Some(0.0) };
+    if s.is_complete() {
+        return (s.count() > VOCAL).then_some(1.0);
+    }
+    Some((s.decoded() as f32 / a.len().max(1) as f32).min(0.99))
+}
+
+/// A count in's beat: the song's own, doubled while too quick to read a number on.
+fn count_beat(beat: f64) -> f64 {
+    let mut b = beat;
+    while b < SLOWEST_COUNT {
+        b *= 2.0;
+    }
+    b
+}
+
+/// Seconds into the song its first line is sung, from the notes or else the timed words.
+fn first_sung(g: &Sing) -> Option<f64> {
+    let line = g.lines.iter().flatten().find(|l| !l.notes.is_empty()).map(Line::start);
+    line.or_else(|| g.words.iter().flatten().next().map(|w| w.0))
 }
 
 /// The song under a take of `len` samples at `rate`: its voice at `vocal`, read where the deck was as each batch of
@@ -1059,6 +1217,136 @@ mod tests {
         s
     }
 
+    /// The deck's song of `secs` loaded, its sound kept where the stems come to.
+    fn loaded(s: &mut State, secs: usize) -> Arc<djsugar_engine::Audio> {
+        s.entries.push(crate::library::file("/nowhere/t.ogg".into(), "t", "a", "m"));
+        let mut l = crate::state::tests::song_of(s, s.entries.len() - 1, secs);
+        let audio = Arc::new(djsugar_engine::Audio::from_frames(l.rate, vec![[0.0; 2]; l.frames]));
+        l.sound = Some(audio.clone());
+        (s.decks[0].loaded, s.decks[0].loading) = (Some(l), false);
+        audio
+    }
+
+    /// The song's voice taken out: its stems all made.
+    fn voice_out_of(audio: &djsugar_engine::Audio) {
+        use djsugar_engine::stems::{MAX_STEMS, Stems, default_info};
+        let frames = vec![[[0.0; 2]; MAX_STEMS]; audio.len()];
+        assert!(audio.set_stems(Stems::from_frames(default_info(), audio.sample_rate, &frames)));
+    }
+
+    /// A song file sung on the games page, nothing loaded yet.
+    fn sung() -> State {
+        let mut s = karaoke_open();
+        s.view = crate::state::View::Games;
+        let song = djsugar_engine::karaoke::songtxt::parse("#BPM:120\n: 40 8 0 la\n: 48 8 2 la\nE").expect("reads");
+        s.games.karaoke.files = vec![Arc::new(karaoke::SongFile { audio: "/nowhere/t.ogg".into(), song })];
+        s.games_tap(G::Karaoke(Tap::SingFile(0)));
+        s
+    }
+
+    fn played(s: &State) -> bool {
+        s.play_asked[DECK].is_some_and(|p| p.0)
+    }
+
+    fn secs(n: f64) {
+        crate::clock::pass(std::time::Duration::from_secs_f64(n));
+    }
+
+    #[test]
+    fn nothing_plays_until_the_voice_is_out_then_three_two_one_on_the_beat() {
+        let mut s = sung();
+        let audio = loaded(&mut s, 10);
+        for _ in 0..50 {
+            s.games_tick();
+            secs(1.0);
+        }
+        let g = s.games.karaoke.sing.as_ref().expect("waiting");
+        assert!(!played(&s) && !g.started, "the song with its voice in is never heard");
+        assert!(matches!(g.lead, Lead::Getting { split, .. } if split == 0.0), "{:?}", g.lead);
+        voice_out_of(&audio);
+        s.games_tick();
+        let Some(Lead::Counting { beat, start, .. }) = s.games.karaoke.sing.as_ref().map(|g| g.lead.clone()) else {
+            panic!("counted in once the voice is out");
+        };
+        assert_eq!((beat, start), (1.0, 0.0), "each second with no tempo, from the top for a short intro");
+        assert!(s.pace().touch, "every refresh while the numbers move");
+        secs(2.9);
+        s.games_tick();
+        assert!(!played(&s), "the mic is open but the song waits for the count");
+        secs(0.2);
+        s.games_tick();
+        assert!(played(&s) && s.games.karaoke.sing.as_ref().is_some_and(|g| g.started));
+        assert!(!s.karaoke_counting(), "the count's pace ends with it");
+    }
+
+    #[test]
+    fn the_count_shows_three_two_one_each_on_its_beat() {
+        let shown: Vec<Option<u8>> =
+            [0.0, 0.49, 0.5, 0.99, 1.0, 1.49, 1.5].iter().map(|&t| karaoke::count_at(t, 0.5).map(|c| c.0)).collect();
+        assert_eq!(shown, [Some(3), Some(3), Some(2), Some(2), Some(1), Some(1), None]);
+        assert!((karaoke::count_at(0.25, 0.5).expect("three").1 - 0.5).abs() < 1e-6, "half way through its beat");
+        assert_eq!(count_beat(0.5), 1.0, "120 BPM counts every other beat");
+        assert!((count_beat(60.0 / 90.0) - 60.0 / 90.0).abs() < 1e-9, "90 BPM on each beat");
+    }
+
+    #[test]
+    fn a_long_intro_is_begun_a_little_before_the_first_line() {
+        let mut s = karaoke_open();
+        let song = djsugar_engine::karaoke::songtxt::parse("#BPM:60\n#GAP:15000\n: 0 4 0 la\nE").expect("reads");
+        s.games.karaoke.files = vec![Arc::new(karaoke::SongFile { audio: "/nowhere/t.ogg".into(), song })];
+        s.games_tap(G::Karaoke(Tap::SingFile(0)));
+        voice_out_of(&loaded(&mut s, 20));
+        s.games_tick();
+        let g = s.games.karaoke.sing.as_ref().expect("counting");
+        let Lead::Counting { start, .. } = g.lead else { panic!("{:?}", g.lead) };
+        assert!((start - (first_sung(g).expect("a line") - LEAD_IN)).abs() < 1e-9 && start > 10.0, "{start}");
+    }
+
+    #[test]
+    fn leaving_while_it_gets_ready_plays_and_scores_nothing() {
+        let mut s = sung();
+        loaded(&mut s, 10);
+        s.games_tick();
+        s.games_tap(G::Karaoke(Tap::Cancel));
+        s.games_tick();
+        let k = &s.games.karaoke;
+        assert!(k.sing.is_none() && k.results.is_empty() && !played(&s), "back to the songs, silent");
+        // The stage's own way back does the same before the song plays.
+        let mut s = sung();
+        voice_out_of(&loaded(&mut s, 10));
+        s.games_tick();
+        s.games_tap(G::Karaoke(Tap::Stop));
+        let k = &s.games.karaoke;
+        assert!(k.sing.is_none() && k.results.is_empty() && !played(&s), "left in the count, nothing scored");
+    }
+
+    #[test]
+    fn a_voice_that_will_not_come_out_is_told_and_the_singers_choose() {
+        let mut s = sung();
+        loaded(&mut s, 10);
+        s.games_tick();
+        secs(STEMS_WAIT + 1.0);
+        s.games_tick();
+        let g = s.games.karaoke.sing.as_ref().expect("still there");
+        assert!(matches!(&g.lead, Lead::Stuck(why) if why.contains("after a minute")), "{:?}", g.lead);
+        secs(30.0);
+        s.games_tick();
+        assert!(!played(&s), "no song with its voice in unless chosen");
+        s.games_tap(G::Karaoke(Tap::Original));
+        assert!(s.games.karaoke.sing.as_ref().is_some_and(|g| matches!(g.lead, Lead::Counting { .. })));
+        secs(3.1);
+        s.games_tick();
+        assert!(played(&s), "sung with the original voice, as chosen");
+        // Or back, the other choice.
+        let mut s = sung();
+        loaded(&mut s, 10);
+        s.games_tick();
+        secs(STEMS_WAIT + 1.0);
+        s.games_tick();
+        s.games_tap(G::Karaoke(Tap::Cancel));
+        assert!(s.games.karaoke.sing.is_none() && !played(&s));
+    }
+
     #[test]
     fn opening_karaoke_seats_a_singer_and_taps_manage_the_party() {
         let mut s = karaoke_open();
@@ -1094,6 +1382,10 @@ mod tests {
         let g = s.games.karaoke.sing.as_ref().expect("singing");
         assert_eq!(g.parts.len(), 1);
         assert_eq!(g.lines[0][0].notes[0].pitch, 60);
+        voice_out_of(&loaded(&mut s, 10));
+        s.games_tick();
+        secs(4.0);
+        s.games_tick();
         s.games_tap(G::Karaoke(Tap::Stop));
         assert!(s.games.karaoke.sing.is_none());
         assert_eq!(s.games.karaoke.results.len(), 1);
@@ -1160,9 +1452,11 @@ mod tests {
         s.games.karaoke.files = vec![Arc::new(karaoke::SongFile { audio: "/nowhere/t.ogg".into(), song })];
         s.games_tap(G::Karaoke(Tap::QueueFile(0)));
         s.games_tap(G::Karaoke(Tap::Sing(0)));
-        s.entries.push(crate::library::file("/nowhere/t.ogg".into(), "t", "a", "m"));
-        let l = crate::state::tests::song_of(&s, s.entries.len() - 1, 20);
-        (s.decks[0].loaded, s.decks[0].loading, s.telemetry.decks[0].stems) = (Some(l), false, 1);
+        voice_out_of(&loaded(&mut s, 20));
+        s.games_tick();
+        crate::clock::pass(std::time::Duration::from_secs(4));
+        s.games_tick();
+        assert!(s.games.karaoke.sing.as_ref().is_some_and(|g| g.started), "counted in");
         let (voice, mut mic) = Voice::fed("test".into(), 48_000);
         let g = s.games.karaoke.sing.as_mut().expect("singing");
         let knobs = Knobs { at: 0.0, speed: 1.0, gain: 1.0, fx: s.games.karaoke.fx, monitor: 0.0, started: false };

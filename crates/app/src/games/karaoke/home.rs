@@ -308,7 +308,6 @@ fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow
         return y + 44.0;
     }
     let row_h = tile + 52.0;
-    let getting = s.games.karaoke.fetch.as_ref().map(|f| f.0.clone());
     for (n, (title, artist)) in hits.iter().enumerate() {
         let t = Rect::new(x0 + (n % cols) as f32 * (tile + gap(narrow)), y + (n / cols) as f32 * row_h, tile, tile);
         let sing = Tap::SingHit(n as u16);
@@ -318,14 +317,6 @@ fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow
         match s.hub.apart.thumbs.get(&id) {
             Some(art) => art.draw(p, shown, 10.0),
             None => cover(p, shown, 10.0, title),
-        }
-        if getting.as_deref() == Some(id.as_str()) {
-            p.rect(shown.x, shown.y, shown.w, shown.h, 10.0, fade(BLACK, 0x90));
-            let done = s.hub.fetching.iter().find(|f| f.0 == id).map_or(0.0, |f| f.2);
-            let c = (shown.x + shown.w * 0.5, shown.y + shown.h * 0.5);
-            spinner(p, c, 14.0, s.games.karaoke.frame, PINK);
-            let pct = format!("{:.0}%", done * 100.0);
-            centred(p, Rect::new(shown.x, c.1 + 22.0, shown.w, 16.0), st(12.0, Weight::Semibold, INK), &pct);
         }
         p.text_in(t.x, t.y + t.h + 20.0, t.w, st(13.5, Weight::Semibold, INK), title);
         p.text_in(t.x, t.y + t.h + 39.0, t.w, st(12.0, Weight::Regular, MUTED), artist);
