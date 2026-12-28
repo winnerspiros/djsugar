@@ -286,14 +286,26 @@ impl Live {
 
 /// The pitch track of a whole take at `rate`: one entry per [`HOP`] at [`RATE`].
 pub fn track(samples: &[f32], rate: u32) -> Vec<Option<f32>> {
+    take(samples, rate, &mut |_| {}).0
+}
+
+/// As [`track`], with each frame's level; `progress` hears the share done (0 to 1) as it goes.
+pub fn take(samples: &[f32], rate: u32, progress: &mut dyn FnMut(f32)) -> (Vec<Option<f32>>, Vec<f32>) {
     let mut down = Down::new(rate);
     let mut s = Vec::with_capacity(samples.len() / 2);
     down.push(samples, &mut s);
     let mut yin = Yin::default();
-    let guesses: Vec<Guess> = (0..s.len().saturating_sub(FRAME) / HOP + 1)
-        .map(|i| yin.guess(s.get(i * HOP..i * HOP + FRAME).unwrap_or(&[])))
-        .collect();
-    walk(&guesses)
+    let n = s.len().saturating_sub(FRAME) / HOP + 1;
+    let mut guesses = Vec::with_capacity(n);
+    for i in 0..n {
+        guesses.push(yin.guess(s.get(i * HOP..i * HOP + FRAME).unwrap_or(&[])));
+        if i % 1_000 == 0 {
+            progress(0.8 * i as f32 / n as f32);
+        }
+    }
+    let path = walk(&guesses);
+    progress(1.0);
+    (path, guesses.iter().map(|g| g.level).collect())
 }
 
 /// Seconds from the start of the take to the middle of frame `n`.

@@ -1,5 +1,7 @@
-//! Before a song plays: the card while it gets ready (fetched, loaded, its voice taken out, its words timed),
-//! the choice when the voice will not come out, and the count in on the song's beat.
+//! Before a song plays: the card while it gets ready (fetched, loaded, its voice taken out, its words timed, its
+//! tune read), the choice when the voice will not come out, and the count in on the song's beat.
+
+use std::sync::atomic::Ordering;
 
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Weight};
@@ -49,6 +51,12 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
                     _ => Step::Later,
                 };
                 steps.push(("Timing the words", words));
+                let tune = match (&g.melody, out.is_some()) {
+                    (Some(_), _) => Step::Now(Some(f32::from(g.reading.load(Ordering::Relaxed)) / 100.0)),
+                    (None, true) => Step::Done,
+                    _ => Step::Later,
+                };
+                steps.push(("Reading the tune", tune));
             }
             let (title, artist) = (g.title.clone(), g.artist.clone());
             shade(p, s, r, 0xd8);
@@ -66,6 +74,7 @@ fn fetching(p: &mut Painter, s: &mut State, r: Rect) {
         ("Downloading", Step::Now(Some(done))),
         ("Loading the song", Step::Later),
         ("Taking the voice out", Step::Later),
+        ("Reading the tune", Step::Later),
     ];
     shade(p, s, r, 0xd8);
     getting(p, s, r, (&title, &artist), Face::Hit(id), &steps);

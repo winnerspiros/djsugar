@@ -2,6 +2,7 @@
 //! melody worked out from the vocal stem, each singer's voice tracked and scored, and the takes saved.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 
 use djsugar_engine::karaoke::fx::Monitor;
@@ -131,9 +132,9 @@ impl State {
                 let Some(g) = k.sing.as_mut().filter(|g| g.started) else { return };
                 for part in &mut g.parts {
                     let lines = part.scorer.lines().to_vec();
-                    let key = part.scorer.key;
+                    let (key, tuning) = (part.scorer.key, part.scorer.tuning);
                     part.scorer = Scorer::new(lines, part.scorer.level);
-                    part.scorer.key = key;
+                    (part.scorer.key, part.scorer.tuning) = (key, tuning);
                     part.trail.clear();
                     (part.streak, part.rated) = (0, None);
                 }
@@ -453,6 +454,7 @@ impl State {
             parts,
             lines: drawn,
             melody: None,
+            reading: Arc::default(),
             words,
             notes: None,
             lyric_mark: (0, 0, 0),
@@ -846,8 +848,9 @@ impl State {
                 now
             }
         };
-        // Words being timed are waited for a while, so the first line is shown where it is sung.
-        if words_timing && now.saturating_duration_since(out_at).as_secs_f64() < WORDS_WAIT {
+        // Words being timed and the tune being read are waited for a while, so the first line shows where it is sung.
+        let reading = self.games.karaoke.sing.as_ref().is_some_and(|g| g.melody.is_some());
+        if (words_timing || reading) && now.saturating_duration_since(out_at).as_secs_f64() < WORDS_WAIT {
             return;
         }
         self.karaoke_count_in();
@@ -864,13 +867,17 @@ impl State {
         if g.from_file {
             return;
         }
-        g.status = "Finding the melody...".into();
+        g.status = "Reading the tune...".into();
+        let audio = self.control.as_ref().and_then(|c| c.deck_audio(d));
         if let Some(l) = &self.decks[d].loaded
             && let Source::File(path) = &l.entry.source
         {
             let ((tell, took), at): (_, Arc<std::path::Path>) = (channel(), path.clone());
+            let audio = audio.or_else(|| l.sound.clone());
+            let reading = g.reading.clone();
             std::thread::spawn(move || {
-                let _ = tell.send(melody::of_track(&at));
+                let mut said = |p: f32| reading.store((p * 100.0) as u8, Ordering::Relaxed);
+                let _ = tell.send(melody::of_track(&at, audio.as_deref(), &mut said));
             });
             g.melody = Some(took);
             // Where the load does not look the words up and time them by ear itself, karaoke does.
@@ -919,9 +926,13 @@ impl State {
         {
             g.melody = None;
             match found {
-                Ok(notes) => {
-                    crate::log::note(&format!("karaoke: the melody of \"{}\" found, {} notes", g.title, notes.len()));
-                    g.notes = Some(notes);
+                Ok(tune) => {
+                    let (n, cents) = (tune.notes.len(), tune.tuning * 100.0);
+                    crate::log::note(&format!(
+                        "karaoke: the tune of \"{}\" read, {n} notes, {cents:+.0} cents",
+                        g.title
+                    ));
+                    g.notes = Some(tune);
                 }
                 // No stems to read the melody from: the words alone, scored for rhythm.
                 Err(why) => {
@@ -1097,10 +1108,11 @@ fn judged(part: &mut Part, j: &djsugar_engine::karaoke::score::Judged, at: f64) 
 /// alone, or the words alone scored for rhythm; each singer's scorer begins on them.
 fn relay(g: &mut Sing) {
     let lines = match &g.notes {
-        Some(notes) if !g.words.is_empty() => melody::words_on(notes, &g.words),
-        Some(notes) => melody::lines(notes.clone()),
+        Some(t) if !g.words.is_empty() => melody::words_on(&t.notes, &g.words),
+        Some(t) => melody::lines(t.notes.clone()),
         None => rhythm_only(&g.words),
     };
+    let tuning = g.notes.as_ref().map_or(0.0, |t| t.tuning);
     if lines.is_empty() {
         return;
     }
@@ -1108,6 +1120,7 @@ fn relay(g: &mut Sing) {
         let key = part.scorer.key;
         part.scorer = Scorer::new(lines.clone(), part.scorer.level);
         part.scorer.key = key;
+        part.scorer.tuning = tuning;
     }
     g.lines = vec![lines];
 }
@@ -1510,6 +1523,22 @@ mod tests {
         again.seat("A".into(), Input::Mic(String::new()));
         again.seat("B".into(), Input::Mic(String::new()));
         assert_eq!((again.singers[1].gain, again.levels), (0.5, s.games.karaoke.levels), "kept for the next party");
+    }
+
+    #[test]
+    fn a_tune_read_from_the_stem_goes_under_the_words_with_its_tuning() {
+        let mut s = sung();
+        let (tx, rx) = channel();
+        let g = s.games.karaoke.sing.as_mut().expect("singing");
+        (g.from_file, g.melody, g.words) = (false, Some(rx), vec![vec![(1.0, 1.5, "la".into())]]);
+        let note = Note { start: 0.9, length: 0.8, pitch: 62, ..Note::default() };
+        tx.send(Ok(melody::Tune { notes: vec![note], tuning: 0.3 })).expect("sent");
+        s.karaoke_words_tick();
+        let g = s.games.karaoke.sing.as_ref().expect("singing");
+        assert!(g.melody.is_none() && g.status.is_empty());
+        let n = &g.lines[0][0].notes[0];
+        assert_eq!((n.pitch, n.start, n.text.as_str()), (62, 1.0, "la "));
+        assert!(g.parts.iter().all(|p| p.scorer.tuning == 0.3));
     }
 
     #[test]

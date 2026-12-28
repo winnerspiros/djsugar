@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 use std::sync::mpsc::Receiver;
 
 pub mod ear;
@@ -16,7 +17,7 @@ mod stage;
 
 use djsugar_engine::karaoke::fx::Amounts;
 use djsugar_engine::karaoke::lan;
-use djsugar_engine::karaoke::melody::Line;
+use djsugar_engine::karaoke::melody::{Line, Tune};
 use djsugar_engine::karaoke::pitch::Live;
 use djsugar_engine::karaoke::score::{Level, Scorer, Totals};
 use djsugar_engine::karaoke::songtxt;
@@ -342,11 +343,12 @@ pub struct Sing {
     pub parts: Vec<Part>,
     /// Each part's lines, as drawn.
     pub lines: Vec<Vec<Line>>,
-    /// The melody being worked out from the vocal stem, with the words to lay over it.
-    pub melody: Option<Receiver<Result<Vec<djsugar_engine::karaoke::melody::Note>, String>>>,
+    /// The melody being worked out from the vocal stem and its percent done, with the words to lay over it.
+    pub melody: Option<Receiver<Result<Tune, String>>>,
+    pub reading: Arc<AtomicU8>,
     pub words: Vec<Vec<(f64, f64, String)>>,
     /// The melody once found, kept to lay lyrics coming later over it.
-    pub notes: Option<Vec<djsugar_engine::karaoke::melody::Note>>,
+    pub notes: Option<Tune>,
     /// The deck's lyrics as last laid out (see [`lyric_mark`]), and how they stand now.
     pub lyric_mark: (usize, usize, u64),
     pub words_are: Words,

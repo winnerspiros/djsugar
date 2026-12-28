@@ -24,9 +24,9 @@ impl Level {
 
     fn tolerance(self) -> (f32, f32) {
         match self {
-            Level::Easy => (2.0, 3.0),
-            Level::Medium => (1.0, 2.0),
-            Level::Hard => (0.5, 1.0),
+            Level::Easy => (1.5, 2.5),
+            Level::Medium => (0.5, 1.5),
+            Level::Hard => (0.35, 0.85),
         }
     }
 
@@ -99,6 +99,8 @@ pub struct Scorer {
     pub level: Level,
     /// Semitones the song was moved for the singer: targets move with it.
     pub key: i32,
+    /// Semitones the song is tuned off A440, from its melody: the sung targets sit there.
+    pub tuning: f32,
     weight: f64,
     cursor: (usize, usize),
 }
@@ -115,7 +117,7 @@ impl Scorer {
     pub fn new(lines: Vec<Line>, level: Level) -> Self {
         let tallies = lines.iter().map(|l| vec![Tally::default(); l.notes.len()]).collect();
         let weight = lines.iter().flat_map(|l| &l.notes).map(|n| n.length * weight(n.kind)).sum();
-        Self { lines, tallies, level, key: 0, weight, cursor: (0, 0) }
+        Self { lines, tallies, level, key: 0, tuning: 0.0, weight, cursor: (0, 0) }
     }
 
     pub fn lines(&self) -> &[Line] {
@@ -147,7 +149,8 @@ impl Scorer {
     pub fn frame(&mut self, t: f64, sung: Option<f32>) -> Option<Judged> {
         let (l, n) = self.find(t)?;
         let note = &self.lines[l].notes[n];
-        let target = (note.pitch + self.key) as f32;
+        let row = (note.pitch + self.key) as f32;
+        let target = row + self.tuning;
         let (full, none) = self.level.tolerance();
         let tally = &mut self.tallies[l][n];
         tally.frames += 1;
@@ -164,7 +167,7 @@ impl Scorer {
         if credit >= 0.5 && tally.found.is_none() {
             tally.found = Some(t - note.start);
         }
-        Some(Judged { line: l, note: n, credit, shown: target + miss })
+        Some(Judged { line: l, note: n, credit, shown: row + miss })
     }
 
     /// Points so far, and the shares behind them, counted over the notes sung up to now.

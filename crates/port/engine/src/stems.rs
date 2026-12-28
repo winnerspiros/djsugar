@@ -211,6 +211,23 @@ impl Stems {
         Some(crate::vocals::to_levels(&shares, rate))
     }
 
+    /// The vocal stem of complete stems, mono at their rate; None before they are complete or without one.
+    pub fn vocal(&self, original: impl Fn(usize) -> [f32; 2]) -> Option<Vec<f32>> {
+        let s = self.current();
+        if !s.is_complete() {
+            return None;
+        }
+        let k = s.info.iter().take(s.count()).position(|i| i.name.to_ascii_lowercase().starts_with("vocal"))?;
+        let mut out = Vec::new();
+        s.each_frame(original, |at, stems| {
+            if out.len() <= at {
+                out.resize(at + 1, 0.0);
+            }
+            out[at] = (stems[k][0] + stems[k][1]) * 0.5;
+        });
+        Some(out)
+    }
+
     /// Each stem's peak along the stems that play (see [`Stems::current`]), `rate`
     /// a second, as waveform slices hold levels: the square root of the peak relative
     /// to the loudest stem's, scaled to 0..255. `original` is the track's frame, which the rest is made from. None until they are complete.
