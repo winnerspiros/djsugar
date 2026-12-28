@@ -149,14 +149,13 @@ impl Kind {
         matches!(self, Kind::DrumMute | Kind::VocalAlone | Kind::Chop)
     }
 
-    /// A build, which may run two bars into the line; every other accent is the line's last bar.
-    /// A performer's move: a scratch, a fader or stem chop, a roll, a stem taken out. A song playing alone takes
-    /// these only where its style is played by performers (open format, hip-hop, EDM, soundsystem music); in a
-    /// Georgian pop song they were heard as backspins and mutes for no reason.
+    /// A performer's move (scratch, chop, roll, stem out): alone, only in a performer's style (open format,
+    /// hip-hop, EDM, soundsystem); in Georgian pop they were heard as backspins and mutes for no reason.
     fn performs(self) -> bool {
         matches!(self, Kind::Scratch | Kind::FaderCut | Kind::Chop | Kind::Roll | Kind::DrumMute | Kind::VocalAlone)
     }
 
+    /// A build, which may run two bars into the line; every other accent is the line's last bar.
     fn builds(self) -> bool {
         matches!(self, Kind::FilterRise | Kind::DrumMute | Kind::Roll | Kind::Wash)
     }

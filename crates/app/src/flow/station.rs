@@ -231,10 +231,8 @@ pub fn features_odd(
     step: usize,
     gap: Option<usize>,
 ) -> [f32; F] {
-    // A key not known earns nothing; a song's tempo not known scores as a jump half again past the beat-mix
-    // limit, and is held a jump no mix bridges as such a jump is: so a scene alone does not carry a blind pick
-    // over one that mixes, nor over a known tempo nearer than that. Free of the jump term, a blind pick won with
-    // -0.33 (tempo -0.95) after a 162 bpm song over sixteen songs of known tempo.
+    // A key not known earns nothing; a tempo not known scores, jump term too, as a jump half again past the
+    // beat-mix limit, so a scene alone does not carry a blind pick over one that mixes (one won at -0.33).
     let known = bpm > 0.0 && c.bpm > 0.0;
     let blind = if bpm > 0.0 { tempo_fit(bpm, bpm * (1.0 + 1.5 * super::BEAT_GAP as f32)) } else { 0.0 };
     let r = super::greek::prior().odd_ratio;

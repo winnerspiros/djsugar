@@ -50,10 +50,8 @@ pub fn octave_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
     [1.0, 2.0, 0.5].into_iter().find(|k| ((grid_bpm / (catalogue_bpm * k)) - 1.0).abs() <= 0.04)
 }
 
-/// A song's catalogue tempo: its profile's once the catalogues answered (`meta_bpm`), else the one TIDAL gave
-/// with its row (`said`, by the track ID its saved file `tidal<id>` is named by) from the radio or search that
-/// offered it. Waiting for the profile, the first plans went on a grid read at 150 for a song of 75 (174 for
-/// 87, 148.5 for 99) and drop-cut a 27% gap that was none.
+/// A song's catalogue tempo: its profile's (`meta_bpm`), else TIDAL's row for the ID its file `tidal<id>` is
+/// named by (`said`). Waiting for the profile, first plans went on grids read at twice the tempo (150 for 75).
 pub fn catalogue_tempo(meta_bpm: f64, file: Option<&std::path::Path>, said: impl Fn(&str) -> Option<f32>) -> f64 {
     if meta_bpm > 0.0 {
         return meta_bpm;
