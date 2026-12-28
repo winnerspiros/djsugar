@@ -320,11 +320,13 @@ fn lyrics(p: &mut Painter, r: Rect, lines: &[Line], g: &Sing, tint: Option<u32>,
         for &j in row {
             let note = &line.notes[j];
             let nw = p.text_width(style, &note.text);
-            let done = ((at - note.start) / note.length.max(0.05)).clamp(0.0, 1.0) as f32;
+            let done = wipe(at, note.start, note.length, calm);
             let gold = note.kind == Kind::Golden;
             p.text(x, base, Style { colour: if gold { fade(GOLD, 0x90) } else { unsung }, ..style }, &note.text);
             if done >= 1.0 {
-                let halo = fade(if gold { GOLD } else { glow }, 0x5a);
+                // The glow breathes in over a moment once the syllable is sung, so it does not pop.
+                let bloom = if calm { 1.0 } else { ((at - note.start - note.length.max(0.05)) / BLOOM).clamp(0.0, 1.0) as f32 };
+                let halo = fade(if gold { GOLD } else { glow }, (0x5a as f32 * bloom) as u32);
                 p.text_soft(x, base, f32::INFINITY, Style { colour: halo, ..style }, &note.text, big_px * 0.45);
                 p.text(x, base, Style { colour: if gold { GOLD } else { edge }, ..style }, &note.text);
             } else if done > 0.0 {
@@ -343,6 +345,21 @@ fn lyrics(p: &mut Painter, r: Rect, lines: &[Line], g: &Sing, tint: Option<u32>,
     if let Some(next2) = next2 {
         centred(p, Rect::new(r.x, y, r.w, next2_px), st(next2_px, Weight::Bold, fade(INK, 0x33)), &next2.text());
     }
+}
+
+/// Seconds the glow takes to come up under a sung syllable.
+const BLOOM: f64 = 0.18;
+
+/// How far through its syllable the wipe is: eased at both ends so it glides from one syllable into the
+/// next rather than snapping, and plain linear when motion is calmed.
+fn wipe(at: f64, start: f64, length: f64, calm: bool) -> f32 {
+    let k = ((at - start) / length.max(0.05)).clamp(0.0, 1.0) as f32;
+    if calm {
+        return k;
+    }
+    // A soft ease-in-out kept close to linear so the wipe still tracks the singing.
+    let s = k * k * (3.0 - 2.0 * k);
+    k * 0.6 + s * 0.4
 }
 
 /// The line's syllables laid in rows that fit `room`, the size shrunk first down to 70 %.
@@ -857,6 +874,7 @@ fn panel(p: &mut Painter, s: &mut State, r: Rect) {
             y += 10.0;
             section(p, &mut y, "BACKING", true);
             level_row(p, s, x0, &mut y, w, Slider::Music, "Song");
+            level_row(p, s, x0, &mut y, w, Slider::Vocal, "Original voice");
         }
         Pane::Song => {
             section(p, &mut y, "KEY AND TEMPO", false);
@@ -953,4 +971,24 @@ fn delay_rows(
     let label = if calib { "Listening for the clicks..." } else { "Measure with the mic" };
     chip(p, s, Rect::new(x0, *y, w, TOUCH), label, calib, Tap::Calibrate);
     *y += TOUCH + 18.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wipe;
+
+    #[test]
+    fn wipe_runs_whole_and_eases() {
+        assert_eq!(wipe(0.0, 1.0, 1.0, false), 0.0);
+        assert_eq!(wipe(2.5, 1.0, 1.0, false), 1.0);
+        assert!((wipe(1.5, 1.0, 1.0, false) - 0.5).abs() < 1e-6, "the middle stays in the middle");
+        assert!(wipe(1.1, 1.0, 1.0, false) < 0.1, "it starts gently");
+        assert!((wipe(1.1, 1.0, 1.0, true) - 0.1).abs() < 1e-5, "calm is linear");
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let w = wipe(1.0 + f64::from(i) / 100.0, 1.0, 1.0, false);
+            assert!(w >= last);
+            last = w;
+        }
+    }
 }
