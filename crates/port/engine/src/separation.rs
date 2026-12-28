@@ -116,6 +116,19 @@ fn heat_holds(deck: Option<usize>, held: bool) -> bool {
     held && !deck.is_some_and(|d| span(d).is_some())
 }
 
+/// Waits while stems are held for the heat (`held`), a second at a time: false when the job is to stop. A mix's
+/// span asked for `deck` meanwhile ends the wait: waiting on the heat alone, a job paused before its plan came
+/// slept through the span asked for it ("stems not made in time", the mix played without).
+fn wait_out_heat(deck: Option<usize>, held: impl Fn() -> bool, keep_going: &impl Fn() -> bool) -> bool {
+    while heat_holds(deck, held()) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if !keep_going() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether the song on `deck` is to get stems: asked, or stems on load.
 pub(crate) fn asked(deck: usize) -> bool {
     on_load() || ASKED.load(std::sync::atomic::Ordering::Relaxed) & (1 << deck.min(31)) != 0
@@ -1023,11 +1036,8 @@ fn separate_with(
             let began = std::time::Instant::now();
             crate::note(&format!("stems paused at heat level {}: no mix within a minute", crate::background::heat()));
             drop(turn.take());
-            while crate::background::stems_held_for_heat() {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                if !keep_going() {
-                    return false;
-                }
+            if !wait_out_heat(deck, crate::background::stems_held_for_heat, &keep_going) {
+                return false;
             }
             crate::note(&format!("stems go on after {} s paused for heat", began.elapsed().as_secs()));
             turn.replace(take());
@@ -1173,6 +1183,22 @@ mod tests {
         }
         unask(d);
         assert!(heat_holds(Some(d), true) && heat_holds(None, true));
+        // The log's 'stems paused at heat level 2: no mix within a minute', then the plan's span asked and 'stems
+        // not made in time': the paused job woke only when the phone cooled. A span asked meanwhile ends the wait.
+        let looks = std::cell::Cell::new(0);
+        let go = || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 2 {
+                ask_span(d, 10.0, 20.0);
+            }
+            looks.get() < 10
+        };
+        let went = wait_out_heat(Some(d), || true, &go);
+        if !on_load() {
+            assert!(went && looks.get() == 2, "it goes on at the next look after the span is asked");
+        }
+        unask(d);
+        assert!(!wait_out_heat(Some(d), || true, &|| false), "a job told to stop stops");
     }
 
     #[test]
