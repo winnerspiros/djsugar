@@ -1,13 +1,14 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass.
 
 mod drums;
+pub mod presets;
 mod sampler;
 mod synth;
 
 use serde::{Deserialize, Serialize};
 
 pub use drums::{BASS_PARAMS, Bass808, DRUM_PARAMS, DrumMachine, KEYS as DRUM_KEYS, PARTS as DRUM_PARTS};
-pub use sampler::{SAMPLER_PARAMS, Sampler};
+pub use sampler::{FIRST_SLICE_KEY, SAMPLER_PARAMS, Sampler};
 pub use synth::{SYNTH_PARAMS, Synth};
 
 use crate::param::Desc;

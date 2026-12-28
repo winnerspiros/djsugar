@@ -104,7 +104,7 @@ pub struct Plan {
 impl Live {
     /// A studio for `p` at `rate`, and the voice to hand the main mix.
     pub fn start(p: &Project, what: What, rate: f32) -> (Live, Box<dyn djsugar_engine::Voice>) {
-        let mut decoded = Decoded::new();
+        let mut decoded = Decoded::default();
         let plan = Plan::default();
         let (b, span) = build(p, what, plan, &mut decoded);
         let (studio, engine) = studio::connect(&b.project, &b.bank, studio::Setup::new(rate));
@@ -227,6 +227,13 @@ impl Live {
     pub fn aim(&self, channel: usize) {
         let t = self.tracks.get(channel).copied().flatten().map_or(u32::MAX, u32::from);
         self.aim.store(t, Ordering::Relaxed);
+    }
+
+    /// Plays `key` on `channel`'s track at `velocity`, or lets it go at 0: to hear a sound as it is picked.
+    pub fn audition(&self, channel: usize, key: u8, velocity: f32) {
+        if let Some(t) = self.tracks.get(channel).copied().flatten() {
+            self.studio.notes().note(t, key, velocity);
+        }
     }
 
     /// What MIDI keyboards send, played at once on the aimed track and kept for [`Live::heard`]; an MPE

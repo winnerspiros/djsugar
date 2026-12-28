@@ -89,6 +89,53 @@ impl Sample {
         Self { rate, left: read(&self.left), right: read(&self.right) }
     }
 
+    /// Frames `from..to` only (clamped).
+    pub fn trimmed(&self, from: usize, to: usize) -> Self {
+        let to = to.min(self.len());
+        let from = from.min(to);
+        Self { rate: self.rate, left: self.left[from..to].to_vec(), right: self.right[from..to].to_vec() }
+    }
+
+    /// Played backwards.
+    pub fn reversed(&self) -> Self {
+        let back = |b: &[f32]| b.iter().rev().copied().collect();
+        Self { rate: self.rate, left: back(&self.left), right: back(&self.right) }
+    }
+
+    /// Faded in over `fade_in` frames and out over `fade_out`, on an equal-power curve.
+    pub fn faded(mut self, fade_in: usize, fade_out: usize) -> Self {
+        let n = self.len();
+        let curve = |i: usize, span: usize| (std::f32::consts::FRAC_PI_2 * i as f32 / span as f32).sin();
+        for i in 0..fade_in.min(n) {
+            let g = curve(i, fade_in);
+            self.left[i] *= g;
+            self.right[i] *= g;
+        }
+        for i in 0..fade_out.min(n) {
+            let g = curve(i, fade_out);
+            self.left[n - 1 - i] *= g;
+            self.right[n - 1 - i] *= g;
+        }
+        self
+    }
+
+    /// Scaled by `gain`; with `normalize`, first brought to a peak of 0.98.
+    pub fn gained(mut self, gain: f32, normalize: bool) -> Self {
+        let peak = self.left.iter().chain(&self.right).fold(0.0f32, |m, x| m.max(x.abs()));
+        let g = if normalize && peak > 1e-6 { 0.98 / peak * gain } else { gain };
+        for x in self.left.iter_mut().chain(self.right.iter_mut()) {
+            *x *= g;
+        }
+        self
+    }
+
+    /// Slices of `per` beats each, a beat being `beat` frames long.
+    pub fn beat_slices(&self, beat: f64, per: f64) -> Vec<(usize, usize)> {
+        let step = (beat * per).max(64.0);
+        let n = ((self.len() as f64 / step).round() as usize).clamp(1, 128);
+        (0..n).map(|i| ((i as f64 * step) as usize, (((i + 1) as f64 * step) as usize).min(self.len()))).collect()
+    }
+
     /// `n` equal slices.
     pub fn even_slices(&self, n: usize) -> Vec<(usize, usize)> {
         let n = n.max(1);
@@ -153,6 +200,30 @@ impl Bank {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trim_reverse_fade_and_gain_edit_the_audio() {
+        let s = Sample::mono(1000.0, (0..1000).map(|i| i as f32 / 1000.0).collect());
+        let t = s.trimmed(100, 600);
+        assert_eq!((t.len(), t.left[0]), (500, 0.1));
+        let r = t.reversed();
+        assert!((r.left[0] - 0.599).abs() < 1e-6);
+        let f = r.faded(100, 100);
+        assert_eq!((f.left[0], f.left[499]), (0.0, 0.0));
+        assert!((f.left[250] - 0.349).abs() < 1e-3, "the middle is untouched");
+        let g = f.gained(1.0, true);
+        let peak = g.left.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!((peak - 0.98).abs() < 1e-4);
+    }
+
+    #[test]
+    fn beat_slices_cut_on_the_beat() {
+        let s = Sample::mono(1000.0, vec![0.1; 4000]);
+        let sl = s.beat_slices(500.0, 1.0);
+        assert_eq!(sl.len(), 8);
+        assert_eq!(sl[1], (500, 1000));
+        assert_eq!(sl[7].1, 4000);
+    }
 
     fn clicks(rate: f32, at: &[usize], len: usize) -> Sample {
         let mut d = vec![0.0; len];

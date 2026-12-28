@@ -4,6 +4,7 @@
 pub mod live;
 pub mod midi;
 pub mod render;
+pub mod sound;
 pub mod surface;
 pub mod tools;
 
@@ -27,8 +28,10 @@ pub enum Sound {
     Synth { wave: u8, attack: u16, release: u16, glide: u16 },
     /// The 808: one voice, a slid note gliding to its pitch.
     Bass808,
-    /// A sound file, played at its own pitch on C5 (note 60).
-    Sample(PathBuf),
+    /// A sound file, played at its own pitch on C5 (note 60), as edited (or cut into slices from C1 up).
+    Sample(PathBuf, sound::Edit),
+    /// One of the studio's ready-made sounds, by its place in its preset list.
+    Preset(u16),
 }
 
 pub const DRUMS: [&str; 6] = ["Kick", "Snare", "Clap", "Hat", "Open hat", "Tom"];
@@ -524,7 +527,9 @@ impl Project {
                 json!({"wave": wave, "attack": attack, "release": release, "glide": glide})
             }
             Sound::Bass808 => json!({"808": true}),
-            Sound::Sample(p) => json!({"sample": p.to_string_lossy()}),
+            Sound::Sample(p, e) if e.is_plain() => json!({"sample": p.to_string_lossy()}),
+            Sound::Sample(p, e) => json!({"sample": p.to_string_lossy(), "edit": e.to_json()}),
+            Sound::Preset(n) => json!({"preset": djsugar_studio::instrument::presets::PRESETS[usize::from(*n)].name}),
         };
         let note =
             |n: &Note| json!([n.at, n.len, n.pitch, n.vel, n.slide, n.mute, n.chance, n.pan, n.fine, n.modulation]);
@@ -582,7 +587,10 @@ impl Project {
             .map(|c| {
                 let so = c.get("sound").cloned().unwrap_or_default();
                 let sound = if let Some(p) = so.get("sample").and_then(Value::as_str) {
-                    Sound::Sample(p.into())
+                    Sound::Sample(p.into(), so.get("edit").map(sound::Edit::from_json).unwrap_or_default())
+                } else if let Some(name) = so.get("preset").and_then(Value::as_str) {
+                    let all = &djsugar_studio::instrument::presets::PRESETS;
+                    Sound::Preset(all.iter().position(|p| p.name == name).unwrap_or(0) as u16)
                 } else if so.get("wave").is_some() {
                     Sound::Synth {
                         wave: u(&so, "wave") as u8,
@@ -843,7 +851,9 @@ mod tests {
         let mut p = Project::default();
         p.record(0, 4, 36, 90, STEP * 3);
         p.patterns[0].notes[4][0].slide = true;
-        p.add_channel("Kit", Sound::Sample("/music/a.wav".into()));
+        let cut = sound::Edit { fade_out: 40, slicing: sound::Slicing::Hits, fit_key: true, ..sound::Edit::default() };
+        p.add_channel("Kit", Sound::Sample("/music/a.wav".into(), cut));
+        p.add_channel("Pad", Sound::Preset(17));
         p.clips.push(Clip { offset: 3, colour: 2, ..Clip::new(1, 16, 16, Kind::Audio("/music/b.flac".into())) });
         let ride = Kind::Automation { strip: 1, points: vec![(0.0, 0.2), (1.0, 0.9)] };
         p.clips.push(Clip::new(2, 0, 32, ride));

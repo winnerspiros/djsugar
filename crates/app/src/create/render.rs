@@ -8,10 +8,12 @@ use std::sync::Arc;
 use djsugar_studio as studio;
 use studio::automation::{Lane, Point};
 use studio::fx::{EffectKind, EffectSpec};
-use studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind as Inst};
+use studio::instrument::presets::PRESETS;
+use studio::instrument::{DRUM_KEYS, FIRST_SLICE_KEY, InstrumentSpec, Kind as Inst};
 use studio::param::{Desc, ParamId, STRIP_GAIN, Slot};
 use studio::project::{Output, SampleRef, Send};
 
+use super::sound::{Edit, Heard, Slicing, hear};
 use super::{Channel, Clip, Insert, Kind, Project, STEP, Sound};
 
 pub const RATE: u32 = 44_100;
@@ -103,12 +105,23 @@ fn effect(ins: &Insert) -> Option<EffectSpec> {
 }
 
 /// The instrument channel `ch` plays, with its knobs; glide only where a note slides, else the synth is polyphonic.
-fn instrument(ch: &Channel, slides: bool, sample: Option<u32>) -> Option<InstrumentSpec> {
+fn instrument(ch: &Channel, slides: bool, sample: Option<(u32, Vec<(usize, usize)>)>) -> Option<InstrumentSpec> {
     let mut spec = InstrumentSpec::new(match &ch.sound {
         Sound::Drum(_) => Inst::Drums,
         Sound::Bass808 => Inst::Bass808,
         Sound::Synth { .. } => Inst::Synth,
-        Sound::Sample(_) => Inst::Sampler { sample: sample?, slices: Vec::new() },
+        Sound::Sample(..) => {
+            let (sample, slices) = sample?;
+            Inst::Sampler { sample, slices }
+        }
+        Sound::Preset(n) => {
+            let mut spec = PRESETS[usize::from(*n).min(PRESETS.len() - 1)].spec();
+            // A slid note glides; a preset without its own glide takes a short one.
+            if slides && spec.kind == Inst::Synth && spec.params[SYNTH_GLIDE] == 0.0 {
+                spec.params[SYNTH_GLIDE] = 80.0;
+            }
+            return Some(spec);
+        }
     });
     if let Sound::Synth { wave, attack, release, glide } = ch.sound {
         let mut p: Vec<f32> = spec.descs().iter().map(|d| d.default).collect();
@@ -125,8 +138,50 @@ fn ticks(steps: u32) -> i64 {
     i64::from(steps * STEP) * TICK
 }
 
-/// Sound files read once, kept for the next build: None for one that would not decode.
-pub type Decoded = HashMap<PathBuf, Option<Arc<studio::Sample>>>;
+/// Sound files read once and heard once, and their edits made once, kept for the next build.
+#[derive(Debug, Default)]
+pub struct Decoded {
+    /// None for one that would not decode.
+    files: HashMap<PathBuf, Option<Arc<studio::Sample>>>,
+    heard: HashMap<PathBuf, Heard>,
+    edited: HashMap<String, (Arc<studio::Sample>, Vec<(usize, usize)>)>,
+}
+
+impl Decoded {
+    /// `path` as `edit` makes it for a song at (bpm, root, minor), with its slices; `key` names the result.
+    fn get(
+        &mut self,
+        path: &Path,
+        edit: &Edit,
+        key: &str,
+        (bpm, root, minor): (f64, u8, bool),
+    ) -> Option<(Arc<studio::Sample>, Vec<(usize, usize)>)> {
+        let raw = self
+            .files
+            .entry(path.to_owned())
+            .or_insert_with(|| {
+                let t = sugar_decode::file(path).ok()?;
+                let (left, right) = t.frames.iter().map(|f| (f[0], f[1])).unzip();
+                Some(Arc::new(studio::Sample::stereo(t.rate as f32, left, right)))
+            })
+            .clone()?;
+        if edit.is_plain() {
+            return Some((raw, Vec::new()));
+        }
+        if let Some(done) = self.edited.get(key) {
+            return Some(done.clone());
+        }
+        let heard = if edit.fit_tempo || edit.fit_key || edit.slicing == Slicing::Beats {
+            *self.heard.entry(path.to_owned()).or_insert_with(|| hear(&raw))
+        } else {
+            Heard::default()
+        };
+        let (s, slices) = edit.apply(&raw, heard, bpm, root, minor);
+        let done = (Arc::new(s), slices);
+        self.edited.insert(key.to_owned(), done.clone());
+        Some(done)
+    }
+}
 
 /// The engine's project and the sounds it names, with each channel's track and each strip's id.
 #[derive(Debug)]
@@ -144,21 +199,22 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     sp.tempo = studio::TempoMap::new(f64::from(p.bpm));
     sp.tempo.meter = u32::from(p.sig.0);
     let mut bank = studio::Bank::default();
-    let mut files: HashMap<PathBuf, Option<u32>> = HashMap::new();
-    let mut sample = |sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path| {
-        *files.entry(path.to_owned()).or_insert_with(|| {
-            let got = decoded.entry(path.to_owned()).or_insert_with(|| {
-                let t = sugar_decode::file(path).ok()?;
-                let (left, right) = t.frames.iter().map(|f| (f[0], f[1])).unzip();
-                Some(Arc::new(studio::Sample::stereo(t.rate as f32, left, right)))
-            });
-            let got = got.clone()?;
-            let id = bank.free_id().max(sp.samples.iter().map(|s| s.id + 1).max().unwrap_or(1));
-            bank.put(id, got);
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            sp.samples.push(SampleRef { id, name, path: Some(path.to_owned()) });
-            Some(id)
-        })
+    let (bpm, root) = (f64::from(p.bpm), p.root % 12);
+    let minor = super::SCALES[p.scale.min(super::SCALES.len() - 1)].1.contains(&3);
+    let mut files: HashMap<String, Option<(u32, Vec<(usize, usize)>)>> = HashMap::new();
+    let mut sample = |sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path, edit: &Edit| {
+        let key = format!("{}|{}|{bpm}|{root}|{minor}", path.display(), edit.key());
+        files
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let (got, slices) = decoded.get(path, edit, &key, (bpm, root, minor))?;
+                let id = bank.free_id().max(sp.samples.iter().map(|s| s.id + 1).max().unwrap_or(1));
+                bank.put(id, got);
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                sp.samples.push(SampleRef { id, name, path: Some(path.to_owned()) });
+                Some((id, slices))
+            })
+            .clone()
     };
     // Strips past the master are buses.
     let buses: Vec<u16> = p.strips.iter().skip(1).map(|s| sp.add_bus(&s.name)).collect();
@@ -187,13 +243,16 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     }
     for (ci, ch) in p.channels.iter().enumerate() {
         let file = match &ch.sound {
-            Sound::Sample(path) => sample(&mut sp, &mut bank, path),
+            Sound::Sample(path, edit) => sample(&mut sp, &mut bank, path, edit),
             _ => None,
         };
         let slides = p.patterns.iter().any(|pat| pat.notes[ci].iter().any(|n| n.slide));
         let Some(spec) = instrument(ch, slides, file) else { continue };
-        let key = match ch.sound {
-            Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(d).min(PARTS.len() - 1)]],
+        // Steps play a kit's kick and a sliced sample's first slice.
+        let key = match &ch.sound {
+            Sound::Drum(d) => DRUM_KEYS[PARTS[usize::from(*d).min(PARTS.len() - 1)]],
+            _ if matches!(&spec.kind, Inst::Drums) => DRUM_KEYS[0],
+            _ if matches!(&spec.kind, Inst::Sampler { slices, .. } if !slices.is_empty()) => FIRST_SLICE_KEY,
             _ => 60,
         };
         let id = sp.add_track(&ch.name, studio::TrackSource::Instrument(spec));
@@ -255,7 +314,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     let mut put = Vec::new();
     for c in clips {
         let Kind::Audio(path) = &c.kind else { continue };
-        if let Some(sid) = sample(&mut sp, &mut bank, path) {
+        if let Some((sid, _)) = sample(&mut sp, &mut bank, path, &Edit::default()) {
             let rate = bank.get(sid).map_or(RATE as f32, |s| s.rate);
             let offset = (f64::from(c.offset) * p.seconds_per_step() * f64::from(rate)) as u64;
             let body = studio::ClipBody::Audio { sample: sid, offset, gain_db: 0.0 };
@@ -276,7 +335,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
 pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     let clips = clips(p, what);
     let end = clips.iter().map(|c| c.at + c.len).max().unwrap_or(0);
-    let b = to_studio(p, &clips, &mut Decoded::new());
+    let b = to_studio(p, &clips, &mut Decoded::default());
     let setup = studio::Setup::new(rate as f32);
     let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (0, ticks(end)), TAIL);
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
@@ -388,7 +447,7 @@ mod tests {
         p.strips[1].inserts[0].knobs[1] = 1.0;
         let ride = Kind::Automation { strip: 1, points: vec![(0.0, 0.1), (1.0, 1.0)] };
         p.clips.push(Clip::new(1, 0, 16, ride));
-        let sp = to_studio(&p, &p.clips, &mut Decoded::new()).project;
+        let sp = to_studio(&p, &p.clips, &mut Decoded::default()).project;
         assert_eq!(sp.buses.len(), 3);
         assert_eq!(sp.tracks.len(), 5);
         let drums = &sp.buses[0].strip;
@@ -404,7 +463,7 @@ mod tests {
     fn the_synth_takes_its_wave_and_glides_only_where_a_note_slides() {
         let mut p = Project::default();
         p.channels[4].sound = Sound::Synth { wave: 2, attack: 9, release: 300, glide: 120 };
-        let spec = |p: &Project| match &to_studio(p, &p.clips, &mut Decoded::new()).project.tracks[4].source {
+        let spec = |p: &Project| match &to_studio(p, &p.clips, &mut Decoded::default()).project.tracks[4].source {
             studio::TrackSource::Instrument(s) => s.params.clone(),
             _ => Vec::new(),
         };
@@ -418,11 +477,56 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_plays_its_own_knobs_and_a_kit_preset_steps_on_its_kick() {
+        let mut p = Project::default();
+        let pad = PRESETS.iter().position(|x| x.name == "Warm pad").unwrap();
+        let kit = PRESETS.iter().position(|x| x.name == "Boom kit").unwrap();
+        p.channels[4].sound = Sound::Preset(pad as u16);
+        p.channels[3].sound = Sound::Preset(kit as u16);
+        p.patterns[0].steps[3][0] = 100;
+        let b = to_studio(&p, &p.clips, &mut Decoded::default());
+        let studio::TrackSource::Instrument(s) = &b.project.tracks[4].source else { panic!("an instrument") };
+        assert_eq!(s, &PRESETS[pad].spec());
+        let studio::TrackSource::Instrument(k) = &b.project.tracks[3].source else { panic!("an instrument") };
+        assert_eq!(k.kind, Inst::Drums);
+        let notes = &b.project.patterns.iter().flat_map(|x| &x.notes).map(|n| n.key).collect::<Vec<_>>();
+        assert!(notes.contains(&DRUM_KEYS[0]), "{notes:?}");
+    }
+
+    #[test]
+    fn an_edited_sample_reaches_the_engine_cut_into_slices() {
+        let dir = std::env::temp_dir().join(format!("create-slices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hits.wav");
+        // Four clicks half a second apart.
+        let mut flat = vec![0.0f32; 2 * RATE as usize * 2];
+        for k in 0..4 {
+            for i in 0..400 {
+                let at = 2 * (k * RATE as usize / 2 + i);
+                (flat[at], flat[at + 1]) = (0.8, 0.8);
+            }
+        }
+        std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
+        let mut p = Project::default();
+        let edit = Edit { slicing: Slicing::Hits, fade_out: 5, gain: -3.0, ..Edit::default() };
+        let c = p.add_channel("Hits", Sound::Sample(path, edit));
+        let mut decoded = Decoded::default();
+        let b = to_studio(&p, &p.clips, &mut decoded);
+        let id = b.tracks[c].expect("the sample decodes");
+        let track = b.project.tracks.iter().find(|t| t.id == id).unwrap();
+        let studio::TrackSource::Instrument(spec) = &track.source else { panic!("an instrument") };
+        let Inst::Sampler { slices, .. } = &spec.kind else { panic!("a sampler") };
+        assert_eq!(slices.len(), 4, "{slices:?}");
+        assert_eq!(decoded.edited.len(), 1, "made once and kept");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_cut_clip_plays_on_from_the_cut_and_solo_reaches_the_engine() {
         let mut p = Project::default();
         p.clips[0] = Clip { offset: 8, len: 8, ..p.clips[0].clone() };
         p.channels[1].solo = true;
-        let sp = to_studio(&p, &p.clips, &mut Decoded::new()).project;
+        let sp = to_studio(&p, &p.clips, &mut Decoded::default()).project;
         let body = &sp.tracks[0].clips[0].body;
         assert_eq!(*body, studio::ClipBody::Pattern { id: sp.patterns[0].id, offset: ticks(8) });
         assert!(sp.tracks[1].strip.solo && !sp.tracks[0].strip.solo);

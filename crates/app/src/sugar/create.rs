@@ -13,12 +13,15 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
+
+mod sound;
 use crate::create::live::Live;
 use crate::create::live::Plan;
 use crate::create::midi;
 use crate::create::render::{self, What};
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::tools::{self, FILLS, TOOLS};
+use crate::create::sound::Edit;
 use crate::create::{
     CHORDS, COLOURS, Clip, DRUMS, History, INSERTS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, TEMPLATES,
     WAVES, in_scale,
@@ -36,12 +39,13 @@ const BODY: Style = Style::new(12.0, Weight::Regular, TEXT);
 const SMALL: Style = Style::new(9.0, Weight::Regular, DIM);
 /// A touch target's least side.
 const TOUCH: f32 = 48.0;
-const SECTIONS: [&str; 5] = ["RACK", "PIANO", "SONG", "MIXER", "BROWSE"];
+const SECTIONS: [&str; 6] = ["RACK", "PIANO", "SONG", "MIXER", "SOUND", "BROWSE"];
 const RACK: u8 = 0;
 const PIANO: u8 = 1;
 const SONG: u8 = 2;
 const MIXER: u8 = 3;
-const BROWSE: u8 = 4;
+const SOUND: u8 = 4;
+const BROWSE: u8 = 5;
 /// Wider than this, the browser keeps a column of its own.
 const WIDE: f32 = 1000.0;
 const ROW: f32 = 48.0;
@@ -165,6 +169,8 @@ pub enum Cr {
     /// The lower lane of the piano roll steps to its next kind.
     LaneKind,
     NoteMute,
+    /// In the SOUND section: the open channel's preset or sample edit.
+    Sound(sound::Sp),
 }
 
 /// Something held and moved.
@@ -301,6 +307,7 @@ pub struct Create {
     ruler: Rect,
     /// The piano roll's lower lane as last drawn.
     vel_lane: Rect,
+    panel: sound::Panel,
 }
 
 impl Default for Create {
@@ -363,6 +370,7 @@ impl Default for Create {
             autosaved: None,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             vel_lane: Rect::new(0.0, 0.0, 0.0, 0.0),
+            panel: sound::Panel::default(),
         }
     }
 }
@@ -382,13 +390,15 @@ fn sounds() -> Vec<(String, Sound)> {
         v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
     }
     v.push(("808".to_owned(), Sound::Bass808));
+    let presets = djsugar_studio::instrument::presets::PRESETS.iter().enumerate();
+    v.extend(presets.map(|(i, p)| (p.name.to_owned(), Sound::Preset(i as u16))));
     v
 }
 
 impl Create {
     /// Whether it changes while nothing is touched: a render under way or the playhead running.
     pub fn moving(&self) -> bool {
-        self.job.is_some() || self.live.as_ref().is_some_and(Live::playing)
+        self.job.is_some() || self.panel.busy() || self.live.as_ref().is_some_and(Live::playing)
     }
 
     fn edit(&mut self) {
@@ -675,6 +685,7 @@ impl Create {
             live.sync(&self.project, what);
             live.aim(self.channel);
         }
+        self.sound_tick(s);
         self.autosave();
         let Some(job) = &self.job else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
@@ -804,6 +815,7 @@ impl Create {
             return;
         }
         match t {
+            Cr::Sound(t) => self.sound_press(s, t),
             Cr::Play => self.play(s),
             Cr::Record => {
                 self.recording = !self.recording;
@@ -1100,7 +1112,9 @@ impl Create {
             Cr::AddChannel => {
                 if let Some((name, path)) = self.picked.clone() {
                     self.edit();
-                    self.channel = self.project.add_channel(&name, Sound::Sample(path));
+                    // A stem follows the song's tempo; a whole song or sound is kept as it is.
+                    let edit = Edit { fit_tempo: self.browse == 2, ..Edit::default() };
+                    self.channel = self.project.add_channel(&name, Sound::Sample(path, edit));
                     self.section = RACK;
                 }
             }
@@ -1214,6 +1228,7 @@ impl Create {
                 if let Some((name, sound)) = sounds().into_iter().nth(i) {
                     self.edit();
                     self.channel = self.project.add_channel(&name, sound);
+                    self.audition();
                 }
             }
             1 => {}
@@ -1378,6 +1393,7 @@ impl Create {
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
         let level = |v: f32, by: f32, lo: f32| (v + by).clamp(lo, 1.0);
         match (t, self.grab) {
+            (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Volume(c), Some(Grab::Level(v))) => self.project.channels[c].volume = level(v, dx / 80.0, 0.0),
             (Cr::Fader(i), Some(Grab::Level(v))) => self.project.strips[i].volume = level(v, -dy / 140.0, 0.0),
             (Cr::Pan(i), Some(Grab::Level(v))) => self.project.strips[i].pan = level(v, dx / 60.0, -1.0),
@@ -1547,7 +1563,7 @@ impl Create {
         let mut y = r.y + head;
         // The sections; wide, the browser stands in its own column and leaves the control.
         let wide = r.w >= WIDE;
-        let shown = if wide { 4 } else { 5 };
+        let shown = if wide { SECTIONS.len() - 1 } else { SECTIONS.len() };
         if wide && self.section == BROWSE {
             self.section = RACK;
         }
@@ -1573,6 +1589,7 @@ impl Create {
             PIANO => self.piano_roll(p, s, body),
             SONG => self.playlist(p, s, body),
             MIXER => self.mixer(p, s, body),
+            SOUND => self.sound_section(p, s, body),
             _ => self.browser(p, s, body),
         }
     }
@@ -2234,10 +2251,15 @@ impl Create {
             let name = self.picked.as_ref().map_or("Tap a sound to pick it", |p| p.0.as_str());
             p.text_in(r.x + 10.0, y + 14.0, r.w - 20.0, Style { colour: DIM, ..BODY }, name);
             y += 22.0;
-            let w = (r.w - 22.0) * 0.5;
+            let n = if self.browse == 1 { 3.0 } else { 2.0 };
+            let w = (r.w - 16.0 - 6.0 * (n - 1.0)) / n;
             let on = self.picked.is_some();
             chip(p, s, Rect::new(r.x + 8.0, y, w, 36.0), "+ CHANNEL", on, Cr::AddChannel);
             chip(p, s, Rect::new(r.x + 14.0 + w, y, w, 36.0), "+ CLIP", on, Cr::AddClip);
+            // A song split into stems on the chip, each a channel in time with the song.
+            if self.browse == 1 {
+                chip(p, s, Rect::new(r.x + 20.0 + 2.0 * w, y, w, 36.0), "+ STEMS", on, Cr::Sound(sound::Sp::Stems));
+            }
             y += 42.0;
         }
         let all: Vec<(String, bool)> = match self.browse {
@@ -2289,6 +2311,7 @@ impl Create {
                 0 => match sounds().into_iter().nth(i) {
                     Some((_, Sound::Synth { wave, .. })) => WAVES[usize::from(wave).min(WAVES.len() - 1)],
                     Some((_, Sound::Bass808)) => "808",
+                    Some((_, Sound::Preset(n))) => djsugar_studio::instrument::presets::PRESETS[usize::from(n)].family.name(),
                     _ => "DRUM",
                 },
                 1 => "SONG",
@@ -2413,7 +2436,7 @@ impl State {
 mod tests {
     use super::*;
 
-    fn paint_at(s: &mut State, w: f32, h: f32) -> Painter {
+    pub(super) fn paint_at(s: &mut State, w: f32, h: f32) -> Painter {
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         p.begin(2.6);
         super::super::paint(&mut p, s, w, h);
@@ -2458,7 +2481,7 @@ mod tests {
         for (w, h) in [(890.0, 411.0), (1600.0, 1000.0)] {
             let mut s = State::new(None, |_| None, None, 48_000);
             s.view = View::Create;
-            for n in 0..5u8 {
+            for n in 0..SECTIONS.len() as u8 {
                 if n == BROWSE && w >= WIDE {
                     continue;
                 }
@@ -2746,9 +2769,11 @@ mod tests {
         assert!(!s.create.finding && s.create.find == "808");
         paint_at(&mut s, 915.0, 412.0);
         let shown: Vec<_> = s.hits.iter().filter(|h| matches!(h.target, Target::Create(Cr::Item(_)))).collect();
-        assert_eq!(shown.len(), 1, "only the 808");
+        assert_eq!(shown.len(), 4, "only the 808 and its presets");
         let i = sounds().iter().position(|(_, k)| *k == Sound::Bass808).unwrap();
         assert!(matches!(shown[0].target, Target::Create(Cr::Item(n)) if n == i));
+        let last = sounds().iter().position(|(n, _)| n == "808 dirty").unwrap();
+        assert!(matches!(shown[3].target, Target::Create(Cr::Item(n)) if n == last));
     }
 
     #[test]
