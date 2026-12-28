@@ -79,6 +79,15 @@ const AUTOSAVE: std::time::Duration = std::time::Duration::from_secs(30);
 const AUTOSAVE_NAME: &str = "Autosave.json";
 /// The ruler over the playlist: dragged along for the loop region, tapped for where playing starts.
 const RULER: f32 = 34.0;
+// The song view's own shades: the bed, every other bar, beat lines, the loop and the section markers.
+const SONG_BED: u32 = rgb(0x121214);
+const SONG_ALT: u32 = rgb(0x161619);
+const SONG_BEAT: u32 = rgb(0x1c1c20);
+const FAINT: u32 = theme::FAINT;
+const LOOP: u32 = rgb(0x5fd4c8);
+const MARK: u32 = rgb(0x7fb8ff);
+const CUE: u32 = rgb(0xff7a1a);
+const CLIP_NAME: Style = Style::new(9.0, Weight::Bold, TEXT);
 /// How deep folders are looked through for MIDI files, and how many entries at most.
 const MIDI_DEPTH: usize = 3;
 const MIDI_LOOK: usize = 4000;
@@ -2375,11 +2384,19 @@ impl Create {
         let ramp = if self.place == 3 { device.as_str() } else { RAMPS[self.ramp].0 };
         let arr = self.project.arrangements[self.project.arrangement].name.clone();
         let looped = self.project.looped.is_some();
-        let items = [
-            (PLACE[self.place], true, Cr::Place),
-            ("<", false, Cr::Pattern(-1)),
-            (">", false, Cr::Pattern(1)),
-            (ramp, false, Cr::Ramp),
+        // Only the choosers for what is being placed: patterns to step through, or a ramp or device.
+        let automation = self
+            .clip
+            .and_then(|i| self.project.clips.get(i))
+            .is_some_and(|c| matches!(c.kind, Kind::Automation { .. }));
+        let mut items = vec![(PLACE[self.place], true, Cr::Place)];
+        if self.place == 0 {
+            items.extend([("<", false, Cr::Pattern(-1)), (">", false, Cr::Pattern(1))]);
+        }
+        if self.place >= 2 || automation {
+            items.push((ramp, false, Cr::Ramp));
+        }
+        items.extend([
             ("SPLIT", false, Cr::SplitClip),
             ("COPY", false, Cr::CopyClip),
             ("COLOUR", false, Cr::Colour),
@@ -2391,115 +2408,247 @@ impl Create {
             ("LAUNCH", self.launch, Cr::Launch),
             (arr.as_str(), false, Cr::Arrangement),
             ("+", false, Cr::NewArrangement),
-        ];
+        ]);
         let (x, top) = tools(p, s, r, &items);
         if x + 60.0 < r.x + r.w {
             p.text_in(x, r.y + top - 17.0, r.x + r.w - x - 8.0, Style { colour: DIM, ..BODY }, place);
         }
         let head = RULER;
-        let g = Rect::new(r.x, r.y + top + head, r.w, r.h - top - head);
-        self.areas[2] = g;
         let tracks = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0).max(8);
         let row = 48.0;
+        // Track names down the left, as wide as the screen can spare.
+        let names_w = if r.w >= WIDE { 120.0 } else { 76.0 };
+        let g = Rect::new(r.x + names_w, r.y + top + head, r.w - names_w, r.h - top - head);
+        self.areas[2] = g;
         let room = (tracks as f32 * row - g.h).max(0.0);
         self.scroll[2] = self.scroll[2].min(room);
         let grid = Grid { r: g, px: self.song_px, x0: self.song_x, y0: self.scroll[2] / row, row };
         self.lanes = grid;
         let bar = self.project.bar_steps() as f32;
-        // The ruler: the loop region shaded, the markers flagged, where playing starts pointed at.
+        let beat = (bar / f32::from(self.project.sig.0.max(1))).max(1.0);
+        let sx = |step: f32| g.x + (step - self.song_x) * self.song_px;
         let ruler = Rect::new(g.x, g.y - head, g.w, head);
         self.ruler = ruler;
-        p.rect(ruler.x, ruler.y, ruler.w, ruler.h, 0.0, theme::WELL);
-        let sx = |step: u32| g.x + (step as f32 - self.song_x) * self.song_px;
-        if let Some((a, b)) = self.project.looped {
-            let (x0, x1) = (sx(a).max(g.x), sx(b).min(g.x + g.w));
-            if x1 > x0 {
-                p.rect(x0, ruler.y, x1 - x0, ruler.h, 0.0, fade(SUGAR, 0x50));
-                p.rect(x0, g.y, x1 - x0, g.h, 0.0, fade(SUGAR, 0x10));
+        p.rect(r.x, ruler.y, r.w, r.h - top, 0.0, SONG_BED);
+        // Every other bar a shade lighter, beats faint, bars clear, every fourth bar strongest.
+        let every = if self.song_px * bar < 28.0 { 4.0 } else { 1.0 };
+        let first = (self.song_x / bar).floor();
+        let mut n = first;
+        while sx(n * bar) < g.x + g.w {
+            let (x0, x1) = (sx(n * bar).max(g.x), sx((n + 1.0) * bar).min(g.x + g.w));
+            if (n as i64) % 2 == 1 && x1 > x0 {
+                p.rect(x0, g.y, x1 - x0, g.h, 0.0, SONG_ALT);
             }
-        }
-        let mut k = (self.song_x / bar).floor() * bar;
-        while k < self.song_x + g.w / self.song_px {
-            let lx = g.x + (k - self.song_x) * self.song_px;
-            if lx >= g.x {
-                p.rect(lx, g.y - 10.0, 1.0, g.h + 10.0, 0.0, theme::SEPARATOR);
-                p.text(lx + 3.0, g.y - 4.0, SMALL, &format!("{}", (k / bar) as u32 + 1));
+            if self.song_px * beat >= 10.0 {
+                for k in 1..self.project.sig.0.max(1) {
+                    let bx = sx(n * bar + f32::from(k) * beat);
+                    if bx > g.x && bx < g.x + g.w {
+                        p.rect(bx, g.y, 1.0, g.h, 0.0, SONG_BEAT);
+                        p.rect(bx, ruler.y + head - 5.0, 1.0, 5.0, 0.0, FAINT);
+                    }
+                }
             }
-            k += bar * if self.song_px * bar < 24.0 { 4.0 } else { 1.0 };
-        }
-        for m in &self.project.markers {
-            let mx = sx(m.at);
-            if mx >= g.x && mx < g.x + g.w {
-                p.rect(mx, ruler.y + 2.0, 2.0, g.h + head - 2.0, 0.0, fade(rgb(0x7fb8ff), 0x90));
-                p.text_in(mx + 5.0, ruler.y + 13.0, 90.0, Style { colour: rgb(0x7fb8ff), ..SMALL }, &m.name);
+            let lx = sx(n * bar);
+            if lx >= g.x && (n as i64) % every as i64 == 0 {
+                let strong = (n as i64) % 4 == 0;
+                p.rect(lx, g.y, 1.0, g.h, 0.0, if strong { theme::BORDER } else { theme::SEPARATOR });
+                p.rect(lx, ruler.y + head - 11.0, 1.0, 11.0, 0.0, if strong { DIM } else { FAINT });
+                let st = Style { colour: if strong { TEXT } else { DIM }, ..SMALL };
+                p.text(lx + 4.0, ruler.y + head - 4.0, st, &format!("{}", n as u32 + 1));
             }
+            n += 1.0;
         }
-        let cx = sx(self.cursor);
-        if cx >= g.x && cx < g.x + g.w {
-            p.tri([(cx - 6.0, ruler.y), (cx + 6.0, ruler.y), (cx, ruler.y + 9.0)], 0.5, TEXT);
-        }
-        hit(s, ruler, Target::Create(Cr::Ruler));
+        // Rows: a hairline under each, the chosen clip's track lit.
+        let picked = self.clip.and_then(|i| self.project.clips.get(i)).map(|c| c.track);
         for t in 0..tracks {
             let ty = g.y + t as f32 * row - self.scroll[2];
             if ty + row > g.y && ty < g.y + g.h {
-                p.rect(g.x, ty.max(g.y) + row - 1.0, g.w, 1.0, 0.0, theme::SEPARATOR);
+                if picked == Some(t) {
+                    p.rect(g.x, ty.max(g.y), g.w, row, 0.0, fade(TEXT, 0x06));
+                }
+                p.rect(r.x, ty + row - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
             }
         }
+        // The loop region: a bar across the ruler with a handle at each end and a line down from each.
+        if let Some((a, b)) = self.project.looped {
+            let (x0, x1) = (sx(a as f32).max(g.x), sx(b as f32).min(g.x + g.w));
+            if x1 > x0 {
+                p.rect(x0, ruler.y + 15.0, x1 - x0, 5.0, 2.5, fade(LOOP, 0xc0));
+                for e in [sx(a as f32), sx(b as f32)] {
+                    if e >= g.x && e <= g.x + g.w {
+                        p.rect(e - 1.0, ruler.y + 12.0, 2.0, 11.0, 1.0, LOOP);
+                        p.rect(e - 0.5, g.y, 1.0, g.h, 0.0, fade(LOOP, 0x60));
+                    }
+                }
+            }
+        }
+        for t in 0..tracks {
+            let ty = g.y + t as f32 * row - self.scroll[2];
+            if ty + row <= g.y || ty >= g.y + g.h {
+                continue;
+            }
+            let first = self.project.clips.iter().filter(|c| c.track == t).min_by_key(|c| c.at);
+            let (name, tint) = first.map_or((format!("Track {}", t + 1), FAINT), |c| self.clip_look(s, c));
+            let lit = picked == Some(t);
+            p.rect(r.x, ty, names_w - 1.0, row - 1.0, 0.0, if lit { theme::RAISED } else { theme::PANEL });
+            p.rect(r.x + 6.0, ty + 10.0, 3.0, row - 21.0, 1.5, tint);
+            let st = Style { colour: if first.is_some() { TEXT } else { FAINT }, ..BODY };
+            p.text_in(r.x + 15.0, ty + 20.0, names_w - 21.0, st, &name);
+            p.text(r.x + 15.0, ty + 35.0, SMALL, &format!("{}", t + 1));
+        }
+        p.rect(g.x - 1.0, ruler.y, 1.0, r.h - top, 0.0, theme::BORDER);
+        // Clips: a tinted body with what is inside drawn in it, a solid title bar, a lit edge when chosen.
         for (i, c) in self.project.clips.iter().enumerate() {
-            let cx = g.x + (c.at as f32 - self.song_x) * self.song_px;
+            let cx = sx(c.at as f32);
             let cy = g.y + c.track as f32 * row - self.scroll[2];
             let cw = c.len as f32 * self.song_px;
             if cx + cw < g.x || cx > g.x + g.w || cy < g.y || cy + row > g.y + g.h + 0.5 {
                 continue;
             }
-            let (name, own) = match &c.kind {
-                Kind::Pattern(n) => (self.project.patterns[*n].name.clone(), SUGAR),
-                Kind::Audio(path) => {
-                    (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), rgb(0x7fb8ff))
+            let (name, colour) = self.clip_look(s, c);
+            let b = Rect::new(cx.max(g.x) + 0.5, cy + 2.0, cw - (cx.max(g.x) - cx) - 1.5, row - 5.0);
+            let dim = self.launch && !c.launched;
+            let chosen = self.clip == Some(i);
+            if chosen {
+                p.glow(b.x, b.y, b.w, b.h, 4.0, 8.0, fade(colour, 0x70));
+            }
+            p.gradient(
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                4.0,
+                fade(colour, if dim { 0x22 } else { 0x48 }),
+                fade(colour, if dim { 0x14 } else { 0x30 }),
+                1.0,
+                fade(colour, 0x90),
+            );
+            let title = 14.0;
+            p.rect(b.x, b.y, b.w, title, 4.0, fade(colour, if dim { 0x60 } else { 0xd8 }));
+            p.rect(b.x, b.y + title - 4.0, b.w, 4.0, 0.0, fade(colour, if dim { 0x60 } else { 0xd8 }));
+            let body = Rect::new(b.x + 2.0, b.y + title + 2.0, b.w - 4.0, b.h - title - 4.0);
+            match &c.kind {
+                Kind::Pattern(n) => self.pattern_preview(p, body, cx, c, *n, colour),
+                Kind::Automation { points, .. } => {
+                    let at = |q: (f32, f32)| (cx + q.0 * cw, body.y + body.h - q.1 * body.h);
+                    for w in points.windows(2) {
+                        let (a, z) = (at(w[0]), at(w[1]));
+                        if z.0 >= body.x && a.0 <= body.x + body.w {
+                            p.line(a, z, 2.0, colour);
+                        }
+                    }
+                    for q in points {
+                        let (px, py) = at(*q);
+                        if px >= body.x && px <= body.x + body.w {
+                            p.rect(px - 2.0, py - 2.0, 4.0, 4.0, 2.0, TEXT);
+                        }
+                    }
                 }
-                Kind::Automation { strip, .. } => {
-                    (format!("{} volume", self.project.strips[*strip].name), rgb(0x9be38f))
-                }
-                Kind::Cue(d) => {
-                    let name = s.lights.sfx.engine.devices().get(*d).map_or("FX", |d| d.name.as_str());
-                    (format!("Cue {name}"), rgb(0xff7a1a))
-                }
-            };
-            let colour = match COLOURS[usize::from(c.colour).min(COLOURS.len() - 1)] {
-                0 => own,
-                c => rgb(c),
-            };
-            let b = Rect::new(cx.max(g.x), cy + 3.0, cw - (cx.max(g.x) - cx) - 1.0, row - 6.0);
-            p.rect(b.x, b.y, b.w, b.h, 5.0, fade(colour, if self.launch && !c.launched { 0x28 } else { 0x50 }));
-            p.rect(b.x, b.y, b.w, 3.0, 1.5, colour);
-            if let Kind::Automation { points, .. } = &c.kind {
-                for w in points.windows(2) {
-                    let at = |q: (f32, f32)| (cx + q.0 * cw, b.y + b.h - q.1 * (b.h - 6.0));
-                    p.line(at(w[0]), at(w[1]), 1.5, colour);
+                Kind::Audio(_) | Kind::Cue(_) => {
+                    p.rect(body.x, body.y + body.h * 0.5, body.w, 1.0, 0.0, fade(colour, 0xa0));
                 }
             }
-            if self.clip == Some(i) {
-                p.outlined(b.x, b.y, b.w, b.h, 5.0, 0, 1.5, TEXT);
+            if chosen {
+                p.outlined(b.x, b.y, b.w, b.h, 4.0, 0, 1.5, TEXT);
             }
-            // A launched clip shows its play mark and a bar running along it.
-            let mut nx = b.x + 6.0;
+            let mut nx = b.x + 5.0;
             if c.launched {
-                p.tri([(nx, b.y + 9.0), (nx, b.y + 21.0), (nx + 10.0, b.y + 15.0)], 0.5, TEXT);
-                nx += 14.0;
+                p.tri([(nx, b.y + 3.0), (nx, b.y + 11.0), (nx + 7.0, b.y + 7.0)], 0.5, ON_SUGAR);
+                nx += 10.0;
                 if let Some(at) = self.playhead().filter(|_| self.what() == What::Launched) {
                     let f = (at % c.len.max(1) as f32) / c.len.max(1) as f32;
                     p.rect(cx, b.y + b.h - 3.0, cw * f, 3.0, 1.5, TEXT);
                 }
             }
-            p.text_in(nx, b.y + 18.0, b.w - (nx - b.x) - 4.0, Style { colour: TEXT, ..SMALL }, &name);
+            let st = Style { colour: if dim { DIM } else { ON_SUGAR }, ..CLIP_NAME };
+            p.text_in(nx, b.y + 10.5, b.w - (nx - b.x) - 4.0, st, &name);
         }
+        // Section markers: a flag in the ruler and a faint line down the song.
+        for m in &self.project.markers {
+            let mx = sx(m.at as f32);
+            if mx >= g.x && mx < g.x + g.w {
+                p.rect(mx, g.y, 1.0, g.h, 0.0, fade(MARK, 0x50));
+                let w = p.text_width(CLIP_NAME, &m.name).min(110.0) + 10.0;
+                p.rect(mx, ruler.y + 1.0, w, 13.0, 3.0, MARK);
+                p.rect(mx, ruler.y + 1.0, 2.0, head - 1.0, 0.0, MARK);
+                p.text_in(mx + 5.0, ruler.y + 10.5, w - 8.0, Style { colour: ON_SUGAR, ..CLIP_NAME }, &m.name);
+            }
+        }
+        let cx = sx(self.cursor as f32);
+        if cx >= g.x && cx < g.x + g.w {
+            p.tri([(cx - 5.0, ruler.y + head - 8.0), (cx + 5.0, ruler.y + head - 8.0), (cx, ruler.y + head)], 0.5, DIM);
+        }
+        hit(s, ruler, Target::Create(Cr::Ruler));
         if let Some(at) = self.playhead().filter(|_| self.what() == What::Song) {
-            let lx = g.x + (at - self.song_x) * self.song_px;
+            let lx = sx(at);
             if lx >= g.x {
-                p.rect(lx, g.y - head, 2.0, g.h + head, 0.0, TEXT);
+                p.glow(lx - 1.0, g.y, 3.0, g.h, 0.0, 6.0, fade(SUGAR, 0x60));
+                p.rect(lx - 0.5, ruler.y, 2.0, g.h + head, 0.0, SUGAR);
+                p.tri([(lx - 6.0, ruler.y), (lx + 7.0, ruler.y), (lx + 0.5, ruler.y + 8.0)], 0.5, SUGAR);
             }
         }
         hit(s, g, Target::Create(Cr::Lane));
+    }
+
+    /// What a clip is called and the colour it is drawn in.
+    fn clip_look(&self, s: &State, c: &Clip) -> (String, u32) {
+        let (name, own) = match &c.kind {
+            Kind::Pattern(n) => (self.project.patterns[*n].name.clone(), SUGAR),
+            Kind::Audio(path) => (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), MARK),
+            Kind::Automation { strip, .. } => (format!("{} volume", self.project.strips[*strip].name), rgb(0x9be38f)),
+            Kind::Cue(d) => {
+                let name = s.lights.sfx.engine.devices().get(*d).map_or("FX", |d| d.name.as_str());
+                (format!("Cue {name}"), CUE)
+            }
+        };
+        let colour = match COLOURS[usize::from(c.colour).min(COLOURS.len() - 1)] {
+            0 => own,
+            c => rgb(c),
+        };
+        (name, colour)
+    }
+
+    /// Pattern `n` repeated along a clip: a thin row per channel, its steps as ticks and its notes as bars.
+    fn pattern_preview(&self, p: &mut Painter, body: Rect, cx: f32, c: &Clip, n: usize, colour: u32) {
+        let pat = &self.project.patterns[n];
+        let used: Vec<usize> = (0..pat.steps.len())
+            .filter(|&k| pat.steps[k].iter().any(|&v| v > 0) || pat.notes.get(k).is_some_and(|n| !n.is_empty()))
+            .collect();
+        if used.is_empty() || body.h < 6.0 {
+            return;
+        }
+        let lane = body.h / used.len() as f32;
+        let span = (pat.ticks() / STEP).max(1);
+        let px = self.song_px;
+        let ink = fade(TEXT, 0xb0);
+        let right = body.x + body.w;
+        for (row, &k) in used.iter().enumerate() {
+            let y = body.y + row as f32 * lane;
+            let mut rep = 0;
+            while rep * span < c.len + c.offset {
+                let base = cx + (rep * span) as f32 * px - c.offset as f32 * px;
+                if base > right {
+                    break;
+                }
+                for (i, &v) in pat.steps[k].iter().enumerate() {
+                    let x = (base + i as f32 * px).max(body.x);
+                    if v > 0 && x >= base + i as f32 * px - 2.0 && x < right && x < cx + c.len as f32 * px {
+                        // Louder steps stand taller.
+                        let hh = (lane * 0.8 * (0.35 + 0.65 * f32::from(v.min(127)) / 127.0)).max(1.0);
+                        p.rect(x, y + lane * 0.9 - hh, (px - 1.0).clamp(1.0, 4.0), hh, 0.5, ink);
+                    }
+                }
+                for note in pat.notes.get(k).into_iter().flatten() {
+                    let x = base + (note.at / STEP) as f32 * px;
+                    let w = (note.len as f32 / STEP as f32 * px - 1.0).max(1.0);
+                    let x1 = (x + w).min(right).min(cx + c.len as f32 * px);
+                    if x1 > x.max(body.x) {
+                        p.rect(x.max(body.x), y + lane * 0.2, x1 - x.max(body.x), (lane * 0.6).max(1.0), 0.5, colour);
+                    }
+                }
+                rep += 1;
+            }
+        }
     }
 
     fn mixer(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
@@ -3405,6 +3554,75 @@ mod tests {
                     std::fs::write(format!("{dir}/{name}_{tag}.ppm"), out).unwrap();
                 });
             }
+        }
+    }
+
+    /// The SONG view as pictures on a landscape phone and a desktop, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn song_shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, w, h, scale, full) in [
+            ("song_phone", 2316, 1080, 2.6, true),
+            ("song_desktop", 1920, 1080, 1.0, true),
+            ("song_empty", 2316, 1080, 2.6, false),
+        ] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            s.create.section = SONG;
+            if full {
+                s.create.project = crate::create::template(2);
+                let p = &mut s.create.project;
+                let bar = p.bar_steps();
+                let len = p.patterns[0].len;
+                p.clips.clear();
+                // One pattern per channel, so each track reads as its own part.
+                let whole = p.patterns[0].clone();
+                p.patterns = (0..5)
+                    .map(|k| {
+                        let mut one = whole.clone();
+                        one.name = p.channels[k].name.clone();
+                        (0..one.steps.len()).filter(|&j| j != k).for_each(|j| {
+                            one.steps[j].fill(0);
+                            one.notes[j].clear();
+                        });
+                        one
+                    })
+                    .collect();
+                for (track, from, to) in [(0, 0, 16), (1, 4, 16), (2, 8, 16), (3, 4, 12), (4, 8, 16)] {
+                    for b in (from..to).step_by((len / bar).max(1) as usize) {
+                        let mut c = Clip::new(track, b * bar, len, Kind::Pattern(track));
+                        c.colour = [0, 1, 4, 6, 7][track];
+                        p.clips.push(c);
+                    }
+                }
+                let strip = p.channels[0].strip;
+                let points = RAMPS[1].1.to_vec();
+                p.clips.push(Clip::new(6, 4 * bar, 4 * bar, Kind::Automation { strip, points }));
+                p.markers = ["Intro", "Build", "Drop"]
+                    .iter()
+                    .zip([0, 4, 8])
+                    .map(|(n, b)| crate::create::Marker { at: b * bar, name: (*n).into() })
+                    .collect();
+                p.looped = Some((8 * bar, 12 * bar));
+                s.create.clip = Some(3);
+                s.create.cursor = 6 * bar;
+            }
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            p.begin(scale);
+            super::super::paint(&mut p, &mut s, w as f32 / scale, h as f32 / scale);
+            let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+            gpu.render(&mut p, 0);
+            gpu.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for c in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[c[2], c[1], c[0]]);
+                    }
+                }
+                std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+            });
         }
     }
 }
