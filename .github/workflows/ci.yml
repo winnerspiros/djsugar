@@ -389,7 +389,7 @@ jobs:
           RUST_MIN_STACK: "67108864"
         run: |
           set -o pipefail
-          cargo llvm-cov --workspace --locked --cargo-profile ci --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
+          cargo llvm-cov --workspace --locked --profile ci --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
       - name: Coverage to the summary
         run: |
           echo '### Line coverage per file' >> $GITHUB_STEP_SUMMARY
