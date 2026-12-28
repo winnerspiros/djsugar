@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
-use djsugar_engine::karaoke::fx::{Chain, Monitor};
+use djsugar_engine::karaoke::fx::Monitor;
 use djsugar_engine::karaoke::lan;
 use djsugar_engine::karaoke::melody::{self, Kind, Line, Note};
 use djsugar_engine::karaoke::pitch::Live;
@@ -13,6 +13,7 @@ use djsugar_engine::karaoke::voice::{self, Voice};
 use sugar_engine::Command;
 
 use super::{Job, Shelf, Source, State, entry_key};
+use crate::games::karaoke::ear::{self, Ear, Heard, Knobs};
 use crate::games::karaoke::{
     COLOURS, Input, Karaoke, Part, Score, Sing, Slider, Song, TEMPO_STEP, TEMPO_STEPS, Tap, Turn,
 };
@@ -266,7 +267,9 @@ impl State {
                 let (hear, out) = (k.hear, self.out_rate);
                 if let Some(g) = &mut k.sing {
                     for (seat, part) in g.parts.iter_mut().enumerate() {
-                        part.monitor = hear.then(|| Monitor::open(seat, part.rate, out));
+                        if let Some(l) = &part.line {
+                            l.monitor(hear.then(|| Monitor::open(seat, part.rate, out)));
+                        }
                     }
                 }
                 kept::write(k);
@@ -390,6 +393,10 @@ impl State {
             let rate = voice.as_ref().map_or(48_000, |v| v.rate);
             let part = parts_of[seat];
             let lines = lines.get(part).cloned().unwrap_or_default();
+            let knobs =
+                Knobs { at: 0.0, speed: 1.0, gain: g.gain, fx: k.fx, monitor: k.levels.monitor, started: false };
+            let monitor = k.hear.then(|| Monitor::open(seat, rate, out));
+            let line = voice.map(|v| ear::Line::spawn(Ear::new(g.name.clone(), rate, monitor, knobs), v));
             parts.push(Part {
                 name: g.name.clone(),
                 singer: s,
@@ -397,13 +404,8 @@ impl State {
                 colour: COLOURS[s % COLOURS.len()],
                 part,
                 scorer: Scorer::new(lines, k.level),
-                voice,
-                live: Live::new(rate),
-                chain: Chain::new(rate),
-                monitor: k.hear.then(|| Monitor::open(seat, rate, out)),
-                take: Vec::new(),
+                line,
                 rate,
-                marks: Vec::new(),
                 trail: Default::default(),
                 level: 0.0,
                 streak: 0,
@@ -479,11 +481,13 @@ impl State {
         let keep = !k.no_takes;
         let (lag, vocal, music) = (k.delay, if k.guide { GUIDE } else { 0.0 }, k.levels.music);
         let mut results = Vec::new();
-        for mut part in g.parts {
-            let saved = dir.as_ref().filter(|_| keep && part.take.len() > part.rate as usize).map(|dir| {
+        for part in g.parts {
+            let ear::Kept { voice, take, marks } =
+                part.line.map_or(ear::Kept { voice: None, take: Vec::new(), marks: Vec::new() }, ear::Line::end);
+            let rate = part.rate;
+            let saved = dir.as_ref().filter(|_| keep && take.len() > rate as usize).map(|dir| {
                 let path = dir.join(voice::take_name(&part.name, &g.title));
                 let (to, song) = (path.clone(), song.clone());
-                let (take, marks, rate) = (std::mem::take(&mut part.take), std::mem::take(&mut part.marks), part.rate);
                 // Encoding a whole song takes a while: off the screen's thread.
                 std::thread::spawn(move || {
                     let under = song.map(|a| {
@@ -497,7 +501,7 @@ impl State {
             });
             results.push(Score { name: part.name, colour: part.colour, totals: part.scorer.totals(), saved });
             // A phone's voice goes back to wait for the next song.
-            if let Some(v) = part.voice.filter(|_| self.games.karaoke.room.is_some())
+            if let Some(v) = voice.filter(|_| self.games.karaoke.room.is_some())
                 && self.games.karaoke.singers.iter().any(|s| s.input == Input::Phone(v.name.clone()))
             {
                 self.games.karaoke.phones.push(v);
@@ -708,15 +712,13 @@ impl State {
                 g.waited += 1;
                 if g.waited < STEMS_WAIT {
                     // The meters move while the song waits for its stems, so a singer sees the mic is heard.
+                    let fx = self.games.karaoke.fx;
                     for part in &mut g.parts {
-                        let mut raw = Vec::new();
-                        if let Some(v) = &mut part.voice {
-                            v.take(&mut raw);
-                        }
-                        part.live.push(&raw, |_, _, level| part.level = part.level * 0.8 + level * 0.2);
-                        if !part.heard.0 && !raw.is_empty() {
+                        let Some(l) = &part.line else { continue };
+                        l.knobs(Knobs { at: 0.0, speed: 1.0, gain: part.gain, fx, monitor: 0.0, started: false });
+                        for h in l.heard() {
                             part.heard.0 = true;
-                            crate::log::note(&format!("karaoke: {}'s microphone sends sound", part.name));
+                            part.level = part.level * 0.8 + h.level * 0.2;
                         }
                     }
                     return;
@@ -798,13 +800,14 @@ impl State {
         let speed = 1.0 + f64::from(self.games.karaoke.tempo) * TEMPO_STEP;
         let (delay, fx, monitor) = (self.games.karaoke.delay, self.games.karaoke.fx, self.games.karaoke.levels.monitor);
         g.at = at;
-        let mut raw = Vec::new();
+        let mut frames = Vec::new();
         let rated: Vec<Option<(f64, u8)>> = g.parts.iter().map(|p| p.rated).collect();
         for part in &mut g.parts {
-            let Some(v) = &mut part.voice else { continue };
-            raw.clear();
-            v.take(&mut raw);
-            hear(part, &mut raw, at, speed, delay, fx, monitor);
+            let Some(l) = &part.line else { continue };
+            l.knobs(Knobs { at, speed, gain: part.gain, fx, monitor, started: true });
+            frames.extend(l.heard());
+            scored(part, &frames, at, delay);
+            frames.clear();
         }
         // A line sung great bursts the sparks; the chorus coming in sends smoke, both as auto cues.
         let now = crate::clock::now();
@@ -885,50 +888,12 @@ fn backing(
     out
 }
 
-/// A frame judged: the streak of notes sung well, and the rating of each line as it ends.
-/// One batch of a singer's microphone: its pitch and level read, effects put on, kept, and scored at `at`.
-fn hear(
-    part: &mut Part,
-    raw: &mut [f32],
-    at: f64,
-    speed: f64,
-    delay: f64,
-    fx: djsugar_engine::karaoke::fx::Amounts,
-    monitor: f32,
-) {
-    if part.gain != 1.0 {
-        raw.iter_mut().for_each(|v| *v = (*v * part.gain).clamp(-1.0, 1.0));
-    }
-    let mut frames = Vec::new();
-    part.live.push(raw, |n, pitch, level| frames.push((n, pitch, level)));
-    if !part.heard.0 && !raw.is_empty() {
-        part.heard.0 = true;
-        crate::log::note(&format!("karaoke: {}'s microphone sends sound", part.name));
-    }
-    if !part.heard.1
-        && let Some(m) = frames.iter().find_map(|f| f.1)
-    {
-        part.heard.1 = true;
-        crate::log::note(&format!("karaoke: {}'s first note heard, MIDI {m:.1}", part.name));
-    }
-    // Pitch is tracked on the voice as sung; what is heard back and kept has the effects on.
-    if let Some(&(_, pitch, _)) = frames.last() {
-        part.chain.sung(pitch, fx.tune);
-    }
-    part.chain.work(raw, fx);
-    if !raw.is_empty() {
-        part.take.extend_from_slice(raw);
-        part.marks.push((part.take.len(), at, speed));
-    }
-    // Heard back as loud as asked for; the take keeps the voice as it is.
-    if let Some(m) = &mut part.monitor {
-        let heard = monitor * monitor;
-        raw.iter_mut().for_each(|v| *v *= heard);
-        m.push(raw);
-    }
-    for (n, pitch, level) in frames {
-        let t = at - speed * (part.live.behind(n) + delay);
-        part.level = part.level * 0.8 + level * 0.2;
+/// The frames a singer's ear read, scored and drawn at song seconds `at`, `delay` behind for the trip out.
+fn scored(part: &mut Part, frames: &[Heard], at: f64, delay: f64) {
+    for h in frames {
+        part.heard = (true, part.heard.1 || h.pitch.is_some());
+        let (t, pitch) = (h.at - h.speed * (h.behind + delay), h.pitch);
+        part.level = part.level * 0.8 + h.level * 0.2;
         match (part.scorer.frame(t, pitch), pitch) {
             (Some(j), _) => {
                 part.trail.push_back((t, j.shown, j.credit));
@@ -944,6 +909,7 @@ fn hear(
     }
 }
 
+/// A frame judged: the streak of notes sung well, and the rating of each line as it ends.
 fn judged(part: &mut Part, j: &djsugar_engine::karaoke::score::Judged, at: f64) {
     if part.note_sum.0 != (j.line, j.note) {
         let (_, sum, n) = part.note_sum;
@@ -1167,18 +1133,54 @@ mod tests {
         let fx = s.games.karaoke.fx;
         let part = &mut s.games.karaoke.sing.as_mut().expect("singing").parts[0];
         let rate = part.rate as f32;
+        let knobs = Knobs { at: 0.0, speed: 1.0, gain: 1.0, fx, monitor: 1.0, started: true };
+        let mut ear = Ear::new(part.name.clone(), part.rate, None, knobs);
         // A sung A3 (220 Hz) as the microphone would give it, a tenth of a second at a time, before any note.
         for b in 0..10 {
             let mut raw: Vec<f32> = (0..part.rate as usize / 10)
                 .map(|i| 0.3 * (std::f32::consts::TAU * 220.0 * (b as f32 * rate / 10.0 + i as f32) / rate).sin())
                 .collect();
-            hear(part, &mut raw, 0.1 * f64::from(b + 1), 1.0, 0.0, fx, 1.0);
+            ear.knobs.at = 0.1 * f64::from(b + 1);
+            let mut frames = Vec::new();
+            ear.hear(&mut raw, &mut frames);
+            scored(part, &frames, ear.knobs.at, 0.0);
         }
         assert_eq!(part.heard, (true, true), "the mic's sound and its first note are told at once");
+        assert_eq!(ear.heard, (true, true));
         assert!(part.level > 0.01, "the meter moves: {}", part.level);
         let m = part.trail.back().expect("the voice is drawn without a melody").1;
         assert!((m - 57.0).abs() < 0.5, "read out as A3: {m}");
-        assert_eq!(part.take.len(), part.rate as usize, "the take keeps every sample");
+        assert_eq!(ear.take.len(), part.rate as usize, "the take keeps every sample");
+    }
+
+    #[test]
+    fn the_screen_s_tick_reads_the_voice_but_never_works_it() {
+        let mut s = karaoke_open();
+        let song = djsugar_engine::karaoke::songtxt::parse("#BPM:120\n: 0 400 0 la\nE").expect("reads");
+        s.games.karaoke.files = vec![Arc::new(karaoke::SongFile { audio: "/nowhere/t.ogg".into(), song })];
+        s.games_tap(G::Karaoke(Tap::QueueFile(0)));
+        s.games_tap(G::Karaoke(Tap::Sing(0)));
+        s.entries.push(crate::library::file("/nowhere/t.ogg".into(), "t", "a", "m"));
+        let l = crate::state::tests::song_of(&s, s.entries.len() - 1, 20);
+        (s.decks[0].loaded, s.decks[0].loading, s.telemetry.decks[0].stems) = (Some(l), false, 1);
+        let (voice, mut mic) = Voice::fed("test".into(), 48_000);
+        let g = s.games.karaoke.sing.as_mut().expect("singing");
+        let knobs = Knobs { at: 0.0, speed: 1.0, gain: 1.0, fx: s.games.karaoke.fx, monitor: 0.0, started: false };
+        g.parts[0].line = Some(ear::Line::spawn(Ear::new("test".into(), 48_000, None, knobs), voice));
+        let before = ear::WORKED.with(std::cell::Cell::get);
+        for i in 0..400 {
+            for j in 0..480 {
+                let _ = mic.push(0.3 * (std::f32::consts::TAU * 220.0 * (i * 480 + j) as f32 / 48_000.0).sin());
+            }
+            s.games_tick();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            if s.games.karaoke.sing.as_ref().is_some_and(|g| !g.parts[0].trail.is_empty()) {
+                break;
+            }
+        }
+        let part = &s.games.karaoke.sing.as_ref().expect("singing").parts[0];
+        assert!(part.heard == (true, true) && part.level > 0.01, "the ear's frames reach the screen: {}", part.level);
+        assert_eq!(ear::WORKED.with(std::cell::Cell::get), before, "no voice is worked on the screen's thread");
     }
 
     #[test]
@@ -1198,10 +1200,11 @@ mod tests {
         let (fx, monitor) = (k.fx, k.levels.monitor);
         let part = &mut s.games.karaoke.sing.as_mut().expect("singing").parts[1];
         assert_eq!(part.gain, 0.5, "the song sung follows the slider");
-        part.monitor = Some(Monitor::open(1, part.rate, 48_000));
+        let knobs = Knobs { at: 0.01, speed: 1.0, gain: part.gain, fx, monitor, started: true };
+        let mut ear = Ear::new(part.name.clone(), part.rate, Some(Monitor::open(1, part.rate, 48_000)), knobs);
         let mut raw = vec![0.4; 480];
-        hear(part, &mut raw, 0.01, 1.0, 0.0, fx, monitor);
-        assert!(part.take.iter().all(|v| (v - 0.2).abs() < 1e-6), "the take at half: {}", part.take[0]);
+        ear.hear(&mut raw, &mut Vec::new());
+        assert!(ear.take.iter().all(|v| (v - 0.2).abs() < 1e-6), "the take at half: {}", ear.take[0]);
         assert!(raw.iter().all(|v| (v - 0.05).abs() < 1e-6), "heard back at a quarter of it: {}", raw[0]);
         // The mixer opens over the stage in one touch and shuts with the next.
         s.games_tap(G::Karaoke(Tap::Mixer));

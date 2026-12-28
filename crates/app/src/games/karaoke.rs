@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
+pub mod ear;
 mod home;
 pub(crate) mod look;
 mod party;
 mod results;
 mod stage;
 
-use djsugar_engine::karaoke::fx::{Amounts, Chain, Monitor};
+use djsugar_engine::karaoke::fx::Amounts;
 use djsugar_engine::karaoke::lan;
 use djsugar_engine::karaoke::melody::Line;
 use djsugar_engine::karaoke::pitch::Live;
@@ -275,15 +276,9 @@ pub struct Part {
     /// The song file's part sung (0, or 1 for the second singer of a duet).
     pub part: usize,
     pub scorer: Scorer,
-    pub voice: Option<Voice>,
-    pub live: Live,
-    pub chain: Chain,
-    pub monitor: Option<Monitor>,
-    /// The voice as it came in at `rate`, saved as the take.
-    pub take: Vec<f32>,
+    /// The microphone heard off the screen's thread, at `rate` (none when it would not open).
+    pub line: Option<ear::Line>,
     pub rate: u32,
-    /// The take's length, the song's seconds and its speed as each batch of voice came in.
-    pub marks: Vec<(usize, f64, f64)>,
     /// Recent frames: song seconds, pitch drawn and how well it was sung.
     pub trail: VecDeque<(f64, f32, f32)>,
     pub level: f32,
@@ -671,7 +666,7 @@ mod tests {
         s.games_tap(G::Karaoke(Tap::SetDelay(5)));
         s.games_tap(G::Karaoke(Tap::SetFx(Slider::Tune, 10)));
         s.games_tap(G::Karaoke(Tap::Hear));
-        assert!(s.games.karaoke.sing.as_ref().is_some_and(|g| g.parts.iter().all(|p| p.monitor.is_some())));
+        assert!(s.games.karaoke.hear, "the voices are heard back");
         assert_eq!((s.games.karaoke.fx.tune, Slider::Tune.now(&s.games.karaoke)), (0.5, 10));
         assert_eq!((s.games.karaoke.key, s.games.karaoke.tempo), (3, -2));
         assert!((s.games.karaoke.delay - 0.1).abs() < 1e-9);

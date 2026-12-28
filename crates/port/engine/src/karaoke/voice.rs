@@ -44,7 +44,7 @@ fn open_device(wanted: &str) -> Result<Opened, String> {
 
 impl Voice {
     /// A voice fed by someone else's thread (the network's), at `rate`.
-    pub(crate) fn fed(name: String, rate: u32) -> (Self, rtrb::Producer<f32>) {
+    pub fn fed(name: String, rate: u32) -> (Self, rtrb::Producer<f32>) {
         let (tx, rx) = rtrb::RingBuffer::new(rate as usize * ROOM);
         (Self { rx, rate, name, stop: Arc::new(AtomicBool::new(false)), thread: None }, tx)
     }
