@@ -366,6 +366,7 @@ pub fn mi_bulb(
 ) -> std::io::Result<(Box<dyn Lamp>, Route)> {
     let (mut ip, mut token) = (ip, token.to_string());
     let did = cloud.as_ref().and_then(|(_, d)| d.parse::<u32>().ok());
+    let mut asked = false;
     if let Some((session, did)) = &cloud {
         match session.devices().map(|all| all.into_iter().find(|d| d.did == *did)) {
             Ok(Some(d)) => {
@@ -378,6 +379,7 @@ pub fn mi_bulb(
                 }
                 if d.online {
                     let said = session.rpc(did, "set_ps", serde_json::json!(["cfg_lan_ctrl", "1"]));
+                    asked = matches!(&said, Ok(v) if v["result"][0] == "ok" || v[0] == "ok");
                     log::info!(
                         "mi bulb {ip}: LAN control asked through the cloud: {}",
                         said.map_or_else(|e| e.to_string(), |v| v.to_string())
@@ -389,12 +391,17 @@ pub fn mi_bulb(
         }
     }
     let music = |ip| super::yeelight::Yeelight::new(ip, super::yeelight::PORT, name, true);
-    match music(ip) {
-        Ok(y) => {
-            log::info!("mi bulb {ip}: LAN control in music mode");
-            return Ok((Box::new(y), Route::Local));
+    // A bulb told to take the LAN protocol opens its port a few seconds later: asked again then.
+    let waits: &[u64] = if asked { &[0, 2, 3, 4] } else { &[0] };
+    for (i, &wait) in waits.iter().enumerate() {
+        std::thread::sleep(Duration::from_secs(wait));
+        match music(ip) {
+            Ok(y) => {
+                log::info!("mi bulb {ip}: LAN control in music mode");
+                return Ok((Box::new(y), Route::Local));
+            }
+            Err(e) => log::info!("mi bulb {ip}: no LAN control on TCP {} ({e}), try {}", super::yeelight::PORT, i + 1),
         }
-        Err(e) => log::info!("mi bulb {ip}: no LAN control on TCP {} ({e})", super::yeelight::PORT),
     }
     let mut m = match Miio::new(ip, name, &token, did) {
         Ok(m) => m,
