@@ -278,15 +278,19 @@ fn parse_id(id: &str) -> Option<AudioComponentDescription> {
 }
 
 unsafe fn cf_string(s: CFStringRef) -> String {
-    if s.is_null() {
-        return String::new();
+    // SAFETY: the caller passes a CFString that is null or live; the buffer
+    // and its length are ours.
+    unsafe {
+        if s.is_null() {
+            return String::new();
+        }
+        let mut buf = [0 as c_char; 256];
+        if CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, kCFStringEncodingUTF8) == 0 {
+            return String::new();
+        }
+        let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
+        String::from_utf8_lossy(&bytes).into_owned()
     }
-    let mut buf = [0 as c_char; 256];
-    if CFStringGetCString(s, buf.as_mut_ptr(), buf.len() as isize, kCFStringEncodingUTF8) == 0 {
-        return String::new();
-    }
-    let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Lists every installed effect and instrument, from the registry. No
@@ -521,25 +525,29 @@ mod editor {
         /// # Safety
         /// `unit` is a live unit and `parent` a live `NSView`; main thread.
         pub unsafe fn open(unit: AudioUnit, parent: *mut c_void) -> Result<View, String> {
-            let (view, controller, resizable) = if let Some(v) = cocoa_view(unit) {
-                (v, None, false)
-            } else if let Some((v, c)) = requested_view(unit) {
-                (v, Some(c), true)
-            } else {
-                eprintln!("editor: no view of the Audio Unit's own; showing its parameters");
-                (generic_view(unit)?, None, true)
-            };
-            let parent = parent as *mut AnyObject;
-            let frame: NSRect = msg_send![&*view, frame];
-            let mut size = frame.size;
-            if size.width < 1.0 || size.height < 1.0 {
-                size = NSSize::new(480.0, 320.0);
+            // SAFETY: the caller's contract: `unit` is live, `parent` a live NSView, and
+            // this runs on the main thread.
+            unsafe {
+                let (view, controller, resizable) = if let Some(v) = cocoa_view(unit) {
+                    (v, None, false)
+                } else if let Some((v, c)) = requested_view(unit) {
+                    (v, Some(c), true)
+                } else {
+                    eprintln!("editor: no view of the Audio Unit's own; showing its parameters");
+                    (generic_view(unit)?, None, true)
+                };
+                let parent = parent as *mut AnyObject;
+                let frame: NSRect = msg_send![&*view, frame];
+                let mut size = frame.size;
+                if size.width < 1.0 || size.height < 1.0 {
+                    size = NSSize::new(480.0, 320.0);
+                }
+                let _: () = msg_send![&*view, setFrameOrigin: NSPoint::new(0.0, 0.0)];
+                let _: () = msg_send![&*view, setFrameSize: size];
+                let _: () = msg_send![parent, addSubview: &*view];
+                let last = EditorSize { width: size.width.round() as u32, height: size.height.round() as u32 };
+                Ok(View { view, _controller: controller, resizable, last })
             }
-            let _: () = msg_send![&*view, setFrameOrigin: NSPoint::new(0.0, 0.0)];
-            let _: () = msg_send![&*view, setFrameSize: size];
-            let _: () = msg_send![parent, addSubview: &*view];
-            let last = EditorSize { width: size.width.round() as u32, height: size.height.round() as u32 };
-            Ok(View { view, _controller: controller, resizable, last })
         }
 
         pub fn size(&self) -> EditorSize {
@@ -588,135 +596,145 @@ mod editor {
 
     /// The unit's own Cocoa view, from the factory class it names.
     unsafe fn cocoa_view(unit: AudioUnit) -> Option<Retained<AnyObject>> {
-        let mut size = 0u32;
-        let mut writable = 0u8;
-        if AudioUnitGetPropertyInfo(
-            unit,
-            kAudioUnitProperty_CocoaUI,
-            kAudioUnitScope_Global,
-            0,
-            &mut size,
-            &mut writable,
-        ) != 0
-            || (size as usize) < std::mem::size_of::<CocoaViewInfo>()
-        {
-            eprintln!("editor: the Audio Unit names no Cocoa view");
-            return None;
-        }
-        let mut buf = vec![0u8; size as usize];
-        if AudioUnitGetProperty(
-            unit,
-            kAudioUnitProperty_CocoaUI,
-            kAudioUnitScope_Global,
-            0,
-            buf.as_mut_ptr() as *mut c_void,
-            &mut size,
-        ) != 0
-        {
-            eprintln!("editor: the Audio Unit's Cocoa view can't be read");
-            return None;
-        }
-        let info = &*(buf.as_ptr() as *const CocoaViewInfo);
-        let classes = (size as usize - std::mem::size_of::<*const c_void>()) / std::mem::size_of::<CFStringRef>();
-        let view = (|| {
-            if info.bundle.is_null() || classes == 0 || info.class[0].is_null() {
-                eprintln!("editor: the Audio Unit's Cocoa view is empty");
+        // SAFETY: `unit` is live (the caller's contract); the property buffer is sized
+        // by the info query and the CF objects it names are released once.
+        unsafe {
+            let mut size = 0u32;
+            let mut writable = 0u8;
+            if AudioUnitGetPropertyInfo(
+                unit,
+                kAudioUnitProperty_CocoaUI,
+                kAudioUnitScope_Global,
+                0,
+                &mut size,
+                &mut writable,
+            ) != 0
+                || (size as usize) < std::mem::size_of::<CocoaViewInfo>()
+            {
+                eprintln!("editor: the Audio Unit names no Cocoa view");
                 return None;
             }
-            let bundle: Option<Retained<AnyObject>> =
-                msg_send![class!(NSBundle), bundleWithURL: info.bundle as *mut AnyObject];
-            let Some(bundle) = bundle else {
-                eprintln!("editor: the Audio Unit's view bundle can't be opened");
-                return None;
-            };
-            let _: bool = msg_send![&*bundle, load];
-            let class: *const AnyClass = msg_send![&*bundle, classNamed: info.class[0] as *mut AnyObject];
-            if class.is_null() {
-                eprintln!("editor: the Audio Unit's view class isn't in its bundle");
+            let mut buf = vec![0u8; size as usize];
+            if AudioUnitGetProperty(
+                unit,
+                kAudioUnitProperty_CocoaUI,
+                kAudioUnitScope_Global,
+                0,
+                buf.as_mut_ptr() as *mut c_void,
+                &mut size,
+            ) != 0
+            {
+                eprintln!("editor: the Audio Unit's Cocoa view can't be read");
                 return None;
             }
-            let factory: Option<Retained<AnyObject>> = msg_send![&*class, new];
-            let Some(factory) = factory else {
-                eprintln!("editor: the Audio Unit's view factory can't be made");
-                return None;
-            };
-            // Some factories give no view for a zero size; ask again with one.
-            for size in [NSSize::new(0.0, 0.0), NSSize::new(800.0, 500.0)] {
-                let view: Option<Retained<AnyObject>> = msg_send![
-                    &*factory,
-                    uiViewForAudioUnit: unit as *mut AnyObject,
-                    withSize: size
-                ];
-                if view.is_some() {
-                    return view;
+            let info = &*(buf.as_ptr() as *const CocoaViewInfo);
+            let classes = (size as usize - std::mem::size_of::<*const c_void>()) / std::mem::size_of::<CFStringRef>();
+            let view = (|| {
+                if info.bundle.is_null() || classes == 0 || info.class[0].is_null() {
+                    eprintln!("editor: the Audio Unit's Cocoa view is empty");
+                    return None;
+                }
+                let bundle: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSBundle), bundleWithURL: info.bundle as *mut AnyObject];
+                let Some(bundle) = bundle else {
+                    eprintln!("editor: the Audio Unit's view bundle can't be opened");
+                    return None;
+                };
+                let _: bool = msg_send![&*bundle, load];
+                let class: *const AnyClass = msg_send![&*bundle, classNamed: info.class[0] as *mut AnyObject];
+                if class.is_null() {
+                    eprintln!("editor: the Audio Unit's view class isn't in its bundle");
+                    return None;
+                }
+                let factory: Option<Retained<AnyObject>> = msg_send![&*class, new];
+                let Some(factory) = factory else {
+                    eprintln!("editor: the Audio Unit's view factory can't be made");
+                    return None;
+                };
+                // Some factories give no view for a zero size; ask again with one.
+                for size in [NSSize::new(0.0, 0.0), NSSize::new(800.0, 500.0)] {
+                    let view: Option<Retained<AnyObject>> = msg_send![
+                        &*factory,
+                        uiViewForAudioUnit: unit as *mut AnyObject,
+                        withSize: size
+                    ];
+                    if view.is_some() {
+                        return view;
+                    }
+                }
+                eprintln!("editor: the Audio Unit's view factory gave no view");
+                None
+            })();
+            if !info.bundle.is_null() {
+                CFRelease(info.bundle);
+            }
+            for c in info.class.iter().take(classes.min(1)) {
+                if !c.is_null() {
+                    CFRelease(*c);
                 }
             }
-            eprintln!("editor: the Audio Unit's view factory gave no view");
-            None
-        })();
-        if !info.bundle.is_null() {
-            CFRelease(info.bundle);
+            view
         }
-        for c in info.class.iter().take(classes.min(1)) {
-            if !c.is_null() {
-                CFRelease(*c);
-            }
-        }
-        view
     }
 
     /// An AUv3 unit's view, from its view controller.
     unsafe fn requested_view(unit: AudioUnit) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
-        let got: Rc<RefCell<Option<Retained<AnyObject>>>> = Rc::default();
-        let done = Rc::new(std::cell::Cell::new(false));
-        let block = {
-            let got = got.clone();
-            let done = done.clone();
-            block2::RcBlock::new(move |vc: *mut AnyObject| {
-                *got.borrow_mut() = Retained::retain(vc);
-                done.set(true);
-            })
-        };
-        let ptr: *const block2::Block<dyn Fn(*mut AnyObject)> = &*block;
-        if AudioUnitSetProperty(
-            unit,
-            kAudioUnitProperty_RequestViewController,
-            kAudioUnitScope_Global,
-            0,
-            &ptr as *const _ as *const c_void,
-            std::mem::size_of::<*const c_void>() as u32,
-        ) != 0
-        {
-            return None;
+        // SAFETY: `unit` is live; the block outlives the property call and the wait.
+        unsafe {
+            let got: Rc<RefCell<Option<Retained<AnyObject>>>> = Rc::default();
+            let done = Rc::new(std::cell::Cell::new(false));
+            let block = {
+                let got = got.clone();
+                let done = done.clone();
+                block2::RcBlock::new(move |vc: *mut AnyObject| {
+                    *got.borrow_mut() = Retained::retain(vc);
+                    done.set(true);
+                })
+            };
+            let ptr: *const block2::Block<dyn Fn(*mut AnyObject)> = &*block;
+            if AudioUnitSetProperty(
+                unit,
+                kAudioUnitProperty_RequestViewController,
+                kAudioUnitScope_Global,
+                0,
+                &ptr as *const _ as *const c_void,
+                std::mem::size_of::<*const c_void>() as u32,
+            ) != 0
+            {
+                return None;
+            }
+            // The answer may come later, through the main run loop.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !done.get() && std::time::Instant::now() < end {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 1);
+            }
+            let controller = got.borrow_mut().take()?;
+            let view: Option<Retained<AnyObject>> = msg_send![&*controller, view];
+            Some((view?, controller))
         }
-        // The answer may come later, through the main run loop.
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !done.get() && std::time::Instant::now() < end {
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 1);
-        }
-        let controller = got.borrow_mut().take()?;
-        let view: Option<Retained<AnyObject>> = msg_send![&*controller, view];
-        Some((view?, controller))
     }
 
     /// Apple's generic view of a unit's parameters (CoreAudioKit).
     unsafe fn generic_view(unit: AudioUnit) -> Result<Retained<AnyObject>, String> {
-        let path = NSString::from_str("/System/Library/Frameworks/CoreAudioKit.framework");
-        let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), bundleWithPath: &*path];
-        if let Some(b) = &bundle {
-            let _: bool = msg_send![&**b, load];
+        // SAFETY: main thread, `unit` live; CoreAudioKit's documented initializer.
+        unsafe {
+            let path = NSString::from_str("/System/Library/Frameworks/CoreAudioKit.framework");
+            let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), bundleWithPath: &*path];
+            if let Some(b) = &bundle {
+                let _: bool = msg_send![&**b, load];
+            }
+            let class = AnyClass::get(c"AUGenericView").ok_or("it has no window of its own")?;
+            let view: Allocated<AnyObject> = msg_send![class, alloc];
+            // AUViewTitleDisplayFlag | AUViewPropertiesDisplayFlag |
+            // AUViewParametersDisplayFlag
+            let flags: u32 = 1 | 2 | 4;
+            let view: Option<Retained<AnyObject>> = msg_send![
+                view,
+                initWithAudioUnit: unit as *mut AnyObject,
+                displayFlags: flags
+            ];
+            view.ok_or_else(|| "it has no window of its own".into())
         }
-        let class = AnyClass::get(c"AUGenericView").ok_or("it has no window of its own")?;
-        let view: Allocated<AnyObject> = msg_send![class, alloc];
-        // AUViewTitleDisplayFlag | AUViewPropertiesDisplayFlag |
-        // AUViewParametersDisplayFlag
-        let flags: u32 = 1 | 2 | 4;
-        let view: Option<Retained<AnyObject>> = msg_send![
-            view,
-            initWithAudioUnit: unit as *mut AnyObject,
-            displayFlags: flags
-        ];
-        view.ok_or_else(|| "it has no window of its own".into())
     }
 }
 
@@ -736,59 +754,70 @@ unsafe extern "C" fn render_input(
     frames: u32,
     data: *mut AudioBufferList2,
 ) -> OSStatus {
-    let feed = &*(ref_con as *const Feed);
-    let list = &mut *data;
-    let n = (frames as usize).min(feed.frames);
-    for ch in 0..(list.mNumberBuffers as usize).min(CHANNELS) {
-        let b = &mut list.mBuffers[ch];
-        if b.mData.is_null() {
-            // The unit asks for our buffer rather than giving one.
-            b.mData = feed.input[ch].as_ptr() as *mut c_void;
-        } else {
-            let dst = std::slice::from_raw_parts_mut(b.mData as *mut f32, n);
-            dst.copy_from_slice(&feed.input[ch][..n]);
+    // SAFETY: AudioToolbox passes our boxed Feed as `ref_con` and a live buffer
+    // list of `frames` frames for the length of this call.
+    unsafe {
+        let feed = &*(ref_con as *const Feed);
+        let list = &mut *data;
+        let n = (frames as usize).min(feed.frames);
+        for ch in 0..(list.mNumberBuffers as usize).min(CHANNELS) {
+            let b = &mut list.mBuffers[ch];
+            if b.mData.is_null() {
+                // The unit asks for our buffer rather than giving one.
+                b.mData = feed.input[ch].as_ptr() as *mut c_void;
+            } else {
+                let dst = std::slice::from_raw_parts_mut(b.mData as *mut f32, n);
+                dst.copy_from_slice(&feed.input[ch][..n]);
+            }
+            b.mDataByteSize = (n * 4) as u32;
         }
-        b.mDataByteSize = (n * 4) as u32;
+        0
     }
-    0
 }
 
 unsafe extern "C" fn beat_and_tempo(user: *mut c_void, beat: *mut f64, tempo: *mut f64) -> OSStatus {
-    let feed = &*(user as *const Feed);
-    if !beat.is_null() {
-        *beat = f64::from_bits(feed.beat.load(Ordering::Relaxed));
+    // SAFETY: `user` is our boxed Feed; `beat` and `tempo` are null or writable.
+    unsafe {
+        let feed = &*(user as *const Feed);
+        if !beat.is_null() {
+            *beat = f64::from_bits(feed.beat.load(Ordering::Relaxed));
+        }
+        if !tempo.is_null() {
+            *tempo = f64::from_bits(feed.bpm.load(Ordering::Relaxed));
+        }
+        0
     }
-    if !tempo.is_null() {
-        *tempo = f64::from_bits(feed.bpm.load(Ordering::Relaxed));
-    }
-    0
 }
 
 /// Calls `f` with each of `unit`'s factory presets, while the
 /// list the unit gave is alive (the names belong to it). #
 /// Safety `unit` must be a live unit.
 unsafe fn each_factory_preset(unit: AudioUnit, mut f: impl FnMut(&AUPreset)) {
-    let mut list: *const c_void = ptr::null();
-    let mut size = std::mem::size_of::<*const c_void>() as u32;
-    let r = AudioUnitGetProperty(
-        unit,
-        kAudioUnitProperty_FactoryPresets,
-        kAudioUnitScope_Global,
-        0,
-        &mut list as *mut _ as *mut c_void,
-        &mut size,
-    );
-    if r != 0 || list.is_null() {
-        return;
-    }
-    for i in 0..CFArrayGetCount(list) {
-        let p = CFArrayGetValueAtIndex(list, i) as *const AUPreset;
-        if !p.is_null() {
-            f(&*p);
+    // SAFETY: `unit` is live (the caller's contract); the preset list stays alive
+    // until the CFRelease that ends this fn.
+    unsafe {
+        let mut list: *const c_void = ptr::null();
+        let mut size = std::mem::size_of::<*const c_void>() as u32;
+        let r = AudioUnitGetProperty(
+            unit,
+            kAudioUnitProperty_FactoryPresets,
+            kAudioUnitScope_Global,
+            0,
+            &mut list as *mut _ as *mut c_void,
+            &mut size,
+        );
+        if r != 0 || list.is_null() {
+            return;
         }
+        for i in 0..CFArrayGetCount(list) {
+            let p = CFArrayGetValueAtIndex(list, i) as *const AUPreset;
+            if !p.is_null() {
+                f(&*p);
+            }
+        }
+        // The caller owns the list it is given.
+        CFRelease(list);
     }
-    // The caller owns the list it is given.
-    CFRelease(list);
 }
 
 /// Unit `id`'s factory presets, as (name, reference for
