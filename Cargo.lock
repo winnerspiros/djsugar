@@ -5206,8 +5206,7 @@ dependencies = [
 [[package]]
 name = "rten-simd"
 version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f844a9756ca67c6a2a808642caafd781d4ad2c4eb5d4b78e5c300b3cbb29167f"
+source = "git+https://github.com/winnerspiros/rten?rev=16f2dd1c4898748ff2ed821a77ef1615a083287e#16f2dd1c4898748ff2ed821a77ef1615a083287e"
 
 [[package]]
 name = "rten-tensor"

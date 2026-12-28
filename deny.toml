@@ -21,6 +21,8 @@ allow-git = [
     # Blade, our fork, and the Naga it is built against.
     "https://github.com/winnerspiros/blade",
     "https://github.com/winnerspiros/wgpu",
+    # rten-simd 0.28 with its fold loops inlined into the SIMD code.
+    "https://github.com/winnerspiros/rten",
     # midir with an idle Android port polled less often.
     "https://github.com/winnerspiros/midir",
 ]
