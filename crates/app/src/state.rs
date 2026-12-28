@@ -2030,6 +2030,8 @@ pub struct State {
     pub view: View,
     /// When the view last changed, for its fade in.
     pub view_at: Option<std::time::Instant>,
+    /// The control a finger last let go of, and when, for its face to ease back up.
+    pub let_go: Option<Box<(Target, std::time::Instant)>>,
     pub show_fx: bool,
     pub show_samplers: bool,
     /// Each deck's effect slots' output level and delay, the delay as its control's place (see [`delay_of`]).
@@ -2593,6 +2595,7 @@ impl State {
             fresh,
             start_ticks: 0,
             view_at: None,
+            let_go: None,
             show_fx: false,
             show_samplers: false,
             show_waves: true,
@@ -3144,6 +3147,7 @@ impl State {
     /// moves it, so it wants every refresh, never the 100 ms of a still page.
     fn gliding(&self) -> bool {
         (self.view == View::Games && self.games.karaoke.scroll.moving())
+            || (self.view == View::Create && self.create_moving())
             || (self.prefs.is_some() && (self.prefs_scroll.moving() || self.prefs_motion.moving()))
     }
 
@@ -11412,6 +11416,11 @@ impl State {
 
     pub fn pressed(&self, t: Target) -> bool {
         self.drags.iter().any(|d| d.target == Some(t))
+    }
+
+    /// When a finger came down on `t`, while it is held there.
+    pub fn held_since(&self, t: Target) -> Option<std::time::Instant> {
+        self.drags.iter().find(|d| d.target == Some(t)).map(|d| d.at)
     }
 
     /// Whether `t` is to be drawn lit: pressed, or under a pen or mouse hovering with nothing held down.

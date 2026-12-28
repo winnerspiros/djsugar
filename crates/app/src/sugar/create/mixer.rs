@@ -346,7 +346,7 @@ impl Create {
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         let side = if r.w >= SIDE_MIN { SIDE_W.min(r.w * 0.36) } else { 0.0 };
         let area = Rect::new(r.x, r.y, r.w - side, r.h);
-        self.areas[0] = area;
+        self.bars.areas[0] = area;
         let n = self.project.strips.len();
         let room = (n as f32 * STRIP_W + STRIP_W - area.w).max(0.0);
         self.scroll[0] = self.scroll[0].min(room);

@@ -2,6 +2,8 @@
 //! from them (buttons, tabs, knobs, faders, pads, switches, meters, panels). Every lane of Create draws with these
 //! so the whole view reads as one instrument. Every control's touch area is at least [`TOUCH`] square.
 
+use std::time::{Duration, Instant};
+
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
@@ -59,6 +61,26 @@ pub const SMALL: Style = Style::new(9.5, Weight::Regular, TEXT2);
 pub const TITLE: Style = Style::new(14.0, Weight::Semibold, TEXT);
 pub const NUMBER: Style = Style::new(22.0, Weight::Semibold, TEXT);
 
+/// How long a press, a section sliding in and a panel opening take: a handful of frames at 120 Hz.
+pub const PRESS: Duration = Duration::from_millis(90);
+pub const SLIDE: Duration = Duration::from_millis(180);
+pub const OPEN: Duration = Duration::from_millis(160);
+
+/// How far through `dur` it is since `at`, eased out: quick to start, settling into place.
+pub fn ease(at: Instant, dur: Duration) -> f32 {
+    let t = (crate::clock::elapsed(at).as_secs_f32() / dur.as_secs_f32()).min(1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// How far `t` is pushed in: easing down under a finger, held down under a hover, easing back once let go.
+fn pushed(s: &State, t: Target) -> f32 {
+    match s.held_since(t) {
+        Some(at) => ease(at, PRESS),
+        None if s.lit(t) => 1.0,
+        None => s.let_go.as_ref().filter(|g| g.0 == t).map_or(0.0, |g| 1.0 - ease(g.1, PRESS)),
+    }
+}
+
 /// `r` grown about its middle until each side is at least [`TOUCH`].
 pub fn touch(r: Rect) -> Rect {
     let (w, h) = (r.w.max(TOUCH), r.h.max(TOUCH));
@@ -83,46 +105,48 @@ pub enum Look {
 }
 
 /// A control's ground and its label's colour, as pressed or hovered changes them.
-fn ground(s: &State, look: Look, t: Target) -> (u32, u32, u32) {
-    let down = s.lit(t);
+fn ground(look: Look, k: f32) -> (u32, u32, u32) {
     match look {
-        Look::On(tint) => (if down { mix(tint, rgb(0xffffff), 0.15) } else { tint }, ON_ACCENT, tint),
-        Look::Plain => (if down { INK4 } else { INK3 }, TEXT, LINE),
-        Look::Quiet => (if down { INK3 } else { 0 }, TEXT2, 0),
+        Look::On(tint) => (mix(tint, rgb(0xffffff), 0.15 * k), ON_ACCENT, tint),
+        Look::Plain => (mix(INK3, INK4, k), TEXT, LINE),
+        Look::Quiet if k > 0.0 => (fade(INK3, (k * 255.0) as u32), TEXT2, 0),
+        Look::Quiet => (0, TEXT2, 0),
     }
 }
 
 /// A button drawn in `r` with `label` in the middle; touched in at least [`TOUCH`] about it.
 pub fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, look: Look, t: Target) {
-    face(p, s, r, look, t);
-    let (_, ink, _) = ground(s, look, t);
-    centred(p, r, Style { colour: ink, ..LABEL }, label);
+    let (d, ink) = face(p, s, r, look, t);
+    centred(p, d, Style { colour: ink, ..LABEL }, label);
     hit(s, touch(r), t);
 }
 
 /// A button with a drawn mark in place of a word.
 pub fn icon_button(p: &mut Painter, s: &mut State, r: Rect, mark: Icon, look: Look, t: Target) {
-    face(p, s, r, look, t);
-    let (_, ink, _) = ground(s, look, t);
+    let (d, ink) = face(p, s, r, look, t);
     // Off, a record button keeps its red mark; any other mark is white.
     let ink = match look {
         Look::On(_) => ink,
         _ if mark == Icon::Rec => REC,
         _ => TEXT,
     };
-    icon(p, (r.x + r.w * 0.5, r.y + r.h * 0.5), r.h.min(r.w) * 0.26, mark, ink);
+    icon(p, (d.x + d.w * 0.5, d.y + d.h * 0.5), d.h.min(d.w) * 0.26, mark, ink);
     hit(s, touch(r), t);
 }
 
-/// A control's face: a soft top-lit ground, a hairline edge, a glow when lit.
-fn face(p: &mut Painter, s: &State, r: Rect, look: Look, t: Target) {
-    let (fill, _, edge) = ground(s, look, t);
+/// A control's face: a soft top-lit ground, a hairline edge, a glow when lit; pushed in, it sinks a pixel and
+/// brightens. Returns where it is drawn and its label's colour.
+fn face(p: &mut Painter, s: &State, r: Rect, look: Look, t: Target) -> (Rect, u32) {
+    let k = pushed(s, t);
+    let r = Rect::new(r.x, r.y + k, r.w, r.h);
+    let (fill, ink, edge) = ground(look, k);
     if let Look::On(tint) = look {
         p.glow(r.x, r.y + 2.0, r.w, r.h, R2, 6.0, fade(tint, 0x28));
     }
     if fill != 0 {
         p.gradient(r.x, r.y, r.w, r.h, R2, mix(fill, rgb(0xffffff), 0.05), fill, 1.0, fade(edge, 0x90));
     }
+    (r, ink)
 }
 
 /// The marks drawn on buttons.
@@ -136,6 +160,7 @@ pub enum Icon {
     Plus,
     Minus,
     Click,
+    More,
 }
 
 /// `mark` about `c`, `u` from its middle to its edge.
@@ -145,6 +170,11 @@ pub fn icon(p: &mut Painter, (x, y): (f32, f32), u: f32, mark: Icon, ink: u32) {
         Icon::Play => p.tri([(x - u * 0.6, y - u), (x - u * 0.6, y + u), (x + u, y)], u * 0.15, ink),
         Icon::Stop => p.rect(x - u * 0.8, y - u * 0.8, u * 1.6, u * 1.6, u * 0.2, ink),
         Icon::Rec => p.rect(x - u * 0.85, y - u * 0.85, u * 1.7, u * 1.7, u * 0.85, ink),
+        Icon::More => {
+            for k in [-1.0, 0.0, 1.0] {
+                p.disc(x + k * u * 0.75, y, w * 0.9, ink, ink);
+            }
+        }
         Icon::Plus | Icon::Minus => {
             p.rect(x - u * 0.6, y - w * 0.4, u * 1.2, w * 0.8, w * 0.4, ink);
             if mark == Icon::Plus {
@@ -167,8 +197,16 @@ pub fn icon(p: &mut Painter, (x, y): (f32, f32), u: f32, mark: Icon, ink: u32) {
     }
 }
 
-/// A segmented switch over `labels` in a well, the chosen one raised; `t(i)` is what a press on each is.
-pub fn tabs(p: &mut Painter, s: &mut State, r: Rect, labels: &[&str], on: usize, t: impl Fn(usize) -> Target) {
+/// A segmented switch over `labels` in a well, the chosen one raised; `t(i)` is what a press on each is. The
+/// raised face is drawn at `at`, between two segments while it glides from one to the next.
+pub fn tabs(
+    p: &mut Painter,
+    s: &mut State,
+    r: Rect,
+    labels: &[&str],
+    (on, at): (usize, f32),
+    t: impl Fn(usize) -> Target,
+) {
     p.rect(r.x, r.y, r.w, r.h, R2 + 2.0, INK0);
     p.rim(1.0, LINE_SOFT);
     let w = (r.w - S1) / labels.len().max(1) as f32;
@@ -177,9 +215,10 @@ pub fn tabs(p: &mut Painter, s: &mut State, r: Rect, labels: &[&str], on: usize,
         let target = t(i);
         let chosen = i == on;
         if chosen {
-            p.glow(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h, R2, 6.0, rgb(0x000000));
-            p.gradient(b.x + 1.0, b.y, b.w - 2.0, b.h, R2, INK4, INK3, 1.0, LINE);
-            p.rect(b.x + b.w * 0.5 - 8.0, b.y + b.h - 3.0, 16.0, 2.0, 1.0, SUGAR);
+            let x = r.x + S1 * 0.5 + at * w;
+            p.glow(x + 2.0, b.y + 2.0, b.w - 4.0, b.h, R2, 6.0, rgb(0x000000));
+            p.gradient(x + 1.0, b.y, b.w - 2.0, b.h, R2, INK4, INK3, 1.0, LINE);
+            p.rect(x + b.w * 0.5 - 8.0, b.y + b.h - 3.0, 16.0, 2.0, 1.0, SUGAR);
         } else if s.lit(target) {
             p.rect(b.x + 1.0, b.y, b.w - 2.0, b.h, R2, INK2);
         }
