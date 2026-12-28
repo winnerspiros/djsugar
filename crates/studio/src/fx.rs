@@ -1,5 +1,5 @@
 //! Insert effects: EQ, compressor, limiter, reverb, delay, distortion, filter, sidechain ducker, chorus, phaser,
-//! flanger and gate.
+//! flanger, gate, soft clipper, stereo width and transient shaper.
 //! Each sizes its memory when built and then runs without allocating.
 
 use std::f32::consts::TAU;
@@ -46,6 +46,9 @@ pub enum EffectKind {
     Phaser,
     Flanger,
     Gate,
+    Clipper,
+    Width,
+    Transient,
     /// An outside plugin (desktop only; elsewhere it passes the sound through).
     Plugin(PluginRef),
 }
@@ -105,6 +108,9 @@ impl EffectSpec {
             EffectKind::Phaser => &PHASER_PARAMS,
             EffectKind::Flanger => &FLANGER_PARAMS,
             EffectKind::Gate => &GATE_PARAMS,
+            EffectKind::Clipper => &CLIP_PARAMS,
+            EffectKind::Width => &WIDTH_PARAMS,
+            EffectKind::Transient => &TRANSIENT_PARAMS,
             EffectKind::Plugin(p) => &PLUGIN_KNOBS[..p.knobs.len().min(16)],
         }
     }
@@ -128,6 +134,9 @@ impl EffectSpec {
             EffectKind::Phaser => Box::new(Phaser::new(rate)),
             EffectKind::Flanger => Box::new(Flanger::new(rate)),
             EffectKind::Gate => Box::new(Gate::new(rate)),
+            EffectKind::Clipper => Box::new(Clipper::new()),
+            EffectKind::Width => Box::new(Width::new(rate)),
+            EffectKind::Transient => Box::new(Transient::new(rate)),
             EffectKind::Plugin(_) => return None,
         };
         for i in 0..self.descs().len() {
@@ -905,6 +914,151 @@ impl Effect for Gate {
     }
 }
 
+pub const CLIP_PARAMS: [Desc; 4] = [
+    desc("Drive", 0.0, 24.0, 0.0),
+    desc("Ceiling", -12.0, 0.0, -0.3),
+    desc("Knee", 0.0, 1.0, 0.5),
+    desc("Mix", 0.0, 1.0, 1.0),
+];
+
+/// Rounds peaks into a ceiling: linear below the knee, a smooth curve above it, never over the ceiling.
+#[derive(Debug)]
+pub struct Clipper {
+    p: [f32; 4],
+}
+
+impl Clipper {
+    pub fn new() -> Self {
+        Self { p: CLIP_PARAMS.map(|d| d.default) }
+    }
+}
+
+impl Default for Clipper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `x` bent into +-1, straight up to `1 - knee`.
+fn soft_clip(x: f32, knee: f32) -> f32 {
+    let (a, k) = (x.abs(), knee.max(1e-3));
+    let t = 1.0 - k;
+    if a <= t { x } else { x.signum() * (t + k * ((a - t) / k).tanh()) }
+}
+
+impl Effect for Clipper {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &CLIP_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [drive, ceiling, knee, mix] = self.p;
+        let (g, c) = (db_to_gain(drive), db_to_gain(ceiling));
+        for x in b.left.iter_mut().chain(b.right.iter_mut()) {
+            let y = c * soft_clip(*x * g / c, knee);
+            *x = (*x * (1.0 - mix) + y * mix).clamp(-c, c);
+        }
+    }
+}
+
+pub const WIDTH_PARAMS: [Desc; 4] = [
+    desc("Width", 0.0, 2.0, 1.0),
+    desc("Bass mono", 20.0, 500.0, 20.0),
+    desc("Balance", -1.0, 1.0, 0.0),
+    desc("Gain", -24.0, 12.0, 0.0),
+];
+
+/// Mid/side width, with the lows kept mono under a crossover, then balance and gain.
+#[derive(Debug)]
+pub struct Width {
+    rate: f32,
+    p: [f32; 4],
+    low: Biquad,
+}
+
+impl Width {
+    pub fn new(rate: f32) -> Self {
+        let mut w = Self { rate, p: WIDTH_PARAMS.map(|d| d.default), low: Biquad::default() };
+        w.low.set(Shape::LowPass, w.p[1], 0.707, 0.0, rate);
+        w
+    }
+}
+
+impl Effect for Width {
+    fn set(&mut self, i: usize, v: f32) {
+        if store(&mut self.p, &WIDTH_PARAMS, i, v) && i == 1 {
+            self.low.set(Shape::LowPass, self.p[1], 0.707, 0.0, self.rate);
+        }
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [width, mono, balance, gain] = self.p;
+        let g = db_to_gain(gain);
+        let (gl, gr) = ((1.0 - balance).min(1.0) * g, (1.0 + balance).min(1.0) * g);
+        let cut = mono > 21.0;
+        for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
+            let (m, s) = ((*l + *r) * 0.5, (*l - *r) * 0.5);
+            // The side's lows are taken out so the bass stays centred.
+            let s = if cut { s - self.low.run(0, s) } else { s };
+            let s = s * width;
+            (*l, *r) = ((m + s) * gl, (m - s) * gr);
+        }
+    }
+
+    fn reset(&mut self) {
+        self.low.reset();
+    }
+}
+
+pub const TRANSIENT_PARAMS: [Desc; 4] = [
+    desc("Attack", -1.0, 1.0, 0.0),
+    desc("Sustain", -1.0, 1.0, 0.0),
+    desc("Speed", 1.0, 50.0, 10.0),
+    desc("Output", -24.0, 12.0, 0.0),
+];
+
+/// Boosts or tames hits and tails from the gap between a fast and a slow envelope; level-independent.
+#[derive(Debug)]
+pub struct Transient {
+    rate: f32,
+    p: [f32; 4],
+    fast: f32,
+    slow: f32,
+}
+
+impl Transient {
+    pub fn new(rate: f32) -> Self {
+        Self { rate, p: TRANSIENT_PARAMS.map(|d| d.default), fast: 0.0, slow: 0.0 }
+    }
+}
+
+impl Effect for Transient {
+    fn set(&mut self, i: usize, v: f32) {
+        store(&mut self.p, &TRANSIENT_PARAMS, i, v);
+    }
+
+    fn process(&mut self, b: Block<'_>) {
+        let [attack, sustain, speed, out] = self.p;
+        let (kf, ks) = (coef(speed * 0.1, self.rate), coef(speed * 10.0, self.rate));
+        let out = db_to_gain(out);
+        for (l, r) in b.left.iter_mut().zip(b.right.iter_mut()) {
+            let x = l.abs().max(r.abs());
+            self.fast = x + (self.fast - x) * kf;
+            self.slow = x + (self.slow - x) * ks;
+            // Over 0 while a hit rises, under 0 while it falls away.
+            let d = (gain_to_db(self.fast) - gain_to_db(self.slow)).clamp(-24.0, 24.0);
+            let db = if d > 0.0 { attack * d } else { -sustain * d };
+            let g = db_to_gain(db.clamp(-24.0, 12.0)) * out;
+            *l *= g;
+            *r *= g;
+        }
+    }
+
+    fn reset(&mut self) {
+        (self.fast, self.slow) = (0.0, 0.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,6 +1106,9 @@ mod tests {
             EffectKind::Phaser,
             EffectKind::Flanger,
             EffectKind::Gate,
+            EffectKind::Clipper,
+            EffectKind::Width,
+            EffectKind::Transient,
         ];
         for k in kinds {
             let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
@@ -960,6 +1117,34 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{k:?}");
             assert!(peak(&l) > 0.01, "{k:?} went silent");
         }
+    }
+
+    #[test]
+    fn the_clipper_never_passes_its_ceiling() {
+        let mut fx = EffectSpec::new(EffectKind::Clipper).build(RATE).unwrap();
+        fx.set(0, 18.0);
+        let (mut l, mut r) = (sine(100.0, 1.0, 4800), sine(100.0, 1.0, 4800));
+        run(fx.as_mut(), &mut l, &mut r, None);
+        assert!(peak(&l) <= db_to_gain(-0.3) + 1e-6 && peak(&l) > 0.9);
+    }
+
+    #[test]
+    fn zero_width_folds_to_mono() {
+        let mut fx = EffectSpec::new(EffectKind::Width).build(RATE).unwrap();
+        fx.set(0, 0.0);
+        let (mut l, mut r) = (sine(220.0, 0.5, 4800), sine(330.0, 0.5, 4800));
+        run(fx.as_mut(), &mut l, &mut r, None);
+        assert!(l.iter().zip(&r).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+
+    #[test]
+    fn the_transient_shaper_lifts_the_hit_not_the_tail() {
+        let mut fx = EffectSpec::new(EffectKind::Transient).build(RATE).unwrap();
+        fx.set(0, 1.0);
+        let mut l: Vec<f32> = (0..48_000).map(|i| if i >= 4800 { 0.3 } else { 0.0 }).collect();
+        let mut r = l.clone();
+        run(fx.as_mut(), &mut l, &mut r, None);
+        assert!(peak(&l[4800..5200]) > 0.45 && (l[47_999] - 0.3).abs() < 0.03);
     }
 
     #[test]
