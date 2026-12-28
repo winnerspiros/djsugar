@@ -43,7 +43,7 @@ jobs:
         with:
           tool: cargo-deny,cargo-shear
       - run: scripts/hygiene.sh
-      - uses: crate-ci/typos@v1.52.2
+      - uses: crate-ci/typos@v1.53.0
       - run: cargo fmt --all --check
       - run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo deny --all-features check
@@ -524,7 +524,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: djsugar-*
           path: out
