@@ -267,7 +267,7 @@ mod platform {
         f()
     }
 
-    pub fn on_wifi(_: &impl std::os::fd::AsRawFd) {}
+    pub fn on_wifi<T>(_: &T) {}
 
     pub fn network_changes() -> u32 {
         0

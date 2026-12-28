@@ -87,10 +87,10 @@ pub(crate) fn paused() -> bool {
 /// Something was asked of the sound: a paused stream starts again at once.
 pub(crate) fn wake() {
     WOKEN.store(true, Ordering::Relaxed);
-    if PAUSED.load(Ordering::Relaxed) {
-        if let Ok(w) = WATCHER.lock() {
-            w.iter().for_each(std::thread::Thread::unpark);
-        }
+    if PAUSED.load(Ordering::Relaxed)
+        && let Ok(w) = WATCHER.lock()
+    {
+        w.iter().for_each(std::thread::Thread::unpark);
     }
 }
 
@@ -140,11 +140,11 @@ impl Drop for Stream {
             w.thread().unpark();
             let _ = w.join();
         }
-        if let Ok(mut w) = WATCHER.lock() {
-            if w.as_ref().is_some_and(|t| Some(t.id()) == self.clock) {
-                *w = None;
-                PAUSED.store(false, Ordering::Relaxed);
-            }
+        if let Ok(mut w) = WATCHER.lock()
+            && w.as_ref().is_some_and(|t| Some(t.id()) == self.clock)
+        {
+            *w = None;
+            PAUSED.store(false, Ordering::Relaxed);
         }
         let _ = self.held.0.request_stop();
     }
@@ -441,10 +441,10 @@ where
             .map_err(|e| e.to_string())?
     };
     let clock = watched_clock.then(|| watcher.thread().id());
-    if clock.is_some() {
-        if let Ok(mut w) = WATCHER.lock() {
-            *w = Some(watcher.thread().clone());
-        }
+    if clock.is_some()
+        && let Ok(mut w) = WATCHER.lock()
+    {
+        *w = Some(watcher.thread().clone());
     }
     Ok(Stream { held, stop, watcher: Some(watcher), clock })
 }
