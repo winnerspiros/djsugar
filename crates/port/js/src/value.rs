@@ -278,33 +278,62 @@ pub enum Kind {
 pub const ITERATOR: &str = "\0@@iterator";
 
 pub struct Obj {
-    pub props: RefCell<Props>,
+    /// Own properties: reach them through `props()`, which first makes a function's pending `prototype`.
+    pub slots: RefCell<Props>,
     pub proto: RefCell<Option<Rc<Obj>>>,
     pub kind: Kind,
 }
 
 impl Obj {
     pub fn new(proto: Option<Rc<Obj>>, kind: Kind) -> Rc<Obj> {
-        Rc::new(Obj { props: RefCell::new(Props::default()), proto: RefCell::new(proto), kind })
+        Rc::new(Obj { slots: RefCell::new(Props::default()), proto: RefCell::new(proto), kind })
+    }
+
+    /// The own properties. A plain function's `prototype` object is made here, the first time anything looks at
+    /// its properties: made eagerly, the prototype's `constructor` and the function held each other, so every
+    /// function expression a script made stayed allocated until the realm went (and Miri reported it leaked).
+    #[inline]
+    pub fn props(self: &Rc<Obj>) -> &RefCell<Props> {
+        if let Kind::Closure(c) = &self.kind
+            && c.lazy_proto.get()
+        {
+            c.lazy_proto.set(false);
+            // Function.prototype's own prototype is Object.prototype.
+            let object_proto = self.proto.borrow().as_ref().and_then(|fp| fp.proto.borrow().clone());
+            let p = Obj::new(object_proto, Kind::Plain);
+            p.slots.borrow_mut().set(&intern("constructor"), Prop::Method(Value::Obj(self.clone())));
+            self.slots.borrow_mut().set(&intern("prototype"), Prop::Data(Value::Obj(p)));
+        }
+        &self.slots
+    }
+
+    /// The own properties for looking up `name`, unless that is a pending `prototype` (see `props`): `None` sends a
+    /// fast path to the full one, which makes it. Only `prototype` is missing from a pending function.
+    #[inline]
+    fn ready(&self, name: &str) -> Option<&RefCell<Props>> {
+        match &self.kind {
+            Kind::Closure(c) if c.lazy_proto.get() && name == "prototype" => None,
+            _ => Some(&self.slots),
+        }
     }
 
     pub fn is_callable(&self) -> bool {
         matches!(self.kind, Kind::Closure(_) | Kind::Native(..) | Kind::Bound(..))
     }
 
-    pub fn put(&self, name: &str, v: Value) {
-        self.props.borrow_mut().set(&name.into(), Prop::Data(v));
+    pub fn put(self: &Rc<Obj>, name: &str, v: Value) {
+        self.props().borrow_mut().set(&name.into(), Prop::Data(v));
     }
 
-    pub fn put_name(&self, name: &Name, v: Value) {
-        self.props.borrow_mut().set(name, Prop::Data(v));
+    pub fn put_name(self: &Rc<Obj>, name: &Name, v: Value) {
+        self.props().borrow_mut().set(name, Prop::Data(v));
     }
 
     /// The property found along the prototype chain.
     /// An own data property, `name` interned, read through a site's cache.
     #[inline]
     pub fn own_data_hinted(&self, name: &str, hint: &Cell<u32>) -> Option<Value> {
-        let props = self.props.borrow();
+        let props = self.ready(name)?.borrow();
         match &props.list[props.find_atom_hinted(name, hint)?].1 {
             Prop::Data(v) | Prop::Method(v) => Some(v.clone()),
             Prop::Accessor(..) => None,
@@ -318,7 +347,10 @@ impl Obj {
         if matches!(self.kind, Kind::Proxy(..) | Kind::Array(_) | Kind::Typed(_)) {
             return Err(value);
         }
-        let mut props = self.props.borrow_mut();
+        let Some(props) = self.ready(name) else {
+            return Err(value);
+        };
+        let mut props = props.borrow_mut();
         match props.find_atom_hinted(name, hint) {
             Some(i) => match &mut props.list[i].1 {
                 // One that is not listed stays unlisted when written to.
@@ -341,7 +373,7 @@ impl Obj {
             return None;
         }
         {
-            let props = self.props.borrow();
+            let props = self.ready(name)?.borrow();
             if let Some(i) = props.find_atom_hinted(name, hint) {
                 return match &props.list[i].1 {
                     Prop::Data(v) | Prop::Method(v) => Some(v.clone()),
@@ -356,7 +388,7 @@ impl Obj {
             if matches!(o.kind, Kind::Proxy(..)) {
                 return None;
             }
-            let props = o.props.borrow();
+            let props = o.ready(name)?.borrow();
             if let Some(i) = props.find_atom(name) {
                 return match &props.list[i].1 {
                     Prop::Data(v) | Prop::Method(v) => Some(v.clone()),
@@ -371,7 +403,7 @@ impl Obj {
     pub fn lookup(self: &Rc<Obj>, name: &str) -> Option<Prop> {
         let mut o = self.clone();
         loop {
-            if let Some(p) = o.props.borrow().get(name) {
+            if let Some(p) = o.props().borrow().get(name) {
                 return Some(p.clone());
             }
             let next = o.proto.borrow().clone()?;
@@ -446,7 +478,7 @@ impl Rt {
                 if !seen_obj.insert(Rc::as_ptr(&o)) {
                     continue;
                 }
-                for (_, p) in std::mem::take(&mut *o.props.borrow_mut()).list {
+                for (_, p) in std::mem::take(&mut *o.slots.borrow_mut()).list {
                     match p {
                         Prop::Data(v) | Prop::Method(v) => vals.push(v),
                         Prop::Accessor(g, s) => vals.extend(g.into_iter().chain(s)),
@@ -704,7 +736,7 @@ impl Rt {
                     return self.call(&trap, handler.clone(), &[target.clone(), Value::str(name), v.clone()]);
                 }
                 // `__proto__` is the prototype, as an accessor on Object.prototype would give it.
-                if name == "__proto__" && o.props.borrow().get(name).is_none() {
+                if name == "__proto__" && o.props().borrow().get(name).is_none() {
                     return Ok(o.proto.borrow().clone().map_or(Value::Null, Value::Obj));
                 }
                 if let Kind::Array(items) = &o.kind {
@@ -821,14 +853,14 @@ impl Rt {
             t.set(i, n);
             return Ok(());
         }
-        let own_data = matches!(o.props.borrow().get(name), Some(Prop::Data(_) | Prop::Method(_)));
+        let own_data = matches!(o.props().borrow().get(name), Some(Prop::Data(_) | Prop::Method(_)));
         if !own_data && let Some(Prop::Accessor(_, setter)) = o.lookup(name) {
             if let Some(s) = setter {
                 self.call(&s, target.clone(), &[value])?;
             }
             return Ok(());
         }
-        o.props.borrow_mut().set(name, Prop::Data(value));
+        o.props().borrow_mut().set(name, Prop::Data(value));
         Ok(())
     }
 
@@ -886,7 +918,7 @@ impl Rt {
             _ => {}
         }
         // Integer keys come first, ascending, then the rest as they were added.
-        let mut props: Vec<Name> = o.props.borrow().keys().cloned().collect();
+        let mut props: Vec<Name> = o.props().borrow().keys().cloned().collect();
         let index = |k: &Name| k.parse::<u32>().ok().filter(|i| *i < u32::MAX && i.to_string() == **k);
         props.sort_by_key(|k| index(k).map_or((1, 0), |i| (0, i)));
         out.extend(props);

@@ -16,7 +16,7 @@ fn arg(a: &[Value], i: usize) -> Value {
 
 fn method(rt: &Rt, o: &Rc<Obj>, name: &str, f: impl Fn(&Rt, &Value, &[Value]) -> R<Value> + 'static) {
     let v = rt.native(name, f);
-    o.props.borrow_mut().set(&name.into(), Prop::Method(v));
+    o.props().borrow_mut().set(&name.into(), Prop::Method(v));
 }
 
 fn items(rt: &Rt, this: &Value) -> R<Rc<Obj>> {
@@ -93,7 +93,7 @@ pub fn realm() -> Rt {
         log: RefCell::new(Box::new(|s| eprintln!("{s}"))),
     };
     let g = rt.global.clone();
-    let put = |name: &str, v: Value| g.props.borrow_mut().set(&name.into(), Prop::Method(v));
+    let put = |name: &str, v: Value| g.props().borrow_mut().set(&name.into(), Prop::Method(v));
     put("globalThis", Value::Obj(g.clone()));
     put("NaN", Value::Num(f64::NAN));
     put("Infinity", Value::Num(f64::INFINITY));
@@ -101,8 +101,8 @@ pub fn realm() -> Rt {
     let ctor = |name: &str, proto: &Rc<Obj>, f: NativeBox| {
         let c = rt.native(name, f);
         let co = c.as_obj().unwrap();
-        co.props.borrow_mut().set(&rt.prototype, Prop::Method(Value::Obj(proto.clone())));
-        proto.props.borrow_mut().set(&rt.constructor, Prop::Method(c.clone()));
+        co.props().borrow_mut().set(&rt.prototype, Prop::Method(Value::Obj(proto.clone())));
+        proto.props().borrow_mut().set(&rt.constructor, Prop::Method(c.clone()));
         put(name, c.clone());
         c
     };
@@ -203,7 +203,7 @@ pub fn realm() -> Rt {
     method(&rt, oc, "getOwnPropertyNames", |rt, _, a| match arg(a, 0) {
         Value::Obj(o) => {
             let mut ks = rt.own_keys(&o);
-            for (k, p) in o.props.borrow().entries() {
+            for (k, p) in o.props().borrow().entries() {
                 if matches!(p, Prop::Method(_)) {
                     ks.push(k.clone());
                 }
@@ -226,7 +226,7 @@ pub fn realm() -> Rt {
         let k = rt.to_key(&arg(a, 0))?;
         Ok(Value::Bool(match this {
             Value::Obj(o) => {
-                o.props.borrow().get(&k).is_some()
+                o.props().borrow().get(&k).is_some()
                     || matches!(&o.kind, Kind::Array(v) if &*k == "length" || index_of_name(&k).is_some_and(|i| i < v.borrow().len()))
             }
             Value::Str(s) => &*k == "length" || index_of_name(&k).is_some_and(|i| i < str_len(s)),
@@ -303,7 +303,7 @@ pub fn realm() -> Rt {
     );
     let fp = rt.function_proto.clone();
     method(&rt, &fp, "call", |rt, this, a| rt.call(this, arg(a, 0), a.get(1..).unwrap_or(&[])));
-    if let Some(Prop::Method(Value::Obj(c))) = fp.props.borrow().get("call") {
+    if let Some(Prop::Method(Value::Obj(c))) = fp.props().borrow().get("call") {
         let _ = rt.fn_call.set(c.clone());
     }
     method(&rt, &fp, "apply", |rt, this, a| {
@@ -342,13 +342,13 @@ pub fn realm() -> Rt {
                     _ => Obj::new(Some(pc.clone()), Kind::Plain),
                 };
                 if let Some(m) = a.first().filter(|m| !matches!(m, Value::Undefined)) {
-                    o.props.borrow_mut().set(&"message".into(), Prop::Method(Value::Str(rt.to_str(m)?)));
+                    o.props().borrow_mut().set(&"message".into(), Prop::Method(Value::Str(rt.to_str(m)?)));
                 }
                 Ok(Value::Obj(o))
             }),
         );
-        proto.props.borrow_mut().set(&"name".into(), Prop::Method(Value::str(name)));
-        proto.props.borrow_mut().set(&"message".into(), Prop::Method(Value::str("")));
+        proto.props().borrow_mut().set(&"name".into(), Prop::Method(Value::str(name)));
+        proto.props().borrow_mut().set(&"message".into(), Prop::Method(Value::str("")));
     }
     let ep = rt.error_proto.clone();
     method(&rt, &ep, "toString", |rt, this, _| {
@@ -546,7 +546,7 @@ fn define_property(rt: &Rt, o: &Rc<Obj>, k: &Name, d: &Rc<Obj>) -> R<()> {
     if !g.is_nullish() || !s.is_nullish() {
         let g = (!g.is_nullish()).then_some(g);
         let s = (!s.is_nullish()).then_some(s);
-        o.props.borrow_mut().set(k, Prop::Accessor(g, s));
+        o.props().borrow_mut().set(k, Prop::Accessor(g, s));
         return Ok(());
     }
     let v = rt.get(&dv, "value")?;
@@ -555,13 +555,13 @@ fn define_property(rt: &Rt, o: &Rc<Obj>, k: &Name, d: &Rc<Obj>) -> R<()> {
     }
     let enumerable = rt.get(&dv, "enumerable")?.truthy();
     // A new property defaults to not enumerable; an existing one keeps its say.
-    let existing = o.props.borrow().get(k).is_some();
-    let p = if enumerable || (existing && !d.props.borrow().get("enumerable").is_some()) {
+    let existing = o.props().borrow().get(k).is_some();
+    let p = if enumerable || (existing && !d.props().borrow().get("enumerable").is_some()) {
         Prop::Data(v)
     } else {
         Prop::Method(v)
     };
-    o.props.borrow_mut().set(k, p);
+    o.props().borrow_mut().set(k, p);
     Ok(())
 }
 
@@ -1159,7 +1159,7 @@ fn number(rt: &Rt, ctor: &Ctor) {
         ("NEGATIVE_INFINITY", f64::NEG_INFINITY),
         ("NaN", f64::NAN),
     ] {
-        nc.props.borrow_mut().set(&k.into(), Prop::Method(Value::Num(v)));
+        nc.props().borrow_mut().set(&k.into(), Prop::Method(Value::Num(v)));
     }
     method(rt, nc, "isInteger", |_, _, a| {
         Ok(Value::Bool(matches!(arg(a, 0), Value::Num(n) if n.is_finite() && n.trunc() == n)))
@@ -1170,9 +1170,9 @@ fn number(rt: &Rt, ctor: &Ctor) {
     method(rt, nc, "isFinite", |_, _, a| Ok(Value::Bool(matches!(arg(a, 0), Value::Num(n) if n.is_finite()))));
     method(rt, nc, "isNaN", |_, _, a| Ok(Value::Bool(matches!(arg(a, 0), Value::Num(n) if n.is_nan()))));
     for k in ["parseInt", "parseFloat"] {
-        let f = rt.global.props.borrow().get(k).cloned();
+        let f = rt.global.props().borrow().get(k).cloned();
         if let Some(f) = f {
-            nc.props.borrow_mut().set(&k.into(), f);
+            nc.props().borrow_mut().set(&k.into(), f);
         }
     }
     let p = rt.number_proto.clone();
@@ -1319,7 +1319,7 @@ fn math(rt: &Rt, put: &dyn Fn(&str, Value)) {
         ("SQRT2", std::f64::consts::SQRT_2),
         ("SQRT1_2", std::f64::consts::FRAC_1_SQRT_2),
     ] {
-        m.props.borrow_mut().set(&k.into(), Prop::Method(Value::Num(v)));
+        m.props().borrow_mut().set(&k.into(), Prop::Method(Value::Num(v)));
     }
     let one: [MathFn; 22] = [
         ("abs", f64::abs),
@@ -1907,7 +1907,7 @@ fn regexp(rt: &Rt, ctor: &Ctor) {
 
     let sp = rt.string_proto.clone();
     let old = |n: &str| {
-        sp.props
+        sp.props()
             .borrow()
             .get(n)
             .cloned()
@@ -2045,9 +2045,9 @@ impl Rt {
             ("dotAll", Value::Bool(r.dot_all)),
         ];
         let o = Obj::new(Some(self.regexp_proto.clone()), Kind::Regex(r));
-        o.props.borrow_mut().set(&"lastIndex".into(), Prop::Method(Value::Num(0.0)));
+        o.props().borrow_mut().set(&"lastIndex".into(), Prop::Method(Value::Num(0.0)));
         for (k, v) in props {
-            o.props.borrow_mut().set(&k.into(), Prop::Method(v));
+            o.props().borrow_mut().set(&k.into(), Prop::Method(v));
         }
         Value::Obj(o)
     }
@@ -2083,14 +2083,14 @@ fn iteration(rt: &Rt, put: &dyn Fn(&str, Value)) {
         "unscopables",
         "isConcatSpreadable",
     ] {
-        so.props.borrow_mut().set(&name.into(), Prop::Method(Value::Str(format!("\0@@{name}").into())));
+        so.props().borrow_mut().set(&name.into(), Prop::Method(Value::Str(format!("\0@@{name}").into())));
     }
     method(rt, so, "for", |rt, _, a| Ok(Value::Str(format!("\0@for:{}", rt.to_str(&arg(a, 0))?).into())));
     put("Symbol", symbol);
 
     let self_iter = |rt: &Rt, o: &Rc<Obj>| {
         let f = rt.native("[Symbol.iterator]", |_, this, _| Ok(this.clone()));
-        o.props.borrow_mut().set(&ITERATOR.into(), Prop::Method(f));
+        o.props().borrow_mut().set(&ITERATOR.into(), Prop::Method(f));
     };
     let gp = rt.generator_proto.clone();
     self_iter(rt, &gp);
@@ -2112,7 +2112,7 @@ fn iteration(rt: &Rt, put: &dyn Fn(&str, Value)) {
     // Arrays, strings, maps and sets: iterate over a snapshot of their items.
     let list_iter = rt.native("[Symbol.iterator]", |rt, this, _| Ok(rt.generator(rt.list(this)?)));
     for p in [&rt.array_proto, &rt.string_proto] {
-        p.props.borrow_mut().set(&ITERATOR.into(), Prop::Method(list_iter.clone()));
+        p.props().borrow_mut().set(&ITERATOR.into(), Prop::Method(list_iter.clone()));
     }
     for n in [
         "Map",
@@ -2131,7 +2131,7 @@ fn iteration(rt: &Rt, put: &dyn Fn(&str, Value)) {
         if let Some(Prop::Method(c)) = c
             && let Value::Obj(p) = rt.get(&c, "prototype").unwrap_or_default()
         {
-            p.props.borrow_mut().set(&ITERATOR.into(), Prop::Method(list_iter.clone()));
+            p.props().borrow_mut().set(&ITERATOR.into(), Prop::Method(list_iter.clone()));
         }
     }
     for (proto, name) in [(&rt.array_proto, "keys"), (&rt.array_proto, "values"), (&rt.array_proto, "entries")] {

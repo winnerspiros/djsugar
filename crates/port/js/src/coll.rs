@@ -175,21 +175,21 @@ fn arg(a: &[Value], i: usize) -> Value {
 
 fn method(rt: &Rt, o: &Rc<Obj>, name: &str, f: impl Fn(&Rt, &Value, &[Value]) -> R<Value> + 'static) {
     let v = rt.native(name, f);
-    o.props.borrow_mut().set(&name.into(), Prop::Method(v));
+    o.props().borrow_mut().set(&name.into(), Prop::Method(v));
 }
 
 fn getter(rt: &Rt, o: &Rc<Obj>, name: &str, f: impl Fn(&Rt, &Value, &[Value]) -> R<Value> + 'static) {
     let v = rt.native(name, f);
-    o.props.borrow_mut().set(&name.into(), Prop::Accessor(Some(v), None));
+    o.props().borrow_mut().set(&name.into(), Prop::Accessor(Some(v), None));
 }
 
 fn class(rt: &Rt, name: &str, f: impl Fn(&Rt, &Value, &[Value]) -> R<Value> + 'static) -> Rc<Obj> {
     let proto = rt.object();
     let c = rt.native(name, f);
     let co = c.as_obj().unwrap();
-    co.props.borrow_mut().set(&rt.prototype, Prop::Method(Value::Obj(proto.clone())));
-    proto.props.borrow_mut().set(&rt.constructor, Prop::Method(c.clone()));
-    rt.global.props.borrow_mut().set(&name.into(), Prop::Method(c));
+    co.props().borrow_mut().set(&rt.prototype, Prop::Method(Value::Obj(proto.clone())));
+    proto.props().borrow_mut().set(&rt.constructor, Prop::Method(c.clone()));
+    rt.global.props().borrow_mut().set(&name.into(), Prop::Method(c));
     proto
 }
 
@@ -307,7 +307,7 @@ pub fn install(rt: &Rt) {
         rekind(rt, this, Kind::Buffer(Rc::new(RefCell::new(vec![0; n]))), pr.borrow().as_ref().unwrap())
     });
     *abp.borrow_mut() = Some(ab.clone());
-    if let Some(Prop::Method(c)) = ab.props.borrow().get("constructor").cloned() {
+    if let Some(Prop::Method(c)) = ab.props().borrow().get("constructor").cloned() {
         method(rt, c.as_obj().unwrap(), "isView", |_, _, a| {
             Ok(Value::Bool(matches!(arg(a, 0).as_obj().map(|o| &o.kind), Some(Kind::Typed(_)))))
         });
@@ -383,7 +383,7 @@ pub fn install(rt: &Rt) {
             rekind(rt, this, Kind::Typed(view), pr.borrow().as_ref().unwrap())
         });
         *tp.borrow_mut() = Some(p.clone());
-        p.props.borrow_mut().set(&"BYTES_PER_ELEMENT".into(), Prop::Method(Value::Num(elem.size() as f64)));
+        p.props().borrow_mut().set(&"BYTES_PER_ELEMENT".into(), Prop::Method(Value::Num(elem.size() as f64)));
         let tpc = tp.clone();
         let make = move |rt: &Rt, this: &Value, vals: Vec<f64>| -> Value {
             let v =

@@ -38,7 +38,7 @@ fn civil(t: f64) -> [f64; 8] {
 }
 
 fn time(rt: &Rt, this: &Value) -> R<f64> {
-    match this.as_obj().and_then(|o| o.props.borrow().get("\0time").cloned()) {
+    match this.as_obj().and_then(|o| o.props().borrow().get("\0time").cloned()) {
         Some(Prop::Method(Value::Num(t))) => Ok(t),
         _ => rt.type_error("not a Date"),
     }
@@ -46,7 +46,7 @@ fn time(rt: &Rt, this: &Value) -> R<f64> {
 
 fn method(rt: &Rt, o: &Rc<Obj>, name: &str, f: impl Fn(&Rt, &Value, &[Value]) -> R<Value> + 'static) {
     let v = rt.native(name, f);
-    o.props.borrow_mut().set(&name.into(), Prop::Method(v));
+    o.props().borrow_mut().set(&name.into(), Prop::Method(v));
 }
 
 /// The time an ISO 8601 date stands for, as `Date.parse` reads it: `YYYY`, `-MM`, `-DD`, `THH:mm`, `:ss`, `.sss`
@@ -162,15 +162,15 @@ pub fn install(rt: &Rt) {
         };
         match this {
             Value::Obj(o) if !Rc::ptr_eq(o, &rt.global) => {
-                o.props.borrow_mut().set(&"\0time".into(), Prop::Method(Value::Num(t)));
+                o.props().borrow_mut().set(&"\0time".into(), Prop::Method(Value::Num(t)));
                 Ok(this.clone())
             }
             _ => Ok(Value::Str(crate::number_to_string(now_ms()).into())),
         }
     });
     let co = ctor.as_obj().unwrap();
-    co.props.borrow_mut().set(&rt.prototype, Prop::Method(Value::Obj(proto.clone())));
-    proto.props.borrow_mut().set(&rt.constructor, Prop::Method(ctor.clone()));
+    co.props().borrow_mut().set(&rt.prototype, Prop::Method(Value::Obj(proto.clone())));
+    proto.props().borrow_mut().set(&rt.constructor, Prop::Method(ctor.clone()));
     method(rt, co, "now", |_, _, _| Ok(Value::Num(now_ms())));
     method(rt, co, "parse", |rt, _, a| Ok(Value::Num(parse(&rt.to_str(a.first().unwrap_or(&Value::Undefined))?))));
     method(rt, &proto, "getTime", |rt, this, _| time(rt, this).map(Value::Num));
@@ -207,7 +207,7 @@ pub fn install(rt: &Rt) {
         let iso = rt.get(this, "toISOString")?;
         rt.call(&iso, this.clone(), &[])
     });
-    rt.global.props.borrow_mut().set(&"Date".into(), Prop::Method(ctor));
+    rt.global.props().borrow_mut().set(&"Date".into(), Prop::Method(ctor));
 }
 
 #[cfg(test)]

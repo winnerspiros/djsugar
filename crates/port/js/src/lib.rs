@@ -245,7 +245,6 @@ pub fn number_to_string(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    #[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
     fn a_direct_eval_sees_the_callers_names() {
         use crate::{Engine, Value};
         let e = Engine::new();
@@ -276,7 +275,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore = "leaks the cycle a function's prototype and constructor make: no cycle collector yet")]
     fn array_holes_are_skipped_and_kept() {
         use crate::Engine;
         let e = Engine::new();

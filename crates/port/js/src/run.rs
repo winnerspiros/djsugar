@@ -97,6 +97,8 @@ pub struct Closure {
     pub home: RefCell<Option<Rc<Obj>>>,
     /// A class constructor's instance field initialiser.
     fields: RefCell<Option<Value>>,
+    /// A plain function whose `prototype` object is not made yet: see `Obj::props`.
+    pub lazy_proto: Cell<bool>,
 }
 
 impl Closure {
@@ -499,7 +501,7 @@ impl<'s> Compiler<'s> {
                             && let Loc::Global(n) = self.resolve(n)
                         {
                             parts.push(Box::new(move |rt, _| {
-                                if rt.global.props.borrow().get(&n).is_none() {
+                                if rt.global.props().borrow().get(&n).is_none() {
                                     rt.global.put_name(&n, Value::Undefined);
                                 }
                                 Ok(Flow::Normal)
@@ -1183,7 +1185,7 @@ impl<'s> Compiler<'s> {
                 let o = self.expr(o)?;
                 let name = private(name);
                 Box::new(move |rt, f| match o(rt, f)? {
-                    Value::Obj(o) => Ok(Value::Bool(o.props.borrow().get(&name).is_some())),
+                    Value::Obj(o) => Ok(Value::Bool(o.props().borrow().get(&name).is_some())),
                     _ => rt.type_error("right side of `in` is not an object"),
                 })
             }
@@ -1492,11 +1494,12 @@ impl<'s> Compiler<'s> {
                     lexical: None,
                     home: RefCell::new(Some(proto.clone())),
                     fields: RefCell::new(None),
+                    lazy_proto: Cell::new(false),
                 }),
             );
             let cv = Value::Obj(ctor.clone());
-            ctor.props.borrow_mut().set(&rt.prototype, Prop::Data(Value::Obj(proto.clone())));
-            proto.props.borrow_mut().set(&rt.constructor, Prop::Method(cv.clone()));
+            ctor.props().borrow_mut().set(&rt.prototype, Prop::Data(Value::Obj(proto.clone())));
+            proto.props().borrow_mut().set(&rt.constructor, Prop::Method(cv.clone()));
             if let Some(w) = &name_w {
                 w(rt, f, cv.clone())?;
             }
@@ -1516,7 +1519,7 @@ impl<'s> Compiler<'s> {
                         set_home(&v, target);
                         match accessor {
                             Some(g) => define_accessor(target, &k, *g, v),
-                            None => target.props.borrow_mut().set(&k, Prop::Method(v)),
+                            None => target.props().borrow_mut().set(&k, Prop::Method(v)),
                         }
                     }
                     M::StaticField(k, v) => {
@@ -2156,7 +2159,22 @@ fn binop(op: &'static str) -> BinFn {
 }
 
 pub fn pow(a: f64, b: f64) -> f64 {
-    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) { f64::NAN } else { a.powf(b) }
+    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) {
+        return f64::NAN;
+    }
+    // Whole powers of whole numbers that fit exactly come out exact, as engines give them, whatever powf rounds
+    // to (Miri's powf is deliberately a little off).
+    if a.fract() == 0.0 && (0.0..=64.0).contains(&b) && b.fract() == 0.0 {
+        let mut r = 1.0f64;
+        for _ in 0..b as u32 {
+            r *= a;
+            if r.abs() > 9_007_199_254_740_992.0 {
+                return a.powf(b);
+            }
+        }
+        return r;
+    }
+    a.powf(b)
 }
 
 #[inline]
@@ -2182,21 +2200,24 @@ fn delete(rt: &Rt, o: &Value, name: &str) -> bool {
             }
             return true;
         }
-        o.props.borrow_mut().remove(name);
+        o.props().borrow_mut().remove(name);
     }
     true
 }
 
+/// Gives a method its home object, for `super`. Only one that uses `super` keeps it: the object holds the method,
+/// so the pair would keep each other (and the scope the method closes over) after the script dropped both.
 fn set_home(v: &Value, home: &Rc<Obj>) {
     if let Value::Obj(o) = v
         && let Kind::Closure(c) = &o.kind
+        && c.code.uses_super
     {
         *c.home.borrow_mut() = Some(home.clone());
     }
 }
 
 fn define_accessor(o: &Rc<Obj>, k: &Name, getter: bool, f: Value) {
-    let mut props = o.props.borrow_mut();
+    let mut props = o.props().borrow_mut();
     let (mut g, mut s) = match props.get(k) {
         Some(Prop::Accessor(g, s)) => (g.clone(), s.clone()),
         _ => (None, None),
@@ -2237,8 +2258,8 @@ fn super_call(rt: &Rt, f: &Frame, args: &[Value]) -> R<()> {
     if let (Value::Obj(r), Value::Obj(t)) = (&r, &f.this) {
         // A parent that returned another object: take its properties.
         if !Rc::ptr_eq(r, t) {
-            for (k, p) in r.props.borrow().entries() {
-                t.props.borrow_mut().set(k, p.clone());
+            for (k, p) in r.props().borrow().entries() {
+                t.props().borrow_mut().set(k, p.clone());
             }
         }
     }
@@ -2315,13 +2336,9 @@ pub fn make_closure(rt: &Rt, f: &Frame, code: Rc<FnCode>) -> Value {
             lexical,
             home: RefCell::new(None),
             fields: RefCell::new(None),
+            lazy_proto: Cell::new(constructor),
         }),
     );
-    if constructor {
-        let p = rt.object();
-        p.props.borrow_mut().set(&rt.constructor, Prop::Method(Value::Obj(o.clone())));
-        o.props.borrow_mut().set(&rt.prototype, Prop::Data(Value::Obj(p)));
-    }
     Value::Obj(o)
 }
 
@@ -2586,7 +2603,7 @@ impl Rt {
 
 pub fn run_program(rt: &Rt, body: &[St], nslots: usize, vars: &[Name]) -> R<Value> {
     for v in vars {
-        if rt.global.props.borrow().get(v).is_none() {
+        if rt.global.props().borrow().get(v).is_none() {
             rt.global.put_name(v, Value::Undefined);
         }
     }
