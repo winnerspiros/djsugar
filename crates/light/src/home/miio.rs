@@ -185,13 +185,51 @@ fn greeted(s: &UdpSocket, ip: IpAddr, did: Option<u32>) -> Option<(IpAddr, Vec<u
     })
 }
 
-/// A spec bulb reached through the signed-in account when this network does not reach it.
+/// How often a bulb run through the cloud is tried on the LAN again.
+const LAN_EVERY: Duration = Duration::from_secs(30);
+
+type Dialled = std::sync::mpsc::Receiver<std::io::Result<super::yeelight::Yeelight>>;
+
+/// A spec bulb reached through the signed-in account when this network does not reach it. Its probes try the
+/// LAN off the lamp's thread now and then; once the bulb answers there, the looks go that way.
 #[derive(Debug)]
 pub struct Cloud {
     name: String,
     session: Session,
     did: u32,
     shown: Shown,
+    ip: IpAddr,
+    lan: Option<super::yeelight::Yeelight>,
+    dialling: Option<Dialled>,
+    tried: Option<std::time::Instant>,
+}
+
+impl Cloud {
+    /// Takes the LAN once a try has reached the bulb; starts another try when the last is old enough.
+    fn try_lan(&mut self) {
+        if let Some(rx) = &self.dialling {
+            match rx.try_recv() {
+                Ok(Ok(y)) => {
+                    log::info!("mi bulb {}: reached on the LAN now, music mode", self.ip);
+                    self.lan = Some(y);
+                    self.dialling = None;
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => self.dialling = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            return;
+        }
+        if self.lan.is_some() || self.tried.is_some_and(|t| t.elapsed() < LAN_EVERY) {
+            return;
+        }
+        self.tried = Some(std::time::Instant::now());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ip, name) = (self.ip, self.name.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(super::yeelight::Yeelight::new(ip, super::yeelight::PORT, &name, true));
+        });
+        self.dialling = Some(rx);
+    }
 }
 
 impl Lamp for Cloud {
@@ -200,15 +238,33 @@ impl Lamp for Cloud {
     }
     /// A floor only: the measured way through the cloud sets the real lead.
     fn latency(&self) -> Duration {
-        Duration::from_millis(150)
+        self.lan.as_ref().map_or(Duration::from_millis(150), Lamp::latency)
     }
     fn min_gap(&self) -> Duration {
-        Duration::from_millis(400)
+        self.lan.as_ref().map_or(Duration::from_millis(400), Lamp::min_gap)
+    }
+    fn via_cloud(&self) -> bool {
+        self.lan.is_none()
     }
     fn probe(&mut self) -> Option<std::io::Result<()>> {
+        self.try_lan();
+        if let Some(y) = &mut self.lan {
+            return y.probe();
+        }
         Some(self.session.get_properties(&serde_json::json!([{"did": self.did.to_string(), "siid": 2, "piid": 1}])))
     }
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
+        self.try_lan();
+        if let Some(y) = &mut self.lan {
+            match y.send(looks) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    log::info!("mi bulb {}: lost on the LAN ({e}), back through the cloud", self.ip);
+                    self.lan = None;
+                    self.shown = Shown::default();
+                }
+            }
+        }
         let look = looks.first().copied().unwrap_or(Look::OFF);
         match command(Speech::Spec, self.did, &mut self.shown, look) {
             Some((_, props)) => self.session.set_properties(&props).inspect_err(|_| self.shown = Shown::default()),
@@ -408,7 +464,16 @@ pub fn mi_bulb(
         Err(e) => {
             let (Some((session, _)), Some(did)) = (cloud, did) else { return Err(e) };
             log::info!("mi bulb {ip}: not reached on this network ({e}), through the account's cloud");
-            let mut c = Cloud { name: name.into(), session, did, shown: Shown::default() };
+            let mut c = Cloud {
+                name: name.into(),
+                session,
+                did,
+                shown: Shown::default(),
+                ip,
+                lan: None,
+                dialling: None,
+                tried: Some(std::time::Instant::now()),
+            };
             c.send(&[Look::new(super::Rgb::WHITE, 1.0)])?;
             return Ok((Box::new(c), Route::Cloud));
         }

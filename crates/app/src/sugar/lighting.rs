@@ -170,6 +170,11 @@ pub enum Lx {
     TestLamp(u16),
     /// The camera's controls: see `eye`.
     Eye(u8),
+    /// A lamp's role stepped, its cap stepped, in or out of the show, named anew.
+    LampRole(u16),
+    LampCap(u16),
+    LampIn(u16),
+    LampName(u16),
     /// The full console over the same rig.
     Console,
     /// The special effects: their setup, pads and kill.
@@ -1337,6 +1342,18 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         chip(p, s, Rect::new(left + fw + ok + 12.0, y, no, TOUCH), "CANCEL", false, ACCENT, Lx::Typed(false));
         y += TOUCH + 8.0;
     }
+    if let Some(Typing::Lamp(i)) = s.lights.typing {
+        let was = s.lights.sets.get(i).map_or(String::new(), |l| l.name.to_uppercase());
+        p.text_in(left, y + 10.0, right - left, LABEL, &format!("A NEW NAME FOR {was}"));
+        y += 18.0;
+        let ok = chip_width(p, "OK");
+        let no = chip_width(p, "CANCEL");
+        let fw = (right - left - ok - no - 12.0).max(TOUCH);
+        field(p, s, Rect::new(left, y, fw, TOUCH), "", true, false, Lx::Find);
+        chip(p, s, Rect::new(left + fw + 6.0, y, ok, TOUCH), "OK", true, ACCENT, Lx::Typed(true));
+        chip(p, s, Rect::new(left + fw + ok + 12.0, y, no, TOUCH), "CANCEL", false, ACCENT, Lx::Typed(false));
+        y += TOUCH + 8.0;
+    }
     if !s.lights.failing.is_empty() {
         note(p, s, left, y + 10.0, right - left);
         y += 20.0;
@@ -1347,9 +1364,12 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         empty_lamps(p, Rect::new(left, y, right - left, bottom - y), s.lights.hearing, t);
         return;
     }
-    let cols = ((right - left + 10.0) / 300.0).floor().clamp(1.0, 4.0) as usize;
+    // A short page gives each lamp one wide row, its settings along the foot with its buttons.
+    let tall = y + TOUCH * 2.0 + 78.0 <= bottom;
+    let most = if tall { 4.0 } else { 1.0 };
+    let cols = ((right - left + 10.0) / 300.0).floor().clamp(1.0, most) as usize;
     let cw = (right - left - (cols - 1) as f32 * 10.0) / cols as f32;
-    let ch = TOUCH + 72.0;
+    let ch = if tall { TOUCH * 2.0 + 78.0 } else { TOUCH + 6.0 };
     let mut n = 0;
     let place = |n: &mut usize| {
         let b = Rect::new(left + (*n % cols) as f32 * (cw + 10.0), y + (*n / cols) as f32 * (ch + 10.0), cw, ch);
@@ -1370,13 +1390,14 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         let Some(b) = place(&mut n) else { break };
         let brand = s.lights.brands[i];
         let name = s.lights.rig.lights[i].out.name().to_string();
+        let set = s.lights.sets.get(i).cloned().unwrap_or_else(|| crate::lamps::Setting::new(&name));
         let bad = s.lights.failing.iter().any(|e| e.contains(name.as_str()));
         let status = if bad { (RED, "NOT ANSWERING") } else { (GREEN, "READY") };
         let local = matches!(brand, Brand::Torch | Brand::Screen);
         let words = if s.lights.lamps_on { "Follows the show" } else { "Added: FOLLOW THE SHOW to light it" };
         let card = Card {
             brand,
-            sub: &name,
+            sub: &set.name,
             hint: words,
             status,
             bars: if local {
@@ -1387,9 +1408,38 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
                 3
             },
         };
-        let buttons =
-            [("TEST FLASH", false, AMBER, Lx::TestLamp(i as u16)), ("REMOVE", false, RED, Lx::Unlamp(i as u16))];
-        lamp_card(p, s, b, &card, &buttons);
+        let cap = format!("{:.0}%", set.cap * 100.0);
+        let k = i as u16;
+        let own = [
+            (set.role.name(), false, ACCENT, Lx::LampRole(k)),
+            (cap.as_str(), set.cap < 1.0, AMBER, Lx::LampCap(k)),
+            (if set.on { "IN SHOW" } else { "OUT" }, set.on, GREEN, Lx::LampIn(k)),
+            ("NAME", false, ACCENT, Lx::LampName(k)),
+        ];
+        let ends = [("TEST", false, AMBER, Lx::TestLamp(k)), ("REMOVE", false, RED, Lx::Unlamp(k))];
+        if !tall {
+            p.gradient(b.x, b.y, b.w, b.h, 10.0, rgb(0x272b34), rgb(0x17191f), 1.0, EDGE);
+            dot(p, b.x + 14.0, b.y + b.h * 0.5, card.status.0);
+            let mut x = b.x + b.w - 3.0;
+            for &(label, on, colour, t) in own.iter().chain(ends.iter()).rev() {
+                let w = chip_width(p, label);
+                x -= w;
+                chip(p, s, Rect::new(x, b.y + 3.0, w, TOUCH), label, on, colour, t);
+                x -= 6.0;
+            }
+            p.text_in(b.x + 26.0, b.y + b.h * 0.5 + 5.0, x - b.x - 30.0, Style { colour: TEXT, ..LABEL }, &set.name);
+            continue;
+        }
+        lamp_card(p, s, b, &card, &ends);
+        let mut x = b.x + 12.0;
+        for (label, on, colour, t) in own {
+            let w = chip_width(p, label);
+            if x + w > b.x + b.w - 6.0 {
+                break;
+            }
+            chip(p, s, Rect::new(x, b.y + 58.0, w, TOUCH), label, on, colour, t);
+            x += w + 6.0;
+        }
     }
 }
 
@@ -1800,6 +1850,14 @@ impl State {
             Lx::Next(false) => l.page = l.page.saturating_sub(1),
             Lx::Test(i) => l.test_flash(false, usize::from(i)),
             Lx::TestLamp(i) => l.test_flash(true, usize::from(i)),
+            Lx::LampRole(i) => l.set_lamp(usize::from(i), |set| set.role = set.role.next()),
+            Lx::LampCap(i) => l.set_lamp(usize::from(i), crate::lamps::Setting::next_cap),
+            Lx::LampIn(i) => l.set_lamp(usize::from(i), |set| set.on = !set.on),
+            Lx::LampName(i) => {
+                if l.typing.is_none() {
+                    l.begin_typing(Typing::Lamp(usize::from(i)));
+                }
+            }
             Lx::Rate(n) => l.set.fps = crate::lights::Setup::RATES[usize::from(n) % 4],
             Lx::Cap(d) => l.set.strobe_cap = (l.set.strobe_cap + f32::from(d) * 0.1).clamp(0.1, 1.0),
             Lx::Guard => l.set.guard = !l.set.guard,
@@ -2010,6 +2068,42 @@ mod tests {
         assert_eq!(s.lights.groups[0], "Truss");
         repaint(&mut s, &mut p, 1280.0, 800.0);
         assert!(!s.typing());
+    }
+
+    #[test]
+    fn a_lamp_is_set_up_on_its_card_and_the_show_keeps_to_it() {
+        for (w, h) in SHAPES {
+            let (mut s, mut p) = shown(w, h, 1);
+            let out = s.lights.flash.output();
+            s.lights.add_lamp(Brand::Screen, Box::new(out));
+            repaint(&mut s, &mut p, w, h);
+            for t in [Lx::LampRole(0), Lx::LampCap(0), Lx::LampIn(0), Lx::LampName(0), Lx::Unlamp(0)] {
+                assert!(s.rect_of(Target::Light(t)).is_some(), "{w}x{h}: {t:?} shown");
+            }
+            fits(&s, w, h, "lamp card");
+        }
+        let (mut s, mut p) = shown(1280.0, 800.0, 1);
+        let out = s.lights.flash.output();
+        s.lights.add_lamp(Brand::Screen, Box::new(out));
+        s.lights.mode = Mode::Manual;
+        s.lights.hands.dim = 1.0;
+        s.light_press(Lx::LampRole(0), 0.0, 0.0);
+        s.light_press(Lx::LampCap(0), 0.0, 0.0);
+        assert_eq!(s.lights.sets[0].role, crate::lamps::Role::Left);
+        assert!((s.lights.lamp_looks()[0].dimmer - 0.75).abs() < 1e-3, "held to its cap");
+        s.light_press(Lx::LampIn(0), 0.0, 0.0);
+        assert_eq!(s.lights.lamp_looks()[0].dimmer, 0.0, "out of the show it stays dark");
+        s.light_press(Lx::LampName(0), 0.0, 0.0);
+        assert!(s.typing());
+        for _ in 0..10 {
+            s.key(crate::state::Key::Backspace, crate::state::Mods::default());
+        }
+        s.type_text("Desk");
+        s.key(crate::state::Key::Enter, crate::state::Mods::default());
+        assert_eq!(s.lights.sets[0].name, "Desk");
+        repaint(&mut s, &mut p, 1280.0, 800.0);
+        s.light_press(Lx::Unlamp(0), 0.0, 0.0);
+        assert!(s.lights.sets.is_empty() && s.lights.rig.lights.is_empty());
     }
 
     #[test]

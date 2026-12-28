@@ -370,6 +370,15 @@ pub fn load_sfx() -> Vec<(String, Vec<String>)> {
     load_lists("sfx.tsv")
 }
 
+/// The lamps' settings, one per line: the lamp's own name, then its name shown, role, cap and in-show.
+pub fn save_lamp_sets(rows: &[(String, Vec<String>)]) {
+    save_lists("lampsets.tsv", rows);
+}
+
+pub fn load_lamp_sets() -> Vec<(String, Vec<String>)> {
+    load_lists("lampsets.tsv")
+}
+
 /// Playlists, one per line: the name, then the tracks, tab separated.
 pub fn save_playlists(lists: &[(String, Vec<String>)]) {
     save_lists("playlists.tsv", lists);

@@ -236,6 +236,8 @@ pub enum Typing {
     Secret(Heard, usize),
     /// A box of the Mi bulb sign-in.
     Mi(MiField),
+    /// A new name for a lamp.
+    Lamp(usize),
 }
 
 /// The boxes of the Mi bulb sign-in.
@@ -477,6 +479,8 @@ pub struct Lights {
     /// Lamps added, their makes alongside, and the patch the show sees their zones as.
     pub rig: Rig,
     pub brands: Vec<Brand>,
+    /// Each lamp's name, role, cap and place in the show, alongside.
+    pub sets: Vec<crate::lamps::Setting>,
     lamp_patch: Patch,
     pub heard: Vec<Heard>,
     pub hearing: bool,
@@ -624,6 +628,7 @@ impl Default for Lights {
             searching: false,
             rig: Rig::default(),
             brands: Vec::new(),
+            sets: Vec::new(),
             lamp_patch: Patch::default(),
             heard: Vec::new(),
             hearing: false,
@@ -1178,6 +1183,7 @@ impl Lights {
     }
 
     pub fn add_lamp(&mut self, brand: Brand, lamp: Box<dyn Lamp>) {
+        self.sets.push(crate::lamps::kept_for(lamp.name()));
         self.rig.add(lamp);
         self.brands.push(brand);
         self.relamp();
@@ -1207,8 +1213,44 @@ impl Lights {
             }
             self.rig.lights.remove(i);
             self.brands.remove(i);
+            crate::lamps::forget(&self.sets.remove(i).key);
             self.relamp();
         }
+    }
+
+    /// Names lamp `i` anew; an empty name is refused.
+    pub fn rename_lamp(&mut self, i: usize, name: &str) -> bool {
+        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        let Some(set) = self.sets.get_mut(i).filter(|_| !name.trim().is_empty()) else { return false };
+        set.name = name.trim().to_owned();
+        crate::lamps::keep(&self.sets);
+        true
+    }
+
+    /// Changes lamp `i`'s setting and keeps it.
+    pub fn set_lamp(&mut self, i: usize, change: impl FnOnce(&mut crate::lamps::Setting)) {
+        if let Some(set) = self.sets.get_mut(i) {
+            change(set);
+            crate::lamps::keep(&self.sets);
+        }
+    }
+
+    /// The lamp each zone belongs to, in zone order.
+    fn zone_owners(&self) -> Vec<usize> {
+        self.rig.lights.iter().enumerate().flat_map(|(i, l)| std::iter::repeat_n(i, l.out.zones().max(1))).collect()
+    }
+
+    /// The lamps' looks due `ahead`, held to each lamp's cap and dark for a lamp out of the show.
+    fn lamp_show(&self, owners: &[usize], ahead: Duration) -> Vec<Look> {
+        let mut looks = self.looks_of(&self.lamp_patch, &|_| self.only.is_none(), ahead);
+        for (look, set) in looks.iter_mut().zip(owners.iter().map(|&i| self.sets.get(i))) {
+            match set {
+                Some(set) if !set.on => *look = Look { dimmer: 0.0, strobe: 0.0, ..*look },
+                Some(set) => look.dimmer = look.dimmer.min(set.cap),
+                None => {}
+            }
+        }
+        looks
     }
 
     /// What each lamp zone shows now, for the stage to draw: dark while the lamps do not follow the show.
@@ -1217,7 +1259,7 @@ impl Lights {
         if !self.lamps_on || n == 0 {
             return vec![Look::default(); n];
         }
-        self.looks_of(&self.lamp_patch, &|_| self.only.is_none(), Duration::ZERO)
+        self.lamp_show(&self.zone_owners(), Duration::ZERO)
     }
 
     /// The lamps' zones as pars, so the show lights them as a wash.
@@ -1307,6 +1349,7 @@ impl Lights {
             Typing::Group(n) => self.groups.get(*n).cloned().unwrap_or_default(),
             Typing::Secret(..) => String::new(),
             Typing::Mi(f) => self.mi.get(*f).to_string(),
+            Typing::Lamp(i) => self.sets.get(*i).map(|s| s.name.clone()).unwrap_or_default(),
         };
         self.typing = Some(t);
     }
@@ -1352,6 +1395,11 @@ impl Lights {
             Typing::Group(n) => {
                 if !self.rename(n, &text) {
                     self.note = "That name is empty or taken".into();
+                }
+            }
+            Typing::Lamp(i) => {
+                if !self.rename_lamp(i, &text) {
+                    self.note = "A lamp needs a name".into();
                 }
             }
             Typing::Secret(found, step) => {
@@ -1468,10 +1516,10 @@ impl Lights {
             self.routed = None;
         }
         if self.lamps_on && !self.rig.lights.is_empty() {
+            let owners = self.zone_owners();
             let mut rig = std::mem::take(&mut self.rig);
-            let ours = |_: usize| self.only.is_none();
             let clock = now.duration_since(self.born);
-            let failed = rig.play_looks(now, clock, &|ahead| self.looks_of(&self.lamp_patch, &ours, ahead));
+            let failed = rig.play_looks(now, clock, &|ahead| self.lamp_show(&owners, ahead));
             for l in &mut rig.lights {
                 if let Some(d) = l.out.newly_measured() {
                     let name = l.out.name().to_lowercase();

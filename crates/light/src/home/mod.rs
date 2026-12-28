@@ -128,6 +128,11 @@ pub trait Lamp: Send {
     fn waits(&self) -> bool {
         true
     }
+
+    /// Whether the looks go through the maker's cloud rather than the home network.
+    fn via_cloud(&self) -> bool {
+        false
+    }
 }
 
 impl<O: Lamp + ?Sized> Lamp for Box<O> {
@@ -151,6 +156,9 @@ impl<O: Lamp + ?Sized> Lamp for Box<O> {
     }
     fn waits(&self) -> bool {
         (**self).waits()
+    }
+    fn via_cloud(&self) -> bool {
+        (**self).via_cloud()
     }
 }
 
@@ -399,14 +407,41 @@ fn timed(delays: &mut Delays, go: impl FnOnce() -> Option<std::io::Result<()>>) 
 pub struct Worker {
     name: String,
     zones: usize,
-    latency: Duration,
-    gap: Duration,
+    /// The lamp's own lead and gap in microseconds and whether it goes through the cloud, as its thread last saw.
+    spec: std::sync::Arc<Spec>,
     slot: std::sync::Arc<(std::sync::Mutex<Slot>, std::sync::Condvar)>,
     /// The median delay and the spread to its 90th percentile in microseconds, 0 until measured.
     lands: std::sync::Arc<[std::sync::atomic::AtomicU64; 2]>,
     told: bool,
     /// A lamp that never waits, sent to here.
     direct: Option<Box<dyn Lamp>>,
+}
+
+/// What a lamp says of its way, kept fresh by its thread: a bulb that moves from the cloud to the LAN changes it.
+#[derive(Default)]
+struct Spec {
+    latency: std::sync::atomic::AtomicU64,
+    gap: std::sync::atomic::AtomicU64,
+    cloud: std::sync::atomic::AtomicBool,
+}
+
+impl Spec {
+    fn of(out: &dyn Lamp) -> Spec {
+        let s = Spec::default();
+        s.take(out);
+        s
+    }
+
+    fn take(&self, out: &dyn Lamp) {
+        let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
+        self.latency.store(us(out.latency()), std::sync::atomic::Ordering::Relaxed);
+        self.gap.store(us(out.min_gap()), std::sync::atomic::Ordering::Relaxed);
+        self.cloud.store(out.via_cloud(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn read(&self, f: &std::sync::atomic::AtomicU64) -> Duration {
+        Duration::from_micros(f.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 impl Worker {
@@ -416,8 +451,7 @@ impl Worker {
         let mut w = Worker {
             name: out.name().to_string(),
             zones: out.zones(),
-            latency: out.latency(),
-            gap: out.min_gap(),
+            spec: std::sync::Arc::new(Spec::of(out.as_ref())),
             slot: slot.clone(),
             lands: lands.clone(),
             told: false,
@@ -427,8 +461,10 @@ impl Worker {
             w.direct = Some(out);
             return w;
         }
-        let gap = w.gap.max(Duration::from_millis(50));
+        let spec = w.spec.clone();
         std::thread::spawn(move || {
+            let mut gap = out.min_gap().max(Duration::from_millis(50));
+            let mut cloud = out.via_cloud();
             let mut delays = Delays::default();
             let mut probes = PROBES;
             let mut last = Instant::now();
@@ -469,10 +505,17 @@ impl Worker {
                     Some((looks, _)) => timed(&mut delays, || Some(out.send(&looks))).is_some_and(|ok| ok),
                 };
                 last = Instant::now();
-                // Another network is another way to the lamp: timed afresh.
-                if probed && net != std::mem::replace(&mut net, torch::network_changes()) {
+                let lan = out.via_cloud() != cloud;
+                // Another network, or the bulb found on the LAN after the cloud, is another way to it: timed afresh.
+                if lan || (probed && net != std::mem::replace(&mut net, torch::network_changes())) {
+                    if lan {
+                        cloud = !cloud;
+                        spec.take(out.as_ref());
+                        gap = out.min_gap().max(Duration::from_millis(50));
+                    }
                     delays = Delays::default();
                     probes = PROBES;
+                    lands.iter().for_each(|l| l.store(0, std::sync::atomic::Ordering::Relaxed));
                 }
                 if !delays.0.is_empty() {
                     let (median, p90) = delays.median_p90();
@@ -498,6 +541,14 @@ impl Worker {
         }
         self.told = true;
         Some(d)
+    }
+
+    /// Whether the looks go through the maker's cloud now.
+    pub fn via_cloud(&self) -> bool {
+        match &self.direct {
+            Some(out) => out.via_cloud(),
+            None => self.spec.cloud.load(std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     /// Times the way to the lamp again, as after a change of network.
@@ -529,11 +580,15 @@ impl Lamp for Worker {
     }
     /// The lamp's own lead, or the measured median delay when longer.
     fn latency(&self) -> Duration {
-        self.latency.max(self.measured(0))
+        self.spec.read(&self.spec.latency).max(self.measured(0))
     }
     /// A lamp whose delay swings by more than half of it gets fewer, bigger changes.
     fn min_gap(&self) -> Duration {
-        if self.measured(1) > self.measured(0) / 2 { self.gap * 2 } else { self.gap }
+        let gap = self.spec.read(&self.spec.gap);
+        if self.measured(1) > self.measured(0) / 2 { gap * 2 } else { gap }
+    }
+    fn via_cloud(&self) -> bool {
+        Worker::via_cloud(self)
     }
     /// Never waits on the lamp; an error is the failure of an earlier send.
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
@@ -803,6 +858,42 @@ mod tests {
         w.recheck();
         std::thread::sleep(Duration::from_millis(1700));
         assert_eq!(w.latency().as_millis() / 10, 25, "the median follows the new delay");
+    }
+
+    /// Reached through the cloud until its first probe, then on the LAN.
+    struct Moves(bool);
+    impl Lamp for Moves {
+        fn name(&self) -> &str {
+            "moves"
+        }
+        fn latency(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn min_gap(&self) -> Duration {
+            Duration::from_millis(if self.0 { 400 } else { 50 })
+        }
+        fn send(&mut self, _: &[Look]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn probe(&mut self) -> Option<std::io::Result<()>> {
+            self.0 = false;
+            Some(Ok(()))
+        }
+        fn via_cloud(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_bulb_found_on_the_lan_later_is_run_that_way() {
+        let w = Worker::spawn(Box::new(Moves(true)));
+        assert!(w.via_cloud());
+        let end = Instant::now() + Duration::from_secs(5);
+        while w.via_cloud() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!w.via_cloud(), "the next probe moved it to the LAN");
+        assert_eq!(w.spec.read(&w.spec.gap), Duration::from_millis(50));
     }
 
     #[test]

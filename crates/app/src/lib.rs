@@ -22,6 +22,7 @@ mod google;
 mod hub;
 mod interop;
 pub mod keys;
+mod lamps;
 pub mod layout;
 mod library;
 /// The rig of lights and its show.
