@@ -4,8 +4,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::CodecParameters;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
@@ -319,10 +319,8 @@ pub(crate) mod tests {
         let audio = decode(&path).unwrap();
         assert_eq!(audio.len(), 100_000);
         assert!(audio.span(0, 4).is_none(), "kept in 16 bits");
-        assert!(
-            (0..audio.len())
-                .all(|i| audio.frame(i) == [samples[2 * i], samples[2 * i + 1]].map(|s| f32::from(s) / 32_768.0))
-        );
+        assert!((0..audio.len())
+            .all(|i| audio.frame(i) == [samples[2 * i], samples[2 * i + 1]].map(|s| f32::from(s) / 32_768.0)));
         assert_eq!(
             (Depth::of(Some(24)), Depth::of(Some(16)), Depth::of(None)),
             (Depth::Float, Depth::Sixteen, Depth::Sixteen)

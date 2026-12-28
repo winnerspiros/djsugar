@@ -136,7 +136,7 @@ pub struct Ui {
     /// Whether a frame was handed to the screen and [`Ui::start`] ran.
     started: bool,
     painter: Painter,
-    state: State,
+    state: Box<State>,
     size: (f32, f32),
     scale: f32,
     /// Where the page starts in the window, in pixels: past the left and top insets when kept clear of.
@@ -231,7 +231,7 @@ impl Ui {
         let engine = Some(engine);
         stage("audio open");
         crate::models::install();
-        let mut state = State::new(engine, read, status, out_rate);
+        let mut state = Box::new(State::new(engine, read, status, out_rate));
         // A test phone, whose settings cannot be reached from outside, is told to log by a system property.
         #[cfg(target_os = "android")]
         let told = android::told_to_log();

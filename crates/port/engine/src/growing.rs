@@ -122,12 +122,20 @@ impl GrowingFile {
 
     /// Where in the file a place read lies.
     fn real(&self, pos: u64) -> u64 {
-        if self.head.is_empty() { pos } else { pos - self.head.len() as u64 + self.skip }
+        if self.head.is_empty() {
+            pos
+        } else {
+            pos - self.head.len() as u64 + self.skip
+        }
     }
 
     /// The length read, less what is jumped.
     fn len(&self, size: u64) -> u64 {
-        if self.head.is_empty() { size } else { size - self.skip + self.head.len() as u64 }
+        if self.head.is_empty() {
+            size
+        } else {
+            size - self.skip + self.head.len() as u64
+        }
     }
 
     /// Says it is read front to back only, as it comes.
