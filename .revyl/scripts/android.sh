@@ -8,10 +8,8 @@ command -v cargo >/dev/null || curl -fsSL https://sh.rustup.rs | sh -s -- -y --p
 export ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
 if [ "${DJS_ARCH:-x86_64}" = arm64 ]; then
     rustup target add aarch64-linux-android
-    bash platform/android/build.sh
+    cargo xtask android
     exit
 fi
 rustup target add x86_64-linux-android
-sed 's/aapt2" link /aapt2" link --debug-mode /' platform/android/build.sh > platform/android/revyl-build.sh
-TARGET=x86_64-linux-android ABI=x86_64 bash platform/android/revyl-build.sh
-rm platform/android/revyl-build.sh
+TARGET=x86_64-linux-android ABI=x86_64 cargo xtask android --debug-mode

@@ -1,3 +1,7 @@
+# `cargo xtask <step>`: the repository's own build and check steps (xtask/).
+[alias]
+xtask = "run --locked -q -p xtask --"
+
 # Incremental caches cost gigabytes for little gain on one-shot checks.
 [build]
 incremental = false

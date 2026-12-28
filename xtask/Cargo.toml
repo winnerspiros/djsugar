@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+description = "The repository's own build and check steps, run as `cargo xtask <step>`"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+sha2 = "0.11"
+
+[lints]
+workspace = true

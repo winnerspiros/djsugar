@@ -54,7 +54,7 @@ jobs:
       # Intel Macs get the same app: one universal disk image, put together by lipo.
       - run: cargo build --release --target x86_64-apple-darwin -p djsugar -p djsugar-signin --locked
       - name: Installer
-        run: bash platform/package.sh macos dist
+        run: cargo xtask package macos dist
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-macos
@@ -67,7 +67,7 @@ jobs:
       - run: cargo clippy --target x86_64-apple-darwin -p djsugar --locked -- -D clippy::all
       - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked
       - name: App archive
-        run: bash platform/package.sh ios ios-dist
+        run: cargo xtask package ios ios-dist
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-ios

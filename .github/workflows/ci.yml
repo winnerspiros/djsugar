@@ -42,7 +42,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny,cargo-shear
-      - run: scripts/hygiene.sh
+      - run: cargo xtask hygiene
       - uses: crate-ci/typos@v1.53.0
       - run: cargo fmt --all --check
       - run: cargo metadata --locked --format-version 1 > /dev/null
@@ -88,7 +88,7 @@ jobs:
           echo "Linux binary: $((s / 1024)) KiB" >> $GITHUB_STEP_SUMMARY
           [ $s -lt 67108864 ] || { echo "::error::Linux binary over 64 MiB: $s"; exit 1; }
       - name: AppImage
-        run: bash platform/package.sh linux dist
+        run: cargo xtask package linux dist
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-linux
@@ -150,7 +150,7 @@ jobs:
       - run: cargo build --release -p djsugar -p djsugar-signin --features djsugar/asio --locked
       - name: Installer
         shell: bash
-        run: bash platform/package.sh ${{ matrix.pkg }} dist
+        run: cargo xtask package ${{ matrix.pkg }} dist
       - uses: actions/upload-artifact@v7
         with:
           name: djsugar-${{ matrix.pkg }}
@@ -181,7 +181,7 @@ jobs:
       - if: github.event_name == 'push'
         name: Installer
         shell: bash
-        run: bash platform/package.sh ${{ runner.os == 'Linux' && 'linux' || 'windows' }} dist
+        run: cargo xtask package ${{ runner.os == 'Linux' && 'linux' || 'windows' }} dist
       - if: github.event_name == 'push'
         uses: actions/upload-artifact@v7
         with:
@@ -214,7 +214,7 @@ jobs:
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           [ -z "$KEY" ] || base64 -d <<< "$KEY" > "$RUNNER_TEMP/debug.keystore"
-          TARGET=${{ matrix.target }} ABI=${{ matrix.abi }} KEYSTORE=$RUNNER_TEMP/debug.keystore bash platform/android/build.sh
+          TARGET=${{ matrix.target }} ABI=${{ matrix.abi }} KEYSTORE=$RUNNER_TEMP/debug.keystore cargo xtask android
           mv target/djsugar.apk target/djsugar-android-${{ matrix.abi }}.apk
       - uses: actions/upload-artifact@v7
         with:
@@ -248,7 +248,7 @@ jobs:
           FEATURES: ${{ inputs.features }}
         run: |
           [ -z "$KEY" ] || base64 -d <<< "$KEY" > "$RUNNER_TEMP/debug.keystore"
-          KEYSTORE=$RUNNER_TEMP/debug.keystore bash platform/android/build.sh
+          KEYSTORE=$RUNNER_TEMP/debug.keystore cargo xtask android
       - name: Verify and size
         run: |
           bt=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
@@ -281,7 +281,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          TARGET=x86_64-linux-android ABI=x86_64 KEYSTORE=$RUNNER_TEMP/k.keystore bash platform/android/build.sh
+          TARGET=x86_64-linux-android ABI=x86_64 KEYSTORE=$RUNNER_TEMP/k.keystore cargo xtask android
       - name: Launch, rotate, tap, type, background and resume
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -289,7 +289,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash platform/android/smoke.sh target/djsugar.apk emu
+          script: cargo xtask smoke target/djsugar.apk emu
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
@@ -318,7 +318,7 @@ jobs:
         run: |
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          TARGET=x86_64-linux-android ABI=x86_64 KEYSTORE=$RUNNER_TEMP/k.keystore bash platform/android/build.sh
+          TARGET=x86_64-linux-android ABI=x86_64 KEYSTORE=$RUNNER_TEMP/k.keystore cargo xtask android
       - name: Both apps through the same screens
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -328,7 +328,7 @@ jobs:
           profile: pixel_6
           ram-size: 4096M
           disable-animations: true
-          script: bash platform/android/twin.sh ref.apk target/djsugar.apk twin
+          script: cargo xtask twin android ref.apk target/djsugar.apk twin
       - name: Scores
         if: ${{ !cancelled() }}
         run: |
@@ -358,7 +358,7 @@ jobs:
           gh release download v2.7-alpha-377f8c3e68 -R ${{ github.repository }} -p '*x86_64.AppImage' -O ref.AppImage
           sudo apt-get update -q
           sudo apt-get install -yq xvfb imagemagick mesa-vulkan-drivers libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0 libfuse2 libpipewire-0.3-0t64 libopengl0 libglx0 libegl1 libportaudio2 libasound2t64 libpulse0 libjack-jackd2-0 libxcb-xkb1 libxkbcommon0 libglib2.0-0t64 libdbus-1-3 libfontconfig1
-      - run: bash platform/linux/twin.sh ref.AppImage target/release/djsugar twin
+      - run: cargo xtask twin linux ref.AppImage target/release/djsugar twin
       - if: ${{ !cancelled() }}
         run: cat twin/scores.txt >> $GITHUB_STEP_SUMMARY || true
       - if: ${{ !cancelled() }}
