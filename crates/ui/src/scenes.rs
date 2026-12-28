@@ -116,6 +116,20 @@ pub(crate) struct Scenes<P> {
     pub(crate) own_looks: bool,
     /// What the log is to say of the pipelines: how long each took to make, and any frame that waited for one.
     pub(crate) notes: Vec<String>,
+    /// The worker, joined on drop: left running, it compiled in the driver while the process exited and the
+    /// driver's own statics (Mesa's LLVM) were torn down under it, a crash after every test had passed.
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl<P> Drop for Scenes<P> {
+    fn drop(&mut self) {
+        // Closing both channels ends the worker after the pipeline it is making: its next send or ask fails.
+        drop(std::mem::replace(&mut self.ask, mpsc::channel().0));
+        drop(std::mem::replace(&mut self.made, mpsc::channel().1));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl<P: Send + 'static> Scenes<P> {
@@ -149,8 +163,7 @@ impl<P: Send + 'static> Scenes<P> {
                 });
             }
         });
-        drop(worker);
-        Self { any: None, own: HashMap::new(), ask, made, own_looks: true, notes: Vec::new() }
+        Self { any: None, own: HashMap::new(), ask, made, own_looks: true, notes: Vec::new(), worker: worker.ok() }
     }
 
     fn take(&mut self, (look, pipeline, took): Made<P>) {
