@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(home["name"], "Home");
         let list = serde_json::json!({"code": 0, "result": {"device_info": [
             {"did": "123456789", "name": "Desk lamp", "model": "yeelink.light.color5", "localip": "192.168.1.40",
-             "token": "00112233445566778899aabbccddeeff", "isOnline": true},
+             "token": "00112233445566778899aabbccddeeff", "isOnline": true}, // gitleaks:allow: test token
             {"did": "blt.3.abc", "name": "Hall", "model": "yeelink.light.mbulb3", "localip": "", "token": ""},
             {"did": "9", "name": "Hub", "model": "lumi.gateway.v3", "localip": "", "token": ""}]}});
         let got = listed(home, &list);

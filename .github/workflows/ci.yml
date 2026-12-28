@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [rust, chk3]
+    branches: [rust]
     paths-ignore: [site/**, .github/workflows/pages.yml]
   pull_request:
     branches: [rust]
@@ -12,9 +12,12 @@ on:
         description: The Android build's renderer, blade (when empty) or wgpu
         default: ""
 
+# One run per workflow and branch. On rust nothing is cancelled: the running build finishes and only the newest
+# push waits behind it (older waiting ones are dropped), so rust's newest commit always gets a whole run. Other
+# branches and pull requests cancel their superseded runs.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/rust' }}
 
 permissions:
   contents: read
@@ -37,15 +40,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           components: rustfmt
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-deny,cargo-shear
       - run: cargo xtask hygiene
-      - uses: crate-ci/typos@v1.53.0
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
       - run: cargo fmt --all --check
       - run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo deny --all-features check
@@ -60,12 +63,12 @@ jobs:
     env:
       RUSTFLAGS: -D warnings -C target-cpu=x86-64-v2
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
       - name: wgpu renderer
         run: |
@@ -83,7 +86,7 @@ jobs:
         name: Frame times to the summary
         run: cat shots/perf.md >> $GITHUB_STEP_SUMMARY || true
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-screens
           path: shots
@@ -95,7 +98,7 @@ jobs:
           [ $s -lt 67108864 ] || { echo "::error::Linux binary over 64 MiB: $s"; exit 1; }
       - name: AppImage
         run: cargo xtask package linux dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-linux
           path: dist
@@ -115,11 +118,11 @@ jobs:
     env:
       RUSTFLAGS: -D warnings -C target-cpu=x86-64-v2
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
       - name: wgpu renderer
         run: |
@@ -147,7 +150,7 @@ jobs:
       - name: Installer
         shell: bash
         run: cargo xtask package ${{ matrix.pkg }} dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-${{ matrix.pkg }}
           path: dist
@@ -163,11 +166,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
@@ -179,7 +182,7 @@ jobs:
         shell: bash
         run: cargo xtask package ${{ runner.os == 'Linux' && 'linux' || 'windows' }} dist
       - if: github.event_name == 'push'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-${{ runner.os == 'Linux' && 'linux' || 'windows' }}-aarch64
           path: dist
@@ -198,11 +201,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build
         env:
           KEY: ${{ secrets.ANDROID_KEYSTORE }}
@@ -212,7 +215,7 @@ jobs:
           [ -z "$KEY" ] || base64 -d <<< "$KEY" > "$RUNNER_TEMP/debug.keystore"
           TARGET=${{ matrix.target }} ABI=${{ matrix.abi }} KEYSTORE=$RUNNER_TEMP/debug.keystore cargo xtask android
           mv target/djsugar.apk target/djsugar-android-${{ matrix.abi }}.apk
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-android-${{ matrix.abi }}
           path: target/djsugar-android-${{ matrix.abi }}.apk
@@ -222,12 +225,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           targets: aarch64-linux-android
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Toolchain
         run: |
           # The platform built against and its build tools, rather than whichever the runner happens to carry.
@@ -254,7 +257,7 @@ jobs:
           so=$(stat -c %s target/android/lib/arm64-v8a/libdjsugar.so)
           echo "APK: $((s / 1024)) KiB, native lib: $((so / 1024)) KiB" >> $GITHUB_STEP_SUMMARY
           [ $s -lt 67108864 ] || { echo "::error::APK over 64 MiB: $s"; exit 1; }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-android
           path: target/djsugar.apk
@@ -264,11 +267,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           targets: x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -279,7 +282,7 @@ jobs:
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           TARGET=x86_64-linux-android ABI=x86_64 KEYSTORE=$RUNNER_TEMP/k.keystore cargo xtask android
       - name: Launch, rotate, tap, type, background and resume
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           arch: x86_64
@@ -287,7 +290,7 @@ jobs:
           disable-animations: true
           script: cargo xtask smoke target/djsugar.apk emu
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-emulator
           path: emu
@@ -297,11 +300,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           targets: x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -316,7 +319,7 @@ jobs:
           export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
           TARGET=x86_64-linux-android ABI=x86_64 KEYSTORE=$RUNNER_TEMP/k.keystore cargo xtask android
       - name: Both apps through the same screens
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           arch: x86_64
@@ -332,7 +335,7 @@ jobs:
           cargo run -q --release -p djsugar --example twin -- twin | tee twin/scores.txt
           { echo '### Twin: reference against ours'; echo '```'; cat twin/scores.txt; echo '```'; } >> $GITHUB_STEP_SUMMARY
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-twin
           path: twin
@@ -342,10 +345,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
-      - uses: dtolnay/rust-toolchain@beta
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo build --release --locked -p djsugar
       - name: Reference build
         env:
@@ -358,7 +361,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: cat twin/scores.txt >> $GITHUB_STEP_SUMMARY || true
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-twin-linux
           path: twin
@@ -366,25 +369,27 @@ jobs:
   coverage:
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-llvm-cov
       # A failed test fails the job (pipefail), and the line coverage may not drop below the floor.
+      # The tests built optimised (profile ci, as the linux job runs them): unoptimised and instrumented, the engine's
+      # tests ran past an hour.
       - name: Tests under coverage, with a floor
         shell: bash
         env:
           RUST_MIN_STACK: "67108864"
         run: |
           set -o pipefail
-          cargo llvm-cov --workspace --locked --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
+          cargo llvm-cov --workspace --locked --cargo-profile ci --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
       - name: Coverage to the summary
         run: |
           echo '### Line coverage per file' >> $GITHUB_STEP_SUMMARY
@@ -397,13 +402,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-bloat
       - name: Pedantic, nursery and perf lints as hints
@@ -424,7 +429,7 @@ jobs:
           head -30 bloat.txt >> $GITHUB_STEP_SUMMARY
           head -25 crates.txt >> $GITHUB_STEP_SUMMARY
           echo '```' >> $GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-lints
           path: |
@@ -512,15 +517,15 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: src
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: djsugar-*
           path: out
-      - uses: anchore/sbom-action/download-syft@v0
-      - uses: sigstore/cosign-installer@v4
+      - uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Publish the nightly build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -583,7 +588,7 @@ jobs:
           gh release delete nightly -R "$R" -y --cleanup-tag || true
           gh release create nightly -R "$R" --target "$GITHUB_SHA" --prerelease \
             -t "Nightly ${GITHUB_SHA::7}" -n "$notes" "${files[@]}"
-      - uses: actions/attest-build-provenance@v3
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |
             djsugar-android*.apk
@@ -593,3 +598,15 @@ jobs:
             *.ipa
             djsugar-update.json
             djsugar-sbom.spdx.json
+
+  # One required check for branch protection: every job above passed or was skipped (release runs on pushes only).
+  gate:
+    if: always()
+    name: CI gate
+    needs: [check, linux, desktop, reach, android-abis, android, emulator, twin, twin-linux, coverage, optimize, apple]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'

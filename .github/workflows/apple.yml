@@ -17,8 +17,8 @@ on:
         default: macos-latest
 
 concurrency:
-  group: apple-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/rust' }}
 
 permissions:
   contents: read
@@ -38,12 +38,12 @@ jobs:
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-darwin
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo clippy --workspace --all-targets --locked -- -D clippy::all
       - name: wgpu renderer
         run: |
@@ -55,7 +55,7 @@ jobs:
       - run: cargo build --release --target x86_64-apple-darwin -p djsugar -p djsugar-signin --locked
       - name: Installer
         run: cargo xtask package macos dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-macos
           path: dist
@@ -68,7 +68,7 @@ jobs:
       - run: cargo build --release --target aarch64-apple-ios -p djsugar --bin djsugar --locked
       - name: App archive
         run: cargo xtask package ios ios-dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: djsugar-ios
           path: ios-dist

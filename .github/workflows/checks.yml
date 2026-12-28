@@ -4,7 +4,7 @@ name: Checks
 # every feature on its own, the fuzzers and the doc build. Mutation testing runs only at night.
 on:
   push:
-    branches: [rust, chk3]
+    branches: [rust]
     paths-ignore: [site/**, .github/workflows/pages.yml]
   pull_request:
     branches: [rust]
@@ -12,9 +12,12 @@ on:
     - cron: "30 2 * * *"
   workflow_dispatch:
 
+# One run per workflow and branch. On rust nothing is cancelled: the running build finishes and only the newest
+# push waits behind it (older waiting ones are dropped), so rust's newest commit always gets a whole run. Other
+# branches and pull requests cancel their superseded runs.
 concurrency:
-  group: checks-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/rust' }}
 
 permissions:
   contents: read
@@ -51,15 +54,15 @@ jobs:
           - name: studio
             crates: -p djsugar-studio -p djsugar-light -p sugar-interop -p djsugar-asr
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           components: miri, rust-src
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-nextest
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: miri-${{ matrix.name }}
       - run: cargo miri setup
@@ -109,12 +112,12 @@ jobs:
           - sanitizer: thread
             crates: -p sugar-engine -p djsugar-engine -p djsugar-studio -p djsugar-controllers -p djsugar-link
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           components: rust-src
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: sanitize-${{ matrix.sanitizer }}
       - run: >-
@@ -132,11 +135,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS libpipewire-0.3-dev libspa-0.2-dev clang
-      - uses: dtolnay/rust-toolchain@beta
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-hack
       - run: cargo hack check --workspace --each-feature --exclude-no-default-features --locked --exclude-features asio
@@ -147,10 +150,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
-      - uses: dtolnay/rust-toolchain@beta
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo doc --workspace --no-deps --document-private-items --locked
       - run: cargo test --workspace --doc --locked
 
@@ -163,13 +166,13 @@ jobs:
       matrix:
         target: [decode, tags, mapping, project]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-fuzz
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz
           key: fuzz-${{ matrix.target }}
@@ -180,7 +183,7 @@ jobs:
         env:
           RUSTFLAGS: ""
       - if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fuzz-${{ matrix.target }}
           path: fuzz/artifacts
@@ -195,11 +198,11 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
-      - uses: dtolnay/rust-toolchain@beta
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-mutants
       - run: cargo mutants -p sugar-engine -p djsugar-engine --shard ${{ matrix.shard }}/4 --timeout 300 --no-shuffle -- --locked
@@ -210,7 +213,7 @@ jobs:
           echo "### Missed mutants, shard ${{ matrix.shard }}" >> $GITHUB_STEP_SUMMARY
           cat mutants.out/missed.txt >> $GITHUB_STEP_SUMMARY || true
       - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: mutants-${{ matrix.shard }}
           path: mutants.out
@@ -224,13 +227,13 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
-      - uses: dtolnay/rust-toolchain@beta
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: clippy-sarif,sarif-fmt
       - run: >-
@@ -238,7 +241,7 @@ jobs:
           | clippy-sarif | tee clippy.sarif | sarif-fmt
         env:
           RUSTFLAGS: ""
-      - uses: github/codeql-action/upload-sarif@v4
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: clippy.sarif
           category: clippy
@@ -249,13 +252,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS mesa-vulkan-drivers
-      - uses: dtolnay/rust-toolchain@beta
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-nextest
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # Tests that time, race threads or read a GPU: the ones a loaded runner makes flaky, each run 30 times.
       - run: >-
           cargo nextest run --profile ci --locked --cargo-profile ci --stress-count 30
@@ -270,6 +273,8 @@ jobs:
     name: checks gate
     needs: [miri, sanitize, features, docs, fuzz, clippy-sarif, stress]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - run: |
-          echo '${{ toJSON(needs) }}' | jq -e 'all(.[]; .result == "success" or .result == "skipped")'
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")'

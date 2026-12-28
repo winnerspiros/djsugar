@@ -10,7 +10,7 @@ use crate::http::{agent, read};
 use crate::{Error, Result};
 
 const SERVICE: &str = "https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/";
-const API_KEY: &str = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw";
+const API_KEY: &str = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"; // gitleaks:allow: public web key
 const REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
 /// The script expects a desktop browser, so the page and the service both see one.
 pub const USER_AGENT: &str =
