@@ -457,22 +457,34 @@ fn edit_grid(loaded: &LoadedTracks, deck: usize, track: &Track, edit: GridEdit, 
 }
 
 /// The one stems job at a time: the deck holding it, and the decks waiting, a bit each.
-static STEMS_SLOT: Mutex<(Option<usize>, u32)> = Mutex::new((None, 0));
+struct StemsSlots(Mutex<(Option<usize>, u32)>);
+
+/// The app's stems job. Tests take their own [`StemsSlots`]: this one is shared with every stems thread the
+/// other tests' engines leave running, and one of those holding it would keep a test waiting for ever.
+static STEMS_SLOT: StemsSlots = StemsSlots::new();
 
 /// A deck's hold on the stems job, given back when dropped.
-struct StemsSlot(usize);
+struct StemsSlot(&'static StemsSlots, usize);
 
-impl StemsSlot {
-    /// Waits for the slot while `latest`; a deck waits for any the song Flow mixes into next waiting with it.
-    fn take(deck: usize, latest: &dyn Fn() -> bool) -> Option<StemsSlot> {
-        Self::wait(deck, latest, crate::background::mixes_into).then_some(StemsSlot(deck))
+impl StemsSlots {
+    const fn new() -> Self {
+        Self(Mutex::new((None, 0)))
     }
 
-    fn wait(deck: usize, latest: &dyn Fn() -> bool, next: impl Fn(usize) -> bool) -> bool {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Option<usize>, u32)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits for the slot while `latest`; a deck waits for any the song Flow mixes into next waiting with it.
+    fn take(&'static self, deck: usize, latest: &dyn Fn() -> bool) -> Option<StemsSlot> {
+        self.wait(deck, latest, crate::background::mixes_into).then_some(StemsSlot(self, deck))
+    }
+
+    fn wait(&self, deck: usize, latest: &dyn Fn() -> bool, next: impl Fn(usize) -> bool) -> bool {
         let bit = 1u32 << deck.min(31);
         loop {
             {
-                let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+                let mut slot = self.lock();
                 let free = slot.0.is_none() || slot.0 == Some(deck);
                 if free && !ahead(deck, slot.1, &next) {
                     *slot = (Some(deck), slot.1 & !bit);
@@ -489,13 +501,13 @@ impl StemsSlot {
     }
 
     /// Lets the slot go to the song Flow mixes into next while it waits, and takes it back after.
-    fn give_way(deck: usize, latest: &dyn Fn() -> bool) {
-        Self::yield_to(deck, latest, crate::background::mixes_into);
+    fn give_way(&self, deck: usize, latest: &dyn Fn() -> bool) {
+        self.yield_to(deck, latest, crate::background::mixes_into);
     }
 
-    fn yield_to(deck: usize, latest: &dyn Fn() -> bool, next: impl Fn(usize) -> bool) {
+    fn yield_to(&self, deck: usize, latest: &dyn Fn() -> bool, next: impl Fn(usize) -> bool) {
         {
-            let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slot = self.lock();
             if !ahead(deck, slot.1, &next) {
                 return;
             }
@@ -503,7 +515,7 @@ impl StemsSlot {
         }
         crate::note(&format!("stems on deck {} stand aside for the song Flow mixes into next", deck + 1));
         // Not the latest any more: the slot stays free and the job stops at its next look.
-        Self::wait(deck, latest, next);
+        self.wait(deck, latest, next);
     }
 }
 
@@ -514,13 +526,13 @@ fn ahead(deck: usize, waiting: u32, next: &impl Fn(usize) -> bool) -> bool {
 
 /// Whether `deck`'s stems are about to stand aside for the next song's: they let the cores go first.
 pub(crate) fn stems_wanted_elsewhere(deck: usize) -> bool {
-    ahead(deck, STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner()).1, &crate::background::mixes_into)
+    ahead(deck, STEMS_SLOT.lock().1, &crate::background::mixes_into)
 }
 
 impl Drop for StemsSlot {
     fn drop(&mut self) {
-        let mut slot = STEMS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.0 == Some(self.0) {
+        let mut slot = self.0.lock();
+        if slot.0 == Some(self.1) {
             slot.0 = None;
         }
     }
@@ -553,13 +565,13 @@ fn separate_on_load(
             return;
         }
         // One song at a time, the song Flow mixes into first; one left while it waited never starts.
-        let Some(mut turn) = StemsSlot::take(deck, &latest).map(Some) else { return };
+        let Some(mut turn) = STEMS_SLOT.take(deck, &latest).map(Some) else { return };
         if !latest() {
             return;
         }
         // The playing song's stems step aside while the next song's wait, and go on once those are made.
         let go = || {
-            StemsSlot::give_way(deck, &latest);
+            STEMS_SLOT.give_way(deck, &latest);
             latest()
         };
         // A plan's span is made alone; a plan made again asks its new span, gone on with into the same stems.
@@ -568,7 +580,7 @@ fn separate_on_load(
             let span = separation::span(deck);
             let (start, until) = span.map_or((from, None), |(a, b)| (secs(a), Some(secs(b))));
             if turn.is_none() {
-                turn = StemsSlot::take(deck, &latest);
+                turn = STEMS_SLOT.take(deck, &latest);
             }
             if let Err(e) = separation::separate_deck(deck, &audio, start, until, go) {
                 crate::note(&format!("no stems on load: {e}"));
@@ -1133,28 +1145,30 @@ mod tests {
     /// song stands aside at its next look, the next song's are made, and the playing song's go on after.
     #[test]
     fn the_stems_job_serves_the_song_flow_mixes_into_first() {
+        // Its own slot: the app's is shared with the stems threads other tests' engines start.
+        static SLOT: StemsSlots = StemsSlots::new();
         let next = |k: usize| k == 1;
         let yes = || true;
-        assert!(StemsSlot::wait(0, &yes, next));
+        assert!(SLOT.wait(0, &yes, next));
         let order = Arc::new(Mutex::new(Vec::new()));
         let o = order.clone();
         let waiter = std::thread::spawn(move || {
-            assert!(StemsSlot::wait(1, &|| true, |k| k == 1));
+            assert!(SLOT.wait(1, &|| true, |k| k == 1));
             o.lock().unwrap().push("next song's stems");
             std::thread::sleep(Duration::from_millis(300));
-            STEMS_SLOT.lock().unwrap().0 = None;
+            SLOT.lock().0 = None;
         });
         // Deck 1 marks itself waiting within a look.
-        while STEMS_SLOT.lock().unwrap().1 & 2 == 0 {
+        while SLOT.lock().1 & 2 == 0 {
             std::thread::sleep(Duration::from_millis(10));
         }
-        StemsSlot::yield_to(0, &yes, next);
+        SLOT.yield_to(0, &yes, next);
         order.lock().unwrap().push("playing song's stems");
         waiter.join().unwrap();
         assert_eq!(*order.lock().unwrap(), ["next song's stems", "playing song's stems"]);
-        assert_eq!(STEMS_SLOT.lock().unwrap().0, Some(0));
-        drop(StemsSlot(0));
-        assert_eq!(*STEMS_SLOT.lock().unwrap(), (None, 0));
+        assert_eq!(SLOT.lock().0, Some(0));
+        drop(StemsSlot(&SLOT, 0));
+        assert_eq!(*SLOT.lock(), (None, 0));
     }
 
     /// The log's 'stems starts after 68701 ms waiting for its turn, behind stems': the playing song's stems,
