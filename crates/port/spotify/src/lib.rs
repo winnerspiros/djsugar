@@ -19,7 +19,7 @@ use librespot_core::config::SessionConfig;
 use librespot_core::http_client::HttpClient;
 use librespot_core::session::Session;
 use librespot_core::spotify_id::SpotifyId;
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

@@ -8,7 +8,7 @@ license.workspace = true
 
 
 [dependencies]
-getrandom = "0.3"
+getrandom = "0.4"
 socket2 = { version = "0.6", features = ["all"] }
 
 [lints]

@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use num_bigint::BigUint;
 use num_integer::Integer;
 use num_traits::{One, Zero};
-use rand::{CryptoRng, Rng};
+use rand::CryptoRng;
 
 static DH_GENERATOR: LazyLock<BigUint> = LazyLock::new(|| BigUint::from_bytes_be(&[0x02]));
 static DH_PRIME: LazyLock<BigUint> = LazyLock::new(|| {
@@ -40,7 +40,7 @@ pub struct DhLocalKeys {
 }
 
 impl DhLocalKeys {
-    pub fn random<R: Rng + CryptoRng>(rng: &mut R) -> DhLocalKeys {
+    pub fn random<R: CryptoRng>(rng: &mut R) -> DhLocalKeys {
         let mut bytes = [0u8; 95];
         rng.fill_bytes(&mut bytes);
         let private_key = BigUint::from_bytes_le(&bytes);
