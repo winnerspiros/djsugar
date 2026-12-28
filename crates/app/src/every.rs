@@ -59,7 +59,7 @@ pub struct Card {
 }
 
 /// The rows so far, added to as each service answers, and where each service's next page starts.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Merged {
     pub rows: Vec<Row>,
     next: Vec<(Service, String)>,

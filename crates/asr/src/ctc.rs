@@ -286,15 +286,9 @@ pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Optio
         .collect())
 }
 
-/// How alike the letters the model hears most likely, frame by frame, are to `words`' letters: the Dice share of
-/// their letter triples, counted with repeats, 0 to 1. A forced path lays any words somewhere, so another song's
-/// are told by this, not by where they land.
-///
-/// Both sides are first folded to how they sound ([`fold`]): a romanised tongue (Georgian, Armenian) is spelt one
-/// way and heard another, "gh" heard "g", "q" heard "k", "zh" heard "sh". And lyrics that are
-/// only part of the song (a site's chorus alone) are held against what is heard by how much of them is: their
-/// triples found among those heard, at half weight, so a few lines that are sung count, where their share of all
-/// the song's letters would make them another song's.
+/// Dice share (0..1) of letter triples, with repeats, between the model's likeliest letters and `words`', folded
+/// to how they sound ([`fold`]: "gh"->"g", "q"->"k", "zh"->"sh"); a forced path lays any words somewhere, so
+/// this tells another song's. Partial lyrics count their triples found among those heard, at half weight.
 pub fn heard_share(e: &Emissions, vocab: &Vocab, words: &[String]) -> f64 {
     let han = crate::roman::Han::of(&words.concat());
     let letter: HashMap<u32, char> = vocab.ids.iter().map(|(&c, &i)| (i, c)).collect();

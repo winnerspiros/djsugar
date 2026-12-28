@@ -516,16 +516,24 @@ fn pack_standing(st: crate::background::Standing, hint: Option<bool>) -> u64 {
 fn say_standing(packed: u64, cores: u64, asked: Option<(i32, u64)>) -> String {
     let nice = ((packed >> 8) & 0xFF) as i32 - 64;
     let how = if packed >> 1 & 1 == 1 { "real-time scheduling" } else { "normal scheduling" };
+    // The cores read are the thread's set less those the system parked; its own not among them were parked, and
+    // others among them borrowed while they were.
+    let (parked, borrowed) = asked.map_or((0, 0), |(_, c)| if c == 0 { (0, 0) } else { (c & !cores, cores & !c) });
     let asked = match asked {
         Some((n, c)) => format!("asked nice {n} on cores {}, ", cores_text(c)),
         None => String::new(),
+    };
+    let parked = match (parked, borrowed) {
+        (0, _) => String::new(),
+        (p, 0) => format!(" ({} parked by the system)", cores_text(p)),
+        (p, b) => format!(" ({} parked by the system, so {} borrowed)", cores_text(p), cores_text(b)),
     };
     let hint = match packed >> 2 & 3 {
         2 => "a performance hint session open",
         1 => "no performance hint session (the system gave none)",
         _ => "no performance hint session",
     };
-    format!("audio thread: {asked}runs at nice {nice} with {how} on cores {}; {hint}", cores_text(cores))
+    format!("audio thread: {asked}runs at nice {nice} with {how} on cores {}{parked}; {hint}", cores_text(cores))
 }
 
 /// Seconds `usage` is the busy share of, and that `overload` stays on.
@@ -635,8 +643,9 @@ pub(crate) fn reblock(out: &mut [f32], block: &mut [f32], taken: &mut usize, ren
     }
 }
 
-/// Callbacks between looks at the audio thread's standing: some seconds.
-const RECHECK: u32 = 500;
+/// Callbacks between looks at the audio thread's standing: a second or two, so it is off a core the system parks
+/// for no longer; a look is two system calls.
+const RECHECK: u32 = 64;
 
 impl Meter {
     fn new(health: Arc<Health>) -> Self {
@@ -2773,6 +2782,18 @@ mod tests {
             say_standing(pack_standing(st, Some(true)), st.cores, Some((-19, 0b1110_0000))),
             "audio thread: asked nice -19 on cores 5-7, runs at nice -19 with normal scheduling on cores 5-7; \
              a performance hint session open"
+        );
+        let st = crate::background::Standing { realtime: false, nice: -19, cores: 0b0100_0000 };
+        assert_eq!(
+            say_standing(pack_standing(st, Some(true)), st.cores, Some((-19, 0b1110_0000))),
+            "audio thread: asked nice -19 on cores 5-7, runs at nice -19 with normal scheduling on cores 6 \
+             (5, 7 parked by the system); a performance hint session open"
+        );
+        let st = crate::background::Standing { realtime: false, nice: -19, cores: 0b0101_1000 };
+        assert_eq!(
+            say_standing(pack_standing(st, Some(true)), st.cores, Some((-19, 0b1110_0000))),
+            "audio thread: asked nice -19 on cores 5-7, runs at nice -19 with normal scheduling on cores 3-4, 6 \
+             (5, 7 parked by the system, so 3-4 borrowed); a performance hint session open"
         );
         let st = crate::background::Standing { realtime: true, nice: 0, cores: 0b11 };
         assert_eq!(

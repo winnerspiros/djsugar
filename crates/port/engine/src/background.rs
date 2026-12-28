@@ -156,6 +156,9 @@ pub fn raise_priority() {
 static AUDIO_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(target_os = "android")]
 static BACKGROUND_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The fast cores the audio does not keep to: it takes them too while the system has parked its own.
+#[cfg(target_os = "android")]
+static SPARE_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// The slowest kind of cores, where background work goes once the phone warms (see `heat_cores`).
 #[cfg(target_os = "android")]
 static SMALL_CORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -231,7 +234,9 @@ pub fn find_audio_cores() {
         let (audio, background) = split_cores(&speeds);
         AUDIO_CORES.store(audio, Ordering::Relaxed);
         BACKGROUND_CORES.store(background, Ordering::Relaxed);
-        SMALL_CORES.store(small_cores(&speeds), Ordering::Relaxed);
+        let small = small_cores(&speeds);
+        SMALL_CORES.store(small, Ordering::Relaxed);
+        SPARE_CORES.store(spare_cores(background, small), Ordering::Relaxed);
         let cores = |m: u64| (0..64).filter(|c| m >> c & 1 == 1).map(|c| c.to_string()).collect::<Vec<_>>().join(",");
         crate::note(&format!(
             "cores found: the audio keeps to {}, background work to {}",
@@ -277,21 +282,37 @@ pub(crate) fn asked() -> Option<(i32, u64)> {
     None
 }
 
-/// Put back on the audio cores where the system moved the thread off them: backgrounded, Android moves the app's
-/// threads to another cpuset, which leaves them on the small cores after a resume; `cores` its set now.
+/// Put the audio thread back on its cores after Android moves it to another cpuset; `cores` is its set now. Parked
+/// cores are left out of it (phones park big cores, leaving audio on one busy core, 17-28 ms of a 20 ms callback
+/// off-CPU), so with fewer than two awake it borrows the spare fast cores until its own wake.
 pub(crate) fn keep_audio_cores(cores: u64) {
     #[cfg(target_os = "android")]
-    if moved_off(cores, AUDIO_CORES.load(Ordering::Relaxed)) {
-        keep_off_small_cores();
+    if let Some(want) = audio_cores_for(cores, AUDIO_CORES.load(Ordering::Relaxed), SPARE_CORES.load(Ordering::Relaxed))
+    {
+        keep_to(want);
     }
     #[cfg(not(target_os = "android"))]
     let _ = cores;
 }
 
-/// Whether a thread on `cores` is off the audio cores `audio`: widened or narrowed alike, where both are known.
+/// The background cores that are not of the slowest kind: fast cores the audio may borrow.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn moved_off(cores: u64, audio: u64) -> bool {
-    audio != 0 && cores != 0 && cores != audio
+fn spare_cores(background: u64, small: u64) -> u64 {
+    if small == 0 { 0 } else { background & !small }
+}
+
+/// The cores the audio thread should be kept to, seen running on the awake cores `seen` of its set, with its own
+/// cores `audio` and the spare fast ones `spare`; None where it is so already or nothing is known.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn audio_cores_for(seen: u64, audio: u64, spare: u64) -> Option<u64> {
+    if audio == 0 || seen == 0 {
+        return None;
+    }
+    let awake = (seen & audio).count_ones();
+    let want = if awake < audio.count_ones().min(2) && spare != 0 { audio | spare } else { audio };
+    // Seen as its set less the parked cores: it is so where it runs on none other, and borrows where it should.
+    let settled = seen & !want == 0 && (want == audio || seen & spare != 0);
+    (!settled).then_some(want)
 }
 
 static RECHECK_CORES: AtomicBool = AtomicBool::new(false);
@@ -1362,10 +1383,28 @@ pub fn music_for() -> Option<std::time::Duration> {
 mod tests {
     #[test]
     fn the_audio_thread_is_put_back_when_its_cores_widen_or_narrow() {
-        let big = 0b1110_0000;
-        assert!(super::moved_off(0b1111_1111, big), "widened in the background");
-        assert!(super::moved_off(0b0000_0111, big), "left on the small cores after a resume");
-        assert!(!super::moved_off(big, big) && !super::moved_off(0b111, 0), "on its cores, or none known");
+        use super::audio_cores_for as want;
+        let (big, spare) = (0b1110_0000, 0b0001_1000);
+        assert_eq!(want(0b1111_1111, big, spare), Some(big), "widened in the background");
+        assert_eq!(want(0b0000_0111, big, spare), Some(big | spare), "left on the small cores after a resume");
+        assert_eq!(want(big, big, spare), None, "on its cores");
+        assert_eq!(want(0b111, 0, spare), None, "none known");
+        assert_eq!(want(0b0110_0000, big, spare), None, "one core parked: two of its own still run it");
+    }
+
+    #[test]
+    fn the_audio_thread_borrows_spare_fast_cores_while_its_own_are_parked() {
+        use super::audio_cores_for as want;
+        let (big, spare) = (0b1110_0000, 0b0001_1000);
+        // The owner's log: "runs ... on cores 6" for minutes, a callback 23 of its 24 ms off the CPU.
+        assert_eq!(want(0b0100_0000, big, spare), Some(big | spare), "two of three parked");
+        assert_eq!(want(0b0101_1000, big, spare), None, "borrowing already");
+        assert_eq!(want(0b0001_1000, big, spare), None, "all its own parked, on the spare ones");
+        assert_eq!(want(0b0111_1000, big, spare), Some(big), "its cores awake again: back to them");
+        assert_eq!(want(0b0100_0000, big, 0), None, "no spare fast core: it stays on its own");
+        assert_eq!(want(0b1000_0000, 0b1000_0000, spare), None, "a single audio core is all it has");
+        assert_eq!(super::spare_cores(0b0001_1111, 0b0000_0111), 0b0001_1000);
+        assert_eq!(super::spare_cores(0b0001_1111, 0), 0, "all cores alike");
     }
 
     #[test]
