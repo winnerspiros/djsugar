@@ -113,7 +113,7 @@ fn artists(artist: &str) -> Vec<String> {
 }
 
 /// The song's own name in a title that may start with its artist, as a video's "Artist - Title (Official Video)"
-/// does: the artist and its dash are passed over first, else [`core`] would keep the artist and lose the song.
+/// does: the artist and its dash are passed over first, else [`core()`] would keep the artist and lose the song.
 pub(crate) fn core_by<'a>(artist: &str, title: &'a str) -> &'a str {
     let t = title.trim_start();
     let a = artist.trim();

@@ -72,6 +72,7 @@ pub fn realm() -> Rt {
         depth: Cell::new(0),
         thrown: Default::default(),
         pool: Default::default(),
+        closures: Default::default(),
         ret: Default::default(),
         fn_call: Default::default(),
         global: p(Kind::Plain),

@@ -6748,6 +6748,15 @@ mod tests {
 
     #[test]
     fn synced_decks_follow_the_midi_clock_in_on_its_bars() {
+        // The engine carries the clock's beat from when it was heard to when this buffer
+        // is, in host time smoothed from the wall clock; the drum machine here counts
+        // samples. Run several times slower than real time (as under the thread
+        // sanitizer) each buffer's wall-clock span is that much longer and the
+        // deck runs ahead of it, so there it measures the pacing, not the sync.
+        if std::env::var("RUSTFLAGS").is_ok_and(|f| f.contains("-Zsanitizer=thread")) {
+            eprintln!("skipped under the thread sanitizer: measures wall-clock pacing");
+            return;
+        }
         let (reg, mut engine, mut input) = setup();
         load(&mut input, 0, short_track(128.0, 30.0));
         run(&mut engine, 0.02);

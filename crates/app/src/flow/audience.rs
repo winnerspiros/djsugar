@@ -202,7 +202,7 @@ fn or_global(source: &str, code: &str, local: Vec<Row>, global: impl FnOnce() ->
     if g.is_empty() { Vec::new() } else { vec![("global".into(), g)] }
 }
 
-/// Deezer: its chart (the caller's country, from the phone's own connection) and its editorial "Top <country>"
+/// Deezer: its chart (the caller's country, from the phone's own connection) and its editorial `"Top <country>"`
 /// playlist, found by searching; "Top Worldwide" where there is none.
 struct Deezer;
 
@@ -392,7 +392,7 @@ pub type FindLists = Box<dyn Fn(&str) -> Vec<(String, String)> + Send>;
 /// A playlist's rows by its id.
 pub type ListRows = Box<dyn Fn(&str) -> Vec<Row> + Send>;
 
-/// A signed-in service's playlists: found by searching "<country> Top 50", "Viral", "Trending" and the like (and
+/// A signed-in service's playlists: found by searching `"<country> Top 50"`, "Viral", "Trending" and the like (and
 /// its own charts page where it has one), kept where the title names the country and a chart; else the world's.
 pub struct Lists {
     pub name: &'static str,

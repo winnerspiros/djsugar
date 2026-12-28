@@ -1497,6 +1497,7 @@ impl<'s> Compiler<'s> {
                     lazy_proto: Cell::new(false),
                 }),
             );
+            rt.track_closure(&ctor);
             let cv = Value::Obj(ctor.clone());
             ctor.props().borrow_mut().set(&rt.prototype, Prop::Data(Value::Obj(proto.clone())));
             proto.props().borrow_mut().set(&rt.constructor, Prop::Method(cv.clone()));
@@ -2339,6 +2340,7 @@ pub fn make_closure(rt: &Rt, f: &Frame, code: Rc<FnCode>) -> Value {
             lazy_proto: Cell::new(constructor),
         }),
     );
+    rt.track_closure(&o);
     Value::Obj(o)
 }
 

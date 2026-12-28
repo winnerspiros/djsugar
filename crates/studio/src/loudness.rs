@@ -266,6 +266,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_true_peak_sees_what_falls_between_samples() {
         // A quarter-rate sine sampled at 45 degrees never lands on its crest.
         let rate = 48_000.0;
@@ -292,6 +293,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_spectrum_finds_a_tone_and_suggests_cutting_a_boomy_low_end() {
         let rate = 48_000.0;
         let tone = sine(1000.0, 0.5, 2.0, rate);

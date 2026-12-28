@@ -1215,21 +1215,30 @@ mod tests {
         static PATH: OnceLock<PathBuf> = OnceLock::new();
         PATH.get_or_init(|| {
             let exe = std::env::current_exe().unwrap();
-            // target/<profile>/deps/<test>
-            let profile = exe.parent().unwrap().parent().unwrap();
-            let target = profile.parent().unwrap();
+            // Cargo tags its target dir, and with `--target` the triple's dir in it too; the test binary sits at
+            // some depth below them (`deps/` or `build/<pkg>/<hash>/out/`, by cargo version).
+            let tagged = |d: &&std::path::Path| d.join("CACHEDIR.TAG").exists();
+            let first = exe.ancestors().find(tagged).expect("the test runs from cargo's target dir");
+            let triple = first.parent().filter(tagged).and(first.file_name());
+            let dir = first.parent().filter(tagged).unwrap_or(first).join("plugin-helper");
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            let ok = std::process::Command::new(cargo)
-                .args(["build", "-q", "-p", "djsugar-plugin-host", "--bin"])
-                .arg("djsugar-plugin-host")
-                .arg("--target-dir")
-                .arg(target)
-                .status()
-                .expect("cargo runs")
-                .success();
+            let mut build = std::process::Command::new(cargo);
+            build.args(["build", "-q", "-p", "djsugar-plugin-host", "--bin", "djsugar-plugin-host", "--target-dir"]);
+            build.arg(&dir);
+            let mut out = dir;
+            // A `--target` build (the sanitizer jobs) builds the helper so too: RUSTFLAGS then skip the host's
+            // proc macros, which rustc refuses to build with a sanitizer.
+            if let Some(triple) = triple {
+                build.arg("--target").arg(triple);
+                if std::env::var("RUSTFLAGS").is_ok_and(|f| f.contains("-Zsanitizer")) {
+                    build.arg("-Zbuild-std");
+                }
+                out = out.join(triple);
+            }
+            let ok = build.status().expect("cargo runs").success();
             assert!(ok, "the helper builds");
             let name = format!("djsugar-plugin-host{}", std::env::consts::EXE_SUFFIX);
-            target.join("debug").join(name)
+            out.join("debug").join(name)
         })
         .clone()
     }

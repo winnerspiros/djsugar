@@ -94,8 +94,8 @@ def shrink(P, prior, w): return (1 - w) * P + w * prior
 
 
 try:
-    import technique_io as TIO
-    PS = TIO.read_multi(os.path.join(SHIP, 'flow_technique.trees'))(X)
+    import technique_io as tech_io
+    PS = tech_io.read_multi(os.path.join(SHIP, 'flow_technique.trees'))(X)
     if PS.shape[1] != K: print('shipped classes', PS.shape[1]); PS = None
 except Exception as e:
     PS = None; print('shipped trees unreadable', repr(e)[:200])

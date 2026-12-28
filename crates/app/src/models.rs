@@ -1,4 +1,4 @@
-//! The engine's models (stems, beats, the lyrics' word times): the phones' NPU and GPU parts ([`npu`]), a
+//! The engine's models (stems, beats, the lyrics' word times): the phones' NPU and GPU parts (`npu`), a
 //! desktop's ONNX Runtime parts ([`desktop`]), and Beat This! for the CPU, each downloaded when first needed.
 
 const URL: &str = "https://github.com/winnerspiros/djsugar/releases/download/stem-models";

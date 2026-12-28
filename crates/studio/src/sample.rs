@@ -247,6 +247,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn stretching_keeps_hits_in_place_at_the_new_length() {
         let rate = 48_000.0;
         let s = clicks(rate, &[12_000], 48_000);

@@ -32,10 +32,10 @@ def gain_at(c, t):
     return np.interp(t, [q[0] for q in p], [q[1] for q in p])
 
 
-def metrics(st, tru, aud, M, S, pitch):
-    m = aud & np.isfinite(tru) & np.isfinite(st)
+def metrics(st, truth, aud, M, S, pitch):
+    m = aud & np.isfinite(truth) & np.isfinite(st)
     if m.sum() < 50: return None
-    e = np.abs(st[m] - tru[m])
+    e = np.abs(st[m] - truth[m])
     X, ok = F.place(S, np.where(np.isfinite(st), st, -1), pitch)
     return {'med_ms': round(float(np.median(e)) * 1000, 1), 'p25': round(float((e < 0.025).mean()), 3),
             'p100': round(float((e < 0.1).mean()), 3), 'corr': round(DP.flux_corr(M, X, ok & aud), 3)}
@@ -56,17 +56,17 @@ def one(d):
     places = {'old': {}, 'new': {}, 'true': {}}
     for nm in ('A', 'B'):
         S = song(gt[nm]); segs = gt['segments'][nm]
-        tru = true_st(segs, tm)
+        truth = true_st(segs, tm)
         aud = gain_at(gt['curves'][nm], tm) > 0.5
         sel = np.zeros(len(tm), bool)
         a, b = solo[nm]; sel[bb[a]:bb[min(b, nbeat)]] = True
-        fin = np.isfinite(tru)
+        fin = np.isfinite(truth)
         # the aligner's prior: mean rate (0.4 % error), offset error at the solo centre
         ok = fin & sel if (fin & sel).sum() > 20 else fin
         rate_true = float(np.mean([(sg[3] + sg[4]) / 2 for sg in segs]))
         rr = rate_true * (1 + rng.normal(0, 0.004))
         c = np.where(ok)[0][len(np.where(ok)[0]) // 2]
-        prior = tru[c] + rng.uniform(-1, 1) + (tm - tm[c]) * rr
+        prior = truth[c] + rng.uniform(-1, 1) + (tm - tm[c]) * rr
         true_pitch = 1.0 if pl['keylock'] else rate_true
         # old
         s, pitch_o, _ = AL.coarse(Ms, S, prior, sel, rr)
@@ -77,12 +77,12 @@ def one(d):
         elif sh < 0: st_o[sh:] = np.nan
         # new
         st_n, pitch_n, info = DP.place(Ms, S, rr, prior, sel)
-        res[nm] = {'old': metrics(st_o, tru, aud, Ms, S, pitch_o), 'new': metrics(st_n, tru, aud, Ms, S, pitch_n),
+        res[nm] = {'old': metrics(st_o, truth, aud, Ms, S, pitch_o), 'new': metrics(st_n, truth, aud, Ms, S, pitch_n),
                    'pitch_true': round(true_pitch, 4), 'pitch_old': pitch_o, 'pitch_new': pitch_n,
                    'jumps': info['jumps'], 'rate_new': round(info['rate'], 4)}
         places['old'][nm] = (S, np.nan_to_num(st_o, nan=-1.0), pitch_o)
         places['new'][nm] = (S, st_n, pitch_n)
-        places['true'][nm] = (S, np.nan_to_num(tru, nan=-1.0), true_pitch)
+        places['true'][nm] = (S, np.nan_to_num(truth, nan=-1.0), true_pitch)
     if os.environ.get('PE_NODEC'): return res
     for k, dk in places.items():
         dec = F.decode_transition(Ms, dk, bb, eq, fl, solo, refine=False)

@@ -145,7 +145,16 @@ impl RecordTap {
 /// Creates the audio thread's tap and the buffer's other end.
 pub(crate) fn tap(sample_rate: f64) -> (RecordTap, Feed) {
     let shared = Arc::new(Shared::default());
-    let (tx, rx) = rtrb::RingBuffer::new((sample_rate * BUFFER_SECONDS) as usize * 2);
+    let slots = (sample_rate * BUFFER_SECONDS) as usize * 2;
+    let (mut tx, mut rx) = rtrb::RingBuffer::new(slots);
+    // One lap written and read here: the ring's pages are mapped lazily, so its first lap on the audio thread
+    // took a page fault every few callbacks (seen under the leak sanitizer, in the first block after warm-up).
+    if let Ok(chunk) = tx.write_chunk(slots) {
+        chunk.commit_all();
+    }
+    if let Ok(chunk) = rx.read_chunk(slots) {
+        chunk.commit_all();
+    }
     (RecordTap { tx, shared: shared.clone() }, Feed { rx, shared })
 }
 

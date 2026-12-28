@@ -1,5 +1,5 @@
 //! Neural beat and downbeat detection with Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024; MIT licence)
-//! on rten by our own code ([`net`]): it runs after the DSP grid and fits the grid again through its beats, so bar 1
+//! on rten by our own code (`net`): it runs after the DSP grid and fits the grid again through its beats, so bar 1
 //! lands on a downbeat. On a phone with the model built for its NPU the 30 s chunks run there, the mel on the CPU.
 
 use std::sync::Arc;

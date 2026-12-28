@@ -669,7 +669,7 @@ fn write_found(f: &Path, lines: &[String]) -> Result<(), String> {
     std::fs::rename(&part, f).map_err(|e| format!("{}: {e}", f.display()))
 }
 
-/// As [`scan`], stopping at `until` with what it has found by then. A file in `kept` is taken as it was then,
+/// As `scan`, stopping at `until` with what it has found by then. A file in `kept` is taken as it was then,
 /// unread: only new files are measured and their tags read.
 pub fn scan_until(roots: &[PathBuf], until: Option<std::time::Instant>, kept: &Kept) -> Vec<Entry> {
     let mut out = Vec::new();

@@ -382,6 +382,7 @@ pub(crate) mod tests {
         INSERT INTO Information (uuid) VALUES ('u');";
 
     #[test]
+    #[cfg_attr(miri, ignore = "opens SQLite, whose C code Miri cannot call")]
     fn round_trips_the_tracks_engine_has() {
         let dir = std::env::temp_dir().join("sugar-interop-engine");
         let _ = std::fs::remove_dir_all(&dir);

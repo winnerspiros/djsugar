@@ -243,7 +243,7 @@ impl Prior {
         }
     }
 
-    /// This prior with the move prior's numbers where it has them: its mid-song rate when this sets none, each kind's weight by the rates of the decoder's types it stands for (shared out as [`MovePrior::odds`], kinds
+    /// This prior with the move prior's numbers where it has them: its mid-song rate when this sets none, each kind's weight by the rates of the decoder's types it stands for (shared out as `MovePrior::odds`, kinds
     /// it never shows splitting the innovation share).
     pub fn with_moves(mut self, m: &super::move_prior::MovePrior) -> Prior {
         let types: Vec<&[&str]> = KINDS.iter().map(|k| k.move_types()).collect();

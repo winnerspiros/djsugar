@@ -686,6 +686,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn seek_starts_without_a_fade_in() {
         let mut s = Stretch::preset_default(2, RATE);
         let input = sine(440.0, RATE as usize);

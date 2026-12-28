@@ -308,7 +308,7 @@ pub fn place_sure(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<
 }
 
 /// Dice share (0..1) of letter triples, with repeats, between the model's likeliest letters and `words`', folded
-/// to how they sound ([`fold`]: "gh"->"g", "q"->"k", "zh"->"sh"); a forced path lays any words somewhere, so
+/// to how they sound (`fold`: "gh"->"g", "q"->"k", "zh"->"sh"); a forced path lays any words somewhere, so
 /// this tells another song's. Partial lyrics count their triples found among those heard, at half weight.
 pub fn heard_share(e: &Emissions, vocab: &Vocab, words: &[String]) -> f64 {
     let han = crate::roman::Han::of(&words.concat());

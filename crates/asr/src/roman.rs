@@ -649,6 +649,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn spells_every_kana_and_listed_kanji() {
         for c in
             letters(&[0x3042..=0x3093, 0x30A2..=0x30F3]).into_iter().filter(|c| !"っッゃゅょャュョゎヮ".contains(*c))

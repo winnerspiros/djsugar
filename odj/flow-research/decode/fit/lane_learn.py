@@ -207,9 +207,9 @@ def rules_main(tes, teu, sweep):
 if __name__ == '__main__' and sys.argv[1] == 'rules':
     print(json.dumps(rules_main(sys.argv[2], sys.argv[3], sys.argv[4]), indent=1))
 elif __name__ == '__main__':
-    trs, tru, tes, teu, out = sys.argv[1:6]
+    trs, train_real, tes, teu, out = sys.argv[1:6]
     fitname = os.environ.get('FITNAME', 'fit.json')
-    Ts = load_synth(trs.split(','), fitname); Tu = [(json.loads(l), None) for l in open(tru)]
+    Ts = load_synth(trs.split(','), fitname); Tu = [(json.loads(l), None) for l in open(train_real)]
     Es = load_synth(tes.split(','), os.environ.get('TEST_FITNAME', fitname)); Eu = [(json.loads(l), None) for l in open(teu)]
     print('train', len(Ts), len(Tu), 'test', len(Es), len(Eu), flush=True)
     os.makedirs(out, exist_ok=True); res = {}

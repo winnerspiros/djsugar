@@ -235,6 +235,7 @@ mod tests {
         out[from..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn clocks_100_ppm_apart_stay_within_a_millisecond_without_a_click() {
         let rate = 16_000.0;
@@ -252,6 +253,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_device_back_after_going_away_starts_again_in_step() {
         let rate = 16_000.0;

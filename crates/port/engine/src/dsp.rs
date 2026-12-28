@@ -1507,6 +1507,7 @@ mod tests {
         (l.lufs, l.peak)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_balanced_song_gets_the_gentle_curve_and_keeps_its_loudness() {
         let x = music(8.0, 3, 1.0, balanced());
@@ -1520,6 +1521,7 @@ mod tests {
         assert!(after.1 < before.1 * 1.12, "peaks {before:?} to {after:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_heavy_or_bright_song_gets_little_more() {
         let mut heavy = balanced();
@@ -1728,6 +1730,7 @@ pub fn flush_denormals() {
 
 #[cfg(test)]
 mod denormal_tests {
+    #[cfg_attr(miri, ignore = "sets the CPU's flush-to-zero mode, which Miri does not model")]
     #[test]
     fn denormals_flush_to_zero() {
         super::flush_denormals();

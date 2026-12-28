@@ -95,6 +95,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_frozen_track_sounds_as_it_did() {
         let (mut p, t) = song();
         let mut bank = Bank::default();
@@ -110,6 +111,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_stem_carries_its_fader() {
         let (mut p, t) = song();
         let bank = Bank::default();

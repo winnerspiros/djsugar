@@ -420,6 +420,9 @@ pub struct Rt {
     pub ret: RefCell<Value>,
     /// Call environments no closure kept, ready for reuse.
     pub pool: RefCell<Vec<Rc<crate::run::Env>>>,
+    /// Every closure made, weakly: a closure and the scope holding it keep each other alive, out of reach of
+    /// the realm, so the engine's drop empties every one still alive.
+    pub closures: RefCell<Vec<std::rc::Weak<Obj>>>,
     /// The value being thrown while an `Exc::Throw` unwinds.
     pub thrown: RefCell<Value>,
     /// `Function.prototype.call`, recognised at call sites.
@@ -449,6 +452,15 @@ impl Rt {
     /// Empties every object and environment reachable from this realm, so the cycles between them (each prototype's
     /// `constructor` and its `prototype`, closures in the scopes that hold them) let them go: counted references
     /// alone never free a cycle, and each engine made kept its whole realm until the process ended.
+    /// Notes a new closure for [`Rt::break_cycles`], forgetting the ones gone whenever the list would grow.
+    pub(crate) fn track_closure(&self, o: &Rc<Obj>) {
+        let mut c = self.closures.borrow_mut();
+        if c.len() == c.capacity() {
+            c.retain(|w| w.strong_count() > 0);
+        }
+        c.push(Rc::downgrade(o));
+    }
+
     pub(crate) fn break_cycles(&self) {
         let mut seen_obj = std::collections::HashSet::new();
         let mut seen_env = std::collections::HashSet::new();
@@ -469,6 +481,7 @@ impl Rt {
         ];
         let mut vals: Vec<Value> = roots.into_iter().cloned().map(Value::Obj).collect();
         vals.extend(self.fn_call.get().cloned().map(Value::Obj));
+        vals.extend(self.closures.take().iter().filter_map(std::rc::Weak::upgrade).map(Value::Obj));
         vals.push(self.ret.take());
         vals.push(self.thrown.take());
         let mut envs: Vec<Rc<crate::run::Env>> = self.pool.take();

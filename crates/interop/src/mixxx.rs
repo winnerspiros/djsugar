@@ -269,6 +269,7 @@ mod tests {
         CREATE TABLE crate_tracks (crate_id INTEGER, track_id INTEGER);";
 
     #[test]
+    #[cfg_attr(miri, ignore = "opens SQLite, whose C code Miri cannot call")]
     fn round_trips_the_tracks_mixxx_has() {
         let dir = std::env::temp_dir().join("sugar-interop-mixxx");
         let _ = std::fs::remove_dir_all(&dir);

@@ -34,7 +34,7 @@ pub fn path() -> Option<std::path::PathBuf> {
         .or_else(|| NAMED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
 }
 
-/// Where a test's log goes, when it keeps one (see [`keep_at`]).
+/// Where a test's log goes, when it keeps one (see `keep_at`).
 static NAMED: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 /// Has a test's log kept in `path`; [`set`] then starts it there.

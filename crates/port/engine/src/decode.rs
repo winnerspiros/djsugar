@@ -309,6 +309,7 @@ pub(crate) mod tests {
     }
 
     /// A 16-bit file is kept in 16 bits and plays bit for bit as its samples are.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sixteen_bit_files_are_kept_in_sixteen_bits_exactly() {
         let dir = std::env::temp_dir().join(format!("djsugar-sixteen-{}", std::process::id()));
@@ -332,6 +333,7 @@ pub(crate) mod tests {
 
     /// A download trickling in plays from its front: a second and a half decodes before a quarter is in, every frame
     /// matches the whole file's, and a seek past what is in reads silence until it comes, then the same frames.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn plays_a_trickling_download_from_its_front() {
         use std::sync::atomic::{AtomicU64, Ordering};

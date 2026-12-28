@@ -273,7 +273,7 @@ pub fn first(path: &Path) {
     p.wake.notify_one();
 }
 
-/// The DJ's "map now": these songs go to the front and the pass is pushed past its holds (see [`rule`]) until
+/// The DJ's "map now": these songs go to the front and the pass is pushed past its holds (see `rule`) until
 /// nothing waits; with none given, what waits is pushed. Mapped songs are left as they are.
 pub fn now(paths: &[PathBuf], push: Push) {
     let p = pass();

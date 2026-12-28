@@ -32,7 +32,7 @@ pub fn elapsed(at: Instant) -> std::time::Duration {
     now().saturating_duration_since(at)
 }
 
-/// A frame is painted: under test the clock moves on by [`STEP`].
+/// A frame is painted: under test the clock moves on by `STEP`.
 pub fn frame() {
     #[cfg(test)]
     pass(std::time::Duration::from_secs_f32(STEP));
@@ -48,7 +48,7 @@ pub fn pass(d: std::time::Duration) {
     std::thread::sleep(d);
 }
 
-/// Seconds since `last`, at most `most`. Under test it is [`STEP`] unless the test asked for the wall clock.
+/// Seconds since `last`, at most `most`. Under test it is `STEP` unless the test asked for the wall clock.
 pub fn since(last: Instant, most: f32) -> f32 {
     #[cfg(test)]
     if !REAL.get() {
