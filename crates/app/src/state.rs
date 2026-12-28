@@ -3119,6 +3119,7 @@ impl State {
         let held = self.recorder.is_some()
             || !self.drags.is_empty()
             || self.settling()
+            || self.gliding()
             || self.find.moving()
             || self.view_at.is_some_and(|t| crate::clock::elapsed(t) < VIEW_FADE);
         let lib = self.view == View::Lib;
@@ -3137,6 +3138,13 @@ impl State {
             cap: self.settings.frame_cap(),
             bar: self.bar_step(),
         }
+    }
+
+    /// Whether a list let go of still glides or springs on the shown page, off the player: each such frame
+    /// moves it, so it wants every refresh, never the 100 ms of a still page.
+    fn gliding(&self) -> bool {
+        (self.view == View::Games && self.games.karaoke.scroll.moving())
+            || (self.prefs.is_some() && (self.prefs_scroll.moving() || self.prefs_motion.moving()))
     }
 
     /// The time the shortest playing song takes per pixel of the widest bar a screen draws for it.

@@ -800,6 +800,28 @@ mod tests {
     }
 
     #[test]
+    fn a_flung_list_is_drawn_every_refresh_and_moves_evenly_until_it_stops() {
+        let mut s = singing(2);
+        s.games_tap(G::Karaoke(Tap::Stop));
+        s.games_tap(G::Karaoke(Tap::Done));
+        assert!(!s.pace().touch, "the page at rest asks for every frame");
+        s.games.karaoke.scroll.max = 1e6;
+        s.games.karaoke.scroll.fling(3000.0);
+        let (dt, mut last, mut step, mut frames) = (1.0 / 120.0, 0.0f32, f32::MAX, 0);
+        while s.games.karaoke.scroll.moving() {
+            assert!(s.pace().touch, "frame {frames} of the glide paced as still");
+            assert_eq!(s.pace().gap().0, std::time::Duration::ZERO);
+            s.games.karaoke.scroll.step(dt);
+            let d = s.games.karaoke.scroll.at - last;
+            // Each frame moves on a little less than the one before: no jump, no stall.
+            assert!(d >= 0.0 && d <= step + 1e-3 && d < 3000.0 * dt + 1e-3, "frame {frames} moved {d} after {step}");
+            (last, step, frames) = (s.games.karaoke.scroll.at, d, frames + 1);
+        }
+        assert!(frames > 60, "the glide lasted only {frames} frames");
+        assert!(!s.pace().touch, "the glide over, the page still asks for every frame");
+    }
+
+    #[test]
     fn the_mix_pane_has_a_touch_for_every_level() {
         let font = include_bytes!("../../../../res/fonts/Inter.ttf");
         let mut p = Painter::new(sugar_ui::Fonts::new(font));
