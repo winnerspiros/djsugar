@@ -9,62 +9,59 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use jni::JNIEnv;
 use jni::errors::Error;
-use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
-use jni_min_helper::{JniClassLoader, android_context, jni_with_env};
+use jni::objects::{JByteArray, JClass, JClassLoader, JObject, JObjectArray, JString, JValue};
+use jni::refs::{Global, LoaderContext};
+use jni::strings::JNIStr;
+use jni::{Env, jni_sig, jni_str};
+use jni_min_helper::{android_context, jni_with_env};
 
 use crate::DeviceInfo;
 
 /// The app's own class that reaches Bluetooth controllers through Java, loaded through the app's class loader: a
 /// thread started from Rust would look in the system's and not find it.
-pub fn gear() -> Result<&'static GlobalRef, Error> {
-    static GEAR: OnceLock<GlobalRef> = OnceLock::new();
+pub fn gear() -> Result<&'static Global<JClass<'static>>, Error> {
+    static GEAR: OnceLock<Global<JClass<'static>>> = OnceLock::new();
     if let Some(g) = GEAR.get() {
         return Ok(g);
     }
-    let class = JniClassLoader::app_loader()?.load_class("app.djsugar.Gear")?;
+    let class = jni_with_env(|env| {
+        let sig = jni_sig!("()Ljava/lang/ClassLoader;");
+        let loader = env.call_method(android_context(), jni_str!("getClassLoader"), sig, &[])?.l()?;
+        let loader = env.cast_local::<JClassLoader>(loader)?;
+        let class = LoaderContext::Loader(&loader).load_class(env, jni_str!("app.djsugar.Gear"), true)?;
+        env.new_global_ref(class)
+    })?;
     Ok(GEAR.get_or_init(|| class))
 }
 
-/// Calls a static method of `Gear`, clearing any Java error it raised so it cannot end the thread later.
-pub fn call<R>(f: impl FnOnce(&mut JNIEnv<'_>, &JClass<'_>) -> Result<R, Error>) -> Result<R, Error> {
+/// Calls a static method of `Gear`; a Java error it raised is caught and returned, so it cannot end the thread later.
+pub fn call<R>(f: impl FnOnce(&mut Env<'_>, &JClass<'_>) -> Result<R, Error>) -> Result<R, Error> {
     let class = gear()?;
-    java(|env| {
-        let class: &JClass<'_> = class.as_obj().into();
-        f(env, class)
-    })
+    java(|env| f(env, class))
 }
 
-/// Runs `f` with the thread's JNI environment, clearing any Java error it raised.
-fn java<R>(f: impl FnOnce(&mut JNIEnv<'_>) -> Result<R, Error>) -> Result<R, Error> {
-    jni_with_env(|env| {
-        let r = f(env);
-        if env.exception_check().unwrap_or(false) {
-            let _ = env.exception_clear();
-        }
-        r
-    })
+/// Runs `f` with the thread's JNI environment; a Java error it raised is caught and returned.
+fn java<R>(f: impl FnOnce(&mut Env<'_>) -> Result<R, Error>) -> Result<R, Error> {
+    jni_with_env(f)
 }
 
-fn strings(env: &mut JNIEnv<'_>, list: JObject<'_>) -> Result<Vec<String>, Error> {
+fn strings(env: &mut Env<'_>, list: JObject<'_>) -> Result<Vec<String>, Error> {
     if list.is_null() {
         return Ok(Vec::new());
     }
-    let list: JObjectArray<'_> = list.into();
+    let list = env.cast_local::<JObjectArray<JString>>(list)?;
     let mut out = Vec::new();
-    for i in 0..env.get_array_length(&list)? {
-        let s: JString<'_> = env.get_object_array_element(&list, i)?.into();
-        let s = env.get_string(&s)?.to_string_lossy().into_owned();
-        out.push(s);
+    for i in 0..list.len(env)? {
+        out.push(list.get_element(env, i)?.try_to_string(env)?);
     }
     Ok(out)
 }
 
 /// The `String[]` a static `Gear` method with no arguments returns.
-pub fn listed_plain(method: &str) -> Vec<String> {
+pub fn listed_plain(method: &JNIStr) -> Vec<String> {
     call(|env, class| {
-        let list = env.call_static_method(class, method, "()[Ljava/lang/String;", &[])?;
+        let list = env.call_static_method(class, method, jni_sig!("()[Ljava/lang/String;"), &[])?;
         strings(env, list.l()?)
     })
     .unwrap_or_default()
@@ -78,57 +75,55 @@ const DIR_IN: i32 = 0x80;
 const GRANT: &str = "app.djsugar.USB_GRANT";
 const FLAG_MUTABLE: i32 = 0x0200_0000;
 
-const DEVICE: &str = "Landroid/hardware/usb/UsbDevice;";
-const FACE: &str = "Landroid/hardware/usb/UsbInterface;";
-const ENDPOINT: &str = "Landroid/hardware/usb/UsbEndpoint;";
-
-fn int(env: &mut JNIEnv<'_>, o: &JObject<'_>, method: &str) -> Result<i32, Error> {
-    env.call_method(o, method, "()I", &[])?.i()
+fn int(env: &mut Env<'_>, o: &JObject<'_>, method: &JNIStr) -> Result<i32, Error> {
+    env.call_method(o, method, jni_sig!("()I"), &[])?.i()
 }
 
-fn text(env: &mut JNIEnv<'_>, o: &JObject<'_>, method: &str) -> Result<String, Error> {
-    let s = env.call_method(o, method, "()Ljava/lang/String;", &[])?.l()?;
+fn text(env: &mut Env<'_>, o: &JObject<'_>, method: &JNIStr) -> Result<String, Error> {
+    let s = env.call_method(o, method, jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
     if s.is_null() {
         return Ok(String::new());
     }
-    let s: JString<'_> = s.into();
-    Ok(env.get_string(&s)?.to_string_lossy().into_owned())
+    env.cast_local::<JString>(s)?.try_to_string(env)
 }
 
 /// The system's USB manager; null on a system without USB host.
-fn manager<'l>(env: &mut JNIEnv<'l>) -> Result<JObject<'l>, Error> {
+fn manager<'l>(env: &mut Env<'l>) -> Result<JObject<'l>, Error> {
     let name = env.new_string("usb")?;
-    let sig = "(Ljava/lang/String;)Ljava/lang/Object;";
-    env.call_method(android_context(), "getSystemService", sig, &[JValue::from(&name)])?.l()
+    let sig = jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;");
+    env.call_method(android_context(), jni_str!("getSystemService"), sig, &[JValue::from(&name)])?.l()
 }
 
-fn device_map<'l>(env: &mut JNIEnv<'l>, m: &JObject<'_>) -> Result<JObject<'l>, Error> {
-    env.call_method(m, "getDeviceList", "()Ljava/util/HashMap;", &[])?.l()
+fn device_map<'l>(env: &mut Env<'l>, m: &JObject<'_>) -> Result<JObject<'l>, Error> {
+    env.call_method(m, jni_str!("getDeviceList"), jni_sig!("()Ljava/util/HashMap;"), &[])?.l()
 }
 
 /// The devices plugged in now.
-fn devices<'l>(env: &mut JNIEnv<'l>, m: &JObject<'_>) -> Result<Vec<JObject<'l>>, Error> {
+fn devices<'l>(env: &mut Env<'l>, m: &JObject<'_>) -> Result<Vec<JObject<'l>>, Error> {
     let map = device_map(env, m)?;
-    let values = env.call_method(&map, "values", "()Ljava/util/Collection;", &[])?.l()?;
-    let all: JObjectArray<'_> = env.call_method(&values, "toArray", "()[Ljava/lang/Object;", &[])?.l()?.into();
+    let values = env.call_method(&map, jni_str!("values"), jni_sig!("()Ljava/util/Collection;"), &[])?.l()?;
+    let all = env.call_method(&values, jni_str!("toArray"), jni_sig!("()[Ljava/lang/Object;"), &[])?.l()?;
+    let all = env.cast_local::<JObjectArray>(all)?;
     let mut out = Vec::new();
-    for i in 0..env.get_array_length(&all)? {
-        out.push(env.get_object_array_element(&all, i)?);
+    for i in 0..all.len(env)? {
+        out.push(all.get_element(env, i)?);
     }
     Ok(out)
 }
 
 /// The interfaces of a device.
-fn faces<'l>(env: &mut JNIEnv<'l>, d: &JObject<'_>) -> Result<Vec<JObject<'l>>, Error> {
+fn faces<'l>(env: &mut Env<'l>, d: &JObject<'_>) -> Result<Vec<JObject<'l>>, Error> {
     let mut out = Vec::new();
-    for i in 0..int(env, d, "getInterfaceCount")? {
-        out.push(env.call_method(d, "getInterface", format!("(I){FACE}"), &[JValue::Int(i)])?.l()?);
+    for i in 0..int(env, d, jni_str!("getInterfaceCount"))? {
+        let sig = jni_sig!("(I)Landroid/hardware/usb/UsbInterface;");
+        out.push(env.call_method(d, jni_str!("getInterface"), sig, &[JValue::Int(i)])?.l()?);
     }
     Ok(out)
 }
 
-fn permitted(env: &mut JNIEnv<'_>, m: &JObject<'_>, d: &JObject<'_>) -> Result<bool, Error> {
-    env.call_method(m, "hasPermission", format!("({DEVICE})Z"), &[JValue::from(d)])?.z()
+fn permitted(env: &mut Env<'_>, m: &JObject<'_>, d: &JObject<'_>) -> Result<bool, Error> {
+    let sig = jni_sig!("(Landroid/hardware/usb/UsbDevice;)Z");
+    env.call_method(m, jni_str!("hasPermission"), sig, &[JValue::from(d)])?.z()
 }
 
 /// One HID interface of a USB device plugged in.
@@ -149,22 +144,23 @@ fn found() -> Vec<Found> {
             return Ok(out);
         }
         for d in devices(env, &m)? {
-            let label = text(env, &d, "getProductName")?;
+            let label = text(env, &d, jni_str!("getProductName"))?;
             // Android gives the serial only once the user allows the device, and refuses it with an exception before.
             let serial = if permitted(env, &m, &d)? {
-                let s = text(env, &d, "getSerialNumber");
+                let s = text(env, &d, jni_str!("getSerialNumber"));
                 if s.is_err() {
-                    let _ = env.exception_clear();
+                    env.exception_clear();
                 }
                 s.unwrap_or_default()
             } else {
                 String::new()
             };
-            let name = text(env, &d, "getDeviceName")?;
-            let (vendor, product) = (int(env, &d, "getVendorId")?, int(env, &d, "getProductId")?);
+            let name = text(env, &d, jni_str!("getDeviceName"))?;
+            let vendor = int(env, &d, jni_str!("getVendorId"))?;
+            let product = int(env, &d, jni_str!("getProductId"))?;
             for f in faces(env, &d)? {
-                if int(env, &f, "getInterfaceClass")? == CLASS_HID {
-                    let face = int(env, &f, "getId")?;
+                if int(env, &f, jni_str!("getInterfaceClass"))? == CLASS_HID {
+                    let face = int(env, &f, jni_str!("getId"))?;
                     let (name, label, serial) = (name.clone(), label.clone(), serial.clone());
                     out.push(Found { name, vendor, product, face, label, serial });
                 }
@@ -177,12 +173,12 @@ fn found() -> Vec<Found> {
 
 /// An interface opened: the connection, the interface and its interrupt endpoints.
 struct Open {
-    link: GlobalRef,
-    face: GlobalRef,
+    link: Global<JObject<'static>>,
+    face: Global<JObject<'static>>,
     face_id: i32,
-    input: GlobalRef,
+    input: Global<JObject<'static>>,
     input_size: i32,
-    output: Option<GlobalRef>,
+    output: Option<Global<JObject<'static>>>,
 }
 
 type Opened = Mutex<HashMap<i32, Arc<Open>>>;
@@ -203,29 +199,33 @@ fn get(h: i32) -> Option<Arc<Open>> {
 }
 
 /// Asks the user to allow the device; the answer comes back to the app as the `GRANT` broadcast.
-fn ask(env: &mut JNIEnv<'_>, m: &JObject<'_>, d: &JObject<'_>) -> Result<(), Error> {
+fn ask(env: &mut Env<'_>, m: &JObject<'_>, d: &JObject<'_>) -> Result<(), Error> {
     let action = env.new_string(GRANT)?;
-    let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::from(&action)])?;
-    let package = env.call_method(android_context(), "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
-    let sig = "(Ljava/lang/String;)Landroid/content/Intent;";
-    env.call_method(&intent, "setPackage", sig, &[JValue::from(&package)])?;
-    let sig = "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;";
+    let sig = jni_sig!("(Ljava/lang/String;)V");
+    let intent = env.new_object(jni_str!("android/content/Intent"), sig, &[JValue::from(&action)])?;
+    let sig = jni_sig!("()Ljava/lang/String;");
+    let package = env.call_method(android_context(), jni_str!("getPackageName"), sig, &[])?.l()?;
+    let sig = jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;");
+    env.call_method(&intent, jni_str!("setPackage"), sig, &[JValue::from(&package)])?;
+    let sig = jni_sig!("(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;");
     let args = [JValue::from(android_context()), JValue::Int(0), JValue::from(&intent), JValue::Int(FLAG_MUTABLE)];
-    let pending = env.call_static_method("android/app/PendingIntent", "getBroadcast", sig, &args)?.l()?;
-    let sig = format!("({DEVICE}Landroid/app/PendingIntent;)V");
-    env.call_method(m, "requestPermission", sig, &[JValue::from(d), JValue::from(&pending)])?;
+    let pending =
+        env.call_static_method(jni_str!("android/app/PendingIntent"), jni_str!("getBroadcast"), sig, &args)?.l()?;
+    let sig = jni_sig!("(Landroid/hardware/usb/UsbDevice;Landroid/app/PendingIntent;)V");
+    env.call_method(m, jni_str!("requestPermission"), sig, &[JValue::from(d), JValue::from(&pending)])?;
     Ok(())
 }
 
 /// The first interrupt endpoint each way of an interface.
-fn endpoints<'l>(env: &mut JNIEnv<'l>, f: &JObject<'_>) -> Result<(Option<JObject<'l>>, Option<JObject<'l>>), Error> {
+fn endpoints<'l>(env: &mut Env<'l>, f: &JObject<'_>) -> Result<(Option<JObject<'l>>, Option<JObject<'l>>), Error> {
     let (mut input, mut output) = (None, None);
-    for i in 0..int(env, f, "getEndpointCount")? {
-        let e = env.call_method(f, "getEndpoint", format!("(I){ENDPOINT}"), &[JValue::Int(i)])?.l()?;
-        if int(env, &e, "getType")? != XFER_INT {
+    for i in 0..int(env, f, jni_str!("getEndpointCount"))? {
+        let sig = jni_sig!("(I)Landroid/hardware/usb/UsbEndpoint;");
+        let e = env.call_method(f, jni_str!("getEndpoint"), sig, &[JValue::Int(i)])?.l()?;
+        if int(env, &e, jni_str!("getType"))? != XFER_INT {
             continue;
         }
-        if int(env, &e, "getDirection")? == DIR_IN {
+        if int(env, &e, jni_str!("getDirection"))? == DIR_IN {
             if input.is_none() {
                 input = Some(e);
             }
@@ -247,7 +247,8 @@ fn open_hid(name: &str, face: i32) -> Result<i32, Error> {
         }
         let map = device_map(env, &m)?;
         let key = env.new_string(name)?;
-        let d = env.call_method(&map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", &[JValue::from(&key)])?.l()?;
+        let sig = jni_sig!("(Ljava/lang/Object;)Ljava/lang/Object;");
+        let d = env.call_method(&map, jni_str!("get"), sig, &[JValue::from(&key)])?.l()?;
         if d.is_null() {
             return Ok(-1);
         }
@@ -259,38 +260,39 @@ fn open_hid(name: &str, face: i32) -> Result<i32, Error> {
         }
         let mut chosen = None;
         for f in faces(env, &d)? {
-            if int(env, &f, "getId")? == face && int(env, &f, "getInterfaceClass")? == CLASS_HID {
+            if int(env, &f, jni_str!("getId"))? == face && int(env, &f, jni_str!("getInterfaceClass"))? == CLASS_HID {
                 chosen = Some(f);
                 break;
             }
         }
         let Some(f) = chosen else { return Ok(-1) };
-        let sig = format!("({DEVICE})Landroid/hardware/usb/UsbDeviceConnection;");
-        let link = env.call_method(&m, "openDevice", sig, &[JValue::from(&d)])?.l()?;
+        let sig = jni_sig!("(Landroid/hardware/usb/UsbDevice;)Landroid/hardware/usb/UsbDeviceConnection;");
+        let link = env.call_method(&m, jni_str!("openDevice"), sig, &[JValue::from(&d)])?.l()?;
         if link.is_null() {
             return Ok(-1);
         }
-        let sig = format!("({FACE}Z)Z");
-        if !env.call_method(&link, "claimInterface", sig, &[JValue::from(&f), JValue::Bool(1)])?.z()? {
-            env.call_method(&link, "close", "()V", &[])?;
+        let sig = jni_sig!("(Landroid/hardware/usb/UsbInterface;Z)Z");
+        if !env.call_method(&link, jni_str!("claimInterface"), sig, &[JValue::from(&f), JValue::Bool(true)])?.z()? {
+            env.call_method(&link, jni_str!("close"), jni_sig!("()V"), &[])?;
             return Ok(-1);
         }
         let (Some(input), output) = endpoints(env, &f)? else {
-            env.call_method(&link, "releaseInterface", format!("({FACE})Z"), &[JValue::from(&f)])?;
-            env.call_method(&link, "close", "()V", &[])?;
+            let sig = jni_sig!("(Landroid/hardware/usb/UsbInterface;)Z");
+            env.call_method(&link, jni_str!("releaseInterface"), sig, &[JValue::from(&f)])?;
+            env.call_method(&link, jni_str!("close"), jni_sig!("()V"), &[])?;
             return Ok(-1);
         };
         let output = match output {
-            Some(o) => Some(env.new_global_ref(&o)?),
+            Some(o) => Some(env.new_global_ref(o)?),
             None => None,
         };
         let open = Open {
-            input_size: int(env, &input, "getMaxPacketSize")?,
-            input: env.new_global_ref(&input)?,
+            input_size: int(env, &input, jni_str!("getMaxPacketSize"))?,
+            input: env.new_global_ref(input)?,
             output,
             face_id: face,
-            face: env.new_global_ref(&f)?,
-            link: env.new_global_ref(&link)?,
+            face: env.new_global_ref(f)?,
+            link: env.new_global_ref(link)?,
         };
         let h = NEXT.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut all) = opened().lock() {
@@ -309,7 +311,8 @@ fn attached(o: &Open) -> Result<bool, Error> {
         }
         for d in devices(env, &m)? {
             for f in faces(env, &d)? {
-                let same = env.call_method(&f, "equals", "(Ljava/lang/Object;)Z", &[JValue::from(o.face.as_obj())]);
+                let sig = jni_sig!("(Ljava/lang/Object;)Z");
+                let same = env.call_method(&f, jni_str!("equals"), sig, &[JValue::from(&*o.face)]);
                 if same?.z()? {
                     return Ok(true);
                 }
@@ -320,21 +323,21 @@ fn attached(o: &Open) -> Result<bool, Error> {
 }
 
 /// A transfer over the interrupt endpoint `e`: the bytes moved, or below 0 when none were.
-fn bulk(env: &mut JNIEnv<'_>, o: &Open, e: &GlobalRef, data: &JByteArray<'_>, len: i32, ms: i32) -> Result<i32, Error> {
-    let sig = format!("({ENDPOINT}[BII)I");
-    let args = [JValue::from(e.as_obj()), JValue::from(data), JValue::Int(len), JValue::Int(ms)];
-    env.call_method(o.link.as_obj(), "bulkTransfer", sig, &args)?.i()
+fn bulk(env: &mut Env<'_>, o: &Open, e: &JObject<'_>, data: &JByteArray<'_>, len: i32, ms: i32) -> Result<i32, Error> {
+    let sig = jni_sig!("(Landroid/hardware/usb/UsbEndpoint;[BII)I");
+    let args = [JValue::from(e), JValue::from(data), JValue::Int(len), JValue::Int(ms)];
+    env.call_method(&*o.link, jni_str!("bulkTransfer"), sig, &args)?.i()
 }
 
 /// HID's SET_REPORT (0x21, 0x09) or GET_REPORT (0xA1, 0x01) to the interface, for a report `kind` and ID.
 fn control(
-    env: &mut JNIEnv<'_>,
+    env: &mut Env<'_>,
     o: &Open,
     request: (i32, i32),
     report: (i32, u8),
     data: &JByteArray<'_>,
 ) -> Result<i32, Error> {
-    let len = env.get_array_length(data)?;
+    let len = i32::try_from(data.len(env)?).unwrap_or(i32::MAX);
     let value = (report.0 << 8) | i32::from(report.1);
     let args = [
         JValue::Int(request.0),
@@ -345,7 +348,7 @@ fn control(
         JValue::Int(len),
         JValue::Int(1000),
     ];
-    env.call_method(o.link.as_obj(), "controlTransfer", "(IIII[BII)I", &args)?.i()
+    env.call_method(&*o.link, jni_str!("controlTransfer"), jni_sig!("(IIII[BII)I"), &args)?.i()
 }
 
 /// A report without a leading 0, for devices that do not number their reports.
@@ -408,7 +411,7 @@ pub fn forget() {
     if let Ok(mut a) = asked().lock() {
         a.clear();
     }
-    let _ = call(|env, class| env.call_static_method(class, "forget", "()V", &[]).map(|_| ()));
+    let _ = call(|env, class| env.call_static_method(class, jni_str!("forget"), jni_sig!("()V"), &[]).map(|_| ()));
 }
 
 /// An open device: its handle, and when it was last seen attached.
@@ -421,9 +424,9 @@ impl Drop for Device {
     fn drop(&mut self) {
         let Some(o) = opened().lock().ok().and_then(|mut all| all.remove(&self.0)) else { return };
         let _ = java(|env| {
-            let sig = format!("({FACE})Z");
-            env.call_method(o.link.as_obj(), "releaseInterface", sig, &[JValue::from(o.face.as_obj())])?;
-            env.call_method(o.link.as_obj(), "close", "()V", &[]).map(|_| ())
+            let sig = jni_sig!("(Landroid/hardware/usb/UsbInterface;)Z");
+            env.call_method(&*o.link, jni_str!("releaseInterface"), sig, &[JValue::from(&*o.face)])?;
+            env.call_method(&*o.link, jni_str!("close"), jni_sig!("()V"), &[]).map(|_| ())
         });
     }
 }
@@ -434,7 +437,7 @@ impl Device {
         let o = get(self.0).ok_or("device disconnected")?;
         let size = o.input_size.max(64);
         let got = java(|env| {
-            let data = env.new_byte_array(size)?;
+            let data = env.new_byte_array(size as usize)?;
             let n = bulk(env, &o, &o.input, &data, size, timeout_ms.max(1))?;
             let mut all = env.convert_byte_array(&data)?;
             all.truncate(n.max(0) as usize);

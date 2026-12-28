@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use crate::ble_rules::{Asked, ask_again, paired_midi};
 use djsugar_hid::android::call;
-use jni::JNIEnv;
 use jni::errors::Error;
-use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JValue};
-use jni_min_helper::{JObjectGet, JniProxy, android_context, jni_with_env};
+use jni::objects::{JObject, JObjectArray, JString, JValue};
+use jni::refs::{Global, LoaderContext};
+use jni::vm::{AttachConfig, AttachmentExceptionPolicy};
+use jni::{Env, jni_sig, jni_str};
+use jni_min_helper::{DynamicProxy, android_context, jni_get_vm, jni_with_env};
 
 /// How often the list of paired devices is read for new ones, and an automatic scan may start.
 const LOOK: Duration = Duration::from_secs(30);
@@ -23,9 +25,6 @@ const LISTEN_MS: i32 = 12_000;
 /// Scans in a row that may start by themselves and hear nothing new; after them only Refresh scans, since each
 /// keeps the radio listening 12 s of every 30.
 const QUIET_SCANS: usize = 3;
-const LISTENER: &str = "android/media/midi/MidiManager$OnDeviceOpenedListener";
-const OPEN: &str =
-    "(Landroid/bluetooth/BluetoothDevice;Landroid/media/midi/MidiManager$OnDeviceOpenedListener;Landroid/os/Handler;)V";
 
 /// Scans start by themselves while no Bluetooth controller is open.
 static AUTO: AtomicBool = AtomicBool::new(true);
@@ -38,9 +37,9 @@ static SCANNED: AtomicI32 = AtomicI32::new(-1);
 struct Held {
     asked: Instant,
     answered: bool,
-    device: Option<GlobalRef>,
+    device: Option<Global<JObject<'static>>>,
     /// What the system answers to; kept for as long as it may.
-    listener: Option<JniProxy>,
+    listener: Option<DynamicProxy>,
 }
 
 fn held() -> &'static Mutex<HashMap<String, Held>> {
@@ -72,11 +71,7 @@ pub(crate) fn wake(again: bool, busy: bool) {
         }
         due
     };
-    if let Err(e) = jni_with_env(|env| {
-        let done = open_all(env, again, due);
-        let _ = env.exception_clear();
-        done
-    }) {
+    if let Err(e) = jni_with_env(|env| open_all(env, again, due)) {
         crate::say!("Bluetooth controllers: {e}");
     }
     let none_open = !held().lock().unwrap().values().any(|h| h.device.is_some());
@@ -101,8 +96,9 @@ pub(crate) fn wake(again: bool, busy: bool) {
 /// Listens for Bluetooth MIDI devices nearby for a while.
 fn scan() {
     let answer = call(|env, class| {
-        let sig = "(Landroid/content/Context;I)I";
-        env.call_static_method(class, "scan", sig, &[JValue::from(android_context()), JValue::Int(LISTEN_MS)])?.i()
+        let sig = jni_sig!("(Landroid/content/Context;I)I");
+        let args = [JValue::from(android_context()), JValue::Int(LISTEN_MS)];
+        env.call_static_method(class, jni_str!("scan"), sig, &args)?.i()
     });
     let answer = answer.unwrap_or_else(|e| {
         crate::say!("Bluetooth scan could not start: {e}");
@@ -118,13 +114,14 @@ fn scan() {
             _ => "failed",
         },
         names().lock().unwrap().len(),
-        call(|env, class| env.call_static_method(class, "failure", "()I", &[])?.i()).unwrap_or(-1),
+        call(|env, class| env.call_static_method(class, jni_str!("failure"), jni_sig!("()I"), &[])?.i()).unwrap_or(-1),
     );
 }
 
 /// How Bluetooth looking stands, for the settings page.
 pub(crate) fn status() -> &'static str {
-    let scanning = call(|env, class| env.call_static_method(class, "scanning", "()Z", &[])?.z()).unwrap_or(false);
+    let scanning = call(|env, class| env.call_static_method(class, jni_str!("scanning"), jni_sig!("()Z"), &[])?.z())
+        .unwrap_or(false);
     if scanning {
         return "Looking for controllers nearby";
     }
@@ -164,36 +161,39 @@ pub(crate) fn pending() -> bool {
 }
 
 /// Drops an error the system raised on this thread while a device was opened; left in place it ends the app when
-/// the thread does.
+/// the thread does. Attached without the usual stashing of a pending error, so this one is what gets cleared.
 pub(crate) fn calm() {
-    let _ = jni_with_env(|env| env.exception_clear());
+    let config = || AttachConfig::new().exceptions_policy(AttachmentExceptionPolicy::Ignore);
+    let _ = jni_get_vm().attach_current_thread_with_config(config, None, |env| {
+        env.exception_clear();
+        Ok::<_, Error>(())
+    });
 }
 
-fn service<'a>(env: &mut JNIEnv<'a>, name: &str) -> Result<JObject<'a>, Error> {
+fn service<'a>(env: &mut Env<'a>, name: &str) -> Result<JObject<'a>, Error> {
     let name = env.new_string(name)?;
-    let sig = "(Ljava/lang/String;)Ljava/lang/Object;";
-    env.call_method(android_context(), "getSystemService", sig, &[JValue::from(&name)])?.l()
+    let sig = jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;");
+    env.call_method(android_context(), jni_str!("getSystemService"), sig, &[JValue::from(&name)])?.l()
 }
 
-fn text(env: &mut JNIEnv<'_>, of: &JObject<'_>, method: &str) -> Result<String, Error> {
-    let s: JString<'_> = env.call_method(of, method, "()Ljava/lang/String;", &[])?.l()?.into();
+fn text(env: &mut Env<'_>, of: &JObject<'_>, method: &jni::strings::JNIStr) -> Result<String, Error> {
+    let s = env.call_method(of, method, jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
     if s.is_null() {
         return Ok(String::new());
     }
-    let text = env.get_string(&s)?.to_string_lossy().into_owned();
-    Ok(text)
+    env.cast_local::<JString>(s)?.try_to_string(env)
 }
 
 /// Whether the user lets the app reach paired devices.
-fn allowed(env: &mut JNIEnv<'_>) -> Result<bool, Error> {
+fn allowed(env: &mut Env<'_>) -> Result<bool, Error> {
     let perm = env.new_string("android.permission.BLUETOOTH_CONNECT")?;
-    let sig = "(Ljava/lang/String;)I";
-    Ok(env.call_method(android_context(), "checkSelfPermission", sig, &[JValue::from(&perm)])?.i()? == 0)
+    let sig = jni_sig!("(Ljava/lang/String;)I");
+    Ok(env.call_method(android_context(), jni_str!("checkSelfPermission"), sig, &[JValue::from(&perm)])?.i()? == 0)
 }
 
-fn open_all(env: &mut JNIEnv<'_>, again: bool, paired_too: bool) -> Result<(), Error> {
+fn open_all(env: &mut Env<'_>, again: bool, paired_too: bool) -> Result<(), Error> {
     // With no look at the paired ones due and none heard, the system is asked nothing.
-    let found = djsugar_hid::android::listed_plain("found");
+    let found = djsugar_hid::android::listed_plain(jni_str!("found"));
     if !paired_too && found.is_empty() {
         return Ok(());
     }
@@ -205,8 +205,9 @@ fn open_all(env: &mut JNIEnv<'_>, again: bool, paired_too: bool) -> Result<(), E
     if bluetooth.is_null() {
         return Ok(());
     }
-    let adapter = env.call_method(&bluetooth, "getAdapter", "()Landroid/bluetooth/BluetoothAdapter;", &[])?.l()?;
-    if adapter.is_null() || !env.call_method(&adapter, "isEnabled", "()Z", &[])?.z()? {
+    let sig = jni_sig!("()Landroid/bluetooth/BluetoothAdapter;");
+    let adapter = env.call_method(&bluetooth, jni_str!("getAdapter"), sig, &[])?.l()?;
+    if adapter.is_null() || !env.call_method(&adapter, jni_str!("isEnabled"), jni_sig!("()Z"), &[])?.z()? {
         if paired_too {
             crate::say!("Bluetooth controllers: Bluetooth is off");
         }
@@ -217,16 +218,17 @@ fn open_all(env: &mut JNIEnv<'_>, again: bool, paired_too: bool) -> Result<(), E
         return Ok(());
     }
     if paired_too {
-        let paired = env.call_method(&adapter, "getBondedDevices", "()Ljava/util/Set;", &[])?.l()?;
+        let paired =
+            env.call_method(&adapter, jni_str!("getBondedDevices"), jni_sig!("()Ljava/util/Set;"), &[])?.l()?;
         if !paired.is_null() {
-            let paired: JObjectArray<'_> =
-                env.call_method(&paired, "toArray", "()[Ljava/lang/Object;", &[])?.l()?.into();
-            for i in 0..env.get_array_length(&paired)? {
-                let device = env.get_object_array_element(&paired, i)?;
-                let kind = env.call_method(&device, "getType", "()I", &[])?.i()?;
+            let paired = env.call_method(&paired, jni_str!("toArray"), jni_sig!("()[Ljava/lang/Object;"), &[])?.l()?;
+            let paired = env.cast_local::<JObjectArray>(paired)?;
+            for i in 0..paired.len(env)? {
+                let device = paired.get_element(env, i)?;
+                let kind = env.call_method(&device, jni_str!("getType"), jni_sig!("()I"), &[])?.i()?;
                 let offers = offers(env, &device)?;
-                let address = text(env, &device, "getAddress")?;
-                let name = text(env, &device, "getName")?;
+                let address = text(env, &device, jni_str!("getAddress"))?;
+                let name = text(env, &device, jni_str!("getName"))?;
                 if !paired_midi(kind, offers.as_deref()) {
                     if again {
                         crate::say!(
@@ -251,10 +253,10 @@ fn open_all(env: &mut JNIEnv<'_>, again: bool, paired_too: bool) -> Result<(), E
         names().lock().unwrap().insert(address.to_owned(), name.to_owned());
         let device = {
             let a = env.new_string(address)?;
-            let sig = "(Landroid/content/Context;Ljava/lang/String;)Landroid/bluetooth/BluetoothDevice;";
+            let sig = jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Landroid/bluetooth/BluetoothDevice;");
             let class = djsugar_hid::android::gear()?;
-            let class: &jni::objects::JClass<'_> = class.as_obj().into();
-            env.call_static_method(class, "device", sig, &[JValue::from(android_context()), JValue::from(&a)])?.l()?
+            let args = [JValue::from(android_context()), JValue::from(&a)];
+            env.call_static_method(class, jni_str!("device"), sig, &args)?.l()?
         };
         if !device.is_null() {
             open_one(env, &midi, &device, address.to_owned(), again)?;
@@ -265,7 +267,7 @@ fn open_all(env: &mut JNIEnv<'_>, again: bool, paired_too: bool) -> Result<(), E
 
 /// Hands the device at `address` to the system's MIDI service, when it is due.
 fn open_one(
-    env: &mut JNIEnv<'_>,
+    env: &mut Env<'_>,
     midi: &JObject<'_>,
     device: &JObject<'_>,
     address: String,
@@ -275,11 +277,14 @@ fn open_one(
         return Ok(());
     }
     crate::say!("Bluetooth: asking the system to open {address} as a MIDI device");
-    let listener = JniProxy::build(env, None, [LISTENER].as_slice(), {
+    let listener = [jni_str!("android.media.midi.MidiManager$OnDeviceOpenedListener")];
+    let listener = DynamicProxy::build(env, &LoaderContext::None, listener, {
         let address = address.clone();
         move |env, method, args| {
-            if method.get_method_name(env).unwrap_or_default() == "onDeviceOpened" {
-                let opened = args.first().filter(|d| !d.is_null()).and_then(|d| env.new_global_ref(d).ok());
+            if method.get_name(env)?.try_to_string(env)? == "onDeviceOpened" {
+                let first =
+                    if args.is_null() || args.len(env)? == 0 { JObject::null() } else { args.get_element(env, 0)? };
+                let opened = if first.is_null() { None } else { env.new_global_ref(first).ok() };
                 crate::say!(
                     "Bluetooth: {address} {}",
                     if opened.is_some() { "opened as a MIDI device" } else { "could not be opened as a MIDI device" }
@@ -289,17 +294,20 @@ fn open_one(
                     h.device = opened;
                 }
             }
-            JniProxy::void(env)
+            Ok(JObject::null())
         }
     })?;
     let none = JObject::null();
-    let args = [JValue::from(device), JValue::from(&listener), JValue::from(&none)];
+    let args = [JValue::from(device), JValue::from(&*listener), JValue::from(&none)];
     // Noted before the system is asked: its answer may come first, on another thread.
     held()
         .lock()
         .unwrap()
         .insert(address.clone(), Held { asked: Instant::now(), answered: false, device: None, listener: None });
-    env.call_method(midi, "openBluetoothDevice", OPEN, &args)?;
+    let sig = jni_sig!(
+        "(Landroid/bluetooth/BluetoothDevice;Landroid/media/midi/MidiManager$OnDeviceOpenedListener;Landroid/os/Handler;)V"
+    );
+    env.call_method(midi, jni_str!("openBluetoothDevice"), sig, &args)?;
     if let Some(h) = held().lock().unwrap().get_mut(&address) {
         h.listener = Some(listener);
     }
@@ -308,7 +316,7 @@ fn open_one(
 
 /// Whether to open the device at `address` now. Each one is asked for once: again by itself only after it was
 /// open and went away, and after it did not answer only when the user asks (`again`).
-fn due(env: &mut JNIEnv<'_>, address: &str, again: bool) -> bool {
+fn due(env: &mut Env<'_>, address: &str, again: bool) -> bool {
     let mut all = held().lock().unwrap();
     let Some(h) = all.get(address) else { return true };
     let state = match &h.device {
@@ -322,8 +330,8 @@ fn due(env: &mut JNIEnv<'_>, address: &str, again: bool) -> bool {
         return false;
     }
     if let Some(device) = &h.device {
-        let _ = env.call_method(device.as_obj(), "close", "()V", &[]);
-        let _ = env.exception_clear();
+        let _ = env.call_method(device.as_obj(), jni_str!("close"), jni_sig!("()V"), &[]);
+        env.exception_clear();
     }
     crate::say!("Bluetooth: {address} asked for again ({state:?})");
     all.remove(address);
@@ -331,29 +339,32 @@ fn due(env: &mut JNIEnv<'_>, address: &str, again: bool) -> bool {
 }
 
 /// The services the device offers, as the system last heard them; `None` when it has not said.
-fn offers(env: &mut JNIEnv<'_>, device: &JObject<'_>) -> Result<Option<Vec<String>>, Error> {
-    let offers: JObjectArray<'_> = env.call_method(device, "getUuids", "()[Landroid/os/ParcelUuid;", &[])?.l()?.into();
+fn offers(env: &mut Env<'_>, device: &JObject<'_>) -> Result<Option<Vec<String>>, Error> {
+    let offers = env.call_method(device, jni_str!("getUuids"), jni_sig!("()[Landroid/os/ParcelUuid;"), &[])?.l()?;
     if offers.is_null() {
         return Ok(None);
     }
+    let offers = env.cast_local::<JObjectArray>(offers)?;
     let mut out = Vec::new();
-    for i in 0..env.get_array_length(&offers)? {
-        let one = env.get_object_array_element(&offers, i)?;
-        out.push(text(env, &one, "toString")?);
+    for i in 0..offers.len(env)? {
+        let one = offers.get_element(env, i)?;
+        out.push(text(env, &one, jni_str!("toString"))?);
     }
     Ok(Some(out))
 }
 
 /// Whether the system still lists the opened device among its MIDI devices.
-fn connected(env: &mut JNIEnv<'_>, device: &JObject<'_>) -> Result<bool, Error> {
-    let info = env.call_method(device, "getInfo", "()Landroid/media/midi/MidiDeviceInfo;", &[])?.l()?;
-    let id = env.call_method(&info, "getId", "()I", &[])?.i()?;
+fn connected(env: &mut Env<'_>, device: &JObject<'_>) -> Result<bool, Error> {
+    let info =
+        env.call_method(device, jni_str!("getInfo"), jni_sig!("()Landroid/media/midi/MidiDeviceInfo;"), &[])?.l()?;
+    let id = env.call_method(&info, jni_str!("getId"), jni_sig!("()I"), &[])?.i()?;
     let midi = service(env, "midi")?;
-    let listed: JObjectArray<'_> =
-        env.call_method(&midi, "getDevices", "()[Landroid/media/midi/MidiDeviceInfo;", &[])?.l()?.into();
-    for i in 0..env.get_array_length(&listed)? {
-        let other = env.get_object_array_element(&listed, i)?;
-        if env.call_method(&other, "getId", "()I", &[])?.i()? == id {
+    let sig = jni_sig!("()[Landroid/media/midi/MidiDeviceInfo;");
+    let listed = env.call_method(&midi, jni_str!("getDevices"), sig, &[])?.l()?;
+    let listed = env.cast_local::<JObjectArray>(listed)?;
+    for i in 0..listed.len(env)? {
+        let other = listed.get_element(env, i)?;
+        if env.call_method(&other, jni_str!("getId"), jni_sig!("()I"), &[])?.i()? == id {
             return Ok(true);
         }
     }

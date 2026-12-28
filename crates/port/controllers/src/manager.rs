@@ -547,10 +547,6 @@ fn watch_devices(
     stop: Arc<AtomicBool>,
 ) {
     let mappings = named(mappings.get_or_init(|| list_mappings(&dir)));
-    // Each look at the devices goes through Java there; attached for good, the thread is not made a Java thread anew
-    // for every call (a new "Thread-N" and its garbage each time).
-    #[cfg(target_os = "android")]
-    jni_min_helper::jni_attach_permanently();
     let stand_ins = stand_in_devices();
     let mut input = MidiInput::new(CLIENT).ok();
     let hid_mappings = hid::list_mappings(&dir);

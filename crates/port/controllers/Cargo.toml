@@ -17,8 +17,8 @@ djsugar-hid = { path = "../hid" }
 djsugar-engine = { path = "../engine" }
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
-jni-min-helper = "0.3"
+jni = "0.22"
+jni-min-helper = "0.4"
 
 [lints]
 
