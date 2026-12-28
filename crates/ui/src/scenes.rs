@@ -21,6 +21,7 @@ pub(crate) trait Make: Send + 'static {
 
 /// What makes the quads' pipelines, on whichever thread.
 #[cfg(feature = "wgpu")]
+#[derive(Clone)]
 pub(crate) struct Maker {
     pub(crate) device: wgpu::Device,
     pub(crate) layout: wgpu::PipelineLayout,
@@ -29,6 +30,8 @@ pub(crate) struct Maker {
     pub(crate) stride: usize,
     pub(crate) attributes: &'static [wgpu::VertexAttribute],
     pub(crate) kept: Kept,
+    /// Whether its pictures go to the half-float picture of light.rs, bloomed and tone mapped by their own passes.
+    pub(crate) high: bool,
 }
 
 #[cfg(feature = "wgpu")]
@@ -48,11 +51,11 @@ impl Make for Maker {
 impl Maker {
     /// A pipeline drawing quads with the fragment shader `fs`, for the one `look` given or any.
     pub(crate) fn make(&self, fs: &str, look: Option<u32>) -> wgpu::RenderPipeline {
-        let constants = look.map(|n| [("LOOK", f64::from(n))]);
-        let fragment_options = wgpu::PipelineCompilationOptions {
-            constants: constants.as_ref().map_or(&[], |c| &c[..]),
-            ..Default::default()
-        };
+        let mut constants: Vec<(&str, f64)> = look.map(|n| ("LOOK", f64::from(n))).into_iter().collect();
+        if self.high {
+            constants.push(("HDR", 1.0));
+        }
+        let fragment_options = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(&self.layout),

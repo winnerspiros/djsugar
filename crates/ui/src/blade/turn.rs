@@ -41,6 +41,17 @@ impl Turn {
         }
     }
 
+    /// Where the window's point `(x, y)` lies on the screen's picture, for a window of `size`; it may lie beyond.
+    pub(super) fn point(self, (x, y): (f32, f32), (w, h): (u32, u32)) -> (f32, f32) {
+        let (w, h) = (w as f32, h as f32);
+        match self.0 {
+            gpu::SurfaceTransform::Identity => (x, y),
+            gpu::SurfaceTransform::Rotate90 => (h - y, x),
+            gpu::SurfaceTransform::Rotate180 => (w - x, h - y),
+            gpu::SurfaceTransform::Rotate270 => (y, w - x),
+        }
+    }
+
     /// The scissor for the window's rectangle.
     pub(super) fn scissor(self, rect: [u32; 4], size: (u32, u32)) -> gpu::ScissorRect {
         let [x, y, w, h] = self.rect(rect, size);
@@ -79,6 +90,9 @@ mod tests {
             let ys = (corners[0].1.min(corners[1].1), corners[0].1.max(corners[1].1));
             assert_eq!((x as f32, (x + w) as f32), xs, "{t:?}");
             assert_eq!((y as f32, (y + h) as f32), ys, "{t:?}");
+            for p in [(100.0, 40.0), (300.0, -500.0)] {
+                assert_eq!(turn.point(p, size), shader(turn, p, size), "{t:?}: points too, even off the window");
+            }
         }
     }
 

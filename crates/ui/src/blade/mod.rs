@@ -4,6 +4,7 @@
 mod damage;
 mod film;
 mod glass;
+mod glow;
 #[cfg(any(target_os = "android", target_os = "windows"))]
 mod hardware;
 mod shader;
@@ -19,6 +20,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use crate::frame::{
     GpuWork, Pixels, Spent, Work, changed, mix, scenes_together, small_rect, srgb_to_linear, why_drawn,
 };
+use crate::light::{Lit, Tier};
 use crate::paint::{Change, Class, runs};
 use crate::pictures::{CELL, SIDE};
 use crate::scenes::{Make, Scenes};
@@ -240,11 +242,17 @@ struct Maker {
     vertex: gpu::VertexLayout,
     format: gpu::TextureFormat,
     cache: Option<PathBuf>,
+    /// Whether its pictures go to the half-float picture of light.rs, bloomed and tone mapped by their own passes.
+    high: bool,
 }
 
 impl Maker {
     fn make(&self, fs: &str, look: Option<u32>) -> gpu::RenderPipeline {
-        let constants: gpu::PipelineConstants = look.map(|n| ("LOOK".to_owned(), f64::from(n))).into_iter().collect();
+        let mut constants: gpu::PipelineConstants =
+            look.map(|n| ("LOOK".to_owned(), f64::from(n))).into_iter().collect();
+        if self.high {
+            constants.insert("HDR".to_owned(), 1.0);
+        }
         pipeline(&self.context, &self.shader, (&self.vertex, fs, &constants), self.format)
     }
 }
@@ -429,6 +437,7 @@ impl Image {
         let texel = match format {
             gpu::TextureFormat::R8Unorm => 1,
             gpu::TextureFormat::Rg8Unorm => 2,
+            gpu::TextureFormat::Rgba16Float => 8,
             _ => 4,
         };
         Self { texture, view, height, bytes: u64::from(width * height * layers * texel) }
@@ -523,6 +532,9 @@ pub struct Renderer<'w> {
     seen: bool,
     /// How many times smaller each way the music's pictures are drawn before being stretched onto the page.
     shrink: u32,
+    /// The music's pictures' light passes, and the tier asked for.
+    glow: glow::Glow,
+    tier: Tier,
     sampler: gpu::Sampler,
     waves: Waves,
     /// Textures made since the last frame's commands, readied before this one's first pass.
@@ -729,8 +741,18 @@ impl<'w> Renderer<'w> {
             shader: shader(&context, include_str!("../quad.wgsl"), "Quad"),
             vertex: quad_layout(),
             format,
-            cache,
+            cache: cache.clone(),
+            high: false,
         };
+        let high = Maker {
+            context: context.clone(),
+            shader: shader(&context, include_str!("../quad.wgsl"), "Quad"),
+            vertex: quad_layout(),
+            format: glow::HIGH,
+            cache,
+            high: true,
+        };
+        let glow = glow::Glow::new(&context, format, sampler, high);
         let glass = glass::Glass::new(&context, format, sampler);
         let pipeline = maker.make("fs_shapes", None);
         let plain_pipeline = maker.make("fs_plain", None);
@@ -765,6 +787,8 @@ impl<'w> Renderer<'w> {
             format,
             seen: false,
             shrink: 1,
+            glow,
+            tier: Tier::Full,
             sampler,
             waves: Waves { image: waves, places: [Place::default(); SLOTS], has: [None; SLOTS] },
             new,
@@ -799,7 +823,7 @@ impl<'w> Renderer<'w> {
             Target::Offscreen { width, height, .. } => u64::from(width * height * 4),
         };
         let pictures = self.pictures.bytes + self.waves.image.bytes;
-        let held = [screen, self.glass.bytes(), pictures, self.atlas.bytes, self.film.bytes()];
+        let held = [screen, self.glass.bytes() + self.glow.bytes(), pictures, self.atlas.bytes, self.film.bytes()];
         let [s, g, p, a, v] = held.map(|b| b >> 20);
         [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
     }
@@ -885,6 +909,7 @@ impl<'w> Renderer<'w> {
     /// Draws what was painted, and says where the time went.
     pub fn render(&mut self, painter: &mut Painter, clear: u32) -> Spent {
         self.scenes.ahead();
+        self.glow.scenes.ahead();
         let mut spent = Spent::default();
         let onscreen = matches!(self.target, Target::Surface { .. });
         let began = std::time::Instant::now();
@@ -1017,9 +1042,16 @@ impl<'w> Renderer<'w> {
         self.shrink = times.clamp(1, 4);
     }
 
+    /// Has the music's pictures lit at `tier` from the next frame on.
+    pub fn light(&mut self, tier: Tier) {
+        self.tier = tier;
+    }
+
     /// What the log is to say of the pipelines made since last asked, and of frames that waited for one.
     pub fn notes(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.scenes.notes)
+        let mut notes = std::mem::take(&mut self.scenes.notes);
+        notes.append(&mut self.glow.scenes.notes);
+        notes
     }
 
     /// While timed, the first shape that differed in the last changed frame.
@@ -1158,15 +1190,17 @@ impl<'w> Renderer<'w> {
     }
 
     /// Readies the glass for this frame: the picture the frame is drawn into when the screen can't be looked at,
-    /// and the one the music's pictures go into when drawn smaller, with where they lie among the shapes.
+    /// and the one the music's pictures go into when lit in high range or drawn smaller, with where they lie among
+    /// the shapes and whether lit so.
     #[allow(clippy::type_complexity)]
     fn ready_glass(
         &mut self,
         painter: &Painter,
-    ) -> (Option<gpu::TextureView>, Option<(gpu::TextureView, std::ops::Range<u32>)>) {
+    ) -> (Option<gpu::TextureView>, Option<(gpu::TextureView, std::ops::Range<u32>, bool)>) {
         // The glass's pictures are the screen's, turned as it is.
         self.glass.turn = self.turn;
-        let size = self.turn.size(self.size());
+        let (turn, window) = (self.turn, self.size());
+        let size = turn.size(window);
         let gone = &mut self.gone[(self.slot + 1) % FRAMES];
         let hands = (&*self.context, &mut self.new, &mut *gone);
         let scene = if painter.panes().is_empty() {
@@ -1177,14 +1211,25 @@ impl<'w> Renderer<'w> {
             self.glass.begin(hands, self.slot, size, panes, self.seen)
         };
         let quads = painter.quads();
-        let within = (self.shrink > 1).then(|| scenes_together(quads, painter.spans().map(|[q, ..]| q))).flatten();
-        let Some(within) = within else {
+        let (tier, high) = (self.tier, self.tier.high());
+        let shrink = if high { self.shrink } else { self.shrink.max(tier.shrink() as u32) };
+        let within = (shrink > 1 || high).then(|| scenes_together(quads, painter.spans().map(|[q, ..]| q)));
+        let Some(within) = within.flatten() else {
             self.glass.unshrink(gone);
+            self.glow.rest(gone);
             return (scene, None);
         };
-        let small = (size.0.div_ceil(self.shrink), size.1.div_ceil(self.shrink));
-        let view = self.glass.small((&*self.context, &mut self.new, gone), small);
-        (scene, Some((view, within)))
+        let view = if high {
+            self.glass.unshrink(gone);
+            let lit =
+                Lit::new(&quads[within.start as usize..within.end as usize], window, tier, |p| turn.point(p, window));
+            self.glow.begin((&*self.context, &mut self.new, gone), size, (tier, shrink), lit)
+        } else {
+            self.glow.rest(gone);
+            let small = (size.0.div_ceil(shrink), size.1.div_ceil(shrink));
+            self.glass.small((&*self.context, &mut self.new, gone), small)
+        };
+        (scene, Some((view, within, high)))
     }
 
     fn draw(
@@ -1229,25 +1274,30 @@ impl<'w> Renderer<'w> {
         self.work.passes += developed;
         // Shapes as sent before look as they did only while the textures they read and their pipelines are too.
         let mut still = !fresh && !textures && developed == 0;
-        let laid = layout(painter, clear, size, (self.shrink, self.seen));
+        let laid = layout(painter, clear, size, (self.shrink | (self.tier as u32) << 8, self.seen));
         let mut damage = Damage::none(self.shrink as f32);
         if self.laid == Some(laid) {
             damage.differ(self.instances.before(slot), quads, quad_bounds);
             damage.differ(self.glyphs.before(slot), glyphs, glyph_bounds);
             damage.differ(self.pics.before(slot), painter.pics(), pic_bounds);
         }
-        if let Some((small, within)) = &small {
+        if let Some((small, within, high)) = &small {
             let clear = gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack);
             let mut pass = open(encoder, "drawing", *small, clear);
             self.work.passes += 1;
             for (class, run) in runs(quads, within.clone()) {
                 let Class::Scene(look) = class else { continue };
-                let Some(pipeline) = self.scenes.get(look) else {
+                let scenes = if *high { &mut self.glow.scenes } else { &mut self.scenes };
+                let Some(pipeline) = scenes.get(look) else {
                     still = false;
                     continue;
                 };
                 instanced(&mut pass, pipeline, &globals, quad_buffer, run);
                 self.work.draws += 1;
+            }
+            drop(pass);
+            if *high {
+                self.work.passes += self.glow.spread(encoder);
             }
         }
         // The screen is readied after the work that does not need it, which then runs while it is still shown.
@@ -1280,13 +1330,17 @@ impl<'w> Renderer<'w> {
             mix(&mut under, bytemuck::cast_slice(&painter.pics()[p.start as usize..p.end as usize]));
             mix(&mut under, bytemuck::cast_slice(&glyphs[g.start as usize..g.end as usize]));
             for (class, run) in runs(quads, q) {
-                if let (Class::Scene(_), Some((_, within))) = (class, &small)
+                if let (Class::Scene(_), Some((_, within, high))) = (class, &small)
                     && within.start <= run.start
                     && run.end <= within.end
                 {
                     if run.start == within.start {
                         let rect = small_rect(&quads[within.start as usize..within.end as usize], size);
-                        self.glass.stretch(&mut pass, rect, size);
+                        if *high {
+                            self.glow.finish(&mut pass, rect, size, self.turn);
+                        } else {
+                            self.glass.stretch(&mut pass, rect, size);
+                        }
                         self.work.draws += 1;
                     }
                     continue;
@@ -1348,6 +1402,7 @@ impl Drop for Renderer<'_> {
         }
         self.film.destroy(c);
         self.glass.destroy(c);
+        self.glow.destroy(c);
         c.destroy_sampler(self.sampler);
         for e in &mut self.encoders {
             c.destroy_command_encoder(e);

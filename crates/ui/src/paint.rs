@@ -846,6 +846,11 @@ impl Painter {
         self.last().soft = blur * self.scale;
     }
 
+    /// Whether the music's pictures are among the shapes painted.
+    pub fn has_scene(&self) -> bool {
+        self.quads.iter().any(|q| matches!(q.class(), Class::Scene(_)))
+    }
+
     /// Music drawn by the GPU as light over what lies behind: `look` is the picture and its finish, `levels` are
     /// bass, middle, top and beat, and `middle` is how far down the box the picture's middle lies.
     #[allow(clippy::too_many_arguments)]
@@ -1056,6 +1061,7 @@ mod tests {
             ("glass", include_str!("glass.wgsl")),
             ("blur", include_str!("blur.wgsl")),
             ("pic", include_str!("pic.wgsl")),
+            ("post", include_str!("post.wgsl")),
         ];
         for (name, text) in all {
             let module = wgsl::parse_str(text).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(text)));
@@ -1073,14 +1079,32 @@ mod tests {
         let module = wgsl::parse_str(include_str!("quad.wgsl")).unwrap();
         let mut check = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty());
         let info = check.validate(&module).unwrap();
-        for look in (0..20).chain([1000]) {
-            let constants = [("LOOK".to_string(), f64::from(look))].into_iter().collect();
+        for (look, high) in (0..20).chain([1000]).flat_map(|n| [(n, false), (n, true)]) {
+            let constants = [("LOOK".to_string(), f64::from(look)), ("HDR".to_string(), f64::from(u8::from(high)))];
+            let constants = constants.into_iter().collect();
             let (m, i) = pipeline_constants::process_overrides(&module, &info, None, &constants).unwrap();
             let stage = Some(spv::PipelineOptions {
                 shader_stage: wgpu::naga::ShaderStage::Fragment,
                 entry_point: "fs_scene".into(),
             });
             spv::write_vec(&m, &i, &spv::Options::default(), stage.as_ref()).unwrap();
+        }
+    }
+
+    /// Each pass of the pictures' light writes out as SPIR-V too.
+    #[cfg(all(feature = "wgpu", target_os = "linux"))]
+    #[test]
+    fn the_light_passes_write_out_for_vulkan() {
+        use wgpu::naga::{back::spv, front::wgsl, valid};
+        let module = wgsl::parse_str(include_str!("post.wgsl")).unwrap();
+        let mut check = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty());
+        let info = check.validate(&module).unwrap();
+        let stages = [("vs", wgpu::naga::ShaderStage::Vertex)].into_iter().chain(
+            ["fs_bright", "fs_down", "fs_up", "fs_rays", "fs_finish"].map(|e| (e, wgpu::naga::ShaderStage::Fragment)),
+        );
+        for (entry_point, shader_stage) in stages {
+            let stage = Some(spv::PipelineOptions { shader_stage, entry_point: entry_point.into() });
+            spv::write_vec(&module, &info, &spv::Options::default(), stage.as_ref()).unwrap();
         }
     }
 

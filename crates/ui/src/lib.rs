@@ -9,9 +9,12 @@ mod film;
 mod frame;
 #[cfg(feature = "wgpu")]
 mod glass;
+#[cfg(feature = "wgpu")]
+mod glow;
 pub mod hdr;
 #[cfg(feature = "wgpu")]
 mod kept;
+mod light;
 pub mod look;
 mod paint;
 mod pick;
@@ -26,6 +29,7 @@ mod timing;
 mod wave;
 
 pub use frame::{GpuWork, Pixels, Spent, Work};
+pub use light::{Tier, Tiers};
 #[cfg(target_os = "windows")]
 pub use paint::adapter_luid;
 pub use paint::{

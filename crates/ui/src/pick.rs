@@ -422,6 +422,11 @@ impl<'w> Renderer<'w> {
         each!(&mut self.inner, r => r.shrink_pictures(times));
     }
 
+    /// Has the music's pictures lit at `tier` from the next frame on, as far as the GPU can.
+    pub fn light(&mut self, tier: crate::Tier) {
+        each!(&mut self.inner, r => r.light(tier));
+    }
+
     pub fn notes(&mut self) -> Vec<String> {
         each!(&mut self.inner, r => r.notes())
     }

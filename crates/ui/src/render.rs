@@ -3,6 +3,8 @@ use std::fmt;
 use crate::film::Film;
 use crate::frame::{GpuWork, Pixels, Spent, Work, changed, scenes_together, small_rect, srgb_to_linear, why_drawn};
 use crate::glass::Glass;
+use crate::glow::Glow;
+use crate::light::{Lit, Tier};
 use crate::paint::{Change, Class, runs};
 use crate::pictures::{CELL, SIDE};
 use crate::scenes::{Maker, Scenes};
@@ -97,6 +99,9 @@ pub struct Renderer<'w> {
     work: Work,
     /// How many times smaller each way the music's pictures are drawn before being stretched onto the page.
     shrink: u32,
+    /// The music's pictures' light passes, where the GPU can draw them, and the tier asked for.
+    glow: Option<Glow>,
+    tier: Tier,
 }
 
 impl<'w> Renderer<'w> {
@@ -344,10 +349,12 @@ impl<'w> Renderer<'w> {
             stride: size_of::<Quad>(),
             attributes: &QUAD_ATTRIBUTES,
             kept,
+            high: false,
         };
         let pipeline = quad.make("fs_shapes", None);
         let plain_pipeline = quad.make("fs_plain", None);
         quad.kept.keep();
+        let glow = Glow::new(adapter, quad.clone(), format);
         let scenes = Scenes::new(quad);
         let pics = Instances::new(&device, 64 * size_of::<Pic>());
         let instances = Instances::new(&device, 256 * size_of::<Quad>());
@@ -387,6 +394,8 @@ impl<'w> Renderer<'w> {
             what_changed: None,
             work: Work::default(),
             shrink: 1,
+            glow,
+            tier: Tier::Full,
             about: format!(
                 "{:?} on {} ({} {}), {:?}, glass {} the screen, its pixels {format:?}",
                 info.backend,
@@ -431,7 +440,8 @@ impl<'w> Renderer<'w> {
             Target::Offscreen { texture, .. } => bytes(texture),
         };
         let pictures = bytes(&self.pictures) + self.waves.bytes();
-        let held = [screen, self.glass.bytes(), pictures, bytes(&self.atlas), self.film.bytes()];
+        let glass = self.glass.bytes() + self.glow.as_ref().map_or(0, Glow::bytes);
+        let held = [screen, glass, pictures, bytes(&self.atlas), self.film.bytes()];
         let [s, g, p, a, v] = held.map(|b| b >> 20);
         [("screen", s), ("glass", g), ("pictures", p), ("glyphs", a), ("video", v)]
     }
@@ -474,6 +484,9 @@ impl<'w> Renderer<'w> {
     /// Draws what was painted, and says where the time went.
     pub fn render(&mut self, painter: &mut Painter, clear: u32) -> Spent {
         self.scenes.ahead();
+        if let Some(g) = &mut self.glow {
+            g.scenes.ahead();
+        }
         let mut spent = Spent::default();
         let began = std::time::Instant::now();
         if matches!(self.target, Target::Surface { .. }) {
@@ -597,9 +610,20 @@ impl<'w> Renderer<'w> {
         self.shrink = times.clamp(1, 4);
     }
 
+    /// Has the music's pictures lit at `tier` from the next frame on, as far as the GPU can.
+    pub fn light(&mut self, tier: Tier) {
+        self.tier = tier;
+    }
+
+    fn tier(&self) -> Tier {
+        if self.glow.is_some() { self.tier } else { Tier::Bare }
+    }
+
     /// What the log is to say of the pipelines made since last asked, and of frames that waited for one.
     pub fn notes(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.scenes.notes)
+        let mut notes = std::mem::take(&mut self.scenes.notes);
+        notes.extend(self.glow.as_mut().map(|g| std::mem::take(&mut g.scenes.notes)).into_iter().flatten());
+        notes
     }
 
     /// While timed, the first shape that differed in the last changed frame.
@@ -636,34 +660,55 @@ impl<'w> Renderer<'w> {
         readback.unmap();
     }
 
-    /// Draws the music's pictures into the small picture, when they are to be drawn smaller: where they lie among
-    /// the shapes, or none when drawn as they are.
+    /// Draws the music's pictures into the high-range picture and spreads their light, or into the small picture
+    /// when they are drawn smaller: where they lie among the shapes and whether lit so, or none when drawn as they are.
     fn small_pictures(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         painter: &Painter,
         quad_bytes: u64,
-    ) -> Option<std::ops::Range<u32>> {
+    ) -> Option<(std::ops::Range<u32>, bool)> {
         let quads = painter.quads();
-        let within = (self.shrink > 1).then(|| scenes_together(quads, painter.spans().map(|[q, ..]| q))).flatten();
-        let Some(within) = within else {
+        let tier = self.tier();
+        let shrink = if tier.high() { self.shrink } else { self.shrink.max(tier.shrink() as u32) };
+        let within = (shrink > 1 || tier.high()).then(|| scenes_together(quads, painter.spans().map(|[q, ..]| q)));
+        let Some(within) = within.flatten() else {
             self.glass.unshrink();
+            self.glow.iter_mut().for_each(Glow::rest);
             return None;
         };
         let (w, h) = self.size();
-        let small = self.glass.small(&self.device, &self.queue, (w.div_ceil(self.shrink), h.div_ceil(self.shrink)));
+        let small = match self.glow.as_mut().filter(|_| tier.high()) {
+            Some(glow) => {
+                self.glass.unshrink();
+                let lit = Lit::new(&quads[within.start as usize..within.end as usize], (w, h), tier, |p| p);
+                glow.begin((&self.device, &self.queue), (w, h), (tier, shrink), &lit)
+            }
+            None => {
+                self.glow.iter_mut().for_each(Glow::rest);
+                self.glass.small(&self.device, &self.queue, (w.div_ceil(shrink), h.div_ceil(shrink)))
+            }
+        };
         let mut pass = open(encoder, &small, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), self.timing.as_ref());
         self.work.passes += 1;
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
         for (class, run) in runs(quads, within.clone()) {
             let Class::Scene(look) = class else { continue };
-            let Some(pipeline) = self.scenes.get(look) else { continue };
+            let pipeline = match self.glow.as_mut().filter(|_| tier.high()) {
+                Some(glow) => glow.scenes.get(look),
+                None => self.scenes.get(look),
+            };
+            let Some(pipeline) = pipeline else { continue };
             pass.set_pipeline(pipeline);
             pass.draw(0..4, run);
             self.work.draws += 1;
         }
-        Some(within)
+        drop(pass);
+        if let Some(glow) = self.glow.as_ref().filter(|_| tier.high()) {
+            self.work.passes += glow.spread(encoder, self.timing.as_ref());
+        }
+        Some((within, tier.high()))
     }
 
     fn draw(
@@ -759,14 +804,17 @@ impl<'w> Renderer<'w> {
             if !q.is_empty() {
                 pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
                 for (class, run) in runs(quads, q) {
-                    if let (Class::Scene(_), Some(within)) = (class, &small)
+                    if let (Class::Scene(_), Some((within, high))) = (class, &small)
                         && within.start <= run.start
                         && run.end <= within.end
                     {
                         if run.start == within.start {
                             let size = self.size();
                             let rect = small_rect(&quads[within.start as usize..within.end as usize], size);
-                            self.glass.stretch(&mut pass, rect, size);
+                            match self.glow.as_ref().filter(|_| *high) {
+                                Some(glow) => glow.finish(&mut pass, rect, size),
+                                None => self.glass.stretch(&mut pass, rect, size),
+                            }
                             pass.set_bind_group(0, &self.bind_group, &[]);
                             pass.set_vertex_buffer(0, self.instances.slice(..quad_bytes));
                             self.work.draws += 1;
@@ -1309,6 +1357,46 @@ mod tests {
         assert!(worst.0 < 12.0, "look {} differs by {:.2} drawn halved", worst.1, worst.0);
     }
 
+    /// A page with a picture lit at each tier: the passes each runs, the pictures each holds, and how alike they look.
+    #[test]
+    fn each_tier_of_light_runs_its_passes_and_looks_alike() {
+        let (w, h) = (216.0, 464.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        if r.glow.is_none() {
+            return;
+        }
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut drawn = Vec::new();
+        for (tier, passes) in [(Tier::Full, 12), (Tier::Lean, 10), (Tier::Bare, 2)] {
+            r.light(tier);
+            music_page(&mut p, (w, h), Some(15));
+            r.render(&mut p, 0);
+            r.scenes.settle();
+            r.glow.as_mut().unwrap().scenes.settle();
+            r.render(&mut p, 0);
+            let px = pixels(&r);
+            assert!(px.chunks(4).any(|c| c[..3].iter().any(|v| *v > 40)), "{tier:?}: the picture shows");
+            let work = r.work();
+            assert_eq!(work.passes, passes * 2, "{tier:?}: the picture, its light's passes, then the page");
+            drawn.push((px, r.glow.as_ref().unwrap().bytes()));
+        }
+        let off =
+            |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.len() as f64;
+        assert!(off(&drawn[0].0, &drawn[1].0) < 10.0, "lean looks like full: {:.2}", off(&drawn[0].0, &drawn[1].0));
+        assert!(off(&drawn[0].0, &drawn[2].0) < 24.0, "bare like full: {:.2}", off(&drawn[0].0, &drawn[2].0));
+        // The bar over the pictures is drawn after them, as it is, at every tier.
+        let at = ((h as usize - 55) * w as usize + 60) * 4;
+        assert!(drawn.iter().all(|d| d.0[at..at + 3] == drawn[0].0[at..at + 3]));
+        let bytes = drawn.iter().map(|d| d.1).collect::<Vec<_>>();
+        assert!(bytes[0] > bytes[1] && bytes[1] > 0 && bytes[2] == 0, "smaller pictures down the tiers: {bytes:?}");
+        // A page without the pictures lets go of the light's pictures.
+        r.light(Tier::Full);
+        music_page(&mut p, (w, h), None);
+        r.render(&mut p, 0);
+        assert_eq!(r.glow.as_ref().unwrap().bytes(), 0);
+    }
+
     /// How long the GPU takes for each look over a whole phone's page, as it is and smaller: run by hand.
     #[test]
     #[ignore = "a measurement with the GPU's timestamps, not a check"]
@@ -1340,6 +1428,39 @@ mod tests {
              {:.2} ms without them, in software",
             ms[0], ms[1], ms[2], ms[3]
         );
+    }
+
+    /// How long the GPU takes for a look over a whole phone's page at each tier of light: run by hand.
+    #[test]
+    #[ignore = "a measurement with the GPU's timestamps, not a check"]
+    fn each_tier_of_light_takes_less_of_the_gpu() {
+        let (w, h) = (1080.0, 2316.0);
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(w as u32, h as u32) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let looks = [0, 8, 14, 15, 17, 18];
+        for tier in [Tier::Full, Tier::Lean, Tier::Bare] {
+            r.light(tier);
+            let mut took = std::time::Duration::ZERO;
+            for look in looks {
+                music_page(&mut p, (w, h), Some(look));
+                r.render(&mut p, 0);
+                r.scenes.settle();
+                r.glow.iter_mut().for_each(|g| g.scenes.settle());
+                r.timed(true);
+                for _ in 0..3 {
+                    r.render(&mut p, 0);
+                    let _ = r.device.poll(wgpu::PollType::wait_indefinitely());
+                }
+                let gpu = r.gpu_work().unwrap_or_default();
+                took += std::time::Duration::from_nanos(gpu.ns[0] / u64::from(gpu.frames.max(1)));
+                r.timed(false);
+            }
+            println!(
+                "{tier:?}: {:.2} ms a frame over a page, in software",
+                took.as_secs_f64() * 1e3 / looks.len() as f64
+            );
+        }
     }
 
     /// A decoded frame of stripes and a ramp, so that a blur and a cut show in the pixels.
@@ -1774,15 +1895,18 @@ mod tests {
         let Ok(mut r) = Renderer::offscreen(w, h) else { return };
         let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
         let colours = [0xffff_5a3c, 0xff6a_3cff, 0xffff_d9a0];
+        let tiers = [(Tier::Full, ""), (Tier::Lean, "_lean"), (Tier::Bare, "_bare")];
+        let shots = [("drop", [0.9, 0.6, 0.5, 0.8]), ("lull", [0.2, 0.3, 0.2, 0.0])];
         for look in [0, 4, 8, 9, 10, 13, 14, 15, 16, 17, 18] {
-            for (name, levels) in [("drop", [0.9, 0.6, 0.5, 0.8]), ("lull", [0.2, 0.3, 0.2, 0.0])] {
+            for ((name, levels), (tier, kind)) in shots.into_iter().flat_map(|s| tiers.map(|t| (s, t))) {
+                r.light(tier);
                 p.begin(1.0);
                 p.scene((0.0, 0.0, w as f32, h as f32), 0.0, (look, 0), 0.4, 7.3, levels, colours, 0.45);
                 r.render(&mut p, 0);
                 let px = pixels(&r);
                 let mut out = format!("P6 {w} {h} 255\n").into_bytes();
                 out.extend(px.chunks(4).flat_map(|c| [c[2], c[1], c[0]]));
-                std::fs::write(format!("{dir}/{look:02}_{name}.ppm"), out).unwrap();
+                std::fs::write(format!("{dir}/{look:02}_{name}{kind}.ppm"), out).unwrap();
             }
         }
     }

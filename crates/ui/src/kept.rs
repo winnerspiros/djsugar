@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Kept {
     cache: Option<wgpu::PipelineCache>,
     file: Option<PathBuf>,

@@ -38,6 +38,8 @@ const TAU: f32 = 6.2831853;
 const ANY_LOOK: u32 = 1000u;
 // The one look a pipeline draws, or any, as each quad says.
 override LOOK: u32 = ANY_LOOK;
+// Whether the pictures go to a high-range picture whose own passes bloom, light and tone map them (light.rs).
+override HDR: bool = false;
 
 fn linear(c: u32) -> vec4<f32> {
     let s = unpack4x8unorm(c);
@@ -435,9 +437,9 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
     }
 }
 
-// The picture lit as relief in HDR: its brightness is its height, sloped from the pixels beside it, under a key
-// light in the cover's colour that swells on the beat, a fill from below, a rim from behind with the bass, and
-// shafts through haze from above; bright cores bloom. `side` is the pixels to one unit of `p`.
+// The picture lit as relief: its brightness is its height, under a key light in the cover's colour that swells on
+// the beat, a fill from below and a rim with the bass; then shafts and bloom, left in high range to their own
+// passes (post.wgsl), where highlights may pass white. `side` is the pixels to one unit of `p`.
 fn lit(c0: vec3<f32>, p: vec2<f32>, side: f32, t: f32, l: vec4<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
     let lum = dot(c0, vec3(0.2126, 0.7152, 0.0722));
     let slope = clamp(vec2(dpdx(lum), dpdy(lum)) * side * 0.02 * (0.7 + l.x * 0.6), vec2(-3.0), vec2(3.0));
@@ -452,9 +454,12 @@ fn lit(c0: vec3<f32>, p: vec2<f32>, side: f32, t: f32, l: vec4<f32>, a: vec3<f32
     var col = c0 * mix(vec3(1.0), dif / (1.2 + l.w * 0.6), 0.75) * ao;
     // Blinn-Phong highlights and a Schlick rim: only slopes catch them, the flat face stays as drawn.
     let nh = max(dot(nrm, vec3(-0.28, -0.364, 0.888)), 0.0);
-    col += keyc * max(pow(nh, 60.0) - 0.0008, 0.0) * min(lum * 3.0, 1.0) * 1.6;
+    col += keyc * max(pow(nh, 60.0) - 0.0008, 0.0) * min(lum * 3.0, 1.0) * select(1.6, 3.2, HDR);
     let fres = pow(1.0 - nrm.z, 3.0);
     col += c * fres * (0.6 + l.x * 1.4) * min(lum * 4.0, 1.0);
+    if HDR {
+        return col + mix(a, c, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.12;
+    }
     // Shafts falling from above through haze, thick as the music is loud.
     let src = p - vec2(-0.35, -1.6);
     let shaft = noise(vec2(atan2(src.x, src.y) * 9.0, t * 0.15)) * noise(vec2(atan2(src.x, src.y) * 23.0 + 4.0, t * 0.1));
@@ -495,6 +500,10 @@ fn scene(i: Out) -> vec4<f32> {
     // Finishing: fine lines as on a screen, or a grain that moves.
     if post == 4u { col *= 0.85 + 0.15 * sin(i.local.y * 1.6); }
     if post == 5u { col += (hash(i.local + fract(t) * 91.0) - 0.5) * 0.05; }
+    let edge = smoothstep(0.0, 1.0, (i.half.x - i.local.x) / max(i.shape.x, 0.001));
+    if HDR {
+        return vec4(max(col, vec3(0.0)), 1.0) * edge * come;
+    }
     // Its colours a little deeper, then ACES's filmic curve so the brightest beats roll off, not clip.
     col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.15), vec3(0.0));
     col *= 0.95 + 0.3 * (l.x + l.y) * 0.5;
@@ -504,7 +513,6 @@ fn scene(i: Out) -> vec4<f32> {
     col = pow(max(sqrt(col) + tri / 255.0, vec3(0.0)), vec3(2.0));
     // Light on what lies behind, not a picture in a box: where it is dark the ground shows through, only a
     // little dimmed so the light tells, and it thins away to nothing over its rounding, with no edge to see.
-    let edge = smoothstep(0.0, 1.0, (i.half.x - i.local.x) / max(i.shape.x, 0.001));
     let bright = max(col.r, max(col.g, col.b));
     let cover = clamp(bright * 1.4, 0.3, 0.92);
     return vec4(col, cover) * edge * come;

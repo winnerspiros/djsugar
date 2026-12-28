@@ -163,6 +163,8 @@ pub struct Ui {
     gpu_sent: [u64; 4],
     /// The GPU's own time over frames, as it comes back from it.
     gpu_work: sugar_ui::GpuWork,
+    /// The music's pictures' tier of light, from the GPU's time, and when it was last told that time.
+    tiers: (sugar_ui::Tiers, std::time::Instant),
     /// Frames kept as shown, and drawn for a new screen, waiting pictures, a change or a video's picture, since
     /// the last note.
     frames_kept: [u32; 5],
@@ -262,6 +264,7 @@ impl Ui {
             drawn_work: Default::default(),
             gpu_sent: [0; 4],
             gpu_work: Default::default(),
+            tiers: (Default::default(), std::time::Instant::now()),
             frames_kept: [0; 5],
             gpu_held: [("", 0); 5],
             gpu_pool: None,
@@ -409,7 +412,10 @@ impl Ui {
         self.painter.frame(self.scale, |p| sugar::paint(p, state, w, h));
         self.painter.shift(self.inset.0, self.inset.1);
         let painted = std::time::Instant::now();
-        renderer.timed(log::on());
+        // The music's pictures are lit as richly as the GPU's own time allows, so it is asked while they show.
+        let lit = self.painter.has_scene();
+        renderer.timed(log::on() || lit);
+        renderer.light(self.tiers.0.tier());
         // The music's pictures cost the GPU most of a frame on a hot phone: drawn smaller there, a quarter or a ninth
         // of their pixels, stretched to the page; as they are on a cool one.
         renderer.shrink_pictures(match djsugar_engine::background::heat() {
@@ -459,6 +465,15 @@ impl Ui {
         }
         self.gpu_held = renderer.gpu_megabytes();
         if let Some(w) = renderer.gpu_work() {
+            let (was, secs) = (self.tiers.0.tier(), self.tiers.1.elapsed().as_secs_f32());
+            self.tiers.1 = std::time::Instant::now();
+            let tier = if lit { self.tiers.0.heed(w.frames, w.ns.iter().sum(), secs) } else { was };
+            if tier != was && log::on() {
+                let ms = w.ns.iter().sum::<u64>() as f64 / f64::from(w.frames.max(1)) / 1e6;
+                log::note(&format!(
+                    "the music's pictures lit at {tier:?} from {was:?}: the GPU took {ms:.1} ms a frame"
+                ));
+            }
             self.gpu_work.frames += w.frames;
             for (sum, ns) in self.gpu_work.ns.iter_mut().zip(w.ns) {
                 *sum += ns;
