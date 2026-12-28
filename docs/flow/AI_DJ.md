@@ -138,6 +138,27 @@ per-band gain per 0.25 s, ramp fit inside the decoded overlap. Results (eval in 
   (bass P/R 0.94/0.92, distortion 0.96/0.82, compressor 0.53/0.66, none 0.57/0.52).
 - UnmixDB has no filters, echo, stems, scratches or samples: those lanes stay measured only on renders.
 
+### 200-mix pilot decode and its pseudo lanes on UnmixDB (2026-12-28)
+`decode/events/`: evdec-0/1/2 decoded 199 of 200 pilot mixes (170 ok, 29 download failures); `events.py` gives
+4081 changes, 1654 with per-bar audio features (gs://.../corpus/v0/events_pilot200.jsonl.gz).
+`unmix_lanes.py` runs the same features and `pseudo_actions` rules on UnmixDB. Its mixes are clean linear
+crossfades with a perfect grid, so any firing is a false alarm. The window is the overlap plus 2 bars:
+
+| lane | false alarms per change, UnmixDB (2460; stems on 188) | fires per change, pilot (1654) |
+|---|---|---|
+| cut | 0.000 | 0.019 |
+| filter (lp or hp) | 0.754 | 0.314 |
+| filter_hp | 0.143 | 0.213 |
+| echo_tail | 0.024 | 0.002 |
+| bass_swap | 0.750 | 0.341 |
+| drums_out | 0.271 | 0.124 |
+| acapella_like | 0.016 | 0.054 |
+
+So the filter, echo, bass-swap and drums-out rules fire at least as often on clean fades as on real sets. They
+carry no label signal, and C is not trained on them. Only cut vs blend (from the DTW overlap) and the per-bar
+features are used. To get real labels, these rules need replacing, for example by a constrained per-deck fit
+against the track audio.
+
 Gaps to fix before C: whole-set decodes, a sample/scratch detector with real recall, per-lane
 confidence calibrated on renders of known programs, and per-beat resampling in `lanes.rs` order.
 P and S do not need the translator: they train on cue points and tracklists.
@@ -190,6 +211,29 @@ Artifacts: gs://djsugar-flow-recreate/models/s/ (onnx, s.pt, s_metrics.json, tra
 P v2 per-bar audio features: `fetch_feats.py` (YouTube, about 2 tracks a minute) resumed at nice 19 on
 the 1-CPU host, shard 0 of 1, into `p2/feats/` (synced to gs://.../models/p2_feats/); P v2 trains once
 most of the 1423 Raveform tracks are in.
+
+Overlap model v2 (2026-12-28, shipped as `res/models/flow_overlap.trees`). This is the table behind
+`technique::median_bars` (the candidate lengths). It is retrained with the 868 pilot changes whose DTW overlap is
+usable, with their key, vocals, loudness and genre features. Their class one-hot is cut (under 1 bar) or blend, as
+for the Raveform rows, because the pseudo lanes above carry no signal. Held out by mix (crc32 % 5 == 0), scored
+the way the app reads it (the median bucket):
+
+| held-out set | model | median bucket hit | within 1 bucket | log loss |
+|---|---|---|---|---|
+| pilot, 218 changes | v1 (shipped before) | 0.353 | 0.706 | 1.753 |
+| pilot, 218 changes | v1 data, retrained | 0.367 | 0.725 | 1.726 |
+| pilot, 218 changes | **v2** | **0.376** | **0.789** | **1.472** |
+| Raveform + Greek, 3772 changes | v1 data, retrained | acc 0.427 | | 1.356 |
+| Raveform + Greek, 3772 changes | v2 | acc 0.429 | | 1.357 |
+| pilot blends only, 195 changes | v1 / v2 / always 16 bars | 0.277 / 0.303 / 0.256 | | 1.960 / 1.646 |
+
+v1 is scored on the 3772 rows as well, but it was trained on them, so that row is left out. The pilot test is
+small, so +2.3 points of median hit is about 5 changes. The fold is by mix, not by DJ.
+The technique prior is still not shipped (`TECH_SHARE = 0`): on the 118 held-out heard seams it scores log loss
+1.434, worse than the class prior at 1.182. Artifacts are in gs://djsugar-flow-recreate/models/technique_v2/.
+Judge: v3.7 has the beat-sync fix. Its clean renders are grid-aligned by the measured A/B lag, and it reads
+beat-phasor features for A alone, B alone and the overlap. Clean vs beat-error clips on held-out mixes score
+0.815 (v2.3: about 0.51), and it is on `npu` as flow_judge.onnx.
 
 New gold (`gold/`): mixesdb-2024 (about 100k ordered tracklists) feeds S once tracks are tied to
 artist/genre embeddings the app can compute; iheart-airplay for radio-style order; UnmixDB has true
