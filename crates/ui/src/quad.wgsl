@@ -636,6 +636,43 @@ fn column(i: Out, c: i32) -> vec4<f32> {
     return bars(i, p, a.x * 0.5, vec4(1.0, parts) * amp, alpha, i.fill * alpha);
 }
 
+// A stretch of soft light in haze from a to b, as wide as w.x and w.y from its axis at each end, lying at t.x
+// to t.y of its beam's length: brightest on the axis and near the lens, gone at its edge and far end, and added.
+fn beam(i: Out) -> vec4<f32> {
+    let corner = -i.half;
+    let a = unpack2x16float(i.more.x) + corner;
+    let b = unpack2x16float(i.more.y) + corner;
+    let w = unpack2x16float(i.raw);
+    let code = u32(i.shape.y);
+    let t = vec2(f32(code >> 10u), f32(code & 1023u)) / 1023.0;
+    let run = b - a;
+    let s = dot(i.local - a, run) / max(dot(run, run), 1e-3);
+    let r = mix(w.x, w.y, clamp(s, 0.0, 1.0)) + 0.75;
+    let off = length(i.local - a - run * s) / r;
+    let along = mix(t.x, t.y, clamp(s, 0.0, 1.0));
+    let across = pow(clamp(1.0 - off * off, 0.0, 1.0), 1.6) + exp(-off * off * 20.0) * 0.5;
+    let fall = (1.0 - along) * (1.0 - along) * 0.85 + 0.15 * (1.0 - along) + exp(-along * 14.0) * 0.8;
+    let k = across * fall * f32(s >= 0.0 && s < 1.0);
+    // A grain under a level's step, so the long soft ramp shows no bands.
+    let grain = (hash(floor(i.pos.xy)) - 0.5) / 255.0 * f32(k > 0.002);
+    return vec4(max(i.fill.rgb * k + vec3(grain), vec3(0.0)), 0.0);
+}
+
+// A soft glow on the ellipse with axes u and v about c: a lens's bloom, or a pool of light lying on the floor in
+// perspective, its heart as hard as the border says. Added to what lies behind.
+fn halo(i: Out) -> vec4<f32> {
+    let u = unpack2x16float(i.more.x);
+    let v = unpack2x16float(i.more.y);
+    let p = i.local + i.half - unpack2x16float(i.raw);
+    let det = u.x * v.y - u.y * v.x;
+    let q = vec2(p.x * v.y - p.y * v.x, u.x * p.y - u.y * p.x) / select(det, 1e-3, abs(det) < 1e-3);
+    let d = dot(q, q);
+    let heart = i.shape.y;
+    let k = (exp(-d * 3.5) * (1.0 - heart) + exp(-d * 24.0) * heart * 2.0) * clamp((1.0 - d) * 4.0, 0.0, 1.0);
+    let grain = (hash(floor(i.pos.xy)) - 0.5) / 255.0 * f32(k > 0.002);
+    return vec4(max(i.fill.rgb * k + vec3(grain), vec3(0.0)), 0.0);
+}
+
 // The music's pictures alone, each look in a pipeline of its own when LOOK names it: a pixel of one look then
 // costs what that look takes, not what the largest of them all would.
 @fragment
@@ -646,6 +683,12 @@ fn fs_scene(i: Out) -> @location(0) vec4<f32> {
 // Every other shape, without the pictures' weight.
 @fragment
 fn fs_shapes(i: Out) -> @location(0) vec4<f32> {
+    if i.shape.w < -7.5 {
+        return halo(i);
+    }
+    if i.shape.w < -6.5 {
+        return beam(i);
+    }
     if i.shape.w < -5.5 {
         return wave(i);
     }

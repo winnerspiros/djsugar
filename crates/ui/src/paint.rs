@@ -72,6 +72,30 @@ pub(crate) fn runs(quads: &[Quad], span: std::ops::Range<u32>) -> impl Iterator<
     })
 }
 
+/// Two lengths in pixels as the shaders' two half floats.
+fn pack_px(x: f32, y: f32) -> u32 {
+    u32::from(half(x)) | u32::from(half(y)) << 16
+}
+
+/// A float as a half float, near enough for pixels: to a pixel up to 2048 and under 65504 in size.
+fn half(v: f32) -> u16 {
+    let b = v.clamp(-65504.0, 65504.0).to_bits();
+    let sign = (b >> 16 & 0x8000) as u16;
+    let exp = (b >> 23 & 0xff) as i32 - 127 + 15;
+    if exp <= 0 {
+        return sign;
+    }
+    let mant = (b & 0x7f_ffff) + 0x1000;
+    let (exp, mant) = if mant > 0x7f_ffff { (exp + 1, 0) } else { (exp, mant) };
+    sign | (exp.min(30) as u16) << 10 | (mant >> 13) as u16
+}
+
+/// `area` (left, top, right, bottom) cut to `clip` (x, y, width, height), or none when nothing is left.
+fn cut_to(area: [f32; 4], [x, y, w, h]: [f32; 4]) -> Option<[f32; 4]> {
+    let c = [area[0].max(x), area[1].max(y), area[2].min(x + w), area[3].min(y + h)];
+    (c[2] - c[0] >= 0.5 && c[3] - c[1] >= 0.5).then_some(c)
+}
+
 fn turns(a: f32) -> u32 {
     (a.rem_euclid(1.0) * 65535.0).round() as u32
 }
@@ -391,7 +415,11 @@ impl Painter {
         let from = mark.0.min(self.quads.len());
         for q in &mut self.quads[from..] {
             (q.rect[0], q.rect[1]) = (q.rect[0] + dx, q.rect[1] + dy);
-            (q.fill, q.stroke, q.fill2) = (dim(q.fill), dim(q.stroke), dim(q.fill2));
+            q.fill = dim(q.fill);
+            // Light's two words hold places, not colours.
+            if q.radial > -6.5 {
+                (q.stroke, q.fill2) = (dim(q.stroke), dim(q.fill2));
+            }
         }
         let from = mark.1.min(self.glyphs.len());
         for g in &mut self.glyphs[from..] {
@@ -899,6 +927,37 @@ impl Painter {
         self.rect(x0, y0, w, h, round, colour);
         let q = self.last();
         (q.stroke, q.fill2, q.arc, q.radial) = (packed[0], packed[1], packed[2], -3.0);
+    }
+
+    /// A stretch of soft light from `a` to `b`, `w` from its axis at each end and lying at `t` of its beam's
+    /// length, added to what lies behind and cut to `clip`: a beam drawn as a few costs only the pixels near it.
+    pub fn beam(&mut self, a: (f32, f32), b: (f32, f32), w: (f32, f32), t: (f32, f32), colour: u32, clip: [f32; 4]) {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let n = dx.hypot(dy).max(1e-3);
+        let (nx, ny) = (-dy / n, dx / n);
+        let (ox, oy) = ((w.0.max(w.1) + 1.0) * nx.abs(), (w.0.max(w.1) + 1.0) * ny.abs());
+        let area = [a.0.min(b.0) - ox, a.1.min(b.1) - oy, a.0.max(b.0) + ox, a.1.max(b.1) + oy];
+        let Some([x0, y0, x1, y1]) = cut_to(area, clip) else { return };
+        let s = self.scale;
+        let at = |(x, y): (f32, f32)| pack_px((x - x0) * s, (y - y0) * s);
+        let code = |v: f32| (v.clamp(0.0, 1.0) * 1023.0).round() as u32;
+        self.rect(x0, y0, x1 - x0, y1 - y0, 0.0, colour);
+        let q = self.last();
+        (q.stroke, q.fill2, q.arc, q.radial) = (at(a), at(b), pack_px(w.0 * s, w.1 * s), -7.0);
+        q.border = (code(t.0) << 10 | code(t.1)) as f32;
+    }
+
+    /// A soft glow on the ellipse about `c` with axes `u` and `v`, its heart `heart` hard, added to what lies
+    /// behind and cut to `clip`: a lens's bloom, or a pool of light on the floor in perspective.
+    pub fn halo(&mut self, c: (f32, f32), u: (f32, f32), v: (f32, f32), heart: f32, colour: u32, clip: [f32; 4]) {
+        let (hx, hy) = (u.0.abs() + v.0.abs() + 1.0, u.1.abs() + v.1.abs() + 1.0);
+        let Some([x0, y0, x1, y1]) = cut_to([c.0 - hx, c.1 - hy, c.0 + hx, c.1 + hy], clip) else { return };
+        let s = self.scale;
+        self.rect(x0, y0, x1 - x0, y1 - y0, 0.0, colour);
+        let q = self.last();
+        (q.stroke, q.fill2, q.arc) =
+            (pack_px(u.0 * s, u.1 * s), pack_px(v.0 * s, v.1 * s), pack_px((c.0 - x0) * s, (c.1 - y0) * s));
+        (q.border, q.radial) = (heart.clamp(0.0, 1.0), -8.0);
     }
 
     /// Two notes beamed, drawn as one shape about (`cx`, `cy`), `u` from its middle to its edge.
