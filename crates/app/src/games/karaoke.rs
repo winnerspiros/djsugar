@@ -80,6 +80,8 @@ pub enum Tap {
     /// The settings pane: which of its parts, and open or shut where it lies over the stage.
     Pane(u8),
     Panel,
+    /// The voices' and the song's levels, opened from the stage in one touch.
+    Mixer,
     Restart,
     Pause,
     Stop,
@@ -101,6 +103,12 @@ pub enum Slider {
     Reverb,
     Echo,
     Tune,
+    /// A singer's microphone, by their seat in the party.
+    Gain(u8),
+    /// The voices heard back in the speakers.
+    Monitor,
+    /// The song under the voices.
+    Music,
 }
 
 impl Tap {
@@ -125,7 +133,8 @@ impl Slider {
             Slider::Key => 25,
             Slider::Tempo => (TEMPO_STEPS * 2 + 1) as usize,
             Slider::Delay => 41,
-            Slider::Reverb | Slider::Echo | Slider::Tune => 21,
+            Slider::Reverb | Slider::Echo | Slider::Tune | Slider::Monitor | Slider::Music => 21,
+            Slider::Gain(_) => GAIN_STEPS + 1,
         }
     }
 
@@ -138,6 +147,12 @@ impl Slider {
             Slider::Reverb => (k.fx.reverb * 20.0).round() as usize,
             Slider::Echo => (k.fx.echo * 20.0).round() as usize,
             Slider::Tune => (k.fx.tune * 20.0).round() as usize,
+            Slider::Gain(i) => {
+                let g = k.singers.get(usize::from(i)).map_or(1.0, |g| g.gain);
+                ((g * GAIN_STEPS as f32 / MOST_GAIN).round() as usize).min(GAIN_STEPS)
+            }
+            Slider::Monitor => (k.levels.monitor * 20.0).round() as usize,
+            Slider::Music => (k.levels.music * 20.0).round() as usize,
         }
     }
 
@@ -148,8 +163,35 @@ impl Slider {
             Slider::Key => Tap::SetKey(i as i8 - 12),
             Slider::Tempo => Tap::SetTempo(i as i8 - TEMPO_STEPS),
             Slider::Delay => Tap::SetDelay(i as u8),
-            Slider::Reverb | Slider::Echo | Slider::Tune => Tap::SetFx(self, i as u8),
+            _ => Tap::SetFx(self, i as u8),
         }
+    }
+
+    /// What it is set to, in words.
+    pub fn told(self, k: &Karaoke) -> String {
+        let n = self.now(k);
+        match self {
+            Slider::Gain(_) => format!("{}%", n * 10),
+            _ if n == 0 => "Off".into(),
+            _ => format!("{}%", n * 5),
+        }
+    }
+}
+
+/// A microphone's gain runs from silent to twice as loud, in tenths.
+pub const MOST_GAIN: f32 = 2.0;
+pub const GAIN_STEPS: usize = 20;
+
+/// How loud the voices are heard back and the song is under them, 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Levels {
+    pub monitor: f32,
+    pub music: f32,
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self { monitor: 0.8, music: 1.0 }
     }
 }
 
@@ -166,6 +208,8 @@ pub enum Input {
 pub struct Singer {
     pub name: String,
     pub input: Input,
+    /// How much the microphone is turned up: 1 as it comes.
+    pub gain: f32,
 }
 
 /// A song in the queue: from the library, sung against the melody in its vocal stem, or from a song file.
@@ -224,6 +268,9 @@ pub struct Turn {
 /// One singer's side of a song being sung.
 pub struct Part {
     pub name: String,
+    /// The singer's seat in the party, and their microphone's gain.
+    pub singer: usize,
+    pub gain: f32,
     pub colour: u32,
     /// The song file's part sung (0, or 1 for the second singer of a duet).
     pub part: usize,
@@ -375,6 +422,10 @@ pub struct Karaoke {
     /// The effects on the voices, heard back when `hear` is on and kept in the takes.
     pub fx: Amounts,
     pub hear: bool,
+    pub levels: Levels,
+    /// The mix settings read back from the last party, once, and each seat's microphone gain kept there.
+    pub kept_read: bool,
+    pub gains: Vec<f32>,
     /// Songs sung lately, newest first, and the last turn to sing again.
     pub recent: Vec<Song>,
     pub last: Option<Turn>,
@@ -427,6 +478,12 @@ pub const TEMPO_STEP: f64 = 0.02;
 pub const TEMPO_STEPS: i8 = 4;
 
 impl Karaoke {
+    /// A singer seated next, with the gain their seat had last time.
+    pub fn seat(&mut self, name: String, input: Input) {
+        let gain = self.gains.get(self.singers.len()).copied().filter(|g| g.is_finite()).unwrap_or(1.0);
+        self.singers.push(Singer { name, input, gain: gain.clamp(0.0, MOST_GAIN) });
+    }
+
     /// A singer's name for the next seat.
     pub fn next_name(&self) -> String {
         format!("Singer {}", self.singers.len() + 1)
@@ -745,6 +802,24 @@ mod tests {
         frames.sort();
         let mid = frames[frames.len() / 2];
         assert!(mid < std::time::Duration::from_millis(4), "a frame takes {mid:?}");
+    }
+
+    #[test]
+    fn the_mix_pane_has_a_touch_for_every_level() {
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        let mut p = Painter::new(sugar_ui::Fonts::new(font));
+        let mut s = singing(2);
+        sung_to(&mut s, 3.0);
+        s.games_tap(G::Karaoke(Tap::Mixer));
+        p.begin(2.6);
+        crate::sugar::paint(&mut p, &mut s, 412.0, 915.0);
+        for which in [Slider::Gain(0), Slider::Gain(1), Slider::Monitor, Slider::Music, Slider::Reverb] {
+            let t = Target::Games(G::Karaoke(Tap::Slide(which)));
+            let r = s.hits.iter().find(|h| h.target == t).unwrap_or_else(|| panic!("{which:?} laid out")).rect;
+            assert!(r.h >= 48.0 && r.y + r.h <= 915.0, "{which:?} at {r:?}");
+        }
+        let hear = s.hits.iter().find(|h| h.target == Target::Games(G::Karaoke(Tap::Hear))).expect("the mute");
+        assert!(hear.rect.h >= 48.0);
     }
 
     /// Songs the streaming services found for `q`, each with a picture, as the search kept apart has them.

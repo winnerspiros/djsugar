@@ -158,10 +158,13 @@ fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     let (title, artist, status, words) = (g.title.clone(), g.artist.clone(), g.status.clone(), g.words_are);
     let narrow = r.w < 600.0;
     round(p, s, Rect::new(r.x + 4.0, r.y + 2.0, TOUCH, TOUCH), Tap::Stop, |p, c| chevron_left(p, c, 9.0, INK));
+    // The levels in one touch, beside the settings where those fold away.
+    let mut right = r.x + r.w - TOUCH - 4.0;
     if !wide {
-        let b = Rect::new(r.x + r.w - TOUCH - 4.0, r.y + 2.0, TOUCH, TOUCH);
-        round(p, s, b, Tap::Panel, |p, c| sliders(p, c, 14.0, INK));
+        round(p, s, Rect::new(right, r.y + 2.0, TOUCH, TOUCH), Tap::Panel, |p, c| sliders(p, c, 14.0, INK));
+        right -= TOUCH + 4.0;
     }
+    round(p, s, Rect::new(right, r.y + 2.0, TOUCH, TOUCH), Tap::Mixer, |p, c| mic(p, c, 12.0, INK));
     let cy = r.y + 56.0;
     let cs = 52.0;
     p.glow(r.x + pad, cy + 6.0, cs, cs, 10.0, 16.0, fade(rgb(0x000000), 0xa0));
@@ -842,6 +845,15 @@ fn panel(p: &mut Painter, s: &mut State, r: Rect) {
             y += TOUCH + 22.0;
             section(p, &mut y, "KEY", true);
             key_tempo(p, s, x0, &mut y, w, key, tempo, value_row);
+            y += 8.0;
+            section(p, &mut y, "TAKES", true);
+            p.text(x0, y + 16.0, st(13.5, Weight::Semibold, INK), "Keep each take");
+            p.text_in(x0, y + 34.0, w - 60.0, st(11.5, Weight::Regular, MUTED), "Saved in Recordings, Karaoke as Opus");
+            switch(p, s, Rect::new(x0 + w - 60.0, y, 60.0, TOUCH), !no_takes, Tap::Rec);
+            y += TOUCH + 14.0;
+            let half = (w - 6.0) * 0.5;
+            chip(p, s, Rect::new(x0, y, half, TOUCH), "Voice + song", !voice_only, Tap::VoiceOnly);
+            chip(p, s, Rect::new(x0 + half + 6.0, y, half, TOUCH), "Voice only", voice_only, Tap::VoiceOnly);
         }
         Pane::Mics => {
             section(p, &mut y, "SINGERS", false);
@@ -874,30 +886,21 @@ fn panel(p: &mut Painter, s: &mut State, r: Rect) {
                 "Your voice in the speakers, effects on",
             );
             switch(p, s, Rect::new(x0 + w - 60.0, y, 60.0, TOUCH), s.games.karaoke.hear, Tap::Hear);
-            y += TOUCH + 12.0;
-            for (which, label) in
+            y += TOUCH + 8.0;
+            let names: Vec<String> = s.games.karaoke.singers.iter().take(6).map(|g| g.name.clone()).collect();
+            let mut rows: Vec<(Slider, String)> =
+                names.into_iter().enumerate().map(|(i, n)| (Slider::Gain(i as u8), format!("{n}'s mic"))).collect();
+            rows.push((Slider::Monitor, "Heard back".into()));
+            rows.extend(
                 [(Slider::Reverb, "Reverb"), (Slider::Echo, "Echo"), (Slider::Tune, "Pitch correction")]
-            {
-                let pct = which.now(&s.games.karaoke) * 5;
-                value_row(p, y, label, &if pct == 0 { "Off".to_string() } else { format!("{pct}%") });
-                y += 22.0;
-                slider(p, s, Rect::new(x0 + SLIDE_PAD, y, w - SLIDE_PAD * 2.0, 36.0), which);
-                y += 44.0;
+                    .map(|(which, label)| (which, label.to_string())),
+            );
+            for (which, label) in rows {
+                level_row(p, s, x0, &mut y, w, which, &label);
             }
             y += 10.0;
-            section(p, &mut y, "TAKES", true);
-            p.text(x0, y + 16.0, st(13.5, Weight::Semibold, INK), "Keep each take");
-            p.text_in(x0, y + 34.0, w - 60.0, st(11.5, Weight::Regular, MUTED), "Saved in Recordings, Karaoke as Opus");
-            switch(p, s, Rect::new(x0 + w - 60.0, y, 60.0, TOUCH), !no_takes, Tap::Rec);
-            y += TOUCH + 14.0;
-            let half = (w - 6.0) * 0.5;
-            chip(p, s, Rect::new(x0, y, half, TOUCH), "Voice + song", !voice_only, Tap::VoiceOnly);
-            chip(p, s, Rect::new(x0 + half + 6.0, y, half, TOUCH), "Voice only", voice_only, Tap::VoiceOnly);
-            y += TOUCH + 22.0;
             section(p, &mut y, "BACKING", true);
-            p.text(x0, y + 16.0, st(13.5, Weight::Semibold, INK), "Guide voice");
-            p.text_in(x0, y + 34.0, w - 60.0, st(11.5, Weight::Regular, MUTED), "The singer kept faintly under you");
-            switch(p, s, Rect::new(x0 + w - 60.0, y, 60.0, TOUCH), guide, Tap::Guide);
+            level_row(p, s, x0, &mut y, w, Slider::Music, "Song");
         }
         Pane::Song => {
             section(p, &mut y, "KEY AND TEMPO", false);
@@ -923,6 +926,15 @@ fn panel(p: &mut Painter, s: &mut State, r: Rect) {
             }
         }
     }
+}
+
+/// A level: its name and setting on the left, its slider beside them, a touch tall.
+fn level_row(p: &mut Painter, s: &mut State, x0: f32, y: &mut f32, w: f32, which: Slider, label: &str) {
+    let lw = (w * 0.38).min(150.0);
+    p.text_in(x0, *y + 20.0, lw - 8.0, st(13.0, Weight::Semibold, INK), label);
+    p.text(x0, *y + 37.0, st(11.5, Weight::Regular, MUTED), &which.told(&s.games.karaoke));
+    slider(p, s, Rect::new(x0 + lw + SLIDE_PAD, *y + 6.0, w - lw - SLIDE_PAD * 2.0, 36.0), which);
+    *y += TOUCH + 4.0;
 }
 
 #[allow(clippy::too_many_arguments)]
