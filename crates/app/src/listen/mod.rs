@@ -2179,7 +2179,13 @@ mod tests {
 
     /// The player's other lists, made up here: search results, an opened account list, an artist, an album, the
     /// history and the Lists tab, each scrolled by thirds of a pixel, eased after a fling and sprung back.
-    fn other_lists() -> Vec<(&'static str, State, usize)> {
+    /// A player state made on the heap: a list of them keeps the test's stack light in debug builds.
+    #[inline(never)]
+    fn player_on_heap() -> Box<State> {
+        Box::new(player())
+    }
+
+    fn other_lists() -> Vec<(&'static str, Box<State>, usize)> {
         let found = |s: &mut State| {
             let f = &mut s.listen.online.found;
             f.words = "song".into();
@@ -2189,7 +2195,7 @@ mod tests {
             f.also = vec![Vec::new(); 80];
         };
         let page = |album: bool, service: bool| {
-            let mut s = player();
+            let mut s = player_on_heap();
             let album = album.then(|| sugar_net::catalog::Album { title: "An album".into(), ..Default::default() });
             let service = service.then_some(crate::hub::Service::ALL[0]);
             // An account's list still coming shows that more is on its way under its rows.
@@ -2197,10 +2203,10 @@ mod tests {
             s.listen.online.pages.push(online::Page { service, album, top: hits(80), loading, ..Default::default() });
             s
         };
-        let mut search = player();
+        let mut search = player_on_heap();
         search.listen_tab = LISTEN_SEARCH;
         found(&mut search);
-        let mut history = player();
+        let mut history = player_on_heap();
         songs(&mut history, 120);
         // Oldest first, as plays are kept, and at set times: the rows read the same whenever the test runs.
         for n in (0..120u64).rev() {
@@ -2217,7 +2223,7 @@ mod tests {
         history.listen_tab = LISTEN_LISTS;
         history.listen_list = true;
         history.shelf = crate::state::Shelf::History;
-        let mut lists = player();
+        let mut lists = player_on_heap();
         lists.listen_tab = LISTEN_LISTS;
         vec![
             ("search results", search, SCROLL_SEARCH),
@@ -2510,7 +2516,7 @@ mod tests {
         for (shape, (w, h, scale)) in [("phone", (1080.0f32, 2316.0f32, 2.6f32)), ("desktop", (1920.0, 1080.0, 1.0))] {
             let (_, mut foot, n) = other_lists().swap_remove(1);
             playing(&mut foot);
-            let mut swiped = player();
+            let mut swiped = player_on_heap();
             songs(&mut swiped, 200);
             swiped.listen_tab = LISTEN_LIBRARY;
             let t = Target::ListenSong(swiped.shown[3]);
@@ -2591,7 +2597,7 @@ mod tests {
     fn every_lists_last_row_scrolls_clear_of_the_playing_songs_strip() {
         for (w, h, scale) in [(1080.0f32, 2316.0f32, 2.6f32), (2316.0, 1080.0, 2.6), (1920.0, 1080.0, 1.0)] {
             let (w, h) = (w / scale, h / scale);
-            let mut library = player();
+            let mut library = player_on_heap();
             songs(&mut library, 200);
             library.listen_tab = LISTEN_LIBRARY;
             let mut all = other_lists();
