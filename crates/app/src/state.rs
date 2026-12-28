@@ -3774,7 +3774,7 @@ impl State {
         self.hub.home =
             crate::seek::home([(Shelf::Favourites, liked), (Shelf::Recent, lately), (Shelf::ForYou, picks.clone())], 8);
         let picks = picks.iter().map(|(a, t)| norm(a, t)).collect();
-        self.hub.known = crate::hub::Known { names, played, picks };
+        self.hub.known = std::sync::Arc::new(crate::hub::Known { names, played, picks });
     }
 
     /// The history's tracks found in the library, from the plays kept.
