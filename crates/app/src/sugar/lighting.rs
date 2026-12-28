@@ -1541,7 +1541,17 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
         let cam = super::stage3d::eye(&venue, l.orbit);
         let lamps = l.lamp_looks();
         let (patch, looks, picked) = (&l.patch, &l.looks[..], l.picked);
-        let st = super::stage3d::Stage { venue: &venue, cam, patch, looks, lamps: &lamps, picked, time: t };
+        let st = super::stage3d::Stage {
+            venue: &venue,
+            cam,
+            patch,
+            looks,
+            lamps: &lamps,
+            picked,
+            fx: &[],
+            killed: false,
+            time: t,
+        };
         super::stage3d::draw(p, r, &st, djsugar_engine::background::heat() >= djsugar_engine::background::HOT);
         let mut x = r.x + 8.0;
         for (k, (name, orbit)) in super::stage3d::VIEWS.into_iter().enumerate() {

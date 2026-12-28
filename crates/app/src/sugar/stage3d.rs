@@ -4,6 +4,7 @@
 
 use djsugar_light::fixture::Kind;
 use djsugar_light::patch::{Look, Patch};
+use djsugar_light::special::{self, Kind as Fx};
 use djsugar_light::stage::{self, Beam, Camera, Detail, Template, Venue, View};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, rgb};
@@ -29,6 +30,9 @@ pub struct Stage<'a> {
     /// The home lamps, a look each, hung as bulbs.
     pub lamps: &'a [Look],
     pub picked: Option<usize>,
+    /// The special effects as their engine reports them, and whether all are killed.
+    pub fx: &'a [special::State],
+    pub killed: bool,
     /// Seconds, for strobes.
     pub time: f32,
 }
@@ -212,14 +216,20 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
     for l in &lights {
         floor_light(p, &e, l);
     }
+    // A running smoke machine thickens the air, so every beam shows more.
+    let fog = s.fx.iter().filter(|f| f.kind == Fx::Hazer).fold(0.0f32, |m, f| m.max(f.level));
     for l in lights.iter().filter(|l| !matches!(l.body, Body::Bulb | Body::Strip(_))) {
-        cone(p, &e, l, s.venue);
+        cone(p, &e, l, s.venue.haze + fog * 0.6, s.venue.size[2]);
     }
     let mut order: Vec<&Light> = lights.iter().collect();
     let far = |l: &&Light| e.at(l.beam.origin).map_or(f32::MAX, |q| q.2);
     order.sort_by(|a, b| far(b).total_cmp(&far(a)));
     for l in order {
         fixture(p, &e, l, s.venue);
+    }
+    let front = rows(s).into_iter().max_by(|a, b| a.0[2].total_cmp(&b.0[2]));
+    for (f, at) in s.fx.iter().zip(fx_spots(s.venue, front, s.fx)) {
+        effect(p, &e, f, at, s.time, s.killed);
     }
 }
 
@@ -254,15 +264,15 @@ fn room_and_truss(p: &mut Painter, e: &Eye, s: &Stage, lights: &[Light]) {
     }
     let (c, k) = tone(mean, 0.03 + s.venue.haze * 0.07);
     p.gradient(r.x, r.y, r.w, r.h * 0.8, 12.0, colour(c, k), 0, 0.0, 0);
-    // A patch hangs from its own rows; the lamps alone from the room's.
-    let mut rows: Vec<(V, V)> =
-        hangs(s.patch).into_iter().map(|(a, y, z, b)| ([a - 1.0, y, z], [b + 1.0, y, z])).collect();
-    if rows.is_empty() {
-        rows = s.venue.truss.clone();
-    }
-    for (a, b) in rows {
+    for (a, b) in rows(s) {
         truss(p, e, a, b, rgb(0x5a5e68));
     }
+}
+
+/// The truss rows: a patch hangs from its own, the lamps alone from the room's.
+fn rows(s: &Stage) -> Vec<(V, V)> {
+    let own: Vec<(V, V)> = hangs(s.patch).into_iter().map(|(a, y, z, b)| ([a - 1.0, y, z], [b + 1.0, y, z])).collect();
+    if own.is_empty() { s.venue.truss.clone() } else { own }
 }
 
 /// A box truss from `a` to `b`: four chords and the lacing between them.
@@ -302,7 +312,7 @@ fn floor_light(p: &mut Painter, e: &Eye, l: &Light) {
 }
 
 /// A light's beam in haze, in slices that each bound only their stretch.
-fn cone(p: &mut Painter, e: &Eye, l: &Light, venue: &Venue) {
+fn cone(p: &mut Painter, e: &Eye, l: &Light, haze: f32, depth: f32) {
     let b = &l.beam;
     if b.level <= DARK {
         return;
@@ -310,8 +320,8 @@ fn cone(p: &mut Painter, e: &Eye, l: &Light, venue: &Venue) {
     let (c, k) = tone(b.color, b.level);
     // Narrow beams pack their light tighter, so they read brighter.
     let dense = (0.3 / b.spread.max(0.01)).sqrt().clamp(0.7, 2.2);
-    let strength = k * (0.25 + venue.haze * 0.6) * dense;
-    for w in along(b, 0.08, venue.size[2]).windows(2) {
+    let strength = k * (0.25 + haze * 0.6) * dense;
+    for w in along(b, 0.08, depth).windows(2) {
         let ((pa, ra, ta), (pb, rb, tb)) = (w[0], w[1]);
         let (Some(a), Some(z)) = (e.at(pa), e.at(pb)) else { continue };
         // Light right by the eye fades, so a beam through the camera does not fill the view.
@@ -402,6 +412,158 @@ fn fixture(p: &mut Painter, e: &Eye, l: &Light, venue: &Venue) {
         let k = px(0.25) + 4.0;
         p.outlined(o.0 - k, o.1 - k, k * 2.0, k * 2.0, k, 0, 1.5, rgb(0xffffff));
     }
+}
+
+/// Where the special effects stand: lasers and strobes under the `front` truss, the rest on the floor a little
+/// before it, each row spread left to right.
+fn fx_spots(venue: &Venue, front: Option<(V, V)>, fx: &[special::State]) -> Vec<V> {
+    let [w, h, d] = venue.size;
+    let (ty, tz) = front.map_or((h * 0.9, 0.0), |t| (t.0[1], t.0[2]));
+    let high = |k: Fx| matches!(k, Fx::Laser | Fx::Strobe);
+    let (n_high, n_low) = (fx.iter().filter(|f| high(f.kind)).count(), fx.iter().filter(|f| !high(f.kind)).count());
+    let (mut i_high, mut i_low) = (0, 0);
+    let x = |i: usize, n: usize| (i as f32 + 0.5) / n as f32 * w * 0.7 - w * 0.35;
+    fx.iter()
+        .map(|f| {
+            if high(f.kind) {
+                i_high += 1;
+                [x(i_high - 1, n_high), ty - 0.35, tz + 0.2]
+            } else {
+                i_low += 1;
+                [x(i_low - 1, n_low), 0.0, (tz + 1.5).min(d / 2.0 - 0.5)]
+            }
+        })
+        .collect()
+}
+
+/// A number in 0..1 that looks random, the same for the same seed.
+fn grain(n: u32) -> f32 {
+    let x = n.wrapping_mul(0x9e37_79b9) ^ n >> 15;
+    (x.wrapping_mul(0x85eb_ca6b) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Where a particle of a fountain is `age` seconds after it left: thrown up at `up` m/s, out at `out` m/s
+/// along `turn` radians, and pulled down by gravity.
+fn thrown(from: V, turn: f32, up: f32, out: f32, age: f32) -> V {
+    let (s, c) = turn.sin_cos();
+    [from[0] + c * out * age, from[1] + up * age - 4.9 * age * age, from[2] + s * out * age]
+}
+
+/// A special effect's machine and, running, what it puts out: laser fans, flashes, smoke, flame, sparks and
+/// confetti. Unarmed it is dimmed with a lock; killed, a red ring says so.
+fn effect(p: &mut Painter, e: &Eye, f: &special::State, at: V, t: f32, killed: bool) {
+    let Some(o) = e.at(at) else { return };
+    let px = |m: f32| e.size(m, o.2).max(1.5);
+    let on = f.level > DARK && f.armed && !killed;
+    let k = f.level.clamp(0.0, 1.0);
+    let shell = if f.armed { rgb(0x1c1d24) } else { rgb(0x111115) };
+    let (bw, bh) = (px(0.2), px(0.12));
+    let floor = at[1] < 0.5;
+    let top = if floor { o.1 - bh * 2.0 } else { o.1 - bh };
+    p.outlined(o.0 - bw, top, bw * 2.0, bh * 2.0, bh * 0.3, shell, 1.0, fade(rgb(0xffffff), 0x24));
+    let nozzle = if floor { [at[0], 0.25, at[2]] } else { [at[0], at[1] - 0.1, at[2]] };
+    match f.kind {
+        Fx::Laser if on => {
+            // A fan of thin beams sweeping; patterns past the first spread into a sheet.
+            let hue = [[0.1, 1.0, 0.2], [1.0, 0.1, 0.1], [0.2, 0.4, 1.0], [1.0, 0.2, 0.9]][usize::from(f.pattern) % 4];
+            let n = if f.pattern % 2 == 1 { 15 } else { 7 };
+            let sweep = (t * (0.6 + f32::from(f.pattern % 5) * 0.2)).sin() * 0.5;
+            for i in 0..n {
+                let a = sweep + (i as f32 / (n - 1) as f32 - 0.5) * 1.1;
+                let dir = [a.sin(), -0.06 - 0.1 * (t * 0.7 + i as f32).sin().abs(), a.cos()];
+                let end = [0, 1, 2].map(|j| nozzle[j] + dir[j] * 6.0);
+                if let (Some(s0), Some(s1)) = (e.at(nozzle), e.at(end)) {
+                    let w = (e.size(0.008, s0.2).max(1.0), e.size(0.06, s1.2).max(1.2));
+                    let a = if n > 10 { 0.5 } else { 1.0 };
+                    p.beam((s0.0, s0.1), (s1.0, s1.1), w, (0.0, 0.6), colour(hue, k * a), e.clip());
+                }
+            }
+            e.bloom(p, nozzle, 0.25, 0.7, colour(hue, k));
+        }
+        Fx::Strobe if on => {
+            // A flash lights the whole room for its instant.
+            let flash = if (t * 12.0).fract() < 0.4 { k } else { 0.0 };
+            p.rect(o.0 - bw * 0.85, o.1 - bh * 0.6, bw * 1.7, bh * 1.2, bh * 0.2, colour([1.0; 3], 0.3 + flash * 0.7));
+            if flash > 0.0 {
+                let r = e.r;
+                let mid = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+                p.halo(mid, (r.w * 0.75, 0.0), (0.0, r.h * 0.9), 0.0, colour([0.9, 0.95, 1.0], flash * 0.16), e.clip());
+                e.bloom(p, at, 1.5, 0.6, colour([1.0; 3], flash));
+                e.flare(p, at, flash, colour([1.0; 3], flash * 0.6));
+            }
+        }
+        Fx::Hazer if on => {
+            // Puffs drift out of the nozzle and spread as they go.
+            for i in 0..10u32 {
+                let age = (t * 0.25 + grain(i)).fract();
+                let drift = [at[0] + (grain(i + 50) - 0.5) * 2.0 * age, 0.3 + age * 1.2, at[2] - age * 3.0];
+                let size = 0.4 + age * 1.6;
+                e.bloom(p, drift, size, 0.0, colour([0.7, 0.72, 0.8], k * 0.12 * (1.0 - age)));
+            }
+        }
+        Fx::Flame if on => {
+            // Layered tongues, each flickering on its own beat, yellow at the root and red above.
+            for i in 0..7u32 {
+                let lift = i as f32 / 6.0;
+                let flick = 0.75 + 0.25 * (t * (11.0 + i as f32 * 3.7) + grain(i) * 6.0).sin();
+                let sway = (t * 5.0 + i as f32).sin() * 0.08 * lift;
+                let c = [1.0, 0.85 - lift * 0.6, 0.35 - lift * 0.3];
+                let at = [nozzle[0] + sway, nozzle[1] + lift * 2.2 * k * flick, nozzle[2]];
+                let Some(q) = e.at(at) else { continue };
+                let (fw, fh) = (e.size(0.4 - lift * 0.15, q.2), e.size(0.8 - lift * 0.2, q.2) * flick);
+                p.halo((q.0, q.1), (fw, 0.0), (0.0, fh), 0.4, colour(c, k * flick * (1.0 - lift * 0.5)), e.clip());
+            }
+            e.on_floor(p, [at[0], 0.0, at[2]], 2.5, 0.2, colour([1.0, 0.5, 0.15], k * 0.5));
+        }
+        Fx::Spark if on => {
+            // A fountain: each spark a short streak along its path, cooling from white to amber as it falls.
+            for i in 0..48u32 {
+                let age = (t * 0.9 + grain(i)).fract() * 1.1;
+                let (turn, up, out) =
+                    (grain(i + 99) * std::f32::consts::TAU, 4.0 + grain(i + 7) * 1.5, 0.3 + grain(i + 3) * 0.5);
+                let now = thrown(nozzle, turn, up * k, out, age);
+                let was = thrown(nozzle, turn, up * k, out, (age - 0.04).max(0.0));
+                if now[1] < 0.0 {
+                    continue;
+                }
+                let c = [1.0, 0.95 - age * 0.4, 0.75 - age * 0.6];
+                if let (Some(a), Some(b)) = (e.at(was), e.at(now)) {
+                    p.beam((a.0, a.1), (b.0, b.1), (1.0, 1.4), (0.6, 0.0), colour(c, (1.2 - age) * k), e.clip());
+                }
+            }
+            e.bloom(p, nozzle, 0.4, 0.6, colour([1.0, 0.85, 0.6], k));
+            e.on_floor(p, [at[0], 0.0, at[2]], 1.6, 0.3, colour([1.0, 0.7, 0.3], k * 0.35));
+        }
+        Fx::Confetti if on => {
+            // A burst thrown high that flutters down, each piece turning its face to the light and away.
+            let hues = [[1.0, 0.2, 0.5], [0.2, 0.7, 1.0], [1.0, 0.85, 0.1], [0.3, 1.0, 0.4], [1.0; 3]];
+            for i in 0..70u32 {
+                let age = (t * 0.2 + grain(i) * 0.15).fract() * 5.0;
+                let turn = grain(i + 11) * std::f32::consts::TAU;
+                let rise = thrown(nozzle, turn, 9.0, 1.2 + grain(i + 5) * 1.5, age.min(0.9));
+                let fall = (age - 0.9).max(0.0);
+                let at = [rise[0] + (t * 2.0 + i as f32).sin() * 0.2 * fall, (rise[1] - fall * 0.8).max(0.0), rise[2]];
+                let Some(q) = e.at(at) else { continue };
+                let face = (t * 7.0 + i as f32).sin().abs();
+                let (w, h) = (e.size(0.03, q.2).max(1.0), e.size(0.03, q.2).max(1.0) * (0.2 + face));
+                p.rect(q.0 - w, q.1 - h, w * 2.0, h * 2.0, 0.0, colour(hues[i as usize % 5], 0.9));
+            }
+        }
+        _ => {}
+    }
+    if !f.armed {
+        lock(p, o.0 + bw, top, px(0.06).max(6.0));
+    }
+    if killed {
+        p.outlined(o.0 - bw - 3.0, top - 3.0, bw * 2.0 + 6.0, bh * 2.0 + 6.0, bh * 0.4, 0, 2.0, rgb(0xff3040));
+    }
+}
+
+/// A small padlock with its top left corner by (`x`, `y`), `u` wide.
+fn lock(p: &mut Painter, x: f32, y: f32, u: f32) {
+    let c = rgb(0xffc040);
+    p.arc(x, y - u * 0.1, u * 0.35, u * 0.14, 0.75, 0.5, c);
+    p.rect(x - u * 0.5, y, u, u * 0.8, u * 0.15, c);
 }
 
 /// The pipes the rig hangs from: one a row of fixtures at the same height and depth, as
@@ -516,7 +678,17 @@ mod tests {
         let lamps = [Look { dimmer: 1.0, color: [1.0, 0.4, 0.1], ..Look::default() }];
         let r = Rect::new(10.0, 20.0, 600.0, 300.0);
         let cam = eye(&venue, VIEWS[0].1);
-        let st = Stage { venue: &venue, cam, patch: &patch, looks: &[], lamps: &lamps, picked: None, time: 0.0 };
+        let st = Stage {
+            venue: &venue,
+            cam,
+            patch: &patch,
+            looks: &[],
+            lamps: &lamps,
+            picked: None,
+            fx: &[],
+            killed: false,
+            time: 0.0,
+        };
         draw(&mut p, r, &st, false);
         let light: Vec<_> = p.quads().iter().filter(|q| q.radial < -6.5).collect();
         assert!(light.len() >= 4, "a pool, its gloss and two blooms: {}", light.len());
@@ -524,6 +696,59 @@ mod tests {
             let [x, y, w, h] = q.rect;
             assert!(x >= r.x && y >= r.y && x + w <= r.x + r.w + 0.01 && y + h <= r.y + r.h + 0.01, "{q:?}");
         }
+    }
+
+    #[test]
+    fn effects_stand_on_the_truss_or_the_stage_front_in_rows() {
+        let v = Venue::template(Template::Stage);
+        let fx: Vec<special::State> = [Fx::Laser, Fx::Flame, Fx::Flame, Fx::Strobe]
+            .map(|kind| special::State { name: String::new(), kind, armed: true, level: 0.0, pattern: 0 })
+            .into();
+        let at = fx_spots(&v, v.truss.last().copied(), &fx);
+        assert!(at[0][1] > 3.0 && at[3][1] > 3.0, "lasers and strobes hang high");
+        assert!(at[1][1] == 0.0 && at[2][1] == 0.0 && at[1][0] < at[2][0], "machines stand on the floor in a row");
+        assert!(at.iter().all(|p| p[0].abs() < v.size[0] / 2.0 && p[2].abs() < v.size[2] / 2.0), "inside the room");
+    }
+
+    #[test]
+    fn sparks_fly_up_and_fall_back_and_grain_stays_in_range() {
+        let from = [0.0, 0.2, 0.0];
+        assert_eq!(thrown(from, 0.0, 5.0, 1.0, 0.0), from);
+        let up = thrown(from, 0.0, 5.0, 1.0, 0.3);
+        let down = thrown(from, 0.0, 5.0, 1.0, 1.2);
+        assert!(up[1] > from[1] && down[1] < from[1] && down[0] > up[0], "up, out and back down");
+        assert!((0..1000).map(grain).all(|g| (0.0..1.0).contains(&g)));
+        assert_ne!(grain(1), grain(2));
+    }
+
+    #[test]
+    fn unarmed_or_killed_effects_put_out_nothing() {
+        let venue = Venue::template(Template::Stage);
+        let r = Rect::new(0.0, 0.0, 800.0, 400.0);
+        let light = |armed: bool, killed: bool| {
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            p.begin(1.0);
+            let fx: Vec<special::State> =
+                Fx::ALL.map(|kind| special::State { name: String::new(), kind, armed, level: 1.0, pattern: 0 }).into();
+            let patch = Patch::default();
+            let cam = eye(&venue, VIEWS[0].1);
+            let st = Stage {
+                venue: &venue,
+                cam,
+                patch: &patch,
+                looks: &[],
+                lamps: &[],
+                picked: None,
+                fx: &fx,
+                killed,
+                time: 0.3,
+            };
+            draw(&mut p, r, &st, false);
+            p.quads().iter().filter(|q| q.radial < -6.5).count()
+        };
+        assert!(light(true, false) > 50, "armed and running, lasers, flame and sparks light the room");
+        assert_eq!(light(false, false), 0, "unarmed, nothing");
+        assert_eq!(light(true, true), 0, "killed, nothing");
     }
 
     /// The stage as pictures at the phone's landscape size, written where STAGE_SHOTS names.
@@ -555,11 +780,24 @@ mod tests {
         };
         let looks = rig(&mut l);
         let (w, h, scale) = (2340u32, 1080u32, 2.0f32);
-        let shots: [(&str, bool, (f32, f32)); 4] = [
+        let effects: Vec<special::State> = Fx::ALL
+            .iter()
+            .chain(&[Fx::Flame, Fx::Laser])
+            .enumerate()
+            .map(|(i, &kind)| special::State {
+                name: kind.label().into(),
+                kind,
+                armed: i != 7,
+                level: 1.0,
+                pattern: i as u8,
+            })
+            .collect();
+        let shots: [(&str, bool, (f32, f32)); 5] = [
             ("bulb", false, (0.5, 0.35)),
             ("rig", true, (0.5, 0.35)),
             ("rig_front", true, VIEWS[0].1),
             ("rig_top", true, VIEWS[1].1),
+            ("fx", true, VIEWS[0].1),
         ];
         let empty = Patch::default();
         for (name, full, orbit) in shots {
@@ -569,14 +807,18 @@ mod tests {
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
             p.begin(scale);
             let r = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+            let fx = if name == "fx" { effects.clone() } else { vec![] };
+            let cam = eye(&venue, orbit);
             let st = Stage {
                 venue: &venue,
-                cam: eye(&venue, orbit),
+                cam,
                 patch,
                 looks: &looks,
                 lamps: &lamps,
                 picked: None,
-                time: 0.0,
+                fx: &fx,
+                killed: false,
+                time: 1.25,
             };
             draw(&mut p, r, &st, false);
             let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
