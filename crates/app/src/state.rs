@@ -3075,7 +3075,7 @@ impl State {
             || crate::models::getting().is_some()
             || self.settling()
             || (self.view == View::Lib && self.listen.moving())
-            || (self.view == View::Prepare && self.prepare.moving())
+            || (self.view == View::Prepare && (self.prepare.moving() || self.prepare.drifting(self)))
             || (self.view == View::Create && self.create.moving())
             || self.games_moving()
             || (self.prefs.is_some() && self.prefs_scroll.moving())
@@ -3152,6 +3152,7 @@ impl State {
             ambient: lib && self.listen.smooth,
             drift: lib && self.listen.drift,
             playing: self.telemetry.decks.iter().any(|d| d.playing),
+            home_drift: self.view == View::Prepare && self.prepare.drifting(self),
             moving: lib && self.listen.moving(),
             severe: djsugar_engine::background::severe(),
             hot: djsugar_engine::background::heat_felt() >= 2,
@@ -17362,6 +17363,10 @@ const BAR_PX: f64 = 2000.0;
 const BAR_GAP: (std::time::Duration, std::time::Duration) =
     (std::time::Duration::from_millis(33), std::time::Duration::from_millis(100));
 
+/// The gap between frames of Prepare's home drifting with nothing playing: about 30 a second, smooth for
+/// so slow a movement and a fraction of the screen's own rate.
+pub const HOME_DRIFT: std::time::Duration = std::time::Duration::from_millis(33);
+
 /// What wants the screen drawn again and whether the system says the device is severely hot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pace {
@@ -17381,6 +17386,8 @@ pub struct Pace {
     pub drift: bool,
     /// A song plays, so its bar creeps on.
     pub playing: bool,
+    /// Prepare's home drifting slowly with nothing playing: a calm [`HOME_DRIFT`], not every refresh.
+    pub home_drift: bool,
     /// Something else on the page still comes in: covers, the catalogue's answer.
     pub moving: bool,
     /// The system says the device is severely hot ([`djsugar_engine::background::severe`]).
@@ -17426,6 +17433,7 @@ impl Pace {
             return match (self.playing, self.hot && !self.severe) {
                 (true, true) => (ms(16), "the waveform while hot"),
                 (true, false) => full("the waveform"),
+                _ if self.home_drift => (HOME_DRIFT, "the home's slow drift"),
                 _ => still,
             };
         }
@@ -17636,6 +17644,8 @@ pub(crate) mod tests {
         assert_eq!(Pace { severe: true, ..page }.gap(), (ms(16), "the system says the device is hot"));
         assert_eq!(Pace { touch: true, severe: true, ..page }.gap(), (ms(0), "touch"));
         assert_eq!(Pace { lib: true, drift: true, ..Pace::default() }.gap(), (ms(0), "drifting bubbles"));
+        assert_eq!(Pace { home_drift: true, ..Pace::default() }.gap(), (HOME_DRIFT, "the home's slow drift"));
+        assert_eq!(Pace { home_drift: true, playing: true, ..Pace::default() }.gap(), (ms(0), "the waveform"));
         // The bar alone: once a pixel, at most 30 and at least 10 frames a second.
         let bar = Pace { lib: true, playing: true, ..Pace::default() };
         assert_eq!(bar.gap(), (ms(33), "the song's bar"));
@@ -19753,17 +19763,28 @@ pub(crate) mod tests {
     #[test]
     fn an_idle_screen_draws_the_same_frame_twice() {
         use super::*;
-        // The player's bubbles drift by themselves; every other view stands still when nothing plays.
-        for view in View::ALL.into_iter().filter(|&v| v != View::Lib) {
+        // The player's bubbles drift by themselves and Prepare's home slowly; every other view, and Prepare
+        // under Calm, stands still when nothing plays.
+        let idle = |view: View, calm: bool| {
             let (mut s, mut p) = side_open(0);
             s.view = view;
+            s.settings.set(crate::settings::Opt::Calm, u8::from(calm));
             wide(&mut s, &mut p);
             wide(&mut s, &mut p);
             let a = p.fingerprint(0);
             s.tick();
             wide(&mut s, &mut p);
-            assert_eq!(a, p.fingerprint(0), "{view:?}");
+            (s, a == p.fingerprint(0))
+        };
+        for view in View::ALL.into_iter().filter(|&v| v != View::Lib && v != View::Prepare) {
+            assert!(idle(view, false).1, "{view:?}");
         }
+        let (s, still) = idle(View::Prepare, true);
+        assert!(still && !s.animating(), "Prepare under Calm holds its frame");
+        assert_eq!(s.pace().uncapped().0, std::time::Duration::from_millis(100), "and rests");
+        let (s, still) = idle(View::Prepare, false);
+        assert!(!still && s.animating(), "the quiet home drifts on");
+        assert_eq!(s.pace().uncapped(), (HOME_DRIFT, "the home's slow drift"), "at the slow rate, not every refresh");
     }
 
     #[test]

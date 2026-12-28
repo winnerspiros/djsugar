@@ -345,6 +345,11 @@ impl Prepare {
             || self.home_moving()
     }
 
+    /// Whether the home's ground drifts on its own this frame, for the pacer's slow rate.
+    pub fn drifting(&self, s: &State) -> bool {
+        self.home_drifting(s)
+    }
+
     fn touched(&mut self) {
         self.rev += 1;
         self.edited = true;

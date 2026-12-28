@@ -14,7 +14,7 @@ use crate::sugar::{fade, hit};
 const TITLE: Style = Style::new(30.0, Weight::Bold, TEXT);
 const SAY: Style = Style::new(13.0, Weight::Regular, DIM);
 const BIG: Style = Style::new(20.0, Weight::Bold, TEXT);
-const HEADING: Style = Style::new(13.0, Weight::Bold, rgb(0xd8ccff));
+const HEADING: Style = Style::new(13.0, Weight::Bold, rgb(0xf4efff));
 const SMALL: Style = Style::new(13.0, Weight::Semibold, TEXT);
 /// The colour each part goes by, here and in the head.
 pub(super) const TINTS: [u32; 4] = [rgb(0x4fd8ff), ACCENT, rgb(0xa98bff), rgb(0xffb74d)];
@@ -30,9 +30,16 @@ pub(super) struct Home {
     since: Option<Instant>,
     calm: bool,
     hint: Option<bool>,
-    /// What was last heard, held still once the music stops so a quiet home draws the same frame.
+    /// What was last heard; once the music stops its clock runs on slowly from there.
     heard: Heard,
+    /// When the music was last heard and the beats it stood at: the slow drift counts on from them.
+    hushed: Option<(Instant, f32)>,
 }
+
+/// Beats a second the quiet home's ground drifts by: the floor creeps a line in four seconds.
+const DRIFT: f32 = 0.25;
+/// Seconds one slow breath of the quiet home's sun takes.
+const BREATH: f32 = 8.0;
 
 /// What the home hears of the deck playing: bass, middle, top and the beat's hit, and the beats gone by.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -144,12 +151,29 @@ impl Prepare {
     }
 
     /// Back home: the cards settle in again.
-    /// The home's ground this frame: the music heard, or the last of it held still.
+    /// Whether the home shows with nothing playing and Calm off, its ground drifting slowly by itself.
+    pub(super) fn home_drifting(&self, s: &State) -> bool {
+        !self.home.out && !s.settings.on(crate::settings::Opt::Calm) && !s.telemetry.decks.iter().any(|d| d.playing)
+    }
+
+    /// The home's ground this frame: the music heard; with none, a slow drift on from the last of it, the sun
+    /// breathing faintly; under Calm, the last of it held still.
     pub(super) fn ground(&mut self, s: &State) -> Heard {
+        let calm = s.settings.on(crate::settings::Opt::Calm);
         let h = &mut self.home;
         match heard(s) {
-            Some(now) if !h.calm => h.heard = now,
-            _ => h.heard.levels = [0.0; 4],
+            Some(now) if !calm => (h.heard, h.hushed) = (now, None),
+            Some(_) => h.heard.levels = [0.0; 4],
+            None if calm => {
+                h.hushed = None;
+                h.heard.levels = [0.0; 4];
+            }
+            None => {
+                let (at, from) = *h.hushed.get_or_insert((crate::clock::now(), h.heard.beats));
+                let t = crate::clock::elapsed(at).as_secs_f32();
+                let breath = 0.5 - 0.5 * (t * std::f32::consts::TAU / BREATH).cos();
+                h.heard = Heard { levels: [0.12 * breath, 0.0, 0.0, 0.0], beats: (from + t * DRIFT).rem_euclid(64.0) };
+            }
         }
         h.heard
     }
@@ -271,6 +295,9 @@ impl Prepare {
         }
         let mut y = r.y + bh + 26.0;
         let lit = Style { colour: fade(HEADING.colour, flicker(t)), ..HEADING };
+        // Under the cards' shadow the header sits on a dark of its own, so it reads clearly.
+        let under = Style { colour: fade(rgb(0x000000), 0xb0), ..HEADING };
+        p.text(r.x + 1.0, y + 1.5, under, "RECENT SETS");
         p.text(r.x, y, lit, "RECENT SETS");
         y += 8.0;
         let sets = &self.sets.sets;
