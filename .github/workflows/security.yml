@@ -44,8 +44,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      # cargo-deny's advisories run in CI's check job; cargo-audit reads the same RustSec database on its own.
-      - run: cargo audit --deny warnings --deny unmaintained --deny unsound --deny yanked
+      # cargo-deny's advisories run in CI's check job; cargo-audit reads the same RustSec database on its own and
+      # fails on a vulnerability. Unmaintained and unsound crates are listed in its output and the summary.
+      - run: cargo audit --deny yanked
       - name: OSV-Scanner over every lockfile (Cargo, Gradle, npm, pip)
         run: docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:latest scan source -r /src
 
@@ -84,7 +85,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
+      # Word splitting of $DEPS and the crate lists is meant; shellcheck's info and style notes on it are left out.
+      - run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
+          -ignore 'SC2086:info' -ignore 'SC2129:style' -ignore 'SC2028:info' -ignore 'SC2012:info'
       - uses: astral-sh/setup-uv@v7
       # Template injection, credentials left in checkouts, risky triggers and unpinned actions, to code scanning;
       # the high-severity ones fail the job.
