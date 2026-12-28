@@ -3,6 +3,7 @@
 
 pub mod blob;
 pub mod crowd;
+pub mod run;
 pub mod tsdf;
 
 /// A point or direction in metres: x right, y up, z towards the crowd, as on the stage.

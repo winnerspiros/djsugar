@@ -83,6 +83,8 @@ pub struct Music {
     pub level: f32,
     /// A mix between two songs is under way.
     pub mixing: bool,
+    /// The crowd's energy as the camera sees it, 0 to 1, which lifts the show.
+    pub crowd: f32,
 }
 
 impl Music {
@@ -117,7 +119,7 @@ impl Music {
         fx::Music {
             beat,
             section,
-            energy: preset.energy(self.energy),
+            energy: (preset.energy(self.energy) + 0.3 * self.crowd).min(1.0),
             kick,
             vocal: self.level * 0.6,
             mix: self.mixing.then_some(0.5),
@@ -530,6 +532,8 @@ pub struct Lights {
     pub sfx: crate::sfx::Fx,
     /// The universes as last made, effects included.
     pub frames: std::collections::BTreeMap<u16, djsugar_light::Frame>,
+    /// The camera's work: the crowd, the live picture and the room scan.
+    pub eye: crate::eye::Eye,
 }
 
 /// What the settings page holds.
@@ -656,6 +660,7 @@ impl Default for Lights {
             failing: Vec::new(),
             sfx: crate::sfx::Fx::load(),
             frames: std::collections::BTreeMap::new(),
+            eye: crate::eye::Eye::default(),
         };
         // A starting rig: four pars on the front truss, two heads at the back, a strobe and a bar.
         for i in 0..4 {

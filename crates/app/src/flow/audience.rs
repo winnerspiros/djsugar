@@ -773,6 +773,8 @@ struct Room {
     /// Party mode's room loudness, and how much of the app's own sound the mic hears back.
     loud: f32,
     leak: f32,
+    /// The crowd's energy as the camera sees it, while it is watched.
+    crowd: Option<f32>,
 }
 
 fn room() -> std::sync::MutexGuard<'static, Room> {
@@ -786,6 +788,7 @@ fn room() -> std::sync::MutexGuard<'static, Room> {
         since_hype: 9.0,
         loud: 0.0,
         leak: 0.0,
+        crowd: None,
     });
     R.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -872,10 +875,20 @@ pub fn sense(party: bool, mic: bool, out: f32) {
     }
 }
 
-/// Party mode's sensing of the room alone, motion and loudness, 0 to 1.
+/// The crowd's energy from the camera, 0 to 1, or `None` once it is no longer watched.
+pub fn seen(energy: Option<f32>) {
+    room().crowd = energy;
+}
+
+#[cfg(test)]
+pub fn sensed_crowd() -> Option<f32> {
+    room().crowd
+}
+
+/// The room as sensed alone: party mode's motion and loudness, and the crowd the camera sees, 0 to 1.
 pub fn sensed() -> f32 {
     let r = room();
-    (r.motion + r.loud).min(1.0)
+    (r.motion + r.loud + r.crowd.unwrap_or(0.0)).min(1.0)
 }
 
 /// The set's state as the scorers weigh it: energy, tension, how long since an anthem, the room's response (with
@@ -891,7 +904,7 @@ pub fn state() -> [f32; Z] {
         r.energy,
         r.tension,
         (r.since_anthem / 6.0).min(1.0),
-        (r.response + r.motion + r.loud).clamp(-1.0, 1.0),
+        (r.response + r.motion + r.loud + r.crowd.unwrap_or(0.0)).clamp(-1.0, 1.0),
         night,
         run,
     ]
