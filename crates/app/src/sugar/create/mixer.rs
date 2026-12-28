@@ -9,20 +9,11 @@ use djsugar_studio::loudness::{self, BANDS, CEILING, Move, Report};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
+use super::kit::{self, S1, S2, S3, S4};
 use super::{Cr, Create, DIM, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::render::{self, What};
 use crate::create::{INSERTS, Insert};
 use crate::state::{State, Target};
-use crate::theme;
-
-/// The spacing scale every gap and margin here is a step of.
-const S1: f32 = 4.0;
-const S2: f32 = 8.0;
-const S3: f32 = 12.0;
-const S4: f32 = 16.0;
-/// Corner radii: cards, then controls.
-const R_CARD: f32 = 10.0;
-const R_CTL: f32 = 6.0;
 
 const STRIP_W: f32 = 132.0;
 /// The loudness column, shown beside the strips when there is room.
@@ -43,7 +34,7 @@ const GRID: u32 = rgb(0x26262a);
 const TITLE: Style = Style::new(11.0, Weight::Bold, DIM);
 const NAME: Style = Style::new(12.0, Weight::Semibold, TEXT);
 const VALUE: Style = Style::new(10.0, Weight::Semibold, TEXT);
-const TINY: Style = Style::new(8.0, Weight::Regular, theme::FAINT);
+const TINY: Style = Style::new(8.0, Weight::Regular, kit::TEXT3);
 const BIG: Style = Style::new(26.0, Weight::Bold, TEXT);
 
 /// Kinds of [`INSERTS`] with a picture.
@@ -166,14 +157,14 @@ fn knob(p: &mut Painter, s: &mut State, r: Rect, u: f32, tint: u32, name: &str, 
         Style { colour: DIM, ..TINY },
         name,
     );
-    p.arc(cx, cy, rad, thick, 0.625, 0.75, theme::WELL);
+    p.arc(cx, cy, rad, thick, 0.625, 0.75, kit::INK0);
     let (a, b) = if centred { if u >= 0.5 { (0.5, u) } else { (u, 0.5) } } else { (0.0, u) };
     if b - a > 0.003 {
         p.arc(cx, cy, rad, thick, 0.625 + a * 0.75, (b - a) * 0.75, if down { TEXT } else { tint });
     }
     let body = rad - thick - 2.0;
     p.disc(cx, cy + 1.5, body, fade(rgb(0x000000), 0x90), 0);
-    p.gradient(cx - body, cy - body, body * 2.0, body * 2.0, body, rgb(0x3a3a3f), rgb(0x1e1e21), 1.0, theme::BORDER);
+    p.gradient(cx - body, cy - body, body * 2.0, body * 2.0, body, rgb(0x3a3a3f), rgb(0x1e1e21), 1.0, kit::LINE);
     let ang = (0.625 + u * 0.75) * std::f32::consts::TAU;
     let (sn, cs) = ang.sin_cos();
     p.line((cx + sn * body * 0.2, cy - cs * body * 0.2), (cx + sn * body * 0.82, cy - cs * body * 0.82), 2.0, TEXT);
@@ -187,17 +178,17 @@ fn toggle(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, tint: 
     let down = s.pressed(Target::Create(t));
     let (fill, ink, edge) = match (on, down) {
         (true, _) => (tint, rgb(0x141414), tint),
-        (false, true) => (theme::PRESSED, TEXT, theme::BORDER),
-        (false, false) => (theme::CONTROL, DIM, theme::BORDER),
+        (false, true) => (kit::INK4, TEXT, kit::LINE),
+        (false, false) => (kit::INK2, DIM, kit::LINE),
     };
-    p.outlined(r.x, r.y, r.w, r.h, R_CTL, fill, 1.0, edge);
-    theme::centred(p, r, Style::new(11.0, Weight::Bold, ink), label);
+    p.outlined(r.x, r.y, r.w, r.h, kit::R2, fill, 1.0, edge);
+    kit::centred(p, r, Style::new(11.0, Weight::Bold, ink), label);
     hit(s, r, Target::Create(t));
 }
 
 /// A meter: dark well, the level in green, amber over -12 dB and red over -3, and the held peak as a line.
 fn meter(p: &mut Painter, r: Rect, (level, held): (f32, f32)) {
-    p.rect(r.x, r.y, r.w, r.h, r.w * 0.5, theme::WELL);
+    p.rect(r.x, r.y, r.w, r.h, r.w * 0.5, kit::INK0);
     let db = |g: f32| if g <= 1e-5 { -120.0 } else { 20.0 * g.log10() };
     let top = meter_at(db(level));
     for (lo, hi, c) in
@@ -352,7 +343,7 @@ impl Create {
         if let Some((i, k)) = self.insert.filter(|&(i, _)| i < self.project.strips.len()) {
             return self.insert_panel(p, s, r, i, k);
         }
-        p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
+        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         let side = if r.w >= SIDE_MIN { SIDE_W.min(r.w * 0.36) } else { 0.0 };
         let area = Rect::new(r.x, r.y, r.w - side, r.h);
         self.areas[0] = area;
@@ -373,7 +364,7 @@ impl Create {
         }
         if side > 0.0 {
             let sr = Rect::new(r.x + r.w - side, r.y, side, r.h);
-            p.rect(sr.x, sr.y, 1.0, sr.h, 0.0, theme::SEPARATOR);
+            p.rect(sr.x, sr.y, 1.0, sr.h, 0.0, kit::LINE_SOFT);
             self.loudness_panel(p, s, Rect::new(sr.x + S3, sr.y + S2, sr.w - S3 * 2.0, sr.h - S4));
         }
     }
@@ -381,11 +372,11 @@ impl Create {
     fn strip(&mut self, p: &mut Painter, s: &mut State, r: Rect, i: usize, full: bool) {
         let st = self.project.strips[i].clone();
         let tint = tint_of(i);
-        let top = if i == 0 { rgb(0x2a2a2e) } else { theme::RAISED };
-        p.gradient(r.x, r.y, r.w, r.h, R_CARD, top, theme::PANEL, 1.0, theme::BORDER);
-        p.rect(r.x + R_CARD, r.y, r.w - R_CARD * 2.0, 3.0, 1.5, tint);
+        let top = if i == 0 { rgb(0x2a2a2e) } else { kit::INK3 };
+        p.gradient(r.x, r.y, r.w, r.h, kit::R3, top, kit::INK2, 1.0, kit::LINE);
+        p.rect(r.x + kit::R3, r.y, r.w - kit::R3 * 2.0, 3.0, 1.5, tint);
         p.text_in(r.x + S3, r.y + 24.0, r.w - S3 * 2.0 - 16.0, NAME, &st.name);
-        p.rect(r.x + r.w - S3 - 8.0, r.y + 15.0, 8.0, 8.0, 4.0, if st.mute { theme::FAINT } else { tint });
+        p.rect(r.x + r.w - S3 - 8.0, r.y + 15.0, 8.0, 8.0, 4.0, if st.mute { kit::TEXT3 } else { tint });
         let mut y = r.y + 34.0;
         let inner = Rect::new(r.x + S2, y, r.w - S4, 0.0);
         if full {
@@ -397,7 +388,7 @@ impl Create {
             }
             if i > 0 {
                 let b = Rect::new(inner.x, y, inner.w, 40.0);
-                p.rect(b.x, b.y, b.w, b.h, R_CTL, theme::WELL);
+                p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK0);
                 let label =
                     st.send.map_or("No send".to_owned(), |(to, _)| format!("> {}", self.project.strips[to].name));
                 if let Some((_, l)) = st.send {
@@ -414,18 +405,9 @@ impl Create {
             let label = if used > 0 { format!("FX {used}") } else { "FX".into() };
             let b = Rect::new(inner.x, y, inner.w, TOUCH);
             let down = s.pressed(Target::Create(Cr::Insert(i, first)));
-            p.outlined(
-                b.x,
-                b.y,
-                b.w,
-                b.h,
-                R_CTL,
-                if down { theme::PRESSED } else { theme::WELL },
-                1.0,
-                theme::SEPARATOR,
-            );
+            p.outlined(b.x, b.y, b.w, b.h, kit::R2, if down { kit::INK4 } else { kit::INK0 }, 1.0, kit::LINE_SOFT);
             for (n, ins) in st.inserts.iter().enumerate() {
-                let c = if ins.kind > 0 { tint } else { theme::BORDER };
+                let c = if ins.kind > 0 { tint } else { kit::LINE };
                 p.rect(b.x + S2 + n as f32 * 9.0, b.y + b.h * 0.5 - 3.0, 6.0, 6.0, 3.0, c);
             }
             let lw = p.text_width(VALUE, &label);
@@ -467,22 +449,22 @@ impl Create {
         self.fader(p, s, col, i, st.volume, tint);
         let dt = db_text(st.volume);
         let dw = p.text_width(VALUE, &dt);
-        p.rect(col.x, bottom - 16.0, col.w, 16.0, 4.0, theme::WELL);
+        p.rect(col.x, bottom - 16.0, col.w, 16.0, 4.0, kit::INK0);
         p.text(col.x + (col.w - dw) * 0.5, bottom - 4.5, VALUE, &dt);
     }
 
     fn slot(&self, p: &mut Painter, s: &mut State, b: Rect, ins: &Insert, tint: u32, t: Cr) {
         let on = ins.kind > 0;
         let down = s.pressed(Target::Create(t));
-        p.outlined(b.x, b.y, b.w, b.h, R_CTL, if down { theme::PRESSED } else { theme::WELL }, 1.0, theme::SEPARATOR);
+        p.outlined(b.x, b.y, b.w, b.h, kit::R2, if down { kit::INK4 } else { kit::INK0 }, 1.0, kit::LINE_SOFT);
         if on {
             p.rect(b.x + 1.0, b.y + S2, 3.0, b.h - S4, 1.5, tint);
         }
         let name = INSERTS[usize::from(ins.kind).min(INSERTS.len() - 1)];
         let label = if on { name } else { "Empty" };
-        let ink = if on { TEXT } else { theme::FAINT };
+        let ink = if on { TEXT } else { kit::TEXT3 };
         p.text_in(b.x + S3, b.y + b.h * 0.5 + 4.0, b.w - S4 - 10.0, Style { colour: ink, ..VALUE }, label);
-        p.rect(b.x + b.w - S2 - 6.0, b.y + b.h * 0.5 - 3.0, 6.0, 6.0, 3.0, if on { SAFE } else { theme::BORDER });
+        p.rect(b.x + b.w - S2 - 6.0, b.y + b.h * 0.5 - 3.0, 6.0, 6.0, 3.0, if on { SAFE } else { kit::LINE });
         hit(s, b, Target::Create(t));
     }
 
@@ -494,13 +476,13 @@ impl Create {
         for db in [0.0, -6.0, -12.0, -24.0, -36.0, -48.0] {
             let y = track.y + track.h * (1.0 - taper(10f32.powf(db / 20.0)));
             let t = if db == 0.0 { "0".to_owned() } else { format!("{}", db as i32) };
-            p.rect(r.x + 15.0, y, 4.0, 1.0, 0.0, theme::BORDER);
+            p.rect(r.x + 15.0, y, 4.0, 1.0, 0.0, kit::LINE);
             p.text(r.x, y + 3.0, TINY, &t);
         }
         let mx = r.x + r.w - 6.0;
         meter(p, Rect::new(mx, track.y, 5.0, track.h), lv);
         let gx = r.x + 20.0 + (r.w - 26.0 - 20.0) * 0.5;
-        p.rect(gx - 2.0, track.y, 4.0, track.h, 2.0, theme::WELL);
+        p.rect(gx - 2.0, track.y, 4.0, track.h, 2.0, kit::INK0);
         let u = taper(volume);
         let ky = track.y + track.h * (1.0 - u);
         p.rect(gx - 2.0, ky, 4.0, track.y + track.h - ky, 2.0, fade(tint, 0x90));
@@ -552,7 +534,7 @@ impl Create {
         y += 54.0;
         // Loudness on a -30..0 scale with the target marked.
         let bar = Rect::new(r.x, y, r.w, 8.0);
-        p.rect(bar.x, bar.y, bar.w, bar.h, 4.0, theme::WELL);
+        p.rect(bar.x, bar.y, bar.w, bar.h, 4.0, kit::INK0);
         let at = |l: f32| bar.x + bar.w * ((l + 30.0) / 30.0).clamp(0.0, 1.0);
         if let Some(i) = rep.as_ref().map(|r| r.integrated).filter(|v| v.is_finite()) {
             p.rect(bar.x, bar.y, at(i) - bar.x, bar.h, 4.0, colour);
@@ -563,8 +545,8 @@ impl Create {
         p.text(r.x, y + 12.0, TINY, "-1");
         p.text(r.x + r.w - p.text_width(TINY, "+1"), y + 12.0, TINY, "+1");
         let cb = Rect::new(r.x, y - 6.0, r.w, 6.0);
-        p.rect(cb.x, cb.y, cb.w, cb.h, 3.0, theme::WELL);
-        p.rect(cb.x + cb.w * 0.5, cb.y - 2.0, 1.0, cb.h + 4.0, 0.0, theme::BORDER);
+        p.rect(cb.x, cb.y, cb.w, cb.h, kit::R1, kit::INK0);
+        p.rect(cb.x + cb.w * 0.5, cb.y - 2.0, 1.0, cb.h + 4.0, 0.0, kit::LINE);
         if let Some(c) = rep.as_ref().map(|r| r.correlation) {
             let ink = if c < 0.0 {
                 OVER
@@ -584,7 +566,7 @@ impl Create {
         let sh = (r.y + r.h - buttons - S2 - 14.0 - y).clamp(0.0, 180.0);
         if sh >= 20.0 {
             let sp = Rect::new(r.x, y, r.w, sh);
-            p.rect(sp.x, sp.y, sp.w, sp.h, R_CTL, theme::WELL);
+            p.rect(sp.x, sp.y, sp.w, sp.h, kit::R2, kit::INK0);
             if let Some(rep) = &rep {
                 let w = sp.w / BANDS.len() as f32;
                 for (n, &db) in rep.spectrum.iter().enumerate() {
@@ -594,7 +576,7 @@ impl Create {
                 }
             } else {
                 let hint = if busy { "Measuring..." } else { "Analyze to see the spectrum" };
-                theme::centred(p, sp, Style { colour: theme::FAINT, ..SMALL }, hint);
+                kit::centred(p, sp, Style { colour: kit::TEXT3, ..SMALL }, hint);
             }
             y += sh + S1;
             let moves: Vec<String> =
@@ -618,7 +600,7 @@ impl Create {
     fn insert_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect, i: usize, k: u8) {
         let ins = self.project.strips[i].inserts[usize::from(k)];
         let tint = tint_of(i);
-        p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
+        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         let mut x = chip(p, s, Rect::new(r.x + S2, r.y + S2, 92.0, TOUCH), "< MIXER", false, Cr::InsertClose) + S3;
         let name = &self.project.strips[i].name;
         p.rect(x, r.y + S2 + 14.0, 4.0, 20.0, 2.0, tint);
@@ -645,7 +627,7 @@ impl Create {
         let body = Rect::new(r.x + S2, r.y + S2 + TOUCH + S3, r.w - S4, r.h - TOUCH - S2 * 2.0 - S3);
         let descs = render::insert_descs(ins.kind);
         if descs.is_empty() {
-            theme::centred(
+            kit::centred(
                 p,
                 body,
                 Style { colour: DIM, ..SMALL },
@@ -664,7 +646,7 @@ impl Create {
             (Some(Rect::new(body.x, body.y, body.w, gh)), Rect::new(body.x, body.y + gh + S3, body.w, body.h - gh - S3))
         };
         if let Some(g) = graph {
-            p.outlined(g.x, g.y, g.w, g.h, R_CARD, rgb(0x111113), 1.0, theme::SEPARATOR);
+            p.outlined(g.x, g.y, g.w, g.h, kit::R3, rgb(0x111113), 1.0, kit::LINE_SOFT);
             let g = Rect::new(g.x + 30.0, g.y + S3, g.w - 30.0 - S3, g.h - S3 - 20.0);
             match ins.kind {
                 EQ => self.eq_picture(p, s, g, &ins, i, tint),
@@ -708,7 +690,7 @@ impl Create {
         }
         for db in [-12.0f32, -6.0, 0.0, 6.0, 12.0] {
             let y = mid - db / EQ_DB * g.h * 0.5;
-            p.rect(g.x, y, g.w, 1.0, 0.0, if db == 0.0 { theme::BORDER } else { GRID });
+            p.rect(g.x, y, g.w, 1.0, 0.0, if db == 0.0 { kit::LINE } else { GRID });
             let t = if db == 0.0 { "0".to_owned() } else { format!("{db:+.0}") };
             p.text(g.x - p.text_width(TINY, &t) - S1, y + 3.0, TINY, &t);
         }
@@ -751,7 +733,7 @@ impl Create {
             p.glow(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, 10.0, fade(tint, if down { 0x90 } else { 0x40 }));
             p.outlined(x - rad, y - rad, rad * 2.0, rad * 2.0, rad, rgb(0x141416), 2.0, tint);
             let label = ["C", "L", "1", "2", "H"][usize::from(b)];
-            theme::centred(
+            kit::centred(
                 p,
                 Rect::new(x - rad, y - rad, rad * 2.0, rad * 2.0),
                 Style::new(9.0, Weight::Bold, TEXT),
@@ -770,13 +752,13 @@ impl Create {
         let at = |db: f32| ((db - lo) / (hi - lo)).clamp(0.0, 1.0);
         for db in [-48.0f32, -36.0, -24.0, -12.0, 0.0] {
             let (x, y) = (g.x + g.w * at(db), g.y + g.h * (1.0 - at(db)));
-            p.rect(x, g.y, 1.0, g.h, 0.0, if db == 0.0 { theme::BORDER } else { GRID });
-            p.rect(g.x, y, g.w, 1.0, 0.0, if db == 0.0 { theme::BORDER } else { GRID });
+            p.rect(x, g.y, 1.0, g.h, 0.0, if db == 0.0 { kit::LINE } else { GRID });
+            p.rect(g.x, y, g.w, 1.0, 0.0, if db == 0.0 { kit::LINE } else { GRID });
             let t = format!("{}", db as i32);
             p.text(x - p.text_width(TINY, &t) * 0.5, g.y + g.h + 14.0, TINY, &t);
             p.text(g.x - p.text_width(TINY, &t) - S1, y + 3.0, TINY, &t);
         }
-        p.line((g.x, g.y + g.h), (g.x + g.w, g.y), 1.0, theme::BORDER);
+        p.line((g.x, g.y + g.h), (g.x + g.w, g.y), 1.0, kit::LINE);
         let descs: &[djsugar_studio::param::Desc] = if ins.kind == COMP { &COMP_PARAMS } else { &LIMIT_PARAMS };
         let params: Vec<f32> = descs.iter().zip(ins.knobs).map(|(d, u)| d.from_unit(u)).collect();
         let out = |db: f32| if ins.kind == COMP { comp_out(&params, db) } else { (db + params[2]).min(params[0]) };

@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod kit;
 mod mixer;
 mod sound;
 use crate::create::arrange;
@@ -33,16 +34,9 @@ use crate::create::{
 use crate::state::{Key, Mods, State, Target, View};
 use crate::theme;
 
-const TEXT: u32 = theme::TEXT;
-const DIM: u32 = theme::DIM;
-/// Create's own accent: caramel.
-const SUGAR: u32 = rgb(0xffb35c);
-const ON_SUGAR: u32 = rgb(0x24170a);
-const LABEL: Style = Style::new(10.0, Weight::Bold, DIM);
-const BODY: Style = Style::new(12.0, Weight::Regular, TEXT);
-const SMALL: Style = Style::new(9.0, Weight::Regular, DIM);
-/// A touch target's least side.
-const TOUCH: f32 = 48.0;
+use kit::{BODY, LABEL, SMALL, SUGAR, TEXT, TOUCH};
+const DIM: u32 = kit::TEXT2;
+const ON_SUGAR: u32 = kit::ON_ACCENT;
 const SECTIONS: [&str; 6] = ["RACK", "PIANO", "SONG", "MIXER", "SOUND", "BROWSE"];
 const RACK: u8 = 0;
 const PIANO: u8 = 1;
@@ -2079,30 +2073,34 @@ impl Create {
     }
 
     fn paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
+        p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
         self.areas = [Rect::new(0.0, 0.0, 0.0, 0.0); 4];
         let head = self.transport(p, s, r);
         let mut y = r.y + head;
-        // The sections; wide, the browser stands in its own column and leaves the control.
+        // The sections; wide, the browser stands docked in its own column and leaves the switcher.
         let wide = r.w >= WIDE;
         let shown = if wide { SECTIONS.len() - 1 } else { SECTIONS.len() };
         if wide && self.section == BROWSE {
             self.section = RACK;
         }
-        let mut x = r.x + 8.0;
-        for (n, name) in SECTIONS.iter().take(shown).enumerate() {
-            let w = (p.text_width(LABEL, name) + 24.0).max(TOUCH + 12.0);
-            chip(p, s, Rect::new(x, y + 2.0, w, 36.0), name, self.section == n as u8, Cr::Section(n as u8));
-            x += w + 6.0;
-        }
-        y += 42.0;
         let mut body = Rect::new(r.x, y, r.w, r.y + r.h - y);
         if wide {
-            let bw = (r.w * 0.22).clamp(240.0, 320.0);
-            self.browser(p, s, Rect::new(r.x, y, bw, body.h));
-            p.rect(r.x + bw, y, 1.0, body.h, 0.0, theme::SEPARATOR);
-            body = Rect::new(r.x + bw + 1.0, y, r.w - bw - 1.0, body.h);
+            let bw = (r.w * 0.2).clamp(240.0, 300.0);
+            let dock = Rect::new(r.x, y, bw, body.h);
+            p.rect(dock.x, dock.y, dock.w, dock.h, 0.0, kit::INK2);
+            p.rect(dock.x + bw - 1.0, dock.y, 1.0, dock.h, 0.0, kit::LINE_SOFT);
+            let inner = kit::header(p, dock, "BROWSER");
+            self.browser(p, s, inner);
+            body = Rect::new(r.x + bw, y, r.w - bw, body.h);
         }
+        // The view switcher: a segmented control across the view, kept to a readable width when wide.
+        let tw = if wide { (shown as f32 * 112.0).min(body.w - 2.0 * kit::S2) } else { body.w - 2.0 * kit::S2 };
+        let bar = Rect::new(body.x + kit::S2, y + kit::S1, tw, kit::SWITCHER - kit::S2);
+        let on = usize::from(self.section);
+        kit::tabs(p, s, bar, &SECTIONS[..shown], on, |n| Target::Create(Cr::Section(n as u8)));
+        y += kit::SWITCHER;
+        p.rect(body.x, y - 1.0, body.w, 1.0, 0.0, kit::LINE_SOFT);
+        body = Rect::new(body.x, y, body.w, r.y + r.h - y);
         if self.files {
             return self.files_panel(p, s, body);
         }
@@ -2116,80 +2114,105 @@ impl Create {
         }
     }
 
-    /// The transport and project bar; returns its height.
+    /// The transport and project bar; returns its height. Three groups: playing (play, record, count-in, click,
+    /// learn, pattern or song), the display (where, tempo, metre), and the project (undo, redo, files, export).
     fn transport(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
-        let h = 56.0;
-        p.rect(r.x, r.y, r.w, h, 0.0, theme::CONTROL);
-        let (mut x, y) = (r.x + 8.0, r.y + 4.0);
+        use kit::{Icon, Look};
+        let h = kit::BAR;
+        p.gradient(r.x, r.y, r.w, h, 0.0, kit::INK3, kit::INK2, 0.0, 0);
+        p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, kit::LINE);
+        let y = r.y + (h - TOUCH) * 0.5;
         let playing = self.playhead().is_some();
-        let b = Rect::new(x, y, TOUCH, TOUCH);
-        let fill = if playing { SUGAR } else { theme::RAISED };
-        p.rect(b.x, b.y, b.w, b.h, 8.0, fill);
-        let ink = if playing { ON_SUGAR } else { TEXT };
-        if playing {
-            p.rect(b.x + 15.0, b.y + 17.0, 14.0, 14.0, 2.0, ink);
-        } else {
-            p.tri([(b.x + 18.0, b.y + 15.0), (b.x + 18.0, b.y + 33.0), (b.x + 33.0, b.y + 24.0)], 1.0, ink);
-        }
-        hit(s, b, Target::Create(Cr::Play));
         // Counting in, the bars to go stand on the count-in button.
         let counting = self.live.as_ref().and_then(Live::counting);
         let beats = counting.map(|c| format!("{}", (c / (16.0 / f32::from(self.project.sig.1.max(1)))).ceil()));
         let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
         let sig = format!("{}/{}", self.project.sig.0, self.project.sig.1);
+        let lit = |on: bool, tint: u32| if on { Look::On(tint) } else { Look::Plain };
         let left = [
-            ("REC", self.recording, Cr::Record),
-            (beats.as_deref().unwrap_or("COUNT"), self.count_in, Cr::CountIn),
-            ("CLICK", self.click, Cr::Click),
-            (if armed { "MOVE" } else { "LEARN" }, self.learning, Cr::Learn),
-            (if self.song { "SONG" } else { "PAT" }, self.song, Cr::Mode),
+            (beats.as_deref().unwrap_or("COUNT"), lit(self.count_in, SUGAR), Cr::CountIn),
+            (if armed { "MOVE" } else { "LEARN" }, lit(self.learning, kit::NOTE), Cr::Learn),
+            (if self.song { "SONG" } else { "PAT" }, lit(self.song, SUGAR), Cr::Mode),
         ];
         let export = if self.job.is_some() { "..." } else { "EXPORT" };
         let own = [
-            ("UNDO", Cr::Undo),
-            ("REDO", Cr::Redo),
-            ("SAVE", Cr::Save),
-            ("FILE", Cr::Files),
-            (render::FORMATS[self.format].label(), Cr::Format),
-            (export, Cr::Export),
+            ("SAVE", Look::Quiet, Cr::Save),
+            ("FILE", Look::Quiet, Cr::Files),
+            (render::FORMATS[self.format].label(), Look::Quiet, Cr::Format),
+            (export, Look::On(SUGAR), Cr::Export),
         ];
-        // Every chip sized to its label, padding then gaps shrunk to fit: nothing may cover its neighbour.
-        let gaps = (left.len() + own.len() + 3) as f32;
+        // Labels padded then gaps shrunk to fit: nothing may cover its neighbour, nothing is under a touch wide.
+        let tempo_w = p.text_width(kit::TITLE, "000") + 4.0;
         let sized = |pad: f32| {
-            let width = |l: &str| (p.text_width(LABEL, l) + pad).max(TOUCH);
+            let width = |l: &str| (p.text_width(kit::LABEL, l) + pad).max(TOUCH);
             let lw: Vec<f32> = left.iter().map(|(l, ..)| width(l)).collect();
-            let rw: Vec<f32> = own.iter().map(|(l, _)| width(l)).collect();
+            let rw: Vec<f32> = own.iter().map(|(l, ..)| width(l)).collect();
             let sig_w = width(&sig);
-            let fixed =
-                8.0 + TOUCH + lw.iter().sum::<f32>() + TOUCH + 46.0 + TOUCH + sig_w + rw.iter().sum::<f32>() + 8.0;
+            let fixed = 7.0 * TOUCH + tempo_w + sig_w + lw.iter().sum::<f32>() + rw.iter().sum::<f32>();
             (lw, rw, sig_w, fixed)
         };
-        let fits = |pad: f32| sized(pad).3 + gaps * 2.0 <= r.w;
-        let (lw, rw, sig_w, fixed) = sized([16.0, 10.0, 6.0].into_iter().find(|&pad| fits(pad)).unwrap_or(2.0));
-        let gap = ((r.w - fixed - 44.0) / gaps).clamp(2.0, 6.0);
+        const GAPS: f32 = 14.0;
+        let fits = |pad: f32| sized(pad).3 + GAPS * kit::S1 + 2.0 * (kit::S2 + kit::S4) <= r.w;
+        let (lw, rw, sig_w, fixed) = sized([24.0, 16.0, 8.0].into_iter().find(|&pad| fits(pad)).unwrap_or(2.0));
+        let spare = r.w - fixed;
+        let gap = (spare / 24.0).clamp(1.0, kit::S1);
+        let margin = ((spare - GAPS * gap) / 2.0).clamp(1.0, kit::S2);
+        let group = ((spare - GAPS * gap - 2.0 * margin) / 2.0).clamp(gap, kit::S5);
+        let mut x = r.x + margin;
+        // Play and record lead, larger and lit in their own colours.
+        let mark = if playing { Icon::Stop } else { Icon::Play };
+        let play = Rect::new(x, y, TOUCH, TOUCH);
+        kit::icon_button(p, s, play, mark, lit(playing, kit::PLAY), Target::Create(Cr::Play));
+        x += play.w + gap;
+        let rec = Rect::new(x, y, TOUCH, TOUCH);
+        kit::icon_button(p, s, rec, Icon::Rec, lit(self.recording, kit::REC), Target::Create(Cr::Record));
         x += TOUCH + gap;
-        for ((label, on, t), w) in left.into_iter().zip(lw) {
-            x = chip(p, s, Rect::new(x, y, w, TOUCH), label, on, t) + gap;
+        let click = Rect::new(x, y, TOUCH, TOUCH);
+        kit::icon_button(p, s, click, Icon::Click, lit(self.click, SUGAR), Target::Create(Cr::Click));
+        x += TOUCH + gap;
+        for ((label, look, t), w) in left.into_iter().zip(lw) {
+            kit::button(p, s, Rect::new(x, y, w, TOUCH), label, look, Target::Create(t));
+            x += w + gap;
         }
-        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "-", false, Cr::Tempo(-1));
+        x += group - gap;
+        // The display: a dark well with where the playhead is, the tempo between its steps, and the metre.
+        let well = Rect::new(x, y, 2.0 * TOUCH + tempo_w + gap + sig_w, TOUCH);
+        p.outlined(well.x, well.y, well.w, well.h, kit::R2, kit::INK0, 1.0, kit::LINE_SOFT);
+        kit::icon_button(p, s, Rect::new(x, y, TOUCH, TOUCH), Icon::Minus, Look::Quiet, Target::Create(Cr::Tempo(-1)));
         let bpm = format!("{:.0}", self.project.bpm);
-        theme::centred(p, Rect::new(x, y, 46.0, 24.0), BODY, &bpm);
-        theme::centred(p, Rect::new(x, y + 20.0, 46.0, 18.0), SMALL, "BPM");
-        x += 46.0;
-        x = chip(p, s, Rect::new(x, y, TOUCH, TOUCH), "+", false, Cr::Tempo(1)) + gap;
-        x = chip(p, s, Rect::new(x, y, sig_w, TOUCH), &sig, false, Cr::Sig) + gap;
-        let all: f32 = rw.iter().sum::<f32>() + gap * own.len() as f32;
-        let mut bx = (r.x + r.w - all).max(x);
-        let free = bx - x;
-        if let Some(at) = self.playhead().filter(|_| free > 44.0) {
-            let bar = self.project.bar_steps() as f32;
-            let t = format!("{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1);
-            p.text_in(x, y + 25.0, free - gap, Style { colour: SUGAR, ..BODY }, &t);
-        } else if free > 60.0 {
-            p.text_in(x, y + 25.0, free - gap, Style { colour: DIM, ..BODY }, &self.project.name);
+        let tb = Rect::new(x + TOUCH, y, tempo_w, TOUCH);
+        kit::centred(p, Rect::new(tb.x, tb.y + 2.0, tb.w, 26.0), kit::TITLE, &bpm);
+        kit::centred(p, Rect::new(tb.x, tb.y + 26.0, tb.w, 16.0), kit::CAPTION, "BPM");
+        let plus = Rect::new(tb.x + tb.w, y, TOUCH, TOUCH);
+        kit::icon_button(p, s, plus, Icon::Plus, Look::Quiet, Target::Create(Cr::Tempo(1)));
+        let sb = Rect::new(plus.x + TOUCH + gap, y, sig_w, TOUCH);
+        p.rect(sb.x - gap * 0.5 - 0.5, y + 10.0, 1.0, TOUCH - 20.0, 0.0, kit::LINE);
+        kit::button(p, s, sb, &sig, Look::Quiet, Target::Create(Cr::Sig));
+        x = sb.x + sb.w + gap;
+        let all: f32 = rw.iter().sum::<f32>() + 2.0 * TOUCH + gap * (own.len() + 2) as f32;
+        let mut bx = (r.x + r.w - margin - all).max(x - gap + group);
+        // Where the music is, large, in the room left; the project's name when stopped.
+        let free = bx - x - group;
+        if free > 72.0 {
+            let (text, st) = match self.playhead() {
+                Some(at) => {
+                    let bar = self.project.bar_steps() as f32;
+                    let t =
+                        format!("{}.{}.{}", (at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1);
+                    (t, Style { colour: kit::PLAY, ..kit::NUMBER })
+                }
+                None if free > 140.0 => (self.project.name.clone(), Style { colour: kit::TEXT2, ..kit::BODY }),
+                None => (String::new(), kit::BODY),
+            };
+            p.text_in(x + group, y + TOUCH * 0.5 + st.px * 0.36, free, st, &text);
         }
-        for ((label, t), w) in own.into_iter().zip(rw) {
-            chip(p, s, Rect::new(bx, y, w, TOUCH), label, t == Cr::Export && export == "...", t);
+        for (mark, t) in [(Icon::Undo, Cr::Undo), (Icon::Redo, Cr::Redo)] {
+            kit::icon_button(p, s, Rect::new(bx, y, TOUCH, TOUCH), mark, Look::Quiet, Target::Create(t));
+            bx += TOUCH + gap;
+        }
+        bx += gap;
+        for ((label, look, t), w) in own.into_iter().zip(rw) {
+            kit::button(p, s, Rect::new(bx, y, w, TOUCH), label, look, Target::Create(t));
             bx += w + gap;
         }
         h
@@ -2268,14 +2291,7 @@ impl Create {
                     1 => Cr::Recent(i),
                     _ => Cr::MidiFile(i),
                 };
-                p.rect(
-                    b.x,
-                    b.y,
-                    b.w,
-                    b.h,
-                    6.0,
-                    if s.pressed(Target::Create(t)) { theme::PRESSED } else { theme::RAISED },
-                );
+                p.rect(b.x, b.y, b.w, b.h, 6.0, if s.pressed(Target::Create(t)) { kit::INK4 } else { kit::INK3 });
                 let y = if from.is_empty() { b.y + b.h * 0.5 + 5.0 } else { b.y + 19.0 };
                 p.text_in(b.x + 10.0, y, b.w - 20.0, BODY, name);
                 if !from.is_empty() {
@@ -2935,7 +2951,7 @@ impl Create {
                 }
                 (name, MARK)
             }
-            Kind::Automation { strip, .. } => (format!("{} volume", self.project.strips[*strip].name), rgb(0x9be38f)),
+            Kind::Automation { strip, .. } => (format!("{} volume", self.project.strips[*strip].name), kit::AUTO),
             Kind::Cue(d) => {
                 let name = s.lights.sfx.engine.devices().get(*d).map_or("FX", |d| d.name.as_str());
                 (format!("Cue {name}"), CUE)
@@ -2993,22 +3009,21 @@ impl Create {
 
     fn browser(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         self.areas[3] = r;
-        let mut x = r.x + 8.0;
-        for (n, name) in BROWSE_TABS.iter().enumerate() {
-            let w = (r.w - 16.0 - 12.0) / 3.0;
-            chip(p, s, Rect::new(x, r.y + 4.0, w, 36.0), name, self.browse == n as u8, Cr::BrowseTab(n as u8));
-            x += w + 6.0;
-        }
+        let tb = Rect::new(r.x + kit::S2, r.y + kit::S2, r.w - 2.0 * kit::S2, 40.0);
+        kit::tabs(p, s, tb, &BROWSE_TABS, usize::from(self.browse), |n| Target::Create(Cr::BrowseTab(n as u8)));
         // The search over the list: tapped to type into, the words shown in it.
-        let fb = Rect::new(r.x + 8.0, r.y + 44.0, r.w - 16.0, TOUCH - 8.0);
-        let fill = if self.finding { fade(SUGAR, 0x30) } else { theme::WELL };
-        p.rect(fb.x, fb.y, fb.w, fb.h, 8.0, fill);
+        let fb = Rect::new(r.x + kit::S2, tb.y + tb.h + kit::S2, r.w - 2.0 * kit::S2, 40.0);
+        let edge = if self.finding { SUGAR } else { kit::LINE_SOFT };
+        p.outlined(fb.x, fb.y, fb.w, fb.h, kit::R2, kit::INK0, 1.0, edge);
+        let (gx, gy) = (fb.x + 18.0, fb.y + fb.h * 0.5 - 1.0);
+        p.outlined(gx - 5.0, gy - 5.0, 10.0, 10.0, 5.0, 0, 1.5, kit::TEXT3);
+        p.line((gx + 4.0, gy + 4.0), (gx + 7.5, gy + 7.5), 1.5, kit::TEXT3);
         let caret = if self.finding { "|" } else { "" };
         let shown =
             if self.find.is_empty() && !self.finding { "Search".to_owned() } else { format!("{}{caret}", self.find) };
-        let colour = if self.find.is_empty() { DIM } else { TEXT };
-        p.text_in(fb.x + 12.0, fb.y + fb.h * 0.5 + 5.0, fb.w - 24.0, Style { colour, ..BODY }, &shown);
-        hit(s, fb, Target::Create(Cr::Find));
+        let colour = if self.find.is_empty() { kit::TEXT3 } else { TEXT };
+        p.text_in(fb.x + 32.0, fb.y + fb.h * 0.5 + 4.5, fb.w - 44.0, Style { colour, ..BODY }, &shown);
+        hit(s, kit::touch(fb), Target::Create(Cr::Find));
         let mut y = fb.y + fb.h + 6.0;
         if self.browse > 0 {
             let name = self.picked.as_ref().map_or("Tap a sound to pick it", |p| p.0.as_str());
@@ -3068,8 +3083,17 @@ impl Create {
             if ry + ROW > list.y + list.h {
                 break;
             }
-            let b = Rect::new(r.x + 6.0, ry + 2.0, r.w - 12.0, ROW - 4.0);
-            p.rect(b.x, b.y, b.w, b.h, 6.0, if *chosen { fade(SUGAR, 0x40) } else { theme::RAISED });
+            let b = Rect::new(r.x + kit::S1, ry + 1.0, r.w - 2.0 * kit::S1, ROW - 2.0);
+            let t = Target::Create(Cr::Item(i));
+            if *chosen {
+                p.rect(b.x, b.y, b.w, b.h, kit::R2, fade(SUGAR, 0x30));
+                p.rect(b.x, b.y + 10.0, 2.0, b.h - 20.0, 1.0, SUGAR);
+            } else if s.lit(t) {
+                p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK3);
+            }
+            if !*chosen && row + 1 < names.len() {
+                p.rect(b.x + kit::S3, b.y + b.h + 0.5, b.w - 2.0 * kit::S3, 1.0, 0.0, kit::LINE_SOFT);
+            }
             let kind = match self.browse {
                 0 => match sounds().into_iter().nth(i) {
                     Some((_, Sound::Synth { wave, .. })) => WAVES[usize::from(wave).min(WAVES.len() - 1)],
@@ -3082,10 +3106,20 @@ impl Create {
                 1 => "SONG",
                 _ => "STEM",
             };
-            p.text_in(b.x + 10.0, b.y + b.h * 0.5 + 4.0, b.w - 70.0, BODY, name);
-            let kw = p.text_width(SMALL, kind);
-            p.text(b.x + b.w - kw - 10.0, b.y + b.h * 0.5 + 4.0, SMALL, kind);
-            hit(s, b, Target::Create(Cr::Item(i)));
+            // A tile in the kind's colour leads each row.
+            let tint = match kind {
+                "DRUM" => SUGAR,
+                "SONG" | "STEM" => kit::AUDIO,
+                _ => kit::NOTE,
+            };
+            let tile = Rect::new(b.x + kit::S2, b.y + b.h * 0.5 - 12.0, 24.0, 24.0);
+            p.rect(tile.x, tile.y, tile.w, tile.h, kit::R2, fade(tint, 0x2c));
+            p.rect(tile.x + 8.0, tile.y + 8.0, 8.0, 8.0, 4.0, tint);
+            p.text_in(tile.x + tile.w + kit::S3, b.y + b.h * 0.5 + 4.0, b.w - 110.0, BODY, name);
+            let caption = Style { colour: kit::TEXT3, ..kit::CAPTION };
+            let kw = p.text_width(caption, kind);
+            p.text(b.x + b.w - kw - kit::S3, b.y + b.h * 0.5 + 3.5, caption, kind);
+            hit(s, b, t);
         }
     }
 }
@@ -3141,16 +3175,8 @@ fn tools(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Cr)]) ->
 
 /// A rounded button, lit when on; returns where it ends.
 fn chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, t: Cr) -> f32 {
-    let fill = if on {
-        SUGAR
-    } else if s.pressed(Target::Create(t)) {
-        theme::PRESSED
-    } else {
-        theme::RAISED
-    };
-    p.rect(r.x, r.y, r.w, r.h, 8.0, fill);
-    theme::centred(p, r, Style { colour: if on { ON_SUGAR } else { TEXT }, ..LABEL }, label);
-    hit(s, r, Target::Create(t));
+    let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Plain };
+    kit::button(p, s, r, label, look, Target::Create(t));
     r.x + r.w
 }
 
@@ -3952,6 +3978,53 @@ mod tests {
                 }
                 std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
             });
+        }
+    }
+
+    /// Every section as pictures at the phone's landscape size and a desktop's, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        for (tag, w, h, scale) in [("phone", 2316u32, 1080u32, 2.6f32), ("desktop", 1920, 1080, 1.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Create;
+            s.create.project = crate::create::template(3);
+            let pr = &mut s.create.project;
+            for (i, k) in [0u32, 3, 4, 7, 8, 11, 12, 14].into_iter().enumerate() {
+                pr.patterns[0].notes[4].push(Note::new(k * STEP, STEP * 2, [48, 51, 55, 53][i % 4], 70 + 6 * i as u8));
+            }
+            for t in 0..4usize {
+                for b in 0..6u32 {
+                    if (t as u32 + b) % 3 != 2 {
+                        pr.clips.push(Clip::new(t, b * 16, 16, Kind::Pattern(0)));
+                    }
+                }
+            }
+            for n in 0..SECTIONS.len() as u8 {
+                let (lw, lh) = (w as f32 / scale, h as f32 / scale);
+                if n == BROWSE && lw >= WIDE {
+                    continue;
+                }
+                s.create.section = n;
+                s.create.channel = 4;
+                s.create.centre_notes();
+                let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+                p.begin(scale);
+                super::super::paint(&mut p, &mut s, lw, lh);
+                let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+                gpu.render(&mut p, 0);
+                gpu.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for c in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[c[2], c[1], c[0]]);
+                        }
+                    }
+                    std::fs::write(format!("{dir}/{tag}-{}.ppm", SECTIONS[n as usize].to_lowercase()), out).unwrap();
+                });
+            }
         }
     }
 }

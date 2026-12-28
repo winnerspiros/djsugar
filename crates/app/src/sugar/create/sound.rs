@@ -12,11 +12,10 @@ use djsugar_studio::instrument::presets::{Family, PRESETS};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
+use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::sound::{Edit, Heard, Slicing, hear};
 use crate::create::{Note, STEP, Sound};
 use crate::state::{State, Target};
-use crate::theme;
 
 /// What a press in the SOUND section touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -473,7 +472,7 @@ impl Create {
             }
             let b = Rect::new(cx, cy, tw, ROW);
             let on = current == Some(i);
-            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { SUGAR } else { theme::RAISED });
+            p.rect(b.x, b.y, b.w, b.h, 8.0, if on { SUGAR } else { kit::INK3 });
             let ink = if on { super::ON_SUGAR } else { TEXT };
             p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 4.0, b.w - 24.0, Style { colour: ink, ..BODY }, preset.name);
             hit(s, b, Target::Create(Cr::Sound(Sp::Preset(i as u16))));
@@ -501,7 +500,7 @@ impl Create {
         // The waveform: the part kept bright, slices and fades drawn over it.
         let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, (r.h * 0.4).clamp(96.0, 180.0));
         self.panel.wave = wave;
-        p.rect(wave.x, wave.y, wave.w, wave.h, 8.0, theme::WELL);
+        p.rect(wave.x, wave.y, wave.w, wave.h, 8.0, kit::INK0);
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
         if let Some((_, peaks, secs, _, _)) = &self.panel.look {
             let mid = wave.y + wave.h * 0.5;
@@ -572,7 +571,7 @@ impl Create {
             chip(p, s, Rect::new(cx, cy, TOUCH, 36.0), "-", false, Cr::Sound(*down));
             chip(p, s, Rect::new(cx + cw - TOUCH, cy, TOUCH, 36.0), "+", false, Cr::Sound(*up));
             let mid = Rect::new(cx + TOUCH, cy, cw - 2.0 * TOUCH, 36.0);
-            theme::centred(p, mid, Style { colour: TEXT, ..LABEL }, label);
+            kit::centred(p, mid, Style { colour: TEXT, ..LABEL }, label);
         }
     }
 }
