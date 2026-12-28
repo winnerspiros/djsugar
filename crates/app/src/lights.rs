@@ -392,6 +392,9 @@ enum Done {
     MiBulb([String; 4], Result<(Box<dyn Lamp>, miio::Route), String>),
     Library(Result<Vec<Definition>, String>),
     Gdtf(Result<Option<Definition>, String>),
+    /// The Mi account and bulbs kept from before, read off the screen's thread: the system's vault and the file
+    /// took 16 ms of the first tick.
+    Kept(Option<micloud::Session>, Vec<(String, Vec<String>)>),
 }
 
 /// Opens a found lamp with what the user gave for it.
@@ -1139,13 +1142,25 @@ impl Lights {
         });
     }
 
-    /// The Mi bulbs added before, opened again in the background.
+    /// The Mi account and bulbs kept from before, read in the background ([`Done::Kept`]): the vault's unsealing
+    /// held the first tick.
     fn reopen_mi(&mut self) {
         self.reopened = true;
+        let (tx, signed) = (self.jobs.0.clone(), self.mi.session.is_some());
+        std::thread::spawn(move || {
+            let session = (!signed)
+                .then(|| crate::google::open_other("mi_account").and_then(|t| micloud::Session::from_kept(&t)))
+                .flatten();
+            let _ = tx.send(Done::Kept(session, crate::store::load_mi_bulbs()));
+        });
+    }
+
+    /// The Mi bulbs added before, opened again in the background, with the account kept for them.
+    fn reopen_kept(&mut self, session: Option<micloud::Session>, bulbs: Vec<(String, Vec<String>)>) {
         if self.mi.session.is_none() {
-            self.mi.session = crate::google::open_other("mi_account").and_then(|t| micloud::Session::from_kept(&t));
+            self.mi.session = session;
         }
-        for (name, kept) in crate::store::load_mi_bulbs() {
+        for (name, kept) in bulbs {
             if let [ip, token, rest @ ..] = kept.as_slice()
                 && let Ok(ip) = ip.parse()
             {
@@ -1536,6 +1551,7 @@ impl Lights {
                 }
                 Done::Gdtf(Ok(None)) => {}
                 Done::Gdtf(Err(e)) => self.note = format!("Could not import it: {e}"),
+                Done::Kept(session, bulbs) => self.reopen_kept(session, bulbs),
             }
         }
     }
@@ -1598,6 +1614,17 @@ impl Lights {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kept_mi_account_and_bulbs_are_read_off_the_first_tick() {
+        let mut l = Lights::default();
+        l.reopen_mi();
+        assert!(l.reopened && l.mi.session.is_none(), "the first tick reads nothing itself");
+        let got = l.jobs.1.recv_timeout(Duration::from_secs(5)).expect("the reading comes back as a job");
+        let Done::Kept(session, bulbs) = got else { panic!("another job came back") };
+        l.reopen_kept(session, bulbs);
+        assert!(l.mi.session.is_none(), "none kept in a test");
+    }
 
     #[test]
     fn the_mi_flow_signs_in_from_the_password_box_and_checks_a_typed_token() {

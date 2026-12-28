@@ -96,6 +96,23 @@ const BACKOFF_MOST: Duration = Duration::from_secs(10);
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 /// Fresh tokens asked for when attestation is turned down, and new player replies asked for.
 const RETRIES: u32 = 3;
+/// How long SABR is given for its first byte, every ask, fresh token and backoff before it counted: a token turned
+/// down three times over held a song 27 s while another client's plain file was ready, so it gives way to that.
+const FIRST_MOST: Duration = Duration::from_secs(6);
+
+/// How long the next ask may take, `since` the fetch began with `first` ms to its first byte (0 none yet): the
+/// whole [`ASK_TIMEOUT`] once bytes came, else what is left of [`FIRST_MOST`]; None once that is spent.
+fn ask_within(first: u128, since: Duration) -> Option<Duration> {
+    if first > 0 {
+        return Some(ASK_TIMEOUT);
+    }
+    FIRST_MOST.checked_sub(since).filter(|left| !left.is_zero())
+}
+
+/// What a fetch with no byte within [`FIRST_MOST`] ends in.
+fn too_slow() -> Error {
+    Error::Network(format!("SABR gave no byte within {} s", FIRST_MOST.as_secs()))
+}
 
 /// Where and as whom [`fetch`] gets a plan.
 pub struct Ask<'a> {
@@ -142,13 +159,14 @@ pub fn fetch(p: &Plan, a: &Ask<'_>) -> Result<(u64, u128)> {
         if !progress(told, size.unwrap_or(0)) {
             break Err(Error::Stopped);
         }
+        let Some(within) = ask_within(first, began.elapsed()) else { break Err(too_slow()) };
         let body = s.request(began.elapsed().as_millis() as u64, bandwidth);
         let url = format!("{}{}rn={}", s.url, if s.url.contains('?') { '&' } else { '?' }, s.requests);
         let asked = Instant::now();
         let resp = agent()
             .post(&url)
             .config()
-            .timeout_global(Some(ASK_TIMEOUT))
+            .timeout_global(Some(within))
             .build()
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/vnd.yt-ump")
@@ -157,6 +175,7 @@ pub fn fetch(p: &Plan, a: &Ask<'_>) -> Result<(u64, u128)> {
             .send(&body[..]);
         let mut resp = match resp {
             Ok(r) => r,
+            Err(_) if ask_within(first, began.elapsed()).is_none() => break Err(too_slow()),
             Err(e) => break Err(net(e)),
         };
         let status = resp.status().as_u16();
@@ -244,6 +263,11 @@ pub fn fetch(p: &Plan, a: &Ask<'_>) -> Result<(u64, u128)> {
                     break Err(Error::Network(format!("SABR sent nothing new {} times", s.stalls)));
                 }
                 let until = Instant::now() + Duration::from_millis(wait_ms).min(BACKOFF_MOST);
+                if first == 0
+                    && ask_within(first, began.elapsed() + until.saturating_duration_since(Instant::now())).is_none()
+                {
+                    break Err(too_slow());
+                }
                 while Instant::now() < until && progress(told, size.unwrap_or(0)) {
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -282,6 +306,16 @@ pub fn fetch(p: &Plan, a: &Ask<'_>) -> Result<(u64, u128)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sabr_with_no_byte_gives_way_within_its_first_byte_limit() {
+        assert_eq!(ask_within(0, Duration::ZERO), Some(FIRST_MOST));
+        assert_eq!(ask_within(0, Duration::from_secs(4)), Some(FIRST_MOST - Duration::from_secs(4)));
+        assert_eq!(ask_within(0, FIRST_MOST), None);
+        assert_eq!(ask_within(0, Duration::from_secs(27)), None);
+        // Once bytes come it goes on as long as the song takes.
+        assert_eq!(ask_within(900, Duration::from_secs(27)), Some(ASK_TIMEOUT));
+    }
 
     #[test]
     fn a_sabr_format_link_carries_its_plan_and_its_token() {

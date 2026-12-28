@@ -41,6 +41,14 @@ fn sung(len: usize, rate: f64, levels: Option<&[u8]>, level_rate: f64) -> Vec<(u
 /// Each word's `(start, end)` in seconds, None for one with nothing to place.
 pub type Times = Vec<Option<(f64, f64)>>;
 
+/// Words as the aligner laid them: each one's [`Times`], and how sure it is of each (0 to 1, None where nothing
+/// was placed; see [`djsugar_asr::ctc::place_sure`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub times: Times,
+    pub sure: Vec<Option<f32>>,
+}
+
 /// The aligner `text`'s words go to here: DJ Sugar's own CTC aligner where its parts are on hand
 /// ([`ctc_ready`]) and it can spell the words, else none (the lines stay timed by line).
 pub fn route(text: &str) -> Route {
@@ -57,7 +65,7 @@ pub fn times(
     words: &[String],
     going: &dyn Fn() -> bool,
     told: &dyn Fn(i32),
-) -> Result<Option<Times>, String> {
+) -> Result<Option<Placed>, String> {
     match route(&words.concat()) {
         Route::Ctc => {
             let placed = by_ctc(samples, levels, level_rate, words, going, told);
@@ -203,7 +211,7 @@ fn by_ctc(
     words: &[String],
     going: &dyn Fn() -> bool,
     told: &dyn Fn(i32),
-) -> Result<Option<Times>, String> {
+) -> Result<Option<Placed>, String> {
     crate::background::pause_while_away("aligner");
     if !going() {
         return Ok(None);
@@ -230,19 +238,13 @@ fn by_ctc(
     if share < HEARD {
         return Err(crate::word_timing::UNHEARD.into());
     }
-    let out = al.early(lay_ctc(&e, &al.vocab, words)?);
-    Ok(Some(out.into_iter().map(|t| t.map(|(s, e)| (sung.track(s), sung.track(e)))).collect()))
-}
-
-/// `words`' times in seconds along the CTC aligner's frames `e` of the whole sung sound, laid in one path. In pieces
-/// each was given more words than it held, and a CTC path must lay every letter it is given: the
-/// words were squeezed into a piece instead of crowding its end, and drifted further with each.
-fn lay_ctc(
-    e: &djsugar_asr::ctc::Emissions,
-    vocab: &djsugar_asr::ctc::Vocab,
-    words: &[String],
-) -> Result<Times, String> {
-    djsugar_asr::ctc::place(e, vocab, words)
+    // Laid in one path over the whole sung sound: in pieces each was given more words than it held, and a CTC path
+    // must lay every letter it is given, so the words were squeezed into a piece and drifted further with each.
+    let laid = djsugar_asr::ctc::place_sure(&e, &al.vocab, words)?;
+    let sure = laid.iter().map(|w| w.map(|w| w.2)).collect();
+    let times = al.early(laid.into_iter().map(|w| w.map(|(s, e, _)| (s, e))).collect());
+    let times = times.into_iter().map(|t| t.map(|(s, e)| (sung.track(s), sung.track(e)))).collect();
+    Ok(Some(Placed { times, sure }))
 }
 
 /// Least share of the lyrics' triples heard sung ([`djsugar_asr::ctc::heard_share`], sound-folded, partial lyrics
@@ -327,7 +329,7 @@ mod tests {
         }
         let e = djsugar_asr::ctc::Emissions { classes: 3, rows, step };
         let words = vec!["ab".to_string(); 100];
-        let got = lay_ctc(&e, &vocab, &words).unwrap();
+        let got = djsugar_asr::ctc::place(&e, &vocab, &words).unwrap();
         let off: Vec<(usize, f64)> = got
             .iter()
             .zip(&starts)

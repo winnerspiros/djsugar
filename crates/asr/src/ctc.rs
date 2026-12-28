@@ -268,10 +268,29 @@ pub fn trellis(e: &Emissions, tokens: &[u32], blank: u32) -> Result<Vec<Span>, S
 /// Each word's (start, end) in seconds from its letters' spans in `e`; None for a word with no letter the model
 /// knows. The words' letters are laid one after another, as one CTC path; Han read as the song's language says.
 pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Option<(f64, f64)>>, String> {
+    Ok(place_sure(e, vocab, words)?.into_iter().map(|w| w.map(|(s, t, _)| (s, t))).collect())
+}
+
+/// A word's (start, end) in seconds and how sure the model is of it, 0 to 1 ([`place_sure`]).
+pub type Sure = (f64, f64, f32);
+
+/// [`place`] with how sure the model is of each word where it was laid, 0 to 1: the mean over its letters of how
+/// likely the letter is at its likeliest frame against that frame's likeliest class. A forced path lays every
+/// letter somewhere; a letter sung is the frame's best (1), one laid where something else is heard scores low.
+pub fn place_sure(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Option<Sure>>, String> {
     let han = crate::roman::Han::of(&words.concat());
     let spelled: Vec<Vec<u32>> = words.iter().map(|w| vocab.encode_as(w, han)).collect();
     let all: Vec<u32> = spelled.iter().flatten().copied().collect();
     let spans = trellis(e, &all, vocab.blank)?;
+    let letter_sure = |sp: Span, token: u32| {
+        (sp.start..sp.end.min(e.frames()))
+            .map(|t| {
+                let row = &e.rows[t * e.classes..(t + 1) * e.classes];
+                let best = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                (e.at(t, token) - best).exp()
+            })
+            .fold(0.0f32, f32::max)
+    };
     let mut at = 0;
     Ok(spelled
         .iter()
@@ -280,8 +299,10 @@ pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Optio
                 return None;
             }
             let (first, last) = (spans[at], spans[at + w.len() - 1]);
+            let sure =
+                w.iter().enumerate().map(|(i, &tok)| letter_sure(spans[at + i], tok)).sum::<f32>() / w.len() as f32;
             at += w.len();
-            Some((first.start as f64 * e.step, last.end as f64 * e.step))
+            Some((first.start as f64 * e.step, last.end as f64 * e.step, sure))
         })
         .collect())
 }
@@ -614,6 +635,18 @@ mod tests {
         assert!(near(got[0], (0.02, 0.08)), "{got:?}");
         assert_eq!(got[1], None);
         assert!(near(got[2], (0.12, 0.14)), "{got:?}");
+    }
+
+    #[test]
+    fn a_word_laid_where_other_letters_are_heard_is_not_sure() {
+        let v = Vocab::new(&["<blank>", "a", "b", "c"]);
+        // "ab" sung at frames 1..4; "c" is forced onto frames that hear only "a" and the blank.
+        let e = sure(4, &[0, 1, 2, 2, 0, 1, 1, 0]);
+        let words: Vec<String> = ["ab", "c"].map(String::from).to_vec();
+        let got = place_sure(&e, &v, &words).unwrap();
+        let (heard, forced) = (got[0].unwrap().2, got[1].unwrap().2);
+        assert!(heard > 0.99, "{got:?}");
+        assert!(forced < 0.01, "{got:?}");
     }
 
     #[test]

@@ -105,11 +105,11 @@ pub fn time_region(vocal: &[[f32; 2]], rate: u32, at: f64, lines: &[Line]) -> Re
     let levels = region_levels(vocal, rate);
     let local = retimed(lines, 1.0, -at);
     let quiet = |_| {};
-    let Some(times) = crate::aligner::times(&samples, Some(&levels), crate::vocals::RATE, &words, &going, &quiet)?
+    let Some(placed) = crate::aligner::times(&samples, Some(&levels), crate::vocals::RATE, &words, &going, &quiet)?
     else {
         return Ok(None);
     };
-    Ok(Some(retimed(&lay(&local, &written, times), 1.0, at)))
+    Ok(Some(retimed(&lay(&local, &written, placed), 1.0, at)))
 }
 
 /// A region's level every [`crate::vocals::RATE`]th of a second, 0 to 255 against its loudest.
@@ -142,7 +142,7 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
     report(Stage::Listening(0));
     let levels = crate::vocals::cached(path);
     let told = |p| report(Stage::Listening(p));
-    let Some(times) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going, &told)?
+    let Some(placed) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going, &told)?
     else {
         return Ok(None);
     };
@@ -153,7 +153,7 @@ fn by_aligner(path: &Path, lines: &[Line], report: &Report) -> Result<Option<Vec
         (began.elapsed() - read).as_millis()
     ));
     report(Stage::Listening(100));
-    Ok(Some(lay(lines, &written, times)))
+    Ok(Some(lay(lines, &written, placed)))
 }
 
 /// The tag of lyrics whose times this app has held against the track, so that it doesn't again.
@@ -242,11 +242,11 @@ fn by_aligner_check(path: &Path, lines: &[Line], report: &Report) -> Result<Opti
     let samples = vocals(path)?;
     let levels = crate::vocals::cached(path);
     let told = |p| report(Stage::Listening(p));
-    let Some(times) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going, &told)?
+    let Some(placed) = crate::aligner::times(&samples, levels.as_deref(), crate::vocals::RATE, &words, &going, &told)?
     else {
         return Ok(None);
     };
-    let checked = agreed(lines, &lay(lines, &written, times));
+    let checked = agreed(lines, &lay(lines, &written, placed));
     let enough = lines.iter().filter(|l| l.start.is_some()).count() >= SAMPLE * 3;
     let said = match &checked {
         Some(Checked::Right) => "right",
@@ -419,9 +419,15 @@ fn spoken(lines: &[Line]) -> Vec<(usize, String, String)> {
     written
 }
 
+/// How sure, on average over its words, the aligner must be of a line ([`crate::aligner::Placed::sure`]) for it to
+/// be timed: a forced path lays every word somewhere, so lyrics heard at 42% had every line timed, the unheard
+/// ones where nothing of them is sung. A line it is less sure of stays plain, shown untimed.
+const LINE_SURE: f32 = 0.5;
+
 /// `lines` with their [`spoken`] words timed: each by its `(start, end)` where it has one, the rest spread
-/// between the timed words around them by length.
-fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Option<(f64, f64)>>) -> Vec<Line> {
+/// between the timed words around them by length; a line the aligner is not sure of ([`LINE_SURE`]) left untimed.
+fn lay(lines: &[Line], written: &[(usize, String, String)], placed: crate::aligner::Placed) -> Vec<Line> {
+    let crate::aligner::Placed { mut times, sure } = placed;
     let length = |k: usize| written[k].1.chars().count().max(1) as f64;
     let mut k = 0;
     while k < times.len() {
@@ -463,6 +469,7 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
     for (i, line) in lines.iter().enumerate() {
         let mut words = Vec::new();
         let mut end = None;
+        let first_word = w;
         while w < written.len() && written[w].0 == i {
             let (start, stop) = times[w].unwrap_or((previous_end, previous_end));
             words.push(Word { start, text: written[w].1.clone() });
@@ -476,6 +483,12 @@ fn lay(lines: &[Line], written: &[(usize, String, String)], mut times: Vec<Optio
         };
         if let Some(e) = end {
             previous_end = e;
+        }
+        let heard: Vec<f32> = (first_word..w).filter_map(|k| sure.get(k).copied().flatten()).collect();
+        let doubted = !heard.is_empty() && heard.iter().sum::<f32>() / (heard.len() as f32) < LINE_SURE;
+        if doubted {
+            out.push(Line { start: None, text: line.text.trim().to_owned(), words: Vec::new(), end: None });
+            continue;
         }
         out.push(Line { start, text: line.text.trim().to_owned(), words, end });
     }
@@ -551,7 +564,16 @@ mod tests {
         let e = djsugar_asr::ctc::Emissions { classes: letters.len(), rows, step };
         let written = spoken(lines);
         let plain: Vec<String> = written.iter().map(|w| w.1.clone()).collect();
-        lay(lines, &written, djsugar_asr::ctc::place(&e, &vocab, &plain).unwrap())
+        let laid = djsugar_asr::ctc::place_sure(&e, &vocab, &plain).unwrap();
+        let sure = laid.iter().map(|w| w.map(|w| w.2)).collect();
+        let times = laid.into_iter().map(|w| w.map(|(s, e, _)| (s, e))).collect();
+        lay(lines, &written, crate::aligner::Placed { times, sure })
+    }
+
+    /// Words laid at `times`, the aligner's sureness of them not told.
+    fn laid(times: crate::aligner::Times) -> crate::aligner::Placed {
+        let sure = vec![None; times.len()];
+        crate::aligner::Placed { times, sure }
     }
 
     #[test]
@@ -598,7 +620,7 @@ mod tests {
     #[test]
     fn lays_placed_words_that_read_back_word_timed() {
         let lines = vec![line("Hold the line")];
-        let out = lay(&lines, &spoken(&lines), vec![Some((1.0, 1.5)), Some((1.5, 2.0)), Some((2.0, 3.5))]);
+        let out = lay(&lines, &spoken(&lines), laid(vec![Some((1.0, 1.5)), Some((1.5, 2.0)), Some((2.0, 3.5))]));
         let back = crate::lyrics::parse(&crate::lyrics::to_lrc(&out)).unwrap();
         assert_eq!(back[0].words.len(), 3);
         assert_eq!(back[0].words[1].start, 1.5);
@@ -608,10 +630,33 @@ mod tests {
     #[test]
     fn words_not_placed_come_after_those_that_were() {
         let lines = vec![line("Hold the line"), line("and wait")];
-        let out = lay(&lines, &spoken(&lines), vec![Some((1.0, 1.5)), Some((1.5, 3.0)), None, None, None]);
+        let out = lay(&lines, &spoken(&lines), laid(vec![Some((1.0, 1.5)), Some((1.5, 3.0)), None, None, None]));
         let starts: Vec<f64> = out.iter().flat_map(|l| l.words.iter().map(|w| w.start)).collect();
         assert_eq!(starts.len(), 5);
         assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{starts:?}");
         assert!(starts[2] >= 1.5);
+    }
+
+    #[test]
+    fn a_line_the_aligner_is_not_sure_of_stays_untimed_and_the_rest_stay_timed() {
+        let lines = vec![line("Hold the line"), line("and wait"), line("for me")];
+        let times = vec![
+            Some((1.0, 1.5)),
+            Some((1.5, 2.0)),
+            Some((2.0, 3.0)),
+            Some((3.0, 3.5)),
+            Some((3.5, 4.0)),
+            Some((4.0, 4.5)),
+            Some((4.5, 5.0)),
+        ];
+        let sure = vec![Some(0.9), Some(0.95), Some(1.0), Some(0.1), Some(0.2), Some(0.8), None];
+        let out = lay(&lines, &spoken(&lines), crate::aligner::Placed { times, sure });
+        assert_eq!((out[0].start, out[0].words.len()), (Some(1.0), 3));
+        assert_eq!((out[1].start, out[1].end, out[1].words.len()), (None, None, 0));
+        assert_eq!(out[1].text, "and wait");
+        assert_eq!(out[2].start, Some(4.0));
+        // Shown plain between timed lines: the line sung is the last timed one started.
+        assert_eq!(crate::lyrics::line_at(&out, 3.7), Some(0));
+        assert_eq!(crate::lyrics::line_at(&out, 4.2), Some(2));
     }
 }

@@ -220,10 +220,11 @@ fn timing_of(lines: &[Line]) -> Timing {
     }
 }
 
-/// The last line started by `seconds`, in lines sorted by start.
+/// The last line started by `seconds`, in lines sorted by start; untimed lines among them (the aligner unsure of
+/// them) are passed over, not taken for the end of the timed ones.
 pub fn line_at(lines: &[Line], seconds: f64) -> Option<usize> {
-    let timed = lines.partition_point(|l| l.start.is_some_and(|s| s <= seconds));
-    if timed == 0 || lines[timed - 1].start.is_none() { None } else { Some(timed - 1) }
+    let timed = lines.partition_point(|l| l.start.is_none_or(|s| s <= seconds));
+    lines[..timed].iter().rposition(|l| l.start.is_some())
 }
 
 /// `[mm:ss.xx]` for a time in seconds.

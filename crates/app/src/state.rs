@@ -3246,8 +3246,11 @@ impl State {
         let mut laps = Laps::new(cfg!(test) || (self.start_ticks < START_TICKS && crate::log::on()));
         self.start_ticks = self.start_ticks.saturating_add(1);
         self.editor_tick();
+        laps.lap("the editor");
         self.games_tick();
+        laps.lap("the games");
         self.light_tick();
+        laps.lap("the lights");
         crate::flow::audience::sense(
             self.settings.get(crate::settings::Opt::PartyMode) == 1,
             self.settings.get(crate::settings::Opt::PartyMic) == 1,
@@ -3255,7 +3258,7 @@ impl State {
         );
         self.glide_gains();
         self.keep_zoom();
-        laps.lap("the editor");
+        laps.lap("the room, gains and zoom");
         self.calibrate_tick();
         self.carry_past_ends();
         laps.lap("calibrating and ends");
