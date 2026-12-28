@@ -11,9 +11,8 @@ on:
     - cron: "15 3 * * *"
   workflow_dispatch:
 
-# One run per workflow and branch. On rust nothing is cancelled: the running build finishes and only the newest
-# push waits behind it (older waiting ones are dropped), so rust's newest commit always gets a whole run. Other
-# branches and pull requests cancel their superseded runs.
+# One run per workflow and branch, rust included: a newer push cancels the run in progress, so only the newest
+# commit is built to the end.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true

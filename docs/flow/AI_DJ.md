@@ -207,9 +207,12 @@ corpus.v0 test split in brackets:
 | C | 0.442 (0.400) | 0.409 | 0.105 (0.103) |
 
 On the held-out-DJ CV, C beats both baselines in log loss but is under the class prior in confident-bar
-precision, so C is not shipped. Its move-amount MAE is also worse (5.5 against 5.1). The technique prior is not
-shipped either: log loss 1.108 against 1.142 for the class prior, accuracy 0.499 against 0.500, and the shipped
-trees score 1.599.
+precision, so C is not shipped. Its move-amount MAE is also worse (5.5 against 5.1). On the same DJ-held-out
+changes the technique trees the app shipped scored log loss 1.599 (acc 0.456), worse than the class prior (1.142,
+acc 0.500). The new GBM prior scores 1.108 but acc 0.499, and only with a 0.5 probability shrink to the prior that
+the tree format cannot carry, so it is not clearly better. `res/models/flow_technique.trees` is now that class
+prior (`tech_prior_export.py`: cut 0.134, fade 0.498, EQ blend 0.312, filter 0.054, echo 0.001; no echo was read
+in the pilot, so echo throws are rare until a lane reads them).
 
 Gaps to fix before C: whole-set decodes, a sample/scratch detector with real recall, per-lane
 confidence calibrated on renders of known programs, and per-beat resampling in `lanes.rs` order.
@@ -281,8 +284,8 @@ the way the app reads it (the median bucket):
 
 v1 is scored on the 3772 rows as well, but it was trained on them, so that row is left out. The pilot test is
 small, so +2.3 points of median hit is about 5 changes. The fold is by mix, not by DJ.
-The technique prior is still not shipped (`TECH_SHARE = 0`): on the 118 held-out heard seams it scores log loss
-1.434, worse than the class prior at 1.182. Artifacts are in gs://djsugar-flow-recreate/models/technique_v2/.
+The technique prior's weight in plan scoring stays 0 (`TECH_SHARE`): on the 118 held-out heard seams the learned
+trees scored log loss 1.434, worse than the class prior at 1.182. Artifacts are in gs://djsugar-flow-recreate/models/technique_v2/.
 Judge: v3.7 has the beat-sync fix. Its clean renders are grid-aligned by the measured A/B lag, and it reads
 beat-phasor features for A alone, B alone and the overlap. Clean vs beat-error clips on held-out mixes score
 0.815 (v2.3: about 0.51), and it is on `npu` as flow_judge.onnx.

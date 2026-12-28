@@ -1,6 +1,7 @@
-//! What real DJs do between two songs: a prior over the technique and the overlap length, learned from real mixes
-//! (odj `technique_train.py`: Raveform transitions with EQ and fader moves read off the mix audio, Greek YouTube
-//! sets and the heard seams). Safety rules stay in `brain::safe` and `brain::timed`.
+//! What real DJs do between two songs: a prior over the technique and the overlap length, from real mixes. The
+//! technique table is the class prior of the 872 decoded pilot changes (odj `tech_prior_export.py`): on DJ-held-out
+//! changes the learned trees scored worse than it. The overlap table is learned (`technique_train.py`).
+//! Safety rules stay in `brain::safe` and `brain::timed`.
 
 use super::trees::Classes;
 use super::{Aura, Kind, Plan, gap};
@@ -173,12 +174,24 @@ mod tests {
         assert_eq!(o.softmax(&y).len(), EDGES.len() + 1);
     }
 
+    /// The shipped technique table is the pilot class prior (`tech_prior_export.py`): the learned trees scored
+    /// log loss 1.599 on DJ-held-out pilot changes against 1.142 for this prior, so every pair now gets it.
     #[test]
-    fn a_far_tempo_gap_moves_away_from_long_blends() {
+    fn technique_is_the_pilot_class_prior() {
+        let want = [0.1345, 0.4983, 0.3124, 0.0536, 0.0011];
         let near = [0.0, 0.0, 1.28, 0.17, -1.0, -1.0, 0.0, 0.0, -1.0];
-        let far = [0.47, -0.47, 1.4, 0.17, -1.0, -1.0, 0.0, 0.0, -1.0];
-        let blend = |x| classes(x).expect("tables")[Class::EqBlend as usize];
-        assert!(blend(&far) < blend(&near), "{} vs {}", blend(&far), blend(&near));
+        let far = [0.47, -0.47, 1.4, 0.5, 1.0, 0.0, 0.9, 0.5, -1.0];
+        for x in [near, far] {
+            let p = classes(&x).expect("tables");
+            for (got, want) in p.iter().zip(want) {
+                assert!((got - want).abs() < 1e-3, "{p:?}");
+            }
+        }
+        // Its log loss on the 872 pilot changes (cut, fade, EQ blend, filter, echo counts) is the 1.142 measured.
+        let n = [117.0, 436.0, 273.0, 46.0, 0.0];
+        let p = classes(&[0.0; NF]).expect("tables");
+        let ll = -n.iter().zip(&p).map(|(c, q)| c * q.ln()).sum::<f32>() / n.iter().sum::<f32>();
+        assert!((1.10..1.15).contains(&ll), "{ll}");
     }
 
     #[test]

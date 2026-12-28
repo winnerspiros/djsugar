@@ -3,7 +3,7 @@
 # windows as ev_worker.py (+-60 s, at most MAXT changes), songs placed by the aligner's in/out points (a linear map),
 # then a coarse +-0.6 s offset search on the deck's solo stretch and deckfit's fine refine.
 # Writes gs://B/events/fit/<mix_id>.json: per window, per deck per beat {fader_db, low, mid, high, filter, conf, obs}.
-# usage: python -I pilot_fit.py [JOBS name]  (claims gs://B/events/fitclaim/<mix_id>; env NPROC workers in parallel)
+# usage: JOBS=~/jobs_v4.jsonl python -I pilot_fit.py  (default ~/jobs_pilot.jsonl; claims gs://B/events/fitclaim/<mix_id>; env NPROC workers in parallel)
 import os, sys, json, glob, subprocess, time, socket, shutil
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -151,7 +151,7 @@ def process(job):
 
 
 def main():
-    jobs = [json.loads(l) for l in open(os.path.expanduser('~/jobs_pilot.jsonl'))]
+    jobs = [json.loads(l) for l in open(os.path.expanduser(os.environ.get('JOBS', '~/jobs_pilot.jsonl')))]
     if int(os.environ.get('REV', 0)): jobs = jobs[::-1]
     if os.environ.get('ONLY'):
         for job in jobs:
