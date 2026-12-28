@@ -839,6 +839,42 @@ mod tests {
         assert!(hear.rect.h >= 48.0);
     }
 
+    /// The home page with many covers, scrolled `by` points down.
+    fn scrolled_home(by: f32) -> State {
+        let mut s = singing(1);
+        s.games_tap(G::Karaoke(Tap::Stop));
+        s.games_tap(G::Karaoke(Tap::Done));
+        let f = s.games.karaoke.files[0].clone();
+        s.games.karaoke.files = (0..40).map(|_| f.clone()).collect();
+        s.games.karaoke.scroll.max = 1e6;
+        s.games.karaoke.scroll.at = by;
+        s
+    }
+
+    /// A phone like the S23 Ultra's 3088x1440 at 3.5 pixels a point, both ways round.
+    const PHONES: [(f32, f32); 2] = [(882.0, 411.0), (411.0, 882.0)];
+
+    #[test]
+    fn scrolled_covers_and_glows_stay_out_of_the_nav_and_the_header() {
+        for (w, h) in PHONES {
+            let Some(at_top) = pixels(&mut scrolled_home(0.0), (w, h, 3.5)) else { return };
+            let scrolled = pixels(&mut scrolled_home(700.0), (w, h, 3.5)).expect("drawn once");
+            let mut games = scrolled_home(0.0);
+            games.games.open = None;
+            let games = pixels(&mut games, (w, h, 3.5)).expect("drawn once");
+            let mut s = scrolled_home(0.0);
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+            p.begin(3.5);
+            crate::sugar::paint(&mut p, &mut s, w, h);
+            let back = s.hits.iter().find(|h| h.target == Target::Games(G::Back)).expect("the way back").rect;
+            let (nav, header) = (((back.y - 4.0) * 3.5) as usize, ((back.y - 4.0 + home::BAR) * 3.5) as usize);
+            let row = (w * 3.5) as usize * 3;
+            assert!(nav > 0, "a nav above the page at {w}x{h}");
+            assert!(scrolled[..header * row] == at_top[..header * row], "covers drawn over the header at {w}x{h}");
+            assert!(at_top[..nav * row] == games[..nav * row], "the page's light over the nav at {w}x{h}");
+        }
+    }
+
     /// Songs the streaming services found for `q`, each with a picture, as the search kept apart has them.
     fn streamed(s: &mut State, q: &str) {
         s.query = q.into();
@@ -868,7 +904,6 @@ mod tests {
         let Ok(dir) = std::env::var("KARAOKE_SHOTS") else { return };
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
-        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
         for (w, h) in [(412.0f32, 915.0f32), (915.0, 412.0), (1920.0, 1080.0)] {
             let scale = if w < 1000.0 { 2.0 } else { 1.0 };
             let names = ["sing", "duet", "results", "home", "party", "panel", "loading", "mic", "streamed"];
@@ -911,23 +946,39 @@ mod tests {
                     }
                     _ => {}
                 }
-                let mut p = Painter::new(sugar_ui::Fonts::new(font).with_spare(crate::spare_font));
-                let mut r =
-                    sugar_ui::Renderer::offscreen((w * scale) as u32, (h * scale) as u32).expect("a software GPU");
-                p.begin(scale);
-                crate::sugar::paint(&mut p, &mut s, w, h);
-                let ground = p.ground();
-                r.render(&mut p, ground);
-                r.read(|px| {
-                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
-                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
-                        for b in row[..px.width as usize * 4].chunks(4) {
-                            out.extend_from_slice(&[b[2], b[1], b[0]]);
-                        }
-                    }
-                    std::fs::write(dir.join(format!("{name}-{w}x{h}.ppm")), out).unwrap();
-                });
+                shot(&mut s, (w, h, scale), &dir.join(format!("{name}-{w}x{h}.ppm")));
             }
         }
+        for (w, h) in PHONES {
+            shot(&mut scrolled_home(700.0), (w, h, 3.5), &dir.join(format!("scrolled-{w}x{h}.ppm")));
+        }
+    }
+
+    /// The app drawn at `w` by `h` points, `scale` pixels a point, as rows of RGB; none with no GPU.
+    fn pixels(s: &mut State, (w, h, scale): (f32, f32, f32)) -> Option<Vec<u8>> {
+        let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+        let mut p = Painter::new(sugar_ui::Fonts::new(font).with_spare(crate::spare_font));
+        let mut r = sugar_ui::Renderer::offscreen((w * scale) as u32, (h * scale) as u32).ok()?;
+        p.begin(scale);
+        crate::sugar::paint(&mut p, s, w, h);
+        let ground = p.ground();
+        r.render(&mut p, ground);
+        let mut out = Vec::new();
+        r.read(|px| {
+            for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                for b in row[..px.width as usize * 4].chunks(4) {
+                    out.extend_from_slice(&[b[2], b[1], b[0]]);
+                }
+            }
+        });
+        Some(out)
+    }
+
+    /// The app drawn as in `pixels`, written to `to` as a PPM.
+    fn shot(s: &mut State, (w, h, scale): (f32, f32, f32), to: &std::path::Path) {
+        let rgb = pixels(s, (w, h, scale)).expect("a software GPU");
+        let mut out = format!("P6\n{} {}\n255\n", (w * scale) as u32, (h * scale) as u32).into_bytes();
+        out.extend(rgb);
+        std::fs::write(to, out).unwrap();
     }
 }

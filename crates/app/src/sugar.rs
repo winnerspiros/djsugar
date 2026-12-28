@@ -321,8 +321,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     } else {
         row + TOOLBAR
     };
-    // The player's pages scroll up under the bar: there the bar is laid last, over their tiles of glass.
-    let under = s.view == View::Lib && bar > 0.0;
+    // The player's and the games' pages scroll up under the bar: there the bar is laid last, over them.
+    let under = matches!(s.view, View::Lib | View::Games) && bar > 0.0;
     if wide {
         if !under {
             top_bar(p, s, Rect::new(0.0, 0.0, w, bar), INK);
@@ -342,10 +342,16 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     if under {
         let r = Rect::new(0.0, 0.0, w, bar);
-        // Frosted glass of the bar's own colour: what scrolls up under it blurs into it instead of being cut.
+        // The player's: frosted glass of the bar's own colour. The games': the bar's opaque colour.
         let ink = if wide { INK } else { theme::PANEL };
-        p.frost(r.x, r.y, r.w, r.h, fade(ink, 0xc8));
-        if wide { top_bar(p, s, r, 0) } else { toolbar(p, s, r, row, 0) }
+        let fill = if s.view == View::Lib {
+            p.frost(r.x, r.y, r.w, r.h, fade(ink, 0xc8));
+            0
+        } else {
+            p.layer();
+            ink
+        };
+        if wide { top_bar(p, s, r, fill) } else { toolbar(p, s, r, row, fill) }
     }
     if let Some(t) = s.view_at {
         let k = t.elapsed().as_secs_f32() / crate::state::VIEW_FADE.as_secs_f32();

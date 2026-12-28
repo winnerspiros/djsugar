@@ -66,10 +66,8 @@ fn path_of(s: &State, pick: Pick) -> Option<std::path::PathBuf> {
 
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     ground(p, r, 0.0);
-    let glow = |p: &mut Painter| {
-        p.glow(r.x + r.w * 0.2, r.y - 160.0, r.w * 0.6, 260.0, 130.0, 120.0, fade(MAGENTA, 0x22));
-    };
-    glow(p);
+    // The light behind the page's head: under the covers, so the bar laid over it hides what it should.
+    p.glow(r.x + r.w * 0.2, r.y - 160.0, r.w * 0.6, 260.0, 130.0, 120.0, fade(MAGENTA, 0x22));
     let narrow = r.w < 600.0;
     let pad = if narrow { 18.0 } else { 28.0 };
     let off = scrolled(s, p.scale());
@@ -80,7 +78,6 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     p.layer();
     p.rect(r.x, r.y, r.w, BAR, 0.0, GROUND);
     p.gradient(r.x, r.y + BAR, r.w, 18.0, 0.0, GROUND, fade(GROUND, 0), 0.0, 0);
-    glow(p);
     hit(s, Rect::new(r.x, r.y, r.w, BAR), tap(Tap::Scroll));
     // The bar: the way back to the games, the brand, and the party.
     let back = Rect::new(r.x + 4.0, r.y + 4.0, TOUCH, TOUCH);
