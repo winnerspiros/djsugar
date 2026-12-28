@@ -99,6 +99,19 @@ pub struct Closure {
     fields: RefCell<Option<Value>>,
 }
 
+impl Closure {
+    /// Hands what this closure holds to `out` and `envs`, emptying what it can: see `Rt::break_cycles`.
+    pub(crate) fn drain(&self, out: &mut Vec<Value>, envs: &mut Vec<Rc<Env>>) {
+        envs.push(self.env.clone());
+        out.extend(self.home.take().map(Value::Obj));
+        out.extend(self.fields.take());
+        if let Some((this, home, func, new_target)) = &self.lexical {
+            out.extend([this.clone(), new_target.clone()]);
+            out.extend(home.iter().chain(func).cloned().map(Value::Obj));
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CompileError(pub String);
 

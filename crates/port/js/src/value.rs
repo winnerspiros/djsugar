@@ -413,6 +413,70 @@ pub struct Rt {
     pub log: RefCell<Logger>,
 }
 
+impl Rt {
+    /// Empties every object and environment reachable from this realm, so the cycles between them (each prototype's
+    /// `constructor` and its `prototype`, closures in the scopes that hold them) let them go: counted references
+    /// alone never free a cycle, and each engine made kept its whole realm until the process ended.
+    pub(crate) fn break_cycles(&self) {
+        let mut seen_obj = std::collections::HashSet::new();
+        let mut seen_env = std::collections::HashSet::new();
+        let roots = [
+            &self.generator_proto,
+            &self.regexp_proto,
+            &self.global,
+            &self.object_proto,
+            &self.function_proto,
+            &self.array_proto,
+            &self.string_proto,
+            &self.number_proto,
+            &self.boolean_proto,
+            &self.error_proto,
+            &self.type_error_proto,
+            &self.range_error_proto,
+            &self.reference_error_proto,
+        ];
+        let mut vals: Vec<Value> = roots.into_iter().cloned().map(Value::Obj).collect();
+        vals.extend(self.fn_call.get().cloned().map(Value::Obj));
+        vals.push(self.ret.take());
+        vals.push(self.thrown.take());
+        let mut envs: Vec<Rc<crate::run::Env>> = self.pool.take();
+        loop {
+            if let Some(v) = vals.pop() {
+                let Value::Obj(o) = v else { continue };
+                if !seen_obj.insert(Rc::as_ptr(&o)) {
+                    continue;
+                }
+                for (_, p) in std::mem::take(&mut *o.props.borrow_mut()).list {
+                    match p {
+                        Prop::Data(v) | Prop::Method(v) => vals.push(v),
+                        Prop::Accessor(g, s) => vals.extend(g.into_iter().chain(s)),
+                    }
+                }
+                vals.extend(o.proto.take().map(Value::Obj));
+                match &o.kind {
+                    Kind::Array(a) => vals.append(&mut a.take()),
+                    Kind::Closure(c) => c.drain(&mut vals, &mut envs),
+                    Kind::Bound(f, this, args) => {
+                        vals.extend([f.clone(), this.clone()]);
+                        vals.extend(args.iter().cloned());
+                    }
+                    Kind::Map(c) | Kind::Set(c) => vals.extend(c.take().into_values()),
+                    Kind::Generator(rest) => vals.extend(rest.replace(Vec::new().into_iter())),
+                    Kind::Proxy(t, h) => vals.extend([t.clone(), h.clone()]),
+                    Kind::Plain | Kind::Native(..) | Kind::Regex(_) | Kind::Buffer(_) | Kind::Typed(_) => {}
+                }
+            } else if let Some(e) = envs.pop() {
+                if seen_env.insert(Rc::as_ptr(&e)) {
+                    vals.append(&mut e.slots.take());
+                    envs.extend(e.parent.clone());
+                }
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 impl std::fmt::Debug for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

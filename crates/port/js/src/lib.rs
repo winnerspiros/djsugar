@@ -43,6 +43,13 @@ pub struct Engine {
     rt: Rt,
 }
 
+impl Drop for Engine {
+    /// Objects and values taken out of the engine are left empty once it goes.
+    fn drop(&mut self) {
+        self.rt.break_cycles();
+    }
+}
+
 impl Default for Engine {
     fn default() -> Self {
         Self::new()

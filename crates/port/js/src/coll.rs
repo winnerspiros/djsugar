@@ -39,6 +39,11 @@ pub struct Coll {
 }
 
 impl Coll {
+    /// Every key and value held, the collection left empty.
+    pub(crate) fn into_values(self) -> impl Iterator<Item = Value> {
+        self.entries.into_iter().flatten().flat_map(|(k, v)| [k, v])
+    }
+
     fn get(&self, k: &Value) -> Option<&Value> {
         self.index.get(&key(k)).and_then(|&i| self.entries[i].as_ref()).map(|(_, v)| v)
     }
