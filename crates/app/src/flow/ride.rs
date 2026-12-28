@@ -1,4 +1,4 @@
-//! Flow's ride: a song playing alone stays clean but for a rare accent into the line where its next phrase starts,
+//! Flow's ride: a song playing alone stays clean but for a rare accent into a drop or chorus that starts a phrase,
 //! as often as DJs move mid-song (the move prior's solo rate, not the busier blend rate); each curve ends on the
 //! value the control was found at, and its kind is drawn by the measured rates ([`Prior`]).
 
@@ -150,6 +150,13 @@ impl Kind {
     }
 
     /// A build, which may run two bars into the line; every other accent is the line's last bar.
+    /// A performer's move: a scratch, a fader or stem chop, a roll, a stem taken out. A song playing alone takes
+    /// these only where its style is played by performers (open format, hip-hop, EDM, soundsystem music); in a
+    /// Georgian pop song they were heard as backspins and mutes for no reason.
+    fn performs(self) -> bool {
+        matches!(self, Kind::Scratch | Kind::FaderCut | Kind::Chop | Kind::Roll | Kind::DrumMute | Kind::VocalAlone)
+    }
+
     fn builds(self) -> bool {
         matches!(self, Kind::FilterRise | Kind::DrumMute | Kind::Roll | Kind::Wash)
     }
@@ -288,8 +295,10 @@ pub struct Window {
     pub side: f64,
     /// Whether the window ends on a phrase line, where builds, rolls and washes land.
     pub phrase_end: bool,
-    /// Whether that phrase is a drop or chorus hit, the only line a build, roll or wash leads into.
+    /// Whether that phrase is a drop or chorus hit, the only line a solo accent leads into.
     pub hit: bool,
+    /// Whether the song's style takes a performer's moves ([`Kind::performs`]).
+    pub performer: bool,
     /// Its sung spans in beats from its start, from timed words or the vocal stem (else None).
     pub sung: Option<Vec<(f64, f64)>>,
     /// Changes the song has earned at the solo rate since its last accent.
@@ -314,18 +323,17 @@ impl Window {
     }
 }
 
-/// Where a move of `kind` from `at` to `end` beats is placed well: never over a sung word (a throw takes the
-/// tail of the line before); builds and dropouts only into a drop or chorus hit.
+/// Where a move of `kind` from `at` to `end` beats is placed well: only into a drop or chorus hit, a performer's
+/// move only in a performer's style, and never over a sung word (a throw takes the tail of the line before).
 fn placed(kind: Kind, w: &Window, at: f64, end: f64) -> bool {
     let last = f64::from(w.bars) * w.beats_per_bar;
     let line = w.phrase_end && (end - last).abs() < 1e-9;
-    let clear = w.sung.is_some() && !w.sings(at, end);
+    if !line || !w.hit || (kind.performs() && !w.performer) {
+        return false;
+    }
     match kind {
         Kind::EchoThrow => w.sung.is_some() && w.line_end(at, end).is_some() && !w.sings(end - 1.0, end),
-        _ if !clear => false,
-        Kind::Roll | Kind::DrumMute | Kind::Wash | Kind::VocalAlone => line && w.hit,
-        Kind::FilterRise => line && (w.hit || end - at <= w.beats_per_bar),
-        _ => true,
+        _ => w.sung.is_some() && !w.sings(at, end),
     }
 }
 
@@ -556,6 +564,13 @@ impl Ride {
         }
     }
 
+    /// Lets go for a hand on the screen: nothing waits to be sent, and the controls its lanes under way hold are
+    /// handed back (returned, to stop their lanes); what it earned and its next window are kept.
+    pub fn hold(&mut self) -> Vec<Target> {
+        self.waiting.clear();
+        std::mem::take(&mut self.busy).into_iter().map(|b| b.0).collect()
+    }
+
     /// The lanes due by `now` (track seconds) at `beat` seconds a beat whose control is free, taken out of the
     /// waiting list with their window's second; a lane on a taken control waits for it.
     pub fn due(&mut self, now: f64, beat: f64, ahead: f64) -> Vec<(f64, Lane)> {
@@ -601,6 +616,7 @@ mod tests {
             side,
             phrase_end: true,
             hit,
+            performer: true,
             sung,
             owed: 8.0,
         }
@@ -690,6 +706,30 @@ mod tests {
         }
     }
 
+    /// The phone's log: 'ride move at bar N: scratch (a scratch in the vocal gap before the next phrase)' then a
+    /// stab scratch on deck 2, fifteen times mid-song in Georgian pop with no mix near; and fader cuts and stem
+    /// mutes into every phrase.
+    #[test]
+    fn a_song_alone_is_never_scratched_cut_or_muted_outside_a_performers_style() {
+        let m = super::super::move_prior::MovePrior::parse(super::super::move_prior::DEFAULT);
+        let prior = Prior::parse(DEFAULT_PRIOR).with_moves(&m);
+        let pop = Window { performer: false, ..window() };
+        let mut took = 0;
+        // Seeds spread as the ride's are (a song's load and bar hashed): small ones draw the first kind each time.
+        let seeds = || (1..400u64).map(|s| s.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        for seed in seeds() {
+            let lanes = plan(&pop, &prior, seed);
+            assert!(lanes.iter().all(|l| !l.kind.performs()), "{:?} in a pop song", lanes.first().map(|l| l.kind));
+            assert!(lanes.iter().all(|l| !matches!(l.target, Target::Scratch | Target::Fader | Target::Stem(_))));
+            took += usize::from(!lanes.is_empty());
+            assert!(plan(&Window { hit: false, ..pop.clone() }, &prior, seed).is_empty(), "a verse is let be");
+            assert!(plan(&Window { hit: false, ..window() }, &prior, seed).is_empty(), "so in any style");
+        }
+        assert!(took > 0, "a hit may still take a clean accent");
+        let performed = seeds().any(|s| plan(&window(), &prior, s).iter().any(|l| l.kind.performs()));
+        assert!(performed, "a performer's style keeps its moves");
+    }
+
     #[test]
     fn without_stems_no_stem_is_touched() {
         let w = Window { stems: false, ..window() };
@@ -710,6 +750,21 @@ mod tests {
         assert!(r.due(11.9, 0.5, 0.25).is_empty(), "the filter is taken until 12 s");
         assert_eq!(r.due(12.0, 0.5, 0.25).len(), 1);
         assert!(r.waiting.is_empty());
+    }
+
+    /// The log's 'flow: ride on deck 1' and 'ride on deck 1 ends: 0 lanes, 0 moves' every second or two, at each
+    /// press: a touch ended the ride and the next frame began it again, its earned rate lost.
+    #[test]
+    fn a_touch_lets_the_lanes_go_and_keeps_the_ride() {
+        let mut r = Ride::new(0, 1, Vec::new(), Prior::parse(DEFAULT_PRIOR));
+        let lane = curve(Target::Eq(0), Kind::EqRide, 1.0, &[(0.0, 0.5, Shape::Linear), (4.0, 1.0, Shape::Linear)]);
+        r.waiting.push((10.0, lane));
+        r.waiting.push((20.0, lane));
+        assert_eq!(r.due(10.0, 0.5, 0.25).len(), 1);
+        (r.next, r.owed) = (12, 3.0);
+        assert_eq!(r.hold(), vec![Target::Eq(0)], "the lane under way is stopped");
+        assert!(r.waiting.is_empty() && r.busy.is_empty(), "nothing is sent under the hand");
+        assert_eq!((r.next, r.owed), (12, 3.0), "the ride goes on where it was");
     }
 
     #[test]

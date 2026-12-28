@@ -50,6 +50,21 @@ pub fn octave_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
     [1.0, 2.0, 0.5].into_iter().find(|k| ((grid_bpm / (catalogue_bpm * k)) - 1.0).abs() <= 0.04)
 }
 
+/// A song's catalogue tempo: its profile's once the catalogues answered (`meta_bpm`), else the one TIDAL gave
+/// with its row (`said`, by the track ID its saved file `tidal<id>` is named by) from the radio or search that
+/// offered it. Waiting for the profile, the first plans went on a grid read at 150 for a song of 75 (174 for
+/// 87, 148.5 for 99) and drop-cut a 27% gap that was none.
+pub fn catalogue_tempo(meta_bpm: f64, file: Option<&std::path::Path>, said: impl Fn(&str) -> Option<f32>) -> f64 {
+    if meta_bpm > 0.0 {
+        return meta_bpm;
+    }
+    let id = file.and_then(|f| f.file_stem()?.to_str()?.strip_prefix("tidal"));
+    id.filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(said)
+        .map_or(0.0, f64::from)
+        .max(0.0)
+}
+
 /// The metric misreads of a beat tracker against the catalogue's tempo (grid over catalogue): 4:3 and 3:2
 /// and their inverses. A grid of 123.3 for a song of 92 made a 2% pair look 31% apart.
 pub fn metric_against(grid_bpm: f64, catalogue_bpm: f64) -> Option<f64> {
@@ -517,6 +532,18 @@ mod tests {
         // Nothing new: unchanged.
         assert!(!p.ask("song", ask(), None, &aura_of(&minute(), grid)));
         assert!(p.worker.is_none());
+    }
+
+    #[test]
+    fn the_catalogues_tempo_is_there_before_the_profile() {
+        let file = std::path::Path::new("/c/youtube_cache/tidal427409920.flac");
+        let said = |id: &str| (id == "427409920").then_some(75.0f32);
+        assert_eq!(catalogue_tempo(0.0, Some(file), said), 75.0, "TIDAL's row tempo before the profile came");
+        assert_eq!(catalogue_tempo(76.0, Some(file), said), 76.0, "the profile's when it has one");
+        assert_eq!(catalogue_tempo(0.0, Some(std::path::Path::new("/m/song.mp3")), said), 0.0);
+        assert_eq!(catalogue_tempo(0.0, None, said), 0.0);
+        // Then the grid read at double time is mixed at the catalogue's.
+        assert_eq!(reconciled(150.0, true, catalogue_tempo(0.0, Some(file), said)), 75.0);
     }
 
     #[test]

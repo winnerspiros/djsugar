@@ -28,6 +28,12 @@ const SPACING: usize = 3;
 const FILE: &str = "flow-station-weights-3";
 /// The weights kept before the arc term ran -1 to 1: all but the arc's are taken over.
 const OLD_FILE: &str = "flow-station-weights-2";
+/// An offered song's tempo before it is fetched: the catalogue's (TIDAL, else Deezer), else the tempo Flow heard
+/// in it when it was played before; 0 where none knows.
+pub fn known_tempo(tidal: f32, deezer: Option<f32>, heard: Option<f64>) -> f32 {
+    [tidal, deezer.unwrap_or(0.0), heard.unwrap_or(0.0) as f32].into_iter().find(|b| *b > 0.0).unwrap_or(0.0)
+}
+
 /// Real DJs' neighbour tempo jumps and set drift, from `flow-train/data/transition_prior.json`.
 const TRANSITIONS: &str = include_str!("../../../../flow-train/data/transition_prior.json");
 
@@ -226,7 +232,9 @@ pub fn features_odd(
     gap: Option<usize>,
 ) -> [f32; F] {
     // A key not known earns nothing; a song's tempo not known scores as a jump half again past the beat-mix
-    // limit, so a scene alone does not carry a blind pick over one that mixes.
+    // limit, and is held a jump no mix bridges as such a jump is: so a scene alone does not carry a blind pick
+    // over one that mixes, nor over a known tempo nearer than that. Free of the jump term, a blind pick won with
+    // -0.33 (tempo -0.95) after a 162 bpm song over sixteen songs of known tempo.
     let known = bpm > 0.0 && c.bpm > 0.0;
     let blind = if bpm > 0.0 { tempo_fit(bpm, bpm * (1.0 + 1.5 * super::BEAT_GAP as f32)) } else { 0.0 };
     let r = super::greek::prior().odd_ratio;
@@ -245,7 +253,7 @@ pub fn features_odd(
     } else {
         0.0
     };
-    let jump = f32::from(u8::from(f64::from(stretch.abs()) > super::BEAT_GAP * 100.0));
+    let jump = f32::from(u8::from(f64::from(stretch.abs()) > super::BEAT_GAP * 100.0 || (bpm > 0.0 && !known)));
     [
         style,
         t,
@@ -343,7 +351,10 @@ pub fn pick(l: &Learner, scenes: &Scenes, now: &Now, cands: &[Cand]) -> Option<(
     for step in 0..DEPTH.min(short.len()) {
         let mut grown = Vec::new();
         for (score, path) in &beams {
-            let (bpm, key) = path.last().map_or((now.bpm, now.key), |&p| (cands[p].bpm, cands[p].key));
+            // After a song of unknown tempo the last known one stands: judged after a blind step as after nothing,
+            // the songs beyond it paid no tempo, and the blind song led the beam.
+            let bpm = path.iter().rev().map(|&p| cands[p].bpm).find(|b| *b > 0.0).unwrap_or(now.bpm);
+            let key = path.last().map_or(now.key, |&p| cands[p].key);
             let odd = path.last().map_or(now.odd, |&p| cands[p].odd);
             let mut genres = now.genres.clone();
             genres.extend(path.iter().filter_map(|&p| cands[p].genre));
@@ -480,10 +491,20 @@ fn parse(text: &str) -> Option<[f32; F]> {
 mod tests {
     use super::*;
 
+    /// The phone's 'TIDAL: 16 of the radio's songs came with a tempo, 9 asked, 0 answered': a song Flow played
+    /// before is not blind, its own heard tempo stands in.
+    #[test]
+    fn an_offered_songs_tempo_is_the_catalogues_else_the_one_heard() {
+        assert_eq!(known_tempo(124.0, Some(120.0), Some(90.0)), 124.0);
+        assert_eq!(known_tempo(0.0, Some(120.0), Some(90.0)), 120.0);
+        assert_eq!(known_tempo(0.0, None, Some(90.5)), 90.5);
+        assert_eq!(known_tempo(0.0, Some(0.0), None), 0.0);
+    }
+
     #[test]
     fn an_unknown_tempo_or_key_earns_no_credit() {
         let f = features(1.0, 104.0, Key::parse("Am"), &c(0, 0.0, "", "x"), 1, None);
-        assert_eq!((f[2], f[8], f[9]), (0.0, 0.0, 0.0));
+        assert_eq!((f[2], f[8], f[9]), (0.0, 0.0, 1.0), "a blind tempo counts as the jump it is guessed to be");
         assert!(f[1] < tempo_fit(104.0, 108.0) && f[1] < 0.0, "a blind tempo is held a little against");
         let f = features(1.0, 0.0, None, &c(0, 120.0, "Am", "x"), 1, None);
         assert_eq!((f[1], f[2]), (0.0, 0.0));
@@ -498,6 +519,24 @@ mod tests {
         let cands = [c(0, 0.0, "", "kontevw"), c(4, 102.0, "C#", "other")];
         let (at, why) = pick(&Learner::default(), &sc, &n, &cands).unwrap();
         assert_eq!(at, 1, "{why}");
+    }
+
+    /// The phone's 'flow pick: Between These Hands by Asaf Avidan: 1 of 18, bpm not known ... after 162 bpm;
+    /// score -0.33 (tempo -0.95, radio +0.62)': none of the known tempos beat-mixed, and the blind song, free of
+    /// the jump term they paid, won. A known tempo nearer than the blind guess wins now; a far one still loses.
+    #[test]
+    fn a_blind_tempo_pays_the_jump_it_is_guessed_to_be() {
+        let mut sc = Scenes::default();
+        sc.add("seed", ["blind".to_string(), "known".to_string()]);
+        let n = Now { bpm: 162.0, key: Key::parse("Am"), artists: vec!["seed".into()], ..now() };
+        let near_cut = 162.0 * (1.0 + 1.2 * crate::flow::BEAT_GAP as f32);
+        let cands = [c(0, 0.0, "", "blind"), c(0, near_cut, "", "known")];
+        let (at, why) = pick(&Learner::default(), &sc, &n, &cands).unwrap();
+        assert_eq!(at, 1, "{why}");
+        let far = 162.0 * (1.0 + 4.0 * crate::flow::BEAT_GAP as f32);
+        let cands = [c(0, 0.0, "", "blind"), c(0, far, "", "known")];
+        let (at, why) = pick(&Learner::default(), &sc, &n, &cands).unwrap();
+        assert_eq!(at, 0, "{why}");
     }
 
     #[test]
@@ -567,7 +606,9 @@ mod tests {
     #[test]
     fn a_tempo_gap_no_mix_bridges_is_held_against_a_pick() {
         let f = |bpm: f32| features(1.0, 118.0, None, &c(0, bpm, "", "x"), 1, None)[9];
-        assert_eq!((f(97.0), f(124.0), f(0.0)), (1.0, 0.0, 0.0), "only a gap past the beat-mix one counts");
+        assert_eq!((f(97.0), f(124.0)), (1.0, 0.0), "only a gap past the beat-mix one counts");
+        assert_eq!(f(0.0), 1.0, "and a blind tempo, guessed past it");
+        assert_eq!(features(1.0, 0.0, None, &c(0, 0.0, "", "x"), 1, None)[9], 0.0, "nothing to judge by");
     }
 
     fn c(at: usize, bpm: f32, key: &str, artist: &str) -> Cand {

@@ -2439,11 +2439,20 @@ pub struct Auto {
     /// tempo), whichever page is turned to.
     plain: bool,
     /// A hand was put on the decks between the player's mixes: the tempo and sync the DJ set are left as they
-    /// are, the mixes stay the player's. Taken back when the player page is turned to again.
+    /// are, the mixes stay the player's. Taken back when the player page is turned to again, or once the next
+    /// mix has brought another song in: kept, Flow never planned again for the rest of a 71 minute session.
     dj_tempo: bool,
     /// The player's line: with the player set to Flow it stays Flow's on the decks' page, its plan and
     /// tempos Flow's, as on the player's.
     player: bool,
+}
+
+/// The song the DJ's hand was on is mixed out or over: the next song's tempo and its mix are the player's and
+/// Flow's again.
+fn dj_hand_off(a: &mut Auto) {
+    if std::mem::take(&mut a.dj_tempo) {
+        crate::log::note("the song the DJ's hand was on is over: the player and Flow take the tempo and mixes back");
+    }
 }
 
 impl std::fmt::Debug for State {
@@ -3023,6 +3032,14 @@ impl State {
             && d < DECKS
         {
             self.play_asked[d] = Some((on, crate::clock::now()));
+        }
+        // A deck placed anywhere, by the listener or by Flow, counts its progress from there: one sent back from
+        // where it reached is no loop holding it (B cued for a mix was let go of a loop it never had).
+        if let Command::Seek(d, at) | Command::StartWith(d, _, _, at) = c
+            && d < DECKS
+        {
+            let rate = self.decks[d].loaded.as_ref().map_or(1.0, |l| f64::from(l.rate.max(1)));
+            self.flow_progress[d] = (self.decks[d].load_number, at / rate, crate::clock::now());
         }
         // Before the first frame of a window to come, what is asked is only kept: the sound wakes after it.
         if !self.fresh || self.hidden {
@@ -4582,14 +4599,14 @@ impl State {
             aura.confidence *= 0.8;
         }
         let catalogue = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.meta.as_ref());
-        if let Some(k) = catalogue.and_then(|m| crate::flow::perceive::octave_against(aura.bpm, m.bpm))
+        if let Some(k) = crate::flow::perceive::octave_against(aura.bpm, self.catalogue_bpm(d))
             && aura.grid
             && !measured
             && k != 1.0
         {
             aura.confidence *= 0.5;
         }
-        crate::flow::perceive::confirm(&mut aura, catalogue.map_or(0.0, |m| m.bpm));
+        crate::flow::perceive::confirm(&mut aura, self.catalogue_bpm(d));
         // The Greek song table's genre and meter where it holds the song: a 9/8 or 7/8 is never beatmatched.
         let isrc = catalogue.map_or("", |m| m.isrc.as_str());
         if let Some(s) = crate::flow::greek::find(isrc, &l.entry.artist, &l.entry.title) {
@@ -4840,7 +4857,9 @@ impl State {
     /// The catalogue's tempo (TIDAL, Deezer) of deck `d`'s song, 0 unknown.
     fn catalogue_bpm(&self, d: usize) -> f64 {
         let Some(l) = self.decks[d].loaded.as_ref() else { return 0.0 };
-        crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.meta.as_ref()).map_or(0.0, |m| m.bpm)
+        let meta = crate::flow::perceive::profile(self, &entry_key(&l.entry)).and_then(|p| p.meta.as_ref());
+        let said = |id: &str| sugar_net::tidal::tempo_of(id).map(|t| t.0);
+        crate::flow::perceive::catalogue_tempo(meta.map_or(0.0, |m| m.bpm), l.entry.path(), said)
     }
 
     /// Sets deck `d`'s grid to [`crate::flow::perceive::reconciled`] from the same first beat: the deck, its
@@ -4929,8 +4948,11 @@ impl State {
                 kept.1 = pair.1;
                 return;
             }
+            // The plan was into the song the deck held before: Flow waits, and plans again on the new song once it
+            // is on the deck (its load number asks anew), so no mix is lost to the load.
             if self.flow_plan.take().is_some() {
-                crate::log::note(&format!("flow: plan dropped, {why}"));
+                let title = next.asked.as_ref().map_or("the next song", |a| &*a.title);
+                crate::log::note(&format!("flow: waits, {why}; it plans the mix into \"{title}\" once it is in"));
             }
             return;
         }
@@ -5086,8 +5108,14 @@ impl State {
     /// The home watchdog: a deck playing alone with no move on it has every control glided back to the song's
     /// own over a bar, and the loop Flow left let go; each homing is logged.
     fn flow_watch_step(&mut self) {
-        let busy =
-            self.flow.is_some() || self.flow_remix.is_some() || self.flow_perform.is_some() || self.flow_home.is_some();
+        // A ride's lane under way is a move on the deck: glided home under it, the EQ or stem it rode was pulled
+        // two ways ('plays alone off its own controls; glided home over a bar: parameter3').
+        let riding = self.flow_ride.as_ref().is_some_and(|r| !r.busy.is_empty());
+        let busy = self.flow.is_some()
+            || self.flow_remix.is_some()
+            || self.flow_perform.is_some()
+            || self.flow_home.is_some()
+            || riding;
         let playing: Vec<usize> = (0..2).filter(|&d| self.telemetry.decks[d].playing).collect();
         if !self.flow_on() || self.control.is_none() || busy || self.auto.is_some_and(|a| a.fade.is_some()) {
             self.flow_watch = (None, Vec::new());
@@ -5495,7 +5523,6 @@ impl State {
         self.send(Command::Rate(to, self.own_rate(to) + crate::flow::moves(&p, 0.0).rate[1]));
         self.send(Command::StartWith(to, live, lead * lr, at));
         self.telemetry.decks[to].position = at;
-        self.flow_progress_from(to);
         self.flow_start_at = Some(crate::flow::timing::Start { to, from: live, lead, at: at / or });
         self.flow = Some(crate::flow::Run {
             plan: p,
@@ -6407,8 +6434,10 @@ impl State {
             && self.control.is_some();
         if let Some(r) = &self.flow_ride {
             let same = alone == Some(r.deck) && self.decks[r.deck].load_number == r.load;
-            if !free || touched || !same {
+            if !free || !same {
                 self.flow_ride_off(!touched);
+            } else if touched {
+                self.flow_ride_hold();
             }
         }
         let (true, false, Some(d)) = (free, touched, alone) else { return };
@@ -6442,6 +6471,7 @@ impl State {
         let next = aura.as_ref().and_then(|a| a.phrases.iter().find(|p| (p.start - end).abs() < a.bar * 0.25));
         let phrase_end = next.is_some();
         let hit = next.is_some_and(|p| matches!(p.kind, PhraseKind::Drop | PhraseKind::Chorus));
+        let performer = aura.as_ref().is_some_and(|a| crate::flow::remix::genre_odds(a.genre.as_deref()) > 0.0);
         let words = self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load);
         let span = |t0: f64, t1: f64| ((t0 - at) / beat, (t1 - at) / beat);
         // Timed words, else the bars the analysis hears singing in; neither: unknown, and the ride waits.
@@ -6475,6 +6505,7 @@ impl State {
                     side,
                     phrase_end,
                     hit,
+                    performer,
                     sung,
                     owed: r.owed,
                 };
@@ -6552,6 +6583,18 @@ impl State {
         send_lane(&g, "loaded_effect", clock, loaded);
         if let Some(r) = self.flow_ride.as_mut() {
             r.slots.push((unit, s));
+        }
+    }
+
+    /// A hand on the screen: the ride's lanes under way are let go where they are and none waits to be sent, but the
+    /// ride goes on with the rate it earned; ended and begun again at each touch, it churned every second or two.
+    fn flow_ride_hold(&mut self) {
+        let Some(r) = self.flow_ride.as_mut() else { return };
+        let deck = r.deck;
+        for t in r.hold() {
+            if let Some((g, i)) = t.key(deck) {
+                clear_lane(Some((&g, &i)));
+            }
         }
     }
 
@@ -7499,6 +7542,8 @@ impl State {
             self.flow_fx_off(&run);
             self.flow_pads_off();
             self.flow = None;
+            // The mix's time is no time stuck alone: B, held for A's cue and then ridden, counts on from here.
+            self.flow_progress_from(to);
             // Called off with both decks quiet: the next song plays on rather than leaving silence.
             if !self.telemetry.decks[from].playing && !self.telemetry.decks[to].playing {
                 self.send(Command::Play(to, true));
@@ -7814,6 +7859,8 @@ impl State {
         let live = (0..2).find(|&d| self.telemetry.decks[d].playing);
         let Some(live) = live else {
             a.fade = None;
+            // A song run out to its end lets the hand on it go too.
+            dj_hand_off(&mut a);
             if a.held {
                 self.auto = Some(a);
                 return;
@@ -7899,6 +7946,7 @@ impl State {
                 self.telemetry.decks[from].playing = false;
                 a.fade = None;
                 a.bass = 0;
+                dj_hand_off(&mut a);
                 self.mix_done(from);
                 // Mixed out at its end, not asked away: the owner let it play.
                 if !a.quick
@@ -9500,7 +9548,6 @@ impl State {
         let at = (self.telemetry.decks[d].position + secs * f64::from(l.rate)).clamp(0.0, l.frames as f64);
         self.send(Command::Seek(d, at));
         self.telemetry.decks[d].position = at;
-        self.flow_progress_from(d);
     }
 
     /// The movable keys, each with its Shift action; Alt reaches hot cues 5 to 8 and small tempo steps.
@@ -15317,9 +15364,10 @@ impl State {
             self.listen.station.iter().map(lean).collect()
         });
         let ids: std::collections::HashSet<&str> = self.listen.station.iter().map(|h| h.id.as_str()).collect();
-        let heard_energy: std::collections::HashMap<&str, f32> = crate::flow::perceive::known(self)
+        let heard_feat: std::collections::HashMap<&str, (f32, f64)> = crate::flow::perceive::known(self)
             .filter_map(|(k, p)| {
-                Some((*ids.get(std::path::Path::new(k).file_stem()?.to_str()?)?, p.features.energy_mean))
+                let id = *ids.get(std::path::Path::new(k).file_stem()?.to_str()?)?;
+                Some((id, (p.features.energy_mean, p.features.bpm)))
             })
             .collect();
         let cands: Vec<station::Cand> = self
@@ -15328,9 +15376,10 @@ impl State {
             .iter()
             .enumerate()
             .map(|(at, h)| {
-                // The catalogue's tempo and key before any fetch: TIDAL's, else Deezer's tempo.
+                // The catalogue's tempo and key before any fetch: TIDAL's, else Deezer's tempo, else the one heard.
                 let (b, k) = sugar_net::tidal::tempo_of(&h.id).unwrap_or_default();
-                let b = if b > 0.0 { b } else { sugar_net::deezer::tempo_of(&h.id).unwrap_or(0.0) };
+                let felt = heard_feat.get(h.id.as_str());
+                let b = station::known_tempo(b, sugar_net::deezer::tempo_of(&h.id), felt.map(|f| f.1));
                 let who = crate::related::sound(&h.artist);
                 let c = heard.credit(&h.artist, &h.title, "", h.seconds);
                 let song = greek::find("", &h.artist, &h.title);
@@ -15349,7 +15398,7 @@ impl State {
                     plays: c.plays,
                     sound: heard_sound.get(h.id.as_str()).cloned(),
                     word: word[at],
-                    energy: heard_energy.get(h.id.as_str()).copied(),
+                    energy: felt.map(|f| f.0),
                 }
             })
             .collect();
@@ -18185,6 +18234,26 @@ pub(crate) mod tests {
         assert!(mix <= PLAYER_FADE * rate + 1.0, "the player's mix length holds: {mix}");
     }
 
+    /// The log's 'a hand on the decks: the player leaves tempo and sync to the DJ' at 2148 s, then every song to
+    /// 4058 s went 'at its end' -> 'the player goes on to' with no Flow line: the hand was never let go.
+    #[test]
+    fn a_hand_on_the_decks_is_let_go_once_the_next_mix_is_through() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        let at = mixing(&mut s);
+        mix_through(&mut s, at, View::Dj);
+        s.hands_on(Some(Target::Sync(1)));
+        assert!(s.auto.is_some_and(|a| a.dj_tempo), "the hand holds the song it is on");
+        let len = 44_100.0;
+        if let Some(a) = s.auto.as_mut() {
+            a.fade = Some((1, 0.0, len));
+        }
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = len * 2.0;
+        s.auto_step();
+        assert!(s.auto.is_some_and(|a| a.fade.is_none() && !a.dj_tempo), "the next song is Flow's again");
+    }
+
     #[test]
     fn a_song_started_any_way_has_the_next_loading_on_the_other_deck() {
         use super::*;
@@ -20792,7 +20861,8 @@ pub(crate) mod tests {
         s.flow_unstick();
         s.telemetry.decks[0].playing = true;
         s.telemetry.decks[0].position = 0.0;
-        s.flow_progress_from(0);
+        // Any seek counts: the mix's start, the listener's jump, a cue.
+        s.send(Command::Seek(0, 0.0));
         for t in 1..=20 {
             crate::clock::pass(std::time::Duration::from_secs(1));
             s.telemetry.decks[0].position = f64::from(t) * rate;
@@ -20910,7 +20980,7 @@ pub(crate) mod tests {
     }
 
     /// The log's 'flow: plan dropped, the next song is still loading on its deck' as the same song loaded again:
-    /// its plan is kept for the new load, so the mix still happens.
+    /// its plan is kept for the new load, so the mix still happens; another song is waited for and planned into.
     #[test]
     fn the_next_song_loaded_again_keeps_its_plan() {
         use super::*;
@@ -20944,6 +21014,17 @@ pub(crate) mod tests {
         s.decks[1].load_number += 1;
         s.flow_ready(0);
         assert!(s.flow_plan.is_none());
+        // Once that song is in, Flow plans the mix into it.
+        flow_load(&mut s, 1, line[2], Some(122.0));
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if s.flow_plan.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (_, y, _) = s.flow_plan.expect("planned again on the song now in");
+        assert_eq!(y, s.decks[1].load_number);
     }
 
     /// The log's 'planned again, the new analysis broke it' with both songs heard as before: kept.
