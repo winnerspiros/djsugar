@@ -105,7 +105,7 @@ fn effect(ins: &Insert) -> Option<EffectSpec> {
 }
 
 /// The instrument channel `ch` plays, with its knobs; glide only where a note slides, else the synth is polyphonic.
-fn instrument(ch: &Channel, slides: bool, sample: Option<(u32, Vec<(usize, usize)>)>) -> Option<InstrumentSpec> {
+fn instrument(ch: &Channel, slides: bool, sample: Option<(u32, Slices)>) -> Option<InstrumentSpec> {
     let mut spec = InstrumentSpec::new(match &ch.sound {
         Sound::Drum(_) => Inst::Drums,
         Sound::Bass808 => Inst::Bass808,
@@ -138,24 +138,22 @@ fn ticks(steps: u32) -> i64 {
     i64::from(steps * STEP) * TICK
 }
 
+/// Frame ranges a sample is cut into, and a sample as edited with them.
+type Slices = Vec<(usize, usize)>;
+type Made = (Arc<studio::Sample>, Slices);
+
 /// Sound files read once and heard once, and their edits made once, kept for the next build.
 #[derive(Debug, Default)]
 pub struct Decoded {
     /// None for one that would not decode.
     files: HashMap<PathBuf, Option<Arc<studio::Sample>>>,
     heard: HashMap<PathBuf, Heard>,
-    edited: HashMap<String, (Arc<studio::Sample>, Vec<(usize, usize)>)>,
+    edited: HashMap<String, Made>,
 }
 
 impl Decoded {
     /// `path` as `edit` makes it for a song at (bpm, root, minor), with its slices; `key` names the result.
-    fn get(
-        &mut self,
-        path: &Path,
-        edit: &Edit,
-        key: &str,
-        (bpm, root, minor): (f64, u8, bool),
-    ) -> Option<(Arc<studio::Sample>, Vec<(usize, usize)>)> {
+    fn get(&mut self, path: &Path, edit: &Edit, key: &str, (bpm, root, minor): (f64, u8, bool)) -> Option<Made> {
         let raw = self
             .files
             .entry(path.to_owned())
@@ -201,7 +199,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], decoded: &mut Decoded) -> Built {
     let mut bank = studio::Bank::default();
     let (bpm, root) = (f64::from(p.bpm), p.root % 12);
     let minor = super::SCALES[p.scale.min(super::SCALES.len() - 1)].1.contains(&3);
-    let mut files: HashMap<String, Option<(u32, Vec<(usize, usize)>)>> = HashMap::new();
+    let mut files: HashMap<String, Option<(u32, Slices)>> = HashMap::new();
     let mut sample = |sp: &mut studio::Project, bank: &mut studio::Bank, path: &Path, edit: &Edit| {
         let key = format!("{}|{}|{bpm}|{root}|{minor}", path.display(), edit.key());
         files
@@ -341,24 +339,27 @@ pub fn render(p: &Project, what: What, rate: u32) -> Vec<f32> {
     out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
-/// The files a song is exported as.
+/// The files a song is exported as: Opus at a bitrate in kbit/s (the default), or lossless FLAC or WAV.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Format {
-    Wav,
+    Opus(u32),
     Flac,
-    Opus,
+    Wav,
 }
 
-pub const FORMATS: [Format; 3] = [Format::Wav, Format::Flac, Format::Opus];
-/// Opus is written at 192 kbit/s, past which nobody hears a difference.
-const OPUS_BITS: u32 = 192_000;
+pub const FORMATS: [Format; 5] = [Format::Opus(256), Format::Opus(192), Format::Opus(128), Format::Flac, Format::Wav];
+/// Opus takes only 48 kHz.
+pub const OPUS_RATE: u32 = 48_000;
 
 impl Format {
     pub fn label(self) -> &'static str {
         match self {
-            Format::Wav => "WAV",
+            // Opus by its bitrate, short to fit the transport.
+            Format::Opus(k) if k >= 256 => "256K",
+            Format::Opus(k) if k >= 192 => "192K",
+            Format::Opus(_) => "128K",
             Format::Flac => "FLAC",
-            Format::Opus => "OPUS",
+            Format::Wav => "WAV",
         }
     }
 
@@ -366,14 +367,23 @@ impl Format {
         match self {
             Format::Wav => "wav",
             Format::Flac => "flac",
-            Format::Opus => "opus",
+            Format::Opus(_) => "opus",
         }
     }
 
-    /// Opus takes only 48 kHz.
     fn rate(self) -> u32 {
-        if self == Format::Opus { 48_000 } else { RATE }
+        if matches!(self, Format::Opus(_)) { OPUS_RATE } else { RATE }
     }
+}
+
+/// Interleaved stereo `frames` at `rate` written to `path` as Opus at `kbits`.
+pub fn write_opus(path: &Path, rate: u32, kbits: u32, frames: &[f32]) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = std::io::BufWriter::new(std::fs::File::create(path).map_err(err)?);
+    let mut w = sugar_opus::OggOpusWriter::new(file, rate, kbits * 1000).map_err(err)?;
+    let (left, right): (Vec<f32>, Vec<f32>) = frames.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
+    w.push(&left, &right).map_err(err)?;
+    std::io::Write::flush(&mut w.finish().map_err(err)?).map_err(err)
 }
 
 /// A file name in `dir` from `name` that is not taken yet.
@@ -402,13 +412,7 @@ pub fn export(p: &Project, what: What, dir: &Path, name: &str, format: Format) -
             f.write(&frames).map_err(err)?;
             f.finish().map_err(err)?;
         }
-        Format::Opus => {
-            let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
-            let mut w = sugar_opus::OggOpusWriter::new(file, rate, OPUS_BITS).map_err(err)?;
-            let (left, right): (Vec<f32>, Vec<f32>) = frames.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
-            w.push(&left, &right).map_err(err)?;
-            std::io::Write::flush(&mut w.finish().map_err(err)?).map_err(err)?;
-        }
+        Format::Opus(k) => write_opus(&path, rate, k, &frames)?,
     }
     Ok(path)
 }
@@ -545,7 +549,13 @@ mod tests {
     #[test]
     fn export_writes_wav_flac_and_opus() {
         let dir = std::env::temp_dir().join(format!("create-export-{}", std::process::id()));
-        for (format, magic) in [(Format::Wav, &b"RIFF"[..]), (Format::Flac, b"fLaC"), (Format::Opus, b"OggS")] {
+        let all = [
+            (Format::Wav, &b"RIFF"[..]),
+            (Format::Flac, b"fLaC"),
+            (Format::Opus(256), b"OggS"),
+            (Format::Opus(128), b"OggS"),
+        ];
+        for (format, magic) in all {
             let path = export(&Project::default(), What::Song, &dir, "beat", format).unwrap();
             assert_eq!(path.extension().unwrap(), format.ext());
             let got = std::fs::read(&path).unwrap();

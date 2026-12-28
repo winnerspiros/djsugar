@@ -138,7 +138,7 @@ impl Edit {
         format!("{self:?}")
     }
 
-    pub fn to_json(&self) -> Value {
+    pub fn to_json(self) -> Value {
         json!({
             "start": self.start, "end": self.end, "fade_in": self.fade_in, "fade_out": self.fade_out,
             "reverse": self.reverse, "normalize": self.normalize, "gain": self.gain, "semis": self.semis,

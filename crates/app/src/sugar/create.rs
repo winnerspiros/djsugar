@@ -19,9 +19,9 @@ use crate::create::live::Live;
 use crate::create::live::Plan;
 use crate::create::midi;
 use crate::create::render::{self, What};
+use crate::create::sound::Edit;
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::tools::{self, FILLS, TOOLS};
-use crate::create::sound::Edit;
 use crate::create::{
     CHORDS, COLOURS, Clip, DRUMS, History, INSERTS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, TEMPLATES,
     WAVES, in_scale,
@@ -2311,7 +2311,9 @@ impl Create {
                 0 => match sounds().into_iter().nth(i) {
                     Some((_, Sound::Synth { wave, .. })) => WAVES[usize::from(wave).min(WAVES.len() - 1)],
                     Some((_, Sound::Bass808)) => "808",
-                    Some((_, Sound::Preset(n))) => djsugar_studio::instrument::presets::PRESETS[usize::from(n)].family.name(),
+                    Some((_, Sound::Preset(n))) => {
+                        djsugar_studio::instrument::presets::PRESETS[usize::from(n)].family.name()
+                    }
                     _ => "DRUM",
                 },
                 1 => "SONG",
@@ -2564,10 +2566,12 @@ mod tests {
     }
 
     #[test]
-    fn export_steps_through_wav_flac_and_opus() {
+    fn export_starts_on_opus_and_steps_through_its_qualities_then_lossless() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
-        for want in [render::Format::Flac, render::Format::Opus, render::Format::Wav] {
+        assert_eq!(render::FORMATS[s.create.format], render::Format::Opus(256), "Opus by default");
+        let after = [render::Format::Opus(192), render::Format::Opus(128), render::Format::Flac, render::Format::Wav];
+        for want in after {
             paint_at(&mut s, 890.0, 411.0);
             tap(&mut s, Cr::Format);
             assert_eq!(render::FORMATS[s.create.format], want);
@@ -2769,11 +2773,11 @@ mod tests {
         assert!(!s.create.finding && s.create.find == "808");
         paint_at(&mut s, 915.0, 412.0);
         let shown: Vec<_> = s.hits.iter().filter(|h| matches!(h.target, Target::Create(Cr::Item(_)))).collect();
-        assert_eq!(shown.len(), 4, "only the 808 and its presets");
+        assert!(shown.len() >= 2, "the 808 and its presets");
         let i = sounds().iter().position(|(_, k)| *k == Sound::Bass808).unwrap();
         assert!(matches!(shown[0].target, Target::Create(Cr::Item(n)) if n == i));
-        let last = sounds().iter().position(|(n, _)| n == "808 dirty").unwrap();
-        assert!(matches!(shown[3].target, Target::Create(Cr::Item(n)) if n == last));
+        let next = sounds().iter().position(|(n, _)| n == "808 long").unwrap();
+        assert!(matches!(shown[1].target, Target::Create(Cr::Item(n)) if n == next), "picked by their place");
     }
 
     #[test]

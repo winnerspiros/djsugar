@@ -12,7 +12,7 @@ use djsugar_studio::instrument::presets::{Family, PRESETS};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::{BODY, Create, Cr, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
+use super::{BODY, Cr, Create, DIM, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::sound::{Edit, Heard, Slicing, hear};
 use crate::create::{Note, STEP, Sound};
 use crate::state::{State, Target};
@@ -106,10 +106,16 @@ fn stamp() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Writes stereo `frames` as a WAV file.
-fn write_wav(path: &Path, rate: u32, frames: impl Iterator<Item = [f32; 2]>) -> Result<(), String> {
-    let flat: Vec<f32> = frames.flat_map(|f| f).collect();
-    std::fs::write(path, crate::sounds::wav(2, rate, &flat)).map_err(|e| e.to_string())
+/// Takes and stems are kept as Opus at this bitrate (kbit/s).
+const KEEP_KBITS: u32 = 256;
+
+/// Writes stereo `frames` at `rate` as an Opus file, at the 48 kHz it takes.
+fn write_audio(path: &Path, rate: u32, frames: impl Iterator<Item = [f32; 2]>) -> Result<(), String> {
+    use crate::create::render::{OPUS_RATE, write_opus};
+    let (left, right) = frames.map(|f| (f[0], f[1])).unzip();
+    let s = djsugar_studio::Sample::stereo(rate as f32, left, right).at_rate(OPUS_RATE as f32);
+    let flat: Vec<f32> = s.left.iter().zip(&s.right).flat_map(|(l, r)| [*l, *r]).collect();
+    write_opus(path, OPUS_RATE, KEEP_KBITS, &flat)
 }
 
 /// Splits `song` on the chip (or takes the stems kept for it) into WAV files, one a stem.
@@ -127,10 +133,10 @@ fn split(song: &Path, title: &str) -> Split {
     let mut out = Vec::new();
     for k in 0..stems.count() {
         let name = stems.info.get(k).map_or_else(|| format!("stem {k}"), |i| i.name.to_lowercase());
-        let path = dir.join(format!("{safe}-{name}.wav"));
+        let path = dir.join(format!("{safe}-{name}.opus"));
         let mut gains = [0.0; djsugar_engine::stems::MAX_STEMS];
         gains[k] = 1.0;
-        write_wav(&path, t.rate, (0..audio.len()).map(|i| stems.mix(i, &gains, || audio.frame(i))))?;
+        write_audio(&path, t.rate, (0..audio.len()).map(|i| stems.mix(i, &gains, || audio.frame(i))))?;
         out.push((format!("{title} {name}"), path));
     }
     Ok(out)
@@ -277,8 +283,8 @@ impl Create {
                 return say(s, "Nothing was heard".into());
             }
             let Some(dir) = own_dir("takes") else { return say(s, "No room to keep the take".into()) };
-            let path = dir.join(format!("take-{}.wav", stamp()));
-            if let Err(e) = write_wav(&path, rate, data.iter().map(|&x| [x, x])) {
+            let path = dir.join(format!("take-{}.opus", stamp()));
+            if let Err(e) = write_audio(&path, rate, data.iter().map(|&x| [x, x])) {
                 return say(s, e);
             }
             self.edit();
@@ -429,7 +435,14 @@ impl Create {
             if x + w > r.x + r.w - 8.0 {
                 (x, y) = (r.x + 8.0, y + 42.0);
             }
-            x = chip(p, s, Rect::new(x, y, w, 36.0), f.name(), self.panel.family == i as u8, Cr::Sound(Sp::Family(i as u8)));
+            x = chip(
+                p,
+                s,
+                Rect::new(x, y, w, 36.0),
+                f.name(),
+                self.panel.family == i as u8,
+                Cr::Sound(Sp::Family(i as u8)),
+            );
             x += 6.0;
         }
         let w = 48.0;
@@ -458,7 +471,9 @@ impl Create {
     }
 
     fn sample_editor(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let Some(Sound::Sample(_, e)) = self.project.channels.get(self.channel).map(|c| c.sound.clone()) else { return };
+        let Some(Sound::Sample(_, e)) = self.project.channels.get(self.channel).map(|c| c.sound.clone()) else {
+            return;
+        };
         let info = match &self.panel.look {
             Some((_, _, secs, h, _)) => {
                 let bpm = h.bpm.map_or_else(|| "no beat".to_owned(), |b| format!("{b:.0} BPM"));
@@ -577,6 +592,20 @@ mod tests {
             Sound::Sample(_, e) => *e,
             _ => panic!("a sample"),
         }
+    }
+
+    #[test]
+    fn audio_kept_in_create_is_opus_that_reads_back() {
+        let dir = std::env::temp_dir().join(format!("create-take-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("take.opus");
+        let tone = (0..44_100).map(|i| (i as f32 * 0.06).sin() * 0.5).map(|x| [x, x]);
+        write_audio(&path, 44_100, tone).unwrap();
+        let back = sugar_decode::file(&path).unwrap();
+        assert_eq!(back.rate, 48_000);
+        assert!((back.frames.len() as f32 / 48_000.0 - 1.0).abs() < 0.05, "{}", back.frames.len());
+        assert!(back.frames.iter().any(|f| f[0].abs() > 0.3));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
