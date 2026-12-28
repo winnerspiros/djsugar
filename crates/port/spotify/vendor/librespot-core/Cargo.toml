@@ -40,7 +40,7 @@ path = "src/lib.rs"
 
 
 [dependencies.aes]
-version = "0.8"
+version = "0.9"
 
 [dependencies.base64]
 version = "0.23"
@@ -78,7 +78,7 @@ features = ["std"]
 default-features = false
 
 [dependencies.hmac]
-version = "0.12"
+version = "0.13"
 
 [dependencies.http]
 version = "1.3"
@@ -140,7 +140,7 @@ version = "0.1"
 version = "0.2"
 
 [dependencies.pbkdf2]
-version = "0.12"
+version = "0.13"
 features = ["hmac"]
 default-features = false
 
@@ -176,7 +176,7 @@ features = ["derive"]
 version = "1.0"
 
 [dependencies.sha1]
-version = "0.10"
+version = "0.11"
 features = ["oid"]
 
 [dependencies.shannon]

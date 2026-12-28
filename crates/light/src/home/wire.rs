@@ -244,7 +244,7 @@ fn mdns_answers(p: &[u8], services: &[&str], from: IpAddr) -> Vec<(String, Strin
 
 /// AES-128 in CBC mode with PKCS#7 padding, which miIO and Tapo both speak.
 pub fn cbc_encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
-    use aes::cipher::{BlockEncrypt, KeyInit};
+    use aes::cipher::{BlockCipherEncrypt, KeyInit};
     let aes = aes::Aes128::new(key.into());
     let pad = 16 - data.len() % 16;
     let mut plain = data.to_vec();
@@ -264,7 +264,7 @@ pub fn cbc_encrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
 }
 
 pub fn cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
-    use aes::cipher::{BlockDecrypt, KeyInit};
+    use aes::cipher::{BlockCipherDecrypt, KeyInit};
     if data.is_empty() || !data.len().is_multiple_of(16) {
         return None;
     }
@@ -272,7 +272,7 @@ pub fn cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>
     let mut chain = *iv;
     let mut out = Vec::with_capacity(data.len());
     for block in data.as_chunks::<16>().0 {
-        let mut b = aes::Block::clone_from_slice(block);
+        let mut b = aes::Block::from(*block);
         aes.decrypt_block(&mut b);
         out.extend((0..16).map(|i| b[i] ^ chain[i]));
         chain.copy_from_slice(block);
@@ -282,7 +282,7 @@ pub fn cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>
 
 /// AES-128 in ECB mode with PKCS#7 padding, as Tuya speaks.
 pub fn ecb(key: &[u8; 16], data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
-    use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+    use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
     let aes = aes::Aes128::new(key.into());
     let mut buf = data.to_vec();
     if encrypt {
@@ -292,7 +292,7 @@ pub fn ecb(key: &[u8; 16], data: &[u8], encrypt: bool) -> Option<Vec<u8>> {
         return None;
     }
     for block in buf.as_chunks_mut::<16>().0 {
-        let b = aes::Block::from_mut_slice(block);
+        let b = <&mut aes::Block>::from(block);
         if encrypt { aes.encrypt_block(b) } else { aes.decrypt_block(b) }
     }
     if encrypt { Some(buf) } else { unpadded(buf) }

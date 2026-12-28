@@ -109,15 +109,13 @@ impl Credentials {
 
         // decrypt data using ECB mode without padding
         let blob = {
-            use aes::cipher::generic_array::GenericArray;
-            use aes::cipher::{BlockDecrypt, BlockSizeUser, KeyInit};
+            use aes::cipher::{BlockCipherDecrypt, KeyInit};
 
             let mut data = BASE64.decode(encrypted_blob)?;
-            let cipher = Aes192::new(GenericArray::from_slice(&key));
-            let block_size = Aes192::block_size();
+            let cipher = Aes192::new(&key.into());
 
-            for chunk in data.chunks_exact_mut(block_size) {
-                cipher.decrypt_block(GenericArray::from_mut_slice(chunk));
+            for chunk in data.as_chunks_mut::<16>().0 {
+                cipher.decrypt_block(chunk.into());
             }
 
             let l = data.len();
