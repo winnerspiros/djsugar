@@ -321,6 +321,15 @@ pub fn again(path: &Path) {
     now(&[path.to_path_buf()], Push::Now);
 }
 
+/// A song's file dropped from the library (a TIDAL save that was another song): its map, and its place in the
+/// queue, go with it.
+pub fn forget(path: &Path) {
+    let p = pass();
+    lock(&p.queue).retain(|x| x != path);
+    lock(&p.maps).remove(path);
+    lock(&p.tried).insert(path.to_path_buf());
+}
+
 /// Lets the pass keep to its own rule again.
 pub fn calm() {
     pass().push.store(0, Ordering::Relaxed);
@@ -427,6 +436,12 @@ fn work() {
                 if coming(&file) {
                     lock(&p.queue).push_back(path);
                     std::thread::sleep(std::time::Duration::from_millis(500));
+                    continue;
+                }
+                // A file gone, as a TIDAL save dropped for being another song, is not mapped: there is nothing to read.
+                if !file.is_file() {
+                    lock(&p.tried).insert(path);
+                    refused += 1;
                     continue;
                 }
                 // Song by song, after any work for a song heard: one heavy job at a time on a phone.

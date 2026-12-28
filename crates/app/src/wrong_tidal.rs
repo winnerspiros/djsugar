@@ -83,6 +83,7 @@ pub fn purge(path: &Path, kept: Option<PathBuf>) -> Option<(crate::hub::Service,
         let _ = std::fs::remove_file(k);
     }
     let _ = std::fs::remove_file(path);
+    crate::prepare::map::forget(path);
     let named = path.to_string_lossy().into_owned();
     let mut asked = None;
     for e in std::fs::read_dir(dir).ok()?.flatten() {
