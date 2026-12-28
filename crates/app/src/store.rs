@@ -361,6 +361,16 @@ pub fn load_mi_bulbs() -> Vec<(String, Vec<String>)> {
     load_lists("mibulbs.tsv")
 }
 
+/// The fixtures patched, one per line: the name, then its make, place and channels.
+pub fn save_rig(rows: &[(String, Vec<String>)]) {
+    save_lists("rig.tsv", rows);
+}
+
+/// None when no rig was ever kept.
+pub fn load_rig() -> Option<Vec<(String, Vec<String>)>> {
+    dir()?.join("rig.tsv").is_file().then(|| load_lists("rig.tsv"))
+}
+
 /// Special effect devices, one per line: the name, then its setup.
 pub fn save_sfx(devices: &[(String, Vec<String>)]) {
     save_lists("sfx.tsv", devices);

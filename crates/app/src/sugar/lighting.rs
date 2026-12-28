@@ -181,7 +181,17 @@ pub enum Lx {
     Console,
     /// The special effects: their setup, pads and kill.
     Sfx(sfx::Sx),
+    /// The add picker opened or closed; from it, the lamp search and an effect device by kind.
+    Adding,
+    HomeLamp,
+    Kit(u8),
+    /// Takes back the last add or removal; drops all but the home lamps.
+    Undo,
+    OnlyLamps,
 }
+
+/// The effect devices the add picker offers, in the order of their kinds.
+const KITS: [&str; 6] = ["LASER", "FX STROBE", "HAZE", "FLAME", "SPARKS", "CONFETTI"];
 
 pub mod desk;
 mod eye;
@@ -516,6 +526,8 @@ fn fixtures(p: &mut Painter, s: &mut State, r: Rect) {
     let list = Rect::new(r.x, r.y, r.w - side, r.h);
     if s.lights.browsing {
         library(p, s, list);
+    } else if s.lights.adding {
+        picker(p, s, list);
     } else {
         patched(p, s, list);
     }
@@ -524,10 +536,11 @@ fn fixtures(p: &mut Painter, s: &mut State, r: Rect) {
     let mut y = tools.y + 10.0;
     p.text(left, y + 8.0, LABEL, "ADD");
     y += 16.0;
-    let mut items: Vec<(&str, bool, u32, Lx)> =
-        STARTERS.iter().enumerate().map(|(n, k)| (k.0, false, ACCENT, Lx::Add(n as u8))).collect();
-    items.push(("LIBRARY", s.lights.browsing, ACCENT, Lx::Library));
-    items.push(("GDTF FILE", false, ACCENT, Lx::Gdtf));
+    let items = [
+        ("+ ADD", s.lights.adding, ACCENT, Lx::Adding),
+        ("UNDO", false, AMBER, Lx::Undo),
+        ("ONLY MY LAMPS", false, RED, Lx::OnlyLamps),
+    ];
     let (_, last) = chips(p, s, left, y, right, &items);
     y = last + TOUCH + 6.0;
     if let Some(Typing::Group(_)) = s.lights.typing {
@@ -550,10 +563,30 @@ fn fixtures(p: &mut Painter, s: &mut State, r: Rect) {
         y = last + TOUCH + 6.0;
     }
     if let Some(i) = s.lights.picked {
-        chips(p, s, left, y, right, &[("TEST FLASH", false, AMBER, Lx::Test(i as u16))]);
+        chips(
+            p,
+            s,
+            left,
+            y,
+            right,
+            &[("TEST FLASH", false, AMBER, Lx::Test(i as u16)), ("REMOVE", false, RED, Lx::Remove)],
+        );
         y += TOUCH + 6.0;
     }
     note(p, s, left, y + 12.0, right - left);
+}
+
+/// What can be added, by type: a home lamp, a fixture, an effect device, the phone itself.
+fn picker(p: &mut Painter, s: &mut State, r: Rect) {
+    let l = &s.lights;
+    let mut items: Vec<(String, bool, u32, Lx)> = vec![("HOME LAMP".into(), l.hearing, GREEN, Lx::HomeLamp)];
+    items.extend(STARTERS.iter().zip(0..).map(|(k, n)| (k.0.to_string(), false, ACCENT, Lx::Add(n))));
+    items.push(("LIBRARY".into(), false, ACCENT, Lx::Library));
+    items.push(("GDTF FILE".into(), false, ACCENT, Lx::Gdtf));
+    items.extend(KITS.iter().zip(0..).map(|(k, n)| (k.to_string(), false, AMBER, Lx::Kit(n))));
+    items.push(("PHONE TORCH".into(), l.brands.contains(&Brand::Torch), ACCENT, Lx::Torch));
+    items.push(("SCREEN".into(), l.brands.contains(&Brand::Screen), ACCENT, Lx::Screen));
+    grid(p, s, Rect::new(r.x + 8.0, r.y + 6.0, r.w - 16.0, r.h - 12.0), &items);
 }
 
 /// The fixtures patched, one row each with its colour now, its address and its group.
@@ -1795,14 +1828,37 @@ impl State {
                 }
             }
             Lx::Add(k) => {
+                l.mark();
                 let (at, group) = (l.next_spot(), l.only.map_or(0, usize::from));
                 l.picked = Some(l.add_starter(usize::from(k), at, group));
+                l.adding = false;
             }
-            Lx::Remove => l.remove(),
+            Lx::Remove => {
+                l.mark();
+                l.remove();
+            }
+            Lx::Adding => (l.adding, l.browsing) = (!l.adding, false),
+            Lx::HomeLamp => {
+                (l.adding, l.page) = (false, 1);
+                l.find_lamps();
+            }
+            Lx::Kit(n) => {
+                l.mark();
+                l.sfx.add(djsugar_light::special::Kind::ALL[usize::from(n) % KITS.len()]);
+                l.adding = false;
+            }
+            Lx::Undo => l.undo(),
+            Lx::OnlyLamps => {
+                l.only_lamps();
+                l.adding = false;
+            }
             Lx::Move(u, a) => l.shift(i32::from(u), i32::from(a)),
             Lx::Flat => l.flat = !l.flat,
             Lx::Cam(k) => l.orbit = super::stage3d::VIEWS[usize::from(k).min(2)].1,
-            Lx::Library => l.open_library(),
+            Lx::Library => {
+                l.adding = false;
+                l.open_library();
+            }
             Lx::Find => {
                 if l.typing.is_none() {
                     l.begin_typing(Typing::Find);
@@ -1814,7 +1870,10 @@ impl State {
                     c.1 = usize::from(n);
                 }
             }
-            Lx::Patch => l.add_chosen(),
+            Lx::Patch => {
+                l.mark();
+                l.add_chosen();
+            }
             Lx::Close => {
                 l.browsing = false;
                 if l.typing == Some(Typing::Find) {
@@ -1833,11 +1892,17 @@ impl State {
             Lx::Lamps => l.find_lamps(),
             Lx::Torch => match l.brands.iter().position(|&b| b == Brand::Torch) {
                 Some(i) => l.remove_lamp(i),
-                None => l.add_torch(),
+                None => {
+                    l.mark_lamps();
+                    l.add_torch();
+                }
             },
             Lx::Screen => match l.brands.iter().position(|&b| b == Brand::Screen) {
                 Some(i) => l.remove_lamp(i),
-                None => l.add_screen(),
+                None => {
+                    l.mark_lamps();
+                    l.add_screen();
+                }
             },
             Lx::Cloud => l.start_cloud(Brand::SmartThings),
             Lx::Mi => l.open_mi(None),
@@ -1904,6 +1969,7 @@ impl State {
         if self.lights.typing.is_some() && self.lights.typing != was {
             self.caret = crate::edit::Caret::end(&self.lights.text);
         }
+        self.lights.keep();
     }
 
     /// A finger on a continuous control, at (`x`, `y`) having moved by `delta`.
@@ -2029,6 +2095,20 @@ mod tests {
                 fits(&s, w, h, &format!("page {page}"));
                 assert!(s.rect_of(Target::Light(Lx::Blackout)).is_some(), "{w}x{h}: blackout is always there");
             }
+        }
+    }
+
+    #[test]
+    fn the_add_picker_fits_every_shape_and_only_my_lamps_empties_the_stage() {
+        for (w, h) in SHAPES {
+            let (mut s, mut p) = shown(w, h, 2);
+            s.light_press(Lx::Adding, 0.0, 0.0);
+            repaint(&mut s, &mut p, w, h);
+            fits(&s, w, h, "picker");
+            assert!(s.rect_of(Target::Light(Lx::Screen)).is_some(), "{w}x{h}: every kind is offered");
+            s.light_press(Lx::OnlyLamps, 0.0, 0.0);
+            repaint(&mut s, &mut p, w, h);
+            assert!(s.lights.patch.fixtures.is_empty() && s.lights.undo.len() == 1);
         }
     }
 

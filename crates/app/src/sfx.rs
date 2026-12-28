@@ -137,6 +137,13 @@ impl Fx {
         self.picked = None;
     }
 
+    /// Puts devices back as they were and keeps them.
+    pub fn restore(&mut self, devices: Vec<Device>) {
+        self.set(devices);
+        self.picked = None;
+        self.save();
+    }
+
     /// Changes the picked device's setup: bursts under way end, arming stays as it was.
     pub fn edit(&mut self, f: impl FnOnce(&mut Device)) {
         let Some(i) = self.picked else { return };

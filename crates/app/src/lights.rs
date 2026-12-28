@@ -14,6 +14,9 @@ use djsugar_light::output::{Output, Router};
 use djsugar_light::patch::{Fixture, Look, Patch};
 use djsugar_light::{artnet, fx, gdtf, ofl, sacn, usb};
 
+mod rig;
+pub use rig::Undo;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -494,8 +497,9 @@ pub struct Lights {
     pub pairing: Vec<Brand>,
     pub flash: home::screen::Flash,
     pub library: Library,
-    /// Shown in place of the fixture list.
+    /// Shown in place of the fixture list: the library, or the add picker.
     pub browsing: bool,
+    pub adding: bool,
     pub find: String,
     /// A library fixture picked, by index, and its mode.
     pub chosen: Option<(usize, usize)>,
@@ -546,6 +550,11 @@ pub struct Lights {
     pub frames: std::collections::BTreeMap<u16, djsugar_light::Frame>,
     /// The camera's work: the crowd, the live picture and the room scan.
     pub eye: crate::eye::Eye,
+    /// Steps undo takes back, last last.
+    pub undo: Vec<Undo>,
+    /// The fixtures as last written, and whether none were ever kept, so a found lamp replaces the starters.
+    kept: Vec<(String, Vec<String>)>,
+    fresh: bool,
 }
 
 /// What the settings page holds.
@@ -645,6 +654,7 @@ impl Default for Lights {
             flash: home::screen::Flash::default(),
             library: Library::Absent,
             browsing: false,
+            adding: false,
             find: String::new(),
             chosen: None,
             typing: None,
@@ -676,6 +686,9 @@ impl Default for Lights {
             sfx: crate::sfx::Fx::load(),
             frames: std::collections::BTreeMap::new(),
             eye: crate::eye::Eye::default(),
+            undo: Vec::new(),
+            kept: Vec::new(),
+            fresh: false,
         };
         // A starting rig: four pars on the front truss, two heads at the back, a strobe and a bar.
         for i in 0..4 {
@@ -685,6 +698,7 @@ impl Default for Lights {
         l.add_starter(1, [2.0, 4.5, -1.5], 1);
         l.add_starter(2, [0.0, 4.5, -1.5], 1);
         l.add_starter(3, [0.0, 0.2, -2.0], 2);
+        l.load_rig();
         l
     }
 }
@@ -1194,6 +1208,7 @@ impl Lights {
     }
 
     pub fn add_lamp(&mut self, brand: Brand, lamp: Box<dyn Lamp>) {
+        self.first_lamp(brand);
         self.sets.push(crate::lamps::kept_for(lamp.name()));
         self.rig.add(lamp);
         self.brands.push(brand);
@@ -1215,17 +1230,8 @@ impl Lights {
     }
 
     pub fn remove_lamp(&mut self, i: usize) {
-        if i < self.rig.lights.len() {
-            if self.brands[i] == Brand::Miio {
-                let name = self.rig.lights[i].out.name().to_string();
-                let mut kept = crate::store::load_mi_bulbs();
-                kept.retain(|(n, _)| *n != name);
-                crate::store::save_mi_bulbs(&kept);
-            }
-            self.rig.lights.remove(i);
-            self.brands.remove(i);
-            crate::lamps::forget(&self.sets.remove(i).key);
-            self.relamp();
+        if let Some(u) = self.take_lamp(i) {
+            self.push(u);
         }
     }
 

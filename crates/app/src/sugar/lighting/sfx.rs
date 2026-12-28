@@ -272,10 +272,14 @@ impl State {
         let fx = &mut self.lights.sfx;
         match t {
             Sx::Add(n) => {
-                fx.add(kind_of(n));
+                self.lights.mark();
+                self.lights.sfx.add(kind_of(n));
             }
             Sx::Pick(n) => fx.picked = Some(usize::from(n)),
-            Sx::Remove => fx.remove(),
+            Sx::Remove => {
+                self.lights.mark();
+                self.lights.sfx.remove();
+            }
             Sx::Arm(n) => fx.arm(usize::from(n)),
             Sx::Auto(n) => fx.auto(usize::from(n), now),
             Sx::Universe(by) => fx.edit(|d| d.universe = d.universe.saturating_add_signed(i16::from(by))),
