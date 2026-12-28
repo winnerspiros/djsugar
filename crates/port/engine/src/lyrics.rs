@@ -569,7 +569,7 @@ fn is_mpeg(track: &Path) -> bool {
 
 /// The `SYLT` lyrics of an MP3, timed in milliseconds.
 fn synced_from_id3(track: &Path) -> Option<Vec<Line>> {
-    use lofty::config::ParseOptions;
+    use lofty::config::{ParseOptions, ParsingMode};
     use lofty::file::AudioFile;
     use lofty::id3::v2::{Frame, FrameId, SyncTextContentType, SynchronizedTextFrame, TimestampFormat};
     let mut f = fs::File::open(track).ok()?;
@@ -583,7 +583,7 @@ fn synced_from_id3(track: &Path) -> Option<Vec<Line>> {
         if frame.id() != &sylt {
             continue;
         }
-        let Ok(s) = SynchronizedTextFrame::parse(&b.data, frame.flags()) else {
+        let Ok(s) = SynchronizedTextFrame::parse(&b.data, ParsingMode::BestAttempt, frame.flags()) else {
             continue;
         };
         if s.timestamp_format != TimestampFormat::MS || s.content_type != SyncTextContentType::Lyrics {
