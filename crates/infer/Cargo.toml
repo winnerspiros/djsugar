@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 # The CPU backend, in pure Rust; already in the tree for the engine's models.
-rten = { version = "0.24", default-features = false, features = ["rten_format", "onnx_format"] }
+rten = { version = "0.28", default-features = false, features = ["rten_format", "onnx_format"] }
 
 # LiteRT's C API for the GPU, loaded at run time with dlopen.
 [target.'cfg(unix)'.dependencies]

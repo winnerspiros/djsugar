@@ -1,13 +1,12 @@
 //! Neural beat and downbeat detection with Beat This! (Foscarin, Schlüter and Widmer, ISMIR 2024; MIT licence)
-//! through the `beat-this` crate: it runs after the DSP grid and fits the grid again through its beats, so bar 1
+//! on rten by our own code ([`net`]): it runs after the DSP grid and fits the grid again through its beats, so bar 1
 //! lands on a downbeat. On a phone with the model built for its NPU the 30 s chunks run there, the mel on the CPU.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(target_os = "android")]
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
-
-use beat_this::{BeatThis, Model, RtenRuntime, Runtime, Tensor};
 
 use crate::analysis::{Analysis, TempoHint, tag_tempo};
 use crate::beats::BeatGrid;
@@ -17,6 +16,9 @@ use crate::track::Audio;
 
 #[cfg(not(target_os = "android"))]
 mod accel;
+mod net;
+
+use net::{CHUNK, Graph, MELS};
 
 /// The log-mel front end Beat This! runs on.
 pub const MEL: &str = "beat-this-mel.onnx";
@@ -34,9 +36,6 @@ pub const MODELS: [(&str, &str); 2] = [
     (SMALL, "a5f8d39d989f31859454ba27afe61c5317ca95e4d9373e6853e5361b8937172f"),
 ];
 
-/// Mel frames the crate hands the beat model at once (30 s); every chunk of a track longer than that is this long.
-const CHUNK: usize = 1500;
-const MELS: usize = 128;
 /// What `detect_until` answers when its track was let go.
 pub const STOPPED: &str = "stopped";
 
@@ -63,26 +62,23 @@ pub fn wanted(analysis: &Analysis) -> bool {
     enabled() && !UNAVAILABLE.load(Ordering::Relaxed) && !analysis.neural_beats && analysis.bpm > 0.0
 }
 
-type Rten = <RtenRuntime as Runtime>::Model;
-
-/// Both models on the CPU, loaded once. Each has its own lock, taken for one run: tracks whose beat model is on
-/// the NPU share the mel without waiting for each other's whole track.
+/// Both models on the CPU, loaded for a track.
 struct Cpu {
-    mel: Mutex<Rten>,
+    mel: Graph,
     /// The beat model, read only once a chunk runs on the CPU: where the NPU takes them all it never loads.
-    beat: std::sync::OnceLock<Result<(Mutex<Rten>, crate::held::Loaded), String>>,
+    beat: std::sync::OnceLock<Result<(Graph, crate::held::Loaded), String>>,
     beat_at: std::path::PathBuf,
     _loaded: crate::held::Loaded,
 }
 
 impl Cpu {
-    fn beat(&self) -> anyhow::Result<&Mutex<Rten>> {
+    fn beat(&self) -> Result<&Graph, String> {
         let got = self.beat.get_or_init(|| {
-            let net = RtenRuntime.load_model(&self.beat_at).map_err(|e| e.to_string())?;
+            let net = Graph::load(&self.beat_at)?;
             let held = crate::held::Loaded::new("Beat This!", "the CPU", crate::held::file_bytes([&self.beat_at]));
-            Ok((Mutex::new(net), held))
+            Ok((net, held))
         });
-        got.as_ref().map(|(net, _)| net).map_err(|e| anyhow::anyhow!("{e}"))
+        got.as_ref().map(|(net, _)| net).map_err(Clone::clone)
     }
 }
 
@@ -92,14 +88,11 @@ fn cpu() -> Result<Cpu, String> {
     let loaded = (|| {
         let (mel, beat_at) = (model_or_fetch(MEL, &MODELS)?, model_or_fetch(SMALL, &MODELS)?);
         let _loaded = crate::held::Loaded::new("Beat This!'s mel", "the CPU", crate::held::file_bytes([&mel]));
-        let mel = RtenRuntime.load_model(&mel).map(Mutex::new).map_err(|e| e.to_string())?;
+        let mel = Graph::load(&mel)?;
         Ok(Cpu { mel, beat: std::sync::OnceLock::new(), beat_at, _loaded })
     })();
     loaded.inspect_err(|_| UNAVAILABLE.store(true, Ordering::Relaxed))
 }
-
-/// Where a run's CPU model comes from: the mel's at hand, the beat model's read when first wanted.
-type CpuModel<'a> = &'a dyn Fn() -> anyhow::Result<&'a Mutex<Rten>>;
 
 /// The beat model elsewhere than the CPU, one full chunk of mel frames at a time: beat and downbeat logits, or
 /// why not (the chunk then runs on the CPU).
@@ -130,44 +123,39 @@ fn compared(cpu: &[f32], got: &[f32]) -> Result<f32, String> {
     }
 }
 
-/// One of the models as the crate runs it: on the CPU, or the beat model's full chunks on `npu` until it fails one.
-/// Every run asks `stop` first, so a track let go costs at most the chunk under way.
+/// The beat model over a track's chunks: on the CPU, or its full chunks on `npu` until it fails one. Each chunk
+/// asks `stop` first, so a track let go costs at most the chunk under way.
 struct Net<'a> {
-    cpu: CpuModel<'a>,
+    cpu: &'a Cpu,
     npu: Option<&'a dyn Chunks>,
     stop: &'a dyn Fn() -> bool,
     on_npu: usize,
     on_cpu: usize,
 }
 
-impl Model for Net<'_> {
-    fn run(&mut self, inputs: &[(&str, &Tensor)]) -> anyhow::Result<HashMap<String, Tensor>> {
+impl Net<'_> {
+    /// Beat and downbeat logits of `frames` mel frames.
+    fn chunk(&mut self, mel: &[f32], frames: usize) -> Result<(Vec<f32>, Vec<f32>), String> {
         if (self.stop)() {
-            anyhow::bail!(STOPPED);
+            return Err(STOPPED.into());
         }
-        if let (Some(npu), [(_, mel)]) = (self.npu, inputs)
-            && mel.shape == [1, CHUNK, MELS]
+        if let Some(npu) = self.npu
+            && frames == CHUNK
         {
-            let got = npu.run(&mel.data).and_then(|(b, d)| match nonsense(&b, &d) {
+            let got = npu.run(mel).and_then(|(b, d)| match nonsense(&b, &d) {
                 Some(why) => Err(why.to_owned()),
                 None => Ok((b, d)),
             });
             match got {
-                Ok((beat, downbeat)) if npu.proven() => {
+                Ok(found) if npu.proven() => {
                     self.on_npu += 1;
-                    let logits = |data| Tensor { shape: vec![1, CHUNK], data };
-                    return Ok(HashMap::from([
-                        ("beat".to_owned(), logits(beat)),
-                        ("downbeat".to_owned(), logits(downbeat)),
-                    ]));
+                    return Ok(found);
                 }
                 Ok((beat, downbeat)) => {
                     // Its first chunk is checked against the CPU's, which the track keeps either way.
                     self.on_cpu += 1;
-                    let cpu = (self.cpu)()?.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)?;
-                    let of = |n: &str| cpu.get(n).map_or(&[][..], |t| &t.data[..]);
-                    let theirs = [of("beat"), of("downbeat")].concat();
-                    match compared(&theirs, &[beat, downbeat].concat()) {
+                    let cpu = self.cpu.beat()?.logits(mel, frames)?;
+                    match compared(&[&cpu.0[..], &cpu.1].concat(), &[beat, downbeat].concat()) {
                         Ok(db) => {
                             let chip = npu.chip();
                             crate::note(&format!(
@@ -185,11 +173,9 @@ impl Model for Net<'_> {
             }
         }
         self.on_cpu += 1;
-        (self.cpu)()?.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)
+        self.cpu.beat()?.logits(mel, frames)
     }
-}
 
-impl Net<'_> {
     /// Hands the rest of the track to the CPU; `for_good` where the chip's answers were wrong, remembered so.
     fn give_up(&mut self, npu: &dyn Chunks, why: &str, for_good: bool) {
         let (chip, after) = (npu.chip(), "; it is not loaded again until the app or the system changes");
@@ -227,11 +213,7 @@ fn run(
     let pace = std::cell::RefCell::new(crate::background::Pace::new("beats"));
     let paced = || stop() || !pace.borrow_mut().between(crate::background::beats_waited_for(), || !stop());
     // The mel's pieces are small and the beat model waits on them: paced too, its 10 s were mostly the pauses.
-    let (mel_of, beat_of) = (move || Ok::<_, anyhow::Error>(&cpu.mel), move || cpu.beat());
-    let mel = Net { cpu: &mel_of, npu: None, stop, on_npu: 0, on_cpu: 0 };
-    let beat = Net { cpu: &beat_of, npu, stop: &paced, on_npu: 0, on_cpu: 0 };
-    let mut bt = BeatThis::from_models(mel, beat);
-    let mut stream = bt.stream(audio.sample_rate).map_err(|e| e.to_string())?;
+    let mut stream = net::Stream::new(audio.sample_rate)?;
     let mut mono = Vec::new();
     if let Some((first, n)) = span {
         for at in (first..first + n).step_by(SPAN_PIECE) {
@@ -241,7 +223,7 @@ fn run(
             let [l, r] = audio.channels(at, SPAN_PIECE.min(first + n - at));
             mono.clear();
             mono.extend(l.iter().zip(&r).map(|(l, r)| (l + r) * 0.5));
-            stream.push(&mono).map_err(|e| e.to_string())?;
+            stream.push(&mono, &cpu.mel, stop)?;
         }
     } else {
         for chunk in audio.decoded_chunks() {
@@ -250,18 +232,20 @@ fn run(
             }
             mono.clear();
             mono.extend(chunk.iter().map(|f| (f[0] + f[1]) * 0.5));
-            stream.push(&mono).map_err(|e| e.to_string())?;
+            stream.push(&mono, &cpu.mel, stop)?;
         }
     }
-    let found = stream.finish_timed().map_err(|e| e.to_string())?;
-    let beat = bt.beat_model_mut();
+    let (mel, mel_time) = stream.finish(&cpu.mel, stop)?;
+    let mut beat = Net { cpu, npu, stop: &paced, on_npu: 0, on_cpu: 0 };
+    let (b, d) = net::predict(&mel, |mel, frames| beat.chunk(mel, frames))?;
+    let (beats, downbeats) = net::times(&b, &d);
     // A span's times are from its own start.
     let from = span.map_or(0.0, |(first, _)| first as f32 / audio.sample_rate.max(1) as f32);
     let moved = |v: Vec<f32>| v.into_iter().map(|t| t + from).collect();
     Ok(Found {
-        beats: moved(found.analysis.beats),
-        downbeats: moved(found.analysis.downbeats),
-        mel_ms: found.timing.mel.as_millis(),
+        beats: moved(beats),
+        downbeats: moved(downbeats),
+        mel_ms: mel_time.as_millis(),
         on_npu: beat.on_npu,
         on_cpu: beat.on_cpu,
     })
@@ -724,6 +708,8 @@ fn in_range(mut beats: Vec<f64>, downbeats: &[f64], (lo, hi): (f64, f64)) -> (Ve
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
     use crate::analysis::analyse;
     use crate::synth;
@@ -787,7 +773,7 @@ mod tests {
 
     /// The beat model on a second CPU copy, as the NPU part would run it, counting its chunks; `fail` turns it down.
     struct Stub {
-        beat: Mutex<Rten>,
+        beat: Graph,
         calls: std::sync::atomic::AtomicUsize,
         fail: bool,
         /// Scales its logits: far from 1, its answers are wrong as half floats gone bad are.
@@ -802,11 +788,9 @@ mod tests {
             if self.fail {
                 return Err("refused".into());
             }
-            let t = Tensor { shape: vec![1, CHUNK, MELS], data: mel.to_vec() };
-            let mut out = self.beat.lock().unwrap().run(&[("spectrogram", &t)]).map_err(|e| e.to_string())?;
-            let mut take =
-                |n: &str| out.remove(n).map(|t| t.data.iter().map(|x| x * self.scale).collect()).ok_or("none");
-            Ok((take("beat")?, take("downbeat")?))
+            let (b, d) = self.beat.logits(mel, CHUNK)?;
+            let scaled = |v: Vec<f32>| v.into_iter().map(|x| x * self.scale).collect();
+            Ok((scaled(b), scaled(d)))
         }
 
         fn chip(&self) -> &'static str {
@@ -835,7 +819,7 @@ mod tests {
         }
         let small = crate::separation::model(SMALL)?;
         let stub = move |fail, scale| Stub {
-            beat: Mutex::new(RtenRuntime.load_model(&small).unwrap()),
+            beat: Graph::load(&small).unwrap(),
             calls: 0.into(),
             fail,
             scale,
@@ -929,21 +913,12 @@ mod tests {
     fn mel_and_model_times() {
         let Some((cpu, _)) = models() else { return };
         let audio = synth::render_with(124.0, 0.3, 180.0, 7);
-        let mono: Vec<f32> = audio.decoded_chunks().flatten().map(|f| (f[0] + f[1]) * 0.5).collect();
-        let c: &Cpu = &cpu;
-        let (mel_of, beat_of) = (move || Ok::<_, anyhow::Error>(&c.mel), move || c.beat());
-        let mel = Net { cpu: &mel_of, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
-        let beat = Net { cpu: &beat_of, npu: None, stop: &|| false, on_npu: 0, on_cpu: 0 };
-        let mut bt = BeatThis::from_models(mel, beat);
         for _ in 0..3 {
-            let t = bt.analyze_audio_timed(&mono, audio.sample_rate).unwrap().timing;
-            let per_min = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / 3.0;
-            println!(
-                "per minute of sound: mel {:.0} ms, beat model {:.0} ms, peaks {:.1} ms",
-                per_min(t.mel),
-                per_min(t.predict),
-                per_min(t.decode)
-            );
+            let began = Instant::now();
+            let found = run(&cpu, None, &audio, None, &|| false).unwrap();
+            let all = began.elapsed().as_secs_f64() * 1000.0 / 3.0;
+            let mel = found.mel_ms as f64 / 3.0;
+            println!("per minute of sound: mel {mel:.0} ms, the rest {:.0} ms", all - mel);
         }
     }
 }

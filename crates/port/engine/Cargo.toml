@@ -40,12 +40,11 @@ midir = "0.11"
 flacenc = { version = "0.5", default-features = false }
 # Random number generation for FX Station
 fastrand = "2.0"
-# Beat and downbeat tracking (Beat This!, MIT) on the pure-Rust rten runtime.
-beat-this = { version = "1.1", default-features = false }
-# The error type of beat-this's model trait (already built for it), so its beat model can run on the NPU.
-anyhow = "1"
-# The CPU's runtime for the CTC aligner and the restorer, and Beat This!'s thread pool.
-rten = { version = "0.24", default-features = false }
+# The CPU's runtime for Beat This! (its models are ONNX, the mel's needs the FFT ops), the CTC aligner and the
+# restorer.
+rten = { version = "0.28", default-features = false, features = ["onnx_format", "fft"] }
+# Beat This!'s sound brought to 22.05 kHz.
+rubato = { version = "3", default-features = false }
 rayon = "1"
 # DJ Sugar's own CTC aligner for the lyrics' word times.
 djsugar-asr = { path = "../../asr" }
