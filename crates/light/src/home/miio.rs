@@ -198,11 +198,15 @@ impl Lamp for Cloud {
     fn name(&self) -> &str {
         &self.name
     }
+    /// A floor only: the measured way through the cloud sets the real lead.
     fn latency(&self) -> Duration {
-        Duration::from_millis(600)
+        Duration::from_millis(150)
     }
     fn min_gap(&self) -> Duration {
         Duration::from_millis(400)
+    }
+    fn probe(&mut self) -> Option<std::io::Result<()>> {
+        Some(self.session.get_properties(&serde_json::json!([{"did": self.did.to_string(), "siid": 2, "piid": 1}])))
     }
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
         let look = looks.first().copied().unwrap_or(Look::OFF);
@@ -327,6 +331,13 @@ impl Lamp for Miio {
     }
     fn min_gap(&self) -> Duration {
         Brand::Miio.min_gap()
+    }
+    fn probe(&mut self) -> Option<std::io::Result<()>> {
+        let power = serde_json::json!([{"did": self.id.to_string(), "siid": 2, "piid": 1}]);
+        let mut b = [0u8; 512];
+        while self.s.recv(&mut b).is_ok() {}
+        let asked = self.s.set_nonblocking(false).and_then(|()| self.ask("get_properties", power).map(drop));
+        Some(self.s.set_nonblocking(true).and(asked))
     }
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
         let look = looks.first().copied().unwrap_or(Look::OFF);

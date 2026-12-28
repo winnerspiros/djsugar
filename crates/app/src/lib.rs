@@ -836,6 +836,7 @@ impl Ui {
     /// Coming back to the app: looks again unless it looked a short while ago.
     pub fn rescan_on_return(&mut self) {
         self.state.scan_on_return();
+        self.state.lights.rig.recheck();
     }
 
     /// Looks again when the last look found nothing: the DJ may just have let the app read the music.

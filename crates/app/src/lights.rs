@@ -1445,6 +1445,15 @@ impl Lights {
             let ours = |_: usize| self.only.is_none();
             let clock = now.duration_since(self.born);
             let failed = rig.play_looks(now, clock, &|ahead| self.looks_of(&self.lamp_patch, &ours, ahead));
+            for l in &mut rig.lights {
+                if let Some(d) = l.out.newly_measured() {
+                    let name = l.out.name().to_lowercase();
+                    crate::log::note(&format!(
+                        "{name}: lands {} ms after sending, sent that much early",
+                        d.as_millis()
+                    ));
+                }
+            }
             self.rig = rig;
             if !failed.is_empty() {
                 self.note = format!("No answer from {}", failed.join(", "));

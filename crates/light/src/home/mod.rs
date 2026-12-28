@@ -118,6 +118,16 @@ pub trait Lamp: Send {
 
     /// Shows one look per zone; fewer looks than zones repeat the last.
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()>;
+
+    /// A cheap read that waits for the lamp's answer, to time the way there; `None` where there is none.
+    fn probe(&mut self) -> Option<std::io::Result<()>> {
+        None
+    }
+
+    /// Whether a send can wait on the lamp; one that never does is sent to in the same frame.
+    fn waits(&self) -> bool {
+        true
+    }
 }
 
 impl<O: Lamp + ?Sized> Lamp for Box<O> {
@@ -135,6 +145,12 @@ impl<O: Lamp + ?Sized> Lamp for Box<O> {
     }
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
         (**self).send(looks)
+    }
+    fn probe(&mut self) -> Option<std::io::Result<()>> {
+        (**self).probe()
+    }
+    fn waits(&self) -> bool {
+        (**self).waits()
     }
 }
 
@@ -297,7 +313,6 @@ fn mdns_lamps(wait: Duration) -> Vec<Found> {
 #[derive(Debug)]
 pub struct Paced<O> {
     pub out: O,
-    gap: Duration,
     last: Option<Instant>,
     held: Option<Vec<Look>>,
     shown: Vec<Look>,
@@ -305,8 +320,7 @@ pub struct Paced<O> {
 
 impl<O: Lamp> Paced<O> {
     pub fn new(out: O) -> Paced<O> {
-        let gap = out.min_gap();
-        Paced { out, gap, last: None, held: None, shown: Vec::new() }
+        Paced { out, last: None, held: None, shown: Vec::new() }
     }
 
     /// Offers looks at `now`; returns whether they went out. Unchanged looks are not sent again.
@@ -314,7 +328,7 @@ impl<O: Lamp> Paced<O> {
         if looks == self.shown.as_slice() && self.held.is_none() {
             return Ok(false);
         }
-        if self.last.is_some_and(|t| now.saturating_duration_since(t) < self.gap) {
+        if self.last.is_some_and(|t| now.saturating_duration_since(t) < self.out.min_gap()) {
             self.held = Some(looks.to_vec());
             return Ok(false);
         }
@@ -333,11 +347,204 @@ impl<O: Lamp> Paced<O> {
     }
 }
 
+/// The newest looks waiting for a lamp's thread and when they came, whether a send failed, whether the owner left,
+/// and whether the way to the lamp should be timed again.
+#[derive(Default)]
+struct Slot {
+    looks: Option<(Vec<Look>, Instant)>,
+    failed: bool,
+    gone: bool,
+    recheck: bool,
+}
+
+/// Delays the median and the spread are taken over.
+const KEPT: usize = 9;
+/// Probes timed on connecting and after a recheck.
+const PROBES: usize = 5;
+/// How often an idle lamp is timed again.
+const CHECK_EVERY: Duration = Duration::from_secs(10);
+
+/// Recent send-to-answer delays.
+#[derive(Default)]
+struct Delays(std::collections::VecDeque<Duration>);
+
+impl Delays {
+    fn push(&mut self, d: Duration) {
+        if self.0.len() == KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back(d);
+    }
+
+    /// The median and the 90th percentile.
+    fn median_p90(&self) -> (Duration, Duration) {
+        let mut v: Vec<Duration> = self.0.iter().copied().collect();
+        v.sort();
+        (v[v.len() / 2], v[(v.len() * 9).div_ceil(10).saturating_sub(1)])
+    }
+}
+
+/// Times `go`; a success counts toward the delays.
+fn timed(delays: &mut Delays, go: impl FnOnce() -> Option<std::io::Result<()>>) -> Option<bool> {
+    let began = Instant::now();
+    let ok = go()?.is_ok();
+    if ok {
+        delays.push(began.elapsed());
+    }
+    Some(ok)
+}
+
+/// A lamp driven from its own thread: a send only leaves the newest looks there, older unsent ones are dropped.
+/// Cheap reads time the way to the lamp; the show samples that much ahead, so changes land on the beat.
+pub struct Worker {
+    name: String,
+    zones: usize,
+    latency: Duration,
+    gap: Duration,
+    slot: std::sync::Arc<(std::sync::Mutex<Slot>, std::sync::Condvar)>,
+    /// The median delay and the spread to its 90th percentile in microseconds, 0 until measured.
+    lands: std::sync::Arc<[std::sync::atomic::AtomicU64; 2]>,
+    told: bool,
+    /// A lamp that never waits, sent to here.
+    direct: Option<Box<dyn Lamp>>,
+}
+
+impl Worker {
+    pub fn spawn(mut out: Box<dyn Lamp>) -> Worker {
+        let slot = std::sync::Arc::new((std::sync::Mutex::new(Slot::default()), std::sync::Condvar::new()));
+        let lands = std::sync::Arc::new([std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)]);
+        let mut w = Worker {
+            name: out.name().to_string(),
+            zones: out.zones(),
+            latency: out.latency(),
+            gap: out.min_gap(),
+            slot: slot.clone(),
+            lands: lands.clone(),
+            told: false,
+            direct: None,
+        };
+        if !out.waits() {
+            w.direct = Some(out);
+            return w;
+        }
+        let gap = w.gap.max(Duration::from_millis(50));
+        std::thread::spawn(move || {
+            let mut delays = Delays::default();
+            let mut probes = PROBES;
+            let mut last = Instant::now();
+            loop {
+                let job = {
+                    let mut s = slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    loop {
+                        if s.gone {
+                            return;
+                        }
+                        if std::mem::take(&mut s.recheck) {
+                            probes = PROBES;
+                        }
+                        if let Some(l) = s.looks.take() {
+                            break Some(l);
+                        }
+                        let idle = last.elapsed();
+                        if probes > 0 && idle >= gap || idle >= CHECK_EVERY {
+                            break None;
+                        }
+                        let wait = if probes > 0 { gap - idle } else { CHECK_EVERY - idle };
+                        s = slot.1.wait_timeout(s, wait).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+                    }
+                };
+                // Probes only fill time no change wants; a lamp that cannot be read is timed by its sends.
+                let ok = match job {
+                    None => {
+                        probes = probes.saturating_sub(1);
+                        timed(&mut delays, || out.probe()).unwrap_or_else(|| {
+                            probes = 0;
+                            true
+                        })
+                    }
+                    // Looks that waited out a whole gap behind a slow send would land late: skipped.
+                    Some((_, came)) if came.elapsed() >= gap => true,
+                    Some((looks, _)) => timed(&mut delays, || Some(out.send(&looks))).is_some_and(|ok| ok),
+                };
+                last = Instant::now();
+                if !delays.0.is_empty() {
+                    let (median, p90) = delays.median_p90();
+                    let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
+                    lands[0].store(us(median).max(1), std::sync::atomic::Ordering::Relaxed);
+                    lands[1].store(us(p90 - median), std::sync::atomic::Ordering::Relaxed);
+                }
+                slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).failed |= !ok;
+            }
+        });
+        w
+    }
+
+    fn measured(&self, i: usize) -> Duration {
+        Duration::from_micros(self.lands[i].load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// The measured send-to-answer delay, once, the first time there is one.
+    pub fn newly_measured(&mut self) -> Option<Duration> {
+        let d = self.measured(0);
+        if self.told || d.is_zero() {
+            return None;
+        }
+        self.told = true;
+        Some(d)
+    }
+
+    /// Times the way to the lamp again, as after a change of network.
+    pub fn recheck(&self) {
+        self.slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recheck = true;
+        self.slot.1.notify_one();
+    }
+}
+
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).gone = true;
+        self.slot.1.notify_one();
+    }
+}
+
+impl Lamp for Worker {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn zones(&self) -> usize {
+        self.zones
+    }
+    /// The lamp's own lead, or the measured median delay when longer.
+    fn latency(&self) -> Duration {
+        self.latency.max(self.measured(0))
+    }
+    /// A lamp whose delay swings by more than half of it gets fewer, bigger changes.
+    fn min_gap(&self) -> Duration {
+        if self.measured(1) > self.measured(0) / 2 { self.gap * 2 } else { self.gap }
+    }
+    /// Never waits on the lamp; an error is the failure of an earlier send.
+    fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
+        if let Some(out) = &mut self.direct {
+            return out.send(looks);
+        }
+        let mut s = self.slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.looks = Some((looks.to_vec(), Instant::now()));
+        self.slot.1.notify_one();
+        if std::mem::take(&mut s.failed) { Err(io_err(format!("{} did not answer", self.name))) } else { Ok(()) }
+    }
+}
+
 /// Lights of mixed makes run from one show. The show is a function of time ahead and zone; each light is asked
 /// for the moment its look will actually be seen, so slow and fast lamps flash on the same beat.
 #[derive(Default)]
 pub struct Rig {
-    pub lights: Vec<Paced<Box<dyn Lamp>>>,
+    pub lights: Vec<Paced<Worker>>,
 }
 
 impl std::fmt::Debug for Rig {
@@ -347,8 +554,14 @@ impl std::fmt::Debug for Rig {
 }
 
 impl Rig {
+    /// Adds a light; its sends run on a thread of its own, so a slow lamp never holds the caller.
     pub fn add(&mut self, out: Box<dyn Lamp>) {
-        self.lights.push(Paced::new(out));
+        self.lights.push(Paced::new(Worker::spawn(out)));
+    }
+
+    /// Times every lamp's way again, as after the network changed or the app came back.
+    pub fn recheck(&self) {
+        self.lights.iter().for_each(|l| l.out.recheck());
     }
 
     /// One step: `show(ahead, zone, zones)` gives the look due `ahead` from now. Lights that fail are named back.
@@ -472,6 +685,117 @@ mod tests {
         assert!(p.flush(t + Duration::from_millis(120)).unwrap());
         assert_eq!(p.out.0, 2);
         assert_eq!(p.shown, blue);
+    }
+
+    struct Slow(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Lamp for Slow {
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn latency(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn min_gap(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn send(&mut self, _: &[Look]) -> std::io::Result<()> {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_slow_lamp_never_holds_the_tick_and_gets_the_newest_look() {
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut rig = Rig::default();
+        rig.add(Box::new(Slow(sent.clone())));
+        let t = Instant::now();
+        for i in 0..20u8 {
+            let began = Instant::now();
+            rig.tick(t + Duration::from_millis(u64::from(i)), &|_, _, _| Look::new(Rgb::new(i, 0, 0), 1.0));
+            assert!(began.elapsed() < Duration::from_millis(5), "tick {i} took {:?}", began.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        let n = sent.load(std::sync::atomic::Ordering::Relaxed);
+        assert!((1..=3).contains(&n), "the looks in between were dropped, {n} sent");
+    }
+
+    struct Late(std::sync::Arc<std::sync::Mutex<Vec<(Instant, u8)>>>);
+
+    impl Lamp for Late {
+        fn name(&self) -> &str {
+            "late"
+        }
+        fn latency(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn min_gap(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
+            self.0.lock().unwrap().push((Instant::now(), looks[0].color.r));
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_change_goes_out_early_by_the_measured_delay() {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut rig = Rig::default();
+        rig.add(Box::new(Late(sent.clone())));
+        let t0 = Instant::now();
+        let beat = t0 + Duration::from_millis(2400);
+        let tick = Duration::from_millis(10);
+        while Instant::now() < beat + Duration::from_millis(100) {
+            let now = Instant::now();
+            rig.tick(now, &|ahead, _, _| {
+                let at = now + ahead - t0;
+                let r = if now + ahead >= beat { 200 } else { (at.as_millis() / 330).min(3) as u8 };
+                Look::new(Rgb::new(r, 0, 0), 1.0)
+            });
+            std::thread::sleep(tick);
+        }
+        assert_eq!(rig.lights[0].out.newly_measured().map(|d| d.as_millis() / 10), Some(30));
+        let went = sent.lock().unwrap().iter().find(|s| s.1 == 200).map(|s| s.0).expect("the change went out");
+        let early = beat.duration_since(went);
+        assert!(early.abs_diff(Duration::from_millis(300)) <= 2 * tick, "sent {early:?} early");
+    }
+
+    struct Probed(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+    impl Lamp for Probed {
+        fn name(&self) -> &str {
+            "probed"
+        }
+        fn latency(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn min_gap(&self) -> Duration {
+            Duration::from_millis(50)
+        }
+        fn send(&mut self, _: &[Look]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn probe(&mut self) -> Option<std::io::Result<()>> {
+            std::thread::sleep(Duration::from_millis(self.0.load(std::sync::atomic::Ordering::Relaxed)));
+            Some(Ok(()))
+        }
+    }
+
+    #[test]
+    fn the_delay_is_timed_on_connecting_and_follows_a_change() {
+        let delay = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(100));
+        let mut w = Worker::spawn(Box::new(Probed(delay.clone())));
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(w.newly_measured().map(|d| d.as_millis() / 10), Some(10), "five probes seed the delay");
+        assert!(w.newly_measured().is_none(), "told once");
+        delay.store(250, std::sync::atomic::Ordering::Relaxed);
+        w.recheck();
+        std::thread::sleep(Duration::from_millis(1700));
+        assert_eq!(w.latency().as_millis() / 10, 25, "the median follows the new delay");
     }
 
     #[test]

@@ -385,6 +385,16 @@ impl Session {
         Some(Session { region, user_id, ssecurity, service })
     }
 
+    /// Reads spec properties through the cloud: a cheap call to time the way to the bulb.
+    pub fn get_properties(&self, props: &serde_json::Value) -> std::io::Result<()> {
+        let v = self.api("/miotspec/prop/get", &serde_json::json!({"params": props}).to_string())?;
+        if v["code"] != 0 {
+            Err(io_err(format!("the cloud did not read the bulb (code {})", v["code"])))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Sets spec properties of a device through the cloud; the answer's own codes are checked.
     pub fn set_properties(&self, props: &serde_json::Value) -> std::io::Result<()> {
         let data = serde_json::json!({"params": props}).to_string();

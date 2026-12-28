@@ -12,7 +12,7 @@ use crate::lights::{
 use crate::state::{State, Target};
 use crate::theme;
 use djsugar_light::fixture::Kind;
-use djsugar_light::home::Brand;
+use djsugar_light::home::{Brand, Lamp};
 use djsugar_light::patch::Look;
 
 const TEXT: u32 = theme::TEXT;

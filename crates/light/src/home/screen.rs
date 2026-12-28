@@ -37,6 +37,9 @@ impl Lamp for Screen {
     fn min_gap(&self) -> Duration {
         Brand::Screen.min_gap()
     }
+    fn waits(&self) -> bool {
+        false
+    }
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
         let l = looks.first().copied().unwrap_or(Look::OFF);
         let level = (l.level.clamp(0.0, 1.0) * 255.0).round() as u8;
