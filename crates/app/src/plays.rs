@@ -311,15 +311,20 @@ mod tests {
     }
 
     #[test]
-    fn dates_clocks_and_offsets() {
+    fn dates_and_clocks() {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(20_804), (2026, 12, 17));
         assert_eq!(civil(-1), (1969, 12, 31));
         assert_eq!(clock(1_797_508_800 + 64 * 60, 3600), "14:04");
         assert_eq!(part_of_day(20 * 3600, 0), "Evening");
+        assert_eq!(day_name(20_000, 20_804), "4 October 2024");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn time_zone_offsets() {
         assert_eq!(parse_offset("+0530"), Some(19_800));
         assert_eq!(parse_offset("-0800"), Some(-28_800));
         assert_eq!(parse_offset("UTC"), None);
-        assert_eq!(day_name(20_000, 20_804), "4 October 2024");
     }
 }

@@ -18,7 +18,7 @@ pub mod qnn;
 pub mod rten;
 
 /// The CPU's time for `<name>.rten` in `dir`, if there, on one input: what the accelerators' probes compare with.
-#[cfg(test)]
+#[cfg(all(test, any(windows, target_os = "linux", target_vendor = "apple")))]
 fn rten_baseline(dir: &Path, name: &str, shape: &[usize], input: &[f32]) -> Option<(Vec<f32>, f64)> {
     let spec = Spec { name: name.into(), inputs: vec![shape.to_vec()] };
     let session = Backend::open(&rten::Rten, &spec, dir).ok()?;
