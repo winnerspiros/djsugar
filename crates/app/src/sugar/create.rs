@@ -13,6 +13,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
+use crate::create::arrange;
 use crate::create::live::Live;
 use crate::create::live::Plan;
 use crate::create::midi;
@@ -136,6 +137,9 @@ pub enum Cr {
     ToScale,
     Fill(u8),
     SplitClip,
+    /// The open arrangement grown into a whole song from the pattern shown, or the next section added.
+    AutoArrange,
+    NextSection,
     CopyClip,
     MidiOut,
     /// A MIDI file of those found, read into a new pattern.
@@ -865,6 +869,18 @@ impl Create {
                 let at = (g.step_at(self.tap.0).max(0.0) as u32) / self.project.bar_steps().max(1)
                     * self.project.bar_steps();
                 self.grab = Some(Grab::Ruler(at, false));
+            }
+            Cr::AutoArrange => {
+                self.edit();
+                arrange::auto_arrange(&mut self.project, self.pattern);
+                self.clip = None;
+                say(s, "A song grown from the pattern: press UNDO to go back".into());
+            }
+            Cr::NextSection => {
+                self.edit();
+                let name = arrange::add_next(&mut self.project, self.pattern);
+                self.clip = Some(self.project.clips.len() - 1);
+                say(s, format!("{name} added at the end"));
             }
             Cr::Mark => {
                 self.edit();
@@ -1999,6 +2015,8 @@ impl Create {
             ("COPY", false, Cr::CopyClip),
             ("COLOUR", false, Cr::Colour),
             ("DEL", false, Cr::Delete),
+            ("SONG", false, Cr::AutoArrange),
+            ("NEXT", false, Cr::NextSection),
             ("MARK", false, Cr::Mark),
             ("LOOP", looped, Cr::Loop),
             ("LAUNCH", self.launch, Cr::Launch),
@@ -2749,6 +2767,21 @@ mod tests {
         assert_eq!(shown.len(), 1, "only the 808");
         let i = sounds().iter().position(|(_, k)| *k == Sound::Bass808).unwrap();
         assert!(matches!(shown[0].target, Target::Create(Cr::Item(n)) if n == i));
+    }
+
+    #[test]
+    fn song_and_next_grow_the_pattern_into_sections() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.section = SONG;
+        paint_at(&mut s, 915.0, 412.0);
+        tap(&mut s, Cr::AutoArrange);
+        assert_eq!(s.create.project.markers.len(), 8);
+        tap(&mut s, Cr::Undo);
+        assert_eq!(s.create.project.clips.len(), 1, "undo brings the loop back");
+        tap(&mut s, Cr::NextSection);
+        assert_eq!(s.create.project.clips.len(), 2);
+        assert_eq!(s.create.project.markers[0].name, "Build");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The Create view's project: a channel rack of instruments, patterns of steps and notes, a playlist of clips
 //! over bars, and a mixer of strips. Plain data kept as JSON; `render` plays it on the studio engine.
 
+pub mod arrange;
 pub mod live;
 pub mod midi;
 pub mod render;
