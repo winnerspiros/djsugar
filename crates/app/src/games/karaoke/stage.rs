@@ -325,7 +325,8 @@ fn lyrics(p: &mut Painter, r: Rect, lines: &[Line], g: &Sing, tint: Option<u32>,
             p.text(x, base, Style { colour: if gold { fade(GOLD, 0x90) } else { unsung }, ..style }, &note.text);
             if done >= 1.0 {
                 // The glow breathes in over a moment once the syllable is sung, so it does not pop.
-                let bloom = if calm { 1.0 } else { ((at - note.start - note.length.max(0.05)) / BLOOM).clamp(0.0, 1.0) as f32 };
+                let bloom =
+                    if calm { 1.0 } else { ((at - note.start - note.length.max(0.05)) / BLOOM).clamp(0.0, 1.0) as f32 };
                 let halo = fade(if gold { GOLD } else { glow }, (0x5a as f32 * bloom) as u32);
                 p.text_soft(x, base, f32::INFINITY, Style { colour: halo, ..style }, &note.text, big_px * 0.45);
                 p.text(x, base, Style { colour: if gold { GOLD } else { edge }, ..style }, &note.text);
