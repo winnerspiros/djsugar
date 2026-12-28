@@ -1545,6 +1545,7 @@ impl YouTube {
             _ => formats,
         };
         if let Some(link) = caption_link(&v) {
+            let link = caption_link_with(&link, tokens, c.name);
             self.caption_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
         }
         formats.map_err(|e| (e, false))
@@ -1781,7 +1782,13 @@ impl YouTube {
     /// The tracklist from the pinned comment or one of the most liked, asked only when the video names none.
     fn commented(&self, video: &str, next: &Value, length_s: u32) -> Option<(Tracklist, Vec<Segment>)> {
         let Some(token) = comments_token(next) else {
-            crate::note(&format!("mix {video}: its page has no comments to ask"));
+            // The apps' answer leaves the panel out when comments are turned off; the web page says so.
+            let why = if comments_off(next) {
+                "its comments are turned off"
+            } else {
+                "its page offers no comments (turned off, or none yet)"
+            };
+            crate::note(&format!("mix {video}: {why}"));
             return None;
         };
         let started = Instant::now();
@@ -1808,8 +1815,9 @@ impl YouTube {
         }
     }
 
-    /// The captions somebody wrote for a video, as timed lyrics: None where there are none, or only those a
-    /// machine made by ear, which are no use for a song. One client is asked, with no account.
+    /// The captions of a video as timed lyrics: a person's where there are any, else those a machine made by ear,
+    /// which start with [`BY_EAR`]. None where there are none. Taken from the player answer a download got (with
+    /// its token, which the captions file may ask for), else each client is asked in turn, with no account.
     pub fn captions(&self, video: &str) -> Result<Option<String>> {
         if !valid_id(video) {
             return Ok(None);
@@ -1844,7 +1852,10 @@ impl YouTube {
         };
         let call = agent().get(&link).config().timeout_global(Some(SEARCH_TIMEOUT));
         match read(call.build().call())? {
-            (200..=299, text) => Ok(caption_lines(&serde_json::from_str(&text).unwrap_or_default())),
+            (200..=299, text) => {
+                let lines = caption_lines(&serde_json::from_str(&text).unwrap_or_default());
+                Ok(lines.map(|l| if caption_link_by_ear(&link) { format!("{BY_EAR}\n{l}") } else { l }))
+            }
             (s, _) => Err(Error::Status(s)),
         }
     }
@@ -3603,9 +3614,44 @@ pub(crate) fn elsewhere(url: &str) -> Vec<String> {
 /// Where a player reply keeps the captions a person wrote, in the form that carries times.
 fn caption_link(v: &Value) -> Option<String> {
     let tracks = v["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"].as_array()?;
-    let written = tracks.iter().find(|t| t["kind"].as_str() != Some("asr"))?;
-    let link = written["baseUrl"].as_str()?;
-    Some(format!("{link}&fmt=json3"))
+    // A person's captions first, Georgian ones first among those; a machine's by ear ("asr") only where there
+    // are none: for a song in a tongue no site has, they are often the only words there are.
+    let by_ear = |t: &&Value| t["kind"].as_str() == Some("asr");
+    let ka = |t: &&Value| t["languageCode"].as_str().is_some_and(|l| l == "ka" || l.starts_with("ka-"));
+    let pick = tracks
+        .iter()
+        .filter(|t| !by_ear(t))
+        .find(ka)
+        .or_else(|| tracks.iter().find(|t| !by_ear(t)))
+        .or_else(|| tracks.iter().find(by_ear))?;
+    let link = pick["baseUrl"].as_str()?;
+    // The link names its kind: "kind=asr" for one made by ear, which is how [`captions`] tells them apart.
+    let kind = if by_ear(&pick) && !link.contains("kind=asr") { "&kind=asr" } else { "" };
+    Some(format!("{link}{kind}&fmt=json3"))
+}
+
+/// Whether captions' link (see [`caption_link`]) is of those a machine made by ear.
+fn caption_link_by_ear(link: &str) -> bool {
+    link.contains("kind=asr")
+}
+
+/// A captions link that asks for a token to be shown ("exp=xpe") answers with nothing without one: the
+/// video's token, as the player was asked with, is put on it, and the client it is for.
+fn caption_link_with(link: &str, tokens: Option<&PoTokens>, client: &str) -> String {
+    let asks = link.split(['?', '&']).any(|p| p.strip_prefix("exp=").is_some_and(|e| e.split(',').any(|e| e == "xpe")));
+    match tokens.map(|t| t.player.as_str()).filter(|t| asks && !t.is_empty() && !link.contains("&pot=")) {
+        Some(t) => format!("{link}&pot={t}&c={client}"),
+        None => link.to_owned(),
+    }
+}
+
+/// The LRC tag on the first line of captions a machine made by ear: not a person's words, so kept only until
+/// those are found.
+pub const BY_EAR: &str = "[re:YouTube captions by ear]";
+
+/// Whether captions' text ([`YouTube::captions`]) was made by ear rather than written by a person.
+pub fn by_ear(text: &str) -> bool {
+    text.lines().next().is_some_and(|l| l.trim() == BY_EAR)
 }
 
 /// Captions as timed lyrics, a line to each: None when they are too few to be a song's words.
@@ -4902,6 +4948,29 @@ mod tests {
 
     #[test]
     #[ignore = "network: talks to YouTube"]
+    fn live_comments_are_found_or_told_off() {
+        let yt = YouTube::new("US", "");
+        let next = |v: &str| {
+            let body = json!({ "videoId": v, "contentCheckOk": true, "racyCheckOk": true });
+            yt.post("next", &SEARCH_CLIENTS[0], body, SEARCH_TIMEOUT).unwrap().1
+        };
+        // PAJO's upload has a few comments; asked as the first search client, the menu is the apps' shape.
+        let token = comments_token(&next("_PIpmMt57CA")).expect("a comments token");
+        let (status, page, _) =
+            yt.post("next", &SEARCH_CLIENTS[0], json!({ "continuation": token }), SEARCH_TIMEOUT).unwrap();
+        let said = top_comments(&page);
+        eprintln!("_PIpmMt57CA: {status}, {} comments: {said:?}", said.len());
+        assert!(status == 200 && !said.is_empty());
+        // IV DASI's "არ დანებდე" has its comments turned off: the apps' answer leaves the panel out.
+        assert_eq!(comments_token(&next("N-MqDxEtUjs")), None);
+        // Mgzavrebi's own video of "Nana" has the words in a comment.
+        let words = crate::said::find("j4JBXFaRDas").unwrap().expect("Nana's words under its video");
+        eprintln!("j4JBXFaRDas: {} lines: {}", words.lines().count(), words.lines().next().unwrap_or(""));
+        assert!(words.lines().count() >= 12 && words.contains("სიყვარულ"));
+    }
+
+    #[test]
+    #[ignore = "network: talks to YouTube"]
     fn live_each_client_answers() {
         let yt = YouTube::new("US", "");
         for video in ["ftLi17Fp9bM", "gm9G2BqxEEY", "smwCW-I16Ak"] {
@@ -4946,12 +5015,25 @@ mod tests {
             { "baseUrl": "https://x/api/timedtext?v=a&lang=el" },
         ] } } });
         assert_eq!(caption_link(&reply).as_deref(), Some("https://x/api/timedtext?v=a&lang=el&fmt=json3"));
-        assert_eq!(
-            caption_link(&json!({ "captions": { "playerCaptionsTracklistRenderer": { "captionTracks": [
-            { "baseUrl": "https://x/a", "kind": "asr" },
-        ] } } })),
-            None
-        );
+        // Made by ear only (a Georgian song, 7FCjLmG-pWw on 2026-12-28): taken, and its link says so.
+        let ear = caption_link(&json!({ "captions": { "playerCaptionsTracklistRenderer": { "captionTracks": [
+            { "baseUrl": "https://x/a?v=b&exp=xpe", "kind": "asr", "languageCode": "ka" },
+        ] } } }))
+        .unwrap();
+        assert_eq!(ear, "https://x/a?v=b&exp=xpe&kind=asr&fmt=json3");
+        assert!(caption_link_by_ear(&ear) && !caption_link_by_ear("https://x/api/timedtext?v=a&lang=el&fmt=json3"));
+        // Georgian written by a person comes before other written ones.
+        let ka = caption_link(&json!({ "captions": { "playerCaptionsTracklistRenderer": { "captionTracks": [
+            { "baseUrl": "https://x/t?lang=en", "languageCode": "en" },
+            { "baseUrl": "https://x/t?lang=ka", "languageCode": "ka" },
+        ] } } }));
+        assert_eq!(ka.as_deref(), Some("https://x/t?lang=ka&fmt=json3"));
+        // The token goes on a link that asks for it, and on no other.
+        let t = PoTokens { player: "PT".into(), streaming: "ST".into(), visitor: "V".into() };
+        assert_eq!(caption_link_with(&ear, Some(&t), "WEB"), format!("{ear}&pot=PT&c=WEB"));
+        assert_eq!(caption_link_with("https://x/t?lang=ka&exp=xpo", Some(&t), "WEB"), "https://x/t?lang=ka&exp=xpo");
+        assert_eq!(caption_link_with(&ear, None, "WEB"), ear);
+        assert!(by_ear(&format!("{BY_EAR}\n[00:01.00]la")) && !by_ear("[00:01.00]la"));
         let mut events = vec![json!({ "tStartMs": 0, "segs": [{ "utf8": "[Music]" }] }), json!({ "id": 1 })];
         events.extend(
             (1..=8)
@@ -5021,7 +5103,13 @@ pub fn comments_token(next: &Value) -> Option<String> {
     fn sorted(v: &Value) -> Option<&str> {
         match v {
             Value::Object(m) => match m.get("sortFilterSubMenuRenderer") {
-                Some(r) => r["subMenuItems"][0]["serviceEndpoint"]["continuationCommand"]["token"].as_str(),
+                // The web page's menu says it as a command; the apps' (as asked here) as a reload of the panel.
+                Some(r) => {
+                    let top = &r["subMenuItems"][0];
+                    top["serviceEndpoint"]["continuationCommand"]["token"]
+                        .as_str()
+                        .or_else(|| top["continuation"]["reloadContinuationData"]["continuation"].as_str())
+                }
                 None => m.values().find_map(sorted),
             },
             Value::Array(a) => a.iter().find_map(sorted),
@@ -5044,6 +5132,26 @@ pub fn comments_token(next: &Value) -> Option<String> {
         }
     }
     sorted(next).or_else(|| section(next)).map(str::to_owned)
+}
+
+/// Whether the watch page says its comments are turned off: the comments section holds a message, no comments.
+pub fn comments_off(next: &Value) -> bool {
+    fn off(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => {
+                let section = m.get("itemSectionRenderer").filter(|r| r["sectionIdentifier"] == "comment-item-section");
+                if let Some(r) = section {
+                    return r["contents"]
+                        .as_array()
+                        .is_some_and(|c| c.iter().any(|c| c.get("messageRenderer").is_some()));
+                }
+                m.values().any(off)
+            }
+            Value::Array(a) => a.iter().any(off),
+            _ => false,
+        }
+    }
+    off(next)
 }
 
 /// How many comments a tracklist is looked for in besides the pinned one.
@@ -5295,6 +5403,16 @@ mod mix_tests {
         let plain = json!({"x": {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "contents": [
             {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "SEC"}}}}]}}});
         assert_eq!(comments_token(&plain).as_deref(), Some("SEC"));
+        // As ANDROID_VR answers (seen 2026-12-28 for _PIpmMt57CA): the menu reloads the panel, no command.
+        let vr = json!({"engagementPanels": [{"engagementPanelSectionListRenderer": {
+            "panelIdentifier": "comment-item-section", "header": {"engagementPanelTitleHeaderRenderer": {"menu": {
+            "sortFilterSubMenuRenderer": {"subMenuItems": [
+                {"title": "Top", "selected": true, "continuation": {"reloadContinuationData": {"continuation": "VRTOP"}}},
+                {"title": "Newest", "continuation": {"reloadContinuationData": {"continuation": "VRNEW"}}}]}}}}}}]});
+        assert_eq!(comments_token(&vr).as_deref(), Some("VRTOP"));
+        let off = json!({"x": {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section", "contents": [
+            {"messageRenderer": {"text": {"runs": [{"text": "Comments are turned off. "}]}}}]}}});
+        assert!(comments_token(&off).is_none() && comments_off(&off) && !comments_off(&plain));
         let list = "0:00 A - One\n4:00 B - Two\n8:00 C - Three";
         let view = |id: &str, pin: bool| {
             let mut m = json!({"commentId": id, "commentKey": "k"});

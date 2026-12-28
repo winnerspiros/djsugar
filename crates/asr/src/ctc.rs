@@ -289,33 +289,77 @@ pub fn place(e: &Emissions, vocab: &Vocab, words: &[String]) -> Result<Vec<Optio
 /// How alike the letters the model hears most likely, frame by frame, are to `words`' letters: the Dice share of
 /// their letter triples, counted with repeats, 0 to 1. A forced path lays any words somewhere, so another song's
 /// are told by this, not by where they land.
+///
+/// Both sides are first folded to how they sound ([`fold`]): a romanised tongue (Georgian, Armenian) is spelt one
+/// way and heard another, "gh" heard "g", "q" heard "k", "zh" heard "sh". And lyrics that are
+/// only part of the song (a site's chorus alone) are held against what is heard by how much of them is: their
+/// triples found among those heard, at half weight, so a few lines that are sung count, where their share of all
+/// the song's letters would make them another song's.
 pub fn heard_share(e: &Emissions, vocab: &Vocab, words: &[String]) -> f64 {
     let han = crate::roman::Han::of(&words.concat());
-    let written: Vec<u32> = words.iter().flat_map(|w| vocab.encode_as(w, han)).collect();
-    let mut heard = Vec::new();
+    let letter: HashMap<u32, char> = vocab.ids.iter().map(|(&c, &i)| (i, c)).collect();
+    let written: String =
+        words.iter().flat_map(|w| vocab.encode_as(w, han)).filter_map(|i| letter.get(&i).copied()).collect();
+    let mut heard = String::new();
     let mut last = vocab.blank;
     for t in 0..e.frames() {
         let row = &e.rows[t * e.classes..(t + 1) * e.classes];
         let best = row.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(vocab.blank, |(i, _)| i as u32);
         if best != last && best != vocab.blank {
-            heard.push(best);
+            heard.extend(letter.get(&best));
         }
         last = best;
     }
-    let triples = |l: &[u32]| {
-        let mut m: HashMap<[u32; 3], usize> = HashMap::new();
+    likeness(&fold(&heard), &fold(&written))
+}
+
+/// The fewest letter triples lyrics must have for how much of them is heard to count ([`heard_share`]): fewer
+/// are found in any song's letters by chance.
+const PART_LEAST: usize = 40;
+
+/// [`heard_share`] of letters as given (folded by it).
+fn likeness(heard: &[char], written: &[char]) -> f64 {
+    let triples = |l: &[char]| {
+        let mut m: HashMap<[char; 3], usize> = HashMap::new();
         for w in l.windows(3) {
             *m.entry([w[0], w[1], w[2]]).or_default() += 1;
         }
         m
     };
-    let (a, b) = (triples(&heard), triples(&written));
+    let (a, b) = (triples(heard), triples(written));
     let (na, nb): (usize, usize) = (a.values().sum(), b.values().sum());
     if na + nb == 0 {
         return 0.0;
     }
     let common: usize = a.iter().map(|(k, n)| (*n).min(b.get(k).copied().unwrap_or(0))).sum();
-    2.0 * common as f64 / (na + nb) as f64
+    let dice = 2.0 * common as f64 / (na + nb) as f64;
+    // Lyrics well short of what is sung: how much of them is heard, at half weight.
+    let part = if nb >= PART_LEAST && nb * 2 < na { common as f64 / nb as f64 / 2.0 } else { 0.0 };
+    dice.max(part)
+}
+
+/// Letters as they sound, for telling which lyrics are sung: voiced and unvoiced alike (b p, d t, g k q c, v f w,
+/// z s), y as i, every h dropped ("kh", "gh", "sh", "ch" and a breath alike) and a letter said twice once.
+/// Romanisations of one tongue differ most in just these, and an aligner hears them least apart.
+fn fold(s: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::with_capacity(s.len());
+    for c in s.chars().flat_map(char::to_lowercase) {
+        let c = match c {
+            'b' => 'p',
+            'd' => 't',
+            'g' | 'q' | 'c' => 'k',
+            'v' | 'w' => 'f',
+            'z' => 's',
+            'y' | 'j' => 'i',
+            'h' | '\'' => continue,
+            c if c.is_alphabetic() => c,
+            _ => continue,
+        };
+        if out.last() != Some(&c) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A CTC aligner: its alphabet and its ways of running, the first preferred (an NPU, a GPU, then the CPU), and how far
@@ -475,6 +519,45 @@ mod tests {
         let e = Emissions { classes: 6, rows, step: 0.02 };
         assert!((heard_share(&e, &vocab, &["abc".into(), "de".into()]) - 1.0).abs() < 1e-9);
         assert_eq!(heard_share(&e, &vocab, &["edcba".into()]), 0.0);
+    }
+
+    #[test]
+    fn a_romanised_song_is_heard_however_it_is_spelt() {
+        let f = |s: &str| fold(s);
+        // Georgian as the romaniser spells it, against how a model trained on other tongues hears it sung.
+        let written = "shen chemi gulis vardi khar da me shentan var ghamit gatenebamde";
+        let heard = "sen cemi gulis wardi kar ta me sentan war gamit katenepamte";
+        let plain = |a: &str, b: &str| {
+            let (a, b): (Vec<char>, Vec<char>) =
+                (a.chars().filter(|c| c.is_alphabetic()).collect(), b.chars().filter(|c| c.is_alphabetic()).collect());
+            likeness(&a, &b)
+        };
+        assert!(plain(heard, written) < 0.5, "spelt apart, few triples agree: {}", plain(heard, written));
+        assert!(likeness(&f(heard), &f(written)) > 0.9, "{}", likeness(&f(heard), &f(written)));
+        assert_eq!(f("Ghamarjoba!"), f("gamarjopa"));
+        // Another song's words stay far apart folded too.
+        let other = "ra lamazia es ghame mtvare anatebs zghvas tsqnarad";
+        assert!(likeness(&f(heard), &f(other)) < 0.15, "{}", likeness(&f(heard), &f(other)));
+    }
+
+    #[test]
+    fn part_of_the_lyrics_sung_counts_where_its_share_of_the_song_would_not() {
+        let verse = "chven qvela vedzebt siqvaruls asea adamiani martooba ar mashinebs da shen tu chemtan ikneba";
+        let song: String =
+            [verse, " la la la oh oh ", verse, " sxva sitqvebi aq ", verse, " da kidev bevri sxva ", verse].concat();
+        let (heard, part) = (fold(&song), fold(verse));
+        let dice = {
+            let p = part.len() - 2;
+            2.0 * p as f64 / (p + heard.len() - 2) as f64
+        };
+        assert!(dice < 0.5, "the verse alone is a small share of all sung: {dice}");
+        assert!(likeness(&heard, &part) >= 0.45, "{}", likeness(&heard, &part));
+        // Too short to tell from chance: its share of the song is all there is.
+        let line = fold("chven qvela");
+        assert!(likeness(&heard, &line) < 0.1);
+        // Lyrics of another song are not heard, short or long.
+        let other = fold("ra lamazia es ghame mtvare anatebs zghvas tsqnarad da me shen gelodebi aq kvlav");
+        assert!(likeness(&heard, &other) < 0.15, "{}", likeness(&heard, &other));
     }
 
     const LOW: f32 = -20.0;

@@ -420,6 +420,8 @@ const PAGES: [(&str, Page, u64); 13] = [
 
 /// How many plain sites are asked at once: the next ones only when these had nothing.
 const AT_ONCE: usize = 4;
+/// Marks a site's failure that left it resting ([`went_down`]) rather than counted towards [`FAILS`].
+const RESTS: &str = "\u{1}";
 /// How many times a site may fail in a session before it is left out of it.
 const FAILS: u8 = 2;
 /// Each plain site's failures this session, in [`PAGES`]' order.
@@ -472,7 +474,7 @@ fn ask_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'
     let mut said: Vec<String> = Vec::new();
     let mut out: Vec<(&'static str, Option<String>)> = Vec::new();
     let failed = |i: usize| FAILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] >= FAILS;
-    let asked: Vec<usize> = (0..PAGES.len()).filter(|&i| !failed(i)).collect();
+    let asked: Vec<usize> = (0..PAGES.len()).filter(|&i| !failed(i) && !down(PAGES[i].0)).collect();
     for wave in asked.chunks(AT_ONCE) {
         let start = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -482,9 +484,20 @@ fn ask_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'
                 let mut why = None;
                 for (a, t) in &names {
                     match find(a, t) {
-                        Ok(Some(text)) => return tx.send((i, Some(Ok(text)))),
-                        Ok(None) => {}
-                        Err(e) => why = Some(e.to_string()),
+                        Ok(Some(text)) => {
+                            came_back(PAGES[i].0);
+                            return tx.send((i, Some(Ok(text))));
+                        }
+                        Ok(None) => came_back(PAGES[i].0),
+                        // Too many asks, a refusal or no answer: the site rests, longer each time in a row, and
+                        // the other names are not asked of it meanwhile.
+                        Err(e) => match Fault::of(&e) {
+                            Some(fault) => {
+                                went_down(PAGES[i].0, fault, &e);
+                                return tx.send((i, Some(Err(format!("{RESTS}{e}")))));
+                            }
+                            None => why = Some(e.to_string()),
+                        },
                     }
                 }
                 tx.send((i, why.map(Err)))
@@ -516,6 +529,9 @@ fn ask_pages(names: &[(String, String)], fits: &dyn Fn(&str) -> bool) -> Vec<(&'
             let who = PAGES[i].0;
             match got.iter().find(|g| g.0 == i).map(|g| &g.1) {
                 Some(Some(Ok(_))) => said.push(format!("{who} plain")),
+                Some(Some(Err(why))) if why.starts_with(RESTS) => {
+                    said.push(format!("{who} refused ({}), resting", &why[RESTS.len()..]));
+                }
                 Some(Some(Err(why))) => {
                     let mut fails = FAILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     fails[i] = fails[i].saturating_add(1);
@@ -598,31 +614,68 @@ fn taken<T>(rx: std::sync::mpsc::Receiver<T>, until: std::time::Instant) -> Opti
     rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).ok()
 }
 
-/// Services that timed out or could not be reached, and when: each round of asking would wait on them for nothing.
-static DOWN: std::sync::Mutex<Vec<(&'static str, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
-/// How long a service that did not answer is left out.
-const DOWN_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// Services left out of the asking: who, until when, and how many times running they failed. Each round of asking
+/// would wait on them for nothing, or be turned away again.
+static DOWN: std::sync::Mutex<Vec<(&'static str, std::time::Instant, u32)>> = std::sync::Mutex::new(Vec::new());
 
-fn down(who: &str) -> bool {
-    let mut down = DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    down.retain(|(w, at)| {
-        let back = at.elapsed() >= DOWN_FOR;
-        if back {
-            crate::log::note(&format!("lyrics: asking {w} again, {} minutes on", DOWN_FOR.as_secs() / 60));
-        }
-        !back
-    });
-    down.iter().any(|(w, _)| *w == who)
+/// Why a service is left out: it did not answer in time or at all, it said it was asked too often (429), or it
+/// turned the app away outright (403), which a short wait does not change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    Silent,
+    Busy,
+    Barred,
 }
 
-/// Leaves `who` out of the asking for [`DOWN_FOR`]; said once, not at every lookup it is left out of.
-fn went_down(who: &'static str, why: &sugar_net::Error) {
-    let mut down = DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if down.iter().any(|(w, _)| *w == who) {
-        return;
+impl Fault {
+    fn of(e: &sugar_net::Error) -> Option<Self> {
+        match e {
+            sugar_net::Error::Status(429) => Some(Self::Busy),
+            sugar_net::Error::Status(403) => Some(Self::Barred),
+            sugar_net::Error::Unreachable => Some(Self::Silent),
+            e if e.to_string().contains("timeout") || e.to_string().contains("timed out") => Some(Self::Silent),
+            _ => None,
+        }
     }
-    down.push((who, std::time::Instant::now()));
-    crate::log::note(&format!("lyrics: {who} is left out for {} minutes after {why}", DOWN_FOR.as_secs() / 60));
+}
+
+/// How long a service is left out after its `strikes`th fault in a row: doubled each time from a first rest that
+/// fits the fault (2 minutes for silence, 5 for too many asks, 30 for a refusal), never past 4 hours.
+fn rest_for(fault: Fault, strikes: u32) -> std::time::Duration {
+    let first = match fault {
+        Fault::Silent => 2,
+        Fault::Busy => 5,
+        Fault::Barred => 30,
+    };
+    std::time::Duration::from_secs((first << strikes.saturating_sub(1).min(8)).min(240) * 60)
+}
+
+fn down(who: &str) -> bool {
+    let down = DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    down.iter().any(|(w, until, _)| *w == who && std::time::Instant::now() < *until)
+}
+
+/// Leaves `who` out of the asking for longer each fault in a row ([`rest_for`]); said once a fault, not at every
+/// lookup it is left out of. A fault while it is already left out (a job started before) changes nothing.
+fn went_down(who: &'static str, fault: Fault, why: &sugar_net::Error) {
+    let mut down = DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = std::time::Instant::now();
+    let strikes = match down.iter().position(|(w, ..)| *w == who) {
+        Some(i) if now < down[i].1 => return,
+        Some(i) => down.remove(i).2 + 1,
+        None => 1,
+    };
+    let rest = rest_for(fault, strikes);
+    down.push((who, now + rest, strikes));
+    crate::log::note(&format!(
+        "lyrics: {who} is left out for {} minutes after {why} ({strikes} in a row)",
+        rest.as_secs() / 60
+    ));
+}
+
+/// `who` answered: its faults in a row are forgotten.
+fn came_back(who: &str) {
+    DOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(w, ..)| *w != who);
 }
 
 /// Asks each of `from` for lyrics by each of `names`, all at once: the answers, with which name and who.
@@ -635,15 +688,18 @@ fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64)
             let (a, t) = (a.clone(), t.clone());
             let settled = settled.clone();
             jobs.push(Box::new(move || match find(&a, &t, length) {
-                Ok(got) => Some((n, who, got?)),
+                Ok(got) => {
+                    came_back(who);
+                    Some((n, who, got?))
+                }
                 Err(e) => {
-                    // Too many asks: the service said so once already, and is left alone for a while.
-                    let busy = matches!(e, sugar_net::Error::Status(429));
-                    if !busy && !settled.load(std::sync::atomic::Ordering::Relaxed) {
+                    let fault = Fault::of(&e);
+                    // Faults that leave the service out are told by went_down, once; others once the answers wait.
+                    if fault.is_none() && !settled.load(std::sync::atomic::Ordering::Relaxed) {
                         crate::log::note(&format!("lyrics {who} \"{a}\" \"{t}\": {e}"));
                     }
-                    if matches!(e, sugar_net::Error::Unreachable) || e.to_string().contains("timeout") {
-                        went_down(who, &e);
+                    if let Some(fault) = fault {
+                        went_down(who, fault, &e);
                     }
                     None
                 }
@@ -659,6 +715,13 @@ fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64)
 /// seconds, one may be and still be the same recording.
 const UPLOADS: usize = 3;
 const SAME_LENGTH: u32 = 2;
+/// How many uploads of another length (a music video with a longer intro, a live take) are read for plain words
+/// only, and how far off they may be: a share of the track's length, at least [`NEAR_LEAST`] seconds. Their
+/// times would not fit this recording, but their words do: Georgian songs' words are mostly written under the
+/// band's own video, while the track played is the label's upload, whose comments are turned off.
+const NEAR_UPLOADS: usize = 3;
+const NEAR_SHARE: f64 = 0.25;
+const NEAR_LEAST: u32 = 30;
 
 /// What is written under a video and in its captions, and under and in the other uploads of the song: timed
 /// lines where anybody has them, else the plain words under the video itself.
@@ -667,16 +730,37 @@ fn youtube() -> &'static sugar_net::youtube::YouTube {
     YOUTUBE.get_or_init(|| sugar_net::youtube::YouTube::new("US", ""))
 }
 
-fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -> Option<String> {
+/// Whether an upload named `name` of `seconds` may hold the words of the song `title` of `long` seconds, though
+/// not the same recording: its name holds the title, and its length is near.
+fn near_upload(name: &str, seconds: u32, title: &str, long: u32) -> bool {
+    let fold = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let (name, title) = (fold(name), fold(&bare(title)));
+    let near = NEAR_LEAST.max((f64::from(long) * NEAR_SHARE) as u32);
+    !title.is_empty() && name.contains(&title) && seconds.abs_diff(long) <= near
+}
+
+/// What [`written`] found: the best words a person wrote (timed first), and captions a machine made by ear.
+#[derive(Default)]
+struct Written {
+    words: Option<String>,
+    by_ear: Option<String>,
+}
+
+fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -> Written {
     let mut videos: Vec<String> = video.iter().map(|v| v.to_string()).collect();
+    let mut near: Vec<String> = Vec::new();
     let long = seconds.round() as u32;
     if let Some((a, t)) = name.filter(|_| long > 0)
         && let Ok(page) = youtube().search(&format!("{a} {t}"), None)
     {
         // Another upload of the same length is the same recording, and what is timed for it fits this one.
-        let same = page.hits.into_iter().filter(|h| h.seconds.abs_diff(long) <= SAME_LENGTH);
-        let others: Vec<String> = same.map(|h| h.id).filter(|id| !videos.contains(id)).take(UPLOADS).collect();
+        let (same, other): (Vec<_>, Vec<_>) =
+            page.hits.into_iter().partition(|h| h.seconds.abs_diff(long) <= SAME_LENGTH);
+        let others: Vec<String> =
+            same.into_iter().map(|h| h.id).filter(|id| !videos.contains(id)).take(UPLOADS).collect();
         videos.extend(others);
+        let others = other.into_iter().filter(|h| near_upload(&h.title, h.seconds, t, long));
+        near = others.map(|h| h.id).filter(|id| !videos.contains(id)).take(NEAR_UPLOADS).collect();
     }
     let mut jobs: Vec<Job<String>> = Vec::new();
     for v in &videos {
@@ -684,10 +768,30 @@ fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -
         jobs.push(Box::new(move || sugar_net::said::find(&under).ok().flatten()));
         jobs.push(Box::new(move || youtube().captions(&shown).ok().flatten()));
     }
+    for v in &near {
+        let under = v.clone();
+        // Their times are of another recording: plain words only.
+        jobs.push(Box::new(move || sugar_net::said::find(&under).ok().flatten().filter(|t| !t.starts_with('['))));
+    }
     let got = at_once(jobs);
-    let timed = got.iter().flatten().find(|text| text.starts_with('['));
-    // Plain words under another upload may be of another version; only the video's own are taken.
-    timed.or(got.first().and_then(Option::as_ref).filter(|_| video.is_some())).cloned()
+    let (ear, got): (Vec<_>, Vec<_>) =
+        got.into_iter().enumerate().partition(|(_, t)| t.as_deref().is_some_and(sugar_net::youtube::by_ear));
+    let by_ear = ear.into_iter().find_map(|(_, t)| t);
+    let timed = got.iter().filter_map(|(_, t)| t.as_ref()).find(|text| text.starts_with('['));
+    // Plain words: the video's own, else the most song-like under another upload by the song's name. Those may be
+    // of another version; the aligner tells another song's apart by what it hears sung.
+    let plain = || {
+        let own = got.iter().find(|(i, _)| *i == 0 && video.is_some()).and_then(|(_, t)| t.clone());
+        own.or_else(|| {
+            let others = got.iter().filter(|(i, _)| *i > 0).filter_map(|(_, t)| t.clone());
+            others.max_by_key(|t| sugar_net::said::likeness(t))
+        })
+    };
+    let words = timed.cloned().or_else(plain);
+    if words.is_none() && !near.is_empty() {
+        crate::log::note(&format!("lyrics: nothing written under {} uploads of another length either", near.len()));
+    }
+    Written { words, by_ear }
 }
 
 /// Lyrics found online, those timed word by word wanted most, then timed lines. A downloaded video goes by its
@@ -758,9 +862,13 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     // The playing video's own captions, written by a person: its very words, timed to this upload. Before any
     // service, which can only guess the song by its name.
     let own = video.map(str::to_owned).map(|v| started(move || youtube().captions(&v).ok().flatten()));
-    if let Some(text) =
-        own.and_then(|own| taken(own, std::time::Instant::now() + WAIT)).flatten().filter(|t| fits("YouTube", t))
-    {
+    let own = own.and_then(|own| taken(own, std::time::Instant::now() + WAIT)).flatten();
+    // Made by ear, they are the last resort, below any words a person wrote.
+    let (own, mut by_ear) = match own {
+        Some(t) if sugar_net::youtube::by_ear(&t) => (None, Some(t)),
+        own => (own, None),
+    };
+    if let Some(text) = own.filter(|t| fits("YouTube", t)) {
         crate::log::note(&format!("lyrics from the video's own captions in {} ms", began.elapsed().as_millis()));
         found.text = Some(format!("{CAPTIONS}\n{CHECKED}\n{text}"));
         found.from = format!("youtube:{}", video.unwrap_or_default());
@@ -845,7 +953,9 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             return found;
         }
     }
-    let under = taken(under, until).flatten().filter(|text| fits("YouTube", text));
+    let under = taken(under, until).unwrap_or_default();
+    by_ear = by_ear.or(under.by_ear);
+    let under = under.words.filter(|text| fits("YouTube", text));
     if timed(under.as_deref()) {
         crate::log::note("lyrics timed from what is written under an upload of the song, or in its captions");
         found.text = under;
@@ -857,10 +967,23 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         let two: Vec<_> = names.iter().take(2).cloned().collect();
         let got = if sure.is_none() { plain_pages(&two, &|t| spoken(title, t)) } else { Vec::new() };
         let had = got.into_iter().find_map(|(who, text)| Some((who, text.filter(|t| spoken(title, t))?)));
-        if let Some((who, text)) = had {
-            plain = Some((who.to_owned(), text));
-        }
-        plain = plain.or(under.map(|t| ("what is written under the video".to_owned(), t)));
+        // A site's few lines (one line of "Nana" from akordebi.ge) give way to more of the song written under it.
+        let under = under.filter(|u| had.as_ref().is_none_or(|h| more_of_a_song(u, &h.1)));
+        plain = match (had, under) {
+            (_, Some(u)) => Some(("what is written under the video".to_owned(), u)),
+            (Some((who, text)), None) => Some((who.to_owned(), text)),
+            (None, None) => None,
+        };
+    }
+    if plain.is_none()
+        && let Some(text) = by_ear.filter(|t| fits("YouTube", t))
+    {
+        // Nobody wrote the words down: YouTube's by ear, its lines' times kept, marked as a program's so a
+        // person's found later take over.
+        crate::log::note("lyrics from YouTube's captions made by ear, as nobody wrote the words down");
+        found.text = Some(format!("{}\n{text}", lrc::AUTO));
+        found.from = format!("youtube by ear:{}", video.unwrap_or_default());
+        return found;
     }
     let what = plain.as_ref().map_or_else(|| "nothing".to_owned(), |(who, _)| format!("plain words only, from {who}"));
     let took = began.elapsed().as_millis();
@@ -868,6 +991,11 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     found.from = plain.as_ref().map(|p| format!("{}:{artist} - {title}", p.0)).unwrap_or_default();
     found.text = plain.map(|p| p.1);
     found
+}
+
+/// Whether words `a` hold more of a song than `b`: more lines, a chorus sung again counting more.
+fn more_of_a_song(a: &str, b: &str) -> bool {
+    sugar_net::said::likeness(a) > sugar_net::said::likeness(b)
 }
 
 /// The artist and title a stream is to be kept by, from the name its service gave it and what YouTube Music
@@ -944,7 +1072,7 @@ pub fn find_named(
         {
             // Only a clear answer is kept: turned away now, they are asked for again next time.
             let own = match youtube().captions(v) {
-                Ok(own) => own.filter(|t| spoken(title, t)),
+                Ok(own) => own.filter(|t| !sugar_net::youtube::by_ear(t) && spoken(title, t)),
                 Err(e) => {
                     crate::log::note(&format!("lyrics: the video's own captions not asked: {e}"));
                     return (Lyrics::parse(text), None);
@@ -1520,10 +1648,51 @@ mod tests {
         let got = ask(&from, &names, 100.0);
         assert_eq!((got.len(), got[0].1, ASKED.load(Relaxed)), (1, "live-test", 1));
         for d in DOWN.lock().unwrap().iter_mut().filter(|d| d.0 == "dead-test") {
-            d.1 = std::time::Instant::now() - DOWN_FOR;
+            d.1 = std::time::Instant::now() - std::time::Duration::from_secs(1);
         }
         ask(&from, &names, 100.0);
         assert_eq!(ASKED.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn words_under_an_upload_of_another_length_are_read_when_it_names_the_song() {
+        // The label's upload of "Nana" is 3:10; the band's video, with the words in its comments, runs longer.
+        assert!(near_upload("MGZAVREBI - Nana (Official Video)", 236, "Nana", 190));
+        assert!(!near_upload("MGZAVREBI - Nana live in Tbilisi 2019", 400, "Nana", 190), "too far off");
+        assert!(!near_upload("MGZAVREBI - Gogona", 195, "Nana", 190), "another song of theirs");
+        assert!(near_upload("IV დასი – Old School", 200, "Old School (feat. X)", 180), "the title's extras dropped");
+        // One line from a site gives way to the song written out under a video.
+        let one = "ნანა ნანა";
+        let many = (1..=14).map(|i| format!("სტრიქონი {i}")).collect::<Vec<_>>().join("\n");
+        assert!(more_of_a_song(&many, one) && !more_of_a_song(one, &many));
+    }
+
+    #[test]
+    fn a_service_rests_longer_each_fault_in_a_row_and_by_its_kind() {
+        let m = |f, n| rest_for(f, n).as_secs() / 60;
+        assert_eq!((m(Fault::Silent, 1), m(Fault::Silent, 2), m(Fault::Silent, 3)), (2, 4, 8));
+        assert_eq!((m(Fault::Busy, 1), m(Fault::Barred, 1)), (5, 30));
+        assert_eq!(m(Fault::Barred, 9), 240, "never past four hours");
+        assert_eq!(m(Fault::Silent, 40), 240);
+        assert_eq!(Fault::of(&sugar_net::Error::Status(429)), Some(Fault::Busy));
+        assert_eq!(Fault::of(&sugar_net::Error::Status(403)), Some(Fault::Barred));
+        assert_eq!(Fault::of(&sugar_net::Error::Network("timeout: connect".into())), Some(Fault::Silent));
+        assert_eq!(Fault::of(&sugar_net::Error::Status(404)), None);
+        let e = sugar_net::Error::Status(429);
+        went_down("busy-test", Fault::Busy, &e);
+        assert!(down("busy-test"));
+        // A fault from a job begun before it was left out changes nothing.
+        went_down("busy-test", Fault::Busy, &e);
+        let strikes = |w: &str| DOWN.lock().unwrap().iter().find(|d| d.0 == w).map(|d| d.2);
+        assert_eq!(strikes("busy-test"), Some(1));
+        for d in DOWN.lock().unwrap().iter_mut().filter(|d| d.0 == "busy-test") {
+            d.1 = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        }
+        assert!(!down("busy-test"), "asked again once its rest is over");
+        went_down("busy-test", Fault::Busy, &e);
+        assert_eq!(strikes("busy-test"), Some(2), "failing again right after rests it twice as long");
+        came_back("busy-test");
+        assert_eq!(strikes("busy-test"), None, "an answer forgets its faults");
     }
 
     #[test]

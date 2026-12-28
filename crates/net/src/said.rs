@@ -63,7 +63,8 @@ fn page(next: &Value) -> (String, Option<String>) {
             more = token.as_str().map(str::to_owned).or(more.take());
         }
     });
-    (told, more)
+    // Where the page names no section of its own (as the apps answer), the sort menu's top comments are asked.
+    (told, more.or_else(|| crate::youtube::comments_token(next)))
 }
 
 /// What each comment of a page says, and where the comments go on.
