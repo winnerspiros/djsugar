@@ -414,7 +414,28 @@ pub fn thread_cpu_ns() -> Option<u64> {
         let ok = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) } == 0;
         ok.then(|| t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64)
     }
-    #[cfg(not(unix))]
+    // Windows counts a thread's time in its scheduler's ticks (15.6 ms), so a measure needs tens of milliseconds of
+    // work to read true; it still leaves out the time other threads and processes took the core.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::FILETIME;
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: the pseudo handle of the calling thread, and four FILETIMEs to write the times into.
+        let ok = unsafe {
+            windows_sys::Win32::System::Threading::GetThreadTimes(
+                windows_sys::Win32::System::Threading::GetCurrentThread(),
+                &mut made,
+                &mut ended,
+                &mut kernel,
+                &mut user,
+            )
+        } != 0;
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        // FILETIMEs count 100 ns.
+        ok.then(|| (ticks(kernel) + ticks(user)) * 100)
+    }
+    #[cfg(not(any(unix, windows)))]
     None
 }
 
