@@ -80,6 +80,36 @@ pub enum Role {
     Blank,
 }
 
+impl Role {
+    pub const ALL: [Role; 10] = [
+        Role::Level,
+        Role::Fire,
+        Role::Fan,
+        Role::Rate,
+        Role::Duration,
+        Role::Mode,
+        Role::Pattern,
+        Role::Colour,
+        Role::Speed,
+        Role::Blank,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Level => "Level",
+            Role::Fire => "Fire",
+            Role::Fan => "Fan",
+            Role::Rate => "Rate",
+            Role::Duration => "Duration",
+            Role::Mode => "Mode",
+            Role::Pattern => "Pattern",
+            Role::Colour => "Colour",
+            Role::Speed => "Speed",
+            Role::Blank => "Blank",
+        }
+    }
+}
+
 /// How a burst was asked for: auto cues only reach a device armed for them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
@@ -311,7 +341,8 @@ impl Engine {
                 && let Some(b) = l.began
                 && now.saturating_duration_since(b) < d.max_burst
             {
-                l.until = Some((now + Duration::from_millis(200)).min(b + d.max_burst));
+                let renew = now + Duration::from_millis(200);
+                l.until = Some(b.checked_add(d.max_burst).map_or(renew, |cap| renew.min(cap)));
             }
             let firing = !self.killed && self.running && d.armed && l.until.is_some_and(|u| now < u);
             if !firing && l.until.take().is_some() {
@@ -373,6 +404,16 @@ mod tests {
 
     fn rig() -> Engine {
         Engine::new(Kind::ALL.iter().zip(0..).map(|(&k, i)| Device::new(k.label(), k, 0, 1 + i * 8)).collect())
+    }
+
+    #[test]
+    fn a_held_strobe_runs_on_with_no_burst_cap() {
+        let t = Instant::now();
+        let mut e = Engine::new(vec![Device::new("S", Kind::Strobe, 0, 1)]);
+        assert_eq!(e.hold(0, true, t), Ok(()));
+        let mut f = BTreeMap::new();
+        e.tick(t + Duration::from_millis(100), &mut f);
+        assert!(e.state(t + Duration::from_millis(100))[0].level > 0.0);
     }
 
     #[test]

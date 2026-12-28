@@ -361,6 +361,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         crate::find::draw(p, s, w, h);
     }
     crate::float::windows(p, s, w, h);
+    lighting::sfx::kill_float(p, s, w, h);
     cue_menu(p, s, w, h);
     grid_menu(p, s, w, h);
     picker(p, s, w, h);
@@ -411,6 +412,10 @@ fn views(p: &mut Painter, s: &mut State, area: Rect) {
     if s.show_samplers {
         samplers(p, s, Rect::new(0.0, y, w, ROW));
         y += ROW;
+    }
+    if s.lights.sfx.shown() {
+        lighting::sfx::strip(p, s, Rect::new(0.0, y, w, lighting::sfx::STRIP));
+        y += lighting::sfx::STRIP;
     }
     let rest = h - y;
     match s.view {
@@ -481,10 +486,11 @@ fn perform(p: &mut Painter, s: &mut State, r: Rect) {
     };
     let fx = if s.show_fx { FX_ROW + 1.0 } else { 0.0 };
     let sm = if s.show_samplers { ROW + 1.0 } else { 0.0 };
+    let sx = if s.lights.sfx.shown() { lighting::sfx::STRIP + 1.0 } else { 0.0 };
     // Four decks take two rows where the screen has them to give, and leave the library the rest.
     let (rows, share) = if s.four() { (2.0, 0.74) } else { (1.0, 0.6) };
     let room = total - wh;
-    let dh = ((rows * crate::sugardeck::HEIGHT).min(room * share).max(190.0) + fx + sm).min(room);
+    let dh = ((rows * crate::sugardeck::HEIGHT).min(room * share).max(190.0) + fx + sm + sx).min(room);
     let least = [wave_least, crate::sugardeck::LEAST, LIBRARY_LEAST];
     let (bands, h) = bands(s, 0, r, ([wh, dh, room - dh], least));
     if h[0] > 0.0 {
@@ -495,7 +501,8 @@ fn perform(p: &mut Painter, s: &mut State, r: Rect) {
         let b = bands[1];
         let fx = if b.h - fx >= crate::sugardeck::LEAST { fx } else { 0.0 };
         let sm = if b.h - fx - sm >= crate::sugardeck::LEAST { sm } else { 0.0 };
-        let dh = b.h - fx - sm;
+        // The effects strip stays while any device is set up: its kill pad must be in reach.
+        let dh = b.h - fx - sm - sx;
         crate::sugardeck::row(p, s, Rect::new(b.x, b.y, b.w, dh));
         let mut y = b.y + dh;
         if fx > 0.0 {
@@ -506,6 +513,11 @@ fn perform(p: &mut Painter, s: &mut State, r: Rect) {
         if sm > 0.0 {
             p.rect(b.x, y, b.w, 1.0, 0.0, theme::SEPARATOR);
             samplers(p, s, Rect::new(b.x, y + 1.0, b.w, ROW));
+            y += sm;
+        }
+        if sx > 0.0 {
+            p.rect(b.x, y, b.w, 1.0, 0.0, theme::SEPARATOR);
+            lighting::sfx::strip(p, s, Rect::new(b.x, y + 1.0, b.w, lighting::sfx::STRIP));
         }
     }
     if h[2] > 0.0 {

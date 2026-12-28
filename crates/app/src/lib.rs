@@ -44,6 +44,7 @@ mod related;
 mod related_kept;
 mod seek;
 mod settings;
+mod sfx;
 mod short;
 mod signin;
 mod skips;

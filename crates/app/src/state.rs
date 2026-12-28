@@ -7449,6 +7449,10 @@ impl State {
         }
         self.flow_sample_step(&mut run, bar);
         let was_window = run.at < run.plan.bars;
+        // The basses swap on the next song's drop: Flow cues the effects armed for auto there.
+        if !jumped && run.at < run.plan.swap && bar >= run.plan.swap {
+            self.lights.sfx.cue(crate::sfx::Cue::Drop, crate::clock::now());
+        }
         run.at = bar;
         let m = crate::flow::moves(&run.plan, bar);
         // Compared with what was last sent, not last tick, so slow ramps still arrive.

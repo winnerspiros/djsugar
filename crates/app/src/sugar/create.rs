@@ -54,7 +54,7 @@ const LOW: u8 = 24;
 const HIGH: u8 = 108;
 const SNAPS: [(&str, u32); 4] = [("1/16", STEP), ("1/8", STEP * 2), ("1/4", PPQ), ("1/32", STEP / 2)];
 const SIGS: [(u8, u8); 5] = [(4, 4), (3, 4), (6, 8), (7, 8), (5, 4)];
-const PLACE: [&str; 3] = ["Pattern", "Audio", "Automation"];
+const PLACE: [&str; 4] = ["Pattern", "Audio", "Automation", "FX cue"];
 /// The shapes an automation clip is drawn in.
 const RAMPS: [(&str, &[(f32, f32)]); 4] = [
     ("Rise", &[(0.0, 0.1), (1.0, 1.0)]),
@@ -247,6 +247,8 @@ pub struct Create {
     ghost: bool,
     place: usize,
     ramp: usize,
+    /// The effect device an FX cue clip placed fires.
+    cue: usize,
     note: Option<usize>,
     note_tools: bool,
     /// Notes copied, from the first one's start.
@@ -325,6 +327,7 @@ impl Default for Create {
             ghost: true,
             place: 0,
             ramp: 0,
+            cue: 0,
             note: None,
             note_tools: false,
             copied: Vec::new(),
@@ -431,6 +434,20 @@ impl Create {
     /// The steps the playhead is at, while the studio plays.
     fn playhead(&self) -> Option<f32> {
         self.live.as_ref()?.step()
+    }
+
+    /// The FX cue clips under the song's playhead: clip, device and seconds left of it.
+    pub(crate) fn fx_cues(&self) -> Vec<(usize, usize, f32)> {
+        let Some(at) = self.playhead().filter(|_| self.what() == What::Song) else { return Vec::new() };
+        let secs = self.project.seconds_per_step() as f32;
+        let clips = self.project.clips.iter().enumerate();
+        clips
+            .filter_map(|(i, c)| {
+                let (from, to) = (c.at as f32, (c.at + c.len) as f32);
+                let Kind::Cue(d) = c.kind else { return None };
+                (from <= at && at < to).then_some((i, d, (to - at) * secs))
+            })
+            .collect()
     }
 
     fn what(&self) -> What {
@@ -1095,6 +1112,13 @@ impl Create {
             }
             Cr::Lane => self.lane_press(tap),
             Cr::Place => self.place = (self.place + 1) % PLACE.len(),
+            Cr::Ramp if self.place == 3 => {
+                self.cue = (self.cue + 1) % s.lights.sfx.engine.devices().len().max(1);
+                if let Some(i) = self.clip.filter(|&i| matches!(self.project.clips[i].kind, Kind::Cue(_))) {
+                    self.edit();
+                    self.project.clips[i].kind = Kind::Cue(self.cue);
+                }
+            }
             Cr::Ramp => {
                 self.ramp = (self.ramp + 1) % RAMPS.len();
                 let ramp = self.ramp;
@@ -1364,10 +1388,11 @@ impl Create {
                 let len = ((secs / p.seconds_per_step()) as u32).max(1);
                 Clip::new(track, at, len, Kind::Audio(path))
             }
-            _ => {
+            2 => {
                 let strip = p.channels[self.channel].strip;
                 Clip::new(track, at, bar * 4, Kind::Automation { strip, points: RAMPS[self.ramp].1.to_vec() })
             }
+            _ => Clip::new(track, at, bar, Kind::Cue(self.cue)),
         };
         self.project.clips.push(clip);
         self.clip = Some(self.project.clips.len() - 1);
@@ -2002,9 +2027,11 @@ impl Create {
         let place = match self.place {
             0 => pat.as_str(),
             1 => self.picked.as_ref().map_or("Audio: pick in BROWSE", |p| p.0.as_str()),
-            _ => "Automation",
+            2 => "Automation",
+            _ => "FX cue: fires its device when armed for auto",
         };
-        let ramp = RAMPS[self.ramp].0;
+        let device = s.lights.sfx.engine.devices().get(self.cue).map_or("No FX device".into(), |d| d.name.clone());
+        let ramp = if self.place == 3 { device.as_str() } else { RAMPS[self.ramp].0 };
         let arr = self.project.arrangements[self.project.arrangement].name.clone();
         let looped = self.project.looped.is_some();
         let items = [
@@ -2089,6 +2116,10 @@ impl Create {
                 }
                 Kind::Automation { strip, .. } => {
                     (format!("{} volume", self.project.strips[*strip].name), rgb(0x9be38f))
+                }
+                Kind::Cue(d) => {
+                    let name = s.lights.sfx.engine.devices().get(*d).map_or("FX", |d| d.name.as_str());
+                    (format!("Cue {name}"), rgb(0xff7a1a))
                 }
             };
             let colour = match COLOURS[usize::from(c.colour).min(COLOURS.len() - 1)] {

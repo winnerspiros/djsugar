@@ -526,6 +526,10 @@ pub struct Lights {
     sent: Option<Instant>,
     /// Outputs that refused the last frame, by name.
     pub failing: Vec<String>,
+    /// The special effects, their channels laid over the patch's in every frame sent.
+    pub sfx: crate::sfx::Fx,
+    /// The universes as last made, effects included.
+    pub frames: std::collections::BTreeMap<u16, djsugar_light::Frame>,
 }
 
 /// What the settings page holds.
@@ -650,6 +654,8 @@ impl Default for Lights {
             footer_over: false,
             sent: None,
             failing: Vec::new(),
+            sfx: crate::sfx::Fx::load(),
+            frames: std::collections::BTreeMap::new(),
         };
         // A starting rig: four pars on the front truss, two heads at the back, a strobe and a bar.
         for i in 0..4 {
@@ -1430,16 +1436,23 @@ impl Lights {
         }
         self.take_done();
         let now = crate::clock::now();
+        let gap = Duration::from_secs(1) / u32::from(self.set.fps.max(1));
+        // A kill goes out at once, not at the next frame due.
+        let due = std::mem::take(&mut self.sfx.urgent) || self.sent.is_none_or(|t| now.duration_since(t) >= gap);
+        if due {
+            self.sent = Some(now);
+            let mut frames = self.dmx();
+            self.sfx.tick(now, &mut frames);
+            self.frames = frames;
+        }
         if !self.outs.is_empty() {
-            let last = self.patch.fixtures.iter().map(|f| f.universe).max().unwrap_or(0);
+            let patched = self.patch.fixtures.iter().map(|f| f.universe).max().unwrap_or(0);
+            let last = patched.max(self.sfx.last_universe().unwrap_or(0));
             if self.routed.as_ref().is_none_or(|(o, l)| *o != self.outs || *l != last) {
                 self.reroute(last);
             }
-            let gap = Duration::from_secs(1) / u32::from(self.set.fps.max(1));
-            if self.sent.is_none_or(|t| now.duration_since(t) >= gap) {
-                self.sent = Some(now);
-                let frames = self.dmx();
-                let errors = self.router.send(&frames, now);
+            if due {
+                let errors = self.router.send(&self.frames, now);
                 self.failing = errors.iter().map(ToString::to_string).collect();
                 if let Some(e) = errors.first() {
                     self.note = format!("Output: {e}");

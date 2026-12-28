@@ -34,7 +34,7 @@ const TITLE: Style = Style::new(18.0, Weight::Bold, TEXT);
 /// The least a finger is given, in points.
 const TOUCH: f32 = 48.0;
 /// The setup pages in the order the wizard walks them.
-const PAGES: [&str; 6] = ["INTERFACES", "LAMPS", "FIXTURES", "PATCH", "STAGE", "SETTINGS"];
+const PAGES: [&str; 7] = ["INTERFACES", "LAMPS", "FIXTURES", "PATCH", "STAGE", "SETTINGS", "FX"];
 const MODES: [(&str, Mode); 3] = [("AUTO", Mode::Auto), ("MANUAL", Mode::Manual), ("HYBRID", Mode::Hybrid)];
 /// Colours a pad sets, as hue and saturation.
 const COLOURS: [(f32, f32); 8] =
@@ -170,12 +170,15 @@ pub enum Lx {
     TestLamp(u16),
     /// The full console over the same rig.
     Console,
+    /// The special effects: their setup, pads and kill.
+    Sfx(sfx::Sx),
 }
 
 pub mod desk;
 mod kit;
 mod mi;
 mod pro;
+pub mod sfx;
 
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     if s.lights.console {
@@ -207,6 +210,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         3 => patch(p, s, inner),
         4 => stage(p, s, inner),
         5 => settings(p, s, inner),
+        6 => sfx::page(p, s, inner),
         _ => outputs(p, s, inner),
     }
     if s.lights.footer_over {
@@ -313,9 +317,9 @@ fn footer(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// Which setup steps have what they need.
-fn done(l: &Lights) -> [bool; 6] {
+fn done(l: &Lights) -> [bool; 7] {
     let rig = !l.patch.fixtures.is_empty();
-    [!l.outs.is_empty(), !l.brands.is_empty(), rig, l.clashes().is_empty() && rig, rig, true]
+    [!l.outs.is_empty(), !l.brands.is_empty(), rig, l.clashes().is_empty() && rig, rig, true, true]
 }
 
 /// The strip over each setup page: which step of how many, what it holds so far, and a bar a step.
@@ -332,6 +336,11 @@ fn progress(p: &mut Painter, s: &State, r: Rect) -> Rect {
         3 if l.clashes().is_empty() => format!("{} patched, no clashes", plural(n, "fixture", "fixtures")),
         3 => plural(l.clashes().len(), "clash to clear", "clashes to clear"),
         4 => format!("{} on stage: drag one to move it", plural(n, "fixture", "fixtures")),
+        6 => {
+            let fx = l.sfx.engine.devices();
+            let armed = fx.iter().filter(|d| d.armed).count();
+            format!("{}, {armed} armed", plural(fx.len(), "effect device", "effect devices"))
+        }
         _ => format!("{} frames a second, strobe limit {:.0}%", l.set.fps, l.set.strobe_cap * 100.0),
     };
     let h = 40.0;
@@ -729,8 +738,9 @@ fn icon(p: &mut Painter, cx: f32, cy: f32, k: f32, kind: Beam, l: Look) {
 fn perform(p: &mut Painter, s: &mut State, r: Rect) {
     let gap = 6.0;
     let strip_h = TOUCH + 12.0;
+    let fx_h = if s.lights.sfx.shown() { sfx::STRIP + gap } else { 0.0 };
     let lanes_h = (r.h * 0.2).clamp(54.0, 190.0);
-    let top_h = r.h - strip_h - lanes_h - gap;
+    let top_h = r.h - strip_h - lanes_h - fx_h - gap;
     let gw = (r.w * 0.2).clamp(170.0, 330.0);
     let pw = (r.w * 0.33).clamp(290.0, 560.0);
     let top = r.y + gap;
@@ -738,6 +748,9 @@ fn perform(p: &mut Painter, s: &mut State, r: Rect) {
     pads(p, s, Rect::new(r.x + r.w - pw, top, pw - gap, top_h - gap));
     stage(p, s, Rect::new(r.x + gw, top - 8.0 + gap, r.w - gw - pw, top_h + 16.0 - 2.0 * gap));
     lanes(p, s, Rect::new(r.x + gap, r.y + top_h + gap, r.w - 2.0 * gap, lanes_h - gap));
+    if fx_h > 0.0 {
+        sfx::row(p, s, Rect::new(r.x + gap, r.y + r.h - strip_h - fx_h, r.w - 2.0 * gap, sfx::STRIP));
+    }
     attributes(p, s, Rect::new(r.x + gap, r.y + r.h - strip_h, r.w - 2.0 * gap, strip_h - gap));
 }
 
@@ -1541,6 +1554,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
         let cam = super::stage3d::eye(&venue, l.orbit);
         let lamps = l.lamp_looks();
         let (patch, looks, picked) = (&l.patch, &l.looks[..], l.picked);
+        let fx = l.sfx.engine.state(crate::clock::now());
         let st = super::stage3d::Stage {
             venue: &venue,
             cam,
@@ -1548,8 +1562,8 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             looks,
             lamps: &lamps,
             picked,
-            fx: &[],
-            killed: false,
+            fx: &fx,
+            killed: l.sfx.engine.killed(),
             time: t,
         };
         super::stage3d::draw(p, r, &st, djsugar_engine::background::heat() >= djsugar_engine::background::HOT);
@@ -1663,6 +1677,7 @@ impl State {
         self.light_song();
         let m = self.light_music();
         self.lights.frame(m);
+        self.sfx_tick(m);
         let (master, blackout) = (self.lights.master, self.lights.blackout);
         self.console.tick(m.beat, master, blackout);
         self.console.lay(&mut self.lights.looks);
@@ -1670,6 +1685,9 @@ impl State {
     }
 
     pub(crate) fn light_press(&mut self, t: Lx, x: f32, y: f32) {
+        if let Lx::Sfx(t) = t {
+            return self.sfx_press(t);
+        }
         if self.pro_press(t) {
             return;
         }

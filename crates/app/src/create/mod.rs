@@ -109,6 +109,8 @@ pub enum Kind {
         strip: usize,
         points: Vec<(f32, f32)>,
     },
+    /// A special effect device fired over the clip, if armed for auto cues.
+    Cue(usize),
 }
 
 /// A clip on the playlist, placed in steps.
@@ -538,6 +540,7 @@ impl Project {
                 Kind::Pattern(i) => json!({"pattern": i}),
                 Kind::Audio(p) => json!({"audio": p.to_string_lossy()}),
                 Kind::Automation { strip, points } => json!({"strip": strip, "points": points}),
+                Kind::Cue(d) => json!({"cue": d}),
             };
             json!({"track": c.track, "at": c.at, "len": c.len, "kind": kind, "offset": c.offset, "colour": c.colour})
         };
@@ -713,6 +716,8 @@ impl Project {
                         Kind::Pattern((i as usize).min(np - 1))
                     } else if let Some(p) = k.get("audio").and_then(Value::as_str) {
                         Kind::Audio(p.into())
+                    } else if let Some(d) = k.get("cue").and_then(Value::as_u64) {
+                        Kind::Cue(d as usize)
                     } else {
                         let points = k
                             .get("points")

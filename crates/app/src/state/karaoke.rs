@@ -799,12 +799,26 @@ impl State {
         let (delay, fx, monitor) = (self.games.karaoke.delay, self.games.karaoke.fx, self.games.karaoke.levels.monitor);
         g.at = at;
         let mut raw = Vec::new();
+        let rated: Vec<Option<(f64, u8)>> = g.parts.iter().map(|p| p.rated).collect();
         for part in &mut g.parts {
             let Some(v) = &mut part.voice else { continue };
             raw.clear();
             v.take(&mut raw);
             hear(part, &mut raw, at, speed, delay, fx, monitor);
         }
+        // A line sung great bursts the sparks; the chorus coming in sends smoke, both as auto cues.
+        let now = crate::clock::now();
+        if g.parts.iter().zip(&rated).any(|(p, was)| p.rated != *was && p.rated.is_some_and(|r| r.1 == 0)) {
+            self.lights.sfx.cue(crate::sfx::Cue::Great, now);
+        }
+        let secs =
+            self.telemetry.decks[d].position / f64::from(self.decks[d].loaded.as_ref().map_or(1, |l| l.rate.max(1)));
+        let chorus = self.decks[d].loaded.as_ref().and_then(|l| l.phrases.iter().rev().find(|ph| ph.start <= secs));
+        let chorus = chorus.is_some_and(|ph| ph.kind == djsugar_engine::phrases::PhraseKind::Chorus);
+        if chorus && !self.lights.sfx.chorus {
+            self.lights.sfx.cue(crate::sfx::Cue::Chorus, now);
+        }
+        self.lights.sfx.chorus = chorus;
         // Over when the deck has stood still a while after playing, at the end or stopped from elsewhere.
         g.idle = if self.telemetry.decks[d].playing || g.paused { 0 } else { g.idle + 1 };
         if g.idle > STILL {

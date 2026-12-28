@@ -361,6 +361,15 @@ pub fn load_mi_bulbs() -> Vec<(String, Vec<String>)> {
     load_lists("mibulbs.tsv")
 }
 
+/// Special effect devices, one per line: the name, then its setup.
+pub fn save_sfx(devices: &[(String, Vec<String>)]) {
+    save_lists("sfx.tsv", devices);
+}
+
+pub fn load_sfx() -> Vec<(String, Vec<String>)> {
+    load_lists("sfx.tsv")
+}
+
 /// Playlists, one per line: the name, then the tracks, tab separated.
 pub fn save_playlists(lists: &[(String, Vec<String>)]) {
     save_lists("playlists.tsv", lists);

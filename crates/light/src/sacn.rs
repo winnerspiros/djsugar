@@ -131,7 +131,7 @@ pub struct Sender {
 
 impl Sender {
     pub fn new(source: Source, unicast: Option<Ipv4Addr>) -> std::io::Result<Self> {
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        let socket = crate::home::wire::udp()?;
         socket.set_multicast_ttl_v4(8)?;
         Ok(Self { socket, source, unicast, sequences: std::collections::HashMap::new() })
     }
@@ -203,6 +203,22 @@ mod tests {
         assert_eq!(p[111], 3);
         assert_eq!(&p[113..115], &[0, 1]);
         assert_eq!(&p[123..125], &[0x02, 0x01]);
+    }
+
+    #[test]
+    fn a_data_packet_matches_one_built_by_hand() {
+        let mut want = vec![0x00, 0x10, 0x00, 0x00];
+        want.extend_from_slice(b"ASC-E1.17\0\0\0");
+        want.extend_from_slice(&[0x70, 0x70, 0x00, 0x00, 0x00, 0x04]);
+        want.extend_from_slice(&[7; 16]);
+        want.extend_from_slice(&[0x70, 0x5a, 0x00, 0x00, 0x00, 0x02]);
+        want.extend_from_slice(b"Sugar");
+        want.extend_from_slice(&[0; 59]);
+        // Priority, sync address, sequence, options, universe.
+        want.extend_from_slice(&[100, 0x00, 0x00, 9, 0x00, 0x00, 0x05]);
+        want.extend_from_slice(&[0x70, 0x0d, 0x02, 0xa1, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03]);
+        want.extend_from_slice(&[0x00, 0xff, 0x40]);
+        assert_eq!(source().data(5, 9, &[255, 64]), want);
     }
 
     #[test]

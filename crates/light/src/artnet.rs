@@ -102,8 +102,7 @@ pub struct Sender {
 
 impl Sender {
     pub fn new(to: Ipv4Addr) -> std::io::Result<Self> {
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-        socket.set_broadcast(true)?;
+        let socket = crate::home::wire::udp()?;
         Ok(Self { socket, to: SocketAddr::from((to, PORT)), sequence: 0 })
     }
 
@@ -157,6 +156,20 @@ mod tests {
         assert_eq!(&p[14..16], &[0x23, 0x01]);
         assert_eq!(&p[16..18], &[0, 4]);
         assert_eq!(&p[18..], &[255, 128, 1, 0]);
+    }
+
+    #[test]
+    fn a_dmx_packet_matches_one_built_by_hand() {
+        let want = [
+            b'A', b'r', b't', b'-', b'N', b'e', b't', 0, // ID
+            0x00, 0x50, // OpDmx, low byte first
+            0x00, 0x0e, // protocol 14
+            0x01, 0x00, // sequence, physical
+            0x12, 0x01, // SubUni, Net: net 1, subnet 1, universe 2
+            0x00, 0x04, // length, high byte first
+            0xff, 0x00, 0x80, 0x00,
+        ];
+        assert_eq!(dmx(1, port_address(1, 1, 2), &[255, 0, 128]), want);
     }
 
     #[test]
