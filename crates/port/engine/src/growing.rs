@@ -28,13 +28,26 @@ pub struct GrowingFile {
     stall: Duration,
     /// Whether a reader may seek in it: see [`GrowingFile::front_only`].
     seekable: bool,
+    /// A FLAC's head without its pictures and padding, read in place of the file's bytes before `skip`.
+    head: Vec<u8>,
+    skip: u64,
 }
 
 impl GrowingFile {
     /// Opens `path`, which will hold `size` bytes once it's whole. The file
     /// stays readable when the writer moves it once it's done.
     pub fn open(path: &Path, size: u64, wanted: Arc<dyn Fn() -> bool + Send + Sync>) -> io::Result<GrowingFile> {
-        Ok(GrowingFile { file: File::open(path)?, size, pos: 0, wanted, told: None, stall: STALL, seekable: true })
+        Ok(GrowingFile {
+            file: File::open(path)?,
+            size,
+            pos: 0,
+            wanted,
+            told: None,
+            stall: STALL,
+            seekable: true,
+            head: Vec::new(),
+            skip: 0,
+        })
     }
 
     /// As [`GrowingFile::open`], for a file written in pieces at once at full length from the start: `arrived` says
@@ -53,6 +66,8 @@ impl GrowingFile {
             told: Some(arrived),
             stall: STALL,
             seekable: true,
+            head: Vec::new(),
+            skip: 0,
         })
     }
 
@@ -66,6 +81,55 @@ impl GrowingFile {
         read && magic == [0x1a, 0x45, 0xdf, 0xa3]
     }
 
+    /// Reads a FLAC as if its pictures and padding were not there, jumping past them: the sound's first frames
+    /// are then asked for at once rather than after megabytes of cover. Leaves any other file as it is.
+    pub fn skip_flac_art(&mut self) {
+        let head = self.flac_head();
+        self.pos = 0;
+        if let Some((head, skip)) = head.filter(|(h, s)| (h.len() as u64) < *s) {
+            (self.head, self.skip) = (head, skip);
+        }
+    }
+
+    /// The head kept and where the frames begin, by the blocks' headers; None for no FLAC.
+    fn flac_head(&mut self) -> Option<(Vec<u8>, u64)> {
+        let mut at = 4;
+        let mut head = b"fLaC".to_vec();
+        let mut magic = [0; 4];
+        self.read_exact(&mut magic).ok().filter(|_| &magic == b"fLaC")?;
+        let mut last_kept = None;
+        loop {
+            let mut h = [0; 4];
+            self.pos = at;
+            self.read_exact(&mut h).ok()?;
+            let len = u64::from(u32::from_be_bytes([0, h[1], h[2], h[3]]));
+            // 1 is padding, 6 a picture; any other block but STREAMINFO and SEEKTABLE above 64 kB goes too.
+            let kind = h[0] & 0x7f;
+            if matches!(kind, 0 | 3) || !matches!(kind, 1 | 6) && len <= 1 << 16 {
+                last_kept = Some(head.len());
+                head.extend_from_slice(&[h[0] & 0x7f, h[1], h[2], h[3]]);
+                let from = head.len();
+                head.resize(from + len as usize, 0);
+                self.read_exact(&mut head[from..]).ok()?;
+            }
+            at += 4 + len;
+            if h[0] & 0x80 != 0 {
+                head[last_kept?] |= 0x80;
+                return Some((head, at));
+            }
+        }
+    }
+
+    /// Where in the file a place read lies.
+    fn real(&self, pos: u64) -> u64 {
+        if self.head.is_empty() { pos } else { pos - self.head.len() as u64 + self.skip }
+    }
+
+    /// The length read, less what is jumped.
+    fn len(&self, size: u64) -> u64 {
+        if self.head.is_empty() { size } else { size - self.skip + self.head.len() as u64 }
+    }
+
     /// Says it is read front to back only, as it comes.
     pub fn front_only(&mut self) {
         self.seekable = false;
@@ -74,7 +138,7 @@ impl GrowingFile {
     /// How many bytes have arrived.
     fn arrived(&self) -> u64 {
         if let Some(told) = &self.told {
-            return told(self.pos).min(self.size);
+            return told(self.real(self.pos)).min(self.size);
         }
         self.file.metadata().map_or(0, |m| m.len())
     }
@@ -85,17 +149,23 @@ impl Read for GrowingFile {
         if buf.is_empty() {
             return Ok(0);
         }
+        if let Some(rest) = self.head.get(self.pos as usize..).filter(|r| !r.is_empty()) {
+            let n = rest.len().min(buf.len());
+            buf[..n].copy_from_slice(&rest[..n]);
+            self.pos += n as u64;
+            return Ok(n);
+        }
         let mut since = Instant::now();
         let mut seen = self.arrived();
         loop {
             // A writer that wrote more than it said: read it all.
-            let end = self.size.max(seen);
-            if self.pos >= end {
+            let (end, at) = (self.size.max(seen), self.real(self.pos));
+            if at >= end {
                 return Ok(0);
             }
-            if seen > self.pos {
-                self.file.seek(SeekFrom::Start(self.pos))?;
-                let room = (seen - self.pos).min(buf.len() as u64) as usize;
+            if seen > at {
+                self.file.seek(SeekFrom::Start(at))?;
+                let room = (seen - at).min(buf.len() as u64) as usize;
                 let n = self.file.read(&mut buf[..room])?;
                 self.pos += n as u64;
                 return Ok(n);
@@ -117,7 +187,7 @@ impl Seek for GrowingFile {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let pos = match to {
             SeekFrom::Start(n) => Some(n),
-            SeekFrom::End(d) => self.size.max(self.arrived()).checked_add_signed(d),
+            SeekFrom::End(d) => self.len(self.size.max(self.arrived())).checked_add_signed(d),
             SeekFrom::Current(d) => self.pos.checked_add_signed(d),
         };
         let pos = pos.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before 0"))?;
@@ -133,7 +203,7 @@ impl MediaSource for GrowingFile {
     /// None for a file whose length is not known while it comes (`u64::MAX`): a reader that knows a length
     /// samples the file at its quarters, which waits for the bytes there.
     fn byte_len(&self) -> Option<u64> {
-        (self.size != u64::MAX).then_some(self.size)
+        (self.size != u64::MAX).then(|| self.len(self.size))
     }
 }
 

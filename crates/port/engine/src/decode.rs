@@ -4,8 +4,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
@@ -115,6 +115,8 @@ impl Decoder {
         // A WebM is decoded from its front as it comes, never sent to its end for the cues first.
         if file.is_webm() {
             file.front_only();
+        } else {
+            file.skip_flac_art();
         }
         Decoder::open_source(path, Box::new(file))
     }
@@ -317,8 +319,10 @@ pub(crate) mod tests {
         let audio = decode(&path).unwrap();
         assert_eq!(audio.len(), 100_000);
         assert!(audio.span(0, 4).is_none(), "kept in 16 bits");
-        assert!((0..audio.len())
-            .all(|i| audio.frame(i) == [samples[2 * i], samples[2 * i + 1]].map(|s| f32::from(s) / 32_768.0)));
+        assert!(
+            (0..audio.len())
+                .all(|i| audio.frame(i) == [samples[2 * i], samples[2 * i + 1]].map(|s| f32::from(s) / 32_768.0))
+        );
         assert_eq!(
             (Depth::of(Some(24)), Depth::of(Some(16)), Depth::of(None)),
             (Depth::Float, Depth::Sixteen, Depth::Sixteen)
@@ -397,6 +401,78 @@ pub(crate) mod tests {
         assert!(audio.is_complete());
         assert_eq!(audio.len(), reference.len());
         assert!((0..reference.len()).all(|i| audio.frame(i) == reference.frame(i)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As in the owner's log: a FLAC with a big cover first was heard only once the cover was in, 14 s on.
+    #[test]
+    fn a_flac_with_a_big_picture_plays_once_its_first_frames_are_in() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = std::env::temp_dir().join(format!("djsugar-flac-art-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (plain, part) = (dir.join("plain.flac"), dir.join("song.flac.part"));
+        let rate = 44_100;
+        let mut f = crate::recorder::FlacFile::create(&plain, rate, 16).unwrap();
+        let samples: Vec<f32> = (0..rate as usize * 2 * 8).map(|i| ((i * 7919) % 2000) as f32 / 1000.0 - 1.0).collect();
+        f.write(&samples).unwrap();
+        f.finish().unwrap();
+        let flac = std::fs::read(&plain).unwrap();
+        // The STREAMINFO no longer last, then a 4 MB picture that is.
+        let picture = 4 << 20;
+        let mut bytes = flac[..42].to_vec();
+        bytes[4] &= 0x7f;
+        bytes.extend_from_slice(&[0x86, (picture >> 16) as u8, (picture >> 8) as u8, picture as u8]);
+        let mime = b"image/jpeg";
+        for n in [3, mime.len() as u32] {
+            bytes.extend_from_slice(&n.to_be_bytes());
+        }
+        bytes.extend_from_slice(mime);
+        for n in [0, 1400, 1400, 24, 0, (picture - 32 - mime.len()) as u32] {
+            bytes.extend_from_slice(&n.to_be_bytes());
+        }
+        bytes.resize(42 + 4 + picture, 7);
+        let audio_at = bytes.len() as u64;
+        bytes.extend_from_slice(&flac[42..]);
+        let total = bytes.len() as u64;
+        // The front's first piece is in, then the sound after the picture comes; the picture never does.
+        let (front, sound) = (64 * 1024u64, Arc::new(AtomicU64::new(0)));
+        let mut out = File::create(&part).unwrap();
+        out.set_len(total).unwrap();
+        out.write_all(&bytes[..front as usize]).unwrap();
+        let feeder = {
+            let sound = sound.clone();
+            std::thread::spawn(move || {
+                out.seek(SeekFrom::Start(audio_at)).unwrap();
+                for piece in bytes[audio_at as usize..].chunks(16 * 1024) {
+                    out.write_all(piece).unwrap();
+                    sound.fetch_add(piece.len() as u64, Ordering::Release);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            })
+        };
+        let told = sound.clone();
+        let told = move |at: u64| {
+            let end = audio_at + told.load(Ordering::Acquire);
+            if at < front {
+                front
+            } else if (audio_at..end).contains(&at) {
+                end
+            } else {
+                at
+            }
+        };
+        let d = Decoder::open_told(&part, total, Arc::new(told), Arc::new(|| true)).unwrap();
+        let audio = d.audio().clone();
+        let decoding = std::thread::spawn(move || d.run(|_| true));
+        while audio.decoded() < rate as usize {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let reference = decode(&plain).unwrap();
+        assert!((0..rate as usize).all(|i| audio.frame(i) == reference.frame(i)));
+        decoding.join().unwrap().unwrap();
+        feeder.join().unwrap();
+        assert_eq!(audio.len(), reference.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
