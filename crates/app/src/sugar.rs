@@ -1077,6 +1077,11 @@ pub(crate) fn side_auto(p: &mut Painter, s: &mut State, r: Rect) {
     let tw = p.text(x + 4.0, y + 8.0, head, "UP NEXT");
     if !s.queue.is_empty() {
         p.text(x + 12.0 + tw, y + 8.0, head, &s.queue.len().to_string());
+        // Remove all on the header's right, only while songs wait; its target is a full 48 tall.
+        let st = Style { colour: if s.lit(Target::QueueRemoveAll) { TEXT } else { theme::DIM }, ..SMALL };
+        let rw = p.text_width(st, "Remove all");
+        p.text(x + w - 4.0 - rw, y + 8.0, st, "Remove all");
+        hit(s, Rect::new(x + w - rw - 16.0, y - 16.0, rw + 16.0, 48.0), Target::QueueRemoveAll);
     }
     p.rect(x, y + 16.0, w, 1.0, 0.0, theme::SEPARATOR);
     y += 24.0;
@@ -2688,17 +2693,26 @@ fn notices(p: &mut Painter, s: &mut State, w: f32, h: f32, clear: f32, got: Opti
     }
 }
 
-fn toast(p: &mut Painter, s: &State, w: f32, y: f32) {
-    let Some((msg, at)) = &s.toast else { return };
+fn toast(p: &mut Painter, s: &mut State, w: f32, y: f32) {
+    let Some((msg, at)) = s.toast.clone() else { return };
     let age = at.elapsed();
     let left = (crate::state::TOAST - age).as_secs_f32();
     let alpha = (left.min(0.5) * 2.0 * 255.0) as u32;
     let st = Style::new(13.0, Weight::Semibold, fade(TEXT, alpha));
-    let tw = p.text_width(st, msg).min(w - 48.0);
-    let r = Rect::new((w - tw) * 0.5 - 16.0, y, tw + 32.0, TOAST_H);
+    // A toast for Remove all carries one tap that puts the list back.
+    let undo = s.queue_undo.as_ref().is_some_and(|u| u.1 == at);
+    let ust = Style::new(13.0, Weight::Semibold, fade(theme::AUTOMIX, alpha));
+    let uw = if undo { p.text_width(ust, "Undo") + 24.0 } else { 0.0 };
+    let tw = p.text_width(st, &msg).min(w - 48.0 - uw);
+    let r = Rect::new((w - tw - uw) * 0.5 - 16.0, y, tw + uw + 32.0, TOAST_H);
     p.layer();
     p.outlined(r.x, r.y, r.w, r.h, 18.0, fade(theme::MENU, alpha), 1.0, fade(theme::MENU_BORDER, alpha));
-    p.text_in(r.x + 16.0, r.y + 23.0, tw, st, msg);
+    p.text_in(r.x + 16.0, r.y + 23.0, tw, st, &msg);
+    if undo {
+        let ux = r.x + 16.0 + tw + 24.0;
+        p.text(ux, r.y + 23.0, ust, "Undo");
+        hit(s, Rect::new(ux - 12.0, y + TOAST_H * 0.5 - 24.0, uw + 12.0, 48.0), Target::QueueUndo);
+    }
 }
 
 /// A held playlist's menu: load its first track, move it, empty it, delete it.

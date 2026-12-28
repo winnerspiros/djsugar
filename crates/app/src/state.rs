@@ -581,6 +581,9 @@ pub enum Target {
     SuggestLoad(usize, usize),
     Unlink(usize),
     QueueClear,
+    /// Every song off Automix's list but the one playing in a mix, and the one tap that brings them back.
+    QueueRemoveAll,
+    QueueUndo,
     MixNow,
     MixSkip,
     OrderMenu,
@@ -1935,6 +1938,8 @@ pub struct State {
     pub hearing: Option<(std::sync::Arc<std::path::Path>, String)>,
     /// The message on screen, and when it came.
     pub toast: Option<(String, std::time::Instant)>,
+    /// Automix's list as it was before Remove all, with the toast that offers it back.
+    pub queue_undo: Option<(Vec<(String, Vec<String>)>, std::time::Instant)>,
     /// Only the mini player is shown.
     pub mini: bool,
     /// The step the first-mix tour is on, while it runs.
@@ -2551,6 +2556,7 @@ impl State {
             jobs: channel(),
             status,
             toast: None,
+            queue_undo: None,
             hearing: None,
             tour: None,
             #[cfg(target_os = "android")]
@@ -3957,6 +3963,46 @@ impl State {
             }
             self.queue_saved();
         }
+    }
+
+    /// Takes every song off Automix's list. With Automix on, the song playing stays and plays on; no deck stops.
+    fn queue_remove_all(&mut self) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let was = self.queue.clone();
+        let mut playing: Vec<String> = if self.auto.is_some() {
+            (0..2).filter(|&d| self.telemetry.decks[d].playing).filter_map(|d| self.mix_held[d].clone()).collect()
+        } else {
+            Vec::new()
+        };
+        self.queue.retain(|q| match playing.iter().position(|k| *k == q.0) {
+            Some(i) => {
+                playing.remove(i);
+                true
+            }
+            None => false,
+        });
+        let gone = was.len() - self.queue.len();
+        if gone == 0 {
+            return;
+        }
+        let now = crate::clock::now();
+        let said = if gone == 1 { "Removed 1 song".to_string() } else { format!("Removed {gone} songs") };
+        self.toast = Some((said, now));
+        self.queue_undo = Some((was, now));
+        self.queue_saved();
+    }
+
+    /// Puts Automix's list back as it was before Remove all, in its order, while its toast still shows.
+    fn queue_undo_all(&mut self) {
+        let Some((was, at)) = self.queue_undo.take() else { return };
+        if crate::clock::elapsed(at) >= TOAST {
+            return;
+        }
+        self.queue = was;
+        self.toast = None;
+        self.queue_saved();
     }
 
     /// Keeps Automix's list, and the order its tracks were put on it in: new ones at the end, gone ones forgotten.
@@ -11850,6 +11896,8 @@ impl State {
                 self.queue.remove(n);
                 self.queue_saved();
             }
+            Target::QueueRemoveAll => self.queue_remove_all(),
+            Target::QueueUndo => self.queue_undo_all(),
             Target::QueueClear => {
                 self.order_menu = false;
                 self.queue.clear();
@@ -19530,6 +19578,54 @@ pub(crate) mod tests {
 
     fn keys(list: &[(String, Vec<String>)]) -> String {
         list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn remove_all_shows_only_with_songs_on_automixs_list() {
+        use super::*;
+        let (mut s, mut p) = side_open(0);
+        assert!(s.rect_of(Target::QueueRemoveAll).is_some(), "shown with songs");
+        s.queue.clear();
+        wide(&mut s, &mut p);
+        assert!(s.rect_of(Target::QueueRemoveAll).is_none(), "hidden when empty");
+    }
+
+    #[test]
+    fn remove_all_with_automix_off_empties_the_list_and_stops_no_deck() {
+        use super::*;
+        let (mut s, mut p) = side_open(0);
+        s.mix_held[0] = Some("k1".into());
+        s.telemetry.decks[0].playing = true;
+        let (x, y) = middle(&s, Target::QueueRemoveAll);
+        s.pointer_down(1, x, y);
+        s.pointer_up(1, y);
+        wide(&mut s, &mut p);
+        assert!(s.queue.is_empty(), "all gone");
+        assert!(s.telemetry.decks[0].playing, "the deck plays on");
+        assert_eq!(s.mix_held[0].as_deref(), Some("k1"), "the deck keeps its song");
+    }
+
+    #[test]
+    fn remove_all_with_automix_on_keeps_the_song_playing_and_undo_brings_the_order_back() {
+        use super::*;
+        let (mut s, mut p) = side_open(0);
+        s.auto = Some(Auto::new(false));
+        s.mix_held = [Some("k2".into()), Some("k3".into())];
+        s.telemetry.decks[0].playing = true;
+        wide(&mut s, &mut p);
+        let (x, y) = middle(&s, Target::QueueRemoveAll);
+        s.pointer_down(1, x, y);
+        s.pointer_up(1, y);
+        wide(&mut s, &mut p);
+        assert_eq!(keys(&s.queue), "k2", "only the song playing stays");
+        assert!(s.auto.is_some() && s.telemetry.decks[0].playing, "playback goes on");
+        assert_eq!(s.mix_held[0].as_deref(), Some("k2"));
+        let (x, y) = middle(&s, Target::QueueUndo);
+        s.pointer_down(1, x, y);
+        s.pointer_up(1, y);
+        wide(&mut s, &mut p);
+        assert_eq!(keys(&s.queue), "k0 k1 k2 k3", "undo puts it back in order");
+        assert!(s.telemetry.decks[0].playing);
     }
 
     #[test]
