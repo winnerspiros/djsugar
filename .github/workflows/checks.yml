@@ -273,11 +273,110 @@ jobs:
         env:
           RUST_MIN_STACK: "67108864"
 
+  # The in-house FX benchmark (effects/bench.rs) on every push to rust: each effect's and the rack's ns per frame,
+  # set against the last rust push's numbers. Shared runners are noisy, so a slowdown is a warning, never a failure.
+  bench:
+    if: github.event_name == 'push'
+    name: bench (FX, regression note)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bench
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bench-base
+          key: fx-bench-${{ github.sha }}
+          restore-keys: fx-bench-
+      - shell: bash
+        run: cargo test --profile ci --locked -p djsugar-engine --lib fx_bench -- --ignored --nocapture | tee fx.txt
+      - name: Regression note
+        run: |
+          python3 - fx.txt bench-base/fx.txt >> $GITHUB_STEP_SUMMARY <<'EOF'
+          import os, re, sys
+          def read(f):
+              if not os.path.exists(f):
+                  return {}
+              out = {}
+              for line in open(f):
+                  m = re.match(r"^(.*?)\s+([0-9.]+)(?: ns/frame|\s+[0-9.]+%)", line.strip())
+                  if m:
+                      out[m.group(1).rstrip(":").strip()] = float(m.group(2))
+              return out
+          new, old = read(sys.argv[1]), read(sys.argv[2])
+          print("### FX benchmark (ns per frame, vs the previous rust push)")
+          if not old:
+              print("No baseline yet: this run's numbers become it.")
+          print("| what | ns/frame | before | change |\n|---|---:|---:|---:|")
+          slow = []
+          for k, v in new.items():
+              b = old.get(k)
+              d = f"{100 * (v - b) / b:+.0f}%" if b else ""
+              if b and v > 1.25 * b and v - b > 0.5:
+                  slow.append(f"{k} {b:.1f} -> {v:.1f}")
+                  d += " slower"
+              print(f"| {k} | {v:.1f} | {b if b else ''} | {d} |")
+          with open("slow.txt", "w") as w:
+              for x in slow:
+                  w.write(f"::warning title=FX benchmark::{x} ns/frame (over 25% slower)\n")
+          EOF
+          cat slow.txt
+          mkdir -p bench-base && cp fx.txt bench-base/fx.txt
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bench-base
+          key: fx-bench-${{ github.sha }}
+
+  # Fully static x86_64 Linux (musl, crt-static): the engine's pure-Rust crates, built and tested with no glibc.
+  musl:
+    if: github.event_name != 'schedule'
+    name: musl static (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: -D warnings -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: musl
+      - run: >-
+          cargo test --target x86_64-unknown-linux-musl --profile ci --locked
+          -p sugar-layout -p sugar-analysis -p sugar-decode -p sugar-opus -p djsugar-stretch
+          -p djsugar-timecode -p djsugar-control -p djsugar-script
+
+  # The same crates on FreeBSD, in a VM on the Linux runner.
+  freebsd:
+    if: github.event_name != 'schedule'
+    name: freebsd (VM)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          usesh: true
+          mem: 12288
+          prepare: pkg install -y curl
+          run: |
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain beta
+            . "$HOME/.cargo/env"
+            cargo test --profile ci --locked -p sugar-layout -p sugar-analysis -p sugar-decode -p sugar-opus \
+              -p djsugar-stretch -p djsugar-timecode -p djsugar-control -p djsugar-script
+
   # One required check for branch protection: every check above passed or was skipped.
   gate:
     if: always()
     name: checks gate
-    needs: [miri, sanitize, features, docs, fuzz, clippy-sarif, stress]
+    needs: [miri, sanitize, features, docs, fuzz, clippy-sarif, stress, bench, musl, freebsd]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
