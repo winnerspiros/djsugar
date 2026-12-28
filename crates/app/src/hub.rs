@@ -1281,6 +1281,9 @@ pub struct Hub {
 impl Hub {
     pub fn new(cache: PathBuf) -> Self {
         let (tx, rx) = channel();
+        // The charts and the taste a search ranks by are read from the disk here, not by the first search's
+        // answer on the screen's thread, which they held 24 to 46 ms.
+        std::thread::spawn(|| drop((crate::flow::audience::trends(), crate::flow::history::taste())));
         let spotify = cache.with_file_name("spotify");
         crate::spotify::kept_in(&spotify);
         let youtube = ytmusic::Account::open(cache.with_file_name("youtube_account"));
