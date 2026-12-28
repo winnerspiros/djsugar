@@ -351,11 +351,20 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
                 let lat = asin(clamp(nrm.y, -1.0, 1.0));
                 let f = fbm(vec2(lon * 2.0, lat * 3.0 - t * 0.15) + s * 9.0);
                 let bands = 0.5 + 0.5 * sin(f * 10.0 + lat * 6.0 + t * 0.6);
-                let sun = normalize(vec3(-0.5, -0.6, 0.6));
-                let dif = max(dot(nrm, sun), 0.0);
-                let spec = pow(max(dot(reflect(vec3(0.0, 0.0, -1.0), nrm), sun), 0.0), 24.0);
-                col = tint(f * 1.5 + s, a, b, c) * (0.25 + 0.75 * bands) * (0.2 + 0.95 * dif);
-                col += c * pow(1.0 - nrm.z, 3.0) * (0.6 + l.y) + vec3(spec) * 0.6;
+                // Key, fill and rim: the key wraps softly over the terminator, the ring's shadow falls across.
+                let sun = vec3(-0.53, -0.64, 0.56);
+                let wrap = max(dot(nrm, sun) + 0.25, 0.0) / 1.25;
+                let fill = max(dot(nrm, vec3(0.7, 0.45, 0.55)), 0.0) * 0.22;
+                let ring = abs(nrm.y * 3.2 + nrm.x * 0.6 + 0.35);
+                let shadow = 1.0 - 0.55 * exp(-ring * ring * 30.0) * smoothstep(-0.1, 0.2, nrm.y);
+                let rough = mix(0.25, 0.7, bands);
+                let nh = max(dot(nrm, vec3(-0.3, -0.362, 0.882)), 0.0);
+                let d = nh * nh * (rough * rough - 1.0) + 1.0;
+                let ggx = rough * rough / (3.14159 * d * d) * 0.25;
+                let albedo = tint(f * 1.5 + s, a, b, c) * (0.25 + 0.75 * bands);
+                col = albedo * (wrap * wrap * shadow * (0.8 + l.w * 0.6) * mix(a, vec3(1.0), 0.35) + fill * b + 0.015);
+                col += vec3(ggx * wrap * shadow) * (0.8 + l.z);
+                col += c * pow(1.0 - nrm.z, 4.0) * (0.9 + l.x * 1.6);
             }
             let q = vec2(p.x, p.y * 3.2 + p.x * 0.6);
             let dots = 0.5 + 0.5 * sin(atan2(q.y, q.x) * 40.0 - t * 2.0);
@@ -426,6 +435,36 @@ fn look(n: u32, p0: vec2<f32>, t: f32, s: f32, l: vec4<f32>, a: vec3<f32>, b: ve
     }
 }
 
+// The picture lit as relief in HDR: its brightness is its height, sloped from the pixels beside it, under a key
+// light in the cover's colour that swells on the beat, a fill from below, a rim from behind with the bass, and
+// shafts through haze from above; bright cores bloom. `side` is the pixels to one unit of `p`.
+fn lit(c0: vec3<f32>, p: vec2<f32>, side: f32, t: f32, l: vec4<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
+    let lum = dot(c0, vec3(0.2126, 0.7152, 0.0722));
+    let slope = clamp(vec2(dpdx(lum), dpdy(lum)) * side * 0.02 * (0.7 + l.x * 0.6), vec2(-3.0), vec2(3.0));
+    let nrm = normalize(vec3(-slope, 1.0));
+    let key = vec3(-0.498, -0.647, 0.577);
+    let fill = vec3(0.6, 0.55, 0.58);
+    let keyc = mix(a, vec3(1.0), 0.6) * (0.85 + l.w * 0.6);
+    let fillc = mix(b, vec3(0.5), 0.3) * (0.35 + l.y * 0.25);
+    // Lambert from each light, the flat face giving the picture back as it was drawn.
+    let dif = keyc * max(dot(nrm, key), 0.0) / key.z + fillc * max(dot(nrm, fill), 0.0) / fill.z;
+    let ao = 0.6 + 0.4 * smoothstep(0.0, 0.35, lum);
+    var col = c0 * mix(vec3(1.0), dif / (1.2 + l.w * 0.6), 0.75) * ao;
+    // Blinn-Phong highlights and a Schlick rim: only slopes catch them, the flat face stays as drawn.
+    let nh = max(dot(nrm, vec3(-0.28, -0.364, 0.888)), 0.0);
+    col += keyc * max(pow(nh, 60.0) - 0.0008, 0.0) * min(lum * 3.0, 1.0) * 1.6;
+    let fres = pow(1.0 - nrm.z, 3.0);
+    col += c * fres * (0.6 + l.x * 1.4) * min(lum * 4.0, 1.0);
+    // Shafts falling from above through haze, thick as the music is loud.
+    let src = p - vec2(-0.35, -1.6);
+    let shaft = noise(vec2(atan2(src.x, src.y) * 9.0, t * 0.15)) * noise(vec2(atan2(src.x, src.y) * 23.0 + 4.0, t * 0.1));
+    let haze = exp(-length(src) * 0.9) * (0.02 + (l.x + l.y + l.z) * 0.04 + l.w * 0.05);
+    col += keyc * haze * (0.4 + 2.2 * shaft * shaft) * (1.0 - min(lum, 1.0) * 0.5);
+    // Bloom on the bright cores and a soft one off the middle on the beat.
+    col += max(col - vec3(0.65), vec3(0.0)) * (0.6 + l.w * 0.6);
+    return col + mix(a, c, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.08;
+}
+
 fn scene(i: Out) -> vec4<f32> {
     let side = min(i.half.x, i.half.y);
     // The second colour's strength is how far down the box the picture's middle lies.
@@ -448,16 +487,21 @@ fn scene(i: Out) -> vec4<f32> {
         let tw = 0.4 * sin(t * 0.2) * (1.0 - length(p) * 0.5);
         p = mat2x2<f32>(cos(tw), sin(tw), -sin(tw), cos(tw)) * p;
     }
+    // The camera drifts on a slow arc and leans in on the beat, never a jump.
+    let sway = 0.05 * sin(t * 0.13 + s * TAU);
+    p = mat2x2<f32>(cos(sway), sin(sway), -sin(sway), cos(sway)) * p * (1.0 - 0.03 * l.w);
     var col = look(n, p, t, s, l, own, two, i.fill2.rgb);
-    // A soft bloom off the middle on the beat, in the song's colours.
-    col += mix(own, i.fill2.rgb, 0.5) * exp(-dot(p, p) * 1.6) * l.w * 0.07;
+    col = lit(col, p, side, t, l, own, two, i.fill2.rgb);
     // Finishing: fine lines as on a screen, or a grain that moves.
     if post == 4u { col *= 0.85 + 0.15 * sin(i.local.y * 1.6); }
     if post == 5u { col += (hash(i.local + fract(t) * 91.0) - 0.5) * 0.05; }
-    // Filmic roll-off so the brightest beats do not clip.
-    col = max(col / (1.0 + col) * 1.35, vec3(0.0));
-    // Its colours a little deeper than they came, and the page under it dimmed all over so they tell.
-    col = max(mix(vec3(dot(col, vec3(0.3, 0.59, 0.11))), col, 1.3), vec3(0.0));
+    // Its colours a little deeper, then ACES's filmic curve so the brightest beats roll off, not clip.
+    col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.15), vec3(0.0));
+    col *= 0.95 + 0.3 * (l.x + l.y) * 0.5;
+    col = clamp(col * (2.51 * col + 0.03) / (col * (2.43 * col + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+    // Triangle dither of one step in sRGB, so the dark gradients never band.
+    let tri = hash(i.local + fract(t) * 37.0) + hash(i.local.yx + 17.0) - 1.0;
+    col = pow(max(sqrt(col) + tri / 255.0, vec3(0.0)), vec3(2.0));
     // Light on what lies behind, not a picture in a box: where it is dark the ground shows through, only a
     // little dimmed so the light tells, and it thins away to nothing over its rounding, with no edge to see.
     let edge = smoothstep(0.0, 1.0, (i.half.x - i.local.x) / max(i.shape.x, 0.001));

@@ -1064,6 +1064,26 @@ mod tests {
         }
     }
 
+    /// Every look's own pipeline writes out as SPIR-V: Vulkan phones compile it so, and a slip there only panics
+    /// on the pipelines' thread, leaving the pictures blank.
+    #[cfg(all(feature = "wgpu", target_os = "linux"))]
+    #[test]
+    fn every_look_writes_out_for_vulkan() {
+        use wgpu::naga::{back::pipeline_constants, back::spv, front::wgsl, valid};
+        let module = wgsl::parse_str(include_str!("quad.wgsl")).unwrap();
+        let mut check = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty());
+        let info = check.validate(&module).unwrap();
+        for look in (0..20).chain([1000]) {
+            let constants = [("LOOK".to_string(), f64::from(look))].into_iter().collect();
+            let (m, i) = pipeline_constants::process_overrides(&module, &info, None, &constants).unwrap();
+            let stage = Some(spv::PipelineOptions {
+                shader_stage: wgpu::naga::ShaderStage::Fragment,
+                entry_point: "fs_scene".into(),
+            });
+            spv::write_vec(&m, &i, &spv::Options::default(), stage.as_ref()).unwrap();
+        }
+    }
+
     #[test]
     fn a_video_is_cut_as_it_always_was_and_its_ground_is_marked_soft() {
         let mut p = Painter::new(Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));

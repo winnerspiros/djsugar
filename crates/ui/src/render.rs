@@ -1764,6 +1764,29 @@ mod tests {
         }
     }
 
+    /// The music's pictures on a drop and in a lull, as pictures to look at: PPM files where `SCENE_SHOTS` names.
+    #[test]
+    #[ignore = "pictures to look at, not a check"]
+    fn scene_pictures() {
+        let Ok(dir) = std::env::var("SCENE_SHOTS") else { return };
+        let _gpu = gpu();
+        let (w, h) = (720u32, 960u32);
+        let Ok(mut r) = Renderer::offscreen(w, h) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let colours = [0xffff_5a3c, 0xff6a_3cff, 0xffff_d9a0];
+        for look in [0, 4, 8, 9, 10, 13, 14, 15, 16, 17, 18] {
+            for (name, levels) in [("drop", [0.9, 0.6, 0.5, 0.8]), ("lull", [0.2, 0.3, 0.2, 0.0])] {
+                p.begin(1.0);
+                p.scene((0.0, 0.0, w as f32, h as f32), 0.0, (look, 0), 0.4, 7.3, levels, colours, 0.45);
+                r.render(&mut p, 0);
+                let px = pixels(&r);
+                let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+                out.extend(px.chunks(4).flat_map(|c| [c[2], c[1], c[0]]));
+                std::fs::write(format!("{dir}/{look:02}_{name}.ppm"), out).unwrap();
+            }
+        }
+    }
+
     /// Flat 16 by 16 patches of 8-bit studio-range Y', Cb, Cr codes: greys, the primaries, skin and codes beyond
     /// the legal range, so the clamps are checked too.
     const SDR_PATCHES: [[u8; 3]; 8] = [
