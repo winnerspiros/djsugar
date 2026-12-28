@@ -282,13 +282,9 @@ pub(crate) fn asked() -> Option<(i32, u64)> {
     None
 }
 
-/// Put back on the audio cores where the system moved the thread off them: backgrounded, Android moves the app's
-/// threads to another cpuset, which leaves them on the small cores after a resume; `cores` its set now.
-///
-/// A thread's cores as read leave out those the system has parked (`sched_getaffinity` gives its set and the
-/// active cores'): phones park big cores for power or heat, leaving the audio thread on one core with whatever
-/// else must run there, where a callback spent 17-28 ms of its 20 ms off the CPU. With fewer than two of its
-/// cores awake the audio thread takes the spare fast cores too, and goes back to its own as they wake.
+/// Put the audio thread back on its cores after Android moves it to another cpuset; `cores` is its set now. Parked
+/// cores are left out of it (phones park big cores, leaving audio on one busy core, 17-28 ms of a 20 ms callback
+/// off-CPU), so with fewer than two awake it borrows the spare fast cores until its own wake.
 pub(crate) fn keep_audio_cores(cores: u64) {
     #[cfg(target_os = "android")]
     if let Some(want) = audio_cores_for(cores, AUDIO_CORES.load(Ordering::Relaxed), SPARE_CORES.load(Ordering::Relaxed))

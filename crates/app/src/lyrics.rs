@@ -715,10 +715,9 @@ fn ask(from: &[(&'static str, Finder)], names: &[(String, String)], length: f64)
 /// seconds, one may be and still be the same recording.
 const UPLOADS: usize = 3;
 const SAME_LENGTH: u32 = 2;
-/// How many uploads of another length (a music video with a longer intro, a live take) are read for plain words
-/// only, and how far off they may be: a share of the track's length, at least [`NEAR_LEAST`] seconds. Their
-/// times would not fit this recording, but their words do: Georgian songs' words are mostly written under the
-/// band's own video, while the track played is the label's upload, whose comments are turned off.
+/// Other-length uploads (music video, live take) read for plain words only, up to a share of the track's length
+/// (at least [`NEAR_LEAST`] s): their times don't fit, their words do (Georgian songs' words sit under the band's
+/// own video while the label's upload, the one played, has comments off).
 const NEAR_UPLOADS: usize = 3;
 const NEAR_SHARE: f64 = 0.25;
 const NEAR_LEAST: u32 = 30;
