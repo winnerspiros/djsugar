@@ -1151,6 +1151,33 @@ mod tests {
         assert!(moving.len() == rested.len() && most <= 2, "drawn on larger pictures it differs by up to {most}");
     }
 
+    /// Beams and glows are light: they add up where they cross, fade from the lens to the far end and from the
+    /// axis to the edge, and leave the room black beyond them and outside where they are cut.
+    #[test]
+    fn light_adds_up_and_falls_off() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(200, 100) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut shot = |n: usize| {
+            p.begin(1.0);
+            p.rect(0.0, 0.0, 200.0, 100.0, 0.0, 0xff00_0000);
+            for _ in 0..n {
+                p.beam((20.0, 50.0), (180.0, 50.0), (4.0, 30.0), (0.0, 1.0), 0x80ff_ffff, [0.0, 0.0, 150.0, 100.0]);
+                p.halo((175.0, 50.0), (15.0, 0.0), (0.0, 8.0), 0.5, 0x80ff_ffff, [0.0, 0.0, 200.0, 100.0]);
+            }
+            r.render(&mut p, 0);
+            let px = pixels(&r);
+            move |x: usize, y: usize| px[(y * 200 + x) * 4 + 1]
+        };
+        let one = shot(1);
+        let two = shot(2);
+        assert!(one(30, 50) > one(120, 50), "brighter near the lens: {} {}", one(30, 50), one(120, 50));
+        assert!(one(100, 50) > one(100, 60) && one(100, 60) > one(100, 66), "softer off the axis");
+        assert!(one(100, 5) <= 1 && one(155, 50) <= 1 && one(5, 50) <= 1, "dark past its edge, its cut and its lens");
+        assert!(two(60, 50) > one(60, 50) + 8, "two add up: {} {}", two(60, 50), one(60, 50));
+        assert!(one(175, 50) > 20 && one(175, 50) > one(185, 50) && one(175, 62) <= 1, "the glow is an ellipse");
+    }
+
     #[test]
     fn rows_are_padded_for_copies() {
         assert_eq!(padded_row(64), 256);
