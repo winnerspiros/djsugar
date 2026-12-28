@@ -7,6 +7,7 @@ pub mod dsp;
 pub mod engine;
 pub mod fx;
 pub mod instrument;
+pub mod loudness;
 pub mod mixer;
 pub mod param;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

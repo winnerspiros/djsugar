@@ -183,13 +183,13 @@ pub struct Arrangement {
     pub looped: Option<(u32, u32)>,
 }
 
-pub const INSERTS: [&str; 14] = [
+pub const INSERTS: [&str; 15] = [
     "Off", "Drive", "Filter", "Delay", "Reverb", "Chorus", "Comp", "Phaser", "Flanger", "Gate", "Limit", "Clip",
-    "Width", "Punch",
+    "Width", "Punch", "EQ",
 ];
 
 /// The most knobs an insert has.
-pub const KNOBS: usize = 8;
+pub const KNOBS: usize = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Insert {

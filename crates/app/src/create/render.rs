@@ -93,6 +93,7 @@ fn effect_kind(kind: u8) -> Option<EffectKind> {
         11 => EffectKind::Clipper,
         12 => EffectKind::Width,
         13 => EffectKind::Transient,
+        14 => EffectKind::Eq,
         _ => return None,
     })
 }

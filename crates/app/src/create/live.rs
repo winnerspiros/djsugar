@@ -288,6 +288,13 @@ impl Live {
         self.moved.try_iter().collect()
     }
 
+    /// Each strip's loudest sample since the last look, in the order of our strips.
+    pub fn peaks(&self, out: &mut Vec<f32>) {
+        let t = self.studio.telemetry();
+        out.clear();
+        out.extend(self.strips.iter().map(|&id| t.take_peak(id)));
+    }
+
     /// The playhead in steps of the loop, while playing.
     pub fn step(&self) -> Option<f32> {
         let t = self.studio.telemetry();

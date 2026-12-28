@@ -14,6 +14,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod mixer;
 mod sound;
 use crate::create::arrange;
 use crate::create::ideas;
@@ -201,6 +202,10 @@ pub enum Cr {
     Feel,
     Capture,
     Beat,
+    /// A band of the open EQ, dragged on its curve.
+    Eq(u8),
+    /// The master's loudness: measure, auto-master, the target, the suggested EQ applied.
+    Master(u8),
 }
 
 /// Something held and moved.
@@ -361,6 +366,7 @@ pub struct Create {
     /// The next progression, melody seed, feel and beat the idea buttons give; keys heard lately.
     idea: [usize; 4],
     capture: ideas::Capture,
+    desk: Box<mixer::Desk>,
 }
 
 impl Default for Create {
@@ -431,6 +437,7 @@ impl Default for Create {
             panel: sound::Panel::default(),
             idea: [0; 4],
             capture: ideas::Capture::default(),
+            desk: Box::default(),
         }
     }
 }
@@ -458,7 +465,7 @@ fn sounds() -> Vec<(String, Sound)> {
 impl Create {
     /// Whether it changes while nothing is touched: a render under way or the playhead running.
     pub fn moving(&self) -> bool {
-        self.job.is_some() || self.panel.busy() || self.live.as_ref().is_some_and(Live::playing)
+        self.job.is_some() || self.panel.busy() || self.desk.busy() || self.live.as_ref().is_some_and(Live::playing)
     }
 
     fn edit(&mut self) {
@@ -770,6 +777,7 @@ impl Create {
             live.aim(self.channel);
         }
         self.sound_tick(s);
+        self.desk_tick(s);
         self.autosave();
         let Some(job) = &self.job else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
@@ -1104,6 +1112,8 @@ impl Create {
                 }
             }
             Cr::InsertClose => self.insert = None,
+            Cr::Eq(_) => self.edit(),
+            Cr::Master(n) => self.desk_press(s, n),
             Cr::Send(i) => {
                 self.edit();
                 self.grab = Some(Grab::Level(self.project.strips[i].send.map_or(0.5, |s| s.1)));
@@ -1657,14 +1667,18 @@ impl Create {
         match (t, self.grab) {
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Volume(c), Some(Grab::Level(v))) => self.project.channels[c].volume = level(v, dx / 80.0, 0.0),
-            (Cr::Fader(i), Some(Grab::Level(v))) => self.project.strips[i].volume = level(v, -dy / 140.0, 0.0),
+            (Cr::Fader(i), Some(Grab::Level(v))) => {
+                self.project.strips[i].volume = mixer::gain(mixer::taper(v) - dy / 180.0);
+            }
             (Cr::Pan(i), Some(Grab::Level(v))) => self.project.strips[i].pan = level(v, dx / 60.0, -1.0),
             (Cr::Knob(n), Some(Grab::Level(v))) => {
                 if let Some((i, k)) = self.insert {
-                    self.project.strips[i].inserts[usize::from(k)].knobs[usize::from(n)] = level(v, dx / 240.0, 0.0);
+                    self.project.strips[i].inserts[usize::from(k)].knobs[usize::from(n)] =
+                        level(v, (dx - dy) / 240.0, 0.0);
                 }
             }
             (Cr::Lane, Some(Grab::Draw(i))) => self.draw_point(i, (x, y)),
+            (Cr::Eq(b), _) => self.eq_drag(b, x, y),
             (Cr::Send(i), Some(Grab::Level(v))) => {
                 if let Some(send) = &mut self.project.strips[i].send {
                     send.1 = level(v, dx / 80.0, 0.0);
@@ -2648,118 +2662,6 @@ impl Create {
                 }
                 rep += 1;
             }
-        }
-    }
-
-    fn mixer(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        if let Some((i, k)) = self.insert.filter(|&(i, _)| i < self.project.strips.len()) {
-            return self.insert_panel(p, s, r, i, k);
-        }
-        // Too short for a fader under the controls, as on a landscape phone, it stands beside them.
-        let beside = r.h < 412.0;
-        let w = if beside { 170.0 } else { 112.0 };
-        let cw = if beside { w - 70.0 } else { w - 14.0 };
-        self.areas[0] = r;
-        let n = self.project.strips.len();
-        let room = (n as f32 * w + w - r.w).max(0.0);
-        self.scroll[0] = self.scroll[0].min(room);
-        for i in 0..n {
-            let x = r.x + 8.0 + i as f32 * w - self.scroll[0];
-            if x < r.x || x + w > r.x + r.w + 0.5 {
-                continue;
-            }
-            let st = self.project.strips[i].clone();
-            p.rect(x, r.y + 4.0, w - 6.0, r.h - 8.0, 8.0, if i == 0 { theme::RAISED } else { theme::CONTROL });
-            p.text_in(x + 8.0, r.y + 22.0, w - 20.0, BODY, &st.name);
-            let mut y = r.y + 30.0;
-            for k in 0..3u8 {
-                let ins = st.inserts[usize::from(k)];
-                let b = Rect::new(x + 4.0, y, cw, 40.0);
-                p.rect(b.x, b.y, b.w, b.h, 5.0, theme::WELL);
-                if ins.kind > 0 {
-                    p.rect(b.x, b.y + b.h - 4.0, b.w * ins.knobs[0], 4.0, 2.0, SUGAR);
-                }
-                let ink = if ins.kind > 0 { TEXT } else { DIM };
-                theme::centred(p, b, Style { colour: ink, ..SMALL }, INSERTS[usize::from(ins.kind)]);
-                hit(s, b, Target::Create(Cr::Insert(i, k)));
-                y += 44.0;
-            }
-            if i > 0 {
-                let b = Rect::new(x + 4.0, y, cw, 40.0);
-                p.rect(b.x, b.y, b.w, b.h, 5.0, theme::WELL);
-                let label =
-                    st.send.map_or("No send".to_owned(), |(to, _)| format!("> {}", self.project.strips[to].name));
-                if let Some((_, l)) = st.send {
-                    p.rect(b.x, b.y + b.h - 4.0, b.w * l, 4.0, 2.0, rgb(0x7fb8ff));
-                }
-                theme::centred(p, b, SMALL, &label);
-                hit(s, b, Target::Create(Cr::Send(i)));
-            }
-            y += 44.0;
-            let pb = Rect::new(x + 4.0, y, cw, 40.0);
-            p.rect(pb.x, pb.y + 18.0, pb.w, 4.0, 2.0, theme::WELL);
-            p.rect(pb.x + pb.w * (st.pan + 1.0) * 0.5 - 3.0, pb.y + 12.0, 6.0, 16.0, 3.0, TEXT);
-            hit(s, pb, Target::Create(Cr::Pan(i)));
-            y += 44.0;
-            let half = (cw - 2.0) * 0.5;
-            let fx = if beside { x + cw + 8.0 } else { x + 4.0 };
-            let fw = w - 14.0 - (fx - x - 4.0);
-            if beside {
-                // The mute and solo stack over the fader, out of the controls' way.
-                chip(p, s, Rect::new(fx, r.y + 30.0, fw, 36.0), "MUTE", st.mute, Cr::StripMute(i));
-                chip(p, s, Rect::new(fx, r.y + 70.0, fw, 36.0), "SOLO", st.solo, Cr::StripSolo(i));
-                y = r.y + 112.0;
-            } else {
-                chip(p, s, Rect::new(x + 4.0, y, half, 36.0), "MUTE", st.mute, Cr::StripMute(i));
-                chip(p, s, Rect::new(x + 6.0 + half, y, half, 36.0), "SOLO", st.solo, Cr::StripSolo(i));
-                y += 42.0;
-            }
-            let fb = Rect::new(fx, y, fw, r.y + r.h - 12.0 - y);
-            if fb.h < 24.0 {
-                continue;
-            }
-            p.rect(fb.x + fb.w * 0.5 - 3.0, fb.y, 6.0, fb.h, 3.0, theme::WELL);
-            let ky = fb.y + fb.h * (1.0 - st.volume);
-            p.rect(fb.x + fb.w * 0.5 - 3.0, ky, 6.0, fb.y + fb.h - ky, 3.0, fade(SUGAR, 0xa0));
-            p.rect(fb.x + 8.0, ky - 8.0, fb.w - 16.0, 16.0, 4.0, TEXT);
-            hit(s, fb, Target::Create(Cr::Fader(i)));
-        }
-        let x = r.x + 8.0 + n as f32 * w - self.scroll[0];
-        if x < r.x + r.w - TOUCH {
-            chip(p, s, Rect::new(x, r.y + 4.0, 64.0, TOUCH), "+ BUS", false, Cr::NewStrip);
-        }
-    }
-
-    /// The open insert's every knob over the mixer, each a slider dragged across.
-    fn insert_panel(&mut self, p: &mut Painter, s: &mut State, r: Rect, i: usize, k: u8) {
-        let ins = self.project.strips[i].inserts[usize::from(k)];
-        p.rect(r.x, r.y, r.w, r.h, 0.0, theme::PANEL);
-        let title = format!("{} - insert {}", self.project.strips[i].name, k + 1);
-        p.text_in(r.x + 12.0, r.y + 30.0, r.w * 0.4, BODY, &title);
-        let kind = INSERTS[usize::from(ins.kind)];
-        let x = chip(p, s, Rect::new(r.x + r.w * 0.4 + 12.0, r.y + 4.0, 110.0, TOUCH), kind, true, Cr::InsertKind);
-        chip(p, s, Rect::new((x + 8.0).max(r.x + r.w - 96.0), r.y + 4.0, 88.0, TOUCH), "CLOSE", false, Cr::InsertClose);
-        let descs = crate::create::render::insert_descs(ins.kind);
-        if descs.is_empty() {
-            p.text(r.x + 12.0, r.y + 80.0, SMALL, "Off: step the effect on above");
-            return;
-        }
-        // Two columns of knobs when they would not fit in one.
-        let top = r.y + 4.0 + TOUCH + 8.0;
-        let rows = ((r.y + r.h - top) / (TOUCH + 4.0)).floor().max(1.0) as usize;
-        let cols = descs.len().div_ceil(rows).max(1);
-        let cw = (r.w - 16.0) / cols as f32;
-        for (n, d) in descs.iter().enumerate() {
-            let (cx, cy) = (r.x + 8.0 + (n / rows) as f32 * cw, top + (n % rows) as f32 * (TOUCH + 4.0));
-            let b = Rect::new(cx, cy, cw - 8.0, TOUCH);
-            let u = ins.knobs[n];
-            p.rect(b.x, b.y, b.w, b.h, 6.0, theme::WELL);
-            p.rect(b.x, b.y, b.w * u, b.h, 6.0, fade(SUGAR, 0x60));
-            p.text_in(b.x + 10.0, b.y + 29.0, b.w * 0.6, BODY, d.name);
-            let v = format!("{:.2}", d.from_unit(u));
-            let vw = p.text_width(SMALL, &v);
-            p.text(b.x + b.w - vw - 10.0, b.y + 29.0, SMALL, &v);
-            hit(s, b, Target::Create(Cr::Knob(n as u8)));
         }
     }
 

@@ -191,6 +191,19 @@ impl Eq {
     }
 }
 
+/// The gain in dB the EQ with knobs `p` (of [`EQ_PARAMS`]) gives at each of `freqs`, as it will sound.
+pub fn eq_curve(p: &[f32], freqs: &[f32], out: &mut [f32]) {
+    const RATE: f32 = 48_000.0;
+    let mut e = Eq::new(RATE);
+    for (i, &v) in p.iter().enumerate() {
+        store(&mut e.p, &EQ_PARAMS, i, v);
+    }
+    e.tune();
+    for (o, &f) in out.iter_mut().zip(freqs) {
+        *o = e.bands.iter().map(|b| b.response(f, RATE)).sum();
+    }
+}
+
 impl Effect for Eq {
     fn set(&mut self, i: usize, v: f32) {
         if store(&mut self.p, &EQ_PARAMS, i, v) {
@@ -232,6 +245,13 @@ fn curve(level: f32, threshold: f32, ratio: f32, knee: f32) -> f32 {
     } else {
         over * (1.0 / ratio - 1.0)
     }
+}
+
+/// The level in dB out of the compressor with knobs `p` (of [`COMP_PARAMS`]) for a steady level in.
+pub fn comp_out(p: &[f32], level: f32) -> f32 {
+    let at = |i: usize| p.get(i).copied().unwrap_or(COMP_PARAMS[i].default);
+    let (threshold, ratio, makeup, knee) = (at(0), at(1).max(1.0), at(4), at(5));
+    level + curve(level, threshold, ratio, knee) + makeup
 }
 
 /// A feed-forward compressor; with a sidechain it listens to the key instead of its own input.
@@ -1062,6 +1082,22 @@ impl Effect for Transient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drawn_curves_match_the_knobs() {
+        let mut p = EQ_PARAMS.map(|d| d.default);
+        p[0] = 10.0;
+        p[3] = 1000.0;
+        p[4] = 9.0;
+        let freqs = [1000.0, 50.0, 15_000.0];
+        let mut out = [0.0; 3];
+        eq_curve(&p, &freqs, &mut out);
+        assert!((out[0] - 9.0).abs() < 0.3, "the bell's top is its gain: {}", out[0]);
+        assert!(out[1].abs() < 0.5 && out[2].abs() < 0.5, "flat away from it: {out:?}");
+        let c = COMP_PARAMS.map(|d| d.default);
+        assert_eq!(comp_out(&c, -40.0), -40.0, "under the knee nothing changes");
+        assert!((comp_out(&c, 0.0) - (-18.0 + 18.0 / 4.0)).abs() < 1e-3, "above it the ratio holds");
+    }
     use crate::rt_guard::assert_no_alloc;
 
     const RATE: f32 = 48_000.0;

@@ -90,6 +90,16 @@ impl Biquad {
     pub fn reset(&mut self) {
         self.z = [[0.0; 2]; 2];
     }
+
+    /// The gain in dB this filter gives a sine at `freq`, for drawing its curve.
+    pub fn response(&self, freq: f32, rate: f32) -> f32 {
+        let w = TAU * (freq / rate).clamp(1e-5, 0.5);
+        let (s1, c1) = w.sin_cos();
+        let (s2, c2) = (2.0 * w).sin_cos();
+        let (nr, ni) = (self.b[0] + self.b[1] * c1 + self.b[2] * c2, -(self.b[1] * s1 + self.b[2] * s2));
+        let (dr, di) = (1.0 + self.a[0] * c1 + self.a[1] * c2, -(self.a[0] * s1 + self.a[1] * s2));
+        10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di).max(1e-20)).max(1e-20).log10()
+    }
 }
 
 /// A state-variable filter that stays stable while its cutoff moves every sample.
