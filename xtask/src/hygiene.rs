@@ -26,8 +26,20 @@ pub fn run() -> u8 {
         bad(format!("HTML files are not allowed: {}", html.join("\n")));
     }
 
-    let names =
-        git_any(&["grep", "-n", "-i", "-I", "-E", NAMES, "--", "crates", "platform", ":!*.md", ":!crates/interop", VENDOR]);
+    let names = git_any(&[
+        "grep",
+        "-n",
+        "-i",
+        "-I",
+        "-E",
+        NAMES,
+        "--",
+        "crates",
+        "platform",
+        ":!*.md",
+        ":!crates/interop",
+        VENDOR,
+    ]);
     if !names.trim().is_empty() {
         bad(format!("Other apps named in code:\n{}", names.trim_end()));
     }
