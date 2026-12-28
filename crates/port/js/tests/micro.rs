@@ -8,8 +8,14 @@ fn micro() {
         ("call empty fn", "function f() {} for (var i = 0; i < N; i++) f();"),
         ("call fn 3 args", "function f(a, b, c) { return a; } for (var i = 0; i < N; i++) f(i, 2, 3);"),
         ("method call", "var o = { m: function () { return 1; } }; for (var i = 0; i < N; i++) o.m();"),
-        ("proto method", "function C() {} C.prototype.m = function () { return 1; }; var o = new C(); for (var i = 0; i < N; i++) o.m();"),
-        ("this.x read", "function C() { this.x = 1; } C.prototype.m = function () { return this.x + this.x + this.x + this.x; }; var o = new C(); for (var i = 0; i < N; i++) o.m();"),
+        (
+            "proto method",
+            "function C() {} C.prototype.m = function () { return 1; }; var o = new C(); for (var i = 0; i < N; i++) o.m();",
+        ),
+        (
+            "this.x read",
+            "function C() { this.x = 1; } C.prototype.m = function () { return this.x + this.x + this.x + this.x; }; var o = new C(); for (var i = 0; i < N; i++) o.m();",
+        ),
         ("prop write", "var o = { x: 0 }; for (var i = 0; i < N; i++) o.x = i;"),
         ("fn.call", "function f(a) { return a; } for (var i = 0; i < N; i++) f.call(null, i);"),
         ("array idx", "var a = [1, 2, 3, 4]; var s = 0; for (var i = 0; i < N; i++) s += a[i & 3];"),

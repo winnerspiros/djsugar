@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use librespot_core::authentication::Credentials;
 use librespot_core::cache::Cache;
 use librespot_core::config::SessionConfig;
@@ -94,10 +94,10 @@ fn cache(dir: &Path) -> Result<Cache, String> {
 /// One per install: Spotify lists the device under it
 fn device_id(dir: &Path) -> String {
     let path = dir.join("device_id");
-    if let Ok(id) = std::fs::read_to_string(&path) {
-        if id.trim().len() == 40 {
-            return id.trim().to_owned();
-        }
+    if let Ok(id) = std::fs::read_to_string(&path)
+        && id.trim().len() == 40
+    {
+        return id.trim().to_owned();
     }
     let mut bytes = [0u8; 20];
     rand::rng().fill_bytes(&mut bytes);
@@ -535,15 +535,11 @@ pub fn about(dir: &Path, artist: &str, title: &str) -> Result<Option<About>, Str
             return Ok(None);
         };
         let mut about = About::default();
-        if let Some(id) = track["artists"][0]["id"].as_str() {
-            if let Ok(a) = get(format!("https://api.spotify.com/v1/artists/{id}")).await {
-                about.genres = a["genres"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|g| g.as_str().map(str::to_owned))
-                    .collect();
-            }
+        if let Some(id) = track["artists"][0]["id"].as_str()
+            && let Ok(a) = get(format!("https://api.spotify.com/v1/artists/{id}")).await
+        {
+            about.genres =
+                a["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_owned)).collect();
         }
         Ok(Some(about))
     })

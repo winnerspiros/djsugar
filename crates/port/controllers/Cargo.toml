@@ -2,7 +2,7 @@
 name = "djsugar-controllers"
 description = "Controller mappings: MIDI and HID devices driving the controls"
 version.workspace = true
-edition = "2021"
+edition = "2024"
 publish = false
 license.workspace = true
 

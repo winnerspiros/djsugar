@@ -73,11 +73,7 @@ fn press(c: &ControlHandle) {
 }
 
 fn beats(n: f64) -> String {
-    if n.fract() == 0.0 {
-        format!("{}", n as i64)
-    } else {
-        format!("{n}")
-    }
+    if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }
 }
 
 /// Does a control-backed verb. [`Kind::App`] verbs are the host's.
@@ -114,17 +110,13 @@ pub fn run_control(reg: &ControlRegistry, call: &Call) -> Result<(), Error> {
             let c = control(reg, call, item)?;
             // The engine takes the jog's turning when it next plays a
             // block: turns that come before then add up.
-            if item == "jog" {
-                c.set(c.get() + size * clicks)
-            } else {
-                c.set(size * clicks)
-            }
+            if item == "jog" { c.set(c.get() + size * clicks) } else { c.set(size * clicks) }
         }
         Kind::ToggleNamed => control(reg, call, named())?.toggle(),
         Kind::PressNamed => press(&control(reg, call, named())?),
         Kind::Get => return Err(Error::new("'get' only asks, in a condition such as get 'keylock' ? … : …")),
         Kind::Reading(_) | Kind::Var | Kind::Input => {
-            return Err(Error::new(format!("'{}' only asks, in a condition", call.verb.name)))
+            return Err(Error::new(format!("'{}' only asks, in a condition", call.verb.name)));
         }
         // Without a host to scratch, a wheel's turning turns the deck as `jog` does; its touch does nothing.
         Kind::Scratch => {
@@ -134,7 +126,7 @@ pub fn run_control(reg: &ControlRegistry, call: &Call) -> Result<(), Error> {
         }
         Kind::Touch => {}
         Kind::SetVar | Kind::ToggleVar | Kind::Light | Kind::App => {
-            return Err(Error::new(format!("'{}' isn't available here", call.verb.name)))
+            return Err(Error::new(format!("'{}' isn't available here", call.verb.name)));
         }
     }
     Ok(())

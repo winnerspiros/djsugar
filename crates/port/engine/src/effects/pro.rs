@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
 use super::extra::Sweep;
-use super::{beats, soft, Ctx, MAX_PARAMETERS};
+use super::{Ctx, MAX_PARAMETERS, beats, soft};
 
 type Knobs = [f32; MAX_PARAMETERS];
 
@@ -31,29 +31,17 @@ fn db(v: f32) -> f32 {
 /// Clears values too small to matter, which would otherwise slow feedback paths on some CPUs.
 #[inline]
 fn flush(x: f32) -> f32 {
-    if x.abs() < 1e-15 {
-        0.0
-    } else {
-        x
-    }
+    if x.abs() < 1e-15 { 0.0 } else { x }
 }
 
 #[inline]
 fn sanitize(x: f32) -> f32 {
-    if x.is_finite() {
-        x
-    } else {
-        0.0
-    }
+    if x.is_finite() { x } else { 0.0 }
 }
 
 /// What a one-pole smoother keeps each frame to reach 63% of a step in `seconds`.
 fn pole(seconds: f32, sample_rate: f32) -> f32 {
-    if seconds <= 0.0 {
-        0.0
-    } else {
-        (-1.0 / (seconds * sample_rate)).exp()
-    }
+    if seconds <= 0.0 { 0.0 } else { (-1.0 / (seconds * sample_rate)).exp() }
 }
 
 /// tan(pi f / fs), the bilinear transform's prewarped cutoff.
@@ -895,11 +883,7 @@ impl Gain {
     pub(super) fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
         super::glide(&mut self.gain, self.target);
         let y = [x[0] * self.gain, x[1] * self.gain];
-        if self.clip {
-            [soft(y[0]), soft(y[1])]
-        } else {
-            y
-        }
+        if self.clip { [soft(y[0]), soft(y[1])] } else { y }
     }
 }
 
@@ -1243,11 +1227,7 @@ mod tests {
     }
 
     fn impulse(i: usize) -> [f32; 2] {
-        if i == 0 {
-            [1.0, 1.0]
-        } else {
-            [0.0; 2]
-        }
+        if i == 0 { [1.0, 1.0] } else { [0.0; 2] }
     }
 
     /// Runs `n` frames, checking every output is finite and sane, and returns them.

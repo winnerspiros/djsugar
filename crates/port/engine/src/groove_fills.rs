@@ -111,11 +111,7 @@ fn figure(bar: i64, seed: u32) -> u32 {
 
 /// The Remix figure for a strip at `position` (0-1; 0 is off): 1-16.
 pub fn remix_level(position: f64) -> u8 {
-    if position <= 0.0 {
-        0
-    } else {
-        (position.clamp(0.0, 1.0) * 15.999).floor() as u8 + 1
-    }
+    if position <= 0.0 { 0 } else { (position.clamp(0.0, 1.0) * 15.999).floor() as u8 + 1 }
 }
 
 /// Remix figure `level` (1-16) on `step`: each track's loudness (0 rests),

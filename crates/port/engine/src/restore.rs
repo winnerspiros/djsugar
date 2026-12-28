@@ -70,11 +70,7 @@ pub const LAYER_FADE_SECONDS: f64 = 0.05;
 /// How far a deck's layer has faded in after `frames` more frames at `rate`, from `was`.
 pub fn cover_step(was: f32, covered: bool, frames: usize, rate: f64) -> f32 {
     let step = (frames as f64 / (LAYER_FADE_SECONDS * rate).max(1.0)) as f32;
-    if covered {
-        (was + step).min(1.0)
-    } else {
-        (was - step).max(0.0)
-    }
+    if covered { (was + step).min(1.0) } else { (was - step).max(0.0) }
 }
 
 /// The gate's transform: about 43 ms frames at 48 kHz, a quarter of one apart.
@@ -641,11 +637,7 @@ impl Shape {
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
-    if b == 0 {
-        a
-    } else {
-        gcd(b, a % b)
-    }
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 fn song(audio: &Audio, k: isize) -> [f32; 2] {
@@ -887,7 +879,7 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
                 "stopped after {} of {} pieces: the song left its deck",
                 layer.ready(),
                 layer.pieces()
-            ))
+            ));
         }
         Err(Stop::Refused(e)) => return say(&format!("the model refused a piece ({e}); the filters alone serve")),
         Err(Stop::Full) => {
@@ -895,7 +887,7 @@ pub fn restore_song<T>(song: &Song<'_>, restorer: &dyn Restorer, turn: impl FnMu
                 "stopped after {} of {} pieces: the restorer holds all the memory it may",
                 layer.ready(),
                 layer.pieces()
-            ))
+            ));
         }
     }
     let (Some(file), Some(bytes)) = (song.kept, layer.encode()) else { return };

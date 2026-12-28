@@ -2,7 +2,7 @@
 name = "djsugar-separation"
 description = "Stem separation in-process: m8w's transform and chunking around its network"
 version.workspace = true
-edition = "2021"
+edition = "2024"
 publish = false
 license.workspace = true
 

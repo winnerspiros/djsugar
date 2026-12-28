@@ -2,7 +2,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{glide, lock_to_beat, Ctx, MAX_PARAMETERS};
+use super::{Ctx, MAX_PARAMETERS, glide, lock_to_beat};
 use crate::dsp::{Biquad, Lr4};
 
 type Knobs = [f32; MAX_PARAMETERS];

@@ -2,7 +2,7 @@
 name = "djsugar-hid"
 description = "USB HID device access on Linux, Android, Windows and macOS"
 version.workspace = true
-edition = "2021"
+edition = "2024"
 publish = false
 license.workspace = true
 

@@ -5,8 +5,8 @@ mod parse;
 mod verbs;
 
 pub use controls::{level_control, query_control, run_control};
-pub use parse::{parse, Arg, Deck, Expr, Script};
-pub use verbs::{verb, ArgKind, ArgSpec, Kind, TakesDeck, Verb, FROM_CONTROLLER, VERBS};
+pub use parse::{Arg, Deck, Expr, Script, parse};
+pub use verbs::{ArgKind, ArgSpec, FROM_CONTROLLER, Kind, TakesDeck, VERBS, Verb, verb};
 
 use std::fmt;
 

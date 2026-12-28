@@ -31,11 +31,7 @@ impl Timeline {
 
 /// Where `beats` falls within a bar of `quantum` beats: 0..quantum.
 pub fn phase(beats: f64, quantum: f64) -> f64 {
-    if quantum <= 0.0 {
-        0.0
-    } else {
-        beats.rem_euclid(quantum)
-    }
+    if quantum <= 0.0 { 0.0 } else { beats.rem_euclid(quantum) }
 }
 
 /// The first value at or after `x` with the same phase as `target`.

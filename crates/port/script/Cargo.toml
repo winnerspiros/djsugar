@@ -2,7 +2,7 @@
 name = "djsugar-script"
 description = "One-line actions for shortcuts, pads and mappings"
 version.workspace = true
-edition = "2021"
+edition = "2024"
 publish = false
 license.workspace = true
 

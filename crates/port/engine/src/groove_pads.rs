@@ -4,7 +4,7 @@
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 
-use crate::groove::{groove_group, GROOVES, ROWS, STEPS};
+use crate::groove::{GROOVES, ROWS, STEPS, groove_group};
 
 /// The rows the pads play in Play mode, twice over.
 pub const PLAY_ROWS: usize = ROWS;
@@ -187,17 +187,9 @@ pub fn colors(v: &View) -> [u8; PADS] {
                     light::DIM
                 }
             } else if k < 4 + kits::KITS.len().min(4) {
-                if k - 4 == v.kit {
-                    light::SELECTED
-                } else {
-                    light::DIM
-                }
+                if k - 4 == v.kit { light::SELECTED } else { light::DIM }
             } else if (8..8 + v.grooves.min(8)).contains(&k) {
-                if (v.held)(k) {
-                    light::SELECTED
-                } else {
-                    light::row_dim(k - 8)
-                }
+                if (v.held)(k) { light::SELECTED } else { light::row_dim(k - 8) }
             } else {
                 light::OFF
             }

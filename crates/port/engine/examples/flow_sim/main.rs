@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use djsugar_control::ControlRegistry;
 use djsugar_engine::engine::{Command, Engine};
-use djsugar_engine::{loader, Source, Track};
+use djsugar_engine::{Source, Track, loader};
 
 /// How to call it and the program's JSON. Deck A (`[Channel1]`) plays from `a.start` s at mix second 0, deck B
 /// from `b.start` at mix second `b.at`, synced to A with `sync`; lanes set `[group],item` linear between points,

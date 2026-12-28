@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_check_gives_way_to_untimed_lyrics_and_to_work_waiting_for_its_turn() {
-        use crate::background::{turn_while, Work};
+        use crate::background::{Work, turn_while};
         let _turn = turn_while(Work::Words, || true).unwrap();
         let gave_way = || GAVE_WAY.lock().unwrap().take();
         CHECKING.store(true, Relaxed);

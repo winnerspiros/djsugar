@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use timeline::{closest_phase_match, Timeline, MAX_BPM, MIN_BPM};
+use timeline::{MAX_BPM, MIN_BPM, Timeline, closest_phase_match};
 
 /// Microseconds on this process's monotonic clock, the clock every
 /// timeline here is in.

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::codecs::CodecParameters;
+use symphonia::core::codecs::audio::AudioDecoder;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader};
@@ -585,11 +585,7 @@ fn separated_files(dir: &Path) -> Vec<PathBuf> {
         .iter()
         .map(|s| {
             let opus = dir.join(format!("{s}.opus"));
-            if opus.is_file() {
-                opus
-            } else {
-                dir.join(format!("{s}.flac"))
-            }
+            if opus.is_file() { opus } else { dir.join(format!("{s}.flac")) }
         })
         .collect()
 }

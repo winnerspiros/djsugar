@@ -54,11 +54,7 @@ pub(crate) struct Resampler {
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 {
-        a
-    } else {
-        gcd(b, a % b)
-    }
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 /// The zeroth modified Bessel function, for the Kaiser window.
@@ -114,11 +110,7 @@ impl Resampler {
 
     /// Input frames `process` takes to make `frames` output frames.
     pub(crate) fn needed(&self, frames: usize) -> usize {
-        if frames == 0 {
-            0
-        } else {
-            ((self.pos + (frames as u64 - 1) * self.step) / self.out) as usize
-        }
+        if frames == 0 { 0 } else { ((self.pos + (frames as u64 - 1) * self.step) / self.out) as usize }
     }
 
     /// Makes `out.len() / channels` frames from `input`, which holds at least [`needed`](Self::needed) of them.

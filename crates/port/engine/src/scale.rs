@@ -67,11 +67,7 @@ pub const DEFAULT_SHAPE: u32 = 1 | 1 << 4 | 1 << 7;
 pub fn chord(key: u8, mask: u16, mode: u8, shape: u32) -> u128 {
     let root = nearest(key, mask);
     let bit = |n: i32| {
-        if (0..=127).contains(&n) {
-            1u128 << n
-        } else {
-            0
-        }
+        if (0..=127).contains(&n) { 1u128 << n } else { 0 }
     };
     let stacked = |count: usize, plain: &[i32]| -> u128 {
         if mask & 0xfff == 0 {

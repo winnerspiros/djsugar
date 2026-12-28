@@ -2,8 +2,8 @@
 //! octave around the track's genre's tempo; see [`genre_range`]), then refines it to 0.01 BPM by folding the envelope at each candidate period and keeping the one whose beats line up best. When the beats then fit no steady grid, the spectral flux (rises across the whole spectrum) gets a second say in the tempo. Live and older
 //! recordings drift, so a steady grid misses their beats. A dynamic-programming beat tracker (Ellis, "Beat Tracking by Dynamic Programming", 2007) then follows the beats one by one, and a grid is fitted through them: steady unless the beats move away from one tempo for a while, then in tempo sections (see `crate::gridfit`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use realfft::num_complex::Complex32;
 use realfft::{RealFftPlanner, RealToComplex};
@@ -14,7 +14,7 @@ use crate::gridfit::{self, Fitted};
 use crate::key::{self, Detector, Key, KeyDetector};
 use crate::keynet::Spectrogram;
 use crate::loudness::{Loudness, LoudnessMeter};
-use crate::track::{Audio, Waveform, WaveformBin, WAVEFORM_RATE};
+use crate::track::{Audio, WAVEFORM_RATE, Waveform, WaveformBin};
 
 /// Onset envelope rate used for tempo and phase detection.
 const ONSET_RATE: f64 = 200.0;
@@ -657,11 +657,7 @@ fn detect_bpm(onset: &[f32], (min_bpm, max_bpm): (f64, f64), prior: f64) -> f64 
         bpm += 0.01;
     }
     let b = fine.0;
-    if (b - b.round()).abs() < 0.06 {
-        b.round()
-    } else {
-        (b * 100.0).round() / 100.0
-    }
+    if (b - b.round()).abs() < 0.06 { b.round() } else { (b * 100.0).round() / 100.0 }
 }
 
 /// How strong an onset (in standard deviations) marks a beat clearly.

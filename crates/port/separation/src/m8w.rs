@@ -74,11 +74,7 @@ impl<N: Masks + Sync> crate::pieces::Pieces for M8w<N> {
         let x = (0..FRAMES * WIDTH)
             .map(|i| {
                 let z = spec[i / 2 % 2][i / 4];
-                if i % 2 == 0 {
-                    z.re
-                } else {
-                    z.im
-                }
+                if i % 2 == 0 { z.re } else { z.im }
             })
             .collect();
         (spec, x)

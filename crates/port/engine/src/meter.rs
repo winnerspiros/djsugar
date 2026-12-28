@@ -101,11 +101,7 @@ fn run(registry: Weak<ControlRegistry>, rate: f64, mut feed: Feed, r: Readings) 
 /// How long the meter sleeps after a drain that `heard` sound or not: in silence nothing on screen changes, and
 /// the ring holds eight seconds, so a slower look loses nothing.
 fn meter_after(heard: bool) -> Duration {
-    if heard {
-        POLL
-    } else {
-        QUIET_POLL
-    }
+    if heard { POLL } else { QUIET_POLL }
 }
 
 /// How often the meter empties the buffer while it gets only silence.

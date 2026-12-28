@@ -482,15 +482,15 @@ impl<'s> Compiler<'s> {
                 let mut parts: Vec<St> = Vec::new();
                 for (p, init) in decls {
                     let Some(init) = init else {
-                        if let Pattern::Ident(n) = p {
-                            if let Loc::Global(n) = self.resolve(n) {
-                                parts.push(Box::new(move |rt, _| {
-                                    if rt.global.props.borrow().get(&n).is_none() {
-                                        rt.global.put_name(&n, Value::Undefined);
-                                    }
-                                    Ok(Flow::Normal)
-                                }));
-                            }
+                        if let Pattern::Ident(n) = p
+                            && let Loc::Global(n) = self.resolve(n)
+                        {
+                            parts.push(Box::new(move |rt, _| {
+                                if rt.global.props.borrow().get(&n).is_none() {
+                                    rt.global.put_name(&n, Value::Undefined);
+                                }
+                                Ok(Flow::Normal)
+                            }));
                         }
                         continue;
                     };
@@ -567,12 +567,14 @@ impl<'s> Compiler<'s> {
                 let c = self.cond(c)?;
                 let body = self.stmt(body, &[])?;
                 let labels: Rc<[Name]> = labels.into();
-                Box::new(move |rt, f| loop {
-                    if let Some(out) = loop_flow(body(rt, f)?, &labels) {
-                        return out;
-                    }
-                    if !c(rt, f)? {
-                        return Ok(Flow::Normal);
+                Box::new(move |rt, f| {
+                    loop {
+                        if let Some(out) = loop_flow(body(rt, f)?, &labels) {
+                            return out;
+                        }
+                        if !c(rt, f)? {
+                            return Ok(Flow::Normal);
+                        }
                     }
                 })
             }
@@ -605,10 +607,10 @@ impl<'s> Compiler<'s> {
                             i(rt, &fr)?;
                         }
                         loop {
-                            if let Some(t) = &test {
-                                if !t(rt, &fr)? {
-                                    return Ok(Flow::Normal);
-                                }
+                            if let Some(t) = &test
+                                && !t(rt, &fr)?
+                            {
+                                return Ok(Flow::Normal);
                             }
                             if let Some(out) = loop_flow(body(rt, &fr)?, &labels) {
                                 return out;
@@ -625,10 +627,10 @@ impl<'s> Compiler<'s> {
                         i(rt, f)?;
                     }
                     loop {
-                        if let Some(t) = &test {
-                            if !t(rt, f)? {
-                                return Ok(Flow::Normal);
-                            }
+                        if let Some(t) = &test
+                            && !t(rt, f)?
+                        {
+                            return Ok(Flow::Normal);
                         }
                         if let Some(out) = loop_flow(body(rt, f)?, &labels) {
                             return out;
@@ -785,11 +787,11 @@ impl<'s> Compiler<'s> {
                     let v = d(rt, f)?;
                     let mut start = None;
                     for (i, (t, _)) in compiled.iter().enumerate() {
-                        if let Some(t) = t {
-                            if t(rt, f)?.strict_eq(&v) {
-                                start = Some(i);
-                                break;
-                            }
+                        if let Some(t) = t
+                            && t(rt, f)?.strict_eq(&v)
+                        {
+                            start = Some(i);
+                            break;
                         }
                     }
                     let start = start.or_else(|| compiled.iter().position(|(t, _)| t.is_none()));
@@ -1052,27 +1054,15 @@ impl<'s> Compiler<'s> {
                 match *op {
                     "&&" => Box::new(move |rt, f| {
                         let x = a(rt, f)?;
-                        if x.truthy() {
-                            b(rt, f)
-                        } else {
-                            Ok(x)
-                        }
+                        if x.truthy() { b(rt, f) } else { Ok(x) }
                     }),
                     "||" => Box::new(move |rt, f| {
                         let x = a(rt, f)?;
-                        if x.truthy() {
-                            Ok(x)
-                        } else {
-                            b(rt, f)
-                        }
+                        if x.truthy() { Ok(x) } else { b(rt, f) }
                     }),
                     _ => Box::new(move |rt, f| {
                         let x = a(rt, f)?;
-                        if x.is_nullish() {
-                            b(rt, f)
-                        } else {
-                            Ok(x)
-                        }
+                        if x.is_nullish() { b(rt, f) } else { Ok(x) }
                     }),
                 }
             }
@@ -1120,20 +1110,20 @@ impl<'s> Compiler<'s> {
                     let len = &*name == "length";
                     match base {
                         Base::This => Box::new(move |rt, f| {
-                            if let Value::Obj(ob) = &f.this {
-                                if let Some(x) = ob.get_atom(&name, &hint, len) {
-                                    return Ok(x);
-                                }
+                            if let Value::Obj(ob) = &f.this
+                                && let Some(x) = ob.get_atom(&name, &hint, len)
+                            {
+                                return Ok(x);
                             }
                             rt.get(&f.this, &name)
                         }),
                         Base::Slot(i) => Box::new(move |rt, f| {
                             {
                                 let s = f.env.slots.borrow();
-                                if let Value::Obj(ob) = &s[i] {
-                                    if let Some(x) = ob.get_atom(&name, &hint, len) {
-                                        return Ok(x);
-                                    }
+                                if let Value::Obj(ob) = &s[i]
+                                    && let Some(x) = ob.get_atom(&name, &hint, len)
+                                {
+                                    return Ok(x);
                                 }
                             }
                             let v = f.env.slots.borrow()[i].clone();
@@ -1141,10 +1131,10 @@ impl<'s> Compiler<'s> {
                         }),
                         Base::Ex => Box::new(move |rt, f| {
                             let v = o(rt, f)?;
-                            if let Value::Obj(ob) = &v {
-                                if let Some(x) = ob.get_atom(&name, &hint, len) {
-                                    return Ok(x);
-                                }
+                            if let Value::Obj(ob) = &v
+                                && let Some(x) = ob.get_atom(&name, &hint, len)
+                            {
+                                return Ok(x);
                             }
                             rt.get(&v, &name)
                         }),
@@ -1771,24 +1761,24 @@ impl<'s> Compiler<'s> {
 
     fn update(&mut self, op: &str, prefix: bool, target: &Expr) -> CR<Ex> {
         let d = if op == "++" { 1.0 } else { -1.0 };
-        if let Expr::Ident(n, _) = target {
-            if let Loc::Slot(0, i) = self.resolve(n) {
-                return Ok(Box::new(move |rt, f| {
-                    let mut s = f.env.slots.borrow_mut();
-                    let old = match &s[i] {
-                        Value::Num(x) => *x,
-                        v => {
-                            let v = v.clone();
-                            drop(s);
-                            let x = num(rt, v)?;
-                            s = f.env.slots.borrow_mut();
-                            x
-                        }
-                    };
-                    s[i] = Value::Num(old + d);
-                    Ok(Value::Num(if prefix { old + d } else { old }))
-                }));
-            }
+        if let Expr::Ident(n, _) = target
+            && let Loc::Slot(0, i) = self.resolve(n)
+        {
+            return Ok(Box::new(move |rt, f| {
+                let mut s = f.env.slots.borrow_mut();
+                let old = match &s[i] {
+                    Value::Num(x) => *x,
+                    v => {
+                        let v = v.clone();
+                        drop(s);
+                        let x = num(rt, v)?;
+                        s = f.env.slots.borrow_mut();
+                        x
+                    }
+                };
+                s[i] = Value::Num(old + d);
+                Ok(Value::Num(if prefix { old + d } else { old }))
+            }));
         }
         let place = self.place(target)?;
         Ok(Box::new(move |rt, f| {
@@ -1802,14 +1792,14 @@ impl<'s> Compiler<'s> {
     fn assign(&mut self, op: &str, target: &Pattern, value: &Expr) -> CR<Ex> {
         let v = self.expr(value)?;
         if op == "=" {
-            if let Pattern::Ident(n) = target {
-                if let Loc::Slot(0, i) = self.resolve(n) {
-                    return Ok(Box::new(move |rt, f| {
-                        let x = v(rt, f)?;
-                        f.env.slots.borrow_mut()[i] = x.clone();
-                        Ok(x)
-                    }));
-                }
+            if let Pattern::Ident(n) = target
+                && let Loc::Slot(0, i) = self.resolve(n)
+            {
+                return Ok(Box::new(move |rt, f| {
+                    let x = v(rt, f)?;
+                    f.env.slots.borrow_mut()[i] = x.clone();
+                    Ok(x)
+                }));
             }
             if let Pattern::Expr(e) = target {
                 if let Expr::Member(o, name, false) = &**e {
@@ -1961,7 +1951,7 @@ impl<'s> Compiler<'s> {
     /// `e` evaluated for its truth only.
     fn cond(&mut self, e: &Expr) -> CR<Cnd> {
         macro_rules! cmp {
-            ($a:expr, $b:expr, $num:expr, $slow:expr) => {{
+            ($a:expr_2021, $b:expr_2021, $num:expr_2021, $slow:expr_2021) => {{
                 let x = self.opnd($a)?;
                 let y = self.opnd($b)?;
                 Ok(match (x, y) {
@@ -2039,7 +2029,7 @@ impl<'s> Compiler<'s> {
         let x = self.opnd(a)?;
         let y = self.opnd(b)?;
         macro_rules! num_op {
-            ($e:expr) => {
+            ($e:expr_2021) => {
                 Box::new(move |rt: &Rt, f: &Frame| {
                     let g: fn(f64, f64) -> f64 = $e;
                     if let (Opnd::Slot(i), Opnd::Num(n)) = (&x, &y) {
@@ -2118,7 +2108,7 @@ type BinFn = Box<dyn Fn(&Rt, &Value, &Value) -> R<Value>>;
 /// The generic form of a binary operator, chosen once per site.
 fn binop(op: &'static str) -> BinFn {
     macro_rules! num {
-        ($e:expr) => {
+        ($e:expr_2021) => {
             Box::new(|rt: &Rt, a: &Value, b: &Value| {
                 let g: fn(f64, f64) -> f64 = $e;
                 Ok(Value::Num(g(rt.to_num(a)?, rt.to_num(b)?)))
@@ -2153,11 +2143,7 @@ fn binop(op: &'static str) -> BinFn {
 }
 
 pub fn pow(a: f64, b: f64) -> f64 {
-    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) {
-        f64::NAN
-    } else {
-        a.powf(b)
-    }
+    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) { f64::NAN } else { a.powf(b) }
 }
 
 #[inline]
@@ -2175,13 +2161,13 @@ fn private(n: &Name) -> Name {
 fn delete(rt: &Rt, o: &Value, name: &str) -> bool {
     let _ = rt;
     if let Value::Obj(o) = o {
-        if let Kind::Array(items) = &o.kind {
-            if let Some(i) = index_of_name(name) {
-                if let Some(x) = items.borrow_mut().get_mut(i) {
-                    *x = Value::Hole;
-                }
-                return true;
+        if let Kind::Array(items) = &o.kind
+            && let Some(i) = index_of_name(name)
+        {
+            if let Some(x) = items.borrow_mut().get_mut(i) {
+                *x = Value::Hole;
             }
+            return true;
         }
         o.props.borrow_mut().remove(name);
     }
@@ -2189,10 +2175,10 @@ fn delete(rt: &Rt, o: &Value, name: &str) -> bool {
 }
 
 fn set_home(v: &Value, home: &Rc<Obj>) {
-    if let Value::Obj(o) = v {
-        if let Kind::Closure(c) = &o.kind {
-            *c.home.borrow_mut() = Some(home.clone());
-        }
+    if let Value::Obj(o) = v
+        && let Kind::Closure(c) = &o.kind
+    {
+        *c.home.borrow_mut() = Some(home.clone());
     }
 }
 
@@ -2392,11 +2378,12 @@ fn call_site(
         if direct_ok(fo) {
             return direct_call(rt, f, fo, this, parts);
         }
-        if let (Some(fc), Value::Obj(target), Some((t, rest))) = (rt.fn_call.get(), &this, parts.split_first()) {
-            if Rc::ptr_eq(fo, fc) && direct_ok(target) {
-                let t = t(rt, f)?;
-                return direct_call(rt, f, target, t, rest);
-            }
+        if let (Some(fc), Value::Obj(target), Some((t, rest))) = (rt.fn_call.get(), &this, parts.split_first())
+            && Rc::ptr_eq(fo, fc)
+            && direct_ok(target)
+        {
+            let t = t(rt, f)?;
+            return direct_call(rt, f, target, t, rest);
         }
     }
     let a = args(rt, f)?;
@@ -2569,10 +2556,10 @@ impl Rt {
         let Some(fo) = f.as_obj().filter(|o| o.is_callable()) else {
             return self.type_error(&format!("{} is not a constructor", self.to_str(f)?));
         };
-        if let Kind::Closure(c) = &fo.kind {
-            if c.code.arrow || c.code.generator || c.code.method && c.code.class == ClassKind::None {
-                return self.type_error("not a constructor");
-            }
+        if let Kind::Closure(c) = &fo.kind
+            && (c.code.arrow || c.code.generator || c.code.method && c.code.class == ClassKind::None)
+        {
+            return self.type_error("not a constructor");
         }
         let proto = match self.get(new_target, "prototype")? {
             Value::Obj(p) => p,

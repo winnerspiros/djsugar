@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::timeline::Timeline;
 use crate::wire::{self, Discovery, Measurement, NodeId, PeerState, WireTimeline};
-use crate::{now_micros, Shared};
+use crate::{Shared, now_micros};
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 76, 78, 75);
 const PORT: u16 = 20808;
@@ -143,11 +143,7 @@ fn from_wire(w: &WireTimeline, x: XForm) -> Timeline {
 fn median(v: &mut [f64]) -> f64 {
     v.sort_by(f64::total_cmp);
     let n = v.len();
-    if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    }
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
 }
 
 impl Node {

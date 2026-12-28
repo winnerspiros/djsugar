@@ -3,7 +3,7 @@
 //! on purpose, so the isolation can be tested without third-party plugins.
 
 use crate::client::Transport;
-use crate::shm::{Midi, CHANNELS};
+use crate::shm::{CHANNELS, Midi};
 
 /// One loaded effect, inside the helper, on its audio thread.
 pub trait Effect: Send {
@@ -370,10 +370,10 @@ impl Effect for Synth {
             while let Some(e) = next.next_if(|e| e.frame as usize <= f) {
                 if let Some((_, key, _)) = e.as_note_on() {
                     self.key = Some(key);
-                } else if let Some((_, key)) = e.as_note_off() {
-                    if self.key == Some(key) {
-                        self.key = None;
-                    }
+                } else if let Some((_, key)) = e.as_note_off()
+                    && self.key == Some(key)
+                {
+                    self.key = None;
                 }
             }
             let v = self.key.map_or(0.0, |k| k as f32 / 127.0 * params[0]);

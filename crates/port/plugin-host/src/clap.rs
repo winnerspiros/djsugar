@@ -5,8 +5,8 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
@@ -23,18 +23,18 @@ use clack_extensions::preset_discovery::prelude::{
 use clack_extensions::remote_controls::{PluginRemoteControls, RemoteControlsPageBuffer};
 use clack_extensions::state::PluginState;
 use clack_extensions::timer::{HostTimer, HostTimerImpl, PluginTimer, TimerId};
+use clack_host::events::Match;
 use clack_host::events::event_types::{
     MidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportEvent, TransportFlags,
 };
-use clack_host::events::Match;
 use clack_host::events::{EventFlags, EventHeader};
 use clack_host::prelude::*;
 use clack_host::utils::{BeatTime, SecondsTime};
 
 use crate::client::Transport;
 use crate::descriptor::Descriptor;
-use crate::effects::{arrange, EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow};
-use crate::shm::{Midi, CHANNELS, MAX_EVENTS, MAX_PARAMS};
+use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, arrange};
+use crate::shm::{CHANNELS, MAX_EVENTS, MAX_PARAMS, Midi};
 
 fn text(s: Option<&CStr>) -> String {
     s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -111,11 +111,11 @@ struct Receiver<'a> {
 
 impl Receiver<'_> {
     fn finish(&mut self) {
-        if let Some((name, key, ids)) = self.current.take() {
-            if ids.is_empty() || ids.iter().any(|i| i == self.id) {
-                let name = if name.is_empty() { self.fallback.clone() } else { name };
-                self.found.push((name, format!("{}{SEP}{key}", self.at)));
-            }
+        if let Some((name, key, ids)) = self.current.take()
+            && (ids.is_empty() || ids.iter().any(|i| i == self.id))
+        {
+            let name = if name.is_empty() { self.fallback.clone() } else { name };
+            self.found.push((name, format!("{}{SEP}{key}", self.at)));
         }
     }
 }
@@ -131,10 +131,10 @@ impl MetadataReceiverImpl for Receiver<'_> {
     }
 
     fn add_plugin_id(&mut self, plugin_id: UniversalPluginId) {
-        if plugin_id.abi.to_bytes() == b"clap" {
-            if let Some((_, _, ids)) = &mut self.current {
-                ids.push(plugin_id.id.to_string_lossy().into_owned());
-            }
+        if plugin_id.abi.to_bytes() == b"clap"
+            && let Some((_, _, ids)) = &mut self.current
+        {
+            ids.push(plugin_id.id.to_string_lossy().into_owned());
         }
     }
 

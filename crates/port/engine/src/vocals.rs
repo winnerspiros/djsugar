@@ -115,11 +115,7 @@ fn vocal_share(parts: &[[&[f32]; 2]], frames: std::ops::Range<usize>) -> u8 {
         |stem: &[&[f32]; 2]| -> f64 { stem.iter().flat_map(|c| &c[frames.clone()]).map(|&x| f64::from(x * x)).sum() };
     let all: f64 = parts.iter().map(power).sum();
     let vocals = parts.last().map_or(0.0, power);
-    if all > 1e-9 {
-        ((vocals / all).sqrt().clamp(0.0, 1.0) * 255.0).round() as u8
-    } else {
-        0
-    }
+    if all > 1e-9 { ((vocals / all).sqrt().clamp(0.0, 1.0) * 255.0).round() as u8 } else { 0 }
 }
 
 /// The levels drawn from vocal shares (0..1, as amplitudes: the square root of the vocals' part of the power), `rate` a second. Averaged over

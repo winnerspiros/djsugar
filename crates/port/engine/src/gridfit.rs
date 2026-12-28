@@ -234,11 +234,7 @@ impl Line {
         for &b in beats.iter().filter(|&&(n, t)| (t - guess.at(n)).abs() < 2.0 * TOLERANCE) {
             s.add(b);
         }
-        if s.count * 2.0 > beats.len() as f64 {
-            s.line()
-        } else {
-            all()
-        }
+        if s.count * 2.0 > beats.len() as f64 { s.line() } else { all() }
     }
 
     fn at(&self, n: f64) -> f64 {
@@ -339,11 +335,7 @@ mod tests {
             .flat_map(|k| {
                 let t = k as f64 * period;
                 // An extra onset now and then, a fifth of a beat late.
-                if k % 11 == 0 {
-                    vec![t, t + 0.1]
-                } else {
-                    vec![t]
-                }
+                if k % 11 == 0 { vec![t, t + 0.1] } else { vec![t] }
             })
             .collect();
         let f = fit(&beats, None, 120.0).unwrap();

@@ -3,7 +3,7 @@
 //! Song Position 0, so pattern-based gear lands on the bar; RESTART ON BAR does the same while running. When the master deck stops, Stop goes out, or with `[MidiClock],keep_running` the clock carries on at the last tempo. Controls: `[MidiClock],enabled` (CLOCK OUT), `[MidiClock],restart`, `[MidiClock],keep_running`, and the indicators `[MidiClock],running`, `[MidiClock],bpm` and `[MidiClock],outputs` (outputs open).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{fence, AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -201,11 +201,7 @@ impl Default for Generator {
 /// Wraps a beat difference to the nearest beat: -0.5..0.5.
 fn wrap(beats: f64) -> f64 {
     let e = beats.rem_euclid(1.0);
-    if e >= 0.5 {
-        e - 1.0
-    } else {
-        e
-    }
+    if e >= 0.5 { e - 1.0 } else { e }
 }
 
 /// The first bar at or after `beat`.
@@ -741,10 +737,10 @@ fn run(
                 .collect();
             // Gear on a dropped output shouldn't keep playing.
             for mut o in old {
-                if let Some(sink) = o.sink.as_mut() {
-                    if sender.generator.running() {
-                        sink.send(&Message::Stop.bytes());
-                    }
+                if let Some(sink) = o.sink.as_mut()
+                    && sender.generator.running()
+                {
+                    sink.send(&Message::Stop.bytes());
                 }
             }
             *shared.status.lock().unwrap() = sender

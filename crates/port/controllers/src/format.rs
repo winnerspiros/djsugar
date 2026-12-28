@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::mapping::{Input, Mapping, Options, Output, ScriptFile, When, REQUIRED_SCRIPT};
+use crate::mapping::{Input, Mapping, Options, Output, REQUIRED_SCRIPT, ScriptFile, When};
 
 pub const FORMAT: &str = "djsugar-mapping";
 pub const VERSION: u64 = 1;
@@ -57,11 +57,7 @@ impl Midi {
 
     pub fn text(&self) -> String {
         let one = |s: u8, n: u8| {
-            if s & 0xF0 == 0xE0 {
-                format!("{s:02X}")
-            } else {
-                format!("{s:02X} {n:02X}")
-            }
+            if s & 0xF0 == 0xE0 { format!("{s:02X}") } else { format!("{s:02X} {n:02X}") }
         };
         match self.lsb {
             Some((s, n)) => format!("{}+{}", one(self.status, self.number), one(s, n)),

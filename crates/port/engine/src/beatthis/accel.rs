@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use super::{Chunks, CHUNK, MELS};
+use super::{CHUNK, Chunks, MELS};
 
 /// The beat model's name for [`djsugar_infer`]: `beatthis.mlmodelc` on Apple, `beatthis.gpu.onnx` on a desktop.
 pub(super) const NAME: &str = "beatthis";

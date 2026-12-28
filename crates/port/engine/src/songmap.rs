@@ -225,21 +225,13 @@ impl SongMap {
 
     /// Seconds a bar lasts.
     pub fn bar_seconds(&self) -> f64 {
-        if self.bpm > 0.0 {
-            240.0 / f64::from(self.bpm)
-        } else {
-            0.0
-        }
+        if self.bpm > 0.0 { 240.0 / f64::from(self.bpm) } else { 0.0 }
     }
 
     /// The bar playing at `seconds`.
     pub fn bar_at(&self, seconds: f64) -> u32 {
         let b = self.bar_seconds();
-        if b <= 0.0 {
-            0
-        } else {
-            ((seconds - self.downbeat) / b).floor().max(0.0) as u32
-        }
+        if b <= 0.0 { 0 } else { ((seconds - self.downbeat) / b).floor().max(0.0) as u32 }
     }
 }
 
@@ -547,13 +539,10 @@ fn tempo(onset: &[f32], fs: f64) -> Option<(f64, f64)> {
     };
     let best_at = |bpm: f64| {
         let period = 60.0 * fs / bpm;
-        (0..32).map(|k| k as f64 * period / 32.0).map(|p| (comb(bpm, p), p)).fold((0.0, 0.0), |a, b| {
-            if b.0 > a.0 {
-                b
-            } else {
-                a
-            }
-        })
+        (0..32)
+            .map(|k| k as f64 * period / 32.0)
+            .map(|p| (comb(bpm, p), p))
+            .fold((0.0, 0.0), |a, b| if b.0 > a.0 { b } else { a })
     };
     let (mut top, mut phase) = (0.0, 0.0);
     let rough = bpm;
@@ -1543,11 +1532,7 @@ pub mod tests {
                 // in-between points are the true note's odd harmonics, loses.
                 let at = |h: f32| {
                     let b = bin(f0 * h);
-                    if b + 1 >= z {
-                        0.0
-                    } else {
-                        res[b].max(res[b + 1]).max(res[b - 1])
-                    }
+                    if b + 1 >= z { 0.0 } else { res[b].max(res[b + 1]).max(res[b - 1]) }
                 };
                 let s: f32 = (1..=8).map(|k| at(k as f32) - 0.7 * at(k as f32 - 0.5)).sum();
                 if s > best_s {

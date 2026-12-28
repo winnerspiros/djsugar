@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use djsugar_separation::m8w::{M8w, Masks};
 use djsugar_separation::pieces::SOURCES;
 
-use crate::stems::{default_info, to_i16, Quality, StemFrame, Stems, CHUNK};
+use crate::stems::{CHUNK, Quality, StemFrame, Stems, default_info, to_i16};
 use crate::track::Audio;
 
 /// Downloads a model file: `(name, sha256, to)`. The app sets it, so the
@@ -274,7 +274,9 @@ impl Route {
 /// Runs m8w on the GPU or the NPU, with what is in `dir`, from the next track on.
 pub fn set_npu(dir: PathBuf) {
     // The NPU side finds its half of QNN here.
-    std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    // SAFETY: set before QNN loads, and QNN is the only C code that reads this variable;
+    // Rust readers go through std's lock.
+    unsafe { std::env::set_var("ADSP_LIBRARY_PATH", &dir) };
     // The GPU's compiled programs: the first load compiles them, for seconds; later loads read them back.
     #[cfg(target_os = "android")]
     if let Some(cache) = crate::cache::cache_dir() {
@@ -318,20 +320,12 @@ fn found(dir: &Path) -> Vec<Route> {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn found(dir: &Path) -> Vec<Route> {
-    if dir.join(DESKTOP_PART).is_file() {
-        vec![Route::Ort]
-    } else {
-        Vec::new()
-    }
+    if dir.join(DESKTOP_PART).is_file() { vec![Route::Ort] } else { Vec::new() }
 }
 
 #[cfg(target_vendor = "apple")]
 fn found(dir: &Path) -> Vec<Route> {
-    if dir.join(APPLE_PART).is_dir() {
-        vec![Route::CoreMl]
-    } else {
-        Vec::new()
-    }
+    if dir.join(APPLE_PART).is_dir() { vec![Route::CoreMl] } else { Vec::new() }
 }
 
 /// m8w through ONNX Runtime on the first provider of this desktop that takes it.
@@ -499,18 +493,20 @@ pub(crate) fn net() -> Option<Arc<Net>> {
     if ready.is_some() {
         used();
         // Looks every few seconds while loaded, and is gone with the model: nothing wakes once it is let go.
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            let idle = USED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .map_or(std::time::Duration::ZERO, |t| t.elapsed());
-            let mut net = lock();
-            let Some(State::Ready(n)) = &*net else { return };
-            if let_net_go(idle, Arc::strong_count(n) - 1) {
-                *net = None;
-                crate::note(&format!("stems: m8w let go after {} s with no stems job", idle.as_secs()));
-                return;
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let idle = USED
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .map_or(std::time::Duration::ZERO, |t| t.elapsed());
+                let mut net = lock();
+                let Some(State::Ready(n)) = &*net else { return };
+                if let_net_go(idle, Arc::strong_count(n) - 1) {
+                    *net = None;
+                    crate::note(&format!("stems: m8w let go after {} s with no stems job", idle.as_secs()));
+                    return;
+                }
             }
         });
     }
@@ -948,11 +944,7 @@ impl StreamResampler {
 }
 
 fn gcd(a: u32, b: u32) -> u32 {
-    if b == 0 {
-        a
-    } else {
-        gcd(b, a % b)
-    }
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 /// Separates the decoded `audio` with m8w and gives it the stems, which play at once: the stretch around frame
@@ -1271,7 +1263,7 @@ mod net_tests {
 
     #[test]
     fn m8w_goes_to_the_npu_before_the_gpu_and_only_where_its_part_is() {
-        use super::{routes, Route};
+        use super::{Route, routes};
         assert_eq!(routes(true, true), [Route::Npu, Route::Gpu], "the proven NPU part first");
         assert_eq!(routes(false, true), [Route::Npu]);
         assert_eq!(routes(true, false), [Route::Gpu]);

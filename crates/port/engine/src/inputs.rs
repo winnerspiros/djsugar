@@ -2,8 +2,8 @@
 //! its gain, a 3-band EQ and the effect units routed to it, then its fader. The microphone is heard while `talkover` is on. It joins the main mix after the main mix's effects, so they don't touch the voice, and can duck the music while the DJ talks (`[Master],talkover_ducking`). The auxiliary input joins the music while `main_mix`
 //! is on. Both can be cued in the headphones, and both are in recordings, which take the main mix. An input device runs on its own clock, so its audio comes through a queue that the engine keeps short: it waits for a callback's worth before playing, drops audio when the queue grows, and pads with silence when it runs dry.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 

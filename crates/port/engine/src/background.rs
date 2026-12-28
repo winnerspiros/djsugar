@@ -30,7 +30,8 @@ pub fn beat_threads() -> usize {
 /// is called first thing in `main`, before any other thread starts.
 pub fn configure() {
     if std::env::var_os("RTEN_NUM_THREADS").is_none() {
-        std::env::set_var("RTEN_NUM_THREADS", beat_threads().to_string());
+        // SAFETY: called first thing in main, before any other thread starts.
+        unsafe { std::env::set_var("RTEN_NUM_THREADS", beat_threads().to_string()) };
     }
 }
 
@@ -172,11 +173,7 @@ fn small_cores(speeds: &[u64]) -> u64 {
 /// The cores background work keeps to at `heat`: the small ones from level 1, the background cores below that.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn heat_cores(heat: u8, background: u64, small: u64) -> u64 {
-    if heat >= 1 && small != 0 {
-        small
-    } else {
-        background
-    }
+    if heat >= 1 && small != 0 { small } else { background }
 }
 
 /// Keeps the calling thread to the cores background work may use at `heat` (see `heat_cores`).
@@ -932,11 +929,7 @@ pub fn try_piece_again(tries: u32) -> bool {
 /// How many threads background work may share a step out to, from `most`:
 /// one while a deck plays.
 pub fn threads(most: usize) -> usize {
-    if (is_low() && playing()) || heat() >= HOT {
-        1
-    } else {
-        most.max(1)
-    }
+    if (is_low() && playing()) || heat() >= HOT { 1 } else { most.max(1) }
 }
 
 /// From the system's heat levels on, background work takes one core: the phone then stays cool enough not to
@@ -992,11 +985,7 @@ const NEAR_THROTTLE: f32 = 0.95;
 /// The heat level, raised to [`HOT`] when the forecast headroom says the phone is about to get there. A NaN
 /// headroom (the phone cannot say) leaves the level as the status gives it.
 fn with_headroom(level: u8, headroom: f32) -> u8 {
-    if headroom >= NEAR_THROTTLE {
-        level.max(HOT)
-    } else {
-        level
-    }
+    if headroom >= NEAR_THROTTLE { level.max(HOT) } else { level }
 }
 
 #[cfg(target_os = "android")]
@@ -1389,7 +1378,7 @@ mod tests {
 
     #[test]
     fn the_next_songs_beats_come_first_then_its_stems_and_lyrics_last_and_only_when_cool() {
-        use super::{check_may_start, outranked, Work, KINDS};
+        use super::{KINDS, Work, check_may_start, outranked};
         let waits = |w: &[Work]| {
             let mut n = [0u32; KINDS];
             w.iter().for_each(|k| n[*k as usize] += 1);
@@ -1427,7 +1416,7 @@ mod tests {
 
     #[test]
     fn each_turn_tells_its_energy_and_the_total_by_kind() {
-        use super::{energy_said, joules, Work, KINDS};
+        use super::{KINDS, Work, energy_said, joules};
         let mut totals = [0u64; KINDS];
         totals[Work::Beats as usize] = 10_000;
         totals[Work::Stems as usize] = 40_000;
@@ -1441,7 +1430,7 @@ mod tests {
 
     #[test]
     fn the_governor_pauses_when_hot_and_goes_on_only_once_cool_a_while() {
-        use super::{Governor, COOL_FOR};
+        use super::{COOL_FOR, Governor};
         let t0 = std::time::Instant::now();
         let s = std::time::Duration::from_secs;
         let mut g = Governor::default();
@@ -1459,7 +1448,7 @@ mod tests {
 
     #[test]
     fn heavy_loads_wait_for_the_first_song_to_play_steadily() {
-        use super::{steady_enough, FIRST_SETTLE};
+        use super::{FIRST_SETTLE, steady_enough};
         let s = std::time::Duration::from_secs;
         assert!(!steady_enough(None), "nothing plays yet");
         assert!(!steady_enough(Some(s(4))), "the song has just begun");
@@ -1589,11 +1578,7 @@ mod tests {
         let levels = std::cell::RefCell::new(levels.iter().rev().copied().collect::<Vec<_>>());
         let heat = || {
             let mut l = levels.borrow_mut();
-            if l.len() > 1 {
-                l.pop().unwrap()
-            } else {
-                l[0]
-            }
+            if l.len() > 1 { l.pop().unwrap() } else { l[0] }
         };
         let (ran, held) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
         let mut said = Vec::new();

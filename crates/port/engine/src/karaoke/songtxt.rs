@@ -68,10 +68,8 @@ pub fn parse(text: &str) -> Result<Song, String> {
             '-' => {
                 let mut fields = line[1..].split_whitespace();
                 let first_beat = fields.next().and_then(number);
-                if relative {
-                    if let (Some(f), second) = (first_beat, fields.next().and_then(number)) {
-                        base += second.unwrap_or(f);
-                    }
+                if relative && let (Some(f), second) = (first_beat, fields.next().and_then(number)) {
+                    base += second.unwrap_or(f);
                 }
                 if parts[part].last().is_some_and(|l| !l.notes.is_empty()) {
                     parts[part].push(Line::default());

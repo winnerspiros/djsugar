@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use djsugar_plugin_host::{presets, scan, spawn, Options, Outcome, Plugin, ScanError, Transport};
+use djsugar_plugin_host::{Options, Outcome, Plugin, ScanError, Transport, presets, scan, spawn};
 
 const FRAMES: usize = 256;
 const DEADLINE: Duration = Duration::from_millis(500);
@@ -167,7 +167,9 @@ fn the_plugins_own_presets_are_listed_and_load() {
     std::fs::write(dir.join("Sub/Half.gain"), "0.5").unwrap();
     std::fs::write(dir.join("notes.txt"), "not a preset").unwrap();
     // Only this test's listing reads it.
-    std::env::set_var("DJSUGAR_TEST_PRESETS", &dir);
+    // SAFETY: the other tests only read it through std, which takes the same lock;
+    // no C code here reads the environment.
+    unsafe { std::env::set_var("DJSUGAR_TEST_PRESETS", &dir) };
     let plugin = Plugin::Clap { file: test_plugin(), id: ID.into() };
     let found = presets(&helper(), &plugin, Duration::from_secs(20)).expect("the presets are listed");
     let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();

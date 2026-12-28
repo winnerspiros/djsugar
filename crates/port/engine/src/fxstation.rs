@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 
-use crate::fxstation::dsp::{soft_clip, Crossover, DelayLine, PitchShifter, Smoother, Svf};
+use crate::fxstation::dsp::{Crossover, DelayLine, PitchShifter, Smoother, Svf, soft_clip};
 use crate::fxstation::fdnreverb::FdnReverb;
 use crate::fxstation::instruments::{Instrument, Instruments, Loader};
-use crate::fxstation::scenes::{gate_gain, Drive, Flanger, Phaser, Roll, SweepFilter, WsolaPitch};
+use crate::fxstation::scenes::{Drive, Flanger, Phaser, Roll, SweepFilter, WsolaPitch, gate_gain};
 use crate::fxstation::vinylmotion::{BackSpinMotion, NeedleShaper};
 
 const K_DECKS: usize = 4;
@@ -552,15 +552,8 @@ impl FxStation {
                 }
                 let p_leader = deck.sync_leader.as_ref();
                 let p_volume = deck.volume.as_ref();
-                let loudness = if let Some(l) = p_leader {
-                    if l.get() > 0.0 {
-                        10.0
-                    } else {
-                        0.0
-                    }
-                } else {
-                    0.0
-                } + p_volume.map_or(1.0, |v| v.get());
+                let loudness = if let Some(l) = p_leader { if l.get() > 0.0 { 10.0 } else { 0.0 } } else { 0.0 }
+                    + p_volume.map_or(1.0, |v| v.get());
                 if loudness > loudest {
                     loudest = loudness;
                     source = Some(i);

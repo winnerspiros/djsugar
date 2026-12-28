@@ -4,14 +4,14 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use djsugar_plugin_host::effects::{self, Effect, MainThread, Plugin};
-use djsugar_plugin_host::shm::{self, Midi, Shm, CHANNELS, MAX_EVENTS, MAX_PARAMS};
-use djsugar_plugin_host::window::EditorWindow;
 use djsugar_plugin_host::Transport;
+use djsugar_plugin_host::effects::{self, Effect, MainThread, Plugin};
+use djsugar_plugin_host::shm::{self, CHANNELS, MAX_EVENTS, MAX_PARAMS, Midi, Shm};
+use djsugar_plugin_host::window::EditorWindow;
 
 /// macOS: makes this helper a background (accessory) app before any plugin code runs. The helper sits inside
 /// DJSugar.app, so once a plugin touches AppKit on load (many instruments do) macOS would otherwise show it

@@ -2,7 +2,7 @@
 name = "djsugar-test-clap"
 description = "A tiny CLAP effect for DJ Sugar's plugin-host tests: stereo gain"
 version.workspace = true
-edition = "2021"
+edition = "2024"
 license.workspace = true
 publish = false
 

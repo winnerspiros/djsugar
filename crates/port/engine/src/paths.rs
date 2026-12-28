@@ -41,11 +41,7 @@ pub fn cache_base() -> Option<PathBuf> {
 /// [`cache_base`]: "DJ Sugar" on macOS and Windows, where folders there are
 /// named like the app, and "djsugar" on Linux.
 pub fn app_folder_name() -> &'static str {
-    if cfg!(any(target_os = "macos", windows)) {
-        "DJ Sugar"
-    } else {
-        "djsugar"
-    }
+    if cfg!(any(target_os = "macos", windows)) { "DJ Sugar" } else { "djsugar" }
 }
 
 /// Expands a leading `~` or `~/` (also `~\` on Windows) to the home folder.

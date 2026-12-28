@@ -261,11 +261,7 @@ impl Stretch {
 
     /// Steps a [`Self::seek_warming`] leaves to [`Self::warm`] at most.
     pub fn seek_warm_steps(&self) -> usize {
-        if self.split {
-            (self.block / self.hop + 1) * STEPS * self.channels
-        } else {
-            0
-        }
+        if self.split { (self.block / self.hop + 1) * STEPS * self.channels } else { 0 }
     }
 
     /// Steps a [`Self::seek_warming`] has left to [`Self::warm`].
@@ -534,11 +530,7 @@ impl Stretch {
 /// `z` scaled to length one; a zero, whose angle is taken as 0, gives 1.
 fn unit(z: Complex32) -> Complex32 {
     let n = (z.re * z.re + z.im * z.im).sqrt();
-    if n > 0.0 {
-        z / n
-    } else {
-        Complex32::new(1.0, 0.0)
-    }
+    if n > 0.0 { z / n } else { Complex32::new(1.0, 0.0) }
 }
 
 fn wrap(x: f32) -> f32 {

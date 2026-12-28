@@ -374,11 +374,7 @@ impl Moves {
     /// Frames in a beat: from the slot's tempo when it has one, else the sample is taken as one bar.
     fn beat(&self, len: usize, rate: f64) -> f64 {
         let bpm = self.bpm.get();
-        if bpm > 0.0 {
-            60.0 / bpm * rate
-        } else {
-            len as f64 / 4.0
-        }
+        if bpm > 0.0 { 60.0 / bpm * rate } else { len as f64 / 4.0 }
     }
 
     /// The loop playing, in frames, if one is.
@@ -401,10 +397,10 @@ impl Player {
 
     /// Stops, fading out what was playing.
     fn cut(&mut self) {
-        if self.playing {
-            if let Some(s) = &self.sample {
-                self.tail = Some((s.clone(), self.pos as usize, FADE_FRAMES));
-            }
+        if self.playing
+            && let Some(s) = &self.sample
+        {
+            self.tail = Some((s.clone(), self.pos as usize, FADE_FRAMES));
         }
         self.playing = false;
         self.pos = self.start_pos();
@@ -920,10 +916,10 @@ impl Samplers {
                 out[1] += v[1] * g;
                 *pos += 1;
                 *left -= 1;
-                if *left == 0 {
-                    if let Some((s, ..)) = p.tail.take() {
-                        let _ = self.done.push(s);
-                    }
+                if *left == 0
+                    && let Some((s, ..)) = p.tail.take()
+                {
+                    let _ = self.done.push(s);
                 }
             }
             if let Some(s) = p.sample.as_ref().filter(|_| p.playing && !waiting) {

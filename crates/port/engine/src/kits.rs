@@ -138,10 +138,10 @@ impl Coming {
 pub fn coming(rate: f64) -> Arc<Coming> {
     static MADE: Mutex<Option<(u64, Arc<Coming>)>> = Mutex::new(None);
     let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((r, kits)) = made.as_ref() {
-        if *r == rate.to_bits() {
-            return kits.clone();
-        }
+    if let Some((r, kits)) = made.as_ref()
+        && *r == rate.to_bits()
+    {
+        return kits.clone();
     }
     let kits = Arc::new(Coming { rate, kits: OnceLock::new() });
     let making = kits.clone();
@@ -440,11 +440,7 @@ fn clap(sr: f32, tail: f32, seed: u32) -> Vec<f32> {
                 .iter()
                 .map(|&at| {
                     let d = t - at;
-                    if (0.0..0.03).contains(&d) {
-                        (-d / 0.004).exp()
-                    } else {
-                        0.0
-                    }
+                    if (0.0..0.03).contains(&d) { (-d / 0.004).exp() } else { 0.0 }
                 })
                 .fold(0.0f32, f32::max);
             let env = burst.max(if t > 0.023 { 0.6 * (-(t - 0.023) / tail).exp() } else { 0.0 });
@@ -608,11 +604,7 @@ mod tests {
                     best = (lag, c);
                 }
             }
-            if best.0 == 0 || best.1 < 0.3 * energy / body.len() as f32 {
-                0.0
-            } else {
-                sr / best.0 as f32
-            }
+            if best.0 == 0 || best.1 < 0.3 * energy / body.len() as f32 { 0.0 } else { sr / best.0 as f32 }
         }
         for sr in [22_050.0, 32_000.0, 44_100.0, 48_000.0, 88_200.0, 96_000.0] {
             for (k, kit) in KITS.iter().enumerate() {

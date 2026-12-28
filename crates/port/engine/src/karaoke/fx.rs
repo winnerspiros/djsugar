@@ -1,8 +1,8 @@
 //! The singer's voice dressed for hearing back and for the takes: a room's reverb, an echo, and a light pull of
 //! each note onto the nearest semitone. All memory is taken up front, so a block is worked without allocating.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// How much of each effect, 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

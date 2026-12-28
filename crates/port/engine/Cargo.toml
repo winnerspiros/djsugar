@@ -2,7 +2,7 @@
 name = "djsugar-engine"
 description = "Audio engine: decks, mixer and output, driven through named controls"
 version.workspace = true
-edition = "2021"
+edition = "2024"
 publish = false
 license.workspace = true
 

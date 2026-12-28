@@ -129,11 +129,11 @@ impl Arp {
             }
         } else if let Some((_, key)) = m.as_note_off() {
             self.keys_down = self.keys_down.saturating_sub(1);
-            if !self.settings.hold {
-                if let Some(i) = self.held[..self.count].iter().position(|h| h.0 == key) {
-                    self.held.copy_within(i + 1..self.count, i);
-                    self.count -= 1;
-                }
+            if !self.settings.hold
+                && let Some(i) = self.held[..self.count].iter().position(|h| h.0 == key)
+            {
+                self.held.copy_within(i + 1..self.count, i);
+                self.count -= 1;
             }
         } else {
             if m.data[0] & 0xf0 == 0xb0 && matches!(m.data[1], 120 | 123) {
@@ -237,10 +237,10 @@ impl Arp {
             k += 1.0;
         }
         // Let go of everything: the last note stops at once.
-        if self.count == 0 {
-            if let Some((n, _)) = self.sounding.take() {
-                push(out, Midi::note_off(0, self.channel, n));
-            }
+        if self.count == 0
+            && let Some((n, _)) = self.sounding.take()
+        {
+            push(out, Midi::note_off(0, self.channel, n));
         }
     }
 }

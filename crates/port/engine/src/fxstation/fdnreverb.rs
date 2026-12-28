@@ -44,19 +44,11 @@ fn clampf(x: f32, min: f32, max: f32) -> f32 {
 }
 
 fn sanitize(x: f32) -> f32 {
-    if x.is_finite() {
-        x
-    } else {
-        0.0
-    }
+    if x.is_finite() { x } else { 0.0 }
 }
 
 fn flush(x: f32) -> f32 {
-    if x.is_normal() {
-        x
-    } else {
-        0.0
-    }
+    if x.is_normal() { x } else { 0.0 }
 }
 
 /// Stereo feedback delay network reverb.

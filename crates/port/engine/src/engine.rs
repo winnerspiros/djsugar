@@ -10,26 +10,26 @@ use djsugar_control::{ControlHandle, ControlRegistry};
 use crate::auto_trim::AutoTrim;
 use crate::beats::GridEdit;
 use crate::controls::{
-    create_global_controls, Action, DeckControls, Edge, MarkOp, MasterControls, HOTCUE_COLORS, HOTCUE_CUE, HOTCUE_LOOP,
-    MAX_KEY_SHIFT, SCULPT_DEFAULTS,
+    Action, DeckControls, Edge, HOTCUE_COLORS, HOTCUE_CUE, HOTCUE_LOOP, MAX_KEY_SHIFT, MarkOp, MasterControls,
+    SCULPT_DEFAULTS, create_global_controls,
 };
 use crate::deck_eq::DeckEq;
-use crate::dsp::{soft_clip, Enhancer, Limiter, Sculpt};
+use crate::dsp::{Enhancer, Limiter, Sculpt, soft_clip};
 use crate::effects::{
-    fade, fade_step, input_target, ColorFx, EffectRack, StemFx, BLOCK, COLOR_FX, MAIN, SAMPLERS, TAPS, TAP_GAP, TARGETS,
+    BLOCK, COLOR_FX, ColorFx, EffectRack, MAIN, SAMPLERS, StemFx, TAP_GAP, TAPS, TARGETS, fade, fade_step, input_target,
 };
-use crate::groove::{pick_source, GrooveBox};
-use crate::inputs::{Ducker, Input, InputFeed, Routing, AUXILIARIES, INSTRUMENT, MICROPHONE, MIXER, NUM_INPUTS};
+use crate::groove::{GrooveBox, pick_source};
+use crate::inputs::{AUXILIARIES, Ducker, INSTRUMENT, Input, InputFeed, MICROPHONE, MIXER, NUM_INPUTS, Routing};
 use crate::key::{self, Key};
-use crate::keyshift::{transpose_factor, KeyShifter, MAX_RATE};
-use crate::link::{phase_error, Link, Moment};
+use crate::keyshift::{KeyShifter, MAX_RATE, transpose_factor};
+use crate::link::{Link, Moment, phase_error};
 use crate::looper::{Heard, LooperIntake, Loopers};
 use crate::midi_clock::LeaderSource;
 use crate::preview::{Preview, PreviewInput};
 use crate::recorder::{self, Feed, RecordTap};
 use crate::sampler::{SamplerInput, Samplers};
 use crate::scratch::{ScratchGesture, Source as ScratchSource};
-use crate::stems::{Stems, MAX_STEMS};
+use crate::stems::{MAX_STEMS, Stems};
 use crate::track::{Audio, Track};
 use crate::visual::VisualPositions;
 use crate::voice::{VoiceInput, Voices};
@@ -571,11 +571,7 @@ impl Deck {
 
     /// -1 or 1; see `rate_dir`.
     fn rate_dir(&self) -> f64 {
-        if self.c.rate_dir.get() < 0.0 {
-            -1.0
-        } else {
-            1.0
-        }
+        if self.c.rate_dir.get() < 0.0 { -1.0 } else { 1.0 }
     }
 
     /// Normal playing speed, including temporary rate changes while held.
@@ -608,11 +604,7 @@ impl Deck {
     /// The deck's quantize size in beats, 1/16 to 4.
     fn quantize_beats(&self) -> f64 {
         let b = self.c.quantize_beats.get();
-        if b > 0.0 {
-            b.clamp(1.0 / 16.0, 4.0)
-        } else {
-            1.0
-        }
+        if b > 0.0 { b.clamp(1.0 / 16.0, 4.0) } else { 1.0 }
     }
 
     /// The tempo at the play position, as playing.
@@ -1542,11 +1534,7 @@ pub(crate) trait Frames {
     fn frame(&self, i: usize) -> [f32; 2];
     /// Frame `k`, which may be before the start.
     fn frame_at(&self, k: isize) -> [f32; 2] {
-        if k >= 0 {
-            self.frame(k as usize)
-        } else {
-            [0.0; 2]
-        }
+        if k >= 0 { self.frame(k as usize) } else { [0.0; 2] }
     }
     /// The next frames read run on from `start` (see [`StemMix`]).
     fn begin(&self, _start: f64) {}
@@ -1715,11 +1703,7 @@ impl Frames for StemMix<'_> {
 
     #[inline]
     fn span(&self, first: isize, n: usize) -> Option<&[[f32; 2]]> {
-        if self.unity {
-            self.audio.span(usize::try_from(first).ok()?, n)
-        } else {
-            None
-        }
+        if self.unity { self.audio.span(usize::try_from(first).ok()?, n) } else { None }
     }
 }
 
@@ -2135,11 +2119,7 @@ fn cut_ramp((from, to): (f32, f32), f: usize, frames: usize, rate: f64) -> f32 {
 const SCRUB_TONE_HZ: f64 = 12_000.0;
 
 pub(crate) fn meter(peak: f32) -> f32 {
-    if peak <= 1e-4 {
-        0.0
-    } else {
-        ((20.0 * peak.log10() + 40.0) / 40.0).clamp(0.0, 1.0)
-    }
+    if peak <= 1e-4 { 0.0 } else { ((20.0 * peak.log10() + 40.0) / 40.0).clamp(0.0, 1.0) }
 }
 
 /// How fast meters fall, in meter units per second.
@@ -2355,11 +2335,7 @@ struct Leader {
 /// How far `target` is ahead of `beat` within a bar of four: -2..2.
 fn bar_error(target: f64, beat: f64) -> f64 {
     let e = (target - beat).rem_euclid(4.0);
-    if e >= 2.0 {
-        e - 4.0
-    } else {
-        e
-    }
+    if e >= 2.0 { e - 4.0 } else { e }
 }
 
 /// As [`bar_error`], with `beat` counted in the bars of `grid` (heard or guessed, any length): the leader's beat
@@ -2370,11 +2346,7 @@ fn bar_error_on(grid: &crate::beats::BeatGrid, target: f64, beat: f64, quantum: 
         return bar_error(target, beat);
     }
     let e = (target.rem_euclid(quantum.max(len)) - (beat - start)).rem_euclid(len);
-    if e >= len * 0.5 {
-        e - len
-    } else {
-        e
-    }
+    if e >= len * 0.5 { e - len } else { e }
 }
 
 /// The most a synced deck bends its speed, as a fraction, to catch up with
@@ -2889,21 +2861,22 @@ impl Engine {
                     let d = &mut self.decks[deck];
                     // Hot cues and saved loops from the library.
                     for cue in &track.info.hotcues {
-                        if let Some(h) = d.c.hotcues.get(cue.number) {
-                            if cue.seconds >= 0.0 && cue.seconds < track.duration {
-                                h.position.set(cue.seconds);
-                                match cue.end.filter(|&end| end > cue.seconds) {
-                                    Some(end) => {
-                                        h.end_position.set(end.min(track.duration));
-                                        h.kind.set(HOTCUE_LOOP);
-                                    }
-                                    None => h.kind.set(HOTCUE_CUE),
+                        if let Some(h) = d.c.hotcues.get(cue.number)
+                            && cue.seconds >= 0.0
+                            && cue.seconds < track.duration
+                        {
+                            h.position.set(cue.seconds);
+                            match cue.end.filter(|&end| end > cue.seconds) {
+                                Some(end) => {
+                                    h.end_position.set(end.min(track.duration));
+                                    h.kind.set(HOTCUE_LOOP);
                                 }
-                                if let Some(c) = cue.color {
-                                    h.color.set(f64::from(c & 0xFF_FF_FF));
-                                }
-                                h.enabled.set_bool(true);
+                                None => h.kind.set(HOTCUE_CUE),
                             }
+                            if let Some(c) = cue.color {
+                                h.color.set(f64::from(c & 0xFF_FF_FF));
+                            }
+                            h.enabled.set_bool(true);
                         }
                     }
                     d.audio = track.audio.clone();
@@ -3068,11 +3041,11 @@ impl Engine {
                 self.loopers.loopers[deck].c.enabled.set_bool(false);
                 d.c.live_input.set(0.0);
             }
-            if pressed || groove {
-                if let Some(track) = d.unload() {
-                    // The loader clears the deck from the loaded tracks the UI shows.
-                    let _ = self.returned.push(Returned::Ejected { deck, track });
-                }
+            if (pressed || groove)
+                && let Some(track) = d.unload()
+            {
+                // The loader clears the deck from the loaded tracks the UI shows.
+                let _ = self.returned.push(Returned::Ejected { deck, track });
             }
         }
     }
@@ -3132,7 +3105,7 @@ impl Engine {
 
     /// Runs each deck's brake, backspin or soft start for this block, through its scratch speed.
     fn ramps(&mut self, dt: f64) {
-        use crate::ramp::{Kind, BRAKE_RAMP_TO};
+        use crate::ramp::{BRAKE_RAMP_TO, Kind};
         for (d, r) in self.decks.iter_mut().zip(&mut self.ramps) {
             let ask = [(Kind::Brake, &d.c.brake), (Kind::Spinback, &d.c.spinback), (Kind::SoftStart, &d.c.softstart)]
                 .map(|(k, c)| (k, c.get()));
@@ -3548,10 +3521,10 @@ impl Engine {
     /// pinned deck unpins it.
     fn read_pinned_leader(&mut self) {
         let pinned = |d: &Deck| d.c.sync_leader.get().round() as i32 == 2;
-        if let Some(p) = self.sync_pinned {
-            if !pinned(&self.decks[p]) {
-                self.sync_pinned = None;
-            }
+        if let Some(p) = self.sync_pinned
+            && !pinned(&self.decks[p])
+        {
+            self.sync_pinned = None;
         }
         if let Some(k) = (0..NUM_DECKS).find(|&k| self.sync_pinned != Some(k) && pinned(&self.decks[k])) {
             self.sync_pinned = Some(k);
@@ -4117,11 +4090,7 @@ impl Engine {
         let main_transport = self.decks[main_deck].transport();
         self.fx.set_transport(std::array::from_fn(
             |t| {
-                if t >= MAIN {
-                    main_transport
-                } else {
-                    self.decks[t].transport()
-                }
+                if t >= MAIN { main_transport } else { self.decks[t].transport() }
             },
         ));
         self.fx.prepare(
@@ -4204,13 +4173,8 @@ impl Engine {
         let fader_curve = self.master.fader_curve.get() as f32;
         // Deck and sampler outputs, only when the buffer has their channels:
         // otherwise none of the tap work below runs.
-        let tap = (channels > MIX_CHANNELS).then(|| {
-            if external {
-                DeckTap::PreFader
-            } else {
-                DeckTap::from_value(self.master.deck_tap.get())
-            }
-        });
+        let tap = (channels > MIX_CHANNELS)
+            .then(|| if external { DeckTap::PreFader } else { DeckTap::from_value(self.master.deck_tap.get()) });
         if tone == 0 {
             self.tone_frame = 0;
         }
@@ -5377,13 +5341,13 @@ mod tests {
         assert!((moved(frames - 1) - 0.6).abs() < 1e-6);
         assert_eq!(cut_ramp((0.0, 1.0), 3, 4, rate), 1.0);
     }
+    use crate::AVAILABLE_EFFECTS;
+    use crate::KEYBOARD_SEMITONES;
     use crate::beats::BeatGrid;
     use crate::inputs::AUXILIARY;
     use crate::loader::prepare;
     use crate::synth;
     use crate::track::Hotcue;
-    use crate::AVAILABLE_EFFECTS;
-    use crate::KEYBOARD_SEMITONES;
 
     const SR: f64 = 48_000.0;
 

@@ -212,10 +212,8 @@ impl EditorWindow {
             }
             moved = true;
         }
-        if moved {
-            if let Ok(parent) = parent_of(window) {
-                pin_top_left(parent);
-            }
+        if moved && let Ok(parent) = parent_of(window) {
+            pin_top_left(parent);
         }
     }
 

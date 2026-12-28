@@ -4,7 +4,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use super::{beats, glide, soft, tap, Ctx, Echo, Line, KNOBS};
+use super::{Ctx, Echo, KNOBS, Line, beats, glide, soft, tap};
 use crate::dsp::Svf;
 
 // ---------------------------------------------------------------------------
@@ -1713,7 +1713,7 @@ mod tests {
         // A 5 kHz sine at full drive: everything audible that isn't one of
         // its harmonics (aliasing folded back from above Nyquist) stays
         // 60 dB under the fundamental.
-        use rustfft::{num_complex::Complex, FftPlanner};
+        use rustfft::{FftPlanner, num_complex::Complex};
         let sr = 48_000.0;
         let mut d = Drive::new(sr);
         d.prepare(&[1.0, 1.0, 0.0, 0.0], Ctx { sample_rate: sr, beat_seconds: 0.5, beat: None });

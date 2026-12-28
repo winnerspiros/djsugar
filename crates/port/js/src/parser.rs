@@ -136,19 +136,11 @@ impl<'a> Parser<'a> {
     }
 
     fn expect(&mut self, p: &str) -> Result<()> {
-        if self.eat(p)? {
-            Ok(())
-        } else {
-            self.err(format!("expected `{p}`, found {:?}", self.tok.tok))
-        }
+        if self.eat(p)? { Ok(()) } else { self.err(format!("expected `{p}`, found {:?}", self.tok.tok)) }
     }
 
     fn expect_word(&mut self, w: &str) -> Result<()> {
-        if self.eat_word(w)? {
-            Ok(())
-        } else {
-            self.err(format!("expected `{w}`"))
-        }
+        if self.eat_word(w)? { Ok(()) } else { self.err(format!("expected `{w}`")) }
     }
 
     /// A statement's end: `;`, or a line break, `}` or the end standing in.
@@ -726,7 +718,10 @@ impl<'a> Parser<'a> {
                 PropKey::Computed(Box::new(e))
             }
             other => {
-                return Err(SyntaxError { message: format!("expected a property name, found {other:?}"), pos: t.start })
+                return Err(SyntaxError {
+                    message: format!("expected a property name, found {other:?}"),
+                    pos: t.start,
+                });
             }
         })
     }
@@ -768,25 +763,25 @@ impl<'a> Parser<'a> {
         }
         let start = self.tok.start;
         let left = self.conditional(allow_in)?;
-        if let Tok::Punct(op) = self.tok.tok {
-            if ASSIGN_OPS.contains(&op) {
-                let target = if op == "=" {
-                    to_pattern(left, false)
-                } else {
-                    match left {
-                        e @ (Expr::Ident(..) | Expr::Member(..) | Expr::Index(..) | Expr::PrivateMember(..)) => {
-                            Some(simple_pattern(e))
-                        }
-                        _ => None,
+        if let Tok::Punct(op) = self.tok.tok
+            && ASSIGN_OPS.contains(&op)
+        {
+            let target = if op == "=" {
+                to_pattern(left, false)
+            } else {
+                match left {
+                    e @ (Expr::Ident(..) | Expr::Member(..) | Expr::Index(..) | Expr::PrivateMember(..)) => {
+                        Some(simple_pattern(e))
                     }
-                };
-                let Some(target) = target else {
-                    return Err(SyntaxError { message: "invalid assignment target".into(), pos: start });
-                };
-                self.bump()?;
-                let value = self.assignment(allow_in)?;
-                return Ok(Expr::Assign(op, Box::new(target), Box::new(value)));
-            }
+                    _ => None,
+                }
+            };
+            let Some(target) = target else {
+                return Err(SyntaxError { message: "invalid assignment target".into(), pos: start });
+            };
+            self.bump()?;
+            let value = self.assignment(allow_in)?;
+            return Ok(Expr::Assign(op, Box::new(target), Box::new(value)));
         }
         Ok(left)
     }
@@ -1409,18 +1404,24 @@ mod tests {
 
     #[test]
     fn statements_and_semicolons() {
-        let p = ok("var a = 1\nlet b = 2; const c = a + b\nif (a) b = 3; else { c }\nfor (var i = 0; i < 3; i++) {}\nwhile (0) ;\ndo a++; while (a < 3)\nswitch (a) { case 1: break; default: }\ntry { throw 1 } catch (e) {} finally {}\nl: for (const x of [1]) continue l;\nfor (k in {}) ;");
+        let p = ok(
+            "var a = 1\nlet b = 2; const c = a + b\nif (a) b = 3; else { c }\nfor (var i = 0; i < 3; i++) {}\nwhile (0) ;\ndo a++; while (a < 3)\nswitch (a) { case 1: break; default: }\ntry { throw 1 } catch (e) {} finally {}\nl: for (const x of [1]) continue l;\nfor (k in {}) ;",
+        );
         assert_eq!(p.body.len(), 11);
     }
 
     #[test]
     fn functions_arrows_and_classes() {
-        ok("function f(a, b = 2, ...c) { return a }\nconst g = (x, {y, z: [w] = []}) => x + y;\nconst h = async x => await x;\nconst k = () => ({});\nclass A extends B { #p = 1; static s = 2; constructor() { super(); this.#p++; } get v() { return this.#p } set v(x) {} static { this.t = 3 } *gen() { yield 1 } async m() {} }");
+        ok(
+            "function f(a, b = 2, ...c) { return a }\nconst g = (x, {y, z: [w] = []}) => x + y;\nconst h = async x => await x;\nconst k = () => ({});\nclass A extends B { #p = 1; static s = 2; constructor() { super(); this.#p++; } get v() { return this.#p } set v(x) {} static { this.t = 3 } *gen() { yield 1 } async m() {} }",
+        );
     }
 
     #[test]
     fn expressions() {
-        ok("a?.b?.[c]?.(d); x ?? y; a ** -b === undefined; `t${a + `n${b}`}`; tag`x`; /re[/]/g.test(s); a = b = c; [a, b] = [b, a]; ({a, b} = o); new A.B(); new A; typeof x === 'y'; void 0; delete o.p; x => y => x * y; !function(){}(); a ? b : c ? d : e; #x in o === false || 1");
+        ok(
+            "a?.b?.[c]?.(d); x ?? y; a ** -b === undefined; `t${a + `n${b}`}`; tag`x`; /re[/]/g.test(s); a = b = c; [a, b] = [b, a]; ({a, b} = o); new A.B(); new A; typeof x === 'y'; void 0; delete o.p; x => y => x * y; !function(){}(); a ? b : c ? d : e; #x in o === false || 1",
+        );
     }
 
     #[test]

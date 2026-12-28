@@ -2,12 +2,12 @@
 //! the audio thread reading it back waits on the system for as long as that takes. A helper reads the next seconds
 //! of each deck a page at a time instead, so the audio thread finds them there.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::track::Audio;
 use crate::NUM_DECKS;
+use crate::track::Audio;
 
 /// Seconds behind and ahead of the play position kept in memory: more than a buffer at the fastest tempo, and
 /// more than the helper can be held up on a busy phone.

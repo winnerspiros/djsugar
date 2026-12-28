@@ -9,12 +9,12 @@
 #![allow(non_snake_case)]
 
 use std::cell::Cell;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{CString, c_char, c_void};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{ptr, slice};
 
-use vst3::{uid, Class, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*};
+use vst3::{Class, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*, uid};
 
 fn copy_cstring(src: &str, dst: &mut [c_char]) {
     let c_string = CString::new(src).unwrap_or_else(|_| CString::default());
@@ -24,10 +24,10 @@ fn copy_cstring(src: &str, dst: &mut [c_char]) {
         *dst = *src as c_char;
     }
 
-    if bytes.len() > dst.len() {
-        if let Some(last) = dst.last_mut() {
-            *last = 0;
-        }
+    if bytes.len() > dst.len()
+        && let Some(last) = dst.last_mut()
+    {
+        *last = 0;
     }
 }
 
@@ -46,13 +46,15 @@ fn copy_wstring(src: &str, dst: &mut [TChar]) {
 }
 
 unsafe fn len_wstring(string: *const TChar) -> usize {
-    let mut len = 0;
+    unsafe {
+        let mut len = 0;
 
-    while *string.offset(len) != 0 {
-        len += 1;
+        while *string.offset(len) != 0 {
+            len += 1;
+        }
+
+        len as usize
     }
-
-    len as usize
 }
 
 const PLUGIN_NAME: &str = "DJ Sugar Test Gain";
@@ -86,8 +88,10 @@ impl IPluginBaseTrait for GainProcessor {
 
 impl IComponentTrait for GainProcessor {
     unsafe fn getControllerClassId(&self, class_id: *mut TUID) -> tresult {
-        *class_id = GainController::CID;
-        kResultOk
+        unsafe {
+            *class_id = GainController::CID;
+            kResultOk
+        }
     }
 
     unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
@@ -111,51 +115,53 @@ impl IComponentTrait for GainProcessor {
     }
 
     unsafe fn getBusInfo(&self, mediaType: MediaType, dir: BusDirection, index: i32, bus: *mut BusInfo) -> tresult {
-        match mediaType as MediaTypes {
-            MediaTypes_::kAudio => match dir as BusDirections {
-                BusDirections_::kInput => match index {
-                    0 => {
-                        let bus = &mut *bus;
+        unsafe {
+            match mediaType as MediaTypes {
+                MediaTypes_::kAudio => match dir as BusDirections {
+                    BusDirections_::kInput => match index {
+                        0 => {
+                            let bus = &mut *bus;
 
-                        bus.mediaType = MediaTypes_::kAudio as MediaType;
-                        bus.direction = BusDirections_::kInput as BusDirection;
-                        bus.channelCount = 2;
-                        copy_wstring("Input", &mut bus.name);
-                        bus.busType = BusTypes_::kMain as BusType;
-                        bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
+                            bus.mediaType = MediaTypes_::kAudio as MediaType;
+                            bus.direction = BusDirections_::kInput as BusDirection;
+                            bus.channelCount = 2;
+                            copy_wstring("Input", &mut bus.name);
+                            bus.busType = BusTypes_::kMain as BusType;
+                            bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
 
-                        kResultOk
-                    }
+                            kResultOk
+                        }
+                        _ => kInvalidArgument,
+                    },
+                    BusDirections_::kOutput => match index {
+                        0 => {
+                            let bus = &mut *bus;
+
+                            bus.mediaType = MediaTypes_::kAudio as MediaType;
+                            bus.direction = BusDirections_::kOutput as BusDirection;
+                            bus.channelCount = 2;
+                            copy_wstring("Output", &mut bus.name);
+                            bus.busType = BusTypes_::kMain as BusType;
+                            bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32 as uint32;
+
+                            kResultOk
+                        }
+                        _ => kInvalidArgument,
+                    },
                     _ => kInvalidArgument,
                 },
-                BusDirections_::kOutput => match index {
-                    0 => {
-                        let bus = &mut *bus;
-
-                        bus.mediaType = MediaTypes_::kAudio as MediaType;
-                        bus.direction = BusDirections_::kOutput as BusDirection;
-                        bus.channelCount = 2;
-                        copy_wstring("Output", &mut bus.name);
-                        bus.busType = BusTypes_::kMain as BusType;
-                        bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32 as uint32;
-
-                        kResultOk
-                    }
-                    _ => kInvalidArgument,
-                },
+                MediaTypes_::kEvent if dir as BusDirections == BusDirections_::kInput && index == 0 => {
+                    let bus = &mut *bus;
+                    bus.mediaType = MediaTypes_::kEvent as MediaType;
+                    bus.direction = BusDirections_::kInput as BusDirection;
+                    bus.channelCount = 16;
+                    copy_wstring("Notes", &mut bus.name);
+                    bus.busType = BusTypes_::kMain as BusType;
+                    bus.flags = 0;
+                    kResultOk
+                }
                 _ => kInvalidArgument,
-            },
-            MediaTypes_::kEvent if dir as BusDirections == BusDirections_::kInput && index == 0 => {
-                let bus = &mut *bus;
-                bus.mediaType = MediaTypes_::kEvent as MediaType;
-                bus.direction = BusDirections_::kInput as BusDirection;
-                bus.channelCount = 16;
-                copy_wstring("Notes", &mut bus.name);
-                bus.busType = BusTypes_::kMain as BusType;
-                bus.flags = 0;
-                kResultOk
             }
-            _ => kInvalidArgument,
         }
     }
 
@@ -188,36 +194,40 @@ impl IAudioProcessorTrait for GainProcessor {
         outputs: *mut SpeakerArrangement,
         num_outs: i32,
     ) -> tresult {
-        if num_ins != 1 || num_outs != 1 {
-            return kResultFalse;
-        }
+        unsafe {
+            if num_ins != 1 || num_outs != 1 {
+                return kResultFalse;
+            }
 
-        if *inputs != SpeakerArr::kStereo || *outputs != SpeakerArr::kStereo {
-            return kResultFalse;
-        }
+            if *inputs != SpeakerArr::kStereo || *outputs != SpeakerArr::kStereo {
+                return kResultFalse;
+            }
 
-        kResultTrue
+            kResultTrue
+        }
     }
 
     unsafe fn getBusArrangement(&self, dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
-        match dir as BusDirections {
-            BusDirections_::kInput => {
-                if index == 0 {
-                    *arr = SpeakerArr::kStereo;
-                    kResultOk
-                } else {
-                    kInvalidArgument
+        unsafe {
+            match dir as BusDirections {
+                BusDirections_::kInput => {
+                    if index == 0 {
+                        *arr = SpeakerArr::kStereo;
+                        kResultOk
+                    } else {
+                        kInvalidArgument
+                    }
                 }
-            }
-            BusDirections_::kOutput => {
-                if index == 0 {
-                    *arr = SpeakerArr::kStereo;
-                    kResultOk
-                } else {
-                    kInvalidArgument
+                BusDirections_::kOutput => {
+                    if index == 0 {
+                        *arr = SpeakerArr::kStereo;
+                        kResultOk
+                    } else {
+                        kInvalidArgument
+                    }
                 }
+                _ => kInvalidArgument,
             }
-            _ => kInvalidArgument,
         }
     }
 
@@ -242,85 +252,87 @@ impl IAudioProcessorTrait for GainProcessor {
     }
 
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
-        let process_data = &*data;
+        unsafe {
+            let process_data = &*data;
 
-        if let Some(param_changes) = ComRef::from_raw(process_data.inputParameterChanges) {
-            let param_count = param_changes.getParameterCount();
-            for param_index in 0..param_count {
-                if let Some(param_queue) = ComRef::from_raw(param_changes.getParameterData(param_index)) {
-                    let param_id = param_queue.getParameterId();
-                    let point_count = param_queue.getPointCount();
+            if let Some(param_changes) = ComRef::from_raw(process_data.inputParameterChanges) {
+                let param_count = param_changes.getParameterCount();
+                for param_index in 0..param_count {
+                    if let Some(param_queue) = ComRef::from_raw(param_changes.getParameterData(param_index)) {
+                        let param_id = param_queue.getParameterId();
+                        let point_count = param_queue.getPointCount();
 
-                    let mut sample_offset = 0;
-                    let mut value = 0.0;
-                    let result = param_queue.getPoint(point_count - 1, &mut sample_offset, &mut value);
-                    if result == kResultOk {
-                        match param_id {
-                            0 => self.gain.store(value.to_bits(), Ordering::Relaxed),
-                            1 => self.tempo_out.store(value.to_bits(), Ordering::Relaxed),
-                            _ => {}
+                        let mut sample_offset = 0;
+                        let mut value = 0.0;
+                        let result = param_queue.getPoint(point_count - 1, &mut sample_offset, &mut value);
+                        if result == kResultOk {
+                            match param_id {
+                                0 => self.gain.store(value.to_bits(), Ordering::Relaxed),
+                                1 => self.tempo_out.store(value.to_bits(), Ordering::Relaxed),
+                                _ => {}
+                            }
                         }
                     }
                 }
             }
-        }
 
-        let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
+            let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
 
-        let num_samples = process_data.numSamples as usize;
+            let num_samples = process_data.numSamples as usize;
 
-        if process_data.numInputs != 1 || process_data.numOutputs != 1 {
-            return kResultOk;
-        }
+            if process_data.numInputs != 1 || process_data.numOutputs != 1 {
+                return kResultOk;
+            }
 
-        let input_buses = slice::from_raw_parts(process_data.inputs, process_data.numInputs as usize);
-        let output_buses = slice::from_raw_parts(process_data.outputs, process_data.numOutputs as usize);
+            let input_buses = slice::from_raw_parts(process_data.inputs, process_data.numInputs as usize);
+            let output_buses = slice::from_raw_parts(process_data.outputs, process_data.numOutputs as usize);
 
-        if input_buses[0].numChannels != 2 || output_buses[0].numChannels != 2 {
-            return kResultOk;
-        }
+            if input_buses[0].numChannels != 2 || output_buses[0].numChannels != 2 {
+                return kResultOk;
+            }
 
-        let input_channels =
-            slice::from_raw_parts(input_buses[0].__field0.channelBuffers32, input_buses[0].numChannels as usize);
-        let output_channels =
-            slice::from_raw_parts(output_buses[0].__field0.channelBuffers32, output_buses[0].numChannels as usize);
+            let input_channels =
+                slice::from_raw_parts(input_buses[0].__field0.channelBuffers32, input_buses[0].numChannels as usize);
+            let output_channels =
+                slice::from_raw_parts(output_buses[0].__field0.channelBuffers32, output_buses[0].numChannels as usize);
 
-        let input_l = slice::from_raw_parts(input_channels[0], num_samples);
-        let input_r = slice::from_raw_parts(input_channels[1], num_samples);
-        let output_l = slice::from_raw_parts_mut(output_channels[0], num_samples);
-        let output_r = slice::from_raw_parts_mut(output_channels[1], num_samples);
+            let input_l = slice::from_raw_parts(input_channels[0], num_samples);
+            let input_r = slice::from_raw_parts(input_channels[1], num_samples);
+            let output_l = slice::from_raw_parts_mut(output_channels[0], num_samples);
+            let output_r = slice::from_raw_parts_mut(output_channels[1], num_samples);
 
-        for i in 0..num_samples {
-            output_l[i] = gain * input_l[i];
-            output_r[i] = gain * input_r[i];
-        }
+            for i in 0..num_samples {
+                output_l[i] = gain * input_l[i];
+                output_r[i] = gain * input_r[i];
+            }
 
-        if f64::from_bits(self.tempo_out.load(Ordering::Relaxed)) > 0.5 && num_samples > 0 {
-            let ctx = process_data.processContext;
-            output_l[0] = if !ctx.is_null() && (*ctx).state & ProcessContext_::StatesAndFlags_::kTempoValid as u32 != 0
-            {
-                (*ctx).tempo as f32
-            } else {
-                -1.0
-            };
-            // The key of the block's first note-on, in the second sample.
-            if num_samples > 1 {
-                output_l[1] = -1.0;
-                if let Some(events) = ComRef::from_raw(process_data.inputEvents) {
-                    for i in 0..events.getEventCount() {
-                        let mut e: Event = std::mem::zeroed();
-                        if events.getEvent(i, &mut e) == kResultOk
-                            && e.r#type == Event_::EventTypes_::kNoteOnEvent as u16
-                        {
-                            output_l[1] = e.__field0.noteOn.pitch as f32;
-                            break;
+            if f64::from_bits(self.tempo_out.load(Ordering::Relaxed)) > 0.5 && num_samples > 0 {
+                let ctx = process_data.processContext;
+                output_l[0] =
+                    if !ctx.is_null() && (*ctx).state & ProcessContext_::StatesAndFlags_::kTempoValid as u32 != 0 {
+                        (*ctx).tempo as f32
+                    } else {
+                        -1.0
+                    };
+                // The key of the block's first note-on, in the second sample.
+                if num_samples > 1 {
+                    output_l[1] = -1.0;
+                    if let Some(events) = ComRef::from_raw(process_data.inputEvents) {
+                        for i in 0..events.getEventCount() {
+                            let mut e: Event = std::mem::zeroed();
+                            if events.getEvent(i, &mut e) == kResultOk
+                                && e.r#type == Event_::EventTypes_::kNoteOnEvent as u16
+                            {
+                                output_l[1] = e.__field0.noteOn.pitch as f32;
+                                break;
+                            }
                         }
                     }
                 }
             }
-        }
 
-        kResultOk
+            kResultOk
+        }
     }
 
     unsafe fn getTailSamples(&self) -> u32 {
@@ -378,36 +390,38 @@ impl IEditControllerTrait for GainController {
     }
 
     unsafe fn getParameterInfo(&self, param_index: i32, info: *mut ParameterInfo) -> tresult {
-        match param_index {
-            0 => {
-                let info = &mut *info;
+        unsafe {
+            match param_index {
+                0 => {
+                    let info = &mut *info;
 
-                info.id = 0;
-                copy_wstring("Gain", &mut info.title);
-                copy_wstring("Gain", &mut info.shortTitle);
-                copy_wstring("", &mut info.units);
-                info.stepCount = 0;
-                info.defaultNormalizedValue = 1.0;
-                info.unitId = 0;
-                info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
+                    info.id = 0;
+                    copy_wstring("Gain", &mut info.title);
+                    copy_wstring("Gain", &mut info.shortTitle);
+                    copy_wstring("", &mut info.units);
+                    info.stepCount = 0;
+                    info.defaultNormalizedValue = 1.0;
+                    info.unitId = 0;
+                    info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
 
-                kResultOk
+                    kResultOk
+                }
+                1 => {
+                    let info = &mut *info;
+
+                    info.id = 1;
+                    copy_wstring("Tempo out", &mut info.title);
+                    copy_wstring("Tempo out", &mut info.shortTitle);
+                    copy_wstring("", &mut info.units);
+                    info.stepCount = 1;
+                    info.defaultNormalizedValue = 0.0;
+                    info.unitId = 0;
+                    info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
+
+                    kResultOk
+                }
+                _ => kInvalidArgument,
             }
-            1 => {
-                let info = &mut *info;
-
-                info.id = 1;
-                copy_wstring("Tempo out", &mut info.title);
-                copy_wstring("Tempo out", &mut info.shortTitle);
-                copy_wstring("", &mut info.units);
-                info.stepCount = 1;
-                info.defaultNormalizedValue = 0.0;
-                info.unitId = 0;
-                info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
-
-                kResultOk
-            }
-            _ => kInvalidArgument,
         }
     }
 
@@ -425,18 +439,20 @@ impl IEditControllerTrait for GainController {
     }
 
     unsafe fn getParamValueByString(&self, id: u32, string: *mut TChar, value_normalized: *mut f64) -> tresult {
-        match id {
-            0 => {
-                let len = len_wstring(string as *const TChar);
-                if let Ok(string) = String::from_utf16(slice::from_raw_parts(string as *const u16, len)) {
-                    if let Ok(value) = f64::from_str(&string) {
+        unsafe {
+            match id {
+                0 => {
+                    let len = len_wstring(string as *const TChar);
+                    if let Ok(string) = String::from_utf16(slice::from_raw_parts(string as *const u16, len))
+                        && let Ok(value) = f64::from_str(&string)
+                    {
                         *value_normalized = value;
                         return kResultOk;
                     }
+                    kInvalidArgument
                 }
-                kInvalidArgument
+                _ => kInvalidArgument,
             }
-            _ => kInvalidArgument,
         }
     }
 
@@ -488,35 +504,39 @@ impl Class for Factory {
 
 impl IPluginFactory2Trait for Factory {
     unsafe fn getClassInfo2(&self, index: i32, info: *mut PClassInfo2) -> tresult {
-        let mut base: PClassInfo = std::mem::zeroed();
-        let r = self.getClassInfo(index, &mut base);
-        if r != kResultOk {
-            return r;
+        unsafe {
+            let mut base: PClassInfo = std::mem::zeroed();
+            let r = self.getClassInfo(index, &mut base);
+            if r != kResultOk {
+                return r;
+            }
+            let info = &mut *info;
+            info.cid = base.cid;
+            info.cardinality = base.cardinality;
+            info.category = base.category;
+            info.name = base.name;
+            info.classFlags = 0;
+            copy_cstring(if index == 0 { "Fx" } else { "" }, &mut info.subCategories);
+            copy_cstring("DJ Sugar", &mut info.vendor);
+            copy_cstring("1.0.0", &mut info.version);
+            copy_cstring("VST 3.8.0", &mut info.sdkVersion);
+            kResultOk
         }
-        let info = &mut *info;
-        info.cid = base.cid;
-        info.cardinality = base.cardinality;
-        info.category = base.category;
-        info.name = base.name;
-        info.classFlags = 0;
-        copy_cstring(if index == 0 { "Fx" } else { "" }, &mut info.subCategories);
-        copy_cstring("DJ Sugar", &mut info.vendor);
-        copy_cstring("1.0.0", &mut info.version);
-        copy_cstring("VST 3.8.0", &mut info.sdkVersion);
-        kResultOk
     }
 }
 
 impl IPluginFactoryTrait for Factory {
     unsafe fn getFactoryInfo(&self, info: *mut PFactoryInfo) -> tresult {
-        let info = &mut *info;
+        unsafe {
+            let info = &mut *info;
 
-        copy_cstring("DJ Sugar", &mut info.vendor);
-        copy_cstring("https://github.com/winnerspiros/djsugar", &mut info.url);
-        copy_cstring("", &mut info.email);
-        info.flags = PFactoryInfo_::FactoryFlags_::kUnicode as int32;
+            copy_cstring("DJ Sugar", &mut info.vendor);
+            copy_cstring("https://github.com/winnerspiros/djsugar", &mut info.url);
+            copy_cstring("", &mut info.email);
+            info.flags = PFactoryInfo_::FactoryFlags_::kUnicode as int32;
 
-        kResultOk
+            kResultOk
+        }
     }
 
     unsafe fn countClasses(&self) -> i32 {
@@ -524,41 +544,45 @@ impl IPluginFactoryTrait for Factory {
     }
 
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
-        match index {
-            0 => {
-                let info = &mut *info;
-                info.cid = GainProcessor::CID;
-                info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
-                copy_cstring("Audio Module Class", &mut info.category);
-                copy_cstring(PLUGIN_NAME, &mut info.name);
+        unsafe {
+            match index {
+                0 => {
+                    let info = &mut *info;
+                    info.cid = GainProcessor::CID;
+                    info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
+                    copy_cstring("Audio Module Class", &mut info.category);
+                    copy_cstring(PLUGIN_NAME, &mut info.name);
 
-                kResultOk
-            }
-            1 => {
-                let info = &mut *info;
-                info.cid = GainController::CID;
-                info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
-                copy_cstring("Component Controller Class", &mut info.category);
-                copy_cstring(PLUGIN_NAME, &mut info.name);
+                    kResultOk
+                }
+                1 => {
+                    let info = &mut *info;
+                    info.cid = GainController::CID;
+                    info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
+                    copy_cstring("Component Controller Class", &mut info.category);
+                    copy_cstring(PLUGIN_NAME, &mut info.name);
 
-                kResultOk
+                    kResultOk
+                }
+                _ => kInvalidArgument,
             }
-            _ => kInvalidArgument,
         }
     }
 
     unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
-        let instance = match *(cid as *const TUID) {
-            GainProcessor::CID => Some(ComWrapper::new(GainProcessor::new()).to_com_ptr::<FUnknown>().unwrap()),
-            GainController::CID => Some(ComWrapper::new(GainController::new()).to_com_ptr::<FUnknown>().unwrap()),
-            _ => None,
-        };
+        unsafe {
+            let instance = match *(cid as *const TUID) {
+                GainProcessor::CID => Some(ComWrapper::new(GainProcessor::new()).to_com_ptr::<FUnknown>().unwrap()),
+                GainController::CID => Some(ComWrapper::new(GainController::new()).to_com_ptr::<FUnknown>().unwrap()),
+                _ => None,
+            };
 
-        if let Some(instance) = instance {
-            let ptr = instance.as_ptr();
-            ((*(*ptr).vtbl).queryInterface)(ptr, iid as *mut TUID, obj)
-        } else {
-            kInvalidArgument
+            if let Some(instance) = instance {
+                let ptr = instance.as_ptr();
+                ((*(*ptr).vtbl).queryInterface)(ptr, iid as *mut TUID, obj)
+            } else {
+                kInvalidArgument
+            }
         }
     }
 }
@@ -588,18 +612,18 @@ extern "system" fn BundleExit() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "system" fn ModuleEntry(_library_handle: *mut c_void) -> bool {
     true
 }
 
 #[cfg(target_os = "linux")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "system" fn ModuleExit() -> bool {
     true
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
     ComWrapper::new(Factory {}).to_com_ptr::<IPluginFactory>().unwrap().into_raw()
 }

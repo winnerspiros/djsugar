@@ -121,10 +121,10 @@ pub(crate) fn present() -> String {
 
 /// The cpal host devices are listed and opened through: the picked one if it is running, else Auto's.
 pub(crate) fn host() -> cpal::Host {
-    if let Driver::Host(id) = driver() {
-        if let Ok(h) = cpal::host_from_id(id) {
-            return h;
-        }
+    if let Driver::Host(id) = driver()
+        && let Ok(h) = cpal::host_from_id(id)
+    {
+        return h;
     }
     auto_host()
 }

@@ -3,8 +3,8 @@
 //! hardware is, from [`hardware_position`].
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use djsugar_control::ConfigKey;
@@ -78,11 +78,11 @@ pub(crate) fn note(key: &ConfigKey, parameter: f64, port: &str) {
 /// Forgets `key`'s position, if `port` noted it.
 pub(crate) fn forget(key: &ConfigKey, port: &str) {
     let mut p = POSITIONS.lock().unwrap();
-    if let Some(p) = p.as_mut() {
-        if p.get(key).is_some_and(|old| old.port == port) {
-            p.remove(key);
-            VERSION.fetch_add(1, Ordering::Relaxed);
-        }
+    if let Some(p) = p.as_mut()
+        && p.get(key).is_some_and(|old| old.port == port)
+    {
+        p.remove(key);
+        VERSION.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -189,11 +189,7 @@ fn scaled(current: f64, prev: f64, new: f64) -> f64 {
     } else {
         current
     };
-    if (v - new).abs() <= THRESHOLD {
-        new
-    } else {
-        v.clamp(0.0, 1.0)
-    }
+    if (v - new).abs() <= THRESHOLD { new } else { v.clamp(0.0, 1.0) }
 }
 
 #[cfg(test)]

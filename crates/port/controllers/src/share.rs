@@ -21,11 +21,7 @@ fn script(file: &str, bundled: &Path, own_dir: &Path) -> Option<PathBuf> {
 /// The folder an own mapping's scripts are read from: DJ Sugar's own unless one is only among the kept ones.
 pub fn scripts_for(m: &DjSugarMapping, bundled: &Path, own_dir: &Path) -> PathBuf {
     let shipped = m.scripts.iter().all(|(f, _)| bundled.join(f).is_file());
-    if shipped {
-        bundled.to_path_buf()
-    } else {
-        scripts_dir(own_dir)
-    }
+    if shipped { bundled.to_path_buf() } else { scripts_dir(own_dir) }
 }
 
 /// `m` as a file to hand on: the scripts it names that DJ Sugar doesn't ship go inside it.
@@ -69,10 +65,10 @@ pub fn import(file: &Path, bundled: &Path, own_dir: &Path) -> Result<OwnMapping,
         let Some(f) = Path::new(&f).file_name() else { continue };
         std::fs::write(keep.join(f), text).map_err(|e| e.to_string())?;
     }
-    if mapping.scripts.iter().any(|(f, _)| !bundled.join(f).is_file()) {
-        if let Some(req) = script(REQUIRED_SCRIPT, bundled, own_dir) {
-            let _ = std::fs::copy(req, keep.join(REQUIRED_SCRIPT));
-        }
+    if mapping.scripts.iter().any(|(f, _)| !bundled.join(f).is_file())
+        && let Some(req) = script(REQUIRED_SCRIPT, bundled, own_dir)
+    {
+        let _ = std::fs::copy(req, keep.join(REQUIRED_SCRIPT));
     }
     let taken: Vec<String> = own::all(own_dir).into_iter().map(|m| m.name).collect();
     let title =

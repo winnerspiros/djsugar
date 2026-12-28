@@ -107,11 +107,7 @@ pub fn models() -> String {
     let loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
     let said: Vec<String> =
         loaded.iter().map(|(_, name, chip, b)| format!("{name} on {chip} {} MB", b >> 20)).collect();
-    if said.is_empty() {
-        "none".to_owned()
-    } else {
-        said.join(", ")
-    }
+    if said.is_empty() { "none".to_owned() } else { said.join(", ") }
 }
 
 /// Hands the pages that freed memory leaves behind back to the system, after a heavy job: the allocator keeps

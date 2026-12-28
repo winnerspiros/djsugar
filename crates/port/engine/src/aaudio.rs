@@ -2,7 +2,7 @@
 //! latency, or the phone's effects path, each falling to the next when refused, the queue tuned by its dry runs.
 //! The callback renders, converts and counts; a watcher thread does the rest (timestamps, disconnects, idling).
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,9 +11,9 @@ use crate::aaudio_ffi::{
 };
 
 use crate::output::Health;
-use crate::quirks::{Quirks, NATIVE_RATE};
+use crate::quirks::{NATIVE_RATE, Quirks};
 use crate::resample::{Quality, Resampler};
-use crate::stream_policy::{frames_ahead, Idle, Idler, Reopen, Restarts};
+use crate::stream_policy::{Idle, Idler, Reopen, Restarts, frames_ahead};
 use crate::tuner::Tuner;
 
 /// Which of AAudio's paths a stream takes.

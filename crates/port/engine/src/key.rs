@@ -2,8 +2,8 @@
 //! track, correlated with the major and minor chord profiles of Noland and Sandler (the ones in qm-dsp's `GetKeyMode`) in all 24 keys. Audio
 //! arrives at the analyser's full rate; the low and mid bands (below about 2.5 kHz) are mixed to mono and decimated to around 11 kHz first.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
@@ -69,21 +69,13 @@ impl Key {
 
     /// The key on the wheel the settings pick: Camelot, or Open Key.
     pub fn wheel(self) -> String {
-        if notation() == Notation::OpenKey {
-            self.open_key()
-        } else {
-            self.camelot()
-        }
+        if notation() == Notation::OpenKey { self.open_key() } else { self.camelot() }
     }
 
     /// The key as shown: on the wheel ([`Key::wheel`]) or as notes
     /// ([`Key::name`]).
     pub fn label(self, wheel: bool) -> String {
-        if wheel {
-            self.wheel()
-        } else {
-            self.name()
-        }
+        if wheel { self.wheel() } else { self.name() }
     }
 
     /// Reads a key as tags and DJ software write it: Camelot ("8A"), Open
@@ -258,11 +250,7 @@ impl Mixing {
     }
 
     pub fn from_id(id: u8) -> Mixing {
-        if id == 1 {
-            Mixing::Fuzzy
-        } else {
-            Mixing::Harmonic
-        }
+        if id == 1 { Mixing::Fuzzy } else { Mixing::Harmonic }
     }
 }
 
@@ -477,11 +465,7 @@ fn correlate(data: &[f64; BINS_PER_OCTAVE], profile: &[f64; BINS_PER_OCTAVE], sh
         b += p * p;
     }
     let den = (a * b).sqrt();
-    if den > 0.0 {
-        num / den
-    } else {
-        0.0
-    }
+    if den > 0.0 { num / den } else { 0.0 }
 }
 
 #[cfg(test)]

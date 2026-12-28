@@ -234,11 +234,7 @@ impl SweepFilter {
         let v2 = self.s[c][s][1] + g * v1;
         self.s[c][s][0] = 2.0 * v1 - self.s[c][s][0];
         self.s[c][s][1] = 2.0 * v2 - self.s[c][s][1];
-        if low_pass {
-            v2
-        } else {
-            x - k * v1 - v2
-        }
+        if low_pass { v2 } else { x - k * v1 - v2 }
     }
 }
 

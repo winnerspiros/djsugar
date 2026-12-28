@@ -1,9 +1,9 @@
 //! Singers' voices coming in: a microphone (any input device, one per singer) or a phone on the same network
 //! sending its microphone (see [`super::lan`]). Each arrives as one channel through a queue the game reads.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -146,11 +146,7 @@ pub fn save_take(
 fn soft(x: f32) -> f32 {
     const KNEE: f32 = 0.8;
     let a = x.abs();
-    if a <= KNEE {
-        x
-    } else {
-        x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh())
-    }
+    if a <= KNEE { x } else { x.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh()) }
 }
 
 #[cfg(test)]

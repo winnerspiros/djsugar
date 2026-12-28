@@ -130,12 +130,14 @@ fn used() {
     *CTC_USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::time::Instant::now());
     static REAPER: std::sync::Once = std::sync::Once::new();
     REAPER.call_once(|| {
-        std::thread::spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_secs(15));
-            let last = *CTC_USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if idle_long(last, std::time::Instant::now()) && let_go() {
-                crate::note(&format!("aligner: let go of the CTC model after {} s unused", CTC_IDLE.as_secs()));
-                crate::held::give_back();
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                let last = *CTC_USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if idle_long(last, std::time::Instant::now()) && let_go() {
+                    crate::note(&format!("aligner: let go of the CTC model after {} s unused", CTC_IDLE.as_secs()));
+                    crate::held::give_back();
+                }
             }
         });
     });

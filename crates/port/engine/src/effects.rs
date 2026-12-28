@@ -3,18 +3,18 @@
 //! flanger), lent to an instance when it starts sounding and taken back once it has gone quiet, so the rack holds a few buffers instead of one big one per instance. A slot fades out before it switches, and fades in and out when it is turned on or off.
 
 use std::f32::consts::{PI, TAU};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 use djsugar_plugin_host::{Connection, Midi, Transport};
 
 use crate::controls::{
-    deck_group, effect_group, effect_unit_group, Edge, BEAT_FX_UNIT, EFFECTS_PER_UNIT, FX_DECKS, MIC_FX_UNIT,
-    NUM_DECKS, NUM_EFFECT_UNITS,
+    BEAT_FX_UNIT, EFFECTS_PER_UNIT, Edge, FX_DECKS, MIC_FX_UNIT, NUM_DECKS, NUM_EFFECT_UNITS, deck_group, effect_group,
+    effect_unit_group,
 };
 use crate::dsp::Svf;
-use crate::inputs::{input_group, MICROPHONE, NUM_INPUTS};
+use crate::inputs::{MICROPHONE, NUM_INPUTS, input_group};
 use crate::sampler::NUM_SAMPLERS;
 
 /// The built-in effects, in `loaded_effect` order.
@@ -706,15 +706,7 @@ impl SlotControls {
             let plugins = (self.num_plugins.get().round() as usize).min(MAX_PLUGINS);
             let n = (KINDS.len() + plugins) as i32;
             let cur = self.loaded_effect.get().round() as i32;
-            let next = if cur == 0 {
-                if step > 0 {
-                    1
-                } else {
-                    n
-                }
-            } else {
-                (cur - 1 + step).rem_euclid(n) + 1
-            };
+            let next = if cur == 0 { if step > 0 { 1 } else { n } } else { (cur - 1 + step).rem_euclid(n) + 1 };
             self.loaded_effect.set(next as f64);
         }
 
@@ -2150,11 +2142,7 @@ pub(crate) fn fade_step(sample_rate: f32) -> f32 {
 /// `from` moved by `by` towards `to`, stopping there.
 #[inline]
 pub(crate) fn fade(from: f32, to: f32, by: f32) -> f32 {
-    if to > from {
-        (from + by).min(to)
-    } else {
-        (from - by).max(to)
-    }
+    if to > from { (from + by).min(to) } else { (from - by).max(to) }
 }
 
 /// Per-sample glide of effect parameters towards the value read for the
@@ -3115,11 +3103,7 @@ pub const COLOR_FX: [&str; 5] = ["Filter", "Space", "Dub Echo", "Noise", "Crush"
 /// The Color FX of a `loaded_chain_preset` value ("" for none).
 pub fn color_fx_name(preset: f64) -> &'static str {
     let i = preset.round();
-    if i >= 1.0 && i <= COLOR_FX.len() as f64 {
-        COLOR_FX[i as usize - 1]
-    } else {
-        ""
-    }
+    if i >= 1.0 && i <= COLOR_FX.len() as f64 { COLOR_FX[i as usize - 1] } else { "" }
 }
 
 /// How long a Space or Dub Echo tail rings on once the knob is back in the

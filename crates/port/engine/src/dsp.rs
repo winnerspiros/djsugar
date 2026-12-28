@@ -1095,11 +1095,7 @@ impl Limiter {
         } else {
             self.loud -= 1;
             let peak = self.true_peak.push(x) / Self::MARGIN;
-            if peak > self.ceiling {
-                self.ceiling / peak
-            } else {
-                1.0
-            }
+            if peak > self.ceiling { self.ceiling / peak } else { 1.0 }
         };
         self.asking = self.asking + usize::from(need < 1.0) - usize::from(self.needed[self.at] < 1.0);
         self.needed[self.at] = need;
@@ -1145,7 +1141,7 @@ mod tests {
 
     #[test]
     fn the_isolator_splits_to_the_bit_as_seven_plain_biquads_would() {
-        use super::{Biquad, Isolator, Lr4, EQ_HIGH_HZ, EQ_LOW_HZ};
+        use super::{Biquad, EQ_HIGH_HZ, EQ_LOW_HZ, Isolator, Lr4};
         let sr = 44_100.0;
         let all = |hz| Biquad::allpass(sr, hz, std::f64::consts::FRAC_1_SQRT_2);
         let mut eq = Isolator::new(sr);

@@ -5,7 +5,7 @@
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 
 use crate::controls::Edge;
-use crate::groove::{Clock, Source, STEPS};
+use crate::groove::{Clock, STEPS, Source};
 
 pub const PADS: usize = 16;
 /// The sampler slot pad 0 plays; the decks' pads have the ones before it.

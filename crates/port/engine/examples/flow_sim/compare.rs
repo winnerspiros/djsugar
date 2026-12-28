@@ -45,11 +45,7 @@ impl Tally {
     }
 
     fn mean(self) -> f64 {
-        if self.bins == 0 {
-            0.0
-        } else {
-            self.sum / self.bins as f64
-        }
+        if self.bins == 0 { 0.0 } else { self.sum / self.bins as f64 }
     }
 }
 

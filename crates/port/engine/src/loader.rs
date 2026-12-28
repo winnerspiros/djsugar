@@ -8,13 +8,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::analysis::{analyse, detect_key, Analyser, Analysis, TempoHint};
+use crate::analysis::{Analyser, Analysis, TempoHint, analyse, detect_key};
 use crate::beats::BeatGrid;
 use crate::beats::GridEdit;
 use crate::beatthis;
 use crate::cache;
 use crate::cover::{self, Cover};
-use crate::decode::{decode, Decoder};
+use crate::decode::{Decoder, decode};
 use crate::engine::{Command, EngineInput, Returned};
 use crate::key;
 use crate::phrases;
@@ -742,11 +742,7 @@ pub(crate) fn run(
 /// load or hand-back: often while things move, so an ejected deck empties on screen promptly, and seldom on a
 /// still screen, where nothing comes back and each look only wakes the phone.
 fn collect_after(quiet: Duration) -> Duration {
-    if quiet < Duration::from_secs(3) {
-        Duration::from_millis(50)
-    } else {
-        Duration::from_millis(250)
-    }
+    if quiet < Duration::from_secs(3) { Duration::from_millis(50) } else { Duration::from_millis(250) }
 }
 
 /// Above this from the load to the first decoded block, the load says which stage held it up.

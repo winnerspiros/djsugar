@@ -4,24 +4,24 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{CString, c_char, c_void};
 use std::ptr::null_mut;
 
-use core_foundation_sys::array::{kCFTypeArrayCallBacks, CFArrayCreate, CFArrayRef};
-use core_foundation_sys::base::{kCFAllocatorDefault, CFGetTypeID, CFIndex, CFRelease, CFTypeRef};
+use core_foundation_sys::array::{CFArrayCreate, CFArrayRef, kCFTypeArrayCallBacks};
+use core_foundation_sys::base::{CFGetTypeID, CFIndex, CFRelease, CFTypeRef, kCFAllocatorDefault};
 use core_foundation_sys::dictionary::{
-    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionaryCreate, CFDictionaryRef,
+    CFDictionaryCreate, CFDictionaryRef, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
 };
 use core_foundation_sys::number::{
-    kCFNumberSInt32Type, kCFNumberSInt64Type, CFNumberCreate, CFNumberGetTypeID, CFNumberGetValue, CFNumberRef,
+    CFNumberCreate, CFNumberGetTypeID, CFNumberGetValue, CFNumberRef, kCFNumberSInt32Type, kCFNumberSInt64Type,
 };
 use core_foundation_sys::runloop::{CFRunLoopGetCurrent, CFRunLoopRef, CFRunLoopRunInMode, CFRunLoopStop};
 use core_foundation_sys::set::{CFSetGetCount, CFSetGetValues, CFSetRef};
 use core_foundation_sys::string::{
-    kCFStringEncodingUTF8, CFStringCreateWithCString, CFStringGetCString, CFStringGetTypeID, CFStringRef,
+    CFStringCreateWithCString, CFStringGetCString, CFStringGetTypeID, CFStringRef, kCFStringEncodingUTF8,
 };
 
-use crate::{DeviceInfo, BUFFER};
+use crate::{BUFFER, DeviceInfo};
 
 type IOHIDManagerRef = *mut c_void;
 type IOHIDDeviceRef = *mut c_void;
@@ -391,11 +391,7 @@ impl Device {
         // SAFETY: the length given is the slice's.
         let r =
             unsafe { IOHIDDeviceSetReport(self.device, kind, CFIndex::from(id), data.as_ptr(), data.len() as CFIndex) };
-        if r == SUCCESS {
-            Ok(())
-        } else {
-            Err(format!("IOReturn {r:#x}"))
-        }
+        if r == SUCCESS { Ok(()) } else { Err(format!("IOReturn {r:#x}")) }
     }
 
     fn get(&self, kind: IOHIDReportType, id: u8) -> Option<Vec<u8>> {

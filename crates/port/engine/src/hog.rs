@@ -45,11 +45,7 @@ pub(crate) fn default_output() -> u32 {
     // SAFETY: the system object (1) asked for a u32 into a u32.
     let r =
         unsafe { AudioObjectGetPropertyData(1, &address, 0, std::ptr::null(), &mut size, (&raw mut device).cast()) };
-    if r == 0 {
-        device
-    } else {
-        0
-    }
+    if r == 0 { device } else { 0 }
 }
 
 fn set_owner(device: u32, pid: i32) -> bool {

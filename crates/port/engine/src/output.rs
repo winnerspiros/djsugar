@@ -13,7 +13,7 @@ use djsugar_control::{ControlHandle, ControlRegistry};
 
 use crate::dsp::Dither;
 use crate::engine::{Engine, MIX_CHANNELS};
-use crate::inputs::{InputFeed, AUXILIARIES, GROOVE_BOX, MICROPHONE, NUM_AUXILIARIES, NUM_INPUTS};
+use crate::inputs::{AUXILIARIES, GROOVE_BOX, InputFeed, MICROPHONE, NUM_AUXILIARIES, NUM_INPUTS};
 
 /// What an output plays, each a stereo pair of the buffer the engine
 /// renders: the mixes, or one deck or the sampler on its own (for a DAW or
@@ -184,11 +184,7 @@ pub struct InputRoute {
 impl InputRoute {
     /// Channels it takes from the device.
     pub fn channels(&self) -> u16 {
-        if self.mono || !self.role.can_be_stereo() {
-            1
-        } else {
-            2
-        }
+        if self.mono || !self.role.can_be_stereo() { 1 } else { 2 }
     }
 }
 
@@ -473,11 +469,7 @@ fn cores_text(mask: u64) -> String {
         }
         parts.push(if c - 1 == first { format!("{first}") } else { format!("{first}-{}", c - 1) });
     }
-    if parts.is_empty() {
-        "any core".into()
-    } else {
-        parts.join(", ")
-    }
+    if parts.is_empty() { "any core".into() } else { parts.join(", ") }
 }
 
 /// How often the log says the audio thread's cores changed: a phone parks and wakes them every few seconds.
@@ -908,10 +900,10 @@ pub(crate) fn sample_rate(setup: &AudioSetup) -> f64 {
     let Some(device) = find(clock_device(setup)).or_else(|| find("")) else {
         return 44_100.0;
     };
-    if let Some(rate) = setup.sample_rate {
-        if config_at(&device, rate as f64, 1).is_some() {
-            return rate as f64;
-        }
+    if let Some(rate) = setup.sample_rate
+        && config_at(&device, rate as f64, 1).is_some()
+    {
+        return rate as f64;
     }
     let own = device.default_output_config().map_or(44_100.0, |c| c.sample_rate() as f64);
     unchosen_rate(own, cfg!(target_os = "android"), || config_at(&device, 48_000.0, 1).is_some())
@@ -920,11 +912,7 @@ pub(crate) fn sample_rate(setup: &AudioSetup) -> f64 {
 /// The rate with none chosen: a phone's own top rate is not its mixer's (the S23U offers 96 kHz over a 48 kHz
 /// mixer), so a phone runs at 48 kHz where it takes it, half the work of 96 and no resampling down after.
 fn unchosen_rate(own: f64, phone: bool, takes_48k: impl FnOnce() -> bool) -> f64 {
-    if phone && own > 48_000.0 && takes_48k() {
-        48_000.0
-    } else {
-        own
-    }
+    if phone && own > 48_000.0 && takes_48k() { 48_000.0 } else { own }
 }
 
 /// A stream config at `rate` with at least `channels` channels, preferring
@@ -2030,11 +2018,7 @@ fn fan_out(taps: &mut [Tap], channels: usize, data: &[f32]) {
 
 /// "In 1", or "In 1 & 2" for a pair.
 pub fn channel_names(first: u16, count: u16) -> String {
-    if count >= 2 {
-        format!("In {} & {}", first + 1, first + 2)
-    } else {
-        format!("In {}", first + 1)
-    }
+    if count >= 2 { format!("In {} & {}", first + 1, first + 2) } else { format!("In {}", first + 1) }
 }
 
 /// Each channel's peak on an input device since it was last read, shared between the device's

@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::UNIX_EPOCH;
 
+use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use flate2::Compression;
 
 use crate::analysis::Analysis;
 use crate::beats::{BeatGrid, GridMarker};
@@ -98,10 +98,10 @@ pub(crate) fn tags_rewritten(path: &Path, old: Option<PathBuf>) {
     let stems =
         |entry: &Path| -> Option<PathBuf> { Some(entry.parent()?.parent()?.join("stems").join(entry.file_name()?)) };
     for (from, to) in [(stems(&old), stems(&new)), (overview_file(&old), overview_file(&new))] {
-        if let (Some(from), Some(to)) = (from, to) {
-            if from.exists() {
-                let _ = fs::rename(from, to);
-            }
+        if let (Some(from), Some(to)) = (from, to)
+            && from.exists()
+        {
+            let _ = fs::rename(from, to);
         }
     }
 }

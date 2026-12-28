@@ -16,18 +16,53 @@ fn out(src: &str) -> String {
 #[test]
 fn arithmetic_and_strings() {
     assert_eq!(out("var out = 1 + 2 * 3 - 4 / 2 + 7 % 3 + 2 ** 3"), "14");
-    assert_eq!(out("var out = [Math.clz32(1), Math.imul(0xffffffff, 5), eval('1 + 2'), ArrayBuffer.isView(new Uint8Array(1))].join();"), "31,-5,3,true");
-    assert_eq!(out("function* r(n) { for (let i = 0; i < n; i++) yield i; } function* m(f, it) { for (const x of it) yield f(x); } var out = [...m(x => x * 2, r(4))].join() + [...r(0)].length;"), "0,2,4,60");
-    assert_eq!(out("class C { constructor() { this.a = 1; this.b = 2; } *[Symbol.iterator]() { for (const k in this) yield this[k]; yield* [9]; } } var out = 0; for (const v of new C()) out += v;"), "12");
-    assert_eq!(out("var it = { [Symbol.iterator]() { let i = 0; return { next: () => ({ value: i, done: i++ > 2 }) }; } }; var out = Array.from(it).join() + [...new Set([3, 3, 4])].join();"), "0,1,23,4");
-    assert_eq!(out("var p = new Proxy([1, 2], { get: (t, k) => k === '0' ? 'x' : t[k] }); var out = p[0] + p[1] + p.length + Array.isArray(p) + ('1' in p);"), "x22truetrue");
-    assert_eq!(out("var a = []; a[2] = 'c'; a[1] = 'b'; var k = ''; for (var i in a) k += i; delete a[1]; var out = k + a.length + (1 in a) + a.hasOwnProperty(2) + a[0] + [,1].length + Object.keys(new Array(3)).length;"), "123falsetrueundefined20");
+    assert_eq!(
+        out(
+            "var out = [Math.clz32(1), Math.imul(0xffffffff, 5), eval('1 + 2'), ArrayBuffer.isView(new Uint8Array(1))].join();"
+        ),
+        "31,-5,3,true"
+    );
+    assert_eq!(
+        out(
+            "function* r(n) { for (let i = 0; i < n; i++) yield i; } function* m(f, it) { for (const x of it) yield f(x); } var out = [...m(x => x * 2, r(4))].join() + [...r(0)].length;"
+        ),
+        "0,2,4,60"
+    );
+    assert_eq!(
+        out(
+            "class C { constructor() { this.a = 1; this.b = 2; } *[Symbol.iterator]() { for (const k in this) yield this[k]; yield* [9]; } } var out = 0; for (const v of new C()) out += v;"
+        ),
+        "12"
+    );
+    assert_eq!(
+        out(
+            "var it = { [Symbol.iterator]() { let i = 0; return { next: () => ({ value: i, done: i++ > 2 }) }; } }; var out = Array.from(it).join() + [...new Set([3, 3, 4])].join();"
+        ),
+        "0,1,23,4"
+    );
+    assert_eq!(
+        out(
+            "var p = new Proxy([1, 2], { get: (t, k) => k === '0' ? 'x' : t[k] }); var out = p[0] + p[1] + p.length + Array.isArray(p) + ('1' in p);"
+        ),
+        "x22truetrue"
+    );
+    assert_eq!(
+        out(
+            "var a = []; a[2] = 'c'; a[1] = 'b'; var k = ''; for (var i in a) k += i; delete a[1]; var out = k + a.length + (1 in a) + a.hasOwnProperty(2) + a[0] + [,1].length + Object.keys(new Array(3)).length;"
+        ),
+        "123falsetrueundefined20"
+    );
     assert_eq!(
         out("var o = { valueOf() { return 2; } }; var out = 1 + 2 + '3' + 4 + o + null + [5, 6] + 1 + 1;"),
         "3342null5,611"
     );
     assert_eq!(out("var o = { valueOf() { return 2; } }; var out = String(1 + o + 3) + (o + o + '');"), "64");
-    assert_eq!(out("var g = (function* () { yield 1; yield 2; })(); var a = g.next(), b = g.next(), c = g.next(); var out = [a.value, b.value, c.done, typeof Symbol.iterator].join();"), "1,2,true,string");
+    assert_eq!(
+        out(
+            "var g = (function* () { yield 1; yield 2; })(); var a = g.next(), b = g.next(), c = g.next(); var out = [a.value, b.value, c.done, typeof Symbol.iterator].join();"
+        ),
+        "1,2,true,string"
+    );
     assert_eq!(out("var out = '[Channel' + (1 + 1) + ']'"), "[Channel2]");
     assert_eq!(out("var out = (0x7f & 0x0f) | (1 << 4) ^ 3 >>> 0"), "31");
     assert_eq!(out("var out = -1 >>> 28"), "15");
@@ -64,7 +99,12 @@ fn functions_closures_and_this() {
     assert_eq!(out("var o = { v: 3, f() { return [1].map(() => this.v)[0]; } }; var out = o.f();"), "3");
     assert_eq!(out("function f(a, b = a + 1, ...r) { return a + b + r.length; } var out = f(1) + f(1, 1, 9, 9);"), "7");
     assert_eq!(out("function f() { return arguments.length; } var out = f(1, 2, 3);"), "3");
-    assert_eq!(out("var b = function (x) { return this.k + x; }.bind({ k: 1 }, 2); var out = b() + Math.max.apply(null, [3, 9]);"), "12");
+    assert_eq!(
+        out(
+            "var b = function (x) { return this.k + x; }.bind({ k: 1 }, 2); var out = b() + Math.max.apply(null, [3, 9]);"
+        ),
+        "12"
+    );
     assert_eq!(out("var fact = function f(n) { return n < 2 ? 1 : n * f(n - 1); }; var out = fact(10);"), "3628800");
 }
 
@@ -74,9 +114,24 @@ fn control_flow() {
         out("var out = 0; for (var i = 0; i < 10; i++) { if (i % 2) continue; if (i > 6) break; out += i; }"),
         "12"
     );
-    assert_eq!(out("var out = ''; outer: for (var i = 0; i < 3; i++) { for (var j = 0; j < 3; j++) { if (j == 1) continue outer; if (i == 2) break outer; out += i + '' + j; } }"), "0010");
-    assert_eq!(out("function f(x) { switch (x) { case 1: return 'a'; case 2: case 3: return 'b'; default: return 'c'; } } var out = f(1) + f(3) + f(9);"), "abc");
-    assert_eq!(out("var out = ''; try { throw new TypeError('bad'); } catch (e) { out = e.name + ':' + e.message + (e instanceof Error); } finally { out += '!'; }"), "TypeError:badtrue!");
+    assert_eq!(
+        out(
+            "var out = ''; outer: for (var i = 0; i < 3; i++) { for (var j = 0; j < 3; j++) { if (j == 1) continue outer; if (i == 2) break outer; out += i + '' + j; } }"
+        ),
+        "0010"
+    );
+    assert_eq!(
+        out(
+            "function f(x) { switch (x) { case 1: return 'a'; case 2: case 3: return 'b'; default: return 'c'; } } var out = f(1) + f(3) + f(9);"
+        ),
+        "abc"
+    );
+    assert_eq!(
+        out(
+            "var out = ''; try { throw new TypeError('bad'); } catch (e) { out = e.name + ':' + e.message + (e instanceof Error); } finally { out += '!'; }"
+        ),
+        "TypeError:badtrue!"
+    );
     assert_eq!(out("var out = ''; for (var k in { a: 1, b: 2 }) out += k; for (const v of [3, 4]) out += v;"), "ab34");
     assert_eq!(out("var i = 0, out = 0; do { out += i; } while (++i < 4); while (i--) out++;"), "10");
     assert_eq!(out("var out; try { undefinedThing(); } catch (e) { out = e instanceof ReferenceError; }"), "true");
@@ -89,7 +144,12 @@ fn objects_arrays_and_destructuring() {
         "1-2-3-541"
     );
     assert_eq!(out("var out = [1, 2, 3, 4].filter(x => x % 2).map(x => x * 10).reduce((s, x) => s + x, 0);"), "40");
-    assert_eq!(out("var { a, b: [c, d = 5], ...rest } = { a: 1, b: [2], e: 6, f: 7 }; var out = a + c + d + Object.keys(rest).join('');"), "8ef");
+    assert_eq!(
+        out(
+            "var { a, b: [c, d = 5], ...rest } = { a: 1, b: [2], e: 6, f: 7 }; var out = a + c + d + Object.keys(rest).join('');"
+        ),
+        "8ef"
+    );
     assert_eq!(
         out("var o = { x: 1, ['y' + 1]: 2, ...{ z: 3 } }; var out = JSON.stringify(o);"),
         "{\"x\":1,\"y1\":2,\"z\":3}"
@@ -106,7 +166,12 @@ fn objects_arrays_and_destructuring() {
         out("var o = JSON.parse('{\"a\":[1,2,{\"b\":\"\\\\u0041\"}]}'); var out = o.a[2].b + o.a.length;"),
         "A3"
     );
-    assert_eq!(out("var o = { a: 1 }; delete o.a; var out = ('a' in o) + ',' + o.hasOwnProperty('a') + ',' + (o?.b?.c ?? 'none');"), "false,false,none");
+    assert_eq!(
+        out(
+            "var o = { a: 1 }; delete o.a; var out = ('a' in o) + ',' + o.hasOwnProperty('a') + ',' + (o?.b?.c ?? 'none');"
+        ),
+        "false,false,none"
+    );
     assert_eq!(out("var x = 1, y = 2; [x, y] = [y, x]; var out = x * 10 + y;"), "21");
 }
 
@@ -135,7 +200,12 @@ fn strings_methods() {
         out("var out = ' Ab,c '.trim().toLowerCase().split(',').concat('x'.padStart(3, '.')).join('|');"),
         "ab|c|..x"
     );
-    assert_eq!(out("var out = 'hello'.slice(-3) + 'hello'.substring(1, 3) + 'hello'.charCodeAt(1) + 'a-b-c'.replace('-', '+') + 'a-b'.replaceAll('-', '');"), "lloel101a+b-cab");
+    assert_eq!(
+        out(
+            "var out = 'hello'.slice(-3) + 'hello'.substring(1, 3) + 'hello'.charCodeAt(1) + 'a-b-c'.replace('-', '+') + 'a-b'.replaceAll('-', '');"
+        ),
+        "lloel101a+b-cab"
+    );
     assert_eq!(
         out("var out = 'ab'.repeat(2) + 'abc'.indexOf('c') + 'abc'.includes('d') + String.fromCharCode(72, 105);"),
         "abab2falseHi"
@@ -204,10 +274,10 @@ fn bundled_mappings() {
         for tag in xml.split("<file ").skip(1) {
             let attr =
                 |n: &str| tag.split(&format!("{n}=\"")).nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
-            if let Some(f) = attr("filename") {
-                if !files.contains(&f) {
-                    files.push(f);
-                }
+            if let Some(f) = attr("filename")
+                && !files.contains(&f)
+            {
+                files.push(f);
             }
             if let Some(p) = attr("functionprefix").filter(|p| !p.is_empty()) {
                 prefixes.push(p);
@@ -360,11 +430,36 @@ fn regular_expressions() {
 
 #[test]
 fn collections_and_bytes() {
-    assert_eq!(out("var m = new Map([[1, 'a']]); m.set('k', 2).set(NaN, 3); m.delete(1); var out = m.size + ',' + m.get(NaN) + ',' + [...m.keys()].join('/');"), "2,3,k/NaN");
-    assert_eq!(out("var s = new Set([1, 1, 2]); s.add(3); var t = 0; s.forEach(v => t += v); var out = s.size + ',' + t + s.has(2);"), "3,6true");
-    assert_eq!(out("var b = new Uint8Array([1, 2, 300]); b[0] = -1; var out = b.length + ',' + Array.from(b).join('/') + ',' + b.subarray(1).length;"), "3,255/2/44,2");
-    assert_eq!(out("var d = new DataView(new ArrayBuffer(4)); d.setUint16(0, 0x1234); d.setInt8(2, -2); var out = d.getUint8(0) + ',' + d.getUint16(0, true) + ',' + d.getUint8(2);"), "18,13330,254");
-    assert_eq!(out("var f = new Function('a', 'b', 'return a * b + this.x'); var x = 1; var out = f(3, 4) + Function('return this')().x;"), "14");
+    assert_eq!(
+        out(
+            "var m = new Map([[1, 'a']]); m.set('k', 2).set(NaN, 3); m.delete(1); var out = m.size + ',' + m.get(NaN) + ',' + [...m.keys()].join('/');"
+        ),
+        "2,3,k/NaN"
+    );
+    assert_eq!(
+        out(
+            "var s = new Set([1, 1, 2]); s.add(3); var t = 0; s.forEach(v => t += v); var out = s.size + ',' + t + s.has(2);"
+        ),
+        "3,6true"
+    );
+    assert_eq!(
+        out(
+            "var b = new Uint8Array([1, 2, 300]); b[0] = -1; var out = b.length + ',' + Array.from(b).join('/') + ',' + b.subarray(1).length;"
+        ),
+        "3,255/2/44,2"
+    );
+    assert_eq!(
+        out(
+            "var d = new DataView(new ArrayBuffer(4)); d.setUint16(0, 0x1234); d.setInt8(2, -2); var out = d.getUint8(0) + ',' + d.getUint16(0, true) + ',' + d.getUint8(2);"
+        ),
+        "18,13330,254"
+    );
+    assert_eq!(
+        out(
+            "var f = new Function('a', 'b', 'return a * b + this.x'); var x = 1; var out = f(3, 4) + Function('return this')().x;"
+        ),
+        "14"
+    );
 }
 
 /// A components-style handler: prototype methods, `this` fields, closures.
@@ -468,8 +563,18 @@ fn settings(e: &Engine, xml: &str) -> Value {
 
 #[test]
 fn loop_bindings_per_iteration() {
-    assert_eq!(ev("var fs = []; for (let i = 0; i < 3; i++) { fs.push(function () { return i; }); } fs.map(function (f) { return f(); }).join()"), "0,1,2");
-    assert_eq!(ev("var fs = []; for (const o of [0, 1]) { for (let i = 0; i < 2; i++) { fs.push(() => o + ':' + i); } } fs.map(f => f()).join()"), "0:0,0:1,1:0,1:1");
+    assert_eq!(
+        ev(
+            "var fs = []; for (let i = 0; i < 3; i++) { fs.push(function () { return i; }); } fs.map(function (f) { return f(); }).join()"
+        ),
+        "0,1,2"
+    );
+    assert_eq!(
+        ev(
+            "var fs = []; for (const o of [0, 1]) { for (let i = 0; i < 2; i++) { fs.push(() => o + ':' + i); } } fs.map(f => f()).join()"
+        ),
+        "0:0,0:1,1:0,1:1"
+    );
     assert_eq!(ev("var fs = []; for (const k in { a: 1, b: 2 }) { fs.push(() => k); } fs.map(f => f()).join()"), "a,b");
     assert_eq!(ev("var s = 0; for (let i = 0; i < 4; i++) { if (i === 1) { continue; } s += i; } s"), "5");
     assert_eq!(
@@ -526,8 +631,7 @@ fn typeof_names_and_bytes_made_from_the_host() {
 
 #[test]
 fn arrays_are_searched_and_keys_listed_as_before() {
-    let src =
-        "var a = [1, , 'x', NaN, 1]; function P() { this.b = 1; this.a = 2; } P.prototype.a = 0; P.prototype.c = 3; \
+    let src = "var a = [1, , 'x', NaN, 1]; function P() { this.b = 1; this.a = 2; } P.prototype.a = 0; P.prototype.c = 3; \
                var k = ''; for (var i in new P()) k += i; \
                var out = [a.lastIndexOf(1), a.lastIndexOf(undefined), a.lastIndexOf(NaN), a.includes(NaN), \
                a.includes(undefined), a.includes('y'), k].join();";
@@ -579,7 +683,9 @@ fn deleting_keys_joining_numbers_and_index_keys_come_out_as_before() {
 #[test]
 fn uri_functions_encode_and_decode_as_browsers_do() {
     assert_eq!(
-        out("var out = [encodeURIComponent('a b&c/d?é€'), encodeURI('http://x.y/a b?q=1&r=é#f'), decodeURIComponent('%E2%82%AC%20x%2F'), decodeURI('%2F%20%23')].join('|');"),
+        out(
+            "var out = [encodeURIComponent('a b&c/d?é€'), encodeURI('http://x.y/a b?q=1&r=é#f'), decodeURIComponent('%E2%82%AC%20x%2F'), decodeURI('%2F%20%23')].join('|');"
+        ),
         "a%20b%26c%2Fd%3F%C3%A9%E2%82%AC|http://x.y/a%20b?q=1&r=%C3%A9#f|€ x/|%2F %23"
     );
     assert_eq!(

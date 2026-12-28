@@ -3,13 +3,13 @@
 //! within two beats. What it finds goes to the audio thread through a [`ClockIn`] snapshot, with no locks: with `[Master],sync_leader_source` on Clock, decks with SYNC on follow its tempo and, while it runs, its beat, with bar 1 on its Start.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use djsugar_control::ControlHandle;
 use djsugar_link::LinkSession;
 
-use crate::midi_clock::{BeatClock, Snapshot, PPQN};
+use crate::midi_clock::{BeatClock, PPQN, Snapshot};
 
 /// Pulses the tempo is fitted over at most: four bars.
 const FIT: usize = 384;
@@ -100,11 +100,11 @@ impl ClockReader {
                 if self.pulses.len() > RECENT {
                     let all = per_pulse(self.pulses.iter());
                     let recent = per_pulse(self.pulses.iter().skip(self.pulses.len() - RECENT));
-                    if let (Some(all), Some(recent)) = (all, recent) {
-                        if ((recent - all) / all).abs() > CHANGE {
-                            let drop = self.pulses.len() - RECENT;
-                            self.pulses.drain(..drop);
-                        }
+                    if let (Some(all), Some(recent)) = (all, recent)
+                        && ((recent - all) / all).abs() > CHANGE
+                    {
+                        let drop = self.pulses.len() - RECENT;
+                        self.pulses.drain(..drop);
                     }
                 }
                 self.last_position = self.position;

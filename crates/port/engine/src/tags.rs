@@ -7,8 +7,8 @@ use std::path::Path;
 use lofty::config::WriteOptions;
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
-use lofty::tag::items::popularimeter::{Popularimeter, StarRating};
 use lofty::tag::Tag;
+use lofty::tag::items::popularimeter::{Popularimeter, StarRating};
 
 /// The tags the info panel shows and edits.
 #[derive(Clone, Debug, Default, PartialEq)]

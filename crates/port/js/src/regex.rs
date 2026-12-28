@@ -318,11 +318,7 @@ impl P<'_> {
                     self.i += 1;
                     let mut b = [0u16; 2];
                     let u = char::from_u32(v).unwrap_or('\u{fffd}').encode_utf16(&mut b);
-                    if u.len() == 1 {
-                        Node::Char(u[0])
-                    } else {
-                        Node::Seq(vec![Node::Char(u[0]), Node::Char(u[1])])
-                    }
+                    if u.len() == 1 { Node::Char(u[0]) } else { Node::Seq(vec![Node::Char(u[0]), Node::Char(u[1])]) }
                 } else {
                     match self.hex(4) {
                         Some(v) => Node::Char(v),
@@ -611,11 +607,7 @@ impl M<'_> {
         if count < min {
             return try_more(self, k);
         }
-        if greedy {
-            try_more(self, k).or_else(|| k(self, i))
-        } else {
-            k(self, i).or_else(|| try_more(self, k))
-        }
+        if greedy { try_more(self, k).or_else(|| k(self, i)) } else { k(self, i).or_else(|| try_more(self, k)) }
     }
 
     fn seq(&mut self, v: &[Node], i: usize, k: &mut K) -> Option<usize> {

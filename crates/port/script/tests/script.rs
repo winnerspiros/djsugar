@@ -1,5 +1,5 @@
 use djsugar_control::{Behavior, ControlRegistry};
-use djsugar_script::{level_control, parse, query_control, run, run_control, Call, Error, Host, Kind};
+use djsugar_script::{Call, Error, Host, Kind, level_control, parse, query_control, run, run_control};
 
 /// Runs control verbs on a registry and records the app's ones.
 struct Test {

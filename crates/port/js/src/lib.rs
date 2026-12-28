@@ -119,12 +119,12 @@ impl Engine {
     pub fn bytes(&self, data: &[u8]) -> Result<Value, Error> {
         let ctor = self.get(&Value::Obj(self.rt.global.clone()), "Uint8Array")?;
         // The array as it comes with the engine is made straight from the bytes, not item by item.
-        if ctor.as_obj().is_some_and(|c| matches!(&c.kind, value::Kind::Native(n, _) if &**n == "Uint8Array")) {
-            if let Value::Obj(proto) = self.get(&ctor, "prototype")? {
-                let buf = Rc::new(std::cell::RefCell::new(data.to_vec()));
-                let view = coll::View { buf, off: 0, len: data.len(), elem: coll::Elem::U8 };
-                return Ok(Value::Obj(value::Obj::new(Some(proto), value::Kind::Typed(view))));
-            }
+        if ctor.as_obj().is_some_and(|c| matches!(&c.kind, value::Kind::Native(n, _) if &**n == "Uint8Array"))
+            && let Value::Obj(proto) = self.get(&ctor, "prototype")?
+        {
+            let buf = Rc::new(std::cell::RefCell::new(data.to_vec()));
+            let view = coll::View { buf, off: 0, len: data.len(), elem: coll::Elem::U8 };
+            return Ok(Value::Obj(value::Obj::new(Some(proto), value::Kind::Typed(view))));
         }
         let items = data.iter().map(|&b| Value::Num(b as f64)).collect();
         let arr = self.rt.array(items);

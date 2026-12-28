@@ -9,7 +9,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use crate::{DeviceInfo, BUFFER};
+use crate::{BUFFER, DeviceInfo};
 
 pub struct Hid;
 
@@ -196,11 +196,7 @@ impl Device {
         // SAFETY: the request's encoded length is buf's, so the kernel
         // reads and writes within it.
         let n = unsafe { libc::ioctl(self.0.as_raw_fd(), ioc(nr, buf.len()) as _, buf.as_mut_ptr()) };
-        if n < 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(n as usize)
-        }
+        if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) }
     }
 
     fn get(&self, nr: libc::c_ulong, id: u8) -> Option<Vec<u8>> {

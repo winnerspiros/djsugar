@@ -130,11 +130,7 @@ impl Target {
             Behavior::Free => p,
             Behavior::CenteredOnDefault => {
                 let p = p.clamp(0.0, 1.0);
-                if p <= 0.5 {
-                    min + (d - min) * p * 2.0
-                } else {
-                    d + (max - d) * (p - 0.5) * 2.0
-                }
+                if p <= 0.5 { min + (d - min) * p * 2.0 } else { d + (max - d) * (p - 0.5) * 2.0 }
             }
             _ => min + (max - min) * p.clamp(0.0, 1.0),
         }
@@ -148,11 +144,7 @@ impl Target {
             Behavior::Free => v,
             Behavior::CenteredOnDefault => {
                 if v <= d {
-                    if d > min {
-                        0.5 * (v - min) / (d - min)
-                    } else {
-                        0.5
-                    }
+                    if d > min { 0.5 * (v - min) / (d - min) } else { 0.5 }
                 } else if max > d {
                     0.5 + 0.5 * (v - d) / (max - d)
                 } else {
@@ -234,11 +226,7 @@ impl Target {
             Target::Control(h) => match h.behavior() {
                 Behavior::Linear | Behavior::CenteredOnDefault => {
                     let p = h.get_parameter();
-                    if p > 0.5 {
-                        p * 126.0 + 1.0
-                    } else {
-                        p * 128.0
-                    }
+                    if p > 0.5 { p * 126.0 + 1.0 } else { p * 128.0 }
                 }
                 Behavior::Free => h.get(),
                 _ => h.get_parameter() * 127.0,
@@ -249,11 +237,7 @@ impl Target {
 
 /// the stock mappings' potmeter MIDI curve: 64 is exactly the centre.
 fn potmeter_parameter(midi: f64) -> f64 {
-    if midi > 64.0 {
-        (midi - 1.0) / 126.0
-    } else {
-        midi / 128.0
-    }
+    if midi > 64.0 { (midi - 1.0) / 126.0 } else { midi / 128.0 }
 }
 
 fn apply_sub(h: &ControlHandle, sub: Sub) {
@@ -549,19 +533,19 @@ impl Host {
             "[Main]" => "[Master]",
             g => g,
         };
-        if let Some((g, k)) = self.mixer_knob(group, key) {
-            if let Some(h) = self.registry.get(&g, k) {
-                return Target::Control(h);
-            }
+        if let Some((g, k)) = self.mixer_knob(group, key)
+            && let Some(h) = self.registry.get(&g, k)
+        {
+            return Target::Control(h);
         }
         if let Some(h) = self.registry.get(group, key) {
             return Target::Control(h);
         }
         for (suffix, sub) in SUBS {
-            if let Some(base) = key.strip_suffix(suffix) {
-                if let Some(h) = self.registry.get(group, base) {
-                    return Target::Sub(h, sub);
-                }
+            if let Some(base) = key.strip_suffix(suffix)
+                && let Some(h) = self.registry.get(group, base)
+            {
+                return Target::Sub(h, sub);
             }
         }
         Target::Control(self.registry.free(group, key))
@@ -679,10 +663,11 @@ impl Host {
             return;
         }
         let t = self.resolve(group, key);
-        if let Target::Control(h) = &t {
-            if t.is_potmeter() && !pickup::always_jumps(h.key()) {
-                self.soft.entry(group.to_string()).or_default().insert(key.to_string(), Takeover::new());
-            }
+        if let Target::Control(h) = &t
+            && t.is_potmeter()
+            && !pickup::always_jumps(h.key())
+        {
+            self.soft.entry(group.to_string()).or_default().insert(key.to_string(), Takeover::new());
         }
     }
 
@@ -875,11 +860,7 @@ impl Host {
     fn deck_rate(&self, deck: usize) -> f64 {
         let dir = if self.control(deck, "rate_dir").get() < 0.0 { -1.0 } else { 1.0 };
         let rate = 1.0 + self.control(deck, "rate").get() * self.control(deck, "rateRange").get() * dir;
-        if self.control(deck, "reverse").get_bool() {
-            -rate
-        } else {
-            rate
-        }
+        if self.control(deck, "reverse").get_bool() { -rate } else { rate }
     }
 
     fn deck_ok(deck: f64) -> Option<usize> {
@@ -1043,10 +1024,10 @@ impl Host {
             // Which controller pressed it isn't known, so a deck playing
             // backwards loses its reverse whichever controller goes away.
             for key in HELD_KEYS {
-                if let Some(h) = self.registry.get(&format!("[Channel{d}]"), key) {
-                    if h.get_bool() {
-                        h.set(0.0);
-                    }
+                if let Some(h) = self.registry.get(&format!("[Channel{d}]"), key)
+                    && h.get_bool()
+                {
+                    h.set(0.0);
                 }
             }
             let s = &mut self.scratch[d];

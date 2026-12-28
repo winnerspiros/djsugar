@@ -141,13 +141,13 @@ impl Learn {
         let Some(&status) = m.first().filter(|s| (0x80..0xF0).contains(*s)) else { return Vec::new() };
         let channel = status & 0xF;
         let (d1, d2) = (m.get(1).copied().unwrap_or(0), m.get(2).copied().unwrap_or(0));
-        if status & 0xF0 == 0xB0 && (32..64).contains(&d1) {
-            if let Some(i) = self.fresh.take() {
-                if self.bindings[i].source == (Source::Control { channel, number: d1 - 32 }) {
-                    self.bindings[i].source = Source::Wide { channel, number: d1 - 32 };
-                    return Vec::new();
-                }
-            }
+        if status & 0xF0 == 0xB0
+            && (32..64).contains(&d1)
+            && let Some(i) = self.fresh.take()
+            && self.bindings[i].source == (Source::Control { channel, number: d1 - 32 })
+        {
+            self.bindings[i].source = Source::Wide { channel, number: d1 - 32 };
+            return Vec::new();
         }
         if let Some(param) = self.armed.take() {
             let (source, mode) = match status & 0xF0 {

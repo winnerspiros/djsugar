@@ -54,8 +54,8 @@ use std::path::PathBuf;
 pub use controller::Controller;
 pub use host::{LAYER_GROUP, LAYER_KEYS};
 pub use manager::{
-    device_key, is_own_file, list_mappings, match_mapping, ConnectedController, Controllers, MappingChoice, NoteSink,
-    Port, SurfaceSink,
+    ConnectedController, Controllers, MappingChoice, NoteSink, Port, SurfaceSink, device_key, is_own_file,
+    list_mappings, match_mapping,
 };
 pub use mapping::Mapping;
 

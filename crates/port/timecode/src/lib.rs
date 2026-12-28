@@ -166,11 +166,7 @@ impl Format {
                 let t = std::f64::consts::TAU * phase;
                 let secondary = (amp * t.sin()) as f32 + hiss();
                 let primary = (amp * t.cos() * if self.has(PHASE) { -1.0 } else { 1.0 }) as f32 + hiss();
-                if self.has(PRIMARY) {
-                    [primary, secondary]
-                } else {
-                    [secondary, primary]
-                }
+                if self.has(PRIMARY) { [primary, secondary] } else { [secondary, primary] }
             })
             .collect()
     }
@@ -314,11 +310,7 @@ impl Decoder {
             return 0.0;
         }
         let speed = self.rate / self.period / self.format.carrier_hz;
-        if self.forward {
-            speed
-        } else {
-            -speed
-        }
+        if self.forward { speed } else { -speed }
     }
 
     /// Where the needle is, in seconds from the record's start at normal

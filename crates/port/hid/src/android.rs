@@ -6,10 +6,10 @@ use std::ffi::CString;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use jni::JNIEnv;
 use jni::errors::Error;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
-use jni::JNIEnv;
-use jni_min_helper::{android_context, jni_with_env, JniClassLoader};
+use jni_min_helper::{JniClassLoader, android_context, jni_with_env};
 
 use crate::DeviceInfo;
 
@@ -186,11 +186,7 @@ impl Device {
             env.call_static_method(class, method, "(I[B)Z", &[JValue::Int(self.0), JValue::from(&data)])?.z()
         })
         .map_err(|e| e.to_string())?;
-        if sent {
-            Ok(())
-        } else {
-            Err(format!("the device refused the report ({method})"))
-        }
+        if sent { Ok(()) } else { Err(format!("the device refused the report ({method})")) }
     }
 
     pub fn write(&self, report: &[u8]) -> Result<(), String> {

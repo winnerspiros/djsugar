@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 
 use djsugar_control::{ControlHandle, ControlRegistry};
 pub use djsugar_plugin_host::presets as plugin_presets;
-pub use djsugar_plugin_host::{presets as own_presets, scan, scan_audio_units, Descriptor, Limits, Plugin, ScanError};
-use djsugar_plugin_host::{spawn, Action, Editor, Helper, Options, Policy, Status};
+use djsugar_plugin_host::{Action, Editor, Helper, Options, Policy, Status, spawn};
+pub use djsugar_plugin_host::{Descriptor, Limits, Plugin, ScanError, presets as own_presets, scan, scan_audio_units};
 
-use crate::controls::{effect_group, effect_unit_group, EFFECTS_PER_UNIT, NUM_EFFECT_UNITS};
+use crate::controls::{EFFECTS_PER_UNIT, NUM_EFFECT_UNITS, effect_group, effect_unit_group};
 use crate::effects::{
-    instance_indices, plugin_index, route_name, Attached, PluginLink, PluginMsg, BLOCK, MAIN, MAX_PARAMETERS,
-    MAX_PLUGINS, PLUGIN_BASE, SAMPLERS, TARGETS,
+    Attached, BLOCK, MAIN, MAX_PARAMETERS, MAX_PLUGINS, PLUGIN_BASE, PluginLink, PluginMsg, SAMPLERS, TARGETS,
+    instance_indices, plugin_index, route_name,
 };
-use crate::inputs::{input_group, AUXILIARIES, AUXILIARY, INSTRUMENT, INSTRUMENT_PARAMETERS, MICROPHONE, NUM_INPUTS};
+use crate::inputs::{AUXILIARIES, AUXILIARY, INSTRUMENT, INSTRUMENT_PARAMETERS, MICROPHONE, NUM_INPUTS, input_group};
 
 const INSTRUMENT_GROUP: &str = input_group(INSTRUMENT);
 
@@ -57,10 +57,9 @@ impl std::fmt::Display for PluginEvent {
                 f,
                 "{name} stopped working and was restarted. The music kept playing; switch the effect on again when you want it."
             ),
-            PluginEvent::Disabled { name, reason } => write!(
-                f,
-                "{name} is off until you restart DJ Sugar: {reason}. The music kept playing."
-            ),
+            PluginEvent::Disabled { name, reason } => {
+                write!(f, "{name} is off until you restart DJ Sugar: {reason}. The music kept playing.")
+            }
             PluginEvent::NoWindow { name, reason } => {
                 write!(f, "{name}'s window can't open: {reason}.")
             }
@@ -419,11 +418,7 @@ struct InstrumentState {
 /// Where `value` sits in `min..max`, 0 to 1.
 fn normalized(value: f64, min: f64, max: f64) -> f64 {
     let span = max - min;
-    if span > 0.0 {
-        ((value - min) / span).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
+    if span > 0.0 { ((value - min) / span).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// How long after the DJ moves a knob the plugin's own value for it is
@@ -1209,7 +1204,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::effects::{input_target, EffectRack};
+    use crate::effects::{EffectRack, input_target};
     use crate::inputs::Input;
 
     const SR: u32 = 48_000;

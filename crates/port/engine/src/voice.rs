@@ -79,11 +79,7 @@ impl Voices {
     /// Frame `f` of the buffer last filled; silence past it or with no voice.
     #[inline]
     pub(crate) fn at(&self, f: usize) -> [f32; 2] {
-        if f < self.frames {
-            [self.left[f], self.right[f]]
-        } else {
-            [0.0; 2]
-        }
+        if f < self.frames { [self.left[f], self.right[f]] } else { [0.0; 2] }
     }
 }
 

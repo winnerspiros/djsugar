@@ -95,17 +95,9 @@ fn compute_value(options: Options, prev: f64, value: f64) -> f64 {
         }
         prev + v
     } else if options.has(Options::SELECT_KNOB) {
-        if v >= 64.0 {
-            v - 128.0
-        } else {
-            v
-        }
+        if v >= 64.0 { v - 128.0 } else { v }
     } else if options.has(Options::BUTTON) {
-        if v != 0.0 {
-            1.0
-        } else {
-            0.0
-        }
+        if v != 0.0 { 1.0 } else { 0.0 }
     } else if options.has(Options::SWITCH) {
         1.0
     } else if options.has(Options::SPREAD64) {
@@ -114,11 +106,7 @@ fn compute_value(options: Options, prev: f64, value: f64) -> f64 {
         if v > 64.0 {
             v -= 128.0;
         }
-        if options.has(Options::HERC_JOG_FAST) {
-            prev + v * 3.0
-        } else {
-            prev + v
-        }
+        if options.has(Options::HERC_JOG_FAST) { prev + v * 3.0 } else { prev + v }
     } else {
         v
     }
@@ -150,11 +138,7 @@ fn within(range: Option<(f64, f64)>, v: f64) -> f64 {
 
 /// `getParameterForMidi` of a potmeter, for soft takeover.
 fn parameter_for_midi(midi: f64) -> f64 {
-    if midi > 64.0 {
-        (midi - 1.0) / 126.0
-    } else {
-        midi / 128.0
-    }
+    if midi > 64.0 { (midi - 1.0) / 126.0 } else { midi / 128.0 }
 }
 
 impl Controller {
@@ -382,11 +366,7 @@ impl Controller {
                 (((value as u32) << 7) | control as u32) as f64 / 16383.0
             } else if input.options.has(Options::SELECT_KNOB) {
                 // A relative encoder's clicks, 127 being one to the left.
-                if value >= 64 {
-                    value as f64 - 128.0
-                } else {
-                    value as f64
-                }
+                if value >= 64 { value as f64 - 128.0 } else { value as f64 }
             } else {
                 value as f64 / 127.0
             };

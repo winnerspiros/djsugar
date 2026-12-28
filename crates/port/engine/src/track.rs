@@ -66,11 +66,7 @@ impl Waveform {
                     .map(|c| {
                         let (a, b) = (c[0], *c.last().unwrap());
                         std::array::from_fn(|k| {
-                            if k < 4 {
-                                a[k].max(b[k])
-                            } else {
-                                unpower((power(a[k]) + power(b[k])) * 0.5)
-                            }
+                            if k < 4 { a[k].max(b[k]) } else { unpower((power(a[k]) + power(b[k])) * 0.5) }
                         })
                     })
                     .collect();
@@ -102,11 +98,7 @@ impl Waveform {
                 let (low, mid, high) = (band(4), band(5), band(6));
                 let all = low + mid + high;
                 let share = |p: f32| {
-                    if all > 0.0 {
-                        (p / all * 255.0).round() as u8
-                    } else {
-                        85
-                    }
+                    if all > 0.0 { (p / all * 255.0).round() as u8 } else { 85 }
                 };
                 [peak, (mean.sqrt().sqrt() * 255.0).round() as u8, share(mid), share(high)]
             })
@@ -770,11 +762,7 @@ impl MarkerKind {
 impl Track {
     /// The length of a beat at the main tempo.
     pub fn beat_length(&self) -> f64 {
-        if self.bpm > 0.0 {
-            60.0 / self.bpm
-        } else {
-            0.5
-        }
+        if self.bpm > 0.0 { 60.0 / self.bpm } else { 0.5 }
     }
 
     /// Sets the beat grid, and the main tempo and first beat from it.
@@ -808,20 +796,12 @@ impl Track {
 
     /// When beat number `beat` falls.
     pub fn seconds_at(&self, beat: f64) -> f64 {
-        if !self.grid.is_empty() {
-            self.grid.seconds_at(beat)
-        } else {
-            self.first_beat + beat * self.beat_length()
-        }
+        if !self.grid.is_empty() { self.grid.seconds_at(beat) } else { self.first_beat + beat * self.beat_length() }
     }
 
     /// The tempo at `seconds`; 0 when unknown.
     pub fn bpm_at(&self, seconds: f64) -> f64 {
-        if !self.grid.is_empty() {
-            self.grid.bpm_at(seconds)
-        } else {
-            self.bpm
-        }
+        if !self.grid.is_empty() { self.grid.bpm_at(seconds) } else { self.bpm }
     }
 
     /// The length of the beat at `seconds`.

@@ -5,7 +5,7 @@
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::dsp::{Biquad, Isolator, EQ_HIGH_HZ, EQ_LOW_HZ};
+use crate::dsp::{Biquad, EQ_HIGH_HZ, EQ_LOW_HZ, Isolator};
 
 /// The designs, in the order of their index.
 pub const DECK_EQS: [&str; 6] = [
@@ -279,11 +279,7 @@ const BUTTERWORTH4_Q: [f64; 2] = [0.541_196_1, 1.306_563];
 fn lr8(sample_rate: f64, hz: f64, high: bool) -> [Biquad; 4] {
     std::array::from_fn(|k| {
         let q = BUTTERWORTH4_Q[k % 2];
-        if high {
-            Biquad::highpass(sample_rate, hz, q)
-        } else {
-            Biquad::lowpass(sample_rate, hz, q)
-        }
+        if high { Biquad::highpass(sample_rate, hz, q) } else { Biquad::lowpass(sample_rate, hz, q) }
     })
 }
 

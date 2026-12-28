@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use djsugar_plugin_host::{spawn, Action, Connection, Helper, Options, Outcome, Policy, Status};
+use djsugar_plugin_host::{Action, Connection, Helper, Options, Outcome, Policy, Status, spawn};
 
 const FRAMES: usize = 256;
 /// Generous, so a busy CI machine doesn't turn a good block late.

@@ -107,11 +107,7 @@ impl Pulse {
 
     /// How late swing plays step `i` of `len` beats.
     fn late(&self, i: usize, len: f64) -> f64 {
-        if i % 2 == 1 {
-            self.swing.clamp(0.0, 0.5) * len * 0.5
-        } else {
-            0.0
-        }
+        if i % 2 == 1 { self.swing.clamp(0.0, 0.5) * len * 0.5 } else { 0.0 }
     }
 
     /// Beats a played step holds: `duty` of it, always let go before the next.
@@ -270,19 +266,11 @@ impl Playing {
         }
         let mine = (self.hits.saturating_sub(1) % usize::from(q.every.max(1))) == usize::from(q.phase);
         let target = if q.toggle {
-            if self.side {
-                q.on
-            } else {
-                q.off
-            }
+            if self.side { q.on } else { q.off }
         } else {
             let up = event(i, self.t, self.len);
             let held = frame(self.origin + self.t + q.late(i, self.len) + q.held(self.len));
-            if q.played(i) && mine && end >= up && end < held {
-                q.on
-            } else {
-                q.off
-            }
+            if q.played(i) && mine && end >= up && end < held { q.on } else { q.off }
         };
         // Moves at most a whole swing per shortest ramp, so steps never click.
         let most = (q.on - q.off).abs() * ((end - now) / ramp).min(1.0);
@@ -587,11 +575,7 @@ pub(crate) fn install(tx: rtrb::Producer<LaneCommand>, registry: Weak<ControlReg
 /// The highest value a lane may give a control, for headroom: trims and EQ boosts at +3 dB.
 fn ceiling(group: &str, item: &str, max: f64) -> f64 {
     let boost = item == "pregain" || (group.starts_with("[EqualizerRack") && item.starts_with("parameter"));
-    if boost {
-        max.min(std::f64::consts::SQRT_2)
-    } else {
-        max
-    }
+    if boost { max.min(std::f64::consts::SQRT_2) } else { max }
 }
 
 /// Sends a lane for `[group],item`, clamped to its range; false if there is no such control or the queue is full.

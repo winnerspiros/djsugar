@@ -187,11 +187,7 @@ fn value_to_parameter(behavior: Behavior, v: f64, default: f64, min: f64, max: f
         Behavior::Free => v,
         Behavior::CenteredOnDefault => {
             if v <= default {
-                if default > min {
-                    0.5 * (v - min) / (default - min)
-                } else {
-                    0.5
-                }
+                if default > min { 0.5 * (v - min) / (default - min) } else { 0.5 }
             } else if max > default {
                 0.5 + 0.5 * (v - default) / (max - default)
             } else {

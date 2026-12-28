@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use beat_this::{BeatThis, Model, RtenRuntime, Runtime, Tensor};
 
-use crate::analysis::{tag_tempo, Analysis, TempoHint};
+use crate::analysis::{Analysis, TempoHint, tag_tempo};
 use crate::beats::BeatGrid;
 use crate::gridfit;
 use crate::separation::model_or_fetch;
@@ -145,43 +145,43 @@ impl Model for Net<'_> {
         if (self.stop)() {
             anyhow::bail!(STOPPED);
         }
-        if let (Some(npu), [(_, mel)]) = (self.npu, inputs) {
-            if mel.shape == [1, CHUNK, MELS] {
-                let got = npu.run(&mel.data).and_then(|(b, d)| match nonsense(&b, &d) {
-                    Some(why) => Err(why.to_owned()),
-                    None => Ok((b, d)),
-                });
-                match got {
-                    Ok((beat, downbeat)) if npu.proven() => {
-                        self.on_npu += 1;
-                        let logits = |data| Tensor { shape: vec![1, CHUNK], data };
-                        return Ok(HashMap::from([
-                            ("beat".to_owned(), logits(beat)),
-                            ("downbeat".to_owned(), logits(downbeat)),
-                        ]));
-                    }
-                    Ok((beat, downbeat)) => {
-                        // Its first chunk is checked against the CPU's, which the track keeps either way.
-                        self.on_cpu += 1;
-                        let cpu = (self.cpu)()?.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)?;
-                        let of = |n: &str| cpu.get(n).map_or(&[][..], |t| &t.data[..]);
-                        let theirs = [of("beat"), of("downbeat")].concat();
-                        match compared(&theirs, &[beat, downbeat].concat()) {
-                            Ok(db) => {
-                                let chip = npu.chip();
-                                crate::note(&format!(
-                                    "beats: {chip} gives the CPU's logits within {db:.0} dB, so it \
-                                     takes the chunks from now on"
-                                ));
-                                npu.prove();
-                            }
-                            Err(why) => self.give_up(npu, &why, true),
-                        }
-                        return Ok(cpu);
-                    }
-                    // Wrong numbers are the chip's own doing; a chunk it would not run may run another time.
-                    Err(why) => self.give_up(npu, &why, why == NOT_NUMBERS),
+        if let (Some(npu), [(_, mel)]) = (self.npu, inputs)
+            && mel.shape == [1, CHUNK, MELS]
+        {
+            let got = npu.run(&mel.data).and_then(|(b, d)| match nonsense(&b, &d) {
+                Some(why) => Err(why.to_owned()),
+                None => Ok((b, d)),
+            });
+            match got {
+                Ok((beat, downbeat)) if npu.proven() => {
+                    self.on_npu += 1;
+                    let logits = |data| Tensor { shape: vec![1, CHUNK], data };
+                    return Ok(HashMap::from([
+                        ("beat".to_owned(), logits(beat)),
+                        ("downbeat".to_owned(), logits(downbeat)),
+                    ]));
                 }
+                Ok((beat, downbeat)) => {
+                    // Its first chunk is checked against the CPU's, which the track keeps either way.
+                    self.on_cpu += 1;
+                    let cpu = (self.cpu)()?.lock().unwrap_or_else(PoisonError::into_inner).run(inputs)?;
+                    let of = |n: &str| cpu.get(n).map_or(&[][..], |t| &t.data[..]);
+                    let theirs = [of("beat"), of("downbeat")].concat();
+                    match compared(&theirs, &[beat, downbeat].concat()) {
+                        Ok(db) => {
+                            let chip = npu.chip();
+                            crate::note(&format!(
+                                "beats: {chip} gives the CPU's logits within {db:.0} dB, so it \
+                                     takes the chunks from now on"
+                            ));
+                            npu.prove();
+                        }
+                        Err(why) => self.give_up(npu, &why, true),
+                    }
+                    return Ok(cpu);
+                }
+                // Wrong numbers are the chip's own doing; a chunk it would not run may run another time.
+                Err(why) => self.give_up(npu, &why, why == NOT_NUMBERS),
             }
         }
         self.on_cpu += 1;
@@ -396,7 +396,7 @@ fn npu() -> Option<Arc<dyn Chunks>> {
 /// [`npu`]; `ahead`, it loads before the first song has settled too while nothing plays.
 #[cfg(target_os = "android")]
 fn npu_from(ahead: bool) -> Option<Arc<dyn Chunks>> {
-    use crate::separation::{gpu_held, routes, Route};
+    use crate::separation::{Route, gpu_held, routes};
     let lock = || STATE.lock().unwrap_or_else(PoisonError::into_inner);
     {
         let mut state = lock();
@@ -556,11 +556,7 @@ pub(crate) fn let_go_npu(_idle: std::time::Duration) -> bool {
 impl Part {
     /// The model's file on its chip.
     fn file(&self) -> &'static str {
-        if self.route == crate::separation::Route::Gpu {
-            GPU_PART
-        } else {
-            PART
-        }
+        if self.route == crate::separation::Route::Gpu { GPU_PART } else { PART }
     }
 }
 

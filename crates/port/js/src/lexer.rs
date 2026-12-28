@@ -270,15 +270,15 @@ impl<'a> Lexer<'a> {
     fn unicode_escape_pair(&mut self) -> Result<Option<char>> {
         let at = self.pos;
         let hex = self.src.get(self.pos..self.pos + 4).unwrap_or("");
-        if let Ok(hi) = u32::from_str_radix(hex, 16) {
-            if (0xd800..0xdc00).contains(&hi) && hex.len() == 4 && self.src[self.pos + 4..].starts_with("\\u") {
-                if let Ok(lo) = u32::from_str_radix(self.src.get(self.pos + 6..self.pos + 10).unwrap_or(""), 16) {
-                    if (0xdc00..0xe000).contains(&lo) {
-                        self.pos += 10;
-                        return Ok(char::from_u32(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)));
-                    }
-                }
-            }
+        if let Ok(hi) = u32::from_str_radix(hex, 16)
+            && (0xd800..0xdc00).contains(&hi)
+            && hex.len() == 4
+            && self.src[self.pos + 4..].starts_with("\\u")
+            && let Ok(lo) = u32::from_str_radix(self.src.get(self.pos + 6..self.pos + 10).unwrap_or(""), 16)
+            && (0xdc00..0xe000).contains(&lo)
+        {
+            self.pos += 10;
+            return Ok(char::from_u32(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)));
         }
         self.pos = at;
         self.unicode_escape()
@@ -492,10 +492,10 @@ impl<'a> Lexer<'a> {
                     Err(_) => {
                         cooked = None;
                         // Skip the escape's character so `\`` doesn't end it.
-                        if self.pos == here + 1 {
-                            if let Some(c) = self.peek_char() {
-                                self.pos += c.len_utf8();
-                            }
+                        if self.pos == here + 1
+                            && let Some(c) = self.peek_char()
+                        {
+                            self.pos += c.len_utf8();
                         }
                     }
                 },

@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 
+use crate::NUM_DECKS;
 use crate::groove_dice::{self, Dice, Habits, Move, Track};
 use crate::groove_fills;
-use crate::groove_pads::{self, mode, PadSurface};
+use crate::groove_pads::{self, PadSurface, mode};
 use crate::kits;
 use crate::patterns::{self, Level};
 use crate::sampler::Sample;
-use crate::NUM_DECKS;
 
 /// Tracks: the first seven of [`kits::ROLES`], then Cymbal, which plays the
 /// kit's crash or ride (its sound picked when a groove loads).
@@ -237,15 +237,7 @@ impl GrooveControls {
     /// The kit sound (one of [`kits::ROLES`]) track `row` plays, for
     /// variations in its style.
     fn role(&self, row: usize) -> usize {
-        if row == ROWS - 1 {
-            if self.sound[row].get().round() as usize == RIDE {
-                RIDE
-            } else {
-                CRASH
-            }
-        } else {
-            row
-        }
+        if row == ROWS - 1 { if self.sound[row].get().round() as usize == RIDE { RIDE } else { CRASH } } else { row }
     }
 
     /// The groove the library's `load` and `chain` go into: the one picked,

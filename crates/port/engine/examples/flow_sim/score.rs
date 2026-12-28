@@ -7,7 +7,7 @@ use std::sync::Arc;
 use djsugar_control::ControlRegistry;
 use djsugar_engine::engine::{Command, Engine, EngineInput, MIX_CHANNELS, OUTPUT_CHANNELS};
 use djsugar_engine::{
-    deck_group, effect_group, effect_unit_group, eq_group, quick_effect_group, Track, FX_DECKS, NUM_DECKS,
+    FX_DECKS, NUM_DECKS, Track, deck_group, effect_group, effect_unit_group, eq_group, quick_effect_group,
 };
 use serde_json::Value;
 

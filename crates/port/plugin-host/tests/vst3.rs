@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use djsugar_plugin_host::{scan, spawn, Connection, Helper, Options, Outcome, Plugin, Transport};
+use djsugar_plugin_host::{Connection, Helper, Options, Outcome, Plugin, Transport, scan, spawn};
 
 const FRAMES: usize = 256;
 const DEADLINE: Duration = Duration::from_millis(500);

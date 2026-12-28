@@ -13,11 +13,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::dsp::Dither;
 use crate::track::{Source, Track};
-use crate::{deck_group, LoadedTracks, NUM_DECKS};
+use crate::{LoadedTracks, NUM_DECKS, deck_group};
 
 /// Seconds of audio the ring buffer holds while the writer catches up.
 const BUFFER_SECONDS: f64 = 8.0;
@@ -927,11 +927,13 @@ fn log_controls(
             place[d] = Some((s, t, logged));
         }
         for (d, (play, volume)) in decks.iter().enumerate() {
-            if let Some((track, cued)) = &mut on_deck[d] {
-                if !*cued && play.get_bool() && volume.get() > AUDIBLE_VOLUME {
-                    *cued = true;
-                    cues.push(CueEntry { frame, track: track.clone() });
-                }
+            if let Some((track, cued)) = &mut on_deck[d]
+                && !*cued
+                && play.get_bool()
+                && volume.get() > AUDIBLE_VOLUME
+            {
+                *cued = true;
+                cues.push(CueEntry { frame, track: track.clone() });
             }
         }
         if last_flush.elapsed() >= SYNC_EVERY {

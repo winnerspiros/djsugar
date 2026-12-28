@@ -65,11 +65,7 @@ pub(crate) fn common_quantum(session: f64, own: f64) -> f64 {
         x
     };
     let lcm = (a / gcd(a, b) * b) as f64;
-    if lcm <= MAX_COMMON {
-        lcm
-    } else {
-        session
-    }
+    if lcm <= MAX_COMMON { lcm } else { session }
 }
 
 /// The audio thread's side of Link.
@@ -141,11 +137,7 @@ impl Link {
 
     fn quantum(&self) -> f64 {
         let session = self.c.quantum.get().max(1.0);
-        if self.leading {
-            self.own
-        } else {
-            common_quantum(session, self.own)
-        }
+        if self.leading { self.own } else { common_quantum(session, self.own) }
     }
 
     /// Sets the session's tempo to `bpm` as this buffer is heard and, with
@@ -168,18 +160,20 @@ impl Link {
 /// Turns Link on and off as `[Link],enabled` says and keeps
 /// `[Link],num_peers` current. Runs until the registry is dropped.
 pub(crate) fn watch(link: Arc<LinkSession>, reg: std::sync::Weak<ControlRegistry>) {
-    let spawned = std::thread::Builder::new().name("link".into()).spawn(move || loop {
-        let Some(reg) = reg.upgrade() else { return };
-        let (Some(enabled), Some(peers)) = (reg.get(GROUP, "enabled"), reg.get(GROUP, "num_peers")) else {
-            return;
-        };
-        drop(reg);
-        let want = enabled.get_bool();
-        if want != link.is_enabled() {
-            link.enable(want);
+    let spawned = std::thread::Builder::new().name("link".into()).spawn(move || {
+        loop {
+            let Some(reg) = reg.upgrade() else { return };
+            let (Some(enabled), Some(peers)) = (reg.get(GROUP, "enabled"), reg.get(GROUP, "num_peers")) else {
+                return;
+            };
+            drop(reg);
+            let want = enabled.get_bool();
+            if want != link.is_enabled() {
+                link.enable(want);
+            }
+            peers.set(if want { link.num_peers() as f64 } else { 0.0 });
+            std::thread::sleep(link_watch_after(want));
         }
-        peers.set(if want { link.num_peers() as f64 } else { 0.0 });
-        std::thread::sleep(link_watch_after(want));
     });
     if let Err(e) = spawned {
         crate::note(&format!("could not start Link: {e}"));
@@ -195,11 +189,7 @@ fn link_watch_after(on: bool) -> Duration {
 /// How far `deck_beat` is ahead of `link_beat` within a beat: -0.5..0.5.
 pub(crate) fn phase_error(deck_beat: f64, link_beat: f64) -> f64 {
     let e = (deck_beat - link_beat).rem_euclid(1.0);
-    if e >= 0.5 {
-        e - 1.0
-    } else {
-        e
-    }
+    if e >= 0.5 { e - 1.0 } else { e }
 }
 
 #[cfg(test)]

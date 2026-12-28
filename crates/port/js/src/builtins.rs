@@ -59,11 +59,7 @@ fn from16(u: &[u16]) -> Value {
 }
 
 fn callback(rt: &Rt, f: &Value) -> R<()> {
-    if f.as_obj().is_some_and(|o| o.is_callable()) {
-        Ok(())
-    } else {
-        rt.type_error("callback is not a function")
-    }
+    if f.as_obj().is_some_and(|o| o.is_callable()) { Ok(()) } else { rt.type_error("callback is not a function") }
 }
 
 pub fn realm() -> Rt {
@@ -1308,11 +1304,7 @@ fn radix_string(n: f64, radix: u32) -> String {
             }
         }
     }
-    if neg {
-        format!("-{s}")
-    } else {
-        s
-    }
+    if neg { format!("-{s}") } else { s }
 }
 
 fn math(rt: &Rt, put: &dyn Fn(&str, Value)) {
@@ -1467,11 +1459,7 @@ fn stringify(rt: &Rt, v: &Value, indent: &str, depth: usize, out: &mut String, s
     let v = match v {
         Value::Obj(_) => {
             let tj = rt.get(v, "toJSON")?;
-            if tj.as_obj().is_some_and(|o| o.is_callable()) {
-                rt.call(&tj, v.clone(), &[])?
-            } else {
-                v.clone()
-            }
+            if tj.as_obj().is_some_and(|o| o.is_callable()) { rt.call(&tj, v.clone(), &[])? } else { v.clone() }
         }
         v => v.clone(),
     };
@@ -2140,10 +2128,10 @@ fn iteration(rt: &Rt, put: &dyn Fn(&str, Value)) {
         "Float64Array",
     ] {
         let c = rt.global.lookup(n);
-        if let Some(Prop::Method(c)) = c {
-            if let Value::Obj(p) = rt.get(&c, "prototype").unwrap_or_default() {
-                p.props.borrow_mut().set(&ITERATOR.into(), Prop::Method(list_iter.clone()));
-            }
+        if let Some(Prop::Method(c)) = c
+            && let Value::Obj(p) = rt.get(&c, "prototype").unwrap_or_default()
+        {
+            p.props.borrow_mut().set(&ITERATOR.into(), Prop::Method(list_iter.clone()));
         }
     }
     for (proto, name) in [(&rt.array_proto, "keys"), (&rt.array_proto, "values"), (&rt.array_proto, "entries")] {

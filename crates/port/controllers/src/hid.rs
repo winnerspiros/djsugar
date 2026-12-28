@@ -160,7 +160,7 @@ pub fn match_mapping<'a>(device: &DeviceInfo, mappings: &'a [HidMapping]) -> Opt
 }
 
 /// Finds the HID devices plugged in, and opens them.
-pub(crate) use djsugar_hid::{Device, Hid, BUFFER};
+pub(crate) use djsugar_hid::{BUFFER, Device, Hid};
 
 impl Io for Device {
     fn write(&self, report: &[u8]) -> Result<(), String> {

@@ -52,17 +52,19 @@ fn start_reaping() {
     STARTED.call_once(|| {
         #[cfg(target_os = "android")]
         djsugar_infer::qnn::notes_to(|l| crate::note(&format!("npu: {l}")));
-        std::thread::spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(2));
-            for (name, go, _) in HOLDERS.iter().filter(|h| h.2) {
-                // The restorer and Beat This! stay while a deck plays, and the restorer while the player page is up:
-                // reloading them every song warmed the phone. Room for a bigger model is still made with them.
-                let player = *name == RESTORER && crate::background::in_player();
-                if (*name != "m8w" && crate::background::playing()) || player {
-                    continue;
-                }
-                if go(GRACE) {
-                    crate::note(&format!("npu: let go of {name} after {} s unused", GRACE.as_secs()));
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                for (name, go, _) in HOLDERS.iter().filter(|h| h.2) {
+                    // The restorer and Beat This! stay while a deck plays, and the restorer while the player page is up:
+                    // reloading them every song warmed the phone. Room for a bigger model is still made with them.
+                    let player = *name == RESTORER && crate::background::in_player();
+                    if (*name != "m8w" && crate::background::playing()) || player {
+                        continue;
+                    }
+                    if go(GRACE) {
+                        crate::note(&format!("npu: let go of {name} after {} s unused", GRACE.as_secs()));
+                    }
                 }
             }
         });

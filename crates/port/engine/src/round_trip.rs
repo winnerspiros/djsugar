@@ -2,8 +2,8 @@
 //! lines up with the beat the DJ played to. A probe of white noise plays on the main output; what the input heard is cross-correlated with it, and the strongest peak
 //! is the delay. Noise has one sharp correlation peak, so echoes and a quiet room still give one answer, and a weak peak means the input never heard the probe.
 
-use rustfft::num_complex::Complex32;
 use rustfft::FftPlanner;
+use rustfft::num_complex::Complex32;
 
 /// Seconds of noise the probe plays.
 pub const PROBE_SECONDS: f64 = 0.25;

@@ -24,11 +24,7 @@ fn refs(dir: &Path, path: &Path) -> Refs {
         for l in b.lines() {
             let mut w = l.split(' ');
             let (k, t) = (w.next().unwrap_or(""), w.next().and_then(|t| t.parse().ok()).unwrap_or(0.0));
-            if k == "d" {
-                r.downs.push(t)
-            } else {
-                r.beats.push(t)
-            }
+            if k == "d" { r.downs.push(t) } else { r.beats.push(t) }
         }
         return r;
     }
@@ -218,7 +214,13 @@ fn score(dir: &Path, kind: &str, t: &mut Totals) -> Option<String> {
         kind,
         m.bpm,
         ref_bpm,
-        if tempo_ok { "ok " } else if octave { "OCT" } else { "BAD" },
+        if tempo_ok {
+            "ok "
+        } else if octave {
+            "OCT"
+        } else {
+            "BAD"
+        },
         bar_share * 100.0,
         ref_share,
         m.voice.share,

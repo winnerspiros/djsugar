@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::ble_rules::{ask_again, paired_midi, Asked};
+use crate::ble_rules::{Asked, ask_again, paired_midi};
 use djsugar_hid::android::call;
+use jni::JNIEnv;
 use jni::errors::Error;
 use jni::objects::{GlobalRef, JObject, JObjectArray, JString, JValue};
-use jni::JNIEnv;
-use jni_min_helper::{android_context, jni_with_env, JObjectGet, JniProxy};
+use jni_min_helper::{JObjectGet, JniProxy, android_context, jni_with_env};
 
 /// How often the list of paired devices is read for new ones, and an automatic scan may start.
 const LOOK: Duration = Duration::from_secs(30);

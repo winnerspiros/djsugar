@@ -276,7 +276,7 @@ impl Ret for Vec<u8> {
 fn natives(engine: &Engine, host: &Rc<RefCell<Host>>) -> Value {
     let o = engine.object();
     macro_rules! native {
-        ($name:literal, |$h:ident $(, $arg:ident : $ty:ty)*| $body:expr) => {{
+        ($name:literal, |$h:ident $(, $arg:ident : $ty:ty)*| $body:expr_2021) => {{
             let host = host.clone();
             let f = engine.function($name, move |e, _, args| {
                 let mut _i = 0;

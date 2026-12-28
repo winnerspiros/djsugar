@@ -311,11 +311,7 @@ mod tests {
             .map(|i| {
                 let t = i as f32 / rate as f32;
                 let w = std::f32::consts::TAU * hz * t;
-                if harmonics {
-                    0.3 * w.sin() + 0.2 * (2.0 * w).sin() + 0.1 * (3.0 * w).sin()
-                } else {
-                    0.4 * w.sin()
-                }
+                if harmonics { 0.3 * w.sin() + 0.2 * (2.0 * w).sin() + 0.1 * (3.0 * w).sin() } else { 0.4 * w.sin() }
             })
             .collect()
     }

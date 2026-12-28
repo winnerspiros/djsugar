@@ -98,7 +98,7 @@ impl Elem {
 
     pub fn read(self, b: &[u8], little: bool) -> f64 {
         macro_rules! rd {
-            ($t:ty, $n:expr) => {{
+            ($t:ty, $n:expr_2021) => {{
                 let a: [u8; $n] = b[..$n].try_into().unwrap();
                 (if little { <$t>::from_le_bytes(a) } else { <$t>::from_be_bytes(a) }) as f64
             }};
@@ -117,7 +117,7 @@ impl Elem {
 
     pub fn write(self, b: &mut [u8], v: f64, little: bool) {
         macro_rules! wr {
-            ($x:expr) => {{
+            ($x:expr_2021) => {{
                 let x = $x;
                 let a = if little { x.to_le_bytes() } else { x.to_be_bytes() };
                 b[..a.len()].copy_from_slice(&a);

@@ -51,11 +51,7 @@ pub enum Mackie {
 
 fn signed(v: u8) -> i8 {
     let n = (v & 0x3F) as i8;
-    if v & 0x40 != 0 {
-        -n
-    } else {
-        n
-    }
+    if v & 0x40 != 0 { -n } else { n }
 }
 
 impl Mackie {
@@ -107,13 +103,11 @@ impl Mackie {
     /// Writes `text` to the display from cell `at` (56 cells a line, two lines); `extender` for side units.
     pub fn display(at: u8, text: &str, extender: bool) -> Vec<u8> {
         let mut m = vec![0xF0, 0x00, 0x00, 0x66, if extender { 0x15 } else { 0x14 }, 0x12, at.min(111)];
-        m.extend(text.chars().take(112 - usize::from(at.min(111))).map(|c| {
-            if c.is_ascii() && c >= ' ' {
-                c as u8
-            } else {
-                b'?'
-            }
-        }));
+        m.extend(
+            text.chars()
+                .take(112 - usize::from(at.min(111)))
+                .map(|c| if c.is_ascii() && c >= ' ' { c as u8 } else { b'?' }),
+        );
         m.push(0xF7);
         m
     }
@@ -193,11 +187,7 @@ impl Layout {
         match self {
             Layout::Tens => {
                 let (row, col) = (note / 10, note % 10);
-                if (1..=8).contains(&row) && (1..=8).contains(&col) {
-                    Some((row - 1, col - 1))
-                } else {
-                    None
-                }
+                if (1..=8).contains(&row) && (1..=8).contains(&col) { Some((row - 1, col - 1)) } else { None }
             }
             Layout::Eights => (note < 64).then_some((note / 8, note % 8)),
         }

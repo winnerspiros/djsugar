@@ -26,11 +26,7 @@ impl std::fmt::Display for Failed {
 }
 
 fn check(r: i32) -> Result<i32, Failed> {
-    if r < 0 {
-        Err(Failed(r))
-    } else {
-        Ok(r)
-    }
+    if r < 0 { Err(Failed(r)) } else { Ok(r) }
 }
 
 // AAudio's numbers, fixed by its stable ABI (bindgen types them differently on each architecture).
@@ -158,11 +154,7 @@ impl Builder {
 unsafe extern "C" fn on_data(stream: *mut ffi::AAudioStream, user: *mut c_void, data: *mut c_void, n: i32) -> i32 {
     // SAFETY: `user` is the stream's data box, called on AAudio's one callback thread.
     let f = unsafe { &mut *user.cast::<Data>() };
-    if f(&StreamRef { raw: stream }, data, n) {
-        CONTINUE
-    } else {
-        STOP
-    }
+    if f(&StreamRef { raw: stream }, data, n) { CONTINUE } else { STOP }
 }
 
 unsafe extern "C" fn on_error(stream: *mut ffi::AAudioStream, user: *mut c_void, error: i32) {

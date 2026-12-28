@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::client::Transport;
 use crate::descriptor::Descriptor;
-use crate::effects::{arrange, EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow};
-use crate::shm::{Midi, CHANNELS};
+use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, arrange};
+use crate::shm::{CHANNELS, Midi};
 
 type OSStatus = i32;
 type AudioComponent = *mut c_void;
@@ -814,11 +814,7 @@ pub fn presets(id: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 fn check(r: OSStatus, what: &str) -> Result<(), String> {
-    if r == 0 {
-        Ok(())
-    } else {
-        Err(format!("{what} failed ({r})"))
-    }
+    if r == 0 { Ok(()) } else { Err(format!("{what} failed ({r})")) }
 }
 
 /// Loads the effect `id` (`type:subtype:manufacturer`).

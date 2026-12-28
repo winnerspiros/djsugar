@@ -1,7 +1,7 @@
 //! A reference-counted string behind one pointer: the length lives in the
 //! allocation, so a value holding it stays two words wide.
 
-use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::borrow::Borrow;
 use std::cell::Cell;
 use std::fmt;

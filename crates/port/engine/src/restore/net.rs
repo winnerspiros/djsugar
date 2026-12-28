@@ -10,7 +10,7 @@ use djsugar_infer::{Kind, Session, Spec};
 use djsugar_separation::stft::Centered;
 use realfft::num_complex::Complex32;
 
-use super::{Restorer, MODEL_RATE};
+use super::{MODEL_RATE, Restorer};
 
 /// The model's files in the models folder go by this name (`restorer.rten`, its chip parts beside it).
 pub const NAME: &str = "restorer";

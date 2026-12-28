@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use djsugar_control::ControlRegistry;
-use djsugar_script::{level_control, query_control, run_control, Call, Error, Host, Kind, Script};
+use djsugar_script::{Call, Error, Host, Kind, Script, level_control, query_control, run_control};
 
-use crate::mapping::{Input, Mapping, Options, Output, When, DOUBLE_PRESS, LONG_PRESS};
+use crate::mapping::{DOUBLE_PRESS, Input, LONG_PRESS, Mapping, Options, Output, When};
 
 /// How often a script light is asked again.
 const LIGHT_EVERY: Duration = Duration::from_millis(40);
@@ -361,10 +361,10 @@ impl ScriptRows {
             due
         };
         for (_, key, input) in due {
-            if self.held.contains_key(&key) {
-                if let Some(line) = &input.action {
-                    self.run(registry, line, Some(1.0), false);
-                }
+            if self.held.contains_key(&key)
+                && let Some(line) = &input.action
+            {
+                self.run(registry, line, Some(1.0), false);
             }
         }
         if now < self.lights_due || self.lights.is_empty() {

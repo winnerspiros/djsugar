@@ -22,11 +22,7 @@ impl Loudness {
     pub fn gain(&self, target: f32, ceiling: f32) -> f32 {
         let db = (target - self.lufs).clamp(-MAX_CUT_DB, MAX_BOOST_DB);
         let gain = 10f32.powf(db / 20.0);
-        if gain > 1.0 && self.peak > 0.0 {
-            gain.min(ceiling / self.peak).max(1.0)
-        } else {
-            gain
-        }
+        if gain > 1.0 && self.peak > 0.0 { gain.min(ceiling / self.peak).max(1.0) } else { gain }
     }
 }
 

@@ -69,11 +69,7 @@ fn parse(text: &str) -> f64 {
                 let minus = b[0] == b'-';
                 at = 1;
                 let y = digits(6, &mut at)?;
-                if minus {
-                    -y
-                } else {
-                    y
-                }
+                if minus { -y } else { y }
             }
             _ => digits(4, &mut at)?,
         };
@@ -125,11 +121,7 @@ fn parse(text: &str) -> f64 {
                 }
                 let zm = digits(2, &mut at)?;
                 let off = (zh * 60 + zm) * 60_000;
-                if sign == b'+' {
-                    off
-                } else {
-                    -off
-                }
+                if sign == b'+' { off } else { -off }
             }
             Some(_) => return None,
         };

@@ -16,7 +16,7 @@ use librespot_protocol::context::Context;
 use librespot_protocol::context_page::ContextPage;
 use librespot_protocol::playlist4_external::SelectedListContent;
 use protobuf::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Parallel metadata requests
 const CONCURRENCY: usize = 12;

@@ -193,10 +193,11 @@ impl Props {
     /// `find_atom`, trying the index this site found last time first.
     #[inline]
     pub fn find_atom_hinted(&self, name: &str, hint: &Cell<u32>) -> Option<usize> {
-        if let Some((n, _)) = self.list.get(hint.get() as usize) {
-            if addr(n) == addr(name) && n.len() == name.len() {
-                return Some(hint.get() as usize);
-            }
+        if let Some((n, _)) = self.list.get(hint.get() as usize)
+            && addr(n) == addr(name)
+            && n.len() == name.len()
+        {
+            return Some(hint.get() as usize);
         }
         let i = self.find_atom(name)?;
         hint.set(i as u32);
@@ -520,11 +521,7 @@ pub fn str_to_num(s: &str) -> f64 {
 }
 
 pub fn to_int32(n: f64) -> i32 {
-    if n.is_finite() {
-        (n.trunc() as i64 as u64 as u32) as i32
-    } else {
-        0
-    }
+    if n.is_finite() { (n.trunc() as i64 as u64 as u32) as i32 } else { 0 }
 }
 
 /// `n` as an array index, if it is one.
@@ -650,10 +647,10 @@ impl Rt {
                     if name == "length" {
                         return Ok(Value::Num(items.borrow().len() as f64));
                     }
-                    if let Some(i) = index_of_name(name) {
-                        if let Some(x) = items.borrow().get(i) {
-                            return Ok(x.unhole());
-                        }
+                    if let Some(i) = index_of_name(name)
+                        && let Some(x) = items.borrow().get(i)
+                    {
+                        return Ok(x.unhole());
                     }
                 } else if let (Kind::Typed(t), Some(i)) = (&o.kind, index_of_name(name)) {
                     return Ok(t.get(i).map_or(Value::Undefined, Value::Num));
@@ -690,21 +687,21 @@ impl Rt {
     }
 
     pub fn get_index(&self, v: &Value, key: &Value) -> R<Value> {
-        if let Value::Num(n) = key {
-            if let Some(i) = as_index(*n) {
-                match v {
-                    Value::Obj(o) => match &o.kind {
-                        Kind::Array(items) => {
-                            if let Some(x) = items.borrow().get(i) {
-                                return Ok(x.unhole());
-                            }
+        if let Value::Num(n) = key
+            && let Some(i) = as_index(*n)
+        {
+            match v {
+                Value::Obj(o) => match &o.kind {
+                    Kind::Array(items) => {
+                        if let Some(x) = items.borrow().get(i) {
+                            return Ok(x.unhole());
                         }
-                        Kind::Typed(t) => return Ok(t.get(i).map_or(Value::Undefined, Value::Num)),
-                        _ => {}
-                    },
-                    Value::Str(s) => return Ok(char_at(s, i).map_or(Value::Undefined, Value::Str)),
+                    }
+                    Kind::Typed(t) => return Ok(t.get(i).map_or(Value::Undefined, Value::Num)),
                     _ => {}
-                }
+                },
+                Value::Str(s) => return Ok(char_at(s, i).map_or(Value::Undefined, Value::Str)),
+                _ => {}
             }
         }
         let k = self.to_key(key)?;
@@ -761,13 +758,11 @@ impl Rt {
             return Ok(());
         }
         let own_data = matches!(o.props.borrow().get(name), Some(Prop::Data(_) | Prop::Method(_)));
-        if !own_data {
-            if let Some(Prop::Accessor(_, setter)) = o.lookup(name) {
-                if let Some(s) = setter {
-                    self.call(&s, target.clone(), &[value])?;
-                }
-                return Ok(());
+        if !own_data && let Some(Prop::Accessor(_, setter)) = o.lookup(name) {
+            if let Some(s) = setter {
+                self.call(&s, target.clone(), &[value])?;
             }
+            return Ok(());
         }
         o.props.borrow_mut().set(name, Prop::Data(value));
         Ok(())
@@ -800,12 +795,12 @@ impl Rt {
             }
             return t.as_obj().is_some_and(|t| self.has(t, name));
         }
-        if let Kind::Array(items) = &o.kind {
-            if name == "length"
-                || index_of_name(name).is_some_and(|i| items.borrow().get(i).is_some_and(|v| !matches!(v, Value::Hole)))
-            {
-                return true;
-            }
+        if let Kind::Array(items) = &o.kind
+            && (name == "length"
+                || index_of_name(name)
+                    .is_some_and(|i| items.borrow().get(i).is_some_and(|v| !matches!(v, Value::Hole))))
+        {
+            return true;
         }
         o.lookup(name).is_some()
     }
@@ -956,11 +951,7 @@ fn set_item(items: &RefCell<Vec<Value>>, i: usize, value: Value) {
 
 /// Length in UTF-16 units, as JavaScript counts.
 pub fn str_len(s: &str) -> usize {
-    if s.is_ascii() {
-        s.len()
-    } else {
-        s.encode_utf16().count()
-    }
+    if s.is_ascii() { s.len() } else { s.encode_utf16().count() }
 }
 
 pub fn char_at(s: &str, i: usize) -> Option<Name> {

@@ -1,6 +1,6 @@
 //! Reading a line into an [`Expr`], and running it.
 
-use crate::verbs::{verb, ArgKind, Kind, TakesDeck, Verb, VERBS};
+use crate::verbs::{ArgKind, Kind, TakesDeck, VERBS, Verb, verb};
 use crate::{Call, Error, Host};
 
 /// A deck named with `deck`.
@@ -293,7 +293,7 @@ impl Parser {
             Some((Token::Number(n), _)) => n,
             Some((Token::Percent(p), _)) => p / 100.0,
             Some((t, at)) => {
-                return Err(Error::at(format!("Expected a level to compare with, found {}", t.describe()), at))
+                return Err(Error::at(format!("Expected a level to compare with, found {}", t.describe()), at));
             }
             None => return Err(Error::at("Expected a level to compare with", self.end)),
         };
@@ -335,7 +335,7 @@ impl Parser {
                         continue;
                     }
                     None => {
-                        return Err(Error::at(format!("'{}' needs {}", verb.name, article(spec.name)), self.here()))
+                        return Err(Error::at(format!("'{}' needs {}", verb.name, article(spec.name)), self.here()));
                     }
                 }
             };

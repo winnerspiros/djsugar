@@ -5,14 +5,14 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::descriptor::Descriptor;
 use crate::effects::{Info, Param, Plugin};
-use crate::shm::{self, Midi, Shm, CHANNELS, MAX_EVENTS, MAX_PARAMS};
+use crate::shm::{self, CHANNELS, MAX_EVENTS, MAX_PARAMS, Midi, Shm};
 
 /// How long a new helper has to say it is ready.
 pub const READY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -171,10 +171,10 @@ impl std::fmt::Display for ScanError {
 /// directly when it has one; otherwise the file is loaded in a throwaway helper that is killed
 /// after `timeout`. Loading a plugin runs its code, so this never happens inside DJ Sugar.
 pub fn scan(helper: &Path, file: &Path, timeout: Duration) -> Result<Vec<Descriptor>, ScanError> {
-    if is_vst3(file) {
-        if let Some(found) = crate::descriptor::scan_moduleinfo(file) {
-            return Ok(found);
-        }
+    if is_vst3(file)
+        && let Some(found) = crate::descriptor::scan_moduleinfo(file)
+    {
+        return Ok(found);
     }
     scan_with(helper, &["--scan".into(), file.as_os_str().to_owned()], timeout)
 }
@@ -680,11 +680,7 @@ impl Helper {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        if h.state_ok.load(Ordering::Relaxed) == 1 {
-            Ok(())
-        } else {
-            Err("the plugin couldn't do it".into())
-        }
+        if h.state_ok.load(Ordering::Relaxed) == 1 { Ok(()) } else { Err("the plugin couldn't do it".into()) }
     }
 
     /// The parameters' values as the plugin has them now, in their own

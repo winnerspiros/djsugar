@@ -42,11 +42,7 @@ pub fn deck_group(deck: usize) -> String {
 
 /// Where a deck starts on the crossfader: odd decks left, even decks right.
 pub fn default_orientation(deck: usize) -> f64 {
-    if deck.is_multiple_of(2) {
-        0.0
-    } else {
-        2.0
-    }
+    if deck.is_multiple_of(2) { 0.0 } else { 2.0 }
 }
 
 pub fn eq_group(deck: usize) -> String {

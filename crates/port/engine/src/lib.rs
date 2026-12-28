@@ -20,7 +20,7 @@ pub mod deck_eq;
 pub mod decode;
 mod drift;
 mod driver;
-pub use driver::{driver_present, set_driver, Driver, DRIVERS};
+pub use driver::{DRIVERS, Driver, driver_present, set_driver};
 #[cfg(target_os = "android")]
 mod aaudio;
 #[cfg(target_os = "android")]
@@ -42,7 +42,7 @@ mod stream_policy;
 mod tuner;
 #[cfg(windows)]
 mod wasapi;
-pub use deck_eq::{set_deck_eq, DECK_EQS};
+pub use deck_eq::{DECK_EQS, set_deck_eq};
 pub use dsp::set_air;
 mod effects;
 pub mod engine;
@@ -136,28 +136,28 @@ use djsugar_control::ControlRegistry;
 
 pub use beats::{BeatGrid, GridMarker};
 pub use controls::{
-    deck_group, default_orientation, effect_group, effect_unit_group, eq_group, pad_fx_unit, quick_effect_group,
-    size_name, stem_fx_group, stem_group, BEATJUMP_SIZES, BEATLOOP_SIZES, BEAT_FX_UNIT, DEFAULT_AUTO_GAIN_TARGET,
-    EFFECTS_PER_UNIT, FX_DECKS, KEYBOARD_SEMITONES, MAX_KEY_SHIFT, MIC_FX_UNIT, NUM_DECKS, NUM_EFFECT_UNITS,
-    NUM_HOTCUES, ODD_SIZES, SHORTEST_LOOP_BEATS, XFADER_CUT_IN,
+    BEAT_FX_UNIT, BEATJUMP_SIZES, BEATLOOP_SIZES, DEFAULT_AUTO_GAIN_TARGET, EFFECTS_PER_UNIT, FX_DECKS,
+    KEYBOARD_SEMITONES, MAX_KEY_SHIFT, MIC_FX_UNIT, NUM_DECKS, NUM_EFFECT_UNITS, NUM_HOTCUES, ODD_SIZES,
+    SHORTEST_LOOP_BEATS, XFADER_CUT_IN, deck_group, default_orientation, effect_group, effect_unit_group, eq_group,
+    pad_fx_unit, quick_effect_group, size_name, stem_fx_group, stem_group,
 };
 pub use effects::{
-    beats_value, color_fx_name, effect_name, parameter_defaults, parameter_names, plugin_index, InstrumentView,
-    NoteInput, PluginLink, AVAILABLE_EFFECTS, COLOR_FX, DEFAULT_EFFECTS, MAX_BUTTON_PARAMETERS, MAX_PARAMETERS,
-    MAX_PLUGINS, PLUGIN_BASE, SCOPE_BINS,
+    AVAILABLE_EFFECTS, COLOR_FX, DEFAULT_EFFECTS, InstrumentView, MAX_BUTTON_PARAMETERS, MAX_PARAMETERS, MAX_PLUGINS,
+    NoteInput, PLUGIN_BASE, PluginLink, SCOPE_BINS, beats_value, color_fx_name, effect_name, parameter_defaults,
+    parameter_names, plugin_index,
 };
 pub use output::{
-    aligned, calibrate, calibrating, calibration, channel_names, clock_device, controller_routes, deck_outputs_split,
+    AudioSetup, BUFFER_SIZES, InputRole, InputRoute, MAX_ROUTE_DELAY, OutputDevice, Role, Route, SAMPLE_RATES, aligned,
+    calibrate, calibrating, calibration, channel_names, clock_device, controller_routes, deck_outputs_split,
     default_output_device, input_devices, output_delay, output_devices, reported, route_delay, route_levels,
-    set_phone_effects, set_route_delay, AudioSetup, InputRole, InputRoute, OutputDevice, Role, Route, BUFFER_SIZES,
-    MAX_ROUTE_DELAY, SAMPLE_RATES,
+    set_phone_effects, set_route_delay,
 };
 pub use recorder::{FlacFile, RecordFormat, RecordSettings, Recorder};
 pub use round_trip::listen_seconds as round_trip_listen;
 pub use synth::sample_library;
 pub use track::{
-    hashtags, same_tag, split_tags, tag_name, Audio, Hotcue, LibraryInfo, Marker, MarkerKind, OverviewSlice, Source,
-    Track, TrackTag, Waveform, WaveformBin, MEMORY_CUE, WAVEFORM_RATE,
+    Audio, Hotcue, LibraryInfo, MEMORY_CUE, Marker, MarkerKind, OverviewSlice, Source, Track, TrackTag, WAVEFORM_RATE,
+    Waveform, WaveformBin, hashtags, same_tag, split_tags, tag_name,
 };
 pub use visual::VisualPositions;
 
@@ -530,10 +530,10 @@ impl AudioEngine {
         let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
             let latest = || current.load(Ordering::Acquire) == generation;
             let send = |audio: Arc<Audio>| {
-                if latest() {
-                    if let Ok(mut p) = input.lock() {
-                        p.send(Some(audio), play);
-                    }
+                if latest()
+                    && let Ok(mut p) = input.lock()
+                {
+                    p.send(Some(audio), play);
                 }
             };
             match &source {
@@ -574,10 +574,10 @@ impl AudioEngine {
                 // Plays at once, even with no length yet: it's only a
                 // taste, and waiting for the whole file would defeat it.
                 Ok(d) => {
-                    if latest() {
-                        if let Ok(mut p) = input.lock() {
-                            p.send(Some(d.audio().clone()), true);
-                        }
+                    if latest()
+                        && let Ok(mut p) = input.lock()
+                    {
+                        p.send(Some(d.audio().clone()), true);
                     }
                     let _ = d.run(|_| latest());
                 }
@@ -607,11 +607,7 @@ impl AudioEngine {
         let send = move |sample: Option<sampler::Sample>| {
             let seconds = sample.as_ref().map_or(0.0, |s| s.seconds());
             let sent = input.lock().map(|mut i| i.send(slot, sample.map(Arc::new))).unwrap_or(false);
-            if sent {
-                Ok(seconds)
-            } else {
-                Err("The sampler is busy, try again.".to_owned())
-            }
+            if sent { Ok(seconds) } else { Err("The sampler is busy, try again.".to_owned()) }
         };
         match sample {
             SampleSource::Empty => done(send(None)),
@@ -635,10 +631,10 @@ impl AudioEngine {
         let generation = self.preview_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let (input, current, rate) = (self.preview.clone(), self.preview_generation.clone(), self.rate);
         let play = move |s: sampler::Sample| {
-            if current.load(Ordering::Acquire) == generation {
-                if let Ok(mut p) = input.lock() {
-                    p.send(Some(Arc::new(s.to_audio())), true);
-                }
+            if current.load(Ordering::Acquire) == generation
+                && let Ok(mut p) = input.lock()
+            {
+                p.send(Some(Arc::new(s.to_audio())), true);
             }
         };
         match sample {

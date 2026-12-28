@@ -223,11 +223,7 @@ fn timing_of(lines: &[Line]) -> Timing {
 /// The last line started by `seconds`, in lines sorted by start.
 pub fn line_at(lines: &[Line], seconds: f64) -> Option<usize> {
     let timed = lines.partition_point(|l| l.start.is_some_and(|s| s <= seconds));
-    if timed == 0 || lines[timed - 1].start.is_none() {
-        None
-    } else {
-        Some(timed - 1)
-    }
+    if timed == 0 || lines[timed - 1].start.is_none() { None } else { Some(timed - 1) }
 }
 
 /// `[mm:ss.xx]` for a time in seconds.
@@ -413,10 +409,10 @@ pub fn parse(text: &str) -> Option<Vec<Line>> {
         let raw = raw.trim_end_matches('\r');
         let (times, tag, rest) = leading_stamps(raw);
         if let Some((key, value)) = tag {
-            if key == "offset" {
-                if let Ok(ms) = value.trim_start_matches('+').parse::<f64>() {
-                    offset = ms / 1000.0;
-                }
+            if key == "offset"
+                && let Ok(ms) = value.trim_start_matches('+').parse::<f64>()
+            {
+                offset = ms / 1000.0;
             }
             continue;
         }
@@ -545,10 +541,10 @@ fn from_tags(track: &Path) -> Option<Lyrics> {
     use lofty::prelude::*;
     let mut found: Vec<Vec<Line>> = Vec::new();
     // Timed lyrics are only in ID3v2, which the generic tag leaves out.
-    if is_mpeg(track) {
-        if let Some(lines) = synced_from_id3(track) {
-            found.push(lines);
-        }
+    if is_mpeg(track)
+        && let Some(lines) = synced_from_id3(track)
+    {
+        found.push(lines);
     }
     if let Ok(file) = lofty::read_from_path(track) {
         for tag in file.tags() {

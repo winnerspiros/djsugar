@@ -26,21 +26,21 @@ use vst3::Steinberg::Vst::{
     SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
-    kInvalidArgument, kResultFalse, kResultOk, kResultTrue, tresult, FUnknown, IBStream, IBStreamTrait,
-    IBStream_::IStreamSeekMode_, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait,
-    IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID,
+    FUnknown, IBStream, IBStream_::IStreamSeekMode_, IBStreamTrait, IPluginBaseTrait, IPluginFactory, IPluginFactory2,
+    IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, kInvalidArgument, kResultFalse,
+    kResultOk, kResultTrue, tresult,
 };
 use vst3::Steinberg::{
-    kPlatformTypeHWND, kPlatformTypeNSView, kPlatformTypeX11EmbedWindowID, IPlugFrame, IPlugFrameTrait, IPlugView,
-    IPlugViewTrait, ViewRect,
+    IPlugFrame, IPlugFrameTrait, IPlugView, IPlugViewTrait, ViewRect, kPlatformTypeHWND, kPlatformTypeNSView,
+    kPlatformTypeX11EmbedWindowID,
 };
 use vst3::{Class, ComPtr, ComWrapper, Interface};
 
 use crate::client::Transport;
-use crate::descriptor::{features, Descriptor, AUDIO_MODULE};
-use crate::effects::{arrange, EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow};
+use crate::descriptor::{AUDIO_MODULE, Descriptor, features};
+use crate::effects::{EditorSize, Effect, Info, Loaded, MainThread, Param, ParentWindow, arrange};
 use crate::presets::{pack_states, unpack_states};
-use crate::shm::{Midi, CHANNELS, MAX_EVENTS, MAX_PARAMS};
+use crate::shm::{CHANNELS, MAX_EVENTS, MAX_PARAMS, Midi};
 
 fn cstr(buf: &[c_char]) -> String {
     let bytes: Vec<u8> = buf.iter().take_while(|&&c| c != 0).map(|&c| c as u8).collect();
@@ -217,13 +217,17 @@ impl Class for HostApp {
 
 impl IHostApplicationTrait for HostApp {
     unsafe fn getName(&self, name: *mut String128) -> tresult {
-        copy_wstring("DJ Sugar", &mut *name);
-        kResultOk
+        unsafe {
+            copy_wstring("DJ Sugar", &mut *name);
+            kResultOk
+        }
     }
 
     unsafe fn createInstance(&self, _cid: *mut TUID, _iid: *mut TUID, obj: *mut *mut c_void) -> tresult {
-        *obj = ptr::null_mut();
-        kResultFalse
+        unsafe {
+            *obj = ptr::null_mut();
+            kResultFalse
+        }
     }
 }
 
@@ -273,53 +277,61 @@ impl Class for Stream {
 
 impl IBStreamTrait for Stream {
     unsafe fn read(&self, buffer: *mut c_void, n: i32, read: *mut i32) -> tresult {
-        let data = self.data.borrow();
-        let pos = self.pos.get().min(data.len());
-        let n = (n.max(0) as usize).min(data.len() - pos);
-        ptr::copy_nonoverlapping(data.as_ptr().add(pos), buffer as *mut u8, n);
-        self.pos.set(pos + n);
-        if !read.is_null() {
-            *read = n as i32;
+        unsafe {
+            let data = self.data.borrow();
+            let pos = self.pos.get().min(data.len());
+            let n = (n.max(0) as usize).min(data.len() - pos);
+            ptr::copy_nonoverlapping(data.as_ptr().add(pos), buffer as *mut u8, n);
+            self.pos.set(pos + n);
+            if !read.is_null() {
+                *read = n as i32;
+            }
+            kResultOk
         }
-        kResultOk
     }
 
     unsafe fn write(&self, buffer: *mut c_void, n: i32, written: *mut i32) -> tresult {
-        let n = n.max(0) as usize;
-        let mut data = self.data.borrow_mut();
-        let pos = self.pos.get();
-        if data.len() < pos + n {
-            data.resize(pos + n, 0);
+        unsafe {
+            let n = n.max(0) as usize;
+            let mut data = self.data.borrow_mut();
+            let pos = self.pos.get();
+            if data.len() < pos + n {
+                data.resize(pos + n, 0);
+            }
+            ptr::copy_nonoverlapping(buffer as *const u8, data.as_mut_ptr().add(pos), n);
+            self.pos.set(pos + n);
+            if !written.is_null() {
+                *written = n as i32;
+            }
+            kResultOk
         }
-        ptr::copy_nonoverlapping(buffer as *const u8, data.as_mut_ptr().add(pos), n);
-        self.pos.set(pos + n);
-        if !written.is_null() {
-            *written = n as i32;
-        }
-        kResultOk
     }
 
     unsafe fn seek(&self, pos: i64, mode: i32, result: *mut i64) -> tresult {
-        let len = self.data.borrow().len() as i64;
-        let base = match mode as vst3::Steinberg::IBStream_::IStreamSeekMode {
-            IStreamSeekMode_::kIBSeekSet => 0,
-            IStreamSeekMode_::kIBSeekCur => self.pos.get() as i64,
-            IStreamSeekMode_::kIBSeekEnd => len,
-            _ => return kInvalidArgument,
-        };
-        let p = (base + pos).clamp(0, len);
-        self.pos.set(p as usize);
-        if !result.is_null() {
-            *result = p;
+        unsafe {
+            let len = self.data.borrow().len() as i64;
+            let base = match mode as vst3::Steinberg::IBStream_::IStreamSeekMode {
+                IStreamSeekMode_::kIBSeekSet => 0,
+                IStreamSeekMode_::kIBSeekCur => self.pos.get() as i64,
+                IStreamSeekMode_::kIBSeekEnd => len,
+                _ => return kInvalidArgument,
+            };
+            let p = (base + pos).clamp(0, len);
+            self.pos.set(p as usize);
+            if !result.is_null() {
+                *result = p;
+            }
+            kResultOk
         }
-        kResultOk
     }
 
     unsafe fn tell(&self, pos: *mut i64) -> tresult {
-        if !pos.is_null() {
-            *pos = self.pos.get() as i64;
+        unsafe {
+            if !pos.is_null() {
+                *pos = self.pos.get() as i64;
+            }
+            kResultOk
         }
-        kResultOk
     }
 }
 
@@ -342,21 +354,25 @@ impl IParamValueQueueTrait for Queue {
         self.points.get()
     }
     unsafe fn getPoint(&self, index: i32, offset: *mut i32, value: *mut ParamValue) -> tresult {
-        if index != 0 || self.points.get() == 0 {
-            return kInvalidArgument;
+        unsafe {
+            if index != 0 || self.points.get() == 0 {
+                return kInvalidArgument;
+            }
+            *offset = 0;
+            *value = self.value.get();
+            kResultOk
         }
-        *offset = 0;
-        *value = self.value.get();
-        kResultOk
     }
     unsafe fn addPoint(&self, _offset: i32, value: ParamValue, index: *mut i32) -> tresult {
-        // Output changes from the plugin: keep the last, DJ Sugar ignores them for now.
-        self.value.set(value);
-        self.points.set(1);
-        if !index.is_null() {
-            *index = 0;
+        unsafe {
+            // Output changes from the plugin: keep the last, DJ Sugar ignores them for now.
+            self.value.set(value);
+            self.points.set(1);
+            if !index.is_null() {
+                *index = 0;
+            }
+            kResultOk
         }
-        kResultOk
     }
 }
 
@@ -405,22 +421,20 @@ impl IParameterChangesTrait for Changes {
         self.count.get() as i32
     }
     unsafe fn getParameterData(&self, index: i32) -> *mut IParamValueQueue {
-        if index >= 0 && (index as usize) < self.count.get() {
-            self.ptrs[index as usize]
-        } else {
-            ptr::null_mut()
-        }
+        if index >= 0 && (index as usize) < self.count.get() { self.ptrs[index as usize] } else { ptr::null_mut() }
     }
     unsafe fn addParameterData(&self, id: *const ParamID, index: *mut i32) -> *mut IParamValueQueue {
-        match self.push(*id, 0.0) {
-            Some(i) => {
-                self.queues[i].points.set(0);
-                if !index.is_null() {
-                    *index = i as i32;
+        unsafe {
+            match self.push(*id, 0.0) {
+                Some(i) => {
+                    self.queues[i].points.set(0);
+                    if !index.is_null() {
+                        *index = i as i32;
+                    }
+                    self.ptrs[i]
                 }
-                self.ptrs[i]
+                None => ptr::null_mut(),
             }
-            None => ptr::null_mut(),
         }
     }
 }
@@ -488,12 +502,14 @@ impl IEventListTrait for Events {
         self.list.borrow().len() as i32
     }
     unsafe fn getEvent(&self, index: i32, e: *mut Event) -> tresult {
-        match self.list.borrow().get(index as usize) {
-            Some(ev) if !e.is_null() => {
-                *e = *ev;
-                kResultOk
+        unsafe {
+            match self.list.borrow().get(index as usize) {
+                Some(ev) if !e.is_null() => {
+                    *e = *ev;
+                    kResultOk
+                }
+                _ => kInvalidArgument,
             }
-            _ => kInvalidArgument,
         }
     }
     unsafe fn addEvent(&self, _e: *mut Event) -> tresult {
@@ -527,15 +543,17 @@ impl Class for Frame {
 
 impl IPlugFrameTrait for Frame {
     unsafe fn resizeView(&self, _view: *mut IPlugView, size: *mut ViewRect) -> tresult {
-        if size.is_null() {
-            return kInvalidArgument;
+        unsafe {
+            if size.is_null() {
+                return kInvalidArgument;
+            }
+            let r = &*size;
+            self.resize.set(Some(EditorSize {
+                width: (r.right - r.left).max(1) as u32,
+                height: (r.bottom - r.top).max(1) as u32,
+            }));
+            kResultOk
         }
-        let r = &*size;
-        self.resize.set(Some(EditorSize {
-            width: (r.right - r.left).max(1) as u32,
-            height: (r.bottom - r.top).max(1) as u32,
-        }));
-        kResultOk
     }
 }
 
@@ -601,11 +619,13 @@ mod run_loop {
 
     impl IRunLoopTrait for super::Frame {
         unsafe fn registerEventHandler(&self, handler: *mut IEventHandler, fd: FileDescriptor) -> tresult {
-            let Some(h) = ComRef::from_raw(handler) else {
-                return kInvalidArgument;
-            };
-            self.run_loop.handlers.borrow_mut().push((h.to_com_ptr(), fd));
-            kResultOk
+            unsafe {
+                let Some(h) = ComRef::from_raw(handler) else {
+                    return kInvalidArgument;
+                };
+                self.run_loop.handlers.borrow_mut().push((h.to_com_ptr(), fd));
+                kResultOk
+            }
         }
 
         unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
@@ -614,12 +634,14 @@ mod run_loop {
         }
 
         unsafe fn registerTimer(&self, handler: *mut ITimerHandler, milliseconds: TimerInterval) -> tresult {
-            let Some(h) = ComRef::from_raw(handler) else {
-                return kInvalidArgument;
-            };
-            let period = Duration::from_millis(milliseconds.max(10));
-            self.run_loop.timers.borrow_mut().push((h.to_com_ptr(), period, Instant::now() + period));
-            kResultOk
+            unsafe {
+                let Some(h) = ComRef::from_raw(handler) else {
+                    return kInvalidArgument;
+                };
+                let period = Duration::from_millis(milliseconds.max(10));
+                self.run_loop.timers.borrow_mut().push((h.to_com_ptr(), period, Instant::now() + period));
+                kResultOk
+            }
         }
 
         unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
@@ -876,11 +898,11 @@ pub fn load(
                     IEditController::IID.as_ptr() as *const c_char,
                     &mut obj,
                 );
-                if let Some(c) = ComPtr::from_raw(obj as *mut IEditController).filter(|_| ok(r)) {
-                    if ok(c.initialize(host_ptr)) {
-                        controller = Some(c);
-                        separate = true;
-                    }
+                if let Some(c) = ComPtr::from_raw(obj as *mut IEditController).filter(|_| ok(r))
+                    && ok(c.initialize(host_ptr))
+                {
+                    controller = Some(c);
+                    separate = true;
                 }
             }
         }

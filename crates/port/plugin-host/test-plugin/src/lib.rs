@@ -23,8 +23,8 @@ use clack_extensions::remote_controls::{
 };
 use clack_extensions::state::{PluginState, PluginStateImpl};
 use clack_plugin::entry::prelude::*;
-use clack_plugin::events::event_types::{NoteOnEvent, ParamValueEvent, TransportEvent};
 use clack_plugin::events::Match;
+use clack_plugin::events::event_types::{NoteOnEvent, ParamValueEvent, TransportEvent};
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
 use clack_plugin::utils::Cookie;

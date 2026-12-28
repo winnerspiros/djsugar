@@ -54,21 +54,13 @@ impl Policy {
     /// The helper ended without being asked to.
     pub fn on_crash(&mut self) -> Action {
         self.crashes += 1;
-        if self.crashes >= self.limits.max_crashes {
-            Action::Disable
-        } else {
-            Action::Restart
-        }
+        if self.crashes >= self.limits.max_crashes { Action::Disable } else { Action::Restart }
     }
 
     /// Called with [`crate::Connection::missed_in_row`]; too many is a hang,
     /// handled like a crash.
     pub fn on_missed(&mut self, missed_in_row: u32) -> Action {
-        if missed_in_row >= self.limits.max_missed {
-            self.on_crash()
-        } else {
-            Action::Keep
-        }
+        if missed_in_row >= self.limits.max_missed { self.on_crash() } else { Action::Keep }
     }
 
     /// Called with [`crate::Helper::load`] after each block.

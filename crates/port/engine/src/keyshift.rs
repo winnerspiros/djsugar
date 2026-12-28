@@ -4,7 +4,7 @@
 
 use djsugar_stretch::Stretch;
 
-use crate::engine::{crossfade, read, Declick, Frames, Premix, Sinc, DECLICK_SECONDS};
+use crate::engine::{DECLICK_SECONDS, Declick, Frames, Premix, Sinc, crossfade, read};
 
 /// Most source frames fed per output frame (fast forward while stretching).
 pub(crate) const MAX_RATE: f64 = 4.0;
@@ -372,11 +372,7 @@ impl Wrap {
 /// speed's own pitch change unless key lock holds the key.
 pub(crate) fn transpose_factor(semitones: f64, speed: f64, keylock: bool) -> f64 {
     let shift = (semitones / 12.0).exp2();
-    if keylock {
-        shift
-    } else {
-        shift * speed
-    }
+    if keylock { shift } else { shift * speed }
 }
 
 #[cfg(test)]

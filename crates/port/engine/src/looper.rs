@@ -219,7 +219,7 @@ pub struct Looper {
     last_beat: f64,
     undo: Option<Undo>,
     undone: bool,
-    gen: u32,
+    r#gen: u32,
     was_playing: bool,
     too_long_for: usize,
 }
@@ -249,7 +249,7 @@ impl Looper {
             last_beat: 0.0,
             undo: None,
             undone: false,
-            gen: 0,
+            r#gen: 0,
             was_playing: false,
             too_long_for: 0,
         }
@@ -384,11 +384,7 @@ impl Looper {
 
         let thru = heard.input;
         let vols: [f32; LAYERS] = std::array::from_fn(|k| {
-            if self.c.layers[k].mute.get_bool() {
-                0.0
-            } else {
-                self.c.layers[k].volume.get() as f32
-            }
+            if self.c.layers[k].mute.get_bool() { 0.0 } else { self.c.layers[k].volume.get() as f32 }
         });
         for f in 0..frames {
             let b = span.beat_at(f);
@@ -421,19 +417,19 @@ impl Looper {
                     s[0] += (a[0] + (c[0] - a[0]) * frac) * v;
                     s[1] += (a[1] + (c[1] - a[1]) * frac) * v;
                 }
-                if layer.state == OVERDUBBING {
-                    if let Some(x) = dub {
-                        buf[i][0] += x[0];
-                        buf[i][1] += x[1];
-                        let block = i / PASS_BLOCK;
-                        if mem.pass_gen[block] != self.gen {
-                            let end = ((block + 1) * PASS_BLOCK).min(mem.pass.len());
-                            mem.pass[block * PASS_BLOCK..end].fill([0.0; 2]);
-                            mem.pass_gen[block] = self.gen;
-                        }
-                        mem.pass[i][0] += x[0];
-                        mem.pass[i][1] += x[1];
+                if layer.state == OVERDUBBING
+                    && let Some(x) = dub
+                {
+                    buf[i][0] += x[0];
+                    buf[i][1] += x[1];
+                    let block = i / PASS_BLOCK;
+                    if mem.pass_gen[block] != self.r#gen {
+                        let end = ((block + 1) * PASS_BLOCK).min(mem.pass.len());
+                        mem.pass[block * PASS_BLOCK..end].fill([0.0; 2]);
+                        mem.pass_gen[block] = self.r#gen;
                     }
+                    mem.pass[i][0] += x[0];
+                    mem.pass[i][1] += x[1];
                 }
             }
             out[f] = s;
@@ -495,7 +491,7 @@ impl Looper {
     }
 
     fn overdub(&mut self, k: usize) {
-        self.gen = self.gen.wrapping_add(1).max(1);
+        self.r#gen = self.r#gen.wrapping_add(1).max(1);
         self.undo = Some(Undo::Overdub(k));
         self.undone = false;
         self.layers[k].state = OVERDUBBING;
@@ -642,12 +638,12 @@ impl Looper {
     /// Adds (or with -1 takes away) the last overdub's pass from layer `k`.
     fn apply_pass(&mut self, k: usize, sign: f32) {
         let frames = self.layers[k].frames;
-        let gen = self.gen;
+        let r#gen = self.r#gen;
         let Some(mem) = self.mem.as_mut() else {
             return;
         };
         for block in 0..frames.div_ceil(PASS_BLOCK) {
-            if mem.pass_gen[block] != gen {
+            if mem.pass_gen[block] != r#gen {
                 continue;
             }
             let end = ((block + 1) * PASS_BLOCK).min(frames);
@@ -772,10 +768,11 @@ impl Loopers {
             }
         }
         for l in &mut self.loopers {
-            if l.idle_memory() && self.intake.to_app.slots() > 0 {
-                if let Some(old) = l.set_memory(None) {
-                    let _ = self.intake.to_app.push(old);
-                }
+            if l.idle_memory()
+                && self.intake.to_app.slots() > 0
+                && let Some(old) = l.set_memory(None)
+            {
+                let _ = self.intake.to_app.push(old);
             }
         }
     }
@@ -836,11 +833,7 @@ mod tests {
         assert_eq!(state.get() as u8, ARMED);
         // Bar 2 plays a ramp that is recorded; bar 3 plays silence.
         let ramp = |f: usize| {
-            if (BAR_FRAMES..2 * BAR_FRAMES).contains(&f) {
-                (f - BAR_FRAMES) as f32 / BAR_FRAMES as f32
-            } else {
-                0.0
-            }
+            if (BAR_FRAMES..2 * BAR_FRAMES).contains(&f) { (f - BAR_FRAMES) as f32 / BAR_FRAMES as f32 } else { 0.0 }
         };
         run(&mut l, true, BUF, BAR_FRAMES / BUF + 5, ramp);
         assert_eq!(state.get() as u8, RECORDING);
@@ -868,11 +861,7 @@ mod tests {
         // The player plays bar 2's ramp on time; it reaches the input late.
         let ramp = |f: usize| {
             let f = f.wrapping_sub(LATE);
-            if (BAR_FRAMES..2 * BAR_FRAMES).contains(&f) {
-                (f - BAR_FRAMES) as f32 / BAR_FRAMES as f32
-            } else {
-                0.0
-            }
+            if (BAR_FRAMES..2 * BAR_FRAMES).contains(&f) { (f - BAR_FRAMES) as f32 / BAR_FRAMES as f32 } else { 0.0 }
         };
         run(&mut l, true, BUF, BAR_FRAMES / BUF + 5, ramp);
         let out = run(&mut l, true, BAR_FRAMES + BUF * 6, (2 * BAR_FRAMES) / BUF, ramp);
