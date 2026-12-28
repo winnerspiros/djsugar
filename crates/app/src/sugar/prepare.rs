@@ -239,6 +239,8 @@ pub struct Prepare {
     /// A library song carried to the set.
     carry: Option<(usize, (f32, f32))>,
     changed: Option<Instant>,
+    /// The part open before the last switch, its lit pill gliding from there: home when `None`.
+    tab_from: Option<(u8, Instant)>,
     /// Where the open map's parts were drawn.
     parts: Vec<Rect>,
     pub(crate) mix: mixes::Mixer,
@@ -290,6 +292,16 @@ pub fn layout(r: Rect, section: u8, sheet: bool) -> Panes {
         Rect::new(b.x + b.w - w, b.y, w, b.h)
     });
     Panes { head, cols, sheet }
+}
+
+/// Where the lit section pill is `k` of the way through a switch from `from` to `to` (in tab places), and how
+/// much it is stretched there; `None` when there is nothing to glide from.
+fn tab_glide(from: Option<f32>, to: f32, k: f32) -> Option<(f32, f32)> {
+    let from = from.filter(|f| (f - to).abs() > 0.01)?;
+    let k = k.clamp(0.0, 1.0);
+    // Ease out with a hint of overshoot so it lands like the home's springs, then settles.
+    let e = if k >= 1.0 { 1.0 } else { 1.0 - (-6.0 * k).exp() * (5.0 * k).cos() };
+    Some((from + (to - from) * e, (std::f32::consts::PI * k).sin() * (to - from).abs().min(2.0) * 0.5))
 }
 
 fn ease(t: f32) -> f32 {
@@ -612,6 +624,7 @@ impl Prepare {
                 if self.track.is_open() {
                     self.track_press(s, Tk::Close);
                 }
+                self.tab_from = (self.home.out && !self.maker.open).then(|| (self.section, crate::clock::now()));
                 self.section = n;
                 self.home.out = true;
                 self.sheet = false;
@@ -1052,12 +1065,25 @@ impl Prepare {
         hit(s, home, Target::Prepare(Prep::Home));
         let x = home.x + home.w + 4.0;
         let tw = ((r.x + r.w - x - jobs - 24.0) / SECTIONS.len() as f32).clamp(60.0, 112.0);
+        // The lit pill glides from the part left to the one opened, stretching a little on the way.
+        let calm = s.settings.on(crate::settings::Opt::Calm);
+        let glide = self.tab_from.filter(|_| !calm && !at_home && !self.maker.open).and_then(|(from, t)| {
+            let k = crate::clock::elapsed(t).as_secs_f32() / SETTLE.as_secs_f32();
+            (k < 1.0).then(|| tab_glide(Some(f32::from(from)), f32::from(self.section), k)).flatten()
+        });
+        if let Some((at, stretch)) = glide {
+            let tint = home::TINTS[usize::from(self.section)];
+            let w = tw - 6.0 + stretch * tw * 0.35;
+            let pill = Rect::new(x + at * tw + 3.0 - (w - tw + 6.0) * 0.5, r.y + 6.0, w, h - 4.0);
+            p.glow(pill.x, pill.y + 4.0, pill.w, pill.h, pill.h * 0.5, 12.0, fade(tint, 0x40));
+            p.outlined(pill.x, pill.y, pill.w, pill.h, pill.h * 0.5, fade(tint, 0x30), 1.0, fade(tint, 0xc0));
+        }
         for (n, name) in SECTIONS.iter().enumerate() {
             let b = Rect::new(x + n as f32 * tw, r.y, tw, r.h);
             let on = !at_home && !self.maker.open && usize::from(self.section) == n;
             let tint = home::TINTS[n];
             let pill = Rect::new(b.x + 3.0, r.y + 6.0, b.w - 6.0, h - 4.0);
-            if on {
+            if on && glide.is_none() {
                 p.glow(pill.x, pill.y + 4.0, pill.w, pill.h, pill.h * 0.5, 12.0, fade(tint, 0x40));
                 p.outlined(pill.x, pill.y, pill.w, pill.h, pill.h * 0.5, fade(tint, 0x30), 1.0, fade(tint, 0xc0));
             } else if s.pressed(Target::Prepare(Prep::Section(n as u8))) {
@@ -1598,6 +1624,18 @@ pub fn made_map(i: usize) -> SongMap {
 mod tests {
     use super::*;
     use crate::library;
+
+    #[test]
+    fn the_section_pill_glides_and_lands() {
+        assert_eq!(tab_glide(None, 2.0, 0.5), None, "from home it just lights");
+        assert_eq!(tab_glide(Some(2.0), 2.0, 0.5), None);
+        let (start, s0) = tab_glide(Some(0.0), 3.0, 0.0).expect("glides");
+        assert!(start.abs() < 1e-6 && s0.abs() < 1e-6);
+        let (end, s1) = tab_glide(Some(0.0), 3.0, 1.0).expect("glides");
+        assert!((end - 3.0).abs() < 1e-6 && s1.abs() < 1e-5, "it lands unstretched");
+        let (mid, s) = tab_glide(Some(0.0), 3.0, 0.4).expect("glides");
+        assert!(mid > 1.5 && s > 0.5, "it is well on the way and stretched midway");
+    }
 
     const SHAPES: [(f32, f32); 6] = [
         (1920.0, 1080.0),

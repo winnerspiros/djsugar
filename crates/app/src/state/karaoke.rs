@@ -23,8 +23,6 @@ use crate::games::{self, karaoke};
 /// The deck karaoke sings on, and the vocal stem's place among the stems.
 const DECK: usize = 0;
 const VOCAL: usize = 3;
-/// How loud the song's own voice stays when kept as a guide.
-const GUIDE: f32 = 0.18;
 /// Seconds the voice may take to come out before the singers are asked what to do.
 const STEMS_WAIT: f64 = 60.0;
 /// Seconds the words may take to be timed once the voice is out.
@@ -269,6 +267,11 @@ impl State {
                         k.levels.music = v;
                         self.karaoke_apply();
                     }
+                    Slider::Vocal => {
+                        k.levels.vocal = v;
+                        k.guide = v > 0.0;
+                        self.karaoke_apply();
+                    }
                     _ => k.fx.tune = v,
                 }
                 kept::write(&self.games.karaoke);
@@ -472,8 +475,8 @@ impl State {
     /// Sends the singer's key, tempo and the voice taken out (or kept faintly) to the deck.
     fn karaoke_apply(&mut self) {
         let Some(g) = &self.games.karaoke.sing else { return };
-        let (d, key, tempo, guide) =
-            (g.deck, self.games.karaoke.key, self.games.karaoke.tempo, self.games.karaoke.guide);
+        let k = &self.games.karaoke;
+        let (d, key, tempo, vocal) = (g.deck, k.key, k.tempo, guide_level(k));
         let speed = f64::from(tempo) * TEMPO_STEP;
         self.decks[d].semitones = key;
         self.send(Command::Key(d, f32::from(key)));
@@ -481,7 +484,7 @@ impl State {
         self.send(Command::KeyLock(d, true));
         self.decks[d].rate = (speed / self.settings.rate_range().max(0.01)) as f32;
         self.send(Command::Rate(d, speed));
-        self.send(Command::StemLevel(d, VOCAL, if guide { GUIDE } else { 0.0 }));
+        self.send(Command::StemLevel(d, VOCAL, vocal));
         let music = self.games.karaoke.levels.music;
         self.send(Command::Volume(d, music * music));
         if let Some(g) = &mut self.games.karaoke.sing {
@@ -501,7 +504,7 @@ impl State {
         let k = &self.games.karaoke;
         let song = self.control.as_ref().and_then(|c| c.deck_audio(g.deck)).filter(|_| !k.voice_only);
         let keep = !k.no_takes && scored;
-        let (lag, vocal, music) = (k.delay, if k.guide { GUIDE } else { 0.0 }, k.levels.music);
+        let (lag, vocal, music) = (k.delay, guide_level(k), k.levels.music);
         let mut results = Vec::new();
         for part in g.parts {
             let ear::Kept { voice, take, marks } =
@@ -1012,6 +1015,11 @@ fn first_sung(g: &Sing) -> Option<f64> {
     line.or_else(|| g.words.iter().flatten().next().map(|w| w.0))
 }
 
+/// The song's own voice as heard: its slider while the guide is on, gone when it is off.
+fn guide_level(k: &Karaoke) -> f32 {
+    if k.guide { k.levels.vocal.clamp(0.0, 1.0) } else { 0.0 }
+}
+
 /// The song under a take of `len` samples at `rate`: its voice at `vocal`, read where the deck was as each batch of
 /// voice came in (`marks`), `lag` seconds earlier for the trip out and back, resampled to `rate`.
 fn backing(
@@ -1190,10 +1198,11 @@ mod kept {
         let gains: Vec<String> = (0..seats).map(|n| gain(n).to_string()).collect();
         let (l, fx) = (k.levels, k.fx);
         format!(
-            "hear={}\nmonitor={}\nmusic={}\nreverb={}\necho={}\ntune={}\ngains={}\n",
+            "hear={}\nmonitor={}\nmusic={}\nvocal={}\nreverb={}\necho={}\ntune={}\ngains={}\n",
             u8::from(k.hear),
             l.monitor,
             l.music,
+            l.vocal,
             fx.reverb,
             fx.echo,
             fx.tune,
@@ -1208,6 +1217,7 @@ mod kept {
                 "hear" => k.hear = v == "1",
                 "monitor" => k.levels.monitor = unit(v).unwrap_or(k.levels.monitor),
                 "music" => k.levels.music = unit(v).unwrap_or(k.levels.music),
+                "vocal" => k.levels.vocal = unit(v).unwrap_or(k.levels.vocal),
                 "reverb" => k.fx.reverb = unit(v).unwrap_or(0.0),
                 "echo" => k.fx.echo = unit(v).unwrap_or(0.0),
                 "tune" => k.fx.tune = unit(v).unwrap_or(0.0),
@@ -1501,7 +1511,10 @@ mod tests {
         s.games_tap(G::Karaoke(Tap::SetFx(Slider::Gain(1), 5)));
         s.games_tap(G::Karaoke(Tap::SetFx(Slider::Monitor, 10)));
         s.games_tap(G::Karaoke(Tap::SetFx(Slider::Music, 15)));
+        s.games_tap(G::Karaoke(Tap::SetFx(Slider::Vocal, 6)));
         let k = &s.games.karaoke;
+        assert!(k.guide && (k.levels.vocal - 0.3).abs() < 1e-6, "the guide voice follows its slider");
+        assert!((guide_level(k) - 0.3).abs() < 1e-6);
         assert_eq!((k.singers[0].gain, k.singers[1].gain), (1.0, 0.5));
         assert_eq!((k.levels.monitor, k.levels.music, Slider::Gain(1).told(k)), (0.5, 0.75, "50%".to_string()));
         let (fx, monitor) = (k.fx, k.levels.monitor);

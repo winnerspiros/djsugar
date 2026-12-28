@@ -116,6 +116,8 @@ pub enum Slider {
     Monitor,
     /// The song under the voices.
     Music,
+    /// How much of the song's own singer is left in when kept as a guide.
+    Vocal,
 }
 
 impl Tap {
@@ -140,7 +142,7 @@ impl Slider {
             Slider::Key => 25,
             Slider::Tempo => (TEMPO_STEPS * 2 + 1) as usize,
             Slider::Delay => 41,
-            Slider::Reverb | Slider::Echo | Slider::Tune | Slider::Monitor | Slider::Music => 21,
+            Slider::Reverb | Slider::Echo | Slider::Tune | Slider::Monitor | Slider::Music | Slider::Vocal => 21,
             Slider::Gain(_) => GAIN_STEPS + 1,
         }
     }
@@ -160,6 +162,7 @@ impl Slider {
             }
             Slider::Monitor => (k.levels.monitor * 20.0).round() as usize,
             Slider::Music => (k.levels.music * 20.0).round() as usize,
+            Slider::Vocal => (k.levels.vocal * 20.0).round() as usize,
         }
     }
 
@@ -185,6 +188,9 @@ impl Slider {
     }
 }
 
+/// How loud the song's own voice stays at first when kept as a guide.
+pub const GUIDE: f32 = 0.2;
+
 /// A microphone's gain runs from silent to twice as loud, in tenths.
 pub const MOST_GAIN: f32 = 2.0;
 pub const GAIN_STEPS: usize = 20;
@@ -194,11 +200,13 @@ pub const GAIN_STEPS: usize = 20;
 pub struct Levels {
     pub monitor: f32,
     pub music: f32,
+    /// The song's own voice while the guide is on, 0 to 1.
+    pub vocal: f32,
 }
 
 impl Default for Levels {
     fn default() -> Self {
-        Self { monitor: 0.8, music: 1.0 }
+        Self { monitor: 0.8, music: 1.0, vocal: GUIDE }
     }
 }
 
