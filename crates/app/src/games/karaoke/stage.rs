@@ -45,9 +45,10 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let words = Rect::new(main.x + pad, top, main.w - pad * 2.0, lanes_top - top - 6.0);
     let calm = s.settings.on(crate::settings::Opt::Calm);
     let key = s.games.karaoke.key;
-    // The words: a duet's parts one over the other, each in its singer's colour.
+    // The words: a duet's parts one over the other, each in its singer's colour; none before the song plays.
     let per = words.h / lanes.len() as f32;
-    for (n, &lane) in lanes.iter().enumerate() {
+    let drawn = if g.started { lanes.len() } else { 0 };
+    for (n, &lane) in lanes.iter().take(drawn).enumerate() {
         let wr = Rect::new(words.x, words.y + per * n as f32, words.w, per);
         let parts: Vec<&Part> = g.parts.iter().filter(|p| p.part == lane).collect();
         let tint = (lanes.len() > 1).then(|| parts.first().map_or(PINK, |p| p.colour));
@@ -56,7 +57,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let frame = s.games.karaoke.frame;
     let mut mids = g.mids;
-    for (n, &lane) in lanes.iter().enumerate() {
+    for (n, &lane) in lanes.iter().take(drawn).enumerate() {
         let lr = Rect::new(main.x + pad, lanes_top + n as f32 * (lane_h + 8.0), main.w - pad * 2.0, lane_h);
         let lines = g.lines.get(lane).map(Vec::as_slice).unwrap_or(&[]);
         let parts: Vec<&Part> = g.parts.iter().filter(|p| p.part == lane).collect();
