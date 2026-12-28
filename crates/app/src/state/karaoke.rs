@@ -826,14 +826,7 @@ fn backing(
 
 /// A frame judged: the streak of notes sung well, and the rating of each line as it ends.
 /// One batch of a singer's microphone: its pitch and level read, effects put on, kept, and scored at `at`.
-fn hear(
-    part: &mut Part,
-    raw: &mut [f32],
-    at: f64,
-    speed: f64,
-    delay: f64,
-    fx: djsugar_engine::karaoke::fx::Amounts,
-) {
+fn hear(part: &mut Part, raw: &mut [f32], at: f64, speed: f64, delay: f64, fx: djsugar_engine::karaoke::fx::Amounts) {
     let mut frames = Vec::new();
     part.live.push(raw, |n, pitch, level| frames.push((n, pitch, level)));
     if !part.heard.0 && !raw.is_empty() {
