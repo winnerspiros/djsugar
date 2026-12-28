@@ -1934,11 +1934,18 @@ mod tests {
         assert!(s.prepare.mix.zoom_now() > zoom * 1.5, "Ctrl and the wheel zoom");
     }
 
+    /// Frames until `until`, blocked on the running export's own signal between them: the job runs on a nice'd
+    /// thread, so on a loaded machine it may take minutes of wall clock while doing no more work. The bound is
+    /// only there so a job that never finishes fails the test instead of hanging it.
     fn wait(s: &mut State, p: &mut Painter, size: (f32, f32), until: impl Fn(&State) -> bool) {
+        const MOST: std::time::Duration = std::time::Duration::from_secs(600);
         let t0 = std::time::Instant::now();
         while !until(s) {
-            assert!(t0.elapsed().as_secs() < 60, "waited a minute");
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(t0.elapsed() < MOST, "no result in {MOST:?}");
+            match s.prepare.mix.running() {
+                Some(job) => assert!(job.wait(MOST), "the job said nothing in {MOST:?}"),
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
             frame(s, p, size.0, size.1);
         }
     }

@@ -4155,16 +4155,27 @@ mod tests {
         s.create.project.clips =
             (0..400u32).map(|i| Clip::new((i % 8) as usize, (i / 8) * 16, 16, Kind::Pattern(0))).collect();
         let budget = if cfg!(debug_assertions) { 16.0 } else { 4.0 };
+        // This thread's own CPU time, not the wall clock: other tests and other builds on the machine take cores
+        // and preempt this one, which says nothing of what a frame costs. The best of a few rounds drops the
+        // rounds whose caches another process emptied; the work each round does is the same.
+        let wall = std::time::Instant::now();
+        let cpu_ms =
+            || djsugar_engine::thread_cpu_ns().map_or_else(|| wall.elapsed().as_secs_f64() * 1e3, |n| n as f64 / 1e6);
         for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
             for n in [PIANO, SONG, MIXER, RACK] {
                 s.create.section = n;
                 paint_at(&mut s, w, h);
-                let t = std::time::Instant::now();
-                for f in 0..20 {
-                    s.create_wheel(w * 0.5, h * 0.6, if f % 2 == 0 { -40.0 } else { 20.0 });
-                    paint_at(&mut s, w, h);
-                }
-                let ms = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+                let ms = (0..5)
+                    .map(|_| {
+                        let t = cpu_ms();
+                        for f in 0..20 {
+                            s.create_wheel(w * 0.5, h * 0.6, if f % 2 == 0 { -40.0 } else { 20.0 });
+                            paint_at(&mut s, w, h);
+                        }
+                        (cpu_ms() - t) / 20.0
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                eprintln!("create paint: section {n} at {w}: {ms:.2} ms a frame");
                 assert!(ms < budget, "section {n} at {w}: {ms:.1} ms a frame");
             }
         }

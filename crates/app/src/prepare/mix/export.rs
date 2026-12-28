@@ -172,6 +172,8 @@ pub struct Job {
     pub done: AtomicU32,
     pub cancel: AtomicBool,
     pub result: Mutex<Option<Result<Vec<PathBuf>, String>>>,
+    /// Told each time `result` is set, for whoever blocks on it rather than polling.
+    finished: std::sync::Condvar,
 }
 
 impl Job {
@@ -181,6 +183,21 @@ impl Job {
 
     pub fn take(&self) -> Option<Result<Vec<PathBuf>, String>> {
         self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    fn finish(&self, r: Result<Vec<PathBuf>, String>) {
+        *self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+        self.finished.notify_all();
+    }
+
+    /// Blocks until the result is in, up to `most`: whether it is. The result is left for `take`.
+    pub fn wait(&self, most: std::time::Duration) -> bool {
+        let r = self.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (r, _) = self
+            .finished
+            .wait_timeout_while(r, most, |r| r.is_none())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        r.is_some()
     }
 }
 
@@ -198,10 +215,10 @@ pub fn start(mix: Mix, songs: Arc<dyn Songs + Send + Sync>, options: Options) ->
             )),
             Err(e) => crate::log::note(&format!("mix export stopped: {e}")),
         }
-        *j.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+        j.finish(r);
     });
     if let Err(e) = spawned {
-        *job.result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Err(e.to_string()));
+        job.finish(Err(e.to_string()));
     }
     job
 }

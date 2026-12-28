@@ -2716,10 +2716,16 @@ mod tests {
         let (artist, title) = ("Someone".to_owned(), "Something".to_owned());
         let songs = vec![Song { key: key.clone(), id: id_of(Path::new(&key)), artist, title, secs: 200 }];
         assert_eq!(songs[0].id.as_deref(), Some("81fpqn-3n7s"));
+        // The song's clock moves 10 ms a step, not with the wall: on a loaded machine the decoder thread is
+        // starved while the wall runs on, and a play head that ran ahead would ask for frames the line had not
+        // brought yet. The wall bound only stops a test that never sees a frame.
         let began = Instant::now();
         let mut frame = None;
-        while began.elapsed().as_secs_f64() < 20.0 {
-            let at = from + began.elapsed().as_secs_f64();
+        for step in 0u32.. {
+            if began.elapsed().as_secs_f64() > 120.0 {
+                break;
+            }
+            let at = from + f64::from(step) * 0.01;
             let clock = |k: &str| (k == key).then_some((at, true, 200.0));
             videos.step(&mut painter, &songs, clock, |_| None);
             if let Some(f) = painter.videos.iter().flatten().next() {

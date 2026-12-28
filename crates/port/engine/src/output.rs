@@ -406,7 +406,7 @@ pub fn monotonic_ns() -> i64 {
 }
 
 /// The calling thread's time on a core so far, in nanoseconds; `None` where the system doesn't say.
-fn thread_cpu_ns() -> Option<u64> {
+pub fn thread_cpu_ns() -> Option<u64> {
     #[cfg(unix)]
     {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };

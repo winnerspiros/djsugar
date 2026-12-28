@@ -84,7 +84,7 @@ pub mod offline;
 pub mod offline_stretch;
 mod output;
 #[cfg(unix)]
-pub use output::monotonic_ns;
+pub use output::{monotonic_ns, thread_cpu_ns};
 pub mod pad_seq;
 pub mod paths;
 pub mod patterns;

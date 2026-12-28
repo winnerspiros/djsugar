@@ -1536,6 +1536,12 @@ impl Mixer {
         self.sheet.as_ref()?.said.clone()
     }
 
+    /// The export or preview running, if any, for a test to block on instead of watching the clock.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> Option<Arc<Job>> {
+        self.sheet.as_ref().and_then(|sh| sh.job.clone()).or_else(|| self.preview.as_ref().map(|p| p.0.clone()))
+    }
+
     #[cfg(test)]
     pub(crate) fn previewing(&self) -> bool {
         self.preview.is_some()
