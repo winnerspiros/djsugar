@@ -14,7 +14,7 @@ jni = "0.22"
 jni-min-helper = "0.4"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Devices_HumanInterfaceDevice",

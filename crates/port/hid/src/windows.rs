@@ -122,7 +122,7 @@ fn describe(handle: &Handle, path: &[u16]) -> Option<DeviceInfo> {
     let mut attrs: HIDD_ATTRIBUTES = unsafe { std::mem::zeroed() };
     attrs.Size = size_of::<HIDD_ATTRIBUTES>() as u32;
     // SAFETY: `attrs` is sized for the call.
-    if !unsafe { HidD_GetAttributes(handle.0, &mut attrs) } {
+    if unsafe { HidD_GetAttributes(handle.0, &mut attrs) } == 0 {
         return None;
     }
     let caps = caps(handle)?;
@@ -142,7 +142,7 @@ fn describe(handle: &Handle, path: &[u16]) -> Option<DeviceInfo> {
 fn caps(handle: &Handle) -> Option<HIDP_CAPS> {
     let mut data: PHIDP_PREPARSED_DATA = 0;
     // SAFETY: writes one pointer, freed below.
-    if !unsafe { HidD_GetPreparsedData(handle.0, &mut data) } {
+    if unsafe { HidD_GetPreparsedData(handle.0, &mut data) } == 0 {
         return None;
     }
     let mut caps: HIDP_CAPS = unsafe { std::mem::zeroed() };
@@ -153,12 +153,12 @@ fn caps(handle: &Handle) -> Option<HIDP_CAPS> {
     (status == HIDP_STATUS_SUCCESS).then_some(caps)
 }
 
-type StringFn = unsafe extern "system" fn(HANDLE, *mut c_void, u32) -> bool;
+type StringFn = unsafe extern "system" fn(HANDLE, *mut c_void, u32) -> u8;
 
 fn string(handle: &Handle, get: StringFn) -> String {
     let mut buf = [0u16; 128];
     // SAFETY: the length given is the buffer's, in bytes.
-    if !unsafe { get(handle.0, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32) } {
+    if unsafe { get(handle.0, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32) } == 0 {
         return String::new();
     }
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -333,7 +333,7 @@ impl Device {
         let mut buf = report.to_vec();
         buf.resize(buf.len().max(self.feature_len), 0);
         // SAFETY: the length given is the buffer's.
-        if unsafe { HidD_SetFeature(self.handle.0, buf.as_ptr().cast(), buf.len() as u32) } {
+        if unsafe { HidD_SetFeature(self.handle.0, buf.as_ptr().cast(), buf.len() as u32) } != 0 {
             Ok(())
         } else {
             Err(std::io::Error::last_os_error().to_string())
@@ -355,7 +355,7 @@ impl Device {
         let mut buf = vec![0u8; len];
         buf[0] = id;
         // SAFETY: the length given is the buffer's.
-        unsafe { call(self.handle.0, buf.as_mut_ptr().cast(), len as u32) }.then(|| buf.split_off(1))
+        (unsafe { call(self.handle.0, buf.as_mut_ptr().cast(), len as u32) } != 0).then(|| buf.split_off(1))
     }
 }
 

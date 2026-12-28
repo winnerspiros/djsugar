@@ -82,7 +82,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 
 cpal = { version = "0.18", features = ["realtime"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
 # Our own WASAPI streams (see `wasapi`), on the features cpal already builds windows with.
 windows = { version = "0.62", features = [
     "Win32_Foundation",

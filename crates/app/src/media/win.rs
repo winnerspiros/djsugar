@@ -75,7 +75,7 @@ fn controls(presses: Sender<Press>) -> Result<(MediaPlayer, SystemMediaTransport
     };
     c.ButtonPressed(&TypedEventHandler::new(pressed))?;
     let moved = move |_: Ref<SystemMediaTransportControls>, args: Ref<PlaybackPositionChangeRequestedEventArgs>| {
-        let _ = to.send(Press::Seek(args.ok()?.RequestedPlaybackPosition()?.Duration as f64 / 1e7));
+        let _ = to.send(Press::Seek(args.ok()?.RequestedPlaybackPosition()?.duration as f64 / 1e7));
         Ok(())
     };
     c.PlaybackPositionChangeRequested(&TypedEventHandler::new(moved))?;
@@ -98,7 +98,7 @@ fn show(c: &SystemMediaTransportControls, now: Option<&Now>) -> Result<()> {
         shown.SetThumbnail(&RandomAccessStreamReference::CreateFromFile(&file)?)?;
     }
     shown.Update()?;
-    let ticks = |seconds: f64| TimeSpan { Duration: (seconds * 1e7) as i64 };
+    let ticks = |seconds: f64| TimeSpan::from_ticks((seconds * 1e7) as i64);
     let line = SystemMediaTransportControlsTimelineProperties::new()?;
     line.SetStartTime(ticks(0.0))?;
     line.SetMinSeekTime(ticks(0.0))?;
