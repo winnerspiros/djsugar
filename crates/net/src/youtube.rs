@@ -2846,14 +2846,19 @@ impl YouTube {
         if early && loading() {
             return Err(Error::Refused("a deck's song is still coming".into()));
         }
+        // One ahead waits its turn rather than being dropped: a row refused here was never got ready, and its
+        // tap later loaded cold.
         let _one = match RESOLVING.try_lock() {
             Ok(g) => Some(g),
             Err(std::sync::TryLockError::Poisoned(g)) => Some(g.into_inner()),
             Err(std::sync::TryLockError::WouldBlock) if early => {
-                return Err(Error::Refused("another song's link is being got ahead".into()));
+                Some(RESOLVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
             }
             Err(std::sync::TryLockError::WouldBlock) => None,
         };
+        if early && loading() {
+            return Err(Error::Refused("a deck's song is still coming".into()));
+        }
         let began = Instant::now();
         let tokens = self.mint(video, false).ok();
         let link =
