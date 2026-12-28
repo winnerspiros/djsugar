@@ -9,6 +9,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import deckfit as F
 import align as AL
+import dtwplace as DP
+PLACE = os.environ.get('PLACE', 'dtw')
 
 B = os.environ.get('FITB', 'gs://djsugar-flow-recreate/events')
 HOST = socket.gethostname(); HALF = 60.0; MAXT = int(os.environ.get('MAXT', 10))
@@ -83,8 +85,20 @@ def window(job, i, y, songs):
         sel &= (tm >= t['in_mix']) & (tm <= t['out_mix'])
         if sel.sum() < 120: sel = (tm >= t['in_mix']) & (tm <= t['out_mix'])
         s, pitch, cc = AL.coarse(M, S, st, sel, r)
-        decks[nm] = (S, st - s / F.FPS * r, pitch)
-        info[nm] = {'rate': round(r, 4), 'pitch': round(pitch, 4), 'coarse_frames': int(s), 'coarse_corr': round(cc, 3)}
+        st_old = st - s / F.FPS * r
+        X, okx = F.place(S, st_old, pitch); sh, rc = F.refine_offset(M, X, okx)
+        info[nm] = {'rate': round(r, 4), 'pitch': round(pitch, 4), 'coarse_frames': int(s), 'coarse_corr': round(cc, 3),
+                    'refine_corr': round(float(rc), 3)}
+        if PLACE == 'dtw':
+            st_n, pn, pi = DP.place(M, S, r, st, sel)
+            Xn, okn = F.place(S, st_n, pn)
+            info[nm].update({'dtw_rate': round(pi['rate'], 4), 'dtw_pitch': pn, 'dtw_jumps': pi['jumps'],
+                             'dtw_corr': round(DP.flux_corr(M, Xn, okn & sel), 3),
+                             'old_corr': round(DP.flux_corr(M, np.roll(X, sh, 1), np.roll(okx, sh) & sel), 3),
+                             'dtw_score': round(float(np.median(pi['score'])), 3)})
+            decks[nm] = (S, st_n, pn)
+        else:
+            decks[nm] = (S, st_old, pitch)
     nbeat = len(bb) - 1
     jin = int(np.searchsorted(bt, Bt['in_mix'])); jout = int(np.searchsorted(bt, A['out_mix']))
     jin = min(max(jin, 1), nbeat - 2); jout = min(max(jout, jin), nbeat - 1)
@@ -92,10 +106,12 @@ def window(job, i, y, songs):
     solo = {'A': (ja0, max(ja0 + 2, jin - 1)), 'B': (min(jout + 8, nbeat - 3), max(min(jb1, nbeat), min(jout + 8, nbeat - 3) + 2))}
     if solo['A'][1] - solo['A'][0] < 4 or solo['B'][1] - solo['B'][0] < 4:
         return {'error': 'no solo stretch', 'info': info}
-    dec = F.decode_transition(M, decks, bb, eq, fl, solo)
+    dec = F.decode_transition(M, decks, bb, eq, fl, solo, refine=PLACE != 'dtw')
     Xs, G = dec.pop('_Xs'), dec.pop('_G')
     ech = F.echo_test(M, Xs, G, bb, 0, 1, jout, (60 / max(A['bpm_mix'] or 120, 60)) * F.FPS, other_solo=solo['B'])
     ech['beat'] = jout
+    gone = F.gone_beat(dec['decks']['A'], jout)
+    ech.update(F.echo_test2(M, Xs, G, bb, 0, 1, gone, (60 / max(A['bpm_mix'] or 120, 60)) * F.FPS)); ech['gone'] = gone
     for d in dec['decks'].values():
         for x in d:
             if x: x.pop('w', None)
@@ -128,7 +144,8 @@ def process(job):
         except Exception as e:
             out['windows'][str(i)] = {'error': repr(e)[:300]}
     p = f'{W}/fit.json'; open(p, 'w').write(json.dumps(out, separators=(',', ':')))
-    run(f'gcloud storage cp {p} {B}/fit/{mid}.json')
+    if os.environ.get('ONLY'): shutil.copy(p, os.path.expanduser(f'~/probe_{mid}.json'))
+    else: run(f'gcloud storage cp {p} {B}/fit/{mid}.json')
     ok = sum(1 for w in out['windows'].values() if 'error' not in w)
     print('DONE', mid, ok, len(out['windows']), flush=True)
 
@@ -136,6 +153,10 @@ def process(job):
 def main():
     jobs = [json.loads(l) for l in open(os.path.expanduser('~/jobs_pilot.jsonl'))]
     if int(os.environ.get('REV', 0)): jobs = jobs[::-1]
+    if os.environ.get('ONLY'):
+        for job in jobs:
+            if job['mix_id'] in os.environ['ONLY'].split(','): process(job)
+        return
     for job in jobs:
         mid = job['mix_id']
         if gexists(f'{B}/fit/{mid}.json') or gexists(f'{B}/fit/{mid}.FAILED'): continue

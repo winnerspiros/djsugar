@@ -186,6 +186,10 @@ def decode_transition(M, decks, beats, eq, fl, solo, lam=0.3, refine=True):
     beat_ok = {n: np.array([oks[i][beats[j]:beats[j + 1]].mean() > 0.9 for j in range(nbeat)]) for i, n in enumerate(names)}
     # band power of each placed song per beat (for the masking test below)
     BP = [np.stack([np.add.reduceat(X[b].sum(0), beats[:-1]) / np.diff(beats) for b in BSEL]) for X in Xs]
+    # the placed songs' own band levels per beat (low / mid / high groups, dB): what the deck would play at full gain,
+    # the inputs a per-bar control model can read from the app's own song analysis
+    out['song_db'] = {n: [[round(float(10 * np.log10(BP[i][g].sum(0)[j] + 1e-12)), 1) for g in ([0, 1, 2], [3, 4, 5, 6], [7, 8, 9, 10])]
+                          for j in range(nbeat)] for i, n in enumerate(names)}
     for i, n in enumerate(names):
         j0, j1 = solo[n]
         ref = np.median(gdb[i][:, j0:j1], axis=1)
@@ -305,3 +309,59 @@ def echo_test(M, Xs, G, beats, deck, other, gone_beat, bp_frames, nfollow=8, oth
             share = float((e * E).sum() / max(Bm.sum(), 1e-12))
             if gain > best['gain']: best = {'gain': round(gain, 3), 'share': round(share, 3), 'delay': d, 'fb': fb}
     return best
+
+
+def echo_test2(M, Xs, G, beats, deck, other, gone_beat, bp_frames, nfollow=8, src_beats=1):
+    """Echo from the delay-line residual. Over the nfollow beats after `deck` is gone: the mix band powers minus
+    the other deck as decoded (its per-beat band gains) leave a residual; a delay line fed by the deck's last
+    src_beats beats (as heard: fitted gain x placed song) predicts it as repeats at d beats with power decay fb^2.
+    Competing explanation: the deck's song simply continuing (a late fade). Returns the share of the residual the
+    best delay line explains beyond the continuing song (gain), its level vs the mix (share_db), the decay seen
+    (late/early residual), and the best d / fb."""
+    nbeat = len(beats) - 1
+    out = {'gain2': 0.0, 'share_db': -60.0, 'decay': 1.0, 'cont': 0.0, 'd2': None, 'fb2': None}
+    if gone_beat <= src_beats or gone_beat + 3 >= nbeat: return out
+    j1 = min(nbeat, gone_beat + nfollow)
+    t0, t1 = beats[gone_beat], beats[j1]; s0 = beats[gone_beat - src_beats]; n = t1 - t0
+    Bm = _bandpow(M)[:, t0:t1]
+    go = np.concatenate([np.repeat(G[other][:, j:j + 1], beats[j + 1] - beats[j], 1) for j in range(gone_beat, j1)], 1)
+    R = np.maximum(Bm - go * _bandpow(Xs[other])[:, t0:t1], 0)
+    gsrc = np.concatenate([np.repeat(G[deck][:, j:j + 1], beats[j + 1] - beats[j], 1) for j in range(gone_beat - src_beats, gone_beat)], 1)
+    src = gsrc * _bandpow(Xs[deck])[:, s0:t0]
+    Xc = _bandpow(Xs[deck])[:, t0:t1] * G[deck][:, max(0, gone_beat - src_beats):gone_beat].mean(1, keepdims=True)
+    w = 1.0 / np.sqrt(Bm + 1e-3 * Bm.mean(1, keepdims=True) + 1e-12)
+    tot = float((w * R).__pow__(2).sum()) + 1e-12
+
+    def lsq(cols):
+        A = np.stack([(w * c).ravel() for c in cols], 1); y = (w * R).ravel()
+        g = nnls(A, y)[0]; return float(((y - A @ g) ** 2).sum()), g
+    base, gc = lsq([Xc]) if Xc.sum() > 0 else (tot, np.zeros(1))
+    out['cont'] = round(1 - base / tot, 3)
+    for d in (0.5, 0.75, 1.0):
+        L = int(round(d * bp_frames))
+        for fb in (0.3, 0.5, 0.65, 0.8):
+            E = np.zeros((NB, n)); k = 1
+            while k * L - src.shape[1] < n:
+                a0 = k * L - src.shape[1]; lo, hi = max(a0, 0), min(a0 + src.shape[1], n)
+                if hi > lo: E[:, lo:hi] += (fb ** (2 * (k - 1))) * src[:, lo - a0:hi - a0]
+                k += 1
+            if E.sum() <= 0: continue
+            sse, g = lsq([Xc, E]) if Xc.sum() > 0 else lsq([E])
+            gain = 1 - sse / max(base, 1e-12)
+            if gain > out['gain2']:
+                e = g[-1] * E
+                out.update({'gain2': round(gain, 3), 'share_db': round(10 * math.log10(max(e.sum(), 1e-12) / max(Bm.sum(), 1e-12)), 1),
+                            'd2': d, 'fb2': fb})
+    bq = max(1, int(round(bp_frames)))
+    early = R[:, :2 * bq].sum() / max(Bm[:, :2 * bq].sum(), 1e-12); late = R[:, 4 * bq:6 * bq].sum() / max(Bm[:, 4 * bq:6 * bq].sum(), 1e-12)
+    out['decay'] = round(float(late / max(early, 1e-9)), 3); out['early'] = round(float(early), 3)
+    return out
+
+
+def gone_beat(cur, default, lo=-20.0, run=4):
+    """The beat nearest `default` (within 16) where the deck's decoded fader drops below lo dB and stays there for
+    run beats; default when there is none."""
+    q = [c is None or c['fader_db'] < lo for c in cur]
+    cand = [j for j in range(max(1, default - 16), min(len(q) - run, default + 16) + 1)
+            if not q[j - 1] and all(q[j:j + run])]
+    return min(cand, key=lambda j: abs(j - default)) if cand else default

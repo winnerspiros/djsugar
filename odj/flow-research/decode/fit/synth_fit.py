@@ -40,6 +40,7 @@ def one(d):
     dec = F.decode_transition(M[:, sl], decks, bb, eq, fl, solo)
     Xs, G = dec.pop('_Xs'), dec.pop('_G')
     ech = F.echo_test(M[:, sl], Xs, G, bb, 0, 1, j_out, bp * F.FPS, other_solo=solo['B']); ech['beat'] = j_out
+    ech.update(F.echo_test2(M[:, sl], Xs, G, bb, 0, 1, j_out, bp * F.FPS))
     rec = {'mix': os.path.basename(d), 'span': [max(0, j_in - 8), min(nbeat, j_out + 8)], 'overlap': [j_in, j_out],
            'solo': solo, 'echo': ech, 'beat_t': [round(float(x), 3) for x in bt], **dec}
     json.dump(rec, open(o, 'w'))

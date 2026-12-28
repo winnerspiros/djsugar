@@ -187,10 +187,29 @@ Per-beat curve MAE on the synth renders while the deck is audible: low 2.1 dB, m
 0.04. The lanes are precise but miss most moves. Short or shallow moves, filters under -3 dB and echoes hidden
 under deck B are the misses. Distortion and bass-boost variants cause most of the remaining UnmixDB false alarms.
 
-On real sets, the fit has been tried on only one pilot mix (3 windows, an older build). Song placement from the
-aligner's in/out points is weak there (refine correlation 0.02–0.47, against >0.85 on UnmixDB). So the 200-mix
-re-decode and C / technique-prior training wait on a better real-mix placement: per-window DTW of the song
-against the mix, and pitch/tempo per track.
+Real-mix placement is `dtwplace.py`: per-window DTW (Viterbi over 2 s chunk cross-correlations; loops and cue
+jumps cost a jump penalty), a second pass at the measured rate, then a pitch choice (key lock, no key lock, or a
+semitone). UnmixDB median placement error went from 39.9 to 30.2 ms. Measured rates that are negative or more
+than 15 % off are now dropped as pitch candidates; they had been picked as pitches. That bug pulled UnmixDB-test
+pitch accuracy down to 0.483. With the fix it is 0.826, level with the old aligner (0.829); on the synth
+placement set it is 0.994 (old 0.969).
+The lanes are learned readers (`lane_learn.py`) and pass the gate.
+
+200-mix pilot re-decode (`pilot_fit.py` → `gs://djsugar-flow-recreate/events/fit/`), labels by `pilot_labels.py`,
+DJ-held-out eval by `c_eval.py` (5-fold DJ-grouped CV, pooled out of fold). 171 of the 200 mixes decoded
+(29 failed: dead mix links). That gives 168 DJs, 872 changes, 28 235 bars and 2 873 moves. CV results, with the
+corpus.v0 test split in brackets:
+
+| | log loss | move acc | prec@rate |
+|---|---|---|---|
+| class prior | 0.453 (0.413) | 0.390 | 0.108 (0.097) |
+| rule planner | 0.743 (0.699) | 0.186 | 0.047 (0.071) |
+| C | 0.442 (0.400) | 0.409 | 0.105 (0.103) |
+
+On the held-out-DJ CV, C beats both baselines in log loss but is under the class prior in confident-bar
+precision, so C is not shipped. Its move-amount MAE is also worse (5.5 against 5.1). The technique prior is not
+shipped either: log loss 1.108 against 1.142 for the class prior, accuracy 0.499 against 0.500, and the shipped
+trees score 1.599.
 
 Gaps to fix before C: whole-set decodes, a sample/scratch detector with real recall, per-lane
 confidence calibrated on renders of known programs, and per-beat resampling in `lanes.rs` order.

@@ -21,8 +21,9 @@ _C = {}
 
 def _load(D):
     if D not in _C:
-        _C[D] = [(json.load(open(d + '/gt.json')), json.load(open(d + '/fit.json')))
-                 for d in sorted(glob.glob(D + '/s*')) if os.path.exists(d + '/fit.json')]
+        fn = os.environ.get('FITNAME', 'fit.json'); pat = os.environ.get('SGLOB', 's*')
+        _C[D] = [(json.load(open(d + '/gt.json')), json.load(open(d + '/' + fn)))
+                 for d in sorted(glob.glob(D + '/' + pat)) if os.path.exists(d + '/' + fn)]
     return _C[D]
 
 
