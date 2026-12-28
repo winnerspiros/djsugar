@@ -1541,10 +1541,46 @@ pub(crate) mod android {
     }
 
     /// What the bars, cutout and rounded corners take in from each edge (left, top, right, bottom) in pixels.
+    /// A rounded corner's curve stays outside a box about three tenths of its radius in from both its sides.
     pub(crate) fn safe(app: &AndroidApp) -> [u32; 4] {
+        use jni::objects::JValue;
         use jni::{jni_sig, jni_str};
-        let packed = stage(app, |env, activity| env.call_method(activity, jni_str!("safe"), jni_sig!("()J"), &[])?.j());
-        [0, 16, 32, 48].map(|at| (packed >> at) as u32 & 0xffff)
+        stage(app, |env, activity| {
+            let window =
+                env.call_method(activity, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
+            let decor =
+                env.call_method(&window, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?.l()?;
+            let sig = jni_sig!("()Landroid/view/WindowInsets;");
+            let w = env.call_method(&decor, jni_str!("getRootWindowInsets"), sig, &[])?.l()?;
+            if w.is_null() {
+                return Ok([0; 4]);
+            }
+            let kind = |env: &mut jni::Env, name| -> jni::errors::Result<i32> {
+                env.call_static_method(jni_str!("android/view/WindowInsets$Type"), name, jni_sig!("()I"), &[])?.i()
+            };
+            let types = kind(env, jni_str!("systemBars"))? | kind(env, jni_str!("displayCutout"))?;
+            let sig = jni_sig!("(I)Landroid/graphics/Insets;");
+            let i = env.call_method(&w, jni_str!("getInsetsIgnoringVisibility"), sig, &[JValue::Int(types)])?.l()?;
+            let mut e = [0i32; 4];
+            for (at, name) in
+                [jni_str!("left"), jni_str!("top"), jni_str!("right"), jni_str!("bottom")].into_iter().enumerate()
+            {
+                e[at] = env.get_field(&i, name, jni_sig!("I"))?.i()?;
+            }
+            // Corners top-left, top-right, bottom-right, bottom-left, and the two edges each one reaches.
+            for (corner, sides) in [[0, 1], [2, 1], [2, 3], [0, 3]].into_iter().enumerate() {
+                let sig = jni_sig!("(I)Landroid/view/RoundedCorner;");
+                let c = env.call_method(&w, jni_str!("getRoundedCorner"), sig, &[JValue::Int(corner as i32)])?.l()?;
+                if c.is_null() {
+                    continue;
+                }
+                let r = env.call_method(&c, jni_str!("getRadius"), jni_sig!("()I"), &[])?.i()? * 3 / 10;
+                for s in sides {
+                    e[s] = e[s].max(r);
+                }
+            }
+            Ok(e.map(|v| v.clamp(0, 0xffff) as u32))
+        })
     }
 
     /// Opens the phone's keyboard on `text`, its chosen stretch from `anchor` to `at` (in characters); `open`

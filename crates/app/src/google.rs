@@ -279,33 +279,151 @@ mod vault {
     }
 }
 
-/// The system's keeping: on Android the file is sealed with a key the Keystore holds and never lets out.
+/// The system's keeping: on Android the file is sealed with an AES key the Keystore makes and keeps, never letting
+/// it out. The sealed text is the IV and the ciphertext in Base64, `iv:body`, so only this app on this phone opens it.
 #[cfg(target_os = "android")]
 mod vault {
     use std::path::Path;
 
-    use jni::objects::{JObject, JString, JValue};
-    use jni::{JavaVM, jni_sig, jni_str};
+    use jni::errors::Result;
+    use jni::objects::{JByteArray, JObject, JObjectArray, JString, JValue};
+    use jni::{Env, JavaVM, jni_sig, jni_str};
 
-    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers, valid for the process's life")]
+    const ALIAS: &str = "djsugar.google";
+    /// `KeyProperties.PURPOSE_ENCRYPT | PURPOSE_DECRYPT`, and `Cipher.ENCRYPT_MODE` and `DECRYPT_MODE`.
+    const BOTH_WAYS: i32 = 1 | 2;
+    const ENCRYPT: i32 = 1;
+    const DECRYPT: i32 = 2;
+    /// `android.util.Base64.NO_WRAP`.
+    const NO_WRAP: i32 = 2;
+
+    /// A `String[]` of one.
+    fn one<'l>(env: &mut Env<'l>, text: &str) -> Result<JObjectArray<'l>> {
+        let s = env.new_string(text)?;
+        env.new_object_array(1, jni_str!("java/lang/String"), &s)
+    }
+
+    fn key<'l>(env: &mut Env<'l>) -> Result<JObject<'l>> {
+        let store = env.new_string("AndroidKeyStore")?;
+        let ks = env
+            .call_static_method(
+                jni_str!("java/security/KeyStore"),
+                jni_str!("getInstance"),
+                jni_sig!("(Ljava/lang/String;)Ljava/security/KeyStore;"),
+                &[JValue::Object(&store)],
+            )?
+            .l()?;
+        let none = JObject::null();
+        let sig = jni_sig!("(Ljava/security/KeyStore$LoadStoreParameter;)V");
+        env.call_method(&ks, jni_str!("load"), sig, &[JValue::Object(&none)])?;
+        let alias = env.new_string(ALIAS)?;
+        let sig = jni_sig!("(Ljava/lang/String;[C)Ljava/security/Key;");
+        let k = env.call_method(&ks, jni_str!("getKey"), sig, &[JValue::Object(&alias), JValue::Object(&none)])?.l()?;
+        if !k.is_null() && env.is_instance_of(&k, jni_str!("javax/crypto/SecretKey"))? {
+            return Ok(k);
+        }
+        let aes = env.new_string("AES")?;
+        let g = env
+            .call_static_method(
+                jni_str!("javax/crypto/KeyGenerator"),
+                jni_str!("getInstance"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljavax/crypto/KeyGenerator;"),
+                &[JValue::Object(&aes), JValue::Object(&store)],
+            )?
+            .l()?;
+        let b = env.new_object(
+            jni_str!("android/security/keystore/KeyGenParameterSpec$Builder"),
+            jni_sig!("(Ljava/lang/String;I)V"),
+            &[JValue::Object(&alias), JValue::Int(BOTH_WAYS)],
+        )?;
+        let gcm = one(env, "GCM")?;
+        let sig = jni_sig!("([Ljava/lang/String;)Landroid/security/keystore/KeyGenParameterSpec$Builder;");
+        env.call_method(&b, jni_str!("setBlockModes"), &sig, &[JValue::Object(&gcm)])?;
+        let plain = one(env, "NoPadding")?;
+        env.call_method(&b, jni_str!("setEncryptionPaddings"), &sig, &[JValue::Object(&plain)])?;
+        let sig = jni_sig!("(I)Landroid/security/keystore/KeyGenParameterSpec$Builder;");
+        env.call_method(&b, jni_str!("setKeySize"), sig, &[JValue::Int(256)])?;
+        let sig = jni_sig!("()Landroid/security/keystore/KeyGenParameterSpec;");
+        let spec = env.call_method(&b, jni_str!("build"), sig, &[])?.l()?;
+        let sig = jni_sig!("(Ljava/security/spec/AlgorithmParameterSpec;)V");
+        env.call_method(&g, jni_str!("init"), sig, &[JValue::Object(&spec)])?;
+        env.call_method(&g, jni_str!("generateKey"), jni_sig!("()Ljavax/crypto/SecretKey;"), &[])?.l()
+    }
+
+    fn cipher<'l>(env: &mut Env<'l>) -> Result<JObject<'l>> {
+        let how = env.new_string("AES/GCM/NoPadding")?;
+        env.call_static_method(
+            jni_str!("javax/crypto/Cipher"),
+            jni_str!("getInstance"),
+            jni_sig!("(Ljava/lang/String;)Ljavax/crypto/Cipher;"),
+            &[JValue::Object(&how)],
+        )?
+        .l()
+    }
+
+    fn base64(env: &mut Env<'_>, bytes: &JObject<'_>) -> Result<String> {
+        let t = env
+            .call_static_method(
+                jni_str!("android/util/Base64"),
+                jni_str!("encodeToString"),
+                jni_sig!("([BI)Ljava/lang/String;"),
+                &[JValue::Object(bytes), JValue::Int(NO_WRAP)],
+            )?
+            .l()?;
+        env.cast_local::<JString>(t)?.try_to_string(env)
+    }
+
+    fn unbase64<'l>(env: &mut Env<'l>, text: &str) -> Result<JObject<'l>> {
+        let t = env.new_string(text)?;
+        env.call_static_method(
+            jni_str!("android/util/Base64"),
+            jni_str!("decode"),
+            jni_sig!("(Ljava/lang/String;I)[B"),
+            &[JValue::Object(&t), JValue::Int(NO_WRAP)],
+        )?
+        .l()
+    }
+
+    fn seal_text(env: &mut Env<'_>, text: &str) -> Result<String> {
+        let key = key(env)?;
+        let c = cipher(env)?;
+        let sig = jni_sig!("(ILjava/security/Key;)V");
+        env.call_method(&c, jni_str!("init"), sig, &[JValue::Int(ENCRYPT), JValue::Object(&key)])?;
+        let iv = env.call_method(&c, jni_str!("getIV"), jni_sig!("()[B"), &[])?.l()?;
+        let plain = env.byte_array_from_slice(text.as_bytes())?;
+        let body = env.call_method(&c, jni_str!("doFinal"), jni_sig!("([B)[B"), &[JValue::Object(&plain)])?.l()?;
+        Ok(format!("{}:{}", base64(env, &iv)?, base64(env, &body)?))
+    }
+
+    fn open_text(env: &mut Env<'_>, sealed: &str) -> Result<String> {
+        let Some((iv, body)) = sealed.split_once(':') else { return Ok(String::new()) };
+        let iv = unbase64(env, iv)?;
+        let body = unbase64(env, body.trim())?;
+        let key = key(env)?;
+        let c = cipher(env)?;
+        let spec = env.new_object(
+            jni_str!("javax/crypto/spec/GCMParameterSpec"),
+            jni_sig!("(I[B)V"),
+            &[JValue::Int(128), JValue::Object(&iv)],
+        )?;
+        let sig = jni_sig!("(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V");
+        env.call_method(
+            &c,
+            jni_str!("init"),
+            sig,
+            &[JValue::Int(DECRYPT), JValue::Object(&key), JValue::Object(&spec)],
+        )?;
+        let plain = env.call_method(&c, jni_str!("doFinal"), jni_sig!("([B)[B"), &[JValue::Object(&body)])?.l()?;
+        let plain = env.cast_local::<JByteArray>(plain)?;
+        Ok(String::from_utf8_lossy(&env.convert_byte_array(&plain)?).into_owned())
+    }
+
+    #[allow(unsafe_code, reason = "JNI hands us the raw VM pointer, valid for the process's life")]
     fn call(seal: bool, text: &str) -> Option<String> {
         let app = crate::android::app()?;
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
-        vm.attach_current_thread(|env| -> jni::errors::Result<String> {
-            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-            let arg = env.new_string(text)?;
-            let args = [JValue::Object(&arg)];
-            let r = if seal {
-                env.call_method(&activity, jni_str!("seal"), jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"), &args)
-            } else {
-                env.call_method(
-                    &activity,
-                    jni_str!("unseal"),
-                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-                    &args,
-                )
-            };
-            let r = r.and_then(|t| t.l()).and_then(|t| env.cast_local::<JString>(t)?.try_to_string(env));
+        vm.attach_current_thread(|env| -> Result<String> {
+            let r = if seal { seal_text(env, text) } else { open_text(env, text) };
             if r.is_err() {
                 env.exception_clear();
             }
