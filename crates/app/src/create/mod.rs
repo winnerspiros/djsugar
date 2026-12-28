@@ -2,6 +2,7 @@
 //! over bars, and a mixer of strips. Plain data kept as JSON; `render` plays it on the studio engine.
 
 pub mod arrange;
+pub mod ideas;
 pub mod live;
 pub mod midi;
 pub mod render;
