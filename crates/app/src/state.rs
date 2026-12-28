@@ -1187,6 +1187,9 @@ pub enum Carried {
 const STATION_LOW: usize = 10;
 /// How long after a look through the music folders coming back to the app does not look again.
 const RESCAN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// Automix's list: each track's key and its names.
+pub type QueueList = Vec<(String, Vec<String>)>;
+
 pub const TOAST: std::time::Duration = std::time::Duration::from_secs(6);
 
 pub const JUMP_BEATS: [f64; 10] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0];
@@ -1941,7 +1944,7 @@ pub struct State {
     /// The message on screen, and when it came.
     pub toast: Option<(String, std::time::Instant)>,
     /// Automix's list as it was before Remove all, with the toast that offers it back.
-    pub queue_undo: Option<(Vec<(String, Vec<String>)>, std::time::Instant)>,
+    pub queue_undo: Option<(QueueList, std::time::Instant)>,
     /// Only the mini player is shown.
     pub mini: bool,
     /// The step the first-mix tour is on, while it runs.
@@ -13143,7 +13146,9 @@ impl State {
             Some(Target::FindList) => self.find.scroll.release(),
             Some(Target::FindEdge) if std::mem::take(&mut self.find.resizing) => self.find.keep(),
             Some(Target::ListenSeam) => self.listen.split.rest(),
-            Some(Target::Pane(..) | Target::ListsEdge | Target::SideEdge) if self.pane_grab.take().is_some() && d.moved => {
+            Some(Target::Pane(..) | Target::ListsEdge | Target::SideEdge)
+                if self.pane_grab.take().is_some() && d.moved =>
+            {
                 self.keep_panes()
             }
             _ => {}

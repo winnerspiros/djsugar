@@ -206,11 +206,12 @@ pub fn side_written(w: Option<f32>) -> String {
 
 /// The side panel's width read back from the panes file.
 pub fn side_read(text: &str) -> Option<f32> {
-    text.lines().find_map(|l| {
-        let mut words = l.split_whitespace();
-        (words.next() == Some("side")).then(|| words.next()?.parse::<f32>().ok()).flatten()
-    })
-    .filter(|v| v.is_finite() && *v > 0.0)
+    text.lines()
+        .find_map(|l| {
+            let mut words = l.split_whitespace();
+            (words.next() == Some("side")).then(|| words.next()?.parse::<f32>().ok()).flatten()
+        })
+        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 /// Where the sidebar's edge at `x` answers a press, over the height of `r`.
