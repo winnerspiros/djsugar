@@ -131,8 +131,7 @@ fn signature() -> String {
 
 #[cfg(target_os = "android")]
 fn probe() -> Vec<Found> {
-    use ndk::media::media_codec::{MediaCodec, MediaCodecDirection};
-    use ndk::media::media_format::MediaFormat;
+    use sugar_droid::media::{MediaCodec, MediaCodecDirection, MediaFormat};
     let soft = |n: &str| {
         let n = n.to_ascii_lowercase();
         ["omx.google.", "c2.android.", "c2.google."].iter().any(|p| n.starts_with(p)) || n.contains(".sw.")

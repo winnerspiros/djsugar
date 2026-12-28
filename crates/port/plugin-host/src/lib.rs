@@ -14,7 +14,7 @@ pub mod presets;
 pub mod shm;
 #[cfg(feature = "formats")]
 pub mod vst3;
-#[cfg(feature = "formats")]
+#[cfg(all(feature = "formats", not(target_os = "android")))]
 pub mod window;
 
 pub use client::{

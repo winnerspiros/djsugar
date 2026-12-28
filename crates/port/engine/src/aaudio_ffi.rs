@@ -1,11 +1,11 @@
-//! A thin AAudio binding of our own over ndk-sys, for what the ndk crate leaves out: spatialization, the routing
-//! callback (Android 17), whether a stream is memory-mapped. Calls newer than Android 13 are looked up at run
+//! Our AAudio streams over the calls `sugar_droid::aaudio` declares, with spatialization, the routing
+//! callback (Android 17) and whether a stream is memory-mapped. Calls newer than Android 13 are looked up at run
 //! time, as Oboe's AAudioLoader does, so the app still opens on 13.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use ndk_sys as ffi;
+use sugar_droid::aaudio as ffi;
 
 pub(crate) type Data = Box<dyn FnMut(&StreamRef, *mut c_void, i32) -> bool + Send>;
 pub(crate) type Error = Box<dyn FnMut(&StreamRef, i32) + Send>;
@@ -29,7 +29,7 @@ fn check(r: i32) -> Result<i32, Failed> {
     if r < 0 { Err(Failed(r)) } else { Ok(r) }
 }
 
-// AAudio's numbers, fixed by its stable ABI (bindgen types them differently on each architecture).
+// AAudio's numbers, fixed by its stable ABI.
 pub(crate) const DISCONNECTED: i32 = -899;
 pub(crate) const STATE_DISCONNECTED: i32 = 13;
 const STATE_OPEN: i32 = 2;

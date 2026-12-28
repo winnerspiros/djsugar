@@ -1042,7 +1042,7 @@ fn hand(link: &Link, fill: impl FnOnce(&mut VideoFrame) -> Result<(), String>) -
     {
         BROUGHT.store(true, Ordering::Relaxed);
         if let Some(app) = crate::android::app() {
-            app.create_waker().wake();
+            app.wake();
         }
     }
     Ok(missed)
@@ -1546,12 +1546,10 @@ mod droid {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ndk::hardware_buffer::HardwareBufferUsage;
-    use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
-    use ndk::media::media_codec::{
-        DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
+    use sugar_droid::media::{
+        AcquireResult, DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, HardwareBufferUsage, Image,
+        ImageFormat, ImageReader, MediaCodec, MediaCodecDirection, MediaFormat,
     };
-    use ndk::media::media_format::MediaFormat;
 
     use super::bands::Trim;
     use super::planes::Layout;
@@ -1564,7 +1562,7 @@ mod droid {
     /// Buffers the decoder shows its frames in, kept for the GPU to read in place.
     struct Shown {
         reader: ImageReader,
-        window: ndk::native_window::NativeWindow,
+        window: sugar_droid::window::NativeWindow,
     }
 
     /// A frame the decoder showed: its buffer goes back to it once this is dropped.
@@ -1603,7 +1601,7 @@ mod droid {
         /// Makes `f` this picture, cut to its crop, left in its buffer for the GPU: never locked for the CPU,
         /// since a decoder's surface buffers (private, often compressed) refuse a CPU lock.
         fn fill(self: &Arc<Self>, f: &mut sugar_ui::VideoFrame) -> Result<(), String> {
-            let e = |e: ndk::media_error::MediaError| e.to_string();
+            let e = |e: sugar_droid::media::MediaError| e.to_string();
             let c = self.0.crop_rect().map_err(e)?;
             let buffer = self.0.hardware_buffer().map_err(e)?;
             let d = buffer.describe();
@@ -1626,23 +1624,23 @@ mod droid {
     }
 
     /// The track of video in a file, read sample by sample; a streamed one through the reader it keeps.
-    struct Extractor(NonNull<ndk_sys::AMediaExtractor>, Held);
+    struct Extractor(NonNull<sugar_droid::sys::AMediaExtractor>, Held);
 
     /// What an extractor reads from, kept for as long as it lives.
     enum Held {
         File(#[allow(dead_code, reason = "kept open for the extractor")] std::fs::File),
-        Stream(NonNull<ndk_sys::AMediaDataSource>, *mut Reader),
+        Stream(NonNull<sugar_droid::sys::AMediaDataSource>, *mut Reader),
         None,
     }
 
     impl Drop for Extractor {
         fn drop(&mut self) {
             // SAFETY: made by AMediaExtractor_new and deleted once, here, before the source it reads from.
-            unsafe { ndk_sys::AMediaExtractor_delete(self.0.as_ptr()) };
+            unsafe { sugar_droid::sys::AMediaExtractor_delete(self.0.as_ptr()) };
             if let Held::Stream(src, reader) = std::mem::replace(&mut self.1, Held::None) {
                 // SAFETY: the extractor that read them is gone; each was made in `open` and is freed once, here.
                 unsafe {
-                    ndk_sys::AMediaDataSource_delete(src.as_ptr());
+                    sugar_droid::sys::AMediaDataSource_delete(src.as_ptr());
                     drop(Box::from_raw(reader));
                 }
             }
@@ -1669,7 +1667,7 @@ mod droid {
         fn open(file: &Path) -> Result<(Self, MediaFormat, String), String> {
             use std::os::fd::AsRawFd;
             // SAFETY: a new extractor, owned by the value returned.
-            let ptr = NonNull::new(unsafe { ndk_sys::AMediaExtractor_new() }).ok_or("no extractor")?;
+            let ptr = NonNull::new(unsafe { sugar_droid::sys::AMediaExtractor_new() }).ok_or("no extractor")?;
             let place = file.to_string_lossy();
             let (x, ok) = if place.starts_with("http://") {
                 // Streamed: the phone's extractor reads no links of its own, so it is handed the stream's bytes.
@@ -1677,39 +1675,39 @@ mod droid {
                 let reader = super::stream::reader(&place).ok_or("stream gone")?;
                 crate::log::note(&format!("video {place}: read directly, {} bytes", reader.size()));
                 // SAFETY: a new source, owned by the extractor value.
-                let src = NonNull::new(unsafe { ndk_sys::AMediaDataSource_new() }).ok_or("no data source")?;
+                let src = NonNull::new(unsafe { sugar_droid::sys::AMediaDataSource_new() }).ok_or("no data source")?;
                 let reader = Box::into_raw(Box::new(reader));
                 x.1 = Held::Stream(src, reader);
                 // SAFETY: the source and reader live until the extractor is deleted, in `drop`.
                 unsafe {
-                    ndk_sys::AMediaDataSource_setUserdata(src.as_ptr(), reader.cast());
-                    ndk_sys::AMediaDataSource_setReadAt(src.as_ptr(), Some(read_at));
-                    ndk_sys::AMediaDataSource_setGetSize(src.as_ptr(), Some(get_size));
-                    ndk_sys::AMediaDataSource_setClose(src.as_ptr(), Some(close));
+                    sugar_droid::sys::AMediaDataSource_setUserdata(src.as_ptr(), reader.cast());
+                    sugar_droid::sys::AMediaDataSource_setReadAt(src.as_ptr(), Some(read_at));
+                    sugar_droid::sys::AMediaDataSource_setGetSize(src.as_ptr(), Some(get_size));
+                    sugar_droid::sys::AMediaDataSource_setClose(src.as_ptr(), Some(close));
                 }
                 // SAFETY: both valid, the source outliving the extractor.
-                (x, unsafe { ndk_sys::AMediaExtractor_setDataSourceCustom(ptr.as_ptr(), src.as_ptr()) })
+                (x, unsafe { sugar_droid::sys::AMediaExtractor_setDataSourceCustom(ptr.as_ptr(), src.as_ptr()) })
             } else {
                 let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
                 let len = f.metadata().map_err(|e| e.to_string())?.len();
                 let fd = f.as_raw_fd();
                 let x = Self(ptr, Held::File(f));
                 // SAFETY: the file is open for as long as the extractor, which keeps it.
-                (x, unsafe { ndk_sys::AMediaExtractor_setDataSourceFd(ptr.as_ptr(), fd, 0, len as i64) })
+                (x, unsafe { sugar_droid::sys::AMediaExtractor_setDataSourceFd(ptr.as_ptr(), fd, 0, len as i64) })
             };
-            if ok.0 != 0 {
-                return Err(format!("not readable ({})", ok.0));
+            if ok != 0 {
+                return Err(format!("not readable ({ok})"));
             }
             // SAFETY: the extractor is valid; each format asked for is ours to delete, which MediaFormat does.
-            let count = unsafe { ndk_sys::AMediaExtractor_getTrackCount(ptr.as_ptr()) };
+            let count = unsafe { sugar_droid::sys::AMediaExtractor_getTrackCount(ptr.as_ptr()) };
             for t in 0..count {
-                let fmt = NonNull::new(unsafe { ndk_sys::AMediaExtractor_getTrackFormat(ptr.as_ptr(), t) });
+                let fmt = NonNull::new(unsafe { sugar_droid::sys::AMediaExtractor_getTrackFormat(ptr.as_ptr(), t) });
                 let Some(fmt) = fmt else { continue };
                 // SAFETY: a format just made for us.
                 let mut fmt = unsafe { MediaFormat::from_ptr(fmt) };
                 if let Some(mime) = fmt.str("mime").filter(|m| m.starts_with("video/")).map(str::to_owned) {
                     // SAFETY: a track the extractor has.
-                    unsafe { ndk_sys::AMediaExtractor_selectTrack(ptr.as_ptr(), t) };
+                    unsafe { sugar_droid::sys::AMediaExtractor_selectTrack(ptr.as_ptr(), t) };
                     return Ok((x, fmt, mime));
                 }
             }
@@ -1719,10 +1717,10 @@ mod droid {
         fn seek(&self, secs: f64) {
             // SAFETY: the extractor is valid.
             unsafe {
-                ndk_sys::AMediaExtractor_seekTo(
+                sugar_droid::sys::AMediaExtractor_seekTo(
                     self.0.as_ptr(),
                     (secs.max(0.0) * 1e6) as i64,
-                    ndk_sys::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC,
+                    sugar_droid::sys::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC,
                 );
             }
         }
@@ -1793,9 +1791,10 @@ mod droid {
                     // SAFETY: the extractor is valid, and writes at most `room.len()` bytes into it.
                     let (size, pts) = unsafe {
                         let p = x.0.as_ptr();
-                        let size = ndk_sys::AMediaExtractor_readSampleData(p, room.as_mut_ptr().cast(), room.len());
-                        let pts = ndk_sys::AMediaExtractor_getSampleTime(p);
-                        ndk_sys::AMediaExtractor_advance(p);
+                        let size =
+                            sugar_droid::sys::AMediaExtractor_readSampleData(p, room.as_mut_ptr().cast(), room.len());
+                        let pts = sugar_droid::sys::AMediaExtractor_getSampleTime(p);
+                        sugar_droid::sys::AMediaExtractor_advance(p);
                         (size, pts)
                     };
                     Ok((size >= 0).then_some((size as usize, pts)))
@@ -1978,7 +1977,7 @@ mod droid {
                         }
                         None => {
                             ended = true;
-                            let flag = ndk_sys::AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
+                            let flag = sugar_droid::sys::AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
                             codec.queue_input_buffer(b, 0, 0, 0, flag).map_err(|e| e.to_string())?;
                         }
                     },

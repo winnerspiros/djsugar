@@ -1,14 +1,12 @@
 //! The Android shell: the window, the GPU and every input the activity
 //! sends, touch, mouse, wheel and keyboard, straight from the activity glue.
 
-use android_activity::input::{
-    Axis, InputEvent, KeyAction, KeyMapChar, Keycode, MetaState, MotionAction, MotionEvent, ToolType,
-};
-use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
-use ndk::native_window::NativeWindow;
 use raw_window_handle::{
     AndroidDisplayHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle, WindowHandle,
 };
+use sugar_droid::input::{Axis, InputEvent, KeyAction, KeyEvent, Keycode, MotionAction, MotionEvent, ToolType};
+use sugar_droid::window::NativeWindow;
+use sugar_droid::{App as AndroidApp, MainEvent};
 use sugar_ui::Renderer;
 
 use crate::{Key, Mods, Reader, Ui, fail};
@@ -24,7 +22,9 @@ struct Window(NativeWindow);
 
 impl HasWindowHandle for Window {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        self.0.window_handle()
+        let raw = raw_window_handle::AndroidNdkWindowHandle::new(self.0.ptr().cast());
+        #[allow(unsafe_code, reason = "the window is held by this value for as long as the handle borrows it")]
+        Ok(unsafe { WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::AndroidNdk(raw)) })
     }
 }
 
@@ -63,9 +63,14 @@ mod beat {
         }
         // SAFETY: called on the looper thread that polls, which the choreographer needs; the callback outlives it.
         let ok = unsafe {
-            let c = ndk_sys::AChoreographer_getInstance();
+            let c = sugar_droid::sys::AChoreographer_getInstance();
             if !c.is_null() {
-                ndk_sys::AChoreographer_postFrameCallbackDelayed64(c, Some(called), std::ptr::null_mut(), delay_ms);
+                sugar_droid::sys::AChoreographer_postFrameCallbackDelayed64(
+                    c,
+                    Some(called),
+                    std::ptr::null_mut(),
+                    delay_ms,
+                );
             }
             !c.is_null()
         };
@@ -103,10 +108,8 @@ const TOP_HZ: f32 = 120.0;
 
 /// Asks the system to refresh the app's surface at `hz` where it can without a visible switch, and says what came of
 /// it: at the top rate while things move, as a phone otherwise may keep the app at 60 Hz.
-fn rate(native: &ndk::native_window::NativeWindow, hz: f32) -> String {
-    use ndk::native_window::{ChangeFrameRateStrategy, FrameRateCompatibility};
-    let fits = (FrameRateCompatibility::Default, ChangeFrameRateStrategy::OnlyIfSeamless);
-    match native.set_frame_rate_with_change_strategy(hz, fits.0, fits.1) {
+fn rate(native: &NativeWindow, hz: f32) -> String {
+    match native.set_frame_rate_seamless(hz) {
         Ok(()) => format!("asked the screen for {hz} Hz for the app's surface: the system took it"),
         Err(e) => format!("asked the screen for {hz} Hz for the app's surface: the system refused it ({e})"),
     }
@@ -457,7 +460,7 @@ impl Shell {
         }
         self.started = true;
         // A buffer left at a size set earlier is stretched to the window, which blurs; 0 by 0 follows the window.
-        let _ = native.set_buffers_geometry(0, 0, None);
+        let _ = native.set_buffers_geometry(0, 0, 0);
         self.top = top_hz();
         crate::log::note(&format!("{}, its top rate", rate(&native, self.top)));
         self.asked = self.top;
@@ -618,7 +621,7 @@ impl Shell {
         }
     }
 
-    fn motion(&mut self, e: &MotionEvent<'_>) -> InputStatus {
+    fn motion(&mut self, e: &MotionEvent<'_>) -> bool {
         use crate::pointer::Tool;
         let index = e.pointer_index();
         let p = e.pointer_at_index(index);
@@ -635,7 +638,7 @@ impl Shell {
         let buttons = crate::pointer::Buttons {
             primary: b.primary(),
             secondary: b.secondary(),
-            middle: b.teriary(),
+            middle: b.tertiary(),
             back: b.back(),
             pen_side: b.stylus_primary(),
         };
@@ -701,13 +704,13 @@ impl Shell {
             MotionAction::Cancel => self.ui.release_all(),
             _ => {
                 self.dirty = false;
-                return InputStatus::Unhandled;
+                return false;
             }
         }
         if self.ui.quit() {
             crate::android::finish(&self.app);
         }
-        InputStatus::Handled
+        true
     }
 
     /// Does what a press other than the main one asks (the long press's menu, Back); false for a main press.
@@ -724,14 +727,14 @@ impl Shell {
         true
     }
 
-    fn key(&mut self, e: &android_activity::input::KeyEvent<'_>) -> InputStatus {
+    fn key(&mut self, e: &KeyEvent<'_>) -> bool {
         let meta = e.meta_state();
         let mods = Mods { shift: meta.shift_on(), ctrl: meta.ctrl_on() || meta.meta_on(), alt: meta.alt_on() };
         let code = e.key_code();
         let key = match code {
-            Keycode::Back => {
+            Keycode::BACK => {
                 if e.action() == KeyAction::Up {
-                    return InputStatus::Handled;
+                    return true;
                 }
                 // Back closes what is open; with nothing open it asks whether to leave.
                 if !self.ui.back() {
@@ -741,47 +744,35 @@ impl Shell {
                 if self.ui.quit() {
                     crate::android::finish(&self.app);
                 }
-                return InputStatus::Handled;
+                return true;
             }
-            Keycode::Del => Key::Backspace,
-            Keycode::ForwardDel => Key::Delete,
-            Keycode::Escape => Key::Escape,
-            Keycode::Enter | Keycode::NumpadEnter => Key::Enter,
-            Keycode::Tab => Key::Tab,
-            Keycode::Space => Key::Space,
-            Keycode::DpadUp => Key::Up,
-            Keycode::DpadDown => Key::Down,
-            Keycode::DpadLeft => Key::Left,
-            Keycode::DpadRight => Key::Right,
-            Keycode::PageUp => Key::PageUp,
-            Keycode::PageDown => Key::PageDown,
-            Keycode::MoveHome => Key::Home,
-            Keycode::MoveEnd => Key::End,
-            Keycode::F1 => Key::F(1),
-            Keycode::F2 => Key::F(2),
-            Keycode::F3 => Key::F(3),
-            Keycode::F4 => Key::F(4),
-            Keycode::F5 => Key::F(5),
-            Keycode::F6 => Key::F(6),
-            Keycode::F7 => Key::F(7),
-            Keycode::F8 => Key::F(8),
-            Keycode::F9 => Key::F(9),
-            Keycode::F10 => Key::F(10),
-            Keycode::F11 => Key::F(11),
-            Keycode::F12 => Key::F(12),
-            Keycode::MediaPlayPause => Key::PlayPause,
-            Keycode::MediaNext => Key::NextTrack,
-            Keycode::MediaPrevious => Key::PrevTrack,
+            Keycode::DEL => Key::Backspace,
+            Keycode::FORWARD_DEL => Key::Delete,
+            Keycode::ESCAPE => Key::Escape,
+            Keycode::ENTER | Keycode::NUMPAD_ENTER => Key::Enter,
+            Keycode::TAB => Key::Tab,
+            Keycode::SPACE => Key::Space,
+            Keycode::DPAD_UP => Key::Up,
+            Keycode::DPAD_DOWN => Key::Down,
+            Keycode::DPAD_LEFT => Key::Left,
+            Keycode::DPAD_RIGHT => Key::Right,
+            Keycode::PAGE_UP => Key::PageUp,
+            Keycode::PAGE_DOWN => Key::PageDown,
+            Keycode::MOVE_HOME => Key::Home,
+            Keycode::MOVE_END => Key::End,
+            Keycode::MEDIA_PLAY_PAUSE => Key::PlayPause,
+            Keycode::MEDIA_NEXT => Key::NextTrack,
+            Keycode::MEDIA_PREVIOUS => Key::PrevTrack,
+            f if f.function().is_some() => Key::F(f.function().unwrap_or(1)),
             _ => {
                 // The layout's character with only Shift and Caps Lock, so Ctrl+O reads as o.
-                let shift = MetaState(meta.0 & 0x0010_00c1);
-                let map = self.app.device_key_character_map(e.device_id());
-                match map.ok().and_then(|m| m.get(code, shift).ok()) {
-                    Some(KeyMapChar::Unicode(c)) => {
+                let shift = meta.0 & 0x0010_00c1;
+                match key_char(&self.app, e.device_id(), code, shift) {
+                    Some(c) => {
                         let ctrl = mods.ctrl && e.action() == KeyAction::Down;
-                        Key::Char(crate::keys::deck_char(c, crate::keys::android(u32::from(code)), ctrl))
+                        Key::Char(crate::keys::deck_char(c, crate::keys::android(code.0 as u32), ctrl))
                     }
-                    _ => return InputStatus::Unhandled,
+                    _ => return false,
                 }
             }
         };
@@ -792,7 +783,7 @@ impl Shell {
             let press = (code, e.down_time(), e.event_time());
             if press == self.pressed {
                 crate::log::note(&format!("keyboard: {code:?} handed over twice, taken once"));
-                return InputStatus::Handled;
+                return true;
             }
             self.pressed = press;
         }
@@ -800,7 +791,7 @@ impl Shell {
             KeyAction::Up => self.ui.key_up(key),
             KeyAction::Down => match key {
                 // The phone's field types the letter itself, once, whether its keyboard took the key or not.
-                Key::Char(_) if self.keyboard && self.ui.typing() && !mods.ctrl => return InputStatus::Unhandled,
+                Key::Char(_) if self.keyboard && self.ui.typing() && !mods.ctrl => return false,
                 Key::Char(c) if self.ui.typing() && !mods.ctrl => self.ui.text(c.encode_utf8(&mut [0; 4])),
                 Key::F(_) | Key::Char(_) if e.repeat_count() > 0 && !self.ui.typing() => {}
                 key => self.ui.key(key, mods),
@@ -810,20 +801,38 @@ impl Shell {
         if self.ui.quit() {
             crate::android::finish(&self.app);
         }
-        InputStatus::Handled
+        true
     }
+}
+
+/// The character `code` types with `meta` on the keyboard `device`, by its layout (`KeyCharacterMap`); None for a
+/// key that types none or only an accent to combine.
+#[allow(unsafe_code, reason = "JNI hands us raw VM pointers")]
+fn key_char(app: &AndroidApp, device: i32, code: Keycode, meta: i32) -> Option<char> {
+    use jni::objects::JValue;
+    use jni::{jni_sig, jni_str};
+    const COMBINING_ACCENT: i32 = i32::MIN;
+    // SAFETY: the running activity's VM, alive while the app is.
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let typed = vm.attach_current_thread(|env| -> jni::errors::Result<i32> {
+        let sig = jni_sig!("(I)Landroid/view/KeyCharacterMap;");
+        let load = jni_str!("load");
+        let map = env.call_static_method(jni_str!("android/view/KeyCharacterMap"), load, sig, &[JValue::Int(device)]);
+        let map = map?.l()?;
+        let args = [JValue::Int(code.0), JValue::Int(meta)];
+        env.call_method(&map, jni_str!("get"), jni_sig!("(II)I"), &args)?.i()
+    });
+    let c = typed.ok().filter(|&c| c != 0 && c & COMBINING_ACCENT == 0)?;
+    char::from_u32(c as u32)
 }
 
 /// Hands the input come in to the app.
 fn read_input(app: &AndroidApp, shell: &mut Shell) {
-    if let Ok(mut events) = app.input_events_iter() {
-        while events.next(|e| match e {
-            InputEvent::MotionEvent(m) => shell.motion(m),
-            InputEvent::KeyEvent(k) => shell.key(k),
-            InputEvent::TextEvent(_) => InputStatus::Handled,
-            _ => InputStatus::Unhandled,
-        }) {}
-    }
+    app.input_events(|e| match e {
+        InputEvent::Motion(m) => shell.motion(m),
+        InputEvent::Key(k) => shell.key(k),
+        InputEvent::Other => false,
+    });
 }
 
 pub fn run(app: AndroidApp, read: Reader) {
@@ -850,7 +859,7 @@ pub fn run(app: AndroidApp, read: Reader) {
         pen_down: false,
         side_click: false,
         keyboard: false,
-        pressed: (Keycode::Unknown, 0, 0),
+        pressed: (Keycode::UNKNOWN, 0, 0),
         started: false,
         drawn: false,
         dirty: true,
@@ -906,14 +915,13 @@ pub fn run(app: AndroidApp, read: Reader) {
         // What the thread did since it last looked for input: a frame, a tick, the events handled last time.
         shell.ui.busy(shell.looked.elapsed());
         app.poll_events(wait, |event| {
-            let PollEvent::Main(event) = event else { return };
             match event {
-                MainEvent::InitWindow { .. } => {
+                MainEvent::InitWindow => {
                     crate::stage("resumed");
                     crate::android::immersive(&app);
                     shell.open();
                 }
-                MainEvent::TerminateWindow { .. } => {
+                MainEvent::TerminateWindow => {
                     crate::stage("suspended");
                     shell.ui.release_all();
                     shell.held = shell.gpu.take().and_then(|(_, r)| r.lose_window());
@@ -922,12 +930,10 @@ pub fn run(app: AndroidApp, read: Reader) {
                     // Nobody sees the bubbles lean: the sensor that tells of it is let sleep.
                     crate::tilt::lean(false);
                 }
-                MainEvent::WindowResized { .. }
-                | MainEvent::ConfigChanged { .. }
-                | MainEvent::ContentRectChanged { .. } => {
+                MainEvent::WindowResized | MainEvent::ConfigChanged | MainEvent::ContentRectChanged => {
                     shell.refit = true;
                 }
-                MainEvent::RedrawNeeded { .. } => shell.dirty = true,
+                MainEvent::RedrawNeeded => shell.dirty = true,
                 MainEvent::GainedFocus => {
                     djsugar_engine::background::resumed();
                     crate::android::immersive(&app);

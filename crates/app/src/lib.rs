@@ -1378,7 +1378,7 @@ mod pointer;
 pub(crate) mod android {
     use std::io::Read;
 
-    use android_activity::AndroidApp;
+    use sugar_droid::App as AndroidApp;
 
     /// The activity now running: the system may destroy it and make another in the same process, which then runs
     /// `android_main` again.

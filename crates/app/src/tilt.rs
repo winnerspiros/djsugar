@@ -81,17 +81,20 @@ mod phone {
     #[cfg(target_os = "android")]
     fn read() {
         const GRAVITY: f32 = 9.806_65;
-        let looper = ndk::looper::ThreadLooper::prepare();
+        let looper = sugar_droid::looper::ThreadLooper::prepare();
         #[allow(unsafe_code, reason = "the sensor manager lives as long as the process; null answers are checked")]
         let (queue, sensor) = unsafe {
-            let manager = ndk_sys::ASensorManager_getInstance();
+            let manager = sugar_droid::sys::ASensorManager_getInstance();
             if manager.is_null() {
                 return;
             }
-            let sensor = ndk_sys::ASensorManager_getDefaultSensor(manager, ndk_sys::ASENSOR_TYPE_ACCELEROMETER);
-            let queue = ndk_sys::ASensorManager_createEventQueue(
+            let sensor = sugar_droid::sys::ASensorManager_getDefaultSensor(
                 manager,
-                looper.as_foreign().ptr().as_ptr(),
+                sugar_droid::sys::ASENSOR_TYPE_ACCELEROMETER,
+            );
+            let queue = sugar_droid::sys::ASensorManager_createEventQueue(
+                manager,
+                looper.ptr().as_ptr(),
                 1,
                 None,
                 std::ptr::null_mut(),
@@ -110,10 +113,10 @@ mod phone {
                 #[allow(unsafe_code, reason = "queue and sensor were checked when made and are never freed")]
                 unsafe {
                     if on {
-                        ndk_sys::ASensorEventQueue_enableSensor(queue, sensor);
-                        ndk_sys::ASensorEventQueue_setEventRate(queue, sensor, EVERY);
+                        sugar_droid::sys::ASensorEventQueue_enableSensor(queue, sensor);
+                        sugar_droid::sys::ASensorEventQueue_setEventRate(queue, sensor, EVERY);
                     } else {
-                        ndk_sys::ASensorEventQueue_disableSensor(queue, sensor);
+                        sugar_droid::sys::ASensorEventQueue_disableSensor(queue, sensor);
                     }
                 }
             }
@@ -130,11 +133,11 @@ mod phone {
                     reason = "the event is plain numbers, zeroed before the queue fills in one of them"
                 )]
                 let v = unsafe {
-                    let mut event: ndk_sys::ASensorEvent = std::mem::zeroed();
-                    if ndk_sys::ASensorEventQueue_getEvents(queue, &raw mut event, 1) < 1 {
+                    let mut event: sugar_droid::sys::ASensorEvent = std::mem::zeroed();
+                    if sugar_droid::sys::ASensorEventQueue_getEvents(queue, &raw mut event, 1) < 1 {
                         break;
                     }
-                    event.__bindgen_anon_1.__bindgen_anon_1.acceleration.__bindgen_anon_1.v
+                    [event.data[0], event.data[1], event.data[2]]
                 };
                 take(-v[0] / GRAVITY, v[1] / GRAVITY);
             }

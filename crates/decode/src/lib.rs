@@ -163,10 +163,9 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
 mod phone {
     use std::time::Duration;
 
-    use ndk::media::media_codec::{
-        DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection,
+    use sugar_droid::media::{
+        DequeuedInputBufferResult, DequeuedOutputBufferInfoResult, MediaCodec, MediaCodecDirection, MediaFormat,
     };
-    use ndk::media::media_format::MediaFormat;
     use sugar_engine::Track;
     use symphonia::core::formats::FormatReader;
 
@@ -234,8 +233,8 @@ mod phone {
     /// [`file`] for a file already open.
     #[allow(unsafe_code, reason = "the NDK's media reader has no safe wrapper")]
     fn read(f: &std::fs::File) -> Result<Track, String> {
-        use ndk_sys as ffi;
         use std::os::fd::AsRawFd;
+        use sugar_droid::sys as ffi;
         struct Reader(*mut ffi::AMediaExtractor);
         impl Drop for Reader {
             fn drop(&mut self) {
@@ -251,8 +250,8 @@ mod phone {
         }
         // SAFETY: the file stays open past every read below.
         let ok = unsafe { ffi::AMediaExtractor_setDataSourceFd(r.0, f.as_raw_fd(), 0, len as i64) };
-        if ok != ffi::media_status_t::AMEDIA_OK {
-            return Err(format!("the phone cannot read it ({})", ok.0));
+        if ok != ffi::AMEDIA_OK {
+            return Err(format!("the phone cannot read it ({ok})"));
         }
         // SAFETY: indices below the count the extractor gives; each format is owned by MediaFormat.
         let (index, mut format) = (0..unsafe { ffi::AMediaExtractor_getTrackCount(r.0) })

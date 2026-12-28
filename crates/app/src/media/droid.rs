@@ -42,7 +42,7 @@ fn pass(words: &str, presses: &Sender<Press>) -> bool {
         any = true;
     }
     if any && let Some(app) = crate::android::app() {
-        app.create_waker().wake();
+        app.wake();
     }
     true
 }

@@ -1,0 +1,14 @@
+[package]
+name = "sugar-droid"
+description = "The Android system libraries the app calls, bound by hand, and its NativeActivity glue."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+# Crates we use but do not own (cpal, midir) find the VM and activity here, so the glue fills it in.
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1"
+
+[lints]
+workspace = true

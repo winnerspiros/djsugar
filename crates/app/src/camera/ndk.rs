@@ -6,8 +6,7 @@ use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
 
 use djsugar_light::scan::run::{Frame, plain_lens};
-use ndk::hardware_buffer::HardwareBufferUsage;
-use ndk::media::image_reader::{AcquireResult, Image, ImageFormat, ImageReader};
+use sugar_droid::media::{AcquireResult, HardwareBufferUsage, Image, ImageFormat, ImageReader};
 
 type Obj = *mut c_void;
 
@@ -54,12 +53,12 @@ unsafe extern "C" {
     fn ACameraDevice_createCaptureRequest(d: Obj, template: i32, out: *mut Obj) -> i32;
     fn ACaptureRequest_free(r: Obj);
     fn ACaptureRequest_addTarget(r: Obj, t: Obj) -> i32;
-    fn ACameraOutputTarget_create(w: *mut ndk_sys::ANativeWindow, out: *mut Obj) -> i32;
+    fn ACameraOutputTarget_create(w: *mut sugar_droid::sys::ANativeWindow, out: *mut Obj) -> i32;
     fn ACameraOutputTarget_free(t: Obj);
     fn ACaptureSessionOutputContainer_create(out: *mut Obj) -> i32;
     fn ACaptureSessionOutputContainer_free(c: Obj);
     fn ACaptureSessionOutputContainer_add(c: Obj, o: Obj) -> i32;
-    fn ACaptureSessionOutput_create(w: *mut ndk_sys::ANativeWindow, out: *mut Obj) -> i32;
+    fn ACaptureSessionOutput_create(w: *mut sugar_droid::sys::ANativeWindow, out: *mut Obj) -> i32;
     fn ACaptureSessionOutput_free(o: Obj);
     fn ACameraDevice_createCaptureSession(d: Obj, c: Obj, calls: *const SessionCalls, out: *mut Obj) -> i32;
     fn ACameraCaptureSession_setRepeatingRequest(s: Obj, calls: Obj, n: i32, reqs: *mut Obj, seq: *mut i32) -> i32;

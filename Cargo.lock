@@ -1282,7 +1282,6 @@ name = "djsugar"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
- "android-activity",
  "block2 0.6.2",
  "curve25519-dalek",
  "djsugar-control",
@@ -1296,8 +1295,6 @@ dependencies = [
  "jni 0.22.5",
  "libc",
  "log",
- "ndk",
- "ndk-sys",
  "num-bigint",
  "objc2 0.6.5",
  "objc2-core-motion",
@@ -1313,6 +1310,7 @@ dependencies = [
  "skrifa",
  "sugar-analysis",
  "sugar-decode",
+ "sugar-droid",
  "sugar-engine",
  "sugar-interop",
  "sugar-layout",
@@ -1376,8 +1374,6 @@ dependencies = [
  "matrixmultiply",
  "mi-plaits-dsp",
  "midir",
- "ndk",
- "ndk-sys",
  "objc2-foundation 0.3.2",
  "rayon",
  "realfft",
@@ -1386,6 +1382,7 @@ dependencies = [
  "rubato",
  "rustfft",
  "serde_json",
+ "sugar-droid",
  "sugar-opus",
  "symphonia",
  "symphonia-opus",
@@ -1429,7 +1426,6 @@ dependencies = [
  "log",
  "md-5 0.11.0",
  "miniz_oxide 0.9.1",
- "ndk-context",
  "roxmltree",
  "rustls-rustcrypto",
  "serde",
@@ -5804,11 +5800,17 @@ name = "sugar-decode"
 version = "0.1.0"
 dependencies = [
  "libc",
- "ndk",
- "ndk-sys",
+ "sugar-droid",
  "sugar-engine",
  "symphonia",
  "symphonia-opus",
+]
+
+[[package]]
+name = "sugar-droid"
+version = "0.1.0"
+dependencies = [
+ "ndk-context",
 ]
 
 [[package]]

@@ -76,10 +76,9 @@ mod platform {
     }
 
     fn with<T>(f: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<T>) -> Option<T> {
-        let (mut vm, mut activity) = (VM.load(Ordering::Acquire), ACTIVITY.load(Ordering::Acquire));
+        let (vm, activity) = (VM.load(Ordering::Acquire), ACTIVITY.load(Ordering::Acquire));
         if vm.is_null() || activity.is_null() {
-            let ctx = ndk_context::android_context();
-            (vm, activity) = (ctx.vm(), ctx.context());
+            return None;
         }
         // SAFETY: the pointers are the running activity's own, alive while the app is.
         let vm = unsafe { jni::JavaVM::from_raw(vm.cast()) };
