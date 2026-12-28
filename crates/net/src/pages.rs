@@ -102,7 +102,7 @@ fn dashed(name: &str) -> String {
     low.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-/// Lines as a page shows them, with section names ("[Chorus]") and doubled empty lines left out: an empty line
+/// Lines as a page shows them, with section names ("\[Chorus\]") and doubled empty lines left out: an empty line
 /// stands where a section began.
 fn tidied<'a>(lines: impl Iterator<Item = (bool, &'a str)>) -> Option<String> {
     let mut out: Vec<String> = Vec::new();

@@ -5259,7 +5259,7 @@ fn checked(mut s: Vec<Segment>, length_s: u32) -> Option<Vec<Segment>> {
     (s.len() >= 3 && ordered && inside).then_some(s)
 }
 
-/// Lines like "0:00 Artist - Title", "1:02:33 Title", "[12:30] ...", "3. 4:10 ..." or "Title 4:10".
+/// Lines like "0:00 Artist - Title", "1:02:33 Title", "\[12:30\] ...", "3. 4:10 ..." or "Title 4:10".
 fn timestamped(text: &str) -> Vec<Segment> {
     text.lines().filter_map(timestamped_line).collect()
 }

@@ -1,7 +1,6 @@
-//! What real DJs do between two songs: a prior over the technique and the overlap length, from real mixes. The
-//! technique table is the class prior of the 872 decoded pilot changes (odj `tech_prior_export.py`): on DJ-held-out
-//! changes the learned trees scored worse than it. The overlap table is learned (`technique_train.py`).
-//! Safety rules stay in `brain::safe` and `brain::timed`.
+//! What real DJs do between two songs: the technique is the class prior of 872 decoded pilot changes (learned trees
+//! scored worse on DJ-held-out changes), the overlap length is learned (`technique_train.py`). Safety rules stay in
+//! `brain::safe` and `brain::timed`.
 
 use super::trees::Classes;
 use super::{Aura, Kind, Plan, gap};

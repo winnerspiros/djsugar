@@ -195,7 +195,7 @@ pitch accuracy down to 0.483. With the fix it is 0.826, level with the old align
 placement set it is 0.994 (old 0.969).
 The lanes are learned readers (`lane_learn.py`) and pass the gate.
 
-200-mix pilot re-decode (`pilot_fit.py` → `gs://djsugar-flow-recreate/events/fit/`), labels by `pilot_labels.py`,
+200-mix pilot re-decode (`pilot_fit.py` -> `gs://djsugar-flow-recreate/events/fit/`), labels by `pilot_labels.py`,
 DJ-held-out eval by `c_eval.py` (5-fold DJ-grouped CV, pooled out of fold). 171 of the 200 mixes decoded
 (29 failed: dead mix links). That gives 168 DJs, 872 changes, 28 235 bars and 2 873 moves. CV results, with the
 corpus.v0 test split in brackets:

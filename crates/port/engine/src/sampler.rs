@@ -850,7 +850,7 @@ impl Samplers {
         self.seq.bpm()
     }
 
-    /// Plans the pad studio's steps for a buffer of `frames`, after [`Self::update`]; taps start at once.
+    /// Plans the pad studio's steps for a buffer of `frames`, after `update`; taps start at once.
     pub(crate) fn plan(&mut self, frames: usize, rate: f64, source: crate::groove::Source) {
         self.seq.plan(frames, rate, source);
         let per_beat = 60.0 * rate / source.bpm.max(1.0);

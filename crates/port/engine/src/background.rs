@@ -1113,7 +1113,7 @@ impl Turns {
         self.take_paired(work, || false, wanted, note)
     }
 
-    /// [`Self::take_noting`], where while `pair` holds a song's beats and a deck's stems share the turn: one on the
+    /// `take_noting`, where while `pair` holds a song's beats and a deck's stems share the turn: one on the
     /// NPU leaves it free between its requests, so each goes on while the other's are answered.
     fn take_paired(
         &self,

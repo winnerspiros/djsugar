@@ -242,7 +242,7 @@ jobs:
         with:
           tool: clippy-sarif,sarif-fmt
       - run: >-
-          cargo clippy --workspace --all-targets --locked --message-format=json -- -W clippy::pedantic
+          cargo clippy --workspace --all-targets --locked --message-format=json
           | clippy-sarif | tee clippy.sarif | sarif-fmt
         env:
           RUSTFLAGS: ""

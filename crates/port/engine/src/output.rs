@@ -270,7 +270,7 @@ pub(crate) struct Health {
     realtime_denied: AtomicBool,
     /// The slowest callback longer than its buffer since the log last told of one.
     slow_record: SlowRecord,
-    /// How the audio thread is scheduled, as it last found (see [`Standing`]); 0 until it has called back.
+    /// How the audio thread is scheduled, as it last found (see `Standing`); 0 until it has called back.
     standing: AtomicU64,
     standing_cores: AtomicU64,
 }

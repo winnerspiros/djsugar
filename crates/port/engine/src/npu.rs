@@ -13,7 +13,7 @@ const RESTORER: &str = "the restorer";
 /// A model that may let its NPU context go: true if it held one, unused for at least the given time, and let it go.
 type LetGo = fn(Duration) -> bool;
 
-/// Every model that can hold an NPU context, and whether [`reap`] lets it go after [`GRACE`] (m8w keeps its
+/// Every model that can hold an NPU context, and whether `reap` lets it go after [`GRACE`] (m8w keeps its
 /// own longer wait between stems jobs, the CTC aligner its own between songs).
 const HOLDERS: [(&str, LetGo, bool); 4] = [
     (RESTORER, crate::restore::net::let_go_npu, true),

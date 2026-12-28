@@ -781,11 +781,11 @@ struct UnitControls {
     enabled: ControlHandle,
     mix: ControlHandle,
     super1: ControlHandle,
-    /// group_[ChannelN]_enable for each deck, group_[Master]_enable, then
-    /// group_[Microphone]_enable and the other inputs' (see
+    /// `group_[ChannelN]_enable` for each deck, `group_[Master]_enable`, then
+    /// `group_[Microphone]_enable` and the other inputs' (see
     /// [`crate::inputs::input_group`]).
     routes: [ControlHandle; TARGETS],
-    /// group_[SamplerN]_enable: each slot sent through the unit (with the others sent, see [`SAMPLERS`]).
+    /// `group_[SamplerN]_enable`: each slot sent through the unit (with the others sent, see [`SAMPLERS`]).
     sampler_routes: Vec<ControlHandle>,
     super_seen: u32,
     /// The unit's own tempo, from `bpm_tap`; 0 follows each target's tempo.
