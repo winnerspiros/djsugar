@@ -329,7 +329,9 @@ static NPU: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 #[cfg(target_os = "android")]
 pub fn set_npu(dir: std::path::PathBuf) {
     // The NPU side finds its half of QNN here.
-    std::env::set_var("ADSP_LIBRARY_PATH", &dir);
+    // SAFETY: set before QNN loads, and QNN is the only C code that reads this variable;
+    // Rust readers go through std's lock.
+    unsafe { std::env::set_var("ADSP_LIBRARY_PATH", &dir) };
     if let Some(cache) = crate::cache::cache_dir() {
         djsugar_infer::litert::set_cache(cache.join("gpu"));
     }

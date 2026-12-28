@@ -115,7 +115,7 @@ pub fn models() -> String {
 pub fn give_back() {
     #[cfg(target_os = "android")]
     {
-        extern "C" {
+        unsafe extern "C" {
             fn mallopt(param: i32, value: i32) -> i32;
         }
         // M_PURGE_ALL (API 34) also empties the threads' caches; older systems know only M_PURGE.
@@ -136,7 +136,7 @@ pub fn allocator() -> Option<String> {
         /// uordblks 7 and fordblks 8.
         #[repr(C)]
         struct MallInfo([usize; 10]);
-        extern "C" {
+        unsafe extern "C" {
             fn mallinfo() -> MallInfo;
         }
         // SAFETY: mallinfo only reads the allocator's counters and returns them by value.

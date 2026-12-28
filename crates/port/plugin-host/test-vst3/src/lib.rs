@@ -588,25 +588,25 @@ impl IPluginFactoryTrait for Factory {
 }
 
 #[cfg(target_os = "windows")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "system" fn InitDll() -> bool {
     true
 }
 
 #[cfg(target_os = "windows")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "system" fn ExitDll() -> bool {
     true
 }
 
 #[cfg(target_os = "macos")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "system" fn BundleEntry(_bundle_ref: *mut c_void) -> bool {
     true
 }
 
 #[cfg(target_os = "macos")]
-#[no_mangle]
+#[unsafe(no_mangle)]
 extern "system" fn BundleExit() -> bool {
     true
 }

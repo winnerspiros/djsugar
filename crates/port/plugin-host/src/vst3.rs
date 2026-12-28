@@ -111,7 +111,7 @@ struct Module {
 mod cf {
     use std::ffi::c_void;
     #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
+    unsafe extern "C" {
         pub fn CFURLCreateFromFileSystemRepresentation(
             alloc: *const c_void,
             buf: *const u8,
@@ -146,10 +146,10 @@ fn load_module(bundle: &Path) -> Result<Module, String> {
             }
         }
         #[cfg(windows)]
-        if let Ok(entry) = lib.get::<unsafe extern "system" fn() -> bool>(b"InitDll\0") {
-            if !entry() {
-                return Err("the plugin's InitDll failed".into());
-            }
+        if let Ok(entry) = lib.get::<unsafe extern "system" fn() -> bool>(b"InitDll\0")
+            && !entry()
+        {
+            return Err("the plugin's InitDll failed".into());
         }
         #[cfg(target_os = "macos")]
         if let Ok(entry) = lib.get::<unsafe extern "system" fn(*mut c_void) -> bool>(b"bundleEntry\0") {

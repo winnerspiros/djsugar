@@ -113,7 +113,7 @@ struct AudioUnitParameterInfo {
 }
 
 #[link(name = "AudioToolbox", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AudioComponentFindNext(inComponent: AudioComponent, inDesc: *const AudioComponentDescription) -> AudioComponent;
     fn AudioComponentGetDescription(inComponent: AudioComponent, outDesc: *mut AudioComponentDescription) -> OSStatus;
     fn AudioComponentCopyName(inComponent: AudioComponent, outName: *mut CFStringRef) -> OSStatus;
@@ -177,7 +177,7 @@ extern "C" {
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn CFStringGetCString(s: CFStringRef, buf: *mut c_char, size: isize, enc: u32) -> u8;
     fn CFRelease(cf: *const c_void);
     fn CFRunLoopRunInMode(mode: CFStringRef, seconds: f64, return_after: u8) -> i32;
