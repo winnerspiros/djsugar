@@ -725,6 +725,58 @@ fn halo(i: Out) -> vec4<f32> {
     return vec4(max(i.fill.rgb * k + vec3(grain), vec3(0.0)), 0.0);
 }
 
+// Prepare's ground: a sky of stars, a sun cut by lines and a neon floor running to the horizon. `shape.y`
+// counts beats and wraps at 64; the levels are bass, middle, top and the beat's hit.
+fn vapor(i: Out) -> vec4<f32> {
+    let l = unpack4x8unorm(i.raw);
+    let t = i.shape.y;
+    let p = i.local / i.half.y;
+    let horizon = 0.62;
+    let sky = i.fill.rgb / max(i.fill.a, 0.004);
+    let sun = i.stroke.rgb / max(i.stroke.a, 0.004);
+    let neon = i.fill2.rgb / max(i.fill2.a, 0.004);
+    let up = smoothstep(horizon, horizon - 0.5, p.y);
+    var col = mix(vec3(0.006, 0.004, 0.016), sky * 0.5, smoothstep(-1.0, horizon, p.y));
+    // Stars drifting left, twinkling with the top end.
+    let g = vec2(p.x * 13.0 + t * 0.25, p.y * 13.0);
+    let id = floor(g);
+    let h = hash(id);
+    let f = fract(g) - 0.1 - vec2(hash(id + 1.3), hash(id + 5.1)) * 0.8;
+    let twinkle = 0.5 + 0.5 * sin(t * TAU * 0.25 + h * TAU);
+    col += vec3(0.85, 0.8, 1.0) * step(0.88, h) * exp(-dot(f, f) * 1400.0) * (0.2 + twinkle * 0.3 + l.z) * up;
+    // The sun, its lower half cut by lines that slide down and widen with the bass.
+    let sc = vec2(i.half.x / i.half.y * 0.42, horizon - 0.24);
+    let rs = 0.4;
+    let d = length(p - sc) - rs;
+    let v = (p.y - sc.y + rs) / (2.0 * rs);
+    let band = fract((p.y - sc.y) * 14.0 - t * 0.5);
+    let gap = clamp((v - 0.45) * 1.2, 0.0, 0.75) * (0.5 + 0.5 * l.x);
+    let aa = 14.0 / i.half.y;
+    let cut = select(1.0, smoothstep(gap, gap + aa * 2.0, band), v > 0.45);
+    let disc = clamp(0.5 - d * i.half.y, 0.0, 1.0) * cut * step(p.y, horizon);
+    let face = mix(vec3(1.0, 0.78, 0.3), sun, smoothstep(0.1, 0.8, v));
+    col = mix(col, face * (0.42 + 0.25 * l.x), disc);
+    col += sun * exp(-max(d, 0.0) * 5.0) * (0.06 + 0.14 * l.x) * up;
+    // The floor: lines across come on one a beat, lines along run to the horizon, both lit on the hit.
+    let y = max(p.y - horizon, 0.002);
+    let z = 0.3 / y;
+    let fx = p.x * z;
+    let fz = z + t;
+    let wx = fwidth(fx);
+    let wz = fwidth(fz);
+    let lx = 1.0 - smoothstep(0.0, wx * 1.5, abs(fract(fx + 0.5) - 0.5));
+    let lz = 1.0 - smoothstep(0.0, wz * 1.5, abs(fract(fz + 0.5) - 0.5));
+    let far = clamp(1.6 - wz * 3.0, 0.0, 1.0);
+    let lines = max(lx, lz) * far;
+    let ground = step(horizon, p.y);
+    col = mix(col, vec3(0.01, 0.004, 0.025), ground * 0.85);
+    col += neon * lines * ground * (0.3 + 0.7 * l.w) * (0.6 + 0.4 * clamp(y * 3.0, 0.0, 1.0));
+    col += mix(neon, sun, 0.5) * exp(-abs(p.y - horizon) * 30.0) * (0.25 + 0.4 * l.x);
+    // A screen's fine lines, shimmering slowly.
+    col *= 0.94 + 0.06 * sin(i.local.y * 1.7 + t * TAU * 0.125);
+    return vec4(col, 1.0);
+}
+
 // The music's pictures alone, each look in a pipeline of its own when LOOK names it: a pixel of one look then
 // costs what that look takes, not what the largest of them all would.
 @fragment
@@ -735,6 +787,9 @@ fn fs_scene(i: Out) -> @location(0) vec4<f32> {
 // Every other shape, without the pictures' weight.
 @fragment
 fn fs_shapes(i: Out) -> @location(0) vec4<f32> {
+    if i.shape.w < -8.5 {
+        return vapor(i);
+    }
     if i.shape.w < -7.5 {
         return halo(i);
     }

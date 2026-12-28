@@ -962,7 +962,8 @@ fn miniature(p: &mut Painter, m: &Mini, r: Rect) {
 
 impl Prepare {
     fn paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        home::backdrop(p, r, !self.home.out);
+        let ground = (!self.home.out).then(|| self.ground(s));
+        home::backdrop(p, r, ground);
         self.desk.touch = r.w < WIDE;
         let all = r;
         let tray = !self.find.marks.shortlist().is_empty();
@@ -2325,5 +2326,43 @@ mod tests {
         let lib = (p.quads().len(), p.glyphs().len(), s.hits.len());
         println!("quads, glyphs, hits: sets {sets:?}, songs {songs:?}, the controller view with its library {lib:?}");
         assert!(sets.0 <= lib.0 * 4 && songs.0 <= lib.0 * 2, "{sets:?} {songs:?} against {lib:?}");
+    }
+    /// The home at rest, on a drop and in a quiet bar, at the phone's size and a desktop's, written where
+    /// PREPARE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn home_shots() {
+        let Ok(dir) = std::env::var("PREPARE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let beat = 48_000.0 * 60.0 / 128.0;
+        let moments = [("rest", None), ("drop", Some(([230, 150, 190], 33.0))), ("quiet", Some(([40, 26, 30], 40.5)))];
+        for (tag, w, h, scale) in [("phone", 3088u32, 1440u32, 3.47f32), ("desktop", 1920, 1080, 1.0)] {
+            let (lw, lh) = (w as f32 / scale, h as f32 / scale);
+            for (name, playing) in moments {
+                let (mut s, mut p) = state(12, lw, lh);
+                s.prepare_press(Prep::Home);
+                if let Some(([low, middle, top], at)) = playing {
+                    let mut l = crate::state::Loaded::drawn(s.entries[0].clone(), 240, Default::default());
+                    l.detail = vec![[0, low, middle, top]; 48_000 * 240 / 256].into();
+                    l.grid = Some(sugar_analysis::Grid { bpm: 128.0, first_beat: 0.0 });
+                    s.decks[0].loaded = Some(l);
+                    (s.telemetry.decks[0].playing, s.telemetry.decks[0].position) = (true, beat * at);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                p.begin(scale);
+                crate::sugar::paint(&mut p, &mut s, lw, lh);
+                let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+                gpu.render(&mut p, 0);
+                gpu.read(|px| {
+                    let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                    for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                        for c in row[..px.width as usize * 4].chunks(4) {
+                            out.extend_from_slice(&[c[2], c[1], c[0]]);
+                        }
+                    }
+                    std::fs::write(format!("{dir}/{tag}-{name}.ppm"), out).unwrap();
+                });
+            }
+        }
     }
 }

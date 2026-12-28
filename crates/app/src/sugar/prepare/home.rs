@@ -14,7 +14,7 @@ use crate::sugar::{fade, hit};
 const TITLE: Style = Style::new(30.0, Weight::Bold, TEXT);
 const SAY: Style = Style::new(13.0, Weight::Regular, DIM);
 const BIG: Style = Style::new(20.0, Weight::Bold, TEXT);
-const HEADING: Style = Style::new(13.0, Weight::Bold, DIM);
+const HEADING: Style = Style::new(13.0, Weight::Bold, rgb(0xd8ccff));
 const SMALL: Style = Style::new(13.0, Weight::Semibold, TEXT);
 /// The colour each part goes by, here and in the head.
 pub(super) const TINTS: [u32; 4] = [rgb(0x4fd8ff), ACCENT, rgb(0xa98bff), rgb(0xffb74d)];
@@ -30,6 +30,42 @@ pub(super) struct Home {
     since: Option<Instant>,
     calm: bool,
     hint: Option<bool>,
+    /// What was last heard, held still once the music stops so a quiet home draws the same frame.
+    heard: Heard,
+}
+
+/// What the home hears of the deck playing: bass, middle, top and the beat's hit, and the beats gone by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Heard {
+    levels: [f32; 4],
+    beats: f32,
+}
+
+/// The first deck playing, its levels eased over the last moments as the player's pictures take them.
+fn heard(s: &State) -> Option<Heard> {
+    let d = (0..s.decks.len()).find(|&d| s.telemetry.decks.get(d).is_some_and(|t| t.playing))?;
+    let l = s.decks[d].loaded.as_ref()?;
+    let pos = s.telemetry.decks[d].position.max(0.0);
+    let at = pos as usize / crate::state::DETAIL_FRAMES;
+    let mut lv = [0.0f32; 3];
+    for (k, share) in [0.4, 0.3, 0.2, 0.1].into_iter().enumerate() {
+        if let Some(b) = l.detail.get(at.saturating_sub(k)) {
+            for (v, x) in lv.iter_mut().zip([b[1], b[2], b[3]]) {
+                *v += f32::from(x) / 255.0 * share;
+            }
+        }
+    }
+    // Without a grid the floor keeps a walking 120 a minute.
+    let beats = l.grid.map_or(pos / f64::from(l.rate.max(1)) * 2.0, |g| (pos - g.first_beat) / g.beat_frames(l.rate));
+    let hit = (1.0 - beats.rem_euclid(1.0) as f32).powi(4) * (0.3 + lv[0]);
+    Some(Heard { levels: [lv[0], lv[1], lv[2], hit.min(1.0)], beats: beats.rem_euclid(64.0) as f32 })
+}
+
+/// A header's light coming on once, as a tube does: a few blinks, then steady.
+fn flicker(t: f32) -> u32 {
+    const ON: [bool; 10] = [false, true, false, false, true, true, false, true, true, true];
+    let k = ((t - 0.2) / 0.5 * 10.0).floor();
+    if k < 0.0 || !ON.get(k as usize).copied().unwrap_or(true) { 0x30 } else { 0xff }
 }
 
 /// A spring settling on 1 with one soft overshoot.
@@ -60,35 +96,41 @@ pub(super) fn key_colour(wheel: u8) -> u32 {
     if wheel == 0 { rgb(0x9a9aa6) } else { hue(f32::from(wheel - 1) / 12.0) }
 }
 
-/// The deep ground of Prepare: a dark fall of colour, two soft lights, and on the home a floor of lines.
-pub(super) fn backdrop(p: &mut Painter, r: Rect, floor: bool) {
+/// The deep ground of Prepare: a dark fall of colour and two soft lights, or on the home a sun over a neon floor
+/// moving with the music.
+pub(super) fn backdrop(p: &mut Painter, r: Rect, ground: Option<Heard>) {
+    if let Some(g) = ground {
+        p.vapor((r.x, r.y, r.w, r.h), g.beats, g.levels, [rgb(0x3a1466), ACCENT, TINTS[0]]);
+        return;
+    }
     p.gradient(r.x, r.y, r.w, r.h, 0.0, rgb(0x15111d), rgb(0x060609), 0.0, 0);
     let big = r.w.max(r.h);
     p.glow(r.x + r.w * 0.62, r.y - big * 0.25, big * 0.5, big * 0.45, big * 0.25, big * 0.18, fade(ACCENT, 0x1c));
     p.glow(r.x - big * 0.2, r.y + r.h * 0.55, big * 0.5, big * 0.4, big * 0.2, big * 0.2, fade(rgb(0x5b3cff), 0x16));
-    if !floor {
-        return;
+}
+
+/// A neon edge about `r`: lit in `tint` while pressed, and split into magenta and cyan a moment on a hit.
+fn neon(p: &mut Painter, r: Rect, radius: f32, tint: u32, hit: f32, down: bool) {
+    if down {
+        p.glow(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0, radius + 2.0, 14.0, fade(tint, 0x70));
+        p.outlined(r.x, r.y, r.w, r.h, radius, 0, 1.5, tint);
     }
-    let horizon = r.y + r.h * 0.78;
-    let mid = r.x + r.w * 0.5;
-    for k in -6..=6 {
-        let x = mid + k as f32 * r.w * 0.16;
-        p.line((mid + k as f32 * r.w * 0.03, horizon), (x, r.y + r.h), 1.0, fade(WHITE, 0x08));
-    }
-    for k in 0..4 {
-        let y = horizon + (r.y + r.h - horizon) * (k as f32 / 4.0).powi(2);
-        p.rect(r.x, y, r.w, 1.0, 0.0, fade(WHITE, 0x07));
+    if hit > 0.15 {
+        let (o, a) = (hit * 2.0, (hit * 120.0) as u32);
+        p.outlined(r.x - o, r.y, r.w, r.h, radius, 0, 1.0, fade(ACCENT, a));
+        p.outlined(r.x + o, r.y, r.w, r.h, radius, 0, 1.0, fade(TINTS[0], a));
     }
 }
 
 /// A glass card lifted off the ground: a shadow, the pane, a lit top edge and a breath of its colour.
-fn card(p: &mut Painter, r: Rect, tint: u32, k: f32, down: bool) {
+fn card(p: &mut Painter, r: Rect, tint: u32, k: f32, (down, hit): (bool, f32)) {
     p.glow(r.x + 6.0, r.y + 14.0, r.w - 12.0, r.h - 6.0, 22.0, 26.0, fade(rgb(0x000000), 0x70));
     glass::pane_with(p, r, 22.0, tint, k);
     let fill = if down { fade(tint, 0x22) } else { fade(tint, 0x0c) };
     p.gradient(r.x, r.y, r.w, r.h, 22.0, fill, fade(rgb(0x000000), 0x30), 1.0, fade(WHITE, 0x1a));
     p.gradient(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h * 0.4, 21.0, fade(WHITE, 0x10), fade(WHITE, 0x00), 0.0, 0);
     p.glow(r.x + r.w * 0.2, r.y - 1.0, r.w * 0.6, 2.0, 1.0, 3.0, fade(tint, 0x90));
+    neon(p, r, 22.0, tint, hit, down);
 }
 
 impl Prepare {
@@ -102,6 +144,16 @@ impl Prepare {
     }
 
     /// Back home: the cards settle in again.
+    /// The home's ground this frame: the music heard, or the last of it held still.
+    pub(super) fn ground(&mut self, s: &State) -> Heard {
+        let h = &mut self.home;
+        match heard(s) {
+            Some(now) if !h.calm => h.heard = now,
+            _ => h.heard.levels = [0.0; 4],
+        }
+        h.heard
+    }
+
     pub(super) fn go_home(&mut self) {
         self.home.out = false;
         self.maker.open = false;
@@ -210,7 +262,7 @@ impl Prepare {
             let k_in = spring((t - k as f32 * 0.07) / ENTER).clamp(0.0, 1.2);
             let b = Rect::new(r.x + k as f32 * (bw + gap), r.y + (1.0 - k_in) * 20.0, bw, bh);
             let down = s.pressed(Target::Prepare(Prep::Make(mk)));
-            card(p, b, tint, k_in.min(1.0), down);
+            card(p, b, tint, k_in.min(1.0), (down, self.home.heard.levels[3]));
             let mid = b.y + b.h * 0.5;
             glass::mark(p, if k == 0 { Mark::Wave } else { Mark::Library }, (b.x + 34.0, mid), 12.0, tint);
             p.text_in(b.x + 60.0, mid + 2.0, b.w - 76.0, BIG, name);
@@ -218,7 +270,8 @@ impl Prepare {
             hit(s, b, Target::Prepare(Prep::Make(mk)));
         }
         let mut y = r.y + bh + 26.0;
-        p.text(r.x, y, HEADING, "RECENT SETS");
+        let lit = Style { colour: fade(HEADING.colour, flicker(t)), ..HEADING };
+        p.text(r.x, y, lit, "RECENT SETS");
         y += 8.0;
         let sets = &self.sets.sets;
         if sets.is_empty() {
@@ -241,6 +294,7 @@ impl Prepare {
                     1.0,
                     fade(WHITE, 0x22),
                 );
+                neon(p, b, 14.0, ACCENT, 0.0, down);
                 p.text_in(b.x + 14.0, b.y + 24.0, b.w - 28.0, SMALL, &st.name);
                 let mins = if st.minutes > 0 { format!(", {} min", st.minutes) } else { String::new() };
                 p.text_in(b.x + 14.0, b.y + 43.0, b.w - 28.0, SAY, &format!("{} songs{mins}", st.songs.len()));
@@ -252,7 +306,7 @@ impl Prepare {
             return;
         }
         y += 18.0;
-        p.text(r.x, y, HEADING, "SUGGESTED FOR YOU");
+        p.text(r.x, y, lit, "SUGGESTED FOR YOU");
         y += 8.0;
         let mut x = r.x;
         for (n, l) in self.maker.suggested.iter().enumerate() {
@@ -272,6 +326,7 @@ impl Prepare {
                 1.0,
                 fade(rgb(0x4fd8ff), 0x60),
             );
+            neon(p, Rect::new(b.x, b.y + 4.0, b.w, b.h - 8.0), 18.0, rgb(0x4fd8ff), 0.0, down);
             crate::theme::centred(p, b, SMALL, &l.name);
             hit(s, b, Target::Prepare(Prep::Make(Mk::Suggest(n))));
             x += w + 8.0;
@@ -304,6 +359,7 @@ impl Prepare {
             let b = Rect::new(r.x + (1.0 - k_in) * 20.0, y, r.w, FINGER);
             let down = s.pressed(Target::Prepare(tg));
             p.outlined(b.x, b.y, b.w, b.h, 14.0, fade(tint, if down { 0x30 } else { 0x0e }), 1.0, fade(WHITE, 0x1c));
+            neon(p, b, 14.0, tint, 0.0, down);
             glass::mark(p, icon, (b.x + 22.0, b.y + b.h * 0.5), 8.0, tint);
             let fw = p.text_width(SAY, &foot);
             p.text_in(b.x + 42.0, b.y + b.h * 0.5 + 5.0, b.w - 60.0 - fw, SMALL, name);

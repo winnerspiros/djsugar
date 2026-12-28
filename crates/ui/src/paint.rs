@@ -965,6 +965,15 @@ impl Painter {
         (q.border, q.radial) = (heart.clamp(0.0, 1.0), -8.0);
     }
 
+    /// Prepare's ground of a sun over a neon floor, `beats` its clock (wrapping at 64) and `levels` bass,
+    /// middle, top and the beat's hit, in `sky`, `sun` and `lines`.
+    pub fn vapor(&mut self, (x, y, w, h): (f32, f32, f32, f32), beats: f32, levels: [f32; 4], colours: [u32; 3]) {
+        self.rect(x, y, w, h, 0.0, colours[0]);
+        let q = self.last();
+        (q.stroke, q.fill2, q.border, q.radial) = (colours[1], colours[2] | 1, beats.rem_euclid(64.0), -9.0);
+        q.arc = u32::from_le_bytes(levels.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+    }
+
     /// Two notes beamed, drawn as one shape about (`cx`, `cy`), `u` from its middle to its edge.
     pub fn note(&mut self, cx: f32, cy: f32, u: f32, colour: u32) {
         self.rect(cx - u, cy - u, u * 2.0, u * 2.0, 0.0, colour);

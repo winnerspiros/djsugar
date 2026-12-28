@@ -1199,6 +1199,27 @@ mod tests {
         assert!(moving.len() == rested.len() && most <= 2, "drawn on larger pictures it differs by up to {most}");
     }
 
+    /// Prepare's ground: the sun stands over the horizon, and a hit lights the floor's lines.
+    #[test]
+    fn the_neon_floor_lights_up_on_the_hit() {
+        let _gpu = gpu();
+        let Ok(mut r) = Renderer::offscreen(320, 180) else { return };
+        let mut p = Painter::new(crate::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let mut shot = |hit: f32| {
+            p.begin(1.0);
+            p.vapor((0.0, 0.0, 320.0, 180.0), 3.0, [0.5, 0.3, 0.2, hit], [0xff40_1060, 0xffff_4fa8, 0xff4f_d8ff]);
+            r.render(&mut p, 0);
+            pixels(&r)
+        };
+        let (rest, hit) = (shot(0.0), shot(1.0));
+        let floor = |px: &[u8]| {
+            px[150 * 320 * 4..].chunks(4).map(|c| c[..3].iter().map(|&v| u64::from(v)).sum::<u64>()).sum::<u64>()
+        };
+        assert!(floor(&hit) > floor(&rest) * 9 / 8, "{} {}", floor(&hit), floor(&rest));
+        let sun = (105 * 320 + 227) * 4;
+        assert!(rest[sun..sun + 3].iter().any(|&v| v > 60), "the sun is up: {:?}", &rest[sun..sun + 4]);
+    }
+
     /// Beams and glows are light: they add up where they cross, fade from the lens to the far end and from the
     /// axis to the edge, and leave the room black beyond them and outside where they are cut.
     #[test]
