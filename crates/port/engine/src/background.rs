@@ -291,8 +291,7 @@ pub(crate) fn asked() -> Option<(i32, u64)> {
 /// cores awake the audio thread takes the spare fast cores too, and goes back to its own as they wake.
 pub(crate) fn keep_audio_cores(cores: u64) {
     #[cfg(target_os = "android")]
-    if let Some(want) =
-        audio_cores_for(cores, AUDIO_CORES.load(Ordering::Relaxed), SPARE_CORES.load(Ordering::Relaxed))
+    if let Some(want) = audio_cores_for(cores, AUDIO_CORES.load(Ordering::Relaxed), SPARE_CORES.load(Ordering::Relaxed))
     {
         keep_to(want);
     }
