@@ -179,7 +179,17 @@ fn named(artist: &str, title: &str) -> (String, String) {
     (who, if song.is_empty() { title.to_owned() } else { song })
 }
 
+/// Waits, 20 s at most, for a deck's song still coming.
+fn after_deck() {
+    let waited = Instant::now();
+    while DECK_LOADING.load(std::sync::atomic::Ordering::Relaxed) && waited.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
+    // Six previews asked at once while a deck's song comes share its line: they are asked after it.
+    after_deck();
     let began = Instant::now();
     let (artist, title) = song_of(artist, title);
     // "TOQUEL, RACK", "Rack x DJ.Silence": the first named is the one the sources know.
@@ -203,11 +213,7 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
         let heard = found.and_then(|(bytes, ext)| {
             // One measured at a time, and none while a deck loads: a track being got and analysed comes first.
             let _turn = MEASURING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let waited = Instant::now();
-            while DECK_LOADING.load(std::sync::atomic::Ordering::Relaxed) && waited.elapsed() < Duration::from_secs(20)
-            {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            after_deck();
             sugar_decode::bytes(bytes, ext).ok().map(|t| measured(&t))
         });
         if let Some((bpm, key)) = heard.filter(|h| h.0 > 0.0)
