@@ -379,6 +379,17 @@ pub fn load_lamp_sets() -> Vec<(String, Vec<String>)> {
     load_lists("lampsets.tsv")
 }
 
+/// The lamp show's settings as `key=value` lines.
+pub fn save_lamp_show(text: &str) {
+    let Some(d) = dir() else { return };
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("lampshow.txt"), text);
+}
+
+pub fn load_lamp_show() -> String {
+    dir().and_then(|d| std::fs::read_to_string(d.join("lampshow.txt")).ok()).unwrap_or_default()
+}
+
 /// Playlists, one per line: the name, then the tracks, tab separated.
 pub fn save_playlists(lists: &[(String, Vec<String>)]) {
     save_lists("playlists.tsv", lists);

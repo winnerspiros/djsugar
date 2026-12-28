@@ -175,6 +175,8 @@ pub enum Lx {
     LampCap(u16),
     LampIn(u16),
     LampName(u16),
+    /// A pad of the lamps' live panel.
+    Lamp(lamplive::Pad),
     /// The full console over the same rig.
     Console,
     /// The special effects: their setup, pads and kill.
@@ -184,6 +186,7 @@ pub enum Lx {
 pub mod desk;
 mod eye;
 mod kit;
+pub mod lamplive;
 mod mi;
 mod pro;
 pub mod sfx;
@@ -203,6 +206,10 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     head(p, s, Rect::new(r.x, r.y, r.w, TOP));
     let body = Rect::new(r.x, r.y + TOP, r.w, r.h - TOP);
     if eye::screen(p, s, body) {
+        return;
+    }
+    if s.lights.lamp_live {
+        lamplive::frame(p, s, body);
         return;
     }
     if s.lights.perform {
@@ -257,19 +264,25 @@ fn head(p: &mut Painter, s: &mut State, r: Rect) {
     let y = r.y + 4.0;
     let mut x = r.x + 8.0;
     let seg = 104.0;
-    p.outlined(x, y, seg * 3.0, TOUCH, TOUCH * 0.5, rgb(0x0c0d11), 1.0, EDGE);
-    for (n, name) in ["SETUP", "PERFORM", "CONSOLE"].iter().enumerate() {
+    p.outlined(x, y, seg * 4.0, TOUCH, TOUCH * 0.5, rgb(0x0c0d11), 1.0, EDGE);
+    for (n, name) in ["SETUP", "PERFORM", "CONSOLE", "LAMPS"].iter().enumerate() {
         let b = Rect::new(x + n as f32 * seg, y, seg, TOUCH);
-        let on = n < 2 && s.lights.perform == (n == 1);
+        let live = s.lights.lamp_live;
+        let on = if n == 3 { live } else { n < 2 && !live && s.lights.perform == (n == 1) };
         if on {
             p.glow(b.x + 4.0, b.y + 4.0, b.w - 8.0, b.h - 8.0, 20.0, 10.0, fade(ACCENT, 0x60));
             p.gradient(b.x + 3.0, b.y + 3.0, b.w - 6.0, b.h - 6.0, 21.0, rgb(0x5fe0ff), ACCENT, 0.0, 0);
         }
         let st = Style { colour: if on { INK } else { DIM }, ..LABEL };
         theme::centred(p, b, st, name);
-        hit(s, b, Target::Light(if n == 2 { Lx::Console } else { Lx::Perform(n == 1) }));
+        let t = match n {
+            2 => Lx::Console,
+            3 => Lx::Lamp(lamplive::Pad::Open),
+            _ => Lx::Perform(n == 1),
+        };
+        hit(s, b, Target::Light(t));
     }
-    x += seg * 3.0 + 14.0;
+    x += seg * 4.0 + 14.0;
     let right = r.x + r.w - 8.0;
     // Blackout and master from the right, then the outputs' lights in what is left.
     let bw = chip_width(p, "BLACKOUT");
@@ -1681,6 +1694,10 @@ impl State {
             m.beat = ((pos - g.first_beat) / b).max(0.0);
         }
         if let Some(l) = &self.decks[d].loaded {
+            m.minor = l.key.map(|k| k.minor);
+            if let Some(&[_, low, mid, _]) = l.detail.get(pos.max(0.0) as usize / crate::state::DETAIL_FRAMES) {
+                (m.low, m.vocal) = (f32::from(low) / 255.0, f32::from(mid) / 255.0);
+            }
             let at = pos / f64::from(l.rate.max(1));
             if let Some(ph) = l.phrases.iter().rev().find(|ph| ph.start <= at) {
                 use djsugar_engine::phrases::PhraseKind as K;
@@ -1839,12 +1856,13 @@ impl State {
             }
             Lx::Unlamp(i) => l.remove_lamp(usize::from(i)),
             Lx::Perform(on) => {
-                (l.perform, l.console) = (on, false);
+                (l.perform, l.console, l.lamp_live) = (on, false, false);
                 if usize::from(l.page) >= PAGES.len() {
                     l.page = 0;
                 }
             }
-            Lx::Console => (l.console, l.page) = (true, pro::PROGRAM),
+            Lx::Console => (l.console, l.page, l.lamp_live) = (true, pro::PROGRAM, false),
+            Lx::Lamp(pad) => self.lamp_pad(pad, x, y),
             Lx::Next(true) if usize::from(l.page) + 1 >= PAGES.len() => l.perform = true,
             Lx::Next(true) => l.page += 1,
             Lx::Next(false) => l.page = l.page.saturating_sub(1),
@@ -1925,6 +1943,7 @@ impl State {
                 l.orbit.0 += delta.0 * 0.01;
                 l.orbit.1 = (l.orbit.1 + delta.1 * 0.01).clamp(0.0, 1.2);
             }
+            Lx::Lamp(lamplive::Pad::Intensity) => l.set_show(|show| show.intensity = u),
             _ => {}
         }
     }
@@ -2104,6 +2123,128 @@ mod tests {
         repaint(&mut s, &mut p, 1280.0, 800.0);
         s.light_press(Lx::Unlamp(0), 0.0, 0.0);
         assert!(s.lights.sets.is_empty() && s.lights.rig.lights.is_empty());
+    }
+
+    fn live_panel(w: f32, h: f32) -> (State, Painter) {
+        let (mut s, mut p) = shown(w, h, 0);
+        let out = s.lights.flash.output();
+        s.lights.add_lamp(Brand::Screen, Box::new(out));
+        s.light_press(Lx::Lamp(lamplive::Pad::Open), 0.0, 0.0);
+        repaint(&mut s, &mut p, w, h);
+        (s, p)
+    }
+
+    fn song(beat: f64) -> crate::lights::Music {
+        crate::lights::Music { playing: true, bpm: 120.0, beat, energy: 6, ..Default::default() }
+    }
+
+    #[test]
+    fn the_lamp_panel_fits_every_shape_with_each_pad() {
+        use lamplive::Pad;
+        for (w, h) in SHAPES {
+            let (mut s, mut p) = live_panel(w, h);
+            fits(&s, w, h, "lamp panel");
+            let mut pads = vec![Pad::Strobe, Pad::Flash, Pad::Blackout, Pad::Intensity, Pad::Auto, Pad::NewPalette];
+            pads.extend((0..13).map(Pad::Effect).chain((0..6).map(Pad::Rate)).chain((0..4).map(Pad::Speed)));
+            pads.extend((0..6).map(Pad::Palette).chain((0..5).map(Pad::Mood)));
+            for t in pads {
+                assert!(s.rect_of(Target::Light(Lx::Lamp(t))).is_some(), "{w}x{h}: {t:?} shown");
+            }
+            s.light_press(Lx::Lamp(Pad::NewPalette), 0.0, 0.0);
+            repaint(&mut s, &mut p, w, h);
+            fits(&s, w, h, "custom palette");
+            assert!(s.rect_of(Target::Light(Lx::Lamp(Pad::Swatch(7)))).is_some(), "{w}x{h}: its colours shown");
+        }
+    }
+
+    #[test]
+    fn a_pad_changes_the_lamp_at_once_while_the_song_plays() {
+        use lamplive::Pad;
+        let (mut s, _) = live_panel(1280.0, 800.0);
+        s.lights.frame(song(8.5));
+        s.light_press(Lx::Lamp(Pad::Effect(11)), 0.0, 0.0);
+        let still = s.lights.lamp_looks()[0];
+        s.light_press(Lx::Lamp(Pad::Palette(2)), 0.0, 0.0);
+        let ocean = s.lights.lamp_looks()[0];
+        assert_ne!(still.color, ocean.color, "the palette changed in the same frame");
+        s.light_press(Lx::Lamp(Pad::Mood(4)), 0.0, 0.0);
+        assert_ne!(s.lights.lamp_looks()[0].color, ocean.color, "and the mood");
+        s.light_press(Lx::Lamp(Pad::Effect(0)), 0.0, 0.0);
+        assert_eq!(s.lights.live.show.effect, crate::lampshow::Effect::Pulse);
+        assert!(s.lights.lamp_looks()[0].dimmer > 0.0, "no dark gap at the change");
+        s.light_press(Lx::Lamp(Pad::Rate(4)), 0.0, 0.0);
+        s.light_press(Lx::Lamp(Pad::Effect(12)), 0.0, 0.0);
+        assert_eq!(s.lights.live.show.effect, crate::lampshow::Effect::Strobe(crate::lampshow::Rate::Hz(8.0)));
+    }
+
+    #[test]
+    fn a_held_pad_acts_only_while_the_finger_is_down() {
+        use lamplive::Pad;
+        let (mut s, mut p) = live_panel(1280.0, 800.0);
+        s.lights.frame(song(2.0));
+        for (t, dark) in [(Pad::Strobe, None), (Pad::Blackout, Some(true)), (Pad::Flash, Some(false))] {
+            let r = s.rect_of(Target::Light(Lx::Lamp(t))).unwrap();
+            s.pointer_down(1, r.x + r.w * 0.5, r.y + r.h * 0.5);
+            let held = s.lights.live.held;
+            assert!(held.strobe || held.blackout || held.flash, "{t:?} held");
+            match dark {
+                Some(true) => assert_eq!(s.lights.lamp_looks()[0].dimmer, 0.0),
+                Some(false) => assert_eq!(s.lights.lamp_looks()[0].color, [1.0; 3]),
+                None => {}
+            }
+            s.pointer_up(1, r.y + r.h * 0.5);
+            assert_eq!(s.lights.live.held, crate::lampshow::Held::default(), "{t:?} let go on release");
+            repaint(&mut s, &mut p, 1280.0, 800.0);
+        }
+    }
+
+    /// A bulb reached through the maker's cloud.
+    struct Far;
+    impl Lamp for Far {
+        fn name(&self) -> &str {
+            "far"
+        }
+        fn latency(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(150)
+        }
+        fn min_gap(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(400)
+        }
+        fn send(&mut self, _: &[djsugar_light::home::Look]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn via_cloud(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_strobe_through_the_cloud_is_capped_and_says_so() {
+        use lamplive::Pad;
+        let (mut s, mut p) = live_panel(1280.0, 800.0);
+        s.lights.add_lamp(Brand::Miio, Box::new(Far));
+        s.lights.frame(song(0.0));
+        s.light_press(Lx::Lamp(Pad::Rate(0)), 0.0, 0.0);
+        s.light_press(Lx::Lamp(Pad::Effect(12)), 0.0, 0.0);
+        assert!(s.lights.strobe_held_back());
+        let flips = |s: &State, z: usize| {
+            let m = s.lights.music;
+            (0..2000)
+                .map(|k| {
+                    let place = crate::lampshow::Place { at: 0, of: 2, cap: if z == 1 { Some(1.25) } else { None } };
+                    s.lights.live.look(&m, k as f64 * 0.001, k as f64 * 0.0005, place).dimmer
+                })
+                .collect::<Vec<_>>()
+                .windows(2)
+                .filter(|w| w[0] != w[1])
+                .count()
+        };
+        assert!(flips(&s, 1) <= 4 && flips(&s, 0) >= 14, "the screen runs full, the cloud bulb at its cap");
+        repaint(&mut s, &mut p, 1280.0, 800.0);
+        s.lights.rig.lights.truncate(1);
+        s.lights.brands.truncate(1);
+        s.lights.sets.truncate(1);
+        assert!(!s.lights.strobe_held_back(), "on the LAN alone it runs full");
     }
 
     #[test]

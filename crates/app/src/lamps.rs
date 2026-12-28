@@ -23,6 +23,16 @@ impl Role {
         }
     }
 
+    /// The place across the room, left first.
+    pub fn order(self) -> u8 {
+        match self {
+            Self::Left => 0,
+            Self::All => 1,
+            Self::Back => 2,
+            Self::Right => 3,
+        }
+    }
+
     fn parse(s: &str) -> Self {
         Self::ALL.into_iter().find(|r| r.name() == s).unwrap_or_default()
     }
@@ -109,6 +119,14 @@ pub fn forget(key: &str) {
     crate::store::save_lamp_sets(&rows(&all));
 }
 
+/// Each lamp's place in a sweep among those in the show, left first, with how many are in it; `None` for out.
+pub fn places(all: &[Setting]) -> Vec<Option<(usize, usize)>> {
+    let mut lit: Vec<usize> = (0..all.len()).filter(|&i| all[i].on).collect();
+    lit.sort_by_key(|&i| (all[i].role.order(), i));
+    let n = lit.len();
+    (0..all.len()).map(|i| lit.iter().position(|&j| j == i).map(|k| (k, n))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +142,15 @@ mod tests {
         let back = from_rows(&rows(&[a.clone(), b.clone()]));
         assert_eq!(back, vec![a, b]);
         assert_eq!(back[0].cap, 0.75);
+    }
+
+    #[test]
+    fn lamps_are_placed_left_to_right_and_out_ones_skipped() {
+        let mut v: Vec<Setting> = ["a", "b", "c"].iter().map(|k| Setting::new(k)).collect();
+        v[0].role = Role::Right;
+        v[1].on = false;
+        v[2].role = Role::Left;
+        assert_eq!(places(&v), vec![Some((1, 2)), None, Some((0, 2))]);
+        assert_eq!(places(&v[..1]), vec![Some((0, 1))], "one lamp is a whole rig");
     }
 }

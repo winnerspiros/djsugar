@@ -1225,6 +1225,7 @@ impl State {
             Lx::ExFlash(n) => self.console.unflash(desk::fader(usize::from(n))),
             Lx::Bump(n) => self.console.unflash(desk::pad(usize::from(n))),
             Lx::Sfx(t) => self.sfx_release(t),
+            Lx::Lamp(pad) => self.lamp_pad_release(pad),
             _ => {}
         }
     }

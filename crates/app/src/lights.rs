@@ -85,6 +85,10 @@ pub struct Music {
     pub mixing: bool,
     /// The crowd's energy as the camera sees it, 0 to 1, which lifts the show.
     pub crowd: f32,
+    /// The low band and the vocal band now, 0 to 1, and whether the key is minor where known.
+    pub low: f32,
+    pub vocal: f32,
+    pub minor: Option<bool>,
 }
 
 impl Music {
@@ -481,6 +485,8 @@ pub struct Lights {
     pub brands: Vec<Brand>,
     /// Each lamp's name, role, cap and place in the show, alongside.
     pub sets: Vec<crate::lamps::Setting>,
+    /// The lamps' own show and the pads held over it.
+    pub live: crate::lampshow::Live,
     lamp_patch: Patch,
     pub heard: Vec<Heard>,
     pub hearing: bool,
@@ -517,6 +523,8 @@ pub struct Lights {
     pub perform: bool,
     /// The full console drawn instead of either.
     pub console: bool,
+    /// The lamps' live panel drawn instead.
+    pub lamp_live: bool,
     pub set: Setup,
     /// A movement laid over the show by a pad, and the haze level.
     pub motion: Option<Motion>,
@@ -629,6 +637,7 @@ impl Default for Lights {
             rig: Rig::default(),
             brands: Vec::new(),
             sets: Vec::new(),
+            live: crate::lampshow::Live::new(crate::lampshow::Show::from_text(&crate::store::load_lamp_show())),
             lamp_patch: Patch::default(),
             heard: Vec::new(),
             hearing: false,
@@ -654,6 +663,7 @@ impl Default for Lights {
             born: crate::clock::now(),
             perform: false,
             console: false,
+            lamp_live: false,
             set: Setup::default(),
             motion: None,
             fog: 0.0,
@@ -807,6 +817,7 @@ impl Lights {
     /// Each fixture's look for this frame.
     pub fn frame(&mut self, m: Music) {
         self.music = m;
+        self.live.step(&m, self.preset);
         let ours = |i: usize| self.only.is_none_or(|g| self.group_of(i) == Some(usize::from(g)));
         let looks = self.looks_of(&self.patch, &ours, Duration::ZERO);
         self.looks = looks;
@@ -1240,9 +1251,50 @@ impl Lights {
         self.rig.lights.iter().enumerate().flat_map(|(i, l)| std::iter::repeat_n(i, l.out.zones().max(1))).collect()
     }
 
-    /// The lamps' looks due `ahead`, held to each lamp's cap and dark for a lamp out of the show.
-    fn lamp_show(&self, owners: &[usize], ahead: Duration) -> Vec<Look> {
+    /// Changes the lamp show and keeps it.
+    pub fn set_show(&mut self, change: impl FnOnce(&mut crate::lampshow::Show)) {
+        change(&mut self.live.show);
+        crate::store::save_lamp_show(&self.live.show.to_text());
+    }
+
+    /// Each lamp's place in the show and, through the cloud, the fastest strobe its measured way allows.
+    fn lamp_places(&self) -> Vec<crate::lampshow::Place> {
+        let places = crate::lamps::places(&self.sets);
+        self.rig
+            .lights
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let (at, of) = places.get(i).copied().flatten().unwrap_or((0, 1));
+                let cap = l.out.via_cloud().then(|| 0.5 / l.out.min_gap().max(l.out.latency() / 2).as_secs_f32());
+                crate::lampshow::Place { at, of, cap }
+            })
+            .collect()
+    }
+
+    /// Whether a strobe asked for now runs slower on a lamp reached through the cloud.
+    pub fn strobe_held_back(&self) -> bool {
+        self.lamp_places().iter().any(|p| self.live.strobe_hz(&self.music, p.cap).is_some_and(|(a, r)| r < a))
+    }
+
+    /// The lamps' looks due `ahead`: the hands in manual, else the lamp show; held to each lamp's cap and dark for
+    /// a lamp out of the show.
+    fn lamp_show(&self, owners: &[usize], places: &[crate::lampshow::Place], ahead: Duration) -> Vec<Look> {
         let mut looks = self.looks_of(&self.lamp_patch, &|_| self.only.is_none(), ahead);
+        if self.mode != Mode::Manual {
+            let beat = self.music.beat_in(ahead);
+            let secs = (crate::clock::now().duration_since(self.born) + ahead).as_secs_f64();
+            for (z, look) in looks.iter_mut().enumerate() {
+                let Some(&place) = owners.get(z).and_then(|&i| places.get(i)) else { continue };
+                let tested = self.tested(true, z);
+                let dark = self.blackout || (self.set.auto_start && !self.music.playing && self.test.is_none());
+                *look = match self.live.look(&self.music, beat, secs, place) {
+                    _ if tested => *look,
+                    _ if dark => Look { dimmer: 0.0, strobe: 0.0, ..*look },
+                    l => Look { dimmer: (l.dimmer * self.master).clamp(0.0, 1.0), ..l },
+                };
+            }
+        }
         for (look, set) in looks.iter_mut().zip(owners.iter().map(|&i| self.sets.get(i))) {
             match set {
                 Some(set) if !set.on => *look = Look { dimmer: 0.0, strobe: 0.0, ..*look },
@@ -1259,7 +1311,7 @@ impl Lights {
         if !self.lamps_on || n == 0 {
             return vec![Look::default(); n];
         }
-        self.lamp_show(&self.zone_owners(), Duration::ZERO)
+        self.lamp_show(&self.zone_owners(), &self.lamp_places(), Duration::ZERO)
     }
 
     /// The lamps' zones as pars, so the show lights them as a wash.
@@ -1516,10 +1568,10 @@ impl Lights {
             self.routed = None;
         }
         if self.lamps_on && !self.rig.lights.is_empty() {
-            let owners = self.zone_owners();
+            let (owners, places) = (self.zone_owners(), self.lamp_places());
             let mut rig = std::mem::take(&mut self.rig);
             let clock = now.duration_since(self.born);
-            let failed = rig.play_looks(now, clock, &|ahead| self.lamp_show(&owners, ahead));
+            let failed = rig.play_looks(now, clock, &|ahead| self.lamp_show(&owners, &places, ahead));
             for l in &mut rig.lights {
                 if let Some(d) = l.out.newly_measured() {
                     let name = l.out.name().to_lowercase();
