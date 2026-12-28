@@ -171,7 +171,7 @@ beat with feedback 0.3–0.8, and the test fits the tail after the deck is gone.
 
 Each lane's operating point (`lane_ops.json`) was tuned on UnmixDB sets 222+275 (720 changes) and on 300 synthetic
 renders. Held-out results: UnmixDB sets 044/123/230/281 (4200 changes), and 400 flow_sim renders (`synth.py`) of
-known EQ, filter, bass-swap and echo programs. Those renders use the test-set songs, a drive→limiter master, an
+known EQ, filter, bass-swap and echo programs. Those renders use the test-set songs, a drive into limiter master, an
 optional bass shelf and mp3 192k, with ±3 frame grid jitter:
 
 | lane | FA/change UnmixDB, rules | FA/change UnmixDB, fit | precision synth | recall synth | ships (P≥0.8, FA≤0.05) |
