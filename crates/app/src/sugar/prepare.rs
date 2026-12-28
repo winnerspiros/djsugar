@@ -54,6 +54,8 @@ pub use track::Tk;
 const WIDE: f32 = 1100.0;
 /// How long a song added, moved or a list of suggestions changed takes to settle in.
 const SETTLE: Duration = Duration::from_millis(220);
+/// Built again at each map read, the pool and all that rests on it cost the screen 25 ms every half second.
+const POOL_EVERY: Duration = Duration::from_secs(3);
 /// How many suggestions a gap offers.
 const OFFER: usize = 12;
 /// Points of the singing line in a row's miniature.
@@ -192,6 +194,8 @@ pub struct Prepare {
     /// Each pooled song's place in the pool, by its file: what the head counts and each row asks.
     pooled: HashMap<String, usize>,
     pool_tries: u8,
+    /// When the pool was last built: while maps still come it is built again at most every [`POOL_EVERY`].
+    pooled_when: Option<Instant>,
     /// The library rows the search, the chips and the sort let through, in order.
     rows: Vec<usize>,
     /// The songs browser: search, chips, marks, shortlist.
@@ -365,15 +369,29 @@ impl Prepare {
         }
         let progress = map::progress();
         let at = (progress.0, progress.1, s.entries.len());
-        if at != self.pool_at {
+        let mapping = progress.0 < progress.1 && at.2 == self.pool_at.2;
+        let due = !mapping || self.pooled_when.is_none_or(|t| crate::clock::elapsed(t) >= POOL_EVERY);
+        if at != self.pool_at && due {
+            self.pooled_when = Some(crate::clock::now());
+            // A song whose map is the one pooled before keeps its pick: only the new maps are worked out.
+            let mut old: Vec<Option<Pick>> = std::mem::take(&mut self.pool).into_iter().map(Some).collect();
+            let pooled = std::mem::take(&mut self.pooled);
             self.pool = s
                 .entries
                 .iter()
                 .filter_map(|e| {
                     let path = e.path()?;
-                    let (traits, m) = crate::prepare::traits_of(path, &e.artist)?;
-                    let song = Song::new(&path.to_string_lossy(), &e.artist, &e.title);
-                    Some(Pick { song, traits, seconds: m.duration, map: Some(m) })
+                    let m = map::get(path)?;
+                    let name = path.to_string_lossy();
+                    let kept = pooled.get(&*name).and_then(|&k| old.get_mut(k)?.take()).filter(|x| {
+                        x.map.as_ref().is_some_and(|y| Arc::ptr_eq(y, &m))
+                            && *x.song.artist == *e.artist
+                            && *x.song.title == *e.title
+                    });
+                    Some(kept.unwrap_or_else(|| {
+                        let (traits, song) = (Traits::of(&m, &e.artist, None), Song::new(&name, &e.artist, &e.title));
+                        Pick { song, traits, seconds: m.duration, map: Some(m) }
+                    }))
                 })
                 .collect();
             self.pooled = self.pool.iter().enumerate().map(|(k, x)| (x.song.path.clone(), k)).collect();
