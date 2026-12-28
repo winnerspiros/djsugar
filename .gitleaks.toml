@@ -7,8 +7,8 @@ useDefault = true
 [[allowlists]]
 description = "Song keys and controller key names in data, mappings and notes"
 paths = [
-  '''^flow-train/data/.*\.json$''',
-  '''^odj/flow-research/.*\.jsonl?$''',
-  '''^res/controllers/.*\.js$''',
-  '''^docs/parity/.*\.md$''',
+  '''(^|/)flow-train/data/.*\.json$''',
+  '''(^|/)odj/flow-research/.*\.jsonl?$''',
+  '''(^|/)res/controllers/.*\.js$''',
+  '''(^|/)docs/parity/.*\.md$''',
 ]

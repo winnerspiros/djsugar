@@ -35,15 +35,17 @@ jobs:
       - name: Build
         env:
           BEFORE: ${{ github.event.before }}
+          MODELS: ${{ inputs.models }}
+          DEVICE: ${{ inputs.device }}
         run: |
-          models="${{ inputs.models }}"
+          models="$MODELS"
           if [ -z "$models" ]; then
             changed=$(git diff --name-only "$BEFORE" HEAD 2>/dev/null || echo all)
             for m in ctc_hub.py; do
               echo "$changed" | grep -qE "$m|npu_hub_common|all" && models="$models $m"
             done
           fi
-          for m in $models; do eval "python scripts/npu/$m ${{ inputs.device }}"; done | tee npu.txt
+          for m in $models; do eval "python scripts/npu/$m $DEVICE"; done | tee npu.txt
       - run: grep RESULT npu.txt >> "$GITHUB_STEP_SUMMARY" || true
       # Each generation's parts with the runtime that runs them, and a list (name, size, hash) the app reads.
       - name: Publish

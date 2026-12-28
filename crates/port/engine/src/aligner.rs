@@ -245,11 +245,9 @@ fn lay_ctc(
     djsugar_asr::ctc::place(e, vocab, words)
 }
 
-/// The least share of the lyrics' letter triples heard sung ([`djsugar_asr::ctc::heard_share`]) for them to be
-/// this song's: below it they are taken for another song's, not laid on this one. Rap over heavy production is
-/// heard at a third of its letters; a sixth is another song's. Letters are held against each other folded to how
-/// they sound, so a romanised Georgian song is not dropped for its spelling, and lyrics that are only part of the
-/// song count by how much of them is heard (see the share's own note); a site's single line still falls short.
+/// The least share of the lyrics' letter triples heard sung ([`djsugar_asr::ctc::heard_share`]) for them to be this
+/// song's, not another's. Rap over heavy production is heard at a third of its letters; a sixth is another song's.
+/// Letters are compared folded to how they sound; partial lyrics count by how much of them is heard.
 const HEARD: f64 = 0.15;
 
 /// The share of letters heard sung in the last lyrics the aligner was given, as bits of an f64.

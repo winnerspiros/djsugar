@@ -142,7 +142,13 @@ jobs:
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-hack
-      - run: cargo hack check --workspace --each-feature --exclude-no-default-features --locked --exclude-features asio
+      # The app and its UI need a renderer, so their features are each checked with Blade on; the other crates' alone.
+      - run: >-
+          cargo hack check --workspace --exclude djsugar --exclude sugar-ui --each-feature
+          --exclude-no-default-features --locked --exclude-features asio
+      - run: >-
+          cargo hack check -p djsugar -p sugar-ui --each-feature --features blade --exclude-no-default-features
+          --locked --exclude-features asio
 
   docs:
     if: github.event_name != 'schedule'
