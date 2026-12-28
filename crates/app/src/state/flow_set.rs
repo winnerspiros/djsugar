@@ -302,7 +302,7 @@ fn play_set(files: &[PathBuf], out: &Path, pool: bool) -> std::io::Result<()> {
             }
         }
         let playing: Vec<bool> = (0..DECKS).map(|d| s.telemetry.decks[d].playing).collect();
-        let mixer = s.control.as_ref().map(Control::mixer);
+        let mixer = s.control.as_deref().map(Control::mixer);
         line(
             &mut timeline,
             &json!({

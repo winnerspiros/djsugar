@@ -502,7 +502,7 @@ impl State {
         self.send(Command::Volume(g.deck, self.decks[g.deck].volume * self.decks[g.deck].volume));
         let dir = crate::library::recordings_dir().map(|d| d.join("Karaoke"));
         let k = &self.games.karaoke;
-        let song = self.control.as_ref().and_then(|c| c.deck_audio(g.deck)).filter(|_| !k.voice_only);
+        let song = self.control.as_deref().and_then(|c| c.deck_audio(g.deck)).filter(|_| !k.voice_only);
         let keep = !k.no_takes && scored;
         let (lag, vocal, music) = (k.delay, guide_level(k), k.levels.music);
         let mut results = Vec::new();
@@ -804,7 +804,7 @@ impl State {
             return;
         }
         self.karaoke_words_tick();
-        let audio = self.control.as_ref().and_then(|c| c.deck_audio(d));
+        let audio = self.control.as_deref().and_then(|c| c.deck_audio(d));
         let audio = audio.or_else(|| self.decks[d].loaded.as_ref().and_then(|l| l.sound.clone()));
         let split = audio.as_deref().map_or(Some(0.0), voice_out);
         let Some(g) = &mut self.games.karaoke.sing else { return };
@@ -871,7 +871,7 @@ impl State {
             return;
         }
         g.status = "Reading the tune...".into();
-        let audio = self.control.as_ref().and_then(|c| c.deck_audio(d));
+        let audio = self.control.as_deref().and_then(|c| c.deck_audio(d));
         if let Some(l) = &self.decks[d].loaded
             && let Source::File(path) = &l.entry.source
         {

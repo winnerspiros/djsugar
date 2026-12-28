@@ -2399,6 +2399,13 @@ mod tests {
         s.listen.springs.step = None;
     }
 
+    /// The state stays light enough to move about a 2 MB thread: its big parts live on the heap.
+    #[test]
+    fn the_state_is_light_to_move() {
+        let size = std::mem::size_of::<State>();
+        assert!(size < 64 * 1024, "the state is {size} bytes");
+    }
+
     /// Swipes a row of each list right past the screen's edge: all the way, its touch keeps the row's own place,
     /// so the finger never loses the row it drags.
     #[test]

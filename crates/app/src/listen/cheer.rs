@@ -89,18 +89,18 @@ impl Bit {
     }
 }
 
-/// The pool of emoji, made once: too long an array for `Default` to be derived.
+/// The pool of emoji, made once and kept on the heap: inline, its tens of KB would ride every move of `State`.
 #[derive(Debug)]
-struct Pool([Bit; MOST]);
+struct Pool(Box<[Bit]>);
 
 impl Default for Pool {
     fn default() -> Self {
-        Self([Bit::default(); MOST])
+        Self(vec![Bit::default(); MOST].into_boxed_slice())
     }
 }
 
 impl std::ops::Deref for Pool {
-    type Target = [Bit; MOST];
+    type Target = [Bit];
     fn deref(&self) -> &Self::Target {
         &self.0
     }

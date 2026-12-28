@@ -1881,7 +1881,8 @@ struct Tallies {
 }
 
 pub struct State {
-    control: Option<Control>,
+    /// On the heap: the engine's bridge is tens of KB, and a state moved about would carry it on the stack.
+    control: Option<Box<Control>>,
     /// Whether the screen is held on, as it is while a deck plays.
     #[cfg(target_os = "android")]
     awake: bool,
@@ -2512,7 +2513,7 @@ impl State {
         let levels = crate::store::load_levels::<DECKS>(SAMPLES, &sounds);
         let mut s = Self {
             desk,
-            control,
+            control: control.map(Box::new),
             telemetry: Telemetry::default(),
             seen_mixer: Default::default(),
             told: [(0.0, std::time::Instant::now()); DECKS],
@@ -2865,7 +2866,7 @@ impl State {
     /// The whole seconds recorded so far, while the mix is being recorded.
     pub fn recorded_secs(&self) -> Option<u64> {
         self.recorder.as_ref()?;
-        Some(self.control.as_ref().and_then(|c| c.recording().ok()).map_or(0, |r| r.1 as u64))
+        Some(self.control.as_deref().and_then(|c| c.recording().ok()).map_or(0, |r| r.1 as u64))
     }
 
     /// Puts the whole file of deck `d`'s song in place of the part read while it came, at the same point in it
@@ -3297,7 +3298,7 @@ impl State {
         if self.picker.is_none() && self.fx_menu.is_none() && self.fx_edit.is_none() && self.prefs.is_none() {
             self.prefs = self.back_to_prefs.take();
         }
-        for msg in self.control.as_ref().map(Control::alerts).unwrap_or_default() {
+        for msg in self.control.as_deref().map(Control::alerts).unwrap_or_default() {
             crate::log::note(&msg);
             self.toast = Some((msg, crate::clock::now()));
         }
@@ -3376,7 +3377,7 @@ impl State {
                 (Job::Deck(d, _), Some(l)) => {
                     let mut l = l;
                     // Started while its song was read, a deck the player drives keeps its music: no engine alert.
-                    let driven = self.listen_drives() && self.control.as_ref().is_some_and(|c| c.playing(d));
+                    let driven = self.listen_drives() && self.control.as_deref().is_some_and(|c| c.playing(d));
                     if driven {
                         crate::log::note(&format!(
                             "deck {} began playing while the player's song was read; not loaded",
@@ -3647,7 +3648,7 @@ impl State {
                 self.fx_params = c.fx_params(d, slot);
             }
         }
-        if let Some(mixer) = self.control.as_ref().map(Control::mixer) {
+        if let Some(mixer) = self.control.as_deref().map(Control::mixer) {
             self.follow_mixer(mixer);
         }
         for (d, _) in heard.iter().enumerate().filter(|h| *h.1 && self.decks[h.0].downs.len() >= 2) {
@@ -5593,7 +5594,7 @@ impl State {
         d: usize,
     ) -> Option<(crate::flow::capture::Song, crate::flow::structure::Structure, Arc<djsugar_engine::Audio>)> {
         let l = self.decks[d].loaded.as_ref()?;
-        let audio = self.control.as_ref()?.deck_audio(d)?;
+        let audio = self.control.as_deref()?.deck_audio(d)?;
         let song = crate::flow::capture::Song {
             key: entry_key(&l.entry),
             title: l.entry.title.to_string(),
@@ -5720,7 +5721,7 @@ impl State {
             y.len -= next - y.start;
             y.start = next;
         }
-        let Some(slot) = self.control.as_ref().and_then(|c| c.free_slot()) else {
+        let Some(slot) = self.control.as_deref().and_then(|c| c.free_slot()) else {
             fall_back(self, run);
             return;
         };
@@ -6190,7 +6191,7 @@ impl State {
                     // Flow's own copy of a built-in sound on a free slot, never the pad that may have been replaced.
                     fx::Stab::Builtin(k) => {
                         let layer = self.flow_sample.as_ref().and_then(|(y, _)| y.slot);
-                        let n = self.control.as_ref().and_then(|c| c.free_slot()).filter(|&n| Some(n) != layer);
+                        let n = self.control.as_deref().and_then(|c| c.free_slot()).filter(|&n| Some(n) != layer);
                         match (n, &mut self.control) {
                             (Some(n), Some(ctl)) => {
                                 ctl.hold_builtin(n, usize::from(k));
@@ -6202,7 +6203,7 @@ impl State {
                     // A pack sound goes on a free sampler slot, never one of the DJ's pads nor the sample layer's.
                     fx::Stab::Pack(sample) => {
                         let layer = self.flow_sample.as_ref().and_then(|(y, _)| y.slot);
-                        let n = self.control.as_ref().and_then(|c| c.free_slot()).filter(|&n| Some(n) != layer);
+                        let n = self.control.as_deref().and_then(|c| c.free_slot()).filter(|&n| Some(n) != layer);
                         let path = n.and_then(|_| self.on_disk(&Source::Sample(sample)));
                         match (n, path, &mut self.control) {
                             (Some(n), Some(path), Some(ctl)) => {
@@ -6558,7 +6559,7 @@ impl State {
                 (self.ctl(&g, "loaded_effect") as u8, self.ctl(&g, "enabled") != 0.0)
             })
             .collect();
-        let (Some(s), Some(c), Some(wet)) = (crate::flow::fx::free_slot(&slots), self.control.as_ref(), info.wet)
+        let (Some(s), Some(c), Some(wet)) = (crate::flow::fx::free_slot(&slots), self.control.as_deref(), info.wet)
         else {
             return;
         };
@@ -6611,7 +6612,7 @@ impl State {
         for &(t, v) in &r.found {
             let Some((g, i)) = t.key(r.deck) else { continue };
             clear_lane(Some((&g, &i)));
-            if let Some(c) = self.control.as_ref().filter(|_| restore) {
+            if let Some(c) = self.control.as_deref().filter(|_| restore) {
                 c.put(&g, &i, v);
             }
         }
@@ -8115,12 +8116,12 @@ impl State {
 
     /// Plays Create's studio in the main mix, or takes it out; false with no sound running.
     pub(crate) fn set_voice(&mut self, voice: Option<Box<dyn djsugar_engine::Voice>>) -> bool {
-        self.control.as_ref().map(|c| c.set_voice(voice)).is_some()
+        self.control.as_deref().map(|c| c.set_voice(voice)).is_some()
     }
 
     /// The MIDI clock Create follows, while the decks are set to follow one.
     pub(crate) fn clock_in(&self) -> Option<djsugar_engine::clock_in::Reading> {
-        self.control.as_ref()?.clock_in()
+        self.control.as_deref()?.clock_in()
     }
 
     /// Stops a deck a preview was played on.
@@ -8936,27 +8937,27 @@ impl State {
     /// in the browser under the decks.
     /// The audio's dropouts since the start and its slowest callback lately (see [`Control::audio_health`]).
     pub fn audio_health(&self) -> Option<(u32, u32)> {
-        self.control.as_ref().map(Control::audio_health)
+        self.control.as_deref().map(Control::audio_health)
     }
 
     pub fn audio_core(&self) -> Option<usize> {
-        self.control.as_ref().and_then(Control::audio_core)
+        self.control.as_deref().and_then(Control::audio_core)
     }
 
     pub fn audio_work(&self) -> [f64; 3] {
-        self.control.as_ref().map(Control::audio_work).unwrap_or_default()
+        self.control.as_deref().map(Control::audio_work).unwrap_or_default()
     }
 
     pub fn take_slowest(&self) -> (f64, Option<usize>) {
-        self.control.as_ref().map_or((0.0, None), Control::take_slowest)
+        self.control.as_deref().map_or((0.0, None), Control::take_slowest)
     }
 
     pub fn keylocked(&self) -> Vec<(usize, f64)> {
-        self.control.as_ref().map(Control::keylocked).unwrap_or_default()
+        self.control.as_deref().map(Control::keylocked).unwrap_or_default()
     }
 
     pub fn dropout_causes(&self) -> [u32; 3] {
-        self.control.as_ref().map(Control::dropout_causes).unwrap_or_default()
+        self.control.as_deref().map(Control::dropout_causes).unwrap_or_default()
     }
 
     pub fn streaming(&self) -> bool {
@@ -9863,7 +9864,7 @@ impl State {
 
     /// Whether deck `d` plays, by the engine's word where there is one.
     fn playing_now(&self, d: usize) -> bool {
-        self.telemetry.decks[d].playing || self.control.as_ref().is_some_and(|c| c.playing(d))
+        self.telemetry.decks[d].playing || self.control.as_deref().is_some_and(|c| c.playing(d))
     }
 
     pub fn load_deck(&mut self, deck: usize, index: usize) {
@@ -10172,7 +10173,7 @@ impl State {
 
     /// The device playing, or why nothing is.
     pub fn audio_device(&self) -> String {
-        self.control.as_ref().map(Control::status).unwrap_or_default()
+        self.control.as_deref().map(Control::status).unwrap_or_default()
     }
 
     /// Sets deck `d`'s auto gain for its song: at once, or `glide` toward it when the song plays on and its level
@@ -10635,7 +10636,7 @@ impl State {
 
     /// What each deck's timecode input reads, for the settings.
     pub fn vinyl_status(&self) -> [String; 2] {
-        self.control.as_ref().map(Control::vinyl_status).unwrap_or_default()
+        self.control.as_deref().map(Control::vinyl_status).unwrap_or_default()
     }
 
     fn send_curve(&mut self) {
@@ -12745,7 +12746,7 @@ impl State {
                         c.record_into(dir);
                     }
                     self.send(Command::Record(true));
-                    match self.control.as_ref().map(Control::recording) {
+                    match self.control.as_deref().map(Control::recording) {
                         Some(Ok((file, _))) => self.recorder = Some(file),
                         Some(Err(why)) => {
                             self.status = Some(format!("Could not record: {}", why.as_deref().unwrap_or("no file")));
@@ -16934,7 +16935,7 @@ impl State {
 impl State {
     /// One of the engine's controls; 0 without an engine.
     pub(crate) fn ctl(&self, group: &str, item: &str) -> f64 {
-        self.control.as_ref().map_or(0.0, |c| c.value(group, item))
+        self.control.as_deref().map_or(0.0, |c| c.value(group, item))
     }
 
     pub(crate) fn ctl_set(&mut self, group: &str, item: &str, v: f64) {
