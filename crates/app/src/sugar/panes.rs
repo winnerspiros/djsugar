@@ -187,6 +187,32 @@ pub fn read(text: &str) -> ([Option<[f32; BANDS]>; SHAPES], Option<f32>) {
     (splits, lists)
 }
 
+/// The side panel's least width, its tab names still readable, and its most as a share of the band it sits in.
+pub const SIDE_LEAST: f32 = 220.0;
+pub const SIDE_SHARE: f32 = 0.5;
+/// How far either side of the side panel's inner edge a finger takes it: 48 across.
+pub const SIDE_GRAB: f32 = 24.0;
+
+/// The side panel's width dragged to `w` in a band `room` wide: never under its least, never over half.
+pub fn side_clamp(w: f32, room: f32) -> f32 {
+    let most = room * SIDE_SHARE;
+    w.clamp(SIDE_LEAST.min(most), most)
+}
+
+/// The side panel's width as a line of the panes file, kept beside the split and the sidebar.
+pub fn side_written(w: Option<f32>) -> String {
+    w.map(|w| format!("side {w:.0}\n")).unwrap_or_default()
+}
+
+/// The side panel's width read back from the panes file.
+pub fn side_read(text: &str) -> Option<f32> {
+    text.lines().find_map(|l| {
+        let mut words = l.split_whitespace();
+        (words.next() == Some("side")).then(|| words.next()?.parse::<f32>().ok()).flatten()
+    })
+    .filter(|v| v.is_finite() && *v > 0.0)
+}
+
 /// Where the sidebar's edge at `x` answers a press, over the height of `r`.
 pub fn lists_grab(x: f32, r: Rect) -> Rect {
     Rect::new(x - LISTS_GRAB, r.y, LISTS_GRAB * 2.0, r.h)

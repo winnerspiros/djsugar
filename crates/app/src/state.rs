@@ -493,6 +493,8 @@ pub enum Target {
     Pane(u8, u8),
     /// The sidebar's inner edge.
     ListsEdge,
+    /// The side panel's inner edge, dragged to widen or narrow it.
+    SideEdge,
     FindReset,
     HubClear,
     Lyrics,
@@ -2108,6 +2110,10 @@ pub struct State {
     /// The sidebar's width as last dragged, and what the last frame left it room for: the most and the start-out.
     pub lists_width: Option<f32>,
     pub lists_room: (f32, f32),
+    /// The side panel's width as dragged, kept; none is its width by the window.
+    pub side_width: Option<f32>,
+    /// The band the side panel sits in, how wide, and the panel's width there by default.
+    pub side_room: (f32, f32),
     /// The DJ view's split kept per view shape as shares of the room, none where it starts out; what the last frame
     /// laid out for each shape; and the divider held with the heights and the height it was taken at.
     pub splits: [Option<[f32; 3]>; crate::sugar::panes::SHAPES],
@@ -2696,6 +2702,8 @@ impl State {
             lists_tab: 0,
             lists_hidden: false,
             lists_width: panes_kept.1,
+            side_width: crate::store::load_panes().and_then(|t| crate::sugar::panes::side_read(&t)),
+            side_room: (0.0, 0.0),
             lists_room: (crate::sugar::panes::LISTS_MOST, 0.0),
             splits: panes_kept.0,
             pane_rooms: Default::default(),
@@ -11702,13 +11710,19 @@ impl State {
                 self.lists_hidden = false;
                 self.keep_panes();
             }
+            Target::SideEdge => {
+                self.side_width = None;
+                self.keep_panes();
+            }
             _ => {}
         }
     }
 
     /// Keeps the DJ view's split and the sidebar's width for the next run.
     pub fn keep_panes(&self) {
-        crate::store::save_panes(&crate::sugar::panes::written(&self.splits, self.lists_width));
+        let mut text = crate::sugar::panes::written(&self.splits, self.lists_width);
+        text += &crate::sugar::panes::side_written(self.side_width);
+        crate::store::save_panes(&text);
     }
 
     /// The heights the DJ view's bands have in view shape `shape` now.
@@ -11751,6 +11765,11 @@ impl State {
         }
         if t == Target::ListenSeam {
             self.listen.split.take(x);
+            return;
+        }
+        if t == Target::SideEdge {
+            let (room, start) = self.side_room;
+            self.pane_grab = Some(([crate::sugar::panes::side_clamp(self.side_width.unwrap_or(start), room), 0.0, 0.0], x));
             return;
         }
         if t == Target::ListsEdge {
@@ -13124,7 +13143,7 @@ impl State {
             Some(Target::FindList) => self.find.scroll.release(),
             Some(Target::FindEdge) if std::mem::take(&mut self.find.resizing) => self.find.keep(),
             Some(Target::ListenSeam) => self.listen.split.rest(),
-            Some(Target::Pane(..) | Target::ListsEdge) if self.pane_grab.take().is_some() && d.moved => {
+            Some(Target::Pane(..) | Target::ListsEdge | Target::SideEdge) if self.pane_grab.take().is_some() && d.moved => {
                 self.keep_panes()
             }
             _ => {}
@@ -13890,6 +13909,11 @@ impl State {
                 self.show_waves |= shape == 0 && h[0] > 0.0;
             }
             Target::ListenSeam => self.listen.split.drag(x),
+            Target::SideEdge => {
+                let Some((start, from)) = self.pane_grab else { return };
+                // The edge is on the panel's left: dragged left it widens, right it narrows.
+                self.side_width = Some(crate::sugar::panes::side_clamp(start[0] - (x - from), self.side_room.0));
+            }
             Target::ListsEdge => {
                 let Some((start, from)) = self.pane_grab else { return };
                 let (most, default) = self.lists_room;
@@ -19578,6 +19602,39 @@ pub(crate) mod tests {
 
     fn keys(list: &[(String, Vec<String>)]) -> String {
         list.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_side_panels_edge_drags_its_width_within_its_clamps_and_it_is_kept() {
+        use super::*;
+        let (mut s, mut p) = side_open(0);
+        let start = s.side_room.1;
+        let (x, y) = middle(&s, Target::SideEdge);
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x - 100.0, y);
+        assert!(s.animating(), "the pacer runs at full rate while dragging");
+        s.pointer_up(1, y);
+        assert_eq!(s.side_width, Some(start + 100.0), "dragged left it widens");
+        wide(&mut s, &mut p);
+        let (x2, _) = middle(&s, Target::SideEdge);
+        assert!((x2 - (x - 100.0)).abs() < 1.0, "the edge follows, the library beside it reflows");
+        s.last_press = None;
+        let (x, y) = middle(&s, Target::SideEdge);
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x + 5000.0, y);
+        s.pointer_up(1, y);
+        assert_eq!(s.side_width, Some(crate::sugar::panes::SIDE_LEAST), "no narrower than its least");
+        s.last_press = None;
+        wide(&mut s, &mut p);
+        let (x, y) = middle(&s, Target::SideEdge);
+        s.pointer_down(1, x, y);
+        s.pointer_move(1, x - 5000.0, y);
+        s.pointer_up(1, y);
+        assert_eq!(s.side_width, Some(s.side_room.0 * 0.5), "no wider than half");
+        let mut text = crate::sugar::panes::written(&s.splits, s.lists_width);
+        text += &crate::sugar::panes::side_written(s.side_width);
+        assert_eq!(crate::sugar::panes::side_read(&text), Some((s.side_room.0 * 0.5).round()), "kept for the next run");
+        assert_eq!(crate::sugar::panes::read(&text).1, s.lists_width, "the sidebar's width reads back as before");
     }
 
     #[test]

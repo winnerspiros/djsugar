@@ -534,11 +534,19 @@ fn perform(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// The library under the decks with the side panel on its right.
 fn lower_band(p: &mut Painter, s: &mut State, r: Rect) {
-    let side = if s.side_panel { (r.w * 0.24).clamp(260.0, 360.0).min(r.w * 0.5) } else { 0.0 };
+    let start = (r.w * 0.24).clamp(260.0, 360.0).min(r.w * 0.5);
+    s.side_room = (r.w, start);
+    let side = if s.side_panel { panes::side_clamp(s.side_width.unwrap_or(start), r.w) } else { 0.0 };
     under_decks(p, s, Rect::new(r.x, r.y, r.w - side, r.h));
     if side > 0.0 {
-        p.rect(r.x + r.w - side, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
-        side_panel(p, s, Rect::new(r.x + r.w - side + 1.0, r.y, side - 1.0, r.h));
+        let edge = r.x + r.w - side;
+        p.rect(edge, r.y, 1.0, r.h, 0.0, theme::SEPARATOR);
+        side_panel(p, s, Rect::new(edge + 1.0, r.y, side - 1.0, r.h));
+        // The panel's inner edge drags its width; a subtle grip shows where, lit while held.
+        let ink = if s.pressed(Target::SideEdge) { ACCENT } else { fade(TEXT, 0x50) };
+        p.rect(edge - 1.0, r.y + r.h * 0.5 - 22.0, 3.0, 44.0, 1.5, ink);
+        // 48 across, most of it over the library so the panel's own rows keep their touch.
+        hit(s, Rect::new(edge - panes::SIDE_GRAB * 1.5, r.y, panes::SIDE_GRAB * 2.0, r.h), Target::SideEdge);
     }
 }
 
