@@ -74,8 +74,6 @@ pub enum Lx {
     Cell(u16),
     Stage,
     Flat,
-    /// A camera preset of the 3D stage.
-    Cam(u8),
     /// The library: opened, its search field, a fixture in it, one of its modes, patched, closed.
     Library,
     Find,
@@ -1536,19 +1534,14 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
     if s.lights.flat {
         plan(p, s, r, t)
     } else {
+        use djsugar_light::stage::{Camera, Template, Venue, View};
+        let venue = Venue::template(Template::Stage);
+        let (yaw, pitch) = s.lights.orbit;
+        let cam = Camera { yaw, pitch, ..Camera::preset(&venue, View::Crowd) };
         let l = &s.lights;
-        let venue = super::stage3d::room(&l.patch);
-        let cam = super::stage3d::eye(&venue, l.orbit);
-        let lamps = l.lamp_looks();
-        let (patch, looks, picked) = (&l.patch, &l.looks[..], l.picked);
-        let st = super::stage3d::Stage { venue: &venue, cam, patch, looks, lamps: &lamps, picked, time: t };
+        let st =
+            super::stage3d::Stage { venue: &venue, cam, patch: &l.patch, looks: &l.looks, picked: l.picked, time: t };
         super::stage3d::draw(p, r, &st, djsugar_engine::background::heat() >= djsugar_engine::background::HOT);
-        let mut x = r.x + 8.0;
-        for (k, (name, orbit)) in super::stage3d::VIEWS.into_iter().enumerate() {
-            let (w, on) = (chip_width(p, name), s.lights.orbit == orbit);
-            chip(p, s, Rect::new(x, r.y + r.h - TOUCH - 8.0, w, TOUCH), name, on, ACCENT, Lx::Cam(k as u8));
-            x += w + 6.0;
-        }
     }
     let label = if s.lights.flat { "3D" } else { "2D" };
     chip(p, s, Rect::new(r.x + r.w - TOUCH - 8.0, r.y + 8.0, TOUCH, TOUCH), label, false, ACCENT, Lx::Flat);
@@ -1692,7 +1685,6 @@ impl State {
             Lx::Remove => l.remove(),
             Lx::Move(u, a) => l.shift(i32::from(u), i32::from(a)),
             Lx::Flat => l.flat = !l.flat,
-            Lx::Cam(k) => l.orbit = super::stage3d::VIEWS[usize::from(k).min(2)].1,
             Lx::Library => l.open_library(),
             Lx::Find => {
                 if l.typing.is_none() {

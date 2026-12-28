@@ -1200,15 +1200,6 @@ impl Lights {
         }
     }
 
-    /// What each lamp zone shows now, for the stage to draw: dark while the lamps do not follow the show.
-    pub fn lamp_looks(&self) -> Vec<Look> {
-        let n = self.lamp_patch.fixtures.len();
-        if !self.lamps_on || n == 0 {
-            return vec![Look::default(); n];
-        }
-        self.looks_of(&self.lamp_patch, &|_| self.only.is_none(), Duration::ZERO)
-    }
-
     /// The lamps' zones as pars, so the show lights them as a wash.
     fn relamp(&mut self) {
         let par = self.starters[0].clone();

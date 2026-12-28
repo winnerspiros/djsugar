@@ -1,8 +1,6 @@
 //! The Create view's project: a channel rack of instruments, patterns of steps and notes, a playlist of clips
 //! over bars, and a mixer of strips. Plain data kept as JSON; `render` plays it on the studio engine.
 
-pub mod arrange;
-pub mod ideas;
 pub mod live;
 pub mod midi;
 pub mod render;
@@ -177,10 +175,8 @@ pub struct Arrangement {
     pub looped: Option<(u32, u32)>,
 }
 
-pub const INSERTS: [&str; 14] = [
-    "Off", "Drive", "Filter", "Delay", "Reverb", "Chorus", "Comp", "Phaser", "Flanger", "Gate", "Limit", "Clip",
-    "Width", "Punch",
-];
+pub const INSERTS: [&str; 10] =
+    ["Off", "Drive", "Filter", "Delay", "Reverb", "Chorus", "Comp", "Phaser", "Flanger", "Gate"];
 
 /// The most knobs an insert has.
 pub const KNOBS: usize = 8;

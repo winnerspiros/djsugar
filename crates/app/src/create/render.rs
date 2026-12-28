@@ -87,10 +87,6 @@ fn effect_kind(kind: u8) -> Option<EffectKind> {
         7 => EffectKind::Phaser,
         8 => EffectKind::Flanger,
         9 => EffectKind::Gate,
-        10 => EffectKind::Limiter,
-        11 => EffectKind::Clipper,
-        12 => EffectKind::Width,
-        13 => EffectKind::Transient,
         _ => return None,
     })
 }

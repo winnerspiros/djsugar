@@ -13,8 +13,6 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
-use crate::create::arrange;
-use crate::create::ideas;
 use crate::create::live::Live;
 use crate::create::live::Plan;
 use crate::create::midi;
@@ -138,9 +136,6 @@ pub enum Cr {
     ToScale,
     Fill(u8),
     SplitClip,
-    /// The open arrangement grown into a whole song from the pattern shown, or the next section added.
-    AutoArrange,
-    NextSection,
     CopyClip,
     MidiOut,
     /// A MIDI file of those found, read into a new pattern.
@@ -170,14 +165,6 @@ pub enum Cr {
     /// The lower lane of the piano roll steps to its next kind.
     LaneKind,
     NoteMute,
-    /// An empty pattern's invite: the starter beat put in its steps.
-    Starter,
-    /// Ideas: a progression or melody in the scale, the feel humanize gives, the last phrase played, a beat.
-    Progression,
-    Melody,
-    Feel,
-    Capture,
-    Beat,
 }
 
 /// Something held and moved.
@@ -314,9 +301,6 @@ pub struct Create {
     ruler: Rect,
     /// The piano roll's lower lane as last drawn.
     vel_lane: Rect,
-    /// The next progression, melody seed, feel and beat the idea buttons give; keys heard lately.
-    idea: [usize; 4],
-    capture: ideas::Capture,
 }
 
 impl Default for Create {
@@ -379,8 +363,6 @@ impl Default for Create {
             autosaved: None,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             vel_lane: Rect::new(0.0, 0.0, 0.0, 0.0),
-            idea: [0; 4],
-            capture: ideas::Capture::default(),
         }
     }
 }
@@ -612,10 +594,6 @@ impl Create {
     /// stepped in one after another when stopped.
     fn take_keys(&mut self) {
         let Some(heard) = self.live.as_ref().map(Live::heard) else { return };
-        let now = std::time::Instant::now();
-        for &(key, vel, _) in &heard {
-            self.capture.hear(now, key, vel);
-        }
         if !self.recording || heard.is_empty() {
             return;
         }
@@ -862,14 +840,6 @@ impl Create {
                     self.files_scroll = [0.0; 3];
                 }
             }
-            Cr::Starter => {
-                self.edit();
-                let demo = crate::create::template(1).patterns.swap_remove(0);
-                let pat = &mut self.project.patterns[self.pattern];
-                for (row, from) in pat.steps.iter_mut().zip(&demo.steps) {
-                    row.iter_mut().zip(from.iter().cycle()).for_each(|(v, &d)| *v = d);
-                }
-            }
             Cr::Template(n) => {
                 self.edit();
                 self.project = crate::create::template(usize::from(n));
@@ -895,18 +865,6 @@ impl Create {
                 let at = (g.step_at(self.tap.0).max(0.0) as u32) / self.project.bar_steps().max(1)
                     * self.project.bar_steps();
                 self.grab = Some(Grab::Ruler(at, false));
-            }
-            Cr::AutoArrange => {
-                self.edit();
-                arrange::auto_arrange(&mut self.project, self.pattern);
-                self.clip = None;
-                say(s, "A song grown from the pattern: press UNDO to go back".into());
-            }
-            Cr::NextSection => {
-                self.edit();
-                let name = arrange::add_next(&mut self.project, self.pattern);
-                self.clip = Some(self.project.clips.len() - 1);
-                say(s, format!("{name} added at the end"));
             }
             Cr::Mark => {
                 self.edit();
@@ -1109,8 +1067,6 @@ impl Create {
             }
             Cr::MidiOut => self.midi_out(s),
             Cr::Tool(k) => self.tool(usize::from(k)),
-            Cr::Progression | Cr::Melody | Cr::Feel | Cr::Capture => self.idea(t),
-            Cr::Beat => self.beat(),
             Cr::ToScale => {
                 self.edit();
                 let (root, scale, picked) = (self.project.root, self.project.scale, self.note);
@@ -1210,54 +1166,6 @@ impl Create {
             self.note = now;
         }
         self.clamp();
-    }
-
-    /// Puts an idea into the open channel's notes: added for a progression, melody or phrase, the feel
-    /// worked over them in place.
-    fn idea(&mut self, t: Cr) {
-        let (root, scale, sig, bpm, snap) =
-            (self.project.root, self.project.scale, self.project.sig.0, self.project.bpm, self.snap_ticks());
-        let ticks = self.project.patterns[self.pattern].ticks();
-        let new = match t {
-            Cr::Progression => {
-                self.idea[0] += 1;
-                ideas::progression(root, scale, self.idea[0] - 1, sig)
-            }
-            Cr::Melody => {
-                self.idea[1] += 1;
-                ideas::melody(root, scale, self.idea[1] as u32, ticks)
-            }
-            Cr::Capture => self.capture.take(bpm, snap),
-            _ => Vec::new(),
-        };
-        self.edit();
-        let (feel, picked) = (self.idea[2], self.note);
-        if t == Cr::Feel {
-            self.idea[2] += 1;
-        }
-        let Some(n) = self.notes() else { return };
-        if t == Cr::Feel {
-            match picked.filter(|&i| i < n.len()) {
-                Some(i) => ideas::feel(&mut n[i..=i], feel),
-                None => ideas::feel(n, feel),
-            }
-        } else {
-            n.extend(new);
-        }
-        self.clamp();
-    }
-
-    /// Lays the next style's beat over the first four channels' steps, the drums of a new project.
-    fn beat(&mut self) {
-        self.edit();
-        let (_, rows) = ideas::BEATS[self.idea[3] % ideas::BEATS.len()];
-        self.idea[3] += 1;
-        let p = &mut self.project.patterns[self.pattern];
-        for (steps, row) in p.steps.iter_mut().zip(rows) {
-            for (i, v) in steps.iter_mut().enumerate() {
-                *v = row[i % 16];
-            }
-        }
     }
 
     /// Copies the picked note, or all of the channel's, to put down again at the step input.
@@ -1754,8 +1662,6 @@ impl Create {
             let solo = self.project.channels[self.channel].solo;
             let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools), ("SOLO", solo, Cr::Solo)];
             row.extend(FILLS.iter().enumerate().map(|(k, (l, _))| (*l, false, Cr::Fill(k as u8))));
-            let beat = format!("{} BEAT", ideas::BEATS[self.idea[3] % ideas::BEATS.len()].0);
-            row.push((beat.as_str(), false, Cr::Beat));
             return tools(p, s, r, &row).1;
         }
         let y = r.y + 4.0;
@@ -1896,19 +1802,6 @@ impl Create {
                 hit(s, b, Target::Create(Cr::Step(c, k as u16)));
             }
         }
-        let pat = &self.project.patterns[self.pattern];
-        if rows > 0 && pat.steps.iter().flatten().all(|&v| v == 0) && pat.notes.iter().all(Vec::is_empty) {
-            let w = (r.w - left - 24.0).min(220.0);
-            let b = Rect::new(
-                r.x + left + 4.0,
-                r.y + (r.h - TOUCH).min(ROW * rows as f32 - TOUCH).max(0.0) * 0.5,
-                w,
-                TOUCH,
-            );
-            p.rect(b.x, b.y, b.w, b.h, 8.0, SUGAR);
-            theme::centred(p, b, Style { colour: ON_SUGAR, ..LABEL }, "MAKE A BEAT");
-            hit(s, b, Target::Create(Cr::Starter));
-        }
         let y = r.y + rows as f32 * ROW - self.scroll[0];
         if y < r.y + r.h - 8.0 {
             chip(p, s, Rect::new(r.x + 8.0, y + 4.0, 120.0, 36.0), "REMOVE CHANNEL", false, Cr::RemoveChannel);
@@ -1946,14 +1839,6 @@ impl Create {
         let mut row: Vec<(&str, bool, Cr)> = vec![("DONE", true, Cr::NoteTools)];
         row.extend(TOOLS.iter().enumerate().map(|(k, (l, _))| (*l, false, Cr::Tool(k as u8))));
         row.push(("FIT SCALE", false, Cr::ToScale));
-        let feel = format!("{} FEEL", ideas::FEELS[self.idea[2] % ideas::FEELS.len()].0);
-        let prog = ideas::PROGRESSIONS[self.idea[0] % ideas::PROGRESSIONS.len()].0;
-        row.extend([
-            (prog, false, Cr::Progression),
-            ("MELODY", false, Cr::Melody),
-            (feel.as_str(), false, Cr::Feel),
-            ("CATCH LAST", !self.capture.is_empty(), Cr::Capture),
-        ]);
         let (_, top) = tools(p, s, r, if self.note_tools { &row } else { &tools_of });
         let vel_h = 64.0;
         let keys = TOUCH + 2.0;
@@ -2114,8 +1999,6 @@ impl Create {
             ("COPY", false, Cr::CopyClip),
             ("COLOUR", false, Cr::Colour),
             ("DEL", false, Cr::Delete),
-            ("SONG", false, Cr::AutoArrange),
-            ("NEXT", false, Cr::NextSection),
             ("MARK", false, Cr::Mark),
             ("LOOP", looped, Cr::Loop),
             ("LAUNCH", self.launch, Cr::Launch),
@@ -2232,10 +2115,7 @@ impl Create {
         if let Some((i, k)) = self.insert.filter(|&(i, _)| i < self.project.strips.len()) {
             return self.insert_panel(p, s, r, i, k);
         }
-        // Too short for a fader under the controls, as on a landscape phone, it stands beside them.
-        let beside = r.h < 412.0;
-        let w = if beside { 170.0 } else { 112.0 };
-        let cw = if beside { w - 70.0 } else { w - 14.0 };
+        let w = 112.0;
         self.areas[0] = r;
         let n = self.project.strips.len();
         let room = (n as f32 * w + w - r.w).max(0.0);
@@ -2251,7 +2131,7 @@ impl Create {
             let mut y = r.y + 30.0;
             for k in 0..3u8 {
                 let ins = st.inserts[usize::from(k)];
-                let b = Rect::new(x + 4.0, y, cw, 40.0);
+                let b = Rect::new(x + 4.0, y, w - 14.0, 40.0);
                 p.rect(b.x, b.y, b.w, b.h, 5.0, theme::WELL);
                 if ins.kind > 0 {
                     p.rect(b.x, b.y + b.h - 4.0, b.w * ins.knobs[0], 4.0, 2.0, SUGAR);
@@ -2262,7 +2142,7 @@ impl Create {
                 y += 44.0;
             }
             if i > 0 {
-                let b = Rect::new(x + 4.0, y, cw, 40.0);
+                let b = Rect::new(x + 4.0, y, w - 14.0, 40.0);
                 p.rect(b.x, b.y, b.w, b.h, 5.0, theme::WELL);
                 let label =
                     st.send.map_or("No send".to_owned(), |(to, _)| format!("> {}", self.project.strips[to].name));
@@ -2273,25 +2153,16 @@ impl Create {
                 hit(s, b, Target::Create(Cr::Send(i)));
             }
             y += 44.0;
-            let pb = Rect::new(x + 4.0, y, cw, 40.0);
+            let pb = Rect::new(x + 4.0, y, w - 14.0, 40.0);
             p.rect(pb.x, pb.y + 18.0, pb.w, 4.0, 2.0, theme::WELL);
             p.rect(pb.x + pb.w * (st.pan + 1.0) * 0.5 - 3.0, pb.y + 12.0, 6.0, 16.0, 3.0, TEXT);
             hit(s, pb, Target::Create(Cr::Pan(i)));
             y += 44.0;
-            let half = (cw - 2.0) * 0.5;
-            let fx = if beside { x + cw + 8.0 } else { x + 4.0 };
-            let fw = w - 14.0 - (fx - x - 4.0);
-            if beside {
-                // The mute and solo stack over the fader, out of the controls' way.
-                chip(p, s, Rect::new(fx, r.y + 30.0, fw, 36.0), "MUTE", st.mute, Cr::StripMute(i));
-                chip(p, s, Rect::new(fx, r.y + 70.0, fw, 36.0), "SOLO", st.solo, Cr::StripSolo(i));
-                y = r.y + 112.0;
-            } else {
-                chip(p, s, Rect::new(x + 4.0, y, half, 36.0), "MUTE", st.mute, Cr::StripMute(i));
-                chip(p, s, Rect::new(x + 6.0 + half, y, half, 36.0), "SOLO", st.solo, Cr::StripSolo(i));
-                y += 42.0;
-            }
-            let fb = Rect::new(fx, y, fw, r.y + r.h - 12.0 - y);
+            let half = (w - 16.0) * 0.5;
+            chip(p, s, Rect::new(x + 4.0, y, half, 36.0), "MUTE", st.mute, Cr::StripMute(i));
+            chip(p, s, Rect::new(x + 6.0 + half, y, half, 36.0), "SOLO", st.solo, Cr::StripSolo(i));
+            y += 42.0;
+            let fb = Rect::new(x + 4.0, y, w - 14.0, r.y + r.h - 12.0 - y);
             if fb.h < 24.0 {
                 continue;
             }
@@ -2772,32 +2643,6 @@ mod tests {
     }
 
     #[test]
-    fn the_idea_buttons_add_progressions_melodies_beats_and_the_last_phrase() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        let ch = s.create.channel;
-        let at = |s: &mut State, t: Cr| {
-            paint_at(s, 915.0, 412.0);
-            tap(s, t);
-        };
-        at(&mut s, Cr::NoteTools);
-        at(&mut s, Cr::Beat);
-        assert_eq!(s.create.project.patterns[0].steps[0][0], 110, "the house kick on the one");
-        at(&mut s, Cr::Section(PIANO));
-        at(&mut s, Cr::Progression);
-        assert_eq!(s.create.project.patterns[0].notes[ch].len(), 16, "four chords and their bass");
-        at(&mut s, Cr::Melody);
-        assert!(s.create.project.patterns[0].notes[ch].len() > 16);
-        at(&mut s, Cr::Feel);
-        s.create.capture.hear(std::time::Instant::now(), 70, 99);
-        let before = s.create.project.patterns[0].notes[ch].len();
-        at(&mut s, Cr::Capture);
-        assert_eq!(s.create.project.patterns[0].notes[ch].len(), before + 1);
-        at(&mut s, Cr::Undo);
-        assert_eq!(s.create.project.patterns[0].notes[ch].len(), before);
-    }
-
-    #[test]
     fn solo_click_markers_loop_arrangements_and_launch_work_from_their_buttons() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
@@ -2907,21 +2752,6 @@ mod tests {
     }
 
     #[test]
-    fn song_and_next_grow_the_pattern_into_sections() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.section = SONG;
-        paint_at(&mut s, 915.0, 412.0);
-        tap(&mut s, Cr::AutoArrange);
-        assert_eq!(s.create.project.markers.len(), 8);
-        tap(&mut s, Cr::Undo);
-        assert_eq!(s.create.project.clips.len(), 1, "undo brings the loop back");
-        tap(&mut s, Cr::NextSection);
-        assert_eq!(s.create.project.clips.len(), 2);
-        assert_eq!(s.create.project.markers[0].name, "Build");
-    }
-
-    #[test]
     fn the_file_panel_starts_from_templates() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
@@ -2933,93 +2763,5 @@ mod tests {
         assert!(!s.create.files);
         s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
         assert_eq!(s.create.project.bpm, 124.0, "a template undoes");
-    }
-    #[test]
-    fn an_empty_project_invites_a_beat_in_one_tap() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.project = crate::create::template(0);
-        for (w, h) in [(890.0, 411.0), (1600.0, 1000.0)] {
-            paint_at(&mut s, w, h);
-            let r = s.rect_of(Target::Create(Cr::Starter)).expect("the invite is shown");
-            assert!(r.w >= TOUCH && r.h >= TOUCH && r.x + r.w <= w + 0.5, "{w}: {r:?}");
-        }
-        tap(&mut s, Cr::Starter);
-        assert!(s.create.project.patterns[0].steps[0].iter().any(|&v| v > 0), "the beat is in");
-        paint_at(&mut s, 890.0, 411.0);
-        assert!(s.rect_of(Target::Create(Cr::Starter)).is_none(), "and the invite goes");
-        s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
-        assert!(s.create.project.patterns[0].steps.iter().flatten().all(|&v| v == 0), "it undoes");
-    }
-
-    /// From nothing to a file: a beat, a melody over it, a strip turned down, and the song written out.
-    #[test]
-    fn a_beat_then_a_melody_then_a_mix_exports_headless() {
-        let (w, h) = (890.0, 411.0);
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.project = crate::create::template(0);
-        paint_at(&mut s, w, h);
-        tap(&mut s, Cr::Starter);
-        paint_at(&mut s, w, h);
-        tap(&mut s, Cr::Section(PIANO));
-        paint_at(&mut s, w, h);
-        let g = s.create.piano;
-        for k in 0..4 {
-            let at = (g.r.x + g.px * (k as f32 * 4.0 + 0.5), g.r.y + KEY_ROW * (k as f32 + 4.5));
-            s.create_press(Cr::Grid, at);
-            s.create_release(Cr::Grid, at);
-            paint_at(&mut s, w, h);
-        }
-        let ch = s.create.channel;
-        assert!(s.create.project.patterns[0].notes[ch].len() >= 4, "the melody is drawn");
-        tap(&mut s, Cr::Section(MIXER));
-        paint_at(&mut s, w, h);
-        let out = s.hits.iter().find(|t| matches!(t.target, Target::Create(_)) && t.rect.y + t.rect.h > h + 0.5);
-        assert!(out.is_none(), "the mixer fits the phone: {out:?}");
-        let r = s.rect_of(Target::Create(Cr::Fader(1))).expect("the drums' fader");
-        assert!(r.w >= TOUCH && r.h >= TOUCH, "a fader big enough to hold: {r:?}");
-        let before = s.create.project.strips[1].volume;
-        s.create_press(Cr::Fader(1), (r.x + r.w * 0.5, r.y + r.h * 0.5));
-        s.create_drag(Cr::Fader(1), r.x + r.w * 0.5, r.y + r.h * 0.5 + 40.0);
-        s.create_release(Cr::Fader(1), (r.x + r.w * 0.5, r.y + r.h * 0.5 + 40.0));
-        assert!(s.create.project.strips[1].volume < before, "the drums come down");
-        let dir = std::env::temp_dir().join(format!("create-e2e-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let out = render::export(&s.create.project, What::Song, &dir, "beat", render::Format::Wav).unwrap();
-        assert!(std::fs::metadata(&out).unwrap().len() > 48_000, "a second or more of sound");
-        let pcm = render::render(&s.create.project, What::Song, 48_000);
-        assert!(pcm.iter().any(|v| v.abs() > 0.01) && pcm.iter().all(|v| v.is_finite()), "heard, never broken");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// A busy project painted while scrolled: each frame of each view must stay well inside a frame's time.
-    #[test]
-    fn scrolling_the_playlist_piano_and_mixer_stays_fast() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        for _ in 0..12 {
-            s.create.project.add_channel("Lead", Sound::Synth { wave: 0, attack: 4, release: 80, glide: 0 });
-        }
-        for c in 0..s.create.project.channels.len() {
-            let notes = (0..64).map(|i| Note::new(i * STEP, STEP, 40 + (i % 36) as u8, 100)).collect();
-            s.create.project.patterns[0].notes[c] = notes;
-        }
-        s.create.project.clips =
-            (0..400u32).map(|i| Clip::new((i % 8) as usize, (i / 8) * 16, 16, Kind::Pattern(0))).collect();
-        let budget = if cfg!(debug_assertions) { 16.0 } else { 4.0 };
-        for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
-            for n in [PIANO, SONG, MIXER, RACK] {
-                s.create.section = n;
-                paint_at(&mut s, w, h);
-                let t = std::time::Instant::now();
-                for f in 0..20 {
-                    s.create_wheel(w * 0.5, h * 0.6, if f % 2 == 0 { -40.0 } else { 20.0 });
-                    paint_at(&mut s, w, h);
-                }
-                let ms = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
-                assert!(ms < budget, "section {n} at {w}: {ms:.1} ms a frame");
-            }
-        }
     }
 }

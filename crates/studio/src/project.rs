@@ -423,9 +423,6 @@ pub fn effect_name(k: &EffectKind) -> &'static str {
         EffectKind::Phaser => "Phaser",
         EffectKind::Flanger => "Flanger",
         EffectKind::Gate => "Gate",
-        EffectKind::Clipper => "Clipper",
-        EffectKind::Width => "Width",
-        EffectKind::Transient => "Transient",
         EffectKind::Plugin(_) => "Plugin",
     }
 }

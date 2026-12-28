@@ -432,7 +432,6 @@ impl Worker {
             let mut delays = Delays::default();
             let mut probes = PROBES;
             let mut last = Instant::now();
-            let mut net = torch::network_changes();
             loop {
                 let job = {
                     let mut s = slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -455,7 +454,6 @@ impl Worker {
                     }
                 };
                 // Probes only fill time no change wants; a lamp that cannot be read is timed by its sends.
-                let probed = job.is_none();
                 let ok = match job {
                     None => {
                         probes = probes.saturating_sub(1);
@@ -469,11 +467,6 @@ impl Worker {
                     Some((looks, _)) => timed(&mut delays, || Some(out.send(&looks))).is_some_and(|ok| ok),
                 };
                 last = Instant::now();
-                // Another network is another way to the lamp: timed afresh.
-                if probed && net != std::mem::replace(&mut net, torch::network_changes()) {
-                    delays = Delays::default();
-                    probes = PROBES;
-                }
                 if !delays.0.is_empty() {
                     let (median, p90) = delays.median_p90();
                     let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);

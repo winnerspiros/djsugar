@@ -40,11 +40,6 @@ public class Stage extends NativeActivity {
     private static final int RECREATE = 2, LONG = 3, GLASS = 4;
     /** The activity on screen now, which ends the loop: one made anew takes over from the first. */
     private static Stage current;
-    /** The Wi-Fi network as the system hands it over, read by the app (torch.rs) to tie lamp sockets to it, and a
-     * count of its changes, after which the app times its lamps again. */
-    static volatile android.net.Network wifi;
-    static volatile int nets;
-    private static boolean watching;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -73,38 +68,8 @@ public class Stage extends NativeActivity {
             if (scenario == RECREATE) h.postDelayed(() -> current.recreate(), 3_000);
         }
         fastest();
-        watchWifi();
         field = new Field(this);
         addContentView(field, new ViewGroup.LayoutParams(1, 1));
-    }
-
-    /** Wi-Fi asked for by its transport: a scan of every network may miss it, or meet a VPN that also says Wi-Fi. */
-    private void watchWifi() {
-        if (watching) return;
-        android.net.ConnectivityManager cm = getSystemService(android.net.ConnectivityManager.class);
-        if (cm == null) return;
-        android.net.NetworkRequest want = new android.net.NetworkRequest.Builder()
-                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build();
-        try {
-            cm.registerNetworkCallback(want, new android.net.ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(android.net.Network n) {
-                    wifi = n;
-                    nets++;
-                }
-
-                @Override
-                public void onLost(android.net.Network n) {
-                    if (n.equals(wifi)) wifi = null;
-                    nets++;
-                }
-            });
-            watching = true;
-        } catch (RuntimeException e) {
-            android.util.Log.w("djsugar", "Wi-Fi is not watched", e);
-        }
     }
 
     /** Where the turn the app asks for is kept for the next start. */
