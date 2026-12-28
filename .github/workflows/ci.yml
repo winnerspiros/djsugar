@@ -53,6 +53,10 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # Shipped x86_64 builds assume x86-64-v2 (SSE4.2, POPCNT: every PC since 2009-2011, and what Windows 11
+    # requires): SSE4.1 rounds in one instruction instead of a library call; track analysis 8% faster, same result.
+    env:
+      RUSTFLAGS: -D warnings -C target-cpu=x86-64-v2
     steps:
       - uses: actions/checkout@v7
       - run: sudo apt-get update -q && sudo apt-get install -yq libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
@@ -118,6 +122,10 @@ jobs:
             pkg: windows
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # Shipped x86_64 builds assume x86-64-v2 (SSE4.2, POPCNT: every PC since 2009-2011, and what Windows 11
+    # requires): SSE4.1 rounds in one instruction instead of a library call; track analysis 8% faster, same result.
+    env:
+      RUSTFLAGS: -D warnings -C target-cpu=x86-64-v2
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@beta
