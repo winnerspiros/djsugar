@@ -728,7 +728,7 @@ impl Clients {
             std::thread::spawn(move || {
                 let got = match tidal.search(words.trim(), None) {
                     Err(e) => Err(e.to_string()),
-                    Ok((hits, _)) => crate::pick::lossless_twin(&hits, &named)
+                    Ok((hits, _)) => crate::pick::named_twin(&hits, &named)
                         .map(|t| (t.clone(), "by its name".to_owned()))
                         .ok_or_else(|| "no recording there that runs as long".to_owned()),
                 };

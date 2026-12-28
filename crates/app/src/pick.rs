@@ -329,6 +329,18 @@ pub(crate) fn lossless_twin<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit
         .map(|(_, h)| h)
 }
 
+/// [`lossless_twin`] for a fetch by name, whose file is saved as the song: with no length to check it by, only a
+/// title with no words beyond the song's own (its artists and the usual words aside) is taken. Taken with any
+/// title holding the song's words, two other IV DASI songs were saved for one and found out only at load.
+pub(crate) fn named_twin<'a>(found: &'a [Hit], track: &Hit) -> Option<&'a Hit> {
+    if track.seconds > 0 {
+        return lossless_twin(found, track);
+    }
+    let same: Vec<Hit> = found.iter().filter(|h| extra(h, track) == 0).cloned().collect();
+    let id = lossless_twin(&same, track)?.id.clone();
+    found.iter().find(|h| h.id == id)
+}
+
 /// The most [`score`] gives: by the artist's own channel, a song or topic upload, the very name and length.
 pub(crate) const BEST: i32 = 40 + 15 + 40 + 30;
 
@@ -493,6 +505,18 @@ mod tests {
         assert!(lossless_twin(&[hit("9", "Fili", "Stan", 230)], &fili).is_none(), "runs longer");
         let giro = hit("j2Sc3tEmiZo", "Ola Giro Sou Girizoun", "Sakis Rouvas", 220);
         assert!(lossless_twin(&[hit("11181370", "Ola Giro Sou Girizoun", "Sakis Rouvas", 221)], &giro).is_some());
+    }
+
+    #[test]
+    fn a_song_of_no_known_length_is_fetched_by_name_only_by_its_own_title() {
+        let want = hit("x", "Simgera", "IV DASI", 0);
+        let other = hit("427409920", "Simgera Shentvis", "IV DASI", 201);
+        assert!(lossless_twin(std::slice::from_ref(&other), &want).is_some(), "the judge alone takes it");
+        assert!(named_twin(std::slice::from_ref(&other), &want).is_none(), "another IV DASI song is not saved");
+        let own = hit("385591238", "Simgera", "IV DASI", 188);
+        assert_eq!(named_twin(&[other, own], &want).map(|h| h.id.as_str()), Some("385591238"));
+        let fili = hit("gaWd_YvyB5U", "Fili", "Stan", 210);
+        assert!(named_twin(&[hit("110280841", "Fili", "Stan", 211)], &fili).is_some(), "a known length decides");
     }
 
     fn hit(id: &str, title: &str, artist: &str, seconds: u32) -> Hit {
