@@ -1,0 +1,45 @@
+# Known false alarms in history, by fingerprint (commit:file:rule:line): test tokens, file hashes,
+# public client keys and Mixxx-era controller scripts. New findings still fail the scan.
+0c7b6589ba07390ba7db9612560f1773ff7322a0:crates/net/src/botguard.rs:gcp-api-key:13
+1b97a4d556fcf100ff1c85d766540fd5ea178f17:mixxx/res/midi/Stanton-SCS1d-scripts.js:generic-api-key:878
+1b97a4d556fcf100ff1c85d766540fd5ea178f17:mixxx/res/midi/Stanton-SCS1d-scripts.js:generic-api-key:884
+2c00ebcb89d87f6a638a5d52849e6698b3669a69:crates/app/ui/deck.slint:generic-api-key:1022
+2c00ebcb89d87f6a638a5d52849e6698b3669a69:crates/app/ui/deck.slint:generic-api-key:1023
+2c00ebcb89d87f6a638a5d52849e6698b3669a69:crates/app/ui/deck.slint:generic-api-key:1024
+2c00ebcb89d87f6a638a5d52849e6698b3669a69:crates/app/ui/deck.slint:generic-api-key:1025
+450314d84c98fe994511a8ec0b342f7c8273ecea:crates/light/src/home/micloud.rs:generic-api-key:542
+4864aa88622b6dbb8b68a3cdfb684c923324c799:build/certificates/downloads-hostgator.mixxx.org.key:private-key:1
+4f27cb3833dbee34004a308b49f70f2f657c63d2:tools/test_audit_android_native_libraries.py:generic-api-key:105
+5049d4d6c943a52e3a78d2e6c0c33abb15c61832:packaging/android/src/org/mixxx/youtube/PoTokenWebView.java:generic-api-key:38
+5129676af361e9f1c296770ae8900f9a4d6fd8a7:packaging/android/src/org/mixxx/youtube/PoTokenWebView.java:gcp-api-key:35
+57ed3169e826fb6a7bf898bf62dc7f9bef030294:crates/app/ui/prep.slint:generic-api-key:134
+57ed3169e826fb6a7bf898bf62dc7f9bef030294:crates/app/ui/prep.slint:generic-api-key:135
+57ed3169e826fb6a7bf898bf62dc7f9bef030294:crates/app/ui/prep.slint:generic-api-key:136
+60c6347ec89269f23ee59f8c72ad6fa25d20e37f:mixxx/src/defs_urls.h:generic-api-key:22
+746e8df50c976f182331e70bd9cdc83d39726581:crates/light/src/home/micloud.rs:generic-api-key:241
+7901a477165cd88962663c6e1a4bd71939d65b35:src/library/youtube/youtubeservice.cpp:gcp-api-key:772
+8875d02cd8b07820f680750c8cf894f943820c7d:crates/app/ui/deck.slint:generic-api-key:1040
+9226812ccb63d6d65aae5a25013d8647c3d6863d:build/certificates/downloads-hostgator.mixxx.org.key:private-key:1
+9beb59e5c268fbe74c42eed9686b2ad49d656a55:.github/workflows/build.yml:generic-api-key:509
+9e359f4198d982a489b70ba552f645355ec3c324:src/library/youtube/youtubeservice.cpp:gcp-api-key:30
+ab6a24885bd6b6b2ca5efbbae9f1db84d91d444a:mixxx/res/midi/Stanton-SCS3d-scripts.js:generic-api-key:184
+ab6a24885bd6b6b2ca5efbbae9f1db84d91d444a:mixxx/res/midi/Stanton-SCS3d-scripts.js:generic-api-key:187
+bb42d7a1d979a5c8666eddd3e5be3bdcec28db97:crates/port/engine/src/word_timing.rs:generic-api-key:13
+cb19dc70cbaa6195315e2134bcc5f44a39eb4a1d:src/library/youtube/youtubeservice.cpp:gcp-api-key:104
+cb19dc70cbaa6195315e2134bcc5f44a39eb4a1d:src/library/youtube/youtubeservice.cpp:gcp-api-key:113
+cb19dc70cbaa6195315e2134bcc5f44a39eb4a1d:src/library/youtube/youtubeservice.cpp:gcp-api-key:96
+d6baa8317d077791b60c4f0127b017225539e019:community-mappings/github-pull-requests/Denon SC Live 4/Denon-SC-Live-4-scripts.js:generic-api-key:531
+d6baa8317d077791b60c4f0127b017225539e019:community-mappings/github-pull-requests/Pioneer DDJ-SR2/Pioneer-DDJ-SR2-scripts.js:generic-api-key:1309
+d6baa8317d077791b60c4f0127b017225539e019:community-mappings/github-pull-requests/Pioneer DDJ-XP2/Pioneer-DDJ-XP2-scripts.js:generic-api-key:688
+dfb4ab27ebfdc04af1e04b49ba1df25da6b9b407:.github/workflows/build.yml:generic-api-key:116
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1190
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1202
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1203
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1204
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1205
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1206
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1207
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1208
+ec1f02b4deef8ea1641e26c8b2e2b7adb4630772:crates/app/ui/deck.slint:generic-api-key:1209
+f08dded4adebeb00679881bd43a4dde18b2ccae9:src/library/youtube/youtubeservice.cpp:gcp-api-key:195
+f9da2372bfea2a4bd9b7908679d3eb408d01cb8f:res/skins/LateNightQML/Deck/TransportLoopBeatjumpPlaceholders.qml:generic-api-key:372
