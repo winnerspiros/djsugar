@@ -646,6 +646,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     }
     br.kept = Some((pair_key, best, score));
     br.ids = br.ids.wrapping_add(1);
+    flange(a, b, &mut best, &fine, pair_key, &mut seed);
     best.id = br.ids;
     super::taste::with(false, |t| t.planned(best.id, a, b, &best));
     br.made.push((best.id, best.kind, x));
@@ -998,6 +999,11 @@ fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
     if p.kind.cut() && p.ride != Some(VOCAL) && a.vocals(end - a.bar * 0.5, 1.0).0 > 0.5 {
         return false;
     }
+    // No flanger over singing: a jet on a voice is the beginner's sound.
+    let views = p.layers.iter().flatten().filter_map(|l| compose::view(p, l));
+    if std::iter::once(*p).chain(views).any(|v| v.fx.is_some_and(|m| flanged_sung(a, b, &v, &m))) {
+        return false;
+    }
     // Tempos far apart or meters unlike (a 9/8 zeibekiko and a 4/4 song) drift off each other within a bar
     // when heard together: a cut, or A echoed out with B clean after it, nothing bent.
     if together(a, b) {
@@ -1024,6 +1030,48 @@ fn ride(a: &Aura, b: &Aura, p: &Plan) -> Option<u8> {
     }
     let i = ((p.in_at + (p.bars - 1.0) * b.bar - b.first) / b.bar.max(1e-3)).floor();
     (i >= 0.0 && b.bars.get(i as usize).is_some_and(|x| x.energy < 0.2)).then_some(DRUMS)
+}
+
+/// A bare blend on a flanging genre's pair gets one beat-synced sweep over A's last 8-32 beats into the drop, at
+/// the chance the DJ seams put on a filter move for a seam like this ([`super::fx_rate`]: its learned effect chance
+/// times the filter share) scaled by how much the genre flanges, drawn once per pair; only if that stretch is
+/// unsung and the plan still holds with it. The linear scorer alone never chose it: every engine effect costs
+/// there, and the flanger was drawn on 1 of 7 566 candidates.
+fn flange(a: &Aura, b: &Aura, best: &mut Plan, fine: &impl Fn(&Plan) -> bool, pair_key: u64, seed: &mut u64) {
+    let genre = fx::flanger_genre(a.genre.as_deref().or(b.genre.as_deref()));
+    if !best.kind.blend() || best.fx.is_some() || best.layers.iter().any(Option::is_some) || genre <= 0.0 {
+        return;
+    }
+    let r = super::fx_rate::get();
+    let chance = r.odds(super::fx_rate::Move::Filter, r.effect(&super::fx_rate::seam(a, b, best))) * f64::from(genre);
+    // Its own draw off the pair, apart from the one that set whether the scorer leans to an effect.
+    if super::fx_rate::draw(pair_key ^ 0xF1A9_6E25) >= chance {
+        return;
+    }
+    let m = fx::sample_flanger(best.kind, best.bars, seed);
+    let q = Plan { fx: Some(m), ..*best };
+    let (s, at) = flanged_at(a, b, &q, &m);
+    let packed = s
+        .bars
+        .iter()
+        .skip(((at - s.first) / s.bar.max(1e-3)).max(0.0) as usize)
+        .take((m.beats / 4.0).max(1.0) as usize);
+    if packed.map(|x| x.energy).fold(0.0, f32::max) <= 0.95 && fine(&q) {
+        *best = q;
+    }
+}
+
+/// The song a flanger move plays on and the second it starts there.
+fn flanged_at<'s>(a: &'s Aura, b: &'s Aura, p: &Plan, m: &fx::FxMove) -> (&'s Aura, f64) {
+    if m.next { (b, p.in_at + m.at * b.bar) } else { (a, p.out_at + m.at * a.bar) }
+}
+
+/// Whether a flanger move sweeps over its song's singing.
+fn flanged_sung(a: &Aura, b: &Aura, p: &Plan, m: &fx::FxMove) -> bool {
+    m.info().name == fx::FLANGER && {
+        let (s, at) = flanged_at(a, b, p, m);
+        s.vocals(at, (m.beats / 4.0).ceil()).1 > 0
+    }
 }
 
 /// Whether both voices are heard in one bar of the window; stems hand A's voice to B's on the swap, so a stem plan
@@ -1591,6 +1639,19 @@ fn fx_features(a: &Aura, b: &Aura, p: &Plan, drop_align: bool) -> [f32; FX_NF] {
         let fits = if m.next { (m.at - p.bars).abs() < 0.51 && drop_align } else { ends(m.at, m.beats) };
         x[14] = if fits || i.family == Family::Motion { 1.0 } else { -0.5 };
         x[15] = fx::genre_fit(genre, i.family);
+        if i.name == fx::FLANGER {
+            // A sweep for house, disco and techno builds; a jet over singing or a packed bar only muddies.
+            x[15] += fx::flanger_genre(genre);
+            let (s, at) = flanged_at(a, b, p, &m);
+            let dense = s
+                .bars
+                .iter()
+                .skip(((at - s.first) / s.bar.max(1e-3)).max(0.0) as usize)
+                .take((m.beats / 4.0).max(1.0) as usize);
+            if dense.map(|x| x.energy).fold(0.0, f32::max) > 0.95 {
+                x[14] -= 0.5;
+            }
+        }
     }
     // How much less likely the seam makes the plan's move (none included) than the global rate; the fixed rarity
     // only while the learned rate is off.
@@ -2373,6 +2434,88 @@ pub fn remix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 124 BPM house song, its bars at `vocal`, on 16-bar phrases: intro, drop, breakdown, build, drop, outro.
+    fn house(vocal: f32) -> Aura {
+        use super::super::{Bar, Phrase, PhraseKind};
+        let bar = 240.0 / 124.0;
+        let n = 128;
+        let mk = |b: usize, kind| Phrase { start: b as f64 * bar, kind, energy: 0 };
+        Aura {
+            bpm: 124.0,
+            grid: true,
+            confidence: 0.9,
+            bar,
+            length: n as f64 * bar,
+            bars: (0..n)
+                .map(|i| Bar { energy: if (48..64).contains(&i) { 0.5 } else { 0.8 }, bass: 0.4, bright: 0.3, vocal })
+                .collect(),
+            phrases: vec![
+                mk(0, PhraseKind::Intro),
+                mk(16, PhraseKind::Drop),
+                mk(48, PhraseKind::Breakdown),
+                mk(64, PhraseKind::Build),
+                mk(80, PhraseKind::Drop),
+                mk(112, PhraseKind::Outro),
+            ],
+            genre: Some("house".into()),
+            ..super::super::timing::tests::bare(0.0)
+        }
+    }
+
+    fn flanger(p: &Plan) -> Option<fx::FxMove> {
+        p.fx.filter(|m| m.info().name == fx::FLANGER)
+    }
+
+    /// Over many seeds a house pair gets the flanger now and then (a build sweep of 8-32 beats on A up to the
+    /// drop), never every mix, never on singing, and never with an echo.
+    #[test]
+    fn house_builds_get_a_flanger_sometimes_and_sung_ones_never() {
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        let (a, b) = (house(0.0), house(0.0));
+        let seeds = 1..=SEEDS;
+        let mut hits = 0;
+        for s in seeds.clone() {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            if let Some(m) = flanger(&p) {
+                hits += 1;
+                assert!(!m.next && [8.0, 16.0, 32.0].contains(&m.beats), "{m:?}");
+                assert!((m.at * 4.0 + m.beats - p.bars * 4.0).abs() < 1e-6, "ends on the drop: {m:?} in {}", p.bars);
+                assert!(!crate::flow::throws_echo(&p) && !p.fx.is_some_and(|f| f.info().family == Family::Delay));
+            }
+        }
+        let rate = hits as f32 / SEEDS as f32;
+        eprintln!("flanger on {hits} of {SEEDS} house mixes");
+        assert!((0.02..=0.4).contains(&rate), "flanger on {hits} of {SEEDS} house mixes");
+        let (a, b) = (house(1.0), house(1.0));
+        for s in seeds {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert!(flanger(&p).is_none(), "a flanger over singing: {p:?}");
+        }
+    }
+
+    const SEEDS: u64 = 60;
+
+    #[test]
+    fn a_flanger_over_a_sung_bar_is_not_musical() {
+        let (a, b) = (house(0.0), house(0.0));
+        let mut seed = 3;
+        let mut p = super::super::shape(&a, &b, Kind::LongBlend, &mut seed);
+        p.out_at = 64.0 * a.bar;
+        let m =
+            (0..400).map(|_| fx::sample_fx(p.kind, p.bars, &mut seed)).find(|m| m.info().name == fx::FLANGER).unwrap();
+        p.fx = Some(m);
+        let mut sung = a.clone();
+        let from = ((p.out_at - a.first) / a.bar) as usize + m.at as usize;
+        sung.bars[from].vocal = 1.0;
+        assert!(!flanged_sung(&a, &b, &p, &m) && flanged_sung(&sung, &b, &p, &m));
+        assert!(!musical(&sung, &b, &p));
+        assert!(
+            fx_features(&a, &b, &p, true)[15]
+                > fx_features(&Aura { genre: Some("pop".into()), ..a.clone() }, &b, &p, true)[15]
+        );
+    }
 
     fn layer(side: u8, mv: Move) -> Option<Layer> {
         Some(Layer { side, mv, words: false })

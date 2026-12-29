@@ -73,7 +73,8 @@ pub struct Info {
     /// Beats it rings on once off.
     pub tail: f64,
     /// 0 heard often in sets, 1 rarely: heard.md and cookbook.md (filter, echo, reverb and roll are 95 % of
-    /// tasteful effects; flanger marks a beginner; brakes and spinbacks next to none in 22.9 hours).
+    /// tasteful effects; brakes and spinbacks next to none in 22.9 hours). The flanger is the DJM's classic Beat FX:
+    /// spare, but a staple of house, disco and techno builds, one slow 8-32 beat sweep into the drop.
     pub rare: f32,
     pub meaning: &'static str,
 }
@@ -105,7 +106,7 @@ pub const TABLE: [Info; 30] = [
     told(ranged(fx("Reverb", Wash, Some(3), 0, 16.0), 0, FB), 0.15, "a wash that carries the song out"),
     told(ranged(fx("Hall", Wash, Some(3), 0, 16.0), 0, FB), 0.3, "a big room for a breakdown"),
     told(ranged(fx("Shimmer", Wash, Some(0), 2, 24.0), 1, FB), 0.6, "an ambient wash, frozen for a breakdown"),
-    told(ranged(fx("Flanger", Swirl, Some(1), 2, 1.0), 3, (0.0, 0.85)), 0.75, "a jet sweep on the build"),
+    told(ranged(fx("Flanger", Swirl, Some(1), 2, 1.0), 3, (0.0, 0.85)), 0.4, "a jet sweep on the build"),
     told(ranged(fx("Phaser", Swirl, Some(1), 0, 1.0), 2, (0.0, 0.85)), 0.55, "a phase swirl on a long blend"),
     told(ranged(fx("Sweep", Swirl, None, 0, 0.5), 1, RES), 0.3, "a filter swept through the mix"),
     told(ranged(ranged(fx("Auto Filter", Swirl, Some(1), 2, 0.5), 3, RES), 5, (0.0, 0.5)), 0.45, "a moving filter"),
@@ -550,6 +551,30 @@ fn placed(f: Family, kind: Kind, bars: f64, seed: &mut u64) -> (bool, f64, f64) 
     }
 }
 
+pub const FLANGER: &str = "Flanger";
+
+/// Where a flanger goes: on the first song's last 8, 16 or 32 beats (2, 4 or 8 bars) up to the window's end,
+/// the build into the next song's drop, never on the next song (it lands clean).
+fn flanged(bars: f64, seed: &mut u64) -> (bool, f64, f64) {
+    let beats: f64 = [8.0, 16.0, 16.0, 32.0][(next(seed) * 4.0) as usize % 4];
+    let beats = (beats.min(bars.max(1.0) * 4.0) / 4.0).floor().max(1.0) * 4.0;
+    (false, (bars - beats / 4.0).max(0.0), beats)
+}
+
+/// How a genre takes a flanger sweep, -1 to 1: house, disco, funk and techno builds use it (the French house
+/// and disco-edit sound), the rest little and pop, rap or Latin sets next to never.
+pub fn flanger_genre(genre: Option<&str>) -> f32 {
+    let Some(g) = genre.map(str::to_lowercase) else { return 0.0 };
+    let has = |w: &[&str]| w.iter().any(|w| g.contains(w));
+    if has(&["house", "disco", "funk", "techno", "garage"]) {
+        1.0
+    } else if has(&["trance", "electro", "breaks", "edm", "drum", "dnb"]) {
+        0.0
+    } else {
+        -0.5
+    }
+}
+
 /// An effect as [`sample_fx`] draws it (curves around the manifest defaults, sends mostly 25-40 %), its family
 /// picked by the move prior's rates lifted by the types already `moving`.
 pub fn sample_fx_like(kind: Kind, bars: f64, moving: &[&str], seed: &mut u64) -> FxMove {
@@ -567,10 +592,21 @@ pub fn sample_fx_like(kind: Kind, bars: f64, moving: &[&str], seed: &mut u64) ->
 
 pub fn sample_fx(kind: Kind, bars: f64, seed: &mut u64) -> FxMove {
     let effect = ((next(seed) * TABLE.len() as f32) as usize).min(TABLE.len() - 1);
+    sample_effect(effect, kind, bars, seed)
+}
+
+/// A flanger move as [`sample_fx`] draws one, for a blend's build.
+pub fn sample_flanger(kind: Kind, bars: f64, seed: &mut u64) -> FxMove {
+    let effect = TABLE.iter().position(|i| i.name == FLANGER).unwrap_or(0);
+    sample_effect(effect, kind, bars, seed)
+}
+
+fn sample_effect(effect: usize, kind: Kind, bars: f64, seed: &mut u64) -> FxMove {
     let i = &TABLE[effect];
     let id = f64::from(loaded(i));
     let defaults = parameter_defaults(id);
-    let (next_song, at, beats) = placed(i.family, kind, bars, seed);
+    let (next_song, at, beats) =
+        if i.name == FLANGER { flanged(bars, seed) } else { placed(i.family, kind, bars, seed) };
     let mut params = [Sweep::hold(0.0); PARAMS];
     for (k, p) in params.iter_mut().enumerate().take(count(i)) {
         let d = defaults.get(k).map_or(0.5, |&d| d as f32).clamp(i.safe[k].0, i.safe[k].1);
@@ -581,7 +617,9 @@ pub fn sample_fx(kind: Kind, bars: f64, seed: &mut u64) -> FxMove {
     // Most moves open up as they go; a stop, crush or a fall the other way.
     let dir = if matches!(i.family, Stop | Crush) || next(seed) < 0.25 { -1.0 } else { 1.0 };
     params[i.sweep] = Sweep { from, to: (from + dir * within(seed, 0.15, 0.6)).clamp(r.0, r.1), shape: shape(seed) };
-    let time = [0.5, 1.0, 0.5, 1.0, 0.25, 2.0, 4.0][(next(seed) * 7.0) as usize % 7];
+    // A flanger's one slow sweep spans the build, as on a DJM (8-32 beats); the others' times are short.
+    let time =
+        if i.name == FLANGER { beats } else { [0.5, 1.0, 0.5, 1.0, 0.25, 2.0, 4.0][(next(seed) * 7.0) as usize % 7] };
     if let Some((k, v)) = beats_value(id, time) {
         params[k] = Sweep::hold(v as f32);
     }
@@ -868,6 +906,25 @@ mod tests {
         let echo = TABLE.iter().find(|i| i.name == "Filter Echo").map(loaded).unwrap_or(0);
         assert_eq!(beats_value(f64::from(echo), 1.0), Some((0, 4.0 / 6.0)));
         assert!(TABLE.iter().filter(|i| synced(i)).count() > 10);
+    }
+
+    #[test]
+    fn a_flanger_sweeps_once_over_the_build_into_the_drop() {
+        let mut seed = 11;
+        let mut n = 0;
+        for _ in 0..3000 {
+            let m = sample_fx(Kind::LongBlend, 16.0, &mut seed);
+            if m.info().name != FLANGER {
+                continue;
+            }
+            n += 1;
+            assert!(!m.next && [8.0, 16.0, 32.0].contains(&m.beats) && (m.at * 4.0 + m.beats - 64.0).abs() < 1e-9);
+            // The engine's speed knob set to one sweep over the move.
+            assert_eq!(beats_value(f64::from(loaded(m.info())), m.beats).map(|b| b.1 as f32), Some(m.params[0].from));
+        }
+        assert!(n > 30);
+        assert!(flanger_genre(Some("Deep House")) > flanger_genre(Some("trance")));
+        assert!(flanger_genre(Some("trance")) > flanger_genre(Some("pop")));
     }
 
     #[test]

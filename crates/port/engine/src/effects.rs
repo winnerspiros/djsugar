@@ -2700,6 +2700,12 @@ struct Flanger {
     fresh: bool,
     /// The LFO hasn't locked to the beat since the reset.
     unlocked: bool,
+    /// Frames written since the reset, and how far the copy is faded in: switched on, the line holds silence
+    /// until the music has passed through it, so the copy waits for that and fades in over 10 ms (it came in
+    /// as a step a delay after the switch, a click on every switch on).
+    filled: usize,
+    warm: f32,
+    warm_step: f32,
 }
 
 impl Flanger {
@@ -2716,6 +2722,9 @@ impl Flanger {
             targets: [1.0, 0.0, 0.0, 1.0],
             fresh: true,
             unlocked: true,
+            filled: 0,
+            warm: 0.0,
+            warm_step: 1.0 / (0.01 * sample_rate),
         }
     }
 
@@ -2725,6 +2734,8 @@ impl Flanger {
         self.phase = 0.0;
         self.fresh = true;
         self.unlocked = true;
+        self.filled = 0;
+        self.warm = 0.0;
     }
 
     fn prepare(&mut self, p: &[f32; KNOBS], ctx: Ctx) {
@@ -2752,13 +2763,20 @@ impl Flanger {
         glide(&mut self.depth, depth);
         glide(&mut self.feedback, feedback);
         glide(&mut self.makeup, makeup);
+        if self.warm < 1.0 {
+            self.filled += 1;
+            if self.filled as f32 > self.centre * 1.9 + 4.0 {
+                self.warm = (self.warm + self.warm_step).min(1.0);
+            }
+        }
+        let (wet, makeup) = (0.5 * self.depth * self.warm, 1.0 + (self.makeup - 1.0) * self.warm);
         let lfo = (self.phase * TAU).sin_cos();
         let (l, r) = mem[..2 * self.len].split_at_mut(self.len);
         let mut y = [0.0; 2];
         for (c, (buf, sweep)) in [(l, lfo.0), (r, lfo.1)].into_iter().enumerate() {
             let d = tap(buf, self.write, self.centre * (1.0 + 0.9 * sweep));
             buf[self.write] = x[c] + soft(d * self.feedback);
-            y[c] = (x[c] * (1.0 - 0.5 * self.depth) + d * 0.5 * self.depth) * self.makeup;
+            y[c] = (x[c] * (1.0 - wet) + d * wet) * makeup;
         }
         self.write += 1;
         if self.write == self.len {

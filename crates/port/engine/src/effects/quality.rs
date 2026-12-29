@@ -436,3 +436,98 @@ fn a_full_echo_feedback_settles_instead_of_running_away() {
     let peak = out.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
     assert!(peak.is_finite() && peak < 2.5, "peak {peak}");
 }
+
+/// A flanger set to one sweep every `beats` beats, at `depth` and `regeneration` (0..1).
+fn flanger_rig(beats: f64, depth: f64, regeneration: f64) -> Rig {
+    let rig = Rig::new(Kind::Flanger);
+    let (k, v) = beats_value((Kind::Flanger as usize + 1) as f64, beats).unwrap();
+    rig.slot(&format!("parameter{}", k + 1)).set(v);
+    rig.slot("parameter2").set(depth);
+    rig.slot("parameter4").set(regeneration);
+    rig
+}
+
+/// A DJM-style flanger: its sweep repeats every so many beats on the grid, gliding with no click on the way in,
+/// across the sweep or on the way out.
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn a_flanger_sweeps_in_time_without_clicks() {
+    // The phase in f64: an f32 one jitters by 2 mrad 8 s in, which reads as clicks.
+    let tone = |i: usize| ((std::f64::consts::TAU * 440.0 * i as f64 / f64::from(SR)).sin() * 0.4) as f32;
+    // Four beats at 120 BPM: a sweep every 2 s, the grid's beat 0.3 at the start.
+    let mut p: [f32; MAX_PARAMETERS] =
+        std::array::from_fn(|k| MANIFESTS[Kind::Flanger as usize].defaults.get(k).copied().unwrap_or(0.5) as f32);
+    p[0] = beats_value((Kind::Flanger as usize + 1) as f64, 4.0).unwrap().1 as f32;
+    p[1] = 1.0;
+    p[3] = 0.0;
+    let mut inst = Instance::with_memory(SR);
+    inst.kind = Some(Kind::Flanger);
+    inst.reset();
+    let frames = secs(9.0);
+    let mut w = Vec::with_capacity(frames);
+    for b in 0..frames.div_ceil(BUF) {
+        let first = b * BUF;
+        inst.prepare(
+            &p,
+            Ctx { sample_rate: SR, beat_seconds: BEAT as f32, beat: Some(0.3 + first as f64 / (BEAT * SR as f64)) },
+        );
+        for i in first..(first + BUF).min(frames) {
+            w.push(inst.process([tone(i); 2])[0]);
+        }
+    }
+    let win = secs(0.02);
+    let env: Vec<f32> = w[secs(1.0)..].chunks(win).map(|c| rms(c.iter().copied())).collect();
+    let lag = |l: usize| {
+        let d: f32 = env.iter().zip(&env[l..]).map(|(x, y)| (x - y).abs()).sum();
+        d / (env.len() - l) as f32
+    };
+    let period = secs(2.0) / win;
+    metric("flanger.sweep.lag_period", lag(period));
+    metric("flanger.sweep.lag_3_4", lag(period * 3 / 4));
+    // The comb really moves, and comes back to where it was a sweep on, not at any other time.
+    assert!(lag(period * 3 / 4) > 0.02, "no sweep heard: {}", lag(period * 3 / 4));
+    assert!(lag(period) < 0.2 * lag(period * 3 / 4), "{} vs {}", lag(period), lag(period * 3 / 4));
+    // On a tone the second difference stays the tone's: no step in the delay or the level.
+    let d2 = |x: &[f32]| x.windows(3).map(|v| (v[0] - 2.0 * v[1] + v[2]).abs()).fold(0.0f32, f32::max);
+    let dry: Vec<f32> = (0..secs(1.0)).map(tone).collect();
+    let clicks = d2(&w[secs(0.2)..]) / d2(&dry);
+    metric("flanger.sweep.click_ratio", clicks);
+    assert!(clicks < 2.0, "click ratio {clicks}");
+
+    // Switched on and off through the rack: faded, no click either side.
+    let input: Vec<f32> = (0..secs(4.0)).map(tone).collect();
+    let mut rig = flanger_rig(4.0, 1.0, 0.0);
+    let out = rig.render(&input, |r, f| {
+        if f == secs(1.0) {
+            r.slot("enabled").set_bool(true);
+        }
+        if f == secs(3.0) {
+            r.slot("enabled").set_bool(false);
+        }
+    });
+    let o: Vec<f32> = out.iter().map(|f| f[0]).collect();
+    metric("flanger.rig.wet_rms_db", db(rms(wet(&out, &input)[secs(1.5)..secs(2.9)].iter().map(|f| f[0]))));
+    // Against the flanged tone itself (its comb peaks are up to 3 dB over the dry).
+    let at = |t: f32| glitch(&o, secs(1.5)..secs(2.9), secs(t)..secs(t + 0.1));
+    let switch = at(0.98).max(at(2.98));
+    metric("flanger.rig.click_ratio", switch);
+    assert!(switch < 1.5, "click ratio at the switch {switch}");
+}
+
+/// At its defaults and full regeneration the flanger keeps the drums' level near dry and never runs away.
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn a_flanger_keeps_its_level_and_its_feedback_settles() {
+    let input = drums(secs(8.0));
+    let dry = rms(input[secs(2.0)..].iter().copied());
+    for regeneration in [0.5, 1.0] {
+        let mut rig = flanger_rig(16.0, 0.5, regeneration);
+        rig.slot("enabled").set_bool(true);
+        let out = rig.render(&input, |_, _| {});
+        let on = rms(out[secs(2.0)..].iter().map(|f| f[0]));
+        let peak = out.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+        let diff = db(on) - db(dry);
+        assert!(diff.abs() < 3.0, "regeneration {regeneration}: {diff} dB against dry");
+        assert!(peak.is_finite() && peak < 1.5, "regeneration {regeneration}: peak {peak}");
+    }
+}
