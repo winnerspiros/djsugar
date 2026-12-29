@@ -2027,7 +2027,12 @@ fn fx_xy(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     hit(s, r, Target::MenuBody);
     let names = djsugar_engine::parameter_names(f64::from(kind));
     let title = Style::new(13.0, Weight::Bold, TEXT);
-    p.text(r.x + pad, r.y + 18.0, title, djsugar_engine::effect_name(f64::from(kind)));
+    let name = djsugar_engine::effect_name(f64::from(kind));
+    p.text(r.x + pad, r.y + 18.0, title, name);
+    let tw = p.text_width(title, name);
+    let note = Style::new(10.0, Weight::Regular, theme::DIM);
+    p.text(r.x + pad + tw + 8.0, r.y + 18.0, note, &format!("on box {}", o.pad + 1));
+    p.rect(r.x + pad, r.y + 22.0, 18.0, 2.0, 1.0, crate::fxpads::colour(kind));
     let sq = Rect::new(r.x + pad, r.y + head, side, side);
     p.rect(sq.x, sq.y, sq.w, sq.h, 8.0, theme::WELL);
     for k in 1..4 {

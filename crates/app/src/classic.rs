@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use crate::state::{FX_PADS, LOOP_BEATS, Mode, STEMS, State, Target, beats_label, pad_name};
+use crate::state::{LOOP_BEATS, Mode, STEMS, State, Target, beats_label, pad_name};
 use crate::sugar::{DECK, NAMES, cue_colour, fade, hit, layer_chip};
 use crate::theme::{
     BACKDROP, BORDER, CONTROL, DIM, FAINT, PANEL, PRESSED, RAISED, SEPARATOR, TEXT as WHITE, WELL, centred,
@@ -17,7 +17,6 @@ const KEY: u32 = rgb(0x8e7cff);
 const CUE: u32 = rgb(0xff9f0a);
 const LOOP_ON: u32 = crate::theme::ACCENT;
 const SAMPLE_ON: u32 = rgb(0x4aa8ff);
-const FX_ON: u32 = rgb(0xfca001);
 const LINE: u32 = rgb(0x3a3a40);
 const LABEL: u32 = rgb(0x8b8b93);
 
@@ -483,14 +482,13 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         sample_strip(p, s, Rect::new(g.x + 2.0, g.y + g.h - sh - 2.0, g.w - 4.0, sh));
         g.h -= sh + 4.0;
     }
-    if mode == Mode::Fx {
-        let sh = sample_strip_height(g.h);
-        crate::sugardeck::fx_list(p, s, Rect::new(g.x + 2.0, g.y + g.h - sh - 2.0, g.w - 4.0, sh), d);
-        g.h -= sh + 4.0;
-    }
     let (pw, ph) = ((g.w - 3.0) / 4.0, (g.h - 1.0) * 0.5);
     for i in 0..8 {
         let b = Rect::new(g.x + (i % 4) as f32 * (pw + 1.0), g.y + (i / 4) as f32 * (ph + 1.0), pw, ph);
+        if mode == Mode::Fx {
+            crate::fxpads::pad(p, s, b, d, i, 3.0);
+            continue;
+        }
         let t = Target::Pad(d, i);
         let down = s.pressed(t);
         let (label, lit) = match mode {
@@ -503,7 +501,7 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             },
             Mode::Loops => (beats_label(LOOP_BEATS[i]).into(), (s.decks[d].looping == Some(i)).then_some(LOOP_ON)),
             Mode::Samples => (pad_name(s, d, i).into(), None),
-            Mode::Fx => (Cow::Borrowed(FX_PADS[i]), (s.decks[d].echo == Some(i)).then_some(FX_ON)),
+            Mode::Fx => continue,
             Mode::Stems => {
                 let (l, c) = stem_pad(s, d, i);
                 (Cow::Owned(l), c)
@@ -529,7 +527,7 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
                 Mode::Cues => cue_colour(s, d, i),
                 Mode::Loops => LOOP_ON,
                 Mode::Samples => SAMPLE_ON,
-                Mode::Fx => FX_ON,
+                Mode::Fx => crate::fxpads::colour(s.fx_pads[d][i]),
                 Mode::Stems => crate::theme::STEM[i % 4],
             };
             p.rect(b.x + 4.0, b.y + 3.0, b.w - 8.0, 2.0, 1.0, fade(c, 0x60));

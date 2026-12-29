@@ -645,9 +645,7 @@ pub enum Target {
     FxName(usize, usize),
     /// Loads an effect in a slot from its list.
     FxPick(usize, usize, u8),
-    /// One of a deck's effects on its FX pads' list: a tap plays it, a hold or right click opens its XY pad.
-    FxList(usize, u8),
-    /// Shows the next few effects on a deck's list.
+    /// Shows the next few effects on the XY pad's strip.
     FxListStep(usize),
     /// The open XY pad's square, and an effect to switch to from it.
     FxXyPad,
@@ -926,7 +924,7 @@ pub const BEAT_LENGTHS: [f32; 7] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
 
 /// The Beat FX unit: its effect (as the engine numbers them), the decks it takes (1 A, 2 B, 3 both), whether it
 /// is on, and its length in beats as the engine has it (0 for an effect without one). It starts as the engine
-/// The effects a deck's FX pads list, as their places in the engine's list: echoes, space, filters, rhythm, tone.
+/// The effects the XY pad's strip offers, as their places in the engine's list: echoes, space, filters, rhythm, tone.
 pub const FX_LIST: [u8; 30] =
     [1, 9, 22, 18, 12, 8, 17, 23, 2, 16, 35, 3, 15, 6, 4, 14, 40, 7, 19, 20, 10, 24, 33, 34, 36, 5, 13, 11, 21, 25];
 
@@ -934,6 +932,8 @@ pub const FX_LIST: [u8; 30] =
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FxXy {
     pub deck: usize,
+    /// The FX box it was opened from, which an effect picked on its strip is given to.
+    pub pad: usize,
     /// Where it was opened, and the pad's place.
     pub at: (f32, f32),
     pub xy: (f32, f32),
@@ -1361,11 +1361,6 @@ pub enum Mode {
 /// The stems in the engine's order.
 pub const STEMS: [&str; 4] = ["DRUMS", "BASS", "INST", "VOCAL"];
 
-pub const ECHO_BEATS: [f64; 5] = [0.25, 0.5, 0.75, 1.0, 2.0];
-/// The engine's Echo and Echo Out, as `loaded_effect` values.
-const PAD_ECHO: u8 = 1;
-const PAD_ECHO_OUT: u8 = 9;
-pub const FX_PADS: [&str; 8] = ["1/4", "1/2", "3/4", "1", "2", "OUT", "BRK", "REV"];
 
 pub const LOOP_BEATS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 
@@ -2147,8 +2142,12 @@ pub struct State {
     pub fx_menu: Option<(usize, usize)>,
     /// The XY pad opened from a deck's effect list, if any.
     pub fx_xy: Option<FxXy>,
-    /// Where each deck's effect list starts, in [`FX_LIST`].
+    /// Where each deck's XY strip starts, in [`FX_LIST`].
     pub fx_list_at: [usize; DECKS],
+    /// The effect each of a deck's eight FX boxes holds, as the engine numbers them, and when each was last
+    /// switched, for its spring.
+    pub fx_pads: [[u8; 8]; DECKS],
+    pub fx_pad_at: [[Option<std::time::Instant>; 8]; DECKS],
     /// The Beat FX unit under the mixer, and whether its effect list is open.
     pub beat_fx: BeatFx,
     pub beat_menu: bool,
@@ -2758,6 +2757,8 @@ impl State {
             fx_menu: None,
             fx_xy: None,
             fx_list_at: [0; DECKS],
+            fx_pads: crate::fxpads::load(),
+            fx_pad_at: [[None; 8]; DECKS],
             beat_fx: BeatFx::default(),
             beat_menu: false,
             lists_tab: 0,
@@ -3137,6 +3138,7 @@ impl State {
     pub fn animating(&self) -> bool {
         self.glide.iter().any(Option::is_some)
             || self.recorder.is_some()
+            || self.fx_pad_at.iter().flatten().flatten().any(|&t| crate::clock::elapsed(t).as_secs_f32() < crate::fxpads::SETTLE)
             || self.telemetry.decks.iter().any(|d| d.playing)
             || !self.drags.is_empty()
             || self.wave_glide.iter().any(Option::is_some)
@@ -10141,12 +10143,14 @@ impl State {
             }
             self.wins.open(w, at);
         }
-        if let Some(g) = self.drags.iter_mut().find(|g| long(g) && matches!(g.target, Some(Target::FxList(..))))
-            && let Some(Target::FxList(d, k)) = g.target
+        // Held or right clicked, an FX box opens its effect's XY pad, playing.
+        if let Some(g) = self.drags.iter_mut().find(|g| {
+            long(g) && matches!(g.target, Some(Target::Pad(d, _)) if self.decks[d].mode == Mode::Fx)
+        }) && let Some(Target::Pad(d, i)) = g.target
         {
             g.moved = true;
             let at = g.start;
-            self.open_fx_xy(d, k, at);
+            self.open_fx_xy(d, i, at);
         }
         // Held on a field, the word under the finger is chosen.
         if let Some(g) = self
@@ -11581,32 +11585,18 @@ impl State {
         }
     }
 
+    /// Deck `d`'s FX box `p`: its effect plays, or stops (letting its tail ring out) if it was playing.
     fn fx(&mut self, d: usize, p: usize) {
-        let Some(l) = &self.decks[d].loaded else { return };
-        let rate = l.rate;
-        let speed = 1.0 + f64::from(self.decks[d].rate) * self.settings.rate_range();
-        let beat = l.grid.map_or(0.5 * f64::from(rate), |g| g.beat_frames(rate)) / speed;
-        let out_beat = beat * f64::from(self.out_rate) / f64::from(rate);
-        match p {
-            0..6 if self.decks[d].echo == Some(p) => {
-                self.decks[d].echo = None;
-                self.send(Command::Echo(d, 0.0, out_beat));
-                self.send(Command::Fx(d, FxSet::Pad(0, 0.0, false)));
-            }
-            0..5 => {
-                self.decks[d].echo = Some(p);
-                self.send(Command::Echo(d, 0.6, out_beat * ECHO_BEATS[p]));
-                self.send(Command::Fx(d, FxSet::Pad(PAD_ECHO, ECHO_BEATS[p] as f32, true)));
-            }
-            5 => {
-                // Echo Out: the echo rings on while the dry track drops away.
-                self.decks[d].echo = Some(5);
-                self.send(Command::Echo(d, 0.75, out_beat));
-                self.send(Command::Fx(d, FxSet::Pad(PAD_ECHO_OUT, 0.0, true)));
-            }
-            6 => self.send(Command::Brake(d, 1.2)),
-            _ => self.send(Command::Spin(d, 0.8)),
+        let p = p % 8;
+        if self.decks[d].echo == Some(p) && self.fx[d].0[0].1 {
+            self.decks[d].echo = None;
+            self.fx[d].0[0].1 = false;
+            self.send(Command::Fx(d, FxSet::On(0, false)));
+        } else {
+            self.fx_play(d, self.fx_pads[d][p]);
+            self.decks[d].echo = Some(p);
         }
+        self.fx_pad_at[d][p] = Some(crate::clock::now());
     }
 
     /// Sets deck `d`'s tempo fader so it plays at the other deck's tempo, folded to the nearest octave.
@@ -11759,12 +11749,15 @@ impl State {
         self.send(Command::Fx(o.deck, FxSet::Param(0, 1, o.xy.1)));
     }
 
-    /// Opens the XY pad on deck `d`'s effect `k` at `at`, starting from the effect's own defaults.
-    fn open_fx_xy(&mut self, d: usize, k: u8, at: (f32, f32)) {
+    /// Opens the XY pad on deck `d`'s FX box `pad` at `at`, playing, from its effect's own defaults.
+    fn open_fx_xy(&mut self, d: usize, pad: usize, at: (f32, f32)) {
+        let k = self.fx_pads[d][pad];
         self.fx_play(d, k);
+        self.decks[d].echo = Some(pad);
+        self.fx_pad_at[d][pad] = Some(crate::clock::now());
         let start = djsugar_engine::parameter_defaults(f64::from(k));
         let v = |i: usize| start.get(i).copied().unwrap_or(0.5) as f32;
-        self.fx_xy = Some(FxXy { deck: d, at, xy: (v(0), v(1)) });
+        self.fx_xy = Some(FxXy { deck: d, pad, at, xy: (v(0), v(1)) });
     }
 
     fn fx_param(&mut self, k: usize, v: f32) {
@@ -12821,19 +12814,15 @@ impl State {
                     self.load_deck(d, i as usize);
                 }
             }
-            Target::FxList(d, k) => {
-                if (self.fx[d].0[0].0, self.fx[d].0[0].1) == (k, true) {
-                    self.fx[d].0[0].1 = false;
-                    self.send(Command::Fx(d, FxSet::On(0, false)));
-                } else {
-                    self.fx_play(d, k);
-                }
-            }
             Target::FxListStep(d) => self.fx_list_at[d] = (self.fx_list_at[d] + 4) % FX_LIST.len(),
             Target::FxXyPad => self.fx_xy_to(x, y),
             Target::FxXyPick(k) => {
+                // The box the pad came from holds the effect from now on.
                 if let Some(o) = self.fx_xy {
+                    self.fx_pads[o.deck][o.pad] = k;
+                    crate::fxpads::save(&self.fx_pads);
                     self.fx_play(o.deck, k);
+                    self.decks[o.deck].echo = Some(o.pad);
                     self.fx_xy_send();
                 }
             }
@@ -17538,7 +17527,7 @@ impl State {
 
     /// Whether a touch on `t` waits for the finger to lift, as holding it opens a window instead.
     fn waits_for_lift(t: Target) -> bool {
-        Self::hold_opens(t).is_some() || matches!(t, Target::FxList(..))
+        Self::hold_opens(t).is_some()
     }
 
     fn float_tick(&mut self) {
@@ -19662,41 +19651,56 @@ pub(crate) mod tests {
         crate::sugar::paint(p, s, w, h);
     }
 
-    /// The DJ view with deck 1's pads on FX, painted, and the first effect its list shows.
+    /// The DJ view with deck 1's pads on FX, painted, and the effect its first box holds.
     fn fx_pads() -> (super::State, sugar_ui::Painter, u8) {
         use super::*;
         let (mut s, mut p) = dj_at(1920.0, 1080.0);
         s.decks[0].mode = Mode::Fx;
         frame(&mut s, &mut p, 1920.0, 1080.0);
-        (s, p, FX_LIST[0])
+        let k = s.fx_pads[0][0];
+        (s, p, k)
+    }
+
+    // The list under the pads is gone: its tests now hold the boxes themselves to the same.
+    #[test]
+    fn each_fx_box_plays_its_own_effect_and_nothing_is_listed_under_them() {
+        use super::*;
+        let (mut s, mut p, _) = fx_pads();
+        let boxes: Vec<_> = s.hits.iter().filter(|h| matches!(h.target, Target::Pad(0, _))).map(|h| h.rect).collect();
+        assert_eq!(boxes.len(), 8, "eight boxes");
+        let bottom = boxes.iter().map(|r| r.y + r.h).fold(0.0, f32::max);
+        assert!(!s.hits.iter().any(|h| h.target == Target::FxListStep(0)), "no strip of effects under them");
+        assert!(
+            !s.hits.iter().any(|h| matches!(h.target, Target::FxXyPick(_)) && h.rect.y >= bottom),
+            "nothing picks an effect under the boxes"
+        );
+        for i in 0..8 {
+            frame(&mut s, &mut p, 1920.0, 1080.0);
+            let (x, y) = spot(&s, Target::Pad(0, i));
+            s.pointer_down(1, x, y);
+            s.pointer_up(1, y);
+            let k = s.fx_pads[0][i];
+            assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (k, true), "box {i} plays its own effect");
+            assert_eq!(s.decks[0].echo, Some(i), "and lights");
+            assert!(s.fx_xy.is_none(), "a tap opens no pad");
+        }
+        let distinct: std::collections::HashSet<_> = s.fx_pads[0].iter().collect();
+        assert_eq!(distinct.len(), 8, "every box starts with an effect of its own");
+        let (x, y) = spot(&s, Target::Pad(0, 7));
+        s.pointer_down(1, x, y);
+        s.pointer_up(1, y);
+        assert!(!s.fx[0].0[0].1 && s.decks[0].echo.is_none(), "a second tap stops it, its tail left to ring");
     }
 
     #[test]
-    fn the_fx_pads_list_the_effects_and_a_tap_plays_one() {
+    fn a_right_click_on_a_box_opens_its_xy_pad() {
         use super::*;
-        let (mut s, mut p, k) = fx_pads();
-        let shown = s.hits.iter().filter(|h| matches!(h.target, Target::FxList(0, _))).count();
-        assert!(shown >= 3, "the effects are listed: {shown}");
-        let (x, y) = spot(&s, Target::FxList(0, k));
-        s.pointer_down(1, x, y);
-        s.pointer_up(1, y);
-        assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (k, true), "a tap plays it");
-        assert!(s.fx_xy.is_none(), "a tap opens no pad");
-        frame(&mut s, &mut p, 1920.0, 1080.0);
-        let (x, y) = spot(&s, Target::FxListStep(0));
-        s.pointer_down(1, x, y);
-        s.pointer_up(1, y);
-        assert_eq!(s.fx_list_at[0], 4, "the arrow shows the next ones");
-    }
-
-    #[test]
-    fn a_right_click_on_an_effect_opens_its_xy_pad() {
-        use super::*;
-        let (mut s, mut p, k) = fx_pads();
-        let (x, y) = spot(&s, Target::FxList(0, k));
+        let (mut s, mut p, _) = fx_pads();
+        let k = s.fx_pads[0][2];
+        let (x, y) = spot(&s, Target::Pad(0, 2));
         s.context(x, y);
-        assert_eq!(s.fx_xy.map(|o| o.deck), Some(0), "the pad opens");
-        assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (k, true), "on the effect clicked, playing");
+        assert_eq!(s.fx_xy.map(|o| (o.deck, o.pad)), Some((0, 2)), "the pad opens on that box");
+        assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (k, true), "on the box's effect, playing");
         frame(&mut s, &mut p, 1920.0, 1080.0);
         assert!(s.hits.iter().any(|h| h.target == Target::FxXyPad), "the pad is drawn");
         let (x, y) = spot(&s, Target::MenuClose);
@@ -19706,23 +19710,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn holding_an_effect_opens_its_xy_pad_as_a_right_click_does() {
+    fn holding_a_box_opens_its_xy_pad_as_a_right_click_does() {
         use super::*;
-        let (mut s, _p, k) = fx_pads();
-        let (x, y) = spot(&s, Target::FxList(0, k));
+        let (mut s, _p, _) = fx_pads();
+        let k = s.fx_pads[0][5];
+        let (x, y) = spot(&s, Target::Pad(0, 5));
         s.pointer_down(1, x, y);
         crate::clock::pass(std::time::Duration::from_millis(LONG_PRESS_MS as u64));
         s.tick();
         s.pointer_up(1, y);
-        assert!(s.fx_xy.is_some(), "a hold opens the pad");
+        assert_eq!(s.fx_xy.map(|o| o.pad), Some(5), "a hold opens that box's pad");
         assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (k, true), "and lifting does not stop the effect again");
     }
 
     #[test]
     fn dragging_on_the_xy_pad_sets_the_effects_two_parameters() {
         use super::*;
-        let (mut s, mut p, k) = fx_pads();
-        let (x, y) = spot(&s, Target::FxList(0, k));
+        let (mut s, mut p, _) = fx_pads();
+        let (x, y) = spot(&s, Target::Pad(0, 0));
         s.context(x, y);
         frame(&mut s, &mut p, 1920.0, 1080.0);
         let r = s.hits.iter().rev().find(|h| h.target == Target::FxXyPad).unwrap().rect;
@@ -19739,20 +19744,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_xy_pad_switches_to_another_effect_on_the_fly() {
+    fn an_effect_picked_on_the_xy_strip_is_given_to_that_box_and_kept() {
         use super::*;
-        let (mut s, mut p, k) = fx_pads();
-        let (x, y) = spot(&s, Target::FxList(0, k));
+        let (mut s, mut p, _) = fx_pads();
+        let (x, y) = spot(&s, Target::Pad(0, 3));
         s.context(x, y);
         frame(&mut s, &mut p, 1920.0, 1080.0);
-        let other = FX_LIST[2];
+        let other = *FX_LIST.iter().find(|k| !s.fx_pads[0].contains(k)).unwrap();
         let (x, y) = spot(&s, Target::FxXyPick(other));
         s.pointer_down(1, x, y);
         s.pointer_up(1, y);
         assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (other, true), "the new effect plays at once");
+        assert_eq!(s.fx_pads[0][3], other, "the box holds it now");
+        assert_eq!(crate::fxpads::parse(&crate::fxpads::text(&s.fx_pads)), s.fx_pads, "as kept for next time");
         assert!(s.fx_xy.is_some(), "the pad stays open");
+        s.dismiss();
         frame(&mut s, &mut p, 1920.0, 1080.0);
-        assert!(s.hits.iter().any(|h| h.target == Target::FxXyPad));
+        let (x, y) = spot(&s, Target::Pad(0, 3));
+        s.pointer_down(1, x, y);
+        s.pointer_up(1, y);
+        s.pointer_down(1, x, y);
+        s.pointer_up(1, y);
+        assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (other, true), "tapped again later, the box plays it");
     }
 
     #[test]

@@ -247,6 +247,36 @@ fn fit(out: &Path) {
     }
 }
 
+/// The decks with both pad grids on FX, each box an effect, one box on each deck playing.
+fn fx_pads(out: &Path) {
+    let screens = [
+        ("fxpads-desktop", 1920, 1080, 1.0),
+        ("fxpads-phone-landscape", 2400, 1080, 2.625 * 0.45),
+        ("fxpads-phone", 1080, 2400, 2.625 * 0.45),
+    ];
+    for (name, w, h, scale) in screens {
+        let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+        let mut ui = Ui::new(read_dir_sample);
+        ui.resize(w, h, scale);
+        ui.render(&mut r);
+        if !ui.tap("View(Dj)") {
+            via_decks(&mut ui, &mut r, "View(Dj)");
+        }
+        ui.render(&mut r);
+        for d in 0..2 {
+            ui.tap(&format!("Mode({d}, Fx)"));
+            ui.render(&mut r);
+        }
+        let played = ui.tap("Pad(0, 0)") as u8 + ui.tap("Pad(1, 5)") as u8;
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            ui.render(&mut r);
+        }
+        println!("{name}: {played} boxes tapped");
+        save(&r, &out.join(format!("{name}.png")));
+    }
+}
+
 /// The equalizer's sheet over the player's home, a preset picked and settled, upright on a phone and on a desktop.
 fn equalizer(out: &Path) {
     for (name, w, h, scale) in [("eq-phone", 1080, 2400, 2.625 * 0.45), ("eq-desktop", 1920, 1080, 1.0)] {
@@ -436,6 +466,11 @@ fn main() {
     // DJSUGAR_SHOTS_EQ draws only the equalizer's sheet, opened from the player's home, on a phone and a desktop.
     if std::env::var_os("DJSUGAR_SHOTS_EQ").is_some() {
         equalizer(&out);
+        return;
+    }
+    // DJSUGAR_SHOTS_FXPADS draws only the decks with their pads on FX, two boxes playing, on phones and a desktop.
+    if std::env::var_os("DJSUGAR_SHOTS_FXPADS").is_some() {
+        fx_pads(&out);
         return;
     }
     let lit = std::env::var_os("DJSUGAR_SHOTS_LIGHT").is_some();

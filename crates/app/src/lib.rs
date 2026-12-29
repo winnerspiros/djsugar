@@ -17,6 +17,7 @@ mod eye;
 mod find;
 mod float;
 mod flow;
+mod fxpads;
 mod games;
 mod google;
 mod hub;
