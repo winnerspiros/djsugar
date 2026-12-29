@@ -1032,11 +1032,9 @@ fn ride(a: &Aura, b: &Aura, p: &Plan) -> Option<u8> {
     (i >= 0.0 && b.bars.get(i as usize).is_some_and(|x| x.energy < 0.2)).then_some(DRUMS)
 }
 
-/// A bare blend on a flanging genre's pair gets one beat-synced sweep over A's last 8-32 beats into the drop, at
-/// the chance the DJ seams put on a filter move for a seam like this ([`super::fx_rate`]: its learned effect chance
-/// times the filter share) scaled by how much the genre flanges, drawn once per pair; only if that stretch is
-/// unsung and the plan still holds with it. The linear scorer alone never chose it: every engine effect costs
-/// there, and the flanger was drawn on 1 of 7 566 candidates.
+/// A bare blend on a flanging genre's pair gets one beat-synced sweep over A's last 8-32 beats into the drop, at the
+/// seam's learned filter chance ([`super::fx_rate`]) scaled by the genre, drawn once per pair, only over unsung bars
+/// and if the plan still holds (the linear scorer alone never chose it: 1 of 7 566 candidates).
 fn flange(a: &Aura, b: &Aura, best: &mut Plan, fine: &impl Fn(&Plan) -> bool, pair_key: u64, seed: &mut u64) {
     let genre = fx::flanger_genre(a.genre.as_deref().or(b.genre.as_deref()));
     if !best.kind.blend() || best.fx.is_some() || best.layers.iter().any(Option::is_some) || genre <= 0.0 {
