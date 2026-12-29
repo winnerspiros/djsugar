@@ -5986,7 +5986,19 @@ impl State {
 
     /// A thumb on Flow's last transition, held to `level` 1 to 3: Flow is told that strongly, the button
     /// answers as big, and a like held to the full is love.
+    /// A tap steps the thumb's level on the song (1, 2, 3, then back to none); a hold sets the level it grew to.
     fn flow_thumb(&mut self, up: bool, level: u8) {
+        let song = self.flow_song();
+        let level = if level <= 1 {
+            self.listen.rating.tap(up, song)
+        } else {
+            self.listen.rating.set(up, level, song);
+            level
+        };
+        if level == 0 {
+            // Taken back: the buttons drain, Flow and taste were told already.
+            return;
+        }
         let n = f32::from(level.clamp(1, 3));
         crate::flow::feedback::flow_feedback(if up { n } else { -n });
         // The thumb is on the song mixed in as well: Flow's picks follow it.
@@ -5999,6 +6011,16 @@ impl State {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let calm = self.settings.on(crate::settings::Opt::Calm);
         self.listen.cheer.start(up, up && level >= 3, calm, seed, level);
+    }
+
+    /// The song playing, as a number its thumb is kept by: a new song holds none.
+    pub fn flow_song(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        if let Some(l) = self.listen_live().and_then(|d| self.decks[d].loaded.as_ref()) {
+            (&l.entry.title, &l.entry.artist).hash(&mut h);
+        }
+        h.finish()
     }
 
     /// Whether a Flow transition has happened to be given a thumb.

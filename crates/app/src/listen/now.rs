@@ -1794,6 +1794,8 @@ fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: 
     }
     if thumbs {
         let t = s.listen.cheer.age();
+        let (song, calm) = (s.flow_song(), s.settings.on(Opt::Calm));
+        s.listen.calm = calm;
         let mut from = [(0.0, 0.0); 2];
         for (n, (up, m)) in [(true, Mark::ThumbUp), (false, Mark::ThumbDown)].into_iter().enumerate() {
             let r = Rect::new(at, y - 11.0, 18.0, 16.0);
@@ -1803,14 +1805,17 @@ fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: 
                 s.listen.cheer.under(p, t, from[n]);
             }
             s.listen.cheer.under_held(p, from[n], up);
+            s.listen.rating.under(p, up, song, from[n], calm);
             if s.pressed(Target::FlowThumb(up)) {
                 glass::film(p, r, 8.0, 0x24, 1.0);
             }
-            mark(p, m, from[n], 4.5 * k, mix(pal.lit, super::cheer::accent(up), fill));
+            let (held, size) = s.listen.rating.mark(up, song, pal.lit);
+            mark(p, m, from[n], 4.5 * k * size, mix(held, super::cheer::accent(up), fill));
             touch(s, r, Target::FlowThumb(up));
             at += 20.0;
         }
         s.listen.cheer.aim(from);
+        s.listen.rating.word(p, ((from[0].0 + from[1].0) * 0.5, y - 16.0), calm);
     }
 }
 

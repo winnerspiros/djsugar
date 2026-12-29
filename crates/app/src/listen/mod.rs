@@ -14,6 +14,7 @@ pub(crate) mod now;
 pub(crate) mod online;
 pub(crate) mod pages;
 pub(crate) mod pinch;
+pub(crate) mod rating;
 mod split;
 
 use std::collections::HashMap;
@@ -260,6 +261,10 @@ pub struct Player {
     pub arrivals: motion::Arrivals,
     /// The answer to a thumb on Flow, while it shows.
     pub cheer: cheer::Cheer,
+    /// The thumb the song playing holds on Flow and its level, shown on the buttons.
+    pub rating: rating::Rating,
+    /// Reduce motion as last drawn, so the frame clock knows whether a halo breathes.
+    pub calm: bool,
     /// When a page last looked again, for the ring that turns until the answer is in to give up in time.
     pub looked: Option<Instant>,
 }
@@ -347,6 +352,8 @@ impl Default for Player {
             tab_tap: None,
             arrivals: motion::Arrivals::default(),
             cheer: cheer::Cheer::default(),
+            rating: rating::Rating::default(),
+            calm: false,
             looked: None,
             leaving: None,
             queued_top: 0.0,
@@ -540,6 +547,7 @@ impl Player {
             || self.typed.is_some()
             || self.arrivals.moving()
             || self.cheer.moving()
+            || self.rating.moving(self.calm)
     }
 
     /// Whether what moves follows a finger or a fling, which wants every frame the screen has.
