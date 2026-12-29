@@ -128,6 +128,13 @@ pub fn pane_with(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
     p.glass_with(r.x, r.y, r.w, r.h, radius, fade(mix(tint, WHITE, 0.7), 0x05), fade(BLACK, 0x1a), k);
 }
 
+/// A sheet of heavy frost over a page: a deep fill of the song's own dark colour, so that what lies under it
+/// shows only as soft light, with a darker shadow than a [`pane`]. `k` is how much of it is there.
+pub fn sheet(p: &mut Painter, r: Rect, radius: f32, pal: Palette, k: f32) {
+    let ground = mix(mix(pal.deep, NIGHT, 0.62), BLACK, 0.12);
+    p.glass(r.x, r.y, r.w, r.h, radius, fade(ground, 0xd8), fade(BLACK, 0x48), k);
+}
+
 /// A button of glass: a small flat pane with a fine rim and `strength` of white in it, laid with the panes
 /// before it so that it shares their look at what is behind.
 pub fn button(p: &mut Painter, (cx, cy): (f32, f32), r: f32, tint: u32, strength: u32) {

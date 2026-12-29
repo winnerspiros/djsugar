@@ -5,7 +5,7 @@
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight};
 
-use super::glass::{self, BLACK, FAINT, Mark, Palette, SOFT, TEXT, WHITE, dim, mix};
+use super::glass::{self, BLACK, FAINT, Mark, NIGHT, Palette, SOFT, TEXT, WHITE, dim, mix};
 use super::motion::{BOUNCE, Feel, GLIDE, SETTLE, SNAP, Springs, key};
 use crate::state::{State, Target};
 use crate::sugar::fade;
@@ -450,17 +450,19 @@ fn sheet(p: &mut Painter, s: &mut State, w: f32, h: f32, k: f32) {
     let accent = mix(pal.glow, rgb_accent(), 0.35);
     let full = Rect::new(0.0, 0.0, w, h);
     p.layer();
-    p.rect(0.0, 0.0, w, h, 0.0, fade(BLACK, (k * 150.0) as u32));
+    // The page behind goes soft and dark as the sheet comes in, so its covers stay out of the way.
+    p.glass(0.0, 0.0, w, h, 0.0, fade(NIGHT, (k * 90.0) as u32), 0, k);
+    p.rect(0.0, 0.0, w, h, 0.0, fade(BLACK, (k * 110.0) as u32));
     crate::sugar::hit(s, full, Target::Eq(Tap::Scrim));
     let m = if w < 600.0 { 10.0 } else { 28.0 };
     let pw = (w - m * 2.0).min(900.0);
     let ph = (h - m * 2.0).min(760.0);
     let rise = (1.0 - k) * 48.0;
     let panel = Rect::new((w - pw) * 0.5, (h - ph) * 0.5, pw, ph);
-    glass::pane(p, Rect::new(panel.x, panel.y + rise, panel.w, panel.h), 30.0, pal.glow, k);
+    glass::sheet(p, Rect::new(panel.x, panel.y + rise, panel.w, panel.h), 30.0, pal, k);
     let mark = p.mark();
     // A breath of the song's colour from the top, then the sheet's content.
-    p.gradient(panel.x, panel.y, panel.w, panel.h * 0.5, 30.0, fade(pal.deep, 0x50), fade(pal.deep, 0), 0.0, 0);
+    p.gradient(panel.x, panel.y, panel.w, panel.h * 0.5, 30.0, fade(pal.glow, 0x22), fade(pal.deep, 0), 0.0, 0);
     if k > 0.6 {
         crate::sugar::hit(s, panel, Target::Eq(Tap::Sheet));
     }
@@ -595,9 +597,10 @@ fn energy(s: &State) -> Option<[f32; 3]> {
 /// The grid, the music's light, the response curve and the band sliders on it.
 fn curve(p: &mut Painter, s: &mut State, r: Rect, accent: u32) {
     let eq_clock = s.listen.eq.springs.clock;
-    let small = Style::new(10.5, Weight::Regular, FAINT);
+    let small = Style::new(11.0, Weight::Semibold, SOFT);
     let y_of = |db: f32| r.y + r.h * 0.5 - db / eng::RANGE_DB * r.h * 0.5;
-    p.gradient(r.x, r.y, r.w, r.h, 20.0, fade(WHITE, 0x08), fade(WHITE, 0x02), 0.0, 0);
+    p.rect(r.x, r.y, r.w, r.h, 20.0, fade(BLACK, 0x5c));
+    p.gradient(r.x, r.y, r.w, r.h, 20.0, fade(WHITE, 0x06), fade(WHITE, 0x01), 0.0, 0);
     for db in [-12.0f32, -6.0, 0.0, 6.0, 12.0] {
         let y = y_of(db).clamp(r.y + 1.0, r.y + r.h - 1.0);
         p.rect(r.x + 12.0, y - 0.5, r.w - 24.0, 1.0, 0.0, fade(WHITE, if db == 0.0 { 0x26 } else { 0x0e }));
@@ -684,7 +687,7 @@ fn curve(p: &mut Painter, s: &mut State, r: Rect, accent: u32) {
             p.rect(bx, by - 16.0, lw + 16.0, 22.0, 11.0, fade(BLACK, (grow * 140.0) as u32));
             p.text(bx + 8.0, by, st, &label);
         }
-        let st = Style::new(11.0, Weight::Semibold, SOFT);
+        let st = Style::new(12.0, Weight::Semibold, mix(SOFT, WHITE, 0.3));
         let lw = p.text_width(st, LABELS[i]);
         p.text(cx - lw * 0.5, r.y + r.h + 18.0, st, LABELS[i]);
         crate::sugar::hit(s, Rect::new(cx - col * 0.5, r.y, col, r.h + 24.0), Target::Eq(t));
@@ -709,12 +712,12 @@ fn knob(p: &mut Painter, s: &mut State, cell: Rect, n: u8, accent: u32) {
     let held = eq.grab.is_some_and(|g| g.tap == t);
     let shown = eq.springs.from(key(K_KNOB, u32::from(n)), v, v, if held { THUMB } else { SETTLE }, 0.001);
     let grow = eq.springs.unit(key(K_HELD, 20 + u32::from(n)), if held { 1.0 } else { 0.0 }, BOUNCE);
-    let rad = (cell.w.min(cell.h - 34.0) * 0.36).clamp(24.0, 44.0) * (1.0 + 0.05 * grow);
+    let rad = (cell.w.min(cell.h - 34.0) * 0.36).clamp(28.0, 50.0) * (1.0 + 0.05 * grow);
     let (cx, cy) = (cell.x + cell.w * 0.5, cell.y + (cell.h - 26.0) * 0.5 + 2.0);
     let disc = Rect::new(cx - rad, cy - rad, rad * 2.0, rad * 2.0);
     // The dial: a glass bead in a ring that lights as far as it is turned, three quarters of a turn in all.
     let (start, sweep) = (0.625, 0.75);
-    p.arc(cx, cy, rad + 8.0, 5.0, start, sweep, fade(WHITE, 0x16));
+    p.arc(cx, cy, rad + 8.0, 6.0, start, sweep, fade(WHITE, 0x2a));
     let (from, len) = if n == 0 {
         let mid = start + sweep * 0.5;
         let to = start + sweep * shown;
@@ -723,10 +726,10 @@ fn knob(p: &mut Painter, s: &mut State, cell: Rect, n: u8, accent: u32) {
         (start, sweep * shown)
     };
     if len > 0.002 {
-        p.arc(cx, cy, rad + 8.0, 9.0 + 4.0 * grow, from, len, fade(accent, 0x30));
-        p.arc(cx, cy, rad + 8.0, 5.0, from, len, mix(accent, WHITE, 0.25));
+        p.arc(cx, cy, rad + 8.0, 12.0 + 4.0 * grow, from, len, fade(accent, 0x50));
+        p.arc(cx, cy, rad + 8.0, 6.0, from, len, mix(accent, WHITE, 0.4));
     }
-    p.disc(cx, cy, rad, fade(WHITE, 0x10 + (grow * 16.0) as u32), fade(WHITE, 0x04));
+    p.disc(cx, cy, rad, fade(WHITE, 0x1c + (grow * 16.0) as u32), fade(BLACK, 0x30));
     glass::film(p, disc, rad, 0x18 + (grow * 24.0) as u32, 1.0);
     // The pointer: a dot near the rim at the turn the knob has, turns clockwise from twelve o'clock.
     let turn = (start + sweep * shown) * std::f32::consts::TAU;
@@ -738,13 +741,13 @@ fn knob(p: &mut Painter, s: &mut State, cell: Rect, n: u8, accent: u32) {
     crate::theme::centred(
         p,
         Rect::new(cx - rad, cy - 9.0, rad * 2.0, 18.0),
-        Style::new(13.0, Weight::Bold, TEXT),
+        Style::new(14.5, Weight::Bold, WHITE),
         &value,
     );
     crate::theme::centred(
         p,
         Rect::new(cell.x, cell.y + cell.h - 26.0, cell.w, 20.0),
-        Style::new(12.5, Weight::Semibold, SOFT),
+        Style::new(13.5, Weight::Semibold, mix(SOFT, WHITE, 0.4)),
         KNOBS[usize::from(n)],
     );
     crate::sugar::hit(s, Rect::new(cell.x + 4.0, cell.y, cell.w - 8.0, cell.h), Target::Eq(t));
