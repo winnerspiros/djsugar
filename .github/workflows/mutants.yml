@@ -34,6 +34,10 @@ jobs:
     name: mutants (once a day)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # A newer push supersedes a gate still waiting for a runner.
+    concurrency:
+      group: mutants-gate-${{ github.ref }}
+      cancel-in-progress: true
     outputs:
       daily: ${{ steps.daily.outputs.cache-hit != 'true' }}
       weekly: ${{ steps.weekly.outputs.cache-hit != 'true' }}
@@ -84,6 +88,8 @@ jobs:
       cancel-in-progress: true
     strategy:
       fail-fast: false
+      # At most four at once, so CI, Checks and Apple always find runners.
+      max-parallel: 4
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
@@ -142,6 +148,8 @@ jobs:
       cancel-in-progress: false
     strategy:
       fail-fast: false
+      # At most three at once, so CI, Checks and Apple always find runners.
+      max-parallel: 3
       matrix:
         slice: ${{ fromJSON(needs.gate.outputs.slices) }}
     steps:
