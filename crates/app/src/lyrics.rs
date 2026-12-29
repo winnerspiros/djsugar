@@ -572,6 +572,9 @@ struct Found {
     song: Option<(String, String)>,
     /// Who gave the words and what they were asked by, for the file's stamp: `lrclib:artist - title`.
     from: String,
+    /// YouTube's captions made by ear (LRC, marked a program's), kept to fall back on where the aligner hears
+    /// the words a person wrote as another song's.
+    by_ear: Option<String>,
 }
 
 /// How long the services are waited for, at each round of asking: one that hangs is left behind.
@@ -732,10 +735,19 @@ fn youtube() -> &'static sugar_net::youtube::YouTube {
 /// Whether an upload named `name` of `seconds` may hold the words of the song `title` of `long` seconds, though
 /// not the same recording: its name holds the title, and its length is near.
 fn near_upload(name: &str, seconds: u32, title: &str, long: u32) -> bool {
-    let fold = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
-    let (name, title) = (fold(name), fold(&bare(title)));
     let near = NEAR_LEAST.max((f64::from(long) * NEAR_SHARE) as u32);
-    !title.is_empty() && name.contains(&title) && seconds.abs_diff(long) <= near
+    names_song(name, title) && seconds.abs_diff(long) <= near
+}
+
+/// Whether an upload's `name` holds the song's `title` as whole words: "Iavnana" is another song than "Nana",
+/// and an upload of the same length by another name is another song of the band's ("Tu Gamomicvdi Xels", 191 s,
+/// as long as "Nana"), not the same recording.
+fn names_song(name: &str, title: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    };
+    let (name, title) = (words(name), words(&bare(title)));
+    !title.is_empty() && name.windows(title.len()).any(|w| w == title.as_slice())
 }
 
 /// What [`written`] found: the best words a person wrote (timed first), and captions a machine made by ear.
@@ -754,7 +766,7 @@ fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -
     {
         // Another upload of the same length is the same recording, and what is timed for it fits this one.
         let (same, other): (Vec<_>, Vec<_>) =
-            page.hits.into_iter().partition(|h| h.seconds.abs_diff(long) <= SAME_LENGTH);
+            page.hits.into_iter().partition(|h| h.seconds.abs_diff(long) <= SAME_LENGTH && names_song(&h.title, t));
         let others: Vec<String> =
             same.into_iter().map(|h| h.id).filter(|id| !videos.contains(id)).take(UPLOADS).collect();
         videos.extend(others);
@@ -974,8 +986,10 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
             (None, None) => None,
         };
     }
+    let by_ear = by_ear.filter(|t| fits("YouTube", t));
+    found.by_ear = by_ear.as_ref().map(|t| format!("{}\n{t}", lrc::AUTO));
     if plain.is_none()
-        && let Some(text) = by_ear.filter(|t| fits("YouTube", t))
+        && let Some(text) = by_ear
     {
         // Nobody wrote the words down: YouTube's by ear, its lines' times kept, marked as a program's so a
         // person's found later take over.
@@ -1104,6 +1118,11 @@ pub fn find_named(
         };
         let from = format!("{FROM_TAG}{}]", found.from.replace([']', '\n'], " "));
         write_whole(&lrc, &format!("{mark}{}\n{from}\n{text}", song_stamp(artist, title, seconds)));
+        let ear = path.with_extension(EAR);
+        match found.by_ear.as_deref().filter(|ear| ear != text) {
+            Some(captions) => write_whole(&ear, captions),
+            None => drop(std::fs::remove_file(&ear)),
+        }
         return (Lyrics::parse(text), found.song);
     }
     // Untimed words kept from before that read as no song (a video's credits) are not shown, nor kept.
@@ -1461,9 +1480,31 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     if let Some(why) = heard.as_ref().err().filter(|why| djsugar_engine::word_timing::others(why)) {
         crate::log::note(&format!("lyrics dropped: {why}"));
         let _ = std::fs::remove_file(path.with_extension("lrc"));
+        if let Some(ear) = fall_back_by_ear(path) {
+            crate::log::note(&format!(
+                "lyrics: YouTube's captions made by ear instead, {} timed lines",
+                ear.lines.len()
+            ));
+            return Some(ear);
+        }
         return Some(Lyrics::default());
     }
     heard.map_err(|why| crate::log::note(&format!("lyrics not heard: {why}"))).ok().flatten()
+}
+
+/// Beside a track, YouTube's captions made by ear, kept when a person's words were taken: shown in their place
+/// should the aligner hear those as another song's.
+const EAR: &str = "ear";
+
+/// The captions made by ear kept beside the track at `path`, once its lyrics were dropped: kept as its `.lrc`
+/// (a program's, so a person's found later replace them), the side file gone.
+fn fall_back_by_ear(path: &std::path::Path) -> Option<Lyrics> {
+    let side = path.with_extension(EAR);
+    let text = std::fs::read_to_string(&side).ok();
+    let _ = std::fs::remove_file(&side);
+    let text = text.filter(|t| timed(Some(t)) && !sugar_net::said::credits(t))?;
+    write_whole(&path.with_extension("lrc"), &text);
+    Some(Lyrics::parse(&text))
 }
 
 /// Whether the timed lyrics kept beside the file at `path` have yet to be held against it: those found online
@@ -1615,6 +1656,43 @@ mod tests {
         let real = "[00:05.00]nana nana my love\n[00:09.00]where did you go\n[00:13.00]the night is long";
         std::fs::write(&lrc, real).unwrap();
         assert_eq!(find(&song, "Mgzavrebi", "Nana", 190.0, false).lines.len(), 3, "a song kept stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_uploads_named_for_the_song_count_as_it() {
+        // The "Mgzavrebi Nana" search, as YouTube answered it: the band's other songs of the same length or a name
+        // holding "nana" gave the TIDAL file another song's words ("Tu Gamomicvdi Xels", heard at 5%).
+        assert!(names_song("MGZAVREBI - Nana (Official Music Video)", "Nana"));
+        assert!(
+            !names_song("MGZAVREBI — Tu Gamomicvdi Xels (official music video)", "Nana"),
+            "same length, other song"
+        );
+        assert!(!names_song("Mgzavrebi - Iavnana", "Nana"), "a word holding the title is another word");
+        assert!(!near_upload("Mgzavrebi - Iavnana", 205, "Nana", 191));
+        assert!(names_song("მგზავრები - ნანა", "ნანა"), "Georgian names as written");
+        assert!(names_song("IV დასი – Old School", "Old School (feat. X)"));
+    }
+
+    #[test]
+    fn captions_by_ear_take_over_georgian_words_the_aligner_drops() {
+        let dir = std::env::temp_dir().join(format!("djsugar-ear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("tidal581893600.flac");
+        assert!(fall_back_by_ear(&song).is_none(), "nothing kept, nothing shown");
+        let ear = format!(
+            "{}\n[00:37.80]ბევრი რამ წარსულ ჩავარდა\n[00:40.20]რამდენი კიდევ წინ არის ჩვენ\n\
+             [00:42.80]ყველა ვეძებთ სიყვარულს ასეა ადამიანი",
+            lrc::AUTO
+        );
+        std::fs::write(song.with_extension(EAR), &ear).unwrap();
+        let got = fall_back_by_ear(&song).expect("the captions stand in");
+        assert_eq!(got.lines.len(), 3);
+        assert_eq!(got.lines[0].start, Some(37.8));
+        assert!(got.lines[1].text.starts_with("რამდენი"));
+        let kept = std::fs::read_to_string(song.with_extension("lrc")).unwrap();
+        assert!(lrc::is_auto(&kept), "kept as a program's, so a person's words found later replace them");
+        assert!(!song.with_extension(EAR).exists() && fall_back_by_ear(&song).is_none(), "used once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

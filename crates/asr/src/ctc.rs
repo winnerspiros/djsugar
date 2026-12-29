@@ -522,6 +522,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn georgian_words_reach_the_model_as_its_own_letters() {
+        // The shipped model's letters (ctc.json): Latin a-z and ', no Mkhedruli. Georgian lyrics are spelled in
+        // them first; a letter left out would leave the model nothing to hear.
+        let labels = [
+            "-", "a", "i", "e", "n", "o", "u", "t", "s", "r", "m", "k", "l", "d", "g", "h", "y", "b", "p", "w", "c",
+            "v", "j", "z", "f", "'", "q", "x",
+        ];
+        let vocab = Vocab::new(&labels);
+        let blank = vocab.blank;
+        let han = crate::roman::Han::of("");
+        for line in ["ბევრი რამ წარსულს ჩაბარდა", "თითქოს ყოველთვის მიყვარდი", "ნანა"]
+        {
+            for word in line.split_whitespace() {
+                let ids = vocab.encode_as(word, han);
+                assert!(ids.len() >= word.chars().count() && !ids.contains(&blank), "{word}: {ids:?}");
+            }
+        }
+        let letter: HashMap<u32, char> = vocab.ids.iter().map(|(&c, &i)| (i, c)).collect();
+        let nana: String = vocab.encode_as("ნანა", han).iter().map(|i| letter[i]).collect();
+        assert_eq!(nana, "nana");
+    }
+
+    #[test]
     fn the_words_heard_are_held_against_the_lyrics() {
         let vocab = Vocab::new(&["<pad>", "a", "b", "c", "d", "e"]);
         // Frames heard as "abcde", a blank between each two.
