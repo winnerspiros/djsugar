@@ -206,6 +206,9 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
                 let line = if s.listen_vis_bare { "" } else { line.as_str() };
                 visual(p, s, (r, shown.y + shown.h * 0.5), live.unwrap_or(0), pal, (line, 1.0 - open));
                 shade(p, r, shown.y + shown.h);
+                // Its corner mark, double tap and spread give it the whole screen, as a video's do.
+                filmed_at = Some(shown);
+                s.listen.film_from = (shown, radius * (1.0 - open));
             } else {
                 // At the foot of a pull down the cover travels into the floating player's, which takes over.
                 // Carried only while the page hands them over: fully up, the floating player shows its own.
@@ -1426,8 +1429,17 @@ pub fn screen(p: &mut Painter, s: &mut State, win: Rect, live: Option<usize>, pa
     let (fit, ground) = size.map_or((win, false), |(w, h)| fitted((w as f32, h as f32), win));
     // The page goes dark under the growing picture.
     p.rect(win.x, win.y, win.w, win.h, 0.0, fade(BLACK, (k.clamp(0.0, 1.0) * 255.0) as u32));
+    // The visualizer chosen in the video's place moves over the whole screen.
+    let vis = s.listen_vis && !s.listen_video;
+    if layers.is_empty()
+        && vis
+        && let Some(d) = live
+    {
+        visual(p, s, (win, win.y + win.h * 0.5), d, pal, ("", 0.0));
+    }
     // A song with no video, kept full screen, shows its cover in the picture's place.
     if layers.is_empty()
+        && !vis
         && let Some(l) = live.and_then(|d| s.decks[d].loaded.as_ref())
     {
         let side = (win.w.min(win.h) * 0.62).min(560.0);
@@ -2220,6 +2232,58 @@ mod tests {
 
     fn touched(s: &State, t: crate::state::Target) -> bool {
         s.hits.iter().any(|h| h.target == t)
+    }
+
+    #[test]
+    fn the_visualizer_goes_full_screen_as_the_video_does_with_its_controls_related_and_search() {
+        use crate::state::{Key, Mods, Target};
+        // A tap in the middle of where `t` was last drawn.
+        let tap = |s: &mut State, t: Target| {
+            let r = s.hits.iter().rev().find(|h| h.target == t).expect("drawn").rect;
+            s.pointer_down(1, r.x + r.w * 0.5, r.y + r.h * 0.5);
+            s.pointer_up(1, r.y + r.h * 0.5);
+        };
+        for ms in RATES {
+            let (mut s, mut p) = lying_with_video();
+            (s.listen_video, s.videos) = (false, None);
+            s.telemetry.decks[0].playing = true;
+            draw(&mut s, &mut p, ms, 30);
+            assert!(touched(&s, Target::ListenFilm), "its corner mark offers full screen, {ms:?}");
+            s.key(Key::Char('f'), Mods::default());
+            draw(&mut s, &mut p, ms, 90);
+            assert!(s.listen_film && s.listen.film_whole, "F gives it the screen, {ms:?}");
+            let win = sugar_layout::Rect::new(0.0, 0.0, LYING.0 / 2.6, LYING.1 / 2.6);
+            let wake = s.hits.iter().find(|h| h.target == Target::ListenFilmWake).expect("it takes every touch");
+            assert_eq!(
+                (wake.rect.x, wake.rect.y, wake.rect.w, wake.rect.h),
+                (win.x, win.y, win.w, win.h),
+                "edge to edge"
+            );
+            assert!(!touched(&s, Target::ListenVis) && !touched(&s, Target::ListenClose), "no page or bar left");
+            assert!(touched(&s, Target::ListenAlike) && touched(&s, Target::ListenFind), "Related and Search reach");
+            // Left alone the controls go; a touch brings them back.
+            crate::clock::pass(crate::listen::FILM_AWAKE);
+            s.listen.film_woke = s.listen.film_woke.map(|t| t - crate::listen::FILM_AWAKE);
+            draw(&mut s, &mut p, ms, 90);
+            assert!(!touched(&s, Target::ListenAlike), "the controls hide, {ms:?}");
+            s.pointer_down(1, 20.0, win.h * 0.5);
+            s.pointer_up(1, win.h * 0.5);
+            draw(&mut s, &mut p, ms, 30);
+            assert!(touched(&s, Target::ListenAlike), "a touch shows them, {ms:?}");
+            tap(&mut s, Target::ListenFind);
+            assert!(s.film_finding(), "the search opens over it");
+            s.key(Key::Escape, Mods::default());
+            assert!(!s.film_finding() && s.listen.film_whole);
+            tap(&mut s, Target::ListenAlike);
+            draw(&mut s, &mut p, ms, 30);
+            assert!(s.listen.online.alike.open && s.listen.film_whole, "Related opens over it, {ms:?}");
+            // Escape closes Related first, then leaves full screen.
+            s.key(Key::Escape, Mods::default());
+            assert!(!s.listen.online.alike.open && s.listen_film, "{ms:?}");
+            s.key(Key::Escape, Mods::default());
+            draw(&mut s, &mut p, ms, 90);
+            assert!(!s.listen_film && !s.listen.film_whole && s.listen_vis, "{ms:?}");
+        }
     }
 
     #[test]

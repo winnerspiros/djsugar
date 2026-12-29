@@ -855,11 +855,13 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     }
     // Upright, only from the song's own page: the library's pages are never covered by surprise.
     let video = s.listen_video && (side || s.listen.open) && s.videos.as_ref().is_some_and(|v| !v.layers(p).is_empty());
+    // The visualizer chosen in the video's place has the same full screen, its moving light the picture.
+    let vis = s.listen_vis && !s.listen_video && live.is_some() && (side || s.listen.open);
     // Full screen is held while it is asked for and a video is there to show: not by how far its picture has
     // grown, which dips under the whole window as it settles back from a pull, nor by a frame or two with no
     // picture, so neither Back nor the next pull ever finds it half left.
     let now = crate::clock::now();
-    if video || !s.listen_film {
+    if video || vis || !s.listen_film {
         s.listen.film_lost = None;
     } else if s.listen.film_lost.is_none() {
         s.listen.film_lost = Some(now);
@@ -867,7 +869,7 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
     let lost = s.listen.film_lost.is_some_and(|t| now.saturating_duration_since(t) >= FILM_GONE);
     // Picked from the related songs beside it, a song with no video keeps the screen, its cover standing in.
     let held = s.listen.film_whole && s.listen.online.alike.open;
-    let showing = s.listen_film && (video || held || (s.listen.film_whole && !lost));
+    let showing = s.listen_film && (video || vis || held || (s.listen.film_whole && !lost));
     s.listen.film_spot = None;
     // Under two fingers the video goes where they pull it, kept short of the whole window until they let go.
     let film = match s.listen.pinch.filter(|g| g.video && (video || showing)) {
@@ -918,7 +920,8 @@ pub fn listen(p: &mut Painter, s: &mut State, r: Rect) {
             let (w, h) = size.unwrap_or_default();
             let fit =
                 if now::fitted((w as f32, h as f32), window).1 { "fitted on its blurred ground" } else { "filling it" };
-            format!("the music video covers the screen, {w}x{h} on {:.0}x{:.0}, {fit}", window.w, window.h)
+            let what = if vis { "the visualizer" } else { "the music video" };
+            format!("{what} covers the screen, {w}x{h} on {:.0}x{:.0}, {fit}", window.w, window.h)
         } else if s.listen_film {
             "the music video leaves full screen: no video shows for this song, it comes back with the next".into()
         } else {
