@@ -6,7 +6,6 @@ use std::time::Instant;
 
 use sugar_ui::Painter;
 
-use super::cheer::accent;
 use super::glass::{WHITE, mix};
 use crate::sugar::fade;
 
@@ -14,6 +13,8 @@ use crate::sugar::fade;
 const RIPPLE: f32 = 0.45;
 const PIP: f32 = 0.07;
 const DRAIN: f32 = 0.32;
+/// How long the mark takes to grow or shrink to its new level's size.
+const RESIZE: f32 = 0.28;
 /// How long the word over the buttons shows, and how long a level 3 halo breathes before it holds still.
 const WORD: f32 = 1.6;
 const BREATHE: f32 = 4.0;
@@ -30,6 +31,11 @@ const WORDS: [&str; 8] = [
     "Dislike taken back",
 ];
 
+/// A like's green and a dislike's red, at full strength: a level takes as much of it as its `tint`.
+pub fn hue(up: bool) -> u32 {
+    if up { sugar_ui::rgb(0x2fd46a) } else { sugar_ui::rgb(0xff3b4a) }
+}
+
 /// How a level is drawn: the glow's reach and strength, the ring's width and strength, how much of the
 /// thumb's colour the mark takes and its size against plain, and whether its halo breathes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,9 +51,9 @@ pub struct Look {
 pub const fn look(level: u8) -> Look {
     match level {
         0 => Look { glow: (0.0, 0), ring: (0.0, 0), tint: 0.0, size: 1.0, halo: false },
-        1 => Look { glow: (9.0, 40), ring: (1.1, 190), tint: 0.5, size: 1.0, halo: false },
-        2 => Look { glow: (13.0, 100), ring: (1.8, 230), tint: 0.85, size: 1.08, halo: false },
-        _ => Look { glow: (17.0, 150), ring: (2.3, 255), tint: 1.0, size: 1.16, halo: true },
+        1 => Look { glow: (9.0, 40), ring: (1.1, 190), tint: 0.4, size: 1.14, halo: false },
+        2 => Look { glow: (13.0, 100), ring: (1.8, 230), tint: 0.85, size: 1.3, halo: false },
+        _ => Look { glow: (17.0, 150), ring: (2.3, 255), tint: 1.0, size: 1.46, halo: true },
     }
 }
 
@@ -59,6 +65,8 @@ pub struct Rating {
     /// When it last changed, and what it was before: drained away on its own button.
     at: Option<Instant>,
     was: Option<(bool, u8)>,
+    /// What it held just before the last change, whichever it was: the mark resizes from there.
+    before: Option<(bool, u8)>,
     /// The word shown over the buttons, an index of `WORDS`.
     word: Option<u8>,
 }
@@ -85,6 +93,7 @@ impl Rating {
         let level = level.min(3);
         let before = self.now.filter(|_| self.song == song);
         self.was = before.filter(|&(u, l)| u != up || l > level);
+        self.before = before;
         self.now = (level > 0).then_some((up, level));
         self.song = song;
         self.at = Some(crate::clock::now());
@@ -103,11 +112,18 @@ impl Rating {
         t < WORD || breathing
     }
 
-    /// The mark's colour and size for the `up` thumb, against `lit`, its plain colour.
-    pub fn mark(&self, up: bool, song: u64, lit: u32) -> (u32, f32) {
-        let l = look(self.level(up, song));
-        let c = mix(lit, accent(up), l.tint);
-        (if l.halo { mix(c, WHITE, 0.18) } else { c }, l.size)
+    /// The mark's colour and size for the `up` thumb, against `lit`, its plain colour. The size is the
+    /// level's, eased over from the last level's after a tap; reduce motion (`calm`) steps it at once.
+    pub fn mark(&self, up: bool, song: u64, lit: u32, calm: bool) -> (u32, f32) {
+        let tone = |level: u8| {
+            let l = look(level);
+            let c = mix(lit, hue(up), l.tint);
+            (if l.halo { mix(c, WHITE, 0.12) } else { c }, l.size)
+        };
+        let (c, size) = tone(self.level(up, song));
+        let (was, from) = tone(self.before.filter(|b| b.0 == up && self.song == song).map_or(0, |b| b.1));
+        let k = if calm { 1.0 } else { ease_out(self.age() / RESIZE) };
+        (mix(was, c, k), from + (size - from) * k)
     }
 
     /// What goes under the `up` thumb at `(cx, cy)`: its glow, ring, halo, the press's ripple and the pips
@@ -115,7 +131,7 @@ impl Rating {
     pub fn under(&self, p: &mut Painter, up: bool, song: u64, (cx, cy): (f32, f32), calm: bool) {
         let t = self.age();
         let level = self.level(up, song);
-        let colour = accent(up);
+        let colour = hue(up);
         let mine = self.now.is_some_and(|n| n.0 == up) && self.song == song;
         // What was given before, drained away: shrinking and fading.
         if let Some((u, l)) = self.was.filter(|w| w.0 == up && self.song == song)
@@ -124,8 +140,8 @@ impl Rating {
         {
             let k = 1.0 - t / DRAIN;
             let was = look(l);
-            p.disc(cx, cy, was.glow.0 * k, fade(accent(u), (was.glow.1 as f32 * k) as u32), fade(accent(u), 0));
-            p.arc(cx, cy, 9.0 * (0.6 + 0.4 * k), was.ring.0, 0.0, 1.0, fade(accent(u), (was.ring.1 as f32 * k) as u32));
+            p.disc(cx, cy, was.glow.0 * k, fade(hue(u), (was.glow.1 as f32 * k) as u32), fade(hue(u), 0));
+            p.arc(cx, cy, 9.0 * (0.6 + 0.4 * k), was.ring.0, 0.0, 1.0, fade(hue(u), (was.ring.1 as f32 * k) as u32));
         }
         if level > 0 {
             let l = look(level);
@@ -154,6 +170,7 @@ impl Rating {
             );
         }
         // Three pips under: as many filled as the level, filling one after another on a press.
+        let pip = self.pip(up, song);
         let drained = self.was.filter(|w| w.0 == up && self.song == song && t < DRAIN).map_or(0, |w| w.1);
         for i in 0..3u8 {
             let x = cx - 4.0 + 4.0 * f32::from(i);
@@ -169,9 +186,15 @@ impl Rating {
             p.rect(x - 1.0, y - 1.0, 2.0, 2.0, 1.0, fade(WHITE, 46));
             if fill > 0.0 {
                 let r = 1.0 + 0.35 * fill * (1.0 - fill) * 4.0 * f32::from(u8::from(!calm));
-                p.rect(x - r, y - r, r * 2.0, r * 2.0, r, fade(colour, (255.0 * fill) as u32));
+                p.rect(x - r, y - r, r * 2.0, r * 2.0, r, fade(pip, (255.0 * fill) as u32));
             }
         }
+    }
+
+    /// The colour of the `up` thumb's lit pips: its green or red, stronger with each level.
+    pub fn pip(&self, up: bool, song: u64) -> u32 {
+        let level = self.level(up, song).max(self.was.filter(|w| w.0 == up).map_or(0, |w| w.1));
+        mix(sugar_ui::rgb(0xd8d0ff), hue(up), 0.35 + 0.65 * look(level).tint)
     }
 
     /// The word over the pair of buttons centred on `cx`, its foot at `y`: rising in, then fading.
@@ -185,11 +208,8 @@ impl Rating {
         let rise = if calm { 0.0 } else { 4.0 * (1.0 - ease_out(t / 0.3)) };
         let up = w < 3 || w == 6;
         let text = WORDS[usize::from(w)];
-        let st = sugar_ui::Style::new(
-            10.0,
-            sugar_ui::Weight::Semibold,
-            fade(mix(WHITE, accent(up), 0.45), (255.0 * a) as u32),
-        );
+        let st =
+            sugar_ui::Style::new(10.0, sugar_ui::Weight::Semibold, fade(mix(WHITE, hue(up), 0.45), (255.0 * a) as u32));
         let tw = p.text_width(st, text);
         p.rect(
             cx - tw * 0.5 - 6.0,
@@ -254,6 +274,64 @@ mod tests {
     }
 
     #[test]
+    fn three_taps_grow_the_mark_and_it_stays_after_the_finger_lifts() {
+        let mut r = Rating::default();
+        let mut last = r.mark(true, 1, 0, false).1;
+        for want in 1..=3u8 {
+            assert_eq!(r.tap(true, 1), want);
+            r.at = r.at.map(|t| t - std::time::Duration::from_millis(14));
+            let early = r.mark(true, 1, 0, false).1;
+            assert!(early > last - 1e-4 && early < look(want).size, "it eases up: {early}");
+            r.at = r.at.map(|t| t - std::time::Duration::from_secs(2));
+            let mut sizes = Vec::new();
+            for f in 0..600u64 {
+                r.at = r.at.map(|t| t - std::time::Duration::from_millis(f % 2 * 16));
+                sizes.push(r.mark(true, 1, 0, false).1);
+            }
+            assert!(sizes.iter().all(|&k| (k - look(want).size).abs() < 1e-4), "level {want} holds its size");
+            assert!(sizes[0] > last, "each level bigger than the last");
+            assert_eq!(r.level(true, 1), want, "and the level stays");
+            last = sizes[0];
+        }
+        assert_eq!(r.mark(true, 1, 0, true).1, look(3).size, "reduce motion steps at once");
+        assert!([0, 1, 2, 3].map(|l| look(l).size).windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn like_is_green_dislike_red_and_each_level_stronger() {
+        let rgb = |c: u32| ((c >> 16 & 255) as i32, (c >> 8 & 255) as i32, (c & 255) as i32);
+        let lit = sugar_ui::rgb(0xd8d0ff);
+        for up in [true, false] {
+            let mut r = Rating::default();
+            let mut last = (0, 0);
+            for l in 1..=3u8 {
+                r.set(up, l, 1);
+                r.at = r.at.map(|t| t - std::time::Duration::from_secs(5));
+                for c in [r.mark(up, 1, lit, false).0, r.pip(up, 1)] {
+                    let (cr, cg, cb) = rgb(c);
+                    let lead = if up { cg - cr.max(cb) } else { cr - cg.max(cb) };
+                    assert!(lead > 0, "level {l} of {up} wears its colour: {cr} {cg} {cb}");
+                }
+                let lead = |c: u32| {
+                    let (cr, cg, cb) = rgb(c);
+                    if up { cg - cr.max(cb) } else { cr - cg.max(cb) }
+                };
+                let now = (lead(r.mark(up, 1, lit, false).0), lead(r.pip(up, 1)));
+                assert!(now.0 > last.0 && now.1 > last.1, "level {l} stronger: {now:?} {last:?}");
+                last = now;
+            }
+        }
+        let mut r = Rating::default();
+        assert_eq!(r.mark(true, 1, lit, false).0, lit, "unrated stays plain");
+        r.set(true, 3, 1);
+        r.at = r.at.map(|t| t - std::time::Duration::from_secs(5));
+        r.set(false, 1, 1);
+        r.at = r.at.map(|t| t - std::time::Duration::from_millis(30));
+        let (cr, cg, _) = rgb(r.mark(true, 1, lit, false).0);
+        assert!(cg > cr, "a like switched off fades from its green");
+    }
+
+    #[test]
     fn the_three_levels_and_none_look_different() {
         let looks = [0, 1, 2, 3].map(look);
         for i in 0..4 {
@@ -274,7 +352,7 @@ mod tests {
         r.at = r.at.map(|_| crate::clock::now() - std::time::Duration::from_secs(10));
         p.begin(1.0);
         r.under(p, up, 1, (50.0, 50.0), true);
-        let (c, k) = r.mark(up, 1, sugar_ui::rgb(0xd8d0ff));
+        let (c, k) = r.mark(up, 1, sugar_ui::rgb(0xd8d0ff), true);
         super::super::glass::mark(p, super::super::glass::Mark::ThumbUp, (50.0, 50.0), 4.5 * k, c);
         p.fingerprint(0)
     }
@@ -324,7 +402,7 @@ mod tests {
             }
             let c = (30.0 + 50.0 * n as f32, 60.0);
             r.under(&mut p, up, 1, c, true);
-            let (col, k) = r.mark(up, 1, sugar_ui::rgb(0xd8d0ff));
+            let (col, k) = r.mark(up, 1, sugar_ui::rgb(0xd8d0ff), true);
             let m = if up { super::super::glass::Mark::ThumbUp } else { super::super::glass::Mark::ThumbDown };
             super::super::glass::mark(&mut p, m, c, 4.5 * k, col);
         }

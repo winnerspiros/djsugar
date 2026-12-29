@@ -16,12 +16,11 @@ use crate::sugar::fade;
 pub const MOST: usize = 420;
 /// What love throws at once.
 const LOVE_N: usize = 32;
-/// A held thumb's level: 1 for a tap, 2 from `LEVELS[0]` seconds, 3 from `LEVELS[1]`; the thumb grows to the last.
-pub const LEVELS: [f32; 2] = [0.8, 1.6];
 /// Per level: the emoji's size and count, and their weight, against a tap's.
 const GROW: [(f32, f32, f32); 3] = [(1.0, 1.0, 1.0), (1.5, 1.4, 1.25), (2.1, 1.8, 1.6)];
-/// How big a thumb held to the full grows, and how long a let-off one takes to shrink back.
-const HELD_MOST: f32 = 1.9;
+/// How far a thumb held is pressed in, how long it takes, and how long a let-off one takes to spring back.
+const SQUASH: f32 = 0.88;
+const SQUASH_IN: f32 = 0.07;
 const SHRINK: f32 = 0.18;
 /// How long an emoji can last from its tap: by then each has settled and faded or left.
 pub const LASTS: f32 = 8.0;
@@ -207,16 +206,9 @@ pub struct Cheer {
     order: Vec<u16>,
 }
 
-/// The level a thumb held `secs` gives: 1, 2 or 3.
-pub fn level(secs: f32) -> u8 {
-    1 + LEVELS.iter().filter(|&&l| secs >= l).count() as u8
-}
-
-/// How big a thumb held `secs` is drawn: growing smoothly to the full, with a pulse that quickens.
+/// How big a thumb held `secs` is drawn: pressed in a little and kept there; holding longer gives nothing more.
 fn held_size(secs: f32) -> f32 {
-    let k = ease_out(secs / LEVELS[1]);
-    let pulse = (TAU * secs * (2.0 + 4.0 * k)).sin() * 0.04 * k;
-    1.0 + (HELD_MOST - 1.0) * k + pulse
+    1.0 - (1.0 - SQUASH) * ease_out(secs / SQUASH_IN)
 }
 
 fn ease_out(k: f32) -> f32 {
@@ -360,7 +352,7 @@ impl Cheer {
         w
     }
 
-    /// A finger down on the `up` thumb: it grows while held.
+    /// A finger down on the `up` thumb: it is pressed in while held.
     pub fn hold(&mut self, up: bool, calm: bool) {
         (self.hold, self.shrink, self.calm) = (Some((up, crate::clock::now())), None, calm);
     }
@@ -377,11 +369,11 @@ impl Cheer {
         }
     }
 
-    /// The finger lifted on the thumb: which and the level its hold gave, for the burst and Flow.
+    /// The finger lifted on the thumb: which, and 1 as each lift is one tap however long it was held.
     pub fn let_go(&mut self) -> Option<(bool, u8)> {
-        let (up, secs) = self.holding()?;
+        let (up, _) = self.holding()?;
         self.hold = None;
-        Some((up, level(secs)))
+        Some((up, 1))
     }
 
     /// Seconds since the tap, while it still shows.
@@ -407,10 +399,9 @@ impl Cheer {
 
     /// The `up` button's size, share of the answer's colour, and sideways shake at `t`.
     pub fn button(&self, up: bool, t: Option<f32>) -> (f32, f32, f32) {
-        // Held: grown, filled with the answer's colour; reduce motion only fills.
+        // Held: pressed in a little; reduce motion keeps it still. The level is the rating's, never the hold's.
         if let Some((_, secs)) = self.holding().filter(|h| h.0 == up) {
-            let fill = (secs / LEVELS[1]).min(1.0);
-            return (if self.calm { 1.0 } else { held_size(secs) }, fill, 0.0);
+            return (if self.calm { 1.0 } else { held_size(secs) }, 0.0, 0.0);
         }
         if let Some((_, from, at)) = self.shrink.filter(|s| s.0 == up) {
             let k = crate::clock::elapsed(at).as_secs_f32() / SHRINK;
@@ -425,11 +416,11 @@ impl Cheer {
         }
     }
 
-    /// A soft glow of the answer's colour under the thumb held, growing with it.
+    /// A faint glow of the answer's colour under the thumb held, the same however long.
     pub fn under_held(&self, p: &mut Painter, (cx, cy): (f32, f32), up: bool) {
         let Some((_, secs)) = self.holding().filter(|h| h.0 == up) else { return };
-        let k = ease_out(secs / LEVELS[1]);
-        p.disc(cx, cy, 10.0 + 14.0 * k, fade(accent(up), (40.0 + 90.0 * k) as u32), fade(accent(up), 0));
+        let k = ease_out(secs / SQUASH_IN);
+        p.disc(cx, cy, 12.0, fade(accent(up), (36.0 * k) as u32), fade(accent(up), 0));
     }
 
     /// What lies under the button given: rays turning out from it and a soft glow, for a like.
@@ -730,9 +721,9 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_gives_three_levels_bigger_bursts_and_a_slide_off_cancels() {
-        assert_eq!([level(0.1), level(0.9), level(1.7), level(9.0)], [1, 2, 3, 3]);
-        assert!(held_size(0.4) < held_size(1.0) && held_size(1.0) < held_size(LEVELS[1]) + 0.05);
+    fn a_hold_only_squashes_bigger_bursts_per_level_and_a_slide_off_cancels() {
+        assert!(held_size(0.0) == 1.0 && held_size(0.2) < 1.0, "a press squashes");
+        assert_eq!(held_size(0.5), held_size(5.0), "holding longer grows nothing");
         let mut sizes = [0.0; 3];
         let mut counts = [0; 3];
         for l in 1..=3u8 {
@@ -752,6 +743,9 @@ mod tests {
         assert!(c.age().is_none(), "and no burst");
         c.hold(false, false);
         assert_eq!(c.let_go(), Some((false, 1)), "a quick lift is a tap");
+        c.hold(true, false);
+        c.hold = c.hold.map(|(u, t)| (u, t - std::time::Duration::from_secs(3)));
+        assert_eq!(c.let_go(), Some((true, 1)), "a long hold is one tap too");
     }
 
     #[test]

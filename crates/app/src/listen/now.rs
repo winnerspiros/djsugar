@@ -1847,8 +1847,8 @@ fn flow_status(p: &mut Painter, s: &mut State, (x, y, w): (f32, f32, f32), pal: 
             if s.pressed(Target::FlowThumb(up)) {
                 glass::film(p, r, 8.0, 0x24, 1.0);
             }
-            let (held, size) = s.listen.rating.mark(up, song, pal.lit);
-            mark(p, m, from[n], 4.5 * k * size, mix(held, super::cheer::accent(up), fill));
+            let (held, size) = s.listen.rating.mark(up, song, pal.lit, calm);
+            mark(p, m, from[n], 4.5 * k * size, mix(held, super::rating::hue(up), fill));
             touch(s, r, Target::FlowThumb(up));
             at += 20.0;
         }
@@ -2258,6 +2258,34 @@ mod tests {
 
     fn touched(s: &State, t: crate::state::Target) -> bool {
         s.hits.iter().any(|h| h.target == t)
+    }
+
+    #[test]
+    fn a_quick_tap_on_a_thumb_raises_its_level_and_it_stays_after_the_finger_lifts() {
+        use crate::state::Target;
+        let (mut s, mut p) = lying_with_video();
+        s.flow_mixed();
+        s.telemetry.decks[0].playing = true;
+        draw(&mut s, &mut p, &[16.7], 10);
+        let song = s.flow_song();
+        let mut last = 0.0;
+        for want in 1..=3u8 {
+            let r = s.hits.iter().rev().find(|h| h.target == Target::FlowThumb(true)).expect("drawn").rect;
+            s.pointer_down(1, r.x + r.w * 0.5, r.y + r.h * 0.5);
+            draw(&mut s, &mut p, &[16.7], 2);
+            s.pointer_up(1, r.y + r.h * 0.5);
+            assert_eq!(s.listen.rating.level(true, song), want, "tap {want} gives level {want}, no hold needed");
+            draw(&mut s, &mut p, &[16.7], 120);
+            let (_, size) = s.listen.rating.mark(true, song, 0, false);
+            let (k, ..) = s.listen.cheer.button(true, s.listen.cheer.age());
+            assert!(size > last && (k - 1.0).abs() < 0.02, "level {want} drawn {size}, sprung back to {k}");
+            draw(&mut s, &mut p, &[16.7, 8.3], 240);
+            assert_eq!(s.listen.rating.level(true, song), want, "level {want} kept frames later");
+            assert_eq!(s.listen.rating.mark(true, song, 0, false).1, size, "and its size with it");
+            last = size;
+            crate::clock::pass(std::time::Duration::from_secs(1));
+        }
+        assert_eq!(s.listen.rating.level(false, song), 0);
     }
 
     #[test]

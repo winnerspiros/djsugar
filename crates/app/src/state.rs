@@ -6036,6 +6036,12 @@ impl State {
         self.flow_last.is_some()
     }
 
+    /// A Flow mix just made, for tests: the thumbs show.
+    #[cfg(test)]
+    pub(crate) fn flow_mixed(&mut self) {
+        self.flow_last = Some(crate::flow::Kind::LongBlend);
+    }
+
     /// A deck's own tempo and the EQ its knobs ask for.
     fn own_rate(&self, d: usize) -> f64 {
         f64::from(self.decks[d].rate) * self.settings.rate_range()
