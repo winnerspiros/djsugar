@@ -1,5 +1,6 @@
 //! The listener's equalizer on the main output: ten peaking bands, bass boost (low shelf and gentle saturation),
-//! loudness (equal-loudness lift growing as the music gets quieter) and a virtualizer (mid/side widening with a
+//! loudness (a maximizer: the ends lifted and the music driven up to [`LOUD_DRIVE_DB`] into a soft clipper,
+//! crushed at full, the master limiter after it keeping the ceiling) and a virtualizer (mid/side widening with a
 //! delayed, darkened crossfeed). Settings glide, so nothing clicks; off and settled it costs nothing.
 
 use std::f32::consts::PI;
@@ -36,15 +37,24 @@ pub const RANGE_DB: f32 = 12.0;
 pub const PREAMP_DB: (f32, f32) = (-12.0, 6.0);
 /// The bass boost's shelf at full, in dB.
 const BASS_DB: f32 = 12.0;
-/// Loudness at its deepest: the lows and highs lifted this much for very quiet music.
-const LOUD_LOW_DB: f32 = 10.0;
+/// Loudness at full: how hard the music is driven into the clipper, in dB, and the contour lifting its ends.
+pub const LOUD_DRIVE_DB: f32 = 22.0;
+const LOUD_LOW_DB: f32 = 6.0;
 const LOUD_HIGH_DB: f32 = 4.0;
+/// Where the loudness clipper flattens out: at the master limiter's ceiling, so the limiter is not left pumping.
+const LOUD_CEIL: f32 = crate::engine::LIMIT_CEILING;
 /// Coefficients are worked out again every this many frames as the settings glide.
 const TICK: usize = 16;
 /// How long a change takes to mostly arrive, in seconds.
 const GLIDE: f32 = 0.03;
 /// The crossfeed's delay at most, in frames: room for 0.3 ms at 192 kHz.
 const DELAY: usize = 64;
+
+/// The drive into the loudness clipper for the knob at `v` (0 to 1), in dB: slow at first, as the clipper bites
+/// soonest, so each quarter of the knob adds about as much.
+pub fn loud_drive_db(v: f32) -> f32 {
+    LOUD_DRIVE_DB * v.clamp(0.0, 1.0).powi(2)
+}
 
 /// What the listener set.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -188,10 +198,12 @@ pub struct MasterEq {
     loudness: Glide,
     loud_low: Biquad,
     loud_high: Biquad,
-    /// Mean square of the music, slow, and what loudness last asked of it (0 to 1).
-    level: f32,
-    level_pole: f32,
-    loud_amount: Glide,
+    /// The drive into the clipper and how much of the clipped sound is heard, both linear and gliding each frame.
+    loud_drive: f32,
+    loud_drive_to: f32,
+    loud_wet: f32,
+    loud_wet_to: f32,
+    frame_pole: f32,
     virt: Glide,
     delay: [[f32; 2]; DELAY],
     delay_at: usize,
@@ -222,9 +234,11 @@ impl MasterEq {
             loudness: Glide::default(),
             loud_low: Biquad::default(),
             loud_high: Biquad::default(),
-            level: 0.0,
-            level_pole: pole(1.0 / (2.0 * PI * 0.4)),
-            loud_amount: Glide::default(),
+            loud_drive: 1.0,
+            loud_drive_to: 1.0,
+            loud_wet: 0.0,
+            loud_wet_to: 0.0,
+            frame_pole: 1.0 - (-1.0 / (GLIDE * rate)).exp(),
             virt: Glide::default(),
             delay: [[0.0; 2]; DELAY],
             delay_at: 0,
@@ -266,7 +280,7 @@ impl MasterEq {
             && rest(&self.bass)
             && rest(&self.loudness)
             && rest(&self.virt)
-            && self.loud_amount.at == 0.0
+            && self.loud_wet == 0.0
     }
 
     /// The settings a step nearer, and the filters worked out for them.
@@ -284,15 +298,9 @@ impl MasterEq {
         self.bass.step(k, 1e-5);
         self.bass_shelf.shelf(w(90.0, self.rate), self.bass.at * BASS_DB, true);
         self.loudness.step(k, 1e-5);
-        // Quieter music needs more of the lows and highs to sound as full (the equal-loudness contours): none at
-        // -12 dBFS mean and up, all of it by -48.
-        let db = 10.0 * self.level.max(1e-10).log10();
-        self.loud_amount.to = self.loudness.at * ((-12.0 - db) / 36.0).clamp(0.0, 1.0);
-        if self.loudness.at == 0.0 {
-            self.loud_amount.to = 0.0;
-        }
-        self.loud_amount.step(k * 0.25, 1e-5);
-        let a = self.loud_amount.at;
+        let a = self.loudness.at;
+        self.loud_drive_to = 10f32.powf(loud_drive_db(a) / 20.0);
+        self.loud_wet_to = (a * 20.0).min(1.0);
         self.loud_low.shelf(w(100.0, self.rate), a * LOUD_LOW_DB, true);
         self.loud_high.shelf(w(10000.0, self.rate), a * LOUD_HIGH_DB, false);
         self.virt.step(k, 1e-5);
@@ -342,10 +350,22 @@ impl MasterEq {
                 y[c] += 0.35 * bass * ((low * drive).tanh() / drive - low);
             }
         }
-        let m = (y[0] * y[0] + y[1] * y[1]) * 0.5;
-        self.level += (m - self.level) * self.level_pole;
-        if self.loud_amount.at != 0.0 {
-            y = self.loud_high.run(self.loud_low.run(y));
+        if self.loud_wet != 0.0 || self.loud_wet_to != 0.0 {
+            // Driven into a soft clipper: louder at every turn, square and crushed at full. Both gains move a little
+            // each frame, so turning it never clicks; fully back, it fades out to the sound untouched.
+            let pole = self.frame_pole;
+            self.loud_drive += (self.loud_drive_to - self.loud_drive) * pole;
+            self.loud_wet += (self.loud_wet_to - self.loud_wet) * pole;
+            if self.loud_wet_to == 0.0 && self.loud_wet < 1e-5 {
+                (self.loud_wet, self.loud_drive) = (0.0, 1.0);
+            } else {
+                let z = self.loud_high.run(self.loud_low.run(y));
+                let (g, wet) = (self.loud_drive, self.loud_wet);
+                for c in 0..2 {
+                    let hot = LOUD_CEIL * (z[c] * g / LOUD_CEIL).tanh();
+                    y[c] += (hot - y[c]) * wet;
+                }
+            }
         }
         let v = self.virt.at;
         if v != 0.0 {
@@ -477,26 +497,6 @@ mod tests {
 
     #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     #[test]
-    fn loudness_lifts_quiet_music_more_than_loud() {
-        let set = EqSet { loudness: 1.0, ..on() };
-        let lift = |amp: f32| {
-            let mut eq = MasterEq::new(SR);
-            eq.set(&set);
-            let mut peak = 0.0f32;
-            for (i, x) in sine(50.0, amp, 2 * SR as usize).enumerate() {
-                let y = eq.process(x);
-                if i > SR as usize {
-                    peak = peak.max(y[0].abs());
-                }
-            }
-            20.0 * (peak / amp).log10()
-        };
-        let (quiet, loud) = (lift(0.005), lift(0.5));
-        assert!(quiet > 5.0 && loud < 1.0, "quiet +{quiet} dB, loud +{loud} dB");
-    }
-
-    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
-    #[test]
     fn the_virtualizer_widens_the_sides_and_leaves_mono_whole() {
         let set = EqSet { virtualizer: 1.0, ..on() };
         let mut eq = MasterEq::new(SR);
@@ -514,5 +514,99 @@ mod tests {
         assert!(side_out > side_in * 1.1, "sides {side_in} became {side_out}");
         let bass = gain_db(&set, 100.0);
         assert!(bass.abs() < 1.5, "mono is kept: {bass} dB");
+    }
+
+    /// Music-like test sound: pink noise beating at 120 bpm under a 55 Hz kick, levelled to -14 LUFS.
+    fn music(secs: usize) -> Vec<[f32; 2]> {
+        let n = secs * SR as usize;
+        let (mut seed, mut b) = (0x2545_f491u32, [[0.0f32; 3]; 2]);
+        let mut x: Vec<[f32; 2]> = (0..n)
+            .map(|i| {
+                let t = i as f32 / SR as f32;
+                let beat = (t * 2.0).fract();
+                let kick = (2.0 * PI * 55.0 * t).sin() * (-beat * 18.0).exp() * 0.8;
+                let mut f = [0.0; 2];
+                for (c, b) in b.iter_mut().enumerate() {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    let w = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                    b[0] = 0.997 * b[0] + 0.029 * w;
+                    b[1] = 0.985 * b[1] + 0.032 * w;
+                    b[2] = 0.95 * b[2] + 0.048 * w;
+                    f[c] = (b[0] + b[1] + b[2] + 0.02 * w) * (0.6 + 0.4 * (1.0 - beat)) + kick;
+                }
+                f
+            })
+            .collect();
+        let lufs = lufs_of(&x).0;
+        let g = 10f32.powf((-14.0 - lufs) / 20.0);
+        x.iter_mut().for_each(|f| *f = f.map(|v| v * g));
+        x
+    }
+
+    /// Integrated loudness and true-ish peak (largest sample) of some sound.
+    fn lufs_of(x: &[[f32; 2]]) -> (f32, f32) {
+        let mut m = crate::loudness::LoudnessMeter::new(SR);
+        x.iter().for_each(|&f| m.push(f));
+        let l = m.finish().unwrap();
+        (l.lufs, l.peak)
+    }
+
+    /// The sound through the equalizer and the master limiter: its loudness, its peak and its largest sample step.
+    fn through_master(set: &EqSet, x: &[[f32; 2]]) -> (f32, f32) {
+        let mut eq = MasterEq::new(SR);
+        eq.set(set);
+        let mut lim = crate::dsp::Limiter::new(SR, crate::engine::LIMIT_CEILING);
+        let y: Vec<[f32; 2]> = x.iter().map(|&f| lim.process(eq.process(f))).collect();
+        assert!(y.iter().flatten().all(|v| v.is_finite()), "{set:?}");
+        lufs_of(&y[SR as usize..])
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn loudness_gets_louder_at_every_quarter_and_never_over() {
+        let x = music(6);
+        let base = through_master(&on(), &x);
+        let mut last = base.0;
+        for q in 1..=4 {
+            let set = EqSet { loudness: q as f32 / 4.0, ..on() };
+            let (lufs, peak) = through_master(&set, &x);
+            println!("loudness {q}/4: {:+.2} LU, peak {:.2} dBFS", lufs - base.0, 20.0 * peak.log10());
+            assert!(lufs > last + 1.0, "quarter {q}: {lufs} LUFS after {last}");
+            assert!(peak <= crate::engine::LIMIT_CEILING * 1.001, "quarter {q} peaked at {peak}");
+            last = lufs;
+        }
+        assert!(last - base.0 >= 8.0, "at full only {:+.2} LU", last - base.0);
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn a_loudness_sweep_never_clicks_and_back_at_0_is_untouched() {
+        // A quiet 1 kHz sine, the knob thrown about its travel: no sample step beyond the fully driven sine's own
+        // steepest, and once back at 0 the sine comes through bit for bit.
+        let amp = 0.05;
+        let mut eq = MasterEq::new(SR);
+        let steep = 2.0 * PI * 1000.0 / SR as f32 * amp * 10f32.powf(LOUD_DRIVE_DB / 20.0) * 1.3;
+        let mut last = 0.0;
+        for (i, x) in sine(1000.0, amp, 2 * SR as usize).enumerate() {
+            if i % 4800 == 0 {
+                let q = [0.0, 1.0, 0.25, 0.75, 0.0, 0.5, 1.0, 0.0][(i / 4800) % 8];
+                eq.set(&EqSet { loudness: q, ..on() });
+            }
+            let y = eq.process(x)[0];
+            assert!(y.is_finite() && y.abs() <= 1.0);
+            if i > 0 {
+                assert!((y - last).abs() <= steep, "a click at {i}: {last} to {y}");
+            }
+            last = y;
+        }
+        eq.set(&on());
+        for x in sine(1000.0, amp, SR as usize / 2) {
+            eq.process(x);
+        }
+        for x in sine(1000.0, amp, 4800) {
+            assert_eq!(eq.process(x), x);
+        }
     }
 }

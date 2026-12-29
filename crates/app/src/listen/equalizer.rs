@@ -317,6 +317,17 @@ impl Equalizer {
         self.kept.set_knob(n, v);
         self.changed();
     }
+
+    /// The knob `n` back to 0 (the preamp to 0 dB), as a double tap asks; its dial springs there.
+    pub fn reset_knob(&mut self, n: u8) {
+        match n {
+            0 => self.kept.preamp = 0.0,
+            1 => self.kept.bass = 0.0,
+            2 => self.kept.loudness = 0.0,
+            _ => self.kept.virtualizer = 0.0,
+        }
+        self.changed();
+    }
 }
 
 /// The level of the curve at `hz`, in dB, for bands and bass as shown: each band a bell an octave and a bit wide,
@@ -736,8 +747,12 @@ fn knob(p: &mut Painter, s: &mut State, cell: Rect, n: u8, accent: u32) {
     let (px, py) = (cx + turn.sin() * rad * 0.72, cy - turn.cos() * rad * 0.72);
     p.glow(px - 6.0, py - 6.0, 12.0, 12.0, 6.0, 6.0, fade(accent, 0x90));
     p.disc(px, py, 3.6, WHITE, fade(WHITE, 0xd0));
-    let value =
-        if n == 0 { format!("{:+.1} dB", s.listen.eq.kept.preamp) } else { format!("{}%", (v * 100.0).round() as u32) };
+    // Loudness reads as how hard it drives the music; the others as a share of their travel.
+    let value = match n {
+        0 => format!("{:+.1} dB", s.listen.eq.kept.preamp),
+        2 if v > 0.0 => format!("+{:.0} dB", eng::loud_drive_db(v)),
+        _ => format!("{}%", (v * 100.0).round() as u32),
+    };
     crate::theme::centred(
         p,
         Rect::new(cx - rad, cy - 9.0, rad * 2.0, 18.0),
@@ -893,6 +908,33 @@ mod tests {
                 s.prefs_scroll.at = n as f32 * 120.0;
             }
             opens_from(&mut s, &mut p, Target::Eq(Tap::Open), size);
+        }
+    }
+
+    #[test]
+    fn a_double_tap_puts_each_knob_back_to_0_and_a_single_tap_leaves_it() {
+        let mut p = painter();
+        let mut s = state();
+        s.view = View::Lib;
+        s.listen_tab = crate::state::LISTEN_HOME;
+        s.listen.eq.open = true;
+        for _ in 0..40 {
+            frame(&mut p, &mut s, 390.0, 844.0);
+        }
+        for n in 0..4u8 {
+            s.listen.eq.set_knob(n, 0.9);
+            let set = s.listen.eq.kept.knob(n);
+            let (x, y) = middle(&s, Target::Eq(Tap::Knob(n))).unwrap();
+            s.pointer_down(1, x, y);
+            s.pointer_up(1, y);
+            assert_eq!(s.listen.eq.kept.knob(n), set, "one tap leaves knob {n}");
+            s.pointer_down(1, x, y);
+            s.pointer_up(1, y);
+            let k = &s.listen.eq.kept;
+            assert_eq!([k.preamp, k.bass, k.loudness, k.virtualizer][usize::from(n)], 0.0, "knob {n} back to 0");
+            for _ in 0..90 {
+                frame(&mut p, &mut s, 390.0, 844.0);
+            }
         }
     }
 }

@@ -11946,6 +11946,7 @@ impl State {
     /// Puts a knob or fader back where it starts out, as a double tap on it asks.
     fn reset(&mut self, t: Target) {
         match t {
+            Target::Eq(crate::listen::equalizer::Tap::Knob(n)) => self.listen.eq.reset_knob(n),
             Target::Knob(d, k) => {
                 self.decks[d].knobs[k] = 0.5;
                 if k == 3 {
