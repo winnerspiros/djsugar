@@ -683,7 +683,8 @@ fn exit_note(a: &Aura, p: &Plan, played: super::timing::Played) {
     let why = if played.hook > 0.0 && p.out_at + 1e-3 >= played.hook {
         format!("after the chorus the arc chose at {}, on a phrase line", mmss(played.hook))
     } else if played.hook > 0.0 {
-        "its chorus too early, the least share played".to_string()
+        let share = (p.out_at - played.entered) / (a.length - played.entered).max(1e-3);
+        format!("before the chorus the arc chose at {}, {:.0}% of it played", mmss(played.hook), share * 100.0)
     } else {
         format!("no chorus map: {:.0}% of it played at least", played.least() * 100.0)
     };
@@ -696,18 +697,21 @@ const PACE_LOOK: usize = 32;
 /// The bars a hand pick may wait for its spot, and the longest its mix runs.
 const HAND_WAIT: f64 = 8.0;
 const HAND_MOST: f64 = 4.0;
+/// The fewest seconds a hand pick's mix runs.
+const HAND_LEAST: f64 = 4.0;
 
 /// A song picked by hand gets a fast mix: a short EQ blend when the two share a beat, else an echo throw, a
 /// filter or a cut on the 1; never over [`HAND_MOST`] bars (a fallback echo when no blend spot holds).
 fn fast(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let blend = together(a, b) && (!unheard(a, b) || near(a, b));
+    // A cut was over in a second: a tapped song comes in over a few seconds at least.
     let ok = match Recipe::of(p) {
         Some(Recipe::ShortEq) => blend && !p.stems,
-        Some(Recipe::EchoThrow | Recipe::QuickCut) => !blend,
+        Some(Recipe::EchoThrow) => !blend,
         Some(Recipe::Filter) => !blend && !unheard(a, b),
         _ => false,
     };
-    ok && p.bars <= HAND_MOST + 1e-6
+    ok && p.bars <= HAND_MOST + 1e-6 && p.bars * a.bar >= HAND_LEAST - 1e-6
 }
 
 /// A hand pick's spot: each bar waited costs, a 4-bar line of A and a swap clear of the singing pay; nothing on
@@ -854,7 +858,13 @@ fn timed(a: &Aura, b: &Aura, p: &Plan, ctx: &Ctx) -> bool {
         let last = a.phrases.iter().map(|x| x.start).filter(|&t| t >= soon && t <= a.heard_end() + 1e-3);
         earliest = last.reduce(f64::max).map_or(earliest, |t| earliest.min(t));
     }
-    gone + 1e-3 >= earliest && (lands(a, b, p) || on_form(b, p, ctx))
+    gone + 1e-3 >= earliest.max(floor(a, p, ctx)) && (lands(a, b, p) || on_form(b, p, ctx))
+}
+
+/// Where A may first be left by plan `p`: real DJs' share floor, or as late as its window still fits.
+fn floor(a: &Aura, p: &Plan, ctx: &Ctx) -> f64 {
+    let room = (a.heard_end() - p.bars.max(1.0) * a.bar).max(ctx.known.played.now);
+    super::timing::floor_out(a, ctx.known.played).min(room)
 }
 
 /// Section starts of a song's form, in seconds; empty without one.
@@ -880,6 +890,25 @@ pub fn broke(was: (&Aura, &Aura), now: (&Aura, &Aura), p: &Plan) -> bool {
     };
     let same = read(was) == read(now) && lines(was.0, now.0) && lines(was.1, now.1);
     !holds(now.0, now.1, p) && (holds(was.0, was.1, p) || !same)
+}
+
+/// What of the songs' reading changed under a plan [`broke`]: named in the log, never the grids both kept.
+pub fn what_broke(was: (&Aura, &Aura), now: (&Aura, &Aura)) -> String {
+    let read = |(a, b): (&Aura, &Aura)| (together(a, b), unheard(a, b), near(a, b));
+    let starts = |x: &Aura| x.phrases.iter().map(|p| p.start).collect::<Vec<_>>();
+    let mut said = Vec::new();
+    if read(was) != read(now) {
+        said.push("whether they share a beat".to_string());
+    }
+    for (name, x, y) in [("A", was.0, now.0), ("B", was.1, now.1)] {
+        if starts(x).len() != starts(y).len() || starts(x).iter().zip(starts(y)).any(|(m, n)| (m - n).abs() >= 0.05) {
+            said.push(format!("{name}'s phrases ({} -> {})", x.phrases.len(), y.phrases.len()));
+        }
+        if (x.heard_end() - y.heard_end()).abs() > 0.5 {
+            said.push(format!("{name}'s heard end ({:.0} -> {:.0} s)", x.heard_end(), y.heard_end()));
+        }
+    }
+    if said.is_empty() { "its lyrics or stems".to_string() } else { said.join(", ") }
 }
 
 /// Whether a plan made earlier still holds on the songs as heard now (safe, musical, on their form), so new
@@ -2884,6 +2913,77 @@ mod tests {
             let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
             assert!(!p.kind.blend() || p.bars <= 8.0, "trap blends 4-8 bars: {p:?}");
         }
+    }
+
+    /// A 4:18 song at 124 into one at 126, phrases every 16 bars, sung but for each 8's first two bars.
+    fn owner_pair(bars_read: usize, phrased: bool) -> (Aura, Aura) {
+        use super::super::Bar;
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let bar = 240.0 / 124.0;
+        let n = (258.0 / bar) as usize;
+        let phrases = (0..n / 16).map(|i| Phrase { start: (i * 16) as f64 * bar, kind: PhraseKind::Drop, energy: 0 });
+        let bars: Vec<Bar> = (0..bars_read.min(n))
+            .map(|i| Bar { energy: 0.8, bass: 0.4, bright: 0.2, vocal: if i % 8 < 2 { 0.0 } else { 1.0 } })
+            .collect();
+        let phrases = if phrased { phrases.collect() } else { Vec::new() };
+        let a = Aura { bpm: 124.0, grid: true, confidence: 0.9, bar, phrases, bars, ..bare(258.0) };
+        let mut b = Aura { bpm: 126.0, bar: 240.0 / 126.0, ..a.clone() };
+        b.bars.iter_mut().take(16).for_each(|x| x.vocal = 0.0);
+        (a, b)
+    }
+
+    /// The owner's 'flow exit: A at 0:22 of 4:18' and 'craft plain: no recipe has a plan here' on songs still
+    /// decoding: A plays at least real DJs' 65% floor, and a recipe plays the mix, its waveform whole or not.
+    #[test]
+    fn a_song_still_decoding_plays_most_of_itself_and_gets_a_recipe() {
+        for (read, phrased) in [(usize::MAX, true), (32, true), (32, false), (usize::MAX, false)] {
+            let (a, b) = owner_pair(read, phrased);
+            for s in 1..8 {
+                let known = Known::default();
+                let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+                let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+                let gone = if p.kind.cut() { p.out_at + p.bars * a.bar } else { p.out_at };
+                let case = format!("read {read}, phrased {phrased}, seed {s}: {p:?}");
+                assert!(gone >= 0.65 * a.length - 1e-3, "left at {gone:.0} of {:.0} s, {case}", a.length);
+                assert!(Recipe::of(&p).is_some(), "no recipe, {case}");
+            }
+        }
+    }
+
+    /// The log's 'the player mixes into deck 0 now' then 'mix done in ~1 s': a tapped song comes in over four
+    /// seconds at least, never by a cut.
+    #[test]
+    fn a_tapped_song_blends_in_over_seconds() {
+        for read in [usize::MAX, 32] {
+            let (a, mut b) = owner_pair(read, true);
+            for far in [false, true] {
+                if far {
+                    b.bpm = 150.0;
+                    b.bar = 240.0 / 150.0;
+                }
+                for s in 1..6 {
+                    let known = Known::default();
+                    let ctx = Ctx { last: None, at: Some(60.0), lyric: &[], known: &known };
+                    let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+                    assert!(!p.kind.cut() && p.bars * a.bar >= 4.0 - 1e-6, "far {far}, seed {s}: {p:?}");
+                }
+            }
+        }
+    }
+
+    /// The log's 'planned again, the new analysis broke it ([(113.0, 237.0), ..] -> [same])': the line names
+    /// what the new reading changed, never the grids both readings share.
+    #[test]
+    fn a_replan_names_what_the_new_reading_changed() {
+        let (a, b) = owner_pair(usize::MAX, true);
+        let mut later = b.clone();
+        later.phrases.truncate(3);
+        let why = what_broke((&a, &b), (&a, &later));
+        assert!(why.contains("B's phrases") && !why.contains("A's"), "{why}");
+        assert_eq!(what_broke((&a, &b), (&a, &b)), "its lyrics or stems");
+        let (part, _) = owner_pair(32, true);
+        assert_eq!(part.heard_end(), part.length, "bars read part way say nothing of the end");
     }
 
     /// Close tempos on heard grids get a recipe, never a plain echo, and its swap is off the sung bars.

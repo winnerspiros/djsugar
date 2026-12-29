@@ -46,7 +46,7 @@ mod brain;
 pub mod lyrics;
 mod priors;
 
-pub use brain::{BEAT_GAP, Outcome, PAD_WILD, begun, broke, holds, outcome, remix as remix_program};
+pub use brain::{BEAT_GAP, Outcome, PAD_WILD, begun, broke, holds, outcome, remix as remix_program, what_broke};
 
 /// What the player's chip and the settings call this mode; one place so it can be renamed.
 pub const NAME: &str = "Flow";
@@ -316,6 +316,11 @@ impl Aura {
     /// Where the song stops being heard at its own level, in seconds: the end of its last bar at [`HEARD`],
     /// before any fade-out or silence the file ends on (15 s of it after one song's end).
     pub fn heard_end(&self) -> f64 {
+        // Bars read only part way (the song still decoding) say nothing of its end: it is heard to its length.
+        let read = self.first + self.bars.len() as f64 * self.bar;
+        if self.bar > 0.0 && read < self.length - 2.0 * self.bar {
+            return self.length;
+        }
         match self.bars.iter().rposition(|b| b.energy >= HEARD) {
             Some(i) if self.bar > 0.0 => (self.first + (i + 1) as f64 * self.bar).min(self.length),
             _ => self.length,

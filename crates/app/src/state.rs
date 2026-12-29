@@ -3948,6 +3948,36 @@ impl State {
         Some(i)
     }
 
+    /// Whether the song on the deck after `live` is the one playing (the line went round, or a fetch came back
+    /// as it): never mixed into itself. The deck is let go once, so the line puts another song there.
+    fn twin_next(&mut self, live: usize) -> bool {
+        let o = 1 - live;
+        let (Some(x), Some(y)) = (&self.decks[live].loaded, &self.decks[o].loaded) else { return false };
+        let same = crate::related::song_key(&x.entry.title) == crate::related::song_key(&y.entry.title)
+            && x.entry.artist.to_lowercase() == y.entry.artist.to_lowercase();
+        if !same || self.telemetry.decks[o].playing || !self.listen_drives() {
+            return false;
+        }
+        if self.listen.spent[o] != self.decks[o].load_number {
+            crate::log::note(&format!(
+                "flow: deck {o} holds \"{}\", the song playing: another song is lined up instead",
+                y.entry.title
+            ));
+            self.listen.spent[o] = self.decks[o].load_number;
+            self.listen.radio_for = None;
+            self.flow_plan = None;
+        }
+        true
+    }
+
+    /// Whether a song by `title` and `artist` is on a deck now or, with `ever`, played already this session.
+    fn played_song(&self, title: &str, artist: &str, ever: bool) -> bool {
+        let key = (crate::related::song_key(title), artist.to_lowercase());
+        let of = |e: &Entry| (crate::related::song_key(&e.title), e.artist.to_lowercase()) == key;
+        self.decks.iter().filter_map(|d| d.loaded.as_ref()).any(|l| of(&l.entry))
+            || ever && self.listen_played.iter().filter_map(|k| self.entry_by_key(k)).any(|i| of(&self.entries[i]))
+    }
+
     /// Whether the library's song `i` is the one sounding on a deck now.
     fn song_sounding(&self, i: usize) -> bool {
         let Some(key) = self.entries.get(i).map(entry_key) else { return false };
@@ -4919,7 +4949,12 @@ impl State {
         // So is one made before the rest of a song's analysis came in: its waveform, phrases, key, beats or stems.
         let heard = [live, 1 - live].map(|d| self.flow_heard_of(d));
         let grew = heard != [self.flow_seen[live], self.flow_seen[1 - live]];
-        if self.flow.is_none() && (moved || grew) && self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
+        // A plan about to play is played: replanned in its last seconds, the new one came back past its point.
+        let at = self.decks[live].seconds(self.telemetry.decks[live].position);
+        let imminent =
+            self.flow_plan.is_some_and(|(.., p)| (0.0..=crate::flow::timing::LEAD).contains(&(p.out_at - at)));
+        if self.flow.is_none() && (moved || grew) && !imminent && self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair)
+        {
             // New analysis replans only a plan it broke (tempo gap, form, voices); a plan that holds is kept.
             let plan = self.flow_plan.map(|(.., p)| p);
             let (a, b) = (self.aura_of(live), self.aura_of(1 - live));
@@ -4933,7 +4968,10 @@ impl State {
             let unbroken = |a: &crate::flow::Aura, b: &crate::flow::Aura, p: &crate::flow::Plan| {
                 was.is_some_and(|(x, y)| !crate::flow::broke((x, y), (a, b), p))
             };
-            if alike || (!moved && matches!((&a, &b, plan), (Some(a), Some(b), Some(p)) if unbroken(a, b, &p))) {
+            if imminent
+                || alike
+                || (!moved && matches!((&a, &b, plan), (Some(a), Some(b), Some(p)) if unbroken(a, b, &p)))
+            {
                 (self.flow_seen[live], self.flow_seen[1 - live]) = (heard[0], heard[1]);
             } else if let (Some(a), Some(b), Some(p)) = (&a, &b, plan)
                 && crate::flow::holds(a, b, &p)
@@ -4945,8 +4983,14 @@ impl State {
                 self.flow_planned_on = on;
                 (self.flow_seen[live], self.flow_seen[1 - live]) = (heard[0], heard[1]);
             } else {
-                let why = if moved { "the songs' grid or length changed" } else { "the new analysis broke it" };
-                crate::log::note(&format!("flow: planned again, {why} ({:?} -> {on:?})", self.flow_planned_on));
+                let why = match (&a, &b, was) {
+                    _ if moved => format!("the songs' grid or length changed ({:?} -> {on:?})", self.flow_planned_on),
+                    (Some(a), Some(b), Some((x, y))) => {
+                        format!("the new analysis broke it: {}", crate::flow::what_broke((x, y), (a, b)))
+                    }
+                    _ => "a song's analysis is gone".to_string(),
+                };
+                crate::log::note(&format!("flow: planned again, {why}"));
                 self.flow_plan = None;
             }
         }
@@ -4977,7 +5021,9 @@ impl State {
         }
         // A plan is made once, on both songs' analysis: it waits for it while A cannot yet be mixed out of,
         // rather than plan on a placeholder and plan again as each part comes in.
-        if (self.decks[live].analysing || self.decks[1 - live].analysing) && !self.flow_due(live) {
+        // A song still decoding is heard only to where its waveform reached: planned on it, A left at 0:22.
+        let partial = [live, 1 - live].iter().any(|&d| self.decks[d].analysing || !self.flow_decoded(d));
+        if partial && !self.flow_due(live) {
             return;
         }
         // The same pair is planned once; only a new song on either deck asks again.
@@ -5187,6 +5233,11 @@ impl State {
         let rate = f64::from(l.rate.max(1));
         let earliest = crate::flow::timing::PLAYED_LEAST * l.frames as f64 / rate - crate::flow::timing::LEAD;
         self.telemetry.decks[live].position / rate >= earliest
+    }
+
+    /// Whether deck `d`'s song is decoded to its end, its waveform whole.
+    fn flow_decoded(&self, d: usize) -> bool {
+        self.decks[d].loaded.as_ref().is_some_and(|l| l.detail.len() >= (l.frames / DETAIL_FRAMES).max(1))
     }
 
     /// Why deck `d` holds no song Flow may plan into yet: one is being fetched or loaded over it.
@@ -6488,7 +6539,7 @@ impl State {
         let end = at + bars * nominal;
         let aura = self.aura_of(d);
         let next = aura.as_ref().and_then(|a| a.phrases.iter().find(|p| (p.start - end).abs() < a.bar * 0.25));
-        let phrase_end = next.is_some();
+        let phrase_end = ride::on_line(next.is_some(), aura.as_ref().is_some_and(|a| !a.phrases.is_empty()), first);
         let hit = next.is_some_and(|p| matches!(p.kind, PhraseKind::Drop | PhraseKind::Chorus));
         let performer = aura.as_ref().is_some_and(|a| crate::flow::remix::genre_odds(a.genre.as_deref()) > 0.0);
         let words = self.flow_lyrics.get(d).and_then(|x| x.as_ref()).filter(|x| x.0 == load);
@@ -7983,6 +8034,10 @@ impl State {
             self.auto = Some(a);
             return;
         }
+        if self.twin_next(live) {
+            self.auto = Some(a);
+            return;
+        }
         self.flow_ahead_step();
         self.flow_ready(live);
         // Not into a song still loading, unless this one is about to run out.
@@ -8024,7 +8079,9 @@ impl State {
         let mut mix = mix.min(left);
         let quick = std::mem::take(&mut a.quick);
         if quick {
-            mix = mix.min(QUICK_FADE * rate);
+            // Flow with no plan back for a tap still blends over a few seconds: at 0.35 s it was a jump.
+            let fade = if self.flow_on() { TAP_FLOW_FADE } else { QUICK_FADE };
+            mix = mix.min(fade * rate);
         }
         // A mix asked for now is the player's quick one; Flow plans the mixes it is left to choose.
         let asked = quick || a.now;
@@ -14682,6 +14739,8 @@ const FLOW_FALLBACK_BARS: f64 = 4.0;
 const FLOW_FALLBACK_MOST: f64 = 8.0;
 /// How long the crossfade into a song picked or skipped to by hand takes, in seconds.
 const QUICK_FADE: f64 = 0.35;
+/// The same under Flow when its short plan is not back: a fast blend, not a jump.
+const TAP_FLOW_FADE: f64 = 4.0;
 /// Seconds a tempo bend left by a Flow mix called off takes to ease home.
 const FLOW_EASE_SECS: f64 = 6.0;
 /// Listen's pages.
@@ -15250,10 +15309,17 @@ impl State {
         let len = rows.len();
         // Songs no source found this session are passed over as the line reaches them, said once each pass.
         let mut at = line.at;
-        while let Some(r) = line.row(at, len).filter(|&r| at < line.at + len && self.hub.unfound.contains(&rows[r].id))
-        {
-            crate::log::note(&format!("the player passes over \"{}\": it was not found", rows[r].title));
-            self.toast = Some((format!("Skipped \"{}\": not found", rows[r].title), crate::clock::now()));
+        while let Some(r) = line.row(at, len).filter(|_| at < line.at + len) {
+            if self.hub.unfound.contains(&rows[r].id) {
+                crate::log::note(&format!("the player passes over \"{}\": it was not found", rows[r].title));
+                self.toast = Some((format!("Skipped \"{}\": not found", rows[r].title), crate::clock::now()));
+            } else if self.played_song(&rows[r].title, &rows[r].artist, self.listen.repeat != crate::listen::REPEAT_ALL)
+            {
+                // The song playing, or one heard already, is never lined up next: 'DtMF' was mixed into itself.
+                crate::log::note(&format!("the player passes over \"{}\": it played already", rows[r].title));
+            } else {
+                break;
+            }
             at += 1;
         }
         if let Some(r) = line.row(at, len) {
@@ -21108,6 +21174,86 @@ pub(crate) mod tests {
         s.flow_ready(0);
         assert!(s.flow_plan.is_some(), "the songs as heard are unchanged: nothing to plan again on");
         assert_ne!(s.flow_seen, [0; 2]);
+    }
+
+    /// Runs the player as its frames do, with no hand on anything, until `done` or 6000 frames of 50 ms.
+    fn flow_frames(s: &mut super::State, mut done: impl FnMut(&super::State) -> bool) {
+        let rate = 44_100.0;
+        for _ in 0..6000 {
+            for t in s.telemetry.decks.iter_mut().take(2).filter(|t| t.playing) {
+                t.position += rate * 0.05;
+            }
+            s.listen_step();
+            s.auto_step();
+            s.flow_step();
+            crate::clock::pass(std::time::Duration::from_millis(50));
+            if s.flow_asking.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            if done(s) {
+                return;
+            }
+        }
+    }
+
+    /// The owner's test: Flow on in the player, two songs, nothing touched. The mix starts by itself on the
+    /// planned bar, past most of A, though A was still decoding when B came in, and B takes over.
+    #[test]
+    fn flow_mixes_by_itself_on_the_planned_bar_with_no_hand_on_it() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        let whole = s.decks[0].loaded.as_ref().map(|l| l.detail.clone()).expect("loaded");
+        if let Some(l) = &mut s.decks[0].loaded {
+            l.detail = l.detail[..l.detail.len() / 4].into();
+        }
+        s.listen_begin(0);
+        assert!(s.auto.is_some() && s.flow_on(), "the player's tap leaves Flow driving");
+        flow_frames(&mut s, |s| s.decks[0].seconds(s.telemetry.decks[0].position) > 20.0);
+        assert!(s.flow_plan.is_none() && s.flow.is_none(), "no plan on a quarter of A's waveform");
+        if let Some(l) = &mut s.decks[0].loaded {
+            l.detail = whole;
+        }
+        let mut last = None;
+        flow_frames(&mut s, |s| {
+            if s.flow.is_none() {
+                last = s.flow_plan.map(|(.., p)| p);
+            }
+            s.flow.is_some()
+        });
+        let run = s.flow.expect("the mix started by itself");
+        let p = last.expect("a plan was armed");
+        assert_eq!((run.from, run.to), (0, 1));
+        let at = s.decks[0].seconds(s.telemetry.decks[0].position);
+        assert!(at >= p.out_at && at < p.out_at + 2.0, "started at {at:.1} s for a plan at {:.1} s", p.out_at);
+        assert!(p.out_at >= 0.65 * 200.0 - 2.0 * 2.0, "A left at {:.0} of 200 s", p.out_at);
+        flow_frames(&mut s, |s| s.flow.is_none());
+        assert!(s.flow.is_none() && s.telemetry.decks[1].playing, "B plays on once the mix is through");
+        assert_eq!(s.listen_live(), Some(1), "the player follows the song mixed into");
+    }
+
+    /// The log's 'flow: planning "DtMF" -> "DtMF"': the song playing, put on the next deck again, is never
+    /// planned or mixed into; the deck is let go for the line to fill.
+    #[test]
+    fn flow_never_mixes_a_song_into_itself() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[0], Some(120.0));
+        s.listen_begin(0);
+        s.telemetry.decks[0].position = 190.0 * 44_100.0;
+        flow_frames(&mut s, |s| s.telemetry.decks[0].position >= 199.0 * 44_100.0);
+        assert!(s.flow.is_none() && s.flow_plan.is_none() && s.flow_asking.is_none(), "nothing planned into itself");
+        assert!(!s.telemetry.decks[1].playing, "the same song never comes in over itself");
+        assert_eq!(s.listen.spent[1], s.decks[1].load_number, "the deck is let go for another song");
+        assert!(s.played_song(&s.entries[line[0]].title, &s.entries[line[0]].artist, false));
     }
 
     #[test]

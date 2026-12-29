@@ -41,19 +41,24 @@ pub struct Played {
     pub hook: f64,
 }
 
-/// The least share a song's form may let it go at: a second chorus ending earlier is an intro's worth in.
-pub const HOOK_LEAST: f64 = 0.45;
+/// The least share a song's form may let it go at: real DJs' 1st percentile; a chorus ending earlier is passed.
+pub const HOOK_LEAST: f64 = PLAYED_LEAST;
 /// The most share a chorus end chosen by the arc may lie at: later, a DJ has stayed past the song's hook.
-pub const HOOK_MOST: f64 = 0.70;
+pub const HOOK_MOST: f64 = 0.85;
 
-/// The chorus end A goes out after, of its first two after `entered`: the first when the set's arc lifts (a
-/// build keeps moving), else the second; one outside 45-70% of what is left is passed over. 0 for none.
+/// The chorus end A goes out after, of those after `entered` within 65-85% of what is left: the first when the
+/// set's arc lifts (a build keeps moving), else the last. 0 for none: the share floor holds.
 pub fn exit_hook(hooks: &[f64], entered: f64, length: f64, lift: bool) -> f64 {
     let span = (length - entered).max(1e-3);
-    let fits = |t: &&f64| (HOOK_LEAST..=HOOK_MOST).contains(&((**t - entered) / span));
-    let two: Vec<f64> = hooks.iter().copied().filter(|&t| t > entered).take(2).collect();
-    let by_arc = if lift { two.iter().find(fits) } else { two.iter().rev().find(fits) };
-    by_arc.or(two.get(1)).copied().unwrap_or(0.0)
+    let fits = |t: &f64| (HOOK_LEAST..=HOOK_MOST).contains(&((*t - entered) / span));
+    let mut ends = hooks.iter().copied().filter(|&t| t > entered && fits(&t));
+    if lift { ends.next() } else { ends.next_back() }.unwrap_or(0.0)
+}
+
+/// The earliest a planned mix may leave A however its form or analysis reads: [`PLAYED_LEAST`] of what was left
+/// of it when it came in, else just ahead of where it is when that is gone by.
+pub fn floor_out(a: &Aura, played: Played) -> f64 {
+    (played.entered + PLAYED_LEAST * (a.length - played.entered).max(0.0)).max(played.now + LEAD)
 }
 
 impl Played {
@@ -88,7 +93,7 @@ pub fn in_ok(b: &Aura, in_at: f64) -> bool {
 /// played [`PLAYED_LEAST`] of what was left of it when it came in; never so late a `bars`-bar window no longer fits.
 pub fn earliest_out(a: &Aura, played: Played, bars: f64) -> f64 {
     let least = played.entered + played.least() * (a.length - played.entered).max(0.0);
-    // After the second chorus or drop, as a club DJ leaves a song (50-70% for rap): before the share floor.
+    // After the chorus the arc chose, as a DJ leaves a song: before the setting's share, never under the floor.
     let hook = played.hook.max(played.entered + HOOK_LEAST * (a.length - played.entered).max(0.0));
     let least = if played.hook > 0.0 { least.min(hook) } else { least };
     let room = (a.heard_end() - bars.max(1.0) * a.bar).max(0.0);
@@ -262,22 +267,21 @@ pub(crate) mod tests {
         // Near the end only what fits is left, never behind where A is.
         let e = earliest_out(&a, Played { entered: 0.0, now: 265.0, setting: 0, hook: 0.0 }, 4.0);
         assert!(e >= 265.0);
-        // A second chorus ending at 55% lets a song go there, before the radio share; at 30%, at 45%.
+        // A chorus ending at 75% lets a song go there, before the radio share; at 30%, at the 65% floor.
         let hook = |hook: f64| earliest_out(&a, Played { entered: 0.0, now: 0.0, setting: 0, hook }, 4.0) / a.length;
-        assert!((hook(0.55 * a.length) - 0.55).abs() < 1e-6, "{}", hook(0.55 * a.length));
+        assert!((hook(0.75 * a.length) - 0.75).abs() < 1e-6, "{}", hook(0.75 * a.length));
         assert!((hook(0.3 * a.length) - HOOK_LEAST).abs() < 1e-6);
     }
 
     #[test]
     fn the_arc_picks_the_first_chorus_to_build_and_the_second_to_hold() {
-        // Choruses end at 30%, 50% and 68% of a 200 s song; a build leaves after the first in 45-70%.
-        let hooks = [60.0, 100.0, 136.0];
-        assert_eq!(exit_hook(&hooks, 0.0, 200.0, true), 100.0);
-        assert_eq!(exit_hook(&[100.0, 136.0], 0.0, 200.0, true), 100.0);
-        assert_eq!(exit_hook(&[100.0, 136.0], 0.0, 200.0, false), 136.0);
-        // A second chorus past 70% is passed over for the first; none in the window keeps the second.
-        assert_eq!(exit_hook(&[100.0, 170.0], 0.0, 200.0, false), 100.0);
-        assert_eq!(exit_hook(&[40.0, 60.0], 0.0, 200.0, true), 60.0);
+        // Choruses end at 30%, 50%, 68% and 80% of a 200 s song; a build leaves after the first in 65-85%.
+        let hooks = [60.0, 100.0, 136.0, 160.0];
+        assert_eq!(exit_hook(&hooks, 0.0, 200.0, true), 136.0);
+        assert_eq!(exit_hook(&hooks, 0.0, 200.0, false), 160.0);
+        // Past 85% or under 65% is passed over: the share floor holds instead.
+        assert_eq!(exit_hook(&[100.0, 180.0], 0.0, 200.0, false), 0.0);
+        assert_eq!(exit_hook(&[40.0, 60.0], 0.0, 200.0, true), 0.0);
         assert_eq!(exit_hook(&[], 0.0, 200.0, true), 0.0);
     }
 

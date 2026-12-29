@@ -522,6 +522,12 @@ pub fn plan(w: &Window, prior: &Prior, seed: u64) -> Vec<Lane> {
 /// Bars a ride plans at once: a window's lanes are sent as it begins.
 pub const WINDOW_BARS: u32 = 4;
 
+/// Whether the window from bar `first` ends on a line a move may lead into: a phrase start where the song has
+/// phrases, else every 8th bar of its grid. Waiting on phrases a song had none of, rides ended with 0 moves.
+pub fn on_line(phrase_next: bool, has_phrases: bool, first: i64) -> bool {
+    phrase_next || (!has_phrases && (first + i64::from(WINDOW_BARS)).rem_euclid(8) == 0)
+}
+
 /// A ride under way on one deck: what it found, the lanes waiting to be sent (with the second their window's
 /// first downbeat falls at in the track) and until when each control is taken.
 #[derive(Clone, Debug)]
@@ -764,6 +770,15 @@ mod tests {
         assert_eq!(r.hold(), vec![Target::Eq(0)], "the lane under way is stopped");
         assert!(r.waiting.is_empty() && r.busy.is_empty(), "nothing is sent under the hand");
         assert_eq!((r.next, r.owed), (12, 3.0), "the ride goes on where it was");
+    }
+
+    /// The log's 'ride on deck N ends: 0 lanes, 0 moves': a song with no phrases read still rides on 8-bar lines.
+    #[test]
+    fn a_song_with_no_phrases_rides_on_eight_bar_lines() {
+        let lines: Vec<i64> = (0..24).filter(|&k| on_line(false, false, k)).collect();
+        assert_eq!(lines, vec![4, 12, 20]);
+        assert!(!on_line(false, true, 4), "phrases read: only their own lines");
+        assert!(on_line(true, true, 3));
     }
 
     #[test]
