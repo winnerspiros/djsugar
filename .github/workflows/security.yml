@@ -137,7 +137,7 @@ jobs:
           category: zizmor
       - run: uvx zizmor --min-severity high --min-confidence high .github/workflows
 
-  # Every push; the Scorecard action takes no pull request events.
+  # Every push to rust, by the Scorecard CLI (v5.7.0, pinned by digest).
   scorecard:
     if: github.event_name != 'pull_request'
     name: OpenSSF Scorecard
@@ -146,18 +146,21 @@ jobs:
     permissions:
       contents: read
       security-events: write
-      id-token: write
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ossf/scorecard-action@4eaacf0543bb3f2c246792bd56e8cdeffafb205a # v2.4.3
-        with:
-          results_file: scorecard.sarif
-          results_format: sarif
-          # Publishing needs the default branch (main), which this is not: the SARIF goes to code scanning only.
-          publish_results: false
+      # The Scorecard CLI itself: the action refuses any branch but the default (main). Nothing is published.
+      - name: Scorecard
+        env:
+          GITHUB_AUTH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: >-
+          docker run --rm -e GITHUB_AUTH_TOKEN
+          ghcr.io/ossf/scorecard@sha256:70b14bcf41b0a1dda48742257a95bf284f81a6dca866e5c96e3f533bb102666f
+          --repo=github.com/winnerspiros/djsugar --commit="$SHA" --format=sarif --show-details
+          > scorecard.sarif
       - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: scorecard.sarif
