@@ -97,11 +97,17 @@ pub fn pad(p: &mut Painter, s: &mut State, b: Rect, d: usize, i: usize, radius: 
         p.glow(r.x, r.y, r.w, r.h, radius, radius * 1.4, fade(c, (wash * 120.0) as u32));
     }
     let a = |base: f32, gain: f32| (base + gain * wash).clamp(0.0, 255.0) as u32;
-    p.gradient(r.x, r.y, r.w, r.h, radius, fade(c, a(26.0, 150.0)), fade(c, a(10.0, 70.0)), 1.0, if on {
-        fade(c, a(120.0, 120.0))
-    } else {
-        fade(BORDER, 0xe0)
-    });
+    p.gradient(
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        radius,
+        fade(c, a(26.0, 150.0)),
+        fade(c, a(10.0, 70.0)),
+        1.0,
+        if on { fade(c, a(120.0, 120.0)) } else { fade(BORDER, 0xe0) },
+    );
     // The glass's lit upper edge.
     p.rect(r.x + radius * 0.6, r.y + 1.5, r.w - radius * 1.2, 1.0, 0.5, fade(TEXT, a(26.0, 40.0)));
     let ink = if on { TEXT } else { DIM };
@@ -177,7 +183,11 @@ fn icon(p: &mut Painter, (cx, cy): (f32, f32), z: f32, k: u8, ink: u32, beat: f3
         Family::Roll => {
             p.arc(cx, cy, h * 0.7, w, 0.1, 0.78, ink);
             let (ax, ay) = (cx + h * 0.42, cy - h * 0.58);
-            p.tri([(ax - h * 0.3, ay - h * 0.2), (ax + h * 0.12, ay - h * 0.02), (ax - h * 0.2, ay + h * 0.32)], 0.5, ink);
+            p.tri(
+                [(ax - h * 0.3, ay - h * 0.2), (ax + h * 0.12, ay - h * 0.02), (ax - h * 0.2, ay + h * 0.32)],
+                0.5,
+                ink,
+            );
         }
         Family::Stop => {
             p.line((cx - h, cy - h * 0.5), (cx, cy - h * 0.35), w, ink);

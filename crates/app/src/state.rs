@@ -1361,7 +1361,6 @@ pub enum Mode {
 /// The stems in the engine's order.
 pub const STEMS: [&str; 4] = ["DRUMS", "BASS", "INST", "VOCAL"];
 
-
 pub const LOOP_BEATS: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
 
 #[derive(Debug)]
@@ -3138,7 +3137,12 @@ impl State {
     pub fn animating(&self) -> bool {
         self.glide.iter().any(Option::is_some)
             || self.recorder.is_some()
-            || self.fx_pad_at.iter().flatten().flatten().any(|&t| crate::clock::elapsed(t).as_secs_f32() < crate::fxpads::SETTLE)
+            || self
+                .fx_pad_at
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|&t| crate::clock::elapsed(t).as_secs_f32() < crate::fxpads::SETTLE)
             || self.telemetry.decks.iter().any(|d| d.playing)
             || !self.drags.is_empty()
             || self.wave_glide.iter().any(Option::is_some)
@@ -10144,9 +10148,11 @@ impl State {
             self.wins.open(w, at);
         }
         // Held or right clicked, an FX box opens its effect's XY pad, playing.
-        if let Some(g) = self.drags.iter_mut().find(|g| {
-            long(g) && matches!(g.target, Some(Target::Pad(d, _)) if self.decks[d].mode == Mode::Fx)
-        }) && let Some(Target::Pad(d, i)) = g.target
+        if let Some(g) = self
+            .drags
+            .iter_mut()
+            .find(|g| long(g) && matches!(g.target, Some(Target::Pad(d, _)) if self.decks[d].mode == Mode::Fx))
+            && let Some(Target::Pad(d, i)) = g.target
         {
             g.moved = true;
             let at = g.start;
@@ -15168,7 +15174,7 @@ impl State {
             // Playing is the player's one truth, as the notification shows it: a mix's other deck counts too.
             let playing = self.sounding();
             // A play or pause right after the state told changed is the system echoing it, not a hand.
-            let echo = self.media_said.is_some_and(|(_, t)| t.elapsed() < MEDIA_ECHO);
+            let echo = self.media_said.is_some_and(|(_, t)| crate::clock::elapsed(t) < MEDIA_ECHO);
             if echo && matches!(p, Press::Toggle | Press::Play | Press::Pause) {
                 crate::log::note(&format!("the phone's media controls sent {p:?} just after being told: not a press"));
                 continue;
@@ -15216,7 +15222,7 @@ impl State {
         });
         let on = self.sounding();
         if self.media_said.is_none_or(|(was, _)| was != on) {
-            self.media_said = Some((on, std::time::Instant::now()));
+            self.media_said = Some((on, crate::clock::now()));
         }
         let art = live.and_then(|(_, l)| l.art.clone());
         self.media.tell(now, art.as_ref());
@@ -21973,6 +21979,8 @@ pub(crate) mod tests {
             crate::clock::pass(std::time::Duration::from_millis(50));
         }
         assert!(s.flow.is_some_and(|r| !r.fired), "mid-mix, its spinback still to come");
+        // A hand on the notification, well after the app last told it the state (sooner is the system's echo).
+        crate::clock::pass(MEDIA_ECHO);
         s.media.push(crate::media::Press::Pause);
         s.media_tick();
         assert!(s.flow.is_none(), "the pause called the mix off");
