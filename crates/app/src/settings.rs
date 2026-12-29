@@ -1134,6 +1134,7 @@ pub fn page(
             Row::Opt(Opt::ResetEq),
             Row::Opt(Opt::ResetGain),
             Row::Heading("LISTEN"),
+            Row::Action(Target::Eq(crate::listen::equalizer::Tap::Open), "Equalizer".into()),
             Row::Opt(Opt::ListenMix),
             Row::Opt(Opt::FlowSetting),
             Row::Opt(Opt::FlowRide),

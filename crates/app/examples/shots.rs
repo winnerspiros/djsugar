@@ -247,6 +247,30 @@ fn fit(out: &Path) {
     }
 }
 
+/// The equalizer's sheet over the player's home, a preset picked and settled, upright on a phone and on a desktop.
+fn equalizer(out: &Path) {
+    for (name, w, h, scale) in [("eq-phone", 1080, 2400, 2.625 * 0.45), ("eq-desktop", 1920, 1080, 1.0)] {
+        let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+        let mut ui = Ui::new(read_dir_sample);
+        ui.resize(w, h, scale);
+        ui.render(&mut r);
+        if !ui.tap("View(Lib)") {
+            via_decks(&mut ui, &mut r, "View(Lib)");
+        }
+        ui.render(&mut r);
+        ui.tap("ListenTab(0)");
+        ui.render(&mut r);
+        assert!(ui.tap("Eq(Open)"), "{name}: no equalizer button on the player's home");
+        ui.render(&mut r);
+        ui.tap("Eq(Preset(7))");
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            ui.render(&mut r);
+        }
+        save(&r, &out.join(format!("{name}.png")));
+    }
+}
+
 /// The Lighting tab on a landscape phone and a desktop: the setup pages, then the show with each pad bank.
 fn lighting(out: &Path) {
     for (name, w, h) in [("light-phone", 915, 412), ("light-desktop", 1920, 1080)] {
@@ -407,6 +431,11 @@ fn main() {
     // DJSUGAR_SHOTS_FIT draws only the decks and the player on screens from a laptop's to 4K and a phone's.
     if std::env::var_os("DJSUGAR_SHOTS_FIT").is_some() {
         fit(&out);
+        return;
+    }
+    // DJSUGAR_SHOTS_EQ draws only the equalizer's sheet, opened from the player's home, on a phone and a desktop.
+    if std::env::var_os("DJSUGAR_SHOTS_EQ").is_some() {
+        equalizer(&out);
         return;
     }
     let lit = std::env::var_os("DJSUGAR_SHOTS_LIGHT").is_some();

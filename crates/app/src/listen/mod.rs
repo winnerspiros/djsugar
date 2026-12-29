@@ -5,6 +5,7 @@
 pub(crate) mod alike;
 pub(crate) mod browse;
 pub(crate) mod cheer;
+pub(crate) mod equalizer;
 mod find;
 pub(crate) mod glass;
 mod history;
@@ -94,6 +95,8 @@ pub const PULL_TO_REFRESH: f32 = 56.0;
 #[derive(Debug)]
 pub struct Player {
     springs: Springs,
+    /// The listener's equalizer: its settings and its sheet.
+    pub eq: equalizer::Equalizer,
     pub scroll: [Scroll; 8],
     /// Where each of those lists was last drawn, for the wheel.
     pub areas: [Rect; 8],
@@ -273,6 +276,7 @@ impl Default for Player {
     fn default() -> Self {
         Self {
             springs: Springs::default(),
+            eq: equalizer::Equalizer::load(),
             scroll: [Scroll::default(); 8],
             areas: [Rect::default(); 8],
             open: false,

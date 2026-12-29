@@ -289,6 +289,8 @@ const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(350);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Play(usize),
+    /// Something on the equalizer's sheet, or a way to open it.
+    Eq(crate::listen::equalizer::Tap),
     /// Something in the Games tab.
     Games(crate::games::Tap),
     /// Settings › Analysis: deletes the kept stems, or the small per-song caches.
@@ -3148,6 +3150,7 @@ impl State {
             || crate::models::getting().is_some()
             || self.settling()
             || (self.view == View::Lib && self.listen.moving())
+            || self.listen.eq.moving()
             || (self.view == View::Prepare && (self.prepare.moving() || self.prepare.drifting(self)))
             || (self.view == View::Create && self.create.moving())
             || self.games_moving()
@@ -3218,7 +3221,9 @@ impl State {
         let lib = self.view == View::Lib;
         Pace {
             lib,
-            touch: held || (lib && (self.listen.quick() || self.videos.as_ref().is_some_and(|v| v.fading()))),
+            touch: held
+                || self.listen.eq.moving()
+                || (lib && (self.listen.quick() || self.videos.as_ref().is_some_and(|v| v.fading()))),
             video: lib && self.videos.as_ref().is_some_and(crate::video::Videos::moving),
             smooth: crate::video::smooth(),
             woken: crate::video::WAKES,
@@ -9343,6 +9348,10 @@ impl State {
         if std::mem::take(&mut self.quit_ask) {
             return true;
         }
+        if self.listen.eq.open {
+            self.eq_close();
+            return true;
+        }
         // Over full screen Back closes a song's menu held open on the search, then the search.
         if self.film_finding() {
             if self.listen.menu.take().is_none() {
@@ -9500,6 +9509,9 @@ impl State {
     }
 
     fn key_press(&mut self, key: Key, m: Mods) {
+        if key == Key::Escape && self.listen.eq.open {
+            return self.eq_close();
+        }
         // In a text field the space bar types a space, whatever else it does.
         if key == Key::Space && self.typing() && !m.ctrl && self.binding.is_none() {
             self.type_text(" ");
@@ -12036,6 +12048,9 @@ impl State {
     fn press(&mut self, t: Target, x: f32, y: f32) {
         // Any gesture on the app's own controls counts as the listener's hands for Flow's remix moments.
         self.flow_touch = Some(crate::clock::now());
+        if let Target::Eq(t) = t {
+            return self.eq_press(t, x, y);
+        }
         if self.float_press(t) {
             return;
         }
@@ -13302,6 +13317,9 @@ impl State {
     fn release(&mut self, id: u64, y: f32) {
         let Some(i) = self.drags.iter().position(|d| d.id == id) else { return };
         let d = self.drags.swap_remove(i);
+        if let Some(Target::Eq(_)) = d.target {
+            return self.eq_release();
+        }
         if let Some(Target::FlowThumb(_)) = d.target {
             match self.listen.cheer.let_go() {
                 Some((up, level)) if self.hit(d.last.0, d.last.1) == d.target => self.flow_thumb(up, level),
@@ -13973,6 +13991,9 @@ impl State {
 
     fn drag(&mut self, t: Target, x: f32, y: f32, delta: (f32, f32)) {
         self.flow_touch = Some(crate::clock::now());
+        if let Target::Eq(t) = t {
+            return self.eq_drag(t, x, y);
+        }
         if let Target::Light(t) = t {
             return self.light_at(t, x, y, delta);
         }
@@ -17300,6 +17321,11 @@ impl State {
     /// One of the engine's controls; 0 without an engine.
     pub(crate) fn ctl(&self, group: &str, item: &str) -> f64 {
         self.control.as_deref().map_or(0.0, |c| c.value(group, item))
+    }
+
+    /// Whether there is an engine to hand controls to.
+    pub(crate) fn has_engine(&self) -> bool {
+        self.control.is_some()
     }
 
     pub(crate) fn ctl_set(&mut self, group: &str, item: &str, v: f64) {

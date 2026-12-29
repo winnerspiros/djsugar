@@ -410,6 +410,17 @@ pub fn save_lighting(text: &str) {
     let _ = std::fs::write(d.join("lighting.txt"), text);
 }
 
+/// The listener's equalizer (see `listen::equalizer::Kept`) as `key=value` lines.
+pub fn save_equalizer(text: &str) {
+    let Some(d) = dir() else { return };
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("equalizer.txt"), text);
+}
+
+pub fn load_equalizer() -> String {
+    dir().and_then(|d| std::fs::read_to_string(d.join("equalizer.txt")).ok()).unwrap_or_default()
+}
+
 pub fn load_lighting() -> String {
     dir().and_then(|d| std::fs::read_to_string(d.join("lighting.txt")).ok()).unwrap_or_default()
 }

@@ -260,6 +260,12 @@ pub fn home(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
         round(p, s, find, 24.0, 0x20, key(K_PRESS, 40), Target::ListenTab(LISTEN_SEARCH));
         mark(p, Mark::Search, find, 9.5, TEXT);
     }
+    // The equalizer, beside search (or in its place on the narrowest phones).
+    let eq_x = if cx - 24.0 >= title { cx - 56.0 } else { cx };
+    if eq_x - 24.0 >= title {
+        let pal = s.listen.palette.1[2];
+        super::equalizer::home_button(p, s, (eq_x, y + 30.0), pal);
+    }
     y += 80.0;
     let mut cx = x;
     cx += pill(p, s, (cx, y), (Mark::Play, "Play all", true), 41, Target::ListenAll) + 8.0;

@@ -952,6 +952,8 @@ pub(crate) struct MasterControls {
     /// `[Master] air_ceiling`: the limiter's ceiling in dBTP while recording
     /// or on air (-1 or -2).
     pub(crate) air_ceiling: ControlHandle,
+    /// `[Master] eq_*`: the listener's equalizer on the main output.
+    pub(crate) eq: crate::master_eq::EqControls,
     /// `[Master] deck_tap`: what the deck and sampler outputs carry, 0
     /// Clean, 1 Pre-fader (to start), 2 Post-fader (see
     /// [`crate::engine::DeckTap`]).
@@ -1077,6 +1079,7 @@ pub(crate) fn create_global_controls(reg: &ControlRegistry) -> MasterControls {
             0.0,
             Behavior::Free,
         ),
+        eq: crate::master_eq::EqControls::new(reg),
         deck_tap: reg.create("[Master]", "deck_tap", 1.0, 0.0, 2.0, Behavior::Free),
         external_mixer: reg.toggle("[Master]", "external_mixer"),
         record_source: reg.create(

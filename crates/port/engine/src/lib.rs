@@ -76,6 +76,7 @@ pub mod loader;
 pub mod looper;
 pub mod loudness;
 pub mod lyrics;
+pub mod master_eq;
 pub mod meter;
 pub mod midi_clock;
 pub mod mtc;

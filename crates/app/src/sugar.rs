@@ -395,6 +395,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     crate::prefs::overlay(p, s, w, h);
     crate::prefs::bar_menus(p, s, w, h);
     crate::editor_ui::draw(p, s, w, h);
+    // The equalizer's sheet over everything, settings included, so Back from it lands where it was opened.
+    crate::listen::equalizer::paint(p, s, w, h);
 }
 
 /// The views as the narrow toolbar picks them, in the area under the top bar.

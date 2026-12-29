@@ -2256,6 +2256,8 @@ pub struct Engine {
     xfade: [f32; NUM_DECKS],
     /// Seconds played, for blinking indicators.
     clock: f64,
+    /// The listener's equalizer, just before the limiter.
+    master_eq: crate::master_eq::MasterEq,
     limiter: Limiter,
     visual: Arc<VisualPositions>,
     link: Link,
@@ -2620,6 +2622,7 @@ impl Engine {
                 balance: 0.0,
                 xfade: [1.0; NUM_DECKS],
                 clock: 0.0,
+                master_eq: crate::master_eq::MasterEq::new(sample_rate),
                 limiter: Limiter::new(sample_rate, LIMIT_CEILING),
                 tone_frame: 0,
             },
@@ -4160,6 +4163,7 @@ impl Engine {
         if ceiling != self.limiter.ceiling() {
             self.limiter.set_ceiling(ceiling);
         }
+        self.master_eq.set(&self.master.eq.read());
         let auto_gain_on = self.master.auto_gain.get_bool();
         let auto_gain_target = self.master.auto_gain_target.get() as f32;
         let balance_target = self.master.balance.get() as f32;
@@ -5084,6 +5088,9 @@ impl Engine {
                 hot[c] = main[c] * mg;
                 master_clip[c] |= hot[c].abs() > 1.0;
             }
+            // The listener's equalizer is on what is heard from the main mix (the player, the decks, Flow),
+            // never on the headphones' cue; the limiter after it keeps its boosts from clipping.
+            let hot = self.master_eq.process(hot);
             // Limited rather than clipped when the mix runs hot.
             let limited = self.limiter.process(hot);
             for c in 0..2 {
@@ -9247,6 +9254,46 @@ mod tests {
         tone.set(0.0);
         run(2);
         assert!(peak(&run(2)) < 1e-6);
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn the_listeners_equalizer_shapes_the_main_mix_never_the_cue() {
+        let (reg, mut engine, _input) = setup();
+        let eq = |item: &str| reg.get(crate::master_eq::GROUP, item).unwrap();
+        let mut run = |channels: usize| {
+            let mut buf = vec![0.0f32; 9600 * channels];
+            engine.process(&mut buf, channels);
+            buf
+        };
+        // The cue alone (the test tone in the headphones), the same with the equalizer at full or off.
+        reg.get("[Master]", "headMix").unwrap().set(-1.0);
+        reg.get("[Master]", "test_tone").unwrap().set(2.0);
+        run(4);
+        let phones = |b: &[f32]| b.chunks(4).flat_map(|f| [f[2], f[3]]).collect::<Vec<f32>>();
+        let plain = phones(&run(4));
+        eq(crate::master_eq::ON).set(1.0);
+        for item in crate::master_eq::BAND_ITEMS {
+            eq(item).set(12.0);
+        }
+        for item in [crate::master_eq::BASS, crate::master_eq::LOUDNESS, crate::master_eq::VIRTUALIZER] {
+            eq(item).set(1.0);
+        }
+        eq(crate::master_eq::PREAMP).set(6.0);
+        run(4);
+        // The tone runs on, so its level is compared, not its samples.
+        let rms = |v: &[f32]| (v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        let shaped = phones(&run(4));
+        assert!((rms(&shaped) / rms(&plain) - 1.0).abs() < 1e-3, "the cue is never equalized");
+        // In the main mix, everything at full is louder yet never past the limiter's ceiling.
+        reg.get("[Master]", "test_tone").unwrap().set(1.0);
+        eq(crate::master_eq::ON).set(0.0);
+        run(2);
+        let flat = peak(&run(2));
+        eq(crate::master_eq::ON).set(1.0);
+        run(2);
+        let hot = peak(&run(2));
+        assert!(hot > flat * 2.0 && hot <= LIMIT_CEILING + 1e-4, "{flat} became {hot}");
     }
 
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
