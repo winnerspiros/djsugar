@@ -599,7 +599,7 @@ fn curve(p: &mut Painter, s: &mut State, r: Rect, accent: u32) {
     let eq_clock = s.listen.eq.springs.clock;
     let small = Style::new(11.0, Weight::Semibold, SOFT);
     let y_of = |db: f32| r.y + r.h * 0.5 - db / eng::RANGE_DB * r.h * 0.5;
-    p.rect(r.x, r.y, r.w, r.h, 20.0, fade(BLACK, 0x5c));
+    p.rect(r.x, r.y, r.w, r.h, 20.0, fade(mix(NIGHT, BLACK, 0.6), 0xf2));
     p.gradient(r.x, r.y, r.w, r.h, 20.0, fade(WHITE, 0x06), fade(WHITE, 0x01), 0.0, 0);
     for db in [-12.0f32, -6.0, 0.0, 6.0, 12.0] {
         let y = y_of(db).clamp(r.y + 1.0, r.y + r.h - 1.0);

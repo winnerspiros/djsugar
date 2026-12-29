@@ -133,6 +133,17 @@ pub fn pane_with(p: &mut Painter, r: Rect, radius: f32, tint: u32, k: f32) {
 pub fn sheet(p: &mut Painter, r: Rect, radius: f32, pal: Palette, k: f32) {
     let ground = mix(mix(pal.deep, NIGHT, 0.62), BLACK, 0.12);
     p.glass(r.x, r.y, r.w, r.h, radius, fade(ground, 0xd8), fade(BLACK, 0x48), k);
+    // The pane alone lets the page's covers through as squares; a near-solid body inside its rim hides them,
+    // leaving the lit edge to show it is glass.
+    let e = 1.5;
+    p.rect(
+        r.x + e,
+        r.y + e,
+        r.w - e * 2.0,
+        r.h - e * 2.0,
+        radius - e,
+        fade(ground, (k.clamp(0.0, 1.0) * 235.0) as u32),
+    );
 }
 
 /// A button of glass: a small flat pane with a fine rim and `strength` of white in it, laid with the panes
