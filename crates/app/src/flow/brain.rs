@@ -154,6 +154,8 @@ const NET_SHARE: f32 = 0.5;
 /// technique model beats the majority class on held-out mixes (odj `technique_train.py` `ship`; now 36% vs 45%),
 /// so meanwhile only the overlap model's lengths are used; 0.4 when it ships.
 const TECH_SHARE: f32 = 0.0;
+/// Weight of the learned effect rate's draw: whether this seam gets an effect, a loop or none, and which.
+const RATE_SHARE: f32 = 1.0;
 /// Weight on the real seams' prior over a plan's length for where it leaves A and enters B.
 const IMITATE_SHARE: f32 = 0.25;
 /// Weight of the learned planner's log share of the plan's exit and entry bars.
@@ -548,6 +550,7 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
             && in_time(a, b, p)
             && timed(a, b, p, ctx)
             && (!p.stems || ctx.known.stems_pace.is_none_or(|v| super::stems_in_time(a, b, p, ctx.known.played.now, v)))
+            && super::fx_rate::allowed(a, b, p)
     };
     let pool: Vec<(Plan, f32)> = candidates(a, b, ctx, &mut seed)
         .into_iter()
@@ -585,12 +588,14 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
         .collect();
     let plans: Vec<&Plan> = scored.iter().map(|s| &s.1).collect();
     let net = net_scores(a, b, &plans, ctx.known);
+    let rate_draw = super::fx_rate::draw(pair_key);
     for (s, n) in scored.iter_mut().zip(net) {
         s.0 += NET_SHARE * n;
         if TECH_SHARE > 0.0 {
             s.0 += TECH_SHARE * super::technique::prior(a, b, &s.1);
         }
         s.0 += IMITATE_SHARE * super::imitate::prior(a, b, &s.1);
+        s.0 += RATE_SHARE * super::fx_rate::prior(a, b, &s.1, rate_draw).0;
     }
     let last = super::seamplan::memory().lock().map_or(None, |m| m.last.filter(|_| ctx.last.is_some()));
     let now = super::taste::now();
@@ -1582,12 +1587,18 @@ fn fx_features(a: &Aura, b: &Aura, p: &Plan, drop_align: bool) -> [f32; FX_NF] {
         x[0] = 1.0;
         x[11] = m.wet.to.max(m.wet.from);
         x[12] = span(m.beats);
-        x[13] = i.rare;
         // The next song's accents on its drop, the first's moves on its way out; motion anywhere.
         let fits = if m.next { (m.at - p.bars).abs() < 0.51 && drop_align } else { ends(m.at, m.beats) };
         x[14] = if fits || i.family == Family::Motion { 1.0 } else { -0.5 };
         x[15] = fx::genre_fit(genre, i.family);
     }
+    // How much less likely the seam makes the plan's move (none included) than the global rate; the fixed rarity
+    // only while the learned rate is off.
+    x[13] = if super::fx_rate::get().ship {
+        (-super::fx_rate::prior(a, b, p, 1.0).1).clamp(-2.0, 2.0)
+    } else {
+        p.fx.map_or(0.0, |m| m.info().rare)
+    };
     if let Some(s) = p.station {
         let f = fx::scene_family(s.scene);
         fam(f, &mut x);
@@ -2149,6 +2160,10 @@ fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
     let moving: Vec<&str> = p.layers.iter().flatten().filter_map(compose::move_type).collect();
     let types: Vec<&[&str]> = options.iter().map(|o| o.1).collect();
     let pick = options[prior.pick(&types, &moving, next(seed))].0;
+    // Effects and loops as often as DJs reach for them on a seam like this, not at one rate for every pair.
+    if matches!(pick, Pick::Fx | Pick::Loop) && f64::from(next(seed)) > super::fx_rate::lift(a, m.b, p) {
+        return None;
+    }
     let side = if m.remix { 0 } else { u8::from(next(seed) < 0.3) };
     let layer = |side: u8, mv: Move| Some(Layer { side, mv, words: false });
     match pick {
@@ -2159,6 +2174,9 @@ fn propose(m: &Menu, p: &Plan, seed: &mut u64) -> Option<Layer> {
                 return Some(l);
             }
             let mut f = fx::sample_fx_like(p.kind, p.bars, &moving, seed);
+            if f.info().family == Family::Delay {
+                return None;
+            }
             f.next &= !m.remix;
             layer(u8::from(f.next), Move::Fx(f))
         }
@@ -3227,5 +3245,86 @@ mod tests {
             let heard = if p.kind.cut() { p.in_at + p.bars * b.bar } else { p.in_at };
             assert!(entry_ok(&b, heard, None), "B heard from {heard:.2} s: {p:?}");
         }
+    }
+
+    /// A house song of `bpm` in `key` (tonic, minor), sung over its body when `sung`, its last 32 bars dying out
+    /// when `dead`, for the effect-rate tests.
+    fn rate_song(bpm: f64, key: (u8, bool), sung: bool, dead: bool, genre: &str) -> Aura {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let bar = 240.0 / bpm;
+        let length = 240.0;
+        let n = (length / bar) as usize;
+        let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Verse };
+        let phrases = (0..n.div_ceil(8)).map(|k| Phrase { start: (k * 8) as f64 * bar, kind: kind(k), energy: 0 });
+        let bars = (0..n).map(|i| {
+            let energy = if dead && i + 32 >= n { 0.15 } else { 0.7 };
+            let vocal = if sung && i >= 8 { 0.9 } else { 0.0 };
+            super::super::Bar { energy, bass: 0.5, bright: 0.4, vocal }
+        });
+        Aura {
+            bpm,
+            grid: true,
+            confidence: 0.95,
+            bar,
+            key: Some(sugar_analysis::Key { tonic: key.0, minor: key.1 }),
+            phrases: phrases.collect(),
+            bars: bars.collect(),
+            genre: Some(genre.to_string()),
+            ..bare(length)
+        }
+    }
+
+    /// The owner: how often an effect plays depends on the two songs. A same-key house pair at one tempo mostly
+    /// gets a bare blend; a DnB pair a tritone apart with A dying out gets an effect or a loop more often.
+    #[test]
+    fn effects_follow_the_seam_not_one_rate() {
+        use super::super::fx_rate::{Move as M, of};
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        let moves = |a: &Aura, b: &Aura| -> Vec<M> {
+            (1..61).map(|s| of(&choose_with(&mut Brain::default(), a, b, &ctx, s))).collect()
+        };
+        let close = moves(
+            &rate_song(124.0, (9, true), false, false, "house"),
+            &rate_song(124.0, (9, true), false, false, "house"),
+        );
+        let far = moves(
+            &rate_song(174.0, (9, true), false, true, "drum & bass"),
+            &rate_song(174.0, (3, false), false, false, "drum & bass"),
+        );
+        let bare = close.iter().filter(|&&m| m == M::Nothing).count();
+        assert!(bare > close.len() / 2, "close pair: {close:?}");
+        let moved = |v: &[M]| v.iter().filter(|&&m| m != M::Nothing).count();
+        assert!(moved(&far) > moved(&close), "far {far:?} close {close:?}");
+        // The learned rate itself agrees: the far seam lifts it, the close one does not.
+        let (a, b) =
+            (rate_song(124.0, (9, true), false, true, "house"), rate_song(124.0, (9, true), false, false, "house"));
+        let p = super::super::shape(&a, &b, Kind::LongBlend, &mut 3);
+        let short = Plan { bars: 4.0, ..p };
+        assert!(super::super::fx_rate::lift(&a, &b, &p) > super::super::fx_rate::lift(&a, &b, &short));
+    }
+
+    /// Both songs sung through the seam: no wash ever sits over the voice, and no echo effect is ever drawn.
+    #[test]
+    fn no_wash_over_a_voice_and_no_echo_effect() {
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        let (a, b) = (rate_song(124.0, (9, true), true, false, "pop"), rate_song(124.0, (9, true), true, false, "pop"));
+        for s in 1..21 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert!(super::super::fx_rate::allowed(&a, &b, &p), "{}", compose::describe(&p));
+            assert!(p.fx.is_none_or(|f| f.info().family != Family::Delay), "{}", compose::describe(&p));
+        }
+        // A wash drawn over A's sung bars is refused, the same off the voice is let through.
+        let base = super::super::shape(&a, &b, Kind::LongBlend, &mut 3);
+        let mut seed = 11;
+        let wash =
+            (0..400).map(|_| fx::sample_fx(base.kind, base.bars, &mut seed)).find(|f| f.info().family == Family::Wash);
+        let f = wash.expect("a wash in the table");
+        let over = Plan { fx: Some(fx::FxMove { next: false, ..f }), ..base };
+        assert!(!super::super::fx_rate::allowed(&a, &b, &over));
+        let dry = rate_song(124.0, (9, true), false, false, "pop");
+        assert!(super::super::fx_rate::allowed(&dry, &b, &Plan { fx: Some(fx::FxMove { next: false, ..f }), ..base }));
     }
 }

@@ -1,0 +1,32 @@
+{
+ "version": 1,
+ "source": "v4 decode: 4480 seams of 804 DJs, 271 with an effect (filter 239, tail 32)",
+ "ship": true,
+ "held_out_logloss": {
+  "model": 0.22006,
+  "global": 0.22857,
+  "genre": 0.22886
+ },
+ "base_rate": 0.06049,
+ "filter_share": 0.8819,
+ "bias": -2.93145,
+ "weights": {
+  "genre_dnb": 0.18106,
+  "genre_bass": -0.05687,
+  "genre_trance": -0.134,
+  "genre_techno": -0.09171,
+  "genre_house": 0.06286,
+  "genre_disco": -0.17654,
+  "genre_pop": 0.00564,
+  "tempo": -0.31338,
+  "key_known": -0.18488,
+  "key": 0.06387,
+  "sung_known": -0.0758,
+  "sung": -0.07391,
+  "dead": 0.13285,
+  "lift": -0.12664,
+  "bars": 0.85319,
+  "out": -0.86865,
+  "in": -0.16743
+ }
+}
