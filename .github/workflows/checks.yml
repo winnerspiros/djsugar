@@ -1,7 +1,7 @@
 name: Checks
 
 # The slow correctness checks, each in its own job beside CI's builds: Miri on every crate it can run, the sanitizers,
-# every feature on its own, the fuzzers and the doc build. Mutation testing runs only at night.
+# every feature on its own, the fuzzers and the doc build. Mutation testing is mutants.yml, once a day.
 on:
   push:
     branches: [rust]
@@ -193,36 +193,6 @@ jobs:
           name: fuzz-${{ matrix.target }}
           path: fuzz/artifacts
 
-  mutants:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    name: mutants (engine, nightly)
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
-      - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
-        with:
-          tool: cargo-mutants
-      - run: cargo mutants -p sugar-engine -p djsugar-engine --shard ${{ matrix.shard }}/4 --timeout 300 --no-shuffle -- --locked
-        env:
-          RUSTFLAGS: ""
-      - if: ${{ !cancelled() }}
-        run: |
-          echo "### Missed mutants, shard ${{ matrix.shard }}" >> $GITHUB_STEP_SUMMARY
-          cat mutants.out/missed.txt >> $GITHUB_STEP_SUMMARY || true
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: mutants-${{ matrix.shard }}
-          path: mutants.out
-
   clippy-sarif:
     if: github.event_name != 'schedule'
     name: clippy annotations (SARIF)
@@ -295,36 +265,44 @@ jobs:
         run: cargo test --profile ci --locked -p djsugar-engine --lib fx_bench -- --ignored --nocapture | tee fx.txt
       - name: Regression note
         run: |
-          python3 - fx.txt bench-base/fx.txt >> $GITHUB_STEP_SUMMARY <<'EOF'
-          import os, re, sys
+          lscpu | sed -n 's/^Model name: *//p' > cpu.txt
+          python3 - fx.txt bench-base/fx.txt cpu.txt bench-base/cpu.txt >> $GITHUB_STEP_SUMMARY <<'EOF'
+          import os, re, statistics, sys
           def read(f):
-              if not os.path.exists(f):
-                  return {}
               out = {}
-              for line in open(f):
-                  m = re.match(r"^(.*?)\s+([0-9.]+)(?: ns/frame|\s+[0-9.]+%)", line.strip())
+              for line in open(f) if os.path.exists(f) else []:
+                  m = re.match(r"^(.*?)\s+(\d+(?:\.\d+)?)(?: ns/frame|\s+\d+(?:\.\d+)?%)", line.strip())
                   if m:
                       out[m.group(1).rstrip(":").strip()] = float(m.group(2))
               return out
+          def cpu(f):
+              return open(f).read().strip() if os.path.exists(f) else "unknown"
           new, old = read(sys.argv[1]), read(sys.argv[2])
+          # A slower or faster runner moves every effect alike, so each ratio is set against the median ratio:
+          # only an effect slower than the rest of this run is a regression.
+          ratio = {k: v / old[k] for k, v in new.items() if old.get(k)}
+          med = statistics.median(ratio.values()) if ratio else 1.0
           print("### FX benchmark (ns per frame, vs the previous rust push)")
+          print(f"Runner CPU: {cpu(sys.argv[3])}; the baseline's: {cpu(sys.argv[4])}.")
           if not old:
               print("No baseline yet: this run's numbers become it.")
-          print("| what | ns/frame | before | change |\n|---|---:|---:|---:|")
+          else:
+              print(f"Median change over all effects: {100 * (med - 1):+.0f}% (the runner); \"relative\" is each effect's against it.")
+          print("| what | ns/frame | before | change | relative |\n|---|---:|---:|---:|---:|")
           slow = []
           for k, v in new.items():
-              b = old.get(k)
-              d = f"{100 * (v - b) / b:+.0f}%" if b else ""
-              if b and v > 1.25 * b and v - b > 0.5:
-                  slow.append(f"{k} {b:.1f} -> {v:.1f}")
-                  d += " slower"
-              print(f"| {k} | {v:.1f} | {b if b else ''} | {d} |")
+              b, r = old.get(k), ratio.get(k)
+              d, rel = (f"{100 * (r - 1):+.0f}%", f"{100 * (r / med - 1):+.0f}%") if r else ("", "")
+              if r and r / med > 1.25 and v - b * med > 0.5:
+                  slow.append(f"{k} {b:.1f} -> {v:.1f} ns/frame, {rel} against the median {100 * (med - 1):+.0f}%")
+                  rel += " slower"
+              print(f"| {k} | {v:.1f} | {b if b else ''} | {d} | {rel} |")
           with open("slow.txt", "w") as w:
               for x in slow:
-                  w.write(f"::warning title=FX benchmark::{x} ns/frame (over 25% slower)\n")
+                  w.write(f"::warning title=FX benchmark::{x} (over 25% slower than the rest)\n")
           EOF
           cat slow.txt
-          mkdir -p bench-base && cp fx.txt bench-base/fx.txt
+          mkdir -p bench-base && cp fx.txt bench-base/fx.txt && cp cpu.txt bench-base/cpu.txt
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench-base
