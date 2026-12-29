@@ -47,7 +47,18 @@ impl Default for Camera {
 
 impl Camera {
     fn with(allowed: Allowed, open: Open) -> Self {
-        Self { live: None, opening: None, again: None, asked: false, inline: false, allowed, open, picture: None, fresh: false, shown: false }
+        Self {
+            live: None,
+            opening: None,
+            again: None,
+            asked: false,
+            inline: false,
+            allowed,
+            open,
+            picture: None,
+            fresh: false,
+            shown: false,
+        }
     }
 
     /// Runs the camera for one frame of the app while `wanted`, else shuts it; the frame read, if any.

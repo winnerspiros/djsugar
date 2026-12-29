@@ -287,7 +287,7 @@ const QUIET_LEAST: f64 = 0.08;
 const OVER_CHANCE: f64 = 3.0;
 
 /// Whether a share of letters heard is this song's by being far above what chance matches in the same recording,
-/// for a voice too quiet to reach [`HEARD`].
+/// for a voice too quiet to reach `HEARD`.
 pub fn above_chance(share: f64, chance: f64) -> bool {
     share >= QUIET_LEAST && share >= OVER_CHANCE * chance
 }
