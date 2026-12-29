@@ -218,6 +218,23 @@ Gaps to fix before C: whole-set decodes, a sample/scratch detector with real rec
 confidence calibrated on renders of known programs, and per-beat resampling in `lanes.rs` order.
 P and S do not need the translator: they train on cue points and tracklists.
 
+v4 whole-set decode (783 jobs, `jobs_v4.jsonl`, spot t2a VMs): 688 decoded, 91 failed (dead links), 4 never finished.
+With the pilot fits that gives 859 fits, 4 964 labelled changes, 144 983 bars and 14 176 moves. DJ-held-out CV, with
+the corpus.v0 test split in brackets:
+
+| | log loss | move acc | prec@rate |
+|---|---|---|---|
+| class prior | 0.428 (0.410) | 0.407 | 0.086 (0.103) |
+| rule planner | 0.735 (0.719) | 0.172 | 0.050 (0.043) |
+| C | 0.416 (0.400) | 0.422 | 0.109 (0.130) |
+
+C beats the class prior in both log loss and confident-bar precision on held-out DJs, so C v4 ships:
+`gs://djsugar-flow-recreate/models/c_v4_final/` (`c_pilot.pkl`; eval in `fit/v4/eval_final/`). Its move-amount
+MAE is still worse than the class median (5.29 against 4.92), so amounts keep the class median.
+Technique: the GBM scores log loss 1.113 against the prior's 1.133 (old trees 1.530), but only with a 0.5 shrink to
+the prior that `.trees` cannot carry. Its accuracy is level (0.479 against 0.479) and lower on the test split
+(0.389 against 0.402), so `res/models/flow_technique.trees` stays the class prior.
+
 ## 7. Training and evaluation
 - Split by DJ, not by mix: 10% of DJs held out, so metrics say whether it learned DJing or one DJ.
 - Metrics:

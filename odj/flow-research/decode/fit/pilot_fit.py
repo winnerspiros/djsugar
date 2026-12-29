@@ -18,6 +18,10 @@ W = os.path.expanduser(f'~/pw{os.getpid()}'); os.makedirs(W, exist_ok=True)
 eq, fl = F.templates()
 
 
+class Busy(Exception):
+    pass
+
+
 def run(c, check=False, timeout=900):
     return subprocess.run(c, shell=True, capture_output=True, text=True, timeout=timeout)
 
@@ -30,22 +34,57 @@ def gput(u, txt, nomatch=False):
     return run(f'gcloud storage cp {"--if-generation-match=0 " if nomatch else ""}{p} {u}').returncode == 0
 
 
+YTGAP = float(os.environ.get('YTGAP', 6))  # seconds between YouTube fetches over all workers on the host
+
+
+def yt_turn():
+    """Wait for this host's next YouTube slot (a file lock and a shared stamp), so parallel workers do not get
+    the VM's address flagged as a bot."""
+    import fcntl
+    with open('/tmp/yt.lock', 'a+') as f:
+        fcntl.flock(f, fcntl.LOCK_EX); f.seek(0)
+        last = float(f.read() or 0); wait = last + YTGAP - time.time()
+        if wait > 0: time.sleep(wait)
+        f.seek(0); f.truncate(); f.write(str(time.time())); f.flush()
+
+
+CANARY = os.environ.get('YTCANARY', 'dQw4w9WgXcQ')
+_canary = [0.0, True]  # last check time, host ok
+
+
+def host_ok():
+    """A bot wall on one song can be that video's own login gate (age or region): the host is only flagged if a
+    known public video fails too. Cached for a minute."""
+    if time.time() - _canary[0] > 60:
+        d = f'{W}/canary'; shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        yt_turn(); r = run(f'ytfetch --id {CANARY} {d}', timeout=300)
+        _canary[:] = [time.time(), r.returncode == 0 and 'bot' not in r.stderr]; shutil.rmtree(d, ignore_errors=True)
+    return _canary[1]
+
+
 def fetch_song(vid):
     out = f'{W}/t_{vid}'
     for f in glob.glob(out + '.*'): return f
     os.makedirs(f'{W}/yt', exist_ok=True)
+    bot = False
     try:
         for _ in range(3):
-            r = run(f'ytfetch --id {vid} {W}/yt', timeout=600)
-            if 'bot' not in r.stderr: break
+            yt_turn(); r = run(f'ytfetch --id {vid} {W}/yt', timeout=600)
+            bot = 'bot' in r.stderr
+            if not bot: break
+            if host_ok(): return None  # this video is login-gated; the host is fine
             time.sleep(90)
         p = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ''
         if p and os.path.exists(p):
             dst = out + os.path.splitext(p)[1]; os.replace(p, dst); return dst
     except Exception:
         pass
-    run(f'yt-dlp -q --no-playlist -f bestaudio/best --max-filesize 60M -o "{out}.%(ext)s" https://www.youtube.com/watch?v={vid}')
-    f = glob.glob(out + '.*'); return f[0] if f else None
+    yt_turn(); r = run(f'yt-dlp -q --no-playlist -f bestaudio/best --max-filesize 60M -o "{out}.%(ext)s" https://www.youtube.com/watch?v={vid}')
+    f = glob.glob(out + '.*')
+    if f: return f[0]
+    # the host is flagged, not the song gone: give the mix back rather than write it with no songs
+    if bot or 'not a bot' in r.stderr or '429' in r.stderr: raise Busy('youtube bot check')
+    return None
 
 
 def coarse(M, S, st, sel, span=26):
@@ -123,8 +162,12 @@ def process(job):
     mid = job['mix_id']
     for f in glob.glob(f'{W}/*'):
         if os.path.isfile(f): os.remove(f)
-    r = run(f'yt-dlp -q -f bestaudio --no-playlist -o {W}/mix.audio "{job["audio_url"]}"')
-    a = glob.glob(f'{W}/mix.audio*')
+    for k in range(4):  # SoundCloud's client id read fails in bursts: wait it out, never mark the mix dead for it
+        r = run(f'yt-dlp -q -f bestaudio --no-playlist -o {W}/mix.audio "{job["audio_url"]}"')
+        a = glob.glob(f'{W}/mix.audio*')
+        if a or 'client id' not in r.stderr: break
+        time.sleep(30 * (k + 1))
+    if not a and 'client id' in r.stderr: raise Busy(r.stderr[-200:])
     if not a: gput(f'{B}/fit/{mid}.FAILED', 'mix download: ' + r.stderr[-400:]); return
     y = F.load(a[0])
     n = len(job['tracks']) - 1
@@ -141,6 +184,8 @@ def process(job):
             if any(songs[t['id']] is None for t in (job['tracks'][i], job['tracks'][i + 1])):
                 out['windows'][str(i)] = {'error': 'song download'}; continue
             out['windows'][str(i)] = window(job, i, y, songs)
+        except Busy:
+            raise
         except Exception as e:
             out['windows'][str(i)] = {'error': repr(e)[:300]}
     p = f'{W}/fit.json'; open(p, 'w').write(json.dumps(out, separators=(',', ':')))
@@ -162,6 +207,7 @@ def main():
         if gexists(f'{B}/fit/{mid}.json') or gexists(f'{B}/fit/{mid}.FAILED'): continue
         if not gput(f'{B}/fitclaim/{mid}', f'{HOST} {time.time()}', nomatch=True): continue
         try: process(job)
+        except Busy as e: print('BUSY', mid, e, flush=True); run(f'gcloud storage rm {B}/fitclaim/{mid}'); time.sleep(600)
         except Exception as e: print('FAIL', mid, e, flush=True); gput(f'{B}/fit/{mid}.FAILED', repr(e)[:1000])
     print('ALLDONE', flush=True)
 
