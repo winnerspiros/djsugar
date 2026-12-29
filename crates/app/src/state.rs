@@ -701,6 +701,8 @@ pub enum Target {
     ListenSheet,
     /// The head of what plays next: held and drawn down, it goes with the finger, and far enough it closes.
     ListenQueueGrip,
+    /// Puts back the song last swiped off what plays next.
+    ListenQueueUndo,
     /// The cover on the open page: slid along for the next song or the one before, or pulled down to close.
     ListenCover,
     /// Opens or closes what plays next.
@@ -9702,6 +9704,7 @@ impl State {
             }
             'n' => self.press(Target::NewPlaylist, 0.0, 0.0),
             's' if self.view == View::Lib && self.listen.film_whole => self.film_find(true),
+            'r' if self.view == View::Lib => self.press(Target::ListenAlike, 0.0, 0.0),
             'r' => self.press(Target::Record, 0.0, 0.0),
             'o' => self.load_pick(usize::from(m.shift)),
             ',' => self.press(Target::Prefs(0), 0.0, 0.0),
@@ -12321,6 +12324,7 @@ impl State {
                 self.listen.queue = !self.listen.queue;
                 self.listen.online.alike.open &= !self.listen.queue;
             }
+            Target::ListenQueueUndo => self.listen_queue_undo(),
             Target::ListenAlike => {
                 // One panel at a time: the related songs take the place of what plays next.
                 let a = &mut self.listen.online.alike;
@@ -14165,6 +14169,15 @@ impl State {
             {
                 self.listen.queue_pull = (self.listen.queue_pull + delta.1).max(0.0);
                 self.listen.queue_way = self.listen.queue_way * 0.6 + delta.1 * 0.4;
+            }
+            // The related songs' sheet at its top: a pull down draws it down as Next up's is.
+            Target::ListenScroll(n)
+                if usize::from(n) == crate::listen::SCROLL_ALIKE
+                    && !self.listen.side()
+                    && self.listen.scroll[crate::listen::SCROLL_ALIKE].at <= 0.0
+                    && (delta.1 > 0.0 || self.listen.alike_pull.by > 0.0) =>
+            {
+                self.listen.alike_pull.drag(delta.1);
             }
             Target::ListenCover => {
                 let start = self.drags.iter().find(|d| d.target == Some(t)).map_or((x, y), |d| d.start);
@@ -16762,6 +16775,7 @@ impl State {
             && self.telemetry.decks[live].playing
             && !self.telemetry.decks[1 - live].playing
             && !self.decks[1 - live].loading
+            && !self.flow_spent(1 - live)
             && let Some(i) = self.listen_index(1 - live)
         {
             next.push(i);
@@ -16803,6 +16817,48 @@ impl State {
         rows
     }
 
+    /// The deck not playing and the song lined up on it, while nothing of a mix into it has begun: it can still
+    /// be taken off or moved like any song asked for.
+    pub fn listen_lined_deck(&self) -> Option<(usize, u32)> {
+        let live = self.listen_live().filter(|&d| self.telemetry.decks[d].playing)?;
+        let o = 1 - live;
+        let busy = self.telemetry.decks[o].playing || self.decks[o].loading || self.flow.is_some();
+        if busy || self.auto.is_some_and(|a| a.fade.is_some()) || self.flow_spent(o) {
+            return None;
+        }
+        self.listen_index(o).map(|i| (o, i))
+    }
+
+    /// Lets go of the song lined up on the other deck and of Flow's plan into it before any of it sounds, so the
+    /// next mix is planned afresh; with `keep` it goes back among the songs asked for at that place.
+    fn listen_unready(&mut self, keep: Option<usize>) -> bool {
+        let Some((o, i)) = self.listen_lined_deck() else { return false };
+        if let Some(at) = keep
+            && let Some(up) = self.up_track(i)
+        {
+            self.listen.up_next.insert(at.min(self.listen.up_next.len()), up);
+        }
+        crate::log::note(&format!(
+            "flow: \"{}\" on deck {o} let go by hand, the next mix planned again",
+            self.entries[i as usize].title
+        ));
+        self.listen.spent[o] = self.decks[o].load_number;
+        self.listen.radio_for = None;
+        self.flow_plan = None;
+        self.flow_asking = None;
+        if self.queue_readied == Some(o) {
+            self.queue_readied = None;
+        }
+        true
+    }
+
+    /// Puts back the song last swiped off Next up, where it was, while its word is still shown.
+    fn listen_queue_undo(&mut self) {
+        let Some((up, at, _)) = self.listen.undo.take() else { return };
+        self.listen.up_next.insert(at.min(self.listen.up_next.len()), up);
+        self.toast = None;
+    }
+
     /// Takes the row of Next up touched as `what` off it, swiped `dx` along: it slides on out and the rows
     /// below close up after it.
     fn listen_queue_remove(&mut self, what: Target, dx: f32) {
@@ -16813,7 +16869,29 @@ impl State {
             Target::ListenStation(n) => QueueRow::Station(usize::from(n)),
             _ => return,
         };
+        if let QueueRow::List(i) = want
+            && self.listen_lined_deck().is_some_and(|l| l.1 == i)
+        {
+            let named = self.entries.get(i as usize).map(|e| e.title.to_string());
+            if self.listen_unready(None) {
+                if self.auto.is_some_and(|a| !a.listed) && self.listen_upcoming(40).contains(&i) {
+                    self.listen.passed.push(i);
+                }
+                self.listen.undo = self.up_track(i).map(|u| (u, 0, crate::clock::now()));
+                self.toast = named.map(|n| (format!("\"{n}\" taken off the queue"), crate::clock::now()));
+                self.listen_ready_next();
+            }
+            return;
+        }
         let Some(m) = self.listen_movable().iter().position(|r| *r == want) else { return };
+        let undo = match want {
+            QueueRow::Up(k) => self.listen.up_next.get(k).cloned().map(|u| (u, k)),
+            QueueRow::List(i) => self.up_track(i).map(|u| (u, 0)),
+            QueueRow::Station(k) => {
+                self.listen.station.get(k).map(|h| (crate::listen::Up::Hit(h.clone(), crate::hub::SUGGESTER), 0))
+            }
+        };
+        self.listen.undo = undo.map(|(u, k)| (u, k, crate::clock::now()));
         let name =
             |e: &Entry| (e.title.to_string(), if e.artist.is_empty() { &e.folder } else { &e.artist }.to_string());
         let names = match want {
@@ -16849,6 +16927,12 @@ impl State {
         use crate::listen::{QueueRow, Up};
         let rows = self.listen_movable();
         if from >= rows.len() || from == to {
+            return;
+        }
+        // Moved to the top, it comes before the song lined up on the other deck too, which steps back behind it.
+        if to == 0 && !self.auto.is_some_and(|a| a.listed) && self.listen_unready(Some(0)) {
+            self.listen_queue_move(from + 1, 0);
+            self.listen_ready_next();
             return;
         }
         let mut order = rows.clone();
@@ -16984,7 +17068,12 @@ impl State {
             MenuLine::PlayNext => {
                 if let Some(up) = up() {
                     if self.listen_live().is_some_and(|d| self.telemetry.decks[d].playing) {
+                        // The song lined up on the other deck steps back behind it, Flow's plan into it let go.
+                        let lined = self.listen_unready(Some(0));
                         self.listen.up_next.insert(0, up);
+                        if lined {
+                            self.listen_ready_next();
+                        }
                         self.toast = Some(("Plays next".into(), now));
                     } else {
                         self.listen_up(up, None);
@@ -17367,6 +17456,7 @@ impl State {
         self.listen.pull = 0.0;
         self.listen.film_pull = 0.0;
         self.listen.queue_pull = 0.0;
+        self.listen.alike_pull = Default::default();
         self.listen.row_swipe = None;
         self.listen.held = None;
         self.list_held = None;
@@ -22258,6 +22348,164 @@ pub(crate) mod tests {
         assert_eq!(s.listen_movable().len(), 1, "only the songs queued by hand move; the list's rows are shown");
         s.listen_line_jump(4);
         assert_eq!(line_ids(&mut s, 1), ["16"], "a tap on a list row in the queue goes on from there");
+    }
+
+    /// A Flow set with two songs asked for by hand after the one lined up on deck 1, deck 0 playing.
+    fn flow_with_queue() -> (super::State, Vec<usize>) {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[1], Some(120.0));
+        s.listen_begin(0);
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 30.0 * 44_100.0;
+        let hand = [line[3], line[4]].map(|i| crate::listen::Up::Track(entry_key(&s.entries[i])));
+        s.listen.up_next = hand.to_vec();
+        (s, line)
+    }
+
+    fn up_keys(s: &super::State) -> Vec<String> {
+        s.listen
+            .up_next
+            .iter()
+            .filter_map(|u| if let crate::listen::Up::Track(k) = u { Some(k.clone()) } else { None })
+            .collect()
+    }
+
+    #[test]
+    fn taking_off_the_song_flow_lined_up_lets_its_plan_go_and_keeps_the_hand_queued_songs() {
+        use super::*;
+        let (mut s, line) = flow_with_queue();
+        assert_eq!(s.listen_lined_deck().map(|l| l.1 as usize), Some(line[1]), "deck 1's song can be taken off");
+        let was = s.decks[1].load_number;
+        s.listen_queue_remove(Target::ListenSong(line[1] as u32), -200.0);
+        assert_eq!(s.listen.spent[1], was, "deck 1's song let go, never mixed into");
+        assert!(s.flow_plan.is_none() && s.flow.is_none(), "Flow's plan into it is gone");
+        assert!(!s.telemetry.decks[1].playing, "nothing of it sounds");
+        assert!(s.listen.undo.is_some(), "an Undo is offered");
+        let k4 = entry_key(&s.entries[line[4]]);
+        assert!(s.decks[1].loading, "the next song asked for is readied in its place");
+        for _ in 0..3 {
+            s.listen_ready_next();
+            s.listen_radio();
+        }
+        assert_eq!(up_keys(&s), vec![k4], "a song asked for by hand is never taken off by Flow's refills");
+        assert!(!s.listen_upcoming(40).contains(&(line[1] as u32)), "the song taken off is not shown as next");
+    }
+
+    #[test]
+    fn hand_queued_songs_moved_and_taken_off_stay_so_while_flow_fills_the_line() {
+        use super::*;
+        let (mut s, line) = flow_with_queue();
+        let (k1, k3, k4) =
+            (entry_key(&s.entries[line[1]]), entry_key(&s.entries[line[3]]), entry_key(&s.entries[line[4]]));
+        // Moved to the top, it comes before the song Flow lined up, which steps back behind it.
+        s.listen_queue_move(1, 0);
+        let mut keys = up_keys(&s);
+        if let Some(l) = s.decks[1].loaded.as_ref().filter(|_| s.listen.spent[1] != s.decks[1].load_number) {
+            keys.insert(0, entry_key(&l.entry));
+        }
+        let at = |k: &String| keys.iter().position(|x| x == k);
+        assert!(at(&k1).is_some() && at(&k3).is_some(), "{keys:?}");
+        assert!(at(&k1) < at(&k3), "Flow's song kept, after the one moved up: {keys:?}");
+        assert!(at(&k4).is_none() && s.decks[1].loading, "the song moved up is readied next: {keys:?}");
+        // Taken off by hand, the other stays off; added again, it is there through Flow's ticks.
+        s.listen.up_next.retain(|u| !matches!(u, crate::listen::Up::Track(k) if *k == k3));
+        s.listen.up_next.push(crate::listen::Up::Track(k3.clone()));
+        for _ in 0..3 {
+            s.listen_ready_next();
+            s.listen_radio();
+        }
+        let n3 = up_keys(&s).iter().filter(|k| **k == k3).count();
+        assert_eq!(n3, 1, "the hand's edit holds through Flow's refills");
+    }
+
+    #[test]
+    fn the_queue_in_flow_mode_has_its_swipe_drag_and_undo() {
+        use super::*;
+        let (mut s, mut p) = queue_open();
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        paint(&mut s, &mut p);
+        for n in 0..3u16 {
+            assert!(
+                s.hits.iter().any(|h| h.target == Target::ListenQueued(n)),
+                "row {n} can be held, dragged and swiped"
+            );
+        }
+        s.listen_queue_move(2, 0);
+        assert_eq!(up_keys(&s)[0], "sample:2", "dragged to the top");
+        s.listen_queue_remove(Target::ListenQueued(0), -200.0);
+        assert_eq!(s.listen.up_next.len(), 2);
+        paint(&mut s, &mut p);
+        let (x, y) = spot(&s, Target::ListenQueueUndo);
+        assert_eq!(s.hit(x, y), Some(Target::ListenQueueUndo));
+        s.press(Target::ListenQueueUndo, x, y);
+        assert_eq!(up_keys(&s), vec!["sample:2", "sample:0", "sample:1"], "Undo puts it back where it was");
+    }
+
+    #[test]
+    fn related_drags_and_snaps_like_the_queue_and_closes_by_keys_and_outside_taps() {
+        use super::*;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Lib;
+        s.listen.open = true;
+        let mut p = sugar_ui::Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+        let ctrl = Mods { ctrl: true, ..Default::default() };
+        s.key(Key::Char('r'), ctrl);
+        assert!(s.listen.online.alike.open, "Ctrl+R opens the related songs");
+        for _ in 0..90 {
+            paint(&mut s, &mut p);
+        }
+        let top = |s: &State| {
+            s.hits
+                .iter()
+                .rev()
+                .find(|h| h.target == Target::ListenScroll(crate::listen::SCROLL_ALIKE as u8))
+                .unwrap()
+                .rect
+                .y
+        };
+        let rest = top(&s);
+        // Drawn down a little and let go: it springs back up, as Next up does.
+        s.listen.alike_pull.drag(40.0);
+        for _ in 0..10 {
+            s.listen.alike_pull.drag(0.0);
+        }
+        for _ in 0..20 {
+            paint(&mut s, &mut p);
+        }
+        assert!(top(&s) > rest + 10.0, "it follows the finger down");
+        let (mut full, mut film) = (false, false);
+        s.listen.release(&mut full, &mut film);
+        assert!(s.listen.online.alike.open, "a short pull snaps back open");
+        for _ in 0..90 {
+            paint(&mut s, &mut p);
+        }
+        assert!((top(&s) - rest).abs() < 1.0, "back at rest");
+        // Drawn past half way, it closes.
+        for _ in 0..10 {
+            s.listen.alike_pull.drag(s.listen.alike_tall * 0.06);
+        }
+        s.listen.release(&mut full, &mut film);
+        assert!(!s.listen.online.alike.open, "pulled far, it closes");
+        s.key(Key::Char('r'), ctrl);
+        assert!(s.listen.online.alike.open);
+        s.key(Key::Char('r'), ctrl);
+        assert!(!s.listen.online.alike.open, "Ctrl+R closes it again");
+        s.key(Key::Char('r'), ctrl);
+        s.key(Key::Escape, Mods::default());
+        assert!(!s.listen.online.alike.open, "Escape closes it");
+        s.key(Key::Char('r'), ctrl);
+        for _ in 0..90 {
+            paint(&mut s, &mut p);
+        }
+        // A tap above the sheet lands on its backdrop, which closes it and nothing under.
+        assert_eq!(s.hit(20.0, 20.0), Some(Target::ListenAlike));
+        s.press(Target::ListenAlike, 20.0, 20.0);
+        assert!(!s.listen.online.alike.open, "a tap outside closes it");
     }
 }
 

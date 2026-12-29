@@ -239,6 +239,12 @@ pub struct Player {
     pub queued_lines: usize,
     /// A row swiped off Next up, sliding away: its title and artist, where it was and how far it had gone.
     pub leaving: Option<(String, String, f32, f32)>,
+    /// The song last swiped off Next up, its place among those asked for, and when: put back by Undo.
+    pub undo: Option<(Up, usize, std::time::Instant)>,
+    /// The related songs' sheet drawn down by the finger, as Next up's is.
+    pub alike_pull: Pull,
+    /// How tall the related songs' sheet was drawn.
+    pub alike_tall: f32,
     /// Songs of the list moved up into [`Self::up_next`]: passed over once when the list comes to them.
     pub passed: Vec<u32>,
     /// Where the queue's rows were last drawn: the top of the first that can be moved, scrolled.
@@ -360,6 +366,9 @@ impl Default for Player {
             calm: false,
             looked: None,
             leaving: None,
+            undo: None,
+            alike_pull: Pull::default(),
+            alike_tall: 0.0,
             queued_top: 0.0,
             row_swipe: None,
             history: history::Laid::default(),
@@ -459,6 +468,28 @@ impl Player {
     /// Where among the `n` rows that can be moved a song held at `y` would go.
     pub fn held_slot(&self, y: f32, n: usize) -> usize {
         (((y - self.queued_top) / QUEUE_ROW - 0.5).round().max(0.0) as usize).min(n.saturating_sub(1))
+    }
+}
+
+/// A sheet drawn down by the finger, Next up's or the related songs': how far, and the way it last went.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pull {
+    pub by: f32,
+    pub way: f32,
+}
+
+impl Pull {
+    /// Drawn `dy` further, never above where it rests.
+    pub fn drag(&mut self, dy: f32) {
+        self.by = (self.by + dy).max(0.0);
+        self.way = self.way * 0.6 + dy * 0.4;
+    }
+
+    /// Let go on a sheet `tall` high: whether it closes. It follows the way the finger was going; let go at rest,
+    /// the nearer end has it.
+    pub fn shut(&mut self, tall: f32) -> bool {
+        let Pull { by, way } = std::mem::take(self);
+        by > 0.0 && (way > 1.5 || (way > -1.5 && by > tall * 0.5))
     }
 }
 
@@ -634,9 +665,12 @@ impl Player {
             0
         };
         // Let go, it follows the way the finger was going; let go at rest, the nearer end has it.
-        let (pulled, way) = (std::mem::take(&mut self.queue_pull), std::mem::take(&mut self.queue_way));
-        if pulled > 0.0 && (way > 1.5 || (way > -1.5 && pulled > self.queue_tall * 0.5)) {
+        let mut queue = Pull { by: std::mem::take(&mut self.queue_pull), way: std::mem::take(&mut self.queue_way) };
+        if queue.shut(self.queue_tall) {
             self.queue = false;
+        }
+        if self.alike_pull.shut(self.alike_tall) {
+            self.online.alike.open = false;
         }
         // What was pulled goes on from where the finger left it, at its speed, out or back, with no jump.
         let (pulled, film_pulled) = (std::mem::take(&mut self.pull), std::mem::take(&mut self.film_pull));
@@ -1020,6 +1054,10 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         if under {
             split::seam(p, s, r, left, pal, 1.0 - full);
         }
+        // Open, a touch anywhere off the related songs closes them and nothing under it.
+        if s.listen.online.alike.open && near > 0.5 {
+            touch(s, Rect::new(r.x, r.y, (right.x + (1.0 - near) * right.w - r.x).max(0.0), r.h), Target::ListenAlike);
+        }
         if near > 0.001 {
             song_menu(p, s, r);
         }
@@ -1056,7 +1094,10 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
         p.layer();
         p.rect(r.x, r.y, r.w, r.h, 0.0, dim(fade(BLACK, 0x96), near));
         touch(s, r, Target::ListenAlike);
-        alike::panel(p, s, alike::place(r, near, false), pal, near, false);
+        let mut area = alike::place(r, near, false);
+        area.y += s.listen.springs.px(key(K_ROW, 9001), s.listen.alike_pull.by, SNAP);
+        s.listen.alike_tall = area.h;
+        alike::panel(p, s, area, pal, near, false);
         song_menu(p, s, r);
     }
 }

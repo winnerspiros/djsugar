@@ -794,6 +794,25 @@ fn sung(p: &mut Painter, s: &mut State, r: Rect, d: usize, pal: Palette, open: f
     s.listen.words_laid = Some(laid);
 }
 
+/// For a while after a song is swiped off Next up, a glass pill at the sheet's foot that puts it back.
+fn undo(p: &mut Painter, s: &mut State, sheet: Rect, r: Rect, pal: Palette) {
+    const SHOWN: f32 = 4.0;
+    let Some((_, _, at)) = &s.listen.undo else { return };
+    let age = crate::clock::elapsed(*at).as_secs_f32();
+    if age > SHOWN {
+        s.listen.undo = None;
+        return;
+    }
+    let k = (age / 0.25).min(1.0).min((SHOWN - age) / 0.3);
+    let pill = Rect::new(sheet.x + sheet.w * 0.5 - 70.0, r.y + r.h - 150.0 + (1.0 - k) * 24.0, 140.0, 44.0);
+    p.layer();
+    glass::film(p, pill, 22.0, 0x34, k);
+    let st = Style::new(14.5, Weight::Semibold, dim(glass::mix(pal.lit, WHITE, 0.4), k));
+    p.text_in(pill.x + 46.0, pill.y + 28.0, pill.w - 50.0, st, "Undo");
+    mark(p, Mark::Prev, (pill.x + 28.0, pill.y + 22.0), 6.5, dim(TEXT, k));
+    touch(s, pill, Target::ListenQueueUndo);
+}
+
 /// How far out of focus the line coming to be sung starts, set at `size`.
 fn haze_now(size: f32) -> f32 {
     size * 0.045
@@ -835,6 +854,8 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     let mut lines: Vec<Line> = now.map(Line::Song).into_iter().collect();
     lines.extend(next.first().map(|&i| Line::Song(i)));
     let queued = lines.len();
+    // The song lined up on the other deck is swiped off as any other until its mix begins.
+    let free = queued - usize::from(next.first().is_some_and(|&i| s.listen_lined_deck().is_some_and(|l| l.1 == i)));
     lines.extend((0..s.listen.up_next.len()).map(|m| Line::Other(Target::ListenQueued(m as u16))));
     lines.extend(next.iter().skip(1).map(|&i| Line::Song(i)));
     // An opened list played: its next songs, read in place, which are tapped to play but not moved; the station
@@ -882,7 +903,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         let size = if first { 1.0 } else { s.listen.springs.press(key(K_ROW, n as u32), s.pressed(t), 0.97, SNAP) };
         let row = glass::scaled(Rect::new(sheet.x + 10.0, y, sheet.w - 20.0, ROW - 4.0), size);
         // Swiped to the left, the row slides over what taking it off shows; let go short, it springs back.
-        let swiped = s.listen.row_swipe.filter(|w| n >= queued && w.what == t && w.across == Some(true));
+        let swiped = s.listen.row_swipe.filter(|w| n >= free && w.what == t && w.across == Some(true));
         let dx = s.listen.springs.px(key(K_ROW, 30_000 + n as u32), swiped.map_or(0.0, |w| w.dx), SNAP);
         let dx = crate::listen::motion::snap(dx, p.scale());
         crate::listen::swiped_off(p, row, dx);
@@ -912,6 +933,10 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         let weight = if first { Weight::Bold } else { Weight::Semibold };
         p.text_in(tx, row.y + 23.0, tw, Style::new(14.5, weight, TEXT), &title);
         p.text_in(tx, row.y + 41.0, tw, Style::new(12.0, Weight::Regular, SOFT), &by);
+        // Picked by the line or Flow rather than asked for by hand: a faint dot, which Flow fills around.
+        if !first && !matches!(t, Target::ListenQueued(_)) {
+            p.disc(row.x + row.w - 14.0, row.y + row.h * 0.5, 2.5, fade(WHITE, 0x38), fade(WHITE, 0x38));
+        }
         if first {
             glass::bars(p, (row.x + row.w - 24.0, row.y + row.h * 0.5), clock, on, pal.lit);
         } else if y + ROW * 0.5 > list.y && y + ROW < r.y + r.h - 84.0 {
@@ -961,6 +986,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
         p.text_in(tx, row.y + 23.0, tw, Style::new(14.5, Weight::Semibold, TEXT), title);
         p.text_in(tx, row.y + 41.0, tw, Style::new(12.0, Weight::Regular, SOFT), by);
     }
+    undo(p, s, sheet, r, pal);
     let total = lines.len();
     s.listen.scroll[SCROLL_QUEUE].max = (total as f32 * ROW + 96.0 - list.h).max(0.0);
     // The head over the rows that go under it.
