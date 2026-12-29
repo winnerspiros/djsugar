@@ -106,6 +106,46 @@ pub fn rate(path: &Path) -> Option<u32> {
     headers(path).map(|h| h.0)
 }
 
+/// The sample rates an AAC config names by index.
+#[cfg(any(not(target_os = "android"), test))]
+const AAC_RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+
+/// An HE-AAC (SBR, or SBR with parametric stereo) config made the plain AAC-LC config of its core, with the core's
+/// rate: what an AAC-LC decoder plays of it. None for a config that is not HE-AAC or names its rate outright.
+#[cfg(any(not(target_os = "android"), test))]
+fn lc_core(asc: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let bit = |n: usize| asc.get(n / 8).map(|b| u32::from(b >> (7 - n % 8) & 1));
+    let read = |at: &mut usize, n: usize| -> Option<u32> {
+        let mut v = 0;
+        for _ in 0..n {
+            v = v << 1 | bit(*at)?;
+            *at += 1;
+        }
+        Some(v)
+    };
+    let mut at = 0;
+    let object = read(&mut at, 5)?;
+    let index = read(&mut at, 4)?;
+    let channels = read(&mut at, 4)?;
+    let core = match object {
+        // SBR or PS: the rate SBR plays at, then the core's own kind.
+        5 | 29 => {
+            let _outer = read(&mut at, 4)?;
+            read(&mut at, 5)?
+        }
+        // AAC-LC signalling SBR after its own config: the core is what it says first.
+        2 => 2,
+        _ => return None,
+    };
+    let core_rate = *AAC_RATES.get(index as usize)?;
+    if core != 2 || index == 15 {
+        return None;
+    }
+    // Kind 2, the core's rate index and channels, then no frame-length, core-coder or extension flags.
+    let packed = 2 << 11 | index << 7 | channels << 3;
+    Some((vec![(packed >> 8) as u8, packed as u8], core_rate))
+}
+
 fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Track, Error> {
     let fail = |e: SymError| Error::Format(e.to_string());
     let mut format = symphonia::default::get_probe()
@@ -117,19 +157,37 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
     let mut rate = params.sample_rate.ok_or(Error::NoAudio)?;
     let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
     let expect = track.num_frames.map_or(len as usize / 2, |n| n as usize);
+    let aac = params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
     let mut decoder = match codecs().make_audio_decoder(params, &AudioDecoderOptions::default()) {
         Ok(d) => d,
-        // AAC the decoder here cannot follow, HE-AAC above all, is decoded by the phone's own.
+        // HE-AAC, which the decoder here cannot follow, is decoded by the phone's own, whose band is whole.
         #[cfg(target_os = "android")]
-        Err(SymError::Unsupported(_)) if params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_AAC => {
+        Err(SymError::Unsupported(_)) if aac => {
             let asc = params.extra_data.clone().unwrap_or_default();
             return phone::aac(&mut *format, id, rate, channels, &asc, expect).map_err(Error::Format);
+        }
+        // Elsewhere its AAC-LC core is: the same song at half the rate, without the highs SBR rebuilds.
+        #[cfg(not(target_os = "android"))]
+        Err(SymError::Unsupported(_)) if aac => {
+            let (asc, core) = params
+                .extra_data
+                .as_deref()
+                .and_then(lc_core)
+                .ok_or_else(|| Error::Format("HE-AAC whose core can not be read".into()))?;
+            let mut plain = params.clone();
+            plain.extra_data = Some(asc.into());
+            plain.sample_rate = Some(core);
+            rate = core;
+            codecs().make_audio_decoder(&plain, &AudioDecoderOptions::default()).map_err(fail)?
         }
         Err(e) => return Err(fail(e)),
     };
     let mut frames: Vec<[f32; 2]> = Vec::with_capacity(expect.min(1 << 28));
     let mut buf: Vec<f32> = Vec::new();
-    let fold = Fold::new(params.channels.as_ref(), channels);
+    // The channels decoded, which an HE-AAC core with parametric stereo has fewer of than its headers say.
+    let layout = decoder.codec_params().channels.clone().or_else(|| params.channels.clone());
+    let channels = layout.as_ref().map_or(channels, |c| c.count()).max(1);
+    let fold = Fold::new(layout.as_ref(), channels);
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -416,6 +474,18 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../port/engine/src/opus.webm");
         let secs = seconds(&path).unwrap();
         assert!((secs - 2.0).abs() < 0.02, "{secs} s");
+    }
+
+    #[test]
+    fn he_aac_is_read_as_its_aac_lc_core() {
+        // TIDAL's HE-AAC config: SBR (5) over a 22.05 kHz stereo core, played at 44.1 kHz.
+        assert_eq!(lc_core(&[0x2b, 0x92, 0x08, 0x00]), Some((vec![0x13, 0x90], 22050)));
+        // HE-AAC v2 (parametric stereo, 29): a mono core.
+        assert_eq!(lc_core(&[0xeb, 0x8a, 0x08, 0x00]).map(|c| c.1), Some(22050));
+        // AAC-LC at 44.1 kHz stays itself; Main AAC is no HE-AAC.
+        assert_eq!(lc_core(&[0x12, 0x10]), Some((vec![0x12, 0x10], 44100)));
+        assert_eq!(lc_core(&[0x0a, 0x10]), None);
+        assert_eq!(lc_core(&[0x2b]), None, "a cut config");
     }
 
     #[test]

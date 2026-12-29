@@ -20,8 +20,9 @@ const DEVICE: &str = "https://auth.tidal.com/v1/oauth2/device_authorization";
 const TOKEN: &str = "https://auth.tidal.com/v1/oauth2/token";
 /// The player's own API: the account, its lists, the search and the playback answers.
 const PLAY: &str = "https://api.tidal.com/v1";
-/// The manifest kind holding one whole file; the DASH kind holds many parts and is left to a lower quality.
+/// The manifest kind holding one whole file, and the DASH kind holding the parts of one.
 const BTS: &str = "application/vnd.tidal.bts";
+const DASH: &str = "application/dash+xml";
 /// How many rows a page holds.
 const PAGE: u32 = 25;
 pub const LIST: &str = "playlist:";
@@ -376,24 +377,31 @@ impl Account {
         }
         for ext in ["flac", "m4a"] {
             let f = dir.join(format!("tidal{id}.{ext}"));
+            // Dolby sound saved before stereo was asked for plays on no deck: it is fetched again.
+            if f.is_file() && dolby(&f) {
+                let _ = std::fs::remove_file(&f);
+            }
             if f.is_file() {
                 return Ok(f);
             }
         }
         std::fs::create_dir_all(dir).map_err(net)?;
-        let (url, ext) = self.stream(id)?;
+        let (sound, ext) = self.stream(id)?;
         let to = dir.join(format!("tidal{id}.{ext}"));
-        crate::http::download(&url, &[], &to, None, 4, progress).map(|_| to)
+        match sound {
+            Sound::Whole(url) => crate::http::download(&url, &[], &to, None, 4, progress).map(|_| to),
+            Sound::Parts(urls) => parts(&urls, &to, progress).map(|_| to),
+        }
     }
 
-    /// The address of a track's own sound and the kind of file it is: the best quality the account streams as
-    /// one whole file; a quality served only in parts is left for the next lower one.
-    fn stream(&self, id: &str) -> Result<(String, &'static str)> {
+    /// Where a track's own sound is and the kind of file it makes: lossless first, as one whole file or as the
+    /// parts of one; Dolby Atmos or 360 sound, which no deck can play, is refused for the next lower quality.
+    fn stream(&self, id: &str) -> Result<(Sound, &'static str)> {
         let mut last = Error::Refused("TIDAL would not stream this track to your account".into());
         for quality in ["LOSSLESS", "HIGH"] {
             let url = format!(
                 "{PLAY}/tracks/{id}/playbackinfopostpaywall/v4?audioquality={quality}\
-                 &playbackmode=STREAM&assetpresentation=FULL&prefetch=false"
+                 &playbackmode=STREAM&assetpresentation=FULL&prefetch=false&immersiveaudio=false"
             );
             match self.api(&url).and_then(|v| manifest(id, &v)) {
                 Ok(found) => return Ok(found),
@@ -404,27 +412,169 @@ impl Account {
     }
 }
 
-/// The whole file a playback answer names: a BTS manifest holds one address in base64'd JSON; an answer about
-/// another track, or a manifest of many parts, is refused so the next lower quality is tried.
-fn manifest(id: &str, v: &Value) -> Result<(String, &'static str)> {
+/// A track's sound as a playback answer gives it: one file, or the parts of one in order (the first holds the
+/// headers).
+#[derive(Debug, PartialEq, Eq)]
+enum Sound {
+    Whole(String),
+    Parts(Vec<String>),
+}
+
+/// How many parts of a track are fetched at once.
+const AT_ONCE: usize = 6;
+
+/// Gets the parts at `urls` and keeps them, in order, as the one file `to`: written beside it first, so a part
+/// that fails leaves no short file behind.
+fn parts(urls: &[String], to: &Path, progress: crate::Progress<'_>) -> Result<u64> {
+    let part = to.with_extension("part");
+    let got: Vec<Mutex<Option<Vec<u8>>>> = urls.iter().map(|_| Mutex::new(None)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::atomic::AtomicU64::new(0);
+    let failed: Mutex<Option<Error>> = Mutex::new(None);
+    std::thread::scope(|s| {
+        for _ in 0..AT_ONCE.min(urls.len()) {
+            s.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(url) = urls.get(n) else { break };
+                    if failed.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+                        break;
+                    }
+                    match piece(url) {
+                        Ok(b) => {
+                            let had = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            *got[n].lock().unwrap_or_else(PoisonError::into_inner) = Some(b);
+                            if !progress(had, urls.len() as u64) {
+                                *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(Error::Stopped);
+                            }
+                        }
+                        Err(e) => *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(e),
+                    }
+                }
+            });
+        }
+    });
+    if let Some(e) = failed.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        return Err(e);
+    }
+    let mut all = Vec::new();
+    for g in got {
+        all.extend(g.into_inner().unwrap_or_else(PoisonError::into_inner).ok_or(Error::Parse("a part missing"))?);
+    }
+    std::fs::write(&part, &all).map_err(net)?;
+    std::fs::rename(&part, to).map_err(net)?;
+    Ok(all.len() as u64)
+}
+
+/// One part's bytes, asked up to three times.
+fn piece(url: &str) -> Result<Vec<u8>> {
+    let mut last = Error::Parse("no part");
+    for _ in 0..3 {
+        let sent = agent().get(url).config().timeout_global(Some(TIMEOUT)).build().call();
+        match sent {
+            Ok(mut r) if r.status().is_success() => match r.body_mut().with_config().limit(64 << 20).read_to_vec() {
+                Ok(b) => return Ok(b),
+                Err(e) => last = net(e),
+            },
+            Ok(r) => last = Error::Status(r.status().as_u16()),
+            Err(e) => last = net(e),
+        }
+    }
+    Err(last)
+}
+
+/// The sound a playback answer names: a BTS manifest holds one address in base64'd JSON, a DASH one the parts of
+/// one file. An answer about another track, or in Dolby Atmos or 360 sound, is refused so the next is tried.
+fn manifest(id: &str, v: &Value) -> Result<(Sound, &'static str)> {
     if v["trackId"].as_u64().is_some_and(|t| t.to_string() != id) {
         return Err(Error::Refused("TIDAL answered another track".into()));
     }
-    if v["manifestMimeType"].as_str() != Some(BTS) {
-        return Err(Error::Parse("no whole-file manifest"));
+    if let Some(mode) = v["audioMode"].as_str().filter(|m| *m != "STEREO") {
+        return Err(Error::Refused(format!("TIDAL gave {mode} sound, not stereo")));
     }
     let b64 = v["manifest"].as_str().ok_or(Error::Parse("no manifest"))?;
     let bytes = crate::botguard::b64_decode(b64).ok_or(Error::Parse("a manifest that is not base64"))?;
     let text = String::from_utf8(bytes).map_err(|_| Error::Parse("a manifest that is not text"))?;
+    match v["manifestMimeType"].as_str() {
+        Some(BTS) => {}
+        Some(DASH) => return dash(&text),
+        _ => return Err(Error::Parse("a manifest of an unknown kind")),
+    }
     let m: Value = serde_json::from_str(&text).map_err(|_| Error::Parse("a manifest that is not JSON"))?;
     let mime = m["mimeType"].as_str().unwrap_or_default();
-    let ext = match mime {
+    let codecs = m["codecs"].as_str().unwrap_or_default();
+    let ext = kind(mime, codecs)?;
+    let url = m["urls"][0].as_str().filter(|u| !u.is_empty()).ok_or(Error::Parse("no address in the manifest"))?;
+    Ok((Sound::Whole(url.to_owned()), ext))
+}
+
+/// The file a sound of `mime` and `codecs` is kept as: FLAC as its own file, anything in MP4 (FLAC or ALAC in
+/// MP4 too, which the decoder reads from the box) as m4a. Dolby's codecs are refused.
+fn kind(mime: &str, codecs: &str) -> Result<&'static str> {
+    let c = codecs.to_ascii_lowercase();
+    if ["ec-3", "ac-3", "ac-4", "mha1", "mhm1"].iter().any(|d| c.contains(d)) {
+        return Err(Error::Refused(format!("TIDAL gave {codecs}, a sound no deck can play")));
+    }
+    Ok(match mime {
         _ if mime.contains("flac") => "flac",
         _ if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") => "m4a",
         _ => return Err(Error::Parse("a kind of sound that can not be kept")),
+    })
+}
+
+/// The parts a DASH manifest lists: its headers' address, then each numbered part's, as many as its timeline
+/// counts (`r` repeats a part's length).
+fn dash(mpd: &str) -> Result<(Sound, &'static str)> {
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let key = format!(" {name}=\"");
+        let at = tag.find(&key)? + key.len();
+        let end = tag[at..].find('"')? + at;
+        Some(tag[at..end].replace("&amp;", "&"))
     };
-    let url = m["urls"][0].as_str().filter(|u| !u.is_empty()).ok_or(Error::Parse("no address in the manifest"))?;
-    Ok((url.to_owned(), ext))
+    let codecs = attr(mpd, "codecs").unwrap_or_default();
+    let mime = attr(mpd, "mimeType").unwrap_or_else(|| "audio/mp4".into());
+    let ext = kind(&mime, &codecs)?;
+    let ext = if ext == "flac" && mime.contains("mp4") { "m4a" } else { ext };
+    let template = mpd.find("<SegmentTemplate").map(|i| &mpd[i..]).ok_or(Error::Parse("no parts in the manifest"))?;
+    let head = &template[..template.find('>').unwrap_or(template.len())];
+    let init = attr(head, "initialization").ok_or(Error::Parse("no headers in the manifest"))?;
+    let media = attr(head, "media").ok_or(Error::Parse("no part address in the manifest"))?;
+    let first: u64 = attr(head, "startNumber").and_then(|n| n.parse().ok()).unwrap_or(1);
+    let mut count: u64 = 0;
+    for s in template.split("<S ").skip(1) {
+        let tag = format!(" {}", &s[..s.find('>').unwrap_or(s.len())]);
+        count += 1 + attr(&tag, "r").and_then(|r| r.parse::<u64>().ok()).unwrap_or(0);
+    }
+    if count == 0 || count > 5000 {
+        return Err(Error::Parse("a manifest with no count of parts"));
+    }
+    let mut urls = vec![init];
+    urls.extend((first..first + count).map(|n| media.replace("$Number$", &n.to_string())));
+    Ok((Sound::Parts(urls), ext))
+}
+
+/// Whether a saved file holds Dolby sound (AC-3 or E-AC-3 in MP4), which no deck plays.
+pub fn dolby(path: &Path) -> bool {
+    sound_in(path).is_some_and(|c| c.starts_with("ac-") || c.starts_with("ec-"))
+}
+
+/// What an MP4 file's first sound holds, read from its sample description: "flac", "alac", "aac", or Dolby's
+/// "ac-3"/"ec-3"; none for a file that is not MP4. Told so, a lossless file in MP4 is named lossless.
+pub fn sound_in(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut head = vec![0; 1 << 16];
+    let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+    let head = &head[..n];
+    let at = head.windows(4).position(|w| w == b"stsd")?;
+    let entry = head.get(at + 16..at + 20)?;
+    Some(match entry {
+        b"fLaC" => "flac",
+        b"alac" => "alac",
+        b"mp4a" => "aac",
+        b"ac-3" => "ac-3",
+        b"ec-3" => "ec-3",
+        _ => return None,
+    })
 }
 
 /// One row of a search answer: a track by its artist, its length and its cover.
@@ -660,19 +810,61 @@ mod tests {
     fn a_bts_manifest_names_one_whole_file() {
         let m = crate::botguard::b64_url(br#"{"mimeType":"audio/flac","urls":["https://sp.tidal.com/a.flac"]}"#);
         let v = json!({"trackId": 42, "manifestMimeType": BTS, "manifest": m});
-        assert_eq!(manifest("42", &v).unwrap(), ("https://sp.tidal.com/a.flac".to_owned(), "flac"));
-        // The kind of many parts is left for the next quality.
-        let v = json!({"trackId": 42, "manifestMimeType": "application/dash+xml", "manifest": m});
-        assert!(manifest("42", &v).is_err());
+        assert_eq!(manifest("42", &v).unwrap(), (Sound::Whole("https://sp.tidal.com/a.flac".to_owned()), "flac"));
         // An answer about another track is refused.
         let v = json!({"trackId": 7, "manifestMimeType": BTS, "manifest": m});
         assert!(manifest("42", &v).is_err());
-        // AAC in an MP4 keeps as an M4A.
+        // AAC in an MP4 keeps as an M4A, and so does FLAC in an MP4.
+        for codecs in ["mp4a.40.2", "flac"] {
+            let m = crate::botguard::b64_url(
+                format!(r#"{{"mimeType":"audio/mp4","codecs":"{codecs}","urls":["https://sp.tidal.com/a.m4a"]}}"#)
+                    .as_bytes(),
+            );
+            let v = json!({"trackId": 42, "manifestMimeType": BTS, "manifest": m});
+            assert_eq!(manifest("42", &v).unwrap().1, "m4a");
+        }
+    }
+
+    #[test]
+    fn dolby_atmos_is_refused_so_the_stereo_sound_is_asked() {
         let m = crate::botguard::b64_url(
-            br#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","urls":["https://sp.tidal.com/a.m4a"]}"#,
+            br#"{"mimeType":"audio/mp4","codecs":"ec-3","urls":["https://sp.tidal.com/a.m4a"]}"#,
         );
-        let v = json!({"trackId": 42, "manifestMimeType": BTS, "manifest": m});
-        assert_eq!(manifest("42", &v).unwrap().1, "m4a");
+        let v = json!({"trackId": 42, "manifestMimeType": BTS, "manifest": m, "audioMode": "STEREO"});
+        assert!(manifest("42", &v).is_err(), "E-AC-3 in an MP4 is no sound a deck plays");
+        let m = crate::botguard::b64_url(br#"{"mimeType":"audio/flac","urls":["https://sp.tidal.com/a.flac"]}"#);
+        let v = json!({"trackId": 42, "manifestMimeType": BTS, "manifest": m, "audioMode": "DOLBY_ATMOS"});
+        assert!(manifest("42", &v).is_err());
+    }
+
+    #[test]
+    fn a_dash_manifest_names_every_part_in_order() {
+        let mpd = r#"<?xml version='1.0' encoding='UTF-8'?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period id="0"><AdaptationSet id="0" contentType="audio" mimeType="audio/mp4" segmentAlignment="true"><Representation id="FLAC,44100,16" codecs="flac" bandwidth="1000000" audioSamplingRate="44100"><SegmentTemplate timescale="44100" initialization="https://sp.tidal.com/t/0.mp4?a=1&amp;b=2" media="https://sp.tidal.com/t/$Number$.mp4?a=1&amp;b=2" startNumber="1"><SegmentTimeline><S d="176128" r="2"/><S d="90000"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        let v = json!({"trackId": 42, "manifestMimeType": DASH, "manifest": crate::botguard::b64_url(mpd.as_bytes())});
+        let (sound, ext) = manifest("42", &v).unwrap();
+        assert_eq!(ext, "m4a", "FLAC in MP4 parts is kept as an MP4");
+        let Sound::Parts(urls) = sound else { panic!("parts") };
+        assert_eq!(urls.len(), 5, "the headers and four parts");
+        assert_eq!(urls[0], "https://sp.tidal.com/t/0.mp4?a=1&b=2");
+        assert_eq!(urls[4], "https://sp.tidal.com/t/4.mp4?a=1&b=2");
+    }
+
+    #[test]
+    fn the_sound_inside_an_mp4_is_read_from_its_sample_description() {
+        let dir = std::env::temp_dir().join(format!("tidal-stsd-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut f = b"\0\0\0\x18ftypiso8\0\0\0\0iso8isom".to_vec();
+        f.extend_from_slice(b"\0\0\0\x56stsd\0\0\0\0\0\0\0\x01\0\0\0\x46fLaC");
+        let file = dir.join("a.m4a");
+        std::fs::write(&file, &f).unwrap();
+        assert_eq!(sound_in(&file), Some("flac"));
+        let end = f.len() - 4;
+        f[end..].copy_from_slice(b"ec-3");
+        std::fs::write(&file, &f).unwrap();
+        assert!(dolby(&file), "Dolby sound is told, so a saved one is fetched again");
+        std::fs::write(&file, b"fLaC\0\0\0\x22").unwrap();
+        assert_eq!(sound_in(&file), None, "a plain FLAC file is no MP4");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

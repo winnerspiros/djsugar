@@ -393,7 +393,11 @@ impl Clients {
         // A track no source of its own had was found elsewhere before: that find is taken again, not looked for.
         let found = elsewhere_note(sv, hit, dir);
         if let Some(file) = std::fs::read_to_string(&found).ok().map(PathBuf::from) {
-            if file.exists() && right(&file, hit) && crate::wrong_tidal::wrong(&file, &hit.title, &hit.artist).is_none()
+            // A saved TIDAL file in Dolby sound, from before stereo was asked for, is not taken again.
+            if file.exists()
+                && right(&file, hit)
+                && crate::wrong_tidal::wrong(&file, &hit.title, &hit.artist).is_none()
+                && !sugar_net::tidal::dolby(&file)
             {
                 return Ok(file);
             }
@@ -3845,7 +3849,12 @@ fn got_ahead(id: &str, at: std::time::Instant) {
 fn kind_of(file: &std::path::Path) -> &'static str {
     match file.extension().and_then(|e| e.to_str()) {
         Some("webm" | "opus") => "opus at 48 kHz",
-        Some("m4a" | "aac") => "AAC at 44.1 kHz",
+        Some("m4a") => match sugar_net::tidal::sound_in(file) {
+            Some("flac") => "lossless FLAC in MP4",
+            Some("alac") => "lossless ALAC",
+            _ => "AAC at 44.1 kHz",
+        },
+        Some("aac") => "AAC at 44.1 kHz",
         Some("flac") => "lossless FLAC",
         Some("mp3") => "MP3",
         _ => "another kind",

@@ -213,6 +213,17 @@ const LOOKING: &str = "Looking for new tracks";
 const SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 /// A tap on the online song already coming, within this, is the same ask: it is not fetched again.
 const ASKED_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What a tap on a song asked for already and not started yet says: still coming at first, and from the third
+/// tap on, plainly that it will not start yet and what to do.
+fn asked_again_says(title: &str, taps: u32, waited: std::time::Duration) -> String {
+    let secs = waited.as_secs();
+    if taps < 3 {
+        format!("Still getting \"{title}\" ({secs} s)")
+    } else {
+        format!("\"{title}\" will not start yet: its sound has not come after {secs} s. Pick another or wait")
+    }
+}
 /// Seconds of track one turn of a platter is: a record at 33 1/3.
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
@@ -2004,6 +2015,8 @@ pub struct State {
     pub listen_newest: Option<usize>,
     /// The online song last asked for by a tap, and when: the same asked again before it sounds is one fetch.
     pub listen_asked: Option<(String, std::time::Instant)>,
+    /// How many taps more the song of [`State::listen_asked`] got while it had not started.
+    pub listen_asked_again: u32,
     /// A test loop's timed run, on a test phone.
     pub trial: Option<crate::trial::Trial>,
     /// The songs Listen has played, oldest first, for going back.
@@ -2591,6 +2604,7 @@ impl State {
             queue_readied: None,
             listen_newest: None,
             listen_asked: None,
+            listen_asked_again: 0,
             trial: None,
             listen_played: Vec::new(),
             listen_words: false,
@@ -3270,6 +3284,7 @@ impl State {
         self.look_ahead(std::time::Instant::now());
         self.next_whole(std::time::Instant::now());
         self.line_ready();
+        self.drop_wrong_saved();
         laps.lap("rows got ready ahead");
         if self.view != self.view_kept {
             self.view_kept = self.view;
@@ -15053,6 +15068,33 @@ impl State {
         self.toast = Some((format!("Getting \"{}\" again", hit.title), crate::clock::now()));
     }
 
+    /// Saved TIDAL files the launch's look found to be another song are dropped now, with their analysis and
+    /// every pointer to them, and fetched again for the library by the source they were asked from.
+    fn drop_wrong_saved(&mut self) {
+        for (path, title, artist) in crate::wrong_tidal::found() {
+            let asked = crate::wrong_tidal::purge(&path, KeptDeck::file(&path));
+            let key = path.to_string_lossy();
+            self.streamed.retain(|t| t.0 != *key);
+            crate::store::save_streamed(&self.streamed);
+            self.lib_rev += 1;
+            let Some((sv, id)) = asked else {
+                crate::log::note(&format!(
+                    "\"{title}\": its saved file {} was another song: dropped; nothing to fetch it again by",
+                    path.display()
+                ));
+                continue;
+            };
+            crate::log::note(&format!(
+                "\"{title}\": its saved file {} was another song: dropped, fetched again now as {} {id}",
+                path.display(),
+                sv.name()
+            ));
+            let hit = sugar_net::Hit { id, title, artist, ..Default::default() };
+            self.hub.unfound.retain(|u| *u != hit.id);
+            self.hub.fetch_hit(&hit, sv, crate::hub::Hub::TO_LIBRARY);
+        }
+    }
+
     pub fn listen_play(&mut self, index: usize) {
         if index >= self.entries.len() {
             return;
@@ -15100,14 +15142,19 @@ impl State {
             && at.elapsed() < ASKED_AGAIN
         {
             // Taps that came on as it loaded each fetched it again on the other deck, mixed into, six in two seconds.
+            // The one load stands, and each tap is answered on the screen rather than in silence.
+            self.listen_asked_again += 1;
             crate::log::note(&format!(
                 "\"{}\" was asked for again {} ms later; the one load stands",
                 hit.title,
                 at.elapsed().as_millis()
             ));
+            self.toast =
+                Some((asked_again_says(&hit.title, self.listen_asked_again, at.elapsed()), crate::clock::now()));
             return;
         }
         self.listen_asked = Some((hit.id.clone(), std::time::Instant::now()));
+        self.listen_asked_again = 0;
         let from = self.listen.online.from(shelf, n);
         if shelf == crate::listen::browse::PAGE && self.listen.online.page().is_some_and(|p| p.playlists) {
             let at = self.listen.scroll[crate::listen::SCROLL_ARTIST].at;
@@ -21439,6 +21486,42 @@ pub(crate) mod tests {
         assert_eq!(s.listen_start, first, "no second fetch began");
         s.listen_online(crate::listen::browse::PAGE, 2);
         assert_ne!(s.listen_start, first, "another row is fetched");
+    }
+
+    #[test]
+    fn taps_on_a_song_that_has_not_started_are_answered_on_the_screen() {
+        let mut s = opened_list(3);
+        s.listen_online(crate::listen::browse::PAGE, 1);
+        let first = s.listen_start;
+        s.toast = None;
+        let mut said = Vec::new();
+        for _ in 0..4 {
+            s.listen_online(crate::listen::browse::PAGE, 1);
+            said.push(s.toast.take().expect("each tap again is answered").0);
+        }
+        assert_eq!(s.listen_start, first, "still one fetch");
+        assert!(said[0].starts_with("Still getting \"song 1\""), "{}", said[0]);
+        assert!(said[2].contains("will not start yet"), "the third tap again tells the trouble: {}", said[2]);
+        s.listen_online(crate::listen::browse::PAGE, 2);
+        assert_eq!(s.listen_asked_again, 0, "another song starts the count over");
+    }
+
+    #[test]
+    fn a_wrong_saved_tidal_file_is_dropped_and_fetched_again_at_once() {
+        let dir = std::env::temp_dir().join(format!("wrong-now-{}", std::process::id())).join("youtube_cache");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("tidal474360779.flac");
+        std::fs::write(&file, b"y").unwrap();
+        std::fs::write(dir.join("youtube-rBEqxHKLujg.elsewhere.txt"), file.to_string_lossy().as_bytes()).unwrap();
+        let mut s = opened_list(1);
+        s.streamed.push((file.to_string_lossy().into_owned(), vec!["An Mou Ftanan Ta Lefta".into(), "Stan".into()]));
+        crate::wrong_tidal::note_found(&file, "An Mou Ftanan Ta Lefta", "Stan");
+        s.drop_wrong_saved();
+        assert!(!file.exists(), "dropped at once, not on its next load");
+        assert!(s.streamed.iter().all(|t| t.0 != file.to_string_lossy()));
+        let asked: Vec<_> = s.hub.fetching.iter().map(|f| (f.0.as_str(), f.1)).collect();
+        assert!(asked.contains(&("rBEqxHKLujg", crate::hub::Hub::TO_LIBRARY)), "fetched again now: {asked:?}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]

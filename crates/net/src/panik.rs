@@ -319,6 +319,11 @@ pub fn loose(query: &str) -> Option<String> {
     }
     // A hyphen parts words (St-Cyr); a plain Latin word is asked whole, only a Greek-looking one is cut.
     let words: Vec<&str> = query.split(|c: char| c.is_whitespace() || c == '-').filter(|w| !w.is_empty()).collect();
+    // A name with a word no Greek is written in (Feels, Needs, Elenoir, Ankudinova) is not Greek at all: cutting
+    // its other words left only scraps of "Sigala Feels Like Home".
+    if words.iter().any(|w| foreign(w)) {
+        return None;
+    }
     let mut cut = 0;
     let asked: Vec<String> = words
         .iter()
@@ -337,6 +342,16 @@ pub fn loose(query: &str) -> Option<String> {
     }
     let asked = asked.join(" ");
     (!asked.is_empty() && asked != words.join(" ").to_lowercase()).then_some(asked)
+}
+
+/// Whether a Latin word shows a spelling Greek written in Latin letters never has: a doubled ee or oo, sh, wh,
+/// ck, gh, a French -oir or a Slavic ending.
+fn foreign(w: &str) -> bool {
+    let l: String = w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    let inside = ["ee", "oo", "sh", "wh", "ck", "gh", "oir", "tion"].iter().any(|m| l.contains(m));
+    let ends =
+        ["ova", "ov", "ev", "sky", "ski", "ich", "enko", "vna"].iter().any(|e| l.len() > e.len() + 2 && l.ends_with(e));
+    inside || ends
 }
 
 /// Whether a Latin word may be Greek spelled in Latin: no c but in ch, no q or j, and ending as Greek words do
@@ -434,6 +449,10 @@ mod tests {
         assert_eq!(loose("Νύχτα"), None);
         assert_eq!(loose("Michel St-Cyr promenant Lilou"), None, "no Greek word to cut");
         assert_eq!(loose("Katerina Lioliou Story").as_deref().map(|l| l.ends_with(" story")), Some(true));
+        for named in ["Sigala Feels Like Home feat Kent Jones", "Bob Sinclar Someone Who Needs Me", "Elenoir Daze"] {
+            assert_eq!(loose(named), None, "{named} is no Greek name to cut");
+        }
+        assert_eq!(loose("Diana Ankudinova"), None, "never \"ana nova\"");
         let hit = |a: &str| Hit { artist: a.into(), title: "Song".into(), ..Default::default() };
         let kept = alike("Konstantinos Argiros", vec![hit("Konstantinos Argyros"), hit("Kostas Rosis")]);
         assert_eq!(kept.len(), 1);

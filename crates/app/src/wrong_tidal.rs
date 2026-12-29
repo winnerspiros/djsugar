@@ -2,8 +2,36 @@
 //! every note that leads to it, so it is never played for that song again and the right source is fetched.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use sugar_net::Hit;
+
+/// The wrong files the launch's look found (path, then the title and artist kept for), for the screen's thread
+/// to drop and fetch again at once.
+static FOUND: Mutex<Vec<Found>> = Mutex::new(Vec::new());
+
+/// A wrong file, the title and artist it was kept for, and the thread that found it (tests take only their own).
+type Found = (PathBuf, String, String, std::thread::ThreadId);
+
+/// Marks the saved file at `path`, kept for `title` by `artist`, as another song to drop now.
+pub fn note_found(path: &Path, title: &str, artist: &str) {
+    let by = std::thread::current().id();
+    FOUND.lock().unwrap_or_else(PoisonError::into_inner).push((
+        path.to_owned(),
+        title.to_owned(),
+        artist.to_owned(),
+        by,
+    ));
+}
+
+/// Takes the wrong files found since the last call.
+pub fn found() -> Vec<(PathBuf, String, String)> {
+    let mut all = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
+    let me = std::thread::current().id();
+    let (mine, others): (Vec<Found>, Vec<Found>) = all.drain(..).partition(|f| !cfg!(test) || f.3 == me);
+    *all = others;
+    mine.into_iter().map(|(p, t, a, _)| (p, t, a)).collect()
+}
 
 /// The list of TIDAL tracks found to be another song, kept beside the files: never taken for a song again.
 const BLOCKED: &str = "tidal-wrong.txt";
@@ -37,7 +65,8 @@ pub fn wrong(path: &Path, title: &str, artist: &str) -> Option<String> {
 }
 
 /// Looks once a launch, off the screen's thread, over the saved TIDAL files for those that are another song than
-/// the one they were kept for (`saved`: path, then title and artist); each is dropped on its next load.
+/// the one they were kept for (`saved`: path, then title and artist); each is handed to [`found`] to be dropped
+/// and fetched again at once, not on its next load.
 pub fn sweep(saved: Vec<(String, Vec<String>)>) {
     std::thread::spawn(move || {
         let field = |t: &[String], n: usize| t.get(n).map_or("", String::as_str).to_owned();
@@ -50,12 +79,13 @@ pub fn sweep(saved: Vec<(String, Vec<String>)>) {
             looked += 1;
             if let Some(told) = wrong(path, &field(t, 0), &field(t, 1)) {
                 found.push(format!("{} (kept for \"{}\", it is {told})", path.display(), field(t, 0)));
+                note_found(path, &field(t, 0), &field(t, 1));
             }
         }
         if looked > 0 {
             let said = if found.is_empty() { "none is another song".to_owned() } else { found.join("; ") };
             crate::log::note(&format!(
-                "saved TIDAL files checked by their own tags: {looked}; {said}; a wrong one is dropped and fetched again when it loads"
+                "saved TIDAL files checked by their own tags: {looked}; {said}; each wrong one is dropped and fetched again now"
             ));
         }
     });
