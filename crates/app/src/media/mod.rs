@@ -100,6 +100,12 @@ impl Default for Media {
 }
 
 impl Media {
+    /// A press of the system's, as its own thread hands one over.
+    #[cfg(test)]
+    pub fn push(&self, p: Press) {
+        let _ = self.presses.0.send(p);
+    }
+
     /// What the system's buttons asked for since last time.
     pub fn pressed(&self) -> Vec<Press> {
         self.presses.1.try_iter().collect()

@@ -6809,6 +6809,12 @@ impl State {
                 clear_lane(Some((&group, item)));
             }
         }
+        // The one-shot brake or spinback is laid a bar ahead with no lane bit: called off before its beat, it goes.
+        if !run.fired {
+            for item in ["brake", "spinback", "spinback_rate"] {
+                clear_lane(Some((&djsugar_engine::deck_group(run.from), item)));
+            }
+        }
         let decks = if run.from == run.to { vec![run.from] } else { vec![run.from, run.to] };
         for d in decks {
             self.send(Command::Volume(d, self.decks[d].volume * self.decks[d].volume));
@@ -15147,6 +15153,19 @@ impl State {
         self.media.tell(now, art.as_ref());
     }
 
+    /// A pause calls a Flow mix under way off at once, its laid moves with it. Left to the next tick, a deck still
+    /// turning through its fade or wind-down reached the brake or spinback laid on its beats: hidden, the app ticks
+    /// seldom, and a pause from the phone's media keys spun the song back instead of stopping it.
+    fn flow_pause(&mut self) {
+        let Some(run) = self.flow.take() else { return };
+        crate::log::note(&format!("flow: paused at bar {:.1} of {:.0}, the mix is called off", run.at, run.plan.bars));
+        self.flow_sample_off(false);
+        self.flow_restore(&run, true);
+        self.flow_fx_off(&run);
+        self.flow_pads_off();
+        self.flow_progress_from(run.to);
+    }
+
     /// Ends a mix under way at once, the song coming in left playing alone.
     fn listen_settle(&mut self) {
         let Some(mut a) = self.auto else { return };
@@ -16390,6 +16409,7 @@ impl State {
         // or played again by the mix flipped the button on its own.
         let play = !self.sounding();
         if !play {
+            self.flow_pause();
             self.listen_settle();
         }
         if let Some(a) = &mut self.auto {
@@ -21722,6 +21742,70 @@ pub(crate) mod tests {
             "the deck's own as the listener left it"
         );
         assert!(s.flow_on(), "the player's line goes on as Flow's on the DJ view");
+    }
+
+    /// The owner paused from the notification while Flow mixed, the app hidden, and heard the song spin back: the
+    /// pause left the mix's laid spinback to fire as the deck faded out. A pause from the phone stops plainly.
+    #[test]
+    fn a_media_pause_mid_flow_mix_calls_its_spinback_off() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        s.listen_enqueue(Target::ListenSong(line[5] as _));
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        s.telemetry.decks[0].playing = true;
+        s.crossfader = -1.0;
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        s.flow_plan = None;
+        let mut plan = None;
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if let Some((.., p)) = s.flow_plan {
+                plan = Some(p);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let p = plan.expect("a plan comes back");
+        let rate = 44_100.0;
+        s.telemetry.decks[0].position = p.out_at * rate + 1.0;
+        if let Some(a) = &mut s.auto {
+            a.now = false;
+            a.quick = false;
+        }
+        s.auto_step();
+        let run = s.flow.as_mut().expect("the mix starts");
+        // Its spinback is due half way through the window.
+        run.plan.trigger = Some((run.plan.bars / 2.0, crate::flow::Act::Spin(1.0)));
+        for _ in 0..4 {
+            s.telemetry.decks[0].position += rate * 0.05;
+            s.telemetry.decks[1].position += rate * 0.05;
+            s.telemetry.decks[1].playing = true;
+            s.auto_step();
+            s.flow_step();
+            crate::clock::pass(std::time::Duration::from_millis(50));
+        }
+        assert!(s.flow.is_some_and(|r| !r.fired), "mid-mix, its spinback still to come");
+        s.media.push(crate::media::Press::Pause);
+        s.media_tick();
+        assert!(s.flow.is_none(), "the pause called the mix off");
+        assert!(!s.sounding(), "the player shows paused");
+        // The decks fade out still turning, past the spinback's beat, the app ticking now and then.
+        for _ in 0..200 {
+            s.telemetry.decks[0].position += rate * 0.05;
+            s.telemetry.decks[1].position += rate * 0.05;
+            s.auto_step();
+            s.flow_step();
+            crate::clock::pass(std::time::Duration::from_millis(50));
+        }
+        assert!(s.flow.is_none(), "no mix took the decks up again");
+        for (d, asked) in s.play_asked.iter().enumerate().take(2) {
+            assert_eq!(asked.map(|(on, _)| on), Some(false), "deck {d} stays paused");
+        }
     }
 
     /// Plans the mix out of `live` and plays it through; the plan and whether it went through to its end.
