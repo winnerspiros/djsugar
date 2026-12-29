@@ -3237,7 +3237,8 @@ impl State {
     /// Whether a list let go of still glides or springs on the shown page, off the player: each such frame
     /// moves it, so it wants every refresh, never the 100 ms of a still page.
     fn gliding(&self) -> bool {
-        (self.view == View::Games && (self.games.karaoke.scroll.moving() || self.karaoke_counting()))
+        (self.view == View::Games
+            && (self.games.karaoke.scroll.moving() || self.karaoke_counting() || self.games.springs.moving()))
             || (self.view == View::Create && self.create_moving())
             || (self.prefs.is_some() && (self.prefs_scroll.moving() || self.prefs_motion.moving()))
     }

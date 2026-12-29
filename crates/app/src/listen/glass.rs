@@ -260,6 +260,8 @@ pub enum Mark {
     Folder,
     /// A play mark with three paths fanning out of it to songs: related songs.
     Related,
+    /// A microphone sending out two rings of sound: karaoke.
+    Karaoke,
 }
 
 impl Mark {
@@ -566,6 +568,17 @@ pub fn mark(p: &mut Painter, m: Mark, (cx, cy): (f32, f32), u: f32, c: u32) {
         Mark::Folder => {
             p.rect(cx - u * 0.9, cy - u * 0.72, u * 0.9, u * 0.6, u * 0.16, c);
             p.rect(cx - u * 0.9, cy - u * 0.42, u * 1.8, u * 1.14, u * 0.22, c);
+        }
+        Mark::Karaoke => {
+            // The microphone stands left of the middle so the sound it sends has room on its right.
+            let x0 = -0.38;
+            p.rect(cx + (x0 - 0.27) * u, cy - u * 0.92, u * 0.54, u * 1.0, u * 0.27, c);
+            p.arc(cx + x0 * u, cy - u * 0.24, u * 0.48, w, 0.25, 0.5, c);
+            stroke(p, at(x0, 0.26), at(x0, 0.82), w, c);
+            stroke(p, at(x0 - 0.3, 0.86), at(x0 + 0.3, 0.86), w, c);
+            for reach in [0.72, 1.12] {
+                p.arc(cx + x0 * u, cy - u * 0.42, u * reach, w * 0.8, 0.17, 0.16, c);
+            }
         }
     }
 }

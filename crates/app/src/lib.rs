@@ -316,13 +316,7 @@ impl Ui {
         let pixels = (self.pixels.0.saturating_sub(l + r).max(1), self.pixels.1.saturating_sub(t + b).max(1));
         self.inset = (l.min(self.pixels.0) as f32, t.min(self.pixels.1) as f32);
         // Only a phone's player is drawn larger; a tablet or desktop window keeps the room for its bar.
-        let wide = pixels.0 as f32 / self.device >= 1100.0;
-        let device = if listen::shown(&self.state) && !wide {
-            let short = pixels.0.min(pixels.1) as f32;
-            (self.device * self.listen_boost).min(short / 380.0).max(self.device)
-        } else {
-            self.device
-        };
+        let device = page_device(&self.state, self.device, self.listen_boost, pixels);
         let room = if cfg!(target_os = "android") { 1.0 } else { room(pixels, self.device) };
         self.scale = (device * room * self.state.settings.ui_scale()).max(0.25);
         self.size = (pixels.0 as f32 / self.scale, pixels.1 as f32 / self.scale);
@@ -2316,6 +2310,18 @@ fn let_go(data: &'static [u8]) {
 /// every other mode turns the phone on its side.
 fn may_stand(s: &State) -> bool {
     !s.mini && matches!(s.view, state::View::Lib | state::View::Games)
+}
+
+/// The device scale a page is drawn at: the upright pages (the player and Games) share the phone's own larger
+/// density, so long as the short side keeps room for a page; a tablet or desktop window keeps its bar's room.
+pub(crate) fn page_device(s: &State, device: f32, boost: f32, pixels: (u32, u32)) -> f32 {
+    let wide = pixels.0 as f32 / device >= 1100.0;
+    if may_stand(s) && !wide {
+        let short = pixels.0.min(pixels.1) as f32;
+        (device * boost).min(short / 380.0).max(device)
+    } else {
+        device
+    }
 }
 
 #[cfg(test)]
