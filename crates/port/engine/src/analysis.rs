@@ -612,6 +612,31 @@ fn fold(onset: &[f32], period: f64) -> (f64, f32) {
 const PRIOR_BPM: f64 = 120.0;
 const PRIOR_OCTAVES: f64 = 1.0;
 
+/// For each of `lags` (ascending, all below `x.len()`), the sum of `x[j + lag] * x[j]` over `j`, added in order of
+/// `j`. Four lags share one pass: four running sums keep the core busy where one waits on each add.
+fn lagged_products(x: &[f32], lags: &[usize]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(lags.len());
+    for group in lags.chunks(4) {
+        let mut l = [0usize; 4];
+        l[..group.len()].copy_from_slice(group);
+        let mut sum = [-0.0f32; 4];
+        // The longest lag ends first; past it the others go on alone, still in order.
+        let common = x.len() - group[group.len() - 1];
+        for (j, &b) in x[..common].iter().enumerate() {
+            for (s, &lag) in sum.iter_mut().zip(&l) {
+                *s += x[j + lag] * b;
+            }
+        }
+        for (mut s, &lag) in sum.into_iter().zip(group) {
+            for (a, b) in x[common + lag..].iter().zip(&x[common..]) {
+                s += a * b;
+            }
+            out.push(s);
+        }
+    }
+    out
+}
+
 /// The tempo of `onset` in `(min_bpm, max_bpm)`, leaning towards `prior`.
 fn detect_bpm(onset: &[f32], (min_bpm, max_bpm): (f64, f64), prior: f64) -> f64 {
     let lag_of = |bpm: f64| ONSET_RATE * 60.0 / bpm;
@@ -621,17 +646,21 @@ fn detect_bpm(onset: &[f32], (min_bpm, max_bpm): (f64, f64), prior: f64) -> f64 
     }
     let mean = onset.iter().sum::<f32>() / onset.len() as f32;
     let centred: Vec<f32> = onset.iter().map(|o| o - mean).collect();
+    // Many lags are another's multiple, so each sum is worked out once; lags the envelope is too short for count 0.
+    let mut lags: Vec<usize> = (min_lag..=max_lag).flat_map(|lag| (1..=4).map(move |k| lag * k)).collect();
+    lags.sort_unstable();
+    lags.dedup();
+    lags.retain(|&l| l < centred.len());
+    let mut products = vec![0.0f32; max_lag * 4 + 1];
+    for (l, c) in lags.iter().zip(lagged_products(&centred, &lags)) {
+        products[*l] = c;
+    }
     let mut best = (min_lag, f32::MIN);
     for lag in min_lag..=max_lag {
         // Also reward the lag's multiples so bars outvote syncopation.
         let mut s = 0.0;
         for k in 1..=4 {
-            let l = lag * k;
-            if l >= centred.len() {
-                break;
-            }
-            let c: f32 = centred[l..].iter().zip(&centred[..centred.len() - l]).map(|(a, b)| a * b).sum();
-            s += c / k as f32;
+            s += products[lag * k] / k as f32;
         }
         // Lean towards tempos near the prior (120 BPM or the genre's), so a half-time reading only
         // wins when it is clearly stronger.
