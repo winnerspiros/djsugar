@@ -12,3 +12,13 @@ path = "junit.xml"
 fail-fast = false
 failure-output = "final"
 slow-timeout = { period = "60s", terminate-after = 10 }
+
+# Mutants (mutants.yml): every mutant runs the engine's library tests, so the ones that wait out the wall clock (a
+# plugin's watchdog, a paced download, the stems' heat wait) are left out, and the first failure ends the run.
+[profile.mutants]
+default-filter = """
+not (test(/^plugins::tests::a_(crashing|hung)_plugin/)
+  | test(=separation::tests::a_planned_span_is_never_held_for_heat)
+  | test(=decode::tests::plays_a_trickling_download_from_its_front))
+"""
+fail-fast = true

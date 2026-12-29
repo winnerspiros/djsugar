@@ -1,16 +1,15 @@
 name: Mutants
 
-# Mutation testing of the engine crates, once a day: the first push to rust after 02:30 UTC runs it. A schedule
-# would not do, GitHub fires those only from the default branch (main), which has no such workflow. A newer push
-# never cancels it; the day's marker, kept once a run ended, stops later pushes that day from starting another.
+# Mutation testing of the engine crates. A schedule would not do: GitHub fires those only from the default branch
+# (main), which has no such workflow, so pushes to rust start it. The first push after 02:30 UTC each day tests the
+# mutants in what changed since the last daily run that finished; the first each ISO week also runs a few slices of
+# all of them, the next few each week, so the whole set comes round in turn. A newer push cancels a daily run still
+# going (the next one tests what changed since the last that finished, so nothing is skipped) but never the weekly
+# slices; the markers, kept once a run ended, stop later pushes from starting another.
 on:
   push:
     branches: [rust]
     paths-ignore: [site/**, "**.md"]
-
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -23,6 +22,12 @@ env:
   RUSTDOCFLAGS: -D warnings
   RUST_BACKTRACE: short
   DEPS: libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
+  # The whole set (about 30 000 mutants at about a minute each) in this many slices of under three hours, SLICES of
+  # them a week; a day's changes (up to some 1500 mutants) in DAILY shards of under two hours, as many as daily's
+  # matrix lists.
+  SHARDS: 192
+  SLICES: 12
+  DAILY: 16
 
 jobs:
   gate:
@@ -30,65 +35,175 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      run: ${{ steps.day.outputs.cache-hit != 'true' }}
+      daily: ${{ steps.daily.outputs.cache-hit != 'true' }}
+      weekly: ${{ steps.weekly.outputs.cache-hit != 'true' }}
       day: ${{ steps.date.outputs.day }}
+      week: ${{ steps.date.outputs.week }}
+      slices: ${{ steps.date.outputs.slices }}
+      base: ${{ steps.base.outputs.sha }}
     steps:
       - id: date
-        run: echo "day=$(date -u -d '-150 minutes' +%F)" >> "$GITHUB_OUTPUT"
-      - run: mkdir -p mutants-day && echo "${{ github.sha }}" > mutants-day/sha
-      - id: day
+        run: |
+          at='-150 minutes'
+          echo "day=$(date -u -d "$at" +%F)" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u -d "$at" +%G-W%V)" >> "$GITHUB_OUTPUT"
+          week=$((10#$(date -u -d "$at" +%V)))
+          echo "slices=$(jq -nc --argjson w "$week" --argjson n "$SLICES" --argjson all "$SHARDS" \
+            '[range($n)] | map((. + $w * $n) % $all)')" >> "$GITHUB_OUTPUT"
+      - id: daily
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mutants-day
           key: mutants-done-${{ steps.date.outputs.day }}
           lookup-only: true
+      - id: weekly
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-week
+          key: mutants-week-${{ steps.date.outputs.week }}
+          lookup-only: true
+      # The commit the last daily run that finished tested, newest first.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-last
+          key: mutants-last-${{ github.sha }}
+          restore-keys: mutants-last-
+      - id: base
+        run: echo "sha=$(cat mutants-last/sha 2>/dev/null)" >> "$GITHUB_OUTPUT"
 
-  mutants:
+  # The mutants in what changed since the last daily run that finished, or over the last day when that commit is not
+  # in rust's history (none yet, or history rewritten).
+  daily:
     needs: gate
-    if: needs.gate.outputs.run == 'true'
-    name: mutants (engine, daily)
+    if: needs.gate.outputs.daily == 'true'
+    name: mutants (engine, what changed, ${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 150
+    concurrency:
+      group: mutants-daily-${{ matrix.shard }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ needs.gate.outputs.base }}
+        run: |
+          if [ -z "$BASE" ] || ! git merge-base --is-ancestor "$BASE" HEAD 2>/dev/null; then
+            BASE=$(git rev-list -1 --before='1 day ago' HEAD)
+          fi
+          git diff "$BASE" HEAD -- crates/engine crates/port/engine > mutants.diff
+          echo "### Mutants in what changed since ${BASE:0:10}" >> "$GITHUB_STEP_SUMMARY"
+          echo "any=$([ -s mutants.diff ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - if: steps.diff.outputs.any == 'true'
+        run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
+      - if: steps.diff.outputs.any == 'true'
+        uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
+      - if: steps.diff.outputs.any == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - if: steps.diff.outputs.any == 'true'
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-mutants,cargo-nextest
+      # The engine's library tests by nextest's mutants profile (.config/nextest.toml) in the mutants build (ci's,
+      # with debug assertions). The unmutated baseline runs untimed; each mutant gets three times its test time.
+      - if: steps.diff.outputs.any == 'true'
+        run: >-
+          cargo mutants -p sugar-engine -p djsugar-engine --in-diff mutants.diff --shard "$SHARD/$DAILY"
+          --profile mutants --test-tool nextest --timeout-multiplier 3 --minimum-test-timeout 120 --no-shuffle
+          -- --locked --lib
+        env:
+          RUSTFLAGS: ""
+          NEXTEST_PROFILE: mutants
+          SHARD: ${{ matrix.shard }}
+      - if: ${{ !cancelled() && steps.diff.outputs.any == 'true' }}
+        run: cat mutants.out/missed.txt >> $GITHUB_STEP_SUMMARY || true
+      - if: ${{ !cancelled() && steps.diff.outputs.any == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mutants-daily-${{ matrix.shard }}
+          path: mutants.out
+
+  # This week's slices of every mutant.
+  weekly:
+    needs: gate
+    if: needs.gate.outputs.weekly == 'true'
+    name: mutants (engine, slice ${{ matrix.slice }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    concurrency:
+      group: mutants-weekly-${{ matrix.slice }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: ${{ fromJSON(needs.gate.outputs.slices) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -yq $DEPS
       - uses: dtolnay/rust-toolchain@1dfa1d84cb685b345c08c8bb875473522ce83b1f # beta
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
-          tool: cargo-mutants
-      # The engine's library tests in the mutants profile (ci's optimised build with debug assertions). The
-      # unmutated baseline runs untimed; each mutant gets three times the baseline's test time.
+          tool: cargo-mutants,cargo-nextest
       - run: >-
-          cargo mutants -p sugar-engine -p djsugar-engine --shard ${{ matrix.shard }}/4 --profile mutants
-          --timeout-multiplier 3 --minimum-test-timeout 120 --no-shuffle -- --locked --lib
+          cargo mutants -p sugar-engine -p djsugar-engine --shard "$SLICE/$SHARDS" --profile mutants
+          --test-tool nextest --timeout-multiplier 3 --minimum-test-timeout 120 --no-shuffle -- --locked --lib
         env:
           RUSTFLAGS: ""
+          NEXTEST_PROFILE: mutants
+          SLICE: ${{ matrix.slice }}
       - if: ${{ !cancelled() }}
+        env:
+          SLICE: ${{ matrix.slice }}
         run: |
-          echo "### Missed mutants, shard ${{ matrix.shard }}" >> $GITHUB_STEP_SUMMARY
+          echo "### Missed mutants, slice $SLICE of $SHARDS" >> $GITHUB_STEP_SUMMARY
           cat mutants.out/missed.txt >> $GITHUB_STEP_SUMMARY || true
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: mutants-${{ matrix.shard }}
+          name: mutants-slice-${{ matrix.slice }}
           path: mutants.out
 
-  # The day's marker is kept only once the shards ran to the end (missed mutants fail a shard, yet count as run),
-  # so a run stopped part way is tried again on the next push.
-  done:
-    needs: [gate, mutants]
-    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' && needs.mutants.result != 'cancelled' }}
-    name: mutants done
+  # The markers are kept only once the runs ended (missed mutants fail a job, yet count as run), so one stopped part
+  # way is tried again on the next push; the daily one also keeps the commit it tested, for the next day's diff.
+  daily-done:
+    needs: [gate, daily]
+    if: ${{ !cancelled() && needs.gate.outputs.daily == 'true' && needs.daily.result != 'cancelled' }}
+    name: mutants done (daily)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: mkdir -p mutants-day && echo "${{ github.sha }}" > mutants-day/sha
+      - run: |
+          mkdir -p mutants-day mutants-last
+          echo "$GITHUB_SHA" > mutants-day/sha
+          echo "$GITHUB_SHA" > mutants-last/sha
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mutants-day
           key: mutants-done-${{ needs.gate.outputs.day }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-last
+          key: mutants-last-${{ github.sha }}
+
+  weekly-done:
+    needs: [gate, weekly]
+    if: ${{ !cancelled() && needs.gate.outputs.weekly == 'true' && needs.weekly.result != 'cancelled' }}
+    name: mutants done (weekly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: mkdir -p mutants-week && echo "$GITHUB_SHA" > mutants-week/sha
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-week
+          key: mutants-week-${{ needs.gate.outputs.week }}

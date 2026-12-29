@@ -4165,18 +4165,29 @@ mod tests {
         let wall = std::time::Instant::now();
         let cpu_ms =
             || djsugar_engine::thread_cpu_ns().map_or_else(|| wall.elapsed().as_secs_f64() * 1e3, |n| n as f64 / 1e6);
+        // Windows counts a thread's time in 15.6 ms ticks: twenty frames of some 4 ms read up to 0.8 ms a frame off,
+        // so there a round paints enough frames to take tens of ticks.
+        let frames = if cfg!(windows) { 120 } else { 20 };
+        // One painter for every frame, as the app keeps one: a new one per frame would lay out and rasterize every
+        // letter again into an empty glyph atlas, work no frame on screen does.
+        let mut p = paint_at(&mut s, 890.0, 411.0);
+        let mut paint = |s: &mut State, w: f32, h: f32| {
+            SIZE.set((w, h));
+            p.begin(2.6);
+            super::super::paint(&mut p, s, w, h);
+        };
         for (w, h) in [(890.0, 411.0), (1920.0, 1080.0)] {
             for n in [PIANO, SONG, MIXER, RACK] {
                 s.create.section = n;
-                paint_at(&mut s, w, h);
+                paint(&mut s, w, h);
                 let ms = (0..5)
                     .map(|_| {
                         let t = cpu_ms();
-                        for f in 0..20 {
+                        for f in 0..frames {
                             s.create_wheel(w * 0.5, h * 0.6, if f % 2 == 0 { -40.0 } else { 20.0 });
-                            paint_at(&mut s, w, h);
+                            paint(&mut s, w, h);
                         }
-                        (cpu_ms() - t) / 20.0
+                        (cpu_ms() - t) / f64::from(frames)
                     })
                     .fold(f64::INFINITY, f64::min);
                 eprintln!("create paint: section {n} at {w}: {ms:.2} ms a frame");

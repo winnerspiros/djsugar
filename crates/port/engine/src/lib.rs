@@ -784,3 +784,167 @@ impl AudioEngine {
         self.output.route_status()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// Plays offline until `done`, a buffer at a time, for at most ten seconds of wall time.
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < Duration::from_secs(10), "never: {what}");
+            offline::run(512);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The master's loudest sample over `frames` played offline.
+    fn loudest(frames: usize) -> f32 {
+        offline::run(frames)
+            .as_chunks::<{ offline::CHANNELS }>()
+            .0
+            .iter()
+            .map(|f| f[0].abs().max(f[1].abs()))
+            .fold(0.0, f32::max)
+    }
+
+    fn song(seed: u64) -> Arc<Track> {
+        let mut t = synth::sample_library()[0].as_ref().clone();
+        t.source = Source::Synth { seed };
+        t.duration = 20.0;
+        Arc::new(t)
+    }
+
+    struct Hum;
+
+    impl Voice for Hum {
+        fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+            left.fill(0.25);
+            right.fill(0.25);
+        }
+    }
+
+    /// One engine on the offline clock, as the app drives it: what each call does is heard or shown.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn the_engine_does_what_the_app_asks() {
+        offline::enable();
+        notes_to(|text| HEARD.lock().unwrap().push(text.to_owned()));
+        note("a note for the log");
+        assert!(HEARD.lock().unwrap().iter().any(|t| t == "a note for the log"));
+        assert!(xpad_folder().ends_with("DJ Sugar/FxStation"));
+        let bare = ControlRegistry::new();
+        create_controls(&bare);
+        assert!(bare.get("[Channel1]", "play").is_some() && bare.get("[Recording]", "toggle_recording").is_some());
+
+        let reg = ControlRegistry::new();
+        let engine = AudioEngine::start(reg.clone(), &AudioSetup::default());
+        let ctl = |g: &str, k: &str| reg.get(g, k).unwrap_or_else(|| panic!("{g},{k}"));
+        assert_eq!(engine.sample_rate(), 44_100.0);
+        assert_eq!(ctl("[App]", "samplerate").get(), engine.sample_rate());
+
+        // No plugin helper beside the tests: every plugin call says so.
+        assert!(!engine.plugins_available());
+        assert!(engine.instrument_sound().is_err());
+        assert!(engine.load_instrument_sound("k", Vec::new()).is_err());
+        assert!(engine.load_instrument_preset("k", "p").is_err());
+        assert!(engine.pick_instrument_knob(0, None).is_err());
+        assert!(engine.set_instrument_picks("k", Vec::new()).is_err());
+        assert!(engine.instrument_parameters().is_empty() && engine.instrument_all_parameters().is_empty());
+        assert!(engine.instrument_knob_ids().is_empty() && engine.instrument_picks().is_empty());
+
+        assert!(engine.take_live_waves().is_some() && engine.take_live_waves().is_none());
+        assert!(engine.take_groove_hits().is_some() && engine.take_groove_hits().is_none());
+        assert!(Arc::ptr_eq(&engine.instrument_view(), &engine.instrument_view()));
+        engine.alert("hello".into());
+        assert!(engine.take_alerts().iter().any(|a| a == "hello"));
+
+        // The outputs start at rest, until the app has something to play.
+        assert_eq!(loudest(512), 0.0);
+        engine.rest(false);
+        let mut feed = engine.take_master_feed().expect("the master feed");
+        assert!(engine.take_master_feed().is_none());
+        feed.set_active(true);
+        engine.set_voice(Some(Box::new(Hum)));
+        until("the voice in the master", || loudest(512) > 0.1);
+        let mut copied = Vec::new();
+        feed.drain_into(&mut copied);
+        assert!(copied.iter().any(|s| s.abs() > 0.1), "the broadcast hears the master");
+        engine.set_voice(None);
+
+        let pre = |k: &str| ctl(preview::PREVIEW_GROUP, k);
+        engine.preview(Some(&song(1)), true);
+        until("the preview playing", || pre("track_loaded").get_bool() && pre("play").get_bool());
+        engine.preview(None, false);
+        until("the preview empty", || !pre("track_loaded").get_bool());
+        engine.preview_sample(SampleSource::Builtin(0));
+        until("a sample previewed", || pre("track_loaded").get_bool() && pre("play").get_bool());
+
+        let dir = std::env::temp_dir().join(format!("djsugar-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let tone: Vec<i16> = (0..8_820).map(|i| ((i as f32 * 0.06).sin() * 8_000.0) as i16).collect();
+        decode::tests::write_wav(&wav, 44_100, 2, &tone);
+        engine.preview(None, false);
+        until("the preview empty", || !pre("track_loaded").get_bool());
+        engine.preview_download(wav.clone(), std::fs::metadata(&wav).unwrap().len());
+        until("a download previewed", || pre("track_loaded").get_bool() && pre("play").get_bool());
+        engine.preview(None, false);
+        until("the preview empty", || !pre("track_loaded").get_bool());
+        engine.preview(Some(&Track { source: Source::File(wav.clone()), ..song(1).as_ref().clone() }), false);
+        until("a file previewed", || pre("track_loaded").get_bool());
+
+        let (tx, rx) = mpsc::channel();
+        engine.set_sample(0, SampleSource::File(wav.clone()), move |r| tx.send(r).unwrap());
+        let seconds = rx.recv_timeout(Duration::from_secs(10)).expect("the sample loads").unwrap();
+        assert!((seconds - 0.1).abs() < 1e-3, "{seconds}");
+        until("the sample on its slot", || ctl("[Sampler1]", "track_loaded").get_bool());
+        let (tx, rx) = mpsc::channel();
+        engine.set_sample(0, SampleSource::Empty, move |r| tx.send(r).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Ok(0.0)));
+        until("the slot empty", || !ctl("[Sampler1]", "track_loaded").get_bool());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A scratch for a deck there is none of is dropped; the loader carries on.
+        engine.scratch(NUM_DECKS, scratch::techniques::reverse(2.0));
+        let deck = |k: &str| ctl("[Channel1]", k);
+        assert!(engine.load_track(0, song(2), false));
+        until("the track on deck 1", || deck("track_loaded").get_bool());
+        deck("play").set_bool(true);
+        until("deck 1 playing", || deck("playposition").get() > 0.05);
+        assert!(!engine.load_track(0, song(3), false), "a playing deck keeps its track");
+        assert!(engine.take_alerts().iter().any(|a| a.starts_with("Deck 1 is playing")));
+
+        let at = deck("playposition").get();
+        engine.scratch(0, scratch::techniques::reverse(4.0));
+        until("the deck played backwards", || deck("playposition").get() < at - 0.01);
+
+        until("the song heard", || loudest(512) > 0.01);
+        engine.rest(true);
+        until("silence while resting", || loudest(512) == 0.0);
+        engine.rest(false);
+        until("the song back", || loudest(512) > 0.01);
+
+        assert!(engine.load_track(0, song(2), true), "the whole file of the song it plays");
+        ctl("[Controls]", "AllowTrackLoadToPlayingDeck").set_bool(true);
+        assert!(engine.load_track(0, song(3), false), "a playing deck takes a track when allowed");
+
+        // A changed cover shows on the deck with that file, and only there.
+        let file = std::path::Path::new("/music/a.flac");
+        let mut on_file = song(4).as_ref().clone();
+        on_file.source = Source::File(file.to_owned());
+        engine.loaded_tracks().write().unwrap()[1] = Some(Arc::new(on_file));
+        let art = Arc::new(cover::Cover { width: 1, height: 1, rgba: vec![0; 4] });
+        engine.set_cover(file, Some(art.clone()));
+        let loaded = engine.loaded_tracks();
+        let loaded = loaded.read().unwrap();
+        assert!(loaded[1].as_ref().and_then(|t| t.cover.as_ref()).is_some_and(|c| Arc::ptr_eq(c, &art)));
+        assert!(loaded[0].as_ref().is_none_or(|t| t.cover.as_ref().is_none_or(|c| !Arc::ptr_eq(c, &art))));
+        drop(loaded);
+        engine.shut_down_plugins();
+    }
+}

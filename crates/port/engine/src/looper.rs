@@ -802,13 +802,24 @@ mod tests {
     /// Runs `buffers` buffers hearing `input(frame)` as an input; returns
     /// what came out, one value (left) per frame.
     fn run(l: &mut Looper, play: bool, from: usize, buffers: usize, input: impl Fn(usize) -> f32) -> Vec<f32> {
+        stereo(l, (play, own()), from, buffers, |f| [input(f); 2]).iter().map(|s| s[0]).collect()
+    }
+
+    /// Runs `buffers` buffers following `source`, hearing `input(frame)` on both sides; returns what came out.
+    fn stereo(
+        l: &mut Looper,
+        (play, source): (bool, Source),
+        from: usize,
+        buffers: usize,
+        input: impl Fn(usize) -> [f32; 2],
+    ) -> Vec<[f32; 2]> {
         let mut out = Vec::new();
         for b in 0..buffers {
             let start = from + b * BUF;
-            let inp: Vec<[f32; 2]> = (0..BUF).map(|f| [input(start + f); 2]).collect();
+            let inp: Vec<[f32; 2]> = (0..BUF).map(|f| input(start + f)).collect();
             let mut o = vec![[0.0; 2]; BUF];
-            l.render(play, own(), Heard { input: Some(&inp), mix: None }, &mut o);
-            out.extend(o.iter().map(|s| s[0]));
+            l.render(play, source, Heard { input: Some(&inp), mix: None }, &mut o);
+            out.extend(o);
         }
         out
     }
@@ -904,38 +915,47 @@ mod tests {
         let (_reg, mut l) = looper();
         l.c.length.set(1.0);
         let tap = l.c.layers[0].tap.clone();
+        let mut at = 0;
+        let mut go = |l: &mut Looper, buffers: usize, v: f32| {
+            stereo(l, (true, own()), at, buffers, |_| [v, -v]);
+            at += buffers * BUF;
+        };
+        let heard = |l: &Looper| l.layer_audio(0).unwrap()[5_000];
         press(&tap);
-        run(&mut l, true, 0, 1, |_| 0.0);
+        go(&mut l, 1, 0.0);
         release(&tap);
-        // Records 0.25 over bar 2, then plays it.
-        let mut at = BUF;
-        let n = (2 * BAR_FRAMES - at) / BUF + 3;
-        run(&mut l, true, at, n, |_| 0.25);
-        at += n * BUF;
-        run(&mut l, true, at, 2, |_| 0.0);
-        at += 2 * BUF;
+        // Records 0.25 over bar 2 (the right side turned over), then plays it.
+        go(&mut l, (2 * BAR_FRAMES - BUF) / BUF + 3, 0.25);
+        go(&mut l, 2, 0.0);
         assert_eq!(l.c.layers[0].state.get() as u8, PLAYING);
-        assert!((l.layer_audio(0).unwrap()[5_000][0] - 0.25).abs() < 1e-6);
-        // Overdub 0.5 for a whole loop.
-        press(&tap);
-        run(&mut l, true, at, 1, |_| 0.5);
-        release(&tap);
-        at += BUF;
-        run(&mut l, true, at, BAR_FRAMES / BUF + 1, |_| 0.5);
-        at += (BAR_FRAMES / BUF + 1) * BUF;
-        press(&tap);
-        run(&mut l, true, at, 1, |_| 0.0);
-        release(&tap);
-        at += BUF;
-        assert_eq!(l.c.layers[0].state.get() as u8, PLAYING);
-        assert!((l.layer_audio(0).unwrap()[5_000][0] - 0.75).abs() < 1e-6);
+        assert_eq!(heard(&l), [0.25, -0.25]);
+        // Overdubs `v` for a whole loop.
+        let overdub = |l: &mut Looper, go: &mut dyn FnMut(&mut Looper, usize, f32), v: f32| {
+            press(&tap);
+            go(l, 1, v);
+            release(&tap);
+            go(l, BAR_FRAMES / BUF + 1, v);
+            press(&tap);
+            go(l, 1, 0.0);
+            release(&tap);
+            assert_eq!(l.c.layers[0].state.get() as u8, PLAYING);
+        };
+        overdub(&mut l, &mut go, 0.5);
+        assert_eq!(heard(&l), [0.75, -0.75]);
         press(&l.c.undo.clone());
-        run(&mut l, true, at, 1, |_| 0.0);
-        at += BUF;
-        assert!((l.layer_audio(0).unwrap()[5_000][0] - 0.25).abs() < 1e-6);
+        go(&mut l, 1, 0.0);
+        assert_eq!(heard(&l), [0.25, -0.25]);
         press(&l.c.redo.clone());
-        run(&mut l, true, at, 1, |_| 0.0);
-        assert!((l.layer_audio(0).unwrap()[5_000][0] - 0.75).abs() < 1e-6);
+        go(&mut l, 1, 0.0);
+        assert_eq!(heard(&l), [0.75, -0.75]);
+        // A second overdub's undo takes back that pass alone.
+        release(&l.c.undo.clone());
+        go(&mut l, 1, 0.0);
+        overdub(&mut l, &mut go, 0.125);
+        assert_eq!(heard(&l), [0.875, -0.875]);
+        press(&l.c.undo.clone());
+        go(&mut l, 1, 0.0);
+        assert_eq!(heard(&l), [0.75, -0.75]);
     }
 
     #[test]
@@ -963,6 +983,111 @@ mod tests {
         let inp = vec![[0.0; 2]; BUF];
         l.render(true, Source { bpm: 40.0, beat: None }, Heard { input: Some(&inp), mix: None }, &mut o);
         assert_eq!(l.c.layers[1].state.get() as u8, EMPTY);
+        assert!(l.c.too_long.get_bool());
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn a_four_bar_layer_records_four_bars_and_shows_where_it_plays() {
+        let (_reg, mut l) = looper();
+        l.c.length.set(4.0);
+        let (tap, state, position) =
+            (l.c.layers[0].tap.clone(), l.c.layers[0].state.clone(), l.c.layers[0].position.clone());
+        // A second tap before bar 2 lets the layer go; a third arms it again.
+        for (n, want) in [ARMED, EMPTY, ARMED].into_iter().enumerate() {
+            press(&tap);
+            run(&mut l, true, 2 * n * BUF, 1, |_| 0.0);
+            release(&tap);
+            run(&mut l, true, (2 * n + 1) * BUF, 1, |_| 0.0);
+            assert_eq!(state.get() as u8, want);
+        }
+        // Recording from bar 2 for four bars, not stopping at the first bar line.
+        let mut at = 6 * BUF;
+        let n = (3 * BAR_FRAMES - at) / BUF + 1;
+        run(&mut l, true, at, n, |_| 0.1);
+        at += n * BUF;
+        assert_eq!(state.get() as u8, RECORDING);
+        let n = (6 * BAR_FRAMES - at) / BUF + 1;
+        run(&mut l, true, at, n, |_| 0.1);
+        at += n * BUF;
+        assert_eq!(state.get() as u8, PLAYING);
+        assert_eq!(l.layer_audio(0).unwrap().len(), 4 * BAR_FRAMES);
+        // A quarter of a bar into bar 7: beat 25, five beats into the loop from beat 4 come round again.
+        let n = BAR_FRAMES / 4 / BUF;
+        run(&mut l, true, at, n, |_| 0.0);
+        let beat = ((at + n * BUF) as f64 / BAR_FRAMES as f64) * 4.0;
+        assert!((position.get() - (beat - 4.0).rem_euclid(16.0) / 16.0).abs() < 1e-3, "{}", position.get());
+        assert_eq!(l.c.layers[1].position.get(), 0.0, "an empty layer stays at its start");
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn a_tap_on_a_stopped_deck_starts_it() {
+        let (_reg, mut l) = looper();
+        l.c.length.set(1.0);
+        let mut o = vec![[0.0; 2]; BUF];
+        let inp = vec![[0.0; 2]; BUF];
+        let mut render = |l: &mut Looper, play| l.render(play, own(), Heard { input: Some(&inp), mix: None }, &mut o);
+        assert!(!render(&mut l, false), "nothing asked");
+        let tap = l.c.layers[0].tap.clone();
+        press(&tap);
+        assert!(render(&mut l, false), "armed on a stopped deck");
+        release(&tap);
+        render(&mut l, false);
+        press(&l.c.layers[1].tap.clone());
+        assert!(!render(&mut l, true), "the deck plays already");
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn a_recording_slowed_past_the_memory_is_dropped() {
+        let (_reg, mut l) = looper();
+        l.c.length.set(1.0);
+        let tap = l.c.layers[0].tap.clone();
+        press(&tap);
+        run(&mut l, true, 0, 1, |_| 0.0);
+        release(&tap);
+        run(&mut l, true, BUF, BAR_FRAMES / BUF + 1, |_| 0.1);
+        assert_eq!(l.c.layers[0].state.get() as u8, RECORDING);
+        // At 4 BPM the bar takes a minute, past the 48 s a layer holds.
+        let slow = Source { bpm: 4.0, beat: None };
+        for _ in 0..(60.0 * RATE) as usize / BUF {
+            stereo(&mut l, (true, slow), 0, 1, |_| [0.1; 2]);
+            if l.c.layers[0].state.get() as u8 != RECORDING {
+                break;
+            }
+        }
+        assert_eq!(l.c.layers[0].state.get() as u8, EMPTY);
+        assert!(l.c.too_long.get_bool());
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn capture_keeps_working_past_the_bar_lines_it_remembers() {
+        let (_reg, mut l) = looper();
+        l.c.capture_bars.set(1.0);
+        let level = |f: usize| (f / BAR_FRAMES % 7 + 1) as f32 / 10.0;
+        let bars = STAMPS + 5;
+        run(&mut l, true, 0, bars * BAR_FRAMES / BUF + 10, level);
+        press(&l.c.capture.clone());
+        run(&mut l, true, bars * BAR_FRAMES + 10 * BUF, 2, level);
+        assert_eq!(l.c.layers[0].state.get() as u8, PLAYING);
+        run(&mut l, true, bars * BAR_FRAMES + 12 * BUF, 4, level);
+        let want = level((bars - 1) * BAR_FRAMES);
+        assert!((l.layer_audio(0).unwrap()[BAR_FRAMES / 2][0] - want).abs() < 1e-6);
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn capture_is_refused_when_the_tempo_now_is_too_slow_for_it() {
+        let (_reg, mut l) = looper();
+        l.c.capture_bars.set(8.0);
+        run(&mut l, true, 0, 9 * BAR_FRAMES / BUF + 10, |_| 0.1);
+        press(&l.c.capture.clone());
+        let mut o = vec![[0.0; 2]; BUF];
+        let inp = vec![[0.1; 2]; BUF];
+        l.render(true, Source { bpm: 30.0, beat: None }, Heard { input: Some(&inp), mix: None }, &mut o);
+        assert_eq!(l.c.layers[0].state.get() as u8, EMPTY);
         assert!(l.c.too_long.get_bool());
     }
 }

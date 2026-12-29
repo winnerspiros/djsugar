@@ -2233,7 +2233,9 @@ fn beats(p: f32, lo: i32, hi: i32) -> f32 {
 #[inline]
 fn soft(v: f32) -> f32 {
     let v = v.clamp(-3.0, 3.0);
-    v * (27.0 + v * v) / (27.0 + 9.0 * v * v)
+    // At the knee the curve is one only in exact arithmetic: rounded (and under Miri, which perturbs float results
+    // by an ulp or so) it can land a hair above, so the ceiling is held outright.
+    (v * (27.0 + v * v) / (27.0 + 9.0 * v * v)).clamp(-1.0, 1.0)
 }
 
 /// An antiderivative of [`soft`], for its antialiased form: inside the knee `v^2/18 + 4/3 ln(9v^2 + 27)`, and a
