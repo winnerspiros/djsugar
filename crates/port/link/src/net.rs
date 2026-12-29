@@ -27,6 +27,8 @@ const PING_TIMEOUT: Duration = Duration::from_millis(50);
 const PING_TRIES: u32 = 5;
 /// Clock offset samples a measurement collects.
 const SAMPLES: usize = 100;
+const IDLE_WITH_PEERS: Duration = Duration::from_millis(2);
+const IDLE_ALONE: Duration = Duration::from_millis(20);
 const REMEASURE_EVERY: Duration = Duration::from_secs(30);
 /// A session must have been running this much longer to be joined.
 const SESSION_EPS: f64 = 500_000.0;
@@ -208,10 +210,16 @@ impl Node {
             }
             self.tick();
             if !busy {
-                std::thread::sleep(Duration::from_millis(2));
+                std::thread::sleep(self.idle_wait());
             }
         }
         self.send_discovery(wire::BYEBYE, None);
+    }
+
+    /// How long to rest when nothing came in. Alone there is no one to answer or measure, and a new peer's
+    /// announcement waits in the socket, so the thread wakes ten times less; with peers it stays quick.
+    fn idle_wait(&self) -> Duration {
+        if self.peers.is_empty() && self.measuring.is_none() { IDLE_ALONE } else { IDLE_WITH_PEERS }
     }
 
     fn state(&self) -> PeerState {
