@@ -71,8 +71,11 @@ print(json.dumps(res['rows']), flush=True)
 
 # ---------------------------------------------------------------- technique prior
 from sklearn.ensemble import GradientBoostingClassifier
-X = np.array([r['x'] for r in L], np.float32); Y = np.array([TECH.index(r['tech']) for r in L])
-F = np.array([DJF[r['dj']] for r in L]); TEST = np.array([r['split'] == 'test' for r in L])
+# v5: changes whose mix is labelled no_technique (the Greek kapsoura crossfade_timing mixes) teach C when to mix,
+# not which technique, so the technique heads never train or score on them
+LT = [r for r in L if not EVS[r['ev_id']].get('no_technique')]
+X = np.array([r['x'] for r in LT], np.float32); Y = np.array([TECH.index(r['tech']) for r in LT])
+F = np.array([DJF[r['dj']] for r in LT]); TEST = np.array([r['split'] == 'test' for r in LT])
 
 
 def fit_ovr(X, Y, n=40, depth=2, leaf=30):
@@ -238,6 +241,19 @@ C['amount'] = {'mae_class_median': round(float(np.abs(base[mv] - ac[mv]).mean())
 q = C['cv_heldout_djs']
 C['ship'] = bool(q['model']['logloss'] < min(q['measured_prior']['logloss'], q['rule_planner']['logloss'])
                  and q['model']['prec@rate'] > max(q['measured_prior']['prec@rate'], q['rule_planner']['prec@rate']))
+# per genre (v5 events carry 'genre'; v4 rows are 'v4 corpus') and v4's shipped C on the same out-of-fold bars
+# (V4C=path to its c_pilot.pkl). v4 C trained on the v4 rows, so only its rows from other corpora are unseen.
+gen = np.array([EVS[r['ev_id']].get('genre') or 'v4 corpus' for r in L for b in r['bars'] if not b['mask'] and 'move' in b])
+P4 = None
+if os.environ.get('V4C'):
+    try: P4 = lgb_P(pickle.load(open(os.environ['V4C'], 'rb'))['model'], Xc)
+    except Exception as e: print('v4 C unreadable', repr(e)[:200])
+if P4 is not None: C['cv_heldout_djs']['v4_C'] = mstats(P4, allc)
+C['per_genre'] = {}
+for g in sorted(set(gen)) + ['v5 all']:
+    m = gen != 'v4 corpus' if g == 'v5 all' else gen == g
+    if m.sum() < 20: continue
+    C['per_genre'][g] = {'measured_prior': mstats(Pprior, m), 'model': mstats(Pmod, m)} | ({'v4_C': mstats(P4, m)} if P4 is not None else {})
 res['C'] = C; print('C', json.dumps(C), flush=True)
 pickle.dump({'model': lgbm(*ccfg[0]).fit(Xc, yc), 'moves': MOVES}, open(f'{OUT}/c_pilot.pkl', 'wb'))
 json.dump(res, open(f'{OUT}/c_eval.json', 'w'), indent=1)

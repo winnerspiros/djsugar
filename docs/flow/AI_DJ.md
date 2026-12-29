@@ -235,6 +235,29 @@ Technique: the GBM scores log loss 1.113 against the prior's 1.133 (old trees 1.
 the prior that `.trees` cannot carry. Its accuracy is level (0.479 against 0.479) and lower on the test split
 (0.389 against 0.402), so `res/models/flow_technique.trees` stays the class prior.
 
+v5 adds 187 new fits (DJ-held-out CV: 5 287 changes, 934 DJs, 939 mixes; eval in `fit/v5/eval_final/`):
+
+| | log loss | prec@rate |
+|---|---|---|
+| class prior | 0.454 | 0.092 |
+| rule planner | 0.764 | 0.056 |
+| C v5 | 0.437 | 0.127 |
+| C v4 | 0.423 | 0.181 |
+
+C v4 looks better overall only because it trained on the v4 rows. On the v5 rows, which v4 never saw:
+
+| | log loss | prec@rate |
+|---|---|---|
+| class prior | 0.715 | 0.134 |
+| C v5 | 0.654 | 0.187 |
+| C v4 | 0.696 | 0.154 |
+
+Per genre, C v5 beats the prior in log loss in every genre except Moombahton (0.617 against 0.616, a tie). Its
+precision is lower than the prior in Hip-Hop, Jersey Club, Moombahton, Phonk and Funk Brasileiro. C v5 beats the
+prior in both log loss and confident-bar precision, so it ships: `gs://djsugar-flow-recreate/models/c_v5_final/`.
+Amount MAE is 5.381 against the class median's 5.032, so amounts keep the class median. Technique log loss is 1.0823
+against the prior's 1.1097 but it does not pass the ship rule, so `flow_technique.trees` stays as is.
+
 ## 7. Training and evaluation
 - Split by DJ, not by mix: 10% of DJs held out, so metrics say whether it learned DJing or one DJ.
 - Metrics:
