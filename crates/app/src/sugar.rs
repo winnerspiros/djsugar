@@ -3317,18 +3317,20 @@ fn history_column(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// The name of the list the table shows.
-fn list_name(s: &State) -> String {
+fn list_name(s: &State) -> &str {
     use crate::state::Shelf;
-    let named = |l: Option<&(String, Vec<String>)>| l.map_or_else(String::new, |l| l.0.clone());
+    fn named(l: Option<&(String, Vec<String>)>) -> &str {
+        l.map_or("", |l| l.0.as_str())
+    }
     match s.shelf {
-        Shelf::Tracks => "All Tracks".into(),
-        Shelf::History => "History".into(),
-        Shelf::Recordings => "Recordings".into(),
+        Shelf::Tracks => "All Tracks",
+        Shelf::History => "History",
+        Shelf::Recordings => "Recordings",
         Shelf::Playlist(n) => named(s.playlists.get(n)),
         Shelf::Tag(n) => named(s.tags.get(n)),
         Shelf::Genre(n) => named(s.genres.get(n)),
-        Shelf::Stage(k) => crate::state::STAGES[usize::from(k.clamp(1, 3)) - 1].0.into(),
-        Shelf::Folder(_) => "Folder".into(),
+        Shelf::Stage(k) => crate::state::STAGES[usize::from(k.clamp(1, 3)) - 1].0,
+        Shelf::Folder(_) => "Folder",
     }
 }
 
@@ -3338,15 +3340,14 @@ fn list_bar(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
     p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     let cy = r.y + h * 0.5;
     let n = s.shown.len();
-    let count = format!("{n} {}", if n == 1 { "Song" } else { "Songs" });
-    let name = list_name(s);
+    let count = crate::short::short(format_args!("{n} {}", if n == 1 { "Song" } else { "Songs" }));
     let big = Style::new(14.0, Weight::Semibold, TEXT);
     let mut x = r.x + 12.0;
     let fw = 78.0;
     let sw = (r.w * 0.36).clamp(120.0, 280.0);
     let room = r.w - sw - fw - 40.0;
     if room > 140.0 {
-        x += p.text_in(x, cy + 5.0, (room * 0.6).min(200.0), big, &name) + 10.0;
+        x += p.text_in(x, cy + 5.0, (room * 0.6).min(200.0), big, list_name(s)) + 10.0;
     }
     p.text_in(x, cy + 5.0, (r.x + r.w - sw - fw - 24.0 - x).max(0.0), Style { colour: theme::DIM, ..big }, &count);
     // The filter button: on while the chips show or any is on, with how many are on.
@@ -3362,7 +3363,8 @@ fn list_bar(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
         theme::CONTROL
     };
     p.outlined(fb.x, fb.y, fb.w, fb.h, 6.0, fill, 1.0, if open { fade(ACCENT, 0xb0) } else { theme::BORDER });
-    let label = if on_chips > 0 { format!("Filter {on_chips}") } else { "Filter".to_string() };
+    let label = crate::short::short(format_args!("Filter"));
+    let label = if on_chips > 0 { crate::short::short(format_args!("Filter {on_chips}")) } else { label };
     let ink = Style { colour: if open { TEXT } else { theme::DIM }, ..TAB };
     p.text(fb.x + 10.0, cy + 4.0, ink, &label);
     let (px, py) = (fb.x + fb.w - 14.0, cy);
@@ -3382,8 +3384,14 @@ fn list_bar(p: &mut Painter, s: &mut State, r: Rect) -> Rect {
     hit(s, f, Target::ListSearch);
     let tx = f.x + 26.0;
     if s.query.is_empty() {
-        let hint = format!("Search {name}");
-        p.text_in(tx, cy + 4.0, f.w - 34.0, Style { colour: theme::FAINT, ..ARTIST }, &hint);
+        let style = Style { colour: theme::FAINT, ..ARTIST };
+        let name = list_name(s);
+        // A long name is written out whole, so the hint ends as it always did.
+        if name.len() <= 57 {
+            p.text_in(tx, cy + 4.0, f.w - 34.0, style, &crate::short::short(format_args!("Search {name}")));
+        } else {
+            p.text_in(tx, cy + 4.0, f.w - 34.0, style, &format!("Search {name}"));
+        }
     } else {
         let x = clear_x(p, s, f, Target::SearchClear);
         let qw = p.text_in(tx, cy + 4.0, f.w - 40.0 - x, Style { colour: TEXT, ..ARTIST }, &s.query);
