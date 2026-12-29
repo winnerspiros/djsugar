@@ -1,7 +1,6 @@
 //! The 3D stage as a widget any page can hold: a dark room with a floor and truss, each fixture drawn as what
 //! it is, and its light as soft beams in haze, pools on the floor and bloom on the lens, all added by the GPU;
-//! a hot phone gets the same room with lighter haze (no beam slices through it), never a CPU picture: a CPU
-//! render on the screen's thread is slow when the phone is hot and showed a 96x54 smear in place of the stage.
+//! a hot phone keeps the room with lighter haze, never a CPU picture (slow, and only a 96x54 smear).
 
 use djsugar_light::fixture::Kind;
 use djsugar_light::patch::{Look, Patch};
