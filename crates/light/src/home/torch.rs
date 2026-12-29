@@ -16,7 +16,7 @@ pub struct Torch {
 
 #[cfg(target_os = "android")]
 pub use platform::attach;
-pub(crate) use platform::{network_changes, on_wifi, with_multicast};
+pub(crate) use platform::{network_changes, on_wifi, wifi_address, with_multicast};
 
 impl Torch {
     /// The first camera with a flash, or `None` where there is none.
@@ -242,6 +242,39 @@ mod platform {
         }
     }
 
+    /// The phone's IPv4 address on Wi-Fi and its prefix length; `None` off Wi-Fi.
+    pub fn wifi_address(_: std::net::IpAddr) -> Option<(std::net::IpAddr, u8)> {
+        let got = with(|env, activity| {
+            let name = env.new_string("connectivity")?;
+            let sig = jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;");
+            let cm = env.call_method(activity, jni_str!("getSystemService"), sig, &[JValue::Object(&name)])?.l()?;
+            for n in wifi(env, activity)? {
+                let sig = jni_sig!("(Landroid/net/Network;)Landroid/net/LinkProperties;");
+                let lp = env.call_method(&cm, jni_str!("getLinkProperties"), sig, &[JValue::Object(&n)])?.l()?;
+                if lp.is_null() {
+                    continue;
+                }
+                let list =
+                    env.call_method(&lp, jni_str!("getLinkAddresses"), jni_sig!("()Ljava/util/List;"), &[])?.l()?;
+                for i in 0..env.call_method(&list, jni_str!("size"), jni_sig!("()I"), &[])?.i()? {
+                    let sig = jni_sig!("(I)Ljava/lang/Object;");
+                    let la = env.call_method(&list, jni_str!("get"), sig, &[JValue::Int(i)])?.l()?;
+                    let sig = jni_sig!("()Ljava/net/InetAddress;");
+                    let addr = env.call_method(&la, jni_str!("getAddress"), sig, &[])?.l()?;
+                    let sig = jni_sig!("()Ljava/lang/String;");
+                    let text = env.call_method(&addr, jni_str!("getHostAddress"), sig, &[])?.l()?;
+                    let text = env.cast_local::<jni::objects::JString>(text)?.try_to_string(env)?;
+                    let prefix = env.call_method(&la, jni_str!("getPrefixLength"), jni_sig!("()I"), &[])?.i()?;
+                    if let Ok(ip @ std::net::IpAddr::V4(_)) = text.parse() {
+                        return Ok(Some((ip, u8::try_from(prefix).unwrap_or(24))));
+                    }
+                }
+            }
+            Ok(None)
+        });
+        got.flatten()
+    }
+
     pub fn set(id: &str, level: i32, steps: i32) -> std::io::Result<()> {
         with(|env, activity| {
             let cm = manager(env, activity)?;
@@ -270,6 +303,11 @@ mod platform {
 
     pub fn network_changes() -> u32 {
         0
+    }
+
+    /// A desktop's address toward the bulb, taken as a /24: it cannot tell Wi-Fi from cable.
+    pub fn wifi_address(toward: std::net::IpAddr) -> Option<(std::net::IpAddr, u8)> {
+        super::super::yeelight::local_ip_toward(toward).ok().map(|ip| (ip, 24))
     }
 
     pub fn find() -> Option<(String, i32)> {

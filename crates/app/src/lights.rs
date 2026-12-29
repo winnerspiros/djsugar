@@ -512,6 +512,10 @@ pub struct Lights {
     pub mi: MiForm,
     /// The Mi bulbs kept from before were opened again.
     reopened: bool,
+    /// Kept bulbs being opened again at launch: they join without a test flash.
+    reopening: Vec<String>,
+    /// Lamps that were in the show this run; one kept out since launch is never sent anything.
+    lit: std::collections::HashSet<String>,
     /// The last thing worth telling: an error or what was done.
     pub note: String,
     jobs: (Sender<Done>, Receiver<Done>),
@@ -665,6 +669,8 @@ impl Default for Lights {
             said: Vec::new(),
             mi: MiForm::default(),
             reopened: false,
+            reopening: Vec::new(),
+            lit: std::collections::HashSet::new(),
             note: String::new(),
             jobs: channel(),
             starters: (0..STARTERS.len()).map(|n| Arc::new(starter(n))).collect(),
@@ -702,6 +708,7 @@ impl Default for Lights {
         l.add_starter(2, [0.0, 4.5, -1.5], 1);
         l.add_starter(3, [0.0, 0.2, -2.0], 2);
         l.load_rig();
+        l.take_switches(&crate::store::load_lighting());
         l
     }
 }
@@ -722,6 +729,53 @@ pub fn hue(h: f32, s: f32, v: f32) -> [f32; 3] {
 }
 
 impl Lights {
+    /// The lighting switches the owner set, as `key=value` lines kept between runs.
+    pub fn switches_text(&self) -> String {
+        let s = &self.set;
+        format!(
+            "lamps_on={}\nauto_start={}\nguard={}\nfps={}\nstrobe_cap={:.2}\n",
+            u8::from(self.lamps_on),
+            u8::from(s.auto_start),
+            u8::from(s.guard),
+            s.fps,
+            s.strobe_cap
+        )
+    }
+
+    /// Takes kept switches back; a missing or unreadable line leaves that switch as it is.
+    pub fn take_switches(&mut self, text: &str) {
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            let (k, v) = (k.trim(), v.trim());
+            let yes = v == "1";
+            match k {
+                "lamps_on" => self.lamps_on = yes,
+                "auto_start" => self.set.auto_start = yes,
+                "guard" => self.set.guard = yes,
+                "fps" => self.set.fps = v.parse().ok().filter(|f| Setup::RATES.contains(f)).unwrap_or(self.set.fps),
+                "strobe_cap" => {
+                    self.set.strobe_cap = v.parse::<f32>().map_or(self.set.strobe_cap, |c| c.clamp(0.1, 1.0));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Keeps the switches, so the next launch comes back exactly as the owner left them.
+    pub fn keep_switches(&self) {
+        crate::store::save_lighting(&self.switches_text());
+    }
+
+    /// Lamps to leave untouched now: out of the show and never in it since launch, nor being tested.
+    fn quiet_lamps(&mut self) -> Vec<bool> {
+        let tested = self.test.and_then(|(lamp, i, _)| lamp.then_some(i));
+        for (i, s) in self.sets.iter().enumerate() {
+            if s.on || tested == Some(i) {
+                self.lit.insert(s.key.clone());
+            }
+        }
+        self.sets.iter().map(|s| !self.lit.contains(&s.key)).collect()
+    }
+
     /// Patches a fixture of a definition at the first free channels, in a new universe when the last is full.
     pub fn add(&mut self, definition: Arc<Definition>, mode: usize, at: [f32; 3], group: usize) -> usize {
         let n = self.patch.fixtures.iter().filter(|f| f.definition.name == definition.name).count() + 1;
@@ -1161,6 +1215,7 @@ impl Lights {
             self.mi.session = session;
         }
         for (name, kept) in bulbs {
+            self.reopening.push(name.clone());
             if let [ip, token, rest @ ..] = kept.as_slice()
                 && let Ok(ip) = ip.parse()
             {
@@ -1518,9 +1573,15 @@ impl Lights {
                 }
                 Done::Mi(login, got) => self.mi_done(login, got),
                 Done::MiBulb([name, ip, token, did], Ok((lamp, route))) => {
-                    log::info!("mi bulb: {name} added {route:?}, test flash");
+                    let again = self.reopening.iter().position(|n| *n == name).map(|k| self.reopening.remove(k));
                     self.add_lamp(Brand::Miio, lamp);
-                    self.test_flash(true, self.rig.lights.len() - 1);
+                    if again.is_some() {
+                        // Back at launch: joined quietly, lit only by the show if the owner left it in.
+                        log::info!("mi bulb: {name} back {route:?}, nothing sent to it until the show asks");
+                    } else {
+                        log::info!("mi bulb: {name} added {route:?}, test flash");
+                        self.test_flash(true, self.rig.lights.len() - 1);
+                    }
                     let mut kept = crate::store::load_mi_bulbs();
                     kept.retain(|(n, k)| *n != name && k.first() != Some(&ip));
                     let via = if route == miio::Route::Local { "Wi-Fi" } else { "internet" };
@@ -1590,10 +1651,10 @@ impl Lights {
             self.routed = None;
         }
         if self.lamps_on && !self.rig.lights.is_empty() {
-            let (owners, places) = (self.zone_owners(), self.lamp_places());
+            let (owners, places, quiet) = (self.zone_owners(), self.lamp_places(), self.quiet_lamps());
             let mut rig = std::mem::take(&mut self.rig);
             let clock = now.duration_since(self.born);
-            let failed = rig.play_looks(now, clock, &|ahead| self.lamp_show(&owners, &places, ahead));
+            let failed = rig.play_looks_but(now, clock, &|ahead| self.lamp_show(&owners, &places, ahead), &quiet);
             for l in &mut rig.lights {
                 if let Some(d) = l.out.newly_measured() {
                     let name = l.out.name().to_lowercase();
@@ -1614,6 +1675,55 @@ impl Lights {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lamp that counts what reaches it.
+    struct Counted(Arc<std::sync::atomic::AtomicUsize>);
+    impl Lamp for Counted {
+        fn name(&self) -> &str {
+            "counted"
+        }
+        fn latency(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn min_gap(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn waits(&self) -> bool {
+            false
+        }
+        fn send(&mut self, _: &[home::Look]) -> std::io::Result<()> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// A fresh launch with `kept` switches and one lamp in or out of the show; what reached the lamp.
+    fn launched(kept: &str, in_show: bool) -> usize {
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut l = Lights::default();
+        l.take_switches(kept);
+        l.add_lamp(Brand::Miio, Box::new(Counted(sent.clone())));
+        l.sets[0].on = in_show;
+        for k in 0..4 {
+            l.frame(Music { playing: true, bpm: 120.0, beat: f64::from(k), energy: 6, ..Default::default() });
+            l.sent = None;
+            l.tick();
+        }
+        sent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn what_the_owner_switched_off_stays_off_after_a_restart() {
+        let was = Lights { lamps_on: false, set: Setup { auto_start: true, ..Setup::default() }, ..Lights::default() };
+        let kept = was.switches_text();
+        let mut back = Lights::default();
+        back.take_switches(&kept);
+        assert!(!back.lamps_on && back.set.auto_start, "the switches come back as left: {kept}");
+        assert_eq!(launched(&kept, true), 0, "the show was off: nothing is sent to the lamp");
+        assert_eq!(launched("", false), 0, "a lamp kept out of the show gets no power or colour at launch");
+        assert!(launched("", true) > 0, "a lamp left in the show lights again");
+        assert!(launched("lamps_on=1\nfps=999\n", true) > 0, "a bad line leaves the rest");
+    }
 
     #[test]
     fn the_kept_mi_account_and_bulbs_are_read_off_the_first_tick() {

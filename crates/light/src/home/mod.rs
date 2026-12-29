@@ -7,6 +7,7 @@ pub mod govee;
 pub mod hub;
 pub mod hue;
 pub mod kasa;
+pub mod lanway;
 pub mod lifx;
 pub mod micloud;
 pub mod miio;
@@ -133,6 +134,11 @@ pub trait Lamp: Send {
     fn via_cloud(&self) -> bool {
         false
     }
+
+    /// Why the looks still go through the cloud, in one plain line, when the fast way cannot work.
+    fn slow_reason(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 impl<O: Lamp + ?Sized> Lamp for Box<O> {
@@ -159,6 +165,9 @@ impl<O: Lamp + ?Sized> Lamp for Box<O> {
     }
     fn via_cloud(&self) -> bool {
         (**self).via_cloud()
+    }
+    fn slow_reason(&self) -> Option<&'static str> {
+        (**self).slow_reason()
     }
 }
 
@@ -423,6 +432,7 @@ struct Spec {
     latency: std::sync::atomic::AtomicU64,
     gap: std::sync::atomic::AtomicU64,
     cloud: std::sync::atomic::AtomicBool,
+    why: std::sync::Mutex<Option<&'static str>>,
 }
 
 impl Spec {
@@ -470,6 +480,7 @@ impl Worker {
             let mut probes = PROBES;
             let mut last = Instant::now();
             let mut net = torch::network_changes();
+            let mut why = None;
             loop {
                 let job = {
                     let mut s = slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -525,6 +536,10 @@ impl Worker {
                     lands[1].store(us(p90 - median), std::sync::atomic::Ordering::Relaxed);
                 }
                 slot.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).failed |= !ok;
+                if out.slow_reason() != why {
+                    why = out.slow_reason();
+                    *spec.why.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = why;
+                }
             }
         });
         w
@@ -591,6 +606,12 @@ impl Lamp for Worker {
     fn via_cloud(&self) -> bool {
         Worker::via_cloud(self)
     }
+    fn slow_reason(&self) -> Option<&'static str> {
+        match &self.direct {
+            Some(out) => out.slow_reason(),
+            None => *self.spec.why.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        }
+    }
     /// Never waits on the lamp; an error is the failure of an earlier send.
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
         if let Some(out) = &mut self.direct {
@@ -601,6 +622,13 @@ impl Lamp for Worker {
         self.slot.1.notify_one();
         if std::mem::take(&mut s.failed) { Err(io_err(format!("{} did not answer", self.name))) } else { Ok(()) }
     }
+}
+
+/// Returns to the app, counted: a bulb on the cloud looks for the LAN again after each.
+static WOKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) fn woken() -> u32 {
+    WOKEN.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Lights of mixed makes run from one show. The show is a function of time ahead and zone; each light is asked
@@ -624,6 +652,7 @@ impl Rig {
 
     /// Times every lamp's way again, as after the network changed or the app came back.
     pub fn recheck(&self) {
+        WOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.lights.iter().for_each(|l| l.out.recheck());
     }
 
@@ -675,10 +704,25 @@ impl Rig {
         clock: Duration,
         looks: &dyn Fn(Duration) -> Vec<crate::patch::Look>,
     ) -> Vec<String> {
+        self.play_looks_but(now, clock, looks, &[])
+    }
+
+    /// As [`Rig::play_looks`], sending nothing to the lamps marked in `quiet`: they are not touched at all.
+    pub fn play_looks_but(
+        &mut self,
+        now: Instant,
+        clock: Duration,
+        looks: &dyn Fn(Duration) -> Vec<crate::patch::Look>,
+        quiet: &[bool],
+    ) -> Vec<String> {
         let mut base = 0;
         let mut failed = Vec::new();
-        for light in &mut self.lights {
+        for (i, light) in self.lights.iter_mut().enumerate() {
             let zones = light.out.zones().max(1);
+            if quiet.get(i).copied().unwrap_or(false) {
+                base += zones;
+                continue;
+            }
             let all = looks(light.out.latency());
             let Some(all) = all.get(base..base + zones) else { continue };
             let looks: Vec<Look> = all

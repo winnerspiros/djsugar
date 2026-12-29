@@ -108,6 +108,16 @@ pub fn udp() -> std::io::Result<UdpSocket> {
     Ok(s)
 }
 
+/// A TCP connection tied to the Wi-Fi network: unbound, Android sends it over mobile data whenever the Wi-Fi
+/// has no internet or is weak, and a lamp at home is never reached.
+pub fn tcp(at: SocketAddr, wait: Duration) -> std::io::Result<TcpStream> {
+    let s =
+        socket2::Socket::new(socket2::Domain::for_address(at), socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    super::torch::on_wifi(&s);
+    s.connect_timeout(&at.into(), wait)?;
+    Ok(s.into())
+}
+
 /// Sends `ask` to `to` and gathers every answer that arrives within `wait`.
 pub fn gather(s: &UdpSocket, ask: &[u8], to: SocketAddr, wait: Duration) -> Vec<(SocketAddr, Vec<u8>)> {
     if s.send_to(ask, to).is_err() {

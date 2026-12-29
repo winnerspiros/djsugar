@@ -36,7 +36,7 @@ impl Yeelight {
     /// Connects and, when `music` is asked, turns music mode on so the pace limit falls away.
     pub fn new(ip: IpAddr, port: u16, name: &str, music: bool) -> std::io::Result<Yeelight> {
         let at = SocketAddr::new(ip, port);
-        let mut link = TcpStream::connect_timeout(&at, Duration::from_secs(2))?;
+        let mut link = wire::tcp(at, Duration::from_secs(2))?;
         link.set_nodelay(true)?;
         if music {
             let ours = local_ip_toward(ip)?;

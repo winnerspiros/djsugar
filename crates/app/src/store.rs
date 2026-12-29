@@ -403,6 +403,17 @@ pub fn load_lamp_sets() -> Vec<(String, Vec<String>)> {
     load_lists("lampsets.tsv")
 }
 
+/// The lighting switches (lamps follow the show, start with the music, guard, rate, strobe cap) as `key=value`.
+pub fn save_lighting(text: &str) {
+    let Some(d) = dir() else { return };
+    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::write(d.join("lighting.txt"), text);
+}
+
+pub fn load_lighting() -> String {
+    dir().and_then(|d| std::fs::read_to_string(d.join("lighting.txt")).ok()).unwrap_or_default()
+}
+
 /// The lamp show's settings as `key=value` lines.
 pub fn save_lamp_show(text: &str) {
     let Some(d) = dir() else { return };

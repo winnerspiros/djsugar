@@ -1438,9 +1438,21 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
         let name = s.lights.rig.lights[i].out.name().to_string();
         let set = s.lights.sets.get(i).cloned().unwrap_or_else(|| crate::lamps::Setting::new(&name));
         let bad = s.lights.failing.iter().any(|e| e.contains(name.as_str()));
-        let status = if bad { (RED, "NOT ANSWERING") } else { (GREEN, "READY") };
+        let out = &s.lights.rig.lights[i].out;
+        let (cloud, why) = (out.via_cloud(), djsugar_light::home::Lamp::slow_reason(out));
+        let status = match () {
+            _ if bad => (RED, "NOT ANSWERING"),
+            _ if cloud => (AMBER, "VIA CLOUD"),
+            _ if brand == Brand::Miio => (GREEN, "FAST WI-FI"),
+            _ => (GREEN, "READY"),
+        };
         let local = matches!(brand, Brand::Torch | Brand::Screen);
-        let words = if s.lights.lamps_on { "Follows the show" } else { "Added: FOLLOW THE SHOW to light it" };
+        let words = match why {
+            Some(why) if cloud => why,
+            _ if cloud => "Through the cloud: slower",
+            _ if s.lights.lamps_on => "Follows the show",
+            _ => "Added: FOLLOW THE SHOW to light it",
+        };
         let card = Card {
             brand,
             sub: &set.name,
@@ -1888,7 +1900,10 @@ impl State {
                 }
             }
             Lx::Nodes => l.find_nodes(),
-            Lx::LampsOn => l.lamps_on = !l.lamps_on,
+            Lx::LampsOn => {
+                l.lamps_on = !l.lamps_on;
+                l.keep_switches();
+            }
             Lx::Lamps => l.find_lamps(),
             Lx::Torch => match l.brands.iter().position(|&b| b == Brand::Torch) {
                 Some(i) => l.remove_lamp(i),
@@ -1941,10 +1956,22 @@ impl State {
                     l.begin_typing(Typing::Lamp(usize::from(i)));
                 }
             }
-            Lx::Rate(n) => l.set.fps = crate::lights::Setup::RATES[usize::from(n) % 4],
-            Lx::Cap(d) => l.set.strobe_cap = (l.set.strobe_cap + f32::from(d) * 0.1).clamp(0.1, 1.0),
-            Lx::Guard => l.set.guard = !l.set.guard,
-            Lx::AutoStart => l.set.auto_start = !l.set.auto_start,
+            Lx::Rate(n) => {
+                l.set.fps = crate::lights::Setup::RATES[usize::from(n) % 4];
+                l.keep_switches();
+            }
+            Lx::Cap(d) => {
+                l.set.strobe_cap = (l.set.strobe_cap + f32::from(d) * 0.1).clamp(0.1, 1.0);
+                l.keep_switches();
+            }
+            Lx::Guard => {
+                l.set.guard = !l.set.guard;
+                l.keep_switches();
+            }
+            Lx::AutoStart => {
+                l.set.auto_start = !l.set.auto_start;
+                l.keep_switches();
+            }
             Lx::Bank(n) => l.bank = n,
             Lx::Hue(n) => {
                 let (h, sat) = COLOURS[usize::from(n) % COLOURS.len()];
