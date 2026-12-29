@@ -155,6 +155,11 @@ impl Kind {
         matches!(self, Kind::Scratch | Kind::FaderCut | Kind::Chop | Kind::Roll | Kind::DrumMute | Kind::VocalAlone)
     }
 
+    /// A small accent heard as part of the song, taken into any phrase line, not only a drop or chorus.
+    fn quiet(self) -> bool {
+        matches!(self, Kind::EqRide | Kind::BassKill | Kind::FilterRise)
+    }
+
     /// A build, which may run two bars into the line; every other accent is the line's last bar.
     fn builds(self) -> bool {
         matches!(self, Kind::FilterRise | Kind::DrumMute | Kind::Roll | Kind::Wash)
@@ -296,6 +301,8 @@ pub struct Window {
     pub phrase_end: bool,
     /// Whether that phrase is a drop or chorus hit, the only line a solo accent leads into.
     pub hit: bool,
+    /// Whether the window is among the last lines before the mix, which lead into it.
+    pub lead_in: bool,
     /// Whether the song's style takes a performer's moves ([`Kind::performs`]).
     pub performer: bool,
     /// Its sung spans in beats from its start, from timed words or the vocal stem (else None).
@@ -327,7 +334,9 @@ impl Window {
 fn placed(kind: Kind, w: &Window, at: f64, end: f64) -> bool {
     let last = f64::from(w.bars) * w.beats_per_bar;
     let line = w.phrase_end && (end - last).abs() < 1e-9;
-    if !line || !w.hit || (kind.performs() && !w.performer) {
+    // A build or effect leads only into a drop or chorus; in the lines before the mix a band dipped, the bass out
+    // or a filter rise into any line. Kept to hits alone, ORES's one chorus read lay past its mix: 0 moves.
+    if !line || (!w.hit && !(w.lead_in && kind.quiet())) || (kind.performs() && !w.performer) {
         return false;
     }
     match kind {
@@ -621,6 +630,7 @@ mod tests {
             side,
             phrase_end: true,
             hit,
+            lead_in: false,
             performer: true,
             sung,
             owed: 8.0,
@@ -779,6 +789,21 @@ mod tests {
         assert_eq!(lines, vec![4, 12, 20]);
         assert!(!on_line(false, true, 4), "phrases read: only their own lines");
         assert!(on_line(true, true, 3));
+    }
+
+    /// The log's 'ride on deck 1 ends: 0 lanes, 0 moves' over a whole song: no line before its mix was read as a
+    /// drop or chorus, and every accent waited on one. A plain line leading into the mix takes the small ones.
+    #[test]
+    fn a_song_with_no_hit_still_rides_its_lines() {
+        let prior = Prior::parse(DEFAULT_PRIOR).with_moves(super::super::move_prior::get());
+        let w = Window { hit: false, lead_in: true, performer: false, sung: Some(Vec::new()), owed: 20.0, ..window() };
+        let mut made = 0;
+        for seed in 1..200 {
+            let lanes = plan(&w, &prior, seed);
+            assert!(lanes.iter().all(|l| l.kind.quiet()), "{:?}", lanes.first().map(|l| l.kind));
+            made += usize::from(!lanes.is_empty());
+        }
+        assert!(made > 50, "{made} of 199 windows rode");
     }
 
     #[test]

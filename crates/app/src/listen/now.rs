@@ -99,7 +99,7 @@ pub fn playing(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal
     let below = if compact { 236.0 } else { 334.0 };
     let top = if sheet { 62.0 } else { pad };
     let side = (r.w - pad * 2.0).min(r.h - below - top - 6.0).max(0.0);
-    let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
+    let on = live.is_some() && s.sounding();
     let loaded = live.and_then(|d| s.decks[d].loaded.as_ref().map(|l| (d, l)));
     let (title, artist, gone, total, kind, (line, reach)) = match loaded {
         Some((d, l)) => {
@@ -826,7 +826,7 @@ pub fn queue(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: 
     touch(s, Rect::new(sheet.x, sheet.y, sheet.w, HEAD), Target::ListenQueueGrip);
     let now = live.and_then(|d| s.listen_index(d));
     let next = s.listen_upcoming(40);
-    let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
+    let on = live.is_some() && s.sounding();
     // What plays now, the song lined up on the other deck, the songs asked for next in the order asked, then
     // the list's own and the station's.
     let mut lines: Vec<Line> = now.map(Line::Song).into_iter().collect();

@@ -543,7 +543,8 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     let w = br.sample(&mut seed);
     let pair = Pair::of(ctx);
     let fine = |p: &Plan| {
-        safe_as(a, b, p, ctx.at.is_some())
+        !super::throws_echo(p)
+            && safe_as(a, b, p, ctx.at.is_some())
             && in_time(a, b, p)
             && timed(a, b, p, ctx)
             && (!p.stems || ctx.known.stems_pace.is_none_or(|v| super::stems_in_time(a, b, p, ctx.known.played.now, v)))
@@ -703,12 +704,13 @@ const HAND_LEAST: f64 = 4.0;
 /// A song picked by hand gets a fast mix: a short EQ blend when the two share a beat, else an echo throw, a
 /// filter or a cut on the 1; never over [`HAND_MOST`] bars (a fallback echo when no blend spot holds).
 fn fast(a: &Aura, b: &Aura, p: &Plan) -> bool {
-    let blend = together(a, b) && (!unheard(a, b) || near(a, b));
+    // A ramp needs its eight bars at least: a tapped song between tempos past the cap is filtered in.
+    let close = gap(a.bpm, b.bpm).abs() <= TEMPO_CAP;
+    let blend = together(a, b) && close && (!unheard(a, b) || near(a, b));
     // A cut was over in a second: a tapped song comes in over a few seconds at least.
     let ok = match Recipe::of(p) {
         Some(Recipe::ShortEq) => blend && !p.stems,
-        Some(Recipe::EchoThrow) => !blend,
-        Some(Recipe::Filter) => !blend && !unheard(a, b),
+        Some(Recipe::Filter) => !blend,
         _ => false,
     };
     ok && p.bars <= HAND_MOST + 1e-6 && p.bars * a.bar >= HAND_LEAST - 1e-6
@@ -740,10 +742,10 @@ fn pick(a: &Aura, b: &Aura, ctx: &Ctx, seed: u64, pool: &[(Plan, f32)]) -> Optio
     let odds = super::craft::odds(a, b, &base, together(a, b), !unheard(a, b) || near(a, b), ctx.last);
     let sum: f32 = odds.iter().map(|x| x.1).sum();
     let ranked = super::craft::ranked(odds, seed);
-    // The echo is the last resort on any pair: any other recipe crossing a sung line comes first.
-    [false, true].into_iter().find_map(|echo| {
+    // A cut is the last resort on any pair: any blend or filter crossing a sung line comes first.
+    [false, true].into_iter().find_map(|cut| {
         (0..=2u8).find_map(|need| {
-            ranked.iter().filter(|x| (x.0 == Recipe::EchoThrow) == echo).find_map(|&(r, w)| {
+            ranked.iter().filter(|x| x.0.kind().0.cut() == cut).find_map(|&(r, w)| {
                 let bars = super::craft::bars(r, band, least);
                 let ok = |p: &Plan| r.fits(p, bars) && super::craft::mids(a, b, p, ctx.known.lyrics) <= need;
                 let line = if need == 0 { String::new() } else { format!(", {need} sung line(s) crossed, none clear") };
@@ -921,13 +923,13 @@ pub fn holds(a: &Aura, b: &Aura, p: &Plan) -> bool {
             && if kind.cut() {
                 !unheard(a, b)
             } else {
-                kind == Kind::EchoOut || (together(a, b) && (!unheard(a, b) || near(a, b)))
+                kind == Kind::FilterExit || (together(a, b) && (!unheard(a, b) || near(a, b)))
             }
     });
     let shaped = if whole(a) || whole(b) { plain(a, b, p, false) } else { played };
     // An echo-out between songs that could blend is replanned.
     let blendable = p.kind == Kind::EchoOut && (near(a, b) || (together(a, b) && !unheard(a, b)));
-    ok && shaped && !blendable && lands(a, b, p) && super::craft::clear(a, b, p, [None; 2])
+    ok && shaped && !blendable && !super::throws_echo(p) && lands(a, b, p) && super::craft::clear(a, b, p, [None; 2])
 }
 
 /// The shapes Flow plays: a long bass-swap blend when both songs are heard on one beat, else A echoed out
@@ -937,15 +939,15 @@ fn plain(a: &Aura, b: &Aura, p: &Plan, skip: bool) -> bool {
     let end = skip
         || !(whole(a) || whole(b))
         || (p.bars <= super::ECHO_LEAST && (p.out_at - whole_exit(a)).abs() < a.bar * 0.5);
-    end && p.kind == if blend { Kind::LongBlend } else { Kind::EchoOut }
+    end && p.kind == if blend { Kind::LongBlend } else { Kind::FilterExit }
 }
 
 /// Whether the two can be heard on one beat: tempos within the beat-mix gap and one even meter. Odd meters
 /// (9/8 zeibekiko, 7/8 syrtos) are never beatmatched and their BPM is unsure (DATASETS_GREEK.md). The genres'
 /// set habit (a cut between waves) is no veto: it echoed out pairs 1% apart on good grids.
 pub fn together(a: &Aura, b: &Aura) -> bool {
-    // Two sure grids ride the tempo cap: A eased toward B over the window, each bent at most half of it.
-    let most = if heard(a) && heard(b) { super::TEMPO_CAP } else { BEAT_GAP };
+    // Two sure grids meet up to the ramp's gap: A eased toward B over the window, each bent at most half of it.
+    let most = if heard(a) && heard(b) { super::ramp_gap() } else { BEAT_GAP };
     gap(a.bpm, b.bpm).abs() <= most && a.meter == b.meter && !whole(a) && !whole(b)
 }
 
@@ -996,7 +998,7 @@ fn musical(a: &Aura, b: &Aura, p: &Plan) -> bool {
     if together(a, b) {
         return true;
     }
-    (p.kind.cut() || p.kind == Kind::EchoOut || (unheard(a, b) && p.kind == Kind::Fade)) && p.rate == [0.0; 2]
+    (p.kind.cut() || p.kind == Kind::FilterExit || (unheard(a, b) && p.kind == Kind::Fade)) && p.rate == [0.0; 2]
 }
 
 /// The stems' places of the voice and the drums.
@@ -1088,16 +1090,8 @@ fn step_line(s: &Aura, t: f64, every: f64) -> bool {
 /// its start.
 fn fallback(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Plan {
     let blend = together(a, b) && (!unheard(a, b) || near(a, b)) && ctx.at.is_none();
-    // Off one beat a clean cut onto A's phrase line, not an echo: the echo is kept for a song played whole or
-    // one without a form to cut on.
-    let formed = a.grid && (!a.phrases.is_empty() || ctx.known.structure[0].is_some());
-    let kind = if blend {
-        Kind::LongBlend
-    } else if whole(a) || whole(b) || !formed {
-        Kind::EchoOut
-    } else {
-        Kind::DropCut
-    };
+    // Off one beat A is filtered out with B coming up under it: never an echo, and a cut only by a recipe.
+    let kind = if blend { Kind::LongBlend } else { Kind::FilterExit };
     let mut p = shape(a, b, kind, seed);
     if unheard(a, b) {
         p.bars = p.bars.min(8.0);
@@ -1168,7 +1162,7 @@ fn unheard(a: &Aura, b: &Aura) -> bool {
 }
 
 /// Least grid fit to mix on the beat: hip-hop grids the engine fit at 0.56 play in time; a wrong grid fits under 0.5.
-const HEARD_FIT: f32 = 0.5;
+pub(super) const HEARD_FIT: f32 = 0.5;
 
 /// A song's beats are heard: a grid sure enough to mix on.
 fn heard(a: &Aura) -> bool {
@@ -1180,7 +1174,7 @@ fn heard(a: &Aura) -> bool {
 fn in_time(a: &Aura, b: &Aura, p: &Plan) -> bool {
     let short = p.bars <= 8.0;
     !unheard(a, b)
-        || (matches!(p.kind, Kind::Fade | Kind::EchoOut) && short)
+        || (matches!(p.kind, Kind::Fade | Kind::EchoOut | Kind::FilterExit) && short)
         || (p.kind == Kind::DropCut && short && !together(a, b))
         || (near(a, b) && p.kind == Kind::LongBlend && short && !p.stems)
 }
@@ -1214,7 +1208,10 @@ fn safe_as(a: &Aura, b: &Aura, p: &Plan, hand: bool) -> bool {
     {
         return false;
     }
-    if p.rate.iter().any(|r| r.abs() > TEMPO_CAP) {
+    // Past the cap only a ramped blend of eight bars or more on two sure grids, each song bent the ramp's most.
+    let ramped = p.kind.blend() && !unheard(a, b) && p.bars >= 8.0 - 1e-6;
+    let cap = if ramped { super::RAMP_CAP + 1e-9 } else { TEMPO_CAP };
+    if p.rate.iter().any(|r| r.abs() > cap) {
         return false;
     }
     // With the layers' bends at their height, still within the cap.
@@ -1381,11 +1378,11 @@ fn candidates(a: &Aura, b: &Aura, ctx: &Ctx, seed: &mut u64) -> Vec<(Plan, f32)>
     ins.extend(b.phrases.iter().filter(|p| p.kind != PhraseKind::Outro && p.start < cap).map(|p| Some(p.start)));
     ins.extend(phrase_lines(b, 0.0, cap).into_iter().map(Some));
     let mut out = Vec::new();
-    for kind in Kind::ALL {
+    for kind in Kind::ALL.into_iter().filter(|&k| k != Kind::EchoOut) {
         // Unheard beats: time-based families, a cut on the 1 between songs apart, a blend when near; no sync.
         let cut = kind == Kind::DropCut && !together(a, b);
         if unheard(a, b)
-            && !matches!(kind, Kind::Fade | Kind::EchoOut)
+            && !matches!(kind, Kind::Fade | Kind::FilterExit)
             && !cut
             && !(near(a, b) && kind == Kind::LongBlend)
         {
@@ -2423,7 +2420,7 @@ mod tests {
         let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
         for s in 1..6 {
             let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-            assert_eq!(p.kind, Kind::EchoOut, "{p:?}");
+            assert_eq!(p.kind, Kind::FilterExit, "{p:?}");
             assert!((p.bars - crate::flow::ECHO_LEAST).abs() < 1e-6, "{p:?}");
             assert!((p.out_at - 52.0 * bar).abs() < 1e-3, "on the last chorus, before the outro: {p:?}");
             assert!(p.out_at + p.bars * a.bar <= 64.0 * bar + 1e-3, "{p:?}");
@@ -2448,14 +2445,14 @@ mod tests {
         }
     }
 
-    /// Tempos 16% apart, or a 9/8 song against a 4/4 one: never heard together, only a cut.
+    /// Tempos 27% apart, or a 9/8 song against a 4/4 one: never heard together, A filtered out or cut.
     #[test]
     fn far_tempos_and_unlike_meters_are_never_beat_mixed() {
         use super::super::timing::tests::bare;
         let heard =
             |bpm: f64, meter: u8| Aura { bpm, grid: true, confidence: 0.9, bar: 240.0 / bpm, meter, ..bare(240.0) };
         let pairs = [
-            (heard(120.0, 4), heard(140.0, 4)),
+            (heard(100.0, 4), heard(127.0, 4)),
             (heard(120.0, 9), heard(121.0, 4)),
             (heard(120.0, 7), heard(120.0, 7)),
         ];
@@ -2464,8 +2461,8 @@ mod tests {
                 let known = Known::default();
                 let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-                let cut = matches!(p.kind, Kind::EchoOut | Kind::DropCut | Kind::RollBuild);
-                assert!(cut && p.rate == [0.0; 2], "{p:?}");
+                let apart = matches!(p.kind, Kind::FilterExit | Kind::DropCut | Kind::RollBuild);
+                assert!(apart && p.rate == [0.0; 2], "{p:?}");
                 if odd(&a) {
                     assert!(
                         p.bars <= crate::flow::ECHO_LEAST && (p.out_at - whole_exit(&a)).abs() < a.bar * 0.5,
@@ -2501,14 +2498,20 @@ mod tests {
                     .collect();
                 assert!(pick(&a, &b, &ctx, s, &pool).is_some(), "no recipe held of {}", pool.len());
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-                assert!(matches!(p.kind, Kind::EchoOut | Kind::DropCut | Kind::RollBuild), "{p:?}");
-                assert!(p.rate == [0.0; 2], "{p:?}");
+                // 16.7% apart on sure grids: a ramped blend or A filtered out, eight bars at least. Two songs
+                // singing over every bar hold no blend or filter, so a cut is their last resort.
+                let sung = a.bars[0].vocal > 0.5;
+                assert!(
+                    ((p.kind.blend() || p.kind == Kind::FilterExit) && p.bars >= 8.0) || (sung && p.kind.cut()),
+                    "{p:?}"
+                );
+                assert!(p.rate.iter().all(|r| r.abs() <= crate::flow::RAMP_CAP + 1e-9), "{p:?}");
             }
         }
     }
 
     /// The log's MIAMI (86 by its catalogue, a 0.42 grid, rapped) into Aftoktonia (97.1, an unread grid), 12.8%
-    /// apart with stems made: a stem handoff or a cut on the 1 holds, not the fallback.
+    /// apart with stems made: A filtered out, or a cut on A's phrase end as the last resort; never the fallback.
     #[test]
     fn far_tempo_pair_with_stems_gets_a_recipe() {
         use super::super::timing::tests::bare;
@@ -2541,11 +2544,95 @@ mod tests {
                 .filter(|(p, _)| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx))
                 .collect();
             let picked = pick(&a, &b, &ctx, s, &pool).map(|r| r.0);
-            assert!(matches!(picked, Some(Recipe::QuickCut | Recipe::StemHandoff)), "{counts:?} {picked:?}");
+            // Rapped over every bar, no filter out lands late enough on A's form: the cut is the last resort.
+            assert!(
+                matches!(picked, Some(Recipe::Filter | Recipe::QuickCut | Recipe::StemHandoff)),
+                "{counts:?} {picked:?}"
+            );
             let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-            assert_eq!(p.kind, Kind::DropCut, "{}", compose::describe(&p));
-            let end = p.out_at + p.bars * a.bar;
-            assert!(a.phrases.iter().any(|x| (x.start - end).abs() < a.bar * 0.5), "on A's phrase end: {end}");
+            assert!(matches!(p.kind, Kind::FilterExit | Kind::DropCut), "{}", compose::describe(&p));
+            assert!(p.rate == [0.0; 2] && !crate::flow::throws_echo(&p), "{p:?}");
+            if p.kind == Kind::DropCut {
+                let end = p.out_at + p.bars * a.bar;
+                assert!(a.phrases.iter().any(|x| (x.start - end).abs() < a.bar * 0.5), "on A's phrase end: {end}");
+            }
+        }
+    }
+
+    /// The owner's log: ORES at 173.2 (grid 0.95) into Katsiki at 101 (grid 0.98), 16.6% apart by half time, got
+    /// 'drop cut 2b' at 5.83. Two sure grids that far apart meet in a ramped blend of eight bars or more.
+    #[test]
+    fn a_tempo_gap_pair_blends_with_a_ramp_not_a_cut() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, confidence: f32, length: f64| {
+            let bar = 240.0 / bpm;
+            let n = (length / bar) as usize;
+            let kind = |k: usize| if k == 0 { PhraseKind::Intro } else { PhraseKind::Drop };
+            let phrases = (0..n / 16).map(|k| Phrase { start: (k * 16) as f64 * bar, kind: kind(k), energy: 0 });
+            let bars = (0..n).map(|_| super::super::Bar { energy: 0.7, bass: 0.5, bright: 0.5, vocal: 0.0 });
+            Aura { bpm, grid: true, confidence, bar, phrases: phrases.collect(), bars: bars.collect(), ..bare(length) }
+        };
+        let (a, b) = (song(173.2, 0.95, 207.0), song(101.0, 0.98, 200.0));
+        assert!(together(&a, &b), "half time meets within the ramp");
+        let known = Known::default();
+        let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+        for s in 1..12 {
+            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+            assert!(!p.kind.cut() && !crate::flow::throws_echo(&p), "{}", compose::describe(&p));
+            assert!(p.bars >= 8.0, "{}", compose::describe(&p));
+            if p.kind.blend() {
+                assert!(p.rate != [0.0; 2], "a ramp bends them to meet: {p:?}");
+                let (ta, tb) = (a.bpm * (1.0 + p.rate[0]), 2.0 * b.bpm * (1.0 + p.rate[1]));
+                assert!((ta - tb).abs() < 0.05, "{ta} {tb}");
+            }
+        }
+    }
+
+    /// The owner: no echo in any Flow transition. Close, ramped, far, unsure, whole-played and hand-picked pairs
+    /// alike never get an echo craft.
+    #[test]
+    fn flow_never_picks_an_echo_craft() {
+        use super::super::timing::tests::bare;
+        use djsugar_engine::phrases::Phrase;
+        let song = |bpm: f64, confidence: f32, meter: u8| {
+            let bar = 240.0 / bpm;
+            let phrases = (0..6).map(|k| Phrase { start: (k * 16) as f64 * bar, kind: PhraseKind::Drop, energy: 0 });
+            let bars = (0..96).map(|i| super::super::Bar {
+                energy: 0.6,
+                bass: 0.5,
+                bright: 0.5,
+                vocal: if i % 8 < 5 { 0.8 } else { 0.0 },
+            });
+            Aura {
+                bpm,
+                grid: true,
+                confidence,
+                bar,
+                meter,
+                phrases: phrases.collect(),
+                bars: bars.collect(),
+                ..bare(96.0 * bar)
+            }
+        };
+        let pairs = [
+            (song(124.0, 0.9, 4), song(126.0, 0.9, 4)),
+            (song(173.2, 0.95, 4), song(101.0, 0.98, 4)),
+            (song(100.0, 0.9, 4), song(140.0, 0.9, 4)),
+            (song(86.0, 0.42, 4), song(97.1, 0.0, 4)),
+            (song(120.0, 0.9, 9), song(121.0, 0.9, 4)),
+        ];
+        let known = Known::default();
+        for (a, b) in pairs {
+            for s in 1..10 {
+                let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
+                let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
+                assert!(!crate::flow::throws_echo(&p) && Recipe::of(&p) != Some(Recipe::EchoThrow), "{p:?}");
+                let hand = Ctx { last: None, at: Some(a.length * 0.6), lyric: &[], known: &known };
+                let q = choose_with(&mut Brain::default(), &a, &b, &hand, s);
+                assert!(!crate::flow::throws_echo(&q), "a hand pick: {q:?}");
+                assert_eq!(crate::flow::moves(&p, p.bars * 0.9).echo, 0.0, "{p:?}");
+            }
         }
     }
 
@@ -2600,10 +2687,9 @@ mod tests {
         assert!(failed.is_empty(), "no candidate held (bpm, grids, sung, seed, counts): {failed:?}");
     }
 
-    /// The fallback's cut between songs off one beat lands on B's first drop past its intro, B's bars before it
-    /// on its downbeats, not B started at 0:00 mid-bar.
+    /// The fallback between songs off one beat filters A out, B entered where it may be, nothing bent.
     #[test]
-    fn fallback_cut_lands_on_b_after_its_intro() {
+    fn fallback_off_one_beat_filters_a_out() {
         use super::super::timing::tests::bare;
         use djsugar_engine::phrases::Phrase;
         let song = |bpm: f64, first: f64| {
@@ -2624,9 +2710,8 @@ mod tests {
         let known = Known::default();
         let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
         let p = fallback(&a, &b, &ctx, &mut 1);
-        assert_eq!(p.kind, Kind::DropCut);
-        let lands = p.in_at + p.bars * b.bar;
-        assert!((lands - b.phrases[1].start).abs() < 1e-6, "{p:?}");
+        assert_eq!(p.kind, Kind::FilterExit, "off one beat A is filtered out, never cut by the fallback");
+        assert!(super::super::timing::in_ok(&b, p.in_at) && p.rate == [0.0; 2], "{p:?}");
     }
 
     /// The log's 'planned again, the new analysis broke it' on the same tempos and grids: a plan that held on
@@ -2761,10 +2846,16 @@ mod tests {
         let known = Known::default();
         let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
         let mut rode = false;
+        // 16.7% apart the pair meets in a ramped blend; a handoff is a cut, the last resort, so it is looked for
+        // among the plans that hold rather than drawn.
         for s in 1..24 {
             let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-            assert!(musical(&a, &b, &p) && p.rate == [0.0; 2], "{p:?}");
-            if Recipe::of(&p) == Some(Recipe::StemHandoff) {
+            assert!(musical(&a, &b, &p) && p.rate.iter().all(|r| r.abs() <= crate::flow::RAMP_CAP + 1e-9), "{p:?}");
+            let held = candidates(&a, &b, &ctx, &mut s.clone()).into_iter().map(|(p, _)| p);
+            let held: Vec<Plan> =
+                held.filter(|p| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx)).collect();
+            for p in held.into_iter().filter(|p| Recipe::of(p) == Some(Recipe::StemHandoff)) {
+                assert!(p.rate == [0.0; 2], "{p:?}");
                 rode = true;
                 assert_eq!(p.ride, Some(VOCAL), "{p:?}");
                 let m = super::super::moves(&p, p.bars - 0.5);
@@ -2811,17 +2902,18 @@ mod tests {
         let known = Known::default();
         let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
         let mut rolled = false;
+        // A cut is the last resort, so the roll is looked for among the plans that hold rather than drawn.
         for s in 1..24 {
-            let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-            if Recipe::of(&p) != Some(Recipe::RollCut) {
-                continue;
+            let held = candidates(&a, &b, &ctx, &mut s.clone()).into_iter().map(|(p, _)| p);
+            let held = held.filter(|p| safe(&a, &b, p) && in_time(&a, &b, p) && timed(&a, &b, p, &ctx));
+            for p in held.filter(|p| Recipe::of(p) == Some(Recipe::RollCut)) {
+                rolled = true;
+                let drop = p.in_at + p.bars * b.bar;
+                assert!(step_line(&b, drop, 4.0), "B lands on its line on the cut: {p:?}");
+                let before = super::super::moves(&p, p.bars - 0.1);
+                assert!(before.roll > 0.0 && before.filter > 0.0 && before.fade == 0.0, "{before:?}");
+                assert_eq!(super::super::moves(&p, p.bars).fade, 1.0);
             }
-            rolled = true;
-            let drop = p.in_at + p.bars * b.bar;
-            assert!(step_line(&b, drop, 4.0), "B lands on its line on the cut: {p:?}");
-            let before = super::super::moves(&p, p.bars - 0.1);
-            assert!(before.roll > 0.0 && before.filter > 0.0 && before.fade == 0.0, "{before:?}");
-            assert_eq!(super::super::moves(&p, p.bars).fade, 1.0);
         }
         assert!(rolled, "no roll into a cut drawn");
     }
@@ -2893,7 +2985,7 @@ mod tests {
         };
         let known = Known::default();
         let ctx = Ctx { last: None, at: None, lyric: &[], known: &known };
-        // Into or out of a zeibekiko or a kapsoura: A's last bar echoes out, nothing bent.
+        // Into or out of a zeibekiko or a kapsoura: A filtered out on its last line, nothing bent.
         let pairs = [
             (song(tsifteteli, 100.0), song(zeibekiko, 100.0)),
             (song(trap, 140.0), song(kapsoura, 140.0)),
@@ -2902,7 +2994,7 @@ mod tests {
         for (a, b) in pairs {
             for s in 1..6 {
                 let p = choose_with(&mut Brain::default(), &a, &b, &ctx, s);
-                assert_eq!((p.kind, p.rate), (Kind::EchoOut, [0.0; 2]), "{p:?}");
+                assert_eq!((p.kind, p.rate), (Kind::FilterExit, [0.0; 2]), "{p:?}");
                 assert!(p.bars <= crate::flow::ECHO_LEAST && (p.out_at - whole_exit(&a)).abs() < a.bar * 0.5, "{p:?}");
             }
         }

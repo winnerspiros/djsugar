@@ -104,11 +104,19 @@ pub fn ask_span(deck: usize, from: f64, to: f64) {
     ASKED.fetch_or(1 << deck.min(31), std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The span asked of `deck`'s song in seconds, None for all of it (or with stems on load).
+/// The span asked of `deck`'s song in seconds, None for all of it. Stems on load make the rest of the song after
+/// it: a plan arming them voided its spans, and A was separated whole while B's 10 s never came.
 pub(crate) fn span(deck: usize) -> Option<(f64, f64)> {
     let bits = SPANS.get(deck)?.load(std::sync::atomic::Ordering::Relaxed);
     let f = |b: u64| f64::from(f32::from_bits(b as u32));
-    (bits != 0 && !on_load()).then(|| (f(bits >> 32), f(bits)))
+    (bits != 0).then(|| (f(bits >> 32), f(bits)))
+}
+
+/// Whether a whole-song job on `deck` stops for a span asked that its stems do not cover yet.
+fn span_waits(deck: Option<usize>, audio: &Audio, until: Option<usize>) -> bool {
+    let Some((a, b)) = deck.and_then(span).filter(|_| until.is_none()) else { return false };
+    let at = |s: f64| ((s * f64::from(audio.sample_rate)) as usize).min(audio.len());
+    audio.stems().is_none_or(|s| !s.covers(at(a), at(b)))
 }
 
 /// Whether heat holds `deck`'s stems: never a planned mix's span, as held at heat 2-3 the mix went in without.
@@ -1017,6 +1025,9 @@ fn separate_with(
     let keep_going = || {
         // The NPU refuses work while the app is in the background: the pieces wait for it to come back.
         crate::background::pause_while_away("stems");
+        if span_waits(deck, audio, until) {
+            return false;
+        }
         // In the DJ view the owner waits on them: no rests, and the turn is kept but for a song's beats. So does
         // the song Flow mixes into next: paced as work nobody waits for, held at heat 3, its mixes went in without.
         let urgent = !crate::background::player() || deck.is_some_and(crate::background::mixes_into);
@@ -1160,6 +1171,24 @@ mod tests {
         })
     }
 
+    /// The log's 'stems asked for 6 s of A from 147 s and 10 s of B from 12 s' then 41 s for all 207 s of A and
+    /// none of B: stems on load voided the spans. The span asked stands with them on, and a whole-song job on
+    /// the deck stops for it until its stems cover it.
+    #[test]
+    fn a_planned_span_comes_first_with_stems_on_load() {
+        let d = SPANS.len() - 2;
+        let was = on_load();
+        set_on_load(true);
+        ask_span(d, 12.0, 22.0);
+        assert_eq!(span(d), Some((12.0, 22.0)));
+        let audio = Audio::from_frames(44_100, vec![[0.0; 2]; 44_100 * 40]);
+        assert!(span_waits(Some(d), &audio, None), "the whole song gives way to the span");
+        assert!(!span_waits(Some(d), &audio, Some(44_100 * 22)), "the span's own job goes on");
+        unask(d);
+        assert!(span(d).is_none() && !span_waits(Some(d), &audio, None));
+        set_on_load(was);
+    }
+
     #[test]
     fn stems_that_failed_are_told_until_the_deck_loads_another() {
         let d = 30;
@@ -1178,9 +1207,7 @@ mod tests {
         let d = SPANS.len() - 1;
         assert!(heat_holds(Some(d), true) && !heat_holds(Some(d), false));
         ask_span(d, 72.0, 82.0);
-        if !on_load() {
-            assert!(!heat_holds(Some(d), true), "the mix's span is made hot");
-        }
+        assert!(!heat_holds(Some(d), true), "the mix's span is made hot");
         unask(d);
         assert!(heat_holds(Some(d), true) && heat_holds(None, true));
         // The log's 'stems paused at heat level 2: no mix within a minute', then the plan's span asked and 'stems
@@ -1194,9 +1221,7 @@ mod tests {
             looks.get() < 10
         };
         let went = wait_out_heat(Some(d), || true, &go);
-        if !on_load() {
-            assert!(went && looks.get() == 2, "it goes on at the next look after the span is asked");
-        }
+        assert!(went && looks.get() == 2, "it goes on at the next look after the span is asked");
         unask(d);
         assert!(!wait_out_heat(Some(d), || true, &|| false), "a job told to stop stops");
     }

@@ -1490,7 +1490,7 @@ fn mini(p: &mut Painter, s: &mut State, r: Rect, live: Option<usize>, pal: Palet
     p.rect(line.x, line.y, line.w, line.h, 1.0, fade(WHITE, 0x22));
     p.rect(line.x, line.y, line.w * gone, line.h, 1.0, pal.lit);
     let cy = r.y + r.h * 0.5 - 1.0;
-    let on = live.is_some_and(|d| s.telemetry.decks[d].playing);
+    let on = live.is_some() && s.sounding();
     let play = (r.x + r.w - 84.0, cy);
     round(p, s, play, 23.0, 0x24, key(K_PRESS, 2), Target::ListenToggle);
     mark(p, if on { Mark::Pause } else { Mark::Play }, (play.0 + if on { 0.0 } else { 1.0 }, cy), 9.5, TEXT);

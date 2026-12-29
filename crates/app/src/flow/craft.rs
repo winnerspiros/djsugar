@@ -138,7 +138,9 @@ pub fn bars(r: Recipe, blend: (f64, f64), least: f64) -> (f64, f64) {
     match r {
         Recipe::BassSwap | Recipe::DrumsFirst | Recipe::Acapella => blend,
         Recipe::ShortEq => (least, least),
-        Recipe::Filter | Recipe::LoopOut => (least, blend.1.min(8.0).max(least)),
+        // A filter out runs down to the echo's old four bars where A's form leaves no more: it took the echo's place.
+        Recipe::Filter => (super::ECHO_LEAST, blend.1.min(8.0).max(least)),
+        Recipe::LoopOut => (least, blend.1.min(8.0).max(least)),
         Recipe::EchoThrow => (super::ECHO_LEAST, super::ECHO_LEAST),
         Recipe::QuickCut => (1.0, 2.0),
         Recipe::StemHandoff => (2.0, 2.0),
@@ -164,6 +166,7 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
     let (sung_a, sung_b) = (a.vocals((p.out_at - 4.0 * a.bar).max(0.0), 4.0).0 > 0.5, b.vocals(p.in_at, 4.0).0 > 0.5);
     let blend = c[2] * (1.0 - loop_share);
     let apart = c[0] + c[1] + c[2] + c[3] + 0.5 * c[4];
+    let ramped = super::gap(a.bpm, b.bpm).abs() > super::TEMPO_CAP;
     let mut o: Vec<(Recipe, f32)> = Recipe::ALL
         .into_iter()
         .map(|r| {
@@ -172,27 +175,33 @@ pub fn odds(a: &Aura, b: &Aura, p: &Plan, together: bool, heard: bool, last: Opt
                 Recipe::ShortEq => blend * (1.0 - stem_share) * 0.4 + c[1],
                 Recipe::DrumsFirst => blend * stem_share * 0.6,
                 Recipe::Acapella => blend * stem_share * if sung_b && !sung_a { 0.8 } else { 0.2 },
-                Recipe::Filter => c[3],
+                Recipe::Filter => c[3] + if together { 0.0 } else { apart },
                 Recipe::LoopOut => c[2] * loop_share,
                 // Songs off one beat go by a cut on the 1 into B's drop, the echo's own odds halved: the
                 // fade, filter and blend shares all went to the echo, and every apart pair was thrown.
                 Recipe::EchoThrow => c[4] * if together { 1.0 } else { 0.5 },
                 // Apart, a quarter of the cuts roll into it and, with stems, a quarter ride a stem over it.
                 // Songs on one beat within the tempo ride are blended: a cut between them read as a jump.
-                Recipe::QuickCut => apart * if stems { 0.5 } else { 0.75 },
-                Recipe::StemHandoff | Recipe::RollCut => apart * 0.25,
+                // A cut is a rare choice: only its own learned share, tried after every blend and filter.
+                Recipe::QuickCut => c[0] * if stems { 0.5 } else { 0.75 },
+                Recipe::StemHandoff | Recipe::RollCut => c[0] * 0.25,
             };
             let (kind, need) = r.kind();
             let can = match r {
-                Recipe::EchoThrow => true,
+                // The owner hears Flow's echo as bad: no transition throws one.
+                Recipe::EchoThrow => false,
+                // Off one beat A is filtered out, B up under it at its own tempo, on any grid.
+                Recipe::Filter => true,
                 // A cut syncs nothing, so an unsure grid takes one too; a roll counts A's beats.
-                Recipe::QuickCut | Recipe::StemHandoff => !together,
-                Recipe::RollCut => heard && !together,
+                // Past the tempo cap a pair meets only in a ramp; where both sing over every bar no ramp
+                // holds, so a cut stays its last resort (tried after every blend and filter).
+                Recipe::QuickCut | Recipe::StemHandoff => !together || ramped,
+                Recipe::RollCut => heard && (!together || ramped),
                 _ => together && heard,
             } && need.is_none_or(|s| !s || stems);
             let own = match habit {
-                Some("cut") => r == Recipe::QuickCut,
-                Some("echo") => r == Recipe::EchoThrow,
+                // A set that crosses by a cut or an echo is met by a filter out here.
+                Some("cut" | "echo") => r == Recipe::Filter,
                 Some("blend") => kind.blend(),
                 _ => false,
             };
@@ -411,15 +420,16 @@ mod tests {
         }
     }
 
-    /// A pair off one beat is cut on the 1 more often than it is echoed out.
+    /// A pair off one beat is filtered out more often than it is cut, and never echoed out.
     #[test]
-    fn apart_pairs_cut_more_than_they_echo() {
+    fn apart_pairs_filter_out_more_than_they_cut_and_never_echo() {
         let a = Aura { bpm: 100.0, bar: 2.4, ..super::super::timing::tests::bare(240.0) };
         let b = Aura { bpm: 140.0, bar: 240.0 / 140.0, ..a.clone() };
         let p = super::super::shape(&a, &b, Kind::LongBlend, &mut 3);
         let o = odds(&a, &b, &p, false, true, None);
         let w = |r: Recipe| o.iter().find(|x| x.0 == r).map_or(0.0, |x| x.1);
-        assert!(w(Recipe::QuickCut) > w(Recipe::EchoThrow), "{o:?}");
+        assert!(w(Recipe::Filter) > w(Recipe::QuickCut), "{o:?}");
+        assert_eq!(w(Recipe::EchoThrow), 0.0, "{o:?}");
     }
 
     /// Vradia at 102 into Sandra at 93.1, 8.7% apart and cut: sung lines crossed at the planned bars move to the

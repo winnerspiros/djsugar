@@ -29,6 +29,8 @@ pub fn queue_slot(top: f32, shown: usize, y: f32) -> usize {
 
 /// How long the app, hidden, has nothing playing before it lets the sound's device go.
 const REST: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long a play or pause from the phone's media controls is taken for their echo of the state just told them.
+const MEDIA_ECHO: std::time::Duration = std::time::Duration::from_millis(400);
 /// The first ticks, which find most to do once, have each stage that takes long told by name.
 const START_TICKS: u8 = 12;
 /// One tick of a control's glide home: `gap` (its distance when the glide began) covered in a bar, `step` the
@@ -99,7 +101,6 @@ impl FlowAsk {
 struct FlowAsking {
     pair: (u64, u64),
     on: [(f32, f64); 2],
-    heard: [u64; 2],
     next: usize,
     /// A hand pick's short mix: the mix waits for it rather than start on no plan.
     quick: bool,
@@ -2022,6 +2023,8 @@ pub struct State {
     pausing: Option<sugar_engine::Stop>,
     /// What plays, as the system's media controls show it.
     media: crate::media::Media,
+    /// The playing state last told to them, and when it changed.
+    media_said: Option<(bool, std::time::Instant)>,
     pub out_rate: u32,
     pub auto: Option<Auto>,
     /// Listen's page, by [`Target::ListenTab`]'s numbering.
@@ -2737,6 +2740,7 @@ impl State {
             mix_held: [None, None],
             mix_picked: Vec::new(),
             yielded: false,
+            media_said: None,
             side_top: [0; 2],
             side_rows: [0; 2],
             order_menu: false,
@@ -4706,10 +4710,9 @@ impl State {
     /// ahead of its turn on background cores, one at a time, while the phone is cool; on any network.
     fn flow_ahead_step(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
-        // Stems are made where the listener asks for them, or for a Flow plan that plays them: made for every
-        // song while Flow was on, they held the cores and heated the phone.
-        let planned = self.flow_on() && self.flow_plan.is_some_and(|(.., p)| p.stems);
-        let stems = self.settings.on(crate::settings::Opt::Stems) || planned;
+        // Stems are made where the listener asks for them; a Flow plan asks its window alone (`ask_span`). Turned
+        // on for the plan, they voided its spans: A was separated whole, 41 s, and B's 10 s never came.
+        let stems = self.settings.on(crate::settings::Opt::Stems);
         if djsugar_engine::separation::on_load() != stems {
             djsugar_engine::separation::set_on_load(stems);
         }
@@ -5034,6 +5037,11 @@ impl State {
         if !self.flow_on() || self.flow_plan.is_some_and(|(x, y, _)| (x, y) == pair) {
             return;
         }
+        // The next mix is planned once this one is done: planned while the window still ran, Katsiki into Adam &
+        // Eve was planned twice in 73 ms, on a song lined up 6 s into the mix.
+        if self.flow.is_some() {
+            return;
+        }
         // A deck still loading holds the last song: a plan made now would mix into the song that just ended.
         if let Some(why) = self.flow_coming(1 - live) {
             // The same song loaded again over itself keeps its plan, taken on by the new load: dropped, the mix was lost.
@@ -5064,7 +5072,8 @@ impl State {
             return;
         }
         // The same pair is planned once; only a new song on either deck asks again.
-        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair && (k.quick || (k.on == on && k.heard == heard))) {
+        // One ask at a time: analysis that came in meanwhile is weighed by the replan check once the plan is in.
+        if self.flow_asking.as_ref().is_some_and(|k| k.pair == pair) {
             return;
         }
         let (Some(a), Some(b)) = (self.aura_of(live), self.aura_of(1 - live)) else {
@@ -5080,7 +5089,7 @@ impl State {
         self.flow_lyric_index(1 - live);
         self.flow_keep_heard(live);
         self.flow_keep_heard(1 - live);
-        self.flow_spawn(live, (&a, &b), None, (ta, tb), (on, heard));
+        self.flow_spawn(live, (&a, &b), None, (ta, tb), on);
     }
 
     /// Asks a worker for the plan out of deck `live`, from `at` for a short one; the tick takes it in when back.
@@ -5090,7 +5099,7 @@ impl State {
         (a, b): (&crate::flow::Aura, &crate::flow::Aura),
         at: Option<f64>,
         (ta, tb): (String, String),
-        (on, heard): ([(f32, f64); 2], [u64; 2]),
+        on: [(f32, f64); 2],
     ) -> bool {
         let pair = (self.decks[live].load_number, self.decks[1 - live].load_number);
         let ask = self.flow_ask(live, a, b, at, crate::flow::seed(&ta, &tb));
@@ -5109,7 +5118,7 @@ impl State {
         let quick = at.is_some();
         let auras = Box::new((a.clone(), b.clone()));
         let titles = (ta, tb);
-        self.flow_asking = Some(FlowAsking { pair, on, heard, next: 1 - live, quick, rx, titles, bpm, lufs, auras });
+        self.flow_asking = Some(FlowAsking { pair, on, next: 1 - live, quick, rx, titles, bpm, lufs, auras });
         true
     }
 
@@ -5461,8 +5470,7 @@ impl State {
         // Planned on a worker: on the screen's thread it held a tick 281 ms. The old plan is not played meanwhile.
         self.flow_plan = None;
         let on = [live, 1 - live].map(|d| self.flow_basis(d));
-        let heard = [live, 1 - live].map(|d| self.flow_heard_of(d));
-        self.flow_spawn(live, (&a, &b), Some(at), (ta, tb), (on, heard))
+        self.flow_spawn(live, (&a, &b), Some(at), (ta, tb), on)
     }
 
     /// Whether a hand pick's short mix out of the decks' pair is still being planned.
@@ -6612,6 +6620,8 @@ impl State {
                     side,
                     phrase_end,
                     hit,
+                    // The last 32 bars before the mix lead into it.
+                    lead_in: mix_at.is_some_and(|m| m - end <= 32.0 * nominal),
                     performer,
                     sung,
                     owed: r.owed,
@@ -7618,6 +7628,21 @@ impl State {
         }
         // Past the window the mix is made: the listener pausing or seeking B only ends the easing back, it is
         // no takeover and B is left as the listener left it.
+        // A stop no press made is not the listener's: the log's 'paused by the listener' came with no hand on it.
+        if !window
+            && bar >= 0.0
+            && !jumped
+            && !self.telemetry.decks[to].playing
+            && !self.held()
+            && self.telemetry.decks[to].position < 0.97
+        {
+            crate::log::note(&format!(
+                "flow: deck {to} stopped {:.1} bars after the mix with no press: played on",
+                bar - run.plan.bars
+            ));
+            self.send(Command::Play(to, true));
+            return;
+        }
         if !window && bar >= 0.0 && (!self.telemetry.decks[to].playing || jumped) {
             let how = if jumped { "moved" } else { "paused" };
             crate::log::note(&format!(
@@ -15065,8 +15090,14 @@ impl State {
         let pressed = self.media.pressed();
         let any = !pressed.is_empty();
         for p in pressed {
-            // Playing is any deck playing, as the notification shows it: a mix's other deck counts too.
-            let playing = self.telemetry.decks.iter().any(|t| t.playing);
+            // Playing is the player's one truth, as the notification shows it: a mix's other deck counts too.
+            let playing = self.sounding();
+            // A play or pause right after the state told changed is the system echoing it, not a hand.
+            let echo = self.media_said.is_some_and(|(_, t)| t.elapsed() < MEDIA_ECHO);
+            if echo && matches!(p, Press::Toggle | Press::Play | Press::Pause) {
+                crate::log::note(&format!("the phone's media controls sent {p:?} just after being told: not a press"));
+                continue;
+            }
             match p {
                 Press::Toggle => self.listen_toggle(),
                 Press::Play if !playing => self.listen_toggle(),
@@ -15105,9 +15136,13 @@ impl State {
             artist: l.entry.artist.to_string(),
             length: l.frames as f64 / f64::from(l.rate.max(1)),
             at: self.decks[d].seconds(self.telemetry.decks[d].position).max(0.0),
-            playing: self.telemetry.decks[d].playing,
+            playing: self.sounding(),
             art: None,
         });
+        let on = self.sounding();
+        if self.media_said.is_none_or(|(was, _)| was != on) {
+            self.media_said = Some((on, std::time::Instant::now()));
+        }
         let art = live.and_then(|(_, l)| l.art.clone());
         self.media.tell(now, art.as_ref());
     }
@@ -15514,6 +15549,7 @@ impl State {
         if self.listen.radio_for.as_deref() == Some(key.as_str())
             || self.decks[d].seconds(self.telemetry.decks[d].position) < 8.0
             || self.auto.is_some_and(|a| a.fade.is_some())
+            || self.flow.is_some()
             || self.decks[1 - d].loading
             || self.telemetry.decks[1 - d].playing
             || self.listen_start.is_some()
@@ -16336,6 +16372,12 @@ impl State {
         }
     }
 
+    /// Whether the player plays, the one truth its button and the phone's media controls show: any deck heard, or a
+    /// Flow mix under way the listener did not pause. Read off the deck Listen shows, it flipped through a mix.
+    pub fn sounding(&self) -> bool {
+        self.telemetry.decks.iter().any(|t| t.playing) || (self.flow.is_some() && !self.held())
+    }
+
     /// Play or pause the song Listen shows; with none loaded, the songs shown are played.
     fn listen_toggle(&mut self) {
         let Some(d) = self.listen_live() else {
@@ -16346,7 +16388,7 @@ impl State {
         };
         // Paused mid-mix the mix is settled onto the song coming in and every deck stops: one left playing
         // or played again by the mix flipped the button on its own.
-        let play = !(0..2).any(|x| self.telemetry.decks[x].playing);
+        let play = !self.sounding();
         if !play {
             self.listen_settle();
         }
@@ -21479,6 +21521,33 @@ pub(crate) mod tests {
         assert_eq!(s.listen_live(), Some(1), "the player follows the song mixed into");
     }
 
+    /// The owner's log: 6 s into a mix the player went on to the next song and planned it twice, the button
+    /// flipped play and pause and the mix ended 'paused by the listener' with no hand on it. Through a whole mix
+    /// the player reads playing every frame, nothing is planned until it is done, and B plays on.
+    #[test]
+    fn a_mix_plays_through_with_one_play_state_and_no_plan_inside_it() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        s.listen_begin(0);
+        flow_frames(&mut s, |s| s.flow.is_some());
+        assert!(s.flow.is_some(), "the mix started by itself");
+        let (mut flips, mut asked, mut was) = (0, 0, s.sounding());
+        flow_frames(&mut s, |s| {
+            flips += usize::from(s.sounding() != was);
+            was = s.sounding();
+            asked += usize::from(s.flow.is_some() && (s.flow_asking.is_some() || s.flow_plan.is_some()));
+            s.flow.is_none()
+        });
+        assert_eq!(flips, 0, "the play state never flips through a mix");
+        assert_eq!(asked, 0, "nothing is planned while the mix runs");
+        assert!(s.sounding() && s.telemetry.decks[1].playing && !s.held(), "B plays on, not paused");
+    }
+
     /// The log's 'flow: planning "DtMF" -> "DtMF"': the song playing, put on the next deck again, is never
     /// planned or mixed into; the deck is let go for the line to fill.
     #[test]
@@ -21730,7 +21799,7 @@ pub(crate) mod tests {
             matches!(
                 p.kind,
                 crate::flow::Kind::Fade
-                    | crate::flow::Kind::EchoOut
+                    | crate::flow::Kind::FilterExit
                     | crate::flow::Kind::DropCut
                     | crate::flow::Kind::PowerCut
             ),

@@ -587,7 +587,19 @@ fn separate_on_load(
                 separation::fail(deck);
                 return;
             }
-            if span.is_none() {
+            // A whole song stopped for a span asked meanwhile makes the span first.
+            if span.is_none() && separation::span(deck).is_some() {
+                continue;
+            }
+            // With stems on load the rest of the song follows the span.
+            if span.is_none() || (separation::on_load() && audio.stems().is_some_and(|s| !s.is_complete())) {
+                if span.is_some()
+                    && let Err(e) = separation::separate_deck(deck, &audio, from, None, go)
+                {
+                    crate::note(&format!("no stems on load: {e}"));
+                    separation::fail(deck);
+                    return;
+                }
                 break;
             }
             // The other deck's span goes on while this one waits.
@@ -1343,7 +1355,7 @@ mod tests {
             std::thread::spawn(move || run(rx, input, loaded, Default::default(), mpsc::channel().1));
         }
         let on = |l: &LoadedTracks| l.read().unwrap()[deck].clone();
-        // Stems on load make every span whole: off, as a phone set to make them only for a mix.
+        // Off, as a phone set to make them only for a mix.
         separation::set_on_load(false);
         separation::ask_span(deck, 1.0, 2.0);
         requests.send(Some(LoadRequest { deck, track })).unwrap();

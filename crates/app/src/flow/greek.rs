@@ -287,7 +287,9 @@ impl Prior {
         let Some((lo, hi, read)) = self.tempo.get(genre) else { return bpm };
         let off = |x: f32| if x < *lo { lo - x } else { (x - hi).max(0.0) };
         let tries: &[f32] = if read == "same" { &[1.0] } else { &[0.5, 1.0, 2.0] };
-        tries.iter().map(|f| bpm * f).min_by(|x, y| off(*x).total_cmp(&off(*y))).unwrap_or(bpm)
+        let best = tries.iter().map(|f| bpm * f).min_by(|x, y| off(*x).total_cmp(&off(*y))).unwrap_or(bpm);
+        // Folded only into the band (a tenth either side): trap heard at 101 was 'felt' at 50, outside it too.
+        if off(best) <= 0.1 * hi { best } else { bpm }
     }
 }
 
@@ -307,6 +309,9 @@ mod tests {
         let p = prior();
         assert!(p.whole(Some("kapsoura")) && !p.whole(Some("trap")));
         assert_eq!(p.felt("trap", 140.0), 70.0);
+        // The log's 'flow pick ... 50 bpm 7A after 50 bpm 9B' for songs heard at 100 and 101.
+        assert_eq!(p.felt("trap", 101.0), 101.0);
+        assert_eq!(p.felt("trap", 173.2), 86.6);
         assert_eq!(p.felt("pop", 124.0), 124.0);
         let five = ["kapsoura"; 9];
         assert!(p.flow(&five, "kapsoura") < p.flow(&five[..3], "kapsoura"), "a wave ends");

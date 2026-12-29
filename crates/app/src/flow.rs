@@ -54,6 +54,21 @@ pub const NAME: &str = "Flow";
 pub const BOLDNESS: f32 = 0.65;
 /// The most either song's tempo is bent, as a fraction.
 pub const TEMPO_CAP: f64 = 0.08;
+/// The most either song is bent in a ramped blend, eased over its first half: a pair too far apart for the cap
+/// above (ORES at 173 into Katsiki at 101, 16.6% by half time) meets there instead of being cut.
+pub const RAMP_CAP: f64 = 0.10;
+
+/// The widest tempo gap a ramped blend meets, each song bent [`RAMP_CAP`] at most.
+pub fn ramp_gap() -> f64 {
+    (1.0 + RAMP_CAP) * (1.0 + RAMP_CAP) - 1.0
+}
+
+/// Whether a plan throws an echo anywhere: the owner hears Flow's echo as bad, and no transition plays one.
+pub fn throws_echo(p: &Plan) -> bool {
+    p.kind == Kind::EchoOut
+        || p.fx.is_some_and(|f| fx::TABLE.get(usize::from(f.effect)).is_some_and(|i| i.family == fx::Family::Delay))
+}
+
 /// Tempo gaps past this are met half way by each song; below it B alone moves, too little to hear.
 const MEET_GAP: f64 = 0.01;
 /// Bars over which a bent tempo is eased back after the mix.
@@ -692,15 +707,14 @@ pub fn unstemmed(p: &Plan) -> Plan {
 /// basses swapped half way, no echo or extras. A pair too far apart to beat-match keeps its move unstemmed.
 pub fn eq_blend(a: &Aura, b: &Aura, p: &Plan) -> Plan {
     let q = unstemmed(p);
-    if !a.grid || !b.grid || gap(a.bpm, b.bpm).abs() > TEMPO_CAP {
-        return q;
-    }
+    // Too far apart to meet: A filtered out over the same bars, never the cut it was.
+    let kind = if brain::together(a, b) { Kind::LongBlend } else { Kind::FilterExit };
     let room = ((a.heard_end() - p.out_at) / a.bar.max(1e-3)).floor();
     let bars = if p.bars >= 12.0 && room >= 16.0 { 16.0 } else { (room - room % 4.0).clamp(4.0, 8.0) };
     // A cut landed B's drop at the window's end: the blend lands it there too.
     let in_at = if p.kind.cut() { (p.in_at + (p.bars - bars) * b.bar).max(0.0) } else { p.in_at };
     let mut e = Plan {
-        kind: Kind::LongBlend,
+        kind,
         in_at,
         bars,
         swap: bars * 0.5,
@@ -841,8 +855,17 @@ fn shape(a: &Aura, b: &Aura, kind: Kind, seed: &mut u64) -> Plan {
 fn tempo_and_key(a: &Aura, b: &Aura, p: &mut Plan, bend: bool, shift: bool) {
     let kind = p.kind;
     let g = gap(a.bpm, b.bpm);
-    p.rate = if !bend || g.abs() > TEMPO_CAP || kind.free() || !a.grid || !b.grid {
+    let sure = a.confidence >= brain::HEARD_FIT && b.confidence >= brain::HEARD_FIT;
+    p.rate = if !bend || kind.free() || kind.cut() || !a.grid || !b.grid || g.abs() > ramp_gap() {
         [0.0, 0.0]
+    } else if g.abs() > TEMPO_CAP {
+        // A ramped blend: each song bent alike, A eased there over the window's first half.
+        if !sure || !kind.blend() {
+            [0.0, 0.0]
+        } else {
+            let s = (1.0 + g).sqrt();
+            [s - 1.0, 1.0 / s - 1.0]
+        }
     } else if g.abs() > MEET_GAP {
         // Meet in the middle: each moves half way, so neither drifts far (B at +4% came home audibly).
         let mid = g * 0.5;
@@ -1310,6 +1333,9 @@ pub fn moves(p: &Plan, bar: f64) -> Moves {
             *band *= level;
         }
     }
+    if p.kind != Kind::EchoOut {
+        m.echo = 0.0;
+    }
     // Past the window the next song's tempo and key come home.
     let home = ramp(bar, n, n + EASE_BARS);
     m.rate[1] *= f64::from(1.0 - home);
@@ -1555,8 +1581,9 @@ mod tests {
         assert!(e.bars == 8.0 || e.bars == 16.0, "{}", e.bars);
         assert_eq!(e.swap, e.bars * 0.5);
         assert!((e.in_at + e.bars * b.bar - (cut.in_at + cut.bars * b.bar)).abs() < 1e-9 || e.in_at == 0.0);
-        let far = song(150.0, Edge::Beat, Edge::Beat, 0.0);
-        assert_eq!(eq_blend(&a, &far, &cut).kind, Kind::DropCut, "too far apart to blend");
+        // Past even a ramped blend's reach, A is filtered out over the same bars, never the cut it was.
+        let far = song(165.0, Edge::Beat, Edge::Beat, 0.0);
+        assert_eq!(eq_blend(&a, &far, &cut).kind, Kind::FilterExit, "too far apart to blend");
     }
 
     /// Keylocked decks at +4.0%, -2.3%, +1.1% on pairs 2-4% apart: each now moves half the gap, A eased in,
@@ -1735,7 +1762,8 @@ mod tests {
         let b = song(124.0, Edge::Beat, Edge::Beat, 0.0);
         for s in 1..20 {
             let p = plan(&a, &b, None, s, &Known::default());
-            assert_eq!(p.kind, Kind::EchoOut, "{p:?}");
+            // No echo in Flow: A filtered or faded out, nothing beat-matched.
+            assert!(matches!(p.kind, Kind::FilterExit | Kind::Fade), "{p:?}");
             assert_eq!((p.rate, p.shift, p.looped), ([0.0; 2], 0, None));
         }
         let f = shape(&a, &b, Kind::Fade, &mut 3);
