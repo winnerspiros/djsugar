@@ -386,6 +386,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     chip_menu(p, s, w, h);
     tag_menu(p, s, w, h);
     fx_menu(p, s, w, h);
+    fx_xy(p, s, w, h);
     beat_menu(p, s, w, h);
     fx_edit(p, s, w, h);
     quit_ask(p, s, w, h);
@@ -1998,6 +1999,78 @@ fn fx_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let sub: Vec<Line> =
         kinds.iter().map(|&k| Line::item(name(k), Target::FxPick(d, slot, k)).mark(Mark::Check(now == k))).collect();
     theme::submenu(p, s, r, top, screen, &sub);
+}
+
+/// The XY pad opened on a deck's effect: a square to drag through the effect's first two parameters, and a strip of
+/// other effects to switch to while it stays open.
+fn fx_xy(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    use crate::state::FX_LIST;
+    let Some(o) = s.fx_xy else { return };
+    let d = o.deck;
+    let kind = s.fx[d].0[0].0;
+    p.layer();
+    hit(s, Rect::new(0.0, 0.0, w, h), Target::MenuClose);
+    let (pad, head, cols, row) = (10.0, 26.0, 5usize, 24.0);
+    let side = (w.min(h) * 0.42).clamp(140.0, 260.0);
+    let cw = side + 2.0 * pad;
+    let ch = head + side + pad + 2.0 * (row + 4.0) + pad;
+    let r = Rect::new(
+        (o.at.0 - cw * 0.5).clamp(4.0, (w - cw - 4.0).max(4.0)),
+        (o.at.1 - ch - 12.0).clamp(4.0, (h - ch - 4.0).max(4.0)),
+        cw,
+        ch,
+    );
+    p.glow(r.x, r.y + 4.0, r.w, r.h, 10.0, 14.0, fade(rgb(0x000000), 0xa0));
+    p.outlined(r.x, r.y, r.w, r.h, 10.0, theme::MENU, 1.0, theme::MENU_BORDER);
+    hit(s, r, Target::MenuBody);
+    let names = djsugar_engine::parameter_names(f64::from(kind));
+    let title = Style::new(13.0, Weight::Bold, TEXT);
+    p.text(r.x + pad, r.y + 18.0, title, djsugar_engine::effect_name(f64::from(kind)));
+    let sq = Rect::new(r.x + pad, r.y + head, side, side);
+    p.rect(sq.x, sq.y, sq.w, sq.h, 8.0, theme::WELL);
+    for k in 1..4 {
+        let f = k as f32 / 4.0;
+        p.rect(sq.x + sq.w * f, sq.y + 6.0, 1.0, sq.h - 12.0, 0.0, fade(TEXT, 0x14));
+        p.rect(sq.x + 6.0, sq.y + sq.h * f, sq.w - 12.0, 1.0, 0.0, fade(TEXT, 0x14));
+    }
+    let (px, py) = (sq.x + sq.w * o.xy.0, sq.y + sq.h * (1.0 - o.xy.1));
+    p.rect(px, sq.y + 4.0, 1.0, sq.h - 8.0, 0.0, fade(DECK[d], 0x70));
+    p.rect(sq.x + 4.0, py, sq.w - 8.0, 1.0, 0.0, fade(DECK[d], 0x70));
+    p.glow(px - 9.0, py - 9.0, 18.0, 18.0, 9.0, 10.0, fade(DECK[d], 0x90));
+    p.rect(px - 6.0, py - 6.0, 12.0, 12.0, 6.0, DECK[d]);
+    let label = Style::new(10.0, Weight::Regular, theme::DIM);
+    let axis = |i: usize| names.get(i).copied().unwrap_or("");
+    p.text(sq.x + 6.0, sq.y + sq.h - 6.0, label, &format!("{} >", axis(0)));
+    p.text(sq.x + 6.0, sq.y + 14.0, label, &format!("^ {}", axis(1)));
+    hit(s, sq, Target::FxXyPad);
+    let bw = (side - (cols as f32 - 1.0) * 4.0) / cols as f32;
+    for i in 0..2 * cols {
+        let c = Rect::new(
+            sq.x + (i % cols) as f32 * (bw + 4.0),
+            sq.y + side + pad + (i / cols) as f32 * (row + 4.0),
+            bw,
+            row,
+        );
+        let (t, name) = if i == 2 * cols - 1 {
+            (Target::FxListStep(d), ">")
+        } else {
+            let k = FX_LIST[(s.fx_list_at[d] + i) % FX_LIST.len()];
+            (Target::FxXyPick(k), djsugar_engine::effect_name(f64::from(k)))
+        };
+        let lit = t == Target::FxXyPick(kind);
+        let fill = if lit {
+            fade(DECK[d], 0x66)
+        } else if s.pressed(t) {
+            theme::PRESSED
+        } else {
+            theme::CONTROL
+        };
+        p.outlined(c.x, c.y, c.w, c.h, c.h * 0.5, fill, 1.0, if lit { DECK[d] } else { theme::BORDER });
+        let st = Style::new(10.0, Weight::Bold, if lit { TEXT } else { theme::DIM });
+        let tw = p.text_width(st, name).min(c.w - 6.0);
+        p.text_in(c.x + (c.w - tw) * 0.5, c.y + c.h * 0.5 + 3.6, c.w - 6.0, st, name);
+        hit(s, c, t);
+    }
 }
 
 /// The effects by what they do, as their places in the engine's list.

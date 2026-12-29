@@ -369,6 +369,11 @@ impl Kind {
         (i >= 1.0 && i <= KINDS.len() as f64).then(|| KINDS[i as usize - 1])
     }
 
+    /// Whether switching it off lets its echoes or reverb ring out instead of cutting them.
+    fn trails(self) -> bool {
+        matches!(self, Kind::Echo | Kind::Reverb | Kind::Hall | Kind::FilterEcho | Kind::TapeEcho | Kind::Shimmer)
+    }
+
     /// The delay memory the effect needs from the pool.
     fn memory(self) -> Memory {
         match self {
@@ -1080,6 +1085,7 @@ impl Instance {
             self.release = 0.0;
         }
         let y = self.process([0.0; 2]);
+        let fade = fade * self.level.1;
         [y[0] * fade, y[1] * fade]
     }
 
@@ -1836,6 +1842,17 @@ impl EffectRack {
                     let enabled = wanted && now - armed_at >= delay(t) - 1e-9;
                     inst.level = (inst.level.1, level);
                     let mut on = enabled && routed && same && (kind.is_some() || plugin.is_some());
+                    let trails = kind.is_some_and(Kind::trails) && inst.plugin.is_none();
+                    if trails && same && !on && inst.gain > 0.0 && inst.release == 0.0 {
+                        // Switched off, an echo or reverb lets what it holds ring out, like a mixer's trail mode.
+                        inst.release = RELEASE_BEATS * (beat_seconds[t] as f32) * self.sample_rate;
+                        inst.release_len = inst.release;
+                        inst.gain = 0.0;
+                    } else if trails && same && on && inst.release > 0.0 {
+                        // Back on while it rings: carry on from the tail, with no reset and no gap.
+                        inst.release = 0.0;
+                        inst.gain = 1.0;
+                    }
                     if inst.gain == 0.0 && on {
                         // Starting afresh: borrow delay memory if the effect
                         // needs it. With the pool empty it stays off, and
@@ -2219,13 +2236,51 @@ fn soft(v: f32) -> f32 {
     v * (27.0 + v * v) / (27.0 + 9.0 * v * v)
 }
 
-/// Tempo-synced stereo echo with filtered, optionally ping-ponging repeats.
+/// An antiderivative of [`soft`], for its antialiased form: inside the knee `v^2/18 + 4/3 ln(9v^2 + 27)`, and a
+/// straight line beyond it, where `soft` holds at one.
+#[inline]
+fn soft_integral(v: f32) -> f32 {
+    let a = v.abs();
+    let knee = |u: f32| u * u / 18.0 + 4.0 / 3.0 * (9.0 * u * u + 27.0).ln();
+    if a <= 3.0 { knee(a) } else { knee(3.0) + (a - 3.0) }
+}
+
+/// [`soft`] with first-order antiderivative antialiasing: the mean of the curve between this sample and the last, so
+/// a hard-driven loop does not fold its overtones back down as hiss (Parker, Zavalishin and Le Bivic, DAFx 2016).
+#[inline]
+fn soft_smooth(v: f32, last: &mut f32) -> f32 {
+    let (u, d) = (*last, v - *last);
+    *last = v;
+    if d.abs() < 1e-3 { soft(0.5 * (u + v)) } else { (soft_integral(v) - soft_integral(u)) / d }
+}
+
+/// How long a jump in echo time takes to cross from the old repeats to the new ones, in seconds.
+const ECHO_SWAP_SECONDS: f32 = 0.045;
+
+/// A change in echo time smaller than this share of it (a tempo nudge) glides; larger ones cross-fade.
+const ECHO_NUDGE: f32 = 0.004;
+
+/// Fastest glide of the echo time, in samples per sample: a tempo nudge bends the repeats under 0.2 %, unheard.
+const ECHO_GLIDE_RATE: f32 = 0.002;
+
+/// Tempo-synced stereo echo: a time jump cross-fades between two reads of the line (no pitch swoop), each pass is
+/// high- and low-passed so repeats get thinner and darker, the loop saturates softly without aliasing, and ping-pong
+/// starts a mono input on one side so repeats really bounce.
 struct Echo {
     len: usize,
     write: usize,
-    /// Delay in samples, gliding towards `target` so time changes do not click.
+    /// Delay in samples, and where it is headed.
     delay: f32,
     target: f32,
+    /// During a cross-fade: the new delay, the old and new reads' gains and the rotation that moves them along a
+    /// quarter circle (equal power), and the samples left.
+    next: f32,
+    swap: [f32; 2],
+    turn: [f32; 2],
+    swap_left: u32,
+    swap_len: u32,
+    /// Varispeed instead of cross-fades: the effects that bend the time on purpose (Spiral, the tape's wander).
+    bends: bool,
     /// Feedback, gliding towards `feedback_target` so turning it doesn't zip.
     feedback: f32,
     feedback_target: f32,
@@ -2234,20 +2289,34 @@ struct Echo {
     pingpong_target: f32,
     send: f32,
     send_target: f32,
+    /// The loop's one-pole low-pass and high-pass states, and their coefficients.
     tone: [f32; 2],
-    /// One-pole coefficient darkening each repeat (about 6 kHz).
     tone_coef: f32,
+    low: [f32; 2],
+    low_coef: f32,
+    /// Whether the loop is shaped here; the tape echo shapes its own.
+    shaped: bool,
+    /// The last value into each side's saturator, for its antialiasing.
+    last: [f32; 2],
     /// Reset since the last `prepare`: the glides start at their targets.
     fresh: bool,
 }
 
 impl Echo {
     fn new(sample_rate: f32) -> Self {
+        let swap_len = (ECHO_SWAP_SECONDS * sample_rate).max(1.0) as u32;
+        let step = std::f32::consts::FRAC_PI_2 / swap_len as f32;
         Self {
             len: (ECHO_MAX_SECONDS * sample_rate) as usize + 4,
             write: 0,
             delay: -1.0,
             target: 1.0,
+            next: 0.0,
+            swap: [1.0, 0.0],
+            turn: [step.cos(), step.sin()],
+            swap_left: 0,
+            swap_len,
+            bends: false,
             feedback: 0.0,
             feedback_target: 0.0,
             pingpong: 0.0,
@@ -2255,7 +2324,13 @@ impl Echo {
             send: 0.0,
             send_target: 0.0,
             tone: [0.0; 2],
-            tone_coef: 1.0 - (-TAU * 6_000.0 / sample_rate).exp(),
+            // About 5.5 kHz: several passes in, the repeats sit well behind the music.
+            tone_coef: 1.0 - (-TAU * 5_500.0 / sample_rate).exp(),
+            low: [0.0; 2],
+            // About 140 Hz: the bass does not pile up into a boom.
+            low_coef: 1.0 - (-TAU * 140.0 / sample_rate).exp(),
+            shaped: true,
+            last: [0.0; 2],
             fresh: true,
         }
     }
@@ -2264,7 +2339,10 @@ impl Echo {
         mem[..2 * self.len].fill(0.0);
         self.write = 0;
         self.delay = -1.0;
+        self.swap_left = 0;
         self.tone = [0.0; 2];
+        self.low = [0.0; 2];
+        self.last = [0.0; 2];
         self.fresh = true;
     }
 
@@ -2300,25 +2378,71 @@ impl Echo {
         self.process_with(mem, x, |v| v)
     }
 
+    /// Moves the delay towards its target one sample: see [`Echo`].
+    #[inline]
+    fn steer(&mut self) {
+        let d = self.target - self.delay;
+        if self.bends {
+            self.delay += d * 0.0005;
+        } else if self.swap_left == 0 && d != 0.0 {
+            if d.abs() <= ECHO_NUDGE * self.delay.max(1.0) {
+                self.delay += d.clamp(-ECHO_GLIDE_RATE, ECHO_GLIDE_RATE);
+            } else {
+                self.next = self.target;
+                self.swap = [1.0, 0.0];
+                self.swap_left = self.swap_len;
+            }
+        }
+    }
+
+    /// The line read at the current delay, cross-faded to the next one while a swap runs.
+    #[inline]
+    fn read(&mut self, l: &[f32], r: &[f32]) -> [f32; 2] {
+        let e = [tap(l, self.write, self.delay), tap(r, self.write, self.delay)];
+        if self.swap_left == 0 {
+            return e;
+        }
+        let n = [tap(l, self.write, self.next), tap(r, self.write, self.next)];
+        let [c, s] = self.swap;
+        let y = [e[0] * c + n[0] * s, e[1] * c + n[1] * s];
+        self.swap = [c * self.turn[0] - s * self.turn[1], s * self.turn[0] + c * self.turn[1]];
+        self.swap_left -= 1;
+        if self.swap_left == 0 {
+            self.delay = self.next;
+            self.swap = [1.0, 0.0];
+        }
+        y
+    }
+
     /// Like `process`, with `filter` applied to the repeats on their way
-    /// back into the delay (after the tape-like darkening).
+    /// back into the delay.
     #[inline]
     fn process_with(&mut self, mem: &mut [f32], x: [f32; 2], mut filter: impl FnMut([f32; 2]) -> [f32; 2]) -> [f32; 2] {
+        self.steer();
         let (l, r) = mem[..2 * self.len].split_at_mut(self.len);
-        self.delay += (self.target - self.delay) * 0.0005;
         self.feedback += (self.feedback_target - self.feedback) * 0.002;
         glide(&mut self.pingpong, self.pingpong_target);
         glide(&mut self.send, self.send_target);
-        let e = [tap(l, self.write, self.delay), tap(r, self.write, self.delay)];
+        let e = self.read(l, r);
         let pp = self.pingpong;
-        let fed = [e[0] * (1.0 - pp) + e[1] * pp, e[1] * (1.0 - pp) + e[0] * pp];
-        // Each repeat a little darker, as on a tape echo.
-        for (t, f) in self.tone.iter_mut().zip(fed) {
-            *t += (f - *t) * self.tone_coef;
+        // Ping-pong: the repeats change sides each pass, and the input's middle starts on the left only.
+        let fed = filter([e[0] * (1.0 - pp) + e[1] * pp, e[1] * (1.0 - pp) + e[0] * pp]);
+        let mid = 0.5 * (x[0] + x[1]);
+        let inject = [x[0] + (mid - x[0]) * pp, x[1] + (0.5 * (x[1] - x[0]) - x[1]) * pp];
+        let mut into = [0.0; 2];
+        for c in 0..2 {
+            let mut v = inject[c] * self.send + fed[c] * self.feedback;
+            if self.shaped {
+                self.tone[c] += (v - self.tone[c]) * self.tone_coef;
+                self.low[c] += (self.tone[c] - self.low[c]) * self.low_coef;
+                v = self.tone[c] - self.low[c];
+            }
+            let y = soft_smooth(v, &mut self.last[c]);
+            // Long tails decay into subnormal numbers, which are slow on some CPUs: they become silence.
+            into[c] = if y.abs() < 1e-20 { 0.0 } else { y };
         }
-        let back = filter(self.tone);
-        l[self.write] = x[0] * self.send + soft(back[0] * self.feedback);
-        r[self.write] = x[1] * self.send + soft(back[1] * self.feedback);
+        l[self.write] = into[0];
+        r[self.write] = into[1];
         self.write += 1;
         if self.write == self.len {
             self.write = 0;
@@ -3067,7 +3191,7 @@ struct Spiral {
 
 impl Spiral {
     fn new(sample_rate: f32) -> Self {
-        Self { echo: Echo::new(sample_rate), base: 1.0, t: 0.0, halving: 1.0 }
+        Self { echo: Echo { bends: true, ..Echo::new(sample_rate) }, base: 1.0, t: 0.0, halving: 1.0 }
     }
 
     fn reset(&mut self, mem: &mut [f32]) {
@@ -3335,6 +3459,8 @@ mod utility;
 
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod quality;
 
 #[cfg(test)]
 mod tests {

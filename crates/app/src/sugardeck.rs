@@ -472,6 +472,11 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
         crate::classic::sample_strip(p, s, Rect::new(r.x, r.y + r.h - sh, r.w, sh));
         r.h -= sh + gap;
     }
+    if s.decks[d].mode == Mode::Fx {
+        let sh = crate::classic::sample_strip_height(r.h);
+        fx_list(p, s, Rect::new(r.x, r.y + r.h - sh, r.w, sh), d);
+        r.h -= sh + gap;
+    }
     let (pw, ph) = ((r.w - 3.0 * gap) / 4.0, (r.h - gap) * 0.5);
     let mode = s.decks[d].mode;
     for i in 0..8 {
@@ -777,4 +782,39 @@ fn mixer(p: &mut Painter, s: &mut State, r: Rect, pair: [usize; 2], xfader: bool
     let pos = (s.crossfader + 1.0) * 0.5;
     let tint = if s.auto.is_some() { crate::theme::AUTOMIX } else { PINK };
     fader(p, s, x, (pos, true, true), tint, Target::Crossfader);
+}
+
+/// The effects a deck can play, as a strip of names under its FX pads: a tap plays one on the deck (again stops it),
+/// a hold or right click opens its XY pad, and the arrow at the end shows the next few.
+pub(crate) fn fx_list(p: &mut Painter, s: &mut State, b: Rect, d: usize) {
+    use crate::state::FX_LIST;
+    let gap = 3.0;
+    let arrow = b.h * 1.2;
+    let n = ((b.w - arrow) / 62.0).floor().clamp(1.0, 8.0) as usize;
+    let w = ((b.w - arrow - gap * n as f32) / n as f32).floor();
+    let px = (b.h * 0.48).clamp(7.0, 10.0);
+    let (now, on, _) = s.fx[d].0[0];
+    for i in 0..n {
+        let k = FX_LIST[(s.fx_list_at[d] + i) % FX_LIST.len()];
+        let c = Rect::new(b.x + i as f32 * (w + gap), b.y, w, b.h);
+        let t = Target::FxList(d, k);
+        let lit = on && now == k;
+        let fill = if lit {
+            fade(DECK[d], 0x66)
+        } else if s.pressed(t) {
+            PRESSED
+        } else {
+            CONTROL
+        };
+        p.outlined(c.x, c.y, c.w, c.h, c.h * 0.5, fill, 1.0, if lit { DECK[d] } else { BORDER });
+        let name = djsugar_engine::effect_name(f64::from(k));
+        let st = bold(px, if lit { TEXT } else { DIM });
+        p.text_in(c.x + 5.0, c.y + c.h * 0.5 + px * 0.36, c.w - 10.0, st, name);
+        hit(s, c, t);
+    }
+    let a = Rect::new(b.x + b.w - arrow, b.y, arrow, b.h);
+    let t = Target::FxListStep(d);
+    p.outlined(a.x, a.y, a.w, a.h, a.h * 0.5, if s.pressed(t) { PRESSED } else { CONTROL }, 1.0, BORDER);
+    centred(p, a, bold(px, DIM), ">");
+    hit(s, a, t);
 }

@@ -153,6 +153,10 @@ fn an_empty_pool_leaves_the_effect_off_until_memory_comes_back() {
     // Turn the one that sounds off: once it has faded, the other gets it.
     let (on, off) = if deck1 { (0, 1) } else { (1, 0) };
     reg.get(&effect_group(on, 1), "enabled").unwrap().set_bool(false);
+    // Its trail rings out first: eight beats, four seconds at this tempo.
+    for _ in 0..1000 {
+        click(&mut rack, on);
+    }
     for _ in 0..3 {
         click(&mut rack, off);
     }

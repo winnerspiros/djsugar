@@ -483,6 +483,11 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
         sample_strip(p, s, Rect::new(g.x + 2.0, g.y + g.h - sh - 2.0, g.w - 4.0, sh));
         g.h -= sh + 4.0;
     }
+    if mode == Mode::Fx {
+        let sh = sample_strip_height(g.h);
+        crate::sugardeck::fx_list(p, s, Rect::new(g.x + 2.0, g.y + g.h - sh - 2.0, g.w - 4.0, sh), d);
+        g.h -= sh + 4.0;
+    }
     let (pw, ph) = ((g.w - 3.0) / 4.0, (g.h - 1.0) * 0.5);
     for i in 0..8 {
         let b = Rect::new(g.x + (i % 4) as f32 * (pw + 1.0), g.y + (i / 4) as f32 * (ph + 1.0), pw, ph);
