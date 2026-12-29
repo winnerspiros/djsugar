@@ -250,7 +250,7 @@ pub fn load_levels<const N: usize>(built: &[&str], sounds: &[(String, PathBuf)])
 }
 
 fn write_levels<const N: usize>(l: &Levels<N>, built: &[&str], sounds: &[(String, PathBuf)]) -> String {
-    let mut text = String::new();
+    let mut text = format!("{LEVELS_MARK}\n");
     for (d, row) in l.stems.iter().enumerate() {
         text += &format!("stems\t{d}\t{}\n", row.map(|v| format!("{v:.3}")).join("\t"));
     }
@@ -300,8 +300,22 @@ fn read_levels<const N: usize>(text: &str, built: &[&str], sounds: &[(String, Pa
             _ => {}
         }
     }
+    // Older builds kept karaoke's voice taken out as the deck's own and brought songs back without it: a voice
+    // found silent in a file from before this mark was karaoke's, so it is whole again.
+    if !text.lines().any(|line| line == LEVELS_MARK) {
+        for row in &mut l.stems {
+            if row[VOICE] == 0.0 {
+                row[VOICE] = 1.0;
+            }
+        }
+    }
     l
 }
+
+/// The first line of `levels.txt` from builds that keep karaoke's muted voice out of the stems' own levels.
+const LEVELS_MARK: &str = "levels\t2";
+/// The voice's place among a deck's stems.
+const VOICE: usize = 3;
 
 /// Sample assigned to every pad of both decks, one line per deck.
 pub fn save_pads<const N: usize>(pads: &[[usize; N]; 2], built: &[&str], sounds: &[(String, PathBuf)]) {
@@ -600,6 +614,15 @@ mod tests {
         assert_eq!(broken.stems[1], [0.8, 1.0, 1.0, 1.0], "what cannot be read plays full");
         assert_eq!(broken.fx, Levels::<4>::default().fx, "a deck past the last is passed over");
         assert_eq!(read_levels::<2>("", &built, &[]), Levels::default());
+    }
+
+    #[test]
+    fn a_voice_left_muted_by_karaoke_in_an_older_build_comes_back() {
+        let old = read_levels::<2>("stems\t0\t0.000\t1.000\t1.000\t0.000\n", &[], &[]);
+        assert_eq!(old.stems[0], [0.0, 1.0, 1.0, 1.0], "the voice whole, the user's drums kept out");
+        let mut l = Levels::<2>::default();
+        l.stems[0] = [1.0, 1.0, 1.0, 0.0];
+        assert_eq!(read_levels::<2>(&write_levels(&l, &[], &[]), &[], &[]), l, "a voice muted since is kept");
     }
 
     #[test]

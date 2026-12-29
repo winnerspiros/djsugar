@@ -10862,8 +10862,11 @@ impl State {
         let flowing = self.flow_on() || self.flow.is_some();
         let mut levels_moved = false;
         for (d, (n, w)) in now.decks.iter().zip(&was.decks).enumerate() {
+            // Karaoke's voice taken out and its music level are karaoke's own, put back when it ends; read back as
+            // the deck's they were kept, saved and brought back muted after karaoke, even on the next launch.
+            let singing = self.games.karaoke.sing.as_ref().is_some_and(|g| g.deck == d);
             let ui = &mut self.decks[d];
-            if moved(n.volume, w.volume) && !flowing {
+            if moved(n.volume, w.volume) && !flowing && !singing {
                 ui.volume = n.volume.max(0.0).sqrt() as f32;
             }
             if moved(n.pregain, w.pregain) && !flowing {
@@ -10891,7 +10894,7 @@ impl State {
             }
             // A controller's stem knobs become the stems' own strengths; Flow's moves on them do not, and a
             // control first found (from nothing to full) is no turn of a knob.
-            if !flowing {
+            if !flowing && !singing {
                 for k in 0..4 {
                     let (now, was) = (n.stem_levels[k], w.stem_levels[k]);
                     if moved(now, was) && !(was == 0.0 && now == 1.0) {

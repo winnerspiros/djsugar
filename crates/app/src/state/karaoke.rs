@@ -498,7 +498,8 @@ impl State {
     fn karaoke_end(&mut self, scored: bool) {
         let Some(g) = self.games.karaoke.sing.take() else { return };
         self.send(Command::Play(g.deck, false));
-        self.send(Command::StemLevel(g.deck, VOCAL, 1.0));
+        // Every stem back to the user's own strength, their own mutes kept.
+        self.send_stem_levels(g.deck);
         self.send(Command::Volume(g.deck, self.decks[g.deck].volume * self.decks[g.deck].volume));
         let dir = crate::library::recordings_dir().map(|d| d.join("Karaoke"));
         let k = &self.games.karaoke;
@@ -1273,6 +1274,38 @@ mod tests {
 
     fn secs(n: f64) {
         crate::clock::pass(std::time::Duration::from_secs_f64(n));
+    }
+
+    /// The engine's levels read back as the deck's mixer shows them.
+    fn read_back(s: &mut State, stems: [f64; 4], volume: f64) {
+        let mut m = s.seen_mixer;
+        m.decks[DECK].stem_levels = stems;
+        m.decks[DECK].volume = volume;
+        s.follow_mixer(m);
+    }
+
+    #[test]
+    fn karaokes_muted_voice_is_never_the_decks_own_and_the_users_stems_come_back() {
+        let mut s = karaoke_open();
+        s.view = crate::state::View::Games;
+        // The user's own: drums out, the voice at half.
+        s.decks[DECK].stem_levels = [0.0, 1.0, 1.0, 0.5];
+        s.decks[DECK].volume = 0.9;
+        read_back(&mut s, [0.0, 1.0, 1.0, 0.5], 0.81);
+        let song = djsugar_engine::karaoke::songtxt::parse("#BPM:120\n: 40 8 0 la\n: 48 8 2 la\nE").expect("reads");
+        s.games.karaoke.files = vec![Arc::new(karaoke::SongFile { audio: "/nowhere/t.ogg".into(), song })];
+        s.games_tap(G::Karaoke(Tap::SingFile(0)));
+        voice_out_of(&loaded(&mut s, 10));
+        s.games_tick();
+        assert!(s.games.karaoke.sing.is_some(), "singing");
+        // The engine has the voice out and the music at karaoke's level; read back, it is not the user's.
+        read_back(&mut s, [0.0, 1.0, 1.0, 0.0], 0.25);
+        assert_eq!(s.decks[DECK].stem_levels, [0.0, 1.0, 1.0, 0.5], "karaoke's mute stays karaoke's");
+        assert!((s.decks[DECK].volume - 0.9).abs() < 1e-6, "and so does its music level");
+        // What is saved while singing (the app closed mid song) is these own levels: no karaoke mute.
+        s.games_tap(G::Karaoke(Tap::Cancel));
+        assert!(s.games.karaoke.sing.is_none(), "left");
+        assert_eq!(s.decks[DECK].stem_levels, [0.0, 1.0, 1.0, 0.5], "the user's own mutes kept, the voice back");
     }
 
     #[test]
