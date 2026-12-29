@@ -386,6 +386,11 @@ pub enum Column {
 }
 
 pub fn fold(s: &str) -> String {
+    // Most names are plain ASCII: a byte pass gives the same result without the per-char lowercase iterator.
+    if s.is_ascii() {
+        let folded = |b: u8| if matches!(b, b'_' | b'-' | b'.') { ' ' } else { char::from(b.to_ascii_lowercase()) };
+        return s.bytes().map(folded).collect();
+    }
     let mut out = String::with_capacity(s.len());
     for c in s.chars().flat_map(char::to_lowercase) {
         let latin = match c {
