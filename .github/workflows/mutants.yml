@@ -3,13 +3,19 @@ name: Mutants
 # Mutation testing of the engine crates. A schedule would not do: GitHub fires those only from the default branch
 # (main), which has no such workflow, so pushes to rust start it. The first push after 02:30 UTC each day tests the
 # mutants in what changed since the last daily run that finished; the first each ISO week also runs a few slices of
-# all of them, the next few each week, so the whole set comes round in turn. A newer push cancels a daily run still
-# going (the next one tests what changed since the last that finished, so nothing is skipped) but never the weekly
-# slices; the markers, kept once a run ended, stop later pushes from starting another.
+# all of them, the next few each week, so the whole set comes round in turn. A newer push cancels a run still
+# going (the next one tests what changed since the last that finished, so nothing is skipped), weekly slices
+# included; the markers, kept once a run ended, stop later pushes from starting another.
 on:
   push:
     branches: [rust]
     paths-ignore: [site/**, "**.md"]
+
+# A newer push cancels the whole older run; the markers are saved only by a run that finished, so the next run
+# picks up what the cancelled one left.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -34,10 +40,6 @@ jobs:
     name: mutants (once a day)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # A newer push supersedes a gate still waiting for a runner.
-    concurrency:
-      group: mutants-gate-${{ github.ref }}
-      cancel-in-progress: true
     outputs:
       daily: ${{ steps.daily.outputs.cache-hit != 'true' }}
       weekly: ${{ steps.weekly.outputs.cache-hit != 'true' }}
@@ -83,9 +85,6 @@ jobs:
     name: mutants (engine, what changed, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 150
-    concurrency:
-      group: mutants-daily-${{ matrix.shard }}
-      cancel-in-progress: true
     strategy:
       fail-fast: false
       # At most four at once, so CI, Checks and Apple always find runners.
@@ -143,9 +142,6 @@ jobs:
     name: mutants (engine, slice ${{ matrix.slice }})
     runs-on: ubuntu-latest
     timeout-minutes: 210
-    concurrency:
-      group: mutants-weekly-${{ matrix.slice }}
-      cancel-in-progress: false
     strategy:
       fail-fast: false
       # At most three at once, so CI, Checks and Apple always find runners.
