@@ -2264,6 +2264,7 @@ mod tests {
     fn a_quick_tap_on_a_thumb_raises_its_level_and_it_stays_after_the_finger_lifts() {
         use crate::state::Target;
         let (mut s, mut p) = lying_with_video();
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
         s.flow_mixed();
         s.telemetry.decks[0].playing = true;
         draw(&mut s, &mut p, &[16.7], 10);

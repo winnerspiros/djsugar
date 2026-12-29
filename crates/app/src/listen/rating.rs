@@ -299,7 +299,8 @@ mod tests {
 
     #[test]
     fn like_is_green_dislike_red_and_each_level_stronger() {
-        let rgb = |c: u32| ((c >> 16 & 255) as i32, (c >> 8 & 255) as i32, (c & 255) as i32);
+        // Colours are stored byte-swapped (`sugar_ui::rgb`): red is the low byte.
+        let rgb = |c: u32| ((c & 255) as i32, (c >> 8 & 255) as i32, (c >> 16 & 255) as i32);
         let lit = sugar_ui::rgb(0xd8d0ff);
         for up in [true, false] {
             let mut r = Rating::default();
