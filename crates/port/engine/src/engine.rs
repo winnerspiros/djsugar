@@ -4695,9 +4695,14 @@ impl Engine {
             d.declick_mixed.clear();
             d.send_mixed.clear();
         }
+        // A steady speed needs no S-curve: v0 + (v1 - v0) is what the curve gives it, bit for bit, with no cos
+        // a frame.
+        let steady = |(v0, v1): (f64, f64)| v0 == v1 && v0.is_finite();
+        let curved = plans.iter().any(|p| !steady(p.velocity));
         for f in 0..frames {
             let r = (f + 1) as f32 / frames as f32;
             let lerp = |(a, b): (f32, f32)| a + (b - a) * r;
+            let ease = if curved { 0.5 - 0.5 * (std::f64::consts::PI * r as f64).cos() } else { 0.0 };
             for (i, d) in self.decks.iter_mut().enumerate() {
                 let p = &plans[i];
                 if still[i] {
@@ -4714,7 +4719,7 @@ impl Engine {
                 let (v0, v1) = p.velocity;
                 // An S-curve, not a line: the needle follows the speed, and a ramp kinking at each buffer edge
                 // clicked a key-locked scratch's touch and release. It covers the same ground as the line.
-                let course = v0 + (v1 - v0) * (0.5 - 0.5 * (std::f64::consts::PI * r as f64).cos());
+                let course = if steady(p.velocity) { v0 + (v1 - v0) } else { v0 + (v1 - v0) * ease };
                 let gesture = match d.scratch.as_deref_mut() {
                     Some(g) => {
                         scratch_frame(g, &mut d.pos, &mut d.declick, &mut d.scratch_at, course * p.ratio, out_rate)
