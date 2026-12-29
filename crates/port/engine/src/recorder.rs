@@ -1044,6 +1044,7 @@ mod tests {
     }
 
     /// Records a deck playing, in both formats, and reads the files back.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn records_master_log_and_cue() {
         use crate::engine::{Command, Engine};

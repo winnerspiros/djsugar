@@ -896,6 +896,7 @@ mod tests {
         assert!(q.filling);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_queue_that_stays_full_is_trimmed_to_a_little_slack() {
         // An input delivering 512 frames at a time into 256-frame output

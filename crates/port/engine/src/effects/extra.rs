@@ -1526,6 +1526,7 @@ mod tests {
         (0..192_000).map(|i| (i as f32, g.process(&mut mem, [i as f32, -(i as f32)])[0])).collect()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn glitch_plays_earlier_steps_again_and_nothing_else() {
         assert!(glitched(0.0, 0.0, 0.0).iter().all(|(x, y)| x == y), "no chance, no change");
@@ -1558,6 +1559,7 @@ mod tests {
         out[48_000..].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn pitch_shift_moves_a_tone_an_octave_either_way_and_leaves_the_middle_alone() {
         // A crossing may fall on either edge of the second counted.
@@ -1580,6 +1582,7 @@ mod tests {
         (out[48_000..].windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32, a.moved())
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn autotune_pulls_a_sung_note_onto_the_key() {
         // 452 Hz is a fifth of a semitone over A4: any note pulls it down to 440.
@@ -1641,6 +1644,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn tape_echo_repeats_on_the_beat_duller_with_age_and_never_runs_off() {
         // Time two thirds up is one beat, 24 000 frames: nothing before it, the click's echo at it.
@@ -1695,6 +1699,7 @@ mod tests {
         assert!((0..24_000).all(|_| a.process([1.0, 1.0]) == [1.0, 1.0]));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_oversampler_passes_the_audio_band_flat() {
         // A 1 kHz and a 15 kHz tone through the oversampler with nothing
@@ -1708,6 +1713,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn drive_does_not_alias() {
         // A 5 kHz sine at full drive: everything audible that isn't one of

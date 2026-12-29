@@ -81,6 +81,7 @@ fn run_rack(rack: &mut EffectRack, input: &[f32], buffers: usize, clock: &mut f6
     acc
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn the_rack_never_allocates_on_the_audio_thread() {
     let reg = ControlRegistry::new();
@@ -114,6 +115,7 @@ fn the_rack_never_allocates_on_the_audio_thread() {
     assert_eq!(allocations() - before, 0, "the audio thread allocated");
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn the_rack_holds_a_few_buffers_not_one_per_instance() {
     let reg = ControlRegistry::new();
@@ -123,6 +125,7 @@ fn the_rack_holds_a_few_buffers_not_one_per_instance() {
     assert!(mb < 40.0, "the rack holds {mb:.1} MB");
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn an_empty_pool_leaves_the_effect_off_until_memory_comes_back() {
     let reg = ControlRegistry::new();
@@ -157,6 +160,7 @@ fn an_empty_pool_leaves_the_effect_off_until_memory_comes_back() {
     assert!(rack.instance(off, 1, off).unwrap().active());
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn every_effect_is_silent_on_silence() {
     for kind in KINDS {
@@ -172,6 +176,7 @@ fn every_effect_is_silent_on_silence() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn every_effect_stays_finite_and_bounded_at_its_extremes() {
     let input = noise(2 * SR as usize);
@@ -195,6 +200,7 @@ fn every_effect_stays_finite_and_bounded_at_its_extremes() {
     }
 }
 
+#[cfg_attr(miri, ignore = "sets the CPU's flush-to-zero mode, which Miri does not model")]
 #[test]
 fn feedback_effects_decay_to_true_silence() {
     // With flush-to-zero on, as on the audio thread, a tail decays to
@@ -298,6 +304,7 @@ fn tone(i: usize) -> f32 {
     (std::f32::consts::TAU * 220.0 * i as f32 / SR).sin() * 0.5
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn turning_any_knob_all_the_way_does_not_click() {
     let ctx = Ctx { sample_rate: SR, beat_seconds: 0.5, beat: None };
@@ -410,6 +417,7 @@ fn run_on_grid(
     out
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn gates_open_on_the_beat_grid() {
     // A quarter-beat gate (6 000 frames at 120 BPM) turned on a fifth of
@@ -429,6 +437,7 @@ fn gates_open_on_the_beat_grid() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn flanger_and_phaser_sweeps_follow_the_grid() {
     // Started at different points, two flangers on the same grid sweep
@@ -445,6 +454,7 @@ fn flanger_and_phaser_sweeps_follow_the_grid() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn rolls_start_on_the_grid() {
     // A one-beat roll turned on at beat 10.1 waits for 10.25 (3 600 frames)
@@ -460,6 +470,7 @@ fn rolls_start_on_the_grid() {
     assert!(out[3_800 + 2 * beat] > 0.7, "and again");
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn no_effect_allocates_when_reset_or_run() {
     let mut inst = Instance::with_memory(SR);
@@ -476,6 +487,7 @@ fn no_effect_allocates_when_reset_or_run() {
     assert_eq!(allocations() - before, 0, "an effect allocated");
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn the_flanger_keeps_the_level_when_switched_on() {
     // Mixing in the swept copy used to drop broadband music by up to 3 dB.

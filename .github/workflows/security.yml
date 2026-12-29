@@ -1,14 +1,12 @@
 name: Security
 
 # Secrets, known-vulnerable dependencies, code scanning and the workflows' own safety. Pushes and pull requests get
-# the quick scans; the full-history secrets scan and the OpenSSF Scorecard run at night.
+# the quick scans; the full-history secrets scan runs on the day's first push.
 on:
   push:
     branches: [rust]
   pull_request:
     branches: [rust]
-  schedule:
-    - cron: "15 3 * * *"
   workflow_dispatch:
 
 # One run per workflow and branch, rust included: a newer push cancels the run in progress, so only the newest
@@ -21,19 +19,55 @@ permissions:
   contents: read
 
 jobs:
+  deep:
+    name: deep run (first push of the day)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deep: ${{ github.event_name == 'push' && steps.day.outputs.cache-hit != 'true' }}
+      day: ${{ steps.date.outputs.day }}
+    steps:
+      # A schedule never fires off the default branch (main): the first push to rust each UTC day is the deep
+      # run instead, with every commit's secrets. The day's marker in the cache keeps the later ones quick.
+      - id: date
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - run: mkdir -p security-deep && echo "${{ github.sha }}" > security-deep/sha
+      - id: day
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: security-deep
+          key: security-deep-${{ steps.date.outputs.day }}
+          lookup-only: true
+
+  # The day's marker is kept only once the deep jobs ran to the end, so a cancelled deep run is tried again on the
+  # next push.
+  deep-done:
+    needs: [deep, secrets]
+    if: ${{ !cancelled() && needs.deep.outputs.deep == 'true' && !contains(needs.*.result, 'cancelled') }}
+    name: deep run done
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: mkdir -p security-deep && echo "${{ github.sha }}" > security-deep/sha
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: security-deep
+          key: security-deep-${{ needs.deep.outputs.day }}
+
   secrets:
+    needs: deep
     name: secrets (gitleaks)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: ${{ github.event_name == 'schedule' && '0' || '1' }}
+          fetch-depth: ${{ needs.deep.outputs.deep == 'true' && '0' || '1' }}
           persist-credentials: false
-      # The tree on every push; every commit's history at night.
+      # The tree on every push; every commit's history on the day's first.
       - run: >-
           docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1
-          ${{ github.event_name == 'schedule' && 'git' || 'dir' }} /repo -c /repo/.gitleaks.toml --redact --no-banner -v
+          ${{ needs.deep.outputs.deep == 'true' && 'git' || 'dir' }} /repo -c /repo/.gitleaks.toml --redact --no-banner -v
 
   dependencies:
     name: dependencies (cargo-audit, OSV-Scanner)
@@ -103,8 +137,9 @@ jobs:
           category: zizmor
       - run: uvx zizmor --min-severity high --min-confidence high .github/workflows
 
+  # Every push; the Scorecard action takes no pull request events.
   scorecard:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     name: OpenSSF Scorecard
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -121,7 +156,8 @@ jobs:
         with:
           results_file: scorecard.sarif
           results_format: sarif
-          publish_results: true
+          # Publishing needs the default branch (main), which this is not: the SARIF goes to code scanning only.
+          publish_results: false
       - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: scorecard.sarif

@@ -821,6 +821,7 @@ mod tests {
         c.set(0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn records_a_layer_on_the_bar_and_plays_it_in_time() {
         let (_reg, mut l) = looper();
@@ -848,6 +849,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn an_input_heard_late_is_recorded_on_the_beat() {
         const LATE: usize = 1_000;
@@ -874,6 +876,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn capture_takes_the_last_bars_heard() {
         let (_reg, mut l) = looper();
@@ -895,6 +898,7 @@ mod tests {
         assert!((near_end - 0.25).abs() < 0.01, "{near_end}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn undo_takes_back_an_overdub_and_redo_brings_it_back() {
         let (_reg, mut l) = looper();

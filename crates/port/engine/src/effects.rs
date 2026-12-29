@@ -3385,6 +3385,7 @@ mod tests {
         (a, b)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn color_fx_in_the_middle_leaves_the_sound_alone() {
         for preset in 0..=COLOR_FX.len() {
@@ -3396,6 +3397,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn space_and_dub_echo_ring_on_after_the_sound_stops() {
         for preset in [2.0, 3.0] {
@@ -3406,6 +3408,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn noise_and_crush_change_the_sound() {
         for preset in [4.0, 5.0] {
@@ -3427,6 +3430,7 @@ mod tests {
         (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
     }
 
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     #[test]
     fn the_beat_switch_sets_each_effects_length() {
         let reg = ControlRegistry::new();
@@ -3457,6 +3461,7 @@ mod tests {
         assert_eq!(get("beats"), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sample_slots_route_to_units_as_a_bus() {
         let reg = ControlRegistry::new();
@@ -3473,6 +3478,7 @@ mod tests {
         assert_eq!(rack.sampler_sends(), u32::MAX);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn legacy_flanger_plays_through_the_decks_pad_fx_unit() {
         let reg = ControlRegistry::new();
@@ -3507,6 +3513,7 @@ mod tests {
         assert!(!slot("enabled").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_slots_level_and_delay_shape_what_it_plays() {
         let reg = ControlRegistry::new();
@@ -3541,6 +3548,7 @@ mod tests {
         assert_eq!(rack.instances[i].target, 0.0, "off at once");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn beat_fx_taps_a_tempo_and_releases_into_its_tail() {
         let reg = ControlRegistry::new();
@@ -3601,6 +3609,7 @@ mod tests {
         assert!(rms(&end) < 1e-6, "the tail ends: {}", rms(&end));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn switching_an_effect_fades_over_a_fixed_time_even_in_short_buffers() {
         // A 2-bit Bitcrusher turns a steady 0.3 into 0.5, so the output
@@ -3650,6 +3659,7 @@ mod tests {
         assert!(off[fade].abs() < 1e-3, "{}", off[fade]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_block_at_a_time_sounds_the_same_as_frame_by_frame() {
         // Two identical racks: one run frame by frame, one a block at a time.
@@ -3698,6 +3708,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn brake_comes_to_a_stop() {
         // Default length: 2 beats, 1 s at 120 BPM.
@@ -3706,6 +3717,7 @@ mod tests {
         assert_eq!(rms(&out[60_000..]), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn roll_repeats_its_first_slice() {
         // A click at the start, then silence: rolled, the click comes back.
@@ -3726,6 +3738,7 @@ mod tests {
         assert!(late > 0.5, "{late}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn echo_out_fades_the_original_and_keeps_the_tail() {
         let out = run(Kind::EchoOut, |i| if i < 24_000 { tone(i) } else { 0.0 }, 96_000);
@@ -3742,6 +3755,7 @@ mod tests {
         assert!(lo < 0.15 && hi > 0.45, "{lo} {hi}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn reverb_tail_decays_and_stays_finite() {
         let out = run(Kind::Reverb, |i| if i < 480 { tone(i) } else { 0.0 }, 5 * 48_000);

@@ -195,6 +195,7 @@ mod tests {
         assert_eq!(taps, [2, 4, 8, 16, 32]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_pull_matches_the_ratio_exactly() {
         let r = Resampler::new(2, 44_100, 48_000, Quality::High);
@@ -212,6 +213,7 @@ mod tests {
         assert!((used as i64 - 44_100).abs() <= 1, "{used}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_tone_comes_through_at_its_pitch_and_level_at_every_quality() {
         for q in [Quality::Fastest, Quality::Low, Quality::Medium, Quality::High, Quality::Best] {
@@ -231,6 +233,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn going_down_keeps_what_is_above_the_new_nyquist_out() {
         let input = sine(96_000, 30_000.0, 40_000, 1);

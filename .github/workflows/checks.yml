@@ -8,8 +8,6 @@ on:
     paths-ignore: [site/**, .github/workflows/pages.yml]
   pull_request:
     branches: [rust]
-  schedule:
-    - cron: "30 2 * * *"
   workflow_dispatch:
 
 # One run per workflow and branch, rust included: a newer push cancels the run in progress, so only the newest
@@ -31,8 +29,42 @@ env:
   DEPS: libasound2-dev libdbus-1-dev libjack-jackd2-dev libwebkit2gtk-4.1-dev libgtk-3-dev
 
 jobs:
+  deep:
+    name: deep run (first push of the day)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deep: ${{ github.event_name == 'push' && steps.day.outputs.cache-hit != 'true' }}
+      day: ${{ steps.date.outputs.day }}
+    steps:
+      # A schedule never fires off the default branch (main): the first push to rust each UTC day is the deep
+      # run instead, fuzzing 20 minutes a target. The day's marker in the actions cache keeps later pushes quick.
+      - id: date
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - run: mkdir -p checks-deep && echo "${{ github.sha }}" > checks-deep/sha
+      - id: day
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: checks-deep
+          key: checks-deep-${{ steps.date.outputs.day }}
+          lookup-only: true
+
+  # The day's marker is kept only once the deep jobs ran to the end, so a cancelled deep run is tried again on the
+  # next push.
+  deep-done:
+    needs: [deep, miri, sanitize, fuzz]
+    if: ${{ !cancelled() && needs.deep.outputs.deep == 'true' && !contains(needs.*.result, 'cancelled') }}
+    name: deep run done
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: mkdir -p checks-deep && echo "${{ github.sha }}" > checks-deep/sha
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: checks-deep
+          key: checks-deep-${{ needs.deep.outputs.day }}
+
   miri:
-    if: github.event_name != 'schedule'
     name: miri (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -42,8 +74,19 @@ jobs:
         include:
           - name: core
             crates: -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-shell -p sugar-opus -p sugar-decode
-          - name: engine
+          # The engine's tests in four shards, each well inside the job's two hours.
+          - name: engine 1/4
             crates: -p djsugar-engine
+            partition: count:1/4
+          - name: engine 2/4
+            crates: -p djsugar-engine
+            partition: count:2/4
+          - name: engine 3/4
+            crates: -p djsugar-engine
+            partition: count:3/4
+          - name: engine 4/4
+            crates: -p djsugar-engine
+            partition: count:4/4
           - name: dsp
             crates: -p djsugar-stretch -p djsugar-timecode -p djsugar-separation -p djsugar-link -p djsugar-control -p djsugar-script
           - name: controllers
@@ -63,10 +106,12 @@ jobs:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: miri-${{ matrix.name }}
+          key: miri-${{ matrix.crates }}
       - run: cargo miri setup
       # Files are read for real (the test fixtures); pointers may not be made from plain integers.
-      - run: cargo miri nextest run --locked --profile miri -j4 ${{ matrix.crates }}
+      - run: >-
+          cargo miri nextest run --locked --profile miri -j4 ${{ matrix.crates }}
+          ${{ matrix.partition && format('--partition {0}', matrix.partition) || '' }}
         env:
           MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-strict-provenance
       - if: ${{ !cancelled() }}
@@ -87,7 +132,6 @@ jobs:
           EOF
 
   sanitize:
-    if: github.event_name != 'schedule'
     name: sanitize (${{ matrix.sanitizer }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -129,7 +173,6 @@ jobs:
           RUST_MIN_STACK: "67108864"
 
   features:
-    if: github.event_name != 'schedule'
     name: every feature on its own
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -150,7 +193,6 @@ jobs:
           --locked --exclude-features asio
 
   docs:
-    if: github.event_name != 'schedule'
     name: docs and doc tests
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -163,6 +205,7 @@ jobs:
       - run: cargo test --workspace --doc --locked
 
   fuzz:
+    needs: deep
     name: fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -184,7 +227,7 @@ jobs:
       - run: cargo fuzz build --target x86_64-unknown-linux-gnu ${{ matrix.target }}
         env:
           RUSTFLAGS: ""
-      - run: cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=${{ github.event_name == 'schedule' && 1200 || 60 }} -rss_limit_mb=4096 -max_len=1048576
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=${{ needs.deep.outputs.deep == 'true' && 1200 || 60 }} -rss_limit_mb=4096 -max_len=1048576
         env:
           RUSTFLAGS: ""
       - if: failure()
@@ -194,7 +237,6 @@ jobs:
           path: fuzz/artifacts
 
   clippy-sarif:
-    if: github.event_name != 'schedule'
     name: clippy annotations (SARIF)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -222,7 +264,6 @@ jobs:
           category: clippy
 
   stress:
-    if: github.event_name != 'schedule'
     name: stress (timing and thread tests, 30 runs each)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -310,7 +351,6 @@ jobs:
 
   # Fully static x86_64 Linux (musl, crt-static): the engine's pure-Rust crates, built and tested with no glibc.
   musl:
-    if: github.event_name != 'schedule'
     name: musl static (x86_64)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -332,7 +372,6 @@ jobs:
 
   # The same crates on FreeBSD, in a VM on the Linux runner.
   freebsd:
-    if: github.event_name != 'schedule'
     name: freebsd (VM)
     runs-on: ubuntu-latest
     timeout-minutes: 60

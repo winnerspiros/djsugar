@@ -625,6 +625,7 @@ mod tests {
         (t, bar)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn phrases_are_kept_as_markers_beside_imported_ones() {
         let (mut t, _) = analysed(124.0, 128, 3);
@@ -657,6 +658,7 @@ mod tests {
         assert!(!waveform_ready(&t));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn finds_the_sections_of_a_track() {
         let (t, bar) = analysed(124.0, 128, 3);
@@ -681,6 +683,7 @@ mod tests {
         assert!(from_bars(&starts, (0..60).map(level).collect()).is_empty(), "a level for every bar");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn no_short_phrases() {
         for seed in 0..4 {
@@ -694,6 +697,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn nothing_without_a_tempo_or_for_short_tracks() {
         let (mut t, _) = analysed(124.0, 64, 1);
@@ -850,6 +854,7 @@ mod tests {
         assert_eq!(classify(&dance, &cuts, &r), [Intro, Drop, Breakdown, Drop, Outro]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn energy_runs_from_the_quiet_parts_to_the_peak() {
         let (t, _) = analysed(124.0, 128, 3);
@@ -864,6 +869,7 @@ mod tests {
         assert!(least <= 3, "{p:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn analysis_keeps_the_harmony_for_phrases() {
         let (t, bar) = analysed(124.0, 32, 2);

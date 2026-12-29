@@ -1377,6 +1377,7 @@ mod tests {
     use djsugar_control::ControlRegistry;
     use std::sync::Arc;
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn test_silence_idle() {
         let reg = Arc::new(ControlRegistry::new());
@@ -1389,6 +1390,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn test_echo_scene() {
         let reg = Arc::new(ControlRegistry::new());
@@ -1417,6 +1419,7 @@ mod tests {
         assert!(found_echo, "Echo should produce a delayed copy");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn test_release_brake() {
         let reg = Arc::new(ControlRegistry::new());

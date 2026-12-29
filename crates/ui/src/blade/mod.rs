@@ -82,7 +82,18 @@ impl Early {
 }
 
 fn context(pipeline_cache: Vec<u8>) -> Result<gpu::Context, RendererError> {
-    let desc = gpu::ContextDesc { presentation: true, timing: true, pipeline_cache, ..Default::default() };
+    // Blade panics when timing is asked of a device without it (a Mac VM), and tells only once made: made
+    // without first, then again with it where the device has it.
+    let desc = gpu::ContextDesc { presentation: true, pipeline_cache: pipeline_cache.clone(), ..Default::default() };
+    let first = init(desc)?;
+    if !first.capabilities().timing {
+        return Ok(first);
+    }
+    drop(first);
+    init(gpu::ContextDesc { presentation: true, timing: true, pipeline_cache, ..Default::default() })
+}
+
+fn init(desc: gpu::ContextDesc) -> Result<gpu::Context, RendererError> {
     #[allow(unsafe_code, reason = "Blade asks that the context outlive what is made with it")]
     // SAFETY: the context is kept in an Arc by every renderer and pipeline maker that uses it.
     let context = unsafe { gpu::Context::init(desc) };

@@ -696,6 +696,7 @@ mod tests {
         out
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn every_technique_builds_and_plays() {
         for name in NAMES {
@@ -707,6 +708,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn gate_ramps_without_clicks() {
         let mut g = flare(0.25, 0.5, 2, 3, true);
@@ -740,6 +742,7 @@ mod tests {
         assert!((peak - 0.5).abs() < 1e-3, "reached {peak}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn fast_and_reverse_reads_have_a_band() {
         use crate::engine::Sinc;

@@ -585,6 +585,7 @@ mod tests {
     }
 
     /// Flat, the EQ hands back its input exactly: a click comes out a click, not an allpass's ring.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn flat_is_a_true_bypass_and_a_move_fades_in_and_out() {
         let click = |i: usize| if i == 100 { 1.0 } else { 0.0 };

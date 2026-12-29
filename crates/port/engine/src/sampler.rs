@@ -1157,6 +1157,7 @@ mod tests {
         reg.get(&sampler_group(n), "play_indicator").unwrap().get_bool()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_start_delay_holds_the_sound_to_the_frame() {
         let (reg, mut s, _) = samplers();
@@ -1166,6 +1167,7 @@ mod tests {
         assert!(run(&mut s, 2_000) > 0.0, "and plays once they are out");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_beat_step_starts_the_sound_on_the_next_step_of_the_beat() {
         let (reg, mut s, _) = samplers();
@@ -1182,6 +1184,7 @@ mod tests {
         assert_eq!(s.players[0].wait, 4_800, "on the next quarter of a beat");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sent_slots_play_on_the_send_and_the_rest_dry() {
         let (reg, mut s, _) = samplers();
@@ -1194,6 +1197,7 @@ mod tests {
         assert!(dry != [0.0; 2] && send == [0.0; 2], "{dry:?} {send:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn hot_cues_loops_and_jumps_on_a_sample_slot() {
         let (reg, mut s, _) = samplers();
@@ -1235,6 +1239,7 @@ mod tests {
         assert!(s.players[0].pos < at);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_sample_slot_loop_sweeps_down_to_a_buzz() {
         let (reg, mut s, _) = samplers();
@@ -1253,6 +1258,7 @@ mod tests {
         assert!(len() >= s.rate * 0.002 - 1e-6);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_sample_slot_moves_its_loop_and_steps_its_pitch() {
         let (reg, mut s, _) = samplers();
@@ -1294,6 +1300,7 @@ mod tests {
         ups as f64 * RATE / frames as f64
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_key_shifted_slot_keeps_its_speed() {
         let (reg, mut s, mut input) = samplers();
@@ -1317,6 +1324,7 @@ mod tests {
         assert!((s.players[9].pos - at - RATE / 2.0).abs() < 1.0, "{}", s.players[9].pos - at);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sounds_are_short_and_in_range() {
         for (n, &name) in SAMPLE_NAMES.iter().enumerate() {
@@ -1327,6 +1335,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sixteen_slots_and_the_first_eight_have_sounds() {
         let (reg, _, _) = samplers();
@@ -1336,6 +1345,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_pad_plays_its_sound_once() {
         let (reg, mut s, _) = samplers();
@@ -1347,6 +1357,7 @@ mod tests {
         assert!(!playing(&reg, 0));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn hold_stops_on_release() {
         let (reg, mut s, _) = samplers();
@@ -1360,6 +1371,7 @@ mod tests {
         assert_eq!(run(&mut s, 100), 0.0, "faded out");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn on_off_stops_on_second_press() {
         let (reg, mut s, _) = samplers();
@@ -1373,6 +1385,7 @@ mod tests {
         assert!(!playing(&reg, 4));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loop_repeats_until_pressed_again() {
         let (reg, mut s, _) = samplers();
@@ -1387,6 +1400,7 @@ mod tests {
         assert!(!playing(&reg, 0));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn stop_and_level() {
         let (reg, mut s, _) = samplers();
@@ -1403,6 +1417,7 @@ mod tests {
         assert!((half / full - 0.5).abs() < 0.05, "{half} vs {full}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn turning_the_level_while_playing_glides() {
         let (reg, mut s, mut input) = samplers();
@@ -1420,6 +1435,7 @@ mod tests {
         assert!(frames[1_999].abs() < 1e-3, "down to silence");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn idle_pads_cost_nothing() {
         let (_, mut s, _) = samplers();
@@ -1428,6 +1444,7 @@ mod tests {
         assert_eq!(s.next().0, [0.0; 2]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn new_sample_replaces_a_slot() {
         let (reg, mut s, mut input) = samplers();
@@ -1451,6 +1468,7 @@ mod tests {
         assert!(!playing(&reg, 9));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn long_files_are_refused() {
         let dir = std::env::temp_dir().join(format!("djsugar-sampler-{}", std::process::id()));
@@ -1462,6 +1480,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn cue_rate_reverse_and_position_play_as_a_deck_has_them() {
         let (reg, mut s, _) = samplers();

@@ -837,6 +837,7 @@ mod chunk_tests {
     use super::*;
 
     /// The first sound waits on a small first chunk, and every frame is found where it was written.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_song_is_published_from_a_small_first_chunk() {
         let (audio, mut writer) = Audio::writer(48_000, 400_000);
@@ -865,6 +866,7 @@ mod chunk_tests {
     }
 
     /// 16-bit samples come back bit for bit, in half the memory of floats; any part of the song reads the same.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sixteen_bit_sources_are_kept_exactly_in_half_the_memory() {
         let frames: Vec<[f32; 2]> = (0..200_000usize)
@@ -882,6 +884,7 @@ mod chunk_tests {
 
     /// A lossy decoder's floats, overs past full scale among them: kept in 16 bits under each chunk's peak, so
     /// nothing clips and the rounding lies more than 96 dB under the peak (101 dB for its RMS).
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn lossy_sources_round_far_under_their_peak() {
         let frames: Vec<[f32; 2]> = (0..150_000)

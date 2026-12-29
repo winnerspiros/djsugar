@@ -397,6 +397,7 @@ mod tests {
         assert_eq!(uncell(0.0).0, 0);
     }
 
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     #[test]
     fn a_long_lane_plays_pitched_late_steps_and_stops_on_the_bar() {
         let reg = ControlRegistry::new();

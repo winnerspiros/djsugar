@@ -165,6 +165,7 @@ mod tests {
         assert_eq!(got[99], 99.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_take_is_written_as_ogg_opus() {
         let dir = std::env::temp_dir().join(format!("djsugar-karaoke-{}", std::process::id()));

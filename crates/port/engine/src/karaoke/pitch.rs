@@ -328,6 +328,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_pure_tone_is_heard_at_its_pitch() {
         for want in [110.0, 220.0, 261.63, 440.0, 659.25] {
@@ -339,6 +340,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_voice_like_tone_with_overtones_keeps_its_octave() {
         let track = track(&tone(196.0, 44_100, 0.6, true), 44_100);
@@ -346,6 +348,7 @@ mod tests {
         assert!(voiced.iter().all(|m| (m - midi(196.0)).abs() < 0.3), "{voiced:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn silence_and_noise_are_unvoiced() {
         assert!(track(&vec![0.0; 16_000], 16_000).iter().all(Option::is_none));
@@ -360,6 +363,7 @@ mod tests {
         assert!(t.iter().filter(|p| p.is_some()).count() < t.len() / 4, "noise mostly unvoiced");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_live_tracker_follows_a_step_between_notes() {
         let mut take = tone(220.0, 48_000, 0.5, true);

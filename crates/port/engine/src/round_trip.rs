@@ -128,6 +128,7 @@ mod tests {
         heard
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn finds_the_delay_through_echo_and_noise() {
         let p = probe(RATE);
@@ -136,6 +137,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn several_outputs_found_in_one_recording() {
         // A phone speaker, a USB card and three Bluetooth speakers, from 10 ms to 480 ms late, quieter by far.
@@ -161,6 +163,7 @@ mod tests {
         assert_eq!(found, delays_in.map(Some).to_vec());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_deaf_input_gives_no_answer() {
         assert_eq!(delay(&probe(RATE), &room(1000, 0.0, 0.02)), None);

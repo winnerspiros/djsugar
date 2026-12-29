@@ -942,6 +942,7 @@ fn parse_manifest(data: &[u8]) -> Option<Vec<StemInfo>> {
 mod tests {
 
     /// A span made ahead of the rest is covered on its own; past it, or before any of it, is not.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_span_is_covered_without_the_rest() {
         let s = super::Stems::separated(super::default_info(), 48_000, super::CHUNK * 10, super::Quality::Fast);
@@ -956,6 +957,7 @@ mod tests {
     }
 
     /// A stem written as `write_stem` writes Opus at 44.1 kHz, read back as a cached stem: in time and close.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn opus_stems_come_back_at_the_track_rate_and_in_time() {
         let rate = 44_100;
@@ -1086,6 +1088,7 @@ mod tests {
         assert!(find_box(&mut cur, &[b"moov", b"trak"]).is_none());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn upgrade_plays_where_it_is_made() {
         let info = default_info;
@@ -1102,6 +1105,7 @@ mod tests {
         assert!((cut(CHUNK + 10) + 1000.0 / 32_768.0).abs() < 1e-6, "not yet: the first stems do");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn decodes_and_mixes_separate_stem_files() {
         let dir = std::env::temp_dir().join(format!("djsugar-stems-{}", std::process::id()));

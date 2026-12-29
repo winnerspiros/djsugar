@@ -419,6 +419,7 @@ mod tests {
         assert_eq!(class_key(23).camelot(), "12B");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_bundled_network_reads() {
         let net = network();

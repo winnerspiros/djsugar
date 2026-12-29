@@ -371,6 +371,7 @@ mod tests {
         m.finish()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn full_scale_1k_sine_reads_minus_3_lufs() {
         // EBU Tech 3341: a 0 dBFS 997 Hz sine in one channel is -3.01 LUFS.
@@ -385,6 +386,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn gates_out_silence() {
         // Tech 3341 case 3 idea: loud passages with silence between read as
@@ -415,6 +417,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn live_meter_reads_the_tech_3341_tones() {
         // Tech 3341 case 1: a 1 kHz sine at -23 dBFS on both channels is
@@ -433,6 +436,7 @@ mod tests {
         assert!((m.integrated().unwrap() + 33.0).abs() < 0.1);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn live_meter_gates_like_tech_3341_case_5() {
         // 20 s at -26, 20.1 s at -20, 20 s at -26 dBFS is -23 LUFS
@@ -445,6 +449,7 @@ mod tests {
         assert!((i + 23.0).abs() < 0.1, "{i}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loudness_range_follows_tech_3342() {
         // Case 1: 20 s at -20 dBFS then 20 s at -30 dBFS is 10 LU.
@@ -457,6 +462,7 @@ mod tests {
         assert!((lra - 5.0).abs() < 1.0, "{lra}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn true_peak_sees_peaks_between_samples() {
         // A sine at a quarter of the sample rate, sampled 45 degrees off its
@@ -482,6 +488,7 @@ mod tests {
         assert!((peak - 0.5).abs() < 0.005, "{peak}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn live_meter_resets_integrated_but_not_short_term() {
         let mut m = live(48_000.0, 10.0, sine(-20.0, 1000.0));

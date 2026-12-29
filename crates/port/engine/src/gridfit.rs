@@ -314,6 +314,7 @@ mod tests {
         ((k as f64 * 12.9898).sin() * 43758.5453).fract()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn jittery_steady_beats_get_one_tempo() {
         let period = 60.0 / 124.0;
@@ -408,6 +409,7 @@ mod tests {
         assert!(fit(&beats, Some(&downbeats), 120.0).unwrap().unsure);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_tempo_near_a_whole_bpm_is_rounded() {
         // 400 beats at 90 BPM, jittered: the fit lands a little off 90.

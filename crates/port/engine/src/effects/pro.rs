@@ -1291,6 +1291,7 @@ mod tests {
         assert!(rms(&y[4800..]) < 0.05, "{}", rms(&y[4800..]));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn shimmer_rings_on_and_freezes() {
         let mut mem = vec![0.0; Shimmer::size(SR)];
@@ -1327,6 +1328,7 @@ mod tests {
         assert_eq!(t.process(&mut mem, [0.25, 0.5]), [0.25, 0.5]);
     }
 
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     #[test]
     fn white_noise_adds_only_noise() {
         let mut w = WhiteNoise::new(SR);
@@ -1341,6 +1343,7 @@ mod tests {
         assert!(y.iter().any(|f| f[0] != f[1]), "left and right are separate noise");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn key_comparison_plays_a_note_at_its_pitch() {
         let mut k = KeyComparison::new(SR);
@@ -1353,6 +1356,7 @@ mod tests {
         assert!((crossings as i32 - 220).abs() <= 6, "{crossings} crossings");
     }
 
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     #[test]
     fn auto_filter_rests_open_and_closes_with_amount() {
         let mut a = AutoFilter::new(SR);

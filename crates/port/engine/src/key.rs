@@ -502,6 +502,7 @@ mod tests {
         k.key().unwrap().camelot()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn finds_major_and_minor_keys() {
         // I IV V I in C major; i iv V in A minor (with its G sharp); I IV V in D.

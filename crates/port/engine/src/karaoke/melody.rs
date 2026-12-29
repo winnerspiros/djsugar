@@ -363,6 +363,7 @@ mod tests {
         out
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_sung_phrase_becomes_its_notes() {
         let take = sung(&[(261.63, 0.4), (293.66, 0.4), (329.63, 0.8), (0.0, 0.5), (392.0, 0.4)], 48_000);
@@ -462,6 +463,7 @@ mod tests {
         (7.8, 8.6, 60),
     ];
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_synthetic_voice_gives_back_its_melody() {
         let rate = 44_100;
@@ -485,6 +487,7 @@ mod tests {
         assert!(semis == 0 && on <= 0.05 && off <= 0.05, "{on} {off} {semis}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn an_octave_low_singer_scores_on_the_found_tune_and_silence_does_not() {
         use super::super::score::{Level, MOST, Scorer};
@@ -508,6 +511,7 @@ mod tests {
         assert_eq!(sing(&vec![0.0; rate as usize * 9]), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loud_words_without_pitch_are_rap_and_the_tune_is_kept() {
         let rate = 16_000;

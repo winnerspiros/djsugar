@@ -1119,6 +1119,7 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn dither_is_triangular_a_step_wide_and_lets_a_level_under_a_step_through() {
         let mut d = super::Dither::new();
@@ -1139,6 +1140,7 @@ mod tests {
         assert!(lag.abs() < 5e-3, "successive draws correlate by {lag}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_isolator_splits_to_the_bit_as_seven_plain_biquads_would() {
         use super::{Biquad, EQ_HIGH_HZ, EQ_LOW_HZ, Isolator, Lr4};
@@ -1162,6 +1164,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_isolator_splits_as_two_plain_crossovers_would() {
         let sr = 48_000.0;
@@ -1236,6 +1239,7 @@ mod tests {
     }
 
     /// Quiet, loud, silent and mixed sound, and a ceiling that moves, come out bit for bit as without the short cuts.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn limiter_short_cuts_change_no_sample() {
         let mut seed = 0x2545_f491u32;
@@ -1281,6 +1285,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     #[test]
     fn soft_clip_leaves_quiet_audio_alone_and_bends_peaks_under_the_ceiling() {
         for v in [0.0, 0.1, -0.5, 0.84, -0.84] {
@@ -1302,6 +1307,7 @@ mod tests {
         assert_eq!(soft_clip(f32::NAN), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn limiter_holds_peaks_under_the_ceiling_and_leaves_quiet_audio_alone() {
         const SR: f64 = 48_000.0;
@@ -1332,6 +1338,7 @@ mod tests {
         assert!(lim.gain() > 0.99, "{}", lim.gain());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn limiter_holds_true_peaks_under_the_ceiling() {
         // A loud tone at a quarter of the sample rate, 45 degrees off its
@@ -1368,6 +1375,7 @@ mod tests {
         (energy / 39_690.0).sqrt()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sculpt_filters_and_band() {
         let flat = std::f32::consts::FRAC_1_SQRT_2;
@@ -1411,6 +1419,7 @@ mod tests {
         (energy / 39_690.0).sqrt()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn isolator_at_unity_is_flat() {
         for freq in [40.0, 150.0, 246.0, 600.0, 2484.0, 6000.0, 12000.0] {
@@ -1419,6 +1428,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn kills_remove_their_band() {
         assert!(rms_after(50.0, [0.0, 1.0, 1.0]) < 0.02);
@@ -1536,6 +1546,7 @@ mod tests {
         assert!(g[6] < 1.0 && g[7] < 1.0 && g[4] < 0.5, "a bright top is given {g:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_thin_dull_cut_song_gets_clearly_more_within_bounds() {
         let mut thin = balanced();
@@ -1557,6 +1568,7 @@ mod tests {
         assert!(after.1 < before.1 * 1.2, "peaks {before:?} to {after:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_bass_lift_does_not_ring_after_a_kick() {
         let mut thin = balanced();
@@ -1577,6 +1589,7 @@ mod tests {
         assert!(tail < peak * 0.01, "rings at {tail} after a kick of {peak}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_enhancer_leaves_the_mono_sum_and_a_whole_tops_alone() {
         // A wide but narrow-topped song: its sides' top is lifted, its middle is not.
@@ -1603,6 +1616,7 @@ mod tests {
         assert!(((a[0] + a[1]) - (b[0] + b[1])).abs() < 1e-6);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_enhancer_adds_no_delay_and_fades_without_a_step() {
         let mut e = Enhancer::new(48_000.0);

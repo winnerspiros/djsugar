@@ -1691,6 +1691,7 @@ mod tests {
         assert!(try_piece_again(0) && !try_piece_again(1));
     }
 
+    #[cfg_attr(miri, ignore = "times its wait on the wall clock, which Miri runs far slower")]
     #[test]
     fn queued_work_for_a_song_that_left_never_starts() {
         let turns = std::sync::Arc::new(Turns::default());

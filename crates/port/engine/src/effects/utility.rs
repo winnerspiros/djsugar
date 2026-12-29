@@ -389,6 +389,7 @@ mod tests {
         assert!(side(5000.0) < 0.01, "{}", side(5000.0));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn graphic_bands_move_their_own_frequency() {
         let shaped = |band: usize, knob: f32, hz: f32| {
@@ -408,6 +409,7 @@ mod tests {
         assert_eq!(shaped(3, 0.5, 494.0), level(494.0, |x| x), "flat is untouched");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn param_bands_sit_where_their_centres_are_set() {
         let mut eq = ParamEq::default();

@@ -576,6 +576,7 @@ mod tests {
         crate::aligner::Placed { times, sure }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_aligner_passes_lyrics_sung_where_they_say_and_never_another_songs() {
         let song = ["bad", "cab", "dace", "bead", "ace", "dab"];

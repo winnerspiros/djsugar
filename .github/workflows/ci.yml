@@ -268,7 +268,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [33, 34, 35]
+        # Not API 33: its emulator's Vulkan relay aborts the whole emulator on a structure type it does not know
+        # ("Unhandled VkStructureType") right after Blade makes its device, so the app is never reached there.
+        api: [34, 35]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

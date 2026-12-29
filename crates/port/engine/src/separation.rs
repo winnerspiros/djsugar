@@ -1240,6 +1240,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_stream_resampled_in_pieces_is_the_stream_resampled_whole() {
         let x: Vec<f32> = (0..100_000).map(|i| ((i * 7919 % 1013) as f32 / 506.0) - 1.0).collect();
@@ -1256,6 +1257,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_resampler_gives_what_the_separation_crate_gives() {
         let sound: Vec<f32> = (0..20_011).map(|i| ((i * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.8).collect();
@@ -1268,6 +1270,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_wrap_around_the_model_gives_back_the_sound_it_read() {
         let rate = 48_000;
@@ -1343,6 +1346,7 @@ mod net_tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn chunks_brought_back_match_the_whole_track_brought_back() {
         let (rate, model_rate) = (48_000, djsugar_separation::SAMPLE_RATE);

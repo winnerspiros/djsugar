@@ -503,6 +503,7 @@ pub(crate) mod tests {
         assert!((decoded - 2.0).abs() < 0.03, "{decoded} s decoded");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn decodes_mono_wav_to_stereo() {
         let dir = std::env::temp_dir().join(format!("djsugar-decode-{}", std::process::id()));

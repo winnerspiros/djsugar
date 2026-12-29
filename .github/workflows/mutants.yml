@@ -2,7 +2,7 @@ name: Mutants
 
 # Mutation testing of the engine crates, once a day: the first push to rust after 02:30 UTC runs it. A schedule
 # would not do, GitHub fires those only from the default branch (main), which has no such workflow. A newer push
-# never cancels it; the day's marker in the actions cache keeps every later push that day from starting another.
+# never cancels it; the day's marker, kept once a run ended, stops later pushes that day from starting another.
 on:
   push:
     branches: [rust]
@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ steps.day.outputs.cache-hit != 'true' }}
+      day: ${{ steps.date.outputs.day }}
     steps:
       - id: date
         run: echo "day=$(date -u -d '-150 minutes' +%F)" >> "$GITHUB_OUTPUT"
@@ -39,13 +40,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mutants-day
-          key: mutants-day-${{ steps.date.outputs.day }}
+          key: mutants-done-${{ steps.date.outputs.day }}
           lookup-only: true
-      - if: steps.day.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: mutants-day
-          key: mutants-day-${{ steps.date.outputs.day }}
 
   mutants:
     needs: gate
@@ -65,7 +61,11 @@ jobs:
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-mutants
-      - run: cargo mutants -p sugar-engine -p djsugar-engine --shard ${{ matrix.shard }}/4 --timeout 300 --no-shuffle -- --locked
+      # The engine's library tests in the mutants profile (ci's optimised build with debug assertions). The
+      # unmutated baseline runs untimed; each mutant gets three times the baseline's test time.
+      - run: >-
+          cargo mutants -p sugar-engine -p djsugar-engine --shard ${{ matrix.shard }}/4 --profile mutants
+          --timeout-multiplier 3 --minimum-test-timeout 120 --no-shuffle -- --locked --lib
         env:
           RUSTFLAGS: ""
       - if: ${{ !cancelled() }}
@@ -77,3 +77,18 @@ jobs:
         with:
           name: mutants-${{ matrix.shard }}
           path: mutants.out
+
+  # The day's marker is kept only once the shards ran to the end (missed mutants fail a shard, yet count as run),
+  # so a run stopped part way is tried again on the next push.
+  done:
+    needs: [gate, mutants]
+    if: ${{ !cancelled() && needs.gate.outputs.run == 'true' && needs.mutants.result != 'cancelled' }}
+    name: mutants done
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: mkdir -p mutants-day && echo "${{ github.sha }}" > mutants-day/sha
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-day
+          key: mutants-done-${{ needs.gate.outputs.day }}

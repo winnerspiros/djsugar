@@ -49,6 +49,7 @@ fn near(a: f32, b: f32, tolerance: f32) -> bool {
     (a - b).abs() <= tolerance
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn the_formula_song_is_the_one_the_probes_were_made_from() {
     let song = formula_song();
@@ -57,6 +58,7 @@ fn the_formula_song_is_the_one_the_probes_were_made_from() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn the_band_is_measured_as_the_trainer_measured_it() {
     let song = formula_song();
@@ -76,6 +78,7 @@ fn the_keep_mask_is_the_trainers() {
     assert!(keep_mask(FULL_TOP_HZ).iter().all(|&v| v == 1.0));
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn the_spectrum_goes_in_and_comes_back_as_the_trainer_made_it() {
     let song = formula_song();

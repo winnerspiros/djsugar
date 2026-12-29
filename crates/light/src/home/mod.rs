@@ -436,7 +436,8 @@ impl Spec {
         let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
         self.latency.store(us(out.latency()), std::sync::atomic::Ordering::Relaxed);
         self.gap.store(us(out.min_gap()), std::sync::atomic::Ordering::Relaxed);
-        self.cloud.store(out.via_cloud(), std::sync::atomic::Ordering::Relaxed);
+        // Release: a reader that sees the new way also sees its latency and gap above.
+        self.cloud.store(out.via_cloud(), std::sync::atomic::Ordering::Release);
     }
 
     fn read(&self, f: &std::sync::atomic::AtomicU64) -> Duration {
@@ -547,7 +548,7 @@ impl Worker {
     pub fn via_cloud(&self) -> bool {
         match &self.direct {
             Some(out) => out.via_cloud(),
-            None => self.spec.cloud.load(std::sync::atomic::Ordering::Relaxed),
+            None => self.spec.cloud.load(std::sync::atomic::Ordering::Acquire),
         }
     }
 

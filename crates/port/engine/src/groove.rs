@@ -1131,6 +1131,7 @@ mod tests {
         (reg, g)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn plays_the_kick_on_the_beat_and_mutes() {
         let (_reg, mut g) = groove_box();
@@ -1170,6 +1171,7 @@ mod tests {
         out.iter().map(|s| s[side] * s[side]).sum()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn eight_tracks_each_play_their_sound() {
         for row in 0..ROWS {
@@ -1183,6 +1185,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn pan_moves_a_track_to_one_side() {
         let (_reg, mut g) = groove_box();
@@ -1192,6 +1195,7 @@ mod tests {
         assert!(energy(&out, 1) < energy(&out, 0) * 1e-6, "right side silent");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn tone_darkens_or_thins_a_sound() {
         // The hat through the low-pass loses most of its energy; through a
@@ -1210,6 +1214,7 @@ mod tests {
         assert!(thin < kick * 0.5, "{thin} vs {kick}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_new_groove_waits_for_the_bar() {
         let (_reg, mut g) = groove_box();
@@ -1227,6 +1232,7 @@ mod tests {
         assert_eq!(g.playing, 1);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_variation_waits_for_the_bar_and_undoes() {
         let (_reg, mut g) = groove_box();
@@ -1250,6 +1256,7 @@ mod tests {
         assert_eq!(g.c.can_undo.get(), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_maybe_step_plays_about_half_the_bars() {
         let (_reg, mut g) = groove_box();
@@ -1281,6 +1288,7 @@ mod tests {
         counts
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn auto_fill_changes_the_last_beat_of_the_fourth_bar_and_crashes_after_the_sixteenth() {
         let (_reg, mut plain) = groove_box();
@@ -1295,6 +1303,7 @@ mod tests {
         assert!(b[16][0][7] > 0 && a[16][0][7] == 0, "a crash on the next downbeat");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn remix_plays_while_held_and_stops_when_let_go() {
         let (_reg, mut g) = groove_box();
@@ -1307,6 +1316,7 @@ mod tests {
         assert_eq!(count_hits(&mut g, 1), plain);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_locked_track_keeps_its_steps_and_one_track_can_change_alone() {
         let (_reg, mut g) = groove_box();
@@ -1326,6 +1336,7 @@ mod tests {
         assert_eq!(only[2], after[2]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn pads_add_steps_to_the_selected_row() {
         let (_reg, mut g) = groove_box();
@@ -1350,6 +1361,7 @@ mod tests {
         assert_eq!(g.c.patterns[0][1].get() as u32, 0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn play_mode_records_into_the_nearest_step_once() {
         let (_reg, mut g) = groove_box();
@@ -1378,6 +1390,7 @@ mod tests {
         assert_eq!(kicks.len(), 1);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn grooves_mode_picks_grooves_kits_and_library_grooves() {
         let (_reg, mut g) = groove_box();
@@ -1401,6 +1414,7 @@ mod tests {
         assert_eq!(g.pads.c.colors[2].get() as u8, groove_pads::light::SELECTED);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn grooves_load_from_the_library() {
         let (_reg, g) = groove_box();
@@ -1413,6 +1427,7 @@ mod tests {
         assert_eq!(g.c.slots(), (2, 3));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_chain_takes_turns_a_bar_each() {
         let (_reg, mut g) = groove_box();
@@ -1444,6 +1459,7 @@ mod tests {
         assert_eq!(kick_shift(0.0, Some(0), 1), None);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_kick_plays_in_the_leaders_key() {
         let (_reg, mut g) = groove_box();
@@ -1458,6 +1474,7 @@ mod tests {
         assert_eq!(g.c.kick_note.get(), 1.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_cymbal_track_plays_the_grooves_ride_or_crash() {
         let (_reg, g) = groove_box();
@@ -1490,6 +1507,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn soft_steps_play_quieter() {
         let (_reg, mut g) = groove_box();

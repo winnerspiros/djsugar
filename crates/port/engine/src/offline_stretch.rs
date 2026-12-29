@@ -26,6 +26,7 @@ pub fn stretch(frames: &[[f32; 2]], rate: u32, speed: f64, semitones: f64) -> Ve
 mod tests {
     use super::*;
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_stretch_keeps_its_new_length_and_sound() {
         let frames: Vec<[f32; 2]> = (0..48_000).map(|i| [(i as f32 * 0.06).sin() * 0.5; 2]).collect();

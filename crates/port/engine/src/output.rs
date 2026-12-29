@@ -2424,6 +2424,7 @@ mod tests {
         assert!((20_000_000..=took.as_nanos() + 1_000_000).contains(&passed), "{passed} ns in {took:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn outputs_calibrate_together_and_line_up() {
         // The phone's speaker straight from the engine, a USB card behind its queue, a Bluetooth speaker.
@@ -2657,6 +2658,7 @@ mod tests {
     }
 
     /// Tiny callbacks spread over a burst's time are their share of the wall time, not of their few frames.
+    #[cfg_attr(miri, ignore = "reads the thread's CPU time through getrusage, which Miri cannot call")]
     #[test]
     fn tiny_callbacks_are_measured_on_the_time_they_had() {
         let reg = ControlRegistry::new();
@@ -2670,6 +2672,7 @@ mod tests {
         assert!(usage < 10.0, "{usage}");
     }
 
+    #[cfg_attr(miri, ignore = "reads the thread's CPU time through getrusage, which Miri cannot call")]
     #[test]
     fn measures_the_share_of_each_buffer_used() {
         let (reg, _) = metered(2.0, 0.01, 0.2);
@@ -2679,6 +2682,7 @@ mod tests {
         assert_eq!(app(&reg, "audio_latency_overload_count"), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "reads the thread's CPU time through getrusage, which Miri cannot call")]
     #[test]
     fn counts_slow_and_late_callbacks_as_dropouts() {
         let (reg, mut meter) = metered(2.0, 0.01, 0.2);
@@ -2702,6 +2706,7 @@ mod tests {
         assert_eq!(app(&reg, "audio_latency_overload_count"), 2.0);
     }
 
+    #[cfg_attr(miri, ignore = "reads the thread's CPU time through getrusage, which Miri cannot call")]
     #[test]
     fn a_slow_callback_says_how_long_it_was_off_the_cpu_and_what_it_did() {
         let (_, mut meter) = metered(2.0, 0.01, 0.2);
@@ -2802,6 +2807,7 @@ mod tests {
         );
     }
 
+    #[cfg_attr(miri, ignore = "reads the thread's CPU time through getrusage, which Miri cannot call")]
     #[test]
     fn ignores_the_first_second() {
         let (reg, mut meter) = metered(0.5, 0.01, 0.2);

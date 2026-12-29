@@ -1266,6 +1266,7 @@ mod tests {
         assert_eq!(collect_after(Duration::from_secs(1)), Duration::from_millis(50), "prompt while things move");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn keys_from_tags_stay_and_detected_keys_follow_the_analysis() {
         let audio = Arc::new(synth::render_with(124.0, 0.25, 4.0, 3));
@@ -1291,6 +1292,7 @@ mod tests {
     }
 
     /// A track handed over already decoded goes on the deck as given and is analysed; its file is never opened.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sound_handed_over_decoded_is_played_as_given() {
         let audio = Arc::new(synth::render_with(124.0, 0.25, 40.0, 5));
@@ -1320,6 +1322,7 @@ mod tests {
 
     /// A deck's stems ask is cleared as its song goes on the deck, not once decoded: a plan made while the song
     /// decodes asks its span after, and that span stays through the decode and analysis.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_span_asked_once_the_song_is_on_the_deck_stays() {
         let deck = 2;
@@ -1473,6 +1476,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn plays_before_analysis_then_reloads_from_cache() {
         let dir = std::env::temp_dir().join(format!("djsugar-loader-{}", std::process::id()));

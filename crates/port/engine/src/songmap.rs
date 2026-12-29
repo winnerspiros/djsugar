@@ -1311,6 +1311,7 @@ pub mod tests {
         ]
     }
 
+    #[cfg_attr(miri, ignore = "times its wait on the wall clock, which Miri runs far slower")]
     #[test]
     fn the_tempo_finder_ends_on_onsets_whose_peak_does_not_bend_down() {
         // A rising ramp repeats best at the shortest lag, its neighbours bending up: the old fraction there was
@@ -1334,6 +1335,7 @@ pub mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_pop_song_is_mapped_back_to_its_parts() {
         let m = map(&song(&pop()), &known()).unwrap();
@@ -1355,6 +1357,7 @@ pub mod tests {
         assert!(!m.loops.is_empty());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_voice_is_found_with_its_register_and_level() {
         let m = map(&song(&pop()), &known()).unwrap();
@@ -1377,6 +1380,7 @@ pub mod tests {
         assert!(s.voice.forward + 10 < m.voice.forward, "soft {} loud {}", s.voice.forward, m.voice.forward);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_club_track_has_its_drop_and_long_doors() {
         let parts = vec![
@@ -1397,6 +1401,7 @@ pub mod tests {
         assert!(m.doors.iter().any(|d| d.out && d.bars >= 15));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_map_is_kept_as_text_and_read_back() {
         let m = map(&song(&pop()), &Known { key: Some(Key { tonic: 9, minor: true }), ..known() }).unwrap();
@@ -1409,6 +1414,7 @@ pub mod tests {
         assert_eq!(back.loops, m.loops);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_kept_guessed_or_old_map_is_made_again() {
         let guess = read(&write(&SongMap::guess(124.0, None, 200.0))).unwrap();
@@ -1426,6 +1432,7 @@ pub mod tests {
         assert!(!refusal_holds(""));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_downbeat_is_found_when_not_told() {
         let mut parts = pop();
@@ -1582,6 +1589,7 @@ pub mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_spectra_and_voice_are_the_same_bits_as_first_written() {
         let mono = song(&pop());

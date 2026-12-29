@@ -193,6 +193,7 @@ mod tests {
         assert!(unpack(b"nope").is_none());
     }
 
+    #[cfg_attr(miri, ignore = "times its wait on the wall clock, which Miri runs far slower")]
     #[test]
     fn a_phone_joins_the_room_and_late_packets_are_dropped() {
         let room = Room::open(0).expect("opens");

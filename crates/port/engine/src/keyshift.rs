@@ -380,6 +380,7 @@ mod tests {
     use super::*;
     use crate::track::Audio;
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn key_lock_reads_a_track_at_another_rate_without_images() {
         // An 18 kHz tone in a 44.1 kHz track fed to the stretcher at 48 kHz: read as a record, its image at
@@ -453,6 +454,7 @@ mod tests {
         all.split_off(all.len() - sr as usize / 2)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn output_lines_up_with_the_play_position() {
         // A click one second in must be heard one second in, at any speed.
@@ -478,6 +480,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn output_catches_up_with_the_play_position_after_a_nudge() {
         // The speed jumps (a jog nudge) shortly before a click: the click
@@ -505,6 +508,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn key_lock_keeps_the_pitch_and_shifts_move_it() {
         let sr = 48_000.0;

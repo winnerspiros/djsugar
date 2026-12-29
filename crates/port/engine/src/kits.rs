@@ -578,6 +578,7 @@ fn chord(sr: f32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     /// Asked for, the kits are begun and handed back at once, not made first: an engine's start waited on them.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn kits_are_made_while_the_engine_starts() {
         let rate = 47_123.0;
@@ -589,6 +590,7 @@ mod tests {
         assert_eq!(kits.all().len(), super::KITS.len());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn every_kick_keeps_its_pitch_at_every_rate() {
         fn plain(sound: &[f32], sr: f32) -> f32 {
@@ -616,6 +618,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn every_kit_has_its_sounds_short_and_in_range() {
         let kits = build(48_000.0);
@@ -634,6 +637,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn every_kick_rings_at_a_low_note() {
         for kit in build(48_000.0) {

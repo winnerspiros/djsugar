@@ -1318,6 +1318,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_plugin_plays_in_an_effect_slot_and_follows_its_knob() {
         let mut rig = Rig::new("test-gain");
@@ -1337,6 +1338,7 @@ mod tests {
         rig.until(|_, out| (out - 0.5).abs() < 1e-6);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_crashing_plugin_restarts_once_then_is_switched_off() {
         let mut rig = Rig::new("test-crash");
@@ -1364,6 +1366,7 @@ mod tests {
         assert_eq!(rig.slot("loaded_effect").get(), 0.0, "the slot is emptied");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_hung_plugin_plays_dry_and_is_restarted() {
         let mut rig = Rig::new("test-hang");
@@ -1380,6 +1383,7 @@ mod tests {
         assert_eq!(events, vec![PluginEvent::Restarted { name: "Test test-hang".into() }]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_plugin_that_fails_to_start_empties_its_slot() {
         let mut rig = Rig::new("no-such-effect");
@@ -1395,6 +1399,7 @@ mod tests {
         assert_eq!(rig.slot("loaded_effect").get(), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_slot_keeps_its_plugin_when_the_list_changes() {
         let mut rig = Rig::new("test-gain");
@@ -1405,6 +1410,7 @@ mod tests {
         rig.until(|r, _| r.slot("loaded_effect").get() == second);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_new_plugin_list_empties_slots_whose_plugin_left() {
         let mut rig = Rig::new("test-gain");
@@ -1415,6 +1421,7 @@ mod tests {
         rig.until(|_, out| (out - 0.5).abs() < 1e-6);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_plugin_without_a_window_turns_its_edit_button_off() {
         let mut rig = Rig::new("test-slow");
@@ -1431,6 +1438,7 @@ mod tests {
         rig.until(|_, out| (out - 0.5).abs() < 1e-6);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_plugin_window_opens_and_closes_with_its_edit_button() {
         let mut rig = Rig::new("test-gain");
@@ -1479,6 +1487,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_instruments_knobs_turn_it_and_follow_its_own_changes() {
         let mut rig = Rig::new("test-gain");
@@ -1529,6 +1538,7 @@ mod tests {
         assert!(rig.host.instrument_parameters().is_empty());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_instrument_input_plays_the_notes_it_is_sent() {
         let mut rig = Rig::new("test-gain");
@@ -1633,6 +1643,7 @@ mod tests {
         assert_eq!(view.held(), 0, "nothing shows held without it");
         assert!(view.scope().iter().all(|&(lo, hi)| lo == 0.0 && hi == 0.0));
     }
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_silent_instrument_off_its_deck_sleeps_until_a_note() {
         let mut rig = Rig::new("test-gain");
@@ -1691,6 +1702,7 @@ mod tests {
         assert!(!rig.rack.instrument_asleep());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn an_instruments_sound_is_kept_for_next_time() {
         let mut rig = Rig::new("test-gain");
@@ -1738,6 +1750,7 @@ mod tests {
         assert_eq!(with_pick(picks, 0, None), [(5, 40)]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_knob_pick_is_kept_and_the_instrument_restarts_with_it() {
         let mut rig = Rig::new("test-gain");
@@ -1780,6 +1793,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_preset_sound_is_read_and_given_to_the_instrument() {
         let mut rig = Rig::new("test-gain");

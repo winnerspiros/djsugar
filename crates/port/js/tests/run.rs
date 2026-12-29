@@ -13,6 +13,7 @@ fn out(src: &str) -> String {
     e.to_string(&v).unwrap()
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn arithmetic_and_strings() {
     assert_eq!(out("var out = 1 + 2 * 3 - 4 / 2 + 7 % 3 + 2 ** 3"), "14");

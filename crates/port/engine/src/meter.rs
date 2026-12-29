@@ -136,6 +136,7 @@ mod tests {
         false
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn publishes_the_master_loudness_and_resets() {
         let reg = ControlRegistry::new();

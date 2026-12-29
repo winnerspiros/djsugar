@@ -33,6 +33,12 @@ inherits = "release"
 lto = false
 codegen-units = 16
 
+# Mutation testing: ci's build with overflow and debug checks on, so a mutant that breaks an invariant panics.
+[profile.mutants]
+inherits = "ci"
+debug-assertions = true
+overflow-checks = true
+
 [profile.release]
 lto = "fat"
 codegen-units = 1

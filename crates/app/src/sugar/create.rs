@@ -4143,6 +4143,10 @@ mod tests {
     /// A busy project painted while scrolled: each frame of each view must stay well inside a frame's time.
     #[test]
     fn scrolling_the_playlist_piano_and_mixer_stays_fast() {
+        // A speed budget: llvm-cov's counters (it sets LLVM_PROFILE_FILE) slow every line, so there it says nothing.
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            return;
+        }
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
         for _ in 0..12 {

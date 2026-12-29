@@ -233,6 +233,7 @@ mod tests {
         assert_eq!(x, dry);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_echo_and_the_room_ring_on_after_the_voice() {
         let mut c = Chain::new(48_000);
@@ -244,6 +245,7 @@ mod tests {
         assert!(x.iter().all(|v| v.is_finite() && v.abs() < 2.0));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_voice_off_its_note_is_pulled_onto_it_without_allocating() {
         let rate = 16_000;

@@ -95,6 +95,7 @@ fn restored(audio: &Audio, restorer: &dyn Restorer) -> Layer {
     layer
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn an_intact_song_passes_bit_exact_whatever_the_model_says() {
     let n = 200_000;
@@ -121,6 +122,7 @@ fn an_intact_song_passes_bit_exact_whatever_the_model_says() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn a_song_cut_at_16_khz_gets_the_models_top_and_keeps_its_own_below() {
     let n = PIECE;
@@ -139,6 +141,7 @@ fn a_song_cut_at_16_khz_gets_the_models_top_and_keeps_its_own_below() {
     assert!((10.0 * top.log10()).abs() < 1.0, "top at {:.2} dB of the model's", 10.0 * top.log10());
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn pieces_join_without_a_seam() {
     let n = 4 * 49_152 + 1_000;
@@ -159,6 +162,7 @@ fn pieces_join_without_a_seam() {
     assert!(worst <= peak * 2e-4, "worst {worst} at frame {at} of {n} against a peak of {peak}");
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn the_playhead_piece_comes_first_and_a_song_that_left_stops() {
     let audio = cut_song(MODEL_RATE, 6 * 49_152, 12_000.0);
@@ -188,6 +192,7 @@ fn the_playhead_piece_comes_first_and_a_song_that_left_stops() {
     assert_eq!(layer.encode(), None, "a layer only part made is not kept");
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn a_kept_layer_comes_back_the_same() {
     let audio = cut_song(MODEL_RATE, 3 * 49_152, 12_000.0);
@@ -201,6 +206,7 @@ fn a_kept_layer_comes_back_the_same() {
     assert!(Layer::decode(b"DJSLAY01").is_none());
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn where_the_top_ends_is_found_from_the_spectrum() {
     for rate in [44_100, MODEL_RATE] {
@@ -212,6 +218,7 @@ fn where_the_top_ends_is_found_from_the_spectrum() {
     assert_eq!(top_end(&Audio::from_frames(MODEL_RATE, vec![[0.0; 2]; 50_000])), None);
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn a_song_at_44_1_khz_is_restored_at_its_own_rate() {
     let rate = 44_100;
@@ -248,6 +255,7 @@ fn the_layer_fades_in_over_50_ms() {
     assert_eq!(cover_step(0.1, false, 2_400, rate), 0.0);
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn a_whole_song_is_left_alone_and_a_cut_one_is_restored() {
     let model = Fake { piece: PIECE, f: mirror(0.5) };
@@ -291,6 +299,7 @@ fn restore_cost() {
 }
 
 /// The plain top is fooled by a codec's noise fill above its cut (an mp3 cut at 16 kHz, then opus); the shelf is not.
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn a_cut_under_noise_fill_is_found_at_its_shelf() {
     let n = 200_000;
@@ -312,6 +321,7 @@ fn a_cut_under_noise_fill_is_found_at_its_shelf() {
 }
 
 /// Under the pass frequency nothing is added, whatever the model makes there.
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
 #[test]
 fn nothing_under_the_pass_frequency_is_touched() {
     let n = PIECE;

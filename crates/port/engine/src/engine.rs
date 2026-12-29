@@ -5419,6 +5419,7 @@ mod tests {
 
     /// A deck's output lines up with its file to the frame: a click played from the start comes out as late as the
     /// limiter makes every tap, no more, and as a click.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_click_comes_out_on_its_frame() {
         for (rate, block) in [(44_100u32, 512), (48_000, 512), (44_100, 4_096), (44_100, 1_000)] {
@@ -5460,6 +5461,7 @@ mod tests {
 
     /// A deck started with a new gain plays its first block at that gain, not ramping from where the knob was while
     /// it stood silent (the rebuild heard a layer's first block up to 5 dB loud).
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_deck_starts_at_the_gain_it_starts_with() {
         let (reg, mut engine, mut input) = setup();
@@ -5481,6 +5483,7 @@ mod tests {
 
     /// A song still decoding waits for its frames: it is heard from its first frame, and a seek past what is decoded
     /// holds there until the frames come, then plays on from it.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_deck_waits_for_frames_not_decoded_yet() {
         let (reg, mut engine, mut input) = setup();
@@ -5516,6 +5519,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_color_fx_for_each_deck() {
         let (reg, mut engine, _input) = setup();
@@ -5540,6 +5544,7 @@ mod tests {
         assert_eq!(presets()[..4], [1.0, 5.0, 1.0, 1.0]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn link_follows_the_master_deck() {
         let (reg, mut engine, mut input) = setup();
@@ -5600,6 +5605,7 @@ mod tests {
         link.enable(false);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn plays_stems_with_their_own_volume_and_mute() {
         // The full mix is silent, so all sound comes from the stems: a tone
@@ -5645,6 +5651,7 @@ mod tests {
         assert_eq!(reg.get("[Channel2]", "stem_count").unwrap().get(), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn separated_stems_play_the_original_less_what_is_turned_down() {
         // The track is two tones; stem 1 holds the first, stem 2 the second.
@@ -5720,6 +5727,7 @@ mod tests {
         record(&mut engine, 3.0).into_iter().step_by(2).collect()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_stem_echoes_out_when_muted_with_its_effect_on() {
         let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
@@ -5750,6 +5758,7 @@ mod tests {
         assert!(tail > 0.03, "key-locked echo: {tail}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_stem_effect_adds_to_the_stem_and_stops_when_rung_out() {
         let (reg, mut engine, mut input) = setup();
@@ -5786,6 +5795,7 @@ mod tests {
         assert!(!fx.get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn high_quality_stems_take_over_without_a_click() {
         // The stems made on load hold the whole tone in stem 1; the better
@@ -5835,6 +5845,7 @@ mod tests {
         assert!(step < 0.02, "a click at the switch: {step}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn booth_follows_the_main_mix_at_its_own_level() {
         let (reg, mut engine, mut input) = setup();
@@ -5878,6 +5889,7 @@ mod tests {
         peak
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn deck_outputs_stay_silent_in_a_six_channel_buffer() {
         let (reg, mut engine, mut input) = setup();
@@ -5895,6 +5907,7 @@ mod tests {
         assert!(peak[8] == 0.0 && peak[14] == 0.0, "only deck 1 plays {peak:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn clean_deck_outputs_keep_what_the_eq_takes_out() {
         let (reg, mut engine, mut input) = setup();
@@ -5911,6 +5924,7 @@ mod tests {
         assert!(pre[6] < 0.1, "pre-fader is after the EQ {pre:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn post_fader_deck_outputs_follow_the_crossfader_and_add_up_to_master() {
         let (reg, mut engine, mut input) = setup();
@@ -5953,6 +5967,7 @@ mod tests {
         assert!(worst < 1e-4, "post-fader outputs miss the master by {worst}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_timed_start_plays_its_point_on_the_other_decks_sample() {
         let (reg, mut engine, mut input) = setup();
@@ -5991,6 +6006,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn an_external_mixer_gets_each_deck_at_full_level_and_no_master() {
         let (reg, mut engine, mut input) = setup();
@@ -6151,6 +6167,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn auto_gain_levels_tracks_and_glides_while_playing() {
         use crate::loudness::Loudness;
@@ -6178,6 +6195,7 @@ mod tests {
         assert!((20.0 * (full / levelled).log10() - 6.0).abs() < 0.2, "{levelled} {full}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loading_a_track_resets_fx_eq_gain_and_tempo() {
         let (reg, mut engine, mut input) = setup();
@@ -6236,6 +6254,7 @@ mod tests {
         assert!(slot(1, "enabled").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loading_a_track_brings_back_its_stems_and_lets_go_of_pad_fx() {
         let (reg, mut engine, mut input) = setup();
@@ -6276,6 +6295,7 @@ mod tests {
         assert!(!pad_slot().get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loading_a_track_cues_its_deck_in_the_headphones() {
         let (reg, mut engine, mut input) = setup();
@@ -6301,6 +6321,7 @@ mod tests {
         assert_eq!(cued()[..4], [false, true, false, false]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_hot_mix_is_limited_to_the_ceiling() {
         let (reg, mut engine, mut input) = setup();
@@ -6313,6 +6334,7 @@ mod tests {
         assert!(peak <= LIMIT_CEILING && peak > LIMIT_CEILING * 0.9, "{peak}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn recording_or_on_air_limits_true_peaks_to_the_air_ceiling() {
         let (reg, mut engine, mut input) = setup();
@@ -6367,6 +6389,7 @@ mod tests {
             .0
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn rate_dir_sets_which_way_the_tempo_fader_goes() {
         let (reg, mut engine, mut input) = setup();
@@ -6389,6 +6412,7 @@ mod tests {
         assert!(c("rate").get() < 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn pitch_reset_glides_pauses_and_jumps() {
         let (reg, mut engine, _input) = setup();
@@ -6422,6 +6446,7 @@ mod tests {
         assert!(!c("rate_reset").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn key_lock_and_key_shift() {
         let (reg, mut engine, mut input) = setup();
@@ -6461,6 +6486,7 @@ mod tests {
         assert_eq!(c("pitch").get(), 2.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn matches_keys_on_load() {
         let (reg, mut engine, mut input) = setup();
@@ -6651,6 +6677,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn plays_audio_and_loops() {
         let (reg, mut engine, mut input) = setup();
@@ -6682,6 +6709,7 @@ mod tests {
         assert!(run(&mut engine, 0.2) < 1e-3);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loop_in_marks_a_loop_until_loop_out_closes_it() {
         let (reg, mut engine, mut input) = setup();
@@ -6714,6 +6742,7 @@ mod tests {
         assert_eq!(ctl("beatloop_size").get(), 4.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sync_matches_tempo_and_hotcues_catch_fast_presses() {
         let (reg, mut engine, mut input) = setup();
@@ -6746,6 +6775,7 @@ mod tests {
         assert!(diff.min(1.0 - diff) < 0.01, "{} vs {}", phase(0), phase(1));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn synced_decks_follow_the_midi_clock_in_on_its_bars() {
         // The engine carries the clock's beat to this buffer in host time, smoothed from the wall clock, but the
@@ -6798,6 +6828,7 @@ mod tests {
         assert_eq!(reg.get("[Channel1]", "sync_leader").unwrap().get(), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn link_stops_leading_while_the_decks_follow_it() {
         let (reg, mut engine, _input) = setup();
@@ -6811,6 +6842,7 @@ mod tests {
         run(&mut engine, 0.01);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sync_matches_double_tempo_when_closer() {
         let (reg, mut engine, mut input) = setup();
@@ -6823,6 +6855,7 @@ mod tests {
         assert!((bpm2 - 160.0).abs() < 0.01, "{bpm2}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn beatsync_tempo_matches_tempo_only_and_the_chain_selector_steps_color_fx() {
         let (reg, mut engine, mut input) = setup();
@@ -6858,6 +6891,7 @@ mod tests {
         c.set_bool(false);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_deck_synced_while_stopped_starts_in_phase() {
         let (reg, mut engine, mut input) = setup();
@@ -6875,6 +6909,7 @@ mod tests {
         assert!((c("[Channel2]", "bpm").get() - 124.0).abs() < 0.01);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn fade_stop_plays_on_quietly_then_stops() {
         let (reg, mut engine, mut input) = setup();
@@ -6904,6 +6939,7 @@ mod tests {
     }
 
     /// `brake` slows a playing deck to a stop over its time; `spinback` plays it backwards, then stops it.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn brake_and_backspin_ramp_the_deck() {
         let (reg, mut engine, mut input) = setup();
@@ -6940,6 +6976,7 @@ mod tests {
         assert!(c("play").get_bool() && !c("scratch2_enable").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn vinyl_stop_winds_a_paused_deck_down() {
         let (reg, mut engine, mut input) = setup();
@@ -6983,6 +7020,7 @@ mod tests {
         assert_eq!(engine.decks[0].seconds(), at);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn play_starts_an_unsynced_deck_where_it_was_paused() {
         let (reg, mut engine, mut input) = setup();
@@ -7008,6 +7046,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_freshly_loaded_deck_starts_at_the_start() {
         let (reg, mut engine, mut input) = setup();
@@ -7025,6 +7064,7 @@ mod tests {
         assert!((0.0..0.03).contains(&moved), "moved {moved}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_synced_deck_starts_in_phase_within_the_beat() {
         let (reg, mut engine, mut input) = setup();
@@ -7060,6 +7100,7 @@ mod tests {
         step * phase_error(beat(0) / step, beat(1) / step).abs()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn quantize_size_sets_how_a_jump_lines_up() {
         let (reg, mut engine, mut input) = setup();
@@ -7083,6 +7124,7 @@ mod tests {
         assert!(step_gap(&engine, 0.5) < 0.01, "{}", step_gap(&engine, 0.5));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_hot_cue_is_set_on_the_quantize_step() {
         let (reg, mut engine, mut input) = setup();
@@ -7107,6 +7149,7 @@ mod tests {
 
     /// A controller's delete is pressed and let go between two blocks; it
     /// still deletes.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_quick_hot_cue_delete_counts() {
         let (reg, mut engine, mut input) = setup();
@@ -7121,6 +7164,7 @@ mod tests {
         assert!(!c("hotcue_1_enabled").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_pinned_leader_stays_leader_until_unpinned() {
         let (reg, mut engine, mut input) = setup();
@@ -7158,6 +7202,7 @@ mod tests {
         assert_eq!(c("[Channel1]", "sync_leader").get(), 1.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_hot_cue_on_a_synced_deck_lands_in_phase() {
         let (reg, mut engine, mut input) = setup();
@@ -7177,6 +7222,7 @@ mod tests {
         assert!(phase_gap(&engine) < 0.01, "{}", phase_gap(&engine));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn tempo_range_requests_preserve_speed_and_only_change_the_selected_deck() {
         let (reg, mut engine, _input) = setup();
@@ -7204,6 +7250,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn tempo_range_requests_respect_locks_and_reject_invalid_values() {
         let (reg, mut engine, _input) = setup();
@@ -7225,6 +7272,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn tempo_range_on_a_synced_follower_does_not_move_the_leader() {
         let (reg, mut engine, mut input) = setup();
@@ -7258,6 +7306,7 @@ mod tests {
         assert!((c("[Channel1]", "bpm").get() - 120.0).abs() < 0.01);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn either_fader_moves_both_synced_decks() {
         let (reg, mut engine, mut input) = setup();
@@ -7286,6 +7335,7 @@ mod tests {
         assert!((bpm("[Channel2]") - 128.0).abs() < 0.01, "{}", bpm("[Channel2]"));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sync_goes_past_the_fader_range_and_halves() {
         for (leader, own, want) in [(120.0, 132.0, 120.0), (140.0, 70.0, 70.0), (80.0, 113.0, 80.0)] {
@@ -7300,6 +7350,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn sync_catches_up_drift_without_jumping() {
         let (reg, mut engine, mut input) = setup();
@@ -7328,6 +7379,7 @@ mod tests {
         assert!(phase_gap(&engine) < 0.01, "{}", phase_gap(&engine));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_nudge_on_a_synced_deck_is_kept() {
         let (reg, mut engine, mut input) = setup();
@@ -7350,6 +7402,7 @@ mod tests {
         assert!((phase_gap(&engine) - nudged).abs() < 0.01, "{} vs {nudged}", phase_gap(&engine));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn an_empty_hot_cue_saves_the_playing_loop() {
         let (reg, mut engine, mut input) = setup();
@@ -7430,6 +7483,7 @@ mod tests {
         assert_eq!(c("hotcue_21_color").get(), crate::controls::hotcue_default_color(20));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn controls_mappings_use_by_other_names_work() {
         let (reg, mut engine, mut input) = setup();
@@ -7476,6 +7530,7 @@ mod tests {
         assert!(reg.get("[Channel1]", "cue_cdj").is_some() && reg.get("[Channel1]", "wheel").is_some());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loops_jumps_and_sync_follow_a_dynamic_grid() {
         use crate::beats::{BeatGrid, GridMarker};
@@ -7534,6 +7589,7 @@ mod tests {
         assert!((edits[0].2 - 1.0).abs() < 0.05);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn mapping_controls_beat_prev_loop_anchor_and_match_alignment() {
         let (reg, mut engine, mut input) = setup();
@@ -7596,6 +7652,7 @@ mod tests {
         assert!((edits[0] + 0.135).abs() < 0.04, "{}", edits[0]);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn deck_bpm_tap_sets_the_tracks_tempo_and_reloop_exit_reloops() {
         let (reg, mut engine, mut input) = setup();
@@ -7636,6 +7693,7 @@ mod tests {
         assert!(!ctl("loop_enabled").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_loop_set_by_its_positions_is_the_one_reloop_takes() {
         let (reg, mut engine, mut input) = setup();
@@ -7665,6 +7723,7 @@ mod tests {
         assert!((3.0..5.05).contains(&at), "still in the loop, at {at} s");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn stops_at_track_end() {
         let (reg, mut engine, mut input) = setup();
@@ -7691,6 +7750,7 @@ mod tests {
         record(&mut engine, 1.5)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_metronome_clicks_on_each_beat_of_the_grid() {
         let mut t = (*short_track(120.0, 4.0)).clone();
@@ -7726,6 +7786,7 @@ mod tests {
         (e / a.len() as f32).sqrt()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_track_at_another_rate_keeps_its_highs_read_finely() {
         // A 16 kHz tone at 44.1 kHz, read as a 48 kHz output would.
@@ -7784,6 +7845,7 @@ mod tests {
         (20.0 * level.log10(), 10.0 * (rest / out.len() as f64 / (level * level / 2.0)).log10())
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_track_at_44_1_khz_is_flat_to_20_khz_with_no_images_heard() {
         let mut said = String::new();
@@ -7823,6 +7885,7 @@ mod tests {
         20.0 * (2.0 * (s * s + c * c).sqrt() / out.len() as f64).log10()
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_track_sped_up_half_again_folds_no_highs_back_down() {
         // A 48 kHz track at 48 kHz played half as fast again: a 20 kHz tone would come out at 30 kHz, past the
@@ -7850,6 +7913,7 @@ mod tests {
         assert!(Sinc::at(2.01).is_none() && Sinc::at(0.49).is_none(), "scratching and winding read as a record");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn every_effect_changes_the_deck_and_bypasses_when_off() {
         let track = short_track(124.0, 4.0);
@@ -7874,6 +7938,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn effects_follow_routing_to_main_and_mix() {
         let track = short_track(124.0, 4.0);
@@ -7894,6 +7959,7 @@ mod tests {
         assert_eq!(rms_difference(&dry, &render(&track, on_main(0.0))), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn super1_moves_metas_and_selector_cycles_effects() {
         let (reg, mut engine, _input) = setup();
@@ -7933,6 +7999,7 @@ mod tests {
         assert_eq!(crate::effect_name(slot(1, "loaded_effect").get()), "");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn fast_scrubbing_is_softened() {
         let sr = 48_000.0;
@@ -7954,6 +8021,7 @@ mod tests {
         assert!(rms(6_000.0, 30.0) < 0.05, "{}", rms(6_000.0, 30.0));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn waveform_drag_glides_to_the_pointer() {
         let (reg, mut engine, mut input) = setup();
@@ -7981,6 +8049,7 @@ mod tests {
         assert!((seconds() - 54.0).abs() < 0.05, "{}", seconds());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn overview_drag_is_silent_and_resumes_where_let_go() {
         let (reg, mut engine, mut input) = setup();
@@ -8005,6 +8074,7 @@ mod tests {
         assert!(seconds() > 30.05 && seconds() < 30.2, "{}", seconds());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn scratching_backwards_and_jog() {
         let (reg, mut engine, mut input) = setup();
@@ -8060,6 +8130,7 @@ mod tests {
         assert!(run(&mut engine, 0.2) > 0.01, "heard again after searching");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn turning_the_jog_rim_bends_the_speed() {
         let (reg, mut engine, mut input) = setup();
@@ -8101,6 +8172,7 @@ mod tests {
         assert!((seconds() - start - 0.2).abs() < 0.01, "{}", seconds() - start);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn reverseroll_and_loop_rolls_return_to_the_slip_position() {
         let (reg, mut engine, mut input) = setup();
@@ -8133,6 +8205,7 @@ mod tests {
 
     /// A roll held by a lane on the deck's own grid is let go on its beat: counted from the heard playhead, which
     /// the roll holds in place, its release never came and the song stood still.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_laned_roll_is_let_go_on_its_beat() {
         use crate::automation::{LaneClock, LaneCommand, Points, Shape};
@@ -8160,6 +8233,7 @@ mod tests {
 
     /// A reverse laid ahead on the grid starts on its beat to the frame: beat 8 at 120 BPM from a first beat at
     /// 0.1 s is 4.1 s into the track.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_timed_reverse_lands_on_its_beat() {
         let (reg, mut engine, mut input) = setup();
@@ -8185,6 +8259,7 @@ mod tests {
         assert!((turned - 4.1).abs() < 0.03, "reversed at {turned}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_roll_let_go_as_the_next_is_pressed_keeps_rolling() {
         let (reg, mut engine, mut input) = setup();
@@ -8210,6 +8285,7 @@ mod tests {
         assert!((seconds() - (start + 1.01)).abs() < 0.03, "{}", seconds());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn slicer_loops_its_section_and_plays_each_beat_in_time() {
         let (reg, mut engine, mut input) = setup();
@@ -8261,6 +8337,7 @@ mod tests {
         assert!(!ctl("slicer_1_status").get_bool() && !ctl("slicer_5_status").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_slicer_pad_switches_the_slicer_on() {
         let (reg, mut engine, mut input) = setup();
@@ -8281,6 +8358,7 @@ mod tests {
         assert!((ctl("loop_end_position").get() - 5.6).abs() < 1e-6);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn freeze_repeats_a_slice_of_the_beat_and_slips_back() {
         let (reg, mut engine, mut input) = setup();
@@ -8310,6 +8388,7 @@ mod tests {
         assert!((seconds() - expected).abs() < 0.04, "{} vs {expected}", seconds());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn slip_mode_returns_when_each_trick_ends() {
         let (reg, mut engine, mut input) = setup();
@@ -8385,6 +8464,7 @@ mod tests {
         near(start + 1.01);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn slip_mode_leaves_a_paused_deck_and_plain_jumps_alone() {
         let (reg, mut engine, mut input) = setup();
@@ -8422,6 +8502,7 @@ mod tests {
         assert_eq!(ctl("slip_position").get(), -1.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn slip_switched_off_mid_loop_returns_and_ends_the_loop() {
         let (reg, mut engine, mut input) = setup();
@@ -8443,6 +8524,7 @@ mod tests {
         assert!((seconds() - (start + 2.51)).abs() < 0.03, "{}", seconds());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn keyboard_pads_play_the_last_hot_cue_shifted() {
         let (reg, mut engine, mut input) = setup();
@@ -8483,6 +8565,7 @@ mod tests {
         assert_eq!(ctl("pitch_adjust").get(), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn short_beat_loops_and_rolls_exist() {
         let (reg, _engine, _input) = setup();
@@ -8491,6 +8574,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn transport_buttons_and_indicators() {
         let (reg, mut engine, mut input) = setup();
@@ -8560,6 +8644,7 @@ mod tests {
         assert!(reg.get("[Main]", "vu_meter_left").unwrap().get() > 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn hot_cue_goto_cueloop_beatloop_value_and_loop_remove() {
         let (reg, mut engine, mut input) = setup();
@@ -8599,6 +8684,7 @@ mod tests {
         assert!(ctl("loop_enabled").get_bool() && ctl("beatloop").get() == 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn hot_cue_gotoandloop_jumps_there_and_plays_a_beat_loop() {
         let (reg, mut engine, mut input) = setup();
@@ -8625,6 +8711,7 @@ mod tests {
         assert_eq!(ctl("hotcue_focus").get(), 3.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn cue_previews_while_held_unless_set_and_return() {
         let (reg, mut engine, mut input) = setup();
@@ -8667,6 +8754,7 @@ mod tests {
         ctl("cue_default").set_bool(false);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn triplet_and_dotted_sizes_have_pads() {
         let (reg, _engine, _input) = setup();
@@ -8682,6 +8770,7 @@ mod tests {
         assert_eq!(crate::controls::size_name(0.0625), "0.0625");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn upfader_curves() {
         for v in [0.0, 0.3, 1.0] {
@@ -8692,6 +8781,7 @@ mod tests {
         assert_eq!(upfader(0.0, 1.0), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn crossfader_curves() {
         let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
@@ -8714,6 +8804,7 @@ mod tests {
         assert_eq!(xfader_gains(-1.0 + 0.1, 2, 0.05)[1], 1.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn crossfader_cut_in_control() {
         let (reg, mut engine, mut input) = setup();
@@ -8734,6 +8825,7 @@ mod tests {
         assert!(partly > 0.0 && open > partly * 1.2, "{partly} {open}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn decks_follow_their_crossfader_side() {
         // Deck 3 starts on the left, deck 4 on the right.
@@ -8758,6 +8850,7 @@ mod tests {
         assert!(loud(Some(1.0), -1.0) && loud(Some(1.0), 1.0));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn disabled_crossfader_plays_every_deck() {
         let loud = |enabled: bool, autodj: bool| {
@@ -8783,6 +8876,7 @@ mod tests {
         std::array::from_fn(|d| reg.get(&crate::deck_group(d), "orientation").unwrap().get())
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn deck_3_syncs_to_the_playing_deck_4() {
         let (reg, mut engine, mut input) = setup();
@@ -8797,6 +8891,7 @@ mod tests {
         assert_eq!(engine.sync_leader, Some(3));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn split_cue_puts_the_cue_left_and_the_main_mix_right() {
         let (reg, mut engine, mut input) = setup();
@@ -8826,6 +8921,7 @@ mod tests {
         assert!(peak[3] < 1e-4, "main right {peak:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_groove_box_ejects_its_decks_track() {
         let (reg, mut engine, mut input) = setup();
@@ -8839,6 +8935,7 @@ mod tests {
         assert!(reg.get("[Groove1]", "enabled").unwrap().get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn eject_clears_the_deck() {
         let (reg, mut engine, mut input) = setup();
@@ -8869,6 +8966,7 @@ mod tests {
         assert!(run(&mut engine, 0.1) < 1e-4, "only EQ ringing is left");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn mute_balance_and_quick_effect_bypass() {
         let track = short_track(124.0, 4.0);
@@ -8890,6 +8988,10 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, ignore = "times the engine: only an optimized build means anything")]
     fn stays_cheap_with_every_effect_on() {
+        // A speed budget: llvm-cov's counters (it sets LLVM_PROFILE_FILE) slow every line, so there it says nothing.
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            return;
+        }
         let (reg, mut engine, mut input) = setup();
         load(&mut input, 0, short_track(124.0, 12.0));
         load(&mut input, 1, short_track(128.0, 12.0));
@@ -8923,6 +9025,10 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, ignore = "times the engine: only an optimized build means anything")]
     fn keeps_up_under_stress() {
+        // A speed budget: llvm-cov's counters (it sets LLVM_PROFILE_FILE) slow every line, so there it says nothing.
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            return;
+        }
         const FRAMES: usize = 256;
         let (reg, mut engine, mut input) = setup();
         let seconds: f64 = std::env::var("DJSUGAR_STRESS_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(6.0);
@@ -9001,6 +9107,10 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, ignore = "times the engine: only an optimized build means anything")]
     fn a_busy_ride_on_every_deck_stays_in_budget() {
+        // A speed budget: llvm-cov's counters (it sets LLVM_PROFILE_FILE) slow every line, so there it says nothing.
+        if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+            return;
+        }
         use crate::automation::{Points, Pulse, Shape};
         const FRAMES: usize = 256;
         let time = |lanes: bool| {
@@ -9111,6 +9221,7 @@ mod tests {
         2.0 * (re * re + im * im).sqrt() / x.len() as f64
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_test_tone_beeps_in_the_master_or_the_headphones() {
         let (reg, mut engine, _input) = setup();
@@ -9138,6 +9249,7 @@ mod tests {
         assert!(peak(&run(2)) < 1e-6);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_microphone_is_heard_while_talkover_is_on() {
         let (reg, mut engine, _input) = setup();
@@ -9169,6 +9281,7 @@ mod tests {
         assert!(!mic("input_configured").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_music_ducks_under_the_microphone() {
         let (reg, mut engine, mut input) = setup();
@@ -9197,6 +9310,7 @@ mod tests {
         assert!((level / music - 1.0).abs() < 0.03, "{}", level / music);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_microphone_has_its_own_effects() {
         let (reg, mut engine, mut input) = setup();
@@ -9236,6 +9350,7 @@ mod tests {
         assert!(reg.get("[EffectRack1_EffectUnit1]", "group_[Microphone]_enable").is_some());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_auxiliary_input_joins_the_music() {
         use crate::inputs::MIXER;
@@ -9259,6 +9374,7 @@ mod tests {
         assert!(peak(&out[out.len() / 2..]) < 1e-4);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn eight_auxiliary_inputs_start_off_and_pan() {
         use crate::inputs::{AUXILIARY_8, NUM_AUXILIARIES};
@@ -9302,6 +9418,7 @@ mod tests {
         assert_eq!(live.get(), (AUXILIARY_8 + 1) as f64);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn latency_is_timed_through_a_loopback() {
         let (reg, mut engine, mut input) = setup();
@@ -9336,6 +9453,7 @@ mod tests {
         assert!(found >= late as f64 && found <= (late + 1024) as f64, "{found}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn timecode_vinyl_drives_a_deck() {
         let (reg, mut engine, mut input) = setup();
@@ -9404,6 +9522,7 @@ mod tests {
         out
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_deck_plays_the_mixer_strips_summed() {
         use crate::inputs::{AUXILIARY_2, MIXER};
@@ -9510,6 +9629,7 @@ mod tests {
         peak(&out[(SR as usize / 2) * 2..])
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn only_mixer_strips_with_fx_on_go_through_the_decks_effects() {
         // Either strip with FX on echoes on after the burst.
@@ -9520,6 +9640,7 @@ mod tests {
         assert!(dry < 1e-4, "{dry}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_mixer_channel_goes_through_the_decks_effects_by_default() {
         // As the app does it: the Mixer on deck 1, a channel switched on,
@@ -9554,6 +9675,7 @@ mod tests {
         assert!(tail > 0.01, "the reverb rings on after the burst: {tail}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_mic_as_a_mixer_strip_talks_over_and_ducks_the_rest() {
         use crate::inputs::MIXER;
@@ -9614,6 +9736,7 @@ mod tests {
         assert!(off < 0.005, "{off}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_mixer_strip_cues_in_the_headphones() {
         use crate::inputs::MIXER;
@@ -9629,6 +9752,7 @@ mod tests {
         assert!(engine.inputs[AUXILIARY].in_mixer);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn an_aux_input_left_on_is_quiet_without_a_deck() {
         use crate::inputs::MIXER;
@@ -9648,6 +9772,7 @@ mod tests {
         assert!(level_at(&out[out.len() / 2..], 500.0) > 0.1);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_instrument_joins_the_mixer_when_asked() {
         use crate::inputs::{INSTRUMENT, MIXER};
@@ -9665,6 +9790,7 @@ mod tests {
         assert!(engine.inputs[INSTRUMENT].in_mixer);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_mixer_channel_plays_the_mixer_decks_groove_box() {
         use crate::inputs::{AUXILIARIES, MIXER};
@@ -9697,6 +9823,7 @@ mod tests {
         assert!(run(&mut engine, 0.3) < 1e-4);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn passthrough_plays_the_decks_own_input_until_turned_off() {
         let (reg, mut engine, _) = setup();
@@ -9721,6 +9848,7 @@ mod tests {
         assert_eq!(ch("live_input").get(), 1.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_deck_plays_a_live_input_through_its_channel() {
         let (reg, mut engine, mut input) = setup();
@@ -9779,6 +9907,7 @@ mod tests {
         assert_eq!(ch(2, "live_input").get(), 0.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_looper_deck_records_its_input_and_plays_it_back() {
         let (reg, mut engine, mut input) = setup();
@@ -9815,6 +9944,7 @@ mod tests {
         assert!(!lp("enabled").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn an_untouched_trim_is_set_from_the_inputs_first_seconds() {
         let (reg, mut engine, _input) = setup();
@@ -9842,6 +9972,7 @@ mod tests {
         assert_eq!(ch(2, "live_trim").get(), 3.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_live_deck_has_trim_pan_a_safety_limiter_and_starts_on_thru() {
         let (reg, mut engine, mut input) = setup();
@@ -9912,6 +10043,7 @@ mod tests {
         out
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn key_lock_at_normal_speed_plays_the_track_as_it_is_and_comes_back_to_it_without_a_click() {
         let plain = play_tone(false, 40, |_, _| {});
@@ -9925,6 +10057,7 @@ mod tests {
         assert!(roughness(&moved) < 0.0003, "{}", roughness(&moved));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_deck_lined_up_but_stopped_does_no_work() {
         let (reg, mut engine, mut input) = setup();
@@ -9939,6 +10072,7 @@ mod tests {
         assert!(d.quiet && !d.shifter.is_active(), "the stopped deck is skipped and its stretcher idle");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn loading_the_master_deck_keeps_the_synced_deck_steady() {
         // Deck 1 syncs to deck 2, which is stopped; deck 2 then loads a
@@ -9978,6 +10112,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_leader_analysed_after_loading_keeps_the_playing_deck_steady() {
         // Deck 1 plays synced to deck 2, the pinned leader; deck 2 loads a
@@ -10006,6 +10141,7 @@ mod tests {
         assert_eq!(c1("rate").get(), rate);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn jumps_and_loops_do_not_click() {
         let steady = roughness(&play_tone(false, 100, |_, _| {}));
@@ -10040,6 +10176,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn key_lock_holds_through_nudges_without_clicks() {
         // Deck 1 plays 4% fast with key lock, so the stretcher and playing
@@ -10074,6 +10211,7 @@ mod tests {
         assert!(scratch < 4.0 * steady, "scratch: {scratch}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn filter_moves_do_not_click() {
         let steady = roughness(&play_tone(false, 100, |_, _| {}));
@@ -10095,6 +10233,7 @@ mod tests {
         assert!(wild < 0.005, "{wild}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_groove_box_plays_through_its_deck_channel() {
         let (reg, mut engine, _input) = setup();
@@ -10122,6 +10261,7 @@ mod tests {
         assert!(!g("enabled").get_bool());
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_groove_box_follows_the_playing_deck() {
         let (reg, mut engine, mut input) = setup();
@@ -10142,6 +10282,7 @@ mod tests {
         assert!((shown - step).abs() <= 1.0 || (shown - step).abs() >= 15.0, "{shown} vs {step}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_groove_box_can_keep_its_own_tempo_or_halve_the_mixs() {
         let (reg, mut engine, mut input) = setup();
@@ -10163,6 +10304,7 @@ mod tests {
         assert_eq!(g("bpm").get(), 100.0);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn no_allocations_in_audio_callback() {
         // Four decks playing through their filters and effect units, the
@@ -10192,6 +10334,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_first_block_after_warm_up_neither_allocates_nor_faults() {
         // The phone's first callback took 45 ms touching the engine's memory for the first time. A busy machine
@@ -10214,6 +10357,7 @@ mod tests {
         panic!("page faults in the first block of every warmed engine: {seen:?}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn a_second_deck_starts_without_allocating() {
         // One deck playing, a second loaded and still: pressing play on the second, its first callbacks (as the
@@ -10234,6 +10378,7 @@ mod tests {
         }
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn songs_put_on_a_deck_are_not_freed_on_the_audio_thread_while_the_loader_is_busy() {
         // The loader, busy decoding, takes nothing back: the songs the deck lets go of wait for it, each the
@@ -10256,6 +10401,7 @@ mod tests {
         assert_eq!(back, PARKED, "handed back once there is room");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_engine_says_where_its_time_went_and_which_deck_got_other_audio() {
         let (_, mut engine, mut input) = setup();
@@ -10273,6 +10419,7 @@ mod tests {
         drop(reader);
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn eq_enabled_and_rack_mix_flatten_the_eq() {
         let (reg, mut engine, mut input) = setup();
@@ -10295,6 +10442,7 @@ mod tests {
         assert!(dry > open * 0.8, "an EQ mixed out is flat {dry} {open}");
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn effect_rack_controls_mappings_use_exist() {
         let (reg, _engine, _input) = setup();
@@ -10370,6 +10518,7 @@ mod layer_tests {
         (audio, exact)
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn the_layer_is_read_exactly_where_the_song_is_at_any_speed() {
         let n = 40_000;
@@ -10413,6 +10562,7 @@ mod layer_tests {
         assert_eq!(off.frame(7_000), audio.frame(7_000));
     }
 
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn frames_mixed_once_read_as_frames_mixed_for_every_tap() {
         let n = 40_000;
