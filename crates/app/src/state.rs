@@ -20415,7 +20415,15 @@ pub(crate) mod tests {
             let (mut s, mut p) = side_open(0);
             s.view = view;
             s.settings.set(crate::settings::Opt::Calm, u8::from(calm));
+            // A view that rises in as it opens (Games) is idle once that has settled, at 60 frames a second.
+            s.games.springs.step = Some(1.0 / 60.0);
             wide(&mut s, &mut p);
+            for _ in 0..240 {
+                if !s.games_moving() {
+                    break;
+                }
+                wide(&mut s, &mut p);
+            }
             wide(&mut s, &mut p);
             let a = p.fingerprint(0);
             s.tick();

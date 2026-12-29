@@ -988,6 +988,7 @@ impl State {
                 || k.check.is_some()
                 || k.mic_wait.is_some()
                 || k.scroll.moving()
+                || self.games.springs.moving()
                 || crate::listen::covers_coming(self))
     }
 }
