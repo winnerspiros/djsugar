@@ -2886,6 +2886,17 @@ impl State {
     /// Puts the whole file of deck `d`'s song in place of the part read while it came, at the same point in it
     /// and playing as it was, so the change is not heard as a new start.
     fn whole(&mut self, d: usize, mut l: Loaded) {
+        if let Some(held) = &self.decks[d].loaded
+            && !same_song(&held.entry, &l.entry)
+        {
+            crate::log::note(&format!(
+                "deck {}: the whole file of \"{}\" is not put in place of \"{}\" it holds now",
+                d + 1,
+                l.entry.title,
+                held.entry.title
+            ));
+            return;
+        }
         let was = self.telemetry.decks[d];
         let rate = self.decks[d].loaded.as_ref().map_or(l.rate, |w| w.rate);
         let at = was.position * f64::from(l.rate) / f64::from(rate.max(1));
@@ -8244,6 +8255,13 @@ impl State {
             );
             let (d, n) = (*d, *n);
             std::thread::spawn(move || {
+                // A file not there yet whose song is still fetched is waited for, not read and failed.
+                if let Source::File(p) = &entry.source
+                    && !p.is_file()
+                    && let Some(g) = wait_written(p, std::time::Duration::from_secs(30))
+                {
+                    return coming(d, n, entry, &g, ears, &tx);
+                }
                 if let Err(back) = from_front(d, n, entry, ears, &tx) {
                     let (entry, why) = *back;
                     crate::log::note(&format!("\"{}\" is decoded whole before it plays: {why}", entry.title));
@@ -14439,8 +14457,18 @@ fn whole_instead(
     if let Some(p) = &whole {
         entry.source = Source::File(p.as_path().into());
     }
+    let expected = crate::hub::expected(&g.to).map_or(0.0, |e| e.0);
     let decoded = whole.as_ref().map(|p| match std::fs::read(p) {
-        Ok(b) => sugar_decode::bytes(b, entry.extension()).map_err(|e| e.to_string()),
+        Ok(b) => sugar_decode::bytes(b, entry.extension()).map_err(|e| e.to_string()).and_then(|t| {
+            // The file another try brought must be this song: one far longer or shorter is another's, as a
+            // 226 s song once took the place of a 70 s one on its deck.
+            let secs = t.frames.len() as f64 / f64::from(t.rate.max(1));
+            if whole_fits(expected, secs) {
+                Ok(t)
+            } else {
+                Err(format!("the file that came ({}) is {secs:.0} s, not the {expected:.0} s song", p.display()))
+            }
+        }),
         Err(e) => Err(e.to_string()),
     });
     let Some(Ok(t)) = decoded else {
@@ -14464,6 +14492,36 @@ fn whole_instead(
     let job = if playing { Job::Whole(d, n) } else { Job::Deck(d, n) };
     let l = analyse(&t, entry, true, &job, ears, tx, true, None);
     let _ = tx.send((job, Some(l)));
+}
+
+/// Whether a whole file of `secs` seconds can be the song the catalogue said is `expected` seconds long (0 for not
+/// known): another source's copy may be cut a little shorter or longer, never by a quarter of it.
+fn whole_fits(expected: f64, secs: f64) -> bool {
+    expected <= 0.0 || (secs - expected).abs() <= (expected * 0.25).max(15.0)
+}
+
+/// Whether the deck holding `held` holds the song `came` is a file of: the same title and artist.
+fn same_song(held: &Entry, came: &Entry) -> bool {
+    held.title == came.title && held.artist == came.artist
+}
+
+/// Waits a while for the file at `p` of a song whose fetch is under way: a fetch that restarted (as after a 403)
+/// has neither the file nor a download to it for a moment. The download once started, or none.
+fn wait_written(p: &std::path::Path, limit: std::time::Duration) -> Option<Arc<sugar_net::growing::Growing>> {
+    let (dir, stem) = (p.parent()?, p.file_stem()?.to_str()?);
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if p.is_file() {
+            return None;
+        }
+        if let Some(g) = sugar_net::growing::to(p) {
+            return Some(g);
+        }
+        if !sugar_net::growing::under_way(dir, stem) || std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// What is shown and kept of a decoded track: its waveforms, grid, key, lyrics, art and the parts that are not music.
@@ -15199,9 +15257,11 @@ impl State {
             self.toast = Some((format!("\"{}\" was not found", hit.title), crate::clock::now()));
             return;
         }
+        // A song still coming is not asked again however long it takes: a slow fetch was restarted three times
+        // from the same row, each a fetch of its own beside the others.
         if let Some((id, at)) = &self.listen_asked
             && *id == hit.id
-            && at.elapsed() < ASKED_AGAIN
+            && (at.elapsed() < ASKED_AGAIN || self.hub.coming(&hit.id))
         {
             // Taps that came on as it loaded each fetched it again on the other deck, mixed into, six in two seconds.
             // The one load stands, and each tap is answered on the screen rather than in silence.
@@ -21993,4 +22053,55 @@ fn roll_pad(size: f64) -> String {
 /// Stops Flow's lane on `[group],item`, or all of them with `None`.
 pub fn clear_lane(key: Option<(&str, &str)>) -> bool {
     djsugar_engine::automation::clear_lane(key)
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    /// The whole file another try brought takes a deck's place only when it can be the song: a 226 s file is
+    /// refused for a 70 s song, another source's 60 s copy is taken.
+    #[test]
+    fn a_whole_file_of_another_length_is_refused() {
+        assert!(!whole_fits(70.0, 226.0));
+        assert!(whole_fits(70.0, 60.0));
+        assert!(whole_fits(70.0, 70.4));
+        assert!(whole_fits(0.0, 226.0), "a song of no known length takes what came");
+    }
+
+    /// A handoff to a deck that holds another song now is refused.
+    #[test]
+    fn a_handoff_to_a_deck_with_another_song_is_refused() {
+        let umi = library::file("/c/YbZb5aXthv0.webm".into(), "UMI ZOOMI", "GRINDO x ANON", "");
+        let am = library::file("/c/am-27804607.m4a".into(), "am-27804607", "", "");
+        let umi_whole = library::file("/c/umi-audiomack.m4a".into(), "UMI ZOOMI", "GRINDO x ANON", "");
+        assert!(!same_song(&umi, &am));
+        assert!(same_song(&umi, &umi_whole), "its own whole file from another source is taken");
+    }
+
+    /// A file not written yet whose song is still fetched is waited for, not read and failed.
+    #[test]
+    fn a_file_not_yet_written_is_waited_for() {
+        let dir = std::env::temp_dir().join(format!("djsugar-wait-written-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("MdFNUUdAwaU.webm");
+        let song = sugar_net::growing::fetching(&dir, "MdFNUUdAwaU");
+        let q = p.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::write(&q, b"x").unwrap();
+        });
+        let at = std::time::Instant::now();
+        assert!(wait_written(&p, std::time::Duration::from_secs(5)).is_none());
+        assert!(p.is_file(), "returned once the file was there");
+        assert!(at.elapsed() >= std::time::Duration::from_millis(80));
+        writer.join().unwrap();
+        drop(song);
+        // With no fetch of it under way, nothing is waited for.
+        let none = dir.join("gone.webm");
+        let at = std::time::Instant::now();
+        assert!(wait_written(&none, std::time::Duration::from_secs(5)).is_none());
+        assert!(at.elapsed() < std::time::Duration::from_secs(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

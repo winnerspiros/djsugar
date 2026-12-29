@@ -1013,11 +1013,15 @@ fn fetch_watched(
                 out -= 1;
                 if out == 0 || matches!(e, sugar_net::Error::Stopped) {
                     won.store(true, Relaxed);
-                    return Err(e);
+                    return settle(&got, out, Err(e));
                 }
             }
-            // Called off, a path that hangs is not waited on.
-            Err(_) if stop.load(Relaxed) => return Err(sugar_net::Error::Stopped),
+            // Called off: the paths still asking are told to stop, and the song stays under way until they end,
+            // so a new ask of it waits for them and takes what they brought rather than fetching it twice.
+            Err(_) if stop.load(Relaxed) => {
+                won.store(true, Relaxed);
+                return settle(&got, out, Err(sugar_net::Error::Stopped));
+            }
             Err(_) => {
                 let still = began.elapsed().saturating_sub(std::time::Duration::from_millis(moved.load(Relaxed)));
                 if stalled(still, retried) {
@@ -1034,6 +1038,60 @@ fn fetch_watched(
             }
         }
     }
+}
+
+/// How long a fetch waits on the paths of one called off, and a new ask of a song on the fetch under way of it.
+const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Waits for the `out` paths of a fetch still asking to end, a while at most: the first file one brings is the
+/// fetch's, else `r`.
+fn settle(
+    got: &std::sync::mpsc::Receiver<(bool, Result<PathBuf>)>,
+    mut out: usize,
+    r: Result<PathBuf>,
+) -> Result<PathBuf> {
+    let until = std::time::Instant::now() + TURN_WAIT;
+    while out > 0 {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match got.recv_timeout(left) {
+            Ok((_, Ok(file))) => return Ok(file),
+            Ok((_, Err(_))) => out -= 1,
+            Err(_) => break,
+        }
+    }
+    r
+}
+
+/// The songs a fetch waits on another fetch of, by ID.
+static WAITING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a fetch waits for the one under way of the song `id`.
+fn waited_on(id: &str) -> bool {
+    WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|w| w == id)
+}
+
+/// Waits while the song `id` is fetched already, `limit` at most: false when called off meanwhile.
+fn wait_turn(
+    dir: &std::path::Path,
+    id: &str,
+    stop: &std::sync::atomic::AtomicBool,
+    limit: std::time::Duration,
+) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !sugar_net::growing::under_way(dir, id) {
+        return true;
+    }
+    crate::log::note(&format!("{id}: a fetch of it is under way already; this ask waits for it, none started beside"));
+    WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(id.to_owned());
+    let until = std::time::Instant::now() + limit;
+    while sugar_net::growing::under_way(dir, id) && !stop.load(Relaxed) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut w = WAITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(n) = w.iter().position(|x| x == id) {
+        w.remove(n);
+    }
+    !stop.load(Relaxed)
 }
 
 fn plain(sv: Service, e: &sugar_net::Error) -> String {
@@ -2825,6 +2883,11 @@ impl Hub {
         });
     }
 
+    /// Whether the song `id` is being fetched: asked of this hub, or a fetch of it called off whose paths still run.
+    pub fn coming(&self, id: &str) -> bool {
+        self.fetching.iter().any(|x| x.0 == id) || sugar_net::growing::under_way(&self.cache, id)
+    }
+
     pub fn fetch_hit(&mut self, h: &Hit, sv: Service, deck: usize) {
         if self.fetching.iter().any(|(id, ..)| *id == h.id) {
             crate::log::note(&format!("\"{}\" is being fetched already; that fetch brings it", h.title));
@@ -2851,6 +2914,12 @@ impl Hub {
         let (c, tx, dir) = (self.clients.clone(), self.tx.clone(), self.cache.clone());
         std::thread::spawn(move || {
             let began = std::time::Instant::now();
+            // One fetch a song: a try of it still under way (one called off whose paths still run) is waited
+            // for, and what it brought is taken, rather than a second fetch started beside it.
+            if !wait_turn(&dir, &id, &stop, TURN_WAIT) {
+                crate::log::note(&format!("{id}: called off while the fetch under way of it was waited for"));
+                return;
+            }
             // The picture and what viewers marked are asked for while the audio comes, not after it.
             let youtube = sv == Service::YouTube;
             // A song kept on the phone is handed on at once: its picture, kept beside it, is not asked again, and
@@ -2918,10 +2987,17 @@ impl Hub {
                 {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                let (path, id) = (path.clone(), id.clone());
+                let (path, id, own) = (path.clone(), id.clone(), dir.join(format!("{id}.jpg")));
                 let keep = move || {
-                    if let Some(bytes) = picture.and_then(|p| p.join().ok().flatten()) {
+                    // The picture got for the song's ID is kept beside the file that came, and beside the ID's
+                    // own name too: a deck that began on the video's file still coming looks for it there when
+                    // the sound came from another source instead.
+                    let bytes = picture.and_then(|p| p.join().ok().flatten()).or_else(|| known_picture(&id));
+                    if let Some(bytes) = bytes {
                         keep_picture(&path, &bytes);
+                        if own != path.with_extension("jpg") {
+                            keep_picture(&own, &bytes);
+                        }
                     }
                     // Asked once a track; a failed ask is made again the next time it is got. Not kept for a
                     // song that came from another service instead: the video's marks are not in its sound.
@@ -2957,7 +3033,10 @@ impl Hub {
                 return;
             }
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                if let Ok(path) = &r {
+                // A fetch of the same song waiting on this one takes the file instead.
+                if let Ok(path) = &r
+                    && !waited_on(&id)
+                {
                     let _ = std::fs::remove_file(path);
                 }
                 return;
@@ -3734,6 +3813,46 @@ struct Line {
 /// The best picture for a song: its own asked large, then the record's square cover from Deezer and Apple by the
 /// judged name, and only then a video's frames; each tried and why it was not taken is logged.
 fn find_picture(id: &str, art: &str, artist: &str, title: &str, youtube: bool) -> Option<Vec<u8>> {
+    // A song asked again, or got from another source after its first fetch was called off, keeps the picture
+    // already had for its ID.
+    if let Some(b) = known_picture(id) {
+        crate::log::note(&format!("picture for \"{title}\": the one had already for {id}"));
+        return Some(b);
+    }
+    let got = look_picture(id, art, artist, title, youtube);
+    if let Some(b) = &got {
+        know_picture(id, b);
+    }
+    got
+}
+
+/// The pictures had this session, by song ID, newest last.
+static PICTURES: std::sync::Mutex<Vec<(String, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+/// Pictures kept in memory at most.
+const PICTURES_KEPT: usize = 16;
+
+fn know_picture(id: &str, bytes: &[u8]) {
+    if id.is_empty() {
+        return;
+    }
+    let mut all = PICTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(i, _)| i != id);
+    all.push((id.to_owned(), bytes.to_vec()));
+    let n = all.len();
+    all.drain(..n.saturating_sub(PICTURES_KEPT));
+}
+
+/// The picture had already this session for the song `id`.
+fn known_picture(id: &str) -> Option<Vec<u8>> {
+    PICTURES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(i, _)| i == id)
+        .map(|p| p.1.clone())
+}
+
+fn look_picture(id: &str, art: &str, artist: &str, title: &str, youtube: bool) -> Option<Vec<u8>> {
     let large = ["maxresdefault", "hq720"].map(|size| sugar_net::youtube::art(id, size));
     let small = ["sddefault", "hqdefault"].map(|size| sugar_net::youtube::art(id, size));
     // A 16:9 frame is often the cover shown small inside a blurred copy of itself: a square one is worth more.
@@ -4263,6 +4382,61 @@ fn every_page(
 
 #[cfg(test)]
 mod tests {
+    /// A song asked again while a fetch of it is under way waits for that one: one fetch an ID.
+    #[test]
+    fn one_fetch_per_id_a_second_ask_waits_for_the_first() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::path::Path::new("/one-fetch-per-id-test");
+        let stop = AtomicBool::new(false);
+        assert!(super::wait_turn(dir, "YbZb5aXthv0", &stop, std::time::Duration::from_secs(5)), "none under way");
+        let first = sugar_net::growing::fetching(dir, "YbZb5aXthv0");
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(first);
+        });
+        let at = std::time::Instant::now();
+        assert!(super::wait_turn(dir, "YbZb5aXthv0", &stop, std::time::Duration::from_secs(5)));
+        assert!(at.elapsed() >= std::time::Duration::from_millis(100), "waited for the first fetch to end");
+        assert!(!super::waited_on("YbZb5aXthv0"));
+        ends.join().unwrap();
+        // Called off while it waits, it starts nothing.
+        let _held = sugar_net::growing::fetching(dir, "other-id");
+        stop.store(true, Ordering::Relaxed);
+        assert!(!super::wait_turn(dir, "other-id", &stop, std::time::Duration::from_secs(5)));
+    }
+
+    /// A fetch called off waits for the paths it started and takes the file one brought.
+    #[test]
+    fn a_called_off_fetch_takes_what_its_paths_still_bring() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send((false, Err(sugar_net::Error::Stopped))).unwrap();
+        tx.send((true, Ok(std::path::PathBuf::from("/c/am.m4a")))).unwrap();
+        let r = super::settle(&rx, 2, Err(sugar_net::Error::Stopped));
+        assert_eq!(r.ok(), Some(std::path::PathBuf::from("/c/am.m4a")));
+    }
+
+    /// The picture got for a YouTube ID stays the song's when its sound comes from another source or it is asked
+    /// again: it is not lost, nor looked for on the net again.
+    #[test]
+    fn picture_kept_across_a_source_swap() {
+        // A 720x720 JPEG's header, as the video's picture was.
+        let mut jpg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 17, 8];
+        jpg.extend(720u16.to_be_bytes());
+        jpg.extend(720u16.to_be_bytes());
+        jpg.extend([3, 0, 0, 0, 0]);
+        super::know_picture("umi-zoomi-test", &jpg);
+        assert_eq!(super::find_picture("umi-zoomi-test", "", "GRINDO", "UMI ZOOMI", true), Some(jpg.clone()));
+        let dir = std::env::temp_dir().join(format!("djsugar-pic-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (came, own) = (dir.join("am-9.m4a"), dir.join("umi-zoomi-test.jpg"));
+        let bytes = super::known_picture("umi-zoomi-test").unwrap();
+        super::keep_picture(&came, &bytes);
+        super::keep_picture(&own, &bytes);
+        assert_eq!(std::fs::read(came.with_extension("jpg")).unwrap(), jpg);
+        assert_eq!(std::fs::read(&own).unwrap(), jpg);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_load_with_nothing_in_for_8_s_is_asked_again_once() {
         let s = std::time::Duration::from_secs;
