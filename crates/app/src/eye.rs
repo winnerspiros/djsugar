@@ -26,6 +26,8 @@ pub struct Eye {
     /// After a scan, the lamp being confirmed, and the room as scanned until it is kept.
     pub confirm: Option<usize>,
     pub room: Option<Room>,
+    /// Whether the kept room was looked for on disk: once, as with none kept every frame read the disk.
+    pub looked: bool,
 }
 
 impl Default for Eye {
@@ -40,6 +42,7 @@ impl Default for Eye {
             scan: None,
             confirm: None,
             room: None,
+            looked: false,
         }
     }
 }
@@ -111,7 +114,7 @@ impl Eye {
 
     /// The venue's room kept from an earlier scan, read once when nothing newer is held.
     pub fn load(&mut self, dir: Option<&std::path::Path>) {
-        if self.room.is_none() {
+        if self.room.is_none() && !std::mem::replace(&mut self.looked, true) {
             self.room = dir.and_then(|d| Room::load(d, VENUE));
         }
     }

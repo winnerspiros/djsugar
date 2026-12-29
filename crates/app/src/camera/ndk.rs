@@ -116,6 +116,10 @@ pub struct Session {
     shown: Arc<Reader>,
 }
 
+// SAFETY: the NDK camera objects (manager, device, session, request, outputs) and image readers may be used and
+// freed from any thread; the session is opened on its own thread and then only used by the one that holds it.
+unsafe impl Send for Session {}
+
 impl Session {
     pub fn open() -> Result<Self, String> {
         let grey = ImageReader::new(READ.0, READ.1, ImageFormat::YUV_420_888, 3).map_err(|e| e.to_string())?;

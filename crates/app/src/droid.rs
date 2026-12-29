@@ -87,6 +87,11 @@ mod beat {
         AT.store(0, Ordering::Release);
     }
 
+    /// Lets go of a callback asked for that never came, so the next ask posts a fresh one.
+    pub fn drop_due() {
+        DUE.store(0, Ordering::Release);
+    }
+
     /// When the callback asked for is due, in ns; 0 when none is waited for.
     pub fn due() -> i64 {
         DUE.load(Ordering::Acquire)
@@ -286,6 +291,11 @@ struct Beat {
     pressed: u32,
     /// From each press's own time, as the phone stamped it, to its frame handed to the GPU, in ms.
     answered: Vec<f32>,
+    /// Refreshes asked for in a row that never called back, and when the clock took over (ns) with the refresh
+    /// seen then, to try the choreographer again.
+    missed: u8,
+    off_at: i64,
+    off_seen: i64,
 }
 
 impl Beat {
@@ -293,6 +303,11 @@ impl Beat {
     const PERIOD: i64 = 8_333_333;
     /// A refresh asked for and not come in this long is taken as the choreographer not calling back.
     const DEAF: i64 = 250_000_000;
+    /// Callbacks missed in a row before the clock takes over: one stall of the app's own thread (a slow tick
+    /// keeps the looper from running the callback) is no deaf choreographer.
+    const MISSES: u8 = 4;
+    /// How often, spaced by the clock, the choreographer is asked again.
+    const RETRY: i64 = 2_000_000_000;
 }
 
 impl Beat {
@@ -307,15 +322,42 @@ impl Beat {
         }
         let asked = beat::due();
         if asked != 0 && now - asked > Self::DEAF {
-            self.on = false;
-            crate::log::note("the screen's refreshes do not call the app back: its frames are spaced by the clock");
-            return;
+            // Asked and not come: after a stall the looper never ran it; post a fresh one, and only after several
+            // misses in a row is the choreographer taken as deaf (and asked again later, see `retry`).
+            beat::drop_due();
+            self.missed = self.missed.saturating_add(1);
+            if self.missed >= Self::MISSES {
+                self.go_deaf(now);
+                return;
+            }
         }
         if !beat::ask(crate::state::Pace::ask_in(now, self.drawn, n, self.period)) {
-            self.on = false;
+            (self.on, self.off_at) = (false, i64::MAX);
             crate::log::note(
                 "the phone has no choreographer for the screen's refreshes: frames are spaced by the clock",
             );
+        }
+    }
+
+    fn go_deaf(&mut self, now: i64) {
+        (self.on, self.missed, self.off_at, self.off_seen) = (false, 0, now, beat::last());
+        crate::log::note("the screen's refreshes do not call the app back: its frames are spaced by the clock");
+    }
+
+    /// Spaced by the clock: the choreographer is asked again every so often, and frames go back on the refreshes
+    /// as soon as one calls back.
+    fn retry(&mut self) {
+        if self.on || self.off_at == i64::MAX {
+            return;
+        }
+        let now = beat::now();
+        if beat::last() != self.off_seen {
+            (self.on, self.missed) = (true, 0);
+            crate::log::note("the screen's refreshes call the app back again: frames are begun on them");
+        } else if now - self.off_at > Self::RETRY {
+            self.off_at = now;
+            beat::drop_due();
+            beat::ask(0);
         }
     }
 
@@ -335,6 +377,7 @@ impl Beat {
         if at == self.seen {
             return false;
         }
+        self.missed = 0;
         if self.seen == 0 {
             crate::log::note("the screen's refreshes call the app back: frames are begun on them");
         }
@@ -882,6 +925,9 @@ pub fn run(app: AndroidApp, read: Reader) {
             asked: 0,
             pressed: 0,
             answered: Vec::new(),
+            missed: 0,
+            off_at: 0,
+            off_seen: 0,
         },
         touched: 0,
         asked: 0.0,
@@ -895,6 +941,9 @@ pub fn run(app: AndroidApp, read: Reader) {
         let gap = shell.beat.whole(shell.ui.frame_gap());
         let due = gap.saturating_sub(shell.last.elapsed());
         let want = shell.gpu.is_some() && (shell.dirty || shell.ui.animating());
+        if want {
+            shell.beat.retry();
+        }
         if want && shell.beat.on {
             shell.beat.ask(shell.dirty, shell.ui.frame_gap());
         }

@@ -5295,9 +5295,22 @@ impl State {
             Some("the next song is still being fetched")
         } else if self.decks[d].loading || stale {
             Some("the next song is still loading on its deck")
+        } else if self.flow_spent(d) {
+            Some("the deck still holds a song already played; another is lined up")
         } else {
             None
         }
+    }
+
+    /// Whether deck `d`, not playing, holds a song already played this load (mixed out of or run to its end):
+    /// never one to plan a mix into.
+    fn flow_spent(&self, d: usize) -> bool {
+        if self.telemetry.decks[d].playing {
+            return false;
+        }
+        let Some(l) = &self.decks[d].loaded else { return false };
+        let ran_out = l.frames > 0 && self.telemetry.decks[d].position + f64::from(l.rate) >= l.frames as f64;
+        self.listen.spent[d] == self.decks[d].load_number || ran_out
     }
 
     /// Keeps how singable and how hype deck `d`'s song is, from its lyric index and form, for Flow's planner.

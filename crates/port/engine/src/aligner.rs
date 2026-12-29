@@ -235,8 +235,22 @@ fn by_ctc(
     let share = djsugar_asr::ctc::heard_share(&e, &al.vocab, words);
     crate::note(&format!("aligner: {:.0}% of the lyrics' letters heard sung", share * 100.0));
     SHARE.store(share.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    if share < HEARD {
+    // The same letters with each word turned round: what chance alone matches in this recording. A quiet voice
+    // under loud music is heard in few letters, so its share is low for the right words too; well above chance
+    // it is still this song's.
+    let turned: Vec<String> = words.iter().map(|w| w.chars().rev().collect()).collect();
+    let chance = djsugar_asr::ctc::heard_share(&e, &al.vocab, &turned);
+    CHANCE.store(chance.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    if share < HEARD && !above_chance(share, chance) {
+        crate::note(&format!("aligner: chance alone matches {:.0}% of these letters", chance * 100.0));
         return Err(crate::word_timing::UNHEARD.into());
+    }
+    if share < HEARD {
+        crate::note(&format!(
+            "aligner: few letters heard, but {:.1}x what chance matches ({:.0}%): a quiet voice, this song's",
+            share / chance.max(1e-6),
+            chance * 100.0
+        ));
     }
     // Laid in one path over the whole sung sound: in pieces each was given more words than it held, and a CTC path
     // must lay every letter it is given, so the words were squeezed into a piece and drifted further with each.
@@ -258,6 +272,24 @@ static SHARE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 /// The share of the last lyrics' letters heard sung, 0 to 1.
 pub fn last_share() -> f64 {
     f64::from_bits(SHARE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The share chance matched in the last recording: the same lyrics with each word turned round.
+static CHANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What chance alone matched of the last lyrics' letters ([`last_share`]'s baseline), 0 to 1.
+pub fn last_chance() -> f64 {
+    f64::from_bits(CHANCE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Least share for a quiet voice taken as this song's, and how many times chance's it must be.
+const QUIET_LEAST: f64 = 0.08;
+const OVER_CHANCE: f64 = 3.0;
+
+/// Whether a share of letters heard is this song's by being far above what chance matches in the same recording,
+/// for a voice too quiet to reach [`HEARD`].
+pub fn above_chance(share: f64, chance: f64) -> bool {
+    share >= QUIET_LEAST && share >= OVER_CHANCE * chance
 }
 
 /// The sample rate the models listen at.
@@ -293,6 +325,14 @@ impl Sung {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quiet_voice_well_above_chance_is_this_songs() {
+        use super::above_chance;
+        assert!(above_chance(0.12, 0.03), "a quiet rap heard at 12%, chance at 3%");
+        assert!(!above_chance(0.12, 0.06), "only twice chance: as likely another song's");
+        assert!(!above_chance(0.05, 0.0), "too few letters to tell");
+    }
+
     use super::*;
 
     #[test]

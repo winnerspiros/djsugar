@@ -1766,13 +1766,28 @@ impl Outputs {
         }
 
         // The clock device runs the engine and feeds the others.
-        let d = devices.pop().expect("clock device");
+        let mut d = devices.pop().expect("clock device");
         let needed = d.routes.iter().map(|r| r.1 as u16 * 2 + 2).max().unwrap_or(2);
-        let config = d
-            .device
-            .as_ref()
-            .and_then(|dev| config_at(dev, self.rate, needed).or_else(|| config_at(dev, self.rate, 1)))
-            .ok_or_else(|| format!("{clock_name} can't play at {khz} kHz"))?;
+        let at_rate = |dev: &cpal::Device| config_at(dev, self.rate, needed).or_else(|| config_at(dev, self.rate, 1));
+        let mut config = d.device.as_ref().and_then(at_rate);
+        let mut clock_name = clock_name;
+        if config.is_none() {
+            // A USB card that cannot run at the engine's rate (a headset at 44.1 kHz only) is not left silent and
+            // retried: the phone's own output plays at once, and the card comes back when picked again.
+            let phone = find("").filter(|p| device_name(p) != clock_name);
+            if let Some((phone, c)) = phone.and_then(|p| at_rate(&p).map(|c| (p, c))) {
+                let name = device_name(&phone);
+                crate::note(&format!("audio output: {clock_name} can't play at {khz} kHz; playing on {name} instead"));
+                for r in &mut d.routes {
+                    // Its channels may not be there on the phone: the lowest pair plays what the card would.
+                    r.1 = r.1.min(usize::from(c.channels() / 2).saturating_sub(1));
+                }
+                d.routes.sort_by_key(|r| r.1);
+                d.routes.dedup_by_key(|r| r.1);
+                (d.device, config, clock_name) = (Some(phone), Some(c), name);
+            }
+        }
+        let config = config.ok_or_else(|| format!("{clock_name} can't play at {khz} kHz"))?;
         let channels = config.channels() as usize;
         let mut pairs: Vec<_> = d.routes.iter().map(|r| (r.0, r.1, Line::new(r.2, self.rate, true))).collect();
         for &(_, pair, i) in &d.routes {

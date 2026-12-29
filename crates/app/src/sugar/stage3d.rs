@@ -1,11 +1,12 @@
 //! The 3D stage as a widget any page can hold: a dark room with a floor and truss, each fixture drawn as what
 //! it is, and its light as soft beams in haze, pools on the floor and bloom on the lens, all added by the GPU;
-//! a hot phone gets the CPU plan from above instead.
+//! a hot phone gets the same room with lighter haze (no beam slices through it), never a CPU picture: a CPU
+//! render on the screen's thread is slow when the phone is hot and showed a 96x54 smear in place of the stage.
 
 use djsugar_light::fixture::Kind;
 use djsugar_light::patch::{Look, Patch};
 use djsugar_light::special::{self, Kind as Fx};
-use djsugar_light::stage::{self, Beam, Camera, Detail, Template, Venue, View};
+use djsugar_light::stage::{self, Beam, Camera, Template, Venue, View};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, rgb};
 
@@ -13,9 +14,6 @@ use super::fade;
 
 type V = [f32; 3];
 
-/// The CPU plan's size in pixels: small, as it is only drawn when the phone is hot.
-const PLAN: (u32, u32) = (96, 54);
-const PLAN_KEY: u64 = 0x5747_4147_4533_4401;
 /// Pieces a beam is drawn in: each bounds only its stretch, so few pixels are touched.
 const SLICES: usize = 4;
 /// Light this dim is not drawn.
@@ -189,17 +187,9 @@ impl Eye<'_> {
     }
 }
 
-/// Draws the stage in `r`; `hot` swaps the GPU light for the CPU plan.
+/// Draws the stage in `r` on the GPU; `hot` leaves out the haze shafts, the costliest fill, and keeps the rest.
 pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
     let beams = stage::beams(s.patch, s.looks, s.time);
-    if hot {
-        let (w, h) = PLAN;
-        let lit = stage::render(s.venue, &beams, &s.cam, w, h, Detail::Plan);
-        let rgba: Vec<u8> = lit.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-        p.pictures.set(PLAN_KEY, w as usize, h as usize, &rgba);
-        p.picture(PLAN_KEY, r.x, r.y, r.w, r.h, 12.0, rgb(0xffffff));
-        return;
-    }
     let e = Eye { r, cam: &s.cam, focal: r.h / (2.0 * (s.cam.fov / 2.0).tan()) };
     let mut lights: Vec<Light> = beams
         .into_iter()
@@ -222,7 +212,7 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
     }
     // A running smoke machine thickens the air, so every beam shows more.
     let fog = s.fx.iter().filter(|f| f.kind == Fx::Hazer).fold(0.0f32, |m, f| m.max(f.level));
-    for l in lights.iter().filter(|l| !matches!(l.body, Body::Bulb | Body::Strip(_))) {
+    for l in lights.iter().filter(|l| !hot && !matches!(l.body, Body::Bulb | Body::Strip(_))) {
         cone(p, &e, l, s.venue.haze + fog * 0.6, s.venue.size[2]);
     }
     let mut order: Vec<&Light> = lights.iter().collect();
@@ -709,6 +699,30 @@ mod tests {
             let [x, y, w, h] = q.rect;
             assert!(x >= r.x && y >= r.y && x + w <= r.x + r.w + 0.01 && y + h <= r.y + r.h + 0.01, "{q:?}");
         }
+    }
+
+    #[test]
+    fn a_hot_phone_still_gets_the_room_in_3d_not_a_picture() {
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(1.0);
+        let patch = Patch::default();
+        let venue = room(&patch);
+        let lamps = [Look { dimmer: 1.0, color: [0.2, 0.6, 1.0], ..Look::default() }];
+        let st = Stage {
+            venue: &venue,
+            cam: eye(&venue, VIEWS[0].1),
+            patch: &patch,
+            looks: &[],
+            lamps: &lamps,
+            picked: None,
+            fx: &[],
+            killed: false,
+            time: 0.0,
+            room: None,
+        };
+        draw(&mut p, Rect::new(0.0, 0.0, 640.0, 360.0), &st, true);
+        assert!(p.quads().len() > 20, "the room, the bulb and its light drawn: {}", p.quads().len());
+        assert!(p.quads().iter().any(|q| q.radial < -6.5), "the bulb's light still lands");
     }
 
     #[test]

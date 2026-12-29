@@ -1608,6 +1608,13 @@ pub fn unchecked(path: &std::path::Path) -> bool {
     })
 }
 
+/// A sure source's lines heard where a quiet voice leaves few letters to hear: well above what chance matches in
+/// the same recording ([`djsugar_engine::aligner::above_chance`]) they are this song's, though below the share kept.
+fn quiet_but_this_songs() -> bool {
+    use djsugar_engine::aligner::{above_chance, last_chance, last_share};
+    above_chance(last_share(), last_chance())
+}
+
 /// Holds a file's timed lyrics against the singing, once: Some, with every word where it is heard, when they were
 /// off or timed by line. The `.lrc` is marked, so the track is not listened to again. Err where the aligner can't
 /// tell, or is not on hand yet: the lyrics are checked again when the track next loads.
@@ -1630,8 +1637,9 @@ fn check(path: &std::path::Path, lyrics: &Lyrics, said: Said) -> Result<Option<L
             if why == djsugar_engine::word_timing::ELSEWHERE
                 && !kept.trim().is_empty()
                 && !kept.starts_with(UNSURE)
-                && djsugar_engine::aligner::last_share()
-                    >= if kept.contains(EXACT) { KEEP_EXACT } else { KEEP_SURE } =>
+                && (djsugar_engine::aligner::last_share()
+                    >= if kept.contains(EXACT) { KEEP_EXACT } else { KEEP_SURE }
+                    || quiet_but_this_songs()) =>
         {
             crate::log::note(&format!(
                 "lyrics: heard not where their lines say, but {:.0}% of letters heard and the source sure{}: kept",
