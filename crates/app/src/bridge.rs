@@ -370,6 +370,10 @@ impl Bridge {
         djsugar_engine::set_air(s.on(Opt::Air));
         djsugar_engine::set_deck_eq(usize::from(s.get(Opt::DeckEq)));
         let engine = AudioEngine::start(reg.clone(), &setup);
+        // The app levels each song itself (Command::Gain); the engine's own ReplayGain on top took 3 to 9 dB more off.
+        if let Some(c) = reg.get("[ReplayGain]", "ReplayGainEnabled") {
+            c.set(0.0);
+        }
         engine.xpad_factory(xpad_kit(read));
         let slots = (0..ALL_SLOTS).map(|_| Slot { name: String::new(), ready: Arc::default() }).collect();
         Self {

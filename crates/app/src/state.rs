@@ -14915,12 +14915,15 @@ const GAIN_GLIDE_MOST: std::time::Duration = std::time::Duration::from_millis(50
 const PLAYER_LUFS: f32 = -11.0;
 /// How far the music player lets a quiet song's loudest peaks go past full scale into the master limiter, in dB,
 /// to bring it nearer the others rather than leave it quiet.
-const LIMITER_DRIVE_DB: f32 = 3.0;
+const LIMITER_DRIVE_DB: f32 = 4.0;
+/// The same for a DJ deck, less as two decks sum: the master's lookahead limiter catches the peaks, no blanket cut.
+const DECK_DRIVE_DB: f32 = 3.0;
 
 /// The level change that brings a track as loud as `level` to `target` LUFS; a quiet one is lifted only as far as
-/// its peaks allow (full scale on DJ decks, [`LIMITER_DRIVE_DB`] past it in the player).
+/// its peaks allow ([`DECK_DRIVE_DB`] past full scale on DJ decks, [`LIMITER_DRIVE_DB`] in the player).
 fn auto_gain(level: Option<djsugar_engine::loudness::Loudness>, target: f32, player: bool) -> f32 {
-    let ceiling = if player { 10f32.powf(LIMITER_DRIVE_DB / 20.0) } else { 1.0 };
+    let drive = if player { LIMITER_DRIVE_DB } else { DECK_DRIVE_DB };
+    let ceiling = 10f32.powf(drive / 20.0);
     level.map_or(1.0, |l| l.gain(target, ceiling))
 }
 
@@ -14934,9 +14937,9 @@ mod auto_gain_tests {
         let db = |g: f32| 20.0 * g.log10();
         // A loud master is turned down, in the player and on a DJ deck alike.
         assert!((db(auto_gain(song(-7.0, 1.0), PLAYER_LUFS, true)) + 4.0).abs() < 0.01);
-        // A dynamic one is lifted until its peaks are the drive past full scale, and on a deck only to full scale.
+        // A dynamic one is lifted until its peaks are the drive past full scale, less on a deck.
         assert!((db(auto_gain(song(-18.0, 0.9), PLAYER_LUFS, true)) - (LIMITER_DRIVE_DB + 0.92)).abs() < 0.05);
-        assert!((db(auto_gain(song(-18.0, 0.9), -14.0, false)) - 0.92).abs() < 0.05);
+        assert!((db(auto_gain(song(-18.0, 0.9), -14.0, false)) - (DECK_DRIVE_DB + 0.92)).abs() < 0.05);
         // A quiet one with room is brought all the way.
         assert!((db(auto_gain(song(-20.0, 0.25), PLAYER_LUFS, true)) - 9.0).abs() < 0.01);
         assert_eq!(auto_gain(None, PLAYER_LUFS, true), 1.0);

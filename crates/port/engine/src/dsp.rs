@@ -1030,6 +1030,9 @@ pub struct Limiter {
     reach: f32,
     /// Frames until no sample a true peak is found from could reach the ceiling.
     loud: usize,
+    /// Frames the gain still holds before recovering, and how many a peak sets.
+    hold: usize,
+    hold_frames: usize,
 }
 
 impl Limiter {
@@ -1037,6 +1040,9 @@ impl Limiter {
     pub const LOOK_AHEAD: f64 = 0.0015;
     /// Time constant for the gain to recover after a peak, in seconds.
     pub const RELEASE: f64 = 0.08;
+    /// How long the gain holds after a peak before recovering: past half a 25 Hz wave, so a bass note gets one
+    /// steady gain rather than a dip on every crest (heard as distortion).
+    pub const HOLD: f64 = 0.02;
     /// Headroom kept under the ceiling for true peaks: about 0.1 dB.
     const MARGIN: f32 = 0.988;
 
@@ -1048,6 +1054,8 @@ impl Limiter {
             asking: 0,
             reach: true_peak.reach() * 1.001,
             loud: 0,
+            hold: 0,
+            hold_frames: (Self::HOLD * sample_rate) as usize,
             true_peak,
             needed: vec![1.0; look],
             released: vec![1.0; look],
@@ -1101,7 +1109,15 @@ impl Limiter {
         self.needed[self.at] = need;
         let held = if self.asking == 0 { 1.0 } else { self.needed.iter().copied().fold(1.0f32, f32::min) };
         // Down at once, back up slowly.
-        self.gain = if held < self.gain { held } else { self.gain + (held - self.gain) * self.release };
+        self.gain = if held <= self.gain && held < 1.0 {
+            self.hold = self.hold_frames;
+            held
+        } else if self.hold > 0 {
+            self.hold -= 1;
+            self.gain
+        } else {
+            self.gain + (held - self.gain) * self.release
+        };
         self.sum += (self.gain - self.released[self.at]) as f64;
         self.released[self.at] = self.gain;
         self.at = (self.at + 1) % self.needed.len();
@@ -1119,6 +1135,37 @@ impl Limiter {
 
 #[cfg(test)]
 mod tests {
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn the_limiter_holds_a_steady_gain_without_clicks_or_pumping() {
+        let (sr, ceiling) = (48_000.0, 0.891_250_9f32);
+        for (amp, hz) in [(1.6f32, 440.0f32), (4.0, 440.0), (2.0, 50.0), (1.2, 5_000.0)] {
+            let s = |i: usize| amp * (std::f64::consts::TAU * f64::from(hz) * i as f64 / sr).sin() as f32;
+            let mut l = super::Limiter::new(sr, ceiling);
+            let mut tp = crate::loudness::TruePeak::new();
+            let mut gains = Vec::new();
+            let mut peak = 0.0f32;
+            let out: Vec<f32> = (0..48_000)
+                .map(|i| {
+                    let o = l.process([s(i); 2]);
+                    gains.push(l.gain());
+                    let p = tp.push(o);
+                    if i > 4_800 {
+                        peak = peak.max(p);
+                    }
+                    o[0]
+                })
+                .collect();
+            assert!(peak <= ceiling * 1.002 && peak > ceiling * 0.95, "{amp} {hz}: {peak}");
+            // Once on a sustained tone, the gain stays put (no pumping), so the wave comes out a clean sine (no clicks).
+            let held = &gains[24_000..];
+            let (lo, hi) = held.iter().fold((f32::MAX, 0.0f32), |m, &g| (m.0.min(g), m.1.max(g)));
+            assert!(20.0 * (hi / lo).log10() < 0.05, "{amp} {hz}: gain {lo}..{hi}");
+            let bend = out[24_000..].windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0f32, f32::max);
+            assert!(bend < ceiling * (std::f32::consts::TAU * hz / sr as f32).powi(2) * 1.05, "{amp} {hz}: {bend}");
+        }
+    }
+
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn dither_is_triangular_a_step_wide_and_lets_a_level_under_a_step_through() {
@@ -1223,7 +1270,15 @@ mod tests {
                 let peak = l.true_peak.push(x) / Limiter::MARGIN;
                 l.needed[l.at] = if peak > l.ceiling { l.ceiling / peak } else { 1.0 };
                 let held = l.needed.iter().copied().fold(1.0f32, f32::min);
-                l.gain = if held < l.gain { held } else { l.gain + (held - l.gain) * l.release };
+                l.gain = if held <= l.gain && held < 1.0 {
+                    l.hold = l.hold_frames;
+                    held
+                } else if l.hold > 0 {
+                    l.hold -= 1;
+                    l.gain
+                } else {
+                    l.gain + (held - l.gain) * l.release
+                };
                 l.sum += (l.gain - l.released[l.at]) as f64;
                 l.released[l.at] = l.gain;
                 l.at = (l.at + 1) % l.needed.len();

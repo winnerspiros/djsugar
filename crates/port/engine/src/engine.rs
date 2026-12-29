@@ -2067,9 +2067,13 @@ impl Premix {
     }
 }
 
-/// The master limiter's ceiling: -0.5 dBFS, a little room for the peaks
-/// between samples that a DAC or an MP3 encoder can make.
-pub(crate) const LIMIT_CEILING: f32 = 0.944;
+/// The master limiter's true-peak ceiling: -1 dBTP, as Spotify and EBU R128 ask, so tracks
+/// levelled to -14 LUFS run hot with the limiter catching the peaks (the shared master limiter).
+pub(crate) const LIMIT_CEILING: f32 = 0.891_250_9;
+
+/// How far auto gain may lift a quiet track's peaks past the ceiling for the limiter to take: 6 dB, as Spotify's
+/// Loud lifts regardless of peak with its limiter at -1 dB.
+const AUTO_GAIN_DRIVE: f32 = 1.995_262_3;
 
 /// How fast a playing deck's auto gain moves to a new value, in dB per second.
 const AUTO_GAIN_GLIDE_DB: f32 = 6.0;
@@ -4154,7 +4158,7 @@ impl Engine {
         let master_target = self.master.gain.get() as f32;
         // Recording or on air (either tap copying), the limiter keeps true
         // peaks under the air ceiling (-1 dBTP), where lossy encoders don't
-        // clip; otherwise under -0.5 dB.
+        // clip; otherwise under -1 dBTP.
         let ceiling = if self.record.is_active() || self.broadcast.is_active() {
             10f32.powf(self.master.air_ceiling.get() as f32 / 20.0).min(LIMIT_CEILING)
         } else {
@@ -4258,7 +4262,7 @@ impl Engine {
             let target = if starved { 0.0 } else { target };
             let playing = d.c.play.get_bool() && d.audio.is_some();
             let auto_target = match d.audio.as_ref().and_then(|a| a.loudness()) {
-                Some(l) if auto_gain_on => l.gain(auto_gain_target, LIMIT_CEILING),
+                Some(l) if auto_gain_on => l.gain(auto_gain_target, LIMIT_CEILING * AUTO_GAIN_DRIVE),
                 _ => 1.0,
             };
             // A playing deck glides to a new auto gain (its analysis just
@@ -6341,6 +6345,78 @@ mod tests {
         assert!(peak <= LIMIT_CEILING && peak > LIMIT_CEILING * 0.9, "{peak}");
     }
 
+    fn integrated(out: &[f32]) -> f64 {
+        let mut m = crate::loudness::LiveLoudness::new(SR);
+        out.as_chunks::<2>().0.iter().skip(4800).for_each(|f| m.push(*f));
+        m.integrated().unwrap()
+    }
+
+    fn true_peak(out: &[f32]) -> f32 {
+        let mut tp = crate::loudness::TruePeak::new();
+        // Fed from the start, as a meter starting mid-wave rings at its edge.
+        out.as_chunks::<2>().0.iter().map(|f| tp.push(*f)).skip(4800).fold(0.0f32, f32::max)
+    }
+
+    /// A quiet reference: a 1 kHz tone at -20 dBFS, its loudness measured as the analysis would.
+    fn quiet_reference() -> Arc<Track> {
+        let mut t = (*long_tone_track(1000.0, "A", 6.0)).clone();
+        let frames: Vec<[f32; 2]> = (0..(SR * 6.0) as usize)
+            .map(|i| [(std::f64::consts::TAU * 1000.0 * i as f64 / SR).sin() as f32 * 0.1; 2])
+            .collect();
+        let lufs = integrated(&frames.concat()) as f32;
+        let audio = Audio::from_frames(SR as u32, frames);
+        audio.set_loudness(crate::loudness::Loudness { lufs, peak: 0.1 });
+        t.audio = Some(Arc::new(audio));
+        Arc::new(t)
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn a_quiet_track_plays_at_the_target_loudness_from_the_default_levels() {
+        let reg = ControlRegistry::new();
+        let (engine, mut input) = Engine::new(&reg, SR);
+        let mut engine = Box::new(engine);
+        load(&mut input, 0, quiet_reference());
+        run(&mut engine, 0.05);
+        reg.get("[Channel1]", "play").unwrap().set_bool(true);
+        let lufs = integrated(&record(&mut engine, 4.0));
+        let target = crate::controls::DEFAULT_AUTO_GAIN_TARGET;
+        assert!((lufs - target).abs() < 1.0, "{lufs} LUFS against {target}");
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn every_gain_maxed_stays_under_the_ceiling() {
+        let (reg, mut engine, mut input) = setup();
+        load(&mut input, 0, tone_track(440.0, "A"));
+        load(&mut input, 1, tone_track(440.0, "A"));
+        run(&mut engine, 0.05);
+        for g in ["[Channel1]", "[Channel2]"] {
+            let c = |k: &str| reg.get(g, k).unwrap();
+            c("pregain").set(4.0);
+            c("volume").set(1.0);
+            c("play").set_bool(true);
+        }
+        reg.get("[Master]", "crossfader").unwrap().set(0.0);
+        let tp = true_peak(&record(&mut engine, 2.0));
+        assert!(tp <= LIMIT_CEILING * 1.002 && tp > LIMIT_CEILING * 0.9, "{tp}");
+        // Each deck clean on its own, the sum 4 dB over: the limiter alone takes it down.
+        for g in ["[Channel1]", "[Channel2]"] {
+            reg.get(g, "pregain").unwrap().set(1.6);
+        }
+        run(&mut engine, 0.5);
+        assert!(true_peak(&record(&mut engine, 1.0)) <= LIMIT_CEILING * 1.002);
+    }
+
+    #[test]
+    fn the_crossfader_centre_is_no_quieter_than_its_ends() {
+        let [l, r] = xfader_gains(0.0, 0, 0.02);
+        let ends = [xfader_gains(-1.0, 0, 0.02)[0], xfader_gains(1.0, 0, 0.02)[1]];
+        for (centre, end) in [(l, ends[0]), (r, ends[1])] {
+            assert!(20.0 * (centre / end).log10() > -1.0, "{centre} {end}");
+        }
+    }
+
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn recording_or_on_air_limits_true_peaks_to_the_air_ceiling() {
@@ -6362,7 +6438,7 @@ mod tests {
         reg.get("[Master]", "air_ceiling").unwrap().set(-2.0);
         run(&mut engine, 0.05);
         assert!((engine.limiter.ceiling() - 10f32.powf(-2.0 / 20.0)).abs() < 1e-6);
-        // Not recording: back to -0.5 dB.
+        // Not recording: back to the master's -1 dBTP.
         engine.record_feed.as_ref().unwrap().set_active(false);
         run(&mut engine, 0.05);
         assert_eq!(engine.limiter.ceiling(), LIMIT_CEILING);
