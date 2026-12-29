@@ -805,6 +805,20 @@ mod tests {
     }
 
     #[test]
+    fn an_akordebi_song_holding_the_title_in_a_longer_word_is_another_song() {
+        // akordebi.ge's search for "Nana", as it answered: Mgzavrebi have no "Nana" there, only "Iavnana" and others.
+        let found = serde_json::json!({ "data": [
+            { "name": "იავნანა", "url": "iavnana-mgzavrebi", "notation_format": "song_text", "authors": ["მგზავრები"] },
+            { "name": "ანანკე", "url": "ananke-mgzavrebi", "notation_format": "song_text", "authors": ["მგზავრები"] }] });
+        assert_eq!(akordebi_pick(&found, "Mgzavrebi", "Nana"), None);
+        assert_eq!(akordebi_pick(&found, "Mgzavrebi", "ნანა"), None);
+        assert_eq!(
+            akordebi_pick(&found, "Mgzavrebi", "Iavnana"),
+            Some(("song_text".into(), "iavnana-mgzavrebi".into()))
+        );
+    }
+
+    #[test]
     fn reads_a_jlyric_search_and_a_blog_post() {
         let html = "<div class=\"bdy\"><p class=\"mid\"><a href=\"/artist/a061652/l050f8a.html\" title=\"x\">夜に駆ける</a></p><p class=\"sml\">歌：YOASOBI</p></div>";
         assert_eq!(jlyric_rows(html), [("a061652/l050f8a.html", "夜に駆ける".to_string())]);

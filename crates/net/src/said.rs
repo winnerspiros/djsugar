@@ -22,16 +22,26 @@ const TIMED: usize = 8;
 /// How many pages of comments are read, most liked first.
 const PAGES: usize = 4;
 
+/// The page asked as the desktop site, else as the mobile one (MWEB), which answers phones the others turn away
+/// as bots: both give the description and comments alike.
 fn post(body: &Value) -> Result<Value> {
+    post_as(body, "WEB", VERSION, AGENT).or_else(|_| post_as(body, "MWEB", MOBILE_VERSION, MOBILE_AGENT))
+}
+
+const MOBILE_VERSION: &str = "2.20260708.01.00";
+const MOBILE_AGENT: &str =
+    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+fn post_as(body: &Value, client: &str, version: &str, ua: &str) -> Result<Value> {
     let mut body = body.clone();
-    body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": VERSION, "hl": "en" } });
+    body["context"] = json!({ "client": { "clientName": client, "clientVersion": version, "hl": "en" } });
     let req = agent()
         .post(format!("{ORIGIN}/youtubei/v1/next?prettyPrint=false"))
         .config()
         .timeout_global(Some(TIMEOUT))
         .build()
         .header("Content-Type", "application/json")
-        .header("User-Agent", AGENT)
+        .header("User-Agent", ua)
         .header("Origin", ORIGIN);
     match read(req.send(body.to_string()))? {
         (200..=299, text) => serde_json::from_str(&text).map_err(|_| Error::Parse("not JSON")),

@@ -21,20 +21,43 @@ pub fn readings(s: &str) -> Vec<String> {
 }
 
 /// Whether two names are one in Latin letters: in any of their [`readings`], one's bare letters equal or hold
-/// the other's, so a catalogue's romanized name meets the native one.
+/// the other's as whole words, so a catalogue's romanized name meets the native one, and "Iavnana" is not
+/// "Nana".
 pub fn same_name(a: &str, b: &str) -> bool {
-    let bared = |s: &str| readings(s).iter().map(|r| bare(r)).filter(|r| !r.is_empty()).collect::<Vec<_>>();
-    let (a, b) = (bared(a), bared(b));
-    a.iter().any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str())))
+    let worded = |s: &str| readings(s).iter().map(|r| words(r, &bare)).filter(|w| !w.is_empty()).collect::<Vec<_>>();
+    let (a, b) = (worded(a), worded(b));
+    a.iter().any(|x| b.iter().any(|y| holds(x, y) || holds(y, x)))
+}
+
+/// `s` cut into its words, each made bare by `fold`; those left with no letters dropped.
+fn words(s: &str, fold: &dyn Fn(&str) -> String) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric()).map(fold).filter(|w| !w.is_empty()).collect()
+}
+
+/// Whether the words `x` hold all the letters of `y`, beginning and ending where words of `x` do: "Zhou Jie
+/// Lun" holds "Zhoujielun" and "Nana (Live)" holds "Nana", but "Iavnana" does not hold "Nana".
+fn holds(x: &[String], y: &[String]) -> bool {
+    let (whole, part) = (x.concat(), y.concat());
+    if part.is_empty() {
+        return false;
+    }
+    let mut bounds = vec![0];
+    bounds.extend(x.iter().scan(0, |at, w| {
+        *at += w.len();
+        Some(*at)
+    }));
+    whole.match_indices(part.as_str()).any(|(at, _)| bounds.contains(&at) && bounds.contains(&(at + part.len())))
 }
 
 /// As [`same_name`], and also as Georgian is written in Latin either way (q or k for one letter, kh or x, gh
 /// or g, w or ts), give or take a letter in eight as it is typed by hand.
 pub fn same_spelled(a: &str, b: &str) -> bool {
     let folded = |s: &str| bare(s).replace("kh", "k").replace(['x', 'q'], "k").replace("gh", "g").replace('w', "ts");
-    let (x, y) = (folded(a), folded(b));
-    let held = |x: &str, y: &str| y.chars().count() >= 4 && x.contains(y);
-    same_name(a, b) || (!x.is_empty() && !y.is_empty() && (held(&x, &y) || held(&y, &x) || near(&x, &y)))
+    let (x, y) = (words(&latin(a), &folded), words(&latin(b), &folded));
+    let held = |x: &[String], y: &[String]| y.concat().chars().count() >= 4 && holds(x, y);
+    let (whole_x, whole_y) = (x.concat(), y.concat());
+    same_name(a, b)
+        || (!whole_x.is_empty() && !whole_y.is_empty() && (held(&x, &y) || held(&y, &x) || near(&whole_x, &whole_y)))
 }
 
 /// Whether `a` becomes `b` by at most a letter in eight changed, added or dropped.
@@ -488,5 +511,19 @@ mod tests {
         assert!(same_spelled("გააზაფხულის ხანძარი", "Gazafkhulis Khandzari") && same_spelled("Mt'vare", "მთვარე"));
         assert!(same_spelled("Мгзавреби", "მგზავრები") && same_spelled("Xandzari", "Khandzari"));
         assert!(!same_spelled("მთვარე", "Me Movigone") && !same_spelled("Isev da Isev", "Isev movida tovli"));
+    }
+
+    #[test]
+    fn a_name_holds_another_only_as_whole_words() {
+        use super::{same_name, same_spelled};
+        // akordebi.ge's "Iavnana" by Mgzavrebi was taken for their "Nana": one line of another song.
+        assert!(!same_spelled("Iavnana", "Nana") && !same_spelled("იავნანა", "Nana") && !same_name("Iavnana", "Nana"));
+        assert!(!same_spelled("Nana", "Ananke") && !same_name("Banana Split", "Nana"));
+        assert!(
+            same_spelled("ნანა", "Nana")
+                && same_spelled("Nana (Live)", "Nana")
+                && same_name("Nana - Remastered", "Nana")
+        );
+        assert!(same_spelled("Mgzavrebi & Friends", "მგზავრები") && same_name("Zhou Jie Lun", "Zhoujielun"));
     }
 }

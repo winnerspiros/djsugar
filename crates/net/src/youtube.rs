@@ -1142,8 +1142,6 @@ pub struct YouTube {
     state: Arc<Mutex<Pacing>>,
     /// The cookies of the account that asks for what nobody is given, when one is signed in.
     account: Arc<Mutex<String>>,
-    /// Caption links from the player replies downloads were given, by video: asking again is often refused.
-    caption_links: Arc<Mutex<std::collections::HashMap<String, String>>>,
     /// The file links that worked, by video, until they run out: a video got again asks nobody.
     links: Arc<Mutex<std::collections::HashMap<String, Link>>>,
     /// The playlists of pieces a video's picture came from, by video, until they run out: a sharper picture of
@@ -1546,7 +1544,7 @@ impl YouTube {
         };
         if let Some(link) = caption_link(&v) {
             let link = caption_link_with(&link, tokens, c.name);
-            self.caption_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
+            CAPTION_LINKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(video.to_owned(), link);
         }
         formats.map_err(|e| (e, false))
     }
@@ -1822,7 +1820,7 @@ impl YouTube {
         if !valid_id(video) {
             return Ok(None);
         }
-        let kept = self.caption_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(video).cloned();
+        let kept = CAPTION_LINKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(video).cloned();
         let link = match kept {
             Some(link) => link,
             None if self.resting() => return Ok(None),
@@ -1833,12 +1831,19 @@ impl YouTube {
                 for c in std::iter::once(&VR).chain(&PLAYER_CLIENTS) {
                     let body = json!({ "videoId": video, "contentCheckOk": true, "racyCheckOk": true });
                     match self.post("player", c, body, SEARCH_TIMEOUT) {
-                        Ok((status, v, raw)) => match bot_check(status, &v, &raw) {
-                            Some(why) => last = Error::Refused(why),
-                            None => {
-                                found = Some(caption_link(&v));
+                        Ok((status, v, raw)) => match (bot_check(status, &v, &raw), caption_link(&v)) {
+                            (Some(why), _) => last = Error::Refused(why),
+                            (None, Some(link)) => {
+                                found = Some(Some(link));
                                 break;
                             }
+                            // Only a client the video plays for says it has no captions; another, as unplayable
+                            // to it, is passed over for the next.
+                            (None, None) if playable(&v) => {
+                                found = Some(None);
+                                break;
+                            }
+                            (None, None) => last = Error::Refused(format!("not playable as {}", c.name)),
                         },
                         Err(e) => last = e,
                     }
@@ -3627,7 +3632,20 @@ fn caption_link(v: &Value) -> Option<String> {
     let link = pick["baseUrl"].as_str()?;
     // The link names its kind: "kind=asr" for one made by ear, which is how [`captions`] tells them apart.
     let kind = if by_ear(&pick) && !link.contains("kind=asr") { "&kind=asr" } else { "" };
-    Some(format!("{link}{kind}&fmt=json3"))
+    // The link may name its own format ("fmt=srv3", XML), which YouTube takes over one put after it: dropped.
+    let (path, query) = link.split_once('?').unwrap_or((link, ""));
+    let kept: Vec<&str> = query.split('&').filter(|p| !p.is_empty() && !p.starts_with("fmt=")).collect();
+    Some(format!("{path}?{}{kind}&fmt=json3", kept.join("&")))
+}
+
+/// Caption links from the player replies downloads were given, by video, for every session: the lyrics' own
+/// session asking again was refused as a bot where the deck's download had the link, with its token, in hand.
+static CAPTION_LINKS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Whether a player reply says the video plays for the client asked.
+fn playable(v: &Value) -> bool {
+    v["playabilityStatus"]["status"].as_str() == Some("OK")
 }
 
 /// Whether captions' link (see [`caption_link`]) is of those a machine made by ear.
@@ -5028,6 +5046,11 @@ mod tests {
             { "baseUrl": "https://x/t?lang=ka", "languageCode": "ka" },
         ] } } }));
         assert_eq!(ka.as_deref(), Some("https://x/t?lang=ka&fmt=json3"));
+        // j4JBXFaRDas's Georgian captions by ear came as XML: the link named srv3 before the json3 put after it.
+        let srv3 = caption_link(&json!({ "captions": { "playerCaptionsTracklistRenderer": { "captionTracks": [
+            { "baseUrl": "https://x/t?v=j4JBXFaRDas&caps=asr&kind=asr&lang=ka&fmt=srv3", "kind": "asr" },
+        ] } } }));
+        assert_eq!(srv3.as_deref(), Some("https://x/t?v=j4JBXFaRDas&caps=asr&kind=asr&lang=ka&fmt=json3"));
         // The token goes on a link that asks for it, and on no other.
         let t = PoTokens { player: "PT".into(), streaming: "ST".into(), visitor: "V".into() };
         assert_eq!(caption_link_with(&ear, Some(&t), "WEB"), format!("{ear}&pot=PT&c=WEB"));

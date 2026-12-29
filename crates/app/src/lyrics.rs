@@ -400,6 +400,26 @@ pub fn video(path: &std::path::Path) -> Option<&str> {
     sugar_net::youtube::kept_id(path)
 }
 
+/// The YouTube video a file's song was asked as: its own name's, else the video whose note says it was found
+/// as this file elsewhere (TIDAL's FLAC of a song lined up from YouTube, `youtube-<id>.elsewhere2.txt`), so its
+/// comments and captions are still asked for the words.
+fn video_of(path: &std::path::Path) -> Option<String> {
+    if let Some(v) = video(path) {
+        return Some(v.to_owned());
+    }
+    let (dir, name) = (path.parent()?, path.file_name()?);
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+        let file = e.file_name();
+        let file = file.to_str()?;
+        let stem = file.strip_suffix(".elsewhere2.txt").or_else(|| file.strip_suffix(".elsewhere.txt"))?;
+        let id = stem.strip_prefix("youtube-")?;
+        // All digits is TIDAL's own track its radio lined up as YouTube's, no video.
+        let video = sugar_net::youtube::valid_id(id) && !id.bytes().all(|b| b.is_ascii_digit());
+        let to = std::fs::read_to_string(e.path()).ok()?;
+        (video && std::path::Path::new(to.trim()).file_name() == Some(name)).then(|| id.to_owned())
+    })
+}
+
 /// The sites with plain words only, in the order they are trusted, with about how long each takes to answer with
 /// a song, in ms: Tone reads two pages, the searched ones a search and a page.
 const PAGES: [(&str, Page, u64); 13] = [
@@ -575,6 +595,9 @@ struct Found {
     /// YouTube's captions made by ear (LRC, marked a program's), kept to fall back on where the aligner hears
     /// the words a person wrote as another song's.
     by_ear: Option<String>,
+    /// Plain words of another source not taken (those written under the video, or a site's), kept to fall back
+    /// on before [`Found::by_ear`] where the aligner hears those taken as another song's.
+    alt: Option<String>,
 }
 
 /// How long the services are waited for, at each round of asking: one that hangs is left behind.
@@ -750,6 +773,14 @@ fn names_song(name: &str, title: &str) -> bool {
     !title.is_empty() && name.windows(title.len()).any(|w| w == title.as_slice())
 }
 
+/// The words written under a video, a failure to read them said.
+fn said(video: &str) -> Option<String> {
+    let got = sugar_net::said::find(video);
+    got.inspect_err(|e| crate::log::note(&format!("lyrics: what is written under {video} not read: {e}")))
+        .ok()
+        .flatten()
+}
+
 /// What [`written`] found: the best words a person wrote (timed first), and captions a machine made by ear.
 #[derive(Default)]
 struct Written {
@@ -776,13 +807,20 @@ fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -
     let mut jobs: Vec<Job<String>> = Vec::new();
     for v in &videos {
         let (under, shown) = (v.clone(), v.clone());
-        jobs.push(Box::new(move || sugar_net::said::find(&under).ok().flatten()));
-        jobs.push(Box::new(move || youtube().captions(&shown).ok().flatten()));
+        // Their failures are said: on the phone both gave nothing with no word why.
+        jobs.push(Box::new(move || said(&under)));
+        jobs.push(Box::new(move || {
+            youtube()
+                .captions(&shown)
+                .inspect_err(|e| crate::log::note(&format!("lyrics: captions of {shown} not had: {e}")))
+                .ok()
+                .flatten()
+        }));
     }
     for v in &near {
         let under = v.clone();
         // Their times are of another recording: plain words only.
-        jobs.push(Box::new(move || sugar_net::said::find(&under).ok().flatten().filter(|t| !t.starts_with('['))));
+        jobs.push(Box::new(move || said(&under).filter(|t| !t.starts_with('['))));
     }
     let got = at_once(jobs);
     let (ear, got): (Vec<_>, Vec<_>) =
@@ -973,12 +1011,15 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         found.from = format!("youtube:{}", video.unwrap_or_default());
         return found;
     }
+    // The words not taken are kept to fall back on, each held against the singing in turn.
+    let mut alt = vec![under.clone()];
     if plain.is_none() {
         // Asked only now that no timed words came: the plain pages are the last resort.
         let two: Vec<_> = names.iter().take(2).cloned().collect();
         let got = if sure.is_none() { plain_pages(&two, &|t| spoken(title, t)) } else { Vec::new() };
         let had = got.into_iter().find_map(|(who, text)| Some((who, text.filter(|t| spoken(title, t))?)));
         // A site's few lines (one line of "Nana" from akordebi.ge) give way to more of the song written under it.
+        alt.push(had.as_ref().map(|h| h.1.clone()));
         let under = under.filter(|u| had.as_ref().is_none_or(|h| more_of_a_song(u, &h.1)));
         plain = match (had, under) {
             (_, Some(u)) => Some(("what is written under the video".to_owned(), u)),
@@ -998,6 +1039,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         found.from = format!("youtube by ear:{}", video.unwrap_or_default());
         return found;
     }
+    found.alt = alt.into_iter().flatten().find(|a| plain.as_ref().is_some_and(|p| p.1 != *a));
     let what = plain.as_ref().map_or_else(|| "nothing".to_owned(), |(who, _)| format!("plain words only, from {who}"));
     let took = began.elapsed().as_millis();
     crate::log::note(&format!("lyrics for \"{artist}\" \"{title}\": {what} after {asked} asks, {took} ms"));
@@ -1107,7 +1149,16 @@ pub fn find_named(
     let refused = std::fs::read_to_string(path.with_extension(REFUSED)).ok();
     let folder = (artist.trim().is_empty() && !bare(title).contains(" - ")).then(|| folder_artist(path)).flatten();
     let artist = folder.as_deref().unwrap_or(artist);
-    let found = fetch(video(path), artist, title, seconds, refused.as_deref());
+    let asked_as = video_of(path);
+    if video(path).is_none()
+        && let Some(v) = &asked_as
+    {
+        crate::log::note(&format!(
+            "lyrics: {} was asked as YouTube's {v}: its words and captions are asked",
+            shown(path)
+        ));
+    }
+    let found = fetch(asked_as.as_deref(), artist, title, seconds, refused.as_deref());
     if let Some(text) = &found.text
         && better(text, kept.as_deref())
     {
@@ -1122,6 +1173,11 @@ pub fn find_named(
         match found.by_ear.as_deref().filter(|ear| ear != text) {
             Some(captions) => write_whole(&ear, captions),
             None => drop(std::fs::remove_file(&ear)),
+        }
+        let alt = path.with_extension(ALT);
+        match found.alt.as_deref().filter(|alt| alt != text) {
+            Some(words) => write_whole(&alt, words),
+            None => drop(std::fs::remove_file(&alt)),
         }
         return (Lyrics::parse(text), found.song);
     }
@@ -1439,7 +1495,7 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     let heard = if lyrics.lines.is_empty() {
         Ok(None)
     } else if lyrics.untimed() {
-        time(path, lyrics, said).map(Some)
+        time(path, lyrics, said.clone()).map(Some)
     } else if unchecked(path) {
         // A check that gave way to a song's beats or stems is taken up again once they are done, not left until
         // the song next loads.
@@ -1474,21 +1530,38 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
     } else {
         Ok(None)
     };
-    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    // Words the aligner does not hear sung where they say are taken for another song's: none are shown, and
-    // none kept, so the next load looks again.
-    if let Some(why) = heard.as_ref().err().filter(|why| djsugar_engine::word_timing::others(why)) {
+    // Words the aligner does not hear sung where they say are taken for another song's: the next words found are
+    // held against the singing in turn (those written under the video, then YouTube's captions made by ear). None
+    // left, none are shown, and none kept, so the next load looks again.
+    let mut heard = heard;
+    while let Some(why) = heard.as_ref().err().filter(|why| djsugar_engine::word_timing::others(why)) {
         crate::log::note(&format!("lyrics dropped: {why}"));
         let _ = std::fs::remove_file(path.with_extension("lrc"));
-        if let Some(ear) = fall_back_by_ear(path) {
-            crate::log::note(&format!(
-                "lyrics: YouTube's captions made by ear instead, {} timed lines",
-                ear.lines.len()
-            ));
-            return Some(ear);
-        }
-        return Some(Lyrics::default());
+        heard = match fall_back(path) {
+            Some(Next::Words(next)) => {
+                crate::log::note(&format!("lyrics: the other words found instead, {} lines", next.lines.len()));
+                time(path, next, said.clone()).map(Some)
+            }
+            Some(Next::ByEar(ear)) => {
+                crate::log::note(&format!(
+                    "lyrics: YouTube's captions made by ear instead, {} timed lines",
+                    ear.lines.len()
+                ));
+                // Held against the singing too: another song's captions are dropped as well; where the aligner
+                // can't tell, they are shown as YouTube timed them.
+                match check(path, &ear, said.clone()) {
+                    Ok(mended) => Ok(Some(mended.unwrap_or(ear))),
+                    Err(why) if djsugar_engine::word_timing::others(&why) => Err(why),
+                    Err(_) => Ok(Some(ear)),
+                }
+            }
+            None => {
+                *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                return Some(Lyrics::default());
+            }
+        };
     }
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
     heard.map_err(|why| crate::log::note(&format!("lyrics not heard: {why}"))).ok().flatten()
 }
 
@@ -1496,15 +1569,34 @@ pub fn by_ear(path: &std::path::Path, lyrics: Lyrics, said: Said) -> Option<Lyri
 /// should the aligner hear those as another song's.
 const EAR: &str = "ear";
 
-/// The captions made by ear kept beside the track at `path`, once its lyrics were dropped: kept as its `.lrc`
-/// (a program's, so a person's found later replace them), the side file gone.
-fn fall_back_by_ear(path: &std::path::Path) -> Option<Lyrics> {
-    let side = path.with_extension(EAR);
-    let text = std::fs::read_to_string(&side).ok();
-    let _ = std::fs::remove_file(&side);
-    let text = text.filter(|t| timed(Some(t)) && !sugar_net::said::credits(t))?;
+/// Beside a track, the plain words of another source than those taken (written under its video, or a site's):
+/// tried first once the aligner drops those taken.
+const ALT: &str = "alt";
+
+/// What a track's lyrics fall back on once the aligner drops them.
+enum Next {
+    /// Another source's plain words, to be timed.
+    Words(Lyrics),
+    /// YouTube's captions made by ear, timed by line.
+    ByEar(Lyrics),
+}
+
+/// The next words kept beside the track at `path` once its lyrics were dropped, each side file taken once so
+/// none is tried twice: another source's plain words first, then the captions made by ear, kept as its `.lrc`
+/// (a program's, so a person's found later replace them).
+fn fall_back(path: &std::path::Path) -> Option<Next> {
+    let take = |ext: &str| {
+        let side = path.with_extension(ext);
+        let text = std::fs::read_to_string(&side).ok();
+        let _ = std::fs::remove_file(&side);
+        text.filter(|t| !sugar_net::said::credits(t))
+    };
+    if let Some(words) = take(ALT).map(|t| Lyrics::parse(&t)).filter(|l| !l.lines.is_empty()) {
+        return Some(Next::Words(words));
+    }
+    let text = take(EAR).filter(|t| timed(Some(t)))?;
     write_whole(&path.with_extension("lrc"), &text);
-    Some(Lyrics::parse(&text))
+    Some(Next::ByEar(Lyrics::parse(&text)))
 }
 
 /// Whether the timed lyrics kept beside the file at `path` have yet to be held against it: those found online
@@ -1679,21 +1771,50 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("djsugar-ear-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let song = dir.join("tidal581893600.flac");
-        assert!(fall_back_by_ear(&song).is_none(), "nothing kept, nothing shown");
+        assert!(fall_back(&song).is_none(), "nothing kept, nothing shown");
+        // The words written under the video are tried first, then the captions made by ear.
+        let comment = "ბევრი რამ წარსულს ჩაბარდა\nრამდენი კიდევ წინ არის\nჩვენ ყველა ვეძებთ სიყვარულს";
+        std::fs::write(song.with_extension(ALT), comment).unwrap();
         let ear = format!(
             "{}\n[00:37.80]ბევრი რამ წარსულ ჩავარდა\n[00:40.20]რამდენი კიდევ წინ არის ჩვენ\n\
              [00:42.80]ყველა ვეძებთ სიყვარულს ასეა ადამიანი",
             lrc::AUTO
         );
         std::fs::write(song.with_extension(EAR), &ear).unwrap();
-        let got = fall_back_by_ear(&song).expect("the captions stand in");
+        let Some(Next::Words(words)) = fall_back(&song) else { panic!("the comment's words come first") };
+        assert!(words.untimed() && words.lines[2].text.starts_with("ჩვენ"), "to be timed by the aligner");
+        assert!(!song.with_extension(ALT).exists(), "tried once");
+        let Some(Next::ByEar(got)) = fall_back(&song) else { panic!("then the captions stand in") };
         assert_eq!(got.lines.len(), 3);
         assert_eq!(got.lines[0].start, Some(37.8));
         assert!(got.lines[1].text.starts_with("რამდენი"));
         let kept = std::fs::read_to_string(song.with_extension("lrc")).unwrap();
         assert!(lrc::is_auto(&kept), "kept as a program's, so a person's words found later replace them");
-        assert!(!song.with_extension(EAR).exists() && fall_back_by_ear(&song).is_none(), "used once");
+        assert!(!song.with_extension(EAR).exists() && fall_back(&song).is_none(), "used once");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tidal_file_of_a_song_lined_up_from_youtube_is_asked_as_that_video() {
+        // The phone played TIDAL's FLAC of "Nana" though the line came from YouTube's j4JBXFaRDas: the note
+        // that led to the file names the video, whose comments and captions hold the words.
+        let dir = std::env::temp_dir().join(format!("djsugar-asked-as-{}", std::process::id())).join("youtube_cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let flac = dir.join("tidal581893600.flac");
+        assert_eq!(video_of(&flac), None, "no note, no video");
+        std::fs::write(dir.join("youtube-j4JBXFaRDas.elsewhere2.txt"), flac.to_string_lossy().as_bytes()).unwrap();
+        std::fs::write(
+            dir.join("youtube-9876543.elsewhere2.txt"),
+            dir.join("tidal1.flac").to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("spotify-abc.elsewhere2.txt"), dir.join("tidal2.flac").to_string_lossy().as_bytes())
+            .unwrap();
+        assert_eq!(video_of(&flac).as_deref(), Some("j4JBXFaRDas"));
+        assert_eq!(video_of(&dir.join("tidal1.flac")), None, "TIDAL's own track lined up as YouTube's is no video");
+        assert_eq!(video_of(&dir.join("tidal2.flac")), None, "a Spotify track's match is not a video it was asked as");
+        assert_eq!(video_of(&dir.join("j4JBXFaRDas.webm")).as_deref(), Some("j4JBXFaRDas"), "its own name first");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]
