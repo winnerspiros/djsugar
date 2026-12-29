@@ -1,7 +1,6 @@
-//! The listener's equalizer on the main output: ten peaking bands, bass boost (low shelf and gentle saturation),
-//! loudness (a maximizer: the ends lifted and the music driven up to [`LOUD_DRIVE_DB`] into a soft clipper,
-//! crushed at full, the master limiter after it keeping the ceiling) and a virtualizer (mid/side widening with a
-//! delayed, darkened crossfeed). Settings glide, so nothing clicks; off and settled it costs nothing.
+//! The listener's equalizer on the main output: ten peaking bands, bass boost (low shelf, gentle saturation),
+//! loudness (a maximizer driving up to [`LOUD_DRIVE_DB`] into a soft clipper, crushed at full, under the master
+//! limiter's ceiling) and a virtualizer (mid/side widening, darkened crossfeed); settings glide, off costs nothing.
 
 use std::f32::consts::PI;
 
