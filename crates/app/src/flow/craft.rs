@@ -279,6 +279,20 @@ pub fn clear(a: &Aura, b: &Aura, p: &Plan, lyrics: [Option<&Index>; 2]) -> bool 
     mids(a, b, p, lyrics) == 0
 }
 
+/// Moves a blend's bass swap to the bar learned C picks (`cmove`), then off any sung line; kept where
+/// it was without the model or where C's bar lands mid-line more often than the rule's.
+pub fn learned_swap(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2]) {
+    if !matches!(p.kind, Kind::LongBlend | Kind::VocalHandoff | Kind::DrumBridge | Kind::LoopBridge) {
+        return;
+    }
+    let Some(s) = super::cmove::swap(a, b, p, p.swap) else { return };
+    let mut q = Plan { swap: s, ..*p };
+    place_swap(a, b, &mut q, lyrics);
+    if mids(a, b, &q, lyrics) <= mids(a, b, p, lyrics) {
+        *p = q;
+    }
+}
+
 /// Moves a blend's bass swap to the 4-bar line nearest its own where neither song is mid-line, as a DJ waits
 /// for the line to end; left where it was when none is.
 pub fn place_swap(a: &Aura, b: &Aura, p: &mut Plan, lyrics: [Option<&Index>; 2]) {

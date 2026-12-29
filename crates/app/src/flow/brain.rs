@@ -644,6 +644,12 @@ fn choose_with(br: &mut Brain, a: &Aura, b: &Aura, ctx: &Ctx, mut seed: u64) -> 
     if x[HYPE..HYPE + 4].iter().any(|&v| v != 0.0) {
         super::audience::hyped();
     }
+    // C, the learned move model, places the swap; the rule's stays if C's breaks a hard rule.
+    let rule = best;
+    super::craft::learned_swap(a, b, &mut best, ctx.known.lyrics);
+    if !fine(&best) {
+        best = rule;
+    }
     br.kept = Some((pair_key, best, score));
     br.ids = br.ids.wrapping_add(1);
     flange(a, b, &mut best, &fine, pair_key, &mut seed);

@@ -136,6 +136,28 @@ impl Classes {
         let sum: f64 = e.iter().sum();
         e.iter().map(|v| (v / sum) as f32).collect()
     }
+
+    /// [`Self::softmax`] into `out` (one slot a class, at most 16), allocating nothing; zeros for a short row.
+    pub fn softmax_into(&self, x: &[f32], out: &mut [f32]) {
+        out.fill(0.0);
+        let n = self.0.len().min(out.len()).min(16);
+        if x.len() < self.features() || n == 0 {
+            return;
+        }
+        let mut l = [0f64; 16];
+        for (v, t) in l.iter_mut().zip(&self.0[..n]) {
+            *v = t.logit(x);
+        }
+        let top = l[..n].iter().copied().fold(f64::MIN, f64::max);
+        let mut sum = 0.0;
+        for v in &mut l[..n] {
+            *v = (*v - top).exp();
+            sum += *v;
+        }
+        for (o, v) in out.iter_mut().zip(&l[..n]) {
+            *o = (v / sum) as f32;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -258,6 +258,36 @@ prior in both log loss and confident-bar precision, so it ships: `gs://djsugar-f
 Amount MAE is 5.381 against the class median's 5.032, so amounts keep the class median. Technique log loss is 1.0823
 against the prior's 1.1097 but it does not pass the ship rule, so `flow_technique.trees` stays as is.
 
+### C v5 on device
+C v5 now runs in the app, with no Python: `flow/cmove.rs` reads `res/models/flow_c.trees`. That file is the
+LightGBM model as one-vs-rest tree tables, the same `DJGM` format as the technique trees (11 moves, 19 inputs,
+300 trees each, 573 KB). `decode/fit/c_export.py` writes it from `c_pilot.pkl`. Thresholds are rounded down
+to f32, so an f32 input takes the same branch. high_up and high_down never occur in the v5 labels, so they get
+a constant -100 logit, as `c_eval.py`'s `lgb_P` gives them 1e-6. On 400 training rows the table matches the
+pickle to a max abs difference of 2.0e-6, with the same top move on all 400. `c_parity.json` (24 rows) is
+checked in a unit test.
+
+What it decides: on a blend (long blend, vocal handoff, drum and loop bridges), the bar where the basses swap.
+Of the window's 4-bar lines (every bar line when the window is under 8 bars), it takes the one with the highest
+P(A low_down) + P(B low_up). Without the table, the rule stays: half way, on a 4-bar line. It runs once, on the
+plan `brain::choose_with` picks (`craft::learned_swap`), not on every candidate. The safety rules run after it
+unchanged: `place_swap` still moves the swap off a sung line, C's bar is dropped if it lands mid-line more often
+than the rule's or fails the plan checks, there is still no echo, and fx_rate's
+per-seam effect chance and the loop and queue rules are untouched. Amounts keep the class median, and the
+technique stays the class prior.
+
+Inputs, built as `c_rows` builds them:
+- deck, bar from B's entry, bar from A's exit, overlap bars
+- the technique one-hot, from the plan's family
+- tempo gap folded as |log2|, genre group, and singing at A's end and B's start (`technique::input`)
+- each deck's low/mid/high band dB for that bar and the other deck's, each less that deck's median over the
+  window ±4 bars
+
+Training read band power from the placed songs (`deckfit.py` `song_db`). The device has no per-band power, so it
+uses the bar's waveform level times the band's share (mid is what low and high leave), in amplitude dB. Only the
+difference from the median goes in, so the scale cancels; the band shape is an approximation. A bar outside the
+song gets 0, as in training.
+
 ## 7. Training and evaluation
 - Split by DJ, not by mix: 10% of DJs held out, so metrics say whether it learned DJing or one DJ.
 - Metrics:
