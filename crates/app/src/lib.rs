@@ -37,6 +37,7 @@ mod lyrics;
 mod media;
 mod mix;
 mod models;
+mod mods;
 mod open;
 mod pick;
 mod plays;
@@ -53,6 +54,7 @@ mod settings;
 mod sfx;
 mod short;
 mod signin;
+mod skin;
 mod skips;
 mod small_cache;
 mod sounds;
@@ -175,6 +177,8 @@ pub struct Ui {
     gpu_held: [(&'static str, u64); 5],
     /// Megabytes the GPU's allocator uses and has reserved, read for the log's note.
     gpu_pool: Option<(u64, u64)>,
+    /// The skin change and part the painter's inks were taken for.
+    inks_for: (u64, skin::Part),
     what_changed: Option<sugar_ui::Change>,
     /// The view the last frame showed, to tell once what the first frame of a new one cost.
     view_shown: Option<crate::state::View>,
@@ -271,6 +275,7 @@ impl Ui {
             frames_kept: [0; 5],
             gpu_held: [("", 0); 5],
             gpu_pool: None,
+            inks_for: (0, skin::Part::Dj),
             what_changed: None,
             view_shown: None,
             last_frame: std::time::Instant::now(),
@@ -402,9 +407,15 @@ impl Ui {
         self.state.tick();
         let ticked = std::time::Instant::now();
         self.fit();
-        // The player keeps its own colours; the DJ's screens go black behind their panels.
-        self.painter.oled =
-            self.state.settings.get(crate::settings::Opt::Skin) == 1 && self.state.view != crate::state::View::Lib;
+        let part = if self.state.view == crate::state::View::Lib { skin::Part::Player } else { skin::Part::Dj };
+        if self.inks_for != (self.state.skins.rev, part) {
+            self.inks_for = (self.state.skins.rev, part);
+            self.painter.inks = self.state.skins.worn(part).skin.look(part).inks(part);
+        }
+        self.state.skins.drawn();
+        if let Some(said) = self.state.skins.said.take() {
+            self.state.status = Some(said);
+        }
         let (state, (w, h)) = (&mut self.state, self.size);
         self.painter.frame(self.scale, |p| sugar::paint(p, state, w, h));
         self.painter.shift(self.inset.0, self.inset.1);

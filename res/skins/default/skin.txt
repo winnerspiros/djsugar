@@ -1,0 +1,58 @@
+# A DJ Sugar skin. Colours: #rgb, #rrggbb, #rrggbbaa, rgb(), hsl(). Missing keys stay Default.
+format = 1
+name = Default
+author = DJ Sugar
+version = 1
+# dj, player or both
+part = both
+
+[dj]
+# off, greys (dark greys drawn pure black) or dark (any dark fill black)
+black = off
+# corner rounding 0 to 2, line weight 0.5 to 2, text size 0.9 to 1.15, times the app's own
+corner_radius = 1
+line_weight = 1
+font_scale = 1
+background = #0e0e10  # behind everything
+well = #0d0d0e  # sunken areas: meters, waveforms
+panel = #1a1a1c  # decks, mixer, cards
+control = #161618  # buttons at rest
+raised = #232326  # menus and lifted controls
+pressed = #2c2c2f  # a control held down, a row under the pointer
+border = #353538  # hairline frames
+separator = #28282b  # lines between parts
+text = #f2f2f7  # words
+dim = #8e8e93  # secondary words
+faint = #55555c  # hints
+accent = #ff4fa8  # what is on or picked
+automix = #30c158  # Automix, and the vocals stem
+deck.a = #3a8dff  # deck A
+deck.b = #f0443a  # deck B
+deck.c = #ffb340  # deck C
+deck.d = #b07cff  # deck D
+stem.drums = #4a9eff  # drums stem
+stem.bass = #ff5a5f  # bass stem
+stem.other = #ffa23a  # instruments stem
+wave.low = #a8380e  # waveform lows
+wave.mid = #e8621a  # waveform mids
+wave.high = #f5a02a  # waveform highs
+wave.top = #ffd98a  # waveform peaks
+meter.low = #85c85b  # level meter, safe
+meter.mid = #fca001  # level meter, near the top
+meter.high = #ea2a4e  # level meter, at the top
+good = #00e676  # all is well
+bad = #ff6b6b  # something is wrong
+warn = #ffd54f  # take care
+
+[player]
+# off, greys (dark greys drawn pure black) or dark (any dark fill black)
+black = off
+# corner rounding 0 to 2, line weight 0.5 to 2, text size 0.9 to 1.15, times the app's own
+corner_radius = 1
+line_weight = 1
+font_scale = 1
+background = #08080b  # behind the player's pages
+panel = #111114  # the player's sheets and rows
+text = #f4f4f7  # words, lyrics sung now
+soft = #b9b9c4  # secondary words, lyrics to come
+faint = #7d7d8a  # hints, the progress bar's rest

@@ -447,6 +447,19 @@ pub enum Target {
     BleSearch,
     /// Takes in a mapping file.
     MapImport,
+    /// A skin in the DJ (0) or player (1) list worn, or deleted: a first tap asks, the second deletes.
+    SkinWear(u8, u16),
+    SkinDelete(u8, u16),
+    /// The DJ (0) or player (1) skin written to a file to edit or hand on.
+    SkinExport(u8),
+    /// Default worn on both parts.
+    SkinReset,
+    /// Takes in a skin file.
+    SkinImport,
+    /// Takes in any of the app's own files, each to its folder.
+    OwnImport,
+    /// The nth of the user's folders opened in the system's file manager.
+    FolderOpen(u8),
     /// A tap in File › Import or File › Export, or Sync to Other Apps.
     Interop(crate::interop::Tap),
     /// The nth own mapping written to a file to hand on.
@@ -1945,6 +1958,8 @@ pub(crate) enum Job {
     Chosen(Result<Option<std::path::PathBuf>, String>),
     /// A mapping file chosen to import.
     MappingChosen(Result<Option<std::path::PathBuf>, String>),
+    /// A file of the app's own formats chosen to take in.
+    OwnChosen(Result<Option<std::path::PathBuf>, String>),
     /// A mapping saved to where the DJ picked, or not.
     Exported(Result<bool, String>),
     /// Word from a library being read from or written to another DJ app.
@@ -2394,6 +2409,10 @@ pub struct State {
     list_edge: Option<std::time::Instant>,
     pub track_menu: Option<u32>,
     pub settings: crate::settings::Settings,
+    /// The skins each part wears, and the installed ones.
+    pub skins: crate::skin::store::Skins,
+    /// The installed skin a first tap on Delete asked about.
+    pub skin_sure: Option<String>,
     /// The open settings page.
     pub prefs: Option<usize>,
     /// The setting whose choices are open, and where.
@@ -2848,6 +2867,8 @@ impl State {
             list_edge: None,
             track_menu: None,
             settings: crate::settings::Settings::load(),
+            skins: Default::default(),
+            skin_sure: None,
             fx,
             fx_menu: None,
             fx_xy: None,
@@ -2987,6 +3008,11 @@ impl State {
             flow_last: None,
             flow_ease: [None; 2],
         };
+        let was_oled = s.settings.get(crate::settings::Opt::Skin) == 1;
+        s.skins = crate::skin::store::Skins::load(crate::store::dir(), was_oled);
+        for opened in std::env::args().skip(1).filter(|a| crate::mods::formats::by_name(a).is_some()) {
+            s.status = Some(s.skins.take(std::path::Path::new(&opened)));
+        }
         s.hidden_cols = s.settings.get(crate::settings::Opt::HiddenColumns);
         let panel = s.settings.get(crate::settings::Opt::SidePanel);
         s.side_panel = panel > 0;
@@ -3632,6 +3658,7 @@ impl State {
                 (Job::Hearing(now), _) => self.hearing = now,
                 (Job::Chosen(chosen), _) => self.imported(chosen),
                 (Job::MappingChosen(chosen), _) => self.mapping_chosen(chosen),
+                (Job::OwnChosen(chosen), _) => self.own_chosen(chosen),
                 (Job::Interop(reply), _) => self.interop_reply(reply),
                 (Job::Exported(done), _) => {
                     self.choosing = false;
@@ -10824,6 +10851,67 @@ impl State {
         }
     }
 
+    /// Asks for one of the app's own files to take in.
+    fn import_own(&mut self) {
+        let Some(dir) = Self::import_dir() else { return };
+        if self.choosing {
+            return;
+        }
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let _ = tx.send((Job::OwnChosen(crate::choose::open(&dir, crate::choose::Kind::Own)), None));
+        });
+    }
+
+    fn own_chosen(&mut self, chosen: Result<Option<std::path::PathBuf>, String>) {
+        self.choosing = false;
+        let file = match chosen {
+            Ok(Some(file)) => file,
+            Ok(None) => return,
+            Err(why) => {
+                self.status = Some(why);
+                return;
+            }
+        };
+        self.status = Some(self.skins.take(&file));
+        if file.starts_with(Self::import_dir().unwrap_or_default()) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// Writes what `part` wears as a `.djsskin` where the DJ picks: Default's is every key, to start from.
+    fn export_skin(&mut self, part: crate::skin::Part) {
+        let Some(dir) = Self::import_dir() else { return };
+        if self.choosing {
+            return;
+        }
+        let (name, bytes) = self.skins.export(part);
+        let file = dir.join(&name);
+        if let Err(why) = crate::skin::store::write_whole(&file, &bytes) {
+            self.status = Some(why);
+            return;
+        }
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let saved = crate::choose::save_as(&file, &name, crate::choose::Kind::Own);
+            let _ = std::fs::remove_file(&file);
+            let _ = tx.send((Job::Exported(saved), None));
+        });
+    }
+
+    /// Opens the nth of the user's folders where the system shows files; on a phone, says where it is.
+    fn open_folder(&mut self, n: usize) {
+        let Some(&(folder, name, _)) = crate::mods::folders::FOLDERS.get(n) else { return };
+        let Some(path) = folder.path() else { return };
+        let shown =
+            cfg!(not(any(target_os = "android", target_os = "ios"))) && crate::open::open(&path.to_string_lossy());
+        if !shown {
+            self.status = Some(format!("{}: {}", name, path.display()));
+        }
+    }
+
     /// Writes the nth own mapping to a file where the DJ picks.
     fn export_journal(&mut self) {
         if self.choosing {
@@ -12962,6 +13050,35 @@ impl State {
                 self.app_menu = false;
                 self.import_mapping();
             }
+            Target::SkinWear(part, n) => {
+                let part = crate::skin::Part::BOTH[usize::from(part.min(1))];
+                let Some(l) = self.skins.listed[part as usize].get(usize::from(n)).cloned() else { return };
+                self.skin_sure = None;
+                if let Some(why) = l.broken {
+                    self.status = Some(format!("{}: {why}", l.name));
+                } else if let Err(why) = self.skins.wear(part, &l.id) {
+                    self.status = Some(format!("Could not wear {}: {why}", l.name));
+                }
+            }
+            Target::SkinDelete(part, n) => {
+                let Some(l) = self.skins.listed[usize::from(part.min(1))].get(usize::from(n)).cloned() else { return };
+                if self.skin_sure.as_deref() == Some(l.id.as_str()) {
+                    self.skin_sure = None;
+                    self.status = Some(match self.skins.delete(&l.id) {
+                        Ok(()) => format!("Deleted {}", l.name),
+                        Err(why) => why,
+                    });
+                } else {
+                    self.skin_sure = Some(l.id);
+                }
+            }
+            Target::SkinExport(part) => self.export_skin(crate::skin::Part::BOTH[usize::from(part.min(1))]),
+            Target::SkinReset => {
+                self.skins.reset();
+                self.status = Some("Default is worn again".into());
+            }
+            Target::SkinImport | Target::OwnImport => self.import_own(),
+            Target::FolderOpen(n) => self.open_folder(usize::from(n)),
             // The list's rows act on release, so a drag over them scrolls instead.
             Target::Interop(crate::interop::Tap::Row(_) | crate::interop::Tap::File | crate::interop::Tap::List) => {}
             Target::Interop(tap) => self.interop_tap(tap),

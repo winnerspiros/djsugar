@@ -1,0 +1,16 @@
+# True OLED: the backgrounds and panels pure black, so an OLED screen turns those pixels off.
+format = 1
+name = True OLED
+author = DJ Sugar
+version = 1
+part = both
+
+[dj]
+# Every dark grey of the DJ screens drawn black; words and colours stay as Default has them.
+black = greys
+
+[player]
+# The player's grounds take the cover's colour, so every dark fill goes black there; covers keep theirs.
+black = dark
+background = #000000
+panel = #000000

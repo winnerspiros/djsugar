@@ -13,6 +13,8 @@ pub enum Kind {
     Fixture,
     /// An ILDA laser show.
     Laser,
+    /// One of the app's own files: a skin, a pack, a mapping, a ready mix.
+    Own,
 }
 
 impl Kind {
@@ -24,6 +26,7 @@ impl Kind {
             Kind::Library => "Import a DJ library or playlist",
             Kind::Fixture => "Import a fixture (GDTF)",
             Kind::Laser => "Open a laser show (ILDA)",
+            Kind::Own => "Import a skin, pack or other DJ Sugar file",
         }
     }
 
@@ -35,6 +38,7 @@ impl Kind {
             Kind::Library => &["xml", "nml", "crate", "db", "sqlite", "pdb", "m3u", "m3u8", "pls"],
             Kind::Fixture => &["gdtf"],
             Kind::Laser => &["ild", "ilda"],
+            Kind::Own => &crate::mods::formats::EXTENSIONS,
         }
     }
 
@@ -42,7 +46,7 @@ impl Kind {
     fn mime(self) -> &'static str {
         match self {
             Kind::Sound => "audio/*",
-            Kind::Mapping | Kind::Library | Kind::Fixture | Kind::Laser => "*/*",
+            Kind::Mapping | Kind::Library | Kind::Fixture | Kind::Laser | Kind::Own => "*/*",
         }
     }
 }
@@ -61,8 +65,13 @@ pub fn open(into: &Path, kind: Kind) -> Result<Option<PathBuf>, String> {
 
 /// Asks where to save `file` (as `name`) and copies it there; false when the chooser was closed. Blocks.
 pub fn save(file: &Path, name: &str) -> Result<bool, String> {
+    save_as(file, name, Kind::Mapping)
+}
+
+/// Asks where to save `file`, one of `kind`, as [`save`] does.
+pub fn save_as(file: &Path, name: &str, kind: Kind) -> Result<bool, String> {
     let into = file.parent().unwrap_or(Path::new("."));
-    ask(into, Kind::Mapping, Some((file, name))).map(|p| p.is_some())
+    ask(into, kind, Some((file, name))).map(|p| p.is_some())
 }
 
 #[cfg(target_os = "android")]
@@ -75,7 +84,11 @@ fn ask(into: &Path, kind: Kind, save: Option<(&Path, &str)>) -> Result<Option<Pa
     let app = crate::android::app().ok_or("no app")?;
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
     let (dir, answer) = (into.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
-    let mime = if save.is_some() { "application/json" } else { kind.mime() };
+    let mime = match (save, kind) {
+        (Some(_), Kind::Own) => "application/octet-stream",
+        (Some(_), _) => "application/json",
+        (None, _) => kind.mime(),
+    };
     let mut extras = vec![("dir", dir), ("out", answer), ("type", mime.to_owned())];
     if let Some((file, name)) = save {
         extras.push(("save", file.to_string_lossy().into_owned()));
@@ -120,7 +133,11 @@ fn ask(into: &Path, kind: Kind, save: Option<(&Path, &str)>) -> Result<Option<Pa
 fn ask(_: &Path, kind: Kind, save: Option<(&Path, &str)>) -> Result<Option<PathBuf>, String> {
     let run = |tool: &str, args: &[String]| std::process::Command::new(tool).args(args).output().ok();
     let kinds = kind.extensions();
-    let title = if save.is_some() { "Export a mapping" } else { kind.title() };
+    let title = match (save, kind) {
+        (Some(_), Kind::Own) => "Export",
+        (Some(_), _) => "Export a mapping",
+        (None, _) => kind.title(),
+    };
     let name = save.map(|(_, n)| n).unwrap_or_default();
     let said = if cfg!(target_os = "macos") {
         let script = if save.is_some() {
