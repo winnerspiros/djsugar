@@ -43,6 +43,7 @@ mod home;
 mod inbox;
 mod lane;
 mod lyric;
+mod look;
 mod make;
 mod mixes;
 mod sets;
@@ -138,6 +139,8 @@ pub enum Prep {
     Card(u8),
     Hint,
     Recent(usize),
+    /// A song played lately, by its place in the library: opened in the songs list.
+    Played(usize),
     /// One of the songs offered to play next after the song picked, or at the set's end.
     Next(usize),
     /// The set and playlist maker's own.
@@ -902,7 +905,7 @@ impl Prepare {
             self.mix_press(s, m);
             return true;
         }
-        if self.section == SONGS && self.find_key(key, m) {
+        if self.section == SONGS && self.find_key(s, key, m) {
             return true;
         }
         let in_sets = self.section == SETS;
@@ -925,6 +928,7 @@ impl Prepare {
                     self.press(s, Prep::Item(i));
                 } else if let Some(&row) = self.rows.get(step(self.cursor, d)) {
                     self.press(s, Prep::Row(row));
+                    self.find.follow = true;
                 }
             }
             Key::Enter if in_sets => self.open_gap(self.item.map_or(count, |i| i + 1)),

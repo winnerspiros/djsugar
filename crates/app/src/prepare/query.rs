@@ -12,6 +12,10 @@ pub struct Facts<'a> {
     pub bpm: Option<f32>,
     pub key: Option<Key>,
     pub energy: Option<u8>,
+    /// Stars, 1 to 5.
+    pub rating: Option<u8>,
+    /// Times played.
+    pub plays: u32,
     pub year: Option<u16>,
     pub tags: &'a [Box<str>],
     pub status: Status,
@@ -110,6 +114,8 @@ pub enum Field {
     Bpm,
     Key,
     Energy,
+    Rating,
+    Plays,
     Year,
     Tag,
     Status,
@@ -117,7 +123,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 11] = [
+    pub const ALL: [Field; 13] = [
         Field::Text,
         Field::Title,
         Field::Artist,
@@ -125,6 +131,8 @@ impl Field {
         Field::Bpm,
         Field::Key,
         Field::Energy,
+        Field::Rating,
+        Field::Plays,
         Field::Year,
         Field::Tag,
         Field::Status,
@@ -140,6 +148,8 @@ impl Field {
             Field::Bpm => "bpm",
             Field::Key => "key",
             Field::Energy => "energy",
+            Field::Rating => "rating",
+            Field::Plays => "plays",
             Field::Year => "year",
             Field::Tag => "tag",
             Field::Status => "status",
@@ -155,7 +165,7 @@ impl Field {
     pub fn ops(self) -> &'static [Op] {
         match self {
             Field::Bpm => &[Op::Is, Op::Near, Op::Range, Op::AtLeast, Op::AtMost],
-            Field::Energy | Field::Year => &[Op::Is, Op::Range, Op::AtLeast, Op::AtMost],
+            Field::Energy | Field::Rating | Field::Plays | Field::Year => &[Op::Is, Op::Range, Op::AtLeast, Op::AtMost],
             Field::Key => &[Op::Is, Op::Near],
             _ => &[Op::Is],
         }
@@ -259,6 +269,9 @@ impl Test {
             Test::Num(field, lo, hi) => {
                 let v = match field {
                     Field::Energy => f.energy.map(f32::from),
+                    // An unrated song counts as no stars, so rating<3 finds it.
+                    Field::Rating => Some(f32::from(f.rating.unwrap_or(0))),
+                    Field::Plays => Some(f.plays as f32),
                     _ => f.year.map(f32::from),
                 };
                 v.is_some_and(|v| v >= *lo && v <= *hi)
@@ -448,7 +461,7 @@ fn word(w: &str) -> Result<Test, String> {
                 Test::Bpm(lo, if op == ":" && !v.contains('-') { hi + 0.99 } else { hi })
             }
         },
-        Field::Energy | Field::Year => {
+        Field::Energy | Field::Rating | Field::Plays | Field::Year => {
             let (lo, hi) = span(1.0)?;
             Test::Num(field, lo, hi)
         }
@@ -749,6 +762,15 @@ mod tests {
     fn hit(q: &str) -> bool {
         let tags: Vec<Box<str>> = vec!["warm".into(), "vocal".into()];
         Expr::parse(q).unwrap().matches(&song(&tags))
+    }
+
+    #[test]
+    fn stars_and_plays_are_asked_for_and_an_unrated_song_has_none() {
+        let tags: Vec<Box<str>> = Vec::new();
+        let rated = Facts { rating: Some(4), plays: 3, ..song(&tags) };
+        let ask = |q: &str, f: &Facts| Expr::parse(q).unwrap().matches(f);
+        assert!(ask("rating>=4", &rated) && ask("plays:1-5", &rated) && !ask("plays>3", &rated));
+        assert!(ask("rating<1", &song(&tags)) && !ask("rating>=1", &song(&tags)));
     }
 
     #[test]

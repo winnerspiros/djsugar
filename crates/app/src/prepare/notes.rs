@@ -95,7 +95,7 @@ impl Note {
         let memory: Vec<String> = self.memory.iter().map(|m| format!("{m:.3}")).collect();
         let tags: Vec<String> = self.mark.tags.iter().map(|t| esc(t)).collect();
         format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             esc(key),
             names.join("|"),
             memory.join(","),
@@ -105,12 +105,15 @@ impl Note {
             u8::from(self.mark.ready),
             tags.join(","),
             u8::from(self.write),
-            esc(&self.comment)
+            esc(&self.comment),
+            self.mark.rating.map_or(String::new(), |r| r.to_string())
         )
     }
 
     fn parse(line: &str) -> Option<(String, Self)> {
         let f: Vec<&str> = line.split('\t').collect();
+        // Notes kept before stars came have ten fields.
+        let (rating, f) = if f.len() == 11 { (f[10], &f[..10]) } else { ("", &f[..]) };
         let [key, names, memory, intro, outro, energy, ready, tags, write, comment] = f[..] else { return None };
         let mut n = Self::default();
         for (slot, v) in n.names.iter_mut().zip(names.split('|')) {
@@ -121,6 +124,7 @@ impl Note {
         n.outro = unspan(outro);
         n.mark.energy = energy.parse().ok().map(|e: u8| e.clamp(1, 10));
         n.mark.ready = ready == "1";
+        n.mark.rating = rating.parse().ok().map(|r: u8| r.clamp(1, 5));
         n.mark.tags = tags.split(',').filter(|t| !t.is_empty()).map(|t| tag_word(&unesc(t))).collect();
         n.write = write == "1";
         n.comment = unesc(comment);
@@ -151,7 +155,12 @@ impl Notes {
             match l.split('\t').collect::<Vec<_>>().as_slice() {
                 ["M", p, e, r, tags] => {
                     let tags = tags.split(',').filter(|t| !t.is_empty()).map(tag_word).collect();
-                    let m = Mark { tags, energy: e.parse().ok().map(|e: u8| e.clamp(1, 10)), ready: *r == "1" };
+                    let m = Mark {
+                        tags,
+                        energy: e.parse().ok().map(|e: u8| e.clamp(1, 10)),
+                        ready: *r == "1",
+                        rating: None,
+                    };
                     self.set_mark(p, m);
                 }
                 ["S", p] if !self.shortlist.iter().any(|x| x == p) => self.shortlist.push((*p).to_string()),
@@ -254,7 +263,8 @@ mod tests {
     #[test]
     fn a_note_comes_back_as_it_was_kept_odd_characters_and_all() {
         let mut ns = Notes::default();
-        let mark = Mark { tags: vec!["late-night".into(), "peak".into()], energy: Some(7), ready: true };
+        let mark =
+            Mark { tags: vec!["late-night".into(), "peak".into()], energy: Some(7), ready: true, rating: Some(4) };
         let mut n = Note { mark, write: true, ..Note::default() };
         n.names[0] = "Drop | big, loud".into();
         n.names[7] = "tab\there".into();
@@ -278,9 +288,16 @@ mod tests {
         let back = Notes::parse(&ns.text());
         assert_eq!(
             back.get("/a.mp3").mark,
-            Mark { tags: vec!["warm".into(), "peak".into()], energy: Some(8), ready: true }
+            Mark { tags: vec!["warm".into(), "peak".into()], energy: Some(8), ready: true, rating: None }
         );
         assert_eq!(back.shortlist, vec!["/b.mp3".to_string()]);
+    }
+
+    #[test]
+    fn a_note_kept_before_stars_came_still_reads() {
+        let back = Notes::parse("/a.mp3\t\t\t\t\t6\t1\tpeak\t0\thi\n");
+        let n = back.get("/a.mp3");
+        assert_eq!((n.mark.energy, n.mark.ready, n.mark.rating, n.comment.as_str()), (Some(6), true, None, "hi"));
     }
 
     #[test]

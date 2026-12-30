@@ -8,16 +8,14 @@ use djsugar_engine::key::Key as MusicKey;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::{ACCENT, AMBER, DIM, Prep, Prepare, SONGS, TEXT, WIDE, empty, figure, fold, miniature};
+use super::{ACCENT, AMBER, DIM, Prep, Prepare, SONGS, TEXT, WIDE, empty, figure, fold, look, miniature};
 use crate::prepare::marks::{Across, Edit, Marks, tag_word};
 use crate::prepare::query::{Expr, Facts, Key as WheelKey, Status};
 use crate::state::{Key, Mods, State, Target};
 use crate::sugar::{fade, hit};
 use crate::theme;
 
-/// The least a finger is given, in points.
-const TOUCH: f32 = 48.0;
-const GAP: f32 = 8.0;
+use super::look::{FINGER as TOUCH, GAP};
 const LABEL: Style = Style::new(13.0, Weight::Semibold, TEXT);
 const TITLE: Style = Style::new(15.0, Weight::Semibold, TEXT);
 const LINE: Style = Style::new(13.0, Weight::Regular, DIM);
@@ -37,21 +35,25 @@ pub enum Chip {
     Bpm,
     Key,
     Energy,
+    Rating,
     Tag,
     Status,
     Source,
 }
 
-const CHIPS: [(Chip, &str); 7] = [
+const CHIPS: [(Chip, &str); 8] = [
     (Chip::Sort, "SORT"),
     (Chip::Bpm, "BPM"),
     (Chip::Key, "KEY"),
     (Chip::Energy, "ENERGY"),
+    (Chip::Rating, "STARS"),
     (Chip::Tag, "TAG"),
     (Chip::Status, "STATUS"),
     (Chip::Source, "SOURCE"),
 ];
-const SORTS: [&str; 6] = ["FIT", "TITLE", "ARTIST", "BPM", "KEY", "ENERGY"];
+const SORTS: [&str; 9] = ["FIT", "TITLE", "ARTIST", "BPM", "KEY", "ENERGY", "STARS", "PLAYS", "TIME"];
+const RATINGS: [(&str, &str); 5] =
+    [("ANY", ""), ("NONE YET", "rating<1"), ("3 UP", "rating>=3"), ("4 UP", "rating>=4"), ("5", "rating:5")];
 const BPMS: [(&str, &str); 8] = [
     ("ANY", ""),
     ("UNDER 100", "bpm<100"),
@@ -83,6 +85,12 @@ pub enum Bx {
     Clear,
     /// A song of the list, by its place in the library.
     Row(usize),
+    /// A column's head: sorts by it, and a second press turns the order round.
+    Sort(u8),
+    /// A row's play button: its loudest part heard, or the preview stopped.
+    Hear(usize),
+    /// A row's stars, by its place in the library and the star pressed.
+    Star(usize, u8),
     All,
     Shortlist,
     Edit,
@@ -93,6 +101,8 @@ pub enum Bx {
     Energy(u8),
     /// The sheet's ready: 0 keeps, 1 ready, 2 not.
     Ready(u8),
+    /// The sheet's stars: 0 keeps, 6 takes them off, else that many.
+    Rating(u8),
     Tag(u16),
     TagField,
     AddTag,
@@ -106,6 +116,72 @@ pub enum Bx {
     TrayChoose,
     TrayClear,
     TrayDrop(usize),
+}
+
+/// The play button's size in a row.
+const HEAR: f32 = 34.0;
+const TAG: Style = Style::new(9.0, Weight::Bold, TEXT);
+/// A column's head that sorts nothing: the song's shape.
+const NO_SORT: u8 = u8::MAX;
+
+/// A column of the list right of the titles: its head, the sort it stands for and its width.
+struct Col {
+    head: &'static str,
+    sort: u8,
+    w: f32,
+}
+
+/// The columns that fit beside titles given at least 220 points, the most wanted first, in reading order.
+fn columns(room: f32) -> Vec<Col> {
+    let all = [
+        ("KEY", 4, 64.0),
+        ("BPM", 3, 56.0),
+        ("ENERGY", 5, 88.0),
+        ("STARS", 6, 92.0),
+        ("PLAYS", 7, 60.0),
+        ("TIME", 8, 60.0),
+    ];
+    let want = [0, 1, 2, 3, 6, 5, 4];
+    let mut keep = [false; 7];
+    let mut used = 0.0;
+    let shape = (room * 0.18).clamp(120.0, 200.0);
+    for k in want {
+        let w = if k == 6 { shape } else { all[k].2 };
+        if room - used - w < 220.0 {
+            break;
+        }
+        keep[k] = true;
+        used += w;
+    }
+    let mut v: Vec<Col> =
+        (0..6).filter(|&k| keep[k]).map(|k| Col { head: all[k].0, sort: all[k].1, w: all[k].2 }).collect();
+    if keep[6] {
+        v.push(Col { head: "SHAPE", sort: NO_SORT, w: shape });
+    }
+    v
+}
+
+/// A round play button, lit with a pause sign while its song is heard; a finger gets a 48 point square.
+fn hear_button(p: &mut Painter, s: &mut State, r: Rect, playing: bool, t: Bx) {
+    let target = Target::Prepare(Prep::Find(t));
+    let (cx, cy, rad) = (r.x + r.w * 0.5, r.y + r.h * 0.5, r.w * 0.5);
+    let fill = if playing {
+        ACCENT
+    } else if s.pressed(target) {
+        theme::PRESSED
+    } else {
+        theme::RAISED
+    };
+    p.outlined(r.x, r.y, r.w, r.h, rad, fill, 1.0, if playing { ACCENT } else { theme::BORDER });
+    if playing {
+        let ink = rgb(0x151329);
+        p.rect(cx - 5.0, cy - 6.0, 3.5, 12.0, 1.0, ink);
+        p.rect(cx + 1.5, cy - 6.0, 3.5, 12.0, 1.0, ink);
+    } else {
+        p.tri([(cx - 4.0, cy - 7.0), (cx - 4.0, cy + 7.0), (cx + 7.0, cy)], 1.0, TEXT);
+    }
+    let pad = ((TOUCH - r.w) * 0.5).max(0.0);
+    hit(s, Rect::new(r.x - pad, r.y - pad, r.w + pad * 2.0, r.h + pad * 2.0), target);
 }
 
 /// Pills to lay out: each one's words, whether it is on, and what it does.
@@ -151,6 +227,13 @@ pub struct Finder {
     pub(super) ask_words: String,
     pub(crate) typing: Option<Typing>,
     sort: u8,
+    /// The sort turned round: the most first for a word or a number sort.
+    desc: bool,
+    rating: u8,
+    /// The cursor was moved by a key: the list scrolls to show it.
+    pub(super) follow: bool,
+    /// How many rows the list shows, for a page key.
+    page: usize,
     bpm: u8,
     key: u16,
     energy: u8,
@@ -165,7 +248,7 @@ pub struct Finder {
     said: Option<(String, Instant)>,
     pub(super) tray_open: bool,
     rev: u64,
-    at: (u64, u64, usize, usize, Option<String>),
+    at: (u64, u64, u64, usize, usize, Option<String>),
     /// Why the words typed do not read as a query; then they are matched as plain words.
     error: Option<String>,
 }
@@ -220,6 +303,7 @@ impl Finder {
         let mut t: Vec<String> = Vec::new();
         t.push(BPMS[usize::from(self.bpm)].1.into());
         t.push(ENERGIES[usize::from(self.energy)].1.into());
+        t.push(RATINGS[usize::from(self.rating)].1.into());
         match self.key {
             0 => {}
             1 => t.extend(picked.map(|k| format!("key:{}~", k.camelot()))),
@@ -236,7 +320,10 @@ impl Finder {
     }
 
     fn filtered(&self) -> bool {
-        self.bpm + self.energy + self.status > 0 || self.key > 0 || self.tag.is_some() || self.source.is_some()
+        self.bpm + self.energy + self.status + self.rating > 0
+            || self.key > 0
+            || self.tag.is_some()
+            || self.source.is_some()
     }
 
     /// What a chip says: its name, and its choice when one is made.
@@ -245,6 +332,7 @@ impl Finder {
             Chip::Sort => Some(SORTS[usize::from(self.sort)].to_string()),
             Chip::Bpm => (self.bpm > 0).then(|| BPMS[usize::from(self.bpm)].0.to_string()),
             Chip::Energy => (self.energy > 0).then(|| ENERGIES[usize::from(self.energy)].0.to_string()),
+            Chip::Rating => (self.rating > 0).then(|| RATINGS[usize::from(self.rating)].0.to_string()),
             Chip::Key => match self.key {
                 0 => None,
                 1 => Some("FITS".into()),
@@ -265,6 +353,7 @@ impl Finder {
             Chip::Sort => (words(&SORTS), u16::from(self.sort)),
             Chip::Bpm => (BPMS.iter().map(|x| x.0.to_string()).collect(), u16::from(self.bpm)),
             Chip::Energy => (ENERGIES.iter().map(|x| x.0.to_string()).collect(), u16::from(self.energy)),
+            Chip::Rating => (RATINGS.iter().map(|x| x.0.to_string()).collect(), u16::from(self.rating)),
             Chip::Status => (words(&STATUSES), u16::from(self.status)),
             Chip::Key => {
                 let mut v = words(&["ANY", "FITS PICKED"]);
@@ -290,7 +379,8 @@ impl Finder {
 
     fn choose(&mut self, c: Chip, n: u16, folders: &[&str]) {
         match c {
-            Chip::Sort => self.sort = (n as usize).min(SORTS.len() - 1) as u8,
+            Chip::Sort => (self.sort, self.desc) = ((n as usize).min(SORTS.len() - 1) as u8, false),
+            Chip::Rating => self.rating = (n as usize).min(RATINGS.len() - 1) as u8,
             Chip::Bpm => self.bpm = (n as usize).min(BPMS.len() - 1) as u8,
             Chip::Energy => self.energy = (n as usize).min(ENERGIES.len() - 1) as u8,
             Chip::Status => self.status = (n as usize).min(STATUSES.len() - 1) as u8,
@@ -399,7 +489,14 @@ impl Prepare {
     /// marks, the library or the maps changed.
     pub(super) fn list_rows(&mut self, s: &State) {
         self.find.marks.ready_up();
-        let at = (self.find.rev, self.find.marks.rev(), s.entries.len(), self.pooled.len(), self.picked.clone());
+        let at = (
+            self.find.rev,
+            self.find.marks.rev(),
+            s.plays.rev,
+            s.entries.len(),
+            self.pooled.len(),
+            self.picked.clone(),
+        );
         if at == self.find.at {
             return;
         }
@@ -443,6 +540,8 @@ impl Prepare {
                 bpm: map.map(|m| m.bpm),
                 key: key.and_then(|k| WheelKey::read(&k.camelot())),
                 energy,
+                rating: mark.and_then(|m| m.rating),
+                plays: s.plays.count(&crate::state::key_of(e)),
                 tags: mark.map_or(&none[..], |m| m.tags.as_slice()),
                 status,
                 ..Facts::default()
@@ -461,6 +560,9 @@ impl Prepare {
                 3 => f.bpm.unwrap_or(last),
                 4 => f.key.map_or(last, |k| f32::from(k.num) * 2.0 + f32::from(u8::from(!k.minor))),
                 5 => energy.map_or(last, |e| -f32::from(e)),
+                6 => -f32::from(f.rating.unwrap_or(0)),
+                7 => -(f.plays as f32),
+                8 => map.map_or(last, |m| m.duration as f32),
                 _ => 0.0,
             };
             let text = if self.find.sort == 2 { format!("{} {}", e.artist, e.title) } else { e.title.to_string() };
@@ -468,6 +570,9 @@ impl Prepare {
         }
         if self.find.sort > 0 {
             rows.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+            if self.find.desc {
+                rows.reverse();
+            }
         }
         self.rows = rows.into_iter().map(|r| r.0).collect();
         // Every song listed here is one to map, an online song whose file came after the library's look too.
@@ -534,6 +639,23 @@ impl Prepare {
                 self.find.words.clear();
                 self.find.rev += 1;
             }
+            Bx::Sort(n) => {
+                let n = n.min(SORTS.len() as u8 - 1);
+                if self.find.sort == n {
+                    self.find.desc = !self.find.desc;
+                } else {
+                    (self.find.sort, self.find.desc) = (n, false);
+                }
+                self.find.open = None;
+                self.find.rev += 1;
+            }
+            Bx::Hear(row) => {
+                if let Some(path) = Self::path_of(s, row) {
+                    let title = s.entries[row].title.to_string();
+                    self.preview(s, path, title);
+                }
+            }
+            Bx::Star(row, n) => self.rate(s, row, n),
             Bx::Chip(c) => self.find.open = if self.find.open == Some(c) { None } else { Some(c) },
             Bx::Choice(c, n) => {
                 let folders = folders(s);
@@ -549,6 +671,7 @@ impl Prepare {
                     self.find.source,
                     self.find.open,
                 ) = (0, 0, 0, 0, None, None, None);
+                self.find.rating = 0;
                 self.find.rev += 1;
             }
             Bx::All => {
@@ -575,6 +698,15 @@ impl Prepare {
                         0 => None,
                         11 => Some(None),
                         e => Some(Some(e)),
+                    };
+                }
+            }
+            Bx::Rating(n) => {
+                if let Some(sh) = &mut self.find.sheet {
+                    sh.edit.rating = match n {
+                        0 => None,
+                        1..=5 => Some(Some(n)),
+                        _ => Some(None),
                     };
                 }
             }
@@ -636,6 +768,22 @@ impl Prepare {
         }
     }
 
+    /// A song's stars set by a press, or taken off when it already had that many; one step to undo.
+    fn rate(&mut self, s: &State, row: usize, n: u8) {
+        let Some(path) = Self::path_of(s, row) else { return };
+        let had = self.find.marks.get(&path).and_then(|m| m.rating);
+        let now = (n > 0 && had != Some(n)).then_some(n.min(5));
+        let edit = Edit { rating: Some(now), ..Edit::default() };
+        if self.find.marks.apply(std::slice::from_ref(&path), &edit, "stars") > 0 {
+            let title = &s.entries[row].title;
+            self.find.say(match now {
+                Some(1) => format!("{title}: 1 star"),
+                Some(n) => format!("{title}: {n} stars"),
+                None => format!("{title}: stars taken off"),
+            });
+        }
+    }
+
     /// Every shortlisted song goes to the end of the open set, which is made when there is none.
     fn shortlist_to_set(&mut self, s: &mut State) {
         let songs: Vec<_> = self
@@ -669,7 +817,7 @@ impl Prepare {
     }
 
     pub(super) fn find_drag(&mut self, b: Bx, x: f32, y: f32, delta: (f32, f32)) {
-        if let Bx::Sheet | Bx::Energy(_) | Bx::Ready(_) | Bx::Tag(_) = b {
+        if let Bx::Sheet | Bx::Energy(_) | Bx::Ready(_) | Bx::Rating(_) | Bx::Tag(_) = b {
             if let Some(sh) = &mut self.find.sheet {
                 sh.scroll = (sh.scroll - delta.1).max(0.0);
             }
@@ -736,9 +884,40 @@ impl Prepare {
         true
     }
 
-    /// Keys of the songs list: Ctrl+Z and Ctrl+Y walk the marks' history, Escape ends a choice or the sheet.
-    pub(super) fn find_key(&mut self, key: Key, m: Mods) -> bool {
+    /// Keys of the songs list: pages and ends move the cursor, Space hears it, 0 to 5 give it stars, / searches,
+    /// Ctrl+Z and Ctrl+Y walk the marks' history, Escape ends a choice or the sheet.
+    pub(super) fn find_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        let at = self.rows.get(self.cursor).copied();
+        let page = self.find.page.max(1);
+        let last = self.rows.len().saturating_sub(1);
+        let free = self.find.typing.is_none() && self.find.sheet.is_none();
         match key {
+            Key::Char('/') | Key::Char('f') if free && (m.ctrl || key == Key::Char('/')) => {
+                self.find.typing = Some(Typing::Search);
+                s.caret.at = self.find.words.chars().count();
+            }
+            Key::Space if free && !m.ctrl => {
+                if let Some(row) = at {
+                    self.find_press(s, Bx::Hear(row));
+                }
+            }
+            Key::Char(c @ '0'..='5') if free && !m.ctrl && !m.alt => {
+                if let Some(row) = at {
+                    self.rate(s, row, c as u8 - b'0');
+                }
+            }
+            Key::Home | Key::End | Key::PageUp | Key::PageDown if free => {
+                let k = match key {
+                    Key::Home => 0,
+                    Key::End => usize::MAX,
+                    Key::PageUp => self.cursor.saturating_sub(page),
+                    _ => self.cursor + page,
+                };
+                if let Some(&row) = self.rows.get(k.min(last)) {
+                    self.press(s, Prep::Row(row));
+                    self.find.follow = true;
+                }
+            }
             Key::Char('z') if m.ctrl => self.undo_marks(!m.shift),
             Key::Char('y') if m.ctrl => self.undo_marks(false),
             Key::Escape if self.find.sheet.is_some() => self.find.sheet = None,
@@ -877,21 +1056,32 @@ impl Prepare {
 
     fn rows_in(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         if self.rows.is_empty() {
-            let say = if s.entries.is_empty() {
-                "No songs in the library yet. Add a music folder in settings; each song is then mapped here."
+            let (title, say) = if s.entries.is_empty() {
+                ("No songs yet", "Add a music folder in settings; each song is then mapped here.")
             } else {
-                "No song matches the search and the chips."
+                ("Nothing matches", "Loosen the search or a chip; CLEAR takes every chip off.")
             };
-            return empty(p, r, "Songs", say);
+            return empty(p, r, title, say);
         }
         let phone = r.w < WIDE;
-        let rh = if phone { 68.0 } else { 58.0 };
+        let inner = Rect::new(r.x + GAP, r.y, r.w - 2.0 * GAP, r.h);
+        let lead = if self.find.selecting { 34.0 } else { 0.0 } + 12.0 + 44.0 + 8.0 + HEAR + 10.0;
+        let cols = columns(inner.w - lead);
+        let head = if phone { TOUCH } else { 30.0 };
+        self.heads(p, s, Rect::new(inner.x, inner.y, inner.w, head), lead, &cols);
+        let r = Rect::new(r.x, r.y + head, r.w, (r.h - head).max(0.0));
+        let rh = if phone { 68.0 } else { 54.0 };
+        self.find.page = ((r.h / rh) as usize).max(1);
         let most = (self.rows.len() as f32 * rh - r.h + GAP).max(0.0);
-        self.scroll[0] = self.scroll[0].min(most);
+        if std::mem::take(&mut self.find.follow) {
+            let top = self.cursor as f32 * rh;
+            self.scroll[0] = self.scroll[0].min(top).max(top + rh - r.h + GAP);
+        }
+        self.scroll[0] = self.scroll[0].clamp(0.0, most);
         let first = (self.scroll[0] / rh) as usize;
         let count = (r.h / rh) as usize + 2;
-        let wide = r.w >= 640.0;
         let swiped = self.find.touch.filter(|t| t.sideways == Some(true));
+        let heard = self.track.heard.as_ref().map(|h| h.of.clone());
         for k in first..(first + count).min(self.rows.len()) {
             let row = self.rows[k];
             let y = r.y + k as f32 * rh - self.scroll[0];
@@ -902,9 +1092,9 @@ impl Prepare {
             if y + rh > r.y + r.h + 0.5 {
                 break;
             }
-            let slot = Rect::new(r.x + GAP, y + 3.0, r.w - 2.0 * GAP, rh - 6.0);
+            let slot = Rect::new(r.x + GAP, y + 2.0, r.w - 2.0 * GAP, rh - 4.0);
             let slide = swiped.filter(|t| t.on == Bx::Row(row)).map_or(0.0, |t| t.went.0.clamp(-slot.w, slot.w));
-            let e = &s.entries[row];
+            let e = s.entries[row].clone();
             let path = e.path().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
             if slide != 0.0 {
                 let right = slide > 0.0;
@@ -927,13 +1117,19 @@ impl Prepare {
                 fade(ACCENT, 0x30)
             } else if k == self.cursor {
                 theme::PRESSED
+            } else if k % 2 == 1 {
+                fade(theme::PANEL, 0xc0)
             } else {
                 theme::PANEL
             };
             p.rect(b.x, b.y, b.w, b.h, 10.0, fill);
-            if self.find.marks.listed(&path) {
-                p.rect(b.x, b.y + 10.0, 4.0, b.h - 20.0, 2.0, GREEN);
+            if on {
+                p.rect(b.x, b.y + 8.0, 3.0, b.h - 16.0, 1.5, ACCENT);
             }
+            if self.find.marks.listed(&path) {
+                p.rect(b.x + b.w - 5.0, b.y + 10.0, 3.0, b.h - 20.0, 1.5, GREEN);
+            }
+            hit(s, slot, Target::Prepare(Prep::Find(Bx::Row(row))));
             let mut x = b.x + 12.0;
             if self.find.selecting {
                 let c = Rect::new(x, b.y + (b.h - 24.0) * 0.5, 24.0, 24.0);
@@ -946,47 +1142,129 @@ impl Prepare {
             }
             let fig = Rect::new(x, b.y + (b.h - 28.0) * 0.5, 44.0, 28.0);
             figure(p, fig, self.fit.get(k).copied().flatten());
-            let tx = fig.x + fig.w + 12.0;
+            let hr = Rect::new(fig.x + fig.w + 8.0, b.y + (b.h - HEAR) * 0.5, HEAR, HEAR);
+            hear_button(p, s, hr, heard.as_deref() == Some(path.as_str()), Bx::Hear(row));
+            let tx = hr.x + hr.w + 10.0;
             let full = self.pooled.get(&path).and_then(|&q| self.pool[q].map.clone());
             let mark = self.find.marks.get(&path).cloned();
             let energy = mark.as_ref().and_then(|m| m.energy).or(full.as_ref().map(|m| (m.energy / 10).min(10)));
-            let facts = full.as_ref().map(|m| {
-                let e = energy.map_or(String::new(), |e| format!("  E{e}"));
-                format!("{}  {:.0}{e}", m.key.map_or("-".into(), MusicKey::wheel), m.bpm)
-            });
-            let mini_w = if wide { (b.w * 0.22).clamp(80.0, 220.0) } else { 0.0 };
-            let side_w = if wide { 190.0 } else { 0.0 };
-            let text_w = (b.x + b.w - tx - mini_w - side_w - 16.0).max(40.0);
-            let (title, artist) = (e.title.to_string(), e.artist.to_string());
-            p.text_in(tx, b.y + b.h * 0.5 - 4.0, text_w, TITLE, &title);
-            let second = match (&facts, wide) {
-                (Some(f), false) => format!("{artist}  ·  {f}"),
-                (None, false) => format!("{artist}  ·  not mapped yet"),
-                _ => artist,
-            };
-            p.text_in(tx, b.y + b.h * 0.5 + 16.0, text_w, LINE, &second);
-            if wide {
-                let sx = tx + text_w + 8.0;
-                if let Some(f) = &facts {
-                    p.text_in(sx, b.y + b.h * 0.5 - 4.0, side_w - 8.0, Style { colour: TEXT, ..LINE }, f);
-                }
-                if let Some(m) = &mark {
-                    let more = m.tags.len().saturating_sub(2);
-                    let mut t = m.tags.iter().take(2).map(|x| x.to_string()).collect::<Vec<_>>().join("  ");
-                    if more > 0 {
-                        t += &format!("  +{more}");
-                    }
-                    let ready = if m.ready { "READY  " } else { "" };
-                    let style = Style { colour: BLUE, ..LINE };
-                    p.text_in(sx, b.y + b.h * 0.5 + 16.0, side_w - 8.0, style, &format!("{ready}{t}"));
-                }
-                let mr = Rect::new(b.x + b.w - mini_w - 10.0, b.y + 10.0, mini_w, b.h - 20.0);
-                match self.mini(&path) {
-                    Some(mini) if full.is_some() => miniature(p, &mini, mr),
-                    _ => theme::centred(p, mr, LINE, "not mapped yet"),
+            let rating = mark.as_ref().and_then(|m| m.rating).unwrap_or(0);
+            let text_w = (b.x + b.w - tx - cols.iter().map(|c| c.w).sum::<f32>() - 8.0).max(40.0);
+            p.text_in(tx, b.y + b.h * 0.5 - 3.0, text_w, TITLE, &e.title);
+            let mut second = e.artist.to_string();
+            if !cols.iter().any(|c| c.sort == 4) {
+                let stars = if rating > 0 { format!("  {rating}/5") } else { String::new() };
+                second += &match &full {
+                    Some(m) => format!(
+                        "  ·  {}  {:.0}{}{stars}",
+                        m.key.map_or("-".into(), MusicKey::wheel),
+                        m.bpm,
+                        energy.map_or(String::new(), |e| format!("  E{e}"))
+                    ),
+                    None => "  ·  not mapped yet".into(),
+                };
+            }
+            if let Some(m) = &mark
+                && !m.tags.is_empty()
+            {
+                let more = m.tags.len().saturating_sub(2);
+                second += "  ·  ";
+                second += &m.tags.iter().take(2).map(|x| format!("#{x}")).collect::<Vec<_>>().join(" ");
+                if more > 0 {
+                    second += &format!(" +{more}");
                 }
             }
-            hit(s, slot, Target::Prepare(Prep::Find(Bx::Row(row))));
+            let ready = mark.as_ref().is_some_and(|m| m.ready);
+            let rw = if ready { p.text_width(TAG, "READY") + 14.0 } else { 0.0 };
+            if ready {
+                let tw = p.text_width(TITLE, &e.title).min(text_w - rw - 8.0);
+                let rr = Rect::new(tx + tw + 8.0, b.y + b.h * 0.5 - 17.0, rw, 16.0);
+                p.rect(rr.x, rr.y, rr.w, rr.h, 8.0, fade(GREEN, 0x30));
+                theme::centred(p, rr, Style { colour: GREEN, ..TAG }, "READY");
+            }
+            p.text_in(tx, b.y + b.h * 0.5 + 15.0, text_w, LINE, &second);
+            let mut cx = b.x + b.w - cols.iter().map(|c| c.w).sum::<f32>();
+            for c in &cols {
+                let cell = Rect::new(cx, b.y, c.w, b.h);
+                cx += c.w;
+                let mid = Rect::new(cell.x + 4.0, cell.y + (cell.h - 22.0) * 0.5, cell.w - 12.0, 22.0);
+                match c.sort {
+                    4 => look::key_badge(
+                        p,
+                        Rect::new(mid.x, mid.y, mid.w.min(48.0), mid.h),
+                        full.as_ref().and_then(|m| m.key),
+                    ),
+                    3 => {
+                        let w = full.as_ref().map_or("-".into(), |m| format!("{:.0}", m.bpm));
+                        p.text_in(mid.x, mid.y + 16.0, mid.w, Style { colour: TEXT, ..LINE }, &w);
+                    }
+                    5 => look::energy_bar(p, mid, energy),
+                    6 => {
+                        let step = (mid.w / 5.0).min(15.0);
+                        look::stars(p, (mid.x, mid.y + 11.0), step, rating, true);
+                        if !phone {
+                            for n in 1..=5u8 {
+                                let sr = Rect::new(mid.x + step * f32::from(n - 1), cell.y, step, cell.h);
+                                hit(s, sr, Target::Prepare(Prep::Find(Bx::Star(row, n))));
+                            }
+                        }
+                    }
+                    7 => {
+                        let n = s.plays.count(&crate::state::key_of(&e));
+                        let w = if n == 0 { "-".to_string() } else { n.to_string() };
+                        p.text_in(
+                            mid.x,
+                            mid.y + 16.0,
+                            mid.w,
+                            Style { colour: if n == 0 { theme::FAINT } else { TEXT }, ..LINE },
+                            &w,
+                        );
+                    }
+                    8 => {
+                        let w = full.as_ref().map_or("-".into(), |m| {
+                            let t = m.duration.max(0.0) as u32;
+                            format!("{}:{:02}", t / 60, t % 60)
+                        });
+                        p.text_in(mid.x, mid.y + 16.0, mid.w, LINE, &w);
+                    }
+                    _ => {
+                        let mr = Rect::new(cell.x + 4.0, b.y + 9.0, cell.w - 14.0, b.h - 18.0);
+                        match self.mini(&path) {
+                            Some(mini) if full.is_some() => miniature(p, &mini, mr),
+                            _ => theme::centred(p, mr, Style { colour: theme::FAINT, ..LINE }, "not mapped yet"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The heads over the list's columns; each sorts by itself and turns the order round when pressed again.
+    fn heads(&mut self, p: &mut Painter, s: &mut State, r: Rect, lead: f32, cols: &[Col]) {
+        p.rect(r.x, r.y + r.h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+        let cell = |p: &mut Painter, s: &mut State, c: Rect, words: &str, sort: u8| {
+            let on = self.find.sort == sort;
+            let st = Style { colour: if on { ACCENT } else { theme::DIM }, ..look::HEAD };
+            let w = p.text_width(st, words);
+            p.text(c.x + 4.0, c.y + c.h * 0.5 + 4.0, st, words);
+            if on && sort > 0 {
+                let (ax, ay) = (c.x + 4.0 + w + 9.0, c.y + c.h * 0.5);
+                let tip = if self.find.desc { 3.0 } else { -3.0 };
+                p.tri([(ax - 4.0, ay - tip), (ax + 4.0, ay - tip), (ax, ay + tip)], 0.5, ACCENT);
+            }
+            if sort != NO_SORT {
+                hit(s, c, Target::Prepare(Prep::Find(Bx::Sort(sort))));
+            }
+        };
+        cell(p, s, Rect::new(r.x + lead - HEAR - 18.0 - 44.0, r.y, 52.0, r.h), "FIT", 0);
+        let end = r.x + r.w - cols.iter().map(|c| c.w).sum::<f32>();
+        let half = ((end - r.x - lead) * 0.5).min(140.0);
+        cell(p, s, Rect::new(r.x + lead, r.y, half, r.h), "TITLE", 1);
+        cell(p, s, Rect::new(r.x + lead + half, r.y, half, r.h), "ARTIST", 2);
+        let mut x = end;
+        for c in cols {
+            cell(p, s, Rect::new(x, r.y, c.w, r.h), c.head, c.sort);
+            x += c.w;
         }
     }
 
@@ -1126,13 +1404,25 @@ impl Prepare {
             ("READY".to_string(), sh.edit.ready == Some(true), Bx::Ready(1)),
             ("NOT READY".to_string(), sh.edit.ready == Some(false), Bx::Ready(2)),
         ];
+        let stars_now = match now.rating {
+            Across::Mixed => "mixed".to_string(),
+            Across::Same(Some(n)) => n.to_string(),
+            Across::Same(None) => "none".to_string(),
+        };
+        let stars: Pills = std::iter::once(("KEEP".to_string(), sh.edit.rating.is_none(), Bx::Rating(0)))
+            .chain((1..=5).map(|n| (n.to_string(), sh.edit.rating == Some(Some(n)), Bx::Rating(n))))
+            .chain(std::iter::once(("NONE".to_string(), sh.edit.rating == Some(None), Bx::Rating(6))))
+            .collect();
         parts.push((tag_head, tag_items));
+        let rest = [
+            (format!("STARS  now {stars_now}"), stars),
+            (format!("ENERGY  now {energy_now}"), energy),
+            (format!("READY  now {ready_now}"), ready),
+        ];
         if sh.quick {
-            parts.push((format!("ENERGY  now {energy_now}"), energy));
-            parts.push((format!("READY  now {ready_now}"), ready));
+            parts.extend(rest);
         } else {
-            parts.insert(0, (format!("ENERGY  now {energy_now}"), energy));
-            parts.insert(1, (format!("READY  now {ready_now}"), ready));
+            parts.splice(0..0, rest);
         }
         for (head, items) in &parts {
             heading(p, &mut f, head);
@@ -1416,9 +1706,14 @@ mod tests {
             for b in [Bx::Edit, Bx::Choice(Chip::Key, 5), Bx::Tray(0), Bx::TraySet, Bx::Done] {
                 spot(&s, b);
             }
+            // A desk's column heads and stars are for a mouse, as the sets' buttons there are.
+            let mouse =
+                |t: Target| size.0 >= WIDE && matches!(t, Target::Prepare(Prep::Find(Bx::Sort(_) | Bx::Star(..))));
             let small: Vec<_> = (s.hits.iter())
                 .filter(|h| {
-                    matches!(h.target, Target::Prepare(Prep::Find(_))) && (h.rect.h < TOUCH || h.rect.w < TOUCH)
+                    matches!(h.target, Target::Prepare(Prep::Find(_)))
+                        && !mouse(h.target)
+                        && (h.rect.h < TOUCH || h.rect.w < TOUCH)
                 })
                 .map(|h| h.target)
                 .collect();
@@ -1431,34 +1726,125 @@ mod tests {
         }
     }
 
-    /// Pictures of the browser for eyes, written to /tmp/prep/.
+    #[test]
+    fn a_column_head_sorts_and_turns_round_and_stars_come_by_a_press_or_a_key() {
+        let size = (1920.0, 1080.0);
+        let (mut s, mut p) = state(12, size.0, size.1);
+        let tempos = |s: &State| -> Vec<f32> {
+            s.prepare.rows.iter().map(|&r| map::get(s.entries[r].path().unwrap()).unwrap().bpm).collect()
+        };
+        tap(&mut s, &mut p, Bx::Sort(3), size);
+        assert!(tempos(&s).windows(2).all(|w| w[0] <= w[1]), "slowest first");
+        tap(&mut s, &mut p, Bx::Sort(3), size);
+        assert!(tempos(&s).windows(2).all(|w| w[0] >= w[1]), "pressed again, fastest first");
+        let row = s.prepare.rows[0];
+        let path = Prepare::path_of(&s, row).unwrap();
+        let stars = |s: &State| s.prepare.find.marks.get(&path).and_then(|m| m.rating);
+        tap(&mut s, &mut p, Bx::Star(row, 4), size);
+        assert_eq!(stars(&s), Some(4));
+        tap(&mut s, &mut p, Bx::Star(row, 4), size);
+        assert_eq!(stars(&s), None, "the same star again takes them off");
+        s.prepare_press(Prep::Row(row));
+        assert!(s.prepare_key(Key::Char('5'), Mods::default()));
+        assert_eq!(stars(&s), Some(5));
+        tap(&mut s, &mut p, Bx::Chip(Chip::Rating), size);
+        tap(&mut s, &mut p, Bx::Choice(Chip::Rating, 4), size);
+        assert_eq!(s.prepare.rows, vec![row], "only the five-star song is left");
+        assert!(s.prepare_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() }));
+        assert_eq!(stars(&s), None, "a star given by a key is undone");
+    }
+
+    #[test]
+    fn page_keys_move_the_cursor_and_the_list_follows_it() {
+        let size = (1366.0, 768.0);
+        let (mut s, mut p) = state(60, size.0, size.1);
+        s.prepare_press(Prep::Row(s.prepare.rows[0]));
+        s.prepare_key(Key::End, Mods::default());
+        frame(&mut s, &mut p, size.0, size.1);
+        assert_eq!(s.prepare.cursor, 59);
+        let last = s.prepare.rows[59];
+        assert!(s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Find(Bx::Row(last)))), "the last row is shown");
+        s.prepare_key(Key::PageUp, Mods::default());
+        assert!(s.prepare.cursor < 59 && s.prepare.cursor > 40, "{}", s.prepare.cursor);
+        s.prepare_key(Key::Home, Mods::default());
+        assert_eq!(s.prepare.cursor, 0);
+    }
+
+    #[test]
+    fn every_play_button_and_column_head_is_a_finger_wide_on_a_lying_phone() {
+        let size = (2316.0 / 2.6, 1080.0 / 2.6);
+        let (s, _) = state(12, size.0, size.1);
+        let small: Vec<_> = (s.hits.iter())
+            .filter(|h| matches!(h.target, Target::Prepare(Prep::Find(Bx::Hear(_) | Bx::Sort(_) | Bx::Star(..)))))
+            .filter(|h| h.rect.w < 44.0 || h.rect.h < 44.0)
+            .map(|h| h.target)
+            .collect();
+        assert!(small.is_empty(), "{small:?}");
+        assert!(s.hits.iter().any(|h| matches!(h.target, Target::Prepare(Prep::Find(Bx::Hear(_))))));
+    }
+
+    /// A library with plays, stars, tags, a shortlist and one song ready, as a DJ's has after a while.
+    fn lived_in(s: &mut State) {
+        for (k, stars) in [(0, 5), (1, 4), (3, 3), (5, 5), (8, 2)] {
+            let row = s.prepare.rows[k];
+            tap_free(s, Bx::Star(row, stars));
+        }
+        let paths: Vec<String> = (0..4).filter_map(|k| Prepare::path_of(s, s.prepare.rows[k])).collect();
+        let warm = Edit { add: vec!["warm".into(), "vocal".into()], ready: Some(true), ..Edit::default() };
+        s.prepare.find.marks.apply(&paths[..2], &warm, "t");
+        s.prepare.find.marks.hold(&paths[2..], "t");
+        for k in [0, 2, 2, 5, 0, 0] {
+            let e = s.entries[k].clone();
+            let play = crate::plays::Play {
+                at: 1_000 + k as u64,
+                decks: true,
+                key: crate::state::entry_key(&e),
+                title: e.title.to_string(),
+                artist: e.artist.to_string(),
+            };
+            s.plays.add(play);
+        }
+    }
+
+    fn tap_free(s: &mut State, b: Bx) {
+        s.prepare_press(Prep::Find(b));
+    }
+
+    /// The home, the list, a chip's choices, the edit sheet and the track editor at a desk's, a laptop's and a
+    /// lying phone's size, written to /tmp/prep/ as rv-<shape>-<screen>.
     #[test]
     #[ignore = "writes pictures to look at"]
-    fn pictures_of_the_browser() {
+    fn pictures_of_home_and_songs() {
         std::fs::create_dir_all("/tmp/prep").unwrap();
-        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("side", 2316.0, 1080.0, 2.6)];
+        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0), ("side", 2316.0, 1080.0, 2.6)];
         for (name, w, h, scale) in shapes {
             let size = (w / scale, h / scale);
+            let shot = |s: &mut State, p: &mut Painter, what: &str| {
+                super::super::tests::shoot(s, p, (w, h, scale), &format!("rv-{name}-{what}"));
+            };
             let (mut s, mut p) = state(40, size.0, size.1);
-            let at = row(&s, 1);
-            swipe(&mut s, &mut p, at, 200.0, size);
-            let at = row(&s, 4);
-            swipe(&mut s, &mut p, at, 200.0, size);
-            tap(&mut s, &mut p, Bx::Chip(Chip::Bpm), size);
-            super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-find"));
-            tap(&mut s, &mut p, Bx::Chip(Chip::Bpm), size);
+            lived_in(&mut s);
+            s.prepare_press(Prep::Home);
+            crate::clock::pass(Duration::from_millis(1500));
+            frame(&mut s, &mut p, size.0, size.1);
+            shot(&mut s, &mut p, "home");
+            s.prepare_press(Prep::Section(SONGS));
+            frame(&mut s, &mut p, size.0, size.1);
+            let row = s.prepare.rows[2];
+            s.prepare_press(Prep::Row(row));
+            s.prepare.sheet = false;
+            frame(&mut s, &mut p, size.0, size.1);
+            shot(&mut s, &mut p, "songs");
+            s.prepare_press(Prep::Row(row));
+            frame(&mut s, &mut p, size.0, size.1);
+            shot(&mut s, &mut p, "songs-picked");
+            s.prepare.sheet = false;
+            tap(&mut s, &mut p, Bx::Chip(Chip::Rating), size);
+            shot(&mut s, &mut p, "songs-chip");
+            tap(&mut s, &mut p, Bx::Chip(Chip::Rating), size);
             tap(&mut s, &mut p, Bx::All, size);
             tap(&mut s, &mut p, Bx::Edit, size);
-            super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-edit"));
-            tap(&mut s, &mut p, Bx::Cancel, size);
-            let (x, y) = spot(&s, row(&s, 2));
-            s.pointer_down(8, x, y);
-            for k in 1..=4 {
-                s.pointer_move(8, x - 30.0 * k as f32, y);
-                frame(&mut s, &mut p, size.0, size.1);
-            }
-            super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-swipe"));
-            s.pointer_up(8, y);
+            shot(&mut s, &mut p, "songs-edit");
         }
     }
 }

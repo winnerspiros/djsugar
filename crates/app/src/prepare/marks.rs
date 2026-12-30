@@ -13,11 +13,13 @@ pub struct Mark {
     /// 1 to 10, over the energy the map measured.
     pub energy: Option<u8>,
     pub ready: bool,
+    /// Stars, 1 to 5; None for not rated.
+    pub rating: Option<u8>,
 }
 
 impl Mark {
     pub(super) fn is_empty(&self) -> bool {
-        self.tags.is_empty() && self.energy.is_none() && !self.ready
+        self.tags.is_empty() && self.energy.is_none() && !self.ready && self.rating.is_none()
     }
 }
 
@@ -27,13 +29,19 @@ pub struct Edit {
     /// Some(None) gives the songs back the energy their maps measured.
     pub energy: Option<Option<u8>>,
     pub ready: Option<bool>,
+    /// Some(None) takes the stars off.
+    pub rating: Option<Option<u8>>,
     pub add: Vec<Box<str>>,
     pub drop: Vec<Box<str>>,
 }
 
 impl Edit {
     pub fn is_empty(&self) -> bool {
-        self.energy.is_none() && self.ready.is_none() && self.add.is_empty() && self.drop.is_empty()
+        self.energy.is_none()
+            && self.ready.is_none()
+            && self.rating.is_none()
+            && self.add.is_empty()
+            && self.drop.is_empty()
     }
 
     fn apply(&self, m: &Mark) -> Mark {
@@ -43,6 +51,9 @@ impl Edit {
         }
         if let Some(r) = self.ready {
             m.ready = r;
+        }
+        if let Some(r) = self.rating {
+            m.rating = r;
         }
         m.tags.retain(|t| !self.drop.contains(t));
         for t in &self.add {
@@ -101,6 +112,7 @@ pub struct Summary {
     pub songs: usize,
     pub energy: Across<Option<u8>>,
     pub ready: Across<bool>,
+    pub rating: Across<Option<u8>>,
     pub tags: Vec<(Box<str>, usize)>,
 }
 
@@ -172,6 +184,12 @@ impl Marks {
         self.store.shortlist.iter().any(|x| x == path)
     }
 
+    /// How many songs are marked ready, and how many have stars.
+    pub fn glance(&self) -> (usize, usize) {
+        let all = self.store.tracks.values();
+        all.fold((0, 0), |(r, s), n| (r + usize::from(n.mark.ready), s + usize::from(n.mark.rating.is_some())))
+    }
+
     /// Every tag in use, in order of name.
     pub fn tags(&self) -> Vec<Box<str>> {
         let mut v: Vec<Box<str>> = self.store.tracks.values().flat_map(|n| n.mark.tags.iter().cloned()).collect();
@@ -196,6 +214,7 @@ impl Marks {
             songs: paths.len(),
             energy: Across::of(paths.iter().map(|p| mark(p).and_then(|m| m.energy)), None),
             ready: Across::of(paths.iter().map(|p| mark(p).is_some_and(|m| m.ready)), false),
+            rating: Across::of(paths.iter().map(|p| mark(p).and_then(|m| m.rating)), None),
             tags,
         }
     }

@@ -94,6 +94,8 @@ pub enum Tk {
 pub(super) struct Heard {
     deck: usize,
     until: Instant,
+    /// The song heard, so its row in the list shows it playing.
+    pub(super) of: String,
 }
 
 /// What the files say of the song's lyrics and stems, looked at now and then rather than every frame.
@@ -355,7 +357,7 @@ fn hear(s: &mut State, ed: &mut Editor, from: f64, to: f64) {
     match s.audition(Path::new(&path), &ed.title, Some(from), false) {
         Some(deck) => {
             let long = Duration::from_secs_f64((to - from).clamp(2.0, 60.0) + 1.5);
-            ed.heard = Some(Heard { deck, until: Instant::now() + long });
+            ed.heard = Some(Heard { deck, until: Instant::now() + long, of: path.clone() });
             crate::log::note(&format!(
                 "Prepare track heard {:.1}-{:.1} s of {} on deck {}",
                 from,
@@ -719,6 +721,31 @@ impl Prepare {
         let open = ed.path.replace(path);
         let was = std::mem::replace(&mut ed.title, title);
         hear(s, ed, sec.start, sec.end);
+        ed.path = open;
+        ed.title = was;
+    }
+
+    /// A song of the list heard at its loudest part for a few bars, or from a third in when it is not mapped;
+    /// pressed again on the song heard, the preview stops.
+    pub(super) fn preview(&mut self, s: &mut State, path: String, title: String) {
+        let ed = &mut self.track;
+        if let Some(h) = ed.heard.take() {
+            s.stop_preview(h.deck);
+            if h.of == path {
+                return;
+            }
+        }
+        let (from, to) = match map::get(Path::new(&path)) {
+            Some(m) => m
+                .sections
+                .iter()
+                .max_by_key(|x| x.energy)
+                .map_or((m.duration / 3.0, m.duration / 3.0 + 20.0), |x| (x.start, x.end.min(x.start + 30.0))),
+            None => (60.0, 80.0),
+        };
+        let open = ed.path.replace(path);
+        let was = std::mem::replace(&mut ed.title, title);
+        hear(s, ed, from, to);
         ed.path = open;
         ed.title = was;
     }

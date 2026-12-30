@@ -20,7 +20,7 @@ const SMALL: Style = Style::new(13.0, Weight::Semibold, TEXT);
 pub(super) const TINTS: [u32; 4] = [rgb(0x4fd8ff), ACCENT, rgb(0xa98bff), rgb(0xffb74d)];
 /// How long the cards take to settle in when the home is come back to; a still home draws nothing new.
 const ENTER: f32 = 0.9;
-const FINGER: f32 = 48.0;
+use super::look::FINGER;
 
 /// The home screen's own state, one field of [`Prepare`].
 #[derive(Debug, Default)]
@@ -34,6 +34,8 @@ pub(super) struct Home {
     heard: Heard,
     /// When the music was last heard and the beats it stood at: the slow drift counts on from them.
     hushed: Option<(Instant, f32)>,
+    /// The library's songs played lately, the last first, and the plays and library they were read from.
+    played: (u64, usize, Vec<usize>),
 }
 
 /// Beats a second the quiet home's ground drifts by: the floor creeps a line in four seconds.
@@ -210,6 +212,12 @@ impl Prepare {
                 self.hint_read();
                 self.press(s, Prep::Section(n));
             }
+            Prep::Played(i) if i < s.entries.len() => {
+                self.hint_read();
+                self.press(s, Prep::Section(SONGS));
+                self.press(s, Prep::Row(i));
+                self.find.follow = true;
+            }
             Prep::EditTrack => {
                 self.hint_read();
                 if self.picked.is_none() {
@@ -329,33 +337,84 @@ impl Prepare {
             }
             y += 56.0 + 6.0;
         }
-        if y + 22.0 + FINGER > r.y + r.h || self.maker.suggested.is_empty() {
+        if y + 22.0 + FINGER <= r.y + r.h && !self.maker.suggested.is_empty() {
+            y += 18.0;
+            p.text(r.x, y, lit, "SUGGESTED FOR YOU");
+            y += 8.0;
+            let mut x = r.x;
+            for (n, l) in self.maker.suggested.iter().enumerate() {
+                let w = (p.text_width(SMALL, &l.name) + 30.0).max(FINGER);
+                if x + w > r.x + r.w {
+                    break;
+                }
+                let b = Rect::new(x, y, w, FINGER);
+                let down = s.pressed(Target::Prepare(Prep::Make(Mk::Suggest(n))));
+                p.outlined(
+                    b.x,
+                    b.y + 4.0,
+                    b.w,
+                    b.h - 8.0,
+                    18.0,
+                    fade(rgb(0x4fd8ff), if down { 0x40 } else { 0x16 }),
+                    1.0,
+                    fade(rgb(0x4fd8ff), 0x60),
+                );
+                neon(p, Rect::new(b.x, b.y + 4.0, b.w, b.h - 8.0), 18.0, rgb(0x4fd8ff), 0.0, down);
+                crate::theme::centred(p, b, SMALL, &l.name);
+                hit(s, b, Target::Prepare(Prep::Make(Mk::Suggest(n))));
+                x += w + 8.0;
+            }
+            y += FINGER + 8.0;
+        }
+        self.home_played(p, s, Rect::new(r.x, y + 18.0, r.w, r.y + r.h - y - 18.0), lit);
+    }
+
+    /// The songs played lately, a row of them, each opening the song in the list.
+    fn home_played(&mut self, p: &mut Painter, s: &mut State, r: Rect, lit: Style) {
+        let at = (s.plays.rev, s.entries.len());
+        if (self.home.played.0, self.home.played.1) != at {
+            let keys = s.plays.recent();
+            let mut found: Vec<usize> = Vec::new();
+            for k in keys.iter().take(40) {
+                if let Some(i) = s.entries.iter().position(|e| crate::state::key_of(e) == *k) {
+                    found.push(i);
+                }
+                if found.len() == 8 {
+                    break;
+                }
+            }
+            self.home.played = (at.0, at.1, found);
+        }
+        if self.home.played.2.is_empty() || r.h < 22.0 + FINGER {
             return;
         }
-        y += 18.0;
-        p.text(r.x, y, lit, "SUGGESTED FOR YOU");
-        y += 8.0;
+        p.text(r.x, r.y, lit, "PLAYED LATELY");
         let mut x = r.x;
-        for (n, l) in self.maker.suggested.iter().enumerate() {
-            let w = (p.text_width(SMALL, &l.name) + 30.0).max(FINGER);
+        let y = r.y + 8.0;
+        for &i in &self.home.played.2 {
+            let e = &s.entries[i];
+            let w = (p.text_width(SMALL, &e.title) + 52.0).clamp(FINGER * 2.0, 240.0);
             if x + w > r.x + r.w {
                 break;
             }
             let b = Rect::new(x, y, w, FINGER);
-            let down = s.pressed(Target::Prepare(Prep::Make(Mk::Suggest(n))));
+            let down = s.pressed(Target::Prepare(Prep::Played(i)));
+            let tint = TINTS[usize::from(SONGS)];
+            let body = Rect::new(b.x, b.y + 4.0, b.w, b.h - 8.0);
             p.outlined(
-                b.x,
-                b.y + 4.0,
-                b.w,
-                b.h - 8.0,
+                body.x,
+                body.y,
+                body.w,
+                body.h,
                 18.0,
-                fade(rgb(0x4fd8ff), if down { 0x40 } else { 0x16 }),
+                fade(tint, if down { 0x40 } else { 0x12 }),
                 1.0,
-                fade(rgb(0x4fd8ff), 0x60),
+                fade(tint, 0x50),
             );
-            neon(p, Rect::new(b.x, b.y + 4.0, b.w, b.h - 8.0), 18.0, rgb(0x4fd8ff), 0.0, down);
-            crate::theme::centred(p, b, SMALL, &l.name);
-            hit(s, b, Target::Prepare(Prep::Make(Mk::Suggest(n))));
+            neon(p, body, 18.0, tint, 0.0, down);
+            glass::mark(p, Mark::Clock, (b.x + 20.0, b.y + b.h * 0.5), 7.0, tint);
+            p.text_in(b.x + 36.0, b.y + b.h * 0.5 + 5.0, b.w - 50.0, SMALL, &e.title);
+            hit(s, b, Target::Prepare(Prep::Played(i)));
             x += w + 8.0;
         }
     }
@@ -378,7 +437,7 @@ impl Prepare {
                 if needs == 0 { "all fixed".into() } else { format!("{needs} to fix") },
                 TINTS[usize::from(INBOX)],
             ),
-            (Prep::EditTrack, Mark::Columns, "Edit a track", String::new(), rgb(0xa98bff)),
+            (Prep::EditTrack, Mark::Note, "Edit a track", "cues, grid, key".into(), rgb(0x7ee0a0)),
         ];
         let k_in = spring((t - 0.2) / ENTER).clamp(0.0, 1.0);
         let mut y = r.y;
@@ -393,6 +452,40 @@ impl Prepare {
             p.text(b.x + b.w - 14.0 - fw, b.y + b.h * 0.5 + 5.0, Style { colour: tint, ..SAY }, &foot);
             hit(s, b, Target::Prepare(tg));
             y += rows_h;
+        }
+        self.home_glance(p, s, Rect::new(r.x + (1.0 - k_in) * 20.0, y + 12.0, r.w, r.y + r.h - y - 12.0));
+    }
+
+    /// The library at a glance under the parts: what is ready, rated, held and played.
+    fn home_glance(&mut self, p: &mut Painter, s: &State, r: Rect) {
+        let lines = 4.0;
+        let h = 34.0 + lines * 22.0;
+        if r.h < h || s.entries.is_empty() {
+            return;
+        }
+        self.find.marks.ready_up();
+        let (ready, rated) = self.find.marks.glance();
+        let held = self.find.marks.shortlist().len();
+        let all = s.entries.len();
+        p.outlined(r.x, r.y, r.w, h, 14.0, fade(rgb(0x000000), 0x50), 1.0, fade(WHITE, 0x14));
+        p.text(r.x + 14.0, r.y + 22.0, Style { colour: DIM, ..super::look::HEAD }, "AT A GLANCE");
+        let rows = [
+            ("Ready to play", ready, rgb(0x30c158)),
+            ("With stars", rated, super::look::STAR),
+            ("On the shortlist", held, TINTS[0]),
+            ("Played, all time", s.plays.all.len(), ACCENT),
+        ];
+        for (k, (name, n, tint)) in rows.into_iter().enumerate() {
+            let y = r.y + 34.0 + k as f32 * 22.0;
+            let share = if k == 3 { 0.0 } else { n as f32 / all.max(1) as f32 };
+            let nw = p.text_width(SMALL, &n.to_string());
+            p.text_in(r.x + 14.0, y + 10.0, r.w - 100.0, SAY, name);
+            p.text(r.x + r.w - 14.0 - nw, y + 10.0, Style { colour: tint, ..SMALL }, &n.to_string());
+            if share > 0.0 {
+                let bw = r.w - 28.0;
+                p.rect(r.x + 14.0, y + 15.0, bw, 2.0, 1.0, fade(WHITE, 0x12));
+                p.rect(r.x + 14.0, y + 15.0, bw * share.min(1.0), 2.0, 1.0, tint);
+            }
         }
     }
 }
