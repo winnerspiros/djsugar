@@ -1105,7 +1105,7 @@ pub fn moved(keys: &[String], shown: &[String], from: usize, to: usize) -> Optio
 /// The online song kept as `net` at a `net:` key: its service and what fetching it needs.
 pub fn net_hit(net: &(String, Vec<String>)) -> Option<(sugar_net::Hit, crate::hub::Service)> {
     let (sv, id) = net.0.strip_prefix("net:")?.split_once(':')?;
-    let sv = crate::hub::Service::ALL.into_iter().find(|s| s.name() == sv)?;
+    let sv = crate::hub::Service::named(sv)?;
     let f = |n: usize| net.1.get(n).cloned().unwrap_or_default();
     let seconds = f(2).parse().unwrap_or(0);
     Some((sugar_net::Hit { id: id.to_owned(), title: f(0), artist: f(1), seconds, art: f(3), isrc: None }, sv))

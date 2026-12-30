@@ -947,6 +947,12 @@ fn service_mark(p: &mut Painter, sv: crate::hub::Service, r: Rect) {
                 p.arc(cx, cy, u * reach, stroke * thick, 0.0, 0.1, ink);
             }
         }
+        Service::Mod(_) => {
+            let first: String = sv.title().chars().take(1).collect();
+            let style = Style::new(u * 0.56, Weight::Bold, ink);
+            let w = p.text_width(style, &first);
+            p.text(r.x + (u - w) * 0.5, r.y + u * 0.7, style, &first);
+        }
     }
 }
 

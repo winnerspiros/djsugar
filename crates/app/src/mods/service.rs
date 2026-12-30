@@ -24,11 +24,13 @@ const SONG_TIMEOUT: Duration = Duration::from_secs(600);
 const HOPS: usize = 3;
 
 /// The keys `service.txt` may hold; anything else is refused, so a mistyped key is never silently ignored.
-const KEYS: [&str; 22] = [
+const KEYS: [&str; 24] = [
     "search.url",
     "search.list",
     "search.paging",
     "search.size",
+    "radio.url",
+    "radio.list",
     "fetch.url",
     "fetch.item",
     "fetch.file",
@@ -98,11 +100,15 @@ pub struct ModService {
     pub hosts: Vec<String>,
     pub login: Login,
     pub terms: String,
+    /// What it gives, as bits of [`crate::services::can`].
+    pub gives: u32,
     search: Ask,
     list: String,
     paging: Paging,
     size: u32,
     fetch: Ask,
+    /// Songs like one, by its artist and title, read as a search's answer is.
+    radio: Option<(Ask, String)>,
     item: String,
     file: String,
     extension: String,
@@ -202,16 +208,22 @@ impl ModService {
         if want.is_none_or(|w| have.is_some_and(|h| w > h)) {
             return Err(format!("made for DJ Sugar {} or newer; update the app", given("min_app")?));
         }
-        let gives = given("gives")?.to_ascii_lowercase();
-        if gives.split(',').map(str::trim).any(|g| !matches!(g, "search" | "audio")) {
-            return Err("mod.txt: a service mod gives search, audio or both".into());
+        use crate::services::can;
+        let mut gives = 0;
+        for g in given("gives")?.to_ascii_lowercase().split(',').map(str::trim) {
+            gives |= match g {
+                "search" => can::SEARCH,
+                "audio" => can::AUDIO,
+                "radio" => can::RADIO,
+                _ => return Err("mod.txt: a service mod gives search, audio, radio or some of them".into()),
+            };
         }
         let hosts: Vec<String> = given("hosts")?.split(',').map(|h| h.trim().to_ascii_lowercase()).collect();
         if hosts.len() > 8 || !hosts.iter().all(|h| host_name(h)) {
             return Err("mod.txt: hosts are up to 8 plain host names".into());
         }
         let ours = |url: &str| https_host(url).is_some_and(|h| hosts.iter().any(|o| sugar_net::gate::owns(o, &h)));
-        let known = |k: &str| KEYS.contains(&k) || ["search", "fetch"].iter().any(|a| ask_key(k, a));
+        let known = |k: &str| KEYS.contains(&k) || ["search", "fetch", "radio"].iter().any(|a| ask_key(k, a));
         if let Some(k) = s.keys().find(|k| !known(k)) {
             return Err(format!("service.txt: {k} is not a service key"));
         }
@@ -258,6 +270,11 @@ impl ModService {
             "page" => Paging::Page,
             _ => return Err("service.txt: search.paging is offset or page".into()),
         };
+        let radio = match (gives & can::RADIO != 0, s.get("radio.url").is_some()) {
+            (true, true) => Some((ask("radio")?, field("radio.list"))),
+            (false, false) => None,
+            _ => return Err("service.txt: a [radio] goes with gives = radio, and only with it".into()),
+        };
         let per_minute = s.number("limits.per_minute", 1.0, 120.0).unwrap_or(30.0);
         let extension = s.get("fetch.extension").unwrap_or("mp3").to_ascii_lowercase();
         if !matches!(extension.as_str(), "mp3" | "ogg" | "opus" | "flac" | "m4a" | "wav") {
@@ -273,6 +290,8 @@ impl ModService {
             paging,
             size: s.number("search.size", 1.0, 100.0).unwrap_or(20.0) as u32,
             fetch: ask("fetch")?,
+            radio,
+            gives,
             item: field("fetch.item"),
             file: field("fetch.file"),
             extension,
@@ -405,9 +424,9 @@ impl ModService {
         })
     }
 
-    /// The hits in a whole search answer.
-    fn hits(&self, answer: &Value) -> Vec<sugar_net::Hit> {
-        let list = if self.list.is_empty() { Some(answer) } else { list_at(answer, &self.list) };
+    /// The hits in a whole search answer, its list at `path` or the answer itself.
+    fn hits_at(&self, answer: &Value, path: &str) -> Vec<sugar_net::Hit> {
+        let list = if path.is_empty() { Some(answer) } else { list_at(answer, path) };
         list.and_then(Value::as_array).map(|a| a.iter().filter_map(|i| self.hit(i)).collect()).unwrap_or_default()
     }
 
@@ -417,7 +436,26 @@ impl ModService {
         let number = if self.paging == Paging::Page { (page + 1).to_string() } else { offset.clone() };
         let fill = [("query", words), ("limit", size.as_str()), ("offset", offset.as_str()), ("page", number.as_str())];
         let (url, headers) = self.build(&self.search, &fill, &Value::Null);
-        Ok(self.hits(&self.json(&url, &headers)?))
+        Ok(self.hits_at(&self.json(&url, &headers)?, &self.list))
+    }
+
+    /// Songs like the one by `artist` called `title`, from its radio; none when it keeps no radio.
+    pub fn radio(&self, artist: &str, title: &str) -> Result<Vec<sugar_net::Hit>, String> {
+        let Some((ask, list)) = &self.radio else { return Ok(Vec::new()) };
+        let query = format!("{artist} {title}");
+        let fill = [("artist", artist), ("title", title), ("query", query.trim()), ("limit", "20")];
+        let (url, headers) = self.build(ask, &fill, &Value::Null);
+        Ok(self.hits_at(&self.json(&url, &headers)?, if list.is_empty() { &self.list } else { list }))
+    }
+
+    /// How many songs a page of its search holds.
+    pub fn page_size(&self) -> usize {
+        self.size as usize
+    }
+
+    /// The hub's tab for it.
+    pub fn service(&self) -> crate::hub::Service {
+        crate::hub::Service::Mod(slot(&self.key(), &self.name))
     }
 
     /// What its licence asks shown with a song, from the song's item in an answer.
@@ -520,6 +558,44 @@ fn copy(r: &mut dyn Read, part: &Path, going: &(dyn Fn() -> bool + Sync)) -> Res
     done
 }
 
+/// A mod's place in the hub, kept for the whole run: its key, and its name as a tab and as running text show it.
+struct Slot {
+    key: String,
+    name: &'static str,
+    title: &'static str,
+}
+
+/// Every mod seen this run, by the place its [`crate::hub::Service::Mod`] names; a removed one keeps its place,
+/// so its songs show as an unknown service rather than as another mod's.
+static SLOTS: RwLock<Vec<Slot>> = RwLock::new(Vec::new());
+
+/// The place of the mod by `key`, given one the first time it is seen.
+fn slot(key: &str, name: &str) -> u8 {
+    if let Some(n) = SLOTS.read().unwrap_or_else(PoisonError::into_inner).iter().position(|s| s.key == key) {
+        return n as u8;
+    }
+    let mut all = SLOTS.write().unwrap_or_else(PoisonError::into_inner);
+    if all.len() >= usize::from(u8::MAX) {
+        return u8::MAX;
+    }
+    // Named once a run each, so the hub's names stay plain borrowed text.
+    let title: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    all.push(Slot { key: key.to_owned(), name: Box::leak(name.to_uppercase().into_boxed_str()), title });
+    (all.len() - 1) as u8
+}
+
+/// The key, tab name and running name of the mod at place `n`; none for a place never given.
+pub fn slotted(n: u8) -> Option<(String, &'static str, &'static str)> {
+    let all = SLOTS.read().unwrap_or_else(PoisonError::into_inner);
+    all.get(usize::from(n)).map(|s| (s.key.clone(), s.name, s.title))
+}
+
+/// The installed mod at place `n`.
+pub fn at(n: u8) -> Option<Arc<ModService>> {
+    let (key, _, _) = slotted(n)?;
+    installed().into_iter().find(|m| m.key() == key)
+}
+
 /// The installed service mods, in the order their files sort.
 static INSTALLED: RwLock<Vec<Arc<ModService>>> = RwLock::new(Vec::new());
 
@@ -540,6 +616,7 @@ pub fn load(dir: &Path) {
                 let hosts = sugar_net::gate::Hosts { key: m.key(), hosts: m.hosts.clone() };
                 if sugar_net::gate::add(hosts) {
                     sugar_net::gate::set(&m.key(), !crate::services::key_shown(&m.key()));
+                    m.service();
                     all.push(Arc::new(m));
                 }
             }
@@ -640,7 +717,7 @@ mod tests {
     fn the_shipped_ccmixter_mod_maps_a_recorded_answer_to_songs() {
         let cc = shipped(CC_MOD, CC_SERVICE);
         assert_eq!((cc.id.as_str(), cc.login.clone()), ("ccmixter", Login::None));
-        let hits = cc.hits(&serde_json::from_str(CC_ANSWER).unwrap());
+        let hits = cc.hits_at(&serde_json::from_str(CC_ANSWER).unwrap(), &cc.list);
         assert_eq!(hits.len(), 2);
         let h = &hits[0];
         assert_eq!(
@@ -656,9 +733,39 @@ mod tests {
     fn the_shipped_jamendo_mod_asks_for_a_key_and_maps_its_answer() {
         let j = shipped(JAMENDO_MOD, JAMENDO_SERVICE);
         assert!(matches!(j.login, Login::Key { .. }));
-        let hits = j.hits(&serde_json::from_str(JAMENDO_ANSWER).unwrap());
+        let hits = j.hits_at(&serde_json::from_str(JAMENDO_ANSWER).unwrap(), &j.list);
         assert_eq!((hits[0].id.as_str(), hits[0].title.as_str(), hits[0].seconds), ("1532771", "Wind of Change", 214));
         assert!(hits[0].art.starts_with("https://"));
+    }
+
+    #[test]
+    fn a_radio_is_read_only_where_the_mod_says_it_gives_one() {
+        let radio = format!("{CC_SERVICE}\n[radio]\nurl = https://ccmixter.org/api/query\nparam.search = {{artist}}\n");
+        let gives = CC_MOD.replace("gives = search, audio", "gives = search, audio, radio");
+        let cc = with(&gives, &radio).expect("a mod with a radio reads");
+        assert!(cc.gives & crate::services::can::RADIO != 0);
+        let (url, _) = cc.build(&cc.radio.clone().unwrap().0, &[("artist", "Madam Snowflake")], &Value::Null);
+        assert!(url.ends_with("search=Madam%20Snowflake"), "{url}");
+        assert!(with(CC_MOD, &radio).is_err());
+        assert!(with(&gives, CC_SERVICE).is_err());
+    }
+
+    #[test]
+    fn an_installed_mod_is_a_tab_and_searched_with_every_service_until_hidden() {
+        let dir = std::env::temp_dir().join(format!("djsmod-tab-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let named = CC_MOD.replace("id = ccmixter", "id = tabtest").replace("name = ccMixter", "name = Tab Test");
+        std::fs::write(dir.join("tabtest.djsmod"), pack(named.as_bytes(), CC_SERVICE.as_bytes())).unwrap();
+        load(&dir);
+        let sv = installed().iter().find(|m| m.id == "tabtest").expect("installed").service();
+        assert_eq!((sv.title(), crate::hub::Service::named("TAB TEST")), ("Tab Test", Some(sv)));
+        assert!(crate::services::in_use().any(|s| s == sv));
+        assert!(crate::every::sources(&[]).contains(&sv));
+        crate::services::set_hidden(sv, true);
+        assert!(!crate::services::in_use().any(|s| s == sv) && !crate::every::sources(&[]).contains(&sv));
+        assert_eq!(sv.label(), crate::services::UNKNOWN);
+        crate::services::set_hidden(sv, false);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

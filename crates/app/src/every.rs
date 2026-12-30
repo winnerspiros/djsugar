@@ -5,7 +5,7 @@ use crate::hub::Service;
 use sugar_net::Hit;
 use sugar_net::tidal::Tier;
 
-/// The services asked: those signed in, and those that search with no account.
+/// The services asked: those signed in, those that search with no account, and the mods that search.
 pub fn sources(signed: &[Service]) -> Vec<Service> {
     const OPEN: [Service; 5] =
         [Service::YouTube, Service::SoundCloud, Service::Deezer, Service::Bandcamp, Service::Audius];
@@ -14,6 +14,8 @@ pub fn sources(signed: &[Service]) -> Vec<Service> {
         .filter(|sv| OPEN.contains(sv) || signed.contains(sv))
         .filter(|sv| !matches!(sv, Service::Instagram | Service::Mixcloud | Service::Archive | Service::Panik))
         .filter(|&sv| crate::services::shown(sv))
+        .chain(crate::services::in_use().filter(|&sv| matches!(sv, Service::Mod(_))))
+        .filter(|&sv| crate::services::allows(sv, crate::services::can::SEARCH))
         .collect()
 }
 

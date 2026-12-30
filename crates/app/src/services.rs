@@ -220,33 +220,55 @@ const GIVES: [(u32, &str); 10] = [
 static HIDDEN: AtomicU32 = AtomicU32::new(0);
 static FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// A built-in service's bit in [`HIDDEN`]; a mod has none.
 fn bit(sv: Service) -> u32 {
-    1 << Service::ALL.iter().position(|&s| s == sv).unwrap_or(0)
+    Service::ALL.iter().position(|&s| s == sv).map_or(0, |n| 1 << n)
 }
 
+/// A built-in service's module; a mod's is its `.djsmod`, read by [`gives`] and [`key`].
 pub fn spec(sv: Service) -> &'static Spec {
     SPECS.iter().find(|s| s.service == sv).unwrap_or(&SPECS[0])
 }
 
-/// Whether the service is in use: not hidden in Settings.
+/// The saved name of a service, built in or a mod's.
+pub fn key(sv: Service) -> String {
+    match sv {
+        Service::Mod(n) => crate::mods::service::slotted(n).map(|(k, _, _)| k).unwrap_or_default(),
+        _ => spec(sv).key.to_owned(),
+    }
+}
+
+/// What a service gives, as bits of [`can`].
+pub fn gives(sv: Service) -> u32 {
+    match sv {
+        Service::Mod(n) => crate::mods::service::at(n).map_or(0, |m| m.gives),
+        _ => spec(sv).gives,
+    }
+}
+
+/// Whether the service is in use: not hidden in Settings, and for a mod still installed.
 pub fn shown(sv: Service) -> bool {
-    HIDDEN.load(Ordering::Relaxed) & bit(sv) == 0
+    match sv {
+        Service::Mod(n) => crate::mods::service::at(n).is_some_and(|m| key_shown(&m.key())),
+        _ => HIDDEN.load(Ordering::Relaxed) & bit(sv) == 0,
+    }
 }
 
 /// Whether the service may be used for `what`, one of [`can`]: it gives it and is not hidden.
 pub fn allows(sv: Service, what: u32) -> bool {
-    spec(sv).gives & what != 0 && shown(sv)
+    gives(sv) & what != 0 && shown(sv)
 }
 
-/// The services in use, in the hub's order.
+/// The services in use, in the hub's order, then the mods that can be asked.
 pub fn in_use() -> impl Iterator<Item = Service> {
-    Service::ALL.into_iter().filter(|&sv| shown(sv))
+    let mods = crate::mods::service::installed().into_iter().filter(|m| m.ready()).map(|m| m.service());
+    Service::ALL.into_iter().filter(|&sv| shown(sv)).chain(mods)
 }
 
 /// Where songs like another come from: the first service in use that keeps a radio, None to fall back on the
 /// songs on the phone that sound alike.
 pub fn suggester() -> Option<Service> {
-    in_use().find(|&sv| spec(sv).gives & RADIO != 0)
+    in_use().find(|&sv| gives(sv) & RADIO != 0)
 }
 
 /// What a hidden service's songs show as where its name would be; their data is kept for when it is shown again.
@@ -267,6 +289,10 @@ pub fn gives_line(sv: Service) -> String {
 
 /// Hides or shows a service, at once and for later runs.
 pub fn set_hidden(sv: Service, hidden: bool) {
+    if let Service::Mod(_) = sv {
+        set_mod_hidden(&key(sv), hidden);
+        return;
+    }
     if hidden {
         HIDDEN.fetch_or(bit(sv), Ordering::Relaxed);
     } else {

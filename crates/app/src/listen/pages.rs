@@ -998,6 +998,7 @@ pub fn lists(p: &mut Painter, s: &mut State, r: Rect, foot: f32, rise: f32) {
             Service::Audius => Mark::Peak,
             Service::HearThis => Mark::Spread,
             Service::Archive => Mark::Columns,
+            Service::Mod(_) => continue,
         };
         let rows = vec![
             (

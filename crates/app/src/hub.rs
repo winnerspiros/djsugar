@@ -60,6 +60,8 @@ pub enum Service {
     AmazonMusic,
     Audiomack,
     Panik,
+    /// An installed service mod, by its place for the run.
+    Mod(u8),
 }
 
 impl Service {
@@ -83,8 +85,9 @@ impl Service {
         Self::Archive,
     ];
 
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
+            Self::Mod(n) => crate::mods::service::slotted(n).map_or(crate::services::UNKNOWN, |(_, name, _)| name),
             Self::YouTube => "YOUTUBE",
             Self::SoundCloud => "SOUNDCLOUD",
             Self::Audius => "AUDIUS",
@@ -105,9 +108,21 @@ impl Service {
         }
     }
 
+    /// The service a saved song names by [`Self::name`], a built-in one or an installed mod's.
+    pub fn named(name: &str) -> Option<Self> {
+        let mods = crate::mods::service::installed().into_iter().map(|m| m.service());
+        Self::ALL.into_iter().chain(mods).find(|s| s.name() == name)
+    }
+
+    /// Its place in [`Self::ALL`]; a mod's is the place after them all, which no account fills.
+    fn at(self) -> usize {
+        Self::ALL.iter().position(|&s| s == self).unwrap_or(Self::ALL.len())
+    }
+
     /// The name in running text.
-    pub const fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
+            Self::Mod(n) => crate::mods::service::slotted(n).map_or(crate::services::UNKNOWN, |(_, _, title)| title),
             Self::YouTube => "YouTube",
             Self::SoundCloud => "SoundCloud",
             Self::Audius => "Audius",
@@ -134,7 +149,7 @@ impl Service {
     }
 
     /// The name on its own, hidden or not.
-    pub const fn own_label(self) -> &'static str {
+    pub fn own_label(self) -> &'static str {
         match self {
             Self::Archive => "Internet Archive",
             _ => self.title(),
@@ -190,6 +205,7 @@ impl Service {
             Self::AmazonMusic => 0x25d1da,
             Self::Audiomack => 0xffa200,
             Self::Panik => 0xe30613,
+            Self::Mod(_) => 0x8a8f98,
         }
     }
 }
@@ -254,6 +270,15 @@ struct Clients {
     onsets: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
     /// Music videos are shown: those of the songs lined up are looked for ahead.
     videos_on: std::sync::atomic::AtomicBool,
+}
+
+/// A page of a service mod's search; its next page goes by number.
+fn mod_search(n: u8, q: &str, more: Option<&str>) -> Result<Page> {
+    let m = crate::mods::service::at(n).ok_or_else(crate::services::refusal)?;
+    let page = more.and_then(|p| p.parse().ok()).unwrap_or(0u32);
+    let hits = m.search(q, page).map_err(sugar_net::Error::Refused)?;
+    let more = (hits.len() >= m.page_size()).then(|| (page + 1).to_string());
+    Ok(Page { hits, more })
 }
 
 /// The rows of `first`, then those of `second` that are not among them.
@@ -324,6 +349,7 @@ impl Clients {
             return Err(crate::services::refusal());
         }
         match sv {
+            Service::Mod(n) => mod_search(n, q, more),
             Service::YouTube if listed => self.ytmusic.list(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::SoundCloud if listed => match self.soundcloud.likes(more) {
                 Ok(p) => Ok(Page { hits: p.hits, more: p.more }),
@@ -595,6 +621,10 @@ impl Clients {
         let id = hit.id.as_str();
         self.youtube.sign(&self.ytmusic.cookies());
         match sv {
+            Service::Mod(n) => {
+                let m = crate::mods::service::at(n).ok_or_else(crate::services::refusal)?;
+                m.fetch(id, dir, &|| progress(0, 0)).map_err(sugar_net::Error::Refused)
+            }
             Service::Spotify => crate::spotify::fetch(&self.spotify, &self.youtube, hit, dir, progress),
             Service::YouTube => self.youtube.fetch(id, dir, progress),
             Service::SoundCloud => self.soundcloud.fetch(id, dir, progress),
@@ -1399,8 +1429,8 @@ pub struct Hub {
     pub scroll: f32,
     /// The hits' pictures by ID, fetched as soon as a search answers.
     pub thumbs: std::collections::HashMap<String, Art>,
-    /// Each service's account by `Service as usize`: its name once signed in, empty until the service has told it.
-    accounts: [Option<String>; Service::ALL.len()],
+    /// Each service's account by its place in `Service::ALL`, a mod's place last: its name once signed in, empty until the service has told it.
+    accounts: [Option<String>; Service::ALL.len() + 1],
     /// The service whose sign-in page is open, and what ends the wait for it.
     signing: Option<Service>,
     /// Whether this launch has said to sign in to Instagram with a spare account, before its page first opens.
@@ -1468,26 +1498,26 @@ impl Hub {
         crate::lyrics::tidal_kept_in(&tidal_file);
         crate::flow::perceive::tidal_kept_in(&tidal_file);
         amazon.restore(&std::fs::read_to_string(&amazon_file).unwrap_or_default());
-        let mut accounts = [const { None }; Service::ALL.len()];
-        accounts[Service::Vk as usize] = vk.signed_in().then(String::new);
-        accounts[Service::Instagram as usize] = instagram.signed_in().then(String::new);
+        let mut accounts = [const { None }; Service::ALL.len() + 1];
+        accounts[Service::Vk.at()] = vk.signed_in().then(String::new);
+        accounts[Service::Instagram.at()] = instagram.signed_in().then(String::new);
         let mixcloud_file = cache.with_file_name("mixcloud_account");
         let mixcloud = Mixcloud::default();
         mixcloud.restore(&std::fs::read_to_string(&mixcloud_file).unwrap_or_default());
-        accounts[Service::Mixcloud as usize] = mixcloud.signed_in().then(|| mixcloud.username());
+        accounts[Service::Mixcloud.at()] = mixcloud.signed_in().then(|| mixcloud.username());
         let audiomack_file = cache.with_file_name("audiomack_account");
         let audiomack = sugar_net::audiomack::Audiomack::default();
         audiomack.restore(&std::fs::read_to_string(&audiomack_file).unwrap_or_default());
-        accounts[Service::Audiomack as usize] = audiomack.signed_in().then(String::new);
-        accounts[Service::AmazonMusic as usize] = amazon.signed_in().then(String::new);
-        accounts[Service::Tidal as usize] = tidal.signed_in().then(String::new);
-        accounts[Service::Beatport as usize] = beatport.signed_in().then(String::new);
-        accounts[Service::AppleMusic as usize] = apple.signed_in().then(String::new);
-        accounts[Service::Deezer as usize] = deezer.signed_in().then(|| dz_name.to_owned());
-        accounts[Service::YouTube as usize] = youtube.signed_in().then(|| youtube.name());
-        accounts[Service::SoundCloud as usize] = soundcloud.signed_in().then(|| name.to_owned());
-        accounts[Service::Spotify as usize] = djsugar_spotify::logged_in(&spotify).then(String::new);
-        if accounts[Service::Spotify as usize].is_some() && crate::services::shown(Service::Spotify) {
+        accounts[Service::Audiomack.at()] = audiomack.signed_in().then(String::new);
+        accounts[Service::AmazonMusic.at()] = amazon.signed_in().then(String::new);
+        accounts[Service::Tidal.at()] = tidal.signed_in().then(String::new);
+        accounts[Service::Beatport.at()] = beatport.signed_in().then(String::new);
+        accounts[Service::AppleMusic.at()] = apple.signed_in().then(String::new);
+        accounts[Service::Deezer.at()] = deezer.signed_in().then(|| dz_name.to_owned());
+        accounts[Service::YouTube.at()] = youtube.signed_in().then(|| youtube.name());
+        accounts[Service::SoundCloud.at()] = soundcloud.signed_in().then(|| name.to_owned());
+        accounts[Service::Spotify.at()] = djsugar_spotify::logged_in(&spotify).then(String::new);
+        if accounts[Service::Spotify.at()].is_some() && crate::services::shown(Service::Spotify) {
             let dir = spotify.clone();
             std::thread::spawn(move || djsugar_spotify::warm(&dir));
         }
@@ -1644,12 +1674,12 @@ impl Hub {
 
     /// The services signed in to, of those in use.
     pub fn signed_in(&self) -> Vec<Service> {
-        crate::services::in_use().filter(|&sv| self.accounts[sv as usize].is_some()).collect()
+        crate::services::in_use().filter(|&sv| self.accounts[sv.at()].is_some()).collect()
     }
 
     /// The account signed in to a service: its name, empty while the service has not told it.
     pub fn account_of(&self, sv: Service) -> Option<&str> {
-        self.accounts[sv as usize].as_deref()
+        self.accounts[sv.at()].as_deref()
     }
 
     /// Whether a service can be signed in to here.
@@ -1784,7 +1814,7 @@ impl Hub {
 
     /// The shown service's account: its name, empty until the service has told it.
     pub fn account(&self) -> Option<&str> {
-        self.accounts[self.service as usize].as_deref()
+        self.accounts[self.service.at()].as_deref()
     }
 
     /// The shown service's sign-in page is open.
@@ -1958,7 +1988,7 @@ impl Hub {
             }
             _ => return,
         }
-        self.accounts[sv as usize] = None;
+        self.accounts[sv.at()] = None;
         self.signs += 1;
         self.era += 1;
         self.searching = false;
@@ -1970,7 +2000,7 @@ impl Hub {
 
     /// Asks which channels the YouTube account has; the menu to choose one shows when there are several.
     fn ask_channels(&self) {
-        if self.accounts[Service::YouTube as usize].is_none() {
+        if self.accounts[Service::YouTube.at()].is_none() {
             return;
         }
         let (c, tx, signs) = (self.clients.clone(), self.tx.clone(), self.signs);
@@ -1990,7 +2020,7 @@ impl Hub {
     pub fn choose(&mut self, n: usize) {
         let Some(channel) = self.channels.get(n) else { return };
         self.clients.ytmusic.choose(channel);
-        self.accounts[Service::YouTube as usize] = Some(channel.name.clone());
+        self.accounts[Service::YouTube.at()] = Some(channel.name.clone());
         if self.service == Service::YouTube && !self.list.is_empty() {
             // A playlist belongs to the channel it was opened as.
             let list =
@@ -2004,7 +2034,7 @@ impl Hub {
         let c = self.clients.clone();
         for (sv, signed) in [(Service::YouTube, c.ytmusic.signed_in()), (Service::SoundCloud, c.soundcloud.signed_in())]
         {
-            if !signed && self.accounts[sv as usize].take().is_some() {
+            if !signed && self.accounts[sv.at()].take().is_some() {
                 self.signs += 1;
                 if sv == Service::SoundCloud {
                     let _ = std::fs::remove_file(&c.soundcloud_file);
@@ -2354,6 +2384,14 @@ impl Hub {
         // Signed in to TIDAL, its radio of the track goes first: its songs play from TIDAL by their own IDs.
         let tidal = c.tidal.signed_in() && crate::services::allows(Service::Tidal, crate::services::can::RADIO);
         let mut hits = if tidal { Self::tidal_radio(c, who, what) } else { Vec::new() };
+        if let (true, Service::Mod(n)) = (hits.is_empty(), sv)
+            && let Some(m) = crate::mods::service::at(n).filter(|m| m.ready())
+        {
+            hits = m.radio(who, what).unwrap_or_else(|e| {
+                crate::log::note(&format!("radio of a track on {}: {e}", m.name));
+                Vec::new()
+            });
+        }
         let radio = (hits.is_empty() && crate::services::shown(Service::YouTube))
             .then(|| c.ytmusic.song(format!("{who} {what}").trim(), 0).map(|id| ytmusic::radio(&id)))
             .flatten();
@@ -2927,7 +2965,7 @@ impl Hub {
         std::thread::spawn(move || {
             let had = crate::stamp::read(&file);
             let tidal = file.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("tidal"));
-            let named = had.as_ref().and_then(|h| Service::ALL.into_iter().find(|s| s.name() == h.provider));
+            let named = had.as_ref().and_then(|h| Service::named(&h.provider));
             let sv = named.unwrap_or(if tidal { Service::Tidal } else { Service::YouTube });
             let had_id = had.as_ref().map(|h| h.id.clone()).unwrap_or_default();
             let q = format!("{} {}", wanted.artist, wanted.title);
@@ -3451,7 +3489,7 @@ impl Hub {
                                 crate::log::note(&format!("{}: signed in as {name:?}", sv.name().to_lowercase()));
                             }
                             // A name not known before counts as another account: the lists are asked afresh.
-                            let had = self.accounts[sv as usize].replace(name.clone());
+                            let had = self.accounts[sv.at()].replace(name.clone());
                             if fresh && had.is_some_and(|h| h != name) {
                                 crate::log::note(&format!("{} signed in as another account", sv.name()));
                                 self.switched.push(sv);
@@ -4310,8 +4348,8 @@ fn signed_out_note(sv: Service, why: &sugar_net::Error) {
     static SAID: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
     let sign_in = matches!(why, sugar_net::Error::Refused(w) if w.to_lowercase().contains("sign in"));
     let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if sign_in && *said & (1 << sv as u64) == 0 {
-        *said |= 1 << sv as u64;
+    if sign_in && *said & (1 << sv.at()) == 0 {
+        *said |= 1 << sv.at();
         crate::log::note(&format!("{} is not signed in, so it is asked for no song until it is", sv.name()));
     }
 }
@@ -4658,7 +4696,7 @@ mod tests {
     #[test]
     fn a_sign_in_as_another_account_is_told_once() {
         let mut hub = Hub::new(std::env::temp_dir().join("djsugar-no-cache"));
-        hub.accounts[Service::Instagram as usize] = Some("ann".into());
+        hub.accounts[Service::Instagram.at()] = Some("ann".into());
         hub.signing = Some(Service::Instagram);
         hub.tx.send(Reply::Account(Service::Instagram, Ok("bob".into()), hub.signs)).unwrap();
         hub.poll();
