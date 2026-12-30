@@ -923,7 +923,9 @@ impl Mixer {
                 };
             }),
             Op::Times(d) => f.edit_sample(a, |c| c.times = (c.times as i32 + i32::from(d)).clamp(1, 256) as u32),
-            Op::LineShape => f.edit_song(a, |c| next_shapes(line.of_mut(c))) || f.edit_effect(a, |e| next_shapes(&mut e.amount)),
+            Op::LineShape => {
+                f.edit_song(a, |c| next_shapes(line.of_mut(c))) || f.edit_effect(a, |e| next_shapes(&mut e.amount))
+            }
             Op::Clear => f.edit_song(a, |c| line.of_mut(c).clear()) || f.edit_effect(a, |e| e.amount.clear()),
             Op::Paste => match copied {
                 Some((pts, from)) => {
@@ -2397,7 +2399,11 @@ impl Prepare {
                     }
                     f.line();
                     f.text(p, HEAD, "Automation");
-                    f.text(p, SOFT, "Pick a line, then tap the clip to add a point, drag one to move it, hold it to remove.");
+                    f.text(
+                        p,
+                        SOFT,
+                        "Pick a line, then tap the clip to add a point, drag one to move it, hold it to remove.",
+                    );
                     for (n, (line, name)) in LINES.iter().enumerate() {
                         let used = !line.of(sc).is_empty();
                         let words = if used { format!("{name} *") } else { (*name).to_string() };
@@ -2893,7 +2899,11 @@ mod tests {
         let l = s.prepare.mix.mixes.add_lane(i, "a");
         let song = mx::SongClip::new("/nowhere/line.mp3", "A", "B", Span::Seconds(0.0, 32.0), 0.0);
         let a = s.prepare.mix.mixes.add_clip(i, l, Clip::Song(song));
-        let b = s.prepare.mix.mixes.add_clip(i, l, Clip::Song(mx::SongClip::new("/nowhere/l2.mp3", "A", "C", Span::Seconds(0.0, 32.0), 12.0)));
+        let b = s.prepare.mix.mixes.add_clip(
+            i,
+            l,
+            Clip::Song(mx::SongClip::new("/nowhere/l2.mp3", "A", "C", Span::Seconds(0.0, 32.0), 12.0)),
+        );
         s.prepare.mix.opened(i, "test", Instant::now());
         s.prepare.mix.chosen = Some(a);
         let low = LINES.iter().position(|q| q.1 == "LOW").unwrap() as u8;
@@ -3224,11 +3234,13 @@ mod tests {
     fn a_full_mix() -> Mix {
         let mut m = Mix::new("Friday warm up", 124.0);
         for (k, name) in ["Deck A", "Deck B", "FX"].into_iter().enumerate() {
-            let mut lane = crate::prepare::mix::Lane { name: name.into(), gain_db: 0.0, mute: false, clips: Vec::new() };
+            let mut lane =
+                crate::prepare::mix::Lane { name: name.into(), gain_db: 0.0, mute: false, clips: Vec::new() };
             if k < 2 {
                 for (n, at) in [(k, k as f64 * 24.0), (k + 2, 48.0 + k as f64 * 24.0)] {
                     let path = format!("/nowhere/prep{n}.mp3");
-                    let mut c = mx::SongClip::new(&path, &format!("Artist {n}"), &format!("Song {n}"), Span::Bars(0, 40), at);
+                    let mut c =
+                        mx::SongClip::new(&path, &format!("Artist {n}"), &format!("Song {n}"), Span::Bars(0, 40), at);
                     c.fade_in = mx::Fade { bars: 8.0, shape: FadeShape::Equal };
                     c.fade_out = mx::Fade { bars: 8.0, shape: FadeShape::Equal };
                     c.act(16.0, mx::Play::Loop { beats: 4.0, bars: 2.0 });
@@ -3236,7 +3248,10 @@ mod tests {
                 }
             } else {
                 let mut e = Move::FilterSweep.clip(20.0, 8.0);
-                e.amount = vec![Point { bar: 0.0, value: 0.1, shape: Shape::Curve }, Point { bar: 8.0, value: 0.9, shape: Shape::Line }];
+                e.amount = vec![
+                    Point { bar: 0.0, value: 0.1, shape: Shape::Curve },
+                    Point { bar: 8.0, value: 0.9, shape: Shape::Line },
+                ];
                 lane.clips.push(Clip::Effect(e));
             }
             m.lanes.push(lane);
@@ -3250,7 +3265,9 @@ mod tests {
     #[ignore = "draws on a GPU and writes pictures"]
     fn pictures_of_the_mix_screens() {
         let Ok(dir) = std::env::var("PREPARE_SHOTS") else { return };
-        for (tag, w, h, scale) in [("desktop", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0), ("phone", 2316.0, 1080.0, 2.6)] {
+        for (tag, w, h, scale) in
+            [("desktop", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0), ("phone", 2316.0, 1080.0, 2.6)]
+        {
             let (mut s, _) = super::super::tests::state(8, w / scale, h / scale);
             s.prepare.section = super::super::MIX;
             s.prepare.home.out = true;
