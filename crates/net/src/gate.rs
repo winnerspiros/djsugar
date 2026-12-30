@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const MOST: usize = 32;
 
 /// A service as the gate knows it: its key and the host names its asks go to (a name also covers its subdomains).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Hosts {
-    pub key: &'static str,
-    pub hosts: &'static [&'static str],
+    pub key: String,
+    pub hosts: Vec<String>,
 }
 
 struct Door {
@@ -33,7 +33,21 @@ fn door() -> std::sync::RwLockReadGuard<'static, Door> {
 /// Tells the gate which hosts belong to which service; the app does it once, before its first ask.
 pub fn know(services: &[Hosts]) {
     let mut d = DOOR.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-    d.known = services.iter().take(MOST).copied().collect();
+    d.known = services.iter().take(MOST).cloned().collect();
+}
+
+/// Tells the gate of one more service, a mod's, or of new hosts for one it knows; false when it is full.
+pub fn add(service: Hosts) -> bool {
+    let mut d = DOOR.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(had) = d.known.iter_mut().find(|h| h.key == service.key) {
+        *had = service;
+        return true;
+    }
+    if d.known.len() >= MOST {
+        return false;
+    }
+    d.known.push(service);
+    true
 }
 
 /// Hides or shows a service.
@@ -45,7 +59,7 @@ pub fn set(key: &str, hidden: bool) {
 }
 
 /// Whether `host` is one of `owner`'s: the same name or a subdomain of it.
-fn owns(owner: &str, host: &str) -> bool {
+pub fn owns(owner: &str, host: &str) -> bool {
     host == owner || host.strip_suffix(owner).is_some_and(|rest| rest.ends_with('.'))
 }
 
@@ -110,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_hidden_service_is_never_asked_and_a_shown_one_is() {
-        know(&[Hosts { key: "tube", hosts: &["tube.test"] }]);
+        know(&[Hosts { key: "tube".into(), hosts: vec!["tube.test".into()] }]);
         set("tube", true);
         assert!(!lets("www.tube.test"));
         assert!(lets("other.test"));

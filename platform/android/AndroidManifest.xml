@@ -112,6 +112,7 @@
                 <data android:mimeType="application/vnd.djsugar.pack" />
                 <data android:mimeType="application/vnd.djsugar.mix" />
                 <data android:mimeType="application/vnd.djsugar.controller" />
+                <data android:mimeType="application/vnd.djsugar.mod" />
             </intent-filter>
             <!-- Files apps hand most files over with no type of their own: known by their name's end. -->
             <intent-filter>
@@ -130,6 +131,8 @@
                 <data android:pathPattern=".*\\..*\\.sugarmixpack" />
                 <data android:pathPattern=".*\\.djscon" />
                 <data android:pathPattern=".*\\..*\\.djscon" />
+                <data android:pathPattern=".*\\.djsmod" />
+                <data android:pathPattern=".*\\..*\\.djsmod" />
             </intent-filter>
         </activity>
         <activity

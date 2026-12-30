@@ -283,14 +283,45 @@ fn tell_gate(sv: Service) {
     sugar_net::gate::set(spec(sv).key, !shown(sv));
 }
 
-/// The saved form: the key of each hidden service, one a line.
+/// Hidden service mods, by key.
+static MODS_HIDDEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn mods_hidden() -> std::sync::MutexGuard<'static, Vec<String>> {
+    MODS_HIDDEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the service by `key`, built in or a mod's, is in use.
+pub fn key_shown(key: &str) -> bool {
+    match SPECS.iter().find(|s| s.key == key) {
+        Some(s) => shown(s.service),
+        None => !mods_hidden().iter().any(|k| k == key),
+    }
+}
+
+/// Hides or shows a service mod, at once and for later runs.
+pub fn set_mod_hidden(key: &str, hidden: bool) {
+    {
+        let mut all = mods_hidden();
+        all.retain(|k| k != key);
+        if hidden {
+            all.push(key.to_owned());
+        }
+    }
+    sugar_net::gate::set(key, hidden);
+    if let Some(f) = FILE.get() {
+        let _ = std::fs::write(f, saved());
+    }
+}
+
+/// The saved form: the key of each hidden service, built in or a mod's, one a line.
 fn saved() -> String {
-    SPECS.iter().filter(|s| !shown(s.service)).map(|s| format!("{}
-", s.key)).collect()
+    let built: String = SPECS.iter().filter(|s| !shown(s.service)).map(|s| format!("{}\n", s.key)).collect();
+    built + &mods_hidden().iter().map(|k| format!("{k}\n")).collect::<String>()
 }
 
 fn read(text: &str) -> u32 {
     let keys: Vec<&str> = text.lines().map(str::trim).collect();
+    *mods_hidden() = keys.iter().filter(|k| k.starts_with("mod-")).map(|k| (*k).to_owned()).collect();
     SPECS.iter().filter(|s| keys.contains(&s.key)).fold(0, |set, s| set | bit(s.service))
 }
 
@@ -298,11 +329,17 @@ fn read(text: &str) -> u32 {
 /// start, before any service is asked.
 pub fn start(file: &Path) {
     let gate: Vec<sugar_net::gate::Hosts> =
-        SPECS.iter().map(|s| sugar_net::gate::Hosts { key: s.key, hosts: s.hosts }).collect();
+        SPECS
+        .iter()
+        .map(|s| sugar_net::gate::Hosts { key: s.key.into(), hosts: s.hosts.iter().map(|h| (*h).into()).collect() })
+        .collect();
     sugar_net::gate::know(&gate);
     HIDDEN.store(read(&std::fs::read_to_string(file).unwrap_or_default()), Ordering::Relaxed);
     let _ = FILE.set(file.to_path_buf());
     Service::ALL.into_iter().for_each(tell_gate);
+    if let Some(dir) = crate::mods::folders::Folder::Mods.path() {
+        crate::mods::service::load(&dir);
+    }
 }
 
 #[cfg(test)]

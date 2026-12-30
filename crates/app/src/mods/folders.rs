@@ -18,10 +18,12 @@ pub enum Folder {
     Exports,
     Songs,
     Lyrics,
+    /// Service mods, `.djsmod`.
+    Mods,
 }
 
 /// Each folder, its path under the data folder, and what it is called on the Files page.
-pub const FOLDERS: [(Folder, &str, &str); 14] = [
+pub const FOLDERS: [(Folder, &str, &str); 15] = [
     (Folder::DjSkins, "skins/dj", "DJ skins"),
     (Folder::PlayerSkins, "skins/player", "Player skins"),
     (Folder::Packs, "packs", "Packs"),
@@ -36,6 +38,7 @@ pub const FOLDERS: [(Folder, &str, &str); 14] = [
     (Folder::Exports, "exports", "Exports"),
     (Folder::Songs, "songs", "Songs, which join the library"),
     (Folder::Lyrics, "lyrics", "Lyrics, by song file name or artist - title"),
+    (Folder::Mods, "mods", "Service mods"),
 ];
 
 impl Folder {

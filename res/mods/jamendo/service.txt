@@ -1,0 +1,42 @@
+# Jamendo's API v3: Creative Commons songs. It needs a free client id from devportal.jamendo.com.
+
+[login]
+kind = key
+label = Jamendo client id
+url = https://devportal.jamendo.com
+
+[search]
+url = https://api.jamendo.com/v3.0/tracks/
+param.client_id = {key}
+param.format = json
+param.search = {query}
+param.audioformat = mp32
+param.limit = {limit}
+param.offset = {offset}
+list = results
+size = 20
+
+[hit]
+id = id
+title = name
+artist = artist_name
+duration = duration
+artwork = image|album_image
+licence_url = license_ccurl
+page = shareurl
+
+[fetch]
+url = https://api.jamendo.com/v3.0/tracks/
+param.client_id = {key}
+param.format = json
+param.id = {id}
+param.audioformat = mp32
+item = results.0
+file = audio
+extension = mp3
+
+[limits]
+per_minute = 30
+
+[terms]
+text = "Jamendo's free API is for non-commercial use; each song's Creative Commons licence applies"

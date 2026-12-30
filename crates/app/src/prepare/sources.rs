@@ -282,6 +282,9 @@ impl Sources {
         for sv in crate::hub::Service::ALL {
             s.add(Arc::new(Online::new(sv, hub.searcher(), hub.fetcher(), hub.cache_dir().to_path_buf())));
         }
+        for m in crate::mods::service::installed() {
+            s.add(Arc::new(crate::mods::service::ModSource::new(m, hub.cache_dir().to_path_buf())));
+        }
         s
     }
 

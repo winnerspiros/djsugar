@@ -1,0 +1,9 @@
+format = 1
+id = jamendo
+name = Jamendo
+version = 1.0.0
+author = DJ Sugar
+kind = service
+min_app = 0.1.0
+gives = search, audio
+hosts = api.jamendo.com, storage.jamendo.com

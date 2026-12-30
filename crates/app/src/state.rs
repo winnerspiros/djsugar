@@ -563,6 +563,10 @@ pub enum Target {
     /// Settings' row of a service, by its place in `Service::ALL`: its Hide switch, and its Sign in or Sign out.
     ServiceHide(u8),
     ServiceSign(u8),
+    /// Settings' row of an installed service mod, by its place: Hide, Remove, and Paste key.
+    ModHide(u8),
+    ModRemove(u8),
+    ModKey(u8),
     /// One of the account's lists: liked songs, then the playlists.
     HubShow(u8),
     /// One of the past searches, and forgetting them all.
@@ -13223,6 +13227,26 @@ impl State {
                 let Some(&sv) = crate::hub::Service::ALL.get(usize::from(n)) else { return };
                 crate::services::set_hidden(sv, crate::services::shown(sv));
                 self.hub.services_changed();
+            }
+            Target::ModHide(n) | Target::ModRemove(n) | Target::ModKey(n) => {
+                let Some(m) = crate::mods::service::installed().get(usize::from(n)).cloned() else { return };
+                let said = match t {
+                    Target::ModHide(_) => {
+                        crate::services::set_mod_hidden(&m.key(), crate::services::key_shown(&m.key()));
+                        None
+                    }
+                    Target::ModRemove(_) => Some(match crate::mods::service::remove(&m.id) {
+                        Ok(()) => format!("Removed {}", m.name),
+                        Err(why) => format!("Could not remove {}: {why}", m.name),
+                    }),
+                    _ => Some(match crate::open::pasted().filter(|k| !k.trim().is_empty()) {
+                        Some(key) if m.set_user_key(&key).is_ok() => format!("Key kept for {}", m.name),
+                        _ => "Copy the key first, then Paste key".to_owned(),
+                    }),
+                };
+                if let Some(said) = said {
+                    self.toast = Some((said, crate::clock::now()));
+                }
             }
             Target::ServiceSign(n) => {
                 let Some(&sv) = crate::hub::Service::ALL.get(usize::from(n)) else { return };

@@ -1,0 +1,39 @@
+# ccMixter's open query service: Creative Commons songs and remixes, no account or key.
+# Lone vocals and samples are left out: they are parts for remixing, not songs.
+
+[search]
+url = https://ccmixter.org/api/query
+param.f = json
+param.search = {query}
+param.search_type = any
+param.sort = rank
+param.reqtags = -acappella,-sample
+param.limit = {limit}
+param.offset = {offset}
+paging = offset
+size = 20
+
+[hit]
+id = upload_id
+title = upload_name
+artist = user_real_name|user_name
+duration = files.0.file_format_info.ps
+duration_as = clock
+licence = license_name
+licence_url = license_url
+page = file_page_url
+
+[fetch]
+url = https://ccmixter.org/api/query
+param.f = json
+param.ids = {id}
+item = 0
+file = files.0.download_url
+header.referer = {=file_page_url}
+extension = mp3
+
+[limits]
+per_minute = 30
+
+[terms]
+text = "Creative Commons: credit the maker as the licence asks; NC licences are not for paid gigs"

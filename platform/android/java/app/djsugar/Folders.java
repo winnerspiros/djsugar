@@ -26,7 +26,7 @@ public class Folders extends DocumentsProvider {
     /// The app's folders of the user's things; the app's own table is kept in step by a test.
     static final String[] SHOWN = {
         "skins", "packs", "mixes", "sets", "effects", "samples", "lights", "screens", "controllers", "recordings",
-        "exports", "songs", "lyrics",
+        "exports", "songs", "lyrics", "mods",
     };
     private static final String TOP = "top";
     private static final String[] ROOT_COLUMNS = {

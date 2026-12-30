@@ -10,11 +10,12 @@ use crate::{copy_dir, run as tool};
 const RES: [&str; 2] = ["res/samples", "res/controllers"];
 
 /// The app's own file formats, as each system is told it opens them: extension, type, and name.
-const FORMATS: [(&str, &str, &str); 4] = [
+const FORMATS: [(&str, &str, &str); 5] = [
     ("djsskin", "application/vnd.djsugar.skin", "DJ Sugar skin"),
     ("djspack", "application/vnd.djsugar.pack", "DJ Sugar pack"),
     ("sugarmixpack", "application/vnd.djsugar.mix", "DJ Sugar ready mix"),
     ("djscon", "application/vnd.djsugar.controller", "DJ Sugar controller mapping"),
+    ("djsmod", "application/vnd.djsugar.mod", "DJ Sugar service mod"),
 ];
 
 /// A format's Apple type: `com.djsugar.` and the end of its mime.

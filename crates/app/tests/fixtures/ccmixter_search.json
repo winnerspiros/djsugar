@@ -1,0 +1,14 @@
+[
+  {"upload_id": 46164, "upload_name": "A Foolish Game", "user_name": "snowflake", "user_real_name": "Madam Snowflake",
+   "license_name": "Attribution (3.0)", "license_url": "http://creativecommons.org/licenses/by/3.0/",
+   "file_page_url": "https://ccmixter.org/files/snowflake/46164",
+   "upload_extra": {"ccud": "big_summer_fest,remix,media,bpm_100_105"},
+   "files": [{"download_url": "https://ccmixter.org/content/snowflake/snowflake_-_A_Foolish_Game.mp3",
+              "file_format_info": {"default-ext": "mp3", "ps": "3:13"}}]},
+  {"upload_id": 22347, "upload_name": "Slanted Voices", "user_name": "morgantj", "user_real_name": "",
+   "license_name": "Sampling Plus", "license_url": "http://creativecommons.org/licenses/sampling+/1.0/",
+   "file_page_url": "https://ccmixter.org/files/morgantj/22347",
+   "files": [{"download_url": "https://ccmixter.org/content/morgantj/morgantj_-_Slanted_Voices.mp3",
+              "file_format_info": {"default-ext": "mp3", "ps": "3:17"}}]},
+  {"upload_id": "../../x", "upload_name": "Bad id"}
+]

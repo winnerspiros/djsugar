@@ -114,6 +114,29 @@ fn copy(text: &str) -> bool {
     })
 }
 
+/// The text on the clipboard, read with the system's own tool; none where there is no tool or no text.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn pasted() -> Option<String> {
+    use std::process::Command;
+    let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("pbpaste", &[])]
+    } else if cfg!(windows) {
+        &[("powershell", &["-NoProfile", "-Command", "Get-Clipboard"])]
+    } else {
+        &[("wl-paste", &["-n"]), ("xclip", &["-selection", "clipboard", "-o"]), ("xsel", &["--clipboard", "--output"])]
+    };
+    tools.iter().find_map(|(tool, args)| {
+        let out = Command::new(tool).args(*args).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned()).filter(|t| !t.is_empty())
+    })
+}
+
+/// A phone's clipboard is not read in this build; a mod's key is pasted on a computer.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn pasted() -> Option<String> {
+    None
+}
+
 /// Hands `text` to the app the DJ picks from the phone's share sheet.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]

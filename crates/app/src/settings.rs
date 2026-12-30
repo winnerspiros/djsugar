@@ -1030,6 +1030,8 @@ pub enum Row {
     Unbind,
     /// This build, the last look for updates, and what was found, by what each needs.
     Updates,
+    /// An installed service mod, by its place: what it is, its key when it needs one, Hide and Remove.
+    ModService(u8),
     /// A skin for the DJ screens (0) or the player (1), by its place in that list: tapped, it is worn.
     Skin(u8, u16),
     /// One of the folders the user's things are kept in, by its place: how many it holds, and opening it.
@@ -1065,6 +1067,12 @@ pub const ABOUT: usize = 11;
 fn streaming() -> Vec<Row> {
     let mut rows = vec![Row::Heading("STREAMING SERVICES")];
     rows.extend(crate::hub::Service::ALL.map(Row::Service));
+    rows.push(Row::Heading("SERVICE MODS"));
+    let mods = crate::mods::service::installed();
+    if mods.is_empty() {
+        rows.push(Row::Info("Installed", "None: open a .djsmod file to add a service".into()));
+    }
+    rows.extend((0..mods.len().min(usize::from(u8::MAX))).map(|n| Row::ModService(n as u8)));
     rows
 }
 

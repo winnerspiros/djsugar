@@ -40,6 +40,10 @@ fn check(root: &Path, kind: Kind, bytes: Vec<u8>) -> Result<(PathBuf, bool, Vec<
             let (to, clash) = crate::skin::store::destination(root, &skin);
             Ok((to, clash, bytes))
         }
+        Kind::Service => {
+            let (to, clash) = super::service::destination(root, &bytes)?;
+            Ok((to, clash, bytes))
+        }
         Kind::Pack => Err("packs inside packs are not opened".into()),
         Kind::Mix => Err("ready mixes open from Prepare's MIXES".into()),
         Kind::Controller => Err("controller mappings install from Settings > Controllers in this build".into()),

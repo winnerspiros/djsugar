@@ -10,6 +10,8 @@ pub enum Kind {
     Mix,
     /// A controller mapping: `controller.txt`, `bindings.txt` and its scripts.
     Controller,
+    /// A streaming service described in `mod.txt` and `service.txt`, run by the app's engine.
+    Service,
 }
 
 #[derive(Debug)]
@@ -25,7 +27,7 @@ pub struct Format {
 }
 
 /// Every format; a new one (effects `.djsfx`, light shows `.djslight`) is one more line here.
-pub const FORMATS: [Format; 4] = [
+pub const FORMATS: [Format; 5] = [
     Format {
         kind: Kind::Skin,
         extension: "djsskin",
@@ -57,6 +59,14 @@ pub const FORMATS: [Format; 4] = [
         title: "DJ Sugar controller mapping",
         folder: Folder::Controllers,
         marker: "controller.txt",
+    },
+    Format {
+        kind: Kind::Service,
+        extension: "djsmod",
+        mime: "application/vnd.djsugar.mod",
+        title: "DJ Sugar service mod",
+        folder: Folder::Mods,
+        marker: "service.txt",
     },
 ];
 

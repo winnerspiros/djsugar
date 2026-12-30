@@ -14,6 +14,7 @@ const MOST: u64 = 512 << 20;
 pub fn check(format: &Format, bytes: &[u8]) -> Result<String, String> {
     match format.kind {
         Kind::Skin => crate::skin::Skin::open(bytes).map(|s| s.name),
+        Kind::Service => super::service::ModService::open(bytes, PathBuf::new()).map(|m| m.name),
         Kind::Pack | Kind::Mix | Kind::Controller => {
             let entries = zip::list(bytes, &zip::PACK)?;
             if !entries.iter().any(|e| e.name.eq_ignore_ascii_case(format.marker)) {
@@ -75,6 +76,7 @@ pub fn take(root: &Path, name: &str, mime: &str, bytes: &[u8]) -> Result<Taken, 
     check(format, bytes)?;
     let to = match format.kind {
         Kind::Skin => crate::skin::store::destination(root, &crate::skin::Skin::open(bytes)?).0,
+        Kind::Service => super::service::destination(root, bytes)?.0,
         _ => root.join(format.folder.name()).join(plain(name, format)),
     };
     crate::skin::store::write_whole(&to, bytes)?;

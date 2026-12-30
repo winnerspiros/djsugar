@@ -1,0 +1,10 @@
+# A DJ Sugar service mod: what it is and the only hosts it may ask.
+format = 1
+id = ccmixter
+name = ccMixter
+version = 1.0.0
+author = DJ Sugar
+kind = service
+min_app = 0.1.0
+gives = search, audio
+hosts = ccmixter.org

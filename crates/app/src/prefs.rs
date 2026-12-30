@@ -496,7 +496,7 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         Row::Route(_) => 56.0,
         Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) | Row::BindFind | Row::BindAsk => 52.0,
         Row::Updates => updates_h(&crate::update::now()),
-        Row::Service(_) => SERVICE_H,
+        Row::Service(_) | Row::ModService(_) => SERVICE_H,
     }
 }
 
@@ -1047,6 +1047,7 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         Row::Rescan => button(p, s, r, Target::Rescan, "Look for new tracks"),
         Row::Updates => updates_row(p, s, r),
         Row::Service(sv) => service_row(p, s, r, *sv, (title, small)),
+        Row::ModService(n) => mod_row(p, s, r, *n, (title, small)),
         Row::Opt(o) => opt_row(p, s, r, *o, (title, small), narrow),
     }
 }
@@ -1075,30 +1076,65 @@ fn service_row(p: &mut Painter, s: &mut State, r: Rect, sv: crate::hub::Service,
     let n = crate::hub::Service::ALL.iter().position(|&x| x == sv).unwrap_or(0) as u8;
     let hidden = !crate::services::shown(sv);
     let sw = Rect::new(r.x + r.w - 38.0, r.y + (SERVICE_H - 22.0) * 0.5, 38.0, 22.0);
-    let hide_w = p.text_width(small, "Hide");
-    p.text_in(sw.x - hide_w - 8.0, sw.y + 15.0, hide_w, small, "Hide");
-    let on = f32::from(u8::from(hidden));
-    let k = ease(s, key(K_SWITCH, 1000 + u32::from(n)), on, on, 0.001);
-    p.rect(sw.x, sw.y, sw.w, sw.h, 11.0, mix(OFF, theme::ACCENT, k));
-    p.rect(sw.x + 2.0 + k * (sw.w - 22.0), sw.y + 2.0, 18.0, 18.0, 9.0, rgb(0xf2f2f7));
-    hit(s, Rect::new(sw.x - hide_w - 14.0, r.y, sw.w + hide_w + 14.0, SERVICE_H), Target::ServiceHide(n));
-    let mut right = sw.x - hide_w - 20.0;
+    let mut right = hide_switch(p, s, r, (sw, small), (1000 + u32::from(n), hidden), Target::ServiceHide(n));
     let signs = crate::services::spec(sv).login != crate::services::Login::None;
     if signs && !hidden && s.hub.can_sign_in_to(sv) {
         let label = if s.hub.account_of(sv).is_some() { "Sign out" } else { "Sign in" };
-        let b = Rect::new(right - 84.0, r.y + (SERVICE_H - 28.0) * 0.5, 84.0, 28.0);
-        let t = Target::ServiceSign(n);
-        let fill = if s.lit(t) { theme::PRESSED } else { theme::CONTROL };
-        p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
-        theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), label);
-        hit(s, b, t);
-        right = b.x - 10.0;
+        right = row_button(p, s, r, right, Target::ServiceSign(n), label);
     }
     let tw = (right - r.x).max(60.0);
     let name = Style { colour: if hidden { theme::DIM } else { title.colour }, ..title };
     p.text_in(r.x, r.y + 22.0, tw, name, sv.own_label());
     p.text_in(r.x, r.y + 40.0, tw, small, &account_line(s, sv));
     p.text_in(r.x, r.y + 57.0, tw, small, &crate::services::gives_line(sv));
+    p.rect(r.x, r.y + SERVICE_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    SERVICE_H
+}
+
+/// A row's Hide switch at `sw`, its word beside it; gives where the row's other controls must end.
+fn hide_switch(p: &mut Painter, s: &mut State, r: Rect, (sw, small): (Rect, Style), (id, hidden): (u32, bool), t: Target) -> f32 {
+    let hide_w = p.text_width(small, "Hide");
+    p.text_in(sw.x - hide_w - 8.0, sw.y + 15.0, hide_w, small, "Hide");
+    let on = f32::from(u8::from(hidden));
+    let k = ease(s, key(K_SWITCH, id), on, on, 0.001);
+    p.rect(sw.x, sw.y, sw.w, sw.h, 11.0, mix(OFF, theme::ACCENT, k));
+    p.rect(sw.x + 2.0 + k * (sw.w - 22.0), sw.y + 2.0, 18.0, 18.0, 9.0, rgb(0xf2f2f7));
+    hit(s, Rect::new(sw.x - hide_w - 14.0, r.y, sw.w + hide_w + 14.0, SERVICE_H), t);
+    sw.x - hide_w - 20.0
+}
+
+/// A small button in a service's row, ending at `right`; gives where the next must end.
+fn row_button(p: &mut Painter, s: &mut State, r: Rect, right: f32, t: Target, label: &str) -> f32 {
+    let b = Rect::new(right - 84.0, r.y + (SERVICE_H - 28.0) * 0.5, 84.0, 28.0);
+    let fill = if s.lit(t) { theme::PRESSED } else { theme::CONTROL };
+    p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
+    theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), label);
+    hit(s, b, t);
+    b.x - 10.0
+}
+
+/// An installed service mod: its name, maker and version, its key's state, and Paste key, Remove and Hide.
+fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Style, Style)) -> f32 {
+    use crate::mods::service::Login;
+    let Some(m) = crate::mods::service::installed().get(usize::from(n)).cloned() else { return SERVICE_H };
+    let hidden = !crate::services::key_shown(&m.key());
+    let sw = Rect::new(r.x + r.w - 38.0, r.y + (SERVICE_H - 22.0) * 0.5, 38.0, 22.0);
+    let mut right = hide_switch(p, s, r, (sw, small), (1100 + u32::from(n), hidden), Target::ModHide(n));
+    right = row_button(p, s, r, right, Target::ModRemove(n), "Remove");
+    let account = match (&m.login, hidden) {
+        (_, true) => "Hidden: nothing of it is used or asked".to_owned(),
+        (Login::None, _) => "No sign-in needed".to_owned(),
+        (Login::Key { label, url }, _) => {
+            right = row_button(p, s, r, right, Target::ModKey(n), "Paste key");
+            let what = if label.is_empty() { "key" } else { label.as_str() };
+            if m.user_key().is_empty() { format!("Needs its {what}, free from {url}") } else { format!("{what} kept") }
+        }
+    };
+    let tw = (right - r.x).max(60.0);
+    let name = Style { colour: if hidden { theme::DIM } else { title.colour }, ..title };
+    p.text_in(r.x, r.y + 22.0, tw, name, &format!("{}  ·  mod {} by {}", m.name, m.version, m.author));
+    p.text_in(r.x, r.y + 40.0, tw, small, &account);
+    p.text_in(r.x, r.y + 57.0, tw, small, &format!("Search, Audio. {}", m.terms));
     p.rect(r.x, r.y + SERVICE_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     SERVICE_H
 }

@@ -1,0 +1,10 @@
+{
+  "headers": {"status": "success", "code": 0, "results_count": 1},
+  "results": [
+    {"id": "1532771", "name": "Wind of Change", "duration": 214, "artist_name": "Example Artist",
+     "image": "https://usercontent.jamendo.com/?type=album&id=181212&width=300",
+     "audio": "https://prod-1.storage.jamendo.com/?trackid=1532771&format=mp31",
+     "license_ccurl": "http://creativecommons.org/licenses/by-nc-sa/3.0/",
+     "shareurl": "https://www.jamendo.com/track/1532771"}
+  ]
+}

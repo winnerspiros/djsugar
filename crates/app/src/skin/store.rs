@@ -223,6 +223,7 @@ impl Skins {
             }
             Err(why) => format!("Could not import it: {why}"),
         };
+        crate::mods::service::load(&root.join(crate::mods::folders::Folder::Mods.name()));
         self.look_again();
         said
     }
