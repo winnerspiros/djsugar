@@ -12998,7 +12998,7 @@ impl State {
                 self.fx_menu = None;
                 self.submenu = None;
                 self.fx_edit = Some((d, slot));
-                self.fx_params = self.fx_defaults();
+                self.fx_params = self.control.as_deref().map_or_else(|| self.fx_defaults(), |c| c.fx_params(d, slot));
                 self.menu_at = (x, y);
             }
             Target::FxPick(d, slot, k) => {
@@ -18785,6 +18785,18 @@ pub(crate) mod tests {
                 library::file(path, &format!("Title {i} (mix {})", i * 7919 % 1000), &artist, &folder)
             })
             .collect()
+    }
+
+    #[test]
+    fn an_effects_knobs_open_where_they_were_left_not_at_their_defaults() {
+        use super::*;
+        let mut s = State::new(Some(Control::start(|_| None)), |_| None, None, 48_000);
+        s.press(Target::FxPick(0, 0, 1), 0.0, 0.0);
+        s.press(Target::FxEdit(0, 0), 0.0, 0.0);
+        s.fx_param(0, 0.9);
+        s.fx_edit = None;
+        s.press(Target::FxEdit(0, 0), 0.0, 0.0);
+        assert!((s.fx_params[0] - 0.9).abs() < 1e-3, "opened again, it shows 0.9 at once: {}", s.fx_params[0]);
     }
 
     /// A state just sent the tracks shown from the last look, as launch does.
