@@ -309,6 +309,56 @@ impl Svf {
     }
 }
 
+/// Where [`BandSplit`] parts the low, mid and high bands, in Hz: about where a DJM's FX Frequency buttons split them,
+/// the kick and bass under the first, the hats and air over the second.
+pub(crate) const BAND_EDGES: [f32; 2] = [250.0, 3_000.0];
+
+/// A three-way Linkwitz-Riley crossover (4th order, 24 dB per octave) on a stereo signal: the lows split off at the
+/// first edge, the rest split at the second, and the lows passed through the second edge's all-pass so the three stay
+/// in phase. Together they add up to the input through two all-passes ([`BandSplit::process`] returns that sum too),
+/// with no dip or bump anywhere. A plain subtraction (input minus a low-pass) would leak about -5 dB of the lows into
+/// the band above at 50 Hz, as the low-pass's phase lags, so sending only the mids and highs through an echo would
+/// still echo the kick.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BandSplit {
+    /// Each crossover: a first Butterworth stage, then a second one each for the low-pass and the high-pass.
+    lo: [Svf; 3],
+    hi: [Svf; 3],
+    /// The upper edge's all-pass, for the lows.
+    ap: Svf,
+}
+
+impl BandSplit {
+    pub(crate) fn new(sample_rate: f32) -> Self {
+        let mut s = Self::default();
+        for (f, edge) in [(&mut s.lo, BAND_EDGES[0]), (&mut s.hi, BAND_EDGES[1])] {
+            for svf in f.iter_mut() {
+                svf.set(sample_rate, edge, std::f32::consts::FRAC_1_SQRT_2);
+            }
+        }
+        s.ap.set(sample_rate, BAND_EDGES[1], std::f32::consts::FRAC_1_SQRT_2);
+        s
+    }
+
+    /// The low, mid and high bands of one frame, and their sum.
+    #[inline]
+    pub(crate) fn process(&mut self, x: [f32; 2]) -> ([[f32; 2]; 3], [f32; 2]) {
+        let cross = |f: &mut [Svf; 3], x: [f32; 2]| {
+            let [first, lp, hp] = f;
+            let a = first.process(x);
+            (lp.process(a[0])[0], hp.process(a[2])[2])
+        };
+        let (low, rest) = cross(&mut self.lo, x);
+        let (mid, high) = cross(&mut self.hi, rest);
+        // All-pass: low + high - k * band = input - 2k * band.
+        let k = self.ap.k;
+        let a = self.ap.process(low);
+        let low = [a[0][0] + a[2][0] - k * a[1][0], a[0][1] + a[2][1] - k * a[1][1]];
+        let sum = [low[0] + mid[0] + high[0], low[1] + mid[1] + high[1]];
+        ([low, mid, high], sum)
+    }
+}
+
 /// The deck's quick filter knob: low-pass below the centre, high-pass above it. Both halves are gliding
 /// state-variable filters, so turning the knob, even fast or by big MIDI steps, sweeps smoothly instead
 /// of zipping, and each half fades in and out around the centre instead of switching on with a click.

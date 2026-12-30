@@ -13,7 +13,7 @@ use crate::controls::{
     BEAT_FX_UNIT, EFFECTS_PER_UNIT, Edge, FX_DECKS, MIC_FX_UNIT, NUM_DECKS, NUM_EFFECT_UNITS, deck_group, effect_group,
     effect_unit_group,
 };
-use crate::dsp::Svf;
+use crate::dsp::{BandSplit, Svf};
 use crate::inputs::{MICROPHONE, NUM_INPUTS, input_group};
 use crate::sampler::NUM_SAMPLERS;
 
@@ -878,6 +878,10 @@ struct UnitControls {
     tap: ControlHandle,
     auto: ControlHandle,
     release: ControlHandle,
+    /// `band_low`, `band_mid`, `band_high`: which bands the unit's effects play on, like a DJM's FX Frequency
+    /// buttons (all on: the whole sound). A band left off goes round the effects untouched: an echo on the highs
+    /// only keeps the kick and bass clean and dry.
+    bands: [ControlHandle; 3],
     edges: [Edge; 3],
     /// When the last tap came, on the engine clock, and the intervals before it.
     last_tap: f64,
@@ -958,6 +962,11 @@ impl UnitControls {
             tap: reg.push(g, "bpm_tap"),
             auto: reg.push(g, "bpm_auto"),
             release: reg.push(g, "release"),
+            bands: ["band_low", "band_mid", "band_high"].map(|b| {
+                let h = reg.toggle(g, b);
+                h.set_bool(true);
+                h
+            }),
             edges: [Edge::default(); 3],
             last_tap: f64::NEG_INFINITY,
             intervals: [0.0; TAPS],
@@ -1332,6 +1341,14 @@ pub(crate) struct EffectRack {
     index: [[[Option<u16>; TARGETS]; EFFECTS_PER_UNIT]; NUM_EFFECT_UNITS],
     /// Unit mix at the start and end of this buffer.
     mix: [(f32, f32); NUM_EFFECT_UNITS],
+    /// Each unit's low, mid and high band sends (see `bands`) at the start and end of this buffer, and each
+    /// (unit, target)'s band split.
+    bands: [([f32; 3], [f32; 3]); NUM_EFFECT_UNITS],
+    split: Vec<[BandSplit; TARGETS]>,
+    /// Whether a unit has ever played on only some bands, so runs its crossovers.
+    banded: [bool; NUM_EFFECT_UNITS],
+    /// Scratch beside `wet`: the bands a unit leaves dry.
+    rest: Vec<[f32; 2]>,
     /// Whether a unit has any slot sounding on a target this buffer.
     active: [[bool; TARGETS]; NUM_EFFECT_UNITS],
     /// Each target's beat-grid position at the start of this buffer (see
@@ -1602,6 +1619,10 @@ impl EffectRack {
                 let m = units[u].mix.get() as f32;
                 (m, m)
             }),
+            bands: [([1.0; 3], [1.0; 3]); NUM_EFFECT_UNITS],
+            split: vec![[BandSplit::new(sample_rate); TARGETS]; NUM_EFFECT_UNITS],
+            banded: [false; NUM_EFFECT_UNITS],
+            rest: vec![[0.0; 2]; BLOCK * PARALLEL],
             units,
             slots: std::array::from_fn(|u| std::array::from_fn(|s| SlotControls::create(reg, u, s))),
             instances: (0..n).map(|_| Instance::new(sample_rate)).collect(),
@@ -1882,6 +1903,10 @@ impl EffectRack {
             let mut routed: [bool; TARGETS] = std::array::from_fn(|t| unit.routes[t].get_bool());
             routed[SAMPLERS] |= unit.sampler_routes.iter().any(|r| r.get_bool());
             self.mix[u] = (self.mix[u].1, unit.mix.get() as f32);
+            self.bands[u] = (self.bands[u].1, unit.bands.each_ref().map(|b| b.get().clamp(0.0, 1.0) as f32));
+            // Once a unit has played on some bands, its crossovers keep running (while it sounds) so they are
+            // settled the next time, instead of starting cold with a glitch.
+            self.banded[u] |= self.bands[u].1 != [1.0; 3];
             self.active[u] = [false; TARGETS];
             for s in 0..EFFECTS_PER_UNIT {
                 let slot = &mut self.slots[u][s];
@@ -2052,14 +2077,26 @@ impl EffectRack {
         let faded = |f: usize| (f + 1) as f32 * step;
         let mut wet = std::mem::take(&mut self.wet);
         let mut tails = std::mem::take(&mut self.tails);
+        let mut rest = std::mem::take(&mut self.rest);
         let span = |k: usize| k * BLOCK..k * BLOCK + frames;
         for u in 0..NUM_EFFECT_UNITS {
             let mut live = [false; PARALLEL];
-            for (k, (target, buf)) in blocks.iter().enumerate() {
+            let (b0, b1) = self.bands[u];
+            let whole = !self.banded[u];
+            for (k, (target, buf)) in blocks.iter_mut().enumerate() {
                 live[k] = self.active[u][*target];
                 if live[k] {
-                    wet[span(k)].copy_from_slice(buf);
                     tails[span(k)].fill([0.0; 2]);
+                    if whole {
+                        wet[span(k)].copy_from_slice(buf);
+                        rest[span(k)].fill([0.0; 2]);
+                    } else {
+                        let split = &mut self.split[u][*target];
+                        let (w, r) = (&mut wet[span(k)], &mut rest[span(k)]);
+                        for (f, x) in buf.iter_mut().enumerate() {
+                            [w[f], r[f], *x] = band_send(split, *x, b0, b1, ramp(f));
+                        }
+                    }
                 }
             }
             if !live.contains(&true) {
@@ -2162,17 +2199,18 @@ impl EffectRack {
                 if !live[k] {
                     continue;
                 }
-                let (wet, tails) = (&wet[span(k)], &tails[span(k)]);
+                let (wet, tails, rest) = (&wet[span(k)], &tails[span(k)], &rest[span(k)]);
                 for (f, x) in buf.iter_mut().enumerate() {
                     let m = a + (b - a) * ramp(f);
                     for c in 0..2 {
-                        x[c] += (wet[f][c] - x[c]) * m + tails[f][c] * m;
+                        x[c] += (wet[f][c] + rest[f][c] - x[c]) * m + tails[f][c] * m;
                     }
                 }
             }
         }
         self.wet = wet;
         self.tails = tails;
+        self.rest = rest;
     }
 
     /// Runs frame `f` of a buffer `frames` long of `target` through the units
@@ -2185,7 +2223,14 @@ impl EffectRack {
             if !self.active[u][target] {
                 continue;
             }
-            let mut wet = x;
+            let (b0, b1) = self.bands[u];
+            let (mut wet, rest) = if self.banded[u] {
+                let [send, rest, dry] = band_send(&mut self.split[u][target], x, b0, b1, r);
+                x = dry;
+                (send, rest)
+            } else {
+                (x, [0.0; 2])
+            };
             let mut tails = [0.0f32; 2];
             for s in 0..EFFECTS_PER_UNIT {
                 let Some(inst) = self.instance(u, s, target) else {
@@ -2213,7 +2258,7 @@ impl EffectRack {
             let (a, b) = self.mix[u];
             let m = a + (b - a) * r;
             for c in 0..2 {
-                x[c] += (wet[c] - x[c]) * m + tails[c] * m;
+                x[c] += (wet[c] + rest[c] - x[c]) * m + tails[c] * m;
             }
         }
         x
@@ -2227,6 +2272,31 @@ impl EffectRack {
             inst.gain = fade(inst.gain, inst.target, by);
         }
     }
+}
+
+/// Frame `x` parted into what a unit's effects get, the bands it sends at `b0` gliding to `b1` (`t` of the way
+/// through the buffer), the rest, which goes round them dry, and the dry the unit mixes against. With some band off
+/// the dry is the crossover's all-pass sum of the bands, so a half-way mix doesn't comb against the plain input; going
+/// to or from every band, it crossfades from or to the plain input over the buffer. Send and rest add up to the dry.
+#[inline]
+fn band_send(split: &mut BandSplit, x: [f32; 2], b0: [f32; 3], b1: [f32; 3], t: f32) -> [[f32; 2]; 3] {
+    let (bands, sum) = split.process(x);
+    let banded = |b: [f32; 3]| if b == [1.0; 3] { 0.0 } else { 1.0 };
+    let a = banded(b0) + (banded(b1) - banded(b0)) * t;
+    let (mut send, mut rest) = ([0.0; 2], [0.0; 2]);
+    for (n, band) in bands.iter().enumerate() {
+        let g = b0[n] + (b1[n] - b0[n]) * t;
+        for c in 0..2 {
+            send[c] += band[c] * g;
+            rest[c] += band[c] * (1.0 - g);
+        }
+    }
+    let mut dry = x;
+    for c in 0..2 {
+        send[c] += (x[c] - sum[c]) * (1.0 - a);
+        dry[c] += (sum[c] - x[c]) * a;
+    }
+    [send, rest, dry]
 }
 
 /// How long an effect takes to fade in or out when it is switched, in
