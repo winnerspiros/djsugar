@@ -9,21 +9,21 @@ use super::models::{Frame, Mat, Out, add, mul, norm};
 use super::{V, colour};
 
 /// Textured cabinet paint, rubber, bright and dark metal, a satin deck top, a white case and glass.
-const PAINT: Mat = Mat { c: [0.15, 0.15, 0.165], gloss: 0.15 };
-const RUBBER: Mat = Mat { c: [0.07, 0.07, 0.075], gloss: 0.05 };
-const STEEL: Mat = Mat { c: [0.5, 0.52, 0.56], gloss: 0.9 };
-const IRON: Mat = Mat { c: [0.24, 0.25, 0.27], gloss: 0.6 };
-const SATIN: Mat = Mat { c: [0.2, 0.205, 0.22], gloss: 0.35 };
-const ALU: Mat = Mat { c: [0.62, 0.64, 0.68], gloss: 0.7 };
-const WHITE: Mat = Mat { c: [0.86, 0.86, 0.88], gloss: 0.6 };
-const GLASS: Mat = Mat { c: [0.03, 0.035, 0.05], gloss: 1.0 };
+pub(super) const PAINT: Mat = Mat { c: [0.23, 0.235, 0.255], gloss: 0.3 };
+pub(super) const RUBBER: Mat = Mat { c: [0.11, 0.11, 0.12], gloss: 0.1 };
+pub(super) const STEEL: Mat = Mat { c: [0.62, 0.64, 0.68], gloss: 1.0 };
+pub(super) const IRON: Mat = Mat { c: [0.34, 0.35, 0.38], gloss: 0.75 };
+const SATIN: Mat = Mat { c: [0.29, 0.295, 0.31], gloss: 0.5 };
+const ALU: Mat = Mat { c: [0.72, 0.74, 0.78], gloss: 0.85 };
+const WHITE: Mat = Mat { c: [0.88, 0.88, 0.9], gloss: 0.6 };
+const GLASS: Mat = Mat { c: [0.05, 0.06, 0.08], gloss: 1.0 };
 
-const X: V = [1.0, 0.0, 0.0];
-const Y: V = [0.0, 1.0, 0.0];
-const Z: V = [0.0, 0.0, 1.0];
+pub(super) const X: V = [1.0, 0.0, 0.0];
+pub(super) const Y: V = [0.0, 1.0, 0.0];
+pub(super) const Z: V = [0.0, 0.0, 1.0];
 /// The planes of a front face and of a top face.
-const FRONT: (V, V) = (X, Y);
-const TOP: (V, V) = (Z, X);
+pub(super) const FRONT: (V, V) = (X, Y);
+pub(super) const TOP: (V, V) = (Z, X);
 
 /// How much of a thing is drawn: its mass alone far off, its main parts nearer, every control close up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,8 +133,16 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, d: Detail) -> V {
     }
 }
 
+/// A small lamp on a front face at `c` in `hue`, with a soft glow round it close up.
+pub(super) fn led(p: &mut Painter, f: &Frame, c: V, hue: [f32; 3], d: Detail) {
+    f.round(p, c, FRONT, 0.005, 6, colour(hue.map(|v| v * 0.6 + 0.4), 1.0));
+    if d == Detail::All {
+        f.e.bloom(p, f.pt(c), 0.03 * f.s, 0.4, colour(hue, 0.45));
+    }
+}
+
 /// A soft dark patch on the floor under a thing standing on it, `r` metres across, so it sits down.
-fn shadow(p: &mut Painter, f: &Frame, r: f32) {
+pub(super) fn shadow(p: &mut Painter, f: &Frame, r: f32) {
     if f.at[1] < 0.05 {
         f.e.on_floor(p, [f.at[0], 0.0, f.at[2]], r * 1.3 * f.s, 0.5, rgb(0x000000) & 0xb0ff_ffff);
     }
@@ -238,6 +246,13 @@ fn top(p: &mut Painter, f: &Frame, h: V, d: Detail) {
         }
         f.patch(p, [0.0, h[1] * 2.0 + 0.001, -h[2] * 0.4], [h[0] * 0.35, 0.0, 0.0], [0.0, 0.0, 0.02], rgb(0x08090b));
     }
+    power(p, f, [h[0] * 0.8, h[1] * 0.12, front + 0.008], d);
+}
+
+/// A speaker's power lamp, green, and its limit lamp beside it, amber.
+fn power(p: &mut Painter, f: &Frame, c: V, d: Detail) {
+    led(p, f, c, [0.3, 1.0, 0.5], d);
+    led(p, f, add(c, [-0.02, 0.0, 0.0]), [1.0, 0.65, 0.15], d);
 }
 
 /// A studio monitor: a satin baffle with a woofer, a dome tweeter in its waveguide and a port.
@@ -255,7 +270,7 @@ fn monitor(p: &mut Painter, f: &Frame, d: Detail) {
     f.round(p, [0.0, 0.29, front + 0.001], FRONT, 0.016, 8, f.lit([0.0, 0.7, 1.0], c, STEEL));
     if d == Detail::All {
         f.patch(p, [0.0, 0.03, front], [0.06, 0.0, 0.0], [0.0, 0.008, 0.0], rgb(0x050506));
-        f.round(p, [0.085, 0.03, front + 0.001], FRONT, 0.004, 6, rgb(0x5ac8ff));
+        led(p, f, [0.085, 0.03, front + 0.001], [0.35, 0.78, 1.0], d);
     }
 }
 
@@ -276,6 +291,7 @@ fn sub(p: &mut Painter, f: &Frame, d: Detail) {
     }
     grille(p, f, [0.0, 0.32, front + 0.006], (0.28, 0.27), d);
     handles(p, f, 0.3, 0.45, d);
+    power(p, f, [0.26, 0.04, front + 0.008], d);
     if d == Detail::All {
         for x in [-0.2, 0.2] {
             for z in [-0.22, 0.22] {
@@ -538,10 +554,11 @@ fn pad(k: usize) -> [f32; 3] {
 /// scrolling across it close up.
 fn display(p: &mut Painter, f: &Frame, c: V, (a, b): (V, V), (w, h): (f32, f32), t: f32, d: Detail) {
     let n = super::models::cross(a, b);
-    f.patch(p, c, mul(a, w), mul(b, h), colour([0.05, 0.08, 0.14], 1.0));
+    f.patch(p, c, mul(a, w), mul(b, h), colour([0.08, 0.15, 0.27], 1.0));
     if d < Detail::All {
         return;
     }
+    f.e.bloom(p, f.pt(add(c, mul(n, 0.01))), w * 2.2 * f.s, 0.2, colour([0.3, 0.55, 1.0], 0.22));
     let bars = 18;
     for k in 0..bars {
         let x = -w * 0.9 + 1.8 * w * (k as f32 + 0.5) / bars as f32;

@@ -9,8 +9,8 @@ use super::{DARK, Eye, V, colour, fill, tone};
 /// The light the bodies are shaded by: from above, a little from the front.
 const SUN: V = [0.32, 0.86, 0.4];
 /// The paint of a fixture's housing and of its yoke.
-const SHELL: [f32; 3] = [0.13, 0.14, 0.17];
-const METAL: [f32; 3] = [0.3, 0.32, 0.36];
+const SHELL: [f32; 3] = [0.17, 0.18, 0.21];
+const METAL: [f32; 3] = [0.36, 0.38, 0.42];
 /// How few pixels a body may take before it is drawn as a dot.
 const DOT: f32 = 5.0;
 
@@ -80,10 +80,11 @@ impl Frame<'_, '_> {
     pub fn shade(&self, n: V, at: V, m: Mat) -> [f32; 3] {
         let (key, eye) = (norm(SUN), norm(sub(self.eye(), at)));
         let facing = dot(n, eye).max(0.0);
-        let lit = 0.16 + 0.75 * dot(n, key).max(0.0) + 0.14 * facing;
-        let shine = m.gloss * dot(n, norm(add(key, eye))).max(0.0).powi(12) * 0.55;
-        let rim = (1.0 - facing).powi(4) * 0.06;
-        m.c.map(|c| c * lit + shine + rim)
+        let lit = 0.3 + 0.75 * dot(n, key).max(0.0) + 0.3 * facing;
+        let shine = m.gloss * dot(n, norm(add(key, eye))).max(0.0).powi(12) * 0.6;
+        let rim = (1.0 - facing).powi(3) * 0.12;
+        let cool = [0.85, 0.95, 1.15];
+        std::array::from_fn(|k| m.c[k] * lit + shine + rim * cool[k])
     }
 
     /// One flat face, shaded by how it faces the light; none when it faces away.
@@ -391,31 +392,8 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, cells: &[[f32; 3]
             );
             f.pt([0.0, 0.0, 0.16])
         }
-        Model::Smoke | Model::Hazer => {
-            let (w, h, d) = if model == Model::Smoke { (0.24, 0.15, 0.2) } else { (0.2, 0.2, 0.16) };
-            f.block(p, [0.0, h, 0.0], [w, h, d], SHELL);
-            if model == Model::Smoke {
-                f.can(
-                    p,
-                    f.pt([0.0, h * 1.2, d + 0.04]),
-                    f.dir([0.0, 0.0, 0.04 * f.s]),
-                    (0.03 * f.s, 0.025 * f.s),
-                    METAL,
-                    None,
-                );
-            } else {
-                cup(p, f, [0.0, h, d + 0.001], 0.13, rgb(0x0c0d10));
-                let spin = o.time * 9.0 * o.fog.max(0.05);
-                for k in 0..3 {
-                    let a = spin + k as f32 * std::f32::consts::TAU / 3.0;
-                    let (c, s) = (a.cos() * 0.11, a.sin() * 0.11);
-                    if let (Some(m), Some(t)) = (f.e.at(f.pt([0.0, h, d + 0.002])), f.e.at(f.pt([c, h + s, d + 0.002])))
-                    {
-                        p.line((m.0, m.1), (t.0, t.1), f.e.size(0.03 * f.s, m.2).max(1.0), rgb(0x3a3d46));
-                    }
-                }
-            }
-            f.pt([0.0, h * 1.2, d + 0.08])
+        Model::Smoke | Model::Hazer | Model::Flame | Model::Spark | Model::Confetti => {
+            super::machines::body(p, f, model, o, super::gear::Detail::of(px))
         }
         Model::Effect => {
             bracket(p, f, 0.1);
@@ -427,19 +405,6 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, cells: &[[f32; 3]
             f.e.line(p, top, f.at, 0.01 * f.s, rgb(0x5a5e68));
             ball(p, f, o);
             f.at
-        }
-        Model::Flame | Model::Spark | Model::Confetti => {
-            f.block(p, [0.0, 0.12, 0.0], [0.2, 0.12, 0.2], SHELL);
-            let rim = if model == Model::Flame { [0.55, 0.3, 0.12] } else { METAL };
-            f.can(
-                p,
-                f.pt([0.0, 0.27, 0.0]),
-                f.dir([0.0, 0.03 * f.s, 0.0]),
-                (0.08 * f.s, 0.06 * f.s),
-                rim,
-                Some(rgb(0x101114)),
-            );
-            f.pt([0.0, 0.3, 0.0])
         }
         Model::Bulb => {
             bulb(p, f, o);

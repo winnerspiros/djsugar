@@ -14,6 +14,7 @@ use crate::lights::spots::{self, Obj, Thing};
 
 mod gear;
 pub mod gizmo;
+mod machines;
 mod models;
 
 type V = [f32; 3];
@@ -204,11 +205,15 @@ impl Eye<'_> {
         p.halo((o.0, o.1), (u.0 - o.0, u.1 - o.1), (v.0 - o.0, v.1 - o.1), heart, col, self.clip());
     }
 
-    /// A bright lens's flare: a long thin streak across it and a soft ghost mirrored through the view's middle.
+    /// A bright lens's flare: a long thin streak across it and a soft ghost mirrored through the view's middle,
+    /// that only for the brightest.
     pub fn flare(&self, p: &mut Painter, c: V, k: f32, col: u32) {
         let Some(o) = self.at(c) else { return };
         let long = self.r.w * 0.18 * k;
         p.halo((o.0, o.1), (long, 0.0), (0.0, (long * 0.02).max(1.5)), 0.6, col, self.clip());
+        if k < 0.6 {
+            return;
+        }
         let (mx, my) = (self.r.x + self.r.w * 0.5, self.r.y + self.r.h * 0.5);
         let g = self.r.h * 0.05 * k;
         p.halo((mx * 2.0 - o.0, my * 2.0 - o.1), (g, 0.0), (0.0, g), 0.0, fade(col, (col >> 24) / 5), self.clip());
@@ -274,8 +279,8 @@ fn light_of(s: &Stage, t: &Thing, beams: &[Beam]) -> Light {
     };
     match t.obj {
         Obj::Fixture(i) => match beams.get(usize::from(i)) {
-            Some(b) => Light { beam: *b, ..base },
-            None => base,
+            Some(b) if !machine(t.model) => Light { beam: *b, ..base },
+            _ => base,
         },
         Obj::Lamp(_) => {
             let (z, n) = t.zones;
@@ -318,7 +323,10 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
     let e = Eye { r, cam: &s.cam, focal: r.h / (2.0 * (s.cam.fov / 2.0).tan()), top };
     let things = placed(s);
     let lights: Vec<Light> = things.iter().map(|t| light_of(s, t, &beams)).collect();
-    room_and_truss(p, &e, s, &lights, &rows);
+    // A running smoke machine thickens the air; without one only the room's dust catches the light.
+    let fog = s.fx.iter().filter(|f| f.kind == Fx::Hazer && f.armed && !s.killed).fold(0.0f32, |m, f| m.max(f.level));
+    let air = air(s.venue.haze, fog);
+    room_and_truss(p, &e, air, s, &lights, &rows);
     if let Some(c) = &s.cover {
         coverage(p, &e, c, s.venue.size);
     }
@@ -326,10 +334,8 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
     for l in lights.iter().filter(|l| l.fx.is_none()) {
         floor_light(p, &e, l);
     }
-    // A running smoke machine thickens the air, so every beam shows more.
-    let fog = s.fx.iter().filter(|f| f.kind == Fx::Hazer && f.armed && !s.killed).fold(0.0f32, |m, f| m.max(f.level));
     for l in lights.iter().filter(|l| !hot && l.fx.is_none() && beams_in_haze(l.model)) {
-        cone(p, &e, l, s.venue.haze + fog * 0.6, s.venue.size[2]);
+        cone(p, &e, l, air, s.venue.size[2]);
     }
     let mut order: Vec<usize> = (0..lights.len()).collect();
     let far = |i: &usize| e.at(lights[*i].beam.origin).map_or(f32::MAX, |q| q.2);
@@ -349,6 +355,16 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
     if let Some(t) = s.sel.and_then(|o| things.iter().find(|t| t.obj == o)) {
         gizmo::draw(p, &e, t);
     }
+}
+
+/// How thick the air is, 0 to 1: a little of the room's own dust, the rest what the smoke machines put out.
+fn air(room: f32, fog: f32) -> f32 {
+    (room * 0.3 + fog.clamp(0.0, 1.0) * 0.7).min(1.0)
+}
+
+/// Whether a model is a machine that throws smoke, flame, sparks or confetti rather than light.
+fn machine(m: Model) -> bool {
+    matches!(m, Model::Smoke | Model::Hazer | Model::Flame | Model::Spark | Model::Confetti)
 }
 
 /// Whether a model's light shows as a shaft in the haze.
@@ -390,7 +406,7 @@ fn glow(p: &mut Painter, e: &Eye, l: &Light, lens: V) {
 }
 
 /// The dark room: back wall, floor, faint metre lines, the haze's breath and the truss.
-fn room_and_truss(p: &mut Painter, e: &Eye, s: &Stage, lights: &[Light], rows: &[(V, V)]) {
+fn room_and_truss(p: &mut Painter, e: &Eye, air: f32, s: &Stage, lights: &[Light], rows: &[(V, V)]) {
     let r = e.r;
     let [w, h, d] = s.venue.size;
     p.gradient(r.x, r.y, r.w, r.h, 12.0, rgb(0x07080c), rgb(0x020203), 0.0, 0);
@@ -420,7 +436,7 @@ fn room_and_truss(p: &mut Painter, e: &Eye, s: &Stage, lights: &[Light], rows: &
     for l in &lit {
         (0..3).for_each(|k| mean[k] += l.beam.color[k] * l.beam.level / lit.len() as f32);
     }
-    let (c, k) = tone(mean, 0.03 + s.venue.haze * 0.07);
+    let (c, k) = tone(mean, air * 0.1);
     p.gradient(r.x, r.y, r.w, r.h * 0.8, 12.0, colour(c, k), 0, 0.0, 0);
     for &(a, b) in rows {
         truss(p, e, a, b, rgb(0x5a5e68));
@@ -516,7 +532,7 @@ fn cone(p: &mut Painter, e: &Eye, l: &Light, haze: f32, depth: f32) {
     let (c, k) = tone(b.color, b.level);
     // Narrow beams pack their light tighter, so they read brighter.
     let dense = (0.3 / b.spread.max(0.01)).sqrt().clamp(0.7, 2.2);
-    let strength = k * (0.25 + haze * 0.6) * dense;
+    let strength = k * (0.08 + haze * 0.9) * dense;
     for w in along(b, 0.08, depth).windows(2) {
         let ((pa, ra, ta), (pb, rb, tb)) = (w[0], w[1]);
         let (Some(a), Some(z)) = (e.at(pa), e.at(pb)) else { continue };
@@ -854,6 +870,13 @@ mod tests {
     }
 
     #[test]
+    fn the_air_is_clear_without_smoke_and_thickens_with_it() {
+        let clear = air(0.45, 0.0);
+        assert!(clear < 0.2, "only dust: {clear}");
+        assert!(air(0.45, 1.0) > clear * 4.0 && air(1.0, 1.0) <= 1.0);
+    }
+
+    #[test]
     fn sparks_fly_up_and_fall_back_and_grain_stays_in_range() {
         let from = [0.0, 0.2, 0.0];
         assert_eq!(thrown(from, 0.0, 5.0, 1.0, 0.0), from);
@@ -906,6 +929,30 @@ mod tests {
             .enumerate()
             .map(|(i, g)| Thing { obj: Obj::Gear(i as u16), at: g.at, pose: g.pose, model: g.model(), zones: (0, 0) })
             .collect();
+        quads_of(&things, distance)
+    }
+
+    /// The effect machines in a row at the stage front, in painter quads seen from `distance`.
+    fn machine_quads(distance: f32) -> usize {
+        quads_of(&machines(), distance)
+    }
+
+    fn machines() -> Vec<Thing> {
+        [Model::Smoke, Model::Hazer, Model::Flame, Model::Spark, Model::Confetti]
+            .into_iter()
+            .enumerate()
+            .map(|(i, model)| Thing {
+                obj: Obj::Gear(i as u16),
+                at: [-2.0 + i as f32, 0.0, 0.5],
+                pose: Pose { model: Some(model), ..Pose::default() },
+                model,
+                zones: (0, 0),
+            })
+            .collect()
+    }
+
+    fn quads_of(things: &[Thing], distance: f32) -> usize {
+        let venue = Venue::template(djsugar_light::stage::Template::Stage);
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         p.begin(2.0);
         let cam = Camera { distance, ..eye(&venue, VIEWS[0].1, 1.0) };
@@ -917,7 +964,7 @@ mod tests {
             looks: &[],
             lamps: &[],
             phone: None,
-            things: &things,
+            things,
             cover: None,
             sel: None,
             fx: &[],
@@ -935,6 +982,14 @@ mod tests {
         assert!(seen < 2500, "the club from the crowd: {seen}");
         assert!(near < 4000, "close up: {near}");
         assert!(far * 2 < seen, "far off {far} against {seen}");
+    }
+
+    #[test]
+    fn effect_machines_are_drawn_in_full_close_up_and_simply_far_off() {
+        let preset = eye(&Venue::template(djsugar_light::stage::Template::Stage), VIEWS[0].1, 1.0).distance;
+        let (near, far) = (machine_quads(preset * 0.3), machine_quads(preset * 3.0));
+        assert!(near < 1200, "close up: {near}");
+        assert!(far * 2 < near, "far off {far} against {near}");
     }
 
     /// The stage as pictures at the phone's landscape size, written where STAGE_SHOTS names.
@@ -1060,12 +1115,23 @@ mod tests {
         let venue = Venue::template(djsugar_light::stage::Template::Stage);
         let far = |orbit| Camera { distance: eye(&venue, orbit, 1.0).distance * 0.95, ..eye(&venue, orbit, 1.0) };
         let near = Camera { target: [0.0, 0.9, -0.4], yaw: 0.0, pitch: 0.3, distance: 4.6, fov: 1.0 };
+        // The machines firing, close, with smoke from both smoke machines.
+        let firing: Vec<Thing> =
+            machines().into_iter().enumerate().map(|(i, t)| Thing { obj: Obj::Fx(i as u16), ..t }).collect();
+        let fired: Vec<special::State> = [Fx::Hazer, Fx::Hazer, Fx::Flame, Fx::Spark, Fx::Confetti]
+            .map(|kind| special::State { name: String::new(), kind, armed: true, level: 1.0, pattern: 0 })
+            .into();
+        let close = Camera { target: [0.0, 0.6, 0.5], yaw: 0.0, pitch: 0.25, distance: 4.2, fov: 1.0 };
+        let idle = machines();
+        let calm = Vec::new();
         let shelf = [
-            ("models", &line, &gallery, far((0.0, 0.3))),
-            ("models_top", &line, &gallery, far(VIEWS[1].1)),
-            ("models_gear", &gear, &empty, near),
+            ("models", &line, &gallery, far((0.0, 0.3)), &calm),
+            ("models_top", &line, &gallery, far(VIEWS[1].1), &calm),
+            ("models_gear", &gear, &empty, near, &calm),
+            ("models_machines", &idle, &empty, close, &calm),
+            ("models_fx", &firing, &empty, close, &fired),
         ];
-        for (name, things, patch, cam) in shelf {
+        for (name, things, patch, cam, fx) in shelf {
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
             p.begin(scale);
             let r = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
@@ -1079,7 +1145,7 @@ mod tests {
                 things,
                 cover: None,
                 sel: Some(Obj::Fixture(1)),
-                fx: &[],
+                fx,
                 killed: false,
                 time: 1.25,
             };
