@@ -299,3 +299,24 @@ fn a_filter_at_full_resonance_sings_without_jumping_out_of_the_mix() {
     let gain = db(peak() / 0.25);
     assert!((5.0..9.0).contains(&gain), "resonant peak {gain} dB");
 }
+
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn a_downsampled_tone_crushes_without_jitter_hiss() {
+    // Sixteen bits, so only the hold is heard: a hold read on the nearest sample adds about 2 dB more noise.
+    let mut inst = instance(Kind::Bitcrusher, &[1.0, 0.4]);
+    let out = run(&mut inst, (0..secs(1.0)).map(|i| [(TAU * 1_234.0 * i as f32 / SR).sin() * 0.5; 2]));
+    let l: Vec<f32> = out[secs(0.2)..].iter().map(|f| f[0]).collect();
+    let noise = inharmonic_db(&l, 1_234.0);
+    assert!(noise < -13.0, "{noise} dB away from the tone's harmonics");
+}
+
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn a_bitcrusher_with_its_knobs_at_the_top_leaves_the_sound_alone_a_sample_late() {
+    let mut inst = instance(Kind::Bitcrusher, &[1.0, 1.0]);
+    let x = |i: usize| (TAU * 3_000.0 * i as f32 / SR).sin() * 0.5;
+    let out = run(&mut inst, (0..4_800).map(|i| [x(i); 2]));
+    let err = (1..4_800).map(|i| (out[i][0] - x(i - 1)).abs()).fold(0.0f32, f32::max);
+    assert!(err < 1e-4, "{err}");
+}

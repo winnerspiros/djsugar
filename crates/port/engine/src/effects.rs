@@ -2813,17 +2813,37 @@ fn flanger_makeup(depth: f32, manual: f32, feedback: f32) -> f32 {
     loss.powf(-0.5 * share)
 }
 
-/// Reduces bit depth and sample rate.
+/// Reduces bit depth and sample rate, like an early sampler: the input is held at a lower rate, each held value
+/// quantized. A hold taken on the nearest sample makes its length jitter by one sample whenever the rate does not
+/// divide the host's, which comes out as a hiss over the tone; here each value is read at the exact moment the
+/// slower clock ticks, and each step between them is band-limited (a two-sample polyBLEP, Välimäki and Huovilainen,
+/// "Antialiasing oscillators in subtractive synthesis", IEEE SPM 2007), so the crush keeps its tonal grit without
+/// the noise. One sample late, at every setting.
 struct Bitcrusher {
     step: f32,
     ratio: f32,
+    /// Half the band-limiting residual's height per unit step: 0.5 is the full polyBLEP.
+    smooth: f32,
     acc: f32,
     held: [f32; 2],
+    /// The last input, to read between, and the output being finished (it takes the first half of the next step).
+    last: [f32; 2],
+    out: [f32; 2],
+    primed: bool,
 }
 
 impl Default for Bitcrusher {
     fn default() -> Self {
-        Self { step: 0.0, ratio: 1.0, acc: 1.0, held: [0.0; 2] }
+        Self {
+            step: 0.0,
+            ratio: 1.0,
+            smooth: 0.0,
+            acc: 0.0,
+            held: [0.0; 2],
+            last: [0.0; 2],
+            out: [0.0; 2],
+            primed: false,
+        }
     }
 }
 
@@ -2833,16 +2853,38 @@ impl Bitcrusher {
         let bits = 2.0 + 14.0 * p[0];
         self.step = 2.0 / 2f32.powf(bits);
         self.ratio = 0.02 + 0.98 * p[1] * p[1];
+        // Band-limiting smooths a step over two samples, which at the full rate (a step every sample) would dull the
+        // top: it comes in as the rate halves.
+        self.smooth = (1.0 - self.ratio).min(0.5);
     }
 
     #[inline]
     fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
+        if !self.primed {
+            // Starts on the sound, not on a sample of silence.
+            self.primed = true;
+            self.held = x.map(|v| (v / self.step).round() * self.step);
+            self.out = self.held;
+            self.last = x;
+        }
         self.acc += self.ratio;
+        let mut next = self.held;
         if self.acc >= 1.0 {
             self.acc -= 1.0;
-            self.held = x;
+            // How far past the tick this sample is, 0..1 of a sample.
+            let d = (self.acc / self.ratio).min(1.0);
+            for c in 0..2 {
+                let v = x[c] + (self.last[c] - x[c]) * d;
+                let v = (v / self.step).round() * self.step;
+                let h = v - self.held[c];
+                self.held[c] = v;
+                // The step's two halves of the band-limiting residual, before and after the tick.
+                self.out[c] += self.smooth * h * d * d;
+                next[c] = v - self.smooth * h * (1.0 - d) * (1.0 - d);
+            }
         }
-        self.held.map(|v| (v / self.step).round() * self.step)
+        self.last = x;
+        std::mem::replace(&mut self.out, next)
     }
 }
 
