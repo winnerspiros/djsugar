@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod cipher;
 pub mod deezer;
 pub mod flight;
+pub mod gate;
 pub mod gauth;
 pub mod genius;
 pub mod genre;

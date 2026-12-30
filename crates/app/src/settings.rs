@@ -1036,9 +1036,11 @@ pub enum Row {
     Folder(u8),
     /// The nth file of an opened folder, with Export.
     File(u8, u16),
+    /// A streaming service: how it is signed in, what it gives, and its Hide switch.
+    Service(crate::hub::Service),
 }
 
-pub const PAGES: [&str; 11] = [
+pub const PAGES: [&str; 12] = [
     "Audio",
     "Decks",
     "Mixer",
@@ -1049,13 +1051,22 @@ pub const PAGES: [&str; 11] = [
     "Appearance",
     "Video",
     "Pads & FX",
+    "Streaming",
     "About",
 ];
 
-/// Where "Video", "Pads & FX" and "About" are in [`PAGES`].
+/// Where "Video", "Pads & FX", "Streaming" and "About" are in [`PAGES`].
 pub const VIDEO: usize = 8;
 pub const PADS: usize = 9;
-pub const ABOUT: usize = 10;
+pub const STREAMING: usize = 10;
+pub const ABOUT: usize = 11;
+
+/// The "Streaming" page: every service in the hub's order, with its sign-in and its Hide switch.
+fn streaming() -> Vec<Row> {
+    let mut rows = vec![Row::Heading("STREAMING SERVICES")];
+    rows.extend(crate::hub::Service::ALL.map(Row::Service));
+    rows
+}
 
 /// The "Video" page: the music videos, then how frames reach the screen.
 fn video() -> Vec<Row> {
@@ -1146,7 +1157,8 @@ pub fn page(
         4 => return controllers(desk.0, desk.1),
         VIDEO => return video(),
         PADS => return pads(),
-        n if n > PADS => n - 3,
+        STREAMING => return streaming(),
+        n if n > STREAMING => n - 4,
         n if n > 4 => n - 1,
         n => n,
     };

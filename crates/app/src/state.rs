@@ -560,6 +560,9 @@ pub enum Target {
     /// The playing page's offer to sign in to Instagram.
     InstagramSignIn,
     HubSignOut,
+    /// Settings' row of a service, by its place in `Service::ALL`: its Hide switch, and its Sign in or Sign out.
+    ServiceHide(u8),
+    ServiceSign(u8),
     /// One of the account's lists: liked songs, then the playlists.
     HubShow(u8),
     /// One of the past searches, and forgetting them all.
@@ -13216,6 +13219,19 @@ impl State {
                 self.listen.online.signed_out(self.hub.service);
                 self.hub.sign_out();
             }
+            Target::ServiceHide(n) => {
+                let Some(&sv) = crate::hub::Service::ALL.get(usize::from(n)) else { return };
+                crate::services::set_hidden(sv, crate::services::shown(sv));
+                self.hub.services_changed();
+            }
+            Target::ServiceSign(n) => {
+                let Some(&sv) = crate::hub::Service::ALL.get(usize::from(n)) else { return };
+                let out = self.hub.account_of(sv).is_some();
+                if out {
+                    self.listen.online.signed_out(sv);
+                }
+                self.hub.sign_in_to(sv, out);
+            }
             Target::HubShow(n) => self.hub.show([crate::spotify::LIKED, crate::spotify::LISTS][usize::from(n.min(1))]),
             Target::HubOpen(hit) => self.hub.open(hit),
             Target::HubSongs(hit) => self.hub.mix_songs(hit),
@@ -15930,7 +15946,7 @@ impl State {
         self.listen_settle();
         let d = self.listen_deck();
         self.mix_held[d] = None;
-        self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
+        self.hub.fetch_hit(&hit, crate::hub::suggester(), d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.toast = Some((format!("Getting \"{}\"", hit.title), crate::clock::now()));
@@ -16257,8 +16273,8 @@ impl State {
             self.listen.station.len()
         ));
         self.listen.heard_one(crate::related::song_key(&next.title));
-        self.hub.fetch_hit(&next, crate::hub::SUGGESTER, 1 - d);
-        self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
+        self.hub.fetch_hit(&next, crate::hub::suggester(), 1 - d);
+        self.hub.prepare(&self.listen.station, crate::hub::suggester());
     }
 
     /// Where in the radio the song to follow deck `d` is: the one picked for its load when it was got ahead, else
@@ -16765,7 +16781,7 @@ impl State {
         let d = self.listen_deck();
         self.mix_held[d] = None;
         self.listen.heard_one(crate::related::song_key(&hit.title));
-        self.hub.fetch_hit(&hit, crate::hub::SUGGESTER, d);
+        self.hub.fetch_hit(&hit, crate::hub::suggester(), d);
         self.listen.radio = true;
         self.listen_start = Some((d, self.decks[d].load_number, std::time::Instant::now()));
         self.toast = Some((format!("Getting \"{}\"", hit.title), crate::clock::now()));
@@ -16804,8 +16820,8 @@ impl State {
         if let Some(i) = run.entry {
             return self.load_deck(run.deck, i);
         }
-        self.hub.fetch_hit(&run.hit, crate::hub::SUGGESTER, run.deck);
-        self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
+        self.hub.fetch_hit(&run.hit, crate::hub::suggester(), run.deck);
+        self.hub.prepare(&self.listen.station, crate::hub::suggester());
     }
 
     /// The first failed load is passed over at once; after that the line waits 2, 4, ... up to 64 s.
@@ -16919,7 +16935,7 @@ impl State {
             } else {
                 0
             };
-            Some((self.listen.station.get(at)?.clone(), crate::hub::SUGGESTER))
+            Some((self.listen.station.get(at)?.clone(), crate::hub::suggester()))
         });
         if let Some((h, sv)) = next {
             crate::log::note(&format!("\"{}\" is got whole while the song before it plays", h.title));
@@ -16936,7 +16952,7 @@ impl State {
         });
         let sv = self.listen.online.line.as_ref().map(|l| l.service);
         let lined = (0..self.listen_lined_count(most)).filter_map(|m| Some((self.listen_lined(m)?, sv?)));
-        let radio = self.listen.station.iter().map(|h| (h, crate::hub::SUGGESTER));
+        let radio = self.listen.station.iter().map(|h| (h, crate::hub::suggester()));
         asked.chain(lined).chain(radio).take(most).collect()
     }
 
@@ -17476,7 +17492,7 @@ impl State {
             QueueRow::Up(k) => self.listen.up_next.get(k).cloned().map(|u| (u, k)),
             QueueRow::List(i) => self.up_track(i).map(|u| (u, 0)),
             QueueRow::Station(k) => {
-                self.listen.station.get(k).map(|h| (crate::listen::Up::Hit(h.clone(), crate::hub::SUGGESTER), 0))
+                self.listen.station.get(k).map(|h| (crate::listen::Up::Hit(h.clone(), crate::hub::suggester()), 0))
             }
         };
         self.listen.undo = undo.map(|(u, k)| (u, k, crate::clock::now()));
@@ -17529,7 +17545,7 @@ impl State {
         let up = |s: &Self, r: &QueueRow| match *r {
             QueueRow::Up(m) => s.listen.up_next.get(m).cloned(),
             QueueRow::List(i) => s.up_track(i),
-            QueueRow::Station(m) => s.listen.station.get(m).map(|h| Up::Hit(h.clone(), crate::hub::SUGGESTER)),
+            QueueRow::Station(m) => s.listen.station.get(m).map(|h| Up::Hit(h.clone(), crate::hub::suggester())),
         };
         if self.auto.is_some_and(|a| a.listed) {
             let ups: Vec<Up> =

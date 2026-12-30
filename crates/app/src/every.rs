@@ -13,6 +13,7 @@ pub fn sources(signed: &[Service]) -> Vec<Service> {
         .into_iter()
         .filter(|sv| OPEN.contains(sv) || signed.contains(sv))
         .filter(|sv| !matches!(sv, Service::Instagram | Service::Mixcloud | Service::Archive | Service::Panik))
+        .filter(|&sv| crate::services::shown(sv))
         .collect()
 }
 

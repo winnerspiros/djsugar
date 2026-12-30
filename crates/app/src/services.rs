@@ -1,0 +1,352 @@
+//! Every streaming service as a module: what it gives, how it is signed in to, which hosts it asks, and whether
+//! the DJ has hidden it. A hidden service is gone from the whole app: its tabs, rows, sound, videos, lyrics, tags,
+//! suggestions, Flow and Prepare, and its background asks.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::hub::Service;
+
+/// What a service can give, as bits of [`Spec::gives`].
+pub mod can {
+    pub const SEARCH: u32 = 1;
+    /// Its own whole songs.
+    pub const AUDIO: u32 = 1 << 1;
+    /// Songs named by it, played from their match on another service.
+    pub const MATCHED: u32 = 1 << 2;
+    pub const VIDEO: u32 = 1 << 3;
+    /// Songs like another, for suggestions and the player's radio.
+    pub const RADIO: u32 = 1 << 4;
+    pub const CHARTS: u32 = 1 << 5;
+    pub const LYRICS: u32 = 1 << 6;
+    /// An account's liked songs and playlists.
+    pub const LISTS: u32 = 1 << 7;
+    /// Whole DJ mixes with their tracklists.
+    pub const MIXES: u32 = 1 << 8;
+    pub const ART: u32 = 1 << 9;
+}
+
+/// How a service is signed in to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Login {
+    /// It has no account to sign in to.
+    None,
+    /// It works without one; signing in adds the account's lists or better sound.
+    Optional,
+    /// Nothing of its own works without one.
+    Required,
+}
+
+/// One service as a module.
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    pub service: Service,
+    /// The saved name, which never changes.
+    pub key: &'static str,
+    pub gives: u32,
+    pub login: Login,
+    /// The hosts its asks go to; a name also covers its subdomains.
+    pub hosts: &'static [&'static str],
+    /// Where a licence or a credit must be shown beside its songs.
+    pub terms: &'static str,
+}
+
+use can::*;
+
+pub const SPECS: [Spec; Service::ALL.len()] = [
+    Spec {
+        service: Service::YouTube,
+        key: "youtube",
+        gives: SEARCH | AUDIO | VIDEO | RADIO | CHARTS | LYRICS | LISTS | ART,
+        login: Login::Optional,
+        hosts: &[
+            "youtube.com",
+            "youtu.be",
+            "googlevideo.com",
+            "ytimg.com",
+            "youtubei.googleapis.com",
+            "jnn-pa.googleapis.com",
+            "sponsor.ajay.app",
+            "api.piped.private.coffee",
+            "pipedapi.ducks.party",
+        ],
+        terms: "",
+    },
+    Spec {
+        service: Service::SoundCloud,
+        key: "soundcloud",
+        gives: SEARCH | AUDIO | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["soundcloud.com", "sndcdn.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Spotify,
+        key: "spotify",
+        gives: SEARCH | MATCHED | VIDEO | CHARTS | LYRICS | LISTS | ART,
+        login: Login::Required,
+        hosts: &["spotify.com", "spotifycdn.com", "scdn.co"],
+        terms: "",
+    },
+    Spec {
+        service: Service::AppleMusic,
+        key: "applemusic",
+        gives: SEARCH | MATCHED | CHARTS | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["music.apple.com", "itunes.apple.com", "mzstatic.com", "rss.marketingtools.apple.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Deezer,
+        key: "deezer",
+        gives: SEARCH | MATCHED | CHARTS | LYRICS | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["deezer.com", "dzcdn.net"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Tidal,
+        key: "tidal",
+        gives: SEARCH | AUDIO | RADIO | CHARTS | LYRICS | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["tidal.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Beatport,
+        key: "beatport",
+        gives: SEARCH | MATCHED | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["beatport.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::AmazonMusic,
+        key: "amazonmusic",
+        gives: SEARCH | MATCHED | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["music.amazon.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Vk,
+        key: "vk",
+        gives: SEARCH | AUDIO | CHARTS | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["vk.com", "userapi.com", "vkuser.net"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Instagram,
+        key: "instagram",
+        gives: SEARCH | AUDIO | LYRICS | LISTS | ART,
+        login: Login::Required,
+        hosts: &["instagram.com", "cdninstagram.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Audiomack,
+        key: "audiomack",
+        gives: SEARCH | AUDIO | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["audiomack.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Panik,
+        key: "panik",
+        gives: SEARCH | AUDIO | ART,
+        login: Login::None,
+        hosts: &["panikmusic.gr", "panik.cast-control.eu", "elsewhere.gr"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Mixcloud,
+        key: "mixcloud",
+        gives: SEARCH | AUDIO | MIXES | LISTS | ART,
+        login: Login::Optional,
+        hosts: &["mixcloud.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Bandcamp,
+        key: "bandcamp",
+        gives: SEARCH | AUDIO | ART,
+        login: Login::None,
+        hosts: &["bandcamp.com", "bcbits.com"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Audius,
+        key: "audius",
+        gives: SEARCH | AUDIO | ART,
+        login: Login::None,
+        hosts: &["audius.co"],
+        terms: "",
+    },
+    Spec {
+        service: Service::HearThis,
+        key: "hearthis",
+        gives: SEARCH | AUDIO | MIXES | ART,
+        login: Login::None,
+        hosts: &["hearthis.at"],
+        terms: "",
+    },
+    Spec {
+        service: Service::Archive,
+        key: "archive",
+        gives: SEARCH | AUDIO | ART,
+        login: Login::None,
+        hosts: &["archive.org"],
+        terms: "Each recording's own licence, shown on its page",
+    },
+];
+
+/// The words for each bit of [`can`], in the order a settings row lists them.
+const GIVES: [(u32, &str); 10] = [
+    (AUDIO, "Audio"),
+    (MATCHED, "Matched audio"),
+    (VIDEO, "Video"),
+    (MIXES, "Mixes"),
+    (RADIO, "Suggestions"),
+    (CHARTS, "Charts"),
+    (LYRICS, "Lyrics"),
+    (LISTS, "Your lists"),
+    (SEARCH, "Search"),
+    (ART, "Artwork"),
+];
+
+/// Hidden services by their place in [`Service::ALL`].
+static HIDDEN: AtomicU32 = AtomicU32::new(0);
+/// Counts every change, so work begun before one can tell it is stale.
+static ERA: AtomicU32 = AtomicU32::new(0);
+static FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn bit(sv: Service) -> u32 {
+    1 << Service::ALL.iter().position(|&s| s == sv).unwrap_or(0)
+}
+
+pub fn spec(sv: Service) -> &'static Spec {
+    SPECS.iter().find(|s| s.service == sv).unwrap_or(&SPECS[0])
+}
+
+/// Whether the service is in use: not hidden in Settings.
+pub fn shown(sv: Service) -> bool {
+    HIDDEN.load(Ordering::Relaxed) & bit(sv) == 0
+}
+
+/// Whether the service may be used for `what`, one of [`can`]: it gives it and is not hidden.
+pub fn allows(sv: Service, what: u32) -> bool {
+    spec(sv).gives & what != 0 && shown(sv)
+}
+
+/// The services in use, in the hub's order.
+pub fn in_use() -> impl Iterator<Item = Service> {
+    Service::ALL.into_iter().filter(|&sv| shown(sv))
+}
+
+/// Where songs like another come from: the first service in use that keeps a radio, None to fall back on the
+/// songs on the phone that sound alike.
+pub fn suggester() -> Option<Service> {
+    in_use().find(|&sv| spec(sv).gives & RADIO != 0)
+}
+
+/// The number of changes so far.
+pub fn era() -> u32 {
+    ERA.load(Ordering::Relaxed)
+}
+
+/// What a service is called where its songs show: its name, or "Unknown service" while it is hidden.
+pub fn shown_name(sv: Service) -> &'static str {
+    if shown(sv) { sv.label() } else { UNKNOWN }
+}
+
+pub const UNKNOWN: &str = "Unknown service";
+
+/// The error a hidden service's ask ends with, never reaching the network.
+pub fn refusal() -> sugar_net::Error {
+    sugar_net::Error::Refused(UNKNOWN.to_owned())
+}
+
+/// What a settings row says the service gives.
+pub fn gives_line(sv: Service) -> String {
+    let g = spec(sv).gives;
+    let named: Vec<&str> = GIVES.iter().filter(|(b, _)| g & b != 0).map(|(_, n)| *n).collect();
+    let terms = spec(sv).terms;
+    if terms.is_empty() { named.join(", ") } else { format!("{}. {terms}", named.join(", ")) }
+}
+
+/// Hides or shows a service, at once and for later runs.
+pub fn set_hidden(sv: Service, hidden: bool) {
+    if hidden {
+        HIDDEN.fetch_or(bit(sv), Ordering::Relaxed);
+    } else {
+        HIDDEN.fetch_and(!bit(sv), Ordering::Relaxed);
+    }
+    ERA.fetch_add(1, Ordering::Relaxed);
+    tell_gate(sv);
+    if let Some(f) = FILE.get() {
+        let _ = std::fs::write(f, saved());
+    }
+    crate::log::note(&format!("services: {} {}", spec(sv).key, if shown(sv) { "shown" } else { "hidden" }));
+}
+
+fn tell_gate(sv: Service) {
+    sugar_net::gate::set(spec(sv).key, !shown(sv));
+}
+
+/// The saved form: the key of each hidden service, one a line.
+fn saved() -> String {
+    SPECS.iter().filter(|s| !shown(s.service)).map(|s| format!("{}
+", s.key)).collect()
+}
+
+fn read(text: &str) -> u32 {
+    let keys: Vec<&str> = text.lines().map(str::trim).collect();
+    SPECS.iter().filter(|s| keys.contains(&s.key)).fold(0, |set, s| set | bit(s.service))
+}
+
+/// Reads which services are hidden from `file` and tells the network gate every service's hosts; called once at
+/// start, before any service is asked.
+pub fn start(file: &Path) {
+    let gate: Vec<sugar_net::gate::Hosts> =
+        SPECS.iter().map(|s| sugar_net::gate::Hosts { key: s.key, hosts: s.hosts }).collect();
+    sugar_net::gate::know(&gate);
+    HIDDEN.store(read(&std::fs::read_to_string(file).unwrap_or_default()), Ordering::Relaxed);
+    let _ = FILE.set(file.to_path_buf());
+    Service::ALL.into_iter().for_each(tell_gate);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_service_has_one_spec_in_the_hubs_order() {
+        let order: Vec<Service> = SPECS.iter().map(|s| s.service).collect();
+        assert_eq!(order, Service::ALL.to_vec());
+        let mut keys: Vec<&str> = SPECS.iter().map(|s| s.key).collect();
+        keys.dedup();
+        assert_eq!(keys.len(), SPECS.len());
+    }
+
+    #[test]
+    fn no_two_services_claim_the_same_host() {
+        let all: Vec<&str> = SPECS.iter().flat_map(|s| s.hosts.iter().copied()).collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert!(!b.ends_with(a) && !a.ends_with(b), "{a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_saved_list_reads_back_as_written() {
+        assert_eq!(read("youtube\nnosuch\ndeezer\n"), bit(Service::YouTube) | bit(Service::Deezer));
+    }
+
+    #[test]
+    fn a_settings_row_names_what_a_service_gives() {
+        assert_eq!(gives_line(Service::Bandcamp), "Audio, Search, Artwork");
+    }
+}

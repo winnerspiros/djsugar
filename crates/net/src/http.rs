@@ -38,6 +38,7 @@ fn built(keep: bool) -> ureq::Agent {
         .max_idle_connections(if keep { 32 } else { 0 })
         .max_idle_connections_per_host(if keep { 8 } else { 0 })
         .max_idle_age(Duration::from_secs(30))
+        .middleware(crate::gate::Gate)
         .build();
     ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), FourFirst::default())
 }

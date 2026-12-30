@@ -242,7 +242,10 @@ impl Source for Online {
         &self.key
     }
     fn label(&self) -> &str {
-        self.service.label()
+        crate::services::shown_name(self.service)
+    }
+    fn ready(&self) -> bool {
+        crate::services::shown(self.service)
     }
     fn keep(&self) -> Keep {
         use crate::hub::Service as S;

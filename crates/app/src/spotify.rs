@@ -172,15 +172,17 @@ pub fn kept_in(dir: &Path) {
     let _ = ACCOUNT.set(dir.to_path_buf());
 }
 
-/// Where the account signed in is kept; None while none is.
+/// Where the account signed in is kept; None while none is, or while Spotify is hidden: its own connection
+/// bypasses the network gate, so this is its gate.
 pub fn account() -> Option<&'static Path> {
-    ACCOUNT.get().filter(|d| djsugar_spotify::logged_in(d)).map(PathBuf::as_path)
+    let shown = crate::services::shown(crate::hub::Service::Spotify);
+    ACCOUNT.get().filter(|d| shown && djsugar_spotify::logged_in(d)).map(PathBuf::as_path)
 }
 
 /// Spotify's lyrics for a track of any origin, and whether its track is the very recording: looked up by its
 /// ISRC first where the song's source gave one, else by name, where it must run as long and carry the name.
 pub fn words(artist: &str, title: &str, seconds: f64) -> Option<(String, bool)> {
-    let dir = ACCOUNT.get().filter(|d| djsugar_spotify::logged_in(d))?;
+    let dir = account()?;
     let long = seconds.round() as u32;
     let tracks = |q: &str| list(dir, &search(q), None).map(|p| p.hits).unwrap_or_default();
     let isrc = crate::video::canvas::code_of(artist, title);
@@ -204,7 +206,7 @@ pub fn words(artist: &str, title: &str, seconds: f64) -> Option<(String, bool)> 
 /// What Spotify knows of a song by name: its artist's genres, its tempo and key. None without an account or
 /// a match.
 pub fn about(artist: &str, title: &str) -> Option<djsugar_spotify::About> {
-    let dir = ACCOUNT.get().filter(|d| djsugar_spotify::logged_in(d))?;
+    let dir = account()?;
     djsugar_spotify::about(dir, artist, title).ok().flatten()
 }
 

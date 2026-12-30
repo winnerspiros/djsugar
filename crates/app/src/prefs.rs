@@ -496,6 +496,7 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         Row::Route(_) => 56.0,
         Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) | Row::BindFind | Row::BindAsk => 52.0,
         Row::Updates => updates_h(&crate::update::now()),
+        Row::Service(_) => SERVICE_H,
     }
 }
 
@@ -1045,8 +1046,61 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         }
         Row::Rescan => button(p, s, r, Target::Rescan, "Look for new tracks"),
         Row::Updates => updates_row(p, s, r),
+        Row::Service(sv) => service_row(p, s, r, *sv, (title, small)),
         Row::Opt(o) => opt_row(p, s, r, *o, (title, small), narrow),
     }
+}
+
+/// How tall a streaming service's row is.
+const SERVICE_H: f32 = 74.0;
+
+/// What a service's row says of its account.
+fn account_line(s: &State, sv: crate::hub::Service) -> String {
+    use crate::services::Login;
+    if !crate::services::shown(sv) {
+        return "Hidden: nothing of it is used or asked".into();
+    }
+    match (crate::services::spec(sv).login, s.hub.account_of(sv)) {
+        (Login::None, _) => "No sign-in needed".into(),
+        (_, Some("")) => "Signed in".into(),
+        (_, Some(name)) => format!("Signed in as {name}"),
+        _ if s.hub.signing_in(sv) => "Signing in on the page that opened".into(),
+        (Login::Required, None) => "Not signed in: needed for it to work".into(),
+        (Login::Optional, None) => "Not signed in".into(),
+    }
+}
+
+/// A streaming service: its name, account and what it gives, a Sign in or Sign out button, and its Hide switch.
+fn service_row(p: &mut Painter, s: &mut State, r: Rect, sv: crate::hub::Service, (title, small): (Style, Style)) -> f32 {
+    let n = crate::hub::Service::ALL.iter().position(|&x| x == sv).unwrap_or(0) as u8;
+    let hidden = !crate::services::shown(sv);
+    let sw = Rect::new(r.x + r.w - 38.0, r.y + (SERVICE_H - 22.0) * 0.5, 38.0, 22.0);
+    let hide_w = p.text_width(small, "Hide");
+    p.text_in(sw.x - hide_w - 8.0, sw.y + 15.0, hide_w, small, "Hide");
+    let on = f32::from(u8::from(hidden));
+    let k = ease(s, key(K_SWITCH, 1000 + u32::from(n)), on, on, 0.001);
+    p.rect(sw.x, sw.y, sw.w, sw.h, 11.0, mix(OFF, theme::ACCENT, k));
+    p.rect(sw.x + 2.0 + k * (sw.w - 22.0), sw.y + 2.0, 18.0, 18.0, 9.0, rgb(0xf2f2f7));
+    hit(s, Rect::new(sw.x - hide_w - 14.0, r.y, sw.w + hide_w + 14.0, SERVICE_H), Target::ServiceHide(n));
+    let mut right = sw.x - hide_w - 20.0;
+    let signs = crate::services::spec(sv).login != crate::services::Login::None;
+    if signs && !hidden && s.hub.can_sign_in_to(sv) {
+        let label = if s.hub.account_of(sv).is_some() { "Sign out" } else { "Sign in" };
+        let b = Rect::new(right - 84.0, r.y + (SERVICE_H - 28.0) * 0.5, 84.0, 28.0);
+        let t = Target::ServiceSign(n);
+        let fill = if s.lit(t) { theme::PRESSED } else { theme::CONTROL };
+        p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
+        theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), label);
+        hit(s, b, t);
+        right = b.x - 10.0;
+    }
+    let tw = (right - r.x).max(60.0);
+    let name = Style { colour: if hidden { theme::DIM } else { title.colour }, ..title };
+    p.text_in(r.x, r.y + 22.0, tw, name, sv.label());
+    p.text_in(r.x, r.y + 40.0, tw, small, &account_line(s, sv));
+    p.text_in(r.x, r.y + 57.0, tw, small, &crate::services::gives_line(sv));
+    p.rect(r.x, r.y + SERVICE_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    SERVICE_H
 }
 
 /// A setting: its title and what it does, the control on the right, or under them the row's whole width where

@@ -50,6 +50,7 @@ mod promotion;
 mod related;
 mod related_kept;
 mod seek;
+mod services;
 mod settings;
 mod sfx;
 mod short;

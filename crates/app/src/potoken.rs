@@ -94,6 +94,9 @@ pub fn start() {
 
 /// Sets the page up when its integrity token has run out.
 fn fresh(m: &mut Mint) -> Result<(), String> {
+    if !crate::services::shown(crate::hub::Service::YouTube) {
+        return Err(crate::services::UNKNOWN.into());
+    }
     if m.expires.is_some_and(|t| Instant::now() < t) {
         return Ok(());
     }

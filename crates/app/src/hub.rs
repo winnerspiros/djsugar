@@ -27,8 +27,11 @@ const FETCHERS: usize = 4;
 const RECENT: usize = 8;
 /// The most tracks suggested for one.
 const SUGGESTED: usize = 50;
-/// Where suggestions come from, whichever service is shown: the one that keeps a radio for every song.
-pub const SUGGESTER: Service = Service::YouTube;
+/// Where suggestions come from, whichever service is shown: the first service in use that keeps a radio for
+/// every song; while none is, its asks are refused and the player falls back on the songs it has linked.
+pub fn suggester() -> Service {
+    crate::services::suggester().unwrap_or(Service::YouTube)
+}
 
 /// `recent` with `query` moved to its front, the oldest dropped past [`RECENT`].
 fn remembered(recent: &[String], query: &str) -> Vec<String> {
@@ -312,6 +315,9 @@ impl Clients {
     }
 
     fn search(&self, sv: Service, q: &str, more: Option<&str>, listed: bool) -> Result<Page> {
+        if !crate::services::shown(sv) {
+            return Err(crate::services::refusal());
+        }
         match sv {
             Service::YouTube if listed => self.ytmusic.list(q, more).map(|p| Page { hits: p.hits, more: p.more }),
             Service::SoundCloud if listed => match self.soundcloud.likes(more) {
@@ -393,6 +399,9 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Result<PathBuf> {
+        if !crate::services::shown(sv) {
+            return Err(crate::services::refusal());
+        }
         // A track no source of its own had was found elsewhere before: that find is taken again, not looked for.
         let found = elsewhere_note(sv, hit, dir);
         if let Some(file) = std::fs::read_to_string(&found).ok().map(PathBuf::from) {
@@ -467,7 +476,7 @@ impl Clients {
         let words = words.trim();
         let began = std::time::Instant::now();
         let (tx, rx) = channel();
-        let asked: Vec<Service> = OWN.into_iter().filter(|&sv| sv != tried).collect();
+        let asked: Vec<Service> = OWN.into_iter().filter(|&sv| sv != tried && crate::services::shown(sv)).collect();
         for &sv in &asked {
             let (me, tx, words, want) = (self.clone(), tx.clone(), words.to_owned(), hit.clone());
             std::thread::spawn(move || {
@@ -575,6 +584,9 @@ impl Clients {
         dir: &std::path::Path,
         progress: sugar_net::Progress<'_>,
     ) -> Result<PathBuf> {
+        if !crate::services::shown(sv) {
+            return Err(crate::services::refusal());
+        }
         let id = hit.id.as_str();
         self.youtube.sign(&self.ytmusic.cookies());
         match sv {
@@ -650,7 +662,7 @@ impl Clients {
                 | Service::Instagram
                 | Service::Vk
         );
-        songs && self.tidal.signed_in()
+        songs && self.tidal.signed_in() && crate::services::shown(Service::Tidal)
     }
 
     /// A song of the line fetched whole from TIDAL before its turn, so its tap sounds at once: no YouTube match or
@@ -1369,6 +1381,8 @@ pub struct Hub {
     /// Tracks lined up whose kept file was fetched again at the best quality this session, by ID.
     bettered: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
+    /// The service each download is from, by its id.
+    froms: Vec<(String, Service)>,
     /// A mix's songs waiting to come down, and the playlists made of mixes, by name and keys, for the app.
     mix_queue: std::collections::VecDeque<(Hit, Service)>,
     pub mix_lists: Vec<(String, Vec<String>)>,
@@ -1407,6 +1421,7 @@ pub struct Hub {
 
 impl Hub {
     pub fn new(cache: PathBuf) -> Self {
+        crate::services::start(&cache.with_file_name("services"));
         let (tx, rx) = channel();
         // The charts and the taste a search ranks by are read from the disk here, not by the first search's
         // answer on the screen's thread, which they held 24 to 46 ms.
@@ -1467,7 +1482,7 @@ impl Hub {
         accounts[Service::YouTube as usize] = youtube.signed_in().then(|| youtube.name());
         accounts[Service::SoundCloud as usize] = soundcloud.signed_in().then(|| name.to_owned());
         accounts[Service::Spotify as usize] = djsugar_spotify::logged_in(&spotify).then(String::new);
-        if accounts[Service::Spotify as usize].is_some() {
+        if accounts[Service::Spotify as usize].is_some() && crate::services::shown(Service::Spotify) {
             let dir = spotify.clone();
             std::thread::spawn(move || djsugar_spotify::warm(&dir));
         }
@@ -1475,7 +1490,7 @@ impl Hub {
         let recent = recent.lines().filter(|l| !l.trim().is_empty()).take(RECENT).map(str::to_owned).collect();
         let hub = Self {
             recent,
-            service: Service::YouTube,
+            service: crate::services::in_use().next().unwrap_or(Service::YouTube),
             all: true,
             merged: crate::every::Merged::default(),
             apart: Apart::default(),
@@ -1498,6 +1513,7 @@ impl Hub {
             status: String::new(),
             unfound: Vec::new(),
             fetching: Vec::new(),
+            froms: Vec::new(),
             mix_queue: std::collections::VecDeque::new(),
             mix_lists: Vec::new(),
             suggested: Vec::new(),
@@ -1621,9 +1637,49 @@ impl Hub {
         self.keep_recent();
     }
 
-    /// The services signed in to.
+    /// The services signed in to, of those in use.
     pub fn signed_in(&self) -> Vec<Service> {
-        Service::ALL.into_iter().filter(|&sv| self.accounts[sv as usize].is_some()).collect()
+        crate::services::in_use().filter(|&sv| self.accounts[sv as usize].is_some()).collect()
+    }
+
+    /// The account signed in to a service: its name, empty while the service has not told it.
+    pub fn account_of(&self, sv: Service) -> Option<&str> {
+        self.accounts[sv as usize].as_deref()
+    }
+
+    /// Whether a service can be signed in to here.
+    pub fn can_sign_in_to(&self, sv: Service) -> bool {
+        matches!(sv, Service::Spotify | Service::Tidal) || (crate::signin::HERE && sv.form().is_some())
+    }
+
+    /// Opens a service's sign-in, or signs out of it, from Settings: as its tab would, whichever tab is shown.
+    pub fn sign_in_to(&mut self, sv: Service, out: bool) {
+        let shown = std::mem::replace(&mut self.service, sv);
+        if out { self.sign_out() } else { self.sign_in() }
+        self.service = shown;
+    }
+
+    /// Whether a sign-in page is open for a service.
+    pub fn signing_in(&self, sv: Service) -> bool {
+        self.signing == Some(sv)
+    }
+
+    /// After a service is hidden or shown: a hidden one's tab, rows and downloads go at once.
+    pub fn services_changed(&mut self) {
+        if !crate::services::shown(self.service) {
+            self.switch_all();
+        }
+        let hidden = |id: &str| self.froms.iter().any(|(i, sv)| i == id && !crate::services::shown(*sv));
+        let gone: Vec<usize> = (0..self.fetching.len()).rev().filter(|&n| hidden(&self.fetching[n].0)).collect();
+        for n in gone {
+            self.stop(n);
+        }
+        self.froms.retain(|(id, _)| self.fetching.iter().any(|f| &f.0 == id));
+        self.suggested.clear();
+        self.suggested_for.0.clear();
+        if self.all && !self.query.is_empty() {
+            self.search();
+        }
     }
 
     /// The signed-in services' charts for Flow's trends: TIDAL's and YouTube Music's playlists found at run time,
@@ -1638,7 +1694,8 @@ impl Hub {
         };
         let pairs = |hits: Vec<Hit>| hits.into_iter().map(|h| (h.id, h.title)).collect::<Vec<_>>();
         let mut out: Vec<Box<dyn crate::flow::audience::Source>> = Vec::new();
-        if self.clients.tidal.signed_in() {
+        let charts = |sv| crate::services::allows(sv, crate::services::can::CHARTS);
+        if self.clients.tidal.signed_in() && charts(Service::Tidal) {
             let (a, b) = (self.clients.clone(), self.clients.clone());
             out.push(Box::new(Lists {
                 name: "tidal",
@@ -1660,13 +1717,15 @@ impl Hub {
             }));
         }
         let (a, b, c) = (self.clients.clone(), self.clients.clone(), self.clients.clone());
-        out.push(Box::new(Lists {
-            name: "youtube music",
-            trust: 0.8,
-            find: Box::new(move |q| pairs(a.ytmusic.find_playlists(q))),
-            charts: Some(Box::new(move |code| pairs(b.ytmusic.charts(code)))),
-            rows: Box::new(move |id| rows(c.ytmusic.playlist_songs(id))),
-        }));
+        if charts(Service::YouTube) {
+            out.push(Box::new(Lists {
+                name: "youtube music",
+                trust: 0.8,
+                find: Box::new(move |q| pairs(a.ytmusic.find_playlists(q))),
+                charts: Some(Box::new(move |code| pairs(b.ytmusic.charts(code)))),
+                rows: Box::new(move |id| rows(c.ytmusic.playlist_songs(id))),
+            }));
+        }
         if let Some(dir) = crate::spotify::account() {
             let (d1, d2) = (dir.to_path_buf(), dir.to_path_buf());
             out.push(Box::new(Lists {
@@ -2138,9 +2197,10 @@ impl Hub {
         let (m, known, asked) = (self.shared.clone(), self.known.clone(), self.asked.clone());
         let (who, what) = (crate::every::first_artist(&top.artist).to_owned(), crate::every::title(top));
         crate::pool::run("related", move || {
-            let radio = if c.tidal.signed_in() { Self::tidal_radio(&c, &who, &what) } else { Vec::new() };
+            let tidal = c.tidal.signed_in() && crate::services::shown(Service::Tidal);
+            let radio = if tidal { Self::tidal_radio(&c, &who, &what) } else { Vec::new() };
             let (sv, hits) =
-                if radio.is_empty() { (SUGGESTER, Self::like(&c, &who, &what)) } else { (Service::Tidal, radio) };
+                if radio.is_empty() { (suggester(), Self::like(&c, &who, &what)) } else { (Service::Tidal, radio) };
             let ranked = {
                 let mut m = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 m.add_related(sv, hits);
@@ -2219,7 +2279,7 @@ impl Hub {
     /// Asks for tracks that go with one: the radio YouTube Music keeps for it, else more of its artist. The track
     /// itself is left out.
     pub fn suggest(&mut self, artist: &str, title: &str) {
-        let sv = SUGGESTER;
+        let sv = suggester();
         let had = self.suggested_for.0.strip_prefix(artist).and_then(|r| r.strip_prefix('\n')) == Some(title);
         if self.suggesting || (had && self.suggested_for.1 == sv) {
             return;
@@ -2281,11 +2341,11 @@ impl Hub {
 
     /// The tracks that go with one: the radio YouTube Music keeps for it, else more of its artist; waits on the net.
     fn like(c: &Clients, who: &str, what: &str) -> Vec<Hit> {
-        let sv = SUGGESTER;
+        let sv = suggester();
         // Signed in to TIDAL, its radio of the track goes first: its songs play from TIDAL by their own IDs.
-        let mut hits = if c.tidal.signed_in() { Self::tidal_radio(c, who, what) } else { Vec::new() };
-        let radio = hits
-            .is_empty()
+        let tidal = c.tidal.signed_in() && crate::services::allows(Service::Tidal, crate::services::can::RADIO);
+        let mut hits = if tidal { Self::tidal_radio(c, who, what) } else { Vec::new() };
+        let radio = (hits.is_empty() && crate::services::shown(Service::YouTube))
             .then(|| c.ytmusic.song(format!("{who} {what}").trim(), 0).map(|id| ytmusic::radio(&id)))
             .flatten();
         hits = match radio {
@@ -2296,7 +2356,7 @@ impl Hub {
                 Vec::new()
             }
         };
-        if hits.is_empty() {
+        if hits.is_empty() && crate::services::shown(sv) {
             let found = c.search(sv, if who.is_empty() { what } else { who }, None, false);
             if let Err(e) = &found {
                 crate::log::note(&format!("related on {}: {e}", sv.title()));
@@ -2910,6 +2970,10 @@ impl Hub {
         if h.id.starts_with(crate::spotify::LIST) {
             return;
         }
+        if !crate::services::shown(sv) {
+            self.status = format!("\"{}\" is from an {}, shown again in Settings", h.title, crate::services::UNKNOWN);
+            return;
+        }
         // The newest pick for a deck wins: a slower earlier one must not land on top of it.
         while let Some(n) = self.fetching.iter().position(|x| x.1 == deck && deck < Self::TO_MIX) {
             self.stop(n);
@@ -2920,6 +2984,7 @@ impl Hub {
         let kind = if tidal_own(sv, &id) { "TIDAL" } else { sv.title() };
         crate::log::note(&format!("get {kind} {id} for deck {deck}"));
         self.fetching.push((id.clone(), deck, 0.0));
+        self.froms.push((id.clone(), sv));
         self.names.push((id.clone(), h.title.clone(), h.artist.clone()));
         self.status = format!("Getting \"{}\" for {}", h.title, Self::place(deck));
         if !self.ask_net {
@@ -4027,6 +4092,9 @@ struct Tube {
 impl crate::video::hunt::Net for Tube {
     fn search(&self, words: &str) -> (std::result::Result<Vec<Hit>, String>, u64) {
         let at = std::time::Instant::now();
+        if !crate::services::allows(Service::YouTube, crate::services::can::VIDEO) {
+            return (Err(crate::services::UNKNOWN.into()), 0);
+        }
         let hits = self.yt.search(words, None).map(|p| p.hits).map_err(|e| e.to_string());
         (hits, at.elapsed().as_millis() as u64)
     }

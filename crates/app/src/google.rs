@@ -124,7 +124,9 @@ fn bearer() -> Option<String> {
 }
 
 fn renew() {
-    let Some(m) = lock(&MASTER).clone() else { return };
+    let Some(m) = lock(&MASTER).clone().filter(|_| crate::services::shown(crate::hub::Service::YouTube)) else {
+        return;
+    };
     match gauth::access(&m, gauth::YOUTUBE, now()) {
         Ok(a) => *lock(&ACCESS) = a,
         Err(sugar_net::Error::Refused(why)) if revoked(&why) => {

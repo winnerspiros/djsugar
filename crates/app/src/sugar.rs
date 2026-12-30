@@ -2425,7 +2425,7 @@ fn rail(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, SIDEBAR);
     p.rect(r.x + r.w - 1.0, r.y, 1.0, r.h, 0.0, EDGE);
     let labelled = r.w > 100.0;
-    let services = crate::hub::Service::ALL;
+    let services: Vec<crate::hub::Service> = crate::services::in_use().collect();
     let heading = if labelled { 26.0 } else { 0.0 };
     let rh = ((r.h - 10.0 - heading) / (services.len() + 2) as f32).clamp(26.0, 48.0).floor();
     let icon = (rh - 10.0).min(30.0);
@@ -2611,7 +2611,7 @@ pub(crate) fn sidebar(p: &mut Painter, s: &mut State, r: Rect, railed: bool) {
         if y > at {
             every_mark(p, Rect::new(r.x + 25.0, at + (rh - 2.0) * 0.5 - 7.0, 14.0, 14.0));
         }
-        for sv in crate::hub::Service::ALL {
+        for sv in crate::services::in_use() {
             let on = !lib && !s.hub.all && s.hub.service == sv;
             let at = y;
             row(p, s, &mut y, (sv.label(), None), Target::StreamFrom(sv), on, Some(rgb(sv.colour())));
@@ -4092,7 +4092,8 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     let mut x = r.x + 10.0;
     // The rail already names the services; the tabs stand in where it is absent, every service at once first.
     // Tabs that would crowd the search out keep only their marks, the chosen one its name.
-    let tabs = std::iter::once(None).chain(Service::ALL.map(Some));
+    let shown: Vec<Service> = crate::services::in_use().collect();
+    let tabs = std::iter::once(None).chain(shown.iter().copied().map(Some));
     let name = |t: Option<Service>| t.map_or(ALL_SERVICES, Service::name);
     let wide = |p: &Painter, t: Option<Service>| p.text_width(TAB, name(t)) + 46.0;
     let chosen = (!s.hub.all).then_some(s.hub.service);
@@ -4100,7 +4101,7 @@ pub(crate) fn hub(p: &mut Painter, s: &mut State, r: Rect) {
     let room = r.w - 20.0 - 240.0;
     let named = full <= room;
     // Where even the marks crowd it out, they fold onto lines of their own above the search.
-    let marks = wide(p, chosen) + 40.0 * Service::ALL.len() as f32;
+    let marks = wide(p, chosen) + 40.0 * shown.len() as f32;
     let folded = rw == 0.0 && !named && marks > room;
     let mut top = r.y;
     for t in tabs.filter(|_| rw == 0.0) {

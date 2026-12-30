@@ -1273,7 +1273,7 @@ impl Online {
             super::browse::FOUND => self.found.from.get(n).copied().unwrap_or(Service::Deezer),
             super::browse::LOCAL | super::browse::NEW => Service::AppleMusic,
             super::browse::PAGE => self.page().and_then(|p| p.service).unwrap_or(Service::Deezer),
-            super::browse::ALIKE => crate::hub::SUGGESTER,
+            super::browse::ALIKE => crate::hub::suggester(),
             _ => Service::Deezer,
         }
     }
