@@ -102,7 +102,7 @@ use Family::*;
 
 /// The effects Flow plays; the engine's utilities (metronome, loudness, balance, EQs, gains, autotune, key
 /// comparison) are not moves. The plain echo is Flow's own echo lanes.
-pub const TABLE: [Info; 30] = [
+pub const TABLE: [Info; 45] = [
     told(ranged(fx("Reverb", Wash, Some(3), 0, 16.0), 0, FB), 0.15, "a wash that carries the song out"),
     told(ranged(fx("Hall", Wash, Some(3), 0, 16.0), 0, FB), 0.3, "a big room for a breakdown"),
     told(ranged(fx("Shimmer", Wash, Some(0), 2, 24.0), 1, FB), 0.6, "an ambient wash, frozen for a breakdown"),
@@ -133,6 +133,21 @@ pub const TABLE: [Info; 30] = [
     told(fx("Pitch Shift", Pitch, Some(1), 0, 0.5), 0.7, "a pitch riser"),
     told(ranged(fx("Noise", Noise, Some(0), 1, 0.5), 2, RES), 0.35, "a noise riser up the build"),
     told(ranged(fx("White Noise", Noise, Some(0), 1, 0.5), 2, RES), 0.45, "a white noise riser"),
+    told(fx("Delay", Delay, Some(3), 1, 4.0), 0.4, "one repeat thrown on the beat"),
+    told(ranged(fx("Ping Pong", Delay, Some(3), 1, 8.0), 1, FB), 0.35, "repeats bouncing left and right"),
+    told(ranged(fx("Helix", Delay, Some(3), 1, 8.0), 1, (0.0, 0.9)), 0.6, "a caught beat looping on"),
+    told(ranged(fx("Triplet Filter", Swirl, Some(1), 1, 0.25), 2, RES), 0.6, "a filter swung in triplets"),
+    told(fx("Triplet Roll", Stutter, None, 0, 0.0), 0.6, "a roll in triplets"),
+    told(fx("Reverse", Stutter, Some(1), 1, 0.0), 0.7, "the beat played backwards"),
+    told(fx("Mobius", Noise, Some(1), 1, 0.0), 0.7, "an endless rising tone"),
+    told(ranged(fx("Barber Pole", Swirl, Some(1), 1, 0.5), 2, (0.0, 0.85)), 0.6, "a flanger rising for ever"),
+    told(fx("Stretch", Stop, Some(3), 0, 0.0), 0.85, "the song stretched to a crawl"),
+    told(fx("Freeze", Wash, Some(3), 3, 1.0), 0.7, "a moment frozen into a cloud"),
+    told(fx("Ring Mod", Crush, Some(1), 0, 0.0), 0.85, "a metallic ring"),
+    told(ranged(fx("Formant", Swirl, Some(4), 1, 0.25), 3, RES), 0.75, "the song made to talk"),
+    told(ranged(ranged(fx("Peak Filter", Swirl, None, 0, 0.25), 1, RES), 2, (0.0, 0.6)), 0.6, "a resonant peak swept"),
+    told(fx("Bouncer", Stutter, Some(3), 1, 0.0), 0.8, "a beat bouncing to rest"),
+    told(ranged(fx("Wormhole", Wash, Some(0), 0, 16.0), 0, (0.0, 0.9)), 0.6, "the song sucked into a tunnel"),
 ];
 
 /// Whether the engine syncs the effect's time knob to the beat.

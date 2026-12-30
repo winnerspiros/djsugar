@@ -28,12 +28,14 @@ pub enum Fx {
 /// The torch's part for an effect, by its name in the engine's list; none for one that only colours the sound.
 pub fn fx_of(name: &str) -> Option<Fx> {
     Some(match name {
-        "Echo" | "Echo Out" | "Tape Echo" | "Filter Echo" | "Rev Roll" => Fx::Echo,
-        "Flanger" | "Phaser" | "Chorus" | "Spiral" | "Sweep" | "Autopan" => Fx::Sweep,
-        "Filter" | "Ladder" | "Auto Filter" => Fx::Rise,
-        "Gate" | "Roll" | "Tremolo" | "Pump" | "Glitch" | "Bitcrusher" => Fx::Chop,
-        "Reverb" | "Hall" | "Shimmer" => Fx::Glow,
-        "Brake" | "Backspin" | "Tape Stop" => Fx::Fall,
+        "Echo" | "Echo Out" | "Tape Echo" | "Filter Echo" | "Rev Roll" | "Delay" | "Ping Pong" | "Helix"
+        | "Bouncer" => Fx::Echo,
+        "Flanger" | "Phaser" | "Chorus" | "Spiral" | "Sweep" | "Autopan" | "Barber Pole" | "Mobius" | "Formant"
+        | "Ring Mod" => Fx::Sweep,
+        "Filter" | "Ladder" | "Auto Filter" | "Triplet Filter" | "Peak Filter" | "Wormhole" => Fx::Rise,
+        "Gate" | "Roll" | "Tremolo" | "Pump" | "Glitch" | "Bitcrusher" | "Triplet Roll" | "Reverse" => Fx::Chop,
+        "Reverb" | "Hall" | "Shimmer" | "Freeze" => Fx::Glow,
+        "Brake" | "Backspin" | "Tape Stop" | "Stretch" => Fx::Fall,
         _ => return None,
     })
 }
