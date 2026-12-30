@@ -3909,4 +3909,315 @@ mod tests {
         assert!(rms(&out[4 * 48_000..]) < rms(&out[4_800..9_600]), "that decays");
         assert!(out.iter().all(|v| v.is_finite()));
     }
+
+    #[test]
+    fn the_loops_saturator_follows_tanh_and_holds_at_one() {
+        for i in -40..=40 {
+            let v = i as f32 / 10.0;
+            let want = v.tanh().clamp(-1.0, 1.0);
+            assert!((soft(v) - want).abs() < 0.03, "soft({v}) = {} against tanh's {want}", soft(v));
+        }
+        assert_eq!(soft(5.0), 1.0);
+        assert_eq!(soft(-5.0), -1.0);
+    }
+
+    #[test]
+    fn the_saturators_integral_rises_as_steeply_as_the_saturator_is_high() {
+        // Its slope is `soft` everywhere, across the knee and past it, so the antialiased loop matches the plain one.
+        for i in -60..=60 {
+            let v = i as f32 / 10.0 + 0.05;
+            let h = 1e-2;
+            let slope = (soft_integral(v + h) - soft_integral(v - h)) / (2.0 * h);
+            assert!((slope - soft(v)).abs() < 0.02, "slope {slope} at {v}, soft {}", soft(v));
+        }
+        let mut last = 2.9;
+        let smooth = soft_smooth(3.1, &mut last);
+        assert!((smooth - soft(3.0)).abs() < 1e-2, "across the knee: {smooth}");
+    }
+
+    /// An echo of knobs `p`, reset, prepared and with its own buffer.
+    fn echo(p: [f32; KNOBS]) -> (Echo, Vec<f32>) {
+        let mut e = Echo::new(SR);
+        let mut mem = vec![0.0; 2 * e.len];
+        e.reset(&mut mem);
+        e.prepare(&p, CTX);
+        (e, mem)
+    }
+
+    /// Echo knobs: time (an eighth of a beat at 1/6, a quarter at 2/6), feedback, ping-pong and send.
+    const EIGHTH: f32 = 1.0 / 6.0;
+    const QUARTER: f32 = 2.0 / 6.0;
+
+    #[test]
+    fn a_reset_echo_holds_no_old_repeats() {
+        let (mut e, mut mem) = echo([EIGHTH, 0.8, 0.0, 1.0]);
+        for i in 0..9600 {
+            e.process(&mut mem, [tone(i); 2]);
+        }
+        e.reset(&mut mem);
+        e.prepare(&[EIGHTH, 0.8, 0.0, 1.0], CTX);
+        assert!((0..9600).all(|_| e.process(&mut mem, [0.0; 2]) == [0.0; 2]));
+    }
+
+    #[test]
+    fn a_tempo_nudge_glides_the_echo_time_without_a_crossfade() {
+        for beat in [0.501, 0.499] {
+            let (mut e, mut mem) = echo([EIGHTH, 0.5, 0.0, 1.0]);
+            let was = e.delay;
+            e.prepare(&[EIGHTH, 0.5, 0.0, 1.0], Ctx { beat_seconds: beat, ..CTX });
+            let to = e.target;
+            assert!((to - was).abs() > 1.0, "a nudge of {}", to - was);
+            let mut last = was;
+            for i in 0..4800 {
+                e.process(&mut mem, [tone(i); 2]);
+                assert_eq!(e.swap_left, 0, "a nudge never crossfades");
+                assert!((e.delay - last).abs() <= ECHO_GLIDE_RATE * 1.25, "a jump from {last} to {}", e.delay);
+                last = e.delay;
+            }
+            assert!((e.delay - to).abs() < 1e-3, "glided to {} for {to}", e.delay);
+        }
+    }
+
+    #[test]
+    fn a_jump_in_echo_time_crossfades_there_in_45_ms() {
+        let (mut e, mut mem) = echo([EIGHTH, 0.5, 0.0, 1.0]);
+        let was = e.delay;
+        e.prepare(&[QUARTER, 0.5, 0.0, 1.0], CTX);
+        let to = e.target;
+        let swap = (ECHO_SWAP_SECONDS * SR) as usize;
+        for i in 0..swap / 2 {
+            e.process(&mut mem, [tone(i); 2]);
+        }
+        assert!(e.swap_left > 0 && e.delay == was, "halfway it still crossfades from {was}");
+        for i in 0..swap {
+            e.process(&mut mem, [tone(i); 2]);
+        }
+        assert_eq!((e.swap_left, e.delay), (0, to), "it lands on the new time");
+    }
+
+    #[test]
+    fn a_crossfade_moves_from_the_old_read_to_the_new_at_equal_power() {
+        // One line holding ones where the old time reads it and zeros where the new one does, one the other way
+        // round: what each reads is the old and the new read's gain.
+        let start = || {
+            let (mut e, _) = echo([EIGHTH, 0.5, 0.0, 1.0]);
+            e.prepare(&[QUARTER, 0.5, 0.0, 1.0], CTX);
+            e.steer();
+            e
+        };
+        let (mut a, mut b) = (start(), start());
+        let edge = a.len - ((a.delay + a.next) / 2.0) as usize;
+        let old: Vec<f32> = (0..a.len).map(|i| if i >= edge { 1.0 } else { 0.0 }).collect();
+        let new: Vec<f32> = old.iter().map(|v| 1.0 - v).collect();
+        let (mut was_old, mut was_new) = (1.0, 0.0);
+        for k in 0..a.swap_len {
+            let (o, n) = (a.read(&old, &old)[0], b.read(&new, &new)[0]);
+            assert!((o * o + n * n - 1.0).abs() < 1e-3, "power {} at {k}", o * o + n * n);
+            assert!(o <= was_old && n >= was_new, "old {o} and new {n} at {k}");
+            (was_old, was_new) = (o, n);
+        }
+        assert!(was_old < 0.05 && was_new > 0.99);
+        assert_eq!((a.read(&old, &old)[0], b.read(&new, &new)[0]), (0.0, 1.0), "then the new read alone");
+    }
+
+    #[test]
+    fn turning_the_feedback_glides_it_without_a_zip() {
+        let (mut e, mut mem) = echo([EIGHTH, 0.2, 0.0, 1.0]);
+        let was = e.feedback;
+        e.prepare(&[EIGHTH, 0.8, 0.0, 1.0], CTX);
+        e.process(&mut mem, [0.0; 2]);
+        assert!(e.feedback > was && e.feedback < was + 0.01, "a small step: {was} to {}", e.feedback);
+        for _ in 0..SR as usize {
+            e.process(&mut mem, [0.0; 2]);
+        }
+        assert!((e.feedback - 0.72).abs() < 1e-3, "{}", e.feedback);
+    }
+
+    /// The repeats of `x` (a click on frame 0) through an unshaped echo at full ping-pong, summed over each pass.
+    fn ping_pong_passes(x: [f32; 2]) -> Vec<[f32; 2]> {
+        let mut e = Echo { shaped: false, ..Echo::new(SR) };
+        let mut mem = vec![0.0; 2 * e.len];
+        e.reset(&mut mem);
+        e.prepare(&[EIGHTH, 0.5, 1.0, 1.0], CTX);
+        let d = e.delay as usize;
+        let y: Vec<[f32; 2]> = (0..4 * d).map(|i| e.process(&mut mem, if i == 0 { x } else { [0.0; 2] })).collect();
+        (1..4)
+            .map(|k| {
+                let near = &y[k * d - 4..k * d + 4];
+                [near.iter().map(|f| f[0]).sum(), near.iter().map(|f| f[1]).sum()]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ping_pong_starts_the_middle_on_the_left_and_bounces_it_side_to_side() {
+        let near = |got: [f32; 2], want: [f32; 2]| (got[0] - want[0]).abs() < 2e-3 && (got[1] - want[1]).abs() < 2e-3;
+        let passes = ping_pong_passes([0.1, 0.1]);
+        let fb = 0.5 * 0.9;
+        for (k, want) in [[0.1, 0.0], [0.0, 0.1 * fb], [0.1 * fb * fb, 0.0]].into_iter().enumerate() {
+            assert!(near(passes[k], want), "pass {k}: {:?}, not {want:?}", passes[k]);
+        }
+        // What is on one side only starts as its middle on the left and its side on the right.
+        let left = ping_pong_passes([0.1, 0.0]);
+        assert!(near(left[0], [0.05, -0.05]), "{:?}", left[0]);
+    }
+
+    #[test]
+    fn the_repeats_lose_their_deepest_bass() {
+        let repeat = |hz: f32| {
+            let (mut e, mut mem) = echo([EIGHTH, 0.0, 0.0, 1.0]);
+            let x = |i: usize| 0.3 * (TAU * hz * i as f32 / SR).sin();
+            let wet: Vec<f32> = (0..SR as usize / 2).map(|i| e.process(&mut mem, [x(i); 2])[0] - x(i)).collect();
+            rms(&wet[SR as usize / 4..])
+        };
+        let (bass, mids) = (repeat(40.0), repeat(1000.0));
+        assert!(mids > 0.15 && bass < mids * 0.5, "40 Hz repeats at {bass}, 1 kHz at {mids}");
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn a_fading_echo_tail_turns_to_silence_not_subnormal_numbers() {
+        let (mut e, mut mem) = echo([0.0, 0.5, 0.0, 1.0]);
+        for i in 0..4800 {
+            e.process(&mut mem, [tone(i); 2]);
+        }
+        for k in 0..12 {
+            for _ in 0..SR as usize / 2 {
+                e.process(&mut mem, [0.0; 2]);
+            }
+            let tiny = mem.iter().filter(|v| **v != 0.0 && v.abs() < 1e-20).count();
+            assert_eq!(tiny, 0, "{tiny} tiny values in the line after {} s", (k + 1) as f32 / 2.0);
+        }
+    }
+
+    #[test]
+    fn a_reset_flanger_holds_nothing_of_before() {
+        let mut f = Flanger::new(SR);
+        let mut mem = vec![0.0; 2 * f.len];
+        f.reset(&mut mem);
+        f.prepare(&[0.5, 1.0, 0.5, 0.5], CTX);
+        for i in 0..4800 {
+            f.process(&mut mem, [tone(i); 2]);
+        }
+        f.reset(&mut mem);
+        assert!((0..4800).all(|_| f.process(&mut mem, [0.0; 2]) == [0.0; 2]));
+    }
+
+    #[test]
+    fn switched_on_a_flanger_plays_dry_until_its_line_holds_the_music() {
+        // Manual at full: 8 ms in the middle of the sweep, 1.9 times that at its deepest.
+        let mut f = Flanger::new(SR);
+        let mut mem = vec![0.0; 2 * f.len];
+        f.reset(&mut mem);
+        f.prepare(&[0.5, 1.0, 1.0, 0.0], CTX);
+        let deepest = (0.008 * SR * 1.9) as usize;
+        for i in 0..deepest {
+            let x = [tone(i); 2];
+            assert_eq!(f.process(&mut mem, x), x, "dry at {i}");
+        }
+        for i in deepest..deepest + (0.012 * SR) as usize {
+            f.process(&mut mem, [tone(i); 2]);
+        }
+        assert_eq!(f.warm, 1.0, "the copy fully in 10 ms later");
+    }
+
+    #[test]
+    fn a_bass_tone_passes_a_flanger_at_full_depth_whole() {
+        let mut f = Flanger::new(SR);
+        let mut mem = vec![0.0; 2 * f.len];
+        f.reset(&mut mem);
+        f.prepare(&[0.5, 1.0, 0.0, 0.0], CTX);
+        let x = |i: usize| 0.3 * (TAU * 50.0 * i as f32 / SR).sin();
+        let (dry, out): (Vec<f32>, Vec<f32>) =
+            (0..SR as usize / 2).map(|i| (x(i), f.process(&mut mem, [x(i); 2])[0])).unzip();
+        let ratio = rms(&out[SR as usize / 4..]) / rms(&dry[SR as usize / 4..]);
+        assert!(ratio > 0.9, "a 50 Hz tone came out at {ratio}");
+    }
+
+    #[test]
+    fn a_released_tail_plays_at_the_slots_level() {
+        let tail_at = |level: f32| {
+            let mut inst = Instance::with_memory(SR);
+            inst.kind = Some(Kind::Echo);
+            inst.reset();
+            let mut p = [0.0; MAX_PARAMETERS];
+            p[..4].copy_from_slice(&[EIGHTH, 0.5, 0.0, 1.0]);
+            inst.prepare(&p, CTX);
+            for i in 0..4800 {
+                inst.process([tone(i); 2]);
+            }
+            inst.level = (level, level);
+            (inst.release, inst.release_len) = (SR, SR);
+            (0..4800).map(|_| inst.tail()[0]).collect::<Vec<f32>>()
+        };
+        let (full, half) = (rms(&tail_at(1.0)), rms(&tail_at(0.5)));
+        assert!(full > 0.01 && (half / full - 0.5).abs() < 1e-3, "{full} at full level, {half} at half");
+    }
+
+    /// The Beat FX unit's Echo on deck 1 with long repeats: its slot control `k`, and a buffer of the rack.
+    fn trail_rack() -> (std::sync::Arc<ControlRegistry>, EffectRack) {
+        let reg = ControlRegistry::new();
+        let rack = EffectRack::new(&reg, SR as f64);
+        let slot = |k: &str| reg.get("[EffectRack1_EffectUnit5_Effect1]", k).unwrap();
+        slot("parameter1").set(0.5);
+        slot("parameter2").set(1.0);
+        (reg, rack)
+    }
+
+    fn trail_buffer(rack: &mut EffectRack, input: f32, now: f64) -> Vec<f32> {
+        rack.prepare([0.5; TARGETS], now);
+        let out = (0..480).map(|i| rack.process(0, [input * tone(i); 2], i, 480)[0]).collect();
+        rack.finish(480);
+        out
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn a_switched_off_echo_rings_on_for_eight_beats() {
+        let (reg, mut rack) = trail_rack();
+        let slot = |k: &str| reg.get("[EffectRack1_EffectUnit5_Effect1]", k).unwrap();
+        slot("enabled").set_bool(true);
+        let mut now = 1.0;
+        for _ in 0..100 {
+            trail_buffer(&mut rack, 1.0, now);
+            now += 0.01;
+        }
+        slot("enabled").set_bool(false);
+        let tail: Vec<Vec<f32>> = (0..500)
+            .map(|_| {
+                now += 0.01;
+                trail_buffer(&mut rack, 0.0, now)
+            })
+            .collect();
+        // Eight beats at 120 BPM: 4 s, its last second fading.
+        let late = tail[150..250].concat();
+        assert!(rms(&late) > 1e-3, "still ringing 2 s on: {}", rms(&late));
+        assert_eq!(rms(&tail[420..].concat()), 0.0, "gone after 4 s");
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn an_echo_back_on_while_it_rings_carries_on_from_its_tail() {
+        let (reg, mut rack) = trail_rack();
+        let slot = |k: &str| reg.get("[EffectRack1_EffectUnit5_Effect1]", k).unwrap();
+        slot("enabled").set_bool(true);
+        let mut now = 1.0;
+        for _ in 0..100 {
+            trail_buffer(&mut rack, 1.0, now);
+            now += 0.01;
+        }
+        slot("enabled").set_bool(false);
+        for _ in 0..30 {
+            now += 0.01;
+            trail_buffer(&mut rack, 0.0, now);
+        }
+        slot("enabled").set_bool(true);
+        let back: Vec<f32> = (0..25)
+            .flat_map(|_| {
+                now += 0.01;
+                trail_buffer(&mut rack, 0.0, now)
+            })
+            .collect();
+        assert!(rms(&back) > 1e-2, "the repeats of before go on: {}", rms(&back));
+    }
 }

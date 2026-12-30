@@ -6216,6 +6216,45 @@ mod tests {
 
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
+    fn decks_bent_together_keep_time_with_one_bent_alone() {
+        // A tempo change ramps over a buffer; every deck changing in the same one covers that ground too.
+        let bent = |all: bool| {
+            let (reg, mut engine, mut input) = setup();
+            let decks = engine.decks.len();
+            for deck in 0..decks {
+                load(&mut input, deck, short_track(120.0, 4.0));
+            }
+            run(&mut engine, 0.05);
+            let c = |deck: usize, k: &str| reg.get(&format!("[Channel{}]", deck + 1), k).unwrap();
+            (0..decks).for_each(|deck| c(deck, "play").set_bool(true));
+            run(&mut engine, 0.05);
+            (0..if all { decks } else { 1 }).for_each(|deck| c(deck, "rate").set(0.5));
+            run(&mut engine, 0.1);
+            c(0, "playposition").get() * 4.0
+        };
+        let (alone, together) = (bent(false), bent(true));
+        assert!(alone > 0.1, "deck 1 played to {alone} s");
+        assert!((together - alone).abs() < 1e-6, "together at {together} s, alone at {alone} s");
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn auto_gain_lifts_a_quiet_track_only_as_far_as_its_peaks_allow() {
+        use crate::loudness::Loudness;
+        let (reg, mut engine, mut input) = setup();
+        let track = tone_track(440.0, "A");
+        // 12 dB under a club master would want the most auto gain gives; its peaks at half scale stop it at the
+        // limiter's ceiling driven 6 dB.
+        track.audio.as_ref().unwrap().set_loudness(Loudness { lufs: -30.0, peak: 0.5 });
+        load(&mut input, 0, track);
+        run(&mut engine, 0.05);
+        let got = reg.get("[Channel1]", "replaygain").unwrap().get();
+        let want = f64::from(LIMIT_CEILING * AUTO_GAIN_DRIVE / 0.5);
+        assert!((got - want).abs() < 0.01, "{got} for {want}");
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
     fn loading_a_track_resets_fx_eq_gain_and_tempo() {
         let (reg, mut engine, mut input) = setup();
         load(&mut input, 0, short_track(120.0, 4.0));

@@ -997,4 +997,33 @@ mod tests {
         let tagged = TempoHint { bpm: Some(87.0), genre: "Drum & Bass".into() };
         assert_eq!(analyse(&audio, tagged).bpm, 87.0);
     }
+
+    #[test]
+    fn lagged_products_are_the_plain_sums_for_every_lag() {
+        // Whole numbers, so the sums are exact in any order.
+        let x: Vec<f32> = (0..50).map(|i| ((i * 7) % 11) as f32 - 5.0).collect();
+        let lags = [1, 2, 3, 5, 8, 13, 21];
+        let plain: Vec<f32> = lags.iter().map(|&l| (0..x.len() - l).map(|j| x[j + l] * x[j]).sum()).collect();
+        assert_eq!(lagged_products(&x, &lags), plain);
+    }
+
+    #[test]
+    fn a_beats_bars_outvote_a_stray_repeated_interval() {
+        // A beat at 120 BPM, and as many again of pairs of hits 90 frames (133 BPM) apart at random: the pairs
+        // match their own interval as well as the beat does its own, but only the beat comes round again a bar on.
+        let n = 12_000;
+        let mut onset = vec![0.0f32; n];
+        onset.iter_mut().step_by(100).for_each(|o| *o = 1.0);
+        let mut seed = 0x0123_4567u32;
+        for _ in 0..150 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let t = seed as usize % (n - 90);
+            onset[t] += 1.0;
+            onset[t + 90] += 1.0;
+        }
+        let bpm = detect_bpm(&onset, (100.0, 140.0), PRIOR_BPM);
+        assert!((bpm - 120.0).abs() < 0.5, "{bpm}");
+    }
 }

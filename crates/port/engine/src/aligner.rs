@@ -333,6 +333,12 @@ mod tests {
         assert!(!above_chance(0.05, 0.0), "too few letters to tell");
     }
 
+    #[test]
+    fn the_last_chance_share_reads_back_as_recorded() {
+        super::CHANCE.store(0.04f64.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(super::last_chance(), 0.04);
+    }
+
     use super::*;
 
     #[test]

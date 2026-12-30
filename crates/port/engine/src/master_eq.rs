@@ -321,8 +321,9 @@ impl MasterEq {
             return x;
         }
         if self.count == 0 {
-            self.tick();
+            // Counted first: a tick that stands it aside leaves it as new, counting from 0.
             self.count = TICK;
+            self.tick();
             if self.idle {
                 return x;
             }
@@ -415,6 +416,28 @@ mod tests {
             }
         }
         (10.0 * (out / inp).log10()) as f32
+    }
+
+    /// A steady sine of `amp` through the equalizer at `rate`, once settled: the level of its own frequency and of
+    /// its third harmonic, in dB against the sine in. `hz` should fit whole cycles in half a second.
+    fn tone_db(set: &EqSet, hz: f32, amp: f32, rate: f64) -> (f32, f32) {
+        let mut eq = MasterEq::new(rate);
+        eq.set(set);
+        let n = rate as usize;
+        let at = |f: f64, i: usize| 2.0 * std::f64::consts::PI * f * i as f64 / rate;
+        let (mut one, mut three) = ([0.0f64; 2], [0.0f64; 2]);
+        for i in 0..n {
+            let v = amp * (at(f64::from(hz), i) as f32).sin();
+            let y = f64::from(eq.process([v, v])[0]);
+            if i >= n / 2 {
+                let (a, b) = (at(f64::from(hz), i), at(3.0 * f64::from(hz), i));
+                one = [one[0] + y * a.cos(), one[1] + y * a.sin()];
+                three = [three[0] + y * b.cos(), three[1] + y * b.sin()];
+            }
+        }
+        let size = |p: [f64; 2]| 2.0 * p[0].hypot(p[1]) / (n - n / 2) as f64;
+        let db = |v: f64| (20.0 * v.log10()) as f32;
+        (db(size(one) / f64::from(amp)), db(size(three) / size(one)))
     }
 
     #[test]
@@ -607,5 +630,274 @@ mod tests {
         for x in sine(1000.0, amp, 4800) {
             assert_eq!(eq.process(x), x);
         }
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn a_band_lifts_about_an_octave_around_its_centre() {
+        let mut set = on();
+        set.bands[5] = 12.0;
+        for hz in [710.0, 1410.0] {
+            let got = tone_db(&set, hz, 0.1, SR).0;
+            assert!((got - 6.0).abs() < 0.6, "half an octave off 1 kHz, {hz} Hz gave {got} dB");
+        }
+        for hz in [250.0, 4000.0] {
+            let got = tone_db(&set, hz, 0.1, SR).0;
+            assert!(got.abs() < 1.0, "two octaves off 1 kHz, {hz} Hz gave {got} dB");
+        }
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn the_bass_boost_is_a_shelf_under_90_hz() {
+        // Quiet, so the warmth does not bend it.
+        let full = EqSet { bass: 1.0, ..on() };
+        for (hz, want, near) in [(20.0, 12.0, 0.5), (90.0, 6.0, 0.6), (180.0, 0.9, 0.4), (1000.0, 0.0, 0.05)] {
+            let got = tone_db(&full, hz, 0.003, SR).0;
+            assert!((got - want).abs() < near, "full bass at {hz} Hz gave {got} dB, not {want}");
+        }
+        let half = tone_db(&EqSet { bass: 0.5, ..on() }, 20.0, 0.003, SR).0;
+        assert!((half - 6.0).abs() < 0.5, "half the bass knob gave {half} dB");
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn the_warmth_bends_a_loud_bass_a_little_and_leaves_the_mids_clean() {
+        let (one, three) = tone_db(&EqSet { bass: 0.5, ..on() }, 40.0, 0.25, SR);
+        assert!((one - 5.4).abs() < 0.3, "a loud 40 Hz at half bass came out at {one} dB");
+        assert!((-42.0..-36.5).contains(&three), "its third harmonic at {three} dB");
+        let (one, _) = tone_db(&EqSet { bass: 1.0, ..on() }, 40.0, 0.25, SR);
+        assert!((8.9..9.7).contains(&one), "a loud 40 Hz at full bass came out at {one} dB");
+        let (one, three) = tone_db(&EqSet { bass: 1.0, ..on() }, 1000.0, 0.5, SR);
+        assert!(one.abs() < 0.1 && three < -60.0, "a loud 1 kHz at full bass: {one} dB, third harmonic {three} dB");
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn a_quarter_of_loudness_drives_the_mids_and_lifts_both_ends() {
+        let set = EqSet { loudness: 0.25, ..on() };
+        let mid = tone_db(&set, 1000.0, 0.003, SR).0;
+        assert!((mid - loud_drive_db(0.25)).abs() < 0.1, "the mids driven {mid} dB");
+        let low = tone_db(&set, 30.0, 0.003, SR).0 - mid;
+        assert!((low - 1.5).abs() < 0.15, "the lows lifted {low} dB over the mids");
+        let high = tone_db(&set, 16000.0, 0.003, SR).0 - mid;
+        assert!((high - 0.96).abs() < 0.1, "the highs lifted {high} dB over the mids");
+        // Settled, the drive is the knob's.
+        let mut eq = MasterEq::new(SR);
+        eq.set(&set);
+        for x in sine(1000.0, 0.003, SR as usize / 2) {
+            eq.process(x);
+        }
+        let want = 10f32.powf(loud_drive_db(0.25) / 20.0);
+        assert!((eq.loud_drive - want).abs() < 1e-4, "drive {} for {want}", eq.loud_drive);
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn a_touch_of_loudness_blends_the_clipped_sound_in_not_past_it() {
+        let amp = 0.9;
+        let mut eq = MasterEq::new(SR);
+        eq.set(&EqSet { loudness: 0.02, ..on() });
+        let mut peak = 0.0f32;
+        for (i, x) in sine(1000.0, amp, SR as usize / 2).enumerate() {
+            let y = eq.process(x);
+            if i > SR as usize / 4 {
+                peak = peak.max(y[0].abs());
+            }
+        }
+        let clipped = LOUD_CEIL * (amp / LOUD_CEIL).tanh();
+        assert!(peak > clipped + 0.02 && peak < amp, "peak {peak}, between {clipped} clipped and {amp} dry");
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn the_preamp_cuts_and_lifts_by_its_db() {
+        for db in [-6.0, 6.0] {
+            let got = tone_db(&EqSet { preamp_db: db, ..on() }, 1000.0, 0.1, SR).0;
+            assert!((got - db).abs() < 0.05, "preamp {db} dB gave {got}");
+        }
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn at_32_khz_the_top_band_still_lifts_the_highs() {
+        let mut set = on();
+        set.bands[BANDS - 1] = 12.0;
+        let got = tone_db(&set, 14000.0, 0.1, 32_000.0).0;
+        assert!(got > 6.0, "16 kHz band at 32 kHz gave {got} dB at 14 kHz");
+    }
+
+    /// A stereo sound, left and right apart.
+    fn stereo(i: usize) -> [f32; 2] {
+        let t = i as f32 / SR as f32;
+        [0.3 * (2.0 * PI * 70.0 * t).sin(), 0.2 * (2.0 * PI * 3000.0 * t).sin()]
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn each_setting_turned_off_fades_out_then_stands_aside() {
+        let mut band = on();
+        band.bands[2] = 9.0;
+        let alone = [
+            band,
+            EqSet { preamp_db: -6.0, ..on() },
+            EqSet { bass: 0.7, ..on() },
+            EqSet { loudness: 0.6, ..on() },
+            EqSet { virtualizer: 0.8, ..on() },
+        ];
+        for set in alone {
+            let mut eq = MasterEq::new(SR);
+            eq.set(&set);
+            assert!(!eq.idle(), "on, it works: {set:?}");
+            let mut i = 0;
+            for _ in 0..SR as usize / 2 {
+                eq.process(stereo(i));
+                i += 1;
+            }
+            eq.set(&EqSet::default());
+            assert!(!eq.idle(), "turned off, it fades first: {set:?}");
+            let shaped = (0..64).filter(|_| {
+                i += 1;
+                eq.process(stereo(i)) != stereo(i)
+            });
+            assert!(shaped.count() > 32, "it fades, not stops: {set:?}");
+            for _ in 0..SR as usize {
+                eq.process(stereo(i));
+                i += 1;
+            }
+            assert!(eq.idle(), "faded out, it stands aside: {set:?}");
+            assert_eq!(eq.process(stereo(i)), stereo(i));
+        }
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn loudness_turned_off_lets_go_of_a_steady_level_without_a_step() {
+        // A level the clipper bends: once the knob is nearly back, the last of the clipped sound fades out, it does
+        // not drop away in one step.
+        let level = [0.9; 2];
+        let mut eq = MasterEq::new(SR);
+        eq.set(&EqSet { loudness: 0.5, ..on() });
+        for _ in 0..SR as usize / 2 {
+            eq.process(level);
+        }
+        eq.set(&on());
+        let mut last = 0.0;
+        let mut worst = 0.0f32;
+        for i in 0..SR as usize {
+            let y = eq.process(level)[0];
+            if i > SR as usize / 4 {
+                worst = worst.max((y - last).abs());
+            }
+            last = y;
+        }
+        assert_eq!(last, 0.9, "back to the level untouched");
+        assert!(worst < 1e-4, "a step of {worst}");
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn turned_off_and_on_again_it_starts_as_fresh_as_a_new_one() {
+        let mut set = on();
+        set.bands[4] = 8.0;
+        (set.bass, set.loudness, set.virtualizer) = (0.6, 0.4, 0.7);
+        let mut used = MasterEq::new(SR);
+        used.set(&set);
+        for i in 0..SR as usize / 2 {
+            used.process(stereo(i));
+        }
+        used.set(&EqSet::default());
+        for i in 0..SR as usize {
+            used.process(stereo(i));
+        }
+        assert!(used.idle());
+        let mut fresh = MasterEq::new(SR);
+        used.set(&set);
+        fresh.set(&set);
+        for i in 0..SR as usize / 4 {
+            assert_eq!(used.process(stereo(i)), fresh.process(stereo(i)), "frame {i}");
+        }
+    }
+
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    #[test]
+    fn the_virtualizer_widens_with_its_knob_and_crosses_over_a_quarter_millisecond_late() {
+        // A click on the left alone, once the knob has settled: how much wider it comes out, and the crossfeed it
+        // brings over to the right after the delay.
+        let click = |v: f32| {
+            let mut eq = MasterEq::new(SR);
+            eq.set(&EqSet { virtualizer: v, ..on() });
+            for _ in 0..SR as usize / 2 {
+                eq.process([0.0; 2]);
+            }
+            let y: Vec<[f32; 2]> = (0..32).map(|i| eq.process([if i == 0 { 1.0 } else { 0.0 }, 0.0])).collect();
+            (y[0][0] - y[0][1], y)
+        };
+        let late = (0.25e-3 * SR) as usize;
+        let ((half, y_half), (full, y_full)) = (click(0.5), click(1.0));
+        assert!(1.0 < half && half < full && full < 2.0, "sides {half} at half, {full} at full");
+        for y in [&y_half, &y_full] {
+            assert!(y[1..late].iter().all(|f| f[1] == 0.0), "nothing crosses before the delay: {y:?}");
+            assert!(y[late][1] != 0.0, "the crossfeed comes in at {late}: {y:?}");
+        }
+        assert!(y_half[late][1].abs() < y_full[late][1].abs(), "more virtualizer, more crossfeed");
+    }
+
+    #[test]
+    fn turned_off_with_its_settings_kept_it_stands_aside() {
+        // The app turns it off and leaves the knobs where they were.
+        let mut set = EqSet { preamp_db: -6.0, bass: 1.0, loudness: 1.0, virtualizer: 1.0, ..on() };
+        set.bands[3] = 9.0;
+        let mut eq = MasterEq::new(SR);
+        eq.set(&set);
+        for i in 0..4800 {
+            eq.process(stereo(i));
+        }
+        eq.set(&EqSet { on: false, ..set });
+        for i in 0..SR as usize {
+            eq.process(stereo(i));
+        }
+        assert!(eq.idle());
+        for i in 0..4800 {
+            assert_eq!(eq.process(stereo(i)), stereo(i), "frame {i}");
+        }
+    }
+
+    #[test]
+    fn a_setting_glides_and_then_lands_on_its_target() {
+        let mut g = Glide { at: 0.0, to: 1.0 };
+        g.step(0.05, 1e-4);
+        assert!(g.at > 0.0 && g.at < 0.1, "a step part way: {}", g.at);
+        for _ in 0..1000 {
+            g.step(0.05, 1e-4);
+        }
+        assert_eq!(g.at, 1.0, "landed exactly");
+        let mut g = Glide { at: 12.0, to: 0.0 };
+        g.step(0.05, 1e-4);
+        assert!(g.at > 11.0, "going down glides too: {}", g.at);
+    }
+
+    #[test]
+    fn the_controls_read_as_the_settings() {
+        let reg = ControlRegistry::new();
+        let controls = EqControls::new(&reg);
+        let c = |item: &str| reg.get(GROUP, item).unwrap();
+        c(ON).set_bool(true);
+        for (i, item) in BAND_ITEMS.iter().enumerate() {
+            c(item).set(i as f64 - 4.0);
+        }
+        c(PREAMP).set(-3.0);
+        c(BASS).set(0.25);
+        c(LOUDNESS).set(0.5);
+        c(VIRTUALIZER).set(0.75);
+        let want = EqSet {
+            on: true,
+            bands: std::array::from_fn(|i| i as f32 - 4.0),
+            preamp_db: -3.0,
+            bass: 0.25,
+            loudness: 0.5,
+            virtualizer: 0.75,
+        };
+        assert_eq!(controls.read(), want);
     }
 }

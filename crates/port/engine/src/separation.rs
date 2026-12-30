@@ -1192,6 +1192,24 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_song_job_goes_on_once_the_stems_cover_the_span() {
+        let d = SPANS.len() - 3;
+        let rate = 44_100;
+        ask_span(d, 12.0, 22.0);
+        let audio = Audio::from_frames(rate, vec![[0.0; 2]; rate as usize * 40]);
+        let stems = Arc::new(Stems::separated(default_info(), rate, audio.len(), Quality::Fast));
+        let chunk = |s: usize| s * rate as usize / CHUNK;
+        for k in chunk(12)..=chunk(22) {
+            assert!(stems.fill(k, vec![StemFrame::default(); CHUNK].into_boxed_slice()));
+        }
+        assert!(audio.set_stems(stems));
+        assert!(!span_waits(Some(d), &audio, None), "the span is made: the whole song goes on");
+        ask_span(d, 2.0, 5.0);
+        assert!(span_waits(Some(d), &audio, None), "a span not made yet still comes first");
+        unask(d);
+    }
+
+    #[test]
     fn stems_that_failed_are_told_until_the_deck_loads_another() {
         let d = 30;
         assert!(!failed(d));
