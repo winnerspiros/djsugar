@@ -16,7 +16,6 @@ pub mod patch;
 pub mod programmer;
 pub mod rdm;
 pub mod sacn;
-pub mod scan;
 pub mod script;
 pub mod show;
 pub mod special;

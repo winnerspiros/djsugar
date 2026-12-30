@@ -170,8 +170,6 @@ pub enum Lx {
     Bank(u8),
     /// A lamp lit white for a moment.
     TestLamp(u16),
-    /// The camera's controls: see `eye`.
-    Eye(u8),
     /// A lamp's role stepped, its cap stepped, in or out of the show, named anew.
     LampRole(u16),
     LampCap(u16),
@@ -196,7 +194,6 @@ pub enum Lx {
 const KITS: [&str; 6] = ["LASER", "FX STROBE", "HAZE", "FLAME", "SPARKS", "CONFETTI"];
 
 pub mod desk;
-mod eye;
 mod kit;
 pub mod lamplive;
 mod mi;
@@ -217,9 +214,6 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     }
     head(p, s, Rect::new(r.x, r.y, r.w, TOP));
     let body = Rect::new(r.x, r.y + TOP, r.w, r.h - TOP);
-    if eye::screen(p, s, body) {
-        return;
-    }
     if s.lights.lamp_live {
         lamplive::frame(p, s, body);
         return;
@@ -1679,8 +1673,6 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
         let venue = super::stage3d::room(&l.patch);
         let cam = super::stage3d::eye(&venue, l.orbit);
         let lamps = l.lamp_looks();
-        let fixtures = l.patch.fixtures.len();
-        let room = l.eye.room.as_ref().map(|room| (&room.mesh, room.lamps.get(fixtures..).unwrap_or(&[])));
         let (patch, looks, picked) = (&l.patch, &l.looks[..], l.picked);
         let fx = l.sfx.engine.state(crate::clock::now());
         let st = super::stage3d::Stage {
@@ -1694,7 +1686,6 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             fx: &fx,
             killed: l.sfx.engine.killed(),
             time: t,
-            room,
         };
         super::stage3d::draw(p, r, &st, djsugar_engine::background::heat() >= djsugar_engine::background::HOT);
         let mut x = r.x + 8.0;
@@ -1704,7 +1695,6 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             x += w + 6.0;
         }
     }
-    eye::over_stage(p, s, r);
     let label = if s.lights.flat { "3D" } else { "2D" };
     chip(p, s, Rect::new(r.x + r.w - TOUCH - 8.0, r.y + 8.0, TOUCH, TOUCH), label, false, ACCENT, Lx::Flat);
 }
@@ -1859,8 +1849,7 @@ impl State {
     /// Each frame, seen or not: the show follows the music and the rig is sent its channels.
     pub(crate) fn light_tick(&mut self) {
         self.light_song();
-        self.eye_tick(self.view == crate::state::View::Light);
-        let m = crate::lights::Music { crowd: self.lights.eye.energy(), ..self.light_music() };
+        let m = self.light_music();
         self.lights.frame(m);
         self.sfx_tick(m);
         let (master, blackout) = (self.lights.master, self.lights.blackout);
@@ -1872,9 +1861,6 @@ impl State {
     pub(crate) fn light_press(&mut self, t: Lx, x: f32, y: f32) {
         if let Lx::Sfx(t) = t {
             return self.sfx_press(t);
-        }
-        if let Lx::Eye(c) = t {
-            return self.eye_press(c);
         }
         if self.pro_press(t) {
             return;
@@ -2079,7 +2065,6 @@ impl State {
             Lx::Fader(2) => (l.hands.strobe, l.hands.held[3]) = (u, true),
             Lx::Fader(3) => l.speed = u,
             Lx::Fader(_) => l.fog = u,
-            Lx::Eye(eye::SENSITIVITY) => l.eye.sensitivity = u,
             Lx::Colour => (l.hands.hue, l.hands.held[1]) = (u, true),
             Lx::Cell(universe) => {
                 let cols = 32.0;

@@ -1,6 +1,5 @@
 mod ahead;
 mod bridge;
-mod camera;
 mod choose;
 mod classic;
 mod clock;
@@ -13,7 +12,6 @@ mod editor_ui;
 mod emoji;
 mod estimate;
 mod every;
-mod eye;
 mod find;
 mod float;
 mod flow;
@@ -1473,11 +1471,6 @@ pub(crate) mod android {
     /// Whether the microphone may be used, without asking.
     pub(crate) fn mic_granted() -> bool {
         APP.get().is_some_and(|app| permit_or_ask(&app, &["android.permission.RECORD_AUDIO"], false).unwrap_or(false))
-    }
-
-    /// Whether the camera may be used; with `ask` the user is asked where it is not yet allowed.
-    pub(crate) fn camera(ask: bool) -> bool {
-        APP.get().is_some_and(|app| permit_or_ask(&app, &["android.permission.CAMERA"], ask).unwrap_or(false))
     }
 
     /// Hides the status and navigation bars; a swipe from the edge shows them for a moment.

@@ -86,8 +86,6 @@ pub struct Music {
     pub level: f32,
     /// A mix between two songs is under way.
     pub mixing: bool,
-    /// The crowd's energy as the camera sees it, 0 to 1, which lifts the show.
-    pub crowd: f32,
     /// The low band and the vocal band now, 0 to 1, and whether the key is minor where known.
     pub low: f32,
     pub vocal: f32,
@@ -133,7 +131,7 @@ impl Music {
         fx::Music {
             beat,
             section,
-            energy: (preset.energy(self.energy) + 0.3 * self.crowd).min(1.0),
+            energy: preset.energy(self.energy),
             kick,
             vocal: self.level * 0.6,
             mix: self.mixing.then_some(0.5),
@@ -562,8 +560,6 @@ pub struct Lights {
     pub sfx: crate::sfx::Fx,
     /// The universes as last made, effects included.
     pub frames: std::collections::BTreeMap<u16, djsugar_light::Frame>,
-    /// The camera's work: the crowd, the live picture and the room scan.
-    pub eye: crate::eye::Eye,
     /// Steps undo takes back, last last.
     pub undo: Vec<Undo>,
     /// The most the torch may be lit for the heat and the battery, when that was last read, and its strengths.
@@ -710,7 +706,6 @@ impl Default for Lights {
             failing: Vec::new(),
             sfx: crate::sfx::Fx::load(),
             frames: std::collections::BTreeMap::new(),
-            eye: crate::eye::Eye::default(),
             undo: Vec::new(),
             torch_top: (1.0, None, 1),
             kept: Vec::new(),

@@ -34,8 +34,6 @@ pub struct Stage<'a> {
     pub killed: bool,
     /// Seconds, for strobes.
     pub time: f32,
-    /// The room as the camera scanned it, drawn as faint edges, and where it found the home lamps.
-    pub room: Option<(&'a djsugar_light::scan::Mesh, &'a [Option<V>])>,
 }
 
 /// The room for a rig: lamps alone get a small bar, so one bulb fills the view; a patch keeps the big stage
@@ -200,9 +198,7 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
         .enumerate()
         .map(|(i, (beam, f))| Light { body: body(f.definition.kind, beam.cells), beam, picked: s.picked == Some(i) })
         .collect();
-    let found = s.room.map_or(&[][..], |r| r.1);
-    for (i, (at, l)) in bulbs(s.venue, s.lamps.len()).into_iter().zip(s.lamps).enumerate() {
-        let at = found.get(i).copied().flatten().unwrap_or(at);
+    for (at, l) in bulbs(s.venue, s.lamps.len()).into_iter().zip(s.lamps) {
         let flick = l.strobe <= 0.0 || (s.time * (2.0 + 18.0 * l.strobe)).fract() < 0.35;
         let level = if flick { l.dimmer.clamp(0.0, 1.0) } else { 0.0 };
         let beam = Beam { origin: at, dir: [0.0, -1.0, 0.0], spread: 1.2, color: l.color, level, gobo: 0, cells: 0 };
@@ -260,14 +256,6 @@ fn room_and_truss(p: &mut Painter, e: &Eye, s: &Stage, lights: &[Light]) {
     while z <= z1 {
         e.line(p, [x0, 0.0, z], [x1, 0.0, z], 0.01, grid);
         z += 1.0;
-    }
-    if let Some((mesh, _)) = s.room {
-        let edge = fade(rgb(0x8fd8ff), 0x18);
-        for t in mesh.tris.iter().take(4000) {
-            for (a, b) in [(t[0], t[1]), (t[1], t[2])] {
-                e.line(p, mesh.at[a as usize], mesh.at[b as usize], 0.01, edge);
-            }
-        }
     }
     let lit: Vec<&Light> = lights.iter().filter(|l| l.beam.level > DARK).collect();
     let mut mean = [0.0f32; 3];
@@ -712,7 +700,6 @@ mod tests {
             fx: &[],
             killed: false,
             time: 0.0,
-            room: None,
         };
         draw(&mut p, r, &st, false);
         let light: Vec<_> = p.quads().iter().filter(|q| q.radial < -6.5).collect();
@@ -741,7 +728,6 @@ mod tests {
             fx: &[],
             killed: false,
             time: 0.0,
-            room: None,
         };
         draw(&mut p, Rect::new(0.0, 0.0, 640.0, 360.0), &st, true);
         assert!(p.quads().len() > 20, "the room, the bulb and its light drawn: {}", p.quads().len());
@@ -793,7 +779,6 @@ mod tests {
                 fx: &fx,
                 killed,
                 time: 0.3,
-                room: None,
             };
             draw(&mut p, r, &st, false);
             p.quads().iter().filter(|q| q.radial < -6.5).count()
@@ -872,7 +857,6 @@ mod tests {
                 fx: &fx,
                 killed: false,
                 time: 1.25,
-                room: None,
             };
             draw(&mut p, r, &st, false);
             let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
