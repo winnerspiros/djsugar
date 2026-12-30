@@ -173,10 +173,9 @@ impl Extra {
 /// The place of the grid's cards in `r`, its columns, and each card's size.
 pub fn grid(r: Rect, n: usize, top: f32) -> (Vec<Rect>, usize) {
     let (cw, x0) = width(r);
-    let phone = r.w < 600.0;
-    let cols = if phone { 1 } else { (((cw + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(1, 4) };
+    let cols = (((cw + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(1, 4);
     let w = (cw - GAP * (cols - 1) as f32) / cols as f32;
-    let h = if phone { 300.0 } else { 290.0 };
+    let h = 290.0;
     let cards = (0..n)
         .map(|k| Rect::new(x0 + (k % cols) as f32 * (w + GAP), top + (k / cols) as f32 * (h + GAP), w, h))
         .collect();
@@ -233,12 +232,11 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     e.scroll.step(e.springs.dt);
     p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
     p.glow(r.x + r.w * 0.15, r.y - 160.0, r.w * 0.7, 260.0, 130.0, 120.0, fade(ACCENT, 0x10));
-    let phone = r.w < 600.0;
     let (cw, x0) = width(r);
     let y = r.y - e.scroll.shown(p.scale());
-    let big = if phone { 30.0 } else { 38.0 };
+    let big = 38.0;
     p.text(x0, y + 22.0 + big, theme::style(big, Weight::Bold, TEXT), "Extra");
-    let line = if phone { "Mods, skins and sample packs" } else { "Mods, skins and sample packs, one tap to install" };
+    let line = "Mods, skins and sample packs, one tap to install";
     p.text(x0, y + 50.0 + big, theme::style(14.0, Weight::Regular, DIM), line);
     refresh_button(p, s, Rect::new(x0 + cw - 48.0, y + 18.0, 48.0, 48.0), calm);
     let mut top = y + 76.0 + big;
@@ -335,7 +333,7 @@ fn tabs(p: &mut Painter, s: &mut State, x: f32, y: f32, w: f32, calm: bool) -> f
 
 /// Grey cards with light passing over them while the list comes; returns their foot.
 fn skeleton(p: &mut Painter, s: &mut State, r: Rect, top: f32) -> f32 {
-    let (cards, _) = grid(r, if r.w < 600.0 { 3 } else { 6 }, top);
+    let (cards, _) = grid(r, 6, top);
     let clock = s.extra.springs.clock;
     for (n, c) in cards.iter().enumerate() {
         p.rect(c.x, c.y, c.w, c.h, 18.0, PANEL);
@@ -742,7 +740,8 @@ mod tests {
 
     #[test]
     fn every_card_fits_its_screen_and_a_thumb_can_hit_its_button() {
-        for (w, h, scale) in [(1920.0, 1080.0, 1.0), (1366.0, 768.0, 1.0), (1080.0, 2316.0, 2.6)] {
+        for (w, h, scale) in [(1920.0, 1080.0, 1.0), (1366.0, 768.0, 1.0), (2316.0, 1080.0, 2.6), (1600.0, 720.0, 2.0)]
+        {
             let mut s = State::new(None, |_| None, None, 48_000);
             s.view = View::Extra;
             listed(&mut s);
@@ -759,9 +758,6 @@ mod tests {
             }
             for b in s.hits.iter().filter(|h| matches!(h.target, Target::Extra(Tap::Act(_)))) {
                 assert!(b.rect.h >= 44.0 && b.rect.w >= 44.0, "{w}x{h}: {:?}", b.rect);
-            }
-            if vw < 600.0 {
-                assert!(cards.windows(2).all(|c| c[0].x == c[1].x), "one column on a phone");
             }
         }
     }
@@ -840,13 +836,14 @@ mod tests {
             ("desktop-skins", 1920.0, 1080.0, 1.0, Kind::Skin, 0),
             ("laptop-skins", 1366.0, 768.0, 1.0, Kind::Skin, 0),
             ("laptop-packs", 1366.0, 768.0, 1.0, Kind::Pack, 0),
-            ("phone-skins", 1080.0, 2316.0, 2.6, Kind::Skin, 0),
-            ("phone-mods", 1080.0, 2316.0, 2.6, Kind::Mod, 0),
+            ("phone-skins", 2316.0, 1080.0, 2.6, Kind::Skin, 0),
+            ("phone-mods", 2316.0, 1080.0, 2.6, Kind::Mod, 0),
+            ("small-phone-skins", 1600.0, 720.0, 2.0, Kind::Skin, 0),
             ("desktop-loading", 1920.0, 1080.0, 1.0, Kind::Mod, 1),
-            ("phone-loading", 1080.0, 2316.0, 2.6, Kind::Mod, 1),
+            ("phone-loading", 2316.0, 1080.0, 2.6, Kind::Mod, 1),
             ("laptop-error", 1366.0, 768.0, 1.0, Kind::Mod, 2),
             ("desktop-installing", 1920.0, 1080.0, 1.0, Kind::Mod, 3),
-            ("phone-offline", 1080.0, 2316.0, 2.6, Kind::Skin, 4),
+            ("phone-offline", 2316.0, 1080.0, 2.6, Kind::Skin, 4),
         ];
         for (name, w, h, device, tab, how) in cases {
             let mut s = State::new(None, |_| None, None, 48_000);
