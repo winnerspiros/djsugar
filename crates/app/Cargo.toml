@@ -20,6 +20,8 @@ pipewire = ["djsugar-engine/pipewire"]
 
 [dependencies]
 log = "0.4"
+miniz_oxide = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 sugar-layout = { path = "../layout" }
 sugar-ui = { path = "../ui", default-features = false }
 sugar-engine = { path = "../engine" }
