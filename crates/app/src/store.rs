@@ -154,17 +154,28 @@ impl Store {
         if let Some(d) = dir() {
             // One write at a time, and only the newest asked for: two at once tore the file or kept the older.
             static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            // The newest write asked for in each folder, by its number.
+            static NEWEST: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
             let mine = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
+            let newest = |d: &Path| {
+                let mut n = NEWEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match n.iter_mut().find(|x| x.0 == d) {
+                    Some(x) => x.1 = x.1.max(mine),
+                    None => n.push((d.to_path_buf(), mine)),
+                }
+            };
+            newest(&d);
             std::thread::spawn(move || {
                 let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if ASKED.load(Ordering::Acquire) == mine {
+                let latest = NEWEST.lock().is_ok_and(|n| n.iter().any(|x| x.0 == d && x.1 == mine));
+                if latest {
                     let _ = std::fs::create_dir_all(&d);
                     let tmp = d.join("tracks.tsv.new");
                     if std::fs::write(&tmp, text).is_ok() {
                         let _ = std::fs::rename(tmp, d.join("tracks.tsv"));
                     }
                 }
-                WRITTEN.fetch_max(mine, Ordering::AcqRel);
+                WRITTEN.fetch_add(1, Ordering::AcqRel);
             });
         }
     }
