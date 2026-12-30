@@ -75,14 +75,9 @@ pub fn save_as(file: &Path, name: &str, kind: Kind) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "android")]
-#[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
 fn ask(into: &Path, kind: Kind, save: Option<(&Path, &str)>) -> Result<Option<PathBuf>, String> {
-    use jni::objects::{JObject, JValue};
-    use jni::{jni_sig, jni_str};
     let out = into.join(".chosen");
     let _ = std::fs::remove_file(&out);
-    let app = crate::android::app().ok_or("no app")?;
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
     let (dir, answer) = (into.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
     let mime = match (save, kind) {
         (Some(_), Kind::Own) => "application/octet-stream",
@@ -94,37 +89,8 @@ fn ask(into: &Path, kind: Kind, save: Option<(&Path, &str)>) -> Result<Option<Pa
         extras.push(("save", file.to_string_lossy().into_owned()));
         extras.push(("name", name.to_owned()));
     }
-    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
-        let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
-        let class = env.new_string("app.djsugar.PickFile")?;
-        env.call_method(
-            &intent,
-            jni_str!("setClassName"),
-            jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;"),
-            &[JValue::Object(&activity), JValue::Object(&class)],
-        )?;
-        for (key, value) in &extras {
-            let (key, value) = (env.new_string(key)?, env.new_string(value)?);
-            env.call_method(
-                &intent,
-                jni_str!("putExtra"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                &[JValue::Object(&key), JValue::Object(&value)],
-            )?;
-        }
-        let r = env.call_method(
-            &activity,
-            jni_str!("startActivity"),
-            jni_sig!("(Landroid/content/Intent;)V"),
-            &[JValue::Object(&intent)],
-        );
-        if r.is_err() {
-            env.exception_clear();
-        }
-        r.map(|_| ())
-    })
-    .map_err(|e| e.to_string())?;
+    let extras: Vec<(&str, &str)> = extras.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    crate::android::start("app.djsugar.PickFile", &extras)?;
     let said = crate::signin::wait(&out, &std::sync::atomic::AtomicBool::new(false)).unwrap_or_default();
     Ok((!said.trim().is_empty()).then(|| PathBuf::from(said.trim())))
 }

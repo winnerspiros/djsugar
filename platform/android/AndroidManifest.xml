@@ -81,6 +81,22 @@
             android:name="app.djsugar.PickFile"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- The user's folders, shown in the Files app and file pickers to add to and take from by hand. -->
+        <provider
+            android:name="app.djsugar.Folders"
+            android:authorities="app.djsugar.folders"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+        <activity
+            android:name="app.djsugar.Folders$Show"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- The app's own files opened or shared from another app: copied in, then checked by the app. -->
         <activity
             android:name="app.djsugar.Take"
