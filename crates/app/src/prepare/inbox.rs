@@ -70,10 +70,6 @@ impl Issue {
         }
     }
 
-    /// Whether a fix needs no ear, so Auto-fix may make it.
-    pub fn auto(self) -> bool {
-        matches!(self, Issue::Unmapped | Issue::NoCues | Issue::NoLyrics)
-    }
 }
 
 /// What the disk says about a song.
@@ -83,6 +79,9 @@ pub struct Facts {
     /// The analysed grid (tempo, first beat), and whether its beats are unsure.
     pub grid: Option<(f64, f64)>,
     pub unsure: bool,
+    /// The share of the tracker's beats on the grid, NaN where not known; and whether the tempo moves.
+    pub fit: f32,
+    pub drifts: bool,
     pub lyrics: bool,
     /// The file's sample rate, which hot cues are counted in.
     pub rate: Option<u32>,
@@ -90,6 +89,30 @@ pub struct Facts {
 
 /// The grid-fit share under which beats count as unsure.
 const SURE_FIT: f32 = 0.6;
+/// The share over which Auto-fix keeps an unsure grid: most beats on it, the tempo steady.
+pub const AUTO_FIT: f32 = 0.45;
+
+impl Facts {
+    /// The grid as `store::Saved` keeps it, the first beat in frames; None without a grid or a rate.
+    pub fn saved_grid(&self) -> Option<(f64, f64)> {
+        let (bpm, first) = self.grid?;
+        Some((bpm, first * f64::from(self.rate?)))
+    }
+
+    /// Why the beats found cannot be kept without an ear; None when they can.
+    pub fn grid_doubt(&self) -> Option<String> {
+        if self.grid.is_none() {
+            return Some("no beats found yet: load it once".into());
+        }
+        if self.drifts {
+            return Some("its tempo moves, so the grid is checked by ear".into());
+        }
+        if self.fit.is_nan() {
+            return Some("how well its beats fit was not kept: load it once".into());
+        }
+        (self.fit < AUTO_FIT).then(|| format!("only {:.0}% of its beats fall on the grid", self.fit * 100.0))
+    }
+}
 
 struct Look {
     facts: Mutex<HashMap<PathBuf, Facts>>,
@@ -157,6 +180,8 @@ fn read(path: &Path) -> Facts {
         there: path.is_file() || ["webm", "m4a", "aac"].iter().any(|e| path.with_extension(e).is_file()),
         grid: a.as_ref().filter(|a| a.bpm > 0.0).map(|a| (a.bpm, a.first_beat)),
         unsure: a.as_ref().is_none_or(|a| a.grid_unsure || a.grid_fit.is_nan() || a.grid_fit < SURE_FIT),
+        fit: a.as_ref().map_or(f32::NAN, |a| a.grid_fit),
+        drifts: a.as_ref().is_some_and(|a| a.grid.is_dynamic()),
         lyrics: lrc.is_file(),
         rate: sugar_decode::rate(path),
     }
@@ -204,12 +229,12 @@ impl Need {
 }
 
 /// Whether two tempos agree, an octave apart counting as agreeing.
-fn tempos_agree(a: f64, b: f64) -> bool {
+pub(crate) fn tempos_agree(a: f64, b: f64) -> bool {
     [1.0, 2.0, 0.5].iter().any(|k| ((a * k) / b - 1.0).abs() < 0.03)
 }
 
 /// Whether a name looks like a file's code (a video id), not a title.
-fn coded(title: &str) -> bool {
+pub(crate) fn coded(title: &str) -> bool {
     let t = title.trim();
     t.is_empty()
         || t.len() == 11 && !t.contains(' ') && t.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
@@ -305,10 +330,19 @@ impl Fine {
 
     pub fn mark(&mut self, key: &str, i: Issue) {
         *self.marks.entry(key.to_string()).or_default() |= i.bit();
-        self.rev += 1;
-        if cfg!(test) {
-            return;
+        self.save();
+    }
+
+    pub fn unmark(&mut self, key: &str, i: Issue) {
+        if let Some(m) = self.marks.get_mut(key) {
+            *m &= !i.bit();
         }
+        self.marks.retain(|_, m| *m != 0);
+        self.save();
+    }
+
+    fn save(&mut self) {
+        self.rev += 1;
         let text: String = self.marks.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
         if let Some(f) = fine_file() {
             let _ = std::fs::write(f, text);
@@ -348,6 +382,14 @@ pub mod words {
     type Ask = (PathBuf, String, String, f64);
     static QUEUE: Mutex<VecDeque<Ask>> = Mutex::new(VecDeque::new());
     static RUNNING: AtomicBool = AtomicBool::new(false);
+    /// What each look came back with: the file, whether words were found, and the name the sites know it by.
+    pub type Told = (PathBuf, bool, Option<(String, String)>);
+    static TOLD: Mutex<Vec<Told>> = Mutex::new(Vec::new());
+
+    /// What the looks came back with since last asked.
+    pub fn told() -> Vec<Told> {
+        std::mem::take(&mut *TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
 
     pub fn waiting() -> usize {
         QUEUE.lock().map_or(0, |q| q.len()) + usize::from(RUNNING.load(Ordering::Relaxed))
@@ -369,13 +411,12 @@ pub mod words {
                 let next = QUEUE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pop_front();
                 let Some((path, artist, title, secs)) = next else { break };
                 let began = std::time::Instant::now();
-                let found = crate::lyrics::find(&path, &artist, &title, secs, true);
-                crate::log::note(&format!(
-                    "inbox: words for {} {}",
-                    path.display(),
-                    if found.lines.is_empty() { "not found" } else { "kept" }
-                ));
+                let (found, named) = crate::lyrics::find_named(&path, &artist, &title, secs, true);
+                let got = !found.lines.is_empty();
+                crate::log::note(&format!("inbox: words for {} {}", path.display(), if got { "kept" } else { "not found" }));
                 super::again(&path);
+                let named = named.map(|song| crate::lyrics::known(&artist, &title, Some(song)));
+                TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path, got, named));
                 // Each look asks many sites: a long rest between songs so a big library is not looked up all at once.
                 std::thread::sleep(super::rest(began.elapsed(), 4, std::time::Duration::from_secs(20)));
             }
@@ -438,7 +479,7 @@ mod tests {
             s.entries.push(crate::library::file(p.clone(), t, a, "Music"));
         }
         map::put(&paths[0], crate::sugar::prepare::made_map(1));
-        put(&paths[0], Facts { there: true, grid: Some((100.0, 0.1)), unsure: true, lyrics: true, rate: Some(44_100) });
+        put(&paths[0], Facts { there: true, grid: Some((100.0, 0.1)), unsure: true, lyrics: true, rate: Some(44_100), ..Facts::default() });
         put(&paths[1], Facts { there: false, ..Facts::default() });
         put(&paths[2], Facts { there: true, unsure: false, lyrics: false, ..Facts::default() });
         let mut fine = Fine::default();

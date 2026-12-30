@@ -81,6 +81,7 @@ pub enum Opt {
     StemsCache,
     SaveSongs,
     SaveLyrics,
+    WriteTags,
     PartyMode,
     HistoryYouTube,
     HistorySpotify,
@@ -156,7 +157,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 89] = [
+pub const OPTIONS: [Spec; 90] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -775,6 +776,14 @@ pub const OPTIONS: [Spec; 89] = [
         default: 1,
     },
     Spec {
+        opt: Opt::WriteTags,
+        key: "write_tags",
+        title: "Write tags into files",
+        detail: "Names, album, year, genre, tempo and key that Auto-fix finds go into the song file's own tags too. Off, they are kept in the app's library only.",
+        kind: Kind::Switch,
+        default: 0,
+    },
+    Spec {
         opt: Opt::PartyMode,
         key: "flow_party",
         title: "Party mode",
@@ -1237,6 +1246,7 @@ pub fn page(
                 Row::Opt(Opt::KeepStems),
                 Row::Opt(Opt::SaveSongs),
                 Row::Opt(Opt::SaveLyrics),
+                Row::Opt(Opt::WriteTags),
                 Row::Opt(Opt::StemsCache),
                 Row::Opt(Opt::StemsQuality),
                 Row::Info(

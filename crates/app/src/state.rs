@@ -2337,7 +2337,7 @@ pub struct State {
     genres_asking: bool,
     genres_found: u32,
     /// Goes up each time the collection changes, so what is worked out from all of it is worked out again.
-    lib_rev: u64,
+    pub(crate) lib_rev: u64,
     /// The stage counts and the folders, and the collection and marks they were made from.
     tallies: Option<Tallies>,
     /// Which genre each track's row names, and the genres that was read from (see [`Self::genres_ready`]).
@@ -3739,6 +3739,7 @@ impl State {
                             streamed(&self.streamed, &checked).filter(|t| !listed.contains(&key_of(t))).collect();
                         drop(listed);
                         self.entries.extend(kept);
+                        crate::prepare::autofix::Names::load().apply(&mut self.entries);
                         laps.lap("taking in songs from the net");
                         crate::prepare::map::want(
                             self.entries.iter().filter_map(|e| e.path().map(Into::into)).collect(),

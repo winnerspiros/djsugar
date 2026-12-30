@@ -3,6 +3,7 @@
 
 pub mod arrange;
 pub mod autocue;
+pub mod autofix;
 pub mod chem;
 pub mod inbox;
 pub mod make;

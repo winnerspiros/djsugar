@@ -5,7 +5,10 @@
 use std::path::{Path, PathBuf};
 
 use super::{ACCENT, DIM, Prep, Prepare, TEXT, chip, empty, fade, hit};
+use crate::prepare::autofix::{self, Act, Fix, Name, Names};
 use crate::prepare::inbox::{self as model, Fine, ISSUES, Issue, Need};
+use crate::prepare::notes::Note;
+use crate::store::Saved;
 use crate::prepare::map::{self as maps, Push, Rule};
 use crate::state::{State, Target, View};
 use crate::theme;
@@ -21,11 +24,6 @@ const CAP: Style = Style::new(10.0, Weight::Bold, DIM);
 const COUNT: Style = Style::new(22.0, Weight::Bold, TEXT);
 const WARN: u32 = rgb(0xffb74d);
 
-/// Auto-fix's presets: a name and the issues it fixes.
-const PRESETS: [(&str, &[Issue]); 2] = [
-    ("INTAKE", &[Issue::Unmapped, Issue::NoCues, Issue::NoLyrics]),
-    ("MAPS AND CUES", &[Issue::Unmapped, Issue::NoCues]),
-];
 
 /// What a press in the Inbox or the jobs sheet touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,9 +34,12 @@ pub enum Ib {
     /// A song of the open group, by its place in the library: Fix next from it.
     Row(usize),
     FixNext,
+    /// Auto-fix every song, the open group's, or one song by its place in the library.
     AutoFix,
-    Preset(u8),
+    AutoGroup,
+    AutoRow(usize),
     Go,
+    Undo,
     Close,
     /// One of the open song's tools, by its place in [`tools`].
     Tool(u8),
@@ -80,6 +81,37 @@ impl Tool {
     }
 }
 
+/// The auto-fix sheet: planning, what it would change asked first, or what it did.
+#[derive(Debug)]
+enum Sheet {
+    Working,
+    Preview(Vec<Fix>),
+    Done,
+}
+
+/// What one auto-fix changed, to put back.
+#[derive(Debug)]
+enum Undo {
+    Saved(String, Saved),
+    Fine(String, Issue),
+    Name(String, Option<Name>, crate::library::Entry),
+    /// A missing song found: its entry as it was, and the found file's marks before.
+    Relink { to: String, was: Saved, entry: crate::library::Entry, merged: bool },
+    /// A copy moved to the bin, and what of it went to the kept one.
+    Binned { key: String, kept: String, from: PathBuf, to: PathBuf, entry: crate::library::Entry, plays: Vec<u64> },
+    Lyrics(PathBuf),
+    Note(String, Note),
+    Tags(String, Vec<String>),
+}
+
+/// The last auto-fix's changes and its results in words.
+#[derive(Debug, Default)]
+struct Batch {
+    undo: Vec<Undo>,
+    fixed: Vec<String>,
+    ear: Vec<String>,
+}
+
 /// The Inbox's own state, one field of [`Prepare`].
 #[derive(Debug, Default)]
 pub struct Inbox {
@@ -92,7 +124,10 @@ pub struct Inbox {
     open: Option<Issue>,
     /// Fix next: the issue walked and the song at it, by its place in the library.
     walk: Option<(Issue, usize)>,
-    preset: Option<u8>,
+    auto: Option<Sheet>,
+    run: Option<autofix::Run>,
+    /// The last auto-fix: what it did, to undo, and what it left for the ear.
+    last: Option<Batch>,
     pub(super) jobs: bool,
     scroll: f32,
     area: Rect,
@@ -263,16 +298,18 @@ impl Prepare {
                     s.toast = Some(("Nothing to fix".into(), crate::clock::now()));
                 }
             }
-            Ib::AutoFix => self.inbox.preset = Some(0),
-            Ib::Preset(n) => self.inbox.preset = Some(n),
+            Ib::AutoFix => self.auto_fix(s, None, None),
+            Ib::AutoGroup => self.auto_fix(s, self.inbox.open, None),
+            Ib::AutoRow(row) => self.auto_fix(s, self.inbox.open, Some(row)),
             Ib::Go => {
-                if let Some(n) = self.inbox.preset.take() {
-                    self.auto_fix(s, PRESETS[usize::from(n) % PRESETS.len()].1);
+                if let Some(Sheet::Preview(fixes)) = self.inbox.auto.take() {
+                    self.apply(s, fixes);
                 }
             }
+            Ib::Undo => self.undo(s),
             Ib::Close => {
                 self.inbox.walk = None;
-                self.inbox.preset = None;
+                self.inbox.auto = None;
                 self.inbox.jobs = false;
             }
             Ib::Tool(n) => self.use_tool(s, n),
@@ -330,9 +367,9 @@ impl Prepare {
                 "Looked for again; it leaves the Inbox once it is there".to_string()
             }
             Tool::ConfirmGrid => {
-                let grid =
-                    model::facts(&path).and_then(|f| f.grid).or(m.as_ref().map(|m| (f64::from(m.bpm), m.downbeat)));
-                let Some(grid) = grid else { return };
+                let rate = model::facts(&path).and_then(|f| f.rate).map(f64::from);
+                let heard = m.as_ref().zip(rate).map(|(m, r)| (f64::from(m.bpm), m.downbeat * r));
+                let Some(grid) = model::facts(&path).and_then(|f| f.saved_grid()).or(heard) else { return };
                 let old = s.store.get(&key).unwrap_or_default();
                 s.store.put(&key, crate::store::Saved { grid: Some(grid), locked: true, ..old });
                 format!("Grid kept at {:.1} BPM and locked", grid.0)
@@ -383,43 +420,357 @@ impl Prepare {
         self.catalogue_key(s, path).zip(heard).is_some_and(|(a, b)| a != b)
     }
 
-    /// Fixes every song with these issues that needs no ear; says what was done.
-    fn auto_fix(&mut self, s: &mut State, issues: &[Issue]) {
-        let (mut mapped, mut cued, mut words) = (Vec::new(), 0usize, 0usize);
-        let needs = self.inbox.needs.clone();
-        let mut puts = Vec::new();
-        for n in needs {
-            let Some(path) = path_of(s, n.row) else { continue };
-            let m = maps::get(&path);
-            if issues.contains(&Issue::Unmapped) && n.has(Issue::Unmapped) {
-                mapped.push(path.clone());
-            }
-            if issues.contains(&Issue::NoCues) && n.has(Issue::NoCues) {
-                let rate = model::facts(&path).and_then(|f| f.rate);
-                if let Some(cues) = m.as_ref().zip(rate).and_then(|(m, r)| model::cues_of(m, f64::from(r))) {
-                    let key = path.to_string_lossy().into_owned();
-                    let old = s.store.get(&key).unwrap_or_default();
-                    puts.push((key, crate::store::Saved { cues, ends: [None; 8], ..old }));
-                    cued += 1;
-                }
-            }
-            if issues.contains(&Issue::NoLyrics) && n.has(Issue::NoLyrics) {
-                let e = &s.entries[n.row];
-                model::words::ask(path, &e.artist, &e.title, m.as_ref().map_or(0.0, |m| m.duration));
-                words += 1;
+    /// What the planner reads of a song, on this thread.
+    fn song(&self, s: &State, row: usize, issues: u8) -> Option<autofix::Song> {
+        let path = path_of(s, row)?;
+        let key = path.to_string_lossy().into_owned();
+        let e = &s.entries[row];
+        let meta = crate::flow::perceive::profile(s, &key).and_then(|p| p.meta.as_ref());
+        let genre = crate::flow::perceive::profile(s, &key).and_then(|p| p.tags().first()).map(|t| t.name.to_string());
+        Some(autofix::Song {
+            saved: s.store.get(&key).unwrap_or_default(),
+            map: maps::get(&path),
+            facts: model::facts(&path),
+            cat: meta.map(|m| (m.bpm, djsugar_engine::key::Key::parse(&m.key))),
+            year: meta.map_or(0, |m| m.year),
+            genre: genre.unwrap_or_default(),
+            plays: s.plays.count(&key),
+            artist: e.artist.to_string(),
+            title: e.title.to_string(),
+            issues,
+            key,
+            path,
+        })
+    }
+
+    /// Auto-fixes every song, those of one issue, or one song, on a worker; copies of a song come along.
+    fn auto_fix(&mut self, s: &mut State, only: Option<Issue>, row: Option<usize>) {
+        if self.inbox.run.is_some() {
+            return;
+        }
+        self.inbox_refresh_now(s);
+        let wanted = only.map_or(u8::MAX, Issue::bit);
+        let mut picked: Vec<Need> = self
+            .inbox
+            .needs
+            .iter()
+            .filter(|n| row.is_none_or(|r| n.row == r) && n.issues & wanted != 0)
+            .map(|n| Need { issues: if row.is_some() { n.issues } else { n.issues & wanted }, ..*n })
+            .collect();
+        let name = |r: usize| crate::library::fold(&format!("{}\u{1}{}", s.entries[r].artist, s.entries[r].title));
+        let twins: Vec<String> = picked.iter().filter(|n| n.has(Issue::Duplicate)).map(|n| name(n.row)).collect();
+        for n in &self.inbox.needs {
+            if n.has(Issue::Duplicate) && twins.contains(&name(n.row)) && !picked.iter().any(|p| p.row == n.row) {
+                picked.push(Need { issues: Issue::Duplicate.bit(), ..*n });
             }
         }
-        s.store.put_all(puts);
+        let songs: Vec<autofix::Song> = picked.iter().filter_map(|n| self.song(s, n.row, n.issues)).collect();
+        if songs.is_empty() {
+            s.toast = Some(("Nothing to auto-fix".into(), crate::clock::now()));
+            return;
+        }
+        // The songs folder of crate::mods joins these once it is on this branch.
+        let mut roots = crate::library::scan_roots();
+        for d in s.entries.iter().filter_map(|e| e.path()?.parent()) {
+            if !roots.iter().any(|r| d.starts_with(r)) {
+                roots.retain(|r| !r.starts_with(d));
+                roots.push(d.to_path_buf());
+            }
+        }
+        crate::log::note(&format!("inbox: auto-fix plans {} songs", songs.len()));
+        self.inbox.walk = None;
+        self.inbox.auto = Some(Sheet::Working);
+        self.inbox.run = Some(autofix::Run::start(songs, roots));
+        self.auto_poll(s);
+    }
+
+    /// Takes a finished plan: asked first when it writes over what cannot be looked up again, else applied.
+    fn auto_poll(&mut self, s: &mut State) {
+        let Some(fixes) = self.inbox.run.as_ref().and_then(autofix::Run::take) else { return };
+        self.inbox.run = None;
+        if fixes.iter().any(Fix::bold) {
+            self.inbox.auto = Some(Sheet::Preview(fixes));
+        } else {
+            self.apply(s, fixes);
+        }
+    }
+
+    /// Where the song of `key` is in the library.
+    fn row_of(s: &State, key: &str) -> Option<usize> {
+        s.entries.iter().position(|e| e.path().is_some_and(|p| p.to_string_lossy() == key))
+    }
+
+    fn title_of(s: &State, key: &str) -> String {
+        Self::row_of(s, key).map_or_else(|| key.to_string(), |r| s.entries[r].title.to_string())
+    }
+
+    /// Makes the planned fixes, through every store they touch, each written to the disk before it returns.
+    fn apply(&mut self, s: &mut State, fixes: Vec<Fix>) {
+        let mut b = Batch::default();
+        let mut saved: Vec<(String, Saved)> = Vec::new();
+        let mut names = Names::load();
+        let (mut named, mut mapped) = (false, Vec::new());
+        let write = s.settings.on(crate::settings::Opt::WriteTags);
+        let (mut moves, mut keeps) = (Vec::new(), Vec::new());
+        for f in fixes {
+            let who = Self::title_of(s, &f.key);
+            let act = match f.act {
+                Err(why) => {
+                    b.ear.push(format!("{who}, {}: {why}", f.issue.name()));
+                    continue;
+                }
+                Ok(a) => a,
+            };
+            b.fixed.push(format!("{who}, {}: {}", f.issue.name(), f.said));
+            match act {
+                Act::Save(new) => {
+                    let at = saved.iter().position(|x| x.0 == f.key);
+                    let cur = at.map_or_else(|| s.store.get(&f.key).unwrap_or_default(), |k| saved[k].1);
+                    if at.is_none() {
+                        b.undo.push(Undo::Saved(f.key.clone(), cur));
+                    }
+                    let next = match f.issue {
+                        Issue::Grid => Saved { grid: new.grid, locked: new.locked, ..cur },
+                        Issue::NoCues => Saved { cues: new.cues, ends: new.ends, ..cur },
+                        _ => Saved { key: new.key, ..cur },
+                    };
+                    match at {
+                        Some(k) => saved[k].1 = next,
+                        None => saved.push((f.key, next)),
+                    }
+                }
+                Act::Accept => {
+                    if let Some(fine) = self.inbox.fine.as_mut() {
+                        fine.mark(&f.key, f.issue);
+                        b.undo.push(Undo::Fine(f.key, f.issue));
+                    }
+                }
+                Act::Name(n, _) => {
+                    let Some(row) = Self::row_of(s, &f.key) else { continue };
+                    let e = s.entries[row].clone();
+                    b.undo.push(Undo::Name(f.key.clone(), names.0.get(&f.key).cloned(), e.clone()));
+                    let path = PathBuf::from(&f.key);
+                    s.entries[row] = crate::library::file(path.clone(), &n.title, &n.artist, &e.folder);
+                    if write {
+                        autofix::write_into_file(&path, &n);
+                    }
+                    names.0.insert(f.key, n);
+                    named = true;
+                }
+                Act::Map => mapped.push(PathBuf::from(&f.key)),
+                Act::Ask => {
+                    if let Some(row) = Self::row_of(s, &f.key) {
+                        let (e, path) = (&s.entries[row], PathBuf::from(&f.key));
+                        let secs = maps::get(&path).map_or(0.0, |m| m.duration);
+                        model::words::ask(path, &e.artist, &e.title, secs);
+                    }
+                }
+                Act::Relink(to) => moves.push((f.key, to)),
+                Act::Keep(others) => keeps.push((f.key, others)),
+            }
+        }
+        s.store.put_all(saved);
+        for (from, to) in moves {
+            self.relink(s, &from, &to, &mut b);
+        }
+        for (kept, others) in keeps {
+            for o in others {
+                self.bin(s, &kept, &o, &mut b);
+            }
+        }
+        if named {
+            names.save();
+        }
         maps::now(&mapped, Push::Now);
-        crate::log::note(&format!(
-            "inbox: auto-fix asked {} maps, cued {cued}, looked for words of {words}",
-            mapped.len()
-        ));
-        s.toast = Some((
-            format!("Auto-fix: {} songs to map now, cues on {cued}, words looked for {words}", mapped.len()),
-            crate::clock::now(),
-        ));
+        self.saved_now(s);
+        crate::log::note(&format!("inbox: auto-fix made {} fixes, {} left for the ear", b.fixed.len(), b.ear.len()));
+        self.inbox.last = Some(b);
+        self.inbox.auto = Some(Sheet::Done);
         self.inbox_refresh_now(s);
+    }
+
+    /// Writes out what the stores were given and lists the library as it is now.
+    fn saved_now(&self, s: &mut State) {
+        crate::store::Store::flush();
+        s.lib_rev += 1;
+        // The list is kept in the cache folder, which a test shares with the one running it.
+        if !cfg!(test) {
+            let files: Vec<crate::library::Entry> = s.entries.iter().filter(|e| e.path().is_some()).cloned().collect();
+            crate::library::keep_found(&[], &files);
+        }
+    }
+
+    /// A missing song's entry, marks and analysis moved to the file found.
+    fn relink(&mut self, s: &mut State, from: &str, to: &Path, b: &mut Batch) {
+        let Some(row) = Self::row_of(s, from) else { return };
+        let to_key = to.to_string_lossy().into_owned();
+        let entry = s.entries[row].clone();
+        djsugar_engine::cache::carry(Path::new(from), to, to);
+        let was = s.store.get(&to_key).unwrap_or_default();
+        let old = s.store.get(from).unwrap_or_default();
+        let merged = Self::row_of(s, &to_key).is_some();
+        if merged {
+            s.entries.remove(row);
+        } else {
+            s.entries[row] = crate::library::file(to.to_path_buf(), &entry.title, &entry.artist, &entry.folder);
+        }
+        if was == Saved::default() {
+            s.store.put(&to_key, old);
+        }
+        model::again(to);
+        b.undo.push(Undo::Relink { to: to_key, was, entry, merged });
+    }
+
+    /// Moves a copy to the duplicates bin, its marks, plays, words, notes and tags given to the kept one.
+    fn bin(&mut self, s: &mut State, kept: &str, other: &str, b: &mut Batch) {
+        let Some(row) = Self::row_of(s, other) else { return };
+        let from = PathBuf::from(other);
+        let Some(to) = autofix::bin().and_then(|d| autofix::shift(&from, &d)) else {
+            b.ear.push(format!("{}: could not be moved to the duplicates bin, kept", from.display()));
+            return;
+        };
+        let (k, o) = (s.store.get(kept).unwrap_or_default(), s.store.get(other).unwrap_or_default());
+        b.undo.push(Undo::Saved(kept.into(), k));
+        let cued = k.cues.iter().any(Option::is_some);
+        s.store.put(
+            kept,
+            Saved {
+                grid: if k.locked { k.grid } else { o.grid.or(k.grid) },
+                locked: k.locked || o.locked,
+                cues: if cued { k.cues } else { o.cues },
+                ends: if cued { k.ends } else { o.ends },
+                colours: if cued { k.colours } else { o.colours },
+                rating: k.rating.max(o.rating),
+                colour: if k.colour == 0 { o.colour } else { k.colour },
+                stage: k.stage.max(o.stage),
+                key: k.key.or(o.key),
+            },
+        );
+        let plays = s.plays.rekey(other, kept, None);
+        let (lrc, kept_lrc) = (from.with_extension("lrc"), Path::new(kept).with_extension("lrc"));
+        if lrc.is_file() && !kept_lrc.exists() && std::fs::copy(&lrc, &kept_lrc).is_ok() {
+            b.undo.push(Undo::Lyrics(kept_lrc));
+        }
+        if lrc.is_file() {
+            let _ = autofix::move_file(&lrc, &to.with_extension("lrc"));
+        }
+        let notes = self.find.marks.notes();
+        let (kn, on) = (notes.get(kept), notes.get(other));
+        if on != Note::default() {
+            let mut m = kn.clone();
+            for t in on.mark.tags.iter().filter(|t| !kn.mark.tags.contains(t)) {
+                m.mark.tags.push(t.clone());
+            }
+            m.mark.energy = kn.mark.energy.or(on.mark.energy);
+            m.mark.ready |= on.mark.ready;
+            if m.comment.is_empty() {
+                m.comment.clone_from(&on.comment);
+            }
+            if m.names.iter().all(String::is_empty) {
+                m.names.clone_from(&on.names);
+            }
+            m.intro = m.intro.or(on.intro);
+            m.outro = m.outro.or(on.outro);
+            notes.put(kept, m);
+            b.undo.push(Undo::Note(kept.into(), kn));
+        }
+        let mut lists = Vec::new();
+        for (name, keys) in &mut s.tags {
+            if keys.iter().any(|x| x == other) && !keys.iter().any(|x| x == kept) {
+                keys.push(kept.into());
+                lists.push(name.clone());
+            }
+        }
+        if !lists.is_empty() {
+            crate::store::save_tags(&s.tags);
+            b.undo.push(Undo::Tags(kept.into(), lists));
+        }
+        let entry = s.entries.remove(row);
+        b.undo.push(Undo::Binned { key: other.into(), kept: kept.into(), from, to, entry, plays });
+    }
+
+    /// Puts back everything the last auto-fix changed, newest first, and writes it out.
+    fn undo(&mut self, s: &mut State) {
+        let Some(b) = self.inbox.last.take() else { return };
+        let mut names = Names::load();
+        let n = b.undo.len();
+        for u in b.undo.into_iter().rev() {
+            match u {
+                Undo::Saved(key, was) => s.store.put(&key, was),
+                Undo::Fine(key, i) => {
+                    if let Some(f) = self.inbox.fine.as_mut() {
+                        f.unmark(&key, i);
+                    }
+                }
+                Undo::Name(key, was, entry) => {
+                    match was {
+                        Some(w) => names.0.insert(key.clone(), w),
+                        None => names.0.remove(&key),
+                    };
+                    if let Some(row) = Self::row_of(s, &key) {
+                        s.entries[row] = entry;
+                    }
+                }
+                Undo::Relink { to, was, entry, merged } => {
+                    s.store.put(&to, was);
+                    match Self::row_of(s, &to) {
+                        Some(row) if !merged => s.entries[row] = entry,
+                        _ => s.entries.push(entry),
+                    }
+                }
+                Undo::Binned { key, kept, from, to, entry, plays } => {
+                    if autofix::move_file(&to, &from) {
+                        let _ = autofix::move_file(&to.with_extension("lrc"), &from.with_extension("lrc"));
+                        s.entries.push(entry);
+                        s.plays.rekey(&kept, &key, Some(&plays));
+                    }
+                }
+                Undo::Lyrics(p) => {
+                    let _ = std::fs::remove_file(p);
+                }
+                Undo::Note(key, was) => self.find.marks.notes().put(&key, was),
+                Undo::Tags(key, lists) => {
+                    for (name, keys) in &mut s.tags {
+                        if lists.contains(name) {
+                            keys.retain(|k| *k != key);
+                        }
+                    }
+                    crate::store::save_tags(&s.tags);
+                }
+            }
+        }
+        names.save();
+        self.saved_now(s);
+        self.inbox.auto = None;
+        s.toast = Some((format!("Auto-fix undone: {n} changes put back"), crate::clock::now()));
+        self.inbox_refresh_now(s);
+    }
+
+    /// What the online looks came back with: a name for a song with none, and words not found, for the ear.
+    fn take_told(&mut self, s: &mut State) {
+        let told = model::words::told();
+        if told.is_empty() {
+            return;
+        }
+        let mut names = Names::load();
+        let b = self.inbox.last.get_or_insert_with(Batch::default);
+        for (path, got, named) in told {
+            let key = path.to_string_lossy().into_owned();
+            let Some(row) = Self::row_of(s, &key) else { continue };
+            let e = s.entries[row].clone();
+            if !got {
+                b.ear.push(format!("{}, No lyrics: none online; by ear the app times words, it does not write them", e.title));
+            }
+            let untagged = e.artist.trim().is_empty() || model::coded(&e.title);
+            if let Some((artist, title)) = named.filter(|(a, t)| untagged && !a.is_empty() && !t.is_empty()) {
+                b.undo.push(Undo::Name(key.clone(), names.0.get(&key).cloned(), e.clone()));
+                b.fixed.push(format!("{title}, Untagged: named by its words' site as {artist} - {title}"));
+                s.entries[row] = crate::library::file(path, &title, &artist, &e.folder);
+                names.0.insert(key, Name { artist, title, ..Name::default() });
+            }
+        }
+        names.save();
+        self.saved_now(s);
     }
 
     pub(super) fn inbox_wheel(&mut self, dy: f32) {
@@ -459,6 +810,8 @@ impl Prepare {
 
     /// The Inbox in `r`, under the head.
     pub(super) fn inbox_paint(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        self.auto_poll(s);
+        self.take_told(s);
         self.inbox_refresh(s);
         let pad = if r.w < 700.0 { 12.0 } else { 16.0 };
         let r = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad);
@@ -483,7 +836,7 @@ impl Prepare {
         }
         if self.inbox.walk.is_some() {
             self.fix_sheet(p, s, r);
-        } else if self.inbox.preset.is_some() {
+        } else if self.inbox.auto.is_some() {
             self.auto_sheet(p, s, r);
         }
     }
@@ -521,28 +874,27 @@ impl Prepare {
             let c = Rect::new(x, y, cw, ch);
             let fill = if s.pressed(Target::Prepare(t(Ib::Card(k as u8)))) { theme::PRESSED } else { theme::PANEL };
             p.outlined(c.x, c.y, c.w, c.h, 14.0, fill, 1.0, theme::BORDER);
-            p.rect(c.x, c.y + 14.0, 4.0, c.h - 28.0, 2.0, if i.auto() { ACCENT } else { WARN });
+            let left = self.inbox.last.as_ref().map_or(0, |b| b.ear.iter().filter(|x| x.contains(i.name())).count());
+            p.rect(c.x, c.y + 14.0, 4.0, c.h - 28.0, 2.0, if left == 0 { ACCENT } else { WARN });
             let count = self.inbox.counts[k].to_string();
             let nw = p.text_width(COUNT, &count);
             p.text(c.x + c.w - nw - 16.0, c.y + 34.0, COUNT, &count);
             p.text_in(c.x + 18.0, c.y + 30.0, c.w - nw - 44.0, TITLE, i.name());
             p.text_in(c.x + 18.0, c.y + 54.0, c.w - 34.0, NOTE, i.why());
-            let how = if i.auto() { "AUTO-FIX CAN DO THESE" } else { "NEEDS YOUR EAR" };
-            p.text_in(
-                c.x + 18.0,
-                c.y + 72.0,
-                c.w - 34.0,
-                Style { colour: if i.auto() { ACCENT } else { WARN }, ..CAP },
-                how,
-            );
+            let how = if left == 0 { "AUTO-FIX CAN TRY THESE".to_string() } else { format!("{left} NEED YOUR EAR") };
+            let colour = if left == 0 { ACCENT } else { WARN };
+            p.text_in(c.x + 18.0, c.y + 72.0, c.w - 34.0, Style { colour, ..CAP }, &how);
             hit(s, c, Target::Prepare(t(Ib::Card(k as u8))));
         }
     }
 
     fn group(&mut self, p: &mut Painter, s: &mut State, r: Rect, i: Issue) {
         chip(p, s, Rect::new(r.x, r.y, 92.0, GOOD), "< ALL", false, t(Ib::Back));
-        p.text_in(r.x + 104.0, r.y + 22.0, r.w - 104.0, TITLE, &format!("{}  {}", i.name(), self.count(i)));
-        p.text_in(r.x + 104.0, r.y + 40.0, r.w - 104.0, NOTE, i.why());
+        let aw = 160.0_f32.min(r.w * 0.4);
+        let room = r.w - 104.0 - aw - 8.0;
+        p.text_in(r.x + 104.0, r.y + 22.0, room, TITLE, &format!("{}  {}", i.name(), self.count(i)));
+        p.text_in(r.x + 104.0, r.y + 40.0, room, NOTE, i.why());
+        chip(p, s, Rect::new(r.x + r.w - aw, r.y, aw, GOOD), "AUTO-FIX THESE", false, t(Ib::AutoGroup));
         let list = Rect::new(r.x, r.y + GOOD + 10.0, r.w, r.h - GOOD - 10.0);
         let rows: Vec<usize> = self.inbox.needs.iter().filter(|n| n.has(i)).map(|n| n.row).collect();
         let rh = 60.0;
@@ -568,13 +920,8 @@ impl Prepare {
             p.text_in(b.x + 14.0, b.y + 22.0, b.w - 110.0, LINE, &e.title);
             let artist = if e.artist.is_empty() { "no artist" } else { &e.artist };
             p.text_in(b.x + 14.0, b.y + 41.0, b.w - 110.0, NOTE, &format!("{artist} - {detail}"));
-            theme::centred(
-                p,
-                Rect::new(b.x + b.w - 84.0, b.y + 4.0, 76.0, b.h - 8.0),
-                Style { colour: ACCENT, ..CAP },
-                "FIX",
-            );
             hit(s, b, Target::Prepare(t(Ib::Row(row))));
+            chip(p, s, Rect::new(b.x + b.w - 100.0, b.y + 4.0, 92.0, GOOD), "AUTO-FIX", false, t(Ib::AutoRow(row)));
         }
     }
 
@@ -672,37 +1019,64 @@ impl Prepare {
         Self::wrapped(p, s, c, y + 12.0, &[(fine.into(), false, Ib::Fine), ("SKIP".into(), false, Ib::Skip)]);
     }
 
+    /// Auto-fix's sheet: how far the plan is, what it would change before it does, or what it did and left.
     fn auto_sheet(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let n = usize::from(self.inbox.preset.unwrap_or(0)) % PRESETS.len();
         let sh = Self::sheet_rect(r);
         let c = Self::sheet_ground(p, s, sh);
-        p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Auto-fix all");
-        let items: Vec<(String, bool, Ib)> =
-            PRESETS.iter().enumerate().map(|(k, (name, _))| (name.to_string(), k == n, Ib::Preset(k as u8))).collect();
-        let mut y = Self::wrapped(p, s, c, c.y + 44.0, &items) + 24.0;
-        let rate_ok = |row: usize| {
-            path_of(s, row)
-                .is_some_and(|x| maps::get(&x).is_some() && model::facts(&x).is_some_and(|f| f.rate.is_some()))
-        };
-        for &i in PRESETS[n].1 {
-            let count = self.count(i);
-            let line = match i {
-                Issue::Unmapped => format!("Maps {count} songs now, past the holds but not past a warm phone"),
-                Issue::NoCues => {
-                    let ready = self.inbox.needs.iter().filter(|x| x.has(i) && rate_ok(x.row)).count();
-                    format!("Puts cues on the parts of {ready} songs; the rest once mapped")
+        let foot = c.y + c.h - GOOD - 8.0;
+        let lines = |p: &mut Painter, y: &mut f32, style: Style, items: &[String], limit: f32| {
+            for (k, line) in items.iter().enumerate() {
+                if *y + 18.0 > limit {
+                    p.text_in(c.x, *y, c.w, NOTE, &format!("and {} more", items.len() - k));
+                    *y += 18.0;
+                    return;
                 }
-                Issue::NoLyrics => format!("Looks online for the words of {count} songs, one at a time"),
-                _ => continue,
-            };
-            p.text_in(c.x, y, c.w, LINE, &line);
-            y += 22.0;
+                p.text_in(c.x, *y, c.w, style, line);
+                *y += 18.0;
+            }
+        };
+        match &self.inbox.auto {
+            Some(Sheet::Working) | None => {
+                p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Auto-fix");
+                let (done, all) = self.inbox.run.as_ref().map_or((0, 0), |r| {
+                    (r.progress.done.load(std::sync::atomic::Ordering::Relaxed), r.progress.all.load(std::sync::atomic::Ordering::Relaxed))
+                });
+                p.text_in(c.x, c.y + 60.0, c.w, LINE, &format!("Looking at {done} of {all} songs"));
+                p.rect(c.x, c.y + 72.0, c.w, 4.0, 2.0, theme::RAISED);
+                p.rect(c.x, c.y + 72.0, c.w * done as f32 / all.max(1) as f32, 4.0, 2.0, ACCENT);
+                p.text_in(c.x, c.y + 96.0, c.w, NOTE, "It waits while the phone is warm or a mix plays.");
+            }
+            Some(Sheet::Preview(fixes)) => {
+                p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Before Auto-fix changes these");
+                let bold: Vec<String> = fixes.iter().filter(|f| f.bold()).map(|f| f.said.clone()).collect();
+                let rest = fixes.iter().filter(|f| !f.bold() && f.act.is_ok()).count();
+                let ear = fixes.iter().filter(|f| f.act.is_err()).count();
+                let mut y = c.y + 60.0;
+                lines(p, &mut y, LINE, &bold, foot - 40.0);
+                let say = format!("And {rest} other fixes; {ear} need your ear. Undo puts it all back.");
+                p.text_in(c.x, y + 8.0, c.w, NOTE, &say);
+                let go = Rect::new(c.x, foot, c.w.min(260.0), GOOD + 4.0);
+                p.rect(go.x, go.y, go.w, go.h, go.h * 0.5, ACCENT);
+                theme::centred(p, go, Style { colour: rgb(0x151329), ..TITLE }, "Apply");
+                hit(s, go, Target::Prepare(t(Ib::Go)));
+            }
+            Some(Sheet::Done) => {
+                p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Auto-fix done");
+                let Some(b) = &self.inbox.last else { return };
+                let mut y = c.y + 60.0;
+                p.text_in(c.x, y, c.w, Style { colour: ACCENT, ..CAP }, &format!("FIXED {}", b.fixed.len()));
+                y += 20.0;
+                let half = c.y + (c.h - GOOD) * 0.55;
+                lines(p, &mut y, LINE, &b.fixed, half);
+                y += 8.0;
+                p.text_in(c.x, y, c.w, Style { colour: WARN, ..CAP }, &format!("NEED YOUR EAR {}", b.ear.len()));
+                y += 20.0;
+                lines(p, &mut y, NOTE, &b.ear, foot - 8.0);
+                if !b.undo.is_empty() {
+                    chip(p, s, Rect::new(c.x, foot, 140.0, GOOD), "UNDO", false, t(Ib::Undo));
+                }
+            }
         }
-        p.text_in(c.x, y + 4.0, c.w, NOTE, "Grids, keys, tags and duplicates need your ear: Fix next walks them.");
-        let go = Rect::new(c.x, (y + 24.0).min(c.y + c.h - GOOD - 4.0), c.w.min(260.0), GOOD + 4.0);
-        p.rect(go.x, go.y, go.w, go.h, go.h * 0.5, ACCENT);
-        theme::centred(p, go, Style { colour: rgb(0x151329), ..TITLE }, "Fix them");
-        hit(s, go, Target::Prepare(t(Ib::Go)));
     }
 
     /// The jobs sheet, over any section of Prepare: every kind of background work and why it waits.
@@ -816,6 +1190,168 @@ impl Prepare {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prepare::inbox::Facts;
+    use crate::sugar::prepare::tests::{frame, state};
+    use crate::sugar::prepare::{INBOX, made_map};
+
+    const SIZE: (f32, f32) = (1366.0, 768.0);
+
+    /// A folder of the test's own that the stores write to, as the app's data folder.
+    fn kept(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("djsugar-autofix-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        crate::store::keep_in(Some(d.clone()));
+        d
+    }
+
+    fn done(d: PathBuf) {
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn press(s: &mut State, p: &mut Painter, b: Ib) {
+        s.prepare_press(Prep::Inbox(b));
+        frame(s, p, SIZE.0, SIZE.1);
+    }
+
+    fn open_inbox(s: &mut State, p: &mut Painter) {
+        s.prepare_press(Prep::Section(INBOX));
+        frame(s, p, SIZE.0, SIZE.1);
+    }
+
+    fn card(i: Issue) -> Ib {
+        Ib::Card(ISSUES.iter().position(|&x| x == i).unwrap() as u8)
+    }
+
+    /// Two mapped songs with no cues: the first's beats mostly on its grid, the second's not.
+    fn two_songs(d: &Path) -> (State, Painter, Vec<PathBuf>) {
+        let (mut s, mut p) = state(0, SIZE.0, SIZE.1);
+        let paths: Vec<PathBuf> = (0..2).map(|i| d.join(format!("music/auto{i}.mp3"))).collect();
+        for (i, (path, fit)) in paths.iter().zip([0.5, 0.2]).enumerate() {
+            let m = made_map(i);
+            let grid = Some((f64::from(m.bpm), 0.5));
+            crate::prepare::map::put(path, m);
+            let f = Facts { there: true, grid, unsure: true, fit, lyrics: true, rate: Some(44_100), drifts: false };
+            model::put(path, f);
+            s.entries.push(crate::library::file(path.clone(), &format!("Auto {i}"), "Someone", "Music"));
+        }
+        open_inbox(&mut s, &mut p);
+        (s, p, paths)
+    }
+
+    fn on_disk(p: &Path) -> Saved {
+        crate::store::Store::open().get(&p.to_string_lossy()).unwrap_or_default()
+    }
+
+    #[test]
+    fn auto_fix_all_locks_a_sure_grid_puts_cues_on_and_says_why_an_unsure_grid_waits_all_kept_on_disk() {
+        let d = kept("all");
+        let (mut s, mut p, paths) = two_songs(&d);
+        press(&mut s, &mut p, Ib::AutoFix);
+        assert!(matches!(s.prepare.inbox.auto, Some(Sheet::Done)), "nothing bold: applied at once");
+        let (sure, unsure) = (on_disk(&paths[0]), on_disk(&paths[1]));
+        assert!(sure.locked && sure.grid.is_some_and(|g| (g.1 - 0.5 * 44_100.0).abs() < 1.0), "{sure:?}");
+        assert!(sure.cues[0].is_some() && unsure.cues[0].is_some(), "cues on both, read back from the disk");
+        assert!(!unsure.locked, "an unsure grid is left for the ear");
+        let b = s.prepare.inbox.last.as_ref().unwrap();
+        assert!(b.ear.iter().any(|x| x.contains("Auto 1") && x.contains("20%")), "{:?}", b.ear);
+        assert!(s.hits.iter().any(|h| h.target == Target::Prepare(t(Ib::Undo))), "undo is offered");
+        done(d);
+    }
+
+    #[test]
+    fn auto_fix_these_fixes_only_the_open_group() {
+        let d = kept("group");
+        let (mut s, mut p, paths) = two_songs(&d);
+        press(&mut s, &mut p, card(Issue::Grid));
+        press(&mut s, &mut p, Ib::AutoGroup);
+        let sure = on_disk(&paths[0]);
+        assert!(sure.locked, "the grid is fixed");
+        assert!(sure.cues.iter().all(Option::is_none), "cues belong to another group");
+        done(d);
+    }
+
+    #[test]
+    fn a_song_rows_auto_fix_fixes_that_song_alone() {
+        let d = kept("row");
+        let (mut s, mut p, paths) = two_songs(&d);
+        press(&mut s, &mut p, card(Issue::NoCues));
+        assert!(s.hits.iter().any(|h| h.target == Target::Prepare(t(Ib::AutoRow(1)))), "each row has its button");
+        press(&mut s, &mut p, Ib::AutoRow(1));
+        assert!(on_disk(&paths[1]).cues[0].is_some(), "the song pressed has cues");
+        assert!(on_disk(&paths[0]).cues.iter().all(Option::is_none), "the other is left as it was");
+        done(d);
+    }
+
+    #[test]
+    fn undo_puts_the_last_auto_fix_back_on_disk_too() {
+        let d = kept("undo");
+        let (mut s, mut p, paths) = two_songs(&d);
+        press(&mut s, &mut p, Ib::AutoFix);
+        assert!(on_disk(&paths[0]).locked);
+        press(&mut s, &mut p, Ib::Undo);
+        let back = on_disk(&paths[0]);
+        assert!(!back.locked && back.cues.iter().all(Option::is_none), "{back:?}");
+        assert!(s.prepare.inbox.last.is_none(), "one batch is undone once");
+        done(d);
+    }
+
+    #[test]
+    fn copies_are_shown_first_then_one_is_kept_with_both_plays_the_other_binned_and_undo_brings_it_back() {
+        let d = kept("dups");
+        let (mut s, mut p) = state(0, SIZE.0, SIZE.1);
+        std::fs::create_dir_all(d.join("music")).unwrap();
+        let paths: Vec<PathBuf> = ["a.mp3", "b.mp3"].iter().map(|n| d.join("music").join(n)).collect();
+        for path in &paths {
+            std::fs::write(path, b"the same sound").unwrap();
+            model::put(path, Facts { there: true, lyrics: true, ..Facts::default() });
+            s.entries.push(crate::library::file(path.clone(), "One", "A", "Music"));
+        }
+        let keys: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let mut cued = Saved::default();
+        cued.cues[0] = Some(10.0);
+        s.store.put(&keys[0], cued);
+        let (title, artist) = ("One".to_string(), "A".to_string());
+        s.plays.add(crate::plays::Play { at: 7, decks: true, key: keys[1].clone(), title, artist });
+        open_inbox(&mut s, &mut p);
+        press(&mut s, &mut p, card(Issue::Duplicate));
+        press(&mut s, &mut p, Ib::AutoGroup);
+        assert!(matches!(s.prepare.inbox.auto, Some(Sheet::Preview(_))), "a copy binned is asked first");
+        assert!(paths[1].is_file(), "nothing moved before Apply");
+        press(&mut s, &mut p, Ib::Go);
+        assert!(!paths[1].exists() && d.join("duplicates/b.mp3").is_file(), "moved to the bin, not deleted");
+        assert_eq!(s.entries.iter().filter(|e| e.title.as_ref() == "One").count(), 1);
+        assert_eq!(crate::plays::Plays::load().count(&keys[0]), 1, "its play went to the kept copy, on disk");
+        assert!(on_disk(&paths[0]).cues[0].is_some(), "the copy with cues was kept");
+        press(&mut s, &mut p, Ib::Undo);
+        assert!(paths[1].is_file() && s.entries.len() == 2, "undo brings the copy back");
+        assert_eq!(crate::plays::Plays::load().count(&keys[1]), 1);
+        done(d);
+    }
+
+    #[test]
+    fn a_missing_song_is_found_where_it_moved_and_keeps_its_cues_there_after_a_reload() {
+        let d = kept("moved");
+        let (mut s, mut p) = state(0, SIZE.0, SIZE.1);
+        std::fs::create_dir_all(d.join("music/new")).unwrap();
+        let (gone, moved, other) = (d.join("old/Lost.mp3"), d.join("music/new/Lost.mp3"), d.join("music/Here.mp3"));
+        std::fs::write(&moved, b"lost").unwrap();
+        model::put(&gone, Facts { there: false, ..Facts::default() });
+        model::put(&other, Facts { there: true, lyrics: true, ..Facts::default() });
+        s.entries.push(crate::library::file(gone.clone(), "Lost", "A", "old"));
+        s.entries.push(crate::library::file(other, "Here", "A", "Music"));
+        let mut cued = Saved::default();
+        cued.cues[2] = Some(99.0);
+        s.store.put(&gone.to_string_lossy(), cued);
+        open_inbox(&mut s, &mut p);
+        press(&mut s, &mut p, card(Issue::Missing));
+        press(&mut s, &mut p, Ib::AutoGroup);
+        assert_eq!(s.entries[0].path(), Some(moved.as_path()), "the library points at the file found");
+        assert_eq!(on_disk(&moved).cues[2], Some(99.0), "its cues moved with it, read back from the disk");
+        done(d);
+    }
+
 
     #[test]
     fn the_jobs_line_says_why_the_maps_wait_and_how_long_the_rest_takes() {

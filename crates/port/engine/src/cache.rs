@@ -84,6 +84,11 @@ fn entry_as(path: &Path, file: &Path) -> Option<PathBuf> {
     Some(analysis_dir()?.join(format!("{h:016x}")))
 }
 
+/// Whether `file` is the song analysed when it was at `path`: same size and time, its analysis kept.
+pub fn same_file(path: &Path, file: &Path) -> bool {
+    entry_as(path, file).is_some_and(|e| e.exists())
+}
+
 /// Moves the analysis and separated stems of `path` to where they belong
 /// now that its tags were rewritten (which changes its size and time), so
 /// neither is worked out again. `old` is what [`entry`] gave before.

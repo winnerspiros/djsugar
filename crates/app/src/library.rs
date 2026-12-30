@@ -576,6 +576,11 @@ pub fn roots() -> Vec<PathBuf> {
     v
 }
 
+/// Whether a file's ending is a sound file's.
+pub fn is_audio(p: &Path) -> bool {
+    p.extension().and_then(|x| x.to_str()).is_some_and(|x| AUDIO.contains(&x.to_ascii_lowercase().as_str()))
+}
+
 /// A downloaded stream, named by the service's own title and artist.
 pub fn file(path: PathBuf, title: &str, artist: &str, folder: &str) -> Entry {
     let name =

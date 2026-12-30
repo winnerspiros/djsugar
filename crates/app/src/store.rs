@@ -4,8 +4,20 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
+
+std::thread_local! {
+    /// A test's own folder, for this thread only: what it keeps is read back as the next launch would.
+    static TEST_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps what this test thread writes in `d`, a folder of its own.
+#[cfg(test)]
+pub fn keep_in(d: Option<PathBuf>) {
+    TEST_DIR.with(|t| *t.borrow_mut() = d);
+}
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code, reason = "Android passes its app folder"))]
 pub fn set_dir(dir: PathBuf) {
@@ -15,7 +27,7 @@ pub fn set_dir(dir: PathBuf) {
 pub fn dir() -> Option<PathBuf> {
     // A test keeps nothing: it would be over what the one running it has kept.
     if cfg!(test) {
-        return None;
+        return TEST_DIR.with(|t| t.borrow().clone());
     }
     if let Some(d) = DIR.get() {
         return Some(d.clone());
@@ -96,6 +108,10 @@ impl Saved {
     }
 }
 
+/// Writes of `tracks.tsv` asked for, and the newest of them done.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Debug, Default)]
 pub struct Store {
     tracks: HashMap<String, Saved>,
@@ -137,20 +153,27 @@ impl Store {
         let text = self.text();
         if let Some(d) = dir() {
             // One write at a time, and only the newest asked for: two at once tore the file or kept the older.
-            static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let mine = ASKED.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+            let mine = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
             std::thread::spawn(move || {
                 let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if ASKED.load(std::sync::atomic::Ordering::Acquire) != mine {
-                    return;
+                if ASKED.load(Ordering::Acquire) == mine {
+                    let _ = std::fs::create_dir_all(&d);
+                    let tmp = d.join("tracks.tsv.new");
+                    if std::fs::write(&tmp, text).is_ok() {
+                        let _ = std::fs::rename(tmp, d.join("tracks.tsv"));
+                    }
                 }
-                let _ = std::fs::create_dir_all(&d);
-                let tmp = d.join("tracks.tsv.new");
-                if std::fs::write(&tmp, text).is_ok() {
-                    let _ = std::fs::rename(tmp, d.join("tracks.tsv"));
-                }
+                WRITTEN.fetch_max(mine, Ordering::AcqRel);
             });
+        }
+    }
+
+    /// Waits until every change asked for so far is on the disk.
+    pub fn flush() {
+        let asked = ASKED.load(Ordering::Acquire);
+        while WRITTEN.load(Ordering::Acquire) < asked {
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 

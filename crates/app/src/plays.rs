@@ -102,6 +102,20 @@ impl Plays {
         }
     }
 
+    /// Gives `to` the plays of `from`, those at `only` where given; the times of the plays moved.
+    pub fn rekey(&mut self, from: &str, to: &str, only: Option<&[u64]>) -> Vec<u64> {
+        let mut moved = Vec::new();
+        for p in self.all.iter_mut().filter(|p| p.key == from && only.is_none_or(|o| o.contains(&p.at))) {
+            p.key = to.to_string();
+            moved.push(p.at);
+        }
+        if !moved.is_empty() {
+            self.counted();
+            self.save();
+        }
+        moved
+    }
+
     /// Forgets every play.
     pub fn clear(&mut self) {
         self.all.clear();
