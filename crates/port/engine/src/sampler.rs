@@ -292,6 +292,9 @@ struct Moves {
     pitch: ControlHandle,
     key_steps: [ControlHandle; 3],
     key_edges: [Edge; 3],
+    /// The slot's group version, length and rate after the last update: with none changed, an update would press
+    /// nothing and write nothing, and polling its couple of hundred controls is skipped.
+    seen: Option<(u32, usize, f64)>,
 }
 
 impl Moves {
@@ -363,6 +366,7 @@ impl Moves {
             pitch: reg.create(g, "pitch_adjust", 0.0, -12.0, 12.0, Behavior::Free),
             key_steps: ["pitch_up", "pitch_down", "reset_key"].map(|k| reg.push(g, k)),
             key_edges: Default::default(),
+            seen: None,
         }
     }
 
@@ -447,6 +451,14 @@ impl Player {
     /// Hot cues, loops and jumps, before a buffer.
     fn moves_update(&mut self, rate: f64) {
         let len = self.len();
+        if self.moves.seen == Some((self.moves.bpm.group_version(), len, rate)) {
+            return;
+        }
+        self.moves_poll(len, rate);
+        self.moves.seen = Some((self.moves.bpm.group_version(), self.len(), rate));
+    }
+
+    fn moves_poll(&mut self, len: usize, rate: f64) {
         let beat = self.moves.beat(len, rate);
         for c in 0..self.moves.cues.len() {
             let cue = &mut self.moves.cues[c];

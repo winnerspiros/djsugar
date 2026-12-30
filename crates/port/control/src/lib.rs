@@ -51,6 +51,8 @@ pub struct Control {
     key: ConfigKey,
     bits: AtomicU64,
     version: AtomicU32,
+    /// Counts changes to every control of the group, so a poller can skip a whole group at rest.
+    group: Arc<AtomicU32>,
     /// Held by something driving the control on its own (Automix and the
     /// crossfader): writes from anyone else are ignored until it lets go.
     locked: AtomicBool,
@@ -63,11 +65,12 @@ pub struct Control {
 }
 
 impl Control {
-    fn new(key: ConfigKey, default: f64, min: f64, max: f64, behavior: Behavior) -> Self {
+    fn new(key: ConfigKey, group: Arc<AtomicU32>, default: f64, min: f64, max: f64, behavior: Behavior) -> Self {
         Self {
             key,
             bits: AtomicU64::new(default.to_bits()),
             version: AtomicU32::new(0),
+            group,
             locked: AtomicBool::new(false),
             lane: AtomicU32::new(u32::MAX),
             default,
@@ -123,6 +126,7 @@ impl ControlHandle {
         let old = self.0.bits.swap(v.to_bits(), Ordering::Relaxed);
         if old != v.to_bits() {
             self.0.version.fetch_add(1, Ordering::Release);
+            self.0.group.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -163,6 +167,11 @@ impl ControlHandle {
     /// Increments every time the value changes; lets pollers skip unchanged controls.
     pub fn version(&self) -> u32 {
         self.0.version.load(Ordering::Acquire)
+    }
+
+    /// Increments every time a control of this one's group changes.
+    pub fn group_version(&self) -> u32 {
+        self.0.group.load(Ordering::Acquire)
     }
 
     /// The value as a 0..1 widget position.
@@ -224,6 +233,8 @@ fn parameter_to_value(behavior: Behavior, p: f64, default: f64, min: f64, max: f
 pub struct ControlRegistry {
     /// By group, then item: a name is looked up as it is given, with nothing copied.
     controls: RwLock<HashMap<String, HashMap<String, ControlHandle>>>,
+    /// Each group's change count, shared by its controls.
+    groups: RwLock<HashMap<String, Arc<AtomicU32>>>,
     aliases: RwLock<HashMap<String, HashMap<String, ConfigKey>>>,
 }
 
@@ -246,7 +257,8 @@ impl ControlRegistry {
         if let Some(c) = map.get(group).and_then(|g| g.get(item)) {
             return c.clone();
         }
-        let c = ControlHandle(Arc::new(Control::new(ConfigKey::new(group, item), default, min, max, behavior)));
+        let count = self.groups.write().unwrap().entry(group.to_owned()).or_default().clone();
+        let c = ControlHandle(Arc::new(Control::new(ConfigKey::new(group, item), count, default, min, max, behavior)));
         map.entry(group.to_owned()).or_default().insert(item.to_owned(), c.clone());
         c
     }
@@ -335,6 +347,19 @@ mod tests {
         assert_eq!(xf.get(), 1.0);
         xf.set(1.0);
         assert_eq!(xf.version(), v0 + 1);
+    }
+
+    #[test]
+    fn a_group_counts_the_changes_of_all_its_controls() {
+        let reg = ControlRegistry::new();
+        let (a, b) = (reg.toggle("[Sampler1]", "a"), reg.toggle("[Sampler1]", "b"));
+        let other = reg.toggle("[Sampler2]", "a");
+        let v0 = a.group_version();
+        a.set_bool(true);
+        b.set_bool(true);
+        b.set_bool(true);
+        assert_eq!(b.group_version(), v0 + 2);
+        assert_eq!(other.group_version(), 0);
     }
 
     #[test]
