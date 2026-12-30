@@ -83,9 +83,12 @@ The full list, with Default's values and what each slot colours, is `res/skins/d
 
 ## Built-in skins
 
-`res/skins/default/skin.txt` (Default) and `res/skins/oled/skin.txt` (True OLED) are packed and read by the same
+`res/skins/default/skin.txt` (Default), `res/skins/oled/skin.txt` (True OLED) and `res/skins/donut/skin.txt`
+(Sugar Donut) are packed and read by the same
 loader as installed skins. A test checks that Default's file equals the app's own colours. If a skin cannot be read,
-the app falls back to those same colours, so a failed load still looks like Default.
+the app falls back to those same colours, so a failed load still looks like Default. A test writes each
+built-in as a `.djsskin` (Sugar Donut with its `preview.png`) into the folder named by `DJSUGAR_PACK_SKINS`; the
+website's downloads are made that way.
 
 ## Safety
 
