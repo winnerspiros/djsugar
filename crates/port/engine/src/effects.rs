@@ -2612,6 +2612,37 @@ struct Reverb {
     cross: [f32; 2],
     /// [`OUTPUT_TAPS`] at this sample rate.
     taps: [[usize; 7]; 2],
+    /// The send's low cut: two one-pole stages' states and their coefficient.
+    low_cut: LowCut,
+    /// Two allpasses on each output, smearing every tap into a cluster so the tail is dense from its start.
+    out_diffusers: [[Line; 2]; 2],
+}
+
+/// The output diffusers' lengths at 29 761 Hz, 8 to 13 ms, different per side so the sides stay uncorrelated.
+const OUT_DIFFUSER_TUNING: [[usize; 2]; 2] = [[235, 339], [268, 380]];
+
+/// Where a reverb's send rolls off its lows, in Hz: the kick and bass stay dry and tight, as a club mix wants.
+const REVERB_LOW_CUT_HZ: f32 = 220.0;
+
+/// Two one-pole high-passes in a row (12 dB an octave), for a reverb's send.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LowCut {
+    state: [f32; 2],
+    coef: f32,
+}
+
+impl LowCut {
+    pub(super) fn new(hz: f32, sample_rate: f32) -> Self {
+        Self { state: [0.0; 2], coef: 1.0 - (-TAU * hz / sample_rate).exp() }
+    }
+
+    #[inline]
+    pub(super) fn process(&mut self, x: f32) -> f32 {
+        self.state[0] += (x - self.state[0]) * self.coef;
+        let h = x - self.state[0];
+        self.state[1] += (h - self.state[1]) * self.coef;
+        h - self.state[1]
+    }
 }
 
 /// Dattorro's delay lengths, at 29 761 Hz.
@@ -2638,6 +2669,7 @@ impl Reverb {
         let excursion = (TANK_EXCURSION * scale) as usize + 2;
         let tank = TANK_TUNING
             .map(|half| [place(half[0], excursion), place(half[1], 0), place(half[2], 0), place(half[3], 0)]);
+        let out_diffusers = OUT_DIFFUSER_TUNING.map(|side| side.map(|l| place(l, 0)));
         Self {
             diffusers,
             tank,
@@ -2655,6 +2687,8 @@ impl Reverb {
             fresh: true,
             cross: [0.0; 2],
             taps: OUTPUT_TAPS.map(|side| side.map(|n| ((n as f32 * scale) as usize).max(1))),
+            low_cut: LowCut::new(REVERB_LOW_CUT_HZ, sample_rate),
+            out_diffusers,
         }
     }
 
@@ -2663,6 +2697,7 @@ impl Reverb {
         self.input = 0.0;
         self.damped = [0.0; 2];
         self.cross = [0.0; 2];
+        self.low_cut.state = [0.0; 2];
         self.fresh = true;
     }
 
@@ -2685,7 +2720,8 @@ impl Reverb {
         glide(&mut self.bandwidth, bandwidth);
         glide(&mut self.damping, damping);
         glide(&mut self.send, send);
-        self.input += ((x[0] + x[1]) * 0.5 - self.input) * self.bandwidth;
+        let mono = self.low_cut.process((x[0] + x[1]) * 0.5);
+        self.input += (mono - self.input) * self.bandwidth;
         let mut v = self.input;
         for (d, g) in self.diffusers.iter_mut().zip([0.75, 0.75, 0.625, 0.625]) {
             v = d.allpass(mem, v, g);
@@ -2726,14 +2762,20 @@ impl Reverb {
             - r2.read(mem, t[1][4])
             - r3.read(mem, t[1][5])
             - r4.read(mem, t[1][6]);
+        for (o, side) in out.iter_mut().zip(&mut self.out_diffusers) {
+            for d in side {
+                *o = d.allpass(mem, *o, 0.6);
+            }
+        }
         [x[0] + out[0] * self.send, x[1] + out[1] * self.send]
     }
 }
 
 /// The plate's wet gain at tank decay `decay`: its tail's energy is about proportional to the reverb time, which
-/// goes as `-1 / ln(decay)`, so the gain goes as the root of `-ln(decay)`, set for the wet to match the dry on drums.
+/// goes as `-1 / ln(decay)`, so the gain goes as the root of `-ln(decay)`, set for the wet to match the dry on drums
+/// once their kick is cut from the send.
 fn plate_level(decay: f32) -> f32 {
-    0.44 * (decay.ln() / 0.585f32.ln()).sqrt().min(1.6)
+    0.52 * (decay.ln() / 0.585f32.ln()).sqrt().min(1.6)
 }
 
 /// Resonant low-pass and high-pass in series,
