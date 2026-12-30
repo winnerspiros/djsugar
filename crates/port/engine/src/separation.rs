@@ -1192,6 +1192,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_whole_song_job_goes_on_once_the_stems_cover_the_span() {
         let d = SPANS.len() - 3;
         let rate = 44_100;
