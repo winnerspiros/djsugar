@@ -254,7 +254,8 @@ fn files_named(roots: &[PathBuf], wanted: std::collections::HashSet<String>) -> 
 /// else the only one, else the one as long as its map.
 fn relink(s: &Song, found: &[PathBuf]) -> Fix {
     let k = s.key.as_str();
-    let is = |p: &Path, why: &str| fix(k, Issue::Missing, Act::Relink(p.into()), format!("found at {}: {why}", p.display()));
+    let is =
+        |p: &Path, why: &str| fix(k, Issue::Missing, Act::Relink(p.into()), format!("found at {}: {why}", p.display()));
     let same: Vec<&PathBuf> = found.iter().filter(|p| djsugar_engine::cache::same_file(&s.path, p)).collect();
     if let [p] = same[..] {
         return is(p, "the same size and time as when analysed");
@@ -329,7 +330,8 @@ fn duplicates(songs: &[&Song]) -> Vec<Fix> {
             }
             let best = *copies.iter().max_by_key(|&&b| worth(read[b].0)).unwrap_or(&a);
             let others: Vec<String> = copies.iter().filter(|&&b| b != best).map(|&b| read[b].0.key.clone()).collect();
-            let said = format!("{} kept, {} more moved to the duplicates bin", read[best].0.path.display(), others.len());
+            let said =
+                format!("{} kept, {} more moved to the duplicates bin", read[best].0.path.display(), others.len());
             out.push(fix(&read[best].0.key, Issue::Duplicate, Act::Keep(others), said));
         }
     }

@@ -69,7 +69,6 @@ impl Issue {
             Issue::NoLyrics => "No words kept beside the file.",
         }
     }
-
 }
 
 /// What the disk says about a song.
@@ -413,7 +412,11 @@ pub mod words {
                 let began = std::time::Instant::now();
                 let (found, named) = crate::lyrics::find_named(&path, &artist, &title, secs, true);
                 let got = !found.lines.is_empty();
-                crate::log::note(&format!("inbox: words for {} {}", path.display(), if got { "kept" } else { "not found" }));
+                crate::log::note(&format!(
+                    "inbox: words for {} {}",
+                    path.display(),
+                    if got { "kept" } else { "not found" }
+                ));
                 super::again(&path);
                 let named = named.map(|song| crate::lyrics::known(&artist, &title, Some(song)));
                 TOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path, got, named));
@@ -479,7 +482,17 @@ mod tests {
             s.entries.push(crate::library::file(p.clone(), t, a, "Music"));
         }
         map::put(&paths[0], crate::sugar::prepare::made_map(1));
-        put(&paths[0], Facts { there: true, grid: Some((100.0, 0.1)), unsure: true, lyrics: true, rate: Some(44_100), ..Facts::default() });
+        put(
+            &paths[0],
+            Facts {
+                there: true,
+                grid: Some((100.0, 0.1)),
+                unsure: true,
+                lyrics: true,
+                rate: Some(44_100),
+                ..Facts::default()
+            },
+        );
         put(&paths[1], Facts { there: false, ..Facts::default() });
         put(&paths[2], Facts { there: true, unsure: false, lyrics: false, ..Facts::default() });
         let mut fine = Fine::default();

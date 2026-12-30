@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use super::{ACCENT, DIM, Prep, Prepare, TEXT, chip, empty, fade, hit};
 use crate::prepare::autofix::{self, Act, Fix, Name, Names};
 use crate::prepare::inbox::{self as model, Fine, ISSUES, Issue, Need};
-use crate::prepare::notes::Note;
-use crate::store::Saved;
 use crate::prepare::map::{self as maps, Push, Rule};
+use crate::prepare::notes::Note;
 use crate::state::{State, Target, View};
+use crate::store::Saved;
 use crate::theme;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
@@ -23,7 +23,6 @@ const NOTE: Style = Style::new(11.0, Weight::Regular, DIM);
 const CAP: Style = Style::new(10.0, Weight::Bold, DIM);
 const COUNT: Style = Style::new(22.0, Weight::Bold, TEXT);
 const WARN: u32 = rgb(0xffb74d);
-
 
 /// What a press in the Inbox or the jobs sheet touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,9 +95,21 @@ enum Undo {
     Fine(String, Issue),
     Name(String, Option<Name>, crate::library::Entry),
     /// A missing song found: its entry as it was, and the found file's marks before.
-    Relink { to: String, was: Saved, entry: crate::library::Entry, merged: bool },
+    Relink {
+        to: String,
+        was: Saved,
+        entry: crate::library::Entry,
+        merged: bool,
+    },
     /// A copy moved to the bin, and what of it went to the kept one.
-    Binned { key: String, kept: String, from: PathBuf, to: PathBuf, entry: crate::library::Entry, plays: Vec<u64> },
+    Binned {
+        key: String,
+        kept: String,
+        from: PathBuf,
+        to: PathBuf,
+        entry: crate::library::Entry,
+        plays: Vec<u64>,
+    },
     Lyrics(PathBuf),
     Note(String, Note),
     Tags(String, Vec<String>),
@@ -759,7 +770,10 @@ impl Prepare {
             let Some(row) = Self::row_of(s, &key) else { continue };
             let e = s.entries[row].clone();
             if !got {
-                b.ear.push(format!("{}, No lyrics: none online; by ear the app times words, it does not write them", e.title));
+                b.ear.push(format!(
+                    "{}, No lyrics: none online; by ear the app times words, it does not write them",
+                    e.title
+                ));
             }
             let untagged = e.artist.trim().is_empty() || model::coded(&e.title);
             if let Some((artist, title)) = named.filter(|(a, t)| untagged && !a.is_empty() && !t.is_empty()) {
@@ -1039,7 +1053,10 @@ impl Prepare {
             Some(Sheet::Working) | None => {
                 p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Auto-fix");
                 let (done, all) = self.inbox.run.as_ref().map_or((0, 0), |r| {
-                    (r.progress.done.load(std::sync::atomic::Ordering::Relaxed), r.progress.all.load(std::sync::atomic::Ordering::Relaxed))
+                    (
+                        r.progress.done.load(std::sync::atomic::Ordering::Relaxed),
+                        r.progress.all.load(std::sync::atomic::Ordering::Relaxed),
+                    )
                 });
                 p.text_in(c.x, c.y + 60.0, c.w, LINE, &format!("Looking at {done} of {all} songs"));
                 p.rect(c.x, c.y + 72.0, c.w, 4.0, 2.0, theme::RAISED);
@@ -1351,7 +1368,6 @@ mod tests {
         assert_eq!(on_disk(&moved).cues[2], Some(99.0), "its cues moved with it, read back from the disk");
         done(d);
     }
-
 
     #[test]
     fn the_jobs_line_says_why_the_maps_wait_and_how_long_the_rest_takes() {
