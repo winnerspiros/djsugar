@@ -10101,8 +10101,14 @@ impl State {
         // Each looks for a finger held on what it wants: another finger resting elsewhere does not hide it.
         let long = |g: &Drag| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS;
         if let Some(g) = self.drags.iter_mut().find(|g| {
-            use crate::sugar::prepare::{Bx, Prep};
-            long(g) && matches!(g.target, Some(Target::Prepare(Prep::Mix(_) | Prep::Item(_) | Prep::Find(Bx::Row(_)))))
+            use crate::sugar::prepare::{Bx, Ln, Prep};
+            long(g)
+                && matches!(
+                    g.target,
+                    Some(Target::Prepare(
+                        Prep::Mix(_) | Prep::Item(_) | Prep::Lane(Ln::Clip(_)) | Prep::Find(Bx::Row(_))
+                    ))
+                )
         }) && let Some(Target::Prepare(t)) = g.target
         {
             g.moved = true;

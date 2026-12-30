@@ -41,12 +41,14 @@ const INBOX: u8 = 3;
 mod browse;
 mod home;
 mod inbox;
+mod lane;
 mod make;
 mod mixes;
 mod sets;
 mod track;
 pub use browse::{Bx, Finder};
 pub use inbox::Ib;
+pub use lane::Ln;
 pub use make::Mk;
 pub use mixes::Mx;
 pub use track::Tk;
@@ -141,6 +143,8 @@ pub enum Prep {
     Make(Mk),
     /// The track editor opened from the home on the song picked, else the first in the library.
     EditTrack,
+    /// The set's timeline's own.
+    Lane(Ln),
 }
 
 /// A song's miniature: its sections and singing as shares of its length, worked out once per map.
@@ -351,6 +355,7 @@ impl Prepare {
             || self.moving.is_some()
             || self.carry.is_some()
             || self.desk.drawing.is_some()
+            || self.desk.lane.moving()
             || self.mix.moving()
             || self.find.busy()
             || self.track.moving()
@@ -540,6 +545,7 @@ impl State {
             Prep::Mix(m) => self.prepare.mix_hold(m, at),
             // On a phone a held song lifts to be moved, so a finger's drag on the list can scroll it.
             Prep::Item(i) => self.prepare.moving = Some((i, at.1)),
+            Prep::Lane(l) => self.prepare.lane_hold(l, at),
             Prep::Find(b) => self.with_prepare(|pr, s| pr.find_hold(b, s)),
             _ => {}
         }
@@ -547,10 +553,18 @@ impl State {
 
     /// Two fingers on the mix timeline (their gap), or a trackpad's pinch (`by`): the timeline zooms.
     pub(crate) fn prepare_pinch(&mut self, x: f32, gap: Option<f32>, by: f32) -> bool {
-        if self.view != View::Prepare || self.prepare.section != MIX {
+        let pr = &mut self.prepare;
+        if self.view != View::Prepare {
             return false;
         }
-        self.prepare.mix_pinch(x, gap, by);
+        if pr.section == SETS && pr.desk.lane.on {
+            pr.desk.lane.pinch(x, gap, by);
+            return true;
+        }
+        if pr.section != MIX {
+            return false;
+        }
+        pr.mix_pinch(x, gap, by);
         true
     }
 
@@ -594,6 +608,10 @@ impl State {
         if pr.track.is_open() {
             return pr.track_wheel(x, y, dy, ctrl);
         }
+        if pr.section == SETS && pr.desk.lane.on && pr.areas[1].hit(x, y) {
+            pr.desk.lane.wheel(x, dy, ctrl);
+            return true;
+        }
         let Some(n) = pr.areas.iter().position(|a| a.hit(x, y)) else { return false };
         pr.scroll[n] = (pr.scroll[n] - dy).max(0.0);
         true
@@ -611,10 +629,14 @@ impl State {
 impl Prepare {
     fn press(&mut self, s: &mut State, t: Prep) {
         self.refresh(s);
+        if !matches!(t, Prep::Lane(_)) {
+            self.desk.lane.menu = None;
+        }
         if self.home_press(s, t) || self.sets_press(s, t) {
             return;
         }
         match t {
+            Prep::Lane(l) => self.lane_press(s, l),
             Prep::Mix(m) => self.mix_press(s, m),
             Prep::Find(b) => self.find_press(s, b),
             Prep::Track(x) => self.track_press(s, x),
@@ -674,7 +696,8 @@ impl Prepare {
                 self.sheet = false;
                 self.gap = None;
                 self.join = None;
-                self.desk = sets::Desk { touch: self.desk.touch, ..sets::Desk::default() };
+                let lane = std::mem::take(&mut self.desk.lane);
+                self.desk = sets::Desk { touch: self.desk.touch, lane, ..sets::Desk::default() };
             }
             Prep::OpenSet(i) => {
                 self.open = i;
@@ -745,7 +768,7 @@ impl Prepare {
                 self.sets.fill(self.open, &self.pool);
                 self.touched();
             }
-            Prep::Play => self.play(s),
+            Prep::Play => self.play_from(s, 0),
             Prep::Way(n) => self.replan(|j| j.style = WAYS[usize::from(n) % WAYS.len()]),
             Prep::Bars(d) => self.replan(|j| {
                 let steps = [2, 4, 8, 16, 32];
@@ -767,12 +790,14 @@ impl Prepare {
         self.touched();
     }
 
-    /// Hands the open set to the decks: its songs go to the automix list in order, and the decks come up.
-    fn play(&mut self, s: &mut State) {
+    /// Hands the open set from song `from` to the decks: its songs go to the automix list in order, and the decks
+    /// come up.
+    fn play_from(&mut self, s: &mut State, from: usize) {
         let Some(st) = self.set() else { return };
         let keys: Vec<String> = st
             .songs
             .iter()
+            .skip(from)
             .filter_map(|x| s.entries.iter().find(|e| e.path().is_some_and(|p| p.to_string_lossy() == x.path.as_str())))
             .map(crate::state::entry_key)
             .collect();
@@ -794,6 +819,7 @@ impl Prepare {
             return;
         }
         match t {
+            Prep::Lane(l) => self.lane_drag(l, x, delta),
             Prep::Mix(m) => self.mix_drag(m, x, y, delta),
             Prep::Track(t) => self.track_drag(t, delta.0, delta.1),
             Prep::Find(b) => self.find_drag(b, x, y, delta),
@@ -815,7 +841,7 @@ impl Prepare {
     }
 
     fn release(&mut self, s: &mut State, at: (f32, f32)) -> bool {
-        if self.mix_release() || self.sets_release() || self.find_release(s) {
+        if self.mix_release() || self.lane_release() || self.sets_release() || self.find_release(s) {
             return true;
         }
         if let Some((from, _)) = self.moving.take() {
@@ -843,6 +869,9 @@ impl Prepare {
         self.refresh(s);
         if self.track.is_open() && key == Key::Escape {
             self.track_press(s, Tk::Close);
+            return true;
+        }
+        if key == Key::Escape && self.desk.lane.menu.take().is_some() {
             return true;
         }
         if self.section == MIX {
@@ -904,6 +933,7 @@ impl Prepare {
                 }
             }
             Key::Escape if self.sheet => self.press(s, Prep::CloseSheet),
+            Key::Char('t') if in_sets && !m.ctrl => self.press(s, Prep::Lane(Ln::Mode)),
             Key::Tab if m.ctrl => self.press(s, Prep::Section((self.section + 1) % SECTIONS.len() as u8)),
             _ => return false,
         }
@@ -1015,6 +1045,9 @@ impl Prepare {
             }
         }
         self.edit_sheet(p, s, all);
+        if self.section == SETS {
+            self.lane_menu(p, s, all);
+        }
         if let Some((row, (x, y))) = self.carry
             && let Some(e) = s.entries.get(row)
         {
@@ -1139,6 +1172,9 @@ impl Prepare {
                 "Make one with NEW SET, then add songs from SONGS or with the + between songs.",
             );
         };
+        if self.desk.lane.on && !st.songs.is_empty() {
+            return self.lane_paint(p, s, &st, Rect::new(r.x, y, r.w, r.y + r.h - y), bh);
+        }
         y = self.tools(p, s, r, y, bh);
         // The set in a line, then what fits next; the songs keep the rest of the room.
         y = self.glance(p, s, &st, Rect::new(r.x + 8.0, y, r.w - 16.0, 0.0), bh);

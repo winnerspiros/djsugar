@@ -76,6 +76,8 @@ pub(super) struct Desk {
     pub(super) drawing: Option<Vec<u8>>,
     pub(super) stroke: Option<usize>,
     pub(super) graph: Rect,
+    /// The set laid out in time, when it is shown so.
+    pub(super) lane: super::lane::Lane,
 }
 
 /// The shape as drawn points, for a finger to start from.
@@ -476,6 +478,7 @@ impl Prepare {
     pub(super) fn tools(&mut self, p: &mut Painter, s: &mut State, r: Rect, y: f32, bh: f32) -> f32 {
         let items = [
             ("PLAY SET", true, Prep::Play),
+            ("TIMELINE", self.desk.lane.on, Prep::Lane(super::Ln::Mode)),
             ("CURVE", self.desk.curving, Prep::Curve),
             ("AUTO ORDER", false, Prep::Order),
             ("PLAN JOINS", false, Prep::PlanAll),
