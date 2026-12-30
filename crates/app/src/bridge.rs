@@ -368,6 +368,7 @@ impl Bridge {
         djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
         djsugar_engine::set_driver(usize::from(s.get(Opt::Driver)));
         djsugar_engine::set_air(s.on(Opt::Air));
+        djsugar_engine::set_vinyl_sound(s.on(Opt::VinylSound));
         djsugar_engine::set_deck_eq(usize::from(s.get(Opt::DeckEq)));
         let engine = AudioEngine::start(reg.clone(), &setup);
         // The app levels each song itself (Command::Gain); the engine's own ReplayGain on top took 3 to 9 dB more off.

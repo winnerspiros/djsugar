@@ -50,6 +50,7 @@ pub enum Opt {
     ListenMix,
     SkipNonMusic,
     VinylStop,
+    VinylSound,
     Stems,
     LyricsByEar,
     ListenPause,
@@ -153,7 +154,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 86] = [
+pub const OPTIONS: [Spec; 87] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -507,6 +508,15 @@ pub const OPTIONS: [Spec; 86] = [
         detail: "How a track stops when paused: dead at once, slowing to a stop as a record does, or playing on as it fades out (and fading back in when played).",
         kind: Kind::Segmented(&PAUSES),
         default: 1,
+    },
+    Spec {
+        opt: Opt::VinylSound,
+        key: "vinyl_sound",
+        title: "Record sound",
+        detail: "Decks play with a record's surface: soft hiss, the odd crackle, which come back as you scratch over them, \
+                 and the platter's rumble.",
+        kind: Kind::Switch,
+        default: 0,
     },
     Spec {
         opt: Opt::Stems,
@@ -1114,6 +1124,7 @@ pub fn page(
             Row::Heading("PLAYING"),
             Row::Opt(Opt::CueMode),
             Row::Opt(Opt::VinylStop),
+            Row::Opt(Opt::VinylSound),
             Row::Opt(Opt::SyncOnPlay),
             Row::Opt(Opt::EndWarning),
             Row::Opt(Opt::SkipNonMusic),

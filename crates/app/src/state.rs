@@ -10870,6 +10870,7 @@ impl State {
             }
             Opt::SampleRate | Opt::Buffer | Opt::LowLatency | Opt::Driver => self.restart_note(),
             Opt::Air => djsugar_engine::set_air(v != 0),
+            Opt::VinylSound => djsugar_engine::set_vinyl_sound(v != 0),
             Opt::DeckEq => djsugar_engine::set_deck_eq(usize::from(v)),
             Opt::BleAuto => {
                 if let Some(d) = &self.desk {
