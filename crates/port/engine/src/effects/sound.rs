@@ -282,3 +282,20 @@ fn turning_a_reverbs_decay_changes_its_size_not_its_level() {
         assert!(levels.iter().all(|&v| v < 4.5), "{kind:?} wet swamps the dry: {levels:?}");
     }
 }
+
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn a_filter_at_full_resonance_sings_without_jumping_out_of_the_mix() {
+    let peak = || {
+        let mut inst = instance(Kind::Filter, &[0.5, 1.0, 0.0]);
+        let n = secs(3.0);
+        let mut phase = 0.0f32;
+        (0..n).fold(0.0f32, |m, i| {
+            phase = (phase + 30.0 * 500f32.powf(i as f32 / n as f32) / SR).fract();
+            let y = inst.process([(TAU * phase).sin() * 0.25; 2])[0];
+            if i > secs(0.2) { m.max(y.abs()) } else { m }
+        })
+    };
+    let gain = db(peak() / 0.25);
+    assert!((5.0..9.0).contains(&gain), "resonant peak {gain} dB");
+}

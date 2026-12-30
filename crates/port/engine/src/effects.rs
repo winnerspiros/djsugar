@@ -2660,16 +2660,20 @@ struct Filter {
     sample_rate: f32,
     lp: Svf,
     hp: Svf,
+    /// The input's level, lowered as the resonance rises, gliding towards `trim_target`.
+    trim: f32,
+    trim_target: f32,
 }
 
 impl Filter {
     fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, lp: Svf::default(), hp: Svf::default() }
+        Self { sample_rate, lp: Svf::default(), hp: Svf::default(), trim: 1.0, trim_target: 1.0 }
     }
 
     fn reset(&mut self) {
         self.lp = Svf::default();
         self.hp = Svf::default();
+        self.trim = self.trim_target;
     }
 
     fn prepare(&mut self, p: &[f32; KNOBS]) {
@@ -2677,18 +2681,22 @@ impl Filter {
         // Low-pass 20 Hz..20 kHz, high-pass 20 Hz..10 kHz.
         let lp_hz = 20.0 * 1000f32.powf(lp);
         let hp_hz = 20.0 * 500f32.powf(hp);
-        let mut q = 0.5 + 4.0 * res * res;
+        let mut q = 0.5 + 3.0 * res * res;
         // Two resonant peaks close together would add up: keep it tamer then.
         if lp < 0.995 && hp > 0.005 && lp_hz < 4.0 * hp_hz {
             q = q.min(1.0);
         }
         self.lp.set(self.sample_rate, lp_hz, q);
         self.hp.set(self.sample_rate, hp_hz, q);
+        // A resonant peak is Q times the passband: part of that is taken back from the input, as an analog filter's
+        // resonance thins the pass band, so a sweep sings without jumping out of the mix.
+        self.trim_target = q.max(1.0).powf(-0.3);
     }
 
     #[inline]
     fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
-        let y = self.lp.process(x)[0];
+        glide(&mut self.trim, self.trim_target);
+        let y = self.lp.process([x[0] * self.trim, x[1] * self.trim])[0];
         self.hp.process(y)[2]
     }
 }
