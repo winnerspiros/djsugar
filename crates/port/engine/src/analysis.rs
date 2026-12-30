@@ -1014,6 +1014,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_beats_bars_outvote_a_stray_repeated_interval() {
         // A beat at 120 BPM, and as many again of pairs of hits 90 frames (133 BPM) apart at random: the pairs
         // match their own interval as well as the beat does its own, but only the beat comes round again a bar on.

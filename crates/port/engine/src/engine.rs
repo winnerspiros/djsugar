@@ -5671,6 +5671,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn stems_sent_alone_are_silent_where_the_song_is_not_separated_yet() {
         let n = 2 * crate::stems::CHUNK;
         let audio = Audio::from_frames(SR as u32, vec![[0.5; 2]; n]);
