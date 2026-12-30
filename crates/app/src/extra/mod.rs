@@ -45,10 +45,10 @@ pub struct Job {
     pub total: u64,
 }
 
-/// A preview picture: asked for, there to draw by its key, or not to be had.
+/// A preview picture: asked for, there to draw by its key from the clock it came at, or not to be had.
 pub enum Pic {
     Asked,
-    Ready(u64, Picture),
+    Ready(u64, Picture, f32),
     None,
 }
 
@@ -175,7 +175,7 @@ pub fn grid(r: Rect, n: usize, top: f32) -> (Vec<Rect>, usize) {
     let (cw, x0) = width(r);
     let cols = (((cw + GAP) / (CARD_MIN + GAP)).floor() as usize).clamp(1, 4);
     let w = (cw - GAP * (cols - 1) as f32) / cols as f32;
-    let h = 290.0;
+    let h = 340.0;
     let cards = (0..n)
         .map(|k| Rect::new(x0 + (k % cols) as f32 * (w + GAP), top + (k / cols) as f32 * (h + GAP), w, h))
         .collect();
@@ -306,8 +306,7 @@ fn tabs(p: &mut Painter, s: &mut State, x: f32, y: f32, w: f32, calm: bool) -> f
     let mut under = (x, 0.0);
     for (n, k) in kinds.iter().enumerate() {
         let on = *k == s.extra.tab;
-        let count = s.extra.list.iter().filter(|i| i.kind() == *k).count();
-        let label = if count > 0 { format!("{} {count}", k.label()) } else { k.label().to_owned() };
+        let label = tab_label(&s.extra, *k);
         let tw = p.text_width(st(on), &label) + 28.0;
         let b = Rect::new(at, y, tw, h);
         let t = Target::Extra(Tap::Tab(n as u8));
@@ -329,6 +328,14 @@ fn tabs(p: &mut Painter, s: &mut State, x: f32, y: f32, w: f32, calm: bool) -> f
     };
     p.rect(ux, y + h - 3.0, uw, 3.0, 1.5, ACCENT);
     y + h
+}
+
+/// A kind's tab: its name, and how many it lists when there are any.
+fn tab_label(e: &Extra, k: Kind) -> String {
+    match e.list.iter().filter(|i| i.kind() == k).count() {
+        0 => k.label().to_owned(),
+        n => format!("{} {n}", k.label()),
+    }
 }
 
 /// Grey cards with light passing over them while the list comes; returns their foot.
@@ -455,7 +462,9 @@ fn card(p: &mut Painter, s: &mut State, n: usize, k: usize, c: Rect, calm: bool)
     p.outlined(d.x, d.y, d.w, d.h, 18.0, fade(PANEL, alpha), if focused { 2.0 } else { 1.0 }, fade(edge, alpha));
     let art = Rect::new(d.x + 8.0, d.y + 8.0, d.w - 16.0, 132.0);
     p.gradient(art.x, art.y, art.w, art.h, 13.0, fade(kc, alpha * 0x50 / 255), fade(kc, alpha * 0x12 / 255), 0.0, 0);
-    if !preview(p, s, &item, art, alpha) {
+    if preview(p, s, &item, art, alpha) {
+        p.layer();
+    } else {
         let (cx, cy) = (art.x + art.w * 0.5, art.y + art.h * 0.5);
         p.glow(cx - 40.0, cy - 40.0, 80.0, 80.0, 40.0, 30.0, fade(kc, alpha * 0x30 / 255));
         mark(p, item.kind(), cx, cy, 1.6, fade(kc, alpha));
@@ -494,7 +503,7 @@ fn card(p: &mut Painter, s: &mut State, n: usize, k: usize, c: Rect, calm: bool)
     let meta = meta.join("  \u{b7}  ");
     p.text_in(tx, art.y + art.h + 50.0, tw, theme::style(12.5, Weight::Regular, fade(DIM, alpha)), &meta);
     let st = theme::style(13.0, Weight::Regular, fade(TEXT, alpha * 0xa8 / 255));
-    for (row, l) in wrap(p, st, &item.summary, tw).iter().take(2).enumerate() {
+    for (row, l) in wrap(p, st, &item.summary, tw).iter().take(3).enumerate() {
         p.text_in(tx, art.y + art.h + 74.0 + row as f32 * 18.0, tw, st, l);
     }
     hit(s, d, tc);
@@ -597,12 +606,14 @@ fn t_index(t: Target) -> u32 {
     }
 }
 
-/// The item's first preview over `art`, asked for when it is not here yet; false while there is none.
+/// The item's first preview over `art`, kept no bigger than a picture cell so the cut is in its pixels; asked for
+/// when it is not here yet; false while there is none.
 fn preview(p: &mut Painter, s: &mut State, item: &Item, art: Rect, alpha: u32) -> bool {
     let Some(path) = item.previews.first() else { return false };
     match s.extra.pictures.get(path) {
-        Some(Pic::Ready(key, pic)) => {
-            let tint = fade(rgb(0xffffff), alpha);
+        Some(Pic::Ready(key, pic, at)) => {
+            let come = ease((s.extra.springs.clock - at) / 0.35);
+            let tint = fade(rgb(0xffffff), (alpha as f32 * come) as u32);
             let want = art.w / art.h;
             let (w, h) = (pic.w as f32, pic.h as f32);
             let cut = if w / h > want {
@@ -633,7 +644,10 @@ fn preview(p: &mut Painter, s: &mut State, item: &Item, art: Rect, alpha: u32) -
                         }
                     }),
                 };
-                let _ = tx.send(Came::Picture(path, bytes.and_then(|b| crate::skin::picture::decode(b, 720))));
+                let _ = tx.send(Came::Picture(
+                    path,
+                    bytes.and_then(|b| crate::skin::picture::decode(b, sugar_ui::CELL as u32)),
+                ));
             });
             false
         }
@@ -683,17 +697,12 @@ mod tests {
     fn listed(s: &mut State) {
         let text =
             std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/mods/catalogue.json"));
-        let mut list = catalogue::parse(&text.unwrap()).unwrap().items;
-        list.push(Item {
-            id: "crate-digger".into(),
-            kind: Some(Kind::Pack),
-            name: "Crate Digger Drums".into(),
-            author: "Sugar Lab".into(),
-            version: "1.2".into(),
-            summary: "Dusty breaks, kicks and snares cut on the beat, ready for the sampler.".into(),
-            size: 18_400_000,
-            ..Item::default()
-        });
+        let list = catalogue::parse(&text.unwrap()).unwrap().items;
+        for path in list.iter().flat_map(|i| i.previews.first()) {
+            let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site").join(path));
+            let pic = crate::skin::picture::decode(bytes.unwrap(), sugar_ui::CELL as u32).unwrap();
+            s.extra.pictures.insert(path.clone(), Pic::Ready(path.len() as u64 | 1 << 40, pic, -10.0));
+        }
         s.extra.list = list;
         s.extra.asked = true;
     }
@@ -782,6 +791,44 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_counts_only_what_it_has_and_an_empty_one_says_so() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Extra;
+        listed(&mut s);
+        let packs = s.extra.list.iter().filter(|i| i.kind() == Kind::Pack).count();
+        assert_eq!(
+            tab_label(&s.extra, Kind::Pack),
+            if packs == 0 { "Sample packs".into() } else { format!("Sample packs {packs}") }
+        );
+        assert_eq!(
+            tab_label(&s.extra, Kind::Skin),
+            format!("Skins {}", s.extra.list.iter().filter(|i| i.kind() == Kind::Skin).count())
+        );
+        s.extra.tab = Kind::Pack;
+        let mut p = painter();
+        frames(&mut s, &mut p, (1920.0, 1080.0), 1.0, 2);
+        let cards = s.hits.iter().filter(|h| matches!(h.target, Target::Extra(Tap::Card(_)))).count();
+        assert_eq!(cards, packs);
+    }
+
+    #[test]
+    fn a_summary_ends_above_the_button_row() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Extra;
+        listed(&mut s);
+        s.extra.list.iter_mut().for_each(|i| i.summary = "word ".repeat(80));
+        s.extra.tab = Kind::Skin;
+        s.extra.springs.step = Some(1.0);
+        let mut p = painter();
+        for (w, scale) in [(1920.0, 1.0), (1366.0, 1.0), (2316.0, 2.6)] {
+            frames(&mut s, &mut p, (w, 1080.0), scale, 3);
+            for c in s.hits.iter().filter(|h| matches!(h.target, Target::Extra(Tap::Card(_)))) {
+                assert!(c.rect.y + 148.0 + 74.0 + 2.0 * 18.0 + 4.0 <= c.rect.y + c.rect.h - 58.0, "{w}: {:?}", c.rect);
+            }
+        }
+    }
+
+    #[test]
     fn with_reduce_motion_the_cards_are_in_place_at_once() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.settings.set(crate::settings::Opt::Calm, 1);
@@ -835,7 +882,7 @@ mod tests {
             ("desktop-mods", 1920.0, 1080.0, 1.0, Kind::Mod, 0),
             ("desktop-skins", 1920.0, 1080.0, 1.0, Kind::Skin, 0),
             ("laptop-skins", 1366.0, 768.0, 1.0, Kind::Skin, 0),
-            ("laptop-packs", 1366.0, 768.0, 1.0, Kind::Pack, 0),
+            ("laptop-packs-empty", 1366.0, 768.0, 1.0, Kind::Pack, 0),
             ("phone-skins", 2316.0, 1080.0, 2.6, Kind::Skin, 0),
             ("phone-mods", 2316.0, 1080.0, 2.6, Kind::Mod, 0),
             ("small-phone-skins", 1600.0, 720.0, 2.0, Kind::Skin, 0),

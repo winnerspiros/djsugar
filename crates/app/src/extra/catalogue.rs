@@ -223,27 +223,33 @@ pub(crate) mod tests {
         let site = repo.join("site");
         let notes = Manifest::parse(&std::fs::read(site.join("mods/notes.txt")).unwrap_or_default());
         let mut items: Vec<(Kind, String, Value)> = Vec::new();
-        let add = |kind: Kind, id: String, mut v: Value, items: &mut Vec<(Kind, String, Value)>| {
+        let add = |kind: Kind, id: String, look: &str, mut v: Value, items: &mut Vec<(Kind, String, Value)>| {
             let note = |k: &str| notes.get(&format!("{id}.{k}")).unwrap_or("").to_owned();
-            let previews: Vec<&str> =
-                notes.get(&format!("{id}.previews")).unwrap_or("").split(',').map(str::trim).collect();
-            let previews: Vec<&str> = previews.into_iter().filter(|p| !p.is_empty()).collect();
-            for p in &previews {
-                if !site_path(p) || !site.join(p).is_file() {
-                    return Err(format!("notes.txt: {id}'s preview {p} is not on the site"));
-                }
-            }
+            let img = format!("img/{}s", kind.name());
+            let head = format!("{look}-");
+            let mut previews: Vec<String> = std::fs::read_dir(site.join(&img))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with(&head) && n.ends_with(".webp"))
+                .map(|n| format!("{img}/{n}"))
+                .collect();
+            previews.sort_by_key(|p| (!p.ends_with("-card.webp"), p.clone()));
             v["id"] = json!(id);
             v["kind"] = json!(kind.name());
             v["summary"] = json!(note("summary"));
             v["licence"] = json!(note("licence"));
             v["previews"] = json!(previews);
             items.push((kind, id, v));
-            Ok(())
+            Ok::<(), String>(())
         };
         let mut files = Vec::new();
         walk(&site.join("mods"), &mut files);
-        let built: Vec<String> = crate::skin::BUILT_IN.iter().map(|b| b.0.to_owned()).collect();
+        let built = |name: &str| {
+            let named = |t: &[u8]| Manifest::parse(t).get("name").is_some_and(|n| n == name);
+            crate::skin::BUILT_IN.iter().find(|b| named(b.1)).map(|b| b.0)
+        };
         for path in files {
             let rel = path.strip_prefix(&site).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
             let Some(format) = formats::by_name(&rel) else { continue };
@@ -252,13 +258,14 @@ pub(crate) mod tests {
             crate::mods::route::check(format, &bytes).map_err(|e| format!("{rel}: {e}"))?;
             let m = head(format, &bytes).map_err(|e| format!("{rel}: {e}"))?;
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let id = m.get("id").map_or(stem, str::to_owned);
             let get = |k: &str| m.get(k).unwrap_or("").to_owned();
+            let inside = (kind == Kind::Skin).then(|| built(&get("name"))).flatten();
+            let id = inside.map_or_else(|| m.get("id").map_or(stem.clone(), str::to_owned), str::to_owned);
             let v = json!({
                 "name": get("name"), "author": get("author"), "version": get("version"), "min_app": get("min_app"),
-                "size": bytes.len(), "sha256": sha256(&bytes), "file": rel, "builtin": built.contains(&id),
+                "size": bytes.len(), "sha256": sha256(&bytes), "file": rel, "builtin": inside.is_some(),
             });
-            add(kind, id, v, &mut items)?;
+            add(kind, id, &stem, v, &mut items)?;
         }
         for (id, text) in crate::skin::BUILT_IN {
             if items.iter().any(|i| i.1 == id) {
@@ -267,7 +274,7 @@ pub(crate) mod tests {
             let m = Manifest::parse(text);
             let get = |k: &str| m.get(k).unwrap_or("").to_owned();
             let v = json!({ "name": get("name"), "author": get("author"), "version": get("version"), "builtin": true });
-            add(Kind::Skin, id.to_owned(), v, &mut items)?;
+            add(Kind::Skin, id.to_owned(), id, v, &mut items)?;
         }
         items.sort_by(|a, b| (a.0 as u8, &a.1).cmp(&(b.0 as u8, &b.1)));
         let all = json!({ "schema": SCHEMA, "items": items.into_iter().map(|i| i.2).collect::<Vec<_>>() });
@@ -360,6 +367,14 @@ pub(crate) mod tests {
             assert_eq!((bytes.len() as u64, sha256(&bytes)), (i.size, i.sha256.clone()), "{}", i.id);
         }
         assert!(c.items.iter().any(|i| i.id == "ccmixter" && i.kind == Some(Kind::Mod)));
-        assert!(c.items.iter().filter(|i| i.built_in).count() >= crate::skin::BUILT_IN.len());
+        for (id, _) in crate::skin::BUILT_IN {
+            let i = c.items.iter().find(|i| i.id == id && i.built_in).unwrap_or_else(|| panic!("{id} is listed"));
+            if repo.join(format!("site/mods/skins/{}", i.file.rsplit('/').next().unwrap_or(""))).is_file() {
+                assert!(i.previews.iter().any(|p| p.ends_with("-card.webp")), "{id} has its card picture");
+            }
+        }
+        for p in c.items.iter().flat_map(|i| &i.previews) {
+            assert!(repo.join("site").join(p).is_file(), "{p} is on the site");
+        }
     }
 }

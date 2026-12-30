@@ -26,7 +26,7 @@ impl State {
                             use std::hash::{Hash, Hasher};
                             let mut h = std::collections::hash_map::DefaultHasher::new();
                             ("extra", &path).hash(&mut h);
-                            Pic::Ready(h.finish() | 1, pic)
+                            Pic::Ready(h.finish() | 1, pic, self.extra.springs.clock)
                         }
                         Err(why) => {
                             crate::log::note(&format!("extra: picture {path}: {why}"));

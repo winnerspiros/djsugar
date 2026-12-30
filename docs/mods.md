@@ -188,7 +188,8 @@ cargo xtask catalogue
 ```
 
 reads every `.djsmod`, `.djsskin`, `.djspack` and `.djscon` under `site/mods/` (checked by the app's own reader),
-the built-in skins in `res/skins/`, and `site/mods/notes.txt` for each item's summary, licence and previews. The
+the built-in skins in `res/skins/`, `site/mods/notes.txt` for each item's summary and licence, and its previews
+from `site/img/<kind>s/<file name>-*.webp` (the `-card` one first). The
 test `the_committed_catalogue_matches_the_files_on_the_site` fails when the committed file differs from what the
 files make, so a file added, changed or removed without running it is caught.
 
@@ -221,10 +222,11 @@ files make, so a file added, changed or removed without running it is caught.
 | `id` | Letters, digits, `-` and `_`, unique in the list: a mod's `id` from `mod.txt`, else the file's name. |
 | `kind` | `mod`, `skin`, `pack` (shown as Sample packs) or `controller`. Unknown kinds are left out. |
 | `name`, `author`, `version`, `min_app` | From the file's own `mod.txt`, `skin.txt`, `pack.txt` or `controller.txt`. |
-| `summary`, `licence`, `previews` | From `notes.txt`. Previews are paths on the site; at most four are used. |
+| `summary`, `licence` | From `notes.txt`. |
+| `previews` | Every `site/img/<kind>s/<file name>-*.webp`, as paths on the site, `-card` first; the app shows the first. |
 | `size`, `sha256` | The file's real size in bytes and SHA-256. The app checks both before it installs anything. |
 | `file` | The download, relative to the site's root. Empty for a built-in skin with no download. |
-| `builtin` | The skin ships inside the app (its `res/skins/<id>` folder): always there, worn from the card, never removed. A file of a built-in skin is named after that folder. |
+| `builtin` | The skin ships inside the app (its `res/skins/<id>` folder, matched by its `name`): always there, worn from the card, never removed. Its `id` is the folder's, its file and previews keep the site's name. |
 
 Fields neither side knows are passed over, so a later schema 1 may add some. The app reads at most 256 KB and 500
 items. It keeps the last good copy, and pictures and downloads, in `extra/` in its data folder. With no network it

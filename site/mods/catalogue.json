@@ -18,22 +18,57 @@
     {
       "author": "DJ Sugar",
       "builtin": true,
+      "file": "mods/skins/default.djsskin",
       "id": "default",
       "kind": "skin",
       "licence": "Part of DJ Sugar",
+      "min_app": "",
       "name": "Default",
-      "previews": [],
+      "previews": [
+        "img/skins/default-card.webp",
+        "img/skins/default-dj.webp",
+        "img/skins/default-player.webp"
+      ],
+      "sha256": "eecb6a7222f85587c19985bada16edb60de6917e1cc27ed8d883210daf6ca70f",
+      "size": 1018,
       "summary": "The look DJ Sugar ships with: dark glass, pink and the four stem colours.",
       "version": "1"
     },
     {
       "author": "DJ Sugar",
       "builtin": true,
+      "file": "mods/skins/sugar-donut.djsskin",
+      "id": "donut",
+      "kind": "skin",
+      "licence": "Part of DJ Sugar",
+      "min_app": "",
+      "name": "Sugar Donut",
+      "previews": [
+        "img/skins/sugar-donut-card.webp",
+        "img/skins/sugar-donut-dj.webp",
+        "img/skins/sugar-donut-player.webp"
+      ],
+      "sha256": "eb8223f3ecfa18711cdb7b4aaf1351fedc59b75f59a3487de410dfb37d378ecb",
+      "size": 33059,
+      "summary": "Deep chocolate grounds, cream words, pink glaze and sprinkles of cyan, yellow and mint.",
+      "version": "1"
+    },
+    {
+      "author": "DJ Sugar",
+      "builtin": true,
+      "file": "mods/skins/true-oled.djsskin",
       "id": "oled",
       "kind": "skin",
       "licence": "Part of DJ Sugar",
+      "min_app": "",
       "name": "True OLED",
-      "previews": [],
+      "previews": [
+        "img/skins/true-oled-card.webp",
+        "img/skins/true-oled-dj.webp",
+        "img/skins/true-oled-player.webp"
+      ],
+      "sha256": "37d18d6492ea0cda9daedb9fdbd636eb23b6b0c93775b0f76c88db4019b2010d",
+      "size": 1029,
       "summary": "Every background pure black, so an OLED screen turns those pixels off and saves its battery.",
       "version": "1"
     }
