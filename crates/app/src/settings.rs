@@ -1021,6 +1021,10 @@ pub enum Row {
     Unbind,
     /// This build, the last look for updates, and what was found, by what each needs.
     Updates,
+    /// A skin for the DJ screens (0) or the player (1), by its place in that list: tapped, it is worn.
+    Skin(u8, u16),
+    /// One of the folders the user's things are kept in, by its place: how many it holds, and opening it.
+    Folder(u8),
 }
 
 pub const PAGES: [&str; 11] = [
@@ -1252,8 +1256,12 @@ pub fn page(
             ]
         }
         6 => vec![
-            Row::Heading("LOOK"),
-            Row::Opt(Opt::Skin),
+            Row::Heading("DJ SKIN"),
+            Row::Heading("PLAYER SKIN"),
+            Row::Action(crate::state::Target::SkinImport, "Import a skin".into()),
+            Row::Action(crate::state::Target::SkinExport(0), "Export the DJ skin".into()),
+            Row::Action(crate::state::Target::SkinExport(1), "Export the player skin".into()),
+            Row::Action(crate::state::Target::SkinReset, "Back to Default".into()),
             Row::Heading("SIZE"),
             Row::Opt(Opt::UiScale),
             Row::Opt(Opt::LockRotation),
@@ -1276,6 +1284,9 @@ pub fn page(
             }
             v.extend(roots.iter().map(|r| Row::Info("Folder", r.display().to_string())));
             v.push(Row::Rescan);
+            v.push(Row::Heading("MY FILES"));
+            v.extend((0..crate::mods::folders::FOLDERS.len() as u8).map(Row::Folder));
+            v.push(Row::Action(crate::state::Target::OwnImport, "Import a DJ Sugar file".into()));
             v
         }
         _ => vec![

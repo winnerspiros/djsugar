@@ -249,6 +249,16 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     if settings::PAGES.get(page) == Some(&"Controllers") {
         controller_rows(s, &mut rows);
     }
+    if s.skins.looked_for != s.prefs {
+        s.skins.looked_for = s.prefs;
+        s.skins.look_again();
+    }
+    for (part, head) in ["DJ SKIN", "PLAYER SKIN"].into_iter().enumerate() {
+        if let Some(at) = rows.iter().position(|r| matches!(r, Row::Heading(h) if *h == head)) {
+            let n = s.skins.listed[part].len().min(usize::from(u16::MAX));
+            rows.splice(at + 1..at + 1, (0..n).map(|i| Row::Skin(part as u8, i as u16)));
+        }
+    }
     if page == 0 {
         sound_rows(s, &mut rows);
     }
@@ -472,6 +482,8 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         | Row::Country(..)
         | Row::Clock(..)
         | Row::Own(..)
+        | Row::Skin(..)
+        | Row::Folder(..)
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
         Row::Route(_) => 56.0,
@@ -721,6 +733,64 @@ fn info(p: &mut Painter, r: Rect, title: Style, small: Style, label: &str, value
     h
 }
 
+/// A skin in a part's list: its name and maker, whether it is worn, and Delete when it is the user's own.
+fn skin_row(p: &mut Painter, s: &mut State, r: Rect, part: u8, n: u16) -> f32 {
+    let Some(l) = s.skins.listed[usize::from(part.min(1))].get(usize::from(n)).cloned() else { return 0.0 };
+    let worn = l.broken.is_none() && s.skins.worn(crate::skin::Part::BOTH[usize::from(part.min(1))]).id == l.id;
+    let title = Style::new(13.0, Weight::Regular, if worn { theme::ACCENT } else { theme::TEXT });
+    let note = match (&l.broken, worn) {
+        (Some(why), _) => format!("Skipped: {why}"),
+        (None, true) => "Worn".into(),
+        (None, false) if l.author.is_empty() => String::new(),
+        (None, false) => format!("by {}", l.author),
+    };
+    let bw = if l.path.is_some() { 80.0 } else { 0.0 };
+    hit(s, Rect::new(r.x, r.y, r.w - bw, 44.0), Target::SkinWear(part, n));
+    let room = Rect::new(r.x, r.y, r.w - bw - if bw > 0.0 { 8.0 } else { 0.0 }, r.h);
+    info(p, room, title, small_style(), &l.name, &note);
+    if l.path.is_some() {
+        let sure = s.skin_sure.as_deref() == Some(l.id.as_str());
+        let b = Rect::new(r.x + r.w - bw, r.y + 8.0, bw, 28.0);
+        let t = Target::SkinDelete(part, n);
+        let fill = if sure {
+            theme::ACCENT
+        } else if s.pressed(t) {
+            theme::PRESSED
+        } else {
+            theme::CONTROL
+        };
+        p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
+        theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), if sure { "Delete?" } else { "Delete" });
+        hit(s, b, t);
+    }
+    44.0
+}
+
+/// One of the user's folders: what it is for, how many files it holds and how many were skipped, and Open.
+fn folder_row(p: &mut Painter, s: &mut State, r: Rect, n: u8) -> f32 {
+    let Some(&(_, name, title)) = crate::mods::folders::FOLDERS.get(usize::from(n)) else { return 0.0 };
+    let seen = s.skins.looked.get(usize::from(n));
+    let mut note = format!("{name} \u{b7} {}", seen.map_or(0, |l| l.count));
+    if let Some((file, why)) = seen.and_then(|l| l.skipped.first()) {
+        note += &format!(" \u{b7} skipped {file}: {why}");
+    }
+    let bw = 72.0;
+    info(
+        p,
+        Rect::new(r.x, r.y, r.w - bw - 8.0, r.h),
+        Style::new(13.0, Weight::Regular, theme::TEXT),
+        small_style(),
+        title,
+        &note,
+    );
+    let b = Rect::new(r.x + r.w - bw, r.y + 8.0, bw, 28.0);
+    let t = Target::FolderOpen(n);
+    p.outlined(b.x, b.y, b.w, b.h, 6.0, if s.pressed(t) { theme::PRESSED } else { theme::CONTROL }, 1.0, theme::BORDER);
+    theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), "Open");
+    hit(s, b, t);
+    44.0
+}
+
 /// The look of the small words under a row's name.
 fn small_style() -> Style {
     Style::new(11.5, Weight::Regular, theme::DIM)
@@ -840,6 +910,8 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
             p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
             44.0
         }
+        Row::Skin(part, n) => skin_row(p, s, r, *part, *n),
+        Row::Folder(n) => folder_row(p, s, r, *n),
         Row::Bluetooth(label, value) => info(p, r, title, small, label, value),
         Row::Mapping(i, name, picked) => {
             hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::CtlMapping(*i));
