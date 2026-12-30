@@ -2035,7 +2035,7 @@ pub struct State {
     pub telemetry: Telemetry,
     /// Where each deck was when the engine last told of it moving on, and when that was.
     told: [(f64, std::time::Instant); DECKS],
-    pub decks: [DeckUi; DECKS],
+    pub decks: Box<[DeckUi; DECKS]>,
     pub crossfader: f32,
     /// The mixer as last read from the engine: what differs next time was moved there, by a controller.
     seen_mixer: crate::bridge::Mixer,
@@ -2605,7 +2605,7 @@ pub struct State {
     /// A ready mix from Prepare playing on the decks as made.
     pub readymix: Option<Box<crate::readymix::Run>>,
     /// Each deck's rendered mix's songs from its cue sheet, by load number.
-    pub(crate) chapters: [Option<(u64, crate::readymix::Chapters)>; DECKS],
+    pub(crate) chapters: Box<[Option<(u64, crate::readymix::Chapters)>; DECKS]>,
 }
 
 /// Where the videos' clock for their hits starts.
@@ -2706,7 +2706,7 @@ impl State {
             telemetry: Telemetry::default(),
             seen_mixer: Default::default(),
             told: [(0.0, std::time::Instant::now()); DECKS],
-            decks: std::array::from_fn(|d| DeckUi { stem_levels: levels.stems[d], ..DeckUi::new() }),
+            decks: Box::new(std::array::from_fn(|d| DeckUi { stem_levels: levels.stems[d], ..DeckUi::new() })),
             fx_more: levels.fx,
             sound_sets: levels.sounds,
             sample_pick: 0,
@@ -3045,7 +3045,7 @@ impl State {
             flow_last: None,
             flow_ease: [None; 2],
             readymix: None,
-            chapters: std::array::from_fn(|_| None),
+            chapters: Box::new(std::array::from_fn(|_| None)),
         };
         let was_oled = s.settings.get(crate::settings::Opt::Skin) == 1;
         s.skins = crate::skin::store::Skins::load(crate::store::dir(), was_oled);

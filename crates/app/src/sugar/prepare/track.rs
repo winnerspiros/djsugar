@@ -851,7 +851,7 @@ impl Prepare {
     }
 
     /// The editor's keys: Space hears, 1 to 8 a pad, arrows a beat (with Shift a bar), + and - zoom, T taps,
-    /// [ and ] nudge the grid, L confirms it, M a memory cue, I and O the intro's end and the outro's start,
+    /// `[` and `]` nudge the grid, L confirms it, M a memory cue, I and O the intro's end and the outro's start,
     /// Delete clears the picked pad.
     pub(super) fn track_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         if m.ctrl || m.alt || s.naming_track.is_some() {

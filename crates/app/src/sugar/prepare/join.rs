@@ -471,7 +471,7 @@ impl Prepare {
         true
     }
 
-    /// The editor's keys on a desk: 1 to 8 the way, [ and ] the length, arrows slide the songs, Space hears it.
+    /// The editor's keys on a desk: 1 to 8 the way, `[` and `]` the length, arrows slide the songs, Space hears it.
     pub(super) fn join_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         let Some(i) = self.join else { return false };
         let Some(j) = self.join_shown(i) else { return false };
