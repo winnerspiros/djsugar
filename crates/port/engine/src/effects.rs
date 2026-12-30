@@ -3481,6 +3481,8 @@ mod utility;
 mod bench;
 #[cfg(test)]
 mod quality;
+#[cfg(test)]
+mod sound;
 
 #[cfg(test)]
 mod tests {

@@ -38,7 +38,7 @@ pub(super) fn drums(frames: usize) -> Vec<f32> {
         .collect()
 }
 
-fn write_wav(name: &str, frames: &[[f32; 2]]) {
+pub(super) fn write_wav(name: &str, frames: &[[f32; 2]]) {
     let Ok(dir) = std::env::var("FX_RENDER_DIR") else {
         return;
     };
