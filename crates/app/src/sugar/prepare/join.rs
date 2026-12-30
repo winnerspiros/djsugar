@@ -18,6 +18,7 @@ use crate::prepare::set::Pick;
 use crate::prepare::steer::{self, Auto, Grade, LENGTHS, Quality};
 use crate::state::{Key, Mods, State, Target};
 use crate::theme;
+use djsugar_engine::songmap::SongMap;
 
 /// What a press in the join editor touched.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +129,7 @@ pub(super) fn icon(p: &mut Painter, w: Way, r: Rect, ink: u32) {
 }
 
 /// A way's name where a tile is narrow.
-fn short(w: Way) -> &'static str {
+fn nick(w: Way) -> &'static str {
     match w {
         Way::BassSwap => "BASS",
         Way::FilterSweep => "FILTER",
@@ -140,6 +141,42 @@ fn short(w: Way) -> &'static str {
         Way::Brake => "BRAKE",
         Way::Decide => "LATER",
     }
+}
+
+/// `text` broken at its spaces into at most `most` lines that fit `w`; the last line keeps the rest.
+fn wrap(p: &mut Painter, style: Style, text: &str, w: f32, most: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        let full = lines.len() == most;
+        match lines.last_mut() {
+            Some(l) if full || p.text_width(style, &format!("{l} {word}")) <= w => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
+/// The join's line: the way, the parts and keys as it stands, then how safe it is when not good.
+fn said(j: &Join, q: &Quality, ma: &SongMap, mb: &SongMap) -> String {
+    let why = steer::reason(j, ma, mb);
+    if q.grade == Grade::Good { why } else { format!("{why}   {}: {}", q.grade.name(), q.why) }
+}
+
+/// How the tempo is handled, in words.
+fn tempo_words(j: &Join, ma: &SongMap, mb: &SongMap) -> String {
+    if (ma.bpm - mb.bpm).abs() < 0.5 {
+        return format!("Both at {:.0} BPM: nothing to bend", ma.bpm);
+    }
+    let how = match j.tempo {
+        Tempo::Ramp(0) => format!("eased over the {} bars", j.bars.max(1)),
+        Tempo::Ramp(n) => format!("eased over {n} bars"),
+        Tempo::Jump => "jumped as the window opens".into(),
+        Tempo::Keep => "the second kept at the first's".into(),
+    };
+    format!("{:.0} > {:.0} BPM, {how}", ma.bpm, mb.bpm)
 }
 
 pub(super) fn grade_ink(g: Grade) -> u32 {
@@ -509,39 +546,41 @@ impl Prepare {
         let names = format!("{}  >  {}", a.song.title, b.song.title);
         p.text_in(x, r.y + bh * 0.5 + 5.0, (left - mw - 20.0 - x).max(0.0), HEAD, &names);
         let mut y = r.y + bh + 14.0;
-        let why = match &auto {
-            Some(a) if !j.hand => a.why.clone(),
-            _ => steer::reason(&j, &ma, &mb),
-        };
-        let said = if q.grade == Grade::Good { why } else { format!("{why}   {}: {}", q.grade.name(), q.why) };
-        p.text_in(r.x, y, r.w, Style { colour: grade_ink(q.grade), ..SOFT }, &said);
+        p.text_in(r.x, y, r.w, Style { colour: grade_ink(q.grade), ..SOFT }, &said(&j, &q, &ma, &mb));
         y += 10.0;
-        // The ways across as tiles.
-        let tile_h = if narrow { bh } else { bh + 18.0 };
-        let tw = (r.w - gap * 7.0) / 8.0;
-        for (k, w) in STYLES.into_iter().enumerate() {
-            let t = Rect::new(r.x + k as f32 * (tw + gap), y, tw, tile_h);
-            let on = j.style == w;
-            let tint = if on {
-                fade(ACCENT, 0x40)
-            } else {
-                fade(rgb(0xffffff), if s.lit(Target::Prepare(Prep::Jn(Jn::Way(k as u8)))) { 0x1c } else { 0x0b })
-            };
-            p.outlined(t.x, t.y, t.w, t.h, 10.0, tint, 1.0, if on { ACCENT } else { fade(rgb(0xffffff), 0x1c) });
-            let ink = if on { TEXT } else { fade(TEXT, 0xc0) };
-            let iw = if narrow { 18.0f32.min(t.w * 0.25) } else { 26.0f32.min(t.w * 0.3) };
-            icon(p, w, Rect::new(t.x + 8.0, t.y + 9.0, iw, t.h.min(44.0) - 18.0), if on { ACCENT } else { DIM });
-            let tx = t.x + 14.0 + iw;
-            let name = if narrow { short(w).to_string() } else { w.name().to_uppercase() };
-            if narrow {
-                p.text_in(tx, t.y + t.h * 0.5 + 4.0, t.x + t.w - tx - 4.0, Style { colour: ink, ..LABEL }, &name);
-            } else {
-                p.text_in(tx, t.y + 18.0, t.x + t.w - tx - 6.0, Style { colour: ink, ..super::CHIP }, &name);
-                p.text_in(tx, t.y + 34.0, t.x + t.w - tx - 6.0, Style { colour: DIM, ..LABEL }, w.about());
+        // The ways across as tiles; a short screen showing the moves leaves them to the waveforms' page.
+        let short = r.h < 520.0;
+        let mut tip = None;
+        if !short || self.desk.join.page == 0 {
+            let tile_h = if narrow { bh } else { bh + 26.0 };
+            let tw = (r.w - gap * 7.0) / 8.0;
+            for (k, w) in STYLES.into_iter().enumerate() {
+                let t = Rect::new(r.x + k as f32 * (tw + gap), y, tw, tile_h);
+                let on = j.style == w;
+                let lit = s.lit(Target::Prepare(Prep::Jn(Jn::Way(k as u8))));
+                let tint = if on { fade(ACCENT, 0x40) } else { fade(rgb(0xffffff), if lit { 0x1c } else { 0x0b }) };
+                p.outlined(t.x, t.y, t.w, t.h, 10.0, tint, 1.0, if on { ACCENT } else { fade(rgb(0xffffff), 0x1c) });
+                let ink = if on { TEXT } else { fade(TEXT, 0xc0) };
+                let iw = if narrow { 18.0f32.min(t.w * 0.25) } else { 24.0f32.min(t.w * 0.25) };
+                let ih = if narrow { t.h - 18.0 } else { 22.0 };
+                icon(p, w, Rect::new(t.x + 8.0, t.y + (t.h - ih) * 0.5, iw, ih), if on { ACCENT } else { DIM });
+                let tx = t.x + 14.0 + iw;
+                let room = t.x + t.w - tx - 6.0;
+                if narrow {
+                    p.text_in(tx, t.y + t.h * 0.5 + 4.0, room, Style { colour: ink, ..LABEL }, nick(w));
+                } else {
+                    p.text_in(tx, t.y + 19.0, room, Style { colour: ink, ..super::CHIP }, &w.name().to_uppercase());
+                    for (n, line) in wrap(p, LABEL, w.about(), room, 2).iter().enumerate() {
+                        p.text_in(tx, t.y + 34.0 + n as f32 * 12.0, room, Style { colour: DIM, ..LABEL }, line);
+                    }
+                }
+                if lit {
+                    tip = Some((t, w));
+                }
+                hit(s, t, Target::Prepare(Prep::Jn(Jn::Way(k as u8))));
             }
-            hit(s, t, Target::Prepare(Prep::Jn(Jn::Way(k as u8))));
+            y += tile_h + gap;
         }
-        y += tile_h + gap;
         // Length, tempo, key in one row.
         let mut row: Vec<(String, bool, Prep)> = Vec::new();
         let steps: &[u32] = match j.style {
@@ -587,7 +626,6 @@ impl Prepare {
         );
         p.text(x + 4.0, y + bh * 0.5 + 4.0, BODY, &keys);
         // A short screen shows the waveforms or the moves, picked at the row's end.
-        let short = r.h < 520.0;
         if short {
             let page = self.desk.join.page;
             let w = p.text_width(super::CHIP, "WAVES") + 22.0;
@@ -597,27 +635,34 @@ impl Prepare {
             chip(p, s, Rect::new(px + w + 6.0, y, mw, bh), "MOVES", page == 1, Prep::Jn(Jn::Page(1)));
         }
         y += bh + gap;
-        // The tools at the foot; the grid and the moves share what is left.
+        // The tools at the foot; the waveforms take most of what is left, the moves the rest, on one bar grid.
         let foot = r.y + r.h - bh;
         let room = (foot - gap - y).max(80.0);
+        let gutter = if narrow { 40.0 } else { 56.0 };
+        let span = (-f64::from(AROUND), f64::from(j.bars.max(1) + AROUND));
         let (grid, moves) = if short {
             let all = Rect::new(r.x, y, r.w, room);
             if self.desk.join.page == 0 { (Some(all), None) } else { (None, Some(all)) }
         } else {
-            let moves_h = (room * 0.42).min(280.0);
-            let waves_h = room - moves_h - gap;
-            (Some(Rect::new(r.x, y, r.w, waves_h)), Some(Rect::new(r.x, foot - gap - moves_h, r.w, moves_h)))
+            let waves_h = room * 0.58;
+            (Some(Rect::new(r.x, y, r.w, waves_h)), Some(Rect::new(r.x, y + waves_h + gap, r.w, room - waves_h - gap)))
         };
+        let bars = |g: Rect| Rect::new(g.x + gutter, g.y, g.w - gutter, g.h);
+        self.desk.join.grid = (span.0, span.1, bars(grid.or(moves).unwrap_or(r)));
         if let Some(g) = grid {
-            self.join_grid(p, s, &j, (&a, &b), g);
+            self.join_grid(p, s, &j, (&a, &b), g, gutter);
         }
         if let Some(c) = moves {
-            self.join_lanes(p, s, &j, c, if short { bh } else { bh.min(30.0) });
+            self.join_lanes(p, s, &j, c, gutter, if short { bh } else { bh.min(30.0) });
         }
         self.join_tools(p, s, auto.is_some(), short, Rect::new(r.x, foot, r.w, bh));
+        if let Some((t, w)) = tip {
+            tip_over(p, t, w, r);
+        }
     }
 
-    fn join_grid(&mut self, p: &mut Painter, s: &mut State, j: &Join, (a, b): (&Pick, &Pick), r: Rect) {
+    /// Both songs' rows in `r`, the bars right of `gutter`: the window shaded, the points tagged and dragged.
+    fn join_grid(&mut self, p: &mut Painter, s: &mut State, j: &Join, (a, b): (&Pick, &Pick), r: Rect, gutter: f32) {
         let (Some(ma), Some(mb)) = (a.map.as_deref(), b.map.as_deref()) else { return };
         let len = f64::from(j.bars.max(1));
         let (from, to) = (-f64::from(AROUND), len + f64::from(AROUND));
@@ -627,13 +672,18 @@ impl Prepare {
         let (ha, hb) = (heard(&a.song.path), heard(&b.song.path));
         let sa = Side { map: ma, heard: ha.as_deref(), at: f64::from(j.out_bar), name: &a.song.title, ink: SIDE_A };
         let sb = Side { map: mb, heard: hb.as_deref(), at: f64::from(j.in_bar), name: &b.song.title, ink: SIDE_B };
-        let rows = wave::pair(p, [&sa, &sb], from, to, r);
-        let x_of = |bar: f64| r.x + ((bar - from) / (to - from)) as f32 * r.w;
+        let g = Rect::new(r.x + gutter, r.y, r.w - gutter, r.h);
+        let rows = wave::pair(p, [&sa, &sb], from, to, g);
+        for (row, (word, ink)) in rows.iter().zip([("OUT", SIDE_A), ("IN", SIDE_B)]) {
+            p.rect(r.x, row.y, 3.0, row.h, 1.5, ink);
+            p.text(r.x + 9.0, row.y + row.h * 0.5 + 3.0, Style { colour: ink, ..LABEL }, word);
+        }
+        let x_of = |bar: f64| g.x + ((bar - from) / (to - from)) as f32 * g.w;
         let (w0, w1) = (x_of(0.0), x_of(if j.style.overlaps() { len } else { 0.0 }).max(x_of(0.0) + 3.0));
         let ink = if j.style.overlaps() { ACCENT } else { AMBER };
-        p.rect(w0, r.y + 14.0, w1 - w0, r.h - 14.0, 4.0, fade(ink, 0x1e));
-        p.outlined(w0, r.y + 14.0, w1 - w0, r.h - 14.0, 4.0, 0, 1.5, fade(ink, 0xc0));
-        let shown = (r.y + 14.0, rows[1].y + rows[1].h);
+        p.rect(w0, g.y + 14.0, w1 - w0, g.h - 14.0, 4.0, fade(ink, 0x1e));
+        p.outlined(w0, g.y + 14.0, w1 - w0, g.h - 14.0, 4.0, 0, 1.5, fade(ink, 0xc0));
+        let shown = (g.y + 14.0, rows[1].y + rows[1].h);
         // A's out point and B's in point as handles on the window's left; the right edge sets the length.
         for (k, row) in rows.iter().enumerate() {
             let tag = if k == 0 { format!("OUT  BAR {}", j.out_bar + 1) } else { format!("IN  BAR {}", j.in_bar + 1) };
@@ -656,10 +706,9 @@ impl Prepare {
         }
         if let Some((t0, _, len_s)) = self.desk.join.playing {
             let f = (t0.elapsed().as_secs_f64() / len_s.max(1e-3)).clamp(0.0, 1.0);
-            let x = r.x + f as f32 * r.w;
-            p.rect(x - 1.0, r.y + 14.0, 2.0, r.h - 14.0, 1.0, TEXT);
+            let x = g.x + f as f32 * g.w;
+            p.rect(x - 1.0, g.y + 14.0, 2.0, g.h - 14.0, 1.0, TEXT);
         }
-        self.desk.join.grid = (from, to, r);
         self.desk.join.rows = rows;
     }
 
@@ -670,8 +719,9 @@ impl Prepare {
         }
     }
 
-    /// The lanes' chips, the open lane's two lines over the window with their points to drag, and its bend.
-    fn join_lanes(&mut self, p: &mut Painter, s: &mut State, j: &Join, r: Rect, bh: f32) {
+    /// The lanes' chips and the open lane's two lines on the waveforms' bar grid: its name and scale at the left,
+    /// the window shaded with its points to drag, the level held either side of it.
+    fn join_lanes(&mut self, p: &mut Painter, s: &mut State, j: &Join, r: Rect, gutter: f32, bh: f32) {
         let lane = self.desk.join.lane;
         let cv = j.curves();
         let mut x = r.x;
@@ -688,15 +738,32 @@ impl Prepare {
                 chip(p, s, Rect::new(bx, r.y, w, bh), b.name(), cv.bend[lane] == b, Prep::Jn(Jn::Bend(k as u8)));
             }
         }
-        let gr = Rect::new(r.x + 8.0, r.y + bh + 12.0, r.w - 16.0, (r.h - bh - 20.0).max(20.0));
-        p.rect(gr.x - 8.0, gr.y - 6.0, gr.w + 16.0, gr.h + 12.0, 6.0, theme::WELL);
+        let (from, to, g) = self.desk.join.grid;
+        let well = Rect::new(r.x + gutter, r.y + bh + 8.0, r.w - gutter, (r.h - bh - 8.0).max(40.0));
+        let gr = Rect::new(well.x, well.y + 18.0, well.w, (well.h - 34.0).max(20.0));
+        p.rect(well.x, well.y, well.w, well.h, 6.0, theme::WELL);
+        wave::ruler(p, from, to, Rect::new(g.x, well.y, g.w, well.h), well.y + well.h - 5.0);
+        let x_of = |bar: f64| g.x + ((bar - from) / (to - from).max(1e-3)) as f32 * g.w;
+        let (w0, w1) = (x_of(0.0), x_of(f64::from(j.bars.max(1))));
+        p.rect(w0, well.y, w1 - w0, well.h, 4.0, fade(ACCENT, 0x12));
+        p.outlined(w0, well.y, w1 - w0, well.h, 4.0, 0, 1.0, fade(ACCENT, 0x70));
+        let l = LANES[lane];
+        let scale = if l == chem::Lane::Filter { ["HIGH", "OPEN", "LOW"] } else { ["100", "50", "0"] };
+        p.text_in(r.x, well.y + 10.0, gutter - 6.0, Style { colour: TEXT, ..LABEL }, l.name());
         for k in 0..=4 {
             let yy = gr.y + gr.h * k as f32 / 4.0;
             p.rect(gr.x, yy, gr.w, 1.0, 0.0, fade(TEXT, if k == 2 { 0x20 } else { 0x0c }));
+            if k % 2 == 0 {
+                let word = scale[k / 2];
+                let ww = p.text_width(LABEL, word);
+                p.text(gr.x - ww - 6.0, yy + 3.0, LABEL, word);
+            }
         }
-        let l = LANES[lane];
-        let at = |side: usize, t: f32| (gr.x + t * gr.w, gr.y + gr.h * (1.0 - cv.at(l, side, t)));
+        let at = |side: usize, t: f32| (w0 + t * (w1 - w0), gr.y + gr.h * (1.0 - cv.at(l, side, t)));
         for (side, ink) in [(0, SIDE_A), (1, SIDE_B)] {
+            let (start, end) = (at(side, 0.0), at(side, 1.0));
+            p.line((gr.x, start.1), start, 1.5, fade(ink, 0x70));
+            p.line(end, (gr.x + gr.w, end.1), 1.5, fade(ink, 0x70));
             let steps = 48;
             for k in 0..steps {
                 let (t0, t1) = (k as f32 / steps as f32, (k + 1) as f32 / steps as f32);
@@ -717,42 +784,154 @@ impl Prepare {
             _ => "over the window, from its first bar to its last",
         };
         let sw = p.text_width(LABEL, say);
-        p.text(gr.x + gr.w - sw, gr.y + 10.0, Style { colour: DIM, ..LABEL }, say);
-        p.text(gr.x, gr.y + 10.0, Style { colour: SIDE_A, ..LABEL }, "OUT");
-        p.text(gr.x + 30.0, gr.y + 10.0, Style { colour: SIDE_B, ..LABEL }, "IN");
+        p.text(well.x + well.w - sw - 8.0, well.y + 12.0, Style { colour: DIM, ..LABEL }, say);
+        p.text(well.x + 8.0, well.y + 12.0, Style { colour: SIDE_A, ..LABEL }, "OUT");
+        p.text(well.x + 36.0, well.y + 12.0, Style { colour: SIDE_B, ..LABEL }, "IN");
         self.desk.join.graph = gr;
     }
 
+    /// The tools at the foot in groups: hearing it, steps, the planner's beside the DJ's, the clipboard, every join.
     fn join_tools(&mut self, p: &mut Painter, s: &mut State, has_auto: bool, short: bool, r: Rect) {
         let playing = self.desk.join.preview.is_some() || self.desk.join.playing.is_some();
         let comparing = self.desk.join.comparing;
-        let mut items: Vec<(&str, bool, Prep)> =
-            vec![(if playing { "STOP" } else { "PREVIEW" }, playing, Prep::Jn(Jn::Preview))];
+        let mut groups: Vec<Vec<(&str, bool, Prep)>> = Vec::new();
         if !short {
-            items.extend([("UNDO", false, Prep::Undo), ("REDO", false, Prep::Redo)]);
+            groups.push(vec![("UNDO", false, Prep::Undo), ("REDO", false, Prep::Redo)]);
         }
         if has_auto {
-            items.push(("YOURS", !comparing, Prep::Jn(Jn::Compare(false))));
-            items.push(("AUTO", comparing, Prep::Jn(Jn::Compare(true))));
-            items.push(("RESET TO AUTO", false, Prep::Jn(Jn::Reset)));
+            groups.push(vec![
+                ("YOURS", !comparing, Prep::Jn(Jn::Compare(false))),
+                ("AUTO", comparing, Prep::Jn(Jn::Compare(true))),
+                ("RESET TO AUTO", false, Prep::Jn(Jn::Reset)),
+            ]);
         }
-        items.push(("COPY", false, Prep::Jn(Jn::Copy)));
+        let mut clip = vec![("COPY", false, Prep::Jn(Jn::Copy))];
         if self.desk.join.clip.is_some() {
-            items.push(("PASTE", false, Prep::Jn(Jn::Paste)));
-            items.push(("PASTE TO ALL", false, Prep::Jn(Jn::PasteAll)));
+            clip.extend([("PASTE", false, Prep::Jn(Jn::Paste)), ("PASTE TO ALL", false, Prep::Jn(Jn::PasteAll))]);
         }
-        items.push(("AUTO JOINS", false, Prep::Jn(Jn::AutoAll)));
-        items.push(("REDO ALL", false, Prep::Jn(Jn::RedoAll)));
-        let mut x = r.x;
-        for (label, on, t) in items {
-            let w = (p.text_width(super::CHIP, label) + 22.0).max(r.h);
-            if x + w > r.x + r.w {
-                break;
+        groups.push(clip);
+        groups.push(vec![("AUTO JOINS", false, Prep::Jn(Jn::AutoAll)), ("REDO ALL", false, Prep::Jn(Jn::RedoAll))]);
+        // PREVIEW leads, filled, wider than the rest.
+        let lead = if playing { "STOP" } else { "PREVIEW" };
+        let fit = |p: &Painter, pad: f32, sep: f32, lead_pad: f32| {
+            let rest: f32 =
+                groups.iter().flatten().map(|(l, ..)| (p.text_width(super::CHIP, l) + pad).max(r.h) + 6.0).sum();
+            rest + groups.len() as f32 * sep + p.text_width(super::CHIP, lead) + lead_pad <= r.w
+        };
+        let roomy = fit(p, 22.0, 18.0, 44.0);
+        let (pad, sep) = if roomy { (22.0, 18.0) } else { (14.0, 10.0) };
+        let width = |p: &Painter, label: &str| (p.text_width(super::CHIP, label) + pad).max(r.h);
+        let lw = if roomy {
+            (p.text_width(super::CHIP, lead) + 44.0).max(r.h * 2.6)
+        } else {
+            p.text_width(super::CHIP, lead) + 32.0
+        };
+        let lr = Rect::new(r.x, r.y, lw, r.h);
+        let lit = s.lit(Target::Prepare(Prep::Jn(Jn::Preview)));
+        p.rect(
+            lr.x,
+            lr.y,
+            lr.w,
+            lr.h,
+            lr.h * 0.5,
+            if lit || playing { fade(ACCENT, 0xff) } else { fade(ACCENT, 0xd8) },
+        );
+        let mark = if playing { "\u{25a0}" } else { "\u{25b6}" };
+        let label = format!("{mark}  {lead}");
+        theme::centred(p, lr, Style { colour: rgb(0xffffff), ..super::CHIP }, &label);
+        hit(s, lr, Target::Prepare(Prep::Jn(Jn::Preview)));
+        let mut x = r.x + lw + sep;
+        for group in groups {
+            let mut first = true;
+            for (label, on, t) in group {
+                let w = width(p, label);
+                if x + w > r.x + r.w {
+                    return;
+                }
+                if first && x > r.x + lw + sep {
+                    p.rect(x - sep * 0.5 - 0.5, r.y + r.h * 0.2, 1.0, r.h * 0.6, 0.0, fade(TEXT, 0x30));
+                }
+                first = false;
+                chip(p, s, Rect::new(x, r.y, w, r.h), label, on, t);
+                x += w + 6.0;
             }
-            chip(p, s, Rect::new(x, r.y, w, r.h), label, on, t);
-            x += w + 6.0;
+            x += sep - 6.0;
         }
     }
+
+    /// The join open, told in the side panel: both songs, the parts it leaves and enters, how safe it is and why,
+    /// and how its tempo and key are handled.
+    pub(super) fn join_panel(&mut self, p: &mut Painter, r: Rect) {
+        let Some(i) = self.join else { return };
+        let (Some(j), Some((a, b))) = (self.join_shown(i), self.join_picks(i)) else {
+            return super::empty(p, r, "This join waits", "Both songs need their maps first.");
+        };
+        let (Some(ma), Some(mb)) = (a.map.as_deref(), b.map.as_deref()) else { return };
+        let q = steer::quality(&j, ma, mb);
+        let mut y = r.y + 8.0;
+        p.text(r.x, y + 6.0, LABEL, &format!("JOIN {} OF {}", i + 1, self.set().map_or(1, |x| x.songs.len()) - 1));
+        badge(p, &q, r.x + r.w, y - 4.0, 20.0);
+        y += 26.0;
+        let way = match j.style {
+            Way::Cut | Way::Brake | Way::Decide => j.style.name().to_uppercase(),
+            w => format!("{} OVER {} BARS", w.name().to_uppercase(), j.bars),
+        };
+        p.text_in(r.x, y + 8.0, r.w, HEAD, &way);
+        y += 22.0;
+        for line in wrap(p, SOFT, j.style.about(), r.w, 2) {
+            p.text_in(r.x, y + 4.0, r.w, SOFT, &line);
+            y += 16.0;
+        }
+        y += 12.0;
+        let key = |m: &SongMap, sh: i32| m.key.map_or("-".into(), |k| k.transpose(sh).wheel());
+        let sides =
+            [("LEAVES", &a, ma, j.out_bar, 0, SIDE_A), ("ENTERS", &b, mb, j.in_bar, i32::from(j.shift), SIDE_B)];
+        for (word, pick, m, bar, sh, ink) in sides {
+            let card = Rect::new(r.x, y, r.w, 78.0);
+            p.outlined(card.x, card.y, card.w, card.h, 10.0, fade(ink, 0x14), 1.0, fade(ink, 0x50));
+            p.rect(card.x, card.y + 10.0, 3.0, card.h - 20.0, 1.5, ink);
+            p.text(card.x + 14.0, card.y + 18.0, Style { colour: ink, ..LABEL }, word);
+            p.text_in(card.x + 14.0, card.y + 38.0, card.w - 24.0, BODY, &pick.song.title);
+            let facts = format!("{:.0} BPM   {}   {} at bar {}", m.bpm, key(m, sh), steer::part(m, bar), bar + 1);
+            p.text_in(card.x + 14.0, card.y + 60.0, card.w - 24.0, SOFT, &facts);
+            y += card.h + 8.0;
+        }
+        y += 8.0;
+        let ink = grade_ink(q.grade);
+        p.text(r.x, y + 6.0, Style { colour: ink, ..LABEL }, &format!("{}: WHY", q.grade.name()));
+        y += 20.0;
+        for why in q.why.split(", ") {
+            p.rect(r.x + 2.0, y - 3.0, 4.0, 4.0, 2.0, ink);
+            let mut c = why.chars();
+            let why: String = c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect());
+            p.text_in(r.x + 14.0, y + 1.0, r.w - 14.0, BODY, &why);
+            y += 18.0;
+        }
+        y += 12.0;
+        let shift = match j.shift {
+            0 => String::new(),
+            n => format!(", the second shifted {n:+}"),
+        };
+        let move_word = chem::key_move(ma.key, mb.key.map(|k| k.transpose(i32::from(j.shift)))).0;
+        for (title, line) in [
+            ("TEMPO", tempo_words(&j, ma, mb)),
+            ("KEY", format!("{} > {}: {move_word}{shift}", key(ma, 0), key(mb, i32::from(j.shift)))),
+        ] {
+            p.text(r.x, y + 6.0, LABEL, title);
+            p.text_in(r.x, y + 24.0, r.w, BODY, &line);
+            y += 42.0;
+        }
+    }
+}
+
+/// The full name and line of a way, over the editor under its tile.
+fn tip_over(p: &mut Painter, t: Rect, w: Way, r: Rect) {
+    let text = format!("{}: {}", w.name().to_uppercase(), w.about());
+    let tw = p.text_width(BODY, &text) + 24.0;
+    let x = (t.x + (t.w - tw) * 0.5).clamp(r.x, r.x + r.w - tw);
+    p.layer();
+    p.glass(x, t.y + t.h + 6.0, tw, 30.0, 10.0, fade(theme::PANEL, 0xf0), 0, 1.0);
+    p.text(x + 12.0, t.y + t.h + 25.0, BODY, &text);
 }
 
 #[cfg(test)]
@@ -805,6 +984,27 @@ mod tests {
         tap(&mut s, &mut p, Prep::Undo, DESK);
         assert_eq!(joined(&s, 1).style, Way::BassSwap, "one step back");
         assert_ne!(joined(&s, 1).bars, 32);
+    }
+
+    #[test]
+    fn the_join_line_tells_the_way_picked_not_the_planners() {
+        let (mut s, mut p) = opened(DESK);
+        for (k, w) in STYLES.into_iter().enumerate() {
+            tap(&mut s, &mut p, Prep::Jn(Jn::Way(k as u8)), DESK);
+            let (a, b) = s.prepare.join_picks(1).unwrap();
+            let (ma, mb) = (a.map.unwrap(), b.map.unwrap());
+            let j = joined(&s, 1);
+            assert!(said(&j, &steer::quality(&j, &ma, &mb), &ma, &mb).contains(w.name()), "{w:?}");
+        }
+    }
+
+    #[test]
+    fn a_ways_line_breaks_into_lines_that_fit_with_the_rest_on_the_last() {
+        let (_, mut p) = opened(DESK);
+        let lines = wrap(&mut p, LABEL, "first's voice on second's beat", 70.0, 2);
+        assert_eq!(lines.len(), 2);
+        assert!(p.text_width(LABEL, &lines[0]) <= 70.0);
+        assert_eq!(lines.join(" "), "first's voice on second's beat");
     }
 
     #[test]
@@ -875,6 +1075,11 @@ mod tests {
             super::super::tests::frame(&mut s, &mut p, size.0, size.1);
             tap(&mut s, &mut p, Prep::Jn(Jn::Lane(1)), size);
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-join-bass-swap"));
+            s.prepare_press(Prep::Jn(Jn::Page(0)));
+            super::super::tests::frame(&mut s, &mut p, size.0, size.1);
+            let (x, y) = spot(&s, Prep::Jn(Jn::Way(7)));
+            s.pointer_move(u64::MAX, x, y);
+            super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-join-tip"));
             tap(&mut s, &mut p, Prep::Jn(Jn::Close), size);
             if !s.prepare.desk.lane.on {
                 s.prepare_press(Prep::Lane(super::super::lane::Ln::Mode));

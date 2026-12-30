@@ -1338,7 +1338,9 @@ impl Prepare {
         self.areas[2] = r;
         hit(s, r, Target::Prepare(Prep::Sheet));
         let inner = Rect::new(r.x + 14.0, r.y + 12.0, r.w - 28.0, r.h - 24.0);
-        if !self.fronts().is_empty() {
+        if self.desk.join.open && self.section != SONGS && self.join.is_some() {
+            self.join_panel(p, inner);
+        } else if !self.fronts().is_empty() {
             self.panel(p, s, inner);
         } else if self.pool.is_empty() {
             empty(

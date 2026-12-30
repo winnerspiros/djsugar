@@ -170,7 +170,7 @@ pub fn join_of(p: &Plan, ma: &SongMap, mb: &SongMap) -> Join {
 }
 
 /// The section of `m` bar `bar` is in, as a word.
-fn part(m: &SongMap, bar: u32) -> &'static str {
+pub fn part(m: &SongMap, bar: u32) -> &'static str {
     m.sections.iter().rev().find(|s| s.bar <= bar).map_or("start", |s| s.kind.name())
 }
 

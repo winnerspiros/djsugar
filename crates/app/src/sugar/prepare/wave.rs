@@ -45,32 +45,13 @@ pub(super) struct Side<'a> {
 /// every bar and a stronger one every 4 and 16, each song's sections over its waveform in its own row, and the
 /// bars outside a song left dark. Returns each row's rectangle.
 pub(super) fn pair(p: &mut Painter, sides: [&Side; 2], from: f64, to: f64, r: Rect) -> [Rect; 2] {
-    let ruler = 14.0;
+    let top = 14.0;
     let gap = 4.0;
-    let row = ((r.h - ruler - gap) * 0.5).max(8.0);
+    let row = ((r.h - top - gap) * 0.5).max(8.0);
     let x_of = |bar: f64| r.x + ((bar - from) / (to - from).max(1e-3)) as f32 * r.w;
-    let rows = [Rect::new(r.x, r.y + ruler, r.w, row), Rect::new(r.x, r.y + ruler + row + gap, r.w, row)];
-    p.rect(r.x, r.y + ruler, r.w, r.h - ruler, 6.0, theme::WELL);
-    let per = r.w / (to - from).max(1.0) as f32;
-    let every = [1, 2, 4, 8, 16].into_iter().find(|&n| per * n as f32 >= 26.0).unwrap_or(32);
-    let mut bar = from.ceil() as i64;
-    while (bar as f64) <= to {
-        let x = x_of(bar as f64);
-        let strong = bar % 16 == 0;
-        let alpha = if strong {
-            0x50
-        } else if bar % 4 == 0 {
-            0x2a
-        } else {
-            0x10
-        };
-        p.rect(x - 0.5, r.y + ruler, 1.0, r.h - ruler, 0.0, fade(TEXT, alpha));
-        if bar % every == 0 && x + 20.0 < r.x + r.w {
-            let label = Style { colour: if strong || bar == 0 { TEXT } else { fade(TEXT, 0x90) }, ..LABEL };
-            p.text(x + 2.0, r.y + 10.0, label, &bar.to_string());
-        }
-        bar += 1;
-    }
+    let rows = [Rect::new(r.x, r.y + top, r.w, row), Rect::new(r.x, r.y + top + row + gap, r.w, row)];
+    p.rect(r.x, r.y + top, r.w, r.h - top, 6.0, theme::WELL);
+    ruler(p, from, to, Rect::new(r.x, r.y + top, r.w, r.h - top), r.y + 10.0);
     for (s, row) in sides.into_iter().zip(rows) {
         let m = s.map;
         let second = |x: f32| second_at(m, s.at + from + f64::from((x - r.x) / r.w) * (to - from));
@@ -93,6 +74,32 @@ pub(super) fn pair(p: &mut Painter, sides: [&Side; 2], from: f64, to: f64, r: Re
         p.text_in(r.x + 10.0, row.y + row.h - 7.0, nw - 10.0, Style { colour: s.ink, ..LABEL }, s.name);
     }
     rows
+}
+
+/// The bar lines over `r`, `from` to `to` in bars: one every bar and stronger every 4 and 16, numbered at
+/// `label_y` as often as they fit.
+pub(super) fn ruler(p: &mut Painter, from: f64, to: f64, r: Rect, label_y: f32) {
+    let x_of = |bar: f64| r.x + ((bar - from) / (to - from).max(1e-3)) as f32 * r.w;
+    let per = r.w / (to - from).max(1.0) as f32;
+    let every = [1, 2, 4, 8, 16].into_iter().find(|&n| per * n as f32 >= 26.0).unwrap_or(32);
+    let mut bar = from.ceil() as i64;
+    while (bar as f64) <= to {
+        let x = x_of(bar as f64);
+        let strong = bar % 16 == 0;
+        let alpha = if strong {
+            0x50
+        } else if bar % 4 == 0 {
+            0x2a
+        } else {
+            0x10
+        };
+        p.rect(x - 0.5, r.y, 1.0, r.h, 0.0, fade(TEXT, alpha));
+        if bar % every == 0 && x + 20.0 < r.x + r.w {
+            let label = Style { colour: if strong || bar == 0 { TEXT } else { fade(TEXT, 0x90) }, ..LABEL };
+            p.text(x + 2.0, label_y, label, &bar.to_string());
+        }
+        bar += 1;
+    }
 }
 
 /// The bass, mids and highs of a waveform column, mixed by their shares of its power.
