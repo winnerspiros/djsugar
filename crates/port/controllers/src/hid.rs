@@ -15,7 +15,7 @@ pub struct Product {
 }
 
 /// Parses `0x17cc` or `17cc`: the stock app reads these as hexadecimal either way.
-fn hex(s: &str) -> Option<i64> {
+pub(crate) fn hex(s: &str) -> Option<i64> {
     let s = s.trim();
     let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
     i64::from_str_radix(s, 16).ok()

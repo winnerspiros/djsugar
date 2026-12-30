@@ -1,4 +1,5 @@
 mod ahead;
+pub mod autoopen;
 mod bridge;
 mod choose;
 mod classic;
@@ -1615,6 +1616,31 @@ pub(crate) mod android {
         let Some(app) = APP.get() else { return };
         stage(&app, |env, activity| {
             env.call_method(activity, jni_str!("playing"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
+            Ok(())
+        });
+    }
+
+    /// Turns on or off the activity alias that opens the app when a controller is plugged in.
+    pub(crate) fn open_on_plug(on: bool) {
+        use jni::objects::JValue;
+        use jni::{jni_sig, jni_str};
+        let Some(app) = APP.get() else { return };
+        stage(&app, |env, activity| {
+            let name = env.new_string("app.djsugar.Plugged")?;
+            let sig = jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V");
+            let args = [JValue::Object(activity), JValue::Object(&name)];
+            let alias = env.new_object(jni_str!("android/content/ComponentName"), sig, &args)?;
+            let sig = jni_sig!("()Landroid/content/pm/PackageManager;");
+            let pm = env.call_method(activity, jni_str!("getPackageManager"), sig, &[])?.l()?;
+            // Enabled is 1 and disabled 2; DONT_KILL_APP (1) keeps the app running.
+            let state = JValue::Int(if on { 1 } else { 2 });
+            let sig = jni_sig!("(Landroid/content/ComponentName;II)V");
+            env.call_method(
+                &pm,
+                jni_str!("setComponentEnabledSetting"),
+                sig,
+                &[JValue::Object(&alias), state, JValue::Int(1)],
+            )?;
             Ok(())
         });
     }

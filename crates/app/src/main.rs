@@ -114,6 +114,10 @@ mod linux {
 }
 
 fn main() {
+    if djsugar::autoopen::watched() {
+        return;
+    }
+    djsugar::autoopen::hold();
     #[cfg(target_os = "linux")]
     linux::main();
     #[cfg(not(any(target_os = "linux", target_os = "android")))]

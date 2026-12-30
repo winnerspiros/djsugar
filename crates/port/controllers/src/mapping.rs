@@ -313,6 +313,21 @@ impl Mapping {
         Ok(m)
     }
 
+    /// The USB vendor and product ids the mapping at `path` is for, MIDI or HID.
+    pub fn usb_ids(path: &Path) -> Vec<(u16, u16)> {
+        let Ok(xml) = std::fs::read_to_string(path) else { return Vec::new() };
+        let Ok(doc) = parse_xml(&xml) else { return Vec::new() };
+        let Some(devices) = child(doc.root_element(), "info").and_then(|i| child(i, "devices")) else {
+            return Vec::new();
+        };
+        let id = |p: roxmltree::Node<'_, '_>, name| p.attribute(name).and_then(crate::hid::hex)?.try_into().ok();
+        devices
+            .children()
+            .filter(|n| n.has_tag_name("product"))
+            .filter_map(|p| Some((id(p, "vendor_id")?, id(p, "product_id")?)))
+            .collect()
+    }
+
     /// Reads just the `<info><name>` of a mapping, for matching devices
     /// without parsing every file in full.
     pub fn read_name(path: &Path) -> Option<String> {

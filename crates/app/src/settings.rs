@@ -58,6 +58,7 @@ pub enum Opt {
     LockRotation,
     Skin,
     BleAuto,
+    OpenOnPlug,
     Vinyl,
     VinylRecord,
     VinylMode,
@@ -155,7 +156,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 88] = [
+pub const OPTIONS: [Spec; 89] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -574,6 +575,14 @@ pub const OPTIONS: [Spec; 88] = [
         detail: "While no Bluetooth controller is connected, DJ Sugar looks for one nearby now and then and connects to it.",
         kind: Kind::Switch,
         default: 1,
+    },
+    Spec {
+        opt: Opt::OpenOnPlug,
+        key: "open_on_plug",
+        title: "Open DJ Sugar when a controller is plugged in",
+        detail: "Plugging in a controller DJ Sugar knows, or any USB MIDI device, opens the app and connects it. Bluetooth controllers cannot open it.",
+        kind: Kind::Switch,
+        default: 0,
     },
     Spec {
         opt: Opt::Vinyl,
@@ -1078,6 +1087,9 @@ fn controllers(ports: &[(String, String)], known: usize) -> Vec<Row> {
     }
     rows.extend(ports.iter().enumerate().map(|(i, (name, runs))| Row::Device(i as u8, name.clone(), runs.clone())));
     rows.push(Row::Look);
+    if cfg!(not(target_os = "ios")) {
+        rows.push(Row::Opt(Opt::OpenOnPlug));
+    }
     rows.push(Row::Heading("BLUETOOTH"));
     rows.push(Row::Opt(Opt::BleAuto));
     rows.push(Row::Action(Target::BleSearch, "Search for controllers".into()));
@@ -1895,6 +1907,14 @@ mod tests {
         s.values[Opt::VideoRim as usize] = 1;
         assert!(Settings::parse(&s.text()).on(Opt::VideoRim));
         assert!(page(VIDEO, &[], 0, "", (&[], 0)).iter().any(|r| matches!(r, Row::Opt(Opt::VideoRim))));
+    }
+
+    #[test]
+    fn opening_at_a_plug_is_off_until_turned_on_and_offered_with_the_controllers() {
+        assert!(!Settings::default().on(Opt::OpenOnPlug));
+        assert!(!Settings::parse("ble_auto=1\n").on(Opt::OpenOnPlug));
+        let rows = controllers(&[], 0);
+        assert!(rows.iter().any(|r| matches!(r, Row::Opt(Opt::OpenOnPlug))));
     }
 
     #[test]

@@ -134,15 +134,19 @@ fn take(h: &ControlHandle) -> isize {
     n as isize
 }
 
+/// Where the bundled mappings are: beside the samples when the app is told where its files are, or in its own
+/// folder, where a phone's package unpacks them; else where the mappings are looked for.
+pub(crate) fn mappings_dir() -> Option<std::path::PathBuf> {
+    let told = std::env::var_os("DJSUGAR_RES").map(|d| std::path::PathBuf::from(d).join("controllers"));
+    let own = || crate::store::dir().map(|d| d.join("controllers"));
+    let dir = told.filter(|d| d.is_dir()).or_else(|| own().filter(|d| d.is_dir()));
+    dir.or_else(djsugar_controllers::default_mappings_dir)
+}
+
 impl Desk {
     /// The library's controls, with devices watched when the mappings are found.
     pub fn start(reg: &Arc<ControlRegistry>, decks: usize) -> Self {
-        // Beside the samples when the app is told where its files are, or in its own folder, where a phone's package
-        // unpacks them; else where the mappings are looked for.
-        let told = std::env::var_os("DJSUGAR_RES").map(|d| std::path::PathBuf::from(d).join("controllers"));
-        let own = || crate::store::dir().map(|d| d.join("controllers"));
-        let dir = told.filter(|d| d.is_dir()).or_else(|| own().filter(|d| d.is_dir()));
-        let dir = dir.or_else(djsugar_controllers::default_mappings_dir);
+        let dir = mappings_dir();
         djsugar_controllers::set_log(crate::log::note);
         let devices = dir.clone().map(|dir| Controllers::start(reg.clone(), dir, read_choices(), Default::default()));
         Self { devices, bundled: dir, ..Self::controls(reg, decks) }

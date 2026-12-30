@@ -109,5 +109,16 @@
                 <data android:scheme="djsugar" android:host="back" />
             </intent-filter>
         </activity>
+        <!-- Opens the app when a controller is plugged in; the setting turns it on. -->
+        <activity-alias
+            android:name="app.djsugar.Plugged"
+            android:targetActivity="app.djsugar.Stage"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/usb_controllers" />
+        </activity-alias>
     </application>
 </manifest>

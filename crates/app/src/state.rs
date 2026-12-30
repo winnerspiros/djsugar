@@ -2982,6 +2982,10 @@ impl State {
         if let Some(d) = &s.desk {
             d.set_bluetooth_auto(s.settings.on(crate::settings::Opt::BleAuto));
         }
+        // Registered again each start, as the program may have moved and a reinstall turns Android's off.
+        if s.settings.on(crate::settings::Opt::OpenOnPlug) {
+            let _ = crate::autoopen::set(true);
+        }
         if s.settings.on(crate::settings::Opt::Vinyl) {
             s.send_vinyl();
         }
@@ -11080,6 +11084,11 @@ impl State {
             Opt::BleAuto => {
                 if let Some(d) = &self.desk {
                     d.set_bluetooth_auto(v != 0);
+                }
+            }
+            Opt::OpenOnPlug => {
+                if let Err(e) = crate::autoopen::set(v != 0) {
+                    self.status = Some(e);
                 }
             }
             Opt::Vinyl | Opt::VinylRecord | Opt::VinylMode | Opt::VinylSwap => self.send_vinyl(),

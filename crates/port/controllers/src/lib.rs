@@ -48,6 +48,7 @@ mod script;
 pub mod share;
 pub mod surface;
 pub mod ump;
+pub mod usb;
 
 use std::path::PathBuf;
 
