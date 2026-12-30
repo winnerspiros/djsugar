@@ -10,6 +10,9 @@ pub(crate) const GRACE: Duration = Duration::from_secs(10);
 
 const RESTORER: &str = "the restorer";
 
+/// The CTC aligner's name among [`HOLDERS`].
+pub(crate) const CTC: &str = "the CTC aligner";
+
 /// A model that may let its NPU context go: true if it held one, unused for at least the given time, and let it go.
 type LetGo = fn(Duration) -> bool;
 
@@ -19,12 +22,12 @@ const HOLDERS: [(&str, LetGo, bool); 4] = [
     (RESTORER, crate::restore::net::let_go_npu, true),
     ("Beat This!", crate::beatthis::let_go_npu, true),
     ("m8w", crate::separation::let_go_npu, false),
-    ("the CTC aligner", crate::aligner::let_go_npu, false),
+    (CTC, crate::aligner::let_go_npu, false),
 ];
 
 /// Lets go of the contexts no job uses now, but `who`'s own and `keep`'s, with a line naming them; their names.
-pub(crate) fn make_room(who: &str, keep: &str) -> Vec<&'static str> {
-    let kept = |name: &str| name == who || name == keep;
+pub(crate) fn make_room(who: &str, keep: &[&str]) -> Vec<&'static str> {
+    let kept = |name: &str| name == who || keep.contains(&name);
     let gone: Vec<&str> =
         HOLDERS.iter().filter(|(name, go, _)| !kept(name) && go(Duration::ZERO)).map(|(name, ..)| *name).collect();
     if !gone.is_empty() {
@@ -41,7 +44,7 @@ pub(crate) fn open<T>(who: &str, mut open: impl FnMut() -> Result<T, String>) ->
             return Err(e);
         }
         crate::note(&format!("npu: {who} did not load beside the others ({e}), trying once more with room made"));
-        make_room(who, "");
+        make_room(who, &[]);
         open()
     })
 }

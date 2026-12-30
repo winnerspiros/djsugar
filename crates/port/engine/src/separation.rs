@@ -485,9 +485,10 @@ pub(crate) fn net() -> Option<Arc<Net>> {
             #[cfg(target_os = "android")]
             Route::Npu => {
                 djsugar_infer::qnn::set_heat(crate::background::heat());
-                // Beat This! stays: both fit on an S23U, and letting it go cost a 1.5 s reload every song. Idle
-                // others go first; a full NPU still makes room with Beat This! as m8w opens.
-                crate::npu::make_room("m8w", "Beat This!");
+                // Beat This! and the CTC aligner stay: each fits beside m8w on an S23U, and letting the aligner go
+                // had it loaded again (217 MB, 0.5-1.3 s on the NPU) within a second, 20 times in 2.6 h. Idle others
+                // go first; a full NPU still makes room with them as m8w opens.
+                crate::npu::make_room("m8w", &["Beat This!", crate::npu::CTC]);
                 let opened = crate::npu::open("m8w", || djsugar_asr::npu::Part::open(&dir, NPU_PART));
                 djsugar_asr::npu::take_loads().iter().for_each(|l| crate::note(&format!("npu: {l}")));
                 // Only a full NPU sends the stems to the GPU; a restart is recovered from as m8w opens.
