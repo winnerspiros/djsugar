@@ -40,6 +40,8 @@ mod technique;
 pub mod timing;
 pub mod transition_prior;
 mod trees;
+#[cfg(test)]
+mod understand_eval;
 
 use djsugar_engine::phrases::{Phrase, PhraseKind};
 use sugar_analysis::{Grid, Key};

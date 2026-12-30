@@ -356,6 +356,95 @@ fn alike(m: &[Vec<f32>], a: (usize, usize), b: (usize, usize)) -> f32 {
     at(0).max(at(-1)).max(at(1))
 }
 
+/// The low end heard in a bar: its level times its low band's share.
+fn low(b: &BarIn) -> f32 {
+    b.level * b.bands[0]
+}
+
+/// Cuts with the eight bars before each drop (low end back by a third, and louder) kept apart as its build.
+fn before_drops(bars: &[BarIn], mut cut: Vec<usize>) -> Vec<usize> {
+    let span = |a: usize, b: usize, f: fn(&BarIn) -> f32| mean(bars[a..b].iter().map(f));
+    let level = |b: &BarIn| b.level;
+    let builds: Vec<usize> = cut
+        .windows(3)
+        .filter(|w| w[1] - w[0] > PHRASE && w[2] - w[1] >= 4)
+        .filter(|w| {
+            let (c, end) = (w[1], (w[1] + PHRASE).min(w[2]));
+            span(c, end, low) > span(c - PHRASE, c, low) * 1.3 && span(c, end, level) > span(c - PHRASE, c, level)
+        })
+        .map(|w| w[1] - PHRASE)
+        .collect();
+    cut.extend(builds);
+    cut.sort_unstable();
+    cut.dedup();
+    cut
+}
+
+/// Each section's name. Loud with a strong low end is the hook (a chorus where sung, else a drop); quiet or
+/// thin in the low end a break, or a verse where sung. Songs barely sung (most dance music) have no verses.
+#[allow(clippy::too_many_arguments)]
+fn name(
+    bars: &[BarIn],
+    spans: &[(usize, usize)],
+    energy: &[f32],
+    vocal: &[f32],
+    beat: &[f32],
+    usual_beat: f32,
+    group: &[usize],
+    hook: Option<usize>,
+    loud: f32,
+) -> Vec<(Label, f32)> {
+    let top_quarter = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v.get(((v.len() as f32 - 1.0) * 0.75) as usize).copied().unwrap_or(0.0)
+    };
+    let hi = top_quarter(bars.iter().map(|b| b.level / loud).collect());
+    let low_hi = top_quarter(bars.iter().map(|b| low(b) / loud).collect());
+    let lows: Vec<f32> = spans.iter().map(|&(a, b)| mean(bars[a..b].iter().map(low)) / loud).collect();
+    let sung = mean(vocal.iter().copied()) > 0.2;
+    let n = spans.len();
+    let last = n - 1;
+    let peak = |i: usize| energy[i] >= hi * 0.9 && lows[i] >= low_hi * 0.75;
+    let quiet = |i: usize| energy[i] < hi * 0.7 || lows[i] < low_hi * 0.5;
+    let count = |g: usize| group.iter().filter(|&&x| x == g).count();
+    let mut out: Vec<(Label, f32)> = (0..n)
+        .map(|i| {
+            if i == 0 && !peak(i) {
+                (Label::Intro, 0.8)
+            } else if i == last && !peak(i) && n > 2 {
+                (Label::Outro, 0.8)
+            } else if peak(i) {
+                if sung && (vocal[i] > 0.3 || Some(group[i]) == hook) {
+                    (Label::Chorus, 0.7)
+                } else {
+                    (Label::Drop, 0.7)
+                }
+            } else if sung && Some(group[i]) == hook && energy[i] > 0.6 {
+                (Label::Chorus, 0.6)
+            } else if quiet(i) || beat[i] < usual_beat * 0.4 {
+                if sung && vocal[i] > 0.3 { (Label::Verse, 0.5) } else { (Label::Break, 0.7) }
+            } else if !sung {
+                (Label::Break, 0.5)
+            } else if count(group[i]) == 1 && i > last / 2 && i + 1 < last {
+                (Label::Bridge, 0.4)
+            } else {
+                (Label::Verse, 0.5)
+            }
+        })
+        .collect();
+    // What leads into a hook and rises, or holds its low end back, is its build.
+    for i in 1..n.saturating_sub(1) {
+        let (a, b) = spans[i];
+        let into =
+            matches!(out[i + 1].0, Label::Drop | Label::Chorus) && !matches!(out[i].0, Label::Drop | Label::Chorus);
+        let rise = bars[b - 1].level - bars[a].level > 0.1;
+        if into && b - a <= 16 && (rise || lows[i] < lows[i + 1] * 0.7) {
+            out[i] = if sung && vocal[i] > 0.3 { (Label::PreChorus, 0.6) } else { (Label::Build, 0.7) };
+        }
+    }
+    out
+}
+
 /// Read a song's form. Empty without enough bars.
 pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
     let bars = &input.bars;
@@ -390,7 +479,7 @@ pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
             .collect()
     };
     let m = ssm(bars);
-    let cut = cuts(&m, bars, &line_at);
+    let cut = before_drops(bars, cuts(&m, bars, &line_at));
     let spans: Vec<(usize, usize)> = cut.windows(2).map(|w| (w[0], w[1])).collect();
     let loud = bars.iter().map(|b| b.level).fold(0.0, f32::max).max(1e-4);
     let energy: Vec<f32> = spans.iter().map(|&(a, b)| mean(bars[a..b].iter().map(|x| x.level)) / loud).collect();
@@ -454,49 +543,7 @@ pub fn read(input: &Input, namer: Option<&dyn Namer>) -> Structure {
         }
     };
     let hook = (0..spans.len()).max_by(|&a, &b| score(a).total_cmp(&score(b))).map(|i| group[i]);
-    let vocal_song = mean(vocal.iter().copied()) > 0.2;
-
-    let last = spans.len() - 1;
-    let mut labels: Vec<(Label, f32)> = Vec::with_capacity(spans.len());
-    for (i, &(a, b)) in spans.iter().enumerate() {
-        let rise = bars[b - 1].level - bars[a].level;
-        let drums_out = beat[i] < usual_beat * 0.4;
-        let before = labels.last().map(|l: &(Label, f32)| l.0);
-        let l = if i == 0 && energy[i] < 0.75 {
-            (Label::Intro, 0.8)
-        } else if i == last && energy[i] < 0.75 && spans.len() > 2 {
-            (Label::Outro, 0.8)
-        } else if drums_out && energy[i] < 0.6 {
-            (Label::Break, 0.7)
-        } else if rise > 0.2 && i < last && energy[i + 1] > energy[i] {
-            if vocal_song && vocal[i] > 0.3 { (Label::PreChorus, 0.6) } else { (Label::Build, 0.7) }
-        } else if (Some(group[i]) == hook && energy[i] > 0.6)
-            || (sung_lyrics && repeated_lyrics(a, b) >= 0.6 && energy[i] > 0.4)
-        {
-            let drop = !vocal_song || matches!(before, Some(Label::Build | Label::Break));
-            if drop && vocal[i] < 0.4 { (Label::Drop, 0.7) } else { (Label::Chorus, 0.6 + score(i) * 0.4) }
-        } else if !vocal_song && energy[i] > 0.8 && matches!(before, Some(Label::Build | Label::Break)) {
-            (Label::Drop, 0.75)
-        } else if count(group[i]) == 1 && i > last / 2 && i + 1 < last {
-            (Label::Bridge, 0.4)
-        } else {
-            (Label::Verse, 0.5)
-        };
-        labels.push(l);
-    }
-    // The verse part sung right before each chorus, when it is the same part each time, leads into it.
-    let into_hook: Vec<usize> = (1..spans.len())
-        .filter(|&i| labels[i].0 == Label::Chorus && labels[i - 1].0 == Label::Verse)
-        .map(|i| group[i - 1])
-        .collect();
-    for i in 1..spans.len().saturating_sub(1) {
-        let before_hook = labels[i + 1].0 == Label::Chorus && labels[i].0 == Label::Verse;
-        let same_lead = into_hook.iter().filter(|&&g| g == group[i]).count() >= 2;
-        let after_verse = labels[i - 1].0 == Label::Verse && spans[i].1 - spans[i].0 <= PHRASE;
-        if before_hook && vocal[i] > 0.2 && (same_lead || after_verse) {
-            labels[i] = (Label::PreChorus, 0.55);
-        }
-    }
+    let mut labels = name(bars, &spans, &energy, &vocal, &beat, usual_beat, &group, hook, loud);
     if let Some(named) = namer.and_then(|n| n.label(bars, &cut).filter(|v| v.len() == spans.len()).map(|v| (n, v))) {
         out.source = named.0.name().into();
         labels = named.1;
@@ -634,14 +681,41 @@ fn file(song: &Path) -> Option<PathBuf> {
     Some(crate::store::dir()?.join("structure").join(format!("{:016x}.json", h.finish())))
 }
 
+/// Which rules named a kept form: one named by older rules is read afresh, not settled onto.
+const RULES: &str = "v2:";
+
 /// What the kept form was read from; read again when it changes (new lyrics, a new analysis).
 fn sig(frames: usize, stems: bool, input: &Input) -> String {
-    format!("{frames}:{}:{}:{}:{}", input.bars.len(), input.lines.len(), input.words.len(), u8::from(stems))
+    format!("{RULES}{frames}:{}:{}:{}:{}", input.bars.len(), input.lines.len(), input.words.len(), u8::from(stems))
 }
 
 /// The song's kept form, as read when last loaded, for Flow's songs not on a deck.
 pub fn cached(song: &Path) -> Option<Structure> {
     load(&file(song)?).map(|(s, _)| s)
+}
+
+/// A form read again (new downbeats, lyrics or stems) keeps the first read's sections and names, each cut
+/// moved onto the new read's nearest bar line, so what Flow planned on stays put.
+pub fn settled(was: &Structure, now: Structure) -> Structure {
+    let bars = now.sections.last().map_or(0, |s| s.to);
+    if was.sections.is_empty() || bars == 0 || now.bar <= 0.0 {
+        return now;
+    }
+    let on = |bar: usize| (((was.seconds(bar) - now.first) / now.bar).round().max(0.0) as usize).min(bars);
+    let mut sections: Vec<Section> = Vec::with_capacity(was.sections.len());
+    for x in &was.sections {
+        let (from, to) = (on(x.from), on(x.to));
+        if to > from && sections.last().is_none_or(|p: &Section| p.to <= from) {
+            sections.push(Section { from, to, ..x.clone() });
+        }
+    }
+    let Some(end) = sections.last_mut() else { return now };
+    end.to = bars;
+    sections[0].from = 0;
+    for i in 1..sections.len() {
+        sections[i].from = sections[i - 1].to;
+    }
+    Structure { sections, source: was.source.clone(), ..now }
 }
 
 /// The kept form when read from the same, else read now and kept.
@@ -654,6 +728,9 @@ pub fn kept(song: Option<&Path>, frames: usize, stems: bool, input: &Input) -> S
         return s;
     }
     let mut s = read(input, None);
+    if let Some((was, _)) = at.as_deref().and_then(load).filter(|w| w.1.starts_with(RULES)) {
+        s = settled(&was, s);
+    }
     s.chroma = input.bars.iter().map(|b| b.chroma.unwrap_or_default().map(|v| (v * 255.0).round() as u8)).collect();
     if let Some(at) = at
         && at.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
@@ -1017,6 +1094,36 @@ mod tests {
             vocal,
             timbre: None,
         }
+    }
+
+    #[test]
+    fn settles_on_first_read() {
+        let sec = |from, to, label| Section {
+            from,
+            to,
+            label,
+            confidence: 0.5,
+            group: 0,
+            energy: 0.5,
+            vocal: 0.0,
+            edge: None,
+            lines: (0, 0),
+        };
+        let was = Structure {
+            bar: 2.0,
+            first: 0.0,
+            sections: vec![sec(0, 8, Label::Intro), sec(8, 24, Label::Drop), sec(24, 32, Label::Outro)],
+            ..Default::default()
+        };
+        let now = Structure {
+            bar: 2.0,
+            first: 0.5,
+            sections: vec![sec(0, 12, Label::Verse), sec(12, 31, Label::Break)],
+            ..Default::default()
+        };
+        let s = settled(&was, now);
+        let got: Vec<_> = s.sections.iter().map(|x| (x.from, x.to, x.label)).collect();
+        assert_eq!(got, [(0, 8, Label::Intro), (8, 24, Label::Drop), (24, 31, Label::Outro)]);
     }
 
     #[test]

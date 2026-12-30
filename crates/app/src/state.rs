@@ -3582,7 +3582,10 @@ impl State {
                     if let Some(l) = &mut self.decks[d].loaded
                         && matches!(&l.entry.source, Source::File(p) if *p == path)
                     {
-                        l.structure = Some(*st);
+                        l.structure = Some(match l.structure.take() {
+                            Some(was) => crate::flow::structure::settled(&was, *st),
+                            None => *st,
+                        });
                     }
                 }
                 (Job::Named(path, song), _) => self.name(&path, song),
