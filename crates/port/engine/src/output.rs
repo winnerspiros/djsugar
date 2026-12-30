@@ -2609,6 +2609,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_small_change_of_hold_back_slews_without_a_click() {
         let tone_step = (std::f32::consts::TAU * 440.0 / 48_000.0).sin();
         let (worst, settled) = step_through_change(13, 0.150, 0.157);
@@ -2617,6 +2618,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_big_change_of_hold_back_crossfades_without_a_click() {
         let tone_step = (std::f32::consts::TAU * 440.0 / 48_000.0).sin();
         let (worst, settled) = step_through_change(14, 0.0, 0.2913);
