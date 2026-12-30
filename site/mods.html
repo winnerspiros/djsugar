@@ -75,6 +75,7 @@ nav a.cta { background: var(--ink); color: var(--bg); }
 .card.soon { background: transparent; border-style: dashed; }
 .card.soon h3 { color: #c9c3cf; }
 .card.main { border-color: #ff2e9366; grid-column: 1 / -1; display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px 40px; }
+.card.main.later { border-color: var(--line); }
 .card.main .side { display: flex; flex-direction: column; gap: 12px; justify-content: center; }
 .card .note { font-size: 13px; }
 .ext { font: 800 13px/1 ui-monospace, monospace; color: var(--yellow); }
@@ -312,18 +313,28 @@ footer a:hover { color: var(--ink); }
 
 <script>
 (() => {
-  // Plugins shown first on the Mods tab. FILL IN: each entry's id, name, text, version, licence and file once the
-  // .djsmod is in site/mods/plugins/. Set ready: true then; the size is read from the file itself, and while the
-  // file is missing the button stays off with "Coming with the next app update".
+  // Plugins shown first on the Mods tab. ready: true once the .djsmod is in site/mods/plugins/; the size is read
+  // from the file itself, and while it is missing the button stays off with the "off" text.
   const PLUGINS = [
     {
+      ready: true,
+      name: "ccMixter",
+      what: "Free Creative Commons songs and remixes, searched and streamed right in the library and on the decks. No key needed.",
+      licence: "Each song keeps its Creative Commons licence. A download writes a licence and attribution file beside the song.",
+      tags: ["Free full songs", "No key needed"],
+      version: "1.0.0",
+      file: "mods/plugins/ccmixter.djsmod",
+      off: "Coming with the next app update",
+    },
+    {
       ready: false,
-      id: "free-music",
-      name: "Free music",
-      what: "Stream free, full-length songs from an open music service, right in the library and on the decks.",
-      licence: "Songs are shared by their artists under their own free licences; each track shows its artist and licence.",
-      version: "1",
-      file: "mods/plugins/free-music.djsmod",
+      name: "Jamendo",
+      what: "Free songs from independent artists, for non-commercial use.",
+      licence: "Needs your own free API key, entered once in the app. Songs are for non-commercial use under their artists' licences.",
+      tags: ["Free full songs", "Your own free key"],
+      version: "1.0.0",
+      file: "mods/plugins/jamendo.djsmod",
+      off: "Coming soon",
     },
   ];
   // The kinds of plugin still to come: no files yet, so no buttons.
@@ -359,13 +370,14 @@ footer a:hover { color: var(--ink); }
   const box = $("plugins");
   for (const p of PLUGINS) {
     const c = el("article", "card main st"), a = el("div"), b = el("div", "side");
+    if (!p.ready) c.classList.add("later");
     const h = el("h3", null, p.name);
     a.append(el("span", "tag", "Plugin"), h, el("p", null, p.what), el("p", "note", p.licence));
     const meta = el("div", "meta"), size = el("span");
-    meta.append(el("span", "ext", ".djsmod"), el("span", null, "Version " + p.version), el("span", null, "Free full songs"), size);
+    meta.append(el("span", "ext", ".djsmod"), el("span", null, "Version " + p.version), ...p.tags.map(t => el("span", null, t)), size);
     a.append(meta);
     const btn = el("a", "btn", "Download .djsmod");
-    const off = () => { btn.removeAttribute("href"); btn.setAttribute("aria-disabled", "true"); btn.setAttribute("role", "link"); btn.textContent = "Coming with the next app update"; size.textContent = ""; };
+    const off = () => { btn.removeAttribute("href"); btn.setAttribute("aria-disabled", "true"); btn.setAttribute("role", "link"); btn.textContent = p.off; size.textContent = ""; };
     off();
     if (p.ready) fetch(p.file, { method: "HEAD" }).then(r => {
       const n = +r.headers.get("content-length");
