@@ -205,7 +205,7 @@ mod kit;
 pub mod lamplive;
 mod mi;
 mod pro;
-mod screens;
+pub(crate) mod screens;
 pub mod sfx;
 
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
@@ -1698,7 +1698,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             time: t,
         };
         super::stage3d::draw(p, r, &st, djsugar_engine::background::heat() >= djsugar_engine::background::HOT);
-        screens::stage(p, r, &st.cam, s, s.light_music(), t);
+        screens::stage(p, r, &st.cam, t);
         let mut x = r.x + 8.0;
         for (k, (name, orbit)) in super::stage3d::VIEWS.into_iter().enumerate() {
             let (w, on) = (chip_width(p, name), s.lights.orbit == orbit);

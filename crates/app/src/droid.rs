@@ -18,7 +18,7 @@ const NOTCH: f32 = 44.0;
 /// The activity's window, as the GPU takes it: a clone holds the same window (one more reference on it), so the
 /// renderer and the shell can each keep one.
 #[derive(Clone)]
-struct Window(NativeWindow);
+pub(crate) struct Window(pub(crate) NativeWindow);
 
 impl HasWindowHandle for Window {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {

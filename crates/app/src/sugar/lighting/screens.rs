@@ -11,7 +11,7 @@ use sugar_ui::{Painter, rgb};
 use crate::state::State;
 use crate::video::out::rig::{self, Cue, Rig};
 use crate::video::out::screen::{Kind, Screen};
-use crate::video::out::{Feel, Frame, comp, qr};
+use crate::video::out::{Feel, Frame, comp, display, qr};
 
 type V = [f32; 3];
 
@@ -49,12 +49,6 @@ pub fn add(kind: Kind) -> usize {
     n
 }
 
-/// A show's or the flow's cue for the screens.
-pub fn cue(c: Cue) {
-    let feel = SHARED.given.lock().unwrap_or_else(|e| e.into_inner()).feel.clone();
-    with(|r| r.apply(c, &feel));
-}
-
 fn start() {
     use std::sync::atomic::Ordering;
     if SHARED.running.swap(true, Ordering::AcqRel) {
@@ -82,6 +76,7 @@ fn start() {
                 if r.screens.is_empty() {
                     Duration::from_millis(250)
                 } else {
+                    (r.display_most, r.slow) = display::budget(djsugar_engine::background::heat());
                     clips.step(&r.program, &feel);
                     let inputs: Vec<Option<&Frame>> = r
                         .program
@@ -97,6 +92,7 @@ fn start() {
                     rig::next_due(&r)
                 }
             };
+            display::step();
             std::thread::sleep(wait);
         }
     });
@@ -161,27 +157,22 @@ fn words(s: &State) -> (String, String, String) {
     (l.entry.title.to_string(), l.entry.artist.to_string(), line)
 }
 
-/// Hands the rig this frame's music and video; cheap, and nothing at all with no screens placed.
-fn feed(p: &Painter, s: &State, music: crate::lights::Music) {
+/// Each frame on any page: the rig is handed the music, the words, the lights' blackout and the video; cheap, and
+/// nothing at all with no screens placed.
+pub fn frame(p: &Painter, s: &State) {
     if with(|r| r.screens.is_empty()) {
         return;
     }
+    let music = s.light_music();
+    display::hand_music(p.videos.iter().flatten().next());
     let mut g = SHARED.given.lock().unwrap_or_else(|e| e.into_inner());
     let (title, artist, lyric) = words(s);
-    g.feel.music = music;
+    (g.feel.music, g.feel.dark) = (music, s.lights.blackout);
     g.feel.bands = Feel::bands_from_music(&music);
     (g.feel.title, g.feel.artist, g.feel.lyric) = (title, artist, lyric);
     let video = p.videos.iter().flatten().find(|v| !v.luma.is_empty());
     let Given { video: frame, has_video, .. } = &mut *g;
     *has_video = video.is_some_and(|v| comp::from_nv12(v, 320, frame));
-}
-
-/// The lights' blackout takes the screens dark with them, and back; the screens' own blackout stays its own.
-fn follow_blackout(on: bool) {
-    static WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if WAS.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
-        cue(Cue::Blackout(on));
-    }
 }
 
 /// A key for a screen's picture in the painter's store, apart from covers'.
@@ -262,9 +253,7 @@ fn square(q: &[(f32, f32); 4]) -> bool {
 static THUMBS: LazyLock<Mutex<Vec<Frame>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// Draws every screen in the 3D room `r` seen by `cam`, with what it shows now.
-pub fn stage(p: &mut Painter, r: Rect, cam: &Camera, s: &State, music: crate::lights::Music, t: f32) {
-    feed(p, s, music);
-    follow_blackout(s.lights.blackout);
+pub fn stage(p: &mut Painter, r: Rect, cam: &Camera, t: f32) {
     let Ok(mut rig) = SHARED.rig.try_lock() else { return };
     let mut thumbs = THUMBS.lock().unwrap_or_else(|e| e.into_inner());
     thumbs.resize_with(rig.screens.len(), Frame::default);
@@ -503,6 +492,9 @@ pub enum Op {
     Param(u8, i8),
     Auto,
     Save,
+    Display(u8),
+    Follow,
+    Record,
 }
 
 /// What the panel shows: open or not, its tab, and the screen, layer and effect picked.
@@ -576,6 +568,13 @@ pub fn act(op: Op, dj: &str) {
             Op::Cut => r.apply(Cue::Take(0.0), &feel),
             Op::Blackout => r.apply(Cue::Blackout(!r.blackout), &feel),
             Op::Master(d) => r.apply(Cue::Master(r.master + f32::from(d) * 0.1), &feel),
+            Op::Follow => r.follow.on = !r.follow.on,
+            Op::Record => {
+                let file = recording_file().filter(|_| r.recording.is_none());
+                if let Err(e) = r.record(file.as_deref()) {
+                    crate::log::note(&format!("the screens' recording failed: {e}"));
+                }
+            }
             Op::Save => {
                 if let Some(dir) = crate::video::out::look::dir() {
                     let _ = crate::video::out::look::save_in(&dir, &r.preview);
@@ -608,6 +607,7 @@ fn screen_op(op: Op, sc: &mut Screen, u: &mut Ui) {
                 _ => Output::None,
             }
         }
+        Op::Display(n) => sc.output = Output::Display(u32::from(n)),
         Op::Rate(k) => sc.rate = RATES[usize::from(k) % RATES.len()],
         Op::Pixels(k) => sc.pixels = sizes(sc.kind)[usize::from(k) % sizes(sc.kind).len()],
         Op::OwnLook => {
@@ -622,6 +622,14 @@ fn screen_op(op: Op, sc: &mut Screen, u: &mut Ui) {
         Op::Bright(d) => sc.brightness = (sc.brightness + f32::from(d) * 0.1).clamp(0.1, 1.0),
         _ => {}
     }
+}
+
+/// A new file for the program to be recorded to, in the screens' folder.
+fn recording_file() -> Option<std::path::PathBuf> {
+    let dir = crate::store::dir()?.join("screens").join("recordings");
+    std::fs::create_dir_all(&dir).ok()?;
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(dir.join(format!("program-{secs}.avi")))
 }
 
 /// The picture sizes offered for a kind of screen.
@@ -815,6 +823,16 @@ fn screens_tab(p: &mut Painter, s: &mut State, r: Rect, u: &Ui) {
     let outs: Vec<Item> =
         OUTPUTS.iter().enumerate().map(|(i, o)| (o.to_string(), out_k == i, v(Op::Output(i as u8)))).collect();
     y = row(p, s, r.x, y, right, &outs);
+    let found = display::found();
+    if let Output::Display(n) = sc.output
+        && !found.is_empty()
+    {
+        let pick = |(i, f): (usize, &display::Found)| {
+            (format!("{} {}x{}", f.name, f.size.0, f.size.1), n == i as u32, v(Op::Display(i as u8)))
+        };
+        let list: Vec<Item> = found.iter().enumerate().map(pick).collect();
+        y = row(p, s, r.x, y, right, &list);
+    }
     let mut set: Vec<Item> = sizes(sc.kind)
         .iter()
         .enumerate()
@@ -845,9 +863,10 @@ fn screens_tab(p: &mut Painter, s: &mut State, r: Rect, u: &Ui) {
     }
     let note = with(|rig| rig.note(u.screen).to_owned());
     let how = match &sc.output {
-        Output::Display(_) => {
-            "Plug in HDMI or USB-C, or cast the screen from the system: it shows here once found.".into()
-        }
+        Output::Display(n) => match found.get(*n as usize) {
+            Some(f) => format!("Full screen on {}", f.name),
+            None => "Plug in HDMI or USB-C, or cast the screen from the system: it shows here once found.".into(),
+        },
         Output::Ddp(_) => "Sends to every pixel controller on the network listening for DDP.".into(),
         Output::ArtNet { .. } => "Broadcasts Art-Net from universe 0, 170 pixels a universe.".into(),
         Output::Web(_) => {
@@ -866,11 +885,12 @@ fn screens_tab(p: &mut Painter, s: &mut State, r: Rect, u: &Ui) {
 
 fn live_tab(p: &mut Painter, s: &mut State, r: Rect) {
     let right = r.x + r.w;
-    let (looks, program, preview, blackout, master): (Vec<Item>, String, String, bool, f32) = with(|rig| {
+    let (looks, program, preview, blackout, master, follow, recorded) = with(|rig| {
         let pv = rig.preview.name.clone();
-        let looks =
+        let looks: Vec<Item> =
             rig.looks.iter().enumerate().map(|(i, l)| (l.name.clone(), l.name == pv, v(Op::Ready(i as u8)))).collect();
-        (looks, rig.program.name.clone(), pv, rig.blackout, rig.master)
+        let recorded = rig.recording.as_ref().map(|r| r.frames());
+        (looks, rig.program.name.clone(), pv, rig.blackout, rig.master, rig.follow.on, recorded)
     });
     p.text_in(r.x, r.y + 14.0, r.w, super::LABEL, &format!("LIVE  {program}     NEXT  {preview}"));
     let mut y = row(p, s, r.x, r.y + 26.0, right, &looks);
@@ -880,6 +900,8 @@ fn live_tab(p: &mut Painter, s: &mut State, r: Rect) {
         ("Blackout".into(), blackout, v(Op::Blackout)),
         (format!("Master {:.0}%", master * 100.0), false, v(Op::Master(1))),
         ("Lower".into(), false, v(Op::Master(-1))),
+        ("Follow the show".into(), follow, v(Op::Follow)),
+        (recorded.map_or("Record".into(), |n| format!("Recording {}s", n / 30)), recorded.is_some(), v(Op::Record)),
     ];
     y = row(p, s, r.x, y, right, &go);
     preview_box(p, Rect::new(r.x, y, (r.w * 0.5).min(360.0), r.y + r.h - y));

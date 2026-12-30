@@ -154,7 +154,14 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
     }
 }
 
-fn put(conn: &RustConnection, window: u32, gc: u32, depth: u8, f: &Frame<'_>, max: usize) -> Result<(), Error> {
+pub(crate) fn put(
+    conn: &RustConnection,
+    window: u32,
+    gc: u32,
+    depth: u8,
+    f: &Frame<'_>,
+    max: usize,
+) -> Result<(), Error> {
     let width = (f.stride / 4) as u16;
     let rows = ((max - 64) / f.stride).max(1);
     let mut y = 0;

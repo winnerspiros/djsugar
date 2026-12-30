@@ -2,11 +2,20 @@
 //! (the music videos, clips, visualizers, words) through an effect chain that follows the beat and the song's parts.
 
 pub mod comp;
+pub mod display;
+#[cfg(target_os = "android")]
+mod display_droid;
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))]
+pub mod display_window;
+#[cfg(target_os = "linux")]
+mod display_x11;
+pub mod follow;
 pub mod fx;
 pub mod jpeg;
 pub mod led;
 pub mod look;
 pub mod qr;
+pub mod record;
 pub mod rig;
 pub mod screen;
 pub mod text;
@@ -82,6 +91,8 @@ pub struct Feel {
     pub artist: String,
     /// The lyric line sung now, where the song has them.
     pub lyric: String,
+    /// The lights are blacked out.
+    pub dark: bool,
 }
 
 impl Feel {

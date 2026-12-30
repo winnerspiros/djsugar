@@ -7,7 +7,7 @@ version.workspace = true
 publish = false
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.14", default-features = false }
+x11rb = { version = "0.14", default-features = false, features = ["randr"] }
 
 [lints]
 workspace = true

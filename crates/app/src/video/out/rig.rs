@@ -57,6 +57,12 @@ pub struct Rig {
     pub preview_frame: Frame,
     /// Widest the pictures are drawn here; phones run hot with more.
     pub most: u32,
+    /// Widest a display's picture is drawn, and the share of each screen's rate kept: both lower when hot.
+    pub display_most: u32,
+    pub slow: f32,
+    /// The program written to a file while recording.
+    pub recording: Option<super::record::Recorder>,
+    pub follow: super::follow::Follow,
 }
 
 impl Default for Rig {
@@ -81,6 +87,10 @@ impl Default for Rig {
             second: Comp::default(),
             preview_frame: Frame::default(),
             most: 640,
+            display_most: 1024,
+            slow: 1.0,
+            recording: None,
+            follow: super::follow::Follow::default(),
         }
     }
 }
@@ -150,6 +160,9 @@ impl Rig {
     /// program (the music video first). Returns how many screens were drawn.
     pub fn tick(&mut self, now: Instant, f: &Feel, inputs: &[Option<&Frame>]) -> usize {
         self.feeds.resize_with(self.screens.len(), Feed::default);
+        for c in self.follow.step(f, &self.looks, &self.program.name) {
+            self.apply(c, f);
+        }
         let mix = self.taking(f);
         if mix.is_some_and(|m| m >= 1.0)
             && let Some((s, ..)) = self.take.take()
@@ -162,9 +175,11 @@ impl Rig {
             if !s.on || feed.due.is_some_and(|d| now < d) {
                 continue;
             }
-            let next = feed.due.map_or(now, |d| d + s.every());
-            feed.due = Some(if next <= now { now + s.every() } else { next });
-            let (w, h) = s.draw_size(self.most);
+            let every = s.every().div_f32(self.slow.clamp(0.1, 1.0));
+            let next = feed.due.map_or(now, |d| d + every);
+            feed.due = Some(if next <= now { now + every } else { next });
+            let display = matches!(s.output, Output::Display(_));
+            let (w, h) = s.draw_size(if display { self.display_most } else { self.most });
             let scene = s.own.as_ref().unwrap_or(&self.program);
             let shown = self.comp.draw(scene, (w, h), f, inputs);
             feed.picture.fit(w, h);
@@ -188,9 +203,27 @@ impl Rig {
             }
             feed.fresh = true;
             drawn += 1;
-            send(s, feed);
+            let plain = s.own.as_ref().unwrap_or(&self.program).plain_music() && mix.is_none() && s.warp.is_plain();
+            send(s, feed, (level, plain), self.slow);
+        }
+        if let Some(rec) = &mut self.recording {
+            let program = self.feeds.iter().zip(&self.screens).filter(|(_, s)| s.on && s.own.is_none());
+            if let Some((feed, _)) = program.max_by_key(|(f, _)| f.picture.w) {
+                rec.add(&feed.picture, now);
+            }
         }
         drawn
+    }
+
+    /// Starts writing the program to `file`, or stops and finishes the one being written.
+    pub fn record(&mut self, file: Option<&std::path::Path>) -> std::io::Result<()> {
+        if let Some(rec) = self.recording.take() {
+            rec.finish()?;
+        }
+        if let Some(f) = file {
+            self.recording = Some(super::record::Recorder::create(f, 30)?);
+        }
+        Ok(())
     }
 
     /// Draws the preview look small for the editor, at most `w` wide.
@@ -203,7 +236,7 @@ impl Rig {
 }
 
 /// Sends a screen's picture out its output; a failure is noted by the screen, never stops the rest.
-fn send(s: &Screen, feed: &mut Feed) {
+fn send(s: &Screen, feed: &mut Feed, (level, plain): (f32, bool), slow: f32) {
     let pic = if s.warp.is_plain() {
         &feed.picture
     } else {
@@ -213,7 +246,11 @@ fn send(s: &Screen, feed: &mut Feed) {
     };
     feed.seq = feed.seq.wrapping_add(1);
     let result: std::io::Result<()> = match &s.output {
-        Output::None | Output::Display(_) => Ok(()),
+        Output::None => Ok(()),
+        Output::Display(n) => {
+            super::display::post(*n, pic, level, plain, (s.rate as f32 * slow) as u32);
+            Ok(())
+        }
         Output::Web(port) => {
             if feed.web.as_ref().is_none_or(|w| w.port != *port && *port != 0) {
                 feed.web = Server::start(*port).ok();

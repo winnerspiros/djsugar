@@ -133,6 +133,15 @@ pub struct Scene {
     pub fx: Vec<Effect>,
 }
 
+impl Scene {
+    /// Only the music video, unchanged: a display's GPU draws it whole from the decoder.
+    pub fn plain_music(&self) -> bool {
+        let on: Vec<&Layer> = self.layers.iter().filter(|l| l.on).collect();
+        let plain = |l: &Layer| l.source == Source::Music && l.fx.iter().all(|e| !e.on) && l.opacity >= 1.0;
+        on.len() == 1 && plain(on[0]) && self.fx.iter().all(|e| !e.on)
+    }
+}
+
 impl Default for Scene {
     fn default() -> Self {
         Self { name: "Music videos".into(), layers: vec![Layer::new(Source::Music)], fx: Vec::new() }

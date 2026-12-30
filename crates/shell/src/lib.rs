@@ -1,4 +1,6 @@
 #[cfg(target_os = "linux")]
+pub mod out;
+#[cfg(target_os = "linux")]
 mod x11;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

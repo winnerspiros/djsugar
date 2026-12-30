@@ -949,6 +949,9 @@ pub mod native {
         next: Option<std::time::Instant>,
         /// The rate of the screen the window is on, in millihertz, read as it opens, moves or changes size.
         hz: Option<u32>,
+        /// The venue screens' windows on the other monitors.
+        #[cfg(not(target_os = "ios"))]
+        outs: crate::video::out::display_window::Outs,
     }
 
     impl Native {
@@ -1079,16 +1082,20 @@ pub mod native {
         #[cfg(not(target_os = "ios"))]
         fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
             use winit::event_loop::ControlFlow;
+            let screens = self.outs.step(event_loop, self.gpu.as_ref().map(|g| &*g.window));
+            let wake = |at: Option<std::time::Instant>| match at.into_iter().chain(screens).min() {
+                Some(at) => ControlFlow::WaitUntil(at),
+                None => ControlFlow::Wait,
+            };
             match self.next {
                 Some(at) if at <= std::time::Instant::now() => {
                     self.next = None;
                     if let Some(gpu) = &self.gpu {
                         gpu.window.request_redraw();
                     }
-                    event_loop.set_control_flow(ControlFlow::Wait);
+                    event_loop.set_control_flow(wake(None));
                 }
-                Some(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
-                None => event_loop.set_control_flow(ControlFlow::Wait),
+                next => event_loop.set_control_flow(wake(next)),
             }
         }
 
@@ -1103,7 +1110,13 @@ pub mod native {
             }
         }
 
-        fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+            #[cfg(not(target_os = "ios"))]
+            if self.outs.owns(id) {
+                return;
+            }
+            #[cfg(target_os = "ios")]
+            let _ = id;
             match event {
                 WindowEvent::CloseRequested => {
                     self.ui.ask_quit();
@@ -1353,6 +1366,8 @@ pub mod native {
             drawn: false,
             next: None,
             hz: None,
+            #[cfg(not(target_os = "ios"))]
+            outs: Default::default(),
         };
         event_loop.run_app(&mut app).unwrap_or_else(|e| fail(&e));
     }

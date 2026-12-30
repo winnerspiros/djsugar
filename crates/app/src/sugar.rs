@@ -292,6 +292,7 @@ fn above_the_pages(tops: impl Iterator<Item = f32> + Clone, h: f32) -> f32 {
 
 pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     crate::clock::frame();
+    lighting::screens::frame(p, s);
     s.hits.clear();
     s.pull_gap();
     s.lyrics_area = Rect::default();
