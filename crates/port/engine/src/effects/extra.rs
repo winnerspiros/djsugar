@@ -4,7 +4,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use super::{Ctx, Echo, KNOBS, Line, beats, glide, soft, tap};
+use super::{Ctx, Echo, KNOBS, Line, LowCut, REVERB_LOW_CUT_HZ, beats, glide, soft, tap};
 use crate::dsp::Svf;
 
 // ---------------------------------------------------------------------------
@@ -469,8 +469,8 @@ impl Ladder {
 const HALL_LINES: [usize; 8] = [1_433, 1_601, 1_867, 2_053, 2_399, 2_803, 3_259, 4_567];
 /// The input diffusers' lengths at 48 kHz.
 const HALL_DIFFUSERS: [usize; 4] = [223, 337, 509, 761];
-/// The wet gain times the root of the reverb time: the wet matches the dry on drums.
-const HALL_LEVEL: f32 = 1.07;
+/// The wet gain times the root of the reverb time: the wet matches the dry on drums, their kick cut from the send.
+const HALL_LEVEL: f32 = 1.27;
 
 /// Longest pre-delay, in seconds.
 const HALL_PREDELAY: f32 = 0.12;
@@ -501,6 +501,7 @@ pub(super) struct Hall {
     gains: [f32; 8],
     sample_rate: f32,
     fresh: bool,
+    low_cut: LowCut,
 }
 
 impl Hall {
@@ -536,6 +537,7 @@ impl Hall {
             gains: [0.0; 8],
             sample_rate,
             fresh: true,
+            low_cut: LowCut::new(REVERB_LOW_CUT_HZ, sample_rate),
         }
     }
 
@@ -548,6 +550,7 @@ impl Hall {
     pub(super) fn reset(&mut self, mem: &mut [f32]) {
         mem[..self.size].fill(0.0);
         self.damped = [0.0; 8];
+        self.low_cut.state = [0.0; 2];
         self.fresh = true;
     }
 
@@ -578,7 +581,7 @@ impl Hall {
         glide(&mut self.predelay, self.targets[1]);
         glide(&mut self.damping, self.targets[2]);
         glide(&mut self.send, self.targets[3]);
-        self.pre.write(mem, 0.5 * (x[0] + x[1]));
+        self.pre.write(mem, self.low_cut.process(0.5 * (x[0] + x[1])));
         let mut v = self.pre.read_frac(mem, self.predelay);
         for (d, g) in self.diffusers.iter_mut().zip([0.7, 0.65, 0.6, 0.55]) {
             v = d.allpass(mem, v, g);
