@@ -1,7 +1,6 @@
-//! Prepare's track editor: one song's waveform to zoom and pan, its map's sections under it (a tap plays that
-//! section), hot cues A-H, memory cues, loops, intro and outro, grid, key, energy, tags, comment, lyrics, stems
-//! and cues placed from the map in one tap, in a panel beside the waveform (Prepare is landscape only). The
-//! whole song shows in a strip over the waveform; cue flags drag; a desk has keys for the lot.
+//! Prepare's track editor: one song's waveform under a strip of the whole song, its map's sections (a tap plays
+//! one), draggable hot cues A-H, memory cues, loops, intro and outro, grid, key, energy, tags, comment, lyrics and
+//! stems in a panel beside it, cues placed from the map in one tap, and a desk's keys for the lot.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -991,7 +990,7 @@ impl Prepare {
             let keys = [
                 ("Space", "play"),
                 ("1-8", "pads"),
-                ("← →", "beat"),
+                ("Arrows", "beat"),
                 ("+ −", "zoom"),
                 ("T", "tap"),
                 ("[ ]", "nudge"),
