@@ -906,7 +906,7 @@ pub const OPTIONS: [Spec; 92] = [
         opt: Opt::SongFormat,
         key: "song_export_format",
         title: "Song export format",
-        detail: "What a song made in Create, and its stems or patterns, are saved as.",
+        detail: "What a song made in Create, its stems or patterns, and a karaoke take are saved as.",
         kind: Kind::Menu(&djsugar_engine::audio_out::NAMES),
         default: 2,
     },

@@ -166,21 +166,41 @@ struct Convert {
     r: crate::resample::Resampler,
     pending: Vec<f32>,
     out: Vec<f32>,
+    rates: (u64, u64),
+    /// Frames fed in and made.
+    counts: (u64, u64),
 }
 
 impl Convert {
     fn new(from: u32, to: u32) -> Self {
-        Convert { r: crate::resample::Resampler::new(2, from, to, Quality::Best), pending: Vec::new(), out: Vec::new() }
+        Convert {
+            r: crate::resample::Resampler::new(2, from, to, Quality::Best),
+            pending: Vec::new(),
+            out: Vec::new(),
+            rates: (u64::from(from), u64::from(to)),
+            counts: (0, 0),
+        }
     }
 
     /// What `s` and the samples held before make at the new rate.
     fn feed(&mut self, s: &[f32]) -> &[f32] {
+        self.counts.0 += (s.len() / 2) as u64;
         self.pending.extend_from_slice(s);
         let n = self.r.makes(self.pending.len() / 2);
         let used = self.r.needed(n);
         self.out.resize(n * 2, 0.0);
         self.r.process(&self.pending[..used * 2], &mut self.out);
         self.pending.drain(..used * 2);
+        self.counts.1 += n as u64;
+        &self.out
+    }
+
+    /// The filter's last taps, flushed out with silence, cut to as many frames as were fed at the new rate.
+    fn flush(&mut self) -> &[f32] {
+        let want = self.counts.0 * self.rates.1 / self.rates.0;
+        let room = want.saturating_sub(self.counts.1) as usize;
+        let n = self.feed(&vec![0.0; 2 * 64]).len() / 2;
+        self.out.truncate(2 * n.min(room));
         &self.out
     }
 }
@@ -222,9 +242,7 @@ impl ExportWriter {
 
     pub fn finish(mut self) -> io::Result<()> {
         if let Some(c) = &mut self.convert {
-            // The filter's last taps, flushed out with silence.
-            let tail = vec![0.0; 2 * c.r.needed(64)];
-            self.file.write(c.feed(&tail))?;
+            self.file.write(c.flush())?;
         }
         self.file.finish()
     }

@@ -73,7 +73,7 @@ jobs:
       matrix:
         include:
           - name: core
-            crates: -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-shell -p sugar-opus -p sugar-decode
+            crates: -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-shell -p sugar-opus -p sugar-mp3 -p sugar-decode
           # The engine's tests in four shards, each well inside the job's two hours.
           - name: engine 1/4
             crates: -p djsugar-engine
@@ -142,7 +142,7 @@ jobs:
           # Every crate of plain Rust: memory errors and, through ASan's own leak check, leaks.
           - sanitizer: address
             crates: >-
-              -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-shell -p sugar-opus -p sugar-decode
+              -p sugar-layout -p sugar-analysis -p sugar-engine -p sugar-shell -p sugar-opus -p sugar-mp3 -p sugar-decode
               -p djsugar-engine -p djsugar-stretch -p djsugar-timecode -p djsugar-separation -p djsugar-link
               -p djsugar-control -p djsugar-script -p djsugar-controllers -p djsugar-js -p sugar-net
               -p djsugar-spotify -p djsugar-studio -p djsugar-light -p sugar-interop -p djsugar-asr
@@ -367,7 +367,7 @@ jobs:
           key: musl
       - run: >-
           cargo test --target x86_64-unknown-linux-musl --profile ci --locked
-          -p sugar-layout -p sugar-analysis -p sugar-decode -p sugar-opus -p djsugar-stretch
+          -p sugar-layout -p sugar-analysis -p sugar-decode -p sugar-opus -p sugar-mp3 -p djsugar-stretch
           -p djsugar-timecode -p djsugar-control -p djsugar-script
 
   # The same crates on FreeBSD, in a VM on the Linux runner.
@@ -385,7 +385,7 @@ jobs:
           run: |
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain beta
             . "$HOME/.cargo/env"
-            cargo test --profile ci --locked -p sugar-layout -p sugar-analysis -p sugar-decode -p sugar-opus \
+            cargo test --profile ci --locked -p sugar-layout -p sugar-analysis -p sugar-decode -p sugar-opus -p sugar-mp3 \
               -p djsugar-stretch -p djsugar-timecode -p djsugar-control -p djsugar-script
 
   # One required check for branch protection: every check above passed or was skipped.
