@@ -312,6 +312,77 @@ pub fn symbol(p: &mut Painter, pl: &Plan, t: &Thing, s: Shown) {
             let (x, y) = pl.to(t.at);
             super::phone(p, x, y, pl.k * 0.35 * t.pose.scale, s.level);
         }
+        Model::Screen => {}
+        Model::Speaker | Model::Monitor | Model::Sub | Model::Wedge => {
+            let (w, d) = match t.model {
+                Model::Sub => (0.6, 0.7),
+                Model::Wedge => (0.6, 0.5),
+                Model::Monitor => (0.24, 0.28),
+                _ => (0.4, 0.36),
+            };
+            block(p, pl, t, (0.0, 0.0), (w, d), body);
+            block(p, pl, t, (0.0, d * 0.5 - 0.02), (w * 0.8, 0.04), metal);
+            shape(
+                p,
+                pl,
+                t,
+                &[(-0.06, d * 0.5 + 0.04), (0.06, d * 0.5 + 0.04), (0.0, d * 0.5 + 0.14)],
+                fade(rgb(0x4aa8ff), 0xa0),
+            );
+        }
+        Model::LineArray => {
+            block(p, pl, t, (0.0, 0.0), (0.8, 0.5), body);
+            for k in 0..3 {
+                block(p, pl, t, (0.0, -0.15 + k as f32 * 0.15), (0.76, 0.02), metal);
+            }
+            shape(p, pl, t, &[(-0.08, 0.3), (0.08, 0.3), (0.0, 0.44)], fade(rgb(0x4aa8ff), 0xa0));
+        }
+        Model::Soundbar => block(p, pl, t, (0.0, 0.0), (0.9, 0.12), body),
+        Model::Rack => {
+            block(p, pl, t, (0.0, 0.0), (0.5, 0.48), body);
+            block(p, pl, t, (0.0, 0.22), (0.46, 0.04), metal);
+        }
+        Model::Console => {
+            block(p, pl, t, (0.0, 0.0), (1.3, 0.76), body);
+            for k in 0..10 {
+                block(p, pl, t, (-0.55 + k as f32 * 0.12, 0.15), (0.02, 0.25), metal);
+            }
+        }
+        Model::Headphones => {
+            dot(p, pl, t, (-0.09, 0.0), 0.05, body, edge);
+            dot(p, pl, t, (0.09, 0.0), 0.05, body, edge);
+            block(p, pl, t, (0.0, 0.0), (0.18, 0.02), metal);
+        }
+        Model::Earbuds => block(p, pl, t, (0.0, 0.0), (0.06, 0.05), rgb(0xe0e0e4)),
+        Model::Turntable => {
+            block(p, pl, t, (0.0, 0.0), (0.46, 0.36), body);
+            dot(p, pl, t, (-0.04, 0.0), 0.15, rgb(0x0b0c10), metal);
+            dot(p, pl, t, (-0.04, 0.0), 0.035, rgb(0xd04040), 0);
+        }
+        Model::Player | Model::Mixer => {
+            block(p, pl, t, (0.0, 0.0), (0.33, 0.4), body);
+            if t.model == Model::Player {
+                dot(p, pl, t, (0.0, 0.04), 0.1, metal, edge);
+            } else {
+                for k in 0..4 {
+                    block(p, pl, t, (-0.12 + k as f32 * 0.08, 0.08), (0.01, 0.1), metal);
+                }
+            }
+        }
+        Model::Controller => {
+            block(p, pl, t, (0.0, 0.0), (0.8, 0.36), body);
+            dot(p, pl, t, (-0.24, 0.02), 0.09, metal, edge);
+            dot(p, pl, t, (0.24, 0.02), 0.09, metal, edge);
+        }
+        Model::Laptop => {
+            block(p, pl, t, (0.0, 0.0), (0.34, 0.24), rgb(0x8a8d94));
+            block(p, pl, t, (0.0, -0.12), (0.34, 0.02), rgb(0x3a6ad0));
+        }
+        Model::Table => block(p, pl, t, (0.0, 0.0), (2.4, 0.9), rgb(0x22232a)),
+        Model::Mic | Model::Headset => {
+            dot(p, pl, t, (0.0, 0.0), 0.12, rgb(0x15161a), edge);
+            dot(p, pl, t, (0.0, 0.1), 0.03, rgb(0x9a9da4), 0);
+        }
     }
     if t.at[1] > 1.2 && !t.model.stands() {
         // A hanging light: a small tick on the truss side says it is overhead.

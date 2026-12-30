@@ -37,6 +37,30 @@ pub enum Model {
     Lamp,
     /// The phone itself, its torch the light.
     Phone,
+    Screen,
+    /// A full-range box: a PA top, a hi-fi or a Bluetooth speaker.
+    Speaker,
+    Sub,
+    /// A hung column of curved boxes.
+    LineArray,
+    Wedge,
+    Monitor,
+    Soundbar,
+    /// An amplifier, processor, receiver or stage box in a rack case.
+    Rack,
+    Console,
+    Headphones,
+    /// Earbuds or in-ear monitors in their case.
+    Earbuds,
+    Turntable,
+    Player,
+    Mixer,
+    Controller,
+    Laptop,
+    Table,
+    /// A microphone on its stand.
+    Mic,
+    Headset,
 }
 
 /// The models a DMX fixture can be shown as.
@@ -51,6 +75,15 @@ pub const LAMPS: [Model; 5] = [Model::Bulb, Model::Strip, Model::Panels, Model::
 /// The models a special effect device can be shown as.
 pub const SPECIAL: [Model; 7] =
     [Model::Laser, Model::Strobe, Model::Smoke, Model::Hazer, Model::Flame, Model::Spark, Model::Confetti];
+
+/// The models audio, DJ and microphone gear is drawn as.
+pub const GEAR: [Model; 18] = {
+    use Model::*;
+    [
+        Speaker, Sub, LineArray, Wedge, Monitor, Soundbar, Rack, Console, Headphones, Earbuds, Turntable, Player,
+        Mixer, Controller, Laptop, Table, Mic, Headset,
+    ]
+};
 
 impl Model {
     pub fn label(self) -> &'static str {
@@ -76,7 +109,26 @@ impl Model {
             Model::Panels => "Light panels",
             Model::KeyLight => "Key light",
             Model::Lamp => "Table lamp",
-            Model::Phone => "Phone torch",
+            Model::Phone => "Phone",
+            Model::Screen => "Screen",
+            Model::Speaker => "PA speaker",
+            Model::Sub => "Subwoofer",
+            Model::LineArray => "Line array",
+            Model::Wedge => "Floor wedge",
+            Model::Monitor => "Studio monitor",
+            Model::Soundbar => "Soundbar",
+            Model::Rack => "Rack unit",
+            Model::Console => "Mixing console",
+            Model::Headphones => "Headphones",
+            Model::Earbuds => "Earbuds",
+            Model::Turntable => "Turntable",
+            Model::Player => "Media player",
+            Model::Mixer => "DJ mixer",
+            Model::Controller => "DJ controller",
+            Model::Laptop => "Laptop",
+            Model::Table => "Booth table",
+            Model::Mic => "Microphone",
+            Model::Headset => "Headset mic",
         }
     }
 
@@ -105,18 +157,54 @@ impl Model {
             Model::KeyLight => "keylight",
             Model::Lamp => "lamp",
             Model::Phone => "phone",
+            Model::Screen => "screen",
+            Model::Speaker => "speaker",
+            Model::Sub => "sub",
+            Model::LineArray => "linearray",
+            Model::Wedge => "wedge",
+            Model::Monitor => "monitor",
+            Model::Soundbar => "soundbar",
+            Model::Rack => "rack",
+            Model::Console => "console",
+            Model::Headphones => "headphones",
+            Model::Earbuds => "earbuds",
+            Model::Turntable => "turntable",
+            Model::Player => "player",
+            Model::Mixer => "mixer",
+            Model::Controller => "controller",
+            Model::Laptop => "laptop",
+            Model::Table => "table",
+            Model::Mic => "mic",
+            Model::Headset => "headset",
         }
     }
 
     pub fn from_word(w: &str) -> Option<Model> {
-        DMX.iter().chain(&LAMPS).chain(&SPECIAL).chain(&[Model::Phone]).copied().find(|m| m.word() == w)
+        DMX.iter()
+            .chain(&LAMPS)
+            .chain(&SPECIAL)
+            .chain(&GEAR)
+            .chain(&[Model::Phone, Model::Screen])
+            .copied()
+            .find(|m| m.word() == w)
     }
 
     /// Whether it stands on the floor rather than hanging from the truss.
     pub fn stands(self) -> bool {
         matches!(
             self,
-            Model::Smoke | Model::Hazer | Model::Flame | Model::Spark | Model::Confetti | Model::KeyLight | Model::Lamp
+            Model::Smoke
+                | Model::Hazer
+                | Model::Flame
+                | Model::Spark
+                | Model::Confetti
+                | Model::KeyLight
+                | Model::Lamp
+                | Model::Sub
+                | Model::Wedge
+                | Model::Console
+                | Model::Table
+                | Model::Mic
         )
     }
 
