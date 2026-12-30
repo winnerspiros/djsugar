@@ -1,7 +1,6 @@
-//! `.djscon`: a controller mapping as files a person can read and edit, as a folder or zipped into one file.
-//! `controller.txt` says what the controller is and how it is recognised, `bindings.txt` what each message does
-//! and what lights it, `scripts/` holds the scripts unchanged. XML mappings (`.midi.xml` / `.hid.xml`) convert to it
-//! and back with nothing the app reads lost. The format is described in `docs/controllers.md`.
+//! `.djscon`: a controller mapping a person can read and edit, as a folder or one zip: `controller.txt` (what it is),
+//! `bindings.txt` (what each message does and lights) and `scripts/`. Converts to and from XML mappings
+//! (`.midi.xml` / `.hid.xml`) losslessly; the format is in `docs/controllers.md`.
 
 use std::collections::HashMap;
 use std::fmt;
