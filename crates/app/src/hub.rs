@@ -4193,7 +4193,7 @@ impl crate::video::hunt::Net for Tube {
 /// Looks for the music video of a song lined up, its sound in `file`, while videos are shown: which video it
 /// is, the playlist it comes by and its sound's onsets are kept, so it shows soon after the song comes.
 fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, hit: &Hit) {
-    if !c.videos_on.load(std::sync::atomic::Ordering::Relaxed) {
+    if !c.videos_on.load(std::sync::atomic::Ordering::Relaxed) || !first_look(&hit.id) {
         return;
     }
     let at = std::time::Instant::now();
@@ -4211,6 +4211,20 @@ fn look_ahead(c: &Clients, fetch: &crate::video::Fetch, file: &std::path::Path, 
     let found = fetch(&ask).map_or_else(|| "none".to_owned(), |g| g.id);
     let ms = at.elapsed().as_millis();
     crate::log::note(&format!("video for {}: looked for ahead of its song in {ms} ms: {found}", hit.id));
+}
+
+/// The songs whose video was looked for ahead this session: each line walk asked again for every song lined up
+/// (the log's 49 looks for 19 songs, 1.1 to 4.6 s each), though the first look's find is kept.
+static LOOKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether song `id`'s video is looked for ahead now: the first time this session only.
+fn first_look(id: &str) -> bool {
+    let mut all = LOOKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if all.iter().any(|i| i == id) {
+        return false;
+    }
+    all.push(id.to_owned());
+    true
 }
 
 /// The width and height of a JPEG or PNG from its header alone; others by their shorter side, taken as square.
@@ -4515,6 +4529,14 @@ fn every_page(
 
 #[cfg(test)]
 mod tests {
+    /// The log's video for 524473460 looked for ahead 12 times in a session: once.
+    #[test]
+    fn a_songs_video_is_looked_for_ahead_once_a_session() {
+        assert!(super::first_look("look-once-1"));
+        assert!(!super::first_look("look-once-1"));
+        assert!(super::first_look("look-once-2"));
+    }
+
     /// A song asked again while a fetch of it is under way waits for that one: one fetch an ID.
     #[test]
     fn one_fetch_per_id_a_second_ask_waits_for_the_first() {
