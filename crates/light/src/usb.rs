@@ -12,6 +12,9 @@ pub const SEND_DMX: u8 = 6;
 pub const SEND_RDM: u8 = 7;
 pub const SEND_RDM_DISCOVERY: u8 = 11;
 pub const RECEIVED: u8 = 5;
+/// Two-universe widgets (DMXKing ultraDMX Pro): DMX out of port A and port B.
+pub const SEND_DMX_A: u8 = 100;
+pub const SEND_DMX_B: u8 = 101;
 
 /// A Pro protocol message.
 pub fn pro_message(label: u8, data: &[u8]) -> Vec<u8> {
@@ -25,10 +28,96 @@ pub fn pro_message(label: u8, data: &[u8]) -> Vec<u8> {
 
 /// A Pro protocol DMX output message: start code zero, then the channels.
 pub fn pro_dmx(frame: &[u8]) -> Vec<u8> {
+    pro_dmx_with(SEND_DMX, frame)
+}
+
+/// A DMX output message under any send label, for widgets with more than one port.
+pub fn pro_dmx_with(label: u8, frame: &[u8]) -> Vec<u8> {
     let mut d = Vec::with_capacity(frame.len() + 1);
     d.push(0);
     d.extend_from_slice(&frame[..frame.len().min(crate::SLOTS)]);
-    pro_message(SEND_DMX, &d)
+    pro_message(label, &d)
+}
+
+/// RDM through a Pro widget: the host layer writes a message and hands back what came in before a
+/// short timeout (some tens of milliseconds), so discovery and addressing run on a USB line too.
+pub struct ProLine<F: FnMut(&[u8]) -> Vec<u8>> {
+    pub exchange: F,
+    /// This controller's own RDM id.
+    pub uid: crate::rdm::Uid,
+    transaction: u8,
+}
+
+impl<F: FnMut(&[u8]) -> Vec<u8>> std::fmt::Debug for ProLine<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProLine").field("uid", &self.uid).finish()
+    }
+}
+
+impl<F: FnMut(&[u8]) -> Vec<u8>> ProLine<F> {
+    pub fn new(uid: crate::rdm::Uid, exchange: F) -> Self {
+        Self { exchange, uid, transaction: 0 }
+    }
+
+    fn next(&mut self) -> u8 {
+        self.transaction = self.transaction.wrapping_add(1);
+        self.transaction
+    }
+
+    fn received(bytes: &[u8]) -> Option<&[u8]> {
+        let mut rest = bytes;
+        while let Some((label, data, used)) = read_pro(rest) {
+            if label == RECEIVED && !data.is_empty() {
+                return Some(&data[1..]);
+            }
+            rest = &rest[used..];
+        }
+        None
+    }
+
+    /// Sends one RDM request and returns the parameter data of a matching answer.
+    pub fn ask(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+        let reply = (self.exchange)(&pro_message(SEND_RDM, packet));
+        let (_, pid, data) = crate::rdm::response(Self::received(&reply)?)?;
+        (pid == u16::from_be_bytes([*packet.get(21)?, *packet.get(22)?])).then(|| data.to_vec())
+    }
+
+    /// A GET of DEVICE_INFO for one device.
+    pub fn device_info(&mut self, to: crate::rdm::Uid) -> Option<crate::rdm::DeviceInfo> {
+        let t = self.next();
+        let d = self.ask(&crate::rdm::get(to, self.uid, t, crate::rdm::DEVICE_INFO))?;
+        crate::rdm::DeviceInfo::read(&d)
+    }
+}
+
+impl<F: FnMut(&[u8]) -> Vec<u8>> crate::rdm::Line for ProLine<F> {
+    fn branch(&mut self, lower: crate::rdm::Uid, upper: crate::rdm::Uid) -> crate::rdm::Answer {
+        use crate::rdm::Answer;
+        let reply = (self.exchange)(&pro_message(SEND_RDM_DISCOVERY, &crate::rdm::branch(self.uid, lower, upper)));
+        match Self::received(&reply) {
+            None => Answer::Silence,
+            Some(d) => crate::rdm::branch_reply(d).map_or(Answer::Collision, Answer::One),
+        }
+    }
+
+    fn mute(&mut self, uid: crate::rdm::Uid) -> bool {
+        let t = self.next();
+        let p = crate::rdm::request(uid, self.uid, t, crate::rdm::Class::Discovery, crate::rdm::DISC_MUTE, &[]);
+        self.ask(&p).is_some()
+    }
+
+    fn unmute_all(&mut self) {
+        let t = self.next();
+        let p = crate::rdm::request(
+            crate::rdm::BROADCAST,
+            self.uid,
+            t,
+            crate::rdm::Class::Discovery,
+            crate::rdm::DISC_UN_MUTE,
+            &[],
+        );
+        (self.exchange)(&pro_message(SEND_RDM, &p));
+    }
 }
 
 /// Splits one complete Pro message off the front of `buf`: its label and data.
@@ -121,16 +210,24 @@ pub fn send(interface: Interface, frame: &crate::Frame) -> Vec<Transfer> {
 #[derive(Debug)]
 pub struct Serial {
     port: std::fs::File,
+    label: u8,
 }
 
 impl Serial {
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let port = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-        Ok(Self { port })
+        Ok(Self { port, label: SEND_DMX })
+    }
+
+    /// Opens one port of a two-universe widget: 0 for A, 1 for B.
+    pub fn open_port(path: &Path, which: u8) -> std::io::Result<Self> {
+        let mut s = Self::open(path)?;
+        s.label = if which == 0 { SEND_DMX_A } else { SEND_DMX_B };
+        Ok(s)
     }
 
     pub fn send(&mut self, frame: &crate::Frame) -> std::io::Result<()> {
-        self.port.write_all(&pro_dmx(frame))
+        self.port.write_all(&pro_dmx_with(self.label, frame))
     }
 
     pub fn write_message(&mut self, label: u8, data: &[u8]) -> std::io::Result<()> {
@@ -185,5 +282,49 @@ mod tests {
         assert_eq!(t.len(), 3);
         assert!(matches!(t[0], Transfer::Control { value: 0x5008, .. }));
         assert!(matches!(&t[2], Transfer::Bulk(d) if d.len() == 513));
+    }
+
+    #[test]
+    fn rdm_discovery_runs_over_a_pro_widget() {
+        use crate::rdm::{Line, Uid, discover, encode_branch_reply};
+        let devices: Vec<Uid> = vec![0x4a4c_0000_0005, 0x4a4c_0000_0009];
+        let mut muted: Vec<Uid> = Vec::new();
+        let mut line = ProLine::new(0x7a70_0000_0001, |m: &[u8]| {
+            let (label, data, _) = read_pro(m).unwrap();
+            let lower = |d: &[u8], at: usize| d[at..at + 6].iter().fold(0, |u, &b| (u << 8) | Uid::from(b));
+            let answer = |d: Vec<u8>| {
+                let mut r = vec![0];
+                r.extend(d);
+                pro_message(RECEIVED, &r)
+            };
+            if label == SEND_RDM_DISCOVERY {
+                let (lo, hi) = (lower(data, 24), lower(data, 30));
+                let hits: Vec<_> = devices.iter().filter(|u| (lo..=hi).contains(*u) && !muted.contains(u)).collect();
+                return match hits.as_slice() {
+                    [] => Vec::new(),
+                    [u] => answer(encode_branch_reply(**u)),
+                    _ => answer(vec![0xfe, 0xaa, 0x13, 0x77]),
+                };
+            }
+            let to = lower(data, 3);
+            match u16::from_be_bytes([data[21], data[22]]) {
+                crate::rdm::DISC_MUTE if devices.contains(&to) => {
+                    muted.push(to);
+                    answer(crate::rdm::request(1, to, 0, crate::rdm::Class::Discovery, crate::rdm::DISC_MUTE, &[0, 0]))
+                }
+                crate::rdm::DISC_UN_MUTE => {
+                    muted.clear();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            }
+        });
+        assert_eq!(discover(&mut line), devices);
+        assert!(!line.mute(0x1234));
+    }
+
+    #[test]
+    fn the_second_port_has_its_own_label() {
+        assert_eq!(pro_dmx_with(SEND_DMX_B, &[1, 2])[1], 101);
     }
 }

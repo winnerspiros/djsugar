@@ -10,6 +10,10 @@ const OP_POLL: u16 = 0x2000;
 const OP_POLL_REPLY: u16 = 0x2100;
 const OP_DMX: u16 = 0x5000;
 const OP_TIMECODE: u16 = 0x9700;
+const OP_TOD_REQUEST: u16 = 0x8000;
+const OP_TOD_DATA: u16 = 0x8100;
+const OP_TOD_CONTROL: u16 = 0x8200;
+const OP_RDM: u16 = 0x8300;
 
 /// A 15-bit Art-Net port address: net (7 bits), subnet (4) and universe (4).
 pub fn port_address(net: u8, subnet: u8, universe: u8) -> u16 {
@@ -62,6 +66,60 @@ pub fn timecode(rate: Rate, hours: u8, minutes: u8, seconds: u8, frames: u8) -> 
     p.extend_from_slice(&VERSION.to_be_bytes());
     p.extend_from_slice(&[0, 0, frames, seconds, minutes, hours, rate as u8]);
     p
+}
+
+/// An ArtTodRequest asking nodes for the RDM devices they found on these port addresses (same net).
+pub fn tod_request(addresses: &[u16]) -> Vec<u8> {
+    let mut p = header(OP_TOD_REQUEST);
+    p.extend_from_slice(&VERSION.to_be_bytes());
+    p.resize(21, 0);
+    let net = addresses.first().map_or(0, |a| (a >> 8) as u8 & 0x7f);
+    let list: Vec<u8> = addresses.iter().filter(|a| (*a >> 8) as u8 & 0x7f == net).take(32).map(|a| *a as u8).collect();
+    p.extend_from_slice(&[net, 0, list.len() as u8]);
+    p.extend_from_slice(&list);
+    p
+}
+
+/// An ArtTodControl telling a node to run RDM discovery again on one port address.
+pub fn tod_flush(address: u16) -> Vec<u8> {
+    let mut p = header(OP_TOD_CONTROL);
+    p.extend_from_slice(&VERSION.to_be_bytes());
+    p.resize(21, 0);
+    p.extend_from_slice(&[(address >> 8) as u8 & 0x7f, 0x01, address as u8]);
+    p
+}
+
+/// The port address and device ids in one ArtTodData block.
+pub fn tod_data(p: &[u8]) -> Option<(u16, Vec<crate::rdm::Uid>)> {
+    if p.len() < 28 || &p[..8] != ID || u16::from_le_bytes([p[8], p[9]]) != OP_TOD_DATA {
+        return None;
+    }
+    let address = (u16::from(p[21] & 0x7f) << 8) | u16::from(p[23]);
+    let n = usize::from(p[27]);
+    let uids =
+        p[28..].as_chunks::<6>().0.iter().take(n).map(|c| c.iter().fold(0, |u, &b| (u << 8) | u64::from(b))).collect();
+    Some((address, uids))
+}
+
+/// An ArtRdm carrying one RDM packet (start code included) to a port address.
+pub fn rdm(address: u16, packet: &[u8]) -> Vec<u8> {
+    let mut p = header(OP_RDM);
+    p.extend_from_slice(&VERSION.to_be_bytes());
+    p.push(1);
+    p.resize(21, 0);
+    p.extend_from_slice(&[(address >> 8) as u8 & 0x7f, 0, address as u8]);
+    p.extend_from_slice(packet.strip_prefix(&[0xcc]).unwrap_or(packet));
+    p
+}
+
+/// The port address and RDM packet (start code put back) of an ArtRdm.
+pub fn read_rdm(p: &[u8]) -> Option<(u16, Vec<u8>)> {
+    if p.len() < 25 || &p[..8] != ID || u16::from_le_bytes([p[8], p[9]]) != OP_RDM {
+        return None;
+    }
+    let mut packet = vec![0xcc];
+    packet.extend_from_slice(&p[24..]);
+    Some(((u16::from(p[21] & 0x7f) << 8) | u16::from(p[23]), packet))
 }
 
 /// A node that answered a poll.
@@ -196,5 +254,26 @@ mod tests {
     fn timecode_carries_the_fields_in_order() {
         let p = timecode(Rate::Smpte, 1, 2, 3, 4);
         assert_eq!(&p[14..], &[4, 3, 2, 1, 3]);
+    }
+
+    #[test]
+    fn rdm_rides_inside_art_net_and_comes_back_out() {
+        let packet = crate::rdm::get(0x0102_0304_0506, 7, 1, crate::rdm::DEVICE_INFO);
+        let wrapped = rdm(port_address(1, 2, 3), &packet);
+        assert_eq!(wrapped[24], 0x01);
+        assert_eq!(read_rdm(&wrapped), Some((0x0123, packet)));
+    }
+
+    #[test]
+    fn a_table_of_devices_lists_every_id() {
+        let mut p = header(OP_TOD_DATA);
+        p.resize(28, 0);
+        p[21] = 1;
+        p[23] = 0x23;
+        p[27] = 2;
+        p.extend_from_slice(&[0, 1, 0, 0, 0, 9, 0x4a, 0x4c, 0, 0, 0, 1]);
+        assert_eq!(tod_data(&p), Some((0x0123, vec![0x0001_0000_0009, 0x4a4c_0000_0001])));
+        let q = tod_request(&[0x0123, 0x0124]);
+        assert_eq!(&q[21..], &[1, 0, 2, 0x23, 0x24]);
     }
 }

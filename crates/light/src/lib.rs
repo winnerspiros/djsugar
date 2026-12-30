@@ -3,16 +3,20 @@
 //! `home` drives everyday lamps, the phone's torch and the screen from the same show.
 
 pub mod artnet;
+pub mod builder;
 pub mod cues;
 pub mod fixture;
 pub mod fx;
 pub mod gdtf;
 pub mod home;
+pub mod merge;
 pub mod midi;
+pub mod midimap;
 pub mod ofl;
 pub mod osc;
 pub mod output;
 pub mod patch;
+pub mod pixel;
 pub mod programmer;
 pub mod rdm;
 pub mod sacn;
