@@ -440,6 +440,9 @@ impl ModService {
         if !safe_id(id) {
             return Err(format!("not a song of {}", self.name));
         }
+        if !crate::services::key_shown(&self.key()) {
+            return Err(format!("{} is hidden", self.name));
+        }
         let to = self.kept(id, dir);
         if to.is_file() {
             return Ok(to);
