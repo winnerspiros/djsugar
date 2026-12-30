@@ -1855,44 +1855,88 @@ mod tests {
         s.prepare_press(Prep::Find(b));
     }
 
-    /// The home, the list, a chip's choices, the edit sheet and the track editor at a desk's, a laptop's and a
-    /// lying phone's size, written to /tmp/prep/ as rv-<shape>-<screen>.
+    /// Every Prepare screen of this lane at a desk's, a laptop's and two lying phones' sizes, written to
+    /// /tmp/prep/ as rv-<shape>-<screen>; PREP_SHAPE=<name> draws only that shape.
     #[test]
     #[ignore = "writes pictures to look at"]
-    fn pictures_of_home_and_songs() {
+    fn pictures_of_home_songs_track_and_inbox() {
+        use super::super::inbox::Ib;
+        use crate::prepare::inbox::ISSUES;
+        use super::super::track::Tk;
         std::fs::create_dir_all("/tmp/prep").unwrap();
-        let shapes = [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0), ("side", 2316.0, 1080.0, 2.6)];
+        let shapes = [
+            ("desk", 1920.0, 1080.0, 1.0),
+            ("laptop", 1366.0, 768.0, 1.0),
+            ("side", 2316.0, 1080.0, 2.6),
+            ("small", 1600.0, 720.0, 2.0),
+        ];
+        let only = std::env::var("PREP_SHAPE").ok();
         for (name, w, h, scale) in shapes {
+            if only.as_deref().is_some_and(|o| o != name) {
+                continue;
+            }
             let size = (w / scale, h / scale);
             let shot = |s: &mut State, p: &mut Painter, what: &str| {
                 super::super::tests::shoot(s, p, (w, h, scale), &format!("rv-{name}-{what}"));
             };
+            let press = |s: &mut State, p: &mut Painter, t: Prep| {
+                s.prepare_press(t);
+                frame(s, p, size.0, size.1);
+            };
             let (mut s, mut p) = state(40, size.0, size.1);
             let row = s.prepare.rows[2];
-            s.prepare_press(Prep::Row(row));
-            frame(&mut s, &mut p, size.0, size.1);
+            press(&mut s, &mut p, Prep::Row(row));
             lived_in(&mut s);
             crate::clock::pass(SAID);
-            s.prepare_press(Prep::Home);
+            press(&mut s, &mut p, Prep::Home);
             crate::clock::pass(Duration::from_millis(1500));
             frame(&mut s, &mut p, size.0, size.1);
             shot(&mut s, &mut p, "home");
-            s.prepare_press(Prep::Section(SONGS));
+            press(&mut s, &mut p, Prep::Section(SONGS));
             s.prepare.sheet = false;
             frame(&mut s, &mut p, size.0, size.1);
             shot(&mut s, &mut p, "songs");
-            s.prepare_press(Prep::Row(row));
-            frame(&mut s, &mut p, size.0, size.1);
+            press(&mut s, &mut p, Prep::Row(row));
             shot(&mut s, &mut p, "songs-picked");
             s.prepare.sheet = false;
             frame(&mut s, &mut p, size.0, size.1);
             unfold(&mut s, &mut p, size);
+            shot(&mut s, &mut p, "songs-filters");
             tap(&mut s, &mut p, Bx::Chip(Chip::Rating), size);
             shot(&mut s, &mut p, "songs-chip");
             tap(&mut s, &mut p, Bx::Chip(Chip::Rating), size);
             tap(&mut s, &mut p, Bx::All, size);
+            for k in [1, 3, 4] {
+                let r = s.prepare.rows[k];
+                tap_free(&mut s, Bx::Row(r));
+            }
+            frame(&mut s, &mut p, size.0, size.1);
+            shot(&mut s, &mut p, "songs-multi");
             tap(&mut s, &mut p, Bx::Edit, size);
             shot(&mut s, &mut p, "songs-edit");
+            tap(&mut s, &mut p, Bx::Cancel, size);
+            press(&mut s, &mut p, Prep::Home);
+            press(&mut s, &mut p, Prep::EditTrack);
+            shot(&mut s, &mut p, "track");
+            press(&mut s, &mut p, Prep::Track(Tk::Pad(1)));
+            shot(&mut s, &mut p, "track-pad");
+            press(&mut s, &mut p, Prep::Track(Tk::Close));
+            s.entries.push(library::file("/nowhere/inbox-new.mp3".into(), "New one", "Someone", "Music"));
+            press(&mut s, &mut p, Prep::Section(super::super::INBOX));
+            shot(&mut s, &mut p, "inbox");
+            for k in 0..ISSUES.len() as u8 {
+                press(&mut s, &mut p, Prep::Inbox(Ib::Card(k)));
+                shot(&mut s, &mut p, &format!("inbox-group{k}"));
+                press(&mut s, &mut p, Prep::Inbox(Ib::Back));
+            }
+            press(&mut s, &mut p, Prep::Inbox(Ib::FixNext));
+            shot(&mut s, &mut p, "inbox-fix");
+            press(&mut s, &mut p, Prep::Inbox(Ib::Close));
+            press(&mut s, &mut p, Prep::Inbox(Ib::AutoFix));
+            shot(&mut s, &mut p, "inbox-autofix");
+            press(&mut s, &mut p, Prep::Inbox(Ib::Close));
+            press(&mut s, &mut p, Prep::Inbox(Ib::Jobs));
+            shot(&mut s, &mut p, "inbox-jobs");
         }
     }
 }

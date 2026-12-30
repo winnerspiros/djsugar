@@ -1003,7 +1003,13 @@ mod tests {
     #[ignore = "writes pictures of the editor"]
     fn pictures_of_the_lyrics_editor() {
         let _ = std::fs::create_dir_all("/tmp/prep");
-        for (name, w, h, scale) in [("desk", 1600.0, 900.0, 1.0), ("phone", 2316.0, 1080.0, 2.6)] {
+        let shapes = [
+            ("desk", 1920.0, 1080.0, 1.0),
+            ("laptop", 1366.0, 768.0, 1.0),
+            ("side", 2316.0, 1080.0, 2.6),
+            ("small", 1600.0, 720.0, 2.0),
+        ];
+        for (name, w, h, scale) in shapes {
             let size = (w / scale, h / scale);
             let (mut s, mut p) = state(3, size.0, size.1);
             let row = put_song(&mut s);
