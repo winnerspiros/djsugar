@@ -76,26 +76,29 @@ const EVERY: Duration = Duration::from_millis(250);
 /// How far from where it would be by now the song has to be for a jump to be told.
 const JUMP: f64 = 1.5;
 
-/// The system's view of the player, started when there is first something to show.
+/// What plays, its cover, and whether it jumped, as handed to the thread that tells the system.
+type Told = (Option<Now>, Option<Art>, bool);
+
+/// The system's view of the player, started when there is first something to show. The system is told on a thread
+/// of its own: a cover written out and a call into the system cost the screen's thread up to 17 ms a change.
 pub struct Media {
-    sys: Option<Sys>,
+    tell: Option<Sender<Told>>,
     tried: bool,
     presses: (Sender<Press>, Receiver<Press>),
-    told: Option<(Now, Instant)>,
+    /// What was told last, the key of its cover, and when.
+    told: Option<(Now, Option<u64>, Instant)>,
     looked: Option<Instant>,
-    /// The cover written out, and the key of the picture it was written from.
-    cover: Option<(u64, PathBuf)>,
 }
 
 impl std::fmt::Debug for Media {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Media").field("on", &self.sys.is_some()).field("told", &self.told).finish_non_exhaustive()
+        f.debug_struct("Media").field("on", &self.tell.is_some()).field("told", &self.told).finish_non_exhaustive()
     }
 }
 
 impl Default for Media {
     fn default() -> Self {
-        Self { sys: None, tried: false, presses: mpsc::channel(), told: None, looked: None, cover: None }
+        Self { tell: None, tried: false, presses: mpsc::channel(), told: None, looked: None }
     }
 }
 
@@ -123,13 +126,13 @@ impl Media {
     /// Tells the system what plays now, with its cover, if that differs from what it was told: another song, a
     /// pause or a start, or a jump.
     pub fn tell(&mut self, now: Option<Now>, art: Option<&Art>) {
-        let now = now.map(|n| Now { art: self.cover_of(art), ..n });
+        let key = art.map(|a| a.key);
         let (changed, jumped) = match (&self.told, &now) {
             (None, None) => return,
-            (Some((was, when)), Some(n)) => {
+            (Some((was, was_key, when)), Some(n)) => {
                 let by_now = if was.playing { was.at + when.elapsed().as_secs_f64() } else { was.at };
                 let jumped = (n.at - by_now).abs() > JUMP;
-                (Now { at: 0.0, ..was.clone() } != Now { at: 0.0, ..n.clone() } || jumped, jumped)
+                (*was_key != key || !same_but_where(was, n) || jumped, jumped)
             }
             _ => (true, false),
         };
@@ -138,30 +141,51 @@ impl Media {
         }
         if !self.tried && now.is_some() {
             self.tried = true;
-            self.sys = Sys::new(self.presses.0.clone());
+            self.tell = teller(self.presses.0.clone());
         }
-        if let Some(sys) = &mut self.sys {
+        if let Some(tell) = &self.tell
+            && tell.send((now.clone(), art.cloned(), jumped)).is_err()
+        {
+            self.tell = None;
+        }
+        self.told = now.map(|n| (n, key, Instant::now()));
+    }
+}
+
+/// Whether two tellings differ in no more than how far in.
+fn same_but_where(a: &Now, b: &Now) -> bool {
+    a.title == b.title && a.artist == b.artist && a.length == b.length && a.playing == b.playing
+}
+
+/// The thread that speaks to the system, None where there is nothing to show it in.
+fn teller(presses: Sender<Press>) -> Option<Sender<Told>> {
+    let (tell, told) = mpsc::channel::<Told>();
+    let run = move || {
+        let Some(mut sys) = Sys::new(presses) else { return };
+        let mut cover = None;
+        for (now, art, jumped) in told {
+            let now = now.map(|n| Now { art: art.as_ref().and_then(|a| cover_of(&mut cover, a)), ..n });
             sys.show(now.as_ref(), jumped);
         }
-        self.told = now.map(|n| (n, Instant::now()));
-    }
+    };
+    std::thread::Builder::new().name("media".into()).spawn(run).ok()?;
+    Some(tell)
+}
 
-    /// The cover as a file the system can read, written once for each picture.
-    fn cover_of(&mut self, art: Option<&Art>) -> Option<PathBuf> {
-        let art = art?;
-        if let Some((key, path)) = &self.cover
-            && *key == art.key
-        {
-            return Some(path.clone());
-        }
-        let dir = crate::store::dir()?.join("playing");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(format!("{:x}.bmp", art.key));
-        std::fs::write(&path, bmp(art.side, &art.rgba)).ok()?;
-        self.cover = Some((art.key, path.clone()));
-        Some(path)
+/// The cover as a file the system can read, written once for each picture; `cover` keeps the last one's key.
+fn cover_of(cover: &mut Option<(u64, PathBuf)>, art: &Art) -> Option<PathBuf> {
+    if let Some((key, path)) = cover
+        && *key == art.key
+    {
+        return Some(path.clone());
     }
+    let dir = crate::store::dir()?.join("playing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{:x}.bmp", art.key));
+    std::fs::write(&path, bmp(art.side, &art.rgba)).ok()?;
+    *cover = Some((art.key, path.clone()));
+    Some(path)
 }
 
 /// A square picture of `side` pixels, red first, as a bitmap file: what every system reads without help.
@@ -212,11 +236,11 @@ mod tests {
         let mut m = Media { tried: true, ..Media::default() };
         let now = Now { title: "A".into(), length: 200.0, at: 10.0, playing: true, ..Now::default() };
         m.tell(Some(now.clone()), None);
-        let first = m.told.as_ref().map(|t| t.1);
+        let first = m.told.as_ref().map(|t| t.2);
         m.tell(Some(Now { at: 10.2, ..now.clone() }), None);
-        assert_eq!(m.told.as_ref().map(|t| t.1), first, "playing on as expected is not news");
+        assert_eq!(m.told.as_ref().map(|t| t.2), first, "playing on as expected is not news");
         m.tell(Some(Now { at: 90.0, ..now.clone() }), None);
-        assert_ne!(m.told.as_ref().map(|t| t.1), first, "a jump is");
+        assert_ne!(m.told.as_ref().map(|t| t.2), first, "a jump is");
         m.tell(None, None);
         assert!(m.told.is_none());
     }
