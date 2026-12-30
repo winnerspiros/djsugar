@@ -144,6 +144,8 @@ pub struct Skins {
     pub listed: [Vec<Listed>; 2],
     pub looked: Vec<crate::mods::route::Looked>,
     pub looked_for: Option<usize>,
+    /// The folder whose files the Files page lists, by its place.
+    pub listing: Option<u8>,
 }
 
 impl Default for Skins {
@@ -159,6 +161,7 @@ impl Default for Skins {
             listed: Default::default(),
             looked: Vec::new(),
             looked_for: None,
+            listing: None,
         }
     }
 }

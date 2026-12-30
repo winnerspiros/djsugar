@@ -98,6 +98,8 @@ pub struct Looked {
     pub count: usize,
     /// Files of the folder's format that do not read, and why.
     pub skipped: Vec<(String, String)>,
+    /// What the folder holds, by name.
+    pub files: Vec<PathBuf>,
 }
 
 /// Every folder under `root`, its files counted; the files of a format checked as they would be on import.
@@ -118,7 +120,7 @@ pub fn scan(root: &Path) -> Vec<Looked> {
                     skipped.push((file, why));
                 }
             }
-            Looked { folder, count: files.len() - skipped.len(), skipped }
+            Looked { folder, count: files.len() - skipped.len(), skipped, files }
         })
         .collect()
 }

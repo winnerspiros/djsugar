@@ -460,6 +460,10 @@ pub enum Target {
     OwnImport,
     /// The nth of the user's folders opened in the system's file manager.
     FolderOpen(u8),
+    /// A folder's files listed under it on the Files page, or put away again.
+    FolderList(u8),
+    /// The nth file of a folder written to where the user picks.
+    FileExport(u8, u16),
     /// A tap in File › Import or File › Export, or Sync to Other Apps.
     Interop(crate::interop::Tap),
     /// The nth own mapping written to a file to hand on.
@@ -10901,12 +10905,28 @@ impl State {
         });
     }
 
+    /// Writes a copy of the ith file of the nth folder where the user picks.
+    fn export_file(&mut self, n: usize, i: usize) {
+        let Some(file) = self.skins.looked.get(n).and_then(|l| l.files.get(i)).cloned() else { return };
+        if self.choosing {
+            return;
+        }
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let _ = tx.send((Job::Exported(crate::choose::save_as(&file, &name, crate::choose::Kind::Own)), None));
+        });
+    }
+
     /// Opens the nth of the user's folders where the system shows files; on a phone, says where it is.
     fn open_folder(&mut self, n: usize) {
         let Some(&(folder, name, _)) = crate::mods::folders::FOLDERS.get(n) else { return };
         let Some(path) = folder.path() else { return };
-        let shown =
-            cfg!(not(any(target_os = "android", target_os = "ios"))) && crate::open::open(&path.to_string_lossy());
+        #[cfg(target_os = "android")]
+        let shown = crate::android::start("app.djsugar.Folders$Show", &[("folder", name)]).is_ok();
+        #[cfg(not(target_os = "android"))]
+        let shown = cfg!(not(target_os = "ios")) && crate::open::open(&path.to_string_lossy());
         if !shown {
             self.status = Some(format!("{}: {}", name, path.display()));
         }
@@ -13079,6 +13099,8 @@ impl State {
             }
             Target::SkinImport | Target::OwnImport => self.import_own(),
             Target::FolderOpen(n) => self.open_folder(usize::from(n)),
+            Target::FolderList(n) => self.skins.listing = (self.skins.listing != Some(n)).then_some(n),
+            Target::FileExport(n, i) => self.export_file(usize::from(n), usize::from(i)),
             // The list's rows act on release, so a drag over them scrolls instead.
             Target::Interop(crate::interop::Tap::Row(_) | crate::interop::Tap::File | crate::interop::Tap::List) => {}
             Target::Interop(tap) => self.interop_tap(tap),

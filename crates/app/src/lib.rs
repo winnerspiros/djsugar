@@ -844,6 +844,13 @@ impl Ui {
     }
 
     /// The streaming search text.
+    /// Files let go on the window: each of the app's own taken in as Import does, and what became of it said.
+    pub fn dropped(&mut self, files: &[std::path::PathBuf]) {
+        for f in files {
+            self.state.status = Some(self.state.skins.take(f));
+        }
+    }
+
     /// The message on screen, if one is.
     pub fn toast(&self) -> Option<String> {
         self.state.toast.as_ref().filter(|t| crate::clock::elapsed(t.1) < state::TOAST).map(|t| t.0.clone())
@@ -1974,6 +1981,46 @@ pub(crate) mod android {
 
     pub fn app() -> Option<AndroidApp> {
         APP.get()
+    }
+
+    /// Starts the app's activity `class` with string `extras`.
+    #[allow(unsafe_code, reason = "JNI hands us raw VM and activity pointers")]
+    pub fn start(class: &str, extras: &[(&str, &str)]) -> Result<(), String> {
+        use jni::objects::{JObject, JValue};
+        use jni::{jni_sig, jni_str};
+        let app = app().ok_or("no app")?;
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+            let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
+            let class = env.new_string(class)?;
+            env.call_method(
+                &intent,
+                jni_str!("setClassName"),
+                jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;"),
+                &[JValue::Object(&activity), JValue::Object(&class)],
+            )?;
+            for (key, value) in extras {
+                let (key, value) = (env.new_string(key)?, env.new_string(value)?);
+                env.call_method(
+                    &intent,
+                    jni_str!("putExtra"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
+                    &[JValue::Object(&key), JValue::Object(&value)],
+                )?;
+            }
+            let r = env.call_method(
+                &activity,
+                jni_str!("startActivity"),
+                jni_sig!("(Landroid/content/Intent;)V"),
+                &[JValue::Object(&intent)],
+            );
+            if r.is_err() {
+                env.exception_clear();
+            }
+            r.map(|_| ())
+        })
+        .map_err(|e| e.to_string())
     }
 
     /// Asks to read videos once they are turned on: the system hides a video lying beside a song from an app

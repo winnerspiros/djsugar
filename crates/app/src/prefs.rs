@@ -259,6 +259,12 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
             rows.splice(at + 1..at + 1, (0..n).map(|i| Row::Skin(part as u8, i as u16)));
         }
     }
+    if let Some(n) = s.skins.listing
+        && let Some(at) = rows.iter().position(|r| matches!(r, Row::Folder(f) if *f == n))
+    {
+        let many = s.skins.looked.get(usize::from(n)).map_or(0, |l| l.files.len().min(FILES_SHOWN));
+        rows.splice(at + 1..at + 1, (0..many).map(|i| Row::File(n, i as u16)));
+    }
     if page == 0 {
         sound_rows(s, &mut rows);
     }
@@ -484,6 +490,7 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         | Row::Own(..)
         | Row::Skin(..)
         | Row::Folder(..)
+        | Row::File(..)
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
         Row::Route(_) => 56.0,
@@ -775,20 +782,34 @@ fn folder_row(p: &mut Painter, s: &mut State, r: Rect, n: u8) -> f32 {
         note += &format!(" \u{b7} skipped {file}: {why}");
     }
     let bw = 72.0;
-    info(
-        p,
-        Rect::new(r.x, r.y, r.w - bw - 8.0, r.h),
-        Style::new(13.0, Weight::Regular, theme::TEXT),
-        small_style(),
-        title,
-        &note,
-    );
-    let b = Rect::new(r.x + r.w - bw, r.y + 8.0, bw, 28.0);
-    let t = Target::FolderOpen(n);
-    p.outlined(b.x, b.y, b.w, b.h, 6.0, if s.pressed(t) { theme::PRESSED } else { theme::CONTROL }, 1.0, theme::BORDER);
-    theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), "Open");
-    hit(s, b, t);
+    let open = s.skins.listing == Some(n);
+    let title = format!("{} {title}", if open { "\u{25be}" } else { "\u{25b8}" });
+    let words = Rect::new(r.x, r.y, r.w - bw - 8.0, r.h);
+    info(p, words, Style::new(13.0, Weight::Regular, theme::TEXT), small_style(), &title, &note);
+    hit(s, Rect::new(words.x, words.y, words.w, 44.0), Target::FolderList(n));
+    small_button(p, s, Rect::new(r.x + r.w - bw, r.y + 8.0, bw, 28.0), "Open", Target::FolderOpen(n));
     44.0
+}
+
+/// The most files of one folder the Files page lists.
+const FILES_SHOWN: usize = 200;
+
+/// One file of an opened folder: its name, and Export.
+fn file_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, i: u16) -> f32 {
+    let Some(file) = s.skins.looked.get(usize::from(n)).and_then(|l| l.files.get(usize::from(i))) else { return 0.0 };
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let bw = 72.0;
+    let words = Rect::new(r.x + 18.0, r.y, r.w - bw - 26.0, r.h);
+    info(p, words, Style::new(12.5, Weight::Regular, theme::TEXT), small_style(), &name, "");
+    small_button(p, s, Rect::new(r.x + r.w - bw, r.y + 8.0, bw, 28.0), "Export", Target::FileExport(n, i));
+    44.0
+}
+
+/// A small outlined button with a word on it.
+fn small_button(p: &mut Painter, s: &mut State, b: Rect, word: &str, t: Target) {
+    p.outlined(b.x, b.y, b.w, b.h, 6.0, if s.pressed(t) { theme::PRESSED } else { theme::CONTROL }, 1.0, theme::BORDER);
+    theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), word);
+    hit(s, b, t);
 }
 
 /// The look of the small words under a row's name.
@@ -912,6 +933,7 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         }
         Row::Skin(part, n) => skin_row(p, s, r, *part, *n),
         Row::Folder(n) => folder_row(p, s, r, *n),
+        Row::File(n, i) => file_row(p, s, r, *n, *i),
         Row::Bluetooth(label, value) => info(p, r, title, small, label, value),
         Row::Mapping(i, name, picked) => {
             hit(s, Rect::new(r.x, r.y, r.w, 44.0), Target::CtlMapping(*i));

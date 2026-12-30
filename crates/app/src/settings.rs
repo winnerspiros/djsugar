@@ -1025,6 +1025,8 @@ pub enum Row {
     Skin(u8, u16),
     /// One of the folders the user's things are kept in, by its place: how many it holds, and opening it.
     Folder(u8),
+    /// The nth file of an opened folder, with Export.
+    File(u8, u16),
 }
 
 pub const PAGES: [&str; 11] = [
