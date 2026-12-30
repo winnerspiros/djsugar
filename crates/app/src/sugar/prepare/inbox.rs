@@ -1470,8 +1470,11 @@ mod tests {
     fn a_missing_song_is_found_where_it_moved_and_keeps_its_cues_there_after_a_reload() {
         let d = kept("moved");
         let (mut s, mut p) = state(0, SIZE.0, SIZE.1);
-        std::fs::create_dir_all(d.join("music/new")).unwrap();
-        let (gone, moved, other) = (d.join("old/Lost.mp3"), d.join("music/new/Lost.mp3"), d.join("music/Here.mp3"));
+        // Joined a name at a time, so the keys are spelt as the scan finds the files on Windows too.
+        let music = d.join("music");
+        let (gone, moved, other) =
+            (d.join("old").join("Lost.mp3"), music.join("new").join("Lost.mp3"), music.join("Here.mp3"));
+        std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
         std::fs::write(&moved, b"lost").unwrap();
         model::put(&gone, Facts { there: false, ..Facts::default() });
         model::put(&other, Facts { there: true, lyrics: true, ..Facts::default() });

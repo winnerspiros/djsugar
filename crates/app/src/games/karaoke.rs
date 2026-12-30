@@ -909,13 +909,10 @@ pub(crate) mod tests {
             let (nav, header) = (((back.y - 4.0) * 3.5) as usize, ((back.y - 4.0 + home::BAR) * 3.5) as usize);
             let row = (w * 3.5) as usize * 3;
             assert!(nav > 0, "a nav above the page at {w}x{h}");
-            // From the row under the nav's edge: Windows' software GPU (WARP) covers the bar's top row a hair short
-            // of whole, so what lies under it moves that one row by a level of 255 (seen at 411x882).
-            let below = (nav + 1) * row;
-            assert!(
-                scrolled[below..header * row] == at_top[below..header * row],
-                "covers drawn over the header at {w}x{h}"
-            );
+            // Inside the bar's edge rows: on a whole pixel their cover is exactly 1, which Windows' software GPU
+            // (WARP) falls a hair short of, so what lies under shows by a level of 255 (seen at 411x882 and 780x360).
+            let (below, above) = ((nav + 1) * row, (header - 1) * row);
+            assert!(scrolled[below..above] == at_top[below..above], "covers drawn over the header at {w}x{h}");
             assert!(at_top[..nav * row] == games[..nav * row], "the page's light over the nav at {w}x{h}");
         }
     }

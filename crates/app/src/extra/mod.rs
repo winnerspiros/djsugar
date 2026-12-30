@@ -734,13 +734,7 @@ mod tests {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Extra;
         let mut p = painter();
-        for _ in 0..200 {
-            frames(&mut s, &mut p, (1366.0, 768.0), 1.0, 1);
-            if s.extra.error.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        frames(&mut s, &mut p, (1366.0, 768.0), 1.0, 1);
         assert!(s.extra.error.is_some() && s.extra.list.is_empty() && !s.extra.loading);
         frames(&mut s, &mut p, (1366.0, 768.0), 1.0, 1);
         let again = s.hits.iter().filter(|h| h.target == Target::Extra(Tap::Refresh)).count();

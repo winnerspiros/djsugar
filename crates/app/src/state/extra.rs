@@ -47,10 +47,16 @@ impl State {
         }
         e.loading = true;
         let tx = e.tx.clone();
-        let _ = std::thread::Builder::new().name("extra list".into()).spawn(move || {
+        let work = move || {
             let got = get::fetch(&get::url(get::LIST), catalogue::MOST as u64, &AtomicU64::new(0));
             let _ = tx.send(Came::List(got));
-        });
+        };
+        // A test has no network, so its answer is there by the next frame, not whenever a thread is run.
+        if cfg!(test) {
+            work();
+        } else {
+            let _ = std::thread::Builder::new().name("extra list".into()).spawn(work);
+        }
     }
 
     fn extra_listed(&mut self, got: Result<Vec<u8>, String>) {
