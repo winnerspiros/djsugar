@@ -1,7 +1,5 @@
-//! DJ Sugar's own MP3 encoder: MPEG-1 Layer III, constant bitrate, joint (mid/side) stereo, long blocks.
-//!
-//! [`Mp3Writer`] takes stereo at 32, 44.1 or 48 kHz and writes a stream led by an Info frame that tells
-//! players the frame count and the encoder's delay and padding, so the sound plays back sample exact.
+//! DJ Sugar's own MP3 encoder: MPEG-1 Layer III, constant bitrate, joint stereo, long blocks. [`Mp3Writer`]
+//! takes 32, 44.1 or 48 kHz and leads with an Info frame of the delay and padding, so it plays back sample exact.
 
 mod bits;
 mod quant;
@@ -248,13 +246,13 @@ impl<W: Write + Seek> Mp3Writer<W> {
     fn frame(&mut self, l: &[f32], r: &[f32]) -> io::Result<()> {
         let (len, pad) = self.frame_len();
         let mut lines = [[[0.0f32; GRANULE]; 2]; 2];
-        for gr in 0..2 {
+        for (gr, [mid, side]) in lines.iter_mut().enumerate() {
             let span = gr * GRANULE..(gr + 1) * GRANULE;
             let (a, b) = (self.spectrum(0, &l[span.clone()]), self.spectrum(1, &r[span]));
+            let s = std::f32::consts::FRAC_1_SQRT_2;
             for i in 0..GRANULE {
-                let s = std::f32::consts::FRAC_1_SQRT_2;
-                lines[gr][0][i] = (a[i] + b[i]) * s;
-                lines[gr][1][i] = (a[i] - b[i]) * s;
+                mid[i] = (a[i] + b[i]) * s;
+                side[i] = (a[i] - b[i]) * s;
             }
         }
         let bands = &BANDS[self.rate_ix];

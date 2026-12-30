@@ -252,10 +252,9 @@ impl Encoder {
     fn create(path: &Path, format: AudioFormat, rate: u32) -> io::Result<Self> {
         let out = || File::create(path).map(BufWriter::new);
         Ok(match format {
-            AudioFormat::Opus(k) => Encoder::Opus(
-                Box::new(sugar_opus::OggOpusWriter::new(out()?, rate, k * 1000)?),
-                Default::default(),
-            ),
+            AudioFormat::Opus(k) => {
+                Encoder::Opus(Box::new(sugar_opus::OggOpusWriter::new(out()?, rate, k * 1000)?), Default::default())
+            }
             AudioFormat::Mp3(k) => {
                 Encoder::Mp3(Box::new(sugar_mp3::Mp3Writer::new(out()?, rate, k)?), Default::default())
             }

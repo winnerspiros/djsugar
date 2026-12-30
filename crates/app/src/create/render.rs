@@ -467,7 +467,8 @@ pub fn export(p: &Project, what: What, dir: &Path, name: &str, format: Format) -
     let frames = render(p, what, rate);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = free(dir, name, format.extension());
-    djsugar_engine::audio_out::write_file(&path, format, rate, &frames).map_err(|e| format!("{}: {e}", path.display()))?;
+    djsugar_engine::audio_out::write_file(&path, format, rate, &frames)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 

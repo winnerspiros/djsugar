@@ -13596,7 +13596,10 @@ impl State {
                     self.scan();
                 } else if let Some(dir) = library::recordings_dir() {
                     if let Some(c) = &self.control {
-                        c.record_into(dir, crate::settings::format_of(&self.settings, crate::settings::Opt::RecordFormat));
+                        c.record_into(
+                            dir,
+                            crate::settings::format_of(&self.settings, crate::settings::Opt::RecordFormat),
+                        );
                     }
                     self.send(Command::Record(true));
                     match self.control.as_deref().map(Control::recording) {

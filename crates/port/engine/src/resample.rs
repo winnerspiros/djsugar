@@ -15,7 +15,10 @@ pub(crate) enum Quality {
 
 impl Quality {
     /// The best a phone with `cores` cores converts without the callback running late.
-    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code, reason = "only the phone's output picks by cores"))]
+    #[cfg_attr(
+        not(any(target_os = "android", test)),
+        allow(dead_code, reason = "only the phone's output picks by cores")
+    )]
     pub(crate) fn for_cores(cores: usize) -> Self {
         match cores {
             0 | 1 => Quality::Fastest,

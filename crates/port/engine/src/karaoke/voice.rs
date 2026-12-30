@@ -128,7 +128,8 @@ pub fn save_take(
         std::fs::create_dir_all(dir)?;
     }
     let at = |i: usize, c: usize| backing.and_then(|b| b.get(i)).map_or(0.0, |f| f[c] * BACKING);
-    let frames: Vec<f32> = voice.iter().enumerate().flat_map(|(i, &v)| [soft(v + at(i, 0)), soft(v + at(i, 1))]).collect();
+    let frames: Vec<f32> =
+        voice.iter().enumerate().flat_map(|(i, &v)| [soft(v + at(i, 0)), soft(v + at(i, 1))]).collect();
     crate::audio_out::write_file(path, format, rate, &frames)
 }
 
