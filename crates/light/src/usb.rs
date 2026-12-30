@@ -59,7 +59,7 @@ impl<F: FnMut(&[u8]) -> Vec<u8>> ProLine<F> {
         Self { exchange, uid, transaction: 0 }
     }
 
-    fn next(&mut self) -> u8 {
+    fn turn(&mut self) -> u8 {
         self.transaction = self.transaction.wrapping_add(1);
         self.transaction
     }
@@ -74,19 +74,21 @@ impl<F: FnMut(&[u8]) -> Vec<u8>> ProLine<F> {
         }
         None
     }
+}
 
-    /// Sends one RDM request and returns the parameter data of a matching answer.
-    pub fn ask(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+impl<F: FnMut(&[u8]) -> Vec<u8>> crate::rdm::Ask for ProLine<F> {
+    fn ask(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
         let reply = (self.exchange)(&pro_message(SEND_RDM, packet));
         let (_, pid, data) = crate::rdm::response(Self::received(&reply)?)?;
         (pid == u16::from_be_bytes([*packet.get(21)?, *packet.get(22)?])).then(|| data.to_vec())
     }
 
-    /// A GET of DEVICE_INFO for one device.
-    pub fn device_info(&mut self, to: crate::rdm::Uid) -> Option<crate::rdm::DeviceInfo> {
-        let t = self.next();
-        let d = self.ask(&crate::rdm::get(to, self.uid, t, crate::rdm::DEVICE_INFO))?;
-        crate::rdm::DeviceInfo::read(&d)
+    fn uid(&self) -> crate::rdm::Uid {
+        self.uid
+    }
+
+    fn next(&mut self) -> u8 {
+        self.turn()
     }
 }
 
@@ -101,13 +103,13 @@ impl<F: FnMut(&[u8]) -> Vec<u8>> crate::rdm::Line for ProLine<F> {
     }
 
     fn mute(&mut self, uid: crate::rdm::Uid) -> bool {
-        let t = self.next();
+        let t = self.turn();
         let p = crate::rdm::request(uid, self.uid, t, crate::rdm::Class::Discovery, crate::rdm::DISC_MUTE, &[]);
-        self.ask(&p).is_some()
+        crate::rdm::Ask::ask(self, &p).is_some()
     }
 
     fn unmute_all(&mut self) {
-        let t = self.next();
+        let t = self.turn();
         let p = crate::rdm::request(
             crate::rdm::BROADCAST,
             self.uid,
@@ -232,6 +234,42 @@ impl Serial {
 
     pub fn write_message(&mut self, label: u8, data: &[u8]) -> std::io::Result<()> {
         self.port.write_all(&pro_message(label, data))
+    }
+
+    /// Opens a widget for RDM, its reads giving up at once when nothing has come.
+    pub fn open_rdm(path: &Path) -> std::io::Result<Self> {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.custom_flags(if cfg!(target_os = "macos") { 0x4 } else { 0o4000 });
+        }
+        #[cfg(not(unix))]
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!("RDM on {} needs a Unix serial port", path.display()),
+        ));
+        #[cfg(unix)]
+        Ok(Self { port: o.open(path)?, label: SEND_DMX })
+    }
+
+    /// Writes one message and gathers what comes back until a whole message has or `wait` ends.
+    pub fn exchange(&mut self, message: &[u8], wait: std::time::Duration) -> Vec<u8> {
+        use std::io::Read;
+        let mut got = Vec::new();
+        if self.port.write_all(message).is_err() {
+            return got;
+        }
+        let end = std::time::Instant::now() + wait;
+        let mut buf = [0u8; 600];
+        while std::time::Instant::now() < end && read_pro(&got).is_none() {
+            match self.port.read(&mut buf) {
+                Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                _ => std::thread::sleep(std::time::Duration::from_millis(2)),
+            }
+        }
+        got
     }
 }
 

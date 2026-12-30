@@ -70,6 +70,9 @@ pub fn channels(mode: &Mode, v: &Values, invert_pan: bool, invert_tilt: bool) ->
             Function::GoboRotation => level(Attribute::GoboRotation),
             Function::Gobo if !fine => get(Attribute::Gobo).map(|x| slot(&c.ranges, Function::Gobo, x, c.default)),
             Function::Prism if !fine => get(Attribute::Prism).map(|x| slot(&c.ranges, Function::Prism, x, c.default)),
+            Function::Control if !fine => {
+                get(Attribute::Control).map(|x| slot(&c.ranges, Function::Control, x, c.default))
+            }
             Function::Strobe | Function::Shutter if !fine => Some(shutter(c, get(Attribute::Strobe).unwrap_or(0.0))),
             _ => None,
         }
@@ -183,5 +186,23 @@ mod tests {
         };
         let v: Values = [(Attribute::Dimmer, 0.5), (Attribute::Blue, 0.0)].into();
         assert_eq!(channels(&mode, &v, false, false), vec![128, 128, 0]);
+    }
+
+    #[test]
+    fn a_control_channel_rests_until_a_macro_is_picked() {
+        let mode = Mode {
+            name: "2ch".into(),
+            channels: vec![
+                ch(Function::Dimmer, None, vec![]),
+                ch(
+                    Function::Control,
+                    None,
+                    vec![range(0, Function::Control, "no function"), range(200, Function::Control, "reset")],
+                ),
+            ],
+        };
+        assert_eq!(channels(&mode, &Values::new(), false, false), vec![0, 0]);
+        let v: Values = [(Attribute::Control, 1.0)].into();
+        assert_eq!(channels(&mode, &v, false, false), vec![0, 200]);
     }
 }

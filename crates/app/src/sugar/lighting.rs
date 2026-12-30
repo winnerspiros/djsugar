@@ -34,7 +34,7 @@ const TITLE: Style = Style::new(18.0, Weight::Bold, TEXT);
 /// The least a finger is given, in points.
 const TOUCH: f32 = 48.0;
 /// The setup pages in the order the wizard walks them.
-const PAGES: [&str; 7] = ["INTERFACES", "LAMPS", "FIXTURES", "PATCH", "STAGE", "SETTINGS", "FX"];
+const PAGES: [&str; 8] = ["INTERFACES", "LAMPS", "FIXTURES", "PATCH", "STAGE", "SETTINGS", "FX", "GEAR"];
 const MODES: [(&str, Mode); 3] = [("AUTO", Mode::Auto), ("MANUAL", Mode::Manual), ("HYBRID", Mode::Hybrid)];
 /// Colours a pad sets, as hue and saturation.
 const COLOURS: [(f32, f32); 8] =
@@ -123,6 +123,8 @@ pub enum Lx {
     Level(u8),
     Gobo(u8),
     Prism,
+    /// A macro or reset slot of the selection's control channel; 0 lets it rest.
+    Macro(u8),
     /// An encoder, by attribute.
     Enc(u8),
     /// The hue and saturation field.
@@ -190,12 +192,15 @@ pub enum Lx {
     /// Takes back the last add or removal; drops all but the home lamps.
     Undo,
     OnlyLamps,
+    /// The gear page: custom fixtures, RDM, pixels, channel fixes, MIDI learn and the laser.
+    Gear(gear::Gx),
 }
 
 /// The effect devices the add picker offers, in the order of their kinds.
 const KITS: [&str; 6] = ["LASER", "FX STROBE", "HAZE", "FLAME", "SPARKS", "CONFETTI"];
 
 pub mod desk;
+mod gear;
 mod kit;
 pub mod lamplive;
 mod mi;
@@ -238,6 +243,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         4 => stage(p, s, inner),
         5 => settings(p, s, inner),
         6 => sfx::page(p, s, inner),
+        7 => gear::page(p, s, inner),
         _ => outputs(p, s, inner),
     }
     if s.lights.footer_over {
@@ -350,9 +356,9 @@ fn footer(p: &mut Painter, s: &mut State, r: Rect) {
 }
 
 /// Which setup steps have what they need.
-fn done(l: &Lights) -> [bool; 7] {
+fn done(l: &Lights) -> [bool; 8] {
     let rig = !l.patch.fixtures.is_empty();
-    [!l.outs.is_empty(), !l.brands.is_empty(), rig, l.clashes().is_empty() && rig, rig, true, true]
+    [!l.outs.is_empty(), !l.brands.is_empty(), rig, l.clashes().is_empty() && rig, rig, true, true, true]
 }
 
 /// The strip over each setup page: which step of how many, what it holds so far, and a bar a step.
@@ -374,6 +380,7 @@ fn progress(p: &mut Painter, s: &State, r: Rect) -> Rect {
             let armed = fx.iter().filter(|d| d.armed).count();
             format!("{}, {armed} armed", plural(fx.len(), "effect device", "effect devices"))
         }
+        7 => gear::progress(&l.gear),
         _ => format!("{} frames a second, strobe limit {:.0}%", l.set.fps, l.set.strobe_cap * 100.0),
     };
     let h = 40.0;
@@ -1563,7 +1570,7 @@ fn lamp_icon(p: &mut Painter, cx: f32, cy: f32, k: f32, brand: Brand, c: u32) {
             p.outlined(cx - k, cy - k * 0.7, k * 2.0, k * 1.25, k * 0.15, 0, 1.5, c);
             p.rect(cx - k * 0.4, cy + k * 0.75, k * 0.8, 2.0, 1.0, c);
         }
-        Brand::Wled | Brand::Govee => {
+        Brand::Wled | Brand::Twinkly | Brand::Govee => {
             p.line((cx - k, cy + k * 0.4), (cx + k, cy - k * 0.4), 2.0, fade(c, 0x80));
             for n in 0..4 {
                 let t = n as f32 / 3.0 * 2.0 - 1.0;
@@ -1858,6 +1865,7 @@ impl State {
         let m = self.light_music();
         self.lights.frame(m);
         self.sfx_tick(m);
+        self.gear_tick(m);
         let (master, blackout) = (self.lights.master, self.lights.blackout);
         self.console.tick(m.beat, master, blackout);
         self.console.lay(&mut self.lights.looks);
@@ -1881,6 +1889,10 @@ impl State {
         }
         if let Lx::Vid(op) = t {
             return screens::act(op, "");
+        }
+        if let Lx::Gear(t) = t {
+            self.gear_press(t);
+            return self.lights.keep();
         }
         if self.pro_press(t) {
             return;

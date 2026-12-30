@@ -385,6 +385,15 @@ pub fn load_rig() -> Option<Vec<(String, Vec<String>)>> {
     dir()?.join("rig.tsv").is_file().then(|| load_lists("rig.tsv"))
 }
 
+/// The lighting gear's setup, one row per thing: pixel layouts, channel fixes, swaps and the MIDI map.
+pub fn save_gear(rows: &[(String, Vec<String>)]) {
+    save_lists("gear.tsv", rows);
+}
+
+pub fn load_gear() -> Vec<(String, Vec<String>)> {
+    load_lists("gear.tsv")
+}
+
 /// Special effect devices, one per line: the name, then its setup.
 pub fn save_sfx(devices: &[(String, Vec<String>)]) {
     save_lists("sfx.tsv", devices);

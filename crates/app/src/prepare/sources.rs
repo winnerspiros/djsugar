@@ -1,7 +1,5 @@
-//! Songs from every source the app has, as Prepare plans with them: one reference a set or mix keeps whatever a
-//! song comes from, a search over all sources, whether each song can play now, its map, and a stand-in for one
-//! that cannot. A source is a [`Source`]: local files and each online service are built in, and a plugin adds its
-//! own the same way.
+//! Songs from every source as Prepare plans with them: one reference whatever a song comes from, a search over all
+//! sources, whether each can play now, its map, and a stand-in; each [`Source`] is built in or added by a plugin.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

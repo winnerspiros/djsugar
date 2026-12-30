@@ -122,6 +122,87 @@ pub fn read_rdm(p: &[u8]) -> Option<(u16, Vec<u8>)> {
     Some(((u16::from(p[21] & 0x7f) << 8) | u16::from(p[23]), packet))
 }
 
+/// RDM through one port of an Art-Net node: its device list asked for, then requests sent one by one.
+#[derive(Debug)]
+pub struct RdmNet {
+    socket: UdpSocket,
+    node: SocketAddr,
+    pub address: u16,
+    transaction: u8,
+}
+
+impl RdmNet {
+    pub fn open(node: Ipv4Addr, address: u16) -> std::io::Result<Self> {
+        let socket =
+            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT)).or_else(|_| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)))?;
+        Ok(Self { socket, node: SocketAddr::from((node, PORT)), address, transaction: 0 })
+    }
+
+    fn heard(&self, wait: std::time::Duration, mut keep: impl FnMut(&[u8]) -> bool) {
+        let end = std::time::Instant::now() + wait;
+        let mut buf = [0u8; 1024];
+        while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+            if self.socket.set_read_timeout(Some(left.max(std::time::Duration::from_millis(1)))).is_err() {
+                return;
+            }
+            match self.socket.recv(&mut buf) {
+                Ok(n) if !keep(&buf[..n]) => return,
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// The devices the node found on its port, asked for and gathered within `wait`.
+    pub fn devices(&self, wait: std::time::Duration) -> std::io::Result<Vec<crate::rdm::Uid>> {
+        self.socket.send_to(&tod_request(&[self.address]), self.node)?;
+        let mut found = Vec::new();
+        self.heard(wait, |p| {
+            if let Some((a, uids)) = tod_data(p)
+                && a == self.address
+            {
+                for u in uids {
+                    if !found.contains(&u) {
+                        found.push(u);
+                    }
+                }
+            }
+            true
+        });
+        found.sort_unstable();
+        Ok(found)
+    }
+}
+
+impl crate::rdm::Ask for RdmNet {
+    fn ask(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+        self.socket.send_to(&rdm(self.address, packet), self.node).ok()?;
+        let want = u16::from_be_bytes([*packet.get(21)?, *packet.get(22)?]);
+        let mut got = None;
+        self.heard(std::time::Duration::from_millis(800), |p| {
+            let answer = read_rdm(p).filter(|(a, _)| *a == self.address);
+            if let Some((_, packet)) = answer
+                && let Some((_, pid, data)) = crate::rdm::response(&packet)
+                && pid == want
+            {
+                got = Some(data.to_vec());
+                return false;
+            }
+            true
+        });
+        got
+    }
+
+    fn uid(&self) -> crate::rdm::Uid {
+        crate::rdm::CONTROLLER
+    }
+
+    fn next(&mut self) -> u8 {
+        self.transaction = self.transaction.wrapping_add(1);
+        self.transaction
+    }
+}
+
 /// A node that answered a poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {

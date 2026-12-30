@@ -490,12 +490,12 @@ fn nonce() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let mut n = wire::md5(&[&now.as_nanos().to_be_bytes()])[..8].to_vec();
     n.extend_from_slice(&((now.as_secs() / 60) as u32).to_be_bytes());
-    b64(&n)
+    wire::b64(&n)
 }
 
 /// The session key of one call: the account's security key and the nonce, hashed.
 fn signed_nonce(ssecurity: &str, nonce: &str) -> Option<String> {
-    Some(b64(&wire::sha256(&[&unb64(ssecurity)?, &unb64(nonce)?])))
+    Some(wire::b64(&wire::sha256(&[&wire::unb64(ssecurity)?, &wire::unb64(nonce)?])))
 }
 
 /// The SHA-1 signature over the method, the path, the fields and the key.
@@ -504,7 +504,7 @@ fn rc4_signature(path: &str, fields: &[(String, String)], key: &str) -> String {
     let mut parts = vec!["POST".to_string(), path.to_string()];
     parts.extend(fields.iter().map(|(k, v)| format!("{k}={v}")));
     parts.push(key.to_string());
-    b64(&sha1::Sha1::digest(parts.join("&").as_bytes()))
+    wire::b64(&sha1::Sha1::digest(parts.join("&").as_bytes()))
 }
 
 /// The call's fields: the data and its hash sealed with RC4, then signed again sealed.
@@ -512,7 +512,7 @@ fn sealed_fields(path: &str, key: &str, data: &str) -> Vec<(String, String)> {
     let mut fields = vec![("data".to_string(), data.to_string())];
     fields.push(("rc4_hash__".into(), rc4_signature(path, &fields, key)));
     for f in &mut fields {
-        f.1 = b64(&rc4(key, f.1.as_bytes()));
+        f.1 = wire::b64(&rc4(key, f.1.as_bytes()));
     }
     let sig = rc4_signature(path, &fields, key);
     fields.push(("signature".into(), sig));
@@ -520,12 +520,12 @@ fn sealed_fields(path: &str, key: &str, data: &str) -> Vec<(String, String)> {
 }
 
 fn opened_answer(key: &str, body: &str) -> Option<serde_json::Value> {
-    serde_json::from_slice(&rc4(key, &unb64(body.trim())?)).ok()
+    serde_json::from_slice(&rc4(key, &wire::unb64(body.trim())?)).ok()
 }
 
 /// RC4 keyed by the base64 `key`, its first 1024 bytes of stream dropped as the cloud does.
 fn rc4(key: &str, data: &[u8]) -> Vec<u8> {
-    let key = unb64(key).unwrap_or_default();
+    let key = wire::unb64(key).unwrap_or_default();
     let mut s: [u8; 256] = std::array::from_fn(|i| i as u8);
     let mut j = 0u8;
     for i in 0..256 {
@@ -545,47 +545,12 @@ fn rc4(key: &str, data: &[u8]) -> Vec<u8> {
     data.iter().map(|b| b ^ next()).collect()
 }
 
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn b64(b: &[u8]) -> String {
-    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n =
-            (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            out.push(if i <= c.len() { B64[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
-}
-
-fn unb64(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0);
-    for ch in s.bytes().filter(|&c| c != b'=') {
-        acc = (acc << 6) | B64.iter().position(|&x| x == ch)? as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const KEY: &str = "+JfC+ScjV+jXa9PgCRtBpAfTWAAwPFTV0LabBt47GcA=";
     const HOMES: &str = r#"{"fg":true,"fetch_share":true,"fetch_share_dev":true,"limit":300,"app_ver":7}"#;
-
-    #[test]
-    fn base64_matches_the_standard() {
-        assert_eq!(b64(b"Man"), "TWFu");
-        assert_eq!(b64(b"Ma"), "TWE=");
-        assert_eq!(unb64("TWE=").unwrap(), b"Ma");
-    }
 
     #[test]
     fn the_home_ask_is_sealed_and_signed_as_the_cloud_expects() {
@@ -598,7 +563,7 @@ mod tests {
         );
         assert_eq!(f[1], ("rc4_hash__".into(), "PwuGuaWRvW5PdDJgea8Ac+X3p9g0YAu+AUuneg==".into()));
         assert_eq!(f[2], ("signature".into(), "C/ra29R4/8yg4VN9efhPfbcmZHo=".into()));
-        assert_eq!(String::from_utf8(rc4(KEY, &unb64(&f[0].1).unwrap())).unwrap(), HOMES);
+        assert_eq!(String::from_utf8(rc4(KEY, &wire::unb64(&f[0].1).unwrap())).unwrap(), HOMES);
     }
 
     #[test]

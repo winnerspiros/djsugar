@@ -11,6 +11,8 @@ pub enum Kind {
     Library,
     /// A fixture package for the lights.
     Fixture,
+    /// An ILDA laser show.
+    Laser,
 }
 
 impl Kind {
@@ -21,6 +23,7 @@ impl Kind {
             Kind::Mapping => "Import a mapping",
             Kind::Library => "Import a DJ library or playlist",
             Kind::Fixture => "Import a fixture (GDTF)",
+            Kind::Laser => "Open a laser show (ILDA)",
         }
     }
 
@@ -31,6 +34,7 @@ impl Kind {
             Kind::Mapping => &["json", "xml", "djsugar-mapping"],
             Kind::Library => &["xml", "nml", "crate", "db", "sqlite", "pdb", "m3u", "m3u8", "pls"],
             Kind::Fixture => &["gdtf"],
+            Kind::Laser => &["ild", "ilda"],
         }
     }
 
@@ -38,7 +42,7 @@ impl Kind {
     fn mime(self) -> &'static str {
         match self {
             Kind::Sound => "audio/*",
-            Kind::Mapping | Kind::Library | Kind::Fixture => "*/*",
+            Kind::Mapping | Kind::Library | Kind::Fixture | Kind::Laser => "*/*",
         }
     }
 }

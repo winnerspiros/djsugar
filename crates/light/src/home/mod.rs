@@ -17,6 +17,7 @@ pub mod smartthings;
 pub mod tapo;
 pub mod torch;
 pub mod tuya;
+pub mod twinkly;
 pub mod wire;
 pub mod wiz;
 pub mod wled;
@@ -191,6 +192,7 @@ pub enum Brand {
     Tapo,
     Elgato,
     Wled,
+    Twinkly,
     HomeAssistant,
 }
 
@@ -218,7 +220,7 @@ impl Brand {
     pub fn min_gap(self) -> Duration {
         let ms = match self {
             Brand::Screen => 8,
-            Brand::Wled | Brand::HueStream | Brand::Nanoleaf => 20,
+            Brand::Wled | Brand::Twinkly | Brand::HueStream | Brand::Nanoleaf => 20,
             Brand::Torch | Brand::Lifx | Brand::YeelightMusic => 50,
             Brand::Wiz | Brand::Govee | Brand::Kasa | Brand::Elgato => 100,
             Brand::Hue | Brand::Tuya | Brand::HomeAssistant | Brand::Tapo => 150,
@@ -234,6 +236,7 @@ impl Brand {
         let ms = match self {
             Brand::Screen => 16,
             Brand::Wled => 25,
+            Brand::Twinkly => 40,
             Brand::HueStream | Brand::Nanoleaf => 40,
             // The torch's switch is timed on every send; this floor only covers the first.
             Brand::Torch => 20,
@@ -272,7 +275,7 @@ pub struct Found {
 /// Asks the network for every kind of lamp at once and gathers who answers within `wait`.
 pub fn discover(wait: Duration) -> Vec<Found> {
     type Scan = fn(Duration) -> Vec<Found>;
-    let scans: [(&str, Scan); 9] = [
+    let scans: [(&str, Scan); 10] = [
         ("yeelight", yeelight::discover),
         ("lifx", lifx::discover),
         ("wiz", wiz::discover),
@@ -280,6 +283,7 @@ pub fn discover(wait: Duration) -> Vec<Found> {
         ("kasa", kasa::discover),
         ("tuya", tuya::discover),
         ("miio", miio::discover),
+        ("twinkly", twinkly::discover),
         ("mdns", mdns_lamps),
         ("hue", hue::discover_ssdp),
     ];

@@ -201,6 +201,42 @@ pub fn personality_description(d: &[u8]) -> Option<(u8, u16, String)> {
     Some((*d.first()?, u16::from_be_bytes([*d.get(1)?, *d.get(2)?]), text(d.get(3..)?)))
 }
 
+/// This controller's own id: the development manufacturer code, as gear that is not registered uses.
+pub const CONTROLLER: Uid = 0x7fff_0d15_0001;
+
+/// A line that carries RDM requests to single devices and brings their answers back.
+pub trait Ask {
+    /// Sends one request and returns the parameter data of a matching answer.
+    fn ask(&mut self, packet: &[u8]) -> Option<Vec<u8>>;
+    fn uid(&self) -> Uid;
+    /// The next transaction number.
+    fn next(&mut self) -> u8;
+
+    fn read(&mut self, to: Uid, pid: u16) -> Option<Vec<u8>> {
+        let (from, t) = (self.uid(), self.next());
+        self.ask(&get(to, from, t, pid))
+    }
+
+    fn device_info(&mut self, to: Uid) -> Option<DeviceInfo> {
+        DeviceInfo::read(&self.read(to, DEVICE_INFO)?)
+    }
+
+    fn set_address(&mut self, to: Uid, address: u16) -> bool {
+        let (from, t) = (self.uid(), self.next());
+        self.ask(&set_address(to, from, t, address)).is_some()
+    }
+
+    fn set_personality(&mut self, to: Uid, personality: u8) -> bool {
+        let (from, t) = (self.uid(), self.next());
+        self.ask(&set_personality(to, from, t, personality)).is_some()
+    }
+
+    fn identify(&mut self, to: Uid, on: bool) -> bool {
+        let (from, t) = (self.uid(), self.next());
+        self.ask(&identify(to, from, t, on)).is_some()
+    }
+}
+
 /// Start addresses for found devices, packed one after another from `first` and never across a universe.
 /// Devices that cannot fit are left out.
 pub fn plan_addresses(devices: &[(Uid, u16)], first: u16) -> Vec<(Uid, u16)> {

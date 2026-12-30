@@ -9,6 +9,7 @@ pub mod fixture;
 pub mod fx;
 pub mod gdtf;
 pub mod home;
+pub mod laser;
 pub mod merge;
 pub mod midi;
 pub mod midimap;

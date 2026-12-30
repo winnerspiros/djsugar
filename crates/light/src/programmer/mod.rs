@@ -43,6 +43,8 @@ pub enum Attribute {
     Frost,
     /// 0 is an open shutter, above that the strobe rate.
     Strobe,
+    /// A macro, lamp or reset slot of the fixture's control channel, 0 the first; untouched, it rests.
+    Control,
 }
 
 /// The groups attributes are presented, stored and timed in.
@@ -55,7 +57,7 @@ pub enum Family {
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 17] = [
+    pub const ALL: [Attribute; 18] = [
         Attribute::Dimmer,
         Attribute::Red,
         Attribute::Green,
@@ -73,6 +75,7 @@ impl Attribute {
         Attribute::Prism,
         Attribute::Frost,
         Attribute::Strobe,
+        Attribute::Control,
     ];
 
     pub fn family(self) -> Family {
@@ -81,13 +84,13 @@ impl Attribute {
             Dimmer => Family::Intensity,
             Red | Green | Blue | White | Amber | Uv => Family::Color,
             Pan | Tilt => Family::Position,
-            Zoom | Focus | Iris | Gobo | GoboRotation | Prism | Frost | Strobe => Family::Beam,
+            Zoom | Focus | Iris | Gobo | GoboRotation | Prism | Frost | Strobe | Control => Family::Beam,
         }
     }
 
     /// Slot choices jump instead of fading through the slots between.
     pub fn snaps(self) -> bool {
-        matches!(self, Attribute::Gobo | Attribute::Prism)
+        matches!(self, Attribute::Gobo | Attribute::Prism | Attribute::Control)
     }
 }
 

@@ -1,6 +1,7 @@
 //! The console pages: programmer, pools, effects, cues, playbacks, busking, the fixture sheet and
 //! setup, around the bar of fixtures and the keys every page shares.
 
+use djsugar_light::fixture::Function;
 use djsugar_light::programmer::phaser::Shape;
 use djsugar_light::programmer::{Attribute, Family};
 use sugar_layout::Rect;
@@ -101,6 +102,7 @@ fn name(a: Attribute) -> &'static str {
         Prism => "PRISM",
         Frost => "FROST",
         Strobe => "STROBE",
+        Control => "MACRO",
     }
 }
 
@@ -577,6 +579,16 @@ fn beam(p: &mut Painter, s: &mut State, top: Rect, r: Rect) {
         .map(|n| (if n == 0 { "OPEN".into() } else { format!("G{n}") }, lit(gobo == n), CARAMEL, Lx::Gobo(n)))
         .collect();
     items.push(("PRISM".into(), lit(prism), CARAMEL, Lx::Prism));
+    let first = s.console.programmer.selection.order.first().and_then(|&f| s.lights.patch.fixtures.get(f));
+    let control = first.and_then(|f| f.mode().find(Function::Control).map(|i| f.mode().channels[i].ranges.clone()));
+    if let Some(ranges) = control {
+        let on = s.console.shown(Attribute::Control).map(|v| v.round() as u8 + 1);
+        items.push(("MACRO OFF".into(), lit(on.is_none()), CARAMEL, Lx::Macro(0)));
+        for (n, r) in ranges.iter().enumerate().take(3) {
+            let label = if r.label.is_empty() { format!("MACRO {}", n + 1) } else { r.label.to_uppercase() };
+            items.push((label, lit(on == Some(n as u8 + 1)), CARAMEL, Lx::Macro(n as u8 + 1)));
+        }
+    }
     let borrowed: Vec<(&str, Lit, u32, Lx)> = items.iter().map(|(a, b, c, t)| (a.as_str(), *b, *c, *t)).collect();
     kit::key_row(p, s, top, &borrowed);
     encoders(
@@ -1117,6 +1129,8 @@ impl State {
             Lx::Swatch(n) => d.set_colour(SWATCHES[usize::from(n) % SWATCHES.len()].1),
             Lx::Level(v) => d.set(Attribute::Dimmer, f32::from(v) / 100.0),
             Lx::Gobo(n) => d.set(Attribute::Gobo, f32::from(n)),
+            Lx::Macro(0) => d.programmer.release(Attribute::Control),
+            Lx::Macro(n) => d.set(Attribute::Control, f32::from(n - 1)),
             Lx::Prism => {
                 let on = d.shown(Attribute::Prism).unwrap_or(0.0) > 0.5;
                 d.set(Attribute::Prism, if on { 0.0 } else { 1.0 });

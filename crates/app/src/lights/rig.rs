@@ -98,7 +98,7 @@ pub fn write(f: &Fixture) -> (String, Vec<String>) {
     (f.name.clone(), row)
 }
 
-/// A kept line read back; a starter of the same name and layout is shared rather than made again.
+/// A kept line read back; a starter or custom fixture of the same name and layout is shared, ranges and all.
 pub fn read(name: &str, f: &[String], starters: &[Arc<Definition>]) -> Option<Fixture> {
     let num = |i: usize| f.get(i)?.parse::<f32>().ok().filter(|v| v.is_finite());
     let channels = f
@@ -119,12 +119,18 @@ pub fn read(name: &str, f: &[String], starters: &[Arc<Definition>]) -> Option<Fi
         tilt_degrees: num(12),
         modes: vec![Layout { name: f.get(3)?.clone(), channels }],
     };
-    let definition = starters.iter().find(|s| ***s == made).cloned().unwrap_or_else(|| Arc::new(made));
+    let jobs = |m: &Layout| m.channels.iter().map(|c| (c.function, c.fine_of)).collect::<Vec<_>>();
+    let known = starters.iter().find_map(|s| {
+        let same = s.manufacturer == made.manufacturer && s.name == made.name && s.kind == made.kind;
+        let m = s.modes.iter().position(|m| m.name == made.modes[0].name && jobs(m) == jobs(&made.modes[0]))?;
+        same.then(|| (s.clone(), m))
+    });
+    let (definition, mode) = known.unwrap_or_else(|| (Arc::new(made), 0));
     let flags = f.get(9)?.as_bytes();
     Some(Fixture {
         name: name.to_string(),
         definition,
-        mode: 0,
+        mode,
         universe: f.get(4)?.parse().ok()?,
         address: f.get(5)?.parse().ok()?,
         groups: f
@@ -143,7 +149,8 @@ impl Lights {
     pub(super) fn load_rig(&mut self) {
         match crate::store::load_rig() {
             Some(rows) => {
-                let got = rows.iter().filter_map(|(n, f)| read(n, f, &self.starters)).collect();
+                let known = [&self.starters[..], &self.gear.customs[..]].concat();
+                let got = rows.iter().filter_map(|(n, f)| read(n, f, &known)).collect();
                 self.patch.fixtures = got;
             }
             None => self.fresh = true,

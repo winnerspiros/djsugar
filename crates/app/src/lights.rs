@@ -14,6 +14,7 @@ use djsugar_light::output::{Output, Router};
 use djsugar_light::patch::{Fixture, Look, Patch};
 use djsugar_light::{artnet, fx, gdtf, ofl, sacn, usb};
 
+pub mod gear;
 mod rig;
 pub use rig::Undo;
 
@@ -250,6 +251,8 @@ pub enum Typing {
     Mi(MiField),
     /// A new name for a lamp.
     Lamp(usize),
+    /// A box of the gear page: the custom fixture's maker, name or mode.
+    Gear(u8),
 }
 
 /// The boxes of the Mi bulb sign-in.
@@ -382,6 +385,7 @@ pub fn brand_name(brand: Brand) -> &'static str {
         Brand::Tapo => "Tapo",
         Brand::Elgato => "Elgato",
         Brand::Wled => "WLED",
+        Brand::Twinkly => "Twinkly",
         Brand::HomeAssistant => "Home Assistant",
     }
 }
@@ -405,7 +409,9 @@ enum Done {
 /// Opens a found lamp with what the user gave for it.
 fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
     use djsugar_light::home::yeelight;
-    use djsugar_light::home::{elgato, govee, hub, hue, kasa, lifx, nanoleaf, smartthings, tapo, tuya, wiz, wled};
+    use djsugar_light::home::{
+        elgato, govee, hub, hue, kasa, lifx, nanoleaf, smartthings, tapo, tuya, twinkly, wiz, wled,
+    };
     let s = |n: usize| said.get(n).map_or("", String::as_str);
     let one = |l: Box<dyn Lamp>| vec![l];
     Ok(match f.brand {
@@ -434,6 +440,7 @@ fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
             let pixels = wled::Wled::count(f.ip)?;
             one(Box::new(wled::Wled::new(f.ip, &f.name, pixels, pixels.clamp(1, 10))?))
         }
+        Brand::Twinkly => one(Box::new(twinkly::Twinkly::new(f.ip, &f.name)?)),
         Brand::HomeAssistant => {
             let at = (f.ip, f.port).into();
             let lights = hub::lights(at, s(0))?;
@@ -563,6 +570,7 @@ pub struct Lights {
     pub failing: Vec<String>,
     /// The special effects, their channels laid over the patch's in every frame sent.
     pub sfx: crate::sfx::Fx,
+    pub gear: gear::Gear,
     /// The universes as last made, effects included.
     pub frames: std::collections::BTreeMap<u16, djsugar_light::Frame>,
     /// Steps undo takes back, last last.
@@ -713,6 +721,7 @@ impl Default for Lights {
             sent: None,
             failing: Vec::new(),
             sfx: crate::sfx::Fx::load(),
+            gear: gear::Gear::load(),
             frames: std::collections::BTreeMap::new(),
             undo: Vec::new(),
             torch_top: (1.0, None, 1),
@@ -1007,6 +1016,21 @@ impl Lights {
             }
         }
         looks
+    }
+
+    /// The colour the pixel strips show: the rig's looks averaged, or the screen's when nothing is patched.
+    fn pixel_colour(&self) -> [f32; 3] {
+        if self.looks.is_empty() {
+            let l = self.flash.look().shown();
+            return [l.r, l.g, l.b].map(|c| f32::from(c) / 255.0);
+        }
+        let mut sum = [0.0; 3];
+        for l in &self.looks {
+            for (s, c) in sum.iter_mut().zip(l.color) {
+                *s += c * l.dimmer.clamp(0.0, 1.0);
+            }
+        }
+        sum.map(|s| s / self.looks.len() as f32)
     }
 
     /// Every universe's channels from the looks of this frame.
@@ -1525,6 +1549,7 @@ impl Lights {
             Typing::Secret(..) => String::new(),
             Typing::Mi(f) => self.mi.get(*f).to_string(),
             Typing::Lamp(i) => self.sets.get(*i).map(|s| s.name.clone()).unwrap_or_default(),
+            Typing::Gear(n) => self.gear.field(*n).clone(),
         };
         self.typing = Some(t);
     }
@@ -1577,6 +1602,7 @@ impl Lights {
                     self.note = "A lamp needs a name".into();
                 }
             }
+            Typing::Gear(n) => *self.gear.field(n) = text.trim().to_string(),
             Typing::Secret(found, step) => {
                 self.said.push(text.trim().to_owned());
                 if step + 1 < asks(found.brand).len() {
@@ -1678,11 +1704,14 @@ impl Lights {
             self.sent = Some(now);
             let mut frames = self.dmx();
             self.sfx.tick(now, &mut frames);
+            self.gear.lay_pixels(self.pixel_colour(), &mut frames);
+            self.gear.fixes.fix(&mut frames);
             self.frames = frames;
         }
         if !self.outs.is_empty() {
             let patched = self.patch.fixtures.iter().map(|f| f.universe).max().unwrap_or(0);
-            let last = patched.max(self.sfx.last_universe().unwrap_or(0));
+            let pixels = self.gear.pixels.iter().map(|p| p.universe + p.universes().saturating_sub(1) as u16).max();
+            let last = patched.max(self.sfx.last_universe().unwrap_or(0)).max(pixels.unwrap_or(0));
             if self.routed.as_ref().is_none_or(|(o, l)| *o != self.outs || *l != last) {
                 self.reroute(last);
             }
