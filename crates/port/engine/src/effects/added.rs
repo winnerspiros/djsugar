@@ -1,4 +1,4 @@
-//! The pro effects DJSugar lacked next to the DJM-A9/V10, rekordbox, Serato and Traktor (see each type). Knobs arrive
+//! The pro effects DJSugar lacked next to the club mixers and DJ apps (see each type). Knobs arrive
 //! 0..1. Delay memory is the pool's buffer read as two planar channels of `mem.len() / 2` frames.
 
 use std::f32::consts::{PI, TAU};
@@ -573,7 +573,7 @@ impl TripletRoll {
     }
 }
 
-/// Reverse, after rekordbox's Sliprev and Serato's: the music played backwards in slices of the beat switch's length,
+/// Reverse: the music played backwards in slices of the beat switch's length,
 /// locked to the grid. Two read heads half a slice apart, each under a raised-cosine window, sum to a seamless whole.
 struct Reverse {
     line: Line,
@@ -749,7 +749,7 @@ impl Mobius {
     }
 }
 
-/// Barber Pole, after Serato's: an endless flanger whose notches climb (or fall) for ever on the beat, from
+/// Barber Pole: an endless flanger whose notches climb (or fall) for ever on the beat, from
 /// octave-spaced delay taps that cross-fade as each leaves the top of the range.
 struct BarberPole {
     line: Line,
@@ -839,7 +839,7 @@ impl Rng {
     }
 }
 
-/// Stretch, after rekordbox's Stretch and Traktor's Strrretch and Transpose Stretch: from the moment it is on, the
+/// Stretch: from the moment it is on, the
 /// music slows down by up to eight times, granular so its pitch holds (or follows the Pitch knob for the tape sound).
 struct Stretch {
     line: Line,
@@ -930,7 +930,7 @@ impl Stretch {
     }
 }
 
-/// Freeze, after Traktor's Iceverb and Granu Phase: catches a slice of the beat switch's length once on, then holds it
+/// Freeze: catches a slice of the beat switch's length once on, then holds it
 /// as a cloud of overlapping grains at random places in it, spread in pitch and across the stereo field.
 struct Freeze {
     line: Line,
@@ -1010,7 +1010,7 @@ impl Freeze {
     }
 }
 
-/// Ring Mod, after Serato's and Traktor's: the music times a sine carrier from 20 Hz to 5 kHz, the right carrier up
+/// Ring Mod: the music times a sine carrier from 20 Hz to 5 kHz, the right carrier up
 /// to a quarter turn ahead for width, scaled back up to the dry's level.
 struct RingMod {
     osc: [f32; 2],
@@ -1079,7 +1079,7 @@ const VOWELS: [[f32; 6]; 5] = [
     [300.0, 870.0, 2240.0, 1.0, 0.4, 0.1],
 ];
 
-/// Formant, after Traktor's Formant Filter: three resonant bands that speak a-e-i-o-u, swept by a beat-synced LFO
+/// Formant: three resonant bands that speak a-e-i-o-u, swept by a beat-synced LFO
 /// around the Vowel knob, level-matched to the dry.
 struct Formant {
     bands: [[Svf; 3]; 2],
@@ -1166,7 +1166,7 @@ impl Formant {
     }
 }
 
-/// Peak Filter, after Traktor's: a resonant band boosted up to 18 dB over the dry and driven into a soft clipper, the
+/// Peak Filter: a resonant band boosted up to 18 dB over the dry and driven into a soft clipper, the
 /// whole held at the dry's loudness so sweeping it never jumps out of the mix.
 struct PeakFilter {
     bands: [Svf; 2],
@@ -1240,7 +1240,7 @@ impl Head {
     const OFF: Self = Self { t: -1.0, gain: 0.0, fading: -1.0 };
 }
 
-/// Bouncer, after Traktor's: catches the beat as it is switched on and plays its start again and again, closer and
+/// Bouncer: catches the beat as it is switched on and plays its start again and again, closer and
 /// closer like a ball coming to rest, each bounce quieter, the repeats cross-faded over 2 ms.
 struct Bouncer {
     recorded: usize,
@@ -1341,7 +1341,7 @@ impl Bouncer {
     }
 }
 
-/// Wormhole, after Traktor's macro of that name: one Amount knob sends the music down a tunnel, high- (or low-) passed
+/// Wormhole: one Amount knob sends the music down a tunnel, high- (or low-) passed
 /// ever harder into a dark, diffuse, near-endless space (two cross-coupled loops, each behind two Schroeder allpasses, as
 /// in Dattorro's tank, AES 1997), the dry thinning out as the tunnel opens.
 struct Wormhole {
