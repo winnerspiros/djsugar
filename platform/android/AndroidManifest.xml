@@ -81,6 +81,41 @@
             android:name="app.djsugar.PickFile"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- The app's own files opened or shared from another app: copied in, then checked by the app. -->
+        <activity
+            android:name="app.djsugar.Take"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/vnd.djsugar.skin" />
+                <data android:mimeType="application/vnd.djsugar.pack" />
+                <data android:mimeType="application/vnd.djsugar.mix" />
+                <data android:mimeType="application/vnd.djsugar.controller" />
+            </intent-filter>
+            <!-- Files apps hand most files over with no type of their own: known by their name's end. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.djsskin" />
+                <data android:pathPattern=".*\\..*\\.djsskin" />
+                <data android:pathPattern=".*\\.djspack" />
+                <data android:pathPattern=".*\\..*\\.djspack" />
+                <data android:pathPattern=".*\\.sugarmixpack" />
+                <data android:pathPattern=".*\\..*\\.sugarmixpack" />
+                <data android:pathPattern=".*\\.djscon" />
+                <data android:pathPattern=".*\\..*\\.djscon" />
+            </intent-filter>
+        </activity>
         <activity
             android:name="app.djsugar.Stage"
             android:exported="true"

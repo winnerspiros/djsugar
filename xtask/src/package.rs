@@ -9,6 +9,41 @@ use crate::{copy_dir, run as tool};
 
 const RES: [&str; 2] = ["res/samples", "res/controllers"];
 
+/// The app's own file formats, as each system is told it opens them: extension, type, and name.
+const FORMATS: [(&str, &str, &str); 4] = [
+    ("djsskin", "application/vnd.djsugar.skin", "DJ Sugar skin"),
+    ("djspack", "application/vnd.djsugar.pack", "DJ Sugar pack"),
+    ("sugarmixpack", "application/vnd.djsugar.mix", "DJ Sugar ready mix"),
+    ("djscon", "application/vnd.djsugar.controller", "DJ Sugar controller mapping"),
+];
+
+/// A format's Apple type: `com.djsugar.` and the end of its mime.
+fn uti(mime: &str) -> String {
+    format!("com.djsugar.{}", mime.rsplit('.').next().unwrap_or(mime))
+}
+
+/// The keys telling macOS and iOS which files the app opens, and what each is.
+fn apple_types() -> String {
+    let (mut docs, mut types) = (String::new(), String::new());
+    for (ext, mime, name) in FORMATS {
+        let u = uti(mime);
+        docs += &format!(
+            "<dict><key>CFBundleTypeName</key><string>{name}</string><key>CFBundleTypeRole</key><string>Viewer</string>\
+             <key>LSHandlerRank</key><string>Owner</string><key>LSItemContentTypes</key><array><string>{u}</string></array></dict>\n"
+        );
+        types += &format!(
+            "<dict><key>UTTypeIdentifier</key><string>{u}</string><key>UTTypeDescription</key><string>{name}</string>\
+             <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.zip-archive</string></array>\
+             <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>{ext}</string></array>\
+             <key>public.mime-type</key><array><string>{mime}</string></array></dict></dict>\n"
+        );
+    }
+    format!(
+        "<key>CFBundleDocumentTypes</key><array>\n{docs}</array>\n\
+         <key>UTExportedTypeDeclarations</key><array>\n{types}</array>\n"
+    )
+}
+
 fn var(key: &str, default: &str) -> String {
     std::env::var(key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_owned())
 }
@@ -87,9 +122,28 @@ fn linux(work: &Path, out: &Path) -> Result<(), String> {
     io(std::fs::create_dir_all(&apps), &apps)?;
     io(std::fs::create_dir_all(&meta), &meta)?;
     let desktop = "io.github.winnerspiros.djsugar.desktop";
-    let entry =
-        "[Desktop Entry]\nType=Application\nName=DJ Sugar\nExec=djsugar\nIcon=djsugar\nCategories=AudioVideo;Audio;\n";
+    let mimes: String = FORMATS.iter().map(|f| format!("{};", f.1)).collect();
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=DJ Sugar\nExec=djsugar %F\nIcon=djsugar\nCategories=AudioVideo;Audio;\n\
+         MimeType={mimes}\n"
+    );
     io(std::fs::write(apps.join(desktop), entry), &apps)?;
+    let mime = app.join("usr/share/mime/packages");
+    io(std::fs::create_dir_all(&mime), &mime)?;
+    let kinds: String = FORMATS
+        .iter()
+        .map(|(ext, mime, name)| {
+            format!(
+                "  <mime-type type=\"{mime}\"><comment>{name}</comment><sub-class-of type=\"application/zip\"/>\
+                 <glob pattern=\"*.{ext}\"/></mime-type>\n"
+            )
+        })
+        .collect();
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <mime-info xmlns=\"http://www.freedesktop.org/standards/shared-mime-info\">\n{kinds}</mime-info>\n"
+    );
+    io(std::fs::write(mime.join("io.github.winnerspiros.djsugar.xml"), xml), &mime)?;
     link(&format!("usr/share/applications/{desktop}"), &app.join(desktop))?;
     copy(
         "platform/linux/io.github.winnerspiros.djsugar.appdata.xml",
@@ -154,8 +208,9 @@ fn macos(work: &Path, out: &Path) -> Result<(), String> {
 <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 <key>LSSupportsGameMode</key><true/>
 <key>GCSupportsGameMode</key><true/>
-",
-        var("VERSION", "0")
+{}",
+        var("VERSION", "0"),
+        apple_types()
     );
     io(std::fs::write(app.join("Info.plist"), plist(&keys)), &app)?;
     link("/Applications", &work.join("Applications"))?;
@@ -196,12 +251,37 @@ fn ios(work: &Path, out: &Path) -> Result<(), String> {
 <key>NSMotionUsageDescription</key><string>Tilting the phone moves what in the player answers to it.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>For Bluetooth MIDI controllers.</string>
 <key>NSAppleMusicUsageDescription</key><string>For playing songs from your music library.</string>
-",
+{}",
         var("VERSION", "0.1"),
-        var("BUILD", "1")
+        var("BUILD", "1"),
+        apple_types()
     );
     io(std::fs::write(app.join("Info.plist"), plist(&keys)), &app)?;
     tool(Command::new("zip").current_dir(work).arg("-qr").arg(out.join("djsugar-ios.ipa")).arg("Payload"))
+}
+
+/// The installer's registry lines that open each of the app's formats with it, gone again on uninstall.
+fn windows_types() -> String {
+    let mut out = String::new();
+    for (ext, mime, name) in FORMATS {
+        let id = format!("DJSugar.{ext}");
+        let key = |sub: &str, value: &str, data: &str, flags: &str| {
+            format!(
+                "Root: HKA; Subkey: \"Software\\Classes\\{sub}\"; ValueType: string; ValueName: \"{value}\"; \
+                 ValueData: \"{data}\"; Flags: {flags}\n"
+            )
+        };
+        out += &key(&format!(".{ext}"), "", &id, "uninsdeletevalue");
+        out += &key(&format!(".{ext}"), "Content Type", mime, "uninsdeletevalue");
+        out += &key(&id, "", name, "uninsdeletekey");
+        out += &key(
+            &format!("{id}\\shell\\open\\command"),
+            "",
+            "\"\"{{app}}\\djsugar.exe\"\" \"\"%1\"\"",
+            "uninsdeletekey",
+        );
+    }
+    out
 }
 
 fn windows(work: &Path, out: &Path) -> Result<(), String> {
@@ -236,9 +316,11 @@ Name: \"{{autodesktop}}\\DJ Sugar\"; Filename: \"{{app}}\\djsugar.exe\"; Tasks: 
 Name: desktopicon; Description: \"Desktop shortcut\"
 [Run]
 Filename: \"{{app}}\\djsugar.exe\"; Description: \"Start DJ Sugar\"; Flags: nowait postinstall skipifsilent
-",
+[Registry]
+{registry}",
         version = var("VERSION", "0"),
         out = out.display(),
+        registry = windows_types(),
     );
     let file = work.join("djsugar.iss");
     io(std::fs::write(&file, script), &file)?;
