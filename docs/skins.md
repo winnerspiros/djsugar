@@ -13,13 +13,22 @@ Every file format the app owns is a zip with a text file inside that says what i
 
 The user's things live under the app's data folder, one folder for each kind:
 `skins/dj`, `skins/player`, `packs`, `mixes`, `sets`, `effects`, `samples`, `lights`, `screens`, `controllers`,
-`recordings` and `exports`. Settings > Collection > MY FILES shows each folder with a count of what is in it. It also
+`recordings`, `exports`, `songs` and `lyrics`. Settings > Collection > MY FILES shows each folder with a count of what is in it. It also
 lists any file that was skipped, with the reason, and has an Open button (desktop) and Import.
 
+- **songs**: audio files put here join the library on the next scan, beside the music folders already chosen.
+- **lyrics**: `.lrc` (timed by line or by word), `.txt`, `.srt` and `.vtt` files join the song whose file has the
+  same name, or that is named `artist - title`, or whose `[ar:]`/`[ti:]` tags match. Lyrics put or changed here win
+  over those found online. Lyrics the app keeps or the DJ edits are copied here as `<song file name>.lrc`.
 - **Import** (or opening a file from the system, or sharing it to the app on Android) checks the file with its
   format's reader and puts it in its folder. Files with no name are recognised by the marker inside.
 - **Dropped in by hand** (file manager, USB): the file is checked the same way on the next scan. A bad file is listed
   as skipped and is never loaded.
+- **Dragged onto the window** (Linux): each file is taken in as Import does.
+- **On Android** the folders show in the Files app and every file picker under *DJ Sugar*, to add to, rename, delete
+  and copy from. Open on a folder's row shows it there. Over USB, copy through the Files app: the computer sees only
+  shared storage.
+- Tap a folder's name in MY FILES to list its files, each with Export.
 - On Linux, macOS, iOS, Windows and Android the system is told the app opens these types. Each type is a
   `application/vnd.djsugar.*` MIME type, and on Apple systems a `com.djsugar.*` UTI.
 
@@ -106,3 +115,7 @@ the app falls back to those same colours, so a failed load still looks like Defa
 
 On a computer, the skin being worn is reread whenever its file changes. If an edit breaks it, the last good version
 stays on screen and the error is shown.
+
+## Not yet
+
+A logo and deck backgrounds as pictures, and fonts, are not read from skins yet; only the preview picture is.
