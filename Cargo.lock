@@ -1281,9 +1281,7 @@ dependencies = [
 name = "djsugar"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "block2 0.6.2",
- "curve25519-dalek",
  "djsugar-control",
  "djsugar-controllers",
  "djsugar-engine",
@@ -1291,13 +1289,11 @@ dependencies = [
  "djsugar-light",
  "djsugar-spotify",
  "djsugar-studio",
- "hkdf",
  "image",
  "jni 0.22.5",
  "libc",
  "log",
  "miniz_oxide 0.9.1",
- "num-bigint",
  "objc2 0.6.5",
  "objc2-core-motion",
  "objc2-foundation 0.3.2",
@@ -1305,8 +1301,6 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "png",
  "raw-window-handle",
- "rustls",
- "rustls-rustcrypto",
  "serde_json",
  "sha2",
  "skrifa",

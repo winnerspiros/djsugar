@@ -12881,11 +12881,10 @@ impl State {
                     );
                     return;
                 }
-                let what = match n {
-                    0 => Some(crate::open::HOME.to_string()),
-                    1 => Some(crate::open::ISSUES.to_string()),
+                let what = match (crate::open::link(n), n) {
+                    (Some(link), _) => Some(link.to_owned()),
                     // The folder the user's own pad sounds go in, made on first asking.
-                    3 => crate::store::dir().map(|d| d.join("samples")).and_then(|d| {
+                    (None, 3) => crate::store::dir().map(|d| d.join("samples")).and_then(|d| {
                         std::fs::create_dir_all(&d).ok()?;
                         Some(d.to_string_lossy().into_owned())
                     }),

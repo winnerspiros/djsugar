@@ -2,12 +2,8 @@
 //! runtimes and an AppImage on the next start, a build by installing it). Looks at launch and at most every six
 //! hours, asking only whether anything changed; downloads resume, are sha256-checked and land by a rename.
 
-mod adb;
-mod helper;
 pub mod keep;
-mod pair;
 pub mod pick;
-mod silent;
 
 use pick::{How, Tier};
 use std::path::PathBuf;
@@ -82,19 +78,7 @@ pub fn now() -> Status {
         let mut s = status();
         s.items.iter_mut().filter(|i| i.file.is_some()).for_each(|i| i.stage = Stage::Failed(said.clone()));
     }
-    let mut st = status().clone();
-    if st.items.iter().any(|i| i.file.is_some())
-        && let Some(note) = helper_note()
-    {
-        let more = silent::more_ways();
-        for i in st.items.iter_mut().filter(|i| i.file.is_some()) {
-            i.notes.insert(0, note.clone());
-            if let Some(m) = &more {
-                i.notes.insert(1, m.clone());
-            }
-        }
-    }
-    st
+    status().clone()
 }
 
 /// Whether something waits for the app to open again: shown in Help too.
@@ -113,10 +97,9 @@ fn folder() -> Option<PathBuf> {
 }
 
 /// The settings that steer updates: auto update, and whether models are used at all.
-pub fn prefs(auto: bool, models: bool, quiet: bool) {
+pub fn prefs(auto: bool, models: bool) {
     AUTO.store(auto, Ordering::Relaxed);
     MODELS.store(models, Ordering::Relaxed);
-    silent::wanted(quiet);
 }
 
 /// Starts the looks by themselves: the first a while after launch, so it takes nothing from it.
@@ -138,9 +121,6 @@ pub fn start() {
             undo_restart_tier();
         }
     }
-    if cfg!(target_os = "android") {
-        std::thread::spawn(silent::watch);
-    }
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(STARTED));
         started();
@@ -148,10 +128,7 @@ pub fn start() {
         loop {
             let last = status().checked;
             // A look that panics leaves the looks after it going, the app open for days or not.
-            if AUTO.load(Ordering::Relaxed)
-                && pick::due(secs(), last, false)
-                && std::panic::catch_unwind(|| look(false)).is_err()
-            {
+            if pick::due(secs(), last, false) && std::panic::catch_unwind(|| look(false)).is_err() {
                 BUSY.store(false, Ordering::Release);
                 status().looking = false;
             }
@@ -303,7 +280,7 @@ fn look(asked: bool) {
     if let Some(d) = folder() {
         let _ = std::fs::write(d.join("checked"), now.to_string());
     }
-    if AUTO.load(Ordering::Relaxed) || asked {
+    if pick::fetches(AUTO.load(Ordering::Relaxed), asked) {
         fetch_all(asked);
     }
     BUSY.store(false, Ordering::Release);
@@ -760,58 +737,61 @@ pub fn idle(busy: bool, fore: bool) {
     }
     LOOKED.store(t, Ordering::Relaxed);
     let quiet = t.saturating_sub(QUIET_FROM.load(Ordering::Relaxed));
-    if !pick::may_install(AUTO.load(Ordering::Relaxed), busy, fore, quiet) {
+    if !pick::goes_in_alone(AUTO.load(Ordering::Relaxed), How::Apk) || !pick::may_install(busy, fore, quiet) {
         return;
     }
-    let ready = status().items.iter().find(|i| i.file.is_some() && i.stage == Stage::Ready).cloned();
-    let Some(path) = ready.and_then(|i| i.file.and_then(|f| staged(&f.2, &f.1))).filter(|p| p.exists()) else {
-        return;
-    };
+    let Some(path) = ready_build() else { return };
     TRIED.store(true, Ordering::Relaxed);
     crate::log::note(&format!("update: installing by itself (in front: {fore}, quiet {quiet}s)"));
-    if helper_up() {
-        crate::log::note("update: installing by the install helper");
-        return helper_install(path);
-    }
     let file = path.to_string_lossy().into_owned();
     android::broadcast(&[("apk", file.as_str()), ("fore", if fore { "1" } else { "0" })]);
 }
 
-/// The helper's token, when the app has its folder.
-fn helper_token() -> Option<String> {
-    folder().and_then(|d| helper::token(&d))
+/// The fetched and checked build waiting to go in, if one is.
+fn ready_build() -> Option<PathBuf> {
+    let ready = status().items.iter().find(|i| i.file.is_some() && i.stage == Stage::Ready).cloned()?;
+    ready.file.and_then(|f| staged(&f.2, &f.1)).filter(|p| p.exists())
 }
 
-/// Whether the install helper answered at the last look of [`silent::watch`].
-fn helper_up() -> bool {
-    silent::up()
-}
-
-/// The card's line about silent updates while they are not on: what is going on, or what is needed.
-fn helper_note() -> Option<String> {
-    if !cfg!(target_os = "android") {
-        return None;
+/// Puts a fetched build in as the app closes when auto update is on: a Windows installer runs with no window, a
+/// Mac's app is copied out of its disk image over this one; the next start is the new build.
+pub fn at_close() {
+    let how = way(true);
+    if HANDED.load(Ordering::Relaxed) || !pick::goes_in_alone(AUTO.load(Ordering::Relaxed), how) {
+        return;
     }
-    silent::note()
+    let Some(path) = ready_build() else { return };
+    crate::log::note("update: putting the new build in as the app closes");
+    match how {
+        How::Run => run_installer(&path, true),
+        How::Image => swap_bundle(&path),
+        _ => false,
+    };
 }
 
-/// Puts the APK in through the helper, on a thread: checked first to be DJ Sugar and newer than this one.
-fn helper_install(path: PathBuf) {
-    std::thread::spawn(move || {
-        let file = path.to_string_lossy().into_owned();
-        let said = match (android::archive(&file), helper_token()) {
-            (Some((_, _, false)), _) => Err("signed by another key than the app; not installed".into()),
-            (Some((name, code, true)), Some(token)) if name == "app.djsugar" => helper::install(&token, &path, code),
-            _ => Err("the downloaded build is not DJ Sugar or could not be read".into()),
-        };
-        if let Err(why) = said {
-            crate::log::note(&format!("update: the install helper did not install: {why}"));
-            if let Some(d) = folder() {
-                let _ = std::fs::write(d.join("install.result"), "-106");
-            }
-        }
-    });
+/// Copies the app out of the disk image over this one once this process has ended, then drops the image.
+fn swap_bundle(dmg: &std::path::Path) -> bool {
+    let exe = std::env::current_exe().ok();
+    let Some(bundle) = exe.as_deref().and_then(|e| e.ancestors().find(|a| a.extension().is_some_and(|x| x == "app")))
+    else {
+        return false;
+    };
+    let script = "while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; m=$(mktemp -d) && \
+                  hdiutil attach -nobrowse -readonly -mountpoint \"$m\" \"$0\" >/dev/null && \
+                  for a in \"$m\"/*.app; do rm -rf \"$1.new\" && ditto \"$a\" \"$1.new\" && rm -rf \"$1\" && mv \"$1.new\" \"$1\"; done; \
+                  hdiutil detach \"$m\" >/dev/null; rm -f \"$0\"";
+    let ran = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .arg(dmg)
+        .arg(bundle)
+        .arg(std::process::id().to_string())
+        .spawn();
+    ran.is_ok()
 }
+
+/// Set once the DJ's tap has handed the build over, so closing does not put it in twice.
+static HANDED: AtomicBool = AtomicBool::new(false);
 
 /// Puts in the build: false when it is not fetched yet (it is then fetched, and a second tap installs it).
 pub fn install() -> bool {
@@ -825,14 +805,11 @@ pub fn install() -> bool {
         std::thread::spawn(|| fetch_all(true));
         return false;
     };
+    HANDED.store(true, Ordering::Relaxed);
     let file = path.to_string_lossy().into_owned();
     match how {
-        How::Apk if helper_up() => {
-            helper_install(path);
-            true
-        }
         How::Apk => android::activity(&[("apk", file.as_str())]),
-        How::Run => run_installer(&path),
+        How::Run => run_installer(&path, false),
         _ => crate::open::open(&file),
     }
 }
@@ -840,10 +817,11 @@ pub fn install() -> bool {
 /// Runs a Windows installer through the shell, which writes its exit code where the next start reads it; Err
 /// (the app stays open) when it cannot be run.
 #[cfg(windows)]
-fn run_installer(path: &std::path::Path) -> bool {
+fn run_installer(path: &std::path::Path, quiet: bool) -> bool {
     use std::os::windows::process::CommandExt;
     let Some(exit) = folder().map(|d| d.join("installer.exit")) else { return false };
-    let line = format!("/v:on /c \"\"{}\" & echo !errorlevel!> \"{}\"\"", path.display(), exit.display());
+    let flags = if quiet { " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" } else { "" };
+    let line = format!("/v:on /c \"\"{}\"{flags} & echo !errorlevel!> \"{}\"\"", path.display(), exit.display());
     let ran = std::process::Command::new("cmd").raw_arg(line).spawn();
     if let Err(e) = &ran {
         crate::log::note(&format!("update: the installer would not run: {e}"));
@@ -852,7 +830,7 @@ fn run_installer(path: &std::path::Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn run_installer(path: &std::path::Path) -> bool {
+fn run_installer(path: &std::path::Path, _: bool) -> bool {
     std::process::Command::new(path).spawn().is_ok()
 }
 
@@ -899,105 +877,9 @@ mod android {
         .ok()
     }
 
-    /// The package name and versionCode of the APK at `path`, read by Android's package manager, and whether
-    /// its signers are all among this app's own (its signing history, so a rotated key still counts).
-    pub fn archive(path: &str) -> Option<(String, u64, bool)> {
-        const SIGNING: i32 = 0x0800_0000;
-        with(|env, activity| {
-            let pm = env
-                .call_method(
-                    activity,
-                    jni_str!("getPackageManager"),
-                    jni_sig!("()Landroid/content/pm/PackageManager;"),
-                    &[],
-                )?
-                .l()?;
-            let path = env.new_string(path)?;
-            let info = env
-                .call_method(
-                    &pm,
-                    jni_str!("getPackageArchiveInfo"),
-                    jni_sig!("(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"),
-                    &[JValue::Object(&path), JValue::Int(SIGNING)],
-                )?
-                .l()?;
-            if info.is_null() {
-                return Ok(None);
-            }
-            let code = env.call_method(&info, jni_str!("getLongVersionCode"), jni_sig!("()J"), &[])?.j()?;
-            let name = env.get_field(&info, jni_str!("packageName"), jni_sig!("Ljava/lang/String;"))?.l()?;
-            let name = env.cast_local::<jni::objects::JString>(name)?.try_to_string(env)?;
-            let me =
-                env.call_method(activity, jni_str!("getPackageName"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
-            let mine = env
-                .call_method(
-                    &pm,
-                    jni_str!("getPackageInfo"),
-                    jni_sig!("(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"),
-                    &[JValue::Object(&me), JValue::Int(SIGNING)],
-                )?
-                .l()?;
-            let theirs = signers(env, &info, true)?;
-            let ours = signers(env, &mine, false)?;
-            let empty = env.call_method(&theirs, jni_str!("isEmpty"), jni_sig!("()Z"), &[])?.z()?;
-            let within = env
-                .call_method(
-                    &ours,
-                    jni_str!("containsAll"),
-                    jni_sig!("(Ljava/util/Collection;)Z"),
-                    &[JValue::Object(&theirs)],
-                )?
-                .z()?;
-            Ok(Some((name, code as u64, within && !empty)))
-        })
-        .flatten()
-    }
-
-    /// The signers of a `PackageInfo` as a `List`: the APK's own, or the installed app's whole history.
-    fn signers<'l>(env: &mut jni::Env<'l>, of: &JObject<'_>, apk: bool) -> jni::errors::Result<JObject<'l>> {
-        let si = env.get_field(of, jni_str!("signingInfo"), jni_sig!("Landroid/content/pm/SigningInfo;"))?.l()?;
-        let get = if apk { jni_str!("getApkContentsSigners") } else { jni_str!("getSigningCertificateHistory") };
-        let arr = env.call_method(&si, get, jni_sig!("()[Landroid/content/pm/Signature;"), &[])?.l()?;
-        env.call_static_method(
-            jni_str!("java/util/Arrays"),
-            jni_str!("asList"),
-            jni_sig!("([Ljava/lang/Object;)Ljava/util/List;"),
-            &[JValue::Object(&arr)],
-        )?
-        .l()
-    }
-
-    /// Whether USB debugging is on: Samsung Auto Blocker's maximum setting turns it off, and with it adb.
-    pub fn adb_on() -> bool {
-        with(|env, activity| {
-            let cr = env
-                .call_method(
-                    activity,
-                    jni_str!("getContentResolver"),
-                    jni_sig!("()Landroid/content/ContentResolver;"),
-                    &[],
-                )?
-                .l()?;
-            let key = env.new_string("adb_enabled")?;
-            env.call_static_method(
-                jni_str!("android/provider/Settings$Global"),
-                jni_str!("getInt"),
-                jni_sig!("(Landroid/content/ContentResolver;Ljava/lang/String;I)I"),
-                &[JValue::Object(&cr), JValue::Object(&key), JValue::Int(0)],
-            )?
-            .i()
-        })
-        .is_some_and(|on| on != 0)
-    }
-
     /// Starts the app's `Update` activity with `extras`.
     pub fn activity(extras: &[(&str, &str)]) -> bool {
         send("app.djsugar.Update", None, extras)
-    }
-
-    /// Tells the app's `Installed` receiver to do `action` (the platform's part of silent updates).
-    pub fn tell(action: &str, extras: &[(&str, &str)]) -> bool {
-        send("app.djsugar.Installed", Some(action), extras)
     }
 
     /// Hands the APK to the app's `Installed` receiver, which installs it in the background too.
@@ -1044,19 +926,7 @@ mod android {
 
 #[cfg(not(target_os = "android"))]
 mod android {
-    pub fn archive(_: &str) -> Option<(String, u64, bool)> {
-        None
-    }
-
-    pub fn adb_on() -> bool {
-        false
-    }
-
     pub fn activity(_: &[(&str, &str)]) -> bool {
-        false
-    }
-
-    pub fn tell(_: &str, _: &[(&str, &str)]) -> bool {
         false
     }
 }

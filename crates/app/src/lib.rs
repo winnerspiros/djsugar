@@ -227,6 +227,15 @@ fn held_memory(status: &str) -> Option<String> {
 /// The mini player's window, in points.
 const MINI: (f32, f32) = (400.0, 150.0);
 
+/// A build auto update fetched goes in as the app closes, where it is not put in while it runs.
+impl Drop for Ui {
+    fn drop(&mut self) {
+        if self.state.quit {
+            update::at_close();
+        }
+    }
+}
+
 impl Ui {
     pub fn new(read: Reader) -> Self {
         log::hook();

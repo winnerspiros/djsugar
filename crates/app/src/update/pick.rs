@@ -221,28 +221,14 @@ pub fn android_said(status: i32) -> Option<String> {
         -100 => Some("Allow DJ Sugar to install apps (once) so its updates go in by themselves; tap to allow".into()),
         -101 => Some("This build is signed by another key than the app; not installed".into()),
         -102 => Some("This build is not newer than the one installed; not installed".into()),
-        -103 => Some("Android wants a tap for this install; tap Install".into()),
+        -103 => Some("Android wants a tap for this install: tap its notification, or Install".into()),
         -104 => Some("The downloaded build could not be read; tap to try again".into()),
-        -106 => Some("The install helper did not put it in (see the log); tap to try again".into()),
-        2 => Some("Android blocked the install (Samsung Auto Blocker?): turn on Silent updates in Settings".into()),
+        2 => Some("Android blocked the install (a security setting?); tap to try again".into()),
         6 => Some("Not enough room for the install".into()),
         4 | 5 | 7 => Some(format!("Android refused the install ({status}); tap to try again")),
         _ => Some(format!("The install did not finish ({status}); tap to try again")),
     }
 }
-
-/// The card's line while silent updates are off.
-pub const SILENT_OFF: &str = "To install updates with no tap (where the phone blocks app installs), turn on Silent \
-                              updates in Settings";
-
-/// The card's line when silent updates cannot come back on by themselves, with every way that works.
-pub const SILENT_NEEDS: &str = "Silent updates need wireless debugging once after a restart: join any Wi-Fi or hotspot \
-                                (no internet needed), or plug into a computer, or another phone with an adb app over \
-                                a USB cable";
-
-/// The card's line when adb is off, as Samsung Auto Blocker's maximum restrictions leave it.
-pub const NO_ADB: &str = "Silent updates cannot work while Samsung Auto Blocker is on Maximum restrictions (it turns \
-                          off USB debugging); installs ask Android instead";
 
 /// Seconds with nothing playing or recording before auto update installs while the app is in front.
 #[cfg(any(target_os = "android", test))]
@@ -251,8 +237,18 @@ pub const QUIET: u64 = 180;
 /// Whether auto update may install now: never over music or a recording (the install ends the app), at once in
 /// the background, and in front only after [`QUIET`] seconds of quiet.
 #[cfg(any(target_os = "android", test))]
-pub fn may_install(auto: bool, busy: bool, fore: bool, quiet: u64) -> bool {
-    auto && !busy && (!fore || quiet >= QUIET)
+pub fn may_install(busy: bool, fore: bool, quiet: u64) -> bool {
+    !busy && (!fore || quiet >= QUIET)
+}
+
+/// Whether a look goes on to fetch what it found: with auto update on, or when the DJ asked; else it only shows.
+pub fn fetches(auto: bool, asked: bool) -> bool {
+    auto || asked
+}
+
+/// Whether a fetched build goes in with no tap: with auto update on, wherever the app can put it in itself.
+pub fn goes_in_alone(auto: bool, how: How) -> bool {
+    auto && matches!(how, How::Run | How::Apk | How::Swap | How::Image)
 }
 
 /// Above this many bytes a download waits while the device is hot or low on battery.
@@ -385,11 +381,27 @@ mod tests {
 
     #[test]
     fn auto_install_waits_for_quiet() {
-        assert!(!may_install(false, false, false, 999));
-        assert!(!may_install(true, true, false, 999));
-        assert!(may_install(true, false, false, 0));
-        assert!(!may_install(true, false, true, QUIET - 1));
-        assert!(may_install(true, false, true, QUIET));
+        assert!(!may_install(true, false, 999));
+        assert!(may_install(false, false, 0));
+        assert!(!may_install(false, true, QUIET - 1));
+        assert!(may_install(false, true, QUIET));
+    }
+
+    #[test]
+    fn auto_update_off_only_shows_what_it_found() {
+        assert!(fetches(true, false));
+        assert!(!fetches(false, false));
+        assert!(fetches(false, true), "a tap fetches with auto update off");
+    }
+
+    #[test]
+    fn auto_update_on_installs_by_itself_where_the_system_allows() {
+        for how in [How::Run, How::Apk, How::Swap, How::Image] {
+            assert!(goes_in_alone(true, how));
+            assert!(!goes_in_alone(false, how), "off, {how:?} waits for Install");
+        }
+        assert!(!goes_in_alone(true, How::Page));
+        assert!(!goes_in_alone(true, How::Manager("Flatpak", "f")));
     }
 
     #[test]

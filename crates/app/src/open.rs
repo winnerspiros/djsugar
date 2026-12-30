@@ -3,6 +3,20 @@
 /// The project's page, its guide and where problems are reported.
 pub const HOME: &str = "https://github.com/winnerspiros/djsugar/tree/rust";
 pub const ISSUES: &str = "https://github.com/winnerspiros/djsugar/issues/new";
+pub const SITE: &str = "https://winnerspiros.github.io/djsugar/";
+
+/// The [`crate::state::Target::Open`] number of the website.
+pub const WEBSITE: u8 = 5;
+
+/// The web page an `Open` number stands for: the guide, the problem form or the website.
+pub fn link(n: u8) -> Option<&'static str> {
+    match n {
+        0 => Some(HOME),
+        1 => Some(ISSUES),
+        WEBSITE => Some(SITE),
+        _ => None,
+    }
+}
 
 /// Opens the link `what` in the phone's browser; only from the main thread, where the screen's events come.
 #[cfg(target_os = "ios")]

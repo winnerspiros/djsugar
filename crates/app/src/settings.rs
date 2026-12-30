@@ -75,7 +75,6 @@ pub enum Opt {
     AutoUpdate,
     Edges,
     FrameRate,
-    Silent,
     Calm,
     Sections,
     StemsCache,
@@ -702,8 +701,7 @@ pub const OPTIONS: [Spec; 90] = [
         opt: Opt::AutoUpdate,
         key: "auto_update",
         title: "Auto Update",
-        detail: "Looks for updates at most every six hours. Small ones are put in at once; models and new builds \
-                 come in the background and wait for a moment no deck is playing.",
+        detail: AUTO_DETAIL,
         kind: Kind::Switch,
         default: 1,
     },
@@ -722,17 +720,6 @@ pub const OPTIONS: [Spec; 90] = [
         detail: "The most frames drawn a second. Uncapped draws one each refresh of the screen; with V-Sync off a cap past \
                  the screen's rate is drawn too. Lower saves battery, and the screen itself is slowed to match where it can be.",
         kind: Kind::Menu(&FRAME_RATES),
-        default: 0,
-    },
-    Spec {
-        opt: Opt::Silent,
-        key: "silent_updates",
-        title: "Silent updates",
-        detail: "Installs updates with no tap, even where the phone blocks app installs, with no computer. Once, it \
-                 opens Wireless debugging (on any Wi-Fi, no internet needed) for a pairing code typed into its \
-                 notification. Until the phone restarts it then keeps a local debug port open: other apps on the \
-                 phone could try it, but Android asks before it lets anything new in.",
-        kind: Kind::Switch,
         default: 0,
     },
     Spec {
@@ -980,6 +967,24 @@ pub const RECORDS: [&str; 9] = [
 
 /// The ways a track can stop when paused, as [`sugar_engine::Stop`] numbers them.
 const PAUSES: [&str; 3] = ["Instant", "Vinyl", "Fade"];
+
+/// What Auto Update does here, as its switch says.
+const AUTO_DETAIL: &str = if cfg!(target_os = "android") {
+    "On: looks every six hours, fetches new builds and models in the background and installs a build once no deck \
+     plays. Android asks for one tap the first time, by a notification; after that updates go in by themselves. \
+     Off: only looks, and About shows Install."
+} else if cfg!(target_os = "ios") {
+    "The App Store brings new builds. On: new models come in the background. Off: only looks, and About shows them."
+} else if cfg!(windows) {
+    "On: looks every six hours, fetches and checks new builds and models, and installs a build with no window as \
+     the app closes. Off: only looks, and About shows Install."
+} else if cfg!(target_os = "macos") {
+    "On: looks every six hours, fetches and checks new builds and models, and puts a build over this app as it \
+     closes. Off: only looks, and About shows Install."
+} else {
+    "On: looks every six hours, fetches and checks new builds and models, and writes a new AppImage over this one \
+     for the next start (a package manager's copy is left to it). Off: only looks, and About shows Install."
+};
 
 pub fn spec(o: Opt) -> &'static Spec {
     &OPTIONS[OPTIONS.iter().position(|s| s.opt == o).unwrap_or(0)]
@@ -1325,11 +1330,9 @@ pub fn page(
             Row::Heading("DJ SUGAR"),
             Row::Updates,
             Row::Opt(Opt::AutoUpdate),
-            #[cfg(target_os = "android")]
-            Row::Opt(Opt::Silent),
+            Row::Action(Target::Open(crate::open::WEBSITE), "Website".into()),
             Row::Heading("THIS DEVICE"),
             Row::Opt(Opt::Log),
-            Row::Info("Audio output", if rate > 0 { format!("{rate} Hz") } else { "Unavailable".into() }),
         ],
     }
 }
@@ -1610,7 +1613,7 @@ impl Settings {
     /// The updater reads these: auto update, and whether models are used.
     pub fn updates(&self) {
         let models = self.on(Opt::Stems) || self.on(Opt::LyricsByEar);
-        crate::update::prefs(self.on(Opt::AutoUpdate), models, self.on(Opt::Silent));
+        crate::update::prefs(self.on(Opt::AutoUpdate), models);
     }
 
     /// The video fetcher reads its limits from these.
@@ -1650,7 +1653,7 @@ impl Settings {
         if matches!(o, Opt::VideoLines | Opt::VideoSmooth) {
             self.video();
         }
-        if matches!(o, Opt::AutoUpdate | Opt::Stems | Opt::LyricsByEar | Opt::Silent) {
+        if matches!(o, Opt::AutoUpdate | Opt::Stems | Opt::LyricsByEar) {
             self.updates();
         }
         self.save();
@@ -2058,6 +2061,25 @@ mod tests {
         assert_eq!(PAGES[6], "Analysis");
         assert!(has(Opt::SaveSongs) && has(Opt::SaveLyrics));
         assert!(Settings::default().on(Opt::SaveSongs) && Settings::default().on(Opt::SaveLyrics));
+    }
+
+    #[test]
+    fn about_shows_updates_and_the_website_but_no_audio_output() {
+        let rows = page(ABOUT, &[], 48_000, "", (&[], 0));
+        assert!(rows.iter().any(|r| matches!(r, Row::Opt(Opt::AutoUpdate))));
+        assert!(!rows.iter().any(|r| matches!(r, Row::Info(..))), "no Audio output line");
+        let site = rows.iter().find_map(|r| match r {
+            Row::Action(Target::Open(n), label) if label == "Website" => Some(*n),
+            _ => None,
+        });
+        assert_eq!(site.and_then(crate::open::link), Some("https://winnerspiros.github.io/djsugar/"));
+    }
+
+    #[test]
+    fn an_old_silent_updates_setting_loads_and_is_let_go() {
+        let s = Settings::parse("silent_updates=1\nauto_update=0\n");
+        assert!(!s.on(Opt::AutoUpdate));
+        assert_eq!(s.values, Settings::parse("auto_update=0\n").values);
     }
 
     #[test]

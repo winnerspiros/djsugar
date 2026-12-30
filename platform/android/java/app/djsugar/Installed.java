@@ -1,5 +1,8 @@
 package app.djsugar;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -7,28 +10,19 @@ import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import java.io.File;
 
-/// Auto update without a tap, from the app's own process, in front or not: "INSTALL" commits the APK, "STATUS"
-/// takes Android's answer, and MY_PACKAGE_REPLACED opens the app again if it was in front when the install began.
+/// Auto update from the app's own process, in front or not: "INSTALL" commits the APK, "STATUS" takes Android's
+/// answer (a tap it wants is asked by a notification), and MY_PACKAGE_REPLACED reopens the app if it was in front.
 public class Installed extends BroadcastReceiver {
     static final String INSTALL = "app.djsugar.INSTALL";
     static final String STATUS = "app.djsugar.INSTALL_STATUS";
+    private static final String CHANNEL = "update";
+    private static final int READY = 7;
 
     @Override
     public void onReceive(Context c, Intent intent) {
         String action = intent.getAction();
         File mark = new File(c.getNoBackupFilesDir(), "relaunch");
-        String dir = intent.getStringExtra("dir");
-        if (Pair.CODE.equals(action)) {
-            Pair.code(c, intent);
-        } else if (Pair.REVIVE.equals(action) && dir != null) {
-            Pair.write(dir, "wireless.said", Pair.wireless(c) ? "on" : "refused");
-            Pair.discover(c, dir);
-        } else if (Pair.HOTSPOT.equals(action) && dir != null) {
-            Pair.discover(c, dir);
-            Pair.hotspot(c, dir);
-        } else if ("app.djsugar.HOTSPOT_OFF".equals(action)) {
-            Pair.hotspotOff();
-        } else if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
             if (mark.delete()) {
                 Intent open = c.getPackageManager().getLaunchIntentForPackage(c.getPackageName());
                 try {
@@ -81,12 +75,31 @@ public class Installed extends BroadcastReceiver {
                         c.startActivity(confirm);
                         return;
                     } catch (Exception e) {
-                        // Shown on the card instead.
+                        // Then the notification asks instead.
                     }
+                }
+                if (confirm != null) {
+                    ask(c, confirm);
                 }
                 status = -103;
             }
             Update.said(apk, status);
         }
+    }
+
+    /// Android wants the DJ's tap for this install (the first self-update, or before Android 12): a notification
+    /// opens its confirm screen.
+    private static void ask(Context c, Intent confirm) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        nm.deleteNotificationChannel("setup");
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT));
+        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent tap = PendingIntent.getActivity(c, 0, confirm, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        nm.notify(READY, new Notification.Builder(c, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Update ready - tap to install")
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build());
     }
 }
