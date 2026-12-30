@@ -1,0 +1,49 @@
+# Sugar Donut: deep chocolate grounds, cream words, pink glaze and sprinkles of cyan, yellow and mint.
+format = 1
+name = Sugar Donut
+author = DJ Sugar
+version = 1
+part = both
+
+[dj]
+corner_radius = 1.6
+line_weight = 1
+font_scale = 1
+background = #1a0f0c  # dark chocolate
+well = #120a08  # the bottom of the cup
+panel = #2a1913  # milk chocolate
+control = #241510
+raised = #3a241c
+pressed = #4a2e24
+border = #5e3d30
+separator = #503a30
+text = #fff3ea  # cream
+dim = #d4b3a4  # dough
+faint = #94756a
+accent = #ff7eb6  # pink glaze
+automix = #7ee0a1  # mint sprinkle
+deck.a = #4fd6ff  # cyan sprinkle
+deck.b = #ff5fa2  # strawberry
+deck.c = #ffd84d  # lemon sprinkle
+deck.d = #c59bff  # lavender sprinkle
+stem.drums = #5ec8ff
+stem.bass = #ff6f91
+stem.other = #ffc94a
+wave.low = #d0286a  # glaze, deep
+wave.mid = #ff5fa2
+wave.high = #ffa8d0
+wave.top = #fff1f7  # sugar
+meter.low = #6fdc97
+meter.mid = #ffd23f
+meter.high = #ff4f7b
+good = #5ee6a0
+bad = #ff6b81
+warn = #ffe066
+
+[player]
+corner_radius = 1.6
+background = #170d0a
+panel = #24150f
+text = #fff3ea
+soft = #e8c6b8
+faint = #a8887b

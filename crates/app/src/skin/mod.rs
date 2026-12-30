@@ -354,9 +354,10 @@ impl Skin {
 }
 
 /// The skins that come with the app, as `.djsskin` packages built from their folders under `res/skins`.
-pub const BUILT_IN: [(&str, &[u8]); 2] = [
+pub const BUILT_IN: [(&str, &[u8]); 3] = [
     ("default", include_bytes!("../../../../res/skins/default/skin.txt")),
     ("oled", include_bytes!("../../../../res/skins/oled/skin.txt")),
+    ("donut", include_bytes!("../../../../res/skins/donut/skin.txt")),
 ];
 
 /// The built-in skin with this id, read by the same loader as any other.
@@ -401,6 +402,53 @@ mod tests {
         assert_eq!(o.dj.inks(Part::Dj).black, Black::Greys);
         assert_eq!(o.player.inks(Part::Player).black, Black::Dark);
         assert!(o.notes.is_empty(), "{:?}", o.notes);
+    }
+
+    #[test]
+    fn sugar_donut_reads_cleanly_and_keeps_every_colour_it_names() {
+        let d = built_in("donut").unwrap();
+        assert_eq!(d.name, "Sugar Donut");
+        assert!(d.notes.is_empty(), "{:?}", d.notes);
+        let m = Manifest::parse(BUILT_IN[2].1);
+        let mut moved = Vec::new();
+        for part in Part::BOTH {
+            for s in SLOTS.iter().filter(|s| s.part == part) {
+                let Some(v) = m.get(&format!("{}.{}", part.key(), s.key)) else { continue };
+                let want = colour::parse(v).unwrap();
+                let got = d.look(part).colour(part, s.key).unwrap();
+                if got != want {
+                    moved.push(format!("{}.{} {want:06x} to {got:06x}", part.key(), s.key));
+                }
+            }
+        }
+        assert!(moved.is_empty(), "the readability guard moved {moved:?}");
+    }
+
+    /// Writes each built-in as a `.djsskin`, Sugar Donut with its preview, to the folder in DJSUGAR_PACK_SKINS.
+    #[test]
+    fn the_built_in_skins_pack_into_files_that_read_back() {
+        let preview = include_bytes!("../../../../res/skins/donut/preview.png");
+        for (id, text) in BUILT_IN {
+            let (file, text) = match id {
+                "donut" => {
+                    ("sugar-donut", format!("{}\n[images]\npreview = preview.png\n", String::from_utf8_lossy(text)))
+                }
+                "oled" => ("true-oled", String::from_utf8_lossy(text).into_owned()),
+                _ => (id, String::from_utf8_lossy(text).into_owned()),
+            };
+            let mut inside: Vec<(&str, &[u8])> = vec![("skin.txt", text.as_bytes())];
+            if id == "donut" {
+                inside.push(("preview.png", preview));
+            }
+            let skin = Skin::open(&zip::write(&inside)).unwrap();
+            assert!(skin.notes.is_empty() && (id != "donut" || skin.preview.is_some()), "{id}: {:?}", skin.notes);
+            let bytes = skin.package();
+            let again = Skin::open(&bytes).unwrap();
+            assert_eq!((&again.name, &again.dj, &again.player), (&skin.name, &skin.dj, &skin.player));
+            if let Some(dir) = std::env::var_os("DJSUGAR_PACK_SKINS") {
+                std::fs::write(std::path::Path::new(&dir).join(format!("{file}.djsskin")), bytes).unwrap();
+            }
+        }
     }
 
     #[test]

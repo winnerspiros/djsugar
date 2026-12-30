@@ -231,6 +231,7 @@ fn skins(out: &Path) {
     let looks = [
         ("default", "default".to_string(), "default".to_string()),
         ("oled", "oled".into(), "oled".into()),
+        ("donut", "donut".into(), "donut".into()),
         ("loud", loud_skin(&data, "dj"), loud_skin(&data, "player")),
     ];
     let screens = [
@@ -562,7 +563,7 @@ fn main() {
         fx_pads(&out);
         return;
     }
-    // DJSUGAR_SHOTS_SKINS draws only the decks and the player in Default, True OLED and a loud skin, and Settings.
+    // DJSUGAR_SHOTS_SKINS draws only the decks and the player in each built-in skin and a loud one, and Settings.
     if std::env::var_os("DJSUGAR_SHOTS_SKINS").is_some() {
         skins(&out);
         return;
