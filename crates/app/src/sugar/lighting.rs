@@ -434,7 +434,7 @@ fn steps(p: &mut Painter, s: &mut State, body: Rect) -> Rect {
             EDGE
         };
         p.outlined(cx - 13.0, cy - 13.0, 26.0, 26.0, 13.0, if on { ACCENT } else { rgb(0x0c0d11) }, 1.5, c);
-        let mark = if n == 5 { "S".to_string() } else { (n + 1).to_string() };
+        let mark = step_mark(n);
         theme::centred(
             p,
             Rect::new(cx - 13.0, cy - 13.0, 26.0, 26.0),
@@ -451,6 +451,11 @@ fn steps(p: &mut Painter, s: &mut State, body: Rect) -> Rect {
     }
     s.lights.footer_over = !room;
     Rect::new(body.x, body.y, w, body.h)
+}
+
+/// The number on a setup step's badge, counted from one.
+fn step_mark(n: usize) -> String {
+    (n + 1).to_string()
 }
 
 fn press(s: &State, t: Lx) -> bool {
@@ -2072,6 +2077,13 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn setup_steps_are_numbered_one_to_the_last_with_no_repeats() {
+        let marks: Vec<String> = (0..super::PAGES.len()).map(super::step_mark).collect();
+        let want: Vec<String> = (1..=super::PAGES.len()).map(|n| n.to_string()).collect();
+        assert_eq!(marks, want);
+    }
+
     use super::*;
     use crate::state::View;
 
