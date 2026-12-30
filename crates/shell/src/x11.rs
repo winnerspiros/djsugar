@@ -1,8 +1,8 @@
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::xproto::{
-    AtomEnum, ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt, CreateGCAux, CreateWindowAux, EventMask,
-    ImageFormat, PropMode, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateGCAux,
+    CreateWindowAux, EventMask, ImageFormat, PropMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -45,6 +45,21 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
         (atom(b"WM_PROTOCOLS")?, atom(b"WM_DELETE_WINDOW")?, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?);
     conn.change_property32(PropMode::REPLACE, window, protocols, AtomEnum::ATOM, &[delete]).map_err(Error::from)?;
     conn.change_property8(PropMode::REPLACE, window, net_name, utf8, title.as_bytes()).map_err(Error::from)?;
+    let dnd = Dnd {
+        enter: atom(b"XdndEnter")?,
+        position: atom(b"XdndPosition")?,
+        status: atom(b"XdndStatus")?,
+        drop: atom(b"XdndDrop")?,
+        finished: atom(b"XdndFinished")?,
+        selection: atom(b"XdndSelection")?,
+        copy: atom(b"XdndActionCopy")?,
+        uris: atom(b"text/uri-list")?,
+        into: atom(b"DJSUGAR_DROPPED")?,
+    };
+    // Version 5 of the drag and drop protocol file managers speak.
+    let aware = atom(b"XdndAware")?;
+    conn.change_property32(PropMode::REPLACE, window, aware, AtomEnum::ATOM, &[5]).map_err(Error::from)?;
+    let mut dragged_from = 0;
     conn.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())
         .map_err(Error::from)?;
     let gc = conn.generate_id().map_err(Error::from)?;
@@ -116,6 +131,24 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
                     }
                 }
                 XEvent::FocusOut(_) => Some(Event::Unfocused),
+                XEvent::ClientMessage(e) if [dnd.enter, dnd.position, dnd.drop].contains(&e.type_) => {
+                    let d = e.data.as_data32();
+                    dragged_from = d[0];
+                    if e.type_ == dnd.position {
+                        tell(&conn, d[0], dnd.status, [window, 1, 0, 0, dnd.copy])?;
+                    } else if e.type_ == dnd.drop {
+                        conn.convert_selection(window, dnd.selection, dnd.uris, dnd.into, d[2]).map_err(Error::from)?;
+                    }
+                    None
+                }
+                XEvent::SelectionNotify(e) if e.property == dnd.into => {
+                    let got =
+                        conn.get_property(true, window, dnd.into, AtomEnum::ANY, 0, 1 << 20).map_err(Error::from)?;
+                    let files = got.reply().map(|r| files(&r.value)).unwrap_or_default();
+                    tell(&conn, dragged_from, dnd.finished, [window, u32::from(!files.is_empty()), dnd.copy, 0, 0])?;
+                    dirty |= !files.is_empty() && app.dropped(files);
+                    None
+                }
                 XEvent::ClientMessage(e) if e.data.as_data32()[0] == delete => Some(Event::Close),
                 _ => None,
             };
@@ -152,6 +185,47 @@ pub fn run(title: &str, width: u32, height: u32, app: &mut impl App) -> Result<(
             conn.flush().map_err(Error::from)?;
         }
     }
+}
+
+/// The atoms of the drag and drop protocol.
+struct Dnd {
+    enter: u32,
+    position: u32,
+    status: u32,
+    drop: u32,
+    finished: u32,
+    selection: u32,
+    copy: u32,
+    uris: u32,
+    into: u32,
+}
+
+/// Sends the window `to` one of the drag and drop protocol's messages.
+fn tell(conn: &RustConnection, to: u32, kind: u32, data: [u32; 5]) -> Result<(), Error> {
+    let message = ClientMessageEvent::new(32, to, kind, data);
+    conn.send_event(false, to, EventMask::NO_EVENT, message).map_err(Error::from)?;
+    conn.flush().map_err(Error::from)
+}
+
+/// The local files in a `text/uri-list`, their `%xx` escapes undone.
+fn files(list: &[u8]) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let text = String::from_utf8_lossy(list);
+    let path = |line: &str| {
+        let rest = line.strip_prefix("file://")?;
+        let rest = &rest[rest.find('/')?..];
+        let (mut out, bytes) = (Vec::new(), rest.as_bytes());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = bytes.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+            match (bytes[i], hex) {
+                (b'%', Some(b)) => (out.push(b), i += 3),
+                (b, _) => (out.push(b), i += 1),
+            };
+        }
+        Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&out)))
+    };
+    text.lines().map(str::trim).filter(|l| !l.starts_with('#')).filter_map(path).collect()
 }
 
 pub(crate) fn put(
@@ -227,5 +301,16 @@ mod tests {
         let moved = configured(false, (1000, 700), 286, &mut size, &mut scale);
         assert_eq!(resized(moved), Some((1000, 700, 2.0)), "and its resizes carry it on");
         assert_eq!(resized(configured(false, (1000, 700), 286, &mut size, &mut scale)), None);
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    #[test]
+    fn dropped_uris_become_local_paths() {
+        let list =
+            b"# from the file manager\r\nfile:///home/me/My%20Skin.djsskin\r\nfile://host/tmp/a.lrc\r\nhttps://x/y\r\n";
+        let got = super::files(list);
+        assert_eq!(got, [std::path::PathBuf::from("/home/me/My Skin.djsskin"), "/tmp/a.lrc".into()]);
     }
 }

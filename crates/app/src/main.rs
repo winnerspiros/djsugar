@@ -84,6 +84,11 @@ mod linux {
             true
         }
 
+        fn dropped(&mut self, files: Vec<std::path::PathBuf>) -> bool {
+            self.ui.dropped(&files);
+            true
+        }
+
         fn animating(&self) -> bool {
             self.ui.animating()
         }

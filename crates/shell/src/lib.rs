@@ -43,6 +43,8 @@ pub struct Frame<'a> {
 
 pub trait App {
     fn event(&mut self, event: Event) -> bool;
+    /// Files dragged from a file manager and let go on the window; true when it is to be drawn again.
+    fn dropped(&mut self, files: Vec<std::path::PathBuf>) -> bool;
     fn animating(&self) -> bool;
     /// The app asked to close.
     fn closing(&self) -> bool {
