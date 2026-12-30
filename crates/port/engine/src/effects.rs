@@ -2813,12 +2813,9 @@ fn flanger_makeup(depth: f32, manual: f32, feedback: f32) -> f32 {
     loss.powf(-0.5 * share)
 }
 
-/// Reduces bit depth and sample rate, like an early sampler: the input is held at a lower rate, each held value
-/// quantized. A hold taken on the nearest sample makes its length jitter by one sample whenever the rate does not
-/// divide the host's, which comes out as a hiss over the tone; here each value is read at the exact moment the
-/// slower clock ticks, and each step between them is band-limited (a two-sample polyBLEP, Välimäki and Huovilainen,
-/// "Antialiasing oscillators in subtractive synthesis", IEEE SPM 2007), so the crush keeps its tonal grit without
-/// the noise. One sample late, at every setting.
+/// Reduces bit depth and sample rate like an early sampler: each value read at the exact tick of the slower clock
+/// and each step band-limited by a two-sample polyBLEP (Välimäki and Huovilainen, IEEE SPM 2007), so the hold
+/// length never jitters into hiss. One sample late, at every setting.
 struct Bitcrusher {
     step: f32,
     ratio: f32,

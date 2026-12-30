@@ -1,7 +1,5 @@
-//! The phone's camera flash as a torch. Android 13 and later dim it in steps; older phones only switch it.
-//! Desktops have none, so [`Torch::open`] gives nothing there. Whatever the show asks, the torch rises at most
-//! three times a second unless fast flashes are allowed, dims itself when it has been lit long, and goes dark
-//! while the app is away.
+//! The phone's camera flash as a torch, dimmed in steps on Android 13 and later; none on desktops. It rises at
+//! most three times a second unless fast flashes are allowed, dims when lit long, and goes dark while away.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
