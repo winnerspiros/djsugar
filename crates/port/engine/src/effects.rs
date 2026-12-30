@@ -3497,7 +3497,7 @@ const COLOR_TAIL_SECONDS: f32 = 6.0;
 /// echo, more the further the knob turns; Noise adds filtered white noise; Crush lowers the bit depth and sample rate.
 pub(crate) struct ColorFx {
     preset: usize,
-    sweep: crate::dsp::SweepFilter,
+    sweep: sweep::ColorFilter,
     inst: Instance,
     /// How far the knob is from the middle, 0..1, and how much of the effect
     /// (as opposed to plain filtering) is heard, gliding.
@@ -3512,7 +3512,7 @@ impl ColorFx {
     pub(crate) fn new(sample_rate: f64) -> Self {
         let mut fx = Self {
             preset: 1,
-            sweep: crate::dsp::SweepFilter::new(sample_rate),
+            sweep: sweep::ColorFilter::new(sample_rate),
             inst: Instance::with_memory(sample_rate as f32),
             amount: 0.0,
             wet: 0.0,
@@ -3714,6 +3714,7 @@ impl StemFx {
 mod added;
 mod extra;
 mod pro;
+mod sweep;
 mod utility;
 
 #[cfg(test)]

@@ -235,3 +235,15 @@ fn fx_sound_mod() {
     dips(Kind::Roll, "roll_8th", &[0.75]);
     dips(Kind::Gate, "gate", &[0.5, 1.0, 0.5]);
 }
+
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn the_color_filter_goes_steep_and_sings_as_it_goes_deep() {
+    // Knob at 0.1: the low-pass sits near 140 Hz.
+    let peak = [100.0, 120.0, 141.0, 165.0, 190.0].map(|f| color_gain(0.1, f)).into_iter().fold(f32::MIN, f32::max);
+    assert!((1.5..7.0).contains(&peak), "resonant peak {peak} dB");
+    let far = color_gain(0.1, 565.0);
+    assert!(far < -30.0, "two octaves past the cutoff only {far} dB");
+    // A quarter of the way, no peak to speak of: a clean roll-off.
+    assert!(color_gain(0.375, 1_000.0).abs() < 1.0);
+}
