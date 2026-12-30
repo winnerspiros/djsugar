@@ -137,6 +137,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_record_played_slower_follows_the_riaa_arithmetic_and_faster_plays_flat() {
         for hz in [60.0, 1_000.0] {
             assert!(gain_db(1.0, hz).abs() < 0.05);

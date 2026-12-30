@@ -116,6 +116,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
     fn a_record_is_quiet_unless_asked_and_its_pops_come_back_when_scratched_back() {
         let mut s = Surface::default();
         assert!(!s.sounding(false) && !vinyl_sound());

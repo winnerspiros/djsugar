@@ -117,6 +117,7 @@ fn turning_the_drive_up_adds_grit_not_volume_on_music() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound, interpreted")]
 fn the_band_split_is_flat_and_keeps_the_lows_out_of_the_bands_above() {
     let mut split = BandSplit::new(SR);
     let bass = |i: usize| (TAU * 50.0 * i as f32 / SR).sin() * 0.5;
