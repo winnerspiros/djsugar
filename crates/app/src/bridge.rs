@@ -682,6 +682,7 @@ impl Bridge {
             }
         }
         track.audio = Some(audio);
+        track.info.preview = crate::prepare::mix::export::is_preview(path);
         let loads = self.get(&deck_group(d), "loads");
         // The engine opens the file on a thread of its own and stops the deck as it takes the track up: a
         // start asked for before then would play the last track a moment and be lost.

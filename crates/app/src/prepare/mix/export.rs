@@ -676,6 +676,11 @@ pub(crate) fn preview_dir() -> std::path::PathBuf {
     }
 }
 
+/// Whether `path` is a preview's render, heard once and never a song of the library.
+pub(crate) fn is_preview(path: &std::path::Path) -> bool {
+    path.starts_with(preview_dir())
+}
+
 /// Renders `bars` from `bar` to a WAV in the cache for the preview player: the path once done.
 pub fn preview(mix: Mix, songs: Arc<dyn Songs + Send + Sync>, bar: f64, bars: f64) -> Arc<Job> {
     let dir = preview_dir();

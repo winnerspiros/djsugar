@@ -1040,12 +1040,13 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
         }
         decoded_at.set(Some(ms()));
         // A file without stems is separated from the cue point: now with stems on load, else once asked.
-        if path.is_some_and(|p| stems::find(p).is_none()) {
+        if !base.info.preview && path.is_some_and(|p| stems::find(p).is_none()) {
             let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
             separate_on_load(shared, deck, generation, audio.clone(), from, path.map(Path::to_path_buf));
         }
         let from = (first.first_beat.max(0.0) * audio.sample_rate as f64) as usize;
-        restore_on_load(shared, deck, generation, audio.clone(), path.and_then(crate::restore::kept_file), from);
+        let kept = path.filter(|_| !base.info.preview).and_then(crate::restore::kept_file);
+        restore_on_load(shared, deck, generation, audio.clone(), kept, from);
         let analyser = match analysing {
             Some(a) => Some(a.join().map_err(|_| "the analysis stopped short".to_string())?),
             None => None,
@@ -1071,7 +1072,7 @@ fn load(shared: &Arc<Shared>, deck: usize, generation: u64, base: &Track) -> Res
                 #[cfg(test)]
                 tests::ANALYSED.lock().unwrap().push(path.map(std::path::Path::to_path_buf));
                 let analysis = a.finish(&audio, analysis_hint(base));
-                if let Some(path) = path {
+                if let Some(path) = path.filter(|_| !base.info.preview) {
                     cache::store(path, &analysis);
                 }
                 analysis

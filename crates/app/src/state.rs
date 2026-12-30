@@ -14,6 +14,7 @@ use sugar_engine::{Command, DECKS, FxSet, Telemetry, Track};
 use sugar_layout::Rect;
 
 use crate::library::{self, Entry, Source};
+use crate::prepare::mix::export::is_preview;
 use sugar_engine::station::{Release, Scene, Set};
 
 include!(concat!(env!("OUT_DIR"), "/samples.rs"));
@@ -3991,6 +3992,9 @@ impl State {
             }
             let Some(e) = deck.loaded.as_ref().map(|l| l.entry.clone()) else { continue };
             self.decks[d].logged = number;
+            if e.path().is_some_and(is_preview) {
+                continue;
+            }
             let key = entry_key(&e);
             let play = crate::plays::Play {
                 at: crate::plays::now(),
@@ -15407,16 +15411,18 @@ fn analyse(
         None => sugar_analysis::grid(t.rate, &t.frames),
     };
     let grid = found_grid.map(crate::settings::fold);
+    // A preview's render is heard once: nothing is looked up for it online, nor kept as a song's.
+    let song = !entry.path().is_some_and(is_preview);
     // The library measured the key with the same function when it looked through the file.
     let kept = match &entry.source {
-        Source::File(p) if !detail.is_empty() => crate::library::meta_cache::get(p).map(|m| (p, m)),
+        Source::File(p) if song && !detail.is_empty() => crate::library::meta_cache::get(p).map(|m| (p, m)),
         _ => None,
     };
     let key = match (kept, &entry.source) {
         _ if was.is_some() => was.and_then(|k| k.key),
         (Some((_, m)), _) => m.key,
         _ if detail.is_empty() => None,
-        (None, Source::File(p)) => {
+        (None, Source::File(p)) if song => {
             let key = sugar_analysis::key(t.rate, &t.frames);
             let secs = t.frames.len() as f32 / t.rate.max(1) as f32;
             let bpm = grid.map_or(0.0, |g| g.bpm as f32);
@@ -15427,13 +15433,14 @@ fn analyse(
     };
     // A file from the library or history keeps the ISRC its source gave in its tags: canvas and lyrics go by it.
     if let Source::File(p) = &entry.source
+        && song
         && !detail.is_empty()
         && let Some(code) = djsugar_engine::tags::isrc(p)
     {
         crate::video::canvas::code(&entry.artist, &entry.title, &code);
     }
     let (art, big) = match &entry.source {
-        Source::File(p) if !detail.is_empty() => {
+        Source::File(p) if song && !detail.is_empty() => {
             // A picture found online once the song is on its deck is shown there then, not at its next load.
             let secs = (t.frames.len() / t.rate.max(1) as usize) as u32;
             let found_later = {
@@ -15453,7 +15460,7 @@ fn analyse(
     };
     let secs = was.map_or(t.frames.len(), |k| k.frames) as f64 / f64::from(t.rate.max(1));
     let lyrics = match &entry.source {
-        Source::File(p) if !detail.is_empty() => {
+        Source::File(p) if song && !detail.is_empty() => {
             let found = crate::lyrics::find(p, &entry.artist, &entry.title, secs, false);
             let lacks = (online || ear)
                 && (found.lines.iter().all(|l| l.start.is_none()) || ear && crate::lyrics::unchecked(p));
@@ -15478,7 +15485,7 @@ fn analyse(
     let sounding = was.map_or_else(|| crate::skips::sounding(&t.frames), |k| k.sounding);
     let length = was.map_or(t.frames.len(), |k| k.frames);
     let skips = match &entry.source {
-        Source::File(path) if !detail.is_empty() => crate::skips::find(path, t.rate, length, sounding),
+        Source::File(path) if song && !detail.is_empty() => crate::skips::find(path, t.rate, length, sounding),
         _ => Vec::new(),
     };
     let phrases = grid.map_or_else(Vec::new, |g| crate::automix::phrases(&detail, DETAIL_FRAMES, &g, t.rate));
@@ -16625,7 +16632,7 @@ impl State {
             return;
         }
         let Some(d) = self.listen_live().filter(|&d| self.telemetry.decks[d].playing) else { return };
-        let Some(l) = &self.decks[d].loaded else { return };
+        let Some(l) = self.decks[d].loaded.as_ref().filter(|l| !l.entry.path().is_some_and(is_preview)) else { return };
         let (artist, title) = (l.entry.artist.to_string(), l.entry.title.to_string());
         let asked = format!("{artist}\n{title}");
         self.related_in();
@@ -18977,6 +18984,21 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_preview_on_a_deck_asks_nothing_online_and_is_kept_as_no_song() {
+        let path = crate::prepare::mix::export::preview_dir().join("preview.wav");
+        let rate = 8000;
+        let frames: Box<[[f32; 2]]> = (0..rate * 20).map(|i| [(i as f32 * 0.05).sin() * 0.3; 2]).collect();
+        let entry = library::file(path.clone(), "Mix preview", "DJ Sugar", "");
+        let (tx, rx) = channel();
+        let l =
+            analyse(&Track::new(rate as u32, frames), entry, true, &Job::Deck(0, 1), (true, true), &tx, false, None);
+        assert!(l.art.is_none() && l.lyrics.lines.is_empty() && l.skips.is_empty());
+        assert!(crate::library::meta_cache::get(&path).is_none(), "not kept as a song");
+        drop(tx);
+        assert!(rx.iter().next().is_none(), "nothing asked after the load");
+    }
 
     /// A song's download as a deck reads it: its WAV bytes, the part told as in up to `front` bytes.
     fn half_fetched(name: &str, front: u64) -> (std::path::PathBuf, Vec<u8>, Arc<sugar_net::growing::Growing>) {

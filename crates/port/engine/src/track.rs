@@ -567,6 +567,8 @@ pub struct LibraryInfo {
     pub grid_from: String,
     /// The DJ locked the grid: edits and analysis leave it alone.
     pub grid_locked: bool,
+    /// A mix's render heard once as its preview: never separated, restored or kept in the analysis cache.
+    pub preview: bool,
     /// The analysed grid fits the beats poorly: worth checking by ear.
     pub grid_unsure: bool,
     /// The share of the tracked beats on the analysed grid, 0 to 1; NaN where unknown (see
