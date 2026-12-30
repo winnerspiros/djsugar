@@ -1106,6 +1106,14 @@ pub fn find_named(
     let _one = Looking::begin(path);
     let lrc = path.with_extension("lrc");
     let kept = std::fs::read_to_string(&lrc).ok();
+    // Words in the lyrics folder that differ from those kept were put or changed there by hand: they
+    // win, and are kept beside the song as fixed by hand.
+    if let Some(hand) = crate::mods::lyrics::read(path, artist, title)
+        .filter(|h| kept.as_deref().is_none_or(|k| k.trim() != h.trim()) && !Lyrics::parse(h).lines.is_empty())
+    {
+        let _ = std::fs::write(&lrc, format!("{EDITED}\n{hand}"));
+        return (Lyrics::parse(&hand), None);
+    }
     // Credits once taken for a song (a video's crew list, even after being timed by ear) are dropped, so the song's
     // own words are looked for again: a timed `.lrc` is otherwise kept for good.
     let kept = kept.filter(|t| !sugar_net::said::credits(t)).or_else(|| {
@@ -1318,12 +1326,13 @@ fn song_stamp(artist: &str, title: &str, seconds: f64) -> String {
     format!("{SONG_TAG}{seconds:.1}|{}|{}]", clean(artist), clean(title))
 }
 
-/// Written whole or not at all: to a file beside it, then put in its place.
+/// Written whole or not at all: to a file beside it, then put in its place, and copied to the lyrics folder.
 fn write_whole(lrc: &std::path::Path, text: &str) {
     let tmp = lrc.with_extension("lrc.part");
     if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, lrc).is_err() {
         let _ = std::fs::remove_file(tmp);
     }
+    crate::mods::lyrics::write(lrc, text);
 }
 
 /// Keeps lyrics whose words were placed in part (in a short separated region) beside the file: stamped by this

@@ -16,10 +16,12 @@ pub enum Folder {
     Controllers,
     Recordings,
     Exports,
+    Songs,
+    Lyrics,
 }
 
 /// Each folder, its path under the data folder, and what it is called on the Files page.
-pub const FOLDERS: [(Folder, &str, &str); 12] = [
+pub const FOLDERS: [(Folder, &str, &str); 14] = [
     (Folder::DjSkins, "skins/dj", "DJ skins"),
     (Folder::PlayerSkins, "skins/player", "Player skins"),
     (Folder::Packs, "packs", "Packs"),
@@ -32,6 +34,8 @@ pub const FOLDERS: [(Folder, &str, &str); 12] = [
     (Folder::Controllers, "controllers", "Controller mappings"),
     (Folder::Recordings, "recordings", "Recordings"),
     (Folder::Exports, "exports", "Exports"),
+    (Folder::Songs, "songs", "Songs, which join the library"),
+    (Folder::Lyrics, "lyrics", "Lyrics, by song file name or artist - title"),
 ];
 
 impl Folder {
@@ -72,6 +76,15 @@ mod tests {
         for (i, a) in FOLDERS.iter().enumerate() {
             assert_eq!(a.0.name(), a.1);
             assert!(FOLDERS[i + 1..].iter().all(|b| b.0 != a.0 && b.1 != a.1));
+        }
+    }
+
+    #[test]
+    fn the_android_files_app_shows_every_folder() {
+        let java = include_str!("../../../../platform/android/java/app/djsugar/Folders.java");
+        for (_, name, _) in FOLDERS {
+            let top = name.split('/').next().unwrap();
+            assert!(java.contains(&format!("\"{top}\"")), "{top} is not shown on Android");
         }
     }
 

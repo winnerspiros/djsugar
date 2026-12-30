@@ -548,13 +548,14 @@ pub fn recordings_dir() -> Option<PathBuf> {
     }
 }
 
-/// The folders to look for tracks in, with the recordings folder when no other holds it.
+/// The folders to look for tracks in, with the recordings folder and the app's songs folder when no other holds
+/// them.
 pub fn scan_roots() -> Vec<PathBuf> {
     let mut v = roots();
-    if let Some(r) = recordings_dir()
-        && !v.iter().any(|root| r.starts_with(root))
-    {
-        v.push(r);
+    for r in [recordings_dir(), crate::mods::folders::Folder::Songs.path()].into_iter().flatten() {
+        if !v.iter().any(|root| r.starts_with(root)) {
+            v.push(r);
+        }
     }
     v
 }

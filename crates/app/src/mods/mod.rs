@@ -2,6 +2,7 @@
 
 pub mod folders;
 pub mod formats;
+pub mod lyrics;
 pub mod manifest;
 pub mod pack;
 pub mod route;
