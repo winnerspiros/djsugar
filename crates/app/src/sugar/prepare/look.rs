@@ -30,7 +30,7 @@ pub(super) fn key_badge(p: &mut Painter, r: Rect, key: Option<MusicKey>) {
 }
 
 /// One filled five-pointed star about `(cx, cy)`.
-fn star(p: &mut Painter, (cx, cy): (f32, f32), size: f32, colour: u32) {
+pub(super) fn star(p: &mut Painter, (cx, cy): (f32, f32), size: f32, colour: u32) {
     let at = |k: usize, r: f32| {
         let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::PI / 5.0;
         (cx + a.cos() * r, cy + a.sin() * r)

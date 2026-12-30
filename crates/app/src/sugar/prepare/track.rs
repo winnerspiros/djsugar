@@ -71,6 +71,8 @@ pub enum Tk {
     KeyMode,
     KeyMeasured,
     Energy(u8),
+    /// Stars, 1 to 5; the same again takes them off.
+    Stars(u8),
     /// 0 the intro ends at the cursor, 1 the outro starts there, 2 and 3 clear them.
     Mark(u8),
     MemAdd,
@@ -609,6 +611,9 @@ impl Prepare {
             Tk::KeyMeasured => sv.key = None,
             Tk::Energy(e) => book.set_note(ed.key(), |n| {
                 n.mark.energy = if n.mark.energy == Some(e) { None } else { Some(e.clamp(1, 10)) }
+            }),
+            Tk::Stars(n) => book.set_note(ed.key(), |x| {
+                x.mark.rating = if x.mark.rating == Some(n) { None } else { Some(n.clamp(1, 5)) }
             }),
             Tk::Mark(k) => {
                 let (c, end) = (ed.cursor, ed.seconds);
@@ -1161,6 +1166,19 @@ impl Prepare {
             }
         }
         f.y += (10 / per) as f32 * (TOUCH + GAP);
+        f.label(p, "STARS");
+        f.line();
+        let sw = ((f.right - f.left) - GAP * 4.0) / 5.0;
+        for n in 1..=5u8 {
+            let r = Rect::new(f.left + f32::from(n - 1) * (sw + GAP), f.y, sw, TOUCH);
+            if r.y >= f.top && r.y + r.h <= f.foot {
+                let lit = note.mark.rating.is_some_and(|x| x >= n);
+                button(p, s, r, "", false, Tk::Stars(n));
+                let ink = if lit { super::look::STAR } else { fade(TEXT, 0x30) };
+                super::look::star(p, (r.x + r.w * 0.5, r.y + r.h * 0.5), 20.0, ink);
+            }
+        }
+        f.y += TOUCH + GAP;
         f.label(p, "INTRO AND OUTRO");
         let span =
             |v: Option<(f64, f64)>| v.map_or_else(|| "-".into(), |(a, b)| format!("{} to {}", clock(a), clock(b)));
@@ -1346,6 +1364,8 @@ mod tests {
         assert!(s.store.get(&path).unwrap().key.is_none());
         tap(&mut s, &mut p, Prep::Track(Tk::Energy(7)), size);
         assert_eq!(s.prepare.find.marks.note(s.prepare.track.key()).mark.energy, Some(7));
+        tap(&mut s, &mut p, Prep::Track(Tk::Stars(4)), size);
+        assert_eq!(s.prepare.find.marks.note(s.prepare.track.key()).mark.rating, Some(4));
         s.prepare.track.cursor = 30.0;
         tap(&mut s, &mut p, Prep::Track(Tk::MemAdd), size);
         tap(&mut s, &mut p, Prep::Track(Tk::Mark(0)), size);

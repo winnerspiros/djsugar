@@ -944,7 +944,8 @@ impl Prepare {
         self.areas[0] = r;
         hit(s, r, Target::Prepare(Prep::List));
         let mut flow = Flow::new(r.x + GAP, r.y + GAP, r.w - 2.0 * GAP);
-        let phone = self.desk.touch;
+        // A phone, or a list narrowed by the song's pane, has no room for every chip beside the box.
+        let phone = self.desk.touch || r.w < 900.0;
         let field = flow.place((r.w * 0.28).clamp(240.0, 400.0));
         self.field(p, s, field);
         let pills = |f: &Finder, c: Chip, name: &str| {
@@ -952,7 +953,7 @@ impl Prepare {
             (w, on || f.open == Some(c), Bx::Chip(c))
         };
         let mut chips: Pills = vec![pills(&self.find, Chip::Sort, "SORT")];
-        // A phone has no room for every chip beside the box: they fold behind FILTERS, on a row of their own.
+        // Folded, the filter chips wait behind FILTERS and come on a row of their own.
         let on = CHIPS.iter().filter(|&&(c, name)| c != Chip::Sort && self.find.chip_words(c, name).1).count();
         if phone {
             let words = if on > 0 { format!("FILTERS {on}") } else { "FILTERS".to_string() };
@@ -1030,7 +1031,8 @@ impl Prepare {
         let cw = p.text_width(LINE, &count);
         let room = r.w - 40.0 - wipe - cw - 16.0;
         if self.find.words.is_empty() {
-            let hint = "Search, or bpm:124 key:8A~";
+            let long = "Search, or bpm:124 key:8A~";
+            let hint = if p.text_width(TITLE, long) <= room { long } else { "Search" };
             p.text_in(tx, base, room, Style { colour: theme::FAINT, ..TITLE }, hint);
         } else {
             let w = p.text_in(tx, base, room, TITLE, &self.find.words);
@@ -1284,9 +1286,9 @@ impl Prepare {
         };
         cell(p, s, Rect::new(r.x + lead - HEAR - 18.0 - 44.0, r.y, 52.0, r.h), "FIT", 0);
         let end = r.x + r.w - cols.iter().map(|c| c.w).sum::<f32>();
-        let half = ((end - r.x - lead) * 0.5).min(140.0);
-        cell(p, s, Rect::new(r.x + lead, r.y, half, r.h), "TITLE", 1);
-        cell(p, s, Rect::new(r.x + lead + half, r.y, half, r.h), "ARTIST", 2);
+        let tw = p.text_width(look::HEAD, "TITLE") + 28.0;
+        cell(p, s, Rect::new(r.x + lead - 4.0, r.y, tw, r.h), "TITLE", 1);
+        cell(p, s, Rect::new(r.x + lead - 4.0 + tw, r.y, (end - r.x - lead - tw).clamp(0.0, 90.0), r.h), "ARTIST", 2);
         let mut x = end;
         for c in cols {
             cell(p, s, Rect::new(x, r.y, c.w, r.h), c.head, c.sort);
@@ -1576,6 +1578,14 @@ mod tests {
         frame(s, p, w, h);
     }
 
+    /// The filter chips shown, where they fold behind FILTERS.
+    fn unfold(s: &mut State, p: &mut Painter, size: (f32, f32)) {
+        let shown = |s: &State, b: Bx| s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Find(b)));
+        if !shown(s, Bx::Chip(Chip::Bpm)) {
+            tap(s, p, Bx::Filters, size);
+        }
+    }
+
     fn row(s: &State, k: usize) -> Bx {
         Bx::Row(s.prepare.rows[k])
     }
@@ -1600,6 +1610,7 @@ mod tests {
         frame(&mut s, &mut p, size.0, size.1);
         assert_eq!(s.prepare.rows.len(), 12, "a query typed in the box");
         tap(&mut s, &mut p, Bx::Wipe, size);
+        unfold(&mut s, &mut p, size);
         tap(&mut s, &mut p, Bx::Chip(Chip::Source), size);
         tap(&mut s, &mut p, Bx::Choice(Chip::Source, 2), size);
         assert_eq!(s.prepare.rows.len(), 12, "only the songs of the chosen folder");
@@ -1641,7 +1652,7 @@ mod tests {
         let tagged = path(&s, row(&s, 1));
         let tags = |s: &State| s.prepare.find.marks.get(&tagged).map(|m| m.tags.clone()).unwrap_or_default();
         assert_eq!(tags(&s), vec!["late-night".into()]);
-        tap(&mut s, &mut p, Bx::Filters, size);
+        unfold(&mut s, &mut p, size);
         tap(&mut s, &mut p, Bx::Chip(Chip::Tag), size);
         tap(&mut s, &mut p, Bx::Choice(Chip::Tag, 1), size);
         assert_eq!(s.prepare.rows.len(), 1, "the tag chip finds it");
@@ -1728,9 +1739,7 @@ mod tests {
             let (mut s, mut p) = state(30, size.0, size.1);
             let at = row(&s, 0);
             swipe(&mut s, &mut p, at, 200.0, size);
-            if size.0 < WIDE {
-                tap(&mut s, &mut p, Bx::Filters, size);
-            }
+            unfold(&mut s, &mut p, size);
             tap(&mut s, &mut p, Bx::Chip(Chip::Key), size);
             tap(&mut s, &mut p, Bx::All, size);
             for b in [Bx::Edit, Bx::Choice(Chip::Key, 5), Bx::Tray(0), Bx::TraySet, Bx::Done] {
@@ -1877,9 +1886,7 @@ mod tests {
             shot(&mut s, &mut p, "songs-picked");
             s.prepare.sheet = false;
             frame(&mut s, &mut p, size.0, size.1);
-            if size.0 < WIDE {
-                tap(&mut s, &mut p, Bx::Filters, size);
-            }
+            unfold(&mut s, &mut p, size);
             tap(&mut s, &mut p, Bx::Chip(Chip::Rating), size);
             shot(&mut s, &mut p, "songs-chip");
             tap(&mut s, &mut p, Bx::Chip(Chip::Rating), size);
