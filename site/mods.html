@@ -313,41 +313,28 @@ footer a:hover { color: var(--ink); }
 
 <script>
 (() => {
-  // Plugins shown first on the Mods tab. ready: true once the .djsmod is in site/mods/plugins/; the size is read
-  // from the file itself, and while it is missing the button stays off with the "off" text.
-  const PLUGINS = [
-    {
-      ready: true,
-      name: "ccMixter",
-      what: "Free Creative Commons songs and remixes, searched and streamed right in the library and on the decks. No key needed.",
-      licence: "Each song keeps its Creative Commons licence. A download writes a licence and attribution file beside the song.",
-      tags: ["Free full songs", "No key needed"],
-      version: "1.0.0",
-      file: "mods/plugins/ccmixter.djsmod",
-      off: "Coming with the next app update",
-    },
-    {
-      ready: false,
-      name: "Jamendo",
-      what: "Free songs from independent artists, for non-commercial use.",
-      licence: "Needs your own free API key, entered once in the app. Songs are for non-commercial use under their artists' licences.",
-      tags: ["Free full songs", "Your own free key"],
-      version: "1.0.0",
-      file: "mods/plugins/jamendo.djsmod",
-      off: "Coming soon",
-    },
+  // The cards come from mods/catalogue.json, the same list the app's Extra tab reads. Until that file is on the site,
+  // this copy with the same fields is used. An item with no file is shown with its button off, as coming soon.
+  const FALLBACK = [
+    { id: "ccmixter", kind: "mod", name: "ccMixter", author: "DJ Sugar", version: "1.0.0", summary: "Free Creative Commons songs and remixes, searched and streamed right in the library and on the decks. No key needed.", size: 836, sha256: "5e82b2e289ad71688a81754d521ac6b1d1745178fc0b5c69b0b2e7b4fbfb9629", file: "mods/plugins/ccmixter.djsmod", previews: [], licence: "Each song keeps its Creative Commons licence. A download writes a licence and attribution file beside the song." },
+    { id: "jamendo", kind: "mod", name: "Jamendo", author: "DJ Sugar", version: "1.0.0", summary: "Free songs from independent artists, for non-commercial use.", size: 0, sha256: "", file: "", previews: [], licence: "Needs your own free API key, entered once in the app. Songs are for non-commercial use under their artists' licences." },
+    { id: "default", kind: "skin", name: "Default", author: "DJ Sugar", version: "1", summary: "Near-black greys and a hot pink accent. The look the app is drawn in.", size: 1018, sha256: "eecb6a7222f85587c19985bada16edb60de6917e1cc27ed8d883210daf6ca70f", file: "mods/skins/default.djsskin", previews: ["img/skins/default-card.webp", "img/skins/default-dj.webp", "img/skins/default-player.webp"], licence: "" },
+    { id: "true-oled", kind: "skin", name: "True OLED", author: "DJ Sugar", version: "1", summary: "Every dark grey drawn pure black, so an OLED screen switches those pixels off.", size: 1029, sha256: "37d18d6492ea0cda9daedb9fdbd636eb23b6b0c93775b0f76c88db4019b2010d", file: "mods/skins/true-oled.djsskin", previews: ["img/skins/true-oled-card.webp", "img/skins/true-oled-dj.webp", "img/skins/true-oled-player.webp"], licence: "" },
+    { id: "sugar-donut", kind: "skin", name: "Sugar Donut", author: "DJ Sugar", version: "1", summary: "Deep chocolate, cream words, pink glaze and sprinkles of cyan, lemon and mint. Rounder corners.", size: 33059, sha256: "eb8223f3ecfa18711cdb7b4aaf1351fedc59b75f59a3487de410dfb37d378ecb", file: "mods/skins/sugar-donut.djsskin", previews: ["img/skins/sugar-donut-card.webp", "img/skins/sugar-donut-dj.webp", "img/skins/sugar-donut-player.webp"], licence: "" },
   ];
+  // What only the page shows: colour dots, small tags, the New mark.
+  const EXTRA = {
+    ccmixter: { tags: ["Free full songs", "No key needed"] },
+    jamendo: { tags: ["Free full songs", "Your own free key"] },
+    default: { dots: ["#ff4fa8", "#3a8dff", "#f0443a", "#1a1a1c"] },
+    "true-oled": { dots: ["#ff4fa8", "#3a8dff", "#000000", "#f2f2f7"] },
+    "sugar-donut": { dots: ["#ff7eb6", "#4fd6ff", "#ffd84d", "#2a1913"], isNew: true },
+  };
   // The kinds of plugin still to come: no files yet, so no buttons.
   const SOON = [
     ["Effects", "New effects for the decks and the mixer, built from the app's own blocks."],
     ["Light shows", "Looks and moves for lights, shared as files."],
     ["Screen visuals", "Scenes for a second screen or a projector behind the booth."],
-  ];
-  // The skins, as packed by the app's own writer (the size is the file's real one).
-  const SKINS = [
-    { id: "default", name: "Default", text: "Near-black greys and a hot pink accent. The look the app is drawn in.", version: "1", size: 1018, dots: ["#ff4fa8", "#3a8dff", "#f0443a", "#1a1a1c"] },
-    { id: "true-oled", name: "True OLED", text: "Every dark grey drawn pure black, so an OLED screen switches those pixels off.", version: "1", size: 1029, dots: ["#ff4fa8", "#3a8dff", "#000000", "#f2f2f7"] },
-    { id: "sugar-donut", name: "Sugar Donut", text: "Deep chocolate, cream words, pink glaze and sprinkles of cyan, lemon and mint. Rounder corners.", version: "1", size: 33059, dots: ["#ff7eb6", "#4fd6ff", "#ffd84d", "#2a1913"], isNew: true },
   ];
   const HOW = [
     ["Android", "Tap the downloaded file and pick DJ Sugar, or share it to DJ Sugar from any app."],
@@ -367,39 +354,37 @@ footer a:hover { color: var(--ink); }
     const li = el("li", "st"); li.style.setProperty("--i", i % 3); li.append(el("b", null, os), el("span", null, t)); ul.append(li);
   }));
 
-  const box = $("plugins");
-  for (const p of PLUGINS) {
+  const box = $("plugins"), list = $("skinlist"), lb = $("lb");
+  const pics = it => Array.isArray(it.previews) ? it.previews : Object.values(it.previews || {});
+  const mod = it => {
+    const x = EXTRA[it.id] || {}, ok = !!(it.file && it.size);
     const c = el("article", "card main st"), a = el("div"), b = el("div", "side");
-    if (!p.ready) c.classList.add("later");
-    const h = el("h3", null, p.name);
-    a.append(el("span", "tag", "Plugin"), h, el("p", null, p.what), el("p", "note", p.licence));
-    const meta = el("div", "meta"), size = el("span");
-    meta.append(el("span", "ext", ".djsmod"), el("span", null, "Version " + p.version), ...p.tags.map(t => el("span", null, t)), size);
+    if (!ok) c.classList.add("later");
+    a.append(el("span", "tag", "Plugin"), el("h3", null, it.name), el("p", null, it.summary));
+    if (it.licence) a.append(el("p", "note", it.licence));
+    const meta = el("div", "meta");
+    meta.append(el("span", "ext", ".djsmod"), el("span", null, "Version " + it.version), ...(x.tags || []).map(t => el("span", null, t)));
+    if (ok) meta.append(el("span", null, kb(it.size)));
     a.append(meta);
-    const btn = el("a", "btn", "Download .djsmod");
-    const off = () => { btn.removeAttribute("href"); btn.setAttribute("aria-disabled", "true"); btn.setAttribute("role", "link"); btn.textContent = p.off; size.textContent = ""; };
-    off();
-    if (p.ready) fetch(p.file, { method: "HEAD" }).then(r => {
-      const n = +r.headers.get("content-length");
-      if (!r.ok || !n) return;
-      btn.href = p.file; btn.setAttribute("download", ""); btn.removeAttribute("aria-disabled"); btn.removeAttribute("role");
-      btn.textContent = "Download .djsmod "; btn.append(el("small", null, kb(n))); size.textContent = kb(n);
-    }).catch(() => {});
+    const btn = el("a", "btn");
+    if (ok) { btn.href = it.file; btn.setAttribute("download", ""); btn.textContent = "Download .djsmod "; btn.append(el("small", null, kb(it.size))); }
+    else { btn.setAttribute("aria-disabled", "true"); btn.setAttribute("role", "link"); btn.textContent = "Coming soon"; }
     b.append(btn, el("p", "note", "Open the file and DJ Sugar adds the service to the library. It holds a description of the service only, no code."));
     c.append(a, b); box.append(c);
-  }
-  SOON.forEach(([n, t], i) => {
+  };
+  const soon = () => SOON.forEach(([n, t], i) => {
     const c = el("article", "card soon st"); c.style.setProperty("--i", i + 1);
     c.append(el("span", "tag alt", "Coming soon"), el("h3", null, n), el("p", null, t));
     box.append(c);
   });
 
-  const list = $("skinlist"), lb = $("lb");
   let opener = null;
-  SKINS.forEach((s, i) => {
+  const skin = (it, i) => {
+    const x = EXTRA[it.id] || {}, [card, djp, plp] = pics(it);
+    const s = { ...it, dots: x.dots || [], isNew: x.isNew };
     const c = el("article", "card skin st"), look = el("button", "look"), img = el("img");
-    c.style.setProperty("--i", i); c.style.setProperty("--c", s.dots[0] + "88");
-    img.src = `img/skins/${s.id}-card.webp`; img.width = 640; img.height = 267; img.loading = "lazy"; img.decoding = "async"; img.alt = "";
+    c.style.setProperty("--i", i); if (s.dots[0]) c.style.setProperty("--c", s.dots[0] + "88");
+    img.src = card || djp || ""; img.width = 640; img.height = 267; img.loading = "lazy"; img.decoding = "async"; img.alt = "";
     look.setAttribute("aria-label", `A closer look at ${s.name}`); look.append(img);
     const body = el("div", "body"), h = el("h3", null, s.name), dots = el("span", "dots");
     dots.setAttribute("aria-hidden", "true");
@@ -408,14 +393,14 @@ footer a:hover { color: var(--ink); }
     const meta = el("div", "meta");
     meta.append(el("span", null, "Decks and player"), el("span", null, "Version " + s.version), el("span", null, kb(s.size)));
     const acts = el("div", "acts"), dl = el("a", "btn", "Download .djsskin"), more = el("button", "btn ghost", "Screenshots");
-    dl.href = `mods/skins/${s.id}.djsskin`; dl.setAttribute("download", "");
+    dl.href = s.file; dl.setAttribute("download", "");
     acts.append(dl, more);
-    body.append(h, el("p", null, s.text), meta, acts);
+    body.append(h, el("p", null, s.summary), meta, acts);
     c.append(look, body); list.append(c);
     const show = e => {
       opener = e.currentTarget;
-      $("lb-dj").src = `img/skins/${s.id}-dj.webp`; $("lb-dj").alt = `${s.name}: the decks on a computer`;
-      $("lb-pl").src = `img/skins/${s.id}-player.webp`; $("lb-pl").alt = `${s.name}: the player on a phone`;
+      $("lb-dj").src = djp || card; $("lb-dj").alt = `${s.name}: the decks on a computer`;
+      $("lb-pl").src = plp || ""; $("lb-pl").parentNode.hidden = !plp; $("lb-pl").alt = `${s.name}: the player on a phone`;
       $("lb-name").textContent = s.name; $("lb-meta").textContent = `Version ${s.version} · ${kb(s.size)} · decks and player`;
       $("lb-dl").href = dl.href;
       lb.showModal();
@@ -431,7 +416,7 @@ footer a:hover { color: var(--ink); }
       });
       c.addEventListener("pointerleave", () => { c.classList.remove("tilt"); c.style.setProperty("--rx", "0deg"); c.style.setProperty("--ry", "0deg"); });
     }
-  });
+  };
   $("lb-x").addEventListener("click", () => lb.close());
   lb.addEventListener("click", e => { if (e.target === lb) lb.close(); });
   lb.addEventListener("close", () => opener && opener.focus());
@@ -469,6 +454,16 @@ footer a:hover { color: var(--ink); }
   addEventListener("hashchange", fromHash);
   addEventListener("resize", () => place(tabs.find(t => t.getAttribute("aria-selected") === "true")));
   document.fonts && document.fonts.ready.then(() => place(tabs.find(t => t.getAttribute("aria-selected") === "true")));
+
+  const show = items => {
+    items.filter(it => it.kind === "mod").forEach(mod);
+    soon();
+    items.filter(it => it.kind === "skin").forEach(skin);
+    watch(document);
+  };
+  fetch("mods/catalogue.json").then(r => r.ok ? r.json() : Promise.reject()).then(c => Array.isArray(c) ? c : c.items)
+    .then(items => Array.isArray(items) && items.length ? items : Promise.reject())
+    .catch(() => FALLBACK).then(show);
 
   const head = $("top");
   const solid = () => head.classList.toggle("solid", scrollY > 40);
