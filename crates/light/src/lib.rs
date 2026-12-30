@@ -18,6 +18,7 @@ pub mod osc;
 pub mod output;
 pub mod patch;
 pub mod pixel;
+pub mod place;
 pub mod programmer;
 pub mod rdm;
 pub mod sacn;

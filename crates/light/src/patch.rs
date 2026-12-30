@@ -43,6 +43,8 @@ pub struct Fixture {
     pub position: [f32; 3],
     pub invert_pan: bool,
     pub invert_tilt: bool,
+    /// Its turn, size and model on the stage.
+    pub pose: crate::place::Pose,
 }
 
 impl Fixture {
@@ -182,6 +184,7 @@ impl Patch {
             position: [0.0; 3],
             invert_pan: false,
             invert_tilt: false,
+            pose: crate::place::Pose::default(),
         };
         (f.universe, f.address) = self.free_address(universe, f.footprint());
         self.fixtures.push(f);

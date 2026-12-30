@@ -6,6 +6,7 @@ use std::sync::Arc;
 use djsugar_light::fixture::{Channel, Definition, Function, Kind, Mode as Layout};
 use djsugar_light::home::{Brand, Lamp, Paced, Worker};
 use djsugar_light::patch::Fixture;
+use djsugar_light::place::Pose;
 use djsugar_light::special::Device;
 
 use super::{Lights, plural};
@@ -63,6 +64,8 @@ pub enum Undo {
     Lamp(usize, Brand, Paced<Worker>, Box<crate::lamps::Setting>, Option<(String, Vec<String>)>),
     /// Lamps added after the first this many.
     Lamps(usize),
+    /// Where lamps and effect devices stood.
+    Spots(Vec<super::spots::Spot>),
     /// Several steps taken as one.
     All(Vec<Undo>),
 }
@@ -95,6 +98,9 @@ pub fn write(f: &Fixture) -> (String, Vec<String>) {
         Some(j) => format!("{:?}>{j}", c.function),
         None => format!("{:?}", c.function),
     }));
+    if !f.pose.is_default() {
+        row.push(f.pose.token());
+    }
     (f.name.clone(), row)
 }
 
@@ -104,6 +110,7 @@ pub fn read(name: &str, f: &[String], starters: &[Arc<Definition>]) -> Option<Fi
     let channels = f
         .get(13..)?
         .iter()
+        .filter(|c| !Pose::is_token(c))
         .map(|c| {
             let (job, fine) = c.split_once('>').map_or((c.as_str(), None), |(a, b)| (a, b.parse().ok()));
             let function = named(&FUNCTIONS, job)?;
@@ -141,6 +148,7 @@ pub fn read(name: &str, f: &[String], starters: &[Arc<Definition>]) -> Option<Fi
         position: [num(6)?, num(7)?, num(8)?],
         invert_pan: flags.first() == Some(&b'1'),
         invert_tilt: flags.get(1) == Some(&b'1'),
+        pose: f.iter().find_map(|w| Pose::from_token(w)).unwrap_or_default(),
     })
 }
 
@@ -221,6 +229,10 @@ impl Lights {
                 self.sets.drain(n.min(self.sets.len())..).for_each(|s| crate::lamps::forget(&s.key));
                 self.relamp();
             }
+            Undo::Spots(s) => {
+                self.spots = s;
+                crate::store::save_stage(&super::spots::rows(&self.spots));
+            }
             Undo::All(steps) => steps.into_iter().rev().for_each(|u| self.back(u)),
         }
     }
@@ -240,6 +252,7 @@ impl Lights {
             crate::store::save_mi_bulbs(&kept);
         }
         let lamp = self.rig.lights.remove(i);
+        self.forget_thing(super::spots::Obj::Lamp(i as u16));
         let brand = self.brands.remove(i);
         let set = self.sets.remove(i);
         crate::lamps::forget(&set.key);

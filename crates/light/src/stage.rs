@@ -3,6 +3,7 @@
 
 use crate::fixture::Kind;
 use crate::patch::{Look, Patch};
+use crate::place::Model;
 
 type V = [f32; 3];
 
@@ -100,6 +101,16 @@ pub struct Beam {
 const PAN: f32 = 540.0;
 const TILT: f32 = 270.0;
 
+/// Half the opening of a kind's beam, radians, at `zoom`.
+fn kind_spread(kind: Kind, zoom: f32) -> f32 {
+    match kind {
+        Kind::MovingHead | Kind::Scanner => (2.5 + 18.0 * zoom).to_radians(),
+        Kind::Laser => 0.4f32.to_radians(),
+        Kind::Strobe => 60f32.to_radians(),
+        _ => 18f32.to_radians(),
+    }
+}
+
 /// The beams of a patch for its current looks. `time` (seconds) runs strobes.
 pub fn beams(patch: &Patch, looks: &[Look], time: f32) -> Vec<Beam> {
     patch
@@ -116,12 +127,13 @@ pub fn beams(patch: &Patch, looks: &[Look], time: f32) -> Vec<Beam> {
             } else {
                 (0.0, 0.6)
             };
-            let dir = [tilt.sin() * pan.sin(), -tilt.cos(), tilt.sin() * pan.cos()];
-            let spread = match def.kind {
-                Kind::MovingHead | Kind::Scanner => (2.5 + 18.0 * l.zoom).to_radians(),
-                Kind::Laser => 0.4f32.to_radians(),
-                Kind::Strobe => 60f32.to_radians(),
-                _ => 18f32.to_radians(),
+            let dir = f.pose.turn([tilt.sin() * pan.sin(), -tilt.cos(), tilt.sin() * pan.cos()]);
+            let spread = match f.pose.model {
+                Some(Model::Wash) => (8.0 + 22.0 * l.zoom).to_radians(),
+                Some(Model::Blinder | Model::Strobe) => 60f32.to_radians(),
+                Some(Model::Fresnel) => 12f32.to_radians(),
+                Some(Model::Effect) => 35f32.to_radians(),
+                _ => kind_spread(def.kind, l.zoom),
             };
             let flick = l.strobe <= 0.0 || (time * (2.0 + 18.0 * l.strobe)).fract() < 0.35;
             let cells = if def.kind == Kind::Bar {

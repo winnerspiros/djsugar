@@ -394,6 +394,15 @@ pub fn load_gear() -> Vec<(String, Vec<String>)> {
     load_lists("gear.tsv")
 }
 
+/// Where home lamps and effect devices stand on the stage, one per line: kind and name, place and pose.
+pub fn save_stage(rows: &[(String, Vec<String>)]) {
+    save_lists("stage.tsv", rows);
+}
+
+pub fn load_stage() -> Vec<(String, Vec<String>)> {
+    load_lists("stage.tsv")
+}
+
 /// Special effect devices, one per line: the name, then its setup.
 pub fn save_sfx(devices: &[(String, Vec<String>)]) {
     save_lists("sfx.tsv", devices);
