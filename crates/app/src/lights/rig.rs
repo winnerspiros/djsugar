@@ -69,7 +69,7 @@ pub enum Undo {
 
 /// Whether a lamp is the phone itself rather than one in the room.
 pub fn virtual_lamp(b: Brand) -> bool {
-    matches!(b, Brand::Torch | Brand::Screen)
+    b == Brand::Torch
 }
 
 fn named<T: Copy + std::fmt::Debug>(all: &[T], s: &str) -> Option<T> {
@@ -247,7 +247,7 @@ impl Lights {
         Some(Undo::Lamp(i, brand, lamp, Box::new(set), mi))
     }
 
-    /// Everything but the home lamps in the room goes: fixtures, effects, the torch and the screen.
+    /// Everything but the home lamps in the room goes: fixtures, effects and the torch.
     pub fn only_lamps(&mut self) {
         let mut steps = vec![Undo::Rig(self.patch.fixtures.clone(), self.sfx.engine.devices().to_vec())];
         self.patch.fixtures.clear();
@@ -303,7 +303,7 @@ mod tests {
         let mut l = Lights { fresh: false, ..Lights::default() };
         l.sfx.add(djsugar_light::special::Kind::Laser);
         l.add_lamp(Brand::Wiz, Box::new(Bulb));
-        l.add_screen();
+        l.add_lamp(Brand::Torch, Box::new(Bulb));
         let fixtures = l.patch.fixtures.len();
         assert!(fixtures > 0 && l.rig.lights.len() == 2);
         l.only_lamps();
@@ -329,7 +329,7 @@ mod tests {
         l.mark();
         l.add_starter(1, [0.0; 3], 0);
         l.mark_lamps();
-        l.add_screen();
+        l.add_lamp(Brand::Torch, Box::new(Bulb));
         l.undo();
         l.undo();
         assert_eq!((l.patch.fixtures.len(), l.rig.lights.len()), (n, 0));
@@ -339,8 +339,8 @@ mod tests {
     fn the_first_room_lamp_on_a_fresh_install_drops_the_starting_rig() {
         let mut l = Lights::default();
         assert!(l.fresh && !l.patch.fixtures.is_empty());
-        l.add_screen();
-        assert!(!l.patch.fixtures.is_empty(), "the screen is no room lamp");
+        l.add_lamp(Brand::Torch, Box::new(Bulb));
+        assert!(!l.patch.fixtures.is_empty(), "the torch is no room lamp");
         l.add_lamp(Brand::Miio, Box::new(Bulb));
         assert!(l.patch.fixtures.is_empty() && !l.fresh);
     }

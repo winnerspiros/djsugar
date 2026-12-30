@@ -113,12 +113,6 @@ fn lit(on: bool) -> Lit {
 /// The whole console in `r`.
 pub fn frame(p: &mut Painter, s: &mut State, r: Rect) {
     p.rect(r.x, r.y, r.w, r.h, 0.0, kit::BG);
-    if s.lights.screen_on() {
-        // The screen as a lamp: lit under the controls in the show's colour.
-        let l = s.lights.flash.look();
-        let c = rgb(u32::from(l.color.r) << 16 | u32::from(l.color.g) << 8 | u32::from(l.color.b));
-        p.rect(r.x, r.y, r.w, r.h, 0.0, fade(c, (l.level.clamp(0.0, 1.0) * 255.0) as u32));
-    }
     p.glow(r.x + r.w * 0.2, r.y - r.h * 0.2, r.w * 0.6, r.h * 0.4, r.h * 0.2, r.h * 0.3, fade(CARAMEL, 0x0c));
     if r.w < 600.0 || r.h > r.w {
         // The console is laid out lying down; a narrow window keeps the safety key.

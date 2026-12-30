@@ -1,6 +1,6 @@
 //! The rig and its show: fixtures in the lighting crate's patch, groups, and each frame's looks worked out from
 //! the music (auto), the hands on the controls (manual), or both with the hands on top (hybrid). Frames go out
-//! over Art-Net, sACN and USB; everyday lamps, the torch and the screen follow the same show.
+//! over Art-Net, sACN and USB; everyday lamps and the torch follow the same show.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
@@ -371,7 +371,6 @@ pub fn action(brand: Brand) -> &'static str {
 pub fn brand_name(brand: Brand) -> &'static str {
     match brand {
         Brand::Torch => "Torch",
-        Brand::Screen => "Screen",
         Brand::Hue | Brand::HueStream => "Hue",
         Brand::Yeelight | Brand::YeelightMusic => "Yeelight",
         Brand::Miio => "Mi Home",
@@ -453,7 +452,7 @@ fn connect(f: &Heard, said: &[String]) -> std::io::Result<Vec<Box<dyn Lamp>>> {
                 .map(|(id, name)| Box::new(smartthings::SmartThings::new(s(0), id, name)) as Box<dyn Lamp>)
                 .collect()
         }
-        Brand::Torch | Brand::Screen => Vec::new(),
+        Brand::Torch => Vec::new(),
     })
 }
 
@@ -510,7 +509,6 @@ pub struct Lights {
     pub hearing: bool,
     /// Lamps being opened now, by make.
     pub pairing: Vec<Brand>,
-    pub flash: home::screen::Flash,
     pub library: Library,
     /// Shown in place of the fixture list: the library, or the add picker.
     pub browsing: bool,
@@ -683,7 +681,6 @@ impl Default for Lights {
             heard: Vec::new(),
             hearing: false,
             pairing: Vec::new(),
-            flash: home::screen::Flash::default(),
             library: Library::Absent,
             browsing: false,
             adding: false,
@@ -1341,13 +1338,6 @@ impl Lights {
         }
     }
 
-    pub fn add_screen(&mut self) {
-        if !self.brands.contains(&Brand::Screen) {
-            let out = self.flash.output();
-            self.add_lamp(Brand::Screen, Box::new(out));
-        }
-    }
-
     pub fn remove_lamp(&mut self, i: usize) {
         if let Some(u) = self.take_lamp(i) {
             self.push(u);
@@ -1469,11 +1459,6 @@ impl Lights {
             p.add(par.clone(), 0, 0, format!("Lamp {z}"));
         }
         self.lamp_patch = p;
-    }
-
-    /// Whether the screen is one of the lamps, lit with the show.
-    pub fn screen_on(&self) -> bool {
-        self.lamps_on && self.brands.contains(&Brand::Screen)
     }
 
     /// Fetches the fixture library the first time, then reads it from where it was kept.
@@ -2007,19 +1992,6 @@ mod tests {
         }
         assert!(l.typing.is_none());
         assert_eq!(l.pairing, vec![Brand::Tapo]);
-    }
-
-    #[test]
-    fn the_screen_lamp_shows_the_show() {
-        let mut l = Lights { mode: Mode::Manual, ..Lights::default() };
-        (l.hands.hue, l.hands.sat, l.hands.dim) = (0.0, 1.0, 1.0);
-        l.add_screen();
-        l.frame(Music::default());
-        l.tick();
-        assert!(l.screen_on());
-        let shown = l.flash.look();
-        assert_eq!((shown.color.r, shown.color.g), (255, 0));
-        assert!(shown.level > 0.99);
     }
 
     #[test]

@@ -92,10 +92,9 @@ pub enum Lx {
     Out(u8),
     Nodes,
     LampsOn,
-    /// The lamp search, the torch, the screen, a cloud service.
+    /// The lamp search, the torch, a cloud service.
     Lamps,
     Torch,
-    Screen,
     Cloud,
     /// The Mi bulb flow: opened, a region, a box, its main button, by hand, a listed bulb, closed.
     Mi,
@@ -214,12 +213,6 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         return;
     }
     p.gradient(r.x, r.y, r.w, r.h, 0.0, BG, rgb(0x0a0b0e), 0.0, 0);
-    if s.lights.screen_on() {
-        // The screen as a lamp: lit under the controls in the show's colour.
-        let l = s.lights.flash.look();
-        let c = rgb(u32::from(l.color.r) << 16 | u32::from(l.color.g) << 8 | u32::from(l.color.b));
-        p.rect(r.x, r.y, r.w, r.h, 0.0, fade(c, (l.level.clamp(0.0, 1.0) * 255.0) as u32));
-    }
     head(p, s, Rect::new(r.x, r.y, r.w, TOP));
     let body = Rect::new(r.x, r.y + TOP, r.w, r.h - TOP);
     if s.lights.lamp_live {
@@ -591,7 +584,6 @@ fn picker(p: &mut Painter, s: &mut State, r: Rect) {
     items.push(("GDTF FILE".into(), false, ACCENT, Lx::Gdtf));
     items.extend(KITS.iter().zip(0..).map(|(k, n)| (k.to_string(), false, AMBER, Lx::Kit(n))));
     items.push(("PHONE STROBE".into(), l.brands.contains(&Brand::Torch), ACCENT, Lx::Torch));
-    items.push(("SCREEN".into(), l.brands.contains(&Brand::Screen), ACCENT, Lx::Screen));
     grid(p, s, Rect::new(r.x + 8.0, r.y + 6.0, r.w - 16.0, r.h - 12.0), &items);
 }
 
@@ -1370,7 +1362,6 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
     let items = [
         (search, s.lights.hearing, ACCENT, Lx::Lamps),
         ("PHONE STROBE", s.lights.brands.contains(&Brand::Torch), ACCENT, Lx::Torch),
-        ("SCREEN", s.lights.brands.contains(&Brand::Screen), ACCENT, Lx::Screen),
         ("ADD MI BULB", !matches!(s.lights.mi.step, MiStep::Closed), ACCENT, Lx::Mi),
         ("SMARTTHINGS", false, ACCENT, Lx::Cloud),
         ("FOLLOW THE SHOW", s.lights.lamps_on, ACCENT, Lx::LampsOn),
@@ -1452,7 +1443,7 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
             _ if brand == Brand::Miio => (GREEN, "FAST WI-FI"),
             _ => (GREEN, "READY"),
         };
-        let local = matches!(brand, Brand::Torch | Brand::Screen);
+        let local = brand == Brand::Torch;
         let words = match why {
             Some(why) if cloud => why,
             _ if cloud => "Through the cloud: slower",
@@ -1566,10 +1557,6 @@ fn lamp_icon(p: &mut Painter, cx: f32, cy: f32, k: f32, brand: Brand, c: u32) {
             p.outlined(cx - k * 0.55, cy - k, k * 1.1, k * 2.0, k * 0.25, 0, 1.5, c);
             p.disc(cx, cy - k * 0.55, k * 0.22, c, c);
         }
-        Brand::Screen => {
-            p.outlined(cx - k, cy - k * 0.7, k * 2.0, k * 1.25, k * 0.15, 0, 1.5, c);
-            p.rect(cx - k * 0.4, cy + k * 0.75, k * 0.8, 2.0, 1.0, c);
-        }
         Brand::Wled | Brand::Twinkly | Brand::Govee => {
             p.line((cx - k, cy + k * 0.4), (cx + k, cy - k * 0.4), 2.0, fade(c, 0x80));
             for n in 0..4 {
@@ -1600,7 +1587,7 @@ fn empty_lamps(p: &mut Painter, r: Rect, hearing: bool, t: f32) {
             "Tap FIND LAMPS to listen on this network",
             "Make sure the bulb is switched on and on the same Wi-Fi as this device",
             "Hue: press the bridge's link button. Nanoleaf: hold power 5 s. Mi: MI BULB with its token",
-            "No lamps? TORCH and SCREEN light the show with this device",
+            "No lamps? PHONE STROBE lights the show with this phone's torch",
         ]
     } else {
         &["Make sure the bulb is on the same Wi-Fi as this device, then FIND LAMPS"]
@@ -1992,13 +1979,6 @@ impl State {
                     l.add_torch();
                 }
             },
-            Lx::Screen => match l.brands.iter().position(|&b| b == Brand::Screen) {
-                Some(i) => l.remove_lamp(i),
-                None => {
-                    l.mark_lamps();
-                    l.add_screen();
-                }
-            },
             Lx::Cloud => l.start_cloud(Brand::SmartThings),
             Lx::Mi => l.open_mi(None),
             Lx::MiRegion(n) => l.mi.region = usize::from(n),
@@ -2215,7 +2195,7 @@ mod tests {
             s.light_press(Lx::Adding, 0.0, 0.0);
             repaint(&mut s, &mut p, w, h);
             fits(&s, w, h, "picker");
-            assert!(s.rect_of(Target::Light(Lx::Screen)).is_some(), "{w}x{h}: every kind is offered");
+            assert!(s.rect_of(Target::Light(Lx::Torch)).is_some(), "{w}x{h}: every kind is offered");
             s.light_press(Lx::OnlyLamps, 0.0, 0.0);
             repaint(&mut s, &mut p, w, h);
             assert!(s.lights.patch.fixtures.is_empty() && s.lights.undo.len() == 1);
@@ -2283,8 +2263,7 @@ mod tests {
     fn a_lamp_is_set_up_on_its_card_and_the_show_keeps_to_it() {
         for (w, h) in SHAPES {
             let (mut s, mut p) = shown(w, h, 1);
-            let out = s.lights.flash.output();
-            s.lights.add_lamp(Brand::Screen, Box::new(out));
+            s.lights.add_lamp(Brand::Wled, Box::new(Near));
             repaint(&mut s, &mut p, w, h);
             for t in [Lx::LampRole(0), Lx::LampCap(0), Lx::LampIn(0), Lx::LampName(0), Lx::Unlamp(0)] {
                 assert!(s.rect_of(Target::Light(t)).is_some(), "{w}x{h}: {t:?} shown");
@@ -2292,8 +2271,7 @@ mod tests {
             fits(&s, w, h, "lamp card");
         }
         let (mut s, mut p) = shown(1280.0, 800.0, 1);
-        let out = s.lights.flash.output();
-        s.lights.add_lamp(Brand::Screen, Box::new(out));
+        s.lights.add_lamp(Brand::Wled, Box::new(Near));
         s.lights.mode = Mode::Manual;
         s.lights.hands.dim = 1.0;
         s.light_press(Lx::LampRole(0), 0.0, 0.0);
@@ -2317,8 +2295,7 @@ mod tests {
 
     fn live_panel(w: f32, h: f32) -> (State, Painter) {
         let (mut s, mut p) = shown(w, h, 0);
-        let out = s.lights.flash.output();
-        s.lights.add_lamp(Brand::Screen, Box::new(out));
+        s.lights.add_lamp(Brand::Wled, Box::new(Near));
         s.light_press(Lx::Lamp(lamplive::Pad::Open), 0.0, 0.0);
         repaint(&mut s, &mut p, w, h);
         (s, p)
@@ -2388,6 +2365,23 @@ mod tests {
         }
     }
 
+    /// A strip on the local network that keeps up with every change.
+    struct Near;
+    impl Lamp for Near {
+        fn name(&self) -> &str {
+            "near"
+        }
+        fn latency(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(16)
+        }
+        fn min_gap(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(8)
+        }
+        fn send(&mut self, _: &[djsugar_light::home::Look]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     /// A bulb reached through the maker's cloud.
     struct Far;
     impl Lamp for Far {
@@ -2429,7 +2423,7 @@ mod tests {
                 .filter(|w| w[0] != w[1])
                 .count()
         };
-        assert!(flips(&s, 1) <= 4 && flips(&s, 0) >= 14, "the screen runs full, the cloud bulb at its cap");
+        assert!(flips(&s, 1) <= 4 && flips(&s, 0) >= 14, "the strip runs full, the cloud bulb at its cap");
         repaint(&mut s, &mut p, 1280.0, 800.0);
         s.lights.rig.lights.truncate(1);
         s.lights.brands.truncate(1);
@@ -2551,11 +2545,10 @@ mod tests {
     #[test]
     fn the_torch_is_drawn_as_the_phone_and_flashes_white_on_the_beat() {
         let (mut s, mut p) = shown(1280.0, 800.0, 1);
-        let out = s.lights.flash.output();
-        s.lights.add_lamp(Brand::Screen, Box::new(out));
+        s.lights.add_lamp(Brand::Wled, Box::new(Near));
         s.lights.add_lamp(Brand::Torch, Box::new(Far));
         s.lights.lamps_on = true;
-        assert_eq!(s.lights.phone_zone(), Some(1), "the torch's zone, not the screen's");
+        assert_eq!(s.lights.phone_zone(), Some(1), "the torch's zone, not the strip's");
         s.lights.page = 3;
         repaint(&mut s, &mut p, 1280.0, 800.0);
         s.lights.flat = true;

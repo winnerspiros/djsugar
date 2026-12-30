@@ -1,6 +1,6 @@
 //! Stage lighting: DMX512 frames sent over Art-Net, sACN or USB interfaces, fixture
 //! definitions read from open libraries, a patch of fixtures and a show driven by the music.
-//! `home` drives everyday lamps, the phone's torch and the screen from the same show.
+//! `home` drives everyday lamps and the phone's torch from the same show.
 
 pub mod artnet;
 pub mod builder;

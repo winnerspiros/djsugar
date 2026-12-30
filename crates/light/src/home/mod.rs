@@ -1,4 +1,4 @@
-//! Everyday lights: the phone's torch, the screen, and home lamps of many makes reached over the local network
+//! Everyday lights: the phone's torch and home lamps of many makes reached over the local network
 //! (or a maker's cloud where nothing local exists). Each is a [`Lamp`] fed one [`Look`] per zone.
 
 pub mod dtls;
@@ -12,7 +12,6 @@ pub mod lifx;
 pub mod micloud;
 pub mod miio;
 pub mod nanoleaf;
-pub mod screen;
 pub mod smartthings;
 pub mod tapo;
 pub mod torch;
@@ -176,7 +175,6 @@ impl<O: Lamp + ?Sized> Lamp for Box<O> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Brand {
     Torch,
-    Screen,
     Hue,
     HueStream,
     Yeelight,
@@ -219,7 +217,6 @@ impl Brand {
     /// The gap between sends the make keeps up with without dropping or refusing.
     pub fn min_gap(self) -> Duration {
         let ms = match self {
-            Brand::Screen => 8,
             Brand::Wled | Brand::Twinkly | Brand::HueStream | Brand::Nanoleaf => 20,
             Brand::Torch | Brand::Lifx | Brand::YeelightMusic => 50,
             Brand::Wiz | Brand::Govee | Brand::Kasa | Brand::Elgato => 100,
@@ -234,7 +231,6 @@ impl Brand {
     /// How long a sent look takes to show, network and lamp together.
     pub fn latency(self) -> Duration {
         let ms = match self {
-            Brand::Screen => 16,
             Brand::Wled => 25,
             Brand::Twinkly => 40,
             Brand::HueStream | Brand::Nanoleaf => 40,
@@ -995,7 +991,7 @@ mod tests {
 
     #[test]
     fn every_make_has_a_pace_and_a_lead() {
-        for b in [Brand::Torch, Brand::Hue, Brand::Yeelight, Brand::SmartThings, Brand::Wled, Brand::Screen] {
+        for b in [Brand::Torch, Brand::Hue, Brand::Yeelight, Brand::SmartThings, Brand::Wled] {
             assert!(b.min_gap() >= Duration::from_millis(8));
             assert!(b.latency() > Duration::ZERO);
         }
