@@ -1175,6 +1175,7 @@ mod tests {
     /// none of B: stems on load voided the spans. The span asked stands with them on, and a whole-song job on
     /// the deck stops for it until its stems cover it.
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_planned_span_comes_first_with_stems_on_load() {
         let d = SPANS.len() - 2;
         let was = on_load();

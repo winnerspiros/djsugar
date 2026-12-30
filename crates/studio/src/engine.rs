@@ -364,6 +364,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn the_loop_repeats_on_the_sample() {
         let mut p = Project::new("L");
         let mut bank = Bank::default();

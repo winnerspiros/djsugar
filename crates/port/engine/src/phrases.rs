@@ -802,9 +802,9 @@ mod tests {
         nov[24] = 0.35;
         let cuts = segment(&levels, &nov);
         assert!(cuts.contains(&24), "{cuts:?}");
-        // Without it, one long stretch is fine (cut only where lengths force it).
+        // Without it, only the 32-bar limit cuts: two sections, the seam's bar a tie that rounding settles.
         let plain = segment(&levels, &[0.0; 48]);
-        assert!(!plain.contains(&24) || plain.len() > 2, "{plain:?}");
+        assert_eq!(plain.len(), 2, "{plain:?}");
     }
 
     #[test]
