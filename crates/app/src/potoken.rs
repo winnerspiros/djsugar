@@ -41,6 +41,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The token source handed to the YouTube client. With `anew`, the attestation is run again on a new challenge
 /// and no kept token handed back: a refused token came back unchanged from the kept ones in 0 ms.
 pub fn mint(video: &str, visitor: &str, anew: bool) -> Result<PoTokens, String> {
+    if !crate::services::shown(crate::hub::Service::YouTube) {
+        return Err(crate::services::UNKNOWN.into());
+    }
     let started = Instant::now();
     let mut m = lock(&MINT);
     if anew {

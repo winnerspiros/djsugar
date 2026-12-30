@@ -421,17 +421,26 @@ pub fn fetch(ask: &Ask, dir: &Path, tidal_kept: Option<&str>) -> Meta {
     }
     let mut f = Found::default();
     f.meta.isrc.clone_from(&ask.isrc);
-    if let Some(kept) = tidal_kept {
+    use crate::hub::Service;
+    // A hidden service is not asked; what is found without it is not kept, so showing it again asks it.
+    let shown = crate::services::shown;
+    if let Some(kept) = tidal_kept.filter(|_| shown(Service::Tidal)) {
         tidal(ask, kept, &mut f);
     }
-    deezer(ask, &mut f);
+    if shown(Service::Deezer) {
+        deezer(ask, &mut f);
+    }
     mb(ask, &mut f);
     wikidata(ask, &mut f);
-    itunes(ask, &mut f);
+    if shown(Service::AppleMusic) {
+        itunes(ask, &mut f);
+    }
     f.meta.tags = merge(&f.said);
     f.meta.bpm = vote(&f.meta.tempos);
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(&file, to_json(&f.meta).to_string());
+    if [Service::Tidal, Service::Deezer, Service::AppleMusic].into_iter().all(shown) {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(&file, to_json(&f.meta).to_string());
+    }
     crate::small_cache::trim_soon();
     with_measured(f.meta, ask.measured)
 }

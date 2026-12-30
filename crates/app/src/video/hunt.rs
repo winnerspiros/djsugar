@@ -305,6 +305,9 @@ pub(crate) struct Found {
 /// Hunts the music video of `track`, whose own upload is `own`: the first rung alone, as it mostly finds it;
 /// the others side by side, as each costs one ask whichever order they run in.
 pub(crate) fn hunt(net: &dyn Net, track: &Hit, own: &str) -> Found {
+    if !crate::services::allows(crate::hub::Service::YouTube, crate::services::can::VIDEO) {
+        return Found { id: None, sure: false, ms: 0, asks: 0 };
+    }
     // One hunt for a song at a time: a second asked while it runs waits for its answer, not the same searches.
     static RUNNING: Mutex<Vec<(String, Option<Found>, usize)>> = Mutex::new(Vec::new());
     static ENDED: std::sync::Condvar = std::sync::Condvar::new();

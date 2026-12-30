@@ -2474,6 +2474,10 @@ impl Hub {
                     shown.insert(v.to_owned(), Some(v.to_owned()));
                 }
             };
+            // YouTube hidden, no video is hunted: Spotify's canvas where it is in use, else the song's pictures.
+            if !crate::services::allows(Service::YouTube, crate::services::can::VIDEO) {
+                return crate::spotify::account().and_then(|_| crate::video::canvas::fetch(ask));
+            }
             let own = ask.id.as_deref().unwrap_or("");
             // A catalogue's song, with no video of its own, is the likeliest to show its canvas: looked up beside
             // the hunt, not after it gives up.

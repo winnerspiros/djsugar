@@ -435,12 +435,18 @@ mod tests {
             hub.fetch_hit(&hit, sv, 0);
         }
         assert!(hub.fetching.is_empty());
+        crate::log::keep_at(dir.join("log.txt"));
+        crate::log::set(true);
         hub.suggest("Artist", "Song");
         hub.ask_related(&["Artist\nSong".to_owned()]);
         assert!(hub.chart_sources().is_empty());
         assert!(crate::spotify::account().is_none());
         assert!(crate::potoken::mint("abc", "", true).is_err());
         let _ = crate::lyrics::find(&cache.join("song.mp3"), "Artist", "Song", 200.0, true);
+        let ask = crate::flow::meta::Ask { artist: "Artist".into(), title: "Song".into(), seconds: 200.0, ..Default::default() };
+        let _ = crate::flow::meta::fetch(&ask, &cache, Some("{}"));
+        let found = crate::video::hunt::hunt(&Unasked, &hit, "abc");
+        assert!(found.id.is_none() && found.asks == 0);
         let _ = sugar_net::youtube::YouTube::new("US", "").search("song", None);
         let _ = sugar_net::ytmusic::radio("abc");
         let _ = sugar_net::catalog::search(sugar_net::catalog::Which::Deezer, "song", None);
@@ -449,10 +455,33 @@ mod tests {
         for s in &SPECS {
             assert_eq!(sugar_net::gate::counted(s.key).0, 0, "{} was asked", s.key);
         }
+        let log = std::fs::read_to_string(dir.join("log.txt")).unwrap_or_default();
+        // The seal refuses the lyrics sites too, which are no service: only a service's refusal is noise.
+        let theirs = |l: &str| SPECS.iter().flat_map(|s| s.hosts).any(|h| l.contains(h));
+        let quiet = |l: &&str| !(l.contains("hidden service") && theirs(l)) && !l.contains(UNKNOWN);
+        assert!(log.lines().all(|l| quiet(&l)), "a hidden service was asked and its refusal logged:\n{log}");
         for key in ["youtube", "deezer", "applemusic"] {
             assert!(sugar_net::gate::counted(key).1 > 0, "{key} was never even tried");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A video hunt's net that must never be asked.
+    struct Unasked;
+
+    impl crate::video::hunt::Net for Unasked {
+        fn search(&self, _: &str) -> (Result<Vec<sugar_net::Hit>, String>, u64) {
+            unreachable!("a hidden YouTube was searched for a video")
+        }
+        fn moves(&self, _: &str) -> (Result<bool, String>, u64) {
+            unreachable!("a hidden YouTube was asked whether a video moves")
+        }
+        fn counterpart(&self, _: &str) -> (Result<sugar_net::ytmusic::Counterpart, String>, u64) {
+            unreachable!("a hidden YouTube was asked for a counterpart")
+        }
+        fn uploads(&self, _: &str) -> (Result<Vec<sugar_net::Hit>, String>, u64) {
+            unreachable!("a hidden YouTube was asked for uploads")
+        }
     }
 
     #[test]
