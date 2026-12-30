@@ -472,14 +472,15 @@ pub fn yield_to_mix() -> bool {
     MIX_SOON.load(Ordering::Relaxed) && heat_felt() >= 3
 }
 
-/// Whether stems wait for the phone to cool: in the player page from heat level 2 unless a mix is within a minute.
-/// Unpaced there as the next song's, m8w held the cores 93 s (187 J) of a hot session.
+/// Whether stems wait for the phone to cool: in the player page while the governor holds background work, unless a
+/// mix is within a minute. Unpaced there as the next song's, m8w held the cores 93 s (187 J) of a hot session; held
+/// on the bare level, they went on at each dip to heat 1 and paused again (60 pauses in 2.6 h).
 pub fn stems_held_for_heat() -> bool {
-    stems_wait(player(), heat(), MIX_SOON.load(Ordering::Relaxed))
+    stems_wait(player(), held_for_heat(), MIX_SOON.load(Ordering::Relaxed))
 }
 
-fn stems_wait(player: bool, heat: u8, mix_soon: bool) -> bool {
-    player && heat >= HOT && !mix_soon
+fn stems_wait(player: bool, held: bool, mix_soon: bool) -> bool {
+    player && held && !mix_soon
 }
 
 static MIX_NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -1321,48 +1322,83 @@ pub fn turn_while(work: Work, wanted: impl Fn() -> bool) -> Option<Option<Turn>>
     Some(Some(Turn(true, work, std::time::Instant::now())))
 }
 
-/// How long the heat must stay at 1 or below before work paused for it goes on: a level flicking 2, 1, 2 kept
-/// the work starting and stopping.
+/// How long the heat must stay cool before work paused for it goes on: a level flicking 2, 1, 2 kept the work
+/// starting and stopping.
 const COOL_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The most the cool time grows to, doubled each time work let on heats the phone again within [`REHEAT`].
+const COOL_MOST: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A pause this soon after going on means the work itself heated the phone: the owner's log went on after 30 s
+/// at heat 1 and paused again 20 to 50 s later, five times in 15 minutes.
+const REHEAT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The forecast headroom below which the phone counts as cool: it read 0.92 to 0.94 at moderate and 0.86 at light.
+const COOL_HEADROOM: f32 = 0.9;
+
 /// Whether the work that can wait (songs got ahead, opus fetched again, song maps, words of songs not playing,
-/// related songs) stands still for the heat: from [`HOT`] on, until the heat has been 1 or less [`COOL_FOR`].
-#[derive(Debug, Default)]
+/// related songs, the player page's stems) stands still for the heat: from [`HOT`] on, until the heat has been 1
+/// or less, with the forecast under [`COOL_HEADROOM`], for the cool time.
+#[derive(Debug)]
 struct Governor {
     paused: bool,
     cool_since: Option<std::time::Instant>,
+    went_on: Option<std::time::Instant>,
+    cool_for: std::time::Duration,
 }
 
 impl Governor {
-    /// Takes in `heat` at `now`; Some(paused) when that changed.
-    fn step(&mut self, heat: u8, now: std::time::Instant) -> Option<bool> {
+    const fn new() -> Self {
+        Governor { paused: false, cool_since: None, went_on: None, cool_for: COOL_FOR }
+    }
+
+    /// Takes in `heat` and the forecast `headroom` (NaN: unknown) at `now`; Some(paused) when that changed.
+    fn step(&mut self, heat: u8, headroom: f32, now: std::time::Instant) -> Option<bool> {
         if heat >= HOT {
             self.cool_since = None;
-            return (!std::mem::replace(&mut self.paused, true)).then_some(true);
+            if self.paused {
+                return None;
+            }
+            self.paused = true;
+            let soon = self.went_on.is_some_and(|t| now.duration_since(t) < REHEAT);
+            self.cool_for = if soon { (self.cool_for * 2).min(COOL_MOST) } else { COOL_FOR };
+            return Some(true);
         }
         if !self.paused {
             return None;
         }
+        if headroom >= COOL_HEADROOM {
+            self.cool_since = None;
+            return None;
+        }
         let since = *self.cool_since.get_or_insert(now);
-        if now.duration_since(since) >= COOL_FOR {
+        if now.duration_since(since) >= self.cool_for {
             self.paused = false;
             self.cool_since = None;
+            self.went_on = Some(now);
             return Some(false);
         }
         None
     }
 }
 
-static GOVERNOR: Mutex<Governor> = Mutex::new(Governor { paused: false, cool_since: None });
+static GOVERNOR: Mutex<Governor> = Mutex::new(Governor::new());
 
 /// Whether the work that can wait stands still for the heat now (see the governor). The log says once when it
 /// pauses and once when it goes on.
 pub fn held_for_heat() -> bool {
     let heat = heat();
+    let headroom = f32::from_bits(HEADROOM.load(Ordering::Relaxed));
     let mut g = GOVERNOR.lock().unwrap_or_else(PoisonError::into_inner);
-    match g.step(heat, std::time::Instant::now()) {
-        Some(true) => crate::note(&format!("background work paused: heat level {heat}, {}", heat_told())),
-        Some(false) => crate::note(&format!("background work goes on: heat {heat} for {} s", COOL_FOR.as_secs())),
+    match g.step(heat, headroom, std::time::Instant::now()) {
+        Some(true) => crate::note(&format!(
+            "background work paused: heat level {heat}, {}; goes on after {} s cool",
+            heat_told(),
+            g.cool_for.as_secs()
+        )),
+        Some(false) => {
+            crate::note(&format!("background work goes on: {} s cool, {}", g.cool_for.as_secs(), heat_told()))
+        }
         None => {}
     }
     g.paused
@@ -1408,11 +1444,11 @@ mod tests {
     }
 
     #[test]
-    fn stems_rest_from_heat_two_in_the_player_unless_a_mix_is_near() {
-        assert!(!stems_wait(true, 1, false), "warm: stems go on");
-        assert!(stems_wait(true, HOT, false), "hot: they wait");
-        assert!(!stems_wait(true, 3, true), "a mix within a minute takes them");
-        assert!(!stems_wait(false, 3, false), "the DJ view waits on them");
+    fn stems_rest_while_heat_holds_the_player_page_unless_a_mix_is_near() {
+        assert!(!stems_wait(true, false, false), "not held: stems go on");
+        assert!(stems_wait(true, true, false), "held: they wait");
+        assert!(!stems_wait(true, true, true), "a mix within a minute takes them");
+        assert!(!stems_wait(false, true, false), "the DJ view waits on them");
     }
 
     #[test]
@@ -1472,17 +1508,58 @@ mod tests {
         use super::{COOL_FOR, Governor};
         let t0 = std::time::Instant::now();
         let s = std::time::Duration::from_secs;
-        let mut g = Governor::default();
-        assert_eq!(g.step(1, t0), None, "warm but not hot: nothing paused");
-        assert_eq!(g.step(2, t0), Some(true), "hot: paused, said once");
-        assert_eq!(g.step(3, t0 + s(1)), None);
-        assert_eq!(g.step(1, t0 + s(2)), None, "just cooled: still paused");
-        assert_eq!(g.step(2, t0 + s(10)), None, "hot again: the cool time starts over");
-        assert_eq!(g.step(1, t0 + s(11)), None);
-        assert_eq!(g.step(0, t0 + s(11) + COOL_FOR - s(1)), None);
-        assert_eq!(g.step(1, t0 + s(11) + COOL_FOR), Some(false), "cool long enough: goes on");
+        let n = f32::NAN;
+        let mut g = Governor::new();
+        assert_eq!(g.step(1, n, t0), None, "warm but not hot: nothing paused");
+        assert_eq!(g.step(2, n, t0), Some(true), "hot: paused, said once");
+        assert_eq!(g.step(3, n, t0 + s(1)), None);
+        assert_eq!(g.step(1, n, t0 + s(2)), None, "just cooled: still paused");
+        assert_eq!(g.step(2, n, t0 + s(10)), None, "hot again: the cool time starts over");
+        assert_eq!(g.step(1, n, t0 + s(11)), None);
+        assert_eq!(g.step(0, n, t0 + s(11) + COOL_FOR - s(1)), None);
+        assert_eq!(g.step(1, n, t0 + s(11) + COOL_FOR), Some(false), "cool long enough: goes on");
         assert!(!g.paused);
-        assert_eq!(g.step(0, t0 + s(100)), None);
+        assert_eq!(g.step(0, n, t0 + s(100)), None);
+    }
+
+    #[test]
+    fn the_governor_waits_for_the_forecast_to_cool_too() {
+        use super::{COOL_FOR, Governor};
+        let t0 = std::time::Instant::now();
+        let s = std::time::Duration::from_secs;
+        let mut g = Governor::new();
+        g.step(2, 0.93, t0);
+        assert_eq!(g.step(1, 0.92, t0 + COOL_FOR * 2), None, "light but the forecast near moderate: still paused");
+        assert_eq!(g.step(1, 0.86, t0 + COOL_FOR * 2 + s(1)), None, "the cool time starts once the forecast falls");
+        assert_eq!(g.step(1, 0.86, t0 + COOL_FOR * 3 + s(1)), Some(false));
+    }
+
+    #[test]
+    fn work_that_heats_the_phone_again_soon_after_going_on_waits_longer_each_time() {
+        use super::{COOL_FOR, COOL_MOST, Governor, REHEAT};
+        let s = std::time::Duration::from_secs;
+        let mut g = Governor::new();
+        let mut t = std::time::Instant::now();
+        let cool = |g: &mut Governor, t: &mut std::time::Instant| {
+            g.step(2, f32::NAN, *t);
+            g.step(1, f32::NAN, *t + s(1));
+            *t += s(1) + g.cool_for;
+            assert_eq!(g.step(1, f32::NAN, *t), Some(false));
+            g.cool_for
+        };
+        assert_eq!(cool(&mut g, &mut t), COOL_FOR);
+        // The owner's log: on after 30 s cool, paused again 20 s later.
+        t += s(20);
+        assert_eq!(cool(&mut g, &mut t), COOL_FOR * 2, "heated again within two minutes: twice the wait");
+        t += s(20);
+        assert_eq!(cool(&mut g, &mut t), COOL_FOR * 4);
+        for _ in 0..4 {
+            t += s(20);
+            cool(&mut g, &mut t);
+        }
+        assert_eq!(g.cool_for, COOL_MOST, "five minutes at most");
+        t += REHEAT;
+        assert_eq!(cool(&mut g, &mut t), COOL_FOR, "work that ran two minutes without heating it: back to 30 s");
     }
 
     #[test]
