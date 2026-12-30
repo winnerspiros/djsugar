@@ -38,7 +38,13 @@ fn tank(p: &mut Painter, f: &Frame, c: V, h: V, d: Detail) {
     f.block(p, c, h, TANK);
     if d == Detail::All {
         let level = c[1] - h[1] * 0.33;
-        f.patch(p, [c[0] + h[0] + 0.001, level, c[2]], [0.0, h[1] * 0.62, 0.0], [0.0, 0.0, h[2] * 0.9], colour(FLUID, 0.7));
+        f.patch(
+            p,
+            [c[0] + h[0] + 0.001, level, c[2]],
+            [0.0, h[1] * 0.62, 0.0],
+            [0.0, 0.0, h[2] * 0.9],
+            colour(FLUID, 0.7),
+        );
         f.block(p, [c[0], c[1] + h[1] + 0.01, c[2]], [0.025, 0.01, 0.025], RUBBER);
     }
 }
@@ -56,7 +62,14 @@ fn smoke(p: &mut Painter, f: &Frame, on: bool, d: Detail) -> V {
     let h = [0.22, 0.12, 0.2];
     f.bevel(p, [0.0, h[1], 0.0], h, 0.015, PAINT);
     let nozzle = [0.0, 0.14, h[2] + 0.04];
-    f.can(p, f.pt([0.0, 0.14, h[2] + 0.02]), f.dir([0.0, 0.0, 0.02 * f.s]), (0.03 * f.s, 0.022 * f.s), STEEL, Some(rgb(0x0a0a0c)));
+    f.can(
+        p,
+        f.pt([0.0, 0.14, h[2] + 0.02]),
+        f.dir([0.0, 0.0, 0.02 * f.s]),
+        (0.03 * f.s, 0.022 * f.s),
+        STEEL,
+        Some(rgb(0x0a0a0c)),
+    );
     if d == Detail::Mass {
         return f.pt(nozzle);
     }
@@ -111,7 +124,14 @@ fn flame(p: &mut Painter, f: &Frame, on: bool, d: Detail) -> V {
     let h = [0.2, 0.08, 0.2];
     f.bevel(p, [0.0, h[1], 0.0], h, 0.012, Mat { c: [0.42, 0.24, 0.1], gloss: 0.4 });
     let tip = [0.0, 0.34, 0.0];
-    f.can(p, f.pt([0.0, 0.25, 0.0]), f.dir([0.0, 0.09 * f.s, 0.0]), (0.03 * f.s, 0.022 * f.s), STEEL, Some(rgb(0x050506)));
+    f.can(
+        p,
+        f.pt([0.0, 0.25, 0.0]),
+        f.dir([0.0, 0.09 * f.s, 0.0]),
+        (0.03 * f.s, 0.022 * f.s),
+        STEEL,
+        Some(rgb(0x050506)),
+    );
     if d == Detail::Mass {
         return f.pt(tip);
     }
