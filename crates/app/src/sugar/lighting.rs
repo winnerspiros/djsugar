@@ -86,6 +86,8 @@ pub enum Lx {
     Gdtf,
     /// Typing ended by a tap: kept or dropped.
     Typed(bool),
+    /// The venue screens' panel.
+    Vid(screens::Op),
     /// An output offered, toggled; the Art-Net and USB search; the lamps following the show.
     Out(u8),
     Nodes,
@@ -198,6 +200,7 @@ mod kit;
 pub mod lamplive;
 mod mi;
 mod pro;
+mod screens;
 pub mod sfx;
 
 pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
@@ -1688,6 +1691,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             time: t,
         };
         super::stage3d::draw(p, r, &st, djsugar_engine::background::heat() >= djsugar_engine::background::HOT);
+        screens::stage(p, r, &st.cam, s, s.light_music(), t);
         let mut x = r.x + 8.0;
         for (k, (name, orbit)) in super::stage3d::VIEWS.into_iter().enumerate() {
             let (w, on) = (chip_width(p, name), s.lights.orbit == orbit);
@@ -1697,6 +1701,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
     }
     let label = if s.lights.flat { "3D" } else { "2D" };
     chip(p, s, Rect::new(r.x + r.w - TOUCH - 8.0, r.y + 8.0, TOUCH, TOUCH), label, false, ACCENT, Lx::Flat);
+    screens::panel(p, s, r);
 }
 
 /// From above: the room's floor, each fixture where it hangs and its pool of light; the picked one is moved by
@@ -1724,6 +1729,7 @@ fn plan(p: &mut Painter, s: &State, r: Rect, t: f32) {
         let lit = s.lights.lamp_looks().get(z).map_or(0.0, |l| l.dimmer);
         phone(p, ox, oy + 4.0 * k, k * 0.35, lit);
     }
+    screens::plan(p, r);
 }
 
 /// The phone on the booth from above: a dark slab, its camera bump and the flash, white while the torch is lit.
@@ -1872,6 +1878,9 @@ impl State {
     pub(crate) fn light_press(&mut self, t: Lx, x: f32, y: f32) {
         if let Lx::Sfx(t) = t {
             return self.sfx_press(t);
+        }
+        if let Lx::Vid(op) = t {
+            return screens::act(op, "");
         }
         if self.pro_press(t) {
             return;

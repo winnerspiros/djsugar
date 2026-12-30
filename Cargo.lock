@@ -1321,6 +1321,7 @@ dependencies = [
  "windows 0.101.0",
  "winit",
  "wry",
+ "zune-jpeg",
 ]
 
 [[package]]

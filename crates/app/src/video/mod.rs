@@ -21,6 +21,7 @@ mod mask;
 #[cfg(windows)]
 #[allow(unsafe_code, reason = "Media Foundation and D3D11 are COM APIs; each shared handle is closed once")]
 mod mf;
+pub mod out;
 mod planes;
 pub mod stream;
 pub mod sync;
