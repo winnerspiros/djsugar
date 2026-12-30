@@ -1,0 +1,7 @@
+# Shipped data the app packs byte for byte (mods, skins, the site copies of them): the same on every system.
+res/mods/**/*.txt text eol=lf
+res/skins/**/*.txt text eol=lf
+*.djsmod binary
+*.djsskin binary
+*.djspack binary
+*.djscon binary
