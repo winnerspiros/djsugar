@@ -313,12 +313,8 @@ impl Svf {
 /// the kick and bass under the first, the hats and air over the second.
 pub(crate) const BAND_EDGES: [f32; 2] = [250.0, 3_000.0];
 
-/// A three-way Linkwitz-Riley crossover (4th order, 24 dB per octave) on a stereo signal: the lows split off at the
-/// first edge, the rest split at the second, and the lows passed through the second edge's all-pass so the three stay
-/// in phase. Together they add up to the input through two all-passes ([`BandSplit::process`] returns that sum too),
-/// with no dip or bump anywhere. A plain subtraction (input minus a low-pass) would leak about -5 dB of the lows into
-/// the band above at 50 Hz, as the low-pass's phase lags, so sending only the mids and highs through an echo would
-/// still echo the kick.
+/// A three-way stereo Linkwitz-Riley crossover (24 dB/oct), the lows passed through the second edge's all-pass so
+/// the bands stay in phase and sum flat; a plain subtraction would leak -5 dB of kick into the bands above.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BandSplit {
     /// Each crossover: a first Butterworth stage, then a second one each for the low-pass and the high-pass.

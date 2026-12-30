@@ -62,10 +62,8 @@ impl Pair {
     }
 }
 
-/// Low-pass to the left of the centre, high-pass to the right. Each half is two state-variable filters in series, a
-/// damped one (Q 0.54, set 1.4 times further out so it only steepens the slope) and a resonant one whose Q rises from
-/// 0.75 near the centre to 4.2 at the end of the travel, so a sweep starts as a clean roll-off and sings as it goes
-/// deep; the resonant stage's input is trimmed by `Q^-0.3` so the peak stays 3..6 dB over the passband.
+/// Low-pass left of centre, high-pass right: a damped SVF (Q 0.54) steepening the slope, then a resonant one whose
+/// Q rises 0.75 to 4.2 along the travel, its input trimmed by `Q^-0.3` so the peak stays 3..6 dB over the passband.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColorFilter {
     sample_rate: f32,

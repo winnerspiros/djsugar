@@ -2274,10 +2274,8 @@ impl EffectRack {
     }
 }
 
-/// Frame `x` parted into what a unit's effects get, the bands it sends at `b0` gliding to `b1` (`t` of the way
-/// through the buffer), the rest, which goes round them dry, and the dry the unit mixes against. With some band off
-/// the dry is the crossover's all-pass sum of the bands, so a half-way mix doesn't comb against the plain input; going
-/// to or from every band, it crossfades from or to the plain input over the buffer. Send and rest add up to the dry.
+/// Frame `x` split into the bands a unit sends (gliding `b0` to `b1`, `t` through the buffer), the rest that goes
+/// round dry, and the dry to mix against (the crossover's all-pass sum, so a half mix doesn't comb). Send + rest = dry.
 #[inline]
 fn band_send(split: &mut BandSplit, x: [f32; 2], b0: [f32; 3], b1: [f32; 3], t: f32) -> [[f32; 2]; 3] {
     let (bands, sum) = split.process(x);
@@ -3844,11 +3842,11 @@ mod quality;
 #[cfg(test)]
 mod sound;
 #[cfg(test)]
-mod space;
-#[cfg(test)]
 mod sound_mod;
 #[cfg(test)]
 mod sound_rack;
+#[cfg(test)]
+mod space;
 
 #[cfg(test)]
 mod tests {
