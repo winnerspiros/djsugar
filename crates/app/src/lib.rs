@@ -48,6 +48,7 @@ mod prefs;
 pub mod prepare;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod promotion;
+mod readymix;
 mod related;
 mod related_kept;
 mod seek;

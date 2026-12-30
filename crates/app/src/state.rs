@@ -2597,6 +2597,10 @@ pub struct State {
     ahead_busy: Arc<std::sync::atomic::AtomicBool>,
     /// A tempo bend left by a mix called off, easing home per deck: the bend, the deck's own tempo then, since.
     flow_ease: [Option<(f64, f64, std::time::Instant)>; 2],
+    /// A ready mix from Prepare playing on the decks as made.
+    pub readymix: Option<crate::readymix::Run>,
+    /// Each deck's rendered mix's songs from its cue sheet, by load number.
+    pub(crate) chapters: [Option<(u64, Vec<(f64, String, String)>)>; DECKS],
 }
 
 /// Where the videos' clock for their hits starts.
@@ -3035,6 +3039,8 @@ impl State {
             flow: None,
             flow_last: None,
             flow_ease: [None; 2],
+            readymix: None,
+            chapters: std::array::from_fn(|_| None),
         };
         let was_oled = s.settings.get(crate::settings::Opt::Skin) == 1;
         s.skins = crate::skin::store::Skins::load(crate::store::dir(), was_oled);
@@ -3955,6 +3961,7 @@ impl State {
         self.listen_step();
         laps.lap("the player");
         self.log_plays();
+        self.ready_mix_step();
         self.auto_step();
         self.flow_step();
         self.flow_watch_step();
@@ -4078,7 +4085,7 @@ impl State {
         }
     }
 
-    fn toggle_auto(&mut self) {
+    pub(crate) fn toggle_auto(&mut self) {
         if let Some(a) = self.auto.take() {
             if let Some((from, ..)) = a.fade {
                 self.mix_done(from);
@@ -4310,7 +4317,7 @@ impl State {
     }
 
     /// Keeps Automix's list, and the order its tracks were put on it in: new ones at the end, gone ones forgotten.
-    fn queue_saved(&mut self) {
+    pub(crate) fn queue_saved(&mut self) {
         let on: std::collections::HashSet<&str> = self.queue.iter().map(|t| t.0.as_str()).collect();
         self.queue_listed.retain(|k| on.contains(k.as_str()));
         for (k, _) in &self.queue {
@@ -4616,14 +4623,14 @@ impl State {
     /// Flow mixes the player's songs: on the player's page with its chip on Flow, the DJ's hands off.
     /// A mix Flow began plays out as planned whatever page is shown: turning to the DJ view is no hand on it.
     /// In the DJ view Flow mixes the decks while Automix runs in Flow mode, and plays out a mix it began.
-    fn flow_on(&self) -> bool {
+    pub(crate) fn flow_on(&self) -> bool {
         let line = self.auto.is_some_and(|a| a.player);
         let player = (self.view == View::Lib || self.flow.is_some() || line)
             && self.settings.get(crate::settings::Opt::ListenMix) == crate::settings::LISTEN_FLOW;
         let dj = self.view != View::Lib
             && self.auto.is_some()
             && (self.settings.on(crate::settings::Opt::MixFlow) || self.flow.is_some());
-        (player || dj) && !self.auto.is_some_and(|a| a.dj_tempo)
+        (player || dj) && !self.auto.is_some_and(|a| a.dj_tempo) && self.readymix.is_none()
     }
 
     /// The song Flow mixes into next and, once planned, the mix: its shape, bars and seconds to go (0 mixing).
@@ -12611,6 +12618,7 @@ impl State {
                 }
             }
             Target::CutClose => self.cut_close(),
+            Target::AutoDj if self.readymix.is_some() => self.hand_over_mix(),
             Target::AutoDj => self.toggle_auto(),
             Target::MenuQueue => {
                 if let Some(i) = self.track_menu.take() {
@@ -14755,6 +14763,9 @@ impl State {
                 self.decks[d].knobs[k] = v;
                 if k == 3 {
                     self.send(Command::Filter(d, v * 2.0 - 1.0));
+                } else if let Some(c) = self.control.as_deref().filter(|_| self.readymix.is_some()) {
+                    // One band moved alone: the mix's lanes on the other two play on.
+                    c.put(&djsugar_engine::eq_group(d), &format!("parameter{}", 3 - k), f64::from(knob_gain(v)));
                 } else {
                     let eq = std::array::from_fn(|b| knob_gain(self.decks[d].knobs[2 - b]));
                     self.send(Command::Eq(d, eq));
@@ -15769,6 +15780,9 @@ impl State {
     /// A hand put on a control of the decks while the player mixes: the player lets go of the mix at once,
     /// everything left where it is.
     fn hands_on(&mut self, t: Option<Target>) {
+        if let Some(t) = t {
+            self.ready_mix_hand(t);
+        }
         let deck = matches!(
             t,
             Some(

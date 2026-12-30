@@ -1682,9 +1682,10 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     crate::float::mic_button(p, s, mic);
     let mut right = mic.x - 8.0;
     let rec = s.recorded_secs().map(|t| format!("REC {}:{:02}", t / 60, t % 60));
+    let mix = s.readymix.as_ref().map(crate::readymix::Run::label);
     let items: [(&str, bool, u32, Target); 5] = [
         (rec.as_deref().unwrap_or("REC"), s.recorder.is_some(), RED, Target::Record),
-        ("Automix", s.auto.is_some(), ACCENT, Target::AutoDj),
+        (mix.as_deref().unwrap_or("Automix"), s.auto.is_some() || mix.is_some(), ACCENT, Target::AutoDj),
         ("Samplers", s.show_samplers, ACCENT, Target::ToggleSamplers),
         ("FX", s.show_fx, theme::ACCENT, Target::ToggleFx),
         ("Waveforms", s.show_waves, ACCENT, Target::ToggleWaves),

@@ -100,6 +100,8 @@ pub enum Mx {
     Preview,
     Stop,
     Export,
+    /// Plays the mix on the decks as made.
+    Decks,
     Sheet,
     CloseSheet,
     Format(u8),
@@ -1420,6 +1422,11 @@ impl Prepare {
                     s.stop_preview(d);
                 }
             }
+            Mx::Decks => {
+                if let Some(m) = x.mix().cloned() {
+                    s.play_ready_mix(m);
+                }
+            }
             Mx::Export => {
                 if x.mix().is_some() {
                     let copy = Arc::default();
@@ -2128,6 +2135,7 @@ impl Prepare {
         }
         let playing = self.mix.preview.is_some() || self.mix.heard.is_some();
         f.chip(p, s, if playing { "STOP" } else { "PLAY" }, playing, if playing { Mx::Stop } else { Mx::Preview });
+        f.chip(p, s, "PLAY ON DECKS", false, Mx::Decks);
         f.chip(p, s, "UNDO", false, Mx::Undo);
         f.chip(p, s, "REDO", false, Mx::Redo);
         if r.w >= NARROW {
