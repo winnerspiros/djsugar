@@ -3336,7 +3336,7 @@ impl State {
             || (self.view == View::Prepare && (self.prepare.moving() || self.prepare.drifting(self)))
             || (self.view == View::Create && self.create.moving())
             || self.games_moving()
-            || (self.prefs.is_some() && self.prefs_scroll.moving())
+            || self.gliding()
             || self.prefs_motion.moving()
     }
 

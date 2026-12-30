@@ -118,6 +118,8 @@ impl Default for Extra {
 /// How long a toast stays, and how long a finished install shows its tick, in seconds.
 pub const TOAST: f32 = 6.0;
 const TICK: f32 = 1.4;
+/// Seconds a preview takes to fade in once it came.
+const COME: f32 = 0.35;
 /// How long a card takes to come in, and the beat between one and the next.
 const ENTER: f32 = 0.42;
 const STAGGER: f32 = 0.055;
@@ -167,6 +169,11 @@ impl Extra {
             || clock - self.shown_at < ENTER + STAGGER * 12.0
             || self.done.iter().any(|d| clock - d.1 < TICK)
             || self.toast.as_ref().is_some_and(|t| clock - t.at < TOAST)
+            || self.pictures.values().any(|p| match p {
+                Pic::Asked => true,
+                Pic::Ready(_, _, at) => clock - at < COME,
+                Pic::None => false,
+            })
     }
 }
 
@@ -612,7 +619,7 @@ fn preview(p: &mut Painter, s: &mut State, item: &Item, art: Rect, alpha: u32) -
     let Some(path) = item.previews.first() else { return false };
     match s.extra.pictures.get(path) {
         Some(Pic::Ready(key, pic, at)) => {
-            let come = ease((s.extra.springs.clock - at) / 0.35);
+            let come = ease((s.extra.springs.clock - at) / COME);
             let tint = fade(rgb(0xffffff), (alpha as f32 * come) as u32);
             let want = art.w / art.h;
             let (w, h) = (pic.w as f32, pic.h as f32);
@@ -782,6 +789,45 @@ mod tests {
         let rest: Vec<f32> =
             s.hits.iter().filter(|h| matches!(h.target, Target::Extra(Tap::Card(_)))).map(|h| h.rect.y).collect();
         assert!((rest[0] - rest[1]).abs() < 0.5, "settled into a row: {rest:?}");
+    }
+
+    #[test]
+    fn a_flung_list_and_a_preview_coming_in_ask_for_every_refresh_until_they_rest() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Extra;
+        listed(&mut s);
+        s.extra.tab = Kind::Skin;
+        s.extra.springs.step = Some(1.0 / 120.0);
+        let mut p = painter();
+        let room = (1961.0, 914.0);
+        frames(&mut s, &mut p, room, 1.0, 240);
+        assert!(!s.extra.moving() && !s.animating(), "the settled tab rests");
+        s.extra.tab = Kind::Mod;
+        frames(&mut s, &mut p, room, 1.0, 240);
+        s.extra.scroll.fling(2400.0);
+        let mut last = s.extra.scroll.at;
+        let (mut steps, mut far) = (0, 0.0_f32);
+        while s.extra.moving() {
+            assert!(s.animating(), "a gliding list wants the next refresh");
+            assert!(s.frame_gap() < std::time::Duration::from_millis(10), "{:?}", s.frame_gap());
+            frames(&mut s, &mut p, room, 1.0, 1);
+            let moved = (s.extra.scroll.at - last).abs();
+            assert!(moved < 40.0, "no step bigger than a refresh's worth: {moved}");
+            last = s.extra.scroll.at;
+            far = far.max(last.abs());
+            steps += 1;
+            assert!(steps < 600, "the glide comes to rest");
+        }
+        assert!(steps > 30 && far > 20.0, "it glided over many refreshes: {steps}, {far} far");
+        let clock = s.extra.springs.clock;
+        let came = s.extra.pictures.values_mut().find_map(|p| match p {
+            Pic::Ready(_, _, at) => Some(at),
+            _ => None,
+        });
+        *came.expect("a preview") = clock;
+        assert!(s.animating(), "a preview that just came fades in on every refresh");
+        frames(&mut s, &mut p, room, 1.0, 60);
+        assert!(!s.animating(), "and then the tab goes idle");
     }
 
     #[test]
