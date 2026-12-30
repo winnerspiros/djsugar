@@ -1387,7 +1387,7 @@ pub struct Hub {
     bettered: std::collections::HashSet<String>,
     pub fetching: Vec<(String, usize, f32)>,
     /// The service each download is from, by its id.
-    froms: Vec<(String, Service)>,
+    origins: Vec<(String, Service)>,
     /// A mix's songs waiting to come down, and the playlists made of mixes, by name and keys, for the app.
     mix_queue: std::collections::VecDeque<(Hit, Service)>,
     pub mix_lists: Vec<(String, Vec<String>)>,
@@ -1518,7 +1518,7 @@ impl Hub {
             status: String::new(),
             unfound: Vec::new(),
             fetching: Vec::new(),
-            froms: Vec::new(),
+            origins: Vec::new(),
             mix_queue: std::collections::VecDeque::new(),
             mix_lists: Vec::new(),
             suggested: Vec::new(),
@@ -1678,12 +1678,12 @@ impl Hub {
         if !crate::services::shown(self.service) {
             self.switch_all();
         }
-        let hidden = |id: &str| self.froms.iter().any(|(i, sv)| i == id && !crate::services::shown(*sv));
+        let hidden = |id: &str| self.origins.iter().any(|(i, sv)| i == id && !crate::services::shown(*sv));
         let gone: Vec<usize> = (0..self.fetching.len()).rev().filter(|&n| hidden(&self.fetching[n].0)).collect();
         for n in gone {
             self.stop(n);
         }
-        self.froms.retain(|(id, _)| self.fetching.iter().any(|f| &f.0 == id));
+        self.origins.retain(|(id, _)| self.fetching.iter().any(|f| &f.0 == id));
         self.suggested.clear();
         self.suggested_for.0.clear();
         if self.all && !self.query.is_empty() {
@@ -2993,7 +2993,7 @@ impl Hub {
         let kind = if tidal_own(sv, &id) { "TIDAL" } else { sv.title() };
         crate::log::note(&format!("get {kind} {id} for deck {deck}"));
         self.fetching.push((id.clone(), deck, 0.0));
-        self.froms.push((id.clone(), sv));
+        self.origins.push((id.clone(), sv));
         self.names.push((id.clone(), h.title.clone(), h.artist.clone()));
         self.status = format!("Getting \"{}\" for {}", h.title, Self::place(deck));
         if !self.ask_net {
