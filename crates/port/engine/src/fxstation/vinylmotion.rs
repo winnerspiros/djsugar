@@ -42,6 +42,9 @@ impl BackSpinMotion {
 /// The RIAA playback curve's corners, Hz: poles at 50 and 2122, a zero at 500 (time constants 3180, 318, 75 us).
 const RIAA: [f64; 3] = [50.05, 500.5, 2122.1];
 
+/// Seconds the needle's shape takes to follow the record's speed.
+const TUNE_EASE: f64 = 0.02;
+
 /// A record at `v` times its speed through a cartridge, which reads the groove's velocity, and an RIAA stage meeting
 /// pitches shifted by `v`: `v * D(f) / D(f / v)`, full level far up and `v` low down, so a slow drag is boomy, not
 /// just quiet, and a held record silent.
@@ -52,6 +55,8 @@ pub struct NeedleShaper {
     state: [[f32; 3]; 2],
     coef: [(f32, f32, f32); 3],
     speed: Option<f64>,
+    /// The speed the shape is tuned to, eased after the record's own.
+    tuned: f64,
 }
 
 impl NeedleShaper {
@@ -62,8 +67,13 @@ impl NeedleShaper {
     /// Shapes a stereo frame read at `velocity` times the normal speed, at `rate` Hz out.
     pub fn process(&mut self, left: &mut f32, right: &mut f32, velocity: f64, rate: f64) {
         let speed = velocity.abs();
-        if self.speed != Some(speed) {
-            self.retune(speed, rate);
+        // Retuned straight to a chirp's turns, the shelves' states swung into a click 6 dB louder than without them.
+        let ease = (1.0 / (TUNE_EASE * rate)).min(1.0);
+        let tuned = if self.speed.is_none() { speed } else { self.tuned + (speed - self.tuned) * ease };
+        self.tuned = tuned;
+        let target = tuned.clamp(0.25, 1.0);
+        if self.speed.is_none_or(|s| (s.clamp(0.25, 1.0) - target).abs() > 1e-6) {
+            self.retune(tuned, rate);
         }
         let level = speed.min(1.0) as f32;
         for (c, x) in [left, right].into_iter().enumerate() {
