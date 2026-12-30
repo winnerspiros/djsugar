@@ -225,6 +225,39 @@ fn loud_skin(data: &Path, part: &str) -> String {
     name
 }
 
+/// The Streaming page on a desktop and an upright phone, with both shipped service mods installed: its top, its
+/// mods, and the window a mod's key is typed in.
+fn services(out: &Path) {
+    let mods = out.join("data").join("mods");
+    std::fs::create_dir_all(&mods).expect("mods dir");
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../res/mods");
+    for id in ["ccmixter", "jamendo"] {
+        let name = mods.join(format!("{id}.djsmod"));
+        let mut zip = std::process::Command::new("zip");
+        let made = zip.current_dir(shipped.join(id)).arg("-qj").arg(&name).args(["mod.txt", "service.txt"]).status();
+        assert!(made.is_ok_and(|s| s.success()), "zip packs the {id} mod");
+    }
+    for (name, w, h, scale) in [("desktop", 1920, 1080, 1.0), ("phone", 1080, 2316, 2.625 * 0.45)] {
+        let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+        let mut ui = Ui::new(read_dir_sample);
+        ui.resize(w, h, scale);
+        ui.render(&mut r);
+        for tap in ["AppMenu", "Submenu(1)", "Prefs(0)", "Prefs(10)"] {
+            ui.tap(tap);
+            settle(&mut ui, &mut r);
+        }
+        save(&r, &out.join(format!("streaming-{name}.png")));
+        ui.drag("PrefsScroll", 0.0, -6000.0);
+        settle(&mut ui, &mut r);
+        save(&r, &out.join(format!("streaming-{name}-mods.png")));
+        let keyed = ui.targets().iter().any(|(t, _)| t.starts_with("ModKey("));
+        assert!(keyed, "{name}: the Jamendo mod offers its key field");
+        ui.tap("ModKey(1)");
+        settle(&mut ui, &mut r);
+        save(&r, &out.join(format!("streaming-{name}-key.png")));
+    }
+}
+
 /// The decks and the player on a desktop and a phone in each skin, and the Appearance and My Files pages.
 fn skins(out: &Path) {
     let data = out.join("data");
@@ -561,6 +594,11 @@ fn main() {
     // DJSUGAR_SHOTS_FXPADS draws only the decks with their pads on FX, two boxes playing, on phones and a desktop.
     if std::env::var_os("DJSUGAR_SHOTS_FXPADS").is_some() {
         fx_pads(&out);
+        return;
+    }
+    // DJSUGAR_SHOTS_SERVICES draws only the Streaming page, its service mods and a mod's key window.
+    if std::env::var_os("DJSUGAR_SHOTS_SERVICES").is_some() {
+        services(&out);
         return;
     }
     // DJSUGAR_SHOTS_SKINS draws only the decks and the player in each built-in skin and a loud one, and Settings.

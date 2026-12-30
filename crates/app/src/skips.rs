@@ -36,7 +36,8 @@ pub fn within(parts: &[(f64, f64)], at: f64) -> f64 {
 /// Asks what is marked in the video the file at `track` is of, once, and keeps it beside the file. Whether
 /// anything was learnt; a failed ask is made again the next time.
 pub fn ask(track: &Path) -> bool {
-    let Some(video) = crate::lyrics::video(track).filter(|_| unasked(track)) else { return false };
+    let tube = crate::services::shown(crate::hub::Service::YouTube);
+    let Some(video) = crate::lyrics::video(track).filter(|_| tube && unasked(track)) else { return false };
     keep(track, video, sugar_net::sponsorblock::segments(video))
 }
 
