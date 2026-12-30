@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use djsugar_control::{Behavior, ControlHandle, ControlRegistry};
 use serde_json::{Value, json};
 
+use crate::audio_out::{AudioFormat, ExportWriter};
 use crate::dsp::Dither;
 use crate::track::{Source, Track};
 use crate::{LoadedTracks, NUM_DECKS, deck_group};
@@ -53,41 +54,16 @@ const MAX_SPEED: f64 = 4.0;
 /// A deck counts as audible from this channel fader position up.
 const AUDIBLE_VOLUME: f64 = 0.05;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordFormat {
-    Wav,
-    Flac,
-}
-
-impl RecordFormat {
-    pub fn name(self) -> &'static str {
-        match self {
-            RecordFormat::Wav => "wav",
-            RecordFormat::Flac => "flac",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "wav" => Some(RecordFormat::Wav),
-            "flac" => Some(RecordFormat::Flac),
-            _ => None,
-        }
-    }
-}
-
 /// Where and how recordings are written.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordSettings {
     pub dir: PathBuf,
-    pub format: RecordFormat,
-    /// 16 or 24.
-    pub bits: u16,
+    pub format: AudioFormat,
 }
 
 impl Default for RecordSettings {
     fn default() -> Self {
-        Self { dir: default_dir(), format: RecordFormat::Wav, bits: 24 }
+        Self { dir: default_dir(), format: AudioFormat::Wav(24) }
     }
 }
 
@@ -428,7 +404,7 @@ impl Recorder {
 }
 
 /// `<dir>/DJSugar 2026-10-19 21.05`, with " 2", " 3"... if that is taken.
-fn unique_base(dir: &Path, now: &jiff::ZonedDateTime, format: RecordFormat) -> PathBuf {
+fn unique_base(dir: &Path, now: &jiff::ZonedDateTime, format: AudioFormat) -> PathBuf {
     let stem = format!("DJ Sugar {}", now.strftime("%Y-%m-%d %H.%M"));
     let mut n = 1;
     loop {
@@ -450,13 +426,13 @@ fn sibling(base: &Path, suffix: &str) -> PathBuf {
 }
 
 /// The audio file for `part` (from 1) of the recording at `base`.
-fn audio_path(base: &Path, part: usize, format: RecordFormat) -> PathBuf {
+fn audio_path(base: &Path, part: usize, format: AudioFormat) -> PathBuf {
     let mut name = base.file_name().unwrap_or_default().to_os_string();
     if part > 1 {
         name.push(format!(" (part {part})"));
     }
     name.push(".");
-    name.push(format.name());
+    name.push(format.extension());
     base.with_file_name(name)
 }
 
@@ -492,10 +468,11 @@ impl FlacFile {
 }
 
 fn open_sink(path: &Path, s: &RecordSettings, rate: f64) -> io::Result<Box<dyn Sink>> {
-    let bits = if s.bits <= 16 { 16 } else { 24 };
+    let bits = |b: u16| if b <= 16 { 16 } else { 24 };
     Ok(match s.format {
-        RecordFormat::Wav => Box::new(WavSink::create(path, rate as u32, bits)?),
-        RecordFormat::Flac => Box::new(FlacSink::create(path, rate as u32, bits, Some(Dither::new()))?),
+        AudioFormat::Wav(b) => Box::new(WavSink::create(path, rate as u32, bits(b))?),
+        AudioFormat::Flac(b) => Box::new(FlacSink::create(path, rate as u32, bits(b), Some(Dither::new()))?),
+        format => Box::new(EncodedSink(Some(ExportWriter::create(path, format, rate as u32)?))),
     })
 }
 
@@ -559,6 +536,27 @@ impl Sink for WavSink {
 
     fn full(&self, frames: usize) -> bool {
         self.data_bytes + (frames * 2 * self.bits as usize / 8) as u64 > WAV_LIMIT
+    }
+}
+
+/// Opus or MP3, written as it comes: both play as far as they go without a header to update.
+struct EncodedSink(Option<ExportWriter>);
+
+impl Sink for EncodedSink {
+    fn write(&mut self, samples: &[f32]) -> io::Result<()> {
+        self.0.as_mut().map_or(Ok(()), |w| w.write(samples))
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> io::Result<()> {
+        self.0.take().map_or(Ok(()), ExportWriter::finish)
+    }
+
+    fn full(&self, _frames: usize) -> bool {
+        false
     }
 }
 
@@ -962,6 +960,12 @@ fn log_controls(
     }
 }
 
+/// A cue sheet's FILE line: MP3 by its name, anything else decoded as WAVE.
+fn cue_file(path: &Path) -> String {
+    let mp3 = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"));
+    format!("FILE \"{}\" {}\n", cue_text(&audio_name(path)), if mp3 { "MP3" } else { "WAVE" })
+}
+
 fn audio_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
@@ -993,7 +997,7 @@ fn write_cue(
         let p = parts.iter().rposition(|p| p.start <= c.frame).unwrap_or(0);
         if p != current {
             current = p;
-            s.push_str(&format!("FILE \"{}\" WAVE\n", cue_text(&audio_name(&parts[p].path))));
+            s.push_str(&cue_file(&parts[p].path));
         }
         let at = (c.frame - parts[p].start) as f64 / rate;
         s.push_str(&format!("  TRACK {:02} AUDIO\n", n + 1));
@@ -1005,7 +1009,7 @@ fn write_cue(
         s.push_str(&format!("    INDEX 01 {}\n", cue_time(at)));
     }
     if cues.is_empty() {
-        s.push_str(&format!("FILE \"{}\" WAVE\n", cue_text(&audio_name(&parts[0].path))));
+        s.push_str(&cue_file(&parts[0].path));
     }
     std::fs::write(sibling(base, ".cue"), s)?;
     std::fs::write(sibling(base, ".tracklist.txt"), tracklist_text(cues, rate))
@@ -1051,18 +1055,22 @@ mod tests {
         use crate::loader::prepare;
 
         const SR: f64 = 48_000.0;
-        for (format, bits) in
-            [(RecordFormat::Wav, 24), (RecordFormat::Wav, 16), (RecordFormat::Flac, 24), (RecordFormat::Flac, 16)]
-        {
-            let dir =
-                std::env::temp_dir().join(format!("djsugar-rec-test-{}-{}-{bits}", std::process::id(), format.name()));
+        for format in [
+            AudioFormat::Wav(24),
+            AudioFormat::Wav(16),
+            AudioFormat::Flac(24),
+            AudioFormat::Flac(16),
+            AudioFormat::Opus(160),
+            AudioFormat::Mp3(320),
+        ] {
+            let dir = std::env::temp_dir().join(format!("djsugar-rec-test-{}-{}", std::process::id(), format.index()));
             let _ = std::fs::remove_dir_all(&dir);
             let reg = ControlRegistry::new();
             let (mut engine, mut input) = Engine::new(&reg, SR);
             let feed = engine.take_record_feed().unwrap();
             let loaded: LoadedTracks = Default::default();
             let rec = Recorder::new(&reg, SR, feed, loaded);
-            rec.configure(RecordSettings { dir: dir.clone(), format, bits });
+            rec.configure(RecordSettings { dir: dir.clone(), format });
             let mut t = (*crate::synth::sample_library()[0]).clone();
             t.title = "Test \"Tone\"".into();
             t.artist = "Someone".into();
@@ -1156,7 +1164,7 @@ mod tests {
     #[test]
     fn parts_get_numbered() {
         let base = Path::new("/r/DJSugar 2026-10-19 21.05");
-        assert_eq!(audio_path(base, 1, RecordFormat::Wav), Path::new("/r/DJSugar 2026-10-19 21.05.wav"));
-        assert_eq!(audio_path(base, 2, RecordFormat::Flac), Path::new("/r/DJSugar 2026-10-19 21.05 (part 2).flac"));
+        assert_eq!(audio_path(base, 1, AudioFormat::Wav(24)), Path::new("/r/DJSugar 2026-10-19 21.05.wav"));
+        assert_eq!(audio_path(base, 2, AudioFormat::Flac(16)), Path::new("/r/DJSugar 2026-10-19 21.05 (part 2).flac"));
     }
 }

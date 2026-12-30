@@ -512,7 +512,8 @@ impl State {
                 part.line.map_or(ear::Kept { voice: None, take: Vec::new(), marks: Vec::new() }, ear::Line::end);
             let rate = part.rate;
             let saved = dir.as_ref().filter(|_| keep && take.len() > rate as usize).map(|dir| {
-                let path = dir.join(voice::take_name(&part.name, &g.title));
+                let format = crate::settings::format_of(&self.settings, crate::settings::Opt::SongFormat);
+                let path = dir.join(voice::take_name(&part.name, &g.title, format));
                 let (to, song) = (path.clone(), song.clone());
                 // Encoding a whole song takes a while: off the screen's thread.
                 std::thread::spawn(move || {
@@ -521,7 +522,7 @@ impl State {
                         under.iter_mut().flatten().for_each(|v| *v *= music * music);
                         under
                     });
-                    let _ = voice::save_take(&to, &take, under.as_deref(), rate);
+                    let _ = voice::save_take(&to, &take, under.as_deref(), rate, format);
                 });
                 path
             });

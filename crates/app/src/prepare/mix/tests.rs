@@ -238,7 +238,7 @@ fn a_ready_mix_from_a_set_never_lays_a_voice_over_a_voice() {
     mix.rate = RATE;
     let want = Renderer::new(&mix, &songs, 0.0, None).end as usize;
     let mut o = Options::new(d.join("out"));
-    (o.format, o.cover) = (Format::Flac16, false);
+    (o.format, o.cover) = (Format::Flac(16), false);
     let path = export::export(&mix, &songs, &o, &export::Job::default()).unwrap().remove(0);
     let got = read_back(&path);
     assert!(got.len().abs_diff(want) <= 1, "{} frames against {want}", got.len());
@@ -382,11 +382,11 @@ fn exports_read_back_as_rendered_to_their_bits() {
     let mut o = Options::new(d.join("out"));
     (o.lufs, o.limiter, o.cover) = (None, false, false);
     for (format, lsb) in [
-        (Format::WavFloat, 0.0),
-        (Format::Wav16, 2.0 / 32767.0),
-        (Format::Wav24, 2.0 / 8_388_607.0),
-        (Format::Flac16, 2.0 / 32767.0),
-        (Format::Flac24, 2.0 / 8_388_607.0),
+        (Format::Wav(32), 0.0),
+        (Format::Wav(16), 2.0 / 32767.0),
+        (Format::Wav(24), 2.0 / 8_388_607.0),
+        (Format::Flac(16), 2.0 / 32767.0),
+        (Format::Flac(24), 2.0 / 8_388_607.0),
     ] {
         o.format = format;
         let job = export::Job::default();
@@ -423,7 +423,7 @@ fn an_export_is_limited_to_its_loudness_and_the_same_twice() {
     ];
     mix.master.push(Move::EchoOut.clip(14.0, 2.0));
     let mut o = Options::new(d.join("out"));
-    (o.format, o.exists, o.cover, o.lufs) = (Format::WavFloat, Exists::Replace, false, Some(-14.0));
+    (o.format, o.exists, o.cover, o.lufs) = (Format::Wav(32), Exists::Replace, false, Some(-14.0));
     let job = export::Job::default();
     let path = export::export(&mix, &songs, &o, &job).unwrap().remove(0);
     let first = read_back(&path);
@@ -627,7 +627,7 @@ fn a_real_mix_of_two_songs() {
     eprintln!("{why:?}\n{:?}", check(&mix, &songs));
     mix.rate = 44_100;
     let mut o = Options::new(out);
-    (o.format, o.exists, o.cover) = (Format::Flac16, Exists::Replace, false);
+    (o.format, o.exists, o.cover) = (Format::Flac(16), Exists::Replace, false);
     let t = std::time::Instant::now();
     let path = export::export(&mix, &songs, &o, &export::Job::default()).unwrap().remove(0);
     let took = t.elapsed().as_secs_f64();

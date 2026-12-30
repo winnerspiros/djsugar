@@ -1988,7 +1988,9 @@ mod tests {
         let out = std::env::temp_dir().join(format!("djsugar-mixview-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         s.prepare.mix.sheet_dir(out.clone());
-        tap(&mut s, &mut p, Prep::Mix(Mx::Format(0)), size);
+        let wav = djsugar_engine::audio_out::AudioFormat::Wav(16).index();
+        s.press(crate::state::Target::MixMenu(crate::settings::Opt::MixFormat), 0.0, 0.0);
+        s.press(crate::state::Target::MixPick(crate::settings::Opt::MixFormat, wav), 0.0, 0.0);
         tap(&mut s, &mut p, Prep::Mix(Mx::Whole(2)), size);
         tap(&mut s, &mut p, Prep::Mix(Mx::Go), size);
         wait(&mut s, &mut p, size, |s| s.prepare.mix.said().is_some());

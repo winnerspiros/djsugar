@@ -340,19 +340,24 @@ fn checks_name_a_missing_file_and_an_overlap_too_long() {
 
 #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
 #[test]
-fn a_mix_exports_as_opus_and_its_set_as_m3u8() {
+fn a_mix_exports_as_opus_and_mp3_marked_with_its_songs_and_its_set_as_m3u8() {
     let d = dir("opus");
     let mut songs = Fake::default();
     let mix = two_songs(&d, &mut songs);
     let mut o = export::Options::new(d.join("out"));
-    (o.format, o.cover) = (export::Format::Opus, false);
-    let made = export::export(&mix, &songs, &o, &export::Job::default()).unwrap();
-    let back = sugar_decode::file(&made[0]).unwrap();
-    assert_eq!(back.rate, 48_000);
-    let got = back.frames.len() as f64 / 48_000.0;
-    assert!((56.0..60.0).contains(&got), "{got} s for a mix of 28 bars at 120 and an echo's tail");
-    assert!(rms(&back.frames) > 0.01);
-    assert!(std::fs::read_to_string(made[0].with_extension("cue")).unwrap().contains("\" OPUS\n"));
+    for (format, kind) in [(export::Format::Opus(160), "OPUS"), (export::Format::Mp3(320), "MP3")] {
+        (o.format, o.cover) = (format, false);
+        let made = export::export(&mix, &songs, &o, &export::Job::default()).unwrap();
+        assert_eq!(made[0].extension().unwrap(), format.extension());
+        let back = sugar_decode::file(&made[0]).unwrap();
+        assert_eq!(back.rate, format.rate(mix.rate));
+        let got = back.frames.len() as f64 / f64::from(back.rate);
+        assert!((56.0..60.0).contains(&got), "{got} s for a mix of 28 bars at 120 and an echo's tail");
+        assert!(rms(&back.frames) > 0.01);
+        assert!(std::fs::read_to_string(made[0].with_extension("cue")).unwrap().contains(&format!("\" {kind}\n")));
+        let tags = djsugar_engine::tags::read(&made[0]).unwrap();
+        assert_eq!(tags.title, mix.name, "{}", format.label());
+    }
     let list = export::m3u8(&mix, &songs);
     let set = crate::prepare::set::from_m3u8(&list);
     let titles: Vec<_> = set.songs.iter().map(|s| s.title.as_str()).collect();

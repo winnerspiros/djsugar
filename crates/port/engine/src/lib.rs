@@ -35,7 +35,6 @@ mod hog;
 mod phone_aac;
 #[cfg(any(target_os = "android", test))]
 mod quirks;
-#[cfg(any(target_os = "android", test))]
 mod resample;
 #[cfg(any(target_os = "android", test))]
 mod stream_policy;
@@ -158,7 +157,7 @@ pub use output::{
     default_output_device, heard_after, input_devices, output_delay, output_devices, reported, route_delay,
     route_levels, set_phone_effects, set_route_delay,
 };
-pub use recorder::{FlacFile, RecordFormat, RecordSettings, Recorder};
+pub use recorder::{FlacFile, RecordSettings, Recorder};
 pub use retime::Retime;
 pub use round_trip::listen_seconds as round_trip_listen;
 pub use synth::sample_library;

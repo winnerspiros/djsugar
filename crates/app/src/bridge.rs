@@ -1053,10 +1053,9 @@ impl Bridge {
         t
     }
 
-    /// Has the next recording written into `dir`.
-    pub fn record_into(&self, dir: PathBuf) {
-        let r = self.engine.recorder();
-        r.configure(djsugar_engine::RecordSettings { dir, ..r.settings() });
+    /// Has the next recording written into `dir` as `format`.
+    pub fn record_into(&self, dir: PathBuf, format: djsugar_engine::audio_out::AudioFormat) {
+        self.engine.recorder().configure(djsugar_engine::RecordSettings { dir, format });
     }
 
     /// The file being recorded to and the seconds in it so far; none when nothing is recorded, with why if it failed.

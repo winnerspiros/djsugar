@@ -4,6 +4,7 @@
 
 /// How many input frames each output frame is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code, reason = "only the phone's output picks by cores"))]
 pub(crate) enum Quality {
     Fastest,
     Low,
@@ -14,6 +15,7 @@ pub(crate) enum Quality {
 
 impl Quality {
     /// The best a phone with `cores` cores converts without the callback running late.
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code, reason = "only the phone's output picks by cores"))]
     pub(crate) fn for_cores(cores: usize) -> Self {
         match cores {
             0 | 1 => Quality::Fastest,
@@ -111,6 +113,12 @@ impl Resampler {
     /// Input frames `process` takes to make `frames` output frames.
     pub(crate) fn needed(&self, frames: usize) -> usize {
         if frames == 0 { 0 } else { ((self.pos + (frames as u64 - 1) * self.step) / self.out) as usize }
+    }
+
+    /// Output frames `frames` input frames are enough for.
+    pub(crate) fn makes(&self, frames: usize) -> usize {
+        let room = (frames as u64 + 1) * self.out;
+        if room <= self.pos { 0 } else { ((room - 1 - self.pos) / self.step + 1) as usize }
     }
 
     /// Makes `out.len() / channels` frames from `input`, which holds at least [`needed`](Self::needed) of them.

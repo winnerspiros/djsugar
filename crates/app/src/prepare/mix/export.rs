@@ -2,7 +2,7 @@
 //! through the engine's true-peak limiter, dithered, written beside a cue sheet and a plain track list.
 //! A half-made file never shows: it is written under a hidden name and renamed when whole.
 
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,51 +14,7 @@ use super::check::{Songs, clip_bars};
 use super::render::{BLOCK, Renderer};
 use super::{Clip, Mix};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Wav16,
-    Wav24,
-    WavFloat,
-    Flac16,
-    Flac24,
-    /// Ogg Opus at 160 kbit/s, rendered at 48 kHz: small enough to send.
-    Opus,
-}
-
-/// The lossless formats; [`Format::Opus`] is offered beside them to share.
-pub const FORMATS: [Format; 5] = [Format::Wav16, Format::Wav24, Format::WavFloat, Format::Flac16, Format::Flac24];
-/// The rate Opus is made at.
-const OPUS_RATE: u32 = 48_000;
-
-impl Format {
-    pub fn name(self) -> &'static str {
-        match self {
-            Format::Wav16 => "WAV 16 bit",
-            Format::Wav24 => "WAV 24 bit",
-            Format::WavFloat => "WAV 32 bit float",
-            Format::Flac16 => "FLAC 16 bit",
-            Format::Flac24 => "FLAC 24 bit",
-            Format::Opus => "Opus",
-        }
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            Format::Flac16 | Format::Flac24 => "flac",
-            Format::Opus => "opus",
-            _ => "wav",
-        }
-    }
-
-    /// 0 for float.
-    pub fn bits(self) -> u16 {
-        match self {
-            Format::Wav16 | Format::Flac16 => 16,
-            Format::Wav24 | Format::Flac24 => 24,
-            Format::WavFloat | Format::Opus => 0,
-        }
-    }
-}
+pub use djsugar_engine::audio_out::AudioFormat as Format;
 
 /// What happens when the file is there already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +66,7 @@ pub const CLUB_LUFS: f32 = -9.0;
 impl Options {
     pub fn new(dir: PathBuf) -> Self {
         Options {
-            format: Format::Flac24,
+            format: Format::default(),
             rate: None,
             lufs: Some(SHARE_LUFS),
             limiter: true,
@@ -339,10 +295,11 @@ fn two_passes(
     if !(8_000..=384_000).contains(&mix.rate) {
         return Err(format!("the mix's rate of {} frames a second cannot be exported", mix.rate));
     }
-    let at_48k;
-    let mix = if options.format == Format::Opus && mix.rate != OPUS_RATE {
-        at_48k = Mix { rate: OPUS_RATE, ..mix.clone() };
-        &at_48k
+    let at_rate;
+    let mix = if options.format.rate(mix.rate) != mix.rate {
+        // Rendered straight at the rate the encoder takes rather than converted after.
+        at_rate = Mix { rate: options.format.rate(mix.rate), ..mix.clone() };
+        &at_rate
     } else {
         mix
     };
@@ -390,7 +347,7 @@ fn two_passes(
         Some(t) if lufs_before > -70.0 => (t - lufs_before).clamp(-30.0, 30.0),
         _ => 0.0,
     };
-    let mut out = Writer::create(part_path, options.format, mix.rate).map_err(io)?;
+    let mut out = djsugar_engine::audio_out::ExportWriter::create(part_path, options.format, mix.rate).map_err(io)?;
     let mut limiter = options.limiter.then(|| Limiter::new(f64::from(mix.rate), 10f32.powf(options.ceiling_db / 20.0)));
     let delay = limiter.as_ref().map_or(0, Limiter::latency);
     let mut input = std::io::BufReader::new(std::fs::File::open(raw_path).map_err(io)?);
@@ -470,83 +427,6 @@ impl Dither {
     }
 }
 
-enum Writer {
-    Wav { out: BufWriter<std::fs::File>, bits: u16, bytes: u64 },
-    Flac(djsugar_engine::FlacFile),
-    Opus(Box<sugar_opus::OggOpusWriter<BufWriter<std::fs::File>>>, [Vec<f32>; 2]),
-}
-
-impl Writer {
-    fn create(path: &Path, format: Format, rate: u32) -> io::Result<Self> {
-        let bits = format.bits();
-        if format == Format::Opus {
-            let out = BufWriter::new(std::fs::File::create(path)?);
-            return Ok(Writer::Opus(Box::new(sugar_opus::OggOpusWriter::new(out, rate, 160_000)?), Default::default()));
-        }
-        if format.extension() == "flac" {
-            return Ok(Writer::Flac(djsugar_engine::FlacFile::create(path, rate, bits)?));
-        }
-        let mut out = BufWriter::new(std::fs::File::create(path)?);
-        let (tag, width): (u16, u16) = if bits == 0 { (3, 32) } else { (1, bits) };
-        let block = 2 * width / 8;
-        out.write_all(b"RIFF\0\0\0\0WAVEfmt ")?;
-        out.write_all(&16u32.to_le_bytes())?;
-        out.write_all(&tag.to_le_bytes())?;
-        out.write_all(&2u16.to_le_bytes())?;
-        out.write_all(&rate.to_le_bytes())?;
-        out.write_all(&(rate * u32::from(block)).to_le_bytes())?;
-        out.write_all(&block.to_le_bytes())?;
-        out.write_all(&width.to_le_bytes())?;
-        out.write_all(b"data\0\0\0\0")?;
-        Ok(Writer::Wav { out, bits, bytes: 0 })
-    }
-
-    fn write(&mut self, s: &[f32]) -> io::Result<()> {
-        match self {
-            Writer::Flac(f) => f.write(s),
-            Writer::Opus(w, [l, r]) => {
-                l.clear();
-                r.clear();
-                for x in s.as_chunks::<2>().0 {
-                    l.push(x[0]);
-                    r.push(x[1]);
-                }
-                w.push(l, r)
-            }
-            Writer::Wav { out, bits, bytes } => {
-                for &x in s {
-                    if *bits == 0 {
-                        out.write_all(&x.to_le_bytes())?;
-                        *bytes += 4;
-                    } else {
-                        let full = ((1i32 << (*bits - 1)) - 1) as f32;
-                        let v = (x.clamp(-1.0, 1.0) * full).round() as i32;
-                        let w = usize::from(*bits / 8);
-                        out.write_all(&v.to_le_bytes()[..w])?;
-                        *bytes += w as u64;
-                    }
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn finish(self) -> io::Result<()> {
-        match self {
-            Writer::Flac(f) => f.finish(),
-            Writer::Opus(w, _) => w.finish()?.flush(),
-            Writer::Wav { mut out, bytes, .. } => {
-                let data = u32::try_from(bytes).unwrap_or(u32::MAX);
-                out.seek(SeekFrom::Start(4))?;
-                out.write_all(&data.saturating_add(36).to_le_bytes())?;
-                out.seek(SeekFrom::Start(40))?;
-                out.write_all(&data.to_le_bytes())?;
-                out.flush()
-            }
-        }
-    }
-}
-
 /// One line of the track list: when a song first sounds in the export.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -586,7 +466,7 @@ fn mmss(s: f64) -> String {
     }
 }
 
-/// A cue sheet: minutes, seconds and frames of 1/75 s; `kind` is the file's (`WAVE`, `FLAC`, `OPUS`).
+/// A cue sheet: minutes, seconds and frames of 1/75 s; `kind` is the file's (`WAVE`, `MP3`, `FLAC`, `OPUS`).
 pub fn cue_sheet(file: &str, title: &str, performer: &str, list: &[Entry], kind: &str) -> String {
     let q = |s: &str| s.replace('"', "'");
     let mut s = format!("PERFORMER \"{}\"\nTITLE \"{}\"\nFILE \"{}\" {}\n", q(performer), q(title), q(file), kind);
@@ -650,6 +530,11 @@ fn finish_file(mix: &Mix, songs: &dyn Songs, options: &Options, path: &Path, fra
     {
         let _ = djsugar_engine::tags::write_cover(path, &cover);
     }
+    let seconds = frames as f64 / f64::from(options.format.rate(mix.rate));
+    let chapters: Vec<_> = list.iter().map(|e| (e.seconds, format!("{} - {}", e.artist, e.title))).collect();
+    if let Err(e) = djsugar_engine::tags::write_chapters(path, &chapters, seconds) {
+        crate::log::note(&format!("mix export could not mark the songs in {}: {e}", path.display()));
+    }
     if options.track_list {
         let file = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let kind = match options.format.extension() {
@@ -659,7 +544,7 @@ fn finish_file(mix: &Mix, songs: &dyn Songs, options: &Options, path: &Path, fra
         let cue = cue_sheet(&file, &mix.name, &options.artist, &list, kind);
         std::fs::write(path.with_extension("cue"), cue).map_err(|e| e.to_string())?;
         let mut text = text_list(&list);
-        text += &format!("{} total\n", mmss(frames as f64 / f64::from(mix.rate)));
+        text += &format!("{} total\n", mmss(seconds));
         std::fs::write(path.with_extension("txt"), text).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -686,7 +571,7 @@ pub fn preview(mix: Mix, songs: Arc<dyn Songs + Send + Sync>, bar: f64, bars: f6
     let dir = preview_dir();
     let mut o = Options::new(dir);
     (o.format, o.part, o.exists, o.track_list, o.cover) =
-        (Format::Wav16, Part::Range(bar, bar + bars), Exists::Replace, false, false);
+        (Format::Wav(16), Part::Range(bar, bar + bars), Exists::Replace, false, false);
     o.pattern = "preview".into();
     start(mix, songs, o)
 }

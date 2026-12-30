@@ -12895,6 +12895,9 @@ impl State {
             Target::MixPick(o, v) => {
                 self.mix_menu = None;
                 self.settings.set(o, v);
+                if o == crate::settings::Opt::MixFormat {
+                    self.prepare.mix.sheet_format(crate::settings::format_of(&self.settings, o));
+                }
             }
             Target::Cycle(o) => {
                 let choices = match crate::settings::spec(o).kind {
@@ -13593,7 +13596,7 @@ impl State {
                     self.scan();
                 } else if let Some(dir) = library::recordings_dir() {
                     if let Some(c) = &self.control {
-                        c.record_into(dir);
+                        c.record_into(dir, crate::settings::format_of(&self.settings, crate::settings::Opt::RecordFormat));
                     }
                     self.send(Command::Record(true));
                     match self.control.as_deref().map(Control::recording) {

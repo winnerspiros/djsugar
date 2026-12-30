@@ -106,40 +106,30 @@ pub fn microphones() -> Vec<String> {
 }
 
 /// The file name of a singer's take of a song, stamped with the local time.
-pub fn take_name(singer: &str, title: &str) -> String {
+pub fn take_name(singer: &str, title: &str, format: crate::audio_out::AudioFormat) -> String {
     let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M").to_string();
     let clean = |s: &str| s.chars().filter(|c| !"/\\:*?\"<>|".contains(*c)).take(60).collect::<String>();
-    format!("{now} {} - {}.opus", clean(singer), clean(title))
+    format!("{now} {} - {}.{}", clean(singer), clean(title), format.extension())
 }
 
-/// A take's bit rate.
-pub const TAKE_BITRATE: u32 = 128_000;
 /// The backing's level under the voice in a take.
 pub const BACKING: f32 = 0.7;
 
 /// A take of one singer at `rate`, over `backing` (stereo frames at the same rate, lined up with the voice) when
-/// given, written as Opus in Ogg at 48 kHz; the sum is held under full scale by a soft knee.
+/// given, written as `format`; the sum is held under full scale by a soft knee.
 pub fn save_take(
     path: &std::path::Path,
     voice: &[f32],
     backing: Option<&[[f32; 2]]>,
     rate: u32,
+    format: crate::audio_out::AudioFormat,
 ) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut w = sugar_opus::OggOpusWriter::new(file, rate, TAKE_BITRATE)?;
-    match backing {
-        None => w.push(voice, voice)?,
-        Some(b) => {
-            let at = |i: usize, c: usize| b.get(i).map_or(0.0, |f| f[c] * BACKING);
-            let (l, r): (Vec<f32>, Vec<f32>) =
-                voice.iter().enumerate().map(|(i, &v)| (soft(v + at(i, 0)), soft(v + at(i, 1)))).unzip();
-            w.push(&l, &r)?;
-        }
-    }
-    w.finish().map(drop)
+    let at = |i: usize, c: usize| backing.and_then(|b| b.get(i)).map_or(0.0, |f| f[c] * BACKING);
+    let frames: Vec<f32> = voice.iter().enumerate().flat_map(|(i, &v)| [soft(v + at(i, 0)), soft(v + at(i, 1))]).collect();
+    crate::audio_out::write_file(path, format, rate, &frames)
 }
 
 /// Untouched below 0.8, then bent smoothly towards 1.
@@ -167,18 +157,19 @@ mod tests {
 
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
-    fn a_take_is_written_as_ogg_opus() {
+    fn a_take_is_written_in_the_format_picked() {
+        use crate::audio_out::AudioFormat;
         let dir = std::env::temp_dir().join(format!("djsugar-karaoke-{}", std::process::id()));
-        let path = dir.join("take.opus");
         let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.1).sin() * 0.3).collect();
-        for backing in [None, Some(vec![[0.5, -0.5]; 8_000])] {
-            save_take(&path, &tone, backing.as_deref(), 48_000).expect("written");
-            let bytes = std::fs::read(&path).expect("read");
-            assert_eq!(&bytes[..4], b"OggS");
-            assert!(bytes.windows(8).any(|w| w == b"OpusHead"));
+        for (format, magic) in [(AudioFormat::Opus(160), &b"OggS"[..]), (AudioFormat::Flac(16), b"fLaC")] {
+            let path = dir.join(format!("take.{}", format.extension()));
+            for backing in [None, Some(vec![[0.5, -0.5]; 8_000])] {
+                save_take(&path, &tone, backing.as_deref(), 48_000, format).expect("written");
+                assert_eq!(&std::fs::read(&path).expect("read")[..4], magic);
+            }
         }
         let _ = std::fs::remove_dir_all(dir);
-        assert!(take_name("Ana", "A/B: C").ends_with(" Ana - AB C.opus"));
+        assert!(take_name("Ana", "A/B: C", AudioFormat::Mp3(256)).ends_with(" Ana - AB C.mp3"));
     }
 
     #[test]

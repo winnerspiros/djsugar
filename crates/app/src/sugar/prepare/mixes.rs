@@ -15,13 +15,14 @@ use super::{ACCENT, AMBER, BODY, CHIP, DIM, HEAD, LABEL, Prep, Prepare, SOFT, TE
 use crate::prepare::map;
 use crate::prepare::mix::build::{self, Length, SetOptions};
 use crate::prepare::mix::check::{self, Flag, Kept};
-use crate::prepare::mix::export::{self, CLUB_LUFS, Exists, FORMATS, Job, Options, Part, SHARE_LUFS};
+use crate::prepare::mix::export::{self, CLUB_LUFS, Exists, Job, Options, Part, SHARE_LUFS};
 use crate::prepare::mix::mash::{self, TEMPLATES};
 use crate::prepare::mix::{
     self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, FadeShape, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape,
     Sound, Span, VOCALS,
 };
 use crate::prepare::mix::{Control, Play, SongClip};
+use crate::settings::Opt;
 use crate::state::{State, Target};
 use crate::theme;
 use sugar_ui::rgb;
@@ -104,7 +105,6 @@ pub enum Mx {
     Decks,
     Sheet,
     CloseSheet,
-    Format(u8),
     SampleRate(u8),
     Loudness(u8),
     Limiter,
@@ -687,6 +687,16 @@ impl Flow {
         }
         self.y += r.h + 8.0;
         open
+    }
+
+    /// A field showing what is picked, opening the menu of the others.
+    fn dropdown(&mut self, p: &mut Painter, s: &mut State, picked: &str, target: Target) {
+        self.line();
+        let w = (p.text_width(CHIP, picked) + 48.0).max(200.0).min(self.right - self.left);
+        if self.seen(self.h) {
+            crate::prefs::dropdown(p, s, Rect::new(self.x, self.y, w, self.h), CHIP, picked, target);
+        }
+        self.x += w + 6.0;
     }
 
     fn line(&mut self) {
@@ -1431,7 +1441,10 @@ impl Prepare {
                 if x.mix().is_some() {
                     let copy = Arc::default();
                     x.sheet = Some(Sheet {
-                        options: Options::new(export::default_dir()),
+                        options: Options {
+                            format: crate::settings::format_of(&s.settings, Opt::MixFormat),
+                            ..Options::new(export::default_dir())
+                        },
                         job: None,
                         started: None,
                         said: None,
@@ -1561,7 +1574,6 @@ impl Prepare {
                 if let Some(sh) = &mut x.sheet {
                     let o = &mut sh.options;
                     match m {
-                        Mx::Format(k) => o.format = FORMATS[usize::from(k) % FORMATS.len()],
                         Mx::SampleRate(k) => o.rate = [None, Some(44100), Some(48000), Some(96000)][usize::from(k) % 4],
                         Mx::Loudness(k) => o.lufs = [Some(SHARE_LUFS), Some(CLUB_LUFS), None][usize::from(k) % 3],
                         Mx::Limiter => o.limiter = !o.limiter,
@@ -1648,7 +1660,7 @@ impl Prepare {
             Mx::List | Mx::Open(_) | Mx::Pick(_) | Mx::Proposal(_) => {
                 x.list_scroll = (x.list_scroll - delta.1).max(0.0)
             }
-            Mx::Sheet | Mx::Format(_) | Mx::Folder(_) => {
+            Mx::Sheet | Mx::Folder(_) => {
                 if let Some(sh) = &mut x.sheet {
                     sh.scroll = (sh.scroll - delta.1).max(0.0);
                 }
@@ -1877,6 +1889,14 @@ impl Prepare {
 }
 
 impl Mixer {
+    /// Has the open export panel make `f`.
+    pub(crate) fn sheet_format(&mut self, f: export::Format) {
+        if let Some(sh) = &mut self.sheet {
+            sh.options.format = f;
+            sh.said = None;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn sheet_dir(&mut self, d: PathBuf) {
         if let Some(sh) = &mut self.sheet {
@@ -2950,9 +2970,7 @@ impl Prepare {
         }
         f.line();
         f.text(p, LABEL, "FORMAT");
-        for (k, fm) in FORMATS.iter().enumerate() {
-            f.chip(p, s, fm.name(), *fm == o.format, Mx::Format(k as u8));
-        }
+        f.dropdown(p, s, &o.format.label(), Target::MixMenu(Opt::MixFormat));
         f.line();
         let first = f.y;
         if two {
@@ -3015,7 +3033,7 @@ impl Prepare {
             }
             (None, Some(Ok(w))) => p.text_in(tx, ty, tw, Style { colour: ACCENT, ..BODY }, w),
             (None, Some(Err(e))) => p.text_in(tx, ty, tw, Style { colour: AMBER, ..BODY }, e),
-            _ => p.text_in(tx, ty, tw, SOFT, &format!("{} to {}", o.format.name(), o.dir.display())),
+            _ => p.text_in(tx, ty, tw, SOFT, &format!("{} to {}", o.format.label(), o.dir.display())),
         };
         let by = b.y + b.h - GOOD - 8.0;
         if busy {
@@ -3495,8 +3513,9 @@ mod tests {
         prep.mix_press(&mut st, Mx::Export);
         st.prepare = prep;
         lying_frame(&mut st, &mut p, size);
-        let fmts = FORMATS.len() as u8;
-        let wanted = (0..fmts).map(Mx::Format).chain((0..4).map(Mx::SampleRate)).chain((0..3).map(Mx::Loudness));
+        let menu = st.hits.iter().rev().find(|h| h.target == Target::MixMenu(Opt::MixFormat)).map(|h| h.rect);
+        assert!(menu.is_some_and(|b| b.y >= 0.0 && b.y + b.h <= size.1), "the format's menu shows: {menu:?}");
+        let wanted = (0..4).map(Mx::SampleRate).chain((0..3).map(Mx::Loudness));
         for m in wanted.chain([Mx::Whole(0), Mx::Go]) {
             let b = st.hits.iter().rev().find(|h| h.target == Target::Prepare(t(m))).map(|h| h.rect);
             let b = b.unwrap_or_else(|| panic!("{m:?} shows without scrolling"));

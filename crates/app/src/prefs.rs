@@ -1483,13 +1483,16 @@ fn pads_row(p: &mut Painter, s: &mut State, r: Rect, small: Style, d: usize, ban
 }
 
 /// A field showing what is picked, with a mark that it opens a menu.
-fn dropdown(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: Target) {
+pub(crate) fn dropdown(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: Target) {
     dropdown_inked(p, s, b, st, text, t, None);
 }
 
 /// A [`dropdown`], with a skin's colours before its words when given.
 fn dropdown_inked(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: Target, inks: Option<[u32; 5]>) {
-    let open = s.page_menu.is_some_and(|m| m.0 == menu_of(t));
+    let open = match t {
+        Target::MixMenu(o) => s.mix_menu == Some(o),
+        _ => s.page_menu.is_some_and(|m| m.0 == menu_of(t)),
+    };
     let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
     p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, if open { theme::ACCENT } else { theme::BORDER });
     let tx = match inks {

@@ -95,6 +95,9 @@ pub enum Opt {
     FlowRide,
     VideoRim,
     Haptics,
+    RecordFormat,
+    MixFormat,
+    SongFormat,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -156,7 +159,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 89] = [
+pub const OPTIONS: [Spec; 92] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -883,6 +886,30 @@ pub const OPTIONS: [Spec; 89] = [
         kind: Kind::Switch,
         default: 1,
     },
+    Spec {
+        opt: Opt::RecordFormat,
+        key: "record_format",
+        title: "Recording format",
+        detail: "What a recorded set is saved as: lossless WAV or FLAC to edit later, Opus or MP3 to keep it small.",
+        kind: Kind::Menu(&djsugar_engine::audio_out::NAMES),
+        default: 12,
+    },
+    Spec {
+        opt: Opt::MixFormat,
+        key: "mix_export_format",
+        title: "Mix export format",
+        detail: "What an exported mix is saved as. Opus is small and sounds as the mix does; MP3 plays everywhere.",
+        kind: Kind::Menu(&djsugar_engine::audio_out::NAMES),
+        default: 2,
+    },
+    Spec {
+        opt: Opt::SongFormat,
+        key: "song_export_format",
+        title: "Song export format",
+        detail: "What a song made in Create, and its stems or patterns, are saved as.",
+        kind: Kind::Menu(&djsugar_engine::audio_out::NAMES),
+        default: 2,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -986,6 +1013,11 @@ const AUTO_DETAIL: &str = if cfg!(target_os = "android") {
     "On: looks every six hours, fetches and checks new builds and models, and writes a new AppImage over this one \
      for the next start (a package manager's copy is left to it). Off: only looks, and About shows Install."
 };
+
+/// The format an export or recording setting has picked.
+pub fn format_of(settings: &Settings, o: Opt) -> djsugar_engine::audio_out::AudioFormat {
+    djsugar_engine::audio_out::AudioFormat::at(settings.get(o))
+}
 
 pub fn spec(o: Opt) -> &'static Spec {
     &OPTIONS[OPTIONS.iter().position(|s| s.opt == o).unwrap_or(0)]
@@ -1190,6 +1222,10 @@ pub fn page(
             Row::Opt(Opt::Buffer),
             Row::Opt(Opt::LowLatency),
             Row::Opt(Opt::Air),
+            Row::Heading("SAVING SOUND"),
+            Row::Opt(Opt::RecordFormat),
+            Row::Opt(Opt::MixFormat),
+            Row::Opt(Opt::SongFormat),
         ],
         1 => vec![
             Row::Heading("TEMPO"),

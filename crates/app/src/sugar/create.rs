@@ -359,8 +359,6 @@ pub struct Create {
     browse: u8,
     /// The insert whose knobs are open: its strip and slot.
     insert: Option<(usize, u8)>,
-    /// Of [`render::FORMATS`].
-    format: usize,
     picked: Option<(String, PathBuf)>,
     /// The library's stems as (name, file), found when the tab is opened.
     stems: Vec<(String, PathBuf)>,
@@ -478,7 +476,6 @@ impl Default for Create {
             clip: None,
             browse: 0,
             insert: None,
-            format: 0,
             picked: None,
             stems: Vec::new(),
             rec_at: 0,
@@ -617,20 +614,17 @@ impl Create {
         }
     }
 
-    fn export(&mut self) {
-        let format = render::FORMATS[self.format];
+    fn export(&mut self, s: &State) {
+        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat);
         self.run(move |p, dir| render::export(&p, What::Song, &dir, &p.name, format));
     }
 
-    /// Each stem or pattern written out as Opus, at the export's bitrate when it is Opus, in a folder of its own.
-    fn export_parts(&mut self, stems: bool) {
-        let kbits = match render::FORMATS[self.format] {
-            render::Format::Opus(k) => k,
-            _ => 256,
-        };
+    /// Each stem or pattern written out in the song export format, in a folder of its own.
+    fn export_parts(&mut self, s: &State, stems: bool) {
+        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat);
         self.run(move |p, dir| {
             let dir = dir.join(format!("{} {}", p.name, if stems { "stems" } else { "patterns" }));
-            match render::export_parts(&p, stems, &dir, kbits)? {
+            match render::export_parts(&p, stems, &dir, format)? {
                 f if f.is_empty() => Err("Nothing sounds to write out".into()),
                 _ => Ok(dir),
             }
@@ -1225,15 +1219,18 @@ impl Create {
                     }
                 }
             }
-            Cr::Export => self.export(),
-            Cr::ExportParts(stems) => self.export_parts(stems),
+            Cr::Export => self.export(s),
+            Cr::ExportParts(stems) => self.export_parts(s, stems),
             Cr::TempoLane => self.tempo_press(),
             Cr::Metre => {
                 self.edit();
                 self.project.step_metre(self.cursor, &SIGS);
             }
             Cr::Reverse | Cr::Fit | Cr::Curve | Cr::Take => self.clip_edit(t),
-            Cr::Format => self.format = (self.format + 1) % render::FORMATS.len(),
+            Cr::Format => {
+                s.mix_menu = Some(crate::settings::Opt::SongFormat);
+                s.menu_at = s.rect_of(Target::Create(t)).map_or(s.menu_at, |r| (r.x, r.y + r.h + 2.0));
+            }
             Cr::Section(n) => {
                 self.section = n;
                 if n == PIANO {
@@ -2232,6 +2229,7 @@ impl Create {
             hit(s, r, Target::Create(Cr::More));
         }
         let roomy = r.w >= 640.0;
+        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat).kind().to_uppercase();
         let counting = self.live.as_ref().and_then(Live::counting);
         let beats = counting.map(|c| format!("{}", (c / (16.0 / f32::from(self.project.sig.1.max(1)))).ceil()));
         let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
@@ -2247,7 +2245,7 @@ impl Create {
             ("REDO", false, Cr::Redo),
             ("SAVE", false, Cr::Save),
             ("FILE", false, Cr::Files),
-            (render::FORMATS[self.format].label(), false, Cr::Format),
+            (&format, false, Cr::Format),
             (if self.job.is_some() { "..." } else { "EXPORT" }, true, Cr::Export),
         ]);
         let spill = std::mem::take(&mut self.bars.spill);
@@ -2314,6 +2312,7 @@ impl Create {
         let y = r.y + (h - TOUCH) * 0.5;
         let playing = self.playhead().is_some();
         // Counting in, the bars to go stand on the count-in button.
+        let format = crate::settings::format_of(&s.settings, crate::settings::Opt::SongFormat).kind().to_uppercase();
         let counting = self.live.as_ref().and_then(Live::counting);
         let beats = counting.map(|c| format!("{}", (c / (16.0 / f32::from(self.project.sig.1.max(1)))).ceil()));
         let armed = self.learn.as_ref().is_some_and(|l| l.armed().is_some());
@@ -2328,7 +2327,7 @@ impl Create {
         let own = [
             ("SAVE", Look::Quiet, Cr::Save),
             ("FILE", Look::Quiet, Cr::Files),
-            (render::FORMATS[self.format].label(), Look::Quiet, Cr::Format),
+            (&format, Look::Quiet, Cr::Format),
             (export, Look::On(SUGAR), Cr::Export),
         ];
         // Labels padded then gaps shrunk to fit: nothing may cover its neighbour, nothing is under a touch wide.
@@ -3813,16 +3812,18 @@ mod tests {
     }
 
     #[test]
-    fn export_starts_on_opus_and_steps_through_its_qualities_then_lossless() {
+    fn format_opens_the_song_export_format_menu_and_export_uses_the_pick() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
-        assert_eq!(render::FORMATS[s.create.format], render::Format::Opus(256), "Opus by default");
-        let after = [render::Format::Opus(192), render::Format::Opus(128), render::Format::Flac, render::Format::Wav];
-        for want in after {
-            paint_at(&mut s, 890.0, 411.0);
-            tap(&mut s, Cr::Format);
-            assert_eq!(render::FORMATS[s.create.format], want);
-        }
+        let song = crate::settings::Opt::SongFormat;
+        assert_eq!(crate::settings::format_of(&s.settings, song), render::Format::Opus(160), "Opus by default");
+        paint_at(&mut s, 890.0, 411.0);
+        tap(&mut s, Cr::Format);
+        assert_eq!(s.mix_menu, Some(song));
+        s.press(Target::MixPick(song, render::Format::Flac(24).index()), 0.0, 0.0);
+        assert_eq!((s.mix_menu, crate::settings::format_of(&s.settings, song)), (None, render::Format::Flac(24)));
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.rect_of(Target::Create(Cr::Format)).is_some(), "the button stays to pick again");
     }
 
     #[test]
@@ -4133,7 +4134,7 @@ mod tests {
         assert!(s.create.project.strips[1].volume < before, "the drums come down");
         let dir = std::env::temp_dir().join(format!("create-e2e-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let out = render::export(&s.create.project, What::Song, &dir, "beat", render::Format::Wav).unwrap();
+        let out = render::export(&s.create.project, What::Song, &dir, "beat", render::Format::Wav(16)).unwrap();
         assert!(std::fs::metadata(&out).unwrap().len() > 48_000, "a second or more of sound");
         let pcm = render::render(&s.create.project, What::Song, 48_000);
         assert!(pcm.iter().any(|v| v.abs() > 0.01) && pcm.iter().all(|v| v.is_finite()), "heard, never broken");
