@@ -709,6 +709,7 @@ impl Shell {
                     shift: meta.shift_on(),
                     ctrl: meta.ctrl_on() || meta.meta_on(),
                     alt: meta.alt_on(),
+                    meta: false,
                 });
                 let (v, h) = (p.axis_value(Axis::Vscroll), p.axis_value(Axis::Hscroll));
                 self.ui.wheel(x, y, if v == 0.0 { h } else { v } * NOTCH);
@@ -772,7 +773,8 @@ impl Shell {
 
     fn key(&mut self, e: &KeyEvent<'_>) -> bool {
         let meta = e.meta_state();
-        let mods = Mods { shift: meta.shift_on(), ctrl: meta.ctrl_on() || meta.meta_on(), alt: meta.alt_on() };
+        let mods =
+            Mods { shift: meta.shift_on(), ctrl: meta.ctrl_on() || meta.meta_on(), alt: meta.alt_on(), meta: false };
         let code = e.key_code();
         let key = match code {
             Keycode::BACK => {

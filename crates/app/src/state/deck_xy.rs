@@ -354,7 +354,7 @@ mod tests {
         let a = s.xy_value(XyPad::Fx(0, 5)).0;
         s.wheel(x, y, 88.0);
         assert!((s.fx[0].1 - 0.6).abs() < 0.01, "the wheel turns the mix: {}", s.fx[0].1);
-        s.wheel_mods = Mods { shift: true, ctrl: false, alt: false };
+        s.wheel_mods = Mods { shift: true, ..Mods::default() };
         s.wheel(x, y, -88.0);
         assert!((s.xy_value(XyPad::Fx(0, 5)).0 - (a - 0.1)).abs() < 0.01, "shift and the wheel turn the parameter");
     }

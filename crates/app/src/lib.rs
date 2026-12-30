@@ -2,6 +2,7 @@ mod ahead;
 pub mod autoopen;
 mod bridge;
 mod choose;
+pub mod chord;
 mod classic;
 mod clock;
 mod controllers;
@@ -1195,7 +1196,12 @@ pub mod native {
                 }
                 WindowEvent::ModifiersChanged(m) => {
                     let m = m.state();
-                    self.mods = Mods { shift: m.shift_key(), ctrl: m.control_key() || m.super_key(), alt: m.alt_key() };
+                    let (ctrl, meta) = if cfg!(target_os = "macos") {
+                        (m.super_key(), m.control_key())
+                    } else {
+                        (m.control_key(), m.super_key())
+                    };
+                    self.mods = Mods { shift: m.shift_key(), ctrl, alt: m.alt_key(), meta };
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
                     self.ui.wheel_mods(self.mods);

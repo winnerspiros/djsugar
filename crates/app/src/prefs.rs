@@ -4,6 +4,7 @@
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
+use crate::chord::Chord;
 use crate::interop::Tap;
 use crate::listen::glass::mix;
 use crate::listen::motion::{Feel, key};
@@ -251,6 +252,9 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     if page == 0 {
         sound_rows(s, &mut rows);
     }
+    if page == 3 {
+        key_rows(s, &mut rows);
+    }
     let top = body.y + 50.0;
     let bottom = body.y + body.h;
     let total: f32 = rows.iter().map(|row| row_h(p, row, narrow, body.w)).sum();
@@ -463,6 +467,7 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         | Row::Bluetooth(..)
         | Row::Mapping(..)
         | Row::Bind(..)
+        | Row::Fixed(..)
         | Row::Mic(..)
         | Row::Country(..)
         | Row::Clock(..)
@@ -470,7 +475,7 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
         Row::Route(_) => 56.0,
-        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) => 52.0,
+        Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) | Row::BindFind | Row::BindAsk => 52.0,
         Row::Updates => updates_h(&crate::update::now()),
     }
 }
@@ -620,6 +625,55 @@ fn button(p: &mut Painter, s: &mut State, r: Rect, t: Target, label: &str) -> f3
     theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), label);
     hit(s, b, t);
     52.0
+}
+
+/// The keyboard page as searched: rows whose action or key holds the words, under the headings left with any,
+/// and the question under the key being moved.
+pub fn key_rows(s: &State, rows: &mut Vec<Row>) {
+    let words = s.capture.find.trim().to_lowercase();
+    let has = |t: &str| t.to_lowercase().contains(&words);
+    let shown = |a: char| settings::key_of(&s.binds, a).map(Chord::shown).unwrap_or_default();
+    if !words.is_empty() {
+        rows.retain(|r| match r {
+            Row::Bind(a, what) => has(what) || has(&shown(*a)),
+            Row::Fixed(k, what) => has(k) || has(what),
+            _ => true,
+        });
+        let empty: Vec<bool> = (0..rows.len())
+            .map(|i| {
+                matches!(rows[i], Row::Heading(_)) && !matches!(rows.get(i + 1), Some(Row::Bind(..) | Row::Fixed(..)))
+            })
+            .collect();
+        let mut i = 0;
+        rows.retain(|_| {
+            i += 1;
+            !empty[i - 1]
+        });
+    }
+    let asking = s.capture.clash.map(|c| c.0).or(s.binding.filter(|_| s.capture.refused.is_some()));
+    if let Some(at) = asking.and_then(|a| rows.iter().position(|r| matches!(r, Row::Bind(b, _) if *b == a))) {
+        rows.insert(at + 1, Row::BindAsk);
+    }
+    rows.insert(0, Row::BindFind);
+}
+
+/// A key's chord as chips, right-aligned to `right`; the left edge they reach.
+fn chips(p: &mut Painter, right: f32, y: f32, parts: &[String], edge: u32) -> f32 {
+    let st = Style::new(12.0, Weight::Semibold, theme::TEXT);
+    let mut x = right;
+    for (i, part) in parts.iter().enumerate().rev() {
+        let w = (p.text_width(st, part) + 14.0).max(26.0);
+        x -= w;
+        p.outlined(x, y, w, 26.0, 6.0, theme::CONTROL, 1.0, edge);
+        theme::centred(p, Rect::new(x, y, w, 26.0), st, part);
+        if i > 0 && !cfg!(target_os = "macos") {
+            x -= 14.0;
+            theme::centred(p, Rect::new(x, y, 14.0, 26.0), small_style(), "+");
+        } else {
+            x -= 4.0;
+        }
+    }
+    x
 }
 
 /// The controllers page's rows that change as devices come and go: the mapping picker while one is being set up,
@@ -809,24 +863,83 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
         Row::Country(name) => picker(p, s, r, title, "Trends of", name, Target::CountryPick),
         Row::Clock(device) => picker(p, s, r, title, "Keep in step with", device, Target::ClockPick),
 
-        Row::Bind(shipped, what) => {
-            let waiting = s.binding == Some(*shipped);
-            let key = settings::key_of(&s.binds, *shipped);
-            let cap = match key {
-                _ if waiting => "Press a key".to_owned(),
-                Some(k) => k.to_ascii_uppercase().to_string(),
-                None => "None".to_owned(),
+        Row::Bind(action, what) => {
+            let action = *action;
+            let waiting = s.binding == Some(action);
+            let key = settings::key_of(&s.binds, action);
+            let moved = s.binds.iter().any(|b| b.0 == action);
+            let edge = if waiting || moved { theme::ACCENT } else { theme::BORDER };
+            let st = Style::new(12.0, Weight::Semibold, theme::TEXT);
+            let left = if waiting {
+                let esc = Rect::new(r.x + r.w - 44.0, r.y + 9.0, 44.0, 26.0);
+                p.outlined(esc.x, esc.y, esc.w, esc.h, 6.0, theme::CONTROL, 1.0, theme::BORDER);
+                theme::centred(p, esc, st, "Esc");
+                hit(s, esc, Target::BindEscape);
+                let held = s.capture.pending.map(Chord::shown);
+                let cap = held.as_deref().unwrap_or("Press a key or combination");
+                let w = p.text_width(st, cap) + 20.0;
+                let b = Rect::new(esc.x - 8.0 - w, r.y + 9.0, w, 26.0);
+                p.outlined(b.x, b.y, b.w, b.h, 6.0, theme::PRESSED, 1.0, edge);
+                theme::centred(p, b, st, cap);
+                hit(s, b, Target::Bind(action));
+                b.x
+            } else if let Some(k) = key {
+                let clear = Rect::new(r.x + r.w - 26.0, r.y + 9.0, 26.0, 26.0);
+                theme::centred(p, clear, small_style(), "×");
+                hit(s, clear, Target::BindClear(action));
+                let x = chips(p, clear.x - 6.0, r.y + 9.0, &k.chips(), edge);
+                hit(s, Rect::new(x, r.y + 9.0, clear.x - 6.0 - x, 26.0), Target::Bind(action));
+                x
+            } else {
+                let b = Rect::new(r.x + r.w - 96.0, r.y + 9.0, 96.0, 26.0);
+                p.outlined(b.x, b.y, b.w, b.h, 6.0, theme::CONTROL, 1.0, edge);
+                theme::centred(p, b, st, "None");
+                hit(s, b, Target::Bind(action));
+                b.x
             };
-            let w = if waiting || key.is_none() { 96.0 } else { 40.0 };
-            let b = Rect::new(r.x + r.w - w, r.y + 8.0, w, 28.0);
-            let fill = if s.pressed(Target::Bind(*shipped)) { theme::PRESSED } else { theme::CONTROL };
-            let edge = if waiting || s.binds.iter().any(|b| b.0 == *shipped) { theme::ACCENT } else { theme::BORDER };
-            p.text_in(r.x, r.y + 27.0, r.w - w - 12.0, title, what);
-            p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, edge);
-            theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), &cap);
+            p.text_in(r.x, r.y + 27.0, left - r.x - 12.0, title, what);
             p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-            hit(s, b, Target::Bind(*shipped));
             44.0
+        }
+        Row::BindAsk => {
+            let st = Style::new(12.0, Weight::Semibold, theme::TEXT);
+            if let Some((_, chord, holder)) = s.capture.clash {
+                let ask = format!("{} is on {}", chord.shown(), settings::bind_name(holder));
+                p.text_in(r.x, r.y + 30.0, r.w - 260.0, small, &ask);
+                for (i, (t, label)) in
+                    [(Target::BindSwap, "Swap"), (Target::BindTake, "Take it"), (Target::BindKeep, "Cancel")]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let b = Rect::new(r.x + r.w - 246.0 + i as f32 * 84.0, r.y + 12.0, 78.0, 28.0);
+                    let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
+                    p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
+                    theme::centred(p, b, st, label);
+                    hit(s, b, t);
+                }
+            } else if let Some(c) = s.capture.refused {
+                p.text_in(r.x, r.y + 30.0, r.w, small, &format!("{} belongs to the system: press another", c.shown()));
+            }
+            52.0
+        }
+        Row::BindFind => {
+            let b = Rect::new(r.x, r.y + 10.0, r.w.min(360.0), 32.0);
+            let edge = if s.capture.finding { theme::ACCENT } else { theme::BORDER };
+            p.outlined(b.x, b.y, b.w, b.h, 8.0, theme::CONTROL, 1.0, edge);
+            let words = &s.capture.find;
+            let (st, shown) =
+                if words.is_empty() { (small, "Find a key or an action") } else { (title, words.as_str()) };
+            p.text_in(b.x + 12.0, b.y + 21.0, b.w - 24.0, st, shown);
+            if s.capture.finding {
+                let x = b.x + 12.0 + if words.is_empty() { 0.0 } else { p.text_width(title, words) };
+                p.rect(x.min(b.x + b.w - 12.0), b.y + 8.0, 1.5, 16.0, 0.0, theme::ACCENT);
+            }
+            hit(s, b, Target::BindFind);
+            52.0
+        }
+        Row::Fixed(k, what) => {
+            let k = if cfg!(target_os = "macos") { k.replace("Ctrl+", "\u{2318}") } else { (*k).to_owned() };
+            info(p, r, title, small, what, &k)
         }
         Row::Unbind => {
             let b = Rect::new(r.x, r.y + 12.0, 170.0, 28.0);

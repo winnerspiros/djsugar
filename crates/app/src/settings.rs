@@ -1010,8 +1010,13 @@ pub enum Row {
     /// One of the DJ's own mappings, by its place: export or delete it.
     Own(u16, String),
     Rescan,
-    /// A key that can be moved: the key it shipped on and what it does.
+    /// A key that can be moved: the action's saved name and what it does.
     Bind(char, &'static str),
+    /// Under a key being moved: the system keeps the chord pressed, or another action has it.
+    BindAsk,
+    /// The keyboard page's search, and a key that stays where it is with what it does.
+    BindFind,
+    Fixed(&'static str, &'static str),
     /// Puts every key back where it shipped.
     Unbind,
     /// This build, the last look for updates, and what was found, by what each needs.
@@ -1213,7 +1218,7 @@ pub fn page(
             v.push(Row::Unbind);
             for (heading, keys) in SHORTCUTS {
                 v.push(Row::Heading(heading));
-                v.extend(keys.iter().map(|(k, what)| Row::Info(k, (*what).into())));
+                v.extend(keys.iter().map(|&(k, what)| Row::Fixed(k, what)));
             }
             v
         }
@@ -1286,107 +1291,168 @@ pub fn page(
     }
 }
 
-/// An action's saved name, its shipped key and what it does.
-type Binds = &'static [(char, char, &'static str)];
+/// An action's saved name, its shipped chord and what it does.
+use crate::chord::Chord;
+use crate::chord::Chord as C;
+use crate::state::Key as Pressed;
 
-/// The keys that can be moved, in three groups: deck A, deck B, the mixer. Each is the action's name as saved
-/// (the key it first shipped on), the key it sits on now as the keys DJs know have it, and what it does.
-pub const BINDS: [(&str, Binds); 3] = [
+type Binds = &'static [(char, Chord, &'static str)];
+
+/// The keys that can be moved, by group. Each is the action's name as saved (for deck keys the key it first
+/// shipped on), the chord it ships on as DJs know the keys, and what it does.
+pub const BINDS: [(&str, Binds); 6] = [
     (
         "DECK A",
         &[
-            ('d', 'z', "Play or pause; Shift sets the cue"),
-            ('f', 'a', "Cue, plays while held; Shift stops at the cue"),
-            ('1', 'q', "Sync"),
-            ('z', '1', "Hot cue 1; Alt hot cue 5, Shift clears"),
-            ('x', '2', "Hot cue 2; Alt hot cue 6, Shift clears"),
-            ('c', '3', "Hot cue 3; Alt hot cue 7, Shift clears"),
-            ('v', '4', "Hot cue 4; Alt hot cue 8, Shift clears"),
-            ('2', 'd', "Loop in; Shift halves the loop"),
-            ('3', 'f', "Loop out; Shift loops 4 beats"),
-            ('4', 'g', "Loop on or off; Shift doubles the loop"),
-            ('a', 'r', "Beat jump back; Shift by one beat"),
-            ('s', 't', "Beat jump forward; Shift by one beat"),
-            ('P', 'w', "Slower while held; Shift tempo down, Alt a small step"),
-            ('Q', 'e', "Faster while held; Shift tempo up, Alt a small step"),
-            ('R', 's', "Censor while held; Shift plays backwards"),
-            ('t', 'x', "Headphones"),
-            ('b', 'c', "Low kill"),
+            ('d', C::char('z'), "Play or pause; Shift sets the cue"),
+            ('f', C::char('a'), "Cue, plays while held; Shift stops at the cue"),
+            ('1', C::char('q'), "Sync"),
+            ('z', C::char('1'), "Hot cue 1; Alt hot cue 5, Shift clears"),
+            ('x', C::char('2'), "Hot cue 2; Alt hot cue 6, Shift clears"),
+            ('c', C::char('3'), "Hot cue 3; Alt hot cue 7, Shift clears"),
+            ('v', C::char('4'), "Hot cue 4; Alt hot cue 8, Shift clears"),
+            ('2', C::char('d'), "Loop in; Shift halves the loop"),
+            ('3', C::char('f'), "Loop out; Shift loops 4 beats"),
+            ('4', C::char('g'), "Loop on or off; Shift doubles the loop"),
+            ('a', C::char('r'), "Beat jump back; Shift by one beat"),
+            ('s', C::char('t'), "Beat jump forward; Shift by one beat"),
+            ('P', C::char('w'), "Slower while held; Shift tempo down, Alt a small step"),
+            ('Q', C::char('e'), "Faster while held; Shift tempo up, Alt a small step"),
+            ('R', C::char('s'), "Censor while held; Shift plays backwards"),
+            ('t', C::char('x'), "Headphones"),
+            ('b', C::char('c'), "Low kill"),
         ],
     ),
     (
         "DECK B",
         &[
-            ('l', 'n', "Play or pause; Shift sets the cue"),
-            (';', 'h', "Cue, plays while held; Shift stops at the cue"),
-            ('6', 'y', "Sync"),
-            ('m', '6', "Hot cue 1; Alt hot cue 5, Shift clears"),
-            (',', '7', "Hot cue 2; Alt hot cue 6, Shift clears"),
-            ('.', '8', "Hot cue 3; Alt hot cue 7, Shift clears"),
-            ('/', '9', "Hot cue 4; Alt hot cue 8, Shift clears"),
-            ('7', 'k', "Loop in; Shift halves the loop"),
-            ('8', 'l', "Loop out; Shift loops 4 beats"),
-            ('9', ';', "Loop on or off; Shift doubles the loop"),
-            ('j', 'o', "Beat jump back; Shift by one beat"),
-            ('k', 'p', "Beat jump forward; Shift by one beat"),
-            ('S', 'u', "Slower while held; Shift tempo down, Alt a small step"),
-            ('T', 'i', "Faster while held; Shift tempo up, Alt a small step"),
-            ('U', 'j', "Censor while held; Shift plays backwards"),
-            ('y', 'm', "Headphones"),
-            ('n', ',', "Low kill"),
+            ('l', C::char('n'), "Play or pause; Shift sets the cue"),
+            (';', C::char('h'), "Cue, plays while held; Shift stops at the cue"),
+            ('6', C::char('y'), "Sync"),
+            ('m', C::char('6'), "Hot cue 1; Alt hot cue 5, Shift clears"),
+            (',', C::char('7'), "Hot cue 2; Alt hot cue 6, Shift clears"),
+            ('.', C::char('8'), "Hot cue 3; Alt hot cue 7, Shift clears"),
+            ('/', C::char('9'), "Hot cue 4; Alt hot cue 8, Shift clears"),
+            ('7', C::char('k'), "Loop in; Shift halves the loop"),
+            ('8', C::char('l'), "Loop out; Shift loops 4 beats"),
+            ('9', C::char(';'), "Loop on or off; Shift doubles the loop"),
+            ('j', C::char('o'), "Beat jump back; Shift by one beat"),
+            ('k', C::char('p'), "Beat jump forward; Shift by one beat"),
+            ('S', C::char('u'), "Slower while held; Shift tempo down, Alt a small step"),
+            ('T', C::char('i'), "Faster while held; Shift tempo up, Alt a small step"),
+            ('U', C::char('j'), "Censor while held; Shift plays backwards"),
+            ('y', C::char('m'), "Headphones"),
+            ('n', C::char(','), "Low kill"),
         ],
     ),
     (
         "MIXER",
         &[
-            ('g', '[', "Crossfader a step left; Shift a small step"),
-            ('h', ']', "Crossfader a step right; Shift a small step"),
-            ('V', '\\', "Crossfader to the middle"),
+            ('g', C::char('['), "Crossfader a step left; Shift a small step"),
+            ('h', C::char(']'), "Crossfader a step right; Shift a small step"),
+            ('V', C::char('\\'), "Crossfader to the middle"),
+        ],
+    ),
+    (
+        "LIBRARY",
+        &[
+            ('L', C::on(Pressed::Left).shift(), "Load the selected track onto the left deck"),
+            ('I', C::on(Pressed::Right).shift(), "Load the selected track onto the right deck"),
+            ('J', C::on(Pressed::Left).shift().alt(), "Unload the left deck, when stopped"),
+            ('M', C::on(Pressed::Right).shift().alt(), "Unload the right deck, when stopped"),
+            ('F', C::char('f').ctrl(), "Search"),
+            ('N', C::char('n').ctrl(), "New playlist"),
+        ],
+    ),
+    (
+        "APP",
+        &[
+            ('?', C::char('/').ctrl(), "These keys at a glance"),
+            ('O', C::char(',').ctrl(), "Settings"),
+            ('E', C::char('r').ctrl(), "Record; in the player, songs alike"),
+            ('C', C::char('e').ctrl(), "Show or hide the effects"),
+            ('W', C::char('=').ctrl(), "Zoom waveforms in"),
+            ('X', C::char('-').ctrl(), "Zoom waveforms out"),
+            ('Z', C::char('0').ctrl(), "Reset waveform zoom"),
+            ('K', C::char('q').ctrl(), "Quit"),
+        ],
+    ),
+    (
+        "PAGES",
+        &[
+            ('A', C::char('1').ctrl(), "Decks"),
+            ('B', C::char('2').ctrl(), "Waveforms"),
+            ('D', C::char('3').ctrl(), "Player"),
+            ('Y', C::char('4').ctrl(), "Effects"),
+            ('G', C::char('5').ctrl(), "Streaming"),
+            ('H', C::char('6').ctrl(), "Controllers"),
+            ('5', C::char('7').ctrl(), "Prepare"),
+            ('0', C::char('8').ctrl(), "Lighting"),
+            ('-', C::char('9').ctrl(), "Create"),
+            ('=', C::char('0').ctrl().alt(), "Games"),
         ],
     ),
 ];
 
-/// The key an action sits on as shipped; none for the names of actions the shipped map no longer has.
-fn shipped_key(action: char) -> Option<char> {
+/// The chord an action ships on; none for the names of actions the shipped map no longer has.
+pub fn shipped(action: char) -> Option<Chord> {
     BINDS.iter().flat_map(|g| g.1.iter()).find(|k| k.0 == action).map(|k| k.1)
 }
 
-/// The key an action is on now: one the DJ set wins, else the shipped one unless he put another action there.
-pub fn key_of(binds: &[(char, char)], action: char) -> Option<char> {
-    if let Some(b) = binds.iter().find(|b| b.0 == action) {
-        return (b.1 != NO_KEY).then_some(b.1);
-    }
-    shipped_key(action).filter(|&k| !binds.iter().any(|b| b.1 == k))
+/// What an action does, as the keyboard page names it.
+pub fn bind_name(action: char) -> &'static str {
+    BINDS.iter().flat_map(|g| g.1.iter()).find(|k| k.0 == action).map_or("", |k| k.2)
 }
 
-/// Saved for an action the DJ's own choices left without a key.
-const NO_KEY: char = '\0';
+/// The actions the DJ moved: each with the chord he put it on, or none where he took its key away.
+pub type Bound = Vec<(char, Option<Chord>)>;
 
-/// The action on `key`: the DJ's own choice first, then the shipped map.
-pub fn resolve(binds: &[(char, char)], key: char) -> Option<char> {
-    if let Some(b) = binds.iter().find(|b| b.1 == key) {
+/// The chord an action is on now: one the DJ set wins, else the shipped one unless he put another action there.
+pub fn key_of(binds: &[(char, Option<Chord>)], action: char) -> Option<Chord> {
+    if let Some(b) = binds.iter().find(|b| b.0 == action) {
+        return b.1;
+    }
+    shipped(action).filter(|&k| !binds.iter().any(|b| b.1 == Some(k)))
+}
+
+/// The action on `chord`: the DJ's own choice first, then the shipped map.
+pub fn resolve(binds: &[(char, Option<Chord>)], chord: Chord) -> Option<char> {
+    if let Some(b) = binds.iter().find(|b| b.1 == Some(chord)) {
         return Some(b.0);
     }
-    let shipped = BINDS.iter().flat_map(|g| g.1.iter()).find(|k| k.1 == key)?.0;
+    let shipped = BINDS.iter().flat_map(|g| g.1.iter()).find(|k| k.1 == chord)?.0;
     (!binds.iter().any(|b| b.0 == shipped)).then_some(shipped)
 }
 
-/// Puts `action` onto `key`. An action already there takes the key given up, so no two actions ever share a key.
-pub fn rebind(binds: &mut Vec<(char, char)>, action: char, key: char) {
+/// What a press does: the action on its very chord, else a deck key's own Shift or Alt layer.
+pub fn act(binds: &[(char, Option<Chord>)], chord: Chord) -> Option<char> {
+    resolve(binds, chord).or_else(|| resolve(binds, chord.bare()?).filter(|&a| crate::state::keymap(a).is_some()))
+}
+
+/// Puts `action` onto `chord`; an action already there takes the chord given up, or none when `swap` is off.
+pub fn rebind(binds: &mut Bound, action: char, chord: Chord, swap: bool) {
     let old = key_of(binds, action);
-    if old == Some(key) {
+    if old == Some(chord) {
         return;
     }
-    let holder = resolve(binds, key).filter(|&h| h != action);
-    let mut set = |action: char, to: char| {
+    let holder = resolve(binds, chord).filter(|&h| h != action);
+    let mut set = |action: char, to: Option<Chord>| {
         binds.retain(|b| b.0 != action);
-        if shipped_key(action) != Some(to) {
+        if shipped(action) != to {
             binds.push((action, to));
         }
     };
-    set(action, key);
+    set(action, Some(chord));
     if let Some(h) = holder {
-        set(h, old.unwrap_or(NO_KEY));
+        set(h, if swap { old } else { None });
+    }
+}
+
+/// Takes an action's key away.
+pub fn unbind(binds: &mut Bound, action: char) {
+    binds.retain(|b| b.0 != action);
+    if shipped(action).is_some() {
+        binds.push((action, None));
     }
 }
 
@@ -1408,10 +1474,7 @@ pub const SHORTCUTS: [(&str, Keys); 5] = [
         &[
             ("Up / Down", "Select; Page Up, Page Down, Home and End jump"),
             ("Enter", "Load the selected track"),
-            ("Shift+Left / Right", "Load onto the left or right deck"),
-            ("Shift+Alt+Left / Right", "Unload the left or right deck, when stopped"),
-            ("Ctrl+F", "Search"),
-            ("Ctrl+N", "New playlist"),
+            ("Ctrl+O / Ctrl+Shift+O", "Load onto deck A or B"),
         ],
     ),
     (
@@ -1426,24 +1489,19 @@ pub const SHORTCUTS: [(&str, Keys); 5] = [
             ("F", "Music video full screen"),
         ],
     ),
+    ("EDITING", &[("Ctrl+Z", "Undo, in Prepare"), ("Ctrl+Shift+Z or Ctrl+Y", "Redo")]),
     (
         "APP",
         &[
             ("? or F1", "These keys"),
             ("Tab / Shift+Tab", "Next or previous page"),
             ("Space", "Decks or player"),
-            ("Ctrl+Alt+1 to 6", "Go to a page"),
-            ("Ctrl+R", "Record"),
-            ("Ctrl+,", "Settings"),
+            ("Ctrl+Alt+1 to 9 / 0", "Go to a page, as earlier versions had it"),
             ("Escape or Back", "Close the open menu"),
             ("Right click", "The menu a long press opens"),
-            ("Ctrl+= / Ctrl+-", "Zoom waveforms in or out"),
-            ("Ctrl+0", "Reset waveform zoom"),
             ("Ctrl+scroll", "Zoom a waveform"),
-            ("Ctrl+Q", "Quit"),
         ],
     ),
-    ("ON A MAC", &[("Cmd", "Does what Ctrl does")]),
 ];
 
 /// Saved values, one per option.
@@ -1829,48 +1887,74 @@ mod tests {
 
     #[test]
     fn a_moved_key_swaps_with_the_action_it_lands_on_and_goes_back() {
+        let k = Chord::char;
         let mut binds = Vec::new();
-        super::rebind(&mut binds, 'd', 'v');
-        assert_eq!(super::resolve(&binds, 'v'), Some('d'));
-        assert_eq!(super::resolve(&binds, 'z'), None);
-        super::rebind(&mut binds, 'f', 'v');
-        assert_eq!(super::resolve(&binds, 'v'), Some('f'));
-        assert_eq!(super::resolve(&binds, 'a'), Some('d'));
-        super::rebind(&mut binds, 'l', 'h');
-        assert_eq!((super::key_of(&binds, 'l'), super::key_of(&binds, ';')), (Some('h'), Some('n')));
-        super::rebind(&mut binds, 'l', 'n');
-        super::rebind(&mut binds, 'f', 'a');
-        super::rebind(&mut binds, 'd', 'z');
+        super::rebind(&mut binds, 'd', k('v'), true);
+        assert_eq!(super::resolve(&binds, k('v')), Some('d'));
+        assert_eq!(super::resolve(&binds, k('z')), None);
+        super::rebind(&mut binds, 'f', k('v'), true);
+        assert_eq!(super::resolve(&binds, k('v')), Some('f'));
+        assert_eq!(super::resolve(&binds, k('a')), Some('d'));
+        super::rebind(&mut binds, 'l', k('h'), true);
+        assert_eq!((super::key_of(&binds, 'l'), super::key_of(&binds, ';')), (Some(k('h')), Some(k('n'))));
+        super::rebind(&mut binds, 'l', k('n'), true);
+        super::rebind(&mut binds, 'f', k('a'), true);
+        super::rebind(&mut binds, 'd', k('z'), true);
         assert!(binds.is_empty(), "{binds:?}");
     }
 
     #[test]
+    fn a_chord_taken_without_a_swap_leaves_the_other_action_keyless() {
+        let mut binds = Vec::new();
+        super::rebind(&mut binds, 'd', Chord::char('f').ctrl(), false);
+        assert_eq!(super::resolve(&binds, Chord::char('f').ctrl()), Some('d'), "Ctrl+F now plays deck A");
+        assert_eq!(super::key_of(&binds, 'F'), None, "and search has no key");
+        assert_eq!(super::resolve(&binds, Chord::char('z')), None, "nor is play left on Z");
+        super::unbind(&mut binds, 'd');
+        assert_eq!(super::key_of(&binds, 'd'), None);
+        assert_eq!(super::act(&binds, Chord::char('z').shift()), None);
+    }
+
+    #[test]
     fn every_shipped_key_reaches_one_action_and_no_two_share_one() {
-        let all: Vec<(char, char)> = super::BINDS.iter().flat_map(|g| g.1.iter().map(|k| (k.0, k.1))).collect();
+        let all: Vec<(char, Chord)> = super::BINDS.iter().flat_map(|g| g.1.iter().map(|k| (k.0, k.1))).collect();
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert!(a.0 != b.0 && a.1 != b.1, "{a:?} and {b:?} clash");
             }
             assert_eq!(super::resolve(&[], a.1), Some(a.0), "{a:?}");
             assert_eq!(super::key_of(&[], a.0), Some(a.1));
+            assert!(!a.1.reserved(a.0 == 'K'), "{a:?} is the system's");
+        }
+        // The player's own keys are its alone: the deck keys do nothing there.
+        for (_, keys) in SHORTCUTS.iter().filter(|g| g.0 != "PLAYER") {
+            for (fixed, _) in keys.iter() {
+                let moved = all.iter().any(|a| a.1.shown().eq_ignore_ascii_case(fixed));
+                assert!(!moved, "{fixed} is listed as fixed and as movable");
+            }
         }
     }
 
     #[test]
     fn a_key_set_under_the_earlier_map_still_wins() {
+        let k = |c| Some(Chord::char(c));
         // Saved before this map: play on deck A put on P, and the headphones of deck A on Q.
-        let binds = [('d', 'p'), ('t', 'q')];
-        assert_eq!(super::resolve(&binds, 'p'), Some('d'));
-        assert_eq!(super::resolve(&binds, 'q'), Some('t'));
-        assert_eq!(super::key_of(&binds, 'd'), Some('p'));
-        assert_eq!(super::key_of(&binds, 't'), Some('q'));
+        let binds = [('d', k('p')), ('t', k('q'))];
+        assert_eq!(super::resolve(&binds, Chord::char('p')), Some('d'));
+        assert_eq!(super::resolve(&binds, Chord::char('q')), Some('t'));
+        assert_eq!(super::key_of(&binds, 'd'), k('p'));
+        assert_eq!(super::key_of(&binds, 't'), k('q'));
         assert_eq!(super::key_of(&binds, 'k'), None, "the beat jump shipped on P gives way to the DJ's own choice");
         assert_eq!(super::key_of(&binds, '1'), None, "and so does sync, shipped on Q");
-        assert_eq!(super::resolve(&binds, 'z'), None, "play is not on its new key as well");
+        assert_eq!(super::resolve(&binds, Chord::char('z')), None, "play is not on its new key as well");
+        assert_eq!(super::act(&binds, Chord::char('p').shift()), Some('d'), "Shift with P is play's own layer");
         // Moving the one that gave way puts it back without losing what he set.
         let mut binds = binds.to_vec();
-        super::rebind(&mut binds, '1', 'b');
-        assert_eq!((super::resolve(&binds, 'b'), super::resolve(&binds, 'q')), (Some('1'), Some('t')));
+        super::rebind(&mut binds, '1', Chord::char('b'), true);
+        assert_eq!(
+            (super::resolve(&binds, Chord::char('b')), super::resolve(&binds, Chord::char('q'))),
+            (Some('1'), Some('t'))
+        );
     }
 
     use super::*;

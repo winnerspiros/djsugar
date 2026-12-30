@@ -132,7 +132,7 @@ pub fn key(text: &mut String, c: &mut Caret, key: Key, m: Mods) -> Option<bool> 
 mod tests {
     use super::*;
 
-    const NONE: Mods = Mods { shift: false, ctrl: false, alt: false };
+    const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, meta: false };
 
     #[test]
     fn typing_goes_in_at_the_caret_and_replaces_what_is_chosen() {

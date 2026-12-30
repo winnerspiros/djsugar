@@ -28,7 +28,7 @@ const VIEWS: [&str; 10] = ["DJ", "WAVE", "LIB", "FX", "STREAM", "CTL", "PREP", "
 /// Every page of the lighting console, with every fixture picked and lit so the programmer shows.
 fn light_pages(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     if !ui.tap("View(Light)") {
-        ui.key(Key::Char('8'), Mods { ctrl: true, alt: true, shift: false });
+        ui.key(Key::Char('8'), Mods { ctrl: true, alt: true, shift: false, meta: false });
     }
     ui.render(r);
     ui.tap("Light(Console)");
@@ -234,7 +234,7 @@ fn fit(out: &Path) {
         for (n, view) in [(1, "dj"), (3, "player")] {
             let tab = if n == 1 { "View(Dj)" } else { "View(Lib)" };
             if w as f32 / scale >= 1100.0 {
-                ui.key(Key::Char(char::from(b'0' + n)), Mods { ctrl: true, alt: true, shift: false });
+                ui.key(Key::Char(char::from(b'0' + n)), Mods { ctrl: true, alt: true, shift: false, meta: false });
             } else if !ui.tap(tab) {
                 via_decks(&mut ui, &mut r, tab);
             }
@@ -525,7 +525,7 @@ fn main() {
             if wide {
                 let n = VIEWS.iter().position(|v| *v == view).unwrap_or(0);
                 let digit = if n == 9 { '0' } else { char::from(b'1' + n as u8) };
-                ui.key(Key::Char(digit), Mods { ctrl: true, alt: true, shift: false });
+                ui.key(Key::Char(digit), Mods { ctrl: true, alt: true, shift: false, meta: false });
             } else if !ui.tap(&tab) && !via_decks(&mut ui, &mut r, &tab) {
                 faults.push(format!("{name}: no {view} tab"));
                 continue;
@@ -922,7 +922,7 @@ fn main() {
             }
             // The effects bar: a slot's list opens, a pick loads it and turns it on.
             if !ui.targets().iter().any(|(t, _)| t == "FxName(0, 0)") {
-                ui.key(Key::Char('5'), Mods { ctrl: true, ..Mods::default() });
+                ui.key(Key::Char('e'), Mods { ctrl: true, ..Mods::default() });
                 ui.render(&mut r);
             }
             if ui.tap("FxName(0, 0)") {
@@ -1031,7 +1031,7 @@ fn view_name(v: &str) -> &str {
 /// Tap the hub field, type, lose focus, come back and type more: the text must survive.
 fn typing(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, out: &Path, faults: &mut Vec<String>) {
     if !ui.tap("View(Stream)") {
-        ui.key(Key::Char('5'), Mods { ctrl: true, alt: true, shift: false });
+        ui.key(Key::Char('5'), Mods { ctrl: true, alt: true, shift: false, meta: false });
     }
     ui.render(r);
     // Spotify asks for a sign-in before it lists anything; the query is still empty, so no service is asked.
@@ -1107,7 +1107,7 @@ fn searching(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, out: &Path, faults: 
     };
     let has = |ui: &Ui, t: &str| ui.targets().iter().any(|h| h.0 == t);
     if !ui.tap("View(Dj)") {
-        ui.key(Key::Char('1'), Mods { ctrl: true, alt: true, shift: false });
+        ui.key(Key::Char('1'), Mods { ctrl: true, alt: true, shift: false, meta: false });
     }
     ui.render(r);
     if !ui.tap("SearchFocus") {
@@ -1383,7 +1383,7 @@ fn history(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &m
 fn menu(ui: &mut Ui, r: &mut Renderer<'_>, name: &str, faults: &mut Vec<String>) {
     // Prepare holds the DJ's library; Listen is the player.
     if !ui.tap("View(Ctl)") {
-        ui.key(Key::Char('6'), Mods { ctrl: true, alt: true, shift: false });
+        ui.key(Key::Char('6'), Mods { ctrl: true, alt: true, shift: false, meta: false });
     }
     // The typed shot left a search; clear it so every track shows.
     ui.key(Key::Escape, Mods::default());
@@ -1641,7 +1641,14 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
         if tap.starts_with("Bind") {
             // Play (action 'd') ships on Z since the keys were laid out where DJs' fingers know them.
             let moved = shot.is_empty();
-            ui.key(Key::Char(if moved { 'z' } else { 'p' }), Mods::default());
+            let k = Key::Char(if moved { 'z' } else { 'p' });
+            ui.key(k, Mods::default());
+            ui.key_up(k);
+            // P and Z are each another action's: the page asks, and a swap moves both.
+            ui.render(r);
+            if !ui.tap("BindSwap") {
+                faults.push(format!("{name}: no question when the key was taken"));
+            }
             if ui.moved_keys() == moved {
                 faults.push(format!("{name}: the key for play did not move {}", if moved { "back" } else { "to P" }));
             }

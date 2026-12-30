@@ -479,6 +479,16 @@ pub enum Target {
     /// Waits for the key to put an action on, by the key it shipped on; and every key back as shipped.
     Bind(char),
     BindReset,
+    /// Takes an action's key away; puts Escape itself on the action waiting for a key.
+    BindClear(char),
+    BindEscape,
+    /// The chord asked for is another action's: swap the two, take it from that one, or leave both.
+    BindSwap,
+    BindTake,
+    BindKeep,
+    /// The keyboard page's search field, and the sheet of every key in use.
+    BindFind,
+    KeysHelp,
     PickerClose,
     /// Starts a take from the microphone for the pad being picked, or ends the one running.
     SoundRec,
@@ -1724,8 +1734,11 @@ pub enum Key {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
     pub shift: bool,
+    /// Ctrl, or Cmd on a Mac.
     pub ctrl: bool,
     pub alt: bool,
+    /// The system key: Windows or Super, or Control on a Mac.
+    pub meta: bool,
 }
 
 /// A shifted symbol back to its key on a US layout, as the keyboard map names keys.
@@ -2354,11 +2367,13 @@ pub struct State {
     pub mixes: usize,
     /// The collection's health, counted after each look through the folders and when the settings open.
     pub health: library::Health,
-    /// Keys moved from where they shipped, and the shipped key of the action now waiting for its new key.
-    pub binds: Vec<(char, char)>,
+    /// Keys moved from where they shipped, and the name of the action now waiting for its new key.
+    pub binds: crate::settings::Bound,
     pub binding: Option<char>,
+    /// The chord being put on that action, the question when it is taken, and the keyboard page's search.
+    pub capture: crate::chord::Capture,
     /// The keys down now, each with what ends when it goes up; a key down already does not act again.
-    pub held_keys: Vec<(char, Held)>,
+    pub held_keys: Vec<(Key, Held)>,
     /// The list track waiting or playing on each deck; it stays on the list until it has played.
     pub mix_held: [Option<String>; 2],
     /// The tracks Auto pick chose or followed lately, not to be chosen again yet.
@@ -2818,6 +2833,7 @@ impl State {
             spread: false,
             binds: crate::store::load_keys(),
             binding: None,
+            capture: Default::default(),
             held_keys: Vec::new(),
             mix_held: [None, None],
             mix_picked: Vec::new(),
@@ -9216,6 +9232,12 @@ impl State {
             || self.view == View::Prepare && self.prepare.find.typing.is_some()
             || self.light_typing()
             || self.create_typing()
+            || self.bind_finding()
+    }
+
+    /// Whether what is typed goes to the keyboard page's search.
+    fn bind_finding(&self) -> bool {
+        self.capture.finding && self.prefs == Some(usize::from(KEYS_PAGE))
     }
 
     /// Whether what is typed goes to a field of the Lighting tab.
@@ -9314,6 +9336,8 @@ impl State {
             Field::Light
         } else if self.create_typing() {
             Field::Create
+        } else if self.bind_finding() {
+            Field::Binds
         } else {
             Field::Query
         }
@@ -9332,6 +9356,7 @@ impl State {
             Field::Prep => self.prepare.find.text_mut(),
             Field::Light => &mut self.lights.text,
             Field::Create => &mut self.create.find,
+            Field::Binds => &mut self.capture.find,
         }
     }
 
@@ -9343,7 +9368,7 @@ impl State {
                     self.name_buf.truncate(cut);
                 }
             }
-            Field::Hub | Field::Ed | Field::Create => {}
+            Field::Hub | Field::Ed | Field::Create | Field::Binds => {}
             Field::Listen => self.listen.type_words(|_| {}),
             Field::Prep => self.prepare.find.typed(),
             Field::Light => self.lights.typed(),
@@ -9371,6 +9396,7 @@ impl State {
             Field::Prep => self.prepare.find.text(),
             Field::Light => &self.lights.text,
             Field::Create => &self.create.find,
+            Field::Binds => &self.capture.find,
         };
         (text.clone(), self.caret.anchor, self.caret.at)
     }
@@ -9425,8 +9451,10 @@ impl State {
 
     /// A key let go: ends what it started, whatever modifier went up first.
     pub fn key_up(&mut self, key: Key) {
-        let Key::Char(c) = key else { return };
-        let c = unshift(c).to_ascii_lowercase();
+        if let (Some(action), Some(chord)) = (self.binding, self.capture.pending.take()) {
+            self.bind_to(action, chord);
+        }
+        let c = crate::chord::Chord::of(key, Mods::default()).key;
         while let Some(i) = self.held_keys.iter().position(|h| h.0 == c) {
             let (_, h) = self.held_keys.swap_remove(i);
             self.let_go(h);
@@ -9563,6 +9591,10 @@ impl State {
     }
 
     fn key_press(&mut self, key: Key, m: Mods) {
+        if let Some(action) = self.binding {
+            self.capture_key(action, key, m);
+            return;
+        }
         if key == Key::Escape {
             if !self.dismiss() {
                 self.bare_back();
@@ -9597,13 +9629,6 @@ impl State {
             }
             return;
         }
-        if let Some(action) = self.binding.take() {
-            if let (Key::Char(c), false) = (key, m.ctrl) {
-                crate::settings::rebind(&mut self.binds, action, unshift(c).to_ascii_lowercase());
-                crate::store::save_keys(&self.binds);
-            }
-            return;
-        }
         // Over full screen the search takes every key: Ctrl+S closes it, and nothing else of the player's acts.
         if self.film_finding() {
             match key {
@@ -9613,8 +9638,11 @@ impl State {
             }
             return;
         }
-        if m.ctrl {
-            self.shortcut(key, m);
+        let chord = crate::chord::Chord::of(key, m);
+        if m.ctrl || m.meta {
+            if !self.bound_key(chord, key, m) {
+                self.shortcut(key, m);
+            }
             return;
         }
         if self.hub_typing() {
@@ -9667,6 +9695,9 @@ impl State {
             }
             return;
         }
+        if self.bound_key(chord, key, m) {
+            return;
+        }
         match key {
             Key::Backspace => {
                 let mut q = std::mem::take(&mut self.query);
@@ -9686,14 +9717,6 @@ impl State {
             Key::PageDown => self.select_by(10),
             Key::Home => self.select_by(isize::MIN / 2),
             Key::End => self.select_by(isize::MAX / 2),
-            Key::Left | Key::Right if m.shift => {
-                let d = self.fore()[usize::from(key == Key::Right)];
-                if m.alt {
-                    self.press(Target::Eject(d), 0.0, 0.0);
-                } else {
-                    self.load_pick(d);
-                }
-            }
             Key::Tab => self.next_view(if m.shift { -1 } else { 1 }),
             // In the player the space bar plays and pauses, as in every player; from the decks it goes there.
             Key::Space if self.view == View::Lib => self.listen_toggle(),
@@ -9702,16 +9725,14 @@ impl State {
             Key::NextTrack if self.view == View::Lib => self.listen_next(),
             Key::PrevTrack if self.view == View::Lib => self.listen_prev(false),
             Key::F(n) => self.function_key(n, m),
-            Key::Char(c) if unshift(c) == '/' && (m.shift || c == '?') => {
-                self.press(Target::Prefs(KEYS_PAGE), 0.0, 0.0)
-            }
+            Key::Char(c) if unshift(c) == '/' && (m.shift || c == '?') => self.capture.help = !self.capture.help,
             // The player is no deck: a letter typed there with no field to take it must never load or skip a song.
             Key::Char(c) if self.view == View::Lib => {
                 if m.alt || !self.player_key(c) {
                     crate::log::note(&format!("keyboard: {c:?} is no key of the player's: left alone"));
                 }
             }
-            Key::Char(c) => self.deck_key(c, m),
+            Key::Char(_) => {}
             Key::Escape | Key::Delete | Key::Left | Key::Right | Key::PlayPause | Key::NextTrack | Key::PrevTrack => {}
         }
     }
@@ -9734,37 +9755,99 @@ impl State {
                 self.decks[d].cues[n % 5] = None;
                 self.decks[d].cue_ends[n % 5] = None;
             }
-            'f' => {
-                self.press(Target::View(View::Lib), 0.0, 0.0);
+            's' if self.view == View::Lib && self.listen.film_whole => self.film_find(true),
+            'o' => self.load_pick(usize::from(m.shift)),
+            n @ '0'..='9' if m.alt => {
+                let pages = crate::settings::BINDS.iter().find(|g| g.0 == "PAGES").map_or(&[][..], |g| g.1);
+                if let Some(p) = pages.get((n as usize + 9 - '1' as usize) % 10) {
+                    self.app_key(p.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The action on a chord pressed, if the DJ or the shipped map put one there; false when none is.
+    fn bound_key(&mut self, chord: crate::chord::Chord, key: Key, m: Mods) -> bool {
+        let Some(a) = crate::settings::act(&self.binds, chord) else { return false };
+        if keymap(a).is_some() {
+            // The player is no deck: a deck key there must never load or skip a song.
+            if self.view == View::Lib {
+                return false;
+            }
+            self.deck_key(a, key, m);
+            return true;
+        }
+        self.app_key(a)
+    }
+
+    /// An action of the app's own, by its saved name; false for a name that is none.
+    fn app_key(&mut self, a: char) -> bool {
+        const VIEWS: [(char, View); 10] = [
+            ('A', View::Dj),
+            ('B', View::Wave),
+            ('D', View::Lib),
+            ('Y', View::Fx),
+            ('G', View::Stream),
+            ('H', View::Ctl),
+            ('5', View::Prepare),
+            ('0', View::Light),
+            ('-', View::Create),
+            ('=', View::Games),
+        ];
+        let tap = |s: &mut Self, t: Target| s.press(t, 0.0, 0.0);
+        match a {
+            'L' | 'I' => self.load_pick(self.fore()[usize::from(a == 'I')]),
+            'J' | 'M' => tap(self, Target::Eject(self.fore()[usize::from(a == 'M')])),
+            'F' => {
+                tap(self, Target::View(View::Lib));
                 self.search_focus = true;
             }
-            'n' => self.press(Target::NewPlaylist, 0.0, 0.0),
-            's' if self.view == View::Lib && self.listen.film_whole => self.film_find(true),
-            'r' if self.view == View::Lib => self.press(Target::ListenAlike, 0.0, 0.0),
-            'r' => self.press(Target::Record, 0.0, 0.0),
-            'o' => self.load_pick(usize::from(m.shift)),
-            ',' => self.press(Target::Prefs(0), 0.0, 0.0),
-            '=' | '+' => self.press(Target::WaveZoom(1), 0.0, 0.0),
-            '-' => self.press(Target::WaveZoom(-1), 0.0, 0.0),
-            '0' if m.alt => self.press(Target::View(View::Games), 0.0, 0.0),
-            '0' => self.press(Target::WaveZoom(0), 0.0, 0.0),
-            n @ '1'..='9' if m.alt => {
-                const VIEWS: [View; 9] = [
-                    View::Dj,
-                    View::Wave,
-                    View::Lib,
-                    View::Fx,
-                    View::Stream,
-                    View::Ctl,
-                    View::Prepare,
-                    View::Light,
-                    View::Create,
-                ];
-                self.press(Target::View(VIEWS[n as usize - '1' as usize]), 0.0, 0.0);
+            'N' => tap(self, Target::NewPlaylist),
+            '?' => self.capture.help = !self.capture.help,
+            'O' => tap(self, Target::Prefs(0)),
+            'E' if self.view == View::Lib => tap(self, Target::ListenAlike),
+            'E' => tap(self, Target::Record),
+            'C' => tap(self, Target::ToggleFx),
+            'W' => tap(self, Target::WaveZoom(1)),
+            'X' => tap(self, Target::WaveZoom(-1)),
+            'Z' => tap(self, Target::WaveZoom(0)),
+            'K' => self.ask_quit(),
+            a => match VIEWS.iter().find(|v| v.0 == a) {
+                Some(&(_, v)) => tap(self, Target::View(v)),
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// A press while an action waits for its key: Escape gives up, Backspace takes the key away, and any other
+    /// key, with the modifiers held, is kept for when it goes up.
+    fn capture_key(&mut self, action: char, key: Key, m: Mods) {
+        match key {
+            Key::Escape => {
+                self.binding = None;
+                self.capture.pending = None;
             }
-            '5' => self.press(Target::ToggleFx, 0.0, 0.0),
-            'q' => self.ask_quit(),
-            _ => {}
+            Key::Backspace if m == Mods::default() => self.press(Target::BindClear(action), 0.0, 0.0),
+            k => self.capture.pending = Some(crate::chord::Chord::of(k, m)),
+        }
+    }
+
+    /// Puts the waiting action on `chord`, unless the system keeps it or another action has it: then the page asks.
+    fn bind_to(&mut self, action: char, chord: crate::chord::Chord) {
+        self.capture.refused = None;
+        if chord.reserved(crate::settings::shipped(action) == Some(chord)) {
+            self.capture.refused = Some(chord);
+            return;
+        }
+        self.binding = None;
+        match crate::settings::resolve(&self.binds, chord).filter(|&h| h != action) {
+            Some(holder) => self.capture.clash = Some((action, chord, holder)),
+            None => {
+                crate::settings::rebind(&mut self.binds, action, chord, true);
+                crate::store::save_keys(&self.binds);
+            }
         }
     }
 
@@ -9791,14 +9874,14 @@ impl State {
     }
 
     /// The movable keys, each with its Shift action; Alt reaches hot cues 5 to 8 and small tempo steps.
-    fn deck_key(&mut self, c: char, m: Mods) {
-        let shift = m.shift || unshift(c) != c;
-        let c = unshift(c).to_ascii_lowercase();
+    fn deck_key(&mut self, action: char, key: Key, m: Mods) {
+        let c = crate::chord::Chord::of(key, m);
+        let shift = c.shift;
         // A key held down repeats on some keyboards and systems: it acts once until let go.
-        if self.held_keys.iter().any(|h| h.0 == c) {
+        if self.held_keys.iter().any(|h| h.0 == c.key) {
             return;
         }
-        let Some(a) = crate::settings::resolve(&self.binds, c).and_then(keymap) else { return };
+        let Some(a) = keymap(action) else { return };
         use KeyAct as A;
         let held = match a.on_fore(self.fore()) {
             A::Play(d) if shift => {
@@ -9889,7 +9972,7 @@ impl State {
                 Held::Key
             }
         };
-        self.held_keys.push((c, held));
+        self.held_keys.push((c.key, held));
     }
 
     /// F1 shows the keys; F4 and F9 bring deck C or D forward on their side; F5 and F10 lock the key of the left
@@ -12236,7 +12319,7 @@ impl State {
         self.press(t, 0.0, 0.0);
     }
 
-    fn press(&mut self, t: Target, x: f32, y: f32) {
+    pub(crate) fn press(&mut self, t: Target, x: f32, y: f32) {
         // Any gesture on the app's own controls counts as the listener's hands for Flow's remix moments.
         self.flow_touch = Some(crate::clock::now());
         if let Target::Eq(t) = t {
@@ -12705,14 +12788,43 @@ impl State {
                     *l = !*l;
                 }
             }
-            Target::Bind(action) => self.binding = (self.binding != Some(action)).then_some(action),
+            Target::Bind(action) => {
+                self.binding = (self.binding != Some(action)).then_some(action);
+                self.capture =
+                    crate::chord::Capture { find: std::mem::take(&mut self.capture.find), ..Default::default() };
+            }
             Target::BindReset => {
                 self.binds.clear();
                 self.binding = None;
+                self.capture.clash = None;
                 crate::store::save_keys(&self.binds);
             }
+            Target::BindClear(action) => {
+                self.binding = None;
+                crate::settings::unbind(&mut self.binds, action);
+                crate::store::save_keys(&self.binds);
+            }
+            Target::BindEscape => {
+                if let Some(action) = self.binding {
+                    self.bind_to(action, crate::chord::Chord::on(Key::Escape));
+                }
+            }
+            Target::BindSwap | Target::BindTake => {
+                if let Some((action, chord, _)) = self.capture.clash.take() {
+                    crate::settings::rebind(&mut self.binds, action, chord, matches!(t, Target::BindSwap));
+                    crate::store::save_keys(&self.binds);
+                }
+            }
+            Target::BindKeep => self.capture.clash = None,
+            Target::BindFind => {
+                self.binding = None;
+                self.capture.finding = true;
+                self.caret = crate::edit::Caret::end(&self.capture.find);
+            }
+            Target::KeysHelp => self.capture.help = false,
             Target::PrefsClose => {
                 self.binding = None;
+                self.capture.finding = false;
                 self.ctl_pick = None;
                 if self.pref_menu.take().is_none() && self.page_menu.take().is_none() {
                     self.prefs = None;
@@ -15316,6 +15428,8 @@ enum Field {
     /// A word typed in Lighting: a search, a group's name or what a lamp asks.
     Light,
     Create,
+    /// The keyboard page's search.
+    Binds,
 }
 
 pub const LISTEN_HOME: u8 = 0;
@@ -19699,7 +19813,7 @@ pub(crate) mod tests {
         use super::*;
         let mut s = State::new(None, |_| None, None, 48_000);
         // Saved under the earlier map: deck A's headphones moved to Q, which now ships as sync.
-        s.binds = vec![('t', 'q')];
+        s.binds = vec![('t', Some(crate::chord::Chord::char('q')))];
         tap(&mut s, 'q');
         assert!(s.decks[0].pfl);
         tap(&mut s, 'x');
@@ -19734,20 +19848,25 @@ pub(crate) mod tests {
         use super::*;
         let mut s = State::new(None, |_| None, None, 48_000);
         s.key(Key::Char('/'), Mods { shift: true, ..Mods::default() });
-        assert_eq!(s.prefs, Some(usize::from(KEYS_PAGE)), "? opens the keys");
+        assert!(s.capture.help, "? shows the keys at a glance");
         s.key(Key::Escape, Mods::default());
-        assert_eq!(s.prefs, None);
+        assert!(!s.capture.help);
+        s.key(Key::Char('/'), Mods { ctrl: true, ..Mods::default() });
+        assert!(s.capture.help, "and so does Ctrl+/");
+        s.key(Key::Escape, Mods::default());
         s.key(Key::F(1), Mods::default());
         assert_eq!(s.prefs, Some(usize::from(KEYS_PAGE)), "and so does F1");
         let rows = crate::settings::page(usize::from(KEYS_PAGE), &[], 0, "", (&[], 0));
         let binds = rows.iter().filter(|r| matches!(r, crate::settings::Row::Bind(..))).count();
-        let fixed = rows.iter().filter(|r| matches!(r, crate::settings::Row::Info(..))).count();
+        let fixed = rows.iter().filter(|r| matches!(r, crate::settings::Row::Fixed(..))).count();
         let movable: usize = crate::settings::BINDS.iter().map(|g| g.1.len()).sum();
         let listed: usize = crate::settings::SHORTCUTS.iter().map(|g| g.1.len()).sum();
         assert_eq!((binds, fixed), (movable, listed));
         for g in crate::settings::BINDS {
             for k in g.1 {
-                assert!(keymap(k.0).is_some(), "{k:?} does something");
+                s.view = View::Wave;
+                let m = Mods { ctrl: k.1.ctrl, shift: k.1.shift, alt: k.1.alt, meta: k.1.meta };
+                assert!(s.bound_key(k.1, k.1.key, m), "{k:?} does something");
             }
         }
     }

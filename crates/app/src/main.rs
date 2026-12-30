@@ -61,7 +61,8 @@ mod linux {
                             None => return false,
                         },
                     };
-                    let mods = Mods { shift: mods & 1 != 0, ctrl: mods & 4 != 0, alt: mods & 8 != 0 };
+                    let mods =
+                        Mods { shift: mods & 1 != 0, ctrl: mods & 4 != 0, alt: mods & 8 != 0, meta: mods & 64 != 0 };
                     let placed =
                         |c: char, ctrl: bool| Key::Char(djsugar::keys::deck_char(c, djsugar::keys::x11(code), ctrl));
                     match key {

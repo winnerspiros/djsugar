@@ -508,14 +508,23 @@ pub fn load_genres() -> Vec<(String, Vec<String>)> {
 }
 
 /// The keys moved from where they shipped: each the shipped key and the key its action is on now.
-pub fn save_keys(binds: &[(char, char)]) {
-    let lists: Vec<_> = binds.iter().map(|b| (b.0.to_string(), vec![b.1.to_string()])).collect();
+pub fn save_keys(binds: &[(char, Option<crate::chord::Chord>)]) {
+    let saved = |c: Option<crate::chord::Chord>| c.map_or_else(|| "none".to_owned(), crate::chord::Chord::save);
+    let lists: Vec<_> = binds.iter().map(|b| (b.0.to_string(), vec![saved(b.1)])).collect();
     save_lists("keys.tsv", &lists);
 }
 
-pub fn load_keys() -> Vec<(char, char)> {
-    let pair = |(a, b): (String, Vec<String>)| Some((a.chars().next()?, b.first()?.chars().next()?));
-    load_lists("keys.tsv").into_iter().filter_map(pair).collect()
+/// The keys the DJ moved; a single character saved by earlier versions reads as that key alone.
+pub fn load_keys() -> crate::settings::Bound {
+    keys_from(load_lists("keys.tsv"))
+}
+
+fn keys_from(lists: Vec<(String, Vec<String>)>) -> crate::settings::Bound {
+    let pair = |(a, b): (String, Vec<String>)| {
+        let k = b.first()?;
+        Some((a.chars().next()?, if k == "none" { None } else { crate::chord::Chord::parse(k) }))
+    };
+    lists.into_iter().filter_map(pair).collect()
 }
 
 /// The view the app was left on, for it to open on again; written as it changes, so a forced close keeps it.
@@ -631,6 +640,20 @@ fn load_lists(file: &str) -> Vec<(String, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_saved_by_earlier_versions_load_as_keys_alone() {
+        use crate::chord::Chord;
+        let old = |a: &str, k: &str| (a.to_owned(), vec![k.to_owned()]);
+        let got = keys_from(vec![old("d", "p"), old("t", "\0"), old("V", "\\"), old("F", "ctrl+shift+g")]);
+        let want = [
+            ('d', Some(Chord::char('p'))),
+            ('t', None),
+            ('V', Some(Chord::char('\\'))),
+            ('F', Some(Chord::char('g').ctrl().shift())),
+        ];
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn levels_read_back_as_kept_and_full_where_missing() {

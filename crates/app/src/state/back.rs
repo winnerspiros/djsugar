@@ -10,7 +10,7 @@ impl State {
     }
 
     fn close_popup(&mut self) -> bool {
-        if std::mem::take(&mut self.quit_ask) {
+        if std::mem::take(&mut self.quit_ask) || std::mem::take(&mut self.capture.help) {
             return true;
         }
         if self.listen.eq.open {
@@ -69,7 +69,7 @@ impl State {
 
     /// The field typed in is left, its words kept where it keeps them.
     fn leave_field(&mut self) -> bool {
-        if self.binding.take().is_some() {
+        if self.binding.take().is_some() || self.capture.clash.take().is_some() {
             return true;
         }
         if let Some(e) = self.editor.as_mut().filter(|e| e.typing.is_some()) {
@@ -88,6 +88,8 @@ impl State {
             self.listen.typing = false;
         } else if self.view == View::Prepare && self.prepare.find.typing.is_some() {
             self.prepare.find.typing = None;
+        } else if self.bind_finding() {
+            self.capture.finding = false;
         } else if self.search_focus || self.browser.is_some() {
             self.clear_search();
         } else {

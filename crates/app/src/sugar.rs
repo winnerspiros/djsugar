@@ -391,6 +391,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     beat_menu(p, s, w, h);
     fx_edit(p, s, w, h);
     quit_ask(p, s, w, h);
+    keys_help(p, s, w, h);
     crate::interop::draw(p, s, w, h);
     crate::prefs::app_menu(p, s, w, h);
     crate::prefs::overlay(p, s, w, h);
@@ -3829,6 +3830,43 @@ fn quit_ask(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let bw = ((r.w - 46.0) * 0.5).min(140.0);
     button(p, s, Rect::new(r.x + 18.0, r.y + r.h - 54.0, bw, 36.0), "CANCEL", false, ACCENT, Target::QuitCancel);
     button(p, s, Rect::new(r.x + r.w - 18.0 - bw, r.y + r.h - 54.0, bw, 36.0), "QUIT", true, WARN, Target::QuitNow);
+}
+
+/// Every key in use at a glance, in columns over the page; a tap anywhere closes it.
+fn keys_help(p: &mut Painter, s: &mut State, w: f32, h: f32) {
+    if !s.capture.help {
+        return;
+    }
+    p.layer();
+    p.rect(0.0, 0.0, w, h, 0.0, fade(rgb(0x000000), 0xc8));
+    hit(s, Rect::new(0.0, 0.0, w, h), Target::KeysHelp);
+    let r = Rect::new(16.0, 16.0, w - 32.0, h - 32.0);
+    theme::card(p, r, ACCENT);
+    p.text(r.x + 18.0, r.y + 30.0, Style { px: 16.0, ..TITLE }, "Keys");
+    let mut lines: Vec<(String, &str)> = Vec::new();
+    for (heading, keys) in crate::settings::BINDS {
+        lines.push((String::new(), heading));
+        for k in keys.iter() {
+            if let Some(c) = crate::settings::key_of(&s.binds, k.0) {
+                lines.push((c.shown(), k.2));
+            }
+        }
+    }
+    let (row, col_w) = (17.0, 300.0);
+    let per = (((r.h - 60.0) / row) as usize).max(1);
+    let cols = ((r.w - 36.0) / col_w).max(1.0) as usize;
+    let held = Style::new(11.0, Weight::Semibold, ACCENT);
+    let what = Style::new(11.0, Weight::Regular, theme::TEXT);
+    for (i, (chord, name)) in lines.iter().take(per * cols).enumerate() {
+        let x = r.x + 18.0 + (i / per) as f32 * col_w;
+        let y = r.y + 58.0 + (i % per) as f32 * row;
+        if chord.is_empty() {
+            p.text(x, y, Style::new(10.0, Weight::Bold, theme::DIM), name);
+        } else {
+            p.text_in(x, y, 104.0, held, chord);
+            p.text_in(x + 110.0, y, col_w - 122.0, what, name);
+        }
+    }
 }
 
 /// Sample picker over everything: tap a sound to hear it on the pad.

@@ -51,5 +51,64 @@ mod tests {
         s.key(chi, Mods::default());
         s.key_up(chi);
         assert!(s.decks[0].pfl, "chi, where X is, turns deck A's headphones on as X does");
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        s.key(Key::Char(super::deck_char('φ', super::x11(41), true)), ctrl);
+        assert!(s.search_focus, "Ctrl with phi, where F is, opens the search");
+    }
+
+    /// Opens the keyboard page with `action` waiting, then presses `key` with `m` and lets it go.
+    fn bind(s: &mut State, action: char, key: Key, m: Mods) {
+        s.prefs = Some(3);
+        s.press(crate::state::Target::Bind(action), 0.0, 0.0);
+        s.key(key, m);
+        s.key_up(key);
+    }
+
+    #[test]
+    fn a_combination_is_bound_with_each_modifier_and_plays() {
+        use crate::chord::Chord;
+        use crate::settings::key_of;
+        let mut s = State::new(None, |_| None, None, 48_000);
+        for (m, want) in [
+            (Mods { ctrl: true, ..Mods::default() }, Chord::char('j').ctrl()),
+            (Mods { shift: true, alt: true, ..Mods::default() }, Chord::char('j').shift().alt()),
+            (Mods { meta: true, ..Mods::default() }, Chord { meta: true, ..Chord::char('j') }),
+            (Mods::default(), Chord::on(Key::F(3))),
+        ] {
+            let key = if want.key == Key::F(3) { Key::F(3) } else { Key::Char('j') };
+            bind(&mut s, 't', key, m);
+            assert_eq!(key_of(&s.binds, 't'), Some(want), "{m:?}");
+        }
+        assert_eq!(s.binding, None, "each one ends the wait");
+        s.prefs = None;
+        s.key(Key::F(3), Mods::default());
+        assert!(s.decks[0].pfl, "F3 now turns deck A's headphones on");
+        bind(&mut s, 't', Key::Escape, Mods::default());
+        assert_eq!(key_of(&s.binds, 't'), Some(Chord::on(Key::F(3))), "Escape gives up and keeps the key");
+        bind(&mut s, 't', Key::Backspace, Mods::default());
+        assert_eq!(key_of(&s.binds, 't'), None, "Backspace takes it away");
+    }
+
+    #[test]
+    fn a_taken_chord_asks_and_a_system_one_is_refused() {
+        use crate::chord::Chord;
+        use crate::settings::{key_of, resolve};
+        let mut s = State::new(None, |_| None, None, 48_000);
+        let ctrl = Mods { ctrl: true, ..Mods::default() };
+        bind(&mut s, 'd', Key::Char('f'), ctrl);
+        assert_eq!(s.capture.clash, Some(('d', Chord::char('f').ctrl(), 'F')), "Ctrl+F is the search's");
+        assert_eq!(key_of(&s.binds, 'd'), Some(Chord::char('z')), "nothing moves before the answer");
+        s.press(crate::state::Target::BindSwap, 0.0, 0.0);
+        assert_eq!(resolve(&s.binds, Chord::char('f').ctrl()), Some('d'));
+        assert_eq!(key_of(&s.binds, 'F'), Some(Chord::char('z')), "a swap gives search play's old key");
+        bind(&mut s, 'l', Key::Char('z'), Mods::default());
+        s.press(crate::state::Target::BindTake, 0.0, 0.0);
+        assert_eq!(key_of(&s.binds, 'F'), None, "taking it leaves search without one");
+        if !cfg!(target_os = "macos") {
+            bind(&mut s, 'l', Key::F(4), Mods { alt: true, ..Mods::default() });
+            assert_eq!(s.capture.refused, Some(Chord::on(Key::F(4)).alt()));
+            assert_eq!(s.binding, Some('l'), "and it waits for another");
+            assert_eq!(key_of(&s.binds, 'l'), Some(Chord::char('z')));
+        }
     }
 }
