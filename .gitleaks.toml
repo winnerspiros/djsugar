@@ -9,6 +9,6 @@ description = "Song keys and controller key names in data, mappings and notes"
 paths = [
   '''(^|/)flow-train/data/.*\.json$''',
   '''(^|/)odj/flow-research/.*\.jsonl?$''',
-  '''(^|/)res/controllers/.*\.js$''',
+  '''(^|/)res/controllers/.*\.(js|xml)$''',
   '''(^|/)docs/parity/.*\.md$''',
 ]
