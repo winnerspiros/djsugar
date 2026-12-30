@@ -909,6 +909,9 @@ impl Prepare {
             return true;
         }
         let in_sets = self.section == SETS;
+        if in_sets && self.desk.lane.on && !self.sheet && self.lane_key(s, key, m) {
+            return true;
+        }
         let count = if in_sets { self.set().map_or(0, |x| x.songs.len()) } else { self.rows.len() };
         let step = |at: usize, d: i32| (at as i32 + d).clamp(0, count.max(1) as i32 - 1) as usize;
         match key {
@@ -1080,7 +1083,10 @@ impl Prepare {
                 self.inspector(p, s, c);
             }
         } else {
-            if a.w > 0.0 {
+            // On a phone the timeline takes the sets' column too.
+            let roomy = self.desk.lane.on && self.desk.touch && a.w > 0.0;
+            let b = if roomy { Rect::new(a.x, b.y, b.x + b.w - a.x, b.h) } else { b };
+            if a.w > 0.0 && !roomy {
                 self.set_list(p, s, a);
             }
             self.journey(p, s, b);
@@ -1414,18 +1420,8 @@ impl Prepare {
                 ),
             ),
             ("LOUDNESS", m.loudness.map_or("-".into(), |l| format!("{l:.1} LUFS   energy {} of 100", m.energy))),
-            (
-                "VOICE",
-                format!("{} register, {} tone, {delivery}, sung in {}% of the song", v.register(), v.tone(), v.share),
-            ),
-            (
-                "MEASURED",
-                if measured {
-                    "by the vocal network".into()
-                } else {
-                    "guessed from the mix, not by the vocal network".into()
-                },
-            ),
+            ("VOICE", format!("{} register, {} tone, {delivery}, {}% sung", v.register(), v.tone(), v.share)),
+            ("MEASURED", if measured { "by the vocal network".into() } else { "guessed from the mix".into() }),
             ("MOOD", format!("bright {}   dynamic {}   dense {}", m.mood.bright, m.mood.dynamic, m.mood.dense)),
         ];
         for (label, text) in lines {
