@@ -89,7 +89,7 @@ pub(super) struct Lane {
     tip: Option<usize>,
     tips: Option<(Rect, Vec<String>)>,
     /// Each song's overview from the analysis cache by path, with the set's revision it was looked for at.
-    waves: HashMap<String, (u64, Option<Heard>)>,
+    pub(super) waves: HashMap<String, (u64, Option<Heard>)>,
 }
 
 fn file_bar(m: &SongMap, second: f64) -> u32 {
@@ -695,11 +695,13 @@ impl Prepare {
         let hand = c.as_ref().is_some_and(|c| c.join.hand);
         let (fit, warn) = self.lane_fit(i);
         let flagged = self.worked.flags.iter().any(|f| f.at == i);
-        let icon_w = 22.0;
-        let full = (p.text_width(LABEL, &label).max(p.text_width(LABEL, &fit)) + 22.0 + icon_w).max(52.0);
+        let plain = (p.text_width(LABEL, &label).max(p.text_width(LABEL, &fit)) + 22.0).max(52.0);
         let fix_w = if flagged { (between - 4.0).max(40.0) + 4.0 } else { 0.0 };
         let centre = z.x + z.w * 0.5;
-        let tight = centre - full * 0.5 < room + 4.0;
+        let fits = |w: f32| centre - w * 0.5 >= room + 4.0;
+        let icon_w = if fits(plain + 22.0) { 22.0 } else { 0.0 };
+        let full = plain + icon_w;
+        let tight = !fits(full);
         let w = if tight { between - 4.0 } else { full };
         let mid = centre.max(room + 4.0 + w * 0.5).clamp(r.x + w * 0.5, r.x + r.w - w * 0.5);
         let chip_r = Rect::new(mid - w * 0.5, r.y + r.h * 0.5 - between * 0.5 + 2.0, w, between - 4.0);
@@ -728,9 +730,12 @@ impl Prepare {
                 c.as_ref().map_or(String::new(), |c| c.join.bars.to_string())
             };
             theme::centred(p, chip_r, Style { colour: TEXT, ..LABEL }, &badge);
-            return chip_r.x + chip_r.w;
+            if flagged {
+                self.lane_fix(p, s, i, Rect::new(chip_r.x + chip_r.w + 4.0, chip_r.y, fix_w - 4.0, chip_r.h));
+            }
+            return chip_r.x + chip_r.w + fix_w;
         }
-        if let Some(c) = &c {
+        if let Some(c) = c.as_ref().filter(|_| icon_w > 0.0) {
             let ir = Rect::new(chip_r.x + 9.0, chip_r.y + chip_r.h * 0.5 - 7.0, icon_w - 6.0, 14.0);
             super::join::icon(p, c.join.style, ir, ink);
         }
@@ -741,12 +746,15 @@ impl Prepare {
         let fit_ink = if warn { AMBER } else { fade(TEXT, 0xa0) };
         p.text(cx - fw * 0.5, chip_r.y + chip_r.h * 0.5 + 10.0, Style { colour: fit_ink, ..LABEL }, &fit);
         if flagged {
-            let fx = Rect::new(chip_r.x + chip_r.w + 4.0, chip_r.y, fix_w - 4.0, chip_r.h);
-            p.glass(fx.x, fx.y, fx.w, fx.h, 10.0, fade(AMBER, 0x50), 0, 1.0);
-            theme::centred(p, fx, Style { colour: TEXT, ..LABEL }, "FIX");
-            hit(s, fx, Target::Prepare(Prep::Fix(i)));
+            self.lane_fix(p, s, i, Rect::new(chip_r.x + chip_r.w + 4.0, chip_r.y, fix_w - 4.0, chip_r.h));
         }
         chip_r.x + chip_r.w + fix_w
+    }
+
+    fn lane_fix(&mut self, p: &mut Painter, s: &mut State, i: usize, fx: Rect) {
+        p.glass(fx.x, fx.y, fx.w, fx.h, 10.0, fade(AMBER, 0x50), 0, 1.0);
+        theme::centred(p, fx, Style { colour: TEXT, ..LABEL }, "FIX");
+        hit(s, fx, Target::Prepare(Prep::Fix(i)));
     }
 
     /// The tempo change and the keys at the join after song `i`, and whether either is a stretch.
@@ -1049,7 +1057,11 @@ mod tests {
             let (mut s, mut p) = timeline(7, size);
             for (i, song) in s.prepare.set().unwrap().songs.clone().iter().enumerate() {
                 let m = s.prepare.lane_pick(i).unwrap().map.clone().unwrap();
-                s.prepare.desk.lane.waves.insert(song.path.clone(), (0, Some(super::super::wave::tests::made_heard(&m))));
+                s.prepare
+                    .desk
+                    .lane
+                    .waves
+                    .insert(song.path.clone(), (0, Some(super::super::wave::tests::made_heard(&m))));
             }
             tap(&mut s, &mut p, Prep::Lane(Ln::Mode), size);
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-set"));

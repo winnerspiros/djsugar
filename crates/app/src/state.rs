@@ -5336,7 +5336,11 @@ impl State {
             return;
         }
         let p = self.set_join(1 - k.next, k.next).map_or(p, |(j, ma, mb)| {
-            crate::log::note(&format!("flow: the set's planned {} over {} bars steers the plan", j.style.name(), j.bars));
+            crate::log::note(&format!(
+                "flow: the set's planned {} over {} bars steers the plan",
+                j.style.name(),
+                j.bars
+            ));
             crate::prepare::steer::steer(&p, &j, &ma, &mb)
         });
         crate::log::note(&crate::flow::describe(&p, (ta, k.bpm.0), (tb, k.bpm.1), k.lufs));
@@ -5366,8 +5370,13 @@ impl State {
     }
 
     /// The join a set planned from the song on deck `a` to the one on deck `b`, with both songs' maps.
-    fn set_join(&self, a: usize, b: usize) -> Option<(crate::prepare::Join, Arc<crate::prepare::SongMap>, Arc<crate::prepare::SongMap>)> {
-        let path = |d: usize| self.decks[d].loaded.as_ref().and_then(|l| l.entry.path().map(std::path::Path::to_path_buf));
+    fn set_join(
+        &self,
+        a: usize,
+        b: usize,
+    ) -> Option<(crate::prepare::Join, Arc<crate::prepare::SongMap>, Arc<crate::prepare::SongMap>)> {
+        let path =
+            |d: usize| self.decks[d].loaded.as_ref().and_then(|l| l.entry.path().map(std::path::Path::to_path_buf));
         let (pa, pb) = (path(a)?, path(b)?);
         let (sa, sb) = (pa.to_string_lossy(), pb.to_string_lossy());
         let j = self.set_joins.iter().find(|(x, y, _)| *x == sa && *y == sb)?.2;

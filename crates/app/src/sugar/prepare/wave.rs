@@ -57,7 +57,13 @@ pub(super) fn pair(p: &mut Painter, sides: [&Side; 2], from: f64, to: f64, r: Re
     while (bar as f64) <= to {
         let x = x_of(bar as f64);
         let strong = bar % 16 == 0;
-        let alpha = if strong { 0x50 } else if bar % 4 == 0 { 0x2a } else { 0x10 };
+        let alpha = if strong {
+            0x50
+        } else if bar % 4 == 0 {
+            0x2a
+        } else {
+            0x10
+        };
         p.rect(x - 0.5, r.y + ruler, 1.0, r.h - ruler, 0.0, fade(TEXT, alpha));
         if bar % every == 0 && x + 20.0 < r.x + r.w {
             let label = Style { colour: if strong || bar == 0 { TEXT } else { fade(TEXT, 0x90) }, ..LABEL };
@@ -82,9 +88,9 @@ pub(super) fn pair(p: &mut Painter, sides: [&Side; 2], from: f64, to: f64, r: Re
                 p.text(x + 3.0, row.y + 15.0, Style { colour: fade(colour(sec.kind), 0xe0), ..LABEL }, &name);
             }
         }
-        let nw = p.text_width(LABEL, s.name).min(row.w * 0.4) + 12.0;
+        let nw = p.text_width(LABEL, s.name).min(row.w * 0.4) + 18.0;
         p.rect(r.x + 4.0, row.y + row.h - 17.0, nw, 14.0, 4.0, fade(theme::WELL, 0xd0));
-        p.text_in(r.x + 10.0, row.y + row.h - 7.0, nw - 12.0, Style { colour: s.ink, ..LABEL }, s.name);
+        p.text_in(r.x + 10.0, row.y + row.h - 7.0, nw - 10.0, Style { colour: s.ink, ..LABEL }, s.name);
     }
     rows
 }

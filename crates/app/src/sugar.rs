@@ -2810,7 +2810,7 @@ fn notices(p: &mut Painter, s: &mut State, w: f32, h: f32, clear: f32, got: Opti
 fn toast(p: &mut Painter, s: &mut State, w: f32, y: f32) {
     let Some((msg, at)) = s.toast.clone() else { return };
     let age = at.elapsed();
-    let left = (crate::state::TOAST - age).as_secs_f32();
+    let left = crate::state::TOAST.saturating_sub(age).as_secs_f32();
     let alpha = (left.min(0.5) * 2.0 * 255.0) as u32;
     let st = Style::new(13.0, Weight::Semibold, fade(TEXT, alpha));
     // A toast for Remove all carries one tap that puts the list back.

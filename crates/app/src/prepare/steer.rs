@@ -86,7 +86,11 @@ pub fn aura(m: &SongMap, genre: Option<&str>) -> Aura {
         intro: edge(&bars[..bars.len().min(4)], false),
         outro: edge(&rev, true),
         bars,
-        phrases: m.sections.iter().map(|s| Phrase { start: s.start, kind: s.kind, energy: s.energy.clamp(1, 10) }).collect(),
+        phrases: m
+            .sections
+            .iter()
+            .map(|s| Phrase { start: s.start, kind: s.kind, energy: s.energy.clamp(1, 10) })
+            .collect(),
         lufs: m.loudness,
         genre: genre.filter(|g| !g.is_empty()).map(str::to_lowercase),
         stems: false,
@@ -178,7 +182,8 @@ pub fn reason(j: &Join, ma: &SongMap, mb: &SongMap) -> String {
     };
     let key = |m: &SongMap, s: i32| m.key.map_or("-".into(), |k| k.transpose(s).wheel());
     let shift = if j.shift != 0 { format!(" (shifted {:+})", j.shift) } else { String::new() };
-    let tempo = if (ma.bpm - mb.bpm).abs() >= 0.5 { format!(", {:.0} > {:.0} BPM", ma.bpm, mb.bpm) } else { String::new() };
+    let tempo =
+        if (ma.bpm - mb.bpm).abs() >= 0.5 { format!(", {:.0} > {:.0} BPM", ma.bpm, mb.bpm) } else { String::new() };
     format!(
         "{way} from the {} into the {}: {} > {}{shift}{tempo}",
         part(ma, j.out_bar),

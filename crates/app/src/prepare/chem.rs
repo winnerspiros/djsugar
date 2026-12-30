@@ -260,7 +260,8 @@ impl Curves {
     pub fn read(s: &str) -> Option<Curves> {
         let (pts, bends) = s.split_once('.')?;
         let mut c = Curves::FLAT;
-        let vals: Vec<u8> = (0..pts.len() / 2).filter_map(|k| u8::from_str_radix(pts.get(k * 2..k * 2 + 2)?, 16).ok()).collect();
+        let vals: Vec<u8> =
+            (0..pts.len() / 2).filter_map(|k| u8::from_str_radix(pts.get(k * 2..k * 2 + 2)?, 16).ok()).collect();
         if vals.len() != 7 * 2 * POINTS || bends.len() != 7 {
             return None;
         }

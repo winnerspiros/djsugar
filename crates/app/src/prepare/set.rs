@@ -798,7 +798,10 @@ mod tests {
     fn a_join_written_in_the_older_four_words_is_still_read() {
         let j = read_join("loop_out 56 0 16").unwrap();
         assert_eq!(j, Join::new(56, 0, 16, Style::LoopOut));
-        assert_eq!(read_join("bass_swap 8 0 16 j 1 h").map(|j| (j.style, j.tempo, j.shift, j.hand)), Some((Style::BassSwap, Tempo::Jump, 1, true)));
+        assert_eq!(
+            read_join("bass_swap 8 0 16 j 1 h").map(|j| (j.style, j.tempo, j.shift, j.hand)),
+            Some((Style::BassSwap, Tempo::Jump, 1, true))
+        );
     }
 
     #[test]
@@ -810,7 +813,10 @@ mod tests {
         let from = Join { tempo: Tempo::Jump, ..Join::new(0, 0, 32, Style::FilterSweep) };
         assert_eq!(s.paste(i, &[0, 1, 3], from, &p), 2, "the last song has no join after it");
         let (a, b) = (s.sets[i].songs[0].join.unwrap(), s.sets[i].songs[1].join.unwrap());
-        assert_eq!((a.out_bar, a.in_bar, a.style, a.bars, a.tempo, a.hand), (40, 4, Style::FilterSweep, 32, Tempo::Jump, true));
+        assert_eq!(
+            (a.out_bar, a.in_bar, a.style, a.bars, a.tempo, a.hand),
+            (40, 4, Style::FilterSweep, 32, Tempo::Jump, true)
+        );
         assert_eq!((b.out_bar, b.in_bar, b.style), (30, 2, Style::FilterSweep));
         assert!(s.undo() && s.sets[i].songs[0].join.unwrap().style == Style::Blend, "one step");
     }

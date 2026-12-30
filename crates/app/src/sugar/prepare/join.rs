@@ -39,6 +39,8 @@ pub enum Jn {
     /// The window's right edge: a drag sets its length.
     Edge,
     Preview,
+    /// On a short screen, the waveforms (0) or the moves (1).
+    Page(u8),
     /// The planner's join or the DJ's, shown and heard.
     Compare(bool),
     Reset,
@@ -52,8 +54,13 @@ pub enum Jn {
 }
 
 /// The tempo choices offered, in order.
-const TEMPOS: [(Tempo, &str); 5] =
-    [(Tempo::Ramp(0), "RAMP"), (Tempo::Ramp(16), "RAMP 16"), (Tempo::Ramp(32), "RAMP 32"), (Tempo::Jump, "JUMP"), (Tempo::Keep, "KEEP")];
+const TEMPOS: [(Tempo, &str); 5] = [
+    (Tempo::Ramp(0), "RAMP"),
+    (Tempo::Ramp(16), "RAMP 16"),
+    (Tempo::Ramp(32), "RAMP 32"),
+    (Tempo::Jump, "JUMP"),
+    (Tempo::Keep, "KEEP"),
+];
 /// Bars heard either side of the window in a preview, and shown either side of it on the grid.
 const AROUND: u32 = 8;
 const SIDE_A: u32 = ACCENT;
@@ -71,6 +78,7 @@ pub(super) struct Desk {
     comparing: bool,
     clip: Option<Join>,
     lane: usize,
+    page: u8,
     /// The grid's bars at its edges and where it was drawn; the curve's graph.
     grid: (f64, f64, Rect),
     rows: [Rect; 2],
@@ -116,6 +124,21 @@ pub(super) fn icon(p: &mut Painter, w: Way, r: Rect, ink: u32) {
         Way::Brake => p.arc(r.x + r.w * 0.3, r.y + r.h * 0.4, r.h * 0.3, 1.5, 0.0, 4.5, fade(ink, 0xa0)),
         Way::StemSwap => p.rect(r.x + 1.0, r.y + 1.0, r.w * 0.5, 3.0, 1.5, fade(AMBER, 0xc0)),
         _ => {}
+    }
+}
+
+/// A way's name where a tile is narrow.
+fn short(w: Way) -> &'static str {
+    match w {
+        Way::BassSwap => "BASS",
+        Way::FilterSweep => "FILTER",
+        Way::EchoOut => "ECHO",
+        Way::LoopOut => "LOOP",
+        Way::StemSwap => "STEMS",
+        Way::Blend => "BLEND",
+        Way::Cut => "CUT",
+        Way::Brake => "BRAKE",
+        Way::Decide => "LATER",
     }
 }
 
@@ -228,6 +251,7 @@ impl Prepare {
             Jn::Tempo(n) => self.join_edit(|j| j.tempo = TEMPOS[usize::from(n) % TEMPOS.len()].0),
             Jn::Shift(d) => self.join_edit(|j| j.shift = (j.shift + d).clamp(-6, 6)),
             Jn::Lane(n) => self.desk.join.lane = usize::from(n) % LANES.len(),
+            Jn::Page(n) => self.desk.join.page = n.min(1),
             Jn::Bend(n) => {
                 let lane = self.desk.join.lane;
                 self.join_curves(|c| c.bend[lane] = Bend::ALL[usize::from(n) % Bend::ALL.len()]);
@@ -266,7 +290,15 @@ impl Prepare {
                 let to: Vec<usize> = if t == Jn::Paste { vec![i] } else { (0..last).collect() };
                 let n = self.sets.paste(self.open, &to, from, &self.pool);
                 self.touched();
-                Self::say(s, format!("{} {} bars pasted on {n} join{}", from.style.name(), from.bars, if n == 1 { "" } else { "s" }));
+                Self::say(
+                    s,
+                    format!(
+                        "{} {} bars pasted on {n} join{}",
+                        from.style.name(),
+                        from.bars,
+                        if n == 1 { "" } else { "s" }
+                    ),
+                );
             }
             Jn::Auto | Jn::AutoAll | Jn::RedoAll => {
                 let only = (t == Jn::Auto).then_some(i);
@@ -323,8 +355,15 @@ impl Prepare {
             jd.preview = None;
             match got {
                 Ok(paths) if !paths.is_empty() => {
-                    crate::log::note(&format!("Prepare join previewed: rendered in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3));
-                    let secs = self.join.and_then(|i| self.lane_pick(i)).and_then(|p| p.map.as_ref()).map_or(0.0, |m| m.bar_seconds());
+                    crate::log::note(&format!(
+                        "Prepare join previewed: rendered in {:.0} ms",
+                        t0.elapsed().as_secs_f64() * 1e3
+                    ));
+                    let secs = self
+                        .join
+                        .and_then(|i| self.lane_pick(i))
+                        .and_then(|p| p.map.as_ref())
+                        .map_or(0.0, |m| m.bar_seconds());
                     let bars = f64::from(self.join_shown(self.join.unwrap_or(0)).map_or(1, |j| j.bars) + 2 * AROUND);
                     match s.play_file(&paths[0], "Join preview") {
                         Some(d) => self.desk.join.playing = Some((Instant::now(), d, secs * bars)),
@@ -364,7 +403,11 @@ impl Prepare {
             Jn::Row(_) => j.in_bar = snap(mb.as_deref(), f64::from(j0.in_bar) - bars),
             Jn::Edge => {
                 let want = f64::from(j0.bars) + bars;
-                j.bars = if j.style == Way::EchoOut { steer::nearest(&[1, 2, 4, 8], want) } else { steer::nearest(&LENGTHS, want) };
+                j.bars = if j.style == Way::EchoOut {
+                    steer::nearest(&[1, 2, 4, 8], want)
+                } else {
+                    steer::nearest(&LENGTHS, want)
+                };
             }
             Jn::Point(side, k) => {
                 let gr = jd.graph;
@@ -429,7 +472,12 @@ impl Prepare {
         let n = self.set().map_or(0, |x| x.songs.len());
         let (Some(j), Some((a, b))) = (self.join_shown(i), self.join_picks(i)) else {
             chips(p, s, r.x, r.y, bh, &[("< TIMELINE", false, Prep::Jn(Jn::Close))]);
-            return super::empty(p, r, "This join waits", "Both songs need their maps before the way across can be set.");
+            return super::empty(
+                p,
+                r,
+                "This join waits",
+                "Both songs need their maps before the way across can be set.",
+            );
         };
         let (Some(ma), Some(mb)) = (a.map.clone(), b.map.clone()) else { return };
         let auto = self.join_auto(i);
@@ -437,7 +485,14 @@ impl Prepare {
         let narrow = r.w < 1000.0;
         let gap = 8.0;
         // Head: back, which join, the two songs, how safe, and the planner's reason.
-        let mut x = chips(p, s, r.x, r.y, bh, &[("< TIMELINE", false, Prep::Jn(Jn::Close)), ("<", false, Prep::Jn(Jn::Step(-1)))]);
+        let mut x = chips(
+            p,
+            s,
+            r.x,
+            r.y,
+            bh,
+            &[("< TIMELINE", false, Prep::Jn(Jn::Close)), ("<", false, Prep::Jn(Jn::Step(-1)))],
+        );
         let count = format!("JOIN {} OF {}", i + 1, n.saturating_sub(1));
         p.text(x, r.y + bh * 0.5 + 4.0, Style { colour: TEXT, ..super::CHIP }, &count);
         x += p.text_width(super::CHIP, &count) + 8.0;
@@ -445,11 +500,19 @@ impl Prepare {
         let left = badge(p, &q, r.x + r.w, r.y + (bh - 20.0) * 0.5, 20.0);
         let mark = if j.hand { "SET BY HAND" } else { "PLANNED" };
         let mw = p.text_width(LABEL, mark);
-        p.text(left - mw - 10.0, r.y + bh * 0.5 + 3.0, Style { colour: if j.hand { ACCENT } else { DIM }, ..LABEL }, mark);
+        p.text(
+            left - mw - 10.0,
+            r.y + bh * 0.5 + 3.0,
+            Style { colour: if j.hand { ACCENT } else { DIM }, ..LABEL },
+            mark,
+        );
         let names = format!("{}  >  {}", a.song.title, b.song.title);
         p.text_in(x, r.y + bh * 0.5 + 5.0, (left - mw - 20.0 - x).max(0.0), HEAD, &names);
         let mut y = r.y + bh + 14.0;
-        let why = auto.as_ref().map_or_else(|| steer::reason(&j, &ma, &mb), |a| a.why.clone());
+        let why = match &auto {
+            Some(a) if !j.hand => a.why.clone(),
+            _ => steer::reason(&j, &ma, &mb),
+        };
         let said = if q.grade == Grade::Good { why } else { format!("{why}   {}: {}", q.grade.name(), q.why) };
         p.text_in(r.x, y, r.w, Style { colour: grade_ink(q.grade), ..SOFT }, &said);
         y += 10.0;
@@ -459,12 +522,17 @@ impl Prepare {
         for (k, w) in STYLES.into_iter().enumerate() {
             let t = Rect::new(r.x + k as f32 * (tw + gap), y, tw, tile_h);
             let on = j.style == w;
-            let tint = if on { fade(ACCENT, 0x40) } else { fade(rgb(0xffffff), if s.lit(Target::Prepare(Prep::Jn(Jn::Way(k as u8)))) { 0x1c } else { 0x0b }) };
+            let tint = if on {
+                fade(ACCENT, 0x40)
+            } else {
+                fade(rgb(0xffffff), if s.lit(Target::Prepare(Prep::Jn(Jn::Way(k as u8)))) { 0x1c } else { 0x0b })
+            };
             p.outlined(t.x, t.y, t.w, t.h, 10.0, tint, 1.0, if on { ACCENT } else { fade(rgb(0xffffff), 0x1c) });
             let ink = if on { TEXT } else { fade(TEXT, 0xc0) };
-            icon(p, w, Rect::new(t.x + 8.0, t.y + 7.0, 26.0f32.min(t.w * 0.3), t.h.min(44.0) - 14.0), if on { ACCENT } else { DIM });
-            let tx = t.x + 14.0 + 26.0f32.min(t.w * 0.3);
-            let name = w.name().to_uppercase();
+            let iw = if narrow { 18.0f32.min(t.w * 0.25) } else { 26.0f32.min(t.w * 0.3) };
+            icon(p, w, Rect::new(t.x + 8.0, t.y + 9.0, iw, t.h.min(44.0) - 18.0), if on { ACCENT } else { DIM });
+            let tx = t.x + 14.0 + iw;
+            let name = if narrow { short(w).to_string() } else { w.name().to_uppercase() };
             if narrow {
                 p.text_in(tx, t.y + t.h * 0.5 + 4.0, t.x + t.w - tx - 4.0, Style { colour: ink, ..LABEL }, &name);
             } else {
@@ -511,18 +579,42 @@ impl Prepare {
             x = chips(p, s, x, y, bh, &[(label.as_str(), *on, *t)]);
         }
         let key = |m: &djsugar_engine::songmap::SongMap, sh: i32| m.key.map_or("-".into(), |k| k.transpose(sh).wheel());
-        let keys = format!("{} > {}{}", key(&ma, 0), key(&mb, i32::from(j.shift)), if j.shift != 0 { format!(" ({:+})", j.shift) } else { String::new() });
+        let keys = format!(
+            "{} > {}{}",
+            key(&ma, 0),
+            key(&mb, i32::from(j.shift)),
+            if j.shift != 0 { format!(" ({:+})", j.shift) } else { String::new() }
+        );
         p.text(x + 4.0, y + bh * 0.5 + 4.0, BODY, &keys);
+        // A short screen shows the waveforms or the moves, picked at the row's end.
+        let short = r.h < 520.0;
+        if short {
+            let page = self.desk.join.page;
+            let w = p.text_width(super::CHIP, "WAVES") + 22.0;
+            let mw = p.text_width(super::CHIP, "MOVES") + 22.0;
+            let px = r.x + r.w - w - mw - 6.0;
+            chip(p, s, Rect::new(px, y, w, bh), "WAVES", page == 0, Prep::Jn(Jn::Page(0)));
+            chip(p, s, Rect::new(px + w + 6.0, y, mw, bh), "MOVES", page == 1, Prep::Jn(Jn::Page(1)));
+        }
         y += bh + gap;
-        // The tools at the foot; the grid and the curves share what is left.
+        // The tools at the foot; the grid and the moves share what is left.
         let foot = r.y + r.h - bh;
         let room = (foot - gap - y).max(80.0);
-        let waves_h = if narrow { room * 0.55 } else { room * 0.58 };
-        let g = Rect::new(r.x, y, r.w, waves_h);
-        self.join_grid(p, s, &j, (&a, &b), g);
-        let c = Rect::new(r.x, y + waves_h + gap, r.w, room - waves_h - gap);
-        self.join_lanes(p, s, &j, c, bh.min(30.0));
-        self.join_tools(p, s, auto.is_some(), Rect::new(r.x, foot, r.w, bh));
+        let (grid, moves) = if short {
+            let all = Rect::new(r.x, y, r.w, room);
+            if self.desk.join.page == 0 { (Some(all), None) } else { (None, Some(all)) }
+        } else {
+            let moves_h = (room * 0.42).min(280.0);
+            let waves_h = room - moves_h - gap;
+            (Some(Rect::new(r.x, y, r.w, waves_h)), Some(Rect::new(r.x, foot - gap - moves_h, r.w, moves_h)))
+        };
+        if let Some(g) = grid {
+            self.join_grid(p, s, &j, (&a, &b), g);
+        }
+        if let Some(c) = moves {
+            self.join_lanes(p, s, &j, c, if short { bh } else { bh.min(30.0) });
+        }
+        self.join_tools(p, s, auto.is_some(), short, Rect::new(r.x, foot, r.w, bh));
     }
 
     fn join_grid(&mut self, p: &mut Painter, s: &mut State, j: &Join, (a, b): (&Pick, &Pick), r: Rect) {
@@ -552,7 +644,14 @@ impl Prepare {
         }
         if j.style.overlaps() || j.style == Way::EchoOut {
             let e = Rect::new(w1 - 11.0, shown.0, 22.0, shown.1 - shown.0);
-            p.rect(w1 - 3.0, e.y + e.h * 0.35, 6.0, e.h * 0.3, 3.0, if s.lit(Target::Prepare(Prep::Jn(Jn::Edge))) { TEXT } else { fade(TEXT, 0xa0) });
+            p.rect(
+                w1 - 3.0,
+                e.y + e.h * 0.35,
+                6.0,
+                e.h * 0.3,
+                3.0,
+                if s.lit(Target::Prepare(Prep::Jn(Jn::Edge))) { TEXT } else { fade(TEXT, 0xa0) },
+            );
             hit(s, e, Target::Prepare(Prep::Jn(Jn::Edge)));
         }
         if let Some((t0, _, len_s)) = self.desk.join.playing {
@@ -624,11 +723,14 @@ impl Prepare {
         self.desk.join.graph = gr;
     }
 
-    fn join_tools(&mut self, p: &mut Painter, s: &mut State, has_auto: bool, r: Rect) {
+    fn join_tools(&mut self, p: &mut Painter, s: &mut State, has_auto: bool, short: bool, r: Rect) {
         let playing = self.desk.join.preview.is_some() || self.desk.join.playing.is_some();
         let comparing = self.desk.join.comparing;
         let mut items: Vec<(&str, bool, Prep)> =
             vec![(if playing { "STOP" } else { "PREVIEW" }, playing, Prep::Jn(Jn::Preview))];
+        if !short {
+            items.extend([("UNDO", false, Prep::Undo), ("REDO", false, Prep::Redo)]);
+        }
         if has_auto {
             items.push(("YOURS", !comparing, Prep::Jn(Jn::Compare(false))));
             items.push(("AUTO", comparing, Prep::Jn(Jn::Compare(true))));
@@ -665,7 +767,8 @@ mod tests {
     fn opened(size: (f32, f32)) -> (State, Painter) {
         let (mut s, mut p) = state(20, size.0, size.1);
         sets::tests::set_of(&mut s, &mut p, 5, size);
-        tap(&mut s, &mut p, Prep::Join(1), size);
+        s.prepare_press(Prep::Join(1));
+        super::super::tests::frame(&mut s, &mut p, size.0, size.1);
         (s, p)
     }
 
@@ -676,12 +779,17 @@ mod tests {
     #[test]
     fn a_tapped_join_opens_the_editor_with_every_way_and_both_songs() {
         for size in [DESK, SIDE] {
-            let (s, _) = opened(size);
+            let (mut s, mut p) = opened(size);
             assert!(s.prepare.desk.join.open);
             for k in 0..STYLES.len() as u8 {
                 assert!(s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Jn(Jn::Way(k)))), "{size:?}: way {k}");
             }
-            for t in [Jn::Row(0), Jn::Row(1), Jn::Point(0, 0), Jn::Point(1, 4), Jn::Preview] {
+            for t in [Jn::Row(0), Jn::Row(1), Jn::Preview] {
+                assert!(s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Jn(t))), "{size:?}: {t:?} drawn");
+            }
+            s.prepare_press(Prep::Jn(Jn::Page(1)));
+            super::super::tests::frame(&mut s, &mut p, size.0, size.1);
+            for t in [Jn::Point(0, 0), Jn::Point(1, 4), Jn::Bend(2)] {
                 assert!(s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Jn(t))), "{size:?}: {t:?} drawn");
             }
         }
@@ -747,14 +855,30 @@ mod tests {
     #[test]
     #[ignore = "writes pictures: cargo test -p djsugar --lib pictures_of_the_join_editor -- --ignored"]
     fn pictures_of_the_join_editor() {
-        for (name, w, h, scale) in [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1440.0, 900.0, 1.0), ("side", 2316.0, 1080.0, 2.6)] {
+        std::fs::create_dir_all("/tmp/prep").unwrap();
+        for (name, w, h, scale) in
+            [("desk", 1920.0, 1080.0, 1.0), ("laptop", 1440.0, 900.0, 1.0), ("side", 2316.0, 1080.0, 2.6)]
+        {
             let size = (w / scale, h / scale);
             let (mut s, mut p) = opened(size);
+            let songs = s.prepare.set().unwrap().songs.clone();
+            for (i, song) in songs.iter().enumerate() {
+                let m = s.prepare.lane_pick(i).unwrap().map.clone().unwrap();
+                let made = Some(super::super::wave::tests::made_heard(&m));
+                s.prepare.desk.join.heard.push((song.path.clone(), made.clone()));
+                s.prepare.desk.lane.waves.insert(song.path.clone(), (0, made));
+            }
+            tap(&mut s, &mut p, Prep::Jn(Jn::AutoAll), size);
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-join-editor"));
             tap(&mut s, &mut p, Prep::Jn(Jn::Way(1)), size);
+            s.prepare_press(Prep::Jn(Jn::Page(1)));
+            super::super::tests::frame(&mut s, &mut p, size.0, size.1);
             tap(&mut s, &mut p, Prep::Jn(Jn::Lane(1)), size);
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-join-bass-swap"));
             tap(&mut s, &mut p, Prep::Jn(Jn::Close), size);
+            if !s.prepare.desk.lane.on {
+                s.prepare_press(Prep::Lane(super::super::lane::Ln::Mode));
+            }
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-timeline-joins"));
         }
     }

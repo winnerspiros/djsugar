@@ -960,7 +960,6 @@ impl Prepare {
     }
 }
 
-
 fn folder() -> Option<std::path::PathBuf> {
     crate::store::dir().map(|d| d.join("sets"))
 }
@@ -1088,7 +1087,7 @@ impl Prepare {
             }
         } else {
             // On a phone the timeline takes the sets' column too.
-            let roomy = self.desk.lane.on && self.desk.touch && a.w > 0.0;
+            let roomy = (self.desk.lane.on || self.desk.join.open) && self.desk.touch && a.w > 0.0;
             let b = if roomy { Rect::new(a.x, b.y, b.x + b.w - a.x, b.h) } else { b };
             if a.w > 0.0 && !roomy {
                 self.set_list(p, s, a);
