@@ -207,11 +207,10 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
         });
         // Deezer's preview, else Apple Music's own: whichever shop has the song measures it.
         let shown = crate::services::shown;
-        let found = Some(()).filter(|_| shown(crate::hub::Service::Deezer));
-        let found = found.and_then(|_| sugar_net::preview::mp3(artist, title)).map(|b| (b, "mp3"));
-        let apple = || Some(()).filter(|_| shown(crate::hub::Service::AppleMusic));
-        let found =
-            found.or_else(|| apple().and_then(|_| sugar_net::apple::preview(artist, title)).map(|b| (b, "m4a")));
+        let found = shown(crate::hub::Service::Deezer).then(|| sugar_net::preview::mp3(artist, title)).flatten();
+        let apple =
+            || shown(crate::hub::Service::AppleMusic).then(|| sugar_net::apple::preview(artist, title)).flatten();
+        let found = found.map(|b| (b, "mp3")).or_else(|| apple().map(|b| (b, "m4a")));
         let fetched = began.elapsed();
         let heard = found.and_then(|(bytes, ext)| {
             // One measured at a time, and none while a deck loads: a track being got and analysed comes first.
