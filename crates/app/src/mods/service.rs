@@ -750,23 +750,27 @@ mod tests {
         assert!(with(&gives, CC_SERVICE).is_err());
     }
 
-    /// Installs, once for every test that needs them, a mod that needs no key and one that does.
-    fn two_installed() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let dir = std::env::temp_dir().join(format!("djsmod-two-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let tab = CC_MOD.replace("id = ccmixter", "id = tabtest").replace("name = ccMixter", "name = Tab Test");
-            std::fs::write(dir.join("tabtest.djsmod"), pack(tab.as_bytes(), CC_SERVICE.as_bytes())).unwrap();
-            let key = JAMENDO_MOD.replace("id = jamendo", "id = keytest").replace("name = Jamendo", "name = Key Test");
-            std::fs::write(dir.join("keytest.djsmod"), pack(key.as_bytes(), JAMENDO_SERVICE.as_bytes())).unwrap();
-            load(&dir);
-        });
+    /// The installed mods and the gate's hosts are one list a run, so tests that load mods take turns.
+    static LOADING: Mutex<()> = Mutex::new(());
+
+    /// Installs a mod that needs no key and one that does, as the only mods, until the guard is let go.
+    fn two_installed() -> std::sync::MutexGuard<'static, ()> {
+        let turn = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("djsmod-two-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The services start first, so their own loading of the mods folder comes before this one.
+        crate::services::start(&dir.join("hidden.txt"));
+        let tab = CC_MOD.replace("id = ccmixter", "id = tabtest").replace("name = ccMixter", "name = Tab Test");
+        std::fs::write(dir.join("tabtest.djsmod"), pack(tab.as_bytes(), CC_SERVICE.as_bytes())).unwrap();
+        let key = JAMENDO_MOD.replace("id = jamendo", "id = keytest").replace("name = Jamendo", "name = Key Test");
+        std::fs::write(dir.join("keytest.djsmod"), pack(key.as_bytes(), JAMENDO_SERVICE.as_bytes())).unwrap();
+        load(&dir);
+        turn
     }
 
     #[test]
     fn an_installed_mod_is_a_tab_and_searched_with_every_service_until_hidden() {
-        two_installed();
+        let _turn = two_installed();
         let sv = installed().iter().find(|m| m.id == "tabtest").expect("installed").service();
         assert_eq!((sv.title(), crate::hub::Service::named("TAB TEST")), ("Tab Test", Some(sv)));
         assert!(crate::services::in_use().any(|s| s == sv));
@@ -780,7 +784,7 @@ mod tests {
     #[test]
     fn a_key_typed_in_the_window_readies_its_mod() {
         use crate::state::{Key, Mods, State, Target};
-        two_installed();
+        let _turn = two_installed();
         let n = installed().iter().position(|m| m.id == "keytest").expect("installed");
         let sv = installed()[n].service();
         assert!(!crate::services::in_use().any(|s| s == sv), "with no key it is not searched");
@@ -862,6 +866,8 @@ mod tests {
 
     #[test]
     fn a_mod_installs_loads_and_is_removed() {
+        let _turn = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::services::start(&std::env::temp_dir().join("djsmod-hidden.txt"));
         let root = std::env::temp_dir().join(format!("djsmod-install-{}", std::process::id()));
         let bytes = pack(CC_MOD.as_bytes(), CC_SERVICE.as_bytes());
         let taken = super::super::route::take(&root, "ccmixter.djsmod", "", &bytes).expect("it installs");
@@ -875,13 +881,16 @@ mod tests {
 
     #[test]
     fn a_hidden_mod_service_sends_no_request() {
+        let _turn = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::services::start(&std::env::temp_dir().join("djsmod-hidden.txt"));
         let mut cc = shipped(CC_MOD, CC_SERVICE);
         cc.id = "hidden-probe".into();
         assert!(sugar_net::gate::add(sugar_net::gate::Hosts { key: cc.key(), hosts: cc.hosts.clone() }));
         crate::services::set_mod_hidden(&cc.key(), true);
         assert!(!cc.ready());
         assert!(cc.search("summer", 0).is_err());
-        assert!(cc.fetch("46164", &std::env::temp_dir(), &|| true).is_err());
+        let fresh = std::env::temp_dir().join(format!("djsmod-unfetched-{}", std::process::id()));
+        assert!(cc.fetch("46164", &fresh, &|| true).is_err());
         assert_eq!(sugar_net::gate::counted(&cc.key()).0, 0);
         crate::services::set_mod_hidden(&cc.key(), false);
     }
