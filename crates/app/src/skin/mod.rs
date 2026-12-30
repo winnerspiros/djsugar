@@ -67,17 +67,17 @@ use Part::{Dj, Player};
 use Role::{Ground, Mark, Text};
 
 const SLOTS: [Slot; 35] = [
-    slot(Dj, "background", 0x0e0e10, &[0x101112], Ground, "behind everything"),
-    slot(Dj, "well", 0x0d0d0e, &[0x0c0c0c], Ground, "sunken areas: meters, waveforms"),
-    slot(Dj, "panel", 0x1a1a1c, &[], Ground, "decks, mixer, cards"),
-    slot(Dj, "control", 0x161618, &[], Ground, "buttons at rest"),
-    slot(Dj, "raised", 0x232326, &[0x2b2b2b], Ground, "menus and lifted controls"),
-    slot(Dj, "pressed", 0x2c2c2f, &[0x3a3a3d], Ground, "a control held down, a row under the pointer"),
-    slot(Dj, "border", 0x353538, &[], Mark, "hairline frames"),
+    slot(Dj, "background", 0x0e0e10, &[0x101112, 0x101012], Ground, "behind everything"),
+    slot(Dj, "well", 0x0d0d0e, &[0x0c0c0c, 0x0b0b0d], Ground, "sunken areas: meters, waveforms"),
+    slot(Dj, "panel", 0x1a1a1c, &[0x1c1c20], Ground, "decks, mixer, cards"),
+    slot(Dj, "control", 0x161618, &[0x141417], Ground, "buttons at rest"),
+    slot(Dj, "raised", 0x232326, &[0x2b2b2b, 0x26262b, 0x2a2a30], Ground, "menus and lifted controls"),
+    slot(Dj, "pressed", 0x2c2c2f, &[0x3a3a3d, 0x46464d], Ground, "a control held down, a row under the pointer"),
+    slot(Dj, "border", 0x353538, &[0x3a3a40, 0x3e3e42], Mark, "hairline frames"),
     slot(Dj, "separator", 0x28282b, &[], Mark, "lines between parts"),
     slot(Dj, "text", 0xf2f2f7, &[0xe8e8e8], Text, "words"),
-    slot(Dj, "dim", 0x8e8e93, &[0xb0b0b0], Text, "secondary words"),
-    slot(Dj, "faint", 0x55555c, &[0x555555], Text, "hints"),
+    slot(Dj, "dim", 0x8e8e93, &[0xb0b0b0, 0x8a8a90, 0x8b8b93], Text, "secondary words"),
+    slot(Dj, "faint", 0x55555c, &[0x555555, 0x55555a], Text, "hints"),
     slot(Dj, "accent", 0xff4fa8, &[], Mark, "what is on or picked"),
     slot(Dj, "automix", 0x30c158, &[], Mark, "Automix, and the vocals stem"),
     slot(Dj, "deck.a", 0x3a8dff, &[], Mark, "deck A"),
@@ -97,10 +97,10 @@ const SLOTS: [Slot; 35] = [
     slot(Dj, "good", 0x00e676, &[], Mark, "all is well"),
     slot(Dj, "bad", 0xff6b6b, &[], Mark, "something is wrong"),
     slot(Dj, "warn", 0xffd54f, &[], Mark, "take care"),
-    slot(Player, "background", 0x08080b, &[], Ground, "behind the player's pages"),
-    slot(Player, "panel", 0x111114, &[], Ground, "the player's sheets and rows"),
+    slot(Player, "background", 0x08080b, &[0x1a1626], Ground, "behind the player's pages"),
+    slot(Player, "panel", 0x111114, &[0x2c2640], Ground, "the player's sheets and rows"),
     slot(Player, "text", 0xf4f4f7, &[], Text, "words, lyrics sung now"),
-    slot(Player, "soft", 0xb9b9c4, &[], Text, "secondary words, lyrics to come"),
+    slot(Player, "soft", 0xb9b9c4, &[0xd8d0ff], Text, "secondary words, lyrics to come"),
     slot(Player, "faint", 0x7d7d8a, &[], Text, "hints, the progress bar's rest"),
 ];
 
@@ -368,6 +368,17 @@ pub fn built_in(id: &str) -> Option<Skin> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_colour_of_the_app_goes_with_two_slots_of_a_part() {
+        let mut seen = Vec::new();
+        for s in &SLOTS {
+            for &c in std::iter::once(&s.colour).chain(s.also) {
+                assert!(!seen.contains(&(s.part, c)), "{:06x} is in two of {:?}'s slots", c, s.part);
+                seen.push((s.part, c));
+            }
+        }
+    }
 
     fn skin(text: &str) -> Skin {
         Skin::from_manifest(&Manifest::parse(text.as_bytes()))
