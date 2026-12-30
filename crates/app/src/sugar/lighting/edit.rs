@@ -80,7 +80,8 @@ impl State {
         let r = self.stage_rect()?;
         let l = &self.lights;
         let venue = l.venue();
-        let v = if l.flat { View::Flat(Plan::new(r, &venue)) } else { View::Deep(stage3d::eye(&venue, l.orbit, l.zoom)) };
+        let v =
+            if l.flat { View::Flat(Plan::new(r, &venue)) } else { View::Deep(stage3d::eye(&venue, l.orbit, l.zoom)) };
         Some((r, v))
     }
 
@@ -469,7 +470,14 @@ fn menu(p: &mut Painter, s: &mut State, r: Rect, m: Menu) {
     let tw = (w - 6.0 * (tabs - 1) as f32) / tabs as f32;
     let ty = b.y + 58.0;
     for (k, &label) in TABS.iter().enumerate().take(tabs) {
-        act_chip(p, s, Rect::new(x + k as f32 * (tw + 6.0), ty, tw, TOUCH - 8.0), label, m.tab == k as u8, Act::Tab(k as u8));
+        act_chip(
+            p,
+            s,
+            Rect::new(x + k as f32 * (tw + 6.0), ty, tw, TOUCH - 8.0),
+            label,
+            m.tab == k as u8,
+            Act::Tab(k as u8),
+        );
     }
     let body = Rect::new(x, ty + TOUCH + 2.0, w, b.y + b.h - (ty + TOUCH + 2.0) - TOUCH - 18.0);
     match m.tab {
@@ -497,9 +505,10 @@ fn look_page(p: &mut Painter, s: &mut State, r: Rect, t: &Thing) {
     }
     let y = r.y + list.len().div_ceil(3) as f32 * 40.0 + 6.0;
     let bw = (r.w - 18.0) / 4.0;
-    for (k, (label, a)) in [("⟲ 15°", Act::Turn(-1)), ("15° ⟳", Act::Turn(1)), ("SMALLER", Act::Size(-1)), ("BIGGER", Act::Size(1))]
-        .into_iter()
-        .enumerate()
+    for (k, (label, a)) in
+        [("⟲ 15°", Act::Turn(-1)), ("15° ⟳", Act::Turn(1)), ("SMALLER", Act::Size(-1)), ("BIGGER", Act::Size(1))]
+            .into_iter()
+            .enumerate()
     {
         act_chip(p, s, Rect::new(r.x + k as f32 * (bw + 6.0), y, bw, 36.0), label, false, a);
     }
@@ -518,7 +527,10 @@ fn output_page(p: &mut Painter, s: &mut State, r: Rect, t: &Thing) {
             let footprint = f.footprint();
             let (lib, mode, uni, addr) = (f.definition.name.clone(), f.mode().name.clone(), f.universe, f.address);
             let clash = l.patch.fixtures.iter().enumerate().any(|(k, g)| {
-                k != usize::from(i) && g.universe == uni && g.address < addr + footprint && addr < g.address + g.footprint()
+                k != usize::from(i)
+                    && g.universe == uni
+                    && g.address < addr + footprint
+                    && addr < g.address + g.footprint()
             });
             row(p, x, y, w, "Library", &lib);
             y += 22.0;
@@ -589,7 +601,12 @@ fn control_page(p: &mut Painter, s: &mut State, r: Rect, t: &Thing, first: u16) 
         .take(ROWS)
         .map(|(k, c)| {
             let v = l.sent(usize::from(i), k);
-            let range = c.ranges.iter().find(|g| (g.from..=g.to).contains(&v)).map(|g| g.label.clone()).filter(|s| !s.is_empty());
+            let range = c
+                .ranges
+                .iter()
+                .find(|g| (g.from..=g.to).contains(&v))
+                .map(|g| g.label.clone())
+                .filter(|s| !s.is_empty());
             let held = l.holds.iter().any(|h| h.0 == i && usize::from(h.1) == k);
             let name = if c.name.is_empty() { function_name(c.function).to_string() } else { c.name.clone() };
             (name, c.function, range, v, held)
@@ -607,9 +624,20 @@ fn control_page(p: &mut Painter, s: &mut State, r: Rect, t: &Thing, first: u16) 
         let bar = Rect::new(r.x, y + 20.0, r.w - if *held { 40.0 } else { 0.0 }, (rh - 26.0).max(12.0));
         let c = function_colour(*func);
         p.rect(bar.x, bar.y, bar.w, bar.h, bar.h * 0.5, rgb(0x1a1c22));
-        p.rect(bar.x, bar.y, bar.w * f32::from(*v) / 255.0, bar.h, bar.h * 0.5, fade(c, if *held { 0xff } else { 0x90 }));
+        p.rect(
+            bar.x,
+            bar.y,
+            bar.w * f32::from(*v) / 255.0,
+            bar.h,
+            bar.h * 0.5,
+            fade(c, if *held { 0xff } else { 0x90 }),
+        );
         p.outlined(bar.x, bar.y, bar.w, bar.h, bar.h * 0.5, 0, 1.0, EDGE);
-        crate::sugar::hit(s, Rect::new(bar.x, bar.y - 6.0, bar.w, bar.h + 12.0), Target::Light(Lx::Thing(Act::Level(k as u16))));
+        crate::sugar::hit(
+            s,
+            Rect::new(bar.x, bar.y - 6.0, bar.w, bar.h + 12.0),
+            Target::Light(Lx::Thing(Act::Level(k as u16))),
+        );
         if *held {
             act_chip(p, s, Rect::new(r.x + r.w - 34.0, bar.y - 8.0, 34.0, 34.0), "×", false, Act::Free(k as u16));
         }
@@ -636,13 +664,15 @@ pub(super) fn draw_plan(p: &mut Painter, s: &State, r: Rect, t: f32) {
     let shown: Vec<plan::Shown> = things
         .iter()
         .map(|th| match th.obj {
-            Obj::Fixture(i) => beams.get(usize::from(i)).map_or(plan::Shown { color: [1.0; 3], level: 0.0, pool: None }, |b| {
-                let pool = (b.dir[1] < -0.01).then(|| {
-                    let len = -b.origin[1] / b.dir[1];
-                    ([b.origin[0] + b.dir[0] * len, 0.0, b.origin[2] + b.dir[2] * len], 0.1 + len * b.spread.tan())
-                });
-                plan::Shown { color: b.color, level: b.level, pool }
-            }),
+            Obj::Fixture(i) => {
+                beams.get(usize::from(i)).map_or(plan::Shown { color: [1.0; 3], level: 0.0, pool: None }, |b| {
+                    let pool = (b.dir[1] < -0.01).then(|| {
+                        let len = -b.origin[1] / b.dir[1];
+                        ([b.origin[0] + b.dir[0] * len, 0.0, b.origin[2] + b.dir[2] * len], 0.1 + len * b.spread.tan())
+                    });
+                    plan::Shown { color: b.color, level: b.level, pool }
+                })
+            }
             Obj::Lamp(_) => {
                 let look = lamps.get(usize::from(th.zones.0)).copied().unwrap_or_default();
                 let pool = Some(([th.at[0], 0.0, th.at[2]], th.at[1].max(0.6) * 0.8));
@@ -657,6 +687,7 @@ pub(super) fn draw_plan(p: &mut Painter, s: &State, r: Rect, t: f32) {
         .collect();
     let truss = crate::lights::spots::truss(&venue, &l.patch.fixtures);
     plan::draw(p, &pl, &venue, &things, &shown, l.sel, &truss);
+    super::screens::plan(p, r);
 }
 
 #[cfg(test)]

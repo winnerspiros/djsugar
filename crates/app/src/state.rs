@@ -10305,7 +10305,11 @@ impl State {
             let at = g.start;
             self.prepare_hold(t, at);
         }
-        if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target == Some(Target::Light(crate::sugar::lighting::Lx::Stage))) {
+        if let Some(g) = self
+            .drags
+            .iter_mut()
+            .find(|g| long(g) && g.target == Some(Target::Light(crate::sugar::lighting::Lx::Stage)))
+        {
             g.moved = true;
             let at = g.start;
             self.stage_hold(at.0, at.1);

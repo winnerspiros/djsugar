@@ -120,7 +120,13 @@ mod tests {
     fn scene() -> (Rect, Camera, Thing) {
         let v = Venue::template(Template::Stage);
         let cam = Camera::preset(&v, View::Crowd);
-        let t = Thing { obj: Obj::Fixture(0), at: [0.0, 0.0, 0.0], pose: Pose::default(), model: Model::Smoke, zones: (0, 0) };
+        let t = Thing {
+            obj: Obj::Fixture(0),
+            at: [0.0, 0.0, 0.0],
+            pose: Pose::default(),
+            model: Model::Smoke,
+            zones: (0, 0),
+        };
         (Rect::new(0.0, 0.0, 800.0, 450.0), cam, t)
     }
 

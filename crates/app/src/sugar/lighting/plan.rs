@@ -104,7 +104,15 @@ pub struct Shown {
 }
 
 /// Draws the plan: the room and its metre grid, the pools of light, each symbol, and the picked one's handles.
-pub fn draw(p: &mut Painter, pl: &Plan, venue: &Venue, things: &[Thing], shown: &[Shown], sel: Option<Obj>, truss: &[(V, V)]) {
+pub fn draw(
+    p: &mut Painter,
+    pl: &Plan,
+    venue: &Venue,
+    things: &[Thing],
+    shown: &[Shown],
+    sel: Option<Obj>,
+    truss: &[(V, V)],
+) {
     let [w, _, d] = venue.size;
     let (x0, y0) = pl.to([-w / 2.0, 0.0, -d / 2.0]);
     p.rect(x0, y0, w * pl.k, d * pl.k, 6.0, rgb(0x0d0e13));
@@ -188,7 +196,8 @@ fn dot(p: &mut Painter, pl: &Plan, t: &Thing, at: (f32, f32), r: f32, c: u32, ed
 /// One thing's symbol from above, turned the way it faces, its lens in the colour it sends.
 pub fn symbol(p: &mut Painter, pl: &Plan, t: &Thing, s: Shown) {
     let lit = s.level > DARK;
-    let lens = if lit { colour(tone(s.color, 1.0).0.map(|v| v * 0.6 + 0.4), 0.6 + s.level * 0.4) } else { rgb(0x2a2c34) };
+    let lens =
+        if lit { colour(tone(s.color, 1.0).0.map(|v| v * 0.6 + 0.4), 0.6 + s.level * 0.4) } else { rgb(0x2a2c34) };
     let (body, edge, metal) = (rgb(0x1b1d24), fade(rgb(0xffffff), 0x30), rgb(0x4a4e58));
     match t.model {
         Model::Par => {
@@ -332,7 +341,13 @@ mod tests {
     #[test]
     fn on_the_plan_a_touch_takes_the_ring_the_corner_or_the_body() {
         let pl = plan();
-        let t = Thing { obj: Obj::Fx(1), at: [0.0, 0.0, 1.0], pose: Pose::default().yawed(0.6), model: Model::Smoke, zones: (0, 0) };
+        let t = Thing {
+            obj: Obj::Fx(1),
+            at: [0.0, 0.0, 1.0],
+            pose: Pose::default().yawed(0.6),
+            model: Model::Smoke,
+            zones: (0, 0),
+        };
         for (g, q) in handles(&pl, &t) {
             assert_eq!(grip_at(&pl, &t, q), Some(g));
         }

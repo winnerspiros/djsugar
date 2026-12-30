@@ -123,9 +123,8 @@ impl Model {
     /// The model a library fixture looks most like: its kind first, then its name and channels.
     pub fn infer(d: &Definition) -> Model {
         let name = d.name.as_bytes();
-        let has = |words: &[&str]| {
-            words.iter().any(|w| name.windows(w.len()).any(|s| s.eq_ignore_ascii_case(w.as_bytes())))
-        };
+        let has =
+            |words: &[&str]| words.iter().any(|w| name.windows(w.len()).any(|s| s.eq_ignore_ascii_case(w.as_bytes())));
         let gobo = d.modes.iter().any(|m| m.find(Function::Gobo).is_some());
         match d.kind {
             Kind::Par if has(&["blinder", "molefay"]) => Model::Blinder,

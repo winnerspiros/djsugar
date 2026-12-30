@@ -92,7 +92,11 @@ impl Frame<'_, '_> {
 
     /// A box in the light's own frame: centre and half-sides in metres.
     pub fn block(&self, p: &mut Painter, c: V, h: V, base: [f32; 3]) {
-        let ax = [self.dir([h[0] * self.s, 0.0, 0.0]), self.dir([0.0, h[1] * self.s, 0.0]), self.dir([0.0, 0.0, h[2] * self.s])];
+        let ax = [
+            self.dir([h[0] * self.s, 0.0, 0.0]),
+            self.dir([0.0, h[1] * self.s, 0.0]),
+            self.dir([0.0, 0.0, h[2] * self.s]),
+        ];
         self.cuboid(p, self.pt(c), ax, base);
     }
 
@@ -185,7 +189,12 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, cells: &[[f32; 3]
             for (a, b) in [(u, v), (mul(u, -1.0), v), (v, u), (mul(v, -1.0), u)] {
                 let hinge = add(front, mul(a, 0.12 * f.s));
                 let tip = add(hinge, add(mul(a, 0.07 * f.s), mul(o.dir, 0.08 * f.s)));
-                let q = [add(hinge, mul(b, 0.1 * f.s)), add(tip, mul(b, 0.1 * f.s)), sub(tip, mul(b, 0.1 * f.s)), sub(hinge, mul(b, 0.1 * f.s))];
+                let q = [
+                    add(hinge, mul(b, 0.1 * f.s)),
+                    add(tip, mul(b, 0.1 * f.s)),
+                    sub(tip, mul(b, 0.1 * f.s)),
+                    sub(hinge, mul(b, 0.1 * f.s)),
+                ];
                 let n = norm(cross(sub(q[1], q[0]), sub(q[3], q[0])));
                 f.face(p, &q, n, METAL);
                 f.face(p, &[q[3], q[2], q[1], q[0]], mul(n, -1.0), METAL);
@@ -199,7 +208,12 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, cells: &[[f32; 3]
             let n = norm(sub(o.dir, f.dir([0.0, 0.0, 1.0])));
             let (u, v) = across(n);
             let k = 0.07 * f.s;
-            let q = [add(mirror, add(mul(u, k), mul(v, k))), add(mirror, sub(mul(v, k), mul(u, k))), sub(mirror, add(mul(u, k), mul(v, k))), add(mirror, sub(mul(u, k), mul(v, k)))];
+            let q = [
+                add(mirror, add(mul(u, k), mul(v, k))),
+                add(mirror, sub(mul(v, k), mul(u, k))),
+                sub(mirror, add(mul(u, k), mul(v, k))),
+                add(mirror, sub(mul(u, k), mul(v, k))),
+            ];
             f.face(p, &q, n, [0.75, 0.78, 0.85]);
             f.face(p, &[q[3], q[2], q[1], q[0]], mul(n, -1.0), METAL);
             mirror
@@ -226,21 +240,35 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, cells: &[[f32; 3]
         }
         Model::Laser => {
             f.block(p, [0.0; 3], [0.12, 0.08, 0.15], SHELL);
-            cup(p, f, [0.0, 0.0, 0.151], 0.025, if o.level > DARK { colour([0.4, 1.0, 0.4], 1.0) } else { rgb(0x202228) });
+            cup(
+                p,
+                f,
+                [0.0, 0.0, 0.151],
+                0.025,
+                if o.level > DARK { colour([0.4, 1.0, 0.4], 1.0) } else { rgb(0x202228) },
+            );
             f.pt([0.0, 0.0, 0.16])
         }
         Model::Smoke | Model::Hazer => {
             let (w, h, d) = if model == Model::Smoke { (0.24, 0.15, 0.2) } else { (0.2, 0.2, 0.16) };
             f.block(p, [0.0, h, 0.0], [w, h, d], SHELL);
             if model == Model::Smoke {
-                f.can(p, f.pt([0.0, h * 1.2, d + 0.04]), f.dir([0.0, 0.0, 0.04 * f.s]), (0.03 * f.s, 0.025 * f.s), METAL, None);
+                f.can(
+                    p,
+                    f.pt([0.0, h * 1.2, d + 0.04]),
+                    f.dir([0.0, 0.0, 0.04 * f.s]),
+                    (0.03 * f.s, 0.025 * f.s),
+                    METAL,
+                    None,
+                );
             } else {
                 cup(p, f, [0.0, h, d + 0.001], 0.13, rgb(0x0c0d10));
                 let spin = o.time * 9.0 * o.fog.max(0.05);
                 for k in 0..3 {
                     let a = spin + k as f32 * std::f32::consts::TAU / 3.0;
                     let (c, s) = (a.cos() * 0.11, a.sin() * 0.11);
-                    if let (Some(m), Some(t)) = (f.e.at(f.pt([0.0, h, d + 0.002])), f.e.at(f.pt([c, h + s, d + 0.002]))) {
+                    if let (Some(m), Some(t)) = (f.e.at(f.pt([0.0, h, d + 0.002])), f.e.at(f.pt([c, h + s, d + 0.002])))
+                    {
                         p.line((m.0, m.1), (t.0, t.1), f.e.size(0.03 * f.s, m.2).max(1.0), rgb(0x3a3d46));
                     }
                 }
@@ -261,7 +289,14 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, cells: &[[f32; 3]
         Model::Flame | Model::Spark | Model::Confetti => {
             f.block(p, [0.0, 0.12, 0.0], [0.2, 0.12, 0.2], SHELL);
             let rim = if model == Model::Flame { [0.55, 0.3, 0.12] } else { METAL };
-            f.can(p, f.pt([0.0, 0.27, 0.0]), f.dir([0.0, 0.03 * f.s, 0.0]), (0.08 * f.s, 0.06 * f.s), rim, Some(rgb(0x101114)));
+            f.can(
+                p,
+                f.pt([0.0, 0.27, 0.0]),
+                f.dir([0.0, 0.03 * f.s, 0.0]),
+                (0.08 * f.s, 0.06 * f.s),
+                rim,
+                Some(rgb(0x101114)),
+            );
             f.pt([0.0, 0.3, 0.0])
         }
         Model::Bulb => {
@@ -310,7 +345,14 @@ fn head(p: &mut Painter, f: &Frame, o: &Out, wash: bool) -> V {
     let pivot = f.pt([0.0, -0.13, 0.0]);
     let arm = |side: f32| {
         let x = [cp * side * 0.15, 0.0, -sp * side * 0.15];
-        (f.pt([x[0], -0.04, x[2]]), [f.dir([cp * 0.02 * f.s, 0.0, -sp * 0.02 * f.s]), f.dir([0.0, 0.1 * f.s, 0.0]), f.dir([sp * 0.045 * f.s, 0.0, cp * 0.045 * f.s])])
+        (
+            f.pt([x[0], -0.04, x[2]]),
+            [
+                f.dir([cp * 0.02 * f.s, 0.0, -sp * 0.02 * f.s]),
+                f.dir([0.0, 0.1 * f.s, 0.0]),
+                f.dir([sp * 0.045 * f.s, 0.0, cp * 0.045 * f.s]),
+            ],
+        )
     };
     let eye = f.e.cam.eye();
     let far = |c: V| dot(sub(c, eye), sub(c, eye));
@@ -324,7 +366,11 @@ fn head(p: &mut Painter, f: &Frame, o: &Out, wash: bool) -> V {
         let (u, v) = across(o.dir);
         for k in 0..7 {
             let a = k as f32 / 6.0 * std::f32::consts::TAU;
-            let at = if k == 6 { front_lens } else { add(front_lens, add(mul(u, a.cos() * r * 0.6 * f.s), mul(v, a.sin() * r * 0.6 * f.s))) };
+            let at = if k == 6 {
+                front_lens
+            } else {
+                add(front_lens, add(mul(u, a.cos() * r * 0.6 * f.s), mul(v, a.sin() * r * 0.6 * f.s)))
+            };
             if let Some(q) = f.e.at(at) {
                 p.disc(q.0, q.1, f.e.size(0.018 * f.s, q.2).max(0.8), colour([1.0; 3], 0.9), lens(o));
             }
@@ -336,7 +382,12 @@ fn head(p: &mut Painter, f: &Frame, o: &Out, wash: bool) -> V {
 
 /// A flat lit plate on a face, `c` in the light's frame and `h` its half-sides.
 fn plate(p: &mut Painter, f: &Frame, c: V, (w, h): (f32, f32), col: u32) {
-    let q = [f.pt([c[0] - w, c[1] - h, c[2]]), f.pt([c[0] + w, c[1] - h, c[2]]), f.pt([c[0] + w, c[1] + h, c[2]]), f.pt([c[0] - w, c[1] + h, c[2]])];
+    let q = [
+        f.pt([c[0] - w, c[1] - h, c[2]]),
+        f.pt([c[0] + w, c[1] - h, c[2]]),
+        f.pt([c[0] + w, c[1] + h, c[2]]),
+        f.pt([c[0] - w, c[1] + h, c[2]]),
+    ];
     let n = f.dir([0.0, 0.0, 1.0]);
     if dot(n, sub(f.e.cam.eye(), f.pt(c))) <= 0.0 {
         return;
@@ -374,7 +425,8 @@ fn row(p: &mut Painter, f: &Frame, half: f32, thick: f32, o: &Out, cells: &[[f32
         let c = cells.get(k).copied().unwrap_or(o.color);
         let lvl = if cells.is_empty() { o.level } else { c[0].max(c[1]).max(c[2]) * o.level.max(0.5) };
         let x = -half + w * (2 * k + 1) as f32;
-        let col = if lvl > DARK { colour(tone(c, 1.0).0.map(|v| v * 0.5 + 0.5), 0.5 + lvl * 0.5) } else { rgb(0x2a2a30) };
+        let col =
+            if lvl > DARK { colour(tone(c, 1.0).0.map(|v| v * 0.5 + 0.5), 0.5 + lvl * 0.5) } else { rgb(0x2a2a30) };
         plate(p, f, [x, 0.0, thick + 0.001], (w * 0.8, thick * 0.7), col);
         if lvl > DARK {
             f.e.bloom(p, f.pt([x, 0.0, thick]), 0.12 * f.s, 0.5, colour(tone(c, 1.0).0, lvl * 0.8));
@@ -384,8 +436,17 @@ fn row(p: &mut Painter, f: &Frame, half: f32, thick: f32, o: &Out, cells: &[[f32
 
 /// A cluster of hexagon panels on the wall, a zone each.
 fn panels(p: &mut Painter, f: &Frame, o: &Out, cells: &[[f32; 3]]) {
-    const AT: [(f32, f32); 9] =
-        [(0.0, 0.0), (0.26, 0.15), (0.26, -0.15), (-0.26, 0.15), (-0.26, -0.15), (0.0, 0.3), (0.0, -0.3), (0.52, 0.0), (-0.52, 0.0)];
+    const AT: [(f32, f32); 9] = [
+        (0.0, 0.0),
+        (0.26, 0.15),
+        (0.26, -0.15),
+        (-0.26, 0.15),
+        (-0.26, -0.15),
+        (0.0, 0.3),
+        (0.0, -0.3),
+        (0.52, 0.0),
+        (-0.52, 0.0),
+    ];
     let n = cells.len().clamp(1, AT.len());
     for (k, &(x, y)) in AT.iter().take(n.max(3)).enumerate() {
         let c = cells.get(k).copied().unwrap_or(o.color);
@@ -443,7 +504,11 @@ fn bulb(p: &mut Painter, f: &Frame, o: &Out) {
     p.rect(q.0 - cap, q.1 - px(0.13), cap * 2.0, px(0.07), cap * 0.4, rgb(0x6a6d76));
     let lit = o.level > DARK;
     let (c, k) = tone(o.color, o.level);
-    let (centre, rim) = if lit { (colour(c.map(|v| v * 0.45 + 0.55), 1.0), colour(c, 0.6 + k * 0.4)) } else { (rgb(0x2c2e36), rgb(0x8a8e9a) & 0x60ff_ffff) };
+    let (centre, rim) = if lit {
+        (colour(c.map(|v| v * 0.45 + 0.55), 1.0), colour(c, 0.6 + k * 0.4))
+    } else {
+        (rgb(0x2c2e36), rgb(0x8a8e9a) & 0x60ff_ffff)
+    };
     p.disc(q.0, q.1, px(0.075), centre, rim);
     if lit {
         f.e.bloom(p, f.at, 0.5, 0.45, colour(c, k));

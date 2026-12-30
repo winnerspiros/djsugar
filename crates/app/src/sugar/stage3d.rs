@@ -190,7 +190,13 @@ fn placed(s: &Stage) -> Vec<Thing> {
         .fixtures
         .iter()
         .enumerate()
-        .map(|(i, f)| Thing { obj: Obj::Fixture(i as u16), at: f.position, pose: f.pose, model: spots::model_of(f), zones: (0, 0) })
+        .map(|(i, f)| Thing {
+            obj: Obj::Fixture(i as u16),
+            at: f.position,
+            pose: f.pose,
+            model: spots::model_of(f),
+            zones: (0, 0),
+        })
         .collect();
     let hung = spots::bulbs(s.venue, s.lamps.len());
     for (i, at) in hung.into_iter().enumerate() {
@@ -208,7 +214,21 @@ fn placed(s: &Stage) -> Vec<Thing> {
 
 /// The light a thing puts out now.
 fn light_of(s: &Stage, t: &Thing, beams: &[Beam]) -> Light {
-    let base = Light { beam: Beam { origin: t.at, dir: t.pose.turn([0.0, -1.0, 0.0]), spread: 0.4, color: [1.0; 3], level: 0.0, gobo: 0, cells: 0 }, model: t.model, pose: t.pose, zones: t.zones, fx: None };
+    let base = Light {
+        beam: Beam {
+            origin: t.at,
+            dir: t.pose.turn([0.0, -1.0, 0.0]),
+            spread: 0.4,
+            color: [1.0; 3],
+            level: 0.0,
+            gobo: 0,
+            cells: 0,
+        },
+        model: t.model,
+        pose: t.pose,
+        zones: t.zones,
+        fx: None,
+    };
     match t.obj {
         Obj::Fixture(i) => match beams.get(usize::from(i)) {
             Some(b) => Light { beam: *b, ..base },
@@ -222,7 +242,9 @@ fn light_of(s: &Stage, t: &Thing, beams: &[Beam]) -> Light {
             let mut color = l.color;
             if n > 1 {
                 let zones = s.lamps.iter().skip(usize::from(z)).take(usize::from(n));
-                let (sum, top) = zones.fold(([0.0f32; 3], 0.0f32), |(c, m), l| ([c[0] + l.color[0], c[1] + l.color[1], c[2] + l.color[2]], m.max(l.dimmer)));
+                let (sum, top) = zones.fold(([0.0f32; 3], 0.0f32), |(c, m), l| {
+                    ([c[0] + l.color[0], c[1] + l.color[1], c[2] + l.color[2]], m.max(l.dimmer))
+                });
                 color = sum.map(|v| v / f32::from(n));
                 level = if flick { top.clamp(0.0, 1.0) } else { 0.0 };
             }
@@ -304,7 +326,9 @@ fn cells_of(s: &Stage, l: &Light, out: &mut [[f32; 3]; 16]) -> usize {
 /// The bloom and flare on a lit lens.
 fn glow(p: &mut Painter, e: &Eye, l: &Light, lens: V) {
     let b = &l.beam;
-    if b.level <= DARK || matches!(l.model, Model::Bulb | Model::Phone | Model::Strip | Model::Bar | Model::Panels | Model::MirrorBall) {
+    if b.level <= DARK
+        || matches!(l.model, Model::Bulb | Model::Phone | Model::Strip | Model::Bar | Model::Panels | Model::MirrorBall)
+    {
         return;
     }
     let (c, k) = tone(b.color, b.level);
@@ -387,7 +411,9 @@ fn floor_light(p: &mut Painter, e: &Eye, l: &Light) {
         Model::Bulb | Model::Lamp | Model::MirrorBall => {
             e.on_floor(p, [b.origin[0], 0.0, b.origin[2]], b.origin[1].max(0.6) * 1.4, 0.15, colour(c, k * 0.35))
         }
-        Model::Strip | Model::Bar | Model::Panels => e.on_floor(p, [b.origin[0], 0.0, b.origin[2] + 0.3], 1.2, 0.1, colour(c, k * 0.25)),
+        Model::Strip | Model::Bar | Model::Panels => {
+            e.on_floor(p, [b.origin[0], 0.0, b.origin[2] + 0.3], 1.2, 0.1, colour(c, k * 0.25))
+        }
         _ => {
             if let Some((at, rad)) = pool(b) {
                 e.on_floor(p, at, rad * 1.3, 0.45, colour(c, k * 0.55));
@@ -637,12 +663,27 @@ mod tests {
     fn fixtures_are_drawn_as_what_they_are() {
         let patch = crate::lights::Lights::default().patch;
         let venue = room(&patch);
-        let st = Stage { venue: &venue, cam: eye(&venue, VIEWS[0].1, 1.0), patch: &patch, looks: &[], lamps: &[Look::default()], phone: Some(0), things: &[], sel: None, fx: &[], killed: false, time: 0.0 };
+        let st = Stage {
+            venue: &venue,
+            cam: eye(&venue, VIEWS[0].1, 1.0),
+            patch: &patch,
+            looks: &[],
+            lamps: &[Look::default()],
+            phone: Some(0),
+            things: &[],
+            sel: None,
+            fx: &[],
+            killed: false,
+            time: 0.0,
+        };
         let things = placed(&st);
         assert_eq!(things.len(), patch.fixtures.len() + 1);
         assert_eq!(things.last().unwrap().model, Model::Phone, "the torch is drawn as the phone");
         assert!(things.iter().take(patch.fixtures.len()).all(|t| t.model != Model::Phone && t.model != Model::Bulb));
-        assert!(room(&Patch::default()).size[0] < Venue::template(djsugar_light::stage::Template::Stage).size[0], "lamps get a small room");
+        assert!(
+            room(&Patch::default()).size[0] < Venue::template(djsugar_light::stage::Template::Stage).size[0],
+            "lamps get a small room"
+        );
     }
 
     #[test]
@@ -821,7 +862,13 @@ mod tests {
                 let (row, col) = (i / 9, i % 9);
                 let y = if model.stands() { 0.0 } else { [3.2, 1.6, 0.9][row.min(2)] };
                 let at = [-5.6 + col as f32 * 1.4, y, -2.0 + row as f32 * 2.0];
-                Thing { obj: Obj::Fixture(i as u16), at, pose: Pose { model: Some(model), ..Pose::default() }, model, zones: (0, 0) }
+                Thing {
+                    obj: Obj::Fixture(i as u16),
+                    at,
+                    pose: Pose { model: Some(model), ..Pose::default() },
+                    model,
+                    zones: (0, 0),
+                }
             })
             .collect();
         let mut gallery = Patch::default();
@@ -832,7 +879,12 @@ mod tests {
             gallery.fixtures.push(f);
         }
         let lit: Vec<Look> = (0..line.len())
-            .map(|i| Look { dimmer: 1.0, color: [[1.0, 0.3, 0.6], [0.3, 0.6, 1.0], [1.0, 0.8, 0.4]][i % 3], tilt: 0.2, ..Look::default() })
+            .map(|i| Look {
+                dimmer: 1.0,
+                color: [[1.0, 0.3, 0.6], [0.3, 0.6, 1.0], [1.0, 0.8, 0.4]][i % 3],
+                tilt: 0.2,
+                ..Look::default()
+            })
             .collect();
         for (name, orbit) in [("models", (0.0, 0.3)), ("models_top", VIEWS[1].1)] {
             let venue = Venue::template(djsugar_light::stage::Template::Stage);
@@ -840,7 +892,19 @@ mod tests {
             p.begin(scale);
             let r = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
             let cam = Camera { distance: eye(&venue, orbit, 1.0).distance * 0.75, ..eye(&venue, orbit, 1.0) };
-            let st = Stage { venue: &venue, cam, patch: &gallery, looks: &lit, lamps: &[], phone: None, things: &line, sel: Some(Obj::Fixture(1)), fx: &[], killed: false, time: 1.25 };
+            let st = Stage {
+                venue: &venue,
+                cam,
+                patch: &gallery,
+                looks: &lit,
+                lamps: &[],
+                phone: None,
+                things: &line,
+                sel: Some(Obj::Fixture(1)),
+                fx: &[],
+                killed: false,
+                time: 1.25,
+            };
             draw(&mut p, r, &st, false);
             let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
             gpu.render(&mut p, 0);

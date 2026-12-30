@@ -247,7 +247,13 @@ impl Lights {
             .fixtures
             .iter()
             .enumerate()
-            .map(|(i, f)| Thing { obj: Obj::Fixture(i as u16), at: f.position, pose: f.pose, model: model_of(f), zones: (0, 0) })
+            .map(|(i, f)| Thing {
+                obj: Obj::Fixture(i as u16),
+                at: f.position,
+                pose: f.pose,
+                model: model_of(f),
+                zones: (0, 0),
+            })
             .collect();
         let n = self.rig.lights.len();
         let shown_lamps: Vec<usize> = (0..n).filter(|&i| self.brands.get(i) != Some(&Brand::Torch)).collect();
@@ -543,7 +549,14 @@ mod tests {
     }
 
     fn grab(grip: Grip) -> Grab {
-        Grab { grip, start: (100.0, 100.0), at: [1.0, 4.0, -2.0], pose: Pose::default(), hit: Some([1.0, 4.0, -2.0]), marked: false }
+        Grab {
+            grip,
+            start: (100.0, 100.0),
+            at: [1.0, 4.0, -2.0],
+            pose: Pose::default(),
+            hit: Some([1.0, 4.0, -2.0]),
+            marked: false,
+        }
     }
 
     #[test]
