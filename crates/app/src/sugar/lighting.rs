@@ -203,12 +203,12 @@ const KITS: [&str; 6] = ["LASER", "FX STROBE", "HAZE", "FLAME", "SPARKS", "CONFE
 pub mod desk;
 mod edit;
 mod gear;
-mod room;
 mod kit;
 pub mod lamplive;
 mod mi;
 mod plan;
 mod pro;
+mod room;
 pub(crate) mod screens;
 pub mod sfx;
 
@@ -372,7 +372,7 @@ fn progress(p: &mut Painter, s: &State, r: Rect) -> Rect {
         2 => format!("{} in {}", plural(n, "fixture", "fixtures"), plural(l.groups.len(), "group", "groups")),
         3 if l.clashes().is_empty() => format!("{} patched, no clashes", plural(n, "fixture", "fixtures")),
         3 => plural(l.clashes().len(), "clash to clear", "clashes to clear"),
-        4 => format!("{} on stage: drag one to move it", plural(n, "fixture", "fixtures")),
+        4 => format!("{} on stage: drag one to move it", plural(l.things().len(), "thing", "things")),
         6 => {
             let fx = l.sfx.engine.devices();
             let armed = fx.iter().filter(|d| d.armed).count();
@@ -1661,24 +1661,14 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
         let (patch, looks) = (&l.patch, &l.looks[..]);
         let fx = l.sfx.engine.state(crate::clock::now());
         let things = l.things();
-        let cover: Vec<super::stage3d::Cover> = l
-            .room
-            .iter()
-            .enumerate()
-            .filter_map(|(i, g)| {
-                let (wide, tall, reach) = g.kind.coverage()?;
-                let picked = l.sel == Some(crate::lights::spots::Obj::Gear(i as u16));
-                let lift = if g.model() == djsugar_light::place::Model::LineArray { -0.8 } else { 0.3 * g.pose.scale };
-                Some(super::stage3d::Cover {
-                    at: [g.at[0], g.at[1] + lift, g.at[2]],
-                    dir: g.facing(),
-                    wide,
-                    tall,
-                    reach,
-                    picked,
-                })
-            })
-            .collect();
+        let cover = l.sel.and_then(|o| match o {
+            crate::lights::spots::Obj::Gear(i) => l.room.get(usize::from(i)),
+            _ => None,
+        });
+        let cover = cover.and_then(|g| {
+            let (wide, reach) = g.kind.coverage()?;
+            Some(super::stage3d::Cover { at: g.at, dir: g.facing(), wide, reach })
+        });
         let st = super::stage3d::Stage {
             venue: &venue,
             cam,
@@ -1687,7 +1677,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             lamps: &lamps,
             phone: l.phone_zone(),
             things: &things,
-            cover: &cover,
+            cover,
             sel: l.sel,
             fx: &fx,
             killed: l.sfx.engine.killed(),

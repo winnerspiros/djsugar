@@ -12,6 +12,7 @@ use sugar_ui::{Painter, rgb};
 use super::fade;
 use crate::lights::spots::{self, Obj, Thing};
 
+mod gear;
 pub mod gizmo;
 mod models;
 
@@ -23,16 +24,14 @@ const SLICES: usize = 4;
 pub(crate) const DARK: f32 = 0.02;
 
 /// What the stage shows: the room, the eye, the rig and what it puts out now.
-/// Where a speaker sounds: from `at` along `dir`, `wide` across and `tall` up and down (radians), carrying
-/// `reach` metres; the picked one's drawn stronger.
+/// Where the picked speaker sounds: from over `at` along `dir`, `wide` across (radians), carrying `reach`
+/// metres.
 #[derive(Clone, Copy, Debug)]
 pub struct Cover {
     pub at: V,
     pub dir: V,
     pub wide: f32,
-    pub tall: f32,
     pub reach: f32,
-    pub picked: bool,
 }
 
 pub struct Stage<'a> {
@@ -46,8 +45,8 @@ pub struct Stage<'a> {
     pub phone: Option<usize>,
     /// Where everything stands and what it is drawn as; empty, each stands where it would by default.
     pub things: &'a [Thing],
-    /// The speakers' coverage, drawn as faint fans on the floor.
-    pub cover: &'a [Cover],
+    /// The picked speaker's coverage, drawn as a faint fan on the floor.
+    pub cover: Option<Cover>,
     /// The thing picked on the stage, drawn with its handles.
     pub sel: Option<Obj>,
     /// The special effects as their engine reports them, and whether all are killed.
@@ -150,8 +149,38 @@ impl Eye<'_> {
         [self.r.x, self.r.y, self.r.w, self.r.h]
     }
 
-    /// A bar `m` metres thick from `a` to `b`, as one smooth strip whose width follows the depth.
+    /// How far `v` lies ahead of the eye, along where it looks.
+    fn ahead(&self, v: V) -> f32 {
+        let eye = self.cam.eye();
+        let look = models::norm(models::sub(self.cam.target, eye));
+        models::dot(models::sub(v, eye), look) - 0.15
+    }
+
+    /// The part of the polygon `pts` that lies ahead of the eye, on the screen.
+    fn seen(&self, pts: &[V]) -> Vec<(f32, f32)> {
+        let mut out = Vec::with_capacity(pts.len() + 2);
+        for (n, &q) in pts.iter().enumerate() {
+            let prev = pts[(n + pts.len() - 1) % pts.len()];
+            let (a, b) = (self.ahead(prev), self.ahead(q));
+            if (a >= 0.0) != (b >= 0.0) {
+                out.push(models::add(prev, models::mul(models::sub(q, prev), a / (a - b))));
+            }
+            if b >= 0.0 {
+                out.push(q);
+            }
+        }
+        out.iter().filter_map(|&v| self.at(v).map(|q| (q.0, q.1))).collect()
+    }
+
+    /// A bar `m` metres thick from `a` to `b`, as one smooth strip whose width follows the depth; cut where it
+    /// passes behind the eye.
     pub fn line(&self, p: &mut Painter, a: V, b: V, m: f32, c: u32) {
+        let (ka, kb) = (self.ahead(a), self.ahead(b));
+        if ka < 0.0 && kb < 0.0 {
+            return;
+        }
+        let cut = |from: V, to: V, k: f32, l: f32| models::add(from, models::mul(models::sub(to, from), k / (k - l)));
+        let (a, b) = (if ka < 0.0 { cut(a, b, ka, kb) } else { a }, if kb < 0.0 { cut(b, a, kb, ka) } else { b });
         let (Some(a), Some(b)) = (self.at(a), self.at(b)) else { return };
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let n = dx.hypot(dy).max(1e-3);
@@ -290,7 +319,7 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
     let things = placed(s);
     let lights: Vec<Light> = things.iter().map(|t| light_of(s, t, &beams)).collect();
     room_and_truss(p, &e, s, &lights, &rows);
-    for c in s.cover {
+    if let Some(c) = &s.cover {
         coverage(p, &e, c, s.venue.size);
     }
     // Light first, all of it added, then the bodies over it with the bloom on their lenses.
@@ -365,13 +394,15 @@ fn room_and_truss(p: &mut Painter, e: &Eye, s: &Stage, lights: &[Light], rows: &
     let r = e.r;
     let [w, h, d] = s.venue.size;
     p.gradient(r.x, r.y, r.w, r.h, 12.0, rgb(0x07080c), rgb(0x020203), 0.0, 0);
-    let quad = |a: [V; 4]| -> Option<Vec<(f32, f32)>> { a.iter().map(|&c| e.at(c).map(|q| (q.0, q.1))).collect() };
     let (x0, x1, z0, z1) = (-w / 2.0, w / 2.0, -d / 2.0, d / 2.0);
-    if let Some(wall) = quad([[x0, 0.0, z0], [x1, 0.0, z0], [x1, h, z0], [x0, h, z0]]) {
-        fill(p, r, &wall, rgb(0x0a0b10));
-    }
-    if let Some(floor) = quad([[x0, 0.0, z0], [x1, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1]]) {
-        fill(p, r, &floor, rgb(0x0e0f14));
+    for (quad, c) in [
+        ([[x0, 0.0, z0], [x1, 0.0, z0], [x1, h, z0], [x0, h, z0]], rgb(0x0a0b10)),
+        ([[x0, 0.0, z0], [x1, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1]], rgb(0x0e0f14)),
+    ] {
+        let seen = e.seen(&quad);
+        if seen.len() >= 3 {
+            fill(p, r, &seen, c);
+        }
     }
     let grid = fade(rgb(0xffffff), 0x06);
     let mut x = x0.ceil();
@@ -418,37 +449,38 @@ fn truss(p: &mut Painter, e: &Eye, a: V, b: V, c: u32) {
     }
 }
 
-/// A speaker's coverage: a fan across at its height and its edges up and down, kept inside the room.
+/// The picked speaker's coverage: a faint fan on the floor from under it, its edges brighter, kept inside the
+/// room.
 fn coverage(p: &mut Painter, e: &Eye, c: &Cover, room: V) {
     const N: usize = 12;
-    let reach = c.reach.min(room[0].max(room[2]));
-    let k = if c.picked { 0x38 } else { 0x14 };
-    let tint = fade(rgb(0x4aa8ff), k);
-    let flat = [c.dir[0], 0.0, c.dir[2]];
-    let base = flat[0].atan2(flat[2]);
+    let (hx, hz) = (room[0] * 0.5, room[2] * 0.5);
+    let foot = [c.at[0].clamp(-hx, hx), 0.01, c.at[2].clamp(-hz, hz)];
+    let base = c.dir[0].atan2(c.dir[2]);
     let wide = c.wide.min(std::f32::consts::TAU);
-    let edge = |a: f32, up: f32| {
+    let edge = |a: f32| {
         let (s, co) = (base + a).sin_cos();
-        let m = (room[0] * 0.5).max(room[2] * 0.5);
-        let to = [c.at[0] + s * reach, (c.at[1] + up.tan() * reach).clamp(0.0, room[1]), c.at[2] + co * reach];
-        [to[0].clamp(-m, m), to[1], to[2].clamp(-m, m)]
+        let wall = |v: f32, at: f32, half: f32| if v.abs() < 1e-4 { f32::MAX } else { ((half * v.signum()) - at) / v };
+        let t = c.reach.min(wall(s, foot[0], hx)).min(wall(co, foot[2], hz)).max(0.0);
+        [foot[0] + s * t, 0.01, foot[2] + co * t]
     };
-    let mut pts = [(0.0f32, 0.0f32); N + 2];
-    let Some(o) = e.at(c.at) else { return };
-    pts[0] = (o.0, o.1);
-    for (i, q) in pts.iter_mut().skip(1).enumerate() {
-        let a = -wide / 2.0 + wide * i as f32 / N as f32;
-        let Some(v) = e.at(edge(a, -c.tall / 4.0)) else { return };
-        *q = (v.0, v.1);
-    }
-    fill(p, e.r, &pts, tint);
-    if c.picked {
-        let line = fade(rgb(0x4aa8ff), 0x90);
-        for a in [-wide / 2.0, wide / 2.0] {
-            e.line(p, c.at, edge(a, 0.0), 0.01, line);
+    let Some(o) = e.at(foot) else { return };
+    // Three fans, each shorter, so the cover is strongest near the speaker and fades toward its reach.
+    for share in [1.0, 0.6, 0.3] {
+        let mut last = None;
+        for i in 0..=N {
+            let a = -wide / 2.0 + wide * i as f32 / N as f32;
+            let end = edge(a);
+            let end = [foot[0] + (end[0] - foot[0]) * share, 0.01, foot[2] + (end[2] - foot[2]) * share];
+            let q = e.at(end).map(|v| (v.0, v.1));
+            if let (Some(a), Some(b)) = (last, q) {
+                fill(p, e.r, &[(o.0, o.1), a, b], fade(rgb(0x4aa8ff), 0x0a));
+            }
+            last = q;
         }
-        e.line(p, c.at, edge(0.0, c.tall / 2.0), 0.008, line);
-        e.line(p, c.at, edge(0.0, -c.tall / 2.0), 0.008, line);
+    }
+    let line = fade(rgb(0x4aa8ff), 0x90);
+    for a in [-wide / 2.0, wide / 2.0] {
+        e.line(p, foot, edge(a), 0.012, line);
     }
 }
 
@@ -646,8 +678,19 @@ pub(crate) fn fill(p: &mut Painter, r: Rect, pts: &[(f32, f32)], c: u32) {
             return;
         }
     }
+    // Solid faces each grow by a hair, so the soft edges of the triangles that meet inside them leave no seam.
+    let grow = if c >> 24 == 0xff { 0.4 } else { 0.0 };
     for n in 1..poly.len() - 1 {
-        p.tri([poly[0], poly[n], poly[n + 1]], 0.0, c);
+        let t = [poly[0], poly[n], poly[n + 1]];
+        let mid = ((t[0].0 + t[1].0 + t[2].0) / 3.0, (t[0].1 + t[1].1 + t[2].1) / 3.0);
+        p.tri(
+            t.map(|(x, y)| {
+                let l = (x - mid.0).hypot(y - mid.1).max(1e-3);
+                (x + (x - mid.0) / l * grow, y + (y - mid.1) / l * grow)
+            }),
+            0.0,
+            c,
+        );
     }
 }
 
@@ -723,7 +766,7 @@ mod tests {
             lamps: &[Look::default()],
             phone: Some(0),
             things: &[],
-            cover: &[],
+            cover: None,
             sel: None,
             fx: &[],
             killed: false,
@@ -756,7 +799,7 @@ mod tests {
             lamps: &lamps,
             phone: None,
             things: &[],
-            cover: &[],
+            cover: None,
             sel: None,
             fx: &[],
             killed: false,
@@ -786,7 +829,7 @@ mod tests {
             lamps: &lamps,
             phone: None,
             things: &[],
-            cover: &[],
+            cover: None,
             sel: None,
             fx: &[],
             killed: false,
@@ -840,7 +883,7 @@ mod tests {
                 lamps: &[],
                 phone: None,
                 things: &[],
-                cover: &[],
+                cover: None,
                 sel: None,
                 fx: &fx,
                 killed,
@@ -852,6 +895,46 @@ mod tests {
         assert!(light(true, false) > 50, "armed and running, lasers, flame and sparks light the room");
         assert_eq!(light(false, false), 0, "unarmed, nothing");
         assert_eq!(light(true, true), 0, "killed, nothing");
+    }
+
+    /// The club layout's gear drawn from the crowd, and the same far off and near, in painter quads.
+    fn gear_quads(distance: f32) -> usize {
+        let venue = Venue::template(djsugar_light::stage::Template::Stage);
+        let things: Vec<Thing> = crate::lights::room::Layout::ClubPa
+            .gear(venue.size)
+            .iter()
+            .enumerate()
+            .map(|(i, g)| Thing { obj: Obj::Gear(i as u16), at: g.at, pose: g.pose, model: g.model(), zones: (0, 0) })
+            .collect();
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
+        p.begin(2.0);
+        let cam = Camera { distance, ..eye(&venue, VIEWS[0].1, 1.0) };
+        let patch = Patch::default();
+        let st = Stage {
+            venue: &venue,
+            cam,
+            patch: &patch,
+            looks: &[],
+            lamps: &[],
+            phone: None,
+            things: &things,
+            cover: None,
+            sel: None,
+            fx: &[],
+            killed: false,
+            time: 0.0,
+        };
+        draw(&mut p, Rect::new(0.0, 0.0, 1170.0, 540.0), &st, false);
+        p.quads().len()
+    }
+
+    #[test]
+    fn a_club_of_gear_stays_within_a_phones_budget_and_far_gear_is_drawn_simply() {
+        let preset = eye(&Venue::template(djsugar_light::stage::Template::Stage), VIEWS[0].1, 1.0).distance;
+        let (near, seen, far) = (gear_quads(preset * 0.4), gear_quads(preset), gear_quads(preset * 2.5));
+        assert!(seen < 2500, "the club from the crowd: {seen}");
+        assert!(near < 4000, "close up: {near}");
+        assert!(far * 2 < seen, "far off {far} against {seen}");
     }
 
     /// The stage as pictures at the phone's landscape size, written where STAGE_SHOTS names.
@@ -909,20 +992,14 @@ mod tests {
             .chain(&djsugar_light::place::LAMPS)
             .chain(&djsugar_light::place::SPECIAL[2..])
             .chain(&[Model::Phone])
-            .chain(&djsugar_light::place::GEAR)
             .copied()
             .collect();
-        let gear = |m: Model| djsugar_light::place::GEAR.contains(&m);
         let line: Vec<Thing> = all
             .iter()
             .enumerate()
             .map(|(i, &model)| {
                 let (row, col) = (i / 10, i % 10);
-                let y = match (model.stands(), gear(model)) {
-                    (true, _) => 0.0,
-                    (false, true) => 0.9,
-                    _ => [3.2, 1.6, 0.9][row.min(2)],
-                };
+                let y = if model.stands() { 0.0 } else { [3.2, 1.6, 0.9][row.min(2)] };
                 let at = [-5.85 + col as f32 * 1.3, y, -3.0 + row as f32 * 1.2];
                 Thing {
                     obj: Obj::Fixture(i as u16),
@@ -942,33 +1019,72 @@ mod tests {
         }
         let lit: Vec<Look> = (0..line.len())
             .map(|i| Look {
-                dimmer: 1.0,
+                dimmer: 0.45,
                 color: [[1.0, 0.3, 0.6], [0.3, 0.6, 1.0], [1.0, 0.8, 0.4]][i % 3],
                 tilt: 0.2,
                 ..Look::default()
             })
             .collect();
-        for (name, orbit) in [("models", (0.0, 0.3)), ("models_top", VIEWS[1].1)] {
-            let venue = Venue::template(djsugar_light::stage::Template::Stage);
+        // The gear on its own, near: the booth with its decks, speakers around it, small things in front.
+        let gear: Vec<Thing> = [
+            (Model::LineArray, [-4.2, 3.4, -2.4], 0.0),
+            (Model::Console, [-2.0, 0.0, -2.2], 0.0),
+            (Model::Table, [1.4, 0.0, -2.2], 0.0),
+            (Model::Player, [0.6, 0.94, -2.2], 0.0),
+            (Model::Mixer, [1.4, 0.94, -2.2], 0.0),
+            (Model::Player, [2.2, 0.94, -2.2], 0.0),
+            (Model::Laptop, [0.0, 0.94, -2.3], 0.3),
+            (Model::Rack, [4.2, 0.0, -2.2], -0.3),
+            (Model::Sub, [-4.0, 0.0, -0.2], 0.3),
+            (Model::Speaker, [-2.5, 1.5, -0.2], 0.2),
+            (Model::Monitor, [-1.1, 0.0, 0.0], 0.0),
+            (Model::Wedge, [0.4, 0.0, 0.0], 0.0),
+            (Model::Soundbar, [2.0, 0.0, 0.0], 0.0),
+            (Model::Mic, [3.4, 1.4, -0.2], 0.0),
+            (Model::Turntable, [-2.2, 0.0, 1.6], 0.0),
+            (Model::Controller, [-0.8, 0.0, 1.6], 0.0),
+            (Model::Headphones, [0.5, 0.0, 1.6], 0.5),
+            (Model::Earbuds, [1.3, 0.0, 1.6], 0.0),
+            (Model::Headset, [2.1, 0.2, 1.6], 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (model, at, yaw))| Thing {
+            obj: Obj::Gear(i as u16),
+            at,
+            pose: Pose { model: Some(model), yaw, ..Pose::default() },
+            model,
+            zones: (0, 0),
+        })
+        .collect();
+        let venue = Venue::template(djsugar_light::stage::Template::Stage);
+        let far = |orbit| Camera { distance: eye(&venue, orbit, 1.0).distance * 0.95, ..eye(&venue, orbit, 1.0) };
+        let near = Camera { target: [0.0, 0.9, -0.4], yaw: 0.0, pitch: 0.3, distance: 4.6, fov: 1.0 };
+        let shelf = [
+            ("models", &line, &gallery, far((0.0, 0.3))),
+            ("models_top", &line, &gallery, far(VIEWS[1].1)),
+            ("models_gear", &gear, &empty, near),
+        ];
+        for (name, things, patch, cam) in shelf {
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
             p.begin(scale);
             let r = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
-            let cam = Camera { distance: eye(&venue, orbit, 1.0).distance * 0.95, ..eye(&venue, orbit, 1.0) };
             let st = Stage {
                 venue: &venue,
                 cam,
-                patch: &gallery,
+                patch,
                 looks: &lit,
                 lamps: &[],
                 phone: None,
-                things: &line,
-                cover: &[],
+                things,
+                cover: None,
                 sel: Some(Obj::Fixture(1)),
                 fx: &[],
                 killed: false,
                 time: 1.25,
             };
             draw(&mut p, r, &st, false);
+            println!("{name}: {} quads", p.quads().len());
             let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
             gpu.render(&mut p, 0);
             gpu.read(|px| {
@@ -998,7 +1114,7 @@ mod tests {
                 lamps: &lamps,
                 phone: None,
                 things: &[],
-                cover: &[],
+                cover: None,
                 sel: None,
                 fx: &fx,
                 killed: false,

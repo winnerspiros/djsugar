@@ -11,10 +11,21 @@ const SUN: V = [0.32, 0.86, 0.4];
 /// The paint of a fixture's housing and of its yoke.
 const SHELL: [f32; 3] = [0.13, 0.14, 0.17];
 const METAL: [f32; 3] = [0.3, 0.32, 0.36];
-/// A speaker's or DJ box's black cabinet.
-const CAB: [f32; 3] = [0.09, 0.09, 0.1];
 /// How few pixels a body may take before it is drawn as a dot.
 const DOT: f32 = 5.0;
+
+/// A surface: its colour and how glossy it is, from 0 for matte paint to 1 for glass.
+#[derive(Clone, Copy)]
+pub struct Mat {
+    pub c: [f32; 3],
+    pub gloss: f32,
+}
+
+impl From<[f32; 3]> for Mat {
+    fn from(c: [f32; 3]) -> Mat {
+        Mat { c, gloss: 0.3 }
+    }
+}
 
 pub fn add(a: V, b: V) -> V {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -64,8 +75,19 @@ impl Frame<'_, '_> {
         self.e.cam.eye()
     }
 
+    /// The colour of a surface of `m` at `at` facing `n`: the key light from above, a soft fill from the eye,
+    /// a highlight where it mirrors the key and a rim where it turns away.
+    pub fn shade(&self, n: V, at: V, m: Mat) -> [f32; 3] {
+        let (key, eye) = (norm(SUN), norm(sub(self.eye(), at)));
+        let facing = dot(n, eye).max(0.0);
+        let lit = 0.16 + 0.75 * dot(n, key).max(0.0) + 0.14 * facing;
+        let shine = m.gloss * dot(n, norm(add(key, eye))).max(0.0).powi(12) * 0.55;
+        let rim = (1.0 - facing).powi(4) * 0.06;
+        m.c.map(|c| c * lit + shine + rim)
+    }
+
     /// One flat face, shaded by how it faces the light; none when it faces away.
-    pub fn face(&self, p: &mut Painter, pts: &[V], n: V, base: [f32; 3]) {
+    pub fn face(&self, p: &mut Painter, pts: &[V], n: V, m: impl Into<Mat>) {
         let mid = pts.iter().fold([0.0; 3], |m, &q| add(m, mul(q, 1.0 / pts.len() as f32)));
         if dot(n, sub(self.eye(), mid)) <= 0.0 {
             return;
@@ -75,12 +97,129 @@ impl Frame<'_, '_> {
             let Some(o) = self.e.at(q) else { return };
             flat[k] = (o.0, o.1);
         }
-        let lit = 0.42 + 0.58 * dot(n, norm(SUN)).max(0.0);
-        fill(p, self.e.r, &flat[..pts.len().min(12)], colour(base.map(|c| c * lit), 1.0));
+        fill(p, self.e.r, &flat[..pts.len().min(12)], colour(self.shade(n, mid, m.into()), 1.0));
+    }
+
+    /// A flat patch in the light's own frame about `c`, spanned by `u` and `v` (its half-sides, in metres), in
+    /// `col`; none when it faces away.
+    pub fn patch(&self, p: &mut Painter, c: V, u: V, v: V, col: u32) {
+        let q = [sub(sub(c, u), v), sub(add(c, u), v), add(add(c, u), v), add(sub(c, u), v)];
+        self.decal(p, &q, cross(u, v), col);
+    }
+
+    /// A flat round patch in the light's own frame about `c`, in the plane of `u` and `v` (unit), `r` metres
+    /// across and `sides` sided.
+    pub fn round(&self, p: &mut Painter, c: V, (u, v): (V, V), r: f32, sides: usize, col: u32) {
+        let mut q = [[0.0f32; 3]; 12];
+        let sides = sides.clamp(3, 12);
+        for (k, at) in q.iter_mut().take(sides).enumerate() {
+            let a = k as f32 / sides as f32 * std::f32::consts::TAU;
+            *at = add(c, add(mul(u, a.cos() * r), mul(v, a.sin() * r)));
+        }
+        self.decal(p, &q[..sides], cross(u, v), col);
+    }
+
+    /// A flat polygon given in the light's own frame, facing `n` there.
+    fn decal(&self, p: &mut Painter, pts: &[V], n: V, col: u32) {
+        let n = self.dir(n);
+        if dot(n, sub(self.eye(), self.pt(pts[0]))) <= 0.0 {
+            return;
+        }
+        let mut flat = [(0.0f32, 0.0f32); 12];
+        for (k, &q) in pts.iter().take(12).enumerate() {
+            let Some(o) = self.e.at(self.pt(q)) else { return };
+            flat[k] = (o.0, o.1);
+        }
+        fill(p, self.e.r, &flat[..pts.len().min(12)], col);
+    }
+
+    /// The colour of `m` facing `n` in the light's own frame, near `at` there.
+    pub fn lit(&self, n: V, at: V, m: Mat) -> u32 {
+        colour(self.shade(norm(self.dir(n)), self.pt(at), m), 1.0)
+    }
+
+    /// A box in the light's own frame with its edges and corners cut back by `r`: catches the light along its
+    /// edges as a real cabinet does.
+    pub fn bevel(&self, p: &mut Painter, c: V, h: V, r: f32, m: Mat) {
+        let r = r.min(h[0].min(h[1]).min(h[2]) * 0.5);
+        let inner = [h[0] - r, h[1] - r, h[2] - r];
+        for dx in [-1i8, 0, 1] {
+            for dy in [-1i8, 0, 1] {
+                for dz in [-1i8, 0, 1] {
+                    let d = [dx, dy, dz].map(f32::from);
+                    let (mut out, mut no) = ([0usize; 3], 0);
+                    for k in (0..3).filter(|&k| d[k] != 0.0) {
+                        (out[no], no) = (k, no + 1);
+                    }
+                    let at = |k: usize, pushed: bool| c[k] + d[k] * if pushed { h[k] } else { inner[k] };
+                    let corner = |push: usize, spin: [f32; 3]| -> V {
+                        std::array::from_fn(|k| if d[k] == 0.0 { c[k] + spin[k] * inner[k] } else { at(k, k == push) })
+                    };
+                    let mut q = [[0.0f32; 3]; 4];
+                    let n = match no {
+                        1 => {
+                            let (a, b) = ((out[0] + 1) % 3, (out[0] + 2) % 3);
+                            for (j, (sa, sb)) in
+                                [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate()
+                            {
+                                let mut spin = [0.0; 3];
+                                (spin[a], spin[b]) = (sa, sb);
+                                q[j] = corner(out[0], spin);
+                            }
+                            4
+                        }
+                        2 => {
+                            let free = 3 - out[0] - out[1];
+                            for (j, (push, side)) in
+                                [(out[0], 1.0), (out[1], 1.0), (out[1], -1.0), (out[0], -1.0)].into_iter().enumerate()
+                            {
+                                let mut spin = [0.0; 3];
+                                spin[free] = side;
+                                q[j] = corner(push, spin);
+                            }
+                            4
+                        }
+                        3 => {
+                            for (j, q) in q.iter_mut().take(3).enumerate() {
+                                *q = corner(j, [0.0; 3]);
+                            }
+                            3
+                        }
+                        _ => continue,
+                    };
+                    self.face(p, &q.map(|v| self.pt(v))[..n], norm(self.dir(d)), m);
+                }
+            }
+        }
+    }
+
+    /// A solid of `m` whose side outline in the light's own frame is the convex `outline` (depth z, height y),
+    /// running `half` metres either side across.
+    pub fn prism(&self, p: &mut Painter, outline: &[[f32; 2]], half: f32, m: Mat) {
+        let n = outline.len().min(8);
+        let mid = outline[..n].iter().fold([0.0f32; 2], |a, q| [a[0] + q[0] / n as f32, a[1] + q[1] / n as f32]);
+        for k in 0..n {
+            let (a, b) = (outline[k], outline[(k + 1) % n]);
+            let mut nz = [b[1] - a[1], -(b[0] - a[0])];
+            if nz[0] * (a[0] - mid[0]) + nz[1] * (a[1] - mid[1]) < 0.0 {
+                nz = [-nz[0], -nz[1]];
+            }
+            let q = [[-half, a[1], a[0]], [half, a[1], a[0]], [half, b[1], b[0]], [-half, b[1], b[0]]];
+            let room = q.map(|v| self.pt(v));
+            self.face(p, &room, norm(self.dir([0.0, nz[1], nz[0]])), m);
+        }
+        for side in [-half, half] {
+            let mut q = [[0.0f32; 3]; 8];
+            for (k, at) in outline[..n].iter().enumerate() {
+                q[k] = self.pt([side, at[1], at[0]]);
+            }
+            self.face(p, &q[..n], self.dir([side.signum(), 0.0, 0.0]), m);
+        }
     }
 
     /// A box about `c` with half-sides `ax` (already in the room).
-    pub fn cuboid(&self, p: &mut Painter, c: V, ax: [V; 3], base: [f32; 3]) {
+    pub fn cuboid(&self, p: &mut Painter, c: V, ax: [V; 3], base: impl Into<Mat>) {
+        let base = base.into();
         for k in 0..3 {
             let (u, v, w) = (ax[k], ax[(k + 1) % 3], ax[(k + 2) % 3]);
             let n = norm(u);
@@ -93,7 +232,7 @@ impl Frame<'_, '_> {
     }
 
     /// A box in the light's own frame: centre and half-sides in metres.
-    pub fn block(&self, p: &mut Painter, c: V, h: V, base: [f32; 3]) {
+    pub fn block(&self, p: &mut Painter, c: V, h: V, base: impl Into<Mat>) {
         let ax = [
             self.dir([h[0] * self.s, 0.0, 0.0]),
             self.dir([0.0, h[1] * self.s, 0.0]),
@@ -104,7 +243,8 @@ impl Frame<'_, '_> {
 
     /// A can about `c` along `axis` (its half-length, in the room), radius `r0` at the back and `r1` at the
     /// front; its front face drawn in `face`, when given.
-    pub fn can(&self, p: &mut Painter, c: V, axis: V, (r0, r1): (f32, f32), base: [f32; 3], face: Option<u32>) {
+    pub fn can(&self, p: &mut Painter, c: V, axis: V, (r0, r1): (f32, f32), base: impl Into<Mat>, face: Option<u32>) {
+        let base = base.into();
         const SIDES: usize = 10;
         let d = norm(axis);
         let (u, v) = across(d);
@@ -327,179 +467,7 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, cells: &[[f32; 3]
             f.at
         }
         Model::Screen => f.at,
-        Model::Speaker | Model::Monitor => {
-            let (h, d) = if model == Model::Speaker { (0.3, 0.18) } else { (0.18, 0.14) };
-            stand(p, f, 0.0);
-            f.block(p, [0.0, h, 0.0], [h * 0.66, h, d], CAB);
-            cup(p, f, [0.0, h * 0.7, d + 0.002], h * 0.45, rgb(0x2a2c32));
-            cup(p, f, [0.0, h * 0.7, d + 0.003], h * 0.16, rgb(0x0c0d10));
-            cup(p, f, [0.0, h * 1.55, d + 0.002], h * 0.16, rgb(0x3a3d44));
-            f.pt([0.0, h, d])
-        }
-        Model::Sub => {
-            f.block(p, [0.0, 0.3, 0.0], [0.3, 0.3, 0.35], CAB);
-            cup(p, f, [0.0, 0.3, 0.352], 0.23, rgb(0x24262c));
-            cup(p, f, [0.0, 0.3, 0.353], 0.08, rgb(0x0c0d10));
-            f.pt([0.0, 0.3, 0.35])
-        }
-        Model::LineArray => {
-            f.e.line(p, f.pt([0.0, 0.0, 0.0]), f.pt([0.0, 0.45, 0.0]), 0.012 * f.s, rgb(0x5a5e68));
-            f.block(p, [0.0, 0.02, 0.0], [0.42, 0.02, 0.2], METAL);
-            for k in 0..6 {
-                let (y, z) = (-0.14 - k as f32 * 0.25, 0.012 * (k * k) as f32);
-                f.block(p, [0.0, y, z], [0.4, 0.11, 0.24], CAB);
-                plate(p, f, [0.0, y, z + 0.242], (0.37, 0.08), rgb(0x23252b));
-            }
-            f.pt([0.0, -0.8, 0.3])
-        }
-        Model::Wedge => {
-            f.block(p, [0.0, 0.08, 0.0], [0.3, 0.08, 0.25], CAB);
-            let q = [
-                f.pt([-0.3, 0.16, 0.25]),
-                f.pt([0.3, 0.16, 0.25]),
-                f.pt([0.3, 0.36, -0.25]),
-                f.pt([-0.3, 0.36, -0.25]),
-            ];
-            f.face(p, &q, f.dir(norm([0.0, 0.93, 0.37])), [0.16, 0.17, 0.2]);
-            f.pt([0.0, 0.25, 0.0])
-        }
-        Model::Soundbar => {
-            f.block(p, [0.0, 0.04, 0.0], [0.45, 0.04, 0.06], CAB);
-            plate(p, f, [0.0, 0.04, 0.062], (0.43, 0.03), rgb(0x2a2c33));
-            f.pt([0.0, 0.04, 0.06])
-        }
-        Model::Rack => {
-            f.block(p, [0.0, 0.11, 0.0], [0.25, 0.11, 0.24], [0.2, 0.21, 0.24]);
-            plate(p, f, [0.0, 0.11, 0.242], (0.23, 0.09), rgb(0x16171b));
-            for x in [-0.15, -0.1, -0.05] {
-                cup(p, f, [x, 0.15, 0.244], 0.012, rgb(0x46e08a));
-            }
-            f.pt([0.0, 0.11, 0.24])
-        }
-        Model::Console => {
-            f.block(p, [0.0, 0.4, 0.0], [0.65, 0.4, 0.38], [0.18, 0.19, 0.22]);
-            for k in 0..10 {
-                let x = -0.55 + k as f32 * 0.12;
-                f.e.line(p, f.pt([x, 0.81, 0.3]), f.pt([x, 0.81, 0.05]), 0.006 * f.s, rgb(0x5a5e68));
-                f.block(p, [x, 0.82, 0.2 - (k % 3) as f32 * 0.05], [0.015, 0.01, 0.01], [0.85, 0.86, 0.88]);
-            }
-            f.pt([0.0, 0.8, 0.0])
-        }
-        Model::Headphones => {
-            for x in [-0.09, 0.09] {
-                f.can(
-                    p,
-                    f.pt([x, 0.05, 0.0]),
-                    f.dir([0.02 * f.s * x.signum(), 0.0, 0.0]),
-                    (0.05 * f.s, 0.05 * f.s),
-                    CAB,
-                    None,
-                );
-            }
-            let arc = |a: f32| f.pt([-0.09 * a.cos(), 0.05 + 0.1 * a.sin(), 0.0]);
-            for k in 0..8 {
-                let (a, b) = (k as f32 / 8.0 * std::f32::consts::PI, (k + 1) as f32 / 8.0 * std::f32::consts::PI);
-                f.e.line(p, arc(a), arc(b), 0.014 * f.s, rgb(0x2a2c32));
-            }
-            f.pt([0.0, 0.05, 0.0])
-        }
-        Model::Earbuds => {
-            f.block(p, [0.0, 0.015, 0.0], [0.03, 0.015, 0.025], [0.9, 0.9, 0.92]);
-            f.e.line(p, f.pt([-0.03, 0.031, 0.0]), f.pt([0.03, 0.031, 0.0]), 0.002 * f.s, rgb(0x8a8d94));
-            f.pt([0.0, 0.03, 0.0])
-        }
-        Model::Turntable => {
-            f.block(p, [0.0, 0.05, 0.0], [0.23, 0.05, 0.18], CAB);
-            f.can(
-                p,
-                f.pt([-0.04, 0.105, 0.0]),
-                f.dir([0.0, 0.006 * f.s, 0.0]),
-                (0.15 * f.s, 0.15 * f.s),
-                [0.05, 0.05, 0.06],
-                None,
-            );
-            cup_up(p, f, [-0.04, 0.112, 0.0], 0.035, rgb(0xd04040));
-            f.e.line(p, f.pt([0.17, 0.12, -0.12]), f.pt([0.06, 0.12, 0.06]), 0.006 * f.s, rgb(0xb0b4bc));
-            f.pt([0.0, 0.1, 0.0])
-        }
-        Model::Player | Model::Mixer => {
-            let w = if model == Model::Player { 0.16 } else { 0.17 };
-            f.block(p, [0.0, 0.05, 0.0], [w, 0.05, 0.2], CAB);
-            if model == Model::Player {
-                f.can(p, f.pt([0.0, 0.105, 0.04]), f.dir([0.0, 0.006 * f.s, 0.0]), (0.1 * f.s, 0.1 * f.s), METAL, None);
-                plate_up(p, f, [0.0, 0.101, -0.13], (0.08, 0.04), screen(o));
-            } else {
-                for k in 0..4 {
-                    let x = -0.12 + k as f32 * 0.08;
-                    for z in [-0.14, -0.09, -0.04] {
-                        cup_up(p, f, [x, 0.101, z], 0.012, rgb(0xc8cad0));
-                    }
-                    f.e.line(p, f.pt([x, 0.102, 0.03]), f.pt([x, 0.102, 0.14]), 0.004 * f.s, rgb(0x0a0b0d));
-                }
-            }
-            f.pt([0.0, 0.1, 0.0])
-        }
-        Model::Controller => {
-            f.block(p, [0.0, 0.03, 0.0], [0.4, 0.03, 0.18], CAB);
-            for x in [-0.24, 0.24] {
-                f.can(p, f.pt([x, 0.065, 0.02]), f.dir([0.0, 0.005 * f.s, 0.0]), (0.09 * f.s, 0.09 * f.s), METAL, None);
-            }
-            for k in 0..4 {
-                f.e.line(
-                    p,
-                    f.pt([-0.06 + k as f32 * 0.04, 0.062, 0.05]),
-                    f.pt([-0.06 + k as f32 * 0.04, 0.062, 0.14]),
-                    0.004 * f.s,
-                    rgb(0x0a0b0d),
-                );
-            }
-            f.pt([0.0, 0.06, 0.0])
-        }
-        Model::Laptop => {
-            f.block(p, [0.0, 0.01, 0.0], [0.17, 0.01, 0.12], [0.55, 0.57, 0.6]);
-            f.block(p, [0.0, 0.12, -0.13], [0.17, 0.11, 0.006], [0.55, 0.57, 0.6]);
-            plate(p, f, [0.0, 0.125, -0.123], (0.155, 0.095), screen(o));
-            f.pt([0.0, 0.12, -0.12])
-        }
-        Model::Table => {
-            f.block(p, [0.0, 0.9, 0.0], [1.2, 0.04, 0.45], [0.16, 0.16, 0.18]);
-            f.block(p, [0.0, 0.43, 0.42], [1.2, 0.43, 0.03], [0.1, 0.1, 0.12]);
-            for x in [-1.15, 1.15] {
-                f.block(p, [x, 0.43, -0.4], [0.03, 0.43, 0.03], METAL);
-            }
-            f.pt([0.0, 0.94, 0.0])
-        }
-        Model::Mic => {
-            f.e.on_floor(p, [f.at[0], 0.0, f.at[2]], 0.15 * f.s, 0.9, rgb(0x15161a));
-            f.e.line(p, [f.at[0], 0.0, f.at[2]], f.pt([0.0, -0.05, 0.0]), 0.012 * f.s, rgb(0x3a3d44));
-            f.can(
-                p,
-                f.pt([0.0, 0.02, 0.05]),
-                f.dir([0.0, 0.02 * f.s, 0.06 * f.s]),
-                (0.012 * f.s, 0.02 * f.s),
-                [0.08, 0.08, 0.09],
-                None,
-            );
-            f.can(
-                p,
-                f.pt([0.0, 0.05, 0.13]),
-                f.dir([0.0, 0.008 * f.s, 0.022 * f.s]),
-                (0.026 * f.s, 0.026 * f.s),
-                [0.55, 0.57, 0.6],
-                None,
-            );
-            f.pt([0.0, 0.05, 0.14])
-        }
-        Model::Headset => {
-            let arc = |a: f32| f.pt([0.08 * a.cos(), 0.08 * a.sin(), 0.0]);
-            for k in 0..8 {
-                let (a, b) = (k as f32 / 8.0 * std::f32::consts::PI, (k + 1) as f32 / 8.0 * std::f32::consts::PI);
-                f.e.line(p, arc(a), arc(b), 0.006 * f.s, rgb(0x2a2c32));
-            }
-            f.e.line(p, f.pt([0.08, 0.0, 0.0]), f.pt([0.03, -0.07, 0.09]), 0.004 * f.s, rgb(0x2a2c32));
-            f.can(p, f.pt([0.03, -0.07, 0.095]), f.dir([0.0, 0.0, 0.01 * f.s]), (0.008 * f.s, 0.008 * f.s), CAB, None);
-            f.pt([0.03, -0.07, 0.1])
-        }
+        _ => super::gear::body(p, f, model, o, super::gear::Detail::of(px)),
     }
 }
 
@@ -708,46 +676,4 @@ fn phone(p: &mut Painter, f: &Frame, o: &Out) {
         f.e.bloom(p, f.at, 0.4, 0.6, colour(c, k));
         f.e.flare(p, f.at, k, colour(c, k * 0.6));
     }
-}
-
-/// A pole from the floor up to a box standing over head height.
-fn stand(p: &mut Painter, f: &Frame, below: f32) {
-    if f.at[1] > 0.3 {
-        f.e.line(p, [f.at[0], 0.0, f.at[2]], f.pt([0.0, below, 0.0]), 0.018 * f.s, rgb(0x3a3d44));
-        f.e.on_floor(p, [f.at[0], 0.0, f.at[2]], 0.3 * f.s, 0.9, rgb(0x15161a));
-    }
-}
-
-/// A screen's glass: lit while its picture plays, dark at rest.
-fn screen(o: &Out) -> u32 {
-    if o.level > DARK { rgb(0x3a6ad0) } else { rgb(0x14161c) }
-}
-
-/// A flat patch facing up, on a top face.
-fn plate_up(p: &mut Painter, f: &Frame, c: V, (w, d): (f32, f32), col: u32) {
-    let q = [
-        f.pt([c[0] - w, c[1], c[2] - d]),
-        f.pt([c[0] + w, c[1], c[2] - d]),
-        f.pt([c[0] + w, c[1], c[2] + d]),
-        f.pt([c[0] - w, c[1], c[2] + d]),
-    ];
-    let mut flat = [(0.0f32, 0.0f32); 4];
-    for (k, v) in q.iter().enumerate() {
-        let Some(o) = f.e.at(*v) else { return };
-        flat[k] = (o.0, o.1);
-    }
-    fill(p, f.e.r, &flat, col);
-}
-
-/// A small round knob or label on a top face.
-fn cup_up(p: &mut Painter, f: &Frame, c: V, r: f32, col: u32) {
-    let at = f.pt(c);
-    let (u, v) = (f.dir([r * f.s, 0.0, 0.0]), f.dir([0.0, 0.0, r * f.s]));
-    let mut flat = [(0.0f32, 0.0f32); 8];
-    for (k, q) in flat.iter_mut().enumerate() {
-        let a = k as f32 / 8.0 * std::f32::consts::TAU;
-        let Some(o) = f.e.at(add(at, add(mul(u, a.cos()), mul(v, a.sin())))) else { return };
-        *q = (o.0, o.1);
-    }
-    fill(p, f.e.r, &flat, col);
 }

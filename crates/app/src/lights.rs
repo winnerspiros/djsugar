@@ -15,8 +15,8 @@ use djsugar_light::patch::{Fixture, Look, Patch};
 use djsugar_light::{artnet, fx, gdtf, ofl, sacn, usb};
 
 pub mod gear;
-pub mod room;
 mod rig;
+pub mod room;
 pub mod spots;
 pub use rig::Undo;
 

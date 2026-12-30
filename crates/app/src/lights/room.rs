@@ -166,23 +166,23 @@ impl Kind {
         matches!(self, Kind::HomeSub | Kind::PaSub | Kind::CardioidSub)
     }
 
-    /// The spread a speaker covers, across and up and down in radians, and how far it carries in metres;
-    /// none for gear that does not sound into the room.
-    pub fn coverage(self) -> Option<(f32, f32, f32)> {
+    /// The spread a speaker covers across in radians, and how far it carries in metres; none for gear that
+    /// does not sound into the room.
+    pub fn coverage(self) -> Option<(f32, f32)> {
         let d = f32::to_radians;
         Some(match self {
-            Kind::PhoneSpeaker => (d(120.0), d(120.0), 1.5),
-            Kind::BtSpeaker | Kind::Car => (d(120.0), d(80.0), 4.0),
-            Kind::Soundbar | Kind::Tv | Kind::Centre => (d(110.0), d(50.0), 5.0),
-            Kind::Bookshelf | Kind::Surround => (d(90.0), d(60.0), 6.0),
-            Kind::PaTop => (d(90.0), d(50.0), 25.0),
-            Kind::LineArray => (d(100.0), d(15.0), 60.0),
-            Kind::DelayTower => (d(90.0), d(15.0), 35.0),
-            Kind::Fill => (d(100.0), d(40.0), 8.0),
-            Kind::Wedge => (d(60.0), d(40.0), 3.0),
-            Kind::BoothMonitor => (d(90.0), d(60.0), 3.0),
-            Kind::HomeSub | Kind::PaSub => (d(360.0), d(180.0), 20.0),
-            Kind::CardioidSub => (d(180.0), d(180.0), 25.0),
+            Kind::PhoneSpeaker => (d(120.0), 1.5),
+            Kind::BtSpeaker | Kind::Car => (d(120.0), 4.0),
+            Kind::Soundbar | Kind::Tv | Kind::Centre => (d(110.0), 5.0),
+            Kind::Bookshelf | Kind::Surround => (d(90.0), 6.0),
+            Kind::PaTop => (d(90.0), 25.0),
+            Kind::LineArray => (d(100.0), 60.0),
+            Kind::DelayTower => (d(90.0), 35.0),
+            Kind::Fill => (d(100.0), 8.0),
+            Kind::Wedge => (d(60.0), 3.0),
+            Kind::BoothMonitor => (d(90.0), 3.0),
+            Kind::HomeSub | Kind::PaSub => (d(360.0), 20.0),
+            Kind::CardioidSub => (d(180.0), 25.0),
             _ => return None,
         })
     }
@@ -517,8 +517,8 @@ impl Layout {
                 let x = w * 0.36;
                 v.push((Kind::PaTop, "Main left", [-x, 2.2, front], out(0, Side::Left)));
                 v.push((Kind::PaTop, "Main right", [x, 2.2, front], out(0, Side::Right)));
-                v.push((Kind::CardioidSub, "Sub left", [-x, 0.0, front], out(0, Side::Mono)));
-                v.push((Kind::CardioidSub, "Sub right", [x, 0.0, front], out(0, Side::Mono)));
+                v.push((Kind::CardioidSub, "Sub left", [-x, 0.0, front + 0.9], out(0, Side::Mono)));
+                v.push((Kind::CardioidSub, "Sub right", [x, 0.0, front + 0.9], out(0, Side::Mono)));
                 let booth = Bind::Out { role: Role::Booth, pair: 0, side: Side::Left };
                 v.push((Kind::BoothMonitor, "Booth left", [-1.1, 1.1, front - 1.0], booth.clone()));
                 let booth = Bind::Out { role: Role::Booth, pair: 0, side: Side::Right };
@@ -539,7 +539,7 @@ impl Layout {
                 let mut g = Gear::new(k, name, at);
                 g.bind = bind;
                 let faces_crowd = matches!(k.job(), Job::Plays) && k != Kind::BoothMonitor;
-                let to = if faces_crowd { crowd } else { [0.0, at[1], at[2] + 5.0] };
+                let to = if faces_crowd { crowd } else { [at[0], at[1], at[2] - 5.0] };
                 let to = if k == Kind::BoothMonitor { [0.0, 1.6, at[2] - 0.6] } else { to };
                 g.pose.yaw = (to[0] - at[0]).atan2(to[2] - at[2]).rem_euclid(std::f32::consts::TAU);
                 g
