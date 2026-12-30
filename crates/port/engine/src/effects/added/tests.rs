@@ -332,7 +332,6 @@ fn the_wormhole_rings_on_after_the_music_stops_and_dies_away() {
     assert!(rms(&out[38 * BEAT..]) < 1e-3, "the tail never ends");
 }
 
-#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
 #[test]
 #[ignore = "writes WAVs: FX_RENDER_DIR=dir cargo test --release -p djsugar-engine fx_added_render -- --ignored"]
 fn fx_added_render() {
