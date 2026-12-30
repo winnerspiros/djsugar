@@ -6,12 +6,12 @@
 use std::path::{Path, PathBuf};
 
 /// What the watcher is started with.
-#[cfg(any(target_os = "linux", windows, test))]
+#[cfg(any(target_os = "linux", windows, all(test, not(any(target_os = "android", target_os = "ios")))))]
 const WATCH: &str = "--watch";
 /// What a Mac's launch agent starts the app with, for it to take the system's event.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, not(any(target_os = "android", target_os = "ios")))))]
 const WOKEN: &str = "--woken";
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, not(any(target_os = "android", target_os = "ios")))))]
 const LABEL: &str = "app.djsugar.plugged";
 
 /// What tells the system to start the watcher, or the app, at a plug.
@@ -19,14 +19,14 @@ const LABEL: &str = "app.djsugar.plugged";
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
     /// A file put in place: an autostart entry or a launch agent.
-    #[cfg(any(not(windows), test))]
+    #[cfg(any(not(windows), all(test, not(any(target_os = "android", target_os = "ios")))))]
     File(PathBuf, String),
     /// A value under the user's Run key: its name and command.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, all(test, not(any(target_os = "android", target_os = "ios")))))]
     RunKey(&'static str, String),
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, not(any(target_os = "android", target_os = "ios")))))]
 fn linux_entry(config: &Path, exe: &Path) -> Entry {
     let text = format!(
         "[Desktop Entry]\nType=Application\nName=DJ Sugar controller watch\nExec=\"{}\" {WATCH}\nNoDisplay=true\n\
@@ -36,13 +36,13 @@ fn linux_entry(config: &Path, exe: &Path) -> Entry {
     Entry::File(config.join("autostart/djsugar-watch.desktop"), text)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(any(target_os = "android", target_os = "ios")))))]
 fn windows_entry(exe: &Path) -> Entry {
     Entry::RunKey("DJ Sugar controller watch", format!("\"{}\" {WATCH}", exe.display()))
 }
 
 /// A launch agent started by IOKit for each USB device the mappings are for, and any USB MIDI interface.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, not(any(target_os = "android", target_os = "ios")))))]
 fn mac_entry(home: &Path, exe: &Path, known: &[(u16, u16)]) -> Entry {
     use djsugar_controllers::usb::MIDI;
     let int = |key: &str, v: u32| format!("        <key>{key}</key><integer>{v}</integer>\n");
@@ -74,25 +74,25 @@ fn mac_entry(home: &Path, exe: &Path, known: &[(u16, u16)]) -> Entry {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn apply(entry: &Entry, on: bool) -> std::io::Result<()> {
     match entry {
-        #[cfg(any(not(windows), test))]
+        #[cfg(any(not(windows), all(test, not(any(target_os = "android", target_os = "ios")))))]
         Entry::File(path, text) if on => {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
             std::fs::write(path, text)
         }
-        #[cfg(any(not(windows), test))]
+        #[cfg(any(not(windows), all(test, not(any(target_os = "android", target_os = "ios")))))]
         Entry::File(path, _) => match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         },
-        #[cfg(any(windows, test))]
+        #[cfg(any(windows, all(test, not(any(target_os = "android", target_os = "ios")))))]
         Entry::RunKey(name, command) => run_key(name, command, on),
     }
 }
 
 /// Sets or deletes the value under the user's Run key with the system's own `reg`.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(any(target_os = "android", target_os = "ios")))))]
 fn run_key(name: &str, command: &str, on: bool) -> std::io::Result<()> {
     const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let mut reg = std::process::Command::new("reg");

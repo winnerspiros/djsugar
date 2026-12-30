@@ -5,3 +5,4 @@ res/skins/**/*.txt text eol=lf
 *.djsskin binary
 *.djspack binary
 *.djscon binary
+site/mods/catalogue.json text eol=lf
