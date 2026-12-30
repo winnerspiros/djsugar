@@ -134,7 +134,6 @@ impl Look {
     }
 
     /// The colour of the part's slot `key`.
-    #[cfg(test)]
     pub fn colour(&self, part: Part, key: &str) -> Option<u32> {
         SLOTS.iter().position(|s| s.part == part && s.key == key).map(|i| self.colours[i])
     }
@@ -206,7 +205,17 @@ pub(crate) fn version(a: &str) -> Vec<u32> {
     a.trim().trim_start_matches('v').split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
 }
 
+/// The slots a skin is told apart by at a glance, for each part: grounds first, then its marks.
+const SWATCH: [[&str; 5]; 2] =
+    [["background", "panel", "accent", "deck.a", "deck.b"], ["background", "panel", "text", "soft", "faint"]];
+
 impl Skin {
+    /// The part's main colours, for a strip of swatches.
+    pub fn swatch(&self, part: Part) -> [u32; 5] {
+        let look = self.look(part);
+        SWATCH[part as usize].map(|k| look.colour(part, k).unwrap_or(0))
+    }
+
     pub fn look(&self, part: Part) -> &Look {
         match part {
             Part::Dj => &self.dj,

@@ -117,6 +117,8 @@ pub enum Mark {
     None,
     Check(bool),
     Swatch(u32),
+    /// A skin's main colours side by side.
+    Inks([u32; 5]),
 }
 
 impl Line {
@@ -260,6 +262,7 @@ pub fn menu_in(
                 p.rect(tx, cy - 6.0, 12.0, 12.0, 6.0, c);
                 tx += 22.0;
             }
+            Mark::Inks(inks) => tx += inks_strip(p, (tx, cy - 6.0), 12.0, &inks) + 10.0,
         }
         let right = row.x + row.w - if chevron { 26.0 } else { 10.0 };
         let hw = if hint.is_empty() { 0.0 } else { p.text_width(small, hint).min(row.w * 0.42) };
@@ -276,6 +279,24 @@ pub fn menu_in(
         }
     }
     (open_at, r)
+}
+
+/// A skin's colours as a strip of rounded swatches `h` tall from `(x, y)`, framed so dark ones show on dark
+/// ground; returns its width.
+pub fn inks_strip(p: &mut Painter, (x, y): (f32, f32), h: f32, inks: &[u32]) -> f32 {
+    let (cw, gap) = (h * 0.75, 2.0);
+    let w = inks.len() as f32 * (cw + gap) - gap;
+    p.outlined(x - 1.0, y - 1.0, w + 2.0, h + 2.0, 3.5, rgb(0x000000), 1.0, BORDER);
+    for (i, &c) in inks.iter().enumerate() {
+        p.rect(x + i as f32 * (cw + gap), y, cw, h, 2.5, as_is(c));
+    }
+    w
+}
+
+/// A skin's colour `0xrrggbb` drawn as it is and not as the skin worn now would swap or blacken it: a step off
+/// in its last bit and its alpha, which no eye sees.
+pub fn as_is(c: u32) -> u32 {
+    sugar_ui::rgba((c ^ 1) << 8 | 0xfe)
 }
 
 /// A label, then buttons as wide as the row allows.

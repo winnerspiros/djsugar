@@ -26,6 +26,8 @@ pub struct Listed {
     pub path: Option<PathBuf>,
     /// Why it cannot be worn, when it cannot.
     pub broken: Option<String>,
+    /// Its main colours for the part, as [`Skin::swatch`] gives them.
+    pub swatch: [u32; 5],
 }
 
 /// The folder a skin for these parts is installed in.
@@ -42,6 +44,7 @@ pub fn list(root: Option<&Path>, part: Part) -> Vec<Listed> {
             let s = super::built_in(id)?;
             Some(Listed {
                 id: (*id).into(),
+                swatch: s.swatch(part),
                 name: s.name,
                 author: s.author,
                 covers: s.covers,
@@ -61,14 +64,21 @@ pub fn list(root: Option<&Path>, part: Part) -> Vec<Listed> {
             let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Skin::open(&b));
             let row = match read {
                 Ok(s) if !s.covers.has(part) => continue,
-                Ok(s) => {
-                    Listed { id, name: s.name, author: s.author, covers: s.covers, path: Some(path), broken: None }
-                }
+                Ok(s) => Listed {
+                    id,
+                    swatch: s.swatch(part),
+                    name: s.name,
+                    author: s.author,
+                    covers: s.covers,
+                    path: Some(path),
+                    broken: None,
+                },
                 Err(why) => Listed {
                     name: id.clone(),
                     id,
                     author: String::new(),
                     covers: Covers::Both,
+                    swatch: [0x2a2a2e; 5],
                     path: Some(path),
                     broken: Some(why),
                 },
@@ -122,6 +132,11 @@ pub struct Worn {
 }
 
 impl Worn {
+    /// Whether it is one of the user's, which can be deleted, and not one that came with the app.
+    pub fn imported(&self) -> bool {
+        self.path.is_some()
+    }
+
     fn built_in(id: &str) -> Self {
         let skin = super::built_in(id).unwrap_or_default();
         Self { id: id.into(), skin, path: None, changed: None }
