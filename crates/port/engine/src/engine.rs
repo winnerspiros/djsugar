@@ -5670,6 +5670,21 @@ mod tests {
         assert_eq!(reg.get("[Channel2]", "stem_count").unwrap().get(), 0.0);
     }
 
+    #[test]
+    fn stems_sent_alone_are_silent_where_the_song_is_not_separated_yet() {
+        let n = 2 * crate::stems::CHUNK;
+        let audio = Audio::from_frames(SR as u32, vec![[0.5; 2]; n]);
+        let stems =
+            crate::stems::Stems::separated(crate::stems::default_info(), SR as u32, n, crate::stems::Quality::Fast);
+        let mut f = [[0i16; 2]; MAX_STEMS];
+        f[0] = [crate::stems::to_i16(0.25); 2];
+        assert!(stems.fill(0, vec![f; crate::stems::CHUNK].into_boxed_slice()));
+        let solo = StemMix::solo(&stems, &audio, [1.0; MAX_STEMS], [1.0; MAX_STEMS], (0.0, 0.0), 1.0);
+        let separated = solo.frame(5);
+        assert!((separated[0] - 0.5).abs() < 1e-3, "every stem at full adds up to the song: {separated:?}");
+        assert_eq!(solo.frame(crate::stems::CHUNK + 5), [0.0; 2], "no stems yet, so nothing is sent");
+    }
+
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
     fn separated_stems_play_the_original_less_what_is_turned_down() {

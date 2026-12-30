@@ -4005,19 +4005,37 @@ mod tests {
             e.steer();
             e
         };
+        // Each channel reads `old` in one and `new` in the other, so both carry both gains.
         let (mut a, mut b) = (start(), start());
         let edge = a.len - ((a.delay + a.next) / 2.0) as usize;
         let old: Vec<f32> = (0..a.len).map(|i| if i >= edge { 1.0 } else { 0.0 }).collect();
         let new: Vec<f32> = old.iter().map(|v| 1.0 - v).collect();
         let (mut was_old, mut was_new) = (1.0, 0.0);
         for k in 0..a.swap_len {
-            let (o, n) = (a.read(&old, &old)[0], b.read(&new, &new)[0]);
+            let [o, n] = a.read(&old, &new);
+            assert_eq!(b.read(&new, &old), [n, o], "the right channel fades as the left at {k}");
             assert!((o * o + n * n - 1.0).abs() < 1e-3, "power {} at {k}", o * o + n * n);
             assert!(o <= was_old && n >= was_new, "old {o} and new {n} at {k}");
             (was_old, was_new) = (o, n);
         }
         assert!(was_old < 0.05 && was_new > 0.99);
-        assert_eq!((a.read(&old, &old)[0], b.read(&new, &new)[0]), (0.0, 1.0), "then the new read alone");
+        assert_eq!((a.read(&old, &new), b.read(&new, &old)), ([0.0, 1.0], [1.0, 0.0]), "then the new read alone");
+    }
+
+    #[test]
+    fn a_bending_echo_glides_to_half_its_time_by_a_small_share_each_sample() {
+        let (mut e, _) = echo([QUARTER, 0.5, 0.0, 1.0]);
+        e.bends = true;
+        let was = e.delay;
+        e.target = was / 2.0;
+        let mut last = was;
+        for _ in 0..20_000 {
+            e.steer();
+            let step = last - e.delay;
+            assert!((step - (last - e.target) * 0.0005).abs() < 1e-3, "a step of {step} from {last}");
+            last = e.delay;
+        }
+        assert!((e.delay - e.target).abs() < was * 1e-4, "it reaches {} for {}", e.delay, e.target);
     }
 
     #[test]

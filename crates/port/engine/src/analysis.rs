@@ -811,6 +811,12 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn lagged_products_sum_each_pair_a_lag_apart() {
+        assert_eq!(lagged_products(&[1.0, 2.0], &[1]), [2.0]);
+        assert_eq!(lagged_products(&[1.0, 2.0, 3.0, 4.0], &[1, 2, 3]), [20.0, 11.0, 4.0]);
+    }
     use crate::synth;
 
     #[test]

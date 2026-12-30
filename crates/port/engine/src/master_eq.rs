@@ -864,6 +864,14 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_that_is_not_a_number_counts_as_flat() {
+        let mut bands = [0.0; BANDS];
+        bands[3] = f32::NAN;
+        let set = EqSet { bands, preamp_db: f32::INFINITY, bass: f32::NAN, ..on() };
+        assert!(gain_db(&set, 1000.0).abs() < 0.01, "{}", gain_db(&set, 1000.0));
+    }
+
+    #[test]
     fn a_setting_glides_and_then_lands_on_its_target() {
         let mut g = Glide { at: 0.0, to: 1.0 };
         g.step(0.05, 1e-4);
