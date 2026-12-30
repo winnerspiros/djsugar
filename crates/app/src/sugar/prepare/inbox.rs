@@ -52,6 +52,11 @@ pub enum Ib {
     MapAll,
     Warm,
     Calm,
+    /// The Lyrics group: every song with words.
+    Words,
+    /// The lyrics editor for a song, by its place in the library.
+    Edit(usize),
+    Lyric(super::lyric::Lx),
 }
 
 /// What Fix next may do for a song.
@@ -64,6 +69,7 @@ enum Tool {
     PutCues,
     CatalogueKey,
     LookWords,
+    EditWords,
 }
 
 impl Tool {
@@ -76,6 +82,7 @@ impl Tool {
             Tool::PutCues => "PUT CUES ON THE PARTS",
             Tool::CatalogueKey => "USE THE CATALOGUE'S KEY",
             Tool::LookWords => "LOOK FOR WORDS ONLINE",
+            Tool::EditWords => "WRITE, IMPORT OR TIME THE WORDS",
         }
     }
 }
@@ -142,7 +149,13 @@ pub struct Inbox {
     pub(super) jobs: bool,
     scroll: f32,
     area: Rect,
+    pub(super) lyric: Option<Box<super::lyric::Lyric>>,
+    /// The Lyrics group open: the songs with words beside them, by their place in the library.
+    worded: Option<Vec<usize>>,
 }
+
+/// How wide the Inbox's LYRICS button is.
+const LYRICS_W: f32 = 110.0;
 
 fn t(b: Ib) -> Prep {
     Prep::Inbox(b)
@@ -153,7 +166,7 @@ fn path_of(s: &State, row: usize) -> Option<PathBuf> {
 }
 
 /// A deck not playing, for a song to be checked on.
-fn free_deck(s: &State) -> usize {
+pub(super) fn free_deck(s: &State) -> usize {
     (0..s.telemetry.decks.len()).find(|&d| !s.telemetry.decks[d].playing).unwrap_or(0)
 }
 
@@ -166,7 +179,7 @@ fn tools(i: Issue, mapped: bool, key_differs: bool) -> Vec<Tool> {
         Issue::NoCues => vec![Tool::MapNow, Tool::OnDeck],
         Issue::Conflict if key_differs => vec![Tool::CatalogueKey, Tool::OnDeck],
         Issue::Conflict | Issue::Duplicate => vec![Tool::OnDeck],
-        Issue::NoLyrics => vec![Tool::LookWords],
+        Issue::NoLyrics => vec![Tool::LookWords, Tool::EditWords],
         Issue::Missing => vec![Tool::LookAgain],
         Issue::Untagged => Vec::new(),
     }
@@ -294,10 +307,14 @@ impl Prepare {
         self.inbox_refresh(s);
         match b {
             Ib::Card(k) => {
+                self.inbox.worded = None;
                 self.inbox.open = ISSUES.get(usize::from(k)).copied();
                 self.inbox.scroll = 0.0;
             }
-            Ib::Back => self.inbox.open = None,
+            Ib::Back => {
+                self.inbox.open = None;
+                self.inbox.worded = None;
+            }
             Ib::Row(row) => self.inbox.walk = self.inbox.open.map(|i| (i, row)),
             Ib::FixNext => {
                 // The open group first, else the first song of the first issue with any.
@@ -358,6 +375,14 @@ impl Prepare {
             }
             Ib::Warm => maps::now(&[], Push::Warm),
             Ib::Calm => maps::calm(),
+            Ib::Words => {
+                let worded = |e: &crate::library::Entry| e.path().is_some_and(|p| p.with_extension("lrc").is_file());
+                self.inbox.worded = Some((0..s.entries.len()).filter(|&r| worded(&s.entries[r])).collect());
+                self.inbox.open = None;
+                self.inbox.scroll = 0.0;
+            }
+            Ib::Edit(row) => self.lyric_open(s, row),
+            Ib::Lyric(l) => self.lyric_press(s, l),
         }
     }
 
@@ -408,6 +433,10 @@ impl Prepare {
                 s.store.put(&key, crate::store::Saved { key: Some(tone), ..old });
                 s.know_key(&key, tone);
                 format!("Key kept as {}", k.wheel())
+            }
+            Tool::EditWords => {
+                self.inbox.walk = None;
+                return self.lyric_open(s, row);
             }
             Tool::LookWords => {
                 let e = &s.entries[row];
@@ -830,23 +859,29 @@ impl Prepare {
         let pad = if r.w < 700.0 { 12.0 } else { 16.0 };
         let r = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad);
         self.inbox.area = r;
+        if self.lyric_paint(p, s, r) {
+            return;
+        }
         // The two big actions first: they are what the Inbox is for.
         let total = self.inbox.needs.len();
-        let fw = ((r.w - 8.0) * 0.5).min(260.0);
+        let fw = ((r.w - 16.0 - LYRICS_W) * 0.5).min(260.0);
         let fix = Rect::new(r.x, r.y, fw, GOOD + 4.0);
         p.rect(fix.x, fix.y, fix.w, fix.h, fix.h * 0.5, if total > 0 { ACCENT } else { theme::RAISED });
         theme::centred(p, fix, Style { colour: if total > 0 { rgb(0x151329) } else { DIM }, ..TITLE }, "Fix next");
         hit(s, fix, Target::Prepare(t(Ib::FixNext)));
         let auto = Rect::new(fix.x + fw + 8.0, r.y, fw, GOOD + 4.0);
         chip(p, s, auto, "AUTO-FIX ALL", false, t(Ib::AutoFix));
+        let words = Rect::new(auto.x + fw + 8.0, r.y, LYRICS_W, GOOD + 4.0);
+        chip(p, s, words, "LYRICS", self.inbox.worded.is_some(), t(Ib::Words));
         let mut y = r.y + GOOD + 16.0;
         let say = if total == 0 { "Every song is ready.".to_string() } else { format!("{total} songs need something") };
         p.text_in(r.x, y + 4.0, r.w, NOTE, &say);
         y += 16.0;
         let body = Rect::new(r.x, y, r.w, r.y + r.h - y);
-        match self.inbox.open {
-            Some(i) => self.group(p, s, body, i),
-            None => self.cards(p, s, body),
+        match (self.inbox.open, self.inbox.worded.is_some()) {
+            (_, true) => self.worded(p, s, body),
+            (Some(i), _) => self.group(p, s, body, i),
+            (None, _) => self.cards(p, s, body),
         }
         if self.inbox.walk.is_some() {
             self.fix_sheet(p, s, r);
@@ -931,11 +966,48 @@ impl Prepare {
                 if s.pressed(Target::Prepare(t(Ib::Row(row)))) { theme::PRESSED } else { theme::PANEL },
             );
             let detail = self.detail(s, i, row);
-            p.text_in(b.x + 14.0, b.y + 22.0, b.w - 110.0, LINE, &e.title);
+            p.text_in(b.x + 14.0, b.y + 22.0, b.w - 210.0, LINE, &e.title);
             let artist = if e.artist.is_empty() { "no artist" } else { &e.artist };
-            p.text_in(b.x + 14.0, b.y + 41.0, b.w - 110.0, NOTE, &format!("{artist} - {detail}"));
+            p.text_in(b.x + 14.0, b.y + 41.0, b.w - 210.0, NOTE, &format!("{artist} - {detail}"));
             hit(s, b, Target::Prepare(t(Ib::Row(row))));
             chip(p, s, Rect::new(b.x + b.w - 100.0, b.y + 4.0, 92.0, GOOD), "AUTO-FIX", false, t(Ib::AutoRow(row)));
+            chip(p, s, Rect::new(b.x + b.w - 200.0, b.y + 4.0, 92.0, GOOD), "LYRICS", false, t(Ib::Edit(row)));
+        }
+    }
+
+    /// The Lyrics group: every song with words beside it, each opened in the lyrics editor.
+    fn worded(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
+        let rows = self.inbox.worded.clone().unwrap_or_default();
+        chip(p, s, Rect::new(r.x, r.y, 92.0, GOOD), "< ALL", false, t(Ib::Back));
+        p.text_in(r.x + 104.0, r.y + 22.0, r.w - 104.0, TITLE, &format!("Lyrics  {}", rows.len()));
+        let why = "Songs with words: edit them, time them, check them, import or export them";
+        p.text_in(r.x + 104.0, r.y + 40.0, r.w - 104.0, NOTE, why);
+        let list = Rect::new(r.x, r.y + GOOD + 10.0, r.w, r.h - GOOD - 10.0);
+        if rows.is_empty() {
+            let say = "No song has words yet. A song in No lyrics opens the editor from its LYRICS button.";
+            p.text_in(list.x, list.y + 20.0, list.w, NOTE, say);
+            return;
+        }
+        let rh = 60.0;
+        self.inbox.scroll = self.inbox.scroll.min((rows.len() as f32 * rh - list.h).max(0.0));
+        let first = (self.inbox.scroll / rh) as usize;
+        for (k, &row) in rows.iter().enumerate().skip(first) {
+            let y = list.y + k as f32 * rh - self.inbox.scroll;
+            if y + rh > list.y + list.h + 0.5 {
+                break;
+            }
+            let Some(e) = s.entries.get(row) else { continue };
+            let b = Rect::new(list.x, y, list.w, rh - 4.0);
+            let pressed = s.pressed(Target::Prepare(t(Ib::Edit(row))));
+            p.rect(b.x, b.y, b.w, b.h, 10.0, if pressed { theme::PRESSED } else { theme::PANEL });
+            p.text_in(b.x + 14.0, b.y + 22.0, b.w - 110.0, LINE, &e.title);
+            let mine = e.path().is_some_and(crate::lyrics::edit::edited);
+            let artist = if e.artist.is_empty() { "no artist" } else { &e.artist };
+            let how = if mine { "your own edit" } else { "words found for it" };
+            p.text_in(b.x + 14.0, b.y + 41.0, b.w - 110.0, NOTE, &format!("{artist} - {how}"));
+            let edit = Rect::new(b.x + b.w - 84.0, b.y + 4.0, 76.0, b.h - 8.0);
+            theme::centred(p, edit, Style { colour: ACCENT, ..CAP }, "EDIT");
+            hit(s, b, Target::Prepare(t(Ib::Edit(row))));
         }
     }
 

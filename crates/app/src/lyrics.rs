@@ -1,3 +1,5 @@
+pub mod edit;
+
 use djsugar_engine::lyrics::{self as lrc, Line};
 use djsugar_engine::word_timing::CHECKED;
 
@@ -1210,7 +1212,7 @@ pub fn of_song(artist: &str, title: &str, seconds: f64) -> Vec<Line> {
 }
 
 /// The vocal level, of 255, from which a moment counts as sung.
-const SUNG: u8 = 128;
+pub(crate) const SUNG: u8 = 128;
 
 /// Gives untimed lines times from where the track is sung: `levels` are its vocal levels, `rate` a second. The lines are laid
 /// over the sung stretches in order, each taking a share of them by its length. False, with nothing changed, when nothing is sung.
@@ -1309,9 +1311,9 @@ const SONG_TAG: &str = "[re:DJ Sugar song ";
 /// Where the words came from: `[re:DJ Sugar from <provider>:<what it was asked by or its ID>]`.
 const FROM_TAG: &str = "[re:DJ Sugar from ";
 /// Lyrics the DJ fixed by hand: nothing found or heard later writes over them.
-const EDITED: &str = "[re:DJ Sugar edited]";
+pub(crate) const EDITED: &str = "[re:DJ Sugar edited]";
 
-fn marked(text: &str, mark: &str) -> bool {
+pub(crate) fn marked(text: &str, mark: &str) -> bool {
     text.lines().take(20).any(|l| l.trim().starts_with(mark))
 }
 
@@ -1327,7 +1329,7 @@ fn song_stamp(artist: &str, title: &str, seconds: f64) -> String {
 }
 
 /// Written whole or not at all: to a file beside it, then put in its place, and copied to the lyrics folder.
-fn write_whole(lrc: &std::path::Path, text: &str) {
+pub(crate) fn write_whole(lrc: &std::path::Path, text: &str) {
     let tmp = lrc.with_extension("lrc.part");
     if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, lrc).is_err() {
         let _ = std::fs::remove_file(tmp);

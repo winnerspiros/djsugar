@@ -15,6 +15,8 @@ pub enum Kind {
     Laser,
     /// One of the app's own files: a skin, a pack, a mapping, a ready mix.
     Own,
+    /// A song's words: LRC, captions or text.
+    Lyrics,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
             Kind::Fixture => "Import a fixture (GDTF)",
             Kind::Laser => "Open a laser show (ILDA)",
             Kind::Own => "Import a skin, pack or other DJ Sugar file",
+            Kind::Lyrics => "Import lyrics (LRC, SRT, VTT, text)",
         }
     }
 
@@ -39,6 +42,7 @@ impl Kind {
             Kind::Fixture => &["gdtf"],
             Kind::Laser => &["ild", "ilda"],
             Kind::Own => &crate::mods::formats::EXTENSIONS,
+            Kind::Lyrics => &["lrc", "srt", "vtt", "txt"],
         }
     }
 
@@ -46,6 +50,7 @@ impl Kind {
     fn mime(self) -> &'static str {
         match self {
             Kind::Sound => "audio/*",
+            Kind::Lyrics => "text/*",
             Kind::Mapping | Kind::Library | Kind::Fixture | Kind::Laser | Kind::Own => "*/*",
         }
     }
@@ -81,6 +86,7 @@ fn ask(into: &Path, kind: Kind, save: Option<(&Path, &str)>) -> Result<Option<Pa
     let (dir, answer) = (into.to_string_lossy().into_owned(), out.to_string_lossy().into_owned());
     let mime = match (save, kind) {
         (Some(_), Kind::Own) => "application/octet-stream",
+        (Some(_), Kind::Lyrics) => "text/plain",
         (Some(_), _) => "application/json",
         (None, _) => kind.mime(),
     };
@@ -101,6 +107,7 @@ fn ask(_: &Path, kind: Kind, save: Option<(&Path, &str)>) -> Result<Option<PathB
     let kinds = kind.extensions();
     let title = match (save, kind) {
         (Some(_), Kind::Own) => "Export",
+        (Some(_), Kind::Lyrics) => "Export lyrics",
         (Some(_), _) => "Export a mapping",
         (None, _) => kind.title(),
     };

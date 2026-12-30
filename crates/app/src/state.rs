@@ -2109,7 +2109,7 @@ pub struct State {
     pub lyrics_seen: std::time::Instant,
     pub lyrics_area: Rect,
     /// A text field was touched: the phone's keyboard is wanted, even if it was up before.
-    keys_asked: bool,
+    pub(crate) keys_asked: bool,
     /// The app's and the streaming page's last messages, to show each new one once.
     last_msgs: [String; 2],
     /// How the decks were last told to stop when paused: Listen's way there, the DJ's elsewhere.
@@ -3084,7 +3084,7 @@ impl State {
     }
 
     /// Looks again for the lyrics of the file at `p` on every deck that holds it, after a fix from the track menu.
-    fn relook_lyrics(&self, p: &std::sync::Arc<std::path::Path>) {
+    pub(crate) fn relook_lyrics(&self, p: &std::sync::Arc<std::path::Path>) {
         let ears =
             (self.settings.on(crate::settings::Opt::LyricsOnline), self.settings.on(crate::settings::Opt::LyricsByEar));
         for (d, deck) in self.decks.iter().enumerate() {
@@ -3224,7 +3224,7 @@ impl State {
         }
     }
 
-    fn send(&mut self, c: Command) {
+    pub(crate) fn send(&mut self, c: Command) {
         self.quiet = None;
         if let Command::Play(d, on) = c
             && d < DECKS
@@ -3283,6 +3283,7 @@ impl State {
                 .any(|&t| crate::clock::elapsed(t).as_secs_f32() < crate::fxpads::SETTLE)
             || self.telemetry.decks.iter().any(|d| d.playing)
             || !self.drags.is_empty()
+            || self.prepare.lyric_busy()
             || self.wave_glide.iter().any(Option::is_some)
             || self.wave_coast.iter().any(Option::is_some)
             || self.decks.iter().any(|d| d.loading)
@@ -9261,7 +9262,7 @@ impl State {
             || self.browser.is_some()
             || self.hub_typing()
             || self.listen_typing()
-            || self.view == View::Prepare && self.prepare.find.typing.is_some()
+            || self.view == View::Prepare && (self.prepare.find.typing.is_some() || self.prepare.lyric_typing())
             || self.light_typing()
             || self.create_typing()
             || self.bind_finding()
@@ -9385,7 +9386,7 @@ impl State {
             Field::Hub => &mut self.hub.query,
             Field::Listen => &mut self.listen.words,
             Field::Query => &mut self.query,
-            Field::Prep => self.prepare.find.text_mut(),
+            Field::Prep => self.prepare.typed_text(),
             Field::Light => &mut self.lights.text,
             Field::Create => &mut self.create.find,
             Field::Binds => &mut self.capture.find,

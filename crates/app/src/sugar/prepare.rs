@@ -42,6 +42,7 @@ mod browse;
 mod home;
 mod inbox;
 mod lane;
+mod lyric;
 mod make;
 mod mixes;
 mod sets;
@@ -602,7 +603,9 @@ impl State {
             return pr.mix_wheel(x, y, dy, ctrl);
         }
         if pr.section == INBOX {
-            pr.inbox_wheel(dy);
+            if !pr.lyric_wheel(dy) {
+                pr.inbox_wheel(dy);
+            }
             return true;
         }
         if pr.track.is_open() {
@@ -824,6 +827,7 @@ impl Prepare {
             Prep::Track(t) => self.track_drag(t, delta.0, delta.1),
             Prep::Find(b) => self.find_drag(b, x, y, delta),
             Prep::Make(m) => self.make_drag(m, delta.1),
+            Prep::Inbox(Ib::Lyric(l)) => self.lyric_drag(l, x, delta.1),
             Prep::List => self.scroll[0] = (self.scroll[0] - delta.1).max(0.0),
             Prep::Item(_) if self.moving.is_some() => self.moving = self.moving.map(|(f, _)| (f, y)),
             Prep::Item(_) | Prep::Journey | Prep::Join(_) | Prep::Gap(_) => {
@@ -867,6 +871,9 @@ impl Prepare {
 
     fn key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
         self.refresh(s);
+        if self.section == INBOX && self.lyric_key(s, key, m) {
+            return true;
+        }
         if self.track.is_open() && key == Key::Escape {
             self.track_press(s, Tk::Close);
             return true;
