@@ -53,7 +53,7 @@ pub enum Act {
     KeyLock(usize, bool),
     Seek(usize, f64),
     Set(String, String, f64),
-    Lane(String, String, Points),
+    Lane(String, String, Box<Points>),
 }
 
 impl Run {
@@ -171,7 +171,7 @@ impl Run {
                     for (b, v, shape) in points {
                         p.push(((b - bar) * 4.0).max(0.0), v, shape);
                     }
-                    acts.push(Act::Lane(group, item, p));
+                    acts.push(Act::Lane(group, item, Box::new(p)));
                 }
                 Do::Sample(_) | Do::Hook(..) => {}
             }
@@ -220,8 +220,11 @@ pub fn missing(mix: &Mix, have: impl Fn(&str) -> bool) -> Vec<String> {
     out
 }
 
-/// A rendered mix's songs from the cue sheet beside it: each one's start in seconds, title and artist.
-pub fn chapters(file: &Path) -> Vec<(f64, String, String)> {
+/// A rendered mix's songs: each one's start in seconds, title and artist.
+pub type Chapters = Vec<(f64, String, String)>;
+
+/// A rendered mix's songs from the cue sheet beside it.
+pub fn chapters(file: &Path) -> Chapters {
     let Ok(text) = std::fs::read_to_string(file.with_extension("cue")) else { return Vec::new() };
     let mut out: Vec<(f64, String, String)> = Vec::new();
     let mut track: Option<(String, String)> = None;
@@ -286,7 +289,11 @@ impl State {
             self.toggle_auto();
         }
         let (run, left) = Run::new(mix, resume);
-        crate::log::note(&format!("the ready mix \"{}\" plays on the decks as made: {} songs", run.name, run.starts.len()));
+        crate::log::note(&format!(
+            "the ready mix \"{}\" plays on the decks as made: {} songs",
+            run.name,
+            run.starts.len()
+        ));
         if !left.is_empty() {
             self.status = Some(left.join("; "));
         }
@@ -370,7 +377,7 @@ impl State {
                     }
                 }
                 Act::Lane(g, i, p) => {
-                    crate::state::send_lane(&g, &i, LaneClock::Now, p);
+                    crate::state::send_lane(&g, &i, LaneClock::Now, *p);
                 }
             }
         }

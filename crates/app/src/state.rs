@@ -2600,7 +2600,7 @@ pub struct State {
     /// A ready mix from Prepare playing on the decks as made.
     pub readymix: Option<crate::readymix::Run>,
     /// Each deck's rendered mix's songs from its cue sheet, by load number.
-    pub(crate) chapters: [Option<(u64, Vec<(f64, String, String)>)>; DECKS],
+    pub(crate) chapters: [Option<(u64, crate::readymix::Chapters)>; DECKS],
 }
 
 /// Where the videos' clock for their hits starts.
