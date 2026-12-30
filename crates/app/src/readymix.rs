@@ -298,7 +298,7 @@ impl State {
             self.status = Some(left.join("; "));
         }
         self.toast = Some((format!("Playing the mix {} on the decks", run.name), crate::clock::now()));
-        self.readymix = Some(run);
+        self.readymix = Some(Box::new(run));
         self.view = crate::state::View::Dj;
     }
 

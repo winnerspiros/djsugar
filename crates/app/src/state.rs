@@ -2603,7 +2603,7 @@ pub struct State {
     /// A tempo bend left by a mix called off, easing home per deck: the bend, the deck's own tempo then, since.
     flow_ease: [Option<(f64, f64, std::time::Instant)>; 2],
     /// A ready mix from Prepare playing on the decks as made.
-    pub readymix: Option<crate::readymix::Run>,
+    pub readymix: Option<Box<crate::readymix::Run>>,
     /// Each deck's rendered mix's songs from its cue sheet, by load number.
     pub(crate) chapters: [Option<(u64, crate::readymix::Chapters)>; DECKS],
 }
