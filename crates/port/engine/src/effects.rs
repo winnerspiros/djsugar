@@ -3724,6 +3724,8 @@ mod quality;
 mod sound;
 #[cfg(test)]
 mod space;
+#[cfg(test)]
+mod sound_mod;
 
 #[cfg(test)]
 mod tests {
