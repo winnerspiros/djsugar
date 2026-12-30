@@ -362,10 +362,13 @@ impl Chorus {
             }
         }
         let g = 0.5 * self.depth;
+        // The voices add about 0.4 d² of the dry's power on music: taken back, so turning Depth changes the
+        // movement, not the level.
+        let makeup = (1.0 + 0.4 * self.depth * self.depth).sqrt().recip();
         // Spread also pans the voices apart: mid stays, sides grow.
         let mid = 0.5 * (wet[0] + wet[1]);
         let side = 0.5 * (wet[0] - wet[1]) * self.spread;
-        [x[0] + (mid + side) * g, x[1] + (mid - side) * g]
+        [(x[0] + (mid + side) * g) * makeup, (x[1] + (mid - side) * g) * makeup]
     }
 }
 
