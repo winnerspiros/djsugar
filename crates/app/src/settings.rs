@@ -156,7 +156,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 90] = [
+pub const OPTIONS: [Spec; 89] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
