@@ -1666,7 +1666,11 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let room = field.w - 32.0;
     let tw = p.text_width(ink, &s.name_buf).min(room);
     if s.name_buf.is_empty() {
-        let hint = if keyed.is_some() { "Type or paste the key" } else { "Name" };
+        let free = keyed.as_ref().and_then(|m| match &m.login {
+            Login::Key { url, .. } if !url.is_empty() => Some(format!("Free from {url}")),
+            _ => None,
+        });
+        let hint = free.as_deref().unwrap_or(if keyed.is_some() { "Type or paste the key" } else { "Name" });
         p.text(field.x + 16.0, field.y + 31.0, Style::new(16.0, Weight::Regular, SOFT), hint);
     } else {
         p.text_in(field.x + 16.0, field.y + 31.0, room, ink, &s.name_buf);

@@ -1140,11 +1140,11 @@ fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Styl
     let account = match (&m.login, hidden) {
         (_, true) => "Hidden: nothing of it is used or asked".to_owned(),
         (Login::None, _) => "No sign-in needed".to_owned(),
-        (Login::Key { label, url }, _) => {
+        (Login::Key { label, .. }, _) => {
             let set = if m.user_key().is_empty() { "Enter key" } else { "Change key" };
             right = row_button(p, s, r, right, Target::ModKey(n), set);
             let what = if label.is_empty() { "key" } else { label.as_str() };
-            if m.user_key().is_empty() { format!("Needs its {what}, free from {url}") } else { format!("{what} kept") }
+            if m.user_key().is_empty() { format!("Needs its {what}: Enter key says where it is free") } else { format!("{what} kept") }
         }
     };
     let tw = (right - r.x).max(60.0);
@@ -1152,9 +1152,10 @@ fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Styl
     p.text_in(r.x, r.y + 22.0, tw, name, &format!("{}  ·  mod {} by {}", m.name, m.version, m.author));
     p.text_in(r.x, r.y + 40.0, tw, small, &account);
     let gives = crate::services::gives_words(m.gives, &m.terms);
-    let (first, rest) = two_lines(&gives, |t| p.text_width(small, t) <= tw);
-    p.text_in(r.x, r.y + 57.0, tw, small, first);
-    p.text_in(r.x, r.y + 74.0, tw, small, rest);
+    // Under the buttons the description has the row's whole width.
+    let (first, rest) = two_lines(&gives, |t| p.text_width(small, t) <= r.w);
+    p.text_in(r.x, r.y + 57.0, r.w, small, first);
+    p.text_in(r.x, r.y + 74.0, r.w, small, rest);
     p.rect(r.x, r.y + MOD_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     MOD_H
 }
