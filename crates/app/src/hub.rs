@@ -189,6 +189,9 @@ impl Service {
 /// A search of one service for words, from where an earlier page left off.
 pub type Search = Arc<dyn Fn(Service, &str, Option<&str>) -> Result<Page> + Send + Sync>;
 
+/// A fetch of one service's track into a folder, on whichever thread asks.
+pub type Fetch = Arc<dyn Fn(Service, &Hit, &std::path::Path, sugar_net::Progress<'_>) -> Result<PathBuf> + Send + Sync>;
+
 /// One page of hits and where the next starts.
 #[derive(Debug, Default)]
 pub struct Page {
@@ -2629,6 +2632,17 @@ impl Hub {
         Arc::new(move |sv, q, more| c.search(sv, q, more, false))
     }
 
+    /// What fetches a service's track for Prepare, on whichever thread asks.
+    pub fn fetcher(&self) -> Fetch {
+        let c = self.clients.clone();
+        Arc::new(move |sv, h, dir, progress| c.fetch(sv, h, dir, progress))
+    }
+
+    /// The folder fetched tracks are kept in.
+    pub fn cache_dir(&self) -> &std::path::Path {
+        &self.cache
+    }
+
     /// Where a track is got for, in words.
     fn place(deck: usize) -> String {
         match deck {
@@ -3923,7 +3937,7 @@ fn keep_picture(path: &std::path::Path, bytes: &[u8]) {
 }
 
 /// The sound of the track `id` kept in `dir` already: its opus before its AAC, should both be there.
-fn kept(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn kept(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
     let named = |ext: &&str| dir.join(format!("{id}.{ext}"));
     ["webm", "m4a", "aac", "mp3", "opus", "ogg", "flac"].iter().map(named).find(|f| f.is_file())
 }

@@ -13,6 +13,7 @@ pub mod notes;
 pub mod query;
 pub mod ready;
 pub mod set;
+pub mod sources;
 
 pub use chem::{Chem, Curve, Join, Style, Traits};
 pub use djsugar_engine::songmap::SongMap;
