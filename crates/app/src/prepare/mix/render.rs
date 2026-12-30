@@ -11,7 +11,7 @@ use djsugar_engine::stretch::Stretch;
 
 use super::check::{Songs, clip_bars, source_seconds};
 use super::fx::{Fx, TAIL_BEATS};
-use super::{ALL, Clip, EffectClip, Mix, SampleClip, SongClip, Sound, value_at};
+use super::{ALL, Clip, Control, EffectClip, Mix, Play, SampleClip, SongClip, Sound, value_at};
 
 /// Frames worked at once.
 pub const BLOCK: usize = 512;
@@ -141,9 +141,137 @@ struct Voice {
     filter: Option<SweepFilter>,
     scratch: Vec<f32>,
     out: Vec<f32>,
+    /// Where its actions take the record, from material frame on; empty when it has none.
+    path: Vec<Leg>,
+    /// Each stem on its own, when a stem's level moves.
+    parts: Option<Vec<Frames>>,
+    /// Source frames to a beat.
+    beat: f64,
+    /// The pitch the stretch was last set to.
+    pitch: f32,
+}
+
+/// How the record goes from a material frame on.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    On,
+    /// Round a loop this many frames long.
+    Round(f64),
+    Scratch,
+    Brake,
+    Backspin,
+    Silent,
+}
+
+/// A stretch of the record's path: from material frame `k`, at pass frame `pos`, for `len` frames.
+#[derive(Clone, Copy, Debug)]
+struct Leg {
+    k: f64,
+    pos: f64,
+    len: f64,
+    way: Way,
+}
+
+impl Leg {
+    fn at(&self, d: f64, beat: f64) -> Option<f64> {
+        let d = d.min(self.len);
+        Some(match self.way {
+            Way::On => self.pos + d,
+            Way::Round(l) => self.pos + d.rem_euclid(l.max(1.0)),
+            Way::Scratch => {
+                self.pos + d - 1.5 * beat / std::f64::consts::TAU * (std::f64::consts::TAU * d / beat).sin()
+            }
+            Way::Brake => self.pos + d - d * d / (2.0 * self.len.max(1.0)),
+            Way::Backspin => self.pos - 3.0 * (d - d * d / (2.0 * self.len.max(1.0))),
+            Way::Silent => return None,
+        })
+    }
+}
+
+/// The path a clip's actions lay, in material frames: `per_bar` of them to a clip bar, `beat` to a beat, the
+/// file's frame `from` the pass's start.
+fn path(c: &SongClip, per_bar: f64, beat: f64, from: usize, rate: f64) -> Vec<Leg> {
+    if c.actions.is_empty() {
+        return Vec::new();
+    }
+    let mut legs = vec![Leg { k: 0.0, pos: 0.0, len: f64::INFINITY, way: Way::On }];
+    for a in &c.actions {
+        let k = a.bar * per_bar;
+        let Some(i) = legs.iter().rposition(|l| l.k <= k) else { continue };
+        let last = legs[i];
+        legs.truncate(i + 1);
+        let here = last.at(k - last.k, beat).unwrap_or(last.pos);
+        legs[i].len = k - last.k;
+        let held = |bars: f64| bars * per_bar;
+        let mut push = |pos: f64, len: f64, way: Way| {
+            let k = legs.last().map_or(0.0, |l| l.k + l.len);
+            legs.push(Leg { k, pos, len, way });
+        };
+        match a.play {
+            Play::Jump { to, .. } => push(to * rate - from as f64, f64::INFINITY, Way::On),
+            Play::Loop { beats, bars } | Play::Roll { beats, bars } => {
+                let l = f64::from(beats) * beat;
+                push(here, held(bars), Way::Round(l));
+                let after = if matches!(a.play, Play::Loop { .. }) {
+                    here + held(bars).rem_euclid(l.max(1.0))
+                } else {
+                    here + held(bars)
+                };
+                push(after, f64::INFINITY, Way::On);
+            }
+            Play::Scratch { bars } => {
+                push(here, held(bars), Way::Scratch);
+                push(here + held(bars), f64::INFINITY, Way::On);
+            }
+            Play::Brake { bars } => {
+                push(here, held(bars), Way::Brake);
+                push(here, f64::INFINITY, Way::Silent);
+            }
+            Play::Backspin { bars } => {
+                push(here, held(bars), Way::Backspin);
+                push(here, f64::INFINITY, Way::Silent);
+            }
+        }
+    }
+    legs
 }
 
 impl Voice {
+    /// The material at frame `k` as its actions take the record, blended between source frames.
+    fn sample(&self, audio: &[[f32; 2]], k: i64, stems: [f32; 4]) -> [f32; 2] {
+        if self.path.is_empty() {
+            return self.mixed(audio, k, stems);
+        }
+        let kf = k as f64;
+        let i = self.path.partition_point(|l| l.k <= kf).saturating_sub(1);
+        let leg = self.path[i];
+        let Some(pos) = leg.at(kf - leg.k, self.beat) else { return [0.0; 2] };
+        let base = pos.floor();
+        let f = (pos - base) as f32;
+        let (a, b) = (self.mixed(audio, base as i64, stems), self.mixed(audio, base as i64 + 1, stems));
+        [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]
+    }
+
+    /// Material frame `k`, from its stems at their levels when they are kept apart; past the span (a jump took it
+    /// there) straight from the file.
+    fn mixed(&self, audio: &[[f32; 2]], k: i64, stems: [f32; 4]) -> [f32; 2] {
+        let inside = k >= 0 && k < (self.len * self.clip.loops.max(1) as usize) as i64;
+        let at = |a: &[[f32; 2]]| {
+            if inside {
+                return self.material(a, k);
+            }
+            usize::try_from(self.from as i64 + k).ok().and_then(|i| a.get(i)).copied().unwrap_or([0.0; 2])
+        };
+        let Some(parts) = &self.parts else { return at(audio) };
+        let mut out = [0.0; 2];
+        for (part, g) in parts.iter().zip(stems) {
+            let x = at(part);
+            out[0] += x[0] * g;
+            out[1] += x[1] * g;
+        }
+        out
+    }
+
     fn material(&self, audio: &[[f32; 2]], k: i64) -> [f32; 2] {
         let total = (self.len * self.clip.loops.max(1) as usize) as i64;
         if k < 0 || k >= total || self.len == 0 {
@@ -217,8 +345,11 @@ impl<'a> Renderer<'a> {
                         let len = ((b * rate).round() as usize).saturating_sub(from);
                         let span_bars = match c.span {
                             super::Span::Bars(x, y) => f64::from(y.saturating_sub(x)).max(1e-9),
-                            super::Span::Seconds(..) => bars / f64::from(c.loops.max(1)),
+                            super::Span::Seconds(..) => (bars / f64::from(c.loops.max(1))).max(1e-9),
                         };
+                        let bpm = map.as_ref().map_or(0.0, |m| f64::from(m.bpm));
+                        let bpm = if bpm > 0.0 { bpm } else { mix.bpm_at(c.at) };
+                        let beat = if c.matched { len as f64 / span_bars / 4.0 } else { rate * 60.0 / bpm };
                         voices.push(Voice {
                             clip: c.clone(),
                             lane: li,
@@ -232,10 +363,16 @@ impl<'a> Renderer<'a> {
                             audio: None,
                             stretch: None,
                             fed: 0,
-                            isolator: c.eq.iter().any(|l| !l.is_empty()).then(|| Isolator::new(rate)),
+                            isolator: (c.eq.iter().any(|l| !l.is_empty())
+                                || c.autos.iter().any(|a| matches!(a.control, Control::Kill(_))))
+                            .then(|| Isolator::new(rate)),
                             filter: (!c.filter.is_empty()).then(|| SweepFilter::new(rate)),
                             scratch: Vec::new(),
                             out: Vec::new(),
+                            path: path(c, len as f64 / span_bars, beat, from, rate),
+                            parts: None,
+                            beat,
+                            pitch: f32::from(c.shift),
                         });
                     }
                     Clip::Effect(e) => fx.push(effect(&mix, Some(li), e)),
@@ -349,9 +486,14 @@ impl<'a> Renderer<'a> {
             Self::run_fx(&mut self.lanes[lane.unwrap_or(0)], fx, &self.mix, f0, bar0, bar1, bpm);
         }
         let master = self.mix.lanes.len();
+        let x = |bar: f64| value_at(&self.mix.crossfader, bar, 0.0);
+        let (x0, x1) = (x(bar0), x(bar1));
         for (li, l) in self.lanes[..master].iter().enumerate() {
             let g = db(self.mix.lanes[li].gain_db);
-            for (o, x) in out.iter_mut().zip(l) {
+            let side = self.mix.side(li);
+            let (g0, g1) = (g * side.gain(x0), g * side.gain(x1));
+            for (i, (o, x)) in out.iter_mut().zip(l).enumerate() {
+                let g = g0 + (g1 - g0) * i as f32 / n as f32;
                 o[0] += x[0] * g;
                 o[1] += x[1] * g;
             }
@@ -397,6 +539,25 @@ impl<'a> Renderer<'a> {
                 },
             };
             self.voices[vi].audio = Some(audio);
+            let moved = self.voices[vi].clip.autos.iter().any(|a| matches!(a.control, Control::Stem(_)));
+            if moved && self.songs.has_stems(&path) {
+                let parts: Result<Vec<Frames>, String> = (0..4)
+                    .map(|k| {
+                        let key = (path.clone(), 16 + k);
+                        if let Some(a) = self.cache.get(&key) {
+                            return Ok(a.clone());
+                        }
+                        let a = load(&path, 1 << k, rate)?;
+                        self.cache.insert(key, a.clone());
+                        Ok(a)
+                    })
+                    .collect();
+                match parts {
+                    Ok(p) => self.voices[vi].parts = Some(p),
+                    Err(e) if !self.problems.contains(&e) => self.problems.push(e),
+                    Err(_) => {}
+                }
+            }
         }
         let mix_bpm = self.mix.bpm_at(bar0);
         let v = &mut self.voices[vi];
@@ -404,28 +565,46 @@ impl<'a> Renderer<'a> {
         let c = &v.clip;
         let direct = !c.matched || v.song_bpm <= 0.0 || ((mix_bpm / v.song_bpm) - 1.0).abs() < 1e-6;
         let bar_of = |i: usize| bar0 + (bar1 - bar0) * i as f64 / n as f64;
-        let mut buf = vec![[0f32; 2]; n];
-        if direct && c.shift == 0 {
-            for (i, b) in buf.iter_mut().enumerate() {
-                *b = v.material(&audio, f0 + i as i64 - v.start);
+        let pitched = c.autos.iter().any(|a| a.control == Control::Pitch && !a.points.is_empty());
+        let still = c.shift == 0 && !pitched;
+        // A stem's level at material frame `k`, by the clip bar that frame plays at.
+        let per_bar = v.per_bar.max(1e-9);
+        let stems = |k: i64| -> [f32; 4] {
+            if v.parts.is_none() {
+                return [1.0; 4];
             }
-        } else if !c.key_lock && c.shift == 0 {
+            let bar = k as f64 / per_bar;
+            [0, 1, 2, 3].map(|s| c.auto(Control::Stem(s), bar).clamp(0.0, 2.0))
+        };
+        let mut buf = vec![[0f32; 2]; n];
+        if direct && still {
+            for (i, b) in buf.iter_mut().enumerate() {
+                let k = f0 + i as i64 - v.start;
+                *b = v.sample(&audio, k, stems(k));
+            }
+        } else if !c.key_lock && still {
             // Varispeed: the record sped up, pitch and all.
             for (i, b) in buf.iter_mut().enumerate() {
                 let p = (bar_of(i) - c.at) * v.per_bar;
                 let k = p.floor();
                 let f = (p - k) as f32;
-                let (a, z) = (v.material(&audio, k as i64), v.material(&audio, k as i64 + 1));
+                let (a, z) =
+                    (v.sample(&audio, k as i64, stems(k as i64)), v.sample(&audio, k as i64 + 1, stems(k as i64)));
                 *b = [a[0] + (z[0] - a[0]) * f, a[1] + (z[1] - a[1]) * f];
             }
         } else {
             let skip = (v.start - f0).clamp(0, n as i64) as usize;
+            let pitch = f32::from(c.shift) + c.auto(Control::Pitch, bar0 - c.at);
             let mut s = v.stretch.take().unwrap_or_else(|| {
                 let mut s = Stretch::preset_default(2, rate);
-                s.set_transpose_factor_semitones(f32::from(c.shift), None);
+                s.set_transpose_factor_semitones(pitch, None);
                 s.seek(&[0.0; 2 * BLOCK], 1.0);
                 s
             });
+            if pitch != v.pitch {
+                s.set_transpose_factor_semitones(pitch, None);
+                v.pitch = pitch;
+            }
             let want = if direct {
                 (f0 + n as i64 - v.start).max(0) as usize
             } else {
@@ -435,7 +614,8 @@ impl<'a> Renderer<'a> {
             let (mut scratch, mut out) = (std::mem::take(&mut v.scratch), std::mem::take(&mut v.out));
             scratch.clear();
             for k in 0..take {
-                scratch.extend_from_slice(&v.material(&audio, (v.fed + k) as i64));
+                let k = (v.fed + k) as i64;
+                scratch.extend_from_slice(&v.sample(&audio, k, stems(k)));
             }
             v.fed += take;
             out.clear();
@@ -454,7 +634,7 @@ impl<'a> Renderer<'a> {
                 continue;
             }
             let clip_bar = bar_of(i) - c.at;
-            let mut g = gain;
+            let mut g = gain * c.auto(Control::Volume, clip_bar).clamp(0.0, 1.0);
             if c.fade_in.bars > 0.0 {
                 g *= c.fade_in.gain(clip_bar / c.fade_in.bars);
             }
@@ -463,7 +643,10 @@ impl<'a> Renderer<'a> {
             }
             let mut x = [b[0] * g, b[1] * g];
             if let Some(iso) = &mut v.isolator {
-                let gains = [0, 1, 2].map(|k| db(value_at(&c.eq[k], clip_bar, 0.0)));
+                let gains = [0, 1, 2].map(|k| {
+                    let kill = c.auto(Control::Kill(k as u8), clip_bar) > 0.5;
+                    if kill { 0.0 } else { db(value_at(&c.eq[k], clip_bar, 0.0)) }
+                });
                 x = iso.process(x, gains);
             }
             if let Some(fl) = &mut v.filter {
@@ -481,7 +664,8 @@ impl<'a> Renderer<'a> {
 }
 
 fn effect(mix: &Mix, lane: Option<usize>, e: &EffectClip) -> (Option<usize>, i64, i64, Fx) {
-    let tail = if matches!(e.effect, super::Effect::Echo | super::Effect::EchoOut) { TAIL_BEATS / 4.0 } else { 0.0 };
+    let rings = matches!(e.effect, super::Effect::Echo | super::Effect::EchoOut | super::Effect::Unit(_));
+    let tail = if rings { TAIL_BEATS / 4.0 } else { 0.0 };
     (lane, mix.frame(e.at), mix.frame(e.at + e.bars + tail), Fx::new(e.clone(), mix.rate, mix.seed))
 }
 

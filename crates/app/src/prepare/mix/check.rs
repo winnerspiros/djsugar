@@ -130,8 +130,11 @@ fn songs<'a>(mix: &'a Mix, s: &dyn Songs) -> Vec<(usize, usize, &'a SongClip, Op
     out
 }
 
-/// What is wrong with `mix`: clips past their song's end, stems not kept, voices over voices, keys that clash,
-/// a risk of clipping.
+/// Bars two whole songs may play over each other before it is more a mashup than a mix.
+pub const LONGEST_OVERLAP: f64 = 32.0;
+
+/// What is wrong with `mix`: songs whose file is gone, clips past their song's end, stems not kept, voices over
+/// voices, keys that clash, overlaps too long, a risk of clipping.
 pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
     let mut flags = Vec::new();
     let flag = |li: usize, ci: usize, what: String, fix: String, mend: Option<Mend>| Flag {
@@ -143,6 +146,10 @@ pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
     };
     let all = songs(mix, s);
     for (li, ci, c, m) in &all {
+        if !std::path::Path::new(&c.path).is_file() {
+            let what = format!("{}'s file is missing ({})", c.title, c.path);
+            flags.push(flag(*li, *ci, what, "relink it from the library".into(), None));
+        }
         if let Some(m) = m {
             let (_, end) = source_seconds(c, Some(m));
             if end > m.duration + 0.05 {
@@ -173,6 +180,16 @@ pub fn check(mix: &Mix, s: &dyn Songs) -> Vec<Flag> {
             let (ea, eb) = (a.at + clip_bars(mix, a, Some(ma)), b.at + clip_bars(mix, b, Some(mb)));
             if a.at >= eb || b.at >= ea {
                 continue;
+            }
+            let over = ea.min(eb) - a.at.max(b.at);
+            if a.stems == super::ALL && b.stems == super::ALL && la != lb && over > LONGEST_OVERLAP {
+                flags.push(flag(
+                    *lb,
+                    *cb,
+                    format!("{} and {} play over each other for {over:.0} bars", a.title, b.title),
+                    format!("bring {} in later or fade {} sooner", b.title, a.title),
+                    None,
+                ));
             }
             let va = forward_bars(mix, a, ma);
             let both = forward_bars(mix, b, mb).into_iter().filter(|x| va.contains(x)).count();

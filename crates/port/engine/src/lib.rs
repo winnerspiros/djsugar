@@ -147,7 +147,7 @@ pub use controls::{
 };
 pub use effects::{
     AVAILABLE_EFFECTS, COLOR_FX, DEFAULT_EFFECTS, InstrumentView, MAX_BUTTON_PARAMETERS, MAX_PARAMETERS, MAX_PLUGINS,
-    NoteInput, PLUGIN_BASE, PluginLink, SCOPE_BINS, beats_value, color_fx_name, effect_name, parameter_defaults,
+    NoteInput, PLUGIN_BASE, PluginLink, Rack, SCOPE_BINS, beats_value, color_fx_name, effect_name, parameter_defaults,
     parameter_names, plugin_index,
 };
 pub use output::{

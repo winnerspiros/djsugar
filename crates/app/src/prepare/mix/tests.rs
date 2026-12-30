@@ -12,6 +12,8 @@ use super::*;
 use crate::prepare::chem::Traits;
 use crate::prepare::set::{Pick, Set, Song};
 
+mod project;
+
 /// Maps and stems as a test lays them out.
 #[derive(Default)]
 pub struct Fake {

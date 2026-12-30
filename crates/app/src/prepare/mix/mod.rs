@@ -2,11 +2,15 @@
 //! it, holding lanes of song, effect and sample clips. Headless: the Prepare view draws it, `render` plays it.
 
 pub mod build;
+pub mod bundle;
 pub mod check;
 pub mod export;
 pub mod fx;
+pub mod import;
+pub mod live;
 pub mod render;
 
+use djsugar_engine::AVAILABLE_EFFECTS;
 use djsugar_engine::key::Key;
 
 /// The parts of a song a separation keeps, as bits of [`SongClip::stems`].
@@ -160,6 +164,125 @@ pub struct SongClip {
     /// How many times the span plays; 1 for once.
     pub loops: u32,
     pub reverse: bool,
+    /// The other deck controls it moves over clip bars: fader, kills, stems, pitch.
+    pub autos: Vec<Auto>,
+    /// What the DJ does to the record over clip bars: jumps, loops, rolls, scratches, spins and brakes.
+    pub actions: Vec<Action>,
+}
+
+/// A deck control a song clip moves, beside its EQ and filter lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// The channel fader, 0 to 1.
+    Volume,
+    /// Band 0 (low), 1 (mid) or 2 (high) killed above 0.5.
+    Kill(u8),
+    /// The level of stem 0 to 3 (drums, bass, other, vocals), 0 to 2.
+    Stem(u8),
+    /// Semitones on top of the clip's shift.
+    Pitch,
+}
+
+pub const CONTROLS: [Control; 9] = [
+    Control::Volume,
+    Control::Kill(0),
+    Control::Kill(1),
+    Control::Kill(2),
+    Control::Stem(0),
+    Control::Stem(1),
+    Control::Stem(2),
+    Control::Stem(3),
+    Control::Pitch,
+];
+
+impl Control {
+    pub fn name(self) -> String {
+        match self {
+            Control::Volume => "volume".into(),
+            Control::Kill(b) => format!("kill{b}"),
+            Control::Stem(n) => format!("stem{n}"),
+            Control::Pitch => "pitch".into(),
+        }
+    }
+
+    fn from_name(s: &str) -> Option<Self> {
+        CONTROLS.into_iter().find(|c| c.name() == s)
+    }
+
+    /// The value with no points: a full fader, no kill, a full stem, no pitch.
+    pub fn rest(self) -> f32 {
+        match self {
+            Control::Volume | Control::Stem(_) => 1.0,
+            Control::Kill(_) | Control::Pitch => 0.0,
+        }
+    }
+
+    fn range(self) -> (f32, f32) {
+        match self {
+            Control::Volume | Control::Kill(_) => (0.0, 1.0),
+            Control::Stem(_) => (0.0, 2.0),
+            Control::Pitch => (-12.0, 12.0),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Auto {
+    pub control: Control,
+    pub points: Vec<Point>,
+}
+
+/// What a hand does to the record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Play {
+    /// To this second of the file, as a hot cue (its pad, when it is one) or a beat jump does.
+    Jump { to: f64, cue: Option<u8> },
+    /// A loop of `beats` held `bars`, then on from inside it.
+    Loop { beats: f32, bars: f64 },
+    /// A slip roll of `beats` held `bars`, then on where the song would have been.
+    Roll { beats: f32, bars: f64 },
+    /// Back and forth once a beat for `bars`, then on where the song would have been.
+    Scratch { bars: f64 },
+    /// Spun back to a stop over `bars`; silent after, until a jump.
+    Backspin { bars: f64 },
+    /// The motor off: slowed to a stop over `bars`; silent after, until a jump.
+    Brake { bars: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Action {
+    /// In clip bars.
+    pub bar: f64,
+    pub play: Play,
+}
+
+impl SongClip {
+    /// The value of `control` at clip bar `bar`.
+    pub fn auto(&self, control: Control, bar: f64) -> f32 {
+        self.autos
+            .iter()
+            .find(|a| a.control == control)
+            .map_or(control.rest(), |a| value_at(&a.points, bar, control.rest()))
+    }
+
+    /// The points of `control`, made empty when it has none yet.
+    pub fn auto_mut(&mut self, control: Control) -> &mut Vec<Point> {
+        let k = match self.autos.iter().position(|a| a.control == control) {
+            Some(k) => k,
+            None => {
+                self.autos.push(Auto { control, points: Vec::new() });
+                self.autos.len() - 1
+            }
+        };
+        &mut self.autos[k].points
+    }
+
+    /// Puts an action at the beat nearest clip bar `bar`, in time order.
+    pub fn act(&mut self, bar: f64, play: Play) {
+        let bar = snap(bar.max(0.0));
+        let k = self.actions.partition_point(|a| a.bar <= bar);
+        self.actions.insert(k, Action { bar, play });
+    }
 }
 
 impl SongClip {
@@ -181,6 +304,8 @@ impl SongClip {
             filter: Vec::new(),
             loops: 1,
             reverse: false,
+            autos: Vec::new(),
+            actions: Vec::new(),
         }
     }
 }
@@ -202,6 +327,8 @@ pub enum Effect {
     Brake,
     /// Silence on the off beats as the amount grows: a cut on the beat.
     Gate,
+    /// One of the decks' own effect units' effects, by its place in the engine's list; the amount is its meta knob.
+    Unit(u8),
 }
 
 pub const EFFECTS: [Effect; 7] =
@@ -217,10 +344,26 @@ impl Effect {
             Effect::Roll => "roll",
             Effect::Brake => "brake",
             Effect::Gate => "gate",
+            Effect::Unit(n) => AVAILABLE_EFFECTS.get(usize::from(n)).copied().unwrap_or("effect"),
         }
     }
 
-    fn from_name(s: &str) -> Option<Self> {
+    /// Every effect the decks have, as a mix's effect.
+    pub fn units() -> impl Iterator<Item = Effect> {
+        (0..AVAILABLE_EFFECTS.len() as u8).map(Effect::Unit)
+    }
+
+    fn key(self) -> String {
+        match self {
+            Effect::Unit(_) => format!("unit:{}", self.name()),
+            _ => self.name().into(),
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        if let Some(n) = s.strip_prefix("unit:") {
+            return AVAILABLE_EFFECTS.iter().position(|e| *e == n).map(|k| Effect::Unit(k as u8));
+        }
         EFFECTS.into_iter().find(|e| e.name() == s)
     }
 }
@@ -236,6 +379,25 @@ pub struct EffectClip {
     pub beats: f32,
     /// How long an echo rings on, 0 to 0.95.
     pub feedback: f32,
+    /// A unit effect's knobs (`parameter1` on), 0 to 1 over clip bars; empty leaves a knob at its default.
+    pub params: Vec<Vec<Point>>,
+    /// How much of the low, mid and high it takes, 0 to 1 over clip bars; empty takes the whole band.
+    pub bands: [Vec<Point>; 3],
+}
+
+impl EffectClip {
+    pub fn new(effect: Effect, at: f64, bars: f64) -> Self {
+        EffectClip {
+            effect,
+            at,
+            bars,
+            amount: Vec::new(),
+            beats: 1.0,
+            feedback: 0.5,
+            params: Vec::new(),
+            bands: [Vec::new(), Vec::new(), Vec::new()],
+        }
+    }
 }
 
 /// The usual DJ moves as ready effect clips.
@@ -263,7 +425,7 @@ impl Move {
             Move::Brake => (Effect::Brake, vec![p(0.0, 1.0, Shape::Step)], 1.0, 0.0),
             Move::Cut => (Effect::Gate, vec![p(0.0, 1.0, Shape::Step)], 0.5, 0.0),
         };
-        EffectClip { effect, at, bars, amount, beats, feedback }
+        EffectClip { amount, beats, feedback, ..EffectClip::new(effect, at, bars) }
     }
 }
 
@@ -339,6 +501,48 @@ pub struct Mix {
     pub markers: Vec<Marker>,
     /// The builders' choices follow it.
     pub seed: u64,
+    /// -1 (side A) to 1 (side B) over mix bars; empty for the middle.
+    pub crossfader: Vec<Point>,
+    /// The crossfader side of each lane, by lane; a lane past the end is on neither.
+    pub sides: Vec<Side>,
+    /// Lights and video cued along the mix.
+    pub hooks: Vec<Hook>,
+}
+
+/// Where a lane sits on the crossfader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Thru,
+    A,
+    B,
+}
+
+impl Side {
+    /// Its gain with the crossfader at `x` (-1 to 1), at equal power.
+    pub fn gain(self, x: f32) -> f32 {
+        let x = x.clamp(-1.0, 1.0);
+        match self {
+            Side::Thru => 1.0,
+            Side::A => ((x + 1.0) * std::f32::consts::FRAC_PI_4).cos(),
+            Side::B => ((x + 1.0) * std::f32::consts::FRAC_PI_4).sin(),
+        }
+    }
+}
+
+/// What a hook cues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cue {
+    Lights,
+    Video,
+}
+
+/// A scene, clip or look by its name, cued at a bar for the lights or the video to take.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hook {
+    pub bar: f64,
+    pub cue: Cue,
+    pub name: String,
 }
 
 impl Mix {
@@ -352,7 +556,14 @@ impl Mix {
             master: Vec::new(),
             markers: Vec::new(),
             seed: 1,
+            crossfader: Vec::new(),
+            sides: Vec::new(),
+            hooks: Vec::new(),
         }
+    }
+
+    pub fn side(&self, lane: usize) -> Side {
+        self.sides.get(lane).copied().unwrap_or_default()
     }
 
     pub fn bpm_at(&self, bar: f64) -> f64 {
@@ -520,6 +731,9 @@ impl Mixes {
     pub fn remove_lane(&mut self, mix: usize, lane: usize) {
         self.change(|m| {
             m[mix].lanes.remove(lane);
+            if lane < m[mix].sides.len() {
+                m[mix].sides.remove(lane);
+            }
         });
     }
 
@@ -623,6 +837,37 @@ impl Mixes {
         true
     }
 
+    pub fn set_crossfader(&mut self, mix: usize, line: Vec<Point>) {
+        self.change(|m| m[mix].crossfader = line);
+    }
+
+    pub fn set_side(&mut self, mix: usize, lane: usize, side: Side) {
+        self.change(|m| {
+            let sides = &mut m[mix].sides;
+            if sides.len() <= lane {
+                sides.resize(lane + 1, Side::Thru);
+            }
+            sides[lane] = side;
+        });
+    }
+
+    pub fn add_hook(&mut self, mix: usize, bar: f64, cue: Cue, name: &str) {
+        self.change(|m| {
+            m[mix].hooks.push(Hook { bar: snap(bar.max(0.0)), cue, name: name.into() });
+            m[mix].hooks.sort_by(|a, b| a.bar.total_cmp(&b.bar));
+        });
+    }
+
+    pub fn remove_hook(&mut self, mix: usize, i: usize) {
+        self.change(|m| {
+            m[mix].hooks.remove(i);
+        });
+    }
+
+    pub fn edit_master(&mut self, mix: usize, i: usize, f: impl FnOnce(&mut EffectClip)) {
+        self.change(|m| f(&mut m[mix].master[i]));
+    }
+
     pub fn add_master(&mut self, mix: usize, e: EffectClip) -> usize {
         self.change(|m| {
             m[mix].master.push(e);
@@ -683,7 +928,14 @@ impl Mixes {
 
 // ---------------------------------------------------------------- kept as text
 
-const VERSION: u32 = 1;
+/// 2 added deck controls, record actions, unit effects with knobs and band sends, the crossfader and hooks; a
+/// version 1 file reads as it is, each of those empty.
+pub const VERSION: u32 = 2;
+
+/// The version a mixes file says it is, from its first line.
+pub fn version(text: &str) -> Option<u32> {
+    text.lines().next()?.strip_prefix("djsugar-mixes ")?.trim().parse().ok()
+}
 
 fn line(points: &[Point]) -> String {
     points.iter().map(|p| format!("{}:{}:{}", p.bar, p.value, p.shape.letter())).collect::<Vec<_>>().join(",")
@@ -725,17 +977,64 @@ fn read_fade(s: &str) -> Fade {
 }
 
 fn effect_fields(e: &EffectClip) -> String {
-    format!("{}\t{}\t{}\t{}\t{}\t{}", e.effect.name(), e.at, e.bars, line(&e.amount), e.beats, e.feedback)
+    let params = e.params.iter().map(|p| line(p)).collect::<Vec<_>>().join(";");
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{params}\t{}\t{}\t{}",
+        e.effect.key(),
+        e.at,
+        e.bars,
+        line(&e.amount),
+        e.beats,
+        e.feedback,
+        line(&e.bands[0]),
+        line(&e.bands[1]),
+        line(&e.bands[2])
+    )
+}
+
+fn play_fields(p: Play) -> String {
+    match p {
+        Play::Jump { to, cue } => format!("jump\t{to}\t{}", cue.map_or(-1, i32::from)),
+        Play::Loop { beats, bars } => format!("loop\t{beats}\t{bars}"),
+        Play::Roll { beats, bars } => format!("roll\t{beats}\t{bars}"),
+        Play::Scratch { bars } => format!("scratch\t{bars}"),
+        Play::Backspin { bars } => format!("backspin\t{bars}"),
+        Play::Brake { bars } => format!("brake\t{bars}"),
+    }
+}
+
+fn read_play(f: &[&str]) -> Option<Play> {
+    let n = |k: usize| f.get(k).and_then(|x| x.parse::<f64>().ok());
+    Some(match *f.first()? {
+        "jump" => Play::Jump { to: n(1)?, cue: u8::try_from(n(2)? as i64).ok() },
+        "loop" => Play::Loop { beats: n(1)? as f32, bars: n(2)? },
+        "roll" => Play::Roll { beats: n(1)? as f32, bars: n(2)? },
+        "scratch" => Play::Scratch { bars: n(1)? },
+        "backspin" => Play::Backspin { bars: n(1)? },
+        "brake" => Play::Brake { bars: n(1)? },
+        _ => return None,
+    })
+}
+
+fn side_letter(s: Side) -> char {
+    match s {
+        Side::Thru => 't',
+        Side::A => 'a',
+        Side::B => 'b',
+    }
 }
 
 fn read_effect(f: &[&str]) -> Option<EffectClip> {
+    let lines = |k: usize| f.get(k).map_or(Vec::new(), |x| read_line(x));
     Some(EffectClip {
-        effect: Effect::from_name(f.first()?)?,
+        effect: Effect::from_key(f.first()?)?,
         at: f.get(1)?.parse().ok()?,
         bars: f.get(2)?.parse().ok()?,
         amount: read_line(f.get(3)?),
         beats: f.get(4)?.parse().ok()?,
         feedback: f.get(5)?.parse().ok()?,
+        params: f.get(6).filter(|x| !x.is_empty()).map_or(Vec::new(), |x| x.split(';').map(read_line).collect()),
+        bands: [lines(7), lines(8), lines(9)],
     })
 }
 
@@ -744,13 +1043,19 @@ pub fn write(mixes: &[Mix]) -> String {
     let mut s = format!("djsugar-mixes {VERSION}\n");
     for m in mixes {
         s += &format!(
-            "mix\t{}\t{}\t{}\t{}\t{}\n",
+            "mix\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             clean(&m.name),
             m.notes.replace('\n', "\\n"),
             m.rate,
             line(&m.tempo),
-            m.seed
+            m.seed,
+            line(&m.crossfader),
+            m.sides.iter().map(|&x| side_letter(x)).collect::<String>()
         );
+        for h in &m.hooks {
+            let cue = if h.cue == Cue::Lights { "lights" } else { "video" };
+            s += &format!("hook\t{}\t{cue}\t{}\n", h.bar, clean(&h.name));
+        }
         for e in &m.master {
             s += &format!("master\t{}\n", effect_fields(e));
         }
@@ -783,7 +1088,12 @@ pub fn write(mixes: &[Mix]) -> String {
                             line(&c.eq[1]),
                             line(&c.eq[2]),
                             line(&c.filter)
-                        )
+                        ) + &c
+                            .autos
+                            .iter()
+                            .map(|a| format!("auto\t{}\t{}\n", a.control.name(), line(&a.points)))
+                            .chain(c.actions.iter().map(|a| format!("act\t{}\t{}\n", a.bar, play_fields(a.play))))
+                            .collect::<String>()
                     }
                     Clip::Effect(e) => format!("fx\t{}\n", effect_fields(e)),
                     Clip::Sample(p) => {
@@ -822,6 +1132,8 @@ fn read_song(f: &[&str]) -> Option<SongClip> {
         matched: *flags.first()?,
         key_lock: *flags.get(1)?,
         reverse: *flags.get(2)?,
+        autos: Vec::new(),
+        actions: Vec::new(),
         shift: f.get(10)?.parse().ok()?,
         loops: f.get(11)?.parse().ok()?,
         eq: [read_line(f.get(12)?), read_line(f.get(13)?), read_line(f.get(14)?)],
@@ -841,12 +1153,35 @@ pub fn read(text: &str) -> Vec<Mix> {
             m.rate = rest[2].parse().ok().filter(|r| (8_000..=384_000).contains(r)).unwrap_or(44_100);
             m.tempo = read_line(rest[3]);
             m.seed = rest[4].parse().unwrap_or(1);
+            m.crossfader = rest.get(5).map_or(Vec::new(), |x| read_line(x));
+            m.sides = rest.get(6).map_or(Vec::new(), |x| {
+                x.chars()
+                    .map(|c| [Side::A, Side::B].into_iter().find(|&s| side_letter(s) == c).unwrap_or_default())
+                    .collect()
+            });
             out.push(m);
             continue;
         }
         let Some(m) = out.last_mut() else { continue };
         match kind {
             "master" => m.master.extend(read_effect(rest)),
+            "hook" if rest.len() >= 3 => m.hooks.push(Hook {
+                bar: rest[0].parse().unwrap_or(0.0),
+                cue: if rest[1] == "video" { Cue::Video } else { Cue::Lights },
+                name: rest[2].into(),
+            }),
+            "auto" | "act" => {
+                let Some(Clip::Song(c)) = m.lanes.last_mut().and_then(|l| l.clips.last_mut()) else { continue };
+                if kind == "auto" {
+                    if let Some(control) = rest.first().and_then(|n| Control::from_name(n)) {
+                        c.autos.push(Auto { control, points: rest.get(1).map_or(Vec::new(), |x| read_line(x)) });
+                    }
+                } else if let (Some(bar), Some(play)) =
+                    (rest.first().and_then(|b| b.parse().ok()), read_play(&rest[1.min(rest.len())..]))
+                {
+                    c.actions.push(Action { bar, play });
+                }
+            }
             "marker" if rest.len() >= 2 => {
                 m.markers.push(Marker { bar: rest[0].parse().unwrap_or(0.0), text: rest[1].into() })
             }
@@ -909,6 +1244,23 @@ fn bound_effect(e: &mut EffectClip) {
     e.beats = num(f64::from(e.beats), 1.0 / 64.0, 64.0, 1.0) as f32;
     e.feedback = num(f64::from(e.feedback), 0.0, 1.0, 0.0) as f32;
     bound_line(&mut e.amount, -1.0, 1.0);
+    e.params.truncate(djsugar_engine::MAX_PARAMETERS);
+    for p in e.params.iter_mut().chain(&mut e.bands) {
+        bound_line(p, 0.0, 1.0);
+    }
+}
+
+fn bound_play(p: &mut Play) {
+    let bars = |b: &mut f64| *b = num(*b, 0.0, 256.0, 1.0);
+    let beats = |b: &mut f32| *b = num(f64::from(*b), 1.0 / 32.0, 64.0, 1.0) as f32;
+    match p {
+        Play::Jump { to, .. } => *to = num(*to, 0.0, 86_400.0, 0.0),
+        Play::Loop { beats: b, bars: n } | Play::Roll { beats: b, bars: n } => {
+            beats(b);
+            bars(n);
+        }
+        Play::Scratch { bars: n } | Play::Backspin { bars: n } | Play::Brake { bars: n } => bars(n),
+    }
 }
 
 /// Bounds what a damaged or hand-edited file gave, so no length, count or division taken from it can be
@@ -920,6 +1272,12 @@ fn bound(m: &mut Mix) {
     }
     m.master.truncate(1_024);
     m.master.iter_mut().for_each(bound_effect);
+    bound_line(&mut m.crossfader, -1.0, 1.0);
+    m.sides.truncate(256);
+    m.hooks.truncate(4_096);
+    for h in &mut m.hooks {
+        h.bar = num(h.bar, 0.0, MOST_BARS, 0.0);
+    }
     m.markers.truncate(4_096);
     for k in &mut m.markers {
         k.bar = num(k.bar, 0.0, MOST_BARS, 0.0);
@@ -951,6 +1309,17 @@ fn bound(m: &mut Mix) {
                         bound_line(e, -96.0, 24.0);
                     }
                     bound_line(&mut c.filter, -1.0, 1.0);
+                    c.autos.truncate(CONTROLS.len());
+                    for a in &mut c.autos {
+                        let (lo, hi) = a.control.range();
+                        bound_line(&mut a.points, lo, hi);
+                    }
+                    c.actions.truncate(4_096);
+                    for a in &mut c.actions {
+                        a.bar = num(a.bar, 0.0, MOST_BARS, 0.0);
+                        bound_play(&mut a.play);
+                    }
+                    c.actions.sort_by(|a, b| a.bar.total_cmp(&b.bar));
                 }
                 Clip::Effect(e) => bound_effect(e),
                 Clip::Sample(p) => {
@@ -963,6 +1332,25 @@ fn bound(m: &mut Mix) {
             }
         }
     }
+}
+
+/// The extension of one mix kept as a file of its own.
+pub const PROJECT: &str = "sugarmix";
+
+/// Writes one mix as a project file of its own, whole before it shows.
+pub fn save_project(mix: &Mix, path: &std::path::Path) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, write(std::slice::from_ref(mix))).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The mix in a project file, and a word when it was made by a newer app and opened only as far as this one can.
+pub fn open_project(path: &std::path::Path) -> Result<(Mix, Option<String>), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v = version(&text).ok_or_else(|| format!("{} is not a mix", path.display()))?;
+    let mix = read(&text).into_iter().next().ok_or_else(|| format!("{} holds no mix", path.display()))?;
+    let note = (v > VERSION).then(|| format!("made by a newer version ({v}); what this one does not know is left out"));
+    Ok((mix, note))
 }
 
 fn kept_path() -> Option<std::path::PathBuf> {

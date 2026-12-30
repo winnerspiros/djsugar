@@ -21,9 +21,14 @@ pub enum Format {
     WavFloat,
     Flac16,
     Flac24,
+    /// Ogg Opus at 160 kbit/s, rendered at 48 kHz: small enough to send.
+    Opus,
 }
 
+/// The lossless formats; [`Format::Opus`] is offered beside them to share.
 pub const FORMATS: [Format; 5] = [Format::Wav16, Format::Wav24, Format::WavFloat, Format::Flac16, Format::Flac24];
+/// The rate Opus is made at.
+const OPUS_RATE: u32 = 48_000;
 
 impl Format {
     pub fn name(self) -> &'static str {
@@ -33,12 +38,14 @@ impl Format {
             Format::WavFloat => "WAV 32 bit float",
             Format::Flac16 => "FLAC 16 bit",
             Format::Flac24 => "FLAC 24 bit",
+            Format::Opus => "Opus",
         }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
             Format::Flac16 | Format::Flac24 => "flac",
+            Format::Opus => "opus",
             _ => "wav",
         }
     }
@@ -48,7 +55,7 @@ impl Format {
         match self {
             Format::Wav16 | Format::Flac16 => 16,
             Format::Wav24 | Format::Flac24 => 24,
-            Format::WavFloat => 0,
+            Format::WavFloat | Format::Opus => 0,
         }
     }
 }
@@ -332,6 +339,13 @@ fn two_passes(
     if !(8_000..=384_000).contains(&mix.rate) {
         return Err(format!("the mix's rate of {} frames a second cannot be exported", mix.rate));
     }
+    let at_48k;
+    let mix = if options.format == Format::Opus && mix.rate != OPUS_RATE {
+        at_48k = Mix { rate: OPUS_RATE, ..mix.clone() };
+        &at_48k
+    } else {
+        mix
+    };
     let mut r = Renderer::new(mix, songs, from, solo);
     let stop = to.map_or(r.end, |b| mix.frame(b).min(r.end));
     let start = r.frame();
@@ -459,11 +473,16 @@ impl Dither {
 enum Writer {
     Wav { out: BufWriter<std::fs::File>, bits: u16, bytes: u64 },
     Flac(djsugar_engine::FlacFile),
+    Opus(Box<sugar_opus::OggOpusWriter<BufWriter<std::fs::File>>>, [Vec<f32>; 2]),
 }
 
 impl Writer {
     fn create(path: &Path, format: Format, rate: u32) -> io::Result<Self> {
         let bits = format.bits();
+        if format == Format::Opus {
+            let out = BufWriter::new(std::fs::File::create(path)?);
+            return Ok(Writer::Opus(Box::new(sugar_opus::OggOpusWriter::new(out, rate, 160_000)?), Default::default()));
+        }
         if format.extension() == "flac" {
             return Ok(Writer::Flac(djsugar_engine::FlacFile::create(path, rate, bits)?));
         }
@@ -485,6 +504,15 @@ impl Writer {
     fn write(&mut self, s: &[f32]) -> io::Result<()> {
         match self {
             Writer::Flac(f) => f.write(s),
+            Writer::Opus(w, [l, r]) => {
+                l.clear();
+                r.clear();
+                for x in s.as_chunks::<2>().0 {
+                    l.push(x[0]);
+                    r.push(x[1]);
+                }
+                w.push(l, r)
+            }
             Writer::Wav { out, bits, bytes } => {
                 for &x in s {
                     if *bits == 0 {
@@ -506,6 +534,7 @@ impl Writer {
     fn finish(self) -> io::Result<()> {
         match self {
             Writer::Flac(f) => f.finish(),
+            Writer::Opus(w, _) => w.finish()?.flush(),
             Writer::Wav { mut out, bytes, .. } => {
                 let data = u32::try_from(bytes).unwrap_or(u32::MAX);
                 out.seek(SeekFrom::Start(4))?;
@@ -557,16 +586,10 @@ fn mmss(s: f64) -> String {
     }
 }
 
-/// A cue sheet: minutes, seconds and frames of 1/75 s.
-pub fn cue_sheet(file: &str, title: &str, performer: &str, list: &[Entry], wav: bool) -> String {
+/// A cue sheet: minutes, seconds and frames of 1/75 s; `kind` is the file's (`WAVE`, `FLAC`, `OPUS`).
+pub fn cue_sheet(file: &str, title: &str, performer: &str, list: &[Entry], kind: &str) -> String {
     let q = |s: &str| s.replace('"', "'");
-    let mut s = format!(
-        "PERFORMER \"{}\"\nTITLE \"{}\"\nFILE \"{}\" {}\n",
-        q(performer),
-        q(title),
-        q(file),
-        if wav { "WAVE" } else { "FLAC" }
-    );
+    let mut s = format!("PERFORMER \"{}\"\nTITLE \"{}\"\nFILE \"{}\" {}\n", q(performer), q(title), q(file), kind);
     for (i, e) in list.iter().enumerate() {
         let f = (e.seconds * 75.0).round() as u64;
         s += &format!(
@@ -580,6 +603,25 @@ pub fn cue_sheet(file: &str, title: &str, performer: &str, list: &[Entry], wav: 
         );
     }
     s
+}
+
+/// The mix's songs as a set in M3U8, in the order they first sound, each with its seconds in the mix.
+pub fn m3u8(mix: &Mix, songs: &dyn Songs) -> String {
+    let mut set = crate::prepare::set::Set::new(&mix.name);
+    let mut seconds: Vec<(String, f64)> = Vec::new();
+    let list = track_list(mix, songs, 0.0);
+    for e in &list {
+        let clip = mix.lanes.iter().flat_map(|l| &l.clips).find_map(|c| match c {
+            Clip::Song(s) if s.artist == e.artist && s.title == e.title => Some(s),
+            _ => None,
+        });
+        if let Some(c) = clip {
+            set.songs.push(crate::prepare::set::Song::new(&c.path, &c.artist, &c.title));
+            let bars = clip_bars(mix, c, songs.map(&c.path).as_deref());
+            seconds.push((c.path.clone(), mix.seconds(c.at + bars) - mix.seconds(c.at)));
+        }
+    }
+    crate::prepare::set::to_m3u8(&set, |s| seconds.iter().find(|x| x.0 == s.path).map_or(0.0, |x| x.1))
 }
 
 pub fn text_list(list: &[Entry]) -> String {
@@ -610,8 +652,11 @@ fn finish_file(mix: &Mix, songs: &dyn Songs, options: &Options, path: &Path, fra
     }
     if options.track_list {
         let file = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let wav = options.format.extension() == "wav";
-        let cue = cue_sheet(&file, &mix.name, &options.artist, &list, wav);
+        let kind = match options.format.extension() {
+            "wav" => "WAVE",
+            e => &e.to_uppercase(),
+        };
+        let cue = cue_sheet(&file, &mix.name, &options.artist, &list, kind);
         std::fs::write(path.with_extension("cue"), cue).map_err(|e| e.to_string())?;
         let mut text = text_list(&list);
         text += &format!("{} total\n", mmss(frames as f64 / f64::from(mix.rate)));

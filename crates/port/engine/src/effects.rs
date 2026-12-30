@@ -3829,6 +3829,48 @@ impl StemFx {
     }
 }
 
+/// The effect units on their own controls, off the audio thread: a prepared mix plays its effects through the
+/// very units the decks play, so what it renders is what the decks would.
+pub struct Rack {
+    reg: Arc<ControlRegistry>,
+    rack: EffectRack,
+    clock: f64,
+    rate: f64,
+}
+
+impl std::fmt::Debug for Rack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rack").field("clock", &self.clock).finish_non_exhaustive()
+    }
+}
+
+impl Rack {
+    pub fn new(sample_rate: f64) -> Self {
+        let reg = ControlRegistry::new();
+        let rack = EffectRack::new(&reg, sample_rate);
+        Rack { reg, rack, clock: 0.0, rate: sample_rate }
+    }
+
+    /// Sets `item` of `group`, as a hand or a lane would; false when the rack has no such control.
+    pub fn set(&self, group: &str, item: &str, value: f64) -> bool {
+        self.reg.get(group, item).map(|c| c.set(value)).is_some()
+    }
+
+    pub fn get(&self, group: &str, item: &str) -> Option<f64> {
+        self.reg.get(group, item).map(|c| c.get())
+    }
+
+    /// Plays `buf` through the units routed to the main mix, a beat lasting `beat_seconds`.
+    pub fn process(&mut self, buf: &mut [[f32; 2]], beat_seconds: f64) {
+        for chunk in buf.chunks_mut(BLOCK) {
+            self.rack.prepare([beat_seconds; TARGETS], self.clock);
+            self.rack.process_block(MAIN, chunk);
+            self.rack.finish(chunk.len());
+            self.clock += chunk.len() as f64 / self.rate;
+        }
+    }
+}
+
 mod added;
 mod extra;
 mod pro;

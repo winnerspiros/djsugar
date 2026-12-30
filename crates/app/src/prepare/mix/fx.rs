@@ -1,9 +1,14 @@
-//! The mix's effects run offline on a lane or the master. The engine's own effect units live behind its control
-//! registry and audio thread, so these are small ones of the DJ moves; filters come from the engine's dsp.
+//! The mix's effects run offline on a lane or the master: small ones of the DJ moves, and every effect of the
+//! decks' units through a rack of the engine's own, its knobs and band sends moved as the clip's lines say.
 
+use djsugar_engine::Rack;
 use djsugar_engine::dsp::{Biquad, SweepFilter};
 
 use super::{Effect, EffectClip, value_at};
+
+const UNIT: &str = "[EffectRack1_EffectUnit1]";
+const SLOT: &str = "[EffectRack1_EffectUnit1_Effect1]";
+const BANDS: [&str; 3] = ["band_low", "band_mid", "band_high"];
 
 /// Beats an echo or brake rings on after its clip ends.
 pub const TAIL_BEATS: f64 = 8.0;
@@ -29,6 +34,8 @@ pub struct Fx {
     /// Brake: where it reads, back in its memory.
     read: f64,
     gate: f32,
+    /// A unit effect's rack, made when it first sounds.
+    rack: Option<Box<Rack>>,
 }
 
 impl Fx {
@@ -45,6 +52,7 @@ impl Fx {
             seed: (seed as u32) | 1,
             read: 0.0,
             gate: 1.0,
+            rack: None,
         }
     }
 
@@ -52,10 +60,37 @@ impl Fx {
         &self.clip
     }
 
+    /// Plays `buf` through the unit, its knobs set as the clip's lines are at `bar`.
+    fn unit(&mut self, n: u8, buf: &mut [[f32; 2]], bar: f64, bpm: f64) {
+        let rate = self.rate;
+        let rack = self.rack.get_or_insert_with(|| {
+            let r = Box::new(Rack::new(rate));
+            r.set(SLOT, "loaded_effect", f64::from(n) + 1.0);
+            r.set(UNIT, "group_[Master]_enable", 1.0);
+            r
+        });
+        let c = &self.clip;
+        let inside = bar < c.bars;
+        rack.set(SLOT, "enabled", if inside { 1.0 } else { 0.0 });
+        rack.set(SLOT, "meta", f64::from(value_at(&c.amount, bar, 0.5).clamp(0.0, 1.0)));
+        rack.set(SLOT, "beats", f64::from(c.beats).clamp(0.0, 4.0));
+        for (k, p) in c.params.iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+            rack.set(SLOT, &format!("parameter{}", k + 1), f64::from(value_at(p, bar, 0.5).clamp(0.0, 1.0)));
+        }
+        for (b, p) in BANDS.iter().zip(&c.bands) {
+            rack.set(UNIT, b, f64::from(value_at(p, bar, 1.0).clamp(0.0, 1.0)));
+        }
+        rack.process(buf, 60.0 / bpm);
+        self.run += buf.len();
+    }
+
     /// Works on `buf`, which starts `bar` bars into the clip and lasts `bars`, at `bpm`.
     pub fn process(&mut self, buf: &mut [[f32; 2]], bar: f64, bars: f64, bpm: f64) {
         // A tempo read from a broken file can be no number at all; the beat length must still be one.
         let bpm = if bpm.is_finite() && bpm > 0.0 { bpm } else { 120.0 };
+        if let Effect::Unit(n) = self.clip.effect {
+            return self.unit(n, buf, bar, bpm);
+        }
         let len = self.delay.len();
         let beat = (60.0 / bpm * self.rate * f64::from(self.clip.beats)).clamp(16.0, len as f64 - 1.0) as usize;
         let inside = bar < self.clip.bars;
@@ -119,6 +154,7 @@ impl Fx {
                     self.gate += (want - self.gate) * (1.0 - (-1.0 / (0.002 * self.rate)).exp() as f32);
                     [x[0] * self.gate, x[1] * self.gate]
                 }
+                Effect::Unit(_) => *x,
             };
             self.at = (self.at + 1) % len;
             self.run += 1;
@@ -132,14 +168,7 @@ mod tests {
 
     #[test]
     fn a_tempo_that_is_no_number_does_not_stop_the_mix() {
-        let clip = crate::prepare::mix::EffectClip {
-            effect: crate::prepare::mix::Effect::Echo,
-            at: 0.0,
-            bars: 4.0,
-            amount: Vec::new(),
-            beats: 1.0,
-            feedback: 0.5,
-        };
+        let clip = EffectClip::new(Effect::Echo, 0.0, 4.0);
         let mut fx = Fx::new(clip, 48_000, 1);
         let mut buf = vec![[0.5f32; 2]; 512];
         for bpm in [f64::NAN, f64::INFINITY, 0.0, -10.0] {
