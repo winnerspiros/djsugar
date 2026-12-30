@@ -6,8 +6,8 @@ use djsugar_engine::phrases::PhraseKind;
 use djsugar_engine::songmap::{SOFT_VOICE, SongMap};
 
 use super::{ALL, MUSIC, VOCALS};
-use super::{Clip, Fade, FadeShape, Lane, Marker, Mix, Move, Point, Shape, SongClip, Span};
-use crate::prepare::chem::{self, Join, Style};
+use super::{Auto, Clip, Control, Fade, FadeShape, Lane, Marker, Mix, Move, Point, Shape, SongClip, Span};
+use crate::prepare::chem::{self, Curves, Join, LANES, Lane as Way, POINTS, Style, Tempo};
 use crate::prepare::set::{Pick, Set};
 
 /// The loudness songs are brought to before the export's own target.
@@ -109,32 +109,40 @@ pub fn from_set(set: &Set, pool: &[Pick], o: SetOptions) -> (Mix, Vec<String>) {
             let in_bar = join.in_bar.min(to.saturating_sub(1));
             c.span = Span::Bars(in_bar, to);
             c.at = start;
-            if (ch.shift != 0) && (ch.shift.abs() <= 1 || o.adventurous >= 0.5) {
+            if join.shift != 0 {
+                c.shift = join.shift;
+                reasons.push(format!("{} shifted {:+} semitones as planned", p.song.title, join.shift));
+            } else if (ch.shift != 0) && (ch.shift.abs() <= 1 || o.adventurous >= 0.5) {
                 c.shift = ch.shift as i8;
                 reasons.push(format!("{} shifted {:+} semitones to fit by the wheel of keys", p.song.title, ch.shift));
             }
             let end_prev = match style {
                 Style::Cut | Style::Decide => out_bar,
-                Style::EchoOut => out_bar + 1,
-                Style::LoopOut | Style::Blend => out_bar + bars,
+                Style::EchoOut | Style::Brake => out_bar + 1,
+                _ => out_bar + bars,
             };
+            let drawn = style == join.style
+                && (join.curves.is_some()
+                    || matches!(style, Style::BassSwap | Style::FilterSweep | Style::StemSwap | Style::Brake));
+            let lead = f64::from(out_bar - pfrom);
             if let Clip::Song(pcl) = &mut mix.lanes[pl].clips[pc] {
                 pcl.span = Span::Bars(pfrom, end_prev.min(pto));
-                if style == Style::Blend {
+                if drawn {
+                    moved(pcl, &join.curves(), 0, lead, bars);
+                } else if style == Style::Blend {
                     pcl.fade_out = Fade { bars: f64::from(bars), shape: FadeShape::Equal };
                     let swap = f64::from(bars / 2);
                     pcl.eq[0] = vec![
-                        Point { bar: f64::from(out_bar - pfrom) + swap, value: 0.0, shape: Shape::Step },
-                        Point {
-                            bar: f64::from(out_bar - pfrom) + swap + 0.001,
-                            value: BASS_OUT_DB,
-                            shape: Shape::Step,
-                        },
+                        Point { bar: lead + swap, value: 0.0, shape: Shape::Step },
+                        Point { bar: lead + swap + 0.001, value: BASS_OUT_DB, shape: Shape::Step },
                     ];
                 }
             }
+            if drawn {
+                moved(&mut c, &join.curves(), 1, 0.0, bars);
+            }
             match style {
-                Style::Blend => {
+                Style::Blend if !drawn => {
                     c.fade_in = Fade { bars: f64::from(bars), shape: FadeShape::Equal };
                     let swap = f64::from(bars / 2);
                     c.eq[0] = vec![
@@ -160,11 +168,16 @@ pub fn from_set(set: &Set, pool: &[Pick], o: SetOptions) -> (Mix, Vec<String>) {
                 Style::EchoOut => {
                     mix.lanes[pl].clips.push(Clip::Effect(Move::EchoOut.clip(start, 1.0)));
                 }
-                Style::Cut | Style::Decide => {}
+                Style::Brake => mix.lanes[pl].clips.push(Clip::Effect(Move::Brake.clip(start, 1.0))),
+                _ => {}
             }
             let (bpm_a, bpm_b) = (f64::from(ma.bpm), f64::from(m.bpm));
-            if (bpm_b / bpm_a - 1.0).abs() > 1e-3 {
-                let ease = if style == Style::Blend { f64::from(bars) } else { 0.0 };
+            if (bpm_b / bpm_a - 1.0).abs() > 1e-3 && join.tempo != Tempo::Keep {
+                let ease = match join.tempo {
+                    Tempo::Ramp(0) if style.overlaps() => f64::from(bars),
+                    Tempo::Ramp(n) => f64::from(n),
+                    _ => 0.0,
+                };
                 mix.tempo.push(Point { bar: start, value: bpm_a as f32, shape: Shape::Line });
                 mix.tempo.push(Point { bar: start + ease.max(0.001), value: bpm_b as f32, shape: Shape::Step });
                 reasons.push(format!("tempo eased from {bpm_a:.1} to {bpm_b:.1} over {ease} bars"));
@@ -191,11 +204,37 @@ pub fn from_set(set: &Set, pool: &[Pick], o: SetOptions) -> (Mix, Vec<String>) {
     (mix, reasons)
 }
 
+/// A join's drawn moves on one of its songs' clips, from clip bar `from` over `bars`: fader and stems as the
+/// clip's controls, the bands as its EQ in dB, the filter as its filter; lanes left alone add nothing.
+fn moved(c: &mut SongClip, cv: &Curves, side: usize, from: f64, bars: u32) {
+    let at = |k: usize| from + f64::from(bars) * k as f64 / (POINTS - 1) as f64;
+    for (n, lane) in LANES.into_iter().enumerate() {
+        let pts = cv.pts[n][side];
+        if pts.iter().all(|&v| v == lane.rest()) {
+            continue;
+        }
+        let shape = if cv.bend[n] == chem::Bend::Step { Shape::Step } else { Shape::Line };
+        let line = |f: &dyn Fn(f32) -> f32| -> Vec<Point> {
+            (0..POINTS).map(|k| Point { bar: at(k), value: f(f32::from(pts[k]) / 100.0), shape }).collect()
+        };
+        let db = |v: f32| (20.0 * v.max(0.05).log10()).max(BASS_OUT_DB);
+        match lane {
+            Way::Volume => c.autos.push(Auto { control: Control::Volume, points: line(&|v| v) }),
+            Way::Low | Way::Mid | Way::High => c.eq[n - 1] = line(&db),
+            Way::Filter => c.filter = line(&|v| (v - 0.5) * 2.0),
+            Way::Music => {
+                c.autos.extend((0..3).map(|k| Auto { control: Control::Stem(k), points: line(&|v| v) }));
+            }
+            Way::Vocals => c.autos.push(Auto { control: Control::Stem(3), points: line(&|v| v) }),
+        }
+    }
+}
+
 /// The planned join made safe: a blend or a held loop is shortened until no forward voice meets another, else
 /// it becomes a cut. The style, its bars, and why.
 fn safe_join(a: &SongMap, b: &SongMap, j: Join, a_end: u32) -> (Style, u32, String) {
     let mut bars = j.bars.max(1);
-    if !matches!(j.style, Style::Blend | Style::LoopOut) {
+    if !j.style.overlaps() || j.style == Style::StemSwap {
         return (j.style, bars, format!("{} as planned", j.style.name()));
     }
     while bars >= 2 {

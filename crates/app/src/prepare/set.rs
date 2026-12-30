@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use super::chem::{self, Chem, Curve, Join, Style, Traits};
+use super::chem::{self, Chem, Curve, Curves, Join, Style, Tempo, Traits};
+use super::steer;
 use djsugar_engine::songmap::SongMap;
 
 /// A song in a set, found again by its path or, once moved or rescanned, by its artist and title.
@@ -259,20 +260,55 @@ impl Sets {
         self.change(|s| s[set].songs[at].join = Some(join));
     }
 
-    /// Plans every join from the maps, where none is planned yet; returns how many were planned.
-    pub fn plan_all(&mut self, set: usize, pool: &[Pick]) -> usize {
-        let plans = joins(&self.sets[set], pool);
-        let last = self.sets[set].songs.len().saturating_sub(1);
-        let open = self.sets[set].songs[..last].iter().filter(|x| x.join.is_none()).count();
-        if open == 0 {
-            return 0;
+    /// Plans the joins with the player's planner, all of them or the one after `only`: those set by hand stay
+    /// unless `redo`. Each one planned, by place, with why; one step to undo.
+    pub fn auto(&mut self, set: usize, pool: &[Pick], only: Option<usize>, redo: bool) -> Vec<(usize, String)> {
+        let st = &self.sets[set];
+        let at: Vec<Option<usize>> = st.songs.iter().map(|s| find(s, pool)).collect();
+        let mut out = Vec::new();
+        let mut last = None;
+        for i in 0..st.songs.len().saturating_sub(1) {
+            let kept = st.songs[i].join.filter(|j| j.hand && !redo);
+            let wanted = only.is_none_or(|o| o == i) && kept.is_none();
+            let planned = match (at[i], at[i + 1]) {
+                (Some(a), Some(b)) if wanted => match steer::auto(&pool[a], &pool[b], last) {
+                    Some(got) => Some((got.join, got.why)),
+                    None => {
+                        let j = pair(pool, a, b, st.curve(i)).join;
+                        Some((j, format!("{} from the maps: the player plans this pair as it plays", j.style.name())))
+                    }
+                },
+                _ => None,
+            };
+            let now = planned.as_ref().map(|p| p.0).or(st.songs[i].join);
+            last = now.map(|j| steer::kind_of(j.style));
+            if let Some((j, why)) = planned {
+                out.push((i, j, why));
+            }
+        }
+        if out.is_empty() {
+            return Vec::new();
         }
         self.change(|s| {
-            for (song, j) in s[set].songs[..last].iter_mut().zip(plans) {
-                song.join.get_or_insert(j);
+            for (i, j, _) in &out {
+                s[set].songs[*i].join = Some(*j);
             }
         });
-        open
+        out.into_iter().map(|(i, _, why)| (i, why)).collect()
+    }
+
+    /// Another join's way, length, tempo and moves given to the joins at `to`, as one step.
+    pub fn paste(&mut self, set: usize, to: &[usize], from: Join, pool: &[Pick]) -> usize {
+        let plans = joins(&self.sets[set], pool);
+        let last = self.sets[set].songs.len().saturating_sub(1);
+        let to: Vec<usize> = to.iter().copied().filter(|&i| i < last).collect();
+        self.change(|s| {
+            for &i in &to {
+                let j = s[set].songs[i].join.unwrap_or(plans[i]);
+                s[set].songs[i].join = Some(j.take(&from));
+            }
+        });
+        to.len()
     }
 
     /// Puts the set's songs in a new order worked out elsewhere, as one step to undo.
@@ -403,7 +439,7 @@ pub fn check(set: &Set, pool: &[Pick]) -> Vec<Flag> {
                 "put a bridge song between, or cut on a phrase".into(),
             );
         }
-        let planned = set.songs[i].join.filter(|j| j.style == Style::Blend);
+        let planned = set.songs[i].join.filter(|j| j.style.overlaps() && j.style != Style::StemSwap);
         if let (Some(j), Some(x), Some(y)) = (planned, &pool[a].map, &pool[b].map) {
             {
                 let voice = |m: &SongMap, from: u32| {
@@ -476,17 +512,34 @@ pub fn write(sets: &[Set]) -> String {
 }
 
 fn join_word(j: Option<Join>) -> String {
-    j.map_or("-".into(), |j| format!("{} {} {} {}", j.style.name().replace(' ', "_"), j.out_bar, j.in_bar, j.bars))
+    j.map_or("-".into(), |j| {
+        let mut s = format!(
+            "{} {} {} {} {} {} {}",
+            j.style.name().replace(' ', "_"),
+            j.out_bar,
+            j.in_bar,
+            j.bars,
+            j.tempo.word(),
+            j.shift,
+            if j.hand { "h" } else { "a" }
+        );
+        if let Some(c) = j.curves {
+            s += &format!(" {}", c.word());
+        }
+        s
+    })
 }
 
+/// A join as written, the older four words still read.
 fn read_join(s: &str) -> Option<Join> {
     let f: Vec<&str> = s.split(' ').collect();
     let n = |i: usize| f.get(i).and_then(|x| x.parse().ok()).unwrap_or(0);
-    (f.len() == 4).then(|| Join {
-        style: Style::from_name(&f[0].replace('_', " ")),
-        out_bar: n(1),
-        in_bar: n(2),
-        bars: n(3),
+    (f.len() >= 4).then(|| Join {
+        tempo: f.get(4).map_or(Tempo::Ramp(0), |t| Tempo::read(t)),
+        shift: f.get(5).and_then(|x| x.parse().ok()).unwrap_or(0),
+        hand: f.get(6) == Some(&"h"),
+        curves: f.get(7).and_then(|c| Curves::read(c)),
+        ..Join::new(n(1), n(2), n(3), Style::from_name(&f[0].replace('_', " ")))
     })
 }
 
@@ -590,7 +643,7 @@ pub fn to_text(set: &Set, lines: &[Line], total: f64) -> String {
         {
             s += &match j.style {
                 Style::Decide => String::new(),
-                Style::Cut => format!("   then cut at bar {}", j.out_bar + 1),
+                Style::Cut | Style::Brake => format!("   then {} at bar {}", j.style.name(), j.out_bar + 1),
                 w => format!("   then {} over {} bars from bar {}", w.name(), j.bars, j.out_bar + 1),
             };
         }
@@ -732,7 +785,7 @@ mod tests {
         set.minutes = 60;
         set.notes = "start soft".into();
         set.songs = vec![Song::new("/a.mp3", "A", "One"), Song::new("/b.mp3", "B", "Two")];
-        set.songs[0].join = Some(Join { out_bar: 48, in_bar: 0, bars: 16, style: Style::Blend });
+        set.songs[0].join = Some(Join::new(48, 0, 16, Style::Blend));
         let lines =
             [Line { start: 0.0, bpm: 124.0, key: "8A".into() }, Line { start: 185.0, bpm: 126.0, key: "9A".into() }];
         let text = to_text(&set, &lines, 400.0);
@@ -742,12 +795,39 @@ mod tests {
     }
 
     #[test]
+    fn a_join_written_in_the_older_four_words_is_still_read() {
+        let j = read_join("loop_out 56 0 16").unwrap();
+        assert_eq!(j, Join::new(56, 0, 16, Style::LoopOut));
+        assert_eq!(read_join("bass_swap 8 0 16 j 1 h").map(|j| (j.style, j.tempo, j.shift, j.hand)), Some((Style::BassSwap, Tempo::Jump, 1, true)));
+    }
+
+    #[test]
+    fn pasted_settings_keep_each_joins_own_points() {
+        let p = pool();
+        let (mut s, i) = made(&p, 4);
+        s.plan(i, 0, Join::new(40, 4, 8, Style::Blend));
+        s.plan(i, 1, Join::new(30, 2, 4, Style::Cut));
+        let from = Join { tempo: Tempo::Jump, ..Join::new(0, 0, 32, Style::FilterSweep) };
+        assert_eq!(s.paste(i, &[0, 1, 3], from, &p), 2, "the last song has no join after it");
+        let (a, b) = (s.sets[i].songs[0].join.unwrap(), s.sets[i].songs[1].join.unwrap());
+        assert_eq!((a.out_bar, a.in_bar, a.style, a.bars, a.tempo, a.hand), (40, 4, Style::FilterSweep, 32, Tempo::Jump, true));
+        assert_eq!((b.out_bar, b.in_bar, b.style), (30, 2, Style::FilterSweep));
+        assert!(s.undo() && s.sets[i].songs[0].join.unwrap().style == Style::Blend, "one step");
+    }
+
+    #[test]
     fn sets_survive_the_disk_and_m3u8_and_a_moved_file() {
         let p = pool();
         let (mut s, i) = made(&p, 3);
         s.edit(i, "two lines\nof notes", 45, Shape::Drawn(vec![20, 80, 40]));
         s.pin(i, 2, true);
-        s.plan(i, 0, Join { out_bar: 56, in_bar: 0, bars: 16, style: Style::LoopOut });
+        s.plan(i, 0, Join::new(56, 0, 16, Style::LoopOut));
+        let mut drawn = Join { tempo: Tempo::Keep, shift: -2, hand: true, ..Join::new(40, 8, 8, Style::StemSwap) };
+        let mut c = Curves::of(Style::StemSwap);
+        c.pts[0][1] = [0, 10, 20, 30, 100];
+        c.bend[0] = chem::Bend::Step;
+        drawn.curves = Some(c);
+        s.plan(i, 1, drawn);
         let back = read(&write(&s.sets));
         assert_eq!(back, s.sets);
         let m = from_m3u8(&to_m3u8(&s.sets[i], |_| 200.0));

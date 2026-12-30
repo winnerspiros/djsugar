@@ -13,7 +13,7 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 use crate::prepare::set::{self, Flag, Pick, Song, Totals};
-use crate::prepare::{Chem, Join, Sets, Style as Way, Traits, chem, map};
+use crate::prepare::{Chem, Sets, Traits, chem, map};
 use crate::state::{Key, Mods, State, Target, View};
 use crate::theme;
 
@@ -42,6 +42,7 @@ mod browse;
 mod clipwave;
 mod home;
 mod inbox;
+mod join;
 mod lane;
 mod look;
 mod lyric;
@@ -49,6 +50,7 @@ mod make;
 mod mixes;
 mod sets;
 mod track;
+mod wave;
 pub use browse::{Bx, Finder};
 pub use inbox::Ib;
 pub use lane::Ln;
@@ -105,10 +107,8 @@ pub enum Prep {
     Fill,
     Bridge,
     Play,
-    Way(u8),
-    Bars(i8),
-    Exit(u16),
-    Entry(u16),
+    /// The join editor's own.
+    Jn(join::Jn),
     /// A shape for the energy curve, by its place among the presets.
     Shape(u8),
     /// The grip of a song of the set: a drag here moves it.
@@ -361,6 +361,7 @@ impl Prepare {
             || self.carry.is_some()
             || self.desk.drawing.is_some()
             || self.desk.lane.moving()
+            || self.desk.join.moving()
             || self.mix.moving()
             || self.find.busy()
             || self.track.moving()
@@ -738,11 +739,8 @@ impl Prepare {
                 self.touched();
             }
             Prep::Gap(g) => self.open_gap(g),
-            Prep::Join(i) => {
-                self.join = Some(i);
-                self.desk.front = Some(sets::Front::Join);
-                self.sheet = true;
-            }
+            Prep::Join(i) => self.join_open(i),
+            Prep::Jn(j) => self.join_press(s, j),
             Prep::Next(n) => {
                 if let (Some((_, at)), Some((k, _))) = (self.next_at, self.next.get(n)) {
                     let song = self.pool[*k].song.clone();
@@ -776,25 +774,8 @@ impl Prepare {
                 self.touched();
             }
             Prep::Play => self.play_from(s, 0),
-            Prep::Way(n) => self.replan(|j| j.style = WAYS[usize::from(n) % WAYS.len()]),
-            Prep::Bars(d) => self.replan(|j| {
-                let steps = [2, 4, 8, 16, 32];
-                let k = steps.iter().position(|&b| b >= j.bars).unwrap_or(2) as i32 + i32::from(d);
-                j.bars = steps[k.clamp(0, 4) as usize];
-            }),
-            Prep::Exit(bar) => self.replan(|j| j.out_bar = u32::from(bar)),
-            Prep::Entry(bar) => self.replan(|j| j.in_bar = u32::from(bar)),
             _ => {}
         }
-    }
-
-    fn replan(&mut self, f: impl FnOnce(&mut Join)) {
-        let Some(i) = self.join else { return };
-        let Some(c) = self.worked.joins.get(i).cloned().flatten() else { return };
-        let mut j = c.join;
-        f(&mut j);
-        self.sets.plan(self.open, i, j);
-        self.touched();
     }
 
     /// Hands the open set from song `from` to the decks: its songs go to the automix list in order, and the decks
@@ -810,6 +791,8 @@ impl Prepare {
             .collect();
         let n = keys.len();
         s.queue = keys.into_iter().map(|k| (k, Vec::new())).collect();
+        let planned = (st.songs.iter().zip(st.songs.iter().skip(1))).skip(from);
+        s.set_joins = planned.filter_map(|(a, b)| Some((a.path.clone(), b.path.clone(), a.join?))).collect();
         crate::log::note(&format!(
             "Prepare plays the set \"{}\": {n} songs in order to the automix, {:.0} min, joins worked out in {:.1} ms",
             st.name,
@@ -827,6 +810,7 @@ impl Prepare {
         }
         match t {
             Prep::Lane(l) => self.lane_drag(l, x, delta),
+            Prep::Jn(j) => self.join_drag(j, x, y),
             Prep::Mix(m) => self.mix_drag(m, x, y, delta),
             Prep::Track(t) => self.track_drag(t, delta.0, delta.1),
             Prep::Find(b) => self.find_drag(b, x, y, delta),
@@ -850,6 +834,7 @@ impl Prepare {
 
     fn release(&mut self, s: &mut State, at: (f32, f32)) -> bool {
         if self.mix_release()
+            || self.join_release()
             || self.lane_release()
             || self.sets_release()
             || self.find_release(s)
@@ -926,6 +911,9 @@ impl Prepare {
             return true;
         }
         let in_sets = self.section == SETS;
+        if in_sets && self.desk.join.open && !self.sheet && self.join_key(s, key, m) {
+            return true;
+        }
         if in_sets && self.desk.lane.on && !self.sheet && self.lane_key(s, key, m) {
             return true;
         }
@@ -972,7 +960,6 @@ impl Prepare {
     }
 }
 
-const WAYS: [Way; 5] = [Way::Blend, Way::Cut, Way::LoopOut, Way::EchoOut, Way::Decide];
 
 fn folder() -> Option<std::path::PathBuf> {
     crate::store::dir().map(|d| d.join("sets"))
@@ -1203,6 +1190,9 @@ impl Prepare {
                 "Make one with NEW SET, then add songs from SONGS or with the + between songs.",
             );
         };
+        if self.desk.join.open && st.songs.len() > 1 {
+            return self.join_paint(p, s, Rect::new(r.x + 10.0, y, r.w - 20.0, r.y + r.h - y - 8.0), bh);
+        }
         if self.desk.lane.on && !st.songs.is_empty() {
             return self.lane_paint(p, s, &st, Rect::new(r.x, y, r.w, r.y + r.h - y), bh);
         }
@@ -1548,67 +1538,6 @@ impl Prepare {
                 &c.reasons.iter().take(2).cloned().collect::<Vec<_>>().join(" / "),
             );
             hit(s, b, Target::Prepare(Prep::Offer(k)));
-        }
-    }
-
-    fn join_editor(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let i = self.join.unwrap_or(0);
-        let Some(c) = self.worked.joins.get(i).cloned().flatten() else {
-            return empty(p, r, "This join waits", "Both songs need their maps before the way across can be planned.");
-        };
-        p.text(r.x, r.y + 16.0, HEAD, &format!("From song {} to song {}", i + 1, i + 2));
-        let mut y = r.y + 30.0;
-        for why in c.reasons.iter().take(4) {
-            y += 16.0;
-            p.text_in(r.x, y, r.w, SOFT, why);
-        }
-        y += 14.0;
-        let bh = if r.w < WIDE { 44.0 } else { 28.0 };
-        let mut x = r.x;
-        for (n, w) in WAYS.iter().enumerate() {
-            let label = w.name().to_uppercase();
-            let wd = p.text_width(LABEL, &label) + 22.0;
-            if x + wd > r.x + r.w {
-                x = r.x;
-                y += bh + 6.0;
-            }
-            x = chips(p, s, x, y, bh, &[(&label, c.join.style == *w, Prep::Way(n as u8))]);
-        }
-        y += bh + 10.0;
-        let end = chips(p, s, r.x, y, bh, &[("-", false, Prep::Bars(-1))]);
-        p.text(end + 4.0, y + bh * 0.5 + 4.0, BODY, &format!("{} bars", c.join.bars));
-        chips(p, s, end + 70.0, y, bh, &[("+", false, Prep::Bars(1))]);
-        y += bh + 16.0;
-        let st = self.set().cloned();
-        let maps: Vec<Option<Arc<SongMap>>> = [i, i + 1]
-            .iter()
-            .map(|&k| st.as_ref().and_then(|x| x.songs.get(k)).and_then(|x| map::get(std::path::Path::new(&x.path))))
-            .collect();
-        for (k, m) in maps.iter().enumerate() {
-            let Some(m) = m else { continue };
-            let g = Rect::new(r.x, y, r.w, 40.0);
-            p.text(r.x, y - 4.0, LABEL, if k == 0 { "LEAVE AT" } else { "COME IN AT" });
-            p.rect(g.x, g.y, g.w, g.h, 4.0, theme::WELL);
-            let n = m.bars.len().max(1) as f32;
-            for sec in &m.sections {
-                p.rect(
-                    g.x + sec.bar as f32 / n * g.w,
-                    g.y + 26.0,
-                    (sec.bars as f32 / n * g.w - 1.0).max(1.0),
-                    14.0,
-                    2.0,
-                    fade(colour(sec.kind), 0xb0),
-                );
-            }
-            let chosen = if k == 0 { c.join.out_bar } else { c.join.in_bar };
-            for d in m.doors.iter().filter(|d| d.out == (k == 0)) {
-                let b = Rect::new(g.x + d.bar as f32 / n * g.w, g.y, (d.bars as f32 / n * g.w).max(22.0), 24.0);
-                let on = d.bar == chosen;
-                p.rect(b.x, b.y + 2.0, b.w - 1.0, b.h - 4.0, 4.0, if on { ACCENT } else { theme::RAISED });
-                let t = if k == 0 { Prep::Exit(d.bar as u16) } else { Prep::Entry(d.bar as u16) };
-                hit(s, Rect::new(b.x, b.y - 10.0, b.w, b.h + 20.0), Target::Prepare(t));
-            }
-            y += 64.0;
         }
     }
 }
@@ -2271,12 +2200,13 @@ mod tests {
         tap(&mut s, &mut p, Prep::Remove(4), size);
         assert_eq!(songs(&s).len(), 4);
         tap(&mut s, &mut p, Prep::Join(0), size);
-        tap(&mut s, &mut p, Prep::Way(1), size);
+        tap(&mut s, &mut p, Prep::Jn(join::Jn::Way(5)), size);
         let j = s.prepare.set().unwrap().songs[0].join.expect("planned");
-        assert_eq!(j.style, Way::Cut);
-        let bars = s.prepare.worked.joins[0].as_ref().unwrap().join.bars;
-        tap(&mut s, &mut p, Prep::Bars(1), size);
-        assert!(s.prepare.worked.joins[0].as_ref().unwrap().join.bars > bars);
+        assert_eq!(j.style, crate::prepare::Style::Cut);
+        tap(&mut s, &mut p, Prep::Jn(join::Jn::Way(0)), size);
+        tap(&mut s, &mut p, Prep::Jn(join::Jn::Bars(32)), size);
+        assert_eq!(s.prepare.worked.joins[0].as_ref().unwrap().join.bars, 32);
+        tap(&mut s, &mut p, Prep::Jn(join::Jn::Close), size);
         let pinned = songs(&s)[1].clone();
         tap(&mut s, &mut p, Prep::Order, size);
         assert_eq!(songs(&s)[1], pinned, "ordering keeps a pinned song in its place");

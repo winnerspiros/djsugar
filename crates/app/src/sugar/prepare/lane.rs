@@ -3,16 +3,16 @@
 //! move a song's entry or exit onto a section, a song drags to a new place, two fingers or Ctrl and the wheel zoom.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use djsugar_engine::OverviewSlice;
 use djsugar_engine::songmap::SongMap;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, rgb};
 
-use super::{ACCENT, AMBER, DIM, LABEL, Prep, Prepare, SOFT, TEXT, chip, colour, fade, hit, sets};
+use super::wave::{Heard, bar_second, parts, wave};
+use super::{ACCENT, AMBER, DIM, LABEL, Prep, Prepare, SOFT, TEXT, chip, fade, hit, sets};
 use crate::prepare::chem::{self, Join, Style as Way};
 use crate::prepare::set::{self, Pick};
+use crate::prepare::steer;
 use crate::state::{Key, Mods, State, Target};
 use crate::theme;
 
@@ -39,9 +39,6 @@ pub enum Ln {
     /// A held song's menu: its entry by place, then the menu itself closed.
     Menu(u8),
 }
-
-/// A song's overview as the analysis cache keeps it.
-type Heard = Arc<[OverviewSlice]>;
 
 /// The narrowest a song's edge grip gets, as a finger needs it.
 const GRIP: f32 = 22.0;
@@ -88,16 +85,15 @@ pub(super) struct Lane {
     /// A held song's menu and where it opens.
     pub(super) menu: Option<(usize, (f32, f32))>,
     next: Option<(u64, Vec<(usize, chem::Chem)>)>,
+    /// The join whose reason a held finger asked for, and the reason drawn this frame over the timeline.
+    tip: Option<usize>,
+    tips: Option<(Rect, Vec<String>)>,
     /// Each song's overview from the analysis cache by path, with the set's revision it was looked for at.
     waves: HashMap<String, (u64, Option<Heard>)>,
 }
 
 fn file_bar(m: &SongMap, second: f64) -> u32 {
     m.bars.partition_point(|b| b.start <= second).saturating_sub(1) as u32
-}
-
-fn bar_second(m: &SongMap, bar: u32) -> f64 {
-    m.bars.get(bar as usize).map_or(m.duration, |b| b.start)
 }
 
 /// The section start nearest a bar, else the nearest eighth bar: entries and exits land on phrases.
@@ -143,75 +139,6 @@ pub fn lay(maps: &[Option<&SongMap>], seconds: &[f64], joins: &[Option<Join>]) -
 fn clock(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
-}
-
-/// The bass, mids and highs of a waveform column, mixed by their shares of its power.
-const LOW: u32 = ACCENT;
-const MID: u32 = AMBER;
-const HIGH: u32 = rgb(0x8fd8ff);
-/// The width of one waveform column, in points.
-const COLUMN: f32 = 2.0;
-
-/// `a` turned towards `b` by `k`, channel by channel.
-fn tween(a: u32, b: u32, k: f32) -> u32 {
-    let k = k.clamp(0.0, 1.0);
-    let ch = |c: u32, s: u32| ((c >> s) & 0xff) as f32;
-    (0..4).fold(0, |out, n| out | ((ch(a, n * 8) + (ch(b, n * 8) - ch(a, n * 8)) * k).round() as u32) << (n * 8))
-}
-
-/// Peak, body, mids' and highs' shares at a second of a song, 0 to 1: from its overview when the analysis
-/// kept one, else eased between the levels of its map's bars.
-fn sound_at(m: &SongMap, ov: Option<&[OverviewSlice]>, t: f64) -> [f32; 4] {
-    if let Some(o) = ov.filter(|o| !o.is_empty() && m.duration > 0.0) {
-        let at = ((t / m.duration) * o.len() as f64 - 0.5).clamp(0.0, o.len() as f64 - 1.0);
-        let (k, f) = (at as usize, at.fract() as f32);
-        let (x, y) = (o[k], o[(k + 1).min(o.len() - 1)]);
-        return [0, 1, 2, 3].map(|n| (f32::from(x[n]) + (f32::from(y[n]) - f32::from(x[n])) * f) / 255.0);
-    }
-    let k = m.bars.partition_point(|b| b.start <= t).saturating_sub(1);
-    let (Some(a), b) = (m.bars.get(k), m.bars.get(k + 1)) else { return [0.0; 4] };
-    let b = b.unwrap_or(a);
-    let span = (b.start - a.start).max(1e-3);
-    let f = (((t - a.start) / span) as f32).clamp(0.0, 1.0);
-    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f) / 100.0;
-    let level = mix(a.level, b.level);
-    let bands = [0, 1, 2].map(|n| mix(a.bands[n], b.bands[n]).powi(2));
-    let all = bands.iter().sum::<f32>();
-    let (mids, highs) = if all > 1e-3 { (bands[1] / all, bands[2] / all) } else { (0.35, 0.2) };
-    [level, level * (0.55 + 0.04 * f32::from(a.energy)), mids, highs]
-}
-
-/// A song's sound in `r`, a column every two points mirrored about the middle: the peaks soft, the body solid,
-/// each shaded from the accent for bass through amber for mids to ice for highs.
-fn wave(p: &mut Painter, m: &SongMap, ov: Option<&[OverviewSlice]>, second: &dyn Fn(f32) -> f64, r: Rect) {
-    if r.h < 6.0 {
-        return;
-    }
-    let mid = r.y + r.h * 0.5;
-    let mut x = r.x;
-    while x < r.x + r.w {
-        let [peak, body, mids, highs] = sound_at(m, ov, second(x + COLUMN * 0.5));
-        let ink = tween(tween(LOW, MID, mids * 1.6), HIGH, highs * 2.0);
-        let w = COLUMN.min(r.x + r.w - x) - 0.4;
-        let (hp, hb) = (peak.clamp(0.02, 1.0) * r.h * 0.5, body.clamp(0.02, 1.0) * r.h * 0.5);
-        p.rect(x, mid - hp, w, hp * 2.0, 0.0, fade(ink, 0x50));
-        p.rect(x, mid - hb, w, hb * 2.0, 0.0, fade(ink, 0xe0));
-        x += COLUMN;
-    }
-}
-
-/// The song's sections as a thin coloured rule along `r`, the parts it does not play left out.
-fn parts(p: &mut Painter, m: &SongMap, second: &dyn Fn(f32) -> f64, r: Rect) {
-    let (from, to) = (second(r.x), second(r.x + r.w));
-    let per = f64::from(r.w) / (to - from).max(1e-3);
-    for sec in &m.sections {
-        let (a, b) = (bar_second(m, sec.bar), bar_second(m, sec.bar + sec.bars));
-        let (a, b) = (a.max(from), b.min(to));
-        if b > a {
-            let x = r.x + ((a - from) * per) as f32;
-            p.rect(x, r.y, (((b - a) * per) as f32 - 1.0).max(1.0), r.h, 1.0, colour(sec.kind));
-        }
-    }
 }
 
 impl Lane {
@@ -267,7 +194,7 @@ impl Prepare {
         at.iter().map(|k| k.and_then(|k| self.pool.get(k)).and_then(|p| p.map.clone())).collect()
     }
 
-    fn lane_pick(&self, i: usize) -> Option<&Pick> {
+    pub(super) fn lane_pick(&self, i: usize) -> Option<&Pick> {
         self.worked.at.get(i).copied().flatten().and_then(|k| self.pool.get(k))
     }
 
@@ -277,8 +204,7 @@ impl Prepare {
         let waves = &mut self.desk.lane.waves;
         let due = |x: &&set::Song| !x.path.is_empty() && waves.get(&x.path).is_none_or(|w| w.1.is_none() && w.0 != rev);
         if let Some(song) = st.songs.iter().find(due) {
-            let o = djsugar_engine::cache::overview(std::path::Path::new(&song.path)).filter(|o| !o.is_empty());
-            waves.insert(song.path.clone(), (rev, o.map(Arc::from)));
+            waves.insert(song.path.clone(), (rev, super::wave::heard(&song.path)));
         }
     }
 
@@ -314,6 +240,7 @@ impl Prepare {
         let tap = self.mix.tap.0;
         let lane = &mut self.desk.lane;
         let menu = lane.menu.take();
+        lane.tip = None;
         match l {
             Ln::Mode => {
                 lane.on = !lane.on;
@@ -405,9 +332,16 @@ impl Prepare {
     }
 
     pub(super) fn lane_hold(&mut self, l: Ln, at: (f32, f32)) {
-        if let Ln::Clip(i) = l {
-            self.desk.lane.grab = None;
-            self.desk.lane.menu = Some((usize::from(i), at));
+        match l {
+            Ln::Clip(i) => {
+                self.desk.lane.grab = None;
+                self.desk.lane.menu = Some((usize::from(i), at));
+            }
+            Ln::Zone(i) => {
+                self.desk.lane.grab = None;
+                self.desk.lane.tip = Some(usize::from(i));
+            }
+            _ => {}
         }
     }
 
@@ -535,6 +469,23 @@ impl Prepare {
         }
         self.lane_target(p, st, area, energy.y + 10.0);
         self.lane_zoomers(p, s, area);
+        self.lane_tip(p, area);
+    }
+
+    /// A join's reason and how safe it is, over the timeline by its badge: under a mouse, or after a long press.
+    fn lane_tip(&mut self, p: &mut Painter, area: Rect) {
+        let Some((at, lines)) = self.desk.lane.tips.take() else { return };
+        let w = lines.iter().map(|l| p.text_width(SOFT, l)).fold(0.0, f32::max).min(area.w - 24.0) + 24.0;
+        let h = lines.len() as f32 * 18.0 + 14.0;
+        let x = (at.x + at.w * 0.5 - w * 0.5).clamp(area.x + 4.0, area.x + area.w - w - 4.0);
+        let y = if at.y - h - 6.0 > area.y { at.y - h - 6.0 } else { at.y + at.h + 6.0 };
+        p.layer();
+        p.glass(x, y, w, h, 10.0, fade(theme::MENU, 0xf4), 0, 1.0);
+        p.outlined(x, y, w, h, 10.0, 0, 1.0, theme::MENU_BORDER);
+        for (k, l) in lines.iter().enumerate() {
+            let ink = if k == 0 { TEXT } else { DIM };
+            p.text_in(x + 12.0, y + 20.0 + k as f32 * 18.0, w - 24.0, Style { colour: ink, ..SOFT }, l);
+        }
     }
 
     /// The wished length as a line across the timeline, and the time the set runs against it.
@@ -728,30 +679,48 @@ impl Prepare {
             p.line((x0, top), (x1, bot), 1.5, fade(TEXT, 0x60));
             p.line((x0, bot), (x1, top), 1.5, fade(ink, 0xc0));
         }
+        let maps = (self.lane_pick(i).and_then(|k| k.map.clone()), self.lane_pick(i + 1).and_then(|k| k.map.clone()));
+        let q = match (&c, &maps) {
+            (Some(c), (Some(a), Some(b))) => Some(steer::quality(&c.join, a, b)),
+            _ => None,
+        };
+        let ink = q.as_ref().map_or(ink, |q| super::join::grade_ink(q.grade));
         let label = c.as_ref().map_or_else(
             || "JOIN".to_string(),
             |c| match c.join.style {
-                Way::Cut | Way::Decide => c.join.style.name().to_uppercase(),
+                Way::Cut | Way::Brake | Way::Decide => c.join.style.name().to_uppercase(),
                 w => format!("{} {}", w.name().to_uppercase(), c.join.bars),
             },
         );
+        let hand = c.as_ref().is_some_and(|c| c.join.hand);
         let (fit, warn) = self.lane_fit(i);
         let flagged = self.worked.flags.iter().any(|f| f.at == i);
-        let full = (p.text_width(LABEL, &label).max(p.text_width(LABEL, &fit)) + 22.0).max(52.0);
+        let icon_w = 22.0;
+        let full = (p.text_width(LABEL, &label).max(p.text_width(LABEL, &fit)) + 22.0 + icon_w).max(52.0);
         let fix_w = if flagged { (between - 4.0).max(40.0) + 4.0 } else { 0.0 };
         let centre = z.x + z.w * 0.5;
         let tight = centre - full * 0.5 < room + 4.0;
         let w = if tight { between - 4.0 } else { full };
         let mid = centre.max(room + 4.0 + w * 0.5).clamp(r.x + w * 0.5, r.x + r.w - w * 0.5);
         let chip_r = Rect::new(mid - w * 0.5, r.y + r.h * 0.5 - between * 0.5 + 2.0, w, between - 4.0);
-        let on = self.join == Some(i) && self.sheet;
+        let target = Target::Prepare(Prep::Lane(Ln::Zone(i as u16)));
+        let on = self.join == Some(i) && self.desk.join.open || s.lit(target);
         let tint = fade(if tight && (warn || flagged) { AMBER } else { ink }, if on { 0x70 } else { 0x38 });
         p.glass(chip_r.x, chip_r.y, chip_r.w, chip_r.h, 10.0, tint, 0, 1.0);
-        hit(
-            s,
-            Rect::new(z.x.min(chip_r.x), z.y, z.w.max(chip_r.w), z.h),
-            Target::Prepare(Prep::Lane(Ln::Zone(i as u16))),
-        );
+        p.outlined(chip_r.x, chip_r.y, chip_r.w, chip_r.h, 10.0, 0, 1.0, fade(ink, if on { 0xe0 } else { 0x70 }));
+        if hand {
+            p.rect(chip_r.x + chip_r.w - 7.0, chip_r.y + 4.0, 4.0, 4.0, 2.0, ACCENT);
+        }
+        hit(s, Rect::new(z.x.min(chip_r.x), z.y, z.w.max(chip_r.w), z.h), target);
+        if (s.lit(target) && !self.desk.touch) || self.desk.lane.tip == Some(i) {
+            let why = match (&c, &maps, &q) {
+                (Some(c), (Some(a), Some(b)), Some(q)) => {
+                    vec![steer::reason(&c.join, a, b), format!("{}: {}", q.grade.name(), q.why), "Tap to edit".into()]
+                }
+                _ => vec!["Both songs need their maps".into()],
+            };
+            self.desk.lane.tips = Some((chip_r, why));
+        }
         if tight {
             let badge = if warn || flagged {
                 "!".to_string()
@@ -761,7 +730,11 @@ impl Prepare {
             theme::centred(p, chip_r, Style { colour: TEXT, ..LABEL }, &badge);
             return chip_r.x + chip_r.w;
         }
-        let cx = chip_r.x + chip_r.w * 0.5;
+        if let Some(c) = &c {
+            let ir = Rect::new(chip_r.x + 9.0, chip_r.y + chip_r.h * 0.5 - 7.0, icon_w - 6.0, 14.0);
+            super::join::icon(p, c.join.style, ir, ink);
+        }
+        let cx = chip_r.x + (chip_r.w + icon_w) * 0.5;
         let lw = p.text_width(LABEL, &label);
         p.text(cx - lw * 0.5, chip_r.y + chip_r.h * 0.5 - 2.0, Style { colour: TEXT, ..LABEL }, &label);
         let fw = p.text_width(LABEL, &fit);
@@ -840,7 +813,7 @@ impl Prepare {
             ("PLAY FROM HERE", false, Prep::Lane(Ln::PlayHere)),
             ("UNDO", false, Prep::Undo),
             ("REDO", false, Prep::Redo),
-            ("PLAN JOINS", false, Prep::PlanAll),
+            ("AUTO JOINS", false, Prep::PlanAll),
             ("AUTO ORDER", false, Prep::Order),
             ("CHECK", false, Prep::Check),
             ("EDIT AS MIX", false, Prep::Lane(Ln::AsMix)),
@@ -906,18 +879,6 @@ mod tests {
         (s, p)
     }
 
-    /// An overview as the analysis keeps one, beating over the map's levels, for the pictures.
-    fn heard(m: &SongMap) -> Heard {
-        (0..256)
-            .map(|k| {
-                let level = sound_at(m, None, m.duration * k as f64 / 256.0)[0];
-                let peak = (level * (0.7 + 0.3 * ((k * 7919) % 13) as f32 / 13.0)).min(1.0);
-                let v = |x: f32| (x * 255.0) as u8;
-                [v(peak), v(peak * 0.62), (60 + (k * 37) % 120) as u8, (20 + (k * 53) % 90) as u8]
-            })
-            .collect()
-    }
-
     fn shown(s: &State, l: Ln) -> bool {
         s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Lane(l)))
     }
@@ -925,7 +886,7 @@ mod tests {
     #[test]
     fn each_song_starts_where_the_join_before_it_starts() {
         let (a, b) = (super::super::made_map(0), super::super::made_map(1));
-        let j = Join { out_bar: 48, in_bar: 8, bars: 16, style: Way::Blend };
+        let j = Join::new(48, 8, 16, Way::Blend);
         let slots = lay(&[Some(&a), Some(&b)], &[0.0, 0.0], &[Some(j), None]);
         assert_eq!((slots[0].entry_bar, slots[0].exit_bar), (0, 64));
         assert_eq!(slots[1].entry_bar, 8);
@@ -967,12 +928,12 @@ mod tests {
     }
 
     #[test]
-    fn a_tapped_join_opens_its_plan_and_a_tapped_song_its_card() {
+    fn a_tapped_join_opens_its_editor_and_a_tapped_song_its_card() {
         let (mut s, mut p) = timeline(3, DESK);
         tap(&mut s, &mut p, Prep::Lane(Ln::Zone(1)), DESK);
-        assert_eq!((s.prepare.join, s.prepare.desk.front), (Some(1), Some(sets::Front::Join)));
-        s.prepare_press(Prep::CloseSheet);
-        assert!(s.prepare.desk.lane.on, "closing the plan keeps the timeline");
+        assert_eq!((s.prepare.join, s.prepare.desk.join.open), (Some(1), true));
+        tap(&mut s, &mut p, Prep::Jn(super::super::join::Jn::Close), DESK);
+        assert!(s.prepare.desk.lane.on && !s.prepare.desk.join.open, "closing the editor keeps the timeline");
         tap(&mut s, &mut p, Prep::Lane(Ln::Clip(2)), DESK);
         assert_eq!(s.prepare.item, Some(2));
     }
@@ -1049,16 +1010,6 @@ mod tests {
     }
 
     #[test]
-    fn the_waveform_follows_the_analysis_overview_between_its_slices() {
-        let m = super::super::made_map(0);
-        let o: [OverviewSlice; 2] = [[0; 4], [255; 4]];
-        let at = |k: f64| sound_at(&m, Some(&o), m.duration * k)[0];
-        assert_eq!((at(0.0), at(1.0)), (0.0, 1.0));
-        assert!((at(0.5) - 0.5).abs() < 0.01, "eased between slices, {}", at(0.5));
-        assert!(sound_at(&m, None, m.duration * 0.5)[0] > 0.0, "without one the map's bars stand in");
-    }
-
-    #[test]
     fn arrows_walk_the_songs_alt_moves_one_and_keys_zoom_and_fit() {
         let (mut s, mut p) = timeline(3, DESK);
         let first: Vec<String> = s.prepare.set().unwrap().songs.iter().map(|x| x.title.clone()).collect();
@@ -1098,7 +1049,7 @@ mod tests {
             let (mut s, mut p) = timeline(7, size);
             for (i, song) in s.prepare.set().unwrap().songs.clone().iter().enumerate() {
                 let m = s.prepare.lane_pick(i).unwrap().map.clone().unwrap();
-                s.prepare.desk.lane.waves.insert(song.path.clone(), (0, Some(heard(&m))));
+                s.prepare.desk.lane.waves.insert(song.path.clone(), (0, Some(super::super::wave::tests::made_heard(&m))));
             }
             tap(&mut s, &mut p, Prep::Lane(Ln::Mode), size);
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-set"));

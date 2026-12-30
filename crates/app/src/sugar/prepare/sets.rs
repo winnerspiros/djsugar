@@ -38,19 +38,17 @@ const KEYS: u32 = rgb(0x40c8e0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Front {
     Gap,
-    Join,
     Song,
     Curve,
     Order,
     Check,
 }
 
-const FRONTS: [Front; 6] = [Front::Gap, Front::Join, Front::Song, Front::Curve, Front::Order, Front::Check];
+const FRONTS: [Front; 5] = [Front::Gap, Front::Song, Front::Curve, Front::Order, Front::Check];
 
 fn front_name(f: Front) -> &'static str {
     match f {
         Front::Gap => "SUGGEST",
-        Front::Join => "JOIN",
         Front::Song => "SONG",
         Front::Curve => "CURVE",
         Front::Order => "ORDER",
@@ -78,6 +76,8 @@ pub(super) struct Desk {
     pub(super) graph: Rect,
     /// The set laid out in time, when it is shown so.
     pub(super) lane: super::lane::Lane,
+    /// The join editor, opened from a join.
+    pub(super) join: super::join::Desk,
 }
 
 /// The shape as drawn points, for a finger to start from.
@@ -157,7 +157,6 @@ impl Prepare {
     pub(super) fn fronts(&self) -> Vec<Front> {
         let open = |f: &Front| match f {
             Front::Gap => self.gap.is_some(),
-            Front::Join => self.join.is_some(),
             Front::Song => self.picked.is_some(),
             Front::Curve => self.desk.curving && self.set().is_some(),
             Front::Order => self.desk.report.is_some(),
@@ -173,7 +172,7 @@ impl Prepare {
         self.changed = Some(crate::clock::now());
     }
 
-    fn say(s: &mut State, words: String) {
+    pub(super) fn say(s: &mut State, words: String) {
         s.toast = Some((words, crate::clock::now()));
     }
 
@@ -262,18 +261,7 @@ impl Prepare {
                 self.show(Front::Order);
             }
             Prep::PlanAll if some => {
-                let n = self.sets.plan_all(self.open, &self.pool);
-                Self::say(
-                    s,
-                    match n {
-                        0 => "Every join already has its plan".into(),
-                        1 => "1 join planned from the maps; the ones you set stay".into(),
-                        n => format!("{n} joins planned from the maps; the ones you set stay"),
-                    },
-                );
-                if n > 0 {
-                    self.touched();
-                }
+                self.join_auto_run(s, None, false);
                 if self.desk.health.is_some() {
                     self.desk.health = Some(self.health_now());
                 }
@@ -638,7 +626,6 @@ impl Prepare {
                 }
                 self.suggestions(p, s, r);
             }
-            Front::Join => self.join_editor(p, s, r),
             Front::Song => self.song_map(p, s, r),
             Front::Curve => self.curve_panel(p, s, r, bh),
             Front::Order => self.order_panel(p, s, r, bh),
@@ -755,14 +742,14 @@ impl Prepare {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::SETS;
     use super::super::tests::{frame, spot, state, tap};
     use super::*;
 
     const SIDE: (f32, f32) = (2316.0 / 2.6, 1080.0 / 2.6);
 
-    fn set_of(s: &mut State, p: &mut Painter, n: usize, size: (f32, f32)) {
+    pub(in super::super) fn set_of(s: &mut State, p: &mut Painter, n: usize, size: (f32, f32)) {
         s.prepare_press(Prep::Section(SETS));
         s.prepare_press(Prep::NewSet);
         for k in 0..n {
@@ -848,9 +835,7 @@ mod tests {
         tap(&mut s, &mut p, Prep::PlanAll, size);
         let st = s.prepare.set().unwrap().clone();
         assert!(st.songs[..5].iter().all(|x| x.join.is_some()), "every join planned");
-        assert!(s.toast.as_ref().is_some_and(|t| t.0.starts_with("5 joins planned")));
-        tap(&mut s, &mut p, Prep::PlanAll, size);
-        assert!(s.toast.as_ref().is_some_and(|t| t.0.starts_with("Every join")), "nothing left to plan");
+        assert!(s.toast.as_ref().is_some_and(|t| t.0.starts_with("5 joins planned")), "{:?}", s.toast);
         tap(&mut s, &mut p, Prep::Pin(2), size);
         let pinned = s.prepare.set().unwrap().songs[2].title.clone();
         tap(&mut s, &mut p, Prep::Order, size);

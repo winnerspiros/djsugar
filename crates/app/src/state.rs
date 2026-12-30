@@ -2379,6 +2379,8 @@ pub struct State {
     pub played: crate::related::Pairs,
     /// Automix's list: each track's key, then its title and artist.
     pub queue: Vec<(String, Vec<String>)>,
+    /// The joins of the set handed to the automix, by the paths of the song left and the song come to.
+    pub set_joins: Vec<(String, String, crate::prepare::Join)>,
     /// The Prepare view's own state.
     pub prepare: crate::sugar::prepare::Prepare,
     pub lights: crate::lights::Lights,
@@ -2854,6 +2856,7 @@ impl State {
             links: crate::store::load_links(),
             played: crate::store::load_played(),
             queue: crate::store::load_queue(),
+            set_joins: Vec::new(),
             prepare: Default::default(),
             lights: Default::default(),
             create: Default::default(),
@@ -5332,6 +5335,10 @@ impl State {
             crate::log::note(&format!("flow: plan {ta:?} -> {tb:?} dropped, a deck has another song now"));
             return;
         }
+        let p = self.set_join(1 - k.next, k.next).map_or(p, |(j, ma, mb)| {
+            crate::log::note(&format!("flow: the set's planned {} over {} bars steers the plan", j.style.name(), j.bars));
+            crate::prepare::steer::steer(&p, &j, &ma, &mb)
+        });
         crate::log::note(&crate::flow::describe(&p, (ta, k.bpm.0), (tb, k.bpm.1), k.lufs));
         crate::log::note(&format!(
             "flow: plan armed: {} at A {:.0} s, made in {ms} ms off the screen's thread",
@@ -5356,6 +5363,16 @@ impl State {
         self.flow_planned_on = k.on;
         self.flow_planned_auras = Some(k.auras);
         self.flow_plan = Some((pair.0, pair.1, p));
+    }
+
+    /// The join a set planned from the song on deck `a` to the one on deck `b`, with both songs' maps.
+    fn set_join(&self, a: usize, b: usize) -> Option<(crate::prepare::Join, Arc<crate::prepare::SongMap>, Arc<crate::prepare::SongMap>)> {
+        let path = |d: usize| self.decks[d].loaded.as_ref().and_then(|l| l.entry.path().map(std::path::Path::to_path_buf));
+        let (pa, pb) = (path(a)?, path(b)?);
+        let (sa, sb) = (pa.to_string_lossy(), pb.to_string_lossy());
+        let j = self.set_joins.iter().find(|(x, y, _)| *x == sa && *y == sb)?.2;
+        let maps = (crate::prepare::map::get(&pa)?, crate::prepare::map::get(&pb)?);
+        (j.style != crate::prepare::Style::Decide).then_some((j, maps.0, maps.1))
     }
 
     /// What deck `d`'s analysis amounts to so far, as one number that changes when Flow would hear the song
