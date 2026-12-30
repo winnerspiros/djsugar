@@ -848,7 +848,12 @@ impl Prepare {
     }
 
     fn release(&mut self, s: &mut State, at: (f32, f32)) -> bool {
-        if self.mix_release() || self.lane_release() || self.sets_release() || self.find_release(s) {
+        if self.mix_release()
+            || self.lane_release()
+            || self.sets_release()
+            || self.find_release(s)
+            || self.track_release(s)
+        {
             return true;
         }
         if let Some((from, _)) = self.moving.take() {
@@ -879,6 +884,9 @@ impl Prepare {
         }
         if self.track.is_open() && key == Key::Escape {
             self.track_press(s, Tk::Close);
+            return true;
+        }
+        if self.track.is_open() && self.track_key(s, key, m) {
             return true;
         }
         if key == Key::Escape && self.desk.lane.menu.take().is_some() {
@@ -1132,7 +1140,9 @@ impl Prepare {
         if let Some((at, stretch)) = glide {
             let tint = home::TINTS[usize::from(self.section)];
             let w = tw - 6.0 + stretch * tw * 0.35;
-            let pill = Rect::new(x + at * tw + 3.0 - (w - tw + 6.0) * 0.5, r.y + 6.0, w, h - 4.0);
+            let left = (x + at * tw + 3.0 - (w - tw + 6.0) * 0.5).max(x);
+            let w = w.min(x + tw * SECTIONS.len() as f32 - left);
+            let pill = Rect::new(left, r.y + 6.0, w, h - 4.0);
             p.glow(pill.x, pill.y + 4.0, pill.w, pill.h, pill.h * 0.5, 12.0, fade(tint, 0x40));
             p.outlined(pill.x, pill.y, pill.w, pill.h, pill.h * 0.5, fade(tint, 0x30), 1.0, fade(tint, 0xc0));
         }
@@ -1152,28 +1162,23 @@ impl Prepare {
             p.text_in(b.x + (b.w - w) * 0.5, r.y + r.h * 0.5 + 4.5, w + 1.0, st, name);
             hit(s, b, Target::Prepare(Prep::Section(n as u8)));
         }
-        // Where the DJ is, in words: Prepare, the part, the set open.
+        // Where the DJ is, in words, only past what the lit tab says: the set open, or the maker.
         let wx = x + tw * SECTIONS.len() as f32 + 16.0;
         let room = r.x + r.w - wx - 24.0 - jobs;
-        let mut trail = vec!["Prepare".to_string()];
-        if self.maker.open {
-            trail.push(if self.maker.list() { "Make a playlist" } else { "Make a set" }.to_string());
-        } else if !at_home {
-            trail.push(SECTIONS[usize::from(self.section)].to_string());
-            if self.section == SETS
-                && let Some(st) = self.set()
-            {
-                trail.push(st.name.clone());
-            }
-        }
-        let crumbs = trail.join("  /  ");
-        if room > 160.0 {
+        let crumbs = if self.maker.open {
+            (if self.maker.list() { "Make a playlist" } else { "Make a set" }).to_string()
+        } else if !at_home && self.section == SETS {
+            self.set().map_or_else(String::new, |st| st.name.clone())
+        } else {
+            String::new()
+        };
+        if room > 160.0 && !crumbs.is_empty() {
             p.text_in(wx, r.y + r.h * 0.5 + 4.0, room, Style { colour: DIM, ..SOFT }, &crumbs);
         }
         // The same source as the rows listed and each row's "not mapped yet".
         let (done, wanted) = self.mapped;
         let words = if wanted == 0 { String::new() } else { format!("{done} of {wanted} songs mapped") };
-        let cw = p.text_width(SOFT, &crumbs) + 28.0;
+        let cw = if crumbs.is_empty() { 0.0 } else { p.text_width(SOFT, &crumbs) + 28.0 };
         if room - cw > 150.0 && !words.is_empty() && !at_home && !self.maker.open {
             let wx = wx + cw;
             let room = room - cw;

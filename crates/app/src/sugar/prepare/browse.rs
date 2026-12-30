@@ -1,5 +1,6 @@
 //! Prepare's songs: its own search box, filter chips and sorts, swipes (right holds a song on the shortlist,
-//! left tags it), a finger held to choose many, one sheet that edits every chosen song, and the shortlist tray.
+//! left tags it), a finger held to choose many with actions for them all, smart lists saved from a search,
+//! one sheet that edits every chosen song, and the shortlist tray.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -9,8 +10,9 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{ACCENT, AMBER, DIM, Prep, Prepare, SONGS, TEXT, WIDE, empty, figure, fold, look, miniature};
+use crate::prepare::map;
 use crate::prepare::marks::{Across, Edit, Marks, tag_word};
-use crate::prepare::query::{Expr, Facts, Key as WheelKey, Status};
+use crate::prepare::query::{Expr, Facts, Key as WheelKey, Status, Views};
 use crate::state::{Key, Mods, State, Target};
 use crate::sugar::{fade, hit};
 use crate::theme;
@@ -118,6 +120,15 @@ pub enum Bx {
     TrayChoose,
     TrayClear,
     TrayDrop(usize),
+    /// A smart list, by its place: its search put in the box.
+    View(u8),
+    /// The search and the filters kept as a smart list, or the one shown forgotten.
+    SaveView,
+    /// The chosen songs: none of them, added to the open set, mapped, or made ready (unready when all are).
+    Nothing,
+    AddChosen,
+    MapChosen,
+    ReadyChosen,
 }
 
 /// The play button's size in a row.
@@ -255,6 +266,8 @@ pub struct Finder {
     at: (u64, u64, u64, usize, usize, Option<String>),
     /// Why the words typed do not read as a query; then they are matched as plain words.
     error: Option<String>,
+    /// The smart lists, read from the disk at first sight.
+    views: Option<Views>,
 }
 
 impl Finder {
@@ -321,6 +334,21 @@ impl Finder {
         }
         t.retain(|x| !x.is_empty());
         t.join(" ")
+    }
+
+    /// The search typed and the chips' terms as one query, as a smart list keeps it.
+    fn query(&self, picked: Option<MusicKey>) -> String {
+        let chips = self.terms(picked);
+        let typed = self.words.trim();
+        match (typed.is_empty(), chips.is_empty()) {
+            (true, _) => chips,
+            (false, true) => typed.to_string(),
+            (false, false) => format!("{typed} {chips}"),
+        }
+    }
+
+    fn views(&mut self) -> &mut Views {
+        self.views.get_or_insert_with(Views::load)
     }
 
     fn filtered(&self) -> bool {
@@ -772,6 +800,70 @@ impl Prepare {
                 self.find.filters = !self.find.filters;
                 self.find.open = None;
             }
+            Bx::View(k) => {
+                if let Some(v) = self.find.views().list.get(usize::from(k)).cloned() {
+                    let same = self.find.words == v.query && !self.find.filtered();
+                    self.find_press(s, Bx::Clear);
+                    self.find.words = if same { String::new() } else { v.query };
+                    self.find.rev += 1;
+                }
+            }
+            Bx::SaveView => {
+                let picked = self.picked.as_deref().and_then(|p| self.key_of(p));
+                let q = self.find.query(picked);
+                let views = self.find.views();
+                let had = views.list.iter().find(|v| v.query == q).map(|v| v.name.clone());
+                let say = match had {
+                    Some(name) => {
+                        views.remove(&name);
+                        format!("Smart list {name} forgotten")
+                    }
+                    None if q.is_empty() => return,
+                    None => {
+                        let name: String = q.chars().take(28).collect();
+                        views.put(&name, &q);
+                        views.pin(&name, true);
+                        format!("Kept as a smart list: {name}")
+                    }
+                };
+                views.save();
+                self.find.say(say);
+            }
+            Bx::Nothing => self.find.chosen.clear(),
+            Bx::AddChosen => {
+                let songs: Vec<_> = (self.chosen_paths().iter())
+                    .filter_map(|p| Self::entry_of(s, p))
+                    .filter_map(|i| Self::song_of(s, i))
+                    .collect();
+                let n = songs.len();
+                for song in songs {
+                    self.add(song, None);
+                }
+                let name = self.set().map_or(String::new(), |x| x.name.clone());
+                self.find.say(format!("{n} songs added to {name}"));
+            }
+            Bx::MapChosen => {
+                let paths: Vec<std::path::PathBuf> = (self.chosen_paths().into_iter())
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| map::get(p).is_none())
+                    .collect();
+                let n = paths.len();
+                if n > 0 {
+                    map::want(paths);
+                }
+                self.find.say(if n == 0 {
+                    "Every chosen song is mapped".into()
+                } else {
+                    format!("{n} songs to map, first in line")
+                });
+            }
+            Bx::ReadyChosen => {
+                let paths = self.chosen_paths();
+                let all = paths.iter().all(|p| self.find.marks.get(p).is_some_and(|m| m.ready));
+                let edit = Edit { ready: Some(!all), ..Edit::default() };
+                let n = self.find.marks.apply(&paths, &edit, if all { "not ready" } else { "ready" });
+                self.find.say(format!("{n} songs {}", if all { "no longer ready" } else { "ready to play" }));
+            }
             Bx::Field | Bx::TagField | Bx::Sheet => {}
         }
     }
@@ -995,6 +1087,8 @@ impl Prepare {
                 p.text_in(rr.x, rr.y + 30.0, rr.w, LINE, "No tags yet: swipe a song left to tag it.");
             }
             y = f.foot();
+        } else if !phone || self.find.filters {
+            y = self.smart_lists(p, s, Rect::new(r.x, y, r.w, 0.0));
         }
         if self.find.selecting {
             y = self.chosen_bar(p, s, Rect::new(r.x, y, r.w, 0.0));
@@ -1053,6 +1147,31 @@ impl Prepare {
         p.text(r.x + r.w - wipe - cw - 14.0, base, Style { colour: ink, ..LINE }, &count);
     }
 
+    /// The smart lists in a row, the one shown lit, and a way to keep what is searched as one more.
+    fn smart_lists(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+        let picked = self.picked.as_deref().and_then(|p| self.key_of(p));
+        let now = self.find.query(picked);
+        let plain = !self.find.filtered();
+        let words = self.find.words.clone();
+        let views: Vec<(String, bool)> =
+            self.find.views().list.iter().map(|v| (v.name.clone(), plain && v.query == words)).collect();
+        let mut f = Flow::new(r.x + GAP, r.y, r.w - 2.0 * GAP);
+        let head = "SMART LISTS";
+        let hr = f.place(p.text_width(look::HEAD, head) + GAP);
+        p.text(hr.x + 4.0, hr.y + hr.h * 0.5 + 4.0, look::HEAD, head);
+        let kept = views.iter().any(|v| v.1) || self.find.views().list.iter().any(|v| v.query == now);
+        for (k, (name, on)) in views.iter().enumerate() {
+            let at = f.place(pill_w(p, name));
+            pill(p, s, at, name, *on, Bx::View(k as u8));
+        }
+        if !now.is_empty() {
+            let label = if kept { "FORGET" } else { "+ KEEP SEARCH" };
+            let at = f.place(pill_w(p, label));
+            pill(p, s, at, label, false, Bx::SaveView);
+        }
+        f.foot()
+    }
+
     fn chosen_bar(&mut self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
         p.rect(r.x, r.y, r.w, 1.0, 0.0, theme::SEPARATOR);
         let mut f = Flow::new(r.x + GAP, r.y + GAP, r.w - 2.0 * GAP);
@@ -1060,7 +1179,17 @@ impl Prepare {
         let words = format!("{n} CHOSEN");
         let lr = f.place(p.text_width(LABEL, &words) + 16.0);
         p.text(lr.x + 4.0, lr.y + 30.0, Style { colour: ACCENT, ..LABEL }, &words);
-        let mut items = vec![("ALL", Bx::All), ("SHORTLIST", Bx::Shortlist), ("EDIT", Bx::Edit)];
+        let every = n > 0 && n >= self.rows.len();
+        let all = if every { ("NONE", Bx::Nothing) } else { ("ALL", Bx::All) };
+        let ready = n > 0 && self.find.chosen.iter().all(|p| self.find.marks.get(p).is_some_and(|m| m.ready));
+        let mut items = vec![
+            all,
+            ("EDIT", Bx::Edit),
+            ("TO SET", Bx::AddChosen),
+            ("SHORTLIST", Bx::Shortlist),
+            (if ready { "NOT READY" } else { "READY" }, Bx::ReadyChosen),
+            ("MAP", Bx::MapChosen),
+        ];
         if self.find.marks.last().is_some() {
             items.push(("UNDO", Bx::Undo));
         }
@@ -1070,7 +1199,7 @@ impl Prepare {
         items.push(("DONE", Bx::Done));
         for (label, t) in items {
             let rr = f.place(pill_w(p, label));
-            if matches!(t, Bx::Edit | Bx::Shortlist) {
+            if t == Bx::Edit {
                 strong(p, s, rr, label, n > 0, t);
             } else {
                 pill(p, s, rr, label, false, t);
@@ -1141,8 +1270,10 @@ impl Prepare {
             let b = Rect::new(slot.x + slide, slot.y, slot.w, slot.h);
             let chosen = self.find.chosen.contains(&path);
             let on = self.picked.as_deref() == Some(path.as_str());
-            let fill = if chosen || on {
+            let fill = if on {
                 fade(ACCENT, 0x30)
+            } else if chosen {
+                fade(ACCENT, 0x16)
             } else if k == self.cursor {
                 theme::PRESSED
             } else if k % 2 == 1 {
@@ -1829,6 +1960,49 @@ mod tests {
     }
 
     /// A library with plays, stars, tags, a shortlist and one song ready, as a DJ's has after a while.
+    #[test]
+    fn a_smart_list_puts_its_search_in_the_box_and_a_search_is_kept_as_one() {
+        let size = (1920.0, 1080.0);
+        let (mut s, mut p) = state(24, size.0, size.1);
+        let n = s.prepare.rows.len();
+        tap(&mut s, &mut p, Bx::View(0), size);
+        assert_eq!(s.prepare.find.words, "status:unmapped");
+        assert!(s.prepare.rows.is_empty(), "every song here is mapped");
+        tap(&mut s, &mut p, Bx::View(0), size);
+        assert_eq!((s.prepare.find.words.as_str(), s.prepare.rows.len()), ("", n), "pressed again, it goes");
+        s.prepare.find.words = "Track 1".into();
+        s.prepare.find.rev += 1;
+        frame(&mut s, &mut p, size.0, size.1);
+        tap(&mut s, &mut p, Bx::SaveView, size);
+        let views = s.prepare.find.views.as_ref().unwrap();
+        assert!(views.list.iter().any(|v| v.query == "Track 1" && v.pinned), "kept and pinned");
+        tap(&mut s, &mut p, Bx::SaveView, size);
+        assert!(!s.prepare.find.views.as_ref().unwrap().list.iter().any(|v| v.query == "Track 1"), "forgotten");
+    }
+
+    #[test]
+    fn chosen_songs_go_to_the_set_and_are_made_ready_then_unready_together() {
+        let size = (1366.0, 768.0);
+        let (mut s, mut p) = state(12, size.0, size.1);
+        tap(&mut s, &mut p, Bx::All, size);
+        tap(&mut s, &mut p, Bx::Nothing, size);
+        assert!(s.prepare.find.chosen.is_empty(), "none chosen");
+        for k in 0..3 {
+            let r = s.prepare.rows[k];
+            tap(&mut s, &mut p, Bx::Row(r), size);
+        }
+        assert_eq!(s.prepare.find.chosen.len(), 3);
+        tap(&mut s, &mut p, Bx::AddChosen, size);
+        assert_eq!(s.prepare.set().map(|x| x.songs.len()), Some(3), "three in the set");
+        tap(&mut s, &mut p, Bx::ReadyChosen, size);
+        let ready = |s: &State| {
+            s.prepare.find.chosen.iter().filter(|p| s.prepare.find.marks.get(p).is_some_and(|m| m.ready)).count()
+        };
+        assert_eq!(ready(&s), 3);
+        tap(&mut s, &mut p, Bx::ReadyChosen, size);
+        assert_eq!(ready(&s), 0, "all were ready: now none");
+    }
+
     fn lived_in(s: &mut State) {
         for (k, stars) in [(0, 5), (1, 4), (3, 3), (5, 5), (8, 2)] {
             let row = s.prepare.rows[k];
@@ -1861,8 +2035,8 @@ mod tests {
     #[ignore = "writes pictures to look at"]
     fn pictures_of_home_songs_track_and_inbox() {
         use super::super::inbox::Ib;
-        use crate::prepare::inbox::ISSUES;
         use super::super::track::Tk;
+        use crate::prepare::inbox::ISSUES;
         std::fs::create_dir_all("/tmp/prep").unwrap();
         let shapes = [
             ("desk", 1920.0, 1080.0, 1.0),
@@ -1881,6 +2055,7 @@ mod tests {
             };
             let press = |s: &mut State, p: &mut Painter, t: Prep| {
                 s.prepare_press(t);
+                crate::clock::pass(Duration::from_millis(600));
                 frame(s, p, size.0, size.1);
             };
             let (mut s, mut p) = state(40, size.0, size.1);
@@ -1918,8 +2093,15 @@ mod tests {
             press(&mut s, &mut p, Prep::Home);
             press(&mut s, &mut p, Prep::EditTrack);
             shot(&mut s, &mut p, "track");
-            press(&mut s, &mut p, Prep::Track(Tk::Pad(1)));
+            for k in 0..4u8 {
+                s.prepare.track.cursor = 12.0 + f64::from(k) * 31.0;
+                press(&mut s, &mut p, Prep::Track(Tk::Pad(k)));
+            }
+            press(&mut s, &mut p, Prep::Track(Tk::Loop(8)));
             shot(&mut s, &mut p, "track-pad");
+            press(&mut s, &mut p, Prep::Track(Tk::Zoom(1)));
+            press(&mut s, &mut p, Prep::Track(Tk::Zoom(1)));
+            shot(&mut s, &mut p, "track-zoom");
             press(&mut s, &mut p, Prep::Track(Tk::Close));
             s.entries.push(library::file("/nowhere/inbox-new.mp3".into(), "New one", "Someone", "Music"));
             press(&mut s, &mut p, Prep::Section(super::super::INBOX));

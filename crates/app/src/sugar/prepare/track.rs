@@ -1,6 +1,7 @@
 //! Prepare's track editor: one song's waveform to zoom and pan, its map's sections under it (a tap plays that
 //! section), hot cues A-H, memory cues, loops, intro and outro, grid, key, energy, tags, comment, lyrics, stems
-//! and cues placed from the map in one tap, in a panel beside the waveform (Prepare is landscape only).
+//! and cues placed from the map in one tap, in a panel beside the waveform (Prepare is landscape only). The
+//! whole song shows in a strip over the waveform; cue flags drag; a desk has keys for the lot.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -10,10 +11,11 @@ use djsugar_engine::songmap::SongMap;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
+use super::look::{self, Tone};
 use super::{Prep, Prepare, colour as part_colour, map};
 use crate::prepare::autocue::{self, Planned};
 use crate::prepare::notes::{self, Note};
-use crate::state::{State, Target};
+use crate::state::{Key, Mods, State, Target};
 use crate::store::Saved;
 use crate::sugar::{CUES, fade, hit};
 use crate::theme;
@@ -22,14 +24,15 @@ const TEXT: u32 = theme::TEXT;
 const DIM: u32 = theme::DIM;
 const ACCENT: u32 = theme::ACCENT;
 const AMBER: u32 = rgb(0xffd54f);
-const TITLE: Style = Style::new(17.0, Weight::Bold, TEXT);
-const BODY: Style = Style::new(14.0, Weight::Regular, TEXT);
-const SOFT: Style = Style::new(13.0, Weight::Regular, DIM);
+const TITLE: Style = look::H1;
+const BODY: Style = look::BODY;
+const SOFT: Style = look::QUIET;
 const LABEL: Style = Style::new(12.0, Weight::Bold, DIM);
-const CHIP: Style = Style::new(13.0, Weight::Semibold, TEXT);
 /// Every control is at least this tall and wide.
-const TOUCH: f32 = 48.0;
-const GAP: f32 = 8.0;
+const TOUCH: f32 = look::FINGER;
+const GAP: f32 = look::GAP;
+/// The whole song's strip over the waveform.
+const OVERVIEW: f32 = 30.0;
 /// Pad names, A to H.
 const PADS: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
 /// How much a nudge moves the grid, in seconds.
@@ -47,6 +50,10 @@ pub enum Tk {
     Open,
     Close,
     Wave,
+    /// The whole song's strip: the view goes where it is pressed, and follows a drag.
+    Overview,
+    /// A hot cue's flag on the waveform, by its pad: picked, and dragged along the beats.
+    Cue(u8),
     Panel,
     /// A section of the map, by its place: heard, and the cursor put there.
     Part(u16),
@@ -119,7 +126,7 @@ pub struct Editor {
     /// Zoom, 1 the whole song; and the second at the left edge.
     zoom: f32,
     from: f64,
-    cursor: f64,
+    pub(super) cursor: f64,
     pick: Option<usize>,
     plan: Vec<Planned>,
     taps: Vec<Instant>,
@@ -128,6 +135,9 @@ pub struct Editor {
     scroll: f32,
     tall: f32,
     wave_r: Rect,
+    over_r: Rect,
+    /// A cue flag being dragged: its pad and where it is now, in seconds.
+    moved: Option<(usize, f64)>,
     panel: Rect,
 }
 
@@ -135,6 +145,12 @@ pub struct Editor {
 pub fn layout(r: Rect) -> (Rect, Rect) {
     let w = (r.w * 0.42).clamp(360.0, 560.0).round();
     (Rect::new(r.x, r.y, r.w - w, r.h), Rect::new(r.x + r.w - w, r.y, w, r.h))
+}
+
+/// A length in minutes and seconds.
+fn length(t: f64) -> String {
+    let t = t.max(0.0).round() as u64;
+    format!("{}:{:02}", t / 60, t % 60)
 }
 
 fn clock(t: f64) -> String {
@@ -146,17 +162,26 @@ fn t(x: Tk) -> Target {
     Target::Prepare(Prep::Track(x))
 }
 
-fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, x: Tk) {
-    let fill = if on {
-        ACCENT
-    } else if s.pressed(t(x)) {
-        theme::PRESSED
-    } else {
-        theme::RAISED
-    };
-    p.rect(r.x, r.y, r.w, r.h, 12.0, fill);
-    theme::centred(p, r, Style { colour: if on { rgb(0x151329) } else { TEXT }, ..CHIP }, label);
-    hit(s, r, t(x));
+fn button(p: &mut Painter, s: &mut State, r: Rect, label: &str, tone: Tone, x: Tk) {
+    look::button(p, s, r, label, tone, Prep::Track(x));
+}
+
+/// A run of buttons touching, as one control: `lit` says which are lit.
+fn segments(p: &mut Painter, s: &mut State, r: Rect, n: usize, lit: impl Fn(usize) -> bool, x: impl Fn(usize) -> Tk) {
+    let w = r.w / n as f32;
+    p.outlined(r.x, r.y, r.w, r.h, 10.0, fade(rgb(0xffffff), 0x0e), 1.0, fade(rgb(0xffffff), 0x1c));
+    for k in 0..n {
+        let b = Rect::new(r.x + k as f32 * w, r.y, w, r.h);
+        if lit(k) {
+            p.rect(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0, 8.0, fade(ACCENT, 0x40));
+        } else if s.pressed(t(x(k))) {
+            p.rect(b.x + 2.0, b.y + 2.0, b.w - 4.0, b.h - 4.0, 8.0, fade(rgb(0xffffff), 0x20));
+        }
+        if k > 0 {
+            p.rect(b.x, b.y + 10.0, 1.0, b.h - 20.0, 0.0, fade(rgb(0xffffff), 0x14));
+        }
+        hit(s, b, t(x(k)));
+    }
 }
 
 /// Chips placed left to right, wrapping, each shown only if it fits whole between `top` and `foot`.
@@ -175,12 +200,16 @@ impl Flow {
     }
 
     fn chip(&mut self, p: &mut Painter, s: &mut State, label: &str, on: bool, x: Tk) {
-        let w = (p.text_width(CHIP, label) + 28.0).clamp(TOUCH, (self.right - self.left).max(TOUCH));
+        self.button(p, s, label, if on { Tone::On } else { Tone::Plain }, x);
+    }
+
+    fn button(&mut self, p: &mut Painter, s: &mut State, label: &str, tone: Tone, x: Tk) {
+        let w = look::button_w(p, label).min((self.right - self.left).max(TOUCH));
         if self.x + w > self.right && self.x > self.left {
             self.line();
         }
         if self.shown(TOUCH) {
-            button(p, s, Rect::new(self.x, self.y, w, TOUCH), label, on, x);
+            button(p, s, Rect::new(self.x, self.y, w, TOUCH), label, tone, x);
         }
         self.x += w + GAP;
     }
@@ -194,9 +223,9 @@ impl Flow {
 
     fn label(&mut self, p: &mut Painter, text: &str) {
         self.line();
-        self.y += 10.0;
+        self.y += look::LOOSE;
         if self.shown(18.0) {
-            p.text(self.left, self.y + 13.0, LABEL, text);
+            look::head(p, self.left, self.y, self.right - self.left, text);
         }
         self.y += 22.0;
     }
@@ -234,6 +263,7 @@ impl Editor {
         self.from = 0.0;
         self.cursor = 0.0;
         self.pick = None;
+        self.moved = None;
         self.plan.clear();
         self.scroll = 0.0;
         self.kept = Kept::default();
@@ -459,6 +489,20 @@ impl Prepare {
             }
             Tk::Wave => {
                 ed.cursor = snap(ed.sec_of(tx));
+            }
+            Tk::Overview => {
+                let o = ed.over_r;
+                let at = f64::from(((tx - o.x) / o.w.max(1.0)).clamp(0.0, 1.0)) * ed.seconds;
+                ed.cursor = snap(at);
+                ed.from = (at - ed.span() * 0.5).clamp(0.0, (ed.seconds - ed.span()).max(0.0));
+            }
+            Tk::Cue(k) => {
+                let k = usize::from(k.min(7));
+                if let Some(at) = sv.cues[k] {
+                    ed.pick = Some(k);
+                    ed.cursor = at / rate;
+                    ed.moved = Some((k, at / rate));
+                }
             }
             Tk::Part(n) => {
                 if let Some(sec) = m.as_ref().and_then(|m| m.sections.get(usize::from(n))) {
@@ -774,8 +818,77 @@ impl Prepare {
                 let by = f64::from(dx / ed.wave_r.w.max(1.0)) * ed.span();
                 ed.from = (ed.from - by).clamp(0.0, (ed.seconds - ed.span()).max(0.0));
             }
+            Tk::Overview => {
+                let by = f64::from(dx / ed.over_r.w.max(1.0)) * ed.seconds;
+                ed.from = (ed.from + by).clamp(0.0, (ed.seconds - ed.span()).max(0.0));
+            }
+            Tk::Cue(_) => {
+                let by = f64::from(dx / ed.wave_r.w.max(1.0)) * ed.span();
+                let end = ed.seconds;
+                if let Some((_, at)) = &mut ed.moved {
+                    *at = (*at + by).clamp(0.0, end);
+                }
+            }
             _ => ed.scroll = (ed.scroll - dy).clamp(0.0, (ed.tall - ed.panel.h).max(0.0)),
         }
+    }
+
+    /// A cue flag let go: the cue moves to the beat nearest where it was dropped, its loop going with it.
+    pub(super) fn track_release(&mut self, s: &mut State) -> bool {
+        let Some((k, at)) = self.track.moved.take() else { return false };
+        let Some(path) = self.track.path.clone() else { return true };
+        let m = map::get(Path::new(&path));
+        let mut sv = saved(s, &path, m.as_deref(), self.track.rate);
+        let rate = f64::from(self.track.rate.max(1));
+        let g = sv.grid.map(|(bpm, first_beat)| sugar_analysis::Grid { bpm, first_beat });
+        let to = g.map_or(at * rate, |g| g.snap(self.track.rate, at * rate)).max(0.0).round();
+        if let Some(was) = sv.cues[k].filter(|&w| (w - to).abs() >= 1.0) {
+            sv.cues[k] = Some(to);
+            sv.ends[k] = sv.ends[k].map(|e| e - was + to);
+            self.track.cursor = to / rate;
+            keep(s, &path, sv);
+        }
+        true
+    }
+
+    /// The editor's keys: Space hears, 1 to 8 a pad, arrows a beat (with Shift a bar), + and - zoom, T taps,
+    /// [ and ] nudge the grid, L confirms it, M a memory cue, I and O the intro's end and the outro's start,
+    /// Delete clears the picked pad.
+    pub(super) fn track_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        if m.ctrl || m.alt || s.naming_track.is_some() {
+            return false;
+        }
+        let x = match key {
+            Key::Space => Tk::Hear,
+            Key::Char(c @ '1'..='8') => Tk::Pad(c as u8 - b'1'),
+            Key::Char('=' | '+') => Tk::Zoom(1),
+            Key::Char('-') => Tk::Zoom(-1),
+            Key::Char('t') => Tk::Tap,
+            Key::Char('[') => Tk::Nudge(-1),
+            Key::Char(']') => Tk::Nudge(1),
+            Key::Char('l') => Tk::Lock,
+            Key::Char('m') => Tk::MemAdd,
+            Key::Char('i') => Tk::Mark(0),
+            Key::Char('o') => Tk::Mark(1),
+            Key::Char('h') => Tk::Half,
+            Key::Char('d') => Tk::Double,
+            Key::Delete | Key::Backspace => Tk::Clear,
+            Key::Left | Key::Right => {
+                let ed = &mut self.track;
+                let Some(path) = ed.path.clone() else { return false };
+                let sv = saved(s, &path, map::get(Path::new(&path)).as_deref(), ed.rate);
+                let beat = sv.grid.map_or(0.5, |g| 60.0 / g.0.max(1.0)) * if m.shift { 4.0 } else { 1.0 };
+                let d = if key == Key::Left { -beat } else { beat };
+                ed.cursor = (ed.cursor + d).clamp(0.0, ed.seconds);
+                if ed.x_of(ed.cursor) < ed.wave_r.x || ed.x_of(ed.cursor) > ed.wave_r.x + ed.wave_r.w {
+                    ed.from = (ed.cursor - ed.span() * 0.5).clamp(0.0, (ed.seconds - ed.span()).max(0.0));
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.track_press(s, x);
+        true
     }
 
     pub(super) fn track_wheel(&mut self, x: f32, y: f32, dy: f32, ctrl: bool) -> bool {
@@ -798,37 +911,44 @@ impl Prepare {
         let Some(path) = self.track.path.clone() else { return };
         let m = map::get(Path::new(&path));
         let sv = saved(s, &path, m.as_deref(), self.track.rate);
+        let touch = self.desk.touch;
         let (ed, book) = (&mut self.track, &mut self.find.marks);
         ed.look();
         p.rect(r.x, r.y, r.w, r.h, 0.0, theme::BACKDROP);
         let (left, panel) = layout(r);
         hit(s, left, t(Tk::Panel));
-        // Head: the song's name and a way back to the list.
-        let close = Rect::new(left.x + left.w - 108.0, left.y + 4.0, 100.0, TOUCH);
-        p.text_in(left.x + 16.0, left.y + 22.0, left.w - 140.0, TITLE, &ed.title);
-        let bpm = sv.grid.map_or_else(|| "no grid".into(), |g| format!("{:.1} BPM", g.0));
+        // Head: the song's name, its tempo, key and length, and a way back to the list.
+        let close = Rect::new(left.x + left.w - 12.0 - look::button_w(p, "DONE"), left.y + 6.0, 0.0, TOUCH);
+        let close = Rect { w: left.x + left.w - 12.0 - close.x, ..close };
+        p.text_in(left.x + 12.0, left.y + 26.0, close.x - left.x - 24.0, TITLE, &ed.title);
+        let bpm = sv.grid.map_or_else(|| "no grid".into(), |g| format!("{:.2} BPM", g.0));
         let key = sv
             .key
             .or_else(|| m.as_ref().and_then(|m| m.key).map(|k| sugar_analysis::Key { tonic: k.tonic, minor: k.minor }));
         let key = key.map_or_else(|| "key unknown".into(), |k| format!("{} {}", k.camelot(), k.name()));
-        p.text_in(
-            left.x + 16.0,
-            left.y + 42.0,
-            left.w - 140.0,
-            SOFT,
-            &format!("{bpm}   {key}   {}", clock(ed.seconds)),
-        );
-        button(p, s, close, "DONE", false, Tk::Close);
-        let mut y = left.y + 56.0;
+        let lock = if sv.locked { "grid confirmed" } else { "grid not confirmed" };
+        let facts = format!("{bpm}  ·  {key}  ·  {}  ·  {lock}", length(ed.seconds));
+        p.text_in(left.x + 12.0, left.y + 46.0, close.x - left.x - 24.0, SOFT, &facts);
+        button(p, s, close, "DONE", Tone::Plain, Tk::Close);
+        let mut y = left.y + 62.0;
         // The waveform takes what the controls under it leave: the sections, play and zoom, the pads, a pad's own.
         let per = if left.w - 24.0 >= 8.0 * 56.0 { 8 } else { 4 };
         let tools_here = left.h >= 520.0;
-        let under = 4.0 + (TOUCH + GAP) * if tools_here { 3.0 } else { 2.0 } + (8 / per) as f32 * (TOUCH + 8.0);
-        let wave_h = (left.y + left.h - y - under).clamp(70.0, 280.0);
-        ed.wave_r = Rect::new(left.x + 12.0, y, left.w - 24.0, wave_h);
+        let keys = !touch && left.h >= 640.0;
+        let over = if left.h >= 360.0 { OVERVIEW + 6.0 } else { 0.0 };
+        let under = 4.0
+            + (TOUCH + GAP) * if tools_here { 3.0 } else { 2.0 }
+            + (8 / per) as f32 * (TOUCH + 8.0)
+            + if keys { 40.0 } else { 0.0 };
+        let wave_h = (left.y + left.h - y - under - over).clamp(70.0, 420.0);
+        ed.over_r = Rect::new(left.x + 12.0, y, left.w - 24.0, over - 6.0);
+        ed.wave_r = Rect::new(left.x + 12.0, y + over, left.w - 24.0, wave_h);
         let note = book.note(ed.key());
+        if over > 0.0 {
+            Self::overview(p, s, ed, &sv, m.as_deref());
+        }
         Self::wave(p, s, ed, &sv, &note, m.as_deref());
-        y += wave_h + 4.0;
+        y += over + wave_h + 4.0;
         if let Some(m) = &m {
             Self::map_strip(p, s, ed, m, Rect::new(ed.wave_r.x, y, ed.wave_r.w, TOUCH));
         } else {
@@ -867,6 +987,21 @@ impl Prepare {
         if tools_here {
             Self::pad_tools(p, s, &mut f, ed, &sv);
         }
+        if keys {
+            let keys = [
+                ("Space", "play"),
+                ("1-8", "pads"),
+                ("← →", "beat"),
+                ("+ −", "zoom"),
+                ("T", "tap"),
+                ("[ ]", "nudge"),
+                ("L", "confirm"),
+                ("M", "memory"),
+                ("I O", "intro, outro"),
+                ("Del", "clear pad"),
+            ];
+            look::key_hints(p, left.x + 12.0, left.y + left.h - 30.0, left.w - 24.0, &keys);
+        }
         self.track_panel(p, s, panel, !tools_here, &sv, m.as_deref(), &path);
     }
 
@@ -889,6 +1024,46 @@ impl Prepare {
         } else {
             f.say(p, SOFT, "Tap an empty pad to set it at the cursor; tap a set pad, then again to hear it");
         }
+    }
+
+    /// The whole song in a strip: its loudness, its sections' colours under it, the cues, and a frame round what
+    /// the waveform shows.
+    fn overview(p: &mut Painter, s: &mut State, ed: &Editor, sv: &Saved, m: Option<&SongMap>) {
+        let o = ed.over_r;
+        p.rect(o.x, o.y, o.w, o.h, 6.0, theme::WELL);
+        let x_at = |sec: f64| o.x + (sec / ed.seconds.max(1.0)) as f32 * o.w;
+        if let Some(m) = m {
+            for sec in &m.sections {
+                let (a, b) = (x_at(sec.start), x_at(sec.end));
+                p.rect(a, o.y + o.h - 4.0, (b - a - 1.0).max(1.0), 4.0, 1.0, part_colour(sec.kind));
+            }
+        }
+        let wave = ed.wave.lock().ok().and_then(|w| w.clone()).unwrap_or_default();
+        let cols = (o.w / 2.0).max(1.0) as usize;
+        let mid = o.y + (o.h - 4.0) * 0.5;
+        for c in 0..cols {
+            let level = if wave.is_empty() {
+                let at = ed.seconds * c as f64 / cols as f64;
+                m.and_then(|m| m.bars.iter().rev().find(|b| b.start <= at)).map_or(0.0, |b| f32::from(b.level) / 100.0)
+            } else {
+                let i = (c * wave.len() / cols).min(wave.len() - 1);
+                f32::from(wave[i][0]) / 255.0
+            };
+            let h = level * (o.h - 8.0) * 0.5;
+            p.rect(o.x + c as f32 * 2.0, mid - h, 1.5, h * 2.0, 0.0, fade(rgb(0x8fb8f0), 0x90));
+        }
+        let rate = f64::from(ed.rate.max(1));
+        for k in 0..8 {
+            if let Some(at) = sv.cues[k] {
+                p.rect(x_at(at / rate) - 1.0, o.y, 2.0, o.h - 4.0, 0.0, CUES[usize::from(sv.colours[k]) % 8]);
+            }
+        }
+        if ed.zoom > 1.0 {
+            let (a, b) = (x_at(ed.from), x_at(ed.from + ed.span()));
+            p.outlined(a, o.y, (b - a).max(6.0), o.h, 4.0, fade(rgb(0xffffff), 0x14), 1.5, fade(ACCENT, 0xd0));
+        }
+        p.rect(x_at(ed.cursor) - 0.75, o.y, 1.5, o.h, 0.0, AMBER);
+        hit(s, o, t(Tk::Overview));
     }
 
     fn wave(p: &mut Painter, s: &mut State, ed: &Editor, sv: &Saved, note: &Note, m: Option<&SongMap>) {
@@ -975,14 +1150,18 @@ impl Prepare {
         }
         for k in 0..8 {
             let Some(at) = sv.cues[k] else { continue };
-            let x = ed.x_of(at / rate);
+            let sec = ed.moved.filter(|m| m.0 == k).map_or(at / rate, |m| m.1);
+            let x = ed.x_of(sec);
             if x < g.x || x > g.x + g.w {
                 continue;
             }
             let c = CUES[usize::from(sv.colours[k]) % 8];
             p.rect(x - 1.0, g.y, 2.0, g.h, 0.0, c);
-            p.rect(x, g.y, 18.0, 18.0, 3.0, c);
-            p.text(x + 4.0, g.y + 14.0, Style { colour: rgb(0x101010), ..LABEL }, PADS[k]);
+            p.rect(x, g.y, 20.0, 20.0, 4.0, c);
+            p.text(x + 5.5, g.y + 15.0, Style { colour: rgb(0x101010), ..LABEL }, PADS[k]);
+            // The flag's grip, a finger wide, over the waveform's own press.
+            let grip = Rect::new((x - TOUCH * 0.25).min(g.x + g.w - TOUCH), g.y, TOUCH, TOUCH.min(g.h));
+            hit(s, grip, t(Tk::Cue(k as u8)));
         }
         for (k, c) in ed.plan.iter().enumerate() {
             let x = ed.x_of(c.at);
@@ -1048,7 +1227,7 @@ impl Prepare {
             p.outlined(r.x, r.y, r.w, r.h, 12.0, 0, 2.0, CUES[usize::from(x.colour) % 8]);
         }
         let ink = if set { rgb(0x101010) } else { TEXT };
-        p.text(r.x + 8.0, r.y + 20.0, Style { colour: ink, ..CHIP }, name);
+        p.text(r.x + 8.0, r.y + 20.0, Style { colour: ink, ..look::WORDS }, name);
         let label = match (set, planned) {
             (true, _) if !note.names[k].is_empty() => note.names[k].clone(),
             (true, _) => clock(sv.cues[k].unwrap_or(0.0) / f64::from(ed.rate.max(1))),
@@ -1103,7 +1282,7 @@ impl Prepare {
             let names: Vec<String> = ed.plan.iter().map(|c| format!("{} {}", PADS[c.slot], c.name)).collect();
             f.say(p, BODY, &names.join("   "));
             f.say(p, SOFT, "On bar lines at the map's sections, never in the middle of a sung line");
-            f.chip(p, s, "KEEP THESE CUES", true, Tk::AutoKeep);
+            f.button(p, s, "KEEP THESE CUES", Tone::Lead, Tk::AutoKeep);
             f.chip(p, s, "DROP", false, Tk::AutoDrop);
         }
         f.label(p, "BEAT GRID");
@@ -1147,35 +1326,39 @@ impl Prepare {
             (None, None) => "not measured yet".into(),
         };
         f.say(p, BODY, &format!("{words}, {from}"));
-        f.chip(p, s, "-1", false, Tk::KeyStep(-1));
-        f.chip(p, s, "+1", false, Tk::KeyStep(1));
+        f.chip(p, s, "KEY DOWN", false, Tk::KeyStep(-1));
+        f.chip(p, s, "KEY UP", false, Tk::KeyStep(1));
         f.chip(p, s, if shown.is_some_and(|k| k.minor) { "TO MAJOR" } else { "TO MINOR" }, false, Tk::KeyMode);
         if sv.key.is_some() {
             f.chip(p, s, "MEASURED", false, Tk::KeyMeasured);
         }
         f.label(p, "ENERGY");
-        let per = if f.right - f.left >= 10.0 * (TOUCH + GAP) { 10 } else { 5 };
-        let ew = ((f.right - f.left) - GAP * (per as f32 - 1.0)) / per as f32;
+        // One row of ten touching when each is a finger wide, else two of five.
+        let per = if f.right - f.left >= 10.0 * TOUCH { 10 } else { 5 };
         f.line();
-        for e in 1..=10u8 {
-            let k = usize::from(e - 1);
-            let er =
-                Rect::new(f.left + (k % per) as f32 * (ew + GAP), f.y + (k / per) as f32 * (TOUCH + GAP), ew, TOUCH);
+        for row in 0..10 / per {
+            let er = Rect::new(f.left, f.y + row as f32 * (TOUCH + GAP), f.right - f.left, TOUCH);
             if er.y >= f.top && er.y + er.h <= f.foot {
-                button(p, s, er, &e.to_string(), note.mark.energy == Some(e), Tk::Energy(e));
+                let e = |k: usize| (row * per + k + 1) as u8;
+                segments(p, s, er, per, |k| note.mark.energy == Some(e(k)), |k| Tk::Energy(e(k)));
+                let w = er.w / per as f32;
+                for k in 0..per {
+                    let on = note.mark.energy == Some(e(k));
+                    let st = Style { colour: if on { TEXT } else { DIM }, ..look::WORDS };
+                    theme::centred(p, Rect::new(er.x + k as f32 * w, er.y, w, er.h), st, &e(k).to_string());
+                }
             }
         }
         f.y += (10 / per) as f32 * (TOUCH + GAP);
         f.label(p, "STARS");
         f.line();
-        let sw = ((f.right - f.left) - GAP * 4.0) / 5.0;
-        for n in 1..=5u8 {
-            let r = Rect::new(f.left + f32::from(n - 1) * (sw + GAP), f.y, sw, TOUCH);
-            if r.y >= f.top && r.y + r.h <= f.foot {
+        let sr = Rect::new(f.left, f.y, (5.0 * TOUCH).min(f.right - f.left), TOUCH);
+        if sr.y >= f.top && sr.y + sr.h <= f.foot {
+            segments(p, s, sr, 5, |_| false, |k| Tk::Stars(k as u8 + 1));
+            for n in 1..=5u8 {
                 let lit = note.mark.rating.is_some_and(|x| x >= n);
-                button(p, s, r, "", false, Tk::Stars(n));
-                let ink = if lit { super::look::STAR } else { fade(TEXT, 0x30) };
-                super::look::star(p, (r.x + r.w * 0.5, r.y + r.h * 0.5), 20.0, ink);
+                let ink = if lit { look::STAR } else { fade(TEXT, 0x30) };
+                look::star(p, (sr.x + sr.w * (f32::from(n) - 0.5) / 5.0, sr.y + sr.h * 0.5), 18.0, ink);
             }
         }
         f.y += TOUCH + GAP;
@@ -1279,7 +1462,7 @@ mod tests {
             let (s, _) = open(size);
             let mine: Vec<_> = s.hits.iter().filter(|h| matches!(h.target, Target::Prepare(Prep::Track(_)))).collect();
             for h in &mine {
-                if matches!(h.target, Target::Prepare(Prep::Track(Tk::Wave | Tk::Panel | Tk::Part(_)))) {
+                if matches!(h.target, Target::Prepare(Prep::Track(Tk::Wave | Tk::Overview | Tk::Panel | Tk::Part(_)))) {
                     continue;
                 }
                 assert!(h.rect.h >= TOUCH - 0.01 && h.rect.w >= TOUCH - 0.01, "{size:?} {:?} {:?}", h.target, h.rect);
@@ -1382,6 +1565,52 @@ mod tests {
         }
         tap(&mut s, &mut p, Prep::Track(Tk::Tag(i as u16)), size);
         assert!(!s.tags[i].1.contains(&path), "tapped again, the tag comes off");
+    }
+
+    #[test]
+    fn a_cue_flag_dragged_lands_on_a_beat_and_its_loop_goes_with_it() {
+        let size = (1920.0, 1080.0);
+        let (mut s, mut p) = open(size);
+        let path = s.prepare.track.path.clone().unwrap();
+        s.prepare.track.cursor = 10.0;
+        tap(&mut s, &mut p, Prep::Track(Tk::Pad(0)), size);
+        tap(&mut s, &mut p, Prep::Track(Tk::Loop(4)), size);
+        let before = s.store.get(&path).unwrap();
+        s.prepare_press(Prep::Track(Tk::Cue(0)));
+        let w = s.prepare.track.wave_r.w;
+        let span = s.prepare.track.span();
+        // About three seconds right.
+        s.prepare_drag(Prep::Track(Tk::Cue(0)), 0.0, 0.0, ((3.0 / span) as f32 * w, 0.0));
+        assert!(s.prepare_release((0.0, 0.0)), "the drop is taken");
+        let after = s.store.get(&path).unwrap();
+        let rate = f64::from(s.prepare.track.rate);
+        let (bpm, first) = after.grid.unwrap();
+        let beats = (after.cues[0].unwrap() - first) / rate / (60.0 / bpm);
+        assert!((beats - beats.round()).abs() < 0.01, "on a beat: {beats}");
+        let moved = (after.cues[0].unwrap() - before.cues[0].unwrap()) / rate;
+        assert!((moved - 3.0).abs() < 0.6, "moved {moved} s");
+        let len = |sv: &Saved| sv.ends[0].unwrap() - sv.cues[0].unwrap();
+        assert!((len(&after) - len(&before)).abs() < 1.0, "the loop keeps its length");
+    }
+
+    #[test]
+    fn keys_set_pads_move_the_cursor_by_beats_and_nudge_the_grid() {
+        let size = (1920.0, 1080.0);
+        let (mut s, mut p) = open(size);
+        let path = s.prepare.track.path.clone().unwrap();
+        let none = Mods::default();
+        let key = |s: &mut State, k: Key, m: Mods| assert!(s.prepare_key(k, m), "{k:?} taken");
+        key(&mut s, Key::Right, Mods { shift: true, ..none });
+        let bar = s.prepare.track.cursor;
+        assert!(bar > 1.0 && bar < 3.0, "a bar on: {bar}");
+        key(&mut s, Key::Char('3'), none);
+        assert!(s.store.get(&path).unwrap().cues[2].is_some(), "pad C set");
+        let g0 = s.store.get(&path).unwrap().grid.unwrap();
+        key(&mut s, Key::Char(']'), none);
+        assert!(s.store.get(&path).unwrap().grid.unwrap().1 > g0.1, "nudged later");
+        key(&mut s, Key::Delete, none);
+        assert!(s.store.get(&path).unwrap().cues[2].is_none(), "the picked pad cleared");
+        frame(&mut s, &mut p, size.0, size.1);
     }
 
     #[test]

@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{ACCENT, DIM, Prep, Prepare, TEXT, chip, empty, fade, hit};
+use super::look::{self, Tone};
+use super::{ACCENT, Prep, Prepare, TEXT, chip, empty, fade, hit};
 use crate::prepare::autofix::{self, Act, Fix, Name, Names};
 use crate::prepare::inbox::{self as model, Fine, ISSUES, Issue, Need};
 use crate::prepare::map::{self as maps, Push, Rule};
@@ -17,10 +18,10 @@ use sugar_ui::{Painter, Style, Weight, rgb};
 
 /// The touch size of every control here.
 const GOOD: f32 = 48.0;
-const TITLE: Style = Style::new(16.0, Weight::Semibold, TEXT);
-const LINE: Style = Style::new(12.0, Weight::Regular, TEXT);
-const NOTE: Style = Style::new(11.0, Weight::Regular, DIM);
-const CAP: Style = Style::new(10.0, Weight::Bold, DIM);
+const TITLE: Style = look::H2;
+const LINE: Style = look::BODY;
+const NOTE: Style = look::QUIET;
+const CAP: Style = look::HEAD;
 const COUNT: Style = Style::new(22.0, Weight::Bold, TEXT);
 const WARN: u32 = rgb(0xffb74d);
 
@@ -57,6 +58,20 @@ pub enum Ib {
     /// The lyrics editor for a song, by its place in the library.
     Edit(usize),
     Lyric(super::lyric::Lx),
+}
+
+/// Lines of "who, reason" put together by their reason, in the order first met.
+fn by_reason(lines: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in lines {
+        let cut = ISSUES.iter().filter_map(|i| line.find(&format!(", {}", i.name()))).min();
+        let (who, why) = cut.map_or(("", line.as_str()), |k| (&line[..k], &line[k + 2..]));
+        match out.iter_mut().find(|(w, _)| w == why) {
+            Some((_, v)) => v.push(who.to_string()),
+            None => out.push((why.to_string(), vec![who.to_string()])),
+        }
+    }
+    out
 }
 
 /// What Fix next may do for a song.
@@ -862,21 +877,21 @@ impl Prepare {
         if self.lyric_paint(p, s, r) {
             return;
         }
-        // The two big actions first: they are what the Inbox is for.
+        // What the Inbox is for, first: one song at a time, or all that need no ear at once.
         let total = self.inbox.needs.len();
-        let fw = ((r.w - 16.0 - LYRICS_W) * 0.5).min(260.0);
-        let fix = Rect::new(r.x, r.y, fw, GOOD + 4.0);
-        p.rect(fix.x, fix.y, fix.w, fix.h, fix.h * 0.5, if total > 0 { ACCENT } else { theme::RAISED });
-        theme::centred(p, fix, Style { colour: if total > 0 { rgb(0x151329) } else { DIM }, ..TITLE }, "Fix next");
-        hit(s, fix, Target::Prepare(t(Ib::FixNext)));
-        let auto = Rect::new(fix.x + fw + 8.0, r.y, fw, GOOD + 4.0);
-        chip(p, s, auto, "AUTO-FIX ALL", false, t(Ib::AutoFix));
-        let words = Rect::new(auto.x + fw + 8.0, r.y, LYRICS_W, GOOD + 4.0);
-        chip(p, s, words, "LYRICS", self.inbox.worded.is_some(), t(Ib::Words));
-        let mut y = r.y + GOOD + 16.0;
-        let say = if total == 0 { "Every song is ready.".to_string() } else { format!("{total} songs need something") };
-        p.text_in(r.x, y + 4.0, r.w, NOTE, &say);
-        y += 16.0;
+        let mut x = r.x;
+        let lead = if total > 0 { Tone::Lead } else { Tone::Plain };
+        let words = if self.inbox.worded.is_some() { Tone::On } else { Tone::Plain };
+        for (label, tone, b) in
+            [("FIX NEXT", lead, Ib::FixNext), ("AUTO-FIX ALL", Tone::Plain, Ib::AutoFix), ("LYRICS", words, Ib::Words)]
+        {
+            let w = look::button_w(p, label).max(LYRICS_W);
+            look::button(p, s, Rect::new(x, r.y, w, GOOD), label, tone, t(b));
+            x += w + look::GAP;
+        }
+        let say = if total == 0 { "Every song is ready".to_string() } else { format!("{total} songs need something") };
+        p.text_in(x + look::GAP, r.y + GOOD * 0.5 + 5.0, (r.x + r.w - x - look::GAP).max(0.0), NOTE, &say);
+        let y = r.y + GOOD + look::LOOSE;
         let body = Rect::new(r.x, y, r.w, r.y + r.h - y);
         match (self.inbox.open, self.inbox.worded.is_some()) {
             (_, true) => self.worded(p, s, body),
@@ -910,7 +925,7 @@ impl Prepare {
         };
         let gap = 10.0;
         let cw = (r.w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let ch = 80.0;
+        let ch = 88.0;
         let rows = shown.len().div_ceil(cols);
         let most = (rows as f32 * (ch + gap) - r.h).max(0.0);
         self.inbox.scroll = self.inbox.scroll.min(most);
@@ -930,9 +945,9 @@ impl Prepare {
             p.text(c.x + c.w - nw - 16.0, c.y + 34.0, COUNT, &count);
             p.text_in(c.x + 18.0, c.y + 30.0, c.w - nw - 44.0, TITLE, i.name());
             p.text_in(c.x + 18.0, c.y + 54.0, c.w - 34.0, NOTE, i.why());
-            let how = if left == 0 { "AUTO-FIX CAN TRY THESE".to_string() } else { format!("{left} NEED YOUR EAR") };
+            let how = if left == 0 { "Auto-fix can try these".to_string() } else { format!("{left} need your ear") };
             let colour = if left == 0 { ACCENT } else { WARN };
-            p.text_in(c.x + 18.0, c.y + 72.0, c.w - 34.0, Style { colour, ..CAP }, &how);
+            p.text_in(c.x + 18.0, c.y + 74.0, c.w - 34.0, Style { colour, ..NOTE }, &how);
             hit(s, c, Target::Prepare(t(Ib::Card(k as u8))));
         }
     }
@@ -970,8 +985,20 @@ impl Prepare {
             let artist = if e.artist.is_empty() { "no artist" } else { &e.artist };
             p.text_in(b.x + 14.0, b.y + 41.0, b.w - 210.0, NOTE, &format!("{artist} - {detail}"));
             hit(s, b, Target::Prepare(t(Ib::Row(row))));
-            chip(p, s, Rect::new(b.x + b.w - 100.0, b.y + 4.0, 92.0, GOOD), "AUTO-FIX", false, t(Ib::AutoRow(row)));
-            chip(p, s, Rect::new(b.x + b.w - 200.0, b.y + 4.0, 92.0, GOOD), "LYRICS", false, t(Ib::Edit(row)));
+            let aw = look::button_w(p, "AUTO-FIX");
+            let fix = Rect::new(b.x + b.w - aw - 4.0, b.y + 4.0, aw, GOOD);
+            look::button(p, s, fix, "AUTO-FIX", Tone::Plain, t(Ib::AutoRow(row)));
+            if i == Issue::NoLyrics {
+                let ew = look::button_w(p, "WRITE");
+                look::button(
+                    p,
+                    s,
+                    Rect::new(fix.x - ew - 8.0, fix.y, ew, GOOD),
+                    "WRITE",
+                    Tone::Plain,
+                    t(Ib::Edit(row)),
+                );
+            }
         }
     }
 
@@ -1050,7 +1077,15 @@ impl Prepare {
         p.glass(sh.x, sh.y, sh.w, sh.h, 18.0, fade(theme::WELL, 0xf4), 0, 1.0);
         p.outlined(sh.x, sh.y, sh.w, sh.h, 18.0, 0, 1.0, theme::BORDER);
         hit(s, sh, Target::Prepare(t(Ib::Sheet)));
-        chip(p, s, Rect::new(sh.x + sh.w - 92.0, sh.y + 10.0, 80.0, GOOD), "CLOSE", false, t(Ib::Close));
+        let cw = look::button_w(p, "CLOSE");
+        look::button(
+            p,
+            s,
+            Rect::new(sh.x + sh.w - cw - 12.0, sh.y + 10.0, cw, GOOD),
+            "CLOSE",
+            Tone::Plain,
+            t(Ib::Close),
+        );
         Rect::new(sh.x + 18.0, sh.y + 18.0, sh.w - 36.0, sh.h - 30.0)
     }
 
@@ -1058,12 +1093,13 @@ impl Prepare {
     fn wrapped(p: &mut Painter, s: &mut State, r: Rect, mut y: f32, items: &[(String, bool, Ib)]) -> f32 {
         let mut x = r.x;
         for (label, on, b) in items {
-            let w = (p.text_width(CAP, label) + 32.0).max(GOOD).min(r.w);
+            let w = look::button_w(p, label).min(r.w);
             if x > r.x && x + w > r.x + r.w {
                 x = r.x;
                 y += GOOD + 8.0;
             }
-            chip(p, s, Rect::new(x, y, w, GOOD), label, *on, t(*b));
+            let tone = if *on { Tone::Lead } else { Tone::Plain };
+            look::button(p, s, Rect::new(x, y, w, GOOD), label, tone, t(*b));
             x += w + 8.0;
         }
         y + GOOD
@@ -1144,10 +1180,8 @@ impl Prepare {
                 lines(p, &mut y, LINE, &bold, foot - 40.0);
                 let say = format!("And {rest} other fixes; {ear} need your ear. Undo puts it all back.");
                 p.text_in(c.x, y + 8.0, c.w, NOTE, &say);
-                let go = Rect::new(c.x, foot, c.w.min(260.0), GOOD + 4.0);
-                p.rect(go.x, go.y, go.w, go.h, go.h * 0.5, ACCENT);
-                theme::centred(p, go, Style { colour: rgb(0x151329), ..TITLE }, "Apply");
-                hit(s, go, Target::Prepare(t(Ib::Go)));
+                let go = Rect::new(c.x, foot, c.w.min(260.0), GOOD);
+                look::button(p, s, go, "APPLY", Tone::Lead, t(Ib::Go));
             }
             Some(Sheet::Done) => {
                 p.text_in(c.x, c.y + 24.0, c.w - 100.0, TITLE, "Auto-fix done");
@@ -1160,7 +1194,20 @@ impl Prepare {
                 y += 8.0;
                 p.text_in(c.x, y, c.w, Style { colour: WARN, ..CAP }, &format!("NEED YOUR EAR {}", b.ear.len()));
                 y += 20.0;
-                lines(p, &mut y, NOTE, &b.ear, foot - 8.0);
+                // One line per reason with how many, the songs' names under it, so forty alike read as one.
+                for (why, who) in by_reason(&b.ear) {
+                    if y + 40.0 > foot - 8.0 {
+                        break;
+                    }
+                    p.text_in(c.x, y, c.w, LINE, &format!("{}  {why}", who.len()));
+                    let who: Vec<String> = who.into_iter().filter(|w| !w.is_empty()).collect();
+                    let names = match who.len() {
+                        0..=3 => who.join(", "),
+                        n => format!("{} and {} more", who[..3].join(", "), n - 3),
+                    };
+                    p.text_in(c.x, y + 17.0, c.w, NOTE, &names);
+                    y += 40.0;
+                }
                 if !b.undo.is_empty() {
                     chip(p, s, Rect::new(c.x, foot, 140.0, GOOD), "UNDO", false, t(Ib::Undo));
                 }
@@ -1463,6 +1510,19 @@ mod tests {
         assert_eq!(tools(Issue::Conflict, true, true)[0], Tool::CatalogueKey);
         assert_eq!(tools(Issue::Conflict, true, false), [Tool::OnDeck], "a tempo only: checked by ear");
         assert!(tools(Issue::Untagged, true, false).is_empty());
+    }
+
+    #[test]
+    fn auto_fix_results_alike_are_told_once_with_their_count() {
+        let lines: Vec<String> = ["Track 0, File missing: no file", "Track 1, File missing: no file", "odd line"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        let g = by_reason(&lines);
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].0, "File missing: no file");
+        assert_eq!(g[0].1, ["Track 0", "Track 1"]);
+        assert_eq!(g[1], ("odd line".to_string(), vec![String::new()]));
     }
 
     #[test]
