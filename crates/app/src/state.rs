@@ -232,6 +232,10 @@ fn asked_again_says(title: &str, taps: u32, waited: std::time::Duration) -> Stri
 const TURN_SECONDS: f64 = 1.8;
 /// A finger on a platter that has not moved for this long, in seconds, holds the record still.
 const JOG_STILL: f64 = 0.04;
+/// Seconds a touched record takes to close most of a gap to the finger.
+const JOG_LOCK: f64 = 0.008;
+/// The most speed, in multiples of normal, that closing the gap adds.
+const JOG_LOCK_MAX: f64 = 6.0;
 /// The waveforms' zoom as kept on disk, within its ends; anything unreadable is the default.
 fn zoom_read(text: &str) -> f32 {
     let z = text.trim().parse::<f32>().ok().filter(|z| z.is_finite());
@@ -1378,6 +1382,39 @@ struct Jog {
     turn: f32,
     moved: Option<std::time::Instant>,
     speed: f64,
+    /// Seconds of track the finger has turned since it took hold, and the record has played since, from the speeds
+    /// sent and when.
+    want: f64,
+    had: f64,
+    sent: Option<std::time::Instant>,
+    had_speed: f64,
+}
+
+impl Jog {
+    /// The speed to send this frame for `turn` radians moved since the last, `since` seconds after the finger last
+    /// moved and `dt` after the last speed went out: the finger's own speed, plus what closes the gap between the
+    /// record and where the finger put it, so the record stays under the finger instead of drifting by each frame's
+    /// rounding of the speed.
+    fn lock(&mut self, turn: f32, since: f64, dt: f64) -> f64 {
+        self.had += self.sent_speed() * dt;
+        if turn != 0.0 {
+            let moved = f64::from(turn / std::f32::consts::TAU) * TURN_SECONDS;
+            self.want += moved;
+            self.speed = moved / since.clamp(0.002, 0.05);
+        } else if since > JOG_STILL {
+            self.speed = 0.0;
+        }
+        let gap = self.want - self.had;
+        let reach = JOG_LOCK.max(dt);
+        let sent = self.speed + (gap / reach).clamp(-JOG_LOCK_MAX, JOG_LOCK_MAX);
+        let sent = if sent.abs() < 1e-6 && gap.abs() < 1e-5 { 0.0 } else { sent };
+        self.had_speed = sent;
+        sent
+    }
+
+    fn sent_speed(&self) -> f64 {
+        self.had_speed
+    }
 }
 
 /// A hand on a moving waveform: where it took hold, the song's place then, where it put the song since, and how
@@ -3903,17 +3940,19 @@ impl State {
                 continue;
             }
             if j.moved.is_none() {
-                j = Jog { turn: 0.0, moved: Some(now), speed: 0.0 };
+                j = Jog { moved: Some(now), sent: Some(now), ..Jog::default() };
                 self.send(Command::Scratch(d, Some(0.0)));
-            } else if j.turn != 0.0 {
-                // Over the time since the finger last moved, so touches slower than frames do not stutter.
-                j.speed = f64::from(j.turn / std::f32::consts::TAU) * TURN_SECONDS / since.clamp(0.002, 0.05);
-                j.turn = 0.0;
-                j.moved = Some(now);
-                self.send(Command::Scratch(d, Some(j.speed)));
-            } else if j.speed != 0.0 && since > JOG_STILL {
-                j.speed = 0.0;
-                self.send(Command::Scratch(d, Some(0.0)));
+            } else {
+                let dt = j.sent.map_or(0.0, |at| (now - at).as_secs_f64());
+                let (turn, last) = (std::mem::take(&mut j.turn), j.had_speed);
+                let speed = j.lock(turn, since, dt);
+                j.sent = Some(now);
+                if turn != 0.0 {
+                    j.moved = Some(now);
+                }
+                if speed != last {
+                    self.send(Command::Scratch(d, Some(speed)));
+                }
             }
             self.jog[d] = j;
         }
@@ -14930,6 +14969,58 @@ fn auto_gain(level: Option<djsugar_engine::loudness::Loudness>, target: f32, pla
 #[cfg(test)]
 mod auto_gain_tests {
     use super::*;
+
+    /// A finger on a touch platter, its events at 120 Hz and the frames at about 60 Hz with a few ms of jitter: the
+    /// most the record got from the finger and how far off it ended, in ms of the track, with the position lock or the
+    /// finger's speed alone.
+    fn touch_run(finger: impl Fn(f64) -> f64, seconds: f64, lock: bool) -> (f64, f64) {
+        let mut j = Jog::default();
+        let (mut t, mut frame, mut record, mut speed, mut worst) = (0.0f64, 0u32, 0.0f64, 0.0f64, 0.0f64);
+        let (mut touched, mut last_touch, mut moved_at, mut sent_at, mut prev) = (0.0f64, 0.0f64, 0.0, 0.0, 0.0);
+        while t < seconds {
+            frame += 1;
+            let next = t + 1.0 / 60.0 + 0.002 * (f64::from(frame * 7 % 5) - 2.0);
+            record += speed * (next - t);
+            t = next;
+            while last_touch + 1.0 / 120.0 <= t {
+                last_touch += 1.0 / 120.0;
+                touched = finger(last_touch);
+            }
+            let delta = touched - prev;
+            let since = t - moved_at;
+            if lock {
+                let turn = (delta / TURN_SECONDS * std::f64::consts::TAU) as f32;
+                speed = j.lock(turn, since, t - sent_at);
+            } else if delta != 0.0 {
+                speed = delta / since.clamp(0.002, 0.05);
+            } else if since > JOG_STILL {
+                speed = 0.0;
+            }
+            if delta != 0.0 {
+                moved_at = t;
+            }
+            (prev, sent_at) = (touched, t);
+            worst = worst.max((record - touched).abs());
+        }
+        (worst * 1000.0, (record - touched).abs() * 1000.0)
+    }
+
+    #[test]
+    fn a_touched_record_stays_under_the_finger() {
+        let baby = |t: f64| 3.0 * (std::f64::consts::TAU * 2.0 * t).sin() / (std::f64::consts::TAU * 2.0);
+        let push = |t: f64| 2.0 * t.min(0.3);
+        for lock in [false, true] {
+            let (b, _) = touch_run(baby, 1.5, lock);
+            let (p, left) = touch_run(push, 0.6, lock);
+            eprintln!(
+                "touch lock {lock}: baby off by {b:.1} ms, a push off by {p:.1} ms and {left:.2} ms after it stops"
+            );
+            // Speed alone: 71 ms, and a push ended 65 ms past the finger. One 60 Hz frame at 3x is 50 ms.
+            if lock {
+                assert!(b < 52.0 && p < 45.0 && left < 0.5, "{b} {p} {left}");
+            }
+        }
+    }
 
     #[test]
     fn the_player_brings_songs_to_its_loudness_within_the_limiters_drive() {
