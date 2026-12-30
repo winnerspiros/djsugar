@@ -95,7 +95,7 @@ impl Run {
     /// Song n of m playing, its title, and the bars to the next song's start.
     pub fn progress(&self) -> (usize, usize, Option<&str>, Option<f64>) {
         let bar = self.bar();
-        let n = self.starts.iter().filter(|&&b| b <= bar).count();
+        let n = self.steps[..self.next].iter().filter(|s| s.what == Do::Start).count();
         let title = n.checked_sub(1).and_then(|k| self.titles.get(k)).map(String::as_str);
         (n, self.starts.len(), title, self.starts.iter().find(|&&b| b > bar).map(|b| b - bar))
     }
@@ -335,14 +335,13 @@ impl State {
         let dt = r.last.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f64());
         for d in 0..DECKS {
             let loaded = self.decks[d].loaded.as_ref().filter(|_| !self.decks[d].loading);
-            if let Some(l) = loaded
-                && r.cueing(d)
+            let Some((rate, grid)) = loaded.map(|l| (f64::from(l.rate), l.grid)) else { continue };
+            if r.cueing(d)
                 && let Some(at) = r.take_cue(d)
             {
-                let rate = f64::from(l.rate);
                 self.send(Command::Seek(d, at * rate));
             }
-            if let Some(own) = loaded.and_then(|l| l.grid).map(|g| g.bpm)
+            if let Some(own) = grid.map(|g| g.bpm)
                 && let Some(rate) = r.rate(d, own)
             {
                 self.send(Command::Rate(d, rate));
@@ -419,7 +418,7 @@ mod tests {
         let mut mix = Mix::new("Night", 120.0);
         let mut a = SongClip::new("/nowhere/a.mp3", "Ann", "First", Span::Bars(0, 32), 0.0);
         let wobble = |k: usize, v: f32| Point { bar: k as f64 * 0.5, value: v, shape: Shape::Line };
-        a.eq[0] = (0..48).map(|k| wobble(k, -(k % 6) as f32)).collect();
+        a.eq[0] = (0..48).map(|k| wobble(k, -((k % 6) as f32))).collect();
         *a.auto_mut(Control::Volume) = (0..48).map(|k| wobble(k, 1.0 - (k % 4) as f32 * 0.1)).collect();
         let b = SongClip::new("/nowhere/b.mp3", "Bob", "Second", Span::Bars(0, 32), 16.0);
         mix.lanes = vec![
@@ -500,7 +499,7 @@ mod tests {
         for _ in 0..8 {
             assert!(r.step(0.25, |_| false, find).is_empty());
         }
-        assert_eq!(r.bar(), 0.0, "the mix's clock holds");
+        assert!(r.bar().abs() < 1e-9, "the mix's clock holds");
         assert!(r.step(0.25, |_| true, find).contains(&Act::Play(0, true)));
     }
 
@@ -531,5 +530,30 @@ mod tests {
         s.play_ready_mix(mix);
         assert!(s.readymix.is_none());
         assert!(s.status.as_deref().is_some_and(|t| t.contains("Not on this device: Second")), "{:?}", s.status);
+    }
+
+    /// The DJ screen mid-mix as pictures, written where READYMIX_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn shots() {
+        let Ok(dir) = std::env::var("READYMIX_SHOTS") else { return };
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, size) in [("desktop", (1920.0, 1080.0, 1.0)), ("phone", (2316.0 / 1.18, 1080.0 / 1.18, 1.18))] {
+            let mix = two_songs();
+            let (mut s, ids) = songs_of(&mix);
+            s.play_ready_mix(mix);
+            for (d, i) in ids.into_iter().enumerate() {
+                s.decks[d].loaded = Some(crate::state::tests::song_of(&s, i, 90));
+                s.decks[d].loading = false;
+                s.telemetry.decks[d].playing = true;
+                s.telemetry.decks[d].position = 44_100.0 * (20.0 + 30.0 * d as f64);
+            }
+            let r = s.readymix.as_mut().unwrap();
+            r.step(0.0, |_| true, |p: &str| Some(usize::from(p.ends_with("b.mp3"))));
+            r.secs = r.mix.seconds(18.0);
+            r.step(0.0, |_| true, |p: &str| Some(usize::from(p.ends_with("b.mp3"))));
+            crate::games::karaoke::tests::shot(&mut s, size, &dir.join(format!("{name}.ppm")));
+        }
     }
 }

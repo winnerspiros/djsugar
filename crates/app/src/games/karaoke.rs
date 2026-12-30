@@ -645,7 +645,7 @@ pub fn local_address() -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::games::Tap as G;
     use crate::state::Target;
@@ -1059,7 +1059,7 @@ mod tests {
     }
 
     /// The app drawn as in `pixels`, written to `to` as a PPM.
-    fn shot(s: &mut State, (w, h, scale): (f32, f32, f32), to: &std::path::Path) {
+    pub(crate) fn shot(s: &mut State, (w, h, scale): (f32, f32, f32), to: &std::path::Path) {
         let rgb = pixels(s, (w, h, scale)).expect("a software GPU");
         let mut out = format!("P6\n{} {}\n255\n", (w * scale) as u32, (h * scale) as u32).into_bytes();
         out.extend(rgb);
