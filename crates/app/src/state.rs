@@ -15711,11 +15711,8 @@ impl State {
         self.hub.prepare(&self.listen.station, crate::hub::SUGGESTER);
     }
 
-    /// Flow's choice of the station's song to play after the one on deck `d`: a learnt ranking of the scene it
-    /// is of after this song, the listener's taste and how it mixes (the catalogue's tempo and key before any
-    /// fetch), a few songs ahead; logged with why. The station's place of it.
     /// Where in the radio the song to follow deck `d` is: the one picked for its load when it was got ahead, else
-    /// picked now. The log had "KOUKLA" got whole twelve times as the radio's first while Flow played others.
+    /// picked now.
     fn flow_station_next(&mut self, d: usize) -> usize {
         let load = self.decks[d].load_number;
         let kept = self.flow_next.take().filter(|f| f.0 == d && f.1 == load);
@@ -15723,6 +15720,9 @@ impl State {
             .unwrap_or_else(|| self.flow_station_pick(d))
     }
 
+    /// Flow's choice of the station's song to play after the one on deck `d`: a learnt ranking of the scene it
+    /// is of after this song, the listener's taste and how it mixes (the catalogue's tempo and key before any
+    /// fetch), a few songs ahead; logged with why. The station's place of it.
     fn flow_station_pick(&mut self, d: usize) -> usize {
         use crate::flow::station;
         self.flow_station.load();
