@@ -40,6 +40,9 @@ pub enum Ln {
     Menu(u8),
 }
 
+/// A song's overview as the analysis cache keeps it.
+type Heard = Arc<[OverviewSlice]>;
+
 /// The narrowest a song's edge grip gets, as a finger needs it.
 const GRIP: f32 = 22.0;
 /// A song shorter than this many bars is not trimmed further.
@@ -86,7 +89,7 @@ pub(super) struct Lane {
     pub(super) menu: Option<(usize, (f32, f32))>,
     next: Option<(u64, Vec<(usize, chem::Chem)>)>,
     /// Each song's overview from the analysis cache by path, with the set's revision it was looked for at.
-    waves: HashMap<String, (u64, Option<Arc<[OverviewSlice]>>)>,
+    waves: HashMap<String, (u64, Option<Heard>)>,
 }
 
 fn file_bar(m: &SongMap, second: f64) -> u32 {
@@ -904,7 +907,7 @@ mod tests {
     }
 
     /// An overview as the analysis keeps one, beating over the map's levels, for the pictures.
-    fn heard(m: &SongMap) -> Arc<[OverviewSlice]> {
+    fn heard(m: &SongMap) -> Heard {
         (0..256)
             .map(|k| {
                 let level = sound_at(m, None, m.duration * k as f64 / 256.0)[0];
