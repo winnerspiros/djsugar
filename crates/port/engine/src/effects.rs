@@ -649,7 +649,8 @@ fn link(kind: Kind, meta: f64) -> [Option<f64>; MAX_PARAMETERS] {
         Kind::Roll | Kind::RevRoll | Kind::Brake => [None; KNOBS],
         Kind::EchoOut => [None, Some(meta), None, None],
         Kind::Noise => [Some(meta), None, None, None],
-        Kind::Spiral => [None, None, Some(meta), None],
+        // Pioneer's Spiral: the depth sets the feedback and the balance together.
+        Kind::Spiral => [None, Some(0.4 + 0.6 * meta), Some(meta), None],
         // Drive leaves its tone to the FX bar's slider.
         Kind::Drive | Kind::Compressor | Kind::PitchShift => [Some(meta), None, None, None],
         // Turning up corrects faster, to the hard, stepped sound.
@@ -3389,6 +3390,8 @@ impl Noise {
 /// in pitch, after Pioneer's effect of that name.
 struct Spiral {
     echo: Echo,
+    /// Allpasses in the loop, so each pass blurs into the last as Pioneer's reverberant spiral does.
+    smear: [[Allpass; 2]; 2],
     /// The echo time it starts from, in samples, and samples since it was turned on.
     base: f32,
     t: f32,
@@ -3398,11 +3401,14 @@ struct Spiral {
 
 impl Spiral {
     fn new(sample_rate: f32) -> Self {
-        Self { echo: Echo { bends: true, ..Echo::new(sample_rate) }, base: 1.0, t: 0.0, halving: 1.0 }
+        let ms = sample_rate / 1000.0;
+        let smear = SPIRAL_SMEAR_MS.map(|side| side.map(|d| Allpass::new((d * ms) as usize)));
+        Self { echo: Echo { bends: true, ..Echo::new(sample_rate) }, smear, base: 1.0, t: 0.0, halving: 1.0 }
     }
 
     fn reset(&mut self, mem: &mut [f32]) {
         self.echo.reset(mem);
+        self.smear.iter_mut().flatten().for_each(Allpass::clear);
         self.t = 0.0;
     }
 
@@ -3422,7 +3428,52 @@ impl Spiral {
         // Down to an eighth of the starting time, then it holds there.
         self.echo.target = (self.base * (-self.t / self.halving).exp2()).max(self.base / 8.0);
         self.t += 1.0;
-        self.echo.process(mem, x)
+        let smear = &mut self.smear;
+        self.echo.process_with(mem, x, |v| {
+            let mut y = v;
+            for (c, side) in smear.iter_mut().enumerate() {
+                for a in side {
+                    y[c] = a.process(y[c], 0.5);
+                }
+            }
+            y
+        })
+    }
+}
+
+/// The spiral's loop allpasses per side, in ms: 5 to 9 ms, a blur rather than a flam.
+const SPIRAL_SMEAR_MS: [[f32; 2]; 2] = [[4.7, 7.9], [5.3, 8.6]];
+
+/// The longest of those, in samples, with room for 96 kHz.
+const SMEAR_MAX: usize = 1024;
+
+/// A Schroeder allpass on its own small line.
+struct Allpass {
+    buf: [f32; SMEAR_MAX],
+    len: usize,
+    pos: usize,
+}
+
+impl Allpass {
+    fn new(len: usize) -> Self {
+        Self { buf: [0.0; SMEAR_MAX], len: len.clamp(1, SMEAR_MAX), pos: 0 }
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.pos = 0;
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32, g: f32) -> f32 {
+        let d = self.buf[self.pos];
+        let v = x - g * d;
+        self.buf[self.pos] = if v.abs() < 1e-20 { 0.0 } else { v };
+        self.pos += 1;
+        if self.pos == self.len {
+            self.pos = 0;
+        }
+        d + g * v
     }
 }
 
