@@ -79,11 +79,13 @@ pub fn grip_at(r: Rect, cam: &Camera, t: &Thing, (x, y): (f32, f32)) -> Option<G
         .filter_map(|(g, at)| e.at(at).map(|q| (g, (q.0 - x).hypot(q.1 - y))))
         .filter(|h| h.1 < REACH)
         .min_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((g, _)) = near {
-        return Some(g);
+    let body = e.at(t.at).map(|q| ((q.0 - x).hypot(q.1 - y), reach(&e, t, q.2)));
+    match (near, body) {
+        (Some((g, d)), Some((b, _))) if d <= b => Some(g),
+        (Some((g, _)), None) => Some(g),
+        (_, Some((b, r))) if b < r => Some(Grip::Move),
+        (near, _) => near.map(|h| h.0),
     }
-    let q = e.at(t.at)?;
-    ((q.0 - x).hypot(q.1 - y) < reach(&e, t, q.2)).then_some(Grip::Move)
 }
 
 /// How far from its centre a thing can be touched, pixels: its size on screen, never under a finger.
