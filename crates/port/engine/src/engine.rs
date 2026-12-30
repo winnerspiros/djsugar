@@ -3159,7 +3159,8 @@ impl Engine {
                 };
                 let from = match kind {
                     Kind::SoftStart => moving.max(0.0),
-                    Kind::Spinback => d.c.spinback_rate.get(),
+                    // A record thrown back harder than the asked rate spins from the throw: inertia, not a set time.
+                    Kind::Spinback => d.c.spinback_rate.get().min(if r.kind.is_some() { r.speed } else { d.velocity }),
                     Kind::Brake => moving,
                 };
                 if kind == Kind::Brake && from <= BRAKE_RAMP_TO {
@@ -7140,7 +7141,7 @@ mod tests {
         assert!(engine.decks[0].seconds() < at, "went back from {at}");
         assert!(!c("play").get_bool() && c("spinback").get() == 0.0);
         // A soft start comes up to speed and plays on.
-        c("softstart").set(crate::ramp::brake_factor(0.5));
+        c("softstart").set(crate::ramp::softstart_factor(0.5));
         run(&mut engine, 0.05);
         assert!(c("play").get_bool() && c("scratch2").get() < 0.9);
         run(&mut engine, 1.5);

@@ -1,6 +1,6 @@
 //! Brake, backspin and soft start as a platter under a steady torque, as a direct-drive motor's brake or start and
 //! a slip-mat's drag on a thrown record: the speed moves at a constant rate. Run from each deck's `brake`, `spinback`
-//! and `softstart` controls; the factor is the torque, 1 taking [`STOCK_SECONDS`] from the stock start.
+//! and `softstart` controls; the factor is the torque, 1 taking the turntable's own time (see [`set_turntable`]).
 
 /// The speed a brake ends at (and a backspin, backwards).
 pub const BRAKE_RAMP_TO: f64 = 0.01;
@@ -9,6 +9,31 @@ pub const SPINBACK_RATE: f64 = -10.0;
 /// Seconds a ramp of factor 1 takes from its stock start (full speed, the stock backspin, a standstill), as
 /// controller mappings expect.
 pub const STOCK_SECONDS: f64 = 2.4;
+/// A Technics SL-1200MK7's start: 0.7 s from standstill to 33 1/3 (its published build-up figure).
+pub const START_SECONDS: f64 = 0.7;
+/// Its electronic brake at the strong end of its four levels stops quicker than it starts.
+pub const STOP_SECONDS: f64 = 0.5;
+
+static START_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(START_SECONDS.to_bits());
+static STOP_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(STOP_SECONDS.to_bits());
+
+/// The seconds a factor-1 start from standstill and stop from full speed take on every deck.
+pub fn set_turntable(start: f64, stop: f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    START_BITS.store(start.clamp(0.05, 30.0).to_bits(), Relaxed);
+    STOP_BITS.store(stop.clamp(0.05, 30.0).to_bits(), Relaxed);
+}
+
+/// The seconds a factor-1 ramp of `kind` takes over its stock span: a backspin slows under the mat's drag at the
+/// stock rate, so a harder throw spins for longer.
+pub fn seconds(kind: Kind) -> f64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    match kind {
+        Kind::Brake => f64::from_bits(STOP_BITS.load(Relaxed)),
+        Kind::SoftStart => f64::from_bits(START_BITS.load(Relaxed)),
+        Kind::Spinback => STOCK_SECONDS,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -39,7 +64,7 @@ pub struct Ramp {
 
 impl Ramp {
     pub fn start(&mut self, kind: Kind, from: f64, to: f64, factor: f64) {
-        let accel = kind.stock_span() / STOCK_SECONDS * factor.max(0.0);
+        let accel = kind.stock_span() / seconds(kind) * factor.max(0.0);
         *self = Self { kind: Some(kind), speed: from, to, accel };
     }
 
@@ -62,18 +87,18 @@ impl Ramp {
 }
 
 /// The factor whose brake from full speed takes `seconds`.
-pub fn brake_factor(seconds: f64) -> f64 {
-    STOCK_SECONDS / seconds.clamp(0.05, 30.0)
+pub fn brake_factor(secs: f64) -> f64 {
+    seconds(Kind::Brake) / secs.clamp(0.05, 30.0)
 }
 
-/// The factor whose backspin from the stock rate takes `seconds`.
-pub fn spinback_factor(seconds: f64) -> f64 {
-    brake_factor(seconds)
+/// The factor whose backspin from the stock rate takes `secs`.
+pub fn spinback_factor(secs: f64) -> f64 {
+    seconds(Kind::Spinback) / secs.clamp(0.05, 30.0)
 }
 
-/// The factor whose soft start from standing reaches normal speed in `seconds`.
-pub fn softstart_factor(seconds: f64) -> f64 {
-    brake_factor(seconds)
+/// The factor whose soft start from standing reaches normal speed in `secs`.
+pub fn softstart_factor(secs: f64) -> f64 {
+    seconds(Kind::SoftStart) / secs.clamp(0.05, 30.0)
 }
 
 #[cfg(test)]
@@ -98,7 +123,7 @@ mod tests {
         let mut r = Ramp::default();
         r.start(Kind::Brake, 1.0, BRAKE_RAMP_TO, 1.0);
         let v = speeds(&mut r);
-        assert!((v.len() as f64 / 1000.0 - STOCK_SECONDS).abs() < 0.01, "{}", v.len());
+        assert!((v.len() as f64 / 1000.0 - STOP_SECONDS).abs() < 0.01, "{}", v.len());
         // Halfway in time is halfway in speed, as under a constant torque.
         assert!((v[v.len() / 2] - 0.505).abs() < 0.01, "{}", v[v.len() / 2]);
         assert!(v.windows(2).all(|w| w[1] <= w[0]));
@@ -107,13 +132,13 @@ mod tests {
     #[test]
     fn the_factor_found_for_a_duration_ramps_in_that_long() {
         for secs in [0.5, 1.2, 3.0] {
-            for (kind, from, to) in [
-                (Kind::Brake, 1.0, BRAKE_RAMP_TO),
-                (Kind::Spinback, SPINBACK_RATE, -BRAKE_RAMP_TO),
-                (Kind::SoftStart, 0.0, 1.0),
+            for (kind, from, to, factor) in [
+                (Kind::Brake, 1.0, BRAKE_RAMP_TO, brake_factor(secs)),
+                (Kind::Spinback, SPINBACK_RATE, -BRAKE_RAMP_TO, spinback_factor(secs)),
+                (Kind::SoftStart, 0.0, 1.0, softstart_factor(secs)),
             ] {
                 let mut r = Ramp::default();
-                r.start(kind, from, to, brake_factor(secs));
+                r.start(kind, from, to, factor);
                 let (_, done) = r.run(secs * 0.98, true);
                 assert!(!done, "{kind:?} {secs}");
                 let (_, done) = r.run(secs * 0.03, true);
@@ -130,5 +155,18 @@ mod tests {
         assert!(v < -1.0 && !done, "{v}");
         let (v, done) = r.run(1.0, true);
         assert!(done && v >= -BRAKE_RAMP_TO, "{v}");
+    }
+
+    #[test]
+    fn a_turntable_starts_in_0_7_s_stops_quicker_and_a_harder_throw_spins_longer() {
+        let took = |kind, from: f64, to| {
+            let mut r = Ramp::default();
+            r.start(kind, from, to, 1.0);
+            (1..10_000).find(|_| r.run(0.001, true).1).unwrap() as f64 / 1000.0
+        };
+        let (start, stop) = (took(Kind::SoftStart, 0.0, 1.0), took(Kind::Brake, 1.0, BRAKE_RAMP_TO));
+        let (soft, hard) = (took(Kind::Spinback, -10.0, -BRAKE_RAMP_TO), took(Kind::Spinback, -20.0, -BRAKE_RAMP_TO));
+        assert!((start - 0.7).abs() < 0.01 && stop < start, "{start} {stop}");
+        assert!((hard / soft - 2.0).abs() < 0.01, "{soft} {hard}");
     }
 }
