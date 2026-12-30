@@ -56,7 +56,7 @@ pub enum Opt {
     ListenPause,
     YieldSound,
     LockRotation,
-    Oled,
+    Skin,
     BleAuto,
     Vinyl,
     VinylRecord,
@@ -559,11 +559,11 @@ pub const OPTIONS: [Spec; 87] = [
         default: 0,
     },
     Spec {
-        opt: Opt::Oled,
-        key: "oled",
-        title: "OLED black",
-        detail: "The DJ screens' backgrounds and panels go pure black, which an OLED screen shows by turning its pixels off: deeper, and lighter on the battery.",
-        kind: Kind::Switch,
+        opt: Opt::Skin,
+        key: "skin",
+        title: "Skin",
+        detail: "How the app looks. True OLED draws the DJ screens' backgrounds and panels pure black, which an OLED screen shows by turning its pixels off: deeper, and lighter on the battery.",
+        kind: Kind::Menu(&SKINS),
         default: 0,
     },
     Spec {
@@ -932,6 +932,9 @@ impl Settings {
     }
 }
 
+/// The app's skins, as `Opt::Skin` picks them.
+pub const SKINS: [&str; 2] = ["Default", "True OLED"];
+
 /// The large waveforms' looks, as `Opt::WaveLook` picks them.
 pub const WAVE_LOOKS: [&str; 3] = ["Warm", "Cool", "Deck colour"];
 
@@ -1223,10 +1226,11 @@ pub fn page(
             ]
         }
         6 => vec![
+            Row::Heading("LOOK"),
+            Row::Opt(Opt::Skin),
             Row::Heading("SIZE"),
             Row::Opt(Opt::UiScale),
             Row::Opt(Opt::LockRotation),
-            Row::Opt(Opt::Oled),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             Row::Opt(Opt::Edges),
             Row::Opt(Opt::Calm),
@@ -1463,6 +1467,11 @@ impl Settings {
             {
                 // The old list was Auto, 360p to 1080p: the same picks sit two further on now.
                 s.values[Opt::VideoLines as usize] = if v == 0 { 0 } else { v.min(4) + 2 };
+            } else if k == "oled"
+                && let Ok(v) = v.trim().parse::<u8>()
+            {
+                // The old OLED black switch is the True OLED skin now.
+                s.values[Opt::Skin as usize] = v.min(1);
             }
         }
         s
@@ -1730,6 +1739,14 @@ pub fn set_mic_device(name: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_old_oled_black_switch_comes_back_as_the_true_oled_skin() {
+        assert_eq!(super::Settings::parse("oled=1\n").get(super::Opt::Skin), 1);
+        assert_eq!(super::Settings::parse("oled=0\n").get(super::Opt::Skin), 0);
+        let skin = super::Settings::parse("skin=1\n").get(super::Opt::Skin);
+        assert_eq!(super::SKINS[usize::from(skin)], "True OLED");
+    }
+
     #[test]
     fn outputs_read_back_with_the_main_first() {
         use djsugar_engine::Role;

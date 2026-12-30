@@ -401,7 +401,7 @@ impl Ui {
         self.fit();
         // The player keeps its own colours; the DJ's screens go black behind their panels.
         self.painter.oled =
-            self.state.settings.on(crate::settings::Opt::Oled) && self.state.view != crate::state::View::Lib;
+            self.state.settings.get(crate::settings::Opt::Skin) == 1 && self.state.view != crate::state::View::Lib;
         let (state, (w, h)) = (&mut self.state, self.size);
         self.painter.frame(self.scale, |p| sugar::paint(p, state, w, h));
         self.painter.shift(self.inset.0, self.inset.1);
