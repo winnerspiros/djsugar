@@ -310,16 +310,9 @@ pub struct Painter {
     pub pictures: crate::Pictures,
     /// The frames of the two videos that can be shown at once, copied to the GPU when fresh.
     pub videos: [Option<VideoFrame>; 2],
-    /// Dark greys are drawn black: on an OLED screen the pixels behind panels go off.
-    pub oled: bool,
+    /// The skin drawn with: colours swapped, darks made black, sizes scaled.
+    pub inks: crate::Inks,
     pub(crate) waves: crate::wave::Tracks,
-}
-
-/// `c` as black when it is an opaque grey dark enough to be a panel's or the backdrop's.
-fn blackened(c: u32) -> u32 {
-    let [r, g, b, a] = c.to_le_bytes();
-    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
-    if a == 0xff && hi <= 0x26 && hi - lo <= 8 { u32::from_le_bytes([0, 0, 0, a]) } else { c }
 }
 
 impl Painter {
@@ -336,7 +329,7 @@ impl Painter {
             fonts,
             pictures: crate::Pictures::default(),
             videos: [None, None],
-            oled: false,
+            inks: crate::Inks::default(),
             waves: crate::wave::Tracks::default(),
         }
     }
@@ -375,7 +368,7 @@ impl Painter {
     /// The colour under everything: the screen is cleared to it, which costs a phone's GPU nothing, where a
     /// box of it the size of the screen is a screen filled twice.
     pub fn floor(&mut self, fill: u32) {
-        self.ground = if self.oled { blackened(fill) } else { fill };
+        self.ground = self.inks.fill(fill);
     }
 
     /// Moves all that was painted this frame `dx`, `dy` pixels: the page laid inside the screen's safe area.
@@ -445,11 +438,11 @@ impl Painter {
     pub fn text_soft(&mut self, x: f32, baseline: f32, max: f32, style: Style, text: &str, soft: f32) -> f32 {
         let s = self.scale;
         let glyphs = &mut self.glyphs;
-        let colour = style.colour;
+        let (colour, px) = (self.inks.ink(style.colour), style.px * self.inks.text);
         // The blur is told by the turn's length, as the shader reads it.
         let soft = (soft * s).clamp(0.0, 48.0);
         let turn = if soft > 0.05 { [(32767.0 / (1.0 + soft / 16.0)) as i16, 0] } else { UPRIGHT };
-        let w = self.fonts.layout(text, x * s, baseline * s, style.px * s, style.weight, max * s, |r| {
+        let w = self.fonts.layout(text, x * s, baseline * s, px * s, style.weight, max * s, |r| {
             glyphs.push(Glyph { pos: [r.x, r.y], uv: r.uv, colour, turn });
         });
         w / s
@@ -460,11 +453,11 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn text_through(&mut self, x: f32, baseline: f32, room: f32, shift: f32, edge: f32, style: Style, text: &str) {
         let s = self.scale;
-        let wide = self.fonts.width(text, style.px, style.weight);
+        let wide = self.text_width(style, text);
         let (lo, hi, edge) = (x * s, (x + room) * s, (edge * s).max(1.0));
         let (past_lo, past_hi) = (shift > 0.5, wide - shift > room + 0.5);
-        let (glyphs, colour) = (&mut self.glyphs, style.colour);
-        let px = style.px * s;
+        let (glyphs, colour) = (&mut self.glyphs, self.inks.ink(style.colour));
+        let px = style.px * self.inks.text * s;
         self.fonts.layout(text, (x - shift) * s, baseline * s, px, style.weight, f32::INFINITY, |r| {
             let mid = r.x + f32::from(r.uv[2]) * 0.5;
             let mut k: f32 = if mid < lo || mid > hi { 0.0 } else { 1.0 };
@@ -487,7 +480,7 @@ impl Painter {
     }
 
     pub fn text_width(&self, style: Style, text: &str) -> f32 {
-        self.fonts.width(text, style.px, style.weight)
+        self.fonts.width(text, style.px * self.inks.text, style.weight)
     }
 
     pub fn layer(&mut self) {
@@ -768,13 +761,15 @@ impl Painter {
     #[allow(clippy::too_many_arguments)]
     pub fn outlined(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: u32, border: f32, stroke: u32) {
         let s = self.scale;
-        let fill = if self.oled { blackened(fill) } else { fill };
+        let k = &self.inks;
+        let radius =
+            if radius > 0.0 && k.radius != 1.0 { (radius * k.radius).min(w.min(h).max(0.0) * 0.5) } else { radius };
         self.quads.push(Quad {
             rect: [x * s, y * s, w * s, h * s],
             radius: radius * s,
-            border: border * s,
-            fill,
-            stroke,
+            border: border * k.line * s,
+            fill: k.fill(fill),
+            stroke: k.ink(stroke),
             ..Quad::default()
         });
     }
@@ -794,7 +789,7 @@ impl Painter {
         stroke: u32,
     ) {
         self.outlined(x, y, w, h, radius, top, border, stroke);
-        let bottom = if self.oled { blackened(bottom) } else { bottom };
+        let bottom = self.inks.fill(bottom);
         self.last().fill2 = bottom | u32::from(bottom == 0);
     }
 
@@ -813,7 +808,8 @@ impl Painter {
         let cols = width.floor();
         self.waves.hold(slot, w.detail);
         self.waves.places[slot] = crate::wave::Place::new(s, &w);
-        let ink = |n: usize| w.inks[n] & 0x00ff_ffff;
+        let inks = w.inks.map(|c| self.inks.ink(c) & 0x00ff_ffff);
+        let ink = |n: usize| inks[n];
         self.rect(x, y, cols, h, 0.0, ink(0) | 0xff00_0000);
         let q = self.last();
         q.stroke = ink(1) | 0xff00_0000;
@@ -826,6 +822,7 @@ impl Painter {
     /// Radial gradient disc from `centre` colour to `edge` colour.
     pub fn disc(&mut self, cx: f32, cy: f32, r: f32, centre: u32, edge: u32) {
         self.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, centre);
+        let edge = self.inks.fill(edge);
         let q = self.last();
         q.fill2 = edge | u32::from(edge == 0);
         q.radial = 1.0;
@@ -834,6 +831,7 @@ impl Painter {
     /// Gives the shape just drawn a border `width` wide in `colour`.
     pub fn rim(&mut self, width: f32, colour: u32) {
         let s = self.scale;
+        let (width, colour) = (width * self.inks.line, self.inks.ink(colour));
         let q = self.last();
         q.border = width * s;
         q.stroke = colour;

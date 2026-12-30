@@ -13,6 +13,7 @@ mod glass;
 mod glow;
 pub mod hdr;
 #[cfg(feature = "wgpu")]
+mod inks;
 mod kept;
 mod light;
 pub mod look;
@@ -29,6 +30,7 @@ mod timing;
 mod wave;
 
 pub use frame::{GpuWork, Pixels, Spent, Work};
+pub use inks::{Black, Inks};
 pub use light::{Tier, Tiers};
 #[cfg(target_os = "windows")]
 pub use paint::adapter_luid;
