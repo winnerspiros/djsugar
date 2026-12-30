@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 sha2 = "0.11"
-djsugar-controllers = { path = "../crates/port/controllers" }
 
 [lints]
 workspace = true

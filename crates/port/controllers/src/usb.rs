@@ -93,6 +93,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "reads every shipped mapping: hours under Miri")]
     fn the_android_filter_lists_every_mapping_with_known_ids() {
         let known = known(&bundled());
         let filter = android_filter(&known);
@@ -110,6 +111,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "reads every shipped mapping: hours under Miri")]
     fn hid_mappings_give_the_ids_the_matcher_uses() {
         let known = known(&bundled());
         for (name, _, products) in crate::hid::list_mappings(&bundled()) {
@@ -117,6 +119,18 @@ mod tests {
                 assert!(known.contains(&(p.vendor_id, p.product_id)), "{name}");
             }
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "reads every shipped mapping: hours under Miri")]
+    fn the_android_app_ships_the_filter_the_mappings_make() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../platform/android/res/xml/usb_controllers.xml");
+        let made = android_filter(&known(&bundled()));
+        if std::env::var_os("DJSUGAR_WRITE_USB").is_some() {
+            std::fs::write(&file, &made).unwrap();
+        }
+        let shipped = std::fs::read_to_string(&file).unwrap_or_default();
+        assert!(shipped == made, "run this test with DJSUGAR_WRITE_USB=1 to bring {} up to date", file.display());
     }
 
     #[test]

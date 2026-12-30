@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <usb-device vendor-id="121" product-id="6" />
+    <usb-device vendor-id="241" product-id="497" />
+    <usb-device vendor-id="1356" product-id="616" />
+    <usb-device vendor-id="1406" product-id="774" />
+    <usb-device vendor-id="1406" product-id="816" />
+    <usb-device vendor-id="1406" product-id="8199" />
+    <usb-device vendor-id="2276" product-id="330" />
+    <usb-device vendor-id="2276" product-id="331" />
+    <usb-device vendor-id="2276" product-id="343" />
+    <usb-device vendor-id="2276" product-id="379" />
+    <usb-device vendor-id="4439" product-id="768" />
+    <usb-device vendor-id="6092" product-id="4353" />
+    <usb-device vendor-id="6092" product-id="4384" />
+    <usb-device vendor-id="6092" product-id="4624" />
+    <usb-device vendor-id="6092" product-id="4880" />
+    <usb-device vendor-id="6092" product-id="4896" />
+    <usb-device vendor-id="6092" product-id="4976" />
+    <usb-device vendor-id="6092" product-id="5888" />
+    <usb-device vendor-id="6092" product-id="5904" />
+    <usb-device vendor-id="6092" product-id="5920" />
+    <usb-device vendor-id="6092" product-id="6400" />
+    <usb-device vendor-id="6092" product-id="9248" />
+    <usb-device vendor-id="6708" product-id="2053" />
+    <usb-device vendor-id="7285" product-id="717" />
+    <usb-device vendor-id="7427" product-id="26" />
+    <usb-device vendor-id="7427" product-id="2054" />
+    <usb-device vendor-id="9600" product-id="6" />
+    <usb-device vendor-id="9600" product-id="7" />
+    <usb-device vendor-id="11123" product-id="69" />
+    <usb-device vendor-id="11123" product-id="73" />
+    <usb-device vendor-id="17235" product-id="19277" />
+    <usb-device class="1" subclass="3" />
+</resources>

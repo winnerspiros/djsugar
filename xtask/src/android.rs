@@ -68,13 +68,6 @@ pub fn run(debug_mode: bool) -> Result<(), String> {
 
     let aapt2 = bt.join("aapt2");
     tool(Command::new(&aapt2).args(["compile", "--dir", "platform/android/res", "-o"]).arg(out.join("res.zip")))?;
-    // The USB devices that open the app when plugged in, while its setting is on: those the mappings are for.
-    let made = out.join("made/xml");
-    std::fs::create_dir_all(&made).map_err(|e| e.to_string())?;
-    let known = djsugar_controllers::usb::known(Path::new("res/controllers"));
-    let filter = djsugar_controllers::usb::android_filter(&known);
-    std::fs::write(made.join("usb_controllers.xml"), filter).map_err(|e| e.to_string())?;
-    tool(Command::new(&aapt2).args(["compile", "--dir"]).arg(out.join("made")).arg("-o").arg(out.join("made.zip")))?;
     // Each build newer than the last by its commit's minute: Android's self-update checks it, and so does the app.
     let vc = match std::env::var("VERSION_CODE").ok().filter(|v| !v.is_empty()) {
         Some(v) => v,
@@ -90,7 +83,6 @@ pub fn run(debug_mode: bool) -> Result<(), String> {
     }
     tool(
         link.arg(out.join("res.zip"))
-            .arg(out.join("made.zip"))
             .arg("-o")
             .arg(out.join("base.apk"))
             .args(["--version-code", &vc, "--replace-version", "--manifest", "platform/android/AndroidManifest.xml"])

@@ -12,8 +12,8 @@ mod glass;
 #[cfg(feature = "wgpu")]
 mod glow;
 pub mod hdr;
-#[cfg(feature = "wgpu")]
 mod inks;
+#[cfg(feature = "wgpu")]
 mod kept;
 mod light;
 pub mod look;
