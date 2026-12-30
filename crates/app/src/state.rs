@@ -428,6 +428,8 @@ pub enum Target {
     PhonesAdd,
     /// Lines every output up with the slowest, by the microphone or by what the devices report.
     Calibrate,
+    /// Lines the headphones up with the mains, or lets them play at once.
+    CueAligned,
     /// The microphone's device tapped, for the menu: off, the system's, then each input.
     MicPick,
     /// The trend country's row, opening the list of all.
@@ -1951,6 +1953,21 @@ struct Tallies {
     folders: Arc<[String]>,
 }
 
+/// One output's timing, see [`State::output_timings`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputTiming {
+    pub role: djsugar_engine::Role,
+    pub device: String,
+    /// Seconds it is held back by.
+    pub hold: f64,
+    /// Seconds its device says it takes to be heard, where it says.
+    pub reported: Option<f64>,
+    /// Seconds from the engine playing to it being heard, hold-back and all.
+    pub heard: f64,
+    /// It is lined up with the others (all but the headphones, by default).
+    pub lined_up: bool,
+}
+
 pub struct State {
     /// On the heap: the engine's bridge is tens of KB, and a state moved about would carry it on the stack.
     pub(crate) control: Option<Box<Control>>,
@@ -2393,6 +2410,8 @@ pub struct State {
     pub calibrating: Option<(std::time::Instant, Option<Option<String>>)>,
     /// How the last lining up went.
     pub calibrated: Option<String>,
+    /// Follows each output's reported delay since the hold-backs were last set, and when it last looked.
+    retime: Option<(std::time::Instant, djsugar_engine::Retime)>,
     /// The settings page to show again once what it opened, a sample picker or an effect menu, closes.
     back_to_prefs: Option<usize>,
     pub prefs_max: f32,
@@ -2875,6 +2894,7 @@ impl State {
             out_channels: 0,
             calibrating: None,
             calibrated: None,
+            retime: None,
             back_to_prefs: None,
             prefs_max: 0.0,
             quit: false,
@@ -10492,6 +10512,7 @@ impl State {
 
     /// Plays from the outputs as they stand now, and keeps them.
     fn apply_outputs(&mut self) {
+        self.retime = None;
         crate::settings::set_outputs(&self.outs);
         if let Some(c) = &self.control {
             c.set_outputs(&self.outs);
@@ -10723,7 +10744,7 @@ impl State {
                 let names = self.outputs.clone().unwrap_or_default();
                 let next = if n == 0 { String::new() } else { names.get(n - 1).cloned().unwrap_or_default() };
                 let Some(o) = self.outs.get_mut(usize::from(i)) else { return };
-                o.hold = crate::settings::known_hold(&next).unwrap_or(o.hold);
+                o.hold = crate::settings::known_hold(&next, None).unwrap_or(o.hold);
                 o.device = next;
                 self.apply_outputs();
             }
@@ -10802,7 +10823,10 @@ impl State {
     /// Ends a timing once the microphone has heard it all: outputs it heard are lined up with the slowest;
     /// with fewer than two heard, each device's own report is used.
     fn calibrate_tick(&mut self) {
-        let Some((since, _)) = &self.calibrating else { return };
+        let Some((since, _)) = &self.calibrating else {
+            self.retime_tick();
+            return;
+        };
         let wait = djsugar_engine::round_trip_listen(self.outs.len()) + 0.6;
         if since.elapsed().as_secs_f64() < wait && djsugar_engine::calibrating() > 0 {
             return;
@@ -10812,6 +10836,85 @@ impl State {
             c.set_mic(back);
         }
         self.finish_calibrating(true);
+    }
+
+    /// Which outputs are lined up with the rest: all but the DJ's headphones, unless those are asked to be.
+    fn output_joins(&self) -> Vec<bool> {
+        let cue = crate::settings::cue_aligned();
+        self.outs.iter().map(|o| cue || o.role != djsugar_engine::Role::Headphones).collect()
+    }
+
+    /// Each output's codec class by its device's report, for its hold-back to be kept by.
+    fn codec_classes(&self) -> Vec<Option<u32>> {
+        let told = djsugar_engine::reported(f64::from(self.out_rate.max(1)));
+        (0..self.outs.len()).map(|i| crate::settings::codec_class(told.get(i).copied().flatten())).collect()
+    }
+
+    /// Moves the hold-backs, five times a second at most, as a device reports its delay changed (a Bluetooth
+    /// codec switch mid-set): the lines slew to them without a click.
+    fn retime_tick(&mut self) {
+        if self.control.is_none() || self.outs.len() < 2 {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.retime.as_ref().is_some_and(|(at, _)| now.duration_since(*at).as_secs_f64() < 0.2) {
+            return;
+        }
+        let held: Vec<f64> = self.outs.iter().map(|o| o.hold).collect();
+        let joins = self.output_joins();
+        let r = self.retime.get_or_insert_with(|| (now, djsugar_engine::Retime::new(&held, &joins)));
+        r.0 = now;
+        let Some(holds) = r.1.hear(&djsugar_engine::reported(f64::from(self.out_rate.max(1)))) else { return };
+        for (i, (o, h)) in self.outs.iter_mut().zip(holds).enumerate() {
+            o.hold = h;
+            djsugar_engine::set_route_delay(i, h);
+        }
+        crate::settings::set_outputs(&self.outs);
+        crate::settings::remember_holds(&self.outs, &self.codec_classes());
+    }
+
+    /// Each output's timing, in the outputs' order: for speaker, headphone and screen settings to show and set.
+    pub fn output_timings(&self) -> Vec<OutputTiming> {
+        let rate = f64::from(self.out_rate.max(1));
+        let told = djsugar_engine::reported(rate);
+        let joins = self.output_joins();
+        self.outs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| OutputTiming {
+                role: o.role,
+                device: o.device.clone(),
+                hold: o.hold,
+                reported: told.get(i).copied().flatten(),
+                heard: djsugar_engine::heard_after(i, rate, djsugar_engine::output_delay()),
+                lined_up: joins[i],
+            })
+            .collect()
+    }
+
+    /// Holds output `i` back `seconds` by hand (up to [`djsugar_engine::MAX_ROUTE_DELAY`]), kept for its device
+    /// and codec; what the others do from here is measured against it.
+    pub fn set_output_hold(&mut self, i: usize, seconds: f64) {
+        let Some(o) = self.outs.get_mut(i) else { return };
+        o.hold = seconds.clamp(0.0, djsugar_engine::MAX_ROUTE_DELAY);
+        djsugar_engine::set_route_delay(i, o.hold);
+        self.retime = None;
+        crate::settings::set_outputs(&self.outs);
+        let classes = self.codec_classes();
+        crate::settings::remember_holds(&self.outs[i..=i], &classes[i..=i]);
+    }
+
+    /// Lines the DJ's headphones up with the mains too, or lets them play as soon as can be (the default).
+    pub fn set_cue_aligned(&mut self, on: bool) {
+        crate::settings::set_cue_aligned(on);
+        self.retime = None;
+    }
+
+    /// Seconds from the engine playing to the crowd hearing it on the first main output: what screens and
+    /// lights showing the music wait.
+    pub fn heard_on_mains(&self) -> f64 {
+        let main = self.outs.iter().position(|o| o.role == djsugar_engine::Role::Master).unwrap_or(0);
+        djsugar_engine::heard_after(main, f64::from(self.out_rate.max(1)), djsugar_engine::output_delay())
     }
 
     fn finish_calibrating(&mut self, listened: bool) {
@@ -10828,7 +10931,8 @@ impl State {
             let told = djsugar_engine::reported(rate);
             (0..n).map(|i| told.get(i).copied().flatten().map(|t| t + held[i])).collect()
         };
-        let holds = djsugar_engine::aligned(&found, &held);
+        let holds = djsugar_engine::aligned(&found, &held, &self.output_joins());
+        self.retime = None;
         let mut parts = Vec::new();
         for (i, o) in self.outs.iter_mut().enumerate() {
             o.hold = holds[i];
@@ -10840,7 +10944,7 @@ impl State {
             });
         }
         crate::settings::set_outputs(&self.outs);
-        crate::settings::remember_holds(&self.outs);
+        crate::settings::remember_holds(&self.outs, &self.codec_classes());
         let how = if by_mic { "by ear" } else { "by the devices' word" };
         self.calibrated = Some(format!("{}, {how}", parts.join(" · ")));
     }
@@ -12614,12 +12718,9 @@ impl State {
             Target::ClockPick => self.open_page_menu(PageMenu::Clock, t),
             Target::MenuPick(n) => self.menu_pick(usize::from(n)),
             Target::RouteHold(i, more) => {
-                if let Some(o) = self.outs.get_mut(usize::from(i)) {
-                    let step = if more { 0.005 } else { -0.005 };
-                    o.hold = (o.hold + step).clamp(0.0, djsugar_engine::MAX_ROUTE_DELAY);
-                    djsugar_engine::set_route_delay(usize::from(i), o.hold);
-                    crate::settings::set_outputs(&self.outs);
-                    crate::settings::remember_holds(&self.outs[usize::from(i)..=usize::from(i)]);
+                if let Some(o) = self.outs.get(usize::from(i)) {
+                    let step = if more { 0.001 } else { -0.001 };
+                    self.set_output_hold(usize::from(i), o.hold + step);
                 }
             }
             Target::RouteDrop(i) if i > 0 && usize::from(i) < self.outs.len() => {
@@ -12636,7 +12737,7 @@ impl State {
                     None => self.outs[0].device.clone(),
                 };
                 let pair = self.outs.iter().filter(|o| o.device == device).map(|o| o.pair + 1).max().unwrap_or(0);
-                let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
+                let hold = crate::settings::known_hold(&device, None).unwrap_or(0.0);
                 self.outs.push(crate::settings::Out { role, device, pair, hold });
                 self.apply_outputs();
             }
@@ -12652,11 +12753,12 @@ impl State {
                     free.map_or(main, |d| d.name.clone())
                 };
                 let pair = used(&device);
-                let hold = crate::settings::known_hold(&device).unwrap_or(0.0);
+                let hold = crate::settings::known_hold(&device, None).unwrap_or(0.0);
                 self.outs.push(crate::settings::Out { role: djsugar_engine::Role::Headphones, device, pair, hold });
                 self.apply_outputs();
             }
             Target::Calibrate if self.calibrating.is_none() => self.start_calibrating(),
+            Target::CueAligned => self.set_cue_aligned(!crate::settings::cue_aligned()),
             Target::MicPick => self.open_page_menu(PageMenu::Mic, t),
             Target::CountryPick => self.open_page_menu(PageMenu::Country(None), t),
             Target::BleSearch => {
@@ -16739,7 +16841,7 @@ impl State {
         const SHOWN: f64 = 0.02;
         let (at, when) = self.told[d];
         let on = if self.telemetry.decks[d].playing { when.elapsed().as_secs_f64().min(CARRIED) + SHOWN } else { 0.0 };
-        (self.decks[d].seconds(at) + on - djsugar_engine::output_delay()).max(0.0)
+        (self.decks[d].seconds(at) + on - self.heard_on_mains()).max(0.0)
     }
 
     /// Puts deck `d` at `frames` of its song as the engine would tell of it, for pictures of what is drawn in

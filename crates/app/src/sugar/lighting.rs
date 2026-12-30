@@ -1814,13 +1814,13 @@ impl State {
         played.chain(knob).max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// Seconds from the engine writing the music to it being heard on the main output.
+    /// Seconds from the engine writing the music to it being heard on the main output the crowd hears: lamps
+    /// and the torch follow that one, not the DJ's headphones. The buffer stands in where the device says nothing.
     fn heard_late(&self) -> f32 {
         let buffer = self.control.as_ref().map_or(0.0, |c| c.value("[App]", "output_latency_ms") / 1000.0);
-        let device =
-            djsugar_engine::reported(f64::from(self.out_rate.max(1))).first().copied().flatten().unwrap_or(0.0);
-        let hold = self.outs.first().map_or(0.0, |o| o.hold);
-        (buffer + device + hold) as f32
+        let main = self.outs.iter().position(|o| o.role == djsugar_engine::Role::Master).unwrap_or(0);
+        djsugar_engine::heard_after(main, f64::from(self.out_rate.max(1)), buffer.max(djsugar_engine::output_delay()))
+            as f32
     }
 
     /// The deck leading the show (the loudest playing) and how many play.

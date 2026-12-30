@@ -338,6 +338,17 @@ fn sound_rows(s: &mut State, rows: &mut Vec<Row>) {
     if let Some(note) = &s.calibrated {
         rows.push(Row::Info("Lined up", note.clone()));
     }
+    let heard: Vec<String> = s
+        .output_timings()
+        .iter()
+        .map(|t| {
+            let own = if t.lined_up { "" } else { ", not lined up" };
+            format!("{} {:.0} ms{own}", role_label(t.role), t.heard * 1000.0)
+        })
+        .collect();
+    rows.push(Row::Info("Heard after", heard.join(" · ")));
+    let cue = if crate::settings::cue_aligned() { "Headphones wait for the mains" } else { "Headphones play at once" };
+    rows.push(Row::Action(Target::CueAligned, cue.into()));
     rows.push(Row::Heading("MICROPHONE"));
     let mic = match crate::settings::mic_device() {
         None => "Off".to_owned(),

@@ -1701,24 +1701,66 @@ pub fn set_clock_output(name: Option<&str>) {
     };
 }
 
-/// The hold-back last found for the device called `name`: a speaker heard again is lined up without a
-/// microphone.
-pub fn known_hold(name: &str) -> Option<f64> {
+/// The hold-back last found for the device called `name` heard through codec `class` ([`codec_class`]), else
+/// through any: a speaker heard again is lined up without a microphone.
+pub fn known_hold(name: &str, class: Option<u32>) -> Option<f64> {
     let text = crate::store::dir().and_then(|d| std::fs::read_to_string(d.join("device_holds")).ok())?;
-    text.lines().filter_map(|l| l.split_once('\t')).find(|(_, n)| *n == name).and_then(|(h, _)| h.parse().ok())
+    hold_in(&text, name, class)
 }
 
-/// Keeps each of `outs`' hold-back by its device's name.
-pub fn remember_holds(outs: &[Out]) {
-    let Some(dir) = crate::store::dir() else { return };
-    let old = std::fs::read_to_string(dir.join("device_holds")).unwrap_or_default();
+/// A Bluetooth codec as the delay it is heard after, in steps of 25 ms: SBC, AAC, aptX, LDAC and LC3 each sit in
+/// their own, so a hold-back is kept for each a speaker switches between.
+pub fn codec_class(reported: Option<f64>) -> Option<u32> {
+    reported.map(|r| (r.max(0.0) / 0.025).round() as u32)
+}
+
+/// One kept hold-back's line: hold-back, device and codec class.
+fn hold_line(l: &str) -> Option<(f64, &str, Option<u32>)> {
+    let mut f = l.splitn(3, '\t');
+    let hold = f.next()?.parse().ok()?;
+    Some((hold, f.next()?, f.next().and_then(|c| c.parse().ok())))
+}
+
+fn hold_in(text: &str, name: &str, class: Option<u32>) -> Option<f64> {
+    let of_device: Vec<_> = text.lines().filter_map(hold_line).filter(|l| l.1 == name).collect();
+    let exact = of_device.iter().find(|l| class.is_some() && l.2 == class);
+    exact.or(of_device.last()).map(|l| l.0)
+}
+
+/// `old` with `outs`' hold-backs in place of what it kept for the same device and codec class.
+fn holds_with(old: &str, outs: &[Out], classes: &[Option<u32>]) -> String {
+    let class = |i: usize| classes.get(i).copied().flatten();
     let mut lines: Vec<String> = old
         .lines()
-        .filter(|l| l.split_once('\t').is_some_and(|(_, n)| outs.iter().all(|o| o.device != n)))
+        .filter(|l| {
+            hold_line(l).is_some_and(|(_, n, c)| outs.iter().enumerate().all(|(i, o)| o.device != n || class(i) != c))
+        })
         .map(str::to_owned)
         .collect();
-    lines.extend(outs.iter().map(|o| format!("{}\t{}", o.hold, o.device)));
-    let _ = std::fs::write(dir.join("device_holds"), lines.join("\n"));
+    lines.extend(outs.iter().enumerate().map(|(i, o)| match class(i) {
+        Some(c) => format!("{}\t{}\t{c}", o.hold, o.device),
+        None => format!("{}\t{}", o.hold, o.device),
+    }));
+    lines.join("\n")
+}
+
+/// Keeps each of `outs`' hold-back by its device's name and the codec class it is heard through.
+pub fn remember_holds(outs: &[Out], classes: &[Option<u32>]) {
+    let Some(dir) = crate::store::dir() else { return };
+    let old = std::fs::read_to_string(dir.join("device_holds")).unwrap_or_default();
+    let _ = std::fs::write(dir.join("device_holds"), holds_with(&old, outs, classes));
+}
+
+/// Whether the DJ's headphones are lined up with the mains too; by default they are not held back, so the cue
+/// is heard as soon as can be.
+pub fn cue_aligned() -> bool {
+    crate::store::dir().is_some_and(|d| d.join("cue_aligned").exists())
+}
+
+/// Keeps whether the headphones are lined up with the mains.
+pub fn set_cue_aligned(on: bool) {
+    let Some(d) = crate::store::dir() else { return };
+    let _ = if on { std::fs::write(d.join("cue_aligned"), "") } else { std::fs::remove_file(d.join("cue_aligned")) };
 }
 
 /// The microphone's device: `None` off, empty the system's.
@@ -1809,6 +1851,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_speaker_keeps_a_hold_back_for_each_codec_it_plays_through() {
+        let out = |hold| Out { role: djsugar_engine::Role::Master, device: "JBL Flip".into(), pair: 0, hold };
+        let (sbc, ll) = (codec_class(Some(0.205)), codec_class(Some(0.041)));
+        assert_ne!(sbc, ll);
+        let text = holds_with("0.1\tJBL Flip\n0.02\tPhone speaker", &[out(0.0)], &[sbc]);
+        let text = holds_with(&text, &[out(0.165)], &[ll]);
+        let text = holds_with(&text, &[out(0.002)], &[sbc]);
+        assert_eq!(hold_in(&text, "JBL Flip", sbc), Some(0.002));
+        assert_eq!(hold_in(&text, "JBL Flip", ll), Some(0.165));
+        // A codec never timed takes the speaker's last hold-back; another device keeps its own.
+        assert_eq!(hold_in(&text, "JBL Flip", codec_class(Some(0.3))), Some(0.002));
+        assert_eq!(hold_in(&text, "Phone speaker", None), Some(0.02));
+        assert_eq!(text.lines().count(), 4, "{text}");
+    }
 
     #[test]
     fn options_sit_at_their_own_place() {
