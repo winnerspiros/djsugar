@@ -198,6 +198,14 @@ fn via_decks(ui: &mut Ui, r: &mut Renderer<'_>, tab: &str) -> bool {
     ui.tap(tab)
 }
 
+/// Frames drawn until a page's opening has run its course.
+fn settle(ui: &mut Ui, r: &mut Renderer<'_>) {
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        ui.render(r);
+    }
+}
+
 /// A loud skin for both parts, zipped as a `.djsskin` into the folder for `part`.
 fn loud_skin(data: &Path, part: &str) -> String {
     let dir = data.join("skins").join(if part == "player" { "player" } else { "dj" });
@@ -234,6 +242,8 @@ fn skins(out: &Path) {
         std::fs::write(data.join("skins/chosen.txt"), format!("dj = {dj}\nplayer = {player}\n")).expect("chosen");
         for (name, w, h, scale) in screens {
             let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+            // Each window here is a fresh launch, not one after a crash in the skin.
+            let _ = std::fs::remove_file(data.join("skins/.wearing"));
             let mut ui = Ui::new(read_dir_sample);
             if w < h {
                 ui.listen_boost = 2.0;
@@ -256,17 +266,21 @@ fn skins(out: &Path) {
                 ui.tap("View(Dj)");
                 ui.render(&mut r);
                 ui.key(Key::Escape, Mods::default());
-                for (tap, shot) in [("AppMenu", ""), ("Submenu(1)", ""), ("Prefs(7)", "appearance"), ("Prefs(5)", "")] {
+                for (tap, shot) in [
+                    ("AppMenu", ""),
+                    ("Submenu(1)", ""),
+                    ("Prefs(0)", ""),
+                    ("Prefs(7)", "appearance"),
+                    ("Prefs(5)", ""),
+                ] {
                     ui.tap(tap);
-                    ui.render(&mut r);
-                    ui.render(&mut r);
+                    settle(&mut ui, &mut r);
                     if !shot.is_empty() {
                         save(&r, &out.join(format!("skin-{look}-{name}-{shot}.png")));
                     }
                 }
                 ui.drag("PrefsScroll", 0.0, -4000.0);
-                ui.render(&mut r);
-                ui.render(&mut r);
+                settle(&mut ui, &mut r);
                 save(&r, &out.join(format!("skin-{look}-{name}-myfiles.png")));
             }
         }
