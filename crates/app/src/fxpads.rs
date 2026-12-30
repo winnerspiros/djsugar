@@ -136,6 +136,38 @@ pub fn pad(p: &mut Painter, s: &mut State, b: Rect, d: usize, i: usize, radius: 
     let num = Style::new((px * 0.75).max(7.0), Weight::Regular, fade(TEXT, if on { 0xb0 } else { 0x50 }));
     p.text(r.x + r.w - pad_in - px * 0.6, r.y + pad_in + px * 0.6, num, &format!("{}", i + 1));
     hit(s, b, t);
+    xy(p, s, b, t, c, radius);
+}
+
+/// Over a deck's FX box or sample pad: while it slides, the point it holds and its two values; at rest, for a
+/// finger, a small mark that puts them back when they are away from where they start.
+pub fn xy(p: &mut Painter, s: &mut State, b: Rect, t: Target, tint: u32, radius: f32) {
+    let (Target::Pad(d, i), Some(x)) = (t, s.xy_pad(t)) else { return };
+    if let Some((a, v)) = s.xy_showing(t) {
+        p.rect(b.x, b.y, b.w, b.h, radius, fade(crate::theme::WELL, 0xc8));
+        let inset = (b.h * 0.12).clamp(3.0, 8.0);
+        let (cx, cy) = (b.x + inset + a * (b.w - 2.0 * inset), b.y + inset + (1.0 - v) * (b.h - 2.0 * inset));
+        p.rect(b.x + inset, cy, b.w - 2.0 * inset, 1.0, 0.0, fade(tint, 0x50));
+        p.rect(cx, b.y + inset, 1.0, b.h - 2.0 * inset, 0.0, fade(tint, 0x50));
+        p.disc(cx, cy, (b.h * 0.07).clamp(3.0, 6.0), tint, fade(tint, 0x80));
+        let px = (b.h * 0.16).clamp(7.0, 11.0).min(b.w * 0.13);
+        let st = Style::new(px, Weight::Bold, TEXT);
+        let [across, up] = s.xy_labels(x);
+        p.text_in(b.x + inset, b.y + inset + px, b.w - 2.0 * inset, st, &up);
+        p.text_in(b.x + inset, b.y + b.h - inset, b.w - 2.0 * inset, st, &across);
+        return;
+    }
+    if !(s.xy_fingered() && s.xy_moved(x)) {
+        return;
+    }
+    // Small and in the corner, kept clear of where a finger taps the pad.
+    let z = (b.h * 0.26).clamp(14.0, 22.0).min(b.w * 0.3);
+    let m = Rect::new(b.x + 2.0, b.y + 2.0, z, z);
+    let (cx, cy) = (m.x + z * 0.5, m.y + z * 0.5);
+    p.disc(cx, cy, z * 0.42, fade(crate::theme::WELL, 0xe0), fade(crate::theme::WELL, 0xe0));
+    p.arc(cx, cy, z * 0.22, 1.4, 0.15, 0.75, fade(TEXT, 0xc0));
+    p.rect(cx + z * 0.12, cy - z * 0.3, z * 0.16, 1.4, 0.5, fade(TEXT, 0xc0));
+    hit(s, m, Target::PadReset(d, i));
 }
 
 /// An effect's icon in a square of side `z` about `c`, drawn from lines and rings; `beat` swells it on the beat.

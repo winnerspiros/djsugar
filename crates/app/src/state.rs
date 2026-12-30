@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use crate::bridge::Bridge as Control;
 
 mod back;
+mod deck_xy;
 #[cfg(test)]
 mod flow_set;
 mod karaoke;
@@ -656,6 +657,8 @@ pub enum Target {
     FxListStep(usize),
     /// The open XY pad's square, and an effect to switch to from it.
     FxXyPad,
+    /// The small mark on a deck's FX box or sample pad that puts its two slid values back.
+    PadReset(usize, usize),
     FxXyPick(u8),
     FxMeta(usize, usize),
     FxMix(usize),
@@ -2185,6 +2188,16 @@ pub struct State {
     /// switched, for its spring.
     pub fx_pads: [[u8; 8]; DECKS],
     pub fx_pad_at: [[Option<std::time::Instant>; 8]; DECKS],
+    /// Each FX box's own across, slid on it; none at its effect's start.
+    pub fx_pad_x: [[Option<f32>; 8]; DECKS],
+    /// The point a slide on a pad holds, unrounded, so small moves add up across a sample's beat steps.
+    xy_live: Option<(Target, (f32, f32))>,
+    /// The pad the wheel last turned, and when, to show its point a moment.
+    xy_wheeled: Option<(Target, std::time::Instant)>,
+    /// The pad last right clicked, and when, for a left press following as both buttons.
+    xy_right: Option<(Target, std::time::Instant)>,
+    /// Whether the last touch was a finger's.
+    fingered: bool,
     /// The Beat FX unit under the mixer, and whether its effect list is open.
     pub beat_fx: BeatFx,
     pub beat_menu: bool,
@@ -2800,6 +2813,11 @@ impl State {
             fx_list_at: [0; DECKS],
             fx_pads: crate::fxpads::load(),
             fx_pad_at: [[None; 8]; DECKS],
+            fx_pad_x: [[None; 8]; DECKS],
+            xy_live: None,
+            xy_wheeled: None,
+            xy_right: None,
+            fingered: false,
             beat_fx: BeatFx::default(),
             beat_menu: false,
             lists_tab: 0,
@@ -9439,6 +9457,9 @@ impl State {
             self.dismiss();
             return;
         }
+        if self.xy_context(target) {
+            return;
+        }
         let now = crate::clock::now();
         let at = now.checked_sub(std::time::Duration::from_millis(LONG_PRESS_MS as u64)).unwrap_or(now);
         self.drags.push(Drag { id: CONTEXT, target, start: (x, y), last: (x, y), moved: false, at });
@@ -11459,7 +11480,11 @@ impl State {
 
     /// Sets control `k` of the picked sound; one ringing on a deck's slot follows at once.
     fn set_sound(&mut self, k: usize, v: f32) {
-        let i = self.sample_pick;
+        self.set_sound_of(self.sample_pick, k, v);
+    }
+
+    /// Sets control `k` of sound `i`; one ringing on a deck's slot follows at once.
+    fn set_sound_of(&mut self, i: usize, k: usize, v: f32) {
         let mut set = self.sound_set(i);
         set[k] = v.clamp(0.0, 1.0);
         self.sound_sets.retain(|s| s.0 != i);
@@ -11581,6 +11606,7 @@ impl State {
         } else {
             self.fx_play(d, self.fx_pads[d][p]);
             self.decks[d].echo = Some(p);
+            self.fx_box_send(d, p);
         }
         self.fx_pad_at[d][p] = Some(crate::clock::now());
     }
@@ -11743,7 +11769,8 @@ impl State {
         self.fx_pad_at[d][pad] = Some(crate::clock::now());
         let start = djsugar_engine::parameter_defaults(f64::from(k));
         let v = |i: usize| start.get(i).copied().unwrap_or(0.5) as f32;
-        self.fx_xy = Some(FxXy { deck: d, pad, at, xy: (v(0), v(1)) });
+        self.fx_xy = Some(FxXy { deck: d, pad, at, xy: (self.fx_pad_x[d][pad].unwrap_or(v(0)), v(1)) });
+        self.fx_box_send(d, pad);
     }
 
     fn fx_param(&mut self, k: usize, v: f32) {
@@ -11809,6 +11836,10 @@ impl State {
             };
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: crate::clock::now() });
+        self.fingered = id != u64::MAX;
+        if self.xy_both(id, target) {
+            return;
+        }
         self.hands_on(target);
         // A finger on a song's row gets it ready while it is still down: the tap that lifts it starts at once.
         match target {
@@ -11900,6 +11931,7 @@ impl State {
             self.last_press = (!again).then(|| (t, std::time::Instant::now()));
             if again {
                 self.reset(t);
+                self.xy_again(id, t);
             }
             // The player's lists scroll under a finger: what it lands on opens only when it lifts without moving.
             // The visualizer's button likewise, as held it offers its ways instead.
@@ -11916,6 +11948,7 @@ impl State {
                 ))
                 && !Self::waits_for_lift(t)
                 && !self.level_pad(t)
+                && !self.fx_box(t)
             {
                 self.press(t, x, y);
             }
@@ -12106,6 +12139,7 @@ impl State {
                 self.decks[d].key_lock = on;
                 self.send(Command::KeyLock(d, on));
             }
+            Target::PadReset(d, i) => self.xy_reset(Target::Pad(d, i)),
             Target::Pad(d, p) => {
                 self.focus = d;
                 match self.decks[d].mode {
@@ -13319,10 +13353,13 @@ impl State {
             return;
         }
         let strength = |t: Target| matches!(t, Target::SampleSet(_) | Target::FxLevel(..) | Target::FxDelay(..));
-        if let Some(t) = d.target.filter(|&t| self.level_pad(t) || strength(t)) {
-            // A stem pad tapped without a slide mutes or brings back its stem as the finger lifts.
-            if !d.moved && !strength(t) {
+        if let Some(t) = d.target.filter(|&t| self.level_pad(t) || strength(t) || self.xy_pad(t).is_some()) {
+            // A stem pad or FX box tapped without a slide mutes its stem or toggles its effect as the finger lifts.
+            if !d.moved && (self.level_pad(t) || self.fx_box(t)) {
                 self.press(t, d.start.0, d.start.1);
+            }
+            if self.xy_live.is_some_and(|l| l.0 == t) {
+                self.xy_live = None;
             }
             self.save_levels();
         }
@@ -13651,6 +13688,12 @@ impl State {
             return;
         }
         if self.wheel_mods.ctrl && self.listen_zoom(x, y, dy) {
+            return;
+        }
+        if self.prefs.is_none()
+            && let Some(t) = self.hit(x, y)
+            && self.xy_wheel(t, dy)
+        {
             return;
         }
         if self.stage_zoom(x, y, 1.1f32.powf(dy / 44.0)) {
@@ -14086,6 +14129,11 @@ impl State {
         // A strength moves by the finger's travel, fine enough for a single percent, once it is a slide.
         let slid = self.drags.iter().any(|g| g.target == Some(t) && g.moved);
         match t {
+            Target::Pad(..) if self.xy_pad(t).is_some() => {
+                if slid {
+                    self.xy_drag(t, delta, r);
+                }
+            }
             Target::Pad(d, k) if self.level_pad(t) => {
                 if slid {
                     let v = self.decks[d].stem_levels[k] - delta.1 / (r.h * 2.5).max(120.0);
@@ -19800,6 +19848,8 @@ pub(crate) mod tests {
         let distinct: std::collections::HashSet<_> = s.fx_pads[0].iter().collect();
         assert_eq!(distinct.len(), 8, "every box starts with an effect of its own");
         let (x, y) = spot(&s, Target::Pad(0, 7));
+        // Tapped again later: quickly would be a double tap, which resets the box.
+        s.last_press = None;
         s.pointer_down(1, x, y);
         s.pointer_up(1, y);
         assert!(!s.fx[0].0[0].1 && s.decks[0].echo.is_none(), "a second tap stops it, its tail left to ring");
@@ -19876,6 +19926,7 @@ pub(crate) mod tests {
         let (x, y) = spot(&s, Target::Pad(0, 3));
         s.pointer_down(1, x, y);
         s.pointer_up(1, y);
+        s.last_press = None;
         s.pointer_down(1, x, y);
         s.pointer_up(1, y);
         assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (other, true), "tapped again later, the box plays it");

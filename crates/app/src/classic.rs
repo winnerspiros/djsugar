@@ -16,7 +16,8 @@ const ACCENT: u32 = crate::theme::ACCENT;
 const KEY: u32 = rgb(0x8e7cff);
 const CUE: u32 = rgb(0xff9f0a);
 const LOOP_ON: u32 = crate::theme::ACCENT;
-const SAMPLE_ON: u32 = rgb(0x4aa8ff);
+/// A sample pad's colour, lit.
+pub const SAMPLE_ON: u32 = rgb(0x4aa8ff);
 const LINE: u32 = rgb(0x3a3a40);
 const LABEL: u32 = rgb(0x8b8b93);
 
@@ -556,6 +557,9 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize) {
             centred(p, b, st, &label);
         }
         hit(s, b, t);
+        if mode == Mode::Samples {
+            crate::fxpads::xy(p, s, b, t, SAMPLE_ON, 3.0);
+        }
     }
 }
 

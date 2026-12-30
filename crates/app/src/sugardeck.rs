@@ -513,6 +513,9 @@ fn pads(p: &mut Painter, s: &mut State, r: Rect, d: usize, u: f32) {
         }
         centred(p, b, bold(u * 1.05, ink), &label);
         hit(s, b, t);
+        if mode == Mode::Samples {
+            crate::fxpads::xy(p, s, b, t, crate::classic::SAMPLE_ON, u * 0.7);
+        }
     }
 }
 
