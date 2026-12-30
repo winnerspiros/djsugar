@@ -247,3 +247,10 @@ fn the_color_filter_goes_steep_and_sings_as_it_goes_deep() {
     // A quarter of the way, no peak to speak of: a clean roll-off.
     assert!(color_gain(0.375, 1_000.0).abs() < 1.0);
 }
+
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn a_roll_does_not_dip_or_tick_at_its_seams() {
+    let (quietest, click) = dips(Kind::Roll, "roll_16th", &[1.0]);
+    assert!(quietest > -10.0 && click < 4.0, "roll seam: quietest {quietest} dB, click {click} dB");
+}

@@ -3262,7 +3262,21 @@ impl Roll {
         }
         let p = self.pos;
         self.pos += 1;
-        let env = (p as f32 / self.fade).min((slice - p) as f32 / self.fade).min(1.0);
+        let fade = self.fade.min(slice as f32 * 0.25);
+        if !self.reverse && slice + (fade as usize) < self.len {
+            // Each repeat crossfades (equal power) out of the sound that followed the slice into its start, so the
+            // loop never dips to silence at a seam, and the first repeat comes straight out of the live sound.
+            if p as f32 >= fade {
+                return [l[p], r[p]];
+            }
+            // Smoothstep under the sine and cosine: no corner at either end of the fade, so a held tone doesn't tick.
+            let s = p as f32 / fade;
+            let (fade_in, fade_out) = (s * s * (3.0 - 2.0 * s) * std::f32::consts::FRAC_PI_2).sin_cos();
+            // (On the first repeat that is the live sound itself, written just now.)
+            let b = if slice + p < self.recorded { slice + p } else { slice - 1 + p };
+            return [l[p] * fade_in + l[b] * fade_out, r[p] * fade_in + r[b] * fade_out];
+        }
+        let env = (p as f32 / fade).min((slice - p) as f32 / fade).min(1.0);
         let i = if self.reverse { slice - 1 - p } else { p };
         [l[i] * env, r[i] * env]
     }
