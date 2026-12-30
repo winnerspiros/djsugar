@@ -15,6 +15,7 @@ use djsugar_light::patch::{Fixture, Look, Patch};
 use djsugar_light::{artnet, fx, gdtf, ofl, sacn, usb};
 
 pub mod gear;
+pub mod room;
 mod rig;
 pub mod spots;
 pub use rig::Undo;
@@ -576,6 +577,11 @@ pub struct Lights {
     pub undo: Vec<Undo>,
     /// Where home lamps and effect devices stand on the stage, by name.
     pub spots: Vec<spots::Spot>,
+    /// The audio, DJ and microphone gear on the stage.
+    pub room: Vec<room::Gear>,
+    /// The add menu's shelf and what was typed to find gear.
+    pub shelf: room::Cat,
+    pub query: String,
     /// The thing picked on the stage, and the menu it opened.
     pub sel: Option<spots::Obj>,
     pub menu: Option<spots::Menu>,
@@ -736,6 +742,9 @@ impl Default for Lights {
             frames: std::collections::BTreeMap::new(),
             undo: Vec::new(),
             spots: spots::from_rows(&crate::store::load_stage()),
+            room: room::from_rows(&crate::store::load_room()),
+            shelf: room::Cat::Lights,
+            query: String::new(),
             sel: None,
             menu: None,
             adding_at: None,
@@ -1037,19 +1046,22 @@ impl Lights {
         looks
     }
 
-    /// The colour the pixel strips show: the rig's looks averaged, or the screen's when nothing is patched.
+    /// The colour the pixel strips show: the rig's looks averaged, or the home lamps' when nothing is patched.
     fn pixel_colour(&self) -> [f32; 3] {
-        if self.looks.is_empty() {
-            let l = self.flash.look().shown();
-            return [l.r, l.g, l.b].map(|c| f32::from(c) / 255.0);
-        }
+        let lamps;
+        let looks = if self.looks.is_empty() {
+            lamps = self.lamp_looks();
+            &lamps
+        } else {
+            &self.looks
+        };
         let mut sum = [0.0; 3];
-        for l in &self.looks {
+        for l in looks {
             for (s, c) in sum.iter_mut().zip(l.color) {
                 *s += c * l.dimmer.clamp(0.0, 1.0);
             }
         }
-        sum.map(|s| s / self.looks.len() as f32)
+        sum.map(|s| s / looks.len().max(1) as f32)
     }
 
     /// Every universe's channels from the looks of this frame.

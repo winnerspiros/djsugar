@@ -20,6 +20,10 @@ pub enum Obj {
     Lamp(u16),
     /// A special effect device, by its place in the effects engine.
     Fx(u16),
+    /// A venue screen, by its place in the screens' rig.
+    Screen(u16),
+    /// A speaker, headphones, DJ gear or a microphone, by its place among the gear.
+    Gear(u16),
 }
 
 /// A handle on the picked thing, dragged to change one part of where it stands.
@@ -144,6 +148,11 @@ pub fn rows(all: &[Spot]) -> Vec<(String, Vec<String>)> {
 /// The spots back from kept rows; unreadable ones are dropped.
 pub fn from_rows(rows: &[(String, Vec<String>)]) -> Vec<Spot> {
     rows.iter().filter_map(|(n, v)| Spot::from_row(n, v)).collect()
+}
+
+/// A screen's size against its kind's usual one, as the stage sizes it.
+pub fn screen_scale(sc: &crate::video::out::screen::Screen) -> f32 {
+    sc.size[0] / sc.kind.usual().0[0].max(0.01)
 }
 
 /// The model a home lamp is drawn as by its make and zones: strips and panels show each zone.
@@ -282,6 +291,15 @@ impl Lights {
             let model = pose.model.unwrap_or_else(|| fx_model(d.kind));
             out.push(Thing { obj: Obj::Fx(i as u16), at, pose, model, zones: (0, 0) });
         }
+        crate::sugar::lighting::screens::with(|r| {
+            for (i, sc) in r.screens.iter().enumerate() {
+                let pose = Pose { yaw: sc.turn, scale: screen_scale(sc), ..Pose::default() };
+                out.push(Thing { obj: Obj::Screen(i as u16), at: sc.at, pose, model: Model::Screen, zones: (0, 0) });
+            }
+        });
+        for (i, g) in self.room.iter().enumerate() {
+            out.push(Thing { obj: Obj::Gear(i as u16), at: g.at, pose: g.pose, model: g.model(), zones: (0, 0) });
+        }
         out
     }
 
@@ -296,6 +314,10 @@ impl Lights {
             Obj::Fixture(i) => self.patch.fixtures.get(usize::from(i)).map(|f| f.name.clone()),
             Obj::Lamp(i) => self.sets.get(usize::from(i)).map(|s| s.name.clone()),
             Obj::Fx(i) => self.sfx.engine.devices().get(usize::from(i)).map(|d| d.name.clone()),
+            Obj::Screen(i) => {
+                crate::sugar::lighting::screens::with(|r| r.screens.get(usize::from(i)).map(|s| s.name.clone()))
+            }
+            Obj::Gear(i) => self.room.get(usize::from(i)).map(|g| g.name.clone()),
         }
         .unwrap_or_default()
     }
@@ -309,6 +331,21 @@ impl Lights {
             Obj::Fixture(i) => {
                 if let Some(f) = self.patch.fixtures.get_mut(usize::from(i)) {
                     (f.position, f.pose) = (at, pose);
+                }
+                return;
+            }
+            Obj::Screen(i) => {
+                crate::sugar::lighting::screens::with(|r| {
+                    if let Some(sc) = r.screens.get_mut(usize::from(i)) {
+                        let k = pose.scale / screen_scale(sc);
+                        (sc.at, sc.turn, sc.size) = (at, pose.yaw, sc.size.map(|v| v * k));
+                    }
+                });
+                return;
+            }
+            Obj::Gear(i) => {
+                if let Some(g) = self.room.get_mut(usize::from(i)) {
+                    (g.at, g.pose) = (at, pose);
                 }
                 return;
             }
@@ -362,12 +399,14 @@ impl Lights {
         self.push(super::rig::Undo::All(vec![
             super::rig::Undo::Rig(self.patch.fixtures.clone(), self.sfx.engine.devices().to_vec()),
             super::rig::Undo::Spots(self.spots.clone()),
+            super::rig::Undo::Room(self.room.clone()),
         ]));
     }
 
     /// Keeps the places of lamps and devices, and the fixtures with theirs.
     pub fn keep_stage(&mut self) {
         crate::store::save_stage(&rows(&self.spots));
+        crate::store::save_room(&super::room::rows(&self.room));
         self.keep();
     }
 
@@ -386,6 +425,11 @@ impl Lights {
                 self.sfx.picked = Some(usize::from(i));
                 self.sfx.remove();
                 self.sfx.save();
+            }
+            Obj::Screen(i) => crate::sugar::lighting::screens::with(|r| r.remove(usize::from(i))),
+            Obj::Gear(i) => {
+                self.mark_stage();
+                self.room.remove(usize::from(i));
             }
         }
         self.select(None);
@@ -417,6 +461,25 @@ impl Lights {
                 self.select(Some(Obj::Fx(n as u16)));
                 self.put(Obj::Fx(n as u16), beside, t.pose);
             }
+            Obj::Screen(i) => {
+                let n = crate::sugar::lighting::screens::with(|r| {
+                    let mut copy = r.screens.get(usize::from(i))?.clone();
+                    copy.name = format!("{} copy", copy.name);
+                    r.add(copy);
+                    Some(r.screens.len() - 1)
+                });
+                let Some(n) = n else { return false };
+                self.select(Some(Obj::Screen(n as u16)));
+                self.put(Obj::Screen(n as u16), [t.at[0] + t.pose.scale * 1.2, t.at[1], t.at[2]], t.pose);
+            }
+            Obj::Gear(i) => {
+                let Some(mut g) = self.room.get(usize::from(i)).cloned() else { return false };
+                self.mark_stage();
+                g.name = super::room::fresh_name(&self.room, g.kind);
+                g.at = beside;
+                self.room.push(g);
+                self.select(Some(Obj::Gear((self.room.len() - 1) as u16)));
+            }
             Obj::Lamp(_) => {
                 self.note = "A lamp is one device: add another from LAMPS".into();
                 return false;
@@ -437,6 +500,7 @@ impl Lights {
                 }
             }
             Some(Obj::Fx(_)) => self.note = "Effects fire from their pad, never from a test".into(),
+            Some(Obj::Screen(_) | Obj::Gear(_)) => self.note = "Only lights flash to be found".into(),
             None => {}
         }
     }
@@ -474,6 +538,8 @@ impl Lights {
             (Obj::Fixture(a), Obj::Fixture(b)) if a > b => Some(Obj::Fixture(a - 1)),
             (Obj::Lamp(a), Obj::Lamp(b)) if a > b => Some(Obj::Lamp(a - 1)),
             (Obj::Fx(a), Obj::Fx(b)) if a > b => Some(Obj::Fx(a - 1)),
+            (Obj::Screen(a), Obj::Screen(b)) if a > b => Some(Obj::Screen(a - 1)),
+            (Obj::Gear(a), Obj::Gear(b)) if a > b => Some(Obj::Gear(a - 1)),
             (a, b) if a == b => None,
             (a, _) => Some(a),
         };

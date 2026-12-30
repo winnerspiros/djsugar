@@ -203,6 +203,7 @@ const KITS: [&str; 6] = ["LASER", "FX STROBE", "HAZE", "FLAME", "SPARKS", "CONFE
 pub mod desk;
 mod edit;
 mod gear;
+mod room;
 mod kit;
 pub mod lamplive;
 mod mi;
@@ -1660,6 +1661,24 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
         let (patch, looks) = (&l.patch, &l.looks[..]);
         let fx = l.sfx.engine.state(crate::clock::now());
         let things = l.things();
+        let cover: Vec<super::stage3d::Cover> = l
+            .room
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| {
+                let (wide, tall, reach) = g.kind.coverage()?;
+                let picked = l.sel == Some(crate::lights::spots::Obj::Gear(i as u16));
+                let lift = if g.model() == djsugar_light::place::Model::LineArray { -0.8 } else { 0.3 * g.pose.scale };
+                Some(super::stage3d::Cover {
+                    at: [g.at[0], g.at[1] + lift, g.at[2]],
+                    dir: g.facing(),
+                    wide,
+                    tall,
+                    reach,
+                    picked,
+                })
+            })
+            .collect();
         let st = super::stage3d::Stage {
             venue: &venue,
             cam,
@@ -1668,6 +1687,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             lamps: &lamps,
             phone: l.phone_zone(),
             things: &things,
+            cover: &cover,
             sel: l.sel,
             fx: &fx,
             killed: l.sfx.engine.killed(),
@@ -2115,6 +2135,37 @@ mod tests {
         s.lights.flat = false;
         s.lights.select(Some(crate::lights::spots::Obj::Fx(0)));
         picture(&mut s, "stage_3d_smoke_picked");
+        use crate::lights::room::{Cat, Layout};
+        let room = s.lights.venue().size;
+        s.lights.room.extend(Layout::ClubPa.gear(room));
+        let top = crate::lights::spots::Obj::Gear(0);
+        s.lights.select(Some(top));
+        picture(&mut s, "gear_3d_club");
+        s.lights.flat = true;
+        picture(&mut s, "gear_2d_club");
+        s.lights.flat = false;
+        for (tab, name) in [(0u8, "gear_menu_look"), (1, "gear_menu_output"), (2, "gear_menu_control")] {
+            s.lights.menu = Some(crate::lights::spots::Menu { obj: top, at: (500.0, 60.0), tab, first: 0 });
+            picture(&mut s, name);
+        }
+        let ears = s.lights.room.iter().position(|g| g.kind.job() == crate::lights::room::Job::Ears).unwrap_or(0);
+        let ears = crate::lights::spots::Obj::Gear(ears as u16);
+        s.lights.select(Some(ears));
+        s.lights.menu = Some(crate::lights::spots::Menu { obj: ears, at: (500.0, 60.0), tab: 2, first: 0 });
+        picture(&mut s, "gear_menu_headphones");
+        s.lights.menu = None;
+        s.lights.select(None);
+        s.lights.adding_at = Some((80.0, 40.0));
+        for (shelf, name) in [(Cat::Audio, "picker_speakers"), (Cat::Dj, "picker_dj"), (Cat::Mics, "picker_mics")] {
+            s.lights.shelf = shelf;
+            picture(&mut s, name);
+        }
+        s.lights.query = "sub".into();
+        picture(&mut s, "picker_search");
+        s.lights.query.clear();
+        s.lights.adding_at = None;
+        s.lights.room = Layout::SevenOne.gear(room);
+        picture(&mut s, "gear_3d_seven_one");
     }
 
     fn shown(w: f32, h: f32, page: u8) -> (State, Painter) {

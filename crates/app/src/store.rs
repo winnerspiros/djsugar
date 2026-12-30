@@ -403,6 +403,16 @@ pub fn load_stage() -> Vec<(String, Vec<String>)> {
     load_lists("stage.tsv")
 }
 
+/// The audio, DJ and microphone gear on the stage, one per line: its name, kind, place, pose, binding and
+/// settings.
+pub fn save_room(rows: &[(String, Vec<String>)]) {
+    save_lists("room.tsv", rows);
+}
+
+pub fn load_room() -> Vec<(String, Vec<String>)> {
+    load_lists("room.tsv")
+}
+
 /// Special effect devices, one per line: the name, then its setup.
 pub fn save_sfx(devices: &[(String, Vec<String>)]) {
     save_lists("sfx.tsv", devices);

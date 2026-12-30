@@ -44,6 +44,26 @@ pub enum Act {
     AddFixture(u8),
     AddFx(u8),
     AddLamp,
+    /// The picker's shelf, a screen kind, a piece of gear by its place in every kind, and a room layout.
+    Shelf(u8),
+    AddScreen(u8),
+    AddGear(u16),
+    Layout(u8),
+    /// The gear's binding stepped either way.
+    Bind(i8),
+    /// One of the gear's knobs stepped, by its place in its knobs.
+    Knob(u8, i8),
+    Flip,
+    Limit,
+    SuggestDelay,
+    /// The headphones' cue: a deck cued or not, the cue mix, split cue and level.
+    Cue(u8),
+    HeadMix(i8),
+    HeadSplit,
+    HeadLevel(i8),
+    /// The microphone's gain and talkover.
+    MicGain(i8),
+    Talkover,
 }
 
 /// Rows of channels the control page shows at once.
@@ -54,7 +74,7 @@ const MENU_W: f32 = 380.0;
 const TABS: [&str; 3] = ["LOOK", "OUTPUT", "CONTROL"];
 
 /// The effect kinds the add menu offers, in order.
-const FX: [Fx; 6] = [Fx::Laser, Fx::Strobe, Fx::Hazer, Fx::Flame, Fx::Spark, Fx::Confetti];
+pub(super) const FX: [Fx; 6] = [Fx::Laser, Fx::Strobe, Fx::Hazer, Fx::Flame, Fx::Spark, Fx::Confetti];
 
 /// The models offered for a thing: what a fixture, a lamp or a device can be shown as.
 pub fn models(o: Obj) -> &'static [Model] {
@@ -62,6 +82,8 @@ pub fn models(o: Obj) -> &'static [Model] {
         Obj::Fixture(_) => &place::DMX,
         Obj::Lamp(_) => &place::LAMPS,
         Obj::Fx(_) => &place::SPECIAL,
+        Obj::Screen(_) => &[Model::Screen],
+        Obj::Gear(_) => &place::GEAR,
     }
 }
 
@@ -99,6 +121,12 @@ impl State {
                 (t > 0.0).then(|| [o[0] + d[0] * t, h, o[2] + d[2] * t])
             }
         }
+    }
+
+    /// The floor under a point of the stage, given from its corner.
+    pub(super) fn stage_floor(&self, at: (f32, f32)) -> Option<[f32; 3]> {
+        let (r, v) = self.stage_view()?;
+        self.floor_under(r, &v, (r.x + at.0, r.y + at.1), 0.0)
     }
 
     /// A touch on the stage: a handle of the picked thing takes hold, another thing is picked and held to
@@ -191,6 +219,9 @@ impl State {
     /// The keys on the stage with a thing picked: arrows move it a grid step (with Shift, up and down), R and
     /// Shift+R turn it, S and Shift+S size it, Delete takes it out, D duplicates, F finds it in the room.
     pub(crate) fn stage_key(&mut self, key: Key, m: Mods) -> bool {
+        if self.lights.adding_at.is_some() && self.view == crate::state::View::Light {
+            return self.picker_key(key);
+        }
         let l = &mut self.lights;
         let page_shows = l.page == 4 || l.flat;
         let Some(o) = l.sel.filter(|_| page_shows && self.view == crate::state::View::Light) else { return false };
@@ -293,6 +324,7 @@ impl State {
             Act::Close => {
                 l.menu = None;
                 l.adding_at = None;
+                l.query.clear();
             }
             Act::Add => l.adding_at = Some(l.adding_at.unwrap_or((40.0, 40.0))),
             Act::AddFixture(n) => {
@@ -314,6 +346,7 @@ impl State {
                 l.adding_at = None;
                 l.page = 1;
             }
+            other => self.room_act(other),
         }
     }
 
@@ -331,12 +364,12 @@ fn fixture_channels(l: &crate::lights::Lights, o: Obj) -> Option<usize> {
     Some(l.patch.fixtures.get(usize::from(i))?.mode().channels.len())
 }
 
-fn act_chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, a: Act) {
+pub(super) fn act_chip(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, a: Act) {
     chip(p, s, r, label, on, ACCENT, Lx::Thing(a));
 }
 
 /// A short line in the menu: a label on the left, its value on the right.
-fn row(p: &mut Painter, x: f32, y: f32, w: f32, name: &str, value: &str) {
+pub(super) fn row(p: &mut Painter, x: f32, y: f32, w: f32, name: &str, value: &str) {
     p.text(x, y, SOFT, name);
     let vw = p.text_width(BODY, value);
     p.text_in(x + w - vw.min(w * 0.6), y, w * 0.6, BODY, value);
@@ -416,40 +449,14 @@ pub(super) fn overlay(p: &mut Painter, s: &mut State, r: Rect) {
     if let Some(m) = s.lights.menu {
         menu(p, s, r, m);
     } else if let Some(at) = s.lights.adding_at {
-        add_menu(p, s, r, at);
+        super::room::picker(p, s, box_at(r, at, MENU_W + 160.0, 520.0));
     }
 }
 
-fn box_at(r: Rect, at: (f32, f32), w: f32, h: f32) -> Rect {
+pub(super) fn box_at(r: Rect, at: (f32, f32), w: f32, h: f32) -> Rect {
     let x = (r.x + at.0 + 12.0).min(r.x + r.w - w - 8.0).max(r.x + 8.0);
     let y = (r.y + at.1 - 20.0).min(r.y + r.h - h - 8.0).max(r.y + 8.0);
     Rect::new(x, y, w.min(r.w - 16.0), h.min(r.h - 16.0))
-}
-
-fn add_menu(p: &mut Painter, s: &mut State, r: Rect, at: (f32, f32)) {
-    let b = box_at(r, at, MENU_W, 330.0);
-    panel(p, b, "ADD TO THE STAGE");
-    let (x, w) = (b.x + 14.0, b.w - 28.0);
-    let cw = (w - 12.0) / 3.0;
-    let mut y = b.y + 40.0;
-    p.text(x, y + 10.0, SOFT, "A DMX fixture, patched at the next free address");
-    y += 20.0;
-    let starters: Vec<String> = s.lights.starters.iter().map(|d| d.name.clone()).collect();
-    for (i, name) in starters.iter().enumerate().take(6) {
-        let c = Rect::new(x + (i % 3) as f32 * (cw + 6.0), y + (i / 3) as f32 * (TOUCH + 6.0), cw, TOUCH);
-        act_chip(p, s, c, name, false, Act::AddFixture(i as u8));
-    }
-    y += 2.0 * (TOUCH + 6.0) + 8.0;
-    p.text(x, y + 10.0, SOFT, "An effect machine on its own channels");
-    y += 20.0;
-    for (i, k) in FX.iter().enumerate() {
-        let c = Rect::new(x + (i % 3) as f32 * (cw + 6.0), y + (i / 3) as f32 * (TOUCH + 6.0), cw, TOUCH);
-        act_chip(p, s, c, k.label(), false, Act::AddFx(i as u8));
-    }
-    y += 2.0 * (TOUCH + 6.0) + 6.0;
-    let half = (w - 6.0) / 2.0;
-    act_chip(p, s, Rect::new(x, y, half, TOUCH), "FIND HOME LAMPS", false, Act::AddLamp);
-    act_chip(p, s, Rect::new(x + half + 6.0, y, half, TOUCH), "CLOSE", false, Act::Close);
 }
 
 fn menu(p: &mut Painter, s: &mut State, r: Rect, m: Menu) {
@@ -463,10 +470,12 @@ fn menu(p: &mut Painter, s: &mut State, r: Rect, m: Menu) {
         Obj::Fixture(_) => "DMX fixture",
         Obj::Lamp(_) => "Home lamp",
         Obj::Fx(_) => "Effect machine",
+        Obj::Screen(_) => "Screen",
+        Obj::Gear(i) => s.lights.room.get(usize::from(i)).map_or("Gear", |g| g.kind.name()),
     };
     p.text(x, b.y + 46.0, SOFT, &format!("{kind} · shown as {}", t.model.label()));
     act_chip(p, s, Rect::new(b.x + b.w - TOUCH - 6.0, b.y + 6.0, TOUCH, TOUCH), "×", false, Act::Close);
-    let tabs = if matches!(m.obj, Obj::Fixture(_)) { 3 } else { 2 };
+    let tabs = if matches!(m.obj, Obj::Fixture(_) | Obj::Gear(_)) { 3 } else { 2 };
     let tw = (w - 6.0 * (tabs - 1) as f32) / tabs as f32;
     let ty = b.y + 58.0;
     for (k, &label) in TABS.iter().enumerate().take(tabs) {
@@ -483,6 +492,7 @@ fn menu(p: &mut Painter, s: &mut State, r: Rect, m: Menu) {
     match m.tab {
         0 => look_page(p, s, body, &t),
         1 => output_page(p, s, body, &t),
+        _ if matches!(t.obj, Obj::Gear(_)) => super::room::control_page(p, s, body, &t),
         _ => control_page(p, s, body, &t, m.first),
     }
     let ay = b.y + b.h - TOUCH - 10.0;
@@ -580,11 +590,13 @@ fn output_page(p: &mut Painter, s: &mut State, r: Rect, t: &Thing) {
             let armed = if d.armed { "Armed: fires from its pad" } else { "Safe: arm it on the FX page first" };
             p.text_in(x, y, w, super::Style { colour: if d.armed { AMBER } else { DIM }, ..SOFT }, armed);
         }
+        Obj::Screen(i) => super::room::screen_output(p, x, y, w, usize::from(i)),
+        Obj::Gear(i) => super::room::output_page(p, s, r, usize::from(i)),
     }
     let _ = (EDGE, TEXT);
 }
 
-fn theme_centred(p: &mut Painter, r: Rect, text: &str) {
+pub(super) fn theme_centred(p: &mut Painter, r: Rect, text: &str) {
     crate::theme::centred(p, r, BODY, text);
 }
 
@@ -683,6 +695,7 @@ pub(super) fn draw_plan(p: &mut Painter, s: &State, r: Rect, t: f32) {
                 let level = fx.get(usize::from(i)).map_or(0.0, |f| if on { f.level } else { 0.0 });
                 plan::Shown { color: [1.0; 3], level, pool: None }
             }
+            Obj::Screen(_) | Obj::Gear(_) => plan::Shown { color: [1.0; 3], level: 0.0, pool: None },
         })
         .collect();
     let truss = crate::lights::spots::truss(&venue, &l.patch.fixtures);

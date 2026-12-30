@@ -66,6 +66,8 @@ pub enum Undo {
     Lamps(usize),
     /// Where lamps and effect devices stood.
     Spots(Vec<super::spots::Spot>),
+    /// The audio, DJ and microphone gear as it stood.
+    Room(Vec<super::room::Gear>),
     /// Several steps taken as one.
     All(Vec<Undo>),
 }
@@ -232,6 +234,10 @@ impl Lights {
             Undo::Spots(s) => {
                 self.spots = s;
                 crate::store::save_stage(&super::spots::rows(&self.spots));
+            }
+            Undo::Room(g) => {
+                self.room = g;
+                crate::store::save_room(&super::room::rows(&self.room));
             }
             Undo::All(steps) => steps.into_iter().rev().for_each(|u| self.back(u)),
         }
