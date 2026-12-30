@@ -1671,7 +1671,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
     } else {
         let l = &s.lights;
         let venue = super::stage3d::room(&l.patch);
-        let cam = super::stage3d::eye(&venue, l.orbit);
+        let cam = super::stage3d::eye(&venue, l.orbit, l.zoom);
         let lamps = l.lamp_looks();
         let (patch, looks, picked) = (&l.patch, &l.looks[..], l.picked);
         let fx = l.sfx.engine.state(crate::clock::now());
@@ -1856,6 +1856,17 @@ impl State {
         self.console.tick(m.beat, master, blackout);
         self.console.lay(&mut self.lights.looks);
         self.lights.tick();
+        let l = &mut self.lights;
+        l.zoom += (l.zoom_to - l.zoom) * 0.3;
+    }
+
+    /// The stage's eye at `zoom` spread by `by`: there at once under a pinch's fingers, eased to under a wheel.
+    pub(crate) fn stage_spread(&mut self, zoom: f32, by: f32, at_once: bool) {
+        let l = &mut self.lights;
+        l.zoom_to = super::stage3d::zoomed(zoom, by);
+        if at_once {
+            l.zoom = l.zoom_to;
+        }
     }
 
     pub(crate) fn light_press(&mut self, t: Lx, x: f32, y: f32) {
@@ -1914,7 +1925,7 @@ impl State {
             }
             Lx::Move(u, a) => l.shift(i32::from(u), i32::from(a)),
             Lx::Flat => l.flat = !l.flat,
-            Lx::Cam(k) => l.orbit = super::stage3d::VIEWS[usize::from(k).min(2)].1,
+            Lx::Cam(k) => (l.orbit, l.zoom_to) = (super::stage3d::VIEWS[usize::from(k).min(2)].1, 1.0),
             Lx::Library => {
                 l.adding = false;
                 l.open_library();
@@ -2541,5 +2552,40 @@ mod tests {
         assert!(lit.dimmer > 0.5, "lit on the beat: {}", lit.dimmer);
         s.lights.frame(crate::lights::Music { beat: 0.5, ..s.lights.music });
         assert_eq!(s.lights.lamp_looks()[1].dimmer, 0.0, "dark between beats");
+    }
+
+    #[test]
+    fn two_fingers_spread_on_the_stage_bring_it_nearer_and_a_pinch_backs_off_within_bounds() {
+        let (mut s, _) = shown(1280.0, 800.0, 4);
+        let r = s.rect_of(Target::Light(Lx::Stage)).unwrap();
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let was = s.lights.orbit;
+        s.pointer_down(1, cx - 20.0, cy);
+        s.pointer_down(2, cx + 20.0, cy);
+        s.pointer_move(1, cx - 40.0, cy);
+        s.pointer_move(2, cx + 40.0, cy);
+        assert!((s.lights.zoom - 0.5).abs() < 1e-3, "spread to twice the gap, half as far: {}", s.lights.zoom);
+        assert_eq!(s.lights.orbit, was, "a pinch does not turn the stage");
+        s.pointer_move(1, cx - 1.0, cy);
+        s.pointer_move(2, cx + 1.0, cy);
+        assert_eq!(s.lights.zoom, super::super::stage3d::ZOOM.1, "pinched shut, as far as it goes");
+        s.pointer_up(1, cy);
+        s.pointer_up(2, cy);
+        assert!(s.lights.stage_pinch.is_none());
+    }
+
+    #[test]
+    fn the_wheel_over_the_stage_eases_it_nearer_and_stops_at_the_nearest() {
+        let (mut s, _) = shown(1280.0, 800.0, 4);
+        let r = s.rect_of(Target::Light(Lx::Stage)).unwrap();
+        let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        s.wheel(cx, cy, 44.0);
+        assert!(s.lights.zoom_to < 1.0 && s.lights.zoom == 1.0, "aimed nearer, not jumped");
+        s.light_tick();
+        assert!(s.lights.zoom < 1.0 && s.lights.zoom > s.lights.zoom_to, "on its way");
+        for _ in 0..100 {
+            s.wheel(cx, cy, 44.0);
+        }
+        assert_eq!(s.lights.zoom_to, super::super::stage3d::ZOOM.0);
     }
 }

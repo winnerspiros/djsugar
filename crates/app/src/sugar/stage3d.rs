@@ -42,9 +42,19 @@ pub fn room(patch: &Patch) -> Venue {
     Venue::template(if patch.fixtures.is_empty() { Template::Bar } else { Template::Stage })
 }
 
-/// The eye for a room, turned and lifted by `orbit`.
-pub fn eye(venue: &Venue, (yaw, pitch): (f32, f32)) -> Camera {
-    Camera { yaw, pitch, ..Camera::preset(venue, View::Crowd) }
+/// The nearest and farthest the eye comes, as shares of a preset's distance.
+pub const ZOOM: (f32, f32) = (0.3, 2.5);
+
+/// The eye for a room, turned and lifted by `orbit` and at `zoom` of a preset's distance.
+pub fn eye(venue: &Venue, (yaw, pitch): (f32, f32), zoom: f32) -> Camera {
+    let preset = Camera::preset(venue, View::Crowd);
+    Camera { yaw, pitch, distance: preset.distance * zoom.clamp(ZOOM.0, ZOOM.1), ..preset }
+}
+
+/// The zoom after a spread by `by`, the fingers' gap now over then: spread twice as wide, the eye comes twice
+/// as near; pinched, it backs off.
+pub fn zoomed(zoom: f32, by: f32) -> f32 {
+    (zoom / by.max(0.01)).clamp(ZOOM.0, ZOOM.1)
 }
 
 /// The camera presets as orbits: front, from above, from the side.
@@ -629,6 +639,16 @@ mod tests {
     }
 
     #[test]
+    fn a_spread_brings_the_eye_nearer_and_never_past_its_bounds() {
+        let venue = room(&Patch::default());
+        let far = eye(&venue, VIEWS[0].1, 1.0).distance;
+        assert!((eye(&venue, VIEWS[0].1, zoomed(1.0, 2.0)).distance - far * 0.5).abs() < 1e-4);
+        assert_eq!(zoomed(1.0, 100.0), ZOOM.0);
+        assert_eq!(zoomed(1.0, 0.0), ZOOM.1);
+        assert_eq!(eye(&venue, VIEWS[0].1, 9.0).distance, far * ZOOM.1);
+    }
+
+    #[test]
     fn colours_are_full_strength_with_their_level_apart() {
         assert_eq!(tone([0.5, 0.25, 0.0], 1.0), ([1.0, 0.5, 0.0], 0.5));
         assert_eq!(tone([0.0; 3], 1.0).1, 0.0, "black is no light");
@@ -688,7 +708,7 @@ mod tests {
         let venue = room(&patch);
         let lamps = [Look { dimmer: 1.0, color: [1.0, 0.4, 0.1], ..Look::default() }];
         let r = Rect::new(10.0, 20.0, 600.0, 300.0);
-        let cam = eye(&venue, VIEWS[0].1);
+        let cam = eye(&venue, VIEWS[0].1, 1.0);
         let st = Stage {
             venue: &venue,
             cam,
@@ -719,7 +739,7 @@ mod tests {
         let lamps = [Look { dimmer: 1.0, color: [0.2, 0.6, 1.0], ..Look::default() }];
         let st = Stage {
             venue: &venue,
-            cam: eye(&venue, VIEWS[0].1),
+            cam: eye(&venue, VIEWS[0].1, 1.0),
             patch: &patch,
             looks: &[],
             lamps: &lamps,
@@ -767,7 +787,7 @@ mod tests {
             let fx: Vec<special::State> =
                 Fx::ALL.map(|kind| special::State { name: String::new(), kind, armed, level: 1.0, pattern: 0 }).into();
             let patch = Patch::default();
-            let cam = eye(&venue, VIEWS[0].1);
+            let cam = eye(&venue, VIEWS[0].1, 1.0);
             let st = Stage {
                 venue: &venue,
                 cam,
@@ -845,7 +865,7 @@ mod tests {
             p.begin(scale);
             let r = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
             let fx = if name == "fx" { effects.clone() } else { vec![] };
-            let cam = eye(&venue, orbit);
+            let cam = eye(&venue, orbit, 1.0);
             let st = Stage {
                 venue: &venue,
                 cam,

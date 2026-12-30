@@ -11882,7 +11882,7 @@ impl State {
                 return;
             }
         }
-        if self.listen_pinch_starts() || self.wave_pinch_starts(id) {
+        if self.listen_pinch_starts() || self.wave_pinch_starts(id) || self.stage_pinch_starts(id) {
             return;
         }
         if self.naming.is_some() && !matches!(target, Some(Target::NameField | Target::NameDone(_))) {
@@ -13306,6 +13306,11 @@ impl State {
             self.wave_pinched(p);
             return;
         }
+        if self.lights.stage_pinch.is_some_and(|p| p.0.contains(&id)) {
+            self.drags[i].last = (x, y);
+            self.stage_pinched();
+            return;
+        }
         let d = &mut self.drags[i];
         let delta = (x - d.last.0, y - d.last.1);
         d.last = (x, y);
@@ -13393,6 +13398,9 @@ impl State {
         self.listen.liquid.lift(id);
         if self.listen.pinch.is_some_and(|g| g.ids.contains(&id)) {
             self.listen_pinch_ends();
+        }
+        if self.lights.stage_pinch.is_some_and(|p| p.0.contains(&id)) {
+            self.lights.stage_pinch = None;
         }
         // The finger left of a pinch does nothing until it lifts: had it gone on as a drag, the song would leap
         // under a hand that only meant to zoom.
@@ -13683,6 +13691,9 @@ impl State {
         if self.wheel_mods.ctrl && self.listen_zoom(x, y, dy) {
             return;
         }
+        if self.stage_zoom(x, y, 1.1f32.powf(dy / 44.0)) {
+            return;
+        }
         let now = std::time::Instant::now();
         let (x, y) = match self.wheel_last {
             Some((lx, ly, at)) if (now - at).as_secs_f64() < WHEEL_LATCH => (lx, ly),
@@ -13759,6 +13770,49 @@ impl State {
         true
     }
 
+    /// Whether (`x`, `y`) is on the 3D stage as shown.
+    fn on_stage(&self, x: f32, y: f32) -> bool {
+        let shown = self.view == View::Light && self.prefs.is_none() && !self.lights.flat;
+        shown && self.hit(x, y) == Some(Target::Light(crate::sugar::lighting::Lx::Stage))
+    }
+
+    /// A wheel or a trackpad's pinch over the 3D stage eases its eye nearer (`by` above one) or farther. Says
+    /// whether it was over the stage.
+    fn stage_zoom(&mut self, x: f32, y: f32, by: f32) -> bool {
+        if !self.on_stage(x, y) {
+            return false;
+        }
+        self.stage_spread(self.lights.zoom_to, by, false);
+        true
+    }
+
+    /// A second finger on the 3D stage another already turns starts a pinch: from now the two only zoom.
+    fn stage_pinch_starts(&mut self, id: u64) -> bool {
+        if self.lights.flat || self.lights.stage_pinch.is_some() {
+            return false;
+        }
+        let on = |d: &&Drag| d.target == Some(Target::Light(crate::sugar::lighting::Lx::Stage));
+        let Some(b) = self.drags.iter().filter(on).find(|d| d.id == id).map(|d| d.last) else { return false };
+        let Some((other, a)) = self.drags.iter().filter(on).find(|d| d.id != id).map(|d| (d.id, d.last)) else {
+            return false;
+        };
+        let gap = (a.0 - b.0).hypot(a.1 - b.1).max(1.0);
+        self.lights.stage_pinch = Some(([other, id], gap, self.lights.zoom_to));
+        for d in self.drags.iter_mut().filter(|d| d.id == id || d.id == other) {
+            (d.target, d.moved) = (None, true);
+        }
+        true
+    }
+
+    /// The pinch's zoom follows the gap between its fingers.
+    fn stage_pinched(&mut self) {
+        let Some((ids, gap, zoom)) = self.lights.stage_pinch else { return };
+        let at: Vec<(f32, f32)> = self.drags.iter().filter(|d| ids.contains(&d.id)).map(|d| d.last).collect();
+        let [a, b] = at[..] else { return };
+        let now = (a.0 - b.0).hypot(a.1 - b.1).max(1.0);
+        self.stage_spread(zoom, now / gap, true);
+    }
+
     /// The pinch's zoom follows the gap between its fingers, a doubling of the gap a doubling of the zoom.
     fn wave_pinched(&mut self, p: WavePinch) {
         let at: Vec<(f32, f32)> = self.drags.iter().filter(|d| p.ids.contains(&d.id)).map(|d| d.last).collect();
@@ -13770,6 +13824,9 @@ impl State {
     /// A trackpad's pinch over a waveform zooms it as Ctrl and the wheel do, by the magnification it reports.
     pub fn pinch(&mut self, x: f32, y: f32, by: f32) {
         if self.prepare_pinch(x, None, by) || self.create_pinch(x, y, by) || self.listen_zoom(x, y, by) {
+            return;
+        }
+        if self.stage_zoom(x, y, 1.0 + by) {
             return;
         }
         if self.prefs.is_some() || !matches!(self.hit(x, y), Some(Target::WaveDeck(_) | Target::Overview(_))) {

@@ -530,6 +530,11 @@ pub struct Lights {
     pub flat: bool,
     /// Camera turn and lift of the 3D stage, in radians.
     pub orbit: (f32, f32),
+    /// How near the 3D stage's eye is, as a share of a preset's distance, and where a wheel is easing it to.
+    pub zoom: f32,
+    pub zoom_to: f32,
+    /// Two fingers on the 3D stage: which, the gap between them and the zoom when they met.
+    pub stage_pinch: Option<([u64; 2], f32, f32)>,
     /// The looks worked out last, one per fixture.
     pub looks: Vec<Look>,
     pub music: Music,
@@ -689,6 +694,9 @@ impl Default for Lights {
             page: 0,
             flat: false,
             orbit: (0.5, 0.35),
+            zoom: 1.0,
+            zoom_to: 1.0,
+            stage_pinch: None,
             looks: Vec::new(),
             music: Music::default(),
             born: crate::clock::now(),
