@@ -379,7 +379,6 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     carried(p, s);
     track_menu(p, s, w, h);
     list_menu(p, s, w, h);
-    crate::listen::name_window(p, s, w, h);
     column_menu(p, s, w, h);
     order_menu(p, s, w, h);
     channel_menu(p, s, w, h);
@@ -397,6 +396,8 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     crate::prefs::overlay(p, s, w, h);
     crate::prefs::bar_menus(p, s, w, h);
     crate::editor_ui::draw(p, s, w, h);
+    // The name window is asked for from anywhere, settings too, so it is drawn and hit over all of them.
+    crate::listen::name_window(p, s, w, h);
     // The equalizer's sheet over everything, settings included, so Back from it lands where it was opened.
     crate::listen::equalizer::paint(p, s, w, h);
 }

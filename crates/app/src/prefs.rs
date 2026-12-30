@@ -496,7 +496,8 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         Row::Route(_) => 56.0,
         Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) | Row::BindFind | Row::BindAsk => 52.0,
         Row::Updates => updates_h(&crate::update::now()),
-        Row::Service(_) | Row::ModService(_) => SERVICE_H,
+        Row::Service(_) => SERVICE_H,
+        Row::ModService(_) => MOD_H,
     }
 }
 
@@ -1054,6 +1055,8 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
 
 /// How tall a streaming service's row is.
 const SERVICE_H: f32 = 74.0;
+/// A service mod's row: as a service's, with a second line for what its songs come under.
+const MOD_H: f32 = SERVICE_H + 17.0;
 
 /// What a service's row says of its account.
 fn account_line(s: &State, sv: crate::hub::Service) -> String {
@@ -1129,7 +1132,7 @@ fn row_button(p: &mut Painter, s: &mut State, r: Rect, right: f32, t: Target, la
 /// An installed service mod: its name, maker and version, its key's state, and Enter key, Remove and Hide.
 fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Style, Style)) -> f32 {
     use crate::mods::service::Login;
-    let Some(m) = crate::mods::service::installed().get(usize::from(n)).cloned() else { return SERVICE_H };
+    let Some(m) = crate::mods::service::installed().get(usize::from(n)).cloned() else { return MOD_H };
     let hidden = !crate::services::key_shown(&m.key());
     let sw = Rect::new(r.x + r.w - 38.0, r.y + (SERVICE_H - 22.0) * 0.5, 38.0, 22.0);
     let mut right = hide_switch(p, s, r, (sw, small), (1100 + u32::from(n), hidden), Target::ModHide(n));
@@ -1148,9 +1151,19 @@ fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Styl
     let name = Style { colour: if hidden { theme::DIM } else { title.colour }, ..title };
     p.text_in(r.x, r.y + 22.0, tw, name, &format!("{}  ·  mod {} by {}", m.name, m.version, m.author));
     p.text_in(r.x, r.y + 40.0, tw, small, &account);
-    p.text_in(r.x, r.y + 57.0, tw, small, &crate::services::gives_words(m.gives, &m.terms));
-    p.rect(r.x, r.y + SERVICE_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
-    SERVICE_H
+    let gives = crate::services::gives_words(m.gives, &m.terms);
+    let (first, rest) = two_lines(&gives, |t| p.text_width(small, t) <= tw);
+    p.text_in(r.x, r.y + 57.0, tw, small, first);
+    p.text_in(r.x, r.y + 74.0, tw, small, rest);
+    p.rect(r.x, r.y + MOD_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    MOD_H
+}
+
+/// `text` cut after the most whole words that `fits` one line, and what is left for the next.
+fn two_lines(text: &str, fits: impl Fn(&str) -> bool) -> (&str, &str) {
+    let ends = text.match_indices(' ').map(|(at, _)| at).chain([text.len()]);
+    let at = ends.take_while(|&at| fits(&text[..at])).last().unwrap_or(text.len());
+    (&text[..at], text[at..].trim_start())
 }
 
 /// A setting: its title and what it does, the control on the right, or under them the row's whole width where
@@ -1466,6 +1479,30 @@ mod tests {
 
     fn painter() -> Painter {
         Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")))
+    }
+
+    #[test]
+    fn a_long_description_breaks_between_words_onto_a_second_line() {
+        let fits = |t: &str| t.len() <= 12;
+        assert_eq!(two_lines("Search, Audio. CC BY 3.0", fits), ("Search,", "Audio. CC BY 3.0"));
+        assert_eq!(two_lines("Search", fits), ("Search", ""));
+    }
+
+    #[test]
+    fn the_name_window_opened_from_settings_is_over_them_and_hit_first() {
+        for (w, h, scale) in [(1920.0, 1080.0, 1.0), (1080.0 / 1.18, 2316.0 / 1.18, 1.18)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            let mut p = painter();
+            s.prefs = Some(0);
+            s.naming = Some(crate::state::Shelf::Tracks);
+            s.naming_lastfm = true;
+            p.begin(scale);
+            crate::sugar::paint(&mut p, &mut s, w, h);
+            let done = s.hits.iter().rev().find(|h| h.target == Target::NameDone(true)).expect("the window is drawn").rect;
+            let (x, y) = (done.x + done.w * 0.5, done.y + done.h * 0.5);
+            let top = s.hits.iter().rev().find(|h| (h.rect.x..h.rect.x + h.rect.w).contains(&x) && (h.rect.y..h.rect.y + h.rect.h).contains(&y)).map(|h| h.target);
+            assert_eq!(top, Some(Target::NameDone(true)), "{w}x{h}: something is over the name window");
+        }
     }
 
     #[test]
