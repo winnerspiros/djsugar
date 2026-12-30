@@ -208,7 +208,7 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
         .enumerate()
         .map(|(i, (beam, f))| Light { body: body(f.definition.kind, beam.cells), beam, picked: s.picked == Some(i) })
         .collect();
-    for (at, l) in bulbs(s.venue, s.lamps.len()).into_iter().zip(s.lamps) {
+    for (i, (at, l)) in bulbs(s.venue, s.lamps.len()).into_iter().zip(s.lamps).enumerate() {
         let flick = l.strobe <= 0.0 || (s.time * (2.0 + 18.0 * l.strobe)).fract() < 0.35;
         let level = if flick { l.dimmer.clamp(0.0, 1.0) } else { 0.0 };
         let beam = Beam { origin: at, dir: [0.0, -1.0, 0.0], spread: 1.2, color: l.color, level, gobo: 0, cells: 0 };
