@@ -6,6 +6,7 @@ use crate::bridge::Bridge as Control;
 
 mod back;
 mod deck_xy;
+mod extra;
 #[cfg(test)]
 mod flow_set;
 mod karaoke;
@@ -304,6 +305,8 @@ pub enum Target {
     Eq(crate::listen::equalizer::Tap),
     /// Something in the Games tab.
     Games(crate::games::Tap),
+    /// Something in the Extra tab.
+    Extra(crate::extra::Tap),
     /// Settings › Analysis: deletes the kept stems, or the small per-song caches.
     ClearStems,
     ClearSmall,
@@ -877,10 +880,12 @@ pub enum View {
     /// Making music: patterns, a playlist and a mixer.
     Create,
     Games,
+    /// Mods, skins and sample packs from the website.
+    Extra,
 }
 
 impl View {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Ctl,
         Self::Dj,
         Self::Lib,
@@ -891,6 +896,7 @@ impl View {
         Self::Light,
         Self::Create,
         Self::Games,
+        Self::Extra,
     ];
 
     fn name(self) -> &'static str {
@@ -905,6 +911,7 @@ impl View {
             Self::Light => "light",
             Self::Create => "create",
             Self::Games => "games",
+            Self::Extra => "extra",
         }
     }
 
@@ -2374,6 +2381,7 @@ pub struct State {
     /// The Create view's project and state.
     pub create: crate::sugar::create::Create,
     pub games: crate::games::Games,
+    pub extra: crate::extra::Extra,
     /// The lighting console: programmer, pools, cues and playbacks.
     pub console: crate::sugar::lighting::desk::Desk,
     /// The keys of Automix's list in the order they were put on it, for As listed to go back to.
@@ -2846,6 +2854,7 @@ impl State {
             lights: Default::default(),
             create: Default::default(),
             games: Default::default(),
+            extra: Default::default(),
             console: Default::default(),
             queue_listed: crate::store::load_queue().into_iter().map(|t| t.0).collect(),
             net_songs: crate::store::load_net_songs(),
@@ -3399,6 +3408,7 @@ impl State {
         (self.view == View::Games
             && (self.games.karaoke.scroll.moving() || self.karaoke_counting() || self.games.springs.moving()))
             || (self.view == View::Create && self.create_moving())
+            || (self.view == View::Extra && self.extra.moving())
             || (self.prefs.is_some() && (self.prefs_scroll.moving() || self.prefs_motion.moving()))
     }
 
@@ -9646,7 +9656,9 @@ impl State {
             self.type_text(" ");
             return;
         }
-        if !self.typing() && (self.prepare_key(key, m) || self.create_key(key, m) || self.stage_key(key, m)) {
+        if !self.typing()
+            && (self.prepare_key(key, m) || self.create_key(key, m) || self.stage_key(key, m) || self.extra_key(key, m))
+        {
             return;
         }
         if let Some(e) = &mut self.editor {
@@ -12207,11 +12219,13 @@ impl State {
         let target = self.hit(x, y);
         // Touching a list that is gliding stops it; it is not a tap on the song that slid under the finger, so
         // the touch counts as moved and lifting it plays nothing.
-        let caught =
-            (self.view == View::Lib && self.listen.catch()) || (self.prefs.is_some() && self.prefs_scroll.catch()) || {
+        let caught = (self.view == View::Lib && self.listen.catch())
+            || (self.prefs.is_some() && self.prefs_scroll.catch())
+            || {
                 let k = &mut self.games.karaoke;
                 self.view == View::Games && k.sing.is_none() && k.scroll.catch()
-            };
+            }
+            || (self.view == View::Extra && self.extra.scroll.catch());
         self.drags.retain(|d| d.id != id);
         self.drags.push(Drag { id, target, start: (x, y), last: (x, y), moved: caught, at: crate::clock::now() });
         self.fingered = id != u64::MAX;
@@ -12481,6 +12495,7 @@ impl State {
             Target::Games(crate::games::Tap::Karaoke(crate::games::karaoke::Tap::Slide(w))) => self.karaoke_slide(w, x),
             Target::Games(crate::games::Tap::Karaoke(k)) if k.on_lift() => {}
             Target::Games(t) => self.games_tap(t),
+            Target::Extra(_) => {}
             Target::Prepare(t) => {
                 self.prepare.mix.tap = (x, y);
                 self.prepare_press(t);
@@ -13855,6 +13870,15 @@ impl State {
         if let Some(Target::Light(t)) = d.target {
             self.light_release(t);
         }
+        if let Some(Target::Extra(t)) = d.target {
+            if self.extra.scroll.pulled() {
+                self.extra_tap(crate::extra::Tap::Refresh);
+            }
+            self.extra.scroll.release();
+            if !d.moved {
+                self.extra_tap(t);
+            }
+        }
         if let Some(Target::Games(crate::games::Tap::Karaoke(k))) = d.target
             && k.on_lift()
         {
@@ -14187,6 +14211,8 @@ impl State {
         } else if self.view == View::Lib && self.listen_wheel(x, y, -dy) {
         } else if self.view == View::Games && self.games.karaoke.sing.is_none() {
             self.games.karaoke.scroll.nudge(-dy);
+        } else if self.view == View::Extra {
+            self.extra.scroll.nudge(-dy);
         } else if self.library.hit(x, y) {
             self.scroll_by(-dy);
         } else if matches!(
@@ -14565,6 +14591,9 @@ impl State {
         }
         if let Target::Create(t) = t {
             return self.create_drag(t, x, y);
+        }
+        if let Target::Extra(_) = t {
+            return self.extra.scroll.drag(delta.1);
         }
         if let Target::Games(crate::games::Tap::Karaoke(k)) = t {
             match k {

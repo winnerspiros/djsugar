@@ -323,7 +323,7 @@ pub fn paint(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         row + TOOLBAR
     };
     // The player's and the games' pages scroll up under the bar: there the bar is laid last, over them.
-    let under = matches!(s.view, View::Lib | View::Games) && bar > 0.0;
+    let under = matches!(s.view, View::Lib | View::Games | View::Extra) && bar > 0.0;
     if wide {
         if !under {
             top_bar(p, s, Rect::new(0.0, 0.0, w, bar), INK);
@@ -412,6 +412,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect) {
         View::Light => return lighting::draw(p, s, area),
         View::Create => return create::draw(p, s, area),
         View::Games => return crate::games::draw(p, s, area),
+        View::Extra => return crate::extra::draw(p, s, area),
         _ => {}
     }
     let (w, h) = (area.w, area.y + area.h);
@@ -455,7 +456,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect) {
             waveforms(p, s, Rect::new(0.0, y, w, rest - bar));
             minis(p, s, Rect::new(0.0, h - bar, w, bar));
         }
-        View::Lib | View::Prepare | View::Light | View::Create | View::Games => {}
+        View::Lib | View::Prepare | View::Light | View::Create | View::Games | View::Extra => {}
         View::Fx => {
             let wh = (rest * 0.2).round().clamp(48.0, 90.0);
             waveforms(p, s, Rect::new(0.0, y, w, wh));
@@ -477,7 +478,7 @@ fn views(p: &mut Painter, s: &mut State, area: Rect) {
 
 /// The pages with no decks' tools over them: Prepare and the modes after Listen.
 pub(crate) fn own_page(v: View) -> bool {
-    matches!(v, View::Prepare | View::Light | View::Create | View::Games)
+    matches!(v, View::Prepare | View::Light | View::Create | View::Games | View::Extra)
 }
 
 /// The wide Perform mode: the waveforms, the decks around the mixer, the effects and
@@ -1376,14 +1377,15 @@ fn mark(p: &mut Painter, x: f32, cy: f32) -> f32 {
     cx + rad + 8.0
 }
 
-/// The six modes, in the same order on every bar.
-const MODES: [(&str, View); 6] = [
+/// The seven modes, in the same order on every bar.
+const MODES: [(&str, View); 7] = [
     ("Perform", View::Dj),
     ("Prepare", View::Prepare),
     ("Listen", View::Lib),
     ("Lighting", View::Light),
     ("Create", View::Create),
     ("Games", View::Games),
+    ("Extra", View::Extra),
 ];
 /// Perform's own panes, picked under the modes while Perform is open.
 const PANES: [(&str, View); 5] =
@@ -1448,6 +1450,13 @@ fn mode_icon(p: &mut Painter, v: View, cx: f32, cy: f32, ink: u32) {
             p.outlined(cx - 5.0, cy - 7.0, 10.0, 10.0, 5.0, 0, 1.5, ink);
             p.rect(cx - 2.5, cy + 4.0, 5.0, 1.6, 0.8, ink);
             p.rect(cx - 1.8, cy + 6.2, 3.6, 1.4, 0.7, ink);
+        }
+        View::Extra => {
+            for (dx, dy) in [(-4.5, -4.5), (4.5, -4.5), (-4.5, 4.5)] {
+                p.outlined(cx + dx - 3.5, cy + dy - 3.5, 7.0, 7.0, 2.0, 0, 1.5, ink);
+            }
+            p.rect(cx + 1.0, cy + 3.8, 7.0, 1.5, 0.75, ink);
+            p.rect(cx + 3.8, cy + 1.0, 1.5, 7.0, 0.75, ink);
         }
         View::Create => {
             p.outlined(cx - 8.0, cy - 5.5, 16.0, 11.0, 2.0, 0, 1.5, ink);

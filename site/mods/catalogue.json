@@ -1,0 +1,42 @@
+{
+  "items": [
+    {
+      "author": "DJ Sugar",
+      "builtin": false,
+      "file": "mods/plugins/ccmixter.djsmod",
+      "id": "ccmixter",
+      "kind": "mod",
+      "licence": "Each song keeps its own Creative Commons licence, named on ccmixter.org",
+      "min_app": "0.1.0",
+      "name": "ccMixter",
+      "previews": [],
+      "sha256": "5e82b2e289ad71688a81754d521ac6b1d1745178fc0b5c69b0b2e7b4fbfb9629",
+      "size": 836,
+      "summary": "Search ccMixter's Creative Commons remixes, stems and a cappellas, and play them on the decks.",
+      "version": "1.0.0"
+    },
+    {
+      "author": "DJ Sugar",
+      "builtin": true,
+      "id": "default",
+      "kind": "skin",
+      "licence": "Part of DJ Sugar",
+      "name": "Default",
+      "previews": [],
+      "summary": "The look DJ Sugar ships with: dark glass, pink and the four stem colours.",
+      "version": "1"
+    },
+    {
+      "author": "DJ Sugar",
+      "builtin": true,
+      "id": "oled",
+      "kind": "skin",
+      "licence": "Part of DJ Sugar",
+      "name": "True OLED",
+      "previews": [],
+      "summary": "Every background pure black, so an OLED screen turns those pixels off and saves its battery.",
+      "version": "1"
+    }
+  ],
+  "schema": 1
+}

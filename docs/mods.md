@@ -177,3 +177,60 @@ The shipped mods are built from `res/mods/<id>/` by the app's own zip writer (`m
 ```
 DJSUGAR_WRITE_MODS=1 cargo test -p djsugar --lib the_site_copy
 ```
+
+## The catalogue: `site/mods/catalogue.json`
+
+The app's **Extra** tab (after Games) and the website's Mods page read the same list of what can be downloaded:
+`https://winnerspiros.github.io/djsugar/mods/catalogue.json`. It is made, never written by hand:
+
+```
+cargo xtask catalogue
+```
+
+reads every `.djsmod`, `.djsskin`, `.djspack` and `.djscon` under `site/mods/` (checked by the app's own reader),
+the built-in skins in `res/skins/`, and `site/mods/notes.txt` for each item's summary, licence and previews. The
+test `the_committed_catalogue_matches_the_files_on_the_site` fails when the committed file differs from what the
+files make, so a file added, changed or removed without running it is caught.
+
+```json
+{
+  "schema": 1,
+  "items": [
+    {
+      "id": "ccmixter",
+      "kind": "mod",
+      "name": "ccMixter",
+      "author": "DJ Sugar",
+      "version": "1.0.0",
+      "summary": "Search ccMixter's Creative Commons remixes ...",
+      "size": 1395,
+      "sha256": "64 lowercase hex digits",
+      "file": "mods/plugins/ccmixter.djsmod",
+      "previews": ["img/mods/ccmixter-card.webp"],
+      "min_app": "0.1.0",
+      "licence": "Each song keeps its own Creative Commons licence ...",
+      "builtin": false
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema` | The catalogue's version, now 1. The app refuses a newer one and asks to be updated. |
+| `id` | Letters, digits, `-` and `_`, unique in the list: a mod's `id` from `mod.txt`, else the file's name. |
+| `kind` | `mod`, `skin`, `pack` (shown as Sample packs) or `controller`. Unknown kinds are left out. |
+| `name`, `author`, `version`, `min_app` | From the file's own `mod.txt`, `skin.txt`, `pack.txt` or `controller.txt`. |
+| `summary`, `licence`, `previews` | From `notes.txt`. Previews are paths on the site; at most four are used. |
+| `size`, `sha256` | The file's real size in bytes and SHA-256. The app checks both before it installs anything. |
+| `file` | The download, relative to the site's root. Empty for a built-in skin with no download. |
+| `builtin` | The skin ships inside the app (its `res/skins/<id>` folder): always there, worn from the card, never removed. A file of a built-in skin is named after that folder. |
+
+Fields neither side knows are passed over, so a later schema 1 may add some. The app reads at most 256 KB and 500
+items. It keeps the last good copy, and pictures and downloads, in `extra/` in its data folder. With no network it
+shows that copy with a note.
+
+Installs go through the same import as opening the file, and `extra/installed.txt` records the files each one put
+in. **Uninstall** takes away just those files: skins as Settings deletes them (Default is worn where one was), and
+service mods through their **Remove**. A pack's files are recorded too, so uninstalling a pack takes away what
+it brought and leaves everything else alone. A version newer than the one recorded shows **Update**.

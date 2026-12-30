@@ -14,6 +14,7 @@ mod editor_ui;
 mod emoji;
 mod estimate;
 mod every;
+mod extra;
 mod find;
 mod float;
 mod flow;
@@ -2413,7 +2414,7 @@ fn let_go(data: &'static [u8]) {
 /// Whether the phone may turn upright for the view shown: only Listen and Games lay themselves out for it,
 /// every other mode turns the phone on its side.
 fn may_stand(s: &State) -> bool {
-    !s.mini && matches!(s.view, state::View::Lib | state::View::Games)
+    !s.mini && matches!(s.view, state::View::Lib | state::View::Games | state::View::Extra)
 }
 
 /// The device scale a page is drawn at: the upright pages (the player and Games) share the phone's own larger
@@ -2518,6 +2519,7 @@ mod stand_tests {
         for (view, stands) in [
             (View::Lib, true),
             (View::Games, true),
+            (View::Extra, true),
             (View::Dj, false),
             (View::Wave, false),
             (View::Fx, false),

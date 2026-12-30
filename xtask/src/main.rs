@@ -1,4 +1,4 @@
-//! The repository's own steps, in Rust: `cargo xtask hygiene|guard|android|package|smoke|twin`. Each runs from the
+//! The repository's own steps, in Rust: `cargo xtask hygiene|guard|android|package|smoke|twin|catalogue`. Each runs from the
 //! repository's root wherever it is called from, and exits as the shell scripts it replaced did.
 
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ mod package;
 
 const USAGE: &str = "usage: cargo xtask hygiene | guard [UPSTREAM] | android [--debug-mode] | \
     package linux|macos|windows|ios OUT_DIR | smoke APK OUT_DIR | twin android REF.apk OURS.apk OUT_DIR | \
-    twin linux REF.AppImage OURS_BINARY OUT_DIR | controllers to-djscon|to-xml INPUT... OUT_DIR";
+    twin linux REF.AppImage OURS_BINARY OUT_DIR | controllers to-djscon|to-xml INPUT... OUT_DIR | catalogue";
 
 fn main() -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the repository holds xtask");
@@ -44,9 +44,35 @@ fn main() -> ExitCode {
             ["linux", r, o, out] => done(emu::twin_linux(r, o, Path::new(out))),
             _ => usage(),
         },
+        Some("catalogue") => catalogue(root),
         _ => usage(),
     };
     ExitCode::from(code)
+}
+
+/// Writes `site/mods/catalogue.json` afresh from the files under `site/mods`, through the app's own test of it.
+fn catalogue(root: &Path) -> u8 {
+    let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .args(["test", "--quiet", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args([
+            "-p",
+            "djsugar",
+            "--lib",
+            "--",
+            "--exact",
+            "extra::catalogue::tests::the_committed_catalogue_matches_the_files_on_the_site",
+        ])
+        .env("DJSUGAR_WRITE_CATALOGUE", "1")
+        .status();
+    match status {
+        Ok(s) if s.success() => 0,
+        Ok(_) => 1,
+        Err(e) => {
+            eprintln!("xtask: cargo: {e}");
+            2
+        }
+    }
 }
 
 /// Converts controller mappings with the controllers crate's own converter, paths taken from where it was run.

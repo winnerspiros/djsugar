@@ -1,0 +1,14 @@
+# What the catalogue says of each extra beyond what its own file holds: a line on it, its licence and its
+# preview pictures (paths on the site, comma between). `cargo xtask catalogue` reads this with the files.
+
+[ccmixter]
+summary = Search ccMixter's Creative Commons remixes, stems and a cappellas, and play them on the decks.
+licence = Each song keeps its own Creative Commons licence, named on ccmixter.org
+
+[default]
+summary = The look DJ Sugar ships with: dark glass, pink and the four stem colours.
+licence = Part of DJ Sugar
+
+[oled]
+summary = Every background pure black, so an OLED screen turns those pixels off and saves its battery.
+licence = Part of DJ Sugar

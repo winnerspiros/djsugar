@@ -202,7 +202,7 @@ impl Default for Skin {
 }
 
 /// `a` as a version, `1.2.3` read as numbers, to compare with another.
-fn version(a: &str) -> Vec<u32> {
+pub(crate) fn version(a: &str) -> Vec<u32> {
     a.trim().trim_start_matches('v').split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
 }
 
