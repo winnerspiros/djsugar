@@ -62,7 +62,13 @@ fn engine_bench() {
         }
         reg.get("[Channel1]", "rate").unwrap().set(-0.2);
     };
-    let cases: [(&str, &Setup<'_>); 3] = [("plain", &plain), ("pitched", &pitched), ("keylock", &keylock)];
+    // A hand holding one record at 2.5x, between two of the scratch reader's bands.
+    let scratched = |reg: &ControlRegistry| {
+        reg.get("[Channel1]", "scratch2").unwrap().set(2.5);
+        reg.get("[Channel1]", "scratch2_enable").unwrap().set_bool(true);
+    };
+    let cases: [(&str, &Setup<'_>); 4] =
+        [("plain", &plain), ("pitched", &pitched), ("keylock", &keylock), ("scratched", &scratched)];
     for (name, f) in cases {
         let (ns, hash) = scenario(f);
         println!("engine_bench {name}: {ns:.0} ns/callback of {BUFFER} frames, hash {hash:016x}");

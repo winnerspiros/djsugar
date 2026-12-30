@@ -1122,7 +1122,7 @@ impl FxStation {
                     let velocity = BackSpinMotion::velocity(t / duration, K_BACK_SPIN_PEAK);
                     out_left = self.history.at(0, self.release_read);
                     out_right = self.history.at(1, self.release_read);
-                    self.back_spin_needle.process(&mut out_left, &mut out_right, velocity);
+                    self.back_spin_needle.process(&mut out_left, &mut out_right, velocity, f64::from(self.sample_rate));
                     self.release_read += velocity;
                 }
                 ReleaseType::Echo => {

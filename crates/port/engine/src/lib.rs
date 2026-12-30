@@ -44,6 +44,7 @@ mod tuner;
 mod wasapi;
 pub use deck_eq::{DECK_EQS, set_deck_eq};
 pub use dsp::set_air;
+pub use surface::set_vinyl_sound;
 mod effects;
 pub mod engine;
 // Per-channel and per-step DSP loops read clearest by index.
@@ -60,6 +61,7 @@ pub mod hint;
 pub mod import;
 pub mod inputs;
 pub mod round_trip;
+mod surface;
 /// The time stretch, for offline renders outside the engine.
 pub use djsugar_stretch as stretch;
 /// Timecode vinyl and CD (DVS), for the settings that pick a record.

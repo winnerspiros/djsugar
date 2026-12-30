@@ -176,6 +176,10 @@ const BEND_PER_TICK_PER_SECOND: f64 = 0.0008;
 /// Seconds the rim's speed is averaged over: the
 /// bend follows the hand smoothly and springs back once the rim stops.
 const BEND_SMOOTH: f64 = 0.15;
+/// How fast a slip-mat brings a let-go record to the platter's speed, in normal speeds a second: its felt's
+/// friction (about 0.2) under the record's 180 g, at two thirds of its radius, turns its inertia (0.002 kg m^2)
+/// from a stop to 33 1/3 rpm in about 0.2 s.
+const MAT_CATCH: f64 = 5.0;
 /// Seconds over which the needle's sound comes in under a hand and leaves after it.
 const NEEDLE_FADE: f64 = 0.02;
 /// How long a deck paused with vinyl stop on takes to wind down.
@@ -304,6 +308,8 @@ struct Deck {
     jog_pending: f64,
     /// Seconds the deck stays quiet for after a fast-search jog.
     search_quiet: f64,
+    /// A record let go, being caught by the slip-mat: its speed moves to the deck's at [`MAT_CATCH`].
+    catching: bool,
     /// How fast the jog's rim is turning, smoothed, in ticks per second.
     bend_rate: f64,
     /// While slipping (a trick in slip mode, reverseroll, a loop roll):
@@ -420,6 +426,8 @@ struct Deck {
     needle: crate::fxstation::vinylmotion::NeedleShaper,
     /// How much of the output is the needle's, 0 to 1: it fades in and out so touching a record never clicks.
     needle_mix: f32,
+    /// The record's own sound, when asked for (see [`crate::surface`]).
+    surface: crate::surface::Surface,
     /// Stopped, and all its filters have rung out: its strip gives silence without being run.
     quiet: bool,
     /// Where the play position would be now had nothing jumped, while the
@@ -656,6 +664,7 @@ impl Deck {
         self.pos = 0.0;
         self.velocity = 0.0;
         self.jog_pending = 0.0;
+        self.catching = false;
         self.bend_rate = 0.0;
         self.slip = None;
         self.slip_moving = false;
@@ -1473,6 +1482,7 @@ impl Deck {
         if self.c.scratch2_enable.get_bool() {
             // Jog still counts while the wheel is touched: mappings such as
             // the DDJ-FLX4's send SHIFT + turn as fast `jog` steps.
+            self.catching = true;
             return self.c.scratch2.get() + self.jog_step(dt);
         }
         let search = self.c.rate_search.get();
@@ -1490,7 +1500,15 @@ impl Deck {
             v = -v;
         }
         // A jog movement bends the speed while playing and scrubs while stopped.
-        v + self.jog_step(dt)
+        let v = v + self.jog_step(dt);
+        // Let go on a turning platter, the record is caught by the mat; a stopped one holds it where it is.
+        if !self.catching || !self.c.play.get_bool() {
+            self.catching = false;
+            return v;
+        }
+        let (from, reach) = (self.velocity, MAT_CATCH * dt);
+        self.catching = (v - from).abs() > reach;
+        from + (v - from).clamp(-reach, reach)
     }
 
     /// Takes the rim ticks (`jog_bend`) that came in over the last `dt`
@@ -1885,13 +1903,10 @@ const FINE_PHASES: usize = 512;
 
 /// The steps (source frames per output frame) the sinc reader has a table for. A step reads with the first at
 /// or above it, whose low-pass sits at the track's Nyquist over that step: read faster than its rate, a track's top
-/// octave would otherwise fold back down as false highs.
-const SINC_BANDS: [f64; 9] = [1.0, 1.06, 1.12, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0];
-/// The bands for playing, to 2x; those past it are for scratches.
+/// octave would otherwise fold back down as false highs. Slower steps read with the first, which leaves no images.
+const SINC_BANDS: [f64; 12] = [1.0, 1.06, 1.12, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0];
+/// The bands for playing, to 2x; those past it are for scratches and backspins.
 const PLAYING_BANDS: usize = 6;
-/// The slowest step read through the sinc reader; slower, and faster than the last band, a deck is being
-/// scratched or wound, and is read as a record.
-const SINC_SLOWEST: f64 = 0.5;
 
 /// The sinc reader's tables, one a band: for each phase between two frames (and the one past the last, the same
 /// as the first a frame on), a sinc under a Kaiser window, summing to one.
@@ -1941,73 +1956,80 @@ pub(crate) fn warm_sinc() {
     sinc_tables();
 }
 
-/// Reads a stereo frame at a fractional position as [`read`] does, by 72 frames about it instead of four, with one
-/// band's table: a track at another rate than the output's, or sped up, keeps its highs and gains no false ones.
-/// On a frame exactly, it is that frame.
+/// Reads a stereo frame at a fractional position as [`read`] does, by 72 frames about it instead of four: a track
+/// at another rate or speed keeps its highs and gains no false ones; on a frame exactly, it is that frame. A
+/// scratch's blends the bands about its step, `w` of the way to `hi`, so a sweeping speed moves the cut smoothly.
 #[derive(Clone, Copy)]
-pub(crate) struct Sinc(&'static [[f32; FINE_TAPS]]);
+pub(crate) struct Sinc {
+    lo: &'static [[f32; FINE_TAPS]],
+    hi: &'static [[f32; FINE_TAPS]],
+    w: f32,
+}
 
 impl Sinc {
-    /// The reader for `step` source frames per output frame, or none outside [`SINC_SLOWEST`] to the last band.
+    /// The reader for `step` source frames per output frame either way, or none past the playing bands.
     pub(crate) fn at(step: f64) -> Option<Self> {
-        if step < SINC_SLOWEST {
-            return None;
-        }
-        let band = SINC_BANDS[..PLAYING_BANDS].iter().position(|&b| step <= b)?;
-        Some(Self(&sinc_tables()[band]))
+        let band = SINC_BANDS[..PLAYING_BANDS].iter().position(|&b| step.abs() <= b)?;
+        let t = &sinc_tables()[band];
+        Some(Self { lo: t, hi: t, w: 0.0 })
     }
 
-    /// The reader for a scratch at `step` either way: past 2x too, up to the last band and held there; slower than
-    /// [`SINC_SLOWEST`], none, and the record is read by [`read`].
-    pub(crate) fn scratch(step: f64) -> Option<Self> {
-        let step = step.abs();
-        if step < SINC_SLOWEST {
-            return None;
-        }
-        let band = SINC_BANDS.iter().position(|&b| step <= b).unwrap_or(SINC_BANDS.len() - 1);
-        Some(Self(&sinc_tables()[band]))
+    /// The reader for a scratch at `step` either way, to the last band and held there.
+    pub(crate) fn scratch(step: f64) -> Self {
+        let step = step.abs().clamp(1.0, SINC_BANDS[SINC_BANDS.len() - 1]);
+        let hi = SINC_BANDS.iter().position(|&b| step <= b).unwrap_or(0);
+        let lo = hi.saturating_sub(1);
+        let tables = sinc_tables();
+        let w =
+            if hi == lo { 0.0 } else { ((step / SINC_BANDS[lo]).ln() / (SINC_BANDS[hi] / SINC_BANDS[lo]).ln()) as f32 };
+        Self { lo: &tables[lo], hi: &tables[hi], w }
     }
 
-    /// The frame `pos` falls after, the first of the frames read, and the phase's two rows and the weight between.
+    /// The frame `pos` falls after, the first of the frames read, and the phase's row and the weight to the next.
     #[inline]
-    fn place(self, pos: f64) -> (isize, isize, &'static [f32; FINE_TAPS], &'static [f32; FINE_TAPS], f32) {
+    fn place(self, pos: f64) -> (isize, isize, usize, f32) {
         let i = pos.floor() as isize;
         let at = (pos - i as f64) * FINE_PHASES as f64;
         let n = at as usize;
-        (i, i - (FINE_TAPS as isize / 2 - 1), &self.0[n], &self.0[n + 1], (at - n as f64) as f32)
+        (i, i - (FINE_TAPS as isize / 2 - 1), n, (at - n as f64) as f32)
+    }
+
+    /// The taps over `x` at phase `n` and `w` on.
+    #[inline]
+    fn taps(self, x: &[[f32; 2]], n: usize, w: f32) -> [f32; 2] {
+        let y = taps(x, &self.lo[n], &self.lo[n + 1], w);
+        if self.w == 0.0 {
+            return y;
+        }
+        let z = taps(x, &self.hi[n], &self.hi[n + 1], w);
+        [y[0] + (z[0] - y[0]) * self.w, y[1] + (z[1] - y[1]) * self.w]
     }
 
     /// Every tap read from `audio` itself: what [`Self::read_mixed`] is checked against.
     #[cfg(test)]
     pub(crate) fn read<F: Frames + ?Sized>(self, audio: &F, pos: f64) -> [f32; 2] {
-        let (i, first, a, b, w) = self.place(pos);
+        let (i, first, n, w) = self.place(pos);
         if pos == i as f64 {
             return audio.frame_at(i);
         }
         if let Some(x) = audio.span(first, FINE_TAPS) {
-            return taps(x, a, b, w);
+            return self.taps(x, n, w);
         }
-        let mut y = [0.0f32; 2];
-        for k in 0..FINE_TAPS {
-            let x = audio.frame_at(first + k as isize);
-            let h = a[k] + (b[k] - a[k]) * w;
-            y[0] += x[0] * h;
-            y[1] += x[1] * h;
-        }
-        y
+        let x: [[f32; 2]; FINE_TAPS] = std::array::from_fn(|k| audio.frame_at(first + k as isize));
+        self.taps(&x, n, w)
     }
 
     /// The frame at `pos`. Frames are read as one slice where they are one (72 lookups of a chunk each, two decks,
     /// every frame, were most of the decks' time on the phone's slow cores); where not (stems, the restorer's
     /// layer, a gapless join) each is mixed once into `mixed` rather than once for each of the 72 reads taking it.
     pub(crate) fn read_mixed<F: Frames + ?Sized>(self, audio: &F, mixed: &mut Premix, pos: f64) -> [f32; 2] {
-        let (i, first, a, b, w) = self.place(pos);
+        let (i, first, n, w) = self.place(pos);
         if pos == i as f64 {
             return audio.frame_at(i);
         }
         match audio.span(first, FINE_TAPS) {
-            Some(x) => taps(x, a, b, w),
-            None => taps(mixed.frames(audio, first, FINE_TAPS), a, b, w),
+            Some(x) => self.taps(x, n, w),
+            None => self.taps(mixed.frames(audio, first, FINE_TAPS), n, w),
         }
     }
 }
@@ -2430,6 +2452,7 @@ impl Engine {
                 click: None,
                 velocity: 0.0,
                 jog_pending: 0.0,
+                catching: false,
                 search_quiet: 0.0,
                 bend_rate: 0.0,
                 slip: None,
@@ -2490,6 +2513,7 @@ impl Engine {
                 scrub_tone: [0.0; 2],
                 needle: Default::default(),
                 needle_mix: 0.0,
+                surface: Default::default(),
                 quiet: false,
                 expected_pos: None,
                 declick: None,
@@ -3127,7 +3151,7 @@ impl Engine {
                     continue;
                 }
                 let moving = if r.kind.is_some() {
-                    r.filter.v
+                    r.speed
                 } else if playing {
                     d.forward_speed()
                 } else {
@@ -4676,11 +4700,12 @@ impl Engine {
                 && !groove_on[i]
                 && !looper_on[i]
         });
-        // Played forwards at about its own speed (or a track's rate apart), a deck is read through the sinc band for
-        // the fastest step of the buffer; scratched or wound, as a record.
+        let vinyl_sound = crate::surface::vinyl_sound();
+        // Played at about its own speed (or a track's rate apart), a deck is read through the sinc band for the
+        // fastest step of the buffer.
         let sinc: [Option<Sinc>; NUM_DECKS] = std::array::from_fn(|i| {
             let ((v0, v1), ratio) = (plans[i].velocity, plans[i].ratio);
-            Sinc::at(v0.max(v1) * ratio).filter(|_| v0.min(v1) * ratio >= SINC_SLOWEST)
+            Sinc::at(v0.abs().max(v1.abs()) * ratio)
         });
         // At its own speed and rate a deck reads whole frames: a seek or loop's fraction of a frame (inaudible)
         // left every frame of a neutral deck read through the sinc's 72 taps.
@@ -4741,9 +4766,10 @@ impl Engine {
                         None => course,
                     };
                     let g = lerp(p.layer) * p.layer_gain;
-                    let fine = match gesture {
-                        Some(_) => Sinc::scratch(v.abs() * p.ratio),
-                        None => sinc[i],
+                    // A hand, a gesture or a speed past playing's moves the band frame by frame.
+                    let fine = match sinc[i] {
+                        Some(sinc) if !p.scratch => sinc,
+                        _ => Sinc::scratch(v * p.ratio),
                     };
                     let source = |mixed: &mut Premix, pos: f64| match (p.stems, audio.stems()) {
                         (Some((from, to)), Some(stems)) => {
@@ -4752,17 +4778,11 @@ impl Engine {
                             let w = u0 + (u1 - u0) * r;
                             let mix = StemMix::blending(stems, audio, gains, gains, (w, w), 1.0);
                             let mix = layered(mix, audio, (g, g), 1.0);
-                            match fine {
-                                Some(sinc) => sinc.read_mixed(&mix, mixed, pos),
-                                None => read(&mix, pos),
-                            }
+                            fine.read_mixed(&mix, mixed, pos)
                         }
                         _ => {
                             let track = layered(joined(audio, &joins[i]), audio, (g, g), 1.0);
-                            match fine {
-                                Some(sinc) => sinc.read_mixed(&track, mixed, pos),
-                                None => read(&track, pos),
-                            }
+                            fine.read_mixed(&track, mixed, pos)
                         }
                     };
                     s = if p.shifted { d.shifted[f] } else { source(&mut d.mixed, d.pos) };
@@ -4774,10 +4794,7 @@ impl Engine {
                             let (u0, u1) = p.stem_upgrade;
                             let u = u0 + (u1 - u0) * r;
                             let solo = StemMix::solo(stems, audio, w, w, (u, u), 1.0);
-                            match fine {
-                                Some(sinc) => sinc.read_mixed(&solo, &mut d.send_mixed, d.pos),
-                                None => read(&solo, d.pos),
-                            }
+                            fine.read_mixed(&solo, &mut d.send_mixed, d.pos)
                         };
                     }
                     match p.shift_fade {
@@ -4806,11 +4823,16 @@ impl Engine {
                         let was = d.needle_mix;
                         d.needle_mix = if p.scratch { (was + step).min(1.0) } else { (was - step).max(0.0) };
                         let [mut l, mut r] = s;
-                        d.needle.process(&mut l, &mut r, v);
+                        d.needle.process(&mut l, &mut r, v, out_rate);
                         s = [s[0] + (l - s[0]) * d.needle_mix, s[1] + (r - s[1]) * d.needle_mix];
                         if d.needle_mix == 0.0 {
                             d.needle.reset();
                         }
+                    }
+                    if d.surface.sounding(vinyl_sound) {
+                        let (turning, src) = (d.c.play.get_bool(), d.source_rate());
+                        let n = d.surface.frame(vinyl_sound, d.pos, v, turning, src, out_rate);
+                        s = [s[0] + n[0], s[1] + n[1]];
                     }
                     let before = d.pos;
                     d.pos += step;
@@ -5338,6 +5360,9 @@ impl DryChain {
 
 #[cfg(test)]
 mod bench;
+
+#[cfg(test)]
+mod vinyl_render;
 
 #[cfg(test)]
 mod tests {
@@ -8056,7 +8081,7 @@ mod tests {
         assert!(folded < -90.0, "{folded}");
         assert!(before > -10.0, "{before}");
         assert!(kept.abs() < 0.1, "{kept}");
-        assert!(Sinc::at(2.01).is_none() && Sinc::at(0.49).is_none(), "scratching and winding read as a record");
+        assert!(Sinc::at(2.01).is_none(), "faster is a scratch's");
     }
 
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]

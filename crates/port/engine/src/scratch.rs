@@ -744,11 +744,10 @@ mod tests {
 
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     #[test]
-    fn fast_and_reverse_reads_have_a_band() {
+    fn slow_and_reverse_plays_have_a_band_and_scratches_take_the_rest() {
         use crate::engine::Sinc;
         assert!(Sinc::at(3.0).is_none(), "playing keeps to 2x");
-        assert!(Sinc::scratch(-3.0).is_some() && Sinc::scratch(9.0).is_some());
-        assert!(Sinc::scratch(0.2).is_none(), "slow is read as a record");
+        assert!(Sinc::at(-1.5).is_some() && Sinc::at(0.2).is_some() && Sinc::at(0.0).is_some());
     }
 
     #[test]

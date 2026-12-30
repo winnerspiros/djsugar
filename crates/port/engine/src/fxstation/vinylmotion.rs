@@ -1,7 +1,5 @@
 //! Vinyl motion and needle shaper for the Release effects.
 
-use std::f64::consts::PI;
-
 /// The motion of a back spin, in times the normal speed, at t = 0..1 of its length. The
 /// hand catches the record and throws it back (the speed glides through zero, the "zip"
 /// of a real spin), then the platter coasts to a stop against the friction of the mat.
@@ -41,40 +39,104 @@ impl BackSpinMotion {
     const K_BACK_PER_PEAK: f64 = (1.0 - Self::K_CATCH) / 3.0 + Self::K_CATCH / 2.0;
 }
 
-/// How a record played at any speed sounds through a cartridge, as in the scratch engine: the level follows
-/// the stylus velocity (slow is quiet, a stop is silent), and a low pass follows the speed: below 1x it
-/// removes the images a slowed record does not have, above 1x the aliasing of reading faster.
+/// The RIAA playback curve's corners, Hz: poles at 50 and 2122, a zero at 500 (time constants 3180, 318, 75 us).
+const RIAA: [f64; 3] = [50.05, 500.5, 2122.1];
+
+/// A record at `v` times its speed through a cartridge, which reads the groove's velocity, and an RIAA stage meeting
+/// pitches shifted by `v`: `v * D(f) / D(f / v)`, full level far up and `v` low down, so a slow drag is boomy, not
+/// just quiet, and a held record silent.
 #[derive(Clone, Debug, Default)]
 pub struct NeedleShaper {
-    state: [[f32; 4]; 2],
+    /// Each section's state per channel, its coefficients `(b0, b1, a1)`, and the speed they are for: retuned each
+    /// frame the speed moves, as coefficients held for even 8 frames step the sound in a zipper.
+    state: [[f32; 3]; 2],
+    coef: [(f32, f32, f32); 3],
+    speed: Option<f64>,
 }
 
 impl NeedleShaper {
     pub fn reset(&mut self) {
-        self.state = [[0.0; 4]; 2];
+        *self = Self::default();
     }
 
-    /// Shapes a stereo frame read at velocity (times the normal speed).
-    pub fn process(&mut self, left: &mut f32, right: &mut f32, velocity: f64) {
+    /// Shapes a stereo frame read at `velocity` times the normal speed, at `rate` Hz out.
+    pub fn process(&mut self, left: &mut f32, right: &mut f32, velocity: f64, rate: f64) {
         let speed = velocity.abs();
-        let level = speed.min(1.0) as f32;
-        let g = (PI * (0.45 * speed.min(1.0 / speed.max(1e-3))).clamp(0.002, 0.45)).tan() as f32;
-        // Two 2-pole state variable stages (24 dB/oct, Butterworth).
-        const K_DAMPING: f32 = std::f32::consts::SQRT_2;
-        let a1 = 1.0 / (1.0 + g * (g + K_DAMPING));
-        let mut channels = [*left, *right];
-        for c in 0..2 {
-            let mut x = channels[c];
-            for stage in 0..2 {
-                let v1 = a1 * (self.state[c][2 * stage] + g * (x - self.state[c][2 * stage + 1]));
-                let v2 = self.state[c][2 * stage + 1] + g * v1;
-                self.state[c][2 * stage] = 2.0 * v1 - self.state[c][2 * stage];
-                self.state[c][2 * stage + 1] = 2.0 * v2 - self.state[c][2 * stage + 1];
-                x = v2;
-            }
-            channels[c] = level * x;
+        if self.speed != Some(speed) {
+            self.retune(speed, rate);
         }
-        *left = channels[0];
-        *right = channels[1];
+        let level = speed.min(1.0) as f32;
+        for (c, x) in [left, right].into_iter().enumerate() {
+            let mut y = *x;
+            for (s, &(b0, b1, a1)) in self.state[c].iter_mut().zip(&self.coef) {
+                // Transposed direct form II, one pole and one zero.
+                let out = b0 * y + *s;
+                *s = b1 * y - a1 * out;
+                y = out;
+            }
+            *x = y * level;
+        }
+    }
+
+    /// The three shelves of `D(f) / D(f / v)`, each a zero over a pole by the bilinear transform with both
+    /// corners prewarped, so each has the analogue one's gain at DC and far up.
+    fn retune(&mut self, speed: f64, rate: f64) {
+        // Under a quarter speed the shape holds (its corners are under the band by then), as retuning it nearer
+        // zero swings the lifting sections' states by up to 1 / v. Past normal speed the record plays flat: its
+        // lift of up to 9 dB at a backspin's 10x would only crush in the limiter.
+        let v = speed.clamp(0.25, 1.0);
+        let [p1, z, p2] = RIAA;
+        let nyq = rate * 0.49;
+        let k = |hz: f64| 1.0 / (std::f64::consts::PI * hz.min(nyq) / rate).tan();
+        let shelf = |zero: f64, pole: f64| {
+            let (kz, kp) = (k(zero), k(pole));
+            (((1.0 + kz) / (1.0 + kp)) as f32, ((1.0 - kz) / (1.0 + kp)) as f32, ((1.0 - kp) / (1.0 + kp)) as f32)
+        };
+        // The two that lift the highs by 1 / v first, the one cutting them by v last: retuned frame by frame, any
+        // other order swings their states into a zipper 30 dB louder through a scratch's turns.
+        self.coef = [shelf(p2 * v, p2), shelf(p1 * v, p1), shelf(z, z * v)];
+        self.speed = Some(speed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The level a tone at `hz` played at `speed` comes out at, in dB.
+    fn gain_db(speed: f64, hz: f64) -> f64 {
+        let rate = 48_000.0;
+        let mut n = NeedleShaper::default();
+        let (mut peak, frames) = (0.0f32, 48_000);
+        for i in 0..frames {
+            let x = (std::f64::consts::TAU * hz * i as f64 / rate).sin() as f32;
+            let (mut l, mut r) = (x, x);
+            n.process(&mut l, &mut r, speed, rate);
+            if i > frames / 2 {
+                peak = peak.max(l.abs());
+            }
+        }
+        20.0 * f64::from(peak).log10()
+    }
+
+    /// The RIAA playback curve's gain at `hz`.
+    fn riaa(hz: f64) -> f64 {
+        let [p1, z, p2] = RIAA;
+        let at = |c: f64| (1.0 + (hz / c).powi(2)).sqrt();
+        at(z) / (at(p1) * at(p2))
+    }
+
+    #[test]
+    fn a_record_played_slower_follows_the_riaa_arithmetic_and_faster_plays_flat() {
+        for hz in [60.0, 1_000.0] {
+            assert!(gain_db(1.0, hz).abs() < 0.05);
+        }
+        for (speed, hz) in [(0.5, 40.0), (0.5, 1_000.0), (0.5, 5_000.0), (0.3, 300.0)] {
+            let want = 20.0 * (speed * riaa(hz) / riaa(hz / speed)).log10();
+            let got = gain_db(speed, hz);
+            assert!((got - want).abs() < 0.3, "{speed}x {hz} Hz: {got:.2} dB, {want:.2} wanted");
+        }
+        assert!(gain_db(2.0, 100.0).abs() < 0.05 && gain_db(2.0, 5_000.0).abs() < 0.05, "faster plays flat");
+        assert!(gain_db(0.0, 1_000.0) < -120.0, "a held record is silent");
     }
 }

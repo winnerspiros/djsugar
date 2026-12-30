@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use djsugar_control::{Behavior, ConfigKey, ControlHandle, ControlRegistry};
-use djsugar_engine::ramp::AlphaBeta;
 
 use crate::pickup::{self, Takeover};
 
@@ -279,7 +278,32 @@ impl Scratch {
     }
 }
 
-const SCRATCH_DT: f64 = djsugar_engine::ramp::RAMP_DT;
+/// The scratch filter's step, in seconds.
+const SCRATCH_DT: f64 = 0.001;
+
+/// An alpha-beta filter turning jog wheel ticks into a smooth playback speed, as mappings' `scratchEnable` asks.
+#[derive(Clone, Copy, Debug, Default)]
+struct AlphaBeta {
+    dt: f64,
+    x: f64,
+    v: f64,
+    alpha: f64,
+    beta: f64,
+}
+
+impl AlphaBeta {
+    fn init(&mut self, dt: f64, v: f64, alpha: f64, beta: f64) {
+        *self = Self { dt, x: 0.0, v, alpha, beta };
+    }
+
+    fn observation(&mut self, dx: f64) {
+        let predicted_x = self.x + self.dt * self.v;
+        let residual = dx - predicted_x;
+        self.x = predicted_x + residual * self.alpha;
+        self.v += residual * self.beta / self.dt;
+        self.x -= dx;
+    }
+}
 /// DJ Sugar: how much faster the scratch filter's quick twin follows the wheel than the mapping's own filter (alpha
 /// times this, beta times its square). With the stock mappings' usual 1/8 and 1/256 the deck heard a hand's change of speed about
 /// 26 ms late and a fast baby scratch at two thirds of its speed; the twin halves that lag.
