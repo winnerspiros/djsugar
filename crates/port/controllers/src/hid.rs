@@ -138,13 +138,11 @@ pub type HidMapping = (String, std::path::PathBuf, Vec<Product>);
 
 /// The HID mappings in `dir` (`*.hid.xml`).
 pub fn list_mappings(dir: &std::path::Path) -> Vec<HidMapping> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<_> = entries
-        .flatten()
+    let mut v: Vec<_> = crate::mapping_dirs(dir)
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
         .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(".hid.xml"))
+        .filter(|p| p.to_string_lossy().ends_with(".hid.xml") || crate::djscon::is_hid_package(p))
         .filter_map(|p| {
             let m = crate::Mapping::load(&p).ok()?;
             (!m.products.is_empty()).then_some((m.name, p, m.products))

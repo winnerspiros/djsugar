@@ -1662,7 +1662,7 @@ fn settings(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &
 fn editor(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mut Vec<String>) {
     use djsugar_controllers::format::DjSugarMapping;
     let res = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../res/controllers");
-    let k2 = match DjSugarMapping::read(&res.join("Allen and Heath Xone K2 - 2 Decks.djsugar-mapping")) {
+    let k2 = match DjSugarMapping::read(&res.join("k2-2decks.djsugar-mapping")) {
         Ok(m) => m,
         Err(why) => return faults.push(format!("{name}: no K2 mapping: {why}")),
     };
@@ -1690,12 +1690,12 @@ fn editor(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: &mu
     // Stock controllers drawn as themselves, moving as the hardware is played.
     let live: [(&str, &[[u8; 3]]); 4] = [
         (
-            "Pioneer-DDJ-400.midi.xml",
+            "ctl400.midi.xml",
             &[[0xB0, 0x13, 0x60], [0xB0, 0x07, 0x7F], [0x90, 0x0B, 0x7F], [0xB0, 0x21, 0x05], [0xB6, 0x1F, 0x20]],
         ),
-        ("Numark-Mixtrack-3.midi.xml", &[[0xB1, 0x05, 0x70], [0xB0, 0x07, 0x30]]),
-        ("Hercules_DJControl_Inpulse_500.midi.xml", &[]),
-        ("Denon-MC7000.midi.xml", &[]),
+        ("mt3.midi.xml", &[[0xB1, 0x05, 0x70], [0xB0, 0x07, 0x30]]),
+        ("inp500.midi.xml", &[]),
+        ("mc7000.midi.xml", &[]),
     ];
     for (file, msgs) in live {
         let Ok(stock) = djsugar_controllers::Mapping::load(&res.join(file)) else {

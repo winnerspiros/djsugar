@@ -196,7 +196,7 @@ impl Controller {
             .any(|g| names_decks_3_4(g));
         let mut sources = Vec::new();
         for file in &mapping.scripts {
-            let source = std::fs::read_to_string(&file.path).map_err(|e| format!("{}: {e}", file.path.display()))?;
+            let source = file.text()?;
             four_decks |= names_decks_3_4(&source);
             sources.push((file, source));
         }

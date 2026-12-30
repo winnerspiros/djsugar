@@ -18,6 +18,25 @@ pub fn set_log(log: fn(&str)) {
     let _ = LOG.set(log);
 }
 
+static OWN: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Where the DJ's own mappings are: `.djscon` packages and XML mappings there are offered beside the built-in ones,
+/// XML ones taken in as packages first.
+pub fn set_own_dir(dir: std::path::PathBuf) {
+    for (name, taken) in djscon::take_in_loose(&dir) {
+        match taken {
+            Ok(p) => tell(&format!("{name} is now {}", p.display())),
+            Err(why) => tell(&format!("{name} could not be taken in: {why}")),
+        }
+    }
+    let _ = OWN.set(dir);
+}
+
+/// The folders mappings are listed from: `dir`, then the DJ's own.
+fn mapping_dirs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::iter::once(dir.to_path_buf()).chain(OWN.get().filter(|o| o.as_path() != dir).cloned()).collect()
+}
+
 pub(crate) fn tell(text: &str) {
     match LOG.get() {
         Some(log) => log(text),
@@ -31,6 +50,7 @@ macro_rules! say {
 pub(crate) use say;
 
 mod controller;
+pub mod djscon;
 pub mod format;
 pub mod hid;
 mod host;
@@ -49,6 +69,7 @@ pub mod share;
 pub mod surface;
 pub mod ump;
 pub mod usb;
+mod zip;
 
 use std::path::PathBuf;
 
@@ -59,6 +80,15 @@ pub use manager::{
     list_mappings, match_mapping,
 };
 pub use mapping::Mapping;
+
+/// A built-in mapping's file name now, given the one it had before the built-ins took code names: choices and the DJ's
+/// own mappings saved before still find theirs.
+pub fn current_file(file: &str) -> &str {
+    include_str!("../../../../res/controllers-renamed.tsv")
+        .lines()
+        .find_map(|l| l.split_once('\t').filter(|(old, _)| *old == file).map(|(_, new)| new))
+        .unwrap_or(file)
+}
 
 /// Whether `port` is a MIDI port the computer makes rather than a controller: macOS's Network Session and IAC Driver,
 /// Windows' GS Wavetable synth, Linux's Midi Through. They're never mapped on their own, and the mapping wizard doesn't
@@ -88,7 +118,15 @@ pub fn default_mappings_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod system_port_tests {
-    use super::is_system_port;
+    use super::{current_file, is_system_port};
+
+    #[test]
+    fn old_built_in_file_names_lead_to_the_new_ones() {
+        assert_eq!(current_file("Pioneer-DDJ-FLX4.midi.xml"), "flx4.midi.xml");
+        assert_eq!(current_file("Numark Mixtrack Pro FX.midi.xml"), "mtpfx.midi.xml");
+        assert_eq!(current_file("flx4.midi.xml"), "flx4.midi.xml");
+        assert_eq!(current_file("my own.midi.xml"), "my own.midi.xml");
+    }
 
     #[test]
     fn tells_system_ports_from_controllers() {

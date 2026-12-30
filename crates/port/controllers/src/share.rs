@@ -87,7 +87,7 @@ mod tests {
         let bundled = crate::default_mappings_dir().unwrap();
         let own_dir = std::env::temp_dir().join(format!("djsugar-share-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&own_dir);
-        let first = import(&bundled.join("Pioneer-DDJ-FLX4.midi.xml"), &bundled, &own_dir).unwrap();
+        let first = import(&bundled.join("flx4.midi.xml"), &bundled, &own_dir).unwrap();
         assert!(!first.mapping.rows.is_empty());
         let file = own_dir.join("handed-on.json");
         export(&first.mapping, &bundled, &own_dir).write(&file).unwrap();

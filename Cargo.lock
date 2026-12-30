@@ -1348,6 +1348,7 @@ dependencies = [
  "jni 0.22.5",
  "jni-min-helper",
  "midir",
+ "miniz_oxide 0.9.1",
  "roxmltree",
  "serde_json",
 ]

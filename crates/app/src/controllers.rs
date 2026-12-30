@@ -18,7 +18,7 @@ fn read_choices() -> HashMap<String, MappingChoice> {
             let choice = match what {
                 "off" => MappingChoice::Off,
                 "keys" => MappingChoice::Instrument,
-                file => MappingChoice::File(file.to_owned()),
+                file => MappingChoice::File(djsugar_controllers::current_file(file).to_owned()),
             };
             (key.to_owned(), choice)
         })
@@ -148,6 +148,9 @@ impl Desk {
     pub fn start(reg: &Arc<ControlRegistry>, decks: usize) -> Self {
         let dir = mappings_dir();
         djsugar_controllers::set_log(crate::log::note);
+        if let Some(own) = Self::own_dir() {
+            djsugar_controllers::set_own_dir(own);
+        }
         let devices = dir.clone().map(|dir| Controllers::start(reg.clone(), dir, read_choices(), Default::default()));
         Self { devices, bundled: dir, ..Self::controls(reg, decks) }
     }
@@ -399,7 +402,23 @@ impl Desk {
 
     /// Takes in a mapping file as one of the DJ's own; its name.
     pub fn import(&self, file: &std::path::Path) -> Result<String, String> {
+        use djsugar_controllers::djscon;
         let (dir, bundled) = (Self::own_dir().ok_or("Nowhere to keep it")?, self.bundled.clone().unwrap_or_default());
+        let name = file.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if djscon::is_package(file) || file.is_dir() || name.ends_with(".zip") || djscon::is_xml_mapping(&name) {
+            let taken = djscon::take_in(file, &dir, &bundled);
+            if let Some(d) = &self.devices {
+                d.refresh();
+            }
+            let (ok, bad): (Vec<_>, Vec<_>) = taken.into_iter().partition(|(_, r)| r.is_ok());
+            let names: Vec<String> = ok.iter().filter_map(|(_, r)| djscon::read_name(r.as_ref().ok()?)).collect();
+            let why: Vec<String> = bad.into_iter().filter_map(|(n, r)| Some(format!("{n}: {}", r.err()?))).collect();
+            return match (names.is_empty(), why.is_empty()) {
+                (_, true) => Ok(names.join(", ")),
+                (true, false) => Err(why.join("; ")),
+                (false, false) => Ok(format!("{} (not {})", names.join(", "), why.join("; "))),
+            };
+        }
         djsugar_controllers::share::import(file, &bundled, &dir).map(|m| m.name)
     }
 
@@ -414,6 +433,34 @@ impl Desk {
         let bundled = self.bundled.clone().unwrap_or_default();
         share::export(&m.mapping, &bundled, &dir).write(&file).map_err(|e| e.to_string())?;
         Ok((file, format!("{}.json", m.name)))
+    }
+
+    /// The mapping `port` runs, written to the scratch folder as a `.djscon` package or, `xml`, as a zip of an XML
+    /// mapping (.midi.xml / .hid.xml) and its scripts; its path and a name for it.
+    pub fn export_as(&self, port: &str, xml: bool) -> Result<(std::path::PathBuf, String), String> {
+        use djsugar_controllers::djscon;
+        let file = match self.picked(port) {
+            MappingChoice::File(f) => Some(f),
+            MappingChoice::Auto => {
+                let auto = self.auto_mapping(port);
+                self.mappings().into_iter().find(|(n, _)| Some(n) == auto.as_ref()).map(|(_, f)| f)
+            }
+            MappingChoice::Own(_) => return Err("It is one of yours: hand it on from the list of your mappings".into()),
+            MappingChoice::Off | MappingChoice::Instrument => None,
+        };
+        let path = self.bundled.clone().unwrap_or_default().join(file.ok_or("It runs no mapping")?);
+        let m = djsugar_controllers::Mapping::load(&path)?;
+        let stem = djscon::file_stem(&path.to_string_lossy());
+        let (bytes, name) = if xml {
+            (djscon::export_xml(&m, &stem), format!("{stem}.zip"))
+        } else {
+            (djscon::export_djscon(&m), format!("{stem}.{}", djscon::EXTENSION))
+        };
+        let out = Self::own_dir().ok_or("Nowhere to write it")?.join(".export");
+        std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        let file = out.join(&name);
+        std::fs::write(&file, bytes.map_err(|w| w.0)?).map_err(|e| e.to_string())?;
+        Ok((file, name))
     }
 
     /// Deletes the own mapping `id`; controllers running it go back to Automatic.
@@ -532,7 +579,7 @@ mod tests {
         let _engine = djsugar_engine::engine::Engine::new(&reg, 48_000.0);
         let desk = Desk::controls(&reg, 2);
         let dir = djsugar_controllers::default_mappings_dir().unwrap();
-        let mapping = djsugar_controllers::Mapping::load(&dir.join("Pioneer-DDJ-FLX4.midi.xml")).unwrap();
+        let mapping = djsugar_controllers::Mapping::load(&dir.join("flx4.midi.xml")).unwrap();
         let mut c = djsugar_controllers::Controller::new("DDJ-FLX4", mapping, reg.clone()).unwrap();
         assert!(c.errors().is_empty(), "{:?}", c.errors());
 

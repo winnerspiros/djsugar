@@ -20,6 +20,9 @@ include!(concat!(env!("OUT_DIR"), "/samples.rs"));
 pub type Reader = fn(&str) -> Option<Vec<u8>>;
 
 const OVERVIEW: usize = 1024;
+/// The tags of the controller menu's lines that hand the running mapping on.
+const EXPORT_PACKAGE: &str = "Export";
+const EXPORT_XML: &str = "XML";
 pub const DETAIL_FRAMES: usize = 256;
 /// From one row of Automix's list to the next, in points.
 pub const QUEUE_ROW: f32 = 38.0;
@@ -10615,7 +10618,29 @@ impl State {
             lines.push((name, Some(now.clone()), true, ""));
         }
         lines.push(("Every mapping…".into(), None, false, ""));
+        lines.push(("Hand on as a .djscon file…".into(), None, false, EXPORT_PACKAGE));
+        lines.push(("Hand on as an XML mapping (.midi.xml / .hid.xml)…".into(), None, false, EXPORT_XML));
         lines
+    }
+
+    /// Writes what the controller on `port` runs to a file where the DJ picks, as a package or an XML mapping.
+    fn export_running(&mut self, port: &str, xml: bool) {
+        let Some(desk) = &self.desk else { return };
+        if self.choosing {
+            return;
+        }
+        let (file, name) = match desk.export_as(port, xml) {
+            Ok(x) => x,
+            Err(why) => {
+                self.status = Some(why);
+                return;
+            }
+        };
+        self.choosing = true;
+        let tx = self.jobs.0.clone();
+        let _ = std::thread::Builder::new().name("choose".into()).spawn(move || {
+            let _ = tx.send((Job::Exported(crate::choose::save(&file, &name)), None));
+        });
     }
 
     /// Opens the editor on what the nth controller plugged in plays.
@@ -10760,9 +10785,12 @@ impl State {
         let Some((m, mx, my)) = self.page_menu.take() else { return };
         match m {
             PageMenu::Mapping(i) => {
-                let Some((_, pick, ..)) = self.ctl_menu.get(n).cloned() else { return };
+                let Some((_, pick, _, tag)) = self.ctl_menu.get(n).cloned() else { return };
                 let Some(desk) = &self.desk else { return };
                 let Some(port) = desk.port(usize::from(i)) else { return };
+                if tag == EXPORT_PACKAGE || tag == EXPORT_XML {
+                    return self.export_running(&port, tag == EXPORT_XML);
+                }
                 match pick {
                     Some(c) => desk.pick(&port, c),
                     // Every mapping: the long list, as before.

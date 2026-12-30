@@ -643,7 +643,7 @@ mod tests {
             .unwrap()
             .flatten()
             .map(|e| e.path())
-            .find(|p| p.to_string_lossy().contains("Xone K2 - 2") && p.to_string_lossy().ends_with(".djsugar-mapping"))
+            .find(|p| p.to_string_lossy().contains("k2-2decks") && p.to_string_lossy().ends_with(".djsugar-mapping"))
             .unwrap();
         let m = DjSugarMapping::read(&k2).unwrap();
         let cs = controls(&m);

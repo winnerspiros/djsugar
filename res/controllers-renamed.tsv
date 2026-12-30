@@ -1,0 +1,536 @@
+AKAI-MPKmini2-scripts.js	mpk-mini2.js
+AKAI-MPKmini2.midi.xml	mpk-mini2.midi.xml
+Ableton Push 2.midi.xml	pad64-2.midi.xml
+Ableton-Push-2-scripts.js	pad64-2.js
+Ableton-Push-scripts.js	pad64.js
+Ableton-Push.midi.xml	pad64.midi.xml
+Akai LPD8 - FX Station.midi.xml	lpd8-fx.midi.xml
+Akai MPD24.midi.xml	mpd24.midi.xml
+Akai MPK mini - FX Station.midi.xml	mpk-mini-fx.midi.xml
+Akai-APC-MINI-scripts.js	apc-mini.js
+Akai-APC-MINI.midi.xml	apc-mini.midi.xml
+Akai-FX-Station-scripts.js	fx-station.js
+Akai-LPD8-RK-scripts.js	lpd8-rk.js
+Akai-LPD8-RK.midi.xml	lpd8-rk.midi.xml
+Akai-midimix-scripts.js	mmix-dj.js
+Allen and Heath Xone K2 - 2 Decks.djsugar-mapping	k2-2decks.djsugar-mapping
+Allen and Heath Xone K2 - Mixer.djsugar-mapping	k2-mixer.djsugar-mapping
+Allen and Heath Xone K2.midi.xml	k2.midi.xml
+Allen-and-Heath-Xone-K2-scripts.js	k2.js
+American Audio DV2.midi.xml	dv2.midi.xml
+American Audio RADIUS 2000 CH1.midi.xml	r2000-ch1.midi.xml
+American Audio RADIUS 2000 CH2.midi.xml	r2000-ch2.midi.xml
+American Audio VMS2.midi.xml	vms2.midi.xml
+American Audio VMS4.midi.xml	vms4.midi.xml
+American-Audio-DV2-scripts.js	dv2.js
+American-Audio-ELMC1-MIDI-1.midi.xml	elmc1.midi.xml
+American-Audio-ELMC1-scripts.js	elmc1.js
+American-Audio-RADIUS-2000-scripts.js	r2000.js
+American-Audio-VMS2-scripts.js	vms2.js
+American-Audio-VMS4-scripts.js	vms4.js
+American-Audio-VersaDeck-scripts.js	vdeck.js
+American-Audio-VersaDeck.midi.xml	vdeck.midi.xml
+Arturia-KeyLab-Mk1-scripts.js	kl-mk1.js
+ArturiaKeyLab.midi.xml	kl-mk1.midi.xml
+Behringer BCD2000.midi.xml	bcd2000.midi.xml
+Behringer BCD3000 Advanced.midi.xml	bcd3000-adv.midi.xml
+Behringer BCD3000.midi.xml	bcd3000.midi.xml
+Behringer BCR2000.midi.xml	bcr2000.midi.xml
+Behringer CMD MM1.midi.xml	mm1.midi.xml
+Behringer CMD Micro.midi.xml	micro.midi.xml
+Behringer CMDStudio4a.midi.xml	studio4a.midi.xml
+Behringer DDM4000.midi.xml	ddm4000.midi.xml
+Behringer-BCD2000-scripts.js	bcd2000.js
+Behringer-BCD3000-Advanced-scripts.js	bcd3000-adv.js
+Behringer-BCD3000-scripts.js	bcd3000.js
+Behringer-BCR2000-preset-scripts.js	bcr2000-preset.js
+Behringer-BCR2000-scripts.js	bcr2000.js
+Behringer-CMD-DV1.js	dv1.js
+Behringer-CMD-DV1.midi.xml	dv1.midi.xml
+Behringer-CMD-MM1-scripts.js	mm1.js
+Behringer-CMD-Micro-scripts.js	micro.js
+Behringer-CMDStudio4a-scripts.js	studio4a.js
+Behringer-DDM4000-scripts.js	ddm4000.js
+Behringer-Extension-scripts.js	bx-extension.js
+DJ TechTools MIDI Fighter Spectra.midi.xml	mf-spectra.midi.xml
+DJ TechTools MIDI Fighter Twister.midi.xml	mf-twister.midi.xml
+DJ TechTools-MIDI Fighter Spectra-scripts.js	mf-spectra.js
+DJ TechTools-MIDI Fighter Twister-scripts.js	mf-twister.js
+DJ-Tech CDJ-101.midi.xml	player101.midi.xml
+DJ-Tech DJM-101.midi.xml	mixer101.midi.xml
+DJ-Tech Kontrol One.midi.xml	k-one.midi.xml
+DJ-Tech Mix-101.midi.xml	mix101.midi.xml
+DJ-Tech Mixer One.midi.xml	mixer-one.midi.xml
+DJ-Tech i-Mix Reload.midi.xml	imr.midi.xml
+DJ-Tech-CDJ-101-scripts.js	player101.js
+DJ-Tech-DJM-101-scripts.js	mixer101.js
+DJ-Tech-Kontrol-One-scripts.js	k-one.js
+DJ-Tech-Mixer-One-scripts.js	mixer-one.js
+DJ-Tech-i-Mix-Reload-scripts.js	imr.js
+DJControl_AirPlus.midi.xml	air-plus.midi.xml
+DJControl_AirPlus.script.js	air-plus.js
+DJTechTools MIDI Fighter.midi.xml	mf-classic.midi.xml
+DJTechTools-MIDIFighter-scripts.js	mf-classic.js
+DJ_Control_Air_MIDI_1.midi.xml	air-s.midi.xml
+DJ_Control_Air_S-scripts.js	air-s.js
+Denon DN HS5500.midi.xml	hs5500.midi.xml
+Denon DN SC2000.midi.xml	sc2000.midi.xml
+Denon MC3000.midi.xml	mc3000.midi.xml
+Denon MC4000.midi.xml	mc4000.midi.xml
+Denon-DN-HS5500-scripts.js	hs5500.js
+Denon-DN-SC2000.midi.js	sc2000.js
+Denon-HC1000S-scripts.js	hc1000s.js
+Denon-LC6000-Prime-scripts.js	lc6000.js
+Denon-LC6000-Prime.midi.xml	lc6000.midi.xml
+Denon-MC3000-scripts.js	mc3000.js
+Denon-MC4000-scripts.js	mc4000.js
+Denon-MC6000MK2-scripts.js	mc6000mk2.js
+Denon-MC6000MK2.midi.xml	mc6000mk2.midi.xml
+Denon-MC7000-scripts.js	mc7000.js
+Denon-MC7000.midi.xml	mc7000.midi.xml
+Denon-Prime-4-Jog-Wheels.midi.xml	p4-jogs.midi.xml
+Denon-Prime-4-jog-wheel-scripts.js	p4-jogs.js
+Denon-Prime-4-scripts.js	p4.js
+Denon-Prime-4.midi.xml	p4.midi.xml
+Denon-Prime-GO.midi.xml	p-go.midi.xml
+Denon-Prime-GO.scripts.js	p-go.js
+Denon-SC-Live-4-scripts.js	sc-live4.js
+Denon-SC-Live-4.midi.xml	sc-live4.midi.xml
+Denon_DN_HC1000S.midi.xml	hc1000s.midi.xml
+Donner-StarryCTRL-DJ-scripts.js	sctrl-dj.js
+Donner-StarryCTRL-DJ.midi.xml	sctrl-dj.midi.xml
+EKS Otus.hid.xml	ot.hid.xml
+EKS-Otus.js	ot.js
+Electrix Tweaker.midi.xml	tw.midi.xml
+Electrix-Tweaker-scripts.js	tw.js
+Evolution_Xsession.midi.xml	xs.midi.xml
+FaderFox DJ3 Oli.midi.xml	dj3.midi.xml
+FaderFoxDJ2.midi.xml	dj2.midi.xml
+Faderfox DX2.midi.xml	dx2.midi.xml
+Fri3d-DJ-Addon.js	badge-addon.js
+Fri3d-DJ-Addon.midi.xml	badge-addon.midi.xml
+Gemini CDMP-7000 L audio.midi.xml	cdmp7000-l.midi.xml
+Gemini CDMP-7000 R audio.midi.xml	cdmp7000-r.midi.xml
+Gemini FirstMix.midi.xml	first-mix.midi.xml
+Gemini G4V.midi.xml	g4v.midi.xml
+Gemini-CDMP-7000-scripts.js	cdmp7000.js
+Gemini-FirstMix-scripts.js	first-mix.js
+Gemini-G2V-scripts.js	g2v.js
+Gemini-G2V.midi.xml	g2v.midi.xml
+Gemini-G4V-scripts.js	g4v.js
+Gemini-MDJ-900-script.js	mdj900.js
+Gemini-MDJ-900.midi.xml	mdj900.midi.xml
+HID-DragonRise-Joystick-device.js	joystick-device.js
+HID-DragonRise-Joystick.hid.xml	joystick.hid.xml
+HID-DragonRise-Joystick.js	joystick.js
+HID-Speedlink-Dark-Tornado-Joystick-device.js	joystick-dt-device.js
+HID-Speedlink-Dark-Tornado-Joystick.hid.xml	joystick-dt.hid.xml
+HID-Speedlink-Dark-Tornado-Joystick.js	joystick-dt.js
+Hercules DJ Console 4-Mx.midi.xml	console-4mx.midi.xml
+Hercules DJ Console Mac Edition.midi.xml	console-mac.midi.xml
+Hercules DJ Console Mk1.hid.xml	console-mk1.hid.xml
+Hercules DJ Console Mk2.hid.xml	console-mk2-hid.hid.xml
+Hercules DJ Console Mk2.midi.xml	console-mk2.midi.xml
+Hercules DJ Console Mk4.midi.xml	console-mk4.midi.xml
+Hercules DJ Console RMX 2.midi.xml	rmx2.midi.xml
+Hercules DJ Console RMX Advanced.midi.xml	rmx-adv.midi.xml
+Hercules DJ Console RMX.hid.xml	rmx-hid.hid.xml
+Hercules DJ Console RMX.midi.xml	rmx.midi.xml
+Hercules DJ Control AIR.midi.xml	air.midi.xml
+Hercules DJ Control Instinct P8.midi.xml	in-p8.midi.xml
+Hercules DJ Control Instinct.midi.xml	in.midi.xml
+Hercules DJ Control MP3 e2-scripts.js	mp3-e2.js
+Hercules DJ Control MP3 e2.midi.xml	mp3-e2.midi.xml
+Hercules DJ Control MP3.hid.xml	mp3-hid.hid.xml
+Hercules DJ Control MP3.midi.xml	mp3.midi.xml
+Hercules DJ Control Steel.midi.xml	steel.midi.xml
+Hercules DJControl Compact.midi.xml	compact.midi.xml
+Hercules DJControl MIX.midi.xml	mix.midi.xml
+Hercules DJControl Mix Ultra.midi.xml	mix-ultra.midi.xml
+Hercules DJControl Starlight.midi.xml	sl.midi.xml
+Hercules P32 DJ.midi.xml	p32.midi.xml
+Hercules-DJ-Console-4-Mx-scripts.js	console-4mx.js
+Hercules-DJ-Console-Mk1-hid-scripts.js	console-mk1.js
+Hercules-DJ-Console-Mk2-hid-scripts.js	console-mk2-hid.js
+Hercules-DJ-Console-Mk2-scripts.js	console-mk2.js
+Hercules-DJ-Console-Mk4-scripts.js	console-mk4.js
+Hercules-DJ-Console-RMX-2-scripts.js	rmx2.js
+Hercules-DJ-Console-RMX-hid-scripts.js	rmx-hid.js
+Hercules-DJ-Console-RMX-scripts.js	rmx.js
+Hercules-DJ-Control-AIR-scripts.js	air.js
+Hercules-DJ-Control-Instinct-P8-scripts.js	in-p8.js
+Hercules-DJ-Control-Instinct-scripts.js	in.js
+Hercules-DJ-Control-MP3-hid-scripts.js	mp3-hid.js
+Hercules-DJ-Control-MP3-scripts.js	mp3.js
+Hercules-DJ-Control-Steel-scripts.js	steel.js
+Hercules-DJControl-Compact-scripts.js	compact.js
+Hercules-DJControl-Inpulse-200-script.js	inp200.js
+Hercules-DJControl-Inpulse-300-script.js	inp300.js
+Hercules-DJControl-Inpulse-500-script.js	inp500.js
+Hercules-DJControl-MIX-scripts.js	mix.js
+Hercules-DJControl-Mix-Ultra-scripts.js	mix-ultra.js
+Hercules-DJControl-Starlight-scripts.js	sl.js
+Hercules-P32-scripts.js	p32.js
+Hercules_DJControl_Inpulse_200.midi.xml	inp200.midi.xml
+Hercules_DJControl_Inpulse_300.midi.xml	inp300.midi.xml
+Hercules_DJControl_Inpulse_500.midi.xml	inp500.midi.xml
+Hercules_DJControl_Jogvision-scripts.js	jv.js
+Hercules_DJControl_Jogvision.midi.xml	jv.midi.xml
+Icon-P1Nano-scripts.js	p1n.js
+Icon-P1Nano.midi.xml	p1n.midi.xml
+Icon-iControls-scripts.js	ic.js
+Icon-iControls.midi.xml	ic.midi.xml
+Intech TEK2.midi.xml	tek2.midi.xml
+Intech TEK2.scripts.js	tek2.js
+Ion Discover DJ.midi.xml	dsc.midi.xml
+Ion-Discover-DJ-Pro-scripts.js	dsc-pro.js
+Ion-Discover-DJ-Pro.midi.xml	dsc-pro.midi.xml
+Ion-Discover-DJ-scripts.js	dsc.js
+KANE_QuNeo.midi.xml	qn.midi.xml
+KANE_QuNeo_scripts.js	qn.js
+Kontrol Dj KDJ500.midi.xml	kdj500.midi.xml
+Kontrol-Dj-KDJ500-scripts.js	kdj500.js
+Kontrol-S8-Mixxx-Windows-v1.0.hid.xml	s8-win.hid.xml
+Kontrol-S8-Mixxx-Windows-v1.0.js	s8-win.js
+KontrolF1-1.js	f1-deck1.js
+Korg nanoKONTROL 2.midi.xml	nk2.midi.xml
+Korg nanoKONTROL.midi.xml	nk1.midi.xml
+Korg nanoPAD2.midi.xml	np2.midi.xml
+Korg-KAOSS-DJ-scripts.js	kdj.js
+Korg-KAOSS-DJ.midi.xml	kdj.midi.xml
+Korg-nanoKONTROL-2-scripts.js	nk2.js
+Korg-nanoPAD2-scripts.js	np2.js
+KrugerMatz-DJ-001-scripts.js	dj001.js
+KrugerMatz-DJ-001.midi.xml	dj001.midi.xml
+LPD8.midi.xml	lpd8-ctrla.midi.xml
+Launchkey-Mini.midi.xml	lk-mini.midi.xml
+Launchkey_Mini_MK4_25-scripts.js	lk-mini-mk4.js
+Launchpad mini JC-scripts.js	lp-mini-mk2-jc.js
+Launchpad mini JC.midi.xml	lp-mini-mk2-jc.midi.xml
+LaunchpadProMK3.js	lp-pro-mk3.js
+LaunchpadProMK3.midi.xml	lp-pro-mk3.midi.xml
+M-Audio_Xsession_pro.midi.xml	xs-pro.midi.xml
+MC2000_MIDI_1.js	mc2000.js
+MC2000_MIDI_1.midi.xml	mc2000.midi.xml
+MINILAB3techno.midi.xml	ml3-techno.midi.xml
+MVave-SMC-Mixer-scripts.js	smc-mixer.js
+MVave-SMC-Mixer.midi.xml	smc-mixer.midi.xml
+MVave-SMK-25-II-scripts.js	smk25-2.js
+MVave-SMK-25-II.midi.xml	smk25-2.midi.xml
+Midi-Keyboard.midi.xml	keyboard.midi.xml
+MidiMix-DJ.midi.xml	mmix-dj.midi.xml
+MidiTech-MidiControl.midi.xml	mtc.midi.xml
+Midi_for_light-scripts.js	light.js
+Midi_for_light.midi.xml	light.midi.xml
+MiniLab3-scripts.js	ml3-techno.js
+MixVibes U-Mix Control 2.midi.xml	umix2.midi.xml
+MixVibes U-Mix Control Pro 2.midi.xml	umix-pro2.midi.xml
+MixVibes-U-Mix-Control-Pro-2-scripts.js	umix-pro2.js
+MixarsPrimo.midi.xml	mxp.midi.xml
+MixarsPrimo_script.js	mxp.js
+Mixman DM2 (Linux).js	dm2-linux.js
+Mixman DM2 (Linux).midi.xml	dm2-linux.midi.xml
+Mixman DM2 (OS X).js	dm2-macos.js
+Mixman DM2 (OS X).midi.xml	dm2-macos.midi.xml
+Mixman DM2 (Windows).midi.xml	dm2-windows.midi.xml
+MobaDJ.midi.xml	phone-app.midi.xml
+MobaDJ.script.js	phone-app.js
+Native Instrument Traktor X1 MK3 MIDI MODE.midi.xml	x1mk3-midi.midi.xml
+Native Instrument Traktor X1 MK3 MIDI MODE.script.js	x1mk3-midi.js
+Native Instruments Maschine Mikro MK3.hid.xml	mm-mk3.hid.xml
+Native-Instruments-Maschine-Mikro-MK3.js	mm-mk3.js
+Nintendo Wiimote.hid.xml	motion-remote.hid.xml
+Nintendo-Switch.js	gamepad-b.js
+Nintendo-Wiimote.js	motion-remote.js
+Nintendo-switch.hid.xml	gamepad-b.hid.xml
+Novation Dicer.midi.xml	dc.midi.xml
+Novation Launchpad MK2.midi.xml	lp-mk2.midi.xml
+Novation Launchpad Mini MK3.midi.xml	lp-mini-mk3.midi.xml
+Novation Launchpad.midi.xml	lp.midi.xml
+Novation-Dicer-scripts.js	dc.js
+Novation-Launchpad MK2-scripts.js	lp-mk2.js
+Novation-Launchpad Mini MK3-scripts.js	lp-mini-mk3.js
+Novation-Launchpad-Mini-scripts.js	lp-mini.js
+Novation-Launchpad-Mini.midi.xml	lp-mini.midi.xml
+Novation-Launchpad-scripts.js	lp.js
+Novation_Launchkey_Mini_MK4_25.midi.xml	lk-mini-mk4.midi.xml
+Numark DJ2Go.midi.xml	d2g.midi.xml
+Numark MIXTRACK.midi.xml	mt.midi.xml
+Numark MixTrack Pro II 2016.midi.xml	mtp2-2016.midi.xml
+Numark Mixtrack 2.midi.xml	mt2.midi.xml
+Numark Mixtrack Platinum FX.midi.xml	mtplfx.midi.xml
+Numark Mixtrack Platinum.midi.xml	mtpl.midi.xml
+Numark Mixtrack Pro FX.midi.xml	mtpfx.midi.xml
+Numark Mixtrack Pro.midi.xml	mtp.midi.xml
+Numark N4.midi.xml	n4.midi.xml
+Numark NDX900.midi.xml	ndx900.midi.xml
+Numark NS4FX.midi.xml	ns4fx.midi.xml
+Numark NS6.midi.xml	ns6.midi.xml
+Numark NS6II.midi.xml	ns6ii.midi.xml
+Numark NS7.midi.xml	ns7.midi.xml
+Numark Omni Control.midi.xml	omni.midi.xml
+Numark Party Mix ii.midi.xml	pm2.midi.xml
+Numark Total Control.midi.xml	total-control.midi.xml
+Numark V7.midi.xml	v7.midi.xml
+Numark iDJ Live II.midi.xml	il2.midi.xml
+Numark-DJ2GO2.midi.xml	d2g2.midi.xml
+Numark-DJ2GO2.script.js	d2g2.js
+Numark-DJ2Go-scripts.js	d2g.js
+Numark-MixTrack-scripts.js	mt.js
+Numark-Mixdeck-Express-scripts.js	md-express.js
+Numark-Mixdeck-Express.midi.xml	md-express.midi.xml
+Numark-Mixstream-Pro.midi.xml	ms-pro.midi.xml
+Numark-Mixstream-Pro.scripts.js	ms-pro.js
+Numark-Mixtrack-2-scripts.js	mt2.js
+Numark-Mixtrack-3-scripts.js	mt3.js
+Numark-Mixtrack-3.midi.xml	mt3.midi.xml
+Numark-Mixtrack-Go.midi.xml	mt-go.midi.xml
+Numark-Mixtrack-Go.scripts.js	mt-go.js
+Numark-Mixtrack-Platinum-FX-scripts.js	mtplfx.js
+Numark-Mixtrack-Platinum-scripts.js	mtpl.js
+Numark-Mixtrack-Pro-FX-scripts.js	mtpfx.js
+Numark-Mixtrack-Pro-II-scripts-2016.js	mtp2-2016.js
+Numark-Mixtrack-Pro-scripts.js	mtp.js
+Numark-N4-scripts.js	n4.js
+Numark-NDX900-scripts.js	ndx900.js
+Numark-NS4FX-scripts.js	ns4fx.js
+Numark-NS6.scripts.js	ns6.js
+Numark-NS6II-scripts.js	ns6ii.js
+Numark-NS7-scripts.js	ns7.js
+Numark-Omni-Control-scripts.js	omni.js
+Numark-Party-Mix-MKII.midi.xml	pm-mk2.midi.xml
+Numark-Party-Mix-MKII.scripts.js	pm-mk2.js
+Numark-Party-Mix-ii.scripts.js	pm2.js
+Numark-Party-Mix.midi.xml	pm.midi.xml
+Numark-Party-Mix.scripts.js	pm.js
+Numark-Scratch-scripts.js	scratch.js
+Numark-Scratch.midi.xml	scratch.midi.xml
+Numark-Total-Control-scripts.js	total-control.js
+Numark-V7-scripts.js	v7.js
+Numark-iDJ-Live-II-scripts.js	il2.js
+NumarkPartyMixIII.midi.xml	pm3.midi.xml
+NumarkPartyMixIII.scripts.js	pm3.js
+Numark_DJ2GO2_Touch.midi.xml	d2g2-touch.midi.xml
+Numark_DJ2GO2_Touch_scripts.js	d2g2-touch.js
+Phase-Essential-hid.js	timecode-remote.js
+Phase-Essential.hid.xml	timecode-remote.hid.xml
+Pioneer CDJ HID.hid.xml	player-hid.hid.xml
+Pioneer CDJ-2000.midi.xml	player2000.midi.xml
+Pioneer CDJ-350 Ch1.midi.xml	player350-ch1.midi.xml
+Pioneer CDJ-350 Ch2.midi.xml	player350-ch2.midi.xml
+Pioneer CDJ-400.midi.xml	player400.midi.xml
+Pioneer CDJ-850.midi.xml	player850.midi.xml
+Pioneer DDJ-200.midi.xml	ctl200.midi.xml
+Pioneer DDJ-REV1.midi.xml	rev1.midi.xml
+Pioneer DDJ-RX.midi.xml	rx.midi.xml
+Pioneer DDJ-SX.midi.xml	sx.midi.xml
+Pioneer DDJ-SX2.midi.xml	sx2.midi.xml
+Pioneer DDJ-T1.midi.xml	t1.midi.xml
+Pioneer DDJ-WeGO4.midi.xml	wg4.midi.xml
+Pioneer DDJ-XP2.midi.xml	xp2.midi.xml
+Pioneer XDJ-700.midi.xml	player700.midi.xml
+Pioneer XDJ-RX.midi.xml	rx1.midi.xml
+Pioneer-CDJ-2000-scripts.js	player2000.js
+Pioneer-CDJ-350-scripts.js	player350.js
+Pioneer-CDJ-400-scripts.js	player400.js
+Pioneer-CDJ-850-scripts.js	player850.js
+Pioneer-CDJ-HID.js	player-hid.js
+Pioneer-DDJ-1000-scripts.js	ctl1000.js
+Pioneer-DDJ-1000.midi.xml	ctl1000.midi.xml
+Pioneer-DDJ-200-scripts.js	ctl200.js
+Pioneer-DDJ-400-script.js	ctl400.js
+Pioneer-DDJ-400.midi.xml	ctl400.midi.xml
+Pioneer-DDJ-800-script.js	ctl800.js
+Pioneer-DDJ-800.midi.xml	ctl800.midi.xml
+Pioneer-DDJ-ERGO-scripts.js	eg.js
+Pioneer-DDJ-ERGO.midi.xml	eg.midi.xml
+Pioneer-DDJ-FLX10-script.js	flx10.js
+Pioneer-DDJ-FLX10.midi.xml	flx10.midi.xml
+Pioneer-DDJ-FLX2-scripts.js	flx2.js
+Pioneer-DDJ-FLX2.midi.xml	flx2.midi.xml
+Pioneer-DDJ-FLX4-script.js	flx4.js
+Pioneer-DDJ-FLX4.midi.xml	flx4.midi.xml
+Pioneer-DDJ-FLX6-script.js	flx6.js
+Pioneer-DDJ-FLX6.midi.xml	flx6.midi.xml
+Pioneer-DDJ-GRV6-scripts.js	grv6.js
+Pioneer-DDJ-GRV6.midi.xml	grv6.midi.xml
+Pioneer-DDJ-RB-scripts.js	rb.js
+Pioneer-DDJ-RB.midi.xml	rb.midi.xml
+Pioneer-DDJ-REV1-scripts.js	rev1.js
+Pioneer-DDJ-RX-scripts.js	rx.js
+Pioneer-DDJ-SB-scripts.js	sb.js
+Pioneer-DDJ-SB.midi.xml	sb.midi.xml
+Pioneer-DDJ-SB2-scripts.js	sb2.js
+Pioneer-DDJ-SB2.midi.xml	sb2.midi.xml
+Pioneer-DDJ-SB3-scripts.js	sb3.js
+Pioneer-DDJ-SB3.midi.xml	sb3.midi.xml
+Pioneer-DDJ-SR2-scripts.js	sr2.js
+Pioneer-DDJ-SR2.midi.xml	sr2.midi.xml
+Pioneer-DDJ-SX-scripts.js	sx.js
+Pioneer-DDJ-SX3-scripts.js	sx3.js
+Pioneer-DDJ-SX3.midi.xml	sx3.midi.xml
+Pioneer-DDJ-T1-script.js	t1.js
+Pioneer-DDJ-WeGO-scripts.js	wg.js
+Pioneer-DDJ-WeGO.midi.xml	wg.midi.xml
+Pioneer-DDJ-WeGO3-scripts.js	wg3.js
+Pioneer-DDJ-WeGO3.midi.xml	wg3.midi.xml
+Pioneer-DDJ-WeGO4-scripts.js	wg4.js
+Pioneer-DDJ-XP2-scripts.js	xp2.js
+Pioneer-DJM-S11-scripts.js	s11.js
+Pioneer-DJM-S11.midi.xml	s11.midi.xml
+Pioneer-DJM-T1-scripts.js	mixer-t1.js
+Pioneer-DJM-T1.midi.xml	mixer-t1.midi.xml
+Pioneer-Player-MIDI-scripts.js	player-midi.js
+Pioneer-XDJ-700-scripts.js	player700.js
+Pioneer-XDJ-AZ-script.js	az.js
+Pioneer-XDJ-AZ.midi.xml	az.midi.xml
+Pioneer-XDJ-RX-scripts.js	rx1.js
+Pioneer-XDJ-RX3-script.js	rx3.js
+Pioneer-XDJ-RX3.midi.xml	rx3.midi.xml
+Power Dynamics PDC-10.midi.xml	pdc10.midi.xml
+PowerDynamics-PDC-10-scripts.js	pdc10.js
+QUARK_SC.js	qk.js
+QUARK_SC.midi.xml	qk.midi.xml
+Rane-One-scripts.js	one-mk1.js
+Rane-One.midi.xml	one-mk1.midi.xml
+Reloop Beatpad.midi.xml	bp.midi.xml
+Reloop Buddy.midi.xml	buddy.midi.xml
+Reloop Digital Jockey 2 Controller Edition.midi.xml	dj2-ce.midi.xml
+Reloop Jockey 3 ME.midi.xml	j3-me.midi.xml
+Reloop Mixon 4.midi.xml	mx4.midi.xml
+Reloop Mixtour.midi.xml	mxt.midi.xml
+Reloop Ready.midi.xml	ready.midi.xml
+Reloop Terminal Mix 2-4.js	tm2-4.js
+Reloop Terminal Mix 2-4.midi.xml	tm2-4.midi.xml
+Reloop-Beatmix-2-4-MK2-scripts.js	bm-mk2.js
+Reloop-Beatmix-2-4-MK2.midi.xml	bm-mk2.midi.xml
+Reloop-Beatmix.midi.xml	bm.midi.xml
+Reloop-Beatmix.scripts.js	bm.js
+Reloop-Beatpad-scripts.js	bp.js
+Reloop-Buddy_scripts.js	buddy.js
+Reloop-Digital-Jockey-2-IE.midi.xml	dj2-ie.midi.xml
+Reloop-Digital-Jockey-2-IE.scripts.js	dj2-ie.js
+Reloop-Digital-Jockey-2-ME.midi.xml	dj2-me.midi.xml
+Reloop-Digital-Jockey2-Controller-scripts.js	dj2-ce.js
+Reloop-Jockey-3-ME-scripts.js	j3-me.js
+Reloop-Mixage.midi.xml	mxg.midi.xml
+Reloop-Mixage.scripts.js	mxg.js
+Reloop-Mixon-4-scripts.js	mx4.js
+Reloop-Mixtour-Pro.midi.xml	mxt-pro.midi.xml
+Reloop-Mixtour-Pro.scripts.js	mxt-pro.js
+Reloop-Mixtour-scripts.js	mxt.js
+Reloop-Ready-scripts.js	ready.js
+Reloop_MIXTOUR_MIDI.js	mxt-midi.js
+Reloop_MIXTOUR_MIDI.midi.xml	mxt-midi.midi.xml
+Roland_DJ-202-scripts.js	dj202.js
+Roland_DJ-202.midi.xml	dj202.midi.xml
+Roland_DJ-505-scripts.js	dj505.js
+Roland_DJ-505.midi.xml	dj505.midi.xml
+Roland_DJ-808-scripts.js	dj808.js
+Roland_DJ-808.midi.xml	dj808.midi.xml
+Sony SixxAxis.hid.xml	gamepad-a.hid.xml
+Sony-SixxAxis.js	gamepad-a.js
+Soundless_joyMIDI.midi.xml	jm.midi.xml
+Soundless_joyMIDI_scripts.js	jm.js
+Stanton SCS.1d.midi.xml	scs1d.midi.xml
+Stanton SCS.1m.midi.xml	scs1m.midi.xml
+Stanton SCS.3d Alternate.midi.xml	scs3d-alt.midi.xml
+Stanton SCS.3d.midi.xml	scs3d.midi.xml
+Stanton SCS.3m.midi.xml	scs3m.midi.xml
+Stanton-DJC-4-scripts.js	djc4.js
+Stanton-DJC-4.midi.xml	djc4.midi.xml
+Stanton-SCS1d-scripts.js	scs1d.js
+Stanton-SCS1m-scripts.js	scs1m.js
+Stanton-SCS3d-alternate-scripts.js	scs3d-alt.js
+Stanton-SCS3d-scripts.js	scs3d.js
+Stanton-SCS3m-scripts.js	scs3m.js
+SteamDeck.hid.xml	handheld.hid.xml
+SteamDeck.js	handheld.js
+TM8.js	tm8.js
+TM8.midi.xml	tm8.midi.xml
+TrakProDJ iPad.midi.xml	tablet-app.midi.xml
+TrakProDJ-iPad-scripts.js	tablet-app.js
+Traktor Kontrol F1.hid.xml	f1.hid.xml
+Traktor Kontrol S2 MK3.hid.xml	s2mk3.hid.xml
+Traktor Kontrol S2 Mk1.hid.xml	s2mk1.hid.xml
+Traktor Kontrol S2 Mk2.hid.xml	s2mk2.hid.xml
+Traktor Kontrol S3.hid.xml	s3.hid.xml
+Traktor Kontrol S4 MK2.hid.xml	s4mk2.hid.xml
+Traktor Kontrol S4 MK3.hid.xml	s4mk3.hid.xml
+Traktor Kontrol X1.midi.xml	x1.midi.xml
+Traktor Kontrol Z1.hid.xml	z1.hid.xml
+Traktor MX2.hid.xml	mx2.hid.xml
+Traktor-Kontrol-F1-channel-scripts.js	f1-deck1-channel.js
+Traktor-Kontrol-F1-scripts.js	f1.js
+Traktor-Kontrol-S2-MK1-hid-scripts.js	s2mk1.js
+Traktor-Kontrol-S2-MK2-hid-scripts.js	s2mk2.js
+Traktor-Kontrol-S2-MK3-hid-scripts.js	s2mk3.js
+Traktor-Kontrol-S3-hid-scripts.js	s3.js
+Traktor-Kontrol-S4-MK2-hid-scripts.js	s4mk2.js
+Traktor-Kontrol-S4-MK3.js	s4mk3.js
+Traktor-Kontrol-X1.js	x1.js
+Traktor-Kontrol-Z1-scripts.js	z1.js
+Traktor-MX2-hid-scripts.js	mx2.js
+Traktor_Kontrol_F1-1.hid.xml	f1-deck1.hid.xml
+VCM-600.midi.xml	xs3.midi.xml
+Vestax Spin.midi.xml	spin.midi.xml
+Vestax Typhoon Enhanced.midi.xml	ty-plus.midi.xml
+Vestax Typhoon.midi.xml	ty.midi.xml
+Vestax VCI-100-3DEX.midi.xml	vci100-3dex.midi.xml
+Vestax VCI-100-hile.midi.xml	vci100-hile.midi.xml
+Vestax VCI-100.midi.xml	vci100.midi.xml
+Vestax VCI-100MKII.midi.xml	vci100mk2.midi.xml
+Vestax VCI-300.midi.xml	vci300.midi.xml
+Vestax VCI-380.midi.xml	vci380.midi.xml
+Vestax VCI-400.midi.xml	vci400.midi.xml
+Vestax-Spin-scripts.js	spin.js
+Vestax-TR-1-2026.midi.xml	tr1.midi.xml
+Vestax-TR-1-scripts.js	tr1.js
+Vestax-Typhoon-scripts.js	ty.js
+Vestax-VCI-100-3DEX-scripts.js	vci100-3dex.js
+Vestax-VCI-100-hile.js	vci100-hile.js
+Vestax-VCI-100-scripts.js	vci100.js
+Vestax-VCI-100MKII-scripts.js	vci100mk2.js
+Vestax-VCI-300-scripts.js	vci300.js
+Vestax-VCI-380-scripts.js	vci380.js
+Vestax-VCI-400-scripts.js	vci400.js
+Vestax-VCI-400_alternative-scripts.js	vci400-alt.js
+Vestax-VCI-400_alternative.midi.xml	vci400-alt.midi.xml
+Wireless DJ App.midi.xml	wireless-app.midi.xml
+Wireless-DJ-scripts.js	wireless-app.js
+Yaeltex MiniMixxx.midi.xml	mmx.midi.xml
+Yaeltex-MiniMixxx-scripts.js	mmx.js
+Zomo MC-1000.midi.xml	mc1000.midi.xml
+Zomo-MC-1000-scripts.js	mc1000.js
+behringer-cmd-studio-2a-scripts.js	studio2a.js
+behringer-cmd-studio-2a.midi.xml	studio2a.midi.xml
+ddj-rb-3.js	rb-simple.js
+ddj-rb-3.midi.xml	rb-simple.midi.xml
+faderfoxPC4.midi.xml	pc4.midi.xml
+lodash.mixxx.js	lodash.js
+midi-components-0.0.js	components.js
+nanoPad2.midi.xml	np2-alt.midi.xml
+oxygen25.midi.xml	o25.midi.xml
+rane-one-platter.js	one-mk1-platter.js
+thenextbeat SX1.midi.xml	sx1.midi.xml
+thenextbeat-sx1-scripts.js	sx1.js
+vcm600.js	xs3.js
+xone-k3-cat-bottom.js	k3-cat-bottom.js
+xone-k3-cat-fx.js	k3-cat-fx.js
+xone-k3-cat-overlays.js	k3-cat-overlays.js
+xone-k3-cat-schemes.js	k3-cat-schemes.js
+xone-k3-cat-top.js	k3-cat-top.js
+xone-k3-cat.js	k3-cat.js
+xone-k3-lib-binding.js	k3-lib-binding.js
+xone-k3-lib-controller-beat.js	k3-lib-controller-beat.js
+xone-k3-lib-controller-boot.js	k3-lib-controller-boot.js
+xone-k3-lib-controller-colour.js	k3-lib-controller-colour.js
+xone-k3-lib-controller-render.js	k3-lib-controller-render.js
+xone-k3-lib-controller.js	k3-lib-controller.js
+xone-k3-lib-core.js	k3-lib-core.js
+xone-k3-lib-funcs.js	k3-lib-funcs.js
+xone-k3-lib-inspect.js	k3-lib-inspect.js
+xone-k3-lib-schemes.js	k3-lib-schemes.js
+xone-k3-onek3.js	k3.js
+xone-k3-onek3.midi.xml	k3.midi.xml
+xone-k3-snake.js	k3-snake.js

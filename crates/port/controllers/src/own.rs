@@ -123,13 +123,13 @@ mod tests {
     fn copies_rename_and_delete() {
         let dir = std::env::temp_dir().join(format!("djsugar-own-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let base = "Pioneer-DDJ-FLX4.midi.xml";
+        let base = "flx4.midi.xml";
         assert!(list(&dir, base).is_empty());
         let a = create(&dir, "FLX4 house", base, None).unwrap();
         assert_eq!(a.id, "flx4-house");
         let b = create(&dir, "FLX4 house", base, Some(&a)).unwrap();
         assert_eq!(b.id, "flx4-house-2");
-        create(&dir, "K2", "Allen and Heath Xone K2.midi.xml", None).unwrap();
+        create(&dir, "K2", "k2.midi.xml", None).unwrap();
         assert_eq!(list(&dir, base).len(), 2);
         rename(&dir, &b.id, "FLX4 techno").unwrap();
         let names: Vec<String> = list(&dir, base).into_iter().map(|m| m.name).collect();

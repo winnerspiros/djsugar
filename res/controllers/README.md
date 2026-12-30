@@ -17,4 +17,6 @@ licence (see its header). The authors of each mapping are listed in its
 
 mixxx-rs looks for this folder next to its executable (inside the app
 bundle on macOS), in the repository, or wherever `MIXXX_RS_CONTROLLERS`
-points, and picks a mapping for each connected controller by name.
+points, and picks a mapping for each connected controller by the name inside it.
+Files here go by short code names (`flx4.midi.xml`); `../controllers-renamed.tsv`
+lists the name each file had when copied.

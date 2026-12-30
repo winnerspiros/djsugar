@@ -469,18 +469,7 @@ mod tests {
     }
 
     fn empty() -> Mapping {
-        Mapping {
-            name: String::new(),
-            author: String::new(),
-            path: Default::default(),
-            scripts: Vec::new(),
-            settings: Vec::new(),
-            setting_defs: Vec::new(),
-            inputs: Default::default(),
-            outputs: Vec::new(),
-            products: Vec::new(),
-            variables: vec![("shift".into(), 0.0)],
-        }
+        Mapping { variables: vec![("shift".into(), 0.0)], ..Default::default() }
     }
 
     #[test]

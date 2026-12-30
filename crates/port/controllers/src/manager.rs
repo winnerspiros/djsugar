@@ -227,7 +227,15 @@ impl Controllers {
     pub fn mappings(&self) -> Vec<(String, String)> {
         self.listed()
             .iter()
-            .filter_map(|(name, path)| Some((name.clone(), path.file_name()?.to_string_lossy().into_owned())))
+            .filter_map(|(name, path)| {
+                let own = path.parent() != Some(self.dir.as_path());
+                let file = if own {
+                    path.to_string_lossy().into_owned()
+                } else {
+                    path.file_name()?.to_string_lossy().into_owned()
+                };
+                Some((name.clone(), file))
+            })
             .collect()
     }
 
@@ -402,6 +410,10 @@ fn named(mappings: &[(String, PathBuf)]) -> Vec<(Vec<String>, &Path)> {
 }
 
 fn match_named<'a>(port: &str, mappings: &[(Vec<String>, &'a Path)]) -> Option<&'a Path> {
+    let fits = |p: &&Path| crate::djscon::port_rules(p).iter().any(|r| crate::djscon::fits(r, port));
+    if let Some(p) = mappings.iter().map(|(_, p)| *p).find(fits) {
+        return Some(p);
+    }
     // Android names a port "<device> – <port> (#n)" and may put the maker first: the device's name is tried
     // alone (a Bluetooth one may have no model number), then dropping leading words while a model number is left.
     match_words(port, mappings).or_else(|| {
@@ -430,13 +442,15 @@ fn match_words<'a>(port: &str, mappings: &[(Vec<String>, &'a Path)]) -> Option<&
 
 /// Names of all MIDI mappings in `dir`.
 pub fn list_mappings(dir: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<_> = entries
-        .flatten()
+    let mut v: Vec<_> = crate::mapping_dirs(dir)
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
         .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(".midi.xml") || crate::mapping::is_djsugar_file(p))
+        .filter(|p| {
+            p.to_string_lossy().ends_with(".midi.xml")
+                || crate::mapping::is_djsugar_file(p)
+                || crate::djscon::is_package(p) && !crate::djscon::is_hid_package(p)
+        })
         .filter_map(|p| Mapping::read_name(&p).map(|n| (n, p)))
         .collect();
     v.sort();
@@ -477,7 +491,11 @@ fn pick_hid_mapping(
 ) -> Option<PathBuf> {
     match choices.get(&device_key(port)) {
         Some(MappingChoice::Off) => None,
-        Some(MappingChoice::File(f)) if f.ends_with(".hid.xml") && dir.join(f).is_file() => Some(dir.join(f)),
+        Some(MappingChoice::File(f))
+            if (f.ends_with(".hid.xml") || crate::djscon::is_hid_package(&dir.join(f))) && dir.join(f).exists() =>
+        {
+            Some(dir.join(f))
+        }
         _ => Some(matched.to_path_buf()),
     }
 }
@@ -1243,6 +1261,43 @@ mod tests {
         assert_eq!(channel_message(&[]), None);
     }
 
+    /// Every port name and HID device in `res/controllers-ports.tsv`, as each system names them, picks the mapping it
+    /// picked before the built-ins took code names.
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_device_picks_the_mapping_it_picked_before_the_rename() {
+        let dir = crate::default_mappings_dir().unwrap();
+        let (mappings, hids) = (list_mappings(&dir), crate::hid::list_mappings(&dir));
+        let file = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+        let table = include_str!("../../../../res/controllers-ports.tsv");
+        let mut wrong = Vec::new();
+        for line in table.lines() {
+            let (port, want) = line.split_once('\t').unwrap();
+            let got = match port.strip_prefix("hid:") {
+                Some(ids) => {
+                    let f: Vec<&str> = ids.split(':').collect();
+                    let hex = |s: &str| u16::from_str_radix(s, 16).unwrap();
+                    let d = hid::DeviceInfo {
+                        vendor_id: hex(f[0]),
+                        product_id: hex(f[1]),
+                        interface: f[2].parse().unwrap(),
+                        usage_page: hex(f[3]),
+                        usage: hex(f[4]),
+                        ..Default::default()
+                    };
+                    hid::match_mapping(&d, &hids).map(|m| file(&m.1))
+                }
+                None => match_mapping(port, &mappings).map(file),
+            };
+            let got = got.unwrap_or_else(|| "-".into());
+            if got != want {
+                wrong.push(format!("{port}: {got}, was {want}"));
+            }
+        }
+        assert!(table.lines().count() > 11_000);
+        assert!(wrong.is_empty(), "{} of {} differ:\n{}", wrong.len(), table.lines().count(), wrong.join("\n"));
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn matches_ports_to_mappings() {
@@ -1252,40 +1307,40 @@ mod tests {
         let name =
             |port: &str| match_mapping(port, &mappings).map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
         for (port, file) in [
-            ("DDJ-FLX4", "Pioneer-DDJ-FLX4.midi.xml"),
-            ("DDJ-FLX4:DDJ-FLX4 MIDI 1 24:0", "Pioneer-DDJ-FLX4.midi.xml"),
+            ("DDJ-FLX4", "flx4.midi.xml"),
+            ("DDJ-FLX4:DDJ-FLX4 MIDI 1 24:0", "flx4.midi.xml"),
             // DJ Sugar's own K2 mapping comes before the stock mappings'.
-            ("XONE:K2", "Allen and Heath Xone K2 - 2 Decks.djsugar-mapping"),
-            ("XONE:K2:XONE:K2 MIDI 1 28:0", "Allen and Heath Xone K2 - 2 Decks.djsugar-mapping"),
-            ("PIONEER DDJ-SX", "Pioneer DDJ-SX.midi.xml"),
-            ("PIONEER DDJ-SX2", "Pioneer DDJ-SX2.midi.xml"),
-            ("PIONEER DDJ-RX", "Pioneer DDJ-RX.midi.xml"),
-            ("PIONEER DDJ-800", "Pioneer-DDJ-800.midi.xml"),
-            ("XDJ-AZ", "Pioneer-XDJ-AZ.midi.xml"),
-            ("DDJ-FLX10", "Pioneer-DDJ-FLX10.midi.xml"),
-            ("DDJ-FLX6", "Pioneer-DDJ-FLX6.midi.xml"),
-            ("XDJ-RX3", "Pioneer-XDJ-RX3.midi.xml"),
-            ("DDJ-400", "Pioneer-DDJ-400.midi.xml"),
-            ("DDJ-200", "Pioneer DDJ-200.midi.xml"),
-            ("Midi Fighter Twister", "DJ TechTools MIDI Fighter Twister.midi.xml"),
-            ("Midi Fighter Twister:Midi Fighter Twister MIDI 1 32:0", "DJ TechTools MIDI Fighter Twister.midi.xml"),
+            ("XONE:K2", "k2-2decks.djsugar-mapping"),
+            ("XONE:K2:XONE:K2 MIDI 1 28:0", "k2-2decks.djsugar-mapping"),
+            ("PIONEER DDJ-SX", "sx.midi.xml"),
+            ("PIONEER DDJ-SX2", "sx2.midi.xml"),
+            ("PIONEER DDJ-RX", "rx.midi.xml"),
+            ("PIONEER DDJ-800", "ctl800.midi.xml"),
+            ("XDJ-AZ", "az.midi.xml"),
+            ("DDJ-FLX10", "flx10.midi.xml"),
+            ("DDJ-FLX6", "flx6.midi.xml"),
+            ("XDJ-RX3", "rx3.midi.xml"),
+            ("DDJ-400", "ctl400.midi.xml"),
+            ("DDJ-200", "ctl200.midi.xml"),
+            ("Midi Fighter Twister", "mf-twister.midi.xml"),
+            ("Midi Fighter Twister:Midi Fighter Twister MIDI 1 32:0", "mf-twister.midi.xml"),
             // As Android names them: the device, then whatever the device calls the port.
-            ("DDJ-FLX4 – DDJ-FLX4 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
-            ("DDJ-FLX4 – Input (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
-            ("DDJ-FLX4 – Puerto 1 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
-            ("DDJ-400 – Port (#1)", "Pioneer-DDJ-400.midi.xml"),
-            ("AlphaTheta Corporation DDJ-FLX4 – DDJ-FLX4 (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
-            ("AlphaTheta Corporation DDJ-FLX4   (#0)", "Pioneer-DDJ-FLX4.midi.xml"),
+            ("DDJ-FLX4 – DDJ-FLX4 (#0)", "flx4.midi.xml"),
+            ("DDJ-FLX4 – Input (#0)", "flx4.midi.xml"),
+            ("DDJ-FLX4 – Puerto 1 (#0)", "flx4.midi.xml"),
+            ("DDJ-400 – Port (#1)", "ctl400.midi.xml"),
+            ("AlphaTheta Corporation DDJ-FLX4 – DDJ-FLX4 (#0)", "flx4.midi.xml"),
+            ("AlphaTheta Corporation DDJ-FLX4   (#0)", "flx4.midi.xml"),
             // Bluetooth controllers, by the names they advertise, as Android opens them.
-            ("DJControl Mix", "Hercules DJControl MIX.midi.xml"),
-            ("DJControl Mix – Bluetooth MIDI (#0)", "Hercules DJControl MIX.midi.xml"),
-            ("DJControl Mix Ultra", "Hercules DJControl Mix Ultra.midi.xml"),
-            ("DJControl Mix Ultra – Port 1 (#0)", "Hercules DJControl Mix Ultra.midi.xml"),
-            ("DDJ-200 – Bluetooth (#0)", "Pioneer DDJ-200.midi.xml"),
-            ("DDJ-FLX2", "Pioneer-DDJ-FLX2.midi.xml"),
-            ("DDJ-FLX2 – DDJ-FLX2 (#0)", "Pioneer-DDJ-FLX2.midi.xml"),
-            ("Mixtrack Go", "Numark-Mixtrack-Go.midi.xml"),
-            ("Numark Mixtrack Go – Port (#0)", "Numark-Mixtrack-Go.midi.xml"),
+            ("DJControl Mix", "mix.midi.xml"),
+            ("DJControl Mix – Bluetooth MIDI (#0)", "mix.midi.xml"),
+            ("DJControl Mix Ultra", "mix-ultra.midi.xml"),
+            ("DJControl Mix Ultra – Port 1 (#0)", "mix-ultra.midi.xml"),
+            ("DDJ-200 – Bluetooth (#0)", "ctl200.midi.xml"),
+            ("DDJ-FLX2", "flx2.midi.xml"),
+            ("DDJ-FLX2 – DDJ-FLX2 (#0)", "flx2.midi.xml"),
+            ("Mixtrack Go", "mt-go.midi.xml"),
+            ("Numark Mixtrack Go – Port (#0)", "mt-go.midi.xml"),
         ] {
             assert_eq!(name(port).as_deref(), Some(file), "{port}");
         }

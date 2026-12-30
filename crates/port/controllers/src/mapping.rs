@@ -211,12 +211,59 @@ pub struct SettingDef {
 pub struct ScriptFile {
     pub path: PathBuf,
     pub prefix: String,
+    /// The script itself, when it came inside a package rather than as a file at `path`.
+    pub source: Option<std::sync::Arc<str>>,
 }
 
-#[derive(Clone)]
+impl ScriptFile {
+    pub fn file(path: PathBuf, prefix: String) -> Self {
+        ScriptFile { path, prefix, source: None }
+    }
+
+    /// The script's text: carried with it, or read from its file.
+    pub fn text(&self) -> Result<String, String> {
+        match &self.source {
+            Some(s) => Ok(s.to_string()),
+            None => std::fs::read_to_string(&self.path).map_err(|e| format!("{}: {e}", self.path.display())),
+        }
+    }
+
+    /// The script's file name.
+    pub fn name(&self) -> String {
+        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
+/// One `<option>` of a mapping's settings as written, kept whole so the mapping can be written out again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingOption {
+    /// The labels of the groups it sits in, outermost first.
+    pub groups: Vec<String>,
+    /// Its attributes, in order: `variable`, `type`, `default`, `label`, `min`...
+    pub attrs: Vec<(String, String)>,
+    pub description: String,
+    /// Each choice: its text and attributes (`label`, `default`).
+    pub values: Vec<(String, Vec<(String, String)>)>,
+}
+
+fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+#[derive(Clone, Default)]
 pub struct Mapping {
     pub name: String,
     pub author: String,
+    /// The controller's name for itself, as the file gives it (`<controller id>`).
+    pub device: String,
+    /// The rest of what the file says about itself: description, links, version, by tag, in order.
+    pub info: Vec<(String, String)>,
+    /// Every device the file is for, each as its attributes (`protocol`, `vendor_id`, `product_id`...).
+    pub devices: Vec<Vec<(String, String)>>,
+    /// The settings as written, from which `settings` and `setting_defs` come.
+    pub options: Vec<SettingOption>,
+    /// Port name patterns a package adds to matching by name, each with the system it is for (empty: any).
+    pub ports: Vec<(String, String)>,
     pub path: PathBuf,
     pub scripts: Vec<ScriptFile>,
     pub settings: Vec<(String, SettingValue)>,
@@ -292,6 +339,9 @@ impl Mapping {
         if is_djsugar_file(path) {
             return Self::load_djsugar(path);
         }
+        if crate::djscon::is_package(path) {
+            return crate::djscon::load(path).map_err(|w| w.0);
+        }
         let xml = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let mut m = Self::parse(&xml, path.parent().unwrap_or(Path::new(".")))?;
         m.path = path.to_path_buf();
@@ -335,6 +385,9 @@ impl Mapping {
             let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
             return v["name"].as_str().map(str::to_string);
         }
+        if crate::djscon::is_package(path) {
+            return crate::djscon::read_name(path);
+        }
         // Only the head of the file is read and parsed: the name sits in the first few hundred bytes of a file that
         // can be 300 KB, and every bundled mapping is named this way at launch.
         let mut head = Vec::with_capacity(HEAD);
@@ -358,36 +411,56 @@ impl Mapping {
         let info = child(root, "info");
         let name = info.and_then(|i| text(i, "name")).unwrap_or("").to_string();
         let author = info.and_then(|i| text(i, "author")).unwrap_or("").to_string();
-        let products = info
+        let attrs = |n: roxmltree::Node| -> Vec<(String, String)> {
+            n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect()
+        };
+        let devices: Vec<Vec<(String, String)>> = info
             .and_then(|i| child(i, "devices"))
-            .map(|d| {
-                d.children()
-                    .filter(|n| n.has_tag_name("product"))
-                    .filter_map(|p| crate::hid::Product::from_attributes(|name| p.attribute(name)))
-                    .collect()
-            })
+            .map(|d| d.children().filter(|n| n.has_tag_name("product")).map(attrs).collect())
             .unwrap_or_default();
+        let extra = info.map(|i| {
+            i.children()
+                .filter(|n| n.is_element() && !matches!(n.tag_name().name(), "name" | "author" | "devices"))
+                .map(|n| (n.tag_name().name().to_string(), n.text().unwrap_or("").trim().to_string()))
+                .collect()
+        });
 
         let controller = child(root, "controller").ok_or("no <controller> element")?;
-        let mut scripts = vec![ScriptFile { path: dir.join(REQUIRED_SCRIPT), prefix: String::new() }];
+        let mut scripts = vec![ScriptFile::file(dir.join(REQUIRED_SCRIPT), String::new())];
         if let Some(files) = child(controller, "scriptfiles") {
             for f in files.children().filter(|n| n.has_tag_name("file")) {
                 let file = f.attribute("filename").unwrap_or("");
                 if file.is_empty() || file.ends_with(".qml") {
                     continue;
                 }
-                scripts.push(ScriptFile {
-                    path: dir.join(file),
-                    prefix: f.attribute("functionprefix").unwrap_or("").to_string(),
-                });
+                scripts.push(ScriptFile::file(dir.join(file), f.attribute("functionprefix").unwrap_or("").to_string()));
             }
         }
 
-        let options: Vec<roxmltree::Node> = child(root, "settings")
-            .map(|s| s.descendants().filter(|n| n.has_tag_name("option")).collect())
+        let options: Vec<SettingOption> = child(root, "settings")
+            .map(|s| {
+                s.descendants()
+                    .filter(|n| n.has_tag_name("option"))
+                    .map(|o| SettingOption {
+                        groups: o
+                            .ancestors()
+                            .filter(|a| a.has_tag_name("group"))
+                            .map(|g| g.attribute("label").unwrap_or("").to_string())
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect(),
+                        attrs: attrs(o),
+                        description: description(o),
+                        values: o
+                            .children()
+                            .filter(|n| n.has_tag_name("value"))
+                            .map(|v| (v.text().unwrap_or("").trim().to_string(), attrs(v)))
+                            .collect(),
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
-        let settings = options.iter().filter_map(|o| parse_setting(*o)).collect();
-        let setting_defs = options.iter().filter_map(|o| setting_def(*o)).collect();
 
         let mut inputs: HashMap<(u8, u8), Vec<Input>> = HashMap::new();
         if let Some(controls) = child(controller, "controls") {
@@ -428,18 +501,32 @@ impl Mapping {
             }
         }
 
-        Ok(Self {
+        let mut m = Self {
             name,
             author,
-            path: PathBuf::new(),
+            device: controller.attribute("id").unwrap_or("").to_string(),
+            info: extra.unwrap_or_default(),
             scripts,
-            settings,
-            setting_defs,
             inputs,
             outputs,
-            variables: Vec::new(),
-            products,
-        })
+            ..Default::default()
+        };
+        m.set_devices(devices);
+        m.set_options(options);
+        Ok(m)
+    }
+
+    /// Takes `devices` as those the mapping is for, and the HID ones among them as its products.
+    pub fn set_devices(&mut self, devices: Vec<Vec<(String, String)>>) {
+        self.products = devices.iter().filter_map(|d| crate::hid::Product::from_attributes(|n| attr(d, n))).collect();
+        self.devices = devices;
+    }
+
+    /// Takes `options` as the mapping's settings, with their values and labels.
+    pub fn set_options(&mut self, options: Vec<SettingOption>) {
+        self.settings = options.iter().filter_map(parse_setting).collect();
+        self.setting_defs = options.iter().filter_map(setting_def).collect();
+        self.options = options;
     }
 }
 
@@ -448,50 +535,49 @@ fn description(node: roxmltree::Node) -> String {
     text(node, "description").unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn setting_def(o: roxmltree::Node) -> Option<SettingDef> {
-    let variable = o.attribute("variable")?.to_string();
-    let kind = o.attribute("type").unwrap_or("string").to_ascii_lowercase();
-    let values: Vec<_> = o.children().filter(|n| n.has_tag_name("value")).collect();
-    let label_of = |v: &roxmltree::Node| {
-        v.attribute("label").map(str::to_string).unwrap_or_else(|| v.text().unwrap_or("").trim().to_string())
+fn setting_def(o: &SettingOption) -> Option<SettingDef> {
+    let variable = attr(&o.attrs, "variable")?.to_string();
+    let kind = attr(&o.attrs, "type").unwrap_or("string").to_ascii_lowercase();
+    let label_of = |(text, attrs): &(String, Vec<(String, String)>)| {
+        attr(attrs, "label").map_or_else(|| text.clone(), str::to_string)
     };
-    let choices: Vec<String> = values.iter().map(label_of).collect();
+    let choices: Vec<String> = o.values.iter().map(label_of).collect();
     let default = match kind.as_str() {
-        "enum" => values
+        "enum" => o
+            .values
             .iter()
-            .find(|v| v.attribute("default") == Some("true"))
-            .or(values.first())
+            .find(|(_, a)| attr(a, "default") == Some("true"))
+            .or(o.values.first())
             .map(label_of)
             .unwrap_or_default(),
         "boolean" => {
-            if o.attribute("default").is_some_and(|d| d.eq_ignore_ascii_case("true")) {
+            if attr(&o.attrs, "default").is_some_and(|d| d.eq_ignore_ascii_case("true")) {
                 "On".into()
             } else {
                 "Off".into()
             }
         }
-        _ => o.attribute("default").unwrap_or("").to_string(),
+        _ => attr(&o.attrs, "default").unwrap_or("").to_string(),
     };
     Some(SettingDef {
-        label: o.attribute("label").map_or_else(|| variable.clone(), str::to_string),
+        label: attr(&o.attrs, "label").map_or_else(|| variable.clone(), str::to_string),
         variable,
-        description: description(o),
+        description: o.description.clone(),
         kind,
         default,
         choices,
     })
 }
 
-fn parse_setting(o: roxmltree::Node) -> Option<(String, SettingValue)> {
-    let var = o.attribute("variable")?.to_string();
-    let default = o.attribute("default").unwrap_or("");
-    let value = match o.attribute("type").unwrap_or("").to_ascii_lowercase().as_str() {
+fn parse_setting(o: &SettingOption) -> Option<(String, SettingValue)> {
+    let var = attr(&o.attrs, "variable")?.to_string();
+    let default = attr(&o.attrs, "default").unwrap_or("");
+    let value = match attr(&o.attrs, "type").unwrap_or("").to_ascii_lowercase().as_str() {
         "boolean" => SettingValue::Bool(default.eq_ignore_ascii_case("true")),
         "integer" | "real" | "number" => SettingValue::Number(default.parse().unwrap_or(0.0)),
         "enum" => {
-            let values: Vec<_> = o.children().filter(|n| n.has_tag_name("value")).collect();
-            let chosen = values.iter().find(|v| v.attribute("default") == Some("true")).or(values.first())?;
-            SettingValue::Text(chosen.text().unwrap_or("").trim().to_string())
+            let chosen = o.values.iter().find(|(_, a)| attr(a, "default") == Some("true")).or(o.values.first())?;
+            SettingValue::Text(chosen.0.clone())
         }
         _ => SettingValue::Text(default.to_string()),
     };
@@ -610,11 +696,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn reads_the_bundled_mappings() {
         let dir = crate::default_mappings_dir().expect("bundled mappings");
-        for file in [
-            "Pioneer-DDJ-FLX4.midi.xml",
-            "Allen and Heath Xone K2.midi.xml",
-            "DJ TechTools MIDI Fighter Twister.midi.xml",
-        ] {
+        for file in ["flx4.midi.xml", "k2.midi.xml", "mf-twister.midi.xml"] {
             let m = Mapping::load(&dir.join(file)).unwrap();
             assert!(!m.inputs.is_empty(), "{file}");
             for s in &m.scripts {

@@ -1260,7 +1260,7 @@ class HIDController {
         /**
          * Object of engine timer IDs of running auto repeat timers
          * Key is a user specified timer_id.
-         * Used only in the controller.startAutoRepeatTimer code stubs of Sony-SixxAxis.js and Nintendo-Wiimote.js.
+         * Used only in the controller.startAutoRepeatTimer code stubs of gamepad-a.js and motion-remote.js.
          * @type {Object.<number, number>}
          */
         this.timers = {};
@@ -1281,7 +1281,7 @@ class HIDController {
 
         /**
          * Callback that is executed after parsing incoming packet
-         * (see Traktor-Kontrol-F1-scripts.js for an example)
+         * (see f1.js for an example)
          * @type {packetCallback}
          */
         this.postProcessDelta = undefined;
@@ -1683,7 +1683,7 @@ class HIDController {
 
         HIDController.fastForIn(delta, (function(field_name) {
             // @ts-ignore ignoredControlChanges should be defined in the users mapping
-            // see EKS-Otus.js for an example
+            // see ot.js for an example
             if (this.ignoredControlChanges !== undefined &&
                     // @ts-ignore
                     this.ignoredControlChanges.indexOf(field_name) !== -1) {

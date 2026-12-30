@@ -709,7 +709,7 @@ impl DjSugarMapping {
         };
         let based_on = match take_str(&mut o, "based_on") {
             b if b.is_empty() => None,
-            b => Some(b),
+            b => Some(crate::current_file(&b).to_owned()),
         };
         Ok(Self {
             name: take_str(&mut o, "name"),
@@ -910,9 +910,12 @@ impl DjSugarMapping {
                 .scripts
                 .iter()
                 .filter(|s| !s.path.ends_with(REQUIRED_SCRIPT))
-                .map(|s| {
-                    (s.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), s.prefix.clone())
-                })
+                .map(|s| (crate::djscon::script_name(s), s.prefix.clone()))
+                .collect(),
+            sources: m
+                .scripts
+                .iter()
+                .filter_map(|s| Some((crate::djscon::script_name(s), s.source.as_deref()?.to_string())))
                 .collect(),
             settings: if settings.is_empty() { Value::Null } else { json!({ "options": settings }) },
             rows,
@@ -927,18 +930,7 @@ impl DjSugarMapping {
     pub fn build(&self, base: Option<&Mapping>, scripts_dir: &Path) -> Mapping {
         let mut m = match base {
             Some(b) => b.clone(),
-            None => Mapping {
-                name: String::new(),
-                author: String::new(),
-                path: Default::default(),
-                scripts: Vec::new(),
-                settings: Vec::new(),
-                setting_defs: Vec::new(),
-                inputs: Default::default(),
-                outputs: Vec::new(),
-                products: Vec::new(),
-                variables: Vec::new(),
-            },
+            None => Mapping::default(),
         };
         m.name = self.name.clone();
         if !self.author.is_empty() {
@@ -946,11 +938,11 @@ impl DjSugarMapping {
         }
         for (file, prefix) in &self.scripts {
             if m.scripts.is_empty() {
-                m.scripts.push(ScriptFile { path: scripts_dir.join(REQUIRED_SCRIPT), prefix: String::new() });
+                m.scripts.push(ScriptFile::file(scripts_dir.join(REQUIRED_SCRIPT), String::new()));
             }
             let path = scripts_dir.join(file);
             if !m.scripts.iter().any(|s| s.path == path) {
-                m.scripts.push(ScriptFile { path, prefix: prefix.clone() });
+                m.scripts.push(ScriptFile::file(path, prefix.clone()));
             }
         }
         for v in &self.variables {
@@ -1170,10 +1162,10 @@ mod tests {
 
     #[test]
     fn reads_djsugar_0_4_files() {
-        let v = json!({ "name": "FLX4 house", "based_on": "Pioneer-DDJ-FLX4.midi.xml", "changes": [] });
+        let v = json!({ "name": "FLX4 house", "based_on": "flx4.midi.xml", "changes": [] });
         let m = DjSugarMapping::from_json(&v).unwrap();
         assert_eq!(m.name, "FLX4 house");
-        assert_eq!(m.based_on.as_deref(), Some("Pioneer-DDJ-FLX4.midi.xml"));
+        assert_eq!(m.based_on.as_deref(), Some("flx4.midi.xml"));
         assert!(m.rows.is_empty());
         assert!(DjSugarMapping::from_json(&json!({ "format": "x" })).is_err());
         assert!(DjSugarMapping::from_json(&json!({ "format": FORMAT, "version": 9 })).is_err());
@@ -1207,11 +1199,11 @@ mod tests {
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn rows_go_over_the_base_mapping() {
         let dir = crate::default_mappings_dir().expect("bundled mappings");
-        let base = Mapping::load(&dir.join("Pioneer-DDJ-FLX4.midi.xml")).unwrap();
+        let base = Mapping::load(&dir.join("flx4.midi.xml")).unwrap();
         let play = (0x90, 0x0B);
         assert!(base.inputs.contains_key(&play));
         let mut own = DjSugarMapping::new("Mine");
-        own.based_on = Some("Pioneer-DDJ-FLX4.midi.xml".into());
+        own.based_on = Some("flx4.midi.xml".into());
         own.rows.push(Row::script(Midi::new(0x90, 0x0B), "deck 1 sync"));
         own.rows.push(Row::unsupported(Midi::new(0x90, 0x0C), "CUE", "pioneer_cue", "no verb yet"));
         let built = own.build(Some(&base), &dir);
@@ -1227,11 +1219,7 @@ mod tests {
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_stock_mapping_converts_and_builds_back_the_same() {
         let dir = crate::default_mappings_dir().expect("bundled mappings");
-        for file in [
-            "Pioneer-DDJ-FLX4.midi.xml",
-            "Allen and Heath Xone K2.midi.xml",
-            "DJ TechTools MIDI Fighter Twister.midi.xml",
-        ] {
+        for file in ["flx4.midi.xml", "k2.midi.xml", "mf-twister.midi.xml"] {
             let stock = Mapping::load(&dir.join(file)).unwrap();
             let own = DjSugarMapping::from_stock(&stock);
             let again = DjSugarMapping::from_json(&own.to_json()).unwrap();

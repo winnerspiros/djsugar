@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='utf-8'?>
+<MixxxControllerPreset mixxxVersion="" schemaVersion="1">
+    <info>
+        <name>LaunchpadProMK3</name>
+    </info>
+    <controller id="">
+        <scriptfiles>
+            <file filename="lodash.js" functionprefix=""/>
+            <file filename="components.js" functionprefix=""/>
+            <file filename="lp-pro-mk3.js" functionprefix="LaunchpadProMK3"/>
+        </scriptfiles>
+        <controls/>
+        <outputs/>
+    </controller>
+</MixxxControllerPreset>

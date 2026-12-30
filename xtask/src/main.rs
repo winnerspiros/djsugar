@@ -12,10 +12,11 @@ mod package;
 
 const USAGE: &str = "usage: cargo xtask hygiene | guard [UPSTREAM] | android [--debug-mode] | \
     package linux|macos|windows|ios OUT_DIR | smoke APK OUT_DIR | twin android REF.apk OURS.apk OUT_DIR | \
-    twin linux REF.AppImage OURS_BINARY OUT_DIR";
+    twin linux REF.AppImage OURS_BINARY OUT_DIR | controllers to-djscon|to-xml INPUT... OUT_DIR";
 
 fn main() -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("the repository holds xtask");
+    let here = std::env::current_dir().unwrap_or_default();
     if let Err(e) = std::env::set_current_dir(root) {
         eprintln!("xtask: {}: {e}", root.display());
         return ExitCode::from(2);
@@ -30,6 +31,10 @@ fn main() -> ExitCode {
             [os, out] => done(package::run(os, Path::new(out))),
             _ => usage(),
         },
+        Some("controllers") => match rest.as_slice() {
+            [how @ ("to-djscon" | "to-xml"), _, _, ..] => convert(&here, root, how, &rest[1..]),
+            _ => usage(),
+        },
         Some("smoke") => match rest.as_slice() {
             [apk, out] => emu::smoke(apk, Path::new(out)),
             _ => usage(),
@@ -42,6 +47,25 @@ fn main() -> ExitCode {
         _ => usage(),
     };
     ExitCode::from(code)
+}
+
+/// Converts controller mappings with the controllers crate's own converter, paths taken from where it was run.
+fn convert(here: &Path, root: &Path, how: &str, paths: &[&str]) -> u8 {
+    let status = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(here)
+        .args(["run", "--quiet", "--release", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args(["-p", "djsugar-controllers", "--example", "convert", "--", how])
+        .args(paths)
+        .status();
+    match status {
+        Ok(s) if s.success() => 0,
+        Ok(_) => 1,
+        Err(e) => {
+            eprintln!("xtask: cargo: {e}");
+            2
+        }
+    }
 }
 
 fn usage() -> u8 {

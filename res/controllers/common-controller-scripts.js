@@ -224,7 +224,7 @@ script.deckFromGroup = function(group) {
 
 /* -------- ------------------------------------------------------
      script.bindConnections
-   Purpose: Binds multiple controls at once. See an example in Pioneer-DDJ-SB-scripts.js
+   Purpose: Binds multiple controls at once. See an example in sb.js
    Input:   The group whose controls are to be bound and an object
             (controlstToFunctions) where the properties' names are
             controls names and the values are the functions those
