@@ -516,7 +516,9 @@ fn floor_light(p: &mut Painter, e: &Eye, l: &Light) {
         }
         _ => {
             if let Some((at, rad)) = pool(b) {
-                e.on_floor(p, at, rad * 1.3, 0.45, colour(c, k * 0.55));
+                // A beam grazing the floor spreads its light over a wide stretch, so the stretch is dimmer.
+                let spread = (1.5 / rad).min(1.0).powi(2);
+                e.on_floor(p, at, rad * 1.3, 0.45, colour(c, k * 0.55 * spread));
             }
         }
     }

@@ -446,9 +446,12 @@ pub(super) fn overlay(p: &mut Painter, s: &mut State, r: Rect) {
         p.text_in(x, r.y + 28.0, r.w * 0.4, LABEL, &name);
         p.text_in(x, r.y + 46.0, r.w * 0.4, SOFT, &line);
     }
+    // Menus get a layer of their own, so the words of the chips under them do not show through.
     if let Some(m) = s.lights.menu {
+        p.layer();
         menu(p, s, r, m);
     } else if let Some(at) = s.lights.adding_at {
+        p.layer();
         super::room::picker(p, s, box_at(r, at, MENU_W + 160.0, 520.0));
     }
 }
