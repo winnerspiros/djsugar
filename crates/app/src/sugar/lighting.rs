@@ -73,6 +73,8 @@ pub enum Lx {
     /// A channel of the patch grid: the picked fixture starts there.
     Cell(u16),
     Stage,
+    /// A press in the stage's own menus.
+    Thing(edit::Act),
     Flat,
     /// A camera preset of the 3D stage.
     Cam(u8),
@@ -199,10 +201,12 @@ pub enum Lx {
 const KITS: [&str; 6] = ["LASER", "FX STROBE", "HAZE", "FLAME", "SPARKS", "CONFETTI"];
 
 pub mod desk;
+mod edit;
 mod gear;
 mod kit;
 pub mod lamplive;
 mod mi;
+mod plan;
 mod pro;
 pub(crate) mod screens;
 pub mod sfx;
@@ -1641,37 +1645,21 @@ fn beam(f: &djsugar_light::patch::Fixture) -> Beam {
     }
 }
 
-/// Where a fixture's beam meets the floor.
-fn aim(at: [f32; 3], b: Beam, l: Look) -> [f32; 3] {
-    let (pan, tilt) = match b {
-        Beam::Moving => (l.pan * 1.2, l.tilt * 0.7),
-        Beam::Bar => (0.0, 0.0),
-        Beam::Wash => (0.0, 0.35),
-    };
-    let (dx, dz) = (pan.sin(), tilt.sin() + 0.25);
-    let drop = at[1].max(0.1);
-    [at[0] + dx * drop, 0.0, at[2] + dz * drop]
-}
-
-/// Whether a strobing look is lit at this moment.
-fn lit(l: Look, t: f32) -> bool {
-    l.strobe <= 0.01 || (t * (4.0 + l.strobe * 16.0)).fract() < 0.35
-}
-
 fn stage(p: &mut Painter, s: &mut State, r: Rect) {
     let r = Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - 16.0);
     p.rect(r.x, r.y, r.w, r.h, 12.0, rgb(0x08080a));
     hit(s, r, Target::Light(Lx::Stage));
     let t = crate::clock::now().duration_since(s.lights.born).as_secs_f32();
     if s.lights.flat {
-        plan(p, s, r, t)
+        edit::draw_plan(p, s, r, t)
     } else {
         let l = &s.lights;
         let venue = super::stage3d::room(&l.patch);
         let cam = super::stage3d::eye(&venue, l.orbit, l.zoom);
         let lamps = l.lamp_looks();
-        let (patch, looks, picked) = (&l.patch, &l.looks[..], l.picked);
+        let (patch, looks) = (&l.patch, &l.looks[..]);
         let fx = l.sfx.engine.state(crate::clock::now());
+        let things = l.things();
         let st = super::stage3d::Stage {
             venue: &venue,
             cam,
@@ -1679,7 +1667,8 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             looks,
             lamps: &lamps,
             phone: l.phone_zone(),
-            picked,
+            things: &things,
+            sel: l.sel,
             fx: &fx,
             killed: l.sfx.engine.killed(),
             time: t,
@@ -1696,34 +1685,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
     let label = if s.lights.flat { "3D" } else { "2D" };
     chip(p, s, Rect::new(r.x + r.w - TOUCH - 8.0, r.y + 8.0, TOUCH, TOUCH), label, false, ACCENT, Lx::Flat);
     screens::panel(p, s, r);
-}
-
-/// From above: the room's floor, each fixture where it hangs and its pool of light; the picked one is moved by
-/// a drag.
-fn plan(p: &mut Painter, s: &State, r: Rect, t: f32) {
-    let k = (r.w / 11.0).min(r.h / 9.0);
-    let (ox, oy) = (r.x + r.w * 0.5, r.y + r.h * 0.5 - k);
-    p.outlined(ox - 5.0 * k, oy - 3.0 * k, 10.0 * k, 8.0 * k, 4.0, 0, 1.0, theme::BORDER);
-    for (i, f) in s.lights.patch.fixtures.iter().enumerate() {
-        let (b, l) = (beam(f), look_of(&s.lights, i));
-        let c = shade(Look { dimmer: 1.0, ..l });
-        let to = aim(f.position, b, l);
-        if lit(l, t) && l.dimmer > 0.02 {
-            let rad = k * if b == Beam::Moving { 0.6 } else { 1.1 };
-            let a = (l.dimmer * 0x90 as f32) as u32;
-            p.glow(ox + to[0] * k - rad, oy + to[2] * k - rad, rad * 2.0, rad * 2.0, rad, rad * 0.5, fade(c, a));
-        }
-        let (fx, fy) = (ox + f.position[0] * k, oy + f.position[2] * k);
-        p.disc(fx, fy, 7.0, if l.dimmer > 0.02 { c } else { theme::RAISED }, theme::BORDER);
-        if s.lights.picked == Some(i) {
-            p.outlined(fx - 11.0, fy - 11.0, 22.0, 22.0, 11.0, 0, 1.5, TEXT);
-        }
-    }
-    if let Some(z) = s.lights.phone_zone() {
-        let lit = s.lights.lamp_looks().get(z).map_or(0.0, |l| l.dimmer);
-        phone(p, ox, oy + 4.0 * k, k * 0.35, lit);
-    }
-    screens::plan(p, r);
+    edit::overlay(p, s, r);
 }
 
 /// The phone on the booth from above: a dark slab, its camera bump and the flash, white while the torch is lit.
@@ -1741,12 +1703,6 @@ fn phone(p: &mut Painter, cx: f32, cy: f32, k: f32, lit: f32) {
         if lit > 0.02 { TEXT } else { theme::RAISED },
         theme::BORDER,
     );
-}
-
-/// Room metres under a point of the plan.
-fn plan_at(r: Rect, x: f32, y: f32) -> (f32, f32) {
-    let k = (r.w / 11.0).min(r.h / 9.0);
-    ((x - (r.x + r.w * 0.5)) / k, (y - (r.y + r.h * 0.5 - k)) / k)
 }
 
 impl State {
@@ -1883,6 +1839,11 @@ impl State {
         }
         if self.pro_press(t) {
             return;
+        }
+        match t {
+            Lx::Stage => return self.stage_press(x, y),
+            Lx::Thing(a) => return self.act(a),
+            _ => {}
         }
         let was = self.lights.typing.clone();
         let l = &mut self.lights;
@@ -2070,6 +2031,11 @@ impl State {
             return;
         }
         let (u, v) = (((x - r.x) / r.w).clamp(0.0, 1.0), ((y - r.y) / r.h).clamp(0.0, 1.0));
+        match t {
+            Lx::Thing(a) => return self.act_at(a, u),
+            Lx::Stage if self.stage_drag(x, y) || self.lights.flat => return,
+            _ => {}
+        }
         let l = &mut self.lights;
         match t {
             Lx::Fader(0) => l.master = u,
@@ -2083,17 +2049,6 @@ impl State {
                 let c =
                     (u * cols).min(cols - 1.0) as u16 + (v * 512.0 / cols).min(512.0 / cols - 1.0) as u16 * cols as u16;
                 l.place(universe, c + 1);
-            }
-            Lx::Stage if l.flat => {
-                let (mx, mz) = plan_at(r, x, y);
-                let fixtures = &l.patch.fixtures;
-                let near = fixtures.iter().position(|f| (f.position[0] - mx).hypot(f.position[2] - mz) < 0.6);
-                if delta == (0.0, 0.0) {
-                    l.picked = near.or(l.picked);
-                } else if let Some(f) = l.picked.and_then(|i| l.patch.fixtures.get_mut(i)) {
-                    f.position[0] = mx.clamp(-5.0, 5.0);
-                    f.position[2] = mz.clamp(-3.0, 5.0);
-                }
             }
             Lx::Stage => {
                 l.orbit.0 += delta.0 * 0.01;
@@ -2109,6 +2064,58 @@ impl State {
 mod tests {
     use super::*;
     use crate::state::View;
+
+    /// The stage page as pictures: the plan and the 3D view with a light picked, its menu on each page, and
+    /// the add menu, written where STAGE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn stage_shots() {
+        let Ok(dir) = std::env::var("STAGE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h, scale) = (1280.0f32, 720.0f32, 1.5f32);
+        let (mut s, mut p) = shown(w, h, 4);
+        s.lights.sfx.add(djsugar_light::special::Kind::Hazer);
+        s.lights.sfx.add(djsugar_light::special::Kind::Flame);
+        s.lights.add_lamp(Brand::Hue, Box::new(Far));
+        s.lights.add_lamp(Brand::Nanoleaf, Box::new(Far));
+        s.lights.frame(crate::lights::Music { playing: true, bpm: 124.0, level: 0.8, ..Default::default() });
+        let picture = |s: &mut State, name: &str| {
+            let font = include_bytes!("../../../../res/fonts/Inter.ttf");
+            let mut p = Painter::new(sugar_ui::Fonts::new(font).with_spare(crate::spare_font));
+            let mut r = sugar_ui::Renderer::offscreen((w * scale) as u32, (h * scale) as u32).expect("a software GPU");
+            s.tick();
+            p.begin(scale);
+            crate::sugar::paint(&mut p, s, w, h);
+            let ground = p.ground();
+            r.render(&mut p, ground);
+            let mut out = format!("P6\n{} {}\n255\n", (w * scale) as u32, (h * scale) as u32).into_bytes();
+            r.read(|px| {
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for b in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[b[2], b[1], b[0]]);
+                    }
+                }
+            });
+            std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+        };
+        repaint(&mut s, &mut p, w, h);
+        let sel = crate::lights::spots::Obj::Fixture(0);
+        s.lights.select(Some(sel));
+        picture(&mut s, "stage_3d_picked");
+        s.lights.flat = true;
+        picture(&mut s, "stage_2d_picked");
+        for (tab, name) in [(0u8, "menu_look"), (1, "menu_output"), (2, "menu_control")] {
+            s.lights.menu = Some(crate::lights::spots::Menu { obj: sel, at: (500.0, 60.0), tab, first: 0 });
+            picture(&mut s, name);
+        }
+        s.lights.menu = None;
+        s.lights.adding_at = Some((80.0, 40.0));
+        picture(&mut s, "menu_add");
+        s.lights.adding_at = None;
+        s.lights.flat = false;
+        s.lights.select(Some(crate::lights::spots::Obj::Fx(0)));
+        picture(&mut s, "stage_3d_smoke_picked");
+    }
 
     fn shown(w: f32, h: f32, page: u8) -> (State, Painter) {
         let mut s = State::new(None, |_| None, None, 48_000);
@@ -2524,9 +2531,22 @@ mod tests {
         s.light_at(Lx::Stage, r.x + 10.0, r.y + 10.0, (30.0, 0.0));
         assert!(s.lights.orbit.0 > was.0);
         s.lights.flat = true;
-        s.lights.picked = Some(0);
-        s.light_at(Lx::Stage, r.x + r.w * 0.5, r.y + r.h * 0.5, (5.0, 5.0));
-        assert!(s.lights.patch.fixtures[0].position[0].abs() < 0.5, "moved to the middle");
+        s.lights.snap = false;
+        let venue = s.lights.venue();
+        let pl = plan::Plan::new(r, &venue);
+        let at = s.lights.patch.fixtures[0].position;
+        let (fx, fy) = pl.to(at);
+        s.light_press(Lx::Stage, fx, fy);
+        assert_eq!(s.lights.sel, Some(crate::lights::spots::Obj::Fixture(0)), "a tap picks it");
+        let (mx, my) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        s.light_at(Lx::Stage, mx, my, (5.0, 5.0));
+        s.light_release(Lx::Stage);
+        let moved = s.lights.patch.fixtures[0].position;
+        let want = pl.from(mx, my, at[1]);
+        assert!((moved[0] - want[0]).abs() < 0.05 && (moved[2] - want[2]).abs() < 0.05, "{moved:?} {want:?}");
+        assert_eq!(moved[1], at[1], "a floor drag keeps its height");
+        s.lights.undo();
+        assert_eq!(s.lights.patch.fixtures[0].position, at, "and undo puts it back");
     }
 
     #[test]
