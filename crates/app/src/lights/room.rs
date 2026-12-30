@@ -122,7 +122,7 @@ kinds! {
     BtEarbuds: "BT earbuds", Headphones, Ears, Earbuds, 0.9, "wireless true cue";
     Iem: "In-ear monitors", Headphones, Ears, Earbuds, 1.0, "iem custom cue pack";
     Turntable: "Turntable", Dj, Deck, Turntable, 1.0, "vinyl record deck dvs";
-    MediaPlayer: "Media player", Dj, Deck, Player, 1.0, "usb deck cdj";
+    MediaPlayer: "Media player", Dj, Deck, Player, 1.0, "usb deck";
     DjMixer: "DJ mixer", Dj, Deck, Mixer, 1.0, "club mixer";
     DjController: "DJ controller", Dj, Deck, Controller, 1.0, "all in one midi";
     Laptop: "Laptop", Dj, Deck, Laptop, 1.0, "computer app";
@@ -639,7 +639,7 @@ mod tests {
         g.bind = Bind::Out { role: Role::Master, pair: 2, side: Side::Right };
         let back = from_rows(&rows(std::slice::from_ref(&g)));
         assert_eq!(back, vec![g]);
-        let c = Gear { bind: Bind::Controller("DDJ:1".into()), ..Gear::new(Kind::DjController, "C", [0.0; 3]) };
+        let c = Gear { bind: Bind::Controller("Desk:1".into()), ..Gear::new(Kind::DjController, "C", [0.0; 3]) };
         assert_eq!(from_rows(&rows(std::slice::from_ref(&c))), vec![c]);
     }
 

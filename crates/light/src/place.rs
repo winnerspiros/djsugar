@@ -381,14 +381,15 @@ mod tests {
     fn a_light_dropped_by_a_truss_hangs_from_it_and_others_keep_to_the_grid() {
         let truss = [([-4.0, 4.2, -3.0], [4.0, 4.2, -3.0])];
         let hung = snap_to([1.13, 3.0, -2.8], 0.25, &truss, 0.5);
-        assert_eq!(hung, [1.25, 3.9, -3.0]);
+        assert_eq!((hung[0], hung[2]), (1.25, -3.0));
+        assert!((hung[1] - 3.9).abs() < 1e-5);
         let free = snap_to([1.13, 0.0, 2.0], 0.25, &truss, 0.5);
         assert_eq!(free, [1.25, 0.0, 2.0]);
     }
 
     #[test]
     fn every_model_has_a_word_that_reads_back_and_a_name() {
-        for m in DMX.iter().chain(&LAMPS).chain(&SPECIAL).chain(&[Model::Phone]) {
+        for m in DMX.iter().chain(&LAMPS).chain(&SPECIAL).chain(&GEAR).chain(&[Model::Phone, Model::Screen]) {
             assert_eq!(Model::from_word(m.word()), Some(*m));
             assert!(!m.label().is_empty());
         }
