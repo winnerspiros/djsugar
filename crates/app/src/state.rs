@@ -1189,6 +1189,11 @@ mod net_key_tests {
     }
 }
 
+/// A track as Automix's list keeps it: its key, with the title and artist its row shows.
+pub fn queue_item(e: &Entry) -> (String, Vec<String>) {
+    (entry_key(e), vec![e.title.to_string(), e.artist.to_string()])
+}
+
 pub fn entry_key(e: &Entry) -> String {
     key_of(e).into_owned()
 }
@@ -4264,7 +4269,7 @@ impl State {
             let over = self.mix_picked.len() - keep;
             self.mix_picked.drain(..over);
         }
-        self.queue.push((entry_key(e), vec![e.title.to_string(), e.artist.to_string()]));
+        self.queue.push(queue_item(e));
         self.queue_saved();
         Some(i)
     }
@@ -12641,7 +12646,7 @@ impl State {
             Target::MenuQueue => {
                 if let Some(i) = self.track_menu.take() {
                     let e = &self.entries[i as usize];
-                    self.queue.push((entry_key(e), vec![e.title.to_string(), e.artist.to_string()]));
+                    self.queue.push(queue_item(e));
                     self.queue_saved();
                 }
             }
@@ -14618,7 +14623,7 @@ impl State {
     /// or at the end.
     fn list_add(&mut self, aside: bool, i: usize, at: Option<usize>) {
         let Some(e) = self.entries.get(i) else { return };
-        let row = (entry_key(e), vec![e.title.to_string(), e.artist.to_string()]);
+        let row = queue_item(e);
         let list = if aside { &mut self.sidelist } else { &mut self.queue };
         if aside && list.iter().any(|(k, _)| *k == row.0) {
             return;
@@ -19992,10 +19997,7 @@ pub(crate) mod tests {
                 play_on(&mut s, 0, first + 3, 240);
             }
             if what.contains("automix") {
-                s.queue = s.entries[SAMPLES.len() + 10..SAMPLES.len() + 40]
-                    .iter()
-                    .map(|e| (entry_key(e), vec![e.title.to_string(), e.artist.to_string()]))
-                    .collect();
+                s.queue = s.entries[SAMPLES.len() + 10..SAMPLES.len() + 40].iter().map(queue_item).collect();
                 s.auto = Some(Auto::new(true));
             }
             let stages = steady(&mut s);

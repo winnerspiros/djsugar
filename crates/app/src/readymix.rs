@@ -10,7 +10,7 @@ use sugar_engine::Command;
 
 use crate::prepare::mix::live::{self, DECKS, Do, Step};
 use crate::prepare::mix::{Clip, Mix};
-use crate::state::{State, Target, entry_key};
+use crate::state::{State, Target};
 
 /// How far ahead of its first point a lane goes to the engine, in bars.
 const LEAD: f64 = 0.25;
@@ -274,7 +274,7 @@ impl State {
             let rendered = self.rendered_of(&mix.name);
             let offer = if let Some(i) = rendered {
                 let e = &self.entries[i];
-                self.queue.insert(0, (entry_key(e), vec![e.title.to_string(), e.artist.to_string()]));
+                self.queue.insert(0, crate::state::queue_item(e));
                 self.queue_saved();
                 "; its rendered file is first on Automix's list instead"
             } else {

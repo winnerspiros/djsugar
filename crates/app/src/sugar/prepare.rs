@@ -782,15 +782,16 @@ impl Prepare {
     /// come up.
     fn play_from(&mut self, s: &mut State, from: usize) {
         let Some(st) = self.set() else { return };
-        let keys: Vec<String> = st
+        let items: Vec<_> = st
             .songs
             .iter()
             .skip(from)
             .filter_map(|x| s.entries.iter().find(|e| e.path().is_some_and(|p| p.to_string_lossy() == x.path.as_str())))
-            .map(crate::state::entry_key)
+            .map(crate::state::queue_item)
             .collect();
-        let n = keys.len();
-        s.queue = keys.into_iter().map(|k| (k, Vec::new())).collect();
+        let n = items.len();
+        s.queue = items;
+        s.queue_saved();
         let planned = (st.songs.iter().zip(st.songs.iter().skip(1))).skip(from);
         s.set_joins = planned.filter_map(|(a, b)| Some((a.path.clone(), b.path.clone(), a.join?))).collect();
         crate::log::note(&format!(
@@ -2226,6 +2227,29 @@ mod tests {
             .map(|q| s.entries.iter().find(|e| crate::state::entry_key(e) == q.0).unwrap().title.to_string())
             .collect();
         assert_eq!(queued, order, "the automix list holds the set in order");
+    }
+
+    #[test]
+    fn playing_a_set_fills_the_automix_list_with_each_songs_title_and_artist() {
+        let size = (1920.0, 1080.0);
+        let (mut s, mut p) = state(30, size.0, size.1);
+        tap(&mut s, &mut p, Prep::Section(SETS), size);
+        tap(&mut s, &mut p, Prep::NewSet, size);
+        for _ in 0..3 {
+            s.prepare_press(Prep::Gap(0));
+            s.prepare_press(Prep::Offer(0));
+        }
+        tap(&mut s, &mut p, Prep::Play, size);
+        let named: Vec<Vec<String>> = s.queue.iter().map(|q| q.1.clone()).collect();
+        let songs: Vec<Vec<String>> = (s.prepare.set().unwrap().songs.iter())
+            .map(|x| {
+                let e = s.entries.iter().find(|e| e.path().is_some_and(|p| p.to_string_lossy() == x.path.as_str()));
+                e.map(|e| vec![e.title.to_string(), e.artist.to_string()]).unwrap()
+            })
+            .collect();
+        assert_eq!(named.len(), 3);
+        assert!(named.iter().all(|n| n.iter().all(|w| !w.is_empty())), "{named:?}");
+        assert_eq!(named, songs, "each row is named as the song is");
     }
 
     #[test]
