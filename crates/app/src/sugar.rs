@@ -1315,7 +1315,7 @@ fn side_cues(p: &mut Painter, s: &mut State, r: Rect) {
     }
 }
 
-/// The brand mark: a glazed donut with sprinkles, then DJ in grey and SUGAR in pink.
+/// The brand mark: the icon's bitten donut, then DJ in grey and SUGAR in pink.
 /// Returns the right edge.
 pub(crate) fn logo(p: &mut Painter, x: f32, cy: f32) -> f32 {
     let named = mark(p, x, cy);
@@ -1349,20 +1349,28 @@ fn tab_widths<const N: usize>(names: [f32; N], room: f32) -> ([f32; N], f32) {
     (fit(small, low), small)
 }
 
-/// The app's mark alone; where its name would begin is returned.
+/// The app's mark alone, the bitten donut of its icon drawn on whatever lies beneath; where its name begins is returned.
 fn mark(p: &mut Painter, x: f32, cy: f32) -> f32 {
-    let rad = 11.0;
+    const PINK: u32 = 0xff2e93;
+    let rad = 12.0;
+    let k = rad / 98.0;
     let cx = x + rad;
-    p.disc(cx, cy, rad, rgb(0xd5944a), rgb(0xb3722d));
-    p.disc(cx, cy, rad * 0.8, rgb(0xff99ca), rgb(0xe63380));
-    for (i, colour) in [0xffffff, 0x7ad7ff, 0xfff27a, 0x9cff8a, 0xffffff, 0xc49bff].into_iter().enumerate() {
-        let a = i as f32 * 1.047 + 0.4;
-        let (sn, cs) = a.sin_cos();
-        let (px, py) = (cx + sn * rad * 0.58, cy - cs * rad * 0.58);
-        p.line((px - cs * 1.5, py - sn * 1.5), (px + cs * 1.5, py + sn * 1.5), 1.5, rgb(colour));
+    p.arc(cx, cy, 42.9 * k, 21.75 * k, 0.0, 1.0, rgb(PINK));
+    p.arc(cx, cy, 66.5 * k, 16.5 * k, 0.0, 1.0, rgb(PINK));
+    p.arc(cx, cy, 88.6 * k, 18.75 * k, 0.215, 0.861, rgb(PINK));
+    p.arc(cx, cy, 87.0 * k, 8.0 * k, 0.806, 0.139, rgb(0xffffff));
+    let sprinkles = [
+        (-75.3, 43.5, 300.0, 0x7ff3ff),
+        (-22.6, 62.0, 170.0, 0xfff27a),
+        (-41.3, -15.0, 310.0, 0xffffff),
+        (43.5, 75.3, 105.0, 0xffffff),
+        (62.0, 22.6, 150.0, 0x7ff3ff),
+    ];
+    for (dx, dy, turn, colour) in sprinkles {
+        let (sn, cs) = f32::to_radians(turn).sin_cos();
+        let (px, py, half) = (cx + dx * k, cy + dy * k, 4.7 * k);
+        p.line((px - cs * half, py - sn * half), (px + cs * half, py + sn * half), 6.6 * k, rgb(colour));
     }
-    p.disc(cx, cy, rad * 0.3, rgb(0x2c2e34), rgb(0x1b1c20));
-    p.disc(cx, cy, rad * 0.1, rgb(0xcfd4dc), rgb(0x0e1117));
     cx + rad + 8.0
 }
 
