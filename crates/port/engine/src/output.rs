@@ -2,7 +2,7 @@
 //! device runs the engine in its callback. Other devices are fed through ring buffers; each plays its ring through a resampler bent by a few parts per million to hold the ring's fill steady (see [`crate::drift`]), so devices with their own crystals stay together to the sample, nothing dropped or doubled. A device other than the clock's that goes away leaves the rest playing, and joins in again once it is back. The microphone and auxiliary inputs come in the same way, from input devices: each device is opened once, with every channel its inputs take, and its callback queues each input's
 //! frames for the engine (see [`crate::inputs`]). Some drivers (ASIO, ALSA `hw:`) refuse a second stream on a device, and two streams on one device drift apart. [`Health`] keeps watch: how much of each buffer the engine takes, the dropouts the device reports or that show as late callbacks, and a device that goes away, which is reopened once it is back.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -983,14 +983,15 @@ static CALIBRATE: AtomicU32 = AtomicU32::new(0);
 /// The engine frame the input began listening at, and the frames the engine has made.
 static LISTEN_FROM: AtomicU64 = AtomicU64::new(u64::MAX);
 static MADE: AtomicU64 = AtomicU64::new(0);
-/// Each route's delay found by the last calibration, in frames; -1 for one not heard.
-static FOUND: [AtomicI64; 16] = [const { AtomicI64::new(-1) }; 16];
+/// Each route's delay found by the last calibration, in frames as f64 bits; NaN for one not heard.
+static FOUND: [AtomicU64; 16] = [const { AtomicU64::new(NOT_HEARD) }; 16];
+const NOT_HEARD: u64 = 0x7ff8_0000_0000_0000;
 
 /// Times the routes in `mask` (by place in the setup) all at once through the input `input` (an
 /// [`InputRole::index`]): each plays its own probe, staggered, and [`calibration`] gives the result.
 pub fn calibrate(controls: &ControlRegistry, mask: u32, input: usize) {
     for f in &FOUND {
-        f.store(-1, Ordering::Relaxed);
+        f.store(NOT_HEARD, Ordering::Relaxed);
     }
     LISTEN_FROM.store(u64::MAX, Ordering::Relaxed);
     CALIBRATE.store(mask & 0xffff, Ordering::Relaxed);
@@ -1016,18 +1017,18 @@ pub(crate) fn calibrated(heard: &[f32], rate: u32) -> bool {
         return false;
     }
     for (found, at) in FOUND.iter().zip(heard_at(mask, heard, rate)) {
-        found.store(at.map_or(-1, |f| f as i64), Ordering::Relaxed);
+        found.store(at.map_or(NOT_HEARD, f64::to_bits), Ordering::Relaxed);
     }
     true
 }
 
 /// Where each route in `mask` is heard in `heard`, in frames after its probe began.
-fn heard_at(mask: u32, heard: &[f32], rate: u32) -> Vec<Option<usize>> {
+fn heard_at(mask: u32, heard: &[f32], rate: u32) -> Vec<Option<f64>> {
     let step = (crate::round_trip::STAGGER_SECONDS * f64::from(rate)) as usize;
     (0..FOUND.len())
         .map(|i| {
             let probe = (mask >> i & 1 == 1).then(|| crate::round_trip::probe_for(rate, i))?;
-            crate::round_trip::delay(&probe, heard.get(i * step..)?)
+            crate::round_trip::delay_fine(&probe, heard.get(i * step..)?)
         })
         .collect()
 }
@@ -1035,16 +1036,22 @@ fn heard_at(mask: u32, heard: &[f32], rate: u32) -> Vec<Option<usize>> {
 /// The last calibration's delay of each route in seconds, by place in the setup; `None` for one not heard.
 /// The input's own delay is in all of them, so only their differences count.
 pub fn calibration(rate: f64) -> Vec<Option<f64>> {
-    FOUND.iter().map(|f| u64::try_from(f.load(Ordering::Relaxed)).ok().map(|f| f as f64 / rate)).collect()
+    FOUND.iter().map(|f| Some(f64::from_bits(f.load(Ordering::Relaxed)) / rate).filter(|f| !f.is_nan())).collect()
 }
 
 /// The hold-back each route needs so all are heard with the slowest, from `found` ([`calibration`]) and
-/// each route's present hold-back: routes not heard keep theirs.
-pub fn aligned(found: &[Option<f64>], held: &[f64]) -> Vec<f64> {
-    let bare: Vec<Option<f64>> = found.iter().zip(held).map(|(f, h)| f.map(|f| f - h)).collect();
+/// each route's present hold-back: routes not heard, and those not in `joins` (the DJ's cue), keep theirs.
+pub fn aligned(found: &[Option<f64>], held: &[f64], joins: &[bool]) -> Vec<f64> {
+    let joined = |i: usize| joins.get(i).copied().unwrap_or(true);
+    let bare: Vec<Option<f64>> =
+        found.iter().zip(held).enumerate().map(|(i, (f, h))| f.filter(|_| joined(i)).map(|f| f - h)).collect();
     let slowest = bare.iter().flatten().copied().fold(0.0, f64::max);
     bare.iter().zip(held).map(|(b, h)| b.map_or(*h, |b| (slowest - b).clamp(0.0, MAX_ROUTE_DELAY))).collect()
 }
+
+/// Routes the clock device plays, as a mask by place in the setup: a path of our own (AAudio, WASAPI) tells
+/// their delay through [`output_delay`] rather than cpal's timestamps.
+static CLOCK_ROUTES: AtomicU32 = AtomicU32::new(0);
 
 /// Each route's device's own delay as it reports it, in microseconds (`u32::MAX` unknown), and the frames
 /// queued for it ahead of its device: how late it is heard without a microphone to tell.
@@ -1054,14 +1061,26 @@ static QUEUED: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
 /// How late each route is heard by what its device reports, in seconds, by place in the setup; `None` where
 /// the device doesn't say. Bluetooth's delay is in it where the system knows it.
 pub fn reported(rate: f64) -> Vec<Option<f64>> {
+    let clock = CLOCK_ROUTES.load(Ordering::Relaxed);
+    let own = OUTPUT_DELAY.load(Ordering::Relaxed);
     AHEAD
         .iter()
         .zip(&QUEUED)
-        .map(|(a, q)| {
-            let a = a.load(Ordering::Relaxed);
+        .enumerate()
+        .map(|(i, (a, q))| {
+            let a = match a.load(Ordering::Relaxed) {
+                u32::MAX if clock >> i & 1 == 1 && own > 0 => own,
+                a => a,
+            };
             (a != u32::MAX).then(|| f64::from(a) / 1e6 + f64::from(q.load(Ordering::Relaxed)) / rate)
         })
         .collect()
+}
+
+/// Seconds from the engine playing a frame to route `i` being heard: its device's word (else `fallback`, the
+/// engine's buffer) and its hold-back. What lights and screens show for that route waits this long.
+pub fn heard_after(i: usize, rate: f64, fallback: f64) -> f64 {
+    reported(rate).get(i).copied().flatten().unwrap_or(fallback) + route_delay(i)
 }
 
 /// One route's pair of channels through its hold-back: a ring of [`MAX_ROUTE_DELAY`], made before the stream
@@ -1070,6 +1089,11 @@ struct Line {
     ring: Box<[[f32; 2]]>,
     at: usize,
     route: usize,
+    /// The hold-back played now, in frames (NaN before the first frame): it slews to the one set, or
+    /// crossfades to it when far off, so a change mid-song never clicks.
+    now: f64,
+    /// The hold-back faded out of, and the frames of the fade left.
+    fading: (f64, u32),
     /// The loudest sample since the meter last took it.
     peak: f32,
     per_us: f64,
@@ -1110,20 +1134,60 @@ impl Line {
     fn new(route: usize, rate: f64, probed: bool) -> Self {
         let n = (rate * MAX_ROUTE_DELAY) as usize + 1;
         let probe = probed.then(|| Probe::new(route, rate));
-        Line { ring: vec![[0.0; 2]; n].into(), at: 0, route, peak: 0.0, per_us: rate / 1e6, probe }
+        let fading = (0.0, 0);
+        Line {
+            ring: vec![[0.0; 2]; n + 1].into(),
+            at: 0,
+            route,
+            now: f64::NAN,
+            fading,
+            peak: 0.0,
+            per_us: rate / 1e6,
+            probe,
+        }
     }
 
     fn pass(&mut self, v: [f32; 2]) -> [f32; 2] {
         let n = self.ring.len();
         let us = ROUTE_DELAYS.get(self.route).map_or(0, |d| d.load(Ordering::Relaxed));
-        let late = ((f64::from(us) * self.per_us) as usize).min(n - 1);
+        let want = (f64::from(us) * self.per_us).min((n - 2) as f64);
+        let fade = (FADE_SECONDS * self.per_us * 1e6) as u32;
+        let gap = want - self.now;
+        if self.now.is_nan() {
+            self.now = want;
+        } else if gap.abs() > f64::from(fade) && self.fading.1 == 0 {
+            self.fading = (self.now, fade.max(1));
+            self.now = want;
+        } else if self.fading.1 == 0 {
+            self.now += gap.clamp(-SLEW, SLEW);
+        }
         self.ring[self.at] = v;
-        let out = self.ring[(self.at + n - late) % n];
+        let mut out = self.tap(self.now);
+        if self.fading.1 > 0 {
+            let w = self.fading.1 as f32 / fade.max(1) as f32;
+            let old = self.tap(self.fading.0);
+            out = [old[0] * w + out[0] * (1.0 - w), old[1] * w + out[1] * (1.0 - w)];
+            self.fading.1 -= 1;
+        }
         self.at = (self.at + 1) % n;
         self.peak = self.peak.max(out[0].abs()).max(out[1].abs());
         out
     }
+
+    /// The frame `late` frames back, between frames read by straight line.
+    fn tap(&self, late: f64) -> [f32; 2] {
+        let n = self.ring.len();
+        let (whole, part) = (late as usize, (late - late.floor()) as f32);
+        let a = self.ring[(self.at + n - whole) % n];
+        let b = self.ring[(self.at + 2 * n - whole - 1) % n];
+        [a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part]
+    }
 }
+
+/// How far a hold-back moves a frame as it slews: 0.2%, a pitch bend of 3.5 cents no ear follows.
+const SLEW: f64 = 0.002;
+/// A hold-back changed by more than this many seconds is crossfaded to over as long instead.
+const FADE_SECONDS: f64 = 0.02;
 
 /// Each route's loudest sample since [`route_levels`] last took it, as f32 bits.
 static PEAKS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
@@ -1790,6 +1854,8 @@ impl Outputs {
         let config = config.ok_or_else(|| format!("{clock_name} can't play at {khz} kHz"))?;
         let channels = config.channels() as usize;
         let mut pairs: Vec<_> = d.routes.iter().map(|r| (r.0, r.1, Line::new(r.2, self.rate, true))).collect();
+        CLOCK_ROUTES
+            .store(d.routes.iter().fold(0, |m, r| m | 1u32.checked_shl(r.2 as u32).unwrap_or(0)), Ordering::Relaxed);
         for &(_, pair, i) in &d.routes {
             self.route_status[i] = if 2 * pair + 2 <= channels {
                 format!("{khz} kHz · {channels} out")
@@ -2459,10 +2525,11 @@ mod tests {
         }
         let mask = routes.iter().map(|r| 1 << r).sum();
         let found = heard_at(mask, &heard, rate);
-        assert_eq!([found[0], found[2], found[5]], delays_in.map(Some));
+        let whole: Vec<_> = found.iter().map(|f| f.map(|f| f.round() as usize)).collect();
+        assert_eq!([whole[0], whole[2], whole[5]], delays_in.map(Some));
         assert_eq!(found.iter().flatten().count(), 3);
-        let secs: Vec<_> = found.iter().map(|f| f.map(|f| f as f64 / f64::from(rate))).collect();
-        let hold = aligned(&secs, &[0.0; 16]);
+        let secs: Vec<_> = whole.iter().map(|f| f.map(|f| f as f64 / f64::from(rate))).collect();
+        let hold = aligned(&secs, &[0.0; 16], &[]);
         assert!((hold[0] - 0.24).abs() < 1e-9 && (hold[2] - 0.1625).abs() < 1e-9 && hold[5] == 0.0, "{hold:?}");
     }
 
@@ -2492,9 +2559,9 @@ mod tests {
     fn faster_outputs_wait_for_the_slowest_by_what_they_report() {
         // The clock device 10 ms, a USB interface behind its ring 25 ms, Bluetooth 180 ms: the first two are held
         // back to the Bluetooth speaker; lined up, they stay so when measured again.
-        let held = aligned(&[Some(0.010), Some(0.025), Some(0.180)], &[0.0, 0.0, 0.0]);
+        let held = aligned(&[Some(0.010), Some(0.025), Some(0.180)], &[0.0, 0.0, 0.0], &[]);
         assert!((held[0] - 0.170).abs() < 1e-9 && (held[1] - 0.155).abs() < 1e-9 && held[2] == 0.0, "{held:?}");
-        let again = aligned(&[Some(0.180), Some(0.180), Some(0.180)], &held);
+        let again = aligned(&[Some(0.180), Some(0.180), Some(0.180)], &held, &[]);
         assert!(again.iter().zip(&held).all(|(a, h)| (a - h).abs() < 1e-9), "{again:?}");
     }
 
@@ -2514,10 +2581,55 @@ mod tests {
         set_route_delay(15, 0.003);
         let heard: Vec<f32> = (1..=6).map(|i| line.pass([i as f32, -(i as f32)])[0]).collect();
         assert_eq!(heard, [0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
-        set_route_delay(15, 0.0);
-        assert_eq!(line.pass([7.0, -7.0]), [7.0, -7.0]);
         set_route_delay(15, 9.0);
         assert!((route_delay(15) - MAX_ROUTE_DELAY).abs() < 1e-9);
+        set_route_delay(15, 0.0);
+    }
+
+    /// The largest step between frames of route `r`'s line as its hold-back goes from `from` to `to` seconds
+    /// mid-tone, and the hold-back it settles on, in seconds.
+    fn step_through_change(r: usize, from: f64, to: f64) -> (f32, f64) {
+        let rate = 48_000.0;
+        let mut line = Line::new(r, rate, false);
+        set_route_delay(r, from);
+        let tone = |i: usize| ((i as f64 * 440.0 / rate).fract() * std::f64::consts::TAU).sin() as f32;
+        let (mut last, mut worst) = (0.0f32, 0.0f32);
+        for i in 0..(rate as usize * 8) {
+            if i == rate as usize {
+                set_route_delay(r, to);
+            }
+            let v = line.pass([tone(i), tone(i)])[0];
+            if i > rate as usize / 2 {
+                worst = worst.max((v - last).abs());
+            }
+            last = v;
+        }
+        set_route_delay(r, 0.0);
+        (worst, line.now / rate)
+    }
+
+    #[test]
+    fn a_small_change_of_hold_back_slews_without_a_click() {
+        let tone_step = (std::f32::consts::TAU * 440.0 / 48_000.0).sin();
+        let (worst, settled) = step_through_change(13, 0.150, 0.157);
+        assert!(worst < tone_step * 1.01, "a step of {worst}, the tone's own {tone_step}");
+        assert!((settled - 0.157).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_big_change_of_hold_back_crossfades_without_a_click() {
+        let tone_step = (std::f32::consts::TAU * 440.0 / 48_000.0).sin();
+        let (worst, settled) = step_through_change(14, 0.0, 0.2913);
+        assert!(worst < tone_step * 1.2, "a step of {worst}, the tone's own {tone_step}");
+        assert!((settled - 0.2913).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_cue_is_left_out_of_lining_up_and_the_rest_wait_for_the_slowest() {
+        let found = [Some(0.012), Some(0.003), Some(0.210), Some(0.050)];
+        let holds = aligned(&found, &[0.0, 0.0, 0.0, 0.0], &[true, false, true, true]);
+        let ms: Vec<i64> = holds.iter().map(|h| (h * 1000.0).round() as i64).collect();
+        assert_eq!(ms, [198, 0, 0, 160]);
     }
 
     fn input_route(role: InputRole, device: &str, channel: u16, mono: bool) -> InputRoute {

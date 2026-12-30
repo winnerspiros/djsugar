@@ -8,12 +8,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_INVALIDATED,
-    AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient, IAudioClient3, IAudioRenderClient,
-    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
+    AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioClient, IAudioClient3, IAudioClock,
+    IAudioRenderClient, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
 };
 use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
 use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::core::Interface;
 
@@ -373,7 +374,18 @@ fn run<F: FnMut(&mut [f32]) + Send + 'static>(
         health.stream_error(&cpal::Error::new(kind), lost.as_deref().unwrap_or(&health.lost));
     };
     let mut quiet = 0u32;
+    // SAFETY: an initialised client; its clock says which frame the device plays, and when.
+    let clock: Option<IAudioClock> = unsafe { client.GetService() }.ok();
+    // SAFETY: the clock just got, asked its rate.
+    let per_sec = clock.as_ref().and_then(|c| unsafe { c.GetFrequency() }.ok()).filter(|&f| f > 0);
+    let (mut written, mut wakes) = (u64::from(buffer), 0u32);
     while !stop.load(Ordering::Acquire) {
+        wakes = wakes.wrapping_add(1);
+        if let (Some(c), Some(per_sec), 0) = (&clock, per_sec, wakes % 64)
+            && let Some(us) = heard_ahead(c, per_sec, written, rate)
+        {
+            crate::output::OUTPUT_DELAY.store(us, Ordering::Relaxed);
+        }
         // SAFETY: our live event.
         if unsafe { WaitForSingleObject(event, 200) } != WAIT_OBJECT_0 {
             // A device that stops signalling for a second has gone, though WASAPI did not say.
@@ -424,6 +436,7 @@ fn run<F: FnMut(&mut [f32]) + Send + 'static>(
             lose(&e);
             break;
         }
+        written += u64::from(free);
     }
     // SAFETY: the started client, then our event, once.
     unsafe {
@@ -431,4 +444,28 @@ fn run<F: FnMut(&mut [f32]) + Send + 'static>(
         event_slot.store(0, Ordering::Release);
         let _ = CloseHandle(event);
     }
+}
+
+/// Microseconds from the last frame written to it being played, by the device's clock: its position, and the
+/// performance counter's time it was there, against the frames written.
+fn heard_ahead(clock: &IAudioClock, per_sec: u64, written: u64, rate: u32) -> Option<u32> {
+    let (mut at, mut when) = (0u64, 0u64);
+    // SAFETY: two out values for a started stream's clock.
+    unsafe { clock.GetPosition(&mut at, Some(&mut when)) }.ok()?;
+    let mut now = 0i64;
+    let mut counts = 0i64;
+    // SAFETY: two out values; the counter never fails on systems since XP.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut counts);
+    }
+    let now_ns = (now as i128 * 1_000_000_000 / i128::from(counts.max(1))) as i64;
+    let heard = (u128::from(at) * u128::from(rate) / u128::from(per_sec)) as i64;
+    let age = now_ns - when as i64 * 100;
+    // A stale position (the stream paused, or the device rerouting) says nothing about now.
+    if !(0..=1_000_000_000).contains(&age) || heard > written as i64 {
+        return None;
+    }
+    let ahead = written as f64 - heard as f64 - age as f64 * 1e-9 * f64::from(rate);
+    Some((ahead.max(0.0) / f64::from(rate) * 1e6).clamp(0.0, 2e6) as u32)
 }

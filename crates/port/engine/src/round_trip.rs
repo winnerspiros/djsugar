@@ -66,15 +66,21 @@ pub fn probe_for(rate: u32, k: usize) -> Vec<f32> {
 
 /// Where each of `probes` (output `k`'s started `k` staggers in) is heard in one recording of them all, in
 /// frames from the start of the recording; `None` for one not clearly heard.
-pub fn delays(probes: &[Vec<f32>], heard: &[f32], rate: u32) -> Vec<Option<usize>> {
+pub fn delays(probes: &[Vec<f32>], heard: &[f32], rate: u32) -> Vec<Option<f64>> {
     let step = (STAGGER_SECONDS * f64::from(rate)) as usize;
-    probes.iter().enumerate().map(|(k, p)| delay(p, heard.get(k * step..)?)).collect()
+    probes.iter().enumerate().map(|(k, p)| delay_fine(p, heard.get(k * step..)?)).collect()
 }
 
-/// The delay in frames from `sent` to where it shows up in `heard`, or
-/// `None` if `heard` doesn't clearly hold it. Of peaks near the strongest, the first: the direct sound, not a
-/// louder echo off a wall.
+/// The delay in whole frames from `sent` to where it shows up in `heard`, or `None` if `heard` doesn't clearly
+/// hold it: [`delay_fine`] rounded.
 pub fn delay(sent: &[f32], heard: &[f32]) -> Option<usize> {
+    delay_fine(sent, heard).map(|d| d.round() as usize)
+}
+
+/// The delay in frames, to a small part of one, from `sent` to where it shows up in `heard`, or `None` if
+/// `heard` doesn't clearly hold it. Of peaks near the strongest, the first: the direct sound, not a louder echo
+/// off a wall. A parabola through the peak and its neighbours places it between frames.
+pub fn delay_fine(sent: &[f32], heard: &[f32]) -> Option<f64> {
     if sent.is_empty() || heard.len() < sent.len() {
         return None;
     }
@@ -100,7 +106,16 @@ pub fn delay(sent: &[f32], heard: &[f32]) -> Option<usize> {
     while first < at && lags[first + 1].re.abs() >= lags[first].re.abs() {
         first += 1;
     }
-    (peak > typical * CLEAR).then_some(first)
+    if peak <= typical * CLEAR {
+        return None;
+    }
+    // Signed, so a speaker wired the other way round peaks the same.
+    let sign = lags[first].re.signum();
+    let y = |i: usize| f64::from(lags.get(i).map_or(0.0, |c| c.re * sign));
+    let (a, b, c) = (if first > 0 { y(first - 1) } else { y(first) }, y(first), y(first + 1));
+    let bend = a - 2.0 * b + c;
+    let off = if bend < 0.0 { (0.5 * (a - c) / bend).clamp(-0.5, 0.5) } else { 0.0 };
+    Some(first as f64 + off)
 }
 
 #[cfg(test)]
@@ -159,7 +174,7 @@ mod tests {
             seed ^= seed << 5;
             *h += (seed as f32 / u32::MAX as f32 - 0.5) * 0.02;
         }
-        let found = delays(&probes, &heard, RATE);
+        let found: Vec<_> = delays(&probes, &heard, RATE).into_iter().map(|d| d.map(|d| d.round() as usize)).collect();
         assert_eq!(found, delays_in.map(Some).to_vec());
     }
 
@@ -168,5 +183,49 @@ mod tests {
     fn a_deaf_input_gives_no_answer() {
         assert_eq!(delay(&probe(RATE), &room(1000, 0.0, 0.02)), None);
         assert_eq!(delay(&probe(RATE), &[0.0; 100]), None);
+    }
+
+    /// `x` played `late` frames later, `late` any part of a frame: shifted in phase, so nothing is lost between
+    /// frames.
+    fn shifted(x: &[f32], late: f64, len: usize) -> Vec<f32> {
+        let n = len.next_power_of_two();
+        let mut v: Vec<Complex32> = x.iter().map(|&s| Complex32::new(s, 0.0)).collect();
+        v.resize(n, Complex32::default());
+        let mut planner = FftPlanner::<f32>::new();
+        planner.plan_fft_forward(n).process(&mut v);
+        for (i, c) in v.iter_mut().enumerate() {
+            let k = if i <= n / 2 { i as f64 } else { i as f64 - n as f64 };
+            let turn = -std::f64::consts::TAU * k * late / n as f64;
+            *c *= Complex32::from_polar(1.0 / n as f32, turn as f32);
+        }
+        planner.plan_fft_inverse(n).process(&mut v);
+        v[..len].iter().map(|c| c.re).collect()
+    }
+
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    #[test]
+    fn a_delay_between_frames_is_found_to_a_hundredth_of_a_millisecond_through_echo_and_noise() {
+        let p = probe_for(RATE, 0);
+        let len = (LISTEN_SECONDS * f64::from(RATE)) as usize;
+        let mut worst = 0.0f64;
+        for late in [37.25, 1_234.5, 9_600.8, 21_001.33] {
+            let direct = shifted(&p, late, len);
+            let echo = shifted(&p, late + 811.4, len);
+            let mut seed = 11u32;
+            let heard: Vec<f32> = direct
+                .iter()
+                .zip(&echo)
+                .map(|(d, e)| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    d * 0.05 + e * 0.04 + (seed as f32 / u32::MAX as f32 - 0.5) * 0.02
+                })
+                .collect();
+            let found = delay_fine(&p, &heard).expect("heard");
+            worst = worst.max((found - late).abs());
+        }
+        let ms = worst / f64::from(RATE) * 1000.0;
+        assert!(ms < 0.01, "off by {ms:.4} ms");
     }
 }

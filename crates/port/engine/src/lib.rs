@@ -60,6 +60,7 @@ pub mod held;
 pub mod hint;
 pub mod import;
 pub mod inputs;
+pub mod retime;
 pub mod round_trip;
 mod surface;
 /// The time stretch, for offline renders outside the engine.
@@ -153,10 +154,11 @@ pub use effects::{
 pub use output::{
     AudioSetup, BUFFER_SIZES, InputRole, InputRoute, MAX_ROUTE_DELAY, OutputDevice, Role, Route, SAMPLE_RATES, aligned,
     calibrate, calibrating, calibration, channel_names, clock_device, controller_routes, deck_outputs_split,
-    default_output_device, input_devices, output_delay, output_devices, reported, route_delay, route_levels,
-    set_phone_effects, set_route_delay,
+    default_output_device, heard_after, input_devices, output_delay, output_devices, reported, route_delay,
+    route_levels, set_phone_effects, set_route_delay,
 };
 pub use recorder::{FlacFile, RecordFormat, RecordSettings, Recorder};
+pub use retime::Retime;
 pub use round_trip::listen_seconds as round_trip_listen;
 pub use synth::sample_library;
 pub use track::{
