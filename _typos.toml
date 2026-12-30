@@ -1,4 +1,5 @@
 [default.extend-words]
+ot = "ot"
 # Formant: a voice resonance; Shepard: the endless-rise tone (Roger Shepard).
 formant = "formant"
 shepard = "shepard"
