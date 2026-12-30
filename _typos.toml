@@ -10,8 +10,6 @@ fullset = "fullset"
 # song names in the flow-eval scorecards
 weeknd = "weeknd"
 zise = "zise"
-# adb's wire command names.
-WRTE = "WRTE"
 aas = "aas"
 clen = "clen"
 flate = "flate"
