@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mods, skins and sample packs · DJ Sugar</title>
+<meta name="description" content="Plugins, skins and sample packs for DJ Sugar. Data only, checked before they install, one tap to open.">
+<meta name="theme-color" content="#0e0c11">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Inter; src: url("fonts/Inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+:root { --bg: #0e0c11; --panel: #17141b; --line: #26222c; --ink: #f6f3f7; --muted: #9d96a5; --pink: #ff2e93; --yellow: #ffd23f; --cyan: #3ad4f0; --violet: #b18cff; --ease: cubic-bezier(.2,.7,.2,1); }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Inter, system-ui, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+img { max-width: 100%; height: auto; display: block; }
+a { color: inherit; }
+.wrap { width: min(1160px, 100% - 40px); margin-inline: auto; }
+.label { display: block; font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--pink); margin-bottom: 14px; }
+h2 { font-size: clamp(30px, 5vw, 56px); line-height: 1.02; letter-spacing: -.035em; margin: 0 0 14px; font-weight: 850; }
+h3 { margin: 0; font-size: 22px; letter-spacing: -.02em; }
+.sub { color: var(--muted); font-size: clamp(16px, 1.6vw, 19px); margin: 0; max-width: 52ch; text-wrap: pretty; }
+code { font: 600 .92em/1 ui-monospace, monospace; color: var(--ink); background: #ffffff0d; padding: 2px 6px; border-radius: 6px; }
+
+header { position: fixed; inset: 0 0 auto; z-index: 10; transition: background .3s, border-color .3s; border-bottom: 1px solid transparent; }
+header.solid { background: #0e0c11cc; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-color: var(--line); }
+header .wrap { display: flex; align-items: center; height: 60px; gap: 8px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 850; text-decoration: none; letter-spacing: -.01em; }
+.brand img { width: 26px; height: 26px; }
+nav { margin-left: auto; display: flex; gap: 4px; }
+nav a { text-decoration: none; font-size: 13px; font-weight: 750; letter-spacing: .05em; text-transform: uppercase; padding: 10px 12px; border-radius: 8px; color: var(--muted); }
+nav a:hover, nav a:focus-visible, nav a[aria-current] { color: var(--ink); outline: none; }
+nav a.cta { background: var(--ink); color: var(--bg); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; padding: 0 22px; border-radius: 999px; font: inherit; font-weight: 800; text-decoration: none; background: var(--pink); color: #fff; border: 0; cursor: pointer; transition: transform .25s var(--ease), filter .2s; }
+.btn:hover, .btn:focus-visible { filter: brightness(1.1); }
+.btn:focus-visible, .tabs button:focus-visible, .skin .look:focus-visible, .x:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.btn:active { transform: scale(.97); }
+.btn small { font-weight: 500; opacity: .85; }
+.btn.ghost { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.btn[aria-disabled="true"] { background: #ffffff0d; color: var(--muted); cursor: not-allowed; filter: none; transform: none; }
+
+/* top: the bitten donut, with its sprinkles that jump when a tab is picked */
+.top { position: relative; padding: 130px 0 30px; isolation: isolate; overflow: hidden; }
+.top::before { content: ""; position: absolute; inset: -30% -10% 0; z-index: -1; background: radial-gradient(40% 60% at 78% 40%, var(--mood, #ff2e9333), transparent 70%); transition: background 1s; }
+.top .wrap { display: grid; grid-template-columns: 1fr auto; gap: 30px; align-items: center; }
+.donut { width: clamp(120px, 18vw, 200px); aspect-ratio: 1; position: relative; animation: float 6s ease-in-out infinite; }
+.donut svg { width: 100%; height: 100%; display: block; overflow: visible; filter: drop-shadow(0 20px 40px #000a) drop-shadow(0 0 30px #ff2e9340); }
+.donut .sp { transform-box: fill-box; transform-origin: center; }
+.donut.pop .sp { animation: hop .7s calc(var(--i) * 45ms) var(--ease); }
+@keyframes float { 50% { translate: 0 -10px; rotate: 4deg; } }
+@keyframes hop { 40% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)) scale(1.4); } }
+
+/* tabs: one bar slides under the picked one */
+.tabs { position: sticky; top: 60px; z-index: 5; background: #0e0c11e6; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+.tabs .wrap { position: relative; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.tabs button { all: unset; cursor: pointer; padding: 16px 14px; font-size: 14px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; border-radius: 8px; transition: color .25s; }
+.tabs button[aria-selected="true"] { color: var(--ink); }
+.tabs button:hover { color: var(--ink); }
+.tabs .bar { position: absolute; left: 0; bottom: -1px; height: 3px; width: var(--w, 0); border-radius: 3px; background: linear-gradient(90deg, var(--pink), var(--violet)); box-shadow: 0 0 14px #ff2e9399; transform: translateX(var(--x, 0)); transition: transform .45s var(--ease), width .45s var(--ease); }
+
+.panel { scroll-margin-top: 110px; padding: clamp(46px, 8vh, 80px) 0 clamp(70px, 10vh, 120px); }
+.panel[hidden] { display: none; }
+.panel.in > .wrap { animation: swap .5s var(--ease); }
+@keyframes swap { from { opacity: 0; transform: translateY(16px); filter: blur(6px); } }
+.head { margin-bottom: 36px; }
+
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.card { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: clamp(20px, 3vw, 26px); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.card p { color: var(--muted); margin: 0; font-size: 15px; }
+.card .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: auto; padding-top: 8px; }
+.tag { align-self: flex-start; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: 4px 9px; border-radius: 99px; background: var(--pink); color: #fff; }
+.tag.alt { background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+.card.soon { background: transparent; border-style: dashed; }
+.card.soon h3 { color: #c9c3cf; }
+.card.main { border-color: #ff2e9366; grid-column: 1 / -1; display: grid; grid-template-columns: 1.3fr 1fr; gap: 10px 40px; }
+.card.main .side { display: flex; flex-direction: column; gap: 12px; justify-content: center; }
+.card .note { font-size: 13px; }
+.ext { font: 800 13px/1 ui-monospace, monospace; color: var(--yellow); }
+
+.st { opacity: 0; transform: translateY(26px) scale(.98); transition: opacity .7s, transform .8s var(--ease); transition-delay: calc(var(--i, 0) * 80ms); }
+.st.in { opacity: 1; transform: none; }
+
+/* the family of files */
+.fam { list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
+.fam li { display: grid; grid-template-columns: 150px 1fr; gap: 4px 20px; padding: 16px 4px; border-bottom: 1px solid var(--line); }
+.fam b { font-weight: 800; }
+.fam span { color: var(--muted); font-size: 15px; }
+.facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 30px; margin: 0 0 56px; }
+.facts div { padding: 18px 0; border-top: 1px solid var(--line); }
+.facts dt { font-weight: 800; font-size: 17px; letter-spacing: -.01em; }
+.facts dd { margin: 4px 0 0; color: var(--muted); font-size: 15px; }
+.part { margin: 64px 0 22px; }
+.part h3 { font-size: clamp(22px, 2.6vw, 28px); }
+
+/* skins: the cards lean toward the pointer */
+.skins { perspective: 1200px; }
+.skin { padding: 0; overflow: hidden; transform: rotateX(var(--rx, 0)) rotateY(var(--ry, 0)); transition: transform .5s var(--ease), border-color .3s, box-shadow .4s; transform-style: preserve-3d; }
+.skin.st { transform: translateY(26px) scale(.98); }
+.skin.st.in { transform: rotateX(var(--rx, 0)) rotateY(var(--ry, 0)); }
+.skin.tilt { transition: transform .12s linear, border-color .3s, box-shadow .4s; }
+.skin:hover { border-color: var(--c, #ff2e9366); box-shadow: 0 30px 70px -30px var(--c, #ff2e93); }
+.skin .look { all: unset; cursor: zoom-in; display: block; position: relative; aspect-ratio: 12 / 5; background: #000; overflow: hidden; border-radius: 17px 17px 0 0; }
+.skin .look img { width: 100%; height: 100%; object-fit: cover; transition: transform .8s var(--ease); }
+.skin:hover .look img { transform: scale(1.05); }
+.skin .look::after { content: ""; position: absolute; inset: 0; background: radial-gradient(60% 80% at var(--gx, 50%) var(--gy, 0%), #ffffff26, transparent 60%); opacity: 0; transition: opacity .3s; pointer-events: none; }
+.skin:hover .look::after { opacity: 1; }
+.skin .body { padding: 20px 22px 22px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.skin h3 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dots { display: flex; gap: 5px; }
+.dots i { width: 12px; height: 12px; border-radius: 50%; background: var(--d); box-shadow: 0 0 0 1px #ffffff1a; }
+.skin .acts { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+.skin .acts .btn { min-height: 44px; padding: 0 18px; font-size: 15px; }
+
+/* the closer look */
+dialog { width: min(1200px, 100% - 24px); max-height: calc(100svh - 24px); padding: 0; border: 1px solid var(--line); border-radius: 22px; background: var(--panel); color: var(--ink); overflow: auto; }
+dialog::backdrop { background: #07060acc; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+dialog[open] { animation: zoom .45s var(--ease); }
+dialog[open]::backdrop { animation: fade .35s; }
+@keyframes zoom { from { opacity: 0; transform: translateY(20px) scale(.96); } }
+@keyframes fade { from { opacity: 0; } }
+.lb { display: grid; grid-template-columns: 1fr auto; gap: 18px; padding: 18px; align-items: start; }
+.lb .dj { border-radius: 12px; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #000; }
+.lb .pl { border-radius: 16px; height: min(60vh, 520px); width: auto; aspect-ratio: 9 / 20; object-fit: cover; background: #000; }
+.lb figure { margin: 0; }
+.lb figcaption { color: var(--muted); font-size: 13px; margin-top: 8px; }
+.lb .info { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 4px 4px 6px; }
+.lb .info h3 { margin-right: auto; }
+.lb .info span { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
+.x { all: unset; cursor: pointer; position: sticky; top: 10px; float: right; margin: 10px 10px -50px 0; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: #0e0c11cc; z-index: 1; }
+.x svg { width: 18px; height: 18px; }
+
+/* install, per system */
+.how { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 30px; border-top: 1px solid var(--line); margin: 0; padding: 0; list-style: none; }
+.how li { padding: 18px 0; border-bottom: 1px solid var(--line); }
+.how b { display: block; font-weight: 800; margin-bottom: 4px; }
+.how span { color: var(--muted); font-size: 15px; }
+
+/* packs: none yet */
+.empty { text-align: center; padding: clamp(40px, 7vw, 70px) 20px; border: 1px dashed var(--line); border-radius: 22px; background: radial-gradient(50% 60% at 50% 0%, #ffd23f14, transparent 70%); }
+.empty .box { width: 92px; height: 92px; margin: 0 auto 18px; position: relative; }
+.empty .box i { position: absolute; width: 10px; height: 4px; border-radius: 2px; background: var(--c); left: var(--l); top: var(--t); rotate: var(--r); animation: fall 3.2s calc(var(--i) * -.4s) ease-in-out infinite; }
+.empty .box svg { position: absolute; inset: 0; }
+@keyframes fall { 0%, 100% { translate: 0 -10px; opacity: .2; } 50% { translate: 0 8px; opacity: 1; } }
+.empty h3 { font-size: clamp(22px, 3vw, 30px); }
+.empty p { color: var(--muted); max-width: 46ch; margin: 8px auto 0; }
+
+footer { border-top: 1px solid var(--line); padding: 32px 0 calc(40px + env(safe-area-inset-bottom)); color: var(--muted); font-size: 14px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 14px 26px; }
+footer a { text-decoration: none; }
+footer a:hover { color: var(--ink); }
+
+@media (max-width: 960px) { .grid, .how { grid-template-columns: 1fr 1fr; } .facts { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 860px) { nav a:not(.cta):not([aria-current]) { display: none; } .card.main { grid-template-columns: 1fr; } .lb { grid-template-columns: 1fr; } .lb .info { order: -1; padding-right: 48px; } .lb .pl { height: auto; width: min(60%, 260px); margin: 0 auto; } }
+@media (max-width: 620px) {
+  .grid, .how, .facts { grid-template-columns: 1fr; }
+  .top { padding-top: 96px; }
+  .top .wrap { grid-template-columns: 1fr; }
+  .donut { position: absolute; right: 6px; top: 74px; width: 84px; }
+  .top h2 { padding-right: 70px; }
+  .fam li { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .donut, .donut.pop .sp, .panel.in > .wrap, .empty .box i, dialog[open], dialog[open]::backdrop { animation: none; }
+  .tabs .bar, .skin, .skin .look img { transition: none; }
+  .st { opacity: 1; transform: none; transition: none; }
+  .skin.st { transform: none; }
+}
+</style>
+</head>
+<body>
+<header id="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="img/logo.svg" alt="">DJ Sugar</a>
+    <nav>
+      <a href="./#turn">Tour</a>
+      <a href="./#stems">Stems</a>
+      <a href="mods.html" aria-current="page">Mods</a>
+      <a href="./#download" class="cta">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="top" id="moodroom">
+    <div class="wrap">
+      <div>
+        <span class="label">Make it yours</span>
+        <h2>Mods, skins and sample packs.</h2>
+        <p class="sub">Small files that add to DJ Sugar: a new music source, a new look, new sounds for the pads. Open one and the app checks it, then puts it in its place.</p>
+      </div>
+      <div class="donut" id="donut" aria-hidden="true">
+        <svg viewBox="0 0 200 200">
+          <defs>
+            <mask id="bite"><rect width="200" height="200" fill="#fff"/><circle cx="100" cy="100" r="26" fill="#000"/><circle cx="168" cy="52" r="24" fill="#000"/><circle cx="182" cy="82" r="16" fill="#000"/></mask>
+            <radialGradient id="dough" cx=".4" cy=".35" r=".8"><stop offset="0" stop-color="#f3c58f"/><stop offset="1" stop-color="#b9783f"/></radialGradient>
+            <radialGradient id="glaze" cx=".35" cy=".3" r=".8"><stop offset="0" stop-color="#ff8cc6"/><stop offset="1" stop-color="#ff2e93"/></radialGradient>
+          </defs>
+          <g mask="url(#bite)">
+            <circle cx="100" cy="100" r="82" fill="url(#dough)"/>
+            <path d="M100 26c40 0 72 30 72 70 0 10-8 12-12 6-6-8-14 2-20-4-6-6-12 6-20 0-6-4-12 8-20 2-8-6-14 4-22-2-8-6-14 6-22 0-8-6-16 2-22-4-6-6-12 2-16-4-4-6-10-2-10-10C28 52 60 26 100 26z" fill="url(#glaze)"/>
+            <circle cx="100" cy="100" r="34" fill="none" stroke="#b9783f" stroke-width="8"/>
+            <g>
+              <rect class="sp" style="--i:0;--dx:-6px;--dy:-14px;--r:40deg" x="62" y="48" width="14" height="5" rx="2.5" fill="#3ad4f0" transform="rotate(-30 69 50)"/>
+              <rect class="sp" style="--i:1;--dx:4px;--dy:-16px;--r:-50deg" x="96" y="38" width="14" height="5" rx="2.5" fill="#ffd23f" transform="rotate(20 103 40)"/>
+              <rect class="sp" style="--i:2;--dx:10px;--dy:-10px;--r:60deg" x="128" y="58" width="14" height="5" rx="2.5" fill="#fff" transform="rotate(70 135 60)"/>
+              <rect class="sp" style="--i:3;--dx:-12px;--dy:-6px;--r:-40deg" x="44" y="80" width="14" height="5" rx="2.5" fill="#ffd23f" transform="rotate(60 51 82)"/>
+              <rect class="sp" style="--i:4;--dx:-4px;--dy:-12px;--r:80deg" x="78" y="62" width="14" height="5" rx="2.5" fill="#b18cff" transform="rotate(-10 85 64)"/>
+              <rect class="sp" style="--i:5;--dx:8px;--dy:-14px;--r:-70deg" x="116" y="34" width="12" height="5" rx="2.5" fill="#3ad4f0" transform="rotate(-50 122 36)"/>
+              <rect class="sp" style="--i:6;--dx:-8px;--dy:-10px;--r:50deg" x="140" y="84" width="12" height="5" rx="2.5" fill="#fff" transform="rotate(10 146 86)"/>
+              <rect class="sp" style="--i:7;--dx:6px;--dy:-8px;--r:-30deg" x="54" y="104" width="12" height="5" rx="2.5" fill="#3ad4f0" transform="rotate(30 60 106)"/>
+            </g>
+          </g>
+        </svg>
+      </div>
+    </div>
+  </section>
+
+  <div class="tabs">
+    <div class="wrap" role="tablist" aria-label="Kinds of add-ons" id="tabs">
+      <button role="tab" id="t-mods" aria-controls="mods" aria-selected="true" data-mood="#ff2e9333">Mods</button>
+      <button role="tab" id="t-skins" aria-controls="skins" aria-selected="false" tabindex="-1" data-mood="#3ad4f02e">Skins</button>
+      <button role="tab" id="t-packs" aria-controls="packs" aria-selected="false" tabindex="-1" data-mood="#ffd23f26">Sample packs</button>
+      <i class="bar" id="bar" aria-hidden="true"></i>
+    </div>
+  </div>
+
+  <section class="panel" id="mods" role="tabpanel" aria-labelledby="t-mods" tabindex="0">
+    <div class="wrap">
+      <div class="head">
+        <span class="label">Mods</span>
+        <h2>Add to the app, safely.</h2>
+        <p class="sub">A mod is a file that teaches DJ Sugar something new, like a music service to stream from. It holds settings and text only, never code, so it cannot run anything on your device.</p>
+      </div>
+      <dl class="facts">
+        <div class="st"><dt>Data only</dt><dd>No scripts, no programs, no hidden links. Keys the app does not know are skipped and shown.</dd></div>
+        <div class="st" style="--i:1"><dt>Checked first</dt><dd>Every file is read and checked before anything is put in place. A bad one is listed with the reason.</dd></div>
+        <div class="st" style="--i:2"><dt>All or nothing</dt><dd>If one step of an install fails, everything it touched is put back.</dd></div>
+        <div class="st" style="--i:3"><dt>Easy to undo</dt><dd>Every file shows in Settings, Collection, My Files, where you can export or remove it.</dd></div>
+      </dl>
+
+      <div class="grid" id="plugins"></div>
+
+      <div class="part st"><h3>The DJ Sugar files</h3></div>
+      <ul class="fam">
+        <li class="st"><b class="ext">.djsmod</b><span>A mod: a plugin made of data, such as a music service described in plain text.</span></li>
+        <li class="st" style="--i:1"><b class="ext">.djsskin</b><span>A skin: colours, corners and line weights for the decks, the player or both.</span></li>
+        <li class="st" style="--i:2"><b class="ext">.djspack</b><span>A pack: many of the others in one file, each checked by its own reader. Sample packs are packs.</span></li>
+        <li class="st" style="--i:3"><b class="ext">.djscon</b><span>A controller mapping, for a MIDI or HID controller.</span></li>
+        <li class="st" style="--i:4"><b class="ext">.sugarmixpack</b><span>A ready mix from Prepare, with everything it needs to play.</span></li>
+      </ul>
+
+      <div class="part st"><h3>How to install anything here</h3></div>
+      <ul class="how" data-how></ul>
+    </div>
+  </section>
+
+  <section class="panel" id="skins" role="tabpanel" aria-labelledby="t-skins" tabindex="0" hidden>
+    <div class="wrap">
+      <div class="head">
+        <span class="label">Skins</span>
+        <h2>Dress the decks.</h2>
+        <p class="sub">A skin recolours the DJ screens, the player or both. Words are kept readable whatever a skin asks for, and Back to Default in Settings, Appearance is always one tap away.</p>
+      </div>
+      <div class="grid skins" id="skinlist"></div>
+      <div class="part st"><h3>How to install a skin</h3></div>
+      <ul class="how" data-how></ul>
+    </div>
+  </section>
+
+  <section class="panel" id="packs" role="tabpanel" aria-labelledby="t-packs" tabindex="0" hidden>
+    <div class="wrap">
+      <div class="head">
+        <span class="label">Sample packs</span>
+        <h2>New sounds for the pads.</h2>
+        <p class="sub">A sample pack is a <code>.djspack</code>: one file holding sounds for the sampler, and often skins or mappings too. Open it and you pick which parts to install; nothing that would replace what you have is ticked.</p>
+      </div>
+      <div class="empty st">
+        <div class="box" aria-hidden="true">
+          <svg viewBox="0 0 92 92"><rect x="14" y="30" width="64" height="48" rx="12" fill="#17141b" stroke="#3a3441" stroke-width="2"/><path d="M14 44h64" stroke="#3a3441" stroke-width="2"/><rect x="38" y="40" width="16" height="8" rx="4" fill="#ffd23f"/></svg>
+          <i style="--c:#ff2e93;--l:24px;--t:6px;--r:30deg;--i:0"></i><i style="--c:#3ad4f0;--l:44px;--t:0px;--r:-40deg;--i:1"></i><i style="--c:#ffd23f;--l:62px;--t:10px;--r:70deg;--i:2"></i><i style="--c:#fff;--l:34px;--t:18px;--r:-10deg;--i:3"></i><i style="--c:#b18cff;--l:54px;--t:22px;--r:20deg;--i:4"></i>
+        </div>
+        <h3>The first packs are on their way.</h3>
+        <p>Until then, the app comes with its own kit of drums, horns, risers and vocal drops on the sampler pads. Packs will show up here as soon as they are ready.</p>
+      </div>
+      <div class="part st"><h3>How to install a pack</h3></div>
+      <ul class="how" data-how></ul>
+    </div>
+  </section>
+</main>
+
+<dialog id="lb" aria-labelledby="lb-name">
+  <button class="x" id="lb-x" aria-label="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4l12 12M16 4L4 16" stroke="#f6f3f7" stroke-width="2.2" stroke-linecap="round"/></svg></button>
+  <div class="lb">
+    <figure><img class="dj" id="lb-dj" alt="" width="1600" height="900"><figcaption>The decks on a computer</figcaption></figure>
+    <figure><img class="pl" id="lb-pl" alt="" width="540" height="1200"><figcaption>The player on a phone</figcaption></figure>
+    <div class="info"><h3 id="lb-name"></h3><span id="lb-meta"></span><a class="btn" id="lb-dl" download>Download .djsskin</a></div>
+  </div>
+</dialog>
+
+<footer>
+  <div class="wrap">
+    <span>DJ Sugar</span>
+    <a href="./">Home</a>
+    <a href="https://github.com/winnerspiros/djsugar/blob/rust/docs/skins.md">Skin format</a>
+    <a href="https://github.com/winnerspiros/djsugar">GitHub</a>
+    <a href="https://github.com/winnerspiros/djsugar/issues">Report a problem</a>
+  </div>
+</footer>
+
+<script>
+(() => {
+  // Plugins shown first on the Mods tab. FILL IN: each entry's id, name, text, version, licence and file once the
+  // .djsmod is in site/mods/plugins/. Set ready: true then; the size is read from the file itself, and while the
+  // file is missing the button stays off with "Coming with the next app update".
+  const PLUGINS = [
+    {
+      ready: false,
+      id: "free-music",
+      name: "Free music",
+      what: "Stream free, full-length songs from an open music service, right in the library and on the decks.",
+      licence: "Songs are shared by their artists under their own free licences; each track shows its artist and licence.",
+      version: "1",
+      file: "mods/plugins/free-music.djsmod",
+    },
+  ];
+  // The kinds of plugin still to come: no files yet, so no buttons.
+  const SOON = [
+    ["Effects", "New effects for the decks and the mixer, built from the app's own blocks."],
+    ["Light shows", "Looks and moves for lights, shared as files."],
+    ["Screen visuals", "Scenes for a second screen or a projector behind the booth."],
+  ];
+  // The skins, as packed by the app's own writer (the size is the file's real one).
+  const SKINS = [
+    { id: "default", name: "Default", text: "Near-black greys and a hot pink accent. The look the app is drawn in.", version: "1", size: 1018, dots: ["#ff4fa8", "#3a8dff", "#f0443a", "#1a1a1c"] },
+    { id: "true-oled", name: "True OLED", text: "Every dark grey drawn pure black, so an OLED screen switches those pixels off.", version: "1", size: 1029, dots: ["#ff4fa8", "#3a8dff", "#000000", "#f2f2f7"] },
+    { id: "sugar-donut", name: "Sugar Donut", text: "Deep chocolate, cream words, pink glaze and sprinkles of cyan, lemon and mint. Rounder corners.", version: "1", size: 33059, dots: ["#ff7eb6", "#4fd6ff", "#ffd84d", "#2a1913"], isNew: true },
+  ];
+  const HOW = [
+    ["Android", "Tap the downloaded file and pick DJ Sugar, or share it to DJ Sugar from any app."],
+    ["iPhone and iPad", "Tap the file in Files or Safari's downloads, then Share and DJ Sugar."],
+    ["Windows and macOS", "Double-click the file. DJ Sugar opens it and asks before installing."],
+    ["Linux", "Double-click the file, or drag it onto the DJ Sugar window."],
+    ["From the app", "Settings, Collection, My Files, then Import, and pick the file."],
+    ["By hand", "Copy it into its folder under My Files. It is checked on the next scan."],
+  ];
+
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const $ = id => document.getElementById(id);
+  const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+  const kb = b => b < 1048576 ? Math.max(1, Math.round(b / 1024)) + " KB" : (b / 1048576).toFixed(1) + " MB";
+
+  document.querySelectorAll("[data-how]").forEach(ul => HOW.forEach(([os, t], i) => {
+    const li = el("li", "st"); li.style.setProperty("--i", i % 3); li.append(el("b", null, os), el("span", null, t)); ul.append(li);
+  }));
+
+  const box = $("plugins");
+  for (const p of PLUGINS) {
+    const c = el("article", "card main st"), a = el("div"), b = el("div", "side");
+    const h = el("h3", null, p.name);
+    a.append(el("span", "tag", "Plugin"), h, el("p", null, p.what), el("p", "note", p.licence));
+    const meta = el("div", "meta"), size = el("span");
+    meta.append(el("span", "ext", ".djsmod"), el("span", null, "Version " + p.version), el("span", null, "Free full songs"), size);
+    a.append(meta);
+    const btn = el("a", "btn", "Download .djsmod");
+    const off = () => { btn.removeAttribute("href"); btn.setAttribute("aria-disabled", "true"); btn.setAttribute("role", "link"); btn.textContent = "Coming with the next app update"; size.textContent = ""; };
+    off();
+    if (p.ready) fetch(p.file, { method: "HEAD" }).then(r => {
+      const n = +r.headers.get("content-length");
+      if (!r.ok || !n) return;
+      btn.href = p.file; btn.setAttribute("download", ""); btn.removeAttribute("aria-disabled"); btn.removeAttribute("role");
+      btn.textContent = "Download .djsmod "; btn.append(el("small", null, kb(n))); size.textContent = kb(n);
+    }).catch(() => {});
+    b.append(btn, el("p", "note", "Open the file and DJ Sugar adds the service to the library. It holds a description of the service only, no code."));
+    c.append(a, b); box.append(c);
+  }
+  SOON.forEach(([n, t], i) => {
+    const c = el("article", "card soon st"); c.style.setProperty("--i", i + 1);
+    c.append(el("span", "tag alt", "Coming soon"), el("h3", null, n), el("p", null, t));
+    box.append(c);
+  });
+
+  const list = $("skinlist"), lb = $("lb");
+  let opener = null;
+  SKINS.forEach((s, i) => {
+    const c = el("article", "card skin st"), look = el("button", "look"), img = el("img");
+    c.style.setProperty("--i", i); c.style.setProperty("--c", s.dots[0] + "88");
+    img.src = `img/skins/${s.id}-card.webp`; img.width = 640; img.height = 267; img.loading = "lazy"; img.decoding = "async"; img.alt = "";
+    look.setAttribute("aria-label", `A closer look at ${s.name}`); look.append(img);
+    const body = el("div", "body"), h = el("h3", null, s.name), dots = el("span", "dots");
+    dots.setAttribute("aria-hidden", "true");
+    s.dots.forEach(d => { const k = el("i"); k.style.setProperty("--d", d); dots.append(k); });
+    h.append(dots); if (s.isNew) h.append(el("span", "tag", "New"));
+    const meta = el("div", "meta");
+    meta.append(el("span", null, "Decks and player"), el("span", null, "Version " + s.version), el("span", null, kb(s.size)));
+    const acts = el("div", "acts"), dl = el("a", "btn", "Download .djsskin"), more = el("button", "btn ghost", "Screenshots");
+    dl.href = `mods/skins/${s.id}.djsskin`; dl.setAttribute("download", "");
+    acts.append(dl, more);
+    body.append(h, el("p", null, s.text), meta, acts);
+    c.append(look, body); list.append(c);
+    const show = e => {
+      opener = e.currentTarget;
+      $("lb-dj").src = `img/skins/${s.id}-dj.webp`; $("lb-dj").alt = `${s.name}: the decks on a computer`;
+      $("lb-pl").src = `img/skins/${s.id}-player.webp`; $("lb-pl").alt = `${s.name}: the player on a phone`;
+      $("lb-name").textContent = s.name; $("lb-meta").textContent = `Version ${s.version} · ${kb(s.size)} · decks and player`;
+      $("lb-dl").href = dl.href;
+      lb.showModal();
+    };
+    look.addEventListener("click", show); more.addEventListener("click", show);
+    if (!still) {
+      c.addEventListener("pointermove", e => {
+        if (e.pointerType !== "mouse") return;
+        const r = c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+        c.classList.add("tilt");
+        c.style.setProperty("--ry", ((x - .5) * 10).toFixed(2) + "deg"); c.style.setProperty("--rx", ((.5 - y) * 8).toFixed(2) + "deg");
+        c.style.setProperty("--gx", x * 100 + "%"); c.style.setProperty("--gy", y * 100 + "%");
+      });
+      c.addEventListener("pointerleave", () => { c.classList.remove("tilt"); c.style.setProperty("--rx", "0deg"); c.style.setProperty("--ry", "0deg"); });
+    }
+  });
+  $("lb-x").addEventListener("click", () => lb.close());
+  lb.addEventListener("click", e => { if (e.target === lb) lb.close(); });
+  lb.addEventListener("close", () => opener && opener.focus());
+
+  // cards rise in one after another as they come into view
+  const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && (e.target.classList.add("in"), io.unobserve(e.target))), { threshold: .1 });
+  const watch = root => root.querySelectorAll(".st:not(.in)").forEach(e => io.observe(e));
+
+  // tabs: arrows move between them, the bar slides under the picked one, the donut's sprinkles hop
+  const tabs = [...$("tabs").querySelectorAll("[role=tab]")], bar = $("bar"), donut = $("donut"), room = $("moodroom");
+  const place = t => { bar.style.setProperty("--x", t.offsetLeft + "px"); bar.style.setProperty("--w", t.offsetWidth + "px"); };
+  const pick = (t, focus, fromHash) => {
+    tabs.forEach(o => {
+      const on = o === t, p = $(o.getAttribute("aria-controls"));
+      o.setAttribute("aria-selected", on); o.tabIndex = on ? 0 : -1;
+      p.hidden = !on; p.classList.toggle("in", on && !still);
+    });
+    place(t);
+    room.style.setProperty("--mood", t.dataset.mood);
+    if (focus) t.focus();
+    if (!fromHash) history.replaceState(null, "", "#" + t.getAttribute("aria-controls"));
+    watch($(t.getAttribute("aria-controls")));
+    if (!still) { donut.classList.remove("pop"); void donut.offsetWidth; donut.classList.add("pop"); }
+  };
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => pick(t));
+    t.addEventListener("keydown", e => {
+      const n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (n == null) return;
+      e.preventDefault(); pick(tabs[(n + tabs.length) % tabs.length], true);
+    });
+  });
+  const fromHash = () => { const t = tabs.find(t => "#" + t.getAttribute("aria-controls") === location.hash); pick(t || tabs[0], false, true); };
+  fromHash();
+  addEventListener("hashchange", fromHash);
+  addEventListener("resize", () => place(tabs.find(t => t.getAttribute("aria-selected") === "true")));
+  document.fonts && document.fonts.ready.then(() => place(tabs.find(t => t.getAttribute("aria-selected") === "true")));
+
+  const head = $("top");
+  const solid = () => head.classList.toggle("solid", scrollY > 40);
+  solid(); addEventListener("scroll", solid, { passive: true });
+})();
+</script>
+</body>
+</html>
