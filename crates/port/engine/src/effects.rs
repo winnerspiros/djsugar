@@ -3161,14 +3161,27 @@ struct Gate {
     step: f32,
     depth: f32,
     width: f32,
+    /// The gain's linear ramp between open and closed, and the gain itself, that ramp smoothed by `round`.
+    ramp: f32,
     gain: f32,
     slew: f32,
+    round: f32,
     unlocked: bool,
 }
 
 impl Default for Gate {
     fn default() -> Self {
-        Self { phase: 0.0, step: 0.0, depth: 0.0, width: 0.5, gain: 1.0, slew: 1.0, unlocked: true }
+        Self {
+            phase: 0.0,
+            step: 0.0,
+            depth: 0.0,
+            width: 0.5,
+            ramp: 1.0,
+            gain: 1.0,
+            slew: 1.0,
+            round: 1.0,
+            unlocked: true,
+        }
     }
 }
 
@@ -3180,8 +3193,9 @@ impl Gate {
         lock_to_beat(&mut self.phase, &mut self.step, &mut self.unlocked, ctx.beat, cycle);
         self.depth = p[1];
         self.width = 0.1 + 0.8 * p[2];
-        // Each edge takes about 2 ms.
-        self.slew = 1.0 / (0.002 * ctx.sample_rate);
+        // Each edge takes about 2 ms, its corners rounded over about half a millisecond.
+        self.slew = 1.0 / (0.0015 * ctx.sample_rate);
+        self.round = 1.0 - (-1.0 / (0.0004 * ctx.sample_rate)).exp();
     }
 
     #[inline]
@@ -3191,7 +3205,9 @@ impl Gate {
             self.phase -= 1.0;
         }
         let target = if self.phase < self.width { 1.0 } else { 1.0 - self.depth };
-        self.gain += (target - self.gain).clamp(-self.slew, self.slew);
+        self.ramp += (target - self.ramp).clamp(-self.slew, self.slew);
+        // A one-pole after the ramp rounds its corners, which otherwise tick on a held tone.
+        self.gain += (self.ramp - self.gain) * self.round;
         [x[0] * self.gain, x[1] * self.gain]
     }
 }

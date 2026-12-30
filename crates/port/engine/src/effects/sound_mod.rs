@@ -254,3 +254,10 @@ fn a_roll_does_not_dip_or_tick_at_its_seams() {
     let (quietest, click) = dips(Kind::Roll, "roll_16th", &[1.0]);
     assert!(quietest > -10.0 && click < 4.0, "roll seam: quietest {quietest} dB, click {click} dB");
 }
+
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn a_gates_edges_do_not_tick() {
+    let (_, click) = dips(Kind::Gate, "gate", &[0.5, 1.0, 0.5]);
+    assert!(click < 4.0, "gate edge {click} dB over the tone");
+}
