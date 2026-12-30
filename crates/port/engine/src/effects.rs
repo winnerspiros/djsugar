@@ -2833,6 +2833,10 @@ impl Filter {
     }
 }
 
+/// The flanger's sweep, as a ratio of its centre delay: `FLANGER_MID * exp(±FLANGER_LN_SPAN)` is 0.25..1.9.
+const FLANGER_MID: f32 = 0.689_2;
+const FLANGER_LN_SPAN: f32 = 1.014_1;
+
 /// A short swept delay with feedback; the channels' sweeps are 90° apart.
 struct Flanger {
     len: usize,
@@ -2919,11 +2923,15 @@ impl Flanger {
             }
         }
         let (wet, makeup) = (0.5 * self.depth * self.warm, 1.0 + (self.makeup - 1.0) * self.warm);
-        let lfo = (self.phase * TAU).sin_cos();
+        // A triangle, the right side a quarter cycle on, swept exponentially from a quarter of the centre delay
+        // to 1.9 times it: the notches move at an even pace in pitch, as a hand on a tape flange does, rather than
+        // whipping through the top and lingering at both ends as a sine on the delay does.
+        let tri = |ph: f32| 4.0 * (ph - (ph + 0.5).floor()).abs() - 1.0;
+        let lfo = (tri(self.phase), tri((self.phase + 0.25).fract()));
         let (l, r) = mem[..2 * self.len].split_at_mut(self.len);
         let mut y = [0.0; 2];
         for (c, (buf, sweep)) in [(l, lfo.0), (r, lfo.1)].into_iter().enumerate() {
-            let d = tap(buf, self.write, self.centre * (1.0 + 0.9 * sweep));
+            let d = tap(buf, self.write, self.centre * FLANGER_MID * (FLANGER_LN_SPAN * sweep).exp());
             buf[self.write] = x[c] + soft(d * self.feedback);
             y[c] = (x[c] * (1.0 - wet) + d * wet) * makeup;
         }
