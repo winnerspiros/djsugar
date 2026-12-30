@@ -3051,6 +3051,8 @@ struct Phaser {
     locked: bool,
     sample_rate: f32,
     coef: [f32; 2],
+    /// Per-sample ramp of `coef` to the next update; NaN until the first.
+    coef_step: [f32; 2],
     state: [[f32; PHASER_MAX_STAGES]; 2],
     last: [f32; 2],
     countdown: u32,
@@ -3074,6 +3076,7 @@ impl Phaser {
         if self.stages == 0 {
             // Fresh: no glides or crossfade.
             [self.depth, self.feedback] = self.targets;
+            self.coef_step = [f32::NAN; 2];
             self.old_stages = stages;
             self.fade = 1.0;
         } else if stages != self.stages {
@@ -3099,15 +3102,24 @@ impl Phaser {
         }
         if self.countdown == 0 {
             self.countdown = PHASER_UPDATE;
-            let (s, c) = (self.phase * TAU).sin_cos();
-            for (coef, lfo) in self.coef.iter_mut().zip([s, c]) {
-                // Notches sweep 200 Hz..3 kHz.
-                let f = 200.0 * 15f32.powf((1.0 + lfo) * 0.5);
+            // Where the sweep will be at the next update, which the coefficients ramp to sample by sample.
+            let ahead = self.phase + self.step * PHASER_UPDATE as f32;
+            let (s, c) = (ahead * TAU).sin_cos();
+            let fresh = self.coef_step[0].is_nan();
+            for ((coef, step), lfo) in self.coef.iter_mut().zip(&mut self.coef_step).zip([s, c]) {
+                // Notches sweep 150 Hz..4.5 kHz.
+                let f = 150.0 * 30f32.powf((1.0 + lfo) * 0.5);
                 let t = (PI * f / self.sample_rate).tan();
-                *coef = (t - 1.0) / (t + 1.0);
+                let target = (t - 1.0) / (t + 1.0);
+                if fresh {
+                    *coef = target;
+                }
+                *step = (target - *coef) / PHASER_UPDATE as f32;
             }
         }
         self.countdown -= 1;
+        self.coef[0] += self.coef_step[0];
+        self.coef[1] += self.coef_step[1];
         glide(&mut self.depth, self.targets[0]);
         glide(&mut self.feedback, self.targets[1]);
         let fading = self.fade < 1.0;
