@@ -915,7 +915,7 @@ mod tests {
                 time: 0.3,
             };
             draw(&mut p, r, &st, false);
-            p.quads().iter().filter(|q| q.radial < -6.5).count()
+            p.quads().iter().filter(|q| q.radial < -6.5 && q.fill & 0xff_ffff != 0).count()
         };
         assert!(light(true, false) > 50, "armed and running, lasers, flame and sparks light the room");
         assert_eq!(light(false, false), 0, "unarmed, nothing");
@@ -931,13 +931,17 @@ mod tests {
             .enumerate()
             .map(|(i, g)| Thing { obj: Obj::Gear(i as u16), at: g.at, pose: g.pose, model: g.model(), zones: (0, 0) })
             .collect();
-        quads_of(&things, distance)
+        quads_of(&things, Camera { distance, ..eye(&venue, VIEWS[0].1, 1.0) })
     }
 
-    /// The effect machines in a row at the stage front, in painter quads seen from `distance`.
+    /// The effect machines in a row, in painter quads past the empty room's, seen from `distance` away.
     fn machine_quads(distance: f32) -> usize {
-        quads_of(&machines(), distance)
+        let cam = Camera { distance, ..CLOSE };
+        quads_of(&machines(), cam) - quads_of(&[], cam)
     }
+
+    /// Close on the machines' row.
+    const CLOSE: Camera = Camera { target: [0.0, 0.6, 0.5], yaw: 0.0, pitch: 0.25, distance: 4.2, fov: 1.0 };
 
     fn machines() -> Vec<Thing> {
         [Model::Smoke, Model::Hazer, Model::Flame, Model::Spark, Model::Confetti]
@@ -953,11 +957,10 @@ mod tests {
             .collect()
     }
 
-    fn quads_of(things: &[Thing], distance: f32) -> usize {
+    fn quads_of(things: &[Thing], cam: Camera) -> usize {
         let venue = Venue::template(djsugar_light::stage::Template::Stage);
         let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));
         p.begin(2.0);
-        let cam = Camera { distance, ..eye(&venue, VIEWS[0].1, 1.0) };
         let patch = Patch::default();
         let st = Stage {
             venue: &venue,
@@ -988,8 +991,7 @@ mod tests {
 
     #[test]
     fn effect_machines_are_drawn_in_full_close_up_and_simply_far_off() {
-        let preset = eye(&Venue::template(djsugar_light::stage::Template::Stage), VIEWS[0].1, 1.0).distance;
-        let (near, far) = (machine_quads(preset * 0.3), machine_quads(preset * 3.0));
+        let (near, far) = (machine_quads(CLOSE.distance), machine_quads(CLOSE.distance * 8.0));
         assert!(near < 1200, "close up: {near}");
         assert!(far * 2 < near, "far off {far} against {near}");
     }
@@ -1123,15 +1125,14 @@ mod tests {
         let fired: Vec<special::State> = [Fx::Hazer, Fx::Hazer, Fx::Flame, Fx::Spark, Fx::Confetti]
             .map(|kind| special::State { name: String::new(), kind, armed: true, level: 1.0, pattern: 0 })
             .into();
-        let close = Camera { target: [0.0, 0.6, 0.5], yaw: 0.0, pitch: 0.25, distance: 4.2, fov: 1.0 };
         let idle = machines();
         let calm = Vec::new();
         let shelf = [
             ("models", &line, &gallery, far((0.0, 0.3)), &calm),
             ("models_top", &line, &gallery, far(VIEWS[1].1), &calm),
             ("models_gear", &gear, &empty, near, &calm),
-            ("models_machines", &idle, &empty, close, &calm),
-            ("models_fx", &firing, &empty, close, &fired),
+            ("models_machines", &idle, &empty, CLOSE, &calm),
+            ("models_fx", &firing, &empty, CLOSE, &fired),
         ];
         for (name, things, patch, cam, fx) in shelf {
             let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")));

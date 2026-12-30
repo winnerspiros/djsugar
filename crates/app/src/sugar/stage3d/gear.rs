@@ -133,12 +133,12 @@ pub fn body(p: &mut Painter, f: &Frame, model: Model, o: &Out, d: Detail) -> V {
     }
 }
 
-/// A small lamp on a front face at `c` in `hue`, with a soft glow round it close up.
+/// A small lamp on a front face at `c` in `hue`, with a faint glow round it close up.
 pub(super) fn led(p: &mut Painter, f: &Frame, c: V, hue: [f32; 3], d: Detail) {
-    f.round(p, c, FRONT, 0.005, 6, colour(hue.map(|v| v * 0.6 + 0.4), 1.0));
     if d == Detail::All {
-        f.e.bloom(p, f.pt(c), 0.03 * f.s, 0.4, colour(hue, 0.45));
+        f.round(p, c, FRONT, 0.014, 8, colour(hue, 0.2));
     }
+    f.round(p, c, FRONT, 0.005, 6, colour(hue.map(|v| v * 0.6 + 0.4), 1.0));
 }
 
 /// A soft dark patch on the floor under a thing standing on it, `r` metres across, so it sits down.
