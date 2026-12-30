@@ -3622,6 +3622,8 @@ mod bench;
 mod quality;
 #[cfg(test)]
 mod sound;
+#[cfg(test)]
+mod space;
 
 #[cfg(test)]
 mod tests {
