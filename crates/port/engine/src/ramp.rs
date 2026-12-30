@@ -9,7 +9,7 @@ pub const SPINBACK_RATE: f64 = -10.0;
 /// Seconds a ramp of factor 1 takes from its stock start (full speed, the stock backspin, a standstill), as
 /// controller mappings expect.
 pub const STOCK_SECONDS: f64 = 2.4;
-/// A Technics SL-1200MK7's start: 0.7 s from standstill to 33 1/3 (its published build-up figure).
+/// An SL-1200MK7's start: 0.7 s from standstill to 33 1/3 (its published build-up figure).
 pub const START_SECONDS: f64 = 0.7;
 /// Its electronic brake at the strong end of its four levels stops quicker than it starts.
 pub const STOP_SECONDS: f64 = 0.5;
