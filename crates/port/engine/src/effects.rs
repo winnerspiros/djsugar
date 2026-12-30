@@ -4057,6 +4057,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     fn a_crossfade_moves_from_the_old_read_to_the_new_at_equal_power() {
         // One line holding ones where the old time reads it and zeros where the new one does, one the other way
         // round: what each reads is the old and the new read's gain.
@@ -4129,6 +4130,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     fn ping_pong_starts_the_middle_on_the_left_and_bounces_it_side_to_side() {
         let near = |got: [f32; 2], want: [f32; 2]| (got[0] - want[0]).abs() < 2e-3 && (got[1] - want[1]).abs() < 2e-3;
         let passes = ping_pong_passes([0.1, 0.1]);

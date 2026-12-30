@@ -844,6 +844,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "matches the library's floats to the bit, which Miri varies on purpose")]
     fn turned_off_with_its_settings_kept_it_stands_aside() {
         // The app turns it off and leaves the knobs where they were.
         let mut set = EqSet { preamp_db: -6.0, bass: 1.0, loudness: 1.0, virtualizer: 1.0, ..on() };
