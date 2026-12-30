@@ -396,7 +396,10 @@ jobs:
           RUST_MIN_STACK: "67108864"
         run: |
           set -o pipefail
-          cargo llvm-cov --workspace --locked --profile ci --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
+          cargo llvm-cov --workspace --locked --profile ci --no-report
+          prof=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata
+          for f in target/llvm-cov-target/*.profraw; do "$prof" show "$f" >/dev/null 2>&1 || { echo "dropping torn $f"; rm "$f"; }; done
+          cargo llvm-cov report --profile ci --summary-only --fail-under-lines ${COVERAGE_FLOOR} | tee cov.txt
       - name: Coverage to the summary
         run: |
           echo '### Line coverage per file' >> $GITHUB_STEP_SUMMARY
