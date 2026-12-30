@@ -84,7 +84,14 @@ pub fn sound_at(m: &SongMap, ov: Option<&[OverviewSlice]>, t: f64) -> [f32; 4] {
 
 /// The song's sound in `r`, a column every two points mirrored about the middle: peaks soft, body solid, each
 /// shaded from the accent for bass through amber for mids to ice for highs; `alpha` dims a muted lane.
-pub fn draw(p: &mut Painter, m: &SongMap, ov: Option<&[OverviewSlice]>, second: &dyn Fn(f32) -> f64, r: Rect, alpha: u8) {
+pub fn draw(
+    p: &mut Painter,
+    m: &SongMap,
+    ov: Option<&[OverviewSlice]>,
+    second: &dyn Fn(f32) -> f64,
+    r: Rect,
+    alpha: u8,
+) {
     if r.h < 6.0 {
         return;
     }
@@ -139,7 +146,14 @@ pub fn stems(
         while x < row.x + row.w {
             let v = (stem_levels(m, ov, second(x + COLUMN * 0.5))[n] * 2.2 * gain).min(1.0);
             let h = (v * row.h * 0.5).max(0.5);
-            p.rect(x, mid - h, COLUMN.min(row.x + row.w - x) - 0.4, h * 2.0, 0.0, fade(ink, if on { 0xd0 } else { 0x50 }));
+            p.rect(
+                x,
+                mid - h,
+                COLUMN.min(row.x + row.w - x) - 0.4,
+                h * 2.0,
+                0.0,
+                fade(ink, if on { 0xd0 } else { 0x50 }),
+            );
             x += COLUMN;
         }
         // Names at the right end, clear of the clip's own tag at the left.

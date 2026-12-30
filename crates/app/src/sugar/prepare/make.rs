@@ -636,7 +636,8 @@ impl Prepare {
         }
         let rest = Rect::new(r.x, y + 16.0, r.w, r.y + r.h - y - 16.0);
         if rest.h > 120.0 {
-            let say = "Words, a length and a shape are enough: songs come from your library in an order that mixes well.";
+            let say =
+                "Words, a length and a shape are enough: songs come from your library in an order that mixes well.";
             empty(p, rest, "Nothing made yet", say);
         }
     }

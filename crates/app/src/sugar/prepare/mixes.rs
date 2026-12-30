@@ -15,8 +15,8 @@ use super::{ACCENT, AMBER, BODY, CHIP, DIM, HEAD, LABEL, Prep, Prepare, SOFT, TE
 use crate::prepare::map;
 use crate::prepare::mix::build::{self, Length, SetOptions};
 use crate::prepare::mix::check::{self, Flag, Kept};
-use crate::prepare::mix::mash::{self, TEMPLATES};
 use crate::prepare::mix::export::{self, CLUB_LUFS, Exists, FORMATS, Job, Options, Part, SHARE_LUFS};
+use crate::prepare::mix::mash::{self, TEMPLATES};
 use crate::prepare::mix::{
     self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, FadeShape, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape,
     Sound, Span, VOCALS,
@@ -2337,7 +2337,8 @@ impl Prepare {
                             let (from, bars, back) = (at, len.max(1e-6), sc.reverse);
                             // The file's second under each point across, through the clip's loops and reverse.
                             let second = move |px: f32| {
-                                let f = ((pan + f64::from((px - area.x) / zoom) - from) / bars * loops).clamp(0.0, loops);
+                                let f =
+                                    ((pan + f64::from((px - area.x) / zoom) - from) / bars * loops).clamp(0.0, loops);
                                 let k = if f >= loops { 1.0 } else { f.fract() };
                                 a0 + (a1 - a0) * if back { 1.0 - k } else { k }
                             };
@@ -2377,11 +2378,24 @@ impl Prepare {
                             }
                             // The name and its changes on a dark tag, readable over the waveform.
                             let nw = p.text_width(LABEL, &sc.title).max(p.text_width(LABEL, &line)) + 12.0;
-                            let tag = Rect::new(b.x + 4.0, b.y + 6.0, nw.min(tw), if line.is_empty() { 16.0 } else { 28.0 });
+                            let tag =
+                                Rect::new(b.x + 4.0, b.y + 6.0, nw.min(tw), if line.is_empty() { 16.0 } else { 28.0 });
                             p.rect(tag.x, tag.y, tag.w, tag.h, 4.0, fade(rgb(0x0b0a14), 0xc8));
-                            p.text_in(tag.x + 6.0, tag.y + 12.0, tag.w - 10.0, Style { colour: TEXT, ..LABEL }, &sc.title);
+                            p.text_in(
+                                tag.x + 6.0,
+                                tag.y + 12.0,
+                                tag.w - 10.0,
+                                Style { colour: TEXT, ..LABEL },
+                                &sc.title,
+                            );
                             if !line.is_empty() {
-                                p.text_in(tag.x + 6.0, tag.y + 24.0, tag.w - 10.0, Style { colour: AMBER, ..LABEL }, &line);
+                                p.text_in(
+                                    tag.x + 6.0,
+                                    tag.y + 24.0,
+                                    tag.w - 10.0,
+                                    Style { colour: AMBER, ..LABEL },
+                                    &line,
+                                );
                             }
                         }
                         for a in &sc.actions {
@@ -2590,8 +2604,22 @@ impl Prepare {
                     }
                     Clip::Sample(sm) => {
                         f.text(p, SOFT, &sf!("From bar {:.2}", sm.at + 1.0));
-                        f.stepper(p, s, "GAIN", &sf!("{:+.0} dB", sm.gain_db), Mx::Op(Op::Gain(-1)), Mx::Op(Op::Gain(1)));
-                        f.stepper(p, s, "PITCH", &sf!("{:+.0} st", sm.pitch), Mx::Op(Op::Pitch(-1)), Mx::Op(Op::Pitch(1)));
+                        f.stepper(
+                            p,
+                            s,
+                            "GAIN",
+                            &sf!("{:+.0} dB", sm.gain_db),
+                            Mx::Op(Op::Gain(-1)),
+                            Mx::Op(Op::Gain(1)),
+                        );
+                        f.stepper(
+                            p,
+                            s,
+                            "PITCH",
+                            &sf!("{:+.0} st", sm.pitch),
+                            Mx::Op(Op::Pitch(-1)),
+                            Mx::Op(Op::Pitch(1)),
+                        );
                         let every = sf!("{} beats", sm.every);
                         f.stepper(p, s, "EVERY", &every, Mx::Op(Op::Every(-1)), Mx::Op(Op::Every(1)));
                         f.stepper(p, s, "TIMES", &sf!("{}", sm.times), Mx::Op(Op::Times(-1)), Mx::Op(Op::Times(1)));
@@ -3521,7 +3549,8 @@ mod tests {
         voice.shift = -2;
         *voice.auto_mut(Control::Stem(0)) = vec![Point { bar: 0.0, value: 0.4, shape: Shape::Step }];
         for (name, c) in [("music", music), ("voice", voice)] {
-            let lane = crate::prepare::mix::Lane { name: name.into(), clips: vec![Clip::Song(c)], ..Default::default() };
+            let lane =
+                crate::prepare::mix::Lane { name: name.into(), clips: vec![Clip::Song(c)], ..Default::default() };
             m.lanes.push(lane);
         }
         m
