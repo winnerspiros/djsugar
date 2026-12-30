@@ -20374,6 +20374,45 @@ pub(crate) mod tests {
         (r.x + r.w * 0.5, r.y + r.h * 0.5)
     }
 
+    #[test]
+    fn tapping_an_effect_keeps_its_label_where_it_settles_on_every_frame() {
+        use super::*;
+        // The phone's room, and heights about it where the box's press and pop cross from one layout to the other.
+        let sizes = std::iter::once(914.0).chain((640..=760).step_by(4).map(|h| h as f32));
+        for h in sizes {
+            let (w, scale) = (1961.0, 1.18);
+            let (mut s, mut p) = dj_at(w, h);
+            s.decks[0].mode = Mode::Fx;
+            let label = |s: &mut State, p: &mut sugar_ui::Painter| {
+                crate::clock::pass(std::time::Duration::from_micros(8333));
+                s.tick();
+                p.begin(scale);
+                crate::sugar::paint(p, s, w, h);
+                let r = s.hits.iter().find(|x| x.target == Target::Pad(0, 1)).expect("the box is drawn").rect;
+                let inside = |g: &&sugar_ui::Glyph| {
+                    let (x, y) = (g.pos[0] / scale, g.pos[1] / scale);
+                    x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+                };
+                let xs: Vec<f32> = p.glyphs().iter().filter(inside).map(|g| g.pos[0] / scale - r.x).collect();
+                (r, xs.iter().sum::<f32>() / xs.len().max(1) as f32)
+            };
+            let (r, _) = label(&mut s, &mut p);
+            let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+            s.pointer_down(1, x, y);
+            let mut seen = vec![label(&mut s, &mut p).1];
+            s.pointer_up(1, y);
+            seen.extend((0..40).map(|_| label(&mut s, &mut p).1));
+            let settled = seen[seen.len() - 1];
+            for (n, at) in seen.iter().enumerate() {
+                assert!(
+                    (at - settled).abs() < 3.0,
+                    "{w}x{h}, box {:.2} high: frame {n} has its label at {at:.1}, settled at {settled:.1}",
+                    r.h
+                );
+            }
+        }
+    }
+
     fn dj_at(w: f32, h: f32) -> (super::State, sugar_ui::Painter) {
         use super::*;
         let mut s = State::new(None, |_| None, None, 48_000);

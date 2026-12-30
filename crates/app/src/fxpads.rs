@@ -112,10 +112,11 @@ pub fn pad(p: &mut Painter, s: &mut State, b: Rect, d: usize, i: usize, radius: 
     p.rect(r.x + radius * 0.6, r.y + 1.5, r.w - radius * 1.2, 1.0, 0.5, fade(TEXT, a(26.0, 40.0)));
     let ink = if on { TEXT } else { DIM };
     let name = djsugar_engine::effect_name(f64::from(k));
-    let px = (r.h * 0.17).clamp(8.0, 13.0).min(r.w * 0.16);
+    // Sized and laid out by the box at rest, so a press or a pop never switches its icon and name between layouts.
+    let px = (b.h * 0.17).clamp(8.0, 13.0).min(b.w * 0.16);
     let st = Style::new(px, Weight::Bold, ink);
-    let pad_in = (r.h * 0.1).clamp(4.0, 9.0);
-    let room = r.h > px * 4.2;
+    let pad_in = (b.h * 0.1).clamp(4.0, 9.0);
+    let room = b.h > px * 4.2;
     let z = if room { (r.h - px * 2.0 - pad_in * 3.0).min(r.w * 0.5).max(px) } else { px * 1.3 };
     let icon_ink = if on { c } else { fade(c, 0xb0) };
     if room {
