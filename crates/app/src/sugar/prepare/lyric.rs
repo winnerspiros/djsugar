@@ -372,7 +372,9 @@ impl Lyric {
         }
         s.choosing = true;
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.start("Choosing where to write it", move |_| Done::Saved(crate::choose::save_as(&file, &name, crate::choose::Kind::Lyrics)));
+        self.start("Choosing where to write it", move |_| {
+            Done::Saved(crate::choose::save_as(&file, &name, crate::choose::Kind::Lyrics))
+        });
     }
 
     pub fn press(&mut self, s: &mut State, l: Lx) {
@@ -453,7 +455,8 @@ impl Lyric {
                 self.end_typing(true);
                 let text: Vec<char> = self.doc.rows.get(i).map(|r| r.line.text.chars().collect()).unwrap_or_default();
                 // Cut at a space near the middle, not in a word.
-                let at = (0..text.len()).filter(|&k| text[k] == ' ').min_by_key(|&k| k.abs_diff(at)).map_or(at, |k| k + 1);
+                let at =
+                    (0..text.len()).filter(|&k| text[k] == ' ').min_by_key(|&k| k.abs_diff(at)).map_or(at, |k| k + 1);
                 self.doc.split(i, at);
             }
             Lx::Merge => self.doc.merge(self.pick.line()),
@@ -487,7 +490,9 @@ impl Lyric {
                 }
                 let Some(dir) = ed::folder() else { return };
                 s.choosing = true;
-                self.start("Choosing a file", move |_| Done::Chosen(crate::choose::open(&dir, crate::choose::Kind::Lyrics)));
+                self.start("Choosing a file", move |_| {
+                    Done::Chosen(crate::choose::open(&dir, crate::choose::Kind::Lyrics))
+                });
             }
             Lx::Dropped => {
                 if let Some(f) = self.dropped.take() {
@@ -721,7 +726,8 @@ impl Lyric {
         if let Some(l) = s.decks[self.deck].loaded.as_ref().filter(|_| self.holds(s).is_some()) {
             if let Some(st) = &l.structure {
                 for sec in &st.sections {
-                    let (x0, x1) = (self.x_at(st.first + sec.from as f64 * st.bar), self.x_at(st.first + sec.to as f64 * st.bar));
+                    let (x0, x1) =
+                        (self.x_at(st.first + sec.from as f64 * st.bar), self.x_at(st.first + sec.to as f64 * st.bar));
                     let (x0, x1) = (x0.max(w.x), x1.min(w.x + w.w));
                     if x1 - x0 < 2.0 {
                         continue;
@@ -766,7 +772,12 @@ impl Lyric {
                 for (k, word) in r.line.words.iter().enumerate() {
                     let wx = self.x_at(word.start);
                     let on = self.pick == Pick::Word(i, k);
-                    p.line((wx, w.y + w.h - 26.0), (wx, w.y + w.h), if on { 2.5 } else { 1.0 }, if on { ACCENT } else { DIM });
+                    p.line(
+                        (wx, w.y + w.h - 26.0),
+                        (wx, w.y + w.h),
+                        if on { 2.5 } else { 1.0 },
+                        if on { ACCENT } else { DIM },
+                    );
                     p.text_in(wx + 2.0, w.y + w.h - 6.0, 70.0, NOTE, word.text.trim());
                 }
             }
@@ -811,7 +822,12 @@ impl Lyric {
                 p.outlined(b.x, b.y, b.w, b.h, 8.0, 0, 1.0, WARN);
             }
             hit(s, b, Target::Prepare(t(Lx::Row(i))));
-            p.text(b.x + 10.0, b.y + 27.0, Style { colour: if row.line.start.is_some() { DIM } else { WARN }, ..NOTE }, &stamp(row.line.start));
+            p.text(
+                b.x + 10.0,
+                b.y + 27.0,
+                Style { colour: if row.line.start.is_some() { DIM } else { WARN }, ..NOTE },
+                &stamp(row.line.start),
+            );
             let mut x = b.x + 84.0;
             if let Some(part) = &row.part {
                 let pw = p.text_width(CAP, part) + 12.0;
@@ -843,7 +859,13 @@ impl Lyric {
                     }
                     let on = self.pick == Pick::Word(i, k);
                     let timed = row.line.words.len() > k;
-                    let ink = if on { ACCENT } else if timed { theme::BORDER } else { WARN };
+                    let ink = if on {
+                        ACCENT
+                    } else if timed {
+                        theme::BORDER
+                    } else {
+                        WARN
+                    };
                     p.outlined(wx, b.y + 4.0, ww, b.h - 8.0, 8.0, theme::CONTROL, 1.0, ink);
                     theme::centred(p, Rect::new(wx, b.y + 4.0, ww, b.h - 8.0), LINE, label);
                     hit(s, Rect::new(wx, b.y, ww, b.h), Target::Prepare(t(Lx::Word(i, k as u16))));
@@ -869,7 +891,7 @@ impl Prepare {
         let Some(mut e) = self.inbox.lyric.take() else { return };
         if l == Lx::Done {
             e.close(s);
-                        return;
+            return;
         }
         e.press(s, l);
         self.inbox.lyric = Some(e);

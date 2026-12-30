@@ -304,11 +304,11 @@ impl Doc {
                 }
                 l.words[w].start = t;
                 // Words before it are not left later than it, nor words after it earlier.
-                for k in 0..w {
-                    l.words[k].start = l.words[k].start.min(t);
+                for x in &mut l.words[..w] {
+                    x.start = x.start.min(t);
                 }
-                for k in w + 1..l.words.len() {
-                    l.words[k].start = l.words[k].start.max(t);
+                for x in &mut l.words[w + 1..] {
+                    x.start = x.start.max(t);
                 }
                 if w == 0 || l.start.is_none_or(|s| s > t) {
                     l.start = Some(l.words[0].start);
@@ -412,7 +412,9 @@ impl Doc {
                 if w + 1 < n {
                     return Some(Pick::Word(i, w + 1));
                 }
-                (i + 1..self.rows.len()).find(|&k| !pieces(&self.rows[k].line.text).is_empty()).map(|k| Pick::Word(k, 0))
+                (i + 1..self.rows.len())
+                    .find(|&k| !pieces(&self.rows[k].line.text).is_empty())
+                    .map(|k| Pick::Word(k, 0))
             }
         }
     }
@@ -536,7 +538,11 @@ pub fn write(rows: &[Row], format: Format) -> String {
                         .words
                         .iter()
                         .enumerate()
-                        .map(|(k, w)| if k == 0 { w.text.clone() } else { format!("<{}>{}", clock(w.start, true), w.text) })
+                        .map(
+                            |(k, w)| {
+                                if k == 0 { w.text.clone() } else { format!("<{}>{}", clock(w.start, true), w.text) }
+                            },
+                        )
                         .collect::<String>()
                 };
                 out.push_str(&format!("{} --> {}\n{}\n\n", clock(s, true), clock(e, true), text.trim_end()));
@@ -651,7 +657,8 @@ pub fn read(text: &str, ext: &str) -> Vec<Row> {
             let mut rows: Vec<Row> =
                 lrc::parse(text).unwrap_or_default().into_iter().map(|line| Row { line, part: None }).collect();
             for t in text.lines().take(400) {
-                let Some((i, name)) = t.trim().strip_prefix(PART_TAG).and_then(|t| t.strip_suffix(']')?.split_once('|'))
+                let Some((i, name)) =
+                    t.trim().strip_prefix(PART_TAG).and_then(|t| t.strip_suffix(']')?.split_once('|'))
                 else {
                     continue;
                 };
@@ -781,11 +788,7 @@ pub fn recheck(rows: &[Row], heard: Option<&[Line]>, onsets: &[f64]) -> Vec<Flag
     for (i, r) in rows.iter().enumerate() {
         let Some(at) = r.line.start else { continue };
         let by_ear = heard.and_then(|h| h[i].start).map(|h| h - at).filter(|d| d.abs() < 30.0);
-        let onset = onsets
-            .iter()
-            .map(|o| o - at)
-            .filter(|d| d.abs() <= 3.0)
-            .min_by(|a, b| a.abs().total_cmp(&b.abs()));
+        let onset = onsets.iter().map(|o| o - at).filter(|d| d.abs() <= 3.0).min_by(|a, b| a.abs().total_cmp(&b.abs()));
         let (by, sure) = match (by_ear, onset) {
             (Some(e), Some(o)) if (e - o).abs() <= 0.15 => (e, 0.9),
             (Some(e), Some(_)) => (e, 0.6),
@@ -833,7 +836,11 @@ fn untimed(rows: &[Row]) -> Vec<Line> {
 
 /// Times `rows` from the track at `path`: each word by the aligner, or each line over the vocals where it can't.
 /// The lines, and how they were timed. Slow: run it on a thread.
-pub fn time_for_me(path: &Path, rows: &[Row], report: djsugar_engine::word_timing::Report) -> Result<(Vec<Line>, Way), String> {
+pub fn time_for_me(
+    path: &Path,
+    rows: &[Row],
+    report: djsugar_engine::word_timing::Report,
+) -> Result<(Vec<Line>, Way), String> {
     let lines = untimed(rows);
     let words: String = lines.iter().map(|l| format!("{} ", l.text)).collect();
     if way(djsugar_engine::aligner::route(&words)) == Way::Aligner {
