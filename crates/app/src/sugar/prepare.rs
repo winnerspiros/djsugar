@@ -39,6 +39,7 @@ const MIX: u8 = 2;
 const INBOX: u8 = 3;
 
 mod browse;
+mod clipwave;
 mod home;
 mod inbox;
 mod lane;

@@ -8,6 +8,7 @@ pub mod export;
 pub mod fx;
 pub mod import;
 pub mod live;
+pub mod mash;
 pub mod render;
 
 use djsugar_engine::AVAILABLE_EFFECTS;
