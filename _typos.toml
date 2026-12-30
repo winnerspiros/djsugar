@@ -1,4 +1,7 @@
 [default.extend-words]
+# Formant: a voice resonance; Shepard: the endless-rise tone (Roger Shepard).
+formant = "formant"
+shepard = "shepard"
 # The Mi Home cloud spells its header this way.
 protocal = "protocal"
 # A script name in the full-set decode (fullset.py).
