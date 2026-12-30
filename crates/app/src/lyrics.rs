@@ -2,6 +2,7 @@ pub mod edit;
 
 use djsugar_engine::lyrics::{self as lrc, Line};
 use djsugar_engine::word_timing::CHECKED;
+use crate::hub::Service;
 
 /// A track's lyrics: LRC, enhanced LRC timed by word, or plain text.
 #[derive(Debug, Default)]
@@ -395,6 +396,11 @@ fn tidal(artist: &str, title: &str, seconds: f64) -> Option<String> {
 /// Instagram has suspended the account this launch, which only refused every song again and logged it twice.
 fn instagram_worth_asking(signed_in: bool, suspended: bool, seconds: f64) -> bool {
     signed_in && !suspended && seconds > 0.0
+}
+
+/// Whether the service may be asked for words: it gives them and is not hidden.
+fn gives(sv: Service) -> bool {
+    crate::services::allows(sv, crate::services::can::LYRICS)
 }
 
 /// The YouTube video a downloaded file is of, from its name.
@@ -851,7 +857,8 @@ fn written(video: Option<&str>, name: Option<&(String, String)>, seconds: f64) -
 fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: Option<&str>) -> Found {
     let began = std::time::Instant::now();
     let mut names = names(artist, title);
-    let song = video.and_then(|v| sugar_net::ytmusic::song_of(v).ok()).unwrap_or_default();
+    let tube = gives(Service::YouTube);
+    let song = video.filter(|_| tube).and_then(|v| sugar_net::ytmusic::song_of(v).ok()).unwrap_or_default();
     let mut found = Found::default();
     if !song.title.is_empty() && !song.artist.is_empty() {
         crate::log::note(&format!("lyrics: the video is \"{}\" by \"{}\"", song.title, song.artist));
@@ -878,15 +885,20 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     // Everything any service has said, for telling whether two of them agree.
     let mut seen: Vec<String> = Vec::new();
     let mut asked = 0;
-    let all: [(&str, Finder); 7] = [
-        ("lrclib", sugar_net::lrclib::find),
-        ("youtube music", sugar_net::ytmusic::find),
-        ("netease", sugar_net::netease::find),
-        ("kugou", sugar_net::kugou::find),
-        ("qq", sugar_net::qq::find),
-        ("lrc.red", sugar_net::lrcred::find),
-        ("deezer", sugar_net::deezer::find),
-    ];
+    // A hidden service is left out before asking, not refused after.
+    let all: Vec<(&str, Finder)> = [
+        ("lrclib", sugar_net::lrclib::find as Finder, None),
+        ("youtube music", sugar_net::ytmusic::find, Some(Service::YouTube)),
+        ("netease", sugar_net::netease::find, None),
+        ("kugou", sugar_net::kugou::find, None),
+        ("qq", sugar_net::qq::find, None),
+        ("lrc.red", sugar_net::lrcred::find, None),
+        ("deezer", sugar_net::deezer::find, Some(Service::Deezer)),
+    ]
+    .into_iter()
+    .filter(|(_, _, sv)| sv.is_none_or(gives))
+    .map(|(who, find, _)| (who, find))
+    .collect();
     // The likeliest name alone, as it mostly is enough; then the others together; then all with no length
     // given, of the one service that still goes by the name then. The others take their first hit.
     let most = names.len().min(1);
@@ -912,7 +924,7 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         .collect();
     // The playing video's own captions, written by a person: its very words, timed to this upload. Before any
     // service, which can only guess the song by its name.
-    let own = video.map(str::to_owned).map(|v| started(move || youtube().captions(&v).ok().flatten()));
+    let own = video.filter(|_| tube).map(str::to_owned).map(|v| started(move || youtube().captions(&v).ok().flatten()));
     let own = own.and_then(|own| taken(own, std::time::Instant::now() + WAIT)).flatten();
     // Made by ear, they are the last resort, below any words a person wrote.
     let (own, mut by_ear) = match own {
@@ -926,12 +938,14 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
         return found;
     }
     let first = names.first().cloned();
-    let tidal = first.clone().filter(|n| !n.0.is_empty()).map(|(a, t)| started(move || tidal(&a, &t, seconds)));
-    let spotify = first.clone().map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
-    let instagram = first.clone().filter(|n| !n.0.is_empty()).map(|(a, t)| started(move || instagram(&a, &t, seconds)));
+    let named = first.clone().filter(|n| !n.0.is_empty());
+    let tidal = named.clone().filter(|_| gives(Service::Tidal)).map(|(a, t)| started(move || tidal(&a, &t, seconds)));
+    let spotify = first.clone().filter(|_| gives(Service::Spotify));
+    let spotify = spotify.map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
+    let instagram = named.filter(|_| gives(Service::Instagram)).map(|(a, t)| started(move || instagram(&a, &t, seconds)));
     let under = {
-        let (video, name) = (video.map(str::to_owned), first.clone().filter(|n| !n.0.is_empty()));
-        started(move || written(video.as_deref(), name.as_ref(), seconds))
+        let (video, name) = (video.map(str::to_owned), first.clone().filter(|n| !n.0.is_empty() && tube));
+        started(move || if tube { written(video.as_deref(), name.as_ref(), seconds) } else { Written::default() })
     };
     // Each source gives up on its own after [`WAIT`]; a search first can take as long again.
     let until = std::time::Instant::now() + WAIT * 2;
@@ -1132,7 +1146,7 @@ pub fn find_named(
     if !online || (timed(kept.as_deref()) && !ours) {
         // Kept from a site, which may spell the song wrong: the video's own captions, written by a person, take
         // over once found. Asked once a video: the mark says it was.
-        if let (true, Some(v), Some(text)) = (online, video(path), &kept)
+        if let (true, Some(v), Some(text)) = (online && gives(Service::YouTube), video(path), &kept)
             && !text.lines().take(20).any(|l| l.trim() == CAPTIONS)
         {
             // Only a clear answer is kept: turned away now, they are asked for again next time.
