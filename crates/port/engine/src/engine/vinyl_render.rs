@@ -1,7 +1,5 @@
-//! Scripted turntable gestures rendered through the whole engine and measured: energy outside the band the record's
-//! speed allows (aliasing, images, zipper and clicks), and how long brakes, backspins and starts take against an
-//! SL-1200's numbers. Ignored by default; in release, writing WAVs to `VINYL_OUT` when set:
-//! cargo test --release -p djsugar-engine vinyl_render -- --ignored --nocapture
+//! Scripted turntable gestures through the whole engine, measuring aliasing, clicks and brake/start times against
+//! an SL-1200. Ignored; `cargo test --release -p djsugar-engine vinyl_render -- --ignored` (WAVs to `VINYL_OUT`).
 
 use super::*;
 use crate::loader::prepare;

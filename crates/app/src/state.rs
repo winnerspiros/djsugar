@@ -1391,10 +1391,8 @@ struct Jog {
 }
 
 impl Jog {
-    /// The speed to send this frame for `turn` radians moved since the last, `since` seconds after the finger last
-    /// moved and `dt` after the last speed went out: the finger's own speed, plus what closes the gap between the
-    /// record and where the finger put it, so the record stays under the finger instead of drifting by each frame's
-    /// rounding of the speed.
+    /// The speed to send for `turn` radians moved: the finger's speed plus what closes the gap between the record
+    /// and where the finger put it, so the record stays under the finger instead of drifting frame by frame.
     fn lock(&mut self, turn: f32, since: f64, dt: f64) -> f64 {
         self.had += self.sent_speed() * dt;
         if turn != 0.0 {
