@@ -2130,15 +2130,19 @@ impl Prepare {
         f.chip(p, s, if playing { "STOP" } else { "PLAY" }, playing, if playing { Mx::Stop } else { Mx::Preview });
         f.chip(p, s, "UNDO", false, Mx::Undo);
         f.chip(p, s, "REDO", false, Mx::Redo);
-        f.x += 6.0;
-        f.chip(p, s, "-", false, Mx::Zoom(-1));
-        f.chip(p, s, "+", false, Mx::Zoom(1));
+        if r.w >= NARROW {
+            f.x += 6.0;
+            f.chip(p, s, "-", false, Mx::Zoom(-1));
+            f.chip(p, s, "+", false, Mx::Zoom(1));
+        }
         // A narrow editor keeps one row: the view's switches move to the top of the panel.
         if r.w >= COMPACT {
             self.view_chips(p, s, &mut f);
         }
-        f.x += 6.0;
-        f.chip(p, s, "EXPORT", false, Mx::Export);
+        if r.w >= NARROW {
+            f.x += 6.0;
+            f.chip(p, s, "EXPORT", false, Mx::Export);
+        }
         if !self.mix.beside {
             f.chip(p, s, "MORE", self.mix.panel, Mx::Panel);
         }
@@ -2698,6 +2702,11 @@ impl Prepare {
         if let Some(i) = x.open.filter(|&i| x.partner(i).is_some()) {
             let b = x.mixes.mixes[i].name.ends_with(" (copy)");
             f.chip(p, s, if b { "A/B: B" } else { "A/B: A" }, b, Mx::Ab);
+        }
+        if x.editor_w < NARROW {
+            f.chip(p, s, "ZOOM -", false, Mx::Zoom(-1));
+            f.chip(p, s, "ZOOM +", false, Mx::Zoom(1));
+            f.chip(p, s, "EXPORT", false, Mx::Export);
         }
     }
 
@@ -3429,12 +3438,16 @@ mod tests {
         s.prepare.mix.panel = true;
         lying_frame(&mut s, &mut p, size);
         let panel = s.hits.iter().find(|h| h.target == Target::Prepare(t(Mx::Sheet))).map(|h| h.rect).unwrap();
-        for m in [Mx::Export, Mx::Undo, Mx::Redo, Mx::Zoom(-1), Mx::Zoom(1), Mx::Panel] {
+        for m in [Mx::Undo, Mx::Redo, Mx::Panel] {
             // The first of each: the panel's own CLOSE comes later.
             let b = s.hits.iter().find(|h| h.target == Target::Prepare(t(m))).map(|h| h.rect);
             let b = b.unwrap_or_else(|| panic!("{m:?} is on screen"));
             assert!(b.x + b.w <= panel.x, "{m:?} at {b:?} stands clear of the panel at {panel:?}");
             assert!(b.w >= 24.0 && b.h >= 24.0, "{m:?} is big enough to touch");
+        }
+        for m in [Mx::Export, Mx::Zoom(-1), Mx::Zoom(1)] {
+            let b = s.hits.iter().rev().find(|h| h.target == Target::Prepare(t(m))).map(|h| h.rect);
+            assert!(b.is_some_and(|b| b.x >= panel.x), "{m:?} moves into the open panel");
         }
     }
 
