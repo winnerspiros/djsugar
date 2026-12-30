@@ -2341,6 +2341,10 @@ fn soft_smooth(v: f32, last: &mut f32) -> f32 {
 /// How long a jump in echo time takes to cross from the old repeats to the new ones, in seconds.
 const ECHO_SWAP_SECONDS: f32 = 0.045;
 
+/// The clean echo's loop ceiling: a full-scale repeat passes within 0.2 dB, as a DJ mixer's digital delay, and only a
+/// runaway is squashed.
+const ECHO_HEADROOM: f32 = 2.0;
+
 /// A change in echo time smaller than this share of it (a tempo nudge) glides; larger ones cross-fade.
 const ECHO_NUDGE: f32 = 0.004;
 
@@ -2382,6 +2386,8 @@ struct Echo {
     shaped: bool,
     /// The last value into each side's saturator, for its antialiasing.
     last: [f32; 2],
+    /// Where the loop's saturator tops out: high for a clean digital echo, one for the tape's squash.
+    headroom: f32,
     /// Reset since the last `prepare`: the glides start at their targets.
     fresh: bool,
 }
@@ -2415,6 +2421,7 @@ impl Echo {
             low_coef: 1.0 - (-TAU * 140.0 / sample_rate).exp(),
             shaped: true,
             last: [0.0; 2],
+            headroom: ECHO_HEADROOM,
             fresh: true,
         }
     }
@@ -2521,7 +2528,7 @@ impl Echo {
                 self.low[c] += (self.tone[c] - self.low[c]) * self.low_coef;
                 v = self.tone[c] - self.low[c];
             }
-            let y = soft_smooth(v, &mut self.last[c]);
+            let y = self.headroom * soft_smooth(v / self.headroom, &mut self.last[c]);
             // Long tails decay into subnormal numbers, which are slow on some CPUs: they become silence.
             into[c] = if y.abs() < 1e-20 { 0.0 } else { y };
         }

@@ -824,7 +824,7 @@ const FLUTTER: f32 = 6.8;
 impl TapeEcho {
     pub(super) fn new(sample_rate: f32) -> Self {
         Self {
-            echo: Echo { bends: true, shaped: false, ..Echo::new(sample_rate) },
+            echo: Echo { bends: true, shaped: false, headroom: 1.0, ..Echo::new(sample_rate) },
             base: 1.0,
             wow: 0.0,
             flutter: 0.0,
