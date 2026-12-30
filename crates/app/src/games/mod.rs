@@ -62,7 +62,7 @@ pub fn tiles(r: Rect) -> Vec<Rect> {
     let x0 = r.x + (r.w - cw) * 0.5;
     let cols = (((cw + GAP) / (TILE_MIN + GAP)).floor() as usize).clamp(1, 3);
     let tw = (cw - GAP * (cols - 1) as f32) / cols as f32;
-    let top = r.y + if r.w < 600.0 { 112.0 } else { 136.0 };
+    let top = r.y + 136.0;
     (0..GAMES.len())
         .map(|n| {
             let (c, row) = (n % cols, n / cols);
@@ -85,7 +85,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let rise = s.games.springs.from(motion::key(K_ENTER, 0), 0.0, 1.0, GLIDE, 0.001);
     let lift = motion::snap((1.0 - rise) * 14.0, p.scale());
     let a = (rise.clamp(0.0, 1.0) * 255.0) as u32;
-    let big = if r.w < 600.0 { 30.0 } else { 36.0 };
+    let big = 36.0;
     p.text(x0, r.y + 22.0 + big + lift, theme::style(big, Weight::Bold, fade(TEXT, a)), "Games");
     p.text(
         x0,
@@ -148,29 +148,25 @@ mod tests {
         Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../res/fonts/Inter.ttf")))
     }
 
-    /// Games stands on a phone at the very scale the player does, and its tiles, header and words fit the screen.
+    /// Games on a phone on its side keeps the decks' scale, and its tiles, header and words fit the screen.
     #[test]
-    fn games_on_an_upright_phone_share_the_players_scale_and_fit() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        let (pixels, device, boost) = ((1080, 2316), 2.6 * 0.45, 0.9 / 0.45);
-        s.view = View::Lib;
-        let player = crate::page_device(&s, device, boost, pixels);
-        s.view = View::Games;
-        let games = crate::page_device(&s, device, boost, pixels);
-        assert_eq!(player, games, "Games is drawn at the player's scale");
-        assert!(games > device, "the upright pages are drawn larger than the decks");
-        s.view = View::Dj;
-        assert_eq!(crate::page_device(&s, device, boost, pixels), device);
-        s.view = View::Games;
-        // A desktop keeps its own scale.
-        assert_eq!(crate::page_device(&s, 1.0, boost, (1920, 1080)), 1.0);
+    fn games_on_a_lying_phone_keep_the_decks_scale_and_fit() {
+        for (pixels, device) in [((2316, 1080), 2.6 * 0.45), ((1600, 720), 2.0)] {
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Games;
+            let games = crate::page_device(&s, device, 0.9 / 0.45, pixels);
+            assert_eq!(games, device, "Games is drawn at the decks' scale");
+            fits(&mut s, games, (pixels.0 as f32 / games, pixels.1 as f32 / games));
+        }
+    }
 
+    /// The tiles drawn at `games` on a `w` by `h` screen: all there, apart, in sight, their names whole.
+    fn fits(s: &mut State, games: f32, (w, h): (f32, f32)) {
         let mut p = painter();
-        let (w, h) = (pixels.0 as f32 / games, pixels.1 as f32 / games);
         for _ in 0..3 {
             s.tick();
             p.begin(games);
-            crate::sugar::paint(&mut p, &mut s, w, h);
+            crate::sugar::paint(&mut p, s, w, h);
         }
         let shown: Vec<Rect> =
             s.hits.iter().filter(|h| matches!(h.target, Target::Games(Tap::Open(_)))).map(|h| h.rect).collect();
@@ -192,7 +188,7 @@ mod tests {
     /// The grid lays out on a desktop too: centred, within its widest.
     #[test]
     fn the_grid_keeps_within_the_screen_on_a_desktop() {
-        for (w, h) in [(1920.0, 1080.0), (1280.0, 800.0), (380.0, 820.0)] {
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 800.0), (780.0, 360.0)] {
             for c in tiles(Rect::new(0.0, 0.0, w, h)) {
                 assert!(c.x >= 0.0 && c.x + c.w <= w && c.w <= MAX_W, "{w}x{h}: {c:?}");
             }

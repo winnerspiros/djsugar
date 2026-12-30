@@ -28,13 +28,11 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
 
 /// The singers and the party's settings, moved up by `off`; says where they end.
 fn lobby(p: &mut Painter, s: &mut State, r: Rect, off: f32) -> f32 {
-    let narrow = r.w < 600.0;
-    let pad = if narrow { 18.0 } else { 28.0 };
-    let cw = (r.w - pad * 2.0).min(760.0);
+    let cw = (r.w - 56.0).min(760.0);
     let x0 = r.x + (r.w - cw) * 0.5;
     let short = r.h < 560.0;
-    let mut y = r.y - off + if narrow || short { 70.0 } else { 90.0 };
-    let hp = if narrow || short { 32.0 } else { 44.0 };
+    let mut y = r.y - off + if short { 70.0 } else { 90.0 };
+    let hp = if short { 32.0 } else { 44.0 };
     let big = st(hp, Weight::Bold, INK);
     let w = p.text(x0, y + hp * 0.8, big, "Who's ");
     swept(p, x0 + w, y + hp * 0.8, big, "singing?", 0.0, 1.0);
@@ -42,7 +40,7 @@ fn lobby(p: &mut Painter, s: &mut State, r: Rect, off: f32) -> f32 {
 
     // The singers as cards: a face, the name to rename, the mic to step through, the way out.
     let singers = s.games.karaoke.singers.clone();
-    let cols = if narrow { 1 } else { 2 };
+    let cols = 2;
     let gap = 12.0;
     let card_w = (cw - gap * (cols - 1) as f32) / cols as f32;
     let ch = 86.0;
@@ -105,7 +103,7 @@ fn lobby(p: &mut Painter, s: &mut State, r: Rect, off: f32) -> f32 {
     chip(p, s, bm, "Start", false, Tap::BeMic);
     ry += row_h;
     p.rect(ix, ry, iw, 1.0, 0.0, LINE);
-    let lw = if narrow { 210.0 } else { 270.0 };
+    let lw = 270.0;
     row_text(p, ix, ry, iw - lw, "Difficulty", "How near the note counts");
     let third = lw / 3.0;
     for (n, l) in Level::ALL.iter().enumerate() {
@@ -171,7 +169,6 @@ pub fn be_mic(p: &mut Painter, s: &mut State, r: Rect) {
 pub fn mic_check(p: &mut Painter, s: &mut State, r: Rect) {
     ground(p, r, 0.5);
     round(p, s, Rect::new(r.x + 4.0, r.y + 4.0, TOUCH, TOUCH), Tap::MicCheck, |p, c| chevron_left(p, c, 9.0, INK));
-    let narrow = r.w < 600.0;
     let k = &s.games.karaoke;
     let Some(c) = &k.check else { return };
     let name = c.voice.as_ref().map_or_else(|| "Microphone".to_string(), |v| v.name.clone());
@@ -182,15 +179,8 @@ pub fn mic_check(p: &mut Painter, s: &mut State, r: Rect) {
     let cw = if side { (r.w * 0.5).min(520.0) } else { (r.w - 36.0).min(520.0) };
     let lw = if side { (r.w - cw - 72.0).min(360.0) } else { cw };
     let x0 = if side { r.x + (r.w - cw - lw - 36.0) * 0.5 } else { r.x + (r.w - cw) * 0.5 };
-    let mut y = r.y
-        + if narrow {
-            76.0
-        } else if side {
-            70.0
-        } else {
-            96.0
-        };
-    let hp = if narrow || side { 32.0 } else { 40.0 };
+    let mut y = r.y + if side { 70.0 } else { 96.0 };
+    let hp = if side { 32.0 } else { 40.0 };
     let big = st(hp, Weight::Bold, INK);
     let w = p.text(x0, y + hp * 0.8, big, "Mic ");
     swept(p, x0 + w, y + hp * 0.8, big, "check", 0.0, 1.0);

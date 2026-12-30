@@ -68,11 +68,9 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     ground(p, r, 0.0);
     // The light behind the page's head: under the covers, so the bar laid over it hides what it should.
     p.glow(r.x + r.w * 0.2, r.y - 160.0, r.w * 0.6, 260.0, 130.0, 120.0, fade(MAGENTA, 0x22));
-    let narrow = r.w < 600.0;
-    let pad = if narrow { 18.0 } else { 28.0 };
     let off = scrolled(s, p.scale());
     hit(s, Rect::new(r.x, r.y + BAR, r.w, r.h - BAR), tap(Tap::Scroll));
-    let end = page(p, s, r, narrow, off) + off;
+    let end = page(p, s, r, off) + off;
     s.games.karaoke.scroll.max = (end + 24.0 - (r.y + r.h)).max(0.0);
     // The bar over what scrolled under it, its foot fading into the page.
     p.layer();
@@ -91,7 +89,7 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let n = s.games.karaoke.singers.len();
     let label = format!("Party  {n}");
     let pw = p.text_width(st(13.0, Weight::Semibold, INK), &label) + 50.0;
-    let party = Rect::new(r.x + r.w - pad - pw, r.y + 4.0, pw, TOUCH);
+    let party = Rect::new(r.x + r.w - PAD - pw, r.y + 4.0, pw, TOUCH);
     let pdown = s.pressed(tap(Tap::Party(true)));
     p.outlined(party.x, party.y + 8.0, party.w, 32.0, 8.0, if pdown { RAISE2 } else { RAISE }, 1.0, LINE2);
     mic(p, (party.x + 18.0, party.y + 24.0), 11.0, INK);
@@ -110,30 +108,21 @@ pub fn scrolled(s: &mut State, scale: f32) -> f32 {
 }
 
 /// The page under the bar, moved up by `off`; says where it ends.
-fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 {
-    let pad = if narrow { 18.0 } else { 28.0 };
-
-    let cw = (r.w - pad * 2.0).min(720.0);
+fn page(p: &mut Painter, s: &mut State, r: Rect, off: f32) -> f32 {
+    let cw = (r.w - PAD * 2.0).min(720.0);
     let x0 = r.x + (r.w - cw) * 0.5;
     let short = r.h < 560.0;
-    let mut y = r.y - off
-        + if narrow {
-            76.0
-        } else if short {
-            72.0
-        } else {
-            104.0
-        };
+    let mut y = r.y - off + if short { 72.0 } else { 104.0 };
     let typing = s.search_focus || !s.query.is_empty();
     // The question, shrunk once something is being looked for.
-    if !typing || !(narrow || short) {
-        let hp = if narrow { 36.0 } else { (cw * 0.085).clamp(40.0, 62.0).min((r.h * 0.1).max(30.0)) };
+    if !typing || !short {
+        let hp = (cw * 0.085).clamp(40.0, 62.0).min((r.h * 0.1).max(30.0));
         let big = st(hp, Weight::Bold, INK);
         p.text(x0, y + hp * 0.8, big, "What are we");
         y += hp * 1.05;
         let w = swept(p, x0, y + hp * 0.8, big, "singing", 0.0, 1.0);
         p.text(x0 + w + hp * 0.25, y + hp * 0.8, big, "tonight?");
-        y += hp * 1.05 + if narrow || short { 20.0 } else { 30.0 };
+        y += hp * 1.05 + if short { 20.0 } else { 30.0 };
     }
     // The search, its edge lit while typed in.
     let field = Rect::new(x0, y, cw, 56.0);
@@ -196,7 +185,7 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
     if !queue.is_empty() {
         caps(p, x0, y + 10.0, "UP NEXT");
         y += 22.0;
-        let rows = queue.len().min(if narrow { 2 } else { 3 });
+        let rows = queue.len().min(3);
         let names: Vec<String> = s.games.karaoke.singers.iter().map(|g| g.name.clone()).collect();
         for (i, t) in queue.iter().enumerate().take(rows) {
             let row = Rect::new(x0, y, cw, 60.0);
@@ -226,16 +215,16 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
     if !typing && !recent.is_empty() {
         caps(p, x0, y + 10.0, "SUNG RECENTLY");
         y += 22.0;
-        let (cols, tile) = grid(cw, narrow);
+        let (cols, tile) = grid(cw);
         for (i, song) in recent.iter().enumerate().take(cols) {
             let (title, artist) = song.names();
-            let x = x0 + i as f32 * (tile + gap(narrow));
+            let x = x0 + i as f32 * (tile + GAP);
             tile_face(p, s, Rect::new(x, y, tile, tile), (&title, &artist, song.path().as_deref()), song.duet());
         }
         y += tile + 50.0;
     }
     if typing && !s.query.trim().is_empty() {
-        y = streamed(p, s, x0, y, cw, narrow);
+        y = streamed(p, s, x0, y, cw);
     }
     let all = picks(s);
     caps(p, x0, y + 10.0, if typing { "IN YOUR LIBRARY" } else { "SONGS TO SING" });
@@ -261,13 +250,13 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
         p.text_in(x0, y + 18.0, cw, st(14.0, Weight::Regular, MUTED), msg);
         return y + 40.0;
     }
-    let (cols, tile) = grid(cw, narrow);
+    let (cols, tile) = grid(cw);
     let row_h = tile + 52.0;
     // Only the rows in sight are drawn and touched.
     let first = ((r.y - y) / row_h).floor().max(0.0) as usize * cols;
     for (n, pick) in all.iter().enumerate().skip(first) {
         let (cx, cy) = ((n % cols) as f32, (n / cols) as f32);
-        let t = Rect::new(x0 + cx * (tile + gap(narrow)), y + cy * row_h, tile, tile);
+        let t = Rect::new(x0 + cx * (tile + GAP), y + cy * row_h, tile, tile);
         if t.y > r.y + r.h {
             break;
         }
@@ -292,10 +281,10 @@ fn page(p: &mut Painter, s: &mut State, r: Rect, narrow: bool, off: f32) -> f32 
 }
 
 /// The songs every streaming service found for the words typed, as covers in a row; says where the row ends.
-fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow: bool) -> f32 {
+fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32) -> f32 {
     caps(p, x0, y + 10.0, "FROM THE STREAMING SERVICES");
     y += 22.0;
-    let (cols, tile) = grid(cw, narrow);
+    let (cols, tile) = grid(cw);
     let hits: Vec<(String, String)> =
         s.hub.apart.hits.iter().take(cols * 2).map(|h| (h.title.clone(), h.artist.clone())).collect();
     if hits.is_empty() {
@@ -309,7 +298,7 @@ fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow
     }
     let row_h = tile + 52.0;
     for (n, (title, artist)) in hits.iter().enumerate() {
-        let t = Rect::new(x0 + (n % cols) as f32 * (tile + gap(narrow)), y + (n / cols) as f32 * row_h, tile, tile);
+        let t = Rect::new(x0 + (n % cols) as f32 * (tile + GAP), y + (n / cols) as f32 * row_h, tile, tile);
         let sing = Tap::SingHit(n as u16);
         let shown = if s.pressed(tap(sing)) { Rect::new(t.x + 4.0, t.y + 4.0, t.w - 8.0, t.h - 8.0) } else { t };
         p.glow(shown.x + 4.0, shown.y + 10.0, shown.w - 8.0, shown.h, 12.0, 18.0, fade(BLACK, 0xa0));
@@ -325,15 +314,14 @@ fn streamed(p: &mut Painter, s: &mut State, x0: f32, mut y: f32, cw: f32, narrow
     y + hits.len().div_ceil(cols) as f32 * row_h + 10.0
 }
 
-fn gap(narrow: bool) -> f32 {
-    if narrow { 14.0 } else { 26.0 }
-}
+const GAP: f32 = 26.0;
+/// The page's side margin.
+const PAD: f32 = 28.0;
 
 /// Columns of covers across `cw`, and each cover's side.
-fn grid(cw: f32, narrow: bool) -> (usize, f32) {
+fn grid(cw: f32) -> (usize, f32) {
     let cols = ((cw / 150.0).round() as usize).clamp(2, 6);
-    let cols = if narrow { 3 } else { cols };
-    (cols, (cw - gap(narrow) * (cols - 1) as f32) / cols as f32)
+    (cols, (cw - GAP * (cols - 1) as f32) / cols as f32)
 }
 
 /// A cover with its name and singer under it.

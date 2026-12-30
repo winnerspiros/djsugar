@@ -4842,28 +4842,26 @@ mod notice_tests {
     }
 
     #[test]
-    fn the_upright_bar_has_the_seven_modes_over_listen_and_games() {
+    fn the_upright_bar_has_the_seven_modes_over_listen() {
         // The owner's phone, the common sizes and the smallest window the app opens at.
         for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (412.0, 915.0), (360.0, 800.0), (320.0, 640.0)] {
-            for view in [View::Lib, View::Games] {
-                let mut s = State::new(None, |_| None, None, 48_000);
-                s.view = view;
-                let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
-                p.begin(2.6);
-                paint(&mut p, &mut s, w, h);
-                let tabs: Vec<Rect> = MODES.iter().map(|&(_, v)| s.rect_of(Target::View(v)).expect("a mode")).collect();
-                for (n, (t, (name, _))) in tabs.iter().zip(MODES).enumerate() {
-                    let least = if w < 360.0 { 36.0 } else { 40.0 };
-                    assert!(t.y == 0.0 && t.h >= 48.0 && t.w >= least, "{w}: {name} is a thumb's target, {t:?}");
-                    assert!(p.text_width(MODE_NAME, name) * 0.84 <= t.w && t.x + t.w <= w, "{w}: {name} fits, {t:?}");
-                    if let Some(next) = tabs.get(n + 1) {
-                        assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
-                    }
+            let mut s = State::new(None, |_| None, None, 48_000);
+            s.view = View::Lib;
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../res/fonts/Inter.ttf")));
+            p.begin(2.6);
+            paint(&mut p, &mut s, w, h);
+            let tabs: Vec<Rect> = MODES.iter().map(|&(_, v)| s.rect_of(Target::View(v)).expect("a mode")).collect();
+            for (n, (t, (name, _))) in tabs.iter().zip(MODES).enumerate() {
+                let least = if w < 360.0 { 36.0 } else { 40.0 };
+                assert!(t.y == 0.0 && t.h >= 48.0 && t.w >= least, "{w}: {name} is a thumb's target, {t:?}");
+                assert!(p.text_width(MODE_NAME, name) * 0.84 <= t.w && t.x + t.w <= w, "{w}: {name} fits, {t:?}");
+                if let Some(next) = tabs.get(n + 1) {
+                    assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
                 }
-                // Perform's panes are Perform's alone, and Perform lies on its side.
-                for (name, v) in PANES.into_iter().skip(1) {
-                    assert!(s.rect_of(Target::View(v)).is_none(), "{w}: {name} is Perform's alone");
-                }
+            }
+            // Perform's panes are Perform's alone, and Perform lies on its side.
+            for (name, v) in PANES.into_iter().skip(1) {
+                assert!(s.rect_of(Target::View(v)).is_none(), "{w}: {name} is Perform's alone");
             }
         }
     }

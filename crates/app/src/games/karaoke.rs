@@ -890,8 +890,8 @@ mod tests {
         s
     }
 
-    /// A phone like the S23 Ultra's 3088x1440 at 3.5 pixels a point, both ways round.
-    const PHONES: [(f32, f32); 2] = [(882.0, 411.0), (411.0, 882.0)];
+    /// The S23 Ultra's 3088x1440 on its side at 3.5 pixels a point, and a small phone on its side.
+    const PHONES: [(f32, f32); 2] = [(882.0, 411.0), (780.0, 360.0)];
 
     #[test]
     fn scrolled_covers_and_glows_stay_out_of_the_nav_and_the_header() {
@@ -949,8 +949,9 @@ mod tests {
         let Ok(dir) = std::env::var("KARAOKE_SHOTS") else { return };
         let dir = std::path::Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
-        for (w, h) in [(412.0f32, 915.0f32), (915.0, 412.0), (1920.0, 1080.0)] {
-            let scale = if w < 1000.0 { 2.0 } else { 1.0 };
+        for (w, h, scale) in
+            [(890.0f32, 415.0f32, 2.6), (800.0, 360.0, 2.0), (1920.0, 1080.0, 1.0), (1366.0, 768.0, 1.0)]
+        {
             let names = [
                 "sing",
                 "duet",

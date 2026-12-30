@@ -23,17 +23,16 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
     let pw = if wide { (r.w * 0.27).clamp(330.0, 420.0) } else { 0.0 };
     let main = Rect::new(r.x, r.y, r.w - pw, r.h);
     backdrop(p, s, r, main);
-    let narrow = main.w < 600.0;
-    let pad = if narrow { 14.0 } else { 20.0 };
+    let pad = 20.0;
     head(p, s, main, pad, wide);
-    let top = main.y + if narrow { 160.0 } else { 116.0 };
-    let tr_h = if narrow { 116.0 } else { 72.0 };
+    let top = main.y + 116.0;
+    let tr_h = 72.0;
     let tr = Rect::new(main.x + pad, main.y + main.h - tr_h - 6.0, main.w - pad * 2.0, tr_h);
-    transport(p, s, tr, narrow);
+    transport(p, s, tr);
     let Some(g) = s.games.karaoke.sing.as_ref() else { return };
     let lanes = lanes_of(g);
     // A tall stage gives the pitch lane the room the words do not need, so no band is left empty between.
-    let tall = main.h > main.w * 1.4 || main.h >= 900.0;
+    let tall = main.h >= 900.0;
     let share = match (lanes.len() > 1, tall) {
         (true, true) => 0.22,
         (true, false) => 0.19,
@@ -80,14 +79,8 @@ pub fn draw(p: &mut Painter, s: &mut State, r: Rect) {
         p.rect(r.x, r.y, r.w, r.h, 0.0, fade(rgb(0x000000), 0x90));
         hit(s, r, tap(Tap::Panel));
         p.layer();
-        let sheet = if r.w < r.h {
-            let h = (r.h * 0.72).min(640.0);
-            Rect::new(r.x, r.y + r.h - h, r.w, h)
-        } else {
-            let w = (r.w * 0.5).clamp(320.0, 420.0);
-            Rect::new(r.x + r.w - w, r.y, w, r.h)
-        };
-        panel(p, s, sheet);
+        let w = (r.w * 0.5).clamp(320.0, 420.0);
+        panel(p, s, Rect::new(r.x + r.w - w, r.y, w, r.h));
     }
 }
 
@@ -157,7 +150,6 @@ fn lanes_of(g: &Sing) -> Vec<usize> {
 fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     let Some(g) = s.games.karaoke.sing.as_ref() else { return };
     let (title, artist, status, words) = (g.title.clone(), g.artist.clone(), g.status.clone(), g.words_are);
-    let narrow = r.w < 600.0;
     round(p, s, Rect::new(r.x + 4.0, r.y + 2.0, TOUCH, TOUCH), Tap::Stop, |p, c| chevron_left(p, c, 9.0, INK));
     // The levels in one touch, beside the settings where those fold away.
     let mut right = r.x + r.w - TOUCH - 4.0;
@@ -171,7 +163,7 @@ fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     p.glow(r.x + pad, cy + 6.0, cs, cs, 10.0, 16.0, fade(rgb(0x000000), 0xa0));
     sung_cover(p, s, Rect::new(r.x + pad, cy, cs, cs), 10.0);
     let tx = r.x + pad + cs + 14.0;
-    let tw = if narrow { r.w - tx - pad } else { r.w * 0.45 };
+    let tw = r.w * 0.45;
     p.text_in(tx, cy + 22.0, tw, st(19.0, Weight::Bold, INK), &title);
     p.text_in(tx, cy + 43.0, tw, st(13.0, Weight::Regular, MUTED), &artist);
     // Pills, right of the name when wide, under it when not.
@@ -195,15 +187,10 @@ fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
     ));
     let frame = k.frame;
     let style = st(12.0, Weight::Semibold, INK);
-    let (mut x, py) = if narrow { (r.x + pad, cy + cs + 10.0) } else { (0.0, cy + 12.0) };
+    let py = cy + 12.0;
     let widths: Vec<f32> = pills.iter().map(|(t, ..)| p.text_width(style, t) + 30.0).collect();
-    if !narrow {
-        x = r.x + r.w - pad - widths.iter().sum::<f32>() - 8.0 * (widths.len() - 1) as f32;
-    }
+    let mut x = r.x + r.w - pad - widths.iter().sum::<f32>() - 8.0 * (widths.len() - 1) as f32;
     for ((text, dot, spin), w) in pills.iter().zip(widths) {
-        if narrow && x + w > r.x + r.w - pad {
-            break;
-        }
         p.outlined(x, py, w, 28.0, 14.0, fade(WHITE, 0x0c), 1.0, LINE);
         if *spin {
             spinner(p, (x + 13.0, py + 14.0), 4.5, frame, *dot);
@@ -214,7 +201,7 @@ fn head(p: &mut Painter, s: &mut State, r: Rect, pad: f32, wide: bool) {
         p.text(x + 22.0, py + 18.5, style, text);
         x += w + 8.0;
     }
-    if s.games.karaoke.sing.as_ref().is_some_and(|g| g.parts.len() > 1) && !narrow && r.h >= 600.0 {
+    if s.games.karaoke.sing.as_ref().is_some_and(|g| g.parts.len() > 1) && r.h >= 600.0 {
         // Every singer's face with points, in a row under the pills.
         let g = s.games.karaoke.sing.as_ref().map(|g| {
             g.parts.iter().map(|p| (p.name.clone(), p.colour, p.level, p.scorer.totals().points)).collect::<Vec<_>>()
@@ -475,7 +462,7 @@ fn pitch_lane(
     let key = i32::from(key);
     p.glow(r.x, r.y + 8.0, r.w, r.h, 14.0, 24.0, fade(rgb(0x000000), 0x80));
     p.outlined(r.x, r.y, r.w, r.h, 14.0, fade(rgb(0x0d0b13), 0xe8), 1.0, LINE);
-    let ro = if r.w < 600.0 { 92.0 } else { 128.0 };
+    let ro = 128.0;
     let plot = Rect::new(r.x + 1.0, r.y + 1.0, r.w - ro - 2.0, r.h - 2.0);
     p.rect(plot.x + plot.w, r.y + 10.0, 1.0, r.h - 20.0, 0.0, LINE);
     let (t0, t1) = (at - PAST, at + AHEAD);
@@ -663,7 +650,7 @@ fn tuner(p: &mut Painter, r: Rect, cents: i32) {
 
 /// Restart, play or pause, the time along the song with its verses marked, the voices' levels, the score
 /// with its streak, and Rec.
-fn transport(p: &mut Painter, s: &mut State, r: Rect, narrow: bool) {
+fn transport(p: &mut Painter, s: &mut State, r: Rect) {
     let Some(g) = s.games.karaoke.sing.as_ref() else { return };
     let d = g.deck;
     let (at, paused) = (g.at, g.paused);
@@ -679,11 +666,9 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, narrow: bool) {
     let (points, streak): (f64, u32) = g.parts.first().map_or((0.0, 0), |p| (p.scorer.totals().points, p.streak));
     let rec = !s.games.karaoke.no_takes;
     let frame = s.games.karaoke.frame;
-    let (row1, row2) =
-        if narrow { (Rect::new(r.x, r.y, r.w, 40.0), Rect::new(r.x, r.y + 44.0, r.w, r.h - 44.0)) } else { (r, r) };
-    let cy = row2.y + row2.h * 0.5;
-    round(p, s, Rect::new(row2.x, cy - 24.0, TOUCH, TOUCH), Tap::Restart, |p, c| restart(p, c, 14.0, MUTED));
-    let pc = (row2.x + 48.0 + 34.0, cy);
+    let cy = r.y + r.h * 0.5;
+    round(p, s, Rect::new(r.x, cy - 24.0, TOUCH, TOUCH), Tap::Restart, |p, c| restart(p, c, 14.0, MUTED));
+    let pc = (r.x + 48.0 + 34.0, cy);
     let pdown = s.pressed(tap(Tap::Pause));
     let pr = if pdown { 24.0 } else { 26.0 };
     p.glow(pc.0 - pr, pc.1 - pr + 6.0, pr * 2.0, pr * 2.0, pr, 16.0, fade(rgb(0x000000), 0xa0));
@@ -696,7 +681,7 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, narrow: bool) {
     hit(s, Rect::new(pc.0 - 28.0, pc.1 - 28.0, 56.0, 56.0), tap(Tap::Pause));
     // Right side: Rec, the score, the levels.
     let rec_w = 76.0;
-    let rx = row2.x + row2.w - rec_w;
+    let rx = r.x + r.w - rec_w;
     let rd = s.pressed(tap(Tap::Rec));
     p.outlined(rx, cy - 19.0, rec_w, 38.0, 10.0, if rd { RAISE2 } else { fade(WHITE, 0x0c) }, 1.0, LINE2);
     let beat = if rec && !paused { 0.6 + 0.4 * ((frame as f32 / 30.0).sin() * 0.5 + 0.5) } else { 0.0 };
@@ -722,14 +707,9 @@ fn transport(p: &mut Painter, s: &mut State, r: Rect, narrow: bool) {
         p.gradient(mx, cy + h * 0.5 - h * k, 5.0, h * k, 2.5, mix(*colour, WHITE, 0.2), OK, 0.0, 0);
         mx += 9.0;
     }
-    // The time line: in its own row when narrow.
-    let (lx, lw) = if narrow {
-        (row1.x, row1.w)
-    } else {
-        let lx = pc.0 + 40.0;
-        (lx, (sx - 14.0 - 9.0 * levels.len() as f32 - 16.0 - lx).max(80.0))
-    };
-    let ly = if narrow { row1.y + row1.h * 0.5 } else { cy };
+    let lx = pc.0 + 40.0;
+    let lw = (sx - 14.0 - 9.0 * levels.len() as f32 - 16.0 - lx).max(80.0);
+    let ly = cy;
     let ts = st(12.0, Weight::Regular, MUTED);
     p.text(lx, ly + 4.0, ts, &clock(at));
     let total = clock(length);

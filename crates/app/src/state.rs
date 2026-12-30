@@ -20855,14 +20855,14 @@ pub(crate) mod tests {
         }
     }
 
-    /// The bars of the player and Games on an upright phone at 1.18, and 2.36 as its player is drawn.
+    /// The player's bar on an upright phone at 1.18, and 2.36 as the player is drawn.
     #[test]
     #[ignore = "draws on a GPU and writes pictures"]
     fn pictures_of_the_bars_at_the_phones_scale() {
         use super::*;
         let dir = std::path::Path::new("/tmp/sharp");
         std::fs::create_dir_all(dir).unwrap();
-        for (view, name) in [(View::Lib, "player"), (View::Games, "games")] {
+        for (view, name) in [(View::Lib, "player")] {
             for scale in [1.18f32, 2.36] {
                 let (w, h) = (1080.0, 2316.0);
                 let mut s = State::new(None, |_| None, None, 48_000);
