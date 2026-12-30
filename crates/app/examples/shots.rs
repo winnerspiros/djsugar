@@ -198,6 +198,81 @@ fn via_decks(ui: &mut Ui, r: &mut Renderer<'_>, tab: &str) -> bool {
     ui.tap(tab)
 }
 
+/// A loud skin for both parts, zipped as a `.djsskin` into the folder for `part`.
+fn loud_skin(data: &Path, part: &str) -> String {
+    let dir = data.join("skins").join(if part == "player" { "player" } else { "dj" });
+    std::fs::create_dir_all(&dir).expect("skins dir");
+    let text = format!(
+        "format = 1\nname = Loud {part}\npart = {part}\n[{part}]\ncorner_radius = 2\nline_weight = 2\n\
+         font_scale = 1.1\nbackground = #1b0b33\nwell = #12062a\npanel = #2d1257\ncontrol = #3b1a70\n\
+         raised = #4a2288\nborder = #ffe14d\nseparator = #7a3ccf\ntext = #fffbe6\naccent = #00e5ff\n\
+         deck.a = #ffe14d\ndeck.b = #ff3d81\nsoft = #f0d9ff\n"
+    );
+    let txt = dir.join("skin.txt");
+    std::fs::write(&txt, text).expect("skin text");
+    let name = format!("loud-{part}.djsskin");
+    let made = std::process::Command::new("zip").current_dir(&dir).args(["-qj", &name, "skin.txt"]).status();
+    assert!(made.is_ok_and(|s| s.success()), "zip makes the loud skin");
+    let _ = std::fs::remove_file(txt);
+    name
+}
+
+/// The decks and the player on a desktop and a phone in each skin, and the Appearance and My Files pages.
+fn skins(out: &Path) {
+    let data = out.join("data");
+    let looks = [
+        ("default", "default".to_string(), "default".to_string()),
+        ("oled", "oled".into(), "oled".into()),
+        ("loud", loud_skin(&data, "dj"), loud_skin(&data, "player")),
+    ];
+    let screens = [
+        ("desktop", 1920, 1080, 1.0),
+        ("phone", 2400, 1080, 2.625 * 0.45),
+        ("phone-upright", 1080, 2400, 2.625 * 0.45),
+    ];
+    for (look, dj, player) in &looks {
+        std::fs::write(data.join("skins/chosen.txt"), format!("dj = {dj}\nplayer = {player}\n")).expect("chosen");
+        for (name, w, h, scale) in screens {
+            let mut r = Renderer::offscreen(w, h).expect("offscreen renderer");
+            let mut ui = Ui::new(read_dir_sample);
+            if w < h {
+                ui.listen_boost = 2.0;
+            }
+            ui.resize(w, h, scale);
+            ui.render(&mut r);
+            let views: &[(&str, &str)] =
+                if w < h { &[("View(Lib)", "player")] } else { &[("View(Dj)", "dj"), ("View(Lib)", "player")] };
+            for &(tab, view) in views {
+                if !ui.tap(tab) {
+                    via_decks(&mut ui, &mut r, tab);
+                }
+                for _ in 0..12 {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    ui.render(&mut r);
+                }
+                save(&r, &out.join(format!("skin-{look}-{name}-{view}.png")));
+            }
+            if name != "phone-upright" {
+                ui.tap("View(Dj)");
+                ui.render(&mut r);
+                ui.key(Key::Escape, Mods::default());
+                for (tap, shot) in [("AppMenu", ""), ("Submenu(1)", ""), ("Prefs(7)", "appearance"), ("Prefs(5)", "")] {
+                    ui.tap(tap);
+                    ui.render(&mut r);
+                    ui.render(&mut r);
+                    if !shot.is_empty() {
+                        save(&r, &out.join(format!("skin-{look}-{name}-{shot}.png")));
+                    }
+                }
+                ui.drag("PrefsScroll", 0.0, -4000.0);
+                ui.render(&mut r);
+                ui.render(&mut r);
+                save(&r, &out.join(format!("skin-{look}-{name}-myfiles.png")));
+            }
+        }
+    }
+}
+
 fn save(r: &Renderer<'_>, path: &Path) {
     r.read(|p| {
         let mut rgba = Vec::with_capacity((p.width * p.height * 4) as usize);
@@ -471,6 +546,11 @@ fn main() {
     // DJSUGAR_SHOTS_FXPADS draws only the decks with their pads on FX, two boxes playing, on phones and a desktop.
     if std::env::var_os("DJSUGAR_SHOTS_FXPADS").is_some() {
         fx_pads(&out);
+        return;
+    }
+    // DJSUGAR_SHOTS_SKINS draws only the decks and the player in Default, True OLED and a loud skin, and Settings.
+    if std::env::var_os("DJSUGAR_SHOTS_SKINS").is_some() {
+        skins(&out);
         return;
     }
     let lit = std::env::var_os("DJSUGAR_SHOTS_LIGHT").is_some();
