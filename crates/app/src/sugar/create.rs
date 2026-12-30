@@ -2075,7 +2075,7 @@ impl Create {
                 self.tool(tool_of(tool));
             }
             Key::Escape if self.files => self.files = false,
-            Key::Escape if self.section == PIANO => {
+            Key::Escape if self.section == PIANO && (self.note.is_some() || !self.sel.is_empty()) => {
                 self.note = None;
                 self.sel.clear();
             }

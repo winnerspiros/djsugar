@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::bridge::Bridge as Control;
 
+mod back;
 #[cfg(test)]
 mod flow_set;
 mod karaoke;
@@ -9375,85 +9376,6 @@ impl State {
         }
     }
 
-    /// Closes the topmost menu or sheet; false when nothing was open.
-    pub fn dismiss(&mut self) -> bool {
-        if std::mem::take(&mut self.quit_ask) {
-            return true;
-        }
-        if self.listen.eq.open {
-            self.eq_close();
-            return true;
-        }
-        // Over full screen Back closes a song's menu held open on the search, then the search.
-        if self.film_finding() {
-            if self.listen.menu.take().is_none() {
-                self.film_find(false);
-            }
-            return true;
-        }
-        if self.pref_menu.take().is_some() || self.page_menu.take().is_some() {
-            return true;
-        }
-        if self.picker.is_none() && self.wins.close_top() {
-            return true;
-        }
-        if self.prefs.is_some() || self.app_menu {
-            self.binding = None;
-            self.prefs = None;
-            self.app_menu = false;
-            self.submenu = None;
-            return true;
-        }
-        let open = self.track_menu.is_some()
-            || self.column_menu
-            || self.order_menu
-            || self.channel_menu
-            || self.mix_menu.is_some()
-            || self.chip_menu.is_some()
-            || self.tag_menu.is_some()
-            || self.fx_menu.is_some()
-            || self.fx_xy.is_some()
-            || self.fx_edit.is_some()
-            || self.list_menu.is_some()
-            || self.cue_menu.is_some()
-            || self.grid_menu.is_some()
-            || self.picker.is_some();
-        self.track_menu = None;
-        self.column_menu = false;
-        self.order_menu = false;
-        self.channel_menu = false;
-        self.mix_menu = None;
-        self.chip_menu = None;
-        self.tag_menu = None;
-        self.fx_menu = None;
-        self.fx_xy = None;
-        self.fx_edit = None;
-        self.list_menu = None;
-        self.cue_menu = None;
-        self.grid_menu = None;
-        self.picker = None;
-        self.submenu = None;
-        // With nothing else open, Back closes what plays next, then the page of the song playing.
-        if !open && self.view == View::Lib {
-            if std::mem::take(&mut self.listen.online.alike.open) {
-                return true;
-            }
-            if self.listen.film_whole && std::mem::take(&mut self.listen_film) {
-                crate::log::note("full screen of the music video left by Back");
-                return true;
-            }
-            if std::mem::take(&mut self.listen.queue) || std::mem::take(self.song_page()) {
-                return true;
-            }
-            if self.listen.online.page().is_none() {
-                return false;
-            }
-            self.listen_back();
-            return true;
-        }
-        open
-    }
-
     /// Keeps the side panel and its tab for the next start: 0 is closed, else the tab plus one.
     fn save_panels(&mut self) {
         let v = if self.side_panel { self.side_tab + 1 } else { 0 };
@@ -9541,8 +9463,11 @@ impl State {
     }
 
     fn key_press(&mut self, key: Key, m: Mods) {
-        if key == Key::Escape && self.listen.eq.open {
-            return self.eq_close();
+        if key == Key::Escape {
+            if !self.dismiss() {
+                self.bare_back();
+            }
+            return;
         }
         // In a text field the space bar types a space, whatever else it does.
         if key == Key::Space && self.typing() && !m.ctrl && self.binding.is_none() {
@@ -9555,11 +9480,9 @@ impl State {
         if let Some(e) = &mut self.editor {
             match key {
                 Key::Enter if e.typing.is_some() => e.typed_end(true),
-                Key::Escape if e.typing.is_some() => e.typed_end(false),
                 Key::Backspace if e.typing.is_some() => {
                     e.text.pop();
                 }
-                Key::Escape => self.close_editor(),
                 _ => {}
             }
             return;
@@ -9567,7 +9490,6 @@ impl State {
         if self.naming.is_some() {
             match key {
                 Key::Enter => self.end_naming(true),
-                Key::Escape => self.end_naming(false),
                 Key::Backspace => {
                     self.name_buf.pop();
                 }
@@ -9580,14 +9502,6 @@ impl State {
                 crate::settings::rebind(&mut self.binds, action, unshift(c).to_ascii_lowercase());
                 crate::store::save_keys(&self.binds);
             }
-            return;
-        }
-        if key == Key::Escape && self.dismiss() {
-            return;
-        }
-        // On a phone Escape is Back, and Back with nothing left to close is the way out.
-        if key == Key::Escape && cfg!(target_os = "android") {
-            self.ask_quit();
             return;
         }
         // Over full screen the search takes every key: Ctrl+S closes it, and nothing else of the player's acts.
@@ -9608,7 +9522,6 @@ impl State {
                 Key::Backspace => {
                     self.hub.query.pop();
                 }
-                Key::Escape => self.hub.focus = false,
                 Key::Enter => {
                     self.hub.focus = false;
                     self.hub_pick = None;
@@ -9625,7 +9538,6 @@ impl State {
                     self.lights.typed();
                     self.caret = crate::edit::Caret::end(&self.lights.text);
                 }
-                Key::Escape => self.lights.typed_end(false),
                 Key::Enter => self.lights.typed_end(true),
                 _ => {}
             }
@@ -9637,7 +9549,7 @@ impl State {
                     self.create.find.pop();
                     self.caret = crate::edit::Caret::end(&self.create.find);
                 }
-                Key::Escape | Key::Enter => self.create.finding = false,
+                Key::Enter => self.create.finding = false,
                 _ => {}
             }
             return;
@@ -9647,7 +9559,6 @@ impl State {
                 Key::Backspace => self.listen.type_words(|w| {
                     w.pop();
                 }),
-                Key::Escape => self.listen.typing = false,
                 Key::Enter => {
                     self.listen.typing = false;
                     self.listen_find();
@@ -9661,11 +9572,6 @@ impl State {
                 let mut q = std::mem::take(&mut self.query);
                 q.pop();
                 self.search(q);
-            }
-            Key::Escape => {
-                self.search_focus = false;
-                self.browser = None;
-                self.search(String::new());
             }
             Key::Enter => {
                 let deck = self.browser.take().unwrap_or(self.focus);
@@ -9706,7 +9612,7 @@ impl State {
                 }
             }
             Key::Char(c) => self.deck_key(c, m),
-            Key::Delete | Key::Left | Key::Right | Key::PlayPause | Key::NextTrack | Key::PrevTrack => {}
+            Key::Escape | Key::Delete | Key::Left | Key::Right | Key::PlayPause | Key::NextTrack | Key::PrevTrack => {}
         }
     }
 

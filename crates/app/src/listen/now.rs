@@ -2394,7 +2394,8 @@ mod tests {
             let (mut s, mut p) = lying_with_video();
             (s.listen_film, s.listen_words) = (true, true);
             draw(&mut s, &mut p, ms, 60);
-            assert!(s.dismiss() && !s.listen_film, "Back, {ms:?}");
+            assert!(s.dismiss() && s.listen_film && !s.listen_words, "Back puts the words away first, {ms:?}");
+            assert!(s.dismiss() && !s.listen_film, "then leaves the video, {ms:?}");
         }
     }
 
@@ -2410,7 +2411,8 @@ mod tests {
                 (s, p)
             };
             let (mut s, _) = given();
-            assert!(s.dismiss() && !s.listen_full, "Back, {ms:?}");
+            assert!(s.dismiss() && s.listen_full && !s.listen_words, "Back puts the words away first, {ms:?}");
+            assert!(s.dismiss() && !s.listen_full, "then gives the screen back, {ms:?}");
             for id in [1, MOUSE] {
                 let (mut s, mut p) = given();
                 pull(&mut s, &mut p, id, 200.0, moves, &per);
@@ -2418,6 +2420,7 @@ mod tests {
             }
             // A right click there has no menu to open: it goes Back.
             let (mut s, _) = given();
+            s.listen_words = false;
             s.context(LYING.0 / 2.6 * 0.5, LYING.1 / 2.6 * 0.3);
             assert!(!s.listen_full, "a right click, {ms:?}");
         }

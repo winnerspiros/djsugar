@@ -553,7 +553,7 @@ impl Ui {
         self.state.context((x - self.inset.0) / self.scale, (y - self.inset.1) / self.scale);
     }
 
-    /// Closes the topmost menu or sheet, as Back does; false when none was open.
+    /// Back: closes the top-most open layer, as Escape does; false when none was open.
     pub fn back(&mut self) -> bool {
         self.state.dismiss()
     }
