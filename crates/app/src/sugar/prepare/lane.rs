@@ -2,6 +2,10 @@
 //! plays, each join as the zone where both sound, with the wished and the planned energy over them. Edges drag to
 //! move a song's entry or exit onto a section, a song drags to a new place, two fingers or Ctrl and the wheel zoom.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use djsugar_engine::OverviewSlice;
 use djsugar_engine::songmap::SongMap;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, rgb};
@@ -9,7 +13,7 @@ use sugar_ui::{Painter, Style, rgb};
 use super::{ACCENT, AMBER, DIM, LABEL, Prep, Prepare, SOFT, TEXT, chip, colour, fade, hit, sets};
 use crate::prepare::chem::{self, Join, Style as Way};
 use crate::prepare::set::{self, Pick};
-use crate::state::{State, Target};
+use crate::state::{Key, Mods, State, Target};
 use crate::theme;
 
 /// What a press on the timeline touched.
@@ -81,6 +85,8 @@ pub(super) struct Lane {
     /// A held song's menu and where it opens.
     pub(super) menu: Option<(usize, (f32, f32))>,
     next: Option<(u64, Vec<(usize, chem::Chem)>)>,
+    /// Each song's overview from the analysis cache by path, with the set's revision it was looked for at.
+    waves: HashMap<String, (u64, Option<Arc<[OverviewSlice]>>)>,
 }
 
 fn file_bar(m: &SongMap, second: f64) -> u32 {
@@ -134,6 +140,75 @@ pub fn lay(maps: &[Option<&SongMap>], seconds: &[f64], joins: &[Option<Join>]) -
 fn clock(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The bass, mids and highs of a waveform column, mixed by their shares of its power.
+const LOW: u32 = ACCENT;
+const MID: u32 = AMBER;
+const HIGH: u32 = rgb(0x8fd8ff);
+/// The width of one waveform column, in points.
+const COLUMN: f32 = 2.0;
+
+/// `a` turned towards `b` by `k`, channel by channel.
+fn tween(a: u32, b: u32, k: f32) -> u32 {
+    let k = k.clamp(0.0, 1.0);
+    let ch = |c: u32, s: u32| ((c >> s) & 0xff) as f32;
+    (0..4).fold(0, |out, n| out | ((ch(a, n * 8) + (ch(b, n * 8) - ch(a, n * 8)) * k).round() as u32) << (n * 8))
+}
+
+/// Peak, body, mids' and highs' shares at a second of a song, 0 to 1: from its overview when the analysis
+/// kept one, else eased between the levels of its map's bars.
+fn sound_at(m: &SongMap, ov: Option<&[OverviewSlice]>, t: f64) -> [f32; 4] {
+    if let Some(o) = ov.filter(|o| !o.is_empty() && m.duration > 0.0) {
+        let at = ((t / m.duration) * o.len() as f64 - 0.5).clamp(0.0, o.len() as f64 - 1.0);
+        let (k, f) = (at as usize, at.fract() as f32);
+        let (x, y) = (o[k], o[(k + 1).min(o.len() - 1)]);
+        return [0, 1, 2, 3].map(|n| (f32::from(x[n]) + (f32::from(y[n]) - f32::from(x[n])) * f) / 255.0);
+    }
+    let k = m.bars.partition_point(|b| b.start <= t).saturating_sub(1);
+    let (Some(a), b) = (m.bars.get(k), m.bars.get(k + 1)) else { return [0.0; 4] };
+    let b = b.unwrap_or(a);
+    let span = (b.start - a.start).max(1e-3);
+    let f = (((t - a.start) / span) as f32).clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * f) / 100.0;
+    let level = mix(a.level, b.level);
+    let bands = [0, 1, 2].map(|n| mix(a.bands[n], b.bands[n]).powi(2));
+    let all = bands.iter().sum::<f32>();
+    let (mids, highs) = if all > 1e-3 { (bands[1] / all, bands[2] / all) } else { (0.35, 0.2) };
+    [level, level * (0.55 + 0.04 * f32::from(a.energy)), mids, highs]
+}
+
+/// A song's sound in `r`, a column every two points mirrored about the middle: the peaks soft, the body solid,
+/// each shaded from the accent for bass through amber for mids to ice for highs.
+fn wave(p: &mut Painter, m: &SongMap, ov: Option<&[OverviewSlice]>, second: &dyn Fn(f32) -> f64, r: Rect) {
+    if r.h < 6.0 {
+        return;
+    }
+    let mid = r.y + r.h * 0.5;
+    let mut x = r.x;
+    while x < r.x + r.w {
+        let [peak, body, mids, highs] = sound_at(m, ov, second(x + COLUMN * 0.5));
+        let ink = tween(tween(LOW, MID, mids * 1.6), HIGH, highs * 2.0);
+        let w = COLUMN.min(r.x + r.w - x) - 0.4;
+        let (hp, hb) = (peak.clamp(0.02, 1.0) * r.h * 0.5, body.clamp(0.02, 1.0) * r.h * 0.5);
+        p.rect(x, mid - hp, w, hp * 2.0, 0.0, fade(ink, 0x50));
+        p.rect(x, mid - hb, w, hb * 2.0, 0.0, fade(ink, 0xe0));
+        x += COLUMN;
+    }
+}
+
+/// The song's sections as a thin coloured rule along `r`, the parts it does not play left out.
+fn parts(p: &mut Painter, m: &SongMap, second: &dyn Fn(f32) -> f64, r: Rect) {
+    let (from, to) = (second(r.x), second(r.x + r.w));
+    let per = f64::from(r.w) / (to - from).max(1e-3);
+    for sec in &m.sections {
+        let (a, b) = (bar_second(m, sec.bar), bar_second(m, sec.bar + sec.bars));
+        let (a, b) = (a.max(from), b.min(to));
+        if b > a {
+            let x = r.x + ((a - from) * per) as f32;
+            p.rect(x, r.y, (((b - a) * per) as f32 - 1.0).max(1.0), r.h, 1.0, colour(sec.kind));
+        }
+    }
 }
 
 impl Lane {
@@ -193,13 +268,41 @@ impl Prepare {
         self.worked.at.get(i).copied().flatten().and_then(|k| self.pool.get(k))
     }
 
-    /// The set's songs and joins laid out again, and the play head kept inside.
-    fn lane_lay(&mut self) {
+    /// Reads one song's overview a frame from the analysis cache, looking again for one missing once the set moved on.
+    fn lane_waves(&mut self, st: &set::Set) {
+        let rev = self.rev;
+        let waves = &mut self.desk.lane.waves;
+        let due = |x: &&set::Song| !x.path.is_empty() && waves.get(&x.path).is_none_or(|w| w.1.is_none() && w.0 != rev);
+        if let Some(song) = st.songs.iter().find(due) {
+            let o = djsugar_engine::cache::overview(std::path::Path::new(&song.path)).filter(|o| !o.is_empty());
+            waves.insert(song.path.clone(), (rev, o.map(Arc::from)));
+        }
+    }
+
+    fn lane_times(&self) -> Vec<Slot> {
         let maps = self.lane_maps();
         let refs: Vec<Option<&SongMap>> = maps.iter().map(|m| m.as_deref()).collect();
         let seconds: Vec<f64> = (0..refs.len()).map(|i| self.lane_pick(i).map_or(0.0, |p| p.seconds)).collect();
         let joins: Vec<Option<Join>> = self.worked.joins.iter().map(|c| c.as_ref().map(|c| c.join)).collect();
-        self.desk.lane.slots = lay(&refs, &seconds, &joins);
+        lay(&refs, &seconds, &joins)
+    }
+
+    /// The open set's lines to print, each song's start as the timeline lays it, and the set's length.
+    pub(super) fn set_lines(&self) -> (Vec<set::Line>, f64) {
+        let times = self.lane_times();
+        let lines = (times.iter().enumerate())
+            .map(|(i, sl)| {
+                let m = self.lane_pick(i).and_then(|p| p.map.as_deref());
+                let key = m.and_then(|m| m.key).map_or(String::new(), |k| k.wheel());
+                set::Line { start: sl.start, bpm: m.map_or(0.0, |m| m.bpm), key }
+            })
+            .collect();
+        (lines, times.last().map_or(0.0, |s| s.end))
+    }
+
+    /// The set's songs and joins laid out again, and the play head kept inside.
+    fn lane_lay(&mut self) {
+        self.desk.lane.slots = self.lane_times();
         let total = self.desk.lane.total();
         self.desk.lane.head = self.desk.lane.head.min(total);
     }
@@ -251,6 +354,51 @@ impl Prepare {
                 }
             }
         }
+    }
+
+    /// The timeline's keys: arrows walk the songs, Alt with them moves one, minus and plus zoom, zero fits,
+    /// Home and End go to the set's ends, P plays from the play head.
+    pub(super) fn lane_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
+        let n = self.set().map_or(0, |x| x.songs.len());
+        let lane = &mut self.desk.lane;
+        match key {
+            Key::Left | Key::Right if n > 0 && !m.ctrl => {
+                let d = if key == Key::Left { -1 } else { 1 };
+                let i = self.item.map_or(0, |i| (i as i32 + d).clamp(0, n as i32 - 1) as usize);
+                if m.alt
+                    && let Some(from) = self.item.filter(|&f| f != i)
+                {
+                    self.sets.move_song(self.open, from, i);
+                    self.touched();
+                    self.lane_lay();
+                }
+                self.press(s, Prep::Item(i));
+                self.lane_show(i);
+            }
+            Key::Char('-') => self.lane_press(s, Ln::Zoom(-1)),
+            Key::Char('=' | '+') => self.lane_press(s, Ln::Zoom(1)),
+            Key::Char('0') => lane.zoom = 0.0,
+            Key::Home => (lane.pan, lane.head) = (0.0, 0.0),
+            Key::End => {
+                lane.head = lane.total();
+                lane.pan = (lane.total() - f64::from(lane.area.w * 0.8 / lane.zoom.max(1e-3))).max(0.0);
+            }
+            Key::Char('p') if !m.ctrl => self.lane_press(s, Ln::PlayHere),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Pans so song `i` is on screen, the play head at its start.
+    fn lane_show(&mut self, i: usize) {
+        let lane = &mut self.desk.lane;
+        let Some(sl) = lane.slots.get(i).copied() else { return };
+        let (a, w) = (lane.x_of(sl.start), lane.area.w);
+        if a < lane.area.x || lane.x_of(sl.end) > lane.area.x + w {
+            let room = f64::from(w / lane.zoom.max(1e-3));
+            lane.pan = (sl.start - room * 0.1).max(0.0);
+        }
+        lane.head = sl.start;
     }
 
     pub(super) fn lane_hold(&mut self, l: Ln, at: (f32, f32)) {
@@ -338,6 +486,7 @@ impl Prepare {
     /// The timeline in `r`: tools, ruler, energy, the two rows of songs and the joins between, and its foot.
     pub(super) fn lane_paint(&mut self, p: &mut Painter, s: &mut State, st: &set::Set, r: Rect, bh: f32) {
         self.lane_lay();
+        self.lane_waves(st);
         self.lane_tools(p, s, Rect::new(r.x + 10.0, r.y, r.w - 20.0, bh));
         let top = bh + 8.0;
         let ruler_h = 22.0;
@@ -355,7 +504,7 @@ impl Prepare {
         hit(s, area, Target::Prepare(Prep::Lane(Ln::Ground)));
         self.lane_ruler(p, Rect::new(area.x, area.y, area.w, ruler_h));
         let rows_y = area.y + ruler_h + energy_h + 6.0;
-        let between = 30.0;
+        let between = 42.0;
         let row_h = ((area.y + area.h - rows_y - between - 8.0) * 0.5).clamp(34.0, 320.0);
         let rows =
             [Rect::new(area.x, rows_y, area.w, row_h), Rect::new(area.x, rows_y + row_h + between, area.w, row_h)];
@@ -367,8 +516,10 @@ impl Prepare {
         for i in 0..st.songs.len() {
             self.lane_clip(p, s, st, i, rows[i % 2]);
         }
+        let mut room = area.x;
         for i in 0..st.songs.len().saturating_sub(1) {
-            self.lane_zone(p, s, i, Rect::new(area.x, rows[0].y, area.w, rows[1].y + row_h - rows[0].y), between);
+            let r = Rect::new(area.x, rows[0].y, area.w, rows[1].y + row_h - rows[0].y);
+            room = self.lane_zone(p, s, i, r, between, room);
         }
         self.lane_edges(p, s);
         self.lane_next(p, s, st, rows[st.songs.len() % 2]);
@@ -379,10 +530,42 @@ impl Prepare {
             p.rect(hx - 1.0, area.y + 2.0, 2.0, area.h - 4.0, 1.0, fade(TEXT, 0xb0));
             p.tri([(hx - 6.0, area.y + 2.0), (hx + 6.0, area.y + 2.0), (hx, area.y + 10.0)], 1.0, TEXT);
         }
+        self.lane_target(p, st, area, energy.y + 10.0);
+        self.lane_zoomers(p, s, area);
+    }
+
+    /// The wished length as a line across the timeline, and the time the set runs against it.
+    fn lane_target(&self, p: &mut Painter, st: &set::Set, area: Rect, y: f32) {
         let lane = &self.desk.lane;
-        let words = format!("{} songs  {}  head {}", st.songs.len(), clock(lane.total()), clock(lane.head));
+        let (total, target) = (lane.total(), f64::from(st.minutes) * 60.0);
+        let n = st.songs.len();
+        let (words, ink) = match target - total {
+            _ if target <= 0.0 => (format!("{n} songs   {}", clock(total)), DIM),
+            left if left >= 0.0 => {
+                (format!("{n} songs   {} of {}   {} to go", clock(total), clock(target), clock(left)), DIM)
+            }
+            over => (format!("{n} songs   {} of {}   {} over", clock(total), clock(target), clock(-over)), AMBER),
+        };
+        if target > 0.0 {
+            let x = lane.x_of(target);
+            if x >= area.x && x <= area.x + area.w {
+                p.rect(x, area.y + 2.0, 1.5, area.h - 4.0, 0.0, fade(TEXT, 0x50));
+                p.text(x + 4.0, area.y + 34.0, Style { colour: TEXT, ..LABEL }, "TARGET");
+            }
+        }
         let w = p.text_width(LABEL, &words);
-        p.text(area.x + area.w - w - 8.0, energy.y + 10.0, LABEL, &words);
+        p.text(area.x + area.w - w - 8.0, y, Style { colour: ink, ..LABEL }, &words);
+    }
+
+    /// Zoom out, fit and zoom in, kept in the timeline's corner so they are there at every width.
+    fn lane_zoomers(&mut self, p: &mut Painter, s: &mut State, area: Rect) {
+        let b = if self.desk.touch { 40.0 } else { 30.0 };
+        let fit = 2.0 * b;
+        let (mut x, y) = (area.x + area.w - (b * 2.0 + fit + 8.0) - 8.0, area.y + 40.0);
+        for (label, w, t) in [("-", b, Ln::Zoom(-1)), ("FIT", fit, Ln::Fit), ("+", b, Ln::Zoom(1))] {
+            chip(p, s, Rect::new(x, y, w, b), label, false, Prep::Lane(t));
+            x += w + 4.0;
+        }
     }
 
     fn lane_ruler(&self, p: &mut Painter, r: Rect) {
@@ -429,16 +612,18 @@ impl Prepare {
         let maps = self.lane_maps();
         for (sl, m) in lane.slots.iter().zip(&maps) {
             let Some(m) = m else { continue };
+            let mut prev: Option<(f32, f32)> = None;
             let lift = f32::from(m.energy) / 100.0;
-            let mut prev = None;
-            for b in m.bars.iter().skip(sl.entry_bar as usize).take((sl.exit_bar - sl.entry_bar) as usize) {
-                let x = lane.x_of(sl.start + b.start - sl.from);
-                let pt = (x, y(lift * (0.55 + 0.45 * f32::from(b.energy) / 10.0)));
+            let bars = m.bars.get(sl.entry_bar as usize..sl.exit_bar as usize).unwrap_or_default();
+            for four in bars.chunks(4) {
+                let e = four.iter().map(|b| f32::from(b.energy)).sum::<f32>() / four.len() as f32;
+                let t = sl.start + (four[0].start + four[four.len() - 1].start) * 0.5 - sl.from;
+                let pt = (lane.x_of(t), y(lift * (0.55 + 0.045 * e)));
                 if let Some(a) = prev
-                    && x >= r.x
-                    && x <= r.x + r.w
+                    && pt.0 >= r.x
+                    && a.0 <= r.x + r.w
                 {
-                    p.line(a, pt, 1.5, fade(AMBER, 0xc0));
+                    p.line(a, pt, 2.0, fade(AMBER, 0xd0));
                 }
                 prev = Some(pt);
             }
@@ -464,36 +649,38 @@ impl Prepare {
         let on = self.item == Some(i);
         let lifted = matches!(lane.grab, Some(Grab::Move(f, ..)) if f == i);
         if on || lifted {
-            p.glow(c.x, c.y, c.w, c.h, 8.0, 10.0, fade(ACCENT, 0x48));
+            p.glow(c.x, c.y, c.w, c.h, 8.0, 12.0, fade(ACCENT, 0x40));
         }
-        p.rect(c.x, c.y, c.w, c.h, 8.0, if on { fade(ACCENT, 0x30) } else { theme::RAISED });
-        let pick = self.lane_pick(i).cloned();
-        if let Some(m) = pick.as_ref().and_then(|k| k.map.as_deref()) {
-            let n = (sl.exit_bar - sl.entry_bar).max(1) as usize;
-            let bw = (x1 - x0) / n as f32;
-            let stride = (2.0 / bw.max(0.01)).ceil().max(1.0) as usize;
-            let wave = Rect::new(c.x, c.y + 18.0, c.w, c.h - 22.0);
-            for b in (sl.entry_bar as usize..sl.exit_bar as usize).step_by(stride) {
-                let Some(bar) = m.bars.get(b) else { break };
-                let bx = x0 + (b - sl.entry_bar as usize) as f32 * bw;
-                if bx + bw * stride as f32 <= wave.x || bx >= wave.x + wave.w {
-                    continue;
-                }
-                let kind = m.sections.iter().find(|s| s.bar as usize <= b && b < (s.bar + s.bars) as usize);
-                let ink = kind.map_or(DIM, |s| colour(s.kind));
-                let hgt = (f32::from(bar.level) / 100.0).clamp(0.08, 1.0) * wave.h;
-                let w = (bw * stride as f32 - 1.0).max(1.0);
-                p.rect(bx.max(wave.x), wave.y + (wave.h - hgt) * 0.5, w, hgt, 0.0, fade(ink, 0xb0));
-            }
-        }
+        p.rect(c.x, c.y, c.w, c.h, 8.0, theme::RAISED);
         let song = &st.songs[i];
-        let tx = c.x + 8.0;
+        let map = self.lane_pick(i).and_then(|k| k.map.clone());
+        let two = c.h > 84.0 && c.w > 90.0;
+        let head = if two { 34.0 } else { 20.0 };
+        if let Some(m) = map.as_deref() {
+            let ov = lane.waves.get(&song.path).and_then(|w| w.1.clone());
+            let zoom = lane.zoom.max(1e-3);
+            let second = |x: f32| sl.from + f64::from((x - x0) / zoom);
+            let body = Rect::new(c.x + 1.0, c.y + head + 5.0, c.w - 2.0, c.h - head - 9.0);
+            parts(p, m, &second, Rect::new(c.x + 1.0, c.y + head, c.w - 2.0, 3.0));
+            wave(p, m, ov.as_deref(), &second, body);
+        }
+        let ink = if on { ACCENT } else { TEXT };
         let words = format!("{}  {}", i + 1, song.title);
-        p.text_in(tx, c.y + 13.0, (c.w - 16.0).max(0.0), Style { colour: TEXT, ..LABEL }, &words);
         let mins = clock(sl.end - sl.start);
-        if c.w > 160.0 {
-            let w = p.text_width(LABEL, &mins);
-            p.text(c.x + c.w - w - 8.0, c.y + 13.0, LABEL, &mins);
+        let mw = if c.w > 150.0 { p.text_width(LABEL, &mins) + 8.0 } else { 0.0 };
+        p.text_in(c.x + 8.0, c.y + 14.0, (c.w - 16.0 - mw).max(0.0), Style { colour: ink, ..super::CHIP }, &words);
+        if mw > 0.0 {
+            p.text(c.x + c.w - mw, c.y + 14.0, LABEL, &mins);
+        }
+        if two {
+            let about = map.as_deref().map_or(song.artist.clone(), |m| {
+                let key = m.key.map_or("-".into(), |k| k.wheel());
+                format!("{}   {:.0} BPM   {key}", song.artist, m.bpm)
+            });
+            p.text_in(c.x + 8.0, c.y + 28.0, (c.w - 16.0).max(0.0), LABEL, &about);
+        }
+        if on || lifted {
+            p.outlined(c.x, c.y, c.w, c.h, 8.0, 0, 2.0, ACCENT);
         }
         if song.pinned {
             p.rect(c.x + 3.0, c.y + 3.0, 3.0, c.h - 6.0, 1.5, AMBER);
@@ -510,23 +697,25 @@ impl Prepare {
 
     fn lane_edges(&mut self, p: &mut Painter, s: &mut State) {
         for (r, l) in std::mem::take(&mut self.desk.lane.edges) {
-            let x = if matches!(l, Ln::Exit(_)) { r.x + r.w - 4.0 } else { r.x + 2.0 };
-            let lit = if s.pressed(Target::Prepare(Prep::Lane(l))) { 0xff } else { 0x70 };
-            p.rect(x, r.y + r.h * 0.3, 2.0, r.h * 0.4, 1.0, fade(TEXT, lit));
+            let x = if matches!(l, Ln::Exit(_)) { r.x + r.w - 7.0 } else { r.x + 3.0 };
+            let lit = if s.pressed(Target::Prepare(Prep::Lane(l))) { 0xff } else { 0xa0 };
+            p.rect(x - 1.0, r.y + r.h * 0.32, 6.0, r.h * 0.36, 3.0, fade(theme::WELL, 0xc0));
+            p.rect(x + 1.0, r.y + r.h * 0.35, 2.0, r.h * 0.3, 1.0, fade(TEXT, lit));
             hit(s, r, Target::Prepare(Prep::Lane(l)));
         }
     }
 
     /// The join after song `i`: the shared seconds lit in the chemistry's colour, how it is done, and two fades.
-    fn lane_zone(&mut self, p: &mut Painter, s: &mut State, i: usize, r: Rect, between: f32) {
+    /// `room` is where the chip before ended: one that would run into it shrinks to a badge. Returns where it ended.
+    fn lane_zone(&mut self, p: &mut Painter, s: &mut State, i: usize, r: Rect, between: f32, room: f32) -> f32 {
         let lane = &self.desk.lane;
-        let Some(sl) = lane.slots.get(i).copied() else { return };
+        let Some(sl) = lane.slots.get(i).copied() else { return room };
         let c = self.worked.joins.get(i).cloned().flatten();
         let ink = c.as_ref().map_or(DIM, |c| chem::colour(c.score));
         let (x0, x1) = (lane.x_of(sl.end - sl.over), lane.x_of(sl.end));
         let (x0, x1) = if x1 - x0 < 6.0 { (x1 - 3.0, x1 + 3.0) } else { (x0, x1) };
         if x1 < r.x || x0 > r.x + r.w {
-            return;
+            return room;
         }
         let z = Rect::new(x0.max(r.x), r.y, x1.min(r.x + r.w) - x0.max(r.x), r.h);
         p.rect(z.x, z.y, z.w, z.h, 6.0, fade(ink, 0x26));
@@ -543,32 +732,57 @@ impl Prepare {
                 w => format!("{} {}", w.name().to_uppercase(), c.join.bars),
             },
         );
-        let w = (p.text_width(LABEL, &label) + 18.0).max(44.0);
-        let mid = (z.x + z.w * 0.5).clamp(r.x + w * 0.5, r.x + r.w - w * 0.5);
+        let (fit, warn) = self.lane_fit(i);
+        let flagged = self.worked.flags.iter().any(|f| f.at == i);
+        let full = (p.text_width(LABEL, &label).max(p.text_width(LABEL, &fit)) + 22.0).max(52.0);
+        let fix_w = if flagged { (between - 4.0).max(40.0) + 4.0 } else { 0.0 };
+        let centre = z.x + z.w * 0.5;
+        let tight = centre - full * 0.5 < room + 4.0;
+        let w = if tight { between - 4.0 } else { full };
+        let mid = centre.max(room + 4.0 + w * 0.5).clamp(r.x + w * 0.5, r.x + r.w - w * 0.5);
         let chip_r = Rect::new(mid - w * 0.5, r.y + r.h * 0.5 - between * 0.5 + 2.0, w, between - 4.0);
         let on = self.join == Some(i) && self.sheet;
-        p.glass(
-            chip_r.x,
-            chip_r.y,
-            chip_r.w,
-            chip_r.h,
-            chip_r.h * 0.5,
-            fade(ink, if on { 0x70 } else { 0x38 }),
-            0,
-            1.0,
-        );
-        theme::centred(p, chip_r, Style { colour: TEXT, ..LABEL }, &label);
+        let tint = fade(if tight && (warn || flagged) { AMBER } else { ink }, if on { 0x70 } else { 0x38 });
+        p.glass(chip_r.x, chip_r.y, chip_r.w, chip_r.h, 10.0, tint, 0, 1.0);
         hit(
             s,
             Rect::new(z.x.min(chip_r.x), z.y, z.w.max(chip_r.w), z.h),
             Target::Prepare(Prep::Lane(Ln::Zone(i as u16))),
         );
-        if let Some(c) = &c
-            && z.w > chip_r.w + 40.0
-        {
-            let (word, _) = sets::fits(c.score);
-            p.text(chip_r.x + chip_r.w + 6.0, chip_r.y + chip_r.h * 0.5 + 4.0, Style { colour: ink, ..LABEL }, word);
+        if tight {
+            let badge = if warn || flagged {
+                "!".to_string()
+            } else {
+                c.as_ref().map_or(String::new(), |c| c.join.bars.to_string())
+            };
+            theme::centred(p, chip_r, Style { colour: TEXT, ..LABEL }, &badge);
+            return chip_r.x + chip_r.w;
         }
+        let cx = chip_r.x + chip_r.w * 0.5;
+        let lw = p.text_width(LABEL, &label);
+        p.text(cx - lw * 0.5, chip_r.y + chip_r.h * 0.5 - 2.0, Style { colour: TEXT, ..LABEL }, &label);
+        let fw = p.text_width(LABEL, &fit);
+        let fit_ink = if warn { AMBER } else { fade(TEXT, 0xa0) };
+        p.text(cx - fw * 0.5, chip_r.y + chip_r.h * 0.5 + 10.0, Style { colour: fit_ink, ..LABEL }, &fit);
+        if flagged {
+            let fx = Rect::new(chip_r.x + chip_r.w + 4.0, chip_r.y, fix_w - 4.0, chip_r.h);
+            p.glass(fx.x, fx.y, fx.w, fx.h, 10.0, fade(AMBER, 0x50), 0, 1.0);
+            theme::centred(p, fx, Style { colour: TEXT, ..LABEL }, "FIX");
+            hit(s, fx, Target::Prepare(Prep::Fix(i)));
+        }
+        chip_r.x + chip_r.w + fix_w
+    }
+
+    /// The tempo change and the keys at the join after song `i`, and whether either is a stretch.
+    fn lane_fit(&self, i: usize) -> (String, bool) {
+        let map = |k: usize| self.lane_pick(k).and_then(|p| p.map.as_deref());
+        let key = |k: usize| map(k).and_then(|m| m.key).map_or("-".into(), |k| k.wheel());
+        let Some(c) = self.worked.joins.get(i).cloned().flatten() else {
+            return (format!("{} > {}", key(i), key(i + 1)), false);
+        };
+        let tempo = if c.stretch.abs() < 0.05 { "=".to_string() } else { format!("{:+.1}%", c.stretch) };
+        let warn = c.stretch.abs() > 6.0 || c.parts.key < 0.3;
+        (format!("{tempo}  {} > {}", key(i), key(i + 1)), warn)
     }
 
     /// After the last song, the one that fits best next, waiting to be tapped in.
@@ -618,20 +832,17 @@ impl Prepare {
 
     /// One row of tools, the most wanted first: what does not fit is left for the list.
     fn lane_tools(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let items: [(&str, bool, Prep); 13] = [
+        let items: [(&str, bool, Prep); 10] = [
             ("TIMELINE", true, Prep::Lane(Ln::Mode)),
+            ("PLAY FROM HERE", false, Prep::Lane(Ln::PlayHere)),
             ("UNDO", false, Prep::Undo),
             ("REDO", false, Prep::Redo),
-            ("FIT", false, Prep::Lane(Ln::Fit)),
-            ("PLAY FROM HERE", false, Prep::Lane(Ln::PlayHere)),
-            ("EDIT AS MIX", false, Prep::Lane(Ln::AsMix)),
             ("PLAN JOINS", false, Prep::PlanAll),
             ("AUTO ORDER", false, Prep::Order),
-            ("FILL", false, Prep::Fill),
-            ("-", false, Prep::Lane(Ln::Zoom(-1))),
-            ("+", false, Prep::Lane(Ln::Zoom(1))),
-            ("CURVE", self.desk.curving, Prep::Curve),
             ("CHECK", false, Prep::Check),
+            ("EDIT AS MIX", false, Prep::Lane(Ln::AsMix)),
+            ("CURVE", self.desk.curving, Prep::Curve),
+            ("FILL", false, Prep::Fill),
         ];
         let mut x = r.x;
         for (label, on, t) in items {
@@ -672,7 +883,6 @@ mod tests {
     use super::super::SETS;
     use super::super::tests::{frame, spot, state, tap};
     use super::*;
-    use crate::state::{Key, Mods};
 
     const DESK: (f32, f32) = (1920.0, 1080.0);
     const SIDE: (f32, f32) = (2316.0 / 2.6, 1080.0 / 2.6);
@@ -691,6 +901,18 @@ mod tests {
         tap(&mut s, &mut p, Prep::Lane(Ln::Mode), size);
         frame(&mut s, &mut p, size.0, size.1);
         (s, p)
+    }
+
+    /// An overview as the analysis keeps one, beating over the map's levels, for the pictures.
+    fn heard(m: &SongMap) -> Arc<[OverviewSlice]> {
+        (0..256)
+            .map(|k| {
+                let level = sound_at(m, None, m.duration * k as f64 / 256.0)[0];
+                let peak = (level * (0.7 + 0.3 * ((k * 7919) % 13) as f32 / 13.0)).min(1.0);
+                let v = |x: f32| (x * 255.0) as u8;
+                [v(peak), v(peak * 0.62), (60 + (k * 37) % 120) as u8, (20 + (k * 53) % 90) as u8]
+            })
+            .collect()
     }
 
     fn shown(s: &State, l: Ln) -> bool {
@@ -824,12 +1046,60 @@ mod tests {
     }
 
     #[test]
+    fn the_waveform_follows_the_analysis_overview_between_its_slices() {
+        let m = super::super::made_map(0);
+        let o: [OverviewSlice; 2] = [[0; 4], [255; 4]];
+        let at = |k: f64| sound_at(&m, Some(&o), m.duration * k)[0];
+        assert_eq!((at(0.0), at(1.0)), (0.0, 1.0));
+        assert!((at(0.5) - 0.5).abs() < 0.01, "eased between slices, {}", at(0.5));
+        assert!(sound_at(&m, None, m.duration * 0.5)[0] > 0.0, "without one the map's bars stand in");
+    }
+
+    #[test]
+    fn arrows_walk_the_songs_alt_moves_one_and_keys_zoom_and_fit() {
+        let (mut s, mut p) = timeline(3, DESK);
+        let first: Vec<String> = s.prepare.set().unwrap().songs.iter().map(|x| x.title.clone()).collect();
+        s.prepare_press(Prep::Lane(Ln::Clip(0)));
+        s.key(Key::Right, Mods::default());
+        assert_eq!(s.prepare.item, Some(1));
+        s.key(Key::Right, Mods { alt: true, ..Mods::default() });
+        assert_eq!(s.prepare.item, Some(2));
+        assert_eq!(s.prepare.set().unwrap().songs[2].title, first[1], "Alt carries the song along");
+        s.key(Key::Char('0'), Mods::default());
+        frame(&mut s, &mut p, DESK.0, DESK.1);
+        let fit = s.prepare.desk.lane.zoom;
+        s.key(Key::Char('='), Mods::default());
+        assert!(s.prepare.desk.lane.zoom > fit);
+        s.key(Key::Char('0'), Mods::default());
+        frame(&mut s, &mut p, DESK.0, DESK.1);
+        assert!((s.prepare.desk.lane.zoom - fit).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_weak_join_offers_its_fix_on_the_timeline() {
+        let (s, _) = timeline(7, DESK);
+        let weak: Vec<usize> = s.prepare.worked.flags.iter().map(|f| f.at).collect();
+        assert!(!weak.is_empty(), "the made songs clash somewhere");
+        for at in weak {
+            assert!(s.hits.iter().any(|h| h.target == Target::Prepare(Prep::Fix(at))), "join {at} offers FIX");
+        }
+    }
+
+    #[test]
     #[ignore = "writes pictures for a person to look at"]
     fn pictures_of_the_timeline() {
         std::fs::create_dir_all("/tmp/prep").unwrap();
-        for (name, w, h, scale) in [("side", 2316.0, 1080.0, 2.6), ("desk", 1920.0, 1080.0, 1.0)] {
+        let shapes = [("side", 2316.0, 1080.0, 2.6), ("phone", 3088.0, 1440.0, 3.47), ("desk", 1920.0, 1080.0, 1.0)];
+        for (name, w, h, scale) in shapes {
             let size = (w / scale, h / scale);
             let (mut s, mut p) = timeline(7, size);
+            for (i, song) in s.prepare.set().unwrap().songs.clone().iter().enumerate() {
+                let m = s.prepare.lane_pick(i).unwrap().map.clone().unwrap();
+                s.prepare.desk.lane.waves.insert(song.path.clone(), (0, Some(heard(&m))));
+            }
+            tap(&mut s, &mut p, Prep::Lane(Ln::Mode), size);
+            super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-set"));
+            tap(&mut s, &mut p, Prep::Lane(Ln::Mode), size);
             s.prepare_press(Prep::Lane(Ln::Clip(2)));
             frame(&mut s, &mut p, size.0, size.1);
             super::super::tests::shoot(&mut s, &mut p, (w, h, scale), &format!("{name}-timeline"));

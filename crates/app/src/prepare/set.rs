@@ -560,6 +560,45 @@ pub fn to_m3u8(set: &Set, seconds: impl Fn(&Song) -> f64) -> String {
     s
 }
 
+/// One song's line of a printed set list: where it starts in the set, its tempo and its key on the wheel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub start: f64,
+    pub bpm: f32,
+    pub key: String,
+}
+
+/// The set as a list to print or pin by the decks: its name, length and notes, then a numbered line per song
+/// with its start, tempo, key and the way into the next.
+pub fn to_text(set: &Set, lines: &[Line], total: f64) -> String {
+    let clock = |s: f64| format!("{}:{:02}", s.max(0.0) as u64 / 60, s.max(0.0) as u64 % 60);
+    let mut s = format!("{}\n{} songs, {}", set.name, set.songs.len(), clock(total));
+    if set.minutes > 0 {
+        s += &format!(" of {}:00 wished", set.minutes);
+    }
+    s += "\n";
+    if !set.notes.trim().is_empty() {
+        s += &format!("\n{}\n", set.notes.trim());
+    }
+    s += "\n";
+    for (i, song) in set.songs.iter().enumerate() {
+        let l = lines.get(i).cloned().unwrap_or_default();
+        let tempo = if l.bpm > 0.0 { format!("{:.0} BPM", l.bpm) } else { "-".into() };
+        s += &format!("{:>2}  {:>6}  {} - {}   {tempo}  {}", i + 1, clock(l.start), song.artist, song.title, l.key);
+        if i + 1 < set.songs.len()
+            && let Some(j) = song.join
+        {
+            s += &match j.style {
+                Style::Decide => String::new(),
+                Style::Cut => format!("   then cut at bar {}", j.out_bar + 1),
+                w => format!("   then {} over {} bars from bar {}", w.name(), j.bars, j.out_bar + 1),
+            };
+        }
+        s += "\n";
+    }
+    s
+}
+
 pub fn from_m3u8(text: &str) -> Set {
     let mut set = Set::new("");
     let mut song = Song::default();
@@ -685,6 +724,21 @@ mod tests {
         assert!(totals(&s.sets[i], &p).seconds >= 900.0);
         let t = totals(&s.sets[i], &p);
         assert_eq!(t.keys.len(), s.sets[i].songs.len());
+    }
+
+    #[test]
+    fn a_printed_set_list_numbers_each_song_with_its_start_tempo_key_and_way_on() {
+        let mut set = Set::new("Friday");
+        set.minutes = 60;
+        set.notes = "start soft".into();
+        set.songs = vec![Song::new("/a.mp3", "A", "One"), Song::new("/b.mp3", "B", "Two")];
+        set.songs[0].join = Some(Join { out_bar: 48, in_bar: 0, bars: 16, style: Style::Blend });
+        let lines =
+            [Line { start: 0.0, bpm: 124.0, key: "8A".into() }, Line { start: 185.0, bpm: 126.0, key: "9A".into() }];
+        let text = to_text(&set, &lines, 400.0);
+        assert!(text.starts_with("Friday\n2 songs, 6:40 of 60:00 wished\n\nstart soft\n"), "{text}");
+        assert!(text.contains(" 1    0:00  A - One   124 BPM  8A   then blend over 16 bars from bar 49\n"), "{text}");
+        assert!(text.contains(" 2    3:05  B - Two   126 BPM  9A\n"), "the last song has no way on: {text}");
     }
 
     #[test]

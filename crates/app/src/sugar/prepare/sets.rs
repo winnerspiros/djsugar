@@ -360,6 +360,8 @@ impl Prepare {
         let pool = &self.pool;
         let text = set::to_m3u8(st, |x| set::find(x, pool).map_or(0.0, |k| pool[k].seconds));
         std::fs::write(dir.join(&name), text).ok()?;
+        let (lines, total) = self.set_lines();
+        std::fs::write(dir.join(&name).with_extension("txt"), set::to_text(st, &lines, total)).ok()?;
         Some(name)
     }
 
