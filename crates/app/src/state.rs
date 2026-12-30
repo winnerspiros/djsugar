@@ -21148,11 +21148,12 @@ pub(crate) mod tests {
             let (mut s, mut p) = side_open(0);
             s.view = view;
             s.settings.set(crate::settings::Opt::Calm, u8::from(calm));
-            // A view that rises in as it opens (Games) is idle once that has settled, at 60 frames a second.
+            // A view that rises in as it opens (Games, Extra) is idle once that has settled, at 60 frames a second.
             s.games.springs.step = Some(1.0 / 60.0);
+            s.extra.springs.step = Some(1.0 / 60.0);
             wide(&mut s, &mut p);
             for _ in 0..240 {
-                if !s.games_moving() {
+                if !s.games_moving() && !(view == View::Extra && s.extra.moving()) {
                     break;
                 }
                 wide(&mut s, &mut p);

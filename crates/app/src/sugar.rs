@@ -1332,9 +1332,9 @@ pub(crate) fn logo(p: &mut Painter, x: f32, cy: f32) -> f32 {
 /// Each tab is as wide as its name and an even share of the room left, never narrower than a finger needs; only
 /// when the names do not fit even close together are they written smaller.
 fn tab_widths<const N: usize>(names: [f32; N], room: f32) -> ([f32; N], f32) {
-    const TOUCH: f32 = 24.0;
     const AIR: f32 = 6.0;
-    let fit = |small: f32, air: f32| names.map(|w| (w * small + air).max(TOUCH));
+    let touch = (room / N as f32).clamp(24.0, 40.0);
+    let fit = |small: f32, air: f32| names.map(|w| (w * small + air).max(touch));
     let all = |w: [f32; N]| w.iter().sum::<f32>();
     let small = [1.0, 0.92, 0.84, 0.76, 0.7, 0.62].into_iter().find(|&k| all(fit(k, AIR)) <= room).unwrap_or(0.62);
     // More air widens every tab not held at the least width: halve towards the air that fills the room.
@@ -4842,7 +4842,7 @@ mod notice_tests {
     }
 
     #[test]
-    fn the_upright_bar_has_the_six_modes_over_listen_and_games() {
+    fn the_upright_bar_has_the_seven_modes_over_listen_and_games() {
         // The owner's phone, the common sizes and the smallest window the app opens at.
         for (w, h) in [(1080.0 / 2.6, 2316.0 / 2.6), (412.0, 915.0), (360.0, 800.0), (320.0, 640.0)] {
             for view in [View::Lib, View::Games] {
@@ -4853,7 +4853,8 @@ mod notice_tests {
                 paint(&mut p, &mut s, w, h);
                 let tabs: Vec<Rect> = MODES.iter().map(|&(_, v)| s.rect_of(Target::View(v)).expect("a mode")).collect();
                 for (n, (t, (name, _))) in tabs.iter().zip(MODES).enumerate() {
-                    assert!(t.y == 0.0 && t.h >= 48.0 && t.w >= 40.0, "{w}: {name} is a thumb's target, {t:?}");
+                    let least = if w < 360.0 { 36.0 } else { 40.0 };
+                    assert!(t.y == 0.0 && t.h >= 48.0 && t.w >= least, "{w}: {name} is a thumb's target, {t:?}");
                     assert!(p.text_width(MODE_NAME, name) * 0.84 <= t.w && t.x + t.w <= w, "{w}: {name} fits, {t:?}");
                     if let Some(next) = tabs.get(n + 1) {
                         assert!(t.x + t.w <= next.x + 0.01, "{name} stops where the next begins");
