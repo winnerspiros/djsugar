@@ -235,8 +235,9 @@ impl Brand {
             Brand::Screen => 16,
             Brand::Wled => 25,
             Brand::HueStream | Brand::Nanoleaf => 40,
+            // The torch's switch is timed on every send; this floor only covers the first.
+            Brand::Torch => 20,
             Brand::Lifx | Brand::Wiz | Brand::Govee | Brand::YeelightMusic | Brand::Kasa | Brand::Elgato => 60,
-            Brand::Torch => 70,
             Brand::Hue | Brand::Yeelight | Brand::Tuya | Brand::Miio | Brand::Tapo => 120,
             Brand::HomeAssistant => 200,
             Brand::SmartThings => 600,

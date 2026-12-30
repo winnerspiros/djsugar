@@ -160,6 +160,8 @@ pub enum Lx {
     Cap(i8),
     Guard,
     AutoStart,
+    /// The torch's flashes: kept under three a second, or fast.
+    FastTorch,
     /// Performance pads: a colour, a movement, a strobe rate.
     Hue(u8),
     Motion(u8),
@@ -584,7 +586,7 @@ fn picker(p: &mut Painter, s: &mut State, r: Rect) {
     items.push(("LIBRARY".into(), false, ACCENT, Lx::Library));
     items.push(("GDTF FILE".into(), false, ACCENT, Lx::Gdtf));
     items.extend(KITS.iter().zip(0..).map(|(k, n)| (k.to_string(), false, AMBER, Lx::Kit(n))));
-    items.push(("PHONE TORCH".into(), l.brands.contains(&Brand::Torch), ACCENT, Lx::Torch));
+    items.push(("PHONE STROBE".into(), l.brands.contains(&Brand::Torch), ACCENT, Lx::Torch));
     items.push(("SCREEN".into(), l.brands.contains(&Brand::Screen), ACCENT, Lx::Screen));
     grid(p, s, Rect::new(r.x + 8.0, r.y + 6.0, r.w - 16.0, r.h - 12.0), &items);
 }
@@ -1195,7 +1197,7 @@ fn settings(p: &mut Painter, s: &mut State, r: Rect) {
     ];
     let (_, last) = chips(p, s, left, y, left + col, &items);
     y = last + TOUCH + 6.0;
-    p.text_in(left, y + 12.0, col, SOFT, "The guard keeps strobes under 3 flashes a second");
+    p.text_in(left, y + 12.0, col, SOFT, "The guard keeps strobes and the phone strobe under 3 flashes a second");
     y += 30.0;
     // Master lives in the bar above too; here when the page has the room.
     if y + 2.0 * TOUCH < r.y + r.h {
@@ -1363,7 +1365,7 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
     let search = if s.lights.hearing { "LISTENING" } else { "FIND LAMPS" };
     let items = [
         (search, s.lights.hearing, ACCENT, Lx::Lamps),
-        ("TORCH", s.lights.brands.contains(&Brand::Torch), ACCENT, Lx::Torch),
+        ("PHONE STROBE", s.lights.brands.contains(&Brand::Torch), ACCENT, Lx::Torch),
         ("SCREEN", s.lights.brands.contains(&Brand::Screen), ACCENT, Lx::Screen),
         ("ADD MI BULB", !matches!(s.lights.mi.step, MiStep::Closed), ACCENT, Lx::Mi),
         ("SMARTTHINGS", false, ACCENT, Lx::Cloud),
@@ -1466,14 +1468,9 @@ fn lamps(p: &mut Painter, s: &mut State, r: Rect) {
                 3
             },
         };
-        let cap = format!("{:.0}%", set.cap * 100.0);
         let k = i as u16;
-        let own = [
-            (set.role.name(), false, ACCENT, Lx::LampRole(k)),
-            (cap.as_str(), set.cap < 1.0, AMBER, Lx::LampCap(k)),
-            (if set.on { "IN SHOW" } else { "OUT" }, set.on, GREEN, Lx::LampIn(k)),
-            ("NAME", false, ACCENT, Lx::LampName(k)),
-        ];
+        let own = lamp_controls(brand, &set, s.lights.set.fast_torch, k);
+        let own: Vec<(&str, bool, u32, Lx)> = own.iter().map(|(a, b, c, d)| (a.as_str(), *b, *c, *d)).collect();
         let ends = [("TEST", false, AMBER, Lx::TestLamp(k)), ("REMOVE", false, RED, Lx::Unlamp(k))];
         if !tall {
             p.gradient(b.x, b.y, b.w, b.h, 10.0, rgb(0x272b34), rgb(0x17191f), 1.0, EDGE);
@@ -1544,6 +1541,21 @@ fn lamp_card(p: &mut Painter, s: &mut State, b: Rect, c: &Card, buttons: &[(&str
 }
 
 /// A lamp's kind drawn small: the phone's torch, a screen, a strip, panels, or a bulb.
+/// A lamp card's own buttons: where it stands in the wash, how bright at most, in the show, its name. The
+/// torch is a white strobe, so its place in the colour wash gives way to how fast it may flash.
+fn lamp_controls(brand: Brand, set: &crate::lamps::Setting, fast: bool, k: u16) -> Vec<(String, bool, u32, Lx)> {
+    let first = match brand {
+        Brand::Torch => ((if fast { "FAST FLASH" } else { "SAFE FLASH" }).into(), fast, AMBER, Lx::FastTorch),
+        _ => (set.role.name().into(), false, ACCENT, Lx::LampRole(k)),
+    };
+    vec![
+        first,
+        (format!("{:.0}%", set.cap * 100.0), set.cap < 1.0, AMBER, Lx::LampCap(k)),
+        ((if set.on { "IN SHOW" } else { "OUT" }).into(), set.on, GREEN, Lx::LampIn(k)),
+        ("NAME".into(), false, ACCENT, Lx::LampName(k)),
+    ]
+}
+
 fn lamp_icon(p: &mut Painter, cx: f32, cy: f32, k: f32, brand: Brand, c: u32) {
     match brand {
         Brand::Torch => {
@@ -1677,6 +1689,7 @@ fn stage(p: &mut Painter, s: &mut State, r: Rect) {
             patch,
             looks,
             lamps: &lamps,
+            phone: l.phone_zone(),
             picked,
             fx: &fx,
             killed: l.sfx.engine.killed(),
@@ -1717,6 +1730,27 @@ fn plan(p: &mut Painter, s: &State, r: Rect, t: f32) {
             p.outlined(fx - 11.0, fy - 11.0, 22.0, 22.0, 11.0, 0, 1.5, TEXT);
         }
     }
+    if let Some(z) = s.lights.phone_zone() {
+        let lit = s.lights.lamp_looks().get(z).map_or(0.0, |l| l.dimmer);
+        phone(p, ox, oy + 4.0 * k, k * 0.35, lit);
+    }
+}
+
+/// The phone on the booth from above: a dark slab, its camera bump and the flash, white while the torch is lit.
+fn phone(p: &mut Painter, cx: f32, cy: f32, k: f32, lit: f32) {
+    let (w, h) = (k * 0.5, k);
+    if lit > 0.02 {
+        p.glow(cx - k * 1.5, cy - h - k * 1.5, k * 3.0, k * 3.0, k * 1.5, k * 0.5, fade(TEXT, (lit * 160.0) as u32));
+    }
+    p.outlined(cx - w, cy - h, w * 2.0, h * 2.0, w * 0.4, rgb(0x0e0f13), 1.0, theme::BORDER);
+    p.rect(cx - w * 0.75, cy - h * 0.88, w * 0.9, h * 0.45, w * 0.25, theme::RAISED);
+    p.disc(
+        cx + w * 0.45,
+        cy - h * 0.66,
+        (k * 0.09).max(2.0),
+        if lit > 0.02 { TEXT } else { theme::RAISED },
+        theme::BORDER,
+    );
 }
 
 /// Room metres under a point of the plan.
@@ -1744,18 +1778,46 @@ impl State {
                 (m.low, m.vocal) = (f32::from(low) / 255.0, f32::from(mid) / 255.0);
             }
             let at = pos / f64::from(l.rate.max(1));
-            if let Some(ph) = l.phrases.iter().rev().find(|ph| ph.start <= at) {
-                use djsugar_engine::phrases::PhraseKind as K;
-                m.part = match ph.kind {
-                    K::Build => Part::Build,
-                    K::Drop => Part::Drop,
-                    K::Breakdown => Part::Break,
-                    _ => Part::Groove,
-                };
-                m.energy = ph.energy;
+            use djsugar_engine::phrases::PhraseKind as K;
+            let part = |k: K| match k {
+                K::Build => Part::Build,
+                K::Drop => Part::Drop,
+                K::Breakdown => Part::Break,
+                _ => Part::Groove,
+            };
+            let beat_of = |secs: f64| {
+                self.decks[d].beat().map_or(0.0, |(g, b)| (secs * f64::from(l.rate.max(1)) - g.first_beat) / b)
+            };
+            let now = l.phrases.iter().rposition(|ph| ph.start <= at);
+            if let Some(ph) = now.map(|i| l.phrases[i]) {
+                (m.part, m.energy, m.part_at) = (part(ph.kind), ph.energy, beat_of(ph.start));
             }
+            let next = now.map_or(0, |i| i + 1);
+            m.next = l.phrases.get(next).map(|ph| (part(ph.kind), beat_of(ph.start)));
         }
+        m.fx = self.torch_fx(d);
+        m.heard = self.heard_late();
         m
+    }
+
+    /// The effect the torch follows: the most mixed of the lit slots, else the lead deck's filter knob turned.
+    fn torch_fx(&self, d: usize) -> Option<(crate::torchshow::Fx, f32)> {
+        let slots = self.fx.iter().flat_map(|(slots, mix)| slots.iter().filter(|s| s.1).map(move |s| (s.0, *mix)));
+        let played = slots.filter_map(|(kind, mix)| {
+            Some((crate::torchshow::fx_of(djsugar_engine::effect_name(f64::from(kind)))?, mix))
+        });
+        let filter = (self.decks[d].knobs[3] - 0.5).abs() * 2.0;
+        let knob = (filter > 0.1).then_some((crate::torchshow::Fx::Rise, filter));
+        played.chain(knob).max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Seconds from the engine writing the music to it being heard on the main output.
+    fn heard_late(&self) -> f32 {
+        let buffer = self.control.as_ref().map_or(0.0, |c| c.value("[App]", "output_latency_ms") / 1000.0);
+        let device =
+            djsugar_engine::reported(f64::from(self.out_rate.max(1))).first().copied().flatten().unwrap_or(0.0);
+        let hold = self.outs.first().map_or(0.0, |o| o.hold);
+        (buffer + device + hold) as f32
     }
 
     /// The deck leading the show (the loudest playing) and how many play.
@@ -1970,6 +2032,10 @@ impl State {
             }
             Lx::AutoStart => {
                 l.set.auto_start = !l.set.auto_start;
+                l.keep_switches();
+            }
+            Lx::FastTorch => {
+                l.set.fast_torch = !l.set.fast_torch;
                 l.keep_switches();
             }
             Lx::Bank(n) => l.bank = n,
@@ -2450,5 +2516,45 @@ mod tests {
         s.lights.picked = Some(0);
         s.light_at(Lx::Stage, r.x + r.w * 0.5, r.y + r.h * 0.5, (5.0, 5.0));
         assert!(s.lights.patch.fixtures[0].position[0].abs() < 0.5, "moved to the middle");
+    }
+
+    #[test]
+    fn the_phone_strobe_gets_no_colour_controls() {
+        let set = crate::lamps::Setting::new("Torch");
+        let torch = lamp_controls(Brand::Torch, &set, false, 0);
+        assert!(
+            torch.iter().all(|c| !matches!(c.3, Lx::LampRole(_) | Lx::Hue(_))),
+            "only strength, flash rate, show, name"
+        );
+        assert_eq!(torch[0].0, "SAFE FLASH");
+        assert_eq!(lamp_controls(Brand::Torch, &set, true, 0)[0].0, "FAST FLASH");
+        assert!(matches!(lamp_controls(Brand::Hue, &set, false, 0)[0].3, Lx::LampRole(0)), "a bulb keeps its place");
+    }
+
+    #[test]
+    fn the_torch_is_drawn_as_the_phone_and_flashes_white_on_the_beat() {
+        let (mut s, mut p) = shown(1280.0, 800.0, 1);
+        let out = s.lights.flash.output();
+        s.lights.add_lamp(Brand::Screen, Box::new(out));
+        s.lights.add_lamp(Brand::Torch, Box::new(Far));
+        s.lights.lamps_on = true;
+        assert_eq!(s.lights.phone_zone(), Some(1), "the torch's zone, not the screen's");
+        s.lights.page = 3;
+        repaint(&mut s, &mut p, 1280.0, 800.0);
+        s.lights.flat = true;
+        repaint(&mut s, &mut p, 1280.0, 800.0);
+        let drop = crate::lights::Part::Drop;
+        s.lights.frame(crate::lights::Music {
+            playing: true,
+            bpm: 120.0,
+            part: drop,
+            part_at: -8.0,
+            ..Default::default()
+        });
+        let lit = s.lights.lamp_looks()[1];
+        assert_eq!(lit.color, [1.0; 3], "white only");
+        assert!(lit.dimmer > 0.5, "lit on the beat: {}", lit.dimmer);
+        s.lights.frame(crate::lights::Music { beat: 0.5, ..s.lights.music });
+        assert_eq!(s.lights.lamp_looks()[1].dimmer, 0.0, "dark between beats");
     }
 }

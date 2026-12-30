@@ -108,6 +108,7 @@ mod sugar;
 mod sugardeck;
 mod theme;
 mod tilt;
+mod torchshow;
 mod tour;
 mod trial;
 mod update;
@@ -1028,6 +1029,7 @@ pub mod native {
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             crate::stage("resumed");
             djsugar_engine::background::set_away(false);
+            djsugar_light::home::torch::away(false);
             if self.gpu.is_some() {
                 return;
             }
@@ -1095,6 +1097,7 @@ pub mod native {
         fn suspended(&mut self, _: &ActiveEventLoop) {
             crate::stage("suspended");
             djsugar_engine::background::set_away(true);
+            djsugar_light::home::torch::away(true);
             self.ui.release_all();
             if cfg!(target_os = "android") {
                 self.drawn = false;

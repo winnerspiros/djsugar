@@ -26,6 +26,8 @@ pub struct Stage<'a> {
     pub looks: &'a [Look],
     /// The home lamps, a look each, hung as bulbs.
     pub lamps: &'a [Look],
+    /// The lamp that is this phone's torch, drawn as the phone with its flash.
+    pub phone: Option<usize>,
     pub picked: Option<usize>,
     /// The special effects as their engine reports them, and whether all are killed.
     pub fx: &'a [special::State],
@@ -58,6 +60,8 @@ enum Body {
     Head,
     Strip(u32),
     Strobe,
+    /// The phone itself on the booth, its torch the flash by the camera.
+    Phone,
 }
 
 fn body(k: Kind, cells: u32) -> Body {
@@ -202,7 +206,14 @@ pub fn draw(p: &mut Painter, r: Rect, s: &Stage, hot: bool) {
         let flick = l.strobe <= 0.0 || (s.time * (2.0 + 18.0 * l.strobe)).fract() < 0.35;
         let level = if flick { l.dimmer.clamp(0.0, 1.0) } else { 0.0 };
         let beam = Beam { origin: at, dir: [0.0, -1.0, 0.0], spread: 1.2, color: l.color, level, gobo: 0, cells: 0 };
-        lights.push(Light { beam, body: Body::Bulb, picked: false });
+        let light = if s.phone == Some(i) {
+            let origin = [at[0], 1.1, at[2]];
+            let beam = Beam { origin, dir: [0.0, -0.15, 1.0], spread: 0.45, color: [1.0; 3], ..beam };
+            Light { beam, body: Body::Phone, picked: false }
+        } else {
+            Light { beam, body: Body::Bulb, picked: false }
+        };
+        lights.push(light);
     }
     room_and_truss(p, &e, s, &lights);
     // Light first, all of it added, then the fixtures over it with the bloom on their lenses.
@@ -397,6 +408,17 @@ fn fixture(p: &mut Painter, e: &Eye, l: &Light, venue: &Venue) {
                 if lit {
                     e.bloom(p, at, 0.18, 0.5, colour(c, k));
                 }
+            }
+        }
+        Body::Phone => {
+            let (w, h) = (px(0.04), px(0.08));
+            p.outlined(o.0 - w, o.1 - h, w * 2.0, h * 2.0, w * 0.45, rgb(0x0e0f13), 1.0, edge);
+            p.rect(o.0 - w * 0.7, o.1 - h * 0.9, w * 0.9, h * 0.5, w * 0.25, rgb(0x24262e));
+            let dot = (o.0 + w * 0.45, o.1 - h * 0.65);
+            p.disc(dot.0, dot.1, px(0.008), if lit { rgb(0xffffff) } else { rgb(0x3a3c44) }, edge);
+            if lit {
+                e.bloom(p, b.origin, 0.4, 0.6, colour(c, k));
+                e.flare(p, b.origin, k, colour(c, k * 0.6));
             }
         }
         Body::Strobe => {
@@ -685,6 +707,7 @@ mod tests {
             patch: &patch,
             looks: &[],
             lamps: &lamps,
+            phone: None,
             picked: None,
             fx: &[],
             killed: false,
@@ -713,6 +736,7 @@ mod tests {
             patch: &patch,
             looks: &[],
             lamps: &lamps,
+            phone: None,
             picked: None,
             fx: &[],
             killed: false,
@@ -764,6 +788,7 @@ mod tests {
                 patch: &patch,
                 looks: &[],
                 lamps: &[],
+                phone: None,
                 picked: None,
                 fx: &fx,
                 killed,
@@ -842,6 +867,7 @@ mod tests {
                 patch,
                 looks: &looks,
                 lamps: &lamps,
+                phone: None,
                 picked: None,
                 fx: &fx,
                 killed: false,

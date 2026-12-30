@@ -1914,7 +1914,7 @@ struct Tallies {
 
 pub struct State {
     /// On the heap: the engine's bridge is tens of KB, and a state moved about would carry it on the stack.
-    control: Option<Box<Control>>,
+    pub(crate) control: Option<Box<Control>>,
     /// Whether the screen is held on, as it is while a deck plays.
     #[cfg(target_os = "android")]
     awake: bool,

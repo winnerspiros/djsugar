@@ -92,6 +92,13 @@ pub struct Music {
     pub low: f32,
     pub vocal: f32,
     pub minor: Option<bool>,
+    /// The beat the part began on, and the next part and the beat it begins on, where the song's map says.
+    pub part_at: f64,
+    pub next: Option<(Part, f64)>,
+    /// The effect playing loudest as the torch reads it, and how much of it (0 to 1).
+    pub fx: Option<(crate::torchshow::Fx, f32)>,
+    /// Seconds from a beat written to it being heard: the audio buffer, the device and the route's hold-back.
+    pub heard: f32,
 }
 
 impl Music {
@@ -559,6 +566,8 @@ pub struct Lights {
     pub eye: crate::eye::Eye,
     /// Steps undo takes back, last last.
     pub undo: Vec<Undo>,
+    /// The most the torch may be lit for the heat and the battery, when that was last read, and its strengths.
+    torch_top: (f32, Option<Instant>, i32),
     /// The fixtures as last written, and whether none were ever kept, so a found lamp replaces the starters.
     kept: Vec<(String, Vec<String>)>,
     fresh: bool,
@@ -575,11 +584,13 @@ pub struct Setup {
     pub guard: bool,
     /// Lights stay dark until the music plays.
     pub auto_start: bool,
+    /// The phone's torch may flash faster than three times a second; the flicker guard overrides it.
+    pub fast_torch: bool,
 }
 
 impl Default for Setup {
     fn default() -> Self {
-        Self { fps: 40, strobe_cap: 1.0, guard: false, auto_start: false }
+        Self { fps: 40, strobe_cap: 1.0, guard: false, auto_start: false, fast_torch: false }
     }
 }
 
@@ -589,6 +600,11 @@ impl Setup {
     /// The strobe a look may use under the cap and the guard.
     pub fn strobe(&self, asked: f32) -> f32 {
         asked.min(if self.guard { self.strobe_cap.min(0.3) } else { self.strobe_cap })
+    }
+
+    /// Flashes a second the torch's show plans.
+    pub fn torch_rate(&self) -> f32 {
+        if self.fast_torch && !self.guard { crate::torchshow::FAST_RATE } else { crate::torchshow::SAFE_RATE }
     }
 }
 
@@ -696,6 +712,7 @@ impl Default for Lights {
             frames: std::collections::BTreeMap::new(),
             eye: crate::eye::Eye::default(),
             undo: Vec::new(),
+            torch_top: (1.0, None, 1),
             kept: Vec::new(),
             fresh: false,
         };
@@ -733,12 +750,13 @@ impl Lights {
     pub fn switches_text(&self) -> String {
         let s = &self.set;
         format!(
-            "lamps_on={}\nauto_start={}\nguard={}\nfps={}\nstrobe_cap={:.2}\n",
+            "lamps_on={}\nauto_start={}\nguard={}\nfps={}\nstrobe_cap={:.2}\nfast_torch={}\n",
             u8::from(self.lamps_on),
             u8::from(s.auto_start),
             u8::from(s.guard),
             s.fps,
-            s.strobe_cap
+            s.strobe_cap,
+            u8::from(s.fast_torch)
         )
     }
 
@@ -751,6 +769,7 @@ impl Lights {
                 "lamps_on" => self.lamps_on = yes,
                 "auto_start" => self.set.auto_start = yes,
                 "guard" => self.set.guard = yes,
+                "fast_torch" => self.set.fast_torch = yes,
                 "fps" => self.set.fps = v.parse().ok().filter(|f| Setup::RATES.contains(f)).unwrap_or(self.set.fps),
                 "strobe_cap" => {
                     self.set.strobe_cap = v.parse::<f32>().map_or(self.set.strobe_cap, |c| c.clamp(0.1, 1.0));
@@ -1287,7 +1306,10 @@ impl Lights {
 
     pub fn add_torch(&mut self) {
         match home::torch::Torch::open() {
-            Some(t) => self.add_lamp(Brand::Torch, Box::new(t)),
+            Some(t) => {
+                self.torch_top.2 = t.steps();
+                self.add_lamp(Brand::Torch, Box::new(t));
+            }
             None => self.note = "This device has no torch".into(),
         }
     }
@@ -1364,10 +1386,12 @@ impl Lights {
                 let Some(&place) = owners.get(z).and_then(|&i| places.get(i)) else { continue };
                 let tested = self.tested(true, z);
                 let dark = self.blackout || (self.set.auto_start && !self.music.playing && self.test.is_none());
-                *look = match self.live.look(&self.music, beat, secs, place) {
+                let torch = owners.get(z).and_then(|&i| self.torch_steps(i));
+                *look = match (torch, self.live.look(&self.music, beat, secs, place)) {
                     _ if tested => *look,
                     _ if dark => Look { dimmer: 0.0, strobe: 0.0, ..*look },
-                    l => Look { dimmer: (l.dimmer * self.master).clamp(0.0, 1.0), ..l },
+                    (Some(steps), _) => self.torch_look(steps, ahead),
+                    (None, l) => Look { dimmer: (l.dimmer * self.master).clamp(0.0, 1.0), ..l },
                 };
             }
         }
@@ -1379,6 +1403,26 @@ impl Lights {
             }
         }
         looks
+    }
+
+    /// The strengths of lamp `i` when it is the phone's torch.
+    fn torch_steps(&self, i: usize) -> Option<i32> {
+        (self.brands.get(i) == Some(&Brand::Torch)).then_some(self.torch_top.2)
+    }
+
+    /// The torch due `ahead`: white only, sampled where the beat is heard as it lights, and held to the heat and
+    /// the battery.
+    fn torch_look(&self, steps: i32, ahead: Duration) -> Look {
+        let m = &self.music;
+        let beat = m.beat + crate::torchshow::lead(ahead, m.heard) * f64::from(m.bpm) / 60.0;
+        let level = crate::torchshow::level(m, beat, steps, self.set.torch_rate()) * self.torch_top.0;
+        Look { dimmer: (level * self.master).clamp(0.0, 1.0), color: [1.0; 3], strobe: 0.0, ..Look::default() }
+    }
+
+    /// The lamp zone that is the phone's torch, for the stage to draw as the phone.
+    pub fn phone_zone(&self) -> Option<usize> {
+        let i = self.brands.iter().position(|&b| b == Brand::Torch)?;
+        self.zone_owners().iter().position(|&o| o == i)
     }
 
     /// What each lamp zone shows now, for the stage to draw: dark while the lamps do not follow the show.
@@ -1649,6 +1693,17 @@ impl Lights {
         } else if self.routed.is_some() {
             self.router = Router::default();
             self.routed = None;
+        }
+        if self.brands.contains(&Brand::Torch) && self.torch_top.1.is_none_or(|t| now.duration_since(t).as_secs() >= 2)
+        {
+            use djsugar_engine::background::{charging, heat_felt};
+            let (heat, battery, plugged) = (heat_felt(), crate::ahead::battery(), charging());
+            let top = crate::torchshow::budget(heat, battery, plugged);
+            if top < self.torch_top.0 {
+                self.note = crate::torchshow::held_why(heat, battery, plugged).unwrap_or_default().into();
+            }
+            self.torch_top = (top, Some(now), self.torch_top.2);
+            home::torch::allow_fast(self.set.fast_torch && !self.set.guard);
         }
         if self.lamps_on && !self.rig.lights.is_empty() {
             let (owners, places, quiet) = (self.zone_owners(), self.lamp_places(), self.quiet_lamps());

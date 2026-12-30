@@ -1,7 +1,12 @@
 //! The phone's camera flash as a torch. Android 13 and later dim it in steps; older phones only switch it.
-//! Desktops have none, so [`Torch::open`] gives nothing there.
+//! Desktops have none, so [`Torch::open`] gives nothing there. Whatever the show asks, the torch rises at most
+//! three times a second unless fast flashes are allowed, dims itself when it has been lit long, and goes dark
+//! while the app is away.
 
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::Brand;
 use super::{Lamp, Look};
@@ -12,6 +17,65 @@ pub struct Torch {
     /// Strength steps the flash offers; 1 when it only switches.
     steps: i32,
     shown: Option<i32>,
+    guard: Guard,
+}
+
+/// Rises a second by default: three keeps the torch under the photosensitive limit (WCAG 2.3.1).
+pub const SAFE_RISES: usize = 3;
+/// Rises a second once the owner allows fast flashes.
+pub const FAST_RISES: usize = 10;
+/// The seconds the flash's warmth is averaged over.
+const WARM_SECS: f32 = 30.0;
+
+static FAST: AtomicBool = AtomicBool::new(false);
+static AWAY: AtomicBool = AtomicBool::new(false);
+/// The camera whose flash is lit now, to turn off at once when the app goes away.
+static LIT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Lets the torch flash faster than three times a second, as the owner chose.
+pub fn allow_fast(on: bool) {
+    FAST.store(on, Ordering::Relaxed);
+}
+
+/// The app went to the background (or came back): the torch goes dark at once and stays so until it is back.
+pub fn away(gone: bool) {
+    AWAY.store(gone, Ordering::Relaxed);
+    let lit = LIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let (true, Some(id)) = (gone, lit) {
+        let _ = platform::set(&id, 0, 1);
+    }
+}
+
+/// What the flash may do: each rise counted over the last second, and how warm it is from being lit.
+#[derive(Debug, Default)]
+pub struct Guard {
+    rises: VecDeque<Instant>,
+    level: f32,
+    warmth: f32,
+    at: Option<Instant>,
+}
+
+impl Guard {
+    /// The strength 0 to 1 shown for `want` at `at`: a rise past `most` a second holds the last strength, and a
+    /// flash lit more than half the time lately is held lower; falling is always let through.
+    pub fn pass(&mut self, want: f32, at: Instant, most: usize) -> f32 {
+        let dt = self.at.map_or(0.0, |t| at.saturating_duration_since(t).as_secs_f32());
+        self.at = Some(at);
+        self.warmth += (self.level - self.warmth) * (dt / WARM_SECS).min(1.0);
+        let top = (1.0 - (self.warmth - 0.5).max(0.0) * 1.6).clamp(0.4, 1.0);
+        let want = want.clamp(0.0, top);
+        while self.rises.front().is_some_and(|&t| at.saturating_duration_since(t) >= Duration::from_secs(1)) {
+            self.rises.pop_front();
+        }
+        if want > self.level + 0.01 {
+            if self.rises.len() >= most {
+                return self.level;
+            }
+            self.rises.push_back(at);
+        }
+        self.level = want;
+        want
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -22,7 +86,7 @@ impl Torch {
     /// The first camera with a flash, or `None` where there is none.
     pub fn open() -> Option<Torch> {
         let (id, steps) = platform::find()?;
-        Some(Torch { id, steps: steps.max(1), shown: None })
+        Some(Torch { id, steps: steps.max(1), shown: None, guard: Guard::default() })
     }
 
     pub fn steps(&self) -> i32 {
@@ -48,11 +112,16 @@ impl Lamp for Torch {
         Brand::Torch.min_gap()
     }
     fn send(&mut self, looks: &[Look]) -> std::io::Result<()> {
-        let level = step(looks.first().copied().unwrap_or(Look::OFF), self.steps);
+        let asked = if AWAY.load(Ordering::Relaxed) { Look::OFF } else { looks.first().copied().unwrap_or(Look::OFF) };
+        let most = if FAST.load(Ordering::Relaxed) { FAST_RISES } else { SAFE_RISES };
+        let steps = self.steps as f32;
+        let got = self.guard.pass(step(asked, self.steps) as f32 / steps, Instant::now(), most);
+        let level = (got * steps + 1e-3).floor() as i32;
         if self.shown == Some(level) {
             return Ok(());
         }
         self.shown = Some(level);
+        *LIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (level > 0).then(|| self.id.clone());
         platform::set(&self.id, level, self.steps)
     }
 }
@@ -331,5 +400,51 @@ mod tests {
         assert_eq!(step(Look::new(Rgb::WHITE, 0.4), 1), 0);
         assert_eq!(step(Look::OFF, 5), 0);
         assert!(Torch::open().is_none() || cfg!(target_os = "android"));
+    }
+
+    #[test]
+    fn the_flash_rises_at_most_three_times_in_any_second() {
+        let (mut g, t0) = (Guard::default(), Instant::now());
+        let mut rises = Vec::new();
+        let mut was = 0.0;
+        for i in 0..400 {
+            let at = t0 + Duration::from_millis(i * 10);
+            let got = g.pass(if i % 6 < 3 { 1.0 } else { 0.0 }, at, SAFE_RISES);
+            if got > was {
+                rises.push(at);
+            }
+            was = got;
+        }
+        assert!(rises.len() >= 9, "it still flashes: {}", rises.len());
+        for (k, &t) in rises.iter().enumerate() {
+            let inside = rises[k..].iter().take_while(|&&r| r - t < Duration::from_secs(1)).count();
+            assert!(inside <= 3, "{inside} rises within a second");
+        }
+    }
+
+    #[test]
+    fn the_flash_may_always_go_dark() {
+        let (mut g, t0) = (Guard::default(), Instant::now());
+        for i in 0..3 {
+            g.pass(1.0, t0 + Duration::from_millis(i * 20), SAFE_RISES);
+            g.pass(0.0, t0 + Duration::from_millis(i * 20 + 10), SAFE_RISES);
+        }
+        assert_eq!(g.pass(1.0, t0 + Duration::from_millis(70), SAFE_RISES), 0.0, "a fourth rise waits");
+        assert_eq!(g.pass(0.0, t0 + Duration::from_millis(80), SAFE_RISES), 0.0);
+    }
+
+    #[test]
+    fn a_flash_lit_long_dims_itself_and_recovers() {
+        let (mut g, t0) = (Guard::default(), Instant::now());
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut got = 1.0;
+        for s in 0..120 {
+            got = g.pass(1.0, at(s), SAFE_RISES);
+        }
+        assert!(got < 0.9, "held lower after two minutes on: {got}");
+        for s in 120..300 {
+            g.pass(0.0, at(s), SAFE_RISES);
+        }
+        assert_eq!(g.pass(1.0, at(300), SAFE_RISES), 1.0);
     }
 }
