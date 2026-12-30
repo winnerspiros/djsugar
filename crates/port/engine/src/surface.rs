@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static ON: AtomicBool = AtomicBool::new(false);
 
-/// Turns the record's sound on or off on every deck; each fades over [`FADE`] seconds.
+/// Turns the record's sound on or off on every deck; each fades in or out over 0.2 s.
 pub fn set_vinyl_sound(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
