@@ -1,7 +1,5 @@
-//! A deck's FX boxes and sample pads as small XY pads, set the way a STEMS pad's strength is: a slide across and
-//! up moves two values by the finger's travel, a tap plays or toggles as before. On an FX box across is its
-//! effect's first parameter and up the deck's dry/wet; on a sample pad across is its delay, in beat steps, and up
-//! its volume. Both mouse buttons together, a double tap or the small reset mark puts both back.
+//! A deck's FX boxes and sample pads as small XY pads, like a STEMS pad: across is the effect's first parameter or
+//! a pad's delay in beat steps, up is dry/wet or volume; a tap plays as before, a double tap or both buttons reset.
 
 use super::*;
 
