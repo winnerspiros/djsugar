@@ -5,7 +5,7 @@ use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::browse::Typing;
-use super::{ACCENT, AMBER, DIM, Prep, Prepare, SETS, TEXT, fade, hit};
+use super::{ACCENT, AMBER, DIM, Prep, Prepare, SETS, TEXT, empty, fade, hit};
 use crate::prepare::make::{self, Ask, Known, Library, Slot, Smart, Tweak};
 use crate::prepare::set::Shape;
 use crate::state::{State, Target, View};
@@ -632,7 +632,12 @@ impl Prepare {
             y += 22.0;
             let items: Vec<(String, bool, Mk)> =
                 self.maker.suggested.iter().enumerate().map(|(n, l)| (l.name.clone(), false, Mk::Suggest(n))).collect();
-            chip_wrap(p, s, inner, y, 3, &items);
+            y = chip_wrap(p, s, inner, y, 3, &items);
+        }
+        let rest = Rect::new(r.x, y + 16.0, r.w, r.y + r.h - y - 16.0);
+        if rest.h > 120.0 {
+            let say = "Words, a length and a shape are enough: songs come from your library in an order that mixes well.";
+            empty(p, rest, "Nothing made yet", say);
         }
     }
 

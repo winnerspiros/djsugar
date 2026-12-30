@@ -137,20 +137,22 @@ pub fn stems(
         let mid = row.y + row.h * 0.5;
         let mut x = row.x;
         while x < row.x + row.w {
-            let v = stem_levels(m, ov, second(x + COLUMN * 0.5))[n] * gain.min(1.4) / 1.4;
+            let v = (stem_levels(m, ov, second(x + COLUMN * 0.5))[n] * 2.2 * gain).min(1.0);
             let h = (v * row.h * 0.5).max(0.5);
             p.rect(x, mid - h, COLUMN.min(row.x + row.w - x) - 0.4, h * 2.0, 0.0, fade(ink, if on { 0xd0 } else { 0x50 }));
             x += COLUMN;
         }
-        if row.h >= 11.0 && row.w > 60.0 {
-            p.text_in(row.x + 4.0, row.y + row.h * 0.5 + 3.5, 60.0, Style { colour: ink, ..LABEL }, name);
+        // Names at the right end, clear of the clip's own tag at the left.
+        if row.h >= 11.0 && row.w > 160.0 {
+            let w = p.text_width(LABEL, name);
+            p.text(row.x + row.w - w - 6.0, row.y + row.h * 0.5 + 3.5, Style { colour: ink, ..LABEL }, name);
         }
     }
 }
 
 /// Where a song's bars and beats fall in `r`: a line every bar, or every 2, 4, 8 bars as they crowd, each fourth
-/// brighter and numbered by its bar in the song once there is room; beats once `beat_px` points or more apart.
-pub fn grid(p: &mut Painter, m: &SongMap, second: &dyn Fn(f32) -> f64, r: Rect, beat_px: f32) {
+/// brighter and numbered by its bar in the song past `clear` once there is room; beats once `beat_px` points apart.
+pub fn grid(p: &mut Painter, m: &SongMap, second: &dyn Fn(f32) -> f64, r: Rect, beat_px: f32, clear: f32) {
     let bar_px = beat_px * 4.0;
     let step = [1, 2, 4, 8, 16, 32].into_iter().find(|s| *s as f32 * bar_px >= 10.0).unwrap_or(64);
     let named = if step as f32 * bar_px >= 28.0 { step } else { step * 4 };
@@ -167,7 +169,7 @@ pub fn grid(p: &mut Painter, m: &SongMap, second: &dyn Fn(f32) -> f64, r: Rect, 
             Some((lk, _)) if lk != k && k % step == 0 => {
                 let strong = k % (step * 4) == 0;
                 p.rect(x, r.y, 1.0, r.h, 0.0, fade(TEXT, if strong { 0x48 } else { 0x20 }));
-                if k % named == 0 && x + 22.0 < r.x + r.w {
+                if k % named == 0 && x > clear && x + 22.0 < r.x + r.w {
                     let n = crate::short::short(format_args!("{}", k + 1));
                     p.text(x + 3.0, r.y + 10.0, Style { colour: fade(TEXT, 0xa0), ..LABEL }, &n);
                 }

@@ -31,6 +31,8 @@ const TOUCH: f32 = 28.0;
 const GOOD: f32 = 44.0;
 /// An editor narrower than this, beside the panel on a phone, grows its rows for a finger.
 const NARROW: f32 = 700.0;
+/// An editor narrower than this keeps its view switches in the panel, so its toolbar is one row.
+const COMPACT: f32 = 760.0;
 /// Bars a preview renders from the play head.
 const PREVIEW_BARS: f64 = 16.0;
 const MOVES: [(Move, &str); 6] = [
@@ -436,6 +438,8 @@ pub struct Mixer {
     copied: Option<(Vec<Point>, (f32, f32))>,
     waves: Waves,
     stem_view: bool,
+    /// The editor's width last drawn: a narrow one leaves its view switches to the panel.
+    editor_w: f32,
     /// The grid dragged clips land on, by its place in [`GRIDS`].
     grid: u8,
     /// The panel's folded sections, a bit each by [`FOLDS`].
@@ -497,6 +501,7 @@ impl Default for Mixer {
             copied: None,
             waves: Waves::default(),
             stem_view: false,
+            editor_w: 0.0,
             grid: 0,
             folded: FOLDED,
             blend: 0,
@@ -2110,6 +2115,7 @@ impl Prepare {
 
     fn editor(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some(i) = self.mix.open else { return };
+        self.mix.editor_w = r.w;
         let h = if r.w < NARROW { GOOD } else { TOUCH + 8.0 };
         let f0 = self.mix.facts.get(i).cloned().unwrap_or_default();
         let (name, bpm) = {
@@ -2125,14 +2131,11 @@ impl Prepare {
         f.chip(p, s, "UNDO", false, Mx::Undo);
         f.chip(p, s, "REDO", false, Mx::Redo);
         f.x += 6.0;
-        f.chip(p, s, GRIDS[usize::from(self.mix.grid) % GRIDS.len()].1, false, Mx::Snap);
         f.chip(p, s, "-", false, Mx::Zoom(-1));
         f.chip(p, s, "+", false, Mx::Zoom(1));
-        f.chip(p, s, "FIT", false, Mx::Fit);
-        f.chip(p, s, "STEMS", self.mix.stem_view, Mx::Stems);
-        if self.mix.partner(i).is_some() {
-            let b = self.mix.mixes.mixes[i].name.ends_with(" (copy)");
-            f.chip(p, s, if b { "A/B: B" } else { "A/B: A" }, b, Mx::Ab);
+        // A narrow editor keeps one row: the view's switches move to the top of the panel.
+        if r.w >= COMPACT {
+            self.view_chips(p, s, &mut f);
         }
         f.x += 6.0;
         f.chip(p, s, "EXPORT", false, Mx::Export);
@@ -2342,7 +2345,8 @@ impl Prepare {
                             } else {
                                 clipwave::draw(p, &mp, ov, &second, body, if lane.mute { 0x60 } else { 0xff });
                             }
-                            clipwave::grid(p, &mp, &second, body, zoom * 0.25);
+                            let tag = p.text_width(LABEL, &sc.title).max(72.0) + 16.0;
+                            clipwave::grid(p, &mp, &second, body, zoom * 0.25, b.x + tag);
                             clipwave::sections(p, &mp, &second, body);
                         }
                         let fi = (sc.fade_in.bars as f32 * zoom).min(b.w);
@@ -2541,6 +2545,10 @@ impl Prepare {
         let folded = x.folded;
         let Some(m) = x.mixes.mixes.get(i) else { return };
         let chosen = x.chosen.and_then(|a| Some((a, x.clip(a)?)));
+        if x.editor_w < COMPACT {
+            self.view_chips(p, s, &mut f);
+            f.line();
+        }
         if chosen.is_none() {
             f.text(p, SOFT, "Tap a clip to edit it. Drag to move, edges to trim.");
             f.y += 4.0;
@@ -2679,6 +2687,18 @@ impl Prepare {
         }
         let most = (f.y + self.mix.side_scroll - r.y - r.h + 24.0).max(0.0);
         self.mix.side_scroll = self.mix.side_scroll.min(most);
+    }
+
+    /// How the timeline shows: the grid clips land on, the whole mix fitted, stems, and the other version.
+    fn view_chips(&self, p: &mut Painter, s: &mut State, f: &mut Flow) {
+        let x = &self.mix;
+        f.chip(p, s, GRIDS[usize::from(x.grid) % GRIDS.len()].1, false, Mx::Snap);
+        f.chip(p, s, "FIT", false, Mx::Fit);
+        f.chip(p, s, "STEMS", x.stem_view, Mx::Stems);
+        if let Some(i) = x.open.filter(|&i| x.partner(i).is_some()) {
+            let b = x.mixes.mixes[i].name.ends_with(" (copy)");
+            f.chip(p, s, if b { "A/B: B" } else { "A/B: A" }, b, Mx::Ab);
+        }
     }
 
     /// The chosen song's own settings: its stems, level, key, fades and play.
