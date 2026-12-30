@@ -18,7 +18,7 @@ use crate::inputs::{MICROPHONE, NUM_INPUTS, input_group};
 use crate::sampler::NUM_SAMPLERS;
 
 /// The built-in effects, in `loaded_effect` order.
-pub const AVAILABLE_EFFECTS: [&str; 40] = [
+pub const AVAILABLE_EFFECTS: [&str; 55] = [
     "Echo",
     "Reverb",
     "Filter",
@@ -59,6 +59,21 @@ pub const AVAILABLE_EFFECTS: [&str; 40] = [
     "Gain",
     "Key Comparison",
     "Auto Filter",
+    "Delay",
+    "Ping Pong",
+    "Helix",
+    "Triplet Filter",
+    "Triplet Roll",
+    "Reverse",
+    "Mobius",
+    "Barber Pole",
+    "Stretch",
+    "Freeze",
+    "Ring Mod",
+    "Formant",
+    "Peak Filter",
+    "Bouncer",
+    "Wormhole",
 ];
 
 /// Parameter knobs (`parameterK`) and buttons (`button_parameterK`) per slot.
@@ -318,9 +333,24 @@ enum Kind {
     Gain,
     KeyComparison,
     AutoFilter,
+    Delay,
+    PingPong,
+    Helix,
+    TripletFilter,
+    TripletRoll,
+    Reverse,
+    Mobius,
+    BarberPole,
+    Stretch,
+    Freeze,
+    RingMod,
+    Formant,
+    PeakFilter,
+    Bouncer,
+    Wormhole,
 }
 
-const KINDS: [Kind; 40] = [
+const KINDS: [Kind; 55] = [
     Kind::Echo,
     Kind::Reverb,
     Kind::Filter,
@@ -361,6 +391,21 @@ const KINDS: [Kind; 40] = [
     Kind::Gain,
     Kind::KeyComparison,
     Kind::AutoFilter,
+    Kind::Delay,
+    Kind::PingPong,
+    Kind::Helix,
+    Kind::TripletFilter,
+    Kind::TripletRoll,
+    Kind::Reverse,
+    Kind::Mobius,
+    Kind::BarberPole,
+    Kind::Stretch,
+    Kind::Freeze,
+    Kind::RingMod,
+    Kind::Formant,
+    Kind::PeakFilter,
+    Kind::Bouncer,
+    Kind::Wormhole,
 ];
 
 impl Kind {
@@ -371,7 +416,19 @@ impl Kind {
 
     /// Whether switching it off lets its echoes or reverb ring out instead of cutting them.
     fn trails(self) -> bool {
-        matches!(self, Kind::Echo | Kind::Reverb | Kind::Hall | Kind::FilterEcho | Kind::TapeEcho | Kind::Shimmer)
+        matches!(
+            self,
+            Kind::Echo
+                | Kind::Reverb
+                | Kind::Hall
+                | Kind::FilterEcho
+                | Kind::TapeEcho
+                | Kind::Shimmer
+                | Kind::Delay
+                | Kind::PingPong
+                | Kind::Helix
+                | Kind::Wormhole
+        )
     }
 
     /// The delay memory the effect needs from the pool.
@@ -415,6 +472,8 @@ impl Kind {
             | Kind::Gain
             | Kind::KeyComparison
             | Kind::AutoFilter => Memory::None,
+            added if added::memory(added) => Memory::Long,
+            _ => Memory::None,
         }
     }
 }
@@ -425,7 +484,7 @@ struct Manifest {
     defaults: &'static [f64],
 }
 
-const MANIFESTS: [Manifest; 40] = [
+const MANIFESTS: [Manifest; 55] = [
     Manifest { names: &["Time", "Feedback", "Ping Pong", "Send"], defaults: &[0.5, 0.5, 0.0, 1.0] },
     Manifest { names: &["Decay", "Bandwidth", "Damping", "Send"], defaults: &[0.5, 0.75, 0.5, 1.0] },
     Manifest { names: &["Low Pass", "Resonance", "High Pass"], defaults: &[1.0, 0.25, 0.0] },
@@ -484,6 +543,21 @@ const MANIFESTS: [Manifest; 40] = [
         names: &["Rate", "Amount", "Cutoff", "Resonance", "Shape", "Drive"],
         defaults: &[0.625, 1.0, 0.25, 0.55, 0.0, 0.3],
     },
+    Manifest { names: &["Time", "Level", "Tone", "Send"], defaults: &[0.6667, 0.8, 0.5, 1.0] },
+    Manifest { names: &["Time", "Feedback", "Width", "Send"], defaults: &[0.5, 0.55, 1.0, 1.0] },
+    Manifest { names: &["Time", "Hold", "Spin", "Send"], defaults: &[0.75, 0.85, 0.4, 1.0] },
+    Manifest { names: &["Time", "Depth", "Resonance", "Shape"], defaults: &[0.5, 0.8, 0.4, 0.0] },
+    Manifest { names: &["Rate"], defaults: &[0.5] },
+    Manifest { names: &["Length", "Mix"], defaults: &[0.75, 1.0] },
+    Manifest { names: &["Time", "Level", "Wave", "Direction"], defaults: &[0.6, 0.5, 0.0, 0.0] },
+    Manifest { names: &["Time", "Depth", "Feedback", "Direction"], defaults: &[0.4, 0.8, 0.5, 0.0] },
+    Manifest { names: &["Stretch", "Pitch", "Grain", "Mix"], defaults: &[0.3333, 0.5, 0.4, 1.0] },
+    Manifest { names: &["Window", "Grain", "Spread", "Mix"], defaults: &[0.6667, 0.4, 0.4, 1.0] },
+    Manifest { names: &["Frequency", "Mix", "Width"], defaults: &[0.5, 0.7, 0.3] },
+    Manifest { names: &["Rate", "Vowel", "Depth", "Resonance", "Mix"], defaults: &[0.4, 0.5, 0.6, 0.5, 1.0] },
+    Manifest { names: &["Frequency", "Resonance", "Drive"], defaults: &[0.5, 0.5, 0.3] },
+    Manifest { names: &["Time", "Curve", "Decay", "Mix"], defaults: &[0.6667, 0.5, 0.6, 1.0] },
+    Manifest { names: &["Amount", "Direction"], defaults: &[0.0, 0.0] },
 ];
 
 /// The beat switch's range: 1/16 to 4 beats, as powers of two.
@@ -532,6 +606,7 @@ fn time_parameter(kind: Kind) -> Option<(usize, i32, i32, bool)> {
         | Kind::WhiteNoise
         | Kind::Gain
         | Kind::KeyComparison => None,
+        added => added::time_parameter(added),
     }
 }
 
@@ -585,6 +660,7 @@ fn link(kind: Kind, meta: f64) -> [Option<f64>; MAX_PARAMETERS] {
         Kind::Ladder => [Some(1.0 - 0.85 * meta), None, None, None],
         // Opens the send and sweeps the high-pass in the repeats up.
         Kind::FilterEcho => [None, None, Some(0.5 + 0.5 * meta), Some(meta)],
+        added => return added::link(added, meta),
     };
     std::array::from_fn(|k| first.get(k).copied().flatten())
 }
@@ -1004,6 +1080,8 @@ struct Instance {
     gain_fx: pro::Gain,
     key_comparison: pro::KeyComparison,
     auto_filter: pro::AutoFilter,
+    /// Boxed: the pro effects added later, rarely all loaded.
+    added: Box<added::Added>,
 }
 
 impl Instance {
@@ -1060,6 +1138,7 @@ impl Instance {
             gain_fx: pro::Gain::default(),
             key_comparison: pro::KeyComparison::new(sample_rate),
             auto_filter: pro::AutoFilter::new(sample_rate),
+            added: Box::new(added::Added::new(sample_rate)),
         }
     }
 
@@ -1131,6 +1210,7 @@ impl Instance {
             Some(Kind::Gain) => self.gain_fx.reset(),
             Some(Kind::KeyComparison) => self.key_comparison.reset(),
             Some(Kind::AutoFilter) => self.auto_filter.reset(),
+            Some(added) => self.added.reset(added, &mut self.mem),
             None => {}
         }
     }
@@ -1185,6 +1265,7 @@ impl Instance {
             Some(Kind::Gain) => self.gain_fx.prepare(all),
             Some(Kind::KeyComparison) => self.key_comparison.prepare(all, ctx),
             Some(Kind::AutoFilter) => self.auto_filter.prepare(all, ctx),
+            Some(added) => self.added.prepare(added, all, ctx, &self.mem),
             None => {}
         }
     }
@@ -1231,6 +1312,7 @@ impl Instance {
             Some(Kind::Gain) => self.gain_fx.process(x),
             Some(Kind::KeyComparison) => self.key_comparison.process(x),
             Some(Kind::AutoFilter) => self.auto_filter.process(x),
+            Some(added) => self.added.process(added, &mut self.mem, x),
             None => x,
         }
     }
@@ -3529,6 +3611,7 @@ impl StemFx {
     }
 }
 
+mod added;
 mod extra;
 mod pro;
 mod utility;
