@@ -204,7 +204,9 @@ pub fn install(root: &Path, i: &Item, bytes: &[u8]) -> Result<Done, String> {
     let record = Record { id: i.id.clone(), version: i.version.clone(), kept };
     all.push(record.clone());
     save(root, &all)?;
-    crate::mods::service::load(&root.join(crate::mods::folders::Folder::Mods.name()));
+    if i.kind() == Kind::Mod {
+        crate::mods::service::load(&root.join(crate::mods::folders::Folder::Mods.name()));
+    }
     Ok(Done { record, skipped: taken.skipped.len() })
 }
 
