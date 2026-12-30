@@ -316,6 +316,12 @@ const SCRATCH_QUICK_NOISE: f64 = 16.0;
 /// smooth filter is pulled to the quick one, so a steady hand still plays
 /// as smoothly as before.
 const SCRATCH_TRUST: f64 = 2.0;
+/// DJ Sugar: seconds the record takes to close most of a gap between it and the hand, so it stays under the finger.
+const SCRATCH_LOCK: f64 = 0.008;
+/// The most speed, in multiples of normal, the catch-up adds or takes.
+const SCRATCH_LOCK_MAX: f64 = 4.0;
+/// Under this speed the hand counts as still and the record closes even a gap under a tick.
+const SCRATCH_STILL: f64 = 0.05;
 const MAX_DECKS: usize = 8;
 /// Deck controls a controller holds on while a button is down, let go of
 /// when the controller goes away (see [`Host::release_decks`]).
@@ -335,6 +341,10 @@ struct Scratch {
     ramp_to: f64,
     last_movement: Option<Instant>,
     filter: AlphaBeta,
+    /// DJ Sugar: where the hand has put the record and where the speeds sent have taken it, in seconds of the
+    /// track at normal speed, for [`SCRATCH_LOCK`].
+    want: f64,
+    had: f64,
     /// DJ Sugar: a quicker filter on the same ticks. While the hand changes
     /// speed faster than the smooth filter follows, the smooth one is
     /// pulled to it (see [`SCRATCH_QUICK`]).
@@ -923,6 +933,7 @@ impl Host {
         s.filter.init(SCRATCH_DT, v0, alpha, beta);
         s.quick.init(SCRATCH_DT, v0, (alpha * SCRATCH_QUICK).min(1.0), (beta * SCRATCH_QUICK * SCRATCH_QUICK).min(0.5));
         s.trust = SCRATCH_TRUST * SCRATCH_QUICK_NOISE / per_second;
+        (s.want, s.had) = (0.0, 0.0);
         s.held = true;
         self.start_scratch_timer(d);
         enable.set_bool(true);
@@ -1017,6 +1028,10 @@ impl Host {
             // The quick twin waits where the smooth filter is, for the hand.
             s.quick.x = s.filter.x;
             s.quick.v = s.filter.v;
+            s.had = s.want;
+        }
+        let rate = if s.ramp && idle {
+            s.filter.v
         } else {
             let dx = s.dx * s.accumulator;
             s.filter.observation(dx);
@@ -1024,8 +1039,16 @@ impl Host {
                 s.quick.observation(dx);
                 s.follow_quick();
             }
-        }
-        let rate = s.filter.v;
+            // The record stays where the hand is: the speed heard is the hand's, plus what closes the gap.
+            s.want += dx;
+            let gap = s.want + s.filter.x - s.had;
+            // Within a tick the wheel can't tell, unless the hand has stopped: a steady drag stays smooth.
+            let still = s.filter.v.abs() < SCRATCH_STILL;
+            let gap = if still { gap } else { gap - gap.clamp(-s.dx, s.dx) };
+            let rate = s.filter.v + (gap / SCRATCH_LOCK).clamp(-SCRATCH_LOCK_MAX, SCRATCH_LOCK_MAX);
+            s.had += rate * SCRATCH_DT;
+            rate
+        };
         s.accumulator = 0.0;
         let done = (s.ramp && (s.ramp_to - rate).abs() <= 0.00001) || !loaded;
         if done {
@@ -1266,13 +1289,20 @@ mod tests {
     /// turn, a MIDI message every 2 ms), fed through the 1 kHz filter.
     /// Returns the speed heard each millisecond.
     fn probe(hand: impl Fn(f64) -> f64, ms: u64) -> (Vec<f64>, Vec<f64>) {
+        let (heard, wanted, _) = probe_at(hand, ms);
+        (heard, wanted)
+    }
+
+    /// [`probe`], with how far the record ended up from the hand each millisecond, in ms of the track.
+    fn probe_at(hand: impl Fn(f64) -> f64, ms: u64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
         let (ipr, rpm) = (720.0, 100.0 / 3.0);
         let per_second = ipr * rpm / 60.0;
         let mut h = host();
         h.scratch_enable(1.0, ipr, rpm, 1.0 / 8.0, 1.0 / 256.0, false);
         let start = Instant::now();
         let (mut at, mut sent) = (0.0f64, 0.0f64);
-        let (mut heard, mut wanted) = (Vec::new(), Vec::new());
+        let (mut heard, mut wanted, mut off) = (Vec::new(), Vec::new(), Vec::new());
+        let mut record = 0.0;
         for ms in 0..ms {
             let t = ms as f64 / 1000.0;
             at += hand(t) * per_second / 1000.0;
@@ -1286,8 +1316,23 @@ mod tests {
             h.process_scratch(start + Duration::from_millis(ms + 1));
             heard.push(h.resolve("[Channel1]", "scratch2").get());
             wanted.push(hand(t));
+            record += heard[heard.len() - 1] / 1000.0;
+            off.push((record - at / per_second) * 1000.0);
         }
-        (heard, wanted)
+        (heard, wanted, off)
+    }
+
+    #[test]
+    fn the_record_stays_under_the_hand() {
+        let worst = |v: &[f64]| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        // Baby scratches, a chirp's fast flicks, and a push that stops dead.
+        let (_, _, baby) = probe_at(|t| 3.0 * (std::f64::consts::TAU * 2.0 * t).sin(), 1500);
+        let (_, _, chirp) = probe_at(|t| 7.0 * (std::f64::consts::TAU * 6.0 * t).sin(), 1500);
+        let (_, _, stop) = probe_at(|t| if t < 0.3 { 2.0 } else { 0.0 }, 600);
+        let (b, c, s) = (worst(&baby[200..]), worst(&chirp[200..]), stop[599].abs());
+        eprintln!("record off the hand: baby {b:.2} ms, chirp {c:.2} ms, left after a stop {s:.3} ms");
+        // Without the lock: 37 ms, 71 ms and 2.3 ms.
+        assert!(b < 12.0 && c < 32.0 && s < 0.5, "{b} {c} {s}");
     }
 
     #[test]
@@ -1319,7 +1364,7 @@ mod tests {
         assert!(most <= 40, "{most} ms to 90%");
         assert!(wobble < 0.01, "wobble {wobble}");
         assert!(lag <= 14, "8 Hz lag {lag} ms");
-        assert!(peak > 2.5, "8 Hz peak {peak}");
+        assert!((2.5..4.0).contains(&peak), "8 Hz peak {peak}");
     }
 
     #[test]
