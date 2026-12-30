@@ -1072,7 +1072,13 @@ fn account_line(s: &State, sv: crate::hub::Service) -> String {
 }
 
 /// A streaming service: its name, account and what it gives, a Sign in or Sign out button, and its Hide switch.
-fn service_row(p: &mut Painter, s: &mut State, r: Rect, sv: crate::hub::Service, (title, small): (Style, Style)) -> f32 {
+fn service_row(
+    p: &mut Painter,
+    s: &mut State,
+    r: Rect,
+    sv: crate::hub::Service,
+    (title, small): (Style, Style),
+) -> f32 {
     let n = crate::hub::Service::ALL.iter().position(|&x| x == sv).unwrap_or(0) as u8;
     let hidden = !crate::services::shown(sv);
     let sw = Rect::new(r.x + r.w - 38.0, r.y + (SERVICE_H - 22.0) * 0.5, 38.0, 22.0);
@@ -1092,7 +1098,14 @@ fn service_row(p: &mut Painter, s: &mut State, r: Rect, sv: crate::hub::Service,
 }
 
 /// A row's Hide switch at `sw`, its word beside it; gives where the row's other controls must end.
-fn hide_switch(p: &mut Painter, s: &mut State, r: Rect, (sw, small): (Rect, Style), (id, hidden): (u32, bool), t: Target) -> f32 {
+fn hide_switch(
+    p: &mut Painter,
+    s: &mut State,
+    r: Rect,
+    (sw, small): (Rect, Style),
+    (id, hidden): (u32, bool),
+    t: Target,
+) -> f32 {
     let hide_w = p.text_width(small, "Hide");
     p.text_in(sw.x - hide_w - 8.0, sw.y + 15.0, hide_w, small, "Hide");
     let on = f32::from(u8::from(hidden));

@@ -138,19 +138,23 @@ fn encode(s: &str) -> String {
 
 /// The value at `path` in `v`, as text: `a|b` gives the first of them found; numbers as written.
 fn pick(v: &Value, path: &str) -> String {
-    path.split('|').map(str::trim).filter(|p| !p.is_empty()).find_map(|p| {
-        let at = p.split('.').try_fold(v, |v, step| match step.parse::<usize>() {
-            Ok(n) if v.is_array() => v.get(n),
-            _ => v.get(step),
-        })?;
-        let text = match at {
-            Value::String(s) => s.trim().to_owned(),
-            Value::Number(n) => n.as_u64().map_or_else(|| n.to_string(), |n| n.to_string()),
-            Value::Bool(b) => b.to_string(),
-            _ => return None,
-        };
-        (!text.is_empty()).then_some(text)
-    }).unwrap_or_default()
+    path.split('|')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .find_map(|p| {
+            let at = p.split('.').try_fold(v, |v, step| match step.parse::<usize>() {
+                Ok(n) if v.is_array() => v.get(n),
+                _ => v.get(step),
+            })?;
+            let text = match at {
+                Value::String(s) => s.trim().to_owned(),
+                Value::Number(n) => n.as_u64().map_or_else(|| n.to_string(), |n| n.to_string()),
+                Value::Bool(b) => b.to_string(),
+                _ => return None,
+            };
+            (!text.is_empty()).then_some(text)
+        })
+        .unwrap_or_default()
 }
 
 /// A length read as the mod says it is written: whole seconds, milliseconds, or `m:ss` and `h:mm:ss`.
@@ -420,7 +424,8 @@ impl ModService {
     fn credit(&self, item: &Value) -> String {
         let at = |path: &str| pick(item, path);
         let by = at(&self.hit.artist);
-        let title = format!("\"{}\"{}", at(&self.hit.title), if by.is_empty() { String::new() } else { format!(" by {by}") });
+        let title =
+            format!("\"{}\"{}", at(&self.hit.title), if by.is_empty() { String::new() } else { format!(" by {by}") });
         let lines = [title, at(&self.hit.licence), at(&self.hit.licence_url), at(&self.hit.page), self.terms.clone()];
         lines.into_iter().filter(|l| !l.is_empty()).map(|l| l + "\n").collect()
     }
@@ -444,11 +449,13 @@ impl ModService {
             (Value::Null, url)
         } else {
             let answer = self.json(&url, &headers)?;
-            let item = if self.item.is_empty() { answer } else { list_at(&answer, &self.item).cloned().unwrap_or_default() };
+            let item =
+                if self.item.is_empty() { answer } else { list_at(&answer, &self.item).cloned().unwrap_or_default() };
             let file = pick(&item, &self.file);
             (item, file)
         };
-        let (_, headers) = self.build(&Ask { headers: self.fetch.headers.clone(), ..Ask::default() }, &[("id", id)], &item);
+        let (_, headers) =
+            self.build(&Ask { headers: self.fetch.headers.clone(), ..Ask::default() }, &[("id", id)], &item);
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let part = to.with_extension("part");
         self.ask(&file, &headers, SONG_TIMEOUT, |r| copy(r, &part, going))?;
@@ -469,9 +476,9 @@ fn capped(r: &mut dyn Read) -> Result<Vec<u8>, String> {
 
 /// Whether `k` is one of an ask's query or header keys.
 fn ask_key(k: &str, ask: &str) -> bool {
-    k.strip_prefix(ask).and_then(|r| r.strip_prefix('.')).is_some_and(|r| {
-        r.strip_prefix("param.").or(r.strip_prefix("header.")).is_some_and(|n| !n.is_empty())
-    })
+    k.strip_prefix(ask)
+        .and_then(|r| r.strip_prefix('.'))
+        .is_some_and(|r| r.strip_prefix("param.").or(r.strip_prefix("header.")).is_some_and(|n| !n.is_empty()))
 }
 
 /// The value at a dotted path, kept as JSON.
@@ -633,7 +640,10 @@ mod tests {
         let hits = cc.hits(&serde_json::from_str(CC_ANSWER).unwrap());
         assert_eq!(hits.len(), 2);
         let h = &hits[0];
-        assert_eq!((h.id.as_str(), h.title.as_str(), h.artist.as_str(), h.seconds), ("46164", "A Foolish Game", "Madam Snowflake", 193));
+        assert_eq!(
+            (h.id.as_str(), h.title.as_str(), h.artist.as_str(), h.seconds),
+            ("46164", "A Foolish Game", "Madam Snowflake", 193)
+        );
         assert_eq!(hits[1].artist, "morgantj");
         let item: Value = serde_json::from_str::<Value>(CC_ANSWER).unwrap()[0].clone();
         assert!(cc.credit(&item).contains("Attribution (3.0)\nhttp://creativecommons.org/licenses/by/3.0/"));
@@ -651,7 +661,8 @@ mod tests {
     #[test]
     fn a_search_address_is_filled_in_and_encoded() {
         let cc = shipped(CC_MOD, CC_SERVICE);
-        let (url, _) = cc.build(&cc.search, &[("query", "drum & bass"), ("offset", "20"), ("limit", "20")], &Value::Null);
+        let (url, _) =
+            cc.build(&cc.search, &[("query", "drum & bass"), ("offset", "20"), ("limit", "20")], &Value::Null);
         assert!(url.starts_with("https://ccmixter.org/api/query?"), "{url}");
         assert!(url.contains("search=drum%20%26%20bass") && url.contains("offset=20"), "{url}");
     }

@@ -328,8 +328,7 @@ fn read(text: &str) -> u32 {
 /// Reads which services are hidden from `file` and tells the network gate every service's hosts; called once at
 /// start, before any service is asked.
 pub fn start(file: &Path) {
-    let gate: Vec<sugar_net::gate::Hosts> =
-        SPECS
+    let gate: Vec<sugar_net::gate::Hosts> = SPECS
         .iter()
         .map(|s| sugar_net::gate::Hosts { key: s.key.into(), hosts: s.hosts.iter().map(|h| (*h).into()).collect() })
         .collect();
@@ -401,7 +400,8 @@ mod tests {
         sugar_net::gate::seal(true);
         let mut hub = crate::hub::Hub::new(cache.clone());
         assert_eq!(in_use().count(), 0);
-        let hit = sugar_net::Hit { id: "abc".into(), title: "Song".into(), artist: "Artist".into(), ..Default::default() };
+        let hit =
+            sugar_net::Hit { id: "abc".into(), title: "Song".into(), artist: "Artist".into(), ..Default::default() };
         let (search, fetch) = (hub.searcher(), hub.fetcher());
         for sv in Service::ALL {
             assert!(search(sv, "song", None).is_err());

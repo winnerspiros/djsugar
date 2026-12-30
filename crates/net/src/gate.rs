@@ -86,9 +86,10 @@ pub fn seal(on: bool) {
 /// How many asks went out to a service, and how many the gate refused, since the app started.
 pub fn counted(key: &str) -> (u64, u64) {
     let d = door();
-    d.known.iter().position(|h| h.key == key).map_or((0, 0), |n| {
-        (ASKED[n].load(Ordering::Relaxed), REFUSED[n].load(Ordering::Relaxed))
-    })
+    d.known
+        .iter()
+        .position(|h| h.key == key)
+        .map_or((0, 0), |n| (ASKED[n].load(Ordering::Relaxed), REFUSED[n].load(Ordering::Relaxed)))
 }
 
 /// Why an ask was not made.

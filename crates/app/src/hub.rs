@@ -1660,7 +1660,11 @@ impl Hub {
     /// Opens a service's sign-in, or signs out of it, from Settings: as its tab would, whichever tab is shown.
     pub fn sign_in_to(&mut self, sv: Service, out: bool) {
         let shown = std::mem::replace(&mut self.service, sv);
-        if out { self.sign_out() } else { self.sign_in() }
+        if out {
+            self.sign_out()
+        } else {
+            self.sign_in()
+        }
         self.service = shown;
     }
 
