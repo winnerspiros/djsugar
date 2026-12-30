@@ -2411,13 +2411,13 @@ fn let_go(data: &'static [u8]) {
     let _ = data;
 }
 
-/// Whether the phone may turn upright for the view shown: only Listen and Games lay themselves out for it,
-/// every other mode turns the phone on its side.
+/// Whether the phone may turn upright for the view shown: only Listen lays itself out for it; every other mode,
+/// Games with karaoke and Extra too, turns the phone on its side.
 fn may_stand(s: &State) -> bool {
-    !s.mini && matches!(s.view, state::View::Lib | state::View::Games | state::View::Extra)
+    !s.mini && s.view == state::View::Lib
 }
 
-/// The device scale a page is drawn at: the upright pages (the player and Games) share the phone's own larger
+/// The device scale a page is drawn at: the upright page (the player) shares the phone's own larger
 /// density, so long as the short side keeps room for a page; a tablet or desktop window keeps its bar's room.
 pub(crate) fn page_device(s: &State, device: f32, boost: f32, pixels: (u32, u32)) -> f32 {
     let wide = pixels.0 as f32 / device >= 1100.0;
@@ -2514,12 +2514,12 @@ mod stand_tests {
 
     /// Listen and Games are laid out for the tall shape; every other mode turns the phone.
     #[test]
-    fn the_phone_stands_for_listen_and_games_only() {
+    fn the_phone_stands_for_listen_only() {
         let mut s = State::new(None, |_| None, None, 48_000);
         for (view, stands) in [
             (View::Lib, true),
-            (View::Games, true),
-            (View::Extra, true),
+            (View::Games, false),
+            (View::Extra, false),
             (View::Dj, false),
             (View::Wave, false),
             (View::Fx, false),
