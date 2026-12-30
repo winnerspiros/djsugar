@@ -450,9 +450,12 @@ pub enum Target {
     BleSearch,
     /// Takes in a mapping file.
     MapImport,
-    /// A skin in the DJ (0) or player (1) list worn, or deleted: a first tap asks, the second deletes.
-    SkinWear(u8, u16),
-    SkinDelete(u8, u16),
+    /// The DJ (0) or player (1) skin menu opened, or the skin that part wears deleted: a first tap asks, the
+    /// second deletes.
+    SkinPick(u8),
+    SkinDelete(u8),
+    /// The Extra tab, on its skins.
+    SkinsMore,
     /// The DJ (0) or player (1) skin written to a file to edit or hand on.
     SkinExport(u8),
     /// Default worn on both parts.
@@ -1318,6 +1321,8 @@ pub enum PageMenu {
     Country(Option<u8>),
     /// The mapping of the nth controller plugged in.
     Mapping(u8),
+    /// The skins the DJ screens (0) or the player (1) can wear.
+    Skin(u8),
 }
 
 /// The first letters of the countries' names, each once, in order.
@@ -10971,6 +10976,18 @@ impl State {
     }
 
     /// Writes what `part` wears as a `.djsskin` where the DJ picks: Default's is every key, to start from.
+    /// The nth skin of a part's menu worn, or why it cannot be.
+    fn wear_listed(&mut self, part: u8, n: usize) {
+        let part = crate::skin::Part::BOTH[usize::from(part.min(1))];
+        let Some(l) = self.skins.listed[part as usize].get(n).cloned() else { return };
+        self.skin_sure = None;
+        if let Some(why) = l.broken {
+            self.status = Some(format!("{}: {why}", l.name));
+        } else if let Err(why) = self.skins.wear(part, &l.id) {
+            self.status = Some(format!("Could not wear {}: {why}", l.name));
+        }
+    }
+
     fn export_skin(&mut self, part: crate::skin::Part) {
         let Some(dir) = Self::import_dir() else { return };
         if self.choosing {
@@ -11117,6 +11134,7 @@ impl State {
                     crate::flow::audience::choose_country(Some(code));
                 }
             }
+            PageMenu::Skin(part) => self.wear_listed(part, n),
             PageMenu::Mic => {
                 let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
                 let next = match n {
@@ -13159,26 +13177,26 @@ impl State {
                 self.app_menu = false;
                 self.import_mapping();
             }
-            Target::SkinWear(part, n) => {
-                let part = crate::skin::Part::BOTH[usize::from(part.min(1))];
-                let Some(l) = self.skins.listed[part as usize].get(usize::from(n)).cloned() else { return };
-                self.skin_sure = None;
-                if let Some(why) = l.broken {
-                    self.status = Some(format!("{}: {why}", l.name));
-                } else if let Err(why) = self.skins.wear(part, &l.id) {
-                    self.status = Some(format!("Could not wear {}: {why}", l.name));
-                }
-            }
-            Target::SkinDelete(part, n) => {
-                let Some(l) = self.skins.listed[usize::from(part.min(1))].get(usize::from(n)).cloned() else { return };
-                if self.skin_sure.as_deref() == Some(l.id.as_str()) {
+            Target::SkinPick(part) => self.open_page_menu(PageMenu::Skin(part), t),
+            Target::SkinDelete(part) => {
+                let w = self.skins.worn(crate::skin::Part::BOTH[usize::from(part.min(1))]);
+                let (id, name) = (w.id.clone(), w.skin.name.clone());
+                if self.skin_sure.as_deref() == Some(id.as_str()) {
                     self.skin_sure = None;
-                    self.status = Some(match self.skins.delete(&l.id) {
-                        Ok(()) => format!("Deleted {}", l.name),
+                    self.status = Some(match self.skins.delete(&id) {
+                        Ok(()) => format!("Deleted {name}"),
                         Err(why) => why,
                     });
                 } else {
-                    self.skin_sure = Some(l.id);
+                    self.skin_sure = Some(id);
+                }
+            }
+            Target::SkinsMore => {
+                self.prefs = None;
+                self.page_menu = None;
+                self.press(Target::View(View::Extra), x, y);
+                if let Some(n) = self.extra.tabs().iter().position(|&k| k == crate::extra::catalogue::Kind::Skin) {
+                    self.extra_tap(crate::extra::Tap::Tab(n as u8));
                 }
             }
             Target::SkinExport(part) => self.export_skin(crate::skin::Part::BOTH[usize::from(part.min(1))]),

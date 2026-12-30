@@ -269,8 +269,9 @@ fn skins(out: &Path) {
     ];
     let screens = [
         ("desktop", 1920, 1080, 1.0),
-        ("phone", 2400, 1080, 2.625 * 0.45),
-        ("phone-upright", 1080, 2400, 2.625 * 0.45),
+        ("laptop", 1366, 768, 1.0),
+        ("phone", 2316, 1080, 2.625 * 0.45),
+        ("phone-upright", 1080, 2316, 2.625 * 0.45),
     ];
     for (look, dj, player) in &looks {
         std::fs::write(data.join("skins/chosen.txt"), format!("dj = {dj}\nplayer = {player}\n")).expect("chosen");
@@ -299,24 +300,29 @@ fn skins(out: &Path) {
             if name != "phone-upright" {
                 ui.tap("View(Dj)");
                 ui.render(&mut r);
-                ui.key(Key::Escape, Mods::default());
-                for (tap, shot) in [
-                    ("AppMenu", ""),
-                    ("Submenu(1)", ""),
-                    ("Prefs(0)", ""),
-                    ("Prefs(7)", "appearance"),
-                    ("Prefs(5)", ""),
-                ] {
-                    ui.tap(tap);
-                    settle(&mut ui, &mut r);
-                    if !shot.is_empty() {
-                        save(&r, &out.join(format!("skin-{look}-{name}-{shot}.png")));
-                    }
-                }
-                ui.drag("PrefsScroll", 0.0, -4000.0);
-                settle(&mut ui, &mut r);
-                save(&r, &out.join(format!("skin-{look}-{name}-myfiles.png")));
             }
+            ui.key(Key::Escape, Mods::default());
+            for (tap, shot) in [
+                ("AppMenu", ""),
+                ("Prefs(0)", ""),
+                ("Prefs(7)", "appearance"),
+                ("SkinPick(0)", "appearance-menu"),
+                ("PrefsClose", ""),
+            ] {
+                ui.tap(tap);
+                settle(&mut ui, &mut r);
+                if !shot.is_empty() {
+                    save(&r, &out.join(format!("skin-{look}-{name}-{shot}.png")));
+                }
+            }
+            ui.drag("PrefsScroll", 0.0, -4000.0);
+            settle(&mut ui, &mut r);
+            save(&r, &out.join(format!("skin-{look}-{name}-appearance-end.png")));
+            ui.tap("Prefs(5)");
+            settle(&mut ui, &mut r);
+            ui.drag("PrefsScroll", 0.0, -4000.0);
+            settle(&mut ui, &mut r);
+            save(&r, &out.join(format!("skin-{look}-{name}-myfiles.png")));
         }
     }
 }

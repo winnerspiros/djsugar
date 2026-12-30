@@ -253,12 +253,6 @@ pub fn overlay(p: &mut Painter, s: &mut State, w: f32, h: f32) {
         s.skins.looked_for = s.prefs;
         s.skins.look_again();
     }
-    for (part, head) in ["DJ SKIN", "PLAYER SKIN"].into_iter().enumerate() {
-        if let Some(at) = rows.iter().position(|r| matches!(r, Row::Heading(h) if *h == head)) {
-            let n = s.skins.listed[part].len().min(usize::from(u16::MAX));
-            rows.splice(at + 1..at + 1, (0..n).map(|i| Row::Skin(part as u8, i as u16)));
-        }
-    }
     if let Some(n) = s.skins.listing
         && let Some(at) = rows.iter().position(|r| matches!(r, Row::Folder(f) if *f == n))
     {
@@ -488,11 +482,13 @@ fn row_h(p: &Painter, row: &Row, narrow: bool, w: f32) -> f32 {
         | Row::Country(..)
         | Row::Clock(..)
         | Row::Own(..)
-        | Row::Skin(..)
         | Row::Folder(..)
         | Row::File(..)
         | Row::Fx(..) => 44.0,
         Row::Pads(..) => 58.0,
+        Row::SkinPick(_) => SKIN_PICK_H,
+        Row::SkinCard => skin_card_h(w),
+        Row::SkinActions => skin_actions_h(w),
         Row::Route(_) => 56.0,
         Row::Rescan | Row::Look | Row::Picked | Row::Unbind | Row::Action(..) | Row::BindFind | Row::BindAsk => 52.0,
         Row::Updates => updates_h(&crate::update::now()),
@@ -742,25 +738,152 @@ fn info(p: &mut Painter, r: Rect, title: Style, small: Style, label: &str, value
     h
 }
 
-/// A skin in a part's list: its name and maker, whether it is worn, and Delete when it is the user's own.
-fn skin_row(p: &mut Painter, s: &mut State, r: Rect, part: u8, n: u16) -> f32 {
-    let Some(l) = s.skins.listed[usize::from(part.min(1))].get(usize::from(n)).cloned() else { return 0.0 };
-    let worn = l.broken.is_none() && s.skins.worn(crate::skin::Part::BOTH[usize::from(part.min(1))]).id == l.id;
-    let title = Style::new(13.0, Weight::Regular, if worn { theme::ACCENT } else { theme::TEXT });
-    let note = match (&l.broken, worn) {
-        (Some(why), _) => format!("Skipped: {why}"),
-        (None, true) => "Worn".into(),
-        (None, false) if l.author.is_empty() => String::new(),
-        (None, false) => format!("by {}", l.author),
-    };
-    let bw = if l.path.is_some() { 80.0 } else { 0.0 };
-    hit(s, Rect::new(r.x, r.y, r.w - bw, 44.0), Target::SkinWear(part, n));
-    let room = Rect::new(r.x, r.y, r.w - bw - if bw > 0.0 { 8.0 } else { 0.0 }, r.h);
-    info(p, room, title, small_style(), &l.name, &note);
-    if l.path.is_some() {
-        let sure = s.skin_sure.as_deref() == Some(l.id.as_str());
-        let b = Rect::new(r.x + r.w - bw, r.y + 8.0, bw, 28.0);
-        let t = Target::SkinDelete(part, n);
+/// The skin pickers' rows, and the preview card at its widest.
+const SKIN_PICK_H: f32 = 60.0;
+const SKIN_CARD_W: f32 = 520.0;
+/// How wide the actions' row must be for the most buttons it can have and the link on one line.
+const SKIN_ACTIONS_W: f32 = 700.0;
+
+/// The actions' row: one line, or narrower two, the link on the second.
+fn skin_actions_h(w: f32) -> f32 {
+    if w >= SKIN_ACTIONS_W { 56.0 } else { 94.0 }
+}
+
+fn skin_card_h(w: f32) -> f32 {
+    w.min(SKIN_CARD_W) * 9.0 / 16.0 * 0.62 + 28.0
+}
+
+/// What a part's skin is: who made it and whether it came with the app.
+fn skin_note(w: &crate::skin::store::Worn) -> String {
+    let came = if w.imported() { "Imported" } else { "Built in" };
+    match w.skin.author.trim() {
+        "" => came.to_owned(),
+        by => format!("{came} \u{b7} by {by}"),
+    }
+}
+
+/// A part's skin as a menu of every skin it can wear, its colours beside its name.
+fn skin_pick_row(p: &mut Painter, s: &mut State, r: Rect, part: u8, (title, small): (Style, Style)) -> f32 {
+    let w = s.skins.worn(crate::skin::Part::BOTH[usize::from(part.min(1))]);
+    let (name, inks, note) =
+        (w.skin.name.clone(), w.skin.swatch(crate::skin::Part::BOTH[usize::from(part.min(1))]), skin_note(w));
+    let fw = (r.w * 0.55).min(320.0);
+    let words = r.w - fw - 16.0;
+    p.text_in(r.x, r.y + 25.0, words, title, ["DJ screens", "Player"][usize::from(part.min(1))]);
+    p.text_in(r.x, r.y + 43.0, words, small, &note);
+    let field = Rect::new(r.x + r.w - fw, r.y + 14.0, fw, 32.0);
+    dropdown_inked(p, s, field, title, &name, Target::SkinPick(part), Some(inks));
+    p.rect(r.x, r.y + SKIN_PICK_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    SKIN_PICK_H
+}
+
+/// The DJ screens' skin as a card: its preview picture, or two decks and a mixer drawn in its colours.
+fn skin_card(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+    let h = skin_card_h(r.w);
+    let card = Rect::new(r.x, r.y + 14.0, r.w.min(SKIN_CARD_W), h - 28.0);
+    let w = &s.skins.dj;
+    match &w.skin.preview {
+        Some(pic) => {
+            use std::hash::{Hash, Hasher};
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            ("skin preview", &w.id, s.skins.rev).hash(&mut hs);
+            let key = hs.finish() | 1;
+            let want = card.w / card.h;
+            let (pw, ph) = (pic.w as f32, pic.h as f32);
+            let cut = if pw / ph > want {
+                let cw = ph * want;
+                [((pw - cw) * 0.5) as u16, 0, cw as u16, pic.h as u16]
+            } else {
+                let ch = pw / want;
+                [0, ((ph - ch) * 0.5) as u16, pic.w as u16, ch as u16]
+            };
+            let at = (card.x, card.y, card.w, card.h);
+            if !p.picture_cut(key, cut, at, 0.0, rgb(0xffffff)) {
+                p.pictures.set(key, pic.w as usize, pic.h as usize, &pic.rgba);
+                p.picture_cut(key, cut, at, 0.0, rgb(0xffffff));
+            }
+        }
+        None => mini_decks(p, &w.skin.dj, card),
+    }
+    p.outlined(card.x, card.y, card.w, card.h, 8.0, 0, 1.0, theme::BORDER);
+    h
+}
+
+/// Two decks and a mixer between them, with waveforms over them, in a DJ look's own colours.
+fn mini_decks(p: &mut Painter, look: &crate::skin::Look, c: Rect) {
+    let ink = |k: &str| theme::as_is(look.colour(crate::skin::Part::Dj, k).unwrap_or(0));
+    p.rect(c.x, c.y, c.w, c.h, 8.0, ink("background"));
+    let pad = c.h * 0.07;
+    let wave = Rect::new(c.x + pad, c.y + pad, c.w - 2.0 * pad, c.h * 0.26);
+    p.rect(wave.x, wave.y, wave.w, wave.h, 4.0, ink("well"));
+    let bands = ["wave.low", "wave.mid", "wave.high", "wave.top"];
+    let bars = 48;
+    let bw = wave.w / bars as f32;
+    for i in 0..bars {
+        let v = (i as f32 * 0.7).sin().abs() * 0.6 + (i as f32 * 0.23).cos().abs() * 0.4;
+        for (k, band) in bands.iter().enumerate() {
+            let bh = wave.h * 0.8 * v * (1.0 - k as f32 * 0.22);
+            p.rect(wave.x + i as f32 * bw, wave.y + (wave.h - bh) / 2.0, (bw - 1.0).max(1.0), bh, 0.0, ink(band));
+        }
+    }
+    let top = wave.y + wave.h + pad;
+    let (dh, mw) = (c.y + c.h - pad - top, c.w * 0.2);
+    let dw = (c.w - 2.0 * pad - mw - 2.0 * pad) / 2.0;
+    for (k, deck) in ["deck.a", "deck.b"].into_iter().enumerate() {
+        let x = c.x + pad + k as f32 * (dw + mw + 2.0 * pad);
+        p.rect(x, top, dw, dh, 6.0, ink("panel"));
+        p.rect(x, top, dw, 4.0, 2.0, ink(deck));
+        let jog = dh * 0.32;
+        let (jx, jy) = (x + dw * 0.32, top + dh * 0.55);
+        p.rect(jx - jog, jy - jog, jog * 2.0, jog * 2.0, jog, ink("control"));
+        p.rect(jx - jog * 0.25, jy - jog * 0.25, jog * 0.5, jog * 0.5, jog * 0.25, ink(deck));
+        for b in 0..2 {
+            let bx = x + dw * 0.66;
+            let by = top + dh * (0.3 + b as f32 * 0.32);
+            p.rect(bx, by, dw * 0.26, dh * 0.2, 4.0, if b == 0 { ink("accent") } else { ink("raised") });
+        }
+    }
+    let mx = c.x + pad + dw + pad;
+    p.rect(mx, top, mw, dh, 6.0, ink("panel"));
+    for (k, deck) in ["deck.a", "deck.b"].into_iter().enumerate() {
+        let fx = mx + mw * (0.3 + k as f32 * 0.4);
+        p.rect(fx - 1.5, top + dh * 0.15, 3.0, dh * 0.55, 1.5, ink("well"));
+        p.rect(fx - 6.0, top + dh * 0.35, 12.0, 6.0, 2.0, ink(deck));
+    }
+    p.rect(mx + mw * 0.2, top + dh * 0.82, mw * 0.6, 3.0, 1.5, ink("well"));
+    p.rect(mx + mw * 0.45, top + dh * 0.82 - 3.5, 8.0, 10.0, 2.0, ink("text"));
+}
+
+/// Import, Export and Delete for the skins worn, Default for both, and the way to more skins in Extra.
+fn skin_actions(p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+    let st = Style::new(12.0, Weight::Semibold, theme::TEXT);
+    let (dj, player) = (&s.skins.dj, &s.skins.player);
+    let same = dj.id == player.id;
+    let mut buttons: Vec<(String, Target, bool)> = vec![("Import".into(), Target::SkinImport, false)];
+    if same {
+        buttons.push(("Export".into(), Target::SkinExport(0), false));
+    } else {
+        buttons.push(("Export DJ".into(), Target::SkinExport(0), false));
+        buttons.push(("Export player".into(), Target::SkinExport(1), false));
+    }
+    // One Delete, for the DJ screens' skin when it is the user's, else the player's; it names the skin to ask.
+    if let Some((k, w)) = [dj, player].into_iter().enumerate().find(|(_, w)| w.imported()) {
+        let sure = s.skin_sure.as_deref() == Some(w.id.as_str());
+        let name: String = w.skin.name.chars().take(16).collect();
+        let label = if sure { format!("Delete {name}?") } else { "Delete".into() };
+        buttons.push((label, Target::SkinDelete(k as u8), sure));
+    }
+    buttons.push(("Back to Default".into(), Target::SkinReset, false));
+    let more = "Get more skins \u{203a}";
+    let link = Style::new(12.5, Weight::Semibold, theme::ACCENT);
+    let lw = p.text_width(link, more) + 8.0;
+    let (mut x, mut y) = (r.x, r.y + 12.0);
+    for (label, t, sure) in buttons {
+        let bw = (p.text_width(st, &label) + 26.0).min(r.w);
+        if x > r.x && x + bw > r.x + r.w {
+            (x, y) = (r.x, y + 38.0);
+        }
+        let b = Rect::new(x, y, bw, 30.0);
         let fill = if sure {
             theme::ACCENT
         } else if s.pressed(t) {
@@ -769,10 +892,24 @@ fn skin_row(p: &mut Painter, s: &mut State, r: Rect, part: u8, n: u16) -> f32 {
             theme::CONTROL
         };
         p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, theme::BORDER);
-        theme::centred(p, b, Style::new(12.0, Weight::Semibold, theme::TEXT), if sure { "Delete?" } else { "Delete" });
+        theme::centred(p, b, st, &label);
         hit(s, b, t);
+        x += bw + 8.0;
     }
-    44.0
+    // Narrow, the link sits under the buttons, or after them on the second line they wrapped onto.
+    let b = if r.w >= SKIN_ACTIONS_W || y > r.y + 12.0 {
+        Rect::new(r.x + r.w - lw, y, lw, 30.0)
+    } else {
+        Rect::new(r.x - 4.0, y + 38.0, lw, 30.0)
+    };
+    if s.pressed(Target::SkinsMore) {
+        p.rect(b.x, b.y, b.w, b.h, 6.0, theme::PRESSED);
+    }
+    p.text(b.x + 4.0, b.y + 19.5, link, more);
+    hit(s, b, Target::SkinsMore);
+    let h = skin_actions_h(r.w);
+    p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+    h
 }
 
 /// One of the user's folders: what it is for, how many files it holds and how many were skipped, and Open.
@@ -933,7 +1070,9 @@ fn row_at(p: &mut Painter, s: &mut State, r: Rect, row: &Row, narrow: bool) -> f
             p.rect(r.x, r.y + 43.0, r.w, 1.0, 0.0, theme::SEPARATOR);
             44.0
         }
-        Row::Skin(part, n) => skin_row(p, s, r, *part, *n),
+        Row::SkinPick(part) => skin_pick_row(p, s, r, *part, (title, small)),
+        Row::SkinCard => skin_card(p, s, r),
+        Row::SkinActions => skin_actions(p, s, r),
         Row::Folder(n) => folder_row(p, s, r, *n),
         Row::File(n, i) => file_row(p, s, r, *n, *i),
         Row::Bluetooth(label, value) => info(p, r, title, small, label, value),
@@ -1345,10 +1484,19 @@ fn pads_row(p: &mut Painter, s: &mut State, r: Rect, small: Style, d: usize, ban
 
 /// A field showing what is picked, with a mark that it opens a menu.
 fn dropdown(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: Target) {
+    dropdown_inked(p, s, b, st, text, t, None);
+}
+
+/// A [`dropdown`], with a skin's colours before its words when given.
+fn dropdown_inked(p: &mut Painter, s: &mut State, b: Rect, st: Style, text: &str, t: Target, inks: Option<[u32; 5]>) {
     let open = s.page_menu.is_some_and(|m| m.0 == menu_of(t));
     let fill = if s.pressed(t) { theme::PRESSED } else { theme::CONTROL };
     p.outlined(b.x, b.y, b.w, b.h, 6.0, fill, 1.0, if open { theme::ACCENT } else { theme::BORDER });
-    p.text_in(b.x + 9.0, b.y + b.h / 2.0 + 4.5, b.w - 30.0, st, text);
+    let tx = match inks {
+        Some(inks) => b.x + 20.0 + theme::inks_strip(p, (b.x + 10.0, b.y + b.h / 2.0 - 6.0), 12.0, &inks),
+        None => b.x + 9.0,
+    };
+    p.text_in(tx, b.y + b.h / 2.0 + 4.5, b.x + b.w - 21.0 - tx, st, text);
     let (cx, cy) = (b.x + b.w - 13.0, b.y + b.h / 2.0);
     p.line((cx - 4.0, cy - 2.0), (cx, cy + 2.0), 1.4, theme::DIM);
     p.line((cx, cy + 2.0), (cx + 4.0, cy - 2.0), 1.4, theme::DIM);
@@ -1372,6 +1520,7 @@ fn menu_of(t: Target) -> PageMenu {
         Target::ClockPick => PageMenu::Clock,
         Target::CountryPick => PageMenu::Country(None),
         Target::CtlMenu(i) => PageMenu::Mapping(i),
+        Target::SkinPick(part) => PageMenu::Skin(part),
         _ => PageMenu::Mic,
     }
 }
@@ -1459,6 +1608,24 @@ fn page_menu(p: &mut Painter, s: &mut State, w: f32, h: f32) {
                 })
                 .collect()
         }
+        PageMenu::Skin(part) => {
+            let part = usize::from(part.min(1));
+            let now = &s.skins.worn(crate::skin::Part::BOTH[part]).id;
+            s.skins.listed[part]
+                .iter()
+                .take(250)
+                .enumerate()
+                .map(|(k, l)| {
+                    let tag = match (&l.broken, &l.path) {
+                        (Some(_), _) => "Does not read",
+                        (None, Some(_)) => "Imported",
+                        (None, None) => "Built in",
+                    };
+                    let mark = if l.id == *now { Mark::Check(true) } else { Mark::Inks(l.swatch) };
+                    Line::item(l.name.clone(), pick(k)).mark(mark).hint(tag).enabled(l.broken.is_none())
+                })
+                .collect()
+        }
         PageMenu::Mic => {
             let now = crate::settings::mic_device();
             let names: Vec<String> = djsugar_engine::input_devices().into_iter().map(|d| d.name).collect();
@@ -1538,5 +1705,81 @@ mod tests {
         let short = settings::spec(Opt::SampleRate).detail;
         assert_eq!(note_lines(&p, small_style(), tw, short), 1);
         assert_eq!(note_line(&p, small_style(), 1.0, "Word"), 1, "a word wider than the line still moves on");
+    }
+
+    fn skins_in(test: &str) -> (State, std::path::PathBuf) {
+        let root = crate::skin::store::tests::folder_for(&format!("appearance-{test}"));
+        let dir = root.join("skins/dj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let skin = crate::mods::zip::write(&[("skin.txt", b"name = Aqua\n[dj]\naccent = #00ffee".as_slice())]);
+        std::fs::write(dir.join("aqua.djsskin"), skin).unwrap();
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.skins = crate::skin::store::Skins::load(Some(root.clone()), false);
+        s.skins.look_again();
+        (s, root)
+    }
+
+    fn appearance(s: &mut State) {
+        let mut p = painter();
+        s.prefs = Some(7);
+        for _ in 0..3 {
+            s.tick();
+            p.begin(1.0);
+            crate::sugar::paint(&mut p, s, 1366.0, 768.0);
+        }
+    }
+
+    #[test]
+    fn the_skin_menu_lists_the_built_ins_then_the_imported_ones() {
+        let (s, root) = skins_in("menu");
+        let dj: Vec<(&str, bool)> = s.skins.listed[0].iter().map(|l| (l.name.as_str(), l.path.is_some())).collect();
+        assert_eq!(dj, [("Default", false), ("True OLED", false), ("Sugar Donut", false), ("Aqua", true)]);
+        assert_eq!(s.skins.listed[0][3].swatch[2], 0x00ffee, "the strip shows the skin's own accent");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_skin_chosen_from_the_menu_is_worn_and_kept_for_the_next_launch() {
+        let (mut s, root) = skins_in("pick");
+        appearance(&mut s);
+        s.press(Target::SkinPick(0), 0.0, 0.0);
+        assert_eq!(s.page_menu.map(|m| m.0), Some(PageMenu::Skin(0)));
+        let n = s.skins.listed[0].iter().position(|l| l.id == "aqua.djsskin").unwrap();
+        s.press(Target::MenuPick(n as u8), 0.0, 0.0);
+        assert_eq!(s.skins.dj.id, "aqua.djsskin");
+        for _ in 0..300 {
+            s.skins.drawn();
+        }
+        assert_eq!(s.skins.player.id, "default", "the player keeps its own skin");
+        let again = crate::skin::store::Skins::load(Some(root.clone()), false);
+        assert_eq!(again.dj.id, "aqua.djsskin");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_is_offered_only_for_an_imported_skin_and_asks_first() {
+        let (mut s, root) = skins_in("delete");
+        appearance(&mut s);
+        assert!(s.rect_of(Target::SkinDelete(0)).is_none(), "a built-in skin cannot be deleted");
+        assert!(s.rect_of(Target::SkinsMore).is_some() && s.rect_of(Target::SkinImport).is_some());
+        s.skins.wear(crate::skin::Part::Dj, "aqua.djsskin").unwrap();
+        appearance(&mut s);
+        assert!(s.rect_of(Target::SkinDelete(0)).is_some());
+        s.press(Target::SkinDelete(0), 0.0, 0.0);
+        assert_eq!(s.skins.dj.id, "aqua.djsskin", "the first tap only asks");
+        s.press(Target::SkinDelete(0), 0.0, 0.0);
+        assert_eq!(s.skins.dj.id, "default");
+        assert!(!root.join("skins/dj/aqua.djsskin").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn get_more_skins_opens_the_extra_tab_on_its_skins() {
+        let (mut s, root) = skins_in("more");
+        appearance(&mut s);
+        s.press(Target::SkinsMore, 0.0, 0.0);
+        assert!(s.prefs.is_none());
+        assert_eq!(s.view, View::Extra);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

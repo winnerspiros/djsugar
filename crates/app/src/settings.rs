@@ -946,7 +946,8 @@ impl Settings {
     }
 }
 
-/// The app's skins, as `Opt::Skin` picks them.
+/// The two looks the saved `skin` setting picked before skins were files: read once at launch, to wear True
+/// OLED. The Appearance page's skin menus pick from every skin now.
 pub const SKINS: [&str; 2] = ["Default", "True OLED"];
 
 /// The large waveforms' looks, as `Opt::WaveLook` picks them.
@@ -1037,8 +1038,12 @@ pub enum Row {
     Updates,
     /// An installed service mod, by its place: what it is, its key when it needs one, Hide and Remove.
     ModService(u8),
-    /// A skin for the DJ screens (0) or the player (1), by its place in that list: tapped, it is worn.
-    Skin(u8, u16),
+    /// The skin the DJ screens (0) or the player (1) wear, in a menu of every skin that part can wear.
+    SkinPick(u8),
+    /// The DJ screens' skin, its preview or a small drawing in its colours.
+    SkinCard,
+    /// Import, export, delete and Default, and the way to more skins.
+    SkinActions,
     /// One of the folders the user's things are kept in, by its place: how many it holds, and opening it.
     Folder(u8),
     /// The nth file of an opened folder, with Export.
@@ -1293,21 +1298,21 @@ pub fn page(
             ]
         }
         6 => vec![
-            Row::Heading("DJ SKIN"),
-            Row::Heading("PLAYER SKIN"),
-            Row::Action(crate::state::Target::SkinImport, "Import a skin".into()),
-            Row::Action(crate::state::Target::SkinExport(0), "Export the DJ skin".into()),
-            Row::Action(crate::state::Target::SkinExport(1), "Export the player skin".into()),
-            Row::Action(crate::state::Target::SkinReset, "Back to Default".into()),
-            Row::Heading("SIZE"),
+            Row::Heading("SKIN"),
+            Row::SkinPick(0),
+            Row::SkinPick(1),
+            Row::SkinCard,
+            Row::SkinActions,
+            Row::Heading("SCREEN"),
             Row::Opt(Opt::UiScale),
             Row::Opt(Opt::LockRotation),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             Row::Opt(Opt::Edges),
+            Row::Opt(Opt::WaveLook),
+            Row::Heading("MOTION AND TOUCH"),
             Row::Opt(Opt::Calm),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             Row::Opt(Opt::Haptics),
-            Row::Opt(Opt::WaveLook),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),
             Row::Heading("LYRICS"),
@@ -1914,6 +1919,15 @@ mod tests {
         assert_eq!(super::Settings::parse("oled=0\n").get(super::Opt::Skin), 0);
         let skin = super::Settings::parse("skin=1\n").get(super::Opt::Skin);
         assert_eq!(super::SKINS[usize::from(skin)], "True OLED");
+    }
+
+    #[test]
+    fn settings_saved_with_the_old_skin_menu_still_wear_true_oled() {
+        let old = super::Settings::parse("skin=1\n");
+        let root = crate::skin::store::tests::folder_for("old-menu");
+        let skins = crate::skin::store::Skins::load(Some(root.clone()), old.get(super::Opt::Skin) == 1);
+        assert_eq!((skins.dj.id.as_str(), skins.player.id.as_str()), ("oled", "oled"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
