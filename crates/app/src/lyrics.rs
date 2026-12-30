@@ -1,8 +1,8 @@
 pub mod edit;
 
+use crate::hub::Service;
 use djsugar_engine::lyrics::{self as lrc, Line};
 use djsugar_engine::word_timing::CHECKED;
-use crate::hub::Service;
 
 /// A track's lyrics: LRC, enhanced LRC timed by word, or plain text.
 #[derive(Debug, Default)]
@@ -942,7 +942,8 @@ fn fetch(video: Option<&str>, artist: &str, title: &str, seconds: f64, refused: 
     let tidal = named.clone().filter(|_| gives(Service::Tidal)).map(|(a, t)| started(move || tidal(&a, &t, seconds)));
     let spotify = first.clone().filter(|_| gives(Service::Spotify));
     let spotify = spotify.map(|(a, t)| started(move || crate::spotify::words(&a, &t, seconds)));
-    let instagram = named.filter(|_| gives(Service::Instagram)).map(|(a, t)| started(move || instagram(&a, &t, seconds)));
+    let instagram =
+        named.filter(|_| gives(Service::Instagram)).map(|(a, t)| started(move || instagram(&a, &t, seconds)));
     let under = {
         let (video, name) = (video.map(str::to_owned), first.clone().filter(|n| !n.0.is_empty() && tube));
         started(move || if tube { written(video.as_deref(), name.as_ref(), seconds) } else { Written::default() })

@@ -448,7 +448,12 @@ mod tests {
         assert!(crate::spotify::account().is_none());
         assert!(crate::potoken::mint("abc", "", true).is_err());
         let _ = crate::lyrics::find(&cache.join("song.mp3"), "Artist", "Song", 200.0, true);
-        let ask = crate::flow::meta::Ask { artist: "Artist".into(), title: "Song".into(), seconds: 200.0, ..Default::default() };
+        let ask = crate::flow::meta::Ask {
+            artist: "Artist".into(),
+            title: "Song".into(),
+            seconds: 200.0,
+            ..Default::default()
+        };
         let _ = crate::flow::meta::fetch(&ask, &cache, Some("{}"));
         let found = crate::video::hunt::hunt(&Unasked, &hit, "abc");
         assert!(found.id.is_none() && found.asks == 0);

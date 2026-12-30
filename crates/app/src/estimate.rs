@@ -210,7 +210,8 @@ fn measure(artist: &str, title: &str, name: &str) -> Option<Guess> {
         let found = Some(()).filter(|_| shown(crate::hub::Service::Deezer));
         let found = found.and_then(|_| sugar_net::preview::mp3(artist, title)).map(|b| (b, "mp3"));
         let apple = || Some(()).filter(|_| shown(crate::hub::Service::AppleMusic));
-        let found = found.or_else(|| apple().and_then(|_| sugar_net::apple::preview(artist, title)).map(|b| (b, "m4a")));
+        let found =
+            found.or_else(|| apple().and_then(|_| sugar_net::apple::preview(artist, title)).map(|b| (b, "m4a")));
         let fetched = began.elapsed();
         let heard = found.and_then(|(bytes, ext)| {
             // One measured at a time, and none while a deck loads: a track being got and analysed comes first.

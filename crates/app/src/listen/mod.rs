@@ -1620,16 +1620,13 @@ pub(crate) fn covers_coming(s: &State) -> bool {
 /// way out and the way to keep it.
 pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     use crate::state::Shelf;
-    let Some(what) = s
-        .naming
-        .filter(|_| {
-            s.view == View::Lib
-                || s.naming_mix.is_some()
-                || s.naming_lastfm
-                || s.naming_singer.is_some()
-                || s.naming_key.is_some()
-        })
-    else {
+    let Some(what) = s.naming.filter(|_| {
+        s.view == View::Lib
+            || s.naming_mix.is_some()
+            || s.naming_lastfm
+            || s.naming_singer.is_some()
+            || s.naming_key.is_some()
+    }) else {
         return;
     };
     p.layer();

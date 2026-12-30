@@ -1144,7 +1144,11 @@ fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Styl
             let set = if m.user_key().is_empty() { "Enter key" } else { "Change key" };
             right = row_button(p, s, r, right, Target::ModKey(n), set);
             let what = if label.is_empty() { "key" } else { label.as_str() };
-            if m.user_key().is_empty() { format!("Needs its {what}: Enter key says where it is free") } else { format!("{what} kept") }
+            if m.user_key().is_empty() {
+                format!("Needs its {what}: Enter key says where it is free")
+            } else {
+                format!("{what} kept")
+            }
         }
     };
     let tw = (right - r.x).max(60.0);
@@ -1499,9 +1503,15 @@ mod tests {
             s.naming_lastfm = true;
             p.begin(scale);
             crate::sugar::paint(&mut p, &mut s, w, h);
-            let done = s.hits.iter().rev().find(|h| h.target == Target::NameDone(true)).expect("the window is drawn").rect;
+            let done =
+                s.hits.iter().rev().find(|h| h.target == Target::NameDone(true)).expect("the window is drawn").rect;
             let (x, y) = (done.x + done.w * 0.5, done.y + done.h * 0.5);
-            let top = s.hits.iter().rev().find(|h| (h.rect.x..h.rect.x + h.rect.w).contains(&x) && (h.rect.y..h.rect.y + h.rect.h).contains(&y)).map(|h| h.target);
+            let top = s
+                .hits
+                .iter()
+                .rev()
+                .find(|h| (h.rect.x..h.rect.x + h.rect.w).contains(&x) && (h.rect.y..h.rect.y + h.rect.h).contains(&y))
+                .map(|h| h.target);
             assert_eq!(top, Some(Target::NameDone(true)), "{w}x{h}: something is over the name window");
         }
     }
