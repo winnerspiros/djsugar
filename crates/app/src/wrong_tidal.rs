@@ -129,10 +129,10 @@ pub fn purge(path: &Path, kept: Option<PathBuf>) -> Option<(crate::hub::Service,
     asked
 }
 
-/// The source and ID a note's name `stem` ("youtube-rBEqxHKLujg") is of.
+/// The source and ID a note's name `stem` ("youtube-rBEqxHKLujg") is of, none for a hidden source.
 fn asked_as(stem: &str) -> Option<(crate::hub::Service, String)> {
     let (name, id) = stem.split_once('-')?;
-    let sv = crate::hub::Service::ALL.into_iter().find(|s| s.name().to_ascii_lowercase().replace(' ', "") == name)?;
+    let sv = crate::hub::Service::ALL.into_iter().find(|s| s.name().to_ascii_lowercase().replace(' ', "") == name).filter(|&sv| crate::services::shown(sv))?;
     (!id.is_empty()).then(|| (sv, id.to_owned()))
 }
 
