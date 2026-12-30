@@ -2173,6 +2173,8 @@ pub struct State {
     /// The player's song playing on unbroken since when, by deck and load, and the load whose next song was got.
     steady: Option<(usize, u64, std::time::Instant)>,
     next_got: Option<(usize, u64)>,
+    /// The radio song Flow picked to follow a deck's load, by deck, load and id: got whole ahead and then played.
+    flow_next: Option<(usize, u64, String)>,
     /// The version of the player's line last told the hub to get ready.
     line_told: u64,
     /// The slot whose parameters are open, and where they stand.
@@ -2774,6 +2776,7 @@ impl State {
             ahead_wanted: false,
             steady: None,
             next_got: None,
+            flow_next: None,
             line_told: 0,
             fx_edit: None,
             fx_params: [0.5; djsugar_engine::MAX_PARAMETERS],
@@ -15681,7 +15684,7 @@ impl State {
         if self.listen.station.is_empty() {
             return;
         }
-        let at = if self.flow_on() { self.flow_station_pick(d) } else { 0 };
+        let at = if self.flow_on() { self.flow_station_next(d) } else { 0 };
         let next = self.listen.station.remove(at);
         crate::log::note(&format!(
             "the player goes on to \"{}\" ({} more lined up)",
@@ -15696,6 +15699,15 @@ impl State {
     /// Flow's choice of the station's song to play after the one on deck `d`: a learnt ranking of the scene it
     /// is of after this song, the listener's taste and how it mixes (the catalogue's tempo and key before any
     /// fetch), a few songs ahead; logged with why. The station's place of it.
+    /// Where in the radio the song to follow deck `d` is: the one picked for its load when it was got ahead, else
+    /// picked now. The log had "KOUKLA" got whole twelve times as the radio's first while Flow played others.
+    fn flow_station_next(&mut self, d: usize) -> usize {
+        let load = self.decks[d].load_number;
+        let kept = self.flow_next.take().filter(|f| f.0 == d && f.1 == load);
+        kept.and_then(|f| self.listen.station.iter().position(|h| h.id == f.2))
+            .unwrap_or_else(|| self.flow_station_pick(d))
+    }
+
     fn flow_station_pick(&mut self, d: usize) -> usize {
         use crate::flow::station;
         self.flow_station.load();
@@ -16334,7 +16346,16 @@ impl State {
             let sv = self.listen.online.line.as_ref()?.service;
             Some((self.listen_lined(0)?.clone(), sv))
         };
-        let next = asked.or_else(lined).or_else(|| Some((self.listen.station.first()?.clone(), crate::hub::SUGGESTER)));
+        let next = asked.or_else(lined).or_else(|| {
+            let at = if self.flow_on() && !self.listen.station.is_empty() {
+                let at = self.flow_station_pick(d);
+                self.flow_next = Some((d, n, self.listen.station[at].id.clone()));
+                at
+            } else {
+                0
+            };
+            Some((self.listen.station.get(at)?.clone(), crate::hub::SUGGESTER))
+        });
         if let Some((h, sv)) = next {
             crate::log::note(&format!("\"{}\" is got whole while the song before it plays", h.title));
             self.hub.prepare_next(&h, sv);
