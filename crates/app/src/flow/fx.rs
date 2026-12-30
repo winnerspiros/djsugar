@@ -473,10 +473,23 @@ pub fn headroom(m: &FxMove) -> f32 {
     let w = m.wet.to.max(m.wet.from).clamp(0.0, 1.0);
     match m.info().family {
         Wash | Delay | Noise => 0.25 * w,
-        Crush => 0.3,
+        // The drive and crusher come out level with the dry (within about 0.5 dB on music) and the compressor about
+        // 1 dB up, so a 30 % trim was a 3 dB hole in the mix under the grit.
+        Crush => 0.1,
         _ => 0.0,
     }
 }
+
+/// The bands a move's unit sends through its effect (low, mid, high; see the engine's `band_low`): an echo or reverb
+/// on the mids and highs only, as a DJ presses a DJM's LOW button off, so its repeats and tail never muddy the kick
+/// and bass. An effect that cuts the song (Echo Out) or freezes it (Shimmer) takes every band.
+pub fn bands(m: &FxMove) -> [f64; 3] {
+    const KEEP_LOWS_DRY: [&str; 5] = ["Reverb", "Hall", "Spiral", "Filter Echo", "Tape Echo"];
+    if KEEP_LOWS_DRY.contains(&m.info().name) { [0.0, 1.0, 1.0] } else { [1.0; 3] }
+}
+
+/// The engine's band controls, in [`bands`]'s order.
+pub const BAND_CONTROLS: [&str; 3] = ["band_low", "band_mid", "band_high"];
 
 /// What Flow's moves took over, to hand back at once if the DJ takes the decks: each song's deck gain and key
 /// lock (while looped) as they were, and the samplers stabbed with their levels.
@@ -629,8 +642,10 @@ fn sample_effect(effect: usize, kind: Kind, bars: f64, seed: &mut u64) -> FxMove
     }
     let r = i.safe[i.sweep];
     let from = around(seed, params[i.sweep].from, 0.15, r);
-    // Most moves open up as they go; a stop, crush or a fall the other way.
-    let dir = if matches!(i.family, Stop | Crush) || next(seed) < 0.25 { -1.0 } else { 1.0 };
+    // Most moves open up as they go; a stop, or a fall the other way. A crush builds into the cut, as a DJ rides it:
+    // a drive or compressor's amount goes up, a bitcrusher's bit depth down.
+    let falls = i.family == Stop || i.name == "Bitcrusher";
+    let dir = if falls || (i.family != Crush && next(seed) < 0.25) { -1.0 } else { 1.0 };
     params[i.sweep] = Sweep { from, to: (from + dir * within(seed, 0.15, 0.6)).clamp(r.0, r.1), shape: shape(seed) };
     // A flanger's one slow sweep spans the build, as on a DJM (8-32 beats); the others' times are short.
     let time =

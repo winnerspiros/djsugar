@@ -6338,6 +6338,10 @@ impl State {
                 put(self, &unit_group, &format!("group_{}_enable", djsugar_engine::deck_group(d)), 1.0);
                 put(self, &unit_group, "enabled", 1.0);
                 let (start, done) = (m.at * 4.0, m.done());
+                // The bands the effect plays on, back to all of them as it lets go.
+                for (item, v) in fx::BAND_CONTROLS.iter().zip(fx::bands(&m)) {
+                    lane(&unit_group, item, d, &[(start, v, Shape::Hold), (done, 1.0, Shape::Hold)]);
+                }
                 let mut ok = lane(&g, "loaded_effect", d, &[(start, id, Shape::Hold), (done, 0.0, Shape::Hold)]);
                 for (k, (pts, pulse)) in fx::fx_lanes(&m) {
                     let item = k.map_or_else(|| "enabled".to_owned(), |k| format!("parameter{}", k + 1));
@@ -6574,6 +6578,11 @@ impl State {
             }
         };
         for &(unit, s) in run.fx_slots.iter().flatten() {
+            let ug = djsugar_engine::effect_unit_group(unit);
+            for item in crate::flow::fx::BAND_CONTROLS {
+                clear_lane(Some((&ug, item)));
+                put(&ug, item, 1.0);
+            }
             let g = djsugar_engine::effect_group(unit, s);
             for k in 1..=crate::flow::fx::PARAMS {
                 clear_lane(Some((&g, &format!("parameter{k}"))));
