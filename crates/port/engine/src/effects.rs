@@ -2586,7 +2586,10 @@ impl Reverb {
 
     fn prepare(&mut self, p: &[f32; KNOBS]) {
         // Decay: a short room to a long hall.
-        self.targets = [0.2 + 0.77 * p[0], 0.1 + 0.8995 * p[1], 0.8 * p[2], p[3]];
+        let decay = 0.2 + 0.77 * p[0];
+        // The tail's energy grows with its length: the wet is scaled to keep about the dry's loudness at any
+        // decay, so turning Decay changes the size, not the level.
+        self.targets = [decay, 0.1 + 0.8995 * p[1], 0.8 * p[2], p[3] * plate_level(decay)];
         if self.fresh {
             self.fresh = false;
             [self.decay, self.bandwidth, self.damping, self.send] = self.targets;
@@ -2641,8 +2644,14 @@ impl Reverb {
             - r2.read(mem, t[1][4])
             - r3.read(mem, t[1][5])
             - r4.read(mem, t[1][6]);
-        [x[0] + out[0] * 0.6 * self.send, x[1] + out[1] * 0.6 * self.send]
+        [x[0] + out[0] * self.send, x[1] + out[1] * self.send]
     }
+}
+
+/// The plate's wet gain at tank decay `decay`: its tail's energy is about proportional to the reverb time, which
+/// goes as `-1 / ln(decay)`, so the gain goes as the root of `-ln(decay)`, set for the wet to match the dry on drums.
+fn plate_level(decay: f32) -> f32 {
+    0.44 * (decay.ln() / 0.585f32.ln()).sqrt().min(1.6)
 }
 
 /// Resonant low-pass and high-pass in series,

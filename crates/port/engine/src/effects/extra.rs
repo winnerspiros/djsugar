@@ -469,6 +469,9 @@ impl Ladder {
 const HALL_LINES: [usize; 8] = [1_433, 1_601, 1_867, 2_053, 2_399, 2_803, 3_259, 4_567];
 /// The input diffusers' lengths at 48 kHz.
 const HALL_DIFFUSERS: [usize; 4] = [223, 337, 509, 761];
+/// The wet gain times the root of the reverb time: the wet matches the dry on drums.
+const HALL_LEVEL: f32 = 1.07;
+
 /// Longest pre-delay, in seconds.
 const HALL_PREDELAY: f32 = 0.12;
 
@@ -620,8 +623,8 @@ impl Hall {
             let input = if i % 2 == 0 { v } else { -v };
             line.write(mem, soft(h[i] * norm + input * 0.35));
         }
-        // About as loud as the plate at the same send.
-        let g = 1.05 * self.send;
+        // The tail's energy grows with its length: about the dry's loudness at any decay, as the plate.
+        let g = self.send * HALL_LEVEL / self.rt60.sqrt();
         [x[0] + left * g, x[1] + right * g]
     }
 }

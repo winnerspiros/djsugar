@@ -263,3 +263,22 @@ fn fx_sound() {
     on_drums(Kind::Noise, "noise", &[0.8, 0.5, 0.4]);
 }
 
+/// The drums' level through `kind` at `p` against dry, in dB, after the tail has built up.
+fn level_on_drums(kind: Kind, p: &[f32]) -> f32 {
+    let input = drums(secs(5.0));
+    let mut inst = instance(kind, p);
+    let out = run(&mut inst, input.iter().map(|&v| [v, v]));
+    let l: Vec<f32> = out[secs(3.0)..].iter().map(|f| f[0]).collect();
+    db(rms(&l)) - db(rms(&input[secs(3.0)..]))
+}
+
+#[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+#[test]
+fn turning_a_reverbs_decay_changes_its_size_not_its_level() {
+    for kind in [Kind::Reverb, Kind::Hall] {
+        let levels: Vec<f32> = [0.1, 0.5, 0.9].iter().map(|&d| level_on_drums(kind, &[d, 0.5, 0.4, 1.0])).collect();
+        let spread = levels.iter().fold(f32::MIN, |m, &v| m.max(v)) - levels.iter().fold(f32::MAX, |m, &v| m.min(v));
+        assert!(spread < 2.5, "{kind:?} at short, mid and long decay: {levels:?} dB over dry");
+        assert!(levels.iter().all(|&v| v < 4.5), "{kind:?} wet swamps the dry: {levels:?}");
+    }
+}
