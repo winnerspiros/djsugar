@@ -145,6 +145,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "sysfs folder names hold a colon that Windows refuses")]
     fn plugged_devices_are_read_with_their_interfaces() {
         let root = std::env::temp_dir().join(format!("djsugar-usb-{}", std::process::id()));
         let put = |dir: &str, file: &str, text: &str| {

@@ -143,6 +143,7 @@ pub(crate) fn set(on: bool) -> Result<(), String> {
         let entry = entry().ok_or("No home folder to register in")?;
         apply(&entry, on).map_err(|e| format!("Could not register: {e}"))?;
         #[cfg(target_os = "macos")]
+        #[cfg_attr(not(test), allow(irrefutable_let_patterns, reason = "only tests add the run key here"))]
         if let Entry::File(plist, _) = &entry {
             launchd(plist, on);
         }

@@ -6,3 +6,4 @@ res/skins/**/*.txt text eol=lf
 *.djspack binary
 *.djscon binary
 site/mods/catalogue.json text eol=lf
+platform/android/res/xml/*.xml text eol=lf
