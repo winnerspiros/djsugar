@@ -124,7 +124,11 @@ impl State {
 
     fn light_back(&mut self) -> bool {
         let l = &mut self.lights;
-        if !matches!(l.mi.step, crate::lights::MiStep::Closed) {
+        if l.menu.is_some() || l.adding_at.is_some() {
+            (l.menu, l.adding_at) = (None, None);
+        } else if l.sel.is_some() && l.grip.is_none() {
+            l.select(None);
+        } else if !matches!(l.mi.step, crate::lights::MiStep::Closed) {
             l.close_mi();
         } else if l.browsing && l.chosen.is_some() {
             l.chosen = None;

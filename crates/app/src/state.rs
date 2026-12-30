@@ -9637,7 +9637,7 @@ impl State {
             self.type_text(" ");
             return;
         }
-        if !self.typing() && (self.prepare_key(key, m) || self.create_key(key, m)) {
+        if !self.typing() && (self.prepare_key(key, m) || self.create_key(key, m) || self.stage_key(key, m)) {
             return;
         }
         if let Some(e) = &mut self.editor {
@@ -10304,6 +10304,11 @@ impl State {
             g.moved = true;
             let at = g.start;
             self.prepare_hold(t, at);
+        }
+        if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target == Some(Target::Light(crate::sugar::lighting::Lx::Stage))) {
+            g.moved = true;
+            let at = g.start;
+            self.stage_hold(at.0, at.1);
         }
         if let Some(g) = self.drags.iter_mut().find(|g| long(g) && g.target.and_then(Self::hold_opens).is_some())
             && let Some(w) = g.target.and_then(Self::hold_opens)

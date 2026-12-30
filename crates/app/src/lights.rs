@@ -16,6 +16,7 @@ use djsugar_light::{artnet, fx, gdtf, ofl, sacn, usb};
 
 pub mod gear;
 mod rig;
+pub mod spots;
 pub use rig::Undo;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -529,7 +530,7 @@ pub struct Lights {
     /// The last thing worth telling: an error or what was done.
     pub note: String,
     jobs: (Sender<Done>, Receiver<Done>),
-    starters: Vec<Arc<Definition>>,
+    pub starters: Vec<Arc<Definition>>,
     /// The page shown: fixtures, patch, live, stage, output, lamps.
     pub page: u8,
     pub flat: bool,
@@ -573,6 +574,19 @@ pub struct Lights {
     pub frames: std::collections::BTreeMap<u16, djsugar_light::Frame>,
     /// Steps undo takes back, last last.
     pub undo: Vec<Undo>,
+    /// Where home lamps and effect devices stand on the stage, by name.
+    pub spots: Vec<spots::Spot>,
+    /// The thing picked on the stage, and the menu it opened.
+    pub sel: Option<spots::Obj>,
+    pub menu: Option<spots::Menu>,
+    /// The add menu, open where the stage was held.
+    pub adding_at: Option<(f32, f32)>,
+    /// The handle being dragged.
+    pub grip: Option<spots::Grab>,
+    /// Moves keep to the grid and hang from the truss.
+    pub snap: bool,
+    /// Channels of fixtures held from the stage over the show: fixture, channel, value.
+    pub holds: Vec<(u16, u16, u8)>,
     /// The most the torch may be lit for the heat and the battery, when that was last read, and its strengths.
     torch_top: (f32, Option<Instant>, i32),
     /// The fixtures as last written, and whether none were ever kept, so a found lamp replaces the starters.
@@ -721,6 +735,13 @@ impl Default for Lights {
             gear: gear::Gear::load(),
             frames: std::collections::BTreeMap::new(),
             undo: Vec::new(),
+            spots: spots::from_rows(&crate::store::load_stage()),
+            sel: None,
+            menu: None,
+            adding_at: None,
+            grip: None,
+            snap: true,
+            holds: Vec::new(),
             torch_top: (1.0, None, 1),
             kept: Vec::new(),
             fresh: false,
@@ -896,6 +917,7 @@ impl Lights {
     pub fn remove(&mut self) {
         if let Some(i) = self.picked.filter(|&i| i < self.patch.fixtures.len()) {
             self.patch.fixtures.remove(i);
+            self.forget_thing(spots::Obj::Fixture(i as u16));
             self.picked = None;
         }
     }
@@ -1690,6 +1712,7 @@ impl Lights {
             let mut frames = self.dmx();
             self.sfx.tick(now, &mut frames);
             self.gear.lay_pixels(self.pixel_colour(), &mut frames);
+            self.lay_holds(&mut frames);
             self.gear.fixes.fix(&mut frames);
             self.frames = frames;
         }
