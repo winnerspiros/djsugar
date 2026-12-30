@@ -218,8 +218,6 @@ const GIVES: [(u32, &str); 10] = [
 
 /// Hidden services by their place in [`Service::ALL`].
 static HIDDEN: AtomicU32 = AtomicU32::new(0);
-/// Counts every change, so work begun before one can tell it is stale.
-static ERA: AtomicU32 = AtomicU32::new(0);
 static FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn bit(sv: Service) -> u32 {
@@ -251,16 +249,7 @@ pub fn suggester() -> Option<Service> {
     in_use().find(|&sv| spec(sv).gives & RADIO != 0)
 }
 
-/// The number of changes so far.
-pub fn era() -> u32 {
-    ERA.load(Ordering::Relaxed)
-}
-
-/// What a service is called where its songs show: its name, or "Unknown service" while it is hidden.
-pub fn shown_name(sv: Service) -> &'static str {
-    if shown(sv) { sv.label() } else { UNKNOWN }
-}
-
+/// What a hidden service's songs show as where its name would be; their data is kept for when it is shown again.
 pub const UNKNOWN: &str = "Unknown service";
 
 /// The error a hidden service's ask ends with, never reaching the network.
@@ -283,7 +272,6 @@ pub fn set_hidden(sv: Service, hidden: bool) {
     } else {
         HIDDEN.fetch_and(!bit(sv), Ordering::Relaxed);
     }
-    ERA.fetch_add(1, Ordering::Relaxed);
     tell_gate(sv);
     if let Some(f) = FILE.get() {
         let _ = std::fs::write(f, saved());
@@ -335,7 +323,8 @@ mod tests {
         let all: Vec<&str> = SPECS.iter().flat_map(|s| s.hosts.iter().copied()).collect();
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
-                assert!(!b.ends_with(a) && !a.ends_with(b), "{a} and {b}");
+                let under = |x: &str, y: &str| x == y || x.ends_with(&format!(".{y}"));
+                assert!(!under(a, b) && !under(b, a), "{a} and {b}");
             }
         }
     }
@@ -343,6 +332,64 @@ mod tests {
     #[test]
     fn the_saved_list_reads_back_as_written() {
         assert_eq!(read("youtube\nnosuch\ndeezer\n"), bit(Service::YouTube) | bit(Service::Deezer));
+    }
+
+    /// Set in the process [`hiding_every_service_sends_none_of_them_a_single_request`] starts.
+    const PROBE: &str = "DJSUGAR_SERVICES_PROBE";
+
+    #[test]
+    fn hiding_every_service_sends_none_of_them_a_single_request() {
+        let me = std::env::current_exe().expect("the test binary");
+        let name = "services::tests::every_feature_with_every_service_hidden";
+        let out = std::process::Command::new(me)
+            .args([name, "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(PROBE, "1")
+            .output()
+            .expect("the probe runs");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    #[ignore = "run alone, in its own process, by the test above"]
+    fn every_feature_with_every_service_hidden() {
+        if std::env::var_os(PROBE).is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("djsugar-services-{}", std::process::id()));
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let keys: String = SPECS.iter().map(|s| format!("{}\n", s.key)).collect();
+        std::fs::write(dir.join("services"), keys).unwrap();
+        sugar_net::gate::seal(true);
+        let mut hub = crate::hub::Hub::new(cache.clone());
+        assert_eq!(in_use().count(), 0);
+        let hit = sugar_net::Hit { id: "abc".into(), title: "Song".into(), artist: "Artist".into(), ..Default::default() };
+        let (search, fetch) = (hub.searcher(), hub.fetcher());
+        for sv in Service::ALL {
+            assert!(search(sv, "song", None).is_err());
+            assert!(fetch(sv, &hit, &cache, &|_, _| true).is_err());
+            hub.fetch_hit(&hit, sv, 0);
+        }
+        assert!(hub.fetching.is_empty());
+        hub.suggest("Artist", "Song");
+        hub.ask_related(&["Artist\nSong".to_owned()]);
+        assert!(hub.chart_sources().is_empty());
+        assert!(crate::spotify::account().is_none());
+        assert!(crate::potoken::mint("abc", "", true).is_err());
+        let _ = crate::lyrics::find(&cache.join("song.mp3"), "Artist", "Song", 200.0, true);
+        let _ = sugar_net::youtube::YouTube::new("US", "").search("song", None);
+        let _ = sugar_net::ytmusic::radio("abc");
+        let _ = sugar_net::catalog::search(sugar_net::catalog::Which::Deezer, "song", None);
+        let _ = sugar_net::catalog::search(sugar_net::catalog::Which::Apple, "song", None);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        for s in &SPECS {
+            assert_eq!(sugar_net::gate::counted(s.key).0, 0, "{} was asked", s.key);
+        }
+        for key in ["youtube", "deezer", "applemusic"] {
+            assert!(sugar_net::gate::counted(key).1 > 0, "{key} was never even tried");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

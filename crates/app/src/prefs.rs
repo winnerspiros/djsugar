@@ -1096,7 +1096,7 @@ fn service_row(p: &mut Painter, s: &mut State, r: Rect, sv: crate::hub::Service,
     }
     let tw = (right - r.x).max(60.0);
     let name = Style { colour: if hidden { theme::DIM } else { title.colour }, ..title };
-    p.text_in(r.x, r.y + 22.0, tw, name, sv.label());
+    p.text_in(r.x, r.y + 22.0, tw, name, sv.own_label());
     p.text_in(r.x, r.y + 40.0, tw, small, &account_line(s, sv));
     p.text_in(r.x, r.y + 57.0, tw, small, &crate::services::gives_line(sv));
     p.rect(r.x, r.y + SERVICE_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);

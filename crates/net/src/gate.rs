@@ -21,6 +21,8 @@ struct Door {
 }
 
 static DOOR: RwLock<Door> = RwLock::new(Door { known: Vec::new(), hidden: 0 });
+/// Whether hosts of no known service are refused too, so a test that drives the app reaches no network at all.
+static SEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static ASKED: [AtomicU64; MOST] = [const { AtomicU64::new(0) }; MOST];
 static REFUSED: [AtomicU64; MOST] = [const { AtomicU64::new(0) }; MOST];
 
@@ -55,11 +57,16 @@ fn whose(d: &Door, host: &str) -> Option<usize> {
 /// Whether an ask to `host` may go out now, counted for the service it belongs to.
 pub fn lets(host: &str) -> bool {
     let d = door();
-    let Some(n) = whose(&d, host) else { return true };
+    let Some(n) = whose(&d, host) else { return !SEALED.load(Ordering::Relaxed) };
     let open = d.hidden & (1u32 << n) == 0;
     let count = if open { &ASKED[n] } else { &REFUSED[n] };
     count.fetch_add(1, Ordering::Relaxed);
     open
+}
+
+/// Refuses every host no service claims as well, for a test that must make no ask of the network.
+pub fn seal(on: bool) {
+    SEALED.store(on, Ordering::Relaxed);
 }
 
 /// How many asks went out to a service, and how many the gate refused, since the app started.

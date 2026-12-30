@@ -242,7 +242,7 @@ impl Source for Online {
         &self.key
     }
     fn label(&self) -> &str {
-        crate::services::shown_name(self.service)
+        self.service.label()
     }
     fn ready(&self) -> bool {
         crate::services::shown(self.service)

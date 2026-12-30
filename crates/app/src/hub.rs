@@ -128,8 +128,13 @@ impl Service {
         }
     }
 
-    /// The name on its own, as a list shows it.
-    pub const fn label(self) -> &'static str {
+    /// The name on its own, as a list shows it: "Unknown service" while it is hidden, its songs kept.
+    pub fn label(self) -> &'static str {
+        if crate::services::shown(self) { self.own_label() } else { crate::services::UNKNOWN }
+    }
+
+    /// The name on its own, hidden or not.
+    pub const fn own_label(self) -> &'static str {
         match self {
             Self::Archive => "Internet Archive",
             _ => self.title(),
