@@ -217,7 +217,7 @@ impl Control {
         }
     }
 
-    fn range(self) -> (f32, f32) {
+    pub fn range(self) -> (f32, f32) {
         match self {
             Control::Volume | Control::Kill(_) => (0.0, 1.0),
             Control::Stem(_) => (0.0, 2.0),

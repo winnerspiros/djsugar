@@ -566,21 +566,33 @@ impl Prepare {
             PROMPTS.iter().enumerate().map(|(n, w)| (w.0.to_string(), self.find.ask_words == w.1, Mk::Prompt(n as u8))),
         );
         y = chip_row(p, s, r, y, &ideas);
+        // Each row of chips is named where the screen has room for the names.
+        let named = r.h >= 6.0 * (ROW + GAP) + 5.0 * 18.0;
+        let label = |p: &mut Painter, y: &mut f32, words: &str| {
+            if named {
+                p.text(r.x + 4.0, *y + 13.0, HEAD, words);
+                *y += 18.0;
+            }
+        };
+        label(p, &mut y, "LENGTH");
         let lengths: Vec<(String, bool, Mk)> = (LENGTHS.iter().enumerate())
             .filter(|(_, l)| list || l.1 > 0)
             .map(|(n, l)| (l.0.to_string(), self.maker.minutes == Some(l.1), Mk::Length(n as u8)))
             .collect();
         y = chip_row(p, s, r, y, &lengths);
+        label(p, &mut y, "ENERGY SHAPE");
         let shapes: Vec<(String, bool, Mk)> = (SHAPES.iter().enumerate())
             .map(|(n, w)| ((*w).to_string(), self.maker.shape == Some(n as u8), Mk::Shape(n as u8)))
             .collect();
         y = chip_row(p, s, r, y, &shapes);
+        label(p, &mut y, "KEYS AND TEMPO");
         let mut tempos: Vec<(String, bool, Mk)> = vec![("Strict keys".into(), self.maker.strict, Mk::Strict)];
         tempos.extend(
             (TEMPOS.iter().enumerate())
                 .map(|(n, t)| (t.0.to_string(), self.maker.tempo.unwrap_or(0) == n as u8, Mk::Tempo(n as u8))),
         );
         y = chip_row(p, s, r, y, &tempos);
+        label(p, &mut y, "MAKE A");
         let must = match self.maker.must.len() {
             0 => "+ Song".to_string(),
             n => format!("{n} must be in"),
@@ -638,7 +650,19 @@ impl Prepare {
         // A short screen keeps one line of chips, one-line rows and the length in the keep chip, so five fit.
         let short = r.h < 420.0;
         if !short {
-            p.text_in(r.x + 14.0, r.y + 22.0, r.w - 28.0, HEAD, &head);
+            let hw = p.text_in(r.x + 14.0, r.y + 22.0, r.w - 28.0, HEAD, &head);
+            // The energy of each song made, left to right: the set's shape at a glance.
+            let ew = (r.w - hw - 56.0).min(260.0);
+            if ew > 60.0 && n > 1 {
+                let (ex, step) = (r.x + r.w - 14.0 - ew, ew / n as f32);
+                for (k, x) in m.slots.iter().enumerate() {
+                    let e = x.pick.and_then(|i| self.pool[i].map.as_ref()).map_or(0.0, |m| f32::from(m.energy) / 100.0);
+                    let h = 3.0 + 15.0 * e.clamp(0.0, 1.0);
+                    let on = m.at == Some(k);
+                    let ink = if on { ACCENT } else { fade(ACCENT, 0x90) };
+                    p.rect(ex + k as f32 * step, r.y + 26.0 - h, (step - 1.0).max(1.0), h, 1.0, ink);
+                }
+            }
         }
         let keep = match (short, m.list) {
             (true, list) => format!("Keep {}: {head}", if list { "playlist" } else { "set" }),
@@ -838,7 +862,7 @@ mod tests {
     #[ignore = "writes pictures to look at"]
     fn pictures_of_making() {
         std::fs::create_dir_all("/tmp/prep").unwrap();
-        for (name, w, h) in [("phone", 915.0, 412.0), ("desk", 1920.0, 1080.0)] {
+        for (name, w, h) in [("phone", 915.0, 412.0), ("laptop", 1366.0, 768.0), ("desk", 1920.0, 1080.0)] {
             let size = (w, h);
             let (mut s, mut p) = state(40, w, h);
             tap(&mut s, &mut p, Prep::Home, size);

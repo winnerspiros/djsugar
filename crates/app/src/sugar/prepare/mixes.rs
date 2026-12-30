@@ -19,6 +19,7 @@ use crate::prepare::mix::{
     self as mx, ALL, At, BASS, Clip, DRUMS, EFFECTS, FadeShape, Mix, Mixes, Move, OTHER, Point, SampleClip, Shape,
     Sound, Span, VOCALS,
 };
+use crate::prepare::mix::{Control, Play, SongClip};
 use crate::state::{State, Target};
 use crate::theme;
 use sugar_ui::rgb;
@@ -122,6 +123,117 @@ pub enum Mx {
     AddFile,
     /// A check's own mend of what it found, by the flag's index.
     Mend(u16),
+    /// Which line of the chosen song takes points, by its place in [`LINES`].
+    Line(u8),
+    /// The chosen clip's line kept to paste on another.
+    Copy,
+    /// The play head a bar back (-1) or on (1), or to the start (0).
+    Head(i8),
+    /// The play head to the chosen song's move.
+    Act(u16),
+}
+
+/// A line of a song clip drawn over it to take points: an EQ band in dB, the filter, or a deck control.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Line {
+    Eq(usize),
+    Filter,
+    Ctl(Control),
+}
+
+const LINES: [(Line, &str); 13] = [
+    (Line::Ctl(Control::Volume), "FADER"),
+    (Line::Eq(0), "LOW"),
+    (Line::Eq(1), "MID"),
+    (Line::Eq(2), "HIGH"),
+    (Line::Filter, "FILTER"),
+    (Line::Ctl(Control::Kill(0)), "KILL LOW"),
+    (Line::Ctl(Control::Kill(1)), "KILL MID"),
+    (Line::Ctl(Control::Kill(2)), "KILL HIGH"),
+    (Line::Ctl(Control::Stem(0)), "DRUMS LEVEL"),
+    (Line::Ctl(Control::Stem(1)), "BASS LEVEL"),
+    (Line::Ctl(Control::Stem(2)), "OTHER LEVEL"),
+    (Line::Ctl(Control::Stem(3)), "VOCALS LEVEL"),
+    (Line::Ctl(Control::Pitch), "PITCH"),
+];
+
+impl Line {
+    /// The values at the bottom and top of the line's box, and its value with no points.
+    fn range(self) -> (f32, f32, f32) {
+        match self {
+            Line::Eq(_) => (-26.0, 6.0, 0.0),
+            Line::Filter => (-1.0, 1.0, 0.0),
+            Line::Ctl(c) => {
+                let (lo, hi) = c.range();
+                (lo, hi, c.rest())
+            }
+        }
+    }
+
+    fn of(self, c: &SongClip) -> &[Point] {
+        match self {
+            Line::Eq(b) => &c.eq[b],
+            Line::Filter => &c.filter,
+            Line::Ctl(k) => c.autos.iter().find(|a| a.control == k).map_or(&[], |a| &a.points),
+        }
+    }
+
+    fn of_mut(self, c: &mut SongClip) -> &mut Vec<Point> {
+        match self {
+            Line::Eq(b) => &mut c.eq[b],
+            Line::Filter => &mut c.filter,
+            Line::Ctl(k) => c.auto_mut(k),
+        }
+    }
+}
+
+/// The moves a hand makes on a deck, put on the chosen song at the play head.
+const ACTS: [(&str, Play); 6] = [
+    ("LOOP 1 BEAT", Play::Loop { beats: 1.0, bars: 1.0 }),
+    ("LOOP 4 BEATS", Play::Loop { beats: 4.0, bars: 2.0 }),
+    ("ROLL 1/4", Play::Roll { beats: 0.25, bars: 0.5 }),
+    ("SCRATCH", Play::Scratch { bars: 1.0 }),
+    ("BACKSPIN", Play::Backspin { bars: 1.0 }),
+    ("BRAKE", Play::Brake { bars: 1.0 }),
+];
+
+/// A move in a few words, and the letter marking it on its clip.
+fn act_words(a: &Play) -> (String, &'static str) {
+    match *a {
+        Play::Jump { to, cue: Some(n) } => (format!("CUE {} TO {to:.1} s", n + 1), "J"),
+        Play::Jump { to, cue: None } => (format!("JUMP TO {to:.1} s"), "J"),
+        Play::Loop { beats, bars } => (format!("LOOP {beats} BEATS, {bars} BARS"), "L"),
+        Play::Roll { beats, bars } => (format!("ROLL {beats} BEATS, {bars} BARS"), "R"),
+        Play::Scratch { bars } => (format!("SCRATCH {bars} BARS"), "S"),
+        Play::Backspin { bars } => (format!("BACKSPIN {bars} BARS"), "B"),
+        Play::Brake { bars } => (format!("BRAKE {bars} BARS"), "B"),
+    }
+}
+
+/// The next shape for every point of a line: held steps, straight lines, then curves.
+fn next_shapes(line: &mut [Point]) {
+    let next = match line.first().map(|q| q.shape) {
+        Some(Shape::Step) => Shape::Line,
+        Some(Shape::Line) => Shape::Curve,
+        _ => Shape::Step,
+    };
+    for q in line {
+        q.shape = next;
+    }
+}
+
+fn shape_words(line: &[Point]) -> &'static str {
+    match line.first().map(|q| q.shape) {
+        Some(Shape::Step) => "SHAPE: STEPS",
+        Some(Shape::Line) => "SHAPE: STRAIGHT",
+        _ => "SHAPE: CURVED",
+    }
+}
+
+/// Points copied from a line of `from` values to one of `to`, each kept at the same height.
+fn rescaled(points: &[Point], from: (f32, f32), to: (f32, f32)) -> Vec<Point> {
+    let k = |v: f32| to.0 + (v - from.0) / (from.1 - from.0).max(1e-6) * (to.1 - to.0);
+    points.iter().map(|q| Point { value: k(q.value).clamp(to.0, to.1), ..*q }).collect()
 }
 
 /// What the file chooser answered: a path, nothing when closed, or why it failed.
@@ -184,6 +296,12 @@ pub enum Op {
     Pitch(i8),
     Every(i8),
     Times(i8),
+    /// Every point of the line shown to its next shape.
+    LineShape,
+    Paste,
+    Clear,
+    AddAct(u8),
+    RemoveAct(u16),
 }
 
 /// A clip held by a finger: which, what of it, and how far it has gone in bars and lanes.
@@ -283,6 +401,10 @@ pub struct Mixer {
     shown: Option<At>,
     /// What each mix's last export made, by its name, for "rendered".
     rendered: HashMap<String, (PathBuf, u64)>,
+    /// The line of the chosen song that takes points, by its place in [`LINES`].
+    line: u8,
+    /// A line copied, with the values at its bottom and top.
+    copied: Option<(Vec<Point>, (f32, f32))>,
 }
 
 impl Default for Mixer {
@@ -334,6 +456,8 @@ impl Default for Mixer {
             point_tap: None,
             shown: None,
             rendered: HashMap::new(),
+            line: 0,
+            copied: None,
         }
     }
 }
@@ -610,7 +734,36 @@ impl Mixer {
             return true;
         }
         let at = At { mix: i, lane: usize::from(l), clip: usize::from(c) };
+        if let Some(Clip::Song(_)) = self.clip(at) {
+            let line = self.line_shown();
+            return self.mixes.edit_song(at, |c| f(line.of_mut(c)));
+        }
         self.mixes.edit_effect(at, |e| f(&mut e.amount))
+    }
+
+    /// Pans the timeline so the play head is in sight, a bar in from its edge.
+    fn keep_head_seen(&mut self) {
+        let bars = f64::from(self.timeline.w / self.zoom.max(1.0));
+        if self.play_head < self.pan || self.play_head > self.pan + bars - 1.0 {
+            self.pan = (self.play_head - 1.0).max(0.0);
+        }
+    }
+
+    fn line_shown(&self) -> Line {
+        LINES[usize::from(self.line) % LINES.len()].0
+    }
+
+    /// The chosen clip's line shown, with the values at its bottom and top.
+    fn line_now(&self) -> Option<(Vec<Point>, (f32, f32))> {
+        match self.clip(self.chosen?)? {
+            Clip::Song(c) => {
+                let line = self.line_shown();
+                let (lo, hi, _) = line.range();
+                Some((line.of(c).to_vec(), (lo, hi)))
+            }
+            Clip::Effect(e) => Some((e.amount.clone(), (0.0, 1.0))),
+            Clip::Sample(_) => None,
+        }
     }
 
     fn curve(&self, l: u16, c: u16) -> Option<Curve> {
@@ -703,6 +856,9 @@ impl Mixer {
     fn op(&mut self, o: Op) {
         let Some(a) = self.chosen else { return };
         let ph = self.play_head;
+        let line = self.line_shown();
+        let (lo, hi, _) = line.range();
+        let copied = self.copied.clone();
         let m = |f: &mut Mixes| match o {
             Op::Stem(b) => f.edit_song(a, |c| c.stems ^= b),
             Op::Gain(d) => {
@@ -767,6 +923,21 @@ impl Mixer {
                 };
             }),
             Op::Times(d) => f.edit_sample(a, |c| c.times = (c.times as i32 + i32::from(d)).clamp(1, 256) as u32),
+            Op::LineShape => f.edit_song(a, |c| next_shapes(line.of_mut(c))) || f.edit_effect(a, |e| next_shapes(&mut e.amount)),
+            Op::Clear => f.edit_song(a, |c| line.of_mut(c).clear()) || f.edit_effect(a, |e| e.amount.clear()),
+            Op::Paste => match copied {
+                Some((pts, from)) => {
+                    f.edit_song(a, |c| *line.of_mut(c) = rescaled(&pts, from, (lo, hi)))
+                        || f.edit_effect(a, |e| e.amount = rescaled(&pts, from, (0.0, 1.0)))
+                }
+                None => false,
+            },
+            Op::AddAct(k) => f.edit_song(a, |c| c.act(ph - c.at, ACTS[usize::from(k) % ACTS.len()].1)),
+            Op::RemoveAct(k) => f.edit_song(a, |c| {
+                if usize::from(k) < c.actions.len() {
+                    c.actions.remove(usize::from(k));
+                }
+            }),
         };
         if m(&mut self.mixes) {
             if o == Op::Remove {
@@ -1132,6 +1303,20 @@ impl Prepare {
                     x.remove_point(l, c, k);
                 }
             }
+            Mx::Line(n) => x.line = n % LINES.len() as u8,
+            Mx::Copy => x.copied = x.line_now().or(x.copied.take()),
+            Mx::Head(d) => {
+                x.play_head = if d == 0 { 0.0 } else { (x.play_head.floor() + f64::from(d)).max(0.0) };
+                x.keep_head_seen();
+            }
+            Mx::Act(k) => {
+                if let Some(Clip::Song(c)) = x.chosen.and_then(|a| x.clip(a))
+                    && let Some(act) = c.actions.get(usize::from(k))
+                {
+                    x.play_head = c.at + act.bar;
+                    x.keep_head_seen();
+                }
+            }
             Mx::Mend(k) => {
                 if let (Some(i), Some(fl)) = (open, x.flags.get(usize::from(k)).cloned())
                     && check::mend(&mut x.mixes, i, &fl)
@@ -1286,7 +1471,7 @@ impl Prepare {
                     g.lane = x.lanes_at.iter().position(|r| y >= r.y && y < r.y + r.h).unwrap_or(g.lane);
                 }
             }
-            Mx::Ruler => x.pan = (x.pan - f64::from(delta.0 / x.zoom)).max(0.0),
+            Mx::Ruler => x.play_head = (x.pan + f64::from((px - x.timeline.x) / x.zoom)).max(0.0),
             Mx::Timeline | Mx::Lane(_) => {
                 x.pan = (x.pan - f64::from(delta.0 / x.zoom)).max(0.0);
                 x.lane_scroll = (x.lane_scroll - delta.1).max(0.0);
@@ -1669,9 +1854,30 @@ impl Prepare {
                 Some((_, bytes)) => format!("rendered, {}", size_words(*bytes)),
                 None => "not rendered".into(),
             };
-            p.text_in(b.x + 12.0, b.y + b.h * 0.5 - 3.0, b.w - 24.0, BODY, &m.name);
+            // Wide rows show the mix's lanes in small, so mixes are told apart at a glance.
+            let ow = if b.w >= 520.0 { (b.w * 0.34).min(320.0) } else { 0.0 };
+            let tw = b.w - 24.0 - if ow > 0.0 { ow + 12.0 } else { 0.0 };
+            p.text_in(b.x + 12.0, b.y + b.h * 0.5 - 3.0, tw, BODY, &m.name);
             let line = format!("{} songs, {}, {} lanes, {state}", f.songs, clock(f.seconds), m.lanes.len());
-            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 13.0, b.w - 24.0, SOFT, &line);
+            p.text_in(b.x + 12.0, b.y + b.h * 0.5 + 13.0, tw, SOFT, &line);
+            if ow > 0.0 && !m.lanes.is_empty() {
+                let o = Rect::new(b.x + b.w - ow - 12.0, b.y + 8.0, ow, b.h - 16.0);
+                p.rect(o.x, o.y, o.w, o.h, 4.0, theme::WELL);
+                let total = mix_bars(m).max(1.0) as f32;
+                let lh = ((o.h - 4.0) / m.lanes.len() as f32).min(10.0);
+                for (l, lane) in m.lanes.iter().enumerate() {
+                    for c in &lane.clips {
+                        let x0 = o.x + 2.0 + (o.w - 4.0) * (c.at() as f32 / total).min(1.0);
+                        let w = ((o.w - 4.0) * clip_bars(m, c) as f32 / total).max(2.0).min(o.x + o.w - 2.0 - x0);
+                        let ink = match c {
+                            Clip::Song(_) => LANE_COLOURS[l % LANE_COLOURS.len()],
+                            Clip::Effect(_) => rgb(0x8e6bd8),
+                            Clip::Sample(_) => rgb(0x3fae6a),
+                        };
+                        p.rect(x0, o.y + 2.0 + l as f32 * lh, w, (lh - 1.0).max(1.0), 1.5, fade(ink, 0xc0));
+                    }
+                }
+            }
             hit(s, b, Target::Prepare(t(Mx::Open(k as u16))));
         }
     }
@@ -1966,6 +2172,19 @@ impl Prepare {
                             }
                             p.text_in(b.x + 6.0, b.y + 30.0, tw, Style { colour: TEXT, ..SOFT }, &line);
                         }
+                        for a in &sc.actions {
+                            let ax = bx(at + a.bar);
+                            if ax >= b.x + 2.0 && ax <= b.x + b.w - 12.0 {
+                                p.rect(ax, b.y + b.h - 16.0, 12.0, 14.0, 3.0, AMBER);
+                                let letter = act_words(&a.play).1;
+                                theme::centred(
+                                    p,
+                                    Rect::new(ax, b.y + b.h - 16.0, 12.0, 14.0),
+                                    Style { colour: rgb(0x151329), ..LABEL },
+                                    letter,
+                                );
+                            }
+                        }
                     }
                     Clip::Effect(e) => {
                         let mut px = b.x + 2.0;
@@ -2027,6 +2246,31 @@ impl Prepare {
                     curves.push(cv);
                     hit(s, cr, Target::Prepare(t(Mx::Curve(cv.l, cv.c))));
                     points(p, s, &cv, &e.amount, held, &bx, (area.x, right));
+                }
+                // The chosen song's line shown, the same way: its name in the corner, its rest when it has no points.
+                if let (true, Clip::Song(sc)) = (on, clip)
+                    && b.h >= 2.0 * TOUCH
+                    && b.w >= TOUCH
+                {
+                    let (line, name) = LINES[usize::from(x.line) % LINES.len()];
+                    let (lo, hi, rest) = line.range();
+                    let cr = Rect::new(b.x, b.y + 20.0, b.w, b.h - 24.0);
+                    p.rect(cr.x + 1.0, cr.y, cr.w - 2.0, cr.h, 3.0, fade(rgb(0x000000), 0x48));
+                    let cv = Curve { l: l as u16, c: c as u16, r: cr, lo, hi, bar0: at };
+                    let pts = line.of(sc);
+                    let y_of = |v: f32| cr.y + cr.h * (1.0 - (v - lo) / (hi - lo).max(1e-6));
+                    let mut px = cr.x + 2.0;
+                    while px < cr.x + cr.w - 2.0 {
+                        let v = mx::value_at(pts, pan + f64::from((px - area.x) / zoom) - at, rest);
+                        p.rect(px, y_of(v) - 1.0, 3.0, 2.0, 1.0, if pts.is_empty() { fade(TEXT, 0x70) } else { TEXT });
+                        px += 3.0;
+                    }
+                    let nw = (p.text_width(LABEL, name) + 10.0).min(cr.w - 4.0);
+                    p.rect(cr.x + cr.w - nw - 4.0, cr.y + 2.0, nw, 15.0, 4.0, fade(rgb(0x000000), 0x90));
+                    p.text_in(cr.x + cr.w - nw + 1.0, cr.y + 13.0, nw - 6.0, Style { colour: AMBER, ..LABEL }, name);
+                    curves.push(cv);
+                    hit(s, cr, Target::Prepare(t(Mx::Curve(cv.l, cv.c))));
+                    points(p, s, &cv, pts, held, &bx, (area.x, right));
                 }
             }
             y += lh + 4.0;
@@ -2151,6 +2395,36 @@ impl Prepare {
                     for (n, name) in ["NONE", "LOW PASS OPENS", "HIGH PASS CLOSES"].iter().enumerate() {
                         f.chip(p, s, name, k == n, Mx::Op(Op::Filter(n as u8)));
                     }
+                    f.line();
+                    f.text(p, HEAD, "Automation");
+                    f.text(p, SOFT, "Pick a line, then tap the clip to add a point, drag one to move it, hold it to remove.");
+                    for (n, (line, name)) in LINES.iter().enumerate() {
+                        let used = !line.of(sc).is_empty();
+                        let words = if used { format!("{name} *") } else { (*name).to_string() };
+                        f.chip(p, s, &words, usize::from(x.line) == n, Mx::Line(n as u8));
+                    }
+                    f.line();
+                    let shown = LINES[usize::from(x.line) % LINES.len()].0.of(sc);
+                    f.chip(p, s, shape_words(shown), false, Mx::Op(Op::LineShape));
+                    f.chip(p, s, "COPY", false, Mx::Copy);
+                    if x.copied.is_some() {
+                        f.chip(p, s, "PASTE", false, Mx::Op(Op::Paste));
+                    }
+                    f.chip(p, s, "CLEAR", false, Mx::Op(Op::Clear));
+                    f.line();
+                    f.text(p, HEAD, "Moves");
+                    if sc.actions.is_empty() {
+                        f.text(p, SOFT, "No loop, roll or brake yet. Put one at the play head:");
+                    }
+                    for (k, a) in sc.actions.iter().enumerate() {
+                        let words = format!("BAR {:.1}: {}", sc.at + a.bar + 1.0, act_words(&a.play).0);
+                        f.chip(p, s, &words, false, Mx::Act(k as u16));
+                        f.chip(p, s, "X", false, Mx::Op(Op::RemoveAct(k as u16)));
+                        f.line();
+                    }
+                    for (k, (name, _)) in ACTS.iter().enumerate() {
+                        f.chip(p, s, name, false, Mx::Op(Op::AddAct(k as u8)));
+                    }
                 }
                 Clip::Effect(e) => {
                     f.text(p, BODY, &sf!("{} from bar {:.2}", e.effect.name(), e.at + 1.0));
@@ -2178,6 +2452,13 @@ impl Prepare {
                         Mx::Op(Op::Feedback(1)),
                     );
                     f.text(p, SOFT, &sf!("Automation: {} points of the amount", e.amount.len()));
+                    f.line();
+                    f.chip(p, s, shape_words(&e.amount), false, Mx::Op(Op::LineShape));
+                    f.chip(p, s, "COPY", false, Mx::Copy);
+                    if x.copied.is_some() {
+                        f.chip(p, s, "PASTE", false, Mx::Op(Op::Paste));
+                    }
+                    f.chip(p, s, "CLEAR", false, Mx::Op(Op::Clear));
                 }
                 Clip::Sample(sm) => {
                     f.text(p, BODY, &sf!("A sample from bar {:.2}", sm.at + 1.0));
@@ -2605,6 +2886,71 @@ mod tests {
     }
 
     #[test]
+    fn a_song_takes_points_on_the_line_picked_copies_them_and_keeps_moves() {
+        use crate::state::{Key, Mods};
+        let (mut s, mut p) = state();
+        let i = s.prepare.mix.mixes.add(Mix::new("song", 120.0));
+        let l = s.prepare.mix.mixes.add_lane(i, "a");
+        let song = mx::SongClip::new("/nowhere/line.mp3", "A", "B", Span::Seconds(0.0, 32.0), 0.0);
+        let a = s.prepare.mix.mixes.add_clip(i, l, Clip::Song(song));
+        let b = s.prepare.mix.mixes.add_clip(i, l, Clip::Song(mx::SongClip::new("/nowhere/l2.mp3", "A", "C", Span::Seconds(0.0, 32.0), 12.0)));
+        s.prepare.mix.opened(i, "test", Instant::now());
+        s.prepare.mix.chosen = Some(a);
+        let low = LINES.iter().position(|q| q.1 == "LOW").unwrap() as u8;
+        let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+        prep.mix_press(&mut st, Mx::Line(low));
+        st.prepare = prep;
+        frame(&mut st, &mut p);
+        let cv = st.prepare.mix.curve(l as u16, 0).expect("the chosen song's line is drawn");
+        let x = &st.prepare.mix;
+        st.prepare.mix.tap = (x.timeline.x + ((2.1 - x.pan) as f32) * x.zoom, cv.r.y + cv.r.h - 1.0);
+        let (mut prep, mut st) = (std::mem::take(&mut st.prepare), st);
+        prep.mix_press(&mut st, Mx::Curve(l as u16, 0));
+        let song = |prep: &Prepare, k: usize| match &prep.mix.mixes.mixes[i].lanes[l].clips[k] {
+            Clip::Song(c) => c.clone(),
+            _ => unreachable!(),
+        };
+        let eq = song(&prep, 0).eq[0].clone();
+        assert_eq!(eq.len(), 1, "a tap puts a point on the low band");
+        assert_eq!(eq[0].bar, 2.0, "on the nearest beat");
+        assert!(eq[0].value < -24.0, "near the foot of the box: the low cut deep");
+        prep.mix_press(&mut st, Mx::Op(Op::LineShape));
+        assert_ne!(song(&prep, 0).eq[0][0].shape, eq[0].shape, "the shape steps on");
+        prep.key(&mut st, Key::Char('c'), Mods { ctrl: true, ..Mods::default() });
+        prep.mix.chosen = Some(b);
+        prep.mix_press(&mut st, Mx::Line(0));
+        prep.key(&mut st, Key::Char('v'), Mods { ctrl: true, ..Mods::default() });
+        let fader = song(&prep, b.clip).autos[0].points.clone();
+        assert_eq!(fader.len(), 1, "the copy pastes onto the fader of the other song");
+        assert!(fader[0].value < 0.1, "at the same height of its own range");
+        prep.mix.play_head = 16.0;
+        prep.mix_press(&mut st, Mx::Op(Op::AddAct(0)));
+        let acts = song(&prep, b.clip).actions;
+        assert_eq!(acts.len(), 1, "a move goes on the song at the play head");
+        assert_eq!(acts[0].bar, 4.0, "in the song's own bars");
+        prep.key(&mut st, Key::Home, Mods::default());
+        assert_eq!(prep.mix.play_head, 0.0);
+        prep.mix_press(&mut st, Mx::Act(0));
+        assert_eq!(prep.mix.play_head, 16.0, "the move's row takes the play head to it");
+        prep.mix_press(&mut st, Mx::Op(Op::RemoveAct(0)));
+        assert!(song(&prep, b.clip).actions.is_empty());
+    }
+
+    #[test]
+    fn the_ruler_dragged_moves_the_play_head_under_the_finger() {
+        let (mut s, mut p) = state();
+        let mut m = Mix::new("r", 120.0);
+        m.lanes.push(crate::prepare::mix::Lane { name: "a".into(), gain_db: 0.0, mute: false, clips: Vec::new() });
+        let i = s.prepare.mix.mixes.add(m);
+        s.prepare.mix.opened(i, "test", Instant::now());
+        frame(&mut s, &mut p);
+        let x = &s.prepare.mix;
+        let at = x.timeline.x + ((8.0 - x.pan) as f32) * x.zoom;
+        s.prepare.mix_drag(Mx::Ruler, at, 0.0, (5.0, 0.0));
+        assert!((s.prepare.mix.play_head - 8.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn the_tempo_line_takes_points_and_times_follow_it() {
         let (mut s, mut p) = state();
         let i = s.prepare.mix.mixes.add(Mix::new("t", 120.0));
@@ -2872,6 +3218,60 @@ mod tests {
         st.prepare = prep;
         crate::picture(&mut st, (2316.0, 1080.0), 2.6, "/tmp/lying/prepare-export.ppm");
         crate::picture(&mut st, (1920.0, 1080.0), 1.0, "/tmp/lying/prepare-export-desktop.ppm");
+    }
+
+    /// A mix of three songs on two lanes with a sweep and some moves, the way a DJ's ready mix looks.
+    fn a_full_mix() -> Mix {
+        let mut m = Mix::new("Friday warm up", 124.0);
+        for (k, name) in ["Deck A", "Deck B", "FX"].into_iter().enumerate() {
+            let mut lane = crate::prepare::mix::Lane { name: name.into(), gain_db: 0.0, mute: false, clips: Vec::new() };
+            if k < 2 {
+                for (n, at) in [(k, k as f64 * 24.0), (k + 2, 48.0 + k as f64 * 24.0)] {
+                    let path = format!("/nowhere/prep{n}.mp3");
+                    let mut c = mx::SongClip::new(&path, &format!("Artist {n}"), &format!("Song {n}"), Span::Bars(0, 40), at);
+                    c.fade_in = mx::Fade { bars: 8.0, shape: FadeShape::Equal };
+                    c.fade_out = mx::Fade { bars: 8.0, shape: FadeShape::Equal };
+                    c.act(16.0, mx::Play::Loop { beats: 4.0, bars: 2.0 });
+                    lane.clips.push(Clip::Song(c));
+                }
+            } else {
+                let mut e = Move::FilterSweep.clip(20.0, 8.0);
+                e.amount = vec![Point { bar: 0.0, value: 0.1, shape: Shape::Curve }, Point { bar: 8.0, value: 0.9, shape: Shape::Line }];
+                lane.clips.push(Clip::Effect(e));
+            }
+            m.lanes.push(lane);
+        }
+        m
+    }
+
+    /// Pictures of the mix list, an open mix, a chosen song and the export sheet on desk, laptop and lying phone,
+    /// in the folder `PREPARE_SHOTS` names.
+    #[test]
+    #[ignore = "draws on a GPU and writes pictures"]
+    fn pictures_of_the_mix_screens() {
+        let Ok(dir) = std::env::var("PREPARE_SHOTS") else { return };
+        for (tag, w, h, scale) in [("desktop", 1920.0, 1080.0, 1.0), ("laptop", 1366.0, 768.0, 1.0), ("phone", 2316.0, 1080.0, 2.6)] {
+            let (mut s, _) = super::super::tests::state(8, w / scale, h / scale);
+            s.prepare.section = super::super::MIX;
+            s.prepare.home.out = true;
+            crate::picture(&mut s, (w, h), scale, &format!("{dir}/{tag}-mixes-empty.ppm"));
+            for k in 0..4 {
+                let mut m = a_full_mix();
+                m.name = ["Friday warm up", "Sunset blend", "Peak hour", "Mashup: Song 2 x Song 5"][k].into();
+                s.prepare.mix.mixes.add(m);
+            }
+            s.prepare.mix.edited();
+            crate::picture(&mut s, (w, h), scale, &format!("{dir}/{tag}-mixes-list.ppm"));
+            s.prepare.mix.opened(0, "test", Instant::now());
+            crate::picture(&mut s, (w, h), scale, &format!("{dir}/{tag}-mix-editor.ppm"));
+            s.prepare.mix.chosen = Some(At { mix: 0, lane: 0, clip: 0 });
+            s.prepare.mix.panel = true;
+            crate::picture(&mut s, (w, h), scale, &format!("{dir}/{tag}-mix-song.ppm"));
+            let (mut prep, mut st) = (std::mem::take(&mut s.prepare), s);
+            prep.mix_press(&mut st, Mx::Export);
+            st.prepare = prep;
+            crate::picture(&mut st, (w, h), scale, &format!("{dir}/{tag}-mix-export.ppm"));
+        }
     }
 
     #[test]
