@@ -18,6 +18,7 @@ mod flow;
 mod fxpads;
 mod games;
 mod google;
+mod haptic;
 mod hub;
 mod interop;
 pub mod keys;

@@ -93,6 +93,7 @@ pub enum Opt {
     FlowSetting,
     FlowRide,
     VideoRim,
+    Haptics,
 }
 
 /// How a setting is shown: a switch, or choices side by side or in a menu.
@@ -154,7 +155,7 @@ pub const STEMS_CACHES: [u64; 6] = [250, 500, 1024, 2048, 5120, 0];
 const STEMS_CACHE_NAMES: [&str; 6] = ["250 MB", "500 MB", "1 GB", "2 GB", "5 GB", "Unlimited"];
 const STEMS_QUALITY_NAMES: [&str; 3] = ["Small", "High", "Lossless"];
 
-pub const OPTIONS: [Spec; 87] = [
+pub const OPTIONS: [Spec; 88] = [
     Spec {
         opt: Opt::RateRange,
         key: "tempo_range",
@@ -869,6 +870,14 @@ pub const OPTIONS: [Spec; 87] = [
         kind: Kind::Switch,
         default: 0,
     },
+    Spec {
+        opt: Opt::Haptics,
+        key: "haptics",
+        title: "Haptic feedback",
+        detail: "A short buzz when a hold is recognised.",
+        kind: Kind::Switch,
+        default: 1,
+    },
 ];
 
 /// The frame rate caps offered, in frames a second (0: uncapped).
@@ -1234,6 +1243,8 @@ pub fn page(
             #[cfg(any(target_os = "android", target_os = "ios"))]
             Row::Opt(Opt::Edges),
             Row::Opt(Opt::Calm),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            Row::Opt(Opt::Haptics),
             Row::Opt(Opt::WaveLook),
             Row::Heading("KEYS"),
             Row::Opt(Opt::KeyNotation),

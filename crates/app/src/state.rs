@@ -2020,6 +2020,8 @@ pub struct State {
     pub library: Rect,
     pub hits: Vec<Hit>,
     drags: Vec<Drag>,
+    /// Haptic pulses asked for by recognised holds, counted so tests can see them.
+    pub(crate) buzzes: u32,
     /// What a hovering pen or mouse is over, lit for it.
     hovered: Option<Target>,
     jog: [Jog; DECKS],
@@ -2669,6 +2671,7 @@ impl State {
             library: Rect::new(0.0, 0.0, 0.0, 0.0),
             hits: Vec::with_capacity(128),
             drags: Vec::new(),
+            buzzes: 0,
             hovered: None,
             carry: None,
             pull: 0.0,
@@ -10137,8 +10140,33 @@ impl State {
         self.load(Job::Deck(deck, self.decks[deck].load_number), index);
     }
 
-    /// What a finger held still, or a right click, opens.
+    /// What a finger held still, or a right click, opens, with one buzz for each hold that did something.
     fn holds(&mut self) {
+        let before = self.held_marks();
+        self.held_actions();
+        let after = self.held_marks();
+        let opened = (0..3).any(|i| !before.1[i] && after.1[i]);
+        if (after.0.iter().any(|id| !before.0.contains(id)) || opened) && !self.drags.iter().all(|d| d.id == CONTEXT) {
+            self.buzz();
+        }
+    }
+
+    /// The fingers already counted as holding, and the menus a hold opens without marking its finger.
+    fn held_marks(&self) -> (Vec<u64>, [bool; 3]) {
+        let ids = self.drags.iter().filter(|d| d.moved).map(|d| d.id).collect();
+        (ids, [self.cue_menu.is_some(), self.carry.is_some(), self.picker.is_some()])
+    }
+
+    /// One haptic pulse, when the settings allow it.
+    pub(crate) fn buzz(&mut self) {
+        if self.settings.on(crate::settings::Opt::Haptics) {
+            self.buzzes += 1;
+            crate::haptic::hold();
+        }
+    }
+
+    /// Each thing a hold opens, looked for once.
+    fn held_actions(&mut self) {
         // Each looks for a finger held on what it wants: another finger resting elsewhere does not hide it.
         let long = |g: &Drag| !g.moved && crate::clock::elapsed(g.at).as_millis() >= LONG_PRESS_MS;
         if let Some(g) = self.drags.iter_mut().find(|g| {
@@ -19986,6 +20014,38 @@ pub(crate) mod tests {
         s.pointer_up(1, y);
         assert_eq!(s.fx_xy.map(|o| o.pad), Some(5), "a hold opens that box's pad");
         assert_eq!((s.fx[0].0[0].0, s.fx[0].0[0].1), (k, true), "and lifting does not stop the effect again");
+    }
+
+    #[test]
+    fn a_recognised_hold_asks_for_one_haptic_pulse_and_none_when_turned_off() {
+        use super::*;
+        for on in [true, false] {
+            let (mut s, _p, _) = fx_pads();
+            s.settings.set(crate::settings::Opt::Haptics, u8::from(on));
+            let (x, y) = spot(&s, Target::Pad(0, 5));
+            s.pointer_down(1, x, y);
+            crate::clock::pass(std::time::Duration::from_millis(LONG_PRESS_MS as u64));
+            s.tick();
+            s.tick();
+            s.pointer_up(1, y);
+            assert_eq!(s.buzzes, u32::from(on), "haptics {on}");
+        }
+    }
+
+    #[test]
+    fn a_tap_or_a_drag_asks_for_no_haptic_pulse() {
+        use super::*;
+        let (mut s, _p, _) = fx_pads();
+        let (x, y) = spot(&s, Target::Pad(0, 5));
+        s.pointer_down(1, x, y);
+        s.tick();
+        s.pointer_up(1, y);
+        s.pointer_down(2, x, y);
+        s.pointer_move(2, x + 120.0, y + 120.0);
+        crate::clock::pass(std::time::Duration::from_millis(LONG_PRESS_MS as u64));
+        s.tick();
+        s.pointer_up(2, y + 120.0);
+        assert_eq!(s.buzzes, 0);
     }
 
     #[test]
