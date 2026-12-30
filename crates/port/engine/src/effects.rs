@@ -3777,6 +3777,8 @@ mod sound;
 mod space;
 #[cfg(test)]
 mod sound_mod;
+#[cfg(test)]
+mod sound_rack;
 
 #[cfg(test)]
 mod tests {

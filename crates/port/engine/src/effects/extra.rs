@@ -191,8 +191,16 @@ pub(super) struct Drive {
     dc_x: [f32; 2],
     dc_y: [f32; 2],
     dc_coef: f32,
+    /// Slow mean squares of what goes in and what comes out (before the level match), and the one-pole step that
+    /// averages them over [`DRIVE_MATCH_SECONDS`]: the level match is their ratio, so it holds on any material.
+    p_in: f32,
+    p_out: f32,
+    match_coef: f32,
     fresh: bool,
 }
+
+/// How long the drive's level match listens, in seconds: long enough to span a few beats so it never pumps on a kick.
+const DRIVE_MATCH_SECONDS: f32 = 0.4;
 
 /// The saturator's bias, for even harmonics.
 const DRIVE_BIAS: f32 = 0.2;
@@ -210,6 +218,9 @@ impl Drive {
             dc_x: [0.0; 2],
             dc_y: [0.0; 2],
             dc_coef: 1.0 - TAU * 10.0 / sample_rate,
+            p_in: 0.0,
+            p_out: 0.0,
+            match_coef: 1.0 / (DRIVE_MATCH_SECONDS * sample_rate),
             fresh: true,
         }
     }
@@ -222,6 +233,8 @@ impl Drive {
         self.last = [DRIVE_BIAS; 2];
         self.dc_x = [0.0; 2];
         self.dc_y = [0.0; 2];
+        self.p_in = 0.0;
+        self.p_out = 0.0;
         self.fresh = true;
     }
 
@@ -245,7 +258,7 @@ impl Drive {
         glide(&mut self.tone, self.tone_target);
         let g = self.gain;
         let bias = saturate(DRIVE_BIAS);
-        // Matches a -10 dBFS sine's level at any drive.
+        // Matches a -10 dBFS sine's level at any drive; the slow match below trims the rest for the material's crest.
         let makeup = (1.0 + (0.3 * g) * (0.3 * g)).sqrt() / g;
         let mut y = [0.0; 2];
         for c in 0..2 {
@@ -258,7 +271,14 @@ impl Drive {
             self.lp[c] += (d * makeup - self.lp[c]) * self.tone;
             y[c] = self.lp[c];
         }
-        y
+        // Level match on the music itself: a drum loop's peaks are squashed harder than a sine's, so a fixed makeup
+        // left drums about 2.4 dB louder at drive 0.8. The ratio of the slow powers, kept within 6 dB of the fixed
+        // makeup, puts the level back without pumping.
+        let k = self.match_coef;
+        self.p_in += (0.5 * (x[0] * x[0] + x[1] * x[1]) - self.p_in) * k;
+        self.p_out += (0.5 * (y[0] * y[0] + y[1] * y[1]) - self.p_out) * k;
+        let m = ((self.p_in + 1e-9) / (self.p_out + 1e-9)).sqrt().clamp(0.5, 2.0);
+        [y[0] * m, y[1] * m]
     }
 }
 
