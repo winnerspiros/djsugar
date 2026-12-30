@@ -1622,7 +1622,13 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     use crate::state::Shelf;
     let Some(what) = s
         .naming
-        .filter(|_| s.view == View::Lib || s.naming_mix.is_some() || s.naming_lastfm || s.naming_singer.is_some())
+        .filter(|_| {
+            s.view == View::Lib
+                || s.naming_mix.is_some()
+                || s.naming_lastfm
+                || s.naming_singer.is_some()
+                || s.naming_key.is_some()
+        })
     else {
         return;
     };
@@ -1637,7 +1643,14 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     p.rect(r.x, r.y, r.w, r.h, 26.0, fade(NIGHT, 0x9c));
     glass::film(p, r, 26.0, 0x10, 1.0);
     let pad = 22.0;
+    use crate::mods::service::Login;
+    let keyed = s.naming_key.and_then(|n| crate::mods::service::installed().get(usize::from(n)).cloned());
+    let key_of = keyed.as_ref().map(|m| match &m.login {
+        Login::Key { label, .. } if !label.is_empty() => label.clone(),
+        _ => format!("{} key", m.name),
+    });
     let title = match what {
+        _ if key_of.is_some() => key_of.as_deref().unwrap_or_default(),
         _ if s.naming_artist => "Artist",
         _ if s.naming_lastfm => "Last.fm username (- to clear)",
         _ if s.naming_singer.is_some() => "Singer's name",
@@ -1653,7 +1666,8 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     let room = field.w - 32.0;
     let tw = p.text_width(ink, &s.name_buf).min(room);
     if s.name_buf.is_empty() {
-        p.text(field.x + 16.0, field.y + 31.0, Style::new(16.0, Weight::Regular, SOFT), "Name");
+        let hint = if keyed.is_some() { "Type or paste the key" } else { "Name" };
+        p.text(field.x + 16.0, field.y + 31.0, Style::new(16.0, Weight::Regular, SOFT), hint);
     } else {
         p.text_in(field.x + 16.0, field.y + 31.0, room, ink, &s.name_buf);
     }
@@ -1664,7 +1678,8 @@ pub fn name_window(p: &mut Painter, s: &mut State, w: f32, h: f32) {
     }
     let bw = (r.w - pad * 2.0 - 12.0) * 0.5;
     let by = r.y + r.h - pad - 44.0;
-    for (n, (label, keep)) in [("Cancel", false), ("Rename", true)].into_iter().enumerate() {
+    let done = if keyed.is_some() { "Keep" } else { "Rename" };
+    for (n, (label, keep)) in [("Cancel", false), (done, true)].into_iter().enumerate() {
         let b = Rect::new(r.x + pad + n as f32 * (bw + 12.0), by, bw, 44.0);
         let t = Target::NameDone(keep);
         let held = s.lit(t);

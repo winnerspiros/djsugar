@@ -1126,7 +1126,7 @@ fn row_button(p: &mut Painter, s: &mut State, r: Rect, right: f32, t: Target, la
     b.x - 10.0
 }
 
-/// An installed service mod: its name, maker and version, its key's state, and Paste key, Remove and Hide.
+/// An installed service mod: its name, maker and version, its key's state, and Enter key, Remove and Hide.
 fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Style, Style)) -> f32 {
     use crate::mods::service::Login;
     let Some(m) = crate::mods::service::installed().get(usize::from(n)).cloned() else { return SERVICE_H };
@@ -1138,7 +1138,8 @@ fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Styl
         (_, true) => "Hidden: nothing of it is used or asked".to_owned(),
         (Login::None, _) => "No sign-in needed".to_owned(),
         (Login::Key { label, url }, _) => {
-            right = row_button(p, s, r, right, Target::ModKey(n), "Paste key");
+            let set = if m.user_key().is_empty() { "Enter key" } else { "Change key" };
+            right = row_button(p, s, r, right, Target::ModKey(n), set);
             let what = if label.is_empty() { "key" } else { label.as_str() };
             if m.user_key().is_empty() { format!("Needs its {what}, free from {url}") } else { format!("{what} kept") }
         }
@@ -1147,7 +1148,7 @@ fn mod_row(p: &mut Painter, s: &mut State, r: Rect, n: u8, (title, small): (Styl
     let name = Style { colour: if hidden { theme::DIM } else { title.colour }, ..title };
     p.text_in(r.x, r.y + 22.0, tw, name, &format!("{}  ·  mod {} by {}", m.name, m.version, m.author));
     p.text_in(r.x, r.y + 40.0, tw, small, &account);
-    p.text_in(r.x, r.y + 57.0, tw, small, &format!("Search, Audio. {}", m.terms));
+    p.text_in(r.x, r.y + 57.0, tw, small, &crate::services::gives_words(m.gives, &m.terms));
     p.rect(r.x, r.y + SERVICE_H - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
     SERVICE_H
 }

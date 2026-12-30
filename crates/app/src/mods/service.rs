@@ -750,13 +750,23 @@ mod tests {
         assert!(with(&gives, CC_SERVICE).is_err());
     }
 
+    /// Installs, once for every test that needs them, a mod that needs no key and one that does.
+    fn two_installed() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let dir = std::env::temp_dir().join(format!("djsmod-two-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let tab = CC_MOD.replace("id = ccmixter", "id = tabtest").replace("name = ccMixter", "name = Tab Test");
+            std::fs::write(dir.join("tabtest.djsmod"), pack(tab.as_bytes(), CC_SERVICE.as_bytes())).unwrap();
+            let key = JAMENDO_MOD.replace("id = jamendo", "id = keytest").replace("name = Jamendo", "name = Key Test");
+            std::fs::write(dir.join("keytest.djsmod"), pack(key.as_bytes(), JAMENDO_SERVICE.as_bytes())).unwrap();
+            load(&dir);
+        });
+    }
+
     #[test]
     fn an_installed_mod_is_a_tab_and_searched_with_every_service_until_hidden() {
-        let dir = std::env::temp_dir().join(format!("djsmod-tab-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let named = CC_MOD.replace("id = ccmixter", "id = tabtest").replace("name = ccMixter", "name = Tab Test");
-        std::fs::write(dir.join("tabtest.djsmod"), pack(named.as_bytes(), CC_SERVICE.as_bytes())).unwrap();
-        load(&dir);
+        two_installed();
         let sv = installed().iter().find(|m| m.id == "tabtest").expect("installed").service();
         assert_eq!((sv.title(), crate::hub::Service::named("TAB TEST")), ("Tab Test", Some(sv)));
         assert!(crate::services::in_use().any(|s| s == sv));
@@ -765,7 +775,24 @@ mod tests {
         assert!(!crate::services::in_use().any(|s| s == sv) && !crate::every::sources(&[]).contains(&sv));
         assert_eq!(sv.label(), crate::services::UNKNOWN);
         crate::services::set_hidden(sv, false);
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_key_typed_in_the_window_readies_its_mod() {
+        use crate::state::{Key, Mods, State, Target};
+        two_installed();
+        let n = installed().iter().position(|m| m.id == "keytest").expect("installed");
+        let sv = installed()[n].service();
+        assert!(!crate::services::in_use().any(|s| s == sv), "with no key it is not searched");
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.press(Target::ModKey(n as u8), 0.0, 0.0);
+        assert!(s.typing());
+        s.name_buf.clear();
+        s.type_text("ab12cd34");
+        s.key(Key::Enter, Mods::default());
+        assert!(s.naming.is_none() && s.naming_key.is_none());
+        assert_eq!(installed()[n].user_key(), "ab12cd34");
+        assert!(crate::services::in_use().any(|s| s == sv));
     }
 
     #[test]

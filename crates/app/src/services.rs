@@ -281,9 +281,12 @@ pub fn refusal() -> sugar_net::Error {
 
 /// What a settings row says the service gives.
 pub fn gives_line(sv: Service) -> String {
-    let g = spec(sv).gives;
-    let named: Vec<&str> = GIVES.iter().filter(|(b, _)| g & b != 0).map(|(_, n)| *n).collect();
-    let terms = spec(sv).terms;
+    gives_words(spec(sv).gives, spec(sv).terms)
+}
+
+/// What `gives`, bits of [`can`], says in words, with the `terms` its songs come under.
+pub fn gives_words(gives: u32, terms: &str) -> String {
+    let named: Vec<&str> = GIVES.iter().filter(|(b, _)| gives & b != 0).map(|(_, n)| *n).collect();
     if terms.is_empty() { named.join(", ") } else { format!("{}. {terms}", named.join(", ")) }
 }
 
@@ -351,16 +354,18 @@ fn read(text: &str) -> u32 {
     SPECS.iter().filter(|s| keys.contains(&s.key)).fold(0, |set, s| set | bit(s.service))
 }
 
-/// Reads which services are hidden from `file` and tells the network gate every service's hosts; called once at
-/// start, before any service is asked.
+/// Reads which services are hidden from `file` and tells the network gate every service's hosts and the mods';
+/// done once a run, before any service is asked, however many hubs are made.
 pub fn start(file: &Path) {
+    if FILE.set(file.to_path_buf()).is_err() {
+        return;
+    }
     let gate: Vec<sugar_net::gate::Hosts> = SPECS
         .iter()
         .map(|s| sugar_net::gate::Hosts { key: s.key.into(), hosts: s.hosts.iter().map(|h| (*h).into()).collect() })
         .collect();
     sugar_net::gate::know(&gate);
     HIDDEN.store(read(&std::fs::read_to_string(file).unwrap_or_default()), Ordering::Relaxed);
-    let _ = FILE.set(file.to_path_buf());
     Service::ALL.into_iter().for_each(tell_gate);
     if let Some(dir) = crate::mods::folders::Folder::Mods.path() {
         crate::mods::service::load(&dir);

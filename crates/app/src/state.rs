@@ -972,6 +972,8 @@ pub const FILTERS: [&str; 4] = ["Near BPM", "Mixes in key", "Rated", "Colored"];
 /// How far a tempo may be from the lead deck's for the Near BPM chip.
 /// The longest name a playlist may have, in characters.
 pub(crate) const NAME_MAX: usize = 48;
+/// The longest a service mod's key may be typed.
+const KEY_MAX: usize = 200;
 /// An effect unit as the screen shows it: three slots (effect, on, knob), then the dry/wet mix.
 pub type FxUnit = ([(u8, bool, f32); 3], f32);
 
@@ -2231,6 +2233,8 @@ pub struct State {
     pub naming_artist: bool,
     /// The name window takes the Last.fm username, for Flow's history.
     pub naming_lastfm: bool,
+    /// The name window takes the key of the service mod at this place in `mods::service::installed`.
+    pub naming_key: Option<u8>,
     /// The name window renames this karaoke singer.
     pub naming_singer: Option<usize>,
     /// The name window types a field of Prepare's track editor: see `sugar::prepare::track`.
@@ -2934,6 +2938,7 @@ impl State {
             prep_load: None,
             naming_artist: false,
             naming_lastfm: false,
+            naming_key: None,
             naming_singer: None,
             listen_list: false,
             tag_menu: None,
@@ -9414,7 +9419,8 @@ impl State {
     fn field_changed(&mut self, f: Field) {
         match f {
             Field::Name => {
-                if let Some((cut, _)) = self.name_buf.char_indices().nth(NAME_MAX) {
+                let most = if self.naming_key.is_some() { KEY_MAX } else { NAME_MAX };
+                if let Some((cut, _)) = self.name_buf.char_indices().nth(most) {
                     self.name_buf.truncate(cut);
                 }
             }
@@ -9587,6 +9593,17 @@ impl State {
         self.search(q);
     }
 
+    /// Keeps the key typed for the service mod at place `n`, which may then be asked.
+    fn mod_key_typed(&mut self, n: u8, key: &str) {
+        let Some(m) = crate::mods::service::installed().get(usize::from(n)).cloned() else { return };
+        let said = match m.set_user_key(key) {
+            Ok(()) => format!("Key kept for {}", m.name),
+            Err(why) => format!("The key for {} was not kept: {why}", m.name),
+        };
+        self.toast = Some((said, crate::clock::now()));
+        self.hub.services_changed();
+    }
+
     /// Ends typing a playlist's name, keeping it unless cancelled or left empty.
     fn end_naming(&mut self, keep: bool) {
         let Some(what) = self.naming.take() else { return };
@@ -9605,6 +9622,12 @@ impl State {
             if keep {
                 let name = name.to_string();
                 self.track_typed(field, &name);
+            }
+            return;
+        }
+        if let Some(n) = self.naming_key.take() {
+            if keep && !name.is_empty() {
+                self.mod_key_typed(n, name);
             }
             return;
         }
@@ -13243,25 +13266,24 @@ impl State {
                 crate::services::set_hidden(sv, crate::services::shown(sv));
                 self.hub.services_changed();
             }
-            Target::ModHide(n) | Target::ModRemove(n) | Target::ModKey(n) => {
+            Target::ModKey(n) => {
+                // Typed on a phone's keyboard, or there with what a computer's clipboard holds.
+                self.name_buf = crate::open::pasted().unwrap_or_default();
+                self.naming = Some(Shelf::Tracks);
+                self.naming_key = Some(n);
+            }
+            Target::ModHide(n) | Target::ModRemove(n) => {
                 let Some(m) = crate::mods::service::installed().get(usize::from(n)).cloned() else { return };
-                let said = match t {
-                    Target::ModHide(_) => {
-                        crate::services::set_mod_hidden(&m.key(), crate::services::key_shown(&m.key()));
-                        None
-                    }
-                    Target::ModRemove(_) => Some(match crate::mods::service::remove(&m.id) {
+                if let Target::ModHide(_) = t {
+                    crate::services::set_mod_hidden(&m.key(), crate::services::key_shown(&m.key()));
+                } else {
+                    let said = match crate::mods::service::remove(&m.id) {
                         Ok(()) => format!("Removed {}", m.name),
                         Err(why) => format!("Could not remove {}: {why}", m.name),
-                    }),
-                    _ => Some(match crate::open::pasted().filter(|k| !k.trim().is_empty()) {
-                        Some(key) if m.set_user_key(&key).is_ok() => format!("Key kept for {}", m.name),
-                        _ => "Copy the key first, then Paste key".to_owned(),
-                    }),
-                };
-                if let Some(said) = said {
+                    };
                     self.toast = Some((said, crate::clock::now()));
                 }
+                self.hub.services_changed();
             }
             Target::ServiceSign(n) => {
                 let Some(&sv) = crate::hub::Service::ALL.get(usize::from(n)) else { return };

@@ -131,7 +131,7 @@ pub fn pasted() -> Option<String> {
     })
 }
 
-/// A phone's clipboard is not read in this build; a mod's key is pasted on a computer.
+/// A phone's clipboard is not read in this build: its keyboard pastes into the field instead.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn pasted() -> Option<String> {
     None
