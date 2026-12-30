@@ -116,6 +116,8 @@ struct FlowAsking {
 const STOP_SAID_NEAR: f64 = 2.0;
 
 /// How long a play or pause asked of a deck outlasts the engine's word against it.
+/// How long a deck's analysis must sit unchanged before Flow replans on it.
+const FLOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
 const PLAY_TOLD_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A play or pause asked holds until the engine tells of it: its stale word flipped the button and read as
@@ -2410,6 +2412,8 @@ pub struct State {
     play_asked: [Option<(bool, std::time::Instant)>; DECKS],
     /// What each deck's analysis amounted to when its song was last planned on; see [`State::flow_heard_of`].
     flow_seen: [u64; 2],
+    /// Each deck's analysis as last seen on a tick and when it last changed: a replan waits for it to settle.
+    flow_heard_moved: ([u64; 2], std::time::Instant),
     /// Where each deck's song came in, its load number and seconds, so it plays long enough before it goes.
     flow_entered: [(u64, f64); 2],
     /// When the mix under way started, so the engine's first word after it is not read as a takeover.
@@ -2866,6 +2870,7 @@ impl State {
             flow_planned_auras: None,
             play_asked: [None; DECKS],
             flow_seen: [0; 2],
+            flow_heard_moved: ([0; 2], std::time::Instant::now()),
             flow_entered: [(0, 0.0); 2],
             flow_begun: None,
             flow_start_at: None,
@@ -5006,6 +5011,9 @@ impl State {
         // So is one made before the rest of a song's analysis came in: its waveform, phrases, key, beats or stems.
         let heard = [live, 1 - live].map(|d| self.flow_heard_of(d));
         let grew = heard != [self.flow_seen[live], self.flow_seen[1 - live]];
+        if heard != self.flow_heard_moved.0 {
+            self.flow_heard_moved = (heard, std::time::Instant::now());
+        }
         // A plan about to play is played: replanned in its last seconds, the new one came back past its point.
         let at = self.decks[live].seconds(self.telemetry.decks[live].position);
         let imminent =
@@ -5039,6 +5047,13 @@ impl State {
                 ));
                 self.flow_planned_on = on;
                 (self.flow_seen[live], self.flow_seen[1 - live]) = (heard[0], heard[1]);
+            } else if self.flow_heard_moved.1.elapsed() < FLOW_SETTLE
+                && self
+                    .flow_plan
+                    .is_some_and(|(.., p)| p.out_at - at > crate::flow::timing::LEAD + FLOW_SETTLE.as_secs_f64())
+            {
+                // Analysis lands in pieces (beats, downbeats, form) a few hundred ms apart: the plan is kept until
+                // it settles, so one replan takes them all, not one each (the log's 55 replans within 3 s of the last).
             } else {
                 let why = match (&a, &b, was) {
                     _ if moved => format!("the songs' grid or length changed ({:?} -> {on:?})", self.flow_planned_on),
@@ -21689,6 +21704,38 @@ pub(crate) mod tests {
         s.flow_ready(0);
         assert!(s.flow_plan.is_some(), "the songs as heard are unchanged: nothing to plan again on");
         assert_ne!(s.flow_seen, [0; 2]);
+    }
+
+    /// The log's two replans 300 ms apart as B's beats then form came in: one, once its analysis settles.
+    #[test]
+    fn analysis_landing_in_pieces_replans_once_it_settles() {
+        use super::*;
+        let (mut s, _) = looked(8);
+        s.view = View::Lib;
+        s.settings.set(crate::settings::Opt::ListenMix, crate::settings::LISTEN_FLOW);
+        let line: Vec<usize> = (0..8).filter_map(|n| s.listen_at(n)).collect();
+        s.decks[0].load_number = 1;
+        play_on(&mut s, 0, line[0], 200);
+        flow_load(&mut s, 0, line[0], Some(120.0));
+        flow_load(&mut s, 1, line[1], Some(121.0));
+        s.telemetry.decks[0].playing = true;
+        s.telemetry.decks[0].position = 60.0 * 44_100.0;
+        s.flow_plan = None;
+        for _ in 0..4000 {
+            s.flow_ready(0);
+            if s.flow_plan.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(s.flow_plan.is_some_and(|(.., p)| p.out_at > 70.0), "planned well ahead of its point");
+        let g = s.decks[1].loaded.as_ref().and_then(|l| l.grid).expect("B's grid");
+        s.decks[1].loaded.as_mut().expect("B").grid = Some(sugar_analysis::Grid { bpm: 128.0, ..g });
+        s.flow_ready(0);
+        assert!(s.flow_plan.is_some(), "kept while B's analysis is still landing");
+        s.flow_heard_moved.1 -= FLOW_SETTLE;
+        s.flow_ready(0);
+        assert!(s.flow_asking.is_some() || s.flow_plan.is_none(), "planned again once it settled");
     }
 
     /// Runs the player as its frames do, with no hand on anything, until `done` or 6000 frames of 50 ms.
