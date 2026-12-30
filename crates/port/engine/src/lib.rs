@@ -6,6 +6,7 @@ mod ahead;
 pub mod aligner;
 pub mod analysis;
 pub mod arp;
+pub mod audio_out;
 mod auto_trim;
 pub mod automation;
 pub mod background;

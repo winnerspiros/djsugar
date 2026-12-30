@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use lofty::TextEncoding;
 use lofty::config::WriteOptions;
 use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
@@ -241,6 +242,81 @@ pub fn write_cover(path: &Path, image: &[u8]) -> Result<(), String> {
     })
 }
 
+/// A chapter: where it starts in seconds, and its title.
+pub type Chapter = (f64, String);
+
+fn vorbis_time(s: f64) -> String {
+    let ms = (s.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+fn put_vorbis(tag: &mut lofty::ogg::tag::VorbisComments, chapters: &[Chapter]) {
+    for (i, (at, title)) in chapters.iter().enumerate() {
+        tag.insert(format!("CHAPTER{:03}", i + 1), vorbis_time(*at));
+        tag.insert(format!("CHAPTER{:03}NAME", i + 1), title.clone());
+    }
+}
+
+/// Writes `chapters` of a file `seconds` long into its tags: ID3v2 chapter frames under a table of contents in
+/// MP3, numbered chapter comments in Ogg and FLAC. Other files keep them in a cue sheet beside.
+pub fn write_chapters(path: &Path, chapters: &[Chapter], seconds: f64) -> Result<(), String> {
+    use lofty::config::ParseOptions;
+    use lofty::id3::v2::TextInformationFrame;
+    use lofty::id3::v2::{ChapterFrame, ChapterTableOfContentsFrame, CtocFlags, Frame, FrameId, FrameList, Id3v2Tag};
+    use std::borrow::Cow;
+    fn err(e: impl std::fmt::Display) -> String {
+        e.to_string()
+    }
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let rewound = |f: &mut std::fs::File| std::io::Seek::rewind(f).map_err(err);
+    let cached = crate::cache::entry(path);
+    let saved = match ext.as_str() {
+        "mp3" => {
+            let mut m = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).map_err(err)?;
+            if m.id3v2().is_none() {
+                m.set_id3v2(Id3v2Tag::new());
+            }
+            let tag = m.id3v2_mut().ok_or("the file can't hold tags")?;
+            let ms = |s: f64| (s.max(0.0) * 1000.0).round() as u32;
+            let mut ids = Vec::new();
+            for (i, (at, title)) in chapters.iter().enumerate() {
+                let end = chapters.get(i + 1).map_or(seconds, |c| c.0);
+                let mut children = FrameList::new();
+                let name = TextInformationFrame::new(FrameId::Valid("TIT2".into()), TextEncoding::UTF8, title.clone());
+                children.insert(Frame::Text(name));
+                let id = format!("chp{i}");
+                tag.insert(Frame::Chapter(ChapterFrame::new(
+                    id.clone(),
+                    ms(*at)..ms(end),
+                    u32::MAX..u32::MAX,
+                    children,
+                )));
+                ids.push(Cow::Owned(id));
+            }
+            let toc = ChapterTableOfContentsFrame::new("toc", CtocFlags::from(3), ids, FrameList::new());
+            tag.insert(Frame::TableOfContents(toc));
+            rewound(&mut f).and_then(|()| m.save_to(&mut f, WriteOptions::default()).map_err(err))
+        }
+        "flac" => {
+            let mut m = lofty::flac::FlacFile::read_from(&mut f, ParseOptions::new()).map_err(err)?;
+            if m.vorbis_comments().is_none() {
+                m.set_vorbis_comments(Default::default());
+            }
+            put_vorbis(m.vorbis_comments_mut().ok_or("the file can't hold tags")?, chapters);
+            rewound(&mut f).and_then(|()| m.save_to(&mut f, WriteOptions::default()).map_err(err))
+        }
+        "opus" | "ogg" => {
+            let mut m = lofty::ogg::OpusFile::read_from(&mut f, ParseOptions::new()).map_err(err)?;
+            put_vorbis(m.vorbis_comments_mut(), chapters);
+            rewound(&mut f).and_then(|()| m.save_to(&mut f, WriteOptions::default()).map_err(err))
+        }
+        _ => Ok(()),
+    };
+    crate::cache::tags_rewritten(path, cached);
+    saved
+}
+
 /// The format, bitrate and size of the file at `path`.
 pub fn file_info(path: &Path) -> FileInfo {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -262,6 +338,65 @@ pub fn file_info(path: &Path) -> FileInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chapters as the file's tags hold them, read back through lofty.
+    fn chapters_of(path: &Path) -> Vec<(u32, String)> {
+        use lofty::config::ParseOptions;
+        use lofty::id3::v2::Frame;
+        let mut f = std::fs::File::open(path).unwrap();
+        if path.extension().unwrap() == "mp3" {
+            let m = lofty::mpeg::MpegFile::read_from(&mut f, ParseOptions::new()).unwrap();
+            let tag = m.id3v2().unwrap();
+            assert!(tag.into_iter().any(|f| matches!(f, Frame::TableOfContents(t) if t.entries.len() == 2)));
+            return tag
+                .into_iter()
+                .filter_map(|f| match f {
+                    Frame::Chapter(c) => Some((c.times.start, c.title().unwrap_or_default().to_string())),
+                    _ => None,
+                })
+                .collect();
+        }
+        let tag = lofty::read_from_path(path).unwrap();
+        let v: lofty::ogg::tag::VorbisComments = tag.primary_tag().unwrap().clone().into();
+        (1..=2)
+            .map(|n| {
+                let t = v.get(&format!("CHAPTER{n:03}")).unwrap();
+                let (h, rest) = t.split_once(':').unwrap();
+                let (m, s) = rest.split_once(':').unwrap();
+                let ms =
+                    (h.parse::<f64>().unwrap() * 3600.0 + m.parse::<f64>().unwrap() * 60.0 + s.parse::<f64>().unwrap())
+                        * 1000.0;
+                (ms.round() as u32, v.get(&format!("CHAPTER{n:03}NAME")).unwrap().to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_export_format_keeps_its_title_artist_cover_and_chapters() {
+        use crate::audio_out::{AudioFormat, write_file};
+        let dir = std::env::temp_dir().join(format!("djsugar-tagfmt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 150, 255, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let chapters = vec![(0.0, "Intro".to_string()), (1.25, "Drop".to_string())];
+        for f in [AudioFormat::Opus(128), AudioFormat::Mp3(192), AudioFormat::Flac(16)] {
+            let path = dir.join(format!("mix.{}", f.extension()));
+            let rate = f.rate(44_100);
+            write_file(&path, f, rate, &vec![0.1; rate as usize * 4]).unwrap();
+            let fields = TagFields { title: "Night Set".into(), artist: "Sugar".into(), ..Default::default() };
+            write(&path, &fields).unwrap();
+            write_cover(&path, &png).unwrap();
+            write_chapters(&path, &chapters, 2.0).unwrap();
+            let back = read(&path).unwrap();
+            assert_eq!((back.title.as_str(), back.artist.as_str()), ("Night Set", "Sugar"), "{}", f.label());
+            assert_eq!(embedded_cover(&path).as_deref(), Some(&png[..]), "{} keeps its cover", f.label());
+            assert_eq!(chapters_of(&path), vec![(0, "Intro".into()), (1250, "Drop".into())], "{}", f.label());
+            assert!(crate::decode::decode(&path).is_ok(), "{} still plays once tagged", f.label());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn writes_and_reads_back_every_field() {

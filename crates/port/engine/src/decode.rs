@@ -81,6 +81,8 @@ pub struct Decoder {
     /// Whether the file says how long it is; if not, the length is only an
     /// estimate and the audio shouldn't play until decoding is done.
     length_known: bool,
+    /// Opus's pre-skip and its length after it: its decoder leaves both ends' padding on.
+    trim: Option<(u64, u64)>,
 }
 
 impl Decoder {
@@ -156,11 +158,15 @@ impl Decoder {
         let n_frames = said_frames(&*format, track, sample_rate);
         // Streamed files often give no length, or 0, or only their first part's.
         let n_frames = n_frames.filter(|&n| n > 0);
+        let opus = params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+        let skip = u64::from(track.delay.unwrap_or(0));
+        let trim = n_frames.filter(|_| opus).map(|n| (skip, n.saturating_sub(skip)));
+        let n_frames = trim.map_or(n_frames, |t| Some(t.1));
         let length_known = n_frames.is_some() && sample_rate > 0;
         let expected = n_frames.map_or(600 * sample_rate.max(44_100) as usize, |n| n as usize);
         let depth = Depth::of(params.bits_per_sample);
         let (_, writer) = Audio::writer_for(sample_rate, expected, room(path, sample_rate), depth);
-        Ok(Decoder { path: path.to_owned(), format, decoder, track_id, writer, depth, length_known })
+        Ok(Decoder { path: path.to_owned(), format, decoder, track_id, writer, depth, length_known, trim })
     }
 
     /// The audio being decoded; frames appear in it as [`Decoder::run`] goes.
@@ -178,6 +184,15 @@ impl Decoder {
         (self.length_known && a.sample_rate > 0).then(|| a.len() as f64 / a.sample_rate as f64)
     }
 
+    /// Of the next `n` decoded frames, after `seen` before them, the span to keep.
+    fn trimmed(&self, seen: &mut u64, n: usize) -> (usize, usize) {
+        let at = *seen;
+        *seen += n as u64;
+        let Some((skip, len)) = self.trim else { return (0, n) };
+        let keep = |x: u64| (x.saturating_sub(at) as usize).min(n);
+        (keep(skip), keep(skip + len))
+    }
+
     /// Decodes to the end without keeping the audio: `each` gets the sample rate and each packet
     /// as interleaved stereo, and stops decoding early by returning false. For files too long to
     /// hold in memory, such as a recorded set. Returns the sample rate and the frames decoded.
@@ -188,6 +203,7 @@ impl Decoder {
         let mut stereo: Vec<f32> = Vec::new();
         let mut rate = 0;
         let mut frames = 0u64;
+        let mut seen = 0u64;
         loop {
             let packet = match self.format.next_packet() {
                 Ok(Some(p)) => p,
@@ -221,7 +237,9 @@ impl Decoder {
                 }
                 &stereo
             };
-            frames += (two.len() / 2) as u64;
+            let (from, to) = self.trimmed(&mut seen, two.len() / 2);
+            let two = &two[from * 2..to * 2];
+            frames += two.len() as u64 / 2;
             if !each(rate, two) {
                 return Err(format!("{}: decoding cancelled", path.display()));
             }
@@ -238,6 +256,7 @@ impl Decoder {
         let path = self.path.clone();
         let err = |e: Error| format!("{}: {e}", path.display());
         let mut buf: Vec<f32> = Vec::new();
+        let mut seen = 0u64;
         loop {
             let packet = match self.format.next_packet() {
                 Ok(Some(p)) => p,
@@ -266,7 +285,8 @@ impl Decoder {
             }
             let channels = spec.channels().count().max(1);
             decoded.copy_to_vec_interleaved(&mut buf);
-            for f in buf.chunks_exact(channels) {
+            let (from, to) = self.trimmed(&mut seen, buf.len() / channels);
+            for f in buf.chunks_exact(channels).take(to).skip(from) {
                 self.writer.push([f[0], if channels > 1 { f[1] } else { f[0] }]);
             }
             if !progress(self.writer.audio()) {

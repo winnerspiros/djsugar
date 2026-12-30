@@ -1381,6 +1381,7 @@ dependencies = [
  "rustfft",
  "serde_json",
  "sugar-droid",
+ "sugar-mp3",
  "sugar-opus",
  "symphonia",
  "symphonia-opus",
@@ -5829,6 +5830,13 @@ dependencies = [
 [[package]]
 name = "sugar-layout"
 version = "0.1.0"
+
+[[package]]
+name = "sugar-mp3"
+version = "0.1.0"
+dependencies = [
+ "symphonia",
+]
 
 [[package]]
 name = "sugar-net"

@@ -1,0 +1,13 @@
+[package]
+name = "sugar-mp3"
+description = "An MP3 encoder (MPEG-1 Layer III, constant bitrate, stereo)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dev-dependencies]
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+
+[lints]
+workspace = true
