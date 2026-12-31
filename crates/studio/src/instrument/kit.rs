@@ -444,7 +444,12 @@ impl Kit {
                         release: p.release,
                         ..Envelope::default()
                     }),
-                    tone: p.heard_tone(),
+                    // What moves the filter needs one to move: open, where the pad has none.
+                    tone: p.heard_tone().or((p.motion.cutoff != 0.0 || p.motion.sweep != 0.0).then_some(Tone {
+                        pass: Pass::Low,
+                        cutoff: 20_000.0,
+                        resonance: 0.2,
+                    })),
                     motion: Some(p.motion).filter(Motion::moves),
                     touch: p.touch,
                     bpm: self.tempo_of(&l.source),
@@ -569,6 +574,15 @@ mod tests {
         assert_eq!((e.hold, e.decay, e.sustain), (5.0, 40.0, 0.5));
         assert_eq!((own.speed, own.touch, own.cuts, own.tone.unwrap().cutoff), (0.5, 0.25, 2, 900.0));
         assert_eq!((own.motion.unwrap().pitch, r[5].motion), (24.0, None), "a still pad leaves the knobs' to them");
+    }
+
+    #[test]
+    fn what_moves_a_filter_has_one_to_move() {
+        let mut k = Kit::drums();
+        let tone = |k: &Kit| k.regions(|_| Some((1, 10)))[0].tone;
+        assert_eq!(tone(&k), None);
+        k.pads[0].motion.cutoff = -48.0;
+        assert!(tone(&k).is_some_and(|t| t.pass == Pass::Low && t.cutoff == 20_000.0));
     }
 
     #[test]

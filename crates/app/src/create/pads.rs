@@ -488,7 +488,7 @@ impl Look {
         self.between(
             span,
             (1..n).map(|i| self.hit_near(line(i), step * 0.12).unwrap_or_else(|| self.calm(line(i)))),
-            line(n),
+            span.1,
         )
     }
 
@@ -712,6 +712,8 @@ mod tests {
         assert!(beats.iter().enumerate().all(|(i, b)| near(*b, (i as f32 / 8.0, (i + 1) as f32 / 8.0))), "{beats:?}");
         let bars = look.every((0.0, 0.75), 4.0, 120.0);
         assert!(bars.len() == 2 && near(bars[1], (0.5, 0.75)), "{bars:?}");
+        let little = look.every((0.0, 0.51), 1.0, 120.0);
+        assert_eq!(little.last().unwrap().1, 0.51, "too little left for a slice goes with the last");
         assert_eq!(look.every((0.0, 1.0), 0.0625, 120.0).len(), 128, "to the end, though no kit holds them");
         assert_eq!(look.at_marks((0.0, 1.0)), [(0.0, 1.0)], "no markers, no cuts");
         // A last line whose hit lies past the end is no cut: no slice ends before it starts.
