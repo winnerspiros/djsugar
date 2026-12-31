@@ -1648,7 +1648,8 @@ fn top_bar(p: &mut Painter, s: &mut State, r: Rect, fill: u32) {
     x += mb.w + 10.0;
     // The modes: performing on the decks, preparing tracks, or just listening through the library.
     let modes = MODES;
-    let tw = 78.0;
+    // Narrower tabs below 1400 points leave the effects switch its room beside the search.
+    let tw = if r.w < 1400.0 { 68.0 } else { 78.0 };
     p.outlined(x, r.y + 10.0, tw * modes.len() as f32, 32.0, 16.0, theme::CONTROL, 1.0, theme::BORDER);
     for (n, (label, v)) in modes.into_iter().enumerate() {
         let b = Rect::new(x + n as f32 * tw, r.y + 10.0, tw, 32.0);
