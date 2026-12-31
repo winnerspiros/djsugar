@@ -360,7 +360,7 @@ mod tests {
             s.with_create(|c, s| {
                 use super::super::midi_panel::Md;
                 use super::super::midi_tied::Td;
-                [Td::Pick(1), Td::Bend(2), Td::End(true, -20)].map(|x| c.midi_press(s, Md::Tie(x)));
+                [Td::Pick(1), Td::Bend(2), Td::End(true, -20)].into_iter().for_each(|x| c.midi_press(s, Md::Tie(x)));
             });
             picture(&mut s, (w, h, scale), &format!("{dir}/{tag}-sheet-tie.ppm"));
             (s.create.files, s.create.learning, s.create.section) = (false, true, super::super::MIXER);

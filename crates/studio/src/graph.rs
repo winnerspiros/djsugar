@@ -720,17 +720,11 @@ impl Graph {
         }
     }
 
-    pub fn all_off(&mut self) {
-        for s in &mut self.sources {
-            s.hush_notes();
-            s.keys.clear();
-        }
-    }
-
-    /// The music stopped: every note let go, pedals too.
+    /// The music stopped: every note let go, pedals and arpeggios too.
     pub fn quiet(&mut self) {
         for s in &mut self.sources {
             s.held = 0;
+            s.keys.clear();
             if let Some((i, _)) = &mut s.play {
                 i.quiet();
             }

@@ -1071,10 +1071,11 @@ mod tests {
         assert_eq!(live.moved().last(), Some(&("Keys".into(), [0xB0, 1, 9])), "a knob turned reaches MIDI learn");
         // A key learned as it is pressed plays no more, but is let go of.
         sink("Keys", [0x90, 50, 90]);
-        live.rules().quiet(vec![(djsugar_controllers::device_key("Keys"), [0x90, 50])]);
+        live.rules().quiet(vec![(super::super::devices::port_key("Keys"), [0x90, 50])]);
         sink("Keys", [0x80, 50, 0]);
         sink("Keys", [0x90, 50, 90]);
-        assert_eq!(live.heard().len(), 2, "down and its note, not down again");
+        let heard = live.heard();
+        assert_eq!(heard.len(), 2, "down and its note, not down again: {heard:?}");
         // A pad plays its channel of the rack, on the key its steps play.
         sink("Pads", [0x99, 38, 90]);
         assert_eq!(live.heard()[0], Heard::Down { channel: 2, key: 42, vel: 90, playing: true, along: false });

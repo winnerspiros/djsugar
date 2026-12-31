@@ -118,8 +118,7 @@ pub enum Pr {
     Offer(u8),
     /// One of the chords that go well after what is at the marker, put in there.
     Next(u8),
-    /// The song's key found from its notes; and chords, a bass and a melody on channels of their own.
-    FindKey,
+    /// Chords, a bass and a melody on channels of their own.
     WholeTune,
     Progression(u8),
     Feel(u8),
@@ -1282,10 +1281,6 @@ impl Create {
                 if let Some(keys) = self.roll_next_keys(n.into()) {
                     self.offer(&keys, ctx.bar);
                 }
-            }
-            Pr::FindKey => {
-                self.roll_edit();
-                self.roll.told = Some(self.find_key());
             }
             Pr::WholeTune => self.roll.told = Some(self.whole_tune()),
             Pr::Progression(n) => {

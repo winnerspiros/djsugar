@@ -425,13 +425,7 @@ impl Create {
                         tools.map(|&t| one(t.name(), false, Pr::Tool(t))).collect(),
                     ),
                     ("Goes well next, at the marker", next.map(|(name, k)| (name, false, Pr::Next(k))).collect()),
-                    (
-                        "The whole pattern",
-                        vec![
-                            one("Chords, bass and melody", false, Pr::WholeTune),
-                            one("Find the key", false, Pr::FindKey),
-                        ],
-                    ),
+                    ("The whole pattern", vec![one("Chords, bass and melody", false, Pr::WholeTune)]),
                 ]
             }
             Menu::Phrases => {
