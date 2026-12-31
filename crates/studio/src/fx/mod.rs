@@ -8,6 +8,7 @@ mod dynamics;
 mod eq;
 mod filter;
 mod formula;
+mod grain;
 mod hush;
 mod kit;
 mod linear;
@@ -31,6 +32,7 @@ use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
 pub use formula::*;
+pub use grain::*;
 pub use hush::*;
 pub use linear::*;
 pub use modulation::*;
@@ -233,6 +235,7 @@ effects! {
     Hush "Hush" Dynamics HUSH_PARAMS Hush;
     Loud "Loud" Dynamics LOUD_PARAMS Loud;
     Replay "Replay" Beat REPLAY_PARAMS Replay;
+    Grain "Grain" Delay GRAIN_PARAMS Grain;
 }
 
 impl EffectKind {
@@ -359,6 +362,7 @@ impl EffectSpec {
             (EffectKind::Loud, 1) => &LOUD_STYLES,
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
+            (EffectKind::Grain, 9) => &SWITCH,
             _ => return None,
         })
     }

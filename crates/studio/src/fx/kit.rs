@@ -475,7 +475,7 @@ impl Ring {
 
 /// Between the middle two of four frames at `f` of the way, through both at the slope of their neighbours.
 #[inline]
-fn hermite([a, b, c, d]: [f32; 4], f: f32) -> f32 {
+pub fn hermite([a, b, c, d]: [f32; 4], f: f32) -> f32 {
     let (c1, c3) = (0.5 * (c - a), 1.5 * (b - c) + 0.5 * (d - a));
     let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
     ((c3 * f + c2) * f + c1) * f + b
