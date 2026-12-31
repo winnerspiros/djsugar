@@ -586,6 +586,7 @@ impl Create {
         let at = self.playhead().unwrap_or(self.cursor as f32);
         let step = self.playhead().filter(|_| !self.song).map(|at| (at % len) as usize);
         let bar = self.project.bar_steps().max(1) as f32;
+        let peaks: Vec<f32> = self.desk.meters.iter().map(super::mixer::Meter::level).collect();
         let now = Shown {
             project: &self.project,
             pattern: self.pattern,
@@ -596,7 +597,7 @@ impl Create {
             click: self.click,
             step,
             at: ((at / bar) as u32 + 1, (at % bar / 4.0) as u32 + 1, (at % 4.0) as u32 + 1),
-            peaks: &[],
+            peaks: &peaks,
         };
         let mut played = Vec::new();
         for (port, profile) in outs {

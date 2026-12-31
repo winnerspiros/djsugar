@@ -39,6 +39,8 @@ const MOST: usize = 5000;
 pub enum Br {
     /// Only one kind of sound, of [`KINDS`], is listed.
     Kind(u8),
+    /// Only one family of presets is listed.
+    Family(u8),
     /// The kinds shown to pick from, where they do not all fit over the list.
     Kinds,
     /// Only what sits with the song's tempo and key.
@@ -88,6 +90,7 @@ struct Made {
     tab: u8,
     words: String,
     kind: Option<u8>,
+    family: Option<u8>,
     fits: Option<(u32, u8, bool)>,
     dir: Option<PathBuf>,
     songs: usize,
@@ -101,6 +104,8 @@ type Ready = Arc<Mutex<Option<(u64, Option<(Arc<Sample>, Look)>)>>>;
 #[derive(Default)]
 pub struct Browser {
     kind: Option<u8>,
+    /// Only one family of presets, of [`Family::ALL`], is listed.
+    family: Option<u8>,
     kinds_open: bool,
     fits: bool,
     dir: Option<PathBuf>,
@@ -237,6 +242,7 @@ impl Create {
             tab: self.browse,
             words: self.find.trim().to_lowercase(),
             kind: b.kind,
+            family: b.family,
             fits: b.fits.then(|| (self.project.bpm.to_bits(), self.project.root, minor)),
             dir: b.dir.clone(),
             songs: if matches!(self.browse, SONGS | STEMS) { s.entries.len() + self.stems.len() } else { 0 },
@@ -272,11 +278,28 @@ impl Create {
         let mut rows = Vec::new();
         match m.tab {
             SOUNDS => {
-                own(&mut rows);
-                rows.extend(sounds().iter().filter(|(n, k)| has(n) || has(sound_kind(k).0)).map(|(n, k)| {
+                if m.family.is_none() {
+                    own(&mut rows);
+                }
+                let of = |k: &Sound| match k {
+                    Sound::Preset(n) => PRESETS.get(usize::from(*n)).map(|p| p.family),
+                    _ => None,
+                };
+                let family = m.family.map(|f| Family::ALL[usize::from(f)]);
+                let ours = sounds().iter().filter(|(_, k)| family.is_none() || of(k) == family);
+                rows.extend(ours.filter(|(n, k)| has(n) || has(sound_kind(k).0)).map(|(n, k)| {
                     let (side, tint) = sound_kind(k);
                     row(n.clone(), side, tint, Pick::Sound(k.clone()))
                 }));
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                if m.family.is_none() && !cfg!(test) {
+                    let plugins = crate::create::plugins::list().into_iter().filter(|f| f.instrument);
+                    rows.extend(
+                        plugins
+                            .filter(|f| has(&format!("{} {} plugin", f.name, f.maker)))
+                            .map(|f| row(f.name, "Plugin", kit::AUTO, Pick::Sound(Sound::Plugin(f.plugin)))),
+                    );
+                }
             }
             SONGS => {
                 for e in &s.entries {
@@ -361,6 +384,7 @@ impl Create {
             Pick::Sound(k) => Browsed::Sound(k.clone()),
             Pick::Own(f) => Browsed::Sound(presets::load(f)?.sound),
             Pick::Pad(n) => Browsed::File(pad_file(s, n)?),
+            Pick::File(f) if browse::what(f) == Some(What::Instrument) => Browsed::Sound(Sound::Multi(f.clone(), 0)),
             Pick::File(f) | Pick::Song(f) => Browsed::File(f.clone()),
             _ => return None,
         })
@@ -440,6 +464,9 @@ impl Create {
         if !self.start(s) {
             return;
         }
+        if matches!(what, Subject::Sound(ref k) if matches!(**k, Sound::Plugin(_))) {
+            return say(s, "Add it to hear it: a plugin runs on its channel".into());
+        }
         let on = Setting {
             bpm: f64::from(self.project.bpm),
             root: self.project.root,
@@ -492,6 +519,11 @@ impl Create {
         match t {
             Br::Kind(k) => {
                 self.browser.kind = (self.browser.kind != Some(k)).then_some(k);
+                self.browser.kinds_open = false;
+                self.scroll[3] = 0.0;
+            }
+            Br::Family(f) => {
+                self.browser.family = (self.browser.family != Some(f)).then_some(f);
                 self.browser.kinds_open = false;
                 self.scroll[3] = 0.0;
             }
@@ -647,20 +679,37 @@ impl Create {
         // The search over the list: tapped to type into, the words shown in it.
         let fb = Rect::new(r.x + kit::S2, tb.y + tb.h + kit::S2, r.w - 2.0 * kit::S2, 40.0);
         let find = (self.find.as_str(), "Search");
-        kit::field(p, s, fb, Icon::Search, find, self.finding, Target::Create(Cr::Find));
         let mut y = fb.y + fb.h + 6.0;
-        if self.browse == FILES {
-            y = self.browser_kinds(p, s, Rect::new(r.x + kit::S2, y, r.w - 2.0 * kit::S2, 0.0), r.w > DOCK);
-            if self.browser.kinds_open && r.w > DOCK {
+        if matches!(self.browse, FILES | SOUNDS) {
+            let finger = r.w > DOCK;
+            let row = Rect::new(r.x + kit::S2, y, r.w - 2.0 * kit::S2, 0.0);
+            // For a finger what narrows the list stands beside the search, to leave the list its room.
+            let mut field = fb;
+            if finger {
+                field.w -= self.browser_narrow(p, s, fb);
+            }
+            kit::field(p, s, field, Icon::Search, find, self.finding, Target::Create(Cr::Find));
+            if !finger || self.browser.kinds_open {
+                y = self.browser_kinds(p, s, row, finger);
+            } else {
+                y += kit::S1;
+            }
+            if self.browser.kinds_open && finger {
                 return;
             }
+        } else {
+            kit::field(p, s, fb, Icon::Search, find, self.finding, Target::Create(Cr::Find));
         }
         let list = Rect::new(r.x, y, r.w, r.y + r.h - y);
         self.browser.list = list;
         if self.browser.rows.is_empty() {
             let (what, why) = match self.browse {
                 _ if self.browser.busy() => ("Looking...", ""),
-                _ if !self.find.trim().is_empty() || self.browser.kind.is_some() || self.browser.fits => {
+                _ if !self.find.trim().is_empty()
+                    || self.browser.kind.is_some()
+                    || self.browser.family.is_some()
+                    || self.browser.fits =>
+                {
                     ("Nothing found", "Try fewer letters, or any kind")
                 }
                 STEMS => ("No stems yet", "Split a song from the library"),
@@ -709,18 +758,38 @@ impl Create {
         }
     }
 
-    /// The kinds a sound can be narrowed to, in rows; for a finger, behind one button. Where they end.
-    fn browser_kinds(&mut self, p: &mut Painter, s: &mut State, r: Rect, finger: bool) -> f32 {
-        let kind = self.browser.kind;
-        let fits = ("Fits the song", self.browser.fits, Br::Fits);
-        let kinds = KINDS.iter().enumerate().map(|(i, k)| (k.0, kind == Some(i as u8), Br::Kind(i as u8)));
-        let mut chips = vec![fits];
-        if finger {
-            let open = kind.map_or("Any kind", |k| KINDS[usize::from(k)].0);
-            chips.push((open, kind.is_some() || self.browser.kinds_open, Br::Kinds));
+    /// The kinds the open list can be narrowed to: sounds by what they are, presets by their family.
+    fn kinds(&self) -> Vec<(&'static str, bool, Br)> {
+        if self.browse == FILES {
+            let kind = self.browser.kind;
+            return KINDS.iter().zip(0u8..).map(|(k, i)| (k.0, kind == Some(i), Br::Kind(i))).collect();
         }
-        if !finger || self.browser.kinds_open {
-            chips.extend(kinds);
+        let family = self.browser.family;
+        Family::ALL.iter().zip(0u8..).map(|(f, i)| (f.name(), family == Some(i), Br::Family(i))).collect()
+    }
+
+    /// For a finger, at the end of the search `r`: a button that opens the kinds, and what fits the song. The room
+    /// they take.
+    fn browser_narrow(&self, p: &mut Painter, s: &mut State, r: Rect) -> f32 {
+        let picked = self.kinds().into_iter().find(|k| k.1).map(|k| k.0);
+        let open = (picked.unwrap_or("Any kind"), picked.is_some() || self.browser.kinds_open, Br::Kinds);
+        let fits = ("Fits", self.browser.fits, Br::Fits);
+        let mut x = r.x + r.w;
+        for (label, on, t) in [open, fits].into_iter().take(if self.browse == FILES { 2 } else { 1 }) {
+            let w = (p.text_width(kit::LABEL, label) + 2.0 * kit::S3).max(kit::TOUCH);
+            x -= w;
+            let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Plain };
+            kit::small(p, s, Rect::new(x, r.y - 4.0, w, kit::TOUCH), label, look, Target::Create(Cr::Browse(t)));
+            x -= kit::S1;
+        }
+        r.x + r.w - x + kit::S1
+    }
+
+    /// The kinds in rows, to pick one; where they end.
+    fn browser_kinds(&mut self, p: &mut Painter, s: &mut State, r: Rect, finger: bool) -> f32 {
+        let mut chips = self.kinds();
+        if self.browse == FILES && !finger {
+            chips.insert(0, ("Fits the song", self.browser.fits, Br::Fits));
         }
         let h = if finger { kit::TOUCH } else { 28.0 };
         let (mut x, mut y) = (r.x, r.y);
