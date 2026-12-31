@@ -8,7 +8,7 @@ use djsugar_studio::loudness::{BANDS, match_eq, measure};
 use djsugar_studio::onsets::Onsets;
 
 use super::tune::Curve;
-use super::{heal, repair, spectrum};
+use super::{heal, mouth, repair, spectrum};
 use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
@@ -108,6 +108,9 @@ pub enum Op {
     Heal((f32, f32)),
     /// So much of the room's echo out.
     Dry(f32),
+    /// A voice's sharp esses softened, and its pops on the microphone taken down.
+    Esses,
+    Pops,
     Effect(Box<EffectSpec>),
     /// Its tone brought so much of the way (0 to 1) to a sound with this spectrum.
     Match(Box<[f32; BANDS.len()]>, f32),
@@ -172,6 +175,8 @@ impl Op {
             Op::Band(..) => "Spectral edit",
             Op::Heal(_) => "Heal",
             Op::Dry(_) => "Dry room",
+            Op::Esses => "Soften esses",
+            Op::Pops => "Take out pops",
             Op::Effect(i) => i.kind.name(),
             Op::Match(..) => "Match",
             Op::Round => "Smooth loop",
@@ -190,7 +195,7 @@ impl Op {
     pub fn margin(&self) -> f32 {
         match self {
             Op::Heal(_) => heal::BESIDE,
-            Op::Denoise(..) | Op::Dehum | Op::Dry(_) | Op::Effect(_) | Op::Match(..) => 0.5,
+            Op::Denoise(..) | Op::Dehum | Op::Dry(_) | Op::Esses | Op::Pops | Op::Effect(_) | Op::Match(..) => 0.5,
             Op::Round => ROUND,
             Op::Band(..) | Op::Declick(_) | Op::Declip => 0.1,
             _ => 0.0,
@@ -362,6 +367,8 @@ impl Op {
             Op::Round => return round(&s, 0, 0),
             Op::Heal(_) => return Err(ALONE.into()),
             Op::Dry(share) => heal::dry(&s, *share),
+            Op::Esses => mouth::esses(&s).ok_or("No sharp esses were heard here")?,
+            Op::Pops => mouth::pops(&s).ok_or("No pops were heard here")?,
             Op::Shape(d) => {
                 d.put_on(&mut s);
                 s

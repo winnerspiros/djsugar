@@ -167,14 +167,19 @@ impl Session {
                     act("Trim ends", Act::TrimEnds),
                 ];
                 all.extend([step(format!("Room {:.0}%", v(Par::Room)), Par::Room), act("Dry room", Act::Dry)]);
+                all.extend([act("Esses", Act::Esses), act("Pops", Act::Pops)]);
                 if self.spectral {
-                    all.extend([
+                    let own = [
+                        step(format!("Shows {:.0} dB", v(Par::Depth)), Par::Depth),
                         act("Heal box", Act::Heal),
                         act("Erase box", Act::Erase),
                         act("Only box", Act::Isolate),
                         step(format!("Box {:+.0} dB", v(Par::BoxGain)), Par::BoxGain),
                         act("Set box", Act::BoxGain),
-                    ]);
+                    ];
+                    // With a box picked, what is done to it is on hand first.
+                    let at = if self.band.is_some() { 0 } else { all.len() };
+                    all.splice(at..at, own);
                 }
                 all
             }

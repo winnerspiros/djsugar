@@ -1033,7 +1033,7 @@ impl Create {
             return self.pads_release(s, t, at);
         }
         if let Cr::Edit(t) = t {
-            self.ed_release(t, at);
+            self.ed_release(s, t, at);
             return true;
         }
         if self.touch.pinch.take().is_some() {

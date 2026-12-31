@@ -22,6 +22,7 @@ use crate::state::{Key, Mods, State, Target};
 
 pub mod doc;
 mod heal;
+mod mouth;
 mod ops;
 mod regions;
 mod repair;
@@ -166,6 +167,8 @@ pub enum Act {
     Tune,
     Heal,
     Dry,
+    Esses,
+    Pops,
 }
 
 /// The values stepped by hand, in the order of [`PARS`].
@@ -184,6 +187,8 @@ pub enum Par {
     Steady,
     /// Percent of a room's echo taken out.
     Room,
+    /// Decibels under full scale the spectrum's darkest is.
+    Depth,
     Speed,
     Denoise,
     Clicks,
@@ -199,7 +204,7 @@ pub enum Par {
 }
 
 /// Each value's start, step and ends.
-const PARS: [(f32, f32, f32, f32); 19] = [
+const PARS: [(f32, f32, f32, f32); 20] = [
     (-3.0, 1.0, -48.0, 48.0),
     (-1.0, 1.0, -24.0, 0.0),
     (-14.0, 1.0, -40.0, -6.0),
@@ -210,6 +215,7 @@ const PARS: [(f32, f32, f32, f32); 19] = [
     (2.0, 1.0, 0.0, 7.0),
     (0.0, 10.0, 0.0, 100.0),
     (70.0, 10.0, 10.0, 100.0),
+    (96.0, 12.0, 36.0, 144.0),
     (100.0, 5.0, 10.0, 400.0),
     (18.0, 3.0, 3.0, 48.0),
     (50.0, 10.0, 0.0, 100.0),
@@ -318,7 +324,7 @@ enum Grab {
 /// The spectrum's picture: which, of what (the document's step, the view and size), and its pixels until drawn.
 struct Picture {
     key: u64,
-    of: (u64, f64, f64),
+    of: (u64, f64, f64, f32),
     size: (usize, usize),
     px: Option<Vec<u8>>,
 }
@@ -522,7 +528,7 @@ impl Session {
             regions: None,
             warp: None,
             tuning: None,
-            keep_voice: true,
+            keep_voice: false,
             keep_hits: false,
             moving: None,
             wave: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -679,6 +685,8 @@ impl Session {
             Act::Gate => Op::Gate(v(Par::Gate)),
             Act::TrimEnds => Op::TrimEnds(v(Par::Gate)),
             Act::Heal => Op::Heal(self.band.ok_or(nothing)?),
+            Act::Esses => Op::Esses,
+            Act::Pops => Op::Pops,
             Act::Dry => Op::Dry(v(Par::Room) / 100.0),
             Act::Erase => boxed(0.0, 1.0)?,
             Act::Isolate => boxed(1.0, 0.0)?,
@@ -766,7 +774,8 @@ impl Session {
         if let Some(p) = self.drawing.as_ref().and_then(taken) {
             (self.pic, self.drawing) = (Some(p), None);
         }
-        let of = (self.hist.id(), self.from, self.per);
+        let dark = self.val(Par::Depth);
+        let of = (self.hist.id(), self.from, self.per, dark);
         if !self.spectral || self.drawing.is_some() || self.pic.as_ref().is_some_and(|p| p.of == of) {
             return;
         }
@@ -784,7 +793,7 @@ impl Session {
                 x[skip.min(n)..].iter_mut().zip(s.left.iter().zip(&s.right)).for_each(|(x, (l, r))| *x = (l + r) * 0.5);
                 x
             };
-            let px = spectrum::picture(read, d.rate, (of.1, per), size.0, size.1);
+            let px = spectrum::picture(read, (d.rate, dark), (of.1, per), size.0, size.1);
             Picture { key, of, size, px: Some(px) }
         }));
     }
@@ -999,8 +1008,9 @@ impl Create {
                 e.band = None;
             }
             Ed::History => (e.list, e.regions) = (!e.list, None),
-            Ed::Regions | Ed::Region(_) | Ed::DropMark(_) | Ed::Jump(_) => self.region_press(s, t),
-            Ed::NameMark(i) => self.rename(s, super::Named::Mark(usize::from(i))),
+            // Done when the finger lifts, so the list can be dragged along by its rows.
+            Ed::Region(_) | Ed::DropMark(_) | Ed::NameMark(_) => e.grab = e.regions.map(Grab::Scroll),
+            Ed::Regions | Ed::Jump(_) => self.region_press(s, t),
             Ed::Go(i) => {
                 e.list = false;
                 if e.hist.go(usize::from(i)) {
@@ -1504,10 +1514,13 @@ impl Create {
     }
 
     /// A finger lifted from the waveform: a tap puts the cursor, twice picks the slice under it.
-    pub(super) fn ed_release(&mut self, t: Ed, at: (f32, f32)) {
+    pub(super) fn ed_release(&mut self, s: &mut State, t: Ed, at: (f32, f32)) {
         let tap = self.tap;
         let Some(e) = self.editor.open.as_deref_mut() else { return };
         let grab = e.grab.take();
+        if let (Some(Grab::Scroll(_)), true) = (grab, (at.0 - tap.0).hypot(at.1 - tap.1) < PICKS) {
+            return self.region_press(s, t);
+        }
         if let Some(Grab::Flag(i, moved)) = grab {
             return e.drop_flag(i, moved);
         }
@@ -2172,7 +2185,7 @@ mod tests {
         time("picture 900 by 300", &mut || {
             let read =
                 |at: i64, n: usize| (0..n).map(|i| s.left[((at.max(0) as usize) + i).min(s.len() - 1)]).collect();
-            drop(spectrum::picture(read, rate, (0.0, 16_000.0), 900, 300));
+            drop(spectrum::picture(read, (rate, 96.0), (0.0, 16_000.0), 900, 300));
         });
     }
 }

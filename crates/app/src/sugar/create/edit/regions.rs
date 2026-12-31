@@ -226,11 +226,11 @@ impl Create {
                 }
             }
             Ed::Region(k) => {
-                e.grab = e.regions.map(Grab::Scroll);
                 let marked = usize::from(e.doc().marks.first() == Some(&0));
                 e.pick_region(usize::from(k) + marked);
                 self.ed_sound(s, None);
             }
+            Ed::NameMark(i) => self.rename(s, super::super::Named::Mark(usize::from(i))),
             Ed::DropMark(i) => {
                 let mut d = e.doc().clone();
                 if let Some(&at) = d.marks.get(usize::from(i)) {
@@ -307,13 +307,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         crate::store::keep_in(Some(dir.clone()));
         let mut s = opened();
-        let press = |s: &mut State, t: Ed| s.create_press(Cr::Edit(t), (0.0, 0.0));
+        let press = |s: &mut State, t: Ed| {
+            s.create_press(Cr::Edit(t), (0.0, 0.0));
+            s.create_release(Cr::Edit(t), (0.0, 0.0));
+        };
         press(&mut s, Ed::Regions);
         super::super::super::tests::paint_at(&mut s, 900.0, 520.0);
         for t in [Ed::Region(0), Ed::Region(2), Ed::NameMark(0), Ed::DropMark(1)] {
             let r = s.rect_of(Target::Create(Cr::Edit(t))).unwrap_or_else(|| panic!("{t:?} is listed"));
             assert!(r.w >= TOUCH && r.h >= TOUCH);
         }
+        // Dragged by a row, the list only moves: the mark there stays.
+        s.create_press(Cr::Edit(Ed::DropMark(0)), (0.0, 90.0));
+        s.create_drag(Cr::Edit(Ed::DropMark(0)), 0.0, 40.0);
+        assert_eq!(ed(&mut s).regions, Some(50.0));
+        s.create_release(Cr::Edit(Ed::DropMark(0)), (0.0, 40.0));
+        assert_eq!(ed(&mut s).doc().marks.len(), 2);
         press(&mut s, Ed::NameMark(0));
         s.create.naming.as_mut().unwrap().1 = "Hook".into();
         s.create.typed_end(true);

@@ -179,14 +179,11 @@ fn heat(v: f32) -> [u8; 4] {
     [mix(0), mix(1), mix(2), 255]
 }
 
-/// Decibels under full scale the picture's darkest stands for.
-const DARK: f32 = 96.0;
-
 /// A picture `w` by `h` of the spectrum of `read(from, len)`'s sound (both sides summed), its first column at frame
-/// `from` and each `per` frames on. High pitches on top.
+/// `from` and each `per` frames on, its darkest `dark` decibels under full scale. High pitches on top.
 pub fn picture(
     read: impl Fn(i64, usize) -> Vec<f32>,
-    rate: f32,
+    (rate, dark): (f32, f32),
     (from, per): (f64, f64),
     w: usize,
     h: usize,
@@ -212,7 +209,7 @@ pub fn picture(
         }
         for d in &mut db {
             // A full-scale sine reads 0 dB through the window.
-            *d = 1.0 + 10.0 * (*d * 16.0 / (n * n) as f32).max(1e-12).log10() / DARK;
+            *d = 1.0 + 10.0 * (*d * 16.0 / (n * n) as f32).max(1e-12).log10() / dark;
         }
         for (y, &(a, b)) in rows.iter().enumerate() {
             let last = (n / 2) as f32;
@@ -348,7 +345,7 @@ mod tests {
         let x = tone(1000.0, 48_000, 0.8);
         let (w, h) = (16, 100);
         let read = |at: i64, n: usize| (at..at + n as i64).map(|i| x.get(i as usize).copied().unwrap_or(0.0)).collect();
-        let px = picture(read, RATE, (0.0, 3000.0), w, h);
+        let px = picture(read, (RATE, 96.0), (0.0, 3000.0), w, h);
         let bright = |y: usize| px[(y * w + 8) * 4..][..3].iter().map(|&v| u32::from(v)).sum::<u32>();
         let top = (0..h).max_by_key(|&y| bright(y)).unwrap();
         let want = ((1.0 - height_of(1000.0)) * h as f32) as usize;
