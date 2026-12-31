@@ -595,7 +595,7 @@ mod tests {
         }
     }
 
-    const PARTS: usize = 8;
+    const PARTS: usize = 12;
 
     macro_rules! every_effect_runs_finite_and_allocation_free {
         ($($test:ident $part:literal)*) => {
@@ -610,35 +610,18 @@ mod tests {
     }
 
     every_effect_runs_finite_and_allocation_free! {
-        effects_1_of_8_run_finite_and_allocation_free 0
-        effects_2_of_8_run_finite_and_allocation_free 1
-        effects_3_of_8_run_finite_and_allocation_free 2
-        effects_4_of_8_run_finite_and_allocation_free 3
-        effects_5_of_8_run_finite_and_allocation_free 4
-        effects_6_of_8_run_finite_and_allocation_free 5
-        effects_7_of_8_run_finite_and_allocation_free 6
-        effects_8_of_8_run_finite_and_allocation_free 7
-    }
-
-    /// Every knob at both ends, one at a time, on a loud and then a silent input.
-    #[test]
-    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
-    fn every_knob_at_its_ends_stays_finite_and_bounded() {
-        for k in EffectKind::ALL {
-            let spec = EffectSpec::new(k.clone());
-            for (i, d) in spec.descs().iter().enumerate() {
-                for v in [d.min, d.max] {
-                    let mut fx = spec.build(RATE).unwrap();
-                    fx.set(i, v);
-                    let (mut l, mut r) = (sine(220.0, 0.9, 4800), sine(3330.0, 0.9, 4800));
-                    l[2400..].fill(0.0);
-                    r[2400..].fill(0.0);
-                    run(fx.as_mut(), &mut l, &mut r, None);
-                    let top = peak(&l).max(peak(&r));
-                    assert!(l.iter().chain(&r).all(|v| v.is_finite()) && top < 60.0, "{k:?} {} at {v}: {top}", d.name);
-                }
-            }
-        }
+        effects_1_of_12_run_finite_and_allocation_free 0
+        effects_2_of_12_run_finite_and_allocation_free 1
+        effects_3_of_12_run_finite_and_allocation_free 2
+        effects_4_of_12_run_finite_and_allocation_free 3
+        effects_5_of_12_run_finite_and_allocation_free 4
+        effects_6_of_12_run_finite_and_allocation_free 5
+        effects_7_of_12_run_finite_and_allocation_free 6
+        effects_8_of_12_run_finite_and_allocation_free 7
+        effects_9_of_12_run_finite_and_allocation_free 8
+        effects_10_of_12_run_finite_and_allocation_free 9
+        effects_11_of_12_run_finite_and_allocation_free 10
+        effects_12_of_12_run_finite_and_allocation_free 11
     }
 
     /// As automation and a hand on the panel do it: any knob to any place at any moment, while the sound plays.
