@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use djsugar_studio::Bank;
-use djsugar_studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind};
+use djsugar_studio::instrument::{DRUM_KEYS, InstrumentSpec, Kind, deep};
 use djsugar_studio::param::{ParamId, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
@@ -153,6 +153,12 @@ impl Create {
         if Self::has_matrix(&spec, first) {
             return self.matrix_board(p, s, body, &spec, first, tint);
         }
+        if Self::has_columns(&spec, first) {
+            return self.columns_board(p, s, body, &spec, (first, count), tint);
+        }
+        if matches!(spec.kind, Kind::Deep { .. }) && first == deep::at::ROW {
+            return self.rows_board(p, s, body, &spec, tint);
+        }
         let items: Vec<Item> = (first..(first + count).min(descs.len()))
             .filter_map(|n| {
                 let id = ParamId::new(c as u16, Slot::Source, CHANNEL_KNOB.checked_add(u8::try_from(n).ok()?)?);
@@ -177,12 +183,21 @@ impl Create {
             let h = (body.h * 0.36).floor();
             (Rect::new(body.x, body.y, body.w, h), Rect::new(body.x, body.y + h + S2, body.w, body.h - h - S2))
         };
-        if self.place_picture(p, s, pic, &spec, first, tint) {
-            return self.board(p, s, board, &items, tint);
-        }
-        match shape {
-            Some(e) => self.envelope_picture(p, s, pic, &e, tint),
-            None => self.note_heard(p, s, pic, &spec, tint),
+        self.fx.scales.clear();
+        let filter = Self::filter_knobs(&spec, first, count);
+        match (filter, shape) {
+            _ if self.place_picture(p, s, pic, &spec, first, tint) => {}
+            // A filter with its own envelope has a picture of each.
+            (Some(f), Some(e)) => {
+                let half = ((pic.h - S1) * 0.5).floor();
+                self.filter_picture(p, s, Rect::new(pic.x, pic.y, pic.w, half), &spec, f, tint);
+                let low = Rect::new(pic.x, pic.y + half + S1, pic.w, pic.h - half - S1);
+                self.envelope_picture(p, s, low, &e, tint);
+            }
+            (Some(f), None) => self.filter_picture(p, s, pic, &spec, f, tint),
+            (None, Some(e)) => self.envelope_picture(p, s, pic, &e, tint),
+            (None, None) if self.wave_picture(p, pic, &spec, first, tint) => {}
+            (None, None) => self.note_heard(p, s, pic, &spec, tint),
         }
         self.board(p, s, board, &items, tint);
     }
@@ -272,6 +287,11 @@ mod tests {
                     (s.create.fx.part, s.create.fx.page) = (part as u8, page);
                     paint_at(&mut s, w, h);
                     for x in &s.hits {
+                        if x.target == Target::Create(Cr::Fx(Fx::Columns)) {
+                            let (_, first, count) = s.create.fx.columns;
+                            assert!(x.rect.w >= 200.0 && x.rect.h >= 120.0, "{:?}", x.rect);
+                            seen[first..first + count].fill(true);
+                        }
                         let Target::Create(Cr::Turn(id)) = x.target else { continue };
                         if id.slot == Slot::Source && id.index >= CHANNEL_KNOB {
                             assert!(x.rect.w >= TOUCH - 0.5 && x.rect.h >= TOUCH - 0.5, "{kind:?}: {:?}", x.rect);

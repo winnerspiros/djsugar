@@ -298,10 +298,50 @@ impl Filter {
     }
 }
 
+/// How loud, in decibels, a filter of `kind` at `hz` lets through each of `at` (hertz), for drawing it: heard in what
+/// it makes of a click.
+pub fn response(kind: u8, hz: f32, res: f32, at: &[f32]) -> Vec<f32> {
+    const RATE: f32 = 48_000.0;
+    const TICKS: usize = 128;
+    // A quiet click, which bends nothing.
+    const CLICK: f32 = 0.01;
+    let mut f = Filter::new();
+    let k = Knobs { kind, hz, res, drive: 0.0, shape: 0, mix: 1.0 };
+    let mut heard = Vec::with_capacity(TICKS * TICK);
+    for n in 0..TICKS {
+        let mut x: Pair = [[0.0; TICK]; 2];
+        x[0][0] = if n == 0 { CLICK } else { 0.0 };
+        f.run(&k, &mut x, TICK, false, RATE);
+        heard.extend(x[0]);
+    }
+    let gain = |hz: &f32| {
+        // One turn of the frequency a frame, over the whole of it.
+        let (ds, dc) = (std::f32::consts::TAU * hz / RATE).sin_cos();
+        let (mut s, mut c, mut re, mut im) = (0.0f32, 1.0f32, 0.0f32, 0.0f32);
+        for x in &heard {
+            (re, im) = (re + x * c, im + x * s);
+            (s, c) = (s * dc + c * ds, c * dc - s * ds);
+        }
+        crate::dsp::gain_to_db(re.hypot(im) / CLICK)
+    };
+    at.iter().map(gain).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::f32::consts::TAU;
+
+    #[test]
+    fn a_drawn_filter_is_the_one_heard() {
+        let at = [100.0, 1000.0, 4000.0];
+        let low = response(2, 1000.0, 0.0, &at);
+        assert!(low[0].abs() < 0.5 && (low[1] + 6.0).abs() < 4.0 && low[2] < -40.0, "{low:?}");
+        let high = response(3, 1000.0, 0.0, &at);
+        assert!(high[0] < -35.0 && high[2].abs() < 0.5, "{high:?}");
+        assert!(response(1, 1000.0, 0.9, &at)[1] > low[1] + 6.0, "it rings at its corner");
+        assert_eq!(response(0, 1000.0, 0.5, &at).iter().map(|v| v.round()).collect::<Vec<_>>(), [0.0; 3]);
+    }
 
     /// The level a tone at `tone` Hz comes out of a filter set to 1 kHz at.
     fn gain(kind: u8, res: f32, tone: f32) -> f32 {

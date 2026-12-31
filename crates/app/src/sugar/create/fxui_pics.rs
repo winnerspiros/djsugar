@@ -279,7 +279,8 @@ pub(super) fn trace(p: &mut Painter, g: Rect, n: usize, y: impl Fn(usize) -> f32
         let x = g.x + k as f32 * dx;
         if under != 0 {
             let mid = (a + b) * 0.5;
-            p.rect(x, mid.min(floor), dx + 0.5, (floor - mid).abs(), 0.0, under);
+            // Side by side to the hair: laid over one another they would show as stripes.
+            p.rect(x, mid.min(floor), dx, (floor - mid).abs(), 0.0, under);
         }
         p.line((x, a), (x + dx, b), 2.0, ink);
         a = b;
@@ -294,7 +295,7 @@ fn along(v: &[f32], u: f32) -> f32 {
 }
 
 /// The frequency lines and their numbers under `g`.
-fn freq_grid(p: &mut Painter, g: Rect) {
+pub(super) fn freq_grid(p: &mut Painter, g: Rect) {
     for f in [50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0] {
         let x = g.x + g.w * place_of(f);
         p.rect(x, g.y, 1.0, g.h, 0.0, GRID);

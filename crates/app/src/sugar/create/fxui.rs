@@ -83,6 +83,8 @@ pub enum Fx {
     Pad(u8, u8),
     /// A corner of an instrument's envelope, by the knobs it turns: across, and up.
     Env(u8, u8),
+    /// Knobs side by side as columns, drawn over.
+    Columns,
     /// The operators' classic layouts to choose from, and one of them.
     Layouts,
     Layout(u8),
@@ -163,6 +165,12 @@ pub struct Panel {
     wheeled: Option<(ParamId, std::time::Instant)>,
     /// Where the finger drawing over a picture was last.
     pen: Option<(f32, f32)>,
+    /// What a drag across and up is worth on each picture of an instrument's, by the first knob it turns.
+    pub(super) scales: Vec<(u8, Rect)>,
+    /// The filter last drawn and what it lets through.
+    pub(super) filter: Option<((u8, u32, u32), Vec<f32>)>,
+    /// The columns drawn over, the knob of the first and how many.
+    pub(super) columns: (Rect, usize, usize),
     /// The wave being drawn.
     pub(super) wave: super::fxui_wave::Drawing,
     /// The picture as last drawn, to turn a touch into a frequency and a gain.
@@ -632,6 +640,11 @@ impl Create {
             }
             Fx::Pad(a, b) => self.pad_press(a, b),
             Fx::Env(a, b) => self.env_press(a, b),
+            Fx::Columns => {
+                self.edit();
+                self.fx.pen = Some(self.tap);
+                self.columns_drawn(self.tap, self.tap);
+            }
             Fx::Draw => {
                 self.edit();
                 self.fx.pen = Some(self.tap);
@@ -682,6 +695,10 @@ impl Create {
             Fx::Node(b) => self.node_drag(b, x, y),
             Fx::Pad(a, b) => self.pad_drag(a, b, x, y),
             Fx::Env(a, b) => self.env_drag(a, b, x, y),
+            Fx::Columns => {
+                let from = self.fx.pen.replace((x, y)).unwrap_or((x, y));
+                self.columns_drawn(from, (x, y));
+            }
             Fx::Wave(super::fxui_wave::Wv::Draw) => self.wave_drag(x, y),
             Fx::Draw => {
                 let from = self.fx.pen.replace((x, y));

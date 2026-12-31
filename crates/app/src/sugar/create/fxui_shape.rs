@@ -311,6 +311,258 @@ impl Create {
         self.fx.over = Over::None;
     }
 
+    /// Knobs that read best as columns side by side: the deep synth's drawn steps and the organ's drawbars.
+    pub(super) fn has_columns(spec: &InstrumentSpec, first: usize) -> bool {
+        match spec.kind {
+            Kind::Deep { .. } => first == deep::at::STEP,
+            Kind::Organ => first == 0,
+            _ => false,
+        }
+    }
+
+    /// The `count` knobs from `first` as columns to draw over, each with its name and value.
+    pub(super) fn columns_board(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        r: Rect,
+        spec: &InstrumentSpec,
+        (first, count): (usize, usize),
+        tint: u32,
+    ) {
+        kit::well(p, r);
+        let g = Rect::new(r.x + S1, r.y + 20.0, r.w - S2, r.h - 40.0);
+        let w = g.w / count.max(1) as f32;
+        let d = spec.descs()[first];
+        let zero = d.to_unit(0.0f32.clamp(d.min, d.max));
+        let level = |u: f32| g.y + g.h * (1.0 - u);
+        for k in 0..count {
+            let (x, v) = (g.x + k as f32 * w, spec.value(first + k));
+            let u = d.to_unit(v);
+            p.rect(x + 1.0, g.y, w - 2.0, g.h, kit::R1, fade(kit::INK3, if k / 4 % 2 == 0 { 0x90 } else { 0x58 }));
+            let (top, low) = (level(u.max(zero)), level(u.min(zero)));
+            p.rect(x + 1.0, top, w - 2.0, (low - top).max(2.0), kit::R1, tint);
+            // "Step 5" is 5 under its column; a drawbar keeps its feet.
+            let name = spec.descs()[first + k].name;
+            let name = name.strip_prefix("Step ").or_else(|| name.strip_prefix("Drawbar ")).unwrap_or(name);
+            kit::centred(p, Rect::new(x, g.y + g.h + 3.0, w, 14.0), kit::CAPTION, name);
+            let said = if w >= 44.0 {
+                spec.text(first + k, v)
+            } else {
+                format!("{:.0}", v * if d.max > 2.0 { 1.0 } else { 100.0 })
+            };
+            let ink = Style { colour: kit::TEXT2, ..kit::CAPTION };
+            if p.text_width(ink, &said) <= w {
+                kit::centred(p, Rect::new(x, r.y + 3.0, w, 14.0), ink, &said);
+            }
+        }
+        if zero > 0.0 {
+            p.rect(g.x, level(zero) - 0.5, g.w, 1.0, 0.0, kit::TEXT3);
+        }
+        self.fx.columns = (g, first, count);
+        hit(s, r, Target::Create(Cr::Fx(Fx::Columns)));
+    }
+
+    /// The columns a finger went over from `from` to `to` put at its height.
+    pub(super) fn columns_drawn(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let (g, first, count) = self.fx.columns;
+        if count == 0 {
+            return;
+        }
+        let place = |x: f32| (((x - g.x) / g.w.max(1.0) * count as f32).max(0.0) as usize).min(count - 1);
+        let (a, z) = (place(from.0), place(to.0));
+        for k in a.min(z)..=a.max(z) {
+            // A fast finger skips columns: they take the line it went along.
+            let u = if a == z { 1.0 } else { (k as f32 - a as f32) / (z as f32 - a as f32) };
+            let up = (1.0 - (from.1 + (to.1 - from.1) * u - g.y) / g.h.max(1.0)).clamp(0.0, 1.0);
+            if let Some(id) = self.source_knob(first + k) {
+                self.project.set_learned(id, up);
+            }
+        }
+    }
+
+    /// The deep synth's matrix, a row a line: what moves, how far, what is moved, and by how much of what. Each name
+    /// opens its list; the amount is dragged across.
+    pub(super) fn rows_board(&mut self, p: &mut Painter, s: &mut State, r: Rect, spec: &InstrumentSpec, tint: u32) {
+        use deep::at;
+        use deep::patch::ROWS;
+        // Upright, a row stands on two lines.
+        let lines = if r.w < 460.0 { 2.0 } else { 1.0 };
+        let high = lines * (TOUCH + S1) + if lines > 1.0 { S2 } else { 0.0 };
+        let fits = (r.h / high).floor().max(1.0) as usize;
+        let (rows, bar) = if fits >= ROWS {
+            (ROWS, 0.0)
+        } else {
+            (((r.h - TOUCH - S1) / high).floor().max(1.0) as usize, TOUCH + S1)
+        };
+        let pages = ROWS.div_ceil(rows);
+        let page = usize::from(self.fx.page) % pages;
+        self.fx.paged(pages as u8);
+        if bar > 0.0 {
+            let label = format!("{}/{pages}", page + 1);
+            let x = chip(p, s, Rect::new(r.x, r.y, 84.0, TOUCH), &label, false, Cr::Fx(Fx::Page)) + S2;
+            let hint = "What moves, times what, onto what, by how much";
+            p.text_in(x, r.y + TOUCH * 0.5 + 4.0, r.x + r.w - x, SMALL, hint);
+        }
+        for (line, row) in (page * rows..ROWS.min((page + 1) * rows)).enumerate() {
+            let y = r.y + bar + line as f32 * high;
+            let n = |k: usize| at::ROW + row * at::PER_ROW + k;
+            let used = spec.value(n(at::SOURCE)) > 0.5 && spec.value(n(at::TARGET)) > 0.5;
+            let number = Style { colour: if used { TEXT } else { kit::TEXT3 }, ..kit::LABEL };
+            kit::centred(p, Rect::new(r.x, y, 24.0, TOUCH), number, &format!("{}", row + 1));
+            let left = r.x + 28.0;
+            let room = r.w - 28.0;
+            let (names, amount) = if lines > 1.0 {
+                (room, Rect::new(left, y + TOUCH + S1, room - S1, TOUCH))
+            } else {
+                let names = (room * 0.66).min(520.0);
+                (names, Rect::new(left + names, y, (room - names - S1).min(420.0), TOUCH))
+            };
+            let w = names / 3.0;
+            for (k, knob) in [at::SOURCE, at::VIA, at::TARGET].into_iter().enumerate() {
+                let Some(id) = self.source_knob(n(knob)) else { continue };
+                let v = spec.value(n(knob));
+                let said = match (knob, v > 0.5) {
+                    (at::SOURCE, false) => "Nothing".to_owned(),
+                    (at::VIA, false) => "Always".to_owned(),
+                    (at::TARGET, false) => "Nowhere".to_owned(),
+                    _ => spec.text(n(knob), v),
+                };
+                let b = Rect::new(left + k as f32 * w, y, w - S1, TOUCH);
+                let (ink, look) = if v > 0.5 { (TEXT, kit::Look::Plain) } else { (kit::TEXT3, kit::Look::Quiet) };
+                let t = Target::Create(Cr::Fx(Fx::Places(id)));
+                let (face, _) = kit::face(p, s, b, look, t);
+                kit::centred(p, face, Style { colour: ink, ..kit::LABEL }, &said);
+                hit(s, b, t);
+            }
+            let Some(id) = self.source_knob(n(at::AMOUNT)) else { continue };
+            let (t, v) = (Target::Create(Cr::Turn(id)), spec.value(n(at::AMOUNT)));
+            let b = Rect::new(amount.x, amount.y + 6.0, amount.w, amount.h - 12.0);
+            kit::well(p, b);
+            let (mid, half) = (b.x + b.w * 0.5, b.w * 0.5 - 2.0);
+            let ink = if used { tint } else { kit::INK4 };
+            let far = v * half;
+            p.rect(
+                mid + far.min(0.0),
+                b.y + 2.0,
+                far.abs().max(1.0),
+                b.h - 4.0,
+                3.0,
+                look::mix(ink, look::HEAD, kit::lift(s, t) * 0.3),
+            );
+            p.rect(mid - 0.5, b.y + 2.0, 1.0, b.h - 4.0, 0.0, kit::TEXT3);
+            kit::centred(p, b, Style { colour: TEXT, ..kit::CAPTION }, &spec.text(n(at::AMOUNT), v));
+            hit(s, amount, t);
+        }
+    }
+
+    /// The filter among the `count` knobs of `spec` from `first`: its cutoff, its resonance and, where it has several
+    /// kinds, the one it is.
+    pub(super) fn filter_knobs(spec: &InstrumentSpec, first: usize, count: usize) -> Option<(usize, usize, u8)> {
+        let descs = spec.descs();
+        let mut part = first..(first + count).min(descs.len());
+        let ends = |n: &usize, word: &str| descs[*n].name.to_lowercase().ends_with(word);
+        let pitched = |n: &usize| matches!(spec.shown(*n), Shown::Pitch | Shown::Hz) && ends(n, "cutoff");
+        let cutoff = part.clone().find(pitched)?;
+        let res = part.clone().find(|n| ends(n, "resonance"))?;
+        let kinds = |n: usize| spec.choices(n).filter(|c| c.iter().any(|k| k.contains("24") || k.contains("Low")));
+        let kind = match part.find_map(|n| Some((n, kinds(n)?))) {
+            Some((n, names)) => {
+                let name = names.get(spec.value(n).round() as usize).copied().unwrap_or("");
+                deep::filter::TYPES.iter().position(|t| *t == name)? as u8
+            }
+            None => 1,
+        };
+        Some((cutoff, res, kind))
+    }
+
+    /// What the filter lets through, drawn in `r`: a drag across moves its cutoff, one up its resonance.
+    pub(super) fn filter_picture(
+        &mut self,
+        p: &mut Painter,
+        s: &mut State,
+        r: Rect,
+        spec: &InstrumentSpec,
+        (cutoff, res, kind): (usize, usize, u8),
+        tint: u32,
+    ) {
+        const POINTS: usize = 96;
+        const OCTAVES: f32 = 10.0;
+        const LOW: f32 = -42.0;
+        const HIGH: f32 = 24.0;
+        kit::well(p, r);
+        let g = Rect::new(r.x + S1, r.y + S1, r.w - S2, r.h - 22.0);
+        super::fxui_pics::freq_grid(p, g);
+        let hz = |n: usize| 20.0 * (OCTAVES * n as f32 / (POINTS - 1) as f32).exp2();
+        let (v, d) = (spec.value(cutoff), spec.descs()[cutoff]);
+        let pitch = spec.shown(cutoff) == Shown::Pitch;
+        let at = if pitch { djsugar_studio::dsp::key_to_hz(v) } else { v };
+        let q = spec.value(res);
+        let key = (kind, at.to_bits(), q.to_bits());
+        if self.fx.filter.as_ref().is_none_or(|f| f.0 != key) {
+            let points: Vec<f32> = (0..POINTS).map(hz).collect();
+            self.fx.filter = Some((key, deep::filter::response(kind, at, q, &points)));
+        }
+        let Some((_, curve)) = &self.fx.filter else { return };
+        let y = |n: usize| {
+            let u = (curve[n.min(POINTS - 1)].clamp(LOW, HIGH) - LOW) / (HIGH - LOW);
+            g.y + g.h * (1.0 - u)
+        };
+        let off = kind == 0;
+        let ink = if off { kit::TEXT3 } else { tint };
+        super::fxui_pics::trace(p, g, POINTS - 1, y, ink, g.y + g.h, fade(ink, 0x20));
+        let x = g.x + g.w * ((at / 20.0).log2() / OCTAVES).clamp(0.0, 1.0);
+        p.rect(x - 0.5, g.y, 1.0, g.h, 0.0, fade(look::HEAD, 0x60));
+        let t = Fx::Env(cutoff as u8, res as u8);
+        let push = kit::lift(s, Target::Create(Cr::Fx(t)));
+        let up = y((((at / 20.0).log2() / OCTAVES).clamp(0.0, 1.0) * (POINTS - 1) as f32).round() as usize);
+        let size = 5.0 + 2.0 * push;
+        p.rect(x - size, up - size, size * 2.0, size * 2.0, size, look::mix(ink, look::HEAD, push));
+        if off {
+            kit::centred(p, Rect::new(g.x, g.y + g.h * 0.5, g.w, 14.0), SMALL, "The filter is off");
+        }
+        hit(s, r, Target::Create(Cr::Fx(t)));
+        // The cutoff follows the finger: its whole travel is this many of the picture's octaves.
+        let travel = if pitch { (d.max - d.min) / 12.0 } else { (d.max / d.min.max(1.0)).log2() };
+        self.fx.scales.push((cutoff as u8, Rect::new(g.x, g.y, g.w * travel / OCTAVES, g.h)));
+    }
+
+    /// The moving wave whose knobs start at `first`, if that part has one with shapes to choose from: two turns of it.
+    pub(super) fn wave_picture(
+        &self,
+        p: &mut Painter,
+        r: Rect,
+        spec: &InstrumentSpec,
+        first: usize,
+        tint: u32,
+    ) -> bool {
+        use deep::modulate::{SHAPES, STEPS, lfo};
+        let Some(names) = spec.choices(first).filter(|c| c.contains(&"Random") && c.contains(&"Drift")) else {
+            return false;
+        };
+        let name = names.get(spec.value(first).round() as usize).copied().unwrap_or("");
+        let Some(shape) = SHAPES.iter().position(|x| *x == name) else { return false };
+        let steps: [f32; STEPS] = match spec.kind {
+            Kind::Deep { .. } => std::array::from_fn(|k| spec.value(deep::at::STEP + k)),
+            _ => [0.0; STEPS],
+        };
+        let start = match spec.kind {
+            Kind::Deep { .. } => spec.value(first + deep::at::TURN),
+            _ => 0.0,
+        };
+        kit::well(p, r);
+        let g = Rect::new(r.x + S1, r.y + S3, r.w - S2, r.h - S3 * 2.0);
+        p.rect(g.x, g.y + g.h * 0.5, g.w, 1.0, 0.0, kit::LINE);
+        p.rect(g.x + g.w * 0.5, g.y, 1.0, g.h, 0.0, kit::LINE_SOFT);
+        let n = (g.w / 3.0).max(32.0) as usize;
+        let y = |k: usize| {
+            let v = lfo(shape, f64::from(start) + 2.0 * k as f64 / n as f64, 5, &steps);
+            g.y + g.h * (0.5 - 0.48 * v.clamp(-1.0, 1.0))
+        };
+        super::fxui_pics::trace(p, g, n, y, tint, g.y + g.h * 0.5, fade(tint, 0x18));
+        true
+    }
+
     /// The knobs that say where in its sample `spec` plays, where the ones from `first` have them: the place, and how
     /// far about it.
     pub(super) fn place_knobs(spec: &InstrumentSpec, first: usize) -> Option<(usize, Option<usize>)> {
@@ -355,7 +607,7 @@ impl Create {
         p.text(g.x, r.y + 15.0, Style { colour: kit::TEXT2, ..kit::CAPTION }, &said);
         let t = Fx::Env(place as u8, about.map_or(NONE, |n| n as u8));
         hit(s, r, Target::Create(Cr::Fx(t)));
-        self.fx.graph = g;
+        self.fx.scales.push((place as u8, g));
         true
     }
 
@@ -369,7 +621,8 @@ impl Create {
     /// A corner dragged: its time by how far across, its level by how far up.
     pub(super) fn env_drag(&mut self, a: u8, b: u8, x: f32, y: f32) {
         let Some(Grab::Pair(u, v)) = self.grab else { return };
-        let (g, fine) = (self.fx.graph, self.fine());
+        let Some(g) = self.fx.scales.iter().find(|x| x.0 == a).map(|x| x.1) else { return };
+        let fine = self.fine();
         let turned = [(a, u + (x - self.tap.0) / g.w.max(1.0) * fine), (b, v + (self.tap.1 - y) / g.h.max(1.0) * fine)];
         for (n, to) in turned.into_iter().filter(|t| t.0 != NONE) {
             if let Some(id) = self.source_knob(usize::from(n)) {
@@ -442,7 +695,8 @@ impl Create {
             left = right;
         }
         // What a drag across and up is worth.
-        self.fx.graph = Rect::new(g.x, g.y, stage, g.h);
+        let scale = Rect::new(g.x, g.y, stage, g.h);
+        self.fx.scales.extend(held.iter().map(|h| (h.1, scale)));
     }
 }
 
@@ -540,12 +794,77 @@ mod tests {
         let t = Cr::Fx(Fx::Env(grains::POSITION as u8, grains::SPRAY as u8));
         let r = s.rect_of(Target::Create(t)).expect("the sample's picture");
         let was = (value(&s, grains::POSITION), value(&s, grains::SPRAY));
-        let w = s.create.fx.graph.w;
+        let w = s.create.fx.scales[0].1.w;
         s.create_press(t, (r.x + 20.0, r.y + 60.0));
         s.create_drag(t, r.x + 20.0 + w * 0.5, r.y + 40.0);
         s.create_release(t, (r.x + 20.0 + w * 0.5, r.y + 40.0));
         assert!((value(&s, grains::POSITION) - was.0 - 0.5).abs() < 0.01 && value(&s, grains::SPRAY) > was.1);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_filter_is_dragged_by_its_curve_and_steps_and_drawbars_are_drawn() {
+        // The trio's filter stands over its envelope: each has a scale of its own.
+        for (kind, part) in [(Kind::Deep { table: None }, "Filter 1"), (Kind::Trio, "Filter"), (Kind::Six, "Filter")] {
+            let mut s = open(kind.clone(), part);
+            paint_at(&mut s, 1920.0, 1080.0);
+            let spec = s.create.project.channels[s.create.channel].spec().unwrap();
+            let g = spec.groups()[usize::from(s.create.fx.part)];
+            let (cutoff, res, _) = Create::filter_knobs(&spec, g.first, g.count).expect("a filter");
+            let t = Cr::Fx(Fx::Env(cutoff as u8, res as u8));
+            let r = s.rect_of(Target::Create(t)).expect("its picture");
+            let was = (value(&s, cutoff), value(&s, res));
+            let from = (r.x + r.w * 0.8, r.y + r.h * 0.8);
+            // One of the picture's ten octaves lower, whatever the knob's own travel is.
+            let octave = (r.w - S2) / 10.0;
+            s.create_press(t, from);
+            s.create_drag(t, from.0 - octave, from.1 - 40.0);
+            s.create_release(t, (from.0 - octave, from.1 - 40.0));
+            assert!((was.0 - value(&s, cutoff) - 12.0).abs() < 0.2, "{kind:?}: {} {}", was.0, value(&s, cutoff));
+            assert!(value(&s, res) > was.1 + 0.05);
+        }
+        for (kind, part, count) in [(Kind::Deep { table: None }, "Steps", 16), (Kind::Organ, "Drawbars", 9)] {
+            let mut s = open(kind, part);
+            paint_at(&mut s, 890.0, 411.0);
+            let (g, first, n) = s.create.fx.columns;
+            assert_eq!(n, count);
+            let t = Cr::Fx(Fx::Columns);
+            s.create_press(t, (g.x + 1.0, g.y + g.h));
+            s.create_drag(t, g.x + g.w - 1.0, g.y);
+            s.create_release(t, (g.x + g.w - 1.0, g.y));
+            let drawn: Vec<f32> = (first..first + n).map(|k| value(&s, k)).collect();
+            assert!(drawn.windows(2).all(|w| w[0] < w[1]), "a slope from the lowest to the highest: {drawn:?}");
+            s.create_key(Key::Char('z'), Mods { ctrl: true, ..Mods::default() });
+            assert_ne!(value(&s, first + 1), drawn[1], "taken back in one");
+        }
+    }
+
+    #[test]
+    fn a_row_of_the_matrix_is_picked_from_lists_and_dragged_and_every_moving_wave_is_drawn() {
+        use deep::at;
+        let mut s = open(Kind::Deep { table: None }, "Matrix");
+        for (w, h) in [(890.0, 411.0), (411.0, 890.0), (1920.0, 1080.0)] {
+            paint_at(&mut s, w, h);
+            let id = |k: usize| s.create.source_knob(at::ROW + k).unwrap();
+            let r = s.rect_of(Target::Create(Cr::Turn(id(at::AMOUNT)))).expect("the first row's amount");
+            assert!(r.w >= 90.0 && r.h >= TOUCH, "{w}: {r:?}");
+            for k in [at::SOURCE, at::VIA, at::TARGET] {
+                let r = s.rect_of(Target::Create(Cr::Fx(Fx::Places(id(k))))).expect("its names");
+                assert!(r.w >= TOUCH && r.h >= TOUCH, "{w}: {r:?}");
+            }
+        }
+        let id = s.create.source_knob(at::ROW + at::SOURCE).unwrap();
+        s.with_create(|c, s| c.fx_press(s, Fx::Places(id)));
+        paint_at(&mut s, 1920.0, 1080.0);
+        s.with_create(|c, s| c.fx_press(s, Fx::Choose(id, 4)));
+        assert_eq!(value(&s, at::ROW), 4.0);
+        let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+        p.begin(1.0);
+        for (kind, part) in [(Kind::Deep { table: None }, "LFO 2"), (Kind::Six, "Movement")] {
+            let spec = InstrumentSpec::new(kind);
+            let g = spec.groups().iter().find(|g| g.name == part).unwrap();
+            assert!(s.create.wave_picture(&mut p, Rect::new(0.0, 0.0, 300.0, 200.0), &spec, g.first, kit::NOTE));
+        }
     }
 
     #[test]
@@ -596,8 +915,20 @@ mod tests {
             (Kind::Six, "Matrix", "matrix"),
             (Kind::Deep { table: None }, "Envelope 1", "envelope"),
             (Kind::Partials { image: None }, "Partials", "partials"),
+            (Kind::Deep { table: None }, "Matrix", "rows"),
+            (Kind::Deep { table: None }, "Steps", "steps"),
+            (Kind::Deep { table: None }, "LFO 1", "lfo"),
+            (Kind::Trio, "Filter", "filter"),
+            (Kind::Organ, "Drawbars", "drawbars"),
         ] {
             let mut s = open(kind, part);
+            if name == "rows" || name == "steps" {
+                let knobs = [(deep::at::ROW, 4.0), (deep::at::ROW + 2, 5.0), (deep::at::ROW + 3, 0.4)];
+                let c = s.create.channel;
+                let ch = &mut s.create.project.channels[c];
+                knobs.iter().for_each(|&(k, v)| ch.turn(k, v));
+                (0..16).for_each(|k| ch.turn(deep::at::STEP + k, (k as f32 * 0.9).sin()));
+            }
             // The note drawn beside the knobs is played off this thread.
             for _ in 0..20 {
                 paint_at(&mut s, 890.0, 411.0);
