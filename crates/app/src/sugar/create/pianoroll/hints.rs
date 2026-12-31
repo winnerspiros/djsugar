@@ -140,6 +140,9 @@ fn quick(q: Quick) -> (&'static str, &'static str) {
         Quick::More(More::EveryOther) => ("Chooses every other start", ""),
         Quick::More(More::Muted) => ("Chooses the notes that are muted", ""),
         Quick::More(More::Chance) => ("Chooses half of the notes, by chance", ""),
+        Quick::More(More::SameKeys) => ("Chooses every note on the keys of the chosen ones: a drum's every hit", ""),
+        Quick::More(More::OnBeat) => ("Chooses the notes that start on a beat", ""),
+        Quick::More(More::OffBeat) => ("Chooses the notes that start between two beats", ""),
     }
 }
 
