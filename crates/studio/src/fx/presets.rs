@@ -89,6 +89,7 @@ impl EffectKind {
             EffectKind::Master => super::master::MASTER_PRESETS,
             EffectKind::Lows => super::lows::LOWS_PRESETS,
             EffectKind::Lush => super::lush::LUSH_PRESETS,
+            EffectKind::Sift => super::sift::SIFT_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }

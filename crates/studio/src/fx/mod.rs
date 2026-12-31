@@ -36,6 +36,7 @@ mod rhythm;
 mod rider;
 mod rig;
 mod rise;
+mod sift;
 mod smear;
 mod space;
 mod stereo;
@@ -84,6 +85,7 @@ pub use rhythm::*;
 pub use rider::*;
 pub use rig::*;
 pub use rise::*;
+pub use sift::*;
 pub use smear::*;
 pub use space::*;
 pub use stereo::*;
@@ -316,6 +318,7 @@ effects! {
     Master "Master" Chain MASTER_PARAMS Master;
     Lows "Low end" Chain LOWS_PARAMS Lows;
     Lush "Lush" Chain LUSH_PARAMS Lush;
+    Sift "Sift" Dynamics SIFT_PARAMS Sift;
 }
 
 impl EffectKind {
