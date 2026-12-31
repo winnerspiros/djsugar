@@ -26,6 +26,8 @@ pub enum Td {
     /// Any device's control does it, or only the one it was learned on.
     Any(bool),
     Again,
+    /// It works in this song alone, or in every one.
+    Here(bool),
     /// A control learned again keeps what it did before, or leaves it.
     Several(bool),
 }
@@ -68,6 +70,10 @@ impl Create {
             }
             return;
         }
+        if let Td::Here(on) = t {
+            self.links().set_in_song(i, on);
+            return self.keep_links();
+        }
         let heard = self.midi.panel.last_heard().map(crate::create::devices::port_key);
         let step = |v: f32, by: i8| ((v * 100.0).round() + f32::from(by)).clamp(0.0, 100.0) / 100.0;
         self.links().change(i, |b| match t {
@@ -79,7 +85,7 @@ impl Create {
             Td::Any(true) => b.port.clear(),
             // The device it is on now is the one last heard from.
             Td::Any(false) => b.port = heard.unwrap_or_default(),
-            Td::Pick(_) | Td::Again | Td::Several(_) => {}
+            Td::Pick(_) | Td::Again | Td::Several(_) | Td::Here(_) => {}
         });
         self.keep_links();
     }
@@ -199,6 +205,9 @@ impl Create {
         let only = if b.port.is_empty() { "The one last moved" } else { b.port.as_str() };
         let on = [("Any device", b.port.is_empty(), t(Td::Any(true))), (only, !b.port.is_empty(), t(Td::Any(false)))];
         at.y = kit::choices(p, s, (at, view), "It is on", h, on);
+        let own = self.midi.panel.tie.is_some_and(|i| self.links().in_song(i));
+        let works = [("This song", own, t(Td::Here(true))), ("Every song", !own, t(Td::Here(false)))];
+        at.y = kit::choices(p, s, (at, view), "It works in", h, works);
         kit::choices(p, s, (at, view), "", h, [("Learn it again", false, t(Td::Again))])
     }
 
@@ -254,6 +263,7 @@ mod tests {
             s.create.links().message("Box", &m, |_| None);
         }
         s.create.links().jump = true;
+        s.create.keep_links();
         for x in [Td::Pick(0), Td::End(false, 5), Td::End(true, -5), Td::End(true, -5), Td::Bend(1), Td::Flip] {
             tap(&mut s, Md::Tie(x));
         }
@@ -263,14 +273,25 @@ mod tests {
         assert!((s.create.project.strips[1].volume - 0.05).abs() < 1e-3, "turned round, it stops at the low end");
         s.with_create(|c, s| c.take_move(s, "Other", [0xb0, 40, 0]));
         assert!((s.create.project.strips[1].volume - 0.05).abs() < 1e-3, "another box is not heard");
+        // The strip is this song's, so is its tie; another song knows nothing of it.
+        assert_eq!(s.create.project.ties.len(), 1);
+        let song = std::mem::take(&mut s.create.project);
+        s.with_create(|c, s| c.take_moves(s));
+        assert_eq!(s.create.links().all().len(), 1);
+        s.create.project = song;
+        s.with_create(|c, s| c.take_moves(s));
+        s.create.midi.panel.tie = s.create.links().all().iter().position(|b| b.param != "do play");
+        tap(&mut s, Md::Tie(Td::Here(false)));
+        assert!(s.create.project.ties.is_empty());
+        let tie = |s: &mut State| s.create.links().all().iter().find(|b| b.param != "do play").unwrap().clone();
         for x in [Td::Any(true), Td::Way(Mode::Relative), Td::Several(true), Td::Again] {
             tap(&mut s, Md::Tie(x));
         }
         assert!(s.create.learning && s.create.armed() && s.create.links().several());
-        assert!(s.create.links().all()[0].port.is_empty());
+        assert!(tie(&mut s).port.is_empty());
         s.create.links().cancel();
         tap(&mut s, Md::Tie(Td::Any(false)));
-        assert_eq!(s.create.links().all()[0].port, "Other", "the one last moved");
+        assert_eq!(tie(&mut s).port, "Other", "the one last moved");
         for (w, h) in [(915.0, 412.0), (412.0, 915.0), (360.0, 800.0)] {
             let mut seen = Vec::new();
             for k in 0..30 {
