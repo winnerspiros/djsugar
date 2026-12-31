@@ -842,7 +842,7 @@ impl Create {
         let (what, plan) = (self.what(), self.plan(true));
         if let Some(live) = &mut self.live {
             live.plan(plan);
-            live.sync(self.rec.heard(&self.project, self.clip), what);
+            live.sync(self.rec.heard(super::mixer_auto::played(&mut self.desk.auto, &self.project), self.clip), what);
             live.play();
         }
         self.hear_back();

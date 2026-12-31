@@ -7,6 +7,7 @@ use djsugar_studio::Sample;
 use djsugar_studio::warp::{Kind, Warp};
 
 use super::super::{Cr, kit};
+use super::doc::Moved;
 use super::ops::{Done, Op};
 use super::row::{Item, button, plain, stepper};
 use super::{Act, Ed, Par, Session, doc};
@@ -71,7 +72,7 @@ pub fn bend(s: &Sample, nature: Kind, map: &[(usize, usize)]) -> Done {
     let mut sound = Warp { map: path, ..Warp::even(nature, s.len(), 1.0, 0.0) }.run(s);
     sound.left.resize(long, 0.0);
     sound.right.resize(long, 0.0);
-    Done { moved: map.windows(2).map(|w| (w[0].0..w[1].0, w[0].1..w[1].1)).collect(), ..Done::new(sound) }
+    Done { moved: map.windows(2).map(|w| Moved::from((w[0].0..w[1].0, w[0].1..w[1].1))).collect(), ..Done::new(sound) }
 }
 
 /// The slices of `s` that start at `cuts`, dealt out in an order `seed` gives; never the one they came in.
@@ -94,7 +95,7 @@ pub fn shuffled(s: &Sample, cuts: &[usize], seed: u32) -> Done {
     let edge = (s.rate * EDGE) as usize;
     for k in order {
         let r = spans[k].clone();
-        moved.push((r.clone(), all.len()..all.len() + r.len()));
+        moved.push(Moved::from((r.clone(), all.len()..all.len() + r.len())));
         // A hit starts as it does; only what is cut off is let down.
         let own = s.trimmed(r.start, r.end).faded(0, edge.min(r.len() / 2));
         all.left.extend(own.left);
@@ -239,9 +240,9 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for seed in 0..12 {
             let d = shuffled(&s, &[0, 1_000, 2_000, 3_000], seed);
-            let starts: Vec<usize> = d.moved.iter().map(|m| m.1.start).collect();
+            let starts: Vec<usize> = d.moved.iter().map(|m| m.now.start).collect();
             assert_eq!((d.sound.len(), starts), (4_000, vec![0, 1_000, 2_000, 3_000]));
-            assert!(d.moved.iter().all(|m| s.left[m.0.start + 500] == d.sound.left[m.1.start + 500]));
+            assert!(d.moved.iter().all(|m| s.left[m.was.start + 500] == d.sound.left[m.now.start + 500]));
             let order: Vec<u32> = (0..4).map(|k| (d.sound.left[k * 1_000 + 500] * 10.0).round() as u32).collect();
             assert_ne!(order, [1, 2, 3, 4]);
             let mut all = order.clone();

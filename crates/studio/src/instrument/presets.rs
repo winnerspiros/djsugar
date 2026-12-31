@@ -1,11 +1,13 @@
 //! Ready-made sounds for the built-in instruments: each a name, a family and the knobs it turns
 //! away from their defaults. Tuned by ear to sit in a mix at their default volume.
 
+mod analog;
 mod boom;
 mod deep;
 mod fm;
 mod heard;
 mod more;
+mod partials;
 mod pluck;
 mod quick;
 mod tables;
@@ -78,6 +80,8 @@ pub enum Engine {
     Piano,
     Boom,
     Fm,
+    Partials,
+    Analog,
 }
 
 impl Engine {
@@ -97,6 +101,8 @@ impl Engine {
             Engine::Piano => "Piano",
             Engine::Boom => "Boom",
             Engine::Fm => "FM",
+            Engine::Partials => "Additive",
+            Engine::Analog => "Analog",
         }
     }
 }
@@ -130,6 +136,8 @@ impl Preset {
             Engine::Piano => Kind::Piano,
             Engine::Boom => Kind::Boom,
             Engine::Fm => Kind::Fm,
+            Engine::Partials => Kind::Partials { image: None },
+            Engine::Analog => Kind::Analog,
         });
         let descs = spec.descs();
         spec.params = descs.iter().map(|d| d.default).collect();
@@ -214,7 +222,7 @@ const FIRST: [Preset; 32] = [
 ];
 
 /// The presets as they came, set by set.
-const PARTS: [&[Preset]; 14] = [
+const PARTS: [&[Preset]; 16] = [
     &FIRST,
     &deep::PRESETS,
     &quick::TRIO,
@@ -229,6 +237,8 @@ const PARTS: [&[Preset]; 14] = [
     &fm::PRESETS,
     &more::ORGAN_MORE,
     &tables::PRESETS,
+    &partials::PRESETS,
+    &analog::PRESETS,
 ];
 
 const COUNT: usize = {

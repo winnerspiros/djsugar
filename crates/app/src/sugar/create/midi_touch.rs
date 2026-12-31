@@ -36,6 +36,8 @@ pub struct Touches {
     finger: Option<Finger>,
     /// Where each of the gear's knobs was last, by what it turns.
     last: HashMap<String, f32>,
+    /// Taps of the gear's that wait for a hand on the screen to lift, which they would take the hold from.
+    waiting: Vec<String>,
 }
 
 /// Grounds, pictures and grids: where a finger comes down on them is what counts, so no button can stand for one.
@@ -71,6 +73,13 @@ pub fn tie(t: Cr) -> Option<Tie> {
     Some(if turns(t) { Tie::Turn(format!("{t:?}")) } else { Tie::Do(format!("{TAP}{t:?}")) })
 }
 
+/// Whether a hand holds something of Create's on the screen.
+fn hand_on(s: &State) -> bool {
+    !s.fingers_on(|t| matches!(t, Target::Create(_))).is_empty()
+}
+
+/// Taps kept while a hand is on the screen, at most.
+const WAITING: usize = 16;
 /// Starts the name of an action that is a tap on the screen.
 const TAP: &str = "tap ";
 
@@ -118,6 +127,12 @@ impl Create {
     /// Taps the control an action names by its place on the screen; whether it names one so.
     pub(super) fn tapped(&mut self, s: &mut State, name: &str) -> bool {
         let Some(name) = name.strip_prefix(TAP) else { return false };
+        if hand_on(s) {
+            if self.midi.touches.waiting.len() < WAITING {
+                self.midi.touches.waiting.push(format!("{TAP}{name}"));
+            }
+            return true;
+        }
         self.finger_up(s);
         match self.stands(name) {
             Some((t, at)) => {
@@ -140,7 +155,7 @@ impl Create {
     pub(super) fn turned_by_gear(&mut self, s: &mut State, name: &str, v: f32, middle: Option<f32>) {
         let was = middle.or_else(|| self.midi.touches.last.insert(name.to_owned(), v));
         let by = (v - was.unwrap_or(v)) * TRAVEL;
-        if by == 0.0 {
+        if by == 0.0 || hand_on(s) {
             return;
         }
         let on = self.midi.touches.finger.is_some_and(|f| format!("{:?}", f.t) == name);
@@ -169,6 +184,11 @@ impl Create {
     pub(super) fn finger_tick(&mut self, s: &mut State) {
         if self.midi.touches.finger.is_some_and(|f| crate::clock::elapsed(f.moved) >= RESTS) {
             self.finger_up(s);
+        }
+        if !self.midi.touches.waiting.is_empty() && !hand_on(s) {
+            for name in std::mem::take(&mut self.midi.touches.waiting) {
+                self.tapped(s, &name);
+            }
         }
     }
 

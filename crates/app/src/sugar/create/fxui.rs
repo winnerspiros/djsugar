@@ -85,6 +85,10 @@ pub enum Fx {
     Grip,
     /// The organ's drawbars put as a setting by its name has them.
     Bars(u8),
+    /// A corner of an instrument's envelope, by the knobs it turns: across, and up.
+    Env(u8, u8),
+    /// Knobs side by side as columns, drawn over.
+    Columns,
     /// The strip's whole chain kept, the list of those kept, one put on the strip.
     KeepChain,
     Chains,
@@ -93,6 +97,10 @@ pub enum Fx {
     Menu(Dm),
     /// A list's ground, which a finger scrolls.
     Ground,
+    /// The list of an instrument's sections, where they do not stand down the side.
+    Parts,
+    /// The FM synth's own pages.
+    Fm(super::fxui_fm::Fm),
 }
 
 /// A knob's menu.
@@ -126,6 +134,9 @@ pub(super) enum Over {
     Output(u8),
     /// The places of this stepped knob.
     Places(ParamId),
+    /// An instrument's sections, and the ways the FM synth's operators may be wired.
+    Parts,
+    Routes,
 }
 
 /// A setting kept by the user: a preset of one effect, by the effect's name, or a strip's whole chain.
@@ -161,12 +172,19 @@ pub struct Panel {
     wheeled: Option<(ParamId, std::time::Instant)>,
     /// Where the finger drawing over a picture was last.
     pen: Option<(f32, f32)>,
+    /// What a drag across and up is worth on each picture of an instrument's, by the first knob it turns.
+    pub(super) scales: Vec<(u8, Rect)>,
+    /// The filter last drawn and what it lets through.
+    pub(super) filter: Option<((u8, u32, u32), Vec<f32>)>,
+    /// The columns drawn over, the knob of the first and how many.
+    pub(super) columns: (Rect, usize, usize),
     /// The picture as last drawn, to turn a touch into a frequency and a gain.
     pub(super) graph: Rect,
-    /// The grip held on a designed drum's picture, and where it stood when it was taken.
-    pub(super) grip: Option<(usize, (f32, f32))>,
+    /// The grip held on a designed drum's picture.
+    pub(super) grip: Option<super::fxui_grips::Held>,
     /// How far a drawbar goes from in to out; 0 while none are shown.
     pub(super) travel: f32,
+    pub(super) fm: super::fxui_fm::Held,
 }
 
 /// A knob to draw: its name over it, its value under it, where it stands and whether it starts in its middle.
@@ -314,6 +332,11 @@ impl Panel {
         self.scroll
     }
 
+    /// How many pages the knobs were drawn on.
+    pub(super) fn paged(&mut self, pages: u8) {
+        self.pages = pages;
+    }
+
     pub(super) fn band(&self) -> u8 {
         self.band
     }
@@ -337,6 +360,7 @@ impl Create {
     }
 
     pub(super) fn turn_press(&mut self, id: ParamId) {
+        self.fm_touched(id);
         if let Some(at) = self.dial_at(id) {
             self.edit();
             self.grab = Some(Grab::Level(at));
@@ -653,6 +677,12 @@ impl Create {
             Fx::Pad(a, b) => self.pad_press(a, b),
             Fx::Grip => self.grip_press(),
             Fx::Bars(n) => self.set_bars(s, n),
+            Fx::Env(a, b) => self.env_press(a, b),
+            Fx::Columns => {
+                self.edit();
+                self.fx.pen = Some(self.tap);
+                self.columns_drawn(self.tap, self.tap);
+            }
             Fx::Draw => {
                 self.edit();
                 self.fx.pen = Some(self.tap);
@@ -674,6 +704,8 @@ impl Create {
             }
             Fx::Menu(d) => self.menu_press(s, d),
             Fx::Ground => self.fx.was = self.fx.scroll,
+            Fx::Parts => self.show(Over::Parts),
+            Fx::Fm(t) => self.fm_press(s, t),
         }
     }
 
@@ -703,10 +735,16 @@ impl Create {
             Fx::Node(b) => self.node_drag(b, x, y),
             Fx::Pad(a, b) => self.pad_drag(a, b, x, y),
             Fx::Grip => self.grip_drag((x, y)),
+            Fx::Env(a, b) => self.env_drag(a, b, x, y),
+            Fx::Columns => {
+                let from = self.fx.pen.replace((x, y)).unwrap_or((x, y));
+                self.columns_drawn(from, (x, y));
+            }
             Fx::Draw => {
                 let from = self.fx.pen.replace((x, y));
                 self.draw_columns(from, (x, y));
             }
+            Fx::Fm(t) => self.fm_drag(t, x, y),
             _ => {}
         }
     }
@@ -912,7 +950,8 @@ impl Create {
         let mut y = r.y;
         // Where the board is narrow, stepped knobs stand two in a row and step only.
         let low = r.w < NARROW;
-        let across = if low { 2 } else { 1 };
+        // Two arrows and a word between them take this much.
+        let across = if low && r.w >= 2.0 * (TOUCH * 2.0 + 72.0) { 2 } else { 1 };
         let sw = (r.w - S1 * (across - 1) as f32) / across as f32;
         let bar = |y: f32, m: usize| {
             Rect::new(r.x + (m % across) as f32 * (sw + S1), y + (m / across) as f32 * (TOUCH + S1), sw, TOUCH)

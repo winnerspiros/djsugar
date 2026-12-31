@@ -1,7 +1,7 @@
 //! One note of the FM synth: its operators, copy by copy and a tick at a time, then its filter. It runs at the
 //! doubled rate throughout.
 
-use super::patch::{COPIES, FREQUENCY, Link, OPS, PHASE, Patch, RING, hz};
+use super::patch::{COPIES, FREQUENCY, Link, OPS, PHASE, Patch, RING, at, hz};
 use super::wave::{DRAWN, Drawn, NOISE, table};
 use crate::dsp::{fast_db_to_gain, fast_sin};
 use crate::instrument::deep::TICK;
@@ -127,6 +127,38 @@ impl Play<'_> {
         if self.fold > 0.0 {
             t.iter_mut().for_each(|y| *y = folded(*y, self.fold));
         }
+    }
+}
+
+/// One turn of operator `o`'s wave by itself, with the knobs at `p`, for drawing.
+pub fn turn_of(p: &[f32; at::COUNT], o: usize, out: &mut [f32]) {
+    let k = Patch::new(p, 96_000.0).op[o];
+    let mut drawn = Drawn::default();
+    drawn.draw(&std::array::from_fn(|n| p[at::PARTIAL + n]));
+    let still = Glide::default();
+    let play = Play {
+        cycle: cycle(k.wave, &drawn, 24.0),
+        noise: k.wave == NOISE,
+        lean: k.lean,
+        fold: k.fold,
+        speed: still,
+        level: still,
+        links: [(Link::default(), still); OPS],
+        linked: 0,
+        out: [still; 2],
+    };
+    let step = 1.0 / out.len().max(1) as f32;
+    for (i, y) in out.iter_mut().enumerate() {
+        *y = if play.noise { dice(i as u32) * 2.0 - 1.0 } else { play.wave(k.start + i as f32 * step) };
+    }
+}
+
+/// The cycle wave `wave` is read from with room for `harmonics`; none for one that is worked out.
+fn cycle(wave: usize, drawn: &Drawn, harmonics: f32) -> Option<&[f32]> {
+    match wave {
+        0 | NOISE => None,
+        DRAWN => Some(drawn.cycle(harmonics)),
+        wave => Some(table().cycle(wave - 1, Table::level(harmonics))),
     }
 }
 
@@ -449,11 +481,7 @@ impl Voice {
             }
             // The table read has room for what the operator adds by itself; what works on it is taken as sines.
             let harmonics = 0.8 / (speed.abs() * (1.0 + 2.0 * k.fold + 2.0 * k.lean.abs())).max(1e-6);
-            let cycle = match k.wave {
-                0 | NOISE => None,
-                DRAWN => Some(g.drawn.cycle(harmonics)),
-                wave => Some(table().cycle(wave - 1, Table::level(harmonics))),
-            };
+            let cycle = cycle(k.wave, g.drawn, harmonics);
             let pan = [k.out * (1.0 - k.pan).min(1.0), k.out * (1.0 + k.pan).min(1.0)];
             if self.fresh {
                 (op.level, op.speed, op.out, op.depth) = (0.0, speed, pan, depth);

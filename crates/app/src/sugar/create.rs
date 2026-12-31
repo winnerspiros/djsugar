@@ -24,10 +24,12 @@ mod export;
 mod files;
 mod fxui;
 mod fxui_bars;
+mod fxui_fm;
 mod fxui_grips;
 mod fxui_pics;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod fxui_plug;
+mod fxui_shape;
 mod fxui_synth;
 mod hardware;
 mod kit;
@@ -229,6 +231,8 @@ pub enum Cr {
 /// What a new name is typed for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Named {
+    /// A marker of the open pattern, in the piano roll.
+    RollMark(usize),
     Strip(usize),
     Track(usize),
     Marker(usize),
@@ -500,7 +504,9 @@ fn sounds() -> &'static [(String, Sound)] {
             ("Boom", Inst::Boom),
             ("Deep synth", Inst::Deep { table: None }),
             ("FM synth", Inst::Fm),
+            ("Analog synth", Inst::Analog),
             ("Trio", Inst::Trio),
+            ("Additive synth", Inst::Partials { image: None }),
             ("Bass synth", Inst::Bass),
             ("Strings and bars", Inst::Struck),
             ("Tone wheel organ", Inst::Organ),
@@ -570,7 +576,7 @@ impl Create {
     }
 
     fn edit(&mut self) {
-        self.automix_step();
+        self.history.keep(&self.project);
         self.dirty = true;
     }
 
@@ -619,6 +625,9 @@ impl Create {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
             Named::Track(i) => Some(&mut self.project.track_mut(i).name),
             Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
+            Named::RollMark(i) => {
+                self.project.patterns.get_mut(self.pattern).and_then(|p| p.marks.get_mut(i)).map(|m| &mut m.name)
+            }
             Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
             Named::Action => None,
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
@@ -648,6 +657,9 @@ impl Create {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
             Named::Track(i) => Some(self.project.track(i).name),
             Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
+            Named::RollMark(i) => {
+                self.project.patterns.get(self.pattern).and_then(|p| p.marks.get(i)).map(|m| m.name.clone())
+            }
             Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
             Named::Action => Some(self.list.finder.query.clone()),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
@@ -765,7 +777,7 @@ impl Create {
             && let Some(live) = &mut self.live
         {
             live.plan(plan);
-            live.sync(&self.project, what);
+            live.sync(mixer_auto::played(&mut self.desk.auto, &self.project), what);
             live.play();
         }
     }
@@ -818,7 +830,7 @@ impl Create {
             self.project = moved.project;
         }
         if let Some(live) = &mut self.live {
-            live.sync(self.rec.heard(&self.project, self.clip), what);
+            live.sync(self.rec.heard(mixer_auto::played(&mut self.desk.auto, &self.project), self.clip), what);
         }
         self.aim_keys();
         self.sound_tick(s);
@@ -836,8 +848,12 @@ impl Create {
     }
 
     fn press(&mut self, s: &mut State, t: Cr) {
+        // Where the finger came down, whatever the gear presses meanwhile.
+        let (at, fine) = (self.tap, self.fine_drag);
         self.refresh(s);
         self.finger_up(s);
+        (self.tap, self.fine_drag) = (at, fine);
+        self.work_at(at);
         if !self.learn_touch(t) {
             self.press_now(s, t);
         }
@@ -890,7 +906,6 @@ impl Create {
                 self.project.sig = SIGS[at % SIGS.len()];
             }
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
-            Cr::Undo | Cr::Redo if self.automix_end() => say(s, "Auto mix let go: the mix is as it was".into()),
             Cr::Undo => {
                 let lanes = self.lanes_mark();
                 self.history.undo(&mut self.project);
@@ -1171,6 +1186,7 @@ impl Create {
                 self.project.channels[c].mute ^= true;
             }
             (Cr::Sound(t), _) => self.sound_release(s, t),
+            (Cr::Fx(fxui::Fx::Fm(fxui_fm::Fm::Route(n))), _) => self.fm_pick(n),
             (Cr::Item(i), Some(_)) => self.browse_tap(s, i),
             (Cr::Out(t), _) => self.export_press(s, t),
             (Cr::Midi(t), _) => self.midi_press(s, t),
@@ -1633,6 +1649,8 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
         Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
+        Sound::Partials(_) => (Icon::Spectrum, kit::NOTE, "Partials"),
+        Sound::Grains(_) => (Icon::Steps, kit::NOTE, "Grains"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }

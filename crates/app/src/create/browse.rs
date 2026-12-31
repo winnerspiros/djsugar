@@ -18,6 +18,8 @@ pub enum What {
     Sound,
     /// A multi-sampled instrument: SFZ or SoundFont.
     Instrument,
+    /// A bank of FM sounds, gone into as a folder is.
+    Bank,
     Midi,
     Project,
 }
@@ -34,6 +36,7 @@ pub fn what(path: &Path) -> Option<What> {
     Some(match ext.as_str() {
         "mid" | "midi" | "rmi" => What::Midi,
         "sfz" | "sf2" => What::Instrument,
+        "syx" => What::Bank,
         "json" | "zip" => What::Project,
         _ => return None,
     })
@@ -240,6 +243,16 @@ pub fn folder(dir: &Path) -> Vec<Found> {
         .collect();
     out.sort_by(|a, b| (a.what != What::Folder).cmp(&(b.what != What::Folder)).then_with(|| a.text.cmp(&b.text)));
     out
+}
+
+/// The sounds of the FM bank at `path`, in its order; none if it is not one.
+pub fn bank(path: &Path) -> Vec<djsugar_studio::instrument::fm::bank::Voice> {
+    // Other makers' settings share the ending, and some are huge.
+    const MOST: u64 = 1 << 20;
+    if std::fs::metadata(path).map_or(true, |m| m.len() > MOST) {
+        return Vec::new();
+    }
+    std::fs::read(path).map(|b| djsugar_studio::instrument::fm::bank::read(&b)).unwrap_or_default()
 }
 
 /// Every file under the places given, found on a thread of its own.

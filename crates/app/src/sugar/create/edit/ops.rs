@@ -9,6 +9,7 @@ use djsugar_studio::fx::{Block, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
 use djsugar_studio::warp::{Kind, Warp};
 
+use super::doc::Moved;
 use super::fades::Fade;
 use super::paint::{self, How, Mask};
 use super::{esses, level, repair, slices, spectrum, tune};
@@ -167,13 +168,15 @@ pub struct Done {
     pub sound: Sample,
     pub tail: Option<Sample>,
     pub said: Option<String>,
-    /// Which part of the span each part of the new sound was; nothing when all of it was changed evenly.
-    pub moved: Vec<(Range<usize>, Range<usize>)>,
+    /// Where what was in the span is now; nothing when all of it was changed evenly.
+    pub moved: Vec<Moved>,
+    /// See [`Op::slower`].
+    pub slower: f64,
 }
 
 impl Done {
     pub fn new(sound: Sample) -> Done {
-        Done { sound, tail: None, said: None, moved: Vec::new() }
+        Done { sound, tail: None, said: None, moved: Vec::new(), slower: 1.0 }
     }
 
     /// Only one side's work, the other as it was in `own`.
@@ -264,6 +267,16 @@ impl Op {
         }
     }
 
+    /// How many times as long a sound of `n` frames lasts for being played slower.
+    pub fn slower(&self, n: usize) -> f64 {
+        match self {
+            Op::Stretch(t) => t.ratio,
+            Op::Bend(_, map) => map.last().map_or(1.0, |m| m.1 as f64 / n.max(1) as f64),
+            Op::Speed(times) => 1.0 / times.max(1e-3),
+            _ => 1.0,
+        }
+    }
+
     /// Seconds of the sound on either side it wants to hear, for its edges to come out as its middle does.
     pub fn margin(&self) -> f32 {
         match self {
@@ -341,10 +354,9 @@ impl Op {
             };
             let to = all.len();
             if done.moved.is_empty() {
-                moved.push((was..was + long, to..to + done.sound.len()));
+                moved.push(Moved::from((was..was + long, to..to + done.sound.len())));
             }
-            let later = |(a, b): (Range<usize>, Range<usize>)| (was + a.start..was + a.end, to + b.start..to + b.end);
-            moved.extend(done.moved.into_iter().map(later));
+            moved.extend(done.moved.into_iter().map(|m| m.later(was, to)));
             was += long;
             all.left.extend(done.sound.left);
             all.right.extend(done.sound.right);
@@ -367,7 +379,7 @@ impl Op {
     }
 
     fn work(&self, mut s: Sample) -> Result<Done, String> {
-        let mut said = None;
+        let (mut said, mut moved) = (None, Vec::new());
         let n = s.len();
         let sound = match self {
             Op::Gain(db) => s.gained(db_to_gain(*db), false),
@@ -389,7 +401,10 @@ impl Op {
                 f.put_on(&mut s);
                 s
             }
-            Op::Reverse => s.reversed(),
+            Op::Reverse => {
+                moved.push(Moved { was: 0..n, now: 0..n, back: true });
+                s.reversed()
+            }
             Op::Invert => s.gained(-1.0, false),
             Op::Centre => {
                 let (out, was, wandered) =
@@ -466,9 +481,8 @@ impl Op {
             Op::Gate(db) => gated(s, db_to_gain(*db)),
             Op::TrimEnds(db) => {
                 let r = sounding(&s, db_to_gain(*db)).ok_or("All of it is under that level")?;
-                let long = r.len();
-                let moved = vec![(0..r.start, 0..0), (r.clone(), 0..long), (r.end..n, long..long)];
-                return Ok(Done { moved, ..Done::new(s.trimmed(r.start, r.end)) });
+                moved.push(Moved::from((r.clone(), 0..r.len())));
+                s.trimmed(r.start, r.end)
             }
             Op::Effect(i) => return effect(i, &s, 0, 0),
             Op::Match(to, share) => return effect(&matched(&s, to, *share), &s, 0, 0),
@@ -483,7 +497,7 @@ impl Op {
             }
             Op::Voice(v) => voice(&s, *v)?,
         };
-        Ok(Done { said, ..Done::new(sound) })
+        Ok(Done { said, moved, ..Done::new(sound) })
     }
 }
 
@@ -591,13 +605,13 @@ fn closed(s: &Sample, over: f32, most: f32) -> Done {
             out.left[at] += (s.left[new] - out.left[at]) * t;
             out.right[at] += (s.right[new] - out.right[at]) * t;
         }
-        moved.extend([(from..a, end - (a - from)..end), (a..b, end..end)]);
+        moved.extend([(from..a, end - (a - from)..end), (a..b, end..end)].map(Moved::from));
         from = b;
     }
     out.left.extend_from_slice(&s.left[from..]);
     out.right.extend_from_slice(&s.right[from..]);
     let end = out.len();
-    moved.push((from..s.len(), end - (s.len() - from)..end));
+    moved.push(Moved::from((from..s.len(), end - (s.len() - from)..end)));
     Done { moved, ..Done::new(out) }
 }
 
@@ -771,8 +785,8 @@ mod tests {
         assert!(at.len() == 1 && at[0].abs_diff(60_000) <= 1_440, "{at:?}");
         let d = run(Op::Close(-40.0, 0.4), &s);
         assert_eq!(d.sound.len(), 96_000 - (48_000 - 19_200), "the shorter one at the end stays");
-        let at = d.moved.iter().find(|m| m.0.contains(&70_000)).unwrap();
-        assert_eq!(at.1.start + 70_000 - at.0.start, 70_000 - 28_800, "what is after it is as much sooner");
+        let at = d.moved.iter().find(|m| m.was.contains(&70_000)).unwrap();
+        assert_eq!(at.now.start + 70_000 - at.was.start, 70_000 - 28_800, "what is after it is as much sooner");
         assert_eq!((d.sound.left[11_000], d.sound.left[16_000], d.sound.left[32_000]), (0.3, 0.0, 0.3));
         assert!(Op::Close(-40.0, 0.2).run(&tone(200.0, 48_000), 0, 0).is_err());
     }
@@ -873,10 +887,11 @@ mod tests {
         let parts = [vec![0.1; 1_000], vec![0.4; 500], vec![0.0; 300]];
         let read = |k: usize| Sample::mono(RATE, parts[k].clone());
         let d = Op::Normalize(0.0).each(RATE, 3, read).unwrap();
-        assert_eq!(d.moved, [(0..1_000, 0..1_000), (1_000..1_500, 1_000..1_500), (1_500..1_800, 1_500..1_800)]);
+        assert!(d.moved.len() == 3 && d.moved.iter().all(|m| m.was == m.now), "{:?}", d.moved);
         assert!((d.sound.left[10] - 1.0).abs() < 1e-4 && (d.sound.left[1_200] - 1.0).abs() < 1e-4);
         let d = Op::Speed(2.0).each(RATE, 3, read).unwrap();
-        assert_eq!(d.moved, [(0..1_000, 0..500), (1_000..1_500, 500..750), (1_500..1_800, 750..900)]);
+        let moved: Vec<_> = d.moved.iter().map(|m| (m.was.clone(), m.now.clone())).collect();
+        assert_eq!(moved, [(0..1_000, 0..500), (1_000..1_500, 500..750), (1_500..1_800, 750..900)]);
         let d = Op::TrimEnds(-20.0).each(RATE, 3, read).unwrap();
         assert_eq!(d.sound.len(), 1_800, "a silent part it can do nothing to stays");
         assert!(Op::Declip.each(RATE, 3, read).is_err(), "nothing to do to any");
