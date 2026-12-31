@@ -27,6 +27,8 @@ pub enum Am {
 }
 
 const JOBS: [(&str, Icon); 3] = [("Levels", Icon::Volume), ("Pan", Icon::Route), ("Room", Icon::Filter)];
+/// How long a knob rests before the mix is worked out for where it stands: too much work for every frame of a turn.
+const REST: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 150 });
 const ROW_H: f32 = 52.0;
 /// No wider than the eye can follow from a name to its numbers.
 const ROW_MOST: f32 = 960.0;
@@ -52,12 +54,19 @@ pub(super) struct Auto {
     /// The project it was last worked out for, and that with it.
     seen: Option<Project>,
     mixed: Option<Project>,
+    /// When the project last changed, until the mix is worked out for that.
+    turned: Option<std::time::Instant>,
     asking: Option<usize>,
 }
 
 impl Auto {
     pub(super) fn listening(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// Listening, or about to work the mix out again: the screen is drawn until it is done.
+    pub(super) fn busy(&self) -> bool {
+        self.listening() || self.turned.is_some()
     }
 
     /// Works the mix out, for other roles or jobs too.
@@ -67,22 +76,24 @@ impl Auto {
         self.mixed = None;
     }
 
-    /// Works it out again where the song's mixer has changed under it.
-    fn follow(&mut self, p: &Project) {
-        if self.seen.as_ref() == Some(p) {
-            return;
+    /// Works it out again where the song's mixer has changed under it: once a knob rests, or `at_once`.
+    fn follow(&mut self, p: &Project, at_once: bool) {
+        if self.seen.as_ref() != Some(p) {
+            (self.seen, self.mixed, self.turned) = (Some(p.clone()), None, Some(crate::clock::now()));
         }
-        if balance::look_again(&mut self.parts, p) {
-            self.plan();
+        if self.turned.is_some_and(|at| at_once || crate::clock::elapsed(at) >= REST) {
+            self.turned = None;
+            if balance::look_again(&mut self.parts, p) {
+                self.plan();
+            }
         }
-        (self.seen, self.mixed) = (Some(p.clone()), None);
     }
 }
 
 /// What the engine plays: the project, or a copy of it with the auto mix that is being heard.
 pub(super) fn played<'a>(auto: &'a mut Option<Box<Auto>>, p: &'a Project) -> &'a Project {
     let Some(a) = auto.as_mut().filter(|a| a.after && !a.moves.is_empty()) else { return p };
-    a.follow(p);
+    a.follow(p, false);
     let Auto { parts, moves, mixed, .. } = &mut **a;
     mixed.get_or_insert_with(|| {
         let mut mixed = p.clone();
@@ -140,7 +151,7 @@ impl Create {
             }
             Am::Keep => {
                 let Some(mut a) = self.desk.auto.take() else { return };
-                a.follow(&self.project);
+                a.follow(&self.project, true);
                 let mut mixed = self.project.clone();
                 balance::apply(&mut mixed, &a.parts, &a.moves);
                 let word = if mixed == self.project {
@@ -197,6 +208,7 @@ impl Create {
             song: self.history.song(),
             seen: None,
             mixed: None,
+            turned: None,
             asking: None,
         }));
     }
@@ -213,7 +225,7 @@ impl Create {
             return say(s, "The song's parts changed. Start Auto mix again".into());
         }
         let Some(a) = &mut self.desk.auto else { return };
-        let Some((_, slot)) = &a.job else { return a.follow(&self.project) };
+        let Some((_, slot)) = &a.job else { return a.follow(&self.project, false) };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         a.job = None;
         let parts = got.unwrap_or_default();

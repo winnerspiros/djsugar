@@ -133,6 +133,7 @@ pub struct Part {
     beyond: bool,
 }
 
+const PAST: &str = "Heard before its fader";
 const AUTOMATED: &str = "Its level is automated";
 const FOLLOWS: &str = "Its level follows another sound";
 const MUTED: &str = "Not heard";
@@ -259,14 +260,23 @@ fn sounds(p: &Project, c: &Clip) -> bool {
     !c.mute && p.tracks.get(c.track).is_none_or(|t| !t.mute)
 }
 
-/// Whether strip `s` is muted all along: by its button, or where automation turns that, never let through.
-fn muted(p: &Project, s: usize) -> bool {
-    let knob = ParamId::new(s as u16, Slot::Strip, STRIP_MUTE);
-    let turned = p.clips.iter().filter(|c| sounds(p, c)).filter_map(|c| match &c.kind {
-        Kind::Automation { param, points } if *param == knob => Some(points),
+/// The lowest and the highest place `knob` has in the song: where it `stands` until the first automation of it, then
+/// where that takes it. None without any.
+fn ridden(p: &Project, knob: ParamId, stands: f32) -> Option<(f32, f32)> {
+    let rides = p.clips.iter().filter(|c| sounds(p, c)).filter_map(|c| match &c.kind {
+        Kind::Automation { param, points } if *param == knob => Some((c.at_ticks(), points)),
         _ => None,
     });
-    turned.flatten().map(|q| q.level).reduce(f32::min).map_or(p.strips[s].mute, |low| low >= 0.5)
+    let first = rides.clone().map(|r| r.0).min()?;
+    let places = rides.flat_map(|r| r.1).map(|q| q.level).chain((first > 0).then_some(stands));
+    Some(places.fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v))))
+}
+
+/// Whether strip `s` is muted all along: by its button, or where automation turns that, never let through.
+fn muted(p: &Project, s: usize) -> bool {
+    let button = p.strips[s].mute;
+    let knob = ParamId::new(s as u16, Slot::Strip, STRIP_MUTE);
+    ridden(p, knob, f32::from(u8::from(button))).map_or(button, |(low, _)| low >= 0.5)
 }
 
 /// The volume knob of the channel known by `id`.
@@ -276,11 +286,7 @@ fn knob_of(p: &Project, id: u16) -> ParamId {
 
 /// Where volume `knob` stands, or the highest that automation takes it.
 fn rides_to(p: &Project, knob: ParamId, stands: f32) -> f32 {
-    let rides = p.clips.iter().filter(|c| sounds(p, c)).filter_map(|c| match &c.kind {
-        Kind::Automation { param, points } if *param == knob => Some(points),
-        _ => None,
-    });
-    rides.flatten().map(|q| q.level).reduce(f32::max).unwrap_or(stands)
+    ridden(p, knob, stands).map_or(stands, |(_, high)| high)
 }
 
 fn strip_volume(p: &Project, s: usize) -> f32 {
@@ -552,7 +558,7 @@ impl Part {
             if follows(STRIP_GAIN) {
                 part.held = Some(FOLLOWS);
             } else if past_its_fader(p, s) {
-                part.held = Some("Heard before its fader");
+                part.held = Some(PAST);
             }
             part.steered |= follows(STRIP_PAN);
             part.ducks |= follows(STRIP_GAIN);
@@ -791,6 +797,15 @@ pub fn look_again(parts: &mut [Part], p: &Project) -> bool {
         (x.held, x.steered, x.placed) = (now.held, now.steered, now.placed);
         (x.shaped, x.ducks, x.slots) = (now.shaped, now.ducks, now.slots);
         x.pans.1 = now.pans.1;
+        // Louder or softer by what it goes on through: heard so from here on.
+        let through = 2.0 * (db(now.gain) - db(x.gain)) - x.stood.moved(now.stood);
+        if now.gain > 1e-3 && through.abs() > 0.1 {
+            let by = power(through);
+            x.sound.looks.iter_mut().flatten().chain(&mut x.sound.sides).for_each(|v| *v *= by);
+            x.sound.peaks.iter_mut().for_each(|v| *v *= by.sqrt());
+            x.gain *= by.sqrt();
+            changed = true;
+        }
         changed |= !same || was != (x.held, x.steered, x.placed, x.shaped, x.ducks, x.slots, x.pans.1);
         if !same {
             x.driven = driven;
@@ -884,30 +899,29 @@ fn level(parts: &[&Part], moves: &mut [Move], ear: &Bands) {
     // The rest go about a voice or a lead whose level is not ours to move; without one, the whole stays as loud as it
     // was.
     let carries = |x: &Part| matches!(x.role, Role::Voice | Role::Lead);
-    let ridden = |x: &Part| matches!(x.held, Some(AUTOMATED | FOLLOWS));
-    let fixed = (0..parts.len()).filter(|&i| carries(parts[i]) && ridden(parts[i]) && plays(i));
+    let stays = |x: &Part| matches!(x.held, Some(AUTOMATED | FOLLOWS | PAST));
+    let fixed = (0..parts.len()).filter(|&i| carries(parts[i]) && stays(parts[i]) && plays(i));
     let anchor = fixed.min_by_key(|&i| rank(parts[i]));
     let by = match anchor {
         Some(i) => heard::loudness(&shaped[i]) - parts[i].role.level(),
         None => before - whole(&want, &shaped),
     };
     free.iter().for_each(|&i| want[i] += by);
-    // Peaks of different sounds seldom meet: they add up as their power does.
+    // Peaks of different sounds seldom meet: they add up as their power does. The free parts go down for what the others
+    // leave under the top, to a quarter of it at the least: what those alone put over it is not theirs to mend.
+    let top = power(if anchor.is_some() { CLIPS } else { HEADROOM });
     let looks = parts.iter().map(|x| x.sound.peaks.len()).max().unwrap_or(0);
-    let peak = (0..looks)
-        .map(|t| {
-            let of = |(x, g): (&&Part, &f32)| x.sound.peaks.get(t).map_or(0.0, |v| v * v * power(*g));
-            parts.iter().zip(&want).map(of).sum::<f32>()
-        })
-        .fold(0.0, f32::max);
-    // All go down together for the peaks, and for a fader that would have to go past its top.
+    let peaks = (0..looks).map(|t| {
+        let of = |i: usize| parts[i].sound.peaks.get(t).map_or(0.0, |v| v * v * power(want[i]));
+        let all: f32 = (0..parts.len()).map(of).sum();
+        let mine: f32 = free.iter().map(|&i| of(i)).sum();
+        mine / (top - (all - mine)).max(0.25 * top)
+    });
+    let peaks = db(peaks.fold(0.0, f32::max));
+    // All go down together for the peaks, and for a fader that would have to go past its top; beside a voice that stays
+    // where it is only for the peaks.
     let past = free.iter().filter_map(|&i| Some(want[i] - parts[i].driven?)).fold(0.0, f32::max);
-    // Beside a part that stays where it is, only what would go over the top brings the rest down.
-    let over = match anchor {
-        Some(_) => db(peak) - CLIPS,
-        None => (db(peak) - HEADROOM).max(past.min(LOWER)),
-    }
-    .max(0.0);
+    let over = peaks.max(if anchor.is_some() { 0.0 } else { past.min(LOWER) }).max(0.0);
     for &i in &free {
         let to = (want[i] - over).clamp(MOST.0, MOST.1).min(parts[i].driven.unwrap_or(MOST.1));
         (moves[i].level, moves[i].set) = (if to.abs() < LEAST { 0.0 } else { to }, true);
@@ -916,7 +930,8 @@ fn level(parts: &[&Part], moves: &mut [Move], ear: &Bands) {
 
 /// Spreads what does not carry the song to the two sides: the ones most alike apart, both sides about as heavy.
 fn place(parts: &[&Part], moves: &mut [Move]) {
-    let power_of = |i: usize| parts[i].sound.mean().iter().sum::<f32>() * power(moves[i].level);
+    let means: Vec<Bands> = parts.iter().map(|x| x.sound.mean()).collect();
+    let power_of = |i: usize| means[i].iter().sum::<f32>() * power(moves[i].level);
     let mut free: Vec<usize> = (0..parts.len())
         .filter(|&i| {
             let x = &parts[i];
@@ -937,7 +952,7 @@ fn place(parts: &[&Part], moves: &mut [Move]) {
         .collect();
     for i in free {
         // How much of what is on the right already sounds like it, less the left.
-        let pull: f32 = stand.iter().map(|&(j, at)| at * (0.3 + alike(&parts[i].sound, &parts[j].sound))).sum();
+        let pull: f32 = stand.iter().map(|&(j, at)| at * (0.3 + alike(&means[i], &means[j]))).sum();
         let side = if pull > 0.0 { -1.0 } else { 1.0 };
         let at = side * parts[i].role.spread();
         moves[i].pan = Some(at);
@@ -945,9 +960,9 @@ fn place(parts: &[&Part], moves: &mut [Move]) {
     }
 }
 
-/// How alike two sounds are by their bands, 0 to 1.
-fn alike(a: &Sound, b: &Sound) -> f32 {
-    let (a, b) = (a.mean().map(f32::sqrt), b.mean().map(f32::sqrt));
+/// How alike two sounds are by the power of their bands, 0 to 1.
+fn alike(a: &Bands, b: &Bands) -> f32 {
+    let (a, b) = (a.map(f32::sqrt), b.map(f32::sqrt));
     let dot = |x: &Bands, y: &Bands| x.iter().zip(y).map(|(p, q)| p * q).sum::<f32>();
     dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt().max(1e-20)
 }
@@ -1358,6 +1373,11 @@ mod tests {
             heard::loudness(&x) + moves[i].level
         };
         assert!(moves[0].level == 0.0 && (loud(1) - loud(0) + 10.0).abs() < 0.1, "{} and {}", loud(0), loud(1));
+        // Drums that are ridden and go over the top by themselves do not bury the voice.
+        let mut drums = steady(Role::Drums, -10.0, (40.0, 8000.0));
+        (drums.held, drums.sound.peaks) = (Some(AUTOMATED), vec![1.4; 40]);
+        let moves = plan(&[drums, steady(Role::Voice, -20.0, (1000.0, 2500.0))], levels);
+        assert!(moves[1].level > -3.0, "{moves:?}");
         // A riser that is ridden says nothing of how loud the song is.
         let mut riser = steady(Role::Effect, -20.0, (1000.0, 4000.0));
         riser.held = Some(AUTOMATED);
@@ -1448,6 +1468,23 @@ mod tests {
         let param = ParamId::new(2, Slot::Strip, STRIP_MUTE);
         r.clips.push(Clip::new(4, 0, 16, Kind::Automation { param, points }));
         assert!(reach(&r, 2) > 0.0);
+        // Silenced only from some way in, it is heard until then.
+        for c in &mut r.clips[2..] {
+            c.at = 32;
+            if let Kind::Automation { points, .. } = &mut c.kind {
+                points.iter_mut().for_each(|q| q.level = 1.0);
+            }
+        }
+        assert!(reach(&r, 2) == 0.0, "muted before it too");
+        r.strips[2].mute = false;
+        assert!(reach(&r, 2) > 0.0);
+        // The strip it goes on through turned down, a part is asked for as much more.
+        let mut q = Project::default();
+        let mut drums = [Part::new(&q, From::Channel(q.engine_ids().0[0]))];
+        drums[0].sound = steady(Role::Kick, -20.0, (40.0, 100.0)).sound;
+        q.strips[1].volume = 0.4;
+        assert!(look_again(&mut drums, &q) && !look_again(&mut drums, &q));
+        assert!((drums[0].sound.top() - 0.05).abs() < 1e-3, "{}", drums[0].sound.top());
         // A strip another came onto since is no fader moved.
         let mut q = Project::default();
         q.channels[3].strip = 2;

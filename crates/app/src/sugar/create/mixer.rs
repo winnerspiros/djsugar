@@ -200,7 +200,7 @@ pub struct Desk {
 
 impl Desk {
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.auto.as_ref().is_some_and(|a| a.listening())
+        self.job.is_some() || self.auto.as_ref().is_some_and(|a| a.busy())
     }
 }
 
