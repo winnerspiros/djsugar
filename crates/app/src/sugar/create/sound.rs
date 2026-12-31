@@ -612,7 +612,14 @@ impl Create {
         kit::badge(p, Rect::new(x, y, 36.0, 36.0), mark, look::hue(self.channel));
         p.text_in(x + 46.0, y + 17.0, 114.0, kit::TITLE, &name);
         p.text_in(x + 46.0, y + 32.0, 114.0, kit::CAPTION, kind);
-        x += 168.0;
+        self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        // Too narrow for them beside its name, the buttons take a row of their own.
+        let mut y = y;
+        if r.w < 560.0 {
+            y += 42.0;
+        } else {
+            x += 168.0;
+        }
         let hear = Target::Create(Cr::Sound(Sp::Hear));
         let face = (Some(kit::Icon::Play), "Hear");
         kit::tool(p, s, Rect::new(x, y, 84.0, 36.0), face, kit::Look::Main(SUGAR), hear);
@@ -631,8 +638,7 @@ impl Create {
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
-        self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
-        let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
+        let body = Rect::new(r.x, y + 46.0, r.w, r.y + r.h - y - 46.0);
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }

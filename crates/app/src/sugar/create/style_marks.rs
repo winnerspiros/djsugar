@@ -54,6 +54,8 @@ pub(super) fn mark_of(t: Cr) -> Option<(Icon, u8)> {
         Cr::Rec(t) => rec(t)?,
         Cr::Sound(t) => sound(t)?,
         Cr::Shell(Sh::Tap) => (Icon::Tempo, 0),
+        Cr::Shell(Sh::Ask) => (Icon::Eye, 0),
+        Cr::Key(_) => (Icon::Search, 0),
         _ => return None,
     })
 }

@@ -55,6 +55,7 @@ impl Create {
     /// and offered, or opened again.
     pub(super) fn first_look(&mut self, s: &mut State) {
         self.shelf.choices = Choices::load();
+        self.windows_kept();
         let Some(dir) = projects_dir() else { return };
         let auto = dir.join(AUTOSAVE_NAME);
         let reopen = self.shelf.choices.reopen;

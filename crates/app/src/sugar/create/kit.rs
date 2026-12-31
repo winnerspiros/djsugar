@@ -23,6 +23,13 @@ pub fn small(p: &mut Painter, s: &mut State, r: Rect, label: &str, look: Look, t
     hit(s, r, t);
 }
 
+/// A mark alone, touched just where it is drawn.
+pub fn small_mark(p: &mut Painter, s: &mut State, r: Rect, mark: Icon, look: Look, t: Target) {
+    let (d, ink) = face(p, s, r, look, t);
+    icon(p, (d.x + d.w * 0.5, d.y + d.h * 0.5), (d.h.min(d.w) * 0.22).clamp(6.0, 9.0), mark, ink);
+    hit(s, r, t);
+}
+
 /// A [`tool`] touched just where it is drawn.
 pub fn small_tool(p: &mut Painter, s: &mut State, r: Rect, of: (Option<Icon>, &str), look: Look, t: Target) {
     tool_face(p, s, r, of, look, t);
