@@ -12,7 +12,6 @@ use sugar_ui::{Painter, Style};
 use super::midi::Recording;
 use super::{BODY, Cr, Create, SMALL, SUGAR, hit, kit, say};
 use crate::create::keys::CURVES;
-use crate::create::links::{Tie, mode_name, source_name};
 use crate::create::sync::Sync;
 use crate::create::{MidiOut, Sound};
 use crate::state::{State, Target};
@@ -36,10 +35,9 @@ pub enum Md {
     Port(usize),
     Channel(usize, i8),
     Program(usize, i8),
-    /// A tie's way of being read, its direction, and it gone.
-    Mode(usize),
-    Flip(usize),
+    /// A tie gone, and the chosen one's settings.
     Forget(usize),
+    Tie(super::midi_tied::Td),
     /// The clock to an output, moved by milliseconds; the input followed; time code; the clock kept on.
     ClockTo(usize),
     Nudge(usize, i8),
@@ -59,7 +57,7 @@ pub enum Md {
 /// How long a light stays on after a message.
 const LIT: Duration = Duration::from_millis(150);
 /// A row's height on these pages.
-const LINE: f32 = 52.0;
+pub(super) const LINE: f32 = 52.0;
 
 #[derive(Debug, Default)]
 pub struct Panel {
@@ -71,6 +69,8 @@ pub struct Panel {
     ins: Vec<String>,
     synths: Vec<String>,
     pub(super) device: super::midi_device::Page,
+    /// The tie whose settings are open.
+    pub(super) tie: Option<usize>,
 }
 
 impl Panel {
@@ -80,6 +80,11 @@ impl Panel {
             Some(h) => (h.1, h.2) = (m, now),
             None => self.heard.push((port.to_owned(), m, now)),
         }
+    }
+
+    /// The port the last message came from.
+    pub fn last_heard(&self) -> Option<&str> {
+        self.heard.iter().max_by_key(|h| h.2).map(|h| h.0.as_str())
     }
 
     /// Whether a light has still to go out.
@@ -209,15 +214,9 @@ impl Create {
                     }
                 }
             }
-            Md::Mode(i) => {
-                self.links().next_mode(i);
-                self.keep_links();
-            }
-            Md::Flip(i) => {
-                self.links().flip(i);
-                self.keep_links();
-            }
+            Md::Tie(t) => self.tied_press(s, t),
             Md::Forget(i) => {
+                self.midi.panel.tie = None;
                 self.links().forget(i);
                 self.keep_links();
             }
@@ -380,57 +379,6 @@ impl Create {
         kit::choices(p, s, (Rect { y, ..at }, view), "", h, add)
     }
 
-    /// What a tie moves, in words.
-    fn tie_name(&self, key: &str) -> String {
-        match Tie::parse(key) {
-            Some(Tie::Do(name)) => name,
-            Some(Tie::Knob(id)) => {
-                let open = id.strip == crate::create::links::OPEN;
-                let at = Tie::at(id, self.channel, 0);
-                let name = self.project.knob_label(at).unwrap_or_else(|| "gone".into());
-                if open { format!("open: {name}") } else { name }
-            }
-            None => key.to_owned(),
-        }
-    }
-
-    /// Every control tied to one of the gear's, to be read another way, turned round or let go.
-    pub(super) fn tied_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let t = |x: Md| Target::Create(Cr::Midi(x));
-        self.sheet.ground(s, r);
-        let ties = self.links().all().to_vec();
-        let w = r.w - 2.0 * kit::S3;
-        let x = r.x + kit::S3;
-        let how = "Learn, then touch a knob, fader or button here, then move or press the one on your gear.";
-        p.text_in(x, r.y + 20.0, w, SMALL, how);
-        let list = Rect::new(x, r.y + 32.0, w, r.h - 36.0);
-        if ties.is_empty() {
-            p.text_in(x, list.y + 24.0, w, BODY, "Nothing is tied yet");
-        }
-        for (i, b) in ties.iter().enumerate() {
-            let line = Rect::new(x, list.y + i as f32 * LINE - self.sheet.scroll, w, LINE - kit::S1);
-            if !kit::within(list, line) {
-                continue;
-            }
-            p.outlined(line.x, line.y, line.w, line.h, kit::R2, kit::INK3, 1.0, kit::LINE_SOFT);
-            let third = (line.w - 3.0 * 52.0 - 110.0).max(80.0);
-            p.text_in(line.x + kit::S3, line.y + 20.0, third, BODY, &self.tie_name(&b.param));
-            let from = source_name(b.source);
-            p.text_in(line.x + kit::S3, line.y + 37.0, third, Style { colour: kit::TEXT2, ..SMALL }, &from);
-            let end = line.x + line.w;
-            let button = Rect::new(end - 52.0, line.y, 52.0, line.h);
-            kit::small(p, s, button, "Forget", kit::Look::Quiet, t(Md::Forget(i)));
-            if !b.param.starts_with("do ") {
-                let turned = b.low > b.high;
-                let look = if turned { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
-                kit::small(p, s, Rect::new(end - 108.0, line.y, 52.0, line.h), "Flip", look, t(Md::Flip(i)));
-                let mode = Rect::new(end - 108.0 - 150.0, line.y, 146.0, line.h);
-                kit::small(p, s, mode, mode_name(b.mode), kit::Look::Quiet, t(Md::Mode(i)));
-            }
-        }
-        self.sheet.end(ties.len() as f32 * LINE, list.h);
-    }
-
     /// Who gets DJ Sugar's clock, and whose is followed.
     pub(super) fn sync_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let t = |x: Md| Target::Create(Cr::Midi(x));
@@ -505,6 +453,7 @@ mod tests {
     use super::super::browser_files::{DEVICES, SYNC, TIED};
     use super::super::tests::paint_at;
     use super::*;
+    use crate::create::links::Tie;
     use crate::state::View;
 
     #[test]

@@ -32,6 +32,7 @@ pub fn save(p: &Project, c: usize, dir: &Path) -> Result<PathBuf, String> {
     let n = one.add_channel(&ch.name, ch.sound.clone());
     let id = one.channels[n].id;
     one.channels[n] = Channel { id, strip: 0, mute: false, solo: false, layers: Vec::new(), ..ch.clone() };
+    one.channels[n].pad_strips(|_| None);
     while one.channels.len() > 1 {
         one.remove_channel(0);
     }

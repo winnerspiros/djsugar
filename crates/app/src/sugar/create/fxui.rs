@@ -81,6 +81,10 @@ pub enum Fx {
     Plain,
     /// A dragged handle on a picture that turns two knobs: across and down.
     Pad(u8, u8),
+    /// The picture of a designed drum, dragged by the grips on its curves.
+    Grip,
+    /// The organ's drawbars put as a setting by its name has them.
+    Bars(u8),
     /// The strip's whole chain kept, the list of those kept, one put on the strip.
     KeepChain,
     Chains,
@@ -159,6 +163,10 @@ pub struct Panel {
     pen: Option<(f32, f32)>,
     /// The picture as last drawn, to turn a touch into a frequency and a gain.
     pub(super) graph: Rect,
+    /// The grip held on a designed drum's picture, and where it stood when it was taken.
+    pub(super) grip: Option<(usize, (f32, f32))>,
+    /// How far a drawbar goes from in to out; 0 while none are shown.
+    pub(super) travel: f32,
 }
 
 /// A knob to draw: its name over it, its value under it, where it stands and whether it starts in its middle.
@@ -337,6 +345,12 @@ impl Create {
 
     /// Up and right turn a knob up; one that steps goes from place to place.
     pub(super) fn turn_drag(&mut self, id: ParamId, from: f32, (dx, dy): (f32, f32)) {
+        if let Some(travel) = self.bar_travel(id) {
+            // A drawbar goes along with the finger, down for more, and rests on its marks unless it is moved finely.
+            let at = from + dy / travel * self.fine();
+            let marks = 8.0;
+            return self.dial_to(id, if self.fine_drag { at } else { (at * marks).round() / marks });
+        }
         self.dial_to(id, from + (dx - dy) / TURN * self.fine());
     }
 
@@ -608,7 +622,10 @@ impl Create {
                 self.fx.over = Over::None;
             }
             Fx::Band(b) => self.fx.band = b,
-            Fx::Knobs => (self.fx.knobs, self.fx.over, self.fx.page) = (!self.fx.knobs, Over::None, 0),
+            // From the wavetable page to the knobs, whichever way they were left.
+            Fx::Knobs => {
+                (self.fx.knobs, self.fx.over, self.fx.page) = (self.wave_shut() || !self.fx.knobs, Over::None, 0);
+            }
             Fx::Part(n) => (self.fx.part, self.fx.over, self.fx.page) = (n, Over::None, 0),
             Fx::Plain => {
                 self.edit();
@@ -627,6 +644,8 @@ impl Create {
                 self.fx.over = Over::None;
             }
             Fx::Pad(a, b) => self.pad_press(a, b),
+            Fx::Grip => self.grip_press(),
+            Fx::Bars(n) => self.set_bars(n),
             Fx::Draw => {
                 self.edit();
                 self.fx.pen = Some(self.tap);
@@ -676,6 +695,7 @@ impl Create {
             Fx::Ground => self.fx.scroll = (self.fx.was - (y - self.tap.1)).max(0.0),
             Fx::Node(b) => self.node_drag(b, x, y),
             Fx::Pad(a, b) => self.pad_drag(a, b, x, y),
+            Fx::Grip => self.grip_drag((x, y)),
             Fx::Draw => {
                 let from = self.fx.pen.replace((x, y));
                 self.draw_columns(from, (x, y));
@@ -896,7 +916,7 @@ impl Create {
             (((r.h - if dials.is_empty() { 0.0 } else { DIAL_H }) / (TOUCH + S1)).floor() as usize).max(1) * across;
         let paged = step_h > r.h || !dials.is_empty() && step_h + DIAL_H > r.h;
         let page = usize::from(self.fx.page);
-        let step_pages = if paged { steps.len().div_ceil((room - 1).max(1)) } else { 1 };
+        let step_pages = if paged { steps.len().div_ceil((room - 1).max(1)).max(1) } else { 1 };
         let per = if paged { (room - 1).max(1) } else { steps.len().max(1) };
         let mut all = step_pages;
         let shown: Vec<&Item> = steps.iter().copied().skip(page % step_pages * per).take(per).collect();

@@ -1,6 +1,6 @@
-//! A drawbar organ: ninety-one tone wheels that never stop turning, nine drawbars that say how much of each a key
-//! lets through, a percussion that speaks once a phrase, the scanner's vibrato and chorus, and a turning speaker.
-//! Every key shares the wheels, so a hundred held keys cost what one does.
+//! A drawbar organ: ninety-one tone wheels that never stop, nine drawbars for how much of each a key lets through, a
+//! percussion once a phrase, the scanner's vibrato and chorus, and a turning speaker a note's modulation speeds up.
+//! Every key shares the wheels, so a hundred cost what one does; the lowest can be pedals with two drawbars of their own.
 
 use super::Instrument;
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
@@ -38,8 +38,11 @@ pub const RELEASE: usize = 21;
 pub const TUNE: usize = 22;
 pub const VELOCITY: usize = 23;
 pub const VOLUME: usize = 24;
+pub const PEDALS: usize = 25;
+pub const PEDAL_LOW: usize = 26;
+pub const PEDAL_HIGH: usize = 27;
 
-pub const KNOBS: [Knob; 25] = [
+pub const KNOBS: [Knob; 28] = [
     knob("16'", 0.0, OUT, 8.0, Shown::Plain),
     knob("5 1/3'", 0.0, OUT, 8.0, Shown::Plain),
     knob("8'", 0.0, OUT, 8.0, Shown::Plain),
@@ -65,10 +68,27 @@ pub const KNOBS: [Knob; 25] = [
     knob("Tune", -24.0, 24.0, 0.0, Shown::Semitones),
     knob("Velocity", 0.0, 1.0, 0.0, Shown::Percent),
     knob("Volume", -60.0, 6.0, -6.0, Shown::Decibels),
+    knob("Pedals below", 0.0, 84.0, 0.0, Shown::Key),
+    knob("Pedal 16'", 0.0, OUT, 8.0, Shown::Plain),
+    knob("Pedal 8'", 0.0, OUT, 3.0, Shown::Plain),
 ];
 pub const PARAMS: [Desc; KNOBS.len()] = descs(&KNOBS);
-pub const GROUPS: [Group; 5] =
-    groups([("Drawbars", BARS), ("Percussion", 3), ("Tone", 4), ("Speaker", 4), ("Voice", 5)]);
+pub const GROUPS: [Group; 6] =
+    groups([("Drawbars", BARS), ("Percussion", 3), ("Tone", 4), ("Speaker", 4), ("Voice", 5), ("Pedals", 3)]);
+
+/// Drawbar settings organists know by name, each bar 0 to 8.
+pub const SETTINGS: [(&str, [u8; BARS]); 8] = [
+    ("Jazz", [8, 8, 8, 0, 0, 0, 0, 0, 0]),
+    ("Gospel", [8, 8, 8, 8, 8, 8, 8, 8, 8]),
+    ("Ballad", [8, 0, 8, 4, 0, 0, 0, 0, 0]),
+    ("Whistle", [8, 0, 0, 0, 0, 0, 0, 0, 8]),
+    ("Squabble", [8, 8, 8, 0, 0, 0, 0, 0, 8]),
+    ("Reeds", [0, 0, 8, 4, 7, 6, 5, 3, 2]),
+    ("Flutes", [0, 0, 8, 8, 0, 4, 0, 0, 2]),
+    ("Club", [0, 0, 8, 0, 6, 0, 0, 0, 0]),
+];
+/// The note's modulation from which the speaker is asked to turn fast: past where a pad's slide rests.
+const FASTER: f32 = 0.6;
 
 /// What makes the tones: how much of the second and third harmonic each has beside its own, the fewest
 /// milliseconds a tone takes to come in, and how long the key's noise lasts.
@@ -143,6 +163,8 @@ pub struct Organ {
     at: usize,
     scan: f32,
     rotary: Rotary,
+    /// A note's modulation has the speaker turning fast.
+    fast: bool,
     /// Frames since anything sounded.
     quiet: usize,
 }
@@ -176,6 +198,7 @@ impl Organ {
             at: 0,
             scan: 0.0,
             rotary,
+            fast: false,
             quiet: 0,
         };
         o.quiet = o.tail();
@@ -189,7 +212,8 @@ impl Organ {
     }
 
     fn speaker(&mut self) {
-        self.rotary.set(0, (self.p[ROTARY] - 1.0).max(0.0));
+        let speed = if self.fast { SPEAKERS.len() as f32 - 1.0 } else { self.p[ROTARY] };
+        self.rotary.set(0, (speed - 1.0).max(0.0));
         self.rotary.set(2, self.p[DEPTH]);
     }
 
@@ -209,12 +233,29 @@ impl Organ {
         }
     }
 
+    /// Whether `key` is one of the pedals.
+    fn pedal(&self, key: usize) -> bool {
+        (key as f32) < self.p[PEDALS].round()
+    }
+
+    /// Keys held on the manual, whose phrases the percussion goes by.
+    fn on_manual(&self) -> bool {
+        self.keys.iter().enumerate().any(|(k, g)| *g > 0.0 && !self.pedal(k))
+    }
+
     /// What the held keys and the drawbars ask of each wheel.
     fn draw(&mut self) {
         self.dirty = false;
         let bars: [f32; BARS] = std::array::from_fn(|b| bar_gain(self.p[b]));
+        let pedals = [PEDAL_LOW, PEDAL_HIGH].map(|b| bar_gain(self.p[b]));
         let mut want = [0.0; WHEELS];
         for (key, &gain) in self.keys.iter().enumerate().filter(|k| *k.1 > 0.0) {
+            if self.pedal(key) {
+                for (bar, over) in pedals.iter().zip([-12, 0]) {
+                    want[fold(key as i32 - LOWEST + over)] += gain * bar;
+                }
+                continue;
+            }
             for (bar, over) in bars.iter().zip(STEPS) {
                 want[fold(key as i32 - LOWEST + over)] += gain * bar;
             }
@@ -237,7 +278,9 @@ impl Instrument for Organ {
         }
         let gain = 1.0 - self.p[VELOCITY] + self.p[VELOCITY] * velocity.clamp(0.0, 1.0);
         // The percussion speaks when a phrase begins, and for the keys that join while it still rings.
-        if self.held == 0 {
+        // The pedals have none.
+        let pedal = self.pedal(key);
+        if !pedal && !self.on_manual() {
             self.perc = [0.0; WHEELS];
             self.struck = 1.0;
         }
@@ -246,9 +289,13 @@ impl Instrument for Organ {
         }
         self.keys[key] = gain.max(1e-3);
         let harmonic = [0, 12, 19][(self.p[PERC].round() as usize).min(2)];
-        if harmonic > 0 && self.struck > 1e-3 {
+        if harmonic > 0 && self.struck > 1e-3 && !pedal {
             let w = fold(key as i32 - LOWEST + harmonic);
             self.perc[w] += gain * self.taper[w];
+        }
+        // The next note without modulation lets the speaker slow down again.
+        if std::mem::take(&mut self.fast) {
+            self.speaker();
         }
         self.tick = (self.tick + 0.5 * gain).min(1.0);
         self.dirty = true;
@@ -272,10 +319,17 @@ impl Instrument for Organ {
     }
 
     /// The wheels are everybody's: a bent key bends them all.
-    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
-        if self.keys[usize::from(key.min(127))] > 0.0 && bend != self.bend {
+    fn expression(&mut self, key: u8, bend: f32, _pressure: f32, slide: f32) {
+        if self.keys[usize::from(key.min(127))] == 0.0 {
+            return;
+        }
+        if bend != self.bend {
             self.bend = bend;
             self.retune = true;
+        }
+        if (slide > FASTER) != self.fast {
+            self.fast = !self.fast;
+            self.speaker();
         }
     }
 
@@ -495,12 +549,14 @@ mod tests {
         let play = |knobs: &[(usize, f32)]| {
             let mut o = organ(knobs);
             o.note_on(50, 0.5);
+            o.note_on(36, 0.5);
             let mut x = render(&mut o, 9600);
             o.note_off(50);
+            o.note_off(36);
             x.extend(render(&mut o, 4800));
             x
         };
-        let on = [(PERC, 1.0), (VIBRATO, 6.0), (ROTARY, 3.0), (VELOCITY, 0.5), (3, 6.0), (6, 4.0)];
+        let on = [(PERC, 1.0), (VIBRATO, 6.0), (ROTARY, 3.0), (VELOCITY, 0.5), (3, 6.0), (6, 4.0), (PEDALS, 40.0)];
         let plain = play(&on);
         for (i, d) in PARAMS.iter().enumerate() {
             let was = on.iter().find(|o| o.0 == i).map_or(d.default, |o| o.1);
@@ -546,5 +602,32 @@ mod tests {
         o.note_on(57, 0.25);
         let soft = render(&mut o, 24_000);
         assert!(peak(&soft) < 0.4 * peak(&loud));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn the_lowest_keys_are_pedals_with_drawbars_of_their_own() {
+        let knobs = [(PEDALS, 48.0), (PEDAL_LOW, 8.0), (PEDAL_HIGH, 0.0), (PERC, 1.0), (4, 8.0)];
+        let mut o = organ(&[&BARE[..], &[(2, 0.0)], &knobs[..]].concat());
+        o.note_on(45, 1.0);
+        let x = render(&mut o, 24_000);
+        assert!(at_hz(&x[2400..], 55.0) > 50.0 * at_hz(&x[2400..], 330.0), "its sixteen foot, not the manual's bars");
+        assert!(at_hz(&x[2400..], 55.0) > 50.0 * at_hz(&x[2400..], 220.0), "and no percussion");
+        o.note_on(57, 1.0);
+        let x = render(&mut o, 24_000);
+        assert!(at_hz(&x, 660.0) > 1e-3, "a key above them plays the manual");
+        assert!(at_hz(&x[..9600], 440.0) > 1e-3, "which has its percussion with a pedal held");
+    }
+
+    #[test]
+    fn a_notes_modulation_turns_the_speaker_fast_until_the_next_without() {
+        let mut o = organ(&[(ROTARY, 2.0)]);
+        o.note_on(60, 1.0);
+        o.expression(60, 0.0, 0.0, 0.5);
+        assert!(!o.fast, "a pad's slide at rest asks for nothing");
+        o.expression(60, 0.0, 0.0, 1.0);
+        assert!(o.fast);
+        o.note_on(64, 1.0);
+        assert!(!o.fast);
     }
 }

@@ -421,6 +421,9 @@ mod tests {
         p.channels[4].sound = Sound::Preset(kit as u16);
         r.aim(&p, 4, &tracks);
         assert_eq!(r.of(0x99, 37), Some(Aim { channel: 4, track: 11, key: 37 }));
+        p.channels[4].sound = Sound::Kit(super::super::pads::Kit::drums());
+        r.aim(&p, 4, &tracks);
+        assert_eq!(r.of(0x99, 38), Some(Aim { channel: 4, track: 11, key: 38 }), "pads play the pads that are open");
     }
 
     #[test]

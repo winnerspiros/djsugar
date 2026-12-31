@@ -5,7 +5,9 @@
 use super::pianoroll_chords::nearest;
 use crate::create::{NAMES, Note, STEP};
 
+mod ideas;
 mod more;
+pub use ideas::{Around, fitted, run as suggested};
 pub use more::{CHOOSE, MORE, More, props_start, space};
 
 /// What the tools know of the song.
@@ -90,6 +92,10 @@ pub enum Tool {
     Euclid,
     Stretch,
     Harmony,
+    Chords,
+    Melody,
+    Bass,
+    Voices,
 }
 
 /// How a knob's value reads.
@@ -140,7 +146,7 @@ const SHAPES: &[&str] = &["Sine", "Triangle", "Saw up", "Saw down", "Square", "S
 pub const KNOBS: usize = 14;
 
 impl Tool {
-    pub const ALL: [Tool; 18] = [
+    pub const ALL: [Tool; 22] = [
         Tool::Quantize,
         Tool::Chop,
         Tool::Strum,
@@ -159,7 +165,26 @@ impl Tool {
         Tool::Euclid,
         Tool::Stretch,
         Tool::Harmony,
+        Tool::Chords,
+        Tool::Melody,
+        Tool::Bass,
+        Tool::Voices,
     ];
+
+    /// The knob that says which idea of many is given, of the tools that have one.
+    pub fn idea_knob(self) -> Option<usize> {
+        self.knobs().iter().position(|k| matches!(k.name, "Idea" | "Roll"))
+    }
+
+    /// Whether it suggests notes that fit what the song plays.
+    pub fn suggests(self) -> bool {
+        matches!(self, Tool::Chords | Tool::Melody | Tool::Bass | Tool::Voices)
+    }
+
+    /// Whether what it makes is new and stands beside what was there; so it needs no notes to begin with.
+    pub fn adds(self) -> bool {
+        self == Tool::Riff || self.suggests()
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -181,6 +206,10 @@ impl Tool {
             Tool::Euclid => "Even hits",
             Tool::Stretch => "Stretch",
             Tool::Harmony => "Harmony",
+            Tool::Chords => "Chords",
+            Tool::Melody => "Melody",
+            Tool::Bass => "Bass line",
+            Tool::Voices => "Voices",
         }
     }
 
@@ -281,6 +310,10 @@ impl Tool {
             Tool::Euclid => more::EUCLID,
             Tool::Stretch => more::STRETCH,
             Tool::Harmony => more::HARMONY,
+            Tool::Chords => ideas::CHORDS,
+            Tool::Melody => ideas::MELODY,
+            Tool::Bass => ideas::BASS,
+            Tool::Voices => ideas::VOICES,
         }
     }
 
@@ -293,7 +326,8 @@ impl Tool {
         out
     }
 
-    /// The notes as the tool with knobs at `k` leaves them.
+    /// The notes as the tool with knobs at `k` leaves them; one that [`Tool::suggests`] hears these alone, and by
+    /// [`suggested`] the other channels too.
     pub fn run(self, notes: &[Note], sel: &[usize], k: &[i32; KNOBS], c: &Ctx) -> Picked {
         let (rest, mut part) = split(notes, sel);
         match self {
@@ -315,6 +349,9 @@ impl Tool {
             Tool::Euclid => part = more::euclid(&part, k, c),
             Tool::Stretch => more::stretch(&mut part, k, c),
             Tool::Harmony => more::harmony(&mut part, k, c),
+            Tool::Chords | Tool::Melody | Tool::Bass | Tool::Voices => {
+                return ideas::run(self, notes, sel, k, c, &Around::default());
+            }
         }
         // A riff is new: what was there stays beside it.
         join(if self == Tool::Riff { notes.to_vec() } else { rest }, part)
@@ -946,7 +983,7 @@ mod tests {
                     }
                 }
             }
-            assert!(t.run(&[], &[], &t.start(), &C).0.is_empty() || t == Tool::Riff, "{t:?} on nothing");
+            assert!(t.run(&[], &[], &t.start(), &C).0.is_empty() || t.adds(), "{t:?} on nothing");
         }
     }
 

@@ -172,7 +172,8 @@ fn is_midi(f: &Path) -> bool {
 
 impl State {
     /// A file let go on the window while Create is shown: a MIDI file read into a pattern, a sound put on the
-    /// song at the cursor when that is open, on the chosen pad when pads are, else made a channel. False for any other file or page.
+    /// song at the cursor when that is open, on the chosen pad when pads are, taken as a wavetable on that page, else
+    /// made a channel. False for any other file or page.
     pub(crate) fn create_dropped(&mut self, f: &Path) -> bool {
         let (midi, audio) = (is_midi(f), crate::library::is_audio(f));
         if self.view != View::Create || !(midi || audio) {
@@ -185,6 +186,8 @@ impl State {
                 c.audio_at_cursor(s, &stem(f), f.to_owned());
             } else if c.section == SOUND && c.pads_open() {
                 c.onto_chosen_pad(s, f);
+            } else if c.section == SOUND && c.wave_shown() {
+                c.wave_take(f, djsugar_studio::instrument::wavetable::Cut::Auto);
             } else {
                 c.new_channel(&stem(f), Browsed::File(f.to_owned()));
                 c.section = RACK;

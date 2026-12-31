@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use djsugar_controllers::learn::{Binding, Learn, Mode, Source};
 use djsugar_studio::param::{ParamId, Slot};
 
-/// The strip or channel number that means the one open, whichever that is.
-pub const OPEN: u16 = u16::MAX;
+use super::knobs::{SONG_PITCH, TEMPO, of_song};
+
+/// The strip or channel number that means the one open, whichever that is; the last one is the song's own.
+pub const OPEN: u16 = u16::MAX - 1;
 
 /// What a control is tied to.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +17,8 @@ pub enum Tie {
     Knob(ParamId),
     /// A button's action, by its name.
     Do(String),
+    /// A control of the screen turned by a drag, by its name there: it goes by as much as the gear's knob does.
+    Turn(String),
 }
 
 impl Tie {
@@ -22,14 +26,27 @@ impl Tie {
         match self {
             Tie::Knob(id) => id.pack().to_string(),
             Tie::Do(name) => format!("do {name}"),
+            Tie::Turn(name) => format!("turn {name}"),
         }
     }
 
     pub fn parse(key: &str) -> Option<Tie> {
-        match key.strip_prefix("do ") {
-            Some(name) => Some(Tie::Do(name.to_owned())),
-            None => key.parse().ok().map(|n| Tie::Knob(ParamId::unpack(n))),
+        if let Some(name) = key.strip_prefix("do ") {
+            return Some(Tie::Do(name.to_owned()));
         }
+        if let Some(name) = key.strip_prefix("turn ") {
+            return Some(Tie::Turn(name.to_owned()));
+        }
+        let id = ParamId::unpack(key.parse().ok()?);
+        // The open one was named as the song is, once: the song has no such knobs.
+        let open = id.strip == u16::MAX && !matches!(id, TEMPO | SONG_PITCH);
+        Some(Tie::Knob(if open { ParamId { strip: OPEN, ..id } } else { id }))
+    }
+
+    /// Whether it names a knob only this song has there: not the song's own, the master's or whichever is open.
+    fn of_one_song(&self) -> bool {
+        let Tie::Knob(id) = self else { return false };
+        id.strip != OPEN && !of_song(*id) && (id.strip, id.slot) != (0, Slot::Strip)
     }
 
     /// The knob with "the open one" made the channel or strip open now.
@@ -101,6 +118,14 @@ pub struct Links {
     pickup: Pickup,
     /// Knobs move their controls at once, wherever those are.
     pub jump: bool,
+    /// The open song's own ties, as it keeps them, and those of every song that stand aside for them meanwhile.
+    song: Vec<String>,
+    aside: Vec<Binding>,
+}
+
+/// What a kept tie is tied to: the start of its line.
+fn key_of(line: &str) -> &str {
+    line.split('\t').next().unwrap_or_default()
 }
 
 /// What a message did.
@@ -117,12 +142,51 @@ impl Links {
         let has = |w: &str| text.lines().any(|l| l == w);
         let mut learn = Learn::load(text);
         learn.several = has("several");
-        Links { learn, pickup: Pickup::default(), jump: has("jump") }
+        Links { learn, jump: has("jump"), ..Links::default() }
+    }
+
+    /// Whether link `n` works in the open song alone.
+    pub fn in_song(&self, n: usize) -> bool {
+        self.all().get(n).is_some_and(|b| self.song.iter().any(|l| key_of(l) == b.param))
+    }
+
+    /// Has link `n` work in the open song alone, or in every one.
+    pub fn set_in_song(&mut self, n: usize, on: bool) {
+        let Some(b) = self.all().get(n).cloned() else { return };
+        self.song.retain(|l| key_of(l) != b.param);
+        if on {
+            self.song.push(b.line());
+        }
+    }
+
+    /// The open song's ties as they are now, for it to keep.
+    pub fn song(&mut self) -> Vec<String> {
+        let of = |l: &String| self.all().iter().find(|b| b.param == key_of(l)).map(Binding::line);
+        self.song = self.song.iter().filter_map(of).collect();
+        self.song.clone()
+    }
+
+    /// Takes the ties of the song open now in place of the last one's; whether that changed any.
+    pub fn open_song(&mut self, lines: &[String]) -> bool {
+        if self.song == lines {
+            return false;
+        }
+        for key in std::mem::take(&mut self.song) {
+            self.learn.forget(key_of(&key));
+        }
+        self.learn.take(std::mem::take(&mut self.aside));
+        let new: Vec<Binding> = lines.iter().filter_map(|l| Binding::parse(l)).collect();
+        self.aside = self.all().iter().filter(|b| new.iter().any(|n| n.param == b.param)).cloned().collect();
+        self.learn.take(new);
+        self.song = lines.to_vec();
+        true
     }
 
     pub fn save(&self) -> String {
         let words = [(self.jump, "jump\n"), (self.learn.several, "several\n")];
-        words.iter().filter(|w| w.0).map(|w| w.1).chain([self.learn.save().as_str()]).collect()
+        let everywhere = |b: &&Binding| !self.song.iter().any(|l| key_of(l) == b.param);
+        let ties = self.all().iter().filter(everywhere).chain(&self.aside).map(|b| b.line() + "\n");
+        words.iter().filter(|w| w.0).map(|w| w.1.to_owned()).chain(ties).collect()
     }
 
     /// The next control moved is tied to `t`.
@@ -157,11 +221,21 @@ impl Links {
         self.learn.take(new);
     }
 
+    /// Whether `key` waits for a control to be tied to.
+    pub fn waits_for(&self, key: &str) -> bool {
+        self.learn.armed() == Some(key)
+    }
+
+    /// Whether `key` is turned by an endless knob.
+    pub fn endless(&self, key: &str) -> bool {
+        self.all().iter().any(|b| b.param == key && b.mode.turn(0).is_some())
+    }
+
     pub fn all(&self) -> &[Binding] {
         self.learn.bindings()
     }
 
-    /// Takes one message of the device `port`, as [`djsugar_controllers::device_key`] names it; `now` tells where a
+    /// Takes one message of the device `port`, as [`super::devices::port_key`] names it; `now` tells where a
     /// tied knob is.
     pub fn message(&mut self, port: &str, m: &[u8], now: impl Fn(&Tie) -> Option<f32>) -> Did {
         if let Some(key) = self.learn.armed().map(str::to_owned) {
@@ -169,8 +243,22 @@ impl Links {
             if self.learn.armed().is_some() {
                 return Did::Set(Vec::new());
             }
-            if matches!(Tie::parse(&key), Some(Tie::Do(_))) {
-                self.learn.set_mode(&key, Mode::Gate, 0.0, 1.0);
+            match Tie::parse(&key) {
+                Some(Tie::Do(_)) => self.learn.set_mode(&key, Mode::Gate, 0.0, 1.0),
+                // A key or a program cannot turn: it taps instead.
+                Some(Tie::Turn(name)) => {
+                    let n = self.all().iter().position(|b| b.param == key).unwrap_or(usize::MAX);
+                    self.learn.change(n, |b| {
+                        if matches!(b.source, Source::Note { .. } | Source::Program { .. }) {
+                            (b.param, b.mode) = (format!("do tap {name}"), Mode::Gate);
+                        }
+                    });
+                }
+                _ => {}
+            }
+            let own = Tie::parse(&key).is_some_and(|t| t.of_one_song());
+            if let Some(n) = self.all().iter().position(|b| b.param == key) {
+                self.set_in_song(n, own);
             }
             return Did::Learned;
         }
@@ -180,7 +268,12 @@ impl Links {
             .bindings()
             .iter()
             .filter(|b| !matches!(b.mode, Mode::Absolute | Mode::Gate))
-            .filter_map(|b| Some((b.param.clone(), now(&Tie::parse(&b.param)?)?)))
+            .filter_map(|b| {
+                let t = Tie::parse(&b.param)?;
+                // What is turned by steps alone has them told about its middle.
+                let at = if matches!(t, Tie::Turn(_)) { Some((b.low + b.high) / 2.0) } else { now(&t) };
+                Some((b.param.clone(), at?))
+            })
             .collect();
         known.iter().for_each(|(k, v)| self.learn.set_value(k, *v));
         let set = self.learn.from(port, m);
@@ -217,30 +310,6 @@ impl Links {
         self.learn.echo(port, key, v)
     }
 
-    /// Link `n` read the next way: a button's ways for an action, every way for a knob.
-    pub fn next_mode(&mut self, n: usize) {
-        let Some(b) = self.learn.bindings().get(n).cloned() else { return };
-        if b.param.starts_with("do ") {
-            return;
-        }
-        let ways: &[Mode] = match b.source {
-            Source::Note { .. } => &[Mode::Toggle, Mode::Gate, Mode::Absolute],
-            Source::Control { .. } => {
-                &[Mode::Absolute, Mode::Relative, Mode::Signed, Mode::Offset, Mode::Toggle, Mode::Gate]
-            }
-            _ => &[Mode::Absolute],
-        };
-        let at = ways.iter().position(|m| *m == b.mode).map_or(0, |i| i + 1);
-        self.learn.set_mode(&b.param, ways[at % ways.len()], b.low, b.high);
-    }
-
-    /// Link `n` turned the other way round.
-    pub fn flip(&mut self, n: usize) {
-        if let Some(b) = self.learn.bindings().get(n).cloned() {
-            self.learn.set_mode(&b.param, b.mode, b.high, b.low);
-        }
-    }
-
     pub fn forget(&mut self, n: usize) {
         if let Some(key) = self.learn.bindings().get(n).map(|b| b.param.clone()) {
             self.learn.forget(&key);
@@ -271,7 +340,35 @@ mod tests {
         assert_eq!(l.message("", &[0xb0, 74, 50], at(1.0)), Did::Set(Vec::new()));
         l.jump = true;
         assert!(matches!(l.message("", &[0xb0, 74, 40], at(1.0)), Did::Set(s) if s.len() == 1));
+        l.set_in_song(0, false);
         assert!(Links::load(&l.save()).jump && Links::load(&l.save()).all() == l.all());
+    }
+
+    #[test]
+    fn a_songs_ties_go_with_it_and_the_others_stay() {
+        let mut l = Links::default();
+        for (t, cc) in [(Tie::Do("play".into()), 1), (Tie::Knob(TEMPO), 2), (knob(3), 3), (knob(0), 4)] {
+            l.arm(&t);
+            l.message("", &[0xb0, cc, 9], |_| None);
+        }
+        let ours = l.song();
+        assert_eq!(ours.len(), 1, "only the third strip's is this song's: {ours:?}");
+        assert!(!l.save().contains(&ours[0]) && l.save().lines().count() == 3);
+        // Another song, with a tie of its own for a knob every song has tied otherwise.
+        let theirs = [format!("{}\tcc 0 9\tabsolute\t0\t1\t0\t", knob(0).key())];
+        assert!(l.open_song(&theirs) && !l.open_song(&theirs));
+        assert!(l.all().iter().all(|b| b.param != knob(3).key()) && l.all().len() == 3);
+        assert!(matches!(l.all().last().unwrap().source, Source::Control { number: 9, .. }));
+        let kept = l.save();
+        assert!(kept.lines().count() == 3 && kept.contains("cc 0 4"), "the one aside is not lost: {kept}");
+        l.open_song(&ours);
+        assert_eq!((l.all().len(), l.song().len()), (4, 1));
+        l.set_in_song(3, false);
+        assert!(l.song().is_empty() && l.save().lines().count() == 4);
+        assert_eq!(Tie::parse(&Tie::Knob(TEMPO).key()), Some(Tie::Knob(TEMPO)));
+        assert_eq!(Tie::at(TEMPO, 4, 1), TEMPO, "the song's tempo is on no strip");
+        let old = ParamId::new(u16::MAX, Slot::Source, 9).pack().to_string();
+        assert_eq!(Tie::parse(&old), Some(Tie::Knob(ParamId::new(OPEN, Slot::Source, 9))));
     }
 
     #[test]
@@ -294,11 +391,11 @@ mod tests {
         let mut l = Links::default();
         l.arm(&knob(1));
         l.message("", &[0xb2, 40, 1], |_| None);
-        l.next_mode(0);
+        l.change(0, |b| b.mode = Mode::Relative);
         assert_eq!(mode_name(l.all()[0].mode), "Endless");
         let Did::Set(set) = l.message("", &[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
         assert!((set[0].1 - (0.5 - 1.0 / 127.0)).abs() < 1e-5, "one step down from where it is");
-        l.flip(0);
+        l.change(0, |b| std::mem::swap(&mut b.low, &mut b.high));
         let Did::Set(set) = l.message("", &[0xb2, 40, 127], |_| Some(0.5)) else { panic!() };
         assert!(set[0].1 > 0.5);
         assert_eq!(source_name(l.all()[0].source), "CC 40 ch 3");
