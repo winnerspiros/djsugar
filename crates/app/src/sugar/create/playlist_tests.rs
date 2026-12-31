@@ -1518,7 +1518,7 @@ fn work_that_ends_under_a_finger_waits_and_lands_where_it_was_asked_for() {
     let (a, b) = (on(&s, 4.0, 1.0, 0.7), on(&s, 20.0, 1.0, 0.7));
     s.create_press(Cr::Lane, a);
     s.create_drag(Cr::Lane, b.0, b.1);
-    s.create.list.bounce = Some((Arc::new(Mutex::new(Some(Ok("/t/made.flac".into())))), from, made, 0));
+    s.create.list.bounce = Some((Arc::new(Mutex::new(Some(Ok(("/t/made.flac".into(), 1.0))))), from, made, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let l = &s.create.list;
     assert!(l.bounce.is_some(), "it waits: {:?} {:?}", l.hold, places(&s));
@@ -1712,7 +1712,7 @@ fn a_bounce_finds_its_arrangement_whatever_is_deleted_renamed_and_undone_meanwhi
         } else if deleted == 1 {
             s.create.project.add_arrangement();
         }
-        *done.lock().unwrap() = Some(Ok("/t/made.flac".into()));
+        *done.lock().unwrap() = Some(Ok(("/t/made.flac".into(), 1.0)));
         paint_at(&mut s, DESK.0, DESK.1);
         let c = &s.create;
         let has = |c: &Clip| c.kind == Kind::Audio("/t/made.flac".into());
