@@ -366,6 +366,27 @@ mod tests {
     }
 
     #[test]
+    fn an_808_starts_where_it_is_bent_and_goes_on_from_the_pitch_heard() {
+        let heard = |b: &Bass808| b.pitch + b.bend;
+        let mut b = Bass808::new(48_000.0);
+        let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+        b.note_on(40, 1.0);
+        b.expression(40, 0.5, 0.0, 0.0);
+        assert_eq!(heard(&b), 40.5, "a fresh note is in its own tune at once");
+        b.render(&mut l, &mut r);
+        assert!((heard(&b) - 40.5).abs() < 1e-3);
+        // Taken over while it sounds, it glides to the next key and that one's bend: nothing jumps.
+        b.note_on(47, 1.0);
+        b.expression(47, -2.0, 0.0, 0.0);
+        assert!((heard(&b) - 40.5).abs() < 1e-3, "{}", heard(&b));
+        (0..200).for_each(|_| b.render(&mut l, &mut r));
+        assert!((heard(&b) - 45.0).abs() < 0.01, "{}", heard(&b));
+        // The wheel is followed at once.
+        b.expression(47, 2.0, 0.0, 0.0);
+        assert!((heard(&b) - 49.0).abs() < 0.01);
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_part_is_a_hit_that_starts_at_once_and_ends() {
         for (part, name) in PARTS.iter().enumerate() {

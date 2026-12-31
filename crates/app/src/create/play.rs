@@ -339,6 +339,17 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_out_of_a_channels_range_still_carries_a_note_in_it() {
+        let slide = Note { carry: true, ..Note::new(24, 24, 72, 100) };
+        let mut p = bass(&[Note::new(0, 96, 60, 100), slide, Note::new(0, 24, 72, 100)]);
+        p.channels[4].play.keys = (48, 64);
+        let (n, _) = notes(&p, &p.patterns[0], 4, 4, None);
+        let mut got: Vec<(u8, bool)> = n.iter().map(|n| (n.key, n.carry)).collect();
+        got.sort_unstable();
+        assert_eq!(got, [(60, false), (72, true)], "the high note is another channel's, the slide to it is not");
+    }
+
+    #[test]
     fn an_arpeggio_climbs_its_octaves_and_turns() {
         let mut p = bass(&[Note::new(0, 96, 60, 100), Note::new(0, 96, 64, 100), Note::new(96, 24, 50, 100)]);
         (p.channels[4].play.arp, p.channels[4].play.arp_step) = (Arp::Up, 24);
