@@ -766,6 +766,11 @@ impl Live {
         self.strips.iter().position(|&s| s == id)
     }
 
+    /// Plays `sound` through our strip `strip` and its effects; none ends it.
+    pub fn play_in(&self, sound: Option<(usize, Box<dyn studio::engine::Input>)>) {
+        self.studio.play_in(sound.and_then(|(i, x)| Some((*self.strips.get(i)?, x))));
+    }
+
     /// The browser's player.
     pub fn listen(&self) -> &super::listen::Listen {
         &self.listen

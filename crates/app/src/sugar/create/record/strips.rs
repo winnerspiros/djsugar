@@ -9,6 +9,7 @@ use std::time::Duration;
 use djsugar_studio::capture::{Capture, Mark, Taken};
 
 use super::super::edit::{Slot, away, taken};
+use super::super::mixer::arm::Arm;
 use super::super::playlist::Home;
 use super::super::{Create, say};
 use super::tape::Pass;
@@ -91,6 +92,12 @@ impl Keeper {
         Ok(Keeper { kept, stop, rate, thread: Some(thread) })
     }
 
+    /// Seconds kept so far.
+    fn seconds(&self) -> f32 {
+        let frames = self.kept.lock().ok().and_then(|k| k.first().map(|k| k.frames.len()));
+        frames.unwrap_or(0) as f32 / self.rate
+    }
+
     /// Stops, and hands over what was kept to the last frame.
     pub fn finish(&mut self) -> Vec<Kept> {
         self.end();
@@ -123,6 +130,15 @@ pub struct Rolling {
     rounds: bool,
     /// The song has been heard to play since, so its stop ends the take.
     ran: bool,
+}
+
+/// What came of the strips in a take: how many are on the song, how many could not be kept and why, and what else is to
+/// be said.
+#[derive(Debug, Default)]
+pub struct Came {
+    pub laid: usize,
+    pub lost: Option<(usize, String)>,
+    pub note: Option<String>,
 }
 
 /// One strip's take being written: the name it has on the song, where the strip played to, and its files; none for a
@@ -159,7 +175,7 @@ fn write(k: &Kept, t: &Rolling, dir: Option<&Path>, name: &str) -> Result<Option
     let mut files: Vec<PathBuf> = Vec::new();
     for (n, take) in takes.iter().enumerate() {
         let path = dir.join(format!("{name}-{}.opus", n + 1));
-        super::super::sound::write_audio(&path, take)?;
+        super::write_take(&path, take)?;
         files.push(path);
     }
     Ok(Some((files, origin, span)))
@@ -182,6 +198,10 @@ fn aim(p: &mut Project, i: usize, strip: usize) {
 }
 
 impl Rolling {
+    pub fn seconds(&self) -> f32 {
+        self.keeper.seconds()
+    }
+
     fn keeper_rate(&self) -> u32 {
         self.keeper.rate as u32
     }
@@ -191,7 +211,7 @@ impl Create {
     /// Starts keeping the armed strips as the song is about to play by `plan`, when Record is on.
     pub(in super::super) fn strips_begin(&mut self, s: &mut State, plan: &Plan) {
         // Started again from elsewhere, what is kept goes on.
-        if !self.recording || self.rec.recording() || self.rec.strips_roll() || self.armed_strips().is_empty() {
+        if !self.recording || self.rec.recording() || self.rec.strips_roll() || self.armed_for(Arm::Out).is_empty() {
             return;
         }
         if self.what() != What::Song {
@@ -206,7 +226,7 @@ impl Create {
 
     /// Keeps the armed strips from now on: the song starts at step `from` after `lead` steps of clicks.
     pub(super) fn strips_keep(&mut self, (from, lead): (u32, u32), kept: (f64, f64), rounds: bool) {
-        let armed = self.armed_strips();
+        let armed = self.armed_for(Arm::Out);
         let (Some(live), false) = (&self.live, armed.is_empty()) else { return };
         let rate = self.booth.as_ref().map_or(48_000.0, |b| b.rate);
         let Ok(keeper) = Keeper::start(live.capture(&armed), rate) else { return };
@@ -240,11 +260,11 @@ impl Create {
         if let Some(live) = self.live.as_ref().filter(|_| self.rec.rolling.is_some()) {
             live.capture(&[]);
         }
-        (self.rec.rolling, self.rec.writing) = (None, None);
+        (self.rec.rolling, self.rec.writing, self.rec.ended) = (None, None, Default::default());
     }
 
     /// Follows the song while strips are kept, and puts what they played on it once it is written.
-    pub(super) fn strips_tick(&mut self, s: &mut State) {
+    pub(super) fn strips_tick(&mut self) {
         let playing = self.live.as_ref().is_some_and(|l| l.playing());
         // A take of an input beside them ends both.
         if let Some(t) = self.rec.rolling.as_mut().filter(|_| self.rec.taking.is_none()) {
@@ -256,13 +276,15 @@ impl Create {
         let Some(got) = self.rec.writing.as_ref().and_then(|w| taken(&w.slot)) else { return };
         let Some(w) = self.rec.writing.take() else { return };
         let Some(arrangement) = self.arrangement_at(w.home) else {
-            return say(s, "The arrangement the strips played in is gone: their takes are in the takes folder".into());
+            let note = "The arrangement the strips played in is gone: their takes are in the takes folder";
+            self.rec.ended.strips = Some(Came { note: Some(note.into()), ..Came::default() });
+            return;
         };
         let failed: Vec<String> = got.iter().filter_map(|x| x.2.as_ref().err().cloned()).collect();
         let ready: Vec<_> = got.into_iter().filter_map(|(name, to, r)| Some((name, to, r.ok()??))).collect();
         let n = ready.len();
         if n > 0 {
-            self.edit();
+            self.edit_take();
             self.in_arrangement(arrangement, |c| {
                 for (name, to, (files, origin, span)) in ready {
                     let i = put(&mut c.project, None, files, origin, span);
@@ -273,17 +295,8 @@ impl Create {
                 }
             });
         }
-        say(
-            s,
-            match (failed.first(), n) {
-                (None, 1..) if w.note.is_some() => w.note.unwrap_or_default(),
-                (Some(why), _) if failed.len() == 1 => format!("{why}: a strip's take is lost"),
-                (Some(why), _) => format!("{why}: {} strips' takes are lost", failed.len()),
-                (None, 0) => "The armed strips played nothing".into(),
-                (None, 1) => "The strip is on the song as sound: mute what played it to hear the take alone".into(),
-                (None, n) => format!("{n} strips are on the song as sound: mute what played them to hear the takes"),
-            },
-        );
+        let lost = failed.first().map(|why| (failed.len(), why.clone()));
+        self.rec.ended.strips = Some(Came { laid: n, lost, note: w.note });
     }
 }
 

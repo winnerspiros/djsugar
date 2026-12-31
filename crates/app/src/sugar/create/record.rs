@@ -13,6 +13,7 @@ use super::edit::punch::{Over, Times, Way};
 use super::edit::{Session, row};
 use super::edit::{Slot, away, taken};
 use super::kit::{self, Look, TOUCH};
+use super::mixer::arm::Arm;
 use super::{Cr, Create, Grid, SONG, hit, say};
 use crate::create::render::{self, TICK};
 use crate::create::sound::Edit;
@@ -244,6 +245,9 @@ pub struct Recorder {
     /// The armed strips being kept, and those on their way to the song.
     rolling: Option<strips::Rolling>,
     writing: Option<strips::Writing>,
+    ended: Ended,
+    /// The strip the input is played into inside the studio, by its id, while one is armed for it.
+    within: Option<u16>,
     /// A take that never got to be kept.
     lost: Option<PathBuf>,
     /// The probe being listened for, and since when.
@@ -287,6 +291,8 @@ impl Default for Recorder {
             keeping: None,
             rolling: None,
             writing: None,
+            ended: Ended::default(),
+            within: None,
             lost: None,
             probing: None,
             late: Vec::new(),
@@ -345,7 +351,8 @@ impl Recorder {
     }
 
     pub fn seconds(&self) -> f32 {
-        self.tape.as_ref().filter(|_| self.recording()).map_or(0.0, Tape::seconds)
+        let kept = self.rolling.as_ref().map_or(0.0, strips::Rolling::seconds);
+        self.tape.as_ref().filter(|_| self.recording()).map_or(kept, Tape::seconds)
     }
 
     /// What the button that ends the take says.
@@ -582,6 +589,75 @@ fn without(p: &Project, i: usize, kept: (f64, f64)) -> Option<Project> {
     Some(p)
 }
 
+/// What came of the input in a take onto the song.
+#[derive(Debug)]
+enum Came {
+    /// The most takes of an input there are, and the inputs with something in them.
+    Kept(usize, usize),
+    /// It could not be written, and why: it waits as the lost take.
+    Lost(String),
+    /// Nothing to keep, and why.
+    Nothing(&'static str),
+}
+
+/// What came of a take so far. Its strips and its input are written apart, and told of in one go: the screen holds one
+/// message.
+#[derive(Debug, Default)]
+struct Ended {
+    strips: Option<strips::Came>,
+    input: Option<Came>,
+    /// The history as it was once the first of them was on the song: the other is of the same edit.
+    edit: Option<u64>,
+}
+
+/// All that is said as a take ends: what is lost, why first as a phone cuts the end off, then what is on the song.
+fn told(e: &Ended) -> String {
+    let count = |n: usize| if n == 1 { "a strip's take".to_owned() } else { format!("{n} strips' takes") };
+    let mut out = Vec::new();
+    if let Some((n, why)) = e.strips.as_ref().and_then(|x| x.lost.as_ref()) {
+        out.push(format!("{why}: {} {} lost", count(*n), if *n == 1 { "is" } else { "are" }));
+    }
+    match &e.input {
+        // Both for one reason, it is said once.
+        Some(Came::Lost(why)) if e.strips.as_ref().and_then(|x| x.lost.as_ref()).is_some_and(|l| l.1 == *why) => {
+            out.push("Lost take opens what came in".into());
+        }
+        Some(Came::Lost(why)) => out.push(format!("{why}. Lost take opens what was recorded")),
+        Some(Came::Nothing(why)) => out.push((*why).to_owned()),
+        _ => {}
+    }
+    out.extend(e.strips.as_ref().and_then(|x| x.note.clone()));
+    let whole = out.is_empty();
+    out.extend(match (e.strips.as_ref().map_or(0, |x| x.laid), &e.input) {
+        (0, Some(Came::Kept(n @ 2.., _))) => Some(format!("{n} takes: sweep across one to use it there")),
+        (0, Some(Came::Kept(_, n @ 2..))) => Some(format!("{n} inputs are on the song, each on its own track")),
+        (0, Some(Came::Kept(..))) => Some("The take is on the song".into()),
+        (0, _) => None,
+        (n, Some(Came::Kept(takes, inputs))) => {
+            let input = match (takes, inputs) {
+                (2.., _) => format!("{takes} of the input: sweep across one to use it there"),
+                (_, 2..) => format!("{inputs} inputs'"),
+                _ => "the input's".into(),
+            };
+            Some(format!("On the song: {} and {input}", count(n)))
+        }
+        (1, _) if whole => Some("The strip is on the song as sound: mute what played it to hear the take alone".into()),
+        (n, _) if whole => {
+            Some(format!("{n} strips are on the song as sound: mute what played them to hear the takes"))
+        }
+        (n, _) => Some(format!("On the song: {}", count(n))),
+    });
+    if out.is_empty() { "The armed strips played nothing".into() } else { out.join(". ") }
+}
+
+/// Writes `take` at `path`; told on one line of a phone's screen, so why it could not be, not where nor by what number.
+fn write_take(path: &std::path::Path, take: &Sample) -> Result<(), String> {
+    super::sound::write_audio(path, take).map_err(|e| {
+        let e = e.strip_prefix(&format!("{}: ", path.display())).unwrap_or(&e);
+        e.split(" (os error").next().unwrap_or(e).to_owned()
+    })
+}
+
 impl Create {
     /// Opens the input picked, to see its level and hear it; false when it cannot be.
     fn line_up(&mut self, s: &mut State) -> bool {
@@ -615,9 +691,14 @@ impl Create {
                 let step = f64::from(tape.rate) / f64::from(s.out_rate.max(1));
                 r.tape = Some(tape);
                 self.start(s);
-                if let Some(desk) = &mut self.booth {
-                    desk.hear(heard.map(|rx| Hear::new(rx, step)));
+                let into = self.armed_for(Arm::In).first().copied();
+                if let (Some(desk), Some(live)) = (&mut self.booth, &self.live) {
+                    match (into, heard.map(|rx| Hear::new(rx, step))) {
+                        (Some(i), Some(h)) => live.play_in(Some((i, desk.within(h)))),
+                        (_, h) => desk.hear(h),
+                    }
                 }
+                self.rec.within = into.map(|i| self.project.strips[i].id);
                 self.rec.runs = None;
                 self.hear_back();
                 true
@@ -629,9 +710,63 @@ impl Create {
         }
     }
 
+    /// The strip the input is heard through and its takes go to: the one armed for it, else the one picked.
+    fn goes_through(&self) -> Option<usize> {
+        self.armed_for(Arm::In).first().copied().or(self.rec.through).filter(|i| *i < self.project.strips.len())
+    }
+
+    /// Whether Play with Record on starts a take of the input: a strip is armed for it.
+    pub(super) fn arms_input(&self) -> bool {
+        self.recording && !self.launch && !self.rec.recording() && !self.armed_for(Arm::In).is_empty()
+    }
+
+    /// The input goes through strip `i` and its takes go there; none for as it is.
+    fn hear_through(&mut self, i: Option<usize>) {
+        self.desk.armed.retain(|a| a.1 != Arm::In);
+        self.rec.through = i;
+        self.heard_there(i.is_some());
+    }
+
+    /// Picked to be heard through a strip, the input is heard.
+    pub(super) fn heard_there(&mut self, through: bool) {
+        if through && self.rec.hear == Hearing::Off {
+            self.rec.hear = Hearing::On;
+        }
+        self.hear_back();
+    }
+
+    /// An open input is taken up anew when another strip is armed for it, or none any more.
+    fn follow_armed(&mut self, s: &mut State) {
+        let now = self.armed_for(Arm::In).first().map(|&i| self.project.strips[i].id);
+        if self.rec.tape.is_some() && !self.rec.recording() && self.rec.probing.is_none() && self.rec.within != now {
+            self.line_down();
+            self.line_up(s);
+        }
+    }
+
+    /// Says what came of a take once its strips and its input are both in.
+    fn tell(&mut self, s: &mut State) {
+        let r = &mut self.rec;
+        let waits = r.keeping.is_some() || r.writing.is_some() || r.rolling.is_some();
+        if !waits && (r.ended.strips.is_some() || r.ended.input.is_some()) {
+            say(s, told(&std::mem::take(&mut r.ended)));
+        }
+    }
+
+    /// A step to undo before a take's part goes on the song: one for its strips and its input together.
+    fn edit_take(&mut self) {
+        if self.rec.ended.edit != Some(self.history.stamp) {
+            self.edit();
+            self.rec.ended.edit = Some(self.history.stamp);
+        }
+    }
+
     /// Keeps what the input is heard through as the strip now is.
     fn strip_heard(&mut self) {
-        let of = |i: usize| self.project.strips.get(i).filter(|_| self.rec.hear != Hearing::Off);
+        // Inside the studio it goes through the strip itself.
+        let of = |i: usize| {
+            self.project.strips.get(i).filter(|_| self.rec.hear != Hearing::Off && self.rec.within.is_none())
+        };
         let Some(st) = self.rec.through.and_then(of) else {
             if self.rec.runs.take().is_some()
                 && let Some(desk) = &mut self.booth
@@ -671,6 +806,9 @@ impl Create {
             desk.hear(None);
             desk.note(None);
         }
+        if let Some(live) = self.live.as_ref().filter(|_| self.rec.within.take().is_some()) {
+            live.play_in(None);
+        }
         self.rec.close();
     }
 
@@ -687,6 +825,10 @@ impl Create {
             return;
         }
         if t == Rc::Take {
+            if self.rec.strips_roll() && !self.rec.recording() && !self.editing() {
+                // Strips kept by themselves end with the song.
+                return self.play(s);
+            }
             let to = if self.editing() { Dest::Editor } else { Dest::Song(self.clip) };
             return if self.rec.recording() { self.rec_end(s) } else { self.rec_begin(s, to) };
         }
@@ -754,12 +896,7 @@ impl Create {
             Rc::Throughs => r.list = (r.list != Some(List::Through)).then_some(List::Through),
             Rc::Through(i) => {
                 r.list = None;
-                r.through = usize::from(i).checked_sub(1);
-                // Picked to be heard through, it is heard.
-                if r.through.is_some() && r.hear == Hearing::Off {
-                    r.hear = Hearing::On;
-                }
-                self.hear_back();
+                self.hear_through(usize::from(i).checked_sub(1));
             }
             Rc::Gain(by) => {
                 r.gain = (r.gain + f32::from(by)).clamp(-24.0, 36.0);
@@ -964,7 +1101,10 @@ impl Create {
         let late = self.lateness(s);
         let Some(tape) = &self.rec.tape else {
             self.rec.lost = t.safe;
-            return;
+            if song {
+                self.rec.ended.input = Some(Came::Nothing("The input is gone"));
+            }
+            return self.tell(s);
         };
         let ((x, first), rate, latest) = (tape.cut(), tape.rate, tape.looked);
         if let Some(desk) = &mut self.booth {
@@ -985,6 +1125,10 @@ impl Create {
         }
         if lanes.first().is_none_or(|x| x.len() < rate as usize / 10) {
             safe::done(t.safe.as_deref());
+            if song {
+                self.rec.ended.input = Some(Came::Nothing("Nothing was heard"));
+                return self.tell(s);
+            }
             return say(s, "Nothing was heard".into());
         }
         if let (Some(over), Some(desk)) = (&t.over, &self.booth) {
@@ -1013,11 +1157,13 @@ impl Create {
         let all = passes(&t.beats, (out, f64::from(rate)), late, round, latest);
         let Some((_, span)) = parts(&all, &t.clock, t.kept) else {
             safe::done(t.safe.as_deref());
-            return say(s, "Stopped before the part to record".into());
+            self.rec.ended.input = Some(Came::Nothing("The input stopped before the part to record"));
+            return self.tell(s);
         };
         let Some(dir) = super::sound::own_dir("takes") else {
             self.rec.lost = t.safe;
-            return say(s, "No room to keep the take".into());
+            self.rec.ended.input = Some(Came::Lost("No room to keep the take".into()));
+            return self.tell(s);
         };
         // The first input goes into the clip chosen, the others on tracks of their own. In a performance every take
         // starts where the first does, so a cut piece can play any of them.
@@ -1033,7 +1179,7 @@ impl Create {
                 drop(x);
                 let write = |(k, take): (usize, &Sample)| {
                     let path = dir.join(format!("take-{stamp}-{}-{}.opus", lane + 1, k + 1));
-                    super::sound::write_audio(&path, take).map(|()| path)
+                    write_take(&path, take).map(|()| path)
                 };
                 let files = made.takes.iter().enumerate().map(write).collect::<Result<Vec<_>, String>>()?;
                 Ok((files, made.origin, made.span))
@@ -1052,12 +1198,13 @@ impl Create {
             Ok(ready) => ready,
             Err(e) => {
                 self.rec.lost = k.safe;
-                return say(s, format!("{e}. Lost take opens what was recorded"));
+                self.rec.ended.input = Some(Came::Lost(e));
+                return;
             }
         };
         safe::done(k.safe.as_deref());
-        self.edit();
         if let Some(name) = k.channel {
+            self.edit();
             let files: Vec<PathBuf> = ready.into_iter().flat_map(|r| r.0).collect();
             let n = files.len();
             for (k, path) in files.into_iter().enumerate() {
@@ -1066,6 +1213,7 @@ impl Create {
             }
             return say(s, if n > 1 { format!("{name} is {n} channels") } else { format!("{name} is a channel") });
         }
+        self.edit_take();
         // The clip may have been moved or cut meanwhile: then the take is one of its own.
         let into = k.into.and_then(|(i, stack)| still(&self.project, i, &stack));
         let (n, tracks) = (ready.iter().map(|r| r.0.len()).max().unwrap_or(0), ready.len());
@@ -1074,7 +1222,7 @@ impl Create {
             let on = into.filter(|_| lane == 0);
             let i = put(&mut self.project, on, files, origin, span);
             // A take on a track of its own plays through what it was heard through.
-            if let Some(strip) = self.rec.through.filter(|k| on.is_none() && *k < self.project.strips.len()) {
+            if let Some(strip) = self.goes_through().filter(|_| on.is_none()) {
                 let track = self.project.clips[i].track;
                 if self.project.clips.iter().filter(|c| c.track == track).count() == 1 {
                     self.project.track_mut(track).strip = strip;
@@ -1087,12 +1235,7 @@ impl Create {
         if self.has_takes() {
             self.rec.lanes.show();
         }
-        let told = match (n, tracks) {
-            (2.., _) => format!("{n} takes: sweep across one to use it there"),
-            (_, 2..) => format!("{tracks} inputs are on the song, each on its own track"),
-            _ => "The take is on the song".into(),
-        };
-        say(s, told);
+        self.rec.ended.input = Some(Came::Kept(n, tracks));
     }
 
     /// A take that was not onto the song, given to the editor or to a channel of its own.
@@ -1110,7 +1253,7 @@ impl Create {
         let slot = away("create-take", move || {
             let write = |(k, x): (usize, &Sample)| {
                 let path = dir.join(format!("take-{stamp}-{n}-{}.opus", k + 1));
-                super::sound::write_audio(&path, x).map(|()| path)
+                write_take(&path, x).map(|()| path)
             };
             let files = all.iter().enumerate().map(write).collect::<Result<Vec<_>, String>>()?;
             Ok(vec![(files, 0, (0, 0))])
@@ -1155,8 +1298,10 @@ impl Create {
         if !self.rec.lanes.held() {
             self.lanes_tick(s);
             self.take_kept(s);
-            self.strips_tick(s);
+            self.strips_tick();
+            self.tell(s);
         }
+        self.follow_armed(s);
         // Back from another page, the input let go meanwhile is taken up again.
         if self.rec.tape.as_ref().is_some_and(Tape::is_away) {
             self.line_down();
@@ -1254,7 +1399,7 @@ impl Create {
             Some(List::Through) => {
                 let strips = self.project.strips.iter().map(|s| s.name.as_str());
                 let names = std::iter::once("As it is").chain(strips).collect::<Vec<_>>();
-                let now = self.rec.through.map_or(0, |i| i + 1);
+                let now = self.goes_through().map_or(0, |i| i + 1);
                 rows(p, s, room, &names, Some(now), |i| Cr::Rec(Rc::Through(i as u16)));
             }
             None => {}
@@ -1278,7 +1423,7 @@ impl Create {
     fn rec_items(&self, editor: bool) -> Vec<row::Item<'static>> {
         let c = &self.rec;
         let on = |b: bool, tint: u32| if b { Look::On(tint) } else { Look::Quiet };
-        let rec = c.recording();
+        let rec = c.recording() || (c.strips_roll() && !editor);
         let label = match (rec, c.keeping.is_some()) {
             (true, _) => c.stop(),
             (_, true) => "Keeping".into(),
@@ -1313,7 +1458,7 @@ impl Create {
         }
         if !c.all_that_plays() {
             items.push(row::button(c.hear.label(), on(c.hear != Hearing::Off, kit::AUDIO), cr(Rc::Hear)));
-            let strip = c.through.and_then(|i| self.project.strips.get(i));
+            let strip = self.goes_through().and_then(|i| self.project.strips.get(i));
             let name = strip.map_or_else(|| "Through".into(), |s| s.name.chars().take(12).collect::<String>());
             items.push(row::button(name, on(strip.is_some(), kit::AUDIO), cr(Rc::Throughs)));
         }
@@ -1798,7 +1943,7 @@ mod tests {
         let mut r = rig(p, 0);
         (r.s.create.rec.tape, r.s.create.rec.open) = (None, false);
         r.s.with_create(|c, s| c.mix_press(s, super::super::mixer::Mx::Arm(1)));
-        assert_eq!(r.s.create.armed_strips(), [1]);
+        assert_eq!(r.s.create.armed_for(Arm::Out), [1]);
         r.play_armed(12);
         let c = r.s.create.project.clips.last().unwrap().clone();
         assert_eq!((c.at, c.offset, c.name.as_str()), (0, 0, "Drums take"));
@@ -1807,6 +1952,103 @@ mod tests {
         let took: Vec<f32> = sugar_decode::file(path).unwrap().frames.iter().map(|f| f[0]).collect();
         let late = behind(&took[..90_000], &want.left[4_800..][..60_000], 6_000);
         assert_eq!(late, 4_800, "on its own frames");
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_end_of_a_take_is_told_whole_whatever_came_of_it() {
+        let lost = |n: usize| Some((n, "No space".to_owned()));
+        let ended = |laid: usize, lost, note: Option<&str>, input| Ended {
+            strips: Some(strips::Came { laid, lost, note: note.map(str::to_owned) }),
+            input,
+            edit: None,
+        };
+        let silent = || Some(Came::Nothing("Nothing was heard"));
+        for (e, want) in [
+            (ended(0, None, None, None), "The armed strips played nothing"),
+            (ended(0, None, None, silent()), "Nothing was heard"),
+            (ended(0, None, None, Some(Came::Kept(1, 1))), "The take is on the song"),
+            (ended(0, None, None, Some(Came::Kept(3, 1))), "3 takes: sweep across one to use it there"),
+            (ended(0, None, None, Some(Came::Kept(1, 2))), "2 inputs are on the song, each on its own track"),
+            (
+                ended(1, None, None, None),
+                "The strip is on the song as sound: mute what played it to hear the take alone",
+            ),
+            (ended(2, None, None, None), "2 strips are on the song as sound: mute what played them to hear the takes"),
+            (ended(2, None, None, Some(Came::Kept(1, 1))), "On the song: 2 strips' takes and the input's"),
+            (ended(1, None, None, silent()), "Nothing was heard. On the song: a strip's take"),
+            (ended(1, None, Some("Only some"), None), "Only some. On the song: a strip's take"),
+            (ended(0, lost(3), None, None), "No space: 3 strips' takes are lost"),
+            (
+                ended(1, lost(1), None, Some(Came::Lost("No space".into()))),
+                "No space: a strip's take is lost. Lost take opens what came in. On the song: a strip's take",
+            ),
+        ] {
+            assert_eq!(told(&e), want);
+        }
+    }
+
+    #[test]
+    fn a_take_that_cannot_be_written_says_why_and_not_where() {
+        let path = std::env::temp_dir().join(format!("create-nowhere-{}", std::process::id())).join("take.opus");
+        let why = write_take(&path, &Sample::mono(48_000.0, vec![0.1; 4_800])).unwrap_err();
+        assert!(!why.contains("take") && !why.contains("error") && why.len() < 40, "{why}");
+    }
+
+    #[test]
+    fn an_armed_input_is_heard_through_its_strip_and_play_records_it_there() {
+        let dir = std::env::temp_dir().join(format!("create-in-{}", std::process::id()));
+        crate::store::keep_in(Some(dir.clone()));
+        let mut p = project();
+        p.clips.push(Clip::new(0, 0, 16, Kind::Pattern(0)));
+        let mut r = rig(p, 0);
+        let c = &mut r.s.create;
+        // The strip is turned upside down and down by half: what comes in is heard so.
+        (c.project.strips[2].flip, c.project.strips[2].volume, c.project.strips[0].volume) = (true, 0.5, 1.0);
+        r.s.with_create(|c, s| [1, 2].map(|i| c.arm(s, i, Some(Arm::In))));
+        assert_eq!(r.s.create.armed_for(Arm::In), [2], "one input, one strip");
+        assert_eq!((r.s.create.goes_through(), r.s.create.rec.hear), (Some(2), Hearing::On));
+        // The patched line stays: another would be a real one.
+        r.s.create.rec.within = Some(r.s.create.project.strips[2].id);
+        let (mut tx, rx) = rtrb::RingBuffer::new(96_000);
+        let c = &r.s.create;
+        c.live.as_ref().unwrap().play_in(Some((2, c.booth.as_ref().unwrap().within(Hear::new(rx, 1.0)))));
+        // As much comes as is played, a little ahead of it.
+        for _ in 0..40 {
+            (0..480).for_each(|_| tx.push([0.4; 2]).unwrap());
+            r.run(1);
+        }
+        let end = r.heard[r.heard.len() - 1];
+        assert!((end + 0.2).abs() < 1e-3, "through the strip: {end}");
+        // Its own sound armed too, the take is one step to undo.
+        r.s.with_create(|c, s| c.arm(s, 1, Some(Arm::Out)));
+        r.s.create.recording = true;
+        r.s.create_press(Cr::Play, (0.0, 0.0));
+        assert!(r.s.create.rec.recording(), "Record and Play are enough");
+        for _ in 0..8 {
+            r.run(20);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        r.s.create_press(Cr::Play, (0.0, 0.0));
+        r.run(41);
+        while r.s.create.rec.busy() && (r.s.create.rec.writing.is_some() || r.s.create.rec.keeping.is_some()) {
+            r.s.with_create(|c, s| c.rec_tick(s));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let p = &r.s.create.project;
+        assert_eq!(p.clips.len(), 3, "the beat, the strip and the input");
+        let on: Vec<usize> = p.clips[1..].iter().map(|c| p.track(c.track).strip).collect();
+        assert!(on.contains(&2) && on.contains(&0), "the input plays into its strip, the drums where they did: {on:?}");
+        assert!(p.clips[1..].iter().all(|c| c.track != 0), "not among clips that play elsewhere");
+        let toast = r.s.toast.as_ref().unwrap().0.clone();
+        assert_eq!(toast, "On the song: a strip's take and the input's");
+        r.s.create_press(Cr::Undo, (0.0, 0.0));
+        assert_eq!(r.s.create.project.clips.len(), 1);
+        // Another strip picked in the recorder takes the arm's place.
+        r.s.create.rec.tape = None;
+        r.press(Rc::Through(4));
+        assert_eq!((r.s.create.armed_for(Arm::In).len(), r.s.create.goes_through()), (0, Some(3)));
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1851,7 +2093,7 @@ mod tests {
         p.strips[1].sends = vec![crate::create::SendTo { to: 3, level: 0.5, pre: false }];
         let mut r = rig(p, 0);
         r.s.with_create(|c, s| [0, 1].map(|i| c.mix_press(s, super::super::mixer::Mx::Arm(i))));
-        assert_eq!(r.s.create.armed_strips(), [1], "the master is for Export");
+        assert_eq!(r.s.create.armed_for(Arm::Out), [1], "the master is for Export");
         r.play_armed(6);
         let c = r.s.create.project.clips.last().unwrap().clone();
         assert!(c.track > 1 && c.mute, "on a track no arrangement plays, waiting: {c:?}");

@@ -294,6 +294,9 @@ impl Create {
                 return live.resume();
             }
         }
+        if self.arms_input() {
+            return self.rec_begin(s, super::record::Dest::Song(None));
+        }
         if self.takes_notes() && self.transport.ways.wait && !self.launch {
             return self.wait_for_key(s);
         }

@@ -279,8 +279,9 @@ struct Shown {
     held: AtomicU64,
     /// When the sound playing now began, in the main mix's frames.
     began: AtomicU64,
-    /// How loud the input is heard back, 0 to 1 as f32 bits.
+    /// How loud the input is heard back, 0 to 1 as f32 bits, and how loud it is just now: not at all outside its span.
     gain: AtomicU32,
+    now: AtomicU32,
     /// [`When`] it is: which (0 always, 1 the song, 2 the editor's sound), from and to.
     when: [AtomicU64; 3],
 }
@@ -346,6 +347,11 @@ impl Desk {
         self.order(Order::Hear(h.map(Box::new)));
     }
 
+    /// `h` to be heard inside the studio instead of beside it, when and as loud as it would be here.
+    pub fn within(&self, h: Hear) -> Box<dyn djsugar_studio::engine::Input> {
+        Box::new(Within { hear: h, shown: self.shown.clone() })
+    }
+
     /// Hears the input through a strip's effects, or as it is.
     pub fn through(&mut self, c: Option<Chain>) {
         self.order(Order::Through(c.map(Box::new)));
@@ -376,6 +382,20 @@ impl Desk {
         while let Ok(b) = self.beats.pop() {
             out.push(b);
         }
+    }
+}
+
+/// An input on its way through a strip of the studio.
+#[derive(Debug)]
+struct Within {
+    hear: Hear,
+    shown: Arc<Shown>,
+}
+
+impl djsugar_studio::engine::Input for Within {
+    fn add(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let gain = f32::from_bits(self.shown.now.load(Ordering::Relaxed));
+        self.hear.mix(left, right, gain);
     }
 }
 
@@ -515,6 +535,7 @@ impl Voice for Booth {
         self.take_orders();
         self.sound(left, right);
         let gain = f32::from_bits(self.shown.gain.load(Ordering::Relaxed)) * f32::from(u8::from(self.open()));
+        self.shown.now.store(gain.to_bits(), Ordering::Relaxed);
         if let Some(h) = &mut self.hear {
             h.mix(left, right, gain);
         }
