@@ -752,6 +752,40 @@ fn copied_clips_find_their_pattern_again_and_stay_out_of_another_project() {
 }
 
 #[test]
+fn a_slice_turned_round_sounds_as_the_slice_backwards() {
+    let dir = std::env::temp_dir().join(format!("create-round-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Rise.wav");
+    // Four seconds, louder and louder: how loud it is tells where in the file it is.
+    let n = 4 * 44_100;
+    let flat: Vec<f32> = (0..n).flat_map(|i| [(i as f32 * 0.2).sin() * 0.8 * i as f32 / n as f32; 2]).collect();
+    std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+    let mut s = song(DESK);
+    s.create.project.bpm = 120.0;
+    s.create.project.clips = vec![Clip { offset: 8, ..Clip::new(1, 0, 8, Kind::Audio(path)) }];
+    s.create.choose(vec![0], Some(0));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let from = std::time::Instant::now();
+    while s.create.list.waves.busy() && from.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.create.list.waves.collect();
+    }
+    // The loudness of each tenth of the slice, a second long.
+    let loud = |s: &State| -> Vec<f32> {
+        let out = crate::create::render::render(&s.create.project, What::Song, 44_100);
+        let tenth = |k: usize| out[k * 8_820..(k + 1) * 8_820].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        (0..10).map(tenth).collect()
+    };
+    let plain = loud(&s);
+    assert!(plain.windows(2).all(|w| w[1] > w[0]) && plain[0] > plain[9] * 0.4, "a second of the rise: {plain:?}");
+    clip(&mut s, Ct::Reverse);
+    let mut back = loud(&s);
+    back.reverse();
+    assert!(plain.iter().zip(&back).all(|(a, b)| (a - b).abs() < a * 0.05), "{plain:?} for {back:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_line_stays_in_time_as_its_clip_is_pulled_and_goes_with_it_when_stretched() {
     let mut s = song(DESK);
     let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
@@ -1360,6 +1394,46 @@ fn an_edit_of_a_big_song_reaches_the_studio_within_a_frame() {
         .fold(f64::INFINITY, f64::min);
     eprintln!("an edit of 600 clips, 24 patterns, 17 channels: {ms:.2} ms");
     assert!(ms < if cfg!(debug_assertions) { 60.0 } else { 8.0 }, "{ms:.1} ms");
+}
+
+#[test]
+fn an_upright_phone_opens_on_four_bars_and_keeps_the_zoom_given_it() {
+    let bars = |s: &State| s.create.lanes.r.w / s.create.lanes.px / 16.0;
+    let mut s = song((412.0, 915.0));
+    assert!((4.0..5.0).contains(&bars(&s)), "{} bars", bars(&s));
+    s.create.song_px = 20.0;
+    paint_at(&mut s, 412.0, 915.0);
+    assert_eq!(s.create.lanes.px, 20.0);
+    assert!(bars(&song(PHONE)) > 4.0);
+}
+
+#[test]
+fn a_finger_moves_the_song_while_launching_and_a_tap_launches() {
+    let mut s = song(PHONE);
+    s.create.project.clips = (0..12).map(|k| Clip::new(k % 3, k as u32 * 16, 16, Kind::Pattern(0))).collect();
+    s.create.launch_mode();
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    let launched = |s: &State| s.create.project.clips.iter().filter(|c| c.launched).count();
+    let at = on(&s, 4.0, 0.0, 0.5);
+    s.pointer_down(1, at.0, at.1);
+    assert_eq!(launched(&s), 0, "not before it is known to be a tap");
+    for k in 1..=8 {
+        s.pointer_move(1, at.0 - 20.0 * k as f32, at.1);
+    }
+    s.pointer_up(1, at.1);
+    assert!(s.create.song_x > 1.0 && launched(&s) == 0, "dragged, the song moved: {}", s.create.song_x);
+    (s.create.song_x, s.create.list.pan) = (0.0, Default::default());
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    s.pointer_down(1, at.0, at.1);
+    s.pointer_up(1, at.1);
+    assert!(s.create.project.clips[0].launched && launched(&s) == 1, "tapped, it is launched");
+    // Waiting for nothing, a launch comes with the touch.
+    s.create.list.perf.sync = super::playlist_perf::SYNC.iter().position(|x| x.0 == "At once").unwrap();
+    paint_at(&mut s, PHONE.0, PHONE.1);
+    let next = on(&s, 20.0, 1.0, 0.5);
+    s.pointer_down(1, next.0, next.1);
+    assert!(s.create.project.clips[1].launched);
+    s.pointer_up(1, next.1);
 }
 
 /// Long presses, second fingers and launching anywhere on the page, in any order: nothing stays held once the fingers

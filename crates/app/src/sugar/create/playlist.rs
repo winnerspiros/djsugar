@@ -465,6 +465,8 @@ pub struct List {
     pub(super) ahead_at: Option<std::time::Instant>,
     /// Sounds listened to for the hits their clips are chopped on.
     pub(super) hits: Option<playlist_more::Listening>,
+    /// The song has been on the screen, at the zoom it opens with there.
+    pub(super) seen: bool,
     /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
     pub(super) pan: crate::listen::motion::Scroll,
     panned: Option<std::time::Instant>,
@@ -524,6 +526,7 @@ impl Default for List {
             hits: None,
             pan: Default::default(),
             panned: None,
+            seen: false,
             astray: None,
             form: None,
             finder: playlist_more::Finder::default(),
@@ -804,7 +807,12 @@ impl Create {
         let found = self.clip_at(at);
         // Under a finger the song moves with it; a tap puts a clip down or chooses one, and a chosen one is moved.
         let mine = found.is_some_and(|i| self.is_chosen(i) && self.free(self.project.clips[i].track));
-        if !self.launch && !self.roll.mouse && self.list.tool == Tool::Draw && !mine {
+        // While launching too, as a launch waits for its bar: only one that waits for nothing starts at the touch.
+        let moves = match self.launch {
+            true => found.is_none() || !self.list.perf.at_once(),
+            false => self.list.tool == Tool::Draw && !mine,
+        };
+        if !self.roll.mouse && moves {
             let tap = !self.list.pan.catch();
             self.list.hold = Some(Hold::Pan { scroll: self.scroll[2], x: at.0, tap });
             return;
@@ -867,6 +875,12 @@ impl Create {
     /// A finger lifted where it landed, on nothing chosen.
     fn lane_tap(&mut self, s: &mut State, at: (f32, f32)) {
         let (_, track) = self.spot(at);
+        if self.launch {
+            if let Some(i) = self.clip_at(at) {
+                self.launch_clip(s, i);
+            }
+            return;
+        }
         if track >= 0 && !self.free(track as usize) {
             return say(s, format!("{} is locked: its list unlocks it", self.track_name(track as usize)));
         }
@@ -1237,10 +1251,7 @@ impl Create {
                 }
                 Some(Edge::Right) => {
                     let new = (len + by).max(least);
-                    c.set_ticks(was.at_ticks(), new as u32, was.offset_ticks());
-                    if let Kind::Automation { points, .. } = &mut c.kind {
-                        *points = reframed(points, was.len_ticks(), 0, new as u32);
-                    }
+                    c.resize(new as u32);
                 }
                 Some(Edge::Left) => {
                     // Audio and patterns uncover what was cut off, as far back as they start; a line is held level.

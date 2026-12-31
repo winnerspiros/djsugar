@@ -7,6 +7,8 @@ use super::*;
 pub struct Finder {
     pub(in super::super) query: String,
     run: bool,
+    /// What was last done from here, by its name: done again by Enter on no words.
+    last: Option<Row>,
 }
 /// The most actions found are listed: more words find fewer.
 const FOUND: usize = 60;
@@ -17,8 +19,39 @@ impl Create {
         let caret = if matches!(self.naming, Some((Named::Action, _))) { "|" } else { "" };
         let typed = format!("Find: {}{caret}", self.list.finder.query);
         let mut v = vec![row(typed, false, Sg::More(Mo::FindOn))];
-        v.extend(self.found_rows(s));
+        // With no words yet, what was done last stands first, to be done again.
+        if let Some(last) = self.again(s) {
+            v.push(Row { label: format!("Again: {}", last.label), ..last });
+        }
+        v.extend(self.found_rows(s, &words_of(&self.list.finder.query)).into_iter().take(FOUND));
         v
+    }
+
+    /// What was last done from the finder, while no words are typed and the lists still offer it.
+    fn again(&self, s: &State) -> Option<Row> {
+        let last = self.list.finder.last.as_ref().filter(|_| self.list.finder.query.trim().is_empty())?;
+        let offered = self.found_rows(s, &words_of(&last.label));
+        offered.into_iter().find(|r| r.act == last.act && r.label == last.label)
+    }
+
+    /// What Enter does now: the first thing found by the words typed; with none typed, what was done last.
+    fn first_found(&self, s: &State) -> Option<Row> {
+        match self.list.finder.query.trim().is_empty() {
+            true => self.again(s),
+            false => self.found_rows(s, &words_of(&self.list.finder.query)).into_iter().next(),
+        }
+    }
+
+    /// Row `n` of the finder's list was picked by a touch: remembered, to be done again.
+    pub(in super::super) fn finder_picked(&mut self, n: usize) {
+        if self.list.menu != Some(Menu::More(Page::Find)) {
+            return;
+        }
+        let picked = self.list.rows.get(n).filter(|r| r.act != Cr::Song(Sg::More(Mo::FindOn)));
+        if let Some(r) = picked {
+            let label = r.label.strip_prefix("Again: ").unwrap_or(&r.label).to_owned();
+            self.list.finder.last = Some(Row { label, ..r.clone() });
+        }
     }
 
     /// Opens the list of everything the song's lists do, to be narrowed by typing; `on` keeps the words typed.
@@ -35,7 +68,7 @@ impl Create {
 
     /// Typing in the finder ended with `text`: by Enter when `keep`, which does the first thing found.
     pub(in super::super) fn found(&mut self, text: String, keep: bool) {
-        self.list.finder = Finder { query: text, run: keep };
+        (self.list.finder.query, self.list.finder.run) = (text, keep);
     }
 
     /// The finder each frame: its words as they are typed, typing ended when its list is shut, and Enter doing
@@ -48,11 +81,10 @@ impl Create {
             _ => {}
         }
         if std::mem::take(&mut self.list.finder.run) && open {
-            // Enter on no words at all asks for nothing.
-            let asked = !self.list.finder.query.trim().is_empty();
-            let first = self.found_rows(s).into_iter().next().filter(|_| asked);
+            let first = self.first_found(s);
             self.shut_menu();
             if let Some(row) = first {
+                self.list.finder.last = Some(row.clone());
                 self.press(s, row.act);
             }
         }
@@ -60,8 +92,7 @@ impl Create {
 
     /// Everything the song's lists do that has every word typed in its name, each called by the lists it is found
     /// through, in their order.
-    fn found_rows(&self, s: &State) -> Vec<Row> {
-        let words: Vec<String> = self.list.finder.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    pub(super) fn found_rows(&self, s: &State, words: &[String]) -> Vec<Row> {
         let track = self.clip.and_then(|i| self.project.clips.get(i)).map_or(0, |c| c.track);
         let tops = [
             ("Clip", Menu::Clip),
@@ -76,7 +107,7 @@ impl Create {
         ];
         let mut out = Vec::new();
         for (name, menu) in tops {
-            self.gather(s, (name, menu, 0), &words, &mut out);
+            self.gather(s, (name, menu, 0), words, &mut out);
         }
         out
     }
@@ -84,9 +115,6 @@ impl Create {
     /// Adds to `out` the rows of list `menu`, reached by `path`, and of the lists it opens, that have all `words`.
     fn gather(&self, s: &State, (path, menu, depth): (&str, Menu, u8), words: &[String], out: &mut Vec<Row>) {
         for r in self.rows_of(s, menu) {
-            if out.len() >= FOUND {
-                return;
-            }
             match r.act {
                 // Every knob, pattern and sound has a list of its own: such a list is found, not what is in it.
                 Cr::Song(Sg::Menu(sub))
@@ -116,4 +144,9 @@ impl Create {
             }
         }
     }
+}
+
+/// The words of `text` as they are looked for: apart at spaces, whatever their case.
+fn words_of(text: &str) -> Vec<String> {
+    text.to_lowercase().split_whitespace().map(str::to_owned).collect()
 }

@@ -203,6 +203,15 @@ impl Clip {
         self.fine = (a.1, l.1, o.1);
     }
 
+    /// Longer or shorter by its end, what it plays left where it is in time: an automation line is cut or held level.
+    pub fn resize(&mut self, len: u32) {
+        let (was, len) = (self.len_ticks(), len.max(1));
+        if let Kind::Automation { points, .. } = &mut self.kind {
+            *points = reframed(points, was, 0, len);
+        }
+        self.set_ticks(self.at_ticks(), len, self.offset_ticks());
+    }
+
     /// Which take plays, from 1, and how many there are.
     pub fn take_of(&self) -> Option<(usize, usize)> {
         let Kind::Audio(path) = &self.kind else { return None };
