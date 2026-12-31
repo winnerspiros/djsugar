@@ -53,6 +53,12 @@ pub struct Edit {
     /// Moved to the song's key, from the key heard in it.
     pub fit_key: bool,
     pub slicing: Slicing,
+    /// Both sides made one; left and right changed over; the wave turned upside down; its resting level
+    /// brought to nought.
+    pub mono: bool,
+    pub swap: bool,
+    pub invert: bool,
+    pub level: bool,
 }
 
 impl Default for Edit {
@@ -69,25 +75,46 @@ impl Default for Edit {
             fit_tempo: false,
             fit_key: false,
             slicing: Slicing::Whole,
+            mono: false,
+            swap: false,
+            invert: false,
+            level: false,
         }
     }
 }
 
-/// What a sample was heard to be: its tempo and key, when found.
+/// What a sample was heard to be: its tempo and key, or the one note it plays, when found.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Heard {
     pub bpm: Option<f64>,
     /// Tonic 0 (C) to 11, and whether minor.
     pub key: Option<(u8, bool)>,
+    /// The note of a sound that is one note (an 808, a kick, a bell): its key, cents after the point.
+    pub note: Option<f32>,
 }
 
-/// Listens to a sample for its tempo and key.
+/// Listens to a sample for its tempo, its key and its one note.
 pub fn hear(s: &Sample) -> Heard {
     let frames: Vec<[f32; 2]> = s.left.iter().zip(&s.right).map(|(l, r)| [*l, *r]).collect();
     let rate = s.rate as u32;
     Heard {
         bpm: sugar_analysis::grid(rate, &frames).map(|g| g.bpm).filter(|b| (40.0..=240.0).contains(b)),
         key: sugar_analysis::key(rate, &frames).map(|k| (k.tonic, k.minor)),
+        note: pitch::note(s, 0, s.len()),
+    }
+}
+
+/// Semitones that fit a sound heard as `heard` to a song in `root` (`minor`). One note goes to the song's
+/// nearest root, the cents it is off with it, so an 808 or a kick is in tune with the song; anything else
+/// goes by its key.
+pub fn fit_shift(heard: Heard, root: u8, minor: bool) -> f32 {
+    match (heard.note, heard.key) {
+        (Some(note), _) => {
+            let up = (f32::from(root % 12) - note).rem_euclid(12.0);
+            if up > 6.0 { up - 12.0 } else { up }
+        }
+        (None, Some(key)) => f32::from(key_shift(key, root, minor)),
+        (None, None) => 0.0,
     }
 }
 
@@ -103,18 +130,57 @@ pub fn key_shift((tonic, minor): (u8, bool), root: u8, song_minor: bool) -> i8 {
     if d > 5 { d - 12 } else { d }
 }
 
+/// Seconds of a sound listened to for a tune: longer is a set, not a take, and is left whole.
+pub const TUNE_MOST: f32 = 600.0;
+
 /// A slice from where each note of the tune in `s` starts to where the next does, the last to the end; the
-/// whole of a sound with no tune in it.
+/// whole of a sound with no tune in it, or too long to be one.
 fn note_slices(s: &Sample) -> Vec<(usize, usize)> {
-    let starts: Vec<usize> = pitch::tune(s).iter().map(|n| n.from).collect();
+    let tune = if s.len() as f32 <= TUNE_MOST * s.rate { pitch::tune(s) } else { Vec::new() };
+    let starts: Vec<usize> = tune.iter().map(|n| n.from).collect();
     let ends = starts.iter().skip(1).copied().chain([s.len()]);
     let cut: Vec<(usize, usize)> = starts.iter().copied().zip(ends).filter(|(a, b)| b > a).collect();
     if cut.is_empty() { vec![(0, s.len())] } else { cut }
 }
 
+/// The part of `s` that sounds, as shares of the whole: from just before it first comes within 48 dB of its
+/// loudest to a little after it last is within 60 dB. The whole of a silent sound.
+pub fn sounding(s: &Sample) -> (f32, f32) {
+    let loud = |i: usize| s.left[i].abs().max(s.right[i].abs());
+    let peak = (0..s.len()).map(loud).fold(0.0f32, f32::max);
+    let first = (0..s.len()).find(|&i| loud(i) > 0.004 * peak);
+    let (Some(first), Some(last)) = (first, (0..s.len()).rfind(|&i| loud(i) > 0.001 * peak)) else { return (0.0, 1.0) };
+    let ms = |m: f32| (m * s.rate / 1000.0) as usize;
+    let n = s.len() as f32;
+    (first.saturating_sub(ms(2.0)) as f32 / n, (last + 1 + ms(10.0)).min(s.len()) as f32 / n)
+}
+
 impl Edit {
     pub fn is_plain(&self) -> bool {
         *self == Edit::default()
+    }
+
+    /// The small changes to a sound's two sides, in the order a desk has them: its resting level taken out, both
+    /// made one, changed over, turned upside down.
+    fn sides(&self, s: &mut Sample) {
+        if self.level {
+            for side in [&mut s.left, &mut s.right] {
+                let rest = (side.iter().map(|x| f64::from(*x)).sum::<f64>() / side.len().max(1) as f64) as f32;
+                side.iter_mut().for_each(|x| *x -= rest);
+            }
+        }
+        if self.mono {
+            for (l, r) in s.left.iter_mut().zip(&mut s.right) {
+                *l = (*l + *r) * 0.5;
+                *r = *l;
+            }
+        }
+        if self.swap {
+            std::mem::swap(&mut s.left, &mut s.right);
+        }
+        if self.invert {
+            s.left.iter_mut().chain(&mut s.right).for_each(|x| *x = -*x);
+        }
     }
 
     /// The sample as edited for a song at `bpm` in `root` (`minor`), with its slices.
@@ -126,8 +192,8 @@ impl Edit {
         if self.reverse {
             out = out.reversed();
         }
-        let shift = f32::from(self.semis)
-            + if self.fit_key { heard.key.map_or(0.0, |k| f32::from(key_shift(k, root, minor))) } else { 0.0 };
+        self.sides(&mut out);
+        let shift = f32::from(self.semis) + if self.fit_key { fit_shift(heard, root, minor) } else { 0.0 };
         let ratio = match heard.bpm {
             Some(from) if self.fit_tempo => from / bpm.max(20.0),
             _ => 1.0,
@@ -176,6 +242,7 @@ impl Edit {
             "reverse": self.reverse, "normalize": self.normalize, "gain": self.gain, "semis": self.semis,
             "fit_tempo": self.fit_tempo, "fit_key": self.fit_key,
             "slicing": Slicing::ALL.iter().position(|s| *s == self.slicing).unwrap_or(0),
+            "mono": self.mono, "swap": self.swap, "invert": self.invert, "level": self.level,
         })
     }
 
@@ -196,6 +263,10 @@ impl Edit {
             fit_tempo: b("fit_tempo"),
             fit_key: b("fit_key"),
             slicing: Slicing::ALL[(u("slicing") as usize).min(Slicing::ALL.len() - 1)],
+            mono: b("mono"),
+            swap: b("swap"),
+            invert: b("invert"),
+            level: b("level"),
         }
     }
 }
@@ -213,11 +284,42 @@ mod tests {
     }
 
     #[test]
+    fn one_note_is_fitted_to_the_songs_nearest_root_cents_and_all() {
+        let note = |n| Heard { note: Some(n), key: Some((4, true)), ..Heard::default() };
+        // An 808 a little sharp of A1 in a song in C goes up to C2; one on F# goes either way, so up.
+        assert!((fit_shift(note(33.2), 0, false) - 2.8).abs() < 1e-4);
+        assert!((fit_shift(note(38.9), 0, true) + 2.9).abs() < 1e-4, "D2 a little flat comes down");
+        assert_eq!(fit_shift(note(42.0), 0, false), 6.0);
+        assert_eq!(fit_shift(note(57.0), 9, true), 0.0, "already the root");
+        assert_eq!(fit_shift(note(57.0), 21, true), 0.0, "whatever octave the root is given in");
+        let chord = Heard { key: Some((2, false)), ..Heard::default() };
+        assert_eq!((fit_shift(chord, 0, false), fit_shift(Heard::default(), 0, false)), (-2.0, 0.0), "the rest by key");
+
+        // Heard and fitted for real: a tone a quarter tone under A2 comes out on the C nearest to it.
+        let rate = 48_000.0;
+        let tone = |key: f32| {
+            let hz = 440.0 * 2f32.powf((key - 69.0) / 12.0);
+            Sample::mono(
+                rate,
+                (0..24_000).map(|i| 0.4 * (std::f32::consts::TAU * hz * i as f32 / rate).sin()).collect(),
+            )
+        };
+        let s = tone(44.5);
+        let heard = hear(&s);
+        assert!(heard.note.is_some_and(|n| (n - 44.5).abs() < 0.05), "{heard:?}");
+        let e = Edit { fit_key: true, ..Edit::default() };
+        let (out, _) = e.apply(&s, heard, 120.0, 0, false);
+        let now = pitch::note(&out, 0, out.len());
+        assert!(now.is_some_and(|n| (n - 48.0).abs() < 0.08), "{now:?}");
+        assert!(out.len().abs_diff(s.len()) < 480, "as long as it was: {}", out.len());
+    }
+
+    #[test]
     fn an_edit_trims_reverses_and_slices_on_the_beat() {
         let rate = 1000.0;
         let s = Sample::mono(rate, (0..4000).map(|i| i as f32 / 4000.0).collect());
         let e = Edit { start: 0.5, reverse: true, slicing: Slicing::Beats, ..Edit::default() };
-        let heard = Heard { bpm: Some(120.0), key: None };
+        let heard = Heard { bpm: Some(120.0), ..Heard::default() };
         let (out, slices) = e.apply(&s, heard, 100.0, 0, false);
         assert_eq!(out.len(), 2000);
         assert!(out.left[0] > out.left[1999], "reversed");
@@ -229,7 +331,7 @@ mod tests {
         let rate = 8000.0;
         let s = Sample::mono(rate, (0..8000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect());
         let e = Edit { fit_tempo: true, ..Edit::default() };
-        let (out, _) = e.apply(&s, Heard { bpm: Some(120.0), key: None }, 60.0, 0, false);
+        let (out, _) = e.apply(&s, Heard { bpm: Some(120.0), ..Heard::default() }, 60.0, 0, false);
         assert!((out.len() as f32 / 16_000.0 - 1.0).abs() < 0.01, "{}", out.len());
     }
 
@@ -264,6 +366,39 @@ mod tests {
         let hush = Sample::mono(rate, vec![0.0; 4800]);
         assert_eq!(e.apply(&hush, Heard::default(), 120.0, 0, false).1, [(0, 4800)], "no tune: the whole");
         assert_eq!(Edit::from_json(&e.to_json()), e);
+    }
+
+    #[test]
+    fn the_sides_are_levelled_made_one_changed_over_and_turned_over() {
+        let s = Sample::stereo(1000.0, vec![0.6, 0.2, 0.6, 0.2], vec![-0.1, -0.1, 0.1, 0.1]);
+        let made = |e: Edit| e.apply(&s, Heard::default(), 120.0, 0, false).0;
+        let near = |got: &[f32], want: [f32; 4]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+        let level = made(Edit { level: true, ..Edit::default() });
+        assert!(near(&level.left, [0.2, -0.2, 0.2, -0.2]) && near(&level.right, [-0.1, -0.1, 0.1, 0.1]));
+        let mono = made(Edit { mono: true, ..Edit::default() });
+        assert!(near(&mono.left, [0.25, 0.05, 0.35, 0.15]) && mono.left == mono.right);
+        let swap = made(Edit { swap: true, invert: true, ..Edit::default() });
+        assert!(near(&swap.left, [0.1, 0.1, -0.1, -0.1]) && near(&swap.right, [-0.6, -0.2, -0.6, -0.2]));
+        let all = Edit { level: true, mono: true, swap: true, invert: true, ..Edit::default() };
+        assert!(near(&made(all).right, [-0.05, 0.15, -0.15, 0.05]), "levelled first, then made one");
+        assert_eq!(Edit::from_json(&all.to_json()), all);
+        assert!(!all.is_plain() && !Edit::from_json(&json!({})).mono, "an older file has none of them");
+    }
+
+    #[test]
+    fn the_part_that_sounds_is_found_with_a_little_room() {
+        let rate = 48_000.0;
+        // A second of hiss far below the sound, half a second of sound that dies away, a second of nothing.
+        let mut sound: Vec<f32> = (0..48_000).map(|i| if i % 2 == 0 { 0.0002 } else { -0.0002 }).collect();
+        sound.extend((0..24_000).map(|i| 0.5 * (i as f32 * 0.05).sin() * (-(i as f32) / 4000.0).exp()));
+        sound.extend(vec![0.0; 48_000]);
+        let (from, to) = sounding(&Sample::mono(rate, sound));
+        let (from, to) = (from * 120_000.0, to * 120_000.0);
+        assert!((47_800.0..=48_010.0).contains(&from), "just before the sound: {from}");
+        assert!((60_000.0..=73_000.0).contains(&to), "where it has died away, not where it is loud: {to}");
+        assert_eq!(sounding(&Sample::mono(rate, vec![0.0; 100])), (0.0, 1.0));
+        assert_eq!(sounding(&Sample::mono(rate, Vec::new())), (0.0, 1.0));
+        assert_eq!(sounding(&Sample::mono(rate, vec![0.5; 100])), (0.0, 1.0), "all of it sounds");
     }
 
     #[test]

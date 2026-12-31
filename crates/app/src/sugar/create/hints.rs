@@ -670,6 +670,12 @@ fn sound(t: Sp) -> Hint {
         Sp::Tags | Sp::Tag(_) | Sp::Mine(_) => "Lists the presets that have this tag",
         Sp::Clear => "Lists everything again",
         Sp::Untag(_) => "Takes your tag off the preset",
+        Sp::More => "More tools for the sound",
+        Sp::TrimSilence => "Takes the silence off both ends",
+        Sp::Mono => "The same sound on both sides",
+        Sp::SwapSides => "Left and right trade places",
+        Sp::Invert => "Turns the wave upside down",
+        Sp::Level => "Takes out a constant push to one side of the wave",
         Sp::Partials => "Plays the sound at any speed on any key",
         Sp::Grains => "Plays the sound as a cloud of small grains",
         #[allow(unreachable_patterns, reason = "a control added elsewhere is still read")]
