@@ -230,11 +230,7 @@ impl Options {
             }
             Parts::Channels => channels
                 .map(|c| Piece { name: p.channels[c].name.clone(), channels: vec![c], ..Piece::default() })
-                .chain(audio.iter().map(|&t| Piece {
-                    name: track_name(p, t),
-                    tracks: vec![t],
-                    ..Piece::default()
-                }))
+                .chain(audio.iter().map(|&t| Piece { name: track_name(p, t), tracks: vec![t], ..Piece::default() }))
                 .collect(),
             Parts::Strips => {
                 let mut by: Vec<Piece> = p
@@ -886,7 +882,6 @@ mod tests {
         }
         p.strips[3].solo = true;
         assert_eq!(heard_on(&p, c), [3], "with its strip alone heard, so is the snare");
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

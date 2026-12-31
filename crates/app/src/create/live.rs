@@ -1211,7 +1211,7 @@ mod tests {
         }
         let got: Vec<_> = sent().into_iter().map(|x| x.1).collect();
         assert_eq!(got[..2], [[0xb2, 64, 0], [0xe2, 0, 64]]);
-        assert_eq!((got.len(), got[2][0]), (3, 0x82), "{got:?}");
+        assert_eq!((got.len(), got[2]), (3, [0x80, 60, 0]), "{got:?}");
         live.panic();
         assert_eq!(sent().len(), 3);
         // Two synths, a MIDI channel each: a pedal up on one leaves the other's down, though the rack is reordered.

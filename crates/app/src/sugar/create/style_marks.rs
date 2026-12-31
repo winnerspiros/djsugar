@@ -138,30 +138,6 @@ fn roll(t: pianoroll::Pr) -> Option<(Icon, u8)> {
     })
 }
 
-fn pads(t: Pd) -> Option<(Icon, u8)> {
-    Some(match t {
-        Pd::Reverse => (Icon::Reverse, 1),
-        Pd::Held => (Icon::Length, 1),
-        Pd::Mute => (Icon::Mute, 1),
-        Pd::Solo => (Icon::Solo, 1),
-        Pd::Swap => (Icon::Rotate, 1),
-        Pd::Copy => (Icon::Clone, 1),
-        Pd::Clear | Pd::RemoveLayer => (Icon::Delete, 1),
-        Pd::Order | Pd::Layer(_) => (Icon::Stems, 1),
-        Pd::AddPicked => (Icon::Plus, 0),
-        Pd::AddDrum => (Icon::Drum, 0),
-        Pd::NextDrum => (Icon::Next, 0),
-        Pd::Chop | Pd::ChopOpen | Pd::CutHere => (Icon::Split, 2),
-        Pd::Hits => (Icon::Steps, 2),
-        Pd::Equal => (Icon::Rack, 2),
-        Pd::Join => (Icon::Link, 2),
-        Pd::Fit => (Icon::Fit, 2),
-        Pd::ToNotes => (Icon::Piano, 2),
-        Pd::Rename => (Icon::Pencil, 1),
-        _ => return None,
-    })
-}
-
 fn song(t: playlist::Sg) -> Option<(Icon, u8)> {
     use super::playlist_menu::Menu;
     use playlist::{Ct, Mk, Sg, Tool, Tr};
