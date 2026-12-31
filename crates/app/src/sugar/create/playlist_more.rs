@@ -157,6 +157,8 @@ pub enum Mo {
     Loop(u8),
     /// The chosen audio clips of the leading clip's song started on the nearest bar line of the song itself.
     OnBar,
+    /// The project given the leading audio clip's own tempo and key: the song follows the sound.
+    Lead,
     /// The chosen audio clips' sounds said to be so many bars long, and fitted to the song by that.
     Bars(u8),
     /// The chosen clips deleted, and what comes after them on their tracks moved up to where they were.
@@ -219,6 +221,7 @@ impl Create {
             Mo::Marks => return self.mark_sections(s),
             Mo::Loop(n) => return self.keep_loop(s, usize::from(n)),
             Mo::OnBar => return self.start_on_bar(s, &v),
+            Mo::Lead => return self.follow_clip(s),
             Mo::Bars(n) => return self.bars_long(s, &v, n),
             Mo::Close => return self.close_gap(s, &v),
         };
@@ -412,6 +415,37 @@ impl Create {
             c.set_ticks(c.at_ticks(), c.len_ticks(), on);
         }
         say(s, clips_of(moved.len()) + " started on a bar of the song");
+    }
+
+    /// Gives the song the leading audio clip's own tempo and key, as the library or a listen knows them: the clip
+    /// then plays as it is, at its own speed and pitch, and everything else is made to it.
+    fn follow_clip(&mut self, s: &mut State) {
+        let Some(i) = self.clip.filter(|&i| matches!(self.project.clips[i].kind, Kind::Audio(_))) else { return };
+        let Kind::Audio(path) = self.project.clips[i].kind.clone() else { return };
+        let said = self.project.clips[i].tempo;
+        let tempo = Some(said).filter(|t| *t > 0.0).or_else(|| self.own_tempo(&path));
+        let tempo = tempo.filter(|t| (LOOP_TEMPOS.0..=LOOP_TEMPOS.1).contains(&f64::from(*t)));
+        let kept = crate::library::meta_cache::get(&path).and_then(|m| m.key.map(|k| (k.tonic, k.minor)));
+        let key = kept.or_else(|| self.list.waves.heard(&path)?.1);
+        if tempo.is_none() && key.is_none() {
+            return say(s, "Neither its tempo nor its key is known yet: try again when it has been listened to".into());
+        }
+        self.edit();
+        let p = &mut self.project;
+        let mut told = Vec::new();
+        if let Some(bpm) = tempo {
+            p.bpm = bpm;
+            (p.clips[i].fit, p.clips[i].tempo) = (true, bpm);
+            told.push(format!("{bpm:.0} BPM"));
+        }
+        if let Some((tonic, minor)) = key {
+            let mode = if minor { "Minor" } else { "Major" };
+            (p.root, p.scale) = (tonic % 12, crate::create::SCALES.iter().position(|x| x.0 == mode).unwrap_or(p.scale));
+            p.clips[i].pitch = 0.0;
+            told.push(format!("{} {}", crate::create::NAMES[usize::from(tonic % 12)], mode.to_lowercase()));
+        }
+        let later = if p.tempo.is_empty() { "" } else { "; the tempo lane's own changes still stand" };
+        say(s, format!("The song is at {}, as it is{later}", told.join(" in ")));
     }
 
     /// Takes the sound of each audio clip among `v` to be `bars` bars long where the clip stands: its tempo follows
@@ -886,6 +920,7 @@ impl Create {
             Kind::Audio(path) => {
                 out.push(row("Full level", false, Sg::More(Mo::Level)));
                 out.push(row("A line from its loudness", false, Sg::More(Mo::Follow)));
+                out.push(row("The song takes its tempo and key", false, Sg::More(Mo::Lead)));
                 if self.list.waves.peek(path).is_some() {
                     out.push(more("Its length in bars", Menu::More(Page::Bars)));
                 }

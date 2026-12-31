@@ -236,7 +236,7 @@ fn whatever_is_done_to_whatever_song_is_one_step_of_undo_and_leaves_it_whole() {
             21 => Mo::Bars(1 << roll(5)),
             22 => Mo::Chop(Grid::Sections),
             23 => Mo::Strip,
-            24 => [Mo::Loop(0), Mo::OnBar][roll(2) as usize],
+            24 => [Mo::Loop(0), Mo::OnBar, Mo::Lead][roll(3) as usize],
             25 => Mo::Follow,
             26 => Mo::Only,
             27 => Mo::Unmute,
@@ -1041,6 +1041,15 @@ fn a_loop_said_to_be_so_many_bars_long_is_fitted_to_the_song_by_its_length() {
     pick(&mut s, Menu::More(Page::Bars), Mo::Bars(4));
     let c = s.create.project.clips[0].clone();
     assert_eq!((c.tempo, c.len), (240.0, 64), "four bars, from one: four times the steps");
+    // The song can take the tempo the loop is taken to have: 240, and the loop plays as it is.
+    assert_eq!(s.create.project.bpm, 120.0);
+    pick(&mut s, Menu::Clip, Mo::Lead);
+    assert_eq!(
+        (s.create.project.bpm, s.create.project.clips[0].tempo, s.create.project.clips[0].len),
+        (240.0, 240.0, 64)
+    );
+    s.create_key(Key::Char('z'), CTRL);
+    assert_eq!(s.create.project.bpm, 120.0);
     // In three four a bar is twelve steps, and the same sound a faster loop for as many bars.
     s.create.project.sig = (3, 4);
     pick(&mut s, Menu::More(Page::Bars), Mo::Bars(2));
