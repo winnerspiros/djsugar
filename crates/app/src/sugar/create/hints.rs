@@ -108,6 +108,7 @@ pub(super) fn hint(t: Cr) -> Hint {
         Cr::Wave(t) => (wave(t), ""),
         Cr::Audio(t) => (audio(t), ""),
         Cr::Pads(t) => super::pads::hint(t),
+        Cr::Zones(t) => super::zones::hint(t),
         Cr::Edit(t) => super::edit::hints::hint(t),
         Cr::Rec(t) => rec(t),
     }

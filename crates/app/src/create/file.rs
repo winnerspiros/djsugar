@@ -101,6 +101,7 @@ impl Sound {
             Sound::Sample(p, e) if e.is_plain() => json!({"sample": p.to_string_lossy()}),
             Sound::Sample(p, e) => json!({"sample": p.to_string_lossy(), "edit": e.to_json()}),
             Sound::Kit(k) => json!({"kit": k}),
+            Sound::Zones(m) => json!({"zones": m}),
             Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
             Sound::Table(p) => json!({"table": p.to_string_lossy()}),
             Sound::Wave(w) => json!({"wavetable": tables::to_text(w)}),
@@ -120,6 +121,8 @@ impl Sound {
             Sound::Sample(p.into(), v.get("edit").map(sound::Edit::from_json).unwrap_or_default())
         } else if let Some(k) = v.get("kit") {
             Sound::Kit(serde_json::from_value(k.clone()).unwrap_or_default())
+        } else if let Some(m) = v.get("zones") {
+            Sound::Zones(serde_json::from_value(m.clone()).unwrap_or_default())
         } else if let Some(p) = v.get("multi").and_then(Value::as_str) {
             Sound::Multi(p.into(), v.int("of") as u16)
         } else if let Some(p) = v.get("table").and_then(Value::as_str) {
@@ -787,6 +790,10 @@ mod tests {
         sheet.duplicate(0);
         sheet.draw(1, (0.0, -1.0), (0.5, 0.25));
         p.add_channel("Drawn", Sound::Wave(Arc::new(sheet)));
+        let mut map = pads::Map::default();
+        map.add("Low", pads::Source::File("/music/low.wav".into()), 36);
+        map.add("High", pads::Source::Of { file: "/music/piano.sf2".into(), preset: 1, sound: 4 }, 72);
+        p.add_channel("Own keys", Sound::Zones(map));
         p.add_channel("Voice cloud", Sound::Grains("/music/voice.wav".into()));
         p.add_channel("Voice apart", Sound::Partials("/music/voice.wav".into()));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
