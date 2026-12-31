@@ -88,6 +88,8 @@ impl Wheels {
             MODULATION => set(&mut self.mods, at, v),
             101 => self.aimed.0 = v,
             100 => self.aimed.1 = v,
+            // Another maker's own parameter is aimed at: data entry is no longer the wheel's.
+            98 | 99 => self.aimed = (127, 127),
             6 if self.aimed == (0, 0) => {
                 self.range = f32::from(v.max(1));
                 if !self.bends.is_empty() {
@@ -294,6 +296,16 @@ mod tests {
         let n = w.onto(vec![Note::new(0, 96, 60, 100)]);
         let got: Vec<_> = n.iter().map(|n| (n.at, n.len, n.pitch, n.fine, n.slide, n.modulation)).collect();
         assert_eq!(got, [(0, 54, 60, -25, false, 90), (54, 42, 62, 0, true, 90)]);
+        // Vibrato is no string of notes, and another parameter's data no range.
+        let mut w = Wheels::default();
+        for (cc, v) in [(101, 0), (100, 0), (99, 1), (98, 8), (6, 40)] {
+            w.control(0, cc, v);
+        }
+        for k in 0..48u32 {
+            let [l, h] = wheel((k as f32 * 0.8).sin(), 2);
+            w.wheel(k * 2, l, h);
+        }
+        assert_eq!(w.onto(vec![Note::new(0, 96, 60, 100)]).len(), 1);
         // An octave's range, as the file sets it.
         let mut w = Wheels::default();
         for (cc, v) in [(101, 0), (100, 0), (6, 12)] {
