@@ -936,8 +936,23 @@ fn chords_are_written_along_the_song_as_markers_and_played_on_a_channel() {
     let long = Clip::new(4, 0, 128, Kind::Pattern(0));
     assert_eq!(cuts(&s.create.project, &long, Grid::Marks, 96), [16 * STEP, 32 * STEP, 96 * STEP]);
     s.create.project.markers.pop();
-    s.create.project.markers[1].name = "Verse Am".into();
-    assert_eq!(arrange::next_section(&s.create.project), 2, "after a verse, with chords after its marker: the build");
+    let kept = s.create.project.clone();
+    s.create.project.markers[1].name = "Drop Am".into();
+    s.create.project.markers[2].name = "F".into();
+    assert_eq!(arrange::next_section(&s.create.project), 4, "after a drop, with chords after its marker: the break");
+    // Built where a chord stands already, the section keeps it; and a marker with no name is no chord's to take.
+    assert_eq!(arrange::add_next(&mut s.create.project, 0), "Break");
+    assert_eq!(s.create.project.markers[4].name, "Break C", "at step 64, where C stood");
+    s.create.project.markers.insert(0, Marker { at: 0, name: String::new() });
+    assert_eq!(arrange::section_name("Verse Am "), "Verse");
+    pick(&mut s, Menu::More(Page::Chords), Mo::NoChords);
+    let left: Vec<(u32, &str)> = s.create.project.markers.iter().map(|m| (m.at, m.name.as_str())).collect();
+    assert_eq!(left, [(0, ""), (16, "Drop"), (64, "Break")]);
+    // The first section has nowhere earlier to go: asked to, it keeps no step of undo.
+    let steps = s.create.history.depth();
+    s.with_create(|c, s| c.press(s, Cr::Song(Sg::Marker(0, super::super::playlist::Mk::Earlier))));
+    assert_eq!(s.create.history.depth(), steps);
+    s.create.project = kept;
 
     // Played on the open channel: a pattern of its own, each chord held to the next marker.
     s.create.project.add_channel("Keys", Sound::Synth { wave: 0, attack: 4, release: 80, glide: 0 });
@@ -1100,6 +1115,14 @@ fn a_loop_said_to_be_so_many_bars_long_is_fitted_to_the_song_by_its_length() {
     pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
     let c = s.create.project.clips[0].clone();
     assert_eq!((s.create.project.bpm, c.fit, c.at, c.len), (60.0, true, 16, 16), "the same sound, in fewer steps");
+    // Fitted by hand with no tempo said, at double speed, and 120 heard in it: the song takes what was heard, and
+    // at plain speed the clip takes twice the steps for the sound it played.
+    let Kind::Audio(path) = c.kind.clone() else { panic!("a sound") };
+    s.create.list.waves.tell(&path, (Some(120.0), None));
+    (s.create.project.clips[0].tempo, s.create.project.clips[0].speed) = (0.0, 2.0);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
+    let c = s.create.project.clips[0].clone();
+    assert_eq!((s.create.project.bpm, c.tempo, c.speed, c.len), (120.0, 120.0, 1.0, 32));
     let _ = std::fs::remove_dir_all(dir);
 }
 

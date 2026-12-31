@@ -348,6 +348,8 @@ pub struct Part {
     pub notes: Vec<Note>,
     /// The controllers that move while it plays.
     pub rides: Vec<Ride>,
+    /// The MIDI channel it came on, from 0.
+    pub channel: u8,
 }
 
 /// A MIDI file as read, in our ticks.
@@ -547,6 +549,7 @@ fn read_track(body: &[u8], ours: &impl Fn(u64) -> u32, leads: bool, file: &mut F
         }
         s.part.notes.sort_by_key(|n| (n.at, n.pitch));
         s.part.drums = c == usize::from(DRUMS);
+        s.part.channel = c as u8;
         if !s.part.drums {
             s.part.rides = s.wheels.rides(s.part.notes[0].at);
             s.part.notes = s.wheels.onto(s.part.notes);

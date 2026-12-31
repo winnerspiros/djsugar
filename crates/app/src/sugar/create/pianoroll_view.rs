@@ -302,7 +302,8 @@ impl Create {
         }
         for (k, knob) in knobs.iter().enumerate() {
             let mut at = cell(k + first);
-            if tool.idea_knob() == Some(k) {
+            // In a window too small for both, the knob keeps the cell.
+            if tool.idea_knob() == Some(k) && at.w >= TOUCH * 2.0 + S1 {
                 at.w -= TOUCH + S1;
                 let b = Rect::new(at.x + at.w + S1, at.y, TOUCH, TOUCH);
                 kit::icon_button(p, s, b, kit::Icon::Dice, Look::Plain, t(Pr::Another));
@@ -561,7 +562,8 @@ impl Create {
                 let made = tool.presets().iter().enumerate();
                 let made: Vec<Entry> = made.map(|(k, p)| one(p.0, false, Pr::Preset(k as u8))).collect();
                 let n = made.len();
-                let mine = roll.presets.iter().enumerate();
+                // As many as a button can name.
+                let mine = roll.presets.iter().enumerate().take(256usize.saturating_sub(n));
                 let mut mine: Vec<Entry> =
                     mine.map(|(k, p)| one(&p.0, roll.forget, Pr::Preset((n + k) as u8))).collect();
                 mine.push(one("Keep these knobs", false, Pr::KeepKnobs));

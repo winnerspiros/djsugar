@@ -2777,6 +2777,7 @@ fn tour(p: &mut Painter, s: &mut State, w: f32, h: f32) {
 
 /// The height of a toast and of the download's panel, and the room left between them.
 const TOAST_H: f32 = 36.0;
+const TOAST: Style = Style::new(13.0, Weight::Semibold, TEXT);
 const GETTING_H: f32 = 44.0;
 const NOTICE_GAP: f32 = 8.0;
 
@@ -2809,24 +2810,27 @@ fn notices(p: &mut Painter, s: &mut State, w: f32, h: f32, clear: f32, got: Opti
         getting(p, w, y, got);
     }
     if let Some(y) = t {
-        // Create's buttons line its foot: what it says stands under its bars.
-        let y = if s.view == View::Create { s.create.notice_top().min(y) } else { y };
-        toast(p, s, w, y);
+        // Create's buttons line its foot: what it says stands by its bars.
+        let long = s.toast.as_ref().map_or(0.0, |t| p.text_width(TOAST, &t.0)) + 48.0;
+        let room = s.create.notice_room(long);
+        let room = if s.view == View::Create && room.y <= y { room } else { Rect::new(0.0, y, w, TOAST_H) };
+        toast(p, s, room);
     }
 }
 
-fn toast(p: &mut Painter, s: &mut State, w: f32, y: f32) {
+/// The last toast, centred in `room` at its top.
+fn toast(p: &mut Painter, s: &mut State, room: Rect) {
     let Some((msg, at)) = s.toast.clone() else { return };
     let age = at.elapsed();
     let left = crate::state::TOAST.saturating_sub(age).as_secs_f32();
     let alpha = (left.min(0.5) * 2.0 * 255.0) as u32;
-    let st = Style::new(13.0, Weight::Semibold, fade(TEXT, alpha));
+    let st = Style { colour: fade(TEXT, alpha), ..TOAST };
     // A toast for Remove all carries one tap that puts the list back.
     let undo = s.queue_undo.as_ref().is_some_and(|u| u.1 == at);
     let ust = Style::new(13.0, Weight::Semibold, fade(theme::AUTOMIX, alpha));
     let uw = if undo { p.text_width(ust, "Undo") + 24.0 } else { 0.0 };
-    let tw = p.text_width(st, &msg).min(w - 48.0 - uw);
-    let r = Rect::new((w - tw - uw) * 0.5 - 16.0, y, tw + uw + 32.0, TOAST_H);
+    let tw = p.text_width(st, &msg).min(room.w - 48.0 - uw);
+    let r = Rect::new(room.x + (room.w - tw - uw) * 0.5 - 16.0, room.y, tw + uw + 32.0, TOAST_H);
     p.layer();
     p.outlined(r.x, r.y, r.w, r.h, 18.0, fade(theme::MENU, alpha), 1.0, fade(theme::MENU_BORDER, alpha));
     // A hair over its own width, or rounding would cut words that fit.
@@ -2834,7 +2838,7 @@ fn toast(p: &mut Painter, s: &mut State, w: f32, y: f32) {
     if undo {
         let ux = r.x + 16.0 + tw + 24.0;
         p.text(ux, r.y + 23.0, ust, "Undo");
-        hit(s, Rect::new(ux - 12.0, y + TOAST_H * 0.5 - 24.0, uw + 12.0, 48.0), Target::QueueUndo);
+        hit(s, Rect::new(ux - 12.0, room.y + TOAST_H * 0.5 - 24.0, uw + 12.0, 48.0), Target::QueueUndo);
     }
 }
 

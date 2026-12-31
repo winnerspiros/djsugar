@@ -453,12 +453,17 @@ impl Create {
         match m {
             Mk::Rename => return self.rename(s, Named::Marker(i)),
             Mk::Go => return self.go(s, from),
-            _ => self.edit(),
+            _ => {}
         }
         // The sections before and after it: chords' flags between them are passed over.
         let starts = |k: &usize| arrange::starts_section(&self.project.markers[*k].name);
         let (before, after) = ((0..i).rev().find(starts), (i + 1..self.project.markers.len()).find(starts));
         let near = [before.map(|k| self.project.markers[k].at), after.and_then(|k| self.section_of(k)).map(|x| x.1)];
+        // The first section has nowhere earlier to go, the last nowhere later: nothing is done, and no step kept.
+        if matches!((m, near), (Mk::Earlier, [None, _]) | (Mk::Later, [_, None])) {
+            return;
+        }
+        self.edit();
         let lines: Vec<u32> = [from, to].into_iter().chain(near.into_iter().flatten()).collect();
         if matches!(m, Mk::Double | Mk::Earlier | Mk::Later | Mk::Cut) {
             self.pin_fills(&self.clips_over(&lines));

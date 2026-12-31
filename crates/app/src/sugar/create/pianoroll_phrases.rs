@@ -54,7 +54,7 @@ fn is_midi(path: &Path) -> bool {
 /// `notes` from their first one's start as a MIDI file of one track at `bpm`, in our ticks. A note's colour is
 /// its MIDI channel, as FL Studio writes them; muted notes are left out.
 fn midi_of(notes: &[Note], bpm: f32) -> Vec<u8> {
-    let from = notes.iter().map(|n| n.at).min().unwrap_or(0);
+    let from = notes.iter().filter(|n| !n.mute).map(|n| n.at).min().unwrap_or(0);
     // (tick, on, key, velocity, channel): at one tick the offs come first.
     let mut ev: Vec<(u32, bool, u8, u8, u8)> = Vec::with_capacity(notes.len() * 2);
     for n in notes.iter().filter(|n| !n.mute) {
@@ -101,7 +101,12 @@ pub fn keep_midi(name: &str, notes: &[Note], bpm: f32) -> Result<PathBuf, String
 pub fn read(path: &Path) -> Option<Vec<Note>> {
     if is_midi(path) {
         let file = midi::read(&std::fs::read(path).ok()?)?;
-        let mut notes: Vec<Note> = file.parts.into_iter().flat_map(|p| p.notes).take(MOST).collect();
+        // A channel is a note colour, as it was written; one past the colours there are is the channel's own.
+        let coloured = |p: midi::Part| {
+            let colour = if usize::from(p.channel) < crate::create::COLOURS.len() { p.channel } else { 0 };
+            p.notes.into_iter().map(move |n| Note { colour, ..n })
+        };
+        let mut notes: Vec<Note> = file.parts.into_iter().flat_map(coloured).take(MOST).collect();
         let from = notes.iter().map(|n| n.at).min()?;
         notes.iter_mut().for_each(|n| n.at -= from);
         notes.sort_by_key(|n| (n.at, n.pitch));
@@ -152,6 +157,11 @@ mod tests {
         let back = read(&path).expect("read back");
         let plain: Vec<_> = back.iter().map(|n| (n.at, n.len, n.pitch, n.vel)).collect();
         assert_eq!(plain, [(0, 24, 60, 90), (20_000, 300, 72, 127)], "from its first note, the muted one left out");
+        assert_eq!(back.iter().map(|n| n.colour).collect::<Vec<_>>(), [0, 3], "each note has its colour again");
+        // A muted note before the first that sounds leaves no silence at the file's start.
+        let late = [Note { mute: true, ..Note::new(0, 24, 60, 90) }, Note::new(960, 24, 62, 90)];
+        let first = midi::read(&midi_of(&late, 120.0)).and_then(|f| Some(f.parts.first()?.notes.first()?.at));
+        assert_eq!(first, Some(0));
         assert!(list().iter().any(|p| p.0 == "Lead 1.mid") && list().len() == 2);
         std::fs::write(here.join("create/Phrases/Other.MID"), &bytes).unwrap();
         assert!(list().iter().any(|p| p.0 == "Other.mid" && read(&p.1).is_some()), "one put in the folder");

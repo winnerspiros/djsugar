@@ -433,15 +433,26 @@ impl Create {
         let Some(bpm) = tempo else {
             return say(s, "Its tempo is not known yet: try again when it has been listened to".into());
         };
+        // It is given the steps the same sound takes at the new tempo and plain speed: by what a step played of it
+        // till now, as its picture is drawn; with its sound not read or not listened to yet, by its own speed and
+        // the song's tempo.
+        let answered = self.list.waves.heard(&path).is_some();
+        let c = &self.project.clips[i];
+        let by = match self.list.waves.get(&path, c.fit) {
+            (Some(w), heard) if !c.fit || c.tempo > 0.0 || answered => {
+                let was = playlist_wave::frames_per_step(&self.project, c, &w, heard);
+                was * f64::from(bpm) / (15.0 * f64::from(w.rate())).max(1e-9)
+            }
+            _ => {
+                let old = f64::from(self.project.bpm_at(c.at as f32)).max(1.0);
+                f64::from(c.speed) * if c.fit { 1.0 } else { f64::from(bpm) / old }
+            }
+        };
         self.edit();
         let p = &mut self.project;
-        // Fitted, it took the steps of its own beats at its own speed; not fitted, those its sound takes at the
-        // song's old tempo. It is given the steps the same sound takes at the new tempo and plain speed.
-        let old = f64::from(p.bpm_at(p.clips[i].at as f32)).max(1.0);
         let c = &mut p.clips[i];
-        let by = f64::from(c.speed) * if c.fit { 1.0 } else { f64::from(bpm) / old };
         let scaled = |t: u32| (f64::from(t) * by).round() as u32;
-        c.set_ticks(c.at_ticks(), scaled(c.len_ticks()), scaled(c.offset_ticks()));
+        c.set_ticks(c.at_ticks(), scaled(c.len_ticks()).max(1), scaled(c.offset_ticks()));
         c.fades = (scaled(c.fades.0 * STEP) / STEP, scaled(c.fades.1 * STEP) / STEP);
         (c.fit, c.tempo, c.speed) = (true, bpm, 1.0);
         p.bpm = bpm;
