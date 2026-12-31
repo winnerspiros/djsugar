@@ -133,9 +133,13 @@ fn append(p: &mut Project, from: usize, s: usize, track: usize) {
     let mut clip = Clip::new(track, at, len, Kind::Pattern(pat));
     clip.colour = (s % 8) as u8 + 1;
     p.clips.push(clip);
+    // A chord written there already stays, after the section's name.
+    let was = p.markers.iter().find(|m| m.at == at);
+    let chord = was.and_then(|m| m.name.split_whitespace().next_back()).filter(|w| chord_word(w).is_some());
+    let name = chord.map_or_else(|| name.to_owned(), |c| format!("{name} {c}"));
     p.markers.retain(|m| m.at != at);
     let i = p.markers.partition_point(|m| m.at < at);
-    p.markers.insert(i, Marker { at, name: name.into() });
+    p.markers.insert(i, Marker { at, name });
 }
 
 /// Replaces the open arrangement with a whole song grown from pattern `from`.
@@ -182,6 +186,7 @@ pub fn chord_word(word: &str) -> Option<(u8, &str)> {
 /// A marker's name without the chord it ends in: the section it names, if any. Chords are written along the song
 /// on its markers.
 pub fn section_name(name: &str) -> &str {
+    let name = name.trim_end();
     let chord = name.split_whitespace().next_back().and_then(chord_word);
     match (chord, name.rsplit_once(char::is_whitespace)) {
         (Some(_), Some((section, _))) => section.trim_end(),
