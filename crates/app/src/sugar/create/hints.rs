@@ -581,6 +581,7 @@ fn mix(t: Mx) -> Hint {
         Mx::Do(Tool::Left | Tool::Right) => ("Moves the strip", "Alt Left, Right"),
         Mx::Do(Tool::Copy) => ("Copies the strip's effects", "Ctrl C"),
         Mx::Do(Tool::Paste) => ("Puts the copied effects here", "Ctrl V"),
+        Mx::Do(Tool::Bounce) => ("The strip as an audio clip on the song, playing in its place", ""),
         Mx::Cross(..) => ("Joins the row to the column, or parts them", ""),
         Mx::Ground(_) => ("Drag to scroll", ""),
         Mx::Loud(_) => ("Measures the master and makes it as loud as it should be", ""),
