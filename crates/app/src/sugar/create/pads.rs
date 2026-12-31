@@ -64,6 +64,8 @@ pub enum Pd {
     /// The sound picked in the browser, or the open channel's, cut across the pads of a new channel.
     Chop,
     ChopOpen,
+    /// The sound picked, cut across the pads of this kit that are free.
+    ChopHere,
     CutHere,
     Join,
     Fit,
@@ -216,7 +218,8 @@ pub struct Panel {
     /// Looks made, the newest last; None for a sound that would not open.
     looks: Vec<(Source, Option<Look>)>,
     looking: Option<(Source, Slot<Option<Look>>)>,
-    chopping: Option<(String, Slot<Chopped>)>,
+    /// The sound being cut: its name, the channel whose free pads it goes on by its id, and it once it is.
+    chopping: Option<(String, Option<u16>, Slot<Chopped>)>,
     /// The wave as last drawn and the shares of the sound at its sides.
     wave: Rect,
     seen: (f32, f32),
@@ -472,13 +475,17 @@ impl Create {
                 self.pads.layer = layer.saturating_sub(1);
             }
             Pd::Chop => match self.picked.clone() {
-                Some((name, path)) => self.chop(s, name, path),
+                Some((name, path)) => self.chop(s, name, path, None),
+                None => say(s, "Pick a song or a stem in Browse first".into()),
+            },
+            Pd::ChopHere => match self.picked.clone() {
+                Some((name, path)) => self.chop(s, name, path, Some(self.channel)),
                 None => say(s, "Pick a song or a stem in Browse first".into()),
             },
             Pd::ChopOpen => {
                 let open = self.project.channels.get(self.channel);
                 if let Some((name, Sound::Sample(path, _))) = open.map(|c| (c.name.clone(), c.sound.clone())) {
-                    self.chop(s, name, path);
+                    self.chop(s, name, path, None);
                 }
             }
             Pd::CutHere => {
@@ -493,8 +500,8 @@ impl Create {
             }
             Pd::Join => {
                 self.edit();
-                if self.kit_mut().is_some_and(|k| k.join(i)) {
-                    self.choose_pad(i - 1);
+                if let Some(before) = self.kit_mut().and_then(|k| k.join(i)) {
+                    self.choose_pad(before);
                 }
             }
             Pd::Fit => {
@@ -677,6 +684,10 @@ impl Create {
         self.pads.chosen = i.min(PADS - 1);
         self.pads.bank = (self.pads.chosen / BANK) as u8;
         self.pads.layer = 0;
+        // A slice of another loop has that one open to work on.
+        if self.kit_mut().is_some_and(|k| k.open_loop(i)) {
+            self.pads.view = None;
+        }
     }
 
     /// Hears a key a keyboard plays on `channel`: its pad lights up, or takes the key when one was asked for.
@@ -812,11 +823,11 @@ impl Create {
         self.add_layer(s, name, source);
     }
 
-    /// Puts the file `f` on the chosen pad, or cuts it across new ones where slices are shown; let go over a
+    /// Puts the file `f` on the chosen pad, or cuts it across the free ones where slices are shown; let go over a
     /// multi-sample, it is a channel of its own.
     pub(super) fn onto_chosen_pad(&mut self, s: &mut State, f: &Path) {
         if self.kit().is_some() && self.pads.page == SLICES {
-            self.chop(s, stem(f), f.to_owned());
+            self.chop(s, stem(f), f.to_owned(), Some(self.channel));
         } else if self.kit().is_some() {
             self.add_layer(s, &stem(f), Source::File(f.to_owned()));
         } else {
@@ -873,13 +884,15 @@ impl Create {
         chip(p, s, r, "To pads", self.pads.chopping.is_some(), Cr::Pads(Pd::ChopOpen)) + 6.0
     }
 
-    fn chop(&mut self, s: &mut State, name: String, path: PathBuf) {
+    /// Cuts the sound at `path` across the pads of a new channel, or the free ones of channel `onto`.
+    fn chop(&mut self, s: &mut State, name: String, path: PathBuf, onto: Option<usize>) {
         if self.pads.chopping.is_some() {
             return;
         }
+        let onto = onto.and_then(|c| self.project.engine_ids().0.get(c).copied());
         let sense = self.pads.sense;
         say(s, format!("Cutting {name} across the pads"));
-        self.pads.chopping = Some((name, aside("create-chop", move || pads::chop(&path, sense))));
+        self.pads.chopping = Some((name, onto, aside("create-chop", move || pads::chop(&path, sense))));
     }
 
     fn open_multi(&mut self, s: &mut State, path: PathBuf, n: u16) {
@@ -933,8 +946,8 @@ impl Create {
         {
             self.pads.keep_look(source, look);
         }
-        if let Some(got) = self.pads.chopping.as_ref().and_then(|c| answer(&c.1))
-            && let Some((name, _)) = self.pads.chopping.take()
+        if let Some(got) = self.pads.chopping.as_ref().and_then(|c| answer(&c.2))
+            && let Some((name, onto, _)) = self.pads.chopping.take()
         {
             match got {
                 Some((kit, look, sound)) => {
@@ -944,10 +957,34 @@ impl Create {
                     {
                         live.decoded().keep(path, sound);
                     }
-                    say(s, format!("{name} is cut into {} pads", kit.pads.len()));
                     self.pads.keep_look(look.source.clone(), Some(look));
-                    self.channel = self.project.add_channel(&name, Sound::Kit(kit));
-                    self.choose_pad(0);
+                    let c = onto.and_then(|id| self.project.engine_ids().0.iter().position(|x| *x == id));
+                    let n = kit.pads.len();
+                    match c.and_then(|c| self.project.channels.get_mut(c)).map(|c| &mut c.sound) {
+                        Some(Sound::Kit(here)) => match here.add_loop(kit) {
+                            Some((first, on)) => {
+                                // In a colour of its own among the pads.
+                                let colours = crate::create::COLOURS.len() - 1;
+                                let own = (here.more.len() * 3 + self.channel) % colours + 1;
+                                for i in 0..here.pads.len() {
+                                    if here.slice(i).is_some() {
+                                        here.pads[i].colour = own as u8;
+                                    }
+                                }
+                                let of =
+                                    if on < n { format!("{on} of its {n} slices fit") } else { format!("{n} slices") };
+                                say(s, format!("{name} is on the pads: {of}"));
+                                self.channel = c.unwrap_or(self.channel);
+                                self.choose_pad(first);
+                            }
+                            None => say(s, "No pad is free, or this loop is on them already".into()),
+                        },
+                        _ => {
+                            say(s, format!("{name} is cut into {n} pads"));
+                            self.channel = self.project.add_channel(&name, Sound::Kit(kit));
+                            self.choose_pad(0);
+                        }
+                    }
                     (self.section, self.pads.page, self.pads.view) = (super::SOUND, SLICES, None);
                 }
                 None => say(s, format!("{name} could not be read")),
@@ -1764,6 +1801,43 @@ mod tests {
         super::super::tests::paint_at(&mut s, 890.0, 411.0);
         assert!(s.rect_of(Target::Create(Cr::Pads(Pd::Hit(0)))).is_none(), "its knobs in place of the pads");
         assert!(s.rect_of(Target::Create(knobs)).is_some(), "and the way back");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_second_loop_and_a_drum_share_the_pads_with_the_first() {
+        let dir = std::env::temp_dir().join(format!("create-two-loops-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("second.wav");
+        let hit = |i: usize| (-((i % 11_025) as f32) / 900.0).exp() * ((i % 11_025) as f32 * 0.09).sin() * 0.8;
+        let flat: Vec<f32> = (0..88_200).flat_map(|i| [hit(i); 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, 44_100, &flat)).unwrap();
+        let mut s = state();
+        cut(&mut s);
+        let channels = s.create.project.channels.len();
+        s.create.choose_pad(8);
+        take(&mut s, Menu::Add, 0);
+        // Let go on the slices page, the file is cut across the free pads.
+        s.create_dropped(&path);
+        for _ in 0..500 {
+            if !s.create.pads.cutting() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        }
+        assert_eq!((s.create.project.channels.len(), s.create.pads.chosen, kit(&s).sliced()), (channels, 16, 8));
+        assert_ne!(kit(&s).pads[16].colour, 0);
+        take(&mut s, Menu::Notes, 0);
+        // Back on a slice of the first, that one is open, and its notes join those of the second.
+        press(&mut s, Pd::Hit(1));
+        assert_eq!((kit(&s).cut.clone(), kit(&s).sliced()), (Some("/x/loop.wav".into()), 4));
+        take(&mut s, Menu::Notes, 0);
+        let c = &s.create;
+        let notes = &c.project.patterns[c.pattern].notes[c.channel];
+        assert_eq!((notes.len(), notes.iter().filter(|n| n.pitch >= 52).count()), (12, 8));
+        take(&mut s, Menu::Slice, 9);
+        assert_eq!((kit(&s).sliced(), kit(&s).pads[8].name.as_str()), (8, "Kick"), "the drum stays where it is");
         let _ = std::fs::remove_dir_all(dir);
     }
 

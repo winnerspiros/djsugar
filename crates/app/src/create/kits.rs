@@ -163,7 +163,14 @@ impl Project {
         let key = kit.key_of(i);
         let own = Pad { key: Some(key), strip: None, mute: false, solo: false, ..pad.clone() };
         // Cut from a loop, it still follows the song's tempo as the loop did.
-        let alone = Kit { pads: vec![own], cut: None, bpm: kit.bpm, fit: kit.fit };
+        let of = kit.loop_of(i);
+        let alone = Kit {
+            pads: vec![own],
+            bpm: of.as_ref().and_then(|l| l.bpm),
+            fit: of.as_ref().is_some_and(|l| l.fit),
+            cut: of.map(|l| l.file),
+            more: Vec::new(),
+        };
         let name = if pad.name.is_empty() { format!("Pad {}", i + 1) } else { pad.name.clone() };
         let n = self.add_channel(&name, Sound::Kit(alone.clone()));
         self.channels[n] = Channel {

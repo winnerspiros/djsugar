@@ -37,10 +37,13 @@ impl Create {
         let Some(span) = self.kit().and_then(|k| k.span()) else { return };
         let Some(parts) = self.loop_look().map(|l| how(l, span, sense)) else { return };
         self.edit();
+        let i = self.pads.chosen;
         if let Some(k) = self.kit_mut() {
             k.recut(&parts);
-            let n = k.pads.len();
-            self.choose_pad(self.pads.chosen.min(n.saturating_sub(1)));
+            // On a slice still, where the chosen one is gone.
+            let last = (0..k.pads.len()).rev().find(|&n| k.slice(n).is_some());
+            let to = if k.slice(i).is_some() { i } else { last.unwrap_or(i) };
+            self.choose_pad(to);
         }
     }
 
@@ -62,12 +65,13 @@ impl Create {
                 }
                 self.recut(|l, span, _| l.at_marks(span));
             }
+            n if n > marks + 1 => return self.pads_press(s, Pd::ChopHere),
             _ => {
                 self.pads.view = None;
                 self.recut(|l, _, sense| l.at_hits((0.0, 1.0), sense));
             }
         }
-        let n = self.kit().map_or(0, |k| k.pads.len());
+        let n = self.kit().map_or(0, |k| k.sliced());
         let full = if n == PADS { ", as many as there are pads" } else { "" };
         say(s, format!("{n} slice{}{full}", if n == 1 { "" } else { "s" }));
     }
@@ -167,14 +171,25 @@ impl Create {
         if turn != Turn::AsPlayed
             && let Some(k) = self.kit_mut()
         {
-            k.pads.iter_mut().filter(|p| p.choke == 0).for_each(|p| p.choke = OWN_CHOKE);
+            let slices: Vec<usize> = (0..k.pads.len()).filter(|&i| k.slice(i).is_some()).collect();
+            for i in slices.into_iter().filter(|&i| k.pads[i].choke == 0).collect::<Vec<_>>() {
+                k.pads[i].choke = OWN_CHOKE;
+            }
         }
+        // The rack's steps play the first pad: they go only where that is one of the slices.
+        let first = self.project.channels[self.channel].step_key();
+        let others = self.kit().map(|k| k.other_keys()).unwrap_or_default();
         let (pattern, channel) = (self.pattern, self.channel);
         let Some(pat) = self.project.patterns.get_mut(pattern) else { return };
         let ticks = |beats: f64| (beats * f64::from(super::super::PPQ)).round() as u32;
         let of = |n: &Played| Note::new(ticks(n.beat), ticks(n.beats).max(1), n.key, 100);
-        pat.notes[channel] = notes.iter().map(of).collect();
-        pat.steps[channel].fill(0);
+        // Drums and other loops on the pads keep their notes.
+        let row = &mut pat.notes[channel];
+        row.retain(|n| others.contains(&n.pitch));
+        row.extend(notes.iter().map(of));
+        if !others.contains(&first) {
+            pat.steps[channel].fill(0);
+        }
         let end = pat.notes[channel].iter().map(|n| n.at + n.len).max().unwrap_or(0);
         // Room for the whole loop, in bars.
         let bars = end.saturating_sub(STEP / 2).div_ceil(STEP * 16).max(1);
@@ -198,17 +213,17 @@ impl Create {
 
     pub(super) fn pad_slices_page(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let Some((file, span, fit, bpm, n)) =
-            self.kit().and_then(|k| Some((k.cut.clone()?, k.span()?, k.fit, k.bpm, k.pads.len())))
+            self.kit().and_then(|k| Some((k.cut.clone()?, k.span()?, k.fit, k.bpm, k.sliced())))
         else {
             let why = match &self.picked {
                 Some((name, _)) => format!("{name} is picked"),
                 None => "Pick a loop, a song or a stem in Browse first".to_owned(),
             };
-            kit::empty(p, r, Icon::Split, "These pads are no loop", &why);
-            let label = if self.pads.chopping.is_some() { "Cutting" } else { "Cut to pads" };
+            kit::empty(p, r, Icon::Split, "No loop on these pads", &why);
+            let label = if self.pads.chopping.is_some() { "Cutting" } else { "Cut onto pads" };
             let b = Rect::new(r.x + r.w * 0.5 - 70.0, (r.y + r.h * 0.5 + 40.0).min(r.y + r.h - 40.0), 140.0, 36.0);
             let look = if self.picked.is_some() { kit::Look::On(kit::SUGAR) } else { kit::Look::Plain };
-            kit::tool(p, s, b, (Some(Icon::Split), label), look, Target::Create(Cr::Pads(Pd::Chop)));
+            kit::tool(p, s, b, (Some(Icon::Split), label), look, Target::Create(Cr::Pads(Pd::ChopHere)));
             return;
         };
         let tempo = format!("{:.0}", bpm.unwrap_or(self.project.bpm));
@@ -237,7 +252,8 @@ impl Create {
         let shown = |x: f32| (wave.x - 1.0..=wave.x + wave.w + 1.0).contains(&x);
         let Some(k) = self.kit() else { return };
         let mut last = f32::MIN;
-        for (i, part) in (0..n).filter_map(|i| Some((i, k.slice(i)?))) {
+        let slices = (0..k.pads.len()).filter_map(|i| Some((i, k.slice(i)?)));
+        for (nth, (i, part)) in slices.enumerate() {
             let x = place(part.0);
             // What plays now is washed in light.
             let (a, b) = (x.max(wave.x), place(part.1).min(wave.x + wave.w));
@@ -252,7 +268,7 @@ impl Create {
             p.rect(x - 0.75, wave.y, 1.5, wave.h, 0.0, ink);
             p.tri([(x - 5.0, wave.y), (x + 5.0, wave.y), (x, wave.y + 7.0)], 0.5, ink);
             if x - last > 20.0 {
-                p.text(x + 5.0, wave.y + wave.h - 6.0, kit::CAPTION, &(i + 1).to_string());
+                p.text(x + 5.0, wave.y + wave.h - 6.0, kit::CAPTION, &(nth + 1).to_string());
                 last = x;
             }
         }

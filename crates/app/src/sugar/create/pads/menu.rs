@@ -167,6 +167,9 @@ impl Create {
                 let marks = self.loop_look().map_or(0, |l| l.marks.len());
                 v.push((format!("Its {marks} markers"), false, None));
                 v.push(("Take the whole sound".to_owned(), false, None));
+                if let Some((name, _)) = &self.picked {
+                    v.push((format!("Add {name}"), false, None));
+                }
                 v
             }
             Menu::Tempo => {

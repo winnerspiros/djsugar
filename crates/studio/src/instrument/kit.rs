@@ -1,7 +1,9 @@
 //! A set of pads: each on its key from C1 up, playing layers of samples or the built-in drums, with a level, pitch,
 //! envelope and tone of its own. A loop cut into slices is a set of pads too, one a slice.
 
-use std::path::{Path, PathBuf};
+mod loops;
+
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -213,9 +215,20 @@ impl Pad {
 #[serde(default)]
 pub struct Kit {
     pub pads: Vec<Pad>,
-    /// The loop whose slices the pads are, if it is one, in the order they come.
+    /// The loop some of the pads are slices of, in the order they come, if there is one: of several, the one open to
+    /// be cut anew.
     pub cut: Option<PathBuf>,
-    /// The tempo that loop was played at, and whether the slices are stretched to the song's.
+    /// The tempo that loop was played at, and whether its slices are stretched to the song's.
+    pub bpm: Option<f32>,
+    pub fit: bool,
+    /// The other loops with slices on the pads.
+    pub more: Vec<Loop>,
+}
+
+/// A loop with slices on a kit's pads: its tempo, and whether they follow the song's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Loop {
+    pub file: PathBuf,
     pub bpm: Option<f32>,
     pub fit: bool,
 }
@@ -351,120 +364,11 @@ impl Kit {
         (i < PADS).then_some(i)
     }
 
-    /// The loop in `file` cut into `parts` (shares of its length), one a pad; `bpm` is its tempo when known.
-    pub fn slices(file: &Path, parts: &[(f32, f32)], bpm: Option<f32>) -> Self {
-        let pads = parts.iter().take(PADS).enumerate().map(|(i, &part)| Pad {
-            layers: vec![Layer { part, ..Layer::new(Source::File(file.to_owned())) }],
-            name: (i + 1).to_string(),
-            release: 10.0,
-            ..Pad::default()
-        });
-        Self { pads: pads.collect(), cut: Some(file.to_owned()), bpm, fit: bpm.is_some() }
-    }
-
-    /// Whether pad `i` is a slice of the loop, and its part of it.
-    pub fn slice(&self, i: usize) -> Option<(f32, f32)> {
-        self.cut.as_ref()?;
-        self.pads.get(i)?.layers.first().map(|l| l.part)
-    }
-
-    /// The part of its file the loop is.
-    pub fn span(&self) -> Option<(f32, f32)> {
-        // The pads at its ends may have been emptied.
-        let mut parts = (0..self.pads.len()).filter_map(|i| self.slice(i));
-        let first = parts.next()?;
-        Some((first.0, parts.next_back().unwrap_or(first).1))
-    }
-
-    /// Cuts the same loop anew into `parts`; a slice that starts where one did keeps that one's settings.
-    pub fn recut(&mut self, parts: &[(f32, f32)]) {
-        let Some(file) = self.cut.clone() else { return };
-        let new = Self::slices(&file, parts, self.bpm);
-        let old = std::mem::replace(&mut self.pads, new.pads);
-        for p in &mut self.pads {
-            let part = p.layers[0].part;
-            let same = |o: &&Pad| o.layers.first().is_some_and(|l| (l.part.0 - part.0).abs() < 1e-4);
-            if let Some(o) = old.iter().find(same) {
-                *p = o.clone();
-                p.layers[0].part = part;
-            }
-        }
-        self.number();
-    }
-
-    fn number(&mut self) {
-        for (i, p) in self.pads.iter_mut().enumerate() {
-            if p.name.parse::<usize>().is_ok() {
-                p.name = (i + 1).to_string();
-            }
-        }
-    }
-
-    /// Cuts the slice under share `at` in two there; the pad that starts there, unless the kit is full or a cut is
-    /// there already.
-    pub fn cut_at(&mut self, at: f32) -> Option<usize> {
-        let close = 1e-4;
-        let i = (0..self.pads.len()).find(|&i| self.slice(i).is_some_and(|p| at > p.0 + close && at < p.1 - close))?;
-        if self.pads.len() >= PADS {
-            return None;
-        }
-        let mut after = self.pads[i].clone();
-        self.pads[i].layers[0].part.1 = at;
-        after.layers[0].part.0 = at;
-        after.key = None;
-        self.pads.insert(i + 1, after);
-        self.number();
-        Some(i + 1)
-    }
-
-    /// Takes away the cut slice `i` starts at: it goes to the slice before.
-    pub fn join(&mut self, i: usize) -> bool {
-        let Some(part) = self.slice(i).filter(|_| i > 0) else { return false };
-        let Some(before) = self.pads[i - 1].layers.first_mut() else { return false };
-        before.part.1 = part.1;
-        self.pads.remove(i);
-        self.number();
-        true
-    }
-
-    /// Moves the cut slice `i` starts at, kept between its neighbours.
-    pub fn move_cut(&mut self, i: usize, at: f32) {
-        let Some(part) = self.slice(i) else { return };
-        let least = 1e-3;
-        let low = if i > 0 { self.slice(i - 1).map_or(0.0, |p| p.0 + least) } else { 0.0 };
-        let at = at.clamp(low, (part.1 - least).max(low));
-        self.pads[i].layers[0].part.0 = at;
-        if let Some(before) = i.checked_sub(1).and_then(|k| self.pads[k].layers.first_mut()) {
-            before.part.1 = at;
-        }
-    }
-
-    /// Moves the end of the last slice, kept after its start.
-    pub fn move_end(&mut self, at: f32) {
-        let last = self.pads.iter_mut().rev().find_map(|p| p.layers.first_mut());
-        if let Some(l) = last.filter(|_| self.cut.is_some()) {
-            l.part.1 = at.min(1.0).max((l.part.0 + 1e-3).min(1.0));
-        }
-    }
-
-    /// The slices as the loop played them, its file being `seconds` long, at its own tempo or else at `bpm`.
-    pub fn played(&self, seconds: f64, bpm: f64) -> Vec<Played> {
-        let beats = seconds * self.bpm.map_or(bpm, f64::from) / 60.0;
-        let start = self.span().map_or(0.0, |s| s.0);
-        (0..self.pads.len())
-            .filter_map(|i| {
-                let (a, b) = self.slice(i)?;
-                let at = |share: f32| f64::from(share - start) * beats;
-                Some(Played { beat: at(a), beats: at(b) - at(a), key: self.key_of(i) })
-            })
-            .collect()
-    }
-
     /// Every place that names a file, to be read or changed.
     pub fn files(&mut self) -> impl Iterator<Item = &mut PathBuf> {
         let layers = self.pads.iter_mut().flat_map(|p| &mut p.layers);
         let files = layers.filter_map(|l| if let Source::File(f) = &mut l.source { Some(f) } else { None });
-        self.cut.iter_mut().chain(files)
+        self.cut.iter_mut().chain(self.more.iter_mut().map(|l| &mut l.file)).chain(files)
     }
 
     /// The pads as a sampler's regions, `find` giving a source's place in the bank and its length in frames.
@@ -499,7 +403,7 @@ impl Kit {
                     tone: p.heard_tone(),
                     motion: Some(p.motion).filter(Motion::moves),
                     touch: p.touch,
-                    bpm: self.bpm.filter(|_| self.fit),
+                    bpm: self.tempo_of(&l.source),
                     speed: p.speed,
                     output: p.strip.and_then(|s| strips.iter().position(|x| *x == s)).map_or(0, |n| n as u8 + 1),
                     ..Region::on_key(sample, self.key_of(i))
@@ -575,44 +479,6 @@ mod tests {
         assert_eq!(count(&k), 7);
         k.pads[2].solo = true;
         assert_eq!(count(&k), 1);
-    }
-
-    #[test]
-    fn cuts_are_added_moved_and_taken_away() {
-        let mut k = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.5), (0.5, 1.0)], Some(120.0));
-        assert_eq!(k.cut_at(0.25), Some(1));
-        assert_eq!(k.cut_at(0.25), None, "one is there");
-        let parts = |k: &Kit| (0..k.pads.len()).filter_map(|i| k.slice(i)).collect::<Vec<_>>();
-        assert_eq!(parts(&k), [(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)]);
-        assert_eq!(k.pads[2].name, "3");
-        k.move_cut(1, 0.3);
-        k.move_cut(2, 0.0);
-        assert_eq!(parts(&k)[0], (0.0, 0.3));
-        assert!(parts(&k)[1].1 > 0.3 && parts(&k)[1].1 == parts(&k)[2].0, "a cut stays after the one before");
-        assert!(k.join(1) && !k.join(0));
-        let mut own = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.5), (0.5, 1.0)], None);
-        own.pads[0].key = Some(90);
-        assert_eq!((own.cut_at(0.25), own.key_of(0), own.key_of(1)), (Some(1), 90, 37), "a key is one pad's");
-        // The end goes no further than the file's, however close to it the last slice starts.
-        let mut near = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.9995), (0.9995, 1.0)], None);
-        near.move_end(0.2);
-        assert_eq!(near.slice(1), Some((0.9995, 1.0)));
-        // With its first and last pads emptied, the loop is what is left between them.
-        let mut some = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)], None);
-        (some.pads[0], some.pads[2]) = (Pad::default(), Pad::default());
-        assert_eq!(some.span(), Some((0.25, 0.5)));
-        assert_eq!((k.pads.len(), parts(&k)[0].0, parts(&k)[1].1), (2, 0.0, 1.0));
-        // Two seconds at 120 are four beats.
-        let k = Kit::slices(Path::new("loop.wav"), &[(0.0, 0.25), (0.25, 1.0)], Some(120.0));
-        let p = k.played(2.0, 90.0);
-        assert_eq!((p[1].beat, p[1].beats, p[1].key), (1.0, 3.0, 37));
-        assert_eq!(k.regions(|_| Some((1, 1000)))[1].bpm, Some(120.0));
-        assert_eq!(Kit { bpm: None, ..k.clone() }.played(2.0, 90.0)[1].beat, 0.75);
-        let mut k = k;
-        k.pads[1].semis = 5.0;
-        k.recut(&[(0.125, 0.25), (0.25, 0.5), (0.5, 0.75)]);
-        assert_eq!(k.pads.iter().map(|p| p.semis).collect::<Vec<_>>(), [0.0, 5.0, 0.0], "kept where it starts");
-        assert_eq!((k.span(), k.played(2.0, 90.0)[1].beat), (Some((0.125, 0.75)), 0.5));
     }
 
     #[test]

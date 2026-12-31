@@ -29,6 +29,7 @@ pub fn hint(t: Pd) -> (&'static str, &'static str) {
         Pd::Turned => "Plays this layer backwards",
         Pd::RemoveLayer => "Takes the layer off the pad",
         Pd::Chop | Pd::ChopOpen => "Cuts the sound at its hits, a slice on each pad",
+        Pd::ChopHere => "Cuts the picked sound across the pads that are free",
         Pd::CutHere => "Cuts the chosen slice in two, at the hit inside it",
         Pd::Join => "Joins the slice to the one before",
         Pd::Fit => "Stretches the slices to the song's tempo",
