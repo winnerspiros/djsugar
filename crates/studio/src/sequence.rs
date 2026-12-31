@@ -43,7 +43,7 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
         .iter()
         .filter(|p| p.len > 0 && used(p.id))
         .map(|p| {
-            let heard = p.notes.iter().enumerate().filter(|(_, n)| !n.mute && (0..p.len).contains(&n.start));
+            let heard = p.notes.iter().enumerate().filter(|(_, n)| !n.mute);
             let mut order: Vec<_> = heard.map(|(i, n)| (swing(n.start, p.swing_grid, p.swing), i)).collect();
             order.sort_unstable();
             (p.id, (p, order))
@@ -62,7 +62,8 @@ pub fn events(track: &Track, patterns: &[Pattern], tempo: &TempoMap) -> Vec<Even
         while clip.start + rep * p.len - offset < end {
             let base = clip.start + rep * p.len - offset;
             for &(swung, i) in order {
-                let on = base + swung;
+                // One played early is heard at the clip's start when that is where its own place is.
+                let on = if swung < 0 && base == clip.start { base } else { base + swung };
                 if on >= end {
                     break;
                 }
@@ -354,6 +355,15 @@ mod tests {
         assert_eq!((faded[24_000], faded[47_999]), (0.0, 0.0));
         near(heard(|a| a.tune = 12.0, 48_000.0, 64)[24_000 + 1000], 2000.0);
         near(heard(|_| (), 24_000.0, 64)[24_000 + 1001], 500.5);
+    }
+
+    #[test]
+    fn an_early_note_plays_at_the_clips_start_and_a_late_one_rings_into_the_next_pass() {
+        let (mut p, t) = project();
+        p.patterns[0].notes = vec![Note::new(-20, PPQ / 8, 60, 1.0), Note::new(PPQ + PPQ / 4, PPQ / 8, 62, 0.5)];
+        let ev = events(p.track(t).unwrap(), &p.patterns, &TempoMap::new(120.0));
+        let ons: Vec<(u64, u8)> = ev.iter().filter(|e| e.velocity > 0.0).map(|e| (e.at - 24_000, e.key)).collect();
+        assert_eq!(ons, [(0, 60), (23_500, 60), (30_000, 62)], "the last pass's late note is past the clip");
     }
 
     #[test]
