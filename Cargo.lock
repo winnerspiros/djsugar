@@ -1386,6 +1386,7 @@ dependencies = [
  "sugar-droid",
  "sugar-mp3",
  "sugar-opus",
+ "sugar-vorbis",
  "symphonia",
  "symphonia-opus",
  "windows 0.62.2",
@@ -5882,6 +5883,14 @@ dependencies = [
  "raw-window-handle",
  "skrifa",
  "wgpu",
+]
+
+[[package]]
+name = "sugar-vorbis"
+version = "0.1.0"
+dependencies = [
+ "sugar-opus",
+ "symphonia",
 ]
 
 [[package]]
