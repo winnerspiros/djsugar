@@ -1,7 +1,7 @@
 //! Channels that play hardware synths: their notes go out of a MIDI port in time with the song, on a thread of
 //! their own that follows the engine's place between its buffers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -108,8 +108,18 @@ fn news<'a>(old: &'a Score, new: &'a Score) -> impl Iterator<Item = (&'a str, [u
     let of = move |s: &'a Score, port: &str, ch: u8| -> Vec<[u8; 3]> {
         named(s).filter(|(p, b)| *p == port && b[0] & 0xf == ch && sound(b)).map(|x| x.1).collect()
     };
+    // One the song turned and no longer does goes back to where it was put.
+    let turned = |s: &'a Score| -> HashSet<(&'a str, [u8; 2])> {
+        let knobs = s.lines.iter().filter(|l| l.bytes[0] & 0xf0 == 0xb0);
+        knobs.map(|l| (s.ports[usize::from(l.port)].as_str(), [l.bytes[0], l.bytes[1]])).collect()
+    };
+    let (before, now) = (turned(old), turned(new));
     named(new).filter(move |(p, b)| {
         let ch = b[0] & 0xf;
+        let knob = (*p, [b[0], b[1]]);
+        if before.contains(&knob) && !now.contains(&knob) {
+            return true;
+        }
         of(old, p, ch) != of(new, p, ch) || !named(old).any(|x| x == (*p, *b))
     })
 }
@@ -213,7 +223,7 @@ impl Hand {
     /// by then, or, before it turns them, where they were put by hand.
     fn chase(&mut self, s: &Score, frame: u64, mut out: impl FnMut(u16, [u8; 3])) {
         self.next = s.lines.partition_point(|l| l.at < frame);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let turns = |l: &&Line| l.bytes[0] & 0xf0 == 0xb0;
         for l in s.lines[..self.next].iter().rev().filter(turns) {
             if seen.insert((l.port, l.bytes[0], l.bytes[1])) {
@@ -486,6 +496,10 @@ mod tests {
         assert_eq!(news(&old, &knob).collect::<Vec<_>>(), [("Synth", [0xb0, 74, 80])]);
         assert_eq!(news(&old, &sound).count(), 2);
         assert_eq!(news(&old, &old).count(), 0);
+        // The clip that turned it taken away, it goes back to where it was put.
+        let mut still = late.clone();
+        still.lines.retain(|l| l.bytes[0] & 0xf0 != 0xb0);
+        assert_eq!(news(&late, &still).collect::<Vec<_>>(), [("Synth", [0xb0, 74, 90])]);
     }
 
     #[test]

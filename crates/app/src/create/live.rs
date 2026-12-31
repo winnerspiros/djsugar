@@ -208,7 +208,7 @@ struct Player {
     /// Its device, as the seats name it.
     key: String,
     hands: Hands,
-    /// The notes held: the MIDI channel and key down, and where each sounds.
+    /// The notes held: the part they are of, the key down and where each sounds.
     sounding: Vec<(u8, u8, Aim)>,
     /// The pedals, wheels and pressure held on hardware synths.
     leaning: Vec<Leaning>,
@@ -496,6 +496,15 @@ impl Live {
         self.studio.play();
     }
 
+    /// Goes to `step` of what plays, as [`Live::step`] tells it; one before its start is left alone.
+    pub fn jump(&self, step: f32) {
+        let on = f64::from(step) - f64::from(self.start_step());
+        if on > 0.0 {
+            let tick = self.lead_ticks() + on * (TICK * i64::from(super::STEP)) as f64;
+            self.studio.locate(tick as i64);
+        }
+    }
+
     /// The count-in still to go, in steps, while it runs.
     pub fn counting(&self) -> Option<f32> {
         let t = self.studio.telemetry();
@@ -645,11 +654,22 @@ impl Live {
                     }
                 }
             }
-            // Pads are held apart from keys, and every channel from the others where each is a player. What is held
-            // tells its own channel, so it is let go of whichever way the keyboard was read meanwhile.
-            hands.apart = seat.is_some_and(Seat::parts);
-            let apart = hands.apart;
-            let same = |of: u8| of == c || !apart && (of == 9) == (c == 9);
+            let lift = |a: Aim| {
+                notes.note(a.track, a.key, 0.0);
+                out(&gear, a, 0);
+                let tick = notes.telemetry().tick();
+                let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick, along: false });
+            };
+            // Read another way from now on, it starts anew: what it holds is let go of, as its own keys coming up
+            // would no longer say which notes they meant.
+            let apart = seat.is_some_and(Seat::parts);
+            if hands.apart != apart {
+                sounding.drain(..).for_each(|(_, _, a)| lift(a));
+                *hands = Hands::default();
+                hands.apart = apart;
+            }
+            // Pads are held apart from keys, and every channel from the others where each is a player.
+            let part = if apart { c } else { u8::from(c == 9) };
             hands.message(m, |p| match p {
                 Play::On { key, vel } => {
                     let aims = match seat {
@@ -659,7 +679,7 @@ impl Live {
                     let touch = seat.and_then(|s| s.curve).unwrap_or_else(|| rules.curve.load(Ordering::Relaxed));
                     let vel = super::keys::curve(touch, vel);
                     for (n, a) in aims.into_iter().enumerate() {
-                        sounding.push((c, key, a));
+                        sounding.push((part, key, a));
                         notes.note(a.track, a.key, f32::from(vel) / 127.0);
                         out(&gear, a, vel);
                         let tick = notes.telemetry().tick();
@@ -668,18 +688,15 @@ impl Live {
                 }
                 Play::Off { key } => {
                     sounding.retain(|&(p, k, a)| {
-                        if k != key || !same(p) {
-                            return true;
+                        let up = (p, k) == (part, key);
+                        if up {
+                            lift(a);
                         }
-                        notes.note(a.track, a.key, 0.0);
-                        out(&gear, a, 0);
-                        let tick = notes.telemetry().tick();
-                        let _ = hear.try_send(Stroke { channel: a.channel, key: a.key, vel: 0, tick, along: false });
-                        false
+                        !up
                     });
                 }
                 Play::Move { key, bend, pressure, slide } => {
-                    for &(_, _, a) in sounding.iter().filter(|s| s.1 == key && same(s.0)) {
+                    for &(_, _, a) in sounding.iter().filter(|s| (s.0, s.1) == (part, key)) {
                         notes.expression(a.track, a.key, bend, pressure, slide);
                     }
                 }
@@ -1100,8 +1117,33 @@ mod tests {
             live.sync(&p, What::Pattern(0));
             live.seat(&Devices::default(), &[]);
             sink("Keys", [0x82, 60, 0]);
+            sink("Keys", [0xb2, 64, 0]);
             let strokes: Vec<_> = live.heard.try_iter().map(|s| (s.channel, s.vel > 0)).collect();
             assert!(matches!(strokes[..], [(a, true), (b, false)] if a == b), "{to:?}: {strokes:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_paused_goes_on_from_its_place_in_a_loop_too() {
+        let mut p = Project::default();
+        p.clips[0].len = 64;
+        let (mut live, mut voice) = Live::start(&p, What::Song, 48_000.0);
+        let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+        for (region, from, to, want) in [
+            (None, 0, 20.0, 20.0),
+            (Some((16, 48)), 0, 40.0, 40.0),
+            (Some((16, 48)), 0, 4.0, 16.0),
+            (None, 8, 30.0, 30.0),
+        ] {
+            live.plan(Plan { region, from, ..Plan::default() });
+            live.sync(&p, What::Song);
+            live.play();
+            live.jump(to);
+            voice.render(&mut l, &mut r);
+            let at = live.step().unwrap();
+            assert!((at - want).abs() < 0.1, "{region:?} from {from}: {at}");
+            live.stop();
+            voice.render(&mut l, &mut r);
         }
     }
 

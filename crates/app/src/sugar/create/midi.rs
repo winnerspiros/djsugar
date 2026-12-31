@@ -72,8 +72,11 @@ pub struct Desk {
     /// The transport buttons of the gear, and the port of each.
     buttons: Option<Receiver<(String, Transport)>>,
     pads: PadKeys,
-    /// The gear's Pause stopped it, so its next starts it again; anything else that plays or stops it ends that.
-    pub(super) paused: bool,
+    /// The step the gear's Pause stopped it at, for its next to go on from; anything else that plays or stops it ends
+    /// that.
+    pub(super) paused: Option<f32>,
+    /// The surfaces as heard while another view is shown, apart so their banks stay as they were left here.
+    elsewhere: Surfaces,
     /// The keyboards there were at the last look, and when that was.
     keyboards: (Vec<String>, Option<Instant>),
     /// The ports greeted, to greet one plugged in anew.
@@ -673,30 +676,32 @@ impl Create {
         for (port, b) in got {
             let stops = matches!(b, Transport::Stop | Transport::Halt | Transport::Pause);
             if stops && self.button_heard(&port, b) {
-                let stopped = self.stop_elsewhere();
-                self.midi.paused = b == Transport::Pause && (stopped || self.midi.paused);
+                self.halt(b == Transport::Pause);
             }
         }
         let acts: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for (port, profile, m) in acts {
-            if self.midi.surfaces.read(&port, profile, m).contains(&Act::Stop) {
-                self.stop_elsewhere();
+            if self.midi.elsewhere.read(&port, profile, m).contains(&Act::Stop) {
+                self.halt(false);
             }
         }
         let moved = self.live.as_ref().map(Live::moved).unwrap_or_default();
         for (port, m) in moved {
             if self.pressed(&port, m).iter().any(|name| matches!(name.as_str(), "stop" | "play")) {
-                self.stop_elsewhere();
+                self.halt(false);
             }
         }
     }
 
-    /// Stops the song if it plays; whether it did.
-    fn stop_elsewhere(&mut self) -> bool {
-        self.midi.paused = false;
-        let Some(live) = self.live.as_ref().filter(|l| l.playing()) else { return false };
-        live.stop();
-        true
+    /// Stops the song if it plays, its place kept when it is to go on by the next `pause`.
+    fn halt(&mut self, pause: bool) {
+        let at = self.playhead();
+        if let Some(live) = self.live.as_ref().filter(|l| l.playing()) {
+            live.stop();
+            self.midi.paused = at.filter(|_| pause);
+        } else if !pause {
+            self.midi.paused = None;
+        }
     }
 
     /// The names of the buttons a message presses, by a tie or by its unit's map.
@@ -731,13 +736,14 @@ impl Create {
             Transport::Play | Transport::Continue if !playing => self.play(s),
             Transport::Stop | Transport::Halt if playing => self.play(s),
             // Pressed again it goes on, but only from a pause of its own.
-            Transport::Pause if playing || paused => {
-                // The song goes on from where it was stopped.
-                if let Some(at) = self.playhead().filter(|_| playing && self.song) {
-                    self.cursor = at as u32;
-                }
+            Transport::Pause if playing => {
+                self.halt(true);
+            }
+            Transport::Pause if paused.is_some() => {
                 self.play(s);
-                self.midi.paused = playing;
+                if let (Some(live), Some(at)) = (&self.live, paused) {
+                    live.jump(at);
+                }
             }
             Transport::Record | Transport::RecordOff => {
                 let on = b == Transport::Record;
@@ -1021,8 +1027,11 @@ mod tests {
         assert_eq!(c.pressed("Keys", [0x90, 40, 90]), ["play"]);
         c.midi.devices.set("Keys", |d| d.knobs = false);
         assert!(c.pressed("Keys", [0x90, 40, 90]).is_empty());
-        c.midi.paused = true;
-        assert!(!c.stop_elsewhere() && !c.midi.paused);
+        c.midi.paused = Some(20.0);
+        c.halt(true);
+        assert_eq!(c.midi.paused, Some(20.0), "paused already");
+        c.halt(false);
+        assert_eq!(c.midi.paused, None);
     }
 
     #[test]

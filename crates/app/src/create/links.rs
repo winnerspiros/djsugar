@@ -277,6 +277,7 @@ impl Links {
             if self.learn.armed().is_some() {
                 return Did::Set(Vec::new());
             }
+            let mut tied = key.clone();
             match Tie::parse(&key) {
                 Some(Tie::Do(_)) => self.learn.set_mode(&key, Mode::Gate, 0.0, 1.0),
                 // A key or a program cannot turn: it taps instead.
@@ -285,13 +286,14 @@ impl Links {
                     self.learn.change(n, |b| {
                         if matches!(b.source, Source::Note { .. } | Source::Program { .. }) {
                             (b.param, b.mode) = (format!("do tap {name}"), Mode::Gate);
+                            tied.clone_from(&b.param);
                         }
                     });
                 }
                 _ => {}
             }
             let own = was.unwrap_or_else(|| Tie::parse(&key).is_some_and(|t| t.of_one_song()));
-            if let Some(n) = self.all().iter().position(|b| b.param == key).filter(|_| own) {
+            if let Some(n) = self.all().iter().position(|b| b.param == tied).filter(|_| own) {
                 self.set_in_song(n, true);
             }
             return Did::Learned;
@@ -405,6 +407,15 @@ mod tests {
         l.message("", &[0xb0, 11, 9], |_| None);
         assert!(l.song().len() == 1 && l.save().contains("cc 0 4"), "{}", l.save());
         l.open_song(&[]);
+        // A dial of the screen tied to a pad taps from then on, still in this song alone.
+        let mut m = Links::default();
+        for (at, sent) in [(false, [0xb0, 5, 9]), (true, [0x90, 40, 99])] {
+            m.arm(&Tie::Turn("Rack(Swing)".into()));
+            m.message("", &sent, |_| None);
+            assert_eq!(m.song().len(), usize::from(at));
+            m.set_in_song(0, true);
+        }
+        assert!(m.song()[0].starts_with("do tap Rack(Swing)\t"));
         // One made every song's takes the place of the one that stood aside for it.
         l.open_song(&theirs);
         let n = l.all().iter().position(|b| b.param == knob(0).key()).unwrap();
