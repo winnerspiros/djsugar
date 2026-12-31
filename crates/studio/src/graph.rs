@@ -217,6 +217,9 @@ pub struct Graph {
     /// Tasks whose sound nobody listens to are passed over.
     needed: Vec<bool>,
     pub(crate) looped: Option<(u64, u64)>,
+    /// A sound from outside for the next block, and the strip that hears it.
+    outside: Stereo,
+    heard_by: Option<u16>,
     taps: Vec<(From, usize)>,
 }
 
@@ -471,6 +474,8 @@ impl Graph {
             sources,
             nodes,
             looped: None,
+            outside: Stereo::new(BLOCK),
+            heard_by: None,
             taps: Vec::new(),
             tempo,
         };
@@ -747,13 +752,27 @@ impl Graph {
 
     /// Every strip's levels and slot readings.
     pub(crate) fn report(&mut self, meters: &Meters) {
-        self.nodes.iter_mut().for_each(|n| meters.put_strip(&mut n.strip));
+        self.nodes.iter_mut().for_each(|n| meters.put_strip(&mut n.strip, n.late));
     }
 
     /// What strip `id` put out in the last block.
     pub(crate) fn heard(&self, id: u16) -> Option<(&[f32], &[f32])> {
         let n = if id == 0 { self.nodes.last() } else { self.nodes.iter().find(|n| n.strip.id == id) };
         n.map(|n| (&n.strip.buf.l[..], &n.strip.buf.r[..]))
+    }
+
+    /// What strip `id` put out in the last block, and how many frames late it is.
+    pub(crate) fn put_out(&self, id: u16) -> Option<(&[f32], &[f32], usize)> {
+        let i = self.nodes.iter().position(|n| n.strip.id == id)?;
+        let b = &self.nodes[i].strip.buf;
+        Some((&b.l, &b.r, self.late_at(From::Out(i))))
+    }
+
+    /// Fills the next block of `n` frames of what strip `id` hears from outside with `sound`.
+    pub(crate) fn outside(&mut self, id: u16, n: usize, sound: impl FnOnce(&mut [f32], &mut [f32])) {
+        self.heard_by = Some(id);
+        self.outside.clear(n);
+        sound(&mut self.outside.l[..n], &mut self.outside.r[..n]);
     }
 
     /// The master's last block.
@@ -796,6 +815,7 @@ impl Graph {
             sources: self.sources.as_mut_ptr(),
             nodes: self.nodes.as_mut_ptr(),
             tempo: &self.tempo,
+            outside: self.heard_by.take().map(|id| (id, &self.outside)),
             graph: PhantomData,
         };
         let (needed, took) = (&self.needed, &self.took);
@@ -825,6 +845,7 @@ struct Parts<'a> {
     sources: *mut Source,
     nodes: *mut Node,
     tempo: &'a TempoMap,
+    outside: Option<(u16, &'a Stereo)>,
     graph: PhantomData<&'a mut Graph>,
 }
 
@@ -869,7 +890,8 @@ impl Parts<'_> {
                 Some((at, send.map(|k| &sends[k])))
             }
         };
-        node.run(sound, self.tempo, clock, n);
+        let outside = self.outside.filter(|o| o.0 == node.strip.id).map(|o| o.1);
+        node.run(sound, outside, self.tempo, clock, n);
     }
 }
 
@@ -1135,12 +1157,16 @@ impl Node {
     fn run<'a>(
         &mut self,
         sound: impl Fn(From, Option<usize>) -> Option<(&'a Stereo, Option<&'a [f32; STEPS]>)>,
+        outside: Option<&Stereo>,
         tempo: &TempoMap,
         clock: Clock,
         n: usize,
     ) {
         self.strip.buf.clear(n);
-        let mut fed = false;
+        let mut fed = outside.is_some();
+        if let Some(x) = outside {
+            self.strip.buf.add(x, 0..n, (1.0, 1.0));
+        }
         for x in &mut self.inputs {
             fed |= x.mix(sound(x.from, x.send), n, &mut self.strip.buf, &mut self.passing);
         }

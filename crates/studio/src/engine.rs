@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::Instant;
 
 use crate::Setup;
+use crate::capture::{Capture, Writer};
 use crate::graph::{BLOCK, Clock, Graph, Laid, Mend};
 use crate::loudness::Meter;
 use crate::meters::{Meters, STRIPS};
@@ -43,6 +44,35 @@ pub enum Command {
     /// Every note let go.
     Panic,
     Graph(Box<Graph>),
+    /// The strips listened to from now on, in place of those before: made by [`Studio::capture`].
+    Capture(Tapped),
+    /// A sound from outside heard through a strip, or none: made by [`Studio::play_in`].
+    Input(Option<Outside>),
+}
+
+/// Strips listened to, on their way to the engine.
+#[derive(Debug)]
+pub struct Tapped(Vec<Writer>);
+
+/// A sound from outside, such as a microphone's, added to what a strip hears.
+pub trait Input: Send + std::fmt::Debug {
+    /// Adds the next frames to `left` and `right`; it neither waits nor allocates.
+    fn add(&mut self, left: &mut [f32], right: &mut [f32]);
+}
+
+/// An [`Input`] and the strip it plays into.
+#[derive(Debug)]
+pub struct Outside {
+    strip: u16,
+    sound: Box<dyn Input>,
+}
+
+/// What the engine is done with, on its way back to be freed.
+#[derive(Debug)]
+enum Spent {
+    Graph(#[allow(dead_code, reason = "only to be freed")] Box<Graph>),
+    Tapped(#[allow(dead_code, reason = "only to be freed")] Tapped),
+    Input(#[allow(dead_code, reason = "only to be freed")] Outside),
 }
 
 /// What the engine reports, read from any thread.
@@ -110,7 +140,9 @@ impl Telemetry {
 pub struct Engine {
     graph: Box<Graph>,
     commands: Receiver<Command>,
-    trash: SyncSender<Box<Graph>>,
+    trash: SyncSender<Spent>,
+    captures: Tapped,
+    input: Option<Outside>,
     telemetry: Arc<Telemetry>,
     rate: f32,
     pos: u64,
@@ -150,7 +182,7 @@ fn helpers() -> usize {
 #[derive(Debug)]
 pub struct Studio {
     commands: SyncSender<Command>,
-    trash: Receiver<Box<Graph>>,
+    trash: Receiver<Spent>,
     telemetry: Arc<Telemetry>,
     setup: Setup,
     laid: RefCell<Laid>,
@@ -194,6 +226,8 @@ pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine)
         graph: Box::new(Graph::build_on(project, bank, &setup, &mut laid)),
         commands: rx,
         trash: trash_tx,
+        captures: Tapped(Vec::new()),
+        input: None,
         telemetry: telemetry.clone(),
         rate: setup.sample_rate,
         pos: 0,
@@ -230,6 +264,16 @@ impl Studio {
     pub fn load(&self, project: &Project, bank: &Bank) -> bool {
         let graph = Graph::build_on(project, bank, &self.setup, &mut self.laid.borrow_mut());
         self.send(Command::Graph(Box::new(graph)))
+    }
+
+    /// Listens to these strips from now on, and no longer to those before.
+    pub fn capture(&self, of: Vec<Arc<Capture>>) -> bool {
+        self.send(Command::Capture(Tapped(of.into_iter().map(Writer::new).collect())))
+    }
+
+    /// Plays `sound` into the strip the engine knows as `strip` (0 the master), before its effects; None ends it.
+    pub fn play_in(&self, sound: Option<(u16, Box<dyn Input>)>) -> bool {
+        self.send(Command::Input(sound.map(|(strip, sound)| Outside { strip, sound })))
     }
 
     pub fn play(&self) -> bool {
@@ -322,10 +366,40 @@ impl Engine {
                     self.mend.cut();
                 }
                 std::mem::swap(&mut self.graph, &mut g);
-                // A full return queue means the app stopped collecting; keeping the graph beats freeing it here.
-                if let Err(TrySendError::Full(g) | TrySendError::Disconnected(g)) = self.trash.try_send(g) {
-                    std::mem::forget(g);
+                self.spend(Spent::Graph(g));
+            }
+            Command::Capture(to) => {
+                let old = std::mem::replace(&mut self.captures, to);
+                self.spend(Spent::Tapped(old));
+            }
+            Command::Input(to) => {
+                if let Some(old) = std::mem::replace(&mut self.input, to) {
+                    self.spend(Spent::Input(old));
                 }
+            }
+        }
+    }
+
+    /// Sends back what is to be freed.
+    fn spend(&self, old: Spent) {
+        // A full return queue means the app stopped collecting; keeping it beats freeing it here.
+        if let Err(TrySendError::Full(old) | TrySendError::Disconnected(old)) = self.trash.try_send(old) {
+            std::mem::forget(old);
+        }
+    }
+
+    /// Hands the strips listened to what they put out in the block of `n` frames just run.
+    fn keep(&mut self, clock: Clock, n: usize) {
+        for w in &mut self.captures.0 {
+            if !clock.playing {
+                w.pause();
+                continue;
+            }
+            let Some((left, right, late)) = self.graph.put_out(w.to.strip()) else { continue };
+            // Until its late effects let the first of it through, it is not of the song yet.
+            let early = late.saturating_sub(self.since as usize).min(n);
+            if early < n {
+                w.put(clock.heard(early, late), &left[early..n], &right[early..n]);
             }
         }
     }
@@ -397,7 +471,11 @@ impl Engine {
             n = n.min((b - self.pos) as usize);
         }
         let clock = Clock { pos: self.pos, playing: self.playing, wrapped: self.wrapped };
+        if let Some(o) = &mut self.input {
+            self.graph.outside(o.strip, n, |left, right| o.sound.add(left, right));
+        }
         self.graph.run(clock, n, self.shared.then_some(&mut self.pool));
+        self.keep(clock, n);
         self.weigh(n);
         if self.playing {
             self.pos += n as u64;
