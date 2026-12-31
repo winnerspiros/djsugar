@@ -47,6 +47,9 @@ pub(super) struct Auto {
     /// What each move says in the list: its level, and what makes room.
     said: Vec<(String, String)>,
     jobs: Jobs,
+    /// All that played when it was started, where, and whether something else does by now.
+    cast: (Vec<From>, What),
+    joined: bool,
     /// The mix heard is the one after it.
     after: bool,
     /// The song it is for, as the history tells them apart.
@@ -83,6 +86,9 @@ impl Auto {
         }
         if self.turned.is_some_and(|at| at_once || crate::clock::elapsed(at) >= REST) {
             self.turned = None;
+            let known = balance::found(&self.parts, p).unwrap_or_default();
+            let now = balance::cast(p, self.cast.1);
+            self.joined = now.iter().any(|x| !known.contains(x) && !self.cast.0.contains(x));
             if balance::look_again(&mut self.parts, p) {
                 self.plan();
             }
@@ -197,6 +203,7 @@ impl Create {
     fn automix_start(&mut self) {
         let watch = Arc::new(Watch::default());
         let (p, what, told) = (self.whole(), self.measured_part(), watch.clone());
+        let cast = (balance::cast(&p, what), what);
         let slot = aside("create-automix", move || balance::listen(&p, what, &told));
         self.desk.auto = Some(Box::new(Auto {
             job: Some((watch, slot)),
@@ -204,6 +211,8 @@ impl Create {
             moves: Vec::new(),
             said: Vec::new(),
             jobs: Jobs { levels: true, pan: true, room: true },
+            cast,
+            joined: false,
             after: true,
             song: self.history.song(),
             seen: None,
@@ -288,7 +297,11 @@ impl Create {
         let drop = Rect::new(keep.x - 88.0 - kit::S2, keep.y, 88.0, TOUCH);
         let room = drop.x - foot.x - 2.0 * kit::S3;
         p.text_in(foot.x + kit::S3, foot.y + 28.0, room, BODY, "Play, and switch Before and After to hear it");
-        p.text_in(foot.x + kit::S3, foot.y + 46.0, room, SMALL, "A part heard wrong? Touch its role to change it");
+        let (hint, ink) = match a.joined {
+            true => ("A part joined since: start Auto mix again to mix it too", kit::AUTO),
+            false => ("A part heard wrong? Touch its role to change it", kit::TEXT2),
+        };
+        p.text_in(foot.x + kit::S3, foot.y + 46.0, room, Style { colour: ink, ..SMALL }, hint);
         kit::button(p, s, drop, "Cancel", Look::Plain, t(Am::Go));
         kit::tool(p, s, keep, (Some(Icon::Check), "Use this mix"), Look::Main(SUGAR), t(Am::Keep));
     }
@@ -464,6 +477,14 @@ mod tests {
         assert!(s.create.desk.auto.is_some() && s.create.project == Project::default());
         tap(&mut s, am(Am::Go));
         assert!(s.create.desk.auto.is_none() && s.create.project == Project::default(), "let go without a trace");
+        // One that starts to play meanwhile is told of, for as long as it does.
+        let mut s = mixed();
+        s.with_create(|c, _| c.project.patterns[0].steps[3][4] = 90);
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(s.create.desk.auto.as_ref().unwrap().joined, "the clap had no step before");
+        s.with_create(|c, _| c.project.patterns[0].steps[3][4] = 0);
+        paint_at(&mut s, 890.0, 411.0);
+        assert!(!s.create.desk.auto.as_ref().unwrap().joined);
         // A part that plays something else by now needs hearing again.
         let mut s = mixed();
         s.with_create(|c, _| c.project.set_sound(0, Sound::Drum(5)));
