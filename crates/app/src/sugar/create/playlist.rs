@@ -428,7 +428,7 @@ fn nearest(v: i64, snap: u32) -> i64 {
 
 impl Create {
     /// The chosen clips by place, in order.
-    pub(super) fn chosen(&self) -> Vec<usize> {
+    pub(super) fn chosen_clips(&self) -> Vec<usize> {
         if self.list.sel.is_empty() { self.clip.into_iter().collect() } else { self.list.sel.clone() }
     }
 
@@ -602,7 +602,7 @@ impl Create {
         let top = g.r.y + (c.track as f32 - g.y0) * g.row;
         let title = at.1 - top < CLIP_TITLE + 4.0;
         if self.list.tool == Tool::Select || mods.ctrl {
-            let mut v = self.chosen();
+            let mut v = self.chosen_clips();
             if on && v.len() > 1 && mods.ctrl {
                 v.retain(|&k| k != i);
                 return self.choose(v, None);
@@ -615,7 +615,7 @@ impl Create {
             if !on {
                 self.choose(vec![i], Some(i));
             }
-            self.list.taken = self.chosen().iter().map(|&k| self.project.clips[k].clone()).collect();
+            self.list.taken = self.chosen_clips().iter().map(|&k| self.project.clips[k].clone()).collect();
             self.list.hold = Some(Hold::Slip { tick });
             return;
         } else if self.clip == Some(i) && self.list.sel.is_empty() {
@@ -644,7 +644,7 @@ impl Create {
             () => None,
         };
         self.clip = Some(i);
-        self.list.taken = self.chosen().iter().map(|&k| self.project.clips[k].clone()).collect();
+        self.list.taken = self.chosen_clips().iter().map(|&k| self.project.clips[k].clone()).collect();
         self.list.hold = Some(Hold::Clips { i, tick, track, edge, on, placed: false, copy: mods.shift });
     }
 
@@ -753,7 +753,7 @@ impl Create {
                     self.regroup(&mut copies);
                     self.list.taken.clone_from(&copies);
                     self.project.clips.extend(copies);
-                    let lead = self.chosen().iter().position(|&k| k == i).map_or(from, |k| from + k);
+                    let lead = self.chosen_clips().iter().position(|&k| k == i).map_or(from, |k| from + k);
                     self.choose((from..self.project.clips.len()).collect(), Some(lead));
                     let hold = Hold::Clips { i: lead, tick: t0, track: r0, edge, on, placed, copy };
                     self.list.hold = Some(hold);
@@ -786,7 +786,7 @@ impl Create {
             Hold::Slip { tick: t0 } => {
                 let by = nearest(t0 - tick, snap);
                 self.begin();
-                for (k, was) in self.chosen().into_iter().zip(self.list.taken.clone()) {
+                for (k, was) in self.chosen_clips().into_iter().zip(self.list.taken.clone()) {
                     if let Some(c) = self.project.clips.get_mut(k) {
                         let off = (i64::from(was.offset_ticks()) + by).max(0) as u32;
                         c.set_ticks(was.at_ticks(), was.len_ticks(), off);
@@ -837,7 +837,7 @@ impl Create {
             Hold::Turn(k) => {
                 self.begin();
                 let by = (dx - dy) / 220.0;
-                for (i, was) in self.chosen().into_iter().zip(self.list.taken.clone()) {
+                for (i, was) in self.chosen_clips().into_iter().zip(self.list.taken.clone()) {
                     if let Some(c) = self.project.clips.get_mut(i) {
                         *k.slot(c) = k.value(k.unit(k.of(&was)) + by);
                     }
@@ -854,7 +854,7 @@ impl Create {
         let top = taken.iter().map(|c| c.track).min().unwrap_or(0) as i32;
         // Together they stop where the first of them would.
         let (by, rows) = if edge.is_none() { (by.max(-i64::from(first)), rows.max(-top)) } else { (by, 0) };
-        for (i, was) in self.chosen().into_iter().zip(&taken) {
+        for (i, was) in self.chosen_clips().into_iter().zip(&taken) {
             let Some(c) = self.project.clips.get_mut(i) else { continue };
             let (at, len, off) = (i64::from(was.at_ticks()), i64::from(was.len_ticks()), i64::from(was.offset_ticks()));
             *c = was.clone();
@@ -917,7 +917,7 @@ impl Create {
         match hold {
             Hold::Clips { i, on, edge: None, placed: false, .. } if still && !self.touch.lane_edit => {
                 if on && self.list.tool == Tool::Select && self.list.sel.len() > 1 {
-                    let mut v = self.chosen();
+                    let mut v = self.chosen_clips();
                     v.retain(|&k| k != i);
                     self.choose(v, None);
                 } else if on && self.list.sel.len() > 1 {
@@ -926,7 +926,7 @@ impl Create {
                     self.open_menu(Menu::Clip, at);
                 }
             }
-            Hold::Clips { .. } if self.touch.lane_edit => self.cross(),
+            Hold::Clips { .. } if self.touch.lane_edit => self.fade_across(),
             Hold::Draw(i) => self.line_drawn(i),
             Hold::Point { i, k, fresh: false, .. } if still => {
                 self.list.point = k;
@@ -934,7 +934,7 @@ impl Create {
                 self.open_menu(Menu::Ease, at);
             }
             Hold::Lasso { from, to, add } => {
-                let mut v = if add { self.chosen() } else { Vec::new() };
+                let mut v = if add { self.chosen_clips() } else { Vec::new() };
                 let (a, b) = (from.0.min(to.0), from.0.max(to.0));
                 let (top, low) = (from.1.min(to.1), from.1.max(to.1));
                 let hit = |c: &Clip| {
@@ -971,7 +971,7 @@ impl Create {
                 self.list.tapped = (!again).then_some((k, now));
                 if again {
                     self.begin();
-                    for i in self.chosen() {
+                    for i in self.chosen_clips() {
                         *k.slot(&mut self.project.clips[i]) = k.plain();
                     }
                 }
@@ -1051,11 +1051,11 @@ impl Create {
     }
 
     /// Audio clips of the chosen ones' tracks that lie over each other fade across where they do.
-    fn cross(&mut self) {
+    fn fade_across(&mut self) {
         if !self.list.crossfade {
             return;
         }
-        let mut tracks: Vec<usize> = self.chosen().iter().map(|&i| self.project.clips[i].track).collect();
+        let mut tracks: Vec<usize> = self.chosen_clips().iter().map(|&i| self.project.clips[i].track).collect();
         tracks.sort_unstable();
         tracks.dedup();
         for t in tracks {
@@ -1188,7 +1188,7 @@ impl Create {
                     _ => (0, 1),
                 };
                 self.edit();
-                self.list.taken = self.chosen().iter().map(|&k| self.project.clips[k].clone()).collect();
+                self.list.taken = self.chosen_clips().iter().map(|&k| self.project.clips[k].clone()).collect();
                 self.pull(None, by, rows, 1);
                 return true;
             }

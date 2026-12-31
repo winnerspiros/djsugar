@@ -75,7 +75,7 @@ impl Create {
         let over = if room { OVERVIEW } else { 0.0 };
         let head = RULER;
         let lane = TEMPO_ROW;
-        let low = if self.knobs_shown() && self.clip.is_some() { KNOBS_ROW } else { 0.0 };
+        let low = if self.clip_knobs_shown() && self.clip.is_some() { KNOBS_ROW } else { 0.0 };
         // Track names down the left, as wide as the screen can spare.
         let names_w = if room { 136.0 } else { 92.0 };
         let above = top + over + head + lane;

@@ -160,6 +160,9 @@ impl Create {
     /// Puts automation of `id` on the song, over the loop region or four bars from the cursor's, on the first track
     /// with room, and opens it there.
     pub(super) fn automate(&mut self, s: &mut State, id: ParamId) {
+        if !rides(id) || self.project.knob(id).is_none() {
+            return say(s, format!("{} is not turned by a line in the song", self.knob_name(id)));
+        }
         self.edit();
         (self.list.target, self.place) = (Some(id), 2);
         let (at, len) = match self.project.looped {
@@ -313,7 +316,7 @@ impl Create {
             self.list.rate = usize::from(n) % RATES.len();
             return self.open_menu(Menu::Shape, self.list.menu_at);
         }
-        let v = self.chosen();
+        let v = self.chosen_clips();
         let lines: Vec<usize> = v
             .into_iter()
             .filter(|&i| matches!(self.project.clips.get(i).map(|c| &c.kind), Some(Kind::Automation { .. })))

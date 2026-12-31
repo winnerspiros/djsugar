@@ -79,7 +79,7 @@ impl Create {
     }
 
     /// The menu a button opens, under the button; pressed again it shuts.
-    pub(super) fn menu_press(&mut self, s: &State, menu: Menu) {
+    pub(super) fn list_press(&mut self, s: &State, menu: Menu) {
         if self.list.menu == Some(menu) {
             return self.shut_menu();
         }
@@ -225,7 +225,7 @@ impl Create {
                         .enumerate()
                         .map(|(i, (l, h))| row(*l, (list.row - h).abs() < 1.0, Sg::Look(Lk::Row(i as u8)))),
                 );
-                v.push(row("Clip knobs", self.knobs_shown(), Sg::Look(Lk::Knobs)));
+                v.push(row("Clip knobs", self.clip_knobs_shown(), Sg::Look(Lk::Knobs)));
                 v.push(row("Crossfade audio dropped over audio", list.crossfade, Sg::Look(Lk::Crossfade)));
                 v.push(row("Stretch audio from its edge", list.stretch, Sg::Clip(Ct::Stretch)));
                 v
@@ -315,7 +315,7 @@ impl Create {
     }
 
     fn clip_rows(&self) -> Vec<Row> {
-        let v = self.chosen();
+        let v = self.chosen_clips();
         let clips = &self.project.clips;
         let Some(c) = self.clip.and_then(|i| clips.get(i)) else { return Vec::new() };
         let many = v.len() > 1;
@@ -433,7 +433,7 @@ impl Create {
     }
 
     /// Whether the chosen clip's knobs stand under the song: as picked, else where there is room for them.
-    pub(super) fn knobs_shown(&self) -> bool {
+    pub(super) fn clip_knobs_shown(&self) -> bool {
         self.list.knobs.unwrap_or(self.list.tall)
     }
 

@@ -9,7 +9,7 @@ use crate::create::Track;
 impl Create {
     pub(super) fn song_do(&mut self, s: &mut State, g: Sg) {
         match g {
-            Sg::Menu(m) => self.menu_press(s, m),
+            Sg::Menu(m) => self.list_press(s, m),
             Sg::Row(n) => self.list.hold = Some(Hold::List(self.list.menu_scroll, n)),
             Sg::Shut => self.shut_menu(),
             Sg::Tool(t) => self.list.tool = t,
@@ -136,7 +136,7 @@ impl Create {
     }
 
     fn clip_do(&mut self, s: &mut State, c: Ct) {
-        let v = self.chosen();
+        let v = self.chosen_clips();
         let audio = |c: &Clip| matches!(c.kind, Kind::Audio(_));
         match c {
             Ct::All => return self.choose((0..self.project.clips.len()).collect(), self.clip),
@@ -252,7 +252,7 @@ impl Create {
     /// Cuts the chosen clips in two on the bar nearest each one's middle; the second halves play on from the cut.
     pub(super) fn split_clip(&mut self) {
         let bar = self.project.bar_steps().max(1);
-        for i in self.chosen() {
+        for i in self.chosen_clips() {
             let c = &self.project.clips[i];
             if c.len < 2 {
                 continue;
@@ -266,7 +266,7 @@ impl Create {
 
     /// The chosen clips again right after the last of them, chosen in their place.
     pub(super) fn double(&mut self) {
-        let v = self.chosen();
+        let v = self.chosen_clips();
         let clips = &self.project.clips;
         let (Some(from), Some(to)) = (
             v.iter().map(|&i| clips[i].at_ticks()).min(),
@@ -319,7 +319,7 @@ impl Create {
 
     /// Remembers the chosen clips as they are, for a touch that changes them.
     pub(super) fn take_chosen(&mut self) {
-        self.list.taken = self.chosen().iter().map(|&k| self.project.clips[k].clone()).collect();
+        self.list.taken = self.chosen_clips().iter().map(|&k| self.project.clips[k].clone()).collect();
     }
 
     fn track_do(&mut self, s: &mut State, n: usize, t: Tr) {
@@ -445,7 +445,7 @@ impl Create {
         match l {
             Lk::Fit => self.fit_song(),
             Lk::Chosen => {
-                let v = self.chosen();
+                let v = self.chosen_clips();
                 let clips = v.iter().map(|&i| &self.project.clips[i]);
                 let from = clips.clone().map(|c| c.at).min().unwrap_or(0);
                 let to = clips.map(|c| c.at + c.len).max().unwrap_or(self.project.song_steps());
@@ -460,7 +460,7 @@ impl Create {
                 let h = ROWS[usize::from(n) % ROWS.len()].1;
                 self.row_zoom(self.lanes.r.y, h / self.list.row);
             }
-            Lk::Knobs => self.list.knobs = Some(!self.knobs_shown()),
+            Lk::Knobs => self.list.knobs = Some(!self.clip_knobs_shown()),
             Lk::Crossfade => self.list.crossfade ^= true,
         }
     }
@@ -473,7 +473,7 @@ impl Create {
     /// Renders the chosen clips alone, off this thread, into one audio clip that takes their place.
     fn bounce(&mut self, s: &mut State) {
         let v: Vec<usize> = self
-            .chosen()
+            .chosen_clips()
             .into_iter()
             .filter(|&i| matches!(self.project.clips[i].kind, Kind::Pattern(_) | Kind::Audio(_)))
             .collect();

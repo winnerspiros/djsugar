@@ -10,13 +10,15 @@ use std::sync::{Arc, Mutex};
 
 use djsugar_controllers::learn::Learn;
 use djsugar_controllers::surface::Profile;
-use djsugar_studio::fx::EffectKind;
-use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, STRIP_SEND, Slot};
+use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
 use super::{fade, hit};
 
+mod fxui;
+mod fxui_pics;
+mod fxui_synth;
 mod kit;
 mod mixer;
 mod playlist;
@@ -41,8 +43,8 @@ use crate::create::sound::Edit;
 use crate::create::surface::{Act, Shown, Surfaces};
 use crate::create::tools::{self, FILLS, TOOLS};
 use crate::create::{
-    CHORDS, COLOURS, CURVES, Clip, DRUMS, History, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, SendTo, Sound,
-    TEMPLATES, WAVES, in_scale,
+    CHORDS, COLOURS, CURVES, Clip, DRUMS, History, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, TEMPLATES,
+    WAVES, in_scale,
 };
 use crate::state::{Key, Mods, State, Target, View};
 use crate::theme;
@@ -144,16 +146,12 @@ pub enum Cr {
     Delete,
     Lane,
     Fader(usize),
-    Pan(usize),
     StripMute(usize),
-    /// An insert's slot: opens its knobs.
-    Insert(usize, u8),
-    /// In the open insert: its effect stepped on, a knob turned, the panel closed.
-    InsertKind,
-    Knob(u8),
-    InsertClose,
-    Send(usize),
-    NewStrip,
+    /// Any knob of the project: drawn with [`fxui::dial`], turned by a drag or the wheel, put back by a double tap.
+    Turn(ParamId),
+    /// In the mixer, and in an effect's panel.
+    Mix(mixer::Mx),
+    Fx(fxui::Fx),
     BrowseTab(u8),
     Item(usize),
     AddChannel,
@@ -209,10 +207,6 @@ pub enum Cr {
     Feel,
     Capture,
     Beat,
-    /// A band of the open EQ, dragged on its curve.
-    Eq(u8),
-    /// The master's loudness: measure, auto-master, the target, the suggested EQ applied.
-    Master(u8),
     /// The song's tempo lane under the ruler, and a metre change stepped at the cursor's bar.
     TempoLane,
     Metre,
@@ -231,6 +225,8 @@ pub enum Named {
     Track(usize),
     Marker(usize),
     Arrangement(usize),
+    /// A knob's value rather than a name.
+    Value(ParamId),
 }
 
 /// Whether two fingers on `t` zoom and move the song view.
@@ -270,6 +266,8 @@ enum Grab {
         vel: u8,
     },
     Level(f32),
+    /// Two knobs turned at once by a picture dragged across and up.
+    Pair(f32, f32),
     /// A box drawn over the piano roll to choose the notes it touches.
     Lasso {
         from: (f32, f32),
@@ -395,6 +393,14 @@ pub struct Create {
     idea: [usize; 4],
     capture: ideas::Capture,
     desk: Box<mixer::Desk>,
+    /// The effect panel, the watched strip's sound, and what the open effect was heard to do.
+    fx: Box<fxui::Panel>,
+    ear: Box<fxui_pics::Ear>,
+    past: fxui_pics::Past,
+    probe: fxui_pics::Probe,
+    heard_note: fxui_synth::Heard,
+    /// Shift is held, for finer drags.
+    fine_drag: bool,
     touch: Box<SongTouch>,
     bars: Box<Bars>,
     list: Box<playlist::List>,
@@ -500,6 +506,12 @@ impl Default for Create {
             idea: [0; 4],
             capture: ideas::Capture::default(),
             desk: Box::default(),
+            fx: Box::default(),
+            ear: Box::default(),
+            past: Default::default(),
+            probe: Default::default(),
+            heard_note: Default::default(),
+            fine_drag: false,
             bars: Box::default(),
             touch: Box::default(),
             list: Box::default(),
@@ -576,6 +588,7 @@ impl Create {
             Named::Track(i) => Some(&mut self.project.track_mut(i).name),
             Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
+            Named::Value(id) => return self.knob_typed(id, name),
         };
         if let Some(slot) = slot {
             name.clone_into(slot);
@@ -589,11 +602,17 @@ impl Create {
             Named::Track(i) => Some(self.project.track(i).name),
             Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
+            Named::Value(id) => self.knob_value(id),
         };
         let Some(old) = old else { return };
         // The whole old name is chosen, so the first letter typed replaces it.
         s.caret = crate::edit::Caret { anchor: 0, at: old.chars().count() };
         self.naming = Some((what, old));
+    }
+
+    #[cfg(test)]
+    fn history_len(&self) -> usize {
+        self.history.list(&self.project).1
     }
 
     fn snap_ticks(&self) -> u32 {
@@ -687,12 +706,7 @@ impl Create {
         Some(match t {
             Cr::Volume(c) => ParamId::new(c as u16, Slot::Source, 0),
             Cr::Fader(i) => ParamId::new(i as u16, Slot::Strip, STRIP_GAIN),
-            Cr::Pan(i) => ParamId::new(i as u16, Slot::Strip, STRIP_PAN),
-            Cr::Send(i) => ParamId::new(i as u16, Slot::Strip, STRIP_SEND),
-            Cr::Knob(n) => {
-                let (i, k) = self.insert?;
-                ParamId::new(i as u16, Slot::Insert(k), n)
-            }
+            Cr::Turn(id) => id,
             _ => return None,
         })
     }
@@ -1231,44 +1245,14 @@ impl Create {
                 self.edit();
                 self.grab = Some(Grab::Level(self.project.channels[c].volume));
             }
-            Cr::Fader(i) => {
-                self.edit();
-                self.grab = Some(Grab::Level(self.project.strips[i].volume));
-            }
-            Cr::Pan(i) => {
-                self.edit();
-                self.grab = Some(Grab::Level(self.project.strips[i].pan));
-            }
-            Cr::Insert(i, k) => self.insert = Some((i, k)),
-            Cr::InsertKind => {
-                if let Some((i, k)) = self.insert {
-                    self.edit();
-                    let ins = &mut self.project.strips[i].inserts[usize::from(k)];
-                    *ins = crate::create::Insert::new((ins.kind + 1) % (EffectKind::ALL.len() as u8 + 1));
-                }
-            }
-            Cr::Knob(n) => {
-                if let Some((i, k)) = self.insert {
-                    self.edit();
-                    self.grab = Some(Grab::Level(self.project.strips[i].inserts[usize::from(k)].knobs[usize::from(n)]));
-                }
-            }
-            Cr::InsertClose => self.insert = None,
-            Cr::Eq(_) => self.edit(),
-            Cr::Master(n) => self.desk_press(s, n),
+            Cr::Fader(i) => self.fader_press(i),
+            Cr::Turn(id) => self.turn_press(id),
+            Cr::Mix(m) => self.mix_press(s, m),
+            Cr::Fx(t) => self.fx_press(s, t),
             Cr::Rename(what) => self.rename(s, what),
-            Cr::Send(i) => {
-                self.edit();
-                self.grab = Some(Grab::Level(self.project.strips[i].sends.first().map_or(0.5, |s| s.level)));
-            }
             Cr::StripMute(i) => {
                 self.edit();
                 self.project.strips[i].mute ^= true;
-            }
-            Cr::NewStrip => {
-                self.edit();
-                let n = self.project.strips.len();
-                self.project.add_strip(&format!("Bus {n}"));
             }
             Cr::Step(c, k) => {
                 self.edit();
@@ -1601,7 +1585,7 @@ impl Create {
 
     fn delete(&mut self) {
         if self.section == SONG {
-            let gone = self.chosen();
+            let gone = self.chosen_clips();
             if !gone.is_empty() {
                 self.edit();
                 gone.iter().rev().for_each(|&i| drop(self.project.clips.remove(i)));
@@ -1697,22 +1681,10 @@ impl Create {
         match (t, self.grab) {
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
             (Cr::Volume(c), Some(Grab::Level(v))) => self.project.channels[c].volume = level(v, dx / 80.0, 0.0),
-            (Cr::Fader(i), Some(Grab::Level(v))) => {
-                self.project.strips[i].volume = mixer::gain(mixer::taper(v) - dy / 180.0);
-            }
-            (Cr::Pan(i), Some(Grab::Level(v))) => self.project.strips[i].pan = level(v, dx / 60.0, -1.0),
-            (Cr::Knob(n), Some(Grab::Level(v))) => {
-                if let Some((i, k)) = self.insert {
-                    self.project.strips[i].inserts[usize::from(k)].knobs[usize::from(n)] =
-                        level(v, (dx - dy) / 240.0, 0.0);
-                }
-            }
-            (Cr::Eq(b), _) => self.eq_drag(b, x, y),
-            (Cr::Send(i), Some(Grab::Level(v))) => {
-                if let Some(send) = self.project.strips[i].sends.first_mut() {
-                    send.level = level(v, dx / 80.0, 0.0);
-                }
-            }
+            (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
+            (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
+            (Cr::Mix(m), _) => self.mix_drag(m, x, y),
+            (Cr::Fx(t), _) => self.fx_drag(t, x, y),
             (Cr::Step(c, k), Some(Grab::Step { vel, .. })) => {
                 let v = (f32::from(vel) - dy).clamp(1.0, 127.0) as u8;
                 self.project.patterns[self.pattern].steps[c][usize::from(k)] = v;
@@ -1790,6 +1762,10 @@ impl Create {
             return done;
         }
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
+        if let Cr::Mix(m) = t {
+            self.mix_release(m, still);
+            return true;
+        }
         let grab = self.grab.take();
         if let (Cr::Grid, Some(Grab::Lasso { from, .. })) = (t, grab) {
             self.choose_within(from, at);
@@ -1807,17 +1783,6 @@ impl Create {
             }
             (Cr::Step(c, k), Some(Grab::Step { fresh: false, .. })) => {
                 self.project.patterns[self.pattern].steps[c][usize::from(k)] = 0;
-            }
-            (Cr::Send(i), _) => {
-                // Sends go to the strips after this one, then none.
-                let n = self.project.strips.len();
-                let st = &mut self.project.strips[i];
-                let was = st.sends.first().copied();
-                let to = was.map_or(i + 1, |x| x.to + 1);
-                st.sends.clear();
-                if i > 0 && to < n {
-                    st.sends.push(SendTo { to, ..was.unwrap_or(SendTo { to, level: 0.5, pre: false }) });
-                }
             }
             (Cr::Mute(c), Some(_)) => {
                 self.edit();
@@ -1866,6 +1831,7 @@ impl Create {
                 self.tool(tool_of(tool));
             }
             Key::Escape if self.files => self.files = false,
+            Key::Escape if self.fx_back(s) => {}
             Key::Escape if self.section == PIANO && (self.note.is_some() || !self.sel.is_empty()) => {
                 self.note = None;
                 self.sel.clear();
@@ -1875,6 +1841,7 @@ impl Create {
                 self.note = None;
             }
             Key::Char('d') if m.ctrl && self.section == PIANO => self.duplicate(),
+            _ if self.section == MIXER && self.mix_key(s, key, m) => {}
             Key::Delete | Key::Backspace => self.delete(),
             Key::Left => self.rec_at = self.rec_at.saturating_sub(self.snap_ticks()),
             Key::Right => self.rec_at += self.snap_ticks(),
@@ -1892,6 +1859,9 @@ impl Create {
     }
 
     fn wheel(&mut self, x: f32, y: f32, dy: f32, ctrl: bool) -> bool {
+        if self.section == MIXER && !self.files && self.mix_wheel(x, y, dy) {
+            return true;
+        }
         let Some(n) = self.bars.areas.iter().position(|a| a.hit(x, y)) else { return false };
         match (n, ctrl) {
             (1, true) => self.piano_px = (self.piano_px * if dy > 0.0 { 1.1 } else { 0.9 }).clamp(8.0, 80.0),
@@ -1947,6 +1917,7 @@ impl Create {
         if !wide {
             self.more_panel(p, s, r, body.y);
         }
+        self.draw_knob_menu(p, s, r);
         self.carried(p, s);
     }
 
@@ -2868,6 +2839,7 @@ impl State {
 
     pub(crate) fn create_press(&mut self, t: Cr, at: (f32, f32)) {
         self.create.tap = at;
+        self.create.fine_drag = self.wheel_mods.shift;
         // A second finger on the song zooms and moves it with the first, which then edits nothing.
         if let [a, b] = self.fingers_on(|t| matches!(t, Target::Create(c) if pans(c)))[..]
             && pans(t)
@@ -2898,13 +2870,19 @@ impl State {
     /// Whether holding `t`, or a right click on it, does something of its own.
     pub(crate) fn create_holds(t: Cr) -> bool {
         use playlist::Sg;
-        matches!(t, Cr::Mute(_) | Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)))
+        let song = matches!(t, Cr::Lane | Cr::Ruler | Cr::Song(Sg::Header(_) | Sg::Light(_)));
+        song || matches!(t, Cr::Mute(_) | Cr::Turn(_) | Cr::Fader(_))
     }
 
     /// `t` held at `at`, or right clicked: the finger lifting then does nothing more.
     pub(crate) fn create_hold(&mut self, t: Cr, at: (f32, f32)) {
-        self.with_create(|c, _| {
+        self.with_create(|c, s| {
             c.grab = None;
+            match t {
+                Cr::Turn(id) => return c.knob_menu(s, t, id),
+                Cr::Fader(i) => return c.knob_menu(s, t, ParamId::new(i as u16, Slot::Strip, STRIP_GAIN)),
+                _ => {}
+            }
             if let Cr::Mute(i) = t {
                 c.edit();
                 c.project.channels[i].solo ^= true;
@@ -2940,8 +2918,34 @@ impl State {
     }
 
     pub(crate) fn create_wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        if self.view != View::Create {
+            return false;
+        }
         let m = self.wheel_mods;
-        self.view == View::Create && (self.create.song_wheel((x, y), dy, m) || self.create.wheel(x, y, dy, m.ctrl))
+        // Over a knob the wheel turns it, finer with Shift; over a fader only with Ctrl, as there it scrolls.
+        let over = match self.over(x, y) {
+            Some(Target::Create(t)) => Some(t),
+            _ => None,
+        };
+        match over {
+            Some(Cr::Turn(id)) => self.create.turn_wheel(id, dy, m.shift),
+            Some(Cr::Fader(i)) if m.ctrl => {
+                self.create.turn_wheel(ParamId::new(i as u16, Slot::Strip, STRIP_GAIN), dy, m.shift);
+            }
+            Some(Cr::Fx(fxui::Fx::Node(b))) => self.create.node_wheel(b, dy),
+            Some(_) if self.create.fx_listing() => self.create.fx_wheel(dy),
+            _ => return self.create.song_wheel((x, y), dy, m) || self.create.wheel(x, y, dy, m.ctrl),
+        }
+        true
+    }
+
+    /// A double tap on a knob or fader of Create puts it back where it starts.
+    pub(crate) fn create_reset(&mut self, t: Cr) {
+        match t {
+            Cr::Turn(id) => self.create.turn_back(id),
+            Cr::Fader(i) => self.create.turn_back(ParamId::new(i as u16, Slot::Strip, STRIP_GAIN)),
+            _ => {}
+        }
     }
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves, the bottom rows play notes in.
@@ -3138,37 +3142,14 @@ mod tests {
     }
 
     #[test]
-    fn the_mixer_steps_inserts_and_sends() {
-        let mut s = State::new(None, |_| None, None, 48_000);
-        s.view = View::Create;
-        s.create.section = MIXER;
-        paint_at(&mut s, 1200.0, 800.0);
-        tap(&mut s, Cr::Send(1));
-        assert_eq!(s.create.project.strips[1].sends.first().map(|s| s.to), Some(2));
-        // An insert opens its every knob: the effect stepped on, its last knob turned.
-        tap(&mut s, Cr::Insert(1, 0));
-        paint_at(&mut s, 1200.0, 800.0);
-        tap(&mut s, Cr::InsertKind);
-        tap(&mut s, Cr::InsertKind);
-        paint_at(&mut s, 1200.0, 800.0);
-        assert_eq!(s.create.project.strips[1].inserts[0].kind, 2);
-        let last = crate::create::render::insert_descs(2).len() as u8 - 1;
-        let r = s.rect_of(Target::Create(Cr::Knob(last))).expect("the filter's last knob is shown");
-        s.create_press(Cr::Knob(last), (r.x + 10.0, r.y + 10.0));
-        s.create_drag(Cr::Knob(last), r.x + 600.0, r.y + 10.0);
-        s.create_release(Cr::Knob(last), (r.x + 600.0, r.y + 10.0));
-        assert_eq!(s.create.project.strips[1].inserts[0].knobs[usize::from(last)], 1.0);
-        tap(&mut s, Cr::InsertClose);
-        assert_eq!(s.create.insert, None);
-    }
-
-    #[test]
     fn a_name_touched_is_typed_over_and_kept_by_enter_or_a_touch_elsewhere() {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
         s.create.section = MIXER;
         let none = Mods::default();
-        paint_at(&mut s, 1200.0, 800.0);
+        s.create.mix_press(&mut State::new(None, |_| None, None, 48_000), mixer::Mx::Tab(2));
+        s.create.desk.strip = 1;
+        paint_at(&mut s, 1200.0, 1000.0);
         tap(&mut s, Cr::Rename(Named::Strip(1)));
         assert!(s.typing(), "keys go to the name");
         for c in "Kit".chars() {
@@ -3180,9 +3161,11 @@ mod tests {
         s.key(Key::Char('s'), none);
         s.key(Key::Escape, none);
         assert_eq!((s.typing(), s.create.project.strips[1].name.as_str()), (false, "Kit"));
+        s.create.desk.strip = 2;
+        paint_at(&mut s, 1200.0, 1000.0);
         tap(&mut s, Cr::Rename(Named::Strip(2)));
         s.key(Key::Char('B'), none);
-        paint_at(&mut s, 1200.0, 800.0);
+        paint_at(&mut s, 1200.0, 1000.0);
         tap(&mut s, Cr::StripMute(1));
         assert_eq!(s.create.project.strips[2].name, "B", "a touch elsewhere takes it");
         assert!(s.create.project.strips[1].mute);

@@ -6,6 +6,7 @@ use super::playlist_menu::Menu;
 use super::tests::{paint_at, tap};
 use super::*;
 use djsugar_studio::automation::Ease;
+use djsugar_studio::param::STRIP_PAN;
 
 const PHONE: (f32, f32) = (915.0, 412.0);
 const DESK: (f32, f32) = (1600.0, 1000.0);
@@ -101,7 +102,7 @@ fn a_box_chooses_clips_that_move_copy_group_and_go_together() {
     assert_eq!(s.create.list.tool, Tool::Select);
     let (a, b) = (on(&s, 17.0, 2.9, 0.0), on(&s, 45.0, 1.0, 0.2));
     drag(&mut s, Cr::Lane, a, b);
-    assert_eq!(s.create.chosen(), [1, 2]);
+    assert_eq!(s.create.chosen_clips(), [1, 2]);
     s.create_key(Key::Char('p'), Mods::default());
     let (a, b) = (on(&s, 20.0, 1.0, 0.7), on(&s, 4.0, 0.0, 0.7));
     drag(&mut s, Cr::Lane, a, b);
@@ -116,7 +117,7 @@ fn a_box_chooses_clips_that_move_copy_group_and_go_together() {
     s.create_key(Key::Char('g'), CTRL);
     s.create.choose(Vec::new(), None);
     s.create.choose(vec![3], Some(3));
-    assert_eq!(s.create.chosen(), [3, 4], "one of a group brings the rest");
+    assert_eq!(s.create.chosen_clips(), [3, 4], "one of a group brings the rest");
     s.create_key(Key::Char('c'), CTRL);
     s.create.cursor = 64;
     s.create_key(Key::Char('v'), CTRL);
@@ -129,7 +130,7 @@ fn a_box_chooses_clips_that_move_copy_group_and_go_together() {
     s.create_key(Key::Delete, Mods::default());
     assert_eq!(places(&s).len(), 7);
     s.create_key(Key::Char('a'), CTRL);
-    assert_eq!(s.create.chosen().len(), 7);
+    assert_eq!(s.create.chosen_clips().len(), 7);
     s.create_key(Key::Left, SHIFT);
     assert_eq!(places(&s)[0].1, 0, "held at the start");
 }
@@ -203,7 +204,7 @@ fn a_tap_on_the_chosen_clip_and_a_hold_open_its_list() {
     s.create.song_hold(Cr::Lane, a);
     s.create_drag(Cr::Lane, b.0, b.1);
     s.create_release(Cr::Lane, b);
-    assert_eq!((places(&s).len(), s.create.chosen()), (1, vec![0]));
+    assert_eq!((places(&s).len(), s.create.chosen_clips()), (1, vec![0]));
 }
 
 #[test]
