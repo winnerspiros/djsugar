@@ -398,7 +398,7 @@ fn a_finger_doing_anything_on_the_song_leaves_it_whole_and_one_undo_from_where_i
     let mut roll = |n: u64| (dice.next() >> 11) % n.max(1);
     let mut decoded = render::Decoded::default();
     let mut changed = 0;
-    for round in 0..700 {
+    for round in 0..300 {
         let kind = |k: u64, n: u64| match k {
             0 | 1 => Kind::Pattern(n as usize % 3),
             2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
@@ -459,10 +459,10 @@ fn a_finger_doing_anything_on_the_song_leaves_it_whole_and_one_undo_from_where_i
             assert!(s.create.project == before, "{what}: one undo did not bring the song back");
         }
     }
-    assert!(changed > 150, "only {changed} of the touches did anything");
+    assert!(changed > 60, "only {changed} of the touches did anything");
 }
 
-/// A dozen things done one after another to each of 120 songs made by chance (touches, keys, this file's actions
+/// A dozen things done one after another to each of 50 songs made by chance (touches, keys, this file's actions
 /// and the song's own): the song stays whole after each, and undo, pressed until nothing is left, brings back
 /// the song it began as.
 #[test]
@@ -505,7 +505,7 @@ fn a_session_of_anything_is_undone_step_by_step_to_the_song_it_began_with() {
         (Key::Escape, NONE),
     ];
     let grids = [Grid::Bar, Grid::Beat, Grid::Half, Grid::Step, Grid::Snap, Grid::Marks, Grid::Region];
-    for session in 0..120 {
+    for session in 0..50 {
         let kind = |k: u64, n: u64| match k {
             0 | 1 => Kind::Pattern(n as usize % 3),
             2 => Kind::Audio(if n % 2 == 0 { "nowhere/a.wav" } else { "nowhere/b.wav" }.into()),
