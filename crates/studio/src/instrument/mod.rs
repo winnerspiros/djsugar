@@ -1,20 +1,35 @@
-//! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
-//! synth with the trio and the bass in front of it; and strings and bars worked out from how they move.
+//! The built-in instruments: synths (subtractive, wavetable, FM, additive, analog, modelled), samplers, grains, drum
+//! machines and designers, keyboards and organs.
 
+mod analog;
 mod bass;
+pub mod boom;
 pub mod deep;
+pub mod drum;
 mod drums;
+pub mod epiano;
+pub mod fm;
 mod front;
+pub mod grains;
+mod held;
+pub mod kit;
+pub mod kits;
 pub mod knobs;
+pub mod multi;
+pub mod organ;
+pub mod partials;
+pub mod piano;
+mod poly;
 pub mod presets;
 pub mod region;
 pub mod sampler;
-mod struck;
+pub mod shape;
+pub mod struck;
 mod synth;
 mod trio;
 pub mod wavetable;
 
-use std::sync::Arc;
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +44,7 @@ pub use synth::{SYNTH_PARAMS, Synth};
 use self::knobs::{Group, Knob, Shown};
 use self::wavetable::Table;
 use crate::fx::Transport;
+use crate::mixer::Stereo;
 use crate::param::Desc;
 use crate::sample::Bank;
 
@@ -41,6 +57,10 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn hurry(&mut self, _key: u8, _by: f32) {}
     /// Every sounding note let go at once (stop, loop wrap, seek).
     fn all_off(&mut self);
+    /// The music stopped: what would ring on under a pedal or by itself is let go too.
+    fn quiet(&mut self) {
+        self.all_off();
+    }
     /// A sounding note bent (semitones), pressed and slid (0 to 1); instruments without expression ignore it.
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
@@ -57,7 +77,14 @@ pub trait Instrument: Send + std::fmt::Debug {
     }
     /// Turns knob `index`, while voices sound too.
     fn set(&mut self, index: usize, value: f32);
+    /// Turns knob `index` of the shape around it ([`shape::KNOBS`]); one played plain has none.
+    fn shape(&mut self, _index: usize, _value: f32) {}
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
+    /// [`Instrument::render`] over the frames `at` of `out`, for an instrument with several outputs: those past the
+    /// first are added to `extras` as far as there are any, the rest to `out`.
+    fn render_split(&mut self, out: &mut Stereo, _extras: &mut [Stereo], at: Range<usize>) {
+        self.render(&mut out.l[at.clone()], &mut out.r[at]);
+    }
 }
 
 /// Which built-in instrument a track plays, with its knob values (missing ones take their defaults).
@@ -66,6 +93,9 @@ pub struct InstrumentSpec {
     pub kind: Kind,
     #[serde(default)]
     pub params: Vec<f32>,
+    /// The knobs of the [`shape`] its notes pass through; empty plays it plain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shape: Vec<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +123,30 @@ pub enum Kind {
     Bass,
     /// Plucked strings, struck bars, bells and glasses, modelled.
     Struck,
+    /// Tone wheels behind nine drawbars, with percussion, vibrato and a turning speaker.
+    Organ,
+    /// One designed drum: a kick, a snare, a clap, a hat, a cymbal, a tom or a bleep.
+    Drum,
+    /// An electric piano: tines, reeds or a clavinet's strings in front of a pickup.
+    Epiano,
+    /// A piano from its strings: a grand, an upright or a honky-tonk.
+    Piano,
+    /// A kick and 808 generator: drawn falls of pitch and loudness, a knock, a drive and slides.
+    Boom,
+    /// Six operators and a matrix of what each does to each.
+    Fm,
+    /// Up to 256 sines a note, drawn by shapes or by the partials of `image`, a bank sample.
+    Partials {
+        #[serde(default)]
+        image: Option<u32>,
+    },
+    /// A cloud of short pieces of a bank sample, from any place in it.
+    Grains {
+        #[serde(default)]
+        sample: Option<u32>,
+    },
+    /// A saw and a pulse at once, a second oscillator to tie and to push with, a high-pass and a ladder.
+    Analog,
 }
 
 impl Kind {
@@ -100,21 +154,23 @@ impl Kind {
     pub fn samples(&self) -> Vec<u32> {
         match self {
             Kind::Sampler { sample, .. } => vec![*sample],
-            Kind::Deep { table } => table.iter().copied().collect(),
+            Kind::Deep { table: id } | Kind::Partials { image: id } | Kind::Grains { sample: id } => {
+                id.iter().copied().collect()
+            }
             Kind::Zones { regions } => {
                 let mut ids: Vec<u32> = regions.iter().map(|r| r.sample).collect();
                 ids.sort_unstable();
                 ids.dedup();
                 ids
             }
-            Kind::Synth | Kind::Drums | Kind::Bass808 | Kind::Trio | Kind::Bass | Kind::Struck => Vec::new(),
+            _ => Vec::new(),
         }
     }
 }
 
 impl InstrumentSpec {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, params: Vec::new() }
+        Self { kind, params: Vec::new(), shape: Vec::new() }
     }
 
     pub fn descs(&self) -> &'static [Desc] {
@@ -127,6 +183,15 @@ impl InstrumentSpec {
             Kind::Trio => &trio::PARAMS,
             Kind::Bass => &bass::PARAMS,
             Kind::Struck => &struck::PARAMS,
+            Kind::Organ => &organ::PARAMS,
+            Kind::Drum => &drum::PARAMS,
+            Kind::Epiano => &epiano::PARAMS,
+            Kind::Piano => &piano::PARAMS,
+            Kind::Boom => &boom::PARAMS,
+            Kind::Fm => &fm::FM_PARAMS,
+            Kind::Partials { .. } => &partials::PARAMS,
+            Kind::Grains { .. } => &grains::PARAMS,
+            Kind::Analog => &analog::PARAMS,
         }
     }
 
@@ -137,6 +202,15 @@ impl InstrumentSpec {
             Kind::Trio => &trio::KNOBS,
             Kind::Bass => &bass::KNOBS,
             Kind::Struck => &struck::KNOBS,
+            Kind::Organ => &organ::KNOBS,
+            Kind::Drum => &drum::KNOBS,
+            Kind::Epiano => &epiano::KNOBS,
+            Kind::Piano => &piano::KNOBS,
+            Kind::Boom => &boom::KNOBS,
+            Kind::Fm => &fm::KNOBS,
+            Kind::Partials { .. } => &partials::KNOBS,
+            Kind::Grains { .. } => &grains::KNOBS,
+            Kind::Analog => &analog::KNOBS,
             _ => &[],
         }
     }
@@ -148,6 +222,16 @@ impl InstrumentSpec {
             Kind::Trio => &trio::GROUPS,
             Kind::Bass => &bass::GROUPS,
             Kind::Struck => &struck::GROUPS,
+            Kind::Organ => &organ::GROUPS,
+            Kind::Drum => &drum::GROUPS,
+            Kind::Epiano => &epiano::GROUPS,
+            Kind::Piano => &piano::GROUPS,
+            Kind::Boom => &boom::GROUPS,
+            Kind::Fm => &fm::GROUPS,
+            Kind::Partials { .. } => &partials::GROUPS,
+            Kind::Grains { .. } => &grains::GROUPS,
+            Kind::Analog => &analog::GROUPS,
+            Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
     }
@@ -190,15 +274,100 @@ impl InstrumentSpec {
             Kind::Deep { .. } => &[(deep::at::GLIDE, 0.2), (deep::at::MODE, 2.0)],
             Kind::Trio => &[(trio::GLIDE, 0.2), (trio::MODE, 2.0)],
             Kind::Bass => &[(bass::GLIDE, 0.2)],
+            Kind::Boom if self.value(boom::OVER) >= 1.5 => &[(boom::OVER, 0.0)],
+            Kind::Boom => &[(boom::GLIDE, 0.2)],
+            Kind::Fm => &[(fm::at::GLIDE, 0.2), (fm::at::MODE, 2.0)],
+            Kind::Partials { .. } => &[(partials::at::GLIDE, 0.2), (partials::at::MODE, 2.0)],
+            Kind::Grains { .. } => &[(grains::GLIDE, 0.2), (grains::MODE, 2.0)],
+            Kind::Analog => &[(analog::knob_at::GLIDE, 0.2), (analog::knob_at::MODE, 2.0)],
             _ => return,
         };
-        if self.value(knobs[0].0) > 0.0 {
+        if knobs[0].1 > 0.0 && self.value(knobs[0].0) > 0.0 {
             return;
         }
         self.params = (0..self.descs().len()).map(|i| self.value(i)).collect();
         for &(i, v) in knobs {
             self.params[i] = v;
         }
+        // One that struck again now slides, over its own glide or else this one.
+        if self.kind == Kind::Boom && self.value(boom::GLIDE) == 0.0 {
+            self.params[boom::GLIDE] = 0.2;
+        }
+    }
+
+    /// Whether a new note takes the place of the one before, as the knobs stand.
+    pub fn single(&self) -> bool {
+        match self.kind {
+            Kind::Bass808 | Kind::Bass | Kind::Boom => true,
+            Kind::Drum => self.value(drum::AGAIN) < 0.5,
+            Kind::Synth => self.value(synth::GLIDE) > 0.0,
+            Kind::Deep { .. } => self.value(deep::at::MODE) >= 0.5,
+            Kind::Trio => self.value(trio::MODE) >= 0.5,
+            Kind::Fm => self.value(fm::at::MODE) >= 0.5,
+            Kind::Partials { .. } => self.value(partials::at::MODE) >= 0.5,
+            Kind::Grains { .. } => self.value(grains::MODE) >= 0.5,
+            Kind::Analog => self.value(analog::knob_at::MODE) >= 0.5,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::VOICES) < 1.5,
+            _ => false,
+        }
+    }
+
+    /// Milliseconds a note slides over from the one it is played over, where the knobs have it do so and go on
+    /// sounding: one that swells or strikes again starts anew.
+    pub fn glides(&self) -> Option<f32> {
+        let time = |i: usize| knobs::seconds(self.value(i)) * 1000.0;
+        match self.kind {
+            Kind::Synth => Some(self.value(synth::GLIDE)),
+            Kind::Bass808 => Some(self.value(3)),
+            Kind::Bass if self.value(bass::GLIDE - 1) < 0.5 => Some(time(bass::GLIDE)),
+            Kind::Boom if self.value(boom::OVER) < 0.5 => Some(time(boom::GLIDE)),
+            Kind::Deep { .. } if self.value(deep::at::MODE) >= 1.5 => Some(time(deep::at::GLIDE)),
+            Kind::Trio if self.value(trio::MODE) >= 1.5 => Some(time(trio::GLIDE)),
+            Kind::Fm if self.value(fm::at::MODE) >= 1.5 => Some(time(fm::at::GLIDE)),
+            Kind::Partials { .. } if self.value(partials::at::MODE) >= 1.5 => Some(time(partials::at::GLIDE)),
+            Kind::Grains { .. } if self.value(grains::MODE) >= 1.5 => Some(time(grains::GLIDE)),
+            Kind::Analog if self.value(analog::knob_at::MODE) >= 1.5 => Some(time(analog::knob_at::GLIDE)),
+            _ => None,
+        }
+        .filter(|ms| *ms > 0.0)
+    }
+
+    /// Whether a note plays to its end whatever its key does, as the knobs stand.
+    pub fn rings_on(&self) -> bool {
+        match self.kind {
+            Kind::Drums => true,
+            Kind::Drum => self.value(drum::KEY_UP) < 0.5,
+            Kind::Boom => self.value(boom::KEY_UP) < 0.5,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::ONE_SHOT) >= 0.5,
+            _ => false,
+        }
+    }
+
+    /// How much of a note's velocity is heard in how loud it is, 0 to 1.
+    pub fn sensitivity(&self) -> f32 {
+        match self.kind {
+            Kind::Trio => DEEP_PARAMS[deep::at::VELOCITY].default,
+            Kind::Sampler { .. } | Kind::Zones { .. } => self.value(sampler::knob::VELOCITY_VOLUME),
+            _ => self.descs().iter().position(|d| d.name == "Velocity").map_or(1.0, |i| self.value(i)),
+        }
+    }
+
+    /// Milliseconds a note takes to go once its key is up, where a knob says.
+    pub fn release(&self) -> Option<f32> {
+        let k = match self.kind {
+            // It has no knob for it, and is counted to a hundredth as the others are.
+            Kind::Bass808 => return Some(60.0 * 4.6),
+            Kind::Drum => return (!self.rings_on()).then_some(80.0),
+            Kind::Deep { .. } => deep::at::ENV + deep::at::RELEASE,
+            // As long as the slowest of the operators that are heard.
+            Kind::Fm => (0..fm::patch::OPS)
+                .filter(|&o| self.value(fm::at::op(o, fm::at::OUT)) > 0.0)
+                .map(|o| fm::at::op(o, fm::at::RELEASE))
+                .max_by(|&a, &b| self.value(a).total_cmp(&self.value(b)))?,
+            _ => self.descs().iter().position(|d| matches!(d.name, "Release" | "Damping"))?,
+        };
+        let v = self.value(k);
+        Some(if self.shown(k) == Shown::Time { knobs::seconds(v) * 1000.0 } else { v })
     }
 
     /// Knob `i`'s value.
@@ -206,7 +375,21 @@ impl InstrumentSpec {
         self.params.get(i).copied().unwrap_or_else(|| self.descs().get(i).map_or(0.0, |d| d.default))
     }
 
+    /// The shape's knob `i`; none where it is played plain.
+    pub fn shaped(&self, i: usize) -> Option<f32> {
+        let d = shape::PARAMS.get(i).filter(|_| !self.shape.is_empty())?;
+        Some(self.shape.get(i).copied().unwrap_or(d.default))
+    }
+
     pub fn build(&self, bank: &Bank, rate: f32) -> Box<dyn Instrument> {
+        match self.shape.is_empty() {
+            true => self.plain(bank, rate),
+            false => Box::new(shape::Shaped::new(rate, &self.shape, || self.plain(bank, rate))),
+        }
+    }
+
+    /// The instrument alone.
+    fn plain(&self, bank: &Bank, rate: f32) -> Box<dyn Instrument> {
         let mut inst: Box<dyn Instrument> = match &self.kind {
             Kind::Synth => Box::new(Synth::new(rate)),
             Kind::Sampler { sample, slices } => Box::new(Sampler::new(bank.get(*sample).cloned(), slices, rate)),
@@ -214,12 +397,24 @@ impl InstrumentSpec {
             Kind::Drums => Box::new(DrumMachine::new(rate)),
             Kind::Bass808 => Box::new(Bass808::new(rate)),
             Kind::Deep { table } => {
-                let own = table.and_then(|id| Table::from_sample(bank.get(id)?)).map(Arc::new);
+                let own = table.and_then(|id| Table::of(bank.get(id)?));
                 Box::new(Deep::new(rate, own))
             }
             Kind::Trio => Box::new(trio::new(rate)),
             Kind::Bass => Box::new(bass::new(rate)),
             Kind::Struck => Box::new(struck::Struck::new(rate)),
+            Kind::Organ => Box::new(organ::Organ::new(rate)),
+            Kind::Drum => Box::new(drum::Drum::new(rate)),
+            Kind::Epiano => Box::new(epiano::Epiano::new(rate)),
+            Kind::Piano => Box::new(piano::Piano::new(rate)),
+            Kind::Boom => Box::new(boom::Boom::new(rate)),
+            Kind::Fm => Box::new(fm::Fm::new(rate)),
+            Kind::Partials { image } => {
+                let own = image.and_then(|id| partials::Image::of(bank.get(id)?));
+                Box::new(partials::new(rate, own))
+            }
+            Kind::Grains { sample } => Box::new(grains::new(rate, sample.and_then(|id| bank.get(id).cloned()))),
+            Kind::Analog => Box::new(analog::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -271,10 +466,12 @@ mod tests {
         let mut bank = Bank::default();
         let tone = (0..32_000).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
         bank.insert(1, crate::Sample::mono(rate, tone));
-        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Sampler { sample: 1, slices: Vec::new() }] {
+        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Fm, Kind::Sampler { sample: 1, slices: Vec::new() }]
+        {
             let mut spec = InstrumentSpec::new(kind);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
-            let release = spec.descs().iter().position(|d| d.name.contains("elease")).expect("a release knob");
+            let release =
+                spec.descs().iter().position(|d| d.name.to_lowercase().contains("release")).expect("a release knob");
             // A fifth of a second or so, on whichever travel the knob has.
             spec.params[release] = if spec.descs()[release].max > 1.0 { 200.0 } else { 0.3 };
             let mut inst = spec.build(&bank, rate);
@@ -321,6 +518,15 @@ mod tests {
             Kind::Trio,
             Kind::Bass,
             Kind::Struck,
+            Kind::Organ,
+            Kind::Drum,
+            Kind::Epiano,
+            Kind::Piano,
+            Kind::Boom,
+            Kind::Fm,
+            Kind::Partials { image: Some(1) },
+            Kind::Grains { sample: Some(1) },
+            Kind::Analog,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
@@ -391,6 +597,90 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn keys_let_go_after_mono_was_turned_off_leave_no_note_hanging() {
+        let kinds = [Kind::Deep { table: None }, Kind::Analog, Kind::Partials { image: None }];
+        for kind in kinds {
+            let spec = InstrumentSpec::new(kind);
+            let mode = (0..spec.descs().len()).find(|&i| spec.choices(i).is_some_and(|c| c.contains(&"Legato")));
+            let mode = mode.expect("a knob for it");
+            let mut inst = spec.build(&Bank::default(), 48_000.0);
+            inst.set(mode, 1.0);
+            inst.note_on(60, 1.0);
+            inst.note_on(64, 1.0);
+            inst.set(mode, 0.0);
+            inst.note_off(60);
+            inst.note_off(64);
+            inst.set(mode, 1.0);
+            play(inst.as_mut(), 67, 4800);
+            inst.note_off(67);
+            // The other way round: a chord held, then mono, whose note takes one of its voices.
+            inst.set(mode, 0.0);
+            inst.note_on(60, 1.0);
+            inst.note_on(64, 1.0);
+            inst.set(mode, 1.0);
+            inst.note_on(67, 1.0);
+            [60, 64, 67].into_iter().for_each(|k| inst.note_off(k));
+            let (mut l, mut r) = (vec![0.0; 192_000], vec![0.0; 192_000]);
+            inst.render(&mut l, &mut r);
+            assert!(inst.idle(), "{:?} still sounds", spec.kind);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn one_voices_next_note_has_nothing_of_the_last_ones_place_or_bend() {
+        for kind in [Kind::Deep { table: None }, Kind::Partials { image: None }] {
+            let spec = InstrumentSpec::new(kind);
+            let mode = (0..spec.descs().len()).find(|&i| spec.choices(i).is_some_and(|c| c.contains(&"Legato")));
+            let second = |moved: bool| {
+                let mut inst = spec.build(&Bank::default(), 48_000.0);
+                inst.set(mode.expect("a knob for it"), 1.0);
+                inst.note_on(60, 1.0);
+                if moved {
+                    inst.pan(60, -1.0);
+                    inst.expression(60, 0.5, 0.0, 0.0);
+                }
+                let (mut l, mut r) = (vec![0.0; 9600], vec![0.0; 9600]);
+                inst.render(&mut l, &mut r);
+                inst.note_on(64, 1.0);
+                inst.render(&mut l, &mut r);
+                (l, r) = (vec![0.0; 9600], vec![0.0; 9600]);
+                inst.render(&mut l, &mut r);
+                (pitch(&l, 48_000.0), r.iter().any(|v| v.abs() > 0.01))
+            };
+            let (plain, after) = (second(false), second(true));
+            assert!((plain.0 - after.0).abs() < 6.0 && after.1, "{:?}: {plain:?} {after:?}", spec.kind);
+        }
+    }
+
+    #[test]
+    fn a_sound_says_how_it_ends_and_whether_it_plays_one_note_at_a_time() {
+        let of = |k: Kind| InstrumentSpec::new(k);
+        assert!(of(Kind::Bass808).single() && of(Kind::Boom).single() && !of(Kind::Organ).single());
+        assert!(of(Kind::Drum).rings_on() && !of(Kind::Boom).rings_on() && !of(Kind::Piano).rings_on());
+        assert_eq!(of(Kind::Synth).release(), Some(250.0));
+        assert_eq!((of(Kind::Trio).sensitivity(), of(Kind::Boom).sensitivity()), (0.8, 0.7));
+        assert!((of(Kind::Boom).release().unwrap() - 80.0).abs() < 0.1);
+        assert!(of(Kind::Struck).release().is_some() && of(Kind::Drum).release().is_none());
+        assert!((of(Kind::Boom).glides().unwrap() - 80.0).abs() < 0.1 && of(Kind::Bass).glides().is_some());
+        assert_eq!((of(Kind::Drum).glides(), of(Kind::Bass808).glides()), (None, Some(BASS_PARAMS[3].default)));
+        assert_eq!((BASS_PARAMS[3].name, bass::PARAMS[bass::GLIDE - 1].name), ("Glide", "Notes over each other"));
+        for kind in [Kind::Fm, Kind::Partials { image: None }, Kind::Grains { sample: None }, Kind::Analog] {
+            let mut s = of(kind);
+            assert!(!s.single() && s.glides().is_none() && s.release().is_some_and(|ms| ms > 1.0), "{:?}", s.kind);
+            s.slide();
+            assert!(s.single() && s.glides().is_some(), "{:?}", s.kind);
+        }
+        let mut deep = of(Kind::Deep { table: None });
+        let k = deep.descs().iter().position(|d| d.name == "Envelope 1 release").unwrap();
+        assert_eq!(deep.release(), Some(knobs::seconds(deep.value(k)) * 1000.0));
+        assert!(!deep.single());
+        deep.slide();
+        assert!(deep.single());
+    }
+
+    #[test]
     fn voices_are_stolen_oldest_first() {
         assert_eq!(pick_voice([(false, 5), (true, 0), (false, 1)].into_iter()), 1);
         assert_eq!(pick_voice([(false, 5), (false, 2), (false, 9)].into_iter()), 1);
@@ -408,7 +698,8 @@ mod tests {
     /// Two notes over each other and let go, with `params` as they are: a third of a second in all.
     fn phrase(kind: &Kind, params: &[f32]) -> Vec<f32> {
         let rate = 16_000.0;
-        let mut inst = InstrumentSpec { kind: kind.clone(), params: params.to_vec() }.build(&Bank::default(), rate);
+        let mut inst = InstrumentSpec { params: params.to_vec(), ..InstrumentSpec::new(kind.clone()) }
+            .build(&Bank::default(), rate);
         inst.transport(Transport { bpm: 120.0, beat: 0.0, playing: true });
         let mut out = Vec::new();
         let mut run = |inst: &mut dyn Instrument, frames: usize| {
@@ -478,7 +769,12 @@ mod tests {
         let own = [(2, 0.5), (4, 0.5), (7, 1.0), (11, 0.5), (15, 1.0), (18, 0.0), (19, 3.5), (20, 0.3), (26, 0.5)];
         put(&mut bass, &own);
 
-        for spec in [on, trio, bass] {
+        let mut analog = InstrumentSpec::new(Kind::Analog);
+        let own = [(1, 0.5), (2, 0.3), (4, 0.6), (7, 0.2), (8, 0.3), (9, 0.3), (10, 0.5), (13, 0.4), (15, 40.0)];
+        let more = [(30, 1.0), (31, 3.5), (33, 0.1), (34, 0.3), (35, 0.2), (36, 0.3), (37, 2.0), (42, 0.15), (46, 0.3)];
+        put(&mut analog, &[&own[..], &more].concat());
+
+        for spec in [on, trio, bass, analog] {
             assert_eq!(spec.groups().iter().map(|g| g.count).sum::<usize>(), spec.descs().len());
             let plain = phrase(&spec.kind, &spec.params);
             assert_eq!(plain, phrase(&spec.kind, &spec.params), "the same every time");
@@ -499,15 +795,33 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn slid_notes_glide_on_every_synth_that_can() {
-        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Trio, Kind::Bass] {
+        for kind in [
+            Kind::Synth,
+            Kind::Deep { table: None },
+            Kind::Trio,
+            Kind::Bass,
+            Kind::Boom,
+            Kind::Partials { image: None },
+        ] {
             let mut spec = InstrumentSpec::new(kind);
             spec.slide();
+            if let Kind::Partials { .. } = spec.kind {
+                // Its sine: the crossings of a sum of many say little of its pitch.
+                spec.params[partials::at::SHAPE_A] = 3.0;
+            }
             let mut inst = spec.build(&Bank::default(), 48_000.0);
             play(inst.as_mut(), 45, 9600);
             // An octave up, on its way: neither key yet.
             let (l, _) = play(inst.as_mut(), 57, 1200);
             let hz = pitch(&l, 48_000.0);
             assert!(hz < 215.0, "{:?}: {hz}", spec.kind);
+        }
+        let mut boom = InstrumentSpec::new(Kind::Boom);
+        boom.params = (0..boom.descs().len()).map(|i| boom.value(i)).collect();
+        for (glide, slid) in [(0.5, 0.5), (0.0, 0.2)] {
+            (boom.params[boom::OVER], boom.params[boom::GLIDE]) = (2.0, glide);
+            boom.slide();
+            assert_eq!((boom.value(boom::OVER), boom.value(boom::GLIDE)), (0.0, slid));
         }
         let mut drums = InstrumentSpec::new(Kind::Drums);
         drums.slide();

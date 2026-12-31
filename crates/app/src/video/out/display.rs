@@ -2,7 +2,7 @@
 //! each one's newest picture here; what draws on this platform's displays takes it at the display's own rate.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::Frame;
 
@@ -53,6 +53,7 @@ pub fn found() -> Vec<Found> {
     board().found.clone()
 }
 
+#[cfg(not(target_os = "ios"))]
 /// The displays found now: one plugged in, taken out or cast to shows in the panel.
 pub fn set_found(now: Vec<Found>) {
     board().found = now;
@@ -74,13 +75,15 @@ pub fn post(display: u32, f: &Frame, level: f32, plain: bool, rate: u32) {
     (p.level, p.plain, p.rate, p.fresh, p.at) = (level, plain, rate, true, Some(Instant::now()));
 }
 
+#[cfg(not(target_os = "ios"))]
 /// The displays posted to lately, each with its rate: those still wanted open.
 pub fn wanted() -> Vec<(u32, u32)> {
     let mut b = board();
-    b.posts.retain(|p| p.at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)));
+    b.posts.retain(|p| p.at.is_some_and(|t| t.elapsed().as_secs() < 2));
     b.posts.iter().map(|p| (p.display, p.rate)).collect()
 }
 
+#[cfg(not(target_os = "ios"))]
 /// What a display shows next, when new: its picture copied into `into`, the level, and whether the look is the
 /// music video alone.
 pub fn take(display: u32, into: &mut Frame) -> Option<(f32, bool)> {
@@ -123,6 +126,7 @@ pub fn budget(heat: u8) -> (u32, f32) {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 /// Where a picture `w` by `h` lies on a display `dw` by `dh`, whole and as large as fits.
 pub fn fit((w, h): (u32, u32), (dw, dh): (u32, u32)) -> [f32; 4] {
     let k = (dw as f32 / w.max(1) as f32).min(dh as f32 / h.max(1) as f32);
@@ -132,7 +136,7 @@ pub fn fit((w, h): (u32, u32), (dw, dh): (u32, u32)) -> [f32; 4] {
 
 /// Draws on a display through the app's GPU renderer: the picture posted, stretched sharp to the display's full
 /// resolution, or the music video from its decoder at the display's own size.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "ios")))]
 pub struct Presenter<'w> {
     renderer: sugar_ui::Renderer<'w>,
     painter: sugar_ui::Painter,
@@ -140,14 +144,14 @@ pub struct Presenter<'w> {
     shown: Option<(f32, bool)>,
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "ios")))]
 impl std::fmt::Debug for Presenter<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Presenter").field("size", &self.renderer.size()).finish()
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "ios")))]
 impl<'w> Presenter<'w> {
     const KEY: u64 = 0x5C_4EE0_D150_0000;
 

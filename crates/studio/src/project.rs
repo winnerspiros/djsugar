@@ -7,10 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::automation::{Ease, Lane};
 use crate::fx::{EffectSpec, KeyTap, PluginRef};
-use crate::instrument::InstrumentSpec;
+use crate::instrument::{InstrumentSpec, shape};
 use crate::param::{
     Desc, INSERT_MIX, INSERT_ON, INSERT_PARAMS, ParamId, ParamInfo, SEND_PARAM, STRIP_FLIP, STRIP_FX, STRIP_GAIN,
-    STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot,
+    STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, WHEEL,
 };
 use crate::sample::{Bank, Sample};
 use crate::tempo::{TempoMap, Tick};
@@ -122,7 +122,14 @@ pub struct Track {
     pub source: TrackSource,
     #[serde(default)]
     pub clips: Vec<Clip>,
+    /// What keys played live become; written notes have been through it.
+    #[serde(default)]
+    pub figure: crate::figure::Figure,
     pub strip: Strip,
+    /// For an instrument with several outputs (a plugin, pads): the strip each one past the first goes to, by id,
+    /// after this track's own fader. Outputs beyond the list go with the first.
+    #[serde(default)]
+    pub outputs: Vec<u16>,
     /// What a freeze replaced, kept to thaw it.
     #[serde(default)]
     pub frozen: Option<Box<Frozen>>,
@@ -281,7 +288,7 @@ impl Default for Strip {
 pub const MOST_DELAY: f32 = 200.0;
 
 /// Turns a knob of its strip by how loud a strip is: ducking, a filter that opens with the drums, a gated reverb.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Follower {
     /// The strip heard, by id, and where on it.
     pub from: u16,
@@ -297,13 +304,33 @@ pub struct Follower {
     pub high: f32,
     pub attack_ms: f32,
     pub release_ms: f32,
+    /// Where between `low` (0) and `high` (1) the knob stands, written out as [`crate::fx::Formula`] reads it: `level`
+    /// is what the loudness alone would give, `a`, `b` and `c` are the knobs below. Empty for the loudness alone; with
+    /// one, the strip in `from` need not exist.
+    #[serde(default)]
+    pub formula: String,
+    #[serde(default)]
+    pub abc: [f32; 3],
 }
 
 impl Follower {
     /// Knob `index` of `slot` following strip `from` from `low` to `high`, at once up and over an eighth down.
     pub fn new(from: u16, slot: Slot, index: u8, (low, high): (f32, f32)) -> Self {
         let (quiet_db, loud_db, attack_ms, release_ms) = (-40.0, -6.0, 2.0, 150.0);
-        Self { from, tap: KeyTap::PreFx, slot, index, quiet_db, loud_db, low, high, attack_ms, release_ms }
+        Self {
+            from,
+            tap: KeyTap::PreFx,
+            slot,
+            index,
+            quiet_db,
+            loud_db,
+            low,
+            high,
+            attack_ms,
+            release_ms,
+            formula: String::new(),
+            abc: [0.0; 3],
+        }
     }
 }
 
@@ -409,6 +436,8 @@ impl Project {
             source,
             clips: Vec::new(),
             strip: Strip::default(),
+            figure: Default::default(),
+            outputs: Vec::new(),
             frozen: None,
         });
         id
@@ -510,6 +539,10 @@ impl Project {
                 for (i, d) in inst.descs().iter().enumerate() {
                     push(Slot::Source, i, name, *d);
                 }
+                if !inst.shape.is_empty() {
+                    let owner = format!("{name} shape");
+                    shape::PARAMS.iter().enumerate().for_each(|(i, d)| push(Slot::Shape, i, &owner, *d));
+                }
             }
             for (n, fx) in strip.inserts.iter().enumerate() {
                 let owner = format!("{name} {}", fx.kind.name());
@@ -550,9 +583,14 @@ impl Project {
                 (usize::from(id.index) < fx.descs().len()).then(|| fx.value(usize::from(id.index)))
             }
             Slot::Source => match &self.track(id.strip)?.source {
+                TrackSource::Instrument(_) if id.index >= WHEEL => Some(0.0),
                 TrackSource::Instrument(i) if usize::from(id.index) < i.descs().len() => {
                     Some(i.value(usize::from(id.index)))
                 }
+                _ => None,
+            },
+            Slot::Shape => match &self.track(id.strip)?.source {
+                TrackSource::Instrument(i) => i.shaped(usize::from(id.index)),
                 _ => None,
             },
         }
@@ -593,6 +631,13 @@ impl Project {
                 if let Some(TrackSource::Instrument(inst)) = self.track_mut(id.strip).map(|t| &mut t.source) {
                     let d = inst.descs();
                     put(&mut inst.params, d, id.index, value);
+                }
+            }
+            Slot::Shape => {
+                if let Some(TrackSource::Instrument(inst)) = self.track_mut(id.strip).map(|t| &mut t.source)
+                    && !inst.shape.is_empty()
+                {
+                    put(&mut inst.shape, &shape::PARAMS, id.index, value);
                 }
             }
         }
@@ -645,7 +690,8 @@ mod tests {
     fn a_knob_set_is_the_knob_read() {
         let mut p = Project::new("K");
         let bus = p.add_bus("B");
-        let t = p.add_track("T", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        let shaped = InstrumentSpec { shape: vec![4.0], ..InstrumentSpec::new(Kind::Synth) };
+        let t = p.add_track("T", TrackSource::Instrument(shaped));
         let s = &mut p.track_mut(t).unwrap().strip;
         s.inserts.push(EffectSpec::new(EffectKind::Delay));
         s.sends.push(Send { bus, level_db: -6.0, pre_fader: false });
@@ -655,7 +701,7 @@ mod tests {
             let switch = match i.id.slot {
                 Slot::Strip => [STRIP_MUTE, STRIP_FLIP, STRIP_SWAP, STRIP_FX].contains(&i.id.index),
                 Slot::Insert(_) => i.id.index == INSERT_ON,
-                Slot::Source => false,
+                Slot::Source | Slot::Shape => false,
             };
             let want = if switch { 1.0 } else { v };
             assert_eq!(p.value_of(i.id), Some(want), "{}", i.label);

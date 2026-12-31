@@ -20,7 +20,7 @@ pub const MODES: [&str; 3] = ["Poly", "Mono", "Legato"];
 pub const LFO_MODES: [&str; 3] = ["Free", "Each note", "Once"];
 
 /// Lengths in beats an LFO or the echo can keep to; 0 runs by its own rate.
-const BEATS: [f32; 15] =
+pub const BEATS: [f32; 15] =
     [0.0, 0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0, 32.0];
 pub const BEAT_NAMES: [&str; 15] = [
     "Free", "1/32", "1/16 T", "1/16", "1/8 T", "1/8", "1/4 T", "1/8 dot", "1/4", "1/4 dot", "1/2", "1 bar", "2 bars",
@@ -232,7 +232,9 @@ pub mod at {
     pub const ECHO_BACK: usize = DIRT + 6;
     pub const ROOM: usize = DIRT + 7;
     pub const ROOM_SIZE: usize = DIRT + 8;
-    pub const COUNT: usize = DIRT + 9;
+    /// How far apart each oscillator's copies stand in its table.
+    pub const SCATTER: usize = DIRT + 9;
+    pub const COUNT: usize = SCATTER + OSCS;
 }
 
 macro_rules! osc {
@@ -387,6 +389,10 @@ pub const KNOBS: [Knob; at::COUNT] = {
         knob("Echo feedback", 0.0, 0.95, 0.35, Shown::Percent),
         knob("Room", 0.0, 1.0, 0.0, Shown::Percent),
         knob("Room size", 0.0, 1.0, 0.5, Shown::Percent),
+        knob("A scatter", 0.0, 1.0, 0.0, Shown::Percent),
+        knob("B scatter", 0.0, 1.0, 0.0, Shown::Percent),
+        knob("C scatter", 0.0, 1.0, 0.0, Shown::Percent),
+        knob("D scatter", 0.0, 1.0, 0.0, Shown::Percent),
     ]);
     assert!(n == at::COUNT, "every knob has its place");
     out
@@ -394,7 +400,7 @@ pub const KNOBS: [Knob; at::COUNT] = {
 
 pub const DEEP_PARAMS: [Desc; at::COUNT] = descs(&KNOBS);
 
-pub const GROUPS: [Group; 22] = groups([
+pub const GROUPS: [Group; 23] = groups([
     ("Oscillator A", at::PER_OSC),
     ("Oscillator B", at::PER_OSC),
     ("Oscillator C", at::PER_OSC),
@@ -417,6 +423,7 @@ pub const GROUPS: [Group; 22] = groups([
     ("Macros", MACROS),
     ("Voice", 6),
     ("Effects", 9),
+    ("Copies", OSCS),
 ]);
 
 /// One oscillator's knobs, worked out.
@@ -424,6 +431,8 @@ pub const GROUPS: [Group; 22] = groups([
 pub struct Osc {
     pub table: usize,
     pub position: f32,
+    /// How far apart its copies stand in the table.
+    pub scatter: f32,
     /// Semitones from the note, and times its pitch.
     pub pitch: f32,
     pub ratio: f32,
@@ -530,6 +539,7 @@ impl Patch {
         let osc = Osc {
             table: 0,
             position: 0.0,
+            scatter: 0.0,
             pitch: 0.0,
             ratio: 1.0,
             phase: 0.0,
@@ -608,6 +618,7 @@ impl Patch {
             }
             o.table = k[at::TABLE].round() as usize;
             o.position = k[at::POSITION];
+            o.scatter = p[at::SCATTER + i];
             o.pitch = k[at::OCTAVE].round() * 12.0 + k[at::SEMI].round() + k[at::FINE] * 0.01;
             o.ratio = k[at::RATIO];
             o.phase = k[at::PHASE];
@@ -755,8 +766,8 @@ mod tests {
         assert_eq!(TARGETS[target::LFO_RATE + 3], "LFO 4 rate");
         assert_eq!(TARGETS[target::FILTER], "Filter 1 cutoff");
         assert_eq!(SOURCES[source::MACRO], "Macro 1");
-        // A knob's place packs into a byte, with room for the channel's own three before it.
-        const { assert!(at::COUNT + 3 <= 256) };
+        // A knob's place packs into a byte, with room for the channel's own eight before it.
+        const { assert!(at::COUNT + 8 <= 256) };
     }
 
     #[test]

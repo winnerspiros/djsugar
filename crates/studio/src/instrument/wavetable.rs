@@ -3,10 +3,19 @@
 //! cycle of its highest harmonic, so reading between points stays clean.
 
 use std::f32::consts::{PI, TAU};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+use realfft::RealFftPlanner;
 
 use crate::dsp::Noise;
 use crate::sample::Sample;
+
+mod more;
+mod sheet;
+
+pub use sheet::{CYCLE, Cut, FRAMES, Shape, Sheet, Tool};
+
+use sheet::Cuts;
 
 /// The harmonics each level keeps, and its length as a power of two.
 const LEVELS: [(usize, u32); 18] = [
@@ -48,8 +57,9 @@ const FRAME: usize = STARTS[LEVELS.len()];
 /// The loudness every cycle is brought to (a saw's), unless its peak would pass full scale.
 const RMS: f32 = 0.577;
 
-/// The names of the ready-made tables; the last is the one made from a sample.
-pub const TABLES: [&str; 17] = [
+/// The names of the ready-made tables, with the one made from a sample among them: a song keeps them by place, so
+/// new ones go at the end.
+pub const TABLES: [&str; 29] = [
     "Basic",
     "Pulse",
     "Sync",
@@ -66,87 +76,63 @@ pub const TABLES: [&str; 17] = [
     "Brass",
     "Harmonics",
     "Fold",
-    "Own sample",
+    "Own table",
+    "Choir",
+    "Glass",
+    "Reese",
+    "Chip",
+    "Hollow",
+    "Tines",
+    "Robot",
+    "Saw to square",
+    "Octaves",
+    "Phase",
+    "Thunder",
+    "Comb filter",
 ];
-/// The table made from a sample, in [`TABLES`].
-pub const OWN: usize = TABLES.len() - 1;
+/// The table made from a sample or drawn, in [`TABLES`].
+pub const OWN: usize = 16;
 
 /// The sine and cosine part of each harmonic from 1; 0 is unused.
-type Spectrum = [[f32; 2]; HARMONICS + 1];
+pub(super) type Spectrum = [[f32; 2]; HARMONICS + 1];
 
-/// An in-place radix-2 Fourier transform (e to the minus) with its roots kept between calls.
-struct Fourier {
-    cos: Vec<f32>,
-    sin: Vec<f32>,
-}
+/// The Fourier transforms cycles are made and read with.
+pub(super) struct Fourier(RealFftPlanner<f32>);
 
 impl Fourier {
     fn new() -> Self {
-        let root = |f: fn(f32) -> f32| (0..POINTS / 2).map(|i| f(-TAU * i as f32 / POINTS as f32)).collect();
-        Self { cos: root(f32::cos), sin: root(f32::sin) }
+        Self(RealFftPlanner::new())
     }
 
-    fn run(&self, re: &mut [f32], im: &mut [f32]) {
-        let n = re.len();
-        let shift = usize::BITS - n.trailing_zeros();
-        for i in 1..n {
-            let j = i.reverse_bits() >> shift;
-            if i < j {
-                re.swap(i, j);
-                im.swap(i, j);
-            }
-        }
-        let mut half = 1;
-        while half < n {
-            let stride = POINTS / (2 * half);
-            for (re, im) in re.chunks_exact_mut(2 * half).zip(im.chunks_exact_mut(2 * half)) {
-                let ((ra, rb), (ia, ib)) = (re.split_at_mut(half), im.split_at_mut(half));
-                for k in 0..half {
-                    let (c, s) = (self.cos[k * stride], self.sin[k * stride]);
-                    let (tr, ti) = (rb[k] * c - ib[k] * s, rb[k] * s + ib[k] * c);
-                    (rb[k], ib[k]) = (ra[k] - tr, ia[k] - ti);
-                    ra[k] += tr;
-                    ia[k] += ti;
-                }
-            }
-            half *= 2;
-        }
-    }
-
-    /// The harmonics of one cycle, whose length is a power of two.
-    fn analyse(&self, cycle: &[f32], out: &mut Spectrum) {
+    /// The harmonics of one cycle.
+    pub(super) fn analyse(&mut self, cycle: &[f32], out: &mut Spectrum) {
         let n = cycle.len();
-        let (mut re, mut im) = (cycle.to_vec(), vec![0.0; n]);
-        self.run(&mut re, &mut im);
+        let plan = self.0.plan_fft_forward(n);
+        let (mut x, mut bins) = (cycle.to_vec(), plan.make_output_vec());
         *out = [[0.0; 2]; HARMONICS + 1];
-        for h in 1..=HARMONICS.min(n / 2 - 1) {
-            out[h] = [-2.0 * im[h] / n as f32, 2.0 * re[h] / n as f32];
+        if plan.process(&mut x, &mut bins).is_ok() {
+            for (o, b) in out.iter_mut().zip(&bins).skip(1).take((n / 2).saturating_sub(1)) {
+                *o = [-2.0 * b.im / n as f32, 2.0 * b.re / n as f32];
+            }
         }
     }
 
     /// Adds one frame to a table: `s` at every level, brought to [`RMS`] when `even`.
-    fn frame(&self, s: &Spectrum, even: bool, data: &mut Vec<f32>) {
+    fn frame(&mut self, s: &Spectrum, even: bool, data: &mut Vec<f32>) {
         let at = data.len();
         data.resize(at + FRAME, 0.0);
         let frame = &mut data[at..];
-        // Two levels of a length at a time, one as the real part and one as the imaginary.
-        for pair in 0..LEVELS.len() / 2 {
-            let (one, two) = (pair * 2, pair * 2 + 1);
-            let n = 1usize << LEVELS[one].1;
-            let (mut re, mut im) = (vec![0.0; n], vec![0.0; n]);
-            for h in 1..=LEVELS[one].0 {
-                let [a1, b1] = s[h].map(|v| v * 0.5);
-                let [a2, b2] = if h <= LEVELS[two].0 { [a1, b1] } else { [0.0; 2] };
-                (re[h], im[h]) = (b1 + a2, b2 - a1);
-                (re[n - h], im[n - h]) = (b1 - a2, a1 + b2);
+        for (level, (top, bits)) in LEVELS.into_iter().enumerate() {
+            let plan = self.0.plan_fft_inverse(1 << bits);
+            let mut bins = plan.make_input_vec();
+            for (b, [sin, cos]) in bins.iter_mut().zip(s).skip(1).take(top) {
+                (b.re, b.im) = (cos * 0.5, -sin * 0.5);
             }
-            // Swapped, the parts give the inverse transform.
-            self.run(&mut im, &mut re);
-            for (level, x) in [(one, &re), (two, &im)] {
-                let out = &mut frame[STARTS[level]..STARTS[level + 1]];
-                out[..n].copy_from_slice(x);
-                out[n] = x[0];
-            }
+            let out = &mut frame[STARTS[level]..STARTS[level + 1]];
+            let n = out.len() - 1;
+            // Only sizes that do not fit fail, and these are made to.
+            let _ = plan.process(&mut bins, &mut out[..n]);
+            out[n] = out[0];
         }
         let top = &frame[..POINTS];
         let rms = (top.iter().map(|v| v * v).sum::<f32>() / POINTS as f32).sqrt();
@@ -171,17 +157,17 @@ impl std::fmt::Debug for Table {
 }
 
 impl Table {
-    fn new(frames: usize, spectrum: impl FnMut(&Fourier, f32, &mut Spectrum)) -> Self {
+    pub(super) fn new(frames: usize, spectrum: impl FnMut(&mut Fourier, f32, &mut Spectrum)) -> Self {
         Self::made(frames, true, spectrum)
     }
 
-    fn made(frames: usize, even: bool, mut spectrum: impl FnMut(&Fourier, f32, &mut Spectrum)) -> Self {
-        let f = Fourier::new();
+    fn made(frames: usize, even: bool, mut spectrum: impl FnMut(&mut Fourier, f32, &mut Spectrum)) -> Self {
+        let mut f = Fourier::new();
         let mut s = [[0.0; 2]; HARMONICS + 1];
         let mut data = Vec::with_capacity(frames * FRAME);
         for i in 0..frames {
             s.fill([0.0; 2]);
-            spectrum(&f, i as f32 / (frames - 1).max(1) as f32, &mut s);
+            spectrum(&mut f, i as f32 / (frames - 1).max(1) as f32, &mut s);
             f.frame(&s, even, &mut data);
         }
         Self { frames, data }
@@ -245,8 +231,8 @@ impl Table {
         T.get_or_init(|| {
             // Made side by side: a phone's first synth is not kept waiting for all of them in turn.
             std::thread::scope(|s| {
-                let made: Vec<_> = MAKERS.iter().map(|m| s.spawn(m)).collect();
-                made.into_iter().zip(MAKERS).map(|(t, m)| t.join().unwrap_or_else(|_| m())).collect()
+                let made: Vec<_> = makers().map(|m| s.spawn(m)).collect();
+                made.into_iter().zip(makers()).map(|(t, m)| t.join().unwrap_or_else(|_| m())).collect()
             })
         })
     }
@@ -254,35 +240,41 @@ impl Table {
     /// A table made from a sound: cut every 2048 frames when it is a whole number of those (as wavetable files
     /// are), else single cycles taken along it at its own pitch.
     pub fn from_sample(sample: &Sample) -> Option<Self> {
-        const CUT: usize = 2048;
-        let mono: Vec<f32> = sample.left.iter().zip(&sample.right).map(|(l, r)| (l + r) * 0.5).collect();
-        let whole = mono.len() / CUT;
-        let cut = mono.len().is_multiple_of(CUT) && (1..=256).contains(&whole);
-        let (period, count) = if cut {
-            (CUT as f32, whole)
-        } else {
-            let p = period(&mono, sample.rate)?;
-            (p, ((mono.len() as f32 / p) as usize).saturating_sub(1).max(1))
-        };
-        let frames = count.min(32);
-        Some(Self::new(frames, |f, t, s| {
-            let start = (t * (count - 1) as f32).round() * period;
-            let read = |x: f32| {
-                let i = x as usize;
-                let at = |i: usize| mono.get(i).copied().unwrap_or(0.0);
-                at(i) + (at(i + 1) - at(i)) * x.fract()
-            };
-            // The ends of a cycle taken from a recording are made to meet.
-            let gap = if cut { 0.0 } else { read(start + period) - read(start) };
-            let cycle: Vec<f32> = (0..CUT)
-                .map(|i| {
-                    let u = i as f32 / CUT as f32;
-                    read(start + u * period) - gap * (u - 0.5)
-                })
-                .collect();
-            f.analyse(&cycle, s);
-        }))
+        let cuts = Cuts::find(sample, Cut::Auto)?;
+        Some(Self::new(cuts.frames(FRAMES), |f, t, s| f.analyse(&cuts.cycle(t), s)))
     }
+
+    /// [`Table::from_sample`] for a sound more than one instrument, or the screen, reads: made once while any holds it.
+    pub fn of(sample: &Arc<Sample>) -> Option<Arc<Self>> {
+        static MADE: Mutex<Vec<(Weak<Sample>, Weak<Table>)>> = Mutex::new(Vec::new());
+        let find = |made: &[(Weak<Sample>, Weak<Table>)]| {
+            made.iter().find(|m| std::ptr::eq(m.0.as_ptr(), Arc::as_ptr(sample))).and_then(|m| m.1.upgrade())
+        };
+        let lock = || MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(t) = find(&lock()) {
+            return Some(t);
+        }
+        let t = Arc::new(Self::from_sample(sample)?);
+        let mut made = lock();
+        // Held weakly, a sound's place is not taken by another while its entry stands.
+        made.retain(|m| m.1.strong_count() > 0);
+        made.push((Arc::downgrade(sample), Arc::downgrade(&t)));
+        Some(t)
+    }
+
+    /// The ready-made table at place `i` of [`TABLES`]; none for the sample's own.
+    pub fn named(i: usize) -> Option<&'static Table> {
+        match i {
+            0 => Some(Self::basic()),
+            OWN => None,
+            i => Self::ready().get(place(i)),
+        }
+    }
+}
+
+/// Where table `i` of [`TABLES`] stands among [`Table::ready`]: after the first, past the sample's own.
+pub(super) const fn place(i: usize) -> usize {
+    if i > OWN { i - 2 } else { i - 1 }
 }
 
 /// The length in frames of the cycle a sound repeats at, from where it is loudest.
@@ -339,8 +331,13 @@ fn sine(cycles: f32) -> f32 {
     (TAU * cycles).sin()
 }
 
-/// How each of [`TABLES`] between the first and the last is made.
-const MAKERS: [fn() -> Table; TABLES.len() - 2] = [
+/// How each of [`TABLES`] but the first and the sample's own is made, in their order.
+fn makers() -> impl Iterator<Item = fn() -> Table> {
+    MAKERS.into_iter().chain(more::MAKERS)
+}
+
+/// How those before the sample's own are made.
+const MAKERS: [fn() -> Table; OWN - 1] = [
     // Pulse: from a square to a sliver.
     || {
         Table::new(12, |_, t, s| {
@@ -447,7 +444,9 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn every_table_is_even_in_loudness_and_closes_on_itself() {
-        for (name, t) in TABLES[1..].iter().zip(Table::ready()) {
+        assert_eq!(TABLES[OWN], "Own table");
+        for (i, name) in TABLES.iter().enumerate().skip(1).filter(|t| t.0 != OWN) {
+            let t = Table::named(i).unwrap();
             for frame in 0..t.frames() {
                 for (level, (_, bits)) in LEVELS.iter().enumerate() {
                     let c = t.cycle(frame, level);
@@ -460,6 +459,19 @@ mod tests {
             }
         }
         assert_eq!(Table::ready().len() + 2, TABLES.len());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_sounds_table_is_made_once_while_it_is_held() {
+        let s = Arc::new(Sheet::default().sample(48_000.0));
+        let a = Table::of(&s).unwrap();
+        assert!(Arc::ptr_eq(&a, &Table::of(&s).unwrap()));
+        assert!(!Arc::ptr_eq(&a, &Table::of(&Arc::new((*s).clone())).unwrap()));
+        let gone = Arc::downgrade(&a);
+        drop(a);
+        assert!(gone.upgrade().is_none(), "nothing is kept for no one");
+        assert!(Table::of(&s).is_some());
     }
 
     #[test]
@@ -477,7 +489,7 @@ mod tests {
         let p = period(&x, rate).unwrap();
         assert!((p - rate / 130.0).abs() < 0.5, "{p}");
         let t = Table::from_sample(&Sample::mono(rate, x)).unwrap();
-        assert_eq!(t.frames(), 32);
+        assert_eq!(t.frames(), FRAMES);
         let mut s = [[0.0; 2]; HARMONICS + 1];
         Fourier::new().analyse(&t.cycle(16, 0)[..POINTS], &mut s);
         let size = |h: usize| s[h][0].hypot(s[h][1]);

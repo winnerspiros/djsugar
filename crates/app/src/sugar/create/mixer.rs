@@ -11,14 +11,22 @@ use djsugar_studio::param::{INSERT_MIX, ParamId, STRIP_PAN, STRIP_SEND, STRIP_TR
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::fxui::{Dial, Fx, db_text, dial, fx_name, pan_text};
+use super::fxui::{Dial, Fx, db_text, dial, pan_text};
 use super::fxui_pics::correlation_ink;
 use super::kit::{self, S1, S2, S3, S4};
+use super::mixer_auto::{Am, Auto};
+use super::mixer_follow::Fo;
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::live::Live;
 use crate::create::render::{self, What};
-use crate::create::{COLOURS, Insert, NOWHERE, Project, SLOTS, SendTo, Strip, look};
+use crate::create::{COLOURS, Ear, Group, Insert, NOWHERE, Project, SLOTS, SendTo, Strip, look};
 use crate::state::{Key, Mods, State, Target};
+
+pub(super) mod groups;
+pub(super) mod keys;
+mod map;
+pub mod mixes;
+mod time;
 
 const STRIP_W: f32 = 120.0;
 /// A strip's head: its colour, name and which slots are filled.
@@ -37,18 +45,18 @@ const CELL: f32 = 56.0;
 const NAMES: f32 = 128.0;
 
 /// One colour per role: levels in the safe, hot and over ranges, sends, mute and solo.
-pub(super) const SAFE: u32 = rgb(0x3ddc84);
-pub(super) const HOT: u32 = rgb(0xffc24b);
-pub(super) const OVER: u32 = rgb(0xff5a5f);
-const SENDS: u32 = rgb(0x7fb8ff);
-const MUTED: u32 = rgb(0xff6b6b);
-const SOLOED: u32 = rgb(0xf5e663);
+pub(super) const SAFE: u32 = kit::LEVELS[0];
+pub(super) const HOT: u32 = kit::LEVELS[1];
+pub(super) const OVER: u32 = kit::LEVELS[2];
+pub(super) const SENDS: u32 = kit::AUDIO;
+const MUTED: u32 = kit::REC;
+const SOLOED: u32 = kit::AUTO;
 
-const TITLE: Style = Style::new(11.0, Weight::Bold, DIM);
-const NAME: Style = Style::new(12.0, Weight::Semibold, TEXT);
-pub(super) const VALUE: Style = Style::new(10.0, Weight::Semibold, TEXT);
-pub(super) const TINY: Style = Style::new(8.0, Weight::Regular, kit::TEXT3);
-const BIG: Style = Style::new(26.0, Weight::Bold, TEXT);
+const TITLE: Style = Style { colour: DIM, ..kit::LABEL };
+pub(super) const NAME: Style = Style::new(12.5, Weight::Semibold, TEXT);
+pub(super) const VALUE: Style = Style::new(11.0, Weight::Semibold, TEXT);
+pub(super) const TINY: Style = Style::new(9.0, Weight::Semibold, kit::TEXT3);
+const BIG: Style = Style::new(26.0, Weight::Semibold, TEXT);
 
 /// Loudness targets the master is brought to, in LUFS; the first is where streaming plays.
 pub const TARGETS: [f32; 4] = [loudness::STREAMING, -11.0, -9.0, -16.0];
@@ -56,9 +64,11 @@ pub const TARGETS: [f32; 4] = [loudness::STREAMING, -11.0, -9.0, -16.0];
 const PASSES: u8 = 2;
 /// Fader decibels from the bottom stop to the top.
 const FLOOR_DB: f32 = -60.0;
-/// What the meters lose a frame, and how long a peak line holds.
-const FALL: f32 = 0.86;
-const HOLD: f32 = 0.985;
+/// Decibels a second the meters fall by, and the peak line once it has been held.
+const FALL: f32 = 60.0;
+const HELD_FALL: f32 = 24.0;
+/// How long peak lines are held, in seconds, by name.
+const HOLDS: [(&str, f32); 4] = [("Hold 1 s", 1.0), ("Hold 3 s", 3.0), ("Hold peaks", f32::INFINITY), ("No hold", 0.0)];
 
 /// What is worked out off the screen's thread, and what came of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,6 +115,14 @@ pub enum Mx {
     /// A list of strips to pick from, one picked, and the list shut.
     Ask(Ask),
     To(usize),
+    Keys(keys::Ky),
+    /// The mixes kept by name.
+    Mixes(mixes::Mi),
+    Group(groups::Gp),
+    /// Every way through the mixer waits for the latest.
+    InStep,
+    /// The next time peak lines are held for.
+    Hold,
     Flip,
     Swap,
     FxOff,
@@ -112,11 +130,18 @@ pub enum Mx {
     Do(Tool),
     /// A crossing of the routing grid: the row's channel or strip and the column's strip.
     Cross(usize, usize),
+    /// The routing as a map or a grid, and a place on the map: a channel, then the strips.
+    Map,
+    Node(usize),
     /// A pane's ground, which a finger scrolls.
     Ground(u8),
     /// The master's tools: measure, auto-master, the target, an equalizer that evens it out, a reference; and the
     /// next way of drawing the sound.
     Loud(u8),
+    /// The strip's time and its knobs that follow a sound.
+    Follow(Fo),
+    /// The auto mix and its sheet.
+    Auto(Am),
 }
 
 /// What a strip is picked for.
@@ -124,6 +149,10 @@ pub enum Mx {
 pub enum Ask {
     Output,
     Send,
+    /// To make way for this one.
+    Duck,
+    /// None: the mixes kept by name are listed there.
+    Mixes,
 }
 
 /// What can be done to the whole strip.
@@ -137,11 +166,12 @@ pub enum Tool {
     Paste,
 }
 
-/// Panes that scroll: the strips, the routing grid, the column.
-const PANES: usize = 3;
+/// Panes that scroll: the strips, the routing grid, the column, the auto mix's list.
+const PANES: usize = 4;
 const STRIPS: u8 = 0;
 const GRID_PANE: u8 = 1;
 const SIDE: u8 = 2;
+pub(super) const AUTO_PANE: u8 = 3;
 
 /// A strip's level by side: its peaks and their held line, its RMS, as gains; and whether it went over since last
 /// tapped.
@@ -151,12 +181,38 @@ pub(super) struct Meter {
     pub held: [f32; 2],
     pub rms: [f32; 2],
     pub over: bool,
+    /// Seconds each held line still stands, and the loudest there was since playing began or the head was tapped.
+    pub rest: [f32; 2],
+    pub most: f32,
 }
 
 impl Meter {
     /// The louder side now.
     pub fn level(&self) -> f32 {
         self.peak[0].max(self.peak[1])
+    }
+
+    /// Takes the level `got`, `dt` seconds after the last, its peak lines held for `hold`.
+    fn take(&mut self, got: Level, dt: f32, hold: f32) {
+        let fall = |by: f32| 10f32.powf(-by * dt / 20.0);
+        self.rms = got.rms;
+        for (side, &x) in got.peak.iter().enumerate() {
+            self.peak[side] = x.max(self.peak[side] * fall(FALL));
+            if x >= self.held[side] {
+                (self.held[side], self.rest[side]) = (x, hold);
+            } else if self.rest[side] > 0.0 {
+                self.rest[side] -= dt;
+            } else {
+                self.held[side] = (self.held[side] * fall(HELD_FALL)).max(self.peak[side]);
+            }
+            self.over |= x >= 1.0;
+            self.most = self.most.max(x);
+        }
+    }
+
+    /// Forgets its peaks, as from the start.
+    fn clear(&mut self) {
+        *self = Meter { rms: self.rms, ..Meter::default() };
     }
 }
 
@@ -165,11 +221,19 @@ impl Meter {
 pub struct Desk {
     pub(super) meters: Vec<Meter>,
     levels: Vec<Level>,
+    /// When the meters were last moved, whether the song played then, and the hold picked of [`HOLDS`].
+    moved: Option<std::time::Instant>,
+    played: bool,
+    hold: usize,
     /// The strip chosen, whose column stands beside the strips, or over them once `open` where they are narrow.
     pub(super) strip: usize,
     open: bool,
     tab: u8,
     routes: bool,
+    /// The routing drawn as a map, the strips on it, and the wire in hand: the place it comes from and its end.
+    map: bool,
+    nodes: Vec<(Rect, usize)>,
+    wire: Option<(usize, (f32, f32))>,
     /// Strips whose faders move together, whether heads touched join them, and their levels as one was taken.
     linked: Vec<usize>,
     linking: bool,
@@ -181,21 +245,23 @@ pub struct Desk {
     /// The slot carried to another place, and how far down it is.
     carried: Option<(u8, f32)>,
     /// How far each pane is scrolled, where it was when a finger took it, and where it was drawn.
-    at: [(f32, f32); PANES],
+    pub(super) at: [(f32, f32); PANES],
     was: (f32, f32),
-    panes: [Rect; PANES],
+    pub(super) panes: [Rect; PANES],
+    pub(super) auto: Option<Box<Auto>>,
     job: Option<(Task, Measured)>,
     pub(super) report: Option<Report>,
     /// The song the master is brought to sound like: its name and what was measured of it.
     reference: Option<(String, Report)>,
     pub(super) target: usize,
+    pub(super) follow: super::mixer_follow::Page,
     /// What the LEVEL page draws: the spectrum, the wave or the stereo field.
     view: u8,
 }
 
 impl Desk {
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.auto.as_ref().is_some_and(|a| a.listening())
     }
 }
 
@@ -230,33 +296,28 @@ pub(super) fn cut(r: Rect, room: Rect) -> Option<Rect> {
     (w >= S2 && h >= S2).then(|| Rect::new(x, y, w, h))
 }
 
-fn touch(s: &mut State, r: Rect, room: Rect, t: Cr) {
+pub(super) fn touch(s: &mut State, r: Rect, room: Rect, t: Cr) {
     if let Some(r) = cut(r, room) {
         hit(s, r, Target::Create(t));
     }
 }
 
-/// A small switch lit in its role's colour when on.
+/// A small switch, solid in its role's colour when on.
 pub(super) fn toggle(p: &mut Painter, s: &mut State, r: Rect, label: &str, on: bool, tint: u32, t: Cr) {
-    let down = s.pressed(Target::Create(t));
-    let (fill, ink, edge) = match (on, down) {
-        (true, _) => (tint, rgb(0x141414), tint),
-        (false, true) => (kit::INK4, TEXT, kit::LINE),
-        (false, false) => (kit::INK2, DIM, kit::LINE),
-    };
-    p.outlined(r.x, r.y + 2.0, r.w, r.h - 4.0, kit::R2, fill, 1.0, edge);
-    kit::centred(p, r, Style::new(11.0, Weight::Bold, ink), label);
+    let look = if on { kit::Look::Main(tint) } else { kit::Look::Plain };
+    let (d, ink) = kit::face(p, s, Rect::new(r.x, r.y + 2.0, r.w, r.h - 4.0), look, Target::Create(t));
+    kit::centred(p, d, Style { colour: ink, ..kit::LABEL }, label);
     hit(s, r, Target::Create(t));
 }
 
 /// A strip's meter: a bar a side in a dark well, the peak in green, amber over -12 dB and red over -3, the RMS
 /// brighter inside it, the held peak as a line, and a light over it once it went over.
-fn meter(p: &mut Painter, r: Rect, m: Meter) {
+pub(super) fn meter(p: &mut Painter, r: Rect, m: Meter) {
     let db = |g: f32| if g <= 1e-5 { -120.0 } else { 20.0 * g.log10() };
     let w = (r.w - 1.0) * 0.5;
     for side in 0..2 {
         let x = r.x + side as f32 * (w + 1.0);
-        p.rect(x, r.y, w, r.h, w * 0.5, kit::INK0);
+        p.rect(x, r.y, w, r.h, 1.0, kit::INK0);
         let (top, rms) = (meter_at(db(m.peak[side])), meter_at(db(m.rms[side])));
         for (lo, hi, c) in
             [(0.0, meter_at(-12.0), SAFE), (meter_at(-12.0), meter_at(-3.0), HOT), (meter_at(-3.0), 1.0, OVER)]
@@ -293,16 +354,19 @@ impl Create {
             Some(live) if live.playing() => live.levels(&mut levels),
             _ => levels.clear(),
         }
+        let now = crate::clock::now();
+        let dt = self.desk.moved.replace(now).map_or(0.0, |t| (now - t).as_secs_f32().min(0.25));
+        let plays = self.live.as_ref().is_some_and(Live::playing);
+        if plays && !std::mem::replace(&mut self.desk.played, plays) {
+            self.desk.meters.iter_mut().for_each(Meter::clear);
+        }
+        self.desk.played = plays;
+        let hold = HOLDS[self.desk.hold].1;
         for (i, m) in self.desk.meters.iter_mut().enumerate() {
-            let got = levels.get(i).copied().unwrap_or_default();
-            m.rms = got.rms;
-            for (side, &x) in got.peak.iter().enumerate() {
-                m.peak[side] = x.max(m.peak[side] * FALL);
-                m.held[side] = if x >= m.held[side] { x } else { m.held[side] * HOLD };
-                m.over |= x >= 1.0;
-            }
+            m.take(levels.get(i).copied().unwrap_or_default(), dt, hold);
         }
         self.desk.levels = levels;
+        self.automix_tick(s);
         let Some((_, job)) = &self.desk.job else { return };
         let Some(done) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         self.desk.job = None;
@@ -317,7 +381,7 @@ impl Create {
                 self.desk.report = Some(report);
             }
             Done::Reference(name, report) => {
-                say(s, format!("{name}: {:.1} LUFS. AUTO MASTER now aims for its sound", report.integrated));
+                say(s, format!("{name}: {:.1} LUFS. Auto master now aims for its sound", report.integrated));
                 self.desk.reference = Some((name, report));
             }
             Done::Failed(why) => say(s, why),
@@ -358,6 +422,11 @@ impl Create {
                 self.desk.at[usize::from(STRIPS)].0 = f32::MAX;
             }
             Mx::Routes => self.desk.routes ^= true,
+            Mx::Map => {
+                self.desk.map ^= true;
+                self.desk.at[usize::from(GRID_PANE)] = (0.0, 0.0);
+            }
+            Mx::Node(_) => self.desk.wire = None,
             Mx::Link => {
                 self.desk.linking ^= true;
                 self.desk.linked.clear();
@@ -374,7 +443,7 @@ impl Create {
                         say(s, "The other mix".into());
                     }
                     // A strip added or removed since: the two no longer match, so the comparison starts again.
-                    _ => say(s, "This mix kept: change it, then COMPARE swaps the two".into()),
+                    _ => say(s, "This mix kept: change it, then Compare swaps the two".into()),
                 }
                 self.desk.other = Some(now);
             }
@@ -388,7 +457,7 @@ impl Create {
                 self.edit();
                 self.project.strips[i].inserts[usize::from(k)].off ^= true;
             }
-            Mx::Fill => match self.project.strips[i].inserts.iter().position(|x| x.kind == 0) {
+            Mx::Fill => match self.project.strips[i].inserts.iter().position(Insert::is_empty) {
                 Some(k) => {
                     self.insert = Some((i, k as u8));
                     self.fx_press(s, Fx::Pick);
@@ -404,16 +473,39 @@ impl Create {
             Mx::Unsend(k) => self.unsend(i, usize::from(k)),
             Mx::Ask(what) => {
                 self.desk.ask = (self.desk.ask != Some(what)).then_some(what);
+                // Asked for from the bar over the strips, its list opens the column.
+                self.desk.open |= self.desk.ask == Some(Ask::Mixes);
                 self.desk.at[usize::from(SIDE)].1 = 0.0;
             }
             Mx::To(to) => match self.desk.ask.take() {
                 Some(Ask::Output) => {
                     self.edit();
-                    self.project.strips[i].output = to;
+                    if to != NOWHERE && self.project.strips[to].group != Group::No {
+                        // Into a group it goes to stand with the rest of it.
+                        let id = self.project.strips[i].id;
+                        self.project.join_group(i, to);
+                        self.desk.linked.clear();
+                        self.desk.strip = self.project.strips.iter().position(|x| x.id == id).unwrap_or(i);
+                    } else {
+                        self.project.strips[i].output = to;
+                    }
                 }
                 Some(Ask::Send) => self.send_to(i, to),
+                Some(Ask::Duck) => self.duck_under(s, i, to),
+                Some(Ask::Mixes) => {}
                 None => {}
             },
+            Mx::Keys(t) => self.keyed_press(t),
+            Mx::Mixes(t) => self.mixes_press(s, t),
+            Mx::Group(t) => self.group_press(s, t),
+            Mx::InStep => {
+                self.edit();
+                self.project.compensate ^= true;
+            }
+            Mx::Hold => {
+                self.desk.hold = (self.desk.hold + 1) % HOLDS.len();
+                self.desk.meters.iter_mut().for_each(|m| m.rest = [HOLDS[self.desk.hold].1; 2]);
+            }
             Mx::Flip | Mx::Swap | Mx::FxOff => {
                 self.edit();
                 let st = &mut self.project.strips[i];
@@ -429,6 +521,8 @@ impl Create {
             }
             Mx::Do(t) => self.strip_tool(s, i, t),
             Mx::Loud(n) => self.loud_press(s, n),
+            Mx::Follow(t) => self.follow_press(s, i, t),
+            Mx::Auto(t) => self.automix_press(s, t),
         }
     }
 
@@ -455,6 +549,7 @@ impl Create {
                 if let Some(fx) = self.desk.copied {
                     self.edit();
                     self.project.strips[i].inserts = fx;
+                    self.project.settle_keys(i);
                 }
             }
             // The master stays first and is always there.
@@ -537,9 +632,13 @@ impl Create {
             self.desk.at[usize::from(n)] = ((self.desk.was.0 - dx).max(0.0), (self.desk.was.1 - dy).max(0.0));
             return;
         }
+        if let Mx::Node(n) = m {
+            return self.wire_drag(n, x, y);
+        }
         let i = self.chosen();
         match (m, self.grab) {
             (Mx::Slot(k), _) if dy.abs() > 12.0 || self.desk.carried.is_some() => self.desk.carried = Some((k, dy)),
+            (Mx::Follow(t), Some(Grab::Level(v))) => self.follow_drag(i, t, v, dx),
             (Mx::Feed(to), Some(Grab::Level(v))) => self.send_level(i, to, v - dy / 120.0),
             (Mx::Cross(row, to), Some(Grab::Level(v))) => {
                 self.send_level(row + 1 - self.project.channels.len(), to, v - dy / 120.0);
@@ -569,7 +668,7 @@ impl Create {
                 // Tapped again, the chosen strip's name is typed anew.
                 (self.desk.strip, self.desk.open, self.desk.ask) = (k, true, None);
                 if let Some(m) = self.desk.meters.get_mut(k) {
-                    m.over = false;
+                    m.clear();
                 }
             }
             Mx::Feed(to) if still => match self.project.strips[i].sends.iter().position(|x| x.to == to) {
@@ -577,6 +676,7 @@ impl Create {
                 None => self.send_to(i, to),
             },
             Mx::Cross(row, to) if still => self.cross(row, to),
+            Mx::Node(n) => self.wire_drop(n),
             Mx::Slot(k) => match self.desk.carried.take() {
                 Some((k, dy)) => {
                     // Rows show only the filled slots: carried by whole rows, it takes that row's slot.
@@ -598,7 +698,7 @@ impl Create {
 
     /// The slots of strip `i` with an effect in them.
     fn filled(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        self.project.strips[i].inserts.iter().enumerate().filter(|x| x.1.kind > 0).map(|x| x.0)
+        self.project.strips[i].inserts.iter().enumerate().filter(|x| !x.1.is_empty()).map(|x| x.0)
     }
 
     /// A wheel over the mixer: turns what it stands over with Ctrl, else scrolls the pane there.
@@ -616,12 +716,17 @@ impl Create {
     /// The mixer's keys: the strip beside chosen by the arrows, muted by M, soloed by S, routed by R, removed by
     /// Delete, moved by Alt and an arrow.
     pub(super) fn mix_key(&mut self, s: &mut State, key: Key, m: Mods) -> bool {
-        let (i, last) = (self.chosen(), self.project.strips.len() - 1);
+        if self.desk.auto.is_some() {
+            return self.automix_key(s, key);
+        }
+        let i = self.chosen();
         match key {
             Key::Left if m.alt => self.strip_tool(s, i, Tool::Left),
             Key::Right if m.alt => self.strip_tool(s, i, Tool::Right),
-            Key::Left => self.desk.strip = i.saturating_sub(1),
-            Key::Right => self.desk.strip = (i + 1).min(last),
+            Key::Left => self.desk.strip = self.beside(false),
+            Key::Right => self.desk.strip = self.beside(true),
+            Key::Char('g') if m.ctrl && m.shift => self.group_press(s, groups::Gp::Part),
+            Key::Char('g') if m.ctrl => self.group_press(s, groups::Gp::Make),
             Key::Up | Key::Down => {
                 let by = if key == Key::Up { 1.0 } else { -1.0 } / 60.0;
                 self.fader_press(i);
@@ -655,19 +760,19 @@ impl Create {
     }
 
     /// What the master is measured on: the song, or the open pattern while there is no song.
-    fn measured_part(&self) -> What {
+    pub(super) fn measured_part(&self) -> What {
         if self.project.clips.is_empty() { What::Pattern(self.pattern) } else { What::Song }
     }
 
     fn analyze(&mut self) {
-        let (project, what) = (self.project.clone(), self.measured_part());
+        let (project, what) = (self.whole(), self.measured_part());
         self.start_task(Task::Measure, move || Done::Measured(measured(&project, what)));
     }
 
     /// Masters the song: a chain worked out from the mix as it reaches a bare master, then heard through and
     /// corrected until it is as loud as the target.
     fn master(&mut self) {
-        let (mut project, what) = (self.project.clone(), self.measured_part());
+        let (mut project, what) = (self.whole(), self.measured_part());
         let target = TARGETS[self.desk.target];
         let reference = self.desk.reference.as_ref().map(|r| r.1.clone());
         self.start_task(Task::Master, move || {
@@ -707,7 +812,7 @@ impl Create {
         let Some((name, path)) = self.picked.clone() else {
             return say(
                 s,
-                "Pick a song in the browser's LIBRARY, then REFERENCE makes the master sound like it".into(),
+                "Pick a song in the browser's Library, then Reference makes the master sound like it".into(),
             );
         };
         say(s, format!("Listening to {name}"));
@@ -731,7 +836,7 @@ impl Create {
         let eq = insert_of(&eq);
         let slots = &self.project.strips[0].inserts;
         // The equalizer it put in before is replaced; a new one takes the first empty slot.
-        let k = slots.iter().position(|x| x.kind == eq.kind).or_else(|| slots.iter().position(|x| x.kind == 0));
+        let k = slots.iter().position(|x| x.kind == eq.kind).or_else(|| slots.iter().position(Insert::is_empty));
         let Some(k) = k else { return say(s, format!("All {SLOTS} slots of the master are filled")) };
         self.edit();
         self.project.strips[0].inserts[k] = eq;
@@ -759,21 +864,43 @@ impl Create {
         }
         self.desk.panes = [Rect::new(0.0, 0.0, 0.0, 0.0); PANES];
         p.rect(r.x, r.y, r.w, r.h, 0.0, kit::INK1);
-        let tools = [
-            ("+ BUS", false, Cr::Mix(Mx::Add)),
-            ("ROUTING", self.desk.routes, Cr::Mix(Mx::Routes)),
-            ("LINK", self.desk.linking, Cr::Mix(Mx::Link)),
-            ("COMPARE", self.desk.other.is_some(), Cr::Mix(Mx::Compare)),
+        let together = self.desk.linking && self.desk.linked.iter().any(|&i| i > 0);
+        let mut tools = vec![
+            ("Auto mix", self.desk.auto.is_some(), Cr::Mix(Mx::Auto(Am::Go))),
+            ("New bus", false, Cr::Mix(Mx::Add)),
+            ("Routing", self.desk.routes, Cr::Mix(Mx::Routes)),
+            ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
+            ("Compare", self.desk.other.is_some(), Cr::Mix(Mx::Compare)),
+            ("Mixes", self.desk.ask == Some(Ask::Mixes), Cr::Mix(Mx::Ask(Ask::Mixes))),
+            (HOLDS[self.desk.hold].0, false, Cr::Mix(Mx::Hold)),
         ];
+        if self.desk.auto.is_some() {
+            // Its sheet covers what the others work on.
+            tools.truncate(1);
+        } else {
+            if self.desk.routes {
+                tools.insert(3, (if self.desk.map { "As a grid" } else { "As a map" }, false, Cr::Mix(Mx::Map)));
+            }
+            if together {
+                tools.insert(1, ("Group", false, Cr::Mix(Mx::Group(groups::Gp::Make))));
+            }
+        }
         let head = self.tool_row(p, s, r, &tools).1;
         let r = Rect::new(r.x, r.y + head, r.w, r.h - head);
+        if let Some(auto) = self.desk.auto.take() {
+            self.automix_sheet(p, s, r, &auto);
+            self.desk.auto = Some(auto);
+            return;
+        }
         let wide = r.w >= SIDE_MIN;
         if !wide && self.desk.open {
             return self.column(p, s, r, true);
         }
         let side = if wide { SIDE_W.min(r.w * 0.4) } else { 0.0 };
         let area = Rect::new(r.x, r.y, r.w - side, r.h);
-        if self.desk.routes {
+        if self.desk.routes && self.desk.map {
+            self.map(p, s, area);
+        } else if self.desk.routes {
             self.routing(p, s, area);
         } else {
             self.strips(p, s, area);
@@ -785,25 +912,26 @@ impl Create {
 
     /// The strips: the master docked at the left, the rest scrolled beside it.
     fn strips(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
-        let n = self.project.strips.len();
+        let shown = self.in_sight();
         let area = Rect::new(r.x + STRIP_W + S1, r.y, r.w - STRIP_W - S1, r.h);
         self.desk.panes[usize::from(STRIPS)] = r;
         hit(s, r, Target::Create(Cr::Mix(Mx::Ground(STRIPS))));
         let at = &mut self.desk.at[usize::from(STRIPS)].0;
-        *at = at.min(((n - 1) as f32 * STRIP_W - area.w + S2).max(0.0));
+        *at = at.min((shown.len() as f32 * STRIP_W - area.w + S2).max(0.0));
         let at = *at;
         let tall = r.h >= TALL;
-        let most = self.project.strips.iter().map(|t| t.inserts.iter().filter(|x| x.kind > 0).count()).max();
+        let most = self.project.strips.iter().map(|t| t.inserts.iter().filter(|x| !x.is_empty()).count()).max();
         let list = if tall { most.unwrap_or(0).max(3) as f32 * FX_ROW + S2 } else { 0.0 };
         let h = r.h - S2 - if tall { CABLES } else { 0.0 };
-        for i in 1..n {
-            let x = area.x + (i - 1) as f32 * STRIP_W - at;
+        self.group_grounds(p, Rect::new(area.x, r.y, area.w, h + S2), &shown, |k| area.x + k as f32 * STRIP_W - at);
+        for (k, &i) in shown.iter().enumerate() {
+            let x = area.x + k as f32 * STRIP_W - at;
             if x + STRIP_W > area.x && x < area.x + area.w {
                 self.strip(p, s, Rect::new(x, r.y + S1, STRIP_W - S1, h), area, i, list);
             }
         }
         if tall {
-            self.cables(p, r, area, at, r.y + S1 + h);
+            self.cables(p, (r, area), at, r.y + S1 + h, &shown);
         }
         // The master over what scrolls under it.
         p.layer();
@@ -827,21 +955,26 @@ impl Create {
         let st = &self.project.strips[i];
         let tint = tint_of(i, st);
         let (chosen, linked) = (i == self.chosen(), self.desk.linking && self.desk.linked.contains(&i));
-        let top = if chosen { look::mix(kit::INK4, tint, 0.18) } else { kit::INK3 };
         let edge = if linked {
             SENDS
         } else if chosen {
-            fade(tint, 0xa0)
+            look::mix(kit::INK2, tint, 0.7)
         } else {
-            kit::LINE
+            kit::LINE_SOFT
         };
-        p.gradient(r.x, r.y, r.w, r.h, kit::R3, top, kit::INK2, 1.0, edge);
-        p.rect(r.x + kit::R3, r.y, r.w - kit::R3 * 2.0, 3.0, 1.5, tint);
+        let ground = look::mix(kit::INK2, tint, if chosen { 0.09 } else { 0.0 });
+        p.outlined(r.x, r.y, r.w, r.h, kit::R3, ground, 1.0, edge);
+        // Its colour as its lid; a muted strip's goes out.
+        let lid = if st.mute { kit::LINE } else { tint };
+        p.rect(r.x + kit::R3, r.y + 1.0, r.w - kit::R3 * 2.0, 3.0, 1.5, lid);
         let name = self.name_of(Named::Strip(i), &st.name);
-        p.text_in(r.x + S2, r.y + 22.0, r.w - S4, NAME, &name);
+        let ink = if st.mute { kit::TEXT3 } else { TEXT };
+        let group = st.group;
+        let folds = if group == Group::No { 0.0 } else { TOUCH - S2 };
+        p.text_in(r.x + S2, r.y + 22.0, r.w - S4 - folds, Style { colour: ink, ..NAME }, &name);
         // Which of its slots are filled, dim where switched off.
         for (k, ins) in st.inserts.iter().enumerate() {
-            let c = match (ins.kind > 0, ins.off || st.fx_off) {
+            let c = match (!ins.is_empty(), ins.off || st.fx_off) {
                 (true, false) => tint,
                 (true, true) => kit::TEXT3,
                 _ => kit::LINE,
@@ -849,17 +982,29 @@ impl Create {
             p.rect(r.x + S2 + k as f32 * 10.0, r.y + 32.0, 6.0, 6.0, 3.0, c);
         }
         touch(s, Rect::new(r.x, r.y, r.w, HEAD), room, Cr::Mix(Mx::Pick(i)));
+        if group != Group::No {
+            let b = Rect::new(r.x + r.w - TOUCH, r.y, TOUCH, HEAD);
+            let t = Cr::Mix(Mx::Group(groups::Gp::Fold(i)));
+            let mark = if group == Group::Folded { kit::Icon::Right } else { kit::Icon::Left };
+            let ink = look::mix(tint, TEXT, 0.3 + 0.7 * kit::lift(s, Target::Create(t)));
+            kit::icon(p, (b.x + b.w * 0.5, b.y + 18.0), 8.0, mark, ink);
+            if cut(b, room).is_some_and(|c| c.w >= TOUCH - 0.5) {
+                hit(s, b, Target::Create(t));
+            }
+        }
         let mut y = r.y + HEAD;
         if list > 0.0 {
             let b = Rect::new(r.x + S2, y, r.w - S4, list - S1);
-            p.rect(b.x, b.y, b.w, b.h, kit::R1, kit::INK0);
+            if self.filled(i).next().is_some() {
+                p.rect(b.x, b.y, b.w, b.h, kit::R1, kit::INK0);
+            }
             for (n, k) in self.filled(i).enumerate() {
                 let ins = &st.inserts[k];
                 let on = !ins.off && !st.fx_off;
                 let ty = b.y + (n + 1) as f32 * FX_ROW - 3.0;
                 p.rect(b.x + S1, ty - 7.0, 3.0, 8.0, 1.5, if on { tint } else { kit::LINE });
                 let ink = if on { TEXT } else { kit::TEXT3 };
-                p.text_in(b.x + S3, ty, b.w - S4, Style { colour: ink, ..VALUE }, fx_name(ins.kind));
+                p.text_in(b.x + S3, ty, b.w - S4, Style { colour: ink, ..VALUE }, &self.slot_name(ins));
             }
             touch(s, b, room, Cr::Mix(Mx::Pick(i)));
             y += list;
@@ -869,7 +1014,7 @@ impl Create {
         let (volume, pan, mute, solo) = (st.volume, st.pan, st.mute, st.solo);
         let col = Rect::new(r.x + S2, y + S1, TOUCH, bottom - y - S1 - 18.0);
         let rx = r.x + r.w - S2 - TOUCH;
-        let shown = Dial { name: "PAN", text: &pan_text(pan), at: (pan + 1.0) * 0.5, tint, centred: true };
+        let shown = Dial { name: "Pan", text: &pan_text(pan), at: (pan + 1.0) * 0.5, tint, centred: true };
         dial(p, s, Rect::new(rx, y, TOUCH, 62.0), room, &shown, strip_id(i, STRIP_PAN));
         let mut ty = y + 64.0;
         for (label, on, c, t) in [("M", mute, MUTED, Cr::StripMute(i)), ("S", solo, SOLOED, Cr::StripSolo(i))] {
@@ -888,6 +1033,13 @@ impl Create {
         let text = db_text(volume);
         p.rect(col.x, bottom - 16.0, col.w, 16.0, 4.0, kit::INK0);
         kit::centred(p, Rect::new(col.x, bottom - 16.0, col.w, 16.0), VALUE, &text);
+        // Beside it the loudest there was, red once it went over.
+        let most = self.desk.meters.get(i).map_or(0.0, |m| m.most);
+        if most > 1e-3 && rx >= room.x && rx + TOUCH <= room.x + room.w {
+            let ink = if most >= 1.0 { OVER } else { kit::TEXT3 };
+            let text = format!("{:+.1}", 20.0 * most.log10());
+            kit::centred(p, Rect::new(rx, bottom - 16.0, TOUCH, 16.0), Style { colour: ink, ..kit::CAPTION }, &text);
+        }
     }
 
     /// The chosen strip's way to strip `i`: an arrow, lit with its level where it sends, solid where it goes out.
@@ -901,7 +1053,7 @@ impl Create {
         }
         let c = Rect::new(r.x, r.y + S1, r.w, r.h - S2);
         let ink = if out {
-            rgb(0x141414)
+            kit::ON_ACCENT
         } else if sent.is_some() {
             SENDS
         } else {
@@ -913,13 +1065,13 @@ impl Create {
             p.rect(c.x + S1, c.y + c.h - 6.0, (c.w - S2) * x.level, 3.0, 1.5, SENDS);
         }
         let (cx, cy) = (c.x + c.w * 0.5, c.y + c.h * 0.42);
-        p.tri([(cx - 7.0, cy + 5.0), (cx + 7.0, cy + 5.0), (cx, cy - 6.0)], 1.0, ink);
+        kit::icon(p, (cx, cy), 9.0, kit::Icon::Route, ink);
         hit(s, r, Target::Create(Cr::Mix(Mx::Feed(i))));
     }
 
     #[allow(clippy::too_many_arguments, reason = "a fader's look is all of these")]
     fn fader(&self, p: &mut Painter, s: &mut State, r: Rect, room: Rect, i: usize, volume: f32, tint: u32) {
-        const CAP: f32 = 22.0;
+        const CAP: f32 = 20.0;
         let track = Rect::new(r.x, r.y + CAP * 0.5, r.w, r.h - CAP);
         let gx = r.x + 18.0;
         // The scale: decibels where the fader puts them.
@@ -931,25 +1083,24 @@ impl Create {
         }
         let m = self.desk.meters.get(i).copied().unwrap_or_default();
         meter(p, Rect::new(r.x + r.w - 9.0, track.y, 8.0, track.h), m);
-        p.rect(gx - 2.0, track.y, 4.0, track.h, 2.0, kit::INK0);
-        let ky = track.y + track.h * (1.0 - taper(volume));
-        p.rect(gx - 2.0, ky, 4.0, track.y + track.h - ky, 2.0, fade(tint, 0x90));
         let t = Cr::Fader(i);
-        let (a, b) =
-            if s.lit(Target::Create(t)) { (rgb(0x5a5a60), rgb(0x3a3a3f)) } else { (rgb(0x4a4a50), rgb(0x2a2a2e)) };
-        let (cw, cx) = (34.0, gx - 17.0);
-        p.glow(cx, ky - CAP * 0.5 + 3.0, cw, CAP, 5.0, 8.0, fade(rgb(0x000000), 0xc0));
-        p.gradient(cx, ky - CAP * 0.5, cw, CAP, 5.0, a, b, 1.0, rgb(0x5c5c63));
-        p.rect(cx + S1, ky - 1.0, cw - S2, 2.0, 1.0, tint);
+        let push = kit::lift(s, Target::Create(t));
+        kit::fader(p, Rect::new(gx - 16.0, track.y, 32.0, track.h), taper(volume), tint, push);
         touch(s, r, room, t);
     }
 
     /// Under tall strips: the chosen strip's output and sends as cables to where they go, and dimmer what comes in.
-    fn cables(&self, p: &mut Painter, r: Rect, area: Rect, at: f32, y: f32) {
+    fn cables(&self, p: &mut Painter, (r, area): (Rect, Rect), at: f32, y: f32, shown: &[usize]) {
         let from = self.chosen();
         let x_of = |i: usize| match i {
             0 => r.x + S1 + (STRIP_W - S1) * 0.5,
-            _ => (area.x + (i as f32 - 0.5) * STRIP_W - at).clamp(area.x, area.x + area.w),
+            _ => {
+                // One folded away is stood for by the group it is in.
+                let seen =
+                    |k: &usize| *k == i || (self.project.is_folded_away(i) && self.project.members(*k).contains(&i));
+                let k = shown.iter().position(seen).unwrap_or(0);
+                (area.x + (k as f32 + 0.5) * STRIP_W - at).clamp(area.x, area.x + area.w)
+            }
         };
         let strips = &self.project.strips;
         let mut ways: Vec<(usize, u32)> = Vec::new();
@@ -1048,6 +1199,9 @@ impl Create {
         if row < nc {
             let on = self.project.channels[row].strip == to;
             p.rect(c.x, c.y, c.w, c.h, kit::R2, if on { look::hue(row) } else { kit::INK0 });
+            if self.keys_into(Ear::Channel(row), to) {
+                keys::crossing_mark(p, c);
+            }
             return;
         }
         let i = row - nc + 1;
@@ -1055,7 +1209,7 @@ impl Create {
         let sent = st.sends.iter().find(|x| x.to == to);
         if st.output == to {
             p.rect(c.x, c.y, c.w, c.h, kit::R2, SUGAR);
-            kit::centred(p, c, Style { colour: kit::ON_ACCENT, ..VALUE }, "OUT");
+            kit::centred(p, c, Style { colour: kit::ON_ACCENT, ..VALUE }, "Out");
         } else if let Some(x) = sent {
             p.outlined(c.x, c.y, c.w, c.h, kit::R2, kit::INK0, 1.0, SENDS);
             let h = (c.h - 2.0) * x.level;
@@ -1065,6 +1219,9 @@ impl Create {
             p.rect(c.x, c.y, c.w, c.h, kit::R2, kit::INK0);
         } else {
             p.rect(c.x + c.w * 0.5 - 4.0, c.y + c.h * 0.5 - 1.0, 8.0, 2.0, 1.0, kit::LINE);
+        }
+        if self.keys_into(Ear::Strip(i), to) {
+            keys::crossing_mark(p, c);
         }
     }
 
@@ -1076,8 +1233,8 @@ impl Create {
         p.rect(r.x, r.y, 1.0, r.h, 0.0, kit::LINE_SOFT);
         let r = Rect::new(r.x + S2, r.y, r.w - S4, r.h);
         let two = r.h >= TWO;
-        let names = ["EFFECTS", "ROUTES", "STRIP", "LEVEL"];
-        let names = &names[..if two { 3 } else { 4 }];
+        let names = ["Effects", "Routes", "Strip", "Follow", "Level"];
+        let names = &names[..if two { 4 } else { 5 }];
         self.desk.tab = self.desk.tab.min(names.len() as u8 - 1);
         let loud = if two { 380.0 } else { 0.0 };
         // The room under the tabs is drawn first: what scrolls slides under them.
@@ -1089,10 +1246,12 @@ impl Create {
         let off = self.desk.at[usize::from(SIDE)].1;
         let at = Rect::new(room.x, room.y + S1 - off, room.w, room.h - S1);
         let end = match (self.desk.ask, self.desk.tab) {
+            (Some(Ask::Mixes), _) => self.mix_list(p, s, at, room),
             (Some(what), _) => self.pick_strip(p, s, at, room, i, what),
             (None, 0) => self.slots(p, s, at, room, i),
             (None, 1) => self.routes(p, s, at, room, i),
             (None, 2) => self.strip_page(p, s, at, room, i),
+            (None, 3) => self.follow_page(p, s, at, room, i),
             _ => {
                 self.loudness_panel(p, s, Rect::new(room.x, room.y + S1, room.w, room.h - S2));
                 room.y
@@ -1109,14 +1268,7 @@ impl Create {
             p.text_in(r.x + S4, r.y + 26.0, r.w - 100.0, kit::TITLE, &name);
             hit(s, Rect::new(r.x, r.y - S1, r.w - 90.0, TOUCH), Target::Create(Cr::Rename(Named::Strip(i))));
             if over {
-                chip(
-                    p,
-                    s,
-                    Rect::new(r.x + r.w - 84.0, r.y + S1, 84.0, TOUCH - S1),
-                    "< STRIPS",
-                    false,
-                    Cr::Mix(Mx::Shut),
-                );
+                chip(p, s, Rect::new(r.x + r.w - 84.0, r.y + S1, 84.0, TOUCH - S1), "Strips", false, Cr::Mix(Mx::Shut));
             }
         }
         let bar = Rect::new(r.x, r.y + named + S1, r.w, TOUCH - S1);
@@ -1128,6 +1280,19 @@ impl Create {
             p.rect(r.x - S2, y, r.w + S4, 1.0, 0.0, kit::LINE_SOFT);
             self.loudness_panel(p, s, Rect::new(r.x, y + S2, r.w, loud - S4));
         }
+    }
+
+    /// Shows what strip `i` follows.
+    pub(super) fn show_follow_page(&mut self, i: usize) {
+        (self.section, self.insert) = (super::MIXER, None);
+        (self.desk.strip, self.desk.tab, self.desk.open, self.desk.ask) = (i, 3, true, None);
+        self.desk.at[usize::from(SIDE)].1 = 0.0;
+    }
+
+    #[cfg(test)]
+    pub(super) fn scroll_column(&mut self, to: f32) {
+        (self.desk.tab, self.desk.open) = (3, true);
+        self.desk.at[usize::from(SIDE)].1 = to;
     }
 
     /// The chosen strip's filled slots, each with its light, its name (opened by a tap, carried by a drag) and how
@@ -1156,8 +1321,8 @@ impl Create {
             p.rect(b.x + 18.0, b.y + 18.0, 12.0, 12.0, 6.0, lamp);
             let ink = if on { TEXT } else { kit::TEXT3 };
             let mw = 84.0;
-            let name = fx_name(ins.kind);
-            p.text_in(b.x + TOUCH, b.y + 29.0, b.w - TOUCH - mw, Style { colour: ink, ..NAME }, name);
+            let name = self.slot_name(ins);
+            p.text_in(b.x + TOUCH, b.y + 29.0, b.w - TOUCH - mw, Style { colour: ink, ..NAME }, &name);
             // How much of it is mixed in, dragged across.
             let bar = Rect::new(b.x + b.w - mw, b.y + 21.0, mw - S3, 6.0);
             p.rect(bar.x, bar.y, bar.w, bar.h, 3.0, kit::INK3);
@@ -1168,14 +1333,14 @@ impl Create {
             touch(s, Rect::new(b.x + b.w - mw, b.y, mw, TOUCH), room, Cr::Turn(id));
         }
         if filled.len() < SLOTS {
-            self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "+ EFFECT", Cr::Mix(Mx::Fill));
+            self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "Add effect", Cr::Mix(Mx::Fill));
             y += TOUCH + S1;
         }
         y
     }
 
     /// A button that scrolls with its pane: drawn while any of it shows.
-    fn wide_button(&self, p: &mut Painter, s: &mut State, b: Rect, room: Rect, label: &str, t: Cr) {
+    pub(super) fn wide_button(&self, p: &mut Painter, s: &mut State, b: Rect, room: Rect, label: &str, t: Cr) {
         if cut(b, room).is_none() {
             return;
         }
@@ -1192,7 +1357,7 @@ impl Create {
         let mut y = r.y;
         if i > 0 {
             let to = strips.get(st.output).map_or("nowhere", |t| t.name.as_str());
-            let label = format!("OUTPUT:  {to}");
+            let label = format!("Output:  {to}");
             self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, &label, Cr::Mix(Mx::Ask(Ask::Output)));
             y += TOUCH + S2;
             for (k, x) in st.sends.iter().enumerate() {
@@ -1217,14 +1382,19 @@ impl Create {
                 p.text(level.x + level.w - S2 - p.text_width(VALUE, &db), level.y + 28.0, VALUE, &db);
                 touch(s, level, room, Cr::Turn(strip_id(i, STRIP_SEND + k as u8)));
                 let pre = Rect::new(level.x + level.w + S1, b.y, TOUCH, TOUCH);
-                toggle_in(p, s, pre, room, "PRE", x.pre, SENDS, Cr::Mix(Mx::Pre(k as u8)));
+                toggle_in(p, s, pre, room, "Pre", x.pre, SENDS, Cr::Mix(Mx::Pre(k as u8)));
                 let off = Rect::new(pre.x + TOUCH + S1, b.y, TOUCH, TOUCH);
-                toggle_in(p, s, off, room, "x", false, MUTED, Cr::Mix(Mx::Unsend(k as u8)));
+                if cut(off, room).is_some_and(|c| c.h >= off.h * 0.5) {
+                    let t = Target::Create(Cr::Mix(Mx::Unsend(k as u8)));
+                    kit::icon_button(p, s, off, kit::Icon::Close, kit::Look::Quiet, t);
+                }
             }
-            self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "+ SEND", Cr::Mix(Mx::Ask(Ask::Send)));
+            self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "Add send", Cr::Mix(Mx::Ask(Ask::Send)));
             y += TOUCH + S2;
         }
+        y = self.sidechains(p, s, Rect::new(r.x, y, r.w, 0.0), room, i);
         // What comes in: channels, then strips by their output or a send.
+        let strips = &self.project.strips;
         let mut from: Vec<&str> =
             self.project.channels.iter().filter(|c| c.strip == i).map(|c| c.name.as_str()).collect();
         let feeds = |t: &Strip| t.output == i || t.sends.iter().any(|x| x.to == i);
@@ -1237,7 +1407,7 @@ impl Create {
                 p.text_in(r.x + S1, y, r.w - S2, st, text);
             }
         };
-        line("PLAYS INTO IT", kit::CAPTION);
+        line("Plays into it", kit::CAPTION);
         if from.is_empty() {
             line("Nothing yet", SMALL);
         }
@@ -1253,6 +1423,8 @@ impl Create {
         for (k, st) in self.project.strips.iter().enumerate() {
             let open = match what {
                 Ask::Output => self.project.strips[i].output == k || self.project.can_route(i, k),
+                Ask::Duck => self.project.can_route(i, k),
+                Ask::Mixes => false,
                 Ask::Send => self.project.can_route(i, k) && !self.project.strips[i].sends.iter().any(|x| x.to == k),
             };
             if k == i || !open {
@@ -1271,12 +1443,12 @@ impl Create {
                 s,
                 Rect::new(r.x, y, r.w, TOUCH),
                 room,
-                "NOWHERE (SENDS ONLY)",
+                "Nowhere (sends only)",
                 Cr::Mix(Mx::To(NOWHERE)),
             );
             y += TOUCH + S1;
         }
-        self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "CANCEL", Cr::Mix(Mx::Ask(what)));
+        self.wide_button(p, s, Rect::new(r.x, y, r.w, TOUCH), room, "Cancel", Cr::Mix(Mx::Ask(what)));
         y + TOUCH + S1
     }
 
@@ -1287,9 +1459,9 @@ impl Create {
         let third = (r.w - S2) / 3.0;
         let mut y = r.y;
         let dials = [
-            ("TRIM", format!("{:+.1} dB", st.trim), (st.trim + 24.0) / 48.0, STRIP_TRIM),
-            ("PAN", pan_text(st.pan), (st.pan + 1.0) * 0.5, STRIP_PAN),
-            ("WIDTH", format!("{:.0}%", st.width * 100.0), st.width * 0.5, STRIP_WIDTH),
+            ("Trim", format!("{:+.1} dB", st.trim), (st.trim + 24.0) / 48.0, STRIP_TRIM),
+            ("Pan", pan_text(st.pan), (st.pan + 1.0) * 0.5, STRIP_PAN),
+            ("Width", format!("{:.0}%", st.width * 100.0), st.width * 0.5, STRIP_WIDTH),
         ];
         for (n, (name, text, at, index)) in dials.iter().enumerate() {
             let b = Rect::new(r.x + n as f32 * (third + S1), y, third, 84.0);
@@ -1298,7 +1470,7 @@ impl Create {
         }
         y += 88.0;
         for (n, (label, on, m)) in
-            [("POLARITY", st.flip, Mx::Flip), ("SWAP L/R", st.swap, Mx::Swap), ("FX OFF", st.fx_off, Mx::FxOff)]
+            [("Polarity", st.flip, Mx::Flip), ("Swap L/R", st.swap, Mx::Swap), ("FX off", st.fx_off, Mx::FxOff)]
                 .into_iter()
                 .enumerate()
         {
@@ -1306,6 +1478,7 @@ impl Create {
             toggle_in(p, s, b, room, label, on, HOT, Cr::Mix(m));
         }
         y += TOUCH + S2;
+        y = self.timing(p, s, Rect::new(r.x, y, r.w, 0.0), room, i, tint);
         let quarter = (r.w - S1 * 3.0) / 4.0;
         for (n, &ink) in COLOURS[1..].iter().enumerate() {
             let c = n + 1;
@@ -1314,20 +1487,21 @@ impl Create {
                 continue;
             }
             let on = usize::from(st.colour) == c;
-            p.outlined(b.x, b.y + S1, b.w, b.h - S2, kit::R2, rgb(ink), 2.0, if on { TEXT } else { 0 });
+            p.outlined(b.x, b.y + S2, b.w, b.h - S4, kit::R2, rgb(ink), if on { 2.0 } else { 0.0 }, look::HEAD);
             touch(s, b, room, Cr::Mix(Mx::Colour(if on { 0 } else { c as u8 })));
         }
         y += 2.0 * TOUCH + S2;
         let tools = [
-            ("RENAME", Cr::Rename(Named::Strip(i)), true),
-            ("CLONE", Cr::Mix(Mx::Do(Tool::Clone)), true),
-            ("REMOVE", Cr::Mix(Mx::Do(Tool::Remove)), i > 0),
-            ("< MOVE", Cr::Mix(Mx::Do(Tool::Left)), i > 1),
-            ("MOVE >", Cr::Mix(Mx::Do(Tool::Right)), i > 0 && i + 1 < self.project.strips.len()),
-            ("COPY FX", Cr::Mix(Mx::Do(Tool::Copy)), true),
-            ("PASTE FX", Cr::Mix(Mx::Do(Tool::Paste)), self.desk.copied.is_some()),
-            ("KEEP CHAIN", Cr::Fx(Fx::KeepChain), self.filled(i).next().is_some()),
-            ("CHAINS", Cr::Fx(Fx::Chains), true),
+            ("Rename", Cr::Rename(Named::Strip(i)), true),
+            ("Clone", Cr::Mix(Mx::Do(Tool::Clone)), true),
+            ("Ungroup", Cr::Mix(Mx::Group(groups::Gp::Part)), st.group != Group::No),
+            ("Remove", Cr::Mix(Mx::Do(Tool::Remove)), i > 0),
+            ("Move", Cr::Mix(Mx::Do(Tool::Left)), i > 1),
+            ("Move", Cr::Mix(Mx::Do(Tool::Right)), i > 0 && i + 1 < self.project.strips.len()),
+            ("Copy FX", Cr::Mix(Mx::Do(Tool::Copy)), true),
+            ("Paste FX", Cr::Mix(Mx::Do(Tool::Paste)), self.desk.copied.is_some()),
+            ("Keep chain", Cr::Fx(Fx::KeepChain), self.filled(i).next().is_some()),
+            ("Chains", Cr::Fx(Fx::Chains), true),
         ];
         // Only what can be done now is offered.
         let tools: Vec<_> = tools.into_iter().filter(|t| t.2).collect();
@@ -1355,16 +1529,16 @@ impl Create {
         };
         let ink = whole.map_or(DIM, near);
         let one = |v: Option<f32>| v.map_or("--".to_owned(), |v| format!("{v:.1}"));
-        p.text(r.x, r.y + 12.0, TITLE, if live.is_some() { "MASTER, LIVE" } else { "MASTER" });
+        p.text(r.x, r.y + 12.0, TITLE, if live.is_some() { "Master, live" } else { "Master" });
         let w = p.text(r.x, r.y + 42.0, Style { colour: ink, ..BIG }, &one(whole));
         p.text(r.x + w + S1, r.y + 42.0, Style { colour: DIM, ..VALUE }, "LUFS");
         let peak = of(|l| l.true_peak, |r| r.true_peak);
         let peak_ink = if peak.is_some_and(|t| t > CEILING) { OVER } else { TEXT };
         let cells = [
-            ("MOMENT", of(|l| l.momentary, |r| r.momentary_max), TEXT),
-            ("SHORT", of(|l| l.short, |r| r.short_max), TEXT),
-            ("RANGE", of(|l| l.range, |r| r.range), TEXT),
-            ("PEAK", peak, peak_ink),
+            ("Moment", of(|l| l.momentary, |r| r.momentary_max), TEXT),
+            ("Short", of(|l| l.short, |r| r.short_max), TEXT),
+            ("Range", of(|l| l.range, |r| r.range), TEXT),
+            ("Peak", peak, peak_ink),
         ];
         let cx = r.x + r.w * 0.4;
         let cw = (r.x + r.w - cx) / 4.0;
@@ -1391,7 +1565,7 @@ impl Create {
             let x = (cb.x + cb.w * (c + 1.0) * 0.5 - 3.0).clamp(cb.x, cb.x + cb.w - 6.0);
             p.rect(x, cb.y - 2.0, 6.0, cb.h + 4.0, 3.0, correlation_ink(c));
         }
-        for (t, x) in [("OUT OF PHASE", 0.0), ("WIDE", 0.5), ("MONO", 1.0)] {
+        for (t, x) in [("Out of phase", 0.0), ("Wide", 0.5), ("Mono", 1.0)] {
             p.text(cb.x + (cb.w - p.text_width(TINY, t)) * x, cb.y + 17.0, TINY, t);
         }
         let y = cb.y + 24.0;
@@ -1406,18 +1580,19 @@ impl Create {
         let b = |c: usize, row: usize, n: f32| {
             Rect::new(r.x + c as f32 * (third + S1), by + row as f32 * (TOUCH + S1), third * n + S1 * (n - 1.0), TOUCH)
         };
-        let label = if task == Some(Task::Measure) { "MEASURING" } else { "ANALYZE" };
+        let label = if task == Some(Task::Measure) { "Measuring" } else { "Analyze" };
         chip(p, s, b(0, 0, 1.0), label, false, Cr::Mix(Mx::Loud(0)));
-        chip(p, s, b(1, 0, 1.0), &format!("AIM {target:.0}"), false, Cr::Mix(Mx::Loud(2)));
-        chip(p, s, b(2, 0, 1.0), "EVEN EQ", false, Cr::Mix(Mx::Loud(3)));
+        chip(p, s, b(1, 0, 1.0), &format!("Aim {target:.0}"), false, Cr::Mix(Mx::Loud(2)));
+        chip(p, s, b(2, 0, 1.0), "Even EQ", false, Cr::Mix(Mx::Loud(3)));
         let label = match (&self.desk.reference, task) {
-            (_, Some(Task::Reference)) => "LISTENING",
+            (_, Some(Task::Reference)) => "Listening",
             (Some((name, _)), _) => name.as_str(),
-            _ => "REFERENCE",
+            _ => "Reference",
         };
         chip(p, s, b(0, 1, 1.0), label, self.desk.reference.is_some(), Cr::Mix(Mx::Loud(4)));
-        let label = if task == Some(Task::Master) { "MASTERING" } else { "AUTO MASTER" };
-        chip(p, s, b(1, 1, 2.0), label, true, Cr::Mix(Mx::Loud(1)));
+        let label = if task == Some(Task::Master) { "Mastering" } else { "Auto master" };
+        let auto = Target::Create(Cr::Mix(Mx::Loud(1)));
+        kit::tool(p, s, b(1, 1, 2.0), (Some(kit::Icon::Wand), label), kit::Look::Main(SUGAR), auto);
     }
 
     /// The chosen strip's sound as it plays: its spectrum, its wave or its stereo field, a tap for the next; when
@@ -1435,19 +1610,19 @@ impl Create {
                 1 => self.ear.wave(p, g, tint),
                 _ => self.ear.field(p, g, tint),
             }
-            let what = ["SPECTRUM", "WAVE", "FIELD"][usize::from(self.desk.view)];
+            let what = ["Spectrum", "Wave", "Field"][usize::from(self.desk.view)];
             p.text(g.x + 2.0, g.y + 9.0, TINY, &format!("{what}  {}", self.project.strips[i].name));
             return;
         }
         let Some(rep) = &self.desk.report else {
-            let hint = if self.desk.busy() { "Listening..." } else { "Play, or ANALYZE to see the spectrum" };
+            let hint = if self.desk.busy() { "Listening..." } else { "Play, or Analyze to see the spectrum" };
             return kit::centred(p, r, Style { colour: kit::TEXT3, ..SMALL }, hint);
         };
         let w = g.w / BANDS.len() as f32;
         let up = |db: f32| ((db + 60.0) / 60.0).clamp(0.0, 1.0) * g.h;
         for (n, &db) in rep.spectrum.iter().enumerate() {
             let x = g.x + n as f32 * w;
-            p.rect(x + 1.0, g.y + g.h - up(db), (w - 2.0).max(1.0), up(db), 1.5, fade(SUGAR, 0xb0));
+            p.rect(x + 1.0, g.y + g.h - up(db), (w - 2.0).max(1.0), up(db), 1.5, look::mix(kit::INK0, kit::NOTE, 0.75));
             if let Some((_, of)) = &self.desk.reference {
                 p.rect(x, g.y + g.h - up(of.spectrum[n]) - 1.0, w, 2.0, 1.0, TEXT);
             }
@@ -1457,9 +1632,18 @@ impl Create {
 
 /// A switch in a pane that scrolls: drawn and touched while all of it shows.
 #[allow(clippy::too_many_arguments, reason = "a switch's look is all of these")]
-fn toggle_in(p: &mut Painter, s: &mut State, r: Rect, room: Rect, label: &str, on: bool, tint: u32, t: Cr) {
+pub(super) fn toggle_in(p: &mut Painter, s: &mut State, r: Rect, room: Rect, label: &str, on: bool, tint: u32, t: Cr) {
     if cut(r, room).is_some_and(|c| c.h >= r.h * 0.5) {
         toggle(p, s, r, label, on, tint, t);
+    }
+}
+
+/// One of a row of choices in a pane that scrolls: washed in `tint` when it is the one on.
+#[allow(clippy::too_many_arguments, reason = "a choice's look is all of these")]
+fn choice_in(p: &mut Painter, s: &mut State, r: Rect, room: Rect, label: &str, on: bool, tint: u32, t: Cr) {
+    if cut(r, room).is_some_and(|c| c.h >= r.h * 0.5) {
+        let look = if on { kit::Look::On(tint) } else { kit::Look::Plain };
+        kit::small(p, s, r, label, look, Target::Create(t));
     }
 }
 
@@ -1486,7 +1670,8 @@ fn split(frames: &[f32]) -> (Vec<f32>, Vec<f32>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::fxui::fx_name;
     use super::super::tests::paint_at;
     use super::*;
     use crate::state::View;
@@ -1496,6 +1681,35 @@ mod tests {
     /// The kind of the effect called `name`.
     fn of(name: &str) -> u8 {
         EffectKind::ALL.iter().position(|k| k.name() == name).map_or(0, |k| k as u8 + 1)
+    }
+
+    #[test]
+    fn a_peak_line_is_held_for_its_time_then_falls_and_the_loudest_stays() {
+        let mut m = Meter::default();
+        let loud = Level { peak: [0.5, 0.25], rms: [0.1; 2] };
+        m.take(loud, 0.01, 1.0);
+        for _ in 0..9 {
+            m.take(Level::default(), 0.1, 1.0);
+        }
+        assert_eq!((m.held, m.peak[0] < 0.01), ([0.5, 0.25], true), "the bar falls, the line stands");
+        for _ in 0..10 {
+            m.take(Level::default(), 0.1, 1.0);
+        }
+        assert!(m.held[0] < 0.2, "then it falls too: {:?}", m.held);
+        assert_eq!((m.most, m.over), (0.5, false));
+        // The same time in finer steps comes to the same place, whatever the screen's rate.
+        let fall = |n: usize| {
+            let mut m = Meter::default();
+            m.take(loud, 0.0, 0.0);
+            (0..n).for_each(|_| m.take(Level::default(), 0.5 / n as f32, 0.0));
+            m.peak[0]
+        };
+        assert!((fall(5) / fall(60) - 1.0).abs() < 1e-3);
+        m.take(loud, 0.01, f32::INFINITY);
+        m.take(Level::default(), 1e4, f32::INFINITY);
+        assert_eq!(m.held[0], 0.5, "held for good");
+        m.clear();
+        assert_eq!((m.most, m.held), (0.0, [0.0; 2]));
     }
 
     #[test]
@@ -1527,7 +1741,7 @@ mod tests {
             })
             .find(|h| h.rect.w < TOUCH - 0.5 || h.rect.h < TOUCH - 0.5);
         assert!(small.is_none(), "every strip control is at least a touch: {small:?}");
-        s.create.desk.tab = 3;
+        s.create.desk.tab = 4;
         paint_at(&mut s, 890.0, 411.0);
         assert!(s.rect_of(Target::Create(Cr::Mix(Mx::Loud(1)))).is_some(), "auto-master is beside the strips");
         s.create.project.strips[0].inserts[0] = Insert::new(of("EQ"));
@@ -1544,7 +1758,7 @@ mod tests {
     }
 
     /// A tap in the middle of what `t` is drawn as.
-    fn tap(s: &mut State, t: Cr) {
+    pub(super) fn tap(s: &mut State, t: Cr) {
         let r = s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} is on the screen"));
         let at = (r.x + r.w * 0.5, r.y + r.h * 0.5);
         s.create_press(t, at);
@@ -1577,7 +1791,15 @@ mod tests {
         assert!(s.create.project.strips[1].inserts[0].off);
         // A new one goes into the first empty slot and opens; taken off, its panel shuts.
         tap(&mut s, Cr::Mix(Mx::Fill));
-        tap(&mut s, Cr::Fx(Fx::Kind(of("Reverb"))));
+        // Its shelf is further down than a phone shows at once.
+        let reverb = Cr::Fx(Fx::Kind(of("Reverb")));
+        for _ in 0..40 {
+            if s.rect_of(Target::Create(reverb)).is_none() {
+                s.create_wheel(450.0, 300.0, -TOUCH);
+                paint_at(&mut s, 890.0, 411.0);
+            }
+        }
+        tap(&mut s, reverb);
         assert_eq!((filled(&s, 1), s.create.insert), (vec!["Comp", "EQ 7", "Drive", "Reverb"], Some((1, 3))));
         tap(&mut s, Cr::Fx(Fx::Pick));
         tap(&mut s, Cr::Fx(Fx::Kind(0)));
@@ -1692,7 +1914,7 @@ mod tests {
     }
 
     /// A busy little mix: sends, a return, colours, a chain on the drums.
-    fn mix() -> State {
+    pub(super) fn mix() -> State {
         let mut s = State::new(None, |_| None, None, 48_000);
         s.view = View::Create;
         s.create.section = super::super::MIXER;
@@ -1713,7 +1935,14 @@ mod tests {
         s.create.desk.meters = (0..n)
             .map(|i| {
                 let a = 1.0 / (i + 1) as f32;
-                Meter { peak: [0.7 * a, 0.6 * a], held: [0.9 * a, 0.8 * a], rms: [0.3 * a, 0.25 * a], over: i == 1 }
+                Meter {
+                    peak: [0.7 * a, 0.6 * a],
+                    held: [0.9 * a, 0.8 * a],
+                    rms: [0.3 * a, 0.25 * a],
+                    over: i == 1,
+                    most: 1.1 * a,
+                    ..Meter::default()
+                }
             })
             .collect();
         s
@@ -1735,13 +1964,51 @@ mod tests {
             ("ask".into(), Box::new(|s| (s.create.desk.tab, s.create.desk.ask) = (1, Some(Ask::Send)))),
             ("strip".into(), Box::new(|s| s.create.desk.tab = 2)),
             (
+                "follow".into(),
+                Box::new(|s| {
+                    let gain = ParamId::new(1, Slot::Strip, djsugar_studio::param::STRIP_GAIN);
+                    s.with_create(|c, s| c.follow_new(s, gain));
+                    s.with_create(|c, s| c.follow_press(s, 1, Fo::From(0)));
+                }),
+            ),
+            ("follow_none".into(), Box::new(|s| s.create.desk.tab = 3)),
+            (
                 "level".into(),
                 Box::new(|s| {
-                    (s.create.desk.tab, s.create.desk.strip) = (3, 0);
+                    (s.create.desk.tab, s.create.desk.strip) = (4, 0);
                     s.create.desk.report = Some(report.clone());
                 }),
             ),
             ("grid".into(), Box::new(|s| s.create.desk.routes = true)),
+            ("map".into(), Box::new(|s| (s.create.desk.routes, s.create.desk.map) = (true, true))),
+            (
+                "group".into(),
+                Box::new(|s| {
+                    s.with_create(|c, s| c.duck_under(s, 1, 2));
+                    s.create.project.group_strips(&[2, 5], "Music");
+                    let g = s.create.project.group_strips(&[6, 7], "Rooms").unwrap();
+                    s.create.project.strips[g].group = Group::Folded;
+                    s.create.desk.tab = 1;
+                }),
+            ),
+            (
+                "auto".into(),
+                Box::new(|s| {
+                    let p = &mut s.create.project;
+                    *p = crate::create::Project::default();
+                    let saw = crate::create::Sound::Synth { wave: 1, attack: 5, release: 120, glide: 0 };
+                    for (name, keys) in [("Lead", &[72u8][..]), ("Chords", &[67, 70, 72]), ("Stabs", &[60, 72])] {
+                        let c = p.add_channel(name, saw.clone());
+                        p.patterns[0].notes[c] =
+                            keys.iter().map(|&k| crate::create::Note::new(0, 384, k, 100)).collect();
+                    }
+                    p.patterns[0].notes[4].push(crate::create::Note::new(0, 384, 33, 110));
+                    s.with_create(|c, s| c.mix_press(s, Mx::Auto(Am::Go)));
+                    while s.create.desk.busy() {
+                        paint_at(s, 890.0, 411.0);
+                    }
+                }),
+            ),
             (
                 "picker".into(),
                 Box::new(|s| {

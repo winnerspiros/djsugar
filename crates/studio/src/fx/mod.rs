@@ -51,6 +51,7 @@ mod tilt;
 mod vinyl;
 mod vocoder;
 mod voice;
+mod warp;
 
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +100,7 @@ pub use tilt::*;
 pub use vinyl::*;
 pub use vocoder::*;
 pub use voice::*;
+pub use warp::*;
 
 use crate::param::{Desc, desc};
 use crate::sample::Sample;
@@ -319,6 +321,7 @@ effects! {
     Voice "Voice" Chain VOICE_PARAMS Voice;
     Drums "Drums" Chain DRUMS_PARAMS Drums;
     Master "Master" Chain MASTER_PARAMS Master;
+    Warp "Warp" Beat WARP_PARAMS Warp;
     Lows "Low end" Chain LOWS_PARAMS Lows;
     Lush "Lush" Chain LUSH_PARAMS Lush;
     Sift "Sift" Dynamics SIFT_PARAMS Sift;
@@ -448,6 +451,7 @@ impl EffectSpec {
             (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) | (EffectKind::Chorus, 6) => &SWITCH,
             (EffectKind::Loud, 1) => &LOUD_STYLES,
             (EffectKind::Replay, 18) => &REPLAY_PLAYS,
+            (EffectKind::Warp, 20 | 21) => &WARP_SHAPES,
             (EffectKind::Stereo, 1 | 2 | 8) => &SWITCH,
             (EffectKind::Grain, 9) => &SWITCH,
             (EffectKind::Imager, 5) => &SOLOS,

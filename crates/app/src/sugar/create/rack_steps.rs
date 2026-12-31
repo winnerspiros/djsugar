@@ -21,22 +21,24 @@ pub enum Lane {
     Shift,
     Mod,
     Chance,
+    Release,
 }
 
 impl Lane {
-    pub const ALL: [(&str, Lane); 7] = [
-        ("VELOCITY", Lane::Velocity),
-        ("PAN", Lane::Pan),
-        ("PITCH", Lane::Pitch),
-        ("FINE", Lane::Fine),
-        ("SHIFT", Lane::Shift),
-        ("MOD", Lane::Mod),
-        ("CHANCE", Lane::Chance),
+    pub const ALL: [(&str, Lane); 8] = [
+        ("Velocity", Lane::Velocity),
+        ("Pan", Lane::Pan),
+        ("Pitch", Lane::Pitch),
+        ("Fine", Lane::Fine),
+        ("Shift", Lane::Shift),
+        ("Mod", Lane::Mod),
+        ("Chance", Lane::Chance),
+        ("Release", Lane::Release),
     ];
 
     /// Whether its bars stand from the middle, where nothing is changed.
     pub fn centred(self) -> bool {
-        matches!(self, Lane::Pan | Lane::Pitch | Lane::Fine | Lane::Shift)
+        matches!(self, Lane::Pan | Lane::Pitch | Lane::Fine | Lane::Shift | Lane::Release)
     }
 
     /// A step's value, 0 to 1 up the lane.
@@ -49,6 +51,7 @@ impl Lane {
             Lane::Shift => (f32::from(h.shift) + LATE) / (2.0 * LATE),
             Lane::Mod => f32::from(h.modulation) / 127.0,
             Lane::Chance => f32::from(h.chance) / 100.0,
+            Lane::Release => f32::from(h.release) / 128.0,
         };
         u.clamp(0.0, 1.0)
     }
@@ -64,6 +67,7 @@ impl Lane {
             Lane::Shift => h.shift = ((u * 2.0 - 1.0) * LATE).round() as i8,
             Lane::Mod => h.modulation = (u * 127.0).round() as u8,
             Lane::Chance => h.chance = (u * 100.0).round().max(1.0) as u8,
+            Lane::Release => h.release = (u * 128.0).round().min(127.0) as u8,
         }
     }
 
@@ -90,6 +94,7 @@ impl Lane {
             },
             Lane::Mod => format!("{}", h.modulation),
             Lane::Chance => format!("{}%", h.chance),
+            Lane::Release => format!("{}", h.release),
         }
     }
 }
@@ -250,6 +255,7 @@ pub fn to_steps(p: &mut Pattern, c: usize, key: u8, pitched: bool) {
             shift,
             modulation: n.modulation,
             chance: n.chance,
+            release: n.release,
         };
     }
 }
@@ -436,7 +442,7 @@ mod tests {
         song.set_sound(0, crate::create::Sound::Bass808);
         let key = song.channels[0].step_key();
         let mut p = song.patterns[0].clone();
-        *p.hit_mut(0, 6) = Hit { pan: 9, fine: -5, pitch: 3, shift: -6, modulation: 11, chance: 50 };
+        *p.hit_mut(0, 6) = Hit { pan: 9, fine: -5, pitch: 3, shift: -6, modulation: 11, chance: 50, release: 90 };
         let before = p.clone();
         song.patterns[0] = p;
         song.steps_to_notes(0, 0);

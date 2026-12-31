@@ -8,8 +8,14 @@ use djsugar_studio::param::{
     STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, desc,
 };
 
-use super::{Insert, KNOBS, Project, render};
+use djsugar_studio::project::MOST_DELAY;
 
+use super::outside::control;
+use super::{Insert, KNOBS, Project, Sound, render};
+
+/// How much later than the rest a strip plays: a knob of ours, which the engine takes in a new build. It lies past
+/// the last send.
+pub const STRIP_DELAY: u8 = STRIP_FX - 1;
 /// A channel's own knobs, and where its instrument's start.
 pub const CHANNEL_VOLUME: u8 = 0;
 pub const CHANNEL_PAN: u8 = 1;
@@ -17,17 +23,26 @@ pub const CHANNEL_PITCH: u8 = 2;
 pub const CHANNEL_KNOB: u8 = 8;
 /// The song's tempo.
 pub const TEMPO: ParamId = ParamId { strip: u16::MAX, slot: Slot::Strip, index: 0 };
+/// What every channel that plays a tune is moved by, drums left as they are.
+pub const SONG_PITCH: ParamId = ParamId { strip: u16::MAX, slot: Slot::Strip, index: 1 };
+
+/// Whether knob `id` is the whole song's, on no strip or channel.
+pub fn of_song(id: ParamId) -> bool {
+    id.strip == u16::MAX
+}
 
 const LEVEL: Desc = desc("Volume", 0.0, 1.0, 0.8);
 const SEND: Desc = desc("Send", 0.0, 1.0, 0.8);
 const PAN: Desc = desc("Pan", -1.0, 1.0, 0.0);
 const PITCH: Desc = desc("Pitch", -24.0, 24.0, 0.0);
+const SONG_PITCHES: Desc = desc("Song pitch", -12.0, 12.0, 0.0);
 const TEMPOS: Desc = desc("Tempo", 60.0, 200.0, 120.0);
 const MUTE: Desc = desc("Mute", 0.0, 1.0, 0.0);
 const FLIP: Desc = desc("Flip polarity", 0.0, 1.0, 0.0);
 const SWAP: Desc = desc("Swap sides", 0.0, 1.0, 0.0);
 const EFFECTS: Desc = desc("Effects on", 0.0, 1.0, 1.0);
 const WIDTH: Desc = desc("Width", 0.0, 2.0, 1.0);
+const DELAY: Desc = desc("Delay", -MOST_DELAY, MOST_DELAY, 0.0);
 const TRIM: Desc = desc("Trim", -24.0, 24.0, 0.0);
 const MIX: Desc = desc("Mix", 0.0, 1.0, 1.0);
 const ON: Desc = desc("On", 0.0, 1.0, 1.0);
@@ -80,8 +95,9 @@ impl Project {
     /// What knob `id` is; none for one the project does not have.
     pub fn knob(&self, id: ParamId) -> Option<Knob> {
         let level = |desc| Knob { desc, scale: Scale::Level };
-        if id == TEMPO {
-            return Some(Knob::new(TEMPOS));
+        if of_song(id) {
+            let desc = [TEMPOS, SONG_PITCHES].get(usize::from(id.index)).filter(|_| id.slot == Slot::Strip)?;
+            return Some(Knob::new(*desc));
         }
         if id.slot == Slot::Source {
             let ch = self.channels.get(usize::from(id.strip))?;
@@ -89,11 +105,20 @@ impl Project {
                 CHANNEL_VOLUME => level(LEVEL),
                 CHANNEL_PAN => Knob::new(PAN),
                 CHANNEL_PITCH => Knob::new(PITCH),
+                n if let Sound::Midi(m) = &ch.sound => {
+                    let cc = n.checked_sub(CHANNEL_KNOB)?;
+                    m.value(cc)?;
+                    Knob::new(control(cc))
+                }
                 n => {
                     let (spec, i) = (ch.spec()?, usize::from(n.checked_sub(CHANNEL_KNOB)?));
                     Knob::curved(*spec.descs().get(i)?, spec.curve(i))
                 }
             });
+        }
+        // The shape's track is a channel's, not a strip's, and no dial of the app's stands on it.
+        if id.slot == Slot::Shape {
+            return None;
         }
         let s = self.strips.get(usize::from(id.strip))?;
         if let Slot::Insert(k) = id.slot {
@@ -114,6 +139,7 @@ impl Project {
             STRIP_MUTE => Knob::new(MUTE),
             STRIP_WIDTH => Knob::new(WIDTH),
             STRIP_TRIM => Knob::new(TRIM),
+            STRIP_DELAY => Knob::new(DELAY),
             STRIP_FLIP => Knob::new(FLIP),
             STRIP_SWAP => Knob::new(SWAP),
             STRIP_FX => Knob::new(EFFECTS),
@@ -127,15 +153,18 @@ impl Project {
     /// Where knob `id` stands, 0 to 1 over its travel, as a dial shows it.
     pub fn learned(&self, id: ParamId) -> Option<f32> {
         let knob = self.knob(id)?;
-        if id == TEMPO {
-            return Some(knob.place(self.bpm));
+        if of_song(id) {
+            return Some(knob.place(if id == TEMPO { self.bpm } else { self.pitch }));
         }
         let n = usize::from(id.strip);
         let value = match (id.slot, id.index) {
             (Slot::Source, CHANNEL_VOLUME) => self.channels[n].volume,
             (Slot::Source, CHANNEL_PAN) => self.channels[n].pan,
             (Slot::Source, CHANNEL_PITCH) => self.channels[n].pitch,
-            (Slot::Source, k) => self.channels[n].spec()?.value(usize::from(k - CHANNEL_KNOB)),
+            (Slot::Source, k) => match &self.channels[n].sound {
+                Sound::Midi(m) => m.value(k - CHANNEL_KNOB)?,
+                _ => self.channels[n].spec()?.value(usize::from(k - CHANNEL_KNOB)),
+            },
             (Slot::Insert(k), index) => {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 match index {
@@ -152,12 +181,14 @@ impl Project {
                     STRIP_MUTE => switch(s.mute),
                     STRIP_WIDTH => s.width,
                     STRIP_TRIM => s.trim,
+                    STRIP_DELAY => s.delay,
                     STRIP_FLIP => switch(s.flip),
                     STRIP_SWAP => switch(s.swap),
                     STRIP_FX => switch(!s.fx_off),
                     k => s.sends[usize::from(k - STRIP_SEND)].level,
                 }
             }
+            (Slot::Shape, _) => return None,
         };
         Some(knob.place(value))
     }
@@ -166,8 +197,8 @@ impl Project {
     pub fn set_learned(&mut self, id: ParamId, place: f32) {
         let Some(knob) = self.knob(id) else { return };
         let v = knob.value(place);
-        if id == TEMPO {
-            self.bpm = v;
+        if of_song(id) {
+            *(if id == TEMPO { &mut self.bpm } else { &mut self.pitch }) = v;
             return;
         }
         let n = usize::from(id.strip);
@@ -175,7 +206,10 @@ impl Project {
             (Slot::Source, CHANNEL_VOLUME) => self.channels[n].volume = v,
             (Slot::Source, CHANNEL_PAN) => self.channels[n].pan = v,
             (Slot::Source, CHANNEL_PITCH) => self.channels[n].pitch = v,
-            (Slot::Source, k) => self.channels[n].turn(usize::from(k - CHANNEL_KNOB), v),
+            (Slot::Source, k) => match &mut self.channels[n].sound {
+                Sound::Midi(m) => m.turn(k - CHANNEL_KNOB, v),
+                _ => self.channels[n].turn(usize::from(k - CHANNEL_KNOB), v),
+            },
             (Slot::Insert(k), index) => {
                 let ins = &mut self.strips[n].inserts[usize::from(k)];
                 match index {
@@ -192,12 +226,14 @@ impl Project {
                     STRIP_MUTE => s.mute = v >= 0.5,
                     STRIP_WIDTH => s.width = v,
                     STRIP_TRIM => s.trim = v,
+                    STRIP_DELAY => s.delay = v,
                     STRIP_FLIP => s.flip = v >= 0.5,
                     STRIP_SWAP => s.swap = v >= 0.5,
                     STRIP_FX => s.fx_off = v < 0.5,
                     k => s.sends[usize::from(k - STRIP_SEND)].level = v,
                 }
             }
+            (Slot::Shape, _) => {}
         }
     }
 
@@ -224,17 +260,18 @@ impl Project {
         let knob = self.knob(id)?.desc.name;
         let n = usize::from(id.strip);
         Some(match id.slot {
-            _ if id == TEMPO => knob.into(),
+            _ if of_song(id) => knob.into(),
             Slot::Source => format!("{} {knob}", self.channels[n].name),
             Slot::Insert(k) => {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 format!("{} {} {knob}", self.strips[n].name, render::effect(self, ins).kind.name())
             }
-            Slot::Strip if (STRIP_SEND..STRIP_FX).contains(&id.index) => {
+            Slot::Strip if (STRIP_SEND..STRIP_DELAY).contains(&id.index) => {
                 let to = self.strips[n].sends[usize::from(id.index - STRIP_SEND)].to;
                 format!("{} to {}", self.strips[n].name, self.strips.get(to).map_or("", |s| s.name.as_str()))
             }
             Slot::Strip => format!("{} {knob}", self.strips[n].name),
+            Slot::Shape => return None,
         })
     }
 }
@@ -250,7 +287,17 @@ mod tests {
         let slots = [Slot::Strip, Slot::Source, Slot::Insert(0), Slot::Insert(9)];
         let ids =
             (0..n).flat_map(|s| slots.into_iter().flat_map(move |t| (0..=255).map(move |i| ParamId::new(s, t, i))));
-        ids.chain([TEMPO]).filter(|&id| p.knob(id).is_some()).collect()
+        ids.chain([TEMPO, SONG_PITCH]).filter(|&id| p.knob(id).is_some()).collect()
+    }
+
+    /// A shape's id names a channel's track: it must not turn the mixer strip of the same number.
+    #[test]
+    fn a_shape_is_no_strip_knob() {
+        let mut p = Project::default();
+        let (id, was) = (ParamId::new(1, Slot::Shape, STRIP_GAIN), p.strips[1].volume);
+        p.set_learned(id, 0.0);
+        assert!(p.knob(id).is_none() && p.learned(id).is_none() && p.knob_label(id).is_none());
+        assert_eq!(p.strips[1].volume, was);
     }
 
     #[test]

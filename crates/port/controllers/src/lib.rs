@@ -57,10 +57,12 @@ mod host;
 pub mod learn;
 mod manager;
 pub mod mapping;
+pub mod mmc;
 pub mod mpe;
 pub use djsugar_engine::mtc;
 pub mod own;
 pub mod pickup;
+pub mod port;
 pub mod routing;
 mod rows;
 pub mod rtp;
@@ -76,8 +78,8 @@ use std::path::PathBuf;
 pub use controller::Controller;
 pub use host::{LAYER_GROUP, LAYER_KEYS};
 pub use manager::{
-    ConnectedController, Controllers, MappingChoice, NoteSink, Port, SurfaceSink, device_key, is_own_file,
-    list_mappings, match_mapping,
+    ConnectedController, Controllers, MappingChoice, NoteSink, Port, SurfaceSink, TransportSink, device_key,
+    is_own_file, list_mappings, match_mapping,
 };
 pub use mapping::Mapping;
 

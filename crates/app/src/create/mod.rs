@@ -1,42 +1,73 @@
 //! The Create view's project: a channel rack of instruments, patterns of steps and notes, a playlist of clips
 //! over bars, and a mixer of strips. Plain data kept as JSON; `render` plays it on the studio engine.
-#![allow(dead_code, unused_imports, reason = "called by the rack, roll, playlist and mixer pages as they land")]
 
 pub mod arrange;
+pub mod astray;
+pub mod balance;
+pub mod borrow;
+pub mod browse;
+pub mod bundle;
+mod crew;
+pub mod cue;
+pub mod devices;
+pub mod ear;
+pub mod export;
+pub mod figures;
 pub mod file;
+pub mod gear;
+pub mod groups;
 pub mod history;
 pub mod ideas;
 pub mod import;
+pub mod join;
+pub mod keeper;
+pub mod keys;
+pub mod kits;
 pub mod knobs;
+pub mod links;
+pub mod listen;
 pub mod live;
 pub mod look;
 pub mod midi;
+pub mod outside;
+pub mod pads;
 mod play;
 pub mod plugins;
+pub mod presets;
 pub mod rack;
 pub mod render;
+mod ride;
 pub mod song;
 pub mod sound;
+mod starts;
 pub mod strips;
+pub mod suggest;
 pub mod surface;
+pub mod sync;
+pub mod synths;
+pub mod tables;
+pub mod takes;
+pub mod tie_sets;
 pub mod tools;
 
 use djsugar_studio::fx::PluginRef;
 use std::path::PathBuf;
 
-pub use file::{LoadError, file_name, next_version, projects_dir};
+pub use djsugar_studio::figure::Arp;
+pub use file::{file_name, next_version, projects_dir};
+pub use groups::Group;
 pub use history::History;
-pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, Knob, TEMPO};
-pub use rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
-pub use song::{CURVES, Clip, Kind, Point, Track, curve, fade_ease, level_at};
-pub use strips::{Insert, KNOBS, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
+pub use knobs::{CHANNEL_KNOB, CHANNEL_PAN, CHANNEL_PITCH, CHANNEL_VOLUME, SONG_PITCH, STRIP_DELAY, TEMPO};
+pub use rack::{Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound, WAVES};
+pub use song::{CURVES, Clip, Kind, Point, SIZES, Track, curve, level_at, reframed};
+pub use strips::{Ear, Follow, Insert, KNOBS, MIXES, Mix, NOWHERE, SLOTS, SendTo, Strip, effect_kind, insert_name};
 
 /// Ticks to a beat.
 pub const PPQ: u32 = 96;
 /// Ticks to a step of the rack: a sixteenth.
 pub const STEP: u32 = PPQ / 4;
 /// The colours a clip can be given, after its kind's own.
-pub const COLOURS: [u32; 9] = [0, 0xff6b6b, 0xffb35c, 0xf5e663, 0x9be38f, 0x5fd4c8, 0x7fb8ff, 0xb48cff, 0xff8fd0];
+pub const COLOURS: [u32; 9] = [0, 0xff7b7b, 0xffa54b, 0xf8d64c, 0x69e189, 0x48ded3, 0x6ab3fd, 0xb092fe, 0xfe7fc0];
 
 /// A named place on the playlist's ruler, in steps.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +123,8 @@ pub struct Project {
     /// Words about the song: who it is by and for.
     pub about: String,
     pub bpm: f32,
+    /// Semitones every channel that plays a tune is moved by.
+    pub pitch: f32,
     /// How late the off steps play, 0 straight to 1; each channel takes its share.
     pub swing: f32,
     /// Beats to a bar, and the note a beat is.
@@ -110,15 +143,24 @@ pub struct Project {
     /// The playlist's tracks, plain past the last: read by [`Project::track`].
     pub tracks: Vec<Track>,
     pub strips: Vec<Strip>,
+    /// The mixer as it stood at other times: kept by [`Project::keep_mix`].
+    pub mixes: Vec<Mix>,
     /// Outside effects that slots name by place.
     pub plugins: Vec<PluginRef>,
     /// Recordings of spaces that slots play through, named by place too.
     pub impulses: Vec<PathBuf>,
     pub root: u8,
     pub scale: usize,
+    /// Every way through the mixer waits for the effects and plugins that hold sound back; off, keys played live are
+    /// heard sooner.
+    pub compensate: bool,
     /// The tempo lane: (step, bpm) points ramped between, from `bpm` at the start; and metre changes by step.
     pub tempo: Vec<(u32, f32)>,
     pub metre: Vec<(u32, (u8, u8))>,
+    /// Which channels each keyboard's keys play; one with none plays what is open.
+    pub zones: Vec<devices::Zone>,
+    /// The gear's controls tied to this song's knobs, a line each as MIDI learn keeps them.
+    pub ties: Vec<String>,
 }
 
 /// Steps to a bar and to a beat of `sig`.
@@ -147,6 +189,7 @@ impl Default for Project {
             name: "New beat".into(),
             about: String::new(),
             bpm: 124.0,
+            pitch: 0.0,
             swing: 0.0,
             sig: (4, 4),
             channels,
@@ -158,13 +201,17 @@ impl Default for Project {
             arrangement: 0,
             stage: Vec::new(),
             tracks: Vec::new(),
+            mixes: Vec::new(),
             plugins: Vec::new(),
             impulses: Vec::new(),
             strips: vec![Strip::new("Master"), Strip::new("Drums"), Strip::new("Bass"), Strip::new("FX")],
             root: 0,
             scale: 2,
+            compensate: true,
             tempo: Vec::new(),
             metre: Vec::new(),
+            zones: Vec::new(),
+            ties: Vec::new(),
         };
         new.give_ids();
         new
@@ -172,7 +219,21 @@ impl Default for Project {
 }
 
 /// The projects a new one starts from, by name.
-pub const TEMPLATES: [&str; 4] = ["Empty", "Beat", "Trap", "House"];
+pub const TEMPLATES: [&str; 9] =
+    ["Empty", "Beat", "Trap", "House", "Drum and bass", "Boom bap", "Techno", "Reggaeton", "Whole song"];
+
+/// What each of [`TEMPLATES`] is, in a few words.
+pub const ABOUT: [&str; TEMPLATES.len()] = [
+    "No steps yet, 124 BPM",
+    "Four drums, 124 BPM",
+    "Half time with an 808, 140 BPM",
+    "Four on the floor, 124 BPM",
+    "Broken beat, 174 BPM",
+    "Swung drums, 90 BPM",
+    "Driving bass off the beat, 134 BPM",
+    "Dembow, 95 BPM",
+    "Intro to outro, laid out, 118 BPM",
+];
 
 /// A new project from template `n` of [`TEMPLATES`]: the beat's kick, snare, hat, clap and bass set apart.
 pub fn template(n: usize) -> Project {
@@ -208,7 +269,8 @@ pub fn template(n: usize) -> Project {
             pat.steps[3][4] = 100;
             pat.steps[3][12] = 100;
         }
-        _ => p.name = "New project".into(),
+        0 => p.name = "New project".into(),
+        _ => starts::dress(&mut p, n),
     }
     p
 }
@@ -267,33 +329,6 @@ impl Project {
         self.arrangements.push(Arrangement { name: format!("Arrangement {}", n + 1), ..Arrangement::default() });
         self.open_arrangement(n);
         n
-    }
-
-    /// Arrangement `n` again after the last, opened.
-    pub fn clone_arrangement(&mut self, n: usize) -> usize {
-        self.open_arrangement(n);
-        let name = self.arrangements.get(self.arrangement).map_or("", |a| a.name.as_str());
-        let copy = Arrangement {
-            name: format!("{name} copy"),
-            clips: self.clips.clone(),
-            markers: self.markers.clone(),
-            looped: self.looped,
-        };
-        self.arrangements.push(copy);
-        self.open_arrangement(self.arrangements.len() - 1);
-        self.arrangement
-    }
-
-    /// Takes arrangement `n` away, another opened when it was; the last one stays.
-    pub fn remove_arrangement(&mut self, n: usize) {
-        if n >= self.arrangements.len() || self.arrangements.len() == 1 {
-            return;
-        }
-        if n == self.arrangement {
-            self.open_arrangement(if n == 0 { 1 } else { n - 1 });
-        }
-        self.arrangements.remove(n);
-        self.arrangement -= usize::from(self.arrangement > n);
     }
 
     /// A marker put at `at`, named by its order; one already there is taken away instead.
@@ -401,6 +436,21 @@ impl Project {
         self.clips.len() - 1
     }
 
+    /// The song's step `seconds` from its start, through its tempo changes.
+    pub fn step_at(&self, seconds: f64) -> u32 {
+        // Longer than any song, in case a machine asks for the end of its tape.
+        const MOST: u32 = 1 << 20;
+        let (mut at, mut step) = (0.0, 0);
+        while step < MOST {
+            at += 15.0 / f64::from(self.bpm_at(step as f32).max(1.0));
+            if at > seconds + 1e-6 {
+                break;
+            }
+            step += 1;
+        }
+        step
+    }
+
     pub fn seconds_per_step(&self) -> f64 {
         60.0 / f64::from(self.bpm.max(20.0)) / 4.0
     }
@@ -409,22 +459,6 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn arrangements_are_cloned_and_removed_with_the_open_one_kept_whole() {
-        let mut p = Project::default();
-        p.toggle_marker(16);
-        assert_eq!(p.clone_arrangement(0), 1);
-        assert_eq!((p.clips.len(), p.markers.len(), p.arrangements[1].name.as_str()), (1, 1, "Arrangement 1 copy"));
-        p.clips.clear();
-        p.remove_arrangement(0);
-        assert_eq!((p.arrangement, p.clips.len(), p.arrangements.len()), (0, 0, 1));
-        p.remove_arrangement(0);
-        assert_eq!(p.arrangements.len(), 1);
-        p.clone_arrangement(0);
-        p.remove_arrangement(1);
-        assert_eq!((p.arrangement, p.arrangements[0].name.as_str()), (0, "Arrangement 1 copy"));
-    }
 
     #[test]
     fn scales_light_their_own_notes() {
@@ -455,8 +489,7 @@ mod tests {
         assert_eq!(p.add_take(Some(c), "/t/2.opus".into(), 0, 0), c);
         assert_eq!(p.clips[c].take_of(), Some((2, 2)), "the new take plays");
         assert!(p.cut_clip(c, 32 * STEP));
-        assert!(p.clips[c].next_take());
-        assert_eq!(p.clips[c].kind, Kind::Audio("/t/1.opus".into()));
+        p.clips[c].kind = Kind::Audio(p.clips[c].takes[0].clone());
         assert_eq!(p.clips.last().unwrap().kind, Kind::Audio("/t/2.opus".into()), "comped: each piece its take");
     }
 

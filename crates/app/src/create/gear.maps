@@ -1,0 +1,169 @@
+# What the knobs, faders and buttons of known gear do in Create, by the port's name, for the preset each unit starts
+# in. None has been tried on the unit itself yet: where one is wrong, a map of your own put right goes in the
+# create-maps folder, written the same way, and comes before these.
+#
+#   name <shown>            starts a map
+#   port <words>            in the port's name, any case; several lines for several names
+#   hello <hex bytes>       sent when the unit is found
+#   cc|note|bend [ch N] <numbers> <what> [first] [endless|endless-b|endless-c]
+#
+# Numbers run a-b or a,b,c; each does the next one along. What they do:
+#   knob (the open channel's instrument)  volume pan mute solo select send (the eight on show)
+#   master  level balance (the open channel's)  do <action>, the actions MIDI learn knows
+
+name nanoKONTROL2
+port nanokontrol2
+cc 0-7 volume
+cc 16-23 pan
+cc 32-39 solo
+cc 48-55 mute
+cc 64-71 select
+cc 41 do play
+cc 42 do stop
+cc 45 do record
+cc 46 do loop
+cc 43 do song back
+cc 44 do song on
+cc 58 do bank left
+cc 59 do bank right
+cc 60 do marker
+cc 61 do pattern back
+cc 62 do pattern next
+
+name nanoKONTROL Studio
+port nanokontrol studio
+cc 2,3,4,5,6,8,9,12 volume
+cc 13-20 pan
+cc 80 do play
+cc 63 do stop
+cc 62 do record
+
+name MIDImix
+port midi mix
+port midimix
+cc 19,23,27,31,49,53,57,61 volume
+cc 62 master
+cc 18,22,26,30,48,52,56,60 pan
+cc 16,20,24,28,46,50,54,58 knob
+note 1,4,7,10,13,16,19,22 mute
+note 2,5,8,11,14,17,20,23 solo
+note 3,6,9,12,15,18,21,24 select
+note 25 do bank left
+note 26 do bank right
+
+name Launch Control XL
+port launch control xl
+cc 77-84 volume
+cc 49-56 pan
+cc 13-20 knob
+cc 29-36 send
+note 41-44,57-60 select
+note 73-76,89-92 mute
+
+name Launchkey
+port launchkey
+cc 21-28 knob
+cc 41-48 volume
+cc 115 do play
+cc 114 do stop
+cc 116 do loop
+cc 117 do record
+cc 112 do song back
+cc 113 do song on
+
+name MPK mini
+port mpk mini
+port mpkmini
+cc 70-77 knob
+
+name MiniLab mkII
+port minilab mkii
+cc 112,74,71,76,77,93,73,75 knob
+cc 114,18,19,16,17,91,79,72 knob 9
+
+name MiniLab 3
+port minilab3
+port minilab 3
+cc 74,71,76,77,93,18,19,16 knob
+cc 82,83,85,17 volume
+
+name KeyLab
+port keylab
+port kl essential
+cc 74,71,76,77,93,18,19,16 knob
+cc 73,75,79,72,80,81,82,83 volume
+cc 85 master
+
+name Komplete Kontrol
+port komplete kontrol
+cc 14-21 knob
+
+name X-TOUCH MINI
+port x-touch mini
+cc 1-8 knob
+cc 9 master
+note 8-15 mute
+note 16-23 select
+
+name APC Key 25
+port apc key 25
+cc 48-55 knob
+
+name APC mini
+port apc mini
+cc 48-55 volume
+cc 56 master
+
+name nanoKONTROL
+port nanokontrol
+cc 2,3,5,6,8,12,13 volume
+cc 14-22 knob
+
+name LPD8
+port lpd8
+cc 1-8 knob
+cc 70-77 knob
+
+name BeatStep
+port beatstep
+cc 10,74,71,76,77,93,73,75 knob
+cc 114,18,19,16,17,91,79,72 knob 9
+
+name BCR2000
+port bcr2000
+cc 1-8 volume
+cc 33-40 select
+cc 65-72 mute
+cc 73-80 solo
+cc 81-88 pan
+cc 89-96 send
+cc 97-104 knob
+
+name X-TOUCH COMPACT
+port x-touch compact
+cc 1-8 volume
+cc 9 master
+
+name MIDI Fighter Twister
+port midi fighter twister
+cc ch 1 0-15 knob
+cc ch 2 0-7 select
+cc ch 2 8-15 mute
+
+name SMK-25 II
+port smk-25 ii
+port smk25ii
+cc 30-37 knob
+
+# For any unit, picked by hand: no port finds these.
+name Knobs on CC 1 to 8
+cc 1-8 knob
+
+name Knobs on CC 20 to 27
+cc 20-27 knob
+
+name Knobs on CC 70 to 77
+cc 70-77 knob
+
+name Faders on CC 20 to 27
+cc 20-27 volume

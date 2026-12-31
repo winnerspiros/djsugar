@@ -6,6 +6,7 @@ use std::path::Path;
 
 use djsugar_studio::automation::Ease;
 use djsugar_studio::fx::EffectKind;
+use djsugar_studio::instrument::presets::PRESETS;
 use djsugar_studio::param::{ParamId, STRIP_GAIN, STRIP_PAN, Slot};
 
 use super::{Finder, Read, colour};
@@ -137,7 +138,7 @@ struct Ins {
     levels: HashMap<usize, f32>,
 }
 
-/// An event about a mixer strip in [`PARAMS`] and automation links: 64 places a strip from one of these.
+/// An event about a mixer strip in `PARAMS` and automation links: 64 places a strip from one of these.
 fn strip_of(place: u16) -> Option<usize> {
     match place {
         0x7000.. => Some(usize::from(place - 0x7000) / 64),
@@ -158,28 +159,66 @@ fn fader(v: f32) -> f32 {
     (v.max(0.0) / UNITY).powf(2.888)
 }
 
+/// Words in a plugin's name, and the effect of ours nearest to it. The first that fits counts, so the longer names
+/// of a kind stand before the shorter.
+const EFFECTS: [(&str, EffectKind); 48] = {
+    use EffectKind as E;
+    [
+        ("parametric eq", E::ParamEq),
+        ("7 band eq", E::ParamEq),
+        ("multiband delay", E::Bands),
+        ("multiband", E::Multiband),
+        ("maximus", E::Multiband),
+        ("convolver", E::Space),
+        ("reeverb", E::Reverb),
+        ("reverb", E::Reverb),
+        ("luxeverb", E::Reverb),
+        ("delay bank", E::Taps),
+        ("delay", E::Delay),
+        ("compressor", E::Compressor),
+        ("soundgoodizer", E::Loud),
+        ("limiter", E::Limiter),
+        ("chorus", E::Chorus),
+        ("phaser", E::Phaser),
+        ("flang", E::Flanger),
+        ("soft clipper", E::Clipper),
+        ("hardcore", E::Rig),
+        ("distructor", E::Heat),
+        ("squeeze", E::Crush),
+        ("bass boost", E::Bass),
+        ("low lifter", E::Bass),
+        ("overdrive", E::Distortion),
+        ("dist", E::Distortion),
+        ("waveshaper", E::Shaper),
+        ("gross beat", E::Pump),
+        ("scratcher", E::Beat),
+        ("pitch shifter", E::PitchShift),
+        ("frequency shifter", E::FreqShift),
+        ("pitcher", E::Tune),
+        ("newtone", E::Tune),
+        ("filter", E::Filter),
+        ("love philter", E::Filter),
+        ("stereo enhancer", E::Width),
+        ("stereo shaper", E::Stereo),
+        ("spreader", E::Stereo),
+        ("transient", E::Transient),
+        ("vocoder", E::Vocoder),
+        ("vocodex", E::Vocoder),
+        ("tuner", E::Tuner),
+        ("de-esser", E::DeEss),
+        ("gate", E::Gate),
+        ("tremolo", E::Tremolo),
+        ("rotary", E::Rotary),
+        ("ring mod", E::FreqShift),
+        ("vinyl", E::Vinyl),
+        ("granul", E::Grain),
+    ]
+};
+
 /// The effect of ours nearest to a plugin by its name; none for one with no match.
 fn effect(name: &str) -> Option<EffectKind> {
     let name = name.to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
-    Some(match () {
-        () if has(&["parametric eq", "7 band eq"]) => EffectKind::ParamEq,
-        () if has(&["multiband", "maximus"]) => EffectKind::Multiband,
-        () if has(&["reeverb", "reverb", "luxeverb", "convolver"]) => EffectKind::Reverb,
-        () if has(&["delay"]) => EffectKind::Delay,
-        () if has(&["compressor"]) => EffectKind::Compressor,
-        () if has(&["limiter"]) => EffectKind::Limiter,
-        () if has(&["chorus"]) => EffectKind::Chorus,
-        () if has(&["phaser"]) => EffectKind::Phaser,
-        () if has(&["flang"]) => EffectKind::Flanger,
-        () if has(&["soft clipper"]) => EffectKind::Clipper,
-        () if has(&["overdrive", "dist", "waveshaper"]) => EffectKind::Distortion,
-        () if has(&["filter", "love philter"]) => EffectKind::Filter,
-        () if has(&["stereo enhancer", "stereo shaper"]) => EffectKind::Width,
-        () if has(&["transient"]) => EffectKind::Transient,
-        () if has(&["vocoder", "vocodex"]) => EffectKind::Vocoder,
-        () => return None,
-    })
+    EFFECTS.iter().find(|(word, _)| name.contains(word)).map(|(_, kind)| kind.clone())
 }
 
 /// A sound of ours to stand in for a generator, by what it is called.
@@ -187,6 +226,18 @@ fn stand_in(ch: &Chan) -> Sound {
     let name = format!("{} {}", ch.name, ch.plugin).to_lowercase();
     if name.contains("808") {
         return Sound::Bass808;
+    }
+    // FL's own small instruments, by what they are for.
+    let ours = [
+        ("fruit kick", "Boom kick"),
+        ("boobass", "Finger bass"),
+        ("plucked", "Nylon guitar"),
+        ("fl keys", "Grand piano"),
+    ];
+    if let Some((_, preset)) = ours.iter().find(|x| name.contains(x.0))
+        && let Some(n) = PRESETS.iter().position(|p| p.name == *preset)
+    {
+        return Sound::Preset(n as u16);
     }
     let (attack, release) = if name.contains("pad") || name.contains("string") { (200, 500) } else { (4, 120) };
     Sound::Synth { wave: 1, attack, release, glide: 80 }
@@ -902,13 +953,28 @@ mod tests {
             .text(204, "Drums")
             .text(201, "Fruity Reeverb 2")
             .n(98, 2)
-            .text(201, "Gross Beat")
+            .text(201, "Fruity Peak Controller")
             .n(98, 3)
             .data(235, &[1, 0, 1])
             .data(236, &[0; 12])
             .data(235, &[1])
             .data(225, &[knob(192, 1, 16_000), knob(193, 1, -3200), knob(66, 1, 6400)].concat())
             .end()
+    }
+
+    #[test]
+    fn an_effects_longer_name_counts_before_its_kind() {
+        let of = |n: &str| effect(n).map(|k| k.name());
+        assert_eq!(of("Fruity Multiband Compressor"), Some("Multiband"));
+        assert_eq!(of("Multiband Delay"), Some("Bands"));
+        assert_eq!(of("Fruity Delay Bank"), Some("Taps"));
+        assert_eq!(of("Pitch Shifter"), Some("Pitch"));
+        assert_eq!(of("Distructor"), Some("Heat"));
+        assert_eq!(of("Fruity Peak Controller"), None);
+        for (i, (word, _)) in EFFECTS.iter().enumerate() {
+            let hidden = EFFECTS[..i].iter().find(|(w, _)| word.contains(w));
+            assert_eq!(hidden, None, "{word} is never reached");
+        }
     }
 
     #[test]
@@ -946,7 +1012,7 @@ mod tests {
         assert_eq!(crate::create::effect_kind(s.inserts[2].kind), Some(&EffectKind::Reverb));
         assert_eq!((s.sends.len(), s.sends[0].to), (1, 2));
         let told = lost.join("; ");
-        for what in ["Sytrus", "Gross Beat", "1 sounds were not found"] {
+        for what in ["Sytrus", "Peak Controller", "1 sounds were not found"] {
             assert!(told.contains(what), "{told}");
         }
         let _ = std::fs::remove_dir_all(dir);

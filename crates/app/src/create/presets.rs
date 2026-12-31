@@ -1,0 +1,68 @@
+//! Sounds of the player's own: a channel's sound kept under a name, to put on any channel of any project.
+
+use std::path::{Path, PathBuf};
+
+use super::{Channel, Project};
+
+/// Where they are kept.
+pub fn dir() -> Option<PathBuf> {
+    super::projects_dir().map(|d| d.join("sounds"))
+}
+
+/// Those kept, by name.
+pub fn all() -> Vec<(String, PathBuf)> {
+    let mut v: Vec<(String, PathBuf)> = dir()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .map(|p| (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p))
+        .collect();
+    v.sort_by_key(|x| x.0.to_lowercase());
+    v
+}
+
+/// Keeps channel `c`'s sound as a file in `dir`; its name there.
+pub fn save(p: &Project, c: usize, dir: &Path) -> Result<PathBuf, String> {
+    let ch = p.channels.get(c).ok_or("There is no such channel")?;
+    // A project of that channel alone, so whatever a channel holds is kept and read as projects are.
+    let mut one = Project { name: ch.name.clone(), ..super::template(0) };
+    let n = one.add_channel(&ch.name, ch.sound.clone());
+    let id = one.channels[n].id;
+    one.channels[n] = Channel { id, strip: 0, mute: false, solo: false, layers: Vec::new(), ..ch.clone() };
+    one.channels[n].pad_strips(|_| None);
+    while one.channels.len() > 1 {
+        one.remove_channel(0);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let name = crate::prepare::mix::export::file_name("{name}", &ch.name, "", "");
+    let path = super::render::free(dir, &name, "json");
+    one.save(&path).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// The channel a kept sound is.
+pub fn load(path: &Path) -> Option<Channel> {
+    Project::load(path).ok()?.channels.into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Sound;
+    use super::*;
+
+    #[test]
+    fn a_channels_sound_is_kept_and_put_back() {
+        let dir = std::env::temp_dir().join(format!("create-presets-{}", std::process::id()));
+        let mut p = Project::default();
+        p.channels[4].sound = Sound::Synth { wave: 2, attack: 9, release: 300, glide: 120 };
+        (p.channels[4].pan, p.channels[4].mute) = (0.25, true);
+        let path = save(&p, 4, &dir).unwrap();
+        let c = load(&path).unwrap();
+        assert_eq!((c.name.as_str(), &c.sound, c.pan, c.mute, c.strip), ("Bass", &p.channels[4].sound, 0.25, false, 0));
+        assert_ne!(save(&p, 4, &dir).unwrap(), path, "one there already is left alone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

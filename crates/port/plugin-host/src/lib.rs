@@ -18,9 +18,10 @@ pub mod vst3;
 pub mod window;
 
 pub use client::{
-    Connection, Editor, Helper, Options, Outcome, ScanError, Status, Transport, presets, scan, scan_audio_units, spawn,
+    Connection, Editor, Helper, Meter, Options, Outcome, ScanError, Status, Transport, presets, scan, scan_audio_units,
+    spawn,
 };
 pub use descriptor::Descriptor;
 pub use effects::{Info, Param, Plugin};
 pub use policy::{Action, Limits, Policy};
-pub use shm::Midi;
+pub use shm::{Expression, Midi};

@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::dsp::{db_to_gain, gain_to_db, pan_gains};
-use crate::fx::{Block, Effect, EffectKind, EffectSpec, KeyTap, MOST, Transport};
+use crate::fx::{Block, Effect, EffectKind, EffectSpec, Formula, Inputs, KeyTap, MOST, Transport};
+use crate::graph::Mend;
 use crate::loudness::peak_of;
 use crate::param::{
     INSERT_MIX, INSERT_ON, STRIP_FLIP, STRIP_FX, STRIP_GAIN, STRIP_MUTE, STRIP_PAN, STRIP_SEND, STRIP_SWAP, STRIP_TRIM,
@@ -20,10 +21,11 @@ pub const SUB: usize = 64;
 /// How long an RMS level looks back, in seconds.
 const RMS_TIME: f32 = 0.3;
 
+/// A left and a right buffer of one length.
 #[derive(Debug)]
-pub(crate) struct Stereo {
-    pub(crate) l: Vec<f32>,
-    pub(crate) r: Vec<f32>,
+pub struct Stereo {
+    pub l: Vec<f32>,
+    pub r: Vec<f32>,
 }
 
 impl Stereo {
@@ -73,6 +75,16 @@ impl Late {
         self.l.len()
     }
 
+    /// Takes over the newest frames of `old`, as many as both hold.
+    fn adopt(&mut self, old: &Late) {
+        let (n, m) = (self.l.len(), old.l.len());
+        for k in 1..=n.min(m) {
+            // The newest frame lies just before the place the next is written to.
+            let (to, from) = ((self.at + n - k) % n, (old.at + m - k) % m);
+            (self.l[to], self.r[to]) = (old.l[from], old.r[from]);
+        }
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(crate) fn clear(&mut self) {
         self.l.fill(0.0);
@@ -90,6 +102,43 @@ impl Late {
             self.r[self.at..self.at + n].swap_with_slice(r);
             self.at = (self.at + n) % self.l.len();
         }
+    }
+}
+
+/// A strip's own delay, which can be moved while the strip sounds without a click.
+#[derive(Debug, Default)]
+struct Nudge {
+    late: Late,
+    mend: Mend,
+    /// Frames until a delay made longer has sound to give again.
+    gap: usize,
+}
+
+impl Nudge {
+    fn run(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.late.run(left, right);
+        let gap = self.gap.min(left.len());
+        if gap > 0 {
+            self.mend.run(&mut left[..gap], &mut right[..gap]);
+            self.gap -= gap;
+            if self.gap == 0 {
+                self.mend.cut();
+            }
+        }
+        self.mend.run(&mut left[gap..], &mut right[gap..]);
+    }
+
+    /// Goes on from `old`, as long as this one or not.
+    fn adopt(&mut self, old: &mut Nudge) {
+        (self.mend, self.gap) = (old.mend, old.gap);
+        let (n, was) = (self.late.frames(), old.late.frames());
+        if n == was {
+            std::mem::swap(&mut self.late, &mut old.late);
+            return;
+        }
+        self.late.adopt(&old.late);
+        self.gap = if n > was { n - was + old.gap } else { old.gap.saturating_sub(was - n) };
+        self.mend.cut();
     }
 }
 
@@ -322,7 +371,7 @@ pub(crate) struct StripNode {
     levels: Levels,
     dry: Stereo,
     /// Frames the strip is moved later by, and frames it is said to be late without being: the others wait for it.
-    nudge: Late,
+    nudge: Nudge,
     early: usize,
     /// What the inserts hold back is made up for elsewhere.
     compensate: bool,
@@ -332,7 +381,9 @@ pub(crate) struct StripNode {
 /// A [`Follower`] at work.
 #[derive(Debug)]
 struct Following {
-    key: Key,
+    /// The strip heard; none for a formula that needs none.
+    key: Option<Key>,
+    formula: Option<Formula>,
     spec: Follower,
     /// How much of the way it goes in a frame, up and down.
     rise: f32,
@@ -343,13 +394,19 @@ struct Following {
 }
 
 impl Following {
-    fn new(f: &Follower, key: Key, rate: f32) -> Self {
+    /// None for one with nothing to go by: its strip is gone, or its formula does not read.
+    fn new(f: &Follower, key: Option<Key>, rate: f32) -> Option<Self> {
+        let formula = if f.formula.trim().is_empty() { None } else { Some(Formula::new(&f.formula).ok()?) };
+        if key.is_none() && formula.is_none() {
+            return None;
+        }
         let pace = |ms: f32| 1.0 / (ms.max(0.02) * 0.001 * rate);
-        Self { key, spec: *f, rise: pace(f.attack_ms), fall: pace(f.release_ms), at: 0.0, last: f32::NAN }
+        let (rise, fall) = (pace(f.attack_ms), pace(f.release_ms));
+        Some(Self { key, formula, spec: f.clone(), rise, fall, at: 0.0, last: f32::NAN })
     }
 
     /// The knob's value after these frames of the strip heard, when it moved.
-    fn hear(&mut self, key: Option<(&[f32], &[f32])>, frames: usize) -> Option<f32> {
+    fn hear(&mut self, key: Option<(&[f32], &[f32])>, frames: usize, t: Transport) -> Option<f32> {
         let f = &self.spec;
         let level = key.map_or(0.0, |(l, r)| peak_of(l).max(peak_of(r)));
         let to = ((gain_to_db(level) - f.quiet_db) / (f.loud_db - f.quiet_db).max(0.1)).clamp(0.0, 1.0);
@@ -358,7 +415,13 @@ impl Following {
         if (to - self.at).abs() < 1e-4 {
             self.at = to;
         }
-        let v = f.low + (f.high - f.low) * self.at;
+        let at = self.formula.as_ref().map_or(self.at, |formula| {
+            let [a, b, c] = f.abc;
+            let seconds = t.beat * 60.0 / t.bpm.max(1.0);
+            let v = formula.value(&Inputs { beat: t.beat, seconds, bpm: t.bpm as f32, level: self.at, a, b, c });
+            if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+        });
+        let v = f.low + (f.high - f.low) * at;
         (v != std::mem::replace(&mut self.last, v)).then_some(v)
     }
 }
@@ -374,7 +437,7 @@ pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, bank: &Bank, setup: &
         Some(Key { from: ids.position(|id| Some(id) == from)?, tap })
     };
     let hears = |f: &EffectSpec| key(f.sidechain, f.key_tap);
-    let follows = |f: &Follower| Some(Following::new(f, key(Some(f.from), f.tap)?, setup.sample_rate));
+    let follows = |f: &Follower| Following::new(f, key(Some(f.from), f.tap), setup.sample_rate);
     let delay = (s.delay_ms.clamp(-MOST_DELAY, MOST_DELAY) * 0.001 * setup.sample_rate).round();
     let inserts =
         s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), hears(f), bank, setup)).collect();
@@ -399,10 +462,15 @@ pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, bank: &Bank, setup: &
         heard_trim: trim,
         levels: Levels { pace: 1.0 / (RMS_TIME * setup.sample_rate), ..Levels::default() },
         dry: Stereo { l: vec![0.0; MOST], r: vec![0.0; MOST] },
-        nudge: Late::new(delay.max(0.0) as usize),
+        nudge: Nudge { late: Late::new(delay.max(0.0) as usize), ..Nudge::default() },
         early: (-delay).max(0.0) as usize,
         compensate: p.compensate,
-        followers: s.followers.iter().filter(|f| f.slot != Slot::Source).filter_map(follows).collect(),
+        followers: s
+            .followers
+            .iter()
+            .filter(|f| !matches!(f.slot, Slot::Source | Slot::Shape))
+            .filter_map(follows)
+            .collect(),
     };
     strip.place();
     strip.heard = if strip.mute { [0.0; 4] } else { strip.matrix };
@@ -462,7 +530,7 @@ impl StripNode {
     /// What the strip listens to on others: each slot's sidechain, then each follower's strip, by place.
     pub(crate) fn ears(&self) -> impl Iterator<Item = (usize, Key)> + '_ {
         let slots = self.inserts.iter().enumerate().filter_map(|(n, i)| Some((n, i.key?)));
-        let followers = self.followers.iter().enumerate().map(|(n, f)| (self.inserts.len() + n, f.key));
+        let followers = self.followers.iter().enumerate().filter_map(|(n, f)| Some((self.inserts.len() + n, f.key?)));
         slots.chain(followers)
     }
 
@@ -470,6 +538,11 @@ impl StripNode {
     /// the strip's life.
     pub(crate) fn latency(&self) -> usize {
         self.early + self.held_before(self.inserts.len())
+    }
+
+    /// The frames its slots hold the sound back by, made up for or not.
+    pub(crate) fn held(&self) -> usize {
+        self.inserts.iter().map(|i| i.late.frames()).sum()
     }
 
     /// The frames the slots before `slot` hold the sound back by, as far as they are made up for.
@@ -490,9 +563,8 @@ impl StripNode {
 
     /// The frames its inserts may sound on for once its input stops.
     pub(crate) fn tail(&self) -> usize {
-        let held: usize = self.inserts.iter().map(|i| i.late.frames()).sum();
         let running = self.inserts.iter().filter(|i| i.on && self.fx_on);
-        running.fold(self.nudge.frames() + held, |sum, i| sum.saturating_add(i.fx.tail()))
+        running.fold(self.nudge.late.frames() + self.held(), |sum, i| sum.saturating_add(i.fx.tail()))
     }
 
     /// Runs the followers, the delay, the trim and the slots over `at` of the strip's buffer, at most [`MOST`] frames.
@@ -506,7 +578,7 @@ impl StripNode {
         for n in 0..self.followers.len() {
             let f = &mut self.followers[n];
             let (slot, index) = (f.spec.slot, f.spec.index);
-            if let Some(v) = f.hear(keys(self.inserts.len() + n), at.len()) {
+            if let Some(v) = f.hear(keys(self.inserts.len() + n), at.len(), transport) {
                 match slot {
                     Slot::Insert(k) => self.set_insert(usize::from(k), index, v),
                     _ => self.set(index, v),
@@ -588,9 +660,7 @@ impl StripNode {
                 new.adopt(o);
             }
         }
-        if self.nudge.frames() == old.nudge.frames() {
-            std::mem::swap(&mut self.nudge, &mut old.nudge);
-        }
+        self.nudge.adopt(&mut old.nudge);
         for (f, was) in self.followers.iter_mut().zip(&old.followers) {
             if (f.key, f.spec.slot, f.spec.index) == (was.key, was.spec.slot, was.spec.index) {
                 f.at = was.at;
@@ -710,6 +780,24 @@ mod tests {
             let jump = step.clone().zip(step.skip(1)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(jump < 0.02, "knob {knob}: {jump}");
         }
+    }
+
+    #[test]
+    fn a_strip_moved_later_while_it_sounds_does_not_click() {
+        let at = |ms: f32| strip(&Strip { delay_ms: ms, ..Strip::default() });
+        let tone = |i: usize| ((i as f32 * 0.02).sin() * 0.4, (i as f32 * 0.02).cos() * 0.4);
+        let mut s = at(4.0);
+        let mut all = run(&mut s, 20, tone);
+        for (k, ms) in [9.0, 0.0, 2.0].into_iter().enumerate() {
+            let mut next = at(ms);
+            next.adopt(&mut s);
+            s = next;
+            all.extend(run(&mut s, 20, |i| tone(i + (k + 1) * 20 * SUB)));
+        }
+        let jump = all.windows(2).skip(200).map(|w| (w[1].0 - w[0].0).abs()).fold(0.0, f32::max);
+        assert!(jump < 0.04, "{jump}");
+        let (late, i) = ((0.002 * RATE) as usize, all.len() - 1);
+        assert!(close(all[i], tone(i - late)), "then it is as late as asked");
     }
 
     /// Halves the sound and holds it back.
@@ -850,6 +938,11 @@ mod tests {
         (p, bank, hits, level)
     }
 
+    /// Has the first follower of `strip` listen to `from`.
+    fn s_from(p: &mut Project, strip: u16, from: u16) {
+        p.track_mut(strip).unwrap().strip.followers[0].from = from;
+    }
+
     fn heard(p: &Project, bank: &Bank) -> Vec<f32> {
         crate::render(p, bank, &Setup::new(RATE), crate::Target::Master, (0, 4 * PPQ), 0.0).left
     }
@@ -861,7 +954,7 @@ mod tests {
         // The fader ducks to silence under the hits, which are not heard themselves.
         p.track_mut(hits).unwrap().strip.mute = true;
         let duck = Follower { release_ms: 20.0, ..Follower::new(hits, Slot::Strip, STRIP_GAIN, (0.0, -60.0)) };
-        p.track_mut(level).unwrap().strip.followers.push(duck);
+        p.track_mut(level).unwrap().strip.followers.push(duck.clone());
         let out = heard(&p, &bank);
         for beat in 0..4 {
             let at = beat * 24_000;
@@ -871,9 +964,20 @@ mod tests {
         // A knob of a slot, the other way up: the drive's mix opens with the hits.
         let s = &mut p.track_mut(level).unwrap().strip;
         s.inserts.push(EffectSpec { mix: 0.0, ..EffectSpec::new(EffectKind::Distortion) });
-        s.followers[0] = Follower { slot: Slot::Insert(0), index: INSERT_MIX, low: 0.0, high: 1.0, ..duck };
+        s.followers[0] = Follower { slot: Slot::Insert(0), index: INSERT_MIX, low: 0.0, high: 1.0, ..duck.clone() };
         let out = heard(&p, &bank);
         assert!((out[400] - 0.25).abs() > 0.02 && (out[20_000] - 0.25).abs() < 1e-3, "{} {}", out[400], out[20_000]);
+        // A formula takes the place of the loudness, here with nothing to listen to: on for the first half of a beat.
+        let s = &mut p.track_mut(level).unwrap().strip;
+        s.inserts.clear();
+        let gate = Follower { from: 9999, formula: "a * (fract(beat) < 0.5)".into(), abc: [1.0, 0.0, 0.0], ..duck };
+        s.followers[0] = Follower { slot: Slot::Strip, index: STRIP_GAIN, low: -60.0, high: 0.0, ..gate };
+        let out = heard(&p, &bank);
+        for beat in 0..4 {
+            let at = beat * 24_000;
+            assert!((out[at + 6000] - 0.25).abs() < 1e-3 && out[at + 18_000].abs() < 1e-3, "beat {beat}");
+        }
+        s_from(&mut p, level, hits);
         // It needs no order when it hears a track's own sound, and makes no loop when it would need one.
         assert!(can_route(&p, level, hits));
         p.track_mut(level).unwrap().strip.followers[0].tap = KeyTap::PostFader;

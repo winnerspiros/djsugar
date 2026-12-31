@@ -28,7 +28,7 @@ pub fn profile(port: &str) -> Option<Profile> {
         Some(Profile::Mackie)
     } else if any(&["hui"]) {
         Some(Profile::Hui)
-    } else if any(&["launchpad"]) {
+    } else if any(&["launchpad", "lpx midi", "lpminimk3 midi", "lppromk3 midi"]) {
         Some(Profile::Grid(Layout::Tens))
     } else if any(&["apc mini", "apc key"]) {
         Some(Profile::Grid(Layout::Eights))
@@ -69,6 +69,18 @@ impl Mackie {
     }
 
     /// Moves a motor fader.
+    /// Whether a message only tells that a fader is touched or let go of, before it moves.
+    pub fn touches([status, a, _]: [u8; 3]) -> bool {
+        matches!((status, a), (0x90, 0x68..=0x70))
+    }
+
+    /// Whether a message is of a knob or the wheel, which send steps with bit 64 set for down.
+    /// A few at a time: a knob sending its place, as a box with only the name does, is told from it by a value no
+    /// hand steps by.
+    pub fn steps([status, a, v]: [u8; 3]) -> bool {
+        matches!((status, a), (0xB0, 0x10..=0x17 | 0x3C)) && matches!(v & 0x3F, 1..=15)
+    }
+
     pub fn fader(strip: u8, value: f32) -> [u8; 3] {
         let v = (value.clamp(0.0, 1.0) * 16383.0).round() as u16;
         [0xE0 | strip.min(8), v as u8 & 0x7F, (v >> 7) as u8]
@@ -93,6 +105,12 @@ impl Mackie {
     pub fn ring(strip: u8, mode: u8, value: f32) -> [u8; 3] {
         let pos = 1 + (value.clamp(0.0, 1.0) * 10.0).round() as u8;
         [0xB0, 0x30 + strip.min(7), (mode & 3) << 4 | pos]
+    }
+
+    /// Digit `at` of the time display, from the right; `dot` lights the point after it.
+    pub fn digit(at: u8, c: char, dot: bool) -> [u8; 3] {
+        let code = if c.is_ascii_digit() { c as u8 } else { b' ' };
+        [0xB0, 0x40 + at.min(9), code | if dot { 0x40 } else { 0 }]
     }
 
     /// A strip's level meter, 0 to 1.
@@ -181,7 +199,57 @@ impl Hui {
     }
 }
 
+/// What puts a grid into the mode its pads are read and lit in, by its port's name; empty when it starts in it.
+pub fn hello(port: &str) -> Vec<u8> {
+    let name = port.to_ascii_lowercase();
+    let device = match () {
+        () if name.contains("launchpad x") || name.contains("lpx") => 0x0C,
+        () if name.contains("launchpad mini mk3") || name.contains("lpminimk3") => 0x0D,
+        () if name.contains("launchpad pro mk3") || name.contains("lppromk3") => 0x0E,
+        () => return Vec::new(),
+    };
+    vec![0xF0, 0x00, 0x20, 0x29, 0x02, device, 0x0E, 0x01, 0xF7]
+}
+
+/// The buttons round a grid's pads, counted from the left and from the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top(u8),
+    Side(u8),
+}
+
 impl Layout {
+    /// The button beside the pads a message is, and whether it goes down.
+    pub fn edge(self, [status, n, v]: [u8; 3]) -> Option<(Edge, bool)> {
+        let on = v > 0 && status & 0xF0 != 0x80;
+        let edge = match (self, status & 0xF0, n) {
+            (Layout::Tens, 0xB0, 91..=98) => Edge::Top(n - 91),
+            (Layout::Tens, 0xB0, 104..=111) => Edge::Top(n - 104),
+            (Layout::Tens, _, 19..=89) if n % 10 == 9 => Edge::Side(8 - n / 10),
+            (Layout::Eights, 0x80 | 0x90, 64..=71) => Edge::Top(n - 64),
+            (Layout::Eights, 0x80 | 0x90, 100..=107) => Edge::Top(n - 100),
+            (Layout::Eights, 0x80 | 0x90, 82..=89) => Edge::Side(n - 82),
+            (Layout::Eights, 0x80 | 0x90, 112..=119) => Edge::Side(n - 112),
+            _ => return None,
+        };
+        Some((edge, on))
+    }
+
+    /// Lights a button beside the pads, by each number the makes of this layout give it.
+    pub fn light_edge(self, e: Edge, colour: u8) -> Vec<[u8; 3]> {
+        let c = colour & 0x7F;
+        match (self, e) {
+            (Layout::Tens, Edge::Top(n)) => vec![[0xB0, 91 + n.min(7), c], [0xB0, 104 + n.min(7), c]],
+            (Layout::Tens, Edge::Side(n)) => {
+                let at = 89 - 10 * n.min(7);
+                vec![[0xB0, at, c], [0x90, at, c]]
+            }
+            // These have one colour: lit or not.
+            (Layout::Eights, Edge::Top(n)) => vec![[0x90, 64 + n.min(7), c.min(1)], [0x90, 100 + n.min(7), c.min(1)]],
+            (Layout::Eights, Edge::Side(n)) => vec![[0x90, 82 + n.min(7), c.min(1)], [0x90, 112 + n.min(7), c.min(1)]],
+        }
+    }
+
     /// The pad (row, column) a note is, rows from the bottom.
     pub fn pad(self, note: u8) -> Option<(u8, u8)> {
         match self {
@@ -250,5 +318,15 @@ mod tests {
             }
         }
         assert_eq!(Layout::Tens.pad(19), None);
+        for layout in [Layout::Tens, Layout::Eights] {
+            for e in [Edge::Top(0), Edge::Top(7), Edge::Side(0), Edge::Side(7)] {
+                for m in layout.light_edge(e, 1) {
+                    assert_eq!(layout.edge(m), Some((e, true)), "{layout:?} {m:?}");
+                }
+            }
+        }
+        assert_eq!(Layout::Tens.edge([0x90, 45, 1]), None, "a pad is no edge");
+        assert_eq!(hello("Launchpad X LPX MIDI")[5], 0x0C);
+        assert!(hello("APC mini mk2").is_empty());
     }
 }

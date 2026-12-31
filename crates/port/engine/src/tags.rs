@@ -306,11 +306,18 @@ pub fn write_chapters(path: &Path, chapters: &[Chapter], seconds: f64) -> Result
             put_vorbis(m.vorbis_comments_mut().ok_or("the file can't hold tags")?, chapters);
             rewound(&mut f).and_then(|()| m.save_to(&mut f, WriteOptions::default()).map_err(err))
         }
-        "opus" | "ogg" => {
-            let mut m = lofty::ogg::OpusFile::read_from(&mut f, ParseOptions::new()).map_err(err)?;
-            put_vorbis(m.vorbis_comments_mut(), chapters);
-            rewound(&mut f).and_then(|()| m.save_to(&mut f, WriteOptions::default()).map_err(err))
-        }
+        "opus" | "ogg" => match lofty::ogg::OpusFile::read_from(&mut f, ParseOptions::new()) {
+            Ok(mut m) => {
+                put_vorbis(m.vorbis_comments_mut(), chapters);
+                rewound(&mut f).and_then(|()| m.save_to(&mut f, WriteOptions::default()).map_err(err))
+            }
+            // An .ogg is Vorbis more often than Opus.
+            Err(_) => rewound(&mut f).and_then(|()| {
+                let mut m = lofty::ogg::VorbisFile::read_from(&mut f, ParseOptions::new()).map_err(err)?;
+                put_vorbis(m.vorbis_comments_mut(), chapters);
+                rewound(&mut f).and_then(|()| m.save_to(&mut f, WriteOptions::default()).map_err(err))
+            }),
+        },
         _ => Ok(()),
     };
     crate::cache::tags_rewritten(path, cached);
@@ -382,7 +389,7 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let chapters = vec![(0.0, "Intro".to_string()), (1.25, "Drop".to_string())];
-        for f in [AudioFormat::Opus(128), AudioFormat::Mp3(192), AudioFormat::Flac(16)] {
+        for f in [AudioFormat::Opus(128), AudioFormat::Mp3(192), AudioFormat::Flac(16), AudioFormat::Vorbis(160)] {
             let path = dir.join(format!("mix.{}", f.extension()));
             let rate = f.rate(44_100);
             write_file(&path, f, rate, &vec![0.1; rate as usize * 4]).unwrap();
