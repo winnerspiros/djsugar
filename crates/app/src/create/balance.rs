@@ -1147,7 +1147,7 @@ fn reached(p: &Project, s: usize, (loud, own): (f32, Option<f32>), each: &mut dy
         // As it comes in, and past the fader; a part's own is in how loud it is already.
         let (dry, wet) = match own {
             Some(volume) => (loud / (volume * volume).max(1e-6), loud),
-            None => (loud, loud * st.volume * st.volume),
+            None => (loud * power(st.trim), loud * power(st.trim) * st.volume * st.volume),
         };
         each(s, wet, moves);
         if st.output != NOWHERE {
@@ -1174,17 +1174,16 @@ pub fn apply(p: &mut Project, parts: &[Part], moves: &[Move]) {
         // From where its fader was when it was heard, wherever it has been put since.
         let by = x.stood.moved(now.stood);
         let level = if (m.set || m.level != 0.0) && by.abs() > LEAST { m.level - by } else { m.level };
-        reached(
-            p,
-            strip_of(p, now.from),
-            (whole, now.stood.strip.map(|_| x.stood.volume)),
-            &mut |s, power_in, moves| {
-                if let Some(to) = into.get_mut(s) {
-                    let at = |by: f32| if moves { power_in * power(by) } else { power_in };
-                    *to = (to.0 + at(by), to.1 + at(by + level));
-                }
-            },
-        );
+        // At its own faders' end, before what it goes on through; one that is muted by now is not there.
+        let own_gain = x.stood.channel * x.stood.strip.unwrap_or(1.0);
+        let there = if now.held == Some(MUTED) { 0.0 } else { whole * (own_gain / x.gain.max(1e-3)).powi(2) };
+        let volume = now.stood.strip.map(|_| x.stood.volume);
+        reached(p, strip_of(p, now.from), (there, volume), &mut |s, power_in, moves| {
+            if let Some(to) = into.get_mut(s) {
+                let at = |by: f32| if moves { power_in * power(by) } else { power_in };
+                *to = (to.0 + at(by), to.1 + at(by + level));
+            }
+        });
         if m.is_nothing() && level == 0.0 {
             continue;
         }

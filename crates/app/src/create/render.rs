@@ -361,7 +361,7 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     for (i, st) in p.strips.iter().enumerate() {
         let Some(s) = sp.strip_mut(strips[i]) else { continue };
         (s.trim_db, s.gain_db, s.pan, s.width) = (st.trim, db(st.volume), st.pan, st.width);
-        (s.flip, s.swap, s.mute, s.fx_off, s.solo) = (st.flip, st.swap, st.mute, st.fx_off, st.solo);
+        (s.flip, s.swap, s.mute, s.fx_off, s.solo) = (st.flip, st.swap, st.mute, st.fx_off, st.solo && i > 0);
         s.delay_ms = st.delay;
         let used = st.inserts.iter().rposition(|x| !x.is_empty()).map_or(0, |k| k + 1);
         s.inserts = st.inserts[..used]
@@ -767,7 +767,12 @@ mod tests {
         assert!((with(1) - 0.8 / 1.2).abs() < 0.02, "through another strip: {}", with(1));
         assert!((with(3) - 0.4 / 1.2).abs() < 0.02, "a return without what is dry: {}", with(3));
         assert!(with(2) < 1e-3, "nothing plays into the bass's");
-        assert!(p.soloed(own) == p.strips[own].solo);
+        let mut q = p.clone();
+        (q.strips[0].solo, q.strips[2].solo) = (true, true);
+        assert!(loud(&q) < 1e-3 * loud(&p), "the master's own takes nothing from the others'");
+        // A way that ends does not hide another that goes on to it.
+        (q.strips[own].output, q.strips[3].output) = (super::super::NOWHERE, 2);
+        assert!(q.soloed(own) && !q.soloed(1));
     }
 
     #[test]

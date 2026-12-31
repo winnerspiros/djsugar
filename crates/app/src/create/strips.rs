@@ -509,14 +509,18 @@ impl Project {
     }
 
     /// Whether strip `i` is heard alone: soloed itself, or playing into one that is, by its output or a send.
+    /// The master heard alone is the whole mix, so that says nothing.
     pub fn soloed(&self, i: usize) -> bool {
+        if i == 0 {
+            return false;
+        }
         let (mut way, mut next) = (vec![i], 0);
         while let Some(s) = way.get(next).and_then(|&k| self.strips.get(k)) {
             if s.solo {
                 return true;
             }
             for to in s.sends.iter().map(|x| x.to).chain([s.output]) {
-                if to > 0 && !way.contains(&to) {
+                if to > 0 && to != NOWHERE && !way.contains(&to) {
                     way.push(to);
                 }
             }

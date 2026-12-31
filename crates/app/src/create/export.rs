@@ -217,8 +217,8 @@ impl Options {
     fn pieces(&self, p: &Project, what: What) -> Vec<Piece> {
         let heard = |c: usize| {
             let ch = &p.channels[c];
-            let soloed = p.channels.iter().any(|x| x.solo) || p.strips.iter().any(|x| x.solo);
-            let solo = ch.solo || p.soloed(ch.strip);
+            let soloed = p.channels.iter().any(|x| x.solo) || p.strips.iter().skip(1).any(|x| x.solo);
+            let solo = ch.solo || p.soloed(ch.strip) || ch.outputs.iter().any(|o| p.soloed(*o));
             !ch.mute && (!soloed || solo) && plays(p, what, c)
         };
         let audio: Vec<usize> = {
@@ -372,8 +372,10 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
                     still.push(c);
                 }
             }
+            // Heard only through a strip that is soloed, it is written so; soloed itself, whole.
+            let whole = x.channels.iter().any(|&c| p.channels[c].solo);
             for s in &mut q.strips {
-                s.solo = false;
+                s.solo &= !whole;
             }
             if !o.master {
                 q.strips[0].fx_off = true;
