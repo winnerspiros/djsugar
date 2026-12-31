@@ -648,6 +648,7 @@ impl Create {
         }
         if let Named::Flag(i) = what {
             return self.ed_named(i, name);
+        }
         if let Named::File(list, i) = what {
             return self.file_renamed(list, i, name);
         }
