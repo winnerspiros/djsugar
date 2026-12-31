@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
-use super::strips::{NOWHERE, Strip};
+use super::strips::{MIXES, Mix, NOWHERE, Strip};
 use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
@@ -328,6 +328,9 @@ impl Clip {
             "track": self.track, "at": self.at, "len": self.len, "kind": kind, "offset": self.offset,
             "colour": self.colour, "mute": self.mute, "group": self.group,
         });
+        if !self.name.is_empty() {
+            v["name"] = json!(self.name);
+        }
         if self.fine != (0, 0, 0) {
             v["fine"] = json!([self.fine.0, self.fine.1, self.fine.2]);
         }
@@ -335,6 +338,7 @@ impl Clip {
             v["fades"] = json!([self.fades.0, self.fades.1, self.curve]);
             v["reverse"] = json!(self.reverse);
             v["fit"] = json!(self.fit);
+            v["tempo"] = json!(self.tempo);
             v["gain"] = json!(self.gain);
             v["pan"] = json!(self.clip_pan);
             v["pitch"] = json!(self.pitch);
@@ -376,6 +380,9 @@ impl Clip {
         c.curve = fade(2).min(CURVES.len() as u32 - 1) as u8;
         c.reverse = v.on("reverse");
         c.fit = v.on("fit");
+        c.tempo = v.num("tempo", 0.0);
+        c.tempo = if c.tempo > 0.0 { c.tempo.clamp(20.0, 400.0) } else { 0.0 };
+        c.name = v.text("name");
         c.gain = v.num("gain", 1.0).clamp(0.0, 4.0);
         c.clip_pan = v.num("pan", 0.0).clamp(-1.0, 1.0);
         c.pitch = v.num("pitch", 0.0).clamp(-24.0, 24.0);
@@ -403,9 +410,13 @@ impl Project {
             "channels": list(&self.channels, Channel::to_json), "patterns": list(&self.patterns, Pattern::to_json),
             "arrangements": arrangements.collect::<Vec<_>>(), "open": self.arrangement,
             "tempo": self.tempo, "metre": list(&self.metre, |m| json!([m.0, m.1.0, m.1.1])),
-            "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins,
+            "strips": list(&self.strips, Strip::to_json), "plugins": self.plugins, "mixes": list(&self.mixes, Mix::to_json),
+            "impulses": list(&self.impulses, |p| json!(p.to_string_lossy())),
             "tracks": list(&self.tracks, |t| {
-                json!({"name": t.name, "colour": t.colour, "mute": t.mute, "solo": t.solo, "strip": t.strip})
+                json!({
+                    "name": t.name, "colour": t.colour, "mute": t.mute, "solo": t.solo, "strip": t.strip,
+                    "size": t.size, "fixed": t.fixed, "content": t.content, "under": t.under, "folded": t.folded,
+                })
             }),
         })
     }
@@ -445,6 +456,11 @@ impl Project {
             mute: t.on("mute"),
             solo: t.on("solo"),
             strip: t.int("strip") as usize,
+            size: t.num("size", 100.0).clamp(50.0, 250.0) as u8,
+            fixed: t.on("fixed"),
+            content: t.on("content"),
+            under: t.on("under"),
+            folded: t.on("folded"),
         };
         let point = |q: &Value| Some((whole(q.get(0)?)?, q.get(1)?.as_f64()?.clamp(20.0, 300.0) as f32));
         let mut tempo: Vec<(u32, f32)> = v.list("tempo").iter().filter_map(point).collect();
@@ -472,6 +488,8 @@ impl Project {
             strips,
             tracks: v.list("tracks").iter().map(track).collect(),
             plugins: v.list("plugins").iter().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect(),
+            mixes: v.list("mixes").iter().take(MIXES).map(Mix::from_json).collect(),
+            impulses: v.list("impulses").iter().filter_map(Value::as_str).map(PathBuf::from).collect(),
             root: (v.int("root") % 12) as u8,
             scale: (v.int("scale") as usize).min(SCALES.len() - 1),
             tempo,
@@ -497,6 +515,7 @@ impl Project {
             for ins in &mut s.inserts {
                 ins.key = ins.key.filter(|&k| k < channels);
                 ins.plugin = ins.plugin.filter(|&p| usize::from(p) < self.plugins.len());
+                ins.impulse = ins.impulse.filter(|&p| usize::from(p) < self.impulses.len());
             }
         }
         for t in &mut self.tracks {
@@ -529,7 +548,7 @@ impl Project {
         }
     }
 
-    /// Every file the project plays, each once: samples, audio clips and their takes.
+    /// Every file the project plays, each once: samples, audio clips and their takes, and recorded spaces.
     pub fn files(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = Vec::new();
         let mut all = self.clone();
@@ -556,6 +575,7 @@ impl Project {
             }
             c.takes.iter_mut().for_each(&mut *f);
         }
+        self.impulses.iter_mut().for_each(f);
     }
 }
 
@@ -670,6 +690,8 @@ mod tests {
             curve: 3,
             reverse: true,
             fit: true,
+            tempo: 93.5,
+            name: "Hook".into(),
             gain: 0.5,
             clip_pan: -0.5,
             pitch: 2.5,
@@ -683,16 +705,30 @@ mod tests {
         p.add_arrangement();
         p.clips.push(Clip::new(0, 8, 16, Kind::Pattern(0)));
         p.open_arrangement(0);
-        *p.track_mut(1) = Track { name: "Vox".into(), colour: 1, mute: true, solo: true, strip: 3 };
+        *p.track_mut(1) = Track {
+            name: "Vox".into(),
+            colour: 1,
+            mute: true,
+            solo: true,
+            strip: 3,
+            size: 150,
+            fixed: true,
+            content: true,
+            under: true,
+            folded: true,
+        };
         p.strips[1].inserts[0] = Insert { off: true, mix: 0.5, delta: true, key: Some(0), ..Insert::new(3) };
         p.strips[1].inserts[0].knobs[2] = 0.25;
         p.strips[1].inserts[4].plugin = Some(p.add_plugin(plugin));
+        p.strips[1].inserts[5].impulse = Some(p.add_impulse("/rooms/hall.wav".into()));
+        p.strips[1].inserts[5].kind = 4;
         p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: true }];
         (p.strips[1].output, p.strips[3].output) = (2, NOWHERE);
         (p.strips[2].solo, p.strips[2].width, p.strips[2].trim) = (true, 1.5, -3.0);
         (p.sig, p.swing, p.about) = ((3, 4), 0.3, "For Ana".into());
         p.tempo = vec![(16, 128.0), (64, 140.0)];
         p.metre = vec![(32, (7, 8))];
+        p.keep_mix("As it is");
         p
     }
 

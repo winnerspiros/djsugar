@@ -1,6 +1,9 @@
 //! The mixer's part of the project: strips, their insert slots and sends, and moving them about with everything that
 //! names them kept pointing right.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use djsugar_studio::fx::{EffectKind, PluginRef};
 use djsugar_studio::param::{ParamId, STRIP_FX, STRIP_SEND, Slot};
 use serde_json::{Value, json};
@@ -38,6 +41,8 @@ pub struct Insert {
     pub key: Option<usize>,
     /// The outside effect it is, of [`Project::plugins`], instead of `kind`.
     pub plugin: Option<u16>,
+    /// The recording of a space it plays through, of [`Project::impulses`], where its effect takes one.
+    pub impulse: Option<u16>,
 }
 
 impl Insert {
@@ -47,7 +52,7 @@ impl Insert {
         for (k, d) in knobs.iter_mut().zip(render::insert_descs(kind)) {
             *k = d.to_unit(d.default);
         }
-        Insert { kind, knobs, off: false, mix: 1.0, delta: false, key: None, plugin: None }
+        Insert { kind, knobs, off: false, mix: 1.0, delta: false, key: None, plugin: None, impulse: None }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -60,6 +65,7 @@ impl Insert {
         json!({
             "fx": effect_kind(self.kind).map(EffectKind::name), "knobs": self.knobs[..n], "off": self.off,
             "mix": self.mix, "delta": self.delta, "key": self.key, "plugin": self.plugin,
+            "impulse": self.impulse,
         })
     }
 
@@ -86,6 +92,7 @@ impl Insert {
         ins.mix = v.get("mix").and_then(unit).unwrap_or(1.0);
         ins.key = v.get("key").and_then(Value::as_u64).map(|c| c as usize);
         ins.plugin = v.get("plugin").and_then(Value::as_u64).map(|n| n as u16);
+        ins.impulse = v.get("impulse").and_then(Value::as_u64).map(|n| n as u16);
         ins
     }
 }
@@ -191,12 +198,109 @@ impl Strip {
     }
 }
 
+/// The mixer as it once stood, kept with the project under a name.
+#[derive(Clone, Debug)]
+pub struct Mix {
+    pub name: String,
+    strips: Arc<[Strip]>,
+    /// What each channel was known by, for the slots that name one by place.
+    channels: Arc<[u16]>,
+}
+
+/// The same at once when they are one, as every copy of a project shares them: it is compared every frame.
+impl PartialEq for Mix {
+    fn eq(&self, other: &Self) -> bool {
+        let one = Arc::ptr_eq(&self.strips, &other.strips) && Arc::ptr_eq(&self.channels, &other.channels);
+        self.name == other.name && (one || (self.strips == other.strips && self.channels == other.channels))
+    }
+}
+
+impl Mix {
+    pub fn to_json(&self) -> Value {
+        let strips: Vec<Value> = self.strips.iter().map(Strip::to_json).collect();
+        json!({"name": self.name, "strips": strips, "channels": self.channels[..]})
+    }
+
+    pub fn from_json(v: &Value) -> Self {
+        let of = |k: &str| v.get(k).and_then(Value::as_array).into_iter().flatten();
+        Mix {
+            name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            strips: of("strips").map(Strip::from_json).collect(),
+            channels: of("channels").map(|c| c.as_u64().unwrap_or(0) as u16).collect(),
+        }
+    }
+}
+
+/// The most mixes a project keeps.
+pub const MIXES: usize = 16;
+
 impl Project {
+    /// Keeps the mixer as it stands under `name`, over one of that name or after the others; its place. None when
+    /// there is no room for one more.
+    pub fn keep_mix(&mut self, name: &str) -> Option<usize> {
+        let channels = self.channels.iter().map(|c| c.id).collect();
+        let mix = Mix { name: name.to_owned(), strips: self.strips.as_slice().into(), channels };
+        let there = self.mixes.iter().position(|m| m.name == name);
+        match there {
+            Some(n) => self.mixes[n] = mix,
+            None if self.mixes.len() < MIXES => self.mixes.push(mix),
+            None => return None,
+        }
+        there.or(self.mixes.len().checked_sub(1))
+    }
+
+    /// Puts the strips back as mix `n` has them, wherever they are now: all but their names, colours and what plays
+    /// into them. Strips added since stay as they are; ways to strips that are gone are left out.
+    pub fn recall_mix(&mut self, n: usize) {
+        let Some(mix) = self.mixes.get(n).cloned() else { return };
+        // From the place a strip or channel had then to the one it has now.
+        let strip = |k: usize| {
+            let id = mix.strips.get(k)?.id;
+            self.strips.iter().position(|s| s.id == id)
+        };
+        let channel = |k: usize| {
+            let id = mix.channels.get(k)?;
+            self.channels.iter().position(|c| c.id == *id)
+        };
+        let put: Vec<(usize, Strip)> = (0..mix.strips.len())
+            .filter_map(|k| {
+                let (at, mut s) = (strip(k)?, mix.strips[k].clone());
+                s.sends.retain_mut(|x| strip(x.to).map(|to| x.to = to).is_some());
+                s.output = if s.output == NOWHERE { NOWHERE } else { strip(s.output).unwrap_or(0) };
+                s.inserts.iter_mut().for_each(|i| i.key = i.key.and_then(channel));
+                Some((at, s))
+            })
+            .collect();
+        for (at, s) in put {
+            let now = &mut self.strips[at];
+            let (name, colour) = (std::mem::take(&mut now.name), now.colour);
+            *now = Strip { name, colour, ..s };
+        }
+        // With a strip added since on the way, one put back may lead round to itself.
+        for i in 1..self.strips.len() {
+            let round: Vec<usize> = (0..self.strips.len()).filter(|&to| !self.can_route(i, to)).collect();
+            let s = &mut self.strips[i];
+            s.sends.retain(|x| !round.contains(&x.to));
+            if round.contains(&s.output) {
+                s.output = 0;
+            }
+        }
+    }
+
     /// A place for `plugin` in the project's list, its own when it is there already with the same state.
     pub fn add_plugin(&mut self, plugin: PluginRef) -> u16 {
         let n = self.plugins.iter().position(|p| *p == plugin).unwrap_or_else(|| {
             self.plugins.push(plugin);
             self.plugins.len() - 1
+        });
+        n as u16
+    }
+
+    /// A place for the recording of a space at `path`, its own when it is there already.
+    pub fn add_impulse(&mut self, path: PathBuf) -> u16 {
+        let n = self.impulses.iter().position(|p| *p == path).unwrap_or_else(|| {
+            self.impulses.push(path);
+            self.impulses.len() - 1
         });
         n as u16
     }
@@ -368,6 +472,47 @@ mod tests {
         p.remove_send(1, 0);
         assert_eq!((aimed(&p), p.strips[1].inserts[2].kind), (vec![slot(2), slot(1), send(0)], 3));
         assert_eq!(p.strips[1].sends[0].to, 3);
+    }
+
+    #[test]
+    fn a_kept_mix_comes_back_to_the_strips_wherever_they_are() {
+        let mut p = Project::default();
+        p.strips[1].volume = 0.3;
+        p.strips[1].sends = vec![SendTo { to: 3, level: 0.5, pre: true }, SendTo { to: 2, level: 0.4, pre: false }];
+        p.strips[2].inserts[1] = Insert { key: Some(0), ..Insert::new(6) };
+        assert_eq!((p.keep_mix("Verse"), p.keep_mix("Drop"), p.keep_mix("Verse")), (Some(0), Some(1), Some(0)));
+        // The strips moved and one gone, the kick last, the drums louder and into a new strip.
+        p.move_strip(3, 1);
+        p.remove_strip(3);
+        p.move_channel(0, 4);
+        let new = p.add_strip("New");
+        (p.strips[2].volume, p.strips[2].output, p.strips[2].name) = (1.0, new, "Drums!".into());
+        p.strips[2].sends.clear();
+        p.recall_mix(0);
+        let s = &p.strips[2];
+        assert_eq!((s.name.as_str(), s.volume, s.output), ("Drums!", 0.3, 0));
+        assert_eq!(s.sends, [SendTo { to: 1, level: 0.5, pre: true }], "the way to the strip that is gone is too");
+        assert_eq!(p.strips[new].name, "New");
+        p = Project::default();
+        p.strips[2].inserts[1] = Insert { key: Some(0), ..Insert::new(6) };
+        p.keep_mix("A");
+        p.move_channel(0, 4);
+        p.strips[2].inserts[1].key = None;
+        p.recall_mix(0);
+        assert_eq!(p.strips[2].inserts[1].key, Some(4), "keyed by the kick, where it is now");
+    }
+
+    #[test]
+    fn a_recalled_mix_never_leads_round() {
+        let mut p = Project::default();
+        p.strips[1].output = 2;
+        p.keep_mix("A");
+        p.strips[1].output = 0;
+        let new = p.add_strip("New");
+        p.strips[2].output = new;
+        p.strips[new].output = 1;
+        p.recall_mix(0);
+        assert!((1..p.strips.len()).all(|i| p.strips[i].output == 0 || p.can_route(i, p.strips[i].output)));
     }
 
     #[test]
