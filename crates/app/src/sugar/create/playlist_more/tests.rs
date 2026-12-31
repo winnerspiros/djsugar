@@ -843,6 +843,18 @@ fn an_action_is_found_by_typing_part_of_its_name_and_done_by_enter_or_a_tap() {
     assert_eq!(s.create.list.menu, Some(Menu::More(Page::Patterns)), "the list it names, to pick from");
     s.create.shut_menu();
 
+    // What other programs call a thing finds it too.
+    s.create.project.clips.push(Clip::new(2, 0, 16, Kind::Audio("nowhere/a.wav".into())));
+    s.create.choose(vec![2], Some(2));
+    for (word, found) in [("normalize", "Clip: Full level"), ("ripple", "Place: Delete and close the gap")] {
+        s.create_key(Key::Char('k'), CTRL);
+        s.create.typed_mut().push_str(word);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(labels(&s)[1..], [found], "{word}");
+        s.create.shut_menu();
+        paint_at(&mut s, DESK.0, DESK.1);
+    }
+
     // Shut by a touch beside it, nothing is done and typing ends.
     let before = s.create.project.clone();
     s.create_key(Key::Char('k'), CTRL);
