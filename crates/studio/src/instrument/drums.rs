@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 use super::Instrument;
 use crate::dsp::{Biquad, Noise, Shape, coef, db_to_gain, key_to_hz};
 use crate::param::{Desc, desc};
+use crate::sample::Sample;
 
 /// The kit's parts, in the order of their knobs.
 pub const PARTS: [&str; 8] = ["Kick", "Rim", "Snare", "Clap", "Closed hat", "Open hat", "Low tom", "High tom"];
@@ -51,6 +52,8 @@ struct Hit {
     phase: f32,
     amp: f32,
     noise_amp: f32,
+    /// How much of the tone's drop in pitch is left.
+    drop: f32,
     filter: Biquad,
 }
 
@@ -68,6 +71,20 @@ impl DrumMachine {
     }
 }
 
+/// One hit of `part` (of [`PARTS`]) as a sample, for pads with no file of their own.
+pub fn hit(part: usize, rate: f32) -> Sample {
+    let mut kit = DrumMachine::new(rate);
+    kit.note_on(KEYS[part.min(KEYS.len() - 1)], 1.0);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    while !kit.idle() && left.len() < 4 * rate as usize {
+        let from = left.len();
+        left.resize(from + 512, 0.0);
+        right.resize(from + 512, 0.0);
+        kit.render(&mut left[from..], &mut right[from..]);
+    }
+    Sample::stereo(rate, left, right)
+}
+
 impl Instrument for DrumMachine {
     fn note_on(&mut self, key: u8, velocity: f32) {
         let Some(part) = KEYS.iter().position(|&k| k == key) else { return };
@@ -83,7 +100,7 @@ impl Instrument for DrumMachine {
         };
         let mut filter = Biquad::default();
         filter.set(shape, hz, q, 0.0, self.rate);
-        self.hits[part] = Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, filter };
+        self.hits[part] = Hit { on: true, t: 0, velocity, phase: 0.0, amp: 1.0, noise_amp: 1.0, drop: 1.0, filter };
     }
 
     fn note_off(&mut self, _key: u8) {}
@@ -92,6 +109,10 @@ impl Instrument for DrumMachine {
         for h in &mut self.hits {
             h.on = false;
         }
+    }
+
+    fn idle(&self) -> bool {
+        self.hits.iter().all(|h| !h.on)
     }
 
     fn set(&mut self, index: usize, value: f32) {
@@ -121,7 +142,8 @@ impl Instrument for DrumMachine {
             let sweep = coef(35.0, rate);
             for (l, r) in left.iter_mut().zip(right.iter_mut()) {
                 let ms = h.t as f32 * 1000.0 / rate;
-                let hz = (base + drop * sweep.powf(h.t as f32)) * tune;
+                let hz = (base + drop * h.drop) * tune;
+                h.drop *= sweep;
                 h.phase = (h.phase + hz / rate).fract();
                 let tone = (TAU * h.phase).sin() * h.amp;
                 // The clap's three quick bursts before its tail.
@@ -204,6 +226,10 @@ impl Instrument for Bass808 {
         self.amp = 0.0;
     }
 
+    fn idle(&self) -> bool {
+        self.amp < 1e-5
+    }
+
     fn set(&mut self, index: usize, value: f32) {
         if let Some(d) = BASS_PARAMS.get(index) {
             self.p[index] = value.clamp(d.min, d.max);
@@ -211,7 +237,7 @@ impl Instrument for Bass808 {
     }
 
     fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
-        if self.amp < 1e-5 {
+        if self.idle() {
             return;
         }
         let [tune, decay, drive, glide, punch, volume] = self.p;
@@ -228,6 +254,22 @@ impl Instrument for Bass808 {
             *r += y;
             self.amp *= fall;
             self.punch *= punch_fall;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_part_is_a_hit_that_starts_at_once_and_ends() {
+        for (part, name) in PARTS.iter().enumerate() {
+            let s = hit(part, 48_000.0);
+            let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(s.len() < 4 * 48_000 && peak(&s.left[..2400]) > 0.1, "{name}: {} frames", s.len());
+            assert!(peak(&s.left[s.len() - 100..]) < 1e-3, "{name} rings out");
         }
     }
 }
