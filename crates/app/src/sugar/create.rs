@@ -1762,7 +1762,11 @@ impl State {
             _ => None,
         };
         match over {
-            Some(Cr::Turn(id)) => self.create.turn_wheel(id, dy, m.shift),
+            Some(Cr::Turn(id)) => {
+                self.create.pick_turn(id);
+                self.create.turn_wheel(id, dy, m.shift);
+                self.create.pick_turned(id);
+            }
             Some(Cr::Fader(i)) if m.ctrl => {
                 self.create.turn_wheel(ParamId::new(i as u16, Slot::Strip, STRIP_GAIN), dy, m.shift);
             }
@@ -1776,7 +1780,10 @@ impl State {
     /// A double tap on a knob or fader of Create puts it back where it starts.
     pub(crate) fn create_reset(&mut self, t: Cr) {
         match t {
-            Cr::Turn(id) => self.create.turn_back(id),
+            Cr::Turn(id) => {
+                self.create.turn_back(id);
+                self.create.pick_back(id);
+            }
             Cr::Fader(i) => self.create.turn_back(ParamId::new(i as u16, Slot::Strip, STRIP_GAIN)),
             _ => {}
         }

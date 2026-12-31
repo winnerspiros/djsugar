@@ -457,7 +457,13 @@ impl Create {
                 self.edit();
                 self.rack.hold = Some(Hold::Turn((KNOBS[usize::from(n)].get)(&self.project.channels[c])));
             }
-            _ if self.pick_press(t) || self.card_press(s, t) => {}
+            _ if self.pick_press(t) => {
+                // The list's rows are as wide as the sheet: dragged, they scroll it.
+                if matches!(t, Rk::Show(_)) {
+                    self.rack.hold = Some(Hold::Scroll(self.rack.scroll));
+                }
+            }
+            _ if self.card_press(s, t) => {}
             _ => {
                 self.edit();
                 if !self.pick_edit(s, t) {
