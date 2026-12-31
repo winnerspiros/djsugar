@@ -15,6 +15,7 @@ mod modulation;
 mod pitch;
 mod presets;
 mod rhythm;
+mod smear;
 mod space;
 mod stereo;
 #[cfg(test)]
@@ -37,6 +38,7 @@ pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
 pub use rhythm::*;
+pub use smear::*;
 pub use space::*;
 pub use stereo::*;
 pub use vocoder::*;
@@ -232,6 +234,7 @@ effects! {
     LinearEq "EQ linear" Eq PARAM_EQ_PARAMS LinearEq;
     Hush "Hush" Dynamics HUSH_PARAMS Hush;
     Grain "Grain" Delay GRAIN_PARAMS Grain;
+    Smear "Smear" Filter SMEAR_PARAMS Smear;
 }
 
 impl EffectKind {
