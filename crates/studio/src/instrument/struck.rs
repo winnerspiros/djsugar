@@ -1,11 +1,12 @@
 //! Struck and plucked things, worked out from how they move: strings as a wave running up and down a length, bars,
-//! bells and glasses as a handful of tones ringing down, each at its own rate.
+//! bells and glasses as a handful of tones ringing down, each at its own rate. Over them how they are played: muted,
+//! touched for a harmonic, strummed, held by a bow of magnets, heard by a pickup and through an amplifier.
 
 use std::f32::consts::{PI, TAU};
 
 use super::knobs::{Group, Knob, Shown, choice, descs, groups, knob, seconds};
 use super::{Instrument, VOICES, pick_voice};
-use crate::dsp::{Noise, coef, db_to_gain, key_to_hz};
+use crate::dsp::{Noise, Svf, coef, db_to_gain, fast_tanh, key_to_hz};
 use crate::param::Desc;
 
 const MODELS: [&str; 12] = [
@@ -26,10 +27,10 @@ const MODELS: [&str; 12] = [
 const FIRST_BAR: usize = 5;
 
 const MODEL: usize = 0;
-const DECAY: usize = 1;
+pub const DECAY: usize = 1;
 const BRIGHT: usize = 2;
-const HARD: usize = 3;
-const PLACE: usize = 4;
+pub const HARD: usize = 3;
+pub const PLACE: usize = 4;
 const BODY: usize = 5;
 const TWIN: usize = 6;
 const STIFF: usize = 7;
@@ -40,8 +41,20 @@ const WIDTH: usize = 11;
 const TUNE: usize = 12;
 const VELOCITY: usize = 13;
 const VOLUME: usize = 14;
+const MUTE: usize = 15;
+const TOUCH: usize = 16;
+pub const PICKUP: usize = 17;
+pub const PICKUP_PLACE: usize = 18;
+const PICK: usize = 19;
+const BUZZ: usize = 20;
+const SUSTAIN: usize = 21;
+const DRIVE: usize = 22;
+const STRUM: usize = 23;
 
-pub const KNOBS: [Knob; 15] = [
+/// Where a finger rests on it: the tone that rings is as many times the note's.
+const TOUCHES: [&str; 5] = ["Open", "Half", "Third", "Quarter", "Fifth"];
+
+pub const KNOBS: [Knob; 24] = [
     choice("Model", &MODELS, 0),
     knob("Decay", 0.0, 1.0, 0.6, Shown::Percent),
     knob("Brightness", 0.0, 1.0, 0.6, Shown::Percent),
@@ -57,9 +70,18 @@ pub const KNOBS: [Knob; 15] = [
     knob("Tune", -24.0, 24.0, 0.0, Shown::Semitones),
     knob("Velocity", 0.0, 1.0, 0.8, Shown::Percent),
     knob("Volume", -60.0, 6.0, -6.0, Shown::Decibels),
+    knob("Palm mute", 0.0, 1.0, 0.0, Shown::Percent),
+    choice("Harmonic", &TOUCHES, 0),
+    knob("Pickup", 0.0, 1.0, 0.0, Shown::Percent),
+    knob("Pickup place", 0.02, 0.5, 0.12, Shown::Percent),
+    knob("Pick noise", 0.0, 1.0, 0.0, Shown::Percent),
+    knob("Buzz", 0.0, 1.0, 0.0, Shown::Percent),
+    knob("Endless", 0.0, 1.0, 0.0, Shown::Percent),
+    knob("Amp drive", 0.0, 1.0, 0.0, Shown::Percent),
+    knob("Strum", -80.0, 80.0, 0.0, Shown::Strum),
 ];
 pub const PARAMS: [Desc; KNOBS.len()] = descs(&KNOBS);
-pub const GROUPS: [Group; 3] = groups([("What is hit", 9), ("Tremolo", 2), ("Voice", 4)]);
+pub const GROUPS: [Group; 4] = groups([("What is hit", 9), ("Tremolo", 2), ("Voice", 4), ("How it is played", 9)]);
 
 /// Tones a bar or bell rings with.
 const TONES: usize = 8;
@@ -147,17 +169,24 @@ struct Str {
     /// Frames round, less what the filters in the loop take.
     back: f32,
     gain: f32,
+    /// What its note loses each time round, for a bow to give back.
+    lost: f32,
     low: f32,
     stretch: [f32; 2],
+    last: f32,
+    /// The slow part of it, which a bow leaves alone.
+    slow: f32,
 }
 
 impl Str {
-    /// One frame round the loop, `push` added.
+    /// One frame round the loop, `push` added. Where it swings against a flat bridge it is that much shorter for
+    /// as long, which is what buzzes.
     #[inline]
-    fn run(&mut self, push: f32, dull: f32, stiff: f32) -> f32 {
+    fn run(&mut self, push: f32, dull: f32, stiff: f32, buzz: f32) -> f32 {
         let mask = self.line.len() - 1;
-        let i = self.back as usize;
-        let f = self.back - i as f32;
+        let back = (self.back - buzz * self.back * self.last.clamp(0.0, 1.0)).max(1.0);
+        let i = back as usize;
+        let f = back - i as f32;
         let read = |k: usize| self.line[(self.at + self.line.len() - k) & mask];
         // A curve through four points: a straight line between two would dull every other note.
         let (a, b, c, d) = (read(i - 1), read(i), read(i + 1), read(i + 2));
@@ -170,7 +199,23 @@ impl Str {
         let out = bent * self.gain + push;
         self.at = (self.at + 1) & mask;
         self.line[self.at] = out;
+        self.last = out;
         out
+    }
+
+    /// What a bow of magnets adds: the string's own swing, less of it the wider it swings.
+    #[inline]
+    fn bowed(&mut self, amount: f32, slow: f32) -> f32 {
+        self.slow += (self.last - self.slow) * slow;
+        let swing = ((self.last - self.slow) * 3.0).clamp(-1.0, 1.0);
+        swing * (1.0 - swing * swing * (1.0 / 3.0)) * amount * (self.lost + 0.0013)
+    }
+
+    /// The string heard `gap` frames along it as well, as a pickup does.
+    #[inline]
+    fn picked_up(&self, gap: usize) -> f32 {
+        let mask = self.line.len() - 1;
+        (self.last - self.line[(self.at + self.line.len() - gap) & mask]) * 0.8
     }
 }
 
@@ -204,6 +249,13 @@ struct Voice {
     noise: Noise,
     tap: f32,
     peak: f32,
+    /// The chord it was struck in, and frames until the strum reaches it.
+    chord: u64,
+    wait: u32,
+    begun: bool,
+    /// How much is left of the pick or the finger on it, and that noise's dull part.
+    scrape: f32,
+    scraped: f32,
 }
 
 #[derive(Debug)]
@@ -215,6 +267,10 @@ pub struct Struck {
     /// The body's three hollows on each side: two past frames each.
     body: [[[f32; 2]; 3]; 2],
     tremolo: f32,
+    /// The strum going on, and frames since it began.
+    chord: u64,
+    since: u32,
+    speaker: Svf,
 }
 
 impl Struck {
@@ -233,15 +289,18 @@ impl Struck {
             count: 0,
             body: [[[0.0; 2]; 3]; 2],
             tremolo: 0.0,
+            chord: 0,
+            since: u32::MAX / 2,
+            speaker: Svf::default(),
         }
     }
 
     /// The pitch a voice sounds, and everything that follows from it.
     fn tune(p: &[f32; KNOBS.len()], rate: f32, v: &mut Voice) {
         v.bent = v.bend;
-        let hz = key_to_hz(f32::from(v.key) + v.bend + p[TUNE]).clamp(8.2, rate * 0.2);
-        // 0 to 1 is a quarter to four times as long as it is by nature; low notes ring longer.
-        let longer = (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.5);
+        let hz = (key_to_hz(f32::from(v.key) + v.bend + p[TUNE]) * (1.0 + p[TOUCH].round())).clamp(8.2, rate * 0.2);
+        let mute = p[MUTE];
+        let longer = longer(p, hz) * muted(p);
         if v.model >= FIRST_BAR {
             let r = &RINGS[v.model - FIRST_BAR];
             for i in 0..TONES {
@@ -256,7 +315,7 @@ impl Struck {
         }
         let w = &STRINGS[v.model];
         // Highs fall away with every pass; a high string makes more passes, so loses less at each.
-        v.dull = (w.dull * (1.5 - 1.3 * p[BRIGHT]) * (262.0 / hz).powf(0.35)).clamp(0.0, 0.92);
+        v.dull = (w.dull * (1.5 - 1.3 * p[BRIGHT]) * (262.0 / hz).powf(0.35) + 0.35 * mute).clamp(0.0, 0.92);
         v.stiff = -(p[STIFF] * 0.7).min(0.7);
         for (i, s) in v.strings.iter_mut().enumerate() {
             let hz = hz * (p[TWIN] * (i as f32 - 0.5) / 1200.0).exp2();
@@ -273,6 +332,7 @@ impl Struck {
             let loss = (1.0 - v.dull) / (1.0 - 2.0 * v.dull * w0.cos() + v.dull * v.dull).sqrt();
             let fall = STRINGS[v.model].seconds * longer;
             s.gain = (0.001f32.powf(1.0 / (fall * hz)) / loss).min(0.99995);
+            s.lost = (1.0 - s.gain * loss).max(0.0);
         }
     }
 
@@ -286,7 +346,10 @@ impl Struck {
             // Hit where a tone stands still, it hardly sounds.
             let place = 0.35 + 0.65 * (PI * self.p[PLACE] * (i + 1) as f32).sin().abs();
             v.point[0][i] = 0.0;
-            v.point[1][i] = r.levels[i] * soft * place * 0.5;
+            // A pickup under it hears each tone as far as it moves there.
+            let heard = (PI * self.p[PICKUP_PLACE] * (i + 1) as f32).sin().abs() * 1.4;
+            let heard = 1.0 + (heard - 1.0) * self.p[PICKUP];
+            v.point[1][i] = r.levels[i] * soft * place * heard * 0.5;
             v.side[i] = if i % 2 == 1 { 1.0 } else { -1.0 } * if i == 0 { 0.0 } else { 0.7 };
         }
         v.tap = hard * 0.35;
@@ -316,9 +379,15 @@ impl Struck {
         peak
     }
 
-    fn strings(v: &mut Voice, out: &mut [[f32; 2]], place: f32, twin: bool, width: f32) -> f32 {
+    fn strings(v: &mut Voice, out: &mut [[f32; 2]], p: &[f32; KNOBS.len()]) -> f32 {
+        let (twin, width) = (p[TWIN] > 0.0, p[WIDTH]);
         let mask = v.comb.len() - 1;
-        let gap = ((v.strings[0].back * place) as usize).clamp(1, mask);
+        let gap = ((v.strings[0].back * p[PLACE]) as usize).clamp(1, mask);
+        let under = ((v.strings[0].back * p[PICKUP_PLACE]) as usize).clamp(1, mask);
+        let buzz = p[BUZZ] * p[BUZZ] * 0.03;
+        let bow = if v.held { p[SUSTAIN] } else { 0.0 };
+        let slow = 0.6 / v.strings[0].back.max(2.0);
+        let magnet = p[PICKUP];
         let (dull, stiff) = (v.dull, v.stiff);
         let mut peak = 0.0f32;
         for o in out {
@@ -334,9 +403,15 @@ impl Struck {
             v.comb[at] = v.pushed[1];
             let push = v.pushed[1] - v.comb[(at + v.comb.len() - gap) & mask];
             v.age += 1;
-            let a = v.strings[0].run(push, dull, stiff);
-            let b = if twin { v.strings[1].run(push, dull, stiff) } else { a };
-            peak = peak.max(a.abs()).max(b.abs());
+            let mut one = |s: &mut Str| {
+                let push = if bow > 0.0 { push + s.bowed(bow, slow) } else { push };
+                let y = s.run(push, dull, stiff, buzz);
+                peak = peak.max(y.abs());
+                if magnet > 0.0 { y + (s.picked_up(under) - y) * magnet } else { y }
+            };
+            let [first, second] = &mut v.strings;
+            let a = one(first);
+            let b = if twin { one(second) } else { a };
             let (mid, wide) = ((a + b) * 0.5, (a - b) * 0.5 * width);
             *o = [(mid + wide) * v.level, (mid - wide) * v.level];
         }
@@ -346,10 +421,53 @@ impl Struck {
 
 /// Frames worked out at a time.
 const STEP: usize = 32;
+/// Notes that start within this many seconds of each other are one chord to a strum.
+const TOGETHER: f32 = 0.012;
+
+/// How many times as long as by nature a note of `hz` rings: a quarter to four times by its knob, and low notes
+/// longer than high ones.
+fn longer(p: &[f32; KNOBS.len()], hz: f32) -> f32 {
+    (4.0 * p[DECAY] - 2.0).exp2() * (262.0 / hz).powf(0.5)
+}
+
+/// Seconds the note `key` rings for before it is a thousandth as loud, with the knobs `at` gives by their places.
+pub fn rings(at: impl Fn(usize) -> f32, key: f32) -> f32 {
+    let p: [f32; KNOBS.len()] = std::array::from_fn(at);
+    let hz = key_to_hz(key + p[TUNE]) * (1.0 + p[TOUCH].round());
+    let model = p[MODEL].round() as usize;
+    let own = STRINGS.get(model).map_or_else(|| RINGS[model.min(MODELS.len() - 1) - FIRST_BAR].seconds, |w| w.seconds);
+    own * longer(&p, hz) * muted(&p)
+}
+
+/// How much of its ring the palm leaves.
+fn muted(p: &[f32; KNOBS.len()]) -> f32 {
+    0.01f32.powf(p[MUTE])
+}
+
+impl Struck {
+    /// Sets when the strum reaches each note of its chord that has not sounded yet: from the lowest up, or down.
+    fn strum(&mut self) {
+        let (chord, since) = (self.chord, self.since);
+        let gap = (self.p[STRUM].abs() * 0.001 * self.rate) as u32;
+        let down = self.p[STRUM] < 0.0;
+        let of = |v: &Voice| v.on && v.chord == chord;
+        let mut keys = [None; VOICES];
+        for (k, v) in keys.iter_mut().zip(self.voices.iter().filter(|v| of(v))) {
+            *k = Some(v.key);
+        }
+        for v in self.voices.iter_mut().filter(|v| of(v) && !v.begun) {
+            let before = keys.iter().flatten().filter(|&&k| if down { k > v.key } else { k < v.key }).count();
+            v.wait = (before as u32 * gap).saturating_sub(since);
+        }
+    }
+}
 
 impl Instrument for Struck {
     fn note_on(&mut self, key: u8, velocity: f32) {
         self.count += 1;
+        if self.since as f32 > TOGETHER * self.rate {
+            (self.chord, self.since) = (self.chord + 1, 0);
+        }
         let i = pick_voice(self.voices.iter().map(|v| (!v.on, v.started)));
         let mut v = std::mem::take(&mut self.voices[i]);
         // What is hit again starts from rest, but for the lines' memory, which is cleared as it is used again.
@@ -366,6 +484,8 @@ impl Instrument for Struck {
             model: self.p[MODEL].round() as usize,
             strings: [a, b],
             comb: v.comb,
+            chord: self.chord,
+            scrape: self.p[PICK] * (0.4 + 0.6 * velocity),
             ..Voice::default()
         };
         for _ in 0..self.count % 64 {
@@ -380,14 +500,21 @@ impl Instrument for Struck {
             v.soft = coef(0.35 * (1.0 - hard).powi(2) + 0.004, self.rate);
         }
         self.voices[i] = v;
+        self.strum();
     }
 
     fn note_off(&mut self, key: u8) {
-        self.voices.iter_mut().filter(|v| v.key == key).for_each(|v| v.held = false);
+        // The finger lifted is heard too, less than the one put down.
+        let lift = self.p[PICK] * 0.35;
+        for v in self.voices.iter_mut().filter(|v| v.on && v.key == key && v.held) {
+            v.held = false;
+            v.scrape = v.scrape.max(lift);
+        }
     }
 
     fn all_off(&mut self) {
-        self.voices.iter_mut().for_each(|v| v.held = false);
+        // What a strum has not reached yet is not struck any more.
+        self.voices.iter_mut().for_each(|v| (v.held, v.on) = (false, v.on && v.wait == 0));
     }
 
     fn expression(&mut self, key: u8, bend: f32, _pressure: f32, _slide: f32) {
@@ -409,7 +536,7 @@ impl Instrument for Struck {
             return;
         }
         self.p[index] = v;
-        if [DECAY, BRIGHT, TWIN, STIFF, TUNE].contains(&index) {
+        if [DECAY, BRIGHT, TWIN, STIFF, TUNE, MUTE, TOUCH].contains(&index) {
             for v in self.voices.iter_mut().filter(|v| v.on) {
                 Self::tune(&self.p, self.rate, v);
             }
@@ -441,10 +568,22 @@ impl Instrument for Struck {
         if hollows.is_none() {
             self.body = [[[0.0; 2]; 3]; 2];
         }
+        let scrapes = coef(5.0, self.rate);
+        let dulls = coef(0.05, self.rate);
+        let amp = db_to_gain(p[DRIVE] * 40.0);
+        // Louder as it is turned up, but half as loud as it clips.
+        let back = (2.0 - amp.recip()).recip();
+        self.speaker.set(4200.0, 0.3, self.rate);
         for (left, right) in left.chunks_mut(STEP).zip(right.chunks_mut(STEP)) {
             let n = left.len();
+            self.since = self.since.saturating_add(n as u32);
             let mut all = [[0.0f32; 2]; STEP];
             for v in self.voices.iter_mut().filter(|v| v.on) {
+                if v.wait > 0 {
+                    v.wait = v.wait.saturating_sub(n as u32);
+                    continue;
+                }
+                v.begun = true;
                 if v.bend != v.bent {
                     Self::tune(&p, self.rate, v);
                 }
@@ -459,9 +598,18 @@ impl Instrument for Struck {
                     out.iter_mut().flatten().for_each(|x| *x *= tubes);
                     peak
                 } else {
-                    Self::strings(v, out, p[PLACE], p[TWIN] > 0.0, p[WIDTH])
+                    Self::strings(v, out, &p)
                 };
                 v.level = to;
+                if v.scrape > 1e-4 {
+                    for x in out.iter_mut() {
+                        let white = v.noise.white();
+                        v.scraped = white + (v.scraped - white) * dulls;
+                        let x0 = v.scraped * v.scrape * 0.35;
+                        v.scrape *= scrapes;
+                        *x = [x[0] + x0, x[1] + x0];
+                    }
+                }
                 let loud = 1.0 - p[VELOCITY] + p[VELOCITY] * v.velocity;
                 let side = [loud * (1.0 - v.pan).min(1.0), loud * (1.0 + v.pan).min(1.0)];
                 let step = (to - from) / n as f32;
@@ -488,6 +636,11 @@ impl Instrument for Struck {
                             *s = [y, s[0]];
                             *x += y;
                         }
+                    }
+                }
+                if p[DRIVE] > 0.0 {
+                    for (ch, x) in x.iter_mut().enumerate() {
+                        *x = self.speaker.run(ch, fast_tanh(*x * amp) * back).low * 1.3;
                     }
                 }
                 let s = s0 + (s1 - s0) * (i + 1) as f32 / n as f32;
@@ -562,6 +715,7 @@ mod tests {
     fn every_knob_is_heard() {
         let play = |knobs: &[(usize, f32)]| {
             let mut s = struck(knobs);
+            s.note_on(43, 0.5);
             s.note_on(50, 0.5);
             let mut x = render(&mut s, 9600);
             s.note_off(50);
@@ -569,11 +723,11 @@ mod tests {
             x
         };
         for model in [1.0, 6.0] {
-            let on = [(MODEL, model), (TWIN, 8.0), (TREMOLO, 0.5), (WIDTH, 0.6)];
+            let on = [(MODEL, model), (TWIN, 8.0), (TREMOLO, 0.5), (WIDTH, 0.6), (PICKUP, 0.5)];
             let plain = play(&on);
             for (i, d) in PARAMS.iter().enumerate() {
-                // Bars have no twin.
-                if i == TWIN && model > 4.0 {
+                // Bars have no twin, no bridge to buzz on and no bow.
+                if [TWIN, BUZZ, SUSTAIN].contains(&i) && model > 4.0 {
                     continue;
                 }
                 let turned = play(
@@ -605,7 +759,10 @@ mod tests {
         assert!(at_hz(&x[2400..], 440.0) > 5.0 * at_hz(&x[2400..], 220.0));
         for (model, name) in MODELS.iter().enumerate() {
             for end in [0.0, 1.0] {
-                let all: Vec<_> = (1..KNOBS.len() - 3).map(|i| (i, PARAMS[i].from_unit(end))).collect();
+                let all: Vec<_> = (1..KNOBS.len())
+                    .filter(|i| ![TUNE, VELOCITY, VOLUME].contains(i))
+                    .map(|i| (i, PARAMS[i].from_unit(end)))
+                    .collect();
                 let mut s = struck(&[&[(MODEL, model as f32)], &all[..]].concat());
                 for key in [0, 60, 127] {
                     s.note_on(key, 1.0);
@@ -614,5 +771,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_touched_string_rings_its_harmonic_and_a_muted_one_is_short() {
+        let mut s = struck(&[(TOUCH, 2.0), (HARD, 0.7)]);
+        s.note_on(45, 0.8);
+        let x = render(&mut s, 36_000);
+        assert!(at_hz(&x[2400..], 330.0) > 10.0 * at_hz(&x[2400..], 110.0), "three times the open string");
+        let left = |mute: f32| {
+            let mut s = struck(&[(MODEL, 1.0), (MUTE, mute)]);
+            s.note_on(40, 0.8);
+            let x = render(&mut s, 24_000);
+            let loud = |x: &[f32]| x.iter().map(|v| v * v).sum::<f32>();
+            loud(&x[14_400..]) / loud(&x[..4800])
+        };
+        assert!(left(0.6) < 0.05 * left(0.0), "{} {}", left(0.6), left(0.0));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn an_endless_string_sounds_until_its_key_is_let_go() {
+        for (model, key) in [(0.0, 40), (1.0, 52), (3.0, 28), (4.0, 76)] {
+            let mut s = struck(&[(MODEL, model), (SUSTAIN, 1.0), (DECAY, 0.3)]);
+            s.note_on(key, 0.8);
+            render(&mut s, 48_000 * 8);
+            let x = render(&mut s, 24_000);
+            let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!((0.05..2.0).contains(&peak), "{model} at {key}: {peak}");
+            let hz = f64::from(key_to_hz(f32::from(key)));
+            let near = (-20..=20).map(|c| (at_hz(&x, hz * (f64::from(c) / 1200.0).exp2()), c));
+            let cents: i32 = near.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1;
+            assert!(cents.abs() <= 8, "{model} at {key}: {cents} cents");
+            s.note_off(key);
+            render(&mut s, 96_000);
+            assert!(s.idle(), "{model} at {key}");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn it_rings_as_long_as_it_says() {
+        for (model, decay, mute) in [(0.0, 0.3, 0.0), (1.0, 0.3, 0.3), (6.0, 0.3, 0.0), (5.0, 0.6, 0.0)] {
+            let knobs = [(MODEL, model), (DECAY, decay), (MUTE, mute), (VELOCITY, 0.0), (BODY, 0.0)];
+            let mut s = struck(&knobs);
+            let said = rings(|i| s.p[i], 48.0);
+            s.note_on(48, 1.0);
+            let x = render(&mut s, (RATE * said * 0.6) as usize);
+            let hz = f64::from(key_to_hz(48.0));
+            // From a tenth of the way to a half: two fifths of the sixty decibels.
+            let at = |u: f32| at_hz(&x[(RATE * said * u) as usize..][..4800], hz);
+            let fell = 20.0 * (at(0.1) / at(0.5)).log10();
+            assert!((fell - 24.0).abs() < 3.0, "{model}: {fell} dB of 24 in {said} s");
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn a_strum_reaches_the_strings_one_by_one_up_or_down() {
+        let order = |strum: f32| {
+            let mut s = struck(&[(STRUM, strum)]);
+            [52, 45, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+            let mut begun: Vec<(u8, usize)> = Vec::new();
+            for block in 0..200 {
+                render(&mut s, 32);
+                for v in s.voices.iter().filter(|v| v.on && v.begun) {
+                    if !begun.iter().any(|b| b.0 == v.key) {
+                        begun.push((v.key, block * 32));
+                    }
+                }
+            }
+            begun
+        };
+        let up = order(20.0);
+        assert_eq!(up.iter().map(|b| b.0).collect::<Vec<_>>(), [45, 52, 57]);
+        assert!(up.windows(2).all(|w| (w[1].1 - w[0].1).abs_diff(960) <= 64), "{up:?}");
+        assert_eq!(order(-20.0).iter().map(|b| b.0).collect::<Vec<_>>(), [57, 52, 45]);
+        assert!(order(0.0).iter().all(|b| b.1 == 0), "all at once without one");
+        let mut s = struck(&[(STRUM, 80.0)]);
+        [45, 52, 57].into_iter().for_each(|k| s.note_on(k, 0.8));
+        render(&mut s, 64);
+        s.all_off();
+        assert_eq!(s.voices.iter().filter(|v| v.on).count(), 1, "stopped, the strum goes no further");
     }
 }

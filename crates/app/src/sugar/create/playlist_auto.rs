@@ -4,7 +4,7 @@
 use super::playlist::{Hold, POINT};
 use super::playlist_menu::Menu;
 use super::*;
-use crate::create::{CHANNEL_PITCH, Point, SLOTS, level_at, of_song};
+use crate::create::{Point, SLOTS, TEMPO, level_at};
 use djsugar_studio::automation::{Ease, thinned};
 
 /// Done to the open automation clip.
@@ -106,10 +106,9 @@ pub(super) fn shape(n: usize, len: u32, rate: u32) -> Vec<Point> {
     out
 }
 
-/// Whether a line in the song turns knob `id`: the tempo has a lane of its own, and pitches are set as notes
-/// are laid out.
+/// Whether a line in the song turns knob `id`: the tempo has a lane of its own.
 fn rides(id: ParamId) -> bool {
-    !of_song(id) && (id.slot, id.index) != (Slot::Source, CHANNEL_PITCH)
+    id != TEMPO
 }
 
 /// A knob being turned: the value it had last, and its moves as (step, level).

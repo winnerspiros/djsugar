@@ -420,6 +420,16 @@ impl Bridge {
         self.engine.set_outputs(&setup);
     }
 
+    /// Opens the outputs anew through the driver and buffer the settings `s` say now.
+    pub fn reopen(&self, s: &crate::settings::Settings, outs: &[crate::settings::Out]) {
+        use crate::settings::{BUFFERS, Opt};
+        djsugar_engine::set_phone_effects(!s.on(Opt::LowLatency));
+        djsugar_engine::set_driver(usize::from(s.get(Opt::Driver)));
+        let frames = BUFFERS.get(usize::from(s.get(Opt::Buffer))).copied().flatten();
+        self.audio.borrow_mut().base.buffer_frames = frames;
+        self.set_outputs(outs);
+    }
+
     /// Listens to the microphone on device `mic` (empty the system's), or not at all.
     pub fn set_mic(&self, mic: Option<String>) {
         let mut a = self.audio.borrow_mut();
@@ -498,6 +508,11 @@ impl Bridge {
         self.engine.clock_in().filter(|_| follow == djsugar_engine::midi_clock::LeaderSource::Clock)
     }
 
+    /// Each output the clock goes to, and whether it is open and sent to.
+    pub fn clock_outputs(&self) -> Vec<djsugar_engine::midi_clock::OutputStatus> {
+        self.engine.midi_clock().status()
+    }
+
     /// Has the clock go out and come in as `y` says.
     pub fn set_midi_sync(&self, y: &crate::create::sync::Sync) {
         use djsugar_engine::midi_clock::{GROUP, LEADER_GROUP};
@@ -508,6 +523,7 @@ impl Bridge {
         self.set(GROUP, "enabled", on(!y.outs.is_empty()));
         self.set(GROUP, "timecode", on(y.timecode));
         self.set(GROUP, "keep_running", on(y.keeps_on));
+        self.set(GROUP, "mmc", on(y.mmc));
         // Following the clock is one of three; the others are left to what set them.
         let leader = self.get(LEADER_GROUP, "sync_leader_source");
         if y.follow.is_some() {

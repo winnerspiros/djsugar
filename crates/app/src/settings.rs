@@ -333,7 +333,7 @@ pub const OPTIONS: [Spec; 92] = [
         key: "low_latency",
         title: "Low latency",
         detail: "Android: answers fastest, past the phone's sound effects. Off plays through the phone's own path, \
-                 its Dolby and equaliser on, a little later. Takes effect the next time DJ Sugar starts.",
+                 its Dolby and equaliser on, a little later.",
         kind: Kind::Switch,
         default: 1,
     },
@@ -667,7 +667,7 @@ pub const OPTIONS: [Spec; 92] = [
         opt: Opt::Driver,
         key: "audio_driver",
         title: "Audio driver",
-        detail: "How the sound reaches the card, from the next start. Auto takes the system's best and, on Android, \
+        detail: "How the sound reaches the card. Auto takes the system's best and, on Android, \
                  follows Low latency; a driver that will not open falls back to Auto.",
         kind: Kind::Menu(&DRIVERS),
         default: 0,

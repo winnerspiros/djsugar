@@ -8,7 +8,8 @@ use djsugar_studio::param::{
     STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, desc,
 };
 
-use super::{Insert, KNOBS, Project, render};
+use super::outside::control;
+use super::{Insert, KNOBS, Project, Sound, render};
 
 /// A channel's own knobs, and where its instrument's start.
 pub const CHANNEL_VOLUME: u8 = 0;
@@ -98,6 +99,11 @@ impl Project {
                 CHANNEL_VOLUME => level(LEVEL),
                 CHANNEL_PAN => Knob::new(PAN),
                 CHANNEL_PITCH => Knob::new(PITCH),
+                n if let Sound::Midi(m) = &ch.sound => {
+                    let cc = n.checked_sub(CHANNEL_KNOB)?;
+                    m.value(cc)?;
+                    Knob::new(control(cc))
+                }
                 n => {
                     let (spec, i) = (ch.spec()?, usize::from(n.checked_sub(CHANNEL_KNOB)?));
                     Knob::curved(*spec.descs().get(i)?, spec.curve(i))
@@ -148,7 +154,10 @@ impl Project {
             (Slot::Source, CHANNEL_VOLUME) => self.channels[n].volume,
             (Slot::Source, CHANNEL_PAN) => self.channels[n].pan,
             (Slot::Source, CHANNEL_PITCH) => self.channels[n].pitch,
-            (Slot::Source, k) => self.channels[n].spec()?.value(usize::from(k - CHANNEL_KNOB)),
+            (Slot::Source, k) => match &self.channels[n].sound {
+                Sound::Midi(m) => m.value(k - CHANNEL_KNOB)?,
+                _ => self.channels[n].spec()?.value(usize::from(k - CHANNEL_KNOB)),
+            },
             (Slot::Insert(k), index) => {
                 let ins = &self.strips[n].inserts[usize::from(k)];
                 match index {
@@ -189,7 +198,10 @@ impl Project {
             (Slot::Source, CHANNEL_VOLUME) => self.channels[n].volume = v,
             (Slot::Source, CHANNEL_PAN) => self.channels[n].pan = v,
             (Slot::Source, CHANNEL_PITCH) => self.channels[n].pitch = v,
-            (Slot::Source, k) => self.channels[n].turn(usize::from(k - CHANNEL_KNOB), v),
+            (Slot::Source, k) => match &mut self.channels[n].sound {
+                Sound::Midi(m) => m.turn(k - CHANNEL_KNOB, v),
+                _ => self.channels[n].turn(usize::from(k - CHANNEL_KNOB), v),
+            },
             (Slot::Insert(k), index) => {
                 let ins = &mut self.strips[n].inserts[usize::from(k)];
                 match index {

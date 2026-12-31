@@ -499,6 +499,13 @@ impl Desk {
         }
     }
 
+    /// Where the transport buttons of keyboards and surfaces go, or nowhere.
+    pub fn set_transport_sink(&self, sink: Option<djsugar_controllers::TransportSink>) {
+        if let Some(d) = &self.devices {
+            d.set_transport_sink(sink);
+        }
+    }
+
     /// Sends `bytes` back to a keyboard or surface.
     pub fn send(&self, port: &str, bytes: &[u8]) {
         if let Some(d) = &self.devices {

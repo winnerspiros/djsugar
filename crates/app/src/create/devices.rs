@@ -4,11 +4,28 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use djsugar_controllers::device_key;
-
 use super::Project;
 use super::gear::{self, Map};
 use super::keys::{Aim, CURVES};
+
+/// What a port is known by from one day to the next: its name with its own number, as an interface has several, but
+/// without what the system numbers anew each time it is plugged in (ALSA's "24:0" after it, Windows' "2- " before).
+pub fn port_key(port: &str) -> String {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut name = port.trim();
+    if let Some((rest, last)) = name.rsplit_once(' ')
+        && last.split_once(':').is_some_and(|(a, b)| digits(a) && digits(b))
+    {
+        name = rest.trim_end();
+    }
+    if let Some((first, rest)) = name.split_once("- ")
+        && digits(first)
+    {
+        name = rest;
+    }
+    // A tab would end it where it is kept.
+    name.replace(['\t', '\n'], " ")
+}
 
 /// What a stretch of a keyboard's keys plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,7 +42,7 @@ pub enum To {
 /// The keys `low` to `high` of a device, played `shift` semitones up.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zone {
-    /// The device, as [`device_key`] names its port.
+    /// The device, as [`port_key`] names its port.
     pub device: String,
     pub low: u8,
     pub high: u8,
@@ -40,7 +57,7 @@ pub const ZONES: usize = 8;
 
 impl Zone {
     pub fn new(port: &str) -> Zone {
-        Zone { device: device_key(port), low: 0, high: 127, shift: 0, to: To::Open }
+        Zone { device: port_key(port), low: 0, high: 127, shift: 0, to: To::Open }
     }
 
     /// The key heard for `key`; none for one outside the stretch or moved off the keyboard.
@@ -53,7 +70,7 @@ impl Zone {
 impl Project {
     /// The places among `zones` of those of the device on `port`.
     pub fn zones_of(&self, port: &str) -> Vec<usize> {
-        let key = device_key(port);
+        let key = port_key(port);
         self.zones.iter().enumerate().filter(|z| z.1.device == key).map(|z| z.0).collect()
     }
 
@@ -93,7 +110,7 @@ pub enum Template {
 /// How one device is read, in every project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
-    /// As [`device_key`] names it.
+    /// As [`port_key`] names it.
     pub key: String,
     /// Only this MIDI channel, from 0, is played; none for all.
     pub only: Option<u8>,
@@ -170,7 +187,7 @@ impl Devices {
 
     /// The device on `port`, as it comes if it was never set up.
     pub fn of(&self, port: &str) -> Device {
-        let key = device_key(port);
+        let key = port_key(port);
         self.0.iter().find(|d| d.key == key).cloned().unwrap_or_else(|| Device::new(key))
     }
 
@@ -212,6 +229,8 @@ pub struct Seat {
     key: String,
     pub only: Option<u8>,
     pub curve: Option<u8>,
+    /// Its knobs and buttons work Create, and so play nothing.
+    pub knobs: bool,
     /// Set for a device whose map was picked.
     pub map: Option<Option<Arc<Map>>>,
     zones: Vec<(Zone, Sounds)>,
@@ -225,6 +244,23 @@ impl Seat {
     /// Whether each MIDI channel is a player of its own, so notes on many are no MPE instrument's.
     pub fn parts(&self) -> bool {
         self.zones.iter().any(|z| z.0.to == To::Each)
+    }
+
+    /// Every place MIDI channel `c` of it plays, one for each channel of the rack.
+    pub fn all(&self, c: u8, open: impl Fn(u8) -> Option<Aim>) -> Vec<Aim> {
+        if self.zones.is_empty() {
+            return open(0).into_iter().collect();
+        }
+        let mut out: Vec<Aim> = Vec::new();
+        for (_, to) in &self.zones {
+            let aim = match to {
+                Sounds::Open => open(0),
+                Sounds::One(a) => *a,
+                Sounds::Each(all) => all[usize::from(c & 0xf)],
+            };
+            out.extend(aim.filter(|a| out.iter().all(|x| x.channel != a.channel)));
+        }
+        out
     }
 
     /// Where `key` of a message on MIDI channel `c` sounds, `open` told for the stretches that play what is open.
@@ -276,6 +312,7 @@ pub fn seats(p: &Project, tracks: &[Option<u16>], d: &Devices, maps: &[Map]) -> 
             key: key.clone(),
             only: known.and_then(|x| x.only),
             curve: known.and_then(|x| x.curve),
+            knobs: known.is_none_or(|x| x.knobs),
             map,
             zones: p.zones.iter().filter(|z| z.device == *key).map(|z| (z.clone(), sounds(z.to))).collect(),
         }
@@ -288,13 +325,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_port_is_known_again_and_told_from_its_neighbour() {
+        assert_eq!(port_key("Launchkey:Launchkey MIDI 1 24:0"), "Launchkey:Launchkey MIDI 1");
+        assert_ne!(port_key("mio4 MIDI 1 20:0"), port_key("mio4 MIDI 2 20:1"));
+        assert_eq!(port_key("2- Keystation 61"), port_key("3- Keystation 61"));
+        assert_ne!(port_key("Keystation 61"), port_key("Keystation 49"));
+    }
+
+    #[test]
     fn how_a_device_is_read_is_kept_and_one_left_alone_is_not() {
         let mut d = Devices::default();
         d.set("Keystation 61 MIDI 1", |x| (x.only, x.curve) = (Some(2), Some(1)));
         d.set("Knob box", |x| (x.knobs, x.template) = (false, Template::Named("MPK mini".into())));
         assert_eq!(Devices::parse(&d.text()), d);
         assert_eq!(d.of("Keystation 61 MIDI 1").only, Some(2));
-        assert_eq!(Devices::parse("X\tchannel=17\tcurve=99\tjunk\n\n").of("X"), Device::new(device_key("X")));
+        assert_eq!(Devices::parse("X\tchannel=17\tcurve=99\tjunk\n\n").of("X"), Device::new(port_key("X")));
         let maps = gear::built_in();
         assert_eq!(d.map("Knob box", maps).map(|m| m.name.as_str()), Some("MPK mini"));
         d.set("nanoKONTROL2", |x| x.template = Template::None);
@@ -320,11 +365,14 @@ mod tests {
         let open = |key| Some(Aim { channel: 1, track: 101, key });
         let play = |p: &Project, c, key| {
             let all = seats(p, &tracks, &Devices::default(), &[]);
-            let s = all.iter().find(|s| s.is(&device_key("Keys"))).unwrap();
+            let s = all.iter().find(|s| s.is(&port_key("Keys"))).unwrap();
             s.aims(c, key, open).iter().map(|a| (a.channel, a.key)).collect::<Vec<_>>()
         };
         assert_eq!(play(&p, 0, 40), [(4, 52)], "the left hand, an octave up");
         assert_eq!(play(&p, 0, 60), [(1, 60)], "the right hand plays what is open");
+        let all = seats(&p, &tracks, &Devices::default(), &[]);
+        let to: Vec<u16> = all[0].all(0, open).iter().map(|a| a.channel).collect();
+        assert_eq!(to, [4, 1], "its wheels go to both");
         assert!(p.add_zone("Keys", true));
         p.zones[2].to = To::Each;
         assert_eq!(play(&p, 2, 72), [(1, 72), (2, 72)]);

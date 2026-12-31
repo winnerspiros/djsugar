@@ -11,48 +11,48 @@ use crate::instrument::deep::patch::target::{
 };
 use crate::instrument::front::{env, filter, osc};
 
-const A: usize = 0;
-const B: usize = 1;
-const C: usize = 2;
-const D: usize = 3;
+pub(super) const A: usize = 0;
+pub(super) const B: usize = 1;
+pub(super) const C: usize = 2;
+pub(super) const D: usize = 3;
 
 // The tables, by what they are.
-const PULSE: f32 = 1.0;
-const SYNC: f32 = 2.0;
-const VOWELS: f32 = 3.0;
-const DRAWBARS: f32 = 4.0;
-const METAL: f32 = 5.0;
-const DIGITAL: f32 = 6.0;
-const FORMANT: f32 = 7.0;
-const COMB: f32 = 8.0;
-const FM_SOFT: f32 = 9.0;
-const FM_BRIGHT: f32 = 10.0;
-const GROWL: f32 = 11.0;
-const STRINGS: f32 = 12.0;
-const BRASS: f32 = 13.0;
-const HARMONICS: f32 = 14.0;
-const FOLD: f32 = 15.0;
+pub(super) const PULSE: f32 = 1.0;
+pub(super) const SYNC: f32 = 2.0;
+pub(super) const VOWELS: f32 = 3.0;
+pub(super) const DRAWBARS: f32 = 4.0;
+pub(super) const METAL: f32 = 5.0;
+pub(super) const DIGITAL: f32 = 6.0;
+pub(super) const FORMANT: f32 = 7.0;
+pub(super) const COMB: f32 = 8.0;
+pub(super) const FM_SOFT: f32 = 9.0;
+pub(super) const FM_BRIGHT: f32 = 10.0;
+pub(super) const GROWL: f32 = 11.0;
+pub(super) const STRINGS: f32 = 12.0;
+pub(super) const BRASS: f32 = 13.0;
+pub(super) const HARMONICS: f32 = 14.0;
+pub(super) const FOLD: f32 = 15.0;
 /// The basic table's shapes.
-const SINE: f32 = 0.0;
-const TRIANGLE: f32 = 1.0 / 3.0;
-const SQUARE: f32 = 1.0;
+pub(super) const SINE: f32 = 0.0;
+pub(super) const TRIANGLE: f32 = 1.0 / 3.0;
+pub(super) const SQUARE: f32 = 1.0;
 
 /// What oscillator `o` does with `t` in the matrix.
-const fn of(o: usize, t: usize) -> usize {
+pub(super) const fn of(o: usize, t: usize) -> usize {
     VOICE + o * VOICE_SIZE + t
 }
 
 /// LFO `l`'s knob.
-const fn wave(l: usize, k: usize) -> usize {
+pub(super) const fn wave(l: usize, k: usize) -> usize {
     LFO + l * PER_LFO + k
 }
 
 /// How far `from` pushes `to`.
-const fn push(to: usize, from: usize) -> usize {
+pub(super) const fn push(to: usize, from: usize) -> usize {
     FM + to * 4 + from
 }
 
-const fn deep(
+pub(super) const fn deep(
     name: &'static str,
     family: Family,
     volume: f32,
@@ -62,21 +62,21 @@ const fn deep(
     Preset { name, family, engine: Engine::Deep, knobs, rows, volume: Some(volume) }
 }
 
-const ATK: usize = env(0, ATTACK);
-const DEC: usize = env(0, DECAY);
-const SUS: usize = env(0, SUSTAIN);
-const REL: usize = env(0, RELEASE);
-const DEC2: usize = env(1, DECAY);
-const SUS2: usize = env(1, SUSTAIN);
-const ATK2: usize = env(1, ATTACK);
-const DEC3: usize = env(2, DECAY);
-const ATK3: usize = env(2, ATTACK);
-const TYPE1: usize = filter(0, 0);
-const CUT1: usize = filter(0, CUTOFF);
-const RES1: usize = filter(0, RESONANCE);
-const SWEEP1: usize = filter(0, SWEEP);
-const DRIVE1: usize = filter(0, DRIVE);
-const TRACK1: usize = filter(0, TRACK);
+pub(super) const ATK: usize = env(0, ATTACK);
+pub(super) const DEC: usize = env(0, DECAY);
+pub(super) const SUS: usize = env(0, SUSTAIN);
+pub(super) const REL: usize = env(0, RELEASE);
+pub(super) const DEC2: usize = env(1, DECAY);
+pub(super) const SUS2: usize = env(1, SUSTAIN);
+pub(super) const ATK2: usize = env(1, ATTACK);
+pub(super) const DEC3: usize = env(2, DECAY);
+pub(super) const ATK3: usize = env(2, ATTACK);
+pub(super) const TYPE1: usize = filter(0, 0);
+pub(super) const CUT1: usize = filter(0, CUTOFF);
+pub(super) const RES1: usize = filter(0, RESONANCE);
+pub(super) const SWEEP1: usize = filter(0, SWEEP);
+pub(super) const DRIVE1: usize = filter(0, DRIVE);
+pub(super) const TRACK1: usize = filter(0, TRACK);
 
 pub const PRESETS: [Preset; 60] = [
     // Leads.

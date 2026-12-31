@@ -1,6 +1,6 @@
 //! The built-in instruments: a synth (subtractive, wavetable, FM), a sampler, a drum machine and an 808 bass; the deep
 //! synth with the trio and the bass in front of it; strings and bars worked out from how they move; a drawbar
-//! organ; one drum designed from the ground up; an electric piano; a piano; and the boom, for kicks and 808s.
+//! organ; one drum designed from the ground up; an electric piano; a piano; the boom, for kicks and 808s; six-way FM.
 
 mod bass;
 pub mod boom;
@@ -8,8 +8,10 @@ pub mod deep;
 pub mod drum;
 mod drums;
 pub mod epiano;
+pub mod fm;
 mod front;
 pub mod kit;
+pub mod kits;
 pub mod knobs;
 pub mod multi;
 pub mod organ;
@@ -18,7 +20,7 @@ pub mod presets;
 pub mod region;
 pub mod sampler;
 pub mod shape;
-mod struck;
+pub mod struck;
 mod synth;
 mod trio;
 pub mod wavetable;
@@ -127,6 +129,8 @@ pub enum Kind {
     Piano,
     /// A kick and 808 generator: drawn falls of pitch and loudness, a knock, a drive and slides.
     Boom,
+    /// Six operators and a matrix of what each does to each.
+    Fm,
 }
 
 impl Kind {
@@ -166,6 +170,7 @@ impl InstrumentSpec {
             Kind::Epiano => &epiano::PARAMS,
             Kind::Piano => &piano::PARAMS,
             Kind::Boom => &boom::PARAMS,
+            Kind::Fm => &fm::FM_PARAMS,
         }
     }
 
@@ -181,6 +186,7 @@ impl InstrumentSpec {
             Kind::Epiano => &epiano::KNOBS,
             Kind::Piano => &piano::KNOBS,
             Kind::Boom => &boom::KNOBS,
+            Kind::Fm => &fm::KNOBS,
             _ => &[],
         }
     }
@@ -197,6 +203,7 @@ impl InstrumentSpec {
             Kind::Epiano => &epiano::GROUPS,
             Kind::Piano => &piano::GROUPS,
             Kind::Boom => &boom::GROUPS,
+            Kind::Fm => &fm::GROUPS,
             Kind::Sampler { .. } | Kind::Zones { .. } => &sampler::GROUPS,
             _ => &[],
         }
@@ -243,6 +250,7 @@ impl InstrumentSpec {
             // One that strikes again has a glide too, unused until now.
             Kind::Boom if self.value(boom::OVER) >= 1.5 => &[(boom::OVER, 0.0), (boom::GLIDE, 0.2)],
             Kind::Boom => &[(boom::GLIDE, 0.2)],
+            Kind::Fm => &[(fm::at::GLIDE, 0.2), (fm::at::MODE, 2.0)],
             _ => return,
         };
         if knobs[0].1 > 0.0 && self.value(knobs[0].0) > 0.0 {
@@ -292,6 +300,7 @@ impl InstrumentSpec {
             Kind::Epiano => Box::new(epiano::Epiano::new(rate)),
             Kind::Piano => Box::new(piano::Piano::new(rate)),
             Kind::Boom => Box::new(boom::Boom::new(rate)),
+            Kind::Fm => Box::new(fm::Fm::new(rate)),
         };
         for i in 0..self.descs().len() {
             inst.set(i, self.value(i));
@@ -343,7 +352,8 @@ mod tests {
         let mut bank = Bank::default();
         let tone = (0..32_000).map(|i| (i as f32 * 0.1).sin() * 0.5).collect();
         bank.insert(1, crate::Sample::mono(rate, tone));
-        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Sampler { sample: 1, slices: Vec::new() }] {
+        for kind in [Kind::Synth, Kind::Deep { table: None }, Kind::Fm, Kind::Sampler { sample: 1, slices: Vec::new() }]
+        {
             let mut spec = InstrumentSpec::new(kind);
             spec.params = (0..spec.descs().len()).map(|i| spec.value(i)).collect();
             let release =
@@ -399,6 +409,7 @@ mod tests {
             Kind::Epiano,
             Kind::Piano,
             Kind::Boom,
+            Kind::Fm,
         ];
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);

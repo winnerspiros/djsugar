@@ -32,6 +32,10 @@ pub const STRIP_WIDTH: u8 = 255;
 pub const INSERT_ON: u8 = 254;
 pub const INSERT_MIX: u8 = 255;
 
+/// Past an instrument's own knobs: semitones every key of it that sounds is moved by, the channel's and the song's.
+pub const WHEEL: u8 = 254;
+pub const WHEEL_SONG: u8 = 255;
+
 /// A parameter: strip id (a track's or bus's id, 0 for the master), slot, index within the slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ParamId {

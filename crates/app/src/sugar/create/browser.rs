@@ -60,7 +60,7 @@ pub enum Br {
 
 /// What a row is.
 #[derive(Clone, Debug, PartialEq)]
-enum Pick {
+pub(super) enum Pick {
     Sound(Sound),
     /// A sound of the player's own.
     Own(PathBuf),
@@ -116,7 +116,7 @@ pub struct Browser {
     pub(super) changes: u32,
     rows: Vec<Row>,
     made: Option<Made>,
-    chosen: Option<Pick>,
+    pub(super) chosen: Option<Pick>,
     /// Not wanted: sounds are heard as they are.
     as_is: bool,
     asked: u64,
@@ -288,7 +288,12 @@ impl Create {
                 };
                 let family = m.family.map(|f| Family::ALL[usize::from(f)]);
                 let ours = sounds().iter().filter(|(_, k)| family.is_none() || of(k) == family);
-                rows.extend(ours.filter(|(n, k)| has(n) || has(sound_kind(k).0)).map(|(n, k)| {
+                // A preset is found by what it is like too: "warm pad", "techno kick".
+                let said = |name: &str, k: &Sound| match super::sound::preset_of(k) {
+                    Some(n) if !m.words.is_empty() => format!("{name} {}", super::sound_shelf::says(n)),
+                    _ => String::new(),
+                };
+                rows.extend(ours.filter(|(n, k)| has(n) || has(sound_kind(k).0) || has(&said(n, k))).map(|(n, k)| {
                     let (side, tint) = sound_kind(k);
                     row(n.clone(), side, tint, Pick::Sound(k.clone()))
                 }));
@@ -462,12 +467,11 @@ impl Create {
                 _ => return,
             },
         };
-        if !self.start(s) {
-            return;
-        }
         if matches!(what, Subject::Sound(ref k) if matches!(**k, Sound::Plugin(_))) {
             return say(s, "Add it to hear it: a plugin runs on its channel".into());
         }
+        // Its shape is worth seeing even where there is nothing to play it on, which is said here.
+        self.start(s);
         let on = Setting {
             bpm: f64::from(self.project.bpm),
             root: self.project.root,
@@ -511,8 +515,6 @@ impl Create {
         self.browser.look = Some(look);
         if let Some(l) = &self.live {
             l.listen().play(Some((sample, on_beat)));
-        } else {
-            say(s, "The sound is not running".into());
         }
     }
 
@@ -845,6 +847,9 @@ impl Create {
                 }
             }
             None if self.browser.waiting() => kit::centred(p, wave, SMALL, "Making it ready..."),
+            None if matches!(pick, Pick::Sound(Sound::Plugin(_))) => {
+                kit::centred(p, wave, SMALL, "Heard once it is on a channel");
+            }
             None => kit::centred(p, wave, SMALL, "Tap to hear it"),
         }
         hit(s, wave, Target::Create(Cr::Browse(Br::Hear)));
@@ -873,6 +878,10 @@ impl Create {
         )];
         if file {
             row.push(("Song", false, Cr::AddClip));
+            // Asked for from the wavetable page, that is what it is for.
+            if self.wave.asked() {
+                row = vec![("Wavetable", true, Cr::Wave(super::wave::Wt::Take)), ("Channel", false, Cr::AddChannel)];
+            }
         }
         if project {
             row.push(("Open", false, Cr::Browse(Br::Replace)));
@@ -905,7 +914,7 @@ impl Create {
                 let b = Rect::new(inner.x + i as f32 * (w + kit::S1), y + k as f32 * (h + kit::S1), w, h);
                 if b.y + b.h <= r.y + r.h + 1.0 {
                     let look = match t {
-                        Cr::AddChannel => kit::Look::Main(SUGAR),
+                        Cr::AddChannel | Cr::Wave(_) if on => kit::Look::Main(SUGAR),
                         _ if on => kit::Look::On(SUGAR),
                         _ => kit::Look::Plain,
                     };

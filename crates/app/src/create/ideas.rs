@@ -56,7 +56,7 @@ pub fn progression(root: u8, scale: usize, which: usize, bar: u32) -> Vec<Note> 
 }
 
 /// A small, repeatable random number from a seed.
-fn mix(seed: u32) -> u32 {
+pub(super) fn mix(seed: u32) -> u32 {
     let mut x = seed.wrapping_mul(0x9E37_79B9) ^ 0x7F4A_7C15;
     x ^= x >> 16;
     x = x.wrapping_mul(0x85EB_CA6B);

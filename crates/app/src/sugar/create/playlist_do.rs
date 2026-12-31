@@ -55,6 +55,24 @@ impl Create {
             }
             Sg::Turn(k) => self.knob_press(k),
             Sg::More(m) => self.more_do(s, m),
+            Sg::Type(t) => self.rename(s, Named::Song(t)),
+            Sg::Untempo(i) if usize::from(i) < self.project.tempo.len() => {
+                self.edit();
+                self.project.tempo.remove(usize::from(i));
+            }
+            Sg::Jump(i) => {
+                let (i, tempo) = (usize::from(i), &self.project.tempo);
+                // The tempo the song comes from, held to the step before.
+                if let Some(&(at, _)) = tempo.get(i).filter(|q| q.0 > 0) {
+                    let before = if i > 0 { tempo[i - 1] } else { (0, self.project.bpm) };
+                    self.edit();
+                    match i > 0 && before.0 == at - 1 {
+                        true => self.project.tempo[i - 1].1 = self.project.bpm_at(before.0.saturating_sub(1) as f32),
+                        false => self.project.tempo.insert(i, (at - 1, before.1)),
+                    }
+                }
+            }
+            Sg::Untempo(_) => {}
         }
     }
 

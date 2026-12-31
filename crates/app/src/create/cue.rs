@@ -11,7 +11,7 @@ const MOST: usize = 10_000;
 const WORDS: u64 = 1 << 20;
 
 /// Goes to the chunk `id` of a WAV file; its length, and how long the file says it is itself.
-fn find(f: &mut File, id: &[u8; 4]) -> io::Result<Option<(u32, u32)>> {
+pub(super) fn find(f: &mut File, id: &[u8; 4]) -> io::Result<Option<(u32, u32)>> {
     let mut head = [0; 12];
     f.seek(SeekFrom::Start(0))?;
     f.read_exact(&mut head)?;

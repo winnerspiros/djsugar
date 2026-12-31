@@ -10,7 +10,7 @@ use crate::fx::{EffectSpec, KeyTap, PluginRef};
 use crate::instrument::{InstrumentSpec, shape};
 use crate::param::{
     Desc, INSERT_MIX, INSERT_ON, INSERT_PARAMS, ParamId, ParamInfo, SEND_PARAM, STRIP_FLIP, STRIP_FX, STRIP_GAIN,
-    STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot,
+    STRIP_MUTE, STRIP_PAN, STRIP_PARAMS, STRIP_SEND, STRIP_SWAP, STRIP_TRIM, STRIP_WIDTH, Slot, WHEEL,
 };
 use crate::sample::{Bank, Sample};
 use crate::tempo::{TempoMap, Tick};
@@ -122,9 +122,12 @@ pub struct Track {
     pub source: TrackSource,
     #[serde(default)]
     pub clips: Vec<Clip>,
+    /// What keys played live become; written notes have been through it.
+    #[serde(default)]
+    pub figure: crate::figure::Figure,
     pub strip: Strip,
-    /// For a plugin with several outputs: the strip each one past the first goes to, by id. Outputs beyond the list
-    /// go with the first.
+    /// For an instrument with several outputs (a plugin, pads): the strip each one past the first goes to, by id,
+    /// after this track's own fader. Outputs beyond the list go with the first.
     #[serde(default)]
     pub outputs: Vec<u16>,
     /// What a freeze replaced, kept to thaw it.
@@ -433,6 +436,7 @@ impl Project {
             source,
             clips: Vec::new(),
             strip: Strip::default(),
+            figure: Default::default(),
             outputs: Vec::new(),
             frozen: None,
         });
@@ -579,6 +583,7 @@ impl Project {
                 (usize::from(id.index) < fx.descs().len()).then(|| fx.value(usize::from(id.index)))
             }
             Slot::Source => match &self.track(id.strip)?.source {
+                TrackSource::Instrument(_) if id.index >= WHEEL => Some(0.0),
                 TrackSource::Instrument(i) if usize::from(id.index) < i.descs().len() => {
                     Some(i.value(usize::from(id.index)))
                 }

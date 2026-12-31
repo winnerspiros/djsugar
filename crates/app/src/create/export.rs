@@ -106,7 +106,7 @@ pub struct Options {
     pub range: Range,
     pub parts: Parts,
     /// By place in [`KINDS`]: whether the kind is written, and its quality.
-    pub formats: [(bool, Format); 4],
+    pub formats: [(bool, Format); KINDS.len()],
     pub rate: u32,
     pub tail: Tail,
     pub repeats: u8,
@@ -191,7 +191,7 @@ impl Options {
         };
         let times = f64::from(self.repeats);
         let bytes = |f: Format| match f {
-            Format::Opus(k) | Format::Mp3(k) => f64::from(k) * 125.0,
+            Format::Opus(k) | Format::Mp3(k) | Format::Vorbis(k) => f64::from(k) * 125.0,
             Format::Wav(b) => f64::from(f.rate(self.rate)) * f64::from(b) / 4.0,
             // What FLAC takes of music, more or less.
             Format::Flac(b) => f64::from(f.rate(self.rate)) * f64::from(b) / 4.0 * 0.65,
@@ -749,23 +749,39 @@ pub fn start(p: Project, o: Options, pattern: usize, dir: PathBuf) -> Arc<Job> {
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("create-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    /// A folder of a test's own, gone when the test ends, passed or failed.
+    struct Dir(PathBuf);
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
-    fn only(f: &[usize]) -> [(bool, Format); 4] {
+    impl std::ops::Deref for Dir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn dir(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("create-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+
+    fn only(f: &[usize]) -> [(bool, Format); KINDS.len()] {
         std::array::from_fn(|i| (f.contains(&i), KINDS[i]))
     }
 
     #[test]
     fn one_render_is_written_in_every_format_picked_tagged_with_its_tempo() {
         let d = dir("formats");
-        let o = Options { formats: only(&[0, 1, 2, 3]), ..Options::default() };
+        let o = Options { formats: only(&[0, 1, 2, 3, 4]), ..Options::default() };
         let job = Job::default();
         let files = export(&Project::default(), &o, 0, &d, &job).unwrap();
-        assert_eq!(files.len(), 4);
+        assert_eq!(files.len(), KINDS.len());
         assert!(job.progress() > 0.99, "{}", job.progress());
         for f in &files {
             let t = sugar_decode::file(f).unwrap();
@@ -774,8 +790,7 @@ mod tests {
         }
         let again = export(&Project::default(), &o, 0, &d, &Job::default()).unwrap();
         assert!(again.iter().all(|f| !files.contains(f)), "a file there already is left alone");
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 8, "and nothing half made is left");
-        let _ = std::fs::remove_dir_all(d);
+        assert_eq!(std::fs::read_dir(&*d).unwrap().count(), 2 * KINDS.len(), "and nothing half made is left");
     }
 
     #[test]
@@ -797,7 +812,6 @@ mod tests {
         assert_eq!(word(at(b"acid") + 12), 16, "sixteen beats");
         assert_eq!(f32::from_bits(word(at(b"acid") + 20)), 124.0);
         assert_eq!(word(at(b"cue ")), 1);
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -818,11 +832,8 @@ mod tests {
         let mut p = Project::default();
         p.patterns[0].notes[4] = vec![super::super::Note::new(0, 96, 36, 100)];
         let wav = |parts, sub: &str| {
-            let o = Options {
-                parts,
-                formats: [(false, KINDS[0]), (false, KINDS[1]), (false, KINDS[2]), (true, Format::Wav(32))],
-                ..Options::default()
-            };
+            let o =
+                Options { parts, formats: only(&[3]).map(|(on, f)| (on, f.with_quality(32))), ..Options::default() };
             export(&p, &o, 0, &d.join(sub), &Job::default()).unwrap()
         };
         let mix = sugar_decode::file(&wav(Parts::Mix, "mix")[0]).unwrap().frames;
@@ -838,7 +849,6 @@ mod tests {
             let off = sum.iter().zip(&mix).skip(4800).map(|(a, b)| (a - b[0]).abs()).fold(0.0, f32::max);
             assert!(off < 2e-3, "{} files differ from the mix by {off}", files.len());
         }
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -882,7 +892,7 @@ mod tests {
             eprintln!("{name}: {n} files of {secs:.0} s in {t:.2} s, {:.0}x real time", secs * n as f64 / t);
         };
         time("mix, Opus", Options { tail: Tail::Cut, ..Options::default() });
-        time("mix, four formats", Options { tail: Tail::Cut, formats: only(&[0, 1, 2, 3]), ..Options::default() });
+        time("mix, every format", Options { tail: Tail::Cut, formats: only(&[0, 1, 2, 3, 4]), ..Options::default() });
         time(
             "stems, WAV",
             Options { tail: Tail::Cut, parts: Parts::Channels, formats: only(&[3]), ..Options::default() },
@@ -891,7 +901,6 @@ mod tests {
             "strips, WAV",
             Options { tail: Tail::Cut, parts: Parts::Strips, formats: only(&[3]), ..Options::default() },
         );
-        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
@@ -901,8 +910,7 @@ mod tests {
         job.cancel.store(true, Ordering::Relaxed);
         let o = Options { parts: Parts::Channels, ..Options::default() };
         assert!(export(&Project::default(), &o, 0, &d, &job).is_err());
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(d);
+        assert_eq!(std::fs::read_dir(&*d).unwrap().count(), 0);
     }
 
     #[test]

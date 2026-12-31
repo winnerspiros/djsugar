@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// The most entries a package may hold.
-const MAX_ENTRIES: usize = 4096;
+pub const MAX_ENTRIES: usize = 4096;
 /// The most one entry, and all of them together, may unpack to.
 const MAX_ENTRY: usize = 32 << 20;
 const MAX_TOTAL: usize = 64 << 20;

@@ -136,6 +136,10 @@ pub enum Message {
     /// Time code: a quarter frame, or the whole place after a jump.
     Quarter([u8; 2]),
     Place([u8; 10]),
+    /// A machine command (MIDI Machine Control) to every device: 1 stops it, 2 plays it.
+    Machine(u8),
+    /// The same, sending it to an hour, minute, second and frame.
+    Locate([u8; 4]),
 }
 
 impl Message {
@@ -148,6 +152,8 @@ impl Message {
             Message::SongPosition(p) => vec![0xF2, (p & 0x7F) as u8, ((p >> 7) & 0x7F) as u8],
             Message::Quarter(m) => m.to_vec(),
             Message::Place(m) => m.to_vec(),
+            Message::Machine(command) => vec![0xF0, 0x7F, 0x7F, 0x06, command, 0xF7],
+            Message::Locate([h, m, s, f]) => vec![0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x06, 0x01, h, m, s, f, 0, 0xF7],
         }
     }
 }
@@ -466,6 +472,7 @@ pub(crate) fn create_controls(reg: &ControlRegistry) {
     reg.toggle(GROUP, "keep_running");
     // MIDI Time Code beside the clock, on the same outputs.
     reg.toggle(GROUP, "timecode");
+    reg.toggle(GROUP, "mmc");
     reg.indicator(GROUP, "running", 1.0);
     reg.indicator(GROUP, "bpm", 999.0);
     reg.indicator(GROUP, "outputs", 64.0);
@@ -592,6 +599,28 @@ impl Timecoder {
     }
 }
 
+/// The machine commands that go with `events`, the clock's Start, Continue and Stop: recorders that know no clock are
+/// sent to the same place and played and stopped with it.
+fn machine(events: &[Timed], snap: Option<Snapshot>) -> Vec<Timed> {
+    let mut out = Vec::new();
+    for &(t, m) in events {
+        match m {
+            Message::Start | Message::Continue => {
+                if let Some(s) = snap {
+                    let at = (s.seconds + (t - s.heard_at) / 1e6).max(0.0);
+                    // A place's own four bytes: its rate and hours, minutes, seconds and frames.
+                    let time = crate::mtc::full(crate::mtc::Time::from_seconds(at, TIMECODE_RATE), TIMECODE_RATE);
+                    out.push((t, Message::Locate([time[5], time[6], time[7], time[8]])));
+                }
+                out.push((t, Message::Machine(2)));
+            }
+            Message::Stop => out.push((t, Message::Machine(1))),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The clock thread's work, apart from opening ports, so a test can drive
 /// it with its own sinks.
 struct Sender {
@@ -608,10 +637,14 @@ impl Sender {
     }
 
     /// Generates what is due soon and queues it on each output.
-    fn generate(&mut self, snap: Option<Snapshot>, enabled: bool, keep_running: bool, timecode: bool, now: f64) {
+    fn generate(&mut self, snap: Option<Snapshot>, enabled: bool, [keep_running, timecode, mmc]: [bool; 3], now: f64) {
         let horizon = now + self.lookahead();
         self.events.clear();
         self.generator.poll(snap, enabled, keep_running, now, horizon, &mut self.events);
+        if mmc {
+            let commands = machine(&self.events, snap);
+            self.events.extend(commands);
+        }
         self.timecode.poll(snap, timecode, now, horizon, &mut self.events);
         self.events.sort_by(|a, b| a.0.total_cmp(&b.0));
         for o in &mut self.outputs {
@@ -683,6 +716,7 @@ pub(crate) fn start(
         handle("in_bpm"),
         handle("in_running"),
         handle("timecode"),
+        handle("mmc"),
     ];
     let spawned = std::thread::Builder::new()
         .name("midi-clock".into())
@@ -699,7 +733,7 @@ fn run(
     link: Arc<LinkSession>,
     reg: Weak<ControlRegistry>,
     shared: Arc<Shared>,
-    [enabled, restart, keep_running, running, bpm, open_count, in_bpm, in_running, timecode]: [ControlHandle; 9],
+    [enabled, restart, keep_running, running, bpm, open_count, in_bpm, in_running, timecode, mmc]: [ControlHandle; 10],
 ) {
     let link_for_input = link.clone();
     let clock = move || link.clock_micros() as f64;
@@ -788,7 +822,7 @@ fn run(
             sender.generator.restart();
         }
         let snap = beat_clock.read();
-        sender.generate(snap, on, keep_running.get_bool(), timecode.get_bool(), now);
+        sender.generate(snap, on, [&keep_running, &timecode, &mmc].map(ControlHandle::get_bool), now);
         sender.send_due(&clock);
         running.set_bool(sender.generator.running());
         bpm.set(sender.generator.tempo().unwrap_or(0.0));
@@ -856,6 +890,16 @@ mod tests {
         let kinds: Vec<Message> = out.iter().map(|e| e.1).filter(|m| *m != Message::Clock).collect();
         assert_eq!(kinds[..2], [Message::SongPosition(37), Message::Continue], "{kinds:?}");
         assert!(kinds.contains(&Message::Stop) && kinds.contains(&Message::SongPosition(13)), "{kinds:?}");
+    }
+
+    #[test]
+    fn recorders_are_sent_to_the_place_and_played_with_the_clock() {
+        let at = snap(1e6, 8.0, 120.0);
+        let out = machine(&[(1e6, Message::Clock), (1.5e6, Message::Continue), (2e6, Message::Stop)], at);
+        // Beat 8 at 120 is four seconds in, and it plays half a second on.
+        assert_eq!(out[0].1.bytes(), [0xF0, 0x7F, 0x7F, 0x06, 0x44, 0x06, 0x01, 0x20, 0, 4, 12, 0, 0xF7]);
+        assert_eq!(out[1..], [(1.5e6, Message::Machine(2)), (2e6, Message::Machine(1))]);
+        assert_eq!(out[2].1.bytes(), [0xF0, 0x7F, 0x7F, 0x06, 1, 0xF7]);
     }
 
     #[test]
@@ -1059,7 +1103,7 @@ mod tests {
         while clock() < 5e6 {
             let now = clock();
             let s = snap(now, now * tempo / 60e6, tempo);
-            sender.generate(s, true, false, false, now);
+            sender.generate(s, true, [false; 3], now);
             due.extend(clocks(&sender.events));
             sender.send_due(&*clock);
             let wait = sender.idle_for(s, true, clock());

@@ -9,12 +9,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use crate::automation::{self, Compiled};
+use crate::figure::{Keys, Now};
 use crate::fx::{KeyTap, Transport};
 use crate::instrument::{Instrument, Kind};
 use crate::loudness::peak_of;
 use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
-use crate::param::{ParamId, STRIP_TRIM, Slot};
+use crate::param::{ParamId, STRIP_TRIM, Slot, WHEEL};
 use crate::pool::{Plan, Pool};
 use crate::project::{Clip, ClipBody, Output, Pattern, Project, Strip, Track, TrackSource};
 use crate::render::Target;
@@ -109,6 +110,9 @@ enum Same {
 struct Source {
     id: u16,
     play: Option<(Box<dyn Instrument>, Same)>,
+    wheels: Box<Wheels>,
+    /// The keys played live, on their way through the track's chord and arpeggio.
+    keys: Box<Keys>,
     /// The instrument's knobs as they stand.
     values: Vec<f32>,
     /// Its shape's, while it has one.
@@ -123,10 +127,53 @@ struct Source {
     out: Stereo,
     /// The instrument's outputs past the first that go to other strips.
     extras: Vec<Stereo>,
+    /// The track's own fader over each of those, which never pass its strip, and the automation of its knobs.
+    faders: Vec<StripNode>,
+    rides: Vec<Compiled>,
     /// `out` and `extras` are all zeros.
     quiet: bool,
     /// The clips' own cuts: a stop, a jump, or an edit of the one that sounds.
     mend: Mend,
+}
+
+/// What bends an instrument's notes: every key's own bend, pressure and modulation, and the wheels over them all.
+#[derive(Debug)]
+struct Wheels {
+    /// Keys struck since the instrument was last silent, one bit each: some ring on after they are let go.
+    struck: u128,
+    moves: [[f32; 3]; 128],
+    /// Semitones, by [`WHEEL`] and the one after it.
+    by: [f32; 2],
+}
+
+impl Wheels {
+    const REST: Self = Self { struck: 0, moves: [[0.0; 3]; 128], by: [0.0; 2] };
+
+    fn tell(&self, i: &mut dyn Instrument, key: u8) {
+        let [bend, pressure, slide] = self.moves[usize::from(key & 127)];
+        i.expression(key, bend + self.by[0] + self.by[1], pressure, slide);
+    }
+
+    /// A key struck just now, which stands where the instrument has it unless something moves it.
+    fn strike(&mut self, i: &mut dyn Instrument, key: u8, moves: [f32; 3]) {
+        self.struck |= 1 << (key & 127);
+        self.moves[usize::from(key & 127)] = moves;
+        if moves != [0.0; 3] || self.by != [0.0; 2] {
+            self.tell(i, key);
+        }
+    }
+
+    fn turn(&mut self, i: &mut dyn Instrument, wheel: usize, v: f32) {
+        if self.by[wheel] == v {
+            return;
+        }
+        self.by[wheel] = v;
+        let mut left = self.struck;
+        while left != 0 {
+            self.tell(i, left.trailing_zeros() as u8);
+            left &= left - 1;
+        }
+    }
 }
 
 /// Where on another strip an input or a sidechain listens.
@@ -264,6 +311,12 @@ impl Laid {
         };
         self.tracks.entry(t.id).insert_entry(laid).get().events.clone()
     }
+}
+
+/// The fader of `t`'s strip alone, for an output that goes elsewhere.
+fn bare_fader(t: &Track, p: &Project, bank: &Bank, setup: &crate::Setup) -> StripNode {
+    let Strip { gain_db, pan, width, flip, swap, mute, .. } = t.strip;
+    build_strip(&Strip { gain_db, pan, width, flip, swap, mute, ..Strip::default() }, t.id, p, bank, setup)
 }
 
 fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn Instrument>, Same)> {
@@ -417,6 +470,8 @@ impl Graph {
                     id: t.id,
                     late: play.as_ref().filter(|_| p.compensate).map_or(0, |(i, _)| i.latency()),
                     play,
+                    wheels: Box::new(Wheels::REST),
+                    keys: Box::new(Keys::new(t.figure, rate)),
                     values,
                     shape,
                     events: laid.events(t, &p.patterns, &tempo),
@@ -426,6 +481,8 @@ impl Graph {
                     lanes: Vec::new(),
                     out: Stereo::new(BLOCK),
                     extras: t.outputs.iter().map(|_| Stereo::new(BLOCK)).collect(),
+                    faders: t.outputs.iter().map(|_| bare_fader(t, p, bank, setup)).collect(),
+                    rides: Vec::new(),
                     quiet: true,
                     mend: Mend::default(),
                 }
@@ -538,14 +595,20 @@ impl Graph {
         if !soloed.contains(&true) {
             return;
         }
-        let (up, down) = (along(routes, &soloed, true), along(routes, &soloed, false));
+        // A soloed track is heard through the strips its instrument's other outputs go to, too.
+        let alone = |x: &Input| matches!(x.from, From::Extra(t, _) if soloed[t]);
+        let fed: Vec<bool> = self.nodes.iter().zip(&soloed).map(|(n, s)| *s || n.inputs.iter().any(alone)).collect();
+        let (up, down) = (along(routes, &soloed, true), along(routes, &fed, false));
         let master = self.nodes.len() - 1;
         self.nodes.iter_mut().for_each(|n| n.heard = false);
         self.nodes[master].heard = true;
         for i in 0..self.nodes.len() {
             for x in 0..self.nodes[i].inputs.len() {
                 let from = self.nodes[i].inputs[x].from;
-                let open = from.raw() || down[from.strip()] || up[i];
+                let open = match from {
+                    From::Extra(t, _) => soloed[t] || up[i],
+                    _ => from.raw() || down[from.strip()] || up[i],
+                };
                 let input = &mut self.nodes[i].inputs[x];
                 input.open = open;
                 input.level = if open { input.level } else { 0.0 };
@@ -565,6 +628,11 @@ impl Graph {
                     s.lanes.push(lane);
                 }
                 continue;
+            }
+            if id.slot == Slot::Strip
+                && let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip && !s.faders.is_empty())
+            {
+                s.rides.push(lane.clone());
             }
             let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) else { continue };
             let before = match id.slot {
@@ -650,8 +718,9 @@ impl Graph {
     pub fn seek(&mut self, pos: u64) {
         for s in &mut self.sources {
             s.cursor = s.events.partition_point(|e| e.at < pos);
+            s.hush_notes();
+            s.keys.hush();
         }
-        self.all_off();
     }
 
     /// Jumps from the loop's end `b` back to its start `a`, leading out of clips it cuts through; one that ends or
@@ -676,35 +745,38 @@ impl Graph {
         self.sources.iter_mut().for_each(|s| s.chase(pos));
     }
 
-    fn source_mut(&mut self, track: u16) -> Option<&mut Box<dyn Instrument>> {
-        self.sources.iter_mut().find(|s| s.id == track)?.play.as_mut().map(|p| &mut p.0)
+    fn source_mut(&mut self, track: u16) -> Option<&mut Source> {
+        self.sources.iter_mut().find(|s| s.id == track)
     }
 
+    /// A key played live, from the next frame on: through the track's chord and arpeggio.
     pub fn note(&mut self, track: u16, key: u8, velocity: f32) {
         if let Some(s) = self.source_mut(track) {
-            if velocity > 0.0 { s.note_on(key, velocity) } else { s.note_off(key) }
+            if velocity > 0.0 { s.keys.press(key, velocity) } else { s.keys.release(key, true) }
+        }
+    }
+
+    /// A key let go that no arpeggio is to hold on.
+    pub fn let_go(&mut self, track: u16, key: u8) {
+        if let Some(s) = self.source_mut(track) {
+            s.keys.release(key, false);
         }
     }
 
     pub fn expression(&mut self, track: u16, key: u8, bend: f32, pressure: f32, slide: f32) {
-        if let Some(s) = self.source_mut(track) {
-            s.expression(key, bend, pressure, slide);
+        if let Some(Source { keys, wheels, play: Some((i, _)), .. }) = self.source_mut(track) {
+            keys.moved(key, [bend, pressure, slide], |key, moves| {
+                wheels.moves[usize::from(key & 127)] = moves;
+                wheels.tell(i.as_mut(), key);
+            });
         }
     }
 
-    pub fn all_off(&mut self) {
-        for s in &mut self.sources {
-            s.held = 0;
-            if let Some((i, _)) = &mut s.play {
-                i.all_off();
-            }
-        }
-    }
-
-    /// The music stopped: every note let go, pedals too.
+    /// The music stopped: every note let go, pedals and arpeggios too.
     pub fn quiet(&mut self) {
         for s in &mut self.sources {
             s.held = 0;
+            s.keys.clear();
             if let Some((i, _)) = &mut s.play {
                 i.quiet();
             }
@@ -721,6 +793,9 @@ impl Graph {
             _ => {
                 if let Some(n) = self.nodes.iter_mut().find(|n| n.strip.id == id.strip) {
                     turn(&mut n.strip, id, v);
+                }
+                if let Some(s) = self.sources.iter_mut().find(|s| s.id == id.strip) {
+                    s.ride(id, v);
                 }
             }
         }
@@ -930,21 +1005,29 @@ fn transport(tempo: &TempoMap, clock: Clock, offset: usize, late: usize) -> Tran
 }
 
 /// Plays the note `e` starts, with its own bend, modulation and pan.
-fn start(src: &mut dyn Instrument, e: &Event) {
+fn start(src: &mut dyn Instrument, wheels: &mut Wheels, e: &Event) {
     src.note_on(e.key, e.velocity);
-    if e.bend != 0.0 || e.modulation != 0.0 {
-        src.expression(e.key, e.bend, 0.0, e.modulation);
-    }
+    wheels.strike(src, e.key, [e.bend, 0.0, e.modulation]);
     if e.pan != 0.0 {
         src.pan(e.key, e.pan);
     }
 }
 
 impl Source {
+    /// Turns a knob of the track's strip for the outputs that go elsewhere, which only its fader reaches.
+    fn ride(&mut self, id: ParamId, v: f32) {
+        if id.slot == Slot::Strip {
+            self.faders.iter_mut().for_each(|f| f.set(id.index, v));
+        }
+    }
+
     /// Turns a knob of its instrument, or of the shape around that.
     fn set(&mut self, id: ParamId, v: f32) {
         let Some((i, _)) = &mut self.play else { return };
         let k = usize::from(id.index);
+        if id.slot == Slot::Source && id.index >= WHEEL {
+            return self.wheels.turn(i.as_mut(), k - usize::from(WHEEL), v);
+        }
         let kept = if id.slot == Slot::Shape {
             i.shape(k, v);
             self.shape.get_mut(k)
@@ -962,7 +1045,7 @@ impl Source {
         let end = clock.pos + n as u64;
         let from = clock.heard(0, self.late);
         !self.mend.still()
-            || self.play.as_ref().is_some_and(|(i, _)| !i.idle())
+            || self.play.as_ref().is_some_and(|(i, _)| !i.idle() || self.keys.busy())
             || clock.playing
                 && (self.events.get(self.cursor).is_some_and(|e| e.at < end)
                     || self.spans.iter().take_while(|s| s.start < end).any(|s| s.end > from))
@@ -974,6 +1057,7 @@ impl Source {
                 self.hush(BLOCK);
                 self.quiet = true;
             }
+            self.wheels.struck = 0;
             return;
         }
         self.hush(n);
@@ -990,9 +1074,20 @@ impl Source {
             if let Some((i, _)) = &mut self.play {
                 i.transport(transport(tempo, clock, from, 0));
             }
-            self.notes(clock, from, to);
+            self.notes(tempo, clock, from, to);
             if clock.playing {
                 self.clips(clock.heard(from, self.late), from, to);
+            }
+            for i in 0..self.rides.len() {
+                let at = clock.playing.then(|| tempo.tick_at(clock.heard(from, self.late) as f64));
+                if let Some(v) = at.and_then(|tick| self.rides[i].step(tick)) {
+                    self.ride(self.rides[i].param, v);
+                }
+            }
+            for (x, f) in self.extras.iter_mut().zip(&mut self.faders) {
+                std::mem::swap(x, &mut f.buf);
+                f.fader(from..to, true);
+                std::mem::swap(x, &mut f.buf);
             }
         }
         self.mend.run(&mut self.out.l[..n], &mut self.out.r[..n]);
@@ -1007,18 +1102,43 @@ impl Source {
         self.extras.iter_mut().chain([&mut self.out]).for_each(|s| s.clear(n));
     }
 
-    /// The frames `from..to` of the instrument, each note at its exact frame.
-    fn notes(&mut self, clock: Clock, mut from: usize, to: usize) {
+    /// Lets every note of the instrument go.
+    fn hush_notes(&mut self) {
+        self.held = 0;
+        if let Some((i, _)) = &mut self.play {
+            i.all_off();
+        }
+    }
+
+    /// The frames `from..to` of the instrument, each note at its exact frame: the written ones and those the keys
+    /// played live make.
+    fn notes(&mut self, tempo: &TempoMap, clock: Clock, mut from: usize, to: usize) {
         let Some((src, _)) = &mut self.play else { return };
-        let end = clock.pos + to as u64;
-        while let Some(e) = self.events.get(self.cursor).filter(|e| clock.playing && e.at < end) {
-            let at = (e.at.saturating_sub(clock.pos) as usize).clamp(from, to);
+        let (first, end) = (from, clock.pos + to as u64);
+        let busy = self.keys.busy();
+        let now = Now { tempo, clock, from, frames: to - from };
+        let mut live = busy.then(|| self.keys.play(&now)).into_iter().flatten().peekable();
+        loop {
+            let e = self.events.get(self.cursor).filter(|e| clock.playing && e.at < end);
+            let at = e.map(|e| (e.at.saturating_sub(clock.pos) as usize).clamp(from, to));
+            let key = live.next_if(|d| at.is_none_or(|at| first + d.at < at));
+            let Some(at) = key.map(|d| first + d.at).or(at) else { break };
             if at > from {
                 src.render_split(&mut self.out, &mut self.extras, from..at);
                 from = at;
             }
+            if let Some(d) = key {
+                if d.velocity > 0.0 {
+                    src.note_on(d.key, d.velocity);
+                    self.wheels.strike(src.as_mut(), d.key, d.moves);
+                } else {
+                    src.note_off(d.key);
+                }
+                continue;
+            }
+            let Some(e) = e else { break };
             if e.velocity > 0.0 {
-                start(src.as_mut(), e);
+                start(src.as_mut(), &mut self.wheels, e);
                 self.held |= 1 << (e.key & 127);
             } else {
                 if e.release != 0.5 {
@@ -1049,7 +1169,7 @@ impl Source {
         for e in self.events[..self.cursor].iter().rev().take(CHASED) {
             let bit = 1 << (e.key & 127);
             if seen & bit == 0 && e.velocity > 0.0 && e.at < pos {
-                start(src.as_mut(), e);
+                start(src.as_mut(), &mut self.wheels, e);
                 self.held |= bit;
             }
             seen |= bit;
@@ -1065,6 +1185,7 @@ impl Source {
         if !(pos == was && a.clone().count() == b.clone().count() && a.zip(b).all(|(a, b)| a.same(b))) {
             self.mend.cut();
         }
+        self.faders.iter_mut().zip(&mut old.faders).for_each(|(f, o)| f.adopt(o));
         self.voices(old);
     }
 
@@ -1074,12 +1195,17 @@ impl Source {
             old.quiet = true;
         }
         let same = matches!((&self.play, &old.play), (Some((_, a)), Some((_, b))) if a == b);
+        std::mem::swap(&mut self.keys, &mut old.keys);
+        self.keys.take_up(old.keys.figure(), same);
         if !same {
             return;
         }
         // A plugin that has loaded since runs on behind the new hold on it, which knows its delay.
         if self.late == old.late {
             std::mem::swap(&mut self.play, &mut old.play);
+            std::mem::swap(&mut self.wheels, &mut old.wheels);
+            // A line that still turns one does so before the next sound.
+            (0..2).for_each(|w| self.set(ParamId::new(self.id, Slot::Source, WHEEL + w), 0.0));
         }
         for i in 0..self.values.len() {
             if self.values[i] != old.values[i] {
@@ -1574,6 +1700,43 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn keys_held_live_run_through_the_loop_and_an_edit_and_stop_with_the_song() {
+        use crate::figure::{Arp, Arpeggio, Figure, Tones};
+        let mut p = Project::new("Arp");
+        let bank = bank();
+        let t = p.add_track("Pluck", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        let gate = 0.25;
+        p.track_mut(t).unwrap().figure.arp = Arpeggio { order: Arp::Up, step: PPQ, gate, ..Arpeggio::default() };
+        p.looped = Some((0, 2 * PPQ));
+        let (s, mut e) = live(&p, &bank);
+        s.send(Command::Looping(true));
+        s.note(t, 60, 0.9);
+        // A beat is 24,000 frames at 120 BPM: a note starts on each, round the loop too.
+        let loud = |out: &[f32]| out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        for beat in 0..5 {
+            let out = crate::rt_guard::assert_no_alloc(|| e.step(1));
+            assert_eq!(out, 1);
+            let out = play(&mut e, 23_999);
+            assert!(loud(&out[..4000]) > 0.05, "beat {beat} plays");
+            assert!(loud(&out[23_000..]) < loud(&out[..4000]) * 0.2, "and ends");
+        }
+        // A chord put on the channel is heard in the keys already held.
+        let figure = &mut p.track_mut(t).unwrap().figure;
+        *figure = Figure { arp: Arpeggio { order: Arp::Chord, ..figure.arp }, ..*figure };
+        figure.chord.on = [Tones::new(vec![0, 7]); 12];
+        s.load(&p, &bank);
+        play(&mut e, 1000);
+        assert!(!quiet(&e, t));
+        s.stop();
+        play(&mut e, 96_000);
+        assert!(quiet(&e, t), "nothing goes on once stopped");
+        s.play();
+        play(&mut e, 48_000);
+        assert!(quiet(&e, t), "nor comes back");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
     fn a_channel_deleted_while_it_sounds_does_not_click() {
         let mut p = Project::new("Cut");
         let bank = bank();
@@ -1675,6 +1838,45 @@ mod tests {
         assert_eq!((e.position(), s.telemetry().sample()), (0, 6000 - late), "back at the start, the end still heard");
         play(&mut e, 480);
         assert_eq!(s.telemetry().sample(), 480 - late);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn the_wheels_bend_a_note_that_sounds_and_let_it_go_when_their_line_goes() {
+        let mut p = Project::new("Wheel");
+        let bank = bank();
+        let pat = p.add_pattern("A", 16 * PPQ, vec![Note::new(0, 16 * PPQ, 69, 0.8)]);
+        let t = p.add_track("A", TrackSource::Instrument(InstrumentSpec::new(Kind::Synth)));
+        p.track_mut(t).unwrap().clips.push(Clip::pattern(0, 16 * PPQ, pat));
+        // Where the sound comes round again over a tenth of a second, in Hz.
+        let pitch = |out: &[f32]| {
+            let near = |lag: usize| (0..4800).map(|i| (out[i] - out[i + lag]).abs()).sum::<f32>();
+            let lags = 40..160;
+            let low = lags.clone().map(near).fold(f32::MAX, f32::min);
+            let high = lags.clone().map(near).fold(0.0, f32::max);
+            48_000.0 / lags.clone().find(|&l| near(l) < low + (high - low) * 0.1).unwrap() as f32
+        };
+        let plain = {
+            let (_s, mut e) = live(&p, &bank);
+            pitch(&play(&mut e, 48_000)[24_000..])
+        };
+        // The channel's goes up an octave from beat 2 to 3, the song's down five semitones at beat 6.
+        let mut q = p.clone();
+        for (wheel, points) in [(WHEEL, [(2 * PPQ, 0.0), (3 * PPQ, 12.0)]), (WHEEL + 1, [(0, 0.0), (6 * PPQ, -5.0)])] {
+            let mut lane = Lane::new(ParamId::new(t, Slot::Source, wheel));
+            points.iter().for_each(|&(at, v)| lane.put(at, v));
+            lane.points[0].ease = if wheel == WHEEL { Ease::LINE } else { Ease::Hold };
+            q.track_mut(t).unwrap().strip.automation.push(lane);
+        }
+        let (s, mut e) = live(&q, &bank);
+        let out = play(&mut e, 192_000);
+        for (at, by) in [(24_000, 0.0), (96_000, 12.0), (168_000, 7.0)] {
+            let (got, want) = (pitch(&out[at..]), plain * 2.0f32.powf(by / 12.0));
+            assert!((got / want).log2().abs() < 0.04, "at {at}: {got} Hz for {want}");
+        }
+        assert!(s.load(&p, &bank));
+        let got = pitch(&play(&mut e, 24_000)[12_000..]);
+        assert!((got / plain).log2().abs() < 0.04, "back at its own key: {got} Hz");
     }
 
     #[test]

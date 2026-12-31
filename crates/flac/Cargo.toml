@@ -1,0 +1,13 @@
+[package]
+name = "sugar-flac"
+description = "A FLAC encoder (stereo, 16 and 24 bit)."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false
+
+[dev-dependencies]
+symphonia = { version = "0.6", default-features = false, features = ["flac"] }
+
+[lints]
+workspace = true

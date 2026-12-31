@@ -14,6 +14,7 @@ use djsugar_studio::pitch::{self, Sung};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
+use super::sound_shelf::Shelf;
 use super::{BODY, Cr, Create, LABEL, ROW, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, kit, say};
 use crate::create::look;
 use crate::create::sound::{Edit, Heard, Slicing, hear, key_shift};
@@ -34,6 +35,13 @@ pub enum Sp {
     /// One of the user's own sounds, and the corner that forgets it.
     Own(u16),
     Forget(u16),
+    /// The tags opened under the bar or shut, one of them asked for or no longer, and all that narrows the list let go.
+    Tags,
+    Tag(u8),
+    Mine(u8),
+    Clear,
+    /// A tag of the player's own taken off the open preset.
+    Untag(u8),
     /// The previous or next preset.
     Step(i8),
     Hear,
@@ -60,6 +68,10 @@ pub enum Sp {
     ToNotes,
     /// The notes heard in the sample as a multi-sample on a new channel, each on its own key.
     ToKeys,
+    /// The drum put on the song's root note, or back where it was made.
+    InKey,
+    /// The instrument's note kept as audio on a new channel.
+    ToAudio,
     /// The library song picked, split into stems that become channels.
     Stems,
 }
@@ -87,6 +99,9 @@ const TUNE_MOST: f32 = 120.0;
 
 type Split = Result<Vec<(String, PathBuf)>, String>;
 
+/// A sample's page at least this tall has its knobs under it, and its waveform is at most this tall.
+const KNOBS_UNDER: f32 = 600.0;
+const WAVE_MOST: f32 = 400.0;
 /// Peaks drawn across the waveform.
 const PEAKS: usize = 400;
 /// Milliseconds a fade steps by, and decibels the gain does.
@@ -100,13 +115,17 @@ pub struct Panel {
     heard: Option<(usize, u8, Option<Instant>)>,
     /// The preset grid as last drawn, how far it is scrolled, and whether the open preset is to be brought into it.
     grid: Rect,
-    scroll: f32,
+    pub(super) scroll: f32,
     find: bool,
     /// The player's own sounds by name, and the count of the browser's changes they were read at.
     own: Option<(u32, Vec<(String, PathBuf)>)>,
+    pub(super) shelf: Shelf,
     look: Option<Look>,
     looking: Option<Arc<Mutex<Option<Look>>>>,
     split: Option<(String, Arc<Mutex<Option<Split>>>)>,
+    pub(super) keeping: Option<super::sound_keep::Keeping>,
+    /// The drum last put in key: its channel's id, where that left its pitch, and where it was.
+    pub(super) keyed: Option<(u16, f32, f32)>,
     wave: Rect,
     /// The trim edge a drag on the waveform holds: start or end.
     holding_end: bool,
@@ -120,12 +139,12 @@ impl std::fmt::Debug for Panel {
 
 impl Panel {
     pub fn busy(&self) -> bool {
-        self.heard.is_some() || self.looking.is_some() || self.split.is_some()
+        self.heard.is_some() || self.looking.is_some() || self.split.is_some() || self.keeping.is_some()
     }
 }
 
 /// The preset a sound is, if one.
-fn preset_of(s: &Sound) -> Option<usize> {
+pub(super) fn preset_of(s: &Sound) -> Option<usize> {
     match s {
         Sound::Preset(n) => Some(usize::from(*n)),
         _ => None,
@@ -136,8 +155,12 @@ fn family_index(f: Family) -> u8 {
     Family::ALL.iter().position(|g| *g == f).unwrap_or(0) as u8
 }
 
-/// What `Panel::family` is while the favourites are shown.
+/// What `Panel::family` is while the favourites are shown, and while every family is.
 const STARRED: u8 = Family::ALL.len() as u8;
+const EVERY: u8 = STARRED + 1;
+
+/// Under this tall, the presets' page shows its tags or its presets, not both.
+const SMALL_PAGE: f32 = 420.0;
 
 /// What the browser stars preset `n` under.
 fn star_key(n: usize) -> Option<String> {
@@ -213,14 +236,19 @@ impl Create {
 
     /// Plays the open channel's sound once it is built.
     pub(super) fn audition(&mut self) {
-        let key = match &self.project.channels[self.channel].sound {
+        let key = self.audition_key();
+        self.sound_key(key);
+    }
+
+    /// The key the open channel's sound is best heard at.
+    pub(super) fn audition_key(&self) -> u8 {
+        match &self.project.channels[self.channel].sound {
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].audition_key(),
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
             Sound::Sample(..) => self.project.channels[self.channel].step_key(),
-            Sound::Kit(_) => self.pads.key(),
+            Sound::Kit(_) => self.pad_key(),
             _ => 60,
-        };
-        self.sound_key(key);
+        }
     }
 
     /// Plays `key` on the open channel at the next frame, letting go of the one still heard.
@@ -264,9 +292,15 @@ impl Create {
             // Picked when the finger lifts, so the grid can be dragged along.
             Sp::Preset(_) => self.grab = Some(super::Grab::Level(self.panel.scroll)),
             Sp::Step(by) => {
-                let at = preset_of(&self.project.channels[ch].sound).map_or(0, |i| i as i32 + i32::from(by));
-                self.set_preset(s, at.rem_euclid(PRESETS.len() as i32) as usize);
+                // Through those listed, round from the last to the first.
+                let all = self.listed();
+                let at = preset_of(&self.project.channels[ch].sound).and_then(|n| all.iter().position(|k| *k == n));
+                let at = at.map_or(if by > 0 { 0 } else { -1 }, |i| i as i32 + i32::from(by));
+                if let Some(&n) = all.get(at.rem_euclid(all.len().max(1) as i32) as usize) {
+                    self.set_preset(s, n);
+                }
             }
+            Sp::Tags | Sp::Tag(_) | Sp::Mine(_) | Sp::Clear | Sp::Untag(_) => self.shelf_press(s, t),
             Sp::Hear => {
                 self.start(s);
                 self.audition();
@@ -284,6 +318,11 @@ impl Create {
             }
             Sp::Stems => self.split_picked(s),
             Sp::Tune => self.tune_by_ear(s),
+            Sp::InKey => {
+                self.start(s);
+                self.drum_in_key();
+            }
+            Sp::ToAudio => self.keep_note(s),
             Sp::ToNotes => self.tune_to_notes(s),
             Sp::ToKeys => match own_dir("maps") {
                 Some(dir) => self.tune_to_keys(s, &dir),
@@ -295,6 +334,7 @@ impl Create {
                 self.edit();
                 self.project.channels[ch].sound = Sound::Table(path);
                 self.project.channels[ch].knobs.clear();
+                self.wave_open();
                 self.start(s);
                 self.audition();
             }
@@ -354,6 +394,17 @@ impl Create {
     fn stars(&mut self) -> Vec<u16> {
         let names = self.browser.kept().stars.iter().filter_map(|s| s.strip_prefix("sound "));
         names.filter_map(|n| PRESETS.iter().position(|p| p.name == n)).map(|i| i as u16).collect()
+    }
+
+    /// The presets of the family shown, or the favourites, before anything narrows them.
+    pub(super) fn family_presets(&mut self) -> Vec<usize> {
+        match self.panel.family {
+            STARRED => self.stars().iter().map(|k| usize::from(*k)).collect(),
+            f => match Family::ALL.get(usize::from(f)) {
+                Some(family) => djsugar_studio::instrument::presets::of(*family).map(|p| p.0).collect(),
+                None => (0..PRESETS.len()).collect(),
+            },
+        }
     }
 
     /// The preset grid moved along by `dy` from where it was scrolled to `from`.
@@ -481,17 +532,34 @@ impl Create {
     fn tune_to_keys(&mut self, s: &mut State, dir: &Path) {
         let Some(Sound::Sample(path, _)) = self.project.channels.get(self.channel).map(|c| &c.sound) else { return };
         let Some((_, _, cuts)) = self.looked() else { return };
-        let Some(text) = ear::keys_sfz(&path.to_string_lossy(), &cuts.notes) else {
-            return say(s, "No notes apart heard in it".to_owned());
-        };
         let count = ear::keys(&cuts.notes);
+        if count < 2 {
+            return say(s, "No notes apart heard in it".to_owned());
+        }
         let name = format!("{} keys", self.project.channels[self.channel].name);
         let file = (0..).map(|n| dir.join(format!("keys-{}-{n}.sfz", stamp()))).find(|f| !f.exists());
-        let Some(file) = file.filter(|f| std::fs::write(f, text).is_ok()) else {
+        let made = file.filter(|file| {
+            // Places are said with slashes whatever the system; a name the map cannot say is a copy beside it.
+            let mut from = path.to_string_lossy().into_owned();
+            if cfg!(windows) {
+                from = from.replace('\\', "/");
+            }
+            if !ear::can_name(&from) {
+                let kind = path.extension().unwrap_or_default();
+                let own = file.with_extension(kind);
+                if std::fs::copy(path, &own).is_err() {
+                    return false;
+                }
+                from = own.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            }
+            ear::keys_sfz(&from, &cuts.notes).is_some_and(|text| std::fs::write(file, text).is_ok())
+        });
+        let Some(file) = made else {
             return say(s, "No room to keep it".to_owned());
         };
         self.edit();
         self.channel = self.project.add_channel(&name, Sound::Multi(file, 0));
+        self.project.channels[self.channel].turn(knob::LOOP_FADE, ear::FADE);
         say(s, format!("{count} notes heard, each on its key on {name}"));
         self.audition();
     }
@@ -572,6 +640,7 @@ impl Create {
             }
         }
         self.look_tick();
+        self.keep_tick(s);
         let Some((title, slot)) = &self.panel.split else { return };
         let Some(got) = slot.lock().ok().and_then(|mut g| g.take()) else { return };
         let title = title.clone();
@@ -655,11 +724,22 @@ impl Create {
             x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
         }
         x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
+        x = self.keep_chips(p, s, (x, y), r.x + r.w - 192.0);
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
         self.knobs_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        // Beside the knobs, and the plugins where there are any.
+        let beside = if cfg!(any(target_os = "android", target_os = "ios")) { 2.0 } else { 3.0 };
+        self.wave_chip(p, s, Rect::new(r.x + r.w - 92.0 * beside, y, 84.0, 36.0));
         let body = Rect::new(r.x, y + 46.0, r.w, r.h - 50.0);
+        if self.wave_shown() {
+            return self.wave_page(p, s, body);
+        }
+        self.hardware_chip(p, s, Rect::new(r.x + r.w - 92.0, y, 84.0, 36.0));
+        if self.hardware_shown() {
+            return self.hardware(p, s, body);
+        }
         if self.knobs_shown() {
             return self.synth_panel(p, s, body);
         }
@@ -673,33 +753,33 @@ impl Create {
     fn presets(&mut self, p: &mut Painter, s: &mut State, r: Rect) {
         let current = preset_of(&self.project.channels[self.channel].sound);
         let (mut x, mut y) = (r.x + 8.0, r.y);
-        for (i, f) in Family::ALL.iter().enumerate() {
-            let w = (p.text_width(LABEL, f.name()) + 24.0).max(TOUCH + 8.0);
+        for (i, name) in [(EVERY, "All")].into_iter().chain((0..).zip(Family::ALL.map(Family::name))) {
+            let w = (p.text_width(LABEL, name) + 24.0).max(TOUCH + 8.0);
             if x + w > r.x + r.w - 8.0 {
                 (x, y) = (r.x + 8.0, y + 42.0);
             }
-            x = chip(
-                p,
-                s,
-                Rect::new(x, y, w, 36.0),
-                f.name(),
-                self.panel.family == i as u8,
-                Cr::Sound(Sp::Family(i as u8)),
-            );
-            x += 6.0;
+            x = chip(p, s, Rect::new(x, y, w, 36.0), name, self.panel.family == i, Cr::Sound(Sp::Family(i))) + 6.0;
         }
-        // The favourites and the steps from preset to preset, on a row of their own where the families leave no room.
+        // The search, the tags, the favourites and the steps from preset to preset.
         let w = 48.0;
-        if x + 3.0 * w + 20.0 > r.x + r.w {
-            y += 42.0;
-        }
-        let starred = self.panel.family >= STARRED;
+        y += 42.0;
+        let starred = self.panel.family == STARRED;
         let favourites = Rect::new(r.x + r.w - 3.0 * w - 20.0, y, w, 36.0);
         chip(p, s, favourites, "", starred, Cr::Sound(Sp::Starred));
         star(p, (favourites.x + w * 0.5, y + 18.0), 8.0, starred);
         chip(p, s, Rect::new(r.x + r.w - 2.0 * w - 14.0, y, w, 36.0), "<", false, Cr::Sound(Sp::Step(-1)));
         chip(p, s, Rect::new(r.x + r.w - w - 8.0, y, w, 36.0), ">", false, Cr::Sound(Sp::Step(1)));
+        // A phone has room for the tags or for the presets.
+        let small = r.h < SMALL_PAGE;
+        self.shelf_bar(p, s, Rect::new(r.x + 8.0, y, favourites.x - r.x - 14.0, 36.0), small);
         y += 44.0;
+        if self.panel.shelf.open {
+            y = self.shelf_tags(p, s, Rect::new(r.x + 8.0, y, r.w - 16.0, r.y + r.h - y));
+            if small {
+                self.panel.grid = Rect::new(0.0, 0.0, 0.0, 0.0);
+                return;
+            }
+        }
         let stars = self.stars();
         // Big tiles, as many across as fit at a thumb's width.
         // Wider on a wide screen, where each tile also says which instrument plays it.
@@ -707,11 +787,9 @@ impl Create {
         let tw = (r.w - 16.0 - (cols - 1.0) * 6.0) / cols;
         // Whole rows only, scrolled a row at a time, over the hint's line while no preset plays here.
         let line = ROW + 6.0;
-        let all: Vec<_> = match Family::ALL.get(usize::from(self.panel.family)) {
-            Some(family) => djsugar_studio::instrument::presets::of(*family).collect(),
-            None => stars.iter().filter_map(|k| Some((usize::from(*k), PRESETS.get(usize::from(*k))?))).collect(),
-        };
-        // Among the favourites: a tile that keeps the open sound, then the user's own, then the starred.
+        let all: Vec<_> = self.listed().into_iter().filter_map(|k| Some((k, PRESETS.get(k)?))).collect();
+        // Among the favourites, with nothing narrowing them: a tile that keeps the open sound, then the user's own.
+        let starred = starred && !self.narrowed();
         let own: Vec<String> =
             if starred { self.own_sounds().iter().map(|o| o.0.clone()).collect() } else { Vec::new() };
         let lead = if starred { 1 + own.len() } else { 0 };
@@ -780,6 +858,10 @@ impl Create {
             star(p, (corner.x + TOUCH * 0.5, corner.y + corner.h * 0.5), 7.0, stars.contains(&(i as u16)));
             hit(s, corner, Target::Create(Cr::Sound(Sp::Star(i as u16))));
         }
+        if all.is_empty() && self.narrowed() {
+            let room = Rect::new(r.x, y, r.w, (low - y).min(200.0));
+            kit::empty(p, room, kit::Icon::Search, "No preset is all of that", "Take a tag off, or try fewer letters");
+        }
         let hint = match (starred && all.is_empty() && own.is_empty(), current) {
             (true, _) => "Tap a preset's star to keep it here",
             (false, None) => "Tap a preset to hear it and play it on this channel",
@@ -794,6 +876,10 @@ impl Create {
         let Some(Sound::Sample(_, e)) = self.project.channels.get(self.channel).map(|c| c.sound.clone()) else {
             return;
         };
+        // A tall page has the knobs under it too.
+        let knobs = r.h >= KNOBS_UNDER && !self.project.channels[self.channel].descs().is_empty();
+        let whole = r;
+        let r = if knobs { Rect::new(r.x, r.y, r.w, (r.h * 0.5).floor()) } else { r };
         let info = match &self.panel.look {
             Some((_, _, secs, h, _)) => {
                 let bpm = h.bpm.map_or_else(|| "no beat".to_owned(), |b| format!("{b:.0} BPM"));
@@ -805,8 +891,41 @@ impl Create {
             None => "Listening...".to_owned(),
         };
         p.text(r.x + 10.0, r.y + 12.0, SMALL, &info);
-        // The waveform: the part kept bright, slices and fades drawn over it.
-        let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, (r.h * 0.4).clamp(96.0, 180.0));
+        let slicing = format!("Slice {}", e.slicing.name().to_lowercase());
+        // A sample with one note can be put in tune by ear, one with a tune written out as notes.
+        let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
+        let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
+        let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
+        let toggles = [
+            Some(("Reverse".to_owned(), e.reverse, Sp::Reverse)),
+            Some(("Normalize".to_owned(), e.normalize, Sp::Normalize)),
+            Some(("Fit tempo".to_owned(), e.fit_tempo, Sp::FitTempo)),
+            Some(("Fit key".to_owned(), e.fit_key, Sp::FitKey)),
+            tune,
+            Some((slicing, e.slicing != Slicing::Whole, Sp::Slicing)),
+            Some(("To pattern".to_owned(), false, Sp::ToPattern)),
+            sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
+            apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
+            Some(("To synth".to_owned(), false, Sp::Table)),
+            Some(("Reset".to_owned(), false, Sp::Reset)),
+        ];
+        // Each tool's place along its row and its width, and the row.
+        let (mut x, mut row) = (8.0, 0);
+        let mut places = Vec::with_capacity(toggles.len());
+        for (label, _, t) in toggles.iter().flatten() {
+            let mark = super::mark_of(Cr::Sound(*t)).map(|m| m.0);
+            let w = kit::tool_width(p, mark, label, false).max(TOUCH);
+            if x + w > r.w - 8.0 {
+                (x, row) = (8.0, row + 1);
+            }
+            places.push((x, w, row));
+            x += w + 6.0;
+        }
+        let cols = if r.w >= 760.0 { 4 } else { 2 };
+        // The waveform: the part kept bright, slices and fades drawn over it. It leaves the tools their room.
+        let rows = (row + 1 + 4 / cols) as f32 * 42.0;
+        let high = (r.h - 20.0 - rows).clamp(TOUCH, WAVE_MOST);
+        let wave = Rect::new(r.x + 8.0, r.y + 20.0, r.w - 16.0, high);
         self.panel.wave = wave;
         kit::well(p, wave);
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
@@ -850,45 +969,20 @@ impl Create {
         }
         hit(s, wave, Target::Create(Cr::Sound(Sp::Wave)));
         let mut y = wave.y + wave.h + 6.0;
-        let slicing = format!("Slice {}", e.slicing.name());
-        // A sample with one note can be put in tune by ear, one with a tune written out as notes.
-        let tune = self.sample_note().map(|k| (format!("Tune {}", ear::name(k)), self.in_tune(), Sp::Tune));
-        let sung = self.looked().is_some_and(|l| l.2.tune.len() > 1);
-        let apart = self.looked().is_some_and(|l| ear::keys(&l.2.notes) > 1);
-        let toggles = [
-            Some(("Reverse".to_owned(), e.reverse, Sp::Reverse)),
-            Some(("Normalize".to_owned(), e.normalize, Sp::Normalize)),
-            Some(("Fit tempo".to_owned(), e.fit_tempo, Sp::FitTempo)),
-            Some(("Fit key".to_owned(), e.fit_key, Sp::FitKey)),
-            tune,
-            Some((slicing, e.slicing != Slicing::Whole, Sp::Slicing)),
-            Some(("To pattern".to_owned(), false, Sp::ToPattern)),
-            sung.then(|| ("To notes".to_owned(), false, Sp::ToNotes)),
-            apart.then(|| ("To keys".to_owned(), false, Sp::ToKeys)),
-            Some(("To synth".to_owned(), false, Sp::Table)),
-            Some(("Reset".to_owned(), false, Sp::Reset)),
-        ];
-        let mut x = r.x + 8.0;
-        for (label, on, t) in toggles.iter().flatten() {
-            let (label, on, t) = (label.as_str(), *on, *t);
-            let w = (p.text_width(LABEL, label) + 20.0).max(TOUCH);
-            if x + w > r.x + r.w - 8.0 {
-                (x, y) = (r.x + 8.0, y + 42.0);
-            }
-            x = chip(p, s, Rect::new(x, y, w, 36.0), label, on, Cr::Sound(t)) + 6.0;
+        for ((label, on, t), (x, w, row)) in toggles.iter().flatten().zip(places) {
+            chip(p, s, Rect::new(r.x + x, y + row as f32 * 42.0, w, 36.0), label, *on, Cr::Sound(*t));
         }
-        y += 42.0;
+        y += (row + 1) as f32 * 42.0;
         let steppers: [(String, Sp, Sp); 4] = [
             (format!("Pitch {:+}", e.semis), Sp::Pitch(-1), Sp::Pitch(1)),
             (format!("Fade in {} ms", e.fade_in), Sp::FadeIn(-1), Sp::FadeIn(1)),
             (format!("Fade out {} ms", e.fade_out), Sp::FadeOut(-1), Sp::FadeOut(1)),
             (format!("Gain {:+.0} dB", e.gain), Sp::Gain(-1), Sp::Gain(1)),
         ];
-        let cols = if r.w >= 760.0 { 4.0 } else { 2.0 };
-        let cw = (r.w - 16.0 - (cols - 1.0) * 8.0) / cols;
+        let cw = (r.w - 16.0 - (cols - 1) as f32 * 8.0) / cols as f32;
         for (k, (label, down, up)) in steppers.iter().enumerate() {
-            let cx = r.x + 8.0 + (k as f32 % cols) * (cw + 8.0);
-            let cy = y + (k as f32 / cols).floor() * 42.0;
+            let cx = r.x + 8.0 + (k % cols) as f32 * (cw + 8.0);
+            let cy = y + (k / cols) as f32 * 42.0;
             if cy + 36.0 > r.y + r.h {
                 break;
             }
@@ -896,6 +990,10 @@ impl Create {
             chip(p, s, Rect::new(cx + cw - TOUCH, cy, TOUCH, 36.0), "+", false, Cr::Sound(*up));
             let mid = Rect::new(cx + TOUCH, cy, cw - 2.0 * TOUCH, 36.0);
             kit::centred(p, mid, Style { colour: TEXT, ..LABEL }, label);
+        }
+        if knobs {
+            y += (4 / cols) as f32 * 42.0 + 10.0;
+            self.synth_panel(p, s, Rect::new(whole.x, y, whole.w, whole.y + whole.h - y));
         }
     }
 }
@@ -1213,7 +1311,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = state();
         let c = sample(&mut s);
-        let f = |from, to, key| ear::Found { from, to, key };
+        let f = |from, to, key| ear::Found { from, to, key, hold: None };
         looked(&mut s, Cuts { notes: vec![f(0, 9000, 48.0)], ..Cuts::default() });
         s.with_create(|c, s| c.tune_to_keys(s, &dir));
         assert_eq!(s.create.project.channels.len(), c + 1, "one note is no map");
@@ -1231,9 +1329,19 @@ mod tests {
             .collect();
         assert_ne!(files[0], files[1], "a second map does not write over the first");
         assert_eq!(s.create.project.channels[c + 1].name, "Loop keys");
+        assert_eq!(s.create.project.channels[c + 1].spec().unwrap().value(knob::LOOP_FADE), ear::FADE);
         let m = djsugar_studio::instrument::multi::from_sfz(&std::fs::read_to_string(&files[0]).unwrap(), &|_| None);
         assert_eq!(m.files, ["/x/loop.wav"]);
         assert_eq!(m.regions.iter().map(|r| r.keys).collect::<Vec<_>>(), [(0, 51), (52, 127)]);
+        // A file whose name no map can say is played from a copy.
+        let odd = dir.join("a=b.wav");
+        std::fs::write(&odd, crate::sounds::wav(2, 48_000, &[0.5; 48_000])).unwrap();
+        s.create.project.channels[c].sound = Sound::Sample(odd.clone(), Edit::default());
+        s.create.panel.look.as_mut().unwrap().0 = odd;
+        s.create.channel = c;
+        s.with_create(|c, s| c.tune_to_keys(s, &dir));
+        let Sound::Multi(file, 0) = &s.create.project.channels[c + 3].sound else { panic!() };
+        assert_eq!(crate::create::pads::load(file, 0).map(|l| (l.regions.len(), l.sounds.len())), Some((2, 1)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1274,6 +1382,64 @@ mod tests {
         for t in [Sp::Tune, Sp::ToNotes, Sp::Reset] {
             let r = drawn(&mut s, t).unwrap_or_else(|| panic!("{t:?}"));
             assert!(r.h >= 36.0 && r.w >= TOUCH && r.x + r.w <= 890.5, "{t:?}: {r:?}");
+        }
+        assert!(drawn(&mut s, Sp::ToKeys).is_none(), "no notes apart");
+        // With every tool offered, none runs into another and the steppers still have room on a small phone.
+        let f = |from, to, key| ear::Found { from, to, key, hold: None };
+        let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
+        looked(&mut s, Cuts { note: Some(66.18), tune: vec![sung(0, 60), sung(9000, 62)], notes, ..Cuts::default() });
+        let knob_of_sound = |x: &&crate::state::Hit| matches!(x.target, Target::Create(Cr::Turn(id)) if id.slot == djsugar_studio::param::Slot::Source);
+        for (w, h) in [(772.0, 360.0), (890.0, 411.0), (1600.0, 1000.0)] {
+            super::super::tests::paint_at(&mut s, w, h);
+            let all =
+                [Sp::Reverse, Sp::Tune, Sp::ToPattern, Sp::ToNotes, Sp::ToKeys, Sp::Table, Sp::Reset, Sp::Gain(1)];
+            let at =
+                all.map(|t| s.rect_of(Target::Create(Cr::Sound(t))).unwrap_or_else(|| panic!("{t:?} at {w} x {h}")));
+            for (i, a) in at.iter().enumerate() {
+                assert!(a.x + a.w <= w + 0.5 && a.y + a.h <= h + 6.5, "{:?} at {w}: {a:?}", all[i]);
+                let over = |b: &Rect| a.x + 1.0 < b.x + b.w && b.x + 1.0 < a.x + a.w && (a.y - b.y).abs() < 20.0;
+                assert!(!at[..i].iter().any(over), "{:?} at {w}: {a:?}", all[i]);
+            }
+            // A tall page has the sampler's knobs under its tools, none in their way.
+            let turns: Vec<Rect> = s.hits.iter().filter(knob_of_sound).map(|x| x.rect).collect();
+            assert_eq!(turns.is_empty(), h < 1000.0, "{w} x {h}");
+            assert!(turns.iter().all(|k| k.y >= at[7].y + at[7].h && k.y + k.h <= h), "{turns:?}");
+        }
+    }
+
+    /// The page of a sample with every tool as pictures on phones and a desktop, written where CREATE_SHOTS names.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn shots() {
+        let Ok(dir) = std::env::var("CREATE_SHOTS") else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let sizes = [("small", 2316u32, 1080u32, 3.0f32), ("phone", 2316, 1080, 2.6), ("desktop", 1920, 1080, 1.0)];
+        for (tag, w, h, scale) in sizes {
+            let mut s = state();
+            sample(&mut s);
+            let sung = |from, key| Sung { from, to: from + 9000, key, level: 1.0 };
+            let f = |from, to, key| ear::Found { from, to, key, hold: None };
+            let notes = vec![f(0, 9000, 60.0), f(9000, 18_000, 62.0)];
+            let tune = vec![sung(0, 60), sung(9000, 62)];
+            looked(&mut s, Cuts { note: Some(66.18), tune, notes, ..Cuts::default() });
+            let wave = (0..512).map(|i| (i as f32 * 0.7).sin().abs() * (1.0 - (i % 128) as f32 / 140.0));
+            s.create.panel.look.as_mut().unwrap().1 = wave.collect();
+            let mut p = Painter::new(sugar_ui::Fonts::new(include_bytes!("../../../../../res/fonts/Inter.ttf")));
+            for _ in 0..2 {
+                p.begin(scale);
+                super::super::super::paint(&mut p, &mut s, w as f32 / scale, h as f32 / scale);
+            }
+            let mut gpu = sugar_ui::Renderer::offscreen(w, h).expect("a software GPU");
+            gpu.render(&mut p, 0);
+            gpu.read(|px| {
+                let mut out = format!("P6\n{} {}\n255\n", px.width, px.height).into_bytes();
+                for row in px.bytes.chunks(px.stride).take(px.height as usize) {
+                    for c in row[..px.width as usize * 4].chunks(4) {
+                        out.extend_from_slice(&[c[2], c[1], c[0]]);
+                    }
+                }
+                std::fs::write(format!("{dir}/{tag}-sample.ppm"), out).unwrap();
+            });
         }
     }
 
