@@ -934,7 +934,9 @@ impl Create {
         let got: Vec<Surfaced> = self.midi.surfaced.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
         for (port, profile, m) in got {
             self.midi.panel.hear(&port, m);
-            if m[0] & 0xf0 == 0xe0 && self.midi.plain.remove(&port) {
+            let maps = self.maps();
+            let its_own = || self.midi.devices.map(&port, &maps).is_some_and(|x| x.message(m).is_some());
+            if m[0] & 0xf0 == 0xe0 && !its_own() && self.midi.plain.remove(&port) {
                 // Its faders send as a surface's: it was put in that mode since, and is shown everything.
                 self.midi.surfaces.forget(|p| p == port);
             }
@@ -1263,6 +1265,12 @@ mod tests {
         s.create.midi.devices.set("X-TOUCH COMPACT", |d| d.knobs = false);
         send(&mut s, "X-TOUCH COMPACT", [0xb0, 3, 127]);
         assert_eq!(volume(&s, 2), 0.0, "told to do nothing");
+        // A bend its own map has a use for is no sign of a surface.
+        let maps = s.create.midi.maps.replace(Arc::new(gear::read("name Box\nport compact\nbend ch 1 master").0));
+        s.create.midi.devices.set("X-TOUCH COMPACT", |d| d.knobs = true);
+        send(&mut s, "X-TOUCH COMPACT", [0xe0, 0, 0]);
+        assert!(s.create.midi.plain.contains("X-TOUCH COMPACT") && s.create.project.strips[0].volume == 0.0);
+        s.create.midi.maps = maps;
         // Put in its surface's mode, it is one again.
         s.create.midi.devices.set("X-TOUCH COMPACT", |d| d.knobs = true);
         assert!(s.create.midi.plain.contains("X-TOUCH COMPACT"));
