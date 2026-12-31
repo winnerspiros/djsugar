@@ -59,6 +59,8 @@ pub(crate) mod style_canvas;
 mod style_controls;
 mod style_icons;
 mod style_marks;
+mod wave;
+mod wave_draw;
 use crate::create::arrange;
 use crate::create::ideas;
 use crate::create::live::Live;
@@ -182,6 +184,8 @@ pub enum Cr {
     Rack(rack::Rk),
     /// In the SOUND section: the open channel's preset or sample edit.
     Sound(sound::Sp),
+    /// The wavetable page of the SOUND section.
+    Wave(wave::Wt),
     /// The pads, slices and multi-samples of the SOUND section.
     Pads(pads::Pd),
     /// An empty pattern's invite: the starter beat put in its steps.
@@ -326,6 +330,7 @@ pub struct Create {
     dirty: bool,
     ruler: Rect,
     panel: sound::Panel,
+    wave: Box<wave::Page>,
     pads: Box<pads::Panel>,
     editor: edit::Editor,
     rec: record::Recorder,
@@ -425,6 +430,7 @@ impl Default for Create {
             dirty: false,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
+            wave: Box::default(),
             pads: Box::default(),
             editor: edit::Editor::default(),
             rec: record::Recorder::default(),
@@ -508,6 +514,7 @@ impl Create {
             || self.list.stems.is_some()
             || self.list.hits.is_some()
             || self.panel.busy()
+            || self.wave.busy()
             || self.shell_moves()
             || self.pads.busy()
             || self.desk.busy()
@@ -729,6 +736,7 @@ impl Create {
         }
         self.aim_keys();
         self.sound_tick(s);
+        self.wave_tick(s);
         self.roll_tick();
         self.roll_heard(s);
         self.pads_tick(s);
@@ -767,6 +775,7 @@ impl Create {
         match t {
             Cr::Roll(t) => self.roll_press(s, t),
             Cr::Sound(t) => self.sound_press(s, t),
+            Cr::Wave(t) => self.wave_press(s, t),
             Cr::Rack(t) => self.rack_press(s, t),
             Cr::Pads(t) => self.pads_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
@@ -991,6 +1000,7 @@ impl Create {
             (Cr::Roll(t), _) => self.roll_drag(t, x, y),
             (Cr::Shell(t), _) => self.shell_drag(t, (dx, dy)),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
+            (Cr::Wave(t), _) => self.wave_drag(t, (x, y)),
             (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
@@ -1034,6 +1044,10 @@ impl Create {
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         if let Cr::Mix(m) = t {
             self.mix_release(m, still);
+            return true;
+        }
+        if let Cr::Wave(t) = t {
+            self.wave_release(s, t, still);
             return true;
         }
         if self.rack_release(s, t, still) {
@@ -1112,7 +1126,7 @@ impl Create {
             Key::Char('s') if m.ctrl => self.save(s),
             Key::Escape if self.files => self.files = false,
             Key::Char('l') if !m.ctrl => self.press(s, Cr::Mode),
-            Key::Escape if self.fx_back(s) => {}
+            Key::Escape if self.wave_back() || self.fx_back(s) => {}
             _ if self.section == MIXER && self.mix_key(s, key, m) => {}
             Key::Delete | Key::Backspace => self.delete(),
             Key::Char(c @ '1'..='5') if !m.ctrl => self.section = c as u8 - b'1',
@@ -1131,6 +1145,8 @@ impl Create {
         if self.rack_wheel(x, y, dy)
             || self.ed_wheel(x, y, dy, m.ctrl)
             || self.pads_wheel(x, y, dy)
+            || self.wave_wheel(dy)
+            || self.strip_wheel(x, y, dy)
             || self.sound_wheel(x, y, dy)
             || self.section == MIXER && self.mix_wheel(x, y, dy)
         {
@@ -1491,7 +1507,7 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         Sound::Studio(_) => (Icon::Sound, kit::NOTE, "Synth"),
         Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
         Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
-        Sound::Table(_) => (Icon::Bass, kit::NOTE, "Table"),
+        Sound::Table(_) | Sound::Wave(_) => (Icon::Bass, kit::NOTE, "Table"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
