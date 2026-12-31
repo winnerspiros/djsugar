@@ -8,6 +8,7 @@ use djsugar_studio::automation::Ease;
 use sugar_layout::Rect;
 use sugar_ui::Painter;
 
+use super::view::LEVEL;
 use super::{Grab, Op, PARS, Par, Session, Want, kit};
 use crate::sugar::fade;
 
@@ -54,7 +55,7 @@ impl Session {
 
     /// Where the handles stand now: over the levels alone, with nothing being drawn and room between them.
     pub(super) fn handles(&self) -> Option<[(f32, f32); 2]> {
-        if self.tab != 1 || self.drawing_level.is_some() || self.spectral || self.doc().is_empty() {
+        if self.tab != LEVEL || self.drawing_level.is_some() || self.spectral || self.doc().is_empty() {
             return None;
         }
         let r = self.span();
@@ -100,7 +101,7 @@ impl Session {
 
     /// Lets the handle go, and fades what it was pulled over.
     pub(super) fn drop_fade(&mut self) {
-        if let Some((out, span)) = self.drawn_in() {
+        if let Some((out, span)) = self.drawn_in().filter(|_| self.job.is_none()) {
             let want = if self.first { Want::Try } else { Want::Apply };
             self.work_on(Op::Fade(self.fade(out)), want, span);
         }

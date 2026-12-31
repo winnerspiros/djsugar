@@ -603,9 +603,13 @@ impl Create {
         let taking = self.rec.span();
         let counts = self.count_in && (self.recording || taking.is_some());
         let lead = if starting && counts { self.project.bar_steps() } else { 0 };
-        // The song goes round its loop region, a pattern round the part of it the piano roll loops.
-        let region = if self.what() == What::Song { taking.or(self.project.looped) } else { self.roll_looped() };
-        Plan { region, from: self.cursor, click: self.click, lead }
+        Plan {
+            region: taking.or(self.project.looped),
+            from: self.cursor,
+            click: self.click,
+            lead,
+            part: self.roll.part,
+        }
     }
 
     /// The words typed now: a new name, else the browser's search.
@@ -652,6 +656,16 @@ impl Create {
         }
         if let Named::File(list, i) = what {
             return self.file_renamed(list, i, name);
+        }
+        // A value looked at and left as it is shown is not rounded to that, nor is a clip given its pattern's name.
+        let shown = match what {
+            Named::Value(id) => self.knob_value(id),
+            Named::Song(t) => self.song_value(t),
+            Named::Clip(i) if i < self.project.clips.len() => Some(self.clip_name(i)),
+            _ => None,
+        };
+        if shown.as_deref() == Some(name) {
+            return;
         }
         self.edit();
         let slot = match what {
@@ -854,9 +868,10 @@ impl Create {
         let what = self.what();
         let (click, plan) = (self.click, self.plan(false));
         if let Some(live) = &mut self.live {
-            // Only the click follows while playing: the start and count-in hold until the next play.
+            // Only the click and the pattern's part follow while playing: the start and count-in hold until the next
+            // play.
             let held = if live.playing() { live.planned() } else { plan };
-            live.plan(Plan { click, ..held });
+            live.plan(Plan { click, part: plan.part, ..held });
         }
         if let Some(moved) = self.live.as_mut().and_then(|l| l.plugin_windows(&self.project)) {
             if moved.edit {
@@ -1463,7 +1478,8 @@ impl Create {
         let (strip, h) = if room >= 3.0 * TOUCH {
             (Rect::new(x + tw + kit::S2, y, room, TOUCH), row)
         } else {
-            (Rect::new(r.x + kit::S2, y + row, r.w - 2.0 * kit::S2, TOUCH), 2.0 * row)
+            let h = if self.has_tools() { 2.0 * row } else { row };
+            (Rect::new(r.x + kit::S2, y + row, r.w - 2.0 * kit::S2, TOUCH), h)
         };
         p.rect(r.x, r.y, r.w, h, 0.0, kit::INK2);
         p.rect(r.x, r.y + h - 1.0, r.w, 1.0, 0.0, kit::INK0);
@@ -1478,6 +1494,16 @@ impl Create {
         kit::tool(p, s, more, (Some(Icon::More), "More"), look, Target::Create(Cr::More));
         self.bars.strip = Some(strip);
         Rect::new(r.x, r.y + h, r.w, r.h - h)
+    }
+
+    /// Whether what is open has a row of tools: a phone held upright keeps room for them only then.
+    fn has_tools(&self) -> bool {
+        match self.section {
+            _ if self.files => false,
+            RACK | PIANO | SONG => true,
+            MIXER => self.insert.is_none_or(|(i, _)| i >= self.project.strips.len()),
+            _ => self.editing(),
+        }
     }
 
     /// Play, solid in its own green while the studio runs.
@@ -2031,7 +2057,17 @@ impl State {
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves; the piano roll has its own.
     pub(crate) fn create_key(&mut self, key: Key, m: Mods) -> bool {
-        self.view == View::Create && self.with_create(|c, s| c.key(s, key, m))
+        self.view == View::Create
+            && self.with_create(|c, s| {
+                let now = |c: &Create| (c.history.depth(), c.project.clips.len());
+                let was = now(c);
+                let done = c.key(s, key, m);
+                // What the mouse holds of the song may be gone or elsewhere: it lets go.
+                if c.list.hold.is_some() && now(c) != was {
+                    (c.list.hold, c.touch.lane_edit) = (None, false);
+                }
+                done
+            })
     }
 }
 
@@ -2096,6 +2132,29 @@ mod tests {
                 let r = s.rect_of(Target::Create(t)).unwrap_or_else(|| panic!("{t:?} at {w}"));
                 assert!(r.w >= TOUCH && r.x + r.w <= w + 0.5, "{t:?} at {w}: {r:?}");
             }
+        }
+    }
+
+    /// A phone held upright keeps a row for tools on the pages that draw some, and gives it to the others.
+    #[test]
+    fn a_page_without_tools_has_no_empty_row_for_them() {
+        let mut s = State::new(None, |_| None, None, 48_000);
+        s.view = View::Create;
+        s.create.project = crate::create::template(3);
+        for (section, insert, files) in [
+            (RACK, None, false),
+            (PIANO, None, false),
+            (SONG, None, false),
+            (MIXER, None, false),
+            (MIXER, Some((0, 0)), false),
+            (SOUND, None, false),
+            (BROWSE, None, false),
+            (RACK, None, true),
+        ] {
+            (s.create.section, s.create.insert, s.create.files) = (section, insert, files);
+            paint_at(&mut s, 412.0, 915.0);
+            let drawn = s.create.bars.strip.is_none();
+            assert_eq!(s.create.has_tools(), drawn, "section {section}, effect {insert:?}, files {files}");
         }
     }
 

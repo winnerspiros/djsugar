@@ -1,8 +1,8 @@
 //! A drum bus in one slot: the hit sharpened, the kit glued, dirtied, brightened, clipped and given a room.
 
+use super::chain::{level, pedal, play, start};
 use super::kit::Glide;
 use super::presets::Preset;
-use super::rig::pedal;
 use super::{
     Block, CLIP_PARAMS, COMP_PARAMS, Clipper, Compressor, Effect, HEAT_PARAMS, Heat, REVERB_PARAMS, Reverb,
     TILT_PARAMS, TRANSIENT_PARAMS, Tilt, Transient, store,
@@ -71,13 +71,7 @@ impl Drums {
             late: 0,
         };
         // Each part starts as it does on its own, with every knob at its start.
-        let starts: [&[Desc]; 6] =
-            [&TRANSIENT_PARAMS, &COMP_PARAMS, &HEAT_PARAMS, &TILT_PARAMS, &CLIP_PARAMS, &REVERB_PARAMS];
-        for (part, descs) in fx.parts().into_iter().zip(starts) {
-            for (i, d) in descs.iter().enumerate() {
-                part.set(i, d.default);
-            }
-        }
+        start(fx.parts(), [&TRANSIENT_PARAMS, &COMP_PARAMS, &HEAT_PARAMS, &TILT_PARAMS, &CLIP_PARAMS, &REVERB_PARAMS]);
         // The compressor lets the hits through and breathes with the beat; the dirt is the warm kind; the room is
         // small, thin below and ducked under the hits.
         for (knob, value) in [(2, 30.0), (3, 120.0)] {
@@ -121,22 +115,15 @@ impl Effect for Drums {
         self.parts().into_iter().for_each(|p| p.prepare());
     }
 
-    fn process(&mut self, b: Block<'_>) {
+    fn process(&mut self, mut b: Block<'_>) {
         let n = b.left.len();
-        let transport = b.transport;
-        let mut run = |fx: &mut dyn Effect| {
-            fx.process(Block { left: &mut *b.left, right: &mut *b.right, key: None, transport });
-        };
-        run(&mut self.hits);
-        run(&mut self.glue);
-        run(&mut self.dirt);
-        run(&mut self.tone);
-        run(&mut self.clip);
-        pedal(&mut run, &mut self.rests, &mut self.room, self.p[6]);
-        let out = self.out.to(db_to_gain(self.p[7]), n);
-        for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
-            (*l, *r) = (*l * out.at(i), *r * out.at(i));
-        }
+        play(&mut b, &mut self.hits);
+        play(&mut b, &mut self.glue);
+        play(&mut b, &mut self.dirt);
+        play(&mut b, &mut self.tone);
+        play(&mut b, &mut self.clip);
+        pedal(&mut b, &mut self.rests, &mut self.room, self.p[6]);
+        level(&mut b, self.out.to(db_to_gain(self.p[7]), n));
     }
 
     fn reset(&mut self) {

@@ -407,13 +407,17 @@ pub struct List {
     tapped_clip: Option<(usize, std::time::Instant)>,
     /// The chosen clips, in order, when there is more than one; `Create::clip` leads them.
     pub(super) sel: Vec<usize>,
-    /// The box the chosen clips were chosen with: from and to in ticks, its first and last track.
+    /// The box the chosen clips were chosen with, from and to in ticks, its first and last track, and where each of
+    /// them was: once they are elsewhere it is no more.
     boxed: Option<(u32, u32, usize, usize)>,
+    boxed_at: Vec<(u32, u32, usize)>,
     /// The chosen clips as they were when taken.
     pub(super) taken: Vec<Clip>,
     pub(super) copied: Vec<Clip>,
     /// The patterns those play, by the place each had: found again by them when it has moved since.
     pub(super) copied_of: HashMap<usize, crate::create::Pattern>,
+    /// How many patterns there were then.
+    pub(super) copied_among: usize,
     pub(super) hold: Option<Hold>,
     /// Where the finger holding was last, and when the song last scrolled for it.
     pub(super) at: (f32, f32),
@@ -452,7 +456,7 @@ pub struct List {
     tapped: Option<(Kn, std::time::Instant)>,
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
-    pub(super) bounce: Option<(Job, Vec<Clip>, Clip)>,
+    pub(super) bounce: Option<(Job, Vec<Clip>, Clip, usize)>,
     /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
     /// in seconds; a song being split into its stems.
     pub(super) matching: bool,
@@ -465,6 +469,8 @@ pub struct List {
     pub(super) ahead_at: Option<std::time::Instant>,
     /// Sounds listened to for the hits their clips are chopped on.
     pub(super) hits: Option<playlist_more::Listening>,
+    /// The song has been on the screen, at the zoom it opens with there.
+    pub(super) seen: bool,
     /// The song gliding on along after a finger let go of it, in points, and when it was last moved on.
     pub(super) pan: crate::listen::motion::Scroll,
     panned: Option<std::time::Instant>,
@@ -485,9 +491,11 @@ impl Default for List {
             tapped_clip: None,
             sel: Vec::new(),
             boxed: None,
+            boxed_at: Vec::new(),
             taken: Vec::new(),
             copied: Vec::new(),
             copied_of: HashMap::new(),
+            copied_among: 0,
             hold: None,
             at: (0.0, 0.0),
             glided: None,
@@ -524,6 +532,7 @@ impl Default for List {
             hits: None,
             pan: Default::default(),
             panned: None,
+            seen: false,
             astray: None,
             form: None,
             finder: playlist_more::Finder::default(),
@@ -568,9 +577,16 @@ impl Create {
         (self.list.point, self.list.boxed) = (0, None);
     }
 
+    /// Where the chosen clips are: start, length and track of each.
+    fn chosen_places(&self) -> Vec<(u32, u32, usize)> {
+        let clips = &self.project.clips;
+        let place = |c: &Clip| (c.at_ticks(), c.len_ticks(), c.track);
+        self.chosen_clips().iter().filter_map(|&i| clips.get(i)).map(place).collect()
+    }
+
     /// The box the chosen clips were chosen with, while an edge of it runs through one of them.
     pub(super) fn box_cuts(&self) -> Option<(u32, u32, usize, usize)> {
-        let b = self.list.boxed?;
+        let b = self.list.boxed.filter(|_| self.list.boxed_at == self.chosen_places())?;
         let through = |c: &Clip| [b.0, b.1].iter().any(|&t| c.at_ticks() < t && t < c.end_ticks());
         let on = self.chosen_clips();
         on.iter()
@@ -617,6 +633,18 @@ impl Create {
         let (n, d) = self.project.sig_at(step);
         let len = u32::from(n) * 16 / u32::from(d.max(1));
         (self.project.bar_start(step) * STEP, len.max(1) * STEP)
+    }
+
+    /// The bar `step` is in, where it starts and how long it is in steps, as the metre has it there.
+    pub(super) fn bar_steps_at(&self, step: u32) -> (u32, u32) {
+        let (from, len) = self.bar_of(step * STEP);
+        (from / STEP, (len / STEP).max(1))
+    }
+
+    /// The start of a bar nearest `step`.
+    pub(super) fn bar_near(&self, step: u32) -> u32 {
+        let (from, len) = self.bar_steps_at(step);
+        if (step - from) * 2 >= len { from + len } else { from }
     }
 
     /// The number at `t` as it is typed.
@@ -804,7 +832,12 @@ impl Create {
         let found = self.clip_at(at);
         // Under a finger the song moves with it; a tap puts a clip down or chooses one, and a chosen one is moved.
         let mine = found.is_some_and(|i| self.is_chosen(i) && self.free(self.project.clips[i].track));
-        if !self.launch && !self.roll.mouse && self.list.tool == Tool::Draw && !mine {
+        // While launching too, as a launch waits for its bar: only one that waits for nothing starts at the touch.
+        let moves = match self.launch {
+            true => found.is_none() || !self.list.perf.at_once(),
+            false => self.list.tool == Tool::Draw && !mine,
+        };
+        if !self.roll.mouse && moves {
             let tap = !self.list.pan.catch();
             self.list.hold = Some(Hold::Pan { scroll: self.scroll[2], x: at.0, tap });
             return;
@@ -867,6 +900,12 @@ impl Create {
     /// A finger lifted where it landed, on nothing chosen.
     fn lane_tap(&mut self, s: &mut State, at: (f32, f32)) {
         let (_, track) = self.spot(at);
+        if self.launch {
+            if let Some(i) = self.clip_at(at) {
+                self.launch_clip(s, i);
+            }
+            return;
+        }
         if track >= 0 && !self.free(track as usize) {
             return say(s, format!("{} is locked: its list unlocks it", self.track_name(track as usize)));
         }
@@ -1143,10 +1182,12 @@ impl Create {
             Hold::Ruler { from, moved } if moved || dx.abs() >= 6.0 => {
                 self.begin();
                 self.list.hold = Some(Hold::Ruler { from, moved: true });
-                let bar = self.project.bar_steps().max(1);
-                let to = (g.step_at(x).max(0.0) as u32).div_ceil(bar) * bar;
-                let (a, b) = (from.min(to), from.max(to + if to <= from { bar } else { 0 }));
-                self.project.looped = (b > a).then_some((a, b));
+                // Whole bars from where it was pressed to the finger, both ends' bars with it.
+                let at = g.step_at(x).max(0.0) as u32;
+                let (low, high) = (from.min(at), from.max(at));
+                let ((a, _), (b, len)) = (self.bar_steps_at(low), self.bar_steps_at(high));
+                let a = if low == from { from } else { a };
+                self.project.looped = Some((a, if high > b || at <= from { b + len } else { b.max(a + 1) }));
             }
             Hold::LoopEnd { end } => {
                 self.begin();
@@ -1158,14 +1199,13 @@ impl Create {
             Hold::Marker { i, at, moved } if moved || dx.abs() >= 6.0 => {
                 self.begin();
                 self.list.hold = Some(Hold::Marker { i, at, moved: true });
-                let bar = i64::from(self.project.bar_steps().max(1));
-                let by = ((dx / g.px) as i64 + bar / 2).div_euclid(bar) * bar;
+                let to = i64::from(self.bar_near((at as f32 + dx / g.px).max(0.0) as u32));
                 // It keeps its place among the others, so its number holds while it is moved.
                 let m = &mut self.project.markers;
                 let lo = i.checked_sub(1).map_or(0, |k| i64::from(m[k].at) + 1);
                 let hi = m.get(i + 1).map_or(i64::MAX, |n| i64::from(n.at) - 1);
                 if let Some(m) = m.get_mut(i) {
-                    m.at = (i64::from(at) + by).clamp(lo, hi.max(lo)) as u32;
+                    m.at = to.clamp(lo, hi.max(lo)) as u32;
                 }
             }
             Hold::Marker { .. } | Hold::Ruler { .. } => {}
@@ -1237,10 +1277,7 @@ impl Create {
                 }
                 Some(Edge::Right) => {
                     let new = (len + by).max(least);
-                    c.set_ticks(was.at_ticks(), new as u32, was.offset_ticks());
-                    if let Kind::Automation { points, .. } = &mut c.kind {
-                        *points = reframed(points, was.len_ticks(), 0, new as u32);
-                    }
+                    c.resize(new as u32);
                 }
                 Some(Edge::Left) => {
                     // Audio and patterns uncover what was cut off, as far back as they start; a line is held level.
@@ -1285,8 +1322,8 @@ impl Create {
 
     /// The finger lifted off part of the song at `at`; None when it held nothing of it.
     pub(super) fn song_release(&mut self, s: &mut State, at: (f32, f32)) -> Option<bool> {
-        let hold = self.list.hold.take()?;
         self.list.loose = false;
+        let hold = self.list.hold.take()?;
         let still = (at.0 - self.tap.0).hypot(at.1 - self.tap.1) < 6.0;
         match hold {
             Hold::Clips { i, .. } if still && !self.touch.lane_edit && self.tapped_twice(i) => self.open_clip(s, i),
@@ -1327,7 +1364,10 @@ impl Create {
                 let snap = self.move_snap();
                 let edge = |t: f32| nearest(t as i64, snap).max(0) as u32;
                 let tracks = (top.max(0.0) as usize, (low.ceil() as usize).saturating_sub(1));
-                self.list.boxed = (!add).then_some((edge(a), edge(b), tracks.0, tracks.1));
+                let (from, to) = (edge(a), edge(b));
+                let on = !add && to > from;
+                self.list.boxed = on.then_some((from, to, tracks.0, tracks.1));
+                self.list.boxed_at = self.chosen_places();
             }
             Hold::Slice { tick, from, to } => {
                 let tracks = from.min(to).max(0) as usize..=from.max(to).max(0) as usize;
@@ -1385,6 +1425,10 @@ impl Create {
                     self.list.pan = Default::default();
                     self.undo_touch();
                     self.box_clips(at, false);
+                } else if let Some(t) = self.clip_at(at).map(|i| self.project.clips[i].track).filter(|&t| !self.free(t))
+                {
+                    self.undo_touch();
+                    say(s, format!("{} is locked: its list unlocks it", self.track_name(t)));
                 } else if let Some(i) = self.clip_at(at) {
                     self.undo_touch();
                     if !self.is_chosen(i) {
@@ -1437,6 +1481,7 @@ impl Create {
             return;
         }
         self.begin();
+        self.pin_fills();
         for i in v {
             self.project.cut_clip(i, t);
         }

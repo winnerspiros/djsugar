@@ -2,7 +2,7 @@
 //! four bars) and is laid on a timeline of its own, `Project::stage`, before that moment comes, so the engine
 //! starts it to the sample however late the screen is drawn. What was played can be written to an arrangement.
 
-use crate::create::{Clip, Project, STEP};
+use crate::create::{Clip, Kind, Project, STEP};
 
 /// When a launch takes hold: at once, or on the next of these many steps (0 the song's bar), by name.
 pub const SYNC: [(&str, u32); 6] =
@@ -88,6 +88,11 @@ pub struct Perf {
 }
 
 impl Perf {
+    /// Whether a launch waits for nothing.
+    pub fn at_once(&self) -> bool {
+        SYNC[self.sync % SYNC.len()].1 == 1
+    }
+
     /// The step a launch made at `now` takes hold on.
     fn point(&self, p: &Project, now: f32) -> u32 {
         let q = match SYNC[self.sync % SYNC.len()].1 {
@@ -102,8 +107,7 @@ impl Perf {
         self.voices.retain(|v| v.track != track);
         p.stage.retain(|c| c.track != track || c.at < q);
         for c in p.stage.iter_mut().filter(|c| c.track == track && c.at + c.len > q) {
-            c.len = q - c.at;
-            c.fine.1 = 0;
+            c.resize((q - c.at) * STEP);
         }
         for c in p.clips.iter_mut().filter(|c| c.track == track) {
             c.launched = false;
@@ -138,8 +142,22 @@ impl Perf {
         let mut v = Voice { track, clips, k, first: k, motion: self.motion, from: q, next: q };
         self.horizon = self.horizon.max(now.map_or(0, |t| t as u32) + AHEAD);
         self.seed |= 0x9e37_79b9;
-        v.lay(self.horizon, &mut self.seed, &mut p.stage);
+        // The others too: the timeline is laid as far for each, or one laid on by its own would fall silent.
+        for v in self.voices.iter_mut().chain([&mut v]) {
+            v.lay(self.horizon, &mut self.seed, &mut p.stage);
+        }
         self.voices.push(v);
+    }
+
+    /// Patterns were moved, split or taken away: each is now `at` its new place, None for one that is gone. A track
+    /// playing one of those stops.
+    pub fn renumber(&mut self, at: impl Fn(usize) -> Option<usize>) {
+        let moved = |c: &mut Clip| match &mut c.kind {
+            Kind::Pattern(k) => at(*k).map(|n| *k = n).is_some(),
+            _ => true,
+        };
+        self.voices.retain_mut(|v| v.clips.iter_mut().all(moved));
+        self.played.retain_mut(moved);
     }
 
     /// Launches the clips that start in steps `from..to`, the first on each track, as one scene; every other
@@ -242,9 +260,11 @@ impl Perf {
     /// What was played up to `now`, as clips from the start.
     pub fn take(&self, p: &Project, now: f32) -> Vec<Clip> {
         let end = now.max(0.0) as u32;
-        let mut out: Vec<Clip> = self.played.iter().chain(&p.stage).filter(|c| c.at < end).cloned().collect();
+        let there = |c: &&Clip| !matches!(c.kind, Kind::Pattern(n) if n >= p.patterns.len());
+        let all = self.played.iter().chain(&p.stage).filter(there);
+        let mut out: Vec<Clip> = all.filter(|c| c.at < end).cloned().collect();
         for c in &mut out {
-            c.len = c.len.min(end - c.at);
+            c.resize(c.len_ticks().min((end - c.at) * STEP));
         }
         out.sort_by_key(|c| (c.at, c.track));
         out
@@ -254,7 +274,6 @@ impl Perf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::create::Kind;
 
     fn song() -> Project {
         let clip = |track, at, len| Clip::new(track, at, len, Kind::Pattern(0));
@@ -283,6 +302,62 @@ mod tests {
         f.launch(&mut p, 1, Some(41.0));
         assert_eq!(row(&p, 1), [(32, 12)], "launched again, it stops on the next beat");
         assert!(!p.clips[1].launched);
+    }
+
+    #[test]
+    fn a_launched_line_that_is_stopped_keeps_its_shape_until_then() {
+        use crate::create::{Point, level_at};
+        let param = djsugar_studio::param::ParamId::new(1, djsugar_studio::param::Slot::Strip, 0);
+        let points = vec![Point::new(0.0, 0.0), Point::new(1.0, 1.0)];
+        let clips = vec![Clip::new(0, 0, 64, Kind::Automation { param, points })];
+        let (mut p, mut f) = (Project { clips, ..Project::default() }, Perf::default());
+        f.launch(&mut p, 0, None);
+        f.tick(&mut p, 10.0);
+        f.stop(&mut p, Some(10.0));
+        let half = |c: &Clip| match &c.kind {
+            Kind::Automation { points, .. } => (c.len, level_at(points, 8.0 / c.len as f32)),
+            _ => unreachable!(),
+        };
+        assert_eq!(half(&p.stage[0]), (16, 0.125), "an eighth of the way up at step 8, as it was");
+        assert_eq!(half(&f.take(&p, 12.0)[0]), (12, 0.125), "and as it is written down");
+    }
+
+    #[test]
+    fn a_loop_goes_on_however_late_another_is_launched() {
+        let (mut p, mut f) = (song(), Perf::default());
+        f.launch(&mut p, 0, None);
+        let mut now = 0.0;
+        for k in 1..60 {
+            now = k as f32 * 100.0;
+            f.tick(&mut p, now);
+            f.launch(&mut p, 1, Some(now));
+        }
+        let laid = f.take(&p, now + 200.0);
+        let mut at = 0;
+        for c in laid.iter().filter(|c| c.track == 0) {
+            assert_eq!(c.at, at, "no gap in the loop");
+            at = c.at + c.len;
+        }
+        assert!(at as f32 >= now + 200.0, "to {at}");
+    }
+
+    #[test]
+    fn launched_patterns_keep_their_numbers_as_others_come_and_go() {
+        let mut p = song();
+        p.add_pattern();
+        p.add_pattern();
+        (p.clips[0].kind, p.clips[1].kind) = (Kind::Pattern(1), Kind::Pattern(2));
+        let mut f = Perf::default();
+        f.launch(&mut p, 0, None);
+        f.launch(&mut p, 1, None);
+        f.tick(&mut p, 2000.0);
+        p.remove_pattern(1);
+        f.renumber(|k| (k != 1).then(|| k - usize::from(k > 1)));
+        f.starting(&mut p);
+        assert!(!p.stage.is_empty() && p.stage.iter().all(|c| c.kind == Kind::Pattern(1) && c.track == 1));
+        // One that is not there is never written down.
+        p.patterns.truncate(1);
+        assert!(f.take(&p, 64.0).is_empty());
     }
 
     #[test]

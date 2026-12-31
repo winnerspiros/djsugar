@@ -229,7 +229,7 @@ fn start_of(p: &Project, rate: f32) -> Option<(Sample, Look)> {
     let tick = |s: u32| i64::from(s * STEP) * TICK;
     let setup = studio::Setup::new(rate);
     let s = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (tick(from), tick(to)), 0.5);
-    let heard = Heard { bpm: Some(f64::from(p.bpm)), key: None };
+    let heard = Heard { bpm: Some(f64::from(p.bpm)), ..Heard::default() };
     let l = Look { loops: false, ..look(&s, heard) };
     Some((s, l))
 }

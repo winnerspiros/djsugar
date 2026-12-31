@@ -88,6 +88,9 @@ impl EffectKind {
             EffectKind::Drums => super::drums::DRUMS_PRESETS,
             EffectKind::Master => super::master::MASTER_PRESETS,
             EffectKind::Warp => super::warp::WARP_PRESETS,
+            EffectKind::Lows => super::lows::LOWS_PRESETS,
+            EffectKind::Lush => super::lush::LUSH_PRESETS,
+            EffectKind::Sift => super::sift::SIFT_PRESETS,
             EffectKind::Tuner | EffectKind::Plugin(_) => &[],
         }
     }
@@ -380,6 +383,7 @@ const STEREO: &[Preset] = &[
     p("One side late", &[(3, 14.0)]),
     p("Swap the sides", &[(0, 1.0)]),
     p("Only the sides", &[(0, 5.0), (2, 1.0)]),
+    p("Offset taken out", &[(8, 1.0)]),
 ];
 const SPACE: &[Preset] = &[
     p("Live room", &[(0, 0.0), (1, 0.5), (3, 0.0), (6, 0.2)]),

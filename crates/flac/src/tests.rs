@@ -111,6 +111,37 @@ fn a_blocks_number_is_written_as_utf8_writes_one() {
     assert_eq!(b.bytes, [0xfd, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf]);
 }
 
+/// A disk with room for so many bytes.
+struct Full(Cursor<Vec<u8>>, usize);
+
+impl Write for Full {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        let room = self.1.saturating_sub(self.0.get_ref().len()).min(b.len());
+        if room == 0 { Err(io::ErrorKind::StorageFull.into()) } else { self.0.write(&b[..room]) }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for Full {
+    fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
+        self.0.seek(at)
+    }
+}
+
+#[test]
+fn half_a_pair_is_refused_and_so_is_more_after_the_disk_was_full() {
+    let mut w = FlacWriter::new(Full(Cursor::default(), 5000), 48_000, 16).unwrap();
+    assert!(w.push(&[1]).is_err());
+    let mut seed = 1;
+    let x: Vec<i32> = (0..2 * BLOCK).map(|_| (noise(&mut seed) * 30_000.0) as i32).collect();
+    assert!(w.push(&x).is_err());
+    w.out.1 = usize::MAX;
+    assert!(w.push(&x).is_err() && w.out.0.get_ref().len() == 5000, "no second copy goes behind the half one");
+}
+
 #[test]
 fn a_depth_it_does_not_make_is_refused() {
     assert!(FlacWriter::new(Cursor::new(Vec::new()), 48_000, 32).is_err());

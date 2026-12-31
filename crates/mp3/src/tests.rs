@@ -146,6 +146,21 @@ fn easy_frames_save_bits_for_hard_ones() {
     }
 }
 
+#[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
+#[test]
+fn silence_in_the_middle_does_not_spoil_what_follows() {
+    let tone = |i: usize| 0.3 * (i as f32 * 0.05).sin() + 0.2 * (i as f32 * 0.31).sin() + 0.1 * (i as f32 * 0.9).sin();
+    let gap = |i: usize| if (44_100..88_200).contains(&i) { 0.0 } else { tone(i) };
+    let whole: Vec<f32> = (0..132_300).map(tone).collect();
+    let broken: Vec<f32> = (0..132_300).map(gap).collect();
+    let after = |x: &Vec<f32>| {
+        let y = decode(encode(&[x.clone(), x.clone()], 44_100, 128));
+        snr(&x[91_000..110_000], &y[0][91_000..110_000])
+    };
+    let (without, with) = (after(&whole), after(&broken));
+    assert!(with > without - 3.0, "{with:.1} dB after a silence, {without:.1} without one");
+}
+
 #[test]
 fn unknown_rates_and_bitrates_are_refused() {
     assert!(Mp3Writer::new(Cursor::new(Vec::new()), 96_000, 128).is_err());

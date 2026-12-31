@@ -10,7 +10,7 @@ mod tables;
 use std::collections::VecDeque;
 use std::io::{self, Seek, SeekFrom, Write};
 
-use sugar_vorbis::mask::Mask;
+use sugar_vorbis::mask::{Mask, PAST, sudden};
 
 use bank::{Bank, shuffle};
 use bits::Bits;
@@ -55,7 +55,7 @@ const HELD: usize = 1440;
 const STRETCH: usize = 96;
 /// Samples before a frame and past it that are looked at for them: the filter lets what a granule hears out some 240
 /// samples late, and the short windows of the next one begin in the middle of this one's.
-const BEFORE: usize = 7 * STRETCH;
+const BEFORE: usize = (PAST + 1) * STRETCH + 1;
 const AHEAD: usize = 2 * STRETCH;
 /// The saved bits kept on average, of all there is room for.
 const KEEP: f32 = 0.6;
@@ -260,7 +260,7 @@ impl<W: Write + Seek> Mp3Writer<W> {
         let mut ways: [Vec<Ready>; 2] = [Vec::with_capacity(4), Vec::with_capacity(4)];
         for gr in 0..2 {
             let from = BEFORE + gr * GRANULE;
-            let hit = x.iter().any(|x| sudden(&x[from - BEFORE..from + GRANULE + AHEAD]));
+            let hit = x.iter().any(|x| sudden::<STRETCH>(&x[from - BEFORE..from + GRANULE + AHEAD]));
             let cut = self.next_cut(hit);
             let lines = [0, 1].map(|ch| {
                 let mut l = self.bank[ch].lines(&x[ch][from..from + GRANULE], cut);
@@ -282,8 +282,11 @@ impl<W: Write + Seek> Mp3Writer<W> {
         // Whichever takes fewer bits, but that noise of its own in each ear is heard at the sides of what stands in the
         // middle: left and right have to be a good deal cheaper.
         let settled = self.coarser.round() as i32;
-        let takes = |w: &Vec<Ready>| self.code(w, settled, usize::MAX).map_or(f32::MAX, |c| c.1 as f32);
-        let middle = takes(&ways[1]) <= 1.12 * takes(&ways[0]);
+        let takes = |w: usize, c: i32| self.code(&ways[w], c, usize::MAX).map_or(f32::INFINITY, |c| c.1 as f32);
+        // Something far louder than what the steps have settled for may need coarser ones to be told at all.
+        let costs = [0, 24, 72, 200].map(|up| settled + up).into_iter().map(|c| (takes(1, c), takes(0, c)));
+        let told = costs.into_iter().find(|c| c.0.min(c.1).is_finite());
+        let middle = told.is_none_or(|(both, sides)| both <= 1.12 * sides);
         let [sides, both] = ways;
         let parts = if middle { both } else { sides };
 
@@ -295,7 +298,10 @@ impl<W: Write + Seek> Mp3Writer<W> {
         let want = self.coarser + 10.0 * (KEEP - full);
         let (mut coded, used) = self.fit(&parts, want.round() as i32, all, least);
         coded.iter_mut().for_each(|g| g.tidy(&BANDS[self.rate_ix]));
-        self.coarser = (self.coarser + 0.15 * (used as f32 - self.coarser)).clamp(-120.0, 160.0);
+        // Silence says nothing of the steps the sound after it wants.
+        if parts.iter().any(|p| !p.silent) {
+            self.coarser = (self.coarser + 0.15 * (used as f32 - self.coarser)).clamp(-60.0, 160.0);
+        }
 
         let mut b = Bits::default();
         self.header(&mut b, pad, middle);
@@ -345,8 +351,8 @@ impl<W: Write + Seek> Mp3Writer<W> {
         let first = at(coarser);
         let (mut low, mut high, mut best) = match first {
             Some((g, bits)) if bits >= least => return (g, coarser),
-            // Too little: somewhere finer lie enough bits and not too many.
-            Some((g, _)) => (-160, coarser, Some((g, coarser))),
+            // Too little: somewhat finer may lie enough bits and not too many. Past 40 dB nothing is won.
+            Some((g, _)) => (coarser - 27, coarser, Some((g, coarser))),
             // Too much: somewhere coarser is the finest that fits.
             None => (coarser, 255, None),
         };
@@ -423,25 +429,17 @@ struct Ready {
 
 /// The step each band asks for to keep its noise at `noise`, in quarters of a doubling. Steps grow with what they
 /// round: a line of size x has noise as of a plain step of 4/3 of x^(1/4) and the band's own to the 3/4.
-fn wanted(lines: &[f32; LINES], noise: &[f32], b: Bands<'_>) -> Vec<i32> {
+/// With each goes whether its band is hidden: all 0 at that step and at every larger one.
+fn wanted(lines: &[f32; LINES], noise: &[f32], b: Bands<'_>) -> Vec<(i32, bool)> {
     let step = |(w, n): (&[usize], &f32)| {
         let l = &lines[w[0]..w[1]];
         let root = l.iter().map(|v| v.abs().sqrt()).sum::<f32>() / l.len() as f32;
         let top = l.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-9);
         let s = (10f32.powf(0.1 * n) / (0.148 * root.max(1e-6))).powf(2.0 / 3.0);
-        // Past this all of the band is 0 already, and a larger step would only pull the others up.
-        (4.0 * s.min(2.0 * top).log2()).floor() as i32 + 210
+        // Past twice its largest line all of the band is 0 already: larger would only pull the others up.
+        ((4.0 * s.min(2.0 * top).log2()).floor() as i32 + 210, s >= 2.0 * top)
     };
     b.edges.windows(2).zip(noise).map(step).collect()
-}
-
-/// Whether something starts in `x` so suddenly that a long window would smear noise out ahead of it.
-fn sudden(x: &[f32]) -> bool {
-    const PAST: usize = 6;
-    // What is new in each stretch: the difference of neighbours leaves the bass out, which has no edges.
-    let power: Vec<f32> =
-        x.as_chunks::<STRETCH>().0.iter().map(|s| s.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum()).collect();
-    (PAST..power.len()).any(|i| power[i] > 10.0 * power[i - PAST..i].iter().sum::<f32>() / PAST as f32 + 1e-5)
 }
 
 #[cfg(test)]

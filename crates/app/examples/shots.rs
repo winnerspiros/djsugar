@@ -740,14 +740,13 @@ fn main() {
             if view == "LIGHT" {
                 light_pages(&mut ui, &mut r, &out, name, &mut faults);
             }
-            // Create's sections, each on screen and big enough to touch: Create is for landscape and up.
-            if view == "CREATE" && w > h {
-                for n in 0..5 {
+            // Create's sections, each on screen and big enough to touch, once it has slid in.
+            if view == "CREATE" {
+                for n in 0..6 {
                     if !ui.tap(&format!("Create(Section({n}))")) {
                         continue;
                     }
-                    ui.render(&mut r);
-                    ui.render(&mut r);
+                    settle(&mut ui, &mut r);
                     let (lw, lh) = (w as f32 / ui.scale(), h as f32 / ui.scale());
                     for (t, [x, y, tw, th]) in ui.targets().into_iter().filter(|(t, _)| t.starts_with("Create(")) {
                         if x < -0.5 || y < -0.5 || x + tw > lw + 0.5 || y + th > lh + 0.5 || tw < 20.0 || th < 18.0 {
