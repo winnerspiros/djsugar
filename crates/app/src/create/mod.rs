@@ -35,6 +35,7 @@ pub mod surface;
 pub mod sync;
 pub mod synths;
 pub mod tools;
+mod wheel;
 
 use djsugar_studio::fx::PluginRef;
 use std::path::PathBuf;

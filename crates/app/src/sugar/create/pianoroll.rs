@@ -126,6 +126,8 @@ pub enum Pr {
     Scale(u8),
     /// Notes drawn and moved land on the scale.
     Lock,
+    /// The root and scale the notes are in.
+    FindKey,
     Chord(u8),
     Voicing(u8),
     /// A chord of the key, put in where the marker stands.
@@ -852,7 +854,30 @@ impl Create {
             root: self.project.root,
             scale: self.project.scale,
             lane: self.roll.lane,
+            others: self.others_start(),
         }
+    }
+
+    /// The key of the chosen notes, or all of the open channel's.
+    fn found_key(&self) -> Option<(u8, usize)> {
+        let (all, sel) = (self.roll_notes(), &self.roll.sel);
+        let mine = |i: usize| sel.is_empty() || sel.contains(&i);
+        let heard = all.iter().enumerate().filter(|&(i, n)| mine(i) && !n.mute).map(|(_, n)| (n.at, n.len, n.pitch));
+        chords::key_of(heard.collect())
+    }
+
+    /// Where the notes and steps of the pattern's other channels start, in order.
+    fn others_start(&self) -> Vec<u32> {
+        let Some(p) = self.project.patterns.get(self.pattern) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (c, ch) in self.project.channels.iter().enumerate().filter(|&(c, _)| c != self.channel) {
+            let steps = p.step_notes(c, ch.step_key(), ch.pitched());
+            let notes = p.notes.get(c).into_iter().flatten().copied();
+            out.extend(steps.chain(notes).filter(|n| !n.carry && !n.mute).map(|n| n.at));
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Keeps the notes for undo, once a touch; what an open tool did is a step of its own before it.
@@ -1319,6 +1344,12 @@ impl Create {
                 self.project.scale = usize::from(n).min(SCALES.len() - 1);
             }
             Pr::Lock => self.roll.lock ^= true,
+            Pr::FindKey => {
+                if let Some((root, scale)) = self.found_key() {
+                    self.roll_edit();
+                    (self.project.root, self.project.scale) = (root, scale);
+                }
+            }
             Pr::Chord(n) => self.roll.chord = usize::from(n).min(CHORDS.len() - 1),
             Pr::Voicing(n) => self.roll.voicing = usize::from(n),
             Pr::Offer(n) => {
@@ -2938,6 +2969,18 @@ pub(super) mod tests {
         assert_eq!((notes(&s).len(), s.create.roll.marker), (1, 0), "what is in another pattern stays");
         step(&mut s, St::On);
         assert!(!s.create.roll.steps.on);
+    }
+
+    #[test]
+    fn quantize_hears_the_steps_and_notes_of_the_other_channels() {
+        let mut s = open(DESK, &[(0, 1, 60), (4, 1, 62)]);
+        let (ch, at) = (s.create.channel, s.create.pattern);
+        let other = (0..s.create.project.channels.len()).find(|&c| c != ch).expect("a second channel");
+        let p = &mut s.create.project.patterns[at];
+        p.steps.iter_mut().for_each(|v| v.fill(0));
+        p.steps[other][4] = 100;
+        p.notes[other] = vec![Note::new(7, STEP, 60, 90), Note { mute: true, ..Note::new(9, STEP, 60, 90) }];
+        assert_eq!(s.create.roll_ctx().others, [7, 4 * STEP]);
     }
 
     #[test]
