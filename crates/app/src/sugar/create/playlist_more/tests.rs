@@ -1115,6 +1115,14 @@ fn a_loop_said_to_be_so_many_bars_long_is_fitted_to_the_song_by_its_length() {
     pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
     let c = s.create.project.clips[0].clone();
     assert_eq!((s.create.project.bpm, c.fit, c.at, c.len), (60.0, true, 16, 16), "the same sound, in fewer steps");
+    // Fitted by hand with no tempo said, at double speed, and 120 heard in it: the song takes what was heard, and
+    // at plain speed the clip takes twice the steps for the sound it played.
+    let Kind::Audio(path) = c.kind.clone() else { panic!("a sound") };
+    s.create.list.waves.tell(&path, (Some(120.0), None));
+    (s.create.project.clips[0].tempo, s.create.project.clips[0].speed) = (0.0, 2.0);
+    pick(&mut s, Menu::More(Page::Sound), Mo::Lead);
+    let c = s.create.project.clips[0].clone();
+    assert_eq!((s.create.project.bpm, c.tempo, c.speed, c.len), (120.0, 120.0, 1.0, 32));
     let _ = std::fs::remove_dir_all(dir);
 }
 
