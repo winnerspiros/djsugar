@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
 use crate::Setup;
-use crate::mixer::{Graph, SUB};
+use crate::graph::Graph;
+use crate::mixer::SUB;
 use crate::param::ParamId;
 use crate::project::Project;
 use crate::sample::Bank;

@@ -6,6 +6,7 @@ pub mod automation;
 pub mod dsp;
 pub mod engine;
 pub mod fx;
+pub mod graph;
 pub mod instrument;
 pub mod loudness;
 pub mod mixer;

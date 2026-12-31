@@ -11,10 +11,12 @@ pub use drums::{BASS_PARAMS, Bass808, DRUM_PARAMS, DrumMachine, KEYS as DRUM_KEY
 pub use sampler::{FIRST_SLICE_KEY, SAMPLER_PARAMS, Sampler};
 pub use synth::{SYNTH_PARAMS, Synth};
 
+use crate::fx::Transport;
 use crate::param::Desc;
 use crate::sample::Bank;
 
-/// Something that plays notes. `render` adds to the buffers; nothing allocates after it is built.
+/// Something that plays notes. `render` adds to the buffers, any length at a time, from one thread or another
+/// (never two at once); nothing allocates after it is built.
 pub trait Instrument: Send + std::fmt::Debug {
     fn note_on(&mut self, key: u8, velocity: f32);
     fn note_off(&mut self, key: u8);
@@ -24,6 +26,17 @@ pub trait Instrument: Send + std::fmt::Debug {
     fn expression(&mut self, _key: u8, _bend: f32, _pressure: f32, _slide: f32) {}
     /// A sounding note placed left (-1) to right (1); instruments without voices of their own ignore it.
     fn pan(&mut self, _key: u8, _pan: f32) {}
+    /// Where the song is, told before each step's notes; instruments with nothing in time with it ignore it.
+    fn transport(&mut self, _t: Transport) {}
+    /// No voice sounds, so `render` would add nothing until the next note.
+    fn idle(&self) -> bool {
+        false
+    }
+    /// Frames its sound comes late.
+    fn latency(&self) -> usize {
+        0
+    }
+    /// Turns knob `index`, while voices sound too.
     fn set(&mut self, index: usize, value: f32);
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
 }
@@ -46,6 +59,16 @@ pub enum Kind {
     },
     Drums,
     Bass808,
+}
+
+impl Kind {
+    /// The bank samples it plays.
+    pub fn samples(&self) -> Vec<u32> {
+        match self {
+            Kind::Sampler { sample, .. } => vec![*sample],
+            Kind::Synth | Kind::Drums | Kind::Bass808 => Vec::new(),
+        }
+    }
 }
 
 impl InstrumentSpec {
