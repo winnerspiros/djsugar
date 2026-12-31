@@ -1365,6 +1365,13 @@ fn listening(ui: &mut Ui, r: &mut Renderer<'_>, out: &Path, name: &str, faults: 
             ui.tap("ListenWords");
             settle(ui, r);
             save(r, &out.join(format!("{name}-lib-video-words.png")));
+            // Its mark is there while it has a picture: gone for a moment as the short clip starts over.
+            for _ in 0..10 {
+                if ui.targets().iter().any(|t| t.0 == "ListenFilm") {
+                    break;
+                }
+                settle(ui, r);
+            }
             // Over the whole window with the words, then with them folded away, then back on the page.
             if ui.tap("ListenFilm") {
                 settle(ui, r);

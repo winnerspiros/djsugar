@@ -161,10 +161,11 @@ impl Effect for Delay {
     }
 
     fn tail(&self) -> usize {
-        // Passes until 60 dB down, each at most the longest echo.
+        // Passes until 60 dB down, each at most the longest echo; and never less than the whole line, so that
+        // no old sound is left in it for a Time turned up while all is quiet.
         let passes = 1.0 + 3.0 / -self.p[2].max(1e-3).log10();
         let time = if self.p[1] > 0.0 { LONGEST } else { self.p[0] * 0.001 };
-        (passes * time * self.rate) as usize + 4800
+        ((passes * time).max(LONGEST + 0.01) * self.rate) as usize + 4800
     }
 }
 
@@ -395,6 +396,24 @@ mod tests {
     use super::*;
     use crate::fx::EffectKind;
     use crate::fx::testkit::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn after_its_tail_no_old_sound_comes_back_when_time_is_turned_up() {
+        let mut d = Delay::new(RATE);
+        for (knob, v) in [(1, 0.0), (0, 50.0), (2, 0.0), (5, 1.0)] {
+            d.set(knob, v);
+        }
+        let (mut l, mut r) = (sine(440.0, 0.5, 9600), sine(440.0, 0.5, 9600));
+        run(&mut d, &mut l, &mut r, None);
+        // A strip is put to sleep once its tail has gone by in silence; a knob may be turned while it sleeps.
+        let (mut l, mut r) = (vec![0.0; d.tail()], vec![0.0; d.tail()]);
+        run(&mut d, &mut l, &mut r, None);
+        d.set(0, DELAY_PARAMS[0].max);
+        let (mut l, mut r) = (vec![0.0; 240_000], vec![0.0; 240_000]);
+        run(&mut d, &mut l, &mut r, None);
+        assert!(peak(&l).max(peak(&r)) < 1e-4, "{} {}", peak(&l), peak(&r));
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
