@@ -184,6 +184,10 @@ impl Project {
             layers: if layers { ch.layers.clone() } else { Vec::new() },
             ..ch.clone()
         };
+        // What plays the pads from another channel plays this one there too.
+        for other in self.channels.iter_mut().filter(|o| o.layers.contains(&c)) {
+            other.layers.push(n);
+        }
         for p in &mut self.patterns {
             p.notes[n] = p.notes[c].iter().filter(|n| n.pitch == key).copied().collect();
             if steps {
@@ -354,10 +358,12 @@ mod tests {
         kit.pads[1].key = Some(36);
         let k = q.add_channel("Drums", Sound::Kit(kit));
         q.channels[k].layers = vec![4];
+        q.channels[2].layers = vec![k];
         q.patterns[0].steps[k][4] = 90;
         let n = q.pad_to_channel(k, 0).unwrap();
         assert_eq!((q.patterns[0].steps[k][4], q.patterns[0].steps[n][4]), (90, 90));
         assert!(q.channels[n].layers.is_empty() && q.channels[k].layers == [4]);
+        assert_eq!(q.channels[2].layers, [k, n], "played from another channel, it still is");
         // The one on its key stands first now, though another came before it.
         let Sound::Kit(kit) = &mut q.channels[k].sound else { panic!("pads") };
         let (one, hat) = (kit.pads[0].clone(), kit.pads[6].clone());

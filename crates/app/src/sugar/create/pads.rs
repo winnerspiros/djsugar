@@ -224,7 +224,7 @@ pub struct Panel {
     /// The dial touched last, and when.
     tapped: Option<(Dial, Instant)>,
     /// A key of the computer's keyboard's pad, let go of a moment after.
-    ringing: Vec<(u8, Instant)>,
+    ringing: Vec<(usize, u8, Instant)>,
     hits: Vec<(usize, Instant)>,
     /// Looks made, the newest last; None for a sound that would not open.
     looks: Vec<(Source, Option<Look>)>,
@@ -683,7 +683,9 @@ impl Create {
         self.strike(s, at, vel);
         if let Some(k) = self.kit() {
             let key = k.key_of(at);
-            self.pads.ringing.push((key, crate::clock::now()));
+            let c = self.channel;
+            self.pads.ringing.retain(|r| (r.0, r.1) != (c, key));
+            self.pads.ringing.push((c, key, crate::clock::now()));
         }
         true
     }
@@ -930,12 +932,11 @@ impl Create {
         if let Some(live) = &self.live {
             live.rules().roll(self.channel, if self.kit().is_some() { self.pads.roll } else { 0 });
         }
-        let channel = self.channel;
         let live = &self.live;
-        self.pads.ringing.retain(|(key, at)| {
+        self.pads.ringing.retain(|(channel, key, at)| {
             let on = crate::clock::elapsed(*at) < FLASH;
             if let Some(live) = live.as_ref().filter(|_| !on) {
-                live.audition(channel, *key, 0.0);
+                live.audition(*channel, *key, 0.0);
             }
             on
         });
@@ -1749,6 +1750,8 @@ mod tests {
         press(&mut s, Pd::Levels);
         assert!(s.create_key(crate::state::Key::Char('c'), Default::default()));
         assert_eq!(s.create.pads.hits.last().map(|h| h.0), Some(2), "C is the third pad");
+        s.create_key(crate::state::Key::Char('c'), Default::default());
+        assert_eq!(s.create.pads.ringing.len(), 1, "struck again, it is let go of once");
         // The bank's pads all go the way the chosen one does.
         s.create.pads.scope = 1;
         take(&mut s, Menu::Choke, 1);

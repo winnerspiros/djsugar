@@ -1242,7 +1242,7 @@ impl Create {
             e.kept = e.hist.id();
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
-                Home::Pads(..) => Home::Pads(path, Some(Box::new(next))),
+                Home::Pads(..) if next.anywhere() => Home::Pads(path, Some(Box::new(next))),
                 _ => Home::Channel(path),
             };
         }
@@ -1722,6 +1722,24 @@ mod tests {
                 assert!((p.0 - w.0).abs() < 0.01 && (p.1 - w.1).abs() < 0.01, "slice {i}: {p:?}, not {w:?}");
             }
         };
+        // With no pad left to play it, it is a channel, and that one from then on.
+        let (mut s, dir) = opened("pad-gone", vec![0.25; RATE]);
+        press(&mut s, Ed::Done);
+        let kit = Kit::slices(&dir.join("loop.wav"), &parts, Some(120.0));
+        s.create.channel = s.create.project.add_channel("Loop", Sound::Kit(kit));
+        press(&mut s, Ed::Pad);
+        settle(&mut s);
+        let c = s.create.channel;
+        s.create.project.channels[c].sound = Sound::Kit(Kit::default());
+        let n = s.create.project.channels.len();
+        for _ in 0..2 {
+            press(&mut s, Ed::Do(Act::Reverse));
+            settle(&mut s);
+            press(&mut s, Ed::Keep);
+            settle(&mut s);
+        }
+        assert_eq!(s.create.project.channels.len(), n + 1);
+        done(dir);
         // The first quarter taken out: the rest are where their sound is now, as long as they were.
         let k = edited("pad-cut", &|s| {
             drag(s, 0.0, 0.25);

@@ -1101,7 +1101,7 @@ impl Create {
         if self.section == RACK && !self.files && self.rack_key(s, key, m) {
             return true;
         }
-        let pads = self.section == SOUND && !self.files && self.pads_open() && !self.knobs_shown();
+        let pads = self.section == SOUND && !self.files && self.pads_open() && !self.knobs_shown() && !self.editing();
         if pads && !(m.ctrl || m.alt || m.meta) && self.pads_key(s, key) {
             return true;
         }

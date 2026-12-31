@@ -263,17 +263,17 @@ struct Piece {
     strip: Option<usize>,
 }
 
-/// The strips channel `c` is heard on: its own, or those its pads go to, as far as what is soloed lets them through.
+/// The strips channel `c` is heard on: its own and those its other outputs or its pads go to, as far as what is soloed lets them through.
 fn heard_on(p: &Project, c: usize) -> Vec<usize> {
     let ch = &p.channels[c];
     let last = p.strips.len() - 1;
-    let mut on = match &ch.sound {
+    let mut on: Vec<usize> = match &ch.sound {
         Sound::Kit(kit) => {
             let solo = kit.pads.iter().any(|q| q.solo);
             let sounding = kit.pads.iter().filter(|q| !q.layers.is_empty() && !q.mute && (q.solo || !solo));
             sounding.map(|q| q.strip.unwrap_or(ch.strip).min(last)).collect()
         }
-        _ => vec![ch.strip.min(last)],
+        _ => std::iter::once(&ch.strip).chain(&ch.outputs).map(|s| (*s).min(last)).collect(),
     };
     on.sort_unstable();
     on.dedup();
@@ -405,18 +405,18 @@ fn tasks(p: &Project, o: &Options, pattern: usize) -> Vec<Task> {
             for (c, ch) in q.channels.iter_mut().enumerate() {
                 ch.solo = false;
                 if x.channels.contains(&c) {
-                    // Of a kit, the pads that go another way, or are not heard, play into a strip that is silent: they
-                    // still cut the others off.
-                    let own = ch.strip;
+                    // Of one with several outputs, what goes another way, or is not heard, plays into a strip that is
+                    // silent: a kit's pads there still cut the others off.
+                    let on = heard_on(p, c);
+                    let ours = |s: usize| x.strip.map_or(on.contains(&s), |only| only == s);
+                    ch.outputs.iter_mut().filter(|o| !ours(**o)).for_each(|o| *o = nowhere);
                     if let Sound::Kit(kit) = &mut ch.sound {
-                        let on = heard_on(p, c);
-                        let ours = |s: usize| x.strip.map_or(on.contains(&s), |only| only == s);
                         let away = |q: &&mut Pad| q.strip.is_some_and(|s| !ours(s));
                         kit.pads.iter_mut().filter(away).for_each(|q| q.strip = Some(nowhere));
-                        // The rest stay the channel's own sound, which is what a compressor hears of it.
-                        if !ours(own) {
-                            ch.strip = nowhere;
-                        }
+                    }
+                    // The rest stay the channel's own sound, which is what a compressor hears of it.
+                    if !ours(ch.strip) {
+                        ch.strip = nowhere;
                     }
                     continue;
                 }
@@ -891,6 +891,9 @@ mod tests {
         p.patterns[0].notes[c] =
             [(36, 200), (38, 240), (46, 96), (42, 120)].map(|(k, at)| super::super::Note::new(at, 24, k, 100)).to_vec();
         assert_eq!(heard_on(&p, c), [1, 3]);
+        let mut several = p.clone();
+        (several.channels[4].outputs, several.strips[3].solo) = (vec![3], true);
+        assert_eq!(heard_on(&several, 4), [3], "an instrument's second output, heard alone");
         // Its kick ducks the snare's strip, there in a stem too.
         p.strips[3].inserts[0] = super::super::Insert { key: Some(c), ..super::super::Insert::new(6) };
         let wav = |parts, sub: &str| {
