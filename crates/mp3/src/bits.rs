@@ -1,5 +1,5 @@
 /// Bits written most significant first.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Bits {
     bytes: Vec<u8>,
     acc: u64,
