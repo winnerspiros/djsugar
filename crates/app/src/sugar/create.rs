@@ -887,9 +887,12 @@ impl Create {
         // Where the finger came down, whatever the gear presses meanwhile.
         let (at, fine) = (self.tap, self.fine_drag);
         self.refresh(s);
+        let view = self.section;
         self.finger_up(s);
         (self.tap, self.fine_drag) = (at, fine);
-        self.work_at(at);
+        if self.section != view {
+            self.work_at(at);
+        }
         self.shell.told = self.explain(s, t);
         if !self.shell.told && !self.learn_touch(t) {
             self.press_now(s, t);
