@@ -512,6 +512,7 @@ impl Create {
     }
 
     fn arr_do(&mut self, s: &mut State, a: Ar) {
+        self.midi.paused = None;
         let n = self.project.arrangement;
         match a {
             Ar::Rename => return self.rename(s, Named::Arrangement(n)),

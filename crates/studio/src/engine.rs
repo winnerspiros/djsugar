@@ -382,21 +382,41 @@ impl Studio {
 }
 
 impl Engine {
-    /// The frames from here to the song's next line `every` ticks apart, or what those last while it stands still.
-    /// The loop's end is a line too.
+    /// The song's first line `every` ticks apart from sample `pos` on, past it unless `there` counts one just there.
+    fn line(&self, pos: u64, every: f64, there: bool) -> u64 {
+        let (tempo, origin) = (&self.graph.tempo, self.graph.origin as f64);
+        // A hair past a line is on it: places are whole samples.
+        let on = (tempo.tick_at(pos as f64) - origin) / every;
+        let next = if there { (on - 0.01).ceil() } else { (on + 0.01).floor() + 1.0 };
+        (tempo.sample_at(next * every + origin).round() as u64).max(pos)
+    }
+
+    /// The frames from here to the song's next line `every` ticks apart, round the loop's end, or what those last
+    /// while it stands still. A `new` note passes by a line so close that the two would be a stumble.
     fn to_line(&self, every: Tick, new: bool) -> usize {
-        let (tempo, every) = (&self.graph.tempo, every.max(1) as f64);
-        let here = tempo.tick_at(self.pos as f64);
-        let frames = if self.playing {
-            // A hair past a line is on it: places are whole samples.
-            let next = ((here / every + 0.01).floor() + 1.0) * every;
-            let line = if new && next - here < STUMBLE * every { next + every } else { next };
-            let at = tempo.sample_at(line).round() as u64;
-            let end = self.graph.looped.filter(|&(a, b)| self.looping && (a..b).contains(&self.pos)).map(|l| l.1);
-            end.map_or(at, |b| at.min(b)).saturating_sub(self.pos) as f64
-        } else {
-            every / crate::PPQ as f64 * 60.0 / tempo.bpm_at(here as Tick) * f64::from(self.rate)
+        let step = every.max(1) as f64;
+        let here = self.graph.tempo.tick_at(self.pos as f64) as Tick;
+        let long = step / crate::PPQ as f64 * 60.0 / self.graph.tempo.bpm_at(here) * f64::from(self.rate);
+        if !self.playing {
+            return (long as usize).max(1);
+        }
+        let inside = |&(a, b): &(u64, u64)| self.looping && (a..b).contains(&self.pos);
+        let span = self.graph.looped.filter(inside);
+        // The frames from a place to the next line, and that line's own place.
+        let next = |pos: u64| {
+            let at = self.line(pos, step, false);
+            match span {
+                Some((a, b)) if at >= b => {
+                    let first = self.line(a, step, true);
+                    if first < b { (b - pos + first - a, first) } else { (at - pos, at) }
+                }
+                _ => (at - pos, at),
+            }
         };
+        let (mut frames, at) = next(self.pos);
+        if new && (frames as f64) < STUMBLE * long {
+            frames += next(at).0;
+        }
         (frames as usize).max(1)
     }
 
@@ -838,6 +858,21 @@ mod tests {
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
         s.notes().repeat(track, 60, 0.0, 0);
         assert_eq!((onsets(&render(&mut e, 10_000, 256)), s.struck().count()), (vec![0], 1));
+        // Just before the loop's end too: struck at its start again would be a stumble.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.send(Command::Looping(true));
+        s.play();
+        render(&mut e, 23_500, 100);
+        s.notes().repeat(track, 60, 1.0, PPQ / 4);
+        assert_eq!(onsets(&render(&mut e, 10_000, 256)), [0, 6_500]);
+        // Played from a sixteenth into a beat, quarters are still the song's.
+        let mut q = p.clone();
+        (q.origin, q.looped) = (-PPQ / 4, Some((0, 2 * PPQ)));
+        let (s, mut e) = connect(&q, &bank, Setup::new(48_000.0));
+        s.send(Command::Looping(true));
+        s.play();
+        s.notes().repeat(track, 60, 1.0, PPQ);
+        assert_eq!(onsets(&render(&mut e, 70_000, 256)), [0, 18_000, 42_000, 66_000]);
         // Stopped, it goes by its own time, without a hitch in the sound's thread.
         let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
         s.notes().repeat(track, 60, 1.0, PPQ / 4);
