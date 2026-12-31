@@ -77,6 +77,11 @@ impl Lanes {
         (self.open, self.alone, self.sure, self.first) = (true, None, None, 0);
     }
 
+    /// Whether a finger is on them: what they were is put back at every move of it.
+    pub fn held(&self) -> bool {
+        self.sweep.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         self.writing.is_some()
     }

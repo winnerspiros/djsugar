@@ -265,6 +265,8 @@ pub enum Named {
     /// Words the presets are searched for, and a tag of the player's own for preset `n`.
     Presets,
     Tag(usize),
+    /// A mix kept in the mixer.
+    Mix(usize),
     /// The kept song, or template, of a row in the file panel.
     File(files::List, usize),
 }
@@ -690,6 +692,7 @@ impl Create {
             }
             Named::Flag(_) => None,
             Named::Presets | Named::Tag(_) => None,
+            Named::Mix(i) => self.project.mixes.get_mut(i).map(|m| &mut m.name),
             Named::File(..) => None,
         };
         if let Some(slot) = slot {
@@ -724,6 +727,7 @@ impl Create {
             Named::Flag(i) => self.ed_flag_name(i),
             Named::Presets => Some(self.panel.shelf.words.clone()),
             Named::Tag(_) => Some(String::new()),
+            Named::Mix(i) => self.project.mixes.get(i).map(|m| m.name.clone()),
             Named::File(list, i) => self.file_called(list, i),
         };
         let Some(old) = old else { return };
@@ -963,8 +967,10 @@ impl Create {
             Cr::Undo | Cr::Redo if self.ed_undo(t == Cr::Undo) => {}
             Cr::Undo => {
                 let lanes = self.lanes_mark();
+                let launched = self.launched_patterns();
                 self.dirty |= self.history.undo(&mut self.project);
                 self.lanes_find(lanes);
+                self.patterns_went(launched);
                 self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
@@ -972,8 +978,10 @@ impl Create {
             }
             Cr::Redo => {
                 let lanes = self.lanes_mark();
+                let launched = self.launched_patterns();
                 self.dirty |= self.history.redo(&mut self.project);
                 self.lanes_find(lanes);
+                self.patterns_went(launched);
                 self.panel.keeping = None;
                 self.roll.sel.clear();
                 self.list.sel.clear();
@@ -2055,7 +2063,17 @@ impl State {
 
     /// The keys of Create: Space plays, Ctrl+Z undoes, Ctrl+S saves; the piano roll has its own.
     pub(crate) fn create_key(&mut self, key: Key, m: Mods) -> bool {
-        self.view == View::Create && self.with_create(|c, s| c.key(s, key, m))
+        self.view == View::Create
+            && self.with_create(|c, s| {
+                let now = |c: &Create| (c.history.depth(), c.project.clips.len());
+                let was = now(c);
+                let done = c.key(s, key, m);
+                // What the mouse holds of the song may be gone or elsewhere: it lets go.
+                if c.list.hold.is_some() && now(c) != was {
+                    (c.list.hold, c.touch.lane_edit) = (None, false);
+                }
+                done
+            })
     }
 }
 

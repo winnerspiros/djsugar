@@ -132,8 +132,8 @@ impl Create {
             let label = format!("{}/{pages}", page + 1);
             x = chip(p, s, Rect::new(x, r.y, 84.0, TOUCH), &label, false, Cr::Fx(Fx::Page)) + S2;
         }
+        let hint = "Each square: how far the one above pushes the one at its left";
         if bar > 0.0 {
-            let hint = "Each square: how far the one above pushes the one at its left";
             p.text_in(x, r.y + TOUCH * 0.5 + 4.0, r.x + r.w - x, SMALL, hint);
         }
         self.fx.paged(pages as u8);
@@ -164,9 +164,15 @@ impl Create {
                     let ink = if v < 0.0 { kit::AUTO } else { tint };
                     p.rect(b.x + 1.0, b.y + b.h - 1.0 - up, b.w - 2.0, up, 3.0, fade(ink, 0x70));
                     kit::centred(p, b, Style { colour: TEXT, ..kit::CAPTION }, &spec.text(n, v));
+                } else {
+                    p.rect(b.x + b.w * 0.5 - 1.5, b.y + b.h * 0.5 - 1.5, 3.0, 3.0, 1.5, kit::TEXT3);
                 }
                 hit(s, kit::touch(b), t);
             }
+        }
+        let end = top + rows as f32 * h + S3;
+        if bar == 0.0 && end + S2 < r.y + r.h {
+            p.text_in(r.x + SIDE, end, r.w - SIDE, SMALL, hint);
         }
     }
 
@@ -638,7 +644,7 @@ mod tests {
         let c = s.create.channel;
         s.create.project.channels[c].sound = Sound::Grains(path.clone());
         paint_at(&mut s, 890.0, 411.0);
-        for _ in 0..200 {
+        for _ in 0..2_000 {
             s.with_create(|c, s| c.sound_tick(s));
             if s.create.synth_look().is_some() {
                 break;

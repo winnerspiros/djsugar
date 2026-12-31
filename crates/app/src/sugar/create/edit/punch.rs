@@ -2,6 +2,7 @@
 //! in place of what was or on top of it. Going round, every time through is a take, each a step of the history.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use djsugar_studio::Sample;
 use sugar_ui::Painter;
@@ -311,11 +312,12 @@ impl Create {
 
     /// Whether the editor's sound is still being worked on, and no take can go into it.
     pub(in super::super) fn ed_working(&self) -> bool {
-        self.editor.open.as_deref().is_some_and(|e| e.job.is_some())
+        self.editor.opening.is_some() || self.editor.open.as_deref().is_some_and(|e| e.job.is_some())
     }
 
-    pub(in super::super) fn ed_put(&mut self, s: &mut State, over: &Over, takes: &[Sample]) {
+    pub(in super::super) fn ed_put(&mut self, s: &mut State, over: &Over, takes: &[Sample], safe: Option<PathBuf>) {
         let Some(e) = self.editor.open.as_deref_mut() else { return };
+        e.safe.extend(safe);
         e.put_takes(over, takes);
         say(
             s,

@@ -28,6 +28,8 @@ pub enum Page {
     Sources,
     /// The loops Flow found in the leading clip's song, the best first.
     Loops,
+    /// What is done with the leading audio clip by its sound: its level, tempo, bars, sections and loops.
+    Sound,
     /// How many bars long the leading clip's sound is said to be.
     Bars,
     /// Everything the song's lists do, narrowed by the words typed.
@@ -157,6 +159,8 @@ pub enum Mo {
     Loop(u8),
     /// The chosen audio clips of the leading clip's song started on the nearest bar line of the song itself.
     OnBar,
+    /// The project given the leading audio clip's own tempo and key: the song follows the sound.
+    Lead,
     /// The chosen audio clips' sounds said to be so many bars long, and fitted to the song by that.
     Bars(u8),
     /// The chosen clips deleted, and what comes after them on their tracks moved up to where they were.
@@ -179,6 +183,7 @@ pub enum Mo {
 }
 
 impl Create {
+    /// Does `m`. What chooses clips is done here; the rest each have a function of their own.
     pub(super) fn more_do(&mut self, s: &mut State, m: Mo) {
         let v = self.chosen_clips();
         let clips = &self.project.clips;
@@ -219,6 +224,7 @@ impl Create {
             Mo::Marks => return self.mark_sections(s),
             Mo::Loop(n) => return self.keep_loop(s, usize::from(n)),
             Mo::OnBar => return self.start_on_bar(s, &v),
+            Mo::Lead => return self.follow_clip(s),
             Mo::Bars(n) => return self.bars_long(s, &v, n),
             Mo::Close => return self.close_gap(s, &v),
         };
@@ -414,6 +420,37 @@ impl Create {
         say(s, clips_of(moved.len()) + " started on a bar of the song");
     }
 
+    /// Gives the song the leading audio clip's own tempo and key, as the library or a listen knows them: the clip
+    /// then plays as it is, at its own speed and pitch, and everything else is made to it.
+    fn follow_clip(&mut self, s: &mut State) {
+        let Some(i) = self.clip.filter(|&i| matches!(self.project.clips[i].kind, Kind::Audio(_))) else { return };
+        let Kind::Audio(path) = self.project.clips[i].kind.clone() else { return };
+        let said = self.project.clips[i].tempo;
+        let tempo = Some(said).filter(|t| *t > 0.0).or_else(|| self.own_tempo(&path));
+        let tempo = tempo.filter(|t| (LOOP_TEMPOS.0..=LOOP_TEMPOS.1).contains(&f64::from(*t)));
+        let kept = crate::library::meta_cache::get(&path).and_then(|m| m.key.map(|k| (k.tonic, k.minor)));
+        let key = kept.or_else(|| self.list.waves.heard(&path)?.1);
+        if tempo.is_none() && key.is_none() {
+            return say(s, "Neither its tempo nor its key is known yet: try again when it has been listened to".into());
+        }
+        self.edit();
+        let p = &mut self.project;
+        let mut told = Vec::new();
+        if let Some(bpm) = tempo {
+            p.bpm = bpm;
+            (p.clips[i].fit, p.clips[i].tempo) = (true, bpm);
+            told.push(format!("{bpm:.0} BPM"));
+        }
+        if let Some((tonic, minor)) = key {
+            let mode = if minor { "Minor" } else { "Major" };
+            (p.root, p.scale) = (tonic % 12, crate::create::SCALES.iter().position(|x| x.0 == mode).unwrap_or(p.scale));
+            p.clips[i].pitch = 0.0;
+            told.push(format!("{} {}", crate::create::NAMES[usize::from(tonic % 12)], mode.to_lowercase()));
+        }
+        let later = if p.tempo.is_empty() { "" } else { "; the tempo lane's own changes still stand" };
+        say(s, format!("The song is at {}, as it is{later}", told.join(" in ")));
+    }
+
     /// Takes the sound of each audio clip among `v` to be `bars` bars long where the clip stands: its tempo follows
     /// from its length, and fitted to the song it takes the steps of that many bars, whatever was heard in it.
     fn bars_long(&mut self, s: &mut State, v: &[usize], bars: u8) {
@@ -454,6 +491,7 @@ impl Create {
             return false;
         }
         self.edit();
+        self.pin_fills(&cuts.iter().map(|c| c.0).collect::<Vec<_>>());
         let clips = &mut self.project.clips;
         let before = clips.len();
         for (i, cuts) in cuts {
@@ -538,6 +576,7 @@ impl Create {
             return say(s, if pieces > MOST { format!("That is {pieces} pieces: too many") } else { none.into() });
         }
         self.edit();
+        self.pin_fills(&parts.iter().map(|p| p.0).collect::<Vec<_>>());
         let before = self.project.clips.len();
         let mut gone = Vec::new();
         for (i, heard) in &parts {
@@ -744,6 +783,7 @@ impl Create {
             return say(s, format!("That is {} clips: choose a longer stretch", rounds as usize * v.len()));
         }
         self.edit();
+        self.pin_fills(v);
         let before = self.project.clips.len();
         for k in 1..=rounds {
             let mut copies: Vec<Clip> = v.iter().map(|&i| self.project.clips[i].clone()).collect();
@@ -884,23 +924,7 @@ impl Create {
             Kind::Pattern(_) if p.patterns.len() > 1 => {
                 out.push(more("Play another pattern", Menu::More(Page::Patterns)));
             }
-            Kind::Audio(path) => {
-                out.push(row("Full level", false, Sg::More(Mo::Level)));
-                out.push(row("A line from its loudness", false, Sg::More(Mo::Follow)));
-                if self.list.waves.peek(path).is_some() {
-                    out.push(more("Its length in bars", Menu::More(Page::Bars)));
-                }
-                if self.has_form(lead) {
-                    if !lead.reverse {
-                        out.push(row("Start on a bar of its song", false, Sg::More(Mo::OnBar)));
-                    }
-                    out.push(row("Mark its sections on the song", false, Sg::More(Mo::Marks)));
-                    out.push(more("Its loops", Menu::More(Page::Loops)));
-                }
-                if let Some((name, _)) = self.picked.as_ref().filter(|x| x.1 != *path) {
-                    out.push(row(format!("Play {name} instead"), false, Sg::More(Mo::Sound)));
-                }
-            }
+            Kind::Audio(_) => out.push(more("Its sound", Menu::More(Page::Sound))),
             _ => {}
         }
         out
@@ -939,6 +963,31 @@ impl Create {
                     v.push(row("Unmute every clip", false, Sg::More(Mo::Unmute)));
                 }
                 v
+            }
+            Page::Sound => {
+                let Some(lead) = lead else { return Vec::new() };
+                let Kind::Audio(path) = &lead.kind else { return Vec::new() };
+                // The tempo it is taken to have is said where the song can take it.
+                let own = if lead.tempo > 0.0 { format!(": {:.0} BPM", lead.tempo) } else { String::new() };
+                let mut out = vec![
+                    row("Full level", false, Sg::More(Mo::Level)),
+                    row("A line from its loudness", false, Sg::More(Mo::Follow)),
+                    row(format!("The song takes its tempo and key{own}"), false, Sg::More(Mo::Lead)),
+                ];
+                if self.list.waves.peek(path).is_some() {
+                    out.push(more("Its length in bars", Menu::More(Page::Bars)));
+                }
+                if self.has_form(lead) {
+                    if !lead.reverse {
+                        out.push(row("Start on a bar of its song", false, Sg::More(Mo::OnBar)));
+                    }
+                    out.push(row("Mark its sections on the song", false, Sg::More(Mo::Marks)));
+                    out.push(more("Its loops", Menu::More(Page::Loops)));
+                }
+                if let Some((name, _)) = self.picked.as_ref().filter(|x| x.1 != *path) {
+                    out.push(row(format!("Play {name} instead"), false, Sg::More(Mo::Sound)));
+                }
+                out
             }
             Page::Chop => {
                 let audio = lead.is_some_and(|c| matches!(c.kind, Kind::Audio(_)));

@@ -459,7 +459,7 @@ pub struct List {
     tapped: Option<(Kn, std::time::Instant)>,
     /// The playhead was on the screen at the last frame, so the view goes with it.
     pub(super) follows: bool,
-    pub(super) bounce: Option<(Bounced, Vec<Clip>, Clip)>,
+    pub(super) bounce: Option<(Bounced, Vec<Clip>, Clip, usize)>,
     /// Audio is fitted to the tempo and key as it lands; files put down and not yet listened to, with their length
     /// in seconds; a song being split into its stems.
     pub(super) matching: bool,
@@ -636,6 +636,18 @@ impl Create {
         let (n, d) = self.project.sig_at(step);
         let len = u32::from(n) * 16 / u32::from(d.max(1));
         (self.project.bar_start(step) * STEP, len.max(1) * STEP)
+    }
+
+    /// The bar `step` is in, where it starts and how long it is in steps, as the metre has it there.
+    pub(super) fn bar_steps_at(&self, step: u32) -> (u32, u32) {
+        let (from, len) = self.bar_of(step * STEP);
+        (from / STEP, (len / STEP).max(1))
+    }
+
+    /// The start of a bar nearest `step`.
+    pub(super) fn bar_near(&self, step: u32) -> u32 {
+        let (from, len) = self.bar_steps_at(step);
+        if (step - from) * 2 >= len { from + len } else { from }
     }
 
     /// The number at `t` as it is typed.
@@ -1173,10 +1185,12 @@ impl Create {
             Hold::Ruler { from, moved } if moved || dx.abs() >= 6.0 => {
                 self.begin();
                 self.list.hold = Some(Hold::Ruler { from, moved: true });
-                let bar = self.project.bar_steps().max(1);
-                let to = (g.step_at(x).max(0.0) as u32).div_ceil(bar) * bar;
-                let (a, b) = (from.min(to), from.max(to + if to <= from { bar } else { 0 }));
-                self.project.looped = (b > a).then_some((a, b));
+                // Whole bars from where it was pressed to the finger, both ends' bars with it.
+                let at = g.step_at(x).max(0.0) as u32;
+                let (low, high) = (from.min(at), from.max(at));
+                let ((a, _), (b, len)) = (self.bar_steps_at(low), self.bar_steps_at(high));
+                let a = if low == from { from } else { a };
+                self.project.looped = Some((a, if high > b || at <= from { b + len } else { b.max(a + 1) }));
             }
             Hold::LoopEnd { end } => {
                 self.begin();
@@ -1188,14 +1202,13 @@ impl Create {
             Hold::Marker { i, at, moved } if moved || dx.abs() >= 6.0 => {
                 self.begin();
                 self.list.hold = Some(Hold::Marker { i, at, moved: true });
-                let bar = i64::from(self.project.bar_steps().max(1));
-                let by = ((dx / g.px) as i64 + bar / 2).div_euclid(bar) * bar;
+                let to = i64::from(self.bar_near((at as f32 + dx / g.px).max(0.0) as u32));
                 // It keeps its place among the others, so its number holds while it is moved.
                 let m = &mut self.project.markers;
                 let lo = i.checked_sub(1).map_or(0, |k| i64::from(m[k].at) + 1);
                 let hi = m.get(i + 1).map_or(i64::MAX, |n| i64::from(n.at) - 1);
                 if let Some(m) = m.get_mut(i) {
-                    m.at = (i64::from(at) + by).clamp(lo, hi.max(lo)) as u32;
+                    m.at = to.clamp(lo, hi.max(lo)) as u32;
                 }
             }
             Hold::Marker { .. } | Hold::Ruler { .. } => {}
@@ -1415,6 +1428,10 @@ impl Create {
                     self.list.pan = Default::default();
                     self.undo_touch();
                     self.box_clips(at, false);
+                } else if let Some(t) = self.clip_at(at).map(|i| self.project.clips[i].track).filter(|&t| !self.free(t))
+                {
+                    self.undo_touch();
+                    say(s, format!("{} is locked: its list unlocks it", self.track_name(t)));
                 } else if let Some(i) = self.clip_at(at) {
                     self.undo_touch();
                     if !self.is_chosen(i) {
@@ -1467,6 +1484,7 @@ impl Create {
             return;
         }
         self.begin();
+        self.pin_fills(&v);
         for i in v {
             self.project.cut_clip(i, t);
         }

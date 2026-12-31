@@ -26,6 +26,7 @@ use crate::state::{Key, Mods, State, Target};
 pub(super) mod groups;
 pub(super) mod keys;
 mod map;
+pub mod mixes;
 mod time;
 
 const STRIP_W: f32 = 120.0;
@@ -85,8 +86,9 @@ enum Done {
     /// The master's new chain and fader, and the song through them.
     Mastered(Vec<Insert>, f32, Report),
     Reference(String, Report),
-    /// What the strip of this id put out, as a file with the gain it needs, and how many steps it is of.
-    Bounced(u16, (PathBuf, f32), u32),
+    /// What the strip of this id put out, as a file with the gain it needs, how many steps it is of and of which
+    /// arrangement.
+    Bounced(u16, (PathBuf, f32), (u32, usize)),
     Failed(String),
 }
 
@@ -119,6 +121,8 @@ pub enum Mx {
     Ask(Ask),
     To(usize),
     Keys(keys::Ky),
+    /// The mixes kept by name.
+    Mixes(mixes::Mi),
     Group(groups::Gp),
     /// Every way through the mixer waits for the latest.
     InStep,
@@ -152,6 +156,8 @@ pub enum Ask {
     Send,
     /// To make way for this one.
     Duck,
+    /// None: the mixes kept by name are listed there.
+    Mixes,
 }
 
 /// What can be done to the whole strip.
@@ -385,7 +391,7 @@ impl Create {
                 say(s, format!("{name}: {:.1} LUFS. Auto master now aims for its sound", report.integrated));
                 self.desk.reference = Some((name, report));
             }
-            Done::Bounced(id, made, len) => self.put_bounce(s, id, made, len),
+            Done::Bounced(id, made, of) => self.put_bounce(s, id, made, of),
             Done::Failed(why) => say(s, why),
         }
     }
@@ -475,6 +481,8 @@ impl Create {
             Mx::Unsend(k) => self.unsend(i, usize::from(k)),
             Mx::Ask(what) => {
                 self.desk.ask = (self.desk.ask != Some(what)).then_some(what);
+                // Asked for from the bar over the strips, its list opens the column.
+                self.desk.open |= self.desk.ask == Some(Ask::Mixes);
                 self.desk.at[usize::from(SIDE)].1 = 0.0;
             }
             Mx::To(to) => match self.desk.ask.take() {
@@ -492,9 +500,11 @@ impl Create {
                 }
                 Some(Ask::Send) => self.send_to(i, to),
                 Some(Ask::Duck) => self.duck_under(s, i, to),
+                Some(Ask::Mixes) => {}
                 None => {}
             },
             Mx::Keys(t) => self.keyed_press(t),
+            Mx::Mixes(t) => self.mixes_press(s, t),
             Mx::Group(t) => self.group_press(s, t),
             Mx::InStep => {
                 self.edit();
@@ -770,6 +780,7 @@ impl Create {
         let Some(dir) = crate::create::projects_dir().map(|d| d.join("bounces")) else { return };
         // A bar past the song's end, for echoes to ring out.
         let len = self.project.song_steps() + self.project.bar_steps();
+        let of = (len, self.project.arrangement);
         let mut p = self.whole();
         // Played for itself, whatever is soloed or muted.
         p.strips[i].mute = false;
@@ -778,22 +789,27 @@ impl Create {
         say(s, format!("Making {name} into audio..."));
         self.start_task(Task::Bounce, move || {
             match super::playlist_do::render_bounce(&p, Some(i), (0, len), &dir, &name) {
-                Ok(made) => Done::Bounced(id, made, len),
+                Ok(made) => Done::Bounced(id, made, of),
                 Err(why) => Done::Failed(why),
             }
         });
     }
 
     /// Puts what strip `id` put out on the song, through a strip that stands in for it: the mix stays as it was.
-    fn put_bounce(&mut self, s: &mut State, id: u16, (path, gain): (PathBuf, f32), len: u32) {
-        let Some(i) = self.project.engine_ids().1.iter().position(|&n| n == id) else { return };
+    fn put_bounce(&mut self, s: &mut State, id: u16, (path, gain): (PathBuf, f32), (len, arrangement): (u32, usize)) {
+        let there = self.project.engine_ids().1.iter().position(|&n| n == id);
+        let Some(i) = there.filter(|_| arrangement < self.project.arrangements.len()) else {
+            return say(s, format!("What it was made from was deleted: the sound is {}", path.display()));
+        };
         let was = self.project.strips[i].name.clone();
         let name = format!("{was} audio");
         self.edit();
-        let track = self.free_track(0, len);
-        self.project.clips.push(Clip { name: name.clone(), gain, ..Clip::new(track, 0, len, Kind::Audio(path)) });
         let new = self.project.stand_in(i, &name);
-        self.project.track_mut(track).strip = new;
+        self.in_arrangement(arrangement, |c| {
+            let track = c.free_track(0, len);
+            c.project.clips.push(Clip { name: name.clone(), gain, ..Clip::new(track, 0, len, Kind::Audio(path)) });
+            c.project.track_mut(track).strip = new;
+        });
         self.desk.linked.clear();
         self.desk.strip += usize::from(self.desk.strip >= new);
         say(s, format!("{name} is on the song now, through a strip of its own; {was} is muted"));
@@ -911,6 +927,7 @@ impl Create {
             ("Routing", self.desk.routes, Cr::Mix(Mx::Routes)),
             ("Link", self.desk.linking, Cr::Mix(Mx::Link)),
             ("Compare", self.desk.other.is_some(), Cr::Mix(Mx::Compare)),
+            ("Mixes", self.desk.ask == Some(Ask::Mixes), Cr::Mix(Mx::Ask(Ask::Mixes))),
             (HOLDS[self.desk.hold].0, false, Cr::Mix(Mx::Hold)),
         ];
         if self.desk.auto.is_some() {
@@ -1285,6 +1302,7 @@ impl Create {
         let off = self.desk.at[usize::from(SIDE)].1;
         let at = Rect::new(room.x, room.y + S1 - off, room.w, room.h - S1);
         let end = match (self.desk.ask, self.desk.tab) {
+            (Some(Ask::Mixes), _) => self.mix_list(p, s, at, room),
             (Some(what), _) => self.pick_strip(p, s, at, room, i, what),
             (None, 0) => self.slots(p, s, at, room, i),
             (None, 1) => self.routes(p, s, at, room, i),
@@ -1462,6 +1480,7 @@ impl Create {
             let open = match what {
                 Ask::Output => self.project.strips[i].output == k || self.project.can_route(i, k),
                 Ask::Duck => self.project.can_route(i, k),
+                Ask::Mixes => false,
                 Ask::Send => self.project.can_route(i, k) && !self.project.strips[i].sends.iter().any(|x| x.to == k),
             };
             if k == i || !open {
@@ -2015,6 +2034,26 @@ pub(super) mod tests {
                 Box::new(|s| {
                     (s.create.desk.tab, s.create.desk.strip) = (4, 0);
                     s.create.desk.report = Some(report.clone());
+                }),
+            ),
+            (
+                "mixes".into(),
+                Box::new(|s| {
+                    for name in ["Verse", "Louder drums"] {
+                        s.create.project.keep_mix(name);
+                    }
+                    (s.create.desk.ask, s.create.desk.open) = (Some(Ask::Mixes), true);
+                }),
+            ),
+            (
+                "rooms".into(),
+                Box::new(|s| {
+                    s.create.project.strips[1].inserts[3] = Insert::new(of("Space"));
+                    let n = s.create.project.add_impulse("/r/Old church.wav".into());
+                    s.create.project.strips[1].inserts[3].impulse = Some(n);
+                    s.create.picked = Some(("Stairwell clap".into(), "/r/s.wav".into()));
+                    s.create.insert = Some((1, 3));
+                    s.with_create(|c, s| c.fx_press(s, Fx::Rooms));
                 }),
             ),
             ("grid".into(), Box::new(|s| s.create.desk.routes = true)),

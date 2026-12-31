@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::pads::{BANK, DEPTH, ENTRIES, Kit, PADS, Pad, Source, audio_in};
-use super::{Channel, Note, Project, Sound};
+use super::{Channel, Project, Sound};
 
 pub use djsugar_studio::instrument::kits::{names, ready};
 
@@ -269,6 +269,7 @@ impl Project {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Note;
     use super::*;
 
     #[test]

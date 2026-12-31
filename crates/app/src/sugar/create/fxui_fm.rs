@@ -559,7 +559,7 @@ impl Create {
         let (Some(names), id) = (spec.choices(n), self.own_knob(n)) else { return };
         let on = (spec.value(n).round().max(0.0) as usize).min(names.len() - 1);
         let open = Cr::Fx(Fx::Places(id));
-        self.steps(p, s, r, (spec.descs()[n].name, true), names, on, open, |v| Cr::Fx(Fx::Choose(id, v)));
+        self.steps(p, s, r, (spec.descs()[n].name, 0.0), names, on, open, |v| Cr::Fx(Fx::Choose(id, v)));
     }
 
     /// The operators' waves with the knobs as they stand.

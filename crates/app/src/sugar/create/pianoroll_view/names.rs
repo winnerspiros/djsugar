@@ -78,8 +78,10 @@ pub fn names(p: &mut Painter, roll: &mut Roll, project: &Project, pat: &Pattern)
     let mut free = r.x;
     for (i, name) in changes(&keys) {
         let tick = (from + i as u32) * unit;
-        let mut x = g.x_of(tick as f32) + 5.0;
-        if tick.is_multiple_of(every) {
+        // A chord that began before the view is named at its edge; a bar's number is only written in view.
+        let at = g.x_of(tick as f32);
+        let mut x = at.max(r.x) + 5.0;
+        if at >= r.x - 0.5 && tick.is_multiple_of(every) {
             roll.text.clear();
             let _ = write!(roll.text, "{}", tick / bar + 1);
             x += p.text_width(NAME, &roll.text) + 7.0;

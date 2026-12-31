@@ -1,11 +1,11 @@
-//! A part of the pattern looped while it is worked on: the beats the chosen notes take, or the bar the cursor
+//! A part of the pattern looped while it is worked on: the beats the chosen notes take, or the bar the marker
 //! is in. Playing goes round it until it is let go.
 
 use super::super::Create;
 use crate::create::STEP;
 
 impl Create {
-    /// Loops the beats the chosen notes take (the cursor's bar with none chosen), or lets the loop go. What
+    /// Loops the beats the chosen notes take (the marker's bar with none chosen), or lets the loop go. What
     /// plays starts again when that changes what goes round.
     pub(super) fn roll_loop(&mut self) {
         let was = self.roll_looped();

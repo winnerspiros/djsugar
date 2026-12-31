@@ -29,6 +29,8 @@ struct Kept {
     /// Whether it is kept from the first sound on, and none has come yet.
     waits: bool,
     gain: f32,
+    /// How often the thread has looked for more.
+    looks: u64,
     /// Lanes to a frame, one after another in all that is held.
     lanes: usize,
     frames: Vec<[f32; 2]>,
@@ -52,6 +54,7 @@ impl Kept {
             on,
             waits: false,
             gain,
+            looks: 0,
             lanes,
             frames: Vec::new(),
             from: 0,
@@ -67,6 +70,7 @@ impl Kept {
 
 impl Kept {
     fn hear(&mut self, x: &[[f32; 2]], came: u64) {
+        self.looks += 1;
         let top = |x: &[[f32; 2]]| x.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
         self.level = self.level.max(top(x) * self.gain);
         if self.waits && top(x) * self.gain >= HEARD {
@@ -177,11 +181,12 @@ impl Tape {
                         }
                     }
                     if safe.as_mut().is_some_and(|s| s.put(&fresh).is_err()) {
-                        // No room: the take is held in memory all the same.
+                        // No room: it is held in memory all the same, and what is written makes room to keep it.
                         if let Ok(mut k) = kept.lock() {
                             k.safe = None;
                         }
-                        safe = None;
+                        let part = safe.take().map(|s| s.path);
+                        super::safe::done(part.as_deref());
                     }
                     total += (x.len() / lanes) as u64;
                     if last {
@@ -206,14 +211,14 @@ impl Tape {
     /// Keeps what comes from now on, starting anew.
     pub fn keep(&self, safe: Option<PathBuf>) {
         if let Ok(mut k) = self.kept.lock() {
-            *k = Kept { safe, ..Kept::new(true, k.gain, k.most, k.lanes) };
+            *k = Kept { safe, looks: k.looks, ..Kept::new(true, k.gain, k.most, k.lanes) };
         }
     }
 
     /// Keeps what comes from the first sound on; silence before it is left out.
     pub fn wait(&self, safe: Option<PathBuf>) {
         if let Ok(mut k) = self.kept.lock() {
-            *k = Kept { waits: true, safe, ..Kept::new(false, k.gain, k.most, k.lanes) };
+            *k = Kept { waits: true, safe, looks: k.looks, ..Kept::new(false, k.gain, k.most, k.lanes) };
         }
     }
 
@@ -221,10 +226,19 @@ impl Tape {
         self.kept.lock().is_ok_and(|k| k.waits)
     }
 
+    /// Waits until all that has come by now is in: two looks, as one may be under way. A busy device takes its time.
+    fn catch_up(&self) {
+        let looks = || self.kept.lock().map_or(0, |k| k.looks);
+        let (from, since) = (looks(), Instant::now());
+        while looks() < from + 2 && since.elapsed() < Duration::from_secs(1) && !self.is_away() {
+            std::thread::sleep(LOOK / 4);
+        }
+    }
+
     /// Stops keeping, and hands over what was: the sound, and the input's count at its first frame.
     pub fn cut(&self) -> (Vec<Vec<[f32; 2]>>, u64) {
         // What has come but was not looked for yet belongs to the take.
-        std::thread::sleep(LOOK * 2);
+        self.catch_up();
         let Ok(mut k) = self.kept.lock() else { return (vec![Vec::new()], 0) };
         (k.on, k.waits, k.safe) = (false, false, None);
         let all = std::mem::take(&mut k.frames);
@@ -462,14 +476,14 @@ mod tests {
         let (line, mut feed) = Line::fed(8_000, 1);
         let tape = Tape::new(Input::Line(line), 48_000).unwrap();
         feed(&[[0.5, -0.8]; 1_000]);
-        std::thread::sleep(LOOK * 4);
+        tape.catch_up();
         assert_eq!(tape.level(), 0.8);
         assert_eq!((tape.before().len(), tape.before().len()), (1_000, 0), "what came before is handed over once");
         tape.gain(0.5);
         tape.keep(None);
         feed(&[[0.25, 0.4]; 2_000]);
         let mut cols = Vec::new();
-        std::thread::sleep(LOOK * 4);
+        tape.catch_up();
         tape.columns(1_000.0, 1_000.0, 4, &mut cols);
         assert_eq!(cols, [0.2, 0.2, 0.2, 0.0]);
         let (mut x, from) = tape.cut();

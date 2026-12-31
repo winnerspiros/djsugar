@@ -501,7 +501,7 @@ fn a_song_splits_into_a_group_of_stems_kept_in_step() {
     s.create.project.clips = vec![whole.clone(), Clip::new(1, 0, 16, Kind::Pattern(0))];
     let stems =
         ["drums", "bass", "other", "vocals"].map(|n| (format!("Tune {n}"), PathBuf::from(format!("/t/{n}.opus"))));
-    s.create.list.stems = Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole));
+    s.create.list.stems = Some(("Tune".into(), Arc::new(Mutex::new(Some(Ok(stems.to_vec())))), whole, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let p = &s.create.project;
     assert_eq!(places(&s), [(5, 0, 16), (1, 32, 64), (2, 32, 64), (3, 32, 64), (4, 32, 64)], "tracks opened for them");
@@ -1232,7 +1232,7 @@ fn chosen_clips_bounce_to_audio_in_their_place() {
     s.create.project = p;
     let made = Clip::new(0, 0, 32, Kind::Audio(PathBuf::new()));
     s.create.list.bounce =
-        Some((Arc::new(Mutex::new(Some(Ok((path.clone(), gain))))), s.create.project.clips[..2].to_vec(), made));
+        Some((Arc::new(Mutex::new(Some(Ok((path.clone(), gain))))), s.create.project.clips[..2].to_vec(), made, 0));
     paint_at(&mut s, DESK.0, DESK.1);
     let c = &s.create.project.clips;
     assert!(c[0].mute && c[1].mute && c[2].kind == Kind::Audio(path), "the clips it was made from stay, muted");
@@ -1491,6 +1491,209 @@ fn a_finger_moves_the_song_while_launching_and_a_tap_launches() {
     s.pointer_down(1, next.0, next.1);
     assert!(s.create.project.clips[1].launched);
     s.pointer_up(1, next.1);
+}
+
+/// A tune of `secs` in a file of its own, and it read by the song: heard as `heard`.
+fn read_tune(s: &mut State, name: &str, secs: usize) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("create-{name}-{}.wav", std::process::id()));
+    std::fs::write(&path, crate::sounds::wav(2, 8_000, &vec![0.1; secs * 8_000 * 2])).unwrap();
+    s.create.list.waves.heard(&path);
+    let from = std::time::Instant::now();
+    while s.create.list.waves.busy() && from.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        s.create.list.waves.collect();
+    }
+    path
+}
+
+#[test]
+fn work_that_ends_under_a_finger_waits_and_lands_where_it_was_asked_for() {
+    let mut s = song(DESK);
+    let audio = |t, at| Clip::new(t, at, 16, Kind::Audio("/t/song.wav".into()));
+    s.create.project.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(0)), audio(1, 0), audio(1, 32)];
+    paint_at(&mut s, DESK.0, DESK.1);
+    let made = Clip::new(0, 0, 16, Kind::Audio(PathBuf::new()));
+    let from = vec![s.create.project.clips[0].clone()];
+    // Another clip under the mouse as it is done.
+    let (a, b) = (on(&s, 4.0, 1.0, 0.7), on(&s, 20.0, 1.0, 0.7));
+    s.create_press(Cr::Lane, a);
+    s.create_drag(Cr::Lane, b.0, b.1);
+    s.create.list.bounce = Some((Arc::new(Mutex::new(Some(Ok("/t/made.flac".into())))), from, made, 0));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let l = &s.create.list;
+    assert!(l.bounce.is_some(), "it waits: {:?} {:?}", l.hold, places(&s));
+    assert_eq!(places(&s).len(), 3);
+    s.create_drag(Cr::Lane, b.0, b.1);
+    s.create_release(Cr::Lane, b);
+    // Another arrangement opened meanwhile: the sound goes to the one it was made from.
+    s.create.project.add_arrangement();
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert!(s.create.list.bounce.is_none() && s.create.project.clips.is_empty());
+    s.create.project.open_arrangement(0);
+    let c = &s.create.project.clips;
+    assert_eq!((c.len(), c[0].mute, c[1].at, &c[3].kind), (4, true, 16, &Kind::Audio("/t/made.flac".into())));
+    // Of two alike, the one its stems were asked of.
+    let stems = vec![("song - Drums".to_owned(), PathBuf::from("/t/d.wav"))];
+    let of = s.create.project.clips[2].clone();
+    s.create.list.stems = Some(("song".into(), Arc::new(Mutex::new(Some(Ok(stems)))), of, 0));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let c = &s.create.project.clips;
+    assert!(c.iter().any(|c| c.at == 16 && c.kind == Kind::Audio("/t/song.wav".into())), "the other stays");
+    assert_eq!(c.last().map(|c| (c.at, c.kind.clone())), Some((32, Kind::Audio("/t/d.wav".into()))));
+}
+
+#[test]
+fn a_clip_deleted_or_undone_under_the_mouse_is_let_go_of() {
+    let mut s = song(DESK);
+    let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
+    let points = [0.0, 0.5, 1.0].map(|at| crate::create::Point::new(at, 0.5)).to_vec();
+    s.create.project.clips.push(Clip::new(1, 0, 32, Kind::Automation { param, points }));
+    s.create.choose(vec![1], Some(1));
+    paint_at(&mut s, DESK.0, DESK.1);
+    let at = on(&s, 9.0, 1.0, 0.8);
+    s.create_press(Cr::Lane, at);
+    s.create_key(Key::Delete, Mods::default());
+    s.create_drag(Cr::Lane, at.0 + 60.0, at.1 - 8.0);
+    s.create_release(Cr::Lane, at);
+    assert_eq!(places(&s).len(), 1);
+}
+
+#[test]
+fn a_locked_track_keeps_its_clips_from_lists_and_keys() {
+    let mut s = song(DESK);
+    let at = on(&s, 4.0, 0.0, 0.7);
+    s.create.choose(vec![0], Some(0));
+    pick(&mut s, DESK, Menu::Track(0), Cr::Song(Sg::Track(0, Tr::Lock)));
+    assert_eq!(s.create.clip, None, "locked, it is chosen no more");
+    let was = places(&s);
+    s.create_hold(Cr::Lane, at);
+    assert_eq!((s.create.list.menu, s.create.clip), (None, None));
+    s.create_key(Key::Delete, Mods::default());
+    s.create_key(Key::Right, SHIFT);
+    assert_eq!(places(&s), was);
+}
+
+#[test]
+fn bars_are_the_metres_own_wherever_time_is_changed() {
+    let mut s = song(DESK);
+    let p = &mut s.create.project;
+    p.metre = vec![(32, (3, 4))];
+    p.clips = vec![Clip::new(0, 0, 80, Kind::Pattern(0)), Clip::new(1, 44, 12, Kind::Pattern(0))];
+    p.toggle_marker(32);
+    s.create.cursor = 32;
+    paint_at(&mut s, DESK.0, DESK.1);
+    let y = s.create.ruler.y + 25.0;
+    let (a, b) = ((on(&s, 33.0, 0.0, 0.0).0, y), (on(&s, 50.0, 0.0, 0.0).0, y));
+    drag(&mut s, Cr::Ruler, a, b);
+    assert_eq!(s.create.project.looped, Some((32, 56)), "two bars of three");
+    drag(&mut s, Cr::Ruler, b, a);
+    assert_eq!(s.create.project.looped, Some((32, 56)), "either way");
+    s.create.project.looped = None;
+    pick(&mut s, DESK, Menu::Time, Cr::Song(Sg::Time(Tm::Delete)));
+    assert_eq!(places(&s).iter().find(|c| c.0 == 1), Some(&(1, 32, 12)), "a bar of three is taken out");
+}
+
+#[test]
+fn a_loop_put_down_again_is_fitted_like_the_first_and_one_with_no_tempo_is_cut_as_it_plays() {
+    let mut s = song(DESK);
+    s.create.project.bpm = 120.0;
+    // Eight seconds of one level: no tempo is heard in it.
+    let pad = read_tune(&mut s, "pad", 8);
+    s.create.project.clips = vec![Clip { fit: true, ..Clip::new(1, 0, 32, Kind::Audio(pad.clone())) }];
+    s.create.choose(vec![0], Some(0));
+    clip(&mut s, Ct::Split);
+    let c = &s.create.project.clips;
+    assert_eq!((c.len(), c[0].len, c[1].len, c[1].offset), (2, 16, 16, 16));
+    assert_eq!((c[0].tempo, c[1].tempo), (60.0, 60.0), "eight seconds over 32 steps: both halves twice as fast");
+    // As if a tempo had been heard in it.
+    s.create.list.waves.tell(&pad, (Some(100.0), None));
+    for n in [3, 4] {
+        s.with_create(|c, s| c.audio_at_cursor(s, "Pad", pad.clone()));
+        let c = s.create.project.clips.last().unwrap();
+        assert_eq!((s.create.project.clips.len(), c.fit, c.tempo), (n, true, 100.0));
+    }
+    let _ = std::fs::remove_file(pad);
+}
+
+#[test]
+fn a_line_drawn_quickly_replaces_all_it_goes_over() {
+    let mut s = song(DESK);
+    let param = ParamId::new(1, Slot::Strip, STRIP_PAN);
+    let line = Kind::Automation { param, points: playlist_auto::shape(4, 64, 8) };
+    s.create.project.clips.push(Clip::new(1, 0, 64, line));
+    s.create.choose(vec![1], Some(1));
+    s.create.song_px = 20.0;
+    paint_at(&mut s, DESK.0, DESK.1);
+    // Pressed between a point and a handle, then far along in one move.
+    let (a, z) = (on(&s, 9.0, 1.0, 0.9), on(&s, 50.0, 1.0, 0.9));
+    s.create_press(Cr::Lane, a);
+    assert!(matches!(s.create.list.hold, Some(playlist::Hold::Draw(1))), "{:?}", s.create.list.hold);
+    s.create_drag(Cr::Lane, z.0, a.1);
+    s.create_release(Cr::Lane, z);
+    let Kind::Automation { points, .. } = &s.create.project.clips[1].kind else { panic!() };
+    let (from, to) = (9.0 / 64.0 + 0.01, 50.0 / 64.0 - 0.01);
+    assert!(points.len() > 5 && !points.iter().any(|q| q.at > from && q.at < to), "{points:?}");
+}
+
+#[test]
+fn a_moved_pattern_undone_while_launched_is_still_the_one_that_plays() {
+    let mut s = song(DESK);
+    let p = &mut s.create.project;
+    let n = p.add_pattern();
+    (p.patterns[n].name, p.patterns[0].name) = ("Break".into(), "Beat".into());
+    p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(n))];
+    s.create.launch_mode();
+    s.create.list.perf.launch(&mut s.create.project, 0, None);
+    s.create.section = RACK;
+    s.create.pattern = n;
+    s.create.edit();
+    s.create.project.move_pattern(n, 0);
+    s.create.list.perf.renumber(|k| Some(crate::create::rack::carried(k, n, 0)));
+    s.create.section = SONG;
+    let plays = |s: &State| {
+        let p = &s.create.project;
+        assert!(!p.stage.is_empty() && p.clips[0].launched);
+        p.stage.iter().all(|c| matches!(c.kind, Kind::Pattern(k) if p.patterns[k].name == "Break"))
+    };
+    assert!(plays(&s));
+    s.create_key(Key::Char('z'), CTRL);
+    assert!(plays(&s), "undone");
+    s.create.list.perf.tick(&mut s.create.project, 900.0);
+    assert!(plays(&s), "and as it is laid on");
+    s.create_key(Key::Char('y'), CTRL);
+    assert!(plays(&s), "done again");
+}
+
+#[test]
+fn a_copy_is_told_from_what_it_was_copied_from_and_a_cut_pins_only_what_it_cuts() {
+    let mut s = song(DESK);
+    let p = &mut s.create.project;
+    p.patterns[0].name = "A".into();
+    let n = p.clone_pattern(0);
+    p.patterns[n].name = "A copy".into();
+    p.clips = vec![Clip::new(0, 0, 16, Kind::Pattern(n))];
+    s.create.choose(vec![0], Some(0));
+    s.create_key(Key::Char('c'), CTRL);
+    s.create.project.move_pattern(n, 0);
+    s.create.project.clips.clear();
+    s.create_key(Key::Char('v'), CTRL);
+    let Kind::Pattern(k) = s.create.project.clips[0].kind else { panic!() };
+    assert_eq!(s.create.project.patterns[k].name, "A copy");
+    let pad = read_tune(&mut s, "pads", 8);
+    let fill = |t| Clip { fit: true, ..Clip::new(t, 0, 32, Kind::Audio(pad.clone())) };
+    s.create.project.clips = vec![fill(1), fill(2)];
+    s.create.choose(vec![0], Some(0));
+    clip(&mut s, Ct::Split);
+    let tempos: Vec<f32> = s.create.project.clips.iter().map(|c| c.tempo).collect();
+    assert_eq!(tempos, [60.0, 0.0, 60.0], "the other goes on filling its clip");
+    // An arrangement deleted while something is made for one after it.
+    s.create.project.add_arrangement();
+    let made = Clip::new(0, 0, 16, Kind::Audio(PathBuf::new()));
+    s.create.list.bounce = Some((Arc::default(), Vec::new(), made, 1));
+    s.create.project.open_arrangement(0);
+    pick(&mut s, DESK, Menu::Arrangement, Cr::Song(Sg::Arr(Ar::Remove)));
+    assert_eq!(s.create.list.bounce.as_ref().map(|b| b.3), Some(0));
+    let _ = std::fs::remove_file(pad);
 }
 
 /// Long presses, second fingers and launching anywhere on the page, in any order: nothing stays held once the fingers
