@@ -128,9 +128,8 @@ impl Create {
             ("Step", roll.steps.on, c(Pr::Step(St::On))),
         ]);
         if wide {
-            // Its MUTE stands among the modes.
+            // Mute stands among the modes; to delete and duplicate are in the list, and on the keys.
             row.push(("Notes", false, c(Pr::Menu(Menu::Notes))));
-            row.extend(&edits[..2]);
         } else {
             row.push((ch, false, c(Pr::Menu(Menu::Channel))));
         }
