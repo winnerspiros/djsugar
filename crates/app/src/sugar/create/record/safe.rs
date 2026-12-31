@@ -27,9 +27,16 @@ fn head(rate: u32, data: u32) -> Vec<u8> {
     h
 }
 
+/// This run of the app, by when it first asked: what it writes is not lost while it runs.
+fn run() -> String {
+    static RUN: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("-{}.wav", RUN.get_or_init(now))
+}
+
 /// Where a take that begins at `stamp` is written meanwhile.
 pub fn place(dir: &Path, stamp: u64) -> PathBuf {
-    dir.join(format!("{NAME}{stamp}-{}.wav", std::process::id()))
+    dir.join(format!("{NAME}{stamp}{}", run()))
 }
 
 /// A take being written: its file, and the frames in it.
@@ -63,13 +70,15 @@ pub fn done(path: Option<&Path>) {
     }
 }
 
-/// The last take in `dir` that was never kept.
+/// The last take in `dir` that an earlier run of the app never kept.
 pub fn left(dir: &Path) -> Option<PathBuf> {
+    let own = run();
     let old = |e: &std::fs::DirEntry| {
         let m = e.metadata().ok()?;
         let when = m.modified().ok()?;
         let still = when.elapsed().is_ok_and(|t| t > LATELY);
-        (still && m.len() > HEAD as u64 && e.file_name().to_string_lossy().starts_with(NAME)).then_some(when)
+        let name = e.file_name().to_string_lossy().into_owned();
+        (still && m.len() > HEAD as u64 && name.starts_with(NAME) && !name.ends_with(&own)).then_some(when)
     };
     let all = std::fs::read_dir(dir).ok()?.flatten();
     all.filter_map(|e| Some((old(&e)?, e.path()))).max().map(|(_, path)| path)
@@ -100,7 +109,7 @@ mod tests {
     fn a_take_never_kept_is_found_and_reads_as_it_came() {
         let dir = std::env::temp_dir().join(format!("create-safe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut w = Safe::begin(&place(&dir, 7), 48_000).unwrap();
+        let mut w = Safe::begin(&dir.join("unfinished-7-1.wav"), 48_000).unwrap();
         let x: Vec<[f32; 2]> = (0..9_000).map(|i| [i as f32 * 1e-4, -0.5]).collect();
         w.put(&x[..4_000]).unwrap();
         w.put(&x[4_000..]).unwrap();
@@ -112,6 +121,9 @@ mod tests {
         let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
         File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
         assert_eq!(left(&dir), Some(path.clone()));
+        std::fs::copy(&path, place(&dir, 9)).unwrap();
+        File::options().write(true).open(place(&dir, 9)).unwrap().set_modified(long_ago).unwrap();
+        assert_eq!(left(&dir), Some(path.clone()), "one of this run is not lost");
         let found = mend(&path).unwrap();
         let t = sugar_decode::file(&found).unwrap();
         assert_eq!((t.rate, t.frames.len(), t.frames[8_999]), (48_000, 9_000, x[8_999]));

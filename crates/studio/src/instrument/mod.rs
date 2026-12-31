@@ -592,10 +592,8 @@ mod tests {
         c as f32 * rate / x.len() as f32
     }
 
-    #[test]
-    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
-    fn every_instrument_sounds_without_allocating() {
-        let rate = 48_000.0;
+    /// Every instrument there is, and a bank with the sample some of them play.
+    fn all(rate: f32) -> (Bank, [Kind; 17]) {
         let mut bank = Bank::default();
         bank.insert(1, crate::Sample::mono(rate, (0..24_000).map(|i| (i as f32 * 0.05).sin()).collect()));
         let kinds = [
@@ -617,12 +615,62 @@ mod tests {
             Kind::Grains { sample: Some(1) },
             Kind::Analog,
         ];
+        (bank, kinds)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn every_instrument_sounds_without_allocating() {
+        let rate = 48_000.0;
+        let (bank, kinds) = all(rate);
         for k in kinds {
             let mut inst = InstrumentSpec::new(k.clone()).build(&bank, rate);
             let (l, _) = play(inst.as_mut(), 36, 9600);
             let peak = l.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(peak > 0.05 && peak.is_finite(), "{k:?}: {peak}");
         }
+    }
+
+    /// As automation and a hand on the panel do it: any knob to any place at any moment, while a chord sounds.
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn knobs_turned_at_random_while_notes_sound_stay_finite_bounded_and_ask_for_no_memory() {
+        /// As loud as a chord gets with a filter about to whistle right on one of its partials.
+        const MOST: f32 = 32.0;
+        const KEYS: [u8; 4] = [36, 48, 55, 64];
+        let rate = 48_000.0;
+        let (bank, kinds) = all(rate);
+        let mut loud = Vec::new();
+        for k in kinds {
+            let spec = InstrumentSpec::new(k.clone());
+            let (descs, mut inst) = (spec.descs(), spec.build(&bank, rate));
+            let mut dice = crate::dsp::Noise::default();
+            let (mut top, mut finite) = (0.0f32, true);
+            // Knobs are turned on the audio thread too: none of it may ask for memory.
+            assert_no_alloc(|| {
+                for n in 0..1200 {
+                    match n % 150 {
+                        0 => KEYS.iter().for_each(|key| inst.note_on(*key, 1.0)),
+                        100 => KEYS.iter().for_each(|key| inst.note_off(*key)),
+                        _ => {}
+                    }
+                    if n % 4 != 0 {
+                        let i = ((0.5 + 0.5 * dice.white()) * descs.len() as f32) as usize % descs.len();
+                        // Often to an end, where the edges of its range are.
+                        let at = (0.5 + 0.75 * dice.white()).clamp(0.0, 1.0);
+                        inst.set(i, descs[i].min + (descs[i].max - descs[i].min) * at);
+                    }
+                    let (mut l, mut r) = ([0.0f32; 64], [0.0f32; 64]);
+                    inst.render(&mut l, &mut r);
+                    finite &= l.iter().chain(&r).all(|v| v.is_finite());
+                    top = l.iter().chain(&r).fold(top, |m, v| m.max(v.abs()));
+                }
+            });
+            if !finite || top > MOST {
+                loud.push(format!("{k:?}: {top}"));
+            }
+        }
+        assert!(loud.is_empty(), "{loud:?}");
     }
 
     #[test]

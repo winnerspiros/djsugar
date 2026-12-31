@@ -550,6 +550,8 @@ pub struct Session {
     job: Option<Job>,
     /// Takes that came in while something was worked on.
     waiting: Vec<Sample>,
+    /// Where the takes in it lie on disk until it is kept.
+    safe: Vec<PathBuf>,
     /// What was picked in each step when it was left, by the step's number.
     picked: std::collections::HashMap<u64, Option<Range<usize>>>,
     /// The marker or part being named, by where it is: its place among the others may change meanwhile.
@@ -734,6 +736,7 @@ impl Session {
             heard_at: None,
             job: None,
             waiting: Vec::new(),
+            safe: Vec::new(),
             picked: Default::default(),
             named: None,
             grab: None,
@@ -1189,6 +1192,29 @@ impl Create {
         self.ed_open(Home::Nowhere, name.into(), path);
     }
 
+    /// Keeps where a take just put in lies on disk, until the sound it is in is kept.
+    pub(super) fn ed_safe(&mut self, file: Option<PathBuf>) {
+        if let Some(e) = self.editor.open.as_deref_mut() {
+            e.safe.extend(file);
+        }
+    }
+
+    /// Whether the sound open can give way to another: not while it is recorded into, nor, unasked, when not kept.
+    pub(super) fn ed_leaves(&mut self, s: &mut State) -> bool {
+        if self.rec_edits() {
+            say(s, "Recording: stop first".into());
+            return false;
+        }
+        let Some(e) = self.editor.open.as_deref_mut() else { return true };
+        if e.dirty() && e.leaving.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
+            e.leaving = Some(crate::clock::now());
+            say(s, format!("{} is not kept yet: tap again to leave it", e.name));
+            return false;
+        }
+        Create::rec_safe_done(std::mem::take(&mut e.safe));
+        true
+    }
+
     fn ed_open(&mut self, home: Home, name: String, path: PathBuf) {
         self.editor.opening = Some((home, name, away("create-open", move || read(&path))));
         self.section = SOUND;
@@ -1226,7 +1252,10 @@ impl Create {
     /// A take recorded in the editor: put in at the cursor or over the selection, or opened when nothing is.
     pub(super) fn ed_take(&mut self, s: &mut State, x: Sample) {
         let Some(e) = self.editor.open.as_deref_mut() else {
-            self.editor.open = Some(Box::new(Session::new(Home::Nowhere, "Take".into(), Doc::new(x))));
+            let mut e = Session::new(Home::Nowhere, "Take".into(), Doc::new(x));
+            // It is nowhere else yet, so leaving it is asked about.
+            e.kept = u64::MAX;
+            self.editor.open = Some(Box::new(e));
             self.section = SOUND;
             return;
         };
@@ -1246,7 +1275,36 @@ impl Create {
         say(s, "The take is in, and picked".into());
     }
 
+    /// What another press to open a sound would open, when that is the one open already.
+    fn ed_same(&self, t: Ed) -> bool {
+        let Some(e) = self.editor.open.as_deref() else { return false };
+        let file = |c: &crate::create::Channel| match &c.sound {
+            Sound::Sample(path, _) => Some(path.clone()),
+            _ => None,
+        };
+        match (t, &e.home) {
+            (Ed::Channel, Home::Channel(p)) => {
+                self.project.channels.get(self.channel).and_then(file).as_ref() == Some(p)
+            }
+            (Ed::Clip, Home::Clip(p, at)) => {
+                let clip = self.clip.and_then(|i| self.project.clips.get(i));
+                clip.is_some_and(|c| c.at == *at && c.kind == Kind::Audio(p.clone()))
+            }
+            (Ed::Pad, Home::Pads(p, _)) => self.pad_file().as_ref() == Some(p),
+            _ => false,
+        }
+    }
+
     pub(super) fn ed_press(&mut self, s: &mut State, t: Ed) {
+        if matches!(t, Ed::Channel | Ed::Clip | Ed::Picked | Ed::Pad | Ed::Bounce(_)) {
+            if self.ed_same(t) {
+                self.section = SOUND;
+                return;
+            }
+            if !self.ed_leaves(s) {
+                return;
+            }
+        }
         match t {
             Ed::Channel => {
                 if let Some(Sound::Sample(path, _)) = self.project.channels.get(self.channel).map(|c| &c.sound) {
@@ -1332,6 +1390,7 @@ impl Create {
                     e.leaving = Some(crate::clock::now());
                     return say(s, "Not kept yet: tap Done again to leave it".into());
                 }
+                Create::rec_safe_done(std::mem::take(&mut e.safe));
                 self.editor.open = None;
                 if let Some(d) = &mut self.booth {
                     d.stop();
@@ -1981,6 +2040,7 @@ impl Create {
             && to == Where::Home
         {
             e.kept = of;
+            Create::rec_safe_done(std::mem::take(&mut e.safe));
             e.home = match &home {
                 Home::Clip(_, at) => Home::Clip(path, *at),
                 Home::Pads(..) if next.anywhere() => Home::Pads(path, Some(Box::new(next))),
@@ -2806,6 +2866,26 @@ mod tests {
         press(&mut s, Ed::Do(Act::Redraw));
         settle(&mut s);
         assert_eq!(ed(&mut s).hist.at(), 1, "all of it cannot be drawn from nothing");
+        done(dir);
+    }
+
+    #[test]
+    fn another_sound_takes_the_place_of_an_unkept_one_only_when_asked_twice() {
+        let (mut s, dir) = opened("leave", vec![0.25; RATE]);
+        press(&mut s, Ed::Do(Act::Reverse));
+        settle(&mut s);
+        let other = dir.join("other.wav");
+        write(&other, &Doc::new(Sample::mono(RATE as f32, vec![0.5; 100])), 0..100).unwrap();
+        s.create.picked = Some(("Other".into(), other));
+        s.create.section = super::super::SONG;
+        press(&mut s, Ed::Channel);
+        assert!(s.create.section == SOUND && ed(&mut s).hist.labels().len() == 2, "gone back to as it stands");
+        press(&mut s, Ed::Picked);
+        settle(&mut s);
+        assert_eq!(ed(&mut s).doc().len(), RATE, "told first");
+        press(&mut s, Ed::Picked);
+        settle(&mut s);
+        assert_eq!((ed(&mut s).doc().len(), ed(&mut s).name.as_str()), (100, "Other"));
         done(dir);
     }
 

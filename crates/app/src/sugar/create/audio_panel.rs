@@ -95,8 +95,9 @@ impl Create {
     }
 
     pub(super) fn audio_press(&mut self, s: &mut State, t: Au) {
-        // The device is opened anew by any of these: a take would have a hole in it.
-        if self.rec.recording() && matches!(t, Au::Out(_) | Au::Pair(_) | Au::Driver(_) | Au::Buffer(_) | Au::In(_)) {
+        // The device is opened anew by most of these, and the tone plays over what a take goes by: it would have a hole.
+        let breaks = matches!(t, Au::Out(_) | Au::Pair(_) | Au::Driver(_) | Au::Buffer(_) | Au::In(_) | Au::Tone);
+        if self.rec.recording() && breaks {
             return say(s, "End the take first".into());
         }
         match t {

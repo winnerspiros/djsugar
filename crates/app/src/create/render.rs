@@ -111,6 +111,55 @@ pub fn tempo_map(p: &Project, shift: i64) -> studio::TempoMap {
     m
 }
 
+/// The most pieces a sound fitted to a gliding tempo is laid in, and the seconds it may be off the beat in one.
+const PIECES: i64 = 48;
+const OFF: f64 = 0.006;
+
+/// Clip `c`, fitted to the tempo, in pieces where that changes under it, each to be made as long as its beats are
+/// there: so it stays on the beat. A glide is followed a bar at a time, or down to a beat where it is steep; a fade is
+/// left whole.
+fn in_tempo(c: &Clip, clock: &studio::TempoMap) -> Vec<Clip> {
+    let (from, to) = (i64::from(c.at_ticks()) * TICK, i64::from(c.end_ticks()) * TICK);
+    let changes = clock.changes();
+    let mut lines: Vec<i64> = vec![from, to];
+    for (i, a) in changes.iter().enumerate() {
+        lines.push(a.tick);
+        let end = changes.get(i + 1).map_or(to, |b| b.tick).min(to);
+        let (first, next) = (clock.bpm_at(a.tick), clock.bpm_at(end - 1));
+        if end > from && end > a.tick && (first - next).abs() > 1e-3 {
+            // At one speed over a glide a sound is furthest off the beat in its middle: an eighth of what is gained.
+            let beat = studio::PPQ;
+            let slow = first.min(next).max(1.0);
+            let off = |beats: i64| {
+                let gained = (first - next).abs() / slow * (beats * beat) as f64 / (end - a.tick) as f64;
+                beats as f64 * 60.0 / slow * gained / 8.0
+            };
+            let beats = [4, 2].into_iter().find(|&n| off(n) < OFF).unwrap_or(1);
+            let grid = beats * beat * ((to - from) / (beats * beat) / PIECES + 1);
+            lines.extend((1..).map(|k| a.tick + k * grid).take_while(|&t| t < end));
+        }
+    }
+    let (low, high) = (from + i64::from(c.fades.0 * STEP) * TICK, to - i64::from(c.fades.1 * STEP) * TICK);
+    lines.retain(|&t| t == from || t == to || t > from && t < to && t >= low && t <= high);
+    lines.sort_unstable();
+    lines.dedup();
+    // Only where the tempo is another on either side.
+    let secs = |a: i64, b: i64| (clock.sample_at(b as f64) - clock.sample_at(a as f64)) / clock.rate();
+    let pace = |a: i64, b: i64| (b - a) as f64 / secs(a, b).max(1e-9);
+    let (mut rest, mut out, mut last) = (c.clone(), Vec::new(), from);
+    for w in lines.windows(2).skip(1) {
+        if (pace(last, w[0]) / pace(w[0], w[1]) - 1.0).abs() < 1e-5 {
+            continue;
+        }
+        if let Some((a, b)) = rest.halves((w[0] / TICK) as u32 - rest.at_ticks()) {
+            out.push(a);
+            (rest, last) = (b, w[0]);
+        }
+    }
+    out.push(rest);
+    out
+}
+
 fn db(level: f32) -> f32 {
     20.0 * level.max(0.001).log10()
 }
@@ -384,6 +433,16 @@ impl Decoded {
         Some(h)
     }
 
+    /// The tempo clip `c` is fitted by: its own, or the one heard in its sound. None when it is not, or fills its clip.
+    fn fitted_by(&mut self, c: &Clip) -> Option<f32> {
+        let Kind::Audio(path) = &c.kind else { return None };
+        if !c.fit || c.tempo > 0.0 {
+            return c.fit.then_some(c.tempo);
+        }
+        let raw = self.raw(path)?;
+        self.hear(path, &raw)?.bpm.map(|b| b as f32)
+    }
+
     /// `path` as `edit` makes it for a song at (bpm, root, minor), with its slices; `key` names the result. A long
     /// one the crew is still at plays as it was recorded.
     fn get(&mut self, path: &Path, edit: &Edit, key: &str, song: (f64, u8, bool)) -> Option<Made> {
@@ -416,16 +475,16 @@ impl Decoded {
         Some(done)
     }
 
-    /// The sound clip `c` of `path` plays from `before` seconds in for `len`, `bpm` the tempo there, and how: its own
-    /// at the speed it was recorded or as a record sped up, else stretched and pitched. While the crew stretches it,
-    /// it plays in time as a record sped up, or at the pitch it last had.
+    /// The sound clip `c` of `path` plays from `before` seconds in for `len`, `bpm` the tempo there, and how: its own,
+    /// maybe sped up as a record, else stretched and pitched, of a `piece` no more than it plays. While the crew
+    /// stretches it, it plays in time as a record sped up, or at the pitch it last had.
     fn clip(
         &mut self,
         c: &Clip,
         path: &Path,
         bpm: f64,
-        before: f64,
-        len: f64,
+        (before, len): (f64, f64),
+        piece: bool,
     ) -> Option<(Arc<studio::Sample>, AudioClip)> {
         let raw = self.raw(path)?;
         let rate = f64::from(raw.rate);
@@ -446,7 +505,7 @@ impl Decoded {
         // A long file is stretched only where the clip plays it; what was made for more of the clip serves the rest
         // of it, so playing from further on stretches nothing again.
         let (from, to) = ((before * speed * rate) as usize, ((before + len) * speed * rate).ceil() as usize);
-        let whole = raw.len() as f64 <= LONG * rate;
+        let whole = !piece && raw.len() as f64 <= LONG * rate;
         let (first, last) = if whole { (0, usize::MAX) } else { (from, to) };
         let build = self.build;
         let part = |s: &Stretch| {
@@ -695,22 +754,40 @@ pub fn to_studio(p: &Project, clips: &[Clip], shift: i64, decoded: &mut Decoded)
     // Audio clips on a track of their own for each of the playlist's, into its strip.
     let clock = sp.tempo.clone();
     let seconds = |tick: i64| clock.sample_at(tick as f64) / clock.rate();
-    for c in clips.iter().filter(|c| !c.mute) {
+    let mut laid: Vec<(Clip, bool, bool)> = Vec::new();
+    for c in clips.iter().filter(|c| !c.mute && matches!(c.kind, Kind::Audio(_))) {
+        let pieces = match decoded.fitted_by(c) {
+            Some(tempo) => in_tempo(&Clip { tempo, ..c.clone() }, &clock),
+            None => vec![c.clone()],
+        };
+        let last = pieces.len() - 1;
+        laid.extend(pieces.into_iter().enumerate().map(|(k, c)| (c, k > 0, k < last)));
+    }
+    for (c, from_one, to_one) in &laid {
         let Kind::Audio(path) = &c.kind else { continue };
         let (at, len, offset) = (fine(c.at_ticks()), fine(c.len_ticks()), fine(c.offset_ticks()));
-        let bpm = clock.bpm_at(at);
+        // A fitted sound goes by its beats: over a glide by as many as there are in the time it has.
+        let bpm = match c.fit {
+            true => len as f64 / studio::PPQ as f64 * 60.0 / (seconds(at + len) - seconds(at)).max(1e-6),
+            false => clock.bpm_at(at),
+        };
         // As much into it as has been played, where the clip is the rest of one cut; else, and where it is fitted to
         // the tempo so that a beat of it is a beat of the song, by the tempo here.
         let before = match offset <= at && !c.fit {
             true => seconds(at) - seconds(at - offset),
             false => offset as f64 / studio::PPQ as f64 * 60.0 / bpm,
         };
-        // Where a comp goes from one take to the next, the one plays on under the start of the other.
+        // Where a comp goes from one take to the next, or a fitted sound to its next tempo, the one plays on under
+        // the start of the other.
         let cross = (takes::CROSS * bpm / 60.0 * studio::PPQ as f64) as i64;
         let audio = || clips.iter().filter(|c| !c.mute);
-        let (goes_on, came) = (audio().any(|b| takes::seam(c, b)), audio().any(|b| takes::seam(b, c)));
+        let goes_on = *to_one || audio().any(|b| takes::seam(c, b));
+        let came = *from_one || audio().any(|b| takes::seam(b, c));
         let len = if goes_on { len + cross } else { len };
-        let Some((s, a)) = decoded.clip(c, path, bpm, before, seconds(at + len) - seconds(at)) else { continue };
+        let Some((s, a)) = decoded.clip(c, path, bpm, (before, seconds(at + len) - seconds(at)), *from_one || *to_one)
+        else {
+            continue;
+        };
         let ease = fade_ease(c.curve);
         let line = (cross, Ease::LINE);
         let a = AudioClip {
@@ -1385,6 +1462,41 @@ mod tests {
         // Stretched to three quarters of its time, four seconds into it are three.
         let into = a.offset as f64 / f64::from(RATE);
         assert!((into - 3.0).abs() < 0.01, "{into} s in");
+    }
+
+    #[test]
+    fn a_fitted_loop_stays_on_the_beat_through_every_change_of_tempo() {
+        // Sixteen beats at 120, a knock of a tone on each.
+        let path = std::env::temp_dir().join(format!("create-crew-{}-Knocks.wav", std::process::id()));
+        let beat = RATE as usize / 2;
+        let knock = |i: usize| if i % beat < 600 { (i as f32 * 0.25).sin() * 0.8 } else { 0.0 };
+        let flat: Vec<f32> = (0..16 * beat).flat_map(|i| [knock(i); 2]).collect();
+        std::fs::write(&path, crate::sounds::wav(2, RATE, &flat)).unwrap();
+        let file = Lent(path);
+        let clip = Clip { fit: true, tempo: 120.0, ..Clip::new(0, 0, 64, Kind::Audio(file.0.clone())) };
+        for (what, tempo) in
+            [("steady", vec![]), ("a jump", vec![(23, 120.0), (24, 160.0)]), ("a glide", vec![(8, 120.0), (48, 90.0)])]
+        {
+            let p = Project { bpm: 120.0, tempo, clips: vec![clip.clone()], ..Project::default() };
+            let pieces = in_tempo(&clip, &tempo_map(&p, 0)).len();
+            let right = match what {
+                "steady" => pieces == 1,
+                "a jump" => pieces == 3,
+                _ => (8..16).contains(&pieces),
+            };
+            assert!(right, "{what}: {pieces} pieces");
+            let out = render(&p, What::Song, RATE);
+            let clock = tempo_map(&p, 0);
+            for b in 1..16 {
+                let want = clock.sample_at(b as f64 * studio::PPQ as f64) / clock.rate() * f64::from(RATE);
+                // The first sound after a third of a beat before it.
+                let from = want as usize - beat / 3;
+                let near = out[from * 2..(from + beat * 2 / 3) * 2].chunks(2);
+                let on = near.map(|f| f[0].abs()).position(|v| v > 0.3).expect("a knock");
+                let late = ((from + on) as f64 - want) / f64::from(RATE);
+                assert!(late.abs() < 0.012, "{what}: beat {b} is {:.0} ms off", late * 1e3);
+            }
+        }
     }
 
     #[test]
