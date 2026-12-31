@@ -22,7 +22,7 @@ use crate::meters::Meters;
 use crate::mixer::{Late, SUB, Stereo, StripNode, build_strip};
 use crate::param::{ParamId, Slot};
 use crate::pool::{Plan, Pool};
-use crate::project::{Output, Project, Strip, TrackSource};
+use crate::project::{Output, Project, Strip, Track, TrackSource};
 use crate::render::Target;
 use crate::sample::Bank;
 use crate::sequence::{Event, Span, events, spans};
@@ -169,8 +169,8 @@ pub struct Graph {
     taps: Vec<(From, usize)>,
 }
 
-fn instrument(t: &TrackSource, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn Instrument>, Same)> {
-    match t {
+fn instrument(t: &Track, bank: &Bank, setup: &crate::Setup) -> Option<(Box<dyn Instrument>, Same)> {
+    match &t.source {
         TrackSource::Instrument(spec) => {
             let samples = spec.kind.samples().into_iter().filter_map(|s| bank.get(s)).map(|s| Arc::as_ptr(s).addr());
             Some((spec.build(bank, setup.sample_rate), Same::BuiltIn(spec.kind.clone(), samples.collect())))
@@ -178,8 +178,9 @@ fn instrument(t: &TrackSource, bank: &Bank, setup: &crate::Setup) -> Option<(Box
         TrackSource::Audio => None,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         TrackSource::Plugin(p) => {
-            let h = crate::plugin::Hosted::start(p, setup.plugin_helper.as_deref()?, setup.sample_rate, SUB)?;
-            Some((Box::new(h), Same::Plugin(p.clone())))
+            let h = setup.plugins.hosted(crate::plugin::Place { strip: t.id, slot: Slot::Source })?;
+            // Its state may have been kept anew since; what it is has not changed.
+            Some((Box::new(h), Same::Plugin(PluginRef { state: None, ..p.clone() })))
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         TrackSource::Plugin(_) => None,
@@ -286,6 +287,10 @@ fn along(routes: &[Route], of: &[bool], up: bool) -> Vec<bool> {
 
 impl Graph {
     pub fn build(p: &Project, bank: &Bank, setup: &crate::Setup) -> Self {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        setup.plugins.arrange(p, setup);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        setup.plugins.arrange(p, setup);
         let rate = setup.sample_rate;
         let mut tempo = p.tempo.clone();
         tempo.prepare(f64::from(rate));
@@ -296,7 +301,7 @@ impl Graph {
             .tracks
             .iter()
             .map(|t| {
-                let play = instrument(&t.source, bank, setup);
+                let play = instrument(t, bank, setup);
                 let values = match &t.source {
                     TrackSource::Instrument(spec) => (0..spec.descs().len()).map(|i| spec.value(i)).collect(),
                     _ => Vec::new(),
@@ -858,7 +863,10 @@ impl Source {
         if !same {
             return;
         }
-        std::mem::swap(&mut self.play, &mut old.play);
+        // A plugin that has loaded since runs on behind the new hold on it, which knows its delay.
+        if self.late == old.late {
+            std::mem::swap(&mut self.play, &mut old.play);
+        }
         for i in 0..self.values.len() {
             if self.values[i] != old.values[i] {
                 self.set(i as u8, self.values[i]);

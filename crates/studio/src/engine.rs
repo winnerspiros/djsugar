@@ -179,6 +179,8 @@ impl Notes {
 
 /// A studio playing `project`: the handle, and the engine to give the audio callback.
 pub fn connect(project: &Project, bank: &Bank, setup: Setup) -> (Studio, Engine) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let setup = Setup { plugins: Arc::default(), ..setup };
     let (tx, rx) = sync_channel(1024);
     let (trash_tx, trash_rx) = sync_channel(16);
     let telemetry = Arc::new(Telemetry::new());
@@ -214,9 +216,12 @@ impl Studio {
         !matches!(self.commands.try_send(c), Err(TrySendError::Full(_) | TrySendError::Disconnected(_)))
     }
 
-    /// Frees graphs the engine has let go of. Called by every send; call it now and then when idle.
+    /// Frees graphs the engine has let go of and looks after the plugins. Called by every send; call it now and
+    /// then when idle.
     pub fn collect(&self) {
         while self.trash.try_recv().is_ok() {}
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.setup.plugins.tend();
     }
 
     /// Rebuilds the graph for an edited project (here, not on the audio thread) and swaps it in.
@@ -251,6 +256,12 @@ impl Studio {
     /// A sender of live notes for another thread, such as a MIDI device's.
     pub fn notes(&self) -> Notes {
         Notes { commands: self.commands.clone(), telemetry: self.telemetry.clone() }
+    }
+
+    /// The plugins this studio runs: their windows, knobs, sounds and health.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub fn plugins(&self) -> &crate::plugin::Plugins {
+        &self.setup.plugins
     }
 
     pub fn setup(&self) -> &Setup {

@@ -70,6 +70,11 @@ impl Late {
         self.l.len()
     }
 
+    pub(crate) fn clear(&mut self) {
+        self.l.fill(0.0);
+        self.r.fill(0.0);
+    }
+
     /// Trades the newest frames for the ones that are due.
     pub(crate) fn run(&mut self, mut left: &mut [f32], mut right: &mut [f32]) {
         while !left.is_empty() && !self.l.is_empty() {
@@ -98,6 +103,7 @@ pub(crate) struct Insert {
     pub(crate) key: Option<Key>,
     fx: Box<dyn Effect>,
     kind: EffectKind,
+    /// The effect's knobs; a plugin's own are followed by [`crate::plugin`].
     values: Vec<f32>,
     on: bool,
     mix: f32,
@@ -110,17 +116,19 @@ pub(crate) struct Insert {
 }
 
 impl Insert {
-    fn new(f: &EffectSpec, key: Option<Key>, setup: &crate::Setup) -> Option<Self> {
-        let fx = match f.build(setup.sample_rate) {
-            Some(fx) => fx,
-            None => plugin_effect(f, setup)?,
-        };
+    /// `place` is the strip's id and the slot.
+    fn new(f: &EffectSpec, place: (u16, u8), key: Option<Key>, setup: &crate::Setup) -> Self {
+        let fx = f.build(setup.sample_rate).unwrap_or_else(|| plugin_effect(place, setup));
         let mut i = Self {
             key,
             late: Late::new(fx.latency()),
             fx,
             kind: f.kind.clone(),
-            values: (0..f.descs().len()).map(|i| f.value(i)).collect(),
+            values: if matches!(f.kind, EffectKind::Plugin(_)) {
+                Vec::new()
+            } else {
+                (0..f.descs().len()).map(|i| f.value(i)).collect()
+            },
             on: !f.bypass,
             mix: f.mix,
             delta: f.delta,
@@ -128,7 +136,7 @@ impl Insert {
             stale: false,
         };
         i.heard = i.levels(true);
-        Some(i)
+        i
     }
 
     /// The levels of the effect and the untouched sound it is set to.
@@ -147,8 +155,8 @@ impl Insert {
             i => {
                 if let Some(kept) = self.values.get_mut(usize::from(i)) {
                     *kept = v;
-                    self.fx.set(usize::from(i), v);
                 }
+                self.fx.set(usize::from(i), v);
             }
         }
     }
@@ -192,6 +200,10 @@ impl Insert {
     /// Goes on from `old`, the same effect before an edit: its echoes, envelopes and levels carry over. The knobs
     /// that differ move to this one's places.
     fn adopt(&mut self, old: &mut Insert) {
+        if self.late.frames() != old.late.frames() {
+            // A plugin that has loaded since: the graph now makes up for its delay.
+            return;
+        }
         std::mem::swap(&mut self.fx, &mut old.fx);
         std::mem::swap(&mut self.late, &mut old.late);
         for (i, (v, was)) in self.values.iter().zip(&old.values).enumerate() {
@@ -204,16 +216,29 @@ impl Insert {
     }
 }
 
+/// Leaves the sound as it is: what a plugin's slot does on a phone.
+#[derive(Debug)]
+struct Through;
+
+impl Effect for Through {
+    fn set(&mut self, _: usize, _: f32) {}
+
+    fn process(&mut self, _: Block<'_>) {}
+
+    fn tail(&self) -> usize {
+        0
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn plugin_effect(f: &EffectSpec, setup: &crate::Setup) -> Option<Box<dyn Effect>> {
-    let EffectKind::Plugin(p) = &f.kind else { return None };
-    let h = crate::plugin::Hosted::start(p, setup.plugin_helper.as_deref()?, setup.sample_rate, SUB)?;
-    Some(Box::new(h))
+fn plugin_effect(place: (u16, u8), setup: &crate::Setup) -> Box<dyn Effect> {
+    let place = crate::plugin::Place { strip: place.0, slot: crate::param::Slot::Insert(place.1) };
+    setup.plugins.hosted(place).map_or_else(|| Box::new(Through) as Box<dyn Effect>, |h| Box::new(h))
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn plugin_effect(_: &EffectSpec, _: &crate::Setup) -> Option<Box<dyn Effect>> {
-    None
+fn plugin_effect(_: (u16, u8), _: &crate::Setup) -> Box<dyn Effect> {
+    Box::new(Through)
 }
 
 #[derive(Debug)]
@@ -301,7 +326,7 @@ pub(crate) fn build_strip(s: &Strip, id: u16, p: &Project, setup: &crate::Setup)
         let from = from.into_iter().position(|id| Some(id) == f.sidechain)?;
         Some(Key { from, tap: f.key_tap })
     };
-    let inserts = s.inserts.iter().filter_map(|f| Insert::new(f, key(f), setup)).collect();
+    let inserts = s.inserts.iter().enumerate().map(|(n, f)| Insert::new(f, (id, n as u8), key(f), setup)).collect();
     let sends = s.sends.iter().map(|x| SendNode { level: fader_gain(x.level_db), pre: x.pre_fader }).collect();
     let trim = db_to_gain(s.trim_db);
     let mut strip = StripNode {
@@ -640,9 +665,11 @@ mod tests {
         spec.inserts.extend([EffectKind::Distortion, EffectKind::Reverb].map(EffectSpec::new));
         let mut s = strip(&Strip { fx_off: true, ..spec.clone() });
         let out = run(&mut s, 4, saw);
-        assert!((0..out.len()).all(|i| close(out[i], saw(i))));
+        let held = s.latency();
+        assert!((held..out.len()).all(|i| close(out[i], saw(i - held))));
         s.set(STRIP_FX, 1.0);
-        assert!(run(&mut s, 4, saw).iter().enumerate().any(|(i, o)| !close(*o, saw(i))));
+        let out = run(&mut s, 4, saw);
+        assert!((held..out.len()).any(|i| !close(out[i], saw(i - held))));
     }
 
     #[test]

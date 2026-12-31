@@ -57,6 +57,33 @@ impl Ease {
             }
         }
     }
+
+    /// The shapes before and after a cut at share `t` of the way, together drawing what this one drew. A bend stays
+    /// a bend exactly; the shapes that are more than one bend give none and are cut from their [`Ease::parts`].
+    pub fn cut(self, t: f32) -> Option<(Self, Self)> {
+        let Self::Curve(x) = self else { return (self == Self::Hold).then_some((self, self)) };
+        let x = x.clamp(-0.98, 0.98);
+        let c = (1.0 + x) / (1.0 - x);
+        let after = t + (1.0 - t) * c;
+        let bend = |c: f32| Self::Curve((c - 1.0) / (c + 1.0));
+        Some((bend(c / after), bend(after)))
+    }
+
+    /// The shape as single bends and holds: each part's first share of the time, its level there and its own shape.
+    pub fn parts(self) -> Vec<(f32, f32, Self)> {
+        match self {
+            Self::Hold | Self::Curve(_) => vec![(0.0, 0.0, self)],
+            Self::Smooth(x) => vec![(0.0, 0.0, Self::Curve(x)), (0.5, 0.5, Self::Curve(-x))],
+            Self::Steps(n) => {
+                let n = n.max(1);
+                (0..n).map(|k| f32::from(k) / f32::from(n)).map(|s| (s, s, Self::Hold)).collect()
+            }
+            Self::Wave(n) => {
+                let lines = (u32::from(n.max(1)) * 2 - 1) * 8;
+                (0..lines).map(|k| k as f32 / lines as f32).map(|t| (t, self.at(t), Self::LINE)).collect()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,6 +110,8 @@ pub enum Scale {
     Units,
     /// A fader's level (1 is unity), so a line is drawn straight in level and heard in decibels.
     Level,
+    /// The knob's own units, moved by ratio as frequencies are; all above 0.
+    Ratio,
 }
 
 /// One stretch of automation. Several lanes may turn one knob: the one that started last leads, and its last
@@ -125,7 +154,7 @@ struct Segment {
     a: f32,
     b: f32,
     ease: Ease,
-    level: bool,
+    scale: Scale,
 }
 
 /// Every lane of one knob, walked by the audio thread.
@@ -156,15 +185,16 @@ pub(crate) fn compile<'a>(
         let Some(c) = out.last_mut() else { continue };
         let start = lane.points[0].tick as f64;
         c.segments.truncate(c.segments.partition_point(|s| s.from < start));
-        let level = lane.scale == Scale::Level;
+        let scale = lane.scale;
+        let read = |v: f32| if scale == Scale::Ratio { v.max(1e-6).ln() } else { v };
         for (i, p) in lane.points.iter().enumerate() {
             let (b, per) = match lane.points.get(i + 1) {
-                Some(q) if q.tick > p.tick => (q.value, 1.0 / (q.tick - p.tick) as f64),
+                Some(q) if q.tick > p.tick => (read(q.value), 1.0 / (q.tick - p.tick) as f64),
                 // Points on one tick jump: the last of them leads.
                 Some(_) => continue,
-                None => (p.value, 0.0),
+                None => (read(p.value), 0.0),
             };
-            c.segments.push(Segment { from: p.tick as f64, per, a: p.value, b, ease: p.ease, level });
+            c.segments.push(Segment { from: p.tick as f64, per, a: read(p.value), b, ease: p.ease, scale });
         }
     }
     out
@@ -194,7 +224,11 @@ impl Compiled {
         } else {
             q.a + (q.b - q.a) * q.ease.at(((tick - q.from) * q.per) as f32)
         };
-        if q.level { crate::dsp::gain_to_db(v.max(0.001)) } else { v }
+        match q.scale {
+            Scale::Units => v,
+            Scale::Level => crate::dsp::gain_to_db(v.max(0.001)),
+            Scale::Ratio => v.exp(),
+        }
     }
 
     /// The knob's value at `tick`, when it is not the one given last.
@@ -287,6 +321,37 @@ mod tests {
         assert_eq!(Ease::Steps(4).at(0.3), 0.25);
         assert_eq!(Ease::Hold.at(0.99), 0.0);
         assert!((Ease::Wave(2).at(1.0 / 3.0) - 1.0).abs() < 1e-5, "up once before it ends");
+    }
+
+    #[test]
+    fn a_cut_shape_draws_the_same_line() {
+        for e in [Ease::Curve(0.6), Ease::Curve(-0.3), Ease::Hold] {
+            let (before, after) = e.cut(0.3).unwrap();
+            let mid = e.at(0.3);
+            for k in 0..20 {
+                let t = k as f32 / 20.0;
+                assert!((before.at(t) * mid - e.at(0.3 * t)).abs() < 1e-5, "{e:?} at {t}");
+                assert!((mid + after.at(t) * (1.0 - mid) - e.at(0.3 + 0.7 * t)).abs() < 1e-5, "{e:?} at {t}");
+            }
+        }
+        for e in [Ease::Smooth(0.5), Ease::Steps(3), Ease::Wave(2)] {
+            let parts = e.parts();
+            for k in 0..100 {
+                let t = k as f32 / 100.0;
+                let i = parts.partition_point(|p| p.0 <= t) - 1;
+                let (from, level, shape) = parts[i];
+                let (to, next) = parts.get(i + 1).map_or((1.0, 1.0), |p| (p.0, p.1));
+                let got = level + (next - level) * shape.at((t - from) / (to - from));
+                assert!((got - e.at(t)).abs() < 0.02, "{e:?} at {t}: {got}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ratio_lane_passes_the_geometric_middle() {
+        let mut l = lane(&[(0, 100.0), (100, 10_000.0)]);
+        l.scale = Scale::Ratio;
+        assert!((one(&[l]).value_at(50.0) - 1000.0).abs() < 0.1);
     }
 
     #[test]

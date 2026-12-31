@@ -42,11 +42,22 @@ pub struct Setup {
     pub helpers: Option<usize>,
     /// Called first on each helper, to give it the audio thread's priority.
     pub helper_start: Option<fn()>,
+    /// The plugins that run; every studio [`connect`] makes has its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub plugins: std::sync::Arc<plugin::Plugins>,
 }
 
 impl Setup {
     pub fn new(sample_rate: f32) -> Self {
-        Self { sample_rate, plugin_helper: None, offline: false, helpers: None, helper_start: None }
+        Self {
+            sample_rate,
+            plugin_helper: None,
+            offline: false,
+            helpers: None,
+            helper_start: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            plugins: std::sync::Arc::default(),
+        }
     }
 }
 
