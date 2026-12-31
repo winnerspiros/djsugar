@@ -511,11 +511,11 @@ impl Create {
         let master = crate::create::Strip::new("Master");
         p.strips[0] = crate::create::Strip { volume: 1.0, ..master };
         let name = format!("{} bounce", stem(std::path::Path::new(&self.clip_name(v[0]))));
-        let job: Job = Arc::default();
+        let job = super::playlist::Bounced::default();
         let put = job.clone();
         let label = name.clone();
         std::thread::spawn(move || {
-            let got = render_bounce(&p, (from, to), &dir, &label);
+            let got = render_bounce(&p, None, (from, to), &dir, &label);
             if let Ok(mut g) = put.lock() {
                 *g = Some(got);
             }
@@ -530,11 +530,12 @@ impl Create {
         let Some((job, ..)) = &self.list.bounce else { return };
         let Some(got) = job.lock().ok().and_then(|mut g| g.take()) else { return };
         let Some((_, v, mut clip)) = self.list.bounce.take() else { return };
-        let path = match got {
-            Ok(path) => path,
+        let (path, gain) = match got {
+            Ok(made) => made,
             Err(e) => return say(s, e),
         };
         self.edit();
+        clip.gain = gain;
         for i in v {
             if let Some(c) = self.project.clips.get_mut(i) {
                 c.mute = true;
@@ -560,13 +561,16 @@ impl Create {
     }
 }
 
-/// `p`'s clips from step `from` to `to` played into a lossless file in `dir`.
+/// `p`'s clips from step `from` to `to` played into a lossless file in `dir`, as mixer strip `strip` puts them out or,
+/// without one, the master. Also the gain a clip of the file needs: a mix over full scale is written lower, so that
+/// none of it is cut off.
 pub(super) fn render_bounce(
     p: &crate::create::Project,
+    strip: Option<usize>,
     (from, to): (u32, u32),
     dir: &std::path::Path,
     name: &str,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, f32), String> {
     use djsugar_studio as studio;
     let err = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(err)?;
@@ -574,17 +578,24 @@ pub(super) fn render_bounce(
     let rate = format.rate(render::RATE);
     let b = render::to_studio(p, &p.clips, 0, &mut render::Decoded::default());
     let tick = |step: u32| i64::from(step * STEP) * render::TICK;
-    let setup = studio::Setup::new(rate as f32);
-    let out = studio::render(&b.project, &b.bank, &setup, studio::Target::Master, (tick(from), tick(to)), 0.0);
-    let frames: Vec<f32> = out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect();
-    if frames.iter().all(|v| v.abs() < 1e-4) {
-        return Err("Those clips are silent: nothing to bounce".into());
+    let setup = render::setup(rate as f32);
+    let target = strip.and_then(|i| b.strips.get(i)).map_or(studio::Target::Master, |&id| studio::Target::Stem(id));
+    let out = studio::render(&b.project, &b.bank, &setup, target, (tick(from), tick(to)), 0.0);
+    let mut frames: Vec<f32> = out.left.iter().zip(&out.right).flat_map(|(l, r)| [*l, *r]).collect();
+    let peak = frames.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if peak < 1e-4 {
+        return Err("Nothing sounds there: nothing to bounce".into());
+    }
+    // A clip's gain goes no higher.
+    let gain = peak.clamp(1.0, 4.0);
+    if gain > 1.0 {
+        frames.iter_mut().for_each(|v| *v /= gain);
     }
     let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { '_' }).collect();
     let path = (1..).map(|n| dir.join(format!("{clean} {n}.{}", format.extension()))).find(|f| !f.exists());
     let path = path.unwrap_or_else(|| dir.join(clean));
     djsugar_engine::audio_out::write_file(&path, format, rate, &frames).map_err(err)?;
-    Ok(path)
+    Ok((path, gain))
 }
 
 /// Opens an empty track at `n`, those from there on moving down.

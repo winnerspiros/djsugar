@@ -421,6 +421,43 @@ impl Project {
         i + 1
     }
 
+    /// A plain strip right after strip `i`, to play what `i` put out in its stead: it goes where `i` goes, sends what
+    /// `i` sends, and what followed `i` follows it. `i` is muted. Its place.
+    pub fn stand_in(&mut self, i: usize, name: &str) -> usize {
+        let Some(st) = self.strips.get_mut(i) else { return i };
+        // What it plays has been through the fader, which a send before the fader has not.
+        let fader = st.volume.max(0.001);
+        let sends = st.sends.iter().map(|x| match x.pre {
+            true => SendTo { level: (x.level / fader).min(1.0), ..*x },
+            false => *x,
+        });
+        let new = Strip {
+            volume: 1.0,
+            colour: st.colour,
+            solo: st.solo,
+            output: st.output,
+            sends: sends.collect(),
+            ..Strip::new(name)
+        };
+        (st.mute, st.solo) = (true, false);
+        self.strips.push(new);
+        self.give_ids();
+        self.move_strip(self.strips.len() - 1, i + 1);
+        for f in self.strips.iter_mut().flat_map(|s| &mut s.followers) {
+            if f.from == Ear::Strip(i) {
+                f.from = Ear::Strip(i + 1);
+            }
+        }
+        // Moves of the fader are in the sound already; those of a send go with the send.
+        self.aim_automation(|id| match id.slot {
+            Slot::Strip if usize::from(id.strip) == i && (STRIP_SEND..STRIP_FX).contains(&id.index) => {
+                Some(ParamId { strip: i as u16 + 1, ..id })
+            }
+            _ => Some(id),
+        });
+        i + 1
+    }
+
     /// Takes strip `i` away: what played into it plays into the master, sends to it go. The master stays.
     pub fn remove_strip(&mut self, i: usize) {
         if i == 0 || i >= self.strips.len() {
@@ -615,6 +652,21 @@ mod tests {
         p.strips[2].inserts[1].key = None;
         p.recall_mix(0);
         assert_eq!(p.strips[2].inserts[1].key, Some(4), "keyed by the kick, where it is now");
+    }
+
+    #[test]
+    fn a_strip_that_stands_in_for_another_goes_where_it_went() {
+        let mut p = Project::default();
+        (p.strips[1].volume, p.strips[1].output, p.strips[1].solo) = (0.5, 3, true);
+        p.strips[1].sends = vec![SendTo { to: 2, level: 0.4, pre: false }, SendTo { to: 3, level: 0.3, pre: true }];
+        p.strips[2].followers = vec![Follow::new(Ear::Strip(1), Slot::Strip, 0, 1.0, 0.2)];
+        assert_eq!(p.stand_in(1, "Drums audio"), 2);
+        let (old, new) = (&p.strips[1], &p.strips[2]);
+        assert!(old.mute && !old.solo && !new.mute && new.solo);
+        assert_eq!((new.name.as_str(), new.volume, new.output), ("Drums audio", 1.0, 4));
+        let sends: Vec<_> = new.sends.iter().map(|x| (x.to, x.level)).collect();
+        assert_eq!(sends, [(3, 0.4), (4, 0.6)]);
+        assert_eq!(p.strips[3].followers[0].from, Ear::Strip(2));
     }
 
     #[test]

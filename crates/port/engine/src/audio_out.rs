@@ -347,6 +347,40 @@ mod tests {
         (0..n).flat_map(|i| [w(330.0, i), w(550.0, i)]).collect()
     }
 
+    /// Drums ringing out: smooth, low and long, where a predictor once ran away and a block took 33 MB.
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
+    #[test]
+    fn a_flac_of_smooth_sound_is_never_larger_than_its_samples_and_reads_back_whole() {
+        let rate = 44_100;
+        let dir = std::env::temp_dir().join(format!("djsugar-audio-flac-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (n, (hz, fall)) in
+            [(41.0, 3.0), (48.0, 5.0), (55.0, 8.0), (30.0, 14.0), (110.0, 6.0)].into_iter().enumerate()
+        {
+            let ring = |i: usize, hit: usize| {
+                let t = i.checked_sub(hit)? as f64 / f64::from(rate);
+                let bend = 1.0 + 3.0 * (-t * 30.0).exp();
+                Some((0.7 * (std::f64::consts::TAU * hz * t * bend).sin() * (-t * fall).exp()) as f32)
+            };
+            let x: Vec<f32> = (0..rate as usize * 4)
+                .flat_map(|i| {
+                    let v: f32 = [0, 21_000, 64_000].iter().filter_map(|&h| ring(i, h)).sum();
+                    [v, v]
+                })
+                .collect();
+            let path = dir.join(format!("{n}.flac"));
+            write_file(&path, AudioFormat::Flac(24), rate, &x).unwrap();
+            let size = std::fs::metadata(&path).unwrap().len();
+            assert!(size < x.len() as u64 * 3, "{hz} Hz: {size} bytes");
+            let got = crate::decode::decode(&path).unwrap();
+            assert_eq!(got.len() * 2, x.len());
+            let off =
+                (0..got.len()).map(|i| (got.frame(i)[0] - x[i * 2].clamp(-1.0, 1.0)).abs()).fold(0.0f32, f32::max);
+            assert!(off < 1e-5, "{hz} Hz: off by {off}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound encoded, interpreted")]
     #[test]
     fn every_format_reads_back_through_our_decoder_the_same_length_and_close() {

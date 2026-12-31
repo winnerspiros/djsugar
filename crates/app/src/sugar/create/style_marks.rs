@@ -211,6 +211,7 @@ fn mix(t: Mx) -> Option<(Icon, u8)> {
         Mx::Do(Tool::Left) => (Icon::Left, 1),
         Mx::Do(Tool::Right) => (Icon::Right, 1),
         Mx::Do(Tool::Paste) => (Icon::Paste, 1),
+        Mx::Do(Tool::Bounce) => (Icon::Sound, 1),
         _ => return None,
     })
 }

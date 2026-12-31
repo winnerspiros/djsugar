@@ -569,7 +569,8 @@ struct FlacSink {
     /// None where the caller has dithered already.
     dither: Option<Dither>,
     rate: u32,
-    config: flacenc::error::Verified<flacenc::config::Encoder>,
+    /// How a block is encoded: with every predictor, with the plain ones alone, and as it is.
+    configs: [flacenc::error::Verified<flacenc::config::Encoder>; 3],
     info: flacenc::component::StreamInfo,
     fb: flacenc::source::FrameBuf,
     fb_size: usize,
@@ -581,10 +582,14 @@ impl FlacSink {
     fn create(path: &Path, rate: u32, bits: u16, dither: Option<Dither>) -> io::Result<Self> {
         use flacenc::error::Verify;
         let bad = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
-        let mut config = flacenc::config::Encoder::default();
-        config.block_size = FLAC_BLOCK;
-        config.multithread = false;
-        let config = config.into_verified().map_err(|e| bad(format!("{e:?}")))?;
+        let config = |lpc, fixed| {
+            let mut config = flacenc::config::Encoder::default();
+            config.block_size = FLAC_BLOCK;
+            config.multithread = false;
+            (config.subframe_coding.use_lpc, config.subframe_coding.use_fixed) = (lpc, fixed);
+            config.into_verified().map_err(|e| bad(format!("{e:?}")))
+        };
+        let configs = [config(true, true)?, config(false, true)?, config(false, false)?];
         let info =
             flacenc::component::StreamInfo::new(rate as usize, 2, bits as usize).map_err(|e| bad(format!("{e:?}")))?;
         let fb = flacenc::source::FrameBuf::with_size(2, FLAC_BLOCK).map_err(|e| bad(format!("{e:?}")))?;
@@ -593,7 +598,7 @@ impl FlacSink {
             bits,
             dither,
             rate,
-            config,
+            configs,
             info,
             fb,
             fb_size: FLAC_BLOCK,
@@ -635,13 +640,22 @@ impl FlacSink {
             self.fb_size = frames;
         }
         self.fb.fill_interleaved(samples).map_err(|e| bad(format!("{e:?}")))?;
-        let frame = flacenc::encode_fixed_size_frame(&self.config, &self.fb, self.frame_number, &self.info)
-            .map_err(|e| bad(format!("{e:?}")))?;
-        self.frame_number += 1;
-        self.info.update_frame_info(&frame);
-        let mut sink = flacenc::bitsink::ByteSink::new();
-        frame.write(&mut sink).map_err(|e| bad(format!("{e:?}")))?;
-        self.out.write_all(sink.as_slice())
+        // On a smooth 24-bit sound the encoder's predictor can run away while its estimate of the size overflows and
+        // looks small: one block then takes tens of megabytes, which players stop at. A block that comes out larger
+        // than its samples is done again, more plainly each time.
+        let plain = frames * 2 * usize::from(self.bits) / 8 + 256;
+        for (n, config) in self.configs.iter().enumerate() {
+            let frame = flacenc::encode_fixed_size_frame(config, &self.fb, self.frame_number, &self.info)
+                .map_err(|e| bad(format!("{e:?}")))?;
+            let mut sink = flacenc::bitsink::ByteSink::new();
+            frame.write(&mut sink).map_err(|e| bad(format!("{e:?}")))?;
+            if sink.as_slice().len() <= plain || n + 1 == self.configs.len() {
+                self.frame_number += 1;
+                self.info.update_frame_info(&frame);
+                return self.out.write_all(sink.as_slice());
+            }
+        }
+        Ok(())
     }
 }
 
