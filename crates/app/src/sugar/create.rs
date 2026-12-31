@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use djsugar_controllers::learn::Learn;
 use djsugar_controllers::surface::Profile;
+use djsugar_studio::instrument::{InstrumentSpec, Kind as Inst};
 use djsugar_studio::param::{ParamId, STRIP_GAIN, Slot};
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
@@ -20,18 +21,23 @@ mod edit;
 mod files;
 mod fxui;
 mod fxui_pics;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod fxui_plug;
 mod fxui_synth;
 mod kit;
 mod mixer;
+mod pads;
 mod pianoroll;
 mod pianoroll_chords;
 mod pianoroll_listen;
+mod pianoroll_phrases;
 mod pianoroll_tools;
 mod pianoroll_view;
 mod playlist;
 mod playlist_auto;
 mod playlist_do;
 mod playlist_draw;
+mod playlist_match;
 mod playlist_menu;
 mod playlist_perf;
 #[cfg(test)]
@@ -132,7 +138,6 @@ pub enum Cr {
     ClonePattern,
     Channel(usize),
     Mute(usize),
-    Volume(usize),
     Route(usize),
     Step(usize, u16),
     RemoveChannel,
@@ -183,6 +188,8 @@ pub enum Cr {
     Rack(rack::Rk),
     /// In the SOUND section: the open channel's preset or sample edit.
     Sound(sound::Sp),
+    /// The pads, slices and multi-samples of the SOUND section.
+    Pads(pads::Pd),
     /// An empty pattern's invite: the starter beat put in its steps.
     Starter,
     /// The next style's beat.
@@ -208,6 +215,7 @@ pub enum Named {
     Track(usize),
     Marker(usize),
     Arrangement(usize),
+    Clip(usize),
     /// A knob's value rather than a name.
     Value(ParamId),
     Channel(usize),
@@ -251,17 +259,12 @@ struct Grid {
     px: f32,
     /// Steps and rows scrolled off.
     x0: f32,
-    y0: f32,
     row: f32,
 }
 
 impl Grid {
     fn step_at(&self, x: f32) -> f32 {
         (x - self.r.x) / self.px + self.x0
-    }
-
-    fn row_at(&self, y: f32) -> f32 {
-        (y - self.r.y) / self.row + self.y0
     }
 }
 
@@ -330,6 +333,7 @@ pub struct Create {
     dirty: bool,
     ruler: Rect,
     panel: sound::Panel,
+    pads: Box<pads::Panel>,
     editor: edit::Editor,
     rec: record::Recorder,
     /// The next beat its button gives; keys heard lately.
@@ -429,6 +433,7 @@ impl Default for Create {
             dirty: false,
             ruler: Rect::new(0.0, 0.0, 0.0, 0.0),
             panel: sound::Panel::default(),
+            pads: Box::default(),
             editor: edit::Editor::default(),
             rec: record::Recorder::default(),
             beat: 0,
@@ -465,11 +470,36 @@ fn sounds() -> &'static [(String, Sound)] {
             v.push((name.to_owned(), Sound::Synth { wave, attack, release, glide: 80 }));
         }
         v.push(("808".to_owned(), Sound::Bass808));
+        // The studio's synths as they start, to be made into anything with their knobs.
+        for (name, kind) in [
+            ("Deep synth", Inst::Deep { table: None }),
+            ("Trio", Inst::Trio),
+            ("Bass synth", Inst::Bass),
+            ("Strings and bars", Inst::Struck),
+        ] {
+            v.push((name.to_owned(), Sound::Studio(InstrumentSpec::new(kind))));
+        }
+        v.push(("Drum pads".to_owned(), Sound::Kit(crate::create::pads::Kit::drums())));
+        v.push(("Multi-sample".to_owned(), Sound::Multi(PathBuf::new(), 0)));
         let presets = djsugar_studio::instrument::presets::PRESETS.iter().enumerate();
         v.extend(presets.map(|(i, p)| (p.name.to_owned(), Sound::Preset(i as u16))));
         v
     });
     &SOUNDS
+}
+
+/// Where files for Create are looked for: its projects, the exports, the library's folders and the downloads.
+fn own_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> =
+        crate::create::projects_dir().into_iter().chain([crate::prepare::mix::export::default_dir()]).collect();
+    dirs.extend(crate::library::roots());
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join("Downloads"));
+    }
+    if cfg!(target_os = "android") {
+        dirs.push("/storage/emulated/0/Download".into());
+    }
+    dirs
 }
 
 impl Create {
@@ -478,7 +508,9 @@ impl Create {
         self.job.is_some()
             || self.list.waves.busy()
             || self.list.bounce.is_some()
+            || self.list.stems.is_some()
             || self.panel.busy()
+            || self.pads.busy()
             || self.desk.busy()
             || self.rec.busy()
             || self.editor.busy()
@@ -522,6 +554,7 @@ impl Create {
             Named::Strip(i) => self.project.strips.get_mut(i).map(|s| &mut s.name),
             Named::Track(i) => Some(&mut self.project.track_mut(i).name),
             Named::Marker(i) => self.project.markers.get_mut(i).map(|m| &mut m.name),
+            Named::Clip(i) => self.project.clips.get_mut(i).map(|c| &mut c.name),
             Named::Arrangement(i) => self.project.arrangements.get_mut(i).map(|a| &mut a.name),
             Named::Value(id) => return self.knob_typed(id, name),
             Named::Channel(i) => self.project.channels.get_mut(i).map(|c| &mut c.name),
@@ -539,6 +572,7 @@ impl Create {
             Named::Strip(i) => self.project.strips.get(i).map(|s| s.name.clone()),
             Named::Track(i) => Some(self.project.track(i).name),
             Named::Marker(i) => self.project.markers.get(i).map(|m| m.name.clone()),
+            Named::Clip(i) => (i < self.project.clips.len()).then(|| self.clip_name(i)),
             Named::Arrangement(i) => self.project.arrangements.get(i).map(|a| a.name.clone()),
             Named::Value(id) => self.knob_value(id),
             Named::Channel(i) => self.project.channels.get(i).map(|c| c.name.clone()),
@@ -623,12 +657,21 @@ impl Create {
         });
     }
 
+    /// The project with its plugins' sounds as they are now, to save or write out.
+    pub(super) fn whole(&self) -> Project {
+        let mut p = self.project.clone();
+        if let Some(live) = &self.live {
+            live.keep_plugins(&mut p);
+        }
+        p
+    }
+
     /// Writes the project out off this thread, in the exports' folder, unless a write is under way.
     fn run(&mut self, write: impl FnOnce(Project, PathBuf) -> Result<PathBuf, String> + Send + 'static) {
         if self.job.is_some() {
             return;
         }
-        let p = self.project.clone();
+        let p = self.whole();
         let job: Job = Arc::default();
         let put = job.clone();
         std::thread::spawn(move || {
@@ -643,8 +686,6 @@ impl Create {
     /// The knob a touch on `t` names for MIDI learn.
     fn learnable(&self, t: Cr) -> Option<ParamId> {
         Some(match t {
-            Cr::Volume(c) => ParamId::new(c as u16, Slot::Source, 0),
-            Cr::Rack(t) => self.rack_knob(t)?,
             Cr::Fader(i) => ParamId::new(i as u16, Slot::Strip, STRIP_GAIN),
             Cr::Turn(id) => id,
             _ => return None,
@@ -873,6 +914,7 @@ impl Create {
         self.sound_tick(s);
         self.roll_tick();
         self.roll_heard(s);
+        self.pads_tick(s);
         self.ed_tick(s);
         self.rec_tick(s);
         self.desk_tick(s);
@@ -892,17 +934,8 @@ impl Create {
 
     /// MIDI files in the projects, the exports, the music folders and downloads, newest first.
     fn find_midis(&mut self) {
-        let mut dirs: Vec<PathBuf> =
-            crate::create::projects_dir().into_iter().chain([crate::prepare::mix::export::default_dir()]).collect();
-        dirs.extend(crate::library::roots());
-        if let Some(home) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(home).join("Downloads"));
-        }
-        if cfg!(target_os = "android") {
-            dirs.push("/storage/emulated/0/Download".into());
-        }
         let (mut found, mut looked) = (Vec::new(), 0);
-        let mut todo: Vec<(PathBuf, usize)> = dirs.into_iter().map(|d| (d, 0)).collect();
+        let mut todo: Vec<(PathBuf, usize)> = own_dirs().into_iter().map(|d| (d, 0)).collect();
         while let Some((dir, depth)) = todo.pop() {
             for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
                 looked += 1;
@@ -956,6 +989,7 @@ impl Create {
             Cr::Roll(t) => self.roll_press(s, t),
             Cr::Sound(t) => self.sound_press(s, t),
             Cr::Rack(t) => self.rack_press(s, t),
+            Cr::Pads(t) => self.pads_press(s, t),
             Cr::Edit(t) => self.ed_press(s, t),
             Cr::Rec(t) => self.rec_press(s, t),
             Cr::Play => self.play(s),
@@ -1105,10 +1139,6 @@ impl Create {
                 self.channel = c;
                 self.rack_open(rack::Page::Channel);
             }
-            Cr::Volume(c) => {
-                self.edit();
-                self.grab = Some(Grab::Level(self.project.channels[c].volume));
-            }
             Cr::Fader(i) => self.fader_press(i),
             Cr::Turn(id) => self.turn_press(id),
             Cr::Mix(m) => self.mix_press(s, m),
@@ -1192,6 +1222,9 @@ impl Create {
             0 => {
                 if let Some((name, sound)) = sounds().get(i) {
                     self.new_channel(name, rack_drop::Browsed::Sound(sound.clone()));
+                    if self.pads_open() {
+                        self.section = SOUND;
+                    }
                 }
             }
             1 => {}
@@ -1242,13 +1275,12 @@ impl Create {
             return;
         }
         let (dx, dy) = (x - self.tap.0, y - self.tap.1);
-        let level = |v: f32, by: f32, lo: f32| (v + by).clamp(lo, 1.0);
         match (t, self.grab) {
             (Cr::Roll(_), _) => self.roll_drag(x, y),
             (Cr::Sound(sound::Sp::Wave), _) => self.sound_drag(x),
+            (Cr::Pads(t), _) => self.pads_drag(t, x, y),
             (Cr::Sound(sound::Sp::Preset(_)), Some(Grab::Level(from))) => self.presets_drag(from, dy),
             (Cr::Edit(t), _) => self.ed_drag(t, x, y),
-            (Cr::Volume(c), Some(Grab::Level(v))) => self.project.channels[c].volume = level(v, dx / 80.0, 0.0),
             (Cr::Fader(_), Some(Grab::Level(_))) => self.fader_drag(dy),
             (Cr::Turn(id), Some(Grab::Level(v))) => self.turn_drag(id, v, (dx, dy)),
             (Cr::Mix(m), _) => self.mix_drag(m, x, y),
@@ -1268,6 +1300,9 @@ impl Create {
             self.grab = None;
             self.put_down(s, *c, at);
             return true;
+        }
+        if let Cr::Pads(t) = t {
+            return self.pads_release(s, t, at);
         }
         if let Cr::Edit(t) = t {
             self.ed_release(t, at);
@@ -1346,7 +1381,7 @@ impl Create {
             self.file_wheel((x, y), dy);
             return true;
         }
-        let own = self.ed_wheel(x, y, dy, m.ctrl) || self.sound_wheel(x, y, dy);
+        let own = self.ed_wheel(x, y, dy, m.ctrl) || self.pads_wheel(x, y, dy) || self.sound_wheel(x, y, dy);
         if own || self.section == MIXER && self.mix_wheel(x, y, dy) || self.rack_wheel(x, y, dy) {
             return true;
         }
@@ -1390,6 +1425,7 @@ impl Create {
                 SONG => self.song(p, s, body),
                 MIXER => self.mixer(p, s, body),
                 SOUND if self.editing() => self.ed_paint(p, s, body),
+                SOUND if self.pads_open() && !self.knobs_shown() => self.pads_section(p, s, body),
                 SOUND => self.sound_section(p, s, body),
                 _ => self.browser(p, s, body),
             }
@@ -1699,6 +1735,7 @@ impl Create {
             }
             y += 42.0;
         }
+        y += self.pads_from_browser(p, s, Rect::new(r.x + 8.0, y, r.w - 16.0, 36.0));
         // Each row's place in the whole list, which taps pick by, where its name is read from, and if chosen.
         let words = self.find.to_lowercase();
         let found = |n: &str| words.split_whitespace().all(|w| n.to_lowercase().contains(w));
@@ -1794,6 +1831,9 @@ fn sound_mark(sound: &Sound) -> (Icon, u32, &'static str) {
         }
         Sound::Sample(..) => (Icon::Sound, kit::AUDIO, "Sample"),
         Sound::Studio(_) => (Icon::Sound, kit::NOTE, "Synth"),
+        Sound::Kit(_) => (Icon::Rack, kit::DRUMS, "Pads"),
+        Sound::Multi(..) => (Icon::Keys, kit::AUDIO, "Keys"),
+        Sound::Table(_) => (Icon::Bass, kit::NOTE, "Table"),
         Sound::Plugin(_) => (Icon::Link, kit::NOTE, "Plugin"),
         Sound::Midi(_) => (Icon::Learn, kit::NOTE, "MIDI"),
     }
@@ -1980,6 +2020,14 @@ impl State {
             Cr::Roll(t) => {
                 c.roll.mods = s.wheel_mods;
                 c.roll_hold(t, at);
+            }
+            Cr::Turn(id) => {
+                c.grab = None;
+                c.knob_menu(s, Cr::Turn(id), id);
+            }
+            Cr::Fader(i) => {
+                c.grab = None;
+                c.knob_menu(s, t, ParamId::new(i as u16, Slot::Strip, STRIP_GAIN));
             }
             Cr::Mute(i) => {
                 c.grab = None;

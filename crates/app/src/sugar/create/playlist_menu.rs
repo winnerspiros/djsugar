@@ -22,6 +22,7 @@ pub enum Menu {
     Track(u16),
     TrackStrip(u16),
     TrackColour(u16),
+    TrackSize(u16),
     Marker(u16),
     Time,
     Look,
@@ -168,19 +169,41 @@ impl Create {
             Menu::Track(n) => {
                 let t = p.track(usize::from(n));
                 let strip = p.strips.get(t.strip).map_or("Master", |x| x.name.as_str());
-                vec![
+                let mut v = vec![
                     row("Rename", false, Sg::Track(n, Tr::Rename)),
                     row("Mute", t.mute, Sg::Track(n, Tr::Mute)),
                     row("Solo", t.solo, Sg::Track(n, Tr::Solo)),
                     more(format!("Audio to: {strip}"), Menu::TrackStrip(n)),
                     more("Colour", Menu::TrackColour(n)),
+                    more(format!("Height: {}%", t.size), Menu::TrackSize(n)),
                     row("Choose its clips", false, Sg::Track(n, Tr::Choose)),
+                    row("Lock its clips", t.fixed, Sg::Track(n, Tr::Lock)),
+                    row("Keep to what it holds", t.content, Sg::Track(n, Tr::Content)),
                     row("Insert a track", false, Sg::Track(n, Tr::Insert)),
                     row("Copy the track", false, Sg::Track(n, Tr::Clone)),
                     row("Move up", false, Sg::Track(n, Tr::Up)),
                     row("Move down", false, Sg::Track(n, Tr::Down)),
                     row("Delete the track", false, Sg::Track(n, Tr::Remove)),
-                ]
+                ];
+                if n > 0 {
+                    v.push(row("In the group above", t.under, Sg::Track(n, Tr::Under)));
+                }
+                if !t.under && p.track(usize::from(n) + 1).under {
+                    v.push(row("Fold its group", t.folded, Sg::Track(n, Tr::Fold)));
+                }
+                v
+            }
+            Menu::TrackSize(n) => {
+                let now = p.track(usize::from(n)).size;
+                let sizes = [
+                    (50, "Half"),
+                    (75, "Three quarters"),
+                    (100, "As the others"),
+                    (150, "Half again"),
+                    (200, "Twice"),
+                    (250, "The tallest"),
+                ];
+                sizes.iter().map(|&(z, l)| row(l, z == now, Sg::Track(n, Tr::Size(z)))).collect()
             }
             Menu::TrackStrip(n) => {
                 let now = p.track(usize::from(n)).strip;
@@ -227,6 +250,7 @@ impl Create {
                         .map(|(i, (l, h))| row(*l, (list.row - h).abs() < 1.0, Sg::Look(Lk::Row(i as u8)))),
                 );
                 v.push(row("Clip knobs", self.clip_knobs_shown(), Sg::Look(Lk::Knobs)));
+                v.push(row("Fit audio to the tempo and key as it lands", list.matching, Sg::Look(Lk::Match)));
                 v.push(row("Crossfade audio dropped over audio", list.crossfade, Sg::Look(Lk::Crossfade)));
                 v.push(row("Stretch audio from its edge", list.stretch, Sg::Clip(Ct::Stretch)));
                 v
@@ -332,6 +356,7 @@ impl Create {
                     plain("Open in the editor", Cr::Edit(edit::Ed::Clip)),
                     row("Backwards", c.reverse, Sg::Clip(Ct::Reverse)),
                     row("Fit to the tempo", c.fit, Sg::Clip(Ct::Fit)),
+                    row("Split into its stems", false, Sg::Clip(Ct::Stems)),
                     more("Fades", Menu::Fade),
                     row("Knobs back to plain", false, Sg::Clip(Ct::Plain)),
                 ]);
@@ -350,6 +375,7 @@ impl Create {
             out.push(row("Paste at the cursor", false, Sg::Clip(Ct::Paste)));
         }
         out.extend([
+            row("Rename", false, Sg::Clip(Ct::Rename)),
             row("Mute", c.mute, Sg::Clip(Ct::Mute)),
             row("Split in two", false, Sg::Clip(Ct::Split)),
             row("Split at the cursor", false, Sg::Clip(Ct::SplitHere)),

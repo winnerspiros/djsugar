@@ -11,7 +11,7 @@ use djsugar_studio::param::{INSERT_MIX, ParamId, STRIP_PAN, STRIP_SEND, STRIP_TR
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style, Weight, rgb};
 
-use super::fxui::{Dial, Fx, db_text, dial, fx_name, pan_text};
+use super::fxui::{Dial, Fx, db_text, dial, pan_text};
 use super::fxui_pics::correlation_ink;
 use super::kit::{self, S1, S2, S3, S4};
 use super::{Cr, Create, DIM, Grab, Named, SMALL, SUGAR, TEXT, TOUCH, chip, fade, hit, say};
@@ -388,7 +388,7 @@ impl Create {
                 self.edit();
                 self.project.strips[i].inserts[usize::from(k)].off ^= true;
             }
-            Mx::Fill => match self.project.strips[i].inserts.iter().position(|x| x.kind == 0) {
+            Mx::Fill => match self.project.strips[i].inserts.iter().position(Insert::is_empty) {
                 Some(k) => {
                     self.insert = Some((i, k as u8));
                     self.fx_press(s, Fx::Pick);
@@ -598,7 +598,7 @@ impl Create {
 
     /// The slots of strip `i` with an effect in them.
     fn filled(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        self.project.strips[i].inserts.iter().enumerate().filter(|x| x.1.kind > 0).map(|x| x.0)
+        self.project.strips[i].inserts.iter().enumerate().filter(|x| !x.1.is_empty()).map(|x| x.0)
     }
 
     /// A wheel over the mixer: turns what it stands over with Ctrl, else scrolls the pane there.
@@ -660,14 +660,14 @@ impl Create {
     }
 
     fn analyze(&mut self) {
-        let (project, what) = (self.project.clone(), self.measured_part());
+        let (project, what) = (self.whole(), self.measured_part());
         self.start_task(Task::Measure, move || Done::Measured(measured(&project, what)));
     }
 
     /// Masters the song: a chain worked out from the mix as it reaches a bare master, then heard through and
     /// corrected until it is as loud as the target.
     fn master(&mut self) {
-        let (mut project, what) = (self.project.clone(), self.measured_part());
+        let (mut project, what) = (self.whole(), self.measured_part());
         let target = TARGETS[self.desk.target];
         let reference = self.desk.reference.as_ref().map(|r| r.1.clone());
         self.start_task(Task::Master, move || {
@@ -731,7 +731,7 @@ impl Create {
         let eq = insert_of(&eq);
         let slots = &self.project.strips[0].inserts;
         // The equalizer it put in before is replaced; a new one takes the first empty slot.
-        let k = slots.iter().position(|x| x.kind == eq.kind).or_else(|| slots.iter().position(|x| x.kind == 0));
+        let k = slots.iter().position(|x| x.kind == eq.kind).or_else(|| slots.iter().position(Insert::is_empty));
         let Some(k) = k else { return say(s, format!("All {SLOTS} slots of the master are filled")) };
         self.edit();
         self.project.strips[0].inserts[k] = eq;
@@ -793,7 +793,7 @@ impl Create {
         *at = at.min(((n - 1) as f32 * STRIP_W - area.w + S2).max(0.0));
         let at = *at;
         let tall = r.h >= TALL;
-        let most = self.project.strips.iter().map(|t| t.inserts.iter().filter(|x| x.kind > 0).count()).max();
+        let most = self.project.strips.iter().map(|t| t.inserts.iter().filter(|x| !x.is_empty()).count()).max();
         let list = if tall { most.unwrap_or(0).max(3) as f32 * FX_ROW + S2 } else { 0.0 };
         let h = r.h - S2 - if tall { CABLES } else { 0.0 };
         for i in 1..n {
@@ -841,7 +841,7 @@ impl Create {
         p.text_in(r.x + S2, r.y + 22.0, r.w - S4, NAME, &name);
         // Which of its slots are filled, dim where switched off.
         for (k, ins) in st.inserts.iter().enumerate() {
-            let c = match (ins.kind > 0, ins.off || st.fx_off) {
+            let c = match (!ins.is_empty(), ins.off || st.fx_off) {
                 (true, false) => tint,
                 (true, true) => kit::TEXT3,
                 _ => kit::LINE,
@@ -859,7 +859,7 @@ impl Create {
                 let ty = b.y + (n + 1) as f32 * FX_ROW - 3.0;
                 p.rect(b.x + S1, ty - 7.0, 3.0, 8.0, 1.5, if on { tint } else { kit::LINE });
                 let ink = if on { TEXT } else { kit::TEXT3 };
-                p.text_in(b.x + S3, ty, b.w - S4, Style { colour: ink, ..VALUE }, fx_name(ins.kind));
+                p.text_in(b.x + S3, ty, b.w - S4, Style { colour: ink, ..VALUE }, &self.slot_name(ins));
             }
             touch(s, b, room, Cr::Mix(Mx::Pick(i)));
             y += list;
@@ -1156,8 +1156,8 @@ impl Create {
             p.rect(b.x + 18.0, b.y + 18.0, 12.0, 12.0, 6.0, lamp);
             let ink = if on { TEXT } else { kit::TEXT3 };
             let mw = 84.0;
-            let name = fx_name(ins.kind);
-            p.text_in(b.x + TOUCH, b.y + 29.0, b.w - TOUCH - mw, Style { colour: ink, ..NAME }, name);
+            let name = self.slot_name(ins);
+            p.text_in(b.x + TOUCH, b.y + 29.0, b.w - TOUCH - mw, Style { colour: ink, ..NAME }, &name);
             // How much of it is mixed in, dragged across.
             let bar = Rect::new(b.x + b.w - mw, b.y + 21.0, mw - S3, 6.0);
             p.rect(bar.x, bar.y, bar.w, bar.h, 3.0, kit::INK3);
@@ -1487,6 +1487,7 @@ fn split(frames: &[f32]) -> (Vec<f32>, Vec<f32>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fxui::fx_name;
     use super::super::tests::paint_at;
     use super::*;
     use crate::state::View;

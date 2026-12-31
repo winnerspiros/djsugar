@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::rack::{Arp, Channel, DRUMS, Hit, MOST_STEPS, MidiOut, Note, Pattern, Play, Sound};
 use super::song::{CURVES, Clip, Kind, Point, Track};
 use super::strips::{NOWHERE, Strip};
-use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, sound};
+use super::{Arrangement, COLOURS, Marker, PPQ, Project, SCALES, STEP, pads, sound};
 
 /// The format this build writes: 2 has automation of any knob, tracks, and slots by effect name.
 pub const VERSION: u64 = 2;
@@ -97,6 +97,9 @@ impl Sound {
             Sound::Bass808 => json!({"808": true}),
             Sound::Sample(p, e) if e.is_plain() => json!({"sample": p.to_string_lossy()}),
             Sound::Sample(p, e) => json!({"sample": p.to_string_lossy(), "edit": e.to_json()}),
+            Sound::Kit(k) => json!({"kit": k}),
+            Sound::Multi(p, n) => json!({"multi": p.to_string_lossy(), "of": n}),
+            Sound::Table(p) => json!({"table": p.to_string_lossy()}),
             Sound::Preset(n) => json!({"preset": PRESETS[usize::from(*n).min(PRESETS.len() - 1)].name}),
             Sound::Studio(spec) => json!({"studio": spec}),
             Sound::Plugin(p) => json!({"plugin": p}),
@@ -109,6 +112,12 @@ impl Sound {
     fn from_json(v: &Value) -> Self {
         if let Some(p) = v.get("sample").and_then(Value::as_str) {
             Sound::Sample(p.into(), v.get("edit").map(sound::Edit::from_json).unwrap_or_default())
+        } else if let Some(k) = v.get("kit") {
+            Sound::Kit(serde_json::from_value(k.clone()).unwrap_or_default())
+        } else if let Some(p) = v.get("multi").and_then(Value::as_str) {
+            Sound::Multi(p.into(), v.int("of") as u16)
+        } else if let Some(p) = v.get("table").and_then(Value::as_str) {
+            Sound::Table(p.into())
         } else if let Some(name) = v.get("preset").and_then(Value::as_str) {
             Sound::Preset(PRESETS.iter().position(|p| p.name == name).unwrap_or(0) as u16)
         } else if let Some(spec) =
@@ -203,7 +212,7 @@ impl Channel {
 }
 
 impl Note {
-    fn to_json(self) -> Value {
+    pub(crate) fn to_json(self) -> Value {
         json!([
             self.at,
             self.len,
@@ -220,7 +229,7 @@ impl Note {
         ])
     }
 
-    fn from_json(v: &Value) -> Option<Self> {
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
         v.as_array()?;
         let on = |i: usize| v.get(i).and_then(Value::as_bool).unwrap_or(false);
         let ticks = i64::from(u32::MAX / 2);
@@ -473,7 +482,7 @@ impl Project {
     }
 
     /// Puts right every place that names something the project does not have.
-    fn mend(&mut self) {
+    pub(super) fn mend(&mut self) {
         self.give_ids();
         let (channels, patterns, strips) = (self.channels.len(), self.patterns.len(), self.strips.len());
         for (i, c) in self.channels.iter_mut().enumerate() {
@@ -535,8 +544,10 @@ impl Project {
     /// Shows `f` every place that names a file, to be read or changed.
     fn each_file(&mut self, f: &mut dyn FnMut(&mut PathBuf)) {
         for c in &mut self.channels {
-            if let Sound::Sample(p, _) = &mut c.sound {
-                f(p);
+            match &mut c.sound {
+                Sound::Sample(p, _) | Sound::Multi(p, _) | Sound::Table(p) if !p.as_os_str().is_empty() => f(p),
+                Sound::Kit(k) => k.files().for_each(&mut *f),
+                _ => {}
             }
         }
         for c in self.all_clips().flatten() {
@@ -603,6 +614,9 @@ mod tests {
         let cut = sound::Edit { fade_out: 40, slicing: sound::Slicing::Hits, fit_key: true, ..sound::Edit::default() };
         p.add_channel("Kit", Sound::Sample("/music/a.wav".into(), cut));
         p.add_channel("Pad", Sound::Preset(17));
+        p.add_channel("Drum pads", Sound::Kit(pads::Kit::drums()));
+        p.add_channel("Piano", Sound::Multi("/music/piano.sf2".into(), 3));
+        p.add_channel("Voice synth", Sound::Table("/music/voice.wav".into()));
         p.add_channel("Own", Sound::Studio(InstrumentSpec { params: vec![1.5], ..InstrumentSpec::new(Inst::Bass808) }));
         let midi = MidiOut { port: "Minitaur".into(), channel: 3, program: Some(7), bank: Some(130) };
         p.add_channel("Hard", Sound::Midi(midi));

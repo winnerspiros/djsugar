@@ -7,8 +7,9 @@ mod drive;
 mod dynamics;
 mod eq;
 mod filter;
-#[allow(dead_code)]
+mod hush;
 mod kit;
+mod linear;
 mod modulation;
 mod pitch;
 mod presets;
@@ -28,6 +29,8 @@ pub use dynamics::*;
 use eq::HEARS;
 pub use eq::*;
 pub use filter::*;
+pub use hush::*;
+pub use linear::*;
 pub use modulation::*;
 pub use pitch::*;
 pub use presets::Preset;
@@ -222,13 +225,17 @@ effects! {
     Resonator "Strings" Filter RESONATOR_PARAMS Resonator;
     Stereo "Stereo" Stereo STEREO_PARAMS Stereo;
     Space "Space" Reverb SPACE_PARAMS Space;
+    Graphic "EQ 10" Eq GRAPHIC_PARAMS Graphic;
+    LiveEq "EQ live" Eq LIVE_PARAMS LiveEq;
+    LinearEq "EQ linear" Eq PARAM_EQ_PARAMS LinearEq;
+    Hush "Hush" Dynamics HUSH_PARAMS Hush;
 }
 
 impl EffectKind {
     /// Whether it listens to a sidechain, for the panel to offer one.
     pub fn keyed(&self) -> bool {
-        use EffectKind::{Compressor, Duck, Filter, Gate, Vocoder};
-        matches!(self, Compressor | Gate | Duck | Filter | Vocoder)
+        use EffectKind::{Compressor, Duck, Filter, Gate, LiveEq, Vocoder};
+        matches!(self, Compressor | Gate | Duck | Filter | LiveEq | Vocoder)
     }
 }
 
@@ -318,8 +325,8 @@ impl EffectSpec {
             (EffectKind::Distortion, 1) => &["Soft", "Hard", "Fold", "Crush"],
             (EffectKind::Filter, 0) => &FILTER_MODES,
             (EffectKind::Filter, 6) => &SLOPES,
-            (EffectKind::ParamEq, HEARS) => &EQ_SIDES,
-            (EffectKind::ParamEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
+            (EffectKind::ParamEq | EffectKind::LinearEq, HEARS) => &EQ_SIDES,
+            (EffectKind::ParamEq | EffectKind::LinearEq, i) if i < HEARS - 1 && i % PARAM_EQ_BAND == 0 => &BAND_SHAPES,
             (EffectKind::Compressor, 8) => &FOLLOWS,
             (EffectKind::Limiter, 3) | (EffectKind::DeEss, 5) => &SWITCH,
             (EffectKind::Multiband, 21) => &SOLOS,
@@ -343,6 +350,8 @@ impl EffectSpec {
             (EffectKind::Vocoder, 3) => &BANDS_OF,
             (EffectKind::Stereo, 0) => &TAKES,
             (EffectKind::Space, 0) => &SPACES,
+            (EffectKind::StepGate, 22) => &STEP_MOVES,
+            (EffectKind::Hush, 3) | (EffectKind::Compressor, 9) => &SWITCH,
             (EffectKind::Stereo, 1 | 2) => &SWITCH,
             _ => return None,
         })
@@ -427,6 +436,7 @@ enum Unit {
 /// A knob's last word means the same in every effect, so it and the range tell the unit.
 fn unit(kind: &EffectKind, d: &Desc) -> Unit {
     match d.name.rsplit(' ').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "hz" | "khz" => Unit::Db,
         "rate" => Unit::Hz,
         "depth" if d.name == "LFO depth" || d.name == "Follow depth" => Unit::Octaves,
         "depth" if *kind == EffectKind::Duck => Unit::Db,
@@ -463,15 +473,22 @@ mod tests {
     fn every_effect_runs_finite_and_allocation_free() {
         for k in EffectKind::ALL {
             let mut fx = EffectSpec::new(k.clone()).build(RATE).unwrap();
-            let (mut l, mut r) = (sine(220.0, 0.5, 9600), sine(330.0, 0.5, 9600));
+            // Interpreted, making a space's answer alone takes many minutes; its arithmetic is tested elsewhere.
+            if cfg!(miri) && *k == EffectKind::Space {
+                continue;
+            }
+            // Interpreted, a few blocks are enough to look at the memory each touches.
+            let n = if cfg!(miri) { 5 * MOST } else { 9600 };
+            let (mut l, mut r) = (sine(220.0, 0.5, n), sine(330.0, 0.5, n));
             run(fx.as_mut(), &mut l, &mut r, None);
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{k:?}");
-            assert!(peak(&l) > 0.01, "{k:?} went silent");
+            assert!(cfg!(miri) || peak(&l) > 0.01, "{k:?} went silent");
         }
     }
 
     /// Every knob at both ends, one at a time, on a loud and then a silent input.
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn every_knob_at_its_ends_stays_finite_and_bounded() {
         for k in EffectKind::ALL {
             let spec = EffectSpec::new(k.clone());
@@ -550,6 +567,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn with_no_mix_every_effect_gives_the_sound_back_as_late_as_it_says() {
         let (x, y) = music(9600);
         // The bands of a multiband add back up to the same sound, but turned in phase.

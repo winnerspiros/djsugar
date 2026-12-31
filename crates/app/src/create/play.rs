@@ -12,13 +12,32 @@ use super::{Project, STEP};
 /// The engine's ticks in a step.
 const STEPS: i64 = STEP as i64 * TICK;
 
-/// Channel `from`'s part of pattern `pat` as channel `on` plays it, itself or one layered under it, and the engine's
-/// ticks it repeats after. `ring` is how long a step's sound lasts when it plays whole.
-pub fn notes(p: &Project, pat: &Pattern, from: usize, on: usize, ring: Option<i64>) -> (Vec<studio::Note>, i64) {
+/// What a channel's notes are made with, the same for every pattern.
+#[derive(Clone, Copy, Debug)]
+pub struct Voice {
+    /// The channel's place.
+    on: usize,
+    /// The key a step plays, and whether its keys are pitches.
+    key: u8,
+    pitched: bool,
+    /// How long a step's sound lasts when it plays whole.
+    ring: Option<i64>,
+}
+
+impl Voice {
+    pub fn new(p: &Project, on: usize, ring: Option<i64>) -> Self {
+        let ch = &p.channels[on];
+        Voice { on, key: ch.step_key(), pitched: ch.pitched(), ring }
+    }
+}
+
+/// Channel `from`'s part of pattern `pat`, `whole` steps long, as channel `v` plays it, itself or one layered under
+/// it, and the engine's ticks it repeats after.
+pub fn notes(p: &Project, pat: &Pattern, whole: u32, from: usize, v: Voice) -> (Vec<studio::Note>, i64) {
+    let Voice { on, key, pitched, ring } = v;
     let ch = &p.channels[on];
-    let round = pat.loop_of(from).max(1) * STEP;
+    let round = pat.loop_in(from, whole).max(1) * STEP;
     let len = i64::from(round) * TICK;
-    let (key, pitched) = (ch.step_key(), ch.pitched());
     let held = ring.filter(|_| ch.play.gate == 0).unwrap_or(STEPS);
     // The steps in front, so a note on the same place is the one sorted after.
     let steps = pat.steps[from].iter().zip(0..).filter(|(v, k)| **v > 0 && k * STEP < round).map(|(&vel, k)| {
@@ -63,7 +82,7 @@ pub fn notes(p: &Project, pat: &Pattern, from: usize, on: usize, ring: Option<i6
         all.sort_by_key(|n| (n.0.start, n.0.key));
     }
     if play.mono || play.cut > 0 {
-        cut(p, pat, from, on, len, &mut all);
+        cut(p, (pat, whole), (from, on), len, &mut all);
     }
     let amount = p.swing * play.swing;
     let grid = STEPS;
@@ -75,7 +94,7 @@ pub fn notes(p: &Project, pat: &Pattern, from: usize, on: usize, ring: Option<i6
         n.len = (end - n.start).max(1);
         n.start += shift;
     }
-    tune(ch, &mut all);
+    tune(ch, pitched, &mut all);
     (all.into_iter().map(|n| n.0).collect(), len)
 }
 
@@ -144,13 +163,19 @@ fn shuffled(a: u64, b: u64) -> u64 {
 }
 
 /// Ends each note where the next one of the channel starts (one voice), or where any of its cut group does.
-fn cut(p: &Project, pat: &Pattern, from: usize, on: usize, len: i64, all: &mut [(studio::Note, bool)]) {
+fn cut(
+    p: &Project,
+    (pat, whole): (&Pattern, u32),
+    (from, on): (usize, usize),
+    len: i64,
+    all: &mut [(studio::Note, bool)],
+) {
     let group = p.channels[on].play.cut;
     let mut stops: Vec<i64> = all.iter().filter(|n| !n.1).map(|n| n.0.start).collect();
     for (c, _) in p.channels.iter().enumerate().filter(|(c, o)| group > 0 && *c != on && o.play.cut == group && !o.mute)
     {
         // On its own count another channel never falls in the same places twice; only one that keeps step cuts.
-        if pat.loop_of(c) != pat.loop_of(from) {
+        if pat.loop_in(c, whole) != pat.loop_in(from, whole) {
             continue;
         }
         let steps = pat.steps[c].iter().zip(0..).filter(|(v, _)| **v > 0);
@@ -168,11 +193,11 @@ fn cut(p: &Project, pat: &Pattern, from: usize, on: usize, len: i64, all: &mut [
 }
 
 /// The channel's pitch put on its notes: whole semitones as other keys where keys are pitches, else as a bend.
-fn tune(ch: &Channel, all: &mut [(studio::Note, bool)]) {
+fn tune(ch: &Channel, pitched: bool, all: &mut [(studio::Note, bool)]) {
     if ch.pitch == 0.0 || matches!(ch.sound, Sound::Drum(_)) {
         return;
     }
-    let whole = if ch.pitched() { ch.pitch.round() } else { 0.0 };
+    let whole = if pitched { ch.pitch.round() } else { 0.0 };
     for (n, _) in all {
         n.key = n.key.saturating_add_signed(whole as i8).min(127);
         n.bend += ch.pitch - whole;
@@ -188,6 +213,10 @@ mod tests {
         let mut p = Project::default();
         p.patterns[0].notes[4] = notes.to_vec();
         p
+    }
+
+    fn notes(p: &Project, pat: &Pattern, from: usize, on: usize, ring: Option<i64>) -> (Vec<studio::Note>, i64) {
+        super::notes(p, pat, pat.ticks() / STEP, from, Voice::new(p, on, ring))
     }
 
     /// Each note's start, length and key, times in Create's ticks.

@@ -388,6 +388,70 @@ fn tracks_are_named_muted_moved_copied_and_deleted() {
 }
 
 #[test]
+fn tracks_group_fold_grow_and_lock() {
+    let mut s = song(DESK);
+    s.create.project.clips = (0..4).map(|k| Clip::new(k, 0, 16, Kind::Pattern(0))).collect();
+    let track = |s: &mut State, n: u16, t: Tr| {
+        let menu = if matches!(t, Tr::Size(_)) { Menu::TrackSize(n) } else { Menu::Track(n) };
+        pick(s, DESK, menu, Cr::Song(Sg::Track(n, t)));
+    };
+    track(&mut s, 1, Tr::Under);
+    track(&mut s, 2, Tr::Under);
+    let (y3, tall) = s.create.track_box(3);
+    let fold = s.rect_of(Target::Create(Cr::Song(Sg::Track(0, Tr::Fold)))).expect("the head has its arrow");
+    s.create_press(Cr::Song(Sg::Track(0, Tr::Fold)), (fold.x + 2.0, fold.y + 2.0));
+    paint_at(&mut s, DESK.0, DESK.1);
+    assert_eq!((s.create.track_box(1).1, s.create.track_box(2).1), (0.0, 0.0), "folded away");
+    assert!((s.create.track_box(3).0 - (y3 - 2.0 * tall)).abs() < 1.0, "the next closes up to the head");
+    let y = s.create.track_box(3).0 + 0.7 * tall;
+    assert_eq!(s.create.clip_at((on(&s, 4.0, 0.0, 0.0).0, y)), Some(3), "what is touched is what is seen");
+    assert!(s.rect_of(Target::Create(Cr::Song(Sg::Header(1)))).is_none());
+    let light = s.rect_of(Target::Create(Cr::Song(Sg::Light(0)))).unwrap();
+    s.create_press(Cr::Song(Sg::Light(0)), (light.x + 4.0, light.y + 4.0));
+    assert_eq!((0..4).map(|t| s.create.project.track(t).mute).collect::<Vec<_>>(), [true, true, true, false]);
+    track(&mut s, 0, Tr::Fold);
+    track(&mut s, 0, Tr::Size(200));
+    assert!((s.create.track_box(0).1 - 2.0 * s.create.track_box(1).1).abs() < 0.5, "twice as tall as the rest");
+    track(&mut s, 0, Tr::Remove);
+    assert!(!s.create.project.track(0).under && s.create.project.track(1).under, "the next track heads the group");
+    // Locked, its clips are not to be chosen, moved, cut or erased.
+    track(&mut s, 0, Tr::Lock);
+    let was = places(&s);
+    let (a, b) = (on(&s, 4.0, 0.0, 0.7), on(&s, 20.0, 0.0, 0.7));
+    drag(&mut s, Cr::Lane, a, b);
+    s.create_key(Key::Char('a'), CTRL);
+    assert_eq!((places(&s), s.create.chosen_clips()), (was, vec![1, 2]));
+    s.create_key(Key::Up, SHIFT);
+    assert_eq!(places(&s)[1].0, 1, "nor is another moved onto it");
+}
+
+#[test]
+fn a_track_kept_to_its_content_takes_more_of_the_same() {
+    let mut s = song(DESK);
+    let other = s.create.project.add_pattern();
+    s.create.project.clips = vec![Clip { colour: 3, ..Clip::new(0, 0, 8, Kind::Pattern(0)) }];
+    s.create.pattern = other;
+    pick(&mut s, DESK, Menu::Track(0), Cr::Song(Sg::Track(0, Tr::Content)));
+    let at = on(&s, 34.0, 0.0, 0.7);
+    s.create_press(Cr::Lane, at);
+    s.create_release(Cr::Lane, at);
+    let c = &s.create.project.clips[1];
+    assert_eq!((c.at, c.len, c.colour, &c.kind), (32, 8, 3, &Kind::Pattern(0)));
+}
+
+#[test]
+fn a_clip_is_named_apart_from_what_it_plays() {
+    let mut s = song(DESK);
+    s.create.project.clips.push(Clip::new(0, 16, 16, Kind::Pattern(0)));
+    s.create.clip = Some(0);
+    clip(&mut s, Ct::Rename);
+    s.type_text("Hook");
+    s.key(Key::Enter, Mods::default());
+    let names: Vec<String> = (0..2).map(|i| s.create.clip_name(i)).collect();
+    assert_eq!(names, ["Hook", "Pattern 1"]);
+}
+
+#[test]
 fn the_ruler_drags_a_loop_its_ends_and_its_markers_and_taps_where_playing_starts() {
     let mut s = song(PHONE);
     let y = s.create.ruler.y + 24.0;

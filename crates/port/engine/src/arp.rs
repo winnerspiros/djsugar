@@ -253,7 +253,7 @@ mod tests {
 
     /// 120 BPM, playing from beat 0: a beat is 24,000 frames.
     fn transport(beat: f64) -> Transport {
-        Transport { bpm: 120.0, beat, playing: true }
+        Transport { bpm: 120.0, beat, playing: true, meter: None }
     }
 
     fn arp(s: ArpSettings) -> Arp {
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn it_runs_on_while_the_mix_is_stopped() {
         let mut a = arp(ArpSettings { rate: 0, ..Default::default() });
-        let stopped = Transport { bpm: 120.0, beat: 7.3, playing: false };
+        let stopped = Transport { bpm: 120.0, beat: 7.3, playing: false, meter: None };
         let mut on = 0;
         for b in 0..99 {
             let mut out = Vec::with_capacity(64);

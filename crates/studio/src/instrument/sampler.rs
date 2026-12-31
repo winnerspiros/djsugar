@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::Instrument;
-use super::knobs::Shown;
+use super::knobs::{Group, Shown, groups};
 use super::region::{Envelope, Looping, Pass, Region, Tone, Zone};
 use crate::dsp::{Noise, Svf, coef, db_to_gain};
 use crate::fx::Transport;
@@ -149,6 +149,19 @@ pub(super) const SHOWN: [Shown; SAMPLER_PARAMS.len()] = [
     Shown::Percent,
 ];
 
+/// The knobs by section.
+pub(super) const GROUPS: [Group; 9] = groups([
+    ("Main", 9),
+    ("Volume envelope", 3),
+    ("Loop", 3),
+    ("Filter", 3),
+    ("Second envelope", 6),
+    ("Keys and touch", 3),
+    ("LFO", 5),
+    ("Voice", 4),
+    ("Stretch", 5),
+]);
+
 const KNOBS: usize = SAMPLER_PARAMS.len();
 /// The first key of the slices.
 pub const FIRST_SLICE_KEY: u8 = 36;
@@ -205,11 +218,13 @@ enum Stage {
 struct Env {
     stage: Stage,
     level: f32,
+    /// The release goes this much faster than set: 0 as set, 1 twice as fast.
+    hurry: f32,
 }
 
 impl Env {
     fn start(shape: &Shape) -> Self {
-        Self { stage: if shape.delay > 0 { Stage::Delay(shape.delay) } else { Stage::Attack }, level: 0.0 }
+        Self { stage: if shape.delay > 0 { Stage::Delay(shape.delay) } else { Stage::Attack }, ..Self::default() }
     }
 
     fn release(&mut self) {
@@ -233,6 +248,7 @@ impl Env {
             }
             return;
         }
+        let fall = if self.hurry == 0.0 { s.release } else { s.release.powf(1.0 + self.hurry) };
         for o in out {
             match self.stage {
                 Stage::Idle | Stage::Delay(_) => self.level = 0.0,
@@ -248,7 +264,7 @@ impl Env {
                     self.level = s.sustain + (self.level - s.sustain) * s.decay;
                 }
                 Stage::Release => {
-                    self.level *= s.release;
+                    self.level *= fall;
                     if self.level < 1e-4 {
                         *self = Self::default();
                     }
@@ -815,6 +831,12 @@ impl Instrument for Sampler {
             };
         }
         self.last_key = Some(key);
+    }
+
+    fn hurry(&mut self, key: u8, by: f32) {
+        for v in self.voices.iter_mut().filter(|v| v.key == key && !v.env.let_go()) {
+            (v.env.hurry, v.modulation.hurry) = (by, by);
+        }
     }
 
     fn note_off(&mut self, key: u8) {

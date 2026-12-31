@@ -24,20 +24,25 @@ pub const SLOPES: [&str; 2] = ["12 dB", "24 dB"];
 /// Frames between two looks at where a filter has moved to.
 const STEP: usize = 16;
 
+/// The steeper slope's second stage hardly rings: the resonance is the first one's alone.
+const SECOND: f32 = 0.08;
+
 /// The gain in dB the filter with knobs `p` (of [`FILTER_PARAMS`]) gives at each of `freqs` while it stands still.
 pub fn filter_curve(p: &[f32], freqs: &[f32], out: &mut [f32]) {
     let at = |i: usize| p.get(i).copied().unwrap_or(FILTER_PARAMS[i].default);
-    let twice = if at(6) >= 0.5 { 2.0 } else { 1.0 };
-    let k = damp(at(2));
+    let stages = [damp(at(2)), damp(SECOND)];
+    let stages = if at(6) >= 0.5 { &stages[..] } else { &stages[..1] };
     for (o, f) in out.iter_mut().zip(freqs) {
         let x = f / at(1);
-        let below = (1.0 - x * x).powi(2) + (k * x).powi(2);
-        let above = match at(0).round() as u32 {
-            1 => x.powi(4),
-            2 => (k * x).powi(2),
-            _ => 1.0,
-        };
-        *o = twice * 10.0 * (above / below).max(1e-12).log10();
+        let power = stages.iter().map(|k| {
+            let above = match at(0).round() as u32 {
+                1 => x.powi(4),
+                2 => (k * x).powi(2),
+                _ => 1.0,
+            };
+            above / ((1.0 - x * x).powi(2) + (k * x).powi(2))
+        });
+        *o = 10.0 * power.product::<f32>().max(1e-12).log10();
     }
 }
 
@@ -95,8 +100,10 @@ impl Effect for Filter {
         }
         if drive > 0.0 {
             let g = self.drive.to(db_to_gain(drive), n);
+            // Half of the level it adds is taken back.
+            let back = db_to_gain(-0.5 * drive);
             for (i, (l, r)) in b.left.iter_mut().zip(b.right.iter_mut()).enumerate() {
-                (*l, *r) = (bend(*l * g.at(i)), bend(*r * g.at(i)));
+                (*l, *r) = (bend(*l * g.at(i)) * back, bend(*r * g.at(i)) * back);
             }
         }
         let phase = self.turn.over(0.0, period, &b.transport, n, self.rate);
@@ -105,7 +112,7 @@ impl Effect for Filter {
             let to = (from + STEP).min(n);
             let lfo = if period > 0.0 { fast_sin(phase.at(from)) * depth } else { 0.0 };
             let hz = (cut * (lfo + level[from] * follows).exp2()).clamp(20.0, 20_000.0);
-            for f in &mut self.svf[..stages] {
+            for (f, res) in self.svf[..stages].iter_mut().zip([res, SECOND]) {
                 f.set(hz, res, self.rate);
                 let (l, r) = (&mut b.left[from..to], &mut b.right[from..to]);
                 match mode.round() as u32 {
@@ -199,7 +206,7 @@ impl Effect for Vowel {
             let hz = fa * (fb / fa).powf(part) * moved;
             let sharp = 0.75 + 0.22 * res;
             f.set(hz, sharp, self.rate);
-            let gain = db_to_gain(mix(ga, gb, part)) * damp(sharp) * 1.6;
+            let gain = db_to_gain(mix(ga, gb, part)) * damp(sharp) * 3.0;
             let (mut l, mut r) = ([0.0; MOST], [0.0; MOST]);
             l[..n].copy_from_slice(b.left);
             r[..n].copy_from_slice(b.right);
@@ -344,6 +351,7 @@ mod tests {
     use crate::fx::testkit::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_filter_sounds_as_it_is_drawn() {
         for (mode, name) in FILTER_MODES.iter().enumerate() {
             for slope in [0.0, 1.0] {
@@ -363,6 +371,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_louder_sound_opens_a_following_filter() {
         let loss = |amp: f32| {
             let mut fx = made(EffectKind::Filter, &[(1, 300.0), (8, 5.0)]);
@@ -372,6 +381,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn each_vowel_lifts_its_own_resonances() {
         let level = |vowel: f32, hz: f32| {
             let mut fx = made(EffectKind::Vowel, &[(0, vowel)]);

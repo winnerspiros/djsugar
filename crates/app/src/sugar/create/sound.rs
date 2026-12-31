@@ -34,6 +34,8 @@ pub enum Sp {
     Slicing,
     /// Notes for every slice, one a beat, into the open pattern.
     ToPattern,
+    /// The sample becomes the deep synth's own wavetable.
+    Table,
     Pitch(i8),
     FadeIn(i8),
     FadeOut(i8),
@@ -127,7 +129,7 @@ pub(super) fn write_audio(path: &Path, s: &djsugar_studio::Sample) -> Result<(),
 }
 
 /// Splits `song` on the chip (or takes the stems kept for it) into WAV files, one a stem.
-fn split(song: &Path, title: &str) -> Split {
+pub(super) fn split(song: &Path, title: &str) -> Split {
     use djsugar_engine::stems::{StemSource, find};
     if let Some(StemSource::Files(f)) = find(song) {
         return Ok(f.into_iter().zip(super::STEM_NAMES).map(|(p, n)| (format!("{title} {n}"), p)).collect());
@@ -165,6 +167,7 @@ impl Create {
         let key = match &self.project.channels[self.channel].sound {
             Sound::Preset(n) => PRESETS[usize::from(*n).min(PRESETS.len() - 1)].audition_key(),
             Sound::Sample(_, e) if e.slicing != Slicing::Whole => FIRST_SLICE_KEY,
+            Sound::Kit(_) => self.pads.key(),
             _ => 60,
         };
         self.sound_key(key);
@@ -210,6 +213,15 @@ impl Create {
                 self.edit();
             }
             Sp::Stems => self.split_picked(s),
+            Sp::Table => {
+                let Sound::Sample(path, _) = &self.project.channels[ch].sound else { return };
+                let path = path.clone();
+                self.edit();
+                self.project.channels[ch].sound = Sound::Table(path);
+                self.project.channels[ch].knobs.clear();
+                self.start(s);
+                self.audition();
+            }
             _ => {
                 self.edit();
                 let Some(e) = self.sample_edit() else { return };
@@ -434,6 +446,7 @@ impl Create {
         if matches!(self.project.channels[self.channel].sound, Sound::Sample(..)) {
             x = chip(p, s, Rect::new(x, y, 64.0, 36.0), "Edit", false, Cr::Edit(super::edit::Ed::Channel)) + 6.0;
         }
+        x = self.to_pads_chip(p, s, Rect::new(x, y, 84.0, 36.0));
         if let Some((title, _)) = &self.panel.split {
             p.text_in(x, y + 24.0, r.x + r.w - x - 8.0, SMALL, &format!("Splitting {title}..."));
         }
@@ -573,13 +586,14 @@ impl Create {
         hit(s, wave, Target::Create(Cr::Sound(Sp::Wave)));
         let mut y = wave.y + wave.h + 6.0;
         let slicing = format!("Slice {}", e.slicing.name());
-        let toggles: [(&str, bool, Sp); 7] = [
+        let toggles: [(&str, bool, Sp); 8] = [
             ("Reverse", e.reverse, Sp::Reverse),
             ("Normalize", e.normalize, Sp::Normalize),
             ("Fit tempo", e.fit_tempo, Sp::FitTempo),
             ("Fit key", e.fit_key, Sp::FitKey),
             (&slicing, e.slicing != Slicing::Whole, Sp::Slicing),
             ("To pattern", false, Sp::ToPattern),
+            ("To synth", false, Sp::Table),
             ("Reset", false, Sp::Reset),
         ];
         let mut x = r.x + 8.0;
@@ -709,6 +723,16 @@ mod tests {
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!(edit_of(&s, c).gain, 0.0, "one step back");
         press(&mut s, Sp::Reset);
+        assert!(edit_of(&s, c).is_plain());
+    }
+
+    #[test]
+    fn a_sample_becomes_a_synth_and_undo_brings_it_back() {
+        let mut s = state();
+        let c = sample(&mut s);
+        press(&mut s, Sp::Table);
+        assert_eq!(s.create.project.channels[c].sound, Sound::Table("/x/loop.wav".into()));
+        s.create_press(Cr::Undo, (0.0, 0.0));
         assert!(edit_of(&s, c).is_plain());
     }
 

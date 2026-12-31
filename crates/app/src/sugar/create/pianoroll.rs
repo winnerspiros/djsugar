@@ -1,6 +1,7 @@
 //! The piano roll: notes drawn, painted, cut, muted and chosen by touch or mouse, their levels set in the lane
 //! under them, chords stamped, and the tools with knobs heard as they turn. What is drawn is in `pianoroll_view`.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,8 @@ use djsugar_studio::instrument::{DRUM_KEYS, DRUM_PARTS, Kind as Inst};
 use sugar_layout::Rect;
 
 use super::pianoroll_chords::{self as chords, CHORDS};
-use super::pianoroll_tools::{self as tools, Ctx, KNOBS, QUICK, Quick, Say, Tool};
+use super::pianoroll_phrases as phrases;
+use super::pianoroll_tools::{self as tools, Ctx, KNOBS, Quick, Say, Tool};
 use super::{Create, LONG_PRESS, PIANO};
 use crate::create::render::What;
 use crate::create::{COLOURS, Kind, NAMES, Note, PPQ, Project, SCALES, STEP, Sound, ideas, in_scale};
@@ -28,16 +30,16 @@ pub enum Mode {
     Hear,
 }
 
-/// The modes, the key each has and how it reads.
-pub const MODES: [(&str, char, Mode); 8] = [
-    ("Draw", 'p', Mode::Draw),
-    ("Paint", 'b', Mode::Paint),
-    ("Erase", 'd', Mode::Erase),
-    ("Mute", 't', Mode::Mute),
-    ("Slice", 'c', Mode::Slice),
-    ("Select", 'e', Mode::Select),
-    ("Zoom", 'z', Mode::Zoom),
-    ("Hear", 'y', Mode::Hear),
+/// The modes and how each reads.
+pub const MODES: [(&str, Mode); 8] = [
+    ("Draw", Mode::Draw),
+    ("Paint", Mode::Paint),
+    ("Erase", Mode::Erase),
+    ("Mute", Mode::Mute),
+    ("Slice", Mode::Slice),
+    ("Select", Mode::Select),
+    ("Zoom", Mode::Zoom),
+    ("Hear", Mode::Hear),
 ];
 
 /// The snaps and their ticks: the first follows the zoom, and a bar is as long as the song's.
@@ -77,6 +79,8 @@ pub enum Menu {
     Key,
     Chord,
     Tools,
+    /// Phrases kept, to put in at the marker.
+    Phrases,
     View,
     Lane,
 }
@@ -95,7 +99,7 @@ pub enum Pr {
     /// The ground round an open list, which shuts it, and the list's own, which scrolls it.
     Away,
     List,
-    Mode(u8),
+    Mode(Mode),
     Channel(usize),
     Snap(u8),
     Root(u8),
@@ -114,11 +118,15 @@ pub enum Pr {
     /// The chosen notes, and new ones, given a colour; and those of that colour chosen.
     Colour(u8),
     SameColour,
+    /// The chosen notes, or all, kept as a phrase; one put in at the marker, or taken away while FORGET is on.
+    Keep,
+    Phrase(u16),
+    Forget,
     /// Notes written down from a sound: the open channel's, or the one picked in the browser.
     Listen,
-    Quick(u8),
+    Quick(Quick),
     /// A tool with knobs opened; in it a knob, its knobs put back, and done with it, kept or not.
-    Tool(u8),
+    Tool(Tool),
     Knob(u8),
     Reset,
     Done(bool),
@@ -337,6 +345,10 @@ pub struct Roll {
     want: Vec<u8>,
     rung: Vec<(usize, u8)>,
     hush: Option<Instant>,
+    /// The phrases as last looked for, whether a tap on one takes it away, and what is to be told of them.
+    pub phrases: Vec<(String, PathBuf)>,
+    pub forget: bool,
+    told: Option<String>,
     /// Asked to write a sound down, and the writing under way.
     asked: bool,
     listening: Option<Listening>,
@@ -404,6 +416,9 @@ impl Default for Roll {
             want: Vec::new(),
             rung: Vec::new(),
             hush: None,
+            phrases: Vec::new(),
+            forget: false,
+            told: None,
             asked: false,
             listening: None,
             deaf: false,
@@ -480,9 +495,90 @@ pub fn drum(sound: &Sound, key: u8) -> Option<&'static str> {
     DRUM_PARTS.get(part).copied()
 }
 
-/// The quick command `q` as pressed.
-pub fn quick(q: Quick) -> Pr {
-    Pr::Quick(QUICK.iter().position(|x| x.1 == q).unwrap_or(0) as u8)
+/// The modifier a typed letter is held with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum With {
+    None,
+    Shift,
+    Ctrl,
+    Alt,
+}
+
+/// The letters and what each does: what the keys read, and what the lists write beside a button.
+const TYPED: [(With, char, Pr); 40] = [
+    (With::None, 'p', Pr::Mode(Mode::Draw)),
+    (With::None, 'b', Pr::Mode(Mode::Paint)),
+    (With::None, 'd', Pr::Mode(Mode::Erase)),
+    (With::None, 't', Pr::Mode(Mode::Mute)),
+    (With::None, 'c', Pr::Mode(Mode::Slice)),
+    (With::None, 'e', Pr::Mode(Mode::Select)),
+    (With::None, 'z', Pr::Mode(Mode::Zoom)),
+    (With::None, 'y', Pr::Mode(Mode::Hear)),
+    (With::None, 'f', Pr::Fit),
+    (With::None, 's', Pr::Quick(Quick::Slide)),
+    (With::None, 'k', Pr::Lock),
+    (With::None, 'g', Pr::Ghosts),
+    (With::Shift, 'q', Pr::Quick(Quick::Starts)),
+    (With::Shift, 'd', Pr::Quick(Quick::Short)),
+    (With::Ctrl, 'a', Pr::All),
+    (With::Ctrl, 'i', Pr::Invert),
+    (With::Ctrl, 'c', Pr::Copy),
+    (With::Ctrl, 'x', Pr::Cut),
+    (With::Ctrl, 'v', Pr::Paste),
+    (With::Ctrl, 'd', Pr::Dup),
+    (With::Ctrl, 'b', Pr::Dup),
+    (With::Ctrl, 'q', Pr::Quick(Quick::Quantize)),
+    (With::Ctrl, 'l', Pr::Quick(Quick::Legato)),
+    (With::Ctrl, 'u', Pr::Quick(Quick::Chop)),
+    (With::Ctrl, 'g', Pr::Quick(Quick::Glue)),
+    (With::Ctrl, 't', Pr::Typing),
+    (With::Alt, 'q', Pr::Tool(Tool::Quantize)),
+    (With::Alt, 'u', Pr::Tool(Tool::Chop)),
+    (With::Alt, 's', Pr::Tool(Tool::Strum)),
+    (With::Alt, 'a', Pr::Tool(Tool::Arp)),
+    (With::Alt, 'f', Pr::Tool(Tool::Flam)),
+    (With::Alt, 'w', Pr::Tool(Tool::Claw)),
+    (With::Alt, 'l', Pr::Tool(Tool::Joins)),
+    (With::Alt, 'k', Pr::Tool(Tool::Limit)),
+    (With::Alt, 'y', Pr::Tool(Tool::Flip)),
+    (With::Alt, 'r', Pr::Tool(Tool::Random)),
+    (With::Alt, 'x', Pr::Tool(Tool::Levels)),
+    (With::Alt, 'o', Pr::Tool(Tool::Lfo)),
+    (With::Alt, 'e', Pr::Tool(Tool::Riff)),
+    (With::Alt, 'm', Pr::Quick(Quick::Mute)),
+];
+
+/// What `c` does with the modifiers `m`.
+fn typed(c: char, m: Mods) -> Option<Pr> {
+    let with = match (m.ctrl, m.alt, m.shift, m.meta) {
+        (false, false, false, false) => With::None,
+        (false, false, true, false) => With::Shift,
+        (true, false, _, _) => With::Ctrl,
+        (false, true, _, _) => With::Alt,
+        _ => return None,
+    };
+    TYPED.iter().find(|k| k.0 == with && k.1 == c).map(|k| k.2)
+}
+
+/// The keys that do `t`, as written beside its button.
+pub fn keys_of(t: Pr) -> Option<String> {
+    let ctrl = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+    match t {
+        Pr::Quick(Quick::Up(by)) => {
+            let way = if by > 0 { "Up" } else { "Down" };
+            Some(format!("{}+{way}", if by.abs() > 1 { ctrl } else { "Shift" }))
+        }
+        Pr::Delete => Some("Del".into()),
+        _ => TYPED.iter().find(|k| k.2 == t).map(|&(with, c, _)| {
+            let c = c.to_ascii_uppercase();
+            match with {
+                With::None => c.to_string(),
+                With::Shift => format!("Shift+{c}"),
+                With::Ctrl => format!("{ctrl}+{c}"),
+                With::Alt => format!("Alt+{c}"),
+            }
+        }),
+    }
 }
 
 impl Roll {
@@ -813,6 +909,9 @@ impl Create {
     /// Starts writing the asked for sound down, and puts what was heard in as notes. A channel's own sound is
     /// written into a new one, to play its tune with another instrument.
     pub(super) fn roll_heard(&mut self, s: &mut State) {
+        if let Some(said) = self.roll.told.take() {
+            super::say(s, said);
+        }
         if std::mem::take(&mut self.roll.asked) {
             let own = match self.project.channels.get(self.channel).map(|c| &c.sound) {
                 Some(Sound::Sample(path, _)) => Some(path.clone()),
@@ -922,6 +1021,9 @@ impl Create {
                 self.roll.menu = if self.roll.menu == Some(m) { None } else { Some(m) };
                 (self.roll.menu_x, self.roll.list_y) = (at.0, 0.0);
                 self.bars.more = false;
+                if m == Menu::Phrases {
+                    (self.roll.phrases, self.roll.forget) = (phrases::list(), false);
+                }
             }
             Pr::Away => self.roll.menu = None,
             Pr::Knob(k) => {
@@ -949,7 +1051,7 @@ impl Create {
         }
         let ctx = self.roll_ctx();
         match t {
-            Pr::Mode(n) => self.roll.mode = MODES[usize::from(n) % MODES.len()].2,
+            Pr::Mode(m) => self.roll.mode = m,
             Pr::Channel(c) => self.channel = c.min(self.project.channels.len() - 1),
             Pr::Snap(n) => (self.roll.snap, self.roll.last.len) = (usize::from(n).min(SNAPS.len() - 1), 0),
             Pr::Root(n) => {
@@ -1017,6 +1119,28 @@ impl Create {
                 let on = self.roll_notes().iter().enumerate().filter(|(_, n)| n.colour == of);
                 self.roll.sel = on.map(|(i, _)| i).collect();
             }
+            Pr::Keep => {
+                let name = self.project.channels[self.channel].name.clone();
+                let notes = self.roll_notes();
+                let some: Vec<Note> = self.roll.sel.iter().map(|&i| notes[i]).collect();
+                let kept = phrases::keep(&name, if some.is_empty() { notes } else { &some });
+                self.roll.told = Some(kept.map_or_else(|e| e, |name| format!("Kept as {name}")));
+                self.roll.phrases = phrases::list();
+            }
+            Pr::Forget => self.roll.forget ^= true,
+            Pr::Phrase(n) => {
+                let Some((name, path)) = self.roll.phrases.get(usize::from(n)).cloned() else { return };
+                if self.roll.forget {
+                    let gone = std::fs::remove_file(&path);
+                    self.roll.told = Some(gone.map_or_else(|e| e.to_string(), |()| format!("{name} is gone")));
+                    self.roll.phrases = phrases::list();
+                } else if let Some(v) = phrases::read(&path) {
+                    self.put_at_marker(v);
+                    self.ring_chosen();
+                } else {
+                    self.roll.told = Some(format!("{name} could not be read"));
+                }
+            }
             Pr::Listen => self.roll.asked = self.roll.listening.is_none(),
             Pr::Feel(n) => {
                 self.roll_edit();
@@ -1031,8 +1155,7 @@ impl Create {
                 }
                 self.roll.sel = sel;
             }
-            Pr::Quick(n) => {
-                let q = QUICK[usize::from(n) % QUICK.len()].1;
+            Pr::Quick(q) => {
                 // With nothing chosen, SLIDE sets how new notes are made.
                 if q == Quick::Slide && self.roll.sel.is_empty() {
                     self.roll.slide ^= true;
@@ -1052,7 +1175,7 @@ impl Create {
                     self.ring_chosen();
                 }
             }
-            Pr::Tool(n) => self.open_tool(Tool::ALL[usize::from(n) % Tool::ALL.len()]),
+            Pr::Tool(tool) => self.open_tool(tool),
             Pr::Reset => {
                 if let Some(o) = &self.roll.open {
                     self.roll.knobs[o.tool as usize] = o.tool.start();
@@ -1626,7 +1749,11 @@ impl Create {
 
     /// What was copied is put in at the marker, chosen, and the marker goes past it.
     pub(super) fn roll_paste(&mut self) {
-        let v = self.roll.copied.clone();
+        self.put_at_marker(self.roll.copied.clone());
+    }
+
+    /// Puts `v` in at the marker, chosen, and moves the marker past it.
+    fn put_at_marker(&mut self, v: Vec<Note>) {
         let len = v.iter().map(|n| n.at + n.len).max().unwrap_or(0);
         let at = self.roll.marker;
         self.add_notes(v.into_iter().map(|n| Note { at: n.at + at, ..n }).collect());
@@ -1771,7 +1898,7 @@ impl Create {
             Key::Delete | Key::Backspace => Pr::Delete,
             Key::Up | Key::Down if m.shift || m.ctrl => {
                 let by = if m.ctrl { 12 } else { 1 };
-                quick(Quick::Up(if key == Key::Up { by } else { -by }))
+                Pr::Quick(Quick::Up(if key == Key::Up { by } else { -by }))
             }
             Key::Left | Key::Right => {
                 let by = if key == Key::Left { -snap } else { snap };
@@ -1796,44 +1923,6 @@ impl Create {
                 self.roll.zoom((g.x + g.w * 0.5, g.y + g.h * 0.5), by, 1.0);
                 return true;
             }
-            Key::Char(c) if m.ctrl && !m.alt => match c {
-                'a' => Pr::All,
-                'c' => Pr::Copy,
-                'x' => Pr::Cut,
-                'v' => Pr::Paste,
-                'b' | 'd' => Pr::Dup,
-                'q' => quick(Quick::Quantize),
-                'l' => quick(Quick::Legato),
-                'u' => quick(Quick::Chop),
-                'g' => quick(Quick::Glue),
-                'i' => Pr::Invert,
-                't' => Pr::Typing,
-                _ => return false,
-            },
-            Key::Char(c) if m.alt && !m.ctrl => match c {
-                'q' => Pr::Tool(Tool::Quantize as u8),
-                'u' => Pr::Tool(Tool::Chop as u8),
-                's' => Pr::Tool(Tool::Strum as u8),
-                'a' => Pr::Tool(Tool::Arp as u8),
-                'f' => Pr::Tool(Tool::Flam as u8),
-                'w' => Pr::Tool(Tool::Claw as u8),
-                'l' => Pr::Tool(Tool::Joins as u8),
-                'k' => Pr::Tool(Tool::Limit as u8),
-                'y' => Pr::Tool(Tool::Flip as u8),
-                'r' => Pr::Tool(Tool::Random as u8),
-                'x' => Pr::Tool(Tool::Levels as u8),
-                'o' => Pr::Tool(Tool::Lfo as u8),
-                'e' => Pr::Tool(Tool::Riff as u8),
-                'v' => Pr::Ghosts,
-                'm' => quick(Quick::Mute),
-                _ => return false,
-            },
-            Key::Char(c) if m.shift && !m.ctrl && !m.alt && !self.roll.typing => match c {
-                'q' => quick(Quick::Starts),
-                'd' => quick(Quick::Short),
-                's' => quick(Quick::Slide),
-                _ => return false,
-            },
             Key::Char(c) if !m.ctrl && !m.alt && !m.meta && self.roll.typing => {
                 let low = LOW_KEYS.find(c).map(|k| 60 + k as u8);
                 let Some(key) = low.or_else(|| HIGH_KEYS.find(c).map(|k| 72 + k as u8)) else { return false };
@@ -1845,19 +1934,13 @@ impl Create {
                 self.roll.marker = at + snap as u32;
                 return true;
             }
-            Key::Char(c) if !m.ctrl && !m.alt && !m.meta => match c {
-                'f' => Pr::Fit,
-                's' => quick(Quick::Slide),
-                'k' => Pr::Lock,
-                'g' => Pr::Ghosts,
-                '[' | ']' => {
-                    let by = if c == ']' { 1 } else { LANES.len() - 1 };
-                    Pr::LaneKind(((self.roll.lane + by) % LANES.len()) as u8)
-                }
-                _ => match MODES.iter().position(|k| k.1 == c) {
-                    Some(k) => Pr::Mode(k as u8),
-                    None => return false,
-                },
+            Key::Char('[' | ']') if !m.ctrl && !m.alt => {
+                let by = if key == Key::Char(']') { 1 } else { LANES.len() - 1 };
+                Pr::LaneKind(((self.roll.lane + by) % LANES.len()) as u8)
+            }
+            Key::Char(c) => match typed(c, m) {
+                Some(t) => t,
+                None => return false,
             },
             _ => return false,
         };
@@ -2166,6 +2249,7 @@ mod tests {
                 Menu::Key,
                 Menu::Chord,
                 Menu::Tools,
+                Menu::Phrases,
                 Menu::View,
                 Menu::Lane,
             ];
@@ -2254,6 +2338,45 @@ mod tests {
         s.create_key(Key::Char('t'), ctrl());
         s.create_key(Key::Char('3'), Mods::default());
         assert_eq!(s.create.section, SONG, "the other keys go on as they did");
+    }
+
+    #[test]
+    fn phrases_are_kept_put_in_and_forgotten() {
+        let here = std::env::temp_dir().join(format!("dj-roll-phrases-{}", std::process::id()));
+        crate::store::keep_in(Some(here.clone()));
+        let mut s = open(DESK, &[(2, 1, 60), (3, 1, 64), (8, 1, 67)]);
+        s.create.roll.sel = vec![0, 1];
+        swipe(&mut s, Pr::Menu(Menu::Phrases), &[(0.0, 0.0)]);
+        swipe(&mut s, Pr::Keep, &[(0.0, 0.0)]);
+        paint_at(&mut s, DESK.0, DESK.1);
+        assert_eq!(s.toast.as_ref().map(|t| t.0.as_str()), Some("Kept as Bass 1"));
+        s.create.roll.marker = 12 * STEP;
+        swipe(&mut s, Pr::Phrase(0), &[(0.0, 0.0)]);
+        assert_eq!(notes(&s)[3..], [(12, 1, 60), (13, 1, 64)]);
+        assert_eq!(s.create.roll.marker, 14 * STEP);
+        swipe(&mut s, Pr::Forget, &[(0.0, 0.0)]);
+        swipe(&mut s, Pr::Phrase(0), &[(0.0, 0.0)]);
+        assert!(s.create.roll.phrases.is_empty() && notes(&s).len() == 5);
+        crate::store::keep_in(None);
+        let _ = std::fs::remove_dir_all(here);
+    }
+
+    #[test]
+    fn every_key_written_beside_a_button_is_the_buttons() {
+        for (i, &(with, c, t)) in TYPED.iter().enumerate() {
+            assert!(TYPED[..i].iter().all(|k| (k.0, k.1) != (with, c)), "{c} means two things");
+            let m = match with {
+                With::None => Mods::default(),
+                With::Shift => shift(),
+                With::Ctrl => ctrl(),
+                With::Alt => alt(),
+            };
+            assert_eq!(typed(c, m), Some(t));
+            assert!(keys_of(t).is_some());
+        }
+        assert_eq!(keys_of(Pr::Tool(Tool::Arp)).as_deref(), Some("Alt+A"));
+        assert_eq!(keys_of(Pr::Quick(Quick::Up(-1))).as_deref(), Some("Shift+Down"));
+        assert_eq!(keys_of(Pr::Snap(3)), None);
     }
 
     #[test]
@@ -2373,6 +2496,24 @@ mod tests {
         assert!(s.create.moving());
         s.create_release(Cr::Roll(Pr::Grid), a);
         assert!(heard(&mut s, 60) < 0.001 && !s.create.roll.busy(), "and it rings out");
+    }
+
+    #[test]
+    fn the_release_lane_is_heard() {
+        let mut p = Project::default();
+        p.patterns[0].steps.iter_mut().for_each(|s| s.fill(0));
+        p.channels[4].sound = Sound::Synth { wave: 1, attack: 2, release: 400, glide: 0 };
+        let mut tail = |u: f32| {
+            let mut n = Note::new(0, STEP * 4, 60, 100);
+            set_level(&mut n, 5, u);
+            p.patterns[0].notes[4] = vec![n];
+            // From a little after the beat it is let go on.
+            let from = (60.0 / p.bpm * 44_100.0 * 1.1) as usize * 2;
+            let out = crate::create::render::render(&p, What::Pattern(0), 44_100);
+            out[from..from + 20_000].iter().map(|x| x * x).sum::<f32>()
+        };
+        let (slow, plain, fast) = (tail(0.0), tail(0.5), tail(1.0));
+        assert!(slow > plain * 1.3 && fast < plain * 0.3, "{slow} {plain} {fast}");
     }
 
     #[test]

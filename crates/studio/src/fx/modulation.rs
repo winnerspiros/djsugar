@@ -437,6 +437,7 @@ mod tests {
     use crate::fx::{EffectKind, EffectSpec};
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_phaser_and_flanger_notch_a_sweep_but_keep_their_level() {
         for kind in [EffectKind::Phaser, EffectKind::Flanger] {
             let mut fx = EffectSpec::new(kind.clone()).build(RATE).unwrap();
@@ -450,6 +451,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_vibrato_bends_the_pitch_both_ways() {
         // All wet is half dry in a chorus, so the wet alone is what differs from it.
         let mut fx = made(EffectKind::Chorus, &[(0, 5.0), (1, 1.0), (2, 5.0), (3, 0.0), (4, 1.0)]);
@@ -462,6 +464,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn more_chorus_voices_keep_the_level() {
         let level = |voices: f32| {
             let mut fx = made(EffectKind::Chorus, &[(4, 1.0), (5, voices)]);
@@ -473,6 +476,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_tremolo_dips_between_beats_and_a_pan_goes_from_side_to_side() {
         // One turn a beat at 120 BPM: loudest on the beat, quietest halfway (12000 frames).
         let mut fx = made(EffectKind::Tremolo, &[(1, 1.0), (2, 1.0)]);

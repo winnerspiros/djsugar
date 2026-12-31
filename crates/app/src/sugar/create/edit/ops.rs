@@ -15,6 +15,46 @@ pub enum Voices {
     Without,
 }
 
+/// Levels drawn over the sound: points of a frame and a height, 0 to 1, straight between them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawn {
+    /// A half is as it is, nothing silence, the top 12 dB louder.
+    pub volume: Vec<(usize, f32)>,
+    /// A half is the middle, nothing all left, the top all right.
+    pub pan: Vec<(usize, f32)>,
+}
+
+impl Drawn {
+    pub fn is_empty(&self) -> bool {
+        self.volume.is_empty() && self.pan.is_empty()
+    }
+
+    fn put_on(&self, s: &mut Sample) {
+        along(&self.volume, s.len(), |i, y| {
+            let g = (2.0 * y) * (2.0 * y);
+            s.left[i] *= g;
+            s.right[i] *= g;
+        });
+        along(&self.pan, s.len(), |i, y| {
+            let p = 2.0 * y - 1.0;
+            s.left[i] *= 1.0 - p.max(0.0);
+            s.right[i] *= 1.0 + p.min(0.0);
+        });
+    }
+}
+
+/// Hands `f` the height of `points` at each of the first `n` frames; nothing when there are none.
+fn along(points: &[(usize, f32)], n: usize, mut f: impl FnMut(usize, f32)) {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
+    (0..first.0.min(n)).for_each(|i| f(i, first.1));
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let step = (b.1 - a.1) / (b.0 - a.0).max(1) as f32;
+        (a.0..b.0.min(n)).for_each(|i| f(i, a.1 + step * (i - a.0) as f32));
+    }
+    (last.0.min(n)..n).for_each(|i| f(i, last.1));
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     /// Decibels louder or quieter.
@@ -50,6 +90,8 @@ pub enum Op {
     /// The pitches between two, and what is outside them, at these gains.
     Band((f32, f32), f32, f32),
     Effect(Box<EffectSpec>),
+    /// The volume and pan drawn over the whole sound.
+    Shape(Box<Drawn>),
     Voice(Voices),
 }
 
@@ -59,6 +101,14 @@ pub struct Done {
     pub sound: Sample,
     pub tail: Option<Sample>,
     pub said: Option<String>,
+    /// Where each part begins now, when it was worked a part at a time.
+    pub starts: Vec<usize>,
+}
+
+impl Done {
+    fn new(sound: Sample) -> Done {
+        Done { sound, tail: None, said: None, starts: Vec::new() }
+    }
 }
 
 /// How long an effect may ring on, the level it is let die to, and what it hears ahead to settle.
@@ -91,6 +141,7 @@ impl Op {
             Op::TrimEnds(_) => "Trim silence",
             Op::Band(..) => "Spectral edit",
             Op::Effect(i) => i.kind.name(),
+            Op::Shape(_) => "Drawn levels",
             Op::Voice(Voices::Only) => "Voice only",
             Op::Voice(Voices::Without) => "No voice",
         }
@@ -109,7 +160,6 @@ impl Op {
     /// given back is the span's alone, its edges joined to what is beside it.
     pub fn run(&self, s: &Sample, lead: usize, after: usize) -> Result<Done, String> {
         let n = s.len() - lead - after;
-        let done = |sound| Done { sound, tail: None, said: None };
         if lead + after == 0 {
             return self.work(s.clone());
         }
@@ -118,7 +168,43 @@ impl Op {
         }
         let own = s.trimmed(lead, lead + n);
         let made = self.work(s.clone())?;
-        Ok(Done { said: made.said, ..done(seamed(made.sound.trimmed(lead, lead + n), &own, lead > 0, after > 0)) })
+        let sound = seamed(made.sound.trimmed(lead, lead + n), &own, lead > 0, after > 0);
+        Ok(Done { said: made.said, ..Done::new(sound) })
+    }
+
+    /// Works the op on each part of a sound by itself, as `read` gives them, and lays them one after another again,
+    /// each ringing on over the next. A part it has nothing to do to stays as it is.
+    pub fn each(&self, rate: f32, parts: usize, read: impl Fn(usize) -> Sample) -> Result<Done, String> {
+        let mut all = super::doc::silence(rate, 0);
+        let (mut starts, mut tails, mut failed) = (Vec::with_capacity(parts), Vec::new(), Vec::new());
+        for k in 0..parts {
+            let own = read(k);
+            let done = match self.run(&own, 0, 0) {
+                Ok(d) => d,
+                Err(e) => {
+                    failed.push(e);
+                    Done::new(own)
+                }
+            };
+            starts.push(all.len());
+            all.left.extend(done.sound.left);
+            all.right.extend(done.sound.right);
+            tails.extend(done.tail.map(|t| (all.len(), t)));
+        }
+        if failed.len() == parts {
+            return Err(failed.pop().unwrap_or_default());
+        }
+        let n = all.len();
+        let over = tails.iter().map(|(at, t)| (at + t.len()).saturating_sub(n)).max().unwrap_or(0);
+        let mut ring = super::doc::silence(rate, over);
+        for (at, t) in &tails {
+            for i in 0..t.len() {
+                let (to, k) = if at + i < n { (&mut all, at + i) } else { (&mut ring, at + i - n) };
+                to.left[k] += t.left[i];
+                to.right[k] += t.right[i];
+            }
+        }
+        Ok(Done { tail: (over > 0).then_some(ring), said: Some(format!("{parts} slices")), starts, ..Done::new(all) })
     }
 
     fn work(&self, mut s: Sample) -> Result<Done, String> {
@@ -194,9 +280,13 @@ impl Op {
             }
             Op::Band(hz, inside, outside) => spectrum::band(&s, *hz, *inside, *outside),
             Op::Effect(i) => return effect(i, &s, 0, 0),
+            Op::Shape(d) => {
+                d.put_on(&mut s);
+                s
+            }
             Op::Voice(v) => voice(&s, *v)?,
         };
-        Ok(Done { sound, tail: None, said })
+        Ok(Done { said, ..Done::new(sound) })
     }
 }
 
@@ -309,7 +399,7 @@ fn effect(spec: &EffectSpec, s: &Sample, lead: usize, after: usize) -> Result<Do
         let n = r.end;
         tail.trimmed(0, n).faded(0, (n / 4).min((s.rate * 0.05) as usize))
     });
-    Ok(Done { sound, tail, said: None })
+    Ok(Done { tail, ..Done::new(sound) })
 }
 
 /// The singing of `s`, or all but it, split on the chip.
@@ -410,6 +500,32 @@ mod tests {
         assert_eq!(out.len(), 28_000);
         assert!((out.left[0] - s.left[10_000]).abs() < 1e-4 && (out.left[27_999] - s.left[37_999]).abs() < 1e-3);
         assert!(peak(&out.trimmed(2_000, 26_000)) < 0.005, "and its middle is worked");
+    }
+
+    #[test]
+    fn levels_drawn_go_on_the_sound_straight_between_their_points() {
+        let s = Sample::mono(RATE, vec![0.2; 100]);
+        let drawn = Drawn { volume: vec![(20, 0.5), (60, 0.0)], pan: vec![(0, 1.0)] };
+        let out = run(Op::Shape(Box::new(drawn)), &s).sound;
+        assert_eq!((out.right[0], out.right[20], out.right[80]), (0.2, 0.2, 0.0));
+        assert!((out.right[40] - 0.05).abs() < 1e-6, "half way down is a quarter as loud");
+        assert!(out.left.iter().all(|x| *x == 0.0), "all to the right");
+    }
+
+    #[test]
+    fn each_part_is_worked_by_itself_and_rings_over_the_next() {
+        let parts = [vec![0.1; 1_000], vec![0.4; 500], vec![0.0; 300]];
+        let read = |k: usize| Sample::mono(RATE, parts[k].clone());
+        let d = Op::Normalize(0.0).each(RATE, 3, read).unwrap();
+        assert_eq!(d.starts, [0, 1_000, 1_500]);
+        assert!((d.sound.left[10] - 1.0).abs() < 1e-4 && (d.sound.left[1_200] - 1.0).abs() < 1e-4);
+        let d = Op::Speed(2.0).each(RATE, 3, read).unwrap();
+        assert_eq!((d.starts, d.sound.len()), (vec![0, 500, 750], 900));
+        let d = Op::TrimEnds(-20.0).each(RATE, 3, read).unwrap();
+        assert_eq!(d.sound.len(), 1_800, "a silent part it can do nothing to stays");
+        assert!(Op::Declip.each(RATE, 3, read).is_err(), "nothing to do to any");
+        let d = Op::Effect(Box::new(EffectSpec::new(EffectKind::Reverb))).each(RATE, 3, read).unwrap();
+        assert!(d.sound.left[1_700].abs() > 1e-4 && d.tail.is_some(), "the last, silent, hears the others ring");
     }
 
     #[test]

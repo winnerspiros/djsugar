@@ -1,7 +1,7 @@
 //! The SONG section drawn: its few buttons, the overview, the ruler and tempo lane, the tracks, and the clips with
 //! what is inside them.
 
-use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG};
+use super::playlist::{CLIP_TITLE, Hold, SNAPS_OF_SONG, Sg, TOOLS_OF_SONG, Tr};
 use super::playlist_menu::{Menu, roomy, tint};
 use super::*;
 use crate::create::look;
@@ -88,13 +88,10 @@ impl Create {
         let row = g.h / fit;
         let used = self.project.clips.iter().map(|c| c.track + 2).max().unwrap_or(0);
         let tracks = used.max(self.project.tracks.len() + 1).max(fit as usize);
-        self.scroll[2] = self.scroll[2].min((tracks as f32 - fit) * self.list.row);
-        let y0 = (self.scroll[2] / self.list.row).round();
-        let grid = Grid { r: g, px: self.song_px, x0: self.song_x, y0, row };
-        self.lanes = grid;
+        let top_track = self.lay_tracks(tracks, row, g.h);
+        self.lanes = Grid { r: g, px: self.song_px, x0: self.song_x, row };
         let (song_x, song_px) = (self.song_x, self.song_px);
         let sx = move |step: f32| g.x + (step - song_x) * song_px;
-        let ty = move |t: usize| g.y + (t as f32 - y0) * row;
         let ruler = Rect::new(g.x, g.y - head - lane, g.w, head);
         self.ruler = ruler;
         let floor = g.y + g.h;
@@ -154,14 +151,14 @@ impl Create {
         self.tempo_lane(p, s, Rect::new(r.x, g.y - lane, r.w, lane), g.x);
         // Rows: a hairline under each, the chosen clip's track lit.
         let picked = self.clip.and_then(|i| self.project.clips.get(i)).map(|c| c.track);
-        let shown = y0 as usize..tracks.min((y0 + (g.h / row).ceil()) as usize);
-        for t in shown.clone() {
-            let (y, h) = (ty(t), row.min(floor - ty(t)));
+        let shown = (top_track..tracks).map(|t| (t, self.track_box(t))).filter(|b| b.1.1 > 0.0);
+        let shown: Vec<(usize, (f32, f32))> = shown.take_while(|b| b.1.0 < floor - 0.5).collect();
+        for &(t, (y, h)) in &shown {
             if picked == Some(t) {
-                p.rect(g.x, y, g.w, h, 0.0, fade(TEXT, 0x06));
+                p.rect(g.x, y, g.w, h.min(floor - y), 0.0, fade(TEXT, 0x06));
             }
-            if y + row < floor {
-                p.rect(r.x, y + row - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
+            if y + h < floor {
+                p.rect(r.x, y + h - 1.0, r.w, 1.0, 0.0, theme::SEPARATOR);
             }
         }
         // The loop region: a bar across the ruler with a handle at each end and a line down from each.
@@ -178,14 +175,9 @@ impl Create {
             }
         }
         hit(s, g, Target::Create(Cr::Lane));
-        for t in shown {
-            self.track_head(
-                p,
-                s,
-                Rect::new(r.x, ty(t), names_w - 1.0, (row - 1.0).min(floor - ty(t))),
-                t,
-                picked == Some(t),
-            );
+        for &(t, (y, h)) in &shown {
+            let b = Rect::new(r.x, y, names_w - 1.0, (h - 1.0).min(floor - y));
+            self.track_head(p, s, b, t, picked == Some(t));
         }
         p.rect(g.x - 1.0, ruler.y, 1.0, floor - ruler.y, 0.0, theme::BORDER);
         (self.bars.starts, self.bars.line) = (bars, line);
@@ -197,14 +189,18 @@ impl Create {
             for (i, c) in clips.iter().enumerate() {
                 let chosen = self.clip == Some(i) || self.list.sel.binary_search(&i).is_ok();
                 let (cx, cw) = (sx(c.at_ticks() as f32 / STEP as f32), c.len_ticks() as f32 / STEP as f32 * song_px);
-                let cy = ty(c.track);
+                let (cy, ch) = self.track_box(c.track);
                 if chosen != front || cx + cw < g.x || cx > g.x + g.w || cy < g.y - 0.5 || cy + 1.0 >= floor {
+                    continue;
+                }
+                if ch <= 0.0 {
+                    self.folded_look(p, c, (cx, cw, cy));
                     continue;
                 }
                 let track = self.project.tracks.get(c.track);
                 let off = track.is_some_and(|t| t.mute) || solo && !track.is_some_and(|t| t.solo);
                 let quiet = c.mute || off || self.launch && !c.launched;
-                self.clip_face(p, s, (i, c), (cx, cw, cy), (chosen, quiet), now);
+                self.clip_face(p, s, (i, c), (cx, cw, cy, ch), (chosen, quiet), now);
             }
         }
         self.project.clips = clips;
@@ -277,7 +273,60 @@ impl Create {
         hit(s, r, Target::Create(Cr::Song(Sg::Overview)));
     }
 
-    /// Track `t`'s name, number and light at the left; an unnamed one goes by its first clip.
+    /// Lays `tracks` tracks out from the first one shown, each `row` tall by its own size and those of a folded
+    /// group with no height at all; gives that first one. They scroll a whole track at a time.
+    fn lay_tracks(&mut self, tracks: usize, row: f32, room: f32) -> usize {
+        let mut tops = std::mem::take(&mut self.list.tops);
+        tops.clear();
+        let (mut y, mut folded) = (0.0f32, false);
+        for t in 0..tracks {
+            tops.push(y);
+            let track = self.project.tracks.get(t);
+            if !track.is_some_and(|t| t.under) {
+                folded = track.is_some_and(|t| t.folded);
+            } else if folded {
+                continue;
+            }
+            y += row * f32::from(track.map_or(100, |t| t.size)) / 100.0;
+        }
+        tops.push(y);
+        let per = row / self.list.row;
+        // The last tracks end at the view's end, or as near over it as a whole one allows.
+        let last = tops.partition_point(|&t| y - t > room + 0.5).min(tracks.saturating_sub(1));
+        self.scroll[2] = self.scroll[2].min(tops[last] / per);
+        let at = self.scroll[2] * per;
+        let near = tops.partition_point(|&t| t <= at + row * 0.5).saturating_sub(1).min(last);
+        // Of tracks starting at one height the first is the one with any.
+        let first = tops.partition_point(|&t| t < tops[near]);
+        let from = tops[first];
+        tops.iter_mut().for_each(|t| *t -= from);
+        self.list.tops = tops;
+        first
+    }
+
+    /// A clip of a group folded away: a thin bar along the foot of its head's row.
+    fn folded_look(&self, p: &mut Painter, c: &Clip, (cx, cw, cy): (f32, f32, f32)) {
+        let g = self.lanes.r;
+        let own = tint(c.colour);
+        let ink = if own == 0 { kind_ink(&c.kind) } else { own };
+        let (a, b) = (cx.max(g.x), (cx + cw).min(g.x + g.w));
+        if cy - 5.0 > g.y && b > a {
+            p.rect(a + 0.5, cy - 5.0, (b - a - 1.0).max(1.0), 3.0, 1.0, fade(ink, 0xa0));
+        }
+    }
+
+    /// What track `t` is called: its own name, or its first clip's, or its number.
+    pub(super) fn track_name(&self, t: usize) -> String {
+        let track = self.project.track(t);
+        if !track.name.is_empty() {
+            return track.name;
+        }
+        let first = (0..self.project.clips.len()).filter(|&i| self.project.clips[i].track == t);
+        first.min_by_key(|&i| self.project.clips[i].at).map_or(format!("Track {}", t + 1), |i| self.clip_name(i))
+    }
+
+    /// Track `t`'s name, number and light at the left; an unnamed one goes by its first clip. A track in a group
+    /// stands in from the edge, and its head has the arrow that folds the group.
     fn track_head(&self, p: &mut Painter, s: &mut State, r: Rect, t: usize, lit: bool) {
         let track = self.project.track(t);
         let first = self.project.clips.iter().filter(|c| c.track == t).min_by_key(|c| c.at);
@@ -294,20 +343,44 @@ impl Create {
         if r.h < 24.0 {
             return;
         }
-        p.rect(r.x + 5.0, r.y + 8.0, 3.0, r.h - 16.0, 1.5, ink);
+        let under = |t: usize| self.project.tracks.get(t).is_some_and(|t| t.under);
+        let head = !track.under && under(t + 1);
+        // A group's own line down its side, and the arrow at its head: down while open, right while folded.
+        let mut x = r.x;
+        if track.under {
+            p.rect(r.x + 5.0, r.y, 1.0, r.h + 1.0, 0.0, kit::TEXT3);
+            x += 7.0;
+        }
+        p.rect(x + 5.0, r.y + 8.0, 3.0, r.h - 16.0, 1.5, ink);
         let named = first.is_some() || !track.name.is_empty();
         let st = Style { colour: if named && !track.mute { TEXT } else { FAINT }, ..BODY };
         let mid = r.y + r.h * 0.5;
-        p.text_in(r.x + 13.0, if r.h > 36.0 { mid - 2.0 } else { mid + 4.0 }, r.w - 42.0, st, &name);
+        let x = x + 13.0;
+        let wide = r.w - (x - r.x) - 29.0;
+        p.text_in(x, if r.h > 36.0 { mid - 2.0 } else { mid + 4.0 }, wide, st, &name);
         if r.h > 36.0 {
             let strip = self.project.strips.get(track.strip).filter(|_| track.strip > 0);
             let sub = strip.map_or_else(|| format!("{}", t + 1), |x| format!("{} to {}", t + 1, x.name));
-            p.text_in(r.x + 13.0, mid + 12.0, r.w - 42.0, SMALL, &sub);
+            let lock = if track.fixed { "  locked" } else { "" };
+            let sub = if head { format!("   {sub}{lock}") } else { format!("{sub}{lock}") };
+            p.text_in(x, mid + 12.0, wide, SMALL, &sub);
+            if head {
+                let (ax, ay) = (x, mid + 8.5);
+                let arrow = match track.folded {
+                    true => [(ax, ay - 4.0), (ax, ay + 4.0), (ax + 5.0, ay)],
+                    false => [(ax - 1.0, ay - 2.5), (ax + 7.0, ay - 2.5), (ax + 3.0, ay + 3.0)],
+                };
+                p.tri(arrow, 0.5, TEXT);
+            }
         }
         look::light(p, r.x + r.w - 16.0, mid, if own != 0 { own } else { kit::PLAY }, !track.mute, track.solo);
         hit(s, r, Target::Create(Cr::Song(Sg::Header(t as u16))));
         let light = Rect::new(r.x + r.w - 34.0, r.y, 34.0, r.h);
         hit(s, light, Target::Create(Cr::Song(Sg::Light(t as u16))));
+        if head && r.h > 36.0 {
+            let fold = Rect::new(r.x, r.y + r.h * 0.5, (r.w - 34.0) * 0.5, r.h * 0.5);
+            hit(s, fold, Target::Create(Cr::Song(Sg::Track(t as u16, Tr::Fold))));
+        }
     }
 
     /// A clip: a tinted body with what is inside drawn in it, a solid title bar, a lit edge when chosen.
@@ -316,13 +389,16 @@ impl Create {
         p: &mut Painter,
         s: &State,
         (i, c): (usize, &Clip),
-        (cx, cw, cy): (f32, f32, f32),
+        (cx, cw, cy, row): (f32, f32, f32, f32),
         (chosen, quiet): (bool, bool),
         now: Option<f32>,
     ) {
-        let (g, row) = (self.lanes.r, self.lanes.row);
+        let g = self.lanes.r;
         let (name, colour) = self.clip_look(s, c);
-        let name = name.into_owned();
+        let name = match &self.naming {
+            Some((Named::Clip(n), text)) if *n == i => format!("{text}|"),
+            _ => name.into_owned(),
+        };
         let left = cx.max(g.x);
         let right = (cx + cw).min(g.x + g.w);
         let b = Rect::new(left + 0.5, cy + 2.0, (right - left - 1.5).max(1.0), (row - 5.0).min(g.y + g.h - cy - 2.0));
@@ -407,7 +483,10 @@ impl Create {
     fn hold_look(&self, p: &mut Painter, g: Rect) {
         let grid = self.lanes;
         let x = |tick: f32| (g.x + (tick / STEP as f32 - grid.x0) * grid.px).clamp(g.x, g.x + g.w);
-        let y = |row: f32| (g.y + (row - grid.y0) * grid.row).clamp(g.y, g.y + g.h);
+        let y = |t: f32| {
+            let (top, h) = self.track_box(t.max(0.0) as usize);
+            (top + t.max(0.0).fract() * h).clamp(g.y, g.y + g.h)
+        };
         match self.list.hold {
             Some(Hold::Lasso { from, to, .. }) => {
                 let (x0, x1) = (x(from.0.min(to.0)), x(from.0.max(to.0)));
@@ -511,8 +590,9 @@ impl Create {
     }
 
     /// What a clip is called and the colour it is drawn in.
-    pub(super) fn clip_look(&self, s: &State, c: &Clip) -> (Cow<'_, str>, u32) {
+    pub(super) fn clip_look<'a>(&'a self, s: &'a State, c: &'a Clip) -> (Cow<'a, str>, u32) {
         let name = match &c.kind {
+            _ if !c.name.is_empty() => Cow::Borrowed(c.name.as_str()),
             Kind::Pattern(n) => Cow::Borrowed(self.project.patterns[*n].name.as_str()),
             Kind::Audio(path) => Cow::Owned(stem(path)),
             Kind::Automation { param, .. } => Cow::Owned(self.knob_name(*param)),

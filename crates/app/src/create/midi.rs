@@ -33,7 +33,8 @@ pub fn write(p: &Project) -> Vec<u8> {
     tempo.extend_from_slice(&[0xff, 0x58, 4, p.sig.0, den, 24, 8]);
     tracks.push(tempo);
     for (c, ch) in p.channels.iter().enumerate() {
-        let mc = if matches!(ch.sound, Sound::Drum(_)) { 9 } else { (c % 15 + usize::from(c >= 9)) as u8 };
+        let mc =
+            if matches!(ch.sound, Sound::Drum(_) | Sound::Kit(_)) { 9 } else { (c % 15 + usize::from(c >= 9)) as u8 };
         // (tick, on, key, velocity) over every pattern clip on the playlist.
         let mut ev: Vec<(u32, bool, u8, u8)> = Vec::new();
         for clip in &p.clips {

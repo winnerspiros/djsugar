@@ -6,7 +6,7 @@ use super::{Block, Effect, MOST, store};
 use crate::dsp::{coef, db_to_gain, fast_db_to_gain, fast_gain_to_db};
 use crate::param::{Desc, desc};
 
-pub const COMP_PARAMS: [Desc; 9] = [
+pub const COMP_PARAMS: [Desc; 10] = [
     desc("Threshold", -60.0, 0.0, -18.0),
     desc("Ratio", 1.0, 20.0, 4.0),
     desc("Attack", 0.05, 200.0, 10.0),
@@ -16,6 +16,7 @@ pub const COMP_PARAMS: [Desc; 9] = [
     desc("Mix", 0.0, 1.0, 1.0),
     desc("Deaf below", 20.0, 500.0, 20.0),
     desc("Follows", 0.0, 1.0, 0.0),
+    desc("Auto release", 0.0, 1.0, 0.0),
 ];
 
 /// What a [`Compressor`] follows.
@@ -66,9 +67,11 @@ fn gains(levels: &mut [f32], env: &mut f32, (attack, release): (f32, f32), gain:
 #[derive(Debug)]
 pub struct Compressor {
     rate: f32,
-    p: [f32; 9],
+    p: [f32; 10],
     env: f32,
     power: f32,
+    /// What has gone on for a while, which an automatic release lets go of slowly.
+    slow: f32,
     low: Pole,
     makeup: Glide,
     wet: Glide,
@@ -82,6 +85,7 @@ impl Compressor {
             p: COMP_PARAMS.map(|d| d.default),
             env: 0.0,
             power: 0.0,
+            slow: 0.0,
             low: Pole::default(),
             makeup: Glide::default(),
             wet: Glide::default(),
@@ -98,7 +102,7 @@ impl Effect for Compressor {
     }
 
     fn process(&mut self, b: Block<'_>) {
-        let [threshold, ratio, attack, release, makeup, knee, wet, deaf, follows] = self.p;
+        let [threshold, ratio, attack, release, makeup, knee, wet, deaf, follows, auto] = self.p;
         let n = b.left.len();
         let mut g = [0.0; MOST];
         let g = &mut g[..n];
@@ -120,6 +124,16 @@ impl Effect for Compressor {
                 *g = self.power.sqrt();
             }
         }
+        let mut release = release;
+        if auto >= 0.5 {
+            // A short peak is let go of in half the time, what lasted in four times as long.
+            let (up, down) = (coef(350.0, self.rate), coef(release * 4.0, self.rate));
+            for g in g.iter_mut() {
+                self.slow = follow(self.slow, *g, up, down);
+                *g = g.max(self.slow);
+            }
+            release *= 0.5;
+        }
         let (times, slope) = ((coef(attack, self.rate), coef(release, self.rate)), 1.0 / ratio - 1.0);
         self.reduction = gains(g, &mut self.env, times, |l| curve(l, threshold, slope, knee));
         let (makeup, wet) = (self.makeup.to(db_to_gain(makeup), n), self.wet.to(wet, n));
@@ -131,7 +145,7 @@ impl Effect for Compressor {
     }
 
     fn reset(&mut self) {
-        (self.env, self.power, self.reduction) = (0.0, 0.0, 0.0);
+        (self.env, self.power, self.slow, self.reduction) = (0.0, 0.0, 0.0, 0.0);
         self.low.clear();
     }
 
@@ -798,6 +812,7 @@ mod tests {
     use crate::fx::{EffectKind, EffectSpec};
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_transient_shaper_lifts_the_hit_not_the_tail() {
         let mut fx = EffectSpec::new(EffectKind::Transient).build(RATE).unwrap();
         fx.set(0, 1.0);
@@ -819,6 +834,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_compressor_follows_its_ratio() {
         let mut c = Compressor::new(RATE);
         c.set(0, -20.0);
@@ -832,6 +848,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn a_keyed_duck_dips_on_the_key_only() {
         let mut d = Duck::new(RATE);
         let mut key = vec![0.0; 48_000];
@@ -843,6 +860,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_gate_shuts_quiet_sound_and_opens_on_loud() {
         let mut g = Gate::new(RATE);
         let mut l: Vec<f32> = sine(440.0, 0.001, 48_000);
@@ -861,6 +879,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_limiter_lets_no_burst_over_even_between_samples() {
         // A sine at a quarter of the rate, sampled 45 degrees off its peaks, is 3 dB louder than its samples.
         let x: Vec<f32> =
@@ -886,6 +905,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_limiter_only_delays_what_is_under_its_ceiling() {
         let mut lim = Limiter::new(RATE);
         let x = sine(500.0, 0.5, 4800);
@@ -896,6 +916,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_compressor_can_turn_a_deaf_ear_to_the_lows_and_follow_the_average() {
         let mut c = made(EffectKind::Compressor, &[(0, -30.0), (7, 500.0)]);
         let bass = through(c.as_mut(), &sine(40.0, 0.5, 24_000)).0;
@@ -909,6 +930,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_bands_of_the_multiband_add_up_flat_and_squeeze_apart() {
         let even: Vec<(usize, f32)> = [3, 8, 13].map(|i| (i, 1.0)).to_vec();
         for hz in [60.0, 150.0, 1000.0, 3000.0, 9000.0] {
@@ -925,6 +947,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn lift_raises_what_is_quiet_as_drawn() {
         let mut m = made(EffectKind::Multiband, &[(17, 1.0)]);
         let out = through(m.as_mut(), &sine(1000.0, 0.01, 24_000)).0;
@@ -936,6 +959,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
     fn the_de_esser_turns_down_an_s_at_any_level_and_nothing_else() {
         for amp in [0.5, 0.05] {
             let mut d = made(EffectKind::DeEss, &[]);
@@ -945,5 +969,21 @@ mod tests {
             let vowel = through(d.as_mut(), &sine(400.0, amp, 24_000)).0;
             assert!((level_at(&vowel[19_200..], 400.0) / amp - 1.0).abs() < 0.02, "a vowel at {amp}");
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "seconds of sound, interpreted")]
+    fn an_automatic_release_is_quick_after_a_hit_and_slow_after_a_loud_passage() {
+        // The time to come back within a decibel after `long` frames of a loud tone.
+        let back = |long: usize| {
+            let mut c = made(EffectKind::Compressor, &[(0, -30.0), (2, 1.0), (3, 200.0), (9, 1.0)]);
+            let mut x = sine(1000.0, 0.9, long);
+            x.extend(sine(1000.0, 0.02, 96_000));
+            let out = through(c.as_mut(), &x).0;
+            let quiet = out[long..].chunks(480).map(peak).position(|p| p > 0.02 * 0.89);
+            quiet.unwrap_or(200)
+        };
+        let (hit, passage) = (back(960), back(96_000));
+        assert!(hit * 2 < passage && hit < 60, "{hit} {passage}");
     }
 }
