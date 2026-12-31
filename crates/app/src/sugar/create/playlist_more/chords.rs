@@ -19,6 +19,8 @@ pub(super) const CHORD_KEY: i32 = 55;
 const CHORD_VEL: u8 = 92;
 /// The C a bass line's roots are counted from.
 const BASS_KEY: i32 = 36;
+/// How far a chord's three keys must stand out of a bar's other pitches, of 1, to be named.
+const CLEAR: f32 = 0.2;
 
 impl Create {
     /// The rows of the chords' list: the progressions of the key, and what reads and plays the markers' chords.
@@ -31,6 +33,9 @@ impl Create {
             .collect();
         if lead.is_some_and(|c| matches!(c.kind, Kind::Pattern(_))) {
             v.push(row("Name the chords this clip plays", false, Sg::More(Mo::ReadChords)));
+        }
+        if lead.is_some_and(|c| self.has_form(c) && !c.reverse) {
+            v.push(row("Name the chords heard in this song", false, Sg::More(Mo::HearChords)));
         }
         if p.markers.iter().any(|m| chord_of(&m.name).is_some()) {
             let on = p.channels.get(self.channel).map_or("", |c| c.name.as_str());
@@ -65,6 +70,37 @@ impl Create {
             name_chord(&mut self.project.markers, at, &names[k % names.len()]);
         }
         say(s, format!("{}, a bar each: Build > Chords plays them", names.join("  ")));
+    }
+
+    /// Names the chords heard in the leading audio clip's song on markers along it: each bar's pitches, as Flow
+    /// kept them, matched to the nearest major or minor chord and moved by the clip's own pitch; a marker where
+    /// the chord changes. A bar whose pitches make no clear chord is left unnamed.
+    pub(super) fn hear_chords(&mut self, s: &mut State) {
+        let Some(c) = self.clip.and_then(|i| self.project.clips.get(i)).cloned() else { return };
+        let Some((form, w, per)) = self.heard_form(&c) else {
+            return say(s, "Its sound is still being read: try again".into());
+        };
+        let (from, to) = (f64::from(c.at_ticks()), f64::from(c.end_ticks()));
+        let mut found: Vec<(u32, String)> = Vec::new();
+        let mut last = None;
+        for (bar, pitches) in form.chroma.iter().enumerate() {
+            let frame = (form.seconds(bar) * f64::from(w.rate())).max(0.0) as usize;
+            let Some(tick) = heard_at(&c, frame, w.frames(), per).filter(|t| (from..to).contains(t)) else { continue };
+            let Some((root, minor)) = triad_of(pitches) else { continue };
+            let chord = ((i32::from(root) + c.pitch.round() as i32).rem_euclid(12) as u8, minor);
+            if last.replace(chord) != Some(chord) {
+                let name = format!("{}{}", NAMES[usize::from(chord.0)], if minor { "m" } else { "" });
+                found.push(((tick as u32 + STEP / 2) / STEP, spelled(&self.project, &name)));
+            }
+        }
+        if found.is_empty() {
+            return say(s, "No clear chords were heard in it".into());
+        }
+        self.edit();
+        for (at, chord) in &found {
+            name_chord(&mut self.project.markers, *at, chord);
+        }
+        say(s, format!("{} chords heard in it, on the markers: Build > Chords plays them", found.len()));
     }
 
     /// Takes the chords off the markers: one that named only a chord goes, one that names a section too keeps that.
@@ -156,6 +192,20 @@ impl Create {
         let what = if bass { "roots" } else { "chords" };
         say(s, format!("{played} {what} on {name}{rest}: open the clip to play them your way"));
     }
+}
+
+/// The major or minor chord a bar's twelve pitches (from C, 0 to 255) make most clearly: its root and whether it
+/// is minor. None when its three keys do not stand out of the rest.
+pub(super) fn triad_of(pitches: &[u8; 12]) -> Option<(u8, bool)> {
+    let at = |key: usize| f32::from(pitches[key % 12]) / 255.0;
+    let all: f32 = (0..12).map(at).sum();
+    let clear = |root: usize, third: usize| {
+        let own = at(root) + at(root + third) + at(root + 7);
+        own / 3.0 - (all - own) / 9.0
+    };
+    let chords = (0..12).flat_map(|root| [(clear(root, 4), root, false), (clear(root, 3), root, true)]);
+    let best = chords.max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (best.0 > CLEAR).then_some((best.1 as u8, best.2))
 }
 
 /// Writes `chord` on the marker at step `at`, after the section it names if any; with none there, on a new one.

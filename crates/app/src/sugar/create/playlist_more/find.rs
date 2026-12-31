@@ -109,6 +109,18 @@ impl Create {
         for (name, menu) in tops {
             self.gather(s, (name, menu, 0), words, &mut out);
         }
+        // And what every view of Create has a button for, by the names a controller learns them by.
+        for (name, act) in super::super::midi::ACTIONS {
+            if words.iter().all(|w| format!("create: {name}").contains(w.as_str())) {
+                let first = name.chars().next().map_or(String::new(), |c| c.to_uppercase().collect());
+                out.push(Row {
+                    label: format!("Create: {first}{}", &name[first.len().min(name.len())..]),
+                    on: false,
+                    tint: 0,
+                    act,
+                });
+            }
+        }
         out
     }
 
@@ -136,7 +148,7 @@ impl Create {
                 _ => {
                     // Without its key: the words are what is looked for here.
                     let label = format!("{path}: {}", r.label.split("  (").next().unwrap_or(&r.label));
-                    let low = label.to_lowercase();
+                    let low = format!("{} {}", label.to_lowercase(), also(r.act));
                     if words.iter().all(|w| low.contains(w.as_str())) {
                         out.push(Row { label, ..r });
                     }
@@ -149,4 +161,45 @@ impl Create {
 /// The words of `text` as they are looked for: apart at spaces, whatever their case.
 fn words_of(text: &str) -> Vec<String> {
     text.to_lowercase().split_whitespace().map(str::to_owned).collect()
+}
+
+/// Other words an action is looked for by: what other programs and the trade call it.
+fn also(act: Cr) -> &'static str {
+    match act {
+        Cr::Song(Sg::More(m)) => match m {
+            Mo::Level => "normalise normalize gain peak",
+            Mo::Close => "ripple",
+            Mo::Strip => "strip silence trim quiet",
+            Mo::Follow => "envelope sidechain duck automation volume",
+            Mo::Snap(_) => "quantise quantize grid",
+            Mo::Fill => "fill loop paint copy",
+            Mo::Join => "glue heal merge",
+            Mo::Row(Order::Mixed) => "random shuffle",
+            Mo::Row(_) => "pack close gaps reverse order",
+            Mo::Chop(Grid::Hits) => "transients slice onsets drums",
+            Mo::Chop(_) | Mo::Stutter(_) => "slice cut split repeat",
+            Mo::Only => "solo",
+            Mo::Bars(_) => "tempo bpm fit stretch",
+            Mo::Here => "move",
+            Mo::Alike | Mo::Others | Mo::Muted | Mo::After | Mo::Source(_) => "select",
+            Mo::Loop(_) => "loop sample",
+            Mo::Marks => "sections structure",
+            Mo::Chords(_) | Mo::PlayChords | Mo::PlayBass | Mo::ReadChords | Mo::NoChords => "harmony progression",
+            _ => "",
+        },
+        Cr::Song(Sg::Clip(c)) => match c {
+            Ct::All => "select",
+            Ct::Double => "copy repeat",
+            Ct::Unique => "unique",
+            Ct::Merge => "glue consolidate",
+            Ct::Bounce => "consolidate render freeze flatten",
+            Ct::Split | Ct::SplitHere => "slice cut",
+            Ct::Reverse => "reverse",
+            Ct::Fit => "stretch warp tempo sync",
+            Ct::Stems => "separate vocals drums",
+            _ => "",
+        },
+        Cr::Song(Sg::Time(_)) => "space",
+        _ => "",
+    }
 }
