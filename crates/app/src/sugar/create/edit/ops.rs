@@ -6,7 +6,8 @@ use djsugar_studio::dsp::db_to_gain;
 use djsugar_studio::fx::{Block, EffectSpec, MOST};
 use djsugar_studio::loudness::{BANDS, match_eq, measure};
 
-use super::{repair, spectrum};
+use super::fades::Fade;
+use super::{level, repair, spectrum};
 use crate::create::curve;
 
 /// A stem of a split song kept alone, or taken out.
@@ -64,12 +65,13 @@ pub enum Op {
     Normalize(f32),
     /// Its loudness brought to so many LUFS, its peaks held under -1 dB.
     Loudness(f32),
-    /// On a curve of [`crate::create::CURVES`].
-    FadeIn(u8),
-    FadeOut(u8),
+    Fade(Fade),
     Reverse,
     Invert,
+    /// Its DC offset taken out, followed where it wanders.
     Centre,
+    /// The quieter side brought up to the louder.
+    Even,
     Swap,
     Mono,
     /// The sides 0 (mono) to 2 times as wide.
@@ -114,6 +116,22 @@ impl Done {
     fn new(sound: Sample) -> Done {
         Done { sound, tail: None, said: None, starts: Vec::new() }
     }
+
+    /// Only one side's work, the other as it was in `own`.
+    pub fn on_side(mut self, right: bool, own: Sample) -> Result<Done, String> {
+        if self.sound.len() != own.len() {
+            return Err("That changes how long it is, so it goes on both sides".into());
+        }
+        if right {
+            self.sound.left = own.left;
+        } else {
+            self.sound.right = own.right;
+        }
+        if let Some(t) = &mut self.tail {
+            if right { &mut t.left } else { &mut t.right }.fill(0.0);
+        }
+        Ok(self)
+    }
 }
 
 /// How long an effect may ring on, the level it is let die to, and what it hears ahead to settle.
@@ -126,11 +144,12 @@ impl Op {
             Op::Gain(_) => "Gain",
             Op::Normalize(_) => "Normalize",
             Op::Loudness(_) => "Loudness",
-            Op::FadeIn(_) => "Fade in",
-            Op::FadeOut(_) => "Fade out",
+            Op::Fade(f) if f.out => "Fade out",
+            Op::Fade(_) => "Fade in",
             Op::Reverse => "Reverse",
             Op::Invert => "Invert",
-            Op::Centre => "Centre",
+            Op::Centre => "DC offset",
+            Op::Even => "Even sides",
             Op::Swap => "Swap sides",
             Op::Mono => "Mono",
             Op::Width(_) => "Width",
@@ -221,11 +240,6 @@ impl Op {
     fn work(&self, mut s: Sample) -> Result<Done, String> {
         let mut said = None;
         let n = s.len();
-        let both = |s: &mut Sample, f: &dyn Fn(usize, f32) -> f32| {
-            for side in [&mut s.left, &mut s.right] {
-                side.iter_mut().enumerate().for_each(|(i, x)| *x = f(i, *x));
-            }
-        };
         let sound = match self {
             Op::Gain(db) => s.gained(db_to_gain(*db), false),
             Op::Normalize(db) => {
@@ -242,22 +256,24 @@ impl Op {
                 said = Some(format!("{:.1} LUFS, now {:.1}", r.integrated, r.integrated + by));
                 s.gained(db_to_gain(by), false)
             }
-            Op::FadeIn(c) => {
-                both(&mut s, &|i, x| x * curve(*c, i as f32 / n as f32));
-                s
-            }
-            Op::FadeOut(c) => {
-                both(&mut s, &|i, x| x * curve(*c, (n - 1 - i) as f32 / n as f32));
+            Op::Fade(f) => {
+                f.put_on(&mut s);
                 s
             }
             Op::Reverse => s.reversed(),
             Op::Invert => s.gained(-1.0, false),
             Op::Centre => {
-                for side in [&mut s.left, &mut s.right] {
-                    let mean = side.iter().map(|x| f64::from(*x)).sum::<f64>() / n.max(1) as f64;
-                    side.iter_mut().for_each(|x| *x -= mean as f32);
-                }
-                s
+                let (out, was, wandered) =
+                    level::centred(s).ok_or("No DC offset here: it stands on its middle line")?;
+                let how = if wandered { ", and it wandered: it was followed" } else { "" };
+                said = Some(format!("The offset was {:+.2}%{how}", was * 100.0));
+                out
+            }
+            Op::Even => {
+                let (out, by) = level::evened(s)?;
+                let side = if by > 0.0 { "right" } else { "left" };
+                said = Some(format!("The {side} was {:.1} dB quieter", by.abs()));
+                out
             }
             Op::Swap => Sample { rate: s.rate, left: s.right, right: s.left },
             Op::Mono => widened(s, 0.0),
@@ -493,15 +509,6 @@ mod tests {
         assert_eq!(run(Op::Width(2.0), &s).sound.left, [1.5, 0.5]);
         assert_eq!(run(Op::Centre, &s).sound.left, [0.25, -0.25]);
         assert_eq!(run(Op::Invert, &s).sound.left, [-1.0, -0.5]);
-    }
-
-    #[test]
-    fn fades_reach_nothing_at_their_ends() {
-        let s = Sample::mono(RATE, vec![1.0; 100]);
-        let i = run(Op::FadeIn(0), &s).sound.left;
-        assert!(i[0] == 0.0 && i[50] == 0.5 && i[99] > 0.98);
-        let o = run(Op::FadeOut(0), &s).sound.left;
-        assert!(o[99] == 0.0 && o[0] > 0.98);
     }
 
     #[test]

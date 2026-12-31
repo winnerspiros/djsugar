@@ -5,8 +5,10 @@ use std::borrow::Cow;
 use sugar_layout::Rect;
 use sugar_ui::{Painter, Style};
 
-use super::super::{Cr, kit};
+use super::super::{Cr, kit, mark_of};
+use super::Ed;
 use crate::state::{State, Target};
+use crate::sugar::hit;
 use kit::{Look, TOUCH};
 
 /// A button, or with `up` a value between a minus and a plus.
@@ -22,22 +24,41 @@ pub fn button<'a>(label: impl Into<Cow<'a, str>>, look: Look, t: Cr) -> Item<'a>
 }
 
 pub fn plain<'a>(label: impl Into<Cow<'a, str>>, t: Cr) -> Item<'a> {
-    button(label, Look::Plain, t)
+    button(label, Look::Quiet, t)
 }
 
 pub fn stepper<'a>(label: impl Into<Cow<'a, str>>, down: Cr, up: Cr) -> Item<'a> {
     Item { label: label.into(), look: Look::Plain, t: down, up: Some(up) }
 }
 
+impl Item<'_> {
+    /// The mark it is known by and the group it stands with; a value has neither.
+    fn mark(&self) -> Option<(kit::Icon, u8)> {
+        mark_of(self.t).filter(|_| self.up.is_none())
+    }
+}
+
+/// The room between two groups, over the gap between two buttons.
+const APART: f32 = kit::S2;
 /// A row and the gap under it.
 pub const HIGH: f32 = TOUCH + kit::S1;
 
 /// Where each item stands in a row `w` wide from (0, 0), and the height of them all.
 pub fn places(p: &Painter, w: f32, items: &[Item<'_>]) -> (Vec<Rect>, f32) {
     let (mut x, mut y) = (kit::S2, 0.0);
+    let mut group = None;
     let all = items.iter().map(|i| {
-        let own = (p.text_width(kit::LABEL, &i.label) + 20.0).max(TOUCH);
-        let own = if i.up.is_some() { own + 2.0 * TOUCH } else { own };
+        let mark = i.mark();
+        let own = match i.up {
+            Some(_) => (p.text_width(kit::LABEL, &i.label) + 20.0).max(TOUCH) + 2.0 * TOUCH,
+            None => kit::tool_width(p, mark.map(|m| m.0), &i.label, true),
+        };
+        // A value stands with the button before it; between groups there is room for a line.
+        let of = mark.map_or(group, |m| Some(m.1));
+        if group.is_some() && of != group && x > kit::S2 {
+            x += APART;
+        }
+        group = of;
         if x + own > w - kit::S2 && x > kit::S2 {
             (x, y) = (kit::S2, y + TOUCH + kit::S1);
         }
@@ -71,10 +92,17 @@ pub fn paged(p: &Painter, w: f32, rows: usize, page: usize, items: &[Item<'_>]) 
 }
 
 pub fn draw(p: &mut Painter, s: &mut State, (x, y): (f32, f32), places: &[Rect], items: &[Item<'_>]) {
+    let mut last: Option<Rect> = None;
     for (b, i) in places.iter().zip(items) {
         let b = Rect::new(x + b.x, y + b.y, b.w, b.h);
+        if let Some(l) = last.replace(b).filter(|l| l.y == b.y && b.x - l.x - l.w > kit::S1 + 1.0) {
+            let mid = (l.x + l.w + b.x) * 0.5;
+            p.rect(mid - 0.5, b.y + kit::S3, 1.0, b.h - 2.0 * kit::S3, 0.0, kit::LINE);
+        }
         let Some(up) = i.up else {
-            kit::button(p, s, b, &i.label, i.look, Target::Create(i.t));
+            // In a row of tools the ones at rest have no box.
+            let look = if i.look == Look::Plain { Look::Quiet } else { i.look };
+            kit::tool(p, s, b, (i.mark().map(|m| m.0), &i.label), look, Target::Create(i.t));
             continue;
         };
         p.rect(b.x, b.y, b.w, b.h, kit::R2, kit::INK0);
@@ -83,5 +111,9 @@ pub fn draw(p: &mut Painter, s: &mut State, (x, y): (f32, f32), places: &[Rect],
         kit::icon_button(p, s, side(b.x + b.w - TOUCH), kit::Icon::Plus, Look::Plain, Target::Create(up));
         let mid = Rect::new(b.x + TOUCH, b.y, b.w - 2.0 * TOUCH, b.h);
         kit::centred(p, mid, Style { colour: kit::TEXT, ..kit::LABEL }, &i.label);
+        // The editor's values are pulled by their middle too.
+        if let Cr::Edit(Ed::Step(par, _)) = i.t {
+            hit(s, mid, Target::Create(Cr::Edit(Ed::Turn(par))));
+        }
     }
 }
