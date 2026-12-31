@@ -376,7 +376,7 @@ impl Session {
         let inside = |x: f32| x.clamp(wave.x, wave.x + wave.w);
         if let Some(q) = &self.sel {
             let (a, b) = (inside(self.x_of(q.start)), inside(self.x_of(q.end)));
-            p.rect(a, wave.y, (b - a).max(1.0), wave.h, 0.0, fade(kit::SUGAR, 0x14));
+            p.rect(a, wave.y, (b - a).max(1.0), wave.h, 0.0, fade(kit::SUGAR, 0x0c));
         }
         let seen = self.spectral && self.picture(p);
         if seen {
