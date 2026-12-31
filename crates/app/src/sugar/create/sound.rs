@@ -451,6 +451,12 @@ impl Create {
             // The hits of the whole sample, as many as fall in the part kept.
             Slicing::Hits => ((cuts.hits as f32 * (e.end - e.start).abs()).round() as usize).max(1),
             Slicing::Marks => e.marked(&cuts.marks, cuts.frames, cuts.frames).len(),
+            // The notes that start in the part kept.
+            Slicing::Notes => {
+                let (a, b) = (e.start.min(e.end), e.start.max(e.end));
+                let kept = |n: &&Sung| (a..b).contains(&(n.from as f32 / cuts.frames.max(1) as f32));
+                cuts.tune.iter().filter(kept).count().max(1)
+            }
         }
     }
 
@@ -706,10 +712,16 @@ impl Create {
                 }
             }
         }
-        if let Some((.., cuts)) = self.panel.look.as_ref().filter(|_| e.slicing == Slicing::Marks) {
-            for m in cuts.marks.iter().map(|m| *m as f32 / cuts.frames.max(1) as f32).filter(|m| (a..b).contains(m)) {
-                p.rect(wave.x + m * wave.w, wave.y + 4.0, 1.0, wave.h - 8.0, 0.0, TEXT);
-            }
+        // The cuts kept in the file, or where the notes heard in it start.
+        let cuts = self.panel.look.as_ref().map(|l| &l.4);
+        let starts: Vec<usize> = match (cuts, e.slicing) {
+            (Some(c), Slicing::Marks) => c.marks.clone(),
+            (Some(c), Slicing::Notes) if !e.reverse => c.tune.iter().map(|n| n.from).collect(),
+            _ => Vec::new(),
+        };
+        let frames = cuts.map_or(1, |c| c.frames.max(1)) as f32;
+        for m in starts.iter().map(|m| *m as f32 / frames).filter(|m| (a..b).contains(m)) {
+            p.rect(wave.x + m * wave.w, wave.y + 4.0, 1.0, wave.h - 8.0, 0.0, TEXT);
         }
         for edge in [a, b] {
             let ex = wave.x + edge * wave.w;
@@ -984,6 +996,28 @@ mod tests {
         assert_eq!(m.files, ["/x/loop.wav"]);
         assert_eq!(m.regions.iter().map(|r| r.keys).collect::<Vec<_>>(), [(0, 51), (52, 127)]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn slicing_by_notes_counts_the_notes_that_start_in_the_part_kept() {
+        let mut s = state();
+        let c = sample(&mut s);
+        let sung = |from, key| Sung { from, to: from + 20_000, key, level: 1.0 };
+        let tune = vec![sung(1000, 60), sung(30_000, 62), sung(60_000, 64), sung(90_000, 65)];
+        looked(&mut s, Cuts { frames: 120_000, rate: 48_000.0, tune, ..Cuts::default() });
+        for _ in 0..4 {
+            press(&mut s, Sp::Slicing);
+        }
+        assert_eq!(edit_of(&s, c).slicing, Slicing::Notes);
+        assert_eq!(s.create.slice_count(), 4);
+        super::super::tests::paint_at(&mut s, 890.0, 411.0);
+        match &mut s.create.project.channels[c].sound {
+            Sound::Sample(_, e) => e.start = 0.5,
+            _ => unreachable!(),
+        }
+        assert_eq!(s.create.slice_count(), 2);
+        press(&mut s, Sp::Slicing);
+        assert_eq!(edit_of(&s, c).slicing, Slicing::Whole, "and round again");
     }
 
     #[test]
