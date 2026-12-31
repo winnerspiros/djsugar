@@ -10,7 +10,7 @@ use sugar_ui::Painter;
 
 use super::kit::{self, S1, S2};
 use super::pads::{DIAL_H, NEAR, Slot, TURN, answer, aside};
-use super::{Cr, Create, LABEL, SMALL, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, say};
+use super::{Cr, Create, SMALL, SUGAR, Sound, TEXT, TOUCH, chip, fade, hit, say};
 use crate::create::look;
 use crate::create::pads::{self, Found, Map, Source};
 use crate::create::{NAMES, resample};
@@ -62,21 +62,25 @@ pub enum Zd {
 const DIALS: [Zd; 8] = [Zd::Root, Zd::Tune, Zd::Level, Zd::Pan, Zd::Low, Zd::High, Zd::Soft, Zd::Hard];
 /// How near a zone's edge a finger takes hold of it, at most.
 const GRIP: f32 = 14.0;
-/// A button's height, and a row of them with its gap.
+/// A button's height, and a tool's with its mark over its word.
 const CHIP: f32 = 36.0;
-const LINE: f32 = 42.0;
+const TOOL: f32 = 48.0;
 
-/// Buttons in a row over `r`, on to a next one when they do not fit; returns the height taken.
+/// Tools in a row along `r`, each its mark over its word, on to a next row when they do not fit; the height taken.
 fn row(p: &mut Painter, s: &mut State, r: Rect, items: &[(&str, bool, Zn)]) -> f32 {
     let (mut x, mut y) = (r.x, r.y);
     for &(label, on, t) in items {
-        let w = (p.text_width(LABEL, label) + 18.0).max(TOUCH).min(r.w);
+        let t = Cr::Zones(t);
+        let mark = super::mark_of(t).map(|m| m.0);
+        let w = kit::tool_width(p, mark, label, true).min(r.w);
         if x + w > r.x + r.w + 0.5 {
-            (x, y) = (r.x, y + LINE);
+            (x, y) = (r.x, y + TOOL + 2.0);
         }
-        x = chip(p, s, Rect::new(x, y, w, CHIP), label, on, Cr::Zones(t)) + 6.0;
+        let look = if on { kit::Look::On(SUGAR) } else { kit::Look::Quiet };
+        kit::small_tool(p, s, Rect::new(x, y, w, TOOL), (mark, label), look, Target::Create(t));
+        x += w + 2.0;
     }
-    y + LINE - r.y
+    y + TOOL + 2.0 - r.y
 }
 
 /// What a control of the zones does, said at a desktop's foot.
