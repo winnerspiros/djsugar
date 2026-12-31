@@ -279,6 +279,7 @@ impl Create {
         (self.path, self.files, self.cursor) = (path, false, 0);
         self.look_for_sounds(false);
         self.midi.paused = None;
+        self.roll.part = None;
         self.saved();
         self.clamp();
     }

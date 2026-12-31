@@ -23,8 +23,8 @@ const CHOP: &[Preset] = &[
     ("Sixteenths", &[5, 0, 100, 0, 0]),
     ("Gallop", &[5, 1, 90, 0, 0]),
     ("Short eighths", &[7, 0, 50, 0, 0]),
-    ("Stutter dying away", &[3, 0, 80, -60, 0]),
-    ("Roll rising", &[3, 0, 100, 60, 0]),
+    ("Stutter dying away", &[3, 0, 80, 60, 0]),
+    ("Roll rising", &[3, 0, 100, -60, 0]),
     ("Off beats", &[7, 5, 60, 0, 1]),
 ];
 const STRUM: &[Preset] = &[
@@ -57,7 +57,7 @@ const LEVELS: &[Preset] = &[
     ("Fade out", &[100, 20, 0, 0]),
     ("Louder", &[125, 125, 0, 0]),
     ("Softer", &[75, 75, 0, 0]),
-    ("Late swell", &[40, 130, 0, 60]),
+    ("Late swell", &[40, 130, 0, -60]),
 ];
 const LFO: &[Preset] = &[
     ("Slow wave", &[0, 11, 50, 50, 0, 100]),
@@ -148,10 +148,23 @@ fn file() -> Option<PathBuf> {
     projects_dir().map(|d| d.join("tool presets.json"))
 }
 
-fn read() -> Map<String, Value> {
-    let text = file().and_then(|f| std::fs::read(f).ok());
-    let all = text.and_then(|t| serde_json::from_slice::<Value>(&t).ok());
-    all.and_then(|v| v.as_object().cloned()).unwrap_or_default()
+const UNREAD: &str = "The kept settings cannot be read";
+
+/// What the file holds, nothing while there is none. One that cannot be read is an error, so that keeping a
+/// setting does not write over all the others.
+fn read() -> Result<Map<String, Value>, String> {
+    let text = match file().map(std::fs::read) {
+        Some(Ok(text)) => text,
+        Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return Err(UNREAD.into()),
+        _ => return Ok(Map::new()),
+    };
+    if text.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Map::new());
+    }
+    match serde_json::from_slice(&text) {
+        Ok(Value::Object(all)) => Ok(all),
+        _ => Err(UNREAD.into()),
+    }
 }
 
 fn write(all: &Map<String, Value>) -> Result<(), String> {
@@ -168,7 +181,7 @@ fn key(tool: Tool) -> String {
 
 /// The user's own settings of `tool`, by name, in the order they were kept.
 pub fn kept(tool: Tool) -> Vec<(String, [i32; KNOBS])> {
-    let all = read();
+    let all = read().unwrap_or_default();
     let Some(mine) = all.get(&key(tool)).and_then(Value::as_array) else { return Vec::new() };
     let one = |v: &Value| {
         let name = v.get("name")?.as_str()?.to_owned();
@@ -183,9 +196,9 @@ pub fn kept(tool: Tool) -> Vec<(String, [i32; KNOBS])> {
 
 /// Keeps `knobs` as a setting of `tool`, named after it and numbered past those there are; the name it got.
 pub fn keep(tool: Tool, knobs: &[i32; KNOBS]) -> Result<String, String> {
-    let mut all = read();
+    let mut all = read()?;
     let mine = all.entry(key(tool)).or_insert_with(|| Value::Array(Vec::new()));
-    let list = mine.as_array_mut().ok_or("The kept settings cannot be read")?;
+    let list = mine.as_array_mut().ok_or(UNREAD)?;
     let taken = |name: &str| list.iter().any(|v| v.get("name").and_then(Value::as_str) == Some(name));
     let free = (1..).map(|k| format!("My {} {k}", tool.name().to_lowercase())).find(|n| !taken(n));
     let name = free.ok_or("There is no name left")?;
@@ -197,7 +210,7 @@ pub fn keep(tool: Tool, knobs: &[i32; KNOBS]) -> Result<String, String> {
 
 /// Takes the user's setting `name` of `tool` away.
 pub fn forget(tool: Tool, name: &str) -> Result<(), String> {
-    let mut all = read();
+    let mut all = read()?;
     if let Some(list) = all.get_mut(&key(tool)).and_then(Value::as_array_mut) {
         list.retain(|v| v.get("name").and_then(Value::as_str) != Some(name));
     }
@@ -234,6 +247,25 @@ mod tests {
     }
 
     #[test]
+    fn the_ready_made_fades_and_swells_go_the_way_their_names_say() {
+        let c = Ctx { snap: STEP, bar: PPQ * 4, len: PPQ * 4, root: 0, scale: 1, lane: 0 };
+        let by_name = |tool: Tool, name: &str, notes: &[Note]| {
+            let i = tool.presets().iter().position(|p| p.0 == name).expect("it is there");
+            let mut out = tool.run(notes, &[], &tool.preset(i).expect("it is there"), &c).0;
+            out.sort_by_key(|n| n.at);
+            out.iter().map(|n| i32::from(n.vel)).collect::<Vec<_>>()
+        };
+        let long = [Note::new(0, PPQ, 60, 100)];
+        let dying = by_name(Tool::Chop, "Stutter dying away", &long);
+        assert!(dying.first() > dying.last(), "{dying:?}");
+        let rising = by_name(Tool::Chop, "Roll rising", &long);
+        assert!(rising.first() < rising.last(), "{rising:?}");
+        let line: Vec<Note> = (0..5).map(|k| Note::new(k * PPQ, STEP, 60, 80)).collect();
+        let swell = by_name(Tool::Levels, "Late swell", &line);
+        assert!(swell[4] > swell[0] && swell[2] * 2 < swell[0] + swell[4], "most of the rise is late: {swell:?}");
+    }
+
+    #[test]
     fn settings_are_kept_numbered_read_back_and_forgotten() {
         let here = std::env::temp_dir().join(format!("dj-tool-presets-{}", std::process::id()));
         crate::store::keep_in(Some(here.clone()));
@@ -258,6 +290,13 @@ mod tests {
         let odd = kept(Tool::Arp);
         assert_eq!((odd.len(), odd[0].1[0], odd[0].1[1], odd[0].1[2]), (1, 11, 0, 1));
         assert!(kept(Tool::Echo).is_empty());
+        // One that cannot be read at all is left as it is: keeping or forgetting does not write over it.
+        std::fs::write(&file, r#"{"Arp": [{"name": "Mine", "knobs": [1]},]}"#).unwrap();
+        assert!(kept(Tool::Arp).is_empty());
+        assert!(keep(Tool::Arp, &k).is_err() && forget(Tool::Arp, "Mine").is_err());
+        assert!(std::fs::read_to_string(&file).unwrap().contains("Mine"));
+        std::fs::write(&file, " \n").unwrap();
+        assert_eq!(keep(Tool::Arp, &k).as_deref(), Ok("My arpeggio 1"), "an empty file has none kept yet");
         crate::store::keep_in(None);
         let _ = std::fs::remove_dir_all(here);
     }

@@ -353,7 +353,13 @@ impl Tool {
             Tool::Echo => part = more::echo(&part, k, c),
             Tool::Euclid => part = more::euclid(&part, k, c),
             Tool::Stretch => more::stretch(&mut part, k, c),
-            Tool::Harmony => more::harmony(&mut part, k, c),
+            Tool::Harmony => {
+                let was = part.len();
+                more::harmony(&mut part, k, c);
+                // A voice is not laid on a note that was not chosen.
+                let (there, added) = (more::places(&rest), part.split_off(was));
+                part.extend(added.into_iter().filter(|n| !there.contains(&(n.at, n.pitch))));
+            }
             Tool::Chords | Tool::Melody | Tool::Bass | Tool::Voices => {
                 return ideas::run(self, notes, sel, k, c, &Around::default());
             }
