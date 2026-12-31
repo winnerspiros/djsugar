@@ -6,6 +6,7 @@ use djsugar_studio::instrument::presets::{Family, PRESETS, of};
 use djsugar_studio::slides::{Held, ramps};
 
 use super::render::{self, TICK, What};
+use super::wheel::Wheel;
 use super::{Channel, Clip, Kind, Marker, Note, PPQ, Pattern, Project, STEP, Sound};
 
 /// A key let go neither fast nor slow.
@@ -313,6 +314,7 @@ struct Strip {
     /// Keys down: key, start, velocity, and whether only the pedal holds it.
     open: Vec<(u8, u32, u8, bool)>,
     pedal: bool,
+    wheel: Wheel,
 }
 
 impl Strip {
@@ -322,6 +324,7 @@ impl Strip {
     }
 
     fn event(&mut self, at: u32, kind: u8, a: u8, b: u8) {
+        self.wheel.event(at, kind, a, b);
         match kind {
             0x90 if b > 0 => {
                 // Struck again under the pedal, the note before ends here.
@@ -473,6 +476,9 @@ fn read_track(body: &[u8], ours: &impl Fn(u64) -> u32, leads: bool, file: &mut F
         }
         s.part.notes.sort_by_key(|n| (n.at, n.pitch));
         s.part.drums = c == usize::from(DRUMS);
+        if !s.part.drums {
+            s.wheel.slide(&mut s.part.notes);
+        }
         s.part.name = match (name.is_empty(), playing) {
             (false, 1) => name.clone(),
             (false, _) => format!("{name} {}", c + 1),
@@ -745,7 +751,9 @@ mod tests {
         let slide = Note { carry: true, ..Note::new(48, 24, 62, 90) };
         p.patterns[0].notes[4] = vec![Note::new(0, 96, 50, 90), slide, Note::new(96, 24, 50, 90)];
         let b = write(&p, What::Pattern(0));
-        assert_eq!(read(&b).unwrap().parts[0].notes.len(), 2, "the slide is no note");
+        let back = &read(&b).unwrap().parts[0].notes;
+        let slid = back.iter().find(|n| n.carry).expect("the slide is read back as one");
+        assert_eq!((back.len(), slid.pitch, slid.at + slid.len), (3, 62, 72));
         let (notes, turns) = notes_of(&p, &render::clips(&p, What::Pattern(0)), 4);
         assert_eq!((notes.len(), turns[0].0 > 48, turns.last()), (2, true, Some(&(96, 0.0))));
         assert_eq!(turns[turns.len() - 2], (72, 12.0), "there as the slide ends");
