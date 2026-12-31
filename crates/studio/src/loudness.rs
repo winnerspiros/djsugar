@@ -1,8 +1,13 @@
-//! Loudness of a rendered mix after ITU-R BS.1770: integrated and short-term LUFS with gating, true peak from
-//! four-times oversampling, the stereo correlation, a third-octave spectrum and the EQ moves it suggests.
-//! Runs off the audio thread on whole renders.
+//! Loudness after ITU-R BS.1770 and EBU Tech 3341/3342: momentary, short-term and gated integrated LUFS, loudness
+//! range, true peak from four-times oversampling and the stereo correlation. [`measure`] takes a whole render and adds
+//! a third-octave spectrum with the EQ moves it suggests; [`Meter`] follows the master as it plays, on the audio
+//! thread without allocating; [`Analyser`] turns the newest samples into a spectrum to draw.
 
 use std::f64::consts::PI;
+use std::sync::Arc;
+
+use realfft::num_complex::Complex;
+use realfft::{RealFftPlanner, RealToComplex};
 
 /// Third-octave band centres from 25 Hz to 16 kHz.
 pub const BANDS: [f32; 29] = [
@@ -18,7 +23,10 @@ pub const CEILING: f32 = -1.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub integrated: f32,
+    pub momentary_max: f32,
     pub short_max: f32,
+    /// Loudness range in LU: how far the quiet and the loud parts are apart.
+    pub range: f32,
     pub true_peak: f32,
     /// From -1 (out of phase) through 0 (unrelated) to 1 (mono).
     pub correlation: f32,
@@ -33,18 +41,24 @@ pub struct Move {
     pub gain: f32,
 }
 
-#[derive(Clone, Copy)]
+/// A second-order filter over both channels at once.
+#[derive(Clone, Copy, Debug)]
 struct Filter {
     b: [f64; 3],
     a: [f64; 2],
-    z: [f64; 2],
+    z: [[f64; 2]; 2],
 }
 
 impl Filter {
-    fn run(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.z[0];
-        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
-        self.z[1] = self.b[2] * x - self.a[1] * y;
+    #[inline]
+    fn run(&mut self, x: [f64; 2]) -> [f64; 2] {
+        let mut y = [0.0; 2];
+        for c in 0..2 {
+            y[c] = self.b[0] * x[c] + self.z[0][c];
+            // The terms without `y` first: the next sample waits for as little as can be.
+            self.z[0][c] = (self.b[1] * x[c] + self.z[1][c]) - self.a[0] * y[c];
+            self.z[1][c] = self.b[2] * x[c] - self.a[1] * y[c];
+        }
         y
     }
 }
@@ -59,13 +73,13 @@ fn k_weighting(rate: f64) -> [Filter; 2] {
     let shelf = Filter {
         b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0],
         a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
-        z: [0.0; 2],
+        z: [[0.0; 2]; 2],
     };
     let (f0, q) = (38.135_470_876_024, 0.500_327_037_323_877);
     let k = (PI * f0 / rate).tan();
     let a0 = 1.0 + k / q + k * k;
     let low_cut =
-        Filter { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [0.0; 2] };
+        Filter { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [[0.0; 2]; 2] };
     [shelf, low_cut]
 }
 
@@ -73,136 +87,473 @@ fn lufs(power: f64) -> f32 {
     if power <= 0.0 { f32::NEG_INFINITY } else { (-0.691 + 10.0 * power.log10()) as f32 }
 }
 
-/// Measures a stereo render at `rate`.
-pub fn measure(left: &[f32], right: &[f32], rate: f32) -> Report {
-    let rate64 = f64::from(rate);
-    let n = left.len().min(right.len());
-    // Power of each 100 ms hop after K-weighting; blocks and windows are sums of hops.
-    let hop = (rate64 * 0.1).round().max(1.0) as usize;
-    let (mut kl, mut kr) = (k_weighting(rate64), k_weighting(rate64));
-    let mut hops = Vec::with_capacity(n / hop + 1);
-    let (mut acc, mut lr, mut ll, mut rr) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for i in 0..n {
-        let (l, r) = (f64::from(left[i]), f64::from(right[i]));
-        let (a, b) = (kl[0].run(l), kr[0].run(r));
-        let (a, b) = (kl[1].run(a), kr[1].run(b));
-        acc += a * a + b * b;
-        lr += l * r;
-        ll += l * l;
-        rr += r * r;
-        if (i + 1) % hop == 0 {
-            hops.push(acc / hop as f64);
-            acc = 0.0;
+/// What 100 ms of sound measured: K-weighted power, and the channels' products for the correlation.
+#[derive(Clone, Copy, Debug, Default)]
+struct Hop {
+    power: f64,
+    lr: f64,
+    ll: f64,
+    rr: f64,
+}
+
+/// Hops in a momentary (400 ms) and a short-term (3 s) window.
+const MOMENTARY: usize = 4;
+const SHORT: usize = 30;
+
+/// Cuts a stream into [`Hop`]s; windows are sums of them.
+#[derive(Debug)]
+struct Hops {
+    filters: [Filter; 2],
+    len: usize,
+    at: usize,
+    sum: Hop,
+}
+
+impl Hops {
+    fn new(rate: f64) -> Self {
+        let len = (rate * 0.1).round().max(1.0) as usize;
+        Self { filters: k_weighting(rate), len, at: 0, sum: Hop::default() }
+    }
+
+    /// Runs `left` and `right` through and hands each finished hop to `done`.
+    fn push(&mut self, mut left: &[f32], mut right: &[f32], mut done: impl FnMut(Hop)) {
+        while !left.is_empty() {
+            let n = (self.len - self.at).min(left.len());
+            let (l, r);
+            (l, left) = left.split_at(n);
+            (r, right) = right.split_at(n);
+            let (mut f, mut s) = (self.filters, self.sum);
+            for (&l, &r) in l.iter().zip(r) {
+                let (l, r) = (f64::from(l), f64::from(r));
+                let [a, b] = f[0].run([l, r]);
+                let [a, b] = f[1].run([a, b]);
+                s.power += a * a + b * b;
+                s.lr += l * r;
+                s.ll += l * l;
+                s.rr += r * r;
+            }
+            (self.filters, self.sum) = (f, s);
+            self.at += n;
+            if self.at == self.len {
+                let mut hop = std::mem::take(&mut self.sum);
+                hop.power /= self.len as f64;
+                self.at = 0;
+                done(hop);
+            }
         }
     }
-    let window = |len: usize| -> Vec<f64> { hops.windows(len).map(|w| w.iter().sum::<f64>() / len as f64).collect() };
-    let blocks = window(4);
-    let loud: Vec<f64> = blocks.iter().copied().filter(|&p| lufs(p) > -70.0).collect();
+}
+
+fn correlation(h: Hop) -> f32 {
+    if h.ll > 0.0 && h.rr > 0.0 { (h.lr / (h.ll * h.rr).sqrt()) as f32 } else { 0.0 }
+}
+
+/// Quietest loudness that counts, in LUFS, and the histogram's bins a LU.
+const FLOOR: f32 = -70.0;
+const FINE: f32 = 10.0;
+const BINS: usize = 900;
+
+/// Block powers by loudness, so gates move without keeping every block.
+#[derive(Debug)]
+struct Histogram {
+    count: Box<[u32; BINS]>,
+    power: Box<[f64; BINS]>,
+}
+
+impl Histogram {
+    fn new() -> Self {
+        Self { count: Box::new([0; BINS]), power: Box::new([0.0; BINS]) }
+    }
+
+    fn clear(&mut self) {
+        self.count.fill(0);
+        self.power.fill(0.0);
+    }
+
+    fn put(&mut self, power: f64) {
+        let l = lufs(power);
+        if l > FLOOR {
+            let i = (((l - FLOOR) * FINE) as usize).min(BINS - 1);
+            self.count[i] += 1;
+            self.power[i] += power;
+        }
+    }
+
+    /// Mean power of the blocks from bin `from` up.
+    fn mean(&self, from: usize) -> f64 {
+        let n: u64 = self.count[from..].iter().map(|&c| u64::from(c)).sum();
+        if n == 0 { 0.0 } else { self.power[from..].iter().sum::<f64>() / n as f64 }
+    }
+
+    /// The first bin within `below` LU of the mean loudness.
+    fn gate(&self, below: f32) -> usize {
+        ((lufs(self.mean(0)) - below - FLOOR) * FINE).clamp(0.0, (BINS - 1) as f32) as usize
+    }
+
+    fn integrated(&self) -> f32 {
+        lufs(self.mean(self.gate(10.0)))
+    }
+
+    /// Between the 10th and the 95th percentile of the blocks no more than 20 LU under the mean.
+    fn range(&self) -> f32 {
+        let from = self.gate(20.0);
+        let total: u32 = self.count[from..].iter().sum();
+        if total < 2 {
+            return 0.0;
+        }
+        let at = |share: f32| {
+            let want = ((total - 1) as f32 * share).round() as u32;
+            let mut seen = 0;
+            (from..BINS)
+                .find(|&i| {
+                    seen += self.count[i];
+                    seen > want
+                })
+                .unwrap_or(from)
+        };
+        (at(0.95) - at(0.10)) as f32 / FINE
+    }
+}
+
+/// Measures a stereo render at `rate`.
+pub fn measure(left: &[f32], right: &[f32], rate: f32) -> Report {
+    let n = left.len().min(right.len());
+    let (left, right) = (&left[..n], &right[..n]);
+    let mut hops = Hops::new(f64::from(rate));
+    let mut powers = Vec::with_capacity(n / hops.len + 1);
+    let mut whole = Hop::default();
+    let mut add = |h: Hop| {
+        powers.push(h.power);
+        whole.lr += h.lr;
+        whole.ll += h.ll;
+        whole.rr += h.rr;
+    };
+    hops.push(left, right, &mut add);
+    add(Hop { power: 0.0, ..hops.sum });
+    powers.pop();
+    let window = |len: usize| -> Vec<f64> { powers.windows(len).map(|w| w.iter().sum::<f64>() / len as f64).collect() };
     let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let top = |v: &[f64]| lufs(v.iter().copied().fold(0.0, f64::max));
+    let (blocks, shorts) = (window(MOMENTARY), window(SHORT));
+    let loud: Vec<f64> = blocks.iter().copied().filter(|&p| lufs(p) > FLOOR).collect();
     let gate = lufs(mean(&loud)) - 10.0;
     let kept: Vec<f64> = loud.into_iter().filter(|&p| lufs(p) > gate).collect();
-    let short_max = window(30).into_iter().map(lufs).fold(f32::NEG_INFINITY, f32::max);
-    let correlation = if ll > 0.0 && rr > 0.0 { (lr / (ll * rr).sqrt()) as f32 } else { 0.0 };
+    let mut spread = Histogram::new();
+    shorts.iter().for_each(|&p| spread.put(p));
+    let mut peak = TruePeak::new();
+    peak.push(0, left);
+    peak.push(1, right);
     Report {
         integrated: lufs(mean(&kept)),
-        short_max,
-        true_peak: true_peak(left).max(true_peak(right)),
-        correlation,
+        momentary_max: top(&blocks),
+        short_max: top(&shorts),
+        range: spread.range(),
+        true_peak: to_db(peak.top),
+        correlation: correlation(whole),
         spectrum: spectrum(left, right, rate),
     }
 }
 
+/// A linear level in dB, no lower than -180.
+fn to_db(level: f32) -> f32 {
+    20.0 * level.max(1e-9).log10()
+}
+
 /// Taps either side of a point the oversampler reads between samples.
 const TAPS: usize = 8;
+/// Samples it works on at once.
+const RUN: usize = 64;
 
-/// The highest level between samples, in dBTP, read at four points per sample through a windowed sinc.
-fn true_peak(x: &[f32]) -> f32 {
-    let mut table = [[0.0f32; 2 * TAPS]; 3];
-    for (ph, row) in table.iter_mut().enumerate() {
-        let frac = (ph + 1) as f64 / 4.0;
-        for (k, w) in row.iter_mut().enumerate() {
-            let t = k as f64 - (TAPS as f64 - 1.0) - frac;
-            let sinc = if t.abs() < 1e-9 { 1.0 } else { (PI * t).sin() / (PI * t) };
-            let hann = 0.5 + 0.5 * (PI * t / (TAPS as f64 + 1.0)).cos();
-            *w = (sinc * hann) as f32;
+/// The highest level between samples, read at four points per sample through a windowed sinc.
+#[derive(Debug)]
+struct TruePeak {
+    table: [[f32; 2 * TAPS]; 3],
+    /// How much louder than its samples a point between them can be.
+    most: f32,
+    tail: [[f32; 2 * TAPS - 1]; 2],
+    top: f32,
+}
+
+impl TruePeak {
+    fn new() -> Self {
+        let mut table = [[0.0f32; 2 * TAPS]; 3];
+        for (ph, row) in table.iter_mut().enumerate() {
+            let frac = (ph + 1) as f64 / 4.0;
+            for (k, w) in row.iter_mut().enumerate() {
+                let t = k as f64 - (TAPS as f64 - 1.0) - frac;
+                let sinc = if t.abs() < 1e-9 { 1.0 } else { (PI * t).sin() / (PI * t) };
+                let hann = 0.5 + 0.5 * (PI * t / (TAPS as f64 + 1.0)).cos();
+                *w = (sinc * hann) as f32;
+            }
+        }
+        let most = table.iter().map(|r| r.iter().map(|w| w.abs()).sum::<f32>()).fold(1.0, f32::max);
+        Self { table, most, tail: [[0.0; 2 * TAPS - 1]; 2], top: 0.0 }
+    }
+
+    /// Reads the next samples of channel `ch`, raising `top`.
+    fn push(&mut self, ch: usize, x: &[f32]) {
+        const KEPT: usize = 2 * TAPS - 1;
+        let mut line = [0.0f32; KEPT + RUN];
+        for x in x.chunks(RUN) {
+            let n = x.len();
+            line[..KEPT].copy_from_slice(&self.tail[ch]);
+            line[KEPT..KEPT + n].copy_from_slice(x);
+            self.tail[ch].copy_from_slice(&line[n..n + KEPT]);
+            let peak = peak_of(&line[..KEPT + n]);
+            self.top = self.top.max(peak);
+            // Nothing between these samples can pass the peak already found: most of a song stops here.
+            if peak * self.most <= self.top {
+                continue;
+            }
+            for row in &self.table {
+                let mut out = [0.0f32; RUN];
+                // Four taps a pass, for fewer trips to memory.
+                for (k, w) in row.chunks_exact(4).enumerate() {
+                    let from = |tap: usize| &line[4 * k + tap..][..n];
+                    let (a, b, c, d) = (from(0), from(1), from(2), from(3));
+                    for (i, o) in out[..n].iter_mut().enumerate() {
+                        *o += a[i] * w[0] + b[i] * w[1] + c[i] * w[2] + d[i] * w[3];
+                    }
+                }
+                self.top = self.top.max(peak_of(&out[..n]));
+            }
         }
     }
-    let mut peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    for i in TAPS - 1..x.len().saturating_sub(TAPS) {
-        let near = &x[i + 1 - TAPS..=i + TAPS];
-        for row in &table {
-            let v: f32 = near.iter().zip(row).map(|(a, b)| a * b).sum();
-            peak = peak.max(v.abs());
+}
+
+/// The loudest sample.
+pub(crate) fn peak_of(x: &[f32]) -> f32 {
+    let mut lanes = [0.0f32; 8];
+    let mut chunks = x.chunks_exact(8);
+    for c in &mut chunks {
+        for (m, v) in lanes.iter_mut().zip(c) {
+            let v = v.abs();
+            *m = if v > *m { v } else { *m };
         }
     }
-    20.0 * peak.max(1e-9).log10()
+    chunks.remainder().iter().chain(&lanes).fold(0.0, |m, v| m.max(v.abs()))
+}
+
+/// What [`Meter`] reads right now. Loudness is `f32::NEG_INFINITY` in silence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Live {
+    pub momentary: f32,
+    pub short: f32,
+    pub integrated: f32,
+    pub range: f32,
+    /// The highest since the last reset, in dBTP.
+    pub true_peak: f32,
+    /// Over the last 3 s.
+    pub correlation: f32,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        let none = f32::NEG_INFINITY;
+        Self { momentary: none, short: none, integrated: none, range: 0.0, true_peak: none, correlation: 0.0 }
+    }
+}
+
+/// Follows loudness as it plays. [`Meter::push`] neither allocates nor waits; a reading is ready every 100 ms.
+#[derive(Debug)]
+pub struct Meter {
+    hops: Hops,
+    last: [Hop; SHORT],
+    at: usize,
+    seen: usize,
+    blocks: Histogram,
+    shorts: Histogram,
+    peak: TruePeak,
+}
+
+impl Meter {
+    pub fn new(rate: f32) -> Self {
+        Self {
+            hops: Hops::new(f64::from(rate)),
+            last: [Hop::default(); SHORT],
+            at: 0,
+            seen: 0,
+            blocks: Histogram::new(),
+            shorts: Histogram::new(),
+            peak: TruePeak::new(),
+        }
+    }
+
+    /// Starts the integrated loudness, the range and the true peak anew.
+    pub fn reset(&mut self) {
+        self.hops.filters.iter_mut().for_each(|f| f.z = [[0.0; 2]; 2]);
+        self.hops.sum = Hop::default();
+        self.hops.at = 0;
+        self.last = [Hop::default(); SHORT];
+        self.seen = 0;
+        self.blocks.clear();
+        self.shorts.clear();
+        self.peak.top = 0.0;
+    }
+
+    /// Takes the next samples; a reading when these finished 100 ms.
+    pub fn push(&mut self, left: &[f32], right: &[f32]) -> Option<Live> {
+        self.peak.push(0, left);
+        self.peak.push(1, right);
+        let Self { hops, last, at, seen, blocks, shorts, peak } = self;
+        let mut out = None;
+        hops.push(left, right, |h| {
+            last[*at] = h;
+            *at = (*at + 1) % SHORT;
+            *seen = (*seen + 1).min(SHORT);
+            let window =
+                |len: usize| (1..=len).map(|k| last[(*at + SHORT - k) % SHORT].power).sum::<f64>() / len as f64;
+            let (momentary, short) = (window(MOMENTARY), window(SHORT));
+            if *seen >= MOMENTARY {
+                blocks.put(momentary);
+            }
+            if *seen >= SHORT {
+                shorts.put(short);
+            }
+            let sum = last.iter().fold(Hop::default(), |s, h| Hop {
+                power: 0.0,
+                lr: s.lr + h.lr,
+                ll: s.ll + h.ll,
+                rr: s.rr + h.rr,
+            });
+            out = Some(Live {
+                momentary: lufs(momentary),
+                short: lufs(short),
+                integrated: blocks.integrated(),
+                range: shorts.range(),
+                true_peak: to_db(peak.top),
+                correlation: correlation(sum),
+            });
+        });
+        out
+    }
 }
 
 const FFT: usize = 4096;
 /// The most frames averaged, spread over the song, so long songs cost the same.
 const FRAMES: usize = 96;
 
-/// An in-place radix-2 FFT of `re` and `im`, both [`FFT`] long.
-fn fft(re: &mut [f32], im: &mut [f32]) {
-    let n = re.len();
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
+/// The channels' mean power in each bin of one [`FFT`]-long look.
+struct Power {
+    fft: Arc<dyn RealToComplex<f32>>,
+    window: Vec<f32>,
+    time: Vec<f32>,
+    freq: Vec<Complex<f32>>,
+    work: Vec<Complex<f32>>,
+    bins: Vec<f32>,
+}
+
+impl std::fmt::Debug for Power {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Power").finish_non_exhaustive()
+    }
+}
+
+impl Power {
+    fn new() -> Self {
+        let fft = RealFftPlanner::new().plan_fft_forward(FFT);
+        let hann = |i: usize| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos();
+        Self {
+            window: (0..FFT).map(hann).collect(),
+            time: fft.make_input_vec(),
+            freq: fft.make_output_vec(),
+            work: fft.make_scratch_vec(),
+            bins: vec![0.0; FFT / 2 + 1],
+            fft,
         }
     }
-    let mut len = 2;
-    while len <= n {
-        let ang = -std::f32::consts::TAU / len as f32;
-        for start in (0..n).step_by(len) {
-            for k in 0..len / 2 {
-                let (s, c) = (ang * k as f32).sin_cos();
-                let (a, b) = (start + k, start + k + len / 2);
-                let (tr, ti) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c);
-                re[b] = re[a] - tr;
-                im[b] = im[a] - ti;
-                re[a] += tr;
-                im[a] += ti;
+
+    fn look(&mut self, left: &[f32], right: &[f32]) -> &[f32] {
+        self.bins.fill(0.0);
+        for side in [left, right] {
+            for ((t, x), w) in self.time.iter_mut().zip(side).zip(&self.window) {
+                *t = x * w;
+            }
+            // It only fails on buffers of the wrong length, and these are its own.
+            let _ = self.fft.process_with_scratch(&mut self.time, &mut self.freq, &mut self.work);
+            for (b, c) in self.bins.iter_mut().zip(&self.freq) {
+                *b += 0.5 * c.norm_sqr();
             }
         }
-        len <<= 1;
+        &self.bins
     }
 }
 
 fn spectrum(left: &[f32], right: &[f32], rate: f32) -> [f32; BANDS.len()] {
-    let n = left.len().min(right.len());
+    let n = left.len();
     let mut power = [0.0f64; BANDS.len()];
     if n >= FFT {
         let frames = ((n - FFT) / FFT + 1).min(FRAMES);
         let stride = if frames > 1 { (n - FFT) / (frames - 1) } else { 0 };
-        let (mut re, mut im) = (vec![0.0f32; FFT], vec![0.0f32; FFT]);
-        let edge = |i: usize| BANDS[i] * 2f32.powf(-1.0 / 6.0);
-        for f in 0..frames {
-            let at = f * stride;
-            for i in 0..FFT {
-                let hann = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos();
-                re[i] = (left[at + i] + right[at + i]) * 0.5 * hann;
-                im[i] = 0.0;
-            }
-            fft(&mut re, &mut im);
-            for bin in 1..FFT / 2 {
-                let hz = bin as f32 * rate / FFT as f32;
-                let band = (0..BANDS.len()).rev().find(|&b| hz >= edge(b));
-                if let Some(b) = band.filter(|&b| hz < BANDS[b] * 2f32.powf(1.0 / 6.0)) {
-                    power[b] += f64::from(re[bin] * re[bin] + im[bin] * im[bin]);
-                }
+        let mut fft = Power::new();
+        let (below, above) = (2f32.powf(-1.0 / 6.0), 2f32.powf(1.0 / 6.0));
+        let bin = |hz: f32| ((hz * FFT as f32 / rate).ceil() as usize).clamp(1, FFT / 2);
+        for at in (0..frames).map(|f| f * stride) {
+            let bins = fft.look(&left[at..at + FFT], &right[at..at + FFT]);
+            for (sum, centre) in power.iter_mut().zip(BANDS) {
+                *sum += f64::from(bins[bin(centre * below)..bin(centre * above)].iter().sum::<f32>());
             }
         }
     }
     let top = power.iter().copied().fold(1e-30, f64::max);
     power.map(|p| (10.0 * (p.max(1e-30) / top).log10()).max(-90.0) as f32)
+}
+
+/// Lowest and highest frequency [`Analyser`] shows, in Hz.
+pub const SPAN: (f32, f32) = (20.0, 20_000.0);
+
+/// A live spectrum on a logarithmic scale, for drawing. Bars rise at once and fall smoothly.
+#[derive(Debug)]
+pub struct Analyser {
+    power: Power,
+    /// Each point's bins: the first (fractional) and how many it spans.
+    points: Vec<(f32, usize)>,
+    levels: Vec<f32>,
+}
+
+impl Analyser {
+    /// Samples it looks at each time.
+    pub const FRAMES: usize = FFT;
+
+    pub fn new(rate: f32, points: usize) -> Self {
+        let last = points.max(2) - 1;
+        let bin = |p: f32| {
+            let hz = SPAN.0 * (SPAN.1 / SPAN.0).powf(p / last as f32);
+            (hz * FFT as f32 / rate).clamp(1.0, (FFT / 2 - 1) as f32)
+        };
+        let points = (0..=last)
+            .map(|p| {
+                let (a, b) = (bin(p as f32 - 0.5), bin(p as f32 + 0.5));
+                if b - a > 1.0 { (a.ceil(), (b.ceil() - a.ceil()) as usize) } else { (bin(p as f32), 0) }
+            })
+            .collect::<Vec<_>>();
+        Self { power: Power::new(), levels: vec![-120.0; points.len()], points }
+    }
+
+    /// The frequency of each point, in Hz.
+    pub fn freq(&self, point: usize) -> f32 {
+        SPAN.0 * (SPAN.1 / SPAN.0).powf(point as f32 / (self.points.len() - 1) as f32)
+    }
+
+    /// The level at each point in dB (a full-scale sine reads 0) from the newest [`Analyser::FRAMES`] samples of
+    /// both channels; `fall` is how far a point may drop since the last call, in dB.
+    pub fn read(&mut self, left: &[f32], right: &[f32], fall: f32) -> &[f32] {
+        let bins = self.power.look(&left[left.len() - FFT..], &right[right.len() - FFT..]);
+        // A Hann window halves a sine's bin, which is FFT / 2 high to begin with.
+        let scale = (4.0 / FFT as f32).powi(2);
+        for (level, &(at, span)) in self.levels.iter_mut().zip(&self.points) {
+            let k = at as usize;
+            let p = if span > 0 {
+                bins[k..k + span].iter().copied().fold(0.0, f32::max)
+            } else {
+                let (a, b) = (bins[k], bins[k + 1]);
+                a + (b - a) * at.fract()
+            };
+            let db = 10.0 * (p * scale).max(1e-12).log10();
+            *level = db.max(*level - fall);
+        }
+        &self.levels
+    }
 }
 
 /// Up to three EQ moves that bring the spectrum toward its own even tilt (clamped to a musical slope).
@@ -301,6 +652,8 @@ mod tests {
         let at = BANDS.iter().position(|&b| b == 1000.0).unwrap();
         assert_eq!(r.spectrum[at], 0.0, "1 kHz is the loudest band");
         assert!(r.spectrum[at + 3] < -30.0);
+        let flipped: Vec<f32> = tone.iter().map(|v| -v).collect();
+        assert_eq!(measure(&tone, &flipped, rate).spectrum[at], 0.0, "out of phase is still heard");
         // An even tilt with a 12 dB hump around 100 Hz.
         let mut spec = BANDS.map(|f| -3.0 * (f / 1000.0).log2());
         for (s, f) in spec.iter_mut().zip(BANDS) {
@@ -309,5 +662,72 @@ mod tests {
         let moves = suggest(&spec);
         assert!(!moves.is_empty() && (moves[0].freq - 100.0).abs() < 30.0 && moves[0].gain < -2.0, "{moves:?}");
         assert!(suggest(&BANDS.map(|f| -3.0 * (f / 1000.0).log2())).is_empty(), "an even tilt needs nothing");
+    }
+
+    /// Programme with quiet and loud parts, no two channels the same.
+    fn programme(secs: f32, rate: f32) -> [Vec<f32>; 2] {
+        let mut noise = crate::dsp::Noise::default();
+        let n = (secs * rate) as usize;
+        let mut make = |hz: f32| -> Vec<f32> {
+            (0..n)
+                .map(|i| {
+                    let t = i as f32 / rate;
+                    let level = if (t / 5.0) as usize % 2 == 0 { 0.5 } else { 0.1 };
+                    level * (0.7 * (std::f32::consts::TAU * hz * t).sin() + 0.3 * noise.white())
+                })
+                .collect()
+        };
+        [make(180.0), make(230.0)]
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn the_live_meter_agrees_with_a_whole_measurement_whatever_the_blocks() {
+        let rate = 44_100.0;
+        let [l, r] = programme(30.0, rate);
+        let want = measure(&l, &r, rate);
+        for block in [64, 441, 1000] {
+            let mut m = Meter::new(rate);
+            let mut last = Live::default();
+            crate::rt_guard::assert_no_alloc(|| {
+                for (l, r) in l.chunks(block).zip(r.chunks(block)) {
+                    last = m.push(l, r).unwrap_or(last);
+                }
+            });
+            assert!((last.integrated - want.integrated).abs() < 0.1, "{last:?} {want:?}");
+            assert!((last.range - want.range).abs() < 0.2, "{last:?} {want:?}");
+            assert!((last.true_peak - want.true_peak).abs() < 0.05, "{last:?} {want:?}");
+            m.reset();
+            let after = m.push(&vec![0.0; 44_100], &vec![0.0; 44_100]).unwrap();
+            assert_eq!(after.integrated, f32::NEG_INFINITY);
+            assert_eq!(after.momentary, f32::NEG_INFINITY);
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn loudness_range_is_the_gap_between_quiet_and_loud() {
+        // EBU Tech 3342 case 1: 20 s at -20 dBFS, then 20 s at -30 dBFS, reads 10 LU.
+        let rate = 48_000.0;
+        let mut s = sine(1000.0, 0.1, 20.0, rate);
+        s.extend(sine(1000.0, 0.1 * 10f32.powf(-0.5), 20.0, rate));
+        let r = measure(&s, &s, rate);
+        assert!((r.range - 10.0).abs() < 1.0, "{}", r.range);
+        assert!((r.momentary_max + 20.0).abs() < 0.1, "{}", r.momentary_max);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn the_analyser_reads_a_full_scale_tone_as_zero_db_and_lets_it_fall() {
+        let rate = 48_000.0;
+        let tone = sine(1000.0, 1.0, 0.2, rate);
+        let mut a = Analyser::new(rate, 200);
+        let levels = a.read(&tone, &tone, 6.0).to_vec();
+        let top = (0..levels.len()).max_by(|&x, &y| levels[x].total_cmp(&levels[y])).unwrap();
+        assert!((a.freq(top) / 1000.0 - 1.0).abs() < 0.04, "{}", a.freq(top));
+        assert!(levels[top].abs() < 1.5, "{}", levels[top]);
+        assert!(levels[10] < -60.0);
+        let quiet = vec![0.0; Analyser::FRAMES];
+        assert!((a.read(&quiet, &quiet, 6.0)[top] - (levels[top] - 6.0)).abs() < 1e-3);
     }
 }
