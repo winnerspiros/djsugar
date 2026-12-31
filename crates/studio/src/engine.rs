@@ -544,6 +544,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "over ten minutes under Miri: seconds of sound or a model's arithmetic, interpreted")]
+    fn notes_keep_to_a_gliding_tempo_and_an_edit_of_it_keeps_the_beat() {
+        let mut p = Project::new("Glide");
+        let mut bank = Bank::default();
+        let notes = (0..8).map(|i| Note::new(i * PPQ / 2, 100, 60, 1.0)).collect();
+        clicks(&mut p, &mut bank, notes);
+        p.tempo.glide(0, 100.0);
+        p.tempo.set(3 * PPQ, 160.0);
+        p.tempo.set_meter(2 * PPQ, 3, 8);
+        let at = |p: &Project, i: i64| p.tempo.sample_at((i * PPQ / 2) as f64).round() as usize;
+        let want: Vec<usize> = (0..8).map(|i| at(&p, i)).collect();
+        assert!(want[1] - want[0] > want[6] - want[5], "it speeds up");
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        assert_eq!(onsets(&render(&mut e, 90_000, 256)), want);
+        // Halfway through the third half beat the song goes to a steady 120: the next note comes when its beat does.
+        let (s, mut e) = connect(&p, &bank, Setup::new(48_000.0));
+        s.play();
+        let here = (want[2] + want[3]) / 2;
+        render(&mut e, here, here);
+        let tick = p.tempo.tick_at(here as f64);
+        p.tempo = crate::TempoMap::new(120.0);
+        s.load(&p, &bank);
+        let next = onsets(&render(&mut e, 20_000, 256))[0] as f64;
+        assert!((next - ((3 * PPQ / 2) as f64 - tick) * 25.0).abs() <= 1.0, "{next}");
+    }
+
+    #[test]
     fn faders_sends_and_buses_mix_as_set() {
         let mut p = Project::new("Mix");
         let mut bank = Bank::default();
