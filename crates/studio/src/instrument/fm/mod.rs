@@ -4,14 +4,10 @@
 //! stay clean all the way up the keyboard.
 
 pub mod patch;
-pub mod routing;
 mod voice;
 pub mod wave;
 
 pub use patch::{FM_PARAMS, GROUPS, KNOBS, at};
-pub use voice::turn_of;
-
-pub use super::deep::modulate::bent;
 
 use self::patch::Patch;
 use self::voice::{Shared, Voice};
@@ -575,19 +571,6 @@ mod tests {
         render(&mut s, 24_000, 64);
         let [x, _] = render(&mut s, 24_000, 64);
         assert!(at_hz(&x, 440.0) > 0.1);
-    }
-
-    #[test]
-    fn a_turn_is_drawn_as_it_is_heard() {
-        let mut p = FM_PARAMS.map(|d| d.default);
-        let mut y = [0.0; 64];
-        turn_of(&p, 2, &mut y);
-        assert!(y[0].abs() < 1e-6 && (y[16] - 1.0).abs() < 1e-4 && (y[48] + 1.0).abs() < 1e-4, "a sine");
-        p[at::op(2, at::START)] = 0.25;
-        p[at::op(2, at::LEAN)] = 0.6;
-        turn_of(&p, 2, &mut y);
-        let above = y.iter().filter(|v| **v > 0.0).count();
-        assert!(y[0] < 0.0 && (12..17).contains(&above), "started later and hurrying its first half: {} {above}", y[0]);
     }
 
     /// Two notes over each other and let go, with `p` as they are: a third of a second in all.

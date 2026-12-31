@@ -89,10 +89,6 @@ pub enum Fx {
     Menu(Dm),
     /// A list's ground, which a finger scrolls.
     Ground,
-    /// The list of an instrument's sections, where they do not stand down the side.
-    Parts,
-    /// The FM synth's own pages.
-    Fm(super::fxui_fm::Fm),
 }
 
 /// A knob's menu.
@@ -121,9 +117,6 @@ pub(super) enum Over {
     Instruments,
     /// The places of this stepped knob.
     Places(ParamId),
-    /// An instrument's sections, and the ways the FM synth's operators may be wired.
-    Parts,
-    Routes,
 }
 
 /// A setting kept by the user: a preset of one effect, by the effect's name, or a strip's whole chain.
@@ -161,7 +154,6 @@ pub struct Panel {
     pen: Option<(f32, f32)>,
     /// The picture as last drawn, to turn a touch into a frequency and a gain.
     pub(super) graph: Rect,
-    pub(super) fm: super::fxui_fm::Held,
 }
 
 /// A knob to draw: its name over it, its value under it, where it stands and whether it starts in its middle.
@@ -332,7 +324,6 @@ impl Create {
     }
 
     pub(super) fn turn_press(&mut self, id: ParamId) {
-        self.fm_touched(id);
         if let Some(at) = self.dial_at(id) {
             self.edit();
             self.grab = Some(Grab::Level(at));
@@ -640,8 +631,6 @@ impl Create {
             }
             Fx::Menu(d) => self.menu_press(s, d),
             Fx::Ground => self.fx.was = self.fx.scroll,
-            Fx::Parts => self.show(Over::Parts),
-            Fx::Fm(t) => self.fm_press(s, t),
         }
     }
 
@@ -674,7 +663,6 @@ impl Create {
                 let from = self.fx.pen.replace((x, y));
                 self.draw_columns(from, (x, y));
             }
-            Fx::Fm(t) => self.fm_drag(t, x, y),
             _ => {}
         }
     }
