@@ -158,6 +158,11 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
     let channels = params.channels.as_ref().map_or(2, |c| c.count()).max(1);
     let expect = track.num_frames.map_or(len as usize / 2, |n| n as usize);
     let aac = params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_AAC;
+    // The Opus decoder leaves the coder's lead-in and padding on, unlike the others here: 6.5 ms before the song.
+    // Taken off where the file tells its length, as the decks do.
+    let opus = params.codec == symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS
+        && track.num_frames.is_some_and(|n| n > 0);
+    let mut lead = if opus { track.delay.unwrap_or(0) as usize } else { 0 };
     let mut decoder = match codecs().make_audio_decoder(params, &AudioDecoderOptions::default()) {
         Ok(d) => d,
         // HE-AAC, which the decoder here cannot follow, is decoded by the phone's own, whose band is whole.
@@ -209,9 +214,14 @@ fn decode(mss: MediaSourceStream<'static>, hint: &Hint, len: u64) -> Result<Trac
         }
         buf.resize(audio.samples_interleaved(), 0.0);
         audio.copy_to_slice_interleaved(&mut buf);
+        let n = buf.len() / channels;
+        let skip = lead.min(n);
+        lead -= skip;
+        let pad = if opus { (packet.trim_end.get() as usize).min(n - skip) } else { 0 };
+        let buf = &buf[skip * channels..(n - pad) * channels];
         match channels {
             2 => frames.extend_from_slice(buf.as_chunks::<2>().0),
-            _ => fold.extend(&buf, &mut frames),
+            _ => fold.extend(buf, &mut frames),
         }
     }
     Ok(Track::new(rate, frames.into_boxed_slice()))
