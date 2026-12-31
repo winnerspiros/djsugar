@@ -378,11 +378,19 @@ impl Create {
     fn tune_to_notes(&mut self, s: &mut State) {
         let Some((e, heard, cuts)) = self.looked() else { return };
         let (a, b) = (e.start.min(e.end), e.start.max(e.end));
-        let span = ((a * cuts.frames as f32) as usize, (b * cuts.frames as f32).ceil() as usize);
+        let mut span = ((a * cuts.frames as f32) as usize, (b * cuts.frames as f32).ceil() as usize);
+        // Played backwards, the tune runs from its last note to its first.
+        let mirror = |at: usize| cuts.frames.saturating_sub(at);
+        let backwards: Vec<Sung> =
+            cuts.tune.iter().rev().map(|n| Sung { from: mirror(n.to), to: mirror(n.from), ..*n }).collect();
+        let sung = if e.reverse { &backwards } else { &cuts.tune };
+        if e.reverse {
+            span = (mirror(span.1), mirror(span.0));
+        }
         // Fitted to the song's tempo, a beat heard in it is a beat of the song.
         let bpm = heard.bpm.filter(|_| e.fit_tempo).unwrap_or(f64::from(self.project.bpm));
         let shift = self.sample_shift(&e, heard);
-        let mut notes = ear::notes(&cuts.tune, cuts.rate, bpm, span);
+        let mut notes = ear::notes(sung, cuts.rate, bpm, span);
         if notes.is_empty() {
             return say(s, "No tune heard in it".to_owned());
         }
@@ -966,6 +974,17 @@ mod tests {
         assert!(pat.notes[c].is_empty());
         s.create_press(Cr::Undo, (0.0, 0.0));
         assert_eq!(s.create.project.channels.len(), c + 1);
+        // Reversed and with its first note cut off, the last note comes first and the first is left out.
+        s.create.channel = c;
+        press(&mut s, Sp::Reverse);
+        match &mut s.create.project.channels[c].sound {
+            Sound::Sample(_, e) => e.start = 31_000.0 / 130_000.0,
+            _ => unreachable!(),
+        }
+        press(&mut s, Sp::ToNotes);
+        let pat = &s.create.project.patterns[s.create.pattern];
+        let got: Vec<(u32, u32, u8)> = pat.notes[c + 1].iter().map(|n| (n.at / STEP, n.len / STEP, n.pitch)).collect();
+        assert_eq!(got, [(0, 12, 68), (12, 4, 65)]);
     }
 
     #[test]
