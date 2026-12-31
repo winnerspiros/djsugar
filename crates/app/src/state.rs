@@ -19120,7 +19120,13 @@ pub(crate) mod tests {
         s.meta = vec![None; s.entries.len()];
         s.load_deck(0, s.entries.len() - 1);
         let n = s.decks[0].load_number;
-        let next = |s: &State| s.jobs.1.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        // Its art and words are looked for on the same line and come whenever they are found, between the deck's.
+        let next = |s: &State| loop {
+            let done = s.jobs.1.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+            if matches!(done.0, Job::Deck(..) | Job::Analysed(..) | Job::Failed(_)) {
+                break done;
+            }
+        };
         let (job, first) = next(&s);
         assert!(matches!(job, Job::Deck(0, m) if m == n));
         let first = first.unwrap();
