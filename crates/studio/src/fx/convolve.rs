@@ -29,7 +29,7 @@ pub const SPACE_PARAMS: [Desc; 7] = [
 pub const SPACES: [&str; 6] = ["Room", "Hall", "Church", "Spring", "Gated", "Reverse"];
 
 /// A short part's frames, which is also how late the wet sound is: the least pre-delay there is.
-const SHORT: usize = 256;
+pub(super) const SHORT: usize = 256;
 /// Short parts to a long one, and the short parts there are: the time two long ones take to be ready.
 const TICKS: usize = 16;
 const LONG: usize = SHORT * TICKS;
@@ -39,14 +39,14 @@ const LONGEST: f32 = 4.0;
 
 /// Rows of spectra, their real and imaginary numbers apart so sums of products run several at once.
 #[derive(Debug)]
-struct Spectra {
+pub(super) struct Spectra {
     bins: usize,
     re: Vec<f32>,
     im: Vec<f32>,
 }
 
 impl Spectra {
-    fn new(rows: usize, bins: usize) -> Self {
+    pub(super) fn new(rows: usize, bins: usize) -> Self {
         Self { bins, re: vec![0.0; rows * bins], im: vec![0.0; rows * bins] }
     }
 
@@ -81,11 +81,11 @@ impl Spectra {
 }
 
 /// A transform there and back over twice `size` frames.
-struct Transform {
+pub(super) struct Transform {
     size: usize,
     there: Arc<dyn RealToComplex<f32>>,
     back: Arc<dyn ComplexToReal<f32>>,
-    time: Vec<f32>,
+    pub(super) time: Vec<f32>,
     spectrum: Vec<Complex32>,
     scratch: Vec<Complex32>,
 }
@@ -97,7 +97,7 @@ impl std::fmt::Debug for Transform {
 }
 
 impl Transform {
-    fn new(size: usize) -> Self {
+    pub(super) fn new(size: usize) -> Self {
         let mut plan = RealFftPlanner::<f32>::new();
         let (there, back) = (plan.plan_fft_forward(2 * size), plan.plan_fft_inverse(2 * size));
         let scratch = vec![Complex32::default(); there.get_scratch_len().max(back.get_scratch_len())];
@@ -105,7 +105,7 @@ impl Transform {
     }
 
     /// The spectrum of `time`, times `gain`, into row `i` of `to`.
-    fn forward(&mut self, to: &mut Spectra, i: usize) {
+    pub(super) fn forward(&mut self, to: &mut Spectra, i: usize) {
         // The lengths are the plan's own, which is all it could fail on.
         let _ = self.there.process_with_scratch(&mut self.time, &mut self.spectrum, &mut self.scratch);
         to.put(i, &self.spectrum);
@@ -127,7 +127,7 @@ impl Transform {
 
 /// Which answer a part of the sound goes through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Plays {
+pub(super) enum Plays {
     Old,
     New,
     Both,
@@ -135,10 +135,10 @@ enum Plays {
 
 /// The sound against one length of part.
 #[derive(Debug)]
-struct Stage {
+pub(super) struct Stage {
     fft: Transform,
     /// The last two parts' worth of sound, by side.
-    past: [Vec<f32>; 2],
+    pub(super) past: [Vec<f32>; 2],
     /// The right side's, whole, for when its turn comes.
     whole: Vec<f32>,
     /// The spectra of the sound, newest at `at`, by age and side.
@@ -147,12 +147,12 @@ struct Stage {
     at: usize,
     /// What the answer that plays makes of it, and what the next one does while the two change over; both sides each.
     sum: [Spectra; 2],
-    out: [Vec<f32>; 2],
+    pub(super) out: [Vec<f32>; 2],
     spare: Vec<f32>,
 }
 
 impl Stage {
-    fn new(size: usize, ages: usize) -> Self {
+    pub(super) fn new(size: usize, ages: usize) -> Self {
         Self {
             fft: Transform::new(size),
             past: [0, 1].map(|_| vec![0.0; 2 * size]),
@@ -167,7 +167,7 @@ impl Stage {
     }
 
     /// The newest part of side `ch` as a spectrum; side 0 first, which moves on to the next place.
-    fn hear(&mut self, ch: usize) {
+    pub(super) fn hear(&mut self, ch: usize) {
         if ch == 0 {
             self.at = (self.at + 1) % self.ages;
             self.sum.iter_mut().for_each(Spectra::clear);
@@ -181,7 +181,7 @@ impl Stage {
     }
 
     /// Adds parts `parts` of answer `which`, both sides in turn, against the sound as old as each.
-    fn multiply(&mut self, which: usize, answer: &Spectra, parts: Range<usize>) {
+    pub(super) fn multiply(&mut self, which: usize, answer: &Spectra, parts: Range<usize>) {
         for p in parts {
             let age = p / 2;
             let row = 2 * ((self.at + self.ages - age) % self.ages) + p % 2;
@@ -190,7 +190,7 @@ impl Stage {
     }
 
     /// Side `ch` as sound: from the old answer, the new one, or over the part from one to the other.
-    fn sound(&mut self, ch: usize, plays: Plays) {
+    pub(super) fn sound(&mut self, ch: usize, plays: Plays) {
         let which = usize::from(plays == Plays::New);
         self.fft.inverse(&self.sum[which], ch, &mut self.out[ch]);
         if plays == Plays::Both {
@@ -202,7 +202,7 @@ impl Stage {
         }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.heard.clear();
         self.sum.iter_mut().for_each(Spectra::clear);
         self.past.iter_mut().chain(&mut self.out).for_each(|v| v.fill(0.0));

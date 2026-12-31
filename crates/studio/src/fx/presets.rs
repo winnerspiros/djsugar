@@ -33,7 +33,10 @@ impl EffectKind {
             EffectKind::Transient => PUNCH,
             EffectKind::Eq => EQ,
             EffectKind::Duck => DUCK,
-            EffectKind::ParamEq => EQ7,
+            EffectKind::ParamEq | EffectKind::LinearEq => EQ7,
+            EffectKind::Graphic => EQ10,
+            EffectKind::LiveEq => LIVE,
+            EffectKind::Hush => HUSH,
             EffectKind::Multiband => MULTI,
             EffectKind::DeEss => DEESS,
             EffectKind::Air => AIR,
@@ -106,6 +109,7 @@ const COMP: &[Preset] = &[
     p("Bass", &[(0, -20.0), (1, 4.0), (2, 20.0), (3, 150.0), (4, 5.0)]),
     p("Drum punch", &[(0, -18.0), (1, 4.0), (2, 25.0), (3, 60.0), (4, 4.0)]),
     p("Mix glue", &[(0, -14.0), (1, 2.0), (2, 30.0), (3, 200.0), (4, 1.5), (7, 90.0), (8, 1.0)]),
+    p("Even it out", &[(0, -24.0), (1, 3.0), (2, 15.0), (3, 300.0), (4, 5.0), (5, 12.0), (8, 1.0), (9, 1.0)]),
     p("Crushed, blended", &[(0, -40.0), (1, 12.0), (2, 1.0), (3, 60.0), (4, 18.0), (6, 0.35)]),
 ];
 const PHASER: &[Preset] = &[
@@ -292,6 +296,7 @@ const STEPS: &[Preset] = &[
         ],
     ),
     p("Straight eighths", &[(1, 0.0), (17, 2.0), (18, 0.9)]),
+    p("Filter runs", &[(1, 0.3), (2, 0.6), (4, 0.2), (18, 1.0), (22, 1.0), (25, 0.6)]),
     p("Soft pulse", &[(1, 0.4), (17, 2.0), (16, 0.5), (19, 0.8)]),
     p("Helicopter", &[(1, 1.0), (17, 1.0), (16, 0.125), (18, 0.5)]),
 ];
@@ -355,6 +360,23 @@ const SPACE: &[Preset] = &[
     p("Guitar spring", &[(0, 3.0), (1, 2.0), (4, 200.0)]),
     p("Big eighties snare", &[(0, 4.0), (1, 1.2), (6, 0.4)]),
     p("Into the word", &[(0, 5.0), (1, 1.6), (6, 0.5)]),
+];
+const EQ10: &[Preset] = &[
+    p("Smile", &[(0, 4.0), (1, 5.0), (2, 2.0), (4, -2.0), (5, -2.0), (7, 2.0), (8, 4.0), (9, 5.0)]),
+    p("Voice", &[(0, -12.0), (1, -8.0), (3, -2.0), (6, 2.0), (7, 3.0), (8, 1.0)]),
+    p("Bass up", &[(0, 5.0), (1, 6.0), (2, 3.0)]),
+    p("Less mud", &[(2, -1.0), (3, -4.0), (4, -2.0)]),
+];
+const LIVE: &[Preset] = &[
+    p("Harsh voice", &[(8, 3200.0), (9, -8.0), (10, 1.5), (12, 7500.0), (13, -6.0)]),
+    p("Boom control", &[(0, 110.0), (1, -9.0), (2, 1.5), (16, 15.0), (17, 180.0)]),
+    p("Room for the kick", &[(0, 60.0), (1, -12.0), (3, -40.0), (16, 2.0)]),
+    p("Snare snap", &[(8, 2500.0), (9, 6.0), (11, -25.0), (16, 1.0), (17, 60.0)]),
+];
+const HUSH: &[Preset] = &[
+    p("Gentle", &[(0, 8.0)]),
+    p("Hissy tape", &[(0, 16.0), (1, 6.0)]),
+    p("Noisy room", &[(0, 24.0), (1, 10.0), (2, 160.0)]),
 ];
 
 #[cfg(test)]
