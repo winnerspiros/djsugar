@@ -1,12 +1,12 @@
 //! A guitar's whole signal chain in one slot: gate, squeeze, amp and speaker, chorus, echo and room.
 
+use super::kit::Glide;
 use super::presets::Preset;
 use super::{
     AMP_PARAMS, Amp, Block, CHORUS_PARAMS, COMP_PARAMS, Chorus, Compressor, DELAY_PARAMS, Delay, Effect, GATE_PARAMS,
     Gate, REVERB_PARAMS, Reverb, store,
 };
 use crate::dsp::db_to_gain;
-use crate::fx::kit::Glide;
 use crate::param::{Desc, desc};
 
 pub const RIG_PARAMS: [Desc; 15] = [

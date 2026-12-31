@@ -184,7 +184,7 @@ impl Effect for Vinyl {
         // A warped record comes nearer and goes away once a turn, and a little twice.
         let turn = self.turn + TURNS * n as f32 / self.rate;
         // The frame at which the record has turned once more.
-        let turned = (turn >= 1.0).then(|| (((1.0 - self.turn) * self.rate / TURNS) as usize).min(n - 1));
+        let turned = (turn >= 1.0).then(|| (((1.0 - self.turn) * self.rate / TURNS) as usize).min(n.saturating_sub(1)));
         self.turn = wrapped(turn);
         let sway =
             warp * SWAY * 0.001 * self.rate * (0.8 * fast_sin(self.turn) + 0.2 * fast_sin(2.0 * self.turn + 0.1));
